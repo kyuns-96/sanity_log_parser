@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Camera, Check, CheckCircle2, Copy, Download, ExternalLink, Eye, FileText, KeyRound, RefreshCw, Send, SlidersHorizontal } from 'lucide-react'
+import { Camera, Check, CheckCircle2, Copy, Download, ExternalLink, Eye, FileText, KeyRound, LayoutGrid, Plus, RefreshCw, Rows3, Send, SlidersHorizontal, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
@@ -48,9 +48,14 @@ interface ConfluencePublishDialogProps {
   datapaths: DatapathFlow[]
   ahbSramList?: AhbSramEntry[]
   checklistViews: Record<string, ChecklistViewConfig[]>
+  customViews: ChecklistViewConfig[]
+  onAddCustomView: (caption?: string) => ChecklistViewConfig | null
+  onRemoveCustomView: (viewId: string) => void
+  onUpdateCustomViewCaption: (viewId: string, caption: string) => void
   onCaptureAllChecklistViews: (
     includedItemIds: Set<string>,
     onProgress?: (done: number, total: number, label: string) => void,
+    customViewsOverride?: ChecklistViewConfig[],
   ) => Promise<CapturedCanvasSnapshot[]>
   activeInstancesSummary: ConfluenceInstanceSummary[]
   memoryGroupsSummary: ConfluenceMemoryGroupSummary[]
@@ -92,6 +97,10 @@ export function ConfluencePublishDialog({
   datapaths,
   ahbSramList = [],
   checklistViews,
+  customViews,
+  onAddCustomView,
+  onRemoveCustomView,
+  onUpdateCustomViewCaption,
   onCaptureAllChecklistViews,
   activeInstancesSummary,
   memoryGroupsSummary,
@@ -111,12 +120,14 @@ export function ConfluencePublishDialog({
   const [autoCaptures, setAutoCaptures] = useState<CapturedCanvasSnapshot[]>([])
   const [capturing, setCapturing] = useState(false)
   const [captureProgress, setCaptureProgress] = useState('')
+  const [screenshotLayout, setScreenshotLayout] = useState<'grid' | 'stack'>('grid')
   const [includeOverview, setIncludeOverview] = useState(false)
-  const [includeBist, setIncludeBist] = useState(!isTop && hasBist)
-  const [includeDatapath, setIncludeDatapath] = useState(hasDatapaths)
-  const [includeMetrics, setIncludeMetrics] = useState(true)
-  const [includeInstances, setIncludeInstances] = useState(true)
-  const [includeMemoryGroups, setIncludeMemoryGroups] = useState(true)
+  const [includeBist, setIncludeBist] = useState(false)
+  const [includeDatapath, setIncludeDatapath] = useState(false)
+  const [includeMetrics, setIncludeMetrics] = useState(false)
+  const [includeInstances, setIncludeInstances] = useState(false)
+  const [includeMemoryGroups, setIncludeMemoryGroups] = useState(false)
+  const [includePins, setIncludePins] = useState(false)
   const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>([])
   const [proposalId, setProposalId] = useState<string>('')
   const [titleSuffix, setTitleSuffix] = useState('')
@@ -157,16 +168,16 @@ export function ConfluencePublishDialog({
     setParentUrl(activeCfg.raw_url || activeCfg.parent_page_id || '')
   }, [cfgScope, activeCfg.space_key, activeCfg.raw_url, activeCfg.parent_page_id])
 
-  async function runBatchCapture(cancelledCheck?: () => boolean) {
+  async function runBatchCapture(cancelledCheck?: () => boolean, customViewsOverride?: ChecklistViewConfig[]) {
     const includedIds = new Set(mergedChecklist.filter(r => r.include_in_export !== false).map(r => r.item_id))
     setCapturing(true)
-    setCaptureProgress('Cell 뷰어에서 체크리스트 뷰 캡처 준비 중…')
+    setCaptureProgress('Cell 뷰어에서 Floorplan 스크린샷 생성 준비 중…')
     try {
       const snaps = await onCaptureAllChecklistViews(includedIds, (done, total, label) => {
         if (!cancelledCheck?.()) {
           setCaptureProgress(`Cell 뷰어 스크린샷 자동 생성 중 (${Math.min(done + 1, total)}/${total}) — ${label}`)
         }
-      })
+      }, customViewsOverride)
       if (!cancelledCheck?.()) setAutoCaptures(snaps)
     } catch {
       if (!cancelledCheck?.()) setAutoCaptures([])
@@ -178,19 +189,24 @@ export function ConfluencePublishDialog({
     }
   }
 
-  // Auto-capture every included checklist item's Cell Viewer view(s) when dialog opens
+  // Auto-capture every user-added Floorplan view + included checklist view when dialog opens
   useEffect(() => {
     if (!open) return
     setDialogTab('compose')
     setError('')
     setNotice('')
+    setScreenshotLayout('grid')
     setIncludeOverview(false)
-    setIncludeBist(!isTop && hasBist)
-    setIncludeDatapath(hasDatapaths)
+    setIncludeBist(false)
+    setIncludeDatapath(false)
+    setIncludeMetrics(false)
+    setIncludeInstances(false)
+    setIncludeMemoryGroups(false)
+    setIncludePins(false)
     let cancelled = false
     void runBatchCapture(() => cancelled)
     return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- auto-capture checklist Cell Viewer views each time dialog opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- auto-capture Floorplan views each time dialog opens
   }, [open])
 
   function updateChecklistRow(item: ChecklistTemplateItem, patch: Partial<ChecklistVerdict>) {
@@ -227,6 +243,8 @@ export function ConfluencePublishDialog({
       include_metrics: includeMetrics,
       include_memory_groups: includeMemoryGroups,
       include_instances: includeInstances,
+      include_pins: includePins,
+      screenshot_layout: screenshotLayout,
       proposal_id: proposalId || null,
       extra_artifact_ids: selectedExtraIds,
       title_suffix: titleSuffix,
@@ -239,6 +257,7 @@ export function ConfluencePublishDialog({
         datapaths,
         ahb_sram_list: ahbSramList,
         checklist_views: checklistViews,
+        custom_views: customViews,
       },
       memory_groups_summary: memoryGroupsSummary,
       active_instances_summary: activeInstancesSummary,
@@ -252,6 +271,8 @@ export function ConfluencePublishDialog({
     includeMetrics,
     includeMemoryGroups,
     includeInstances,
+    includePins,
+    screenshotLayout,
     proposalId,
     selectedExtraIds,
     titleSuffix,
@@ -261,6 +282,7 @@ export function ConfluencePublishDialog({
     datapaths,
     ahbSramList,
     checklistViews,
+    customViews,
     memoryGroupsSummary,
     activeInstancesSummary,
   ])
@@ -312,7 +334,7 @@ export function ConfluencePublishDialog({
         <DialogHeader>
           <DialogTitle>Confluence 리뷰 페이지 작성 · 내보내기</DialogTitle>
           <DialogDescription>
-            체크리스트 확인 내용, 실시간 도면 캡처(셀 뷰·Instance·Hard Macro 색칠), 물리 지표를 한 번에 구성해 Create-Only(<code>POST</code>) 하위 페이지 또는 단독 HTML로 내보냅니다.
+            추가한 Floorplan 뷰와 체크리스트 Cell 뷰어 스크린샷이 한눈에 보이도록 구성해 Create-Only(<code>POST</code>) 하위 페이지 또는 단독 HTML로 내보냅니다.
           </DialogDescription>
         </DialogHeader>
 
@@ -345,13 +367,123 @@ export function ConfluencePublishDialog({
 
         {dialogTab === 'compose' ? (
           <div className="fp-conf-grid">
-            {/* 1. Checklist Review Content Composer */}
+            {/* 1. User-Added Floorplan View Screenshots (Front & Center) */}
             <section className="fp-card">
               <div className="fp-card-head">
-                <h4><FileText size={14} /> 1. 체크리스트 작성 내용 · Cell 뷰어 자동 스크린샷</h4>
+                <h4><Camera size={14} /> 1. 내가 추가한 Floorplan 뷰 스크린샷 ({customViews.length}장)</h4>
+                <div className="fp-row-btns">
+                  <div className="fp-scope-switch" role="group" aria-label="스크린샷 배치 레이아웃">
+                    <button
+                      type="button"
+                      className={screenshotLayout === 'grid' ? 'is-on' : ''}
+                      title="2열 그리드로 여러 Floorplan 스크린샷을 한눈에 비교합니다"
+                      onClick={() => setScreenshotLayout('grid')}
+                    >
+                      <LayoutGrid size={11} />한눈에 보기 (2열)
+                    </button>
+                    <button
+                      type="button"
+                      className={screenshotLayout === 'stack' ? 'is-on' : ''}
+                      title="1열 전체 폭으로 크게 표시합니다"
+                      onClick={() => setScreenshotLayout('stack')}
+                    >
+                      <Rows3 size={11} />크게 보기 (1열)
+                    </button>
+                  </div>
+                  {canWrite && customViews.length < 16 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={capturing}
+                      onClick={() => {
+                        const added = onAddCustomView()
+                        if (added) void runBatchCapture(undefined, [...customViews, added])
+                      }}
+                    >
+                      <Plus size={12} />현재 도면 화면 추가
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={capturing}
+                    onClick={() => void runBatchCapture()}
+                  >
+                    <RefreshCw size={12} />{capturing ? '캡처 중…' : '다시 캡처'}
+                  </Button>
+                </div>
+              </div>
+
+              {customViews.length === 0 ? (
+                <small className="fp-muted-note">
+                  별도로 추가한 Floorplan 뷰가 없습니다. ‘현재 도면 화면 추가’를 누르면 현재 열린 도면(Instance 색칠·확대·AHB 외곽선 포함)이 Confluence 최상단에 스크린샷으로 첨부됩니다.
+                </small>
+              ) : (() => {
+                const customSnaps = autoCaptures.filter(s => !s.checklist_item_id)
+                return (
+                  <div className="fp-custom-shot-grid">
+                    {customViews.map((cv, cIdx) => {
+                      const snap = customSnaps[cIdx]
+                      return (
+                        <div key={cv.id} className="fp-custom-shot-card">
+                          <div className="fp-custom-shot-img">
+                            {snap ? (
+                              <img src={snap.data_url} alt={cv.caption} title={`${cv.caption} (${fmtKb(snap.byte_length)})`} />
+                            ) : (
+                              <span className="fp-muted-note">{capturing ? '캡처 중…' : '대기 중'}</span>
+                            )}
+                          </div>
+                          <div className="fp-custom-shot-foot">
+                            <input
+                              type="text"
+                              disabled={!canWrite}
+                              aria-label={`추가 뷰 ${cIdx + 1} 제목`}
+                              value={cv.caption}
+                              onChange={e => {
+                                const nextCap = e.target.value
+                                onUpdateCustomViewCaption(cv.id, nextCap)
+                                setAutoCaptures(prev => {
+                                  let seen = -1
+                                  return prev.map(s => {
+                                    if (!s.checklist_item_id) {
+                                      seen += 1
+                                      if (seen === cIdx) return { ...s, caption: nextCap }
+                                    }
+                                    return s
+                                  })
+                                })
+                              }}
+                            />
+                            {canWrite && (
+                              <button
+                                type="button"
+                                className="fp-icon-btn"
+                                aria-label={`추가 뷰 ${cIdx + 1} 삭제`}
+                                onClick={() => {
+                                  const nextList = customViews.filter(x => x.id !== cv.id)
+                                  onRemoveCustomView(cv.id)
+                                  void runBatchCapture(undefined, nextList)
+                                }}
+                              >
+                                <X size={13} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              })()}
+            </section>
+
+            {/* 2. Checklist Floorplan Screenshots & Comments */}
+            <section className="fp-card">
+              <div className="fp-card-head">
+                <h4><FileText size={14} /> 2. 체크리스트별 Floorplan 스크린샷 · 판정</h4>
                 <div className="fp-row-btns">
                   <span className="fp-pill is-ok">
-                    Cell 뷰어 {autoCaptures.length || checklistStats.totalViews}장 자동 생성
+                    총 {autoCaptures.length || (customViews.length + checklistStats.totalViews)}장 자동 생성
                   </span>
                   <span className={`fp-pill ${checklistStats.pending === 0 ? 'is-ok' : 'is-warn'}`}>
                     {checklistStats.pending === 0 ? (
@@ -382,7 +514,7 @@ export function ConfluencePublishDialog({
               <textarea
                 rows={2}
                 disabled={!canWrite}
-                placeholder="Confluence 상단 요약 박스에 들어갈 종합 검토 의견을 작성하세요"
+                placeholder="Confluence 상단 요약 박스에 들어갈 종합 검토 의견을 작성하세요 (선택)"
                 value={summaryNote}
                 onChange={e => onSummaryNoteChange(e.target.value)}
               />
@@ -439,7 +571,7 @@ export function ConfluencePublishDialog({
                           {itemSnaps.length > 0 && (
                             <div className="fp-chk-thumbs">
                               {itemSnaps.map(sn => (
-                                <div key={sn.id} className="fp-chk-thumb">
+                                <div key={sn.id} className="fp-chk-thumb is-wide">
                                   <img src={sn.data_url} alt={sn.caption} title={`${sn.caption} (${fmtKb(sn.byte_length)})`} />
                                 </div>
                               ))}
@@ -451,74 +583,69 @@ export function ConfluencePublishDialog({
                   )
                 })}
               </div>
-            </section>
-
-            {/* 2. Snapshots & Included Modern Sections */}
-            <section className="fp-card">
-              <div className="fp-card-head">
-                <h4><Camera size={14} /> 2. Cell 뷰어 자동 캡처 · 포함 섹션</h4>
-                {preview && <strong>총 {preview.attachment_count}장 · {fmtKb(preview.total_attachment_bytes)}</strong>}
-              </div>
-
-              <div className="fp-conf-live-box">
-                <small className="fp-muted-note">
-                  포함된 체크리스트 항목의 Cell 뷰어 설정({autoCaptures.length}장)을 자동으로 순회 캡처해 각 항목 아래에 배치합니다.
-                </small>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={capturing}
-                  onClick={() => void runBatchCapture()}
-                >
-                  <RefreshCw size={12} />{capturing ? '생성 중…' : 'Cell 뷰어 다시 캡처'}
-                </Button>
-              </div>
-
-              <div className="fp-tpl-toggle-list">
-                <label className="fp-tpl-check"><input type="checkbox" checked={includeOverview} onChange={e => setIncludeOverview(e.target.checked)} /><span>서버 렌더링 기본 개요 스냅샷 추가</span></label>
-                {!isTop && hasBist && (
-                  <label className="fp-tpl-check"><input type="checkbox" checked={includeBist} onChange={e => setIncludeBist(e.target.checked)} /><span>Memory BIST Group 스냅샷 · 요약표</span></label>
-                )}
-                {hasDatapaths && (
-                  <label className="fp-tpl-check"><input type="checkbox" checked={includeDatapath} onChange={e => setIncludeDatapath(e.target.checked)} /><span>Data-path 경로선 스냅샷</span></label>
-                )}
-                {activeInstancesSummary.length > 0 && (
-                  <label className="fp-tpl-check"><input type="checkbox" checked={includeInstances} onChange={e => setIncludeInstances(e.target.checked)} /><span>표시 Instance 배치 표 ({activeInstancesSummary.length}개)</span></label>
-                )}
-                {memoryGroupsSummary.length > 0 && (
-                  <label className="fp-tpl-check"><input type="checkbox" checked={includeMemoryGroups} onChange={e => setIncludeMemoryGroups(e.target.checked)} /><span>Data Memory 그룹 요약 ({memoryGroupsSummary.length}그룹)</span></label>
-                )}
-                {hasMetrics && (
-                  <label className="fp-tpl-check"><input type="checkbox" checked={includeMetrics} onChange={e => setIncludeMetrics(e.target.checked)} /><span>Area · LVT · Drive 지표 표</span></label>
-                )}
-              </div>
-
-              {extraAttachments.length > 0 && (
-                <div className="fp-tpl-toggle-list">
-                  {extraAttachments.map(att => (
-                    <label key={att.id} className="fp-tpl-check">
-                      <input
-                        type="checkbox"
-                        checked={selectedExtraIds.includes(att.id)}
-                        onChange={e => setSelectedExtraIds(prev => e.target.checked ? [...prev, att.id] : prev.filter(x => x !== att.id))}
-                      />
-                      <span>보조 뷰: {att.title || att.view_name} ({fmtKb(att.byte_length)})</span>
-                    </label>
-                  ))}
-                </div>
-              )}
 
               <div className="fp-dp-row">
-                {proposals.length > 0 && (
-                  <select value={proposalId} onChange={e => setProposalId(e.target.value)}>
-                    <option value="">Designer 제안안 미포함</option>
-                    {proposals.map(p => <option key={p.id} value={p.id}>제안안 포함: {p.title}</option>)}
-                  </select>
-                )}
                 <input type="text" placeholder="페이지 제목 부가 메모 (선택)" value={titleSuffix} onChange={e => setTitleSuffix(e.target.value)} />
               </div>
               {preview && <small className="fp-preview-title">생성될 페이지 제목: <strong>{preview.title}</strong></small>}
             </section>
+
+            {/* Optional Summary Tables (Collapsed & OFF by default — Floorplan screenshots first!) */}
+            <details className="fp-card fp-conf-details">
+              <summary className="fp-conf-summary">
+                <span><SlidersHorizontal size={13} /> 부가 요약표 · 서버 스냅샷 추가 (선택 · 기본 미포함)</span>
+                <span className="fp-pill">
+                  {[includeOverview, includeBist, includeDatapath, includeInstances, includeMemoryGroups, includeMetrics, includePins].filter(Boolean).length}개 선택
+                </span>
+              </summary>
+              <div className="fp-conf-details-body">
+                <div className="fp-tpl-toggle-list">
+                  <label className="fp-tpl-check"><input type="checkbox" checked={includeOverview} onChange={e => setIncludeOverview(e.target.checked)} /><span>서버 렌더링 기본 개요 스냅샷 추가</span></label>
+                  {!isTop && hasBist && (
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includeBist} onChange={e => setIncludeBist(e.target.checked)} /><span>Memory BIST Group 요약표</span></label>
+                  )}
+                  {hasDatapaths && (
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includeDatapath} onChange={e => setIncludeDatapath(e.target.checked)} /><span>Data-path 경로선 스냅샷</span></label>
+                  )}
+                  {activeInstancesSummary.length > 0 && (
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includeInstances} onChange={e => setIncludeInstances(e.target.checked)} /><span>표시 Instance 배치 요약표 ({activeInstancesSummary.length}개)</span></label>
+                  )}
+                  {memoryGroupsSummary.length > 0 && (
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includeMemoryGroups} onChange={e => setIncludeMemoryGroups(e.target.checked)} /><span>Data Memory 그룹 배치 요약표 ({memoryGroupsSummary.length}그룹)</span></label>
+                  )}
+                  {hasMetrics && (
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includeMetrics} onChange={e => setIncludeMetrics(e.target.checked)} /><span>Area · LVT · Drive 물리 지표 요약표</span></label>
+                  )}
+                  {reviewPins.length > 0 && (
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includePins} onChange={e => setIncludePins(e.target.checked)} /><span>도면 핀 코멘트 표 ({reviewPins.length}건)</span></label>
+                  )}
+                </div>
+
+                {extraAttachments.length > 0 && (
+                  <div className="fp-tpl-toggle-list">
+                    {extraAttachments.map(att => (
+                      <label key={att.id} className="fp-tpl-check">
+                        <input
+                          type="checkbox"
+                          checked={selectedExtraIds.includes(att.id)}
+                          onChange={e => setSelectedExtraIds(prev => e.target.checked ? [...prev, att.id] : prev.filter(x => x !== att.id))}
+                        />
+                        <span>보조 뷰: {att.title || att.view_name} ({fmtKb(att.byte_length)})</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+
+                {proposals.length > 0 && (
+                  <div className="fp-dp-row">
+                    <select value={proposalId} onChange={e => setProposalId(e.target.value)}>
+                      <option value="">Designer 제안안 미포함</option>
+                      {proposals.map(p => <option key={p.id} value={p.id}>제안안 포함: {p.title}</option>)}
+                    </select>
+                  </div>
+                )}
+              </div>
+            </details>
 
             {/* 3. Confluence Target & PAT (collapsible once configured) */}
             <details className="fp-card fp-conf-details" open={!targetReady}>

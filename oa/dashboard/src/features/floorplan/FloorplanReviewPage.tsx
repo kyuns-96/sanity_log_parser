@@ -84,6 +84,8 @@ export default function FloorplanReviewPage() {
   const [highlightAhbOnCanvas, setHighlightAhbOnCanvas] = useState(false)
   const [checklistViews, setChecklistViews] = useState<Record<string, ChecklistViewConfig[]>>({})
   const [activeChecklistView, setActiveChecklistView] = useState<{ itemId: string; viewId: string; itemNumber: number; itemTitle: string } | null>(null)
+  const [customViews, setCustomViews] = useState<ChecklistViewConfig[]>([])
+  const [activeCustomViewId, setActiveCustomViewId] = useState<string | null>(null)
   const [onlyChangedTcl, setOnlyChangedTcl] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
   const canvasHandleRef = useRef<CanvasHandle | null>(null)
@@ -145,8 +147,10 @@ export default function FloorplanReviewPage() {
     setDatapaths(d.review.datapaths || [])
     setAhbSramList(d.review.ahb_sram_list || [])
     setChecklistViews(d.review.checklist_views || {})
+    setCustomViews(d.review.custom_views || [])
     setHighlightAhbOnCanvas(false)
     setActiveChecklistView(null)
+    setActiveCustomViewId(null)
     if (d.metrics?.upload_id && !selectedUploadId) setSelectedUploadId(d.metrics.upload_id)
   }, [auth.request, atlas.demo, atlas.catalog, compareFpId, selectedUploadId, project?.process])
 
@@ -180,6 +184,7 @@ export default function FloorplanReviewPage() {
       datapaths,
       ahb_sram_list: ahbSramList,
       checklist_views: checklistViews,
+      custom_views: customViews,
     })
     setNotice('Floorplan 리뷰 내용을 저장했습니다.')
     await loadWorkspace()
@@ -506,26 +511,13 @@ export default function FloorplanReviewPage() {
     })
   }, [])
 
-  function handleSelectChecklistView(itemId: string, viewId: string, itemNumber: number, itemTitle: string) {
-    const list = resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)]
-    const target = list.find(v => v.id === viewId) || list[0]
-    if (!checklistViews[itemId]?.length) {
-      setChecklistViews(prev => ({ ...prev, [itemId]: list }))
-    }
-    setActiveChecklistView({ itemId, viewId: target.id, itemNumber, itemTitle })
-    applyViewConfigToViewer(target)
-  }
-
-  function handleAddChecklistView(itemId: string, itemNumber: number, itemTitle: string) {
-    const existing = resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)]
+  function buildCurrentViewConfig(newId: string, caption: string, fallbackLayers?: ChecklistViewConfig['layers']): ChecklistViewConfig {
     const curCanvas = canvasHandleRef.current?.getViewState()
-    const baseCaption = existing[0]?.caption?.replace(/\s*#\d+$/, '') || itemTitle
-    const newId = `v-${Date.now().toString(36)}`
-    const newView: ChecklistViewConfig = {
+    return {
       id: newId,
-      caption: `${baseCaption} #${existing.length + 1}`,
+      caption,
       colorBy,
-      layers: curCanvas ? { ...curCanvas.layers } : { ...(existing[existing.length - 1]?.layers || {}) },
+      layers: curCanvas ? { ...curCanvas.layers } : { ...(fallbackLayers || { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false }) },
       moduleLayers: moduleLayers.map(l => ({ ...l })),
       selectedModule,
       selectedInst,
@@ -538,8 +530,41 @@ export default function FloorplanReviewPage() {
       cellBlurStrength: curCanvas?.cellBlurStrength ?? 1.0,
       cellLabelMode: curCanvas?.cellLabelMode ?? 'auto',
     }
+  }
+
+  function suggestCustomViewCaption(nextIdx: number): string {
+    const curZoom = Math.round((canvasHandleRef.current?.getViewState().zoom ?? 1) * 100)
+    const zoomTag = curZoom !== 100 ? ` (${curZoom}%)` : ''
+    if (moduleLayers.length > 0) {
+      const names = moduleLayers.slice(0, 2).map(l => l.path.split('/').pop() || l.path).join(', ')
+      const extra = moduleLayers.length > 2 ? ` 외 ${moduleLayers.length - 2}` : ''
+      return `Instance 배치 · ${names}${extra}${zoomTag}`
+    }
+    if (highlightAhbOnCanvas) return `AHB Access Memory 배치${zoomTag}`
+    if (colorBy === 'bist') return `Memory BIST Group 배치${zoomTag}`
+    if (colorBy === 'memgroup') return `Data Memory 그룹 배치${zoomTag}`
+    return `Floorplan 뷰 #${nextIdx}${zoomTag}`
+  }
+
+  function handleSelectChecklistView(itemId: string, viewId: string, itemNumber: number, itemTitle: string) {
+    const list = resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)]
+    const target = list.find(v => v.id === viewId) || list[0]
+    if (!checklistViews[itemId]?.length) {
+      setChecklistViews(prev => ({ ...prev, [itemId]: list }))
+    }
+    setActiveCustomViewId(null)
+    setActiveChecklistView({ itemId, viewId: target.id, itemNumber, itemTitle })
+    applyViewConfigToViewer(target)
+  }
+
+  function handleAddChecklistView(itemId: string, itemNumber: number, itemTitle: string) {
+    const existing = resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)]
+    const baseCaption = existing[0]?.caption?.replace(/\s*#\d+$/, '') || itemTitle
+    const newId = `v-${Date.now().toString(36)}`
+    const newView = buildCurrentViewConfig(newId, `${baseCaption} #${existing.length + 1}`, existing[existing.length - 1]?.layers)
     const nextList = [...existing, newView]
     setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
+    setActiveCustomViewId(null)
     setActiveChecklistView({ itemId, viewId: newId, itemNumber, itemTitle })
     setNotice(`'${itemTitle}' 항목에 Cell 뷰어 뷰 #${nextList.length}을 추가했습니다. 도면을 원하는 위치로 맞추면 자동 저장됩니다.`)
   }
@@ -569,60 +594,116 @@ export default function FloorplanReviewPage() {
     const def = buildDefaultViewForItem(itemId, itemTitle, viewId)
     const nextList = existing.map(v => v.id === viewId ? def : v)
     setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
+    setActiveCustomViewId(null)
     setActiveChecklistView({ itemId, viewId, itemNumber, itemTitle })
     applyViewConfigToViewer(def)
   }
 
-  // Live two-way sync: page-level Cell Viewer edits automatically update the active checklist view
+  function handleAddCustomView(explicitCaption?: string): ChecklistViewConfig | null {
+    if (customViews.length >= 16) return null
+    const newId = `cv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
+    const caption = (explicitCaption || '').trim() || suggestCustomViewCaption(customViews.length + 1)
+    const newView = buildCurrentViewConfig(newId, caption)
+    setCustomViews(prev => [...prev, newView])
+    setActiveChecklistView(null)
+    setActiveCustomViewId(newId)
+    setNotice(`Confluence Floorplan 추가 뷰 '${caption}'을 추가했습니다. 도면 변경은 자동 반영됩니다.`)
+    return newView
+  }
+
+  function handleSelectCustomView(viewId: string) {
+    const target = customViews.find(v => v.id === viewId)
+    if (!target) return
+    setActiveChecklistView(null)
+    setActiveCustomViewId(target.id)
+    applyViewConfigToViewer(target)
+  }
+
+  function handleRemoveCustomView(viewId: string) {
+    setCustomViews(prev => prev.filter(v => v.id !== viewId))
+    if (activeCustomViewId === viewId) setActiveCustomViewId(null)
+  }
+
+  function handleUpdateCustomViewCaption(viewId: string, caption: string) {
+    setCustomViews(prev => prev.map(v => v.id === viewId ? { ...v, caption } : v))
+  }
+
+  // Live two-way sync: page-level Cell Viewer edits automatically update active checklist view or custom view
   useEffect(() => {
-    if (!activeChecklistView || suppressViewSyncRef.current) return
-    const { itemId, viewId, itemTitle } = activeChecklistView
-    setChecklistViews(prev => {
-      const baseList = prev[itemId]?.length ? prev[itemId] : [buildDefaultViewForItem(itemId, itemTitle)]
-      let changed = false
-      const nextList = baseList.map(v => {
-        if (v.id !== viewId) return v
-        changed = true
-        return {
-          ...v,
-          colorBy,
-          highlightAhb: highlightAhbOnCanvas,
-          moduleLayers: moduleLayers.map(l => ({ ...l })),
-          selectedModule,
-          selectedInst,
-          selectedBistGroup,
-        }
+    if (suppressViewSyncRef.current) return
+    if (activeChecklistView) {
+      const { itemId, viewId, itemTitle } = activeChecklistView
+      setChecklistViews(prev => {
+        const baseList = prev[itemId]?.length ? prev[itemId] : [buildDefaultViewForItem(itemId, itemTitle)]
+        let changed = false
+        const nextList = baseList.map(v => {
+          if (v.id !== viewId) return v
+          changed = true
+          return {
+            ...v,
+            colorBy,
+            highlightAhb: highlightAhbOnCanvas,
+            moduleLayers: moduleLayers.map(l => ({ ...l })),
+            selectedModule,
+            selectedInst,
+            selectedBistGroup,
+          }
+        })
+        return changed ? { ...prev, [itemId]: nextList } : prev
       })
-      return changed ? { ...prev, [itemId]: nextList } : prev
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- sync live viewer edits into active checklist view only
+    } else if (activeCustomViewId) {
+      setCustomViews(prev => prev.map(v => v.id === activeCustomViewId ? {
+        ...v,
+        colorBy,
+        highlightAhb: highlightAhbOnCanvas,
+        moduleLayers: moduleLayers.map(l => ({ ...l })),
+        selectedModule,
+        selectedInst,
+        selectedBistGroup,
+      } : v))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sync live viewer edits into active view only
   }, [colorBy, highlightAhbOnCanvas, moduleLayers, selectedModule, selectedInst, selectedBistGroup])
 
   const handleCanvasViewStateChange = useCallback((st: CanvasViewState) => {
-    if (!activeChecklistView || suppressViewSyncRef.current) return
-    const { itemId, viewId, itemTitle } = activeChecklistView
-    setChecklistViews(prev => {
-      const baseList = prev[itemId]?.length ? prev[itemId] : [buildDefaultViewForItem(itemId, itemTitle)]
-      return {
-        ...prev,
-        [itemId]: baseList.map(v => v.id === viewId ? {
-          ...v,
-          layers: { ...st.layers },
-          zoom: st.zoom,
-          panX: st.panX,
-          panY: st.panY,
-          cellOpacity: st.cellOpacity,
-          cellBlurStrength: st.cellBlurStrength,
-          cellLabelMode: st.cellLabelMode,
-        } : v),
-      }
-    })
-  }, [activeChecklistView, buildDefaultViewForItem])
+    if (suppressViewSyncRef.current) return
+    if (activeChecklistView) {
+      const { itemId, viewId, itemTitle } = activeChecklistView
+      setChecklistViews(prev => {
+        const baseList = prev[itemId]?.length ? prev[itemId] : [buildDefaultViewForItem(itemId, itemTitle)]
+        return {
+          ...prev,
+          [itemId]: baseList.map(v => v.id === viewId ? {
+            ...v,
+            layers: { ...st.layers },
+            zoom: st.zoom,
+            panX: st.panX,
+            panY: st.panY,
+            cellOpacity: st.cellOpacity,
+            cellBlurStrength: st.cellBlurStrength,
+            cellLabelMode: st.cellLabelMode,
+          } : v),
+        }
+      })
+    } else if (activeCustomViewId) {
+      setCustomViews(prev => prev.map(v => v.id === activeCustomViewId ? {
+        ...v,
+        layers: { ...st.layers },
+        zoom: st.zoom,
+        panX: st.panX,
+        panY: st.panY,
+        cellOpacity: st.cellOpacity,
+        cellBlurStrength: st.cellBlurStrength,
+        cellLabelMode: st.cellLabelMode,
+      } : v))
+    }
+  }, [activeChecklistView, activeCustomViewId, buildDefaultViewForItem])
 
-  // Auto-capture every included checklist item's Cell Viewer view(s) sequentially for Confluence
+  // Auto-capture every custom Floorplan view + every included checklist item's Cell Viewer view(s) for Confluence
   const handleCaptureAllChecklistViews = useCallback(async (
     includedItemIds: Set<string>,
     onProgress?: (done: number, total: number, label: string) => void,
+    customViewsOverride?: ChecklistViewConfig[],
   ): Promise<CapturedCanvasSnapshot[]> => {
     const handle = canvasHandleRef.current
     if (!handle) return []
@@ -648,12 +729,16 @@ export default function FloorplanReviewPage() {
       selectedBistGroup,
     }
 
-    const jobs: { itemId: string; viewIdx: number; cfg: ChecklistViewConfig }[] = []
+    const jobs: { itemId: string | null; viewIdx: number; cfg: ChecklistViewConfig }[] = []
+    const activeCustoms = customViewsOverride ?? customViews
+    activeCustoms.forEach((cfg, idx) => {
+      if (jobs.length < 30) jobs.push({ itemId: null, viewIdx: idx, cfg })
+    })
     for (const item of activeChecklistTpl) {
       if (!item.active || !includedItemIds.has(item.id)) continue
       const views = resolvedChecklistViews[item.id] || [buildDefaultViewForItem(item.id, item.title)]
       views.forEach((cfg, idx) => {
-        if (jobs.length < 24) jobs.push({ itemId: item.id, viewIdx: idx, cfg })
+        if (jobs.length < 30) jobs.push({ itemId: item.id, viewIdx: idx, cfg })
       })
     }
 
@@ -679,9 +764,11 @@ export default function FloorplanReviewPage() {
           cellLabelMode: cfg.cellLabelMode ?? 'auto',
         })
         await waitFrames(3)
-        const safeId = itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)
+        const fname = itemId
+          ? `fp_chk_${itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)}_${String(viewIdx + 1).padStart(2, '0')}.png`
+          : `fp_view_${String(viewIdx + 1).padStart(2, '0')}.png`
         const snap = await handle.capture({
-          filename: `fp_chk_${safeId}_${String(viewIdx + 1).padStart(2, '0')}.png`,
+          filename: fname,
           caption: cfg.caption,
           checklistItemId: itemId,
         })
@@ -704,6 +791,7 @@ export default function FloorplanReviewPage() {
     activeChecklistTpl,
     buildDefaultViewForItem,
     colorBy,
+    customViews,
     highlightAhbOnCanvas,
     moduleLayers,
     resolvedChecklistViews,
@@ -713,18 +801,32 @@ export default function FloorplanReviewPage() {
   ])
 
   const activeChecklistBanner = useMemo(() => {
-    if (!activeChecklistView) return null
-    const list = resolvedChecklistViews[activeChecklistView.itemId] || []
-    const idx = Math.max(0, list.findIndex(v => v.id === activeChecklistView.viewId))
-    const cur = list[idx]
-    return {
-      itemNumber: activeChecklistView.itemNumber,
-      itemTitle: activeChecklistView.itemTitle,
-      viewIndex: idx,
-      viewCount: list.length,
-      viewCaption: cur?.caption || activeChecklistView.itemTitle,
+    if (activeChecklistView) {
+      const list = resolvedChecklistViews[activeChecklistView.itemId] || []
+      const idx = Math.max(0, list.findIndex(v => v.id === activeChecklistView.viewId))
+      const cur = list[idx]
+      return {
+        badgeLabel: `#${activeChecklistView.itemNumber}`,
+        itemTitle: activeChecklistView.itemTitle,
+        viewIndex: idx,
+        viewCount: list.length,
+        viewCaption: cur?.caption || activeChecklistView.itemTitle,
+      }
     }
-  }, [activeChecklistView, resolvedChecklistViews])
+    if (activeCustomViewId) {
+      const idx = customViews.findIndex(v => v.id === activeCustomViewId)
+      if (idx >= 0) {
+        return {
+          badgeLabel: `추가 뷰 ${idx + 1}`,
+          itemTitle: 'Confluence Floorplan 추가 뷰',
+          viewIndex: idx,
+          viewCount: customViews.length,
+          viewCaption: customViews[idx].caption || `Floorplan 뷰 #${idx + 1}`,
+        }
+      }
+    }
+    return null
+  }, [activeChecklistView, activeCustomViewId, customViews, resolvedChecklistViews])
 
   const canWrite = Boolean(project?.can_write ?? true)
 
@@ -834,9 +936,13 @@ export default function FloorplanReviewPage() {
             onAddActiveChecklistView={
               activeChecklistView
                 ? () => handleAddChecklistView(activeChecklistView.itemId, activeChecklistView.itemNumber, activeChecklistView.itemTitle)
-                : undefined
+                : activeCustomViewId
+                  ? () => { handleAddCustomView() }
+                  : undefined
             }
-            onClearChecklistView={() => setActiveChecklistView(null)}
+            onClearChecklistView={() => { setActiveChecklistView(null); setActiveCustomViewId(null) }}
+            onAddCustomView={() => { handleAddCustomView() }}
+            customViewCount={customViews.length}
             tool={tool}
             onToolChange={setTool}
             selectedInst={selectedInst}
@@ -918,6 +1024,12 @@ export default function FloorplanReviewPage() {
             onRemoveChecklistView={handleRemoveChecklistView}
             onUpdateChecklistViewCaption={handleUpdateChecklistViewCaption}
             onResetChecklistView={handleResetChecklistView}
+            customViews={customViews}
+            activeCustomViewId={activeCustomViewId}
+            onSelectCustomView={handleSelectCustomView}
+            onAddCustomView={() => { handleAddCustomView() }}
+            onRemoveCustomView={handleRemoveCustomView}
+            onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
             onSaveReview={handleSaveReview}
             onOpenConfluence={() => setPublishOpen(true)}
             canWrite={canWrite}
@@ -955,6 +1067,10 @@ export default function FloorplanReviewPage() {
           datapaths={datapaths}
           ahbSramList={ahbSramList}
           checklistViews={resolvedChecklistViews}
+          customViews={customViews}
+          onAddCustomView={handleAddCustomView}
+          onRemoveCustomView={handleRemoveCustomView}
+          onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
           onCaptureAllChecklistViews={handleCaptureAllChecklistViews}
           activeInstancesSummary={activeInstancesSummary}
           memoryGroupsSummary={memoryGroupsSummary}

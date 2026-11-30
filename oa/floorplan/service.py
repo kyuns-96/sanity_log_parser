@@ -123,6 +123,7 @@ class SaveFloorplanReviewInput(BaseModel):
     datapaths: list[DatapathFlow] = Field(default_factory=list, max_length=30)
     ahb_sram_list: list[AhbSramEntryInput] = Field(default_factory=list, max_length=400)
     checklist_views: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+    custom_views: list[dict[str, Any]] = Field(default_factory=list, max_length=16)
 
 
 class SavePlacementProposalInput(BaseModel):
@@ -162,16 +163,18 @@ class ConfluenceCapturedSnapshotInput(BaseModel):
 
 class ConfluencePublishOptionsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    include_overview: bool = True
-    include_bist: bool = True
+    include_overview: bool = False
+    include_bist: bool = False
     include_datapath: bool = False
-    include_metrics: bool = True
-    include_memory_groups: bool = True
-    include_instances: bool = True
+    include_metrics: bool = False
+    include_memory_groups: bool = False
+    include_instances: bool = False
+    include_pins: bool = False
+    screenshot_layout: Literal["grid", "stack"] = "grid"
     proposal_id: UUID | None = None
     extra_artifact_ids: list[UUID] = Field(default_factory=list, max_length=10)
     title_suffix: str = Field(default="", max_length=80)
-    captured_snapshots: list[ConfluenceCapturedSnapshotInput] = Field(default_factory=list, max_length=24)
+    captured_snapshots: list[ConfluenceCapturedSnapshotInput] = Field(default_factory=list, max_length=30)
     live_review: SaveFloorplanReviewInput | None = None
     memory_groups_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
     active_instances_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=60)
@@ -446,6 +449,7 @@ def get_version_detail(
         carried_actions: list[dict[str, Any]] = []
         carried_ahb_srams: list[dict[str, Any]] = []
         carried_views: dict[str, list[dict[str, Any]]] = {}
+        carried_custom_views: list[dict[str, Any]] = []
         prev_ver_label = p.get("prev_fp_ver")
         if prev_ver_label:
             prev_candidates = [
@@ -465,6 +469,8 @@ def get_version_detail(
                     carried_ahb_srams = list(prp.get("ahb_sram_list") or [])
                     if isinstance(prp.get("checklist_views"), dict):
                         carried_views = dict(prp["checklist_views"])
+                    if isinstance(prp.get("custom_views"), list):
+                        carried_custom_views = list(prp["custom_views"])
 
         # Proposals
         prop_rows = service.all_records(conn, "fp_proposal", parent_id=fp_version_id, latest=True)
@@ -515,6 +521,7 @@ def get_version_detail(
                 "datapaths": [],
                 "ahb_sram_list": carried_ahb_srams,
                 "checklist_views": carried_views,
+                "custom_views": carried_custom_views,
             },
             "carried_over": {"prev_fp_ver": prev_ver_label, "pins": carried_pins, "checklist_issues": carried_actions},
             "proposals": proposals,
@@ -988,12 +995,13 @@ def _build_confluence_package(
         checklist_rows=merged_checklist,
         checklist_attachments=checklist_attachments,
         ahb_sram_rows=ahb_sram_rows,
-        review_pins=rev_payload.get("review_pins") or [],
+        review_pins=(rev_payload.get("review_pins") or []) if opts.include_pins else [],
         bist_summary=scene_bist if opts.include_bist else [],
         memory_groups=opts.memory_groups_summary if opts.include_memory_groups else [],
         active_instances=opts.active_instances_summary if opts.include_instances else [],
         proposal_summary=prop_summary,
         attachment_specs=attachment_specs,
+        screenshot_layout=opts.screenshot_layout,
     )
     inline_images = {att.filename: (att.mime_type, att.content_bytes) for att in attachments}
     standalone_html = build_standalone_review_html(

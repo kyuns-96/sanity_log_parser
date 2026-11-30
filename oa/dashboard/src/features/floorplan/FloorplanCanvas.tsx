@@ -87,7 +87,7 @@ export interface CanvasHandle {
 }
 
 export interface ActiveChecklistBanner {
-  itemNumber: number
+  badgeLabel: string
   itemTitle: string
   viewIndex: number
   viewCount: number
@@ -109,6 +109,8 @@ interface FloorplanCanvasProps {
   activeChecklistBanner?: ActiveChecklistBanner | null
   onAddActiveChecklistView?: () => void
   onClearChecklistView?: () => void
+  onAddCustomView?: () => void
+  customViewCount?: number
   tool: CanvasTool
   onToolChange: (tool: CanvasTool) => void
   selectedInst: string
@@ -293,6 +295,8 @@ export function FloorplanCanvas({
   activeChecklistBanner = null,
   onAddActiveChecklistView,
   onClearChecklistView,
+  onAddCustomView,
+  customViewCount = 0,
   tool,
   onToolChange,
   selectedInst,
@@ -817,7 +821,7 @@ export function FloorplanCanvas({
       ctx.drawImage(img, 0, 0, outW, stageOutH)
 
       const cellCanvas = cellPackStore ? cellGlCanvasRef.current : detailCanvasRef.current
-      if (cellCanvas && cellCanvas.width > 0 && cellCanvas.height > 0) {
+      if (moduleLayers.length > 0 && cellCanvas && cellCanvas.width > 0 && cellCanvas.height > 0) {
         ctx.drawImage(cellCanvas, 0, 0, outW, stageOutH)
       }
 
@@ -1657,11 +1661,11 @@ export function FloorplanCanvas({
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
 
-        {activeChecklistBanner && (
-          <div className="fp-preset-chip" title={`체크리스트 ${activeChecklistBanner.itemNumber}번 (${activeChecklistBanner.itemTitle}) Cell 뷰어 화면 편집 중 — 도면 변경이 Confluence 스크린샷에 자동 반영됩니다`}>
+        {activeChecklistBanner ? (
+          <div className="fp-preset-chip" title={`${activeChecklistBanner.badgeLabel} (${activeChecklistBanner.itemTitle}) Cell 뷰어 화면 편집 중 — 도면 변경이 Confluence 스크린샷에 자동 반영됩니다`}>
             <span className="fp-preset-dot" aria-hidden="true" />
             <span>
-              <strong>#{activeChecklistBanner.itemNumber}</strong> {activeChecklistBanner.viewCaption}
+              <strong>{activeChecklistBanner.badgeLabel}</strong> {activeChecklistBanner.viewCaption}
               {activeChecklistBanner.viewCount > 1 ? ` (${activeChecklistBanner.viewIndex + 1}/${activeChecklistBanner.viewCount})` : ''}
               <small className="fp-preset-hint"> · 자동 반영</small>
             </span>
@@ -1671,11 +1675,24 @@ export function FloorplanCanvas({
               </button>
             )}
             {onClearChecklistView && (
-              <button type="button" className="fp-preset-x" aria-label="체크리스트 뷰 편집 종료" onClick={onClearChecklistView}>
+              <button type="button" className="fp-preset-x" aria-label="뷰 편집 종료" onClick={onClearChecklistView}>
                 <X size={12} aria-hidden="true" />
               </button>
             )}
           </div>
+        ) : (
+          canWrite && onAddCustomView && (
+            <button
+              type="button"
+              className="fp-toolbar-add-view-btn"
+              title="현재 도면 화면(색칠·확대·레이어 포함)을 Confluence Floorplan 스크린샷 뷰로 추가합니다"
+              onClick={onAddCustomView}
+            >
+              <Plus size={13} aria-hidden="true" />
+              <span>Confluence 뷰 추가</span>
+              {customViewCount > 0 && <span className="fp-menu-count">{customViewCount}</span>}
+            </button>
+          )
         )}
 
         {compareScene && layers.diffOverlay && (
