@@ -2,12 +2,14 @@
  * Dedicated zero-clutter workbench for Checklist Step 1:
  *   "Data chain별 Memory & Instance 배치 확인"
  *
- * Designed to be immediately intuitive without instructional paragraphs:
- *  - Paint individual Instances or Memories in 1 click.
- *  - Create named Data Chain Groups (`+ 새 그룹`) and click Instances / Memories
- *    (or canvas-selected Macros) to paint & group them together under ONE color + ONE label.
- *  - Or check 2+ items and click `그룹으로 묶기` to merge them into one group.
- *  - Click any color dot to switch colors inline from the 10-color palette.
+ * Key UX capabilities:
+ *  - Wildcard (`*`, `?`) & substring search across all hierarchy depths:
+ *    strictly filters to matching items only (zero non-matching ancestors) and ranks by match ratio.
+ *  - 1-click batch action on search results (`모두 담기` into active group, or `한 그룹으로 묶기`
+ *    auto-named from the search pattern; Enter key in search triggers immediately).
+ *  - Click directly on any Group name to rename inline.
+ *  - Compact 1-line Group cards with expandable bounded member drawer so selecting 50+ instances
+ *    never bloats the panel.
  */
 
 import { useMemo, useState, type ReactNode } from 'react'
@@ -18,7 +20,6 @@ import {
   Crosshair,
   FolderPlus,
   Layers,
-  Pencil,
   RotateCcw,
   Search,
   Trash2,
@@ -57,6 +58,106 @@ interface DerivedGroup {
   isDraftOnly: boolean
 }
 
+interface FlatInstanceEntry {
+  path: string
+  leafName: string
+  cellCount: number
+}
+
+interface CompiledPattern {
+  raw: string
+  hasWildcard: boolean
+  regex: RegExp | null
+  literalLen: number
+  literalLower: string
+}
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+}
+
+function compileSearchPattern(rawQuery: string): CompiledPattern | null {
+  const raw = rawQuery.trim()
+  if (!raw) return null
+  const hasWildcard = raw.includes('*') || raw.includes('?')
+  if (hasWildcard) {
+    // Convert glob (* -> .*, ? -> .) into anchored case-insensitive regex
+    const body = raw
+      .split(/([*?])/)
+      .map(tok => (tok === '*' ? '.*' : tok === '?' ? '.' : escapeRegex(tok)))
+      .join('')
+    const literalLower = raw.replace(/[*?]+/g, '').toLowerCase()
+    return {
+      raw,
+      hasWildcard: true,
+      regex: new RegExp(`^${body}$`, 'i'),
+      literalLen: Math.max(1, literalLower.length),
+      literalLower,
+    }
+  }
+  const literalLower = raw.toLowerCase()
+  return {
+    raw,
+    hasWildcard: false,
+    regex: null,
+    literalLen: literalLower.length,
+    literalLower,
+  }
+}
+
+/**
+ * Returns strict relevance score (> 0) if matched, or null if NOT matched.
+ * Higher score = higher match ratio / tighter match on leaf name vs full path.
+ */
+function scoreMatch(fullPath: string, leafName: string, pat: CompiledPattern): number | null {
+  const pathLow = fullPath.toLowerCase()
+  const leafLow = leafName.toLowerCase()
+
+  if (pat.hasWildcard && pat.regex) {
+    if (pat.regex.test(leafName)) {
+      const ratio = Math.min(1, pat.literalLen / Math.max(1, leafName.length))
+      return 800 + ratio * 180 - fullPath.length * 0.05
+    }
+    if (pat.regex.test(fullPath)) {
+      const ratio = Math.min(1, pat.literalLen / Math.max(1, fullPath.length))
+      // Bonus if the literal core appears inside the leaf name itself
+      const leafBonus = pat.literalLower && leafLow.includes(pat.literalLower) ? 120 : 0
+      return 450 + leafBonus + ratio * 180 - fullPath.length * 0.05
+    }
+    return null
+  }
+
+  const q = pat.literalLower
+  if (leafLow === q || pathLow === q) return 1000
+  if (leafLow.startsWith(q)) {
+    const ratio = q.length / Math.max(1, leafLow.length)
+    return 820 + ratio * 150 - fullPath.length * 0.05
+  }
+  const leafIdx = leafLow.indexOf(q)
+  if (leafIdx >= 0) {
+    const ratio = q.length / Math.max(1, leafLow.length)
+    const boundary = leafIdx === 0 || leafLow[leafIdx - 1] === '_' ? 35 : 0
+    return 620 + boundary + ratio * 140 - leafIdx * 1.5 - fullPath.length * 0.05
+  }
+  if (pathLow.startsWith(q)) {
+    const ratio = q.length / Math.max(1, pathLow.length)
+    return 500 + ratio * 120 - fullPath.length * 0.05
+  }
+  const pathIdx = pathLow.indexOf(q)
+  if (pathIdx >= 0) {
+    const ratio = q.length / Math.max(1, pathLow.length)
+    const prevCh = pathIdx > 0 ? pathLow[pathIdx - 1] : '/'
+    const boundary = prevCh === '/' || prevCh === '_' ? 40 : 0
+    return 300 + boundary + ratio * 120 - pathIdx * 0.5 - fullPath.length * 0.05
+  }
+  return null
+}
+
+function cleanPatternForGroupName(rawQuery: string): string {
+  const cleaned = rawQuery.trim().replace(/^[*?/\s]+|[*?/\s]+$/g, '').replace(/[*?]+/g, '_')
+  return cleaned.slice(0, 28)
+}
+
 function pickNextColor(usedColors: Iterable<string>, fallbackIndex: number): string {
   const used = new Set(usedColors)
   return MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[fallbackIndex % MODULE_PALETTE.length]
@@ -83,12 +184,33 @@ export function DataChainStepWorkbench({
   const hasInstances = Boolean(cellPackStore || (scene?.module_regions?.length ?? 0) > 0)
   const [draftGroups, setDraftGroups] = useState<DraftGroup[]>([])
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null)
+  const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(() => new Set())
   const [pickerTab, setPickerTab] = useState<'instance' | 'memory'>(() => (hasInstances ? 'instance' : 'memory'))
   const [query, setQuery] = useState('')
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set())
   const [checkedItems, setCheckedItems] = useState<Map<string, boolean>>(() => new Map()) // path -> isMacro
   const [colorPickerKey, setColorPickerKey] = useState<string | null>(null)
   const [editingGroup, setEditingGroup] = useState<{ id: string; name: string } | null>(null)
+
+  // Flatten ALL std-cell hierarchy depths once for strict search + relevance ranking
+  const allInstances = useMemo<FlatInstanceEntry[]>(() => {
+    if (cellPackStore) {
+      const out: FlatInstanceEntry[] = []
+      const walk = (nodes: CellTreeNode[]) => {
+        for (const t of nodes) {
+          out.push({ path: t.node.path, leafName: t.node.name, cellCount: t.subtreeCellCount })
+          if (t.children.length) walk(t.children)
+        }
+      }
+      walk(cellPackStore.treeRoots)
+      return out
+    }
+    return (scene?.module_regions || []).map(mr => ({
+      path: mr.hier_path,
+      leafName: mr.hier_path.split('/').pop() || mr.hier_path,
+      cellCount: mr.cell_count,
+    }))
+  }, [cellPackStore, scene?.module_regions])
 
   // Derive unified group list (populated groups from moduleLayers + empty newly created drafts)
   const { groups, ungrouped, layerByPath } = useMemo(() => {
@@ -150,11 +272,54 @@ export function DataChainStepWorkbench({
     return [...srams, ...others]
   }, [macros])
 
-  function nextGroupName(existingCount: number): string {
+  // Compiled wildcard/substring pattern + strictly matched, relevance-sorted lists
+  const compiledPat = useMemo(() => compileSearchPattern(query), [query])
+
+  const matchedInstances = useMemo(() => {
+    if (!compiledPat) return [] as (FlatInstanceEntry & { score: number })[]
+    const hits: (FlatInstanceEntry & { score: number })[] = []
+    for (const inst of allInstances) {
+      const sc = scoreMatch(inst.path, inst.leafName, compiledPat)
+      if (sc !== null) hits.push({ ...inst, score: sc })
+    }
+    hits.sort((a, b) => (b.score - a.score) || (a.path.length - b.path.length) || a.path.localeCompare(b.path))
+    return hits
+  }, [allInstances, compiledPat])
+
+  const matchedMacros = useMemo(() => {
+    if (!compiledPat) return sortedMacros.map(m => ({ macro: m, score: 0 }))
+    const hits: { macro: EffectiveMacroBox; score: number }[] = []
+    for (const m of sortedMacros) {
+      const leaf = m.inst_name.split('/').pop() || m.inst_name
+      const sc = scoreMatch(m.inst_name, leaf, compiledPat)
+      if (sc !== null) hits.push({ macro: m, score: sc })
+    }
+    hits.sort((a, b) => (b.score - a.score) || (a.macro.inst_name.length - b.macro.inst_name.length) || a.macro.inst_name.localeCompare(b.macro.inst_name))
+    return hits
+  }, [sortedMacros, compiledPat])
+
+  const effectivePickerTab: 'instance' | 'memory' = !hasInstances && sortedMacros.length > 0 ? 'memory' : pickerTab
+
+  const activeSearchTargets = useMemo(() => {
+    if (!compiledPat) return [] as { path: string; isMacro: boolean }[]
+    if (effectivePickerTab === 'instance') {
+      return matchedInstances.map(x => ({ path: x.path, isMacro: false }))
+    }
+    return matchedMacros.map(x => ({ path: x.macro.inst_name, isMacro: true }))
+  }, [compiledPat, effectivePickerTab, matchedInstances, matchedMacros])
+
+  const allMatchedInActiveGroup = useMemo(() => {
+    if (!activeGroup || !activeSearchTargets.length) return false
+    return activeSearchTargets.every(t => layerByPath.get(t.path)?.groupId === activeGroup.id)
+  }, [activeGroup, activeSearchTargets, layerByPath])
+
+  function nextGroupName(preferred?: string): string {
     const used = new Set(groups.map(g => g.name))
-    let n = existingCount + 1
-    while (used.has(`Chain ${n}`)) n++
-    return `Chain ${n}`
+    if (preferred && !used.has(preferred)) return preferred
+    let n = groups.length + 1
+    const base = preferred || 'Chain'
+    while (used.has(preferred ? `${base}_${n}` : `${base} ${n}`)) n++
+    return preferred ? `${base}_${n}` : `${base} ${n}`
   }
 
   function createNewGroup() {
@@ -163,7 +328,7 @@ export function DataChainStepWorkbench({
       [...groups.map(g => g.color), ...ungrouped.map(u => u.color)],
       groups.length + ungrouped.length,
     )
-    const name = nextGroupName(groups.length)
+    const name = nextGroupName()
     setDraftGroups(prev => [...prev, { id, name, color }])
     setActiveGroupId(id)
     setCheckedItems(new Map())
@@ -174,7 +339,7 @@ export function DataChainStepWorkbench({
     if (!canWrite) return
     const existing = layerByPath.get(path)
 
-    // When a Data Chain Group is active as the brush: click adds to or removes from that group
+    // Active group brush: click toggles membership in that group
     if (activeGroup) {
       if (existing && existing.groupId === activeGroup.id) {
         onModuleLayersChange(moduleLayers.filter(l => l.path !== path))
@@ -194,7 +359,7 @@ export function DataChainStepWorkbench({
       return
     }
 
-    // Individual paint mode: click toggles single-item coloring
+    // Individual paint mode
     if (existing) {
       onModuleLayersChange(moduleLayers.filter(l => l.path !== path))
       if (selectedModule === path) onFocusModule('')
@@ -207,11 +372,52 @@ export function DataChainStepWorkbench({
     }
   }
 
+  function applySearchToActiveGroup() {
+    if (!canWrite || !activeGroup || !activeSearchTargets.length) return
+    const targetPaths = new Set(activeSearchTargets.map(t => t.path))
+    if (allMatchedInActiveGroup) {
+      onModuleLayersChange(moduleLayers.filter(l => !(l.groupId === activeGroup.id && targetPaths.has(l.path))))
+      return
+    }
+    const kept = moduleLayers.filter(l => !targetPaths.has(l.path))
+    const added: ModuleLayer[] = activeSearchTargets.map(t => ({
+      path: t.path,
+      color: activeGroup.color,
+      groupId: activeGroup.id,
+      groupName: activeGroup.name,
+      ...(t.isMacro ? { isMacro: true } : {}),
+    }))
+    onModuleLayersChange([...kept, ...added])
+    setDraftGroups(prev => prev.filter(d => d.id !== activeGroup.id))
+  }
+
+  function groupSearchMatches() {
+    if (!canWrite || !activeSearchTargets.length) return
+    const id = `dc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
+    const color = pickNextColor(
+      [...groups.map(g => g.color), ...ungrouped.map(u => u.color)],
+      groups.length + ungrouped.length,
+    )
+    const suggested = cleanPatternForGroupName(query)
+    const name = nextGroupName(suggested || undefined)
+    const targetPaths = new Set(activeSearchTargets.map(t => t.path))
+    const kept = moduleLayers.filter(l => !targetPaths.has(l.path))
+    const added: ModuleLayer[] = activeSearchTargets.map(t => ({
+      path: t.path,
+      color,
+      groupId: id,
+      groupName: name,
+      ...(t.isMacro ? { isMacro: true } : {}),
+    }))
+    onModuleLayersChange([...kept, ...added])
+    setActiveGroupId(id)
+    setCheckedItems(new Map())
+  }
+
   function groupCheckedItems() {
     if (!canWrite || checkedItems.size < 2) return
     const id = `dc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
-    const name = nextGroupName(groups.length)
-    // Prefer first checked item's existing color if already painted
+    const name = nextGroupName()
     let chosenColor: string | null = null
     for (const p of checkedItems.keys()) {
       const ex = layerByPath.get(p)
@@ -289,6 +495,12 @@ export function DataChainStepWorkbench({
   function deleteGroup(groupId: string) {
     setDraftGroups(prev => prev.filter(d => d.id !== groupId))
     onModuleLayersChange(moduleLayers.filter(l => l.groupId !== groupId))
+    setExpandedGroupIds(prev => {
+      if (!prev.has(groupId)) return prev
+      const next = new Set(prev)
+      next.delete(groupId)
+      return next
+    })
     if (activeGroupId === groupId) setActiveGroupId(null)
     if (selectedModule === `grp:${groupId}`) onFocusModule('')
   }
@@ -301,6 +513,7 @@ export function DataChainStepWorkbench({
   function clearAll() {
     setDraftGroups([])
     setActiveGroupId(null)
+    setExpandedGroupIds(new Set())
     setCheckedItems(new Map())
     setColorPickerKey(null)
     onModuleLayersChange([])
@@ -316,14 +529,14 @@ export function DataChainStepWorkbench({
     })
   }
 
-  const effectivePickerTab: 'instance' | 'memory' = !hasInstances && sortedMacros.length > 0 ? 'memory' : pickerTab
-  const q = query.trim().toLowerCase()
-  const filteredMacros = useMemo(() => {
-    if (!q) return sortedMacros
-    return sortedMacros.filter(m =>
-      m.inst_name.toLowerCase().includes(q) || m.master.toLowerCase().includes(q),
-    )
-  }, [sortedMacros, q])
+  function toggleGroupExpanded(groupId: string) {
+    setExpandedGroupIds(prev => {
+      const next = new Set(prev)
+      if (next.has(groupId)) next.delete(groupId)
+      else next.add(groupId)
+      return next
+    })
+  }
 
   const hasAnyColored = groups.length > 0 || ungrouped.length > 0
 
@@ -360,11 +573,12 @@ export function DataChainStepWorkbench({
         </div>
       </div>
 
-      {/* Active Groups & Colored Items */}
+      {/* Compact Scrollable Active Groups & Colored Items (never bloats even with 100+ members) */}
       {hasAnyColored && (
         <div className="fp-dc-active-list">
           {groups.map((grp, gIdx) => {
             const isTarget = activeGroupId === grp.id
+            const isExpanded = expandedGroupIds.has(grp.id)
             const focusKey = `grp:${grp.id}`
             const isFocused = selectedModule === focusKey
             const isEditing = editingGroup?.id === grp.id
@@ -385,12 +599,15 @@ export function DataChainStepWorkbench({
                     disabled={!canWrite}
                     onClick={() => setColorPickerKey(showPalette ? null : focusKey)}
                   />
+                  <span className="fp-dc-order">{gIdx + 1}</span>
                   {isEditing ? (
                     <input
                       className="fp-dc-rename-input"
                       autoFocus
                       maxLength={40}
+                      aria-label="그룹 이름 편집"
                       value={editingGroup.name}
+                      onFocus={e => e.currentTarget.select()}
                       onChange={e => setEditingGroup({ id: grp.id, name: e.target.value })}
                       onBlur={commitGroupRename}
                       onKeyDown={e => {
@@ -401,14 +618,36 @@ export function DataChainStepWorkbench({
                   ) : (
                     <button
                       type="button"
-                      className="fp-dc-group-select"
-                      onClick={() => setActiveGroupId(isTarget ? null : grp.id)}
-                      title={isTarget ? '클릭 시 담기 모드 종료' : '클릭 시 아래 목록에서 이 그룹에 바로 추가/제거'}
+                      className="fp-dc-name-btn"
+                      disabled={!canWrite}
+                      title="클릭하여 그룹 이름 변경"
+                      onClick={() => setEditingGroup({ id: grp.id, name: grp.name })}
                     >
-                      <span className="fp-dc-order">{gIdx + 1}</span>
                       <strong>{grp.name}</strong>
-                      <span className="fp-dc-cnt">{grp.members.length}</span>
-                      {isTarget && <span className="fp-dc-brush-tag">담기 중</span>}
+                    </button>
+                  )}
+
+                  {grp.members.length > 0 && (
+                    <button
+                      type="button"
+                      className={`fp-dc-expand-cnt${isExpanded ? ' is-open' : ''}`}
+                      aria-expanded={isExpanded}
+                      title={isExpanded ? '포함 목록 접기' : '포함된 항목 목록 보기'}
+                      onClick={() => toggleGroupExpanded(grp.id)}
+                    >
+                      <span>{grp.members.length}</span>
+                      {isExpanded ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
+                    </button>
+                  )}
+
+                  {canWrite && (
+                    <button
+                      type="button"
+                      className={`fp-dc-brush-pill${isTarget ? ' is-active' : ''}`}
+                      title={isTarget ? '담기 모드 종료' : '아래 검색/목록 클릭 시 이 그룹에 바로 추가'}
+                      onClick={() => setActiveGroupId(isTarget ? null : grp.id)}
+                    >
+                      {isTarget ? '담기 중' : '담기'}
                     </button>
                   )}
 
@@ -420,7 +659,7 @@ export function DataChainStepWorkbench({
                         title="도면에서 선택한 Memory/Macro를 이 그룹에 추가"
                         onClick={() => addCanvasSelectionToGroup(grp)}
                       >
-                        +선택 {canvasSelectedMacros.length}
+                        +{canvasSelectedMacros.length}
                       </button>
                     )}
                     {grp.members.length > 0 && (
@@ -432,17 +671,6 @@ export function DataChainStepWorkbench({
                         onClick={() => onFocusModule(isFocused ? '' : focusKey)}
                       >
                         <Crosshair size={12} />
-                      </button>
-                    )}
-                    {canWrite && !isEditing && (
-                      <button
-                        type="button"
-                        className="fp-dc-icon"
-                        title="그룹 이름 변경"
-                        aria-label={`${grp.name} 이름 변경`}
-                        onClick={() => setEditingGroup({ id: grp.id, name: grp.name })}
-                      >
-                        <Pencil size={11} />
                       </button>
                     )}
                     {canWrite && grp.members.length > 1 && (
@@ -485,32 +713,34 @@ export function DataChainStepWorkbench({
                   </div>
                 )}
 
-                {grp.members.length > 0 ? (
-                  <div className="fp-dc-member-chips">
+                {/* Bounded scrollable member list ONLY when user expands the count pill */}
+                {isExpanded && grp.members.length > 0 && (
+                  <div className="fp-dc-member-drawer">
                     {grp.members.map(m => (
-                      <span key={m.path} className="fp-dc-mchip" title={m.path}>
-                        {m.isMacro && <em className="fp-dc-mtag">M</em>}
-                        <span>{shortInstLabel(m.path)}</span>
+                      <div key={m.path} className="fp-dc-mdrawer-row" title={m.path}>
+                        <span className="fp-dc-mdrawer-name">
+                          {m.isMacro && <em className="fp-dc-mtag">M</em>}
+                          <span>{m.path}</span>
+                        </span>
                         {canWrite && (
                           <button
                             type="button"
+                            className="fp-dc-icon"
                             aria-label={`${m.path} 제거`}
                             onClick={() => removeMember(m.path)}
                           >
                             <X size={10} />
                           </button>
                         )}
-                      </span>
+                      </div>
                     ))}
                   </div>
-                ) : (
-                  <div className="fp-dc-empty-grp">아래에서 Instance · Memory 클릭</div>
                 )}
               </div>
             )
           })}
 
-          {/* Ungrouped individually painted items */}
+          {/* Compact scrollable ungrouped singles */}
           {ungrouped.length > 0 && (
             <div className="fp-dc-singles">
               {ungrouped.map(item => {
@@ -600,7 +830,7 @@ export function DataChainStepWorkbench({
         </div>
       )}
 
-      {/* Active paint mode indicator + Instance / Memory Picker */}
+      {/* Instance / Memory Picker with Wildcard Search (*pattern*) & Batch Select */}
       <div className="fp-dc-picker-box">
         <div className="fp-dc-picker-bar">
           <div className="fp-seg is-small" role="tablist" aria-label="배치 대상 선택">
@@ -611,7 +841,7 @@ export function DataChainStepWorkbench({
               disabled={!hasInstances}
               onClick={() => setPickerTab('instance')}
             >
-              Instance
+              Instance{compiledPat ? ` (${matchedInstances.length})` : ''}
             </button>
             <button
               type="button"
@@ -619,22 +849,37 @@ export function DataChainStepWorkbench({
               aria-selected={effectivePickerTab === 'memory'}
               onClick={() => setPickerTab('memory')}
             >
-              Memory ({sortedMacros.length})
+              Memory ({compiledPat ? matchedMacros.length : sortedMacros.length})
             </button>
           </div>
-          <label className="fp-dc-search">
+          <label className="fp-dc-search" title="* 와일드카드 지원 (예: *mem_top_qwe*) · Enter로 일치 항목 일괄 선택">
             <Search size={11} aria-hidden="true" />
             <input
               type="text"
-              placeholder="검색…"
+              placeholder="*패턴* 검색…"
               value={query}
               onChange={e => setQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && compiledPat && activeSearchTargets.length > 0 && canWrite) {
+                  e.preventDefault()
+                  if (activeGroup) applySearchToActiveGroup()
+                  else groupSearchMatches()
+                } else if (e.key === 'Escape' && query) {
+                  setQuery('')
+                }
+              }}
             />
+            {query && (
+              <button type="button" className="fp-dc-clear-q" aria-label="검색어 지우기" onClick={() => setQuery('')}>
+                <X size={10} />
+              </button>
+            )}
           </label>
         </div>
 
+        {/* Active Group Brush Banner */}
         {activeGroup && (
-          <div className="fp-dc-brush-banner" style={{ borderColor: activeGroup.color }}>
+          <div className="fp-dc-brush-banner" style={{ borderLeftColor: activeGroup.color }}>
             <span>
               <i className="fp-dc-dot" style={{ background: activeGroup.color }} aria-hidden="true" />
               <b>{activeGroup.name}</b>에 담기
@@ -645,16 +890,86 @@ export function DataChainStepWorkbench({
           </div>
         )}
 
+        {/* Wildcard / Search Batch Selection Bar */}
+        {compiledPat && activeSearchTargets.length > 0 && canWrite && (
+          <div className="fp-dc-search-actions">
+            <span>일치 <b>{activeSearchTargets.length}</b>개</span>
+            <div className="fp-dc-actions">
+              {activeGroup ? (
+                <button
+                  type="button"
+                  className={`fp-dc-btn${allMatchedInActiveGroup ? '' : ' is-primary'}`}
+                  onClick={applySearchToActiveGroup}
+                >
+                  {allMatchedInActiveGroup ? '모두 빼기' : `${activeGroup.name}에 모두 담기`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="fp-dc-btn is-primary"
+                  onClick={groupSearchMatches}
+                >
+                  <FolderPlus size={11} aria-hidden="true" />일치 {activeSearchTargets.length}개 그룹화
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="fp-dc-picker-scroll">
           {effectivePickerTab === 'instance' ? (
-            cellPackStore ? (
+            compiledPat ? (
+              /* Strict Flat Relevance-Sorted Search Results (ZERO non-matching parents) */
+              matchedInstances.length === 0 ? (
+                <div className="fp-dc-empty">일치하는 Instance가 없습니다.</div>
+              ) : (
+                matchedInstances.map(inst => {
+                  const layer = layerByPath.get(inst.path)
+                  const inActive = Boolean(activeGroup && layer?.groupId === activeGroup.id)
+                  const isChecked = checkedItems.has(inst.path)
+                  return (
+                    <div key={inst.path} className={`fp-dc-pick-row${layer ? ' is-painted' : ''}${inActive ? ' is-in-target' : ''}`}>
+                      {canWrite && !activeGroup && (
+                        <input
+                          type="checkbox"
+                          className="fp-dc-chk"
+                          checked={isChecked}
+                          aria-label={`${inst.path} 선택`}
+                          onChange={() => toggleChecked(inst.path, false)}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="fp-dc-pick-btn"
+                        disabled={!canWrite}
+                        onClick={() => toggleItemInView(inst.path, false)}
+                        title={inst.path}
+                      >
+                        <span
+                          className="fp-dc-pick-dot"
+                          style={layer ? { background: layer.color, borderColor: layer.color } : undefined}
+                          aria-hidden="true"
+                        >
+                          {inActive && <Check size={8} color="#fff" strokeWidth={3} />}
+                        </span>
+                        <span className="fp-dc-pick-name">{inst.path}</span>
+                        {layer?.groupName && (
+                          <span className="fp-dc-pick-grp" style={{ color: layer.color, borderColor: layer.color }}>
+                            {layer.groupName}
+                          </span>
+                        )}
+                        <small className="fp-dc-pick-meta">{inst.cellCount.toLocaleString()}</small>
+                      </button>
+                    </div>
+                  )
+                })
+              )
+            ) : cellPackStore ? (
+              /* Default Hierarchy Tree when search query is empty */
               (() => {
-                const matches = (t: CellTreeNode): boolean =>
-                  !q || t.node.path.toLowerCase().includes(q) || t.children.some(matches)
                 const renderNode = (t: CellTreeNode): ReactNode => {
-                  if (!matches(t)) return null
                   const hasKids = t.children.length > 0
-                  const isExp = Boolean(q) || expandedPaths.has(t.node.path)
+                  const isExp = expandedPaths.has(t.node.path)
                   const layer = layerByPath.get(t.node.path)
                   const inActive = Boolean(activeGroup && layer?.groupId === activeGroup.id)
                   const isChecked = checkedItems.has(t.node.path)
@@ -717,34 +1032,34 @@ export function DataChainStepWorkbench({
                     </div>
                   )
                 }
-                const nodes = cellPackStore.treeRoots.map(renderNode).filter(Boolean)
-                return nodes.length ? nodes : <div className="fp-dc-empty">일치하는 Instance가 없습니다.</div>
+                const nodes = cellPackStore.treeRoots.map(renderNode)
+                return nodes.length ? nodes : <div className="fp-dc-empty">Instance 정보가 없습니다.</div>
               })()
             ) : (
-              (() => {
-                const list = (scene?.module_regions || []).filter(mr => !q || mr.hier_path.toLowerCase().includes(q))
-                if (!list.length) return <div className="fp-dc-empty">Instance 정보가 없습니다.</div>
-                return list.map(mr => {
-                  const layer = layerByPath.get(mr.hier_path)
+              allInstances.length === 0 ? (
+                <div className="fp-dc-empty">Instance 정보가 없습니다.</div>
+              ) : (
+                allInstances.map(inst => {
+                  const layer = layerByPath.get(inst.path)
                   const inActive = Boolean(activeGroup && layer?.groupId === activeGroup.id)
-                  const isChecked = checkedItems.has(mr.hier_path)
+                  const isChecked = checkedItems.has(inst.path)
                   return (
-                    <div key={mr.hier_path} className={`fp-dc-pick-row${layer ? ' is-painted' : ''}${inActive ? ' is-in-target' : ''}`}>
+                    <div key={inst.path} className={`fp-dc-pick-row${layer ? ' is-painted' : ''}${inActive ? ' is-in-target' : ''}`}>
                       {canWrite && !activeGroup && (
                         <input
                           type="checkbox"
                           className="fp-dc-chk"
                           checked={isChecked}
-                          aria-label={`${mr.hier_path} 선택`}
-                          onChange={() => toggleChecked(mr.hier_path, false)}
+                          aria-label={`${inst.path} 선택`}
+                          onChange={() => toggleChecked(inst.path, false)}
                         />
                       )}
                       <button
                         type="button"
                         className="fp-dc-pick-btn"
                         disabled={!canWrite}
-                        onClick={() => toggleItemInView(mr.hier_path, false)}
-                        title={mr.hier_path}
+                        onClick={() => toggleItemInView(inst.path, false)}
+                        title={inst.path}
                       >
                         <span
                           className="fp-dc-pick-dot"
@@ -753,24 +1068,24 @@ export function DataChainStepWorkbench({
                         >
                           {inActive && <Check size={8} color="#fff" strokeWidth={3} />}
                         </span>
-                        <span className="fp-dc-pick-name">{mr.hier_path}</span>
+                        <span className="fp-dc-pick-name">{inst.path}</span>
                         {layer?.groupName && (
                           <span className="fp-dc-pick-grp" style={{ color: layer.color, borderColor: layer.color }}>
                             {layer.groupName}
                           </span>
                         )}
-                        <small className="fp-dc-pick-meta">{mr.cell_count.toLocaleString()}</small>
+                        <small className="fp-dc-pick-meta">{inst.cellCount.toLocaleString()}</small>
                       </button>
                     </div>
                   )
                 })
-              })()
+              )
             )
           ) : (
-            filteredMacros.length === 0 ? (
+            matchedMacros.length === 0 ? (
               <div className="fp-dc-empty">일치하는 Memory · Macro가 없습니다.</div>
             ) : (
-              filteredMacros.map(m => {
+              matchedMacros.map(({ macro: m }) => {
                 const layer = layerByPath.get(m.inst_name)
                 const inActive = Boolean(activeGroup && layer?.groupId === activeGroup.id)
                 const isChecked = checkedItems.has(m.inst_name)
@@ -800,7 +1115,7 @@ export function DataChainStepWorkbench({
                         {inActive && <Check size={8} color="#fff" strokeWidth={3} />}
                       </span>
                       <em className={`fp-dc-kind-pill is-${m.kind}`}>{m.kind === 'sram' ? 'SRAM' : m.kind.toUpperCase()}</em>
-                      <span className="fp-dc-pick-name">{shortInstLabel(m.inst_name)}</span>
+                      <span className="fp-dc-pick-name">{compiledPat ? m.inst_name : shortInstLabel(m.inst_name)}</span>
                       {layer?.groupName && (
                         <span className="fp-dc-pick-grp" style={{ color: layer.color, borderColor: layer.color }}>
                           {layer.groupName}
