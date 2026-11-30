@@ -5,6 +5,7 @@
 - **원본 `DEF(.def / .def.gz)` · `LEF(.lef / .lef.gz)` · `GDS/OAS` 파일은 VWP 로컬에서만 스트리밍 파싱하며, VWP-bridge나 PostgreSQL DB로 절대 전송·저장하지 않습니다.**
 - `vwp_bridge`와 `oa` 서버는 확장자 및 본문 헤더(`DESIGN ... ;`, `UNITS DISTANCE MICRONS`, `MACRO ...` 등) 검사(`reject_raw_def_or_lef`)로 원본 DEF/LEF 유입을 차단합니다.
 - DB(`di_design_artifact` 또는 임시 우회 `di_area_power_tracking_record`)에는 오직 정규화된 경량 `image/svg+xml` 도면과 요약 `FloorplanScene` JSON(외곽선, 매크로/SRAM 박스·방향·정제 속성, BIST 그룹 요약, 모듈별 타일 밀도)만 적재됩니다.
+- **계획 (2026-11-30 설계 확정, 미구현)**: Std-cell 실제 배치 뷰를 위해 이름·마스터·net 없는 익명 셀 좌표·크기 묶음(cell pack)을 추가 적재합니다. 구현 전까지 현재 동작은 바뀌지 않으며, 계약은 [Std-cell 실제 배치 뷰 설계](../docs/floorplan/STD_CELL_PLACEMENT_VIEW.md)를 따릅니다. 이 계획은 사내 AI의 수정 허용 범위를 넓히지 않습니다.
 
 ## 2. 사내 Hard Macro 분류 및 Instance 속성 어댑터 (`FloorplanMacroClassifier`)
 
