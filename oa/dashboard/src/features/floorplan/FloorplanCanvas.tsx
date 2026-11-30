@@ -2266,7 +2266,7 @@ export function FloorplanCanvas({
             <clipPath id={`${uid}-die`}>
               <polygon points={diePoints} />
             </clipPath>
-            {moduleShapes.length > 0 && (
+            {(moduleShapes.length > 0 || scene.regions.some(r => r.kind === 'blockage' || r.kind === 'soft_blockage')) && (
               <mask id={`${uid}-cells`} maskUnits="userSpaceOnUse" x={vbX} y={vbY} width={vbW} height={vbH}>
                 <rect x={vbX} y={vbY} width={vbW} height={vbH} fill="white" />
                 {sandbox.effectiveMacros.map(m => {
@@ -2381,6 +2381,8 @@ export function FloorplanCanvas({
               : undefined
             const isBoundSelected = Boolean(ctsBound && ctsView?.selectedBoundId === ctsBound.id)
             const isBoundDimmed = Boolean(ctsView?.enabled && ctsView.selectedBoundId !== null && (!ctsBound || ctsBound.id !== ctsView.selectedBoundId))
+            const isFocusDimmed = Boolean((activeFocusModule && moduleLayers.length > 0) || selectedBistGroup)
+            const isRegionDimmed = isBoundDimmed || isFocusDimmed
             const boundColor = bType === 'fence' ? '#7c3aed'
               : bType === 'exclusive' ? '#db2777'
               : bType === 'guide' ? '#0284c7'
@@ -2398,10 +2400,11 @@ export function FloorplanCanvas({
               ? ''
               : `${reg.name} [${bType.toUpperCase()}]${ctsBound ? ` · ${ctsBound.sink_count.toLocaleString()} sinks${ctsBound.violation_sink_count > 0 ? ` · 이탈 ${ctsBound.violation_sink_count}` : ''}` : ''}`
             return (
-              <g key={`${reg.name}-${idx}`} pointerEvents="none" opacity={isBoundDimmed ? 0.22 : 1}>
+              <g key={`${reg.name}-${idx}`} pointerEvents="none" opacity={isRegionDimmed ? 0.22 : 1}>
                 <polygon
                   points={reg.points.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')}
                   className={isHard ? 'fp-blockage' : isSoftBlk ? 'fp-soft-blockage' : 'fp-region fp-bound-poly'}
+                  mask={isBlockage ? `url(#${uid}-cells)` : undefined}
                   fill={isHard ? `url(#${uid}-hatch-danger)` : isSoftBlk ? `url(#${uid}-hatch-warn)` : boundColor}
                   fillOpacity={isBlockage ? undefined : (isBoundSelected ? 0.08 : (ctsActive ? 0.02 : 0.05))}
                   stroke={isBlockage ? undefined : boundColor}
@@ -2636,23 +2639,29 @@ export function FloorplanCanvas({
                   )
                 )}
                 {isPoly ? (
-                  <polygon
-                    points={polyPoints}
-                    style={{ fill, stroke: line }}
-                    strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
-                    strokeWidth={px(strokePx)}
-                    strokeLinejoin="miter"
-                  />
+                  <>
+                    <polygon points={polyPoints} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
+                    <polygon
+                      points={polyPoints}
+                      style={{ fill, stroke: line }}
+                      strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                      strokeWidth={px(strokePx)}
+                      strokeLinejoin="miter"
+                    />
+                  </>
                 ) : (
-                  <rect
-                    x={rx}
-                    y={ry}
-                    width={ow}
-                    height={oh}
-                    style={{ fill, stroke: line }}
-                    strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
-                    strokeWidth={px(strokePx)}
-                  />
+                  <>
+                    <rect x={rx} y={ry} width={ow} height={oh} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
+                    <rect
+                      x={rx}
+                      y={ry}
+                      width={ow}
+                      height={oh}
+                      style={{ fill, stroke: line }}
+                      strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                      strokeWidth={px(strokePx)}
+                    />
+                  </>
                 )}
                 {hasCollision && (
                   isPoly ? (
