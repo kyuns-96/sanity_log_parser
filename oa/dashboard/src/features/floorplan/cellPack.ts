@@ -68,6 +68,14 @@ export interface CellTreeNode {
   descendantIds: number[]
 }
 
+export interface PathPlacementAnchor {
+  /** Real peak-density core coordinate in µm (guaranteed to sit on actual cells, never empty gaps). */
+  x: number
+  y: number
+  /** Union bounding box [x0, y0, x1, y1] in µm across this path's descendant cells. */
+  bbox: [number, number, number, number]
+}
+
 export interface CovBlockMeta {
   nodeId: number
   partNo: number
@@ -231,7 +239,7 @@ export class CellPackStore {
   readonly coverageMetaByNode = new Map<number, CovBlockMeta>()
   readonly chunksMetaByNode = new Map<number, ChunkBlockMeta[]>()
   readonly partArtifactIds = new Map<number, string>()
-  private readonly centroidByPath = new Map<string, [number, number]>()
+  private readonly anchorByPath = new Map<string, PathPlacementAnchor>()
 
   private readonly fetchBytes: FetchArtifactBytes | null
   private readonly partCache = new Map<number, Uint8Array>()
@@ -294,6 +302,7 @@ export class CellPackStore {
   private computeCentroids(): void {
     const [dx0, dy0, dx1, dy1] = this.index.die_bbox_dbu
     const [spanX, spanY] = this.index.chunk_span_dbu
+    const [gx] = this.index.chunk_grid
     const [rw, rh] = this.index.coverage.raster
     const invDbu = 1 / this.index.dbu
     const dieX0Um = dx0 * invDbu
@@ -302,57 +311,177 @@ export class CellPackStore {
     const dieY1Um = dy1 * invDbu
     const dieWUm = Math.max(dieX1Um - dieX0Um, 1e-6)
     const dieHUm = Math.max(dieY1Um - dieY0Um, 1e-6)
-
-    // Direct weighted sum per node from chunk centers (or exact L0 coverage bbox for single-chunk tiny nodes)
-    const directSum = new Map<number, { sx: number; sy: number; w: number }>()
-    for (const nd of this.index.nodes) {
-      const chunks = this.chunksMetaByNode.get(nd.id)
-      const cov = this.coverageMetaByNode.get(nd.id)
-      if (chunks && chunks.length > 1) {
-        let sx = 0
-        let sy = 0
-        let w = 0
-        for (const ch of chunks) {
-          const cxUm = Math.min(dieX1Um, dieX0Um + ((ch.cx + 0.5) * spanX) * invDbu)
-          const cyUm = Math.min(dieY1Um, dieY0Um + ((ch.cy + 0.5) * spanY) * invDbu)
-          sx += cxUm * ch.cellCount
-          sy += cyUm * ch.cellCount
-          w += ch.cellCount
-        }
-        if (w > 0) directSum.set(nd.id, { sx, sy, w })
-      } else if (cov) {
-        const cxUm = dieX0Um + ((cov.bx + cov.bw * 0.5) / rw) * dieWUm
-        const cyUm = dieY0Um + ((cov.by + cov.bh * 0.5) / rh) * dieHUm
-        const w = Math.max(1, nd.cell_count)
-        directSum.set(nd.id, { sx: cxUm * w, sy: cyUm * w, w })
-      } else if (chunks && chunks.length === 1) {
-        const ch = chunks[0]
-        const cxUm = Math.min(dieX1Um, dieX0Um + ((ch.cx + 0.5) * spanX) * invDbu)
-        const cyUm = Math.min(dieY1Um, dieY0Um + ((ch.cy + 0.5) * spanY) * invDbu)
-        directSum.set(nd.id, { sx: cxUm * ch.cellCount, sy: cyUm * ch.cellCount, w: ch.cellCount })
-      }
-    }
+    const spanXUm = spanX * invDbu
+    const spanYUm = spanY * invDbu
 
     for (const entry of this.treeByPath.values()) {
-      let sx = 0
-      let sy = 0
-      let w = 0
+      let covX0 = Infinity
+      let covY0 = Infinity
+      let covX1 = -Infinity
+      let covY1 = -Infinity
+      const gridCounts = new Map<number, number>()
+      let meanSx = 0
+      let meanSy = 0
+      let meanW = 0
+
       for (const nid of entry.descendantIds) {
-        const d = directSum.get(nid)
-        if (d) {
-          sx += d.sx
-          sy += d.sy
-          w += d.w
+        const cov = this.coverageMetaByNode.get(nid)
+        if (cov && cov.bw > 0 && cov.bh > 0) {
+          const x0 = dieX0Um + (cov.bx / rw) * dieWUm
+          const y0 = dieY0Um + (cov.by / rh) * dieHUm
+          const x1 = dieX0Um + ((cov.bx + cov.bw) / rw) * dieWUm
+          const y1 = dieY0Um + ((cov.by + cov.bh) / rh) * dieHUm
+          if (x0 < covX0) covX0 = x0
+          if (y0 < covY0) covY0 = y0
+          if (x1 > covX1) covX1 = x1
+          if (y1 > covY1) covY1 = y1
+        }
+        const chunks = this.chunksMetaByNode.get(nid)
+        if (chunks) {
+          for (const ch of chunks) {
+            const key = ch.cy * gx + ch.cx
+            gridCounts.set(key, (gridCounts.get(key) || 0) + ch.cellCount)
+            const cxUm = Math.min(dieX1Um, dieX0Um + (ch.cx + 0.5) * spanXUm)
+            const cyUm = Math.min(dieY1Um, dieY0Um + (ch.cy + 0.5) * spanYUm)
+            meanSx += cxUm * ch.cellCount
+            meanSy += cyUm * ch.cellCount
+            meanW += ch.cellCount
+          }
         }
       }
-      if (w > 0) {
-        this.centroidByPath.set(entry.node.path, [Number((sx / w).toFixed(2)), Number((sy / w).toFixed(2))])
+
+      const hasCov = covX0 < covX1 && covY0 < covY1
+      if (gridCounts.size === 0 && !hasCov) continue
+
+      let ax: number
+      let ay: number
+      let bx0: number
+      let by0: number
+      let bx1: number
+      let by1: number
+
+      if (gridCounts.size <= 1 && hasCov) {
+        ax = (covX0 + covX1) * 0.5
+        ay = (covY0 + covY1) * 0.5
+        bx0 = covX0
+        by0 = covY0
+        bx1 = covX1
+        by1 = covY1
+      } else if (gridCounts.size > 0) {
+        const meanX = meanW > 0 ? meanSx / meanW : (dieX0Um + dieX1Um) * 0.5
+        const meanY = meanW > 0 ? meanSy / meanW : (dieY0Um + dieY1Um) * 0.5
+        // Pick the chunk with the highest 3x3 neighborhood cell density so the anchor always lands
+        // squarely inside the primary dense cell cluster (never in an empty gap or inside a macro).
+        let bestCx = 0
+        let bestCy = 0
+        let bestScore = -1
+        let bestCenter = -1
+        let bestDist = Infinity
+        let chX0 = Infinity
+        let chY0 = Infinity
+        let chX1 = -Infinity
+        let chY1 = -Infinity
+
+        for (const [key, cnt] of gridCounts) {
+          const cx = key % gx
+          const cy = Math.floor(key / gx)
+          const tx0 = dieX0Um + cx * spanXUm
+          const ty0 = dieY0Um + cy * spanYUm
+          const tx1 = Math.min(dieX1Um, tx0 + spanXUm)
+          const ty1 = Math.min(dieY1Um, ty0 + spanYUm)
+          if (tx0 < chX0) chX0 = tx0
+          if (ty0 < chY0) chY0 = ty0
+          if (tx1 > chX1) chX1 = tx1
+          if (ty1 > chY1) chY1 = ty1
+
+          let score = cnt * 4
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              if (dx === 0 && dy === 0) continue
+              const ncx = cx + dx
+              const ncy = cy + dy
+              if (ncx < 0 || ncx >= gx || ncy < 0) continue
+              const ncnt = gridCounts.get(ncy * gx + ncx)
+              if (ncnt) score += ncnt
+            }
+          }
+          const cUmX = (tx0 + tx1) * 0.5
+          const cUmY = (ty0 + ty1) * 0.5
+          const d2 = (cUmX - meanX) ** 2 + (cUmY - meanY) ** 2
+          if (
+            score > bestScore
+            || (score === bestScore && cnt > bestCenter)
+            || (score === bestScore && cnt === bestCenter && d2 < bestDist)
+          ) {
+            bestScore = score
+            bestCenter = cnt
+            bestDist = d2
+            bestCx = cx
+            bestCy = cy
+          }
+        }
+
+        // Refine within the winning 3x3 cluster, clamped strictly inside the winning chunk (& coverage bbox)
+        const winX0 = dieX0Um + bestCx * spanXUm
+        const winY0 = dieY0Um + bestCy * spanYUm
+        const winX1 = Math.min(dieX1Um, winX0 + spanXUm)
+        const winY1 = Math.min(dieY1Um, winY0 + spanYUm)
+        let locSx = 0
+        let locSy = 0
+        let locW = 0
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const ncx = bestCx + dx
+            const ncy = bestCy + dy
+            if (ncx < 0 || ncx >= gx || ncy < 0) continue
+            const ncnt = gridCounts.get(ncy * gx + ncx)
+            if (!ncnt) continue
+            const wt = dx === 0 && dy === 0 ? ncnt * 2 : ncnt
+            const nx0 = dieX0Um + ncx * spanXUm
+            const ny0 = dieY0Um + ncy * spanYUm
+            const nx1 = Math.min(dieX1Um, nx0 + spanXUm)
+            const ny1 = Math.min(dieY1Um, ny0 + spanYUm)
+            locSx += (nx0 + nx1) * 0.5 * wt
+            locSy += (ny0 + ny1) * 0.5 * wt
+            locW += wt
+          }
+        }
+        const rawAx = locW > 0 ? locSx / locW : (winX0 + winX1) * 0.5
+        const rawAy = locW > 0 ? locSy / locW : (winY0 + winY1) * 0.5
+        ax = Math.max(winX0, Math.min(winX1, rawAx))
+        ay = Math.max(winY0, Math.min(winY1, rawAy))
+        bx0 = hasCov ? covX0 : chX0
+        by0 = hasCov ? covY0 : chY0
+        bx1 = hasCov ? covX1 : chX1
+        by1 = hasCov ? covY1 : chY1
+        if (hasCov) {
+          ax = Math.max(covX0, Math.min(covX1, ax))
+          ay = Math.max(covY0, Math.min(covY1, ay))
+        }
+      } else {
+        ax = (covX0 + covX1) * 0.5
+        ay = (covY0 + covY1) * 0.5
+        bx0 = covX0
+        by0 = covY0
+        bx1 = covX1
+        by1 = covY1
       }
+
+      this.anchorByPath.set(entry.node.path, {
+        x: Number(ax.toFixed(2)),
+        y: Number(ay.toFixed(2)),
+        bbox: [Number(bx0.toFixed(2)), Number(by0.toFixed(2)), Number(bx1.toFixed(2)), Number(by1.toFixed(2))],
+      })
     }
   }
 
+  anchorForPath(path: string): PathPlacementAnchor | null {
+    return this.anchorByPath.get(path) || null
+  }
+
   centroidForPath(path: string): [number, number] | null {
-    return this.centroidByPath.get(path) || null
+    const a = this.anchorByPath.get(path)
+    return a ? [a.x, a.y] : null
   }
 
   dispose(): void {

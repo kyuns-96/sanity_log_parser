@@ -195,6 +195,41 @@ function IconButton({ label, onClick, disabled, pressed, children }: { label: st
   )
 }
 
+type CellLabelMode = 'auto' | 'focus' | 'off'
+
+/** Compute shortest unique trailing path suffix for each visible instance so pills stay compact on-core. */
+function computeShortLabels(paths: string[], sep = '/'): Map<string, string> {
+  const parts = paths.map(p => p.split(sep).filter(Boolean))
+  const depths = paths.map(() => 1)
+  for (let round = 0; round < 12; round++) {
+    const groups = new Map<string, number[]>()
+    for (let i = 0; i < paths.length; i++) {
+      const segs = parts[i]
+      const key = segs.length ? segs.slice(-depths[i]).join(sep) : paths[i]
+      const arr = groups.get(key)
+      if (arr) arr.push(i)
+      else groups.set(key, [i])
+    }
+    let changed = false
+    for (const idxs of groups.values()) {
+      if (idxs.length <= 1) continue
+      for (const i of idxs) {
+        if (depths[i] < parts[i].length) {
+          depths[i] += 1
+          changed = true
+        }
+      }
+    }
+    if (!changed) break
+  }
+  const out = new Map<string, string>()
+  for (let i = 0; i < paths.length; i++) {
+    const segs = parts[i]
+    out.set(paths[i], segs.length ? segs.slice(-depths[i]).join(sep) : paths[i])
+  }
+  return out
+}
+
 export function FloorplanCanvas({
   scene,
   compareScene,
@@ -231,7 +266,8 @@ export function FloorplanCanvas({
   const [cellPackRev, setCellPackRev] = useState(0)
   const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
   const [cellOpacity, setCellOpacity] = useState(0.62)
-  const [showCellLabels, setShowCellLabels] = useState(true)
+  const [cellLabelMode, setCellLabelMode] = useState<CellLabelMode>('auto')
+  const [hoveredModule, setHoveredModule] = useState('')
   const panelRef = useRef<HTMLDivElement>(null)
   const marqueeRef = useRef<HTMLDivElement>(null)
   const spaceRef = useRef(false)
@@ -269,11 +305,18 @@ export function FloorplanCanvas({
   useEffect(() => {
     setView({ zoom: 1, panX: 0, panY: 0 })
     setHoveredName('')
+    setHoveredModule('')
     setSelectedSet(new Set())
     histRef.current = { undo: [], redo: [], prev: overrides, applying: false, inDrag: false, dragPushed: false }
     setHistTick(t => t + 1)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- history restarts with the scene only
   }, [scene.design_name, scene.fp_ver])
+
+  useEffect(() => {
+    if (hoveredModule && !moduleLayers.some(l => l.path === hoveredModule)) {
+      setHoveredModule('')
+    }
+  }, [hoveredModule, moduleLayers])
 
   // Placement history: one entry per discrete edit, one per macro drag (inspector edits included).
   useEffect(() => {
@@ -370,6 +413,8 @@ export function FloorplanCanvas({
     })
   }, [cellPackStore, moduleLayers, regionByPath, preparedCache, scene.die_bbox, lod])
 
+  const activeFocusModule = hoveredModule || selectedModule
+
   const cellHighlightLayers: CellHighlightLayer[] = useMemo(() => {
     if (!cellPackStore) return []
     return moduleLayers.flatMap(layer => {
@@ -378,11 +423,11 @@ export function FloorplanCanvas({
       return [{
         path: layer.path,
         color: layer.color,
-        focused: layer.path === selectedModule,
+        focused: layer.path === activeFocusModule,
         nodeIds,
       }]
     })
-  }, [cellPackStore, moduleLayers, selectedModule])
+  }, [cellPackStore, moduleLayers, activeFocusModule])
 
   const cellLegendItems = useMemo(() => {
     if (!cellPackStore) return []
@@ -393,70 +438,194 @@ export function FloorplanCanvas({
         layer,
         cellCount: entry.subtreeCellCount,
         areaUm2: entry.subtreeAreaUm2,
-        center: cellPackStore.centroidForPath(layer.path),
+        anchor: cellPackStore.anchorForPath(layer.path),
       }]
     })
   }, [cellPackStore, moduleLayers])
 
-  // Screen-space de-overlapped high-contrast pill callouts for selected cell-pack instances
-  const placedCellCallouts = useMemo(() => {
-    if (!cellPackStore || !showCellLabels || !cellLegendItems.length || !(k > 0)) return []
+  // Direct-on-core centered labels (ZERO crossing leader lines, tight local fit + zoom-adaptive culling)
+  const cellLabelLayout = useMemo(() => {
+    if (!cellPackStore || cellLabelMode === 'off' || !cellLegendItems.length || !(k > 0)) {
+      return { items: [], hiddenCount: 0 }
+    }
     const invK = 1 / k
     const W = stageSize.w
     const H = stageSize.h
     const pad = 8
-    const pillH = 22
-    const hasFocused = cellLegendItems.length > 1 && cellLegendItems.some(it => it.layer.path === selectedModule)
+    const pillH = 20
+    const sep = cellPackStore.index.hier_separator || '/'
+    const shortLabels = computeShortLabels(cellLegendItems.map(it => it.layer.path), sep)
+    const hasActiveFocus = cellLegendItems.length > 1 && cellLegendItems.some(it => it.layer.path === activeFocusModule)
+    const onlyFocus = cellLabelMode === 'focus'
 
-    const raw = cellLegendItems.flatMap(({ layer, center }) => {
-      if (!center) return []
-      const ax = (center[0] - vbX) * invK
-      const ay = (-center[1] - vbY) * invK
-      if (ax < -24 || ax > W + 24 || ay < -24 || ay > H + 24) return []
-      const pillW = Math.min(260, Math.max(58, layer.path.length * 7.2 + 26))
-      return [{
+    const makeCandidate = (
+      entry: (typeof cellLegendItems)[number],
+      useFullPath: boolean,
+    ) => {
+      const { layer, cellCount, areaUm2, anchor } = entry
+      if (!anchor) return null
+      const ax = (anchor.x - vbX) * invK
+      const ay = (-anchor.y - vbY) * invK
+      if (ax < -24 || ax > W + 24 || ay < -24 || ay > H + 24) return null
+      const [bx0, by0, bx1, by1] = anchor.bbox
+      const sbx0 = (bx0 - vbX) * invK
+      const sbx1 = (bx1 - vbX) * invK
+      const sby0 = (-by1 - vbY) * invK
+      const sby1 = (-by0 - vbY) * invK
+      const bwPx = Math.max(0, sbx1 - sbx0)
+      const bhPx = Math.max(0, sby1 - sby0)
+      const compact = bwPx < 36 && bhPx < 24
+      const label = useFullPath ? layer.path : (shortLabels.get(layer.path) || layer.path)
+      const maxW = useFullPath ? 260 : 168
+      const pillW = Math.min(maxW, Math.max(46, label.length * 6.8 + 22))
+      return {
         layer,
-        focused: layer.path === selectedModule,
-        dimmed: hasFocused && layer.path !== selectedModule,
+        label,
+        cellCount,
+        areaUm2,
+        selected: layer.path === selectedModule,
+        focused: layer.path === activeFocusModule,
+        hovered: layer.path === hoveredModule,
+        dimmed: hasActiveFocus && layer.path !== activeFocusModule,
         ax,
         ay,
+        sbx0,
+        sby0,
+        sbx1,
+        sby1,
+        compact,
         pillW,
-      }]
+      }
+    }
+
+    const candidates = cellLegendItems.flatMap(entry => {
+      if (onlyFocus && entry.layer.path !== activeFocusModule) return []
+      // Keep pill width & position stable across hover so hovering a canvas pill never jitters
+      const useFullPath = entry.layer.path === selectedModule || (onlyFocus && entry.layer.path === hoveredModule)
+      const cand = makeCandidate(entry, useFullPath)
+      return cand ? [cand] : []
     })
-    raw.sort((a, b) => (a.focused === b.focused ? a.ay - b.ay : a.focused ? -1 : 1))
+
+    // Stable priority: locked selection first, then cellCount descending (hover never shifts placed pills)
+    candidates.sort((a, b) => {
+      if (a.selected !== b.selected) return a.selected ? -1 : 1
+      return b.cellCount - a.cellCount
+    })
 
     const placedBoxes: { x0: number; y0: number; x1: number; y1: number }[] = []
     const overlaps = (x0: number, y0: number, x1: number, y1: number) =>
       placedBoxes.some(b => x0 < b.x1 && x1 > b.x0 && y0 < b.y1 && y1 > b.y0)
 
-    return raw.map(item => {
-      const { ax, ay, pillW } = item
-      // Offset away from centroid so pill never hides a compact/small instance's actual cells
-      const preferLeft = ax + 16 + pillW > W - pad
-      const preferBelow = ay - 14 - pillH < pad
-      const baseX = Math.max(pad, Math.min(W - pillW - pad, preferLeft ? ax - 16 - pillW : ax + 16))
-      const baseY = Math.max(pad, Math.min(H - pillH - pad, preferBelow ? ay + 14 : ay - 14 - pillH))
+    const items: Array<{
+      layer: ModuleLayer
+      label: string
+      cellCount: number
+      areaUm2: number
+      focused: boolean
+      hovered: boolean
+      dimmed: boolean
+      ax: number
+      ay: number
+      px: number
+      py: number
+      compact: boolean
+    }> = []
+    const placedPaths = new Set<string>()
+    let hiddenCount = 0
 
-      let px = baseX
-      let py = baseY
-      const step = pillH + 5
-      for (let attempt = 0; attempt < 16; attempt++) {
-        if (!overlaps(px - 2, py - 2, px + pillW + 2, py + pillH + 2)) break
-        const dir = attempt % 2 === 0 ? 1 : -1
-        const ring = Math.floor(attempt / 2) + 1
-        const candY = Math.max(pad, Math.min(H - pillH - pad, baseY + dir * ring * step))
-        if (!overlaps(px - 2, candY - 2, px + pillW + 2, candY + pillH + 2)) {
-          py = candY
+    const slotsFor = (
+      ax: number,
+      ay: number,
+      pillW: number,
+      compact: boolean,
+    ): [number, number][] => {
+      const clampX = (x: number) => Math.max(pad, Math.min(W - pillW - pad, x))
+      const clampY = (y: number) => Math.max(pad, Math.min(H - pillH - pad, y))
+      return compact
+        ? [
+            [clampX(ax - pillW / 2), clampY(ay - pillH - 6)],
+            [clampX(ax - pillW / 2), clampY(ay + 6)],
+            [clampX(ax + 7), clampY(ay - pillH / 2)],
+            [clampX(ax - pillW - 7), clampY(ay - pillH / 2)],
+          ]
+        : [
+            [clampX(ax - pillW / 2), clampY(ay - pillH / 2)],
+            [clampX(ax - pillW / 2), clampY(ay - pillH - 4)],
+            [clampX(ax - pillW / 2), clampY(ay + 4)],
+            [clampX(ax - pillW / 2 - 16), clampY(ay - pillH / 2)],
+            [clampX(ax - pillW / 2 + 16), clampY(ay - pillH / 2)],
+          ]
+    }
+
+    for (const item of candidates) {
+      const { ax, ay, pillW, compact, selected, sbx0, sby0, sbx1, sby1 } = item
+      const slots = slotsFor(ax, ay, pillW, compact)
+
+      let chosen: [number, number] | null = null
+      for (let si = 0; si < slots.length; si++) {
+        const [cx, cy] = slots[si]
+        if (!compact && si > 0 && (cx + pillW < sbx0 || cx > sbx1 || cy + pillH < sby0 || cy > sby1)) {
+          continue
+        }
+        if (!overlaps(cx - 3, cy - 3, cx + pillW + 3, cy + pillH + 3)) {
+          chosen = [cx, cy]
           break
         }
-        py = candY
       }
-      placedBoxes.push({ x0: px - 2, y0: py - 2, x1: px + pillW + 2, y1: py + pillH + 2 })
-      const cx = Math.max(px, Math.min(px + pillW, ax))
-      const cy = Math.max(py, Math.min(py + pillH, ay))
-      return { ...item, px, py, pillH, lx: cx, ly: cy }
-    })
-  }, [cellPackStore, showCellLabels, cellLegendItems, k, vbX, vbY, stageSize.w, stageSize.h, selectedModule])
+
+      if (!chosen) {
+        if (selected || onlyFocus) {
+          chosen = slots[0]
+        } else {
+          hiddenCount += 1
+          continue
+        }
+      }
+
+      const [px, py] = chosen
+      placedBoxes.push({ x0: px - 3, y0: py - 3, x1: px + pillW + 3, y1: py + pillH + 3 })
+      placedPaths.add(item.layer.path)
+      items.push({
+        layer: item.layer,
+        label: item.label,
+        cellCount: item.cellCount,
+        areaUm2: item.areaUm2,
+        focused: item.focused,
+        hovered: item.hovered,
+        dimmed: item.dimmed,
+        ax,
+        ay,
+        px,
+        py,
+        compact,
+      })
+    }
+
+    // If a legend-hovered instance was culled in crowded auto mode, reveal it on top at its real core
+    if (hoveredModule && !placedPaths.has(hoveredModule)) {
+      const entry = cellLegendItems.find(it => it.layer.path === hoveredModule)
+      const hovCand = entry ? makeCandidate(entry, true) : null
+      if (hovCand) {
+        const [px, py] = slotsFor(hovCand.ax, hovCand.ay, hovCand.pillW, hovCand.compact)[0]
+        items.push({
+          layer: hovCand.layer,
+          label: hovCand.label,
+          cellCount: hovCand.cellCount,
+          areaUm2: hovCand.areaUm2,
+          focused: true,
+          hovered: true,
+          dimmed: false,
+          ax: hovCand.ax,
+          ay: hovCand.ay,
+          px,
+          py,
+          compact: hovCand.compact,
+        })
+      }
+    }
+
+    return { items, hiddenCount }
+  }, [cellPackStore, cellLabelMode, cellLegendItems, k, vbX, vbY, stageSize.w, stageSize.h, activeFocusModule, hoveredModule, selectedModule])
 
   useEffect(() => {
     return () => {
@@ -621,11 +790,14 @@ export function FloorplanCanvas({
     zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, (e.clientX - rect.left) / Math.max(rect.width, 1), (e.clientY - rect.top) / Math.max(rect.height, 1))
   }
   useEffect(() => {
-    const svg = svgRef.current
-    if (!svg) return
-    const handler = (e: globalThis.WheelEvent) => wheelRef.current(e)
-    svg.addEventListener('wheel', handler, { passive: false })
-    return () => svg.removeEventListener('wheel', handler)
+    const stage = stageRef.current
+    if (!stage) return
+    const handler = (e: globalThis.WheelEvent) => {
+      if ((e.target as Element | null)?.closest('.fp-mod-legend')) return
+      wheelRef.current(e)
+    }
+    stage.addEventListener('wheel', handler, { passive: false })
+    return () => stage.removeEventListener('wheel', handler)
   }, [])
 
   function currentSelection(): Set<string> {
@@ -1649,39 +1821,33 @@ export function FloorplanCanvas({
         {cellPackStore ? (
           <>
             <canvas key="cell-gl" ref={cellGlCanvasRef} className="fp-detail-canvas fp-cell-gl-canvas" aria-hidden="true" />
-            {placedCellCallouts.length > 0 && (
-              <>
-                <svg
-                  className="fp-cell-label-overlay"
-                  viewBox={`0 0 ${stageSize.w} ${stageSize.h}`}
-                  preserveAspectRatio="none"
-                  aria-hidden="true"
-                >
-                  {placedCellCallouts.map(({ layer, focused, dimmed, ax, ay, lx, ly }) => (
-                    <g
-                      key={`cell-lead-${layer.path}`}
-                      className={`fp-cell-leader${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
-                      style={{ color: layer.color }}
-                    >
-                      <line x1={ax} y1={ay} x2={lx} y2={ly} className="fp-cell-leader-halo" />
-                      <line x1={ax} y1={ay} x2={lx} y2={ly} className="fp-cell-leader-line" />
-                      <circle cx={ax} cy={ay} r={focused ? 4.5 : 3.5} />
-                    </g>
-                  ))}
-                </svg>
-                <div className="fp-cell-pill-layer" aria-hidden="true">
-                  {placedCellCallouts.map(({ layer, focused, dimmed, px: lx, py: ly }) => (
-                    <div
-                      key={`cell-pill-${layer.path}`}
+            {cellLabelLayout.items.length > 0 && (
+              <div className={`fp-cell-pill-layer${tool !== 'inspect' ? ' is-passthrough' : ''}`}>
+                {cellLabelLayout.items.map(({ layer, label, cellCount, areaUm2, focused, hovered: isHov, dimmed, ax, ay, px: lx, py: ly, compact }) => (
+                  <div key={`cell-lbl-${layer.path}`}>
+                    {(compact || isHov) && (
+                      <span
+                        className={`fp-cell-anchor-dot${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
+                        style={{ left: ax, top: ay, color: layer.color }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <button
+                      type="button"
                       className={`fp-cell-pill fp-mod-marker${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
                       style={{ left: lx, top: ly, borderLeftColor: layer.color, ...(focused ? { borderColor: layer.color } : {}) }}
+                      title={`${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조/해제)`}
+                      onMouseDown={e => e.stopPropagation()}
+                      onMouseEnter={() => setHoveredModule(layer.path)}
+                      onMouseLeave={() => setHoveredModule(prev => (prev === layer.path ? '' : prev))}
+                      onClick={() => onFocusModule(layer.path === selectedModule && cellLegendItems.length > 1 ? '' : layer.path)}
                     >
-                      <i style={{ background: layer.color }} />
-                      <span>{layer.path}</span>
-                    </div>
-                  ))}
-                </div>
-              </>
+                      <i style={{ background: layer.color }} aria-hidden="true" />
+                      <span>{label}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
           </>
         ) : (
@@ -1694,16 +1860,25 @@ export function FloorplanCanvas({
           cellLegendItems.length > 0 && (
             <div className="fp-mod-legend" aria-label="표시 중인 Instance 위치">
               <div className="fp-mod-legend-head">
-                <span>Instance 배치 <b>{cellLegendItems.length}</b></span>
-                <button
-                  type="button"
-                  className={`fp-legend-chip${showCellLabels ? ' is-on' : ''}`}
-                  aria-pressed={showCellLabels}
-                  title="도면 위 Instance 이름 배지 표시/숨기기"
-                  onClick={() => setShowCellLabels(v => !v)}
-                >
-                  라벨
-                </button>
+                <span>Instance <b>{cellLegendItems.length}</b></span>
+                <div className="fp-label-seg" role="group" aria-label="도면 라벨 표시 모드">
+                  {([
+                    ['auto', '자동', '겹치지 않는 라벨만 실제 셀 중심에 직접 표시 (줌인 시 자동 추가)'],
+                    ['focus', '선택', '선택하거나 마우스를 올린 Instance 라벨만 표시'],
+                    ['off', '끔', '도면 라벨 숨김'],
+                  ] as const).map(([mode, text, tip]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={cellLabelMode === mode ? 'is-on' : undefined}
+                      aria-pressed={cellLabelMode === mode}
+                      title={tip}
+                      onClick={() => setCellLabelMode(mode)}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
               </div>
               <label className="fp-legend-opacity" title="셀 하이라이트 투명도 조절">
                 <span>투명도</span>
@@ -1717,11 +1892,20 @@ export function FloorplanCanvas({
                 />
                 <b>{Math.round(cellOpacity * 100)}%</b>
               </label>
+              {cellLabelMode === 'auto' && cellLabelLayout.hiddenCount > 0 && (
+                <div className="fp-legend-cull-note">겹치는 라벨 {cellLabelLayout.hiddenCount}개 생략 · 줌인 또는 항목 hover 시 표시</div>
+              )}
               {cellLegendItems.map(({ layer, cellCount, areaUm2 }) => {
                 const isFocused = layer.path === selectedModule
-                const tip = `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)} (클릭: 단독 강조/해제)`
+                const isHovered = layer.path === hoveredModule
+                const tip = `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)} (hover: 위치 강조 · 클릭: 단독 고정/해제)`
                 return (
-                  <div key={layer.path} className={`fp-mod-legend-row${isFocused ? ' is-focused' : ''}`}>
+                  <div
+                    key={layer.path}
+                    className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}`}
+                    onMouseEnter={() => setHoveredModule(layer.path)}
+                    onMouseLeave={() => setHoveredModule(prev => (prev === layer.path ? '' : prev))}
+                  >
                     <button
                       type="button"
                       className="fp-mod-legend-name"

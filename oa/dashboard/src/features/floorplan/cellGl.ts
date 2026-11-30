@@ -567,12 +567,13 @@ export class CellPlacementRenderer {
     let anyCoverageDrawn = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 0.65))
     const hasFocused = layers.length > 1 && layers.some(l => l.focused)
+    const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
 
-    for (const layer of layers) {
+    for (const layer of orderedLayers) {
       if (!layer.nodeIds.length) continue
       const [cr, cg, cb] = hexToRgb(layer.color)
       const opacity = hasFocused
-        ? (layer.focused ? Math.min(0.95, userOpacity * 1.18) : Math.max(0.12, userOpacity * 0.42))
+        ? (layer.focused ? Math.min(0.96, userOpacity * 1.24) : Math.max(0.08, userOpacity * 0.22))
         : userOpacity
 
       let useCellChunks = false
@@ -718,14 +719,15 @@ export class CellPlacementRenderer {
     let drawnCells = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 0.65))
     const hasFocused = layers.length > 1 && layers.some(l => l.focused)
-    for (const layer of layers) {
+    const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
+    for (const layer of orderedLayers) {
       if (!layer.nodeIds.length) continue
       const [cr, cg, cb] = hexToRgb(layer.color)
       const r8 = Math.round(cr * 255)
       const g8 = Math.round(cg * 255)
       const b8 = Math.round(cb * 255)
       const layerOpacity = hasFocused
-        ? (layer.focused ? Math.min(0.95, userOpacity * 1.18) : Math.max(0.12, userOpacity * 0.42))
+        ? (layer.focused ? Math.min(0.96, userOpacity * 1.24) : Math.max(0.08, userOpacity * 0.22))
         : userOpacity
 
       let useCells = false

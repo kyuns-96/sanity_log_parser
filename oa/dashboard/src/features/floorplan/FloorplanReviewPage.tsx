@@ -263,10 +263,11 @@ export default function FloorplanReviewPage() {
     if (moduleLayers.some(l => l.path === path)) {
       const rest = moduleLayers.filter(l => l.path !== path)
       setModuleLayers(rest)
-      if (selectedModule === path) setSelectedModule(rest[rest.length - 1]?.path || '')
+      if (selectedModule === path) setSelectedModule('')
     } else {
       addModuleLayer(path)
-      setSelectedModule(path)
+      // Keep multi-instance comparisons equal-brightness; users hover/click a legend row or pill to isolate one
+      setSelectedModule('')
     }
   }
 
@@ -295,7 +296,7 @@ export default function FloorplanReviewPage() {
       setSelectedModule('')
     } else {
       setModuleLayers(targets.map((t, idx) => ({ path: t.node.path, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })))
-      setSelectedModule(targets[0].node.path)
+      setSelectedModule('')
     }
   }
 
