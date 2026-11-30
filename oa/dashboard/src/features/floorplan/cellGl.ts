@@ -34,6 +34,7 @@ export interface CellRenderParams {
   vbW: number
   vbH: number
   k: number
+  baseOpacity?: number
   layers: CellHighlightLayer[]
   onDataReady: () => void
 }
@@ -564,11 +565,15 @@ export class CellPlacementRenderer {
 
     let anyCellsDrawn = false
     let anyCoverageDrawn = false
+    const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 0.65))
+    const hasFocused = layers.length > 1 && layers.some(l => l.focused)
 
     for (const layer of layers) {
       if (!layer.nodeIds.length) continue
       const [cr, cg, cb] = hexToRgb(layer.color)
-      const opacity = layer.focused ? 0.86 : 0.72
+      const opacity = hasFocused
+        ? (layer.focused ? Math.min(0.95, userOpacity * 1.18) : Math.max(0.12, userOpacity * 0.42))
+        : userOpacity
 
       let useCellChunks = false
       let decodedChunks: DecodedChunkBlock[] = []
@@ -661,7 +666,7 @@ export class CellPlacementRenderer {
         gl.uniform4f(this.uCellBorder.vb, vbX, vbY, vbW, vbH)
         gl.uniform2f(this.uCellBorder.viewportPx, fbW, fbH)
         gl.uniform3f(this.uCellBorder.color, cr, cg, cb)
-        gl.uniform1f(this.uCellBorder.alpha, layer.focused ? 0.92 : 0.78)
+        gl.uniform1f(this.uCellBorder.alpha, hasFocused && !layer.focused ? Math.max(0.22, opacity * 1.1) : Math.min(0.92, opacity + 0.18))
         gl.uniform1f(this.uCellBorder.borderPx, Math.max(1.0, dpr))
 
         for (const ch of decodedChunks) {
@@ -711,12 +716,17 @@ export class CellPlacementRenderer {
     const drawBorders = this.avgCellHeightUm * invK >= 4.0
 
     let drawnCells = false
+    const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 0.65))
+    const hasFocused = layers.length > 1 && layers.some(l => l.focused)
     for (const layer of layers) {
       if (!layer.nodeIds.length) continue
       const [cr, cg, cb] = hexToRgb(layer.color)
       const r8 = Math.round(cr * 255)
       const g8 = Math.round(cg * 255)
       const b8 = Math.round(cb * 255)
+      const layerOpacity = hasFocused
+        ? (layer.focused ? Math.min(0.95, userOpacity * 1.18) : Math.max(0.12, userOpacity * 0.42))
+        : userOpacity
 
       let useCells = false
       let decodedChunks: DecodedChunkBlock[] = []
@@ -731,8 +741,8 @@ export class CellPlacementRenderer {
 
       if (useCells) {
         drawnCells = true
-        ctx.fillStyle = `rgba(${r8},${g8},${b8},${layer.focused ? 0.78 : 0.64})`
-        ctx.strokeStyle = `rgba(${Math.round(r8 * 0.56)},${Math.round(g8 * 0.56)},${Math.round(b8 * 0.56)},0.85)`
+        ctx.fillStyle = `rgba(${r8},${g8},${b8},${layerOpacity})`
+        ctx.strokeStyle = `rgba(${Math.round(r8 * 0.56)},${Math.round(g8 * 0.56)},${Math.round(b8 * 0.56)},${Math.min(0.9, layerOpacity + 0.16)})`
         ctx.lineWidth = 1
         for (const ch of decodedChunks) {
           const origX = (dx0 + ch.cx * spanX) * invDbu
@@ -764,7 +774,7 @@ export class CellPlacementRenderer {
           const octx = off.getContext('2d')
           if (!octx) continue
           const img = octx.createImageData(cov.bw, cov.bh)
-          const baseOp = layer.focused ? 0.85 : 0.72
+          const baseOp = layerOpacity
           for (let py = 0; py < cov.bh; py++) {
             // Flip row vertically (cov row 0 = bottom CAD y -> canvas row bh - 1)
             const dstRow = (cov.bh - 1 - py) * cov.bw

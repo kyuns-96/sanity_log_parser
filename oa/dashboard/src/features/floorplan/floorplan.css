@@ -242,6 +242,21 @@
 .fp-lod-badge b { color: inherit; font-weight: 600; }
 .fp-detail-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .fp-cell-label-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; display: block; }
+.fp-cell-leader-halo { stroke: var(--fp-die); stroke-width: 3.5px; stroke-linecap: round; opacity: 0.9; }
+.fp-cell-leader-line { stroke: currentColor; stroke-width: 1.5px; stroke-linecap: round; }
+.fp-cell-leader circle { fill: currentColor; stroke: var(--fp-die); stroke-width: 1.75px; }
+.fp-cell-leader.is-dimmed { opacity: 0.45; }
+.fp-cell-pill-layer { position: absolute; inset: 0; pointer-events: none; z-index: 5; overflow: hidden; }
+.fp-cell-pill { position: absolute; display: inline-flex; align-items: center; gap: 6px; height: 22px; max-width: 260px; padding: 0 8px 0 6px; border: 1px solid var(--line); border-left-width: 3.5px; border-radius: 5px; background: color-mix(in srgb, var(--surface) 94%, transparent); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-caption); font-weight: 600; line-height: 1; white-space: nowrap; box-shadow: 0 2px 8px rgb(15 23 42 / 18%), 0 1px 2px rgb(15 23 42 / 10%); }
+.fp-cell-pill i { flex: none; width: 7px; height: 7px; border-radius: 999px; }
+.fp-cell-pill span { overflow: hidden; text-overflow: ellipsis; }
+.fp-cell-pill.is-focused { box-shadow: 0 3px 12px rgb(15 23 42 / 26%), 0 0 0 1px var(--fp-die); font-weight: 700; }
+.fp-cell-pill.is-dimmed { opacity: 0.56; }
+.fp-legend-chip { margin-left: auto; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--text-muted); font-size: var(--text-micro); font-weight: 600; cursor: pointer; }
+.fp-legend-chip.is-on { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
+.fp-legend-opacity { display: flex; align-items: center; gap: 7px; padding: 3px 6px 5px; border-bottom: 1px solid var(--line-soft); margin-bottom: 3px; font-size: var(--text-micro); color: var(--text-muted); }
+.fp-legend-opacity input[type="range"] { flex: 1; height: 4px; accent-color: var(--accent); cursor: pointer; }
+.fp-legend-opacity b { font-family: var(--font-mono); font-weight: 600; color: var(--ink); min-width: 3.5ch; text-align: right; }
 
 /* ── Inspector ────────────────────────────────────────────── */
 .fp-macro-editor { display: flex; flex-direction: column; gap: 7px; padding-top: 4px; border-top: 1px dashed var(--border); }

@@ -230,6 +230,8 @@ export function FloorplanCanvas({
   const cellRendererRef = useRef<CellPlacementRenderer | null>(null)
   const [cellPackRev, setCellPackRev] = useState(0)
   const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
+  const [cellOpacity, setCellOpacity] = useState(0.62)
+  const [showCellLabels, setShowCellLabels] = useState(true)
   const panelRef = useRef<HTMLDivElement>(null)
   const marqueeRef = useRef<HTMLDivElement>(null)
   const spaceRef = useRef(false)
@@ -396,6 +398,66 @@ export function FloorplanCanvas({
     })
   }, [cellPackStore, moduleLayers])
 
+  // Screen-space de-overlapped high-contrast pill callouts for selected cell-pack instances
+  const placedCellCallouts = useMemo(() => {
+    if (!cellPackStore || !showCellLabels || !cellLegendItems.length || !(k > 0)) return []
+    const invK = 1 / k
+    const W = stageSize.w
+    const H = stageSize.h
+    const pad = 8
+    const pillH = 22
+    const hasFocused = cellLegendItems.length > 1 && cellLegendItems.some(it => it.layer.path === selectedModule)
+
+    const raw = cellLegendItems.flatMap(({ layer, center }) => {
+      if (!center) return []
+      const ax = (center[0] - vbX) * invK
+      const ay = (-center[1] - vbY) * invK
+      if (ax < -24 || ax > W + 24 || ay < -24 || ay > H + 24) return []
+      const pillW = Math.min(260, Math.max(58, layer.path.length * 7.2 + 26))
+      return [{
+        layer,
+        focused: layer.path === selectedModule,
+        dimmed: hasFocused && layer.path !== selectedModule,
+        ax,
+        ay,
+        pillW,
+      }]
+    })
+    raw.sort((a, b) => (a.focused === b.focused ? a.ay - b.ay : a.focused ? -1 : 1))
+
+    const placedBoxes: { x0: number; y0: number; x1: number; y1: number }[] = []
+    const overlaps = (x0: number, y0: number, x1: number, y1: number) =>
+      placedBoxes.some(b => x0 < b.x1 && x1 > b.x0 && y0 < b.y1 && y1 > b.y0)
+
+    return raw.map(item => {
+      const { ax, ay, pillW } = item
+      // Offset away from centroid so pill never hides a compact/small instance's actual cells
+      const preferLeft = ax + 16 + pillW > W - pad
+      const preferBelow = ay - 14 - pillH < pad
+      const baseX = Math.max(pad, Math.min(W - pillW - pad, preferLeft ? ax - 16 - pillW : ax + 16))
+      const baseY = Math.max(pad, Math.min(H - pillH - pad, preferBelow ? ay + 14 : ay - 14 - pillH))
+
+      let px = baseX
+      let py = baseY
+      const step = pillH + 5
+      for (let attempt = 0; attempt < 16; attempt++) {
+        if (!overlaps(px - 2, py - 2, px + pillW + 2, py + pillH + 2)) break
+        const dir = attempt % 2 === 0 ? 1 : -1
+        const ring = Math.floor(attempt / 2) + 1
+        const candY = Math.max(pad, Math.min(H - pillH - pad, baseY + dir * ring * step))
+        if (!overlaps(px - 2, candY - 2, px + pillW + 2, candY + pillH + 2)) {
+          py = candY
+          break
+        }
+        py = candY
+      }
+      placedBoxes.push({ x0: px - 2, y0: py - 2, x1: px + pillW + 2, y1: py + pillH + 2 })
+      const cx = Math.max(px, Math.min(px + pillW, ax))
+      const cy = Math.max(py, Math.min(py + pillH, ay))
+      return { ...item, px, py, pillH, lx: cx, ly: cy }
+    })
+  }, [cellPackStore, showCellLabels, cellLegendItems, k, vbX, vbY, stageSize.w, stageSize.h, selectedModule])
+
   useEffect(() => {
     return () => {
       cellRendererRef.current?.dispose()
@@ -424,11 +486,12 @@ export function FloorplanCanvas({
       vbW,
       vbH,
       k,
+      baseOpacity: cellOpacity,
       layers: cellHighlightLayers,
       onDataReady: () => setCellPackRev(v => v + 1),
     })
     setCellRenderMode(prev => (prev === mode ? prev : mode))
-  }, [cellPackStore, cellPackRev, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, k, cellHighlightLayers])
+  }, [cellPackStore, cellPackRev, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, k, cellOpacity, cellHighlightLayers])
 
   // Legacy 102 fallback canvas when `cellPackStore` is absent (pre-103 DB scenes)
   useLayoutEffect(() => {
@@ -1586,28 +1649,39 @@ export function FloorplanCanvas({
         {cellPackStore ? (
           <>
             <canvas key="cell-gl" ref={cellGlCanvasRef} className="fp-detail-canvas fp-cell-gl-canvas" aria-hidden="true" />
-            {cellLegendItems.length > 0 && (
-              <svg
-                className="fp-cell-label-overlay"
-                viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                {cellLegendItems.map(({ layer, center }) => {
-                  if (!center) return null
-                  return (
+            {placedCellCallouts.length > 0 && (
+              <>
+                <svg
+                  className="fp-cell-label-overlay"
+                  viewBox={`0 0 ${stageSize.w} ${stageSize.h}`}
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  {placedCellCallouts.map(({ layer, focused, dimmed, ax, ay, lx, ly }) => (
                     <g
-                      key={`cell-mod-${layer.path}`}
-                      transform={screen(center[0], -center[1])}
-                      className={`fp-mod-marker${layer.path === selectedModule ? ' is-focused' : ''}`}
+                      key={`cell-lead-${layer.path}`}
+                      className={`fp-cell-leader${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
                       style={{ color: layer.color }}
                     >
-                      <circle r={4} />
-                      <text x={9} y={4}>{layer.path}</text>
+                      <line x1={ax} y1={ay} x2={lx} y2={ly} className="fp-cell-leader-halo" />
+                      <line x1={ax} y1={ay} x2={lx} y2={ly} className="fp-cell-leader-line" />
+                      <circle cx={ax} cy={ay} r={focused ? 4.5 : 3.5} />
                     </g>
-                  )
-                })}
-              </svg>
+                  ))}
+                </svg>
+                <div className="fp-cell-pill-layer" aria-hidden="true">
+                  {placedCellCallouts.map(({ layer, focused, dimmed, px: lx, py: ly }) => (
+                    <div
+                      key={`cell-pill-${layer.path}`}
+                      className={`fp-cell-pill fp-mod-marker${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
+                      style={{ left: lx, top: ly, borderLeftColor: layer.color, ...(focused ? { borderColor: layer.color } : {}) }}
+                    >
+                      <i style={{ background: layer.color }} />
+                      <span>{layer.path}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
           </>
         ) : (
@@ -1619,12 +1693,41 @@ export function FloorplanCanvas({
         {cellPackStore ? (
           cellLegendItems.length > 0 && (
             <div className="fp-mod-legend" aria-label="표시 중인 Instance 위치">
-              <div className="fp-mod-legend-head">Instance 배치<span>{cellLegendItems.length}</span></div>
+              <div className="fp-mod-legend-head">
+                <span>Instance 배치 <b>{cellLegendItems.length}</b></span>
+                <button
+                  type="button"
+                  className={`fp-legend-chip${showCellLabels ? ' is-on' : ''}`}
+                  aria-pressed={showCellLabels}
+                  title="도면 위 Instance 이름 배지 표시/숨기기"
+                  onClick={() => setShowCellLabels(v => !v)}
+                >
+                  라벨
+                </button>
+              </div>
+              <label className="fp-legend-opacity" title="셀 하이라이트 투명도 조절">
+                <span>투명도</span>
+                <input
+                  type="range"
+                  min={20}
+                  max={100}
+                  step={5}
+                  value={Math.round(cellOpacity * 100)}
+                  onChange={e => setCellOpacity(Number(e.target.value) / 100)}
+                />
+                <b>{Math.round(cellOpacity * 100)}%</b>
+              </label>
               {cellLegendItems.map(({ layer, cellCount, areaUm2 }) => {
-                const tip = `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)}`
+                const isFocused = layer.path === selectedModule
+                const tip = `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)} (클릭: 단독 강조/해제)`
                 return (
-                  <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}`}>
-                    <button type="button" className="fp-mod-legend-name" title={tip} onClick={() => onFocusModule(layer.path)}>
+                  <div key={layer.path} className={`fp-mod-legend-row${isFocused ? ' is-focused' : ''}`}>
+                    <button
+                      type="button"
+                      className="fp-mod-legend-name"
+                      title={tip}
+                      onClick={() => onFocusModule(isFocused && cellLegendItems.length > 1 ? '' : layer.path)}
+                    >
                       <i style={{ background: layer.color }} aria-hidden="true" />
                       <span>{layer.path}</span>
                       <small>{cellCount.toLocaleString()} · {formatArea(areaUm2)}</small>
