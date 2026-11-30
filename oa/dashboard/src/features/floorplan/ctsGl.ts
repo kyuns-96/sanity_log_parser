@@ -1,23 +1,20 @@
 /**
- * Hardware-accelerated WebGL2 EDA Clock Tree Overlay Renderer (with Canvas2D fallback).
+ * Clean EDA-style WebGL2 Clock Tree Overlay Renderer (with Canvas2D fallback) +
+ * Marching-Squares Sink Region Contour Builder.
  *
- * Renders directly onto the physical Floorplan canvas with `preserveDrawingBuffer: true` so
- * live pan/zoom AND Confluence auto-capture both show crystal-clear clock visuals:
- *   1. FULL Clock Routing segments (Trunk/Branch + Leaf + NDR/Shield) as instanced oriented quads
- *      with zoom-adaptive pixel widths — colored by Metal Layer, Depth, Clock, or Trunk/Leaf.
- *   2. Clock Sink-Pins (FF / Latch / Macro CLK) as instanced SDF glyphs — colored by Depth,
- *      Latency (Insertion Delay ps), Skew (early/late), Slew, Clock domain, or Bound violation.
- *   3. Clock Tree Cells (Root ◆, ICG ⬡, MUX/DIV ⏢, BUF/INV ▶) as crisp SDF symbols colored by Depth
- *      or Latency, with subtree isolation and selection rings for Schematic ↔ Layout cross-probing.
+ * Visual design (uncluttered, sink-outline-first):
+ *   1. Sink Cells (`sinkDisplay === 'cell_outline'`, default): crisp hollow/lightly-tinted
+ *      rectangular standard-cell outlines colored by Depth, Clock, Latency, Skew, Slew, or Bound.
+ *      Zero cartoon dots, triangles, hexagons, or concentric bullseye rings.
+ *      Hard Macro CLK sinks are highlighted directly on the macro's own outline in FloorplanCanvas.
+ *   2. Sink Region Contours (`sinkDisplay === 'contour'`): clean outer contour polygons wrapping
+ *      each Depth / Clock / Timing-band / Bound sink cluster (`computeCtsSinkContours`).
+ *   3. Optional Clock Cells (`showClockCells`, default OFF): crisp white-filled outlined cell boxes.
+ *   4. Optional Clock Routing (`showTrunkRoutes` / `showLeafRoutes`, default OFF): clean thin wires.
  */
 
 import {
   CTS_NO_BOUND,
-  CTS_ROLE_BUF,
-  CTS_ROLE_DIV,
-  CTS_ROLE_ICG,
-  CTS_ROLE_INV,
-  CTS_ROLE_MUX,
   CTS_ROLE_ROOT,
   CTS_ROUTE_FLAG_LEAF,
   CTS_ROUTE_FLAG_NDR,
@@ -49,6 +46,16 @@ export interface CtsRenderParams {
   hoveredNodeId: number | null
 }
 
+export interface CtsSinkContourLayer {
+  key: string
+  label: string
+  color: string
+  pathD: string
+  sinkCount: number
+  emphasized: boolean
+  dimmed: boolean
+}
+
 function hexToRgb(hex: string): [number, number, number] {
   const c = hex.replace('#', '')
   if (c.length >= 6) {
@@ -57,9 +64,359 @@ function hexToRgb(hex: string): [number, number, number] {
   return [0.15, 0.45, 0.88]
 }
 
+function rgbToHex(rgb: [number, number, number]): string {
+  const h = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0')
+  return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`
+}
+
+/** Shared timing-range helper used by cell outlines, macro outlines, and contours. */
+export function resolveCtsTimingBounds(store: CtsPackStore, clockId: number | null): {
+  minLat: number
+  latSpan: number
+  maxAbsSkew: number
+  maxSlew: number
+} {
+  const activeClocks = clockId === null
+    ? store.index.clocks
+    : store.index.clocks.filter(c => c.id === clockId)
+  let minLat = Infinity
+  let maxLat = -Infinity
+  let maxAbsSkew = 20
+  let maxSlew = 40
+  for (const c of activeClocks) {
+    if (c.min_latency_ps !== null && c.min_latency_ps < minLat) minLat = c.min_latency_ps
+    if (c.max_latency_ps !== null && c.max_latency_ps > maxLat) maxLat = c.max_latency_ps
+    if (c.global_skew_ps !== null && c.global_skew_ps * 0.6 > maxAbsSkew) maxAbsSkew = c.global_skew_ps * 0.6
+    if (c.max_slew_ps !== null && c.max_slew_ps > maxSlew) maxSlew = c.max_slew_ps
+  }
+  if (!Number.isFinite(minLat) || !Number.isFinite(maxLat) || maxLat <= minLat) {
+    minLat = 0
+    maxLat = 100
+  }
+  return { minLat, latSpan: Math.max(1, maxLat - minLat), maxAbsSkew, maxSlew }
+}
+
+/** Resolve crisp CTS color hex for a single sink or Hard Macro CLK pin. */
+export function resolveCtsSinkColorHex(
+  store: CtsPackStore,
+  view: CtsViewState,
+  opts: {
+    clockId: number
+    depth: number
+    arrivalPs: number | null
+    skewPs: number | null
+    slewPs: number | null
+    boundId: number
+    outOfBound: boolean
+  },
+): string {
+  const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, view.clockId)
+  if (view.colorBy === 'latency' && opts.arrivalPs !== null && Number.isFinite(opts.arrivalPs)) {
+    return rgbToHex(spectrumRgb((opts.arrivalPs - minLat) / latSpan))
+  }
+  if (view.colorBy === 'skew' && opts.skewPs !== null && Number.isFinite(opts.skewPs)) {
+    return rgbToHex(divergingSkewRgb(opts.skewPs / maxAbsSkew))
+  }
+  if (view.colorBy === 'slew' && opts.slewPs !== null && opts.slewPs > 0) {
+    return rgbToHex(spectrumRgb(opts.slewPs / Math.max(1, maxSlew)))
+  }
+  if (view.colorBy === 'clock') {
+    return clockColorHex(opts.clockId)
+  }
+  if (view.colorBy === 'bound') {
+    if (opts.outOfBound) return '#dc2626'
+    if (opts.boundId === CTS_NO_BOUND) return '#94a3b8'
+    return clockColorHex(opts.boundId)
+  }
+  return depthColorHex(opts.depth)
+}
+
+// ── Marching-Squares Sink Region Contour Extractor (`sinkDisplay === 'contour'`) ──
+
+function extractContourPathD(
+  grid: Float32Array,
+  nx: number,
+  ny: number,
+  x0: number,
+  y0: number,
+  dx: number,
+  dy: number,
+  threshold: number,
+): string {
+  // Segment stitching from marching squares on cell-centered scalar field
+  const segs: [number, number, number, number][] = []
+  const interp = (a: number, b: number) => {
+    const den = b - a
+    if (Math.abs(den) < 1e-6) return 0.5
+    return Math.max(0.02, Math.min(0.98, (threshold - a) / den))
+  }
+
+  for (let gy = 0; gy < ny - 1; gy++) {
+    const row0 = gy * nx
+    const row1 = (gy + 1) * nx
+    for (let gx = 0; gx < nx - 1; gx++) {
+      const v00 = grid[row0 + gx]
+      const v10 = grid[row0 + gx + 1]
+      const v11 = grid[row1 + gx + 1]
+      const v01 = grid[row1 + gx]
+      const mask =
+        (v00 >= threshold ? 1 : 0) |
+        (v10 >= threshold ? 2 : 0) |
+        (v11 >= threshold ? 4 : 0) |
+        (v01 >= threshold ? 8 : 0)
+      if (mask === 0 || mask === 15) continue
+
+      const bx = x0 + (gx + 0.5) * dx
+      const by = y0 + (gy + 0.5) * dy
+      // Edge midpoints: 0=bottom(v00-v10), 1=right(v10-v11), 2=top(v01-v11), 3=left(v00-v01)
+      const pt = (edge: number): [number, number] => {
+        if (edge === 0) return [bx + interp(v00, v10) * dx, by]
+        if (edge === 1) return [bx + dx, by + interp(v10, v11) * dy]
+        if (edge === 2) return [bx + interp(v01, v11) * dx, by + dy]
+        return [bx, by + interp(v00, v01) * dy]
+      }
+
+      const addPair = (eA: number, eB: number) => {
+        const a = pt(eA)
+        const b = pt(eB)
+        segs.push([a[0], a[1], b[0], b[1]])
+      }
+
+      switch (mask) {
+        case 1: case 14: addPair(3, 0); break
+        case 2: case 13: addPair(0, 1); break
+        case 3: case 12: addPair(3, 1); break
+        case 4: case 11: addPair(1, 2); break
+        case 5: {
+          const avg = 0.25 * (v00 + v10 + v11 + v01)
+          if (avg >= threshold) { addPair(3, 2); addPair(0, 1) }
+          else { addPair(3, 0); addPair(1, 2) }
+          break
+        }
+        case 6: case 9: addPair(0, 2); break
+        case 7: case 8: addPair(3, 2); break
+        case 10: {
+          const avg = 0.25 * (v00 + v10 + v11 + v01)
+          if (avg >= threshold) { addPair(3, 0); addPair(1, 2) }
+          else { addPair(3, 2); addPair(0, 1) }
+          break
+        }
+      }
+    }
+  }
+  if (segs.length === 0) return ''
+
+  // Stitch connected segments into clean closed polylines
+  const keyOf = (x: number, y: number) => `${Math.round(x * 10)},${Math.round(y * 10)}`
+  const adj = new Map<string, number[]>()
+  for (let i = 0; i < segs.length; i++) {
+    const k0 = keyOf(segs[i][0], segs[i][1])
+    const k1 = keyOf(segs[i][2], segs[i][3])
+    const l0 = adj.get(k0); if (l0) l0.push(i); else adj.set(k0, [i])
+    const l1 = adj.get(k1); if (l1) l1.push(i); else adj.set(k1, [i])
+  }
+
+  const used = new Uint8Array(segs.length)
+  const parts: string[] = []
+
+  for (let i = 0; i < segs.length; i++) {
+    if (used[i]) continue
+    used[i] = 1
+    const chain: [number, number][] = [[segs[i][0], segs[i][1]], [segs[i][2], segs[i][3]]]
+    // Extend forward
+    for (let guard = 0; guard < 2048; guard++) {
+      const tail = chain[chain.length - 1]
+      const list = adj.get(keyOf(tail[0], tail[1]))
+      if (!list) break
+      let nextIdx = -1
+      for (const idx of list) {
+        if (!used[idx]) { nextIdx = idx; break }
+      }
+      if (nextIdx < 0) break
+      used[nextIdx] = 1
+      const s = segs[nextIdx]
+      const kTail = keyOf(tail[0], tail[1])
+      if (keyOf(s[0], s[1]) === kTail) chain.push([s[2], s[3]])
+      else chain.push([s[0], s[1]])
+      if (keyOf(chain[chain.length - 1][0], chain[chain.length - 1][1]) === keyOf(chain[0][0], chain[0][1])) break
+    }
+    if (chain.length < 3) continue
+    // SVG uses y = -CAD_y
+    const d = chain.map(([cx, cy], idx) => `${idx === 0 ? 'M' : 'L'}${cx.toFixed(1)},${(-cy).toFixed(1)}`).join(' ')
+    parts.push(`${d} Z`)
+  }
+  return parts.join(' ')
+}
+
+/** Build crisp vector outer contour outlines wrapping each sink group (Depth / Clock / Bound / Timing band). */
+export function computeCtsSinkContours(
+  store: CtsPackStore,
+  view: CtsViewState,
+  dieBbox: [number, number, number, number],
+  subtreeNodeIds: Set<number> | null,
+): CtsSinkContourLayer[] {
+  if (!view.enabled || !view.showSinks) return []
+  const s = store.sinks
+  if (s.count === 0) return []
+
+  const [bx0, by0, bx1, by1] = dieBbox
+  const spanX = Math.max(1, bx1 - bx0)
+  const spanY = Math.max(1, by1 - by0)
+  const padX = spanX * 0.04
+  const padY = spanY * 0.04
+  const x0 = bx0 - padX
+  const y0 = by0 - padY
+  const w = spanX + padX * 2
+  const h = spanY + padY * 2
+  const nx = 76
+  const ny = Math.max(48, Math.min(96, Math.round(nx * (h / w))))
+  const dx = w / nx
+  const dy = h / ny
+
+  const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, view.clockId)
+  const hasSubtree = Boolean(subtreeNodeIds && subtreeNodeIds.size > 0)
+
+  interface Bucket {
+    key: string
+    label: string
+    color: string
+    grid: Float32Array
+    count: number
+    emphasized: boolean
+    dimmed: boolean
+  }
+  const buckets = new Map<string, Bucket>()
+
+  const getBucket = (key: string, label: string, color: string, emphasized: boolean, dimmed: boolean): Bucket => {
+    let b = buckets.get(key)
+    if (!b) {
+      b = { key, label, color, grid: new Float32Array(nx * ny), count: 0, emphasized, dimmed }
+      buckets.set(key, b)
+    }
+    return b
+  }
+
+  for (let i = 0; i < s.count; i++) {
+    const cid = s.clockId[i]
+    if (view.clockId !== null && cid !== view.clockId) continue
+    const flg = s.flags[i]
+    if ((flg & CTS_SINK_FLAG_MACRO_CLK) !== 0) continue
+
+    const dep = s.depth[i]
+    const bid = s.boundId[i]
+    const isOob = (flg & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0
+    const arr = s.arrivalPs[i]
+    const skw = s.skewPs[i]
+    const slw = s.slewPs[i]
+
+    let active = true
+    if (view.selectedDepth !== null && dep !== view.selectedDepth) active = false
+    if (view.selectedBoundId !== null && bid !== view.selectedBoundId) active = false
+    if (hasSubtree && !subtreeNodeIds!.has(s.parentNodeId[i])) active = false
+    if (view.latencyRangePs && Number.isFinite(arr) && (arr < view.latencyRangePs[0] || arr > view.latencyRangePs[1])) active = false
+    if (view.skewRangePs && Number.isFinite(skw) && (skw < view.skewRangePs[0] || skw > view.skewRangePs[1])) active = false
+    if (!active && (view.selectedDepth !== null || view.selectedBoundId !== null || hasSubtree || view.latencyRangePs || view.skewRangePs)) {
+      continue
+    }
+
+    let key: string
+    let label: string
+    let color: string
+    let emphasized = false
+    if (view.colorBy === 'clock') {
+      key = `clk-${cid}`
+      label = store.index.clocks.find(c => c.id === cid)?.name || `clk${cid}`
+      color = clockColorHex(cid)
+    } else if (view.colorBy === 'bound') {
+      if (isOob) {
+        key = 'bound-oob'
+        label = 'Bound 이탈'
+        color = '#dc2626'
+        emphasized = true
+      } else if (bid === CTS_NO_BOUND) {
+        key = 'bound-none'
+        label = '미지정'
+        color = '#94a3b8'
+      } else {
+        key = `bound-${bid}`
+        label = store.index.bounds.find(b => b.id === bid)?.name || `Bound ${bid}`
+        color = clockColorHex(bid)
+      }
+    } else if (view.colorBy === 'latency' && Number.isFinite(arr)) {
+      const band = Math.max(0, Math.min(4, Math.floor(((arr - minLat) / latSpan) * 5)))
+      key = `lat-${band}`
+      label = `Latency Q${band + 1}`
+      color = rgbToHex(spectrumRgb((band + 0.5) / 5))
+    } else if (view.colorBy === 'skew' && Number.isFinite(skw)) {
+      const norm = Math.max(-1, Math.min(1, skw / maxAbsSkew))
+      const band = Math.max(0, Math.min(4, Math.floor(((norm + 1) * 0.5) * 5)))
+      key = `skew-${band}`
+      label = `Skew B${band + 1}`
+      color = rgbToHex(divergingSkewRgb(((band + 0.5) / 5) * 2 - 1))
+      emphasized = band === 0 || band === 4
+    } else if (view.colorBy === 'slew' && slw > 0) {
+      const band = Math.max(0, Math.min(4, Math.floor((slw / Math.max(1, maxSlew)) * 5)))
+      key = `slew-${band}`
+      label = `Slew Q${band + 1}`
+      color = rgbToHex(spectrumRgb((band + 0.5) / 5))
+      emphasized = band === 4
+    } else {
+      key = `depth-${dep}`
+      label = `L${dep}`
+      color = depthColorHex(dep)
+    }
+
+    const bucket = getBucket(key, label, color, emphasized, false)
+    const gx = Math.floor((s.xUm[i] - x0) / dx)
+    const gy = Math.floor((s.yUm[i] - y0) / dy)
+    if (gx >= 1 && gx < nx - 1 && gy >= 1 && gy < ny - 1) {
+      const cIdx = gy * nx + gx
+      bucket.grid[cIdx] += 1.0
+      bucket.grid[cIdx - 1] += 0.45
+      bucket.grid[cIdx + 1] += 0.45
+      bucket.grid[cIdx - nx] += 0.45
+      bucket.grid[cIdx + nx] += 0.45
+      bucket.count++
+    }
+  }
+
+  const out: CtsSinkContourLayer[] = []
+  const tmp = new Float32Array(nx * ny)
+  for (const b of buckets.values()) {
+    if (b.count < (b.emphasized ? 1 : 3)) continue
+    // Single lightweight 3x3 smoothing pass for clean closed contours
+    tmp.fill(0)
+    for (let gy = 1; gy < ny - 1; gy++) {
+      const r = gy * nx
+      for (let gx = 1; gx < nx - 1; gx++) {
+        const idx = r + gx
+        tmp[idx] = (
+          b.grid[idx] * 4 +
+          (b.grid[idx - 1] + b.grid[idx + 1] + b.grid[idx - nx] + b.grid[idx + nx]) * 2 +
+          (b.grid[idx - nx - 1] + b.grid[idx - nx + 1] + b.grid[idx + nx - 1] + b.grid[idx + nx + 1])
+        ) / 16
+      }
+    }
+    const pathD = extractContourPathD(tmp, nx, ny, x0, y0, dx, dy, b.emphasized ? 0.22 : 0.36)
+    if (pathD) {
+      out.push({
+        key: b.key,
+        label: b.label,
+        color: b.color,
+        pathD,
+        sinkCount: b.count,
+        emphasized: b.emphasized,
+        dimmed: b.dimmed,
+      })
+    }
+  }
+  // Draw emphasized layers (e.g. OOB / extreme skew) last so they stay crisp on top
+  out.sort((a, b) => Number(a.emphasized) - Number(b.emphasized))
+  return out
+}
+
 // ── WebGL2 Shaders ───────────────────────────────────────────────────────────
 
-// Oriented thick wire quad shader (6 vertices per segment instance)
 const WIRE_VS = `#version 300 es
 precision highp float;
 layout(location = 0) in vec4 a_seg;   // x0, y0, x1, y1 (CAD um)
@@ -85,9 +442,8 @@ void main() {
   float len = length(dir);
   vec2 fwd = len > 1e-4 ? dir / len : vec2(1.0, 0.0);
   vec2 nrm = vec2(-fwd.y, fwd.x);
-  float halfW = max(0.6, a_wpx * u_dpr * 0.5);
+  float halfW = max(0.55, a_wpx * u_dpr * 0.5);
 
-  // Quad corners via gl_VertexID (triangle strip: 0,1,2,3)
   float along = float(gl_VertexID & 1);
   float side = float((gl_VertexID >> 1) & 1) * 2.0 - 1.0;
   vec2 pos = mix(p0, p1, along) + nrm * (side * halfW);
@@ -106,85 +462,66 @@ void main() {
 }
 `
 
-// SDF Marker shader for Sink-Pins & Clock Tree Cells (shapes: 0=circle/sink, 1=diamond/root, 2=triangle/buf, 3=hex/icg, 4=ring/macro-or-oob, 5=trapezoid/mux)
-const GLYPH_VS = `#version 300 es
+// Crisp rectangular cell outline shader (zero round dots / triangles / hexagons / rings)
+// a_rect: cx_um, cy_um, w_css_px, h_css_px
+// a_rgba: r, g, b, stroke_alpha
+// a_style: border_css_px, fill_alpha (<0 => crisp white interior for optional clock cells), unused, unused
+const BOX_VS = `#version 300 es
 precision highp float;
-layout(location = 0) in vec4 a_posSzShape; // x_um, y_um, size_px, shape_id
-layout(location = 1) in vec4 a_rgba;       // r, g, b, a
+layout(location = 0) in vec4 a_rect;
+layout(location = 1) in vec4 a_rgba;
+layout(location = 2) in vec4 a_style;
 
 uniform vec4 u_vb;
 uniform vec2 u_viewportPx;
 uniform float u_dpr;
 
 out vec4 v_rgba;
-out vec2 v_local;
-out float v_shape;
+out vec2 v_localPx;
+out vec2 v_sizePx;
+out float v_borderPx;
+out float v_fillAlpha;
 
 void main() {
   vec2 c = vec2(
-    (a_posSzShape.x - u_vb.x) / u_vb.z * u_viewportPx.x,
-    (-a_posSzShape.y - u_vb.y) / u_vb.w * u_viewportPx.y
+    (a_rect.x - u_vb.x) / u_vb.z * u_viewportPx.x,
+    (-a_rect.y - u_vb.y) / u_vb.w * u_viewportPx.y
   );
-  float halfSz = max(1.5, a_posSzShape.z * u_dpr * 0.5);
-  vec2 uv = vec2(float(gl_VertexID & 1) * 2.0 - 1.0, float((gl_VertexID >> 1) & 1) * 2.0 - 1.0);
-  vec2 pos = c + uv * halfSz;
+  vec2 sz = max(vec2(3.0), a_rect.zw * u_dpr);
+  vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+  vec2 pos = (c - sz * 0.5) + corner * sz;
   vec2 ndc = vec2((pos.x / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (pos.y / u_viewportPx.y) * 2.0);
   gl_Position = vec4(ndc, 0.0, 1.0);
   v_rgba = a_rgba;
-  v_local = uv;
-  v_shape = a_posSzShape.w;
+  v_localPx = corner * sz;
+  v_sizePx = sz;
+  v_borderPx = max(1.0, a_style.x * u_dpr);
+  v_fillAlpha = a_style.y;
 }
 `
 
-const GLYPH_FS = `#version 300 es
+const BOX_FS = `#version 300 es
 precision highp float;
 in vec4 v_rgba;
-in vec2 v_local;
-in float v_shape;
+in vec2 v_localPx;
+in vec2 v_sizePx;
+in float v_borderPx;
+in float v_fillAlpha;
 out vec4 o_color;
 
 void main() {
-  vec2 p = v_local;
-  int sh = int(v_shape + 0.5);
-  float d = 0.0;
-  bool outline = false;
-
-  if (sh == 0) {
-    // Sink dot (crisp circle)
-    d = length(p) - 0.82;
-  } else if (sh == 1) {
-    // Root diamond
-    d = (abs(p.x) + abs(p.y)) - 0.92;
-    outline = abs(d) < 0.20;
-  } else if (sh == 2) {
-    // Buffer/Inverter right-pointing triangle
-    vec2 q = vec2(p.x + 0.1, abs(p.y));
-    float e1 = q.x * 0.5 + q.y * 0.866 - 0.55;
-    float e2 = -p.x - 0.72;
-    d = max(e1, e2);
-    outline = abs(d) < 0.16;
-  } else if (sh == 3) {
-    // ICG hexagon
-    vec2 a = abs(p);
-    d = max(a.y * 0.866025 + a.x * 0.5, a.x) - 0.82;
-    outline = abs(d) < 0.18;
-  } else if (sh == 4) {
-    // Ring highlight (Macro CLK or Out-of-Bound violation or Selected node)
-    float r = length(p);
-    if (r > 0.96 || r < 0.48) discard;
+  float dx = min(v_localPx.x, v_sizePx.x - v_localPx.x);
+  float dy = min(v_localPx.y, v_sizePx.y - v_localPx.y);
+  float edge = min(dx, dy);
+  if (edge <= v_borderPx) {
     o_color = v_rgba;
-    return;
+  } else if (v_fillAlpha < 0.0) {
+    // Crisp white interior for optional clock buffer/ICG cells so outline reads cleanly
+    o_color = vec4(1.0, 1.0, 1.0, min(0.92, v_rgba.a));
+  } else if (v_fillAlpha > 0.004) {
+    o_color = vec4(v_rgba.rgb, v_fillAlpha * v_rgba.a);
   } else {
-    // MUX/DIV square-diamond
-    d = max(abs(p.x), abs(p.y)) - 0.78;
-    outline = abs(d) < 0.18;
-  }
-
-  if (d > 0.0) discard;
-  if (outline && sh != 0) {
-    o_color = vec4(mix(v_rgba.rgb * 0.35, vec3(1.0), 0.18), v_rgba.a);
-  } else {
-    o_color = v_rgba;
+    discard;
   }
 }
 `
@@ -221,14 +558,15 @@ function linkProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string): 
 interface GlState {
   gl: WebGL2RenderingContext
   wireProg: WebGLProgram
-  glyphProg: WebGLProgram
+  boxProg: WebGLProgram
   wireVao: WebGLVertexArrayObject
   wireSegBuf: WebGLBuffer
   wireRgbaBuf: WebGLBuffer
   wireWBuf: WebGLBuffer
-  glyphVao: WebGLVertexArrayObject
-  glyphPosBuf: WebGLBuffer
-  glyphRgbaBuf: WebGLBuffer
+  boxVao: WebGLVertexArrayObject
+  boxRectBuf: WebGLBuffer
+  boxRgbaBuf: WebGLBuffer
+  boxStyleBuf: WebGLBuffer
 }
 
 export class CtsOverlayRenderer {
@@ -236,12 +574,12 @@ export class CtsOverlayRenderer {
   private glState: GlState | null = null
   private use2d = false
 
-  // Reusable typed staging buffers (avoid per-frame GC churn)
   private wireSegData = new Float32Array(0)
   private wireRgbaData = new Float32Array(0)
   private wireWData = new Float32Array(0)
-  private glyphPosData = new Float32Array(0)
-  private glyphRgbaData = new Float32Array(0)
+  private boxRectData = new Float32Array(0)
+  private boxRgbaData = new Float32Array(0)
+  private boxStyleData = new Float32Array(0)
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
@@ -252,7 +590,7 @@ export class CtsOverlayRenderer {
         return
       }
       const wireProg = linkProgram(gl, WIRE_VS, WIRE_FS)
-      const glyphProg = linkProgram(gl, GLYPH_VS, GLYPH_FS)
+      const boxProg = linkProgram(gl, BOX_VS, BOX_FS)
 
       const wireVao = gl.createVertexArray()!
       const wireSegBuf = gl.createBuffer()!
@@ -272,21 +610,26 @@ export class CtsOverlayRenderer {
       gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 0, 0)
       gl.vertexAttribDivisor(2, 1)
 
-      const glyphVao = gl.createVertexArray()!
-      const glyphPosBuf = gl.createBuffer()!
-      const glyphRgbaBuf = gl.createBuffer()!
-      gl.bindVertexArray(glyphVao)
-      gl.bindBuffer(gl.ARRAY_BUFFER, glyphPosBuf)
+      const boxVao = gl.createVertexArray()!
+      const boxRectBuf = gl.createBuffer()!
+      const boxRgbaBuf = gl.createBuffer()!
+      const boxStyleBuf = gl.createBuffer()!
+      gl.bindVertexArray(boxVao)
+      gl.bindBuffer(gl.ARRAY_BUFFER, boxRectBuf)
       gl.enableVertexAttribArray(0)
       gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0)
       gl.vertexAttribDivisor(0, 1)
-      gl.bindBuffer(gl.ARRAY_BUFFER, glyphRgbaBuf)
+      gl.bindBuffer(gl.ARRAY_BUFFER, boxRgbaBuf)
       gl.enableVertexAttribArray(1)
       gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0)
       gl.vertexAttribDivisor(1, 1)
+      gl.bindBuffer(gl.ARRAY_BUFFER, boxStyleBuf)
+      gl.enableVertexAttribArray(2)
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 0, 0)
+      gl.vertexAttribDivisor(2, 1)
       gl.bindVertexArray(null)
 
-      this.glState = { gl, wireProg, glyphProg, wireVao, wireSegBuf, wireRgbaBuf, wireWBuf, glyphVao, glyphPosBuf, glyphRgbaBuf }
+      this.glState = { gl, wireProg, boxProg, wireVao, wireSegBuf, wireRgbaBuf, wireWBuf, boxVao, boxRectBuf, boxRgbaBuf, boxStyleBuf }
     } catch {
       this.use2d = true
     }
@@ -300,11 +643,12 @@ export class CtsOverlayRenderer {
     gl.deleteBuffer(st.wireRgbaBuf)
     gl.deleteBuffer(st.wireWBuf)
     gl.deleteVertexArray(st.wireVao)
-    gl.deleteBuffer(st.glyphPosBuf)
-    gl.deleteBuffer(st.glyphRgbaBuf)
-    gl.deleteVertexArray(st.glyphVao)
+    gl.deleteBuffer(st.boxRectBuf)
+    gl.deleteBuffer(st.boxRgbaBuf)
+    gl.deleteBuffer(st.boxStyleBuf)
+    gl.deleteVertexArray(st.boxVao)
     gl.deleteProgram(st.wireProg)
-    gl.deleteProgram(st.glyphProg)
+    gl.deleteProgram(st.boxProg)
     this.glState = null
   }
 
@@ -336,42 +680,21 @@ export class CtsOverlayRenderer {
       return
     }
 
-    // Determine active timing bounds for latency/skew/slew normalization
-    const activeClocks = view.clockId === null
-      ? store.index.clocks
-      : store.index.clocks.filter(c => c.id === view.clockId)
-    let minLat = Infinity
-    let maxLat = -Infinity
-    let maxAbsSkew = 20
-    let maxSlew = 40
-    for (const c of activeClocks) {
-      if (c.min_latency_ps !== null && c.min_latency_ps < minLat) minLat = c.min_latency_ps
-      if (c.max_latency_ps !== null && c.max_latency_ps > maxLat) maxLat = c.max_latency_ps
-      if (c.global_skew_ps !== null && c.global_skew_ps * 0.6 > maxAbsSkew) maxAbsSkew = c.global_skew_ps * 0.6
-      if (c.max_slew_ps !== null && c.max_slew_ps > maxSlew) maxSlew = c.max_slew_ps
-    }
-    if (!Number.isFinite(minLat) || !Number.isFinite(maxLat) || maxLat <= minLat) {
-      minLat = 0
-      maxLat = 100
-    }
-    const latSpan = Math.max(1, maxLat - minLat)
-
-    // Pre-cache RGB palettes
+    const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, view.clockId)
     const depthRgb = Array.from({ length: 16 }, (_, i) => hexToRgb(depthColorHex(i)))
     const metalRgb = store.index.metal_layers.map((m, i) => hexToRgb(metalColorHex(m, i)))
     const clkRgb = Array.from({ length: 16 }, (_, i) => hexToRgb(clockColorHex(i)))
 
-    // Viewport culling bounds in CAD µm (SVG y = -CAD y -> CAD y in [-(vbY+vbH), -vbY])
     const padX = vbW * 0.05
     const padY = vbH * 0.05
     const visX0 = vbX - padX
     const visX1 = vbX + vbW + padX
     const visY0 = -(vbY + vbH) - padY
     const visY1 = -vbY + padY
-
     const hasSubtree = Boolean(subtreeNodeIds && subtreeNodeIds.size > 0)
+    const sinkDisplay = view.sinkDisplay || 'contour'
 
-    // ── 1. Collect visible clock routing wire segments ───────────────────────
+    // ── 1. Optional Clock Routing wires (OFF by default) ─────────────────────
     const r = store.routes
     const maxWires = (view.showTrunkRoutes || view.showLeafRoutes) ? r.count : 0
     if (this.wireSegData.length < maxWires * 4) {
@@ -382,7 +705,7 @@ export class CtsOverlayRenderer {
 
     let wireCount = 0
     if (maxWires > 0) {
-      const zoomBoost = Math.min(2.2, Math.max(0.85, Math.sqrt(zoom)))
+      const zoomBoost = Math.min(1.9, Math.max(0.85, Math.sqrt(zoom)))
       for (let i = 0; i < r.count; i++) {
         const cid = r.clockId[i]
         if (view.clockId !== null && cid !== view.clockId) continue
@@ -403,7 +726,7 @@ export class CtsOverlayRenderer {
 
         let rgb: [number, number, number]
         if (view.highlightNdrShield && isNdr) {
-          rgb = [0.95, 0.25, 0.65]
+          rgb = [0.92, 0.22, 0.60]
         } else if (view.routeColorBy === 'metal') {
           rgb = metalRgb[r.layerIdx[i]] || [0.2, 0.5, 0.85]
         } else if (view.routeColorBy === 'clock') {
@@ -414,14 +737,14 @@ export class CtsOverlayRenderer {
           rgb = depthRgb[Math.min(dep, depthRgb.length - 1)]
         }
 
-        let alpha = isTrunk ? 0.82 : 0.42
-        let wpx = isTrunk ? (isNdr ? 2.8 : 2.1) * zoomBoost : 1.05 * zoomBoost
+        let alpha = isTrunk ? 0.68 : 0.30
+        let wpx = isTrunk ? (isNdr ? 2.2 : 1.55) * zoomBoost : 0.85 * zoomBoost
         if (!depthMatch || hasSubtree) {
-          alpha *= hasSubtree ? 0.22 : 0.14
+          alpha *= hasSubtree ? 0.18 : 0.12
         }
         if (view.highlightNdrShield && isNdr) {
-          alpha = 0.96
-          wpx *= 1.35
+          alpha = 0.92
+          wpx *= 1.3
         }
 
         const o4 = wireCount * 4
@@ -438,39 +761,61 @@ export class CtsOverlayRenderer {
       }
     }
 
-    // ── 2. Collect visible Sink-Pins & Clock Tree Cells as SDF Glyphs ────────
+    // ── 2. Crisp Rectangular Cell Outlines (Sinks + optional Clock Cells) ────
     const s = store.sinks
     const nd = store.nodes
-    const maxGlyphs = (view.showSinks ? s.count * 2 : 0) + (view.showClockCells ? nd.count * 2 : 0) + 16
-    if (this.glyphPosData.length < maxGlyphs * 4) {
-      this.glyphPosData = new Float32Array(Math.max(maxGlyphs * 4, 4096))
-      this.glyphRgbaData = new Float32Array(Math.max(maxGlyphs * 4, 4096))
+    const drawSinkOutlines = view.showSinks && sinkDisplay === 'cell_outline'
+    const maxBoxes = (drawSinkOutlines ? s.count : 0) + (view.showClockCells ? nd.count + 4 : 4)
+    if (this.boxRectData.length < maxBoxes * 4) {
+      this.boxRectData = new Float32Array(Math.max(maxBoxes * 4, 4096))
+      this.boxRgbaData = new Float32Array(Math.max(maxBoxes * 4, 4096))
+      this.boxStyleData = new Float32Array(Math.max(maxBoxes * 4, 4096))
     }
 
-    let glyphCount = 0
-    const pushGlyph = (x: number, y: number, szPx: number, shape: number, rC: number, gC: number, bC: number, aC: number) => {
-      const o4 = glyphCount * 4
-      this.glyphPosData[o4] = x
-      this.glyphPosData[o4 + 1] = y
-      this.glyphPosData[o4 + 2] = szPx
-      this.glyphPosData[o4 + 3] = shape
-      this.glyphRgbaData[o4] = rC
-      this.glyphRgbaData[o4 + 1] = gC
-      this.glyphRgbaData[o4 + 2] = bC
-      this.glyphRgbaData[o4 + 3] = aC
-      glyphCount++
+    let boxCount = 0
+    const pushBox = (
+      x: number,
+      y: number,
+      wPx: number,
+      hPx: number,
+      rC: number,
+      gC: number,
+      bC: number,
+      aC: number,
+      borderPx: number,
+      fillAlpha: number,
+    ) => {
+      const o4 = boxCount * 4
+      this.boxRectData[o4] = x
+      this.boxRectData[o4 + 1] = y
+      this.boxRectData[o4 + 2] = wPx
+      this.boxRectData[o4 + 3] = hPx
+      this.boxRgbaData[o4] = rC
+      this.boxRgbaData[o4 + 1] = gC
+      this.boxRgbaData[o4 + 2] = bC
+      this.boxRgbaData[o4 + 3] = aC
+      this.boxStyleData[o4] = borderPx
+      this.boxStyleData[o4 + 1] = fillAlpha
+      this.boxStyleData[o4 + 2] = 0
+      this.boxStyleData[o4 + 3] = 0
+      boxCount++
     }
 
-    if (view.showSinks) {
-      const sinkPx = Math.min(7.5, Math.max(3.2, 3.4 * Math.pow(zoom, 0.35)))
+    if (drawSinkOutlines) {
+      // Scale physical FF cell rectangle (~3.2 x 1.8 um) smoothly with zoom, compact crisp minimum
+      const pxPerUm = width / Math.max(1, vbW)
+      const baseW = Math.min(26, Math.max(3.8, 3.2 * pxPerUm))
+      const baseH = Math.min(16, Math.max(2.6, 1.8 * pxPerUm))
+      const baseBorder = Math.min(1.6, Math.max(1.0, 0.95 + (zoom - 1) * 0.08))
+
       for (let i = 0; i < s.count; i++) {
         const cid = s.clockId[i]
         if (view.clockId !== null && cid !== view.clockId) continue
         const x = s.xUm[i], y = s.yUm[i]
         if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
         const flg = s.flags[i]
-        const isMacro = (flg & CTS_SINK_FLAG_MACRO_CLK) !== 0
-        if (isMacro && !view.showMacroSinks) continue
+        // Hard Macro CLK sinks are highlighted directly on the macro's own outline in FloorplanCanvas
+        if ((flg & CTS_SINK_FLAG_MACRO_CLK) !== 0) continue
 
         const dep = s.depth[i]
         const arr = s.arrivalPs[i]
@@ -500,31 +845,32 @@ export class CtsOverlayRenderer {
         } else if (view.colorBy === 'clock') {
           rgb = clkRgb[cid % clkRgb.length]
         } else if (view.colorBy === 'bound') {
-          if (isOob) rgb = [0.92, 0.11, 0.18]
+          if (isOob) rgb = [0.86, 0.15, 0.15]
           else if (bid === CTS_NO_BOUND) rgb = [0.58, 0.64, 0.72]
           else rgb = clkRgb[bid % clkRgb.length]
         } else {
           rgb = depthRgb[Math.min(dep, depthRgb.length - 1)]
         }
 
-        const alpha = active ? (isOob && view.colorBy === 'bound' ? 0.98 : 0.88) : 0.12
-        const sz = isMacro ? sinkPx * 1.9 : (isOob && view.colorBy === 'bound' ? sinkPx * 1.45 : sinkPx)
-        pushGlyph(x, y, sz, 0, rgb[0], rgb[1], rgb[2], alpha)
+        const isEmph = active && (
+          (isOob && view.colorBy === 'bound') ||
+          ((flg & CTS_SINK_FLAG_SKEW_OUTLIER) !== 0 && view.colorBy === 'skew') ||
+          ((flg & CTS_SINK_FLAG_SLEW_VIOL) !== 0 && view.colorBy === 'slew')
+        )
+        const wPx = isEmph ? baseW * 1.18 : baseW
+        const hPx = isEmph ? baseH * 1.18 : baseH
+        const borderPx = isEmph ? Math.max(1.6, baseBorder * 1.35) : baseBorder
+        const strokeAlpha = active ? (isEmph ? 0.98 : 0.88) : 0.10
+        const fillAlpha = active ? (isEmph ? 0.16 : 0.08) : 0.0
 
-        if (active && isMacro) {
-          pushGlyph(x, y, sz * 1.55, 4, 0.08, 0.12, 0.25, 0.95)
-        } else if (active && isOob && (view.colorBy === 'bound' || view.showBounds)) {
-          pushGlyph(x, y, sz * 1.8, 4, 0.92, 0.11, 0.18, 0.95)
-        } else if (active && (flg & CTS_SINK_FLAG_SKEW_OUTLIER) && view.colorBy === 'skew') {
-          pushGlyph(x, y, sz * 1.65, 4, rgb[0], rgb[1], rgb[2], 0.92)
-        } else if (active && (flg & CTS_SINK_FLAG_SLEW_VIOL) && view.colorBy === 'slew') {
-          pushGlyph(x, y, sz * 1.65, 4, 0.92, 0.35, 0.05, 0.94)
-        }
+        pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], strokeAlpha, borderPx, fillAlpha)
       }
     }
 
     if (view.showClockCells) {
-      const cellBasePx = Math.min(16, Math.max(8, 9.5 * Math.pow(zoom, 0.25)))
+      const pxPerUm = width / Math.max(1, vbW)
+      const cW = Math.min(24, Math.max(7.0, 4.6 * pxPerUm))
+      const cH = Math.min(16, Math.max(5.0, 3.0 * pxPerUm))
       for (let i = 0; i < nd.count; i++) {
         const cid = nd.clockId[i]
         if (view.clockId !== null && cid !== view.clockId) continue
@@ -549,20 +895,24 @@ export class CtsOverlayRenderer {
           rgb = depthRgb[Math.min(dep, depthRgb.length - 1)]
         }
 
-        const shape = role === CTS_ROLE_ROOT ? 1
-          : role === CTS_ROLE_ICG ? 3
-          : (role === CTS_ROLE_MUX || role === CTS_ROLE_DIV) ? 5
-          : (role === CTS_ROLE_BUF || role === CTS_ROLE_INV) ? 2
-          : 5
-        const sz = role === CTS_ROLE_ROOT ? cellBasePx * 1.45
-          : role === CTS_ROLE_ICG ? cellBasePx * 1.18
-          : cellBasePx
-        const alpha = active ? 0.96 : 0.18
-        pushGlyph(x, y, sz, shape, rgb[0], rgb[1], rgb[2], alpha)
-
-        if (nid === view.selectedNodeId || nid === hoveredNodeId) {
-          pushGlyph(x, y, sz * 1.75, 4, 0.06, 0.09, 0.16, 0.98)
+        const isRoot = role === CTS_ROLE_ROOT
+        const isFocus = nid === view.selectedNodeId || nid === hoveredNodeId
+        const wPx = isRoot ? cW * 1.35 : cW
+        const hPx = isRoot ? cH * 1.35 : cH
+        const alpha = active || isFocus ? 0.95 : 0.16
+        pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], alpha, isRoot ? 2.0 : 1.5, -1.0)
+        if (isFocus) {
+          pushBox(x, y, wPx + 5, hPx + 5, 0.06, 0.09, 0.16, 0.98, 1.8, 0.0)
         }
+      }
+    } else if (view.selectedNodeId !== null || hoveredNodeId !== null) {
+      // Even when Clock Cells layer is OFF, highlight a node hovered/selected from the Schematic Dock
+      for (let i = 0; i < nd.count; i++) {
+        const nid = nd.nodeId[i]
+        if (nid !== view.selectedNodeId && nid !== hoveredNodeId) continue
+        const x = nd.xUm[i], y = nd.yUm[i]
+        if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
+        pushBox(x, y, 12, 9, 0.06, 0.09, 0.16, 0.98, 2.0, -1.0)
       }
     }
 
@@ -591,24 +941,26 @@ export class CtsOverlayRenderer {
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, wireCount)
       }
 
-      if (glyphCount > 0) {
-        gl.useProgram(st.glyphProg)
-        gl.uniform4f(gl.getUniformLocation(st.glyphProg, 'u_vb'), vbX, vbY, vbW, vbH)
-        gl.uniform2f(gl.getUniformLocation(st.glyphProg, 'u_viewportPx'), fbW, fbH)
-        gl.uniform1f(gl.getUniformLocation(st.glyphProg, 'u_dpr'), dpr)
-        gl.bindVertexArray(st.glyphVao)
-        gl.bindBuffer(gl.ARRAY_BUFFER, st.glyphPosBuf)
-        gl.bufferData(gl.ARRAY_BUFFER, this.glyphPosData.subarray(0, glyphCount * 4), gl.DYNAMIC_DRAW)
-        gl.bindBuffer(gl.ARRAY_BUFFER, st.glyphRgbaBuf)
-        gl.bufferData(gl.ARRAY_BUFFER, this.glyphRgbaData.subarray(0, glyphCount * 4), gl.DYNAMIC_DRAW)
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, glyphCount)
+      if (boxCount > 0) {
+        gl.useProgram(st.boxProg)
+        gl.uniform4f(gl.getUniformLocation(st.boxProg, 'u_vb'), vbX, vbY, vbW, vbH)
+        gl.uniform2f(gl.getUniformLocation(st.boxProg, 'u_viewportPx'), fbW, fbH)
+        gl.uniform1f(gl.getUniformLocation(st.boxProg, 'u_dpr'), dpr)
+        gl.bindVertexArray(st.boxVao)
+        gl.bindBuffer(gl.ARRAY_BUFFER, st.boxRectBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, this.boxRectData.subarray(0, boxCount * 4), gl.DYNAMIC_DRAW)
+        gl.bindBuffer(gl.ARRAY_BUFFER, st.boxRgbaBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, this.boxRgbaData.subarray(0, boxCount * 4), gl.DYNAMIC_DRAW)
+        gl.bindBuffer(gl.ARRAY_BUFFER, st.boxStyleBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, this.boxStyleData.subarray(0, boxCount * 4), gl.DYNAMIC_DRAW)
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, boxCount)
       }
 
       gl.bindVertexArray(null)
       return
     }
 
-    // Canvas2D graceful fallback
+    // Canvas2D crisp fallback
     const ctx = this.canvas.getContext('2d')
     if (!ctx) return
     ctx.clearRect(0, 0, fbW, fbH)
@@ -624,15 +976,28 @@ export class CtsOverlayRenderer {
       ctx.lineTo(toSx(this.wireSegData[o4 + 2]), toSy(this.wireSegData[o4 + 3]))
       ctx.stroke()
     }
-    for (let i = 0; i < glyphCount; i++) {
+    for (let i = 0; i < boxCount; i++) {
       const o4 = i * 4
-      const sx = toSx(this.glyphPosData[o4])
-      const sy = toSy(this.glyphPosData[o4 + 1])
-      const rad = this.glyphPosData[o4 + 2] * dpr * 0.45
-      ctx.fillStyle = `rgba(${Math.round(this.glyphRgbaData[o4] * 255)},${Math.round(this.glyphRgbaData[o4 + 1] * 255)},${Math.round(this.glyphRgbaData[o4 + 2] * 255)},${this.glyphRgbaData[o4 + 3]})`
-      ctx.beginPath()
-      ctx.arc(sx, sy, rad, 0, Math.PI * 2)
-      ctx.fill()
+      const cx = toSx(this.boxRectData[o4])
+      const cy = toSy(this.boxRectData[o4 + 1])
+      const bw = this.boxRectData[o4 + 2] * dpr
+      const bh = this.boxRectData[o4 + 3] * dpr
+      const rC = Math.round(this.boxRgbaData[o4] * 255)
+      const gC = Math.round(this.boxRgbaData[o4 + 1] * 255)
+      const bC = Math.round(this.boxRgbaData[o4 + 2] * 255)
+      const aC = this.boxRgbaData[o4 + 3]
+      const bPx = this.boxStyleData[o4] * dpr
+      const fA = this.boxStyleData[o4 + 1]
+      if (fA < 0) {
+        ctx.fillStyle = `rgba(255,255,255,${Math.min(0.92, aC)})`
+        ctx.fillRect(cx - bw * 0.5, cy - bh * 0.5, bw, bh)
+      } else if (fA > 0.004) {
+        ctx.fillStyle = `rgba(${rC},${gC},${bC},${fA * aC})`
+        ctx.fillRect(cx - bw * 0.5, cy - bh * 0.5, bw, bh)
+      }
+      ctx.strokeStyle = `rgba(${rC},${gC},${bC},${aC})`
+      ctx.lineWidth = Math.max(1, bPx)
+      ctx.strokeRect(cx - bw * 0.5, cy - bh * 0.5, bw, bh)
     }
   }
 }

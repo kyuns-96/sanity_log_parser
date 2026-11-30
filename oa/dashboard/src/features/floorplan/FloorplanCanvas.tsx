@@ -74,7 +74,7 @@ import {
   depthColorHex,
   metalColorHex,
 } from './ctsPack'
-import { CtsOverlayRenderer } from './ctsGl'
+import { CtsOverlayRenderer, computeCtsSinkContours, resolveCtsSinkColorHex } from './ctsGl'
 import { isMemory, memoryGroupStats, UNGROUPED_LABEL, type ColorBy, type MemoryGrouping } from './memoryGroups'
 
 export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
@@ -1043,12 +1043,44 @@ export function FloorplanCanvas({
     }
   }, [])
 
+  const ctsActive = Boolean(ctsPackStore && ctsView?.enabled)
+
   const ctsSubtreeNodeIds = useMemo(
     () => (ctsPackStore && ctsView?.selectedNodeId !== null && ctsView?.selectedNodeId !== undefined
       ? ctsPackStore.collectSubtreeNodeIds(ctsView.selectedNodeId)
       : null),
     [ctsPackStore, ctsView?.selectedNodeId],
   )
+
+  const ctsMacroOutlineMap = useMemo(() => {
+    const out = new Map<string, string>()
+    if (!ctsPackStore || !ctsView?.enabled || !ctsView.showMacroSinks) return out
+    for (const ms of ctsPackStore.index.macro_sinks) {
+      if (ctsView.clockId !== null && ms.clock_id !== ctsView.clockId) continue
+      if (ctsView.selectedDepth !== null && ms.depth !== ctsView.selectedDepth) continue
+      if (ctsView.selectedBoundId !== null && ms.bound_id !== ctsView.selectedBoundId) continue
+      if (ctsSubtreeNodeIds && ctsSubtreeNodeIds.size > 0 && !ctsSubtreeNodeIds.has(ms.parent_node_id)) continue
+      if (ctsView.latencyRangePs && ms.arrival_ps !== null && (ms.arrival_ps < ctsView.latencyRangePs[0] || ms.arrival_ps > ctsView.latencyRangePs[1])) continue
+      if (ctsView.skewRangePs && ms.skew_ps !== null && (ms.skew_ps < ctsView.skewRangePs[0] || ms.skew_ps > ctsView.skewRangePs[1])) continue
+      if (!out.has(ms.macro_inst) || ms.out_of_bound) {
+        out.set(ms.macro_inst, resolveCtsSinkColorHex(ctsPackStore, ctsView, {
+          clockId: ms.clock_id,
+          depth: ms.depth,
+          arrivalPs: ms.arrival_ps,
+          skewPs: ms.skew_ps,
+          slewPs: ms.slew_ps,
+          boundId: ms.bound_id,
+          outOfBound: ms.out_of_bound,
+        }))
+      }
+    }
+    return out
+  }, [ctsPackStore, ctsView, ctsSubtreeNodeIds])
+
+  const ctsSinkContours = useMemo(() => {
+    if (!ctsPackStore || !ctsView?.enabled || (ctsView.sinkDisplay || 'contour') !== 'contour') return []
+    return computeCtsSinkContours(ctsPackStore, ctsView, scene.die_bbox, ctsSubtreeNodeIds)
+  }, [ctsPackStore, ctsView, scene.die_bbox, ctsSubtreeNodeIds])
 
   useLayoutEffect(() => {
     const canvas = ctsGlCanvasRef.current
@@ -2020,10 +2052,14 @@ export function FloorplanCanvas({
             <clipPath id={`${uid}-die`}>
               <polygon points={diePoints} />
             </clipPath>
-            {moduleShapes.length > 0 && (
+            {(moduleShapes.length > 0 || ctsSinkContours.length > 0) && (
               <mask id={`${uid}-cells`} maskUnits="userSpaceOnUse" x={vbX} y={vbY} width={vbW} height={vbH}>
                 <rect x={vbX} y={vbY} width={vbW} height={vbH} fill="white" />
                 {sandbox.effectiveMacros.map(m => {
+                  if (m.polygon && m.polygon.length >= 3) {
+                    const pts = macroWorldPolygon(m).map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
+                    return <polygon key={m.inst_name} points={pts} fill="black" />
+                  }
                   const b = macroBox(m)
                   return <rect key={m.inst_name} x={b.x0} y={-b.y1} width={b.x1 - b.x0} height={b.y1 - b.y0} fill="black" />
                 })}
@@ -2123,7 +2159,7 @@ export function FloorplanCanvas({
             const isHard = reg.kind === 'blockage'
             const isSoftBlk = reg.kind === 'soft_blockage'
             const isBlockage = isHard || isSoftBlk
-            if (isBlockage && !layers.halo) return null
+            if (isBlockage && (ctsActive || !layers.halo)) return null
             if (!isBlockage && !layers.bounds && !(ctsView?.enabled && ctsView.showBounds)) return null
             const bType = reg.bound_type || (isBlockage ? reg.kind : 'region')
             const ctsBound = !isBlockage && ctsPackStore
@@ -2148,15 +2184,15 @@ export function FloorplanCanvas({
               ? reg.name
               : `${reg.name} [${bType.toUpperCase()}]${ctsBound ? ` · ${ctsBound.sink_count.toLocaleString()} sinks${ctsBound.violation_sink_count > 0 ? ` · 이탈 ${ctsBound.violation_sink_count}` : ''}` : ''}`
             return (
-              <g key={`${reg.name}-${idx}`} pointerEvents="none" opacity={isBoundDimmed ? 0.25 : 1}>
+              <g key={`${reg.name}-${idx}`} pointerEvents="none" opacity={isBoundDimmed ? 0.22 : 1}>
                 <polygon
                   points={reg.points.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')}
                   className={isHard ? 'fp-blockage' : isSoftBlk ? 'fp-soft-blockage' : 'fp-region fp-bound-poly'}
                   fill={isHard ? `url(#${uid}-hatch-danger)` : isSoftBlk ? `url(#${uid}-hatch-warn)` : boundColor}
-                  fillOpacity={isBlockage ? undefined : (isBoundSelected ? 0.14 : 0.055)}
+                  fillOpacity={isBlockage ? undefined : (isBoundSelected ? 0.08 : (ctsActive ? 0.02 : 0.05))}
                   stroke={isBlockage ? undefined : boundColor}
                   strokeDasharray={dash}
-                  strokeWidth={px(isBoundSelected ? 2.4 : (bType === 'fence' || bType === 'exclusive' ? 1.8 : 1.2))}
+                  strokeWidth={px(isBoundSelected ? 2.0 : (ctsActive ? 1.15 : (bType === 'fence' || bType === 'exclusive' ? 1.8 : 1.2)))}
                 />
                 {(maxX - minX) / k > 70 && (
                   <g transform={screen(minX, -maxY)}>
@@ -2173,6 +2209,25 @@ export function FloorplanCanvas({
               </g>
             )
           })}
+
+          {/* CTS Sink Cluster Contours (crisp outer outlines masked cleanly around Hard Macros) */}
+          {ctsSinkContours.length > 0 && (
+            <g clipPath={`url(#${uid}-die)`} mask={`url(#${uid}-cells)`} pointerEvents="none">
+              {ctsSinkContours.map(layer => (
+                <path
+                  key={layer.key}
+                  d={layer.pathD}
+                  fillRule="evenodd"
+                  fill={layer.color}
+                  fillOpacity={layer.emphasized ? 0.13 : 0.065}
+                  stroke={layer.color}
+                  strokeOpacity={layer.dimmed ? 0.2 : 0.94}
+                  strokeWidth={px(layer.emphasized ? 2.2 : 1.75)}
+                  strokeLinejoin="round"
+                />
+              ))}
+            </g>
+          )}
 
           {/* Previous FP_VER outlines */}
           {compareScene && layers.diffOverlay && compareScene.macros.map(pm => {
@@ -2205,8 +2260,8 @@ export function FloorplanCanvas({
             )
           })}
 
-          {/* Live BIST group bounding boxes */}
-          {colorBy === 'bist' && sandbox.liveBist.map(b => {
+          {/* Live BIST group bounding boxes (hidden in clean CTS mode) */}
+          {!ctsActive && colorBy === 'bist' && sandbox.liveBist.map(b => {
             if (selectedBistGroup && selectedBistGroup !== b.bist_group) return null
             const [bx0, by0, bx1, by1] = b.bbox_um
             const col = bistColorMap.get(b.bist_group) || BIST_PALETTE[0]
@@ -2230,8 +2285,8 @@ export function FloorplanCanvas({
             )
           })}
 
-          {/* Data memory groups */}
-          {colorBy === 'memgroup' && memoryStats.map(st => {
+          {/* Data memory groups (hidden in clean CTS mode) */}
+          {!ctsActive && colorBy === 'memgroup' && memoryStats.map(st => {
             if (!st.bbox) return null
             const [gx0, gy0, gx1, gy1] = st.bbox
             return (
@@ -2287,20 +2342,25 @@ export function FloorplanCanvas({
               (ahbHighlightInsts.has(m.inst_name) || ahbHighlightInsts.has(shortName)),
             )
             const accentCol = modLayer ? modLayer.color : bCol
+            const ctsMacroCol = ctsActive ? ctsMacroOutlineMap.get(m.inst_name) : undefined
             const line = hasCollision
               ? 'var(--fp-danger)'
-              : isAhbHighlighted
-                ? '#7c3aed'
-                : m.locked
-                  ? 'var(--fp-locked)'
-                  : accentCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
-            const fill = modLayer
-              ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
-              : bCol
-                ? `${bCol}1f`
+              : ctsActive
+                ? (ctsMacroCol || '#cbd5e1')
                 : isAhbHighlighted
-                  ? '#7c3aed18'
-                  : `var(--fp-${kind}-fill)`
+                  ? '#7c3aed'
+                  : m.locked
+                    ? 'var(--fp-locked)'
+                    : accentCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
+            const fill = ctsActive
+              ? (ctsMacroCol ? hexWithAlpha(ctsMacroCol, 0.08) : '#f1f5f9')
+              : modLayer
+                ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
+                : bCol
+                  ? `${bCol}1f`
+                  : isAhbHighlighted
+                    ? '#7c3aed18'
+                    : `var(--fp-${kind}-fill)`
             const [hl, hb, hr, ht] = m.halo_um
             const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
             const haloPoints = isPoly && worldPoly && hasHalo
@@ -2332,17 +2392,19 @@ export function FloorplanCanvas({
             const labHPx = (labY1 - labY0) / k
             const showName = layers.labels && labWPx > 44 && labHPx > 20
             const showMaster = showName && labHPx > 40
-            const strokePx = isAhbHighlighted
-              ? 2.75
-              : isSelected || isBistFocused || isModFocused
-                ? 2
-                : isHovered
-                  ? 1.75
-                  : m.changed
-                    ? 1.5
-                    : modLayer
-                      ? 1.35
-                      : 1
+            const strokePx = ctsActive
+              ? (ctsMacroCol ? 2.1 : isSelected || isHovered ? 1.5 : 0.85)
+              : isAhbHighlighted
+                ? 2.75
+                : isSelected || isBistFocused || isModFocused
+                  ? 2
+                  : isHovered
+                    ? 1.75
+                    : m.changed
+                      ? 1.5
+                      : modLayer
+                        ? 1.35
+                        : 1
             const selPolyPoints = isSelected && worldPoly
               ? offsetPolygonHalo(worldPoly, [px(3), px(3), px(3), px(3)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
               : ''
@@ -2357,7 +2419,7 @@ export function FloorplanCanvas({
                 onMouseMove={e => onMacroHover(e, m)}
                 onMouseLeave={() => setHoveredName(prev => (prev === m.inst_name ? '' : prev))}
               >
-                {layers.halo && hasHalo && (lod !== 'coarse' || Math.max(hl, hb, hr, ht) / k >= 1.5) && (
+                {!ctsActive && layers.halo && hasHalo && (lod !== 'coarse' || Math.max(hl, hb, hr, ht) / k >= 1.5) && (
                   isPoly ? (
                     <polygon
                       points={haloPoints}
@@ -2403,7 +2465,7 @@ export function FloorplanCanvas({
                     <rect x={rx} y={ry} width={ow} height={oh} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />
                   )
                 )}
-                {layers.notches && notch > 0 && (lod !== 'coarse' || Math.min(wPx, hPx) >= 12) && (
+                {!ctsActive && layers.notches && notch > 0 && (lod !== 'coarse' || Math.min(wPx, hPx) >= 12) && (
                   p1SnapPt ? (
                     <circle
                       cx={p1SnapPt[0]}
@@ -2421,11 +2483,11 @@ export function FloorplanCanvas({
                   )
                 )}
                 {showName && (
-                  <g transform={screen(labX0, -labY1)} pointerEvents="none">
+                  <g transform={screen(labX0, -labY1)} pointerEvents="none" opacity={ctsActive ? (ctsMacroCol ? 0.72 : 0.36) : 1}>
                     <text x={7} y={17} className="fp-macro-name">
                       {truncate(`${shortName}${m.changed ? ' Δ' : ''}`, Math.floor((labWPx - 14 - (m.locked ? 18 : 0)) / 7.3))}
                     </text>
-                    {showMaster && (
+                    {showMaster && !ctsActive && (
                       <text x={7} y={32} className="fp-macro-master">{truncate(m.master, Math.floor((labWPx - 14) / 6.7))}</text>
                     )}
                   </g>
@@ -2484,8 +2546,8 @@ export function FloorplanCanvas({
             )
           })}
 
-          {/* Data-path flows */}
-          {layers.datapaths && datapaths.map(dp => {
+          {/* Data-path flows (hidden in clean CTS mode) */}
+          {!ctsActive && layers.datapaths && datapaths.map(dp => {
             const color = dp.color || 'var(--fp-changed)'
             const pts = dp.waypoints
             const last = pts[pts.length - 1]
@@ -2516,8 +2578,8 @@ export function FloorplanCanvas({
             )
           })}
 
-          {/* Review pins */}
-          {layers.reviewPins && reviewPins.map(pin => (
+          {/* Review pins (hidden in clean CTS mode) */}
+          {!ctsActive && layers.reviewPins && reviewPins.map(pin => (
             <g key={pin.id} pointerEvents="none" transform={screen(pin.x, -pin.y)} className={`fp-review-pin sev-${pin.resolved ? 'resolved' : pin.severity.toLowerCase()}`}>
               <path d="M0 0C-1.6-4.2-9-8.6-9-16.5A9 9 0 1 1 9-16.5C9-8.6 1.6-4.2 0 0Z" />
               <text x={0} y={-12.8} textAnchor="middle">{pin.number}</text>
@@ -2574,7 +2636,24 @@ export function FloorplanCanvas({
               <strong>
                 CTS · {ctsView.colorBy === 'depth' ? 'Depth(Level)' : ctsView.colorBy === 'latency' ? 'Latency (ps)' : ctsView.colorBy === 'skew' ? 'Skew (ps)' : ctsView.colorBy === 'slew' ? 'Slew (ps)' : ctsView.colorBy === 'bound' ? 'Bound 소속·이탈' : 'Clock 도메인'}
               </strong>
-              <span>{ctsPackStore.index.routing_mode.toUpperCase()} Route</span>
+              {onCtsViewChange && (
+                <div className="fp-cts-hud-toggle" role="group" aria-label="Sink 표시 방식">
+                  <button
+                    type="button"
+                    className={(ctsView.sinkDisplay || 'contour') === 'contour' ? 'is-on' : undefined}
+                    onClick={() => onCtsViewChange({ ...ctsView, sinkDisplay: 'contour', showSinks: true })}
+                  >
+                    영역 윤곽선
+                  </button>
+                  <button
+                    type="button"
+                    className={ctsView.sinkDisplay === 'cell_outline' ? 'is-on' : undefined}
+                    onClick={() => onCtsViewChange({ ...ctsView, sinkDisplay: 'cell_outline', showSinks: true })}
+                  >
+                    개별 셀
+                  </button>
+                </div>
+              )}
             </div>
             {ctsView.colorBy === 'depth' ? (
               <div className="fp-cts-swatches">
@@ -2618,9 +2697,6 @@ export function FloorplanCanvas({
                 ))}
               </div>
             )}
-            <div className="fp-cts-sym-key">
-              <span>◆ Root</span><span>⬡ ICG</span><span>▶ BUF/INV</span><span>■ MUX/DIV</span><span>● Sink</span>
-            </div>
           </div>
         )}
 

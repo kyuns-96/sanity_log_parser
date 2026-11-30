@@ -81,12 +81,14 @@ export const CTS_CLOCK_PALETTE: readonly string[] = [
 
 export type CtsColorMode = 'depth' | 'latency' | 'skew' | 'slew' | 'clock' | 'bound'
 export type CtsRouteColorMode = 'metal' | 'depth' | 'clock' | 'trunk_leaf'
+export type CtsSinkDisplayMode = 'cell_outline' | 'contour'
 
 export interface CtsViewState {
   enabled: boolean
   clockId: number | null // null = all clocks
   colorBy: CtsColorMode
   routeColorBy: CtsRouteColorMode
+  sinkDisplay?: CtsSinkDisplayMode
   showBounds: boolean
   showClockCells: boolean
   showSinks: boolean
@@ -106,11 +108,12 @@ export const DEFAULT_CTS_VIEW_STATE: CtsViewState = {
   clockId: null,
   colorBy: 'depth',
   routeColorBy: 'depth',
+  sinkDisplay: 'contour',
   showBounds: true,
-  showClockCells: true,
+  showClockCells: false,
   showSinks: true,
-  showTrunkRoutes: true,
-  showLeafRoutes: true,
+  showTrunkRoutes: false,
+  showLeafRoutes: false,
   showMacroSinks: true,
   highlightNdrShield: false,
   selectedDepth: null,
@@ -876,27 +879,52 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
     }
   })
 
-  // Generate 3,200 FF sinks + FULL leaf wire stubs for clk_core
+  // Macro bounding boxes so synthetic std-cell FF sinks sit cleanly in std-cell placement channels (never inside Hard Macros)
+  const macroBoxes = scene.macros.map(mac => {
+    const ow = (mac.orient === 'E' || mac.orient === 'W' || mac.orient === 'FE' || mac.orient === 'FW') ? mac.height : mac.width
+    const oh = (mac.orient === 'E' || mac.orient === 'W' || mac.orient === 'FE' || mac.orient === 'FW') ? mac.width : mac.height
+    return [mac.llx - 4, mac.lly - 4, mac.llx + ow + 4, mac.lly + oh + 4] as [number, number, number, number]
+  })
+  const insideMacro = (px: number, py: number) => {
+    for (const [mx0, my0, mx1, my1] of macroBoxes) {
+      if (px >= mx0 && px <= mx1 && py >= my0 && py <= my1) return true
+    }
+    return false
+  }
+
+  // Generate FF sinks + FULL leaf wire stubs for clk_core (outside Hard Macros, L5/L6 branches)
   for (const drv of l4LeafDrivers) {
     const [rx0, ry0, rx1, ry1] = drv.region
     const nSinks = 100
     for (let k = 0; k < nSinks; k++) {
-      const sx = Math.max(dx0 + 18, Math.min(dx1 - 18, rx0 + rand() * (rx1 - rx0)))
-      const sy = Math.max(dy0 + 18, Math.min(dy1 - 18, ry0 + rand() * (ry1 - ry0)))
+      let sx = 0
+      let sy = 0
+      let placed = false
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const cx = Math.max(dx0 + 18, Math.min(dx1 - 18, rx0 + rand() * (rx1 - rx0)))
+        const cy = Math.max(dy0 + 18, Math.min(dy1 - 18, ry0 + rand() * (ry1 - ry0)))
+        if (!insideMacro(cx, cy)) {
+          sx = cx
+          sy = cy
+          placed = true
+          break
+        }
+      }
+      if (!placed) continue
       const dist = Math.hypot(sx - drv.node.x, sy - drv.node.y)
       const arr = drv.node.arr + 34 + dist * 0.14 + (rand() - 0.5) * 14
       const slew = drv.node.slew + 4 + dist * 0.04 + rand() * 5
       let bid = drv.boundTarget !== CTS_NO_BOUND ? drv.boundTarget : locateBound(sx, sy)
       let oob = false
       if (drv.boundTarget !== CTS_NO_BOUND && !inBoundBox(drv.boundTarget, sx, sy)) {
-        oob = rand() < 0.08 // realistic ~18 out-of-bound sinks violating FENCE/GUIDE
+        oob = rand() < 0.08 // realistic out-of-bound sinks violating FENCE/GUIDE
         if (!oob) bid = locateBound(sx, sy)
       }
       let flg = 0
       if (oob) flg |= CTS_SINK_FLAG_OUT_OF_BOUND
       if (slew > 48) flg |= CTS_SINK_FLAG_SLEW_VIOL
       tSinks.push({
-        parentId: drv.node.id, clockId: 0, sgId: drv.node.sgId, depth: drv.extraDelay > 0 ? 6 : 6,
+        parentId: drv.node.id, clockId: 0, sgId: drv.node.sgId, depth: drv.extraDelay > 0 ? 6 : 5,
         x: sx, y: sy, arr, skew: 0, slew, bid, flags: flg,
       })
       // FULL leaf clock wire segments (connect every 2nd sink directly via M3/M2 stub + trunk comb)
@@ -976,8 +1004,20 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
       })
       addManhattanRoute(1, tx, ty, lx, ly, 2, 2, 1, 1, CTS_ROUTE_FLAG_TRUNK, true)
       for (let s = 0; s < 90; s++) {
-        const sx = Math.max(dx0 + 20, Math.min(dx1 - 20, lx + (rand() - 0.5) * dw * 0.15))
-        const sy = Math.max(dy0 + 20, Math.min(dy1 - 20, ly + (rand() - 0.5) * dh * 0.14))
+        let sx = 0
+        let sy = 0
+        let placed = false
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const cx = Math.max(dx0 + 20, Math.min(dx1 - 20, lx + (rand() - 0.5) * dw * 0.15))
+          const cy = Math.max(dy0 + 20, Math.min(dy1 - 20, ly + (rand() - 0.5) * dh * 0.14))
+          if (!insideMacro(cx, cy)) {
+            sx = cx
+            sy = cy
+            placed = true
+            break
+          }
+        }
+        if (!placed) continue
         const d = Math.hypot(sx - lx, sy - ly)
         const arr = arr3 + 30 + d * 0.12 + (rand() - 0.5) * 10
         const oob = !inBoundBox(2, sx, sy) && rand() < 0.06

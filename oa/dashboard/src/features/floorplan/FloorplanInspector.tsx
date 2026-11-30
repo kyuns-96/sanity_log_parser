@@ -35,6 +35,7 @@ import {
   type CtsColorMode,
   type CtsPackStore,
   type CtsRouteColorMode,
+  type CtsSinkDisplayMode,
   type CtsViewState,
   clockColorHex,
   depthColorHex,
@@ -135,6 +136,7 @@ function summarizeViewConfig(v: ChecklistViewConfig): string {
       bound: 'Bound 이탈',
     }
     parts.push(`CTS ${modeMap[v.cts.colorBy] || v.cts.colorBy}`)
+    parts.push((v.cts.sinkDisplay || 'contour') === 'contour' ? '영역 윤곽선' : '개별 셀')
     if (v.cts.showTrunkRoutes || v.cts.showLeafRoutes) {
       parts.push(v.cts.routeColorBy === 'metal' ? 'Metal 배선' : 'Clock 배선')
     }
@@ -1017,8 +1019,25 @@ export function FloorplanInspector({
               </section>
 
               <section className="fp-card">
-                <h4>컬러링 · Clock Routing 표시</h4>
-                <div className="fp-cts-ctrl-label">Cell · Sink-Pin 컬러 기준</div>
+                <h4>Sink 윤곽선 · 표시 설정</h4>
+                <div className="fp-cts-ctrl-label">Sink 표시 방식</div>
+                <div className="fp-cts-mode-grid is-2" role="group" aria-label="Sink 표시 방식">
+                  {([
+                    ['contour', '영역 윤곽선 (심플)'],
+                    ['cell_outline', '개별 셀 윤곽선'],
+                  ] as [CtsSinkDisplayMode, string][]).map(([mode, lbl]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={(ctsView.sinkDisplay || 'contour') === mode ? 'is-active' : undefined}
+                      onClick={() => onCtsViewChange({ ...ctsView, enabled: true, sinkDisplay: mode, showSinks: true })}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="fp-cts-ctrl-label">Sink 컬러 기준</div>
                 <div className="fp-cts-mode-grid" role="group" aria-label="CTS 컬러링 기준">
                   {([
                     ['depth', 'Depth별'],
@@ -1039,34 +1058,15 @@ export function FloorplanInspector({
                   ))}
                 </div>
 
-                <div className="fp-cts-ctrl-label">Clock Routing 배선 색칠 기준</div>
-                <div className="fp-cts-mode-grid is-4" role="group" aria-label="배선 색칠 기준">
-                  {([
-                    ['depth', 'Depth별'],
-                    ['metal', 'Metal별'],
-                    ['clock', 'Clock별'],
-                    ['trunk_leaf', 'Trunk/Leaf'],
-                  ] as const).map(([mode, lbl]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={ctsView.routeColorBy === mode ? 'is-active' : undefined}
-                      onClick={() => onCtsViewChange({ ...ctsView, enabled: true, routeColorBy: mode as CtsRouteColorMode })}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-
                 <div className="fp-cts-toggle-grid">
                   {([
+                    ['showSinks', 'Sink 셀 윤곽선'],
+                    ['showMacroSinks', 'Hard Macro CLK 윤곽선'],
                     ['showBounds', 'Floorplan Bounds'],
                     ['showClockCells', 'Clock Cells (BUF/ICG)'],
-                    ['showSinks', 'Sink-Pins (FF/CLK)'],
                     ['showTrunkRoutes', 'Trunk/Branch 배선'],
                     ['showLeafRoutes', 'Leaf 배선 (FULL)'],
                     ['highlightNdrShield', 'NDR · Shield 강조'],
-                    ['showMacroSinks', 'Hard Macro CLK 핀'],
                   ] as const).map(([key, lbl]) => (
                     <label key={key} className="fp-tpl-check">
                       <input
@@ -1078,6 +1078,29 @@ export function FloorplanInspector({
                     </label>
                   ))}
                 </div>
+
+                {(ctsView.showTrunkRoutes || ctsView.showLeafRoutes) && (
+                  <>
+                    <div className="fp-cts-ctrl-label">Clock Routing 배선 색칠 기준</div>
+                    <div className="fp-cts-mode-grid is-4" role="group" aria-label="배선 색칠 기준">
+                      {([
+                        ['depth', 'Depth별'],
+                        ['metal', 'Metal별'],
+                        ['clock', 'Clock별'],
+                        ['trunk_leaf', 'Trunk/Leaf'],
+                      ] as const).map(([mode, lbl]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          className={ctsView.routeColorBy === mode ? 'is-active' : undefined}
+                          onClick={() => onCtsViewChange({ ...ctsView, enabled: true, routeColorBy: mode as CtsRouteColorMode })}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
 
                 <div className="fp-cts-ctrl-label">Depth (Level) 필터</div>
                 <div className="fp-cts-depth-chips">

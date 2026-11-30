@@ -531,10 +531,11 @@ export default function FloorplanReviewPage() {
           enabled: true,
           colorBy: 'bound',
           routeColorBy: 'depth',
+          sinkDisplay: 'contour',
           showBounds: true,
-          showClockCells: true,
+          showClockCells: false,
           showSinks: true,
-          showTrunkRoutes: true,
+          showTrunkRoutes: false,
           showLeafRoutes: false,
         },
       }
@@ -542,7 +543,7 @@ export default function FloorplanReviewPage() {
     if (itemId === 'cts_depth_balance') {
       return {
         ...base,
-        caption: 'CTS Clock Cell Depth(Level) 분포',
+        caption: 'CTS Sink Cell Depth(Level) 분포',
         colorBy: 'kind',
         layers: { density: false, halo: false, bounds: true, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
@@ -551,11 +552,12 @@ export default function FloorplanReviewPage() {
           enabled: true,
           colorBy: 'depth',
           routeColorBy: 'depth',
+          sinkDisplay: 'contour',
           showBounds: true,
-          showClockCells: true,
+          showClockCells: false,
           showSinks: true,
-          showTrunkRoutes: true,
-          showLeafRoutes: true,
+          showTrunkRoutes: false,
+          showLeafRoutes: false,
         },
       }
     }
@@ -571,11 +573,12 @@ export default function FloorplanReviewPage() {
           enabled: true,
           colorBy: 'depth',
           routeColorBy: 'metal',
+          sinkDisplay: 'contour',
           showBounds: true,
-          showClockCells: true,
+          showClockCells: false,
           showSinks: false,
           showTrunkRoutes: true,
-          showLeafRoutes: true,
+          showLeafRoutes: false,
           highlightNdrShield: true,
         },
       }
@@ -592,10 +595,11 @@ export default function FloorplanReviewPage() {
           enabled: true,
           colorBy: 'skew',
           routeColorBy: 'trunk_leaf',
+          sinkDisplay: 'contour',
           showBounds: false,
-          showClockCells: true,
+          showClockCells: false,
           showSinks: true,
-          showTrunkRoutes: true,
+          showTrunkRoutes: false,
           showLeafRoutes: false,
           showMacroSinks: true,
         },
@@ -1151,7 +1155,6 @@ export default function FloorplanReviewPage() {
             ctsView={ctsView}
             onCtsViewChange={next => {
               setCtsView(next)
-              if (next.enabled && !ctsView.enabled) setCtsDockOpen(true)
             }}
             ctsDockOpen={ctsDockOpen}
             onToggleCtsDock={() => setCtsDockOpen(v => !v)}
