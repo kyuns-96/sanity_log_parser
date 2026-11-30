@@ -441,10 +441,21 @@ export function FloorplanCanvas({
     cellLabelMode,
   }
 
+  // Sync discrete layer/display edits immediately; debounce high-frequency pan/zoom to avoid full-page re-renders per frame
   useEffect(() => {
     if (suppressViewSyncRef.current) return
     onViewStateChangeRef.current?.(currentViewStateRef.current)
-  }, [layers, view.zoom, view.panX, view.panY, cellOpacity, cellBlurStrength, cellLabelMode])
+  }, [layers, cellOpacity, cellBlurStrength, cellLabelMode])
+
+  useEffect(() => {
+    if (suppressViewSyncRef.current) return
+    const timer = window.setTimeout(() => {
+      if (!suppressViewSyncRef.current) {
+        onViewStateChangeRef.current?.(currentViewStateRef.current)
+      }
+    }, 160)
+    return () => window.clearTimeout(timer)
+  }, [view.zoom, view.panX, view.panY])
 
   useEffect(() => {
     if (hoveredModule && !moduleLayers.some(l => moduleLayerFocusKey(l) === hoveredModule || l.path === hoveredModule)) {
@@ -579,19 +590,37 @@ export function FloorplanCanvas({
     return out
   }, [moduleLayers, sandbox.effectiveMacros, cellPackStore])
 
+  // Merge all grouped std-cell layers into ONE WebGL2 pass per group with deduplicated nodeIds (avoids N× full-screen blur passes)
   const cellHighlightLayers: CellHighlightLayer[] = useMemo(() => {
     if (!cellPackStore) return []
-    return moduleLayers.flatMap(layer => {
-      if (layer.isMacro) return []
+    const order: string[] = []
+    const grouped = new Map<string, { path: string; color: string; focused: boolean; nodeSet: Set<number> }>()
+    for (const layer of moduleLayers) {
+      if (layer.isMacro) continue
       const nodeIds = cellPackStore.descendantIdsForPath(layer.path)
-      if (!nodeIds.length) return []
+      if (!nodeIds.length) continue
       const fKey = moduleLayerFocusKey(layer)
-      return [{
-        path: layer.path,
-        color: layer.color,
-        focused: fKey === activeFocusModule || layer.path === activeFocusModule,
-        nodeIds,
-      }]
+      const focused = fKey === activeFocusModule || layer.path === activeFocusModule
+      let entry = grouped.get(fKey)
+      if (!entry) {
+        entry = { path: fKey, color: layer.color, focused, nodeSet: new Set<number>() }
+        grouped.set(fKey, entry)
+        order.push(fKey)
+      } else if (focused) {
+        entry.focused = true
+      }
+      for (let i = 0; i < nodeIds.length; i++) {
+        entry.nodeSet.add(nodeIds[i])
+      }
+    }
+    return order.map(k => {
+      const e = grouped.get(k)!
+      return {
+        path: e.path,
+        color: e.color,
+        focused: e.focused,
+        nodeIds: Array.from(e.nodeSet),
+      }
     })
   }, [cellPackStore, moduleLayers, activeFocusModule])
 
@@ -1207,6 +1236,29 @@ export function FloorplanCanvas({
   }, [])
 
   const ctsActive = Boolean(ctsPackStore && ctsView?.enabled)
+  const ctsBoundByName = useMemo(
+    () => (ctsPackStore ? new Map(ctsPackStore.index.bounds.map(b => [b.name, b])) : null),
+    [ctsPackStore],
+  )
+  const preparedRegions = useMemo(
+    () => scene.regions.map((reg, idx) => {
+      let minX = Infinity
+      let maxX = -Infinity
+      let minY = Infinity
+      let maxY = -Infinity
+      const pts: string[] = new Array(reg.points.length)
+      for (let i = 0; i < reg.points.length; i++) {
+        const [pxu, pyu] = reg.points[i]
+        if (pxu < minX) minX = pxu
+        if (pxu > maxX) maxX = pxu
+        if (pyu < minY) minY = pyu
+        if (pyu > maxY) maxY = pyu
+        pts[i] = `${pxu},${-pyu}`
+      }
+      return { reg, idx, pointsStr: pts.join(' '), minX, maxX, minY, maxY }
+    }),
+    [scene.regions],
+  )
 
   const ctsSubtreeNodeIds = useMemo(
     () => (ctsPackStore && ctsView?.selectedNodeId !== null && ctsView?.selectedNodeId !== undefined
@@ -2266,7 +2318,7 @@ export function FloorplanCanvas({
             <clipPath id={`${uid}-die`}>
               <polygon points={diePoints} />
             </clipPath>
-            {(moduleShapes.length > 0 || scene.regions.some(r => r.kind === 'blockage' || r.kind === 'soft_blockage')) && (
+            {moduleShapes.length > 0 && (
               <mask id={`${uid}-cells`} maskUnits="userSpaceOnUse" x={vbX} y={vbY} width={vbW} height={vbH}>
                 <rect x={vbX} y={vbY} width={vbW} height={vbH} fill="white" />
                 {sandbox.effectiveMacros.map(m => {
@@ -2368,17 +2420,16 @@ export function FloorplanCanvas({
             </g>
           )}
 
-          {/* Floorplan Bounds (FENCE / GUIDE / EXCLUSIVE / SOFT / MOVEBOUND) & Blockages */}
-          {scene.regions.map((reg, idx) => {
+          {/* Floorplan Bounds (FENCE / GUIDE / EXCLUSIVE / SOFT / MOVEBOUND) & Blockages (viewport-culled, precomputed geometry) */}
+          {preparedRegions.map(({ reg, idx, pointsStr, minX, maxX, minY, maxY }) => {
             const isHard = reg.kind === 'blockage'
             const isSoftBlk = reg.kind === 'soft_blockage'
             const isBlockage = isHard || isSoftBlk
             if (isBlockage && (ctsActive || !layers.halo)) return null
             if (!isBlockage && !layers.bounds && !(ctsView?.enabled && ctsView.showBounds)) return null
+            if (maxX < vbX || minX > vbX + vbW || -minY < vbY || -maxY > vbY + vbH) return null
             const bType = reg.bound_type || (isBlockage ? reg.kind : 'region')
-            const ctsBound = !isBlockage && ctsPackStore
-              ? ctsPackStore.index.bounds.find(b => b.name === reg.name)
-              : undefined
+            const ctsBound = !isBlockage && ctsBoundByName ? ctsBoundByName.get(reg.name) : undefined
             const isBoundSelected = Boolean(ctsBound && ctsView?.selectedBoundId === ctsBound.id)
             const isBoundDimmed = Boolean(ctsView?.enabled && ctsView.selectedBoundId !== null && (!ctsBound || ctsBound.id !== ctsView.selectedBoundId))
             const isFocusDimmed = Boolean((activeFocusModule && moduleLayers.length > 0) || selectedBistGroup)
@@ -2393,18 +2444,14 @@ export function FloorplanCanvas({
               : bType === 'fence' || bType === 'exclusive' ? undefined
               : bType === 'soft' ? `${px(2.5)} ${px(2.5)}`
               : `${px(6)} ${px(3.5)}`
-            const minX = Math.min(...reg.points.map(p => p[0]))
-            const maxX = Math.max(...reg.points.map(p => p[0]))
-            const maxY = Math.max(...reg.points.map(p => p[1]))
             const badgeText = isBlockage
               ? ''
               : `${reg.name} [${bType.toUpperCase()}]${ctsBound ? ` · ${ctsBound.sink_count.toLocaleString()} sinks${ctsBound.violation_sink_count > 0 ? ` · 이탈 ${ctsBound.violation_sink_count}` : ''}` : ''}`
             return (
               <g key={`${reg.name}-${idx}`} pointerEvents="none" opacity={isRegionDimmed ? 0.22 : 1}>
                 <polygon
-                  points={reg.points.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')}
+                  points={pointsStr}
                   className={isHard ? 'fp-blockage' : isSoftBlk ? 'fp-soft-blockage' : 'fp-region fp-bound-poly'}
-                  mask={isBlockage ? `url(#${uid}-cells)` : undefined}
                   fill={isHard ? `url(#${uid}-hatch-danger)` : isSoftBlk ? `url(#${uid}-hatch-warn)` : boundColor}
                   fillOpacity={isBlockage ? undefined : (isBoundSelected ? 0.08 : (ctsActive ? 0.02 : 0.05))}
                   stroke={isBlockage ? undefined : boundColor}
@@ -2612,12 +2659,18 @@ export function FloorplanCanvas({
               <g
                 key={m.inst_name}
                 className={`fp-macro-node${m.locked ? ' is-locked' : ''}`}
-                opacity={dimmed ? 0.28 : 1}
                 onMouseDown={e => { setHoveredName(''); onMacroMouseDown(e, m) }}
                 onMouseEnter={e => onMacroHover(e, m)}
                 onMouseMove={e => onMacroHover(e, m)}
                 onMouseLeave={() => setHoveredName(prev => (prev === m.inst_name ? '' : prev))}
               >
+                {/* Opaque solid die-paper backing stays opacity=1 even when dimmed so blockages behind never bleed through (0 SVG mask cost) */}
+                {isPoly ? (
+                  <polygon points={polyPoints} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
+                ) : (
+                  <rect x={rx} y={ry} width={ow} height={oh} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
+                )}
+                <g opacity={dimmed ? 0.28 : 1}>
                 {!ctsActive && layers.halo && hasHalo && (lod !== 'coarse' || Math.max(hl, hb, hr, ht) / k >= 1.5) && (
                   isPoly ? (
                     <polygon
@@ -2639,29 +2692,23 @@ export function FloorplanCanvas({
                   )
                 )}
                 {isPoly ? (
-                  <>
-                    <polygon points={polyPoints} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
-                    <polygon
-                      points={polyPoints}
-                      style={{ fill, stroke: line }}
-                      strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
-                      strokeWidth={px(strokePx)}
-                      strokeLinejoin="miter"
-                    />
-                  </>
+                  <polygon
+                    points={polyPoints}
+                    style={{ fill, stroke: line }}
+                    strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                    strokeWidth={px(strokePx)}
+                    strokeLinejoin="miter"
+                  />
                 ) : (
-                  <>
-                    <rect x={rx} y={ry} width={ow} height={oh} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
-                    <rect
-                      x={rx}
-                      y={ry}
-                      width={ow}
-                      height={oh}
-                      style={{ fill, stroke: line }}
-                      strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
-                      strokeWidth={px(strokePx)}
-                    />
-                  </>
+                  <rect
+                    x={rx}
+                    y={ry}
+                    width={ow}
+                    height={oh}
+                    style={{ fill, stroke: line }}
+                    strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                    strokeWidth={px(strokePx)}
+                  />
                 )}
                 {hasCollision && (
                   isPoly ? (
@@ -2718,6 +2765,7 @@ export function FloorplanCanvas({
                     ))}
                   </g>
                 )}
+                </g>
               </g>
             )
           })}

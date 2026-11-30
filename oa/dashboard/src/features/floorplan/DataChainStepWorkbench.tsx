@@ -191,6 +191,8 @@ export function DataChainStepWorkbench({
   const [checkedItems, setCheckedItems] = useState<Map<string, boolean>>(() => new Map()) // path -> isMacro
   const [colorPickerKey, setColorPickerKey] = useState<string | null>(null)
   const [editingGroup, setEditingGroup] = useState<{ id: string; name: string } | null>(null)
+  const [searchRowLimit, setSearchRowLimit] = useState(120)
+  const [drawerRowLimit, setDrawerRowLimit] = useState(100)
 
   // Flatten ALL std-cell hierarchy depths once for strict search + relevance ranking
   const allInstances = useMemo<FlatInstanceEntry[]>(() => {
@@ -716,7 +718,7 @@ export function DataChainStepWorkbench({
                 {/* Bounded scrollable member list ONLY when user expands the count pill */}
                 {isExpanded && grp.members.length > 0 && (
                   <div className="fp-dc-member-drawer">
-                    {grp.members.map(m => (
+                    {grp.members.slice(0, drawerRowLimit).map(m => (
                       <div key={m.path} className="fp-dc-mdrawer-row" title={m.path}>
                         <span className="fp-dc-mdrawer-name">
                           {m.isMacro && <em className="fp-dc-mtag">M</em>}
@@ -734,6 +736,15 @@ export function DataChainStepWorkbench({
                         )}
                       </div>
                     ))}
+                    {grp.members.length > drawerRowLimit && (
+                      <button
+                        type="button"
+                        className="fp-link-btn fp-dc-more-btn"
+                        onClick={() => setDrawerRowLimit(n => n + 100)}
+                      >
+                        + {Math.min(100, grp.members.length - drawerRowLimit)}개 더 보기 (총 {grp.members.length}개)
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -858,7 +869,7 @@ export function DataChainStepWorkbench({
               type="text"
               placeholder="*패턴* 검색…"
               value={query}
-              onChange={e => setQuery(e.target.value)}
+              onChange={e => { setQuery(e.target.value); setSearchRowLimit(120) }}
               onKeyDown={e => {
                 if (e.key === 'Enter' && compiledPat && activeSearchTargets.length > 0 && canWrite) {
                   e.preventDefault()
@@ -919,50 +930,61 @@ export function DataChainStepWorkbench({
         <div className="fp-dc-picker-scroll">
           {effectivePickerTab === 'instance' ? (
             compiledPat ? (
-              /* Strict Flat Relevance-Sorted Search Results (ZERO non-matching parents) */
+              /* Strict Flat Relevance-Sorted Search Results (ZERO non-matching parents, DOM-capped for large chips) */
               matchedInstances.length === 0 ? (
                 <div className="fp-dc-empty">일치하는 Instance가 없습니다.</div>
               ) : (
-                matchedInstances.map(inst => {
-                  const layer = layerByPath.get(inst.path)
-                  const inActive = Boolean(activeGroup && layer?.groupId === activeGroup.id)
-                  const isChecked = checkedItems.has(inst.path)
-                  return (
-                    <div key={inst.path} className={`fp-dc-pick-row${layer ? ' is-painted' : ''}${inActive ? ' is-in-target' : ''}`}>
-                      {canWrite && !activeGroup && (
-                        <input
-                          type="checkbox"
-                          className="fp-dc-chk"
-                          checked={isChecked}
-                          aria-label={`${inst.path} 선택`}
-                          onChange={() => toggleChecked(inst.path, false)}
-                        />
-                      )}
-                      <button
-                        type="button"
-                        className="fp-dc-pick-btn"
-                        disabled={!canWrite}
-                        onClick={() => toggleItemInView(inst.path, false)}
-                        title={inst.path}
-                      >
-                        <span
-                          className="fp-dc-pick-dot"
-                          style={layer ? { background: layer.color, borderColor: layer.color } : undefined}
-                          aria-hidden="true"
-                        >
-                          {inActive && <Check size={8} color="#fff" strokeWidth={3} />}
-                        </span>
-                        <span className="fp-dc-pick-name">{inst.path}</span>
-                        {layer?.groupName && (
-                          <span className="fp-dc-pick-grp" style={{ color: layer.color, borderColor: layer.color }}>
-                            {layer.groupName}
-                          </span>
+                <>
+                  {matchedInstances.slice(0, searchRowLimit).map(inst => {
+                    const layer = layerByPath.get(inst.path)
+                    const inActive = Boolean(activeGroup && layer?.groupId === activeGroup.id)
+                    const isChecked = checkedItems.has(inst.path)
+                    return (
+                      <div key={inst.path} className={`fp-dc-pick-row${layer ? ' is-painted' : ''}${inActive ? ' is-in-target' : ''}`}>
+                        {canWrite && !activeGroup && (
+                          <input
+                            type="checkbox"
+                            className="fp-dc-chk"
+                            checked={isChecked}
+                            aria-label={`${inst.path} 선택`}
+                            onChange={() => toggleChecked(inst.path, false)}
+                          />
                         )}
-                        <small className="fp-dc-pick-meta">{inst.cellCount.toLocaleString()}</small>
-                      </button>
-                    </div>
-                  )
-                })
+                        <button
+                          type="button"
+                          className="fp-dc-pick-btn"
+                          disabled={!canWrite}
+                          onClick={() => toggleItemInView(inst.path, false)}
+                          title={inst.path}
+                        >
+                          <span
+                            className="fp-dc-pick-dot"
+                            style={layer ? { background: layer.color, borderColor: layer.color } : undefined}
+                            aria-hidden="true"
+                          >
+                            {inActive && <Check size={8} color="#fff" strokeWidth={3} />}
+                          </span>
+                          <span className="fp-dc-pick-name">{inst.path}</span>
+                          {layer?.groupName && (
+                            <span className="fp-dc-pick-grp" style={{ color: layer.color, borderColor: layer.color }}>
+                              {layer.groupName}
+                            </span>
+                          )}
+                          <small className="fp-dc-pick-meta">{inst.cellCount.toLocaleString()}</small>
+                        </button>
+                      </div>
+                    )
+                  })}
+                  {matchedInstances.length > searchRowLimit && (
+                    <button
+                      type="button"
+                      className="fp-link-btn fp-dc-more-btn"
+                      onClick={() => setSearchRowLimit(n => n + 120)}
+                    >
+                      + {Math.min(120, matchedInstances.length - searchRowLimit)}개 더 보기 ({searchRowLimit}/{matchedInstances.length})
+                    </button>
+                  )}
+                </>
               )
             ) : cellPackStore ? (
               /* Default Hierarchy Tree when search query is empty */
@@ -1085,46 +1107,57 @@ export function DataChainStepWorkbench({
             matchedMacros.length === 0 ? (
               <div className="fp-dc-empty">일치하는 Memory · Macro가 없습니다.</div>
             ) : (
-              matchedMacros.map(({ macro: m }) => {
-                const layer = layerByPath.get(m.inst_name)
-                const inActive = Boolean(activeGroup && layer?.groupId === activeGroup.id)
-                const isChecked = checkedItems.has(m.inst_name)
-                return (
-                  <div key={m.inst_name} className={`fp-dc-pick-row${layer ? ' is-painted' : ''}${inActive ? ' is-in-target' : ''}`}>
-                    {canWrite && !activeGroup && (
-                      <input
-                        type="checkbox"
-                        className="fp-dc-chk"
-                        checked={isChecked}
-                        aria-label={`${m.inst_name} 선택`}
-                        onChange={() => toggleChecked(m.inst_name, true)}
-                      />
-                    )}
-                    <button
-                      type="button"
-                      className="fp-dc-pick-btn"
-                      disabled={!canWrite}
-                      onClick={() => toggleItemInView(m.inst_name, true)}
-                      title={`${m.inst_name} (${m.master})`}
-                    >
-                      <span
-                        className="fp-dc-pick-dot"
-                        style={layer ? { background: layer.color, borderColor: layer.color } : undefined}
-                        aria-hidden="true"
-                      >
-                        {inActive && <Check size={8} color="#fff" strokeWidth={3} />}
-                      </span>
-                      <em className={`fp-dc-kind-pill is-${m.kind}`}>{m.kind === 'sram' ? 'SRAM' : m.kind.toUpperCase()}</em>
-                      <span className="fp-dc-pick-name">{compiledPat ? m.inst_name : shortInstLabel(m.inst_name)}</span>
-                      {layer?.groupName && (
-                        <span className="fp-dc-pick-grp" style={{ color: layer.color, borderColor: layer.color }}>
-                          {layer.groupName}
-                        </span>
+              <>
+                {matchedMacros.slice(0, searchRowLimit).map(({ macro: m }) => {
+                  const layer = layerByPath.get(m.inst_name)
+                  const inActive = Boolean(activeGroup && layer?.groupId === activeGroup.id)
+                  const isChecked = checkedItems.has(m.inst_name)
+                  return (
+                    <div key={m.inst_name} className={`fp-dc-pick-row${layer ? ' is-painted' : ''}${inActive ? ' is-in-target' : ''}`}>
+                      {canWrite && !activeGroup && (
+                        <input
+                          type="checkbox"
+                          className="fp-dc-chk"
+                          checked={isChecked}
+                          aria-label={`${m.inst_name} 선택`}
+                          onChange={() => toggleChecked(m.inst_name, true)}
+                        />
                       )}
-                    </button>
-                  </div>
-                )
-              })
+                      <button
+                        type="button"
+                        className="fp-dc-pick-btn"
+                        disabled={!canWrite}
+                        onClick={() => toggleItemInView(m.inst_name, true)}
+                        title={`${m.inst_name} (${m.master})`}
+                      >
+                        <span
+                          className="fp-dc-pick-dot"
+                          style={layer ? { background: layer.color, borderColor: layer.color } : undefined}
+                          aria-hidden="true"
+                        >
+                          {inActive && <Check size={8} color="#fff" strokeWidth={3} />}
+                        </span>
+                        <em className={`fp-dc-kind-pill is-${m.kind}`}>{m.kind === 'sram' ? 'SRAM' : m.kind.toUpperCase()}</em>
+                        <span className="fp-dc-pick-name">{compiledPat ? m.inst_name : shortInstLabel(m.inst_name)}</span>
+                        {layer?.groupName && (
+                          <span className="fp-dc-pick-grp" style={{ color: layer.color, borderColor: layer.color }}>
+                            {layer.groupName}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  )
+                })}
+                {matchedMacros.length > searchRowLimit && (
+                  <button
+                    type="button"
+                    className="fp-link-btn fp-dc-more-btn"
+                    onClick={() => setSearchRowLimit(n => n + 120)}
+                  >
+                    + {Math.min(120, matchedMacros.length - searchRowLimit)}개 더 보기 ({searchRowLimit}/{matchedMacros.length})
+                  </button>
+                )}
+              </>
             )
           )}
         </div>
