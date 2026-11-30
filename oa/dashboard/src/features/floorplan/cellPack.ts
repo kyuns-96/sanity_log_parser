@@ -231,6 +231,7 @@ export class CellPackStore {
   readonly coverageMetaByNode = new Map<number, CovBlockMeta>()
   readonly chunksMetaByNode = new Map<number, ChunkBlockMeta[]>()
   readonly partArtifactIds = new Map<number, string>()
+  private readonly centroidByPath = new Map<string, [number, number]>()
 
   private readonly fetchBytes: FetchArtifactBytes | null
   private readonly partCache = new Map<number, Uint8Array>()
@@ -287,6 +288,71 @@ export class CellPackStore {
     if (preloaded?.chunks) {
       for (const [k, v] of preloaded.chunks) this.chunkCache.set(k, v)
     }
+    this.computeCentroids()
+  }
+
+  private computeCentroids(): void {
+    const [dx0, dy0, dx1, dy1] = this.index.die_bbox_dbu
+    const [spanX, spanY] = this.index.chunk_span_dbu
+    const [rw, rh] = this.index.coverage.raster
+    const invDbu = 1 / this.index.dbu
+    const dieX0Um = dx0 * invDbu
+    const dieY0Um = dy0 * invDbu
+    const dieX1Um = dx1 * invDbu
+    const dieY1Um = dy1 * invDbu
+    const dieWUm = Math.max(dieX1Um - dieX0Um, 1e-6)
+    const dieHUm = Math.max(dieY1Um - dieY0Um, 1e-6)
+
+    // Direct weighted sum per node from chunk centers (or exact L0 coverage bbox for single-chunk tiny nodes)
+    const directSum = new Map<number, { sx: number; sy: number; w: number }>()
+    for (const nd of this.index.nodes) {
+      const chunks = this.chunksMetaByNode.get(nd.id)
+      const cov = this.coverageMetaByNode.get(nd.id)
+      if (chunks && chunks.length > 1) {
+        let sx = 0
+        let sy = 0
+        let w = 0
+        for (const ch of chunks) {
+          const cxUm = Math.min(dieX1Um, dieX0Um + ((ch.cx + 0.5) * spanX) * invDbu)
+          const cyUm = Math.min(dieY1Um, dieY0Um + ((ch.cy + 0.5) * spanY) * invDbu)
+          sx += cxUm * ch.cellCount
+          sy += cyUm * ch.cellCount
+          w += ch.cellCount
+        }
+        if (w > 0) directSum.set(nd.id, { sx, sy, w })
+      } else if (cov) {
+        const cxUm = dieX0Um + ((cov.bx + cov.bw * 0.5) / rw) * dieWUm
+        const cyUm = dieY0Um + ((cov.by + cov.bh * 0.5) / rh) * dieHUm
+        const w = Math.max(1, nd.cell_count)
+        directSum.set(nd.id, { sx: cxUm * w, sy: cyUm * w, w })
+      } else if (chunks && chunks.length === 1) {
+        const ch = chunks[0]
+        const cxUm = Math.min(dieX1Um, dieX0Um + ((ch.cx + 0.5) * spanX) * invDbu)
+        const cyUm = Math.min(dieY1Um, dieY0Um + ((ch.cy + 0.5) * spanY) * invDbu)
+        directSum.set(nd.id, { sx: cxUm * ch.cellCount, sy: cyUm * ch.cellCount, w: ch.cellCount })
+      }
+    }
+
+    for (const entry of this.treeByPath.values()) {
+      let sx = 0
+      let sy = 0
+      let w = 0
+      for (const nid of entry.descendantIds) {
+        const d = directSum.get(nid)
+        if (d) {
+          sx += d.sx
+          sy += d.sy
+          w += d.w
+        }
+      }
+      if (w > 0) {
+        this.centroidByPath.set(entry.node.path, [Number((sx / w).toFixed(2)), Number((sy / w).toFixed(2))])
+      }
+    }
+  }
+
+  centroidForPath(path: string): [number, number] | null {
+    return this.centroidByPath.get(path) || null
   }
 
   dispose(): void {

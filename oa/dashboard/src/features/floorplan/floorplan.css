@@ -241,6 +241,7 @@
 .fp-lod-badge.is-detail { border-color: var(--success-line); background: var(--success-soft); color: var(--success); }
 .fp-lod-badge b { color: inherit; font-weight: 600; }
 .fp-detail-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+.fp-cell-label-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; display: block; }
 
 /* ── Inspector ────────────────────────────────────────────── */
 .fp-macro-editor { display: flex; flex-direction: column; gap: 7px; padding-top: 4px; border-top: 1px dashed var(--border); }

@@ -391,6 +391,7 @@ export function FloorplanCanvas({
         layer,
         cellCount: entry.subtreeCellCount,
         areaUm2: entry.subtreeAreaUm2,
+        center: cellPackStore.centroidForPath(layer.path),
       }]
     })
   }, [cellPackStore, moduleLayers])
@@ -1583,7 +1584,32 @@ export function FloorplanCanvas({
         </svg>
 
         {cellPackStore ? (
-          <canvas key="cell-gl" ref={cellGlCanvasRef} className="fp-detail-canvas fp-cell-gl-canvas" aria-hidden="true" />
+          <>
+            <canvas key="cell-gl" ref={cellGlCanvasRef} className="fp-detail-canvas fp-cell-gl-canvas" aria-hidden="true" />
+            {cellLegendItems.length > 0 && (
+              <svg
+                className="fp-cell-label-overlay"
+                viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                {cellLegendItems.map(({ layer, center }) => {
+                  if (!center) return null
+                  return (
+                    <g
+                      key={`cell-mod-${layer.path}`}
+                      transform={screen(center[0], -center[1])}
+                      className={`fp-mod-marker${layer.path === selectedModule ? ' is-focused' : ''}`}
+                      style={{ color: layer.color }}
+                    >
+                      <circle r={4} />
+                      <text x={9} y={4}>{layer.path}</text>
+                    </g>
+                  )
+                })}
+              </svg>
+            )}
+          </>
         ) : (
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
         )}
