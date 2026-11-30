@@ -25,17 +25,24 @@ from common.floorplan import (
     ARTIFACT_TYPE_INDEX,
     ARTIFACT_TYPE_PART,
     CELL_PACK_FORMAT_VERSION,
+    CTS_ARTIFACT_TYPE_INDEX,
+    CTS_ARTIFACT_TYPE_PART,
+    CTS_PACK_FORMAT_VERSION,
     FloorplanScene,
+    decode_cts_index_artifact,
     decode_index_artifact,
     reject_raw_def_or_lef,
     render_scene_png,
+    unpack_cts_frame,
     unpack_frame,
 )
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
     should_write_temp_fallback,
     temp_archive_previous_cell_packs,
+    temp_archive_previous_cts_packs,
     temp_insert_artifact,
     temp_list_cell_pack_parts,
+    temp_list_cts_pack_parts,
 )
 from common.sanity_common import ReviewError
 from common.sanity_config import load_environment
@@ -100,6 +107,28 @@ class FloorplanCellPackInput(BaseModel):
 
 def is_cell_pack_enabled() -> bool:
     raw = os.environ.get("FLOORPLAN_CELL_PACK", "1").strip().lower()
+    return raw not in ("0", "false", "off", "no", "disabled")
+
+
+class FloorplanCtsPackInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project: str = Field(min_length=1, max_length=200)
+    block: str = Field(min_length=1, max_length=200)
+    fp_ver: str = Field(min_length=1, max_length=120)
+    net_ver: str | None = Field(default=None, max_length=120)
+    revision: str | None = Field(default=None, max_length=200)
+    layout: str | None = Field(default=None, pattern="^(PRE|POST)$")
+    eco_num: str | None = Field(default=None, max_length=120)
+    pack_id: str = Field(min_length=1, max_length=80)
+    artifact_type: Literal["part", "index"]
+    part_no: int | None = Field(default=None, ge=0, le=65_535)
+    part_count: int = Field(ge=0, le=65_535)
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    format_version: Literal[1] = CTS_PACK_FORMAT_VERSION
+
+
+def is_cts_pack_enabled() -> bool:
+    raw = os.environ.get("FLOORPLAN_CTS_PACK", "1").strip().lower()
     return raw not in ("0", "false", "off", "no", "disabled")
 
 
@@ -350,6 +379,7 @@ def ingest_floorplan(
         )
         existing_fp = existing_dedupe(db, conn, "fp_version", fp_key, lock=True)
         existing_cp = (existing_fp["payload"] or {}).get("cell_pack") if (existing_fp and art["deduplicated"]) else None
+        existing_cts = (existing_fp["payload"] or {}).get("cts_pack") if (existing_fp and art["deduplicated"]) else None
         rec_payload = {
             "fp_ver": body.fp_ver,
             "prev_fp_ver": body.prev_fp_ver,
@@ -368,6 +398,7 @@ def ingest_floorplan(
             "stats": body.scene.stats,
             "bist_summary": [b.model_dump(mode="python") for b in body.scene.bist_summary],
             "cell_pack": existing_cp,
+            "cts_pack": existing_cts,
         }
         if existing_fp is not None:
             saved_fp = db.update_record(
@@ -667,4 +698,226 @@ def ingest_floorplan_cell_pack(
             "artifact_type": "index",
             "activated": True,
             "cell_pack": cell_pack_summary,
+        }
+
+
+def ingest_floorplan_cts_pack(
+    db: Any,
+    settings: Any,
+    raw_bytes: bytes,
+    filename: str,
+    body: FloorplanCtsPackInput,
+    actor: str,
+) -> dict[str, Any]:
+    """Validate and persist one `DAFPCTS1` v1 part or index artifact, activating atomically on index arrival."""
+    if not is_cts_pack_enabled():
+        raise DomainError("Floorplan CTS pack ingestion is disabled.", code="cts_pack_disabled", status_code=503)
+
+    reject_raw_def_or_lef(raw_bytes, filename)
+    _, frame_type, _ = unpack_cts_frame(raw_bytes)
+    expected_frame_type = CTS_ARTIFACT_TYPE_PART if body.artifact_type == "part" else CTS_ARTIFACT_TYPE_INDEX
+    if frame_type != expected_frame_type:
+        raise DomainError("CTS pack binary artifact_type does not match metadata.", code="invalid_cts_pack", status_code=422)
+
+    actual_sha = sha256(raw_bytes).hexdigest()
+    if actual_sha != body.sha256:
+        raise DomainError("CTS pack SHA-256 checksum mismatch.", code="sha256_mismatch", status_code=422)
+
+    parsed_index = None
+    if body.artifact_type == "part":
+        if body.part_no is None or body.part_no >= body.part_count:
+            raise DomainError("Valid part_no (< part_count) is required for CTS pack part uploads.", code="invalid_metadata", status_code=422)
+        view_name = f"cts_pack:{body.pack_id}:part:{body.part_no:04d}"
+    else:
+        parsed_index = decode_cts_index_artifact(raw_bytes)
+        if parsed_index.pack_id != body.pack_id:
+            raise DomainError("CTS pack index pack_id does not match metadata.", code="invalid_cts_pack", status_code=422)
+        if parsed_index.fp_ver != body.fp_ver:
+            raise DomainError("CTS pack index fp_ver does not match metadata.", code="invalid_cts_pack", status_code=422)
+        if len(parsed_index.parts) != body.part_count:
+            raise DomainError("CTS pack index part count does not match metadata.", code="invalid_cts_pack", status_code=422)
+        view_name = f"cts_pack:{body.pack_id}:index"
+
+    scope = resolve_floorplan_scope(
+        db,
+        project=body.project,
+        block=body.block,
+        net_ver=body.net_ver,
+        revision=body.revision,
+        layout=body.layout,
+        eco_num=body.eco_num,
+    )
+    fp_key = digest(["fp_version", str(scope["area_project_id"]), str(scope["area_block_id"]), body.fp_ver])
+    version_tag = f"fp:{body.fp_ver}"
+    art_meta = {
+        "fp_ver": body.fp_ver,
+        "pack_id": body.pack_id,
+        "artifact_type": body.artifact_type,
+        "part_no": body.part_no,
+        "part_count": body.part_count,
+        "format_version": body.format_version,
+        "sha256": actual_sha,
+    }
+
+    with db.connect() as conn:
+        advisory_lock(conn, fp_key)
+        existing_fp = existing_dedupe(db, conn, "fp_version", fp_key, lock=True)
+        if existing_fp is None:
+            raise DomainError(
+                "Master floorplan version must be uploaded before CTS pack artifacts.",
+                code="fp_version_not_found",
+                status_code=409,
+            )
+
+        schema = settings.db_schema
+        tbl_exists_row = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
+        table_exists = bool(tbl_exists_row and tbl_exists_row["ok"])
+        use_temp = should_write_temp_fallback(table_exists)  # [TEMP_ARTIFACT_FALLBACK]
+
+        part_by_no: dict[int, dict[str, Any]] = {}
+        if parsed_index is not None:
+            if not use_temp:
+                tbl = sql.Identifier(schema, "di_design_artifact")
+                prows = conn.execute(
+                    sql.SQL(
+                        "SELECT id, sha256, byte_length, metadata FROM {} "
+                        "WHERE project_id=%s AND block_id=%s AND version_id=%s "
+                        "AND artifact_kind='clock_tree' AND state='active' "
+                        "AND metadata->>'pack_id'=%s AND metadata->>'artifact_type'='part'"
+                    ).format(tbl),
+                    (scope["native_project_id"], scope["native_block_id"], version_tag, body.pack_id),
+                ).fetchall()
+                for pr in prows:
+                    pm = pr["metadata"] or {}
+                    pno = int(pm.get("part_no", -1))
+                    part_by_no[pno] = {
+                        "id": pr["id"],
+                        "part_no": pno,
+                        "sha256_hex": bytes(pr["sha256"]).hex(),
+                        "byte_length": int(pr["byte_length"]),
+                    }
+            else:
+                for pr in temp_list_cts_pack_parts(
+                    conn,
+                    schema,
+                    native_project_id=scope["native_project_id"],
+                    native_block_id=scope["native_block_id"],
+                    version_tag=version_tag,
+                    pack_id=body.pack_id,
+                ):
+                    part_by_no[pr["part_no"]] = pr
+
+            for pref in parsed_index.parts:
+                stored = part_by_no.get(pref.part_no)
+                if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
+                    raise DomainError(
+                        f"CTS pack part {pref.part_no} is missing or does not match index checksum.",
+                        code="cts_pack_incomplete",
+                        status_code=409,
+                    )
+
+        art = insert_design_artifact_row(
+            conn,
+            schema,
+            artifact_id=uuid4(),
+            project_id=scope["native_project_id"],
+            block_id=scope["native_block_id"],
+            fp_ver=body.fp_ver,
+            net_ver=body.net_ver,
+            revision=body.revision,
+            eco_num=body.eco_num,
+            layout=body.layout,
+            area_project_id=scope["area_project_id"],
+            area_block_id=scope["area_block_id"],
+            area_version_id=scope["area_version_id"],
+            area_upload_id=scope["area_upload_id"],
+            artifact_kind="clock_tree",
+            view_name=view_name,
+            title=f"CTS pack {body.artifact_type} ({body.fp_ver})",
+            caption="",
+            metadata=art_meta,
+            original_filename=filename,
+            mime_type="application/octet-stream",
+            width_px=None,
+            height_px=None,
+            artifact_bytes=raw_bytes,
+            thumbnail_bytes=None,
+            uploaded_by=actor,
+        )
+
+        if parsed_index is None:
+            return {
+                "artifact_id": art["id"],
+                "pack_id": body.pack_id,
+                "artifact_type": "part",
+                "part_no": body.part_no,
+                "deduplicated": art["deduplicated"],
+                "byte_length": art["byte_length"],
+            }
+
+        if table_exists and not use_temp:
+            tbl = sql.Identifier(schema, "di_design_artifact")
+            conn.execute(
+                sql.SQL(
+                    "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
+                    "WHERE project_id=%s AND block_id=%s AND version_id=%s "
+                    "AND artifact_kind='clock_tree' AND state='active' "
+                    "AND view_name LIKE 'cts_pack:%%' "
+                    "AND COALESCE(metadata->>'pack_id', '') <> %s"
+                ).format(tbl),
+                (scope["native_project_id"], scope["native_block_id"], version_tag, body.pack_id),
+            )
+        temp_archive_previous_cts_packs(
+            conn,
+            schema,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            keep_pack_id=body.pack_id,
+            actor=actor,
+        )
+
+        cts_pack_summary = {
+            "pack_id": body.pack_id,
+            "format_version": parsed_index.format_version,
+            "index_artifact_id": str(art["id"]),
+            "parts": [
+                {
+                    "part_no": pref.part_no,
+                    "artifact_id": str(part_by_no[pref.part_no]["id"]),
+                    "byte_length": pref.byte_length,
+                }
+                for pref in parsed_index.parts
+            ],
+            "source_tool": parsed_index.source_tool,
+            "routing_mode": parsed_index.routing_mode,
+            "corner": parsed_index.corner,
+            "clock_count": parsed_index.totals.clock_count,
+            "bound_count": parsed_index.totals.bound_count,
+            "node_count": parsed_index.totals.node_count,
+            "sink_count": parsed_index.totals.sink_count,
+            "route_seg_count": parsed_index.totals.route_seg_count,
+            "max_depth": parsed_index.totals.max_depth,
+            "global_worst_skew_ps": parsed_index.totals.global_worst_skew_ps,
+            "out_of_bound_sinks": parsed_index.totals.out_of_bound_sinks,
+            "total_bytes": len(raw_bytes) + sum(pref.byte_length for pref in parsed_index.parts),
+        }
+        updated_payload = dict(existing_fp["payload"] or {})
+        updated_payload["cts_pack"] = cts_pack_summary
+        db.update_record(
+            conn,
+            existing_fp["id"],
+            actor,
+            version_id=existing_fp["version_id"],
+            upload_id=existing_fp["upload_id"],
+            payload=updated_payload,
+        )
+        return {
+            "fp_version_id": existing_fp["id"],
+            "fp_ver": body.fp_ver,
+            "artifact_id": art["id"],
+            "pack_id": body.pack_id,
+            "artifact_type": "index",
+            "activated": True,
+            "cts_pack": cts_pack_summary,
         }

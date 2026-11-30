@@ -42,6 +42,21 @@ Filler, Decap, Welltap, Endcap, Boundary, Antenna, Tie, Spare, Dummy 등 **의�
 - 참고: 기존 `FloorplanMacroClassifier.classify_master`에서도 `MacroClassification(is_hard_macro=False, exclude_from_std_cells=True)`를 반환해 동일하게 제외할 수 있습니다.
 - `create_cell_classifier()`가 구현되어 `FloorplanCellClassifier`를 반환하면 `python -m vwp.floorplan`이 자동 사용하며, `--use-corporate-cell-classifier`를 주면 미연결 시 즉시 실패(`CorporateCellClassifierNotConfigured`)로 검증할 수 있습니다.
 
+## 2-2. 사내 CTS · Clock Tree 추출 어댑터 (`FloorplanCtsExtractor` — ICC2/FC · Innovus)
+
+Synopsys **ICC2 / Fusion Compiler** 및 Cadence **Innovus (CCOpt)** 런 디렉터리에서 **Floorplan Bounds · Clock Tree Cells(Depth/Role/Timing) · Sink-Pins(Latency/Skew/Slew) · FULL Clock Routing(`+ USE CLOCK`)**을 익명화해 `DAFPCTS1` v1 팩으로 적재하는 규칙은 **VWP 담당 내부 AI가 추상 계약(`common/floorplan/cts_extractor.py:FloorplanCtsExtractor`)을 구현**하거나 표준 `--cts-dump` / `--cts-bounds` 파일을 전달해 연동합니다.
+
+- **허용 수정 위치**:
+  - 팩토리 등록: `vwp/integration/corporate_floorplan.py:create_cts_extractor()`
+  - 사내 구현 패키지: `vwp/integration/company_floorplan/`
+- **익명화 보안 경계 (강제)**:
+  - 일반 FF/Std-cell 인스턴스명, 라이브러리 셀 마스터명(Vth/Drive), 일반 시그널 넷명, PG(`SPECIALNETS`), 원본 DEF/LEF 텍스트는 `DAFPCTS1` 팩에 **절대 저장하지 않습니다**.
+  - 허용 저장 범위: 좌표(양자화)·Depth·역할 코드(`ROOT/BUF/INV/ICG/MUX/DIV`)·Latency/Skew/Slew(ps)·Clock/Skew Group명·Floorplan Bound 이름/폴리곤·Hard Macro CLK 핀·클럭 넷(`USE CLOCK`) 배선 선분 기하.
+- **추상 계약 (`common/floorplan/cts_extractor.py` — 읽기 전용)**:
+  - `extract(*, work_dir, project, block, fp_ver, def_path, lef_paths, scene, routing_mode="full") -> RawCtsData | None`
+  - `None`을 반환하면 내장 추출기(`--cts-dump` JSON/TSV·`.gz` + DEF `+ USE CLOCK` 자동 융합)로 동작합니다. 상세 포맷 및 ICC2/FC · Innovus 참고 TCL 스크립트는 [CTS Clock Tree Analyzer 설계](../docs/floorplan/CTS_CLOCK_TREE_ANALYZER.md)를 참조합니다.
+- `--use-corporate-cts-extractor` 지정 시 미연결이면 `CorporateCtsExtractorNotConfigured`로 즉시 실패합니다. `--cts-routing full|trunk|none`(기본 `full`), `--no-cts-pack`으로 제어할 수 있습니다.
+
 ## 3. 사내 BIST 매핑 어댑터 연결 지점 (기존 호환 유지)
 
 - 파일 위치: `vwp/integration/corporate_floorplan.py:extract_bist_groups()` 및 `vwp/integration/company_floorplan/`

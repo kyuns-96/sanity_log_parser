@@ -14,6 +14,7 @@ import {
   Download,
   FlipHorizontal2,
   FlipVertical2,
+  GitBranch,
   Layers,
   Lock,
   Magnet,
@@ -65,10 +66,19 @@ import {
 } from './moduleContours'
 import type { CellPackStore } from './cellPack'
 import { CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } from './cellGl'
+import {
+  CTS_DEPTH_PALETTE,
+  type CtsPackStore,
+  type CtsViewState,
+  clockColorHex,
+  depthColorHex,
+  metalColorHex,
+} from './ctsPack'
+import { CtsOverlayRenderer } from './ctsGl'
 import { isMemory, memoryGroupStats, UNGROUPED_LABEL, type ColorBy, type MemoryGrouping } from './memoryGroups'
 
 export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
-export type CanvasLayerKey = 'density' | 'halo' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
+export type CanvasLayerKey = 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
 
 export interface CanvasViewState {
   layers: Record<CanvasLayerKey, boolean>
@@ -84,6 +94,7 @@ export interface CanvasHandle {
   capture: CanvasCaptureFn
   applyViewState: (next: Partial<CanvasViewState>) => void
   getViewState: () => CanvasViewState
+  focusPoint: (xUm: number, yUm: number, minZoom?: number) => void
 }
 
 export interface ActiveChecklistBanner {
@@ -104,6 +115,13 @@ interface FloorplanCanvasProps {
   scene: FloorplanScene
   compareScene: FloorplanScene | null
   cellPackStore?: CellPackStore | null
+  ctsPackStore?: CtsPackStore | null
+  ctsView?: CtsViewState
+  onCtsViewChange?: (next: CtsViewState) => void
+  ctsDockOpen?: boolean
+  onToggleCtsDock?: () => void
+  ctsHoveredNodeId?: number | null
+  bottomDock?: ReactNode
   canvasHandleRef?: MutableRefObject<CanvasHandle | null>
   onViewStateChange?: (state: CanvasViewState) => void
   activeChecklistBanner?: ActiveChecklistBanner | null
@@ -137,7 +155,7 @@ interface FloorplanCanvasProps {
 }
 
 type MacroKind = MacroBox['kind']
-type LayerKey = 'density' | 'halo' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
+type LayerKey = 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
 
 const KIND_ORDER: MacroKind[] = ['sram', 'ip', 'macro', 'subblock']
 const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', ip: 'Hard IP', macro: 'Macro', subblock: 'Sub-block' }
@@ -146,6 +164,7 @@ const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
   { key: 'labels', label: '이름 라벨' },
   { key: 'notches', label: 'Pin-1 방향' },
   { key: 'halo', label: 'Halo · Blockage' },
+  { key: 'bounds', label: 'Floorplan Bounds' },
   { key: 'density', label: '셀 밀도' },
   { key: 'pins', label: 'IO Pin' },
   { key: 'datapaths', label: 'Data-path' },
@@ -222,6 +241,7 @@ function LayerSwatch({ layer }: { layer: LayerKey }) {
       {layer === 'labels' && <path d="M3 4h10M3 8h7M3 12h9" />}
       {layer === 'notches' && <><rect x="2.5" y="2.5" width="11" height="11" className="sw-box" /><path d="M2.5 13.5v-5l5 5z" className="sw-fill" /></>}
       {layer === 'halo' && <><rect x="1.5" y="1.5" width="13" height="13" className="sw-dash" /><rect x="4.5" y="4.5" width="7" height="7" className="sw-box" /></>}
+      {layer === 'bounds' && <rect x="2" y="2" width="12" height="12" rx="1.5" style={{ fill: '#7c3aed22', stroke: '#7c3aed', strokeWidth: 1.5 }} />}
       {layer === 'density' && <rect x="1.5" y="1.5" width="13" height="13" rx="2" className="sw-density" />}
       {layer === 'pins' && <path d="M2 4.5 8 8l-6 3.5z" className="sw-fill" />}
       {layer === 'datapaths' && <path d="M2 12 7 6l3 3 4-5" className="sw-line" />}
@@ -288,6 +308,13 @@ export function FloorplanCanvas({
   scene,
   compareScene,
   cellPackStore = null,
+  ctsPackStore = null,
+  ctsView,
+  onCtsViewChange,
+  ctsDockOpen = false,
+  onToggleCtsDock,
+  ctsHoveredNodeId = null,
+  bottomDock = null,
   canvasHandleRef,
   onViewStateChange,
   activeChecklistBanner = null,
@@ -324,6 +351,8 @@ export function FloorplanCanvas({
   const detailCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellRendererRef = useRef<CellPlacementRenderer | null>(null)
+  const ctsGlCanvasRef = useRef<HTMLCanvasElement>(null)
+  const ctsRendererRef = useRef<CtsOverlayRenderer | null>(null)
   const [cellPackRev, setCellPackRev] = useState(0)
   const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
   const [cellOpacity, setCellOpacity] = useState(0.62)
@@ -347,6 +376,7 @@ export function FloorplanCanvas({
   const [layers, setLayers] = useState<Record<LayerKey, boolean>>({
     density: true,
     halo: true,
+    bounds: true,
     notches: true,
     labels: false,
     pins: true,
@@ -426,17 +456,19 @@ export function FloorplanCanvas({
 
   // The stage fills the remaining viewport height; the viewBox always matches the stage aspect ratio
   // so screen pixels map linearly to µm (no letterboxing) and overlays can be sized in screen pixels.
+  const hasBottomDock = Boolean(bottomDock)
   useLayoutEffect(() => {
     function measure() {
       const el = stageRef.current
       if (!el) return
       const top = el.getBoundingClientRect().top + scrollOffset(el)
-      setStageHeight(Math.max(480, Math.round(window.innerHeight - top - 58)))
+      const dockReserve = hasBottomDock ? 276 : 0
+      setStageHeight(Math.max(hasBottomDock ? 340 : 480, Math.round(window.innerHeight - top - 58 - dockReserve)))
     }
     measure()
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
-  }, [tool])
+  }, [tool, hasBottomDock])
 
   useEffect(() => {
     const el = stageRef.current
@@ -745,7 +777,8 @@ export function FloorplanCanvas({
     const maxOutW = 1600
     const scale = Math.min(2, maxOutW / srcW)
     const outW = Math.max(1, Math.round(srcW * scale))
-    const legendRows = moduleLayers.length > 0 ? Math.min(2, Math.ceil(moduleLayers.length / 6)) : 0
+    const hasCtsFooter = Boolean(ctsPackStore && ctsView?.enabled)
+    const legendRows = moduleLayers.length > 0 ? Math.min(2, Math.ceil(moduleLayers.length / 6)) : (hasCtsFooter ? 1 : 0)
     const footerH = legendRows > 0 ? Math.round((legendRows * 22 + 12) * scale) : 0
     const outH = Math.max(1, Math.round(srcH * scale)) + footerH
 
@@ -820,6 +853,9 @@ export function FloorplanCanvas({
       if (cellCanvas && cellCanvas.width > 0 && cellCanvas.height > 0) {
         ctx.drawImage(cellCanvas, 0, 0, outW, stageOutH)
       }
+      if (ctsPackStore && ctsView?.enabled && ctsGlCanvasRef.current && ctsGlCanvasRef.current.width > 0 && ctsGlCanvasRef.current.height > 0) {
+        ctx.drawImage(ctsGlCanvasRef.current, 0, 0, outW, stageOutH)
+      }
 
       // Draw crisp direct-on-core Instance labels on top of captured cell view
       if (cellPackStore && cellLabelLayout.items.length > 0) {
@@ -862,7 +898,7 @@ export function FloorplanCanvas({
         ctx.restore()
       }
 
-      // Draw clean color legend strip at bottom when Instance coloring is active
+      // Draw clean color legend strip at bottom when Instance coloring or CTS overlay is active
       if (footerH > 0) {
         ctx.save()
         ctx.fillStyle = '#ffffff'
@@ -874,21 +910,64 @@ export function FloorplanCanvas({
         ctx.textBaseline = 'middle'
         let cx = 12
         let cy = srcH + 16
-        const maxPerRow = Math.min(moduleLayers.length, 12)
-        for (let i = 0; i < maxPerRow; i++) {
-          const l = moduleLayers[i]
-          const label = l.path.length > 26 ? `…${l.path.slice(-24)}` : l.path
-          const itemW = ctx.measureText(label).width + 24
-          if (cx + itemW > srcW - 12) {
-            cx = 12
-            cy += 22
-            if (cy > srcH + footerH / scale - 6) break
+        if (moduleLayers.length > 0) {
+          const maxPerRow = Math.min(moduleLayers.length, 12)
+          for (let i = 0; i < maxPerRow; i++) {
+            const l = moduleLayers[i]
+            const label = l.path.length > 26 ? `…${l.path.slice(-24)}` : l.path
+            const itemW = ctx.measureText(label).width + 24
+            if (cx + itemW > srcW - 12) {
+              cx = 12
+              cy += 22
+              if (cy > srcH + footerH / scale - 6) break
+            }
+            ctx.fillStyle = l.color
+            ctx.fillRect(cx, cy - 4, 8, 8)
+            ctx.fillStyle = '#334155'
+            ctx.fillText(label, cx + 12, cy)
+            cx += itemW + 8
           }
-          ctx.fillStyle = l.color
-          ctx.fillRect(cx, cy - 4, 8, 8)
-          ctx.fillStyle = '#334155'
-          ctx.fillText(label, cx + 12, cy)
-          cx += itemW + 8
+        } else if (ctsPackStore && ctsView?.enabled) {
+          const maxD = Math.min(8, ctsPackStore.index.totals.max_depth)
+          const modeLabel = ctsView.colorBy === 'depth' ? 'CTS Depth:'
+            : ctsView.colorBy === 'latency' ? 'CTS Latency (Early→Late):'
+            : ctsView.colorBy === 'skew' ? 'CTS Skew (-Early / 0 / +Late):'
+            : ctsView.colorBy === 'bound' ? 'CTS Bound:'
+            : ctsView.colorBy === 'clock' ? 'CTS Clock:'
+            : 'CTS Slew:'
+          ctx.fillStyle = '#0f172a'
+          ctx.fillText(modeLabel, cx, cy)
+          cx += ctx.measureText(modeLabel).width + 10
+          if (ctsView.colorBy === 'depth') {
+            for (let d = 0; d <= maxD; d++) {
+              ctx.fillStyle = depthColorHex(d)
+              ctx.fillRect(cx, cy - 4, 9, 9)
+              ctx.fillStyle = '#334155'
+              const t = `L${d}`
+              ctx.fillText(t, cx + 12, cy)
+              cx += ctx.measureText(t).width + 20
+            }
+          } else if (ctsView.colorBy === 'bound') {
+            ctx.fillStyle = '#2563eb'; ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = '#334155'; ctx.fillText('Bound 정상', cx + 12, cy); cx += 88
+            ctx.fillStyle = '#dc2626'; ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = '#334155'; ctx.fillText('Bound 이탈', cx + 12, cy); cx += 88
+          } else if (ctsView.colorBy === 'clock') {
+            for (const ck of ctsPackStore.index.clocks.slice(0, 6)) {
+              ctx.fillStyle = clockColorHex(ck.id); ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = '#334155'; ctx.fillText(ck.name, cx + 12, cy)
+              cx += ctx.measureText(ck.name).width + 22
+            }
+          } else {
+            const grad = ctx.createLinearGradient(cx, 0, cx + 130, 0)
+            grad.addColorStop(0, '#1d4ed8')
+            grad.addColorStop(0.5, '#16a34a')
+            grad.addColorStop(1, '#dc2626')
+            ctx.fillStyle = grad
+            ctx.fillRect(cx, cy - 4, 130, 8)
+            cx += 140
+          }
+          if (ctsView.showTrunkRoutes || ctsView.showLeafRoutes) {
+            ctx.fillStyle = '#64748b'
+            ctx.fillText(`| Route: ${ctsView.routeColorBy === 'metal' ? ctsPackStore.index.metal_layers.join('/') : ctsView.routeColorBy}`, cx + 4, cy)
+          }
         }
         ctx.restore()
       }
@@ -940,16 +1019,56 @@ export function FloorplanCanvas({
           })
         })
       },
+      focusPoint: (xUm, yUm, minZoom = 1.6) => {
+        setView(prev => ({
+          zoom: Math.max(prev.zoom, minZoom),
+          panX: xUm - centerX,
+          panY: -yUm - centerY,
+        }))
+      },
     }
     return () => { canvasHandleRef.current = null }
-  }, [canvasHandleRef])
+  }, [canvasHandleRef, centerX, centerY])
 
   useEffect(() => {
     return () => {
       cellRendererRef.current?.dispose()
       cellRendererRef.current = null
+      ctsRendererRef.current?.dispose()
+      ctsRendererRef.current = null
     }
   }, [])
+
+  const ctsSubtreeNodeIds = useMemo(
+    () => (ctsPackStore && ctsView?.selectedNodeId !== null && ctsView?.selectedNodeId !== undefined
+      ? ctsPackStore.collectSubtreeNodeIds(ctsView.selectedNodeId)
+      : null),
+    [ctsPackStore, ctsView?.selectedNodeId],
+  )
+
+  useLayoutEffect(() => {
+    const canvas = ctsGlCanvasRef.current
+    if (!canvas) return
+    if (!ctsPackStore || !ctsView?.enabled) {
+      ctsRendererRef.current?.clear()
+      return
+    }
+    if (!ctsRendererRef.current) {
+      ctsRendererRef.current = new CtsOverlayRenderer(canvas)
+    }
+    ctsRendererRef.current.render(ctsPackStore, {
+      width: stageSize.w,
+      height: stageSize.h,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+      zoom: view.zoom,
+      view: ctsView,
+      subtreeNodeIds: ctsSubtreeNodeIds,
+      hoveredNodeId: ctsHoveredNodeId,
+    })
+  }, [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsHoveredNodeId, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom])
 
   // WebGL2 EDA std-cell renderer when `cellPackStore` is active
   useLayoutEffect(() => {
@@ -1313,6 +1432,25 @@ export function FloorplanCanvas({
       if (drag.moved && clientX !== undefined && clientY !== undefined) finishMarquee(drag, clientX, clientY)
       else if (!drag.additive) clearSelection()
     } else if (drag.kind === 'pan' && !drag.moved && drag.clearOnClick) {
+      if (ctsPackStore && ctsView?.enabled && ctsView.showClockCells && onCtsViewChange && clientX !== undefined && clientY !== undefined) {
+        const [ux, uy] = clientToUm(clientX, clientY)
+        const hitRadius = Math.max(8, 12 * k)
+        let bestId: number | null = null
+        let bestDist = hitRadius
+        const nd = ctsPackStore.nodes
+        for (let i = 0; i < nd.count; i++) {
+          if (ctsView.clockId !== null && nd.clockId[i] !== ctsView.clockId) continue
+          const d = Math.hypot(nd.xUm[i] - ux, nd.yUm[i] - uy)
+          if (d < bestDist) {
+            bestDist = d
+            bestId = nd.nodeId[i]
+          }
+        }
+        if (bestId !== null) {
+          onCtsViewChange({ ...ctsView, selectedNodeId: ctsView.selectedNodeId === bestId ? null : bestId })
+          return
+        }
+      }
       clearSelection()
     }
   }
@@ -1364,6 +1502,22 @@ export function FloorplanCanvas({
       if (selectedModule) onFocusModule('')
       if (hoveredModule) setHoveredModule('')
       if (selectedBistGroup) onSelectBistGroup?.('')
+      if (ctsView?.enabled && onCtsViewChange && (
+        ctsView.selectedNodeId !== null ||
+        ctsView.selectedDepth !== null ||
+        ctsView.selectedBoundId !== null ||
+        ctsView.latencyRangePs !== null ||
+        ctsView.skewRangePs !== null
+      )) {
+        onCtsViewChange({
+          ...ctsView,
+          selectedNodeId: null,
+          selectedDepth: null,
+          selectedBoundId: null,
+          latencyRangePs: null,
+          skewRangePs: null,
+        })
+      }
       return
     }
     if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
@@ -1657,6 +1811,33 @@ export function FloorplanCanvas({
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
 
+        {ctsPackStore && ctsView && onCtsViewChange && (
+          <div className="fp-cts-tb-group" role="group" aria-label="CTS Clock Tree 분석">
+            <button
+              type="button"
+              className={`fp-menu-trigger fp-cts-tb-btn${ctsView.enabled ? ' is-on' : ''}`}
+              aria-pressed={ctsView.enabled}
+              title="Clock Tree 오버레이(Depth별 색칠 · Sink-Pin · Clock Routing · Bounds) 켜기/끄기"
+              onClick={() => onCtsViewChange({ ...ctsView, enabled: !ctsView.enabled })}
+            >
+              <GitBranch size={14} aria-hidden="true" />
+              CTS · Clock Tree
+              <span className="fp-menu-count">{ctsPackStore.index.totals.clock_count}</span>
+            </button>
+            {ctsView.enabled && onToggleCtsDock && (
+              <button
+                type="button"
+                className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen ? ' is-on' : ''}`}
+                aria-pressed={ctsDockOpen}
+                title="하단 Clock Tree Schematic · Latency/Skew 히스토그램 도크 열기/닫기"
+                onClick={onToggleCtsDock}
+              >
+                {ctsDockOpen ? '트리 도크 닫기' : '트리 · 히스토그램'}
+              </button>
+            )}
+          </div>
+        )}
+
         {activeChecklistBanner && (
           <div className="fp-preset-chip" title={`체크리스트 ${activeChecklistBanner.itemNumber}번 (${activeChecklistBanner.itemTitle}) Cell 뷰어 화면 편집 중 — 도면 변경이 Confluence 스크린샷에 자동 반영됩니다`}>
             <span className="fp-preset-dot" aria-hidden="true" />
@@ -1920,25 +2101,56 @@ export function FloorplanCanvas({
             </g>
           )}
 
-          {/* Regions & blockages */}
-          {layers.halo && scene.regions.map((reg, idx) => {
+          {/* Floorplan Bounds (FENCE / GUIDE / EXCLUSIVE / SOFT / MOVEBOUND) & Blockages */}
+          {scene.regions.map((reg, idx) => {
             const isHard = reg.kind === 'blockage'
-            const isSoft = reg.kind === 'soft_blockage'
+            const isSoftBlk = reg.kind === 'soft_blockage'
+            const isBlockage = isHard || isSoftBlk
+            if (isBlockage && !layers.halo) return null
+            if (!isBlockage && !layers.bounds && !(ctsView?.enabled && ctsView.showBounds)) return null
+            const bType = reg.bound_type || (isBlockage ? reg.kind : 'region')
+            const ctsBound = !isBlockage && ctsPackStore
+              ? ctsPackStore.index.bounds.find(b => b.name === reg.name)
+              : undefined
+            const isBoundSelected = Boolean(ctsBound && ctsView?.selectedBoundId === ctsBound.id)
+            const isBoundDimmed = Boolean(ctsView?.enabled && ctsView.selectedBoundId !== null && (!ctsBound || ctsBound.id !== ctsView.selectedBoundId))
+            const boundColor = bType === 'fence' ? '#7c3aed'
+              : bType === 'exclusive' ? '#db2777'
+              : bType === 'guide' ? '#0284c7'
+              : bType === 'soft' || bType === 'movebound' ? '#0d9488'
+              : '#4f46e5'
+            const dash = isHard ? undefined
+              : isSoftBlk ? `${px(4)} ${px(3)}`
+              : bType === 'fence' || bType === 'exclusive' ? undefined
+              : bType === 'soft' ? `${px(2.5)} ${px(2.5)}`
+              : `${px(6)} ${px(3.5)}`
             const minX = Math.min(...reg.points.map(p => p[0]))
             const maxX = Math.max(...reg.points.map(p => p[0]))
             const maxY = Math.max(...reg.points.map(p => p[1]))
+            const badgeText = isBlockage
+              ? reg.name
+              : `${reg.name} [${bType.toUpperCase()}]${ctsBound ? ` · ${ctsBound.sink_count.toLocaleString()} sinks${ctsBound.violation_sink_count > 0 ? ` · 이탈 ${ctsBound.violation_sink_count}` : ''}` : ''}`
             return (
-              <g key={`${reg.name}-${idx}`} pointerEvents="none">
+              <g key={`${reg.name}-${idx}`} pointerEvents="none" opacity={isBoundDimmed ? 0.25 : 1}>
                 <polygon
                   points={reg.points.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')}
-                  className={isHard ? 'fp-blockage' : isSoft ? 'fp-soft-blockage' : 'fp-region'}
-                  fill={isHard ? `url(#${uid}-hatch-danger)` : isSoft ? `url(#${uid}-hatch-warn)` : undefined}
-                  strokeDasharray={isHard ? undefined : `${px(4)} ${px(3)}`}
-                  strokeWidth={px(1)}
+                  className={isHard ? 'fp-blockage' : isSoftBlk ? 'fp-soft-blockage' : 'fp-region fp-bound-poly'}
+                  fill={isHard ? `url(#${uid}-hatch-danger)` : isSoftBlk ? `url(#${uid}-hatch-warn)` : boundColor}
+                  fillOpacity={isBlockage ? undefined : (isBoundSelected ? 0.14 : 0.055)}
+                  stroke={isBlockage ? undefined : boundColor}
+                  strokeDasharray={dash}
+                  strokeWidth={px(isBoundSelected ? 2.4 : (bType === 'fence' || bType === 'exclusive' ? 1.8 : 1.2))}
                 />
                 {(maxX - minX) / k > 70 && (
                   <g transform={screen(minX, -maxY)}>
-                    <text x={4} y={13} className={`fp-region-label${isHard ? ' is-danger' : isSoft ? ' is-warn' : ''}`}>{reg.name}</text>
+                    <text
+                      x={5}
+                      y={14}
+                      className={`fp-region-label${isHard ? ' is-danger' : isSoftBlk ? ' is-warn' : ''}`}
+                      style={isBlockage ? undefined : { fill: boundColor }}
+                    >
+                      {badgeText}
+                    </text>
                   </g>
                 )}
               </g>
@@ -2332,6 +2544,69 @@ export function FloorplanCanvas({
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
         )}
 
+        <canvas
+          ref={ctsGlCanvasRef}
+          className="fp-detail-canvas fp-cts-gl-canvas"
+          style={{ display: ctsPackStore && ctsView?.enabled ? 'block' : 'none' }}
+          aria-hidden="true"
+        />
+
+        {ctsPackStore && ctsView?.enabled && (
+          <div className="fp-cts-hud" aria-label="CTS 컬러 범례">
+            <div className="fp-cts-hud-head">
+              <strong>
+                CTS · {ctsView.colorBy === 'depth' ? 'Depth(Level)' : ctsView.colorBy === 'latency' ? 'Latency (ps)' : ctsView.colorBy === 'skew' ? 'Skew (ps)' : ctsView.colorBy === 'slew' ? 'Slew (ps)' : ctsView.colorBy === 'bound' ? 'Bound 소속·이탈' : 'Clock 도메인'}
+              </strong>
+              <span>{ctsPackStore.index.routing_mode.toUpperCase()} Route</span>
+            </div>
+            {ctsView.colorBy === 'depth' ? (
+              <div className="fp-cts-swatches">
+                {Array.from({ length: Math.min(CTS_DEPTH_PALETTE.length, ctsPackStore.index.totals.max_depth + 1) }, (_, d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`fp-cts-sw-btn${ctsView.selectedDepth === d ? ' is-active' : ''}`}
+                    onClick={() => onCtsViewChange?.({ ...ctsView, selectedDepth: ctsView.selectedDepth === d ? null : d })}
+                  >
+                    <i style={{ background: depthColorHex(d) }} aria-hidden="true" />L{d}
+                  </button>
+                ))}
+              </div>
+            ) : ctsView.colorBy === 'bound' ? (
+              <div className="fp-cts-swatches">
+                <span><i style={{ background: '#2563eb' }} aria-hidden="true" />Bound 정상</span>
+                <span><i style={{ background: '#dc2626' }} aria-hidden="true" />Bound 이탈 ({ctsPackStore.index.totals.out_of_bound_sinks})</span>
+                <span><i style={{ background: '#94a3b8' }} aria-hidden="true" />미지정</span>
+              </div>
+            ) : ctsView.colorBy === 'clock' ? (
+              <div className="fp-cts-swatches">
+                {ctsPackStore.index.clocks.map(ck => (
+                  <span key={ck.id}><i style={{ background: clockColorHex(ck.id) }} aria-hidden="true" />{ck.name}</span>
+                ))}
+              </div>
+            ) : (
+              <div className="fp-cts-grad-wrap">
+                <div className={`fp-cts-grad-bar${ctsView.colorBy === 'skew' ? ' is-skew' : ''}`} />
+                <div className="fp-cts-grad-ticks">
+                  <span>{ctsView.colorBy === 'skew' ? 'Early (-)' : 'Min'}</span>
+                  <span>{ctsView.colorBy === 'skew' ? '0 ps' : 'Mid'}</span>
+                  <span>{ctsView.colorBy === 'skew' ? 'Late (+)' : 'Max'}</span>
+                </div>
+              </div>
+            )}
+            {(ctsView.showTrunkRoutes || ctsView.showLeafRoutes) && ctsView.routeColorBy === 'metal' && (
+              <div className="fp-cts-swatches is-metal">
+                {ctsPackStore.index.metal_layers.map((m, i) => (
+                  <span key={m}><i style={{ background: metalColorHex(m, i) }} aria-hidden="true" />{m}</span>
+                ))}
+              </div>
+            )}
+            <div className="fp-cts-sym-key">
+              <span>◆ Root</span><span>⬡ ICG</span><span>▶ BUF/INV</span><span>■ MUX/DIV</span><span>● Sink</span>
+            </div>
+          </div>
+        )}
+
         <div ref={marqueeRef} className="fp-marquee" aria-hidden="true" />
 
         {cellPackStore ? (
@@ -2483,6 +2758,8 @@ export function FloorplanCanvas({
           </div>
         )}
       </div>
+
+      {bottomDock}
 
       <div className="fp-statusbar">
         <div className="fp-legend">

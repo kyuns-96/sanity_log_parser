@@ -18,8 +18,10 @@ import httpx
 from common.area_power.jsonutil import dumps, loads
 from common.floorplan import (
     CELL_PACK_FORMAT_VERSION,
+    CTS_PACK_FORMAT_VERSION,
     MAX_HIER_DEPTH,
     apply_bist_map_to_scene,
+    extract_and_build_cts_pack,
     parse_def_with_cell_pack,
     parse_lef_macros,
     reject_raw_def_or_lef,
@@ -28,7 +30,9 @@ from common.floorplan import (
 from vwp.integration.corporate_floorplan import (
     CorporateCellClassifierNotConfigured,
     CorporateClassifierNotConfigured,
+    CorporateCtsExtractorNotConfigured,
     create_cell_classifier,
+    create_cts_extractor,
     create_macro_classifier,
     extract_bist_groups,
 )
@@ -79,6 +83,18 @@ def _build_parser() -> argparse.ArgumentParser:
                    help=f"Std-cell hierarchy node depth for cell pack (1..{MAX_HIER_DEPTH}, default: 2)")
     p.add_argument("--dry-run-cell-pack", dest="dry_run_cell_pack", type=Path,
                    help="Write extracted cell pack index/parts locally into DIR and exit without HTTP upload")
+    p.add_argument("--cts-pack", dest="cts_pack", action=argparse.BooleanOptionalAction, default=True,
+                   help="Extract and upload anonymized CTS clock tree pack (default: enabled when CTS data/USE CLOCK exists)")
+    p.add_argument("--cts-dump", dest="cts_dump", type=Path,
+                   help="Optional local CTS dump (JSON/TSV/.gz from ICC2/Fusion Compiler or Innovus CCOpt)")
+    p.add_argument("--cts-bounds", dest="cts_bounds", type=Path,
+                   help="Optional extra Floorplan bounds JSON/TSV(.gz) from ICC2 get_bounds / Innovus get_db regions")
+    p.add_argument("--cts-routing", dest="cts_routing", choices=("full", "trunk", "none"), default="full",
+                   help="Clock routing extraction level (default: full — Trunk + Branch + Leaf)")
+    p.add_argument("--use-corporate-cts-extractor", action="store_true",
+                   help="Require vwp.integration.corporate_floorplan.create_cts_extractor()")
+    p.add_argument("--dry-run-cts-pack", dest="dry_run_cts_pack", type=Path,
+                   help="Write extracted CTS pack index/parts locally into DIR and exit without HTTP upload")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker processes for large uncompressed DEF parsing (default: auto)")
     p.add_argument("--url", default=os.environ.get("AREA_POWER_SERVER_URL"), help="VWP-bridge base URL (or AREA_POWER_SERVER_URL)")
     p.add_argument("--timeout", type=float, default=180.0, help="HTTP timeout seconds")
@@ -94,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     scene_dict: dict[str, Any] | None = None
     svg_bytes: bytes | None = None
     built_cell_pack = None
+    built_cts_pack = None
 
     if args.cell_hier_depth < 1 or args.cell_hier_depth > MAX_HIER_DEPTH:
         print(f"--cell-hier-depth must be between 1 and {MAX_HIER_DEPTH}.", file=sys.stderr)
@@ -172,7 +189,27 @@ def main(argv: list[str] | None = None) -> int:
         reject_raw_def_or_lef(svg_bytes, f"{prelim.design_name}.svg")
         scene_dict = prelim.model_dump(mode="python")
 
-        if args.dry_run_svg or args.dry_run_cell_pack:
+        want_cts_pack = bool(args.cts_pack or args.dry_run_cts_pack or args.cts_dump or args.use_corporate_cts_extractor)
+        if want_cts_pack:
+            cts_extractor = create_cts_extractor()
+            if args.use_corporate_cts_extractor and cts_extractor is None:
+                raise CorporateCtsExtractorNotConfigured(
+                    "Corporate CTS extractor is not configured yet. Implement vwp/integration/corporate_floorplan.py:create_cts_extractor()."
+                )
+            built_cts_pack = extract_and_build_cts_pack(
+                def_path=args.def_path,
+                lef_paths=list(args.lef_paths),
+                scene=prelim,
+                project=args.project.strip(),
+                block=args.block.strip(),
+                fp_ver=args.fp_ver.strip(),
+                cts_dump_path=args.cts_dump,
+                cts_bounds_path=args.cts_bounds,
+                routing_mode=args.cts_routing,
+                extractor=cts_extractor,
+            )
+
+        if args.dry_run_svg or args.dry_run_cell_pack or args.dry_run_cts_pack:
             dry_summary: dict[str, Any] = {"status": "dry_run_ok", "stats": prelim.stats}
             if args.dry_run_svg:
                 args.dry_run_svg.write_bytes(svg_bytes)
@@ -196,6 +233,22 @@ def main(argv: list[str] | None = None) -> int:
                     }
                 else:
                     dry_summary["cell_pack"] = None
+            if args.dry_run_cts_pack:
+                args.dry_run_cts_pack.mkdir(parents=True, exist_ok=True)
+                if built_cts_pack is not None:
+                    (args.dry_run_cts_pack / "index.fpcts").write_bytes(built_cts_pack.index_bytes)
+                    for part_no, pbytes, _ in built_cts_pack.parts:
+                        (args.dry_run_cts_pack / f"part_{part_no:04d}.fpcts").write_bytes(pbytes)
+                    dry_summary["cts_pack"] = {
+                        "dir": str(args.dry_run_cts_pack),
+                        "pack_id": built_cts_pack.index.pack_id,
+                        "part_count": len(built_cts_pack.parts),
+                        "index_bytes": len(built_cts_pack.index_bytes),
+                        "total_bytes": built_cts_pack.total_bytes,
+                        "totals": built_cts_pack.index.totals.model_dump(mode="python"),
+                    }
+                else:
+                    dry_summary["cts_pack"] = None
             print(dumps(dry_summary))
             return 0
 
@@ -269,6 +322,52 @@ def main(argv: list[str] | None = None) -> int:
                     f"{base}/api/area-power/floorplans/cell-pack",
                     data={"metadata": dumps(idx_meta)},
                     files={"file": (f"{args.block.strip()}_{args.fp_ver.strip()}_index.fpcell", built_cell_pack.index_bytes, "application/octet-stream")},
+                )
+                if iresp.status_code not in (200, 201):
+                    print(iresp.text, file=sys.stderr)
+                    return 1
+                print(iresp.text)
+
+            if built_cts_pack is not None:
+                cts_part_count = len(built_cts_pack.parts)
+                cts_pack_id = built_cts_pack.index.pack_id
+                common_cts = {
+                    "project": args.project.strip(),
+                    "block": args.block.strip(),
+                    "fp_ver": args.fp_ver.strip(),
+                    "net_ver": args.net_ver.strip() if args.net_ver else None,
+                    "revision": args.revision.strip() if args.revision else None,
+                    "layout": args.layout,
+                    "eco_num": args.eco_num.strip() if args.eco_num else None,
+                    "pack_id": cts_pack_id,
+                    "part_count": cts_part_count,
+                    "format_version": CTS_PACK_FORMAT_VERSION,
+                }
+                for part_no, part_bytes, part_sha in built_cts_pack.parts:
+                    p_meta = {
+                        **common_cts,
+                        "artifact_type": "part",
+                        "part_no": part_no,
+                        "sha256": part_sha,
+                    }
+                    presp = client.post(
+                        f"{base}/api/area-power/floorplans/cts-pack",
+                        data={"metadata": dumps(p_meta)},
+                        files={"file": (f"{args.block.strip()}_{args.fp_ver.strip()}_cts_part_{part_no:04d}.fpcts", part_bytes, "application/octet-stream")},
+                    )
+                    if presp.status_code not in (200, 201):
+                        print(presp.text, file=sys.stderr)
+                        return 1
+                idx_meta = {
+                    **common_cts,
+                    "artifact_type": "index",
+                    "part_no": None,
+                    "sha256": built_cts_pack.index_sha256,
+                }
+                iresp = client.post(
+                    f"{base}/api/area-power/floorplans/cts-pack",
+                    data={"metadata": dumps(idx_meta)},
+                    files={"file": (f"{args.block.strip()}_{args.fp_ver.strip()}_cts_index.fpcts", built_cts_pack.index_bytes, "application/octet-stream")},
                 )
                 if iresp.status_code not in (200, 201):
                     print(iresp.text, file=sys.stderr)

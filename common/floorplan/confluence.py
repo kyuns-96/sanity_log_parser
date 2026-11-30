@@ -146,6 +146,7 @@ def build_confluence_storage_xhtml(
     ahb_sram_rows: list[dict[str, Any]] | None = None,
     active_instances: list[dict[str, Any]] | None = None,
     memory_groups: list[dict[str, Any]] | None = None,
+    cts_clocks_summary: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build modern Confluence Storage Format XHTML pre-referencing exact attachment filenames.
 
@@ -308,6 +309,31 @@ def build_confluence_storage_xhtml(
                 f"<td>{_fmt_val(inst.get('cell_count'))}</td>"
                 f"<td>{_fmt_val(inst.get('area_um2'))}</td>"
                 f"<td>{_fmt_val(inst.get('macro_count', 0))}</td></tr>"
+            )
+        out.append("</tbody></table>")
+
+    # 3b. CTS / Clock Tree QoR Summary
+    if cts_clocks_summary:
+        out.append("<h2>CTS · Clock Tree QoR 요약</h2>")
+        out.append(
+            "<table><thead><tr><th>Clock</th><th>Sink 수</th><th>Clock Cell</th><th>Depth (Min~Max)</th>"
+            "<th>Latency (Min~Max ps)</th><th>Global Skew (ps)</th><th>Max Slew (ps)</th><th>Bound 이탈</th></tr></thead><tbody>"
+        )
+        for ck in cts_clocks_summary[:40]:
+            lat_lo = ck.get("min_latency_ps")
+            lat_hi = ck.get("max_latency_ps")
+            lat_s = f"{_fmt_val(lat_lo)} ~ {_fmt_val(lat_hi)}" if (lat_lo is not None and lat_hi is not None) else "—"
+            oob = int(ck.get("out_of_bound_sinks") or 0)
+            oob_html = f'<span style="color:#dc2626;font-weight:700;">{oob}개</span>' if oob > 0 else "0"
+            out.append(
+                f"<tr><td><code>{escape(str(ck.get('name') or ''))}</code></td>"
+                f"<td>{_fmt_val(ck.get('sink_count'))}</td>"
+                f"<td>{_fmt_val(ck.get('cell_count'))}</td>"
+                f"<td>{_fmt_val(ck.get('min_depth'))} ~ {_fmt_val(ck.get('max_depth'))}</td>"
+                f"<td>{lat_s}</td>"
+                f"<td><strong>{_fmt_val(ck.get('global_skew_ps'))}</strong></td>"
+                f"<td>{_fmt_val(ck.get('max_slew_ps'))}</td>"
+                f"<td>{oob_html}</td></tr>"
             )
         out.append("</tbody></table>")
 

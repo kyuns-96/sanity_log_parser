@@ -19,6 +19,7 @@ import {
   type PlacementProposal,
   type ReviewPin,
 } from './floorplanApi'
+import type { CtsClockSummary } from './ctsPack'
 
 interface ConfluencePublishDialogProps {
   open: boolean
@@ -54,6 +55,7 @@ interface ConfluencePublishDialogProps {
   ) => Promise<CapturedCanvasSnapshot[]>
   activeInstancesSummary: ConfluenceInstanceSummary[]
   memoryGroupsSummary: ConfluenceMemoryGroupSummary[]
+  ctsClocksSummary?: CtsClockSummary[]
   canWrite: boolean
   onSaveTargetConfig: (scope: 'project' | 'block', spaceKey: string, urlOrId: string) => Promise<void>
   onSavePat: (token: string | null) => Promise<void>
@@ -95,6 +97,7 @@ export function ConfluencePublishDialog({
   onCaptureAllChecklistViews,
   activeInstancesSummary,
   memoryGroupsSummary,
+  ctsClocksSummary = [],
   canWrite,
   onSaveTargetConfig,
   onSavePat,
@@ -117,6 +120,7 @@ export function ConfluencePublishDialog({
   const [includeMetrics, setIncludeMetrics] = useState(true)
   const [includeInstances, setIncludeInstances] = useState(true)
   const [includeMemoryGroups, setIncludeMemoryGroups] = useState(true)
+  const [includeCtsSummary, setIncludeCtsSummary] = useState(true)
   const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>([])
   const [proposalId, setProposalId] = useState<string>('')
   const [titleSuffix, setTitleSuffix] = useState('')
@@ -227,6 +231,7 @@ export function ConfluencePublishDialog({
       include_metrics: includeMetrics,
       include_memory_groups: includeMemoryGroups,
       include_instances: includeInstances,
+      include_cts_summary: includeCtsSummary,
       proposal_id: proposalId || null,
       extra_artifact_ids: selectedExtraIds,
       title_suffix: titleSuffix,
@@ -242,6 +247,7 @@ export function ConfluencePublishDialog({
       },
       memory_groups_summary: memoryGroupsSummary,
       active_instances_summary: activeInstancesSummary,
+      cts_clocks_summary: includeCtsSummary ? ctsClocksSummary : [],
     }
   }, [
     autoCaptures,
@@ -252,6 +258,7 @@ export function ConfluencePublishDialog({
     includeMetrics,
     includeMemoryGroups,
     includeInstances,
+    includeCtsSummary,
     proposalId,
     selectedExtraIds,
     titleSuffix,
@@ -263,6 +270,7 @@ export function ConfluencePublishDialog({
     checklistViews,
     memoryGroupsSummary,
     activeInstancesSummary,
+    ctsClocksSummary,
   ])
 
   useEffect(() => {
@@ -487,6 +495,9 @@ export function ConfluencePublishDialog({
                 )}
                 {memoryGroupsSummary.length > 0 && (
                   <label className="fp-tpl-check"><input type="checkbox" checked={includeMemoryGroups} onChange={e => setIncludeMemoryGroups(e.target.checked)} /><span>Data Memory 그룹 요약 ({memoryGroupsSummary.length}그룹)</span></label>
+                )}
+                {ctsClocksSummary.length > 0 && (
+                  <label className="fp-tpl-check"><input type="checkbox" checked={includeCtsSummary} onChange={e => setIncludeCtsSummary(e.target.checked)} /><span>CTS · Clock Tree QoR 요약표 ({ctsClocksSummary.length}개 클럭)</span></label>
                 )}
                 {hasMetrics && (
                   <label className="fp-tpl-check"><input type="checkbox" checked={includeMetrics} onChange={e => setIncludeMetrics(e.target.checked)} /><span>Area · LVT · Drive 지표 표</span></label>

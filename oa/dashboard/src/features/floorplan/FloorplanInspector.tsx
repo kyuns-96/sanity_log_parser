@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FolderInput, Lock, Pencil, Plus, RotateCcw, Save, Send, Trash2, Unlock, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FolderInput, GitBranch, Lock, Pencil, Plus, RotateCcw, Save, Send, Trash2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { appUrl } from '@/lib/appUrl'
@@ -7,6 +7,7 @@ import {
   AHB_CHECKLIST_ITEM_ID,
   BIST_PALETTE,
   DEF_TO_ICC2,
+  DEFAULT_CTS_CHECKLIST_ITEMS,
   DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
   DEFAULT_TOP_CHECKLIST_ITEMS,
   detectAhbSramsFromScene,
@@ -30,6 +31,15 @@ import {
 import type { ModuleLayer } from './moduleContours'
 import type { CellPackStore, CellTreeNode } from './cellPack'
 import {
+  CTS_DEPTH_PALETTE,
+  type CtsColorMode,
+  type CtsPackStore,
+  type CtsRouteColorMode,
+  type CtsViewState,
+  clockColorHex,
+  depthColorHex,
+} from './ctsPack'
+import {
   initMemoryGrouping,
   isMemory,
   memoryGroupStats,
@@ -45,6 +55,11 @@ import {
 interface FloorplanInspectorProps {
   scene: FloorplanScene | null
   cellPackStore?: CellPackStore | null
+  ctsPackStore?: CtsPackStore | null
+  ctsView?: CtsViewState
+  onCtsViewChange?: (next: CtsViewState) => void
+  ctsDockOpen?: boolean
+  onToggleCtsDock?: () => void
   onToggleAllInstances?: () => void
   isTop: boolean
   selectedInst: string
@@ -104,9 +119,25 @@ const ALL_ORIENTS: Orient[] = ['N', 'FN', 'S', 'FS', 'W', 'E', 'FW', 'FE']
 
 function summarizeViewConfig(v: ChecklistViewConfig): string {
   const parts: string[] = []
-  if (v.colorBy === 'bist') parts.push('BIST 그룹')
-  else if (v.colorBy === 'memgroup') parts.push('Data Memory')
-  else parts.push('Hard Macro')
+  if (v.cts?.enabled) {
+    const modeMap: Record<CtsColorMode, string> = {
+      depth: 'Depth별',
+      latency: 'Latency',
+      skew: 'Skew',
+      slew: 'Slew',
+      clock: 'Clock별',
+      bound: 'Bound 이탈',
+    }
+    parts.push(`CTS ${modeMap[v.cts.colorBy] || v.cts.colorBy}`)
+    if (v.cts.showTrunkRoutes || v.cts.showLeafRoutes) {
+      parts.push(v.cts.routeColorBy === 'metal' ? 'Metal 배선' : 'Clock 배선')
+    }
+    if (v.cts.showBounds) parts.push('Bounds')
+  } else {
+    if (v.colorBy === 'bist') parts.push('BIST 그룹')
+    else if (v.colorBy === 'memgroup') parts.push('Data Memory')
+    else parts.push('Hard Macro')
+  }
   if (v.moduleLayers.length > 0) parts.push(`Instance ${v.moduleLayers.length}`)
   if (v.highlightAhb) parts.push('AHB 외곽선')
   if (v.layers.datapaths) parts.push('Data-path')
@@ -136,6 +167,11 @@ function fmtMetric(v: unknown, suffix = ''): string {
 export function FloorplanInspector({
   scene,
   cellPackStore = null,
+  ctsPackStore = null,
+  ctsView,
+  onCtsViewChange,
+  ctsDockOpen = false,
+  onToggleCtsDock,
   onToggleAllInstances,
   isTop,
   selectedInst,
@@ -190,7 +226,7 @@ export function FloorplanInspector({
   canWrite,
   demo,
 }: FloorplanInspectorProps) {
-  const [tab, setTab] = useState<'layout' | 'metrics' | 'review'>('layout')
+  const [tab, setTab] = useState<'layout' | 'cts' | 'metrics' | 'review'>('layout')
   const [macroKindFilter, setMacroKindFilter] = useState<'all' | MacroBox['kind'] | 'changed'>('all')
   const [macroQuery, setMacroQuery] = useState('')
   const [treeQuery, setTreeQuery] = useState('')
@@ -377,13 +413,26 @@ export function FloorplanInspector({
     <aside className="fp-inspector" aria-label="Floorplan 검토 패널">
       <div className="fp-inspector-tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'layout'} onClick={() => setTab('layout')}>
-          {isTop ? 'Hard Macro · Sub-block' : 'Hard Macro · BIST · Path'}
+          {isTop ? 'Hard Macro' : 'Hard Macro · BIST'}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'cts'}
+          onClick={() => {
+            setTab('cts')
+            if (ctsPackStore && ctsView && !ctsView.enabled && onCtsViewChange) {
+              onCtsViewChange({ ...ctsView, enabled: true })
+            }
+          }}
+        >
+          CTS · Clock{ctsPackStore ? ` (${ctsPackStore.index.totals.clock_count})` : ''}
         </button>
         <button type="button" role="tab" aria-selected={tab === 'metrics'} onClick={() => setTab('metrics')}>
-          Area · LVT · Drive
+          Area · LVT
         </button>
         <button type="button" role="tab" aria-selected={tab === 'review'} onClick={() => setTab('review')}>
-          체크리스트 · 핀 ({reviewPins.length})
+          체크리스트 ({activeItems.length})
         </button>
       </div>
 
@@ -870,6 +919,250 @@ export function FloorplanInspector({
         </div>
       )}
 
+      {tab === 'cts' && (
+        <div className="fp-tab-body">
+          {!ctsPackStore || !ctsView || !onCtsViewChange ? (
+            <section className="fp-card">
+              <h4><GitBranch size={14} aria-hidden="true" /> CTS · Clock Tree Analyzer</h4>
+              <small className="fp-muted-note">
+                이 버전에 적재된 CTS Clock Tree 팩(<code>DAFPCTS1</code>)이 없습니다. VWP에서 <code>--cts-dump</code>(ICC2/Fusion Compiler · Innovus) 또는 <code>+ USE CLOCK</code> 포함 DEF로 수집하면 Depth별 색칠 · Sink-Pin · Clock Routing · Floorplan Bound 이탈 분석이 자동으로 활성화됩니다.
+              </small>
+            </section>
+          ) : (
+            <>
+              <section className="fp-card">
+                <div className="fp-card-head">
+                  <div>
+                    <h4><GitBranch size={14} aria-hidden="true" /> Clock Tree Analyzer</h4>
+                    <small className="fp-card-sub">
+                      {ctsPackStore.index.source_tool.toUpperCase()}
+                      {ctsPackStore.index.corner ? ` · ${ctsPackStore.index.corner}` : ''}
+                      {` · ${ctsPackStore.index.routing_mode.toUpperCase()} Routing`}
+                    </small>
+                  </div>
+                  <div className="fp-row-btns">
+                    <button
+                      type="button"
+                      className={`fp-chip-toggle${ctsView.enabled ? ' is-on' : ''}`}
+                      aria-pressed={ctsView.enabled}
+                      onClick={() => onCtsViewChange({ ...ctsView, enabled: !ctsView.enabled })}
+                    >
+                      {ctsView.enabled ? '오버레이 켜짐' : '오버레이 끄기'}
+                    </button>
+                    {onToggleCtsDock && (
+                      <Button size="sm" variant="outline" onClick={onToggleCtsDock}>
+                        {ctsDockOpen ? '도크 닫기' : 'Tree · 히스토그램'}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="fp-cts-stat-grid">
+                  <div><span>Clocks</span><strong>{ctsPackStore.index.totals.clock_count}</strong></div>
+                  <div><span>Sinks</span><strong>{ctsPackStore.index.totals.sink_count.toLocaleString()}</strong></div>
+                  <div><span>Clock Cells</span><strong>{ctsPackStore.index.totals.node_count.toLocaleString()}</strong></div>
+                  <div><span>배선 선분</span><strong>{ctsPackStore.index.totals.route_seg_count.toLocaleString()}</strong></div>
+                  <div><span>Max Depth</span><strong>L{ctsPackStore.index.totals.max_depth}</strong></div>
+                  <div>
+                    <span>Bound 이탈</span>
+                    <strong className={ctsPackStore.index.totals.out_of_bound_sinks > 0 ? 'is-danger' : ''}>
+                      {ctsPackStore.index.totals.out_of_bound_sinks}
+                    </strong>
+                  </div>
+                </div>
+              </section>
+
+              <section className="fp-card">
+                <h4>Clock 도메인 ({ctsPackStore.index.clocks.length})</h4>
+                <div className="fp-cts-clk-list">
+                  <button
+                    type="button"
+                    className={`fp-cts-clk-row${ctsView.clockId === null ? ' is-active' : ''}`}
+                    onClick={() => onCtsViewChange({ ...ctsView, enabled: true, clockId: null, selectedNodeId: null, latencyRangePs: null, skewRangePs: null })}
+                  >
+                    <strong>전체 Clock ({ctsPackStore.index.clocks.length})</strong>
+                    <small>{ctsPackStore.index.totals.sink_count.toLocaleString()} sinks · {ctsPackStore.index.totals.route_seg_count.toLocaleString()} wires</small>
+                  </button>
+                  {ctsPackStore.index.clocks.map(ck => (
+                    <button
+                      key={ck.id}
+                      type="button"
+                      className={`fp-cts-clk-row${ctsView.clockId === ck.id ? ' is-active' : ''}`}
+                      onClick={() => onCtsViewChange({ ...ctsView, enabled: true, clockId: ck.id, selectedNodeId: null, latencyRangePs: null, skewRangePs: null })}
+                    >
+                      <div className="fp-cts-clk-row-top">
+                        <span><i style={{ background: clockColorHex(ck.id) }} aria-hidden="true" /><strong>{ck.name}</strong></span>
+                        <span className="fp-pill">{ck.global_skew_ps !== null ? `Skew ${ck.global_skew_ps} ps` : `L${ck.min_depth}~L${ck.max_depth}`}</span>
+                      </div>
+                      <small>
+                        Sink {ck.sink_count.toLocaleString()} · Cell {ck.cell_count} · Depth L{ck.min_depth}~L{ck.max_depth}
+                        {ck.min_latency_ps !== null && ck.max_latency_ps !== null ? ` · ${ck.min_latency_ps}~${ck.max_latency_ps} ps` : ''}
+                        {ck.out_of_bound_sinks > 0 ? ` · 이탈 ${ck.out_of_bound_sinks}` : ''}
+                      </small>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="fp-card">
+                <h4>컬러링 · Clock Routing 표시</h4>
+                <div className="fp-cts-ctrl-label">Cell · Sink-Pin 컬러 기준</div>
+                <div className="fp-cts-mode-grid" role="group" aria-label="CTS 컬러링 기준">
+                  {([
+                    ['depth', 'Depth별'],
+                    ['latency', 'Latency(ps)'],
+                    ['skew', 'Skew(ps)'],
+                    ['slew', 'Slew(ps)'],
+                    ['clock', 'Clock별'],
+                    ['bound', 'Bound 이탈'],
+                  ] as const).map(([mode, lbl]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={ctsView.colorBy === mode ? 'is-active' : undefined}
+                      onClick={() => onCtsViewChange({ ...ctsView, enabled: true, colorBy: mode })}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="fp-cts-ctrl-label">Clock Routing 배선 색칠 기준</div>
+                <div className="fp-cts-mode-grid is-4" role="group" aria-label="배선 색칠 기준">
+                  {([
+                    ['depth', 'Depth별'],
+                    ['metal', 'Metal별'],
+                    ['clock', 'Clock별'],
+                    ['trunk_leaf', 'Trunk/Leaf'],
+                  ] as const).map(([mode, lbl]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={ctsView.routeColorBy === mode ? 'is-active' : undefined}
+                      onClick={() => onCtsViewChange({ ...ctsView, enabled: true, routeColorBy: mode as CtsRouteColorMode })}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="fp-cts-toggle-grid">
+                  {([
+                    ['showBounds', 'Floorplan Bounds'],
+                    ['showClockCells', 'Clock Cells (BUF/ICG)'],
+                    ['showSinks', 'Sink-Pins (FF/CLK)'],
+                    ['showTrunkRoutes', 'Trunk/Branch 배선'],
+                    ['showLeafRoutes', 'Leaf 배선 (FULL)'],
+                    ['highlightNdrShield', 'NDR · Shield 강조'],
+                    ['showMacroSinks', 'Hard Macro CLK 핀'],
+                  ] as const).map(([key, lbl]) => (
+                    <label key={key} className="fp-tpl-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(ctsView[key])}
+                        onChange={e => onCtsViewChange({ ...ctsView, enabled: true, [key]: e.target.checked })}
+                      />
+                      <span>{lbl}</span>
+                    </label>
+                  ))}
+                </div>
+
+                <div className="fp-cts-ctrl-label">Depth (Level) 필터</div>
+                <div className="fp-cts-depth-chips">
+                  <button
+                    type="button"
+                    className={ctsView.selectedDepth === null ? 'is-active' : undefined}
+                    onClick={() => onCtsViewChange({ ...ctsView, enabled: true, selectedDepth: null })}
+                  >
+                    전체
+                  </button>
+                  {Array.from({ length: Math.min(CTS_DEPTH_PALETTE.length, ctsPackStore.index.totals.max_depth + 1) }, (_, d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      className={ctsView.selectedDepth === d ? 'is-active' : undefined}
+                      onClick={() => onCtsViewChange({ ...ctsView, enabled: true, selectedDepth: ctsView.selectedDepth === d ? null : d })}
+                    >
+                      <i style={{ background: depthColorHex(d) }} aria-hidden="true" />L{d}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="fp-card">
+                <div className="fp-card-head">
+                  <h4>Floorplan Bounds ({ctsPackStore.index.bounds.length})</h4>
+                  {ctsView.selectedBoundId !== null && (
+                    <button type="button" className="fp-link-btn" onClick={() => onCtsViewChange({ ...ctsView, selectedBoundId: null })}>
+                      전체 Bound
+                    </button>
+                  )}
+                </div>
+                {ctsPackStore.index.bounds.length === 0 ? (
+                  <small className="fp-muted-note">등록된 Floorplan Bound(REGIONS/GROUPS · movebound)가 없습니다.</small>
+                ) : (
+                  <div className="fp-cts-bound-list">
+                    {ctsPackStore.index.bounds.map(b => {
+                      const active = ctsView.selectedBoundId === b.id
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          className={`fp-cts-bound-row${active ? ' is-active' : ''}`}
+                          onClick={() => onCtsViewChange({
+                            ...ctsView,
+                            enabled: true,
+                            showBounds: true,
+                            colorBy: 'bound',
+                            selectedBoundId: active ? null : b.id,
+                          })}
+                        >
+                          <div className="fp-cts-clk-row-top">
+                            <span><strong>{b.name}</strong> <Badge variant="outline">{b.bound_type.toUpperCase()}</Badge></span>
+                            {b.violation_sink_count > 0 ? (
+                              <span className="fp-pill is-danger">이탈 {b.violation_sink_count}</span>
+                            ) : (
+                              <span className="fp-pill is-ok">정상</span>
+                            )}
+                          </div>
+                          <small>
+                            Sink {b.sink_count.toLocaleString()} · Clock Cell {b.clock_cell_count}
+                            {b.member_patterns.length > 0 ? ` · ${b.member_patterns.slice(0, 2).join(', ')}` : ''}
+                          </small>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {ctsPackStore.index.macro_sinks.length > 0 && (
+                <section className="fp-card">
+                  <h4>Hard Macro CLK Pins ({ctsPackStore.index.macro_sinks.length})</h4>
+                  <div className="fp-cts-macro-list">
+                    {ctsPackStore.index.macro_sinks.slice(0, 40).map((ms, idx) => (
+                      <button
+                        key={`${ms.macro_inst}-${ms.pin_name}-${idx}`}
+                        type="button"
+                        className="fp-cts-macro-row"
+                        onClick={() => onSelectInst(ms.macro_inst)}
+                      >
+                        <code>{ms.macro_inst}/{ms.pin_name}</code>
+                        <span>
+                          L{ms.depth}
+                          {ms.arrival_ps !== null ? ` · ${ms.arrival_ps}ps` : ''}
+                          {ms.skew_ps !== null ? ` (${ms.skew_ps >= 0 ? '+' : ''}${ms.skew_ps})` : ''}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
       {tab === 'metrics' && (
         <div className="fp-tab-body">
           <section className="fp-card">
@@ -1001,6 +1294,23 @@ export function FloorplanInspector({
                 <small className="fp-card-sub">카드를 누르면 Cell 뷰어가 해당 스크린샷 뷰로 전환되며 도면 변경이 자동 반영됩니다. Confluence 내보내기 시 모든 뷰가 자동 캡처됩니다.</small>
               </div>
               <div className="fp-row-btns">
+                {canWrite && ctsPackStore && DEFAULT_CTS_CHECKLIST_ITEMS.some(ci => !checklistTemplate.some(t => t.id === ci.id && t.active)) && (
+                  <button
+                    type="button"
+                    className="fp-link-btn"
+                    title="Floorplan 체크리스트에 CTS 4항목(Bound 이탈 · Depth 균형 · Clock Routing · Latency/Skew)을 추가합니다"
+                    onClick={() => {
+                      const existingIds = new Set(checklistTemplate.map(t => t.id))
+                      const merged = [
+                        ...checklistTemplate.map(t => (DEFAULT_CTS_CHECKLIST_ITEMS.some(c => c.id === t.id) ? { ...t, active: true } : t)),
+                        ...DEFAULT_CTS_CHECKLIST_ITEMS.filter(c => !existingIds.has(c.id)),
+                      ]
+                      void onSaveChecklistTemplate(merged)
+                    }}
+                  >
+                    + CTS 항목 추가
+                  </button>
+                )}
                 {canWrite && (
                   <button type="button" className="fp-link-btn" onClick={() => setEditingTpl(v => !v)}>
                     {editingTpl ? '편집 닫기' : '+ 항목 관리'}

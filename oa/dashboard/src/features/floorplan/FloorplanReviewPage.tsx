@@ -7,8 +7,16 @@ import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { FloorplanCanvas, type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState } from './FloorplanCanvas'
 import { FloorplanInspector } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
+import { CtsAnalyzerDock } from './CtsAnalyzerDock'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
+import {
+  DEFAULT_CTS_VIEW_STATE,
+  buildDemoCtsPackStore,
+  loadCtsPackStore,
+  type CtsPackStore,
+  type CtsViewState,
+} from './ctsPack'
 import { initMemoryGrouping, memoryGroupStats, memoryMoves, type ColorBy, type MemoryGrouping } from './memoryGroups'
 import {
   evaluateSandboxState,
@@ -61,6 +69,10 @@ export default function FloorplanReviewPage() {
   const [selectedUploadId, setSelectedUploadId] = useState('')
   const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
   const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
+  const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
+  const [ctsView, setCtsView] = useState<CtsViewState>(() => ({ ...DEFAULT_CTS_VIEW_STATE }))
+  const [ctsDockOpen, setCtsDockOpen] = useState(false)
+  const [ctsHoveredNodeId, setCtsHoveredNodeId] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -268,6 +280,46 @@ export default function FloorplanReviewPage() {
     }
   }, [atlas.demo, auth.request, detail?.cell_pack, detail?.scene])
 
+  useEffect(() => {
+    const sc = detail?.scene
+    const ctsSummary = detail?.cts_pack
+    setCtsView({ ...DEFAULT_CTS_VIEW_STATE })
+    setCtsDockOpen(false)
+    setCtsHoveredNodeId(null)
+    if (!sc) {
+      setCtsPackStore(null)
+      return
+    }
+    if (atlas.demo) {
+      setCtsPackStore(buildDemoCtsPackStore(sc))
+      return
+    }
+    if (!ctsSummary) {
+      setCtsPackStore(null)
+      return
+    }
+    const ctrl = new AbortController()
+    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+      const blob = await auth.request<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    void loadCtsPackStore(ctsSummary, fetchArtifactBytes, ctrl.signal)
+      .then(store => {
+        if (!ctrl.signal.aborted) setCtsPackStore(store)
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setCtsPackStore(null)
+      })
+    return () => {
+      ctrl.abort()
+    }
+  }, [atlas.demo, auth.request, detail?.cts_pack, detail?.scene])
+
   function addModuleLayer(path: string) {
     setModuleLayers(prev => {
       if (prev.some(l => l.path === path)) return prev
@@ -457,16 +509,100 @@ export default function FloorplanReviewPage() {
         ...base,
         caption: '전체 Hard Macro 위치',
         colorBy: 'kind',
-        layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { density: false, halo: true, bounds: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
+        cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
+      }
+    }
+    if (itemId === 'cts_bound_compliance') {
+      return {
+        ...base,
+        caption: 'CTS Floorplan Bound · Sink 이탈 확인',
+        colorBy: 'kind',
+        layers: { density: false, halo: false, bounds: true, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
+        highlightAhb: false,
+        cts: {
+          ...DEFAULT_CTS_VIEW_STATE,
+          enabled: true,
+          colorBy: 'bound',
+          routeColorBy: 'depth',
+          showBounds: true,
+          showClockCells: true,
+          showSinks: true,
+          showTrunkRoutes: true,
+          showLeafRoutes: false,
+        },
+      }
+    }
+    if (itemId === 'cts_depth_balance') {
+      return {
+        ...base,
+        caption: 'CTS Clock Cell Depth(Level) 분포',
+        colorBy: 'kind',
+        layers: { density: false, halo: false, bounds: true, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
+        highlightAhb: false,
+        cts: {
+          ...DEFAULT_CTS_VIEW_STATE,
+          enabled: true,
+          colorBy: 'depth',
+          routeColorBy: 'depth',
+          showBounds: true,
+          showClockCells: true,
+          showSinks: true,
+          showTrunkRoutes: true,
+          showLeafRoutes: true,
+        },
+      }
+    }
+    if (itemId === 'cts_routing_layout') {
+      return {
+        ...base,
+        caption: 'CTS Clock Routing (Metal Layer · NDR/Shield)',
+        colorBy: 'kind',
+        layers: { density: false, halo: false, bounds: true, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        highlightAhb: false,
+        cts: {
+          ...DEFAULT_CTS_VIEW_STATE,
+          enabled: true,
+          colorBy: 'depth',
+          routeColorBy: 'metal',
+          showBounds: true,
+          showClockCells: true,
+          showSinks: false,
+          showTrunkRoutes: true,
+          showLeafRoutes: true,
+          highlightNdrShield: true,
+        },
+      }
+    }
+    if (itemId === 'cts_skew_latency') {
+      return {
+        ...base,
+        caption: 'CTS Sink Latency · Skew · Macro CLK 분포',
+        colorBy: 'kind',
+        layers: { density: false, halo: false, bounds: false, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
+        highlightAhb: false,
+        cts: {
+          ...DEFAULT_CTS_VIEW_STATE,
+          enabled: true,
+          colorBy: 'skew',
+          routeColorBy: 'trunk_leaf',
+          showBounds: false,
+          showClockCells: true,
+          showSinks: true,
+          showTrunkRoutes: true,
+          showLeafRoutes: false,
+          showMacroSinks: true,
+        },
       }
     }
     return {
       ...base,
       caption: itemTitle,
       colorBy: 'kind',
-      layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+      layers: { density: false, halo: true, bounds: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
       highlightAhb: false,
+      cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
     }
   }, [detail?.scene, findMatchingInstancePaths, memoryGrouping])
 
@@ -490,6 +626,7 @@ export default function FloorplanReviewPage() {
     setSelectedModule(cfg.selectedModule || '')
     setSelectedInst(cfg.selectedInst || '')
     setSelectedBistGroup(cfg.selectedBistGroup || '')
+    setCtsView(cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false })
     canvasHandleRef.current?.applyViewState({
       layers: cfg.layers as Record<CanvasLayerKey, boolean>,
       zoom: cfg.zoom ?? 1,
@@ -537,6 +674,7 @@ export default function FloorplanReviewPage() {
       cellOpacity: curCanvas?.cellOpacity ?? 0.62,
       cellBlurStrength: curCanvas?.cellBlurStrength ?? 1.0,
       cellLabelMode: curCanvas?.cellLabelMode ?? 'auto',
+      cts: { ...ctsView },
     }
     const nextList = [...existing, newView]
     setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
@@ -591,12 +729,13 @@ export default function FloorplanReviewPage() {
           selectedModule,
           selectedInst,
           selectedBistGroup,
+          cts: { ...ctsView },
         }
       })
       return changed ? { ...prev, [itemId]: nextList } : prev
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sync live viewer edits into active checklist view only
-  }, [colorBy, highlightAhbOnCanvas, moduleLayers, selectedModule, selectedInst, selectedBistGroup])
+  }, [colorBy, highlightAhbOnCanvas, moduleLayers, selectedModule, selectedInst, selectedBistGroup, ctsView])
 
   const handleCanvasViewStateChange = useCallback((st: CanvasViewState) => {
     if (!activeChecklistView || suppressViewSyncRef.current) return
@@ -646,6 +785,7 @@ export default function FloorplanReviewPage() {
       selectedModule,
       selectedInst,
       selectedBistGroup,
+      ctsView: { ...ctsView },
     }
 
     const jobs: { itemId: string; viewIdx: number; cfg: ChecklistViewConfig }[] = []
@@ -669,6 +809,7 @@ export default function FloorplanReviewPage() {
         setSelectedModule(cfg.selectedModule || '')
         setSelectedInst(cfg.selectedInst || '')
         setSelectedBistGroup(cfg.selectedBistGroup || '')
+        setCtsView(cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false })
         handle.applyViewState({
           layers: cfg.layers as Record<CanvasLayerKey, boolean>,
           zoom: cfg.zoom ?? 1,
@@ -695,6 +836,7 @@ export default function FloorplanReviewPage() {
       setSelectedModule(prevPage.selectedModule)
       setSelectedInst(prevPage.selectedInst)
       setSelectedBistGroup(prevPage.selectedBistGroup)
+      setCtsView(prevPage.ctsView)
       handle.applyViewState(prevCanvas)
       await waitFrames(2)
       suppressViewSyncRef.current = false
@@ -704,6 +846,7 @@ export default function FloorplanReviewPage() {
     activeChecklistTpl,
     buildDefaultViewForItem,
     colorBy,
+    ctsView,
     highlightAhbOnCanvas,
     moduleLayers,
     resolvedChecklistViews,
@@ -828,6 +971,25 @@ export default function FloorplanReviewPage() {
             scene={detail.scene}
             compareScene={detail.compare_scene}
             cellPackStore={cellPackStore}
+            ctsPackStore={ctsPackStore}
+            ctsView={ctsView}
+            onCtsViewChange={setCtsView}
+            ctsDockOpen={ctsDockOpen}
+            onToggleCtsDock={() => setCtsDockOpen(v => !v)}
+            ctsHoveredNodeId={ctsHoveredNodeId}
+            bottomDock={
+              ctsPackStore && ctsView.enabled && ctsDockOpen ? (
+                <CtsAnalyzerDock
+                  store={ctsPackStore}
+                  view={ctsView}
+                  onViewChange={setCtsView}
+                  hoveredNodeId={ctsHoveredNodeId}
+                  onHoverNode={setCtsHoveredNodeId}
+                  onFocusNodeInLayout={(xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.5)}
+                  onClose={() => setCtsDockOpen(false)}
+                />
+              ) : null
+            }
             canvasHandleRef={canvasHandleRef}
             onViewStateChange={handleCanvasViewStateChange}
             activeChecklistBanner={activeChecklistBanner}
@@ -866,6 +1028,14 @@ export default function FloorplanReviewPage() {
           <FloorplanInspector
             scene={detail.scene}
             cellPackStore={cellPackStore}
+            ctsPackStore={ctsPackStore}
+            ctsView={ctsView}
+            onCtsViewChange={next => {
+              setCtsView(next)
+              if (next.enabled && !ctsView.enabled) setCtsDockOpen(true)
+            }}
+            ctsDockOpen={ctsDockOpen}
+            onToggleCtsDock={() => setCtsDockOpen(v => !v)}
             onToggleAllInstances={handleToggleAllInstances}
             isTop={activeIsTop}
             selectedInst={selectedInst}
@@ -958,6 +1128,7 @@ export default function FloorplanReviewPage() {
           onCaptureAllChecklistViews={handleCaptureAllChecklistViews}
           activeInstancesSummary={activeInstancesSummary}
           memoryGroupsSummary={memoryGroupsSummary}
+          ctsClocksSummary={ctsPackStore?.index.clocks || []}
           canWrite={canWrite}
           onSaveTargetConfig={async (scope, spaceKey, urlOrId) => {
             await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/projects/${encodeURIComponent(workspace.project_id)}/confluence-config`, {

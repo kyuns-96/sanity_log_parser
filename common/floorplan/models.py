@@ -504,6 +504,8 @@ class RegionBox(BaseModel):
     name: str = Field(min_length=1, max_length=256)
     kind: Literal["region", "group", "blockage", "soft_blockage"] = "region"
     points: list[tuple[float, float]] = Field(min_length=3, max_length=256)
+    bound_type: Literal["fence", "guide", "soft", "exclusive", "movebound", "region", "blockage", "soft_blockage"] | None = None
+    member_patterns: list[str] = Field(default_factory=list, max_length=64)
 
 
 class ModuleRegionSummary(BaseModel):

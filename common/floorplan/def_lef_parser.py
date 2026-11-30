@@ -84,7 +84,7 @@ _TOP_KW_B_RE = re.compile(
 
 _END_SEC_RES: dict[bytes, re.Pattern[bytes]] = {
     s: re.compile(rb"^[ \t]*END[ \t]+" + s + rb"\b", re.IGNORECASE | re.MULTILINE)
-    for s in (b"COMPONENTS", b"PINS", b"BLOCKAGES", b"REGIONS")
+    for s in (b"COMPONENTS", b"PINS", b"BLOCKAGES", b"REGIONS", b"GROUPS")
 }
 
 _SKIP_SECTIONS: dict[bytes, bytes] = {
@@ -97,7 +97,6 @@ _SKIP_SECTIONS: dict[bytes, bytes] = {
     b"SPECIALNETS": b"END SPECIALNETS",
     b"NETS": b"END NETS",
     b"SCANCHAINS": b"END SCANCHAINS",
-    b"GROUPS": b"END GROUPS",
     b"STYLES": b"END STYLES",
     b"BEGINEXT": b"ENDEXT",
 }
@@ -1559,6 +1558,10 @@ def _parse_pins_bytes(buf: bytes, dbu: float, die_bbox: tuple[float, float, floa
         )
 
 
+_REGION_TYPE_B_RE = re.compile(rb"\+\s*TYPE\s+(FENCE|GUIDE)\b", re.IGNORECASE)
+_GROUP_REGION_B_RE = re.compile(rb"\+\s*REGION\s+(\S+)", re.IGNORECASE)
+
+
 def _parse_regions_or_blockages_bytes(buf: bytes, sec: bytes, dbu: float, regions_out: list[RegionBox]) -> None:
     if b"#" in buf:
         buf = _COMMENT_B_RE.sub(b"", buf)
@@ -1580,14 +1583,41 @@ def _parse_regions_or_blockages_bytes(buf: bytes, sec: bytes, dbu: float, region
             for i in range(0, len(raw_pts) - 1, 2):
                 box = _expand_def_points_b([raw_pts[i], raw_pts[i + 1]], dbu)
                 if len(box) >= 3 and len(regions_out) < 1000:
-                    regions_out.append(RegionBox(name=f"BLK_{len(regions_out) + 1}", kind=kind, points=box))  # type: ignore[arg-type]
+                    regions_out.append(RegionBox(name=f"BLK_{len(regions_out) + 1}", kind=kind, bound_type=kind, points=box))  # type: ignore[arg-type]
         else:
             parts = st_s[1:].split(None, 1)
             rname = parts[0].decode("utf-8", "replace") if parts else f"REG_{len(regions_out) + 1}"
+            tm = _REGION_TYPE_B_RE.search(st_s)
+            btype = tm.group(1).decode("ascii", "ignore").lower() if tm else "region"
             for i in range(0, len(raw_pts) - 1, 2):
                 box = _expand_def_points_b([raw_pts[i], raw_pts[i + 1]], dbu)
                 if len(box) >= 3 and len(regions_out) < 1000:
-                    regions_out.append(RegionBox(name=rname, kind="region", points=box))
+                    regions_out.append(RegionBox(name=rname, kind="region", bound_type=btype, points=box))  # type: ignore[arg-type]
+
+
+def _parse_groups_bytes(buf: bytes, groups_to_region: dict[str, list[str]]) -> None:
+    if b"#" in buf:
+        buf = _COMMENT_B_RE.sub(b"", buf)
+    for st in buf.split(b";"):
+        st_s = st.lstrip()
+        if len(st_s) < 4 or st_s[0] != 45:
+            continue
+        rm = _GROUP_REGION_B_RE.search(st_s)
+        if not rm:
+            continue
+        rname = rm.group(1).decode("utf-8", "replace").strip()
+        if not rname:
+            continue
+        head = st_s[1 : st_s.find(b"+") if b"+" in st_s else len(st_s)]
+        toks = [t.decode("utf-8", "replace").replace("\\/", "/") for t in head.split()]
+        if len(toks) < 2:
+            continue
+        pats = groups_to_region.setdefault(rname, [])
+        for pat in toks[1:]:
+            if len(pats) >= 64:
+                break
+            if pat and pat not in pats:
+                pats.append(pat[:256])
 
 
 def _compute_bist_summary(macros: list[MacroBox], die_bbox: tuple[float, float, float, float]) -> list[BistGroupSummary]:
@@ -1716,6 +1746,7 @@ def parse_def_with_cell_pack(
     macros: list[MacroBox] = []
     pins: list[PinMarker] = []
     regions: list[RegionBox] = []
+    groups_to_region: dict[str, list[str]] = {}
     density = [0.0] * (grid_size * grid_size)
     mod_accs: dict[bytes, _FastModAcc] = {}
     stream_cp_collector: _CellPackCollector | None = _CellPackCollector() if include_cell_pack else None
@@ -1941,9 +1972,13 @@ def parse_def_with_cell_pack(
                 mode = b"TOP"
                 continue
 
-            if mode in (b"PINS", b"BLOCKAGES", b"REGIONS"):
+            if mode in (b"PINS", b"BLOCKAGES", b"REGIONS", b"GROUPS"):
                 em = _END_SEC_RES[mode].search(buf, pos)
-                cap_reached = (mode == b"PINS" and len(pins) >= 4000) or (mode != b"PINS" and len(regions) >= 1000)
+                cap_reached = (
+                    (mode == b"PINS" and len(pins) >= 4000)
+                    or (mode in (b"BLOCKAGES", b"REGIONS") and len(regions) >= 1000)
+                    or (mode == b"GROUPS" and len(groups_to_region) >= 500)
+                )
                 if cap_reached:
                     skip_end_tok = b"END " + mode
                     mode = b"SKIP"
@@ -1958,6 +1993,8 @@ def parse_def_with_cell_pack(
                         sec_buf.extend(work[last_semi + 1 :])
                         if mode == b"PINS":
                             _parse_pins_bytes(ready, dbu, die_bbox, pins)
+                        elif mode == b"GROUPS":
+                            _parse_groups_bytes(ready, groups_to_region)
                         else:
                             _parse_regions_or_blockages_bytes(ready, mode, dbu, regions)
                     else:
@@ -1971,6 +2008,8 @@ def parse_def_with_cell_pack(
                 if ready:
                     if mode == b"PINS":
                         _parse_pins_bytes(ready, dbu, die_bbox, pins)
+                    elif mode == b"GROUPS":
+                        _parse_groups_bytes(ready, groups_to_region)
                     else:
                         _parse_regions_or_blockages_bytes(ready, mode, dbu, regions)
                 pos = em.end()
@@ -2108,6 +2147,11 @@ def parse_def_with_cell_pack(
             die_bbox = (round(min(xs) - pad, 2), round(min(ys) - pad, 2), round(max(xs) + pad, 2), round(max(ys) + pad, 2))
         x0, y0, x1, y1 = die_bbox
         die_polygon = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+    if groups_to_region and regions:
+        for reg in regions:
+            if reg.kind == "region" and reg.name in groups_to_region:
+                reg.member_patterns = list(groups_to_region[reg.name][:64])
 
     x0, y0, x1, y1 = die_bbox
     tile_area = max(((x1 - x0) / grid_size) * ((y1 - y0) / grid_size), 1e-6)

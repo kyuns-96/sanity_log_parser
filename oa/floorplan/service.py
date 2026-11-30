@@ -168,6 +168,7 @@ class ConfluencePublishOptionsInput(BaseModel):
     include_metrics: bool = True
     include_memory_groups: bool = True
     include_instances: bool = True
+    include_cts_summary: bool = True
     proposal_id: UUID | None = None
     extra_artifact_ids: list[UUID] = Field(default_factory=list, max_length=10)
     title_suffix: str = Field(default="", max_length=80)
@@ -175,6 +176,7 @@ class ConfluencePublishOptionsInput(BaseModel):
     live_review: SaveFloorplanReviewInput | None = None
     memory_groups_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
     active_instances_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=60)
+    cts_clocks_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
 
 
 def _artifact_table_exists(conn: Any, schema: str) -> bool:
@@ -407,7 +409,7 @@ def get_version_detail(
 
         for a in art_rows:
             vname = str(a.get("view_name") or "")
-            if vname.startswith("cell_pack:"):
+            if vname.startswith("cell_pack:") or vname.startswith("cts_pack:"):
                 continue
             if a["artifact_kind"] == "floorplan" and vname == "vector_master" and scene is None:
                 scene = a["metadata"]
@@ -506,6 +508,7 @@ def get_version_detail(
             "scene": scene,
             "compare_scene": compare_scene,
             "cell_pack": p.get("cell_pack"),
+            "cts_pack": p.get("cts_pack"),
             "attachments": attachments,
             "review": review or {
                 "overall_verdict": "PENDING",
@@ -919,7 +922,7 @@ def _build_confluence_package(
                 t_extra = temp_get_artifact(conn, schema, aid, include_bytes=True)
                 if t_extra and t_extra.get("state") == "active":
                     arow = t_extra
-            if arow and not str(arow.get("view_name") or "").startswith("cell_pack:"):
+            if arow and not str(arow.get("view_name") or "").startswith(("cell_pack:", "cts_pack:")):
                 ext = ".png" if arow["mime_type"] == "image/png" else (".webp" if arow["mime_type"] == "image/webp" else ".jpg")
                 fname = _unique_fname(f"fp_extra_{idx:02d}{ext}", ext)
                 cap = arow["title"] or arow["view_name"] or fname
@@ -992,6 +995,7 @@ def _build_confluence_package(
         bist_summary=scene_bist if opts.include_bist else [],
         memory_groups=opts.memory_groups_summary if opts.include_memory_groups else [],
         active_instances=opts.active_instances_summary if opts.include_instances else [],
+        cts_clocks_summary=opts.cts_clocks_summary if opts.include_cts_summary else [],
         proposal_summary=prop_summary,
         attachment_specs=attachment_specs,
     )

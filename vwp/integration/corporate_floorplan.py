@@ -1,4 +1,4 @@
-"""Corporate VWP adapter points for Floorplan Hard Macro & Std-cell classification, instance attributes, and BIST mapping.
+"""Corporate VWP adapter points for Floorplan Hard Macro & Std-cell classification, CTS extraction, and BIST mapping.
 
 Internal VWP AI allowed scope (`INTERNAL_AI_GUIDE.md` §3.18):
 - Implement `create_macro_classifier()` returning a `FloorplanMacroClassifier` subclass (and helper modules
@@ -7,6 +7,9 @@ Internal VWP AI allowed scope (`INTERNAL_AI_GUIDE.md` §3.18):
 - Implement `create_cell_classifier()` returning a `FloorplanCellClassifier` subclass to classify non-macro
   DEF/LEF cells and exclude filler / decap / tap / endcap / antenna / tie / spare / physical-only cells from
   `density_grid`, `module_regions`, `std_cell_count/area`, and `DAFPCELL` cell packs.
+- Implement `create_cts_extractor()` returning a `FloorplanCtsExtractor` subclass to extract anonymized CTS
+  clock tree topology, sink-pin latency/skew/depth, Floorplan bounds, and FULL clock routing from corporate
+  Synopsys ICC2/Fusion Compiler and/or Cadence Innovus (CCOpt) run directories.
 - Implement `extract_bist_groups(...)` to map extracted SRAM instances to `{bist_group, controller}`.
 - Read ONLY local files in the VWP run directory; NEVER write to a DB or upload raw DEF/LEF/netlists.
 """
@@ -16,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from common.floorplan.classifier import FloorplanCellClassifier, FloorplanMacroClassifier
+from common.floorplan.cts_extractor import FloorplanCtsExtractor
 
 
 class CorporateBistNotConfigured(RuntimeError):
@@ -30,6 +34,10 @@ class CorporateCellClassifierNotConfigured(RuntimeError):
     """Raised when --use-corporate-cell-classifier is requested before wiring a FloorplanCellClassifier."""
 
 
+class CorporateCtsExtractorNotConfigured(RuntimeError):
+    """Raised when --use-corporate-cts-extractor is requested before wiring a FloorplanCtsExtractor."""
+
+
 def create_macro_classifier() -> FloorplanMacroClassifier | None:
     """Return a corporate `FloorplanMacroClassifier` instance, or `None` to use built-in LEF/master classification."""
     return None
@@ -37,6 +45,11 @@ def create_macro_classifier() -> FloorplanMacroClassifier | None:
 
 def create_cell_classifier() -> FloorplanCellClassifier | None:
     """Return a corporate `FloorplanCellClassifier` instance, or `None` to use built-in filler/physical-cell filtering."""
+    return None
+
+
+def create_cts_extractor() -> FloorplanCtsExtractor | None:
+    """Return a corporate `FloorplanCtsExtractor` (ICC2/Fusion Compiler & Innovus), or `None` to use built-in DEF/+--cts-dump."""
     return None
 
 

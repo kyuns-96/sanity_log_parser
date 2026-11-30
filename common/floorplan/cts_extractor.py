@@ -1,0 +1,1315 @@
+"""Abstract corporate CTS extractor contract + built-in DEF (`+ USE CLOCK`) & ICC2/FC/Innovus dump extractors.
+
+Runs strictly locally on VWP. Produces anonymized `DAFPCTS1` v1 packs containing:
+- Floorplan Bounds (`DEF REGIONS`+`GROUPS` + EDA `movebound`/`exclusive`/`soft`/`fence`/`guide`)
+- Clock Tree Cells (Root / BUF / INV / ICG / MUX / DIV) with depth, timing, fanout, bound ID
+- Clock Sink Pins (FF / Latch / Hard Macro CLK) with depth, latency, skew, slew, bound violation flags
+- FULL Clock Routing wire segments (`+ USE CLOCK` metal layers, Trunk/Branch/Leaf, NDR/Shield)
+
+SECURITY BOUNDARY:
+- Raw DEF/LEF/EDA dumps remain local on VWP and are NEVER uploaded.
+- Leaf FF/std-cell instance names, library cell master names (Vth/drive), and signal net names
+  are stripped during quantization into `DAFPCTS1`.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections import deque
+from dataclasses import dataclass, field
+import fnmatch
+import gzip
+import json
+from pathlib import Path
+import re
+import statistics
+from typing import Any, Literal
+
+from .cts_pack import (
+    BuiltCtsPack,
+    CTS_NODE_FLAG_OUT_OF_BOUND,
+    CTS_NODE_FLAG_RECONVERGENT,
+    CTS_NODE_FLAG_SLEW_VIOL,
+    CTS_NO_BOUND,
+    CTS_NO_SKEW_GROUP,
+    CTS_NO_SKEW_I16,
+    CTS_NO_TIMING_I32,
+    CTS_ROLE_BUF,
+    CTS_ROLE_DIV,
+    CTS_ROLE_ICG,
+    CTS_ROLE_INV,
+    CTS_ROLE_LOGIC,
+    CTS_ROLE_MUX,
+    CTS_ROLE_NAME_TO_ID,
+    CTS_ROLE_ROOT,
+    CTS_ROUTE_FLAG_LEAF,
+    CTS_ROUTE_FLAG_NDR,
+    CTS_ROUTE_FLAG_SHIELD,
+    CTS_ROUTE_FLAG_TRUNK,
+    CTS_SINK_FLAG_LATCH,
+    CTS_SINK_FLAG_MACRO_CLK,
+    CTS_SINK_FLAG_OUT_OF_BOUND,
+    CTS_SINK_FLAG_SKEW_OUTLIER,
+    CTS_SINK_FLAG_SLEW_VIOL,
+    CtsBoundSummary,
+    CtsClockSummary,
+    CtsHistogram,
+    CtsMacroSink,
+    build_cts_pack_artifacts,
+    quantize_coord_u16,
+)
+from .models import FloorplanScene, point_in_polygon
+
+CtsToolKind = Literal["icc2", "fc", "innovus", "def", "mixed"]
+CtsRoutingMode = Literal["full", "trunk", "none"]
+
+_CLK_ICG_RE = re.compile(r"(?:icg|clkgate|cglp|cg_|latch_cg|cklnqd|cklh|lcb)", re.IGNORECASE)
+_CLK_INV_RE = re.compile(r"(?:clkinv|ckinv|cki_|invc|clk_inv)", re.IGNORECASE)
+_CLK_MUX_RE = re.compile(r"(?:clkmux|ckmux|muxc|clk_mux)", re.IGNORECASE)
+_CLK_DIV_RE = re.compile(r"(?:clkdiv|ckdiv|divc|clk_div)", re.IGNORECASE)
+_CLK_BUF_RE = re.compile(r"(?:clkbuf|ckbuf|ckb_|bufc|clk_buf|cts_buf|cts_inv|ckbd|cknd)", re.IGNORECASE)
+_FF_MASTER_RE = re.compile(r"(?:dff|sdff|ff_|flop|latch|dlh|dll|dfq|sdfq|msff)", re.IGNORECASE)
+
+_PIN_CONN_B_RE = re.compile(rb"\(\s*(\S+)\s+(\S+)\s*\)")
+_COMP_POS_B_RE = re.compile(
+    rb"-\s+(\S+)\s+(\S+).*?\+\s*(?:FIXED|PLACED|COVER)\s*\(\s*([+-]?\d+)\s+([+-]?\d+)\s*\)",
+    re.IGNORECASE | re.DOTALL,
+)
+_ROUTED_B_RE = re.compile(rb"\+\s*ROUTED\b(.*?)(?=\+\s*(?:USE|NONDEFAULTRULE|SHIELDNET|SOURCE|WEIGHT|PROPERTY|FIXEDBUMP|ORIGINAL|PATTERN|ESTCAP|XTALK)\b|$)", re.IGNORECASE | re.DOTALL)
+_PT_NUM_RE = re.compile(rb"\(\s*([+-]?\d+|\*)\s+([+-]?\d+|\*)(?:\s+\d+)?\s*\)")
+
+
+@dataclass
+class RawCtsBound:
+    name: str
+    bound_type: Literal["fence", "guide", "soft", "exclusive", "movebound", "region"] = "region"
+    polygons: list[list[tuple[float, float]]] = field(default_factory=list)
+    member_patterns: list[str] = field(default_factory=list)
+
+
+@dataclass
+class RawCtsNode:
+    node_id: int
+    parent_id: int  # -1 for root
+    clock: str
+    x: float
+    y: float
+    depth: int = 0
+    role: str = "buf"  # root | buf | inv | icg | mux | div | logic
+    skew_group: str = ""
+    arrival_ps: float | None = None
+    slew_ps: float | None = None
+    fanout: int = 0
+    bound: str = ""
+    expected_bound: str = ""
+    inst_hint: str = ""  # Local-only for bound-pattern matching; NEVER serialized into pack!
+    reconvergent: bool = False
+    slew_violation: bool = False
+
+
+@dataclass
+class RawCtsSink:
+    parent_node_id: int
+    clock: str
+    x: float
+    y: float
+    depth: int = 0
+    skew_group: str = ""
+    arrival_ps: float | None = None
+    skew_ps: float | None = None
+    slew_ps: float | None = None
+    is_macro: bool = False
+    is_latch: bool = False
+    macro_inst: str = ""  # Stored ONLY when is_macro=True
+    pin_name: str = "CLK"
+    bound: str = ""
+    expected_bound: str = ""
+    inst_hint: str = ""  # Local-only for bound-pattern matching; NEVER serialized into pack!
+    out_of_bound: bool = False
+    slew_violation: bool = False
+
+
+@dataclass
+class RawCtsRoute:
+    clock: str
+    layer: str
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    depth: int = 0
+    width_um: float = 0.0
+    is_trunk: bool = True
+    is_leaf: bool = False
+    is_ndr: bool = False
+    is_shield: bool = False
+
+
+@dataclass
+class RawCtsData:
+    source_tool: CtsToolKind = "def"
+    corner: str = ""
+    clock_roots: dict[str, tuple[str, float, float]] = field(default_factory=dict)  # clock -> (root_pin, x, y)
+    bounds: list[RawCtsBound] = field(default_factory=list)
+    nodes: list[RawCtsNode] = field(default_factory=list)
+    sinks: list[RawCtsSink] = field(default_factory=list)
+    routes: list[RawCtsRoute] = field(default_factory=list)
+
+
+class FloorplanCtsExtractor(ABC):
+    """Abstract corporate CTS extractor for Synopsys ICC2/Fusion Compiler & Cadence Innovus (VWP local only).
+
+    Internal VWP AI implements a subclass under `vwp/integration/company_floorplan/` and wires
+    `vwp/integration/corporate_floorplan.py:create_cts_extractor()`.
+    """
+
+    def prepare(
+        self,
+        *,
+        work_dir: Path,
+        project: str,
+        block: str,
+        fp_ver: str,
+        def_path: Path | None,
+        lef_paths: list[Path],
+        scene: FloorplanScene,
+    ) -> None:
+        """Optional one-time preparation before CTS extraction."""
+
+    @abstractmethod
+    def extract(
+        self,
+        *,
+        work_dir: Path,
+        project: str,
+        block: str,
+        fp_ver: str,
+        def_path: Path | None,
+        lef_paths: list[Path],
+        scene: FloorplanScene,
+        routing_mode: CtsRoutingMode = "full",
+    ) -> RawCtsData | None:
+        """Return extracted `RawCtsData` (bounds, clock nodes, sinks, routes), or `None` to fall back to built-in DEF/dump extraction."""
+
+
+def _open_text_maybe_gz(path: Path) -> str:
+    if path.name.lower().endswith(".gz"):
+        with gzip.open(path, "rt", encoding="utf-8-sig", errors="replace") as f:
+            return f.read()
+    return path.read_text(encoding="utf-8-sig", errors="replace")
+
+
+def _open_bin_maybe_gz(path: Path):
+    if path.name.lower().endswith(".gz"):
+        return gzip.open(path, "rb")
+    return path.open("rb")
+
+
+def _float_or_none(val: Any) -> float | None:
+    if val is None or val == "" or val == "-" or val == "NA":
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _bool_val(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() in ("1", "true", "yes", "y")
+
+
+def parse_cts_bounds_file(path: Path) -> list[RawCtsBound]:
+    """Parse extra EDA movebounds from JSON or TSV(.gz) (ICC2 `get_bounds` / Innovus `get_db regions`)."""
+    text = _open_text_maybe_gz(path)
+    out: list[RawCtsBound] = []
+    if path.name.lower().endswith((".json", ".json.gz")):
+        raw = json.loads(text)
+        items = raw.get("bounds", raw) if isinstance(raw, dict) else raw
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            btype = str(item.get("bound_type") or item.get("type") or "movebound").strip().lower()
+            if btype not in ("fence", "guide", "soft", "exclusive", "movebound", "region"):
+                btype = "movebound"
+            polys: list[list[tuple[float, float]]] = []
+            for p in item.get("polygons") or []:
+                pts = [(round(float(pt[0]), 4), round(float(pt[1]), 4)) for pt in p if len(pt) >= 2]
+                if len(pts) >= 3:
+                    polys.append(pts)
+            for rect in item.get("rects") or ([] if "bbox" not in item else [item["bbox"]]):
+                if len(rect) >= 4:
+                    x0, y0, x1, y1 = [round(float(v), 4) for v in rect[:4]]
+                    if x1 > x0 and y1 > y0:
+                        polys.append([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+            if polys:
+                pats = [str(p).strip() for p in (item.get("member_patterns") or item.get("patterns") or []) if str(p).strip()]
+                out.append(RawCtsBound(name=name[:256], bound_type=btype, polygons=polys[:64], member_patterns=pats[:64]))  # type: ignore[arg-type]
+        return out
+
+    # TSV format: BOUND <name> <type> <x0,y0;x1,y1;... or x0,y0,x1,y1> [pat1,pat2]
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        cols = s.split("\t")
+        if cols[0].upper() == "BOUND":
+            cols = cols[1:]
+        if len(cols) < 3:
+            continue
+        name = cols[0].strip()
+        btype = cols[1].strip().lower()
+        if btype not in ("fence", "guide", "soft", "exclusive", "movebound", "region"):
+            btype = "movebound"
+        geom = cols[2].strip()
+        polys = []
+        for shape in geom.split("|"):
+            shape = shape.strip()
+            if ";" in shape:
+                pts = []
+                for pair in shape.split(";"):
+                    xy = [v.strip() for v in pair.split(",") if v.strip()]
+                    if len(xy) >= 2:
+                        pts.append((round(float(xy[0]), 4), round(float(xy[1]), 4)))
+                if len(pts) >= 3:
+                    polys.append(pts)
+            else:
+                vals = [float(v.strip()) for v in shape.split(",") if v.strip()]
+                if len(vals) >= 4:
+                    x0, y0, x1, y1 = vals[:4]
+                    if x1 > x0 and y1 > y0:
+                        polys.append([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+        pats = [p.strip() for p in (cols[3].split(",") if len(cols) > 3 else []) if p.strip()]
+        if name and polys:
+            out.append(RawCtsBound(name=name[:256], bound_type=btype, polygons=polys[:64], member_patterns=pats[:64]))  # type: ignore[arg-type]
+    return out
+
+
+def parse_cts_dump_file(path: Path) -> RawCtsData:
+    """Parse unified lightweight CTS dump (JSON/JSON.gz or TSV/TSV.gz) from ICC2/Fusion Compiler or Innovus."""
+    text = _open_text_maybe_gz(path)
+    data = RawCtsData()
+    lower = path.name.lower()
+
+    if lower.endswith((".json", ".json.gz")):
+        raw = json.loads(text)
+        tool_raw = str(raw.get("tool") or raw.get("source_tool") or "icc2").strip().lower()
+        data.source_tool = tool_raw if tool_raw in ("icc2", "fc", "innovus", "def", "mixed") else "mixed"  # type: ignore[assignment]
+        data.corner = str(raw.get("corner") or "").strip()[:120]
+        for ck in raw.get("clocks") or []:
+            if isinstance(ck, dict) and ck.get("name"):
+                data.clock_roots[str(ck["name"])] = (
+                    str(ck.get("root_pin") or ""),
+                    float(ck.get("root_x") or 0.0),
+                    float(ck.get("root_y") or 0.0),
+                )
+        for b in raw.get("bounds") or []:
+            if not isinstance(b, dict) or not b.get("name"):
+                continue
+            btype = str(b.get("bound_type") or b.get("type") or "movebound").strip().lower()
+            if btype not in ("fence", "guide", "soft", "exclusive", "movebound", "region"):
+                btype = "movebound"
+            polys: list[list[tuple[float, float]]] = []
+            for p in b.get("polygons") or []:
+                pts = [(round(float(pt[0]), 4), round(float(pt[1]), 4)) for pt in p if len(pt) >= 2]
+                if len(pts) >= 3:
+                    polys.append(pts)
+            for rect in b.get("rects") or ([] if "bbox" not in b else [b["bbox"]]):
+                if len(rect) >= 4:
+                    x0, y0, x1, y1 = [round(float(v), 4) for v in rect[:4]]
+                    if x1 > x0 and y1 > y0:
+                        polys.append([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+            if polys:
+                pats = [str(p).strip() for p in (b.get("member_patterns") or []) if str(p).strip()]
+                data.bounds.append(RawCtsBound(name=str(b["name"])[:256], bound_type=btype, polygons=polys[:64], member_patterns=pats[:64]))  # type: ignore[arg-type]
+        for nd in raw.get("nodes") or []:
+            data.nodes.append(RawCtsNode(
+                node_id=int(nd["id"]),
+                parent_id=int(nd.get("parent_id", -1)),
+                clock=str(nd["clock"]),
+                x=float(nd["x"]),
+                y=float(nd["y"]),
+                depth=int(nd.get("depth", 0)),
+                role=str(nd.get("role") or "buf").lower(),
+                skew_group=str(nd.get("skew_group") or ""),
+                arrival_ps=_float_or_none(nd.get("arrival_ps")),
+                slew_ps=_float_or_none(nd.get("slew_ps")),
+                fanout=int(nd.get("fanout", 0)),
+                bound=str(nd.get("bound") or ""),
+                expected_bound=str(nd.get("expected_bound") or ""),
+                inst_hint=str(nd.get("inst") or nd.get("inst_hint") or ""),
+                reconvergent=_bool_val(nd.get("reconvergent")),
+                slew_violation=_bool_val(nd.get("slew_violation")),
+            ))
+        for sk in raw.get("sinks") or []:
+            data.sinks.append(RawCtsSink(
+                parent_node_id=int(sk.get("parent_id", -1)),
+                clock=str(sk["clock"]),
+                x=float(sk["x"]),
+                y=float(sk["y"]),
+                depth=int(sk.get("depth", 0)),
+                skew_group=str(sk.get("skew_group") or ""),
+                arrival_ps=_float_or_none(sk.get("arrival_ps")),
+                skew_ps=_float_or_none(sk.get("skew_ps")),
+                slew_ps=_float_or_none(sk.get("slew_ps")),
+                is_macro=_bool_val(sk.get("is_macro")),
+                is_latch=_bool_val(sk.get("is_latch")),
+                macro_inst=str(sk.get("macro_inst") or ""),
+                pin_name=str(sk.get("pin_name") or "CLK"),
+                bound=str(sk.get("bound") or ""),
+                expected_bound=str(sk.get("expected_bound") or ""),
+                inst_hint=str(sk.get("inst") or sk.get("inst_hint") or ""),
+                out_of_bound=_bool_val(sk.get("out_of_bound")),
+                slew_violation=_bool_val(sk.get("slew_violation")),
+            ))
+        for rt in raw.get("routes") or []:
+            data.routes.append(RawCtsRoute(
+                clock=str(rt["clock"]),
+                layer=str(rt["layer"]),
+                x0=float(rt["x0"]),
+                y0=float(rt["y0"]),
+                x1=float(rt["x1"]),
+                y1=float(rt["y1"]),
+                depth=int(rt.get("depth", 0)),
+                width_um=float(rt.get("width_um") or 0.0),
+                is_trunk=_bool_val(rt.get("is_trunk", True)),
+                is_leaf=_bool_val(rt.get("is_leaf", False)),
+                is_ndr=_bool_val(rt.get("is_ndr", False)),
+                is_shield=_bool_val(rt.get("is_shield", False)),
+            ))
+        return data
+
+    # Unified TSV format (easily emitted by a ~30-line ICC2/FC or Innovus TCL script):
+    #   # TOOL=icc2|fc|innovus
+    #   # CORNER=ss_0p75v_125c
+    #   CLOCK   <name> <root_pin> <root_x> <root_y>
+    #   BOUND   <name> <type> <x0,y0,x1,y1|poly> [pat1,pat2]
+    #   NODE    <id> <parent_id> <clock> <depth> <role> <x> <y> <arrival_ps> <slew_ps> <fanout> [skew_group] [bound] [inst_hint]
+    #   SINK    <parent_id> <clock> <depth> <x> <y> <arrival_ps> <slew_ps> <is_macro:0|1> [macro_inst] [pin] [skew_group] [bound] [inst_hint]
+    #   ROUTE   <clock> <layer> <depth> <x0> <y0> <x1> <y1> <width_um> <trunk:0|1> <leaf:0|1> [ndr:0|1] [shield:0|1]
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("#"):
+            m_tool = re.search(r"TOOL\s*=\s*(\S+)", s, re.IGNORECASE)
+            if m_tool:
+                tval = m_tool.group(1).lower()
+                if tval in ("icc2", "fc", "innovus", "def", "mixed"):
+                    data.source_tool = tval  # type: ignore[assignment]
+            m_cor = re.search(r"CORNER\s*=\s*(\S+)", s, re.IGNORECASE)
+            if m_cor:
+                data.corner = m_cor.group(1)[:120]
+            continue
+        cols = s.split("\t")
+        tag = cols[0].upper()
+        if tag == "CLOCK" and len(cols) >= 5:
+            data.clock_roots[cols[1]] = (cols[2], float(cols[3]), float(cols[4]))
+        elif tag == "BOUND" and len(cols) >= 4:
+            btype = cols[2].lower()
+            if btype not in ("fence", "guide", "soft", "exclusive", "movebound", "region"):
+                btype = "movebound"
+            vals = [float(v) for v in cols[3].split(",") if v.strip()]
+            if len(vals) >= 4:
+                x0, y0, x1, y1 = vals[:4]
+                pats = [p.strip() for p in cols[4].split(",") if p.strip()] if len(cols) > 4 else []
+                data.bounds.append(RawCtsBound(
+                    name=cols[1][:256],
+                    bound_type=btype,  # type: ignore[arg-type]
+                    polygons=[[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]],
+                    member_patterns=pats[:64],
+                ))
+        elif tag == "NODE" and len(cols) >= 11:
+            data.nodes.append(RawCtsNode(
+                node_id=int(cols[1]),
+                parent_id=int(cols[2]),
+                clock=cols[3],
+                depth=int(cols[4]),
+                role=cols[5].lower(),
+                x=float(cols[6]),
+                y=float(cols[7]),
+                arrival_ps=_float_or_none(cols[8]),
+                slew_ps=_float_or_none(cols[9]),
+                fanout=int(cols[10]),
+                skew_group=cols[11] if len(cols) > 11 else "",
+                bound=cols[12] if len(cols) > 12 else "",
+                inst_hint=cols[13] if len(cols) > 13 else "",
+            ))
+        elif tag == "SINK" and len(cols) >= 9:
+            is_mac = _bool_val(cols[8])
+            data.sinks.append(RawCtsSink(
+                parent_node_id=int(cols[1]),
+                clock=cols[2],
+                depth=int(cols[3]),
+                x=float(cols[4]),
+                y=float(cols[5]),
+                arrival_ps=_float_or_none(cols[6]),
+                slew_ps=_float_or_none(cols[7]),
+                is_macro=is_mac,
+                macro_inst=cols[9] if is_mac and len(cols) > 9 else "",
+                pin_name=cols[10] if len(cols) > 10 and cols[10] else "CLK",
+                skew_group=cols[11] if len(cols) > 11 else "",
+                bound=cols[12] if len(cols) > 12 else "",
+                inst_hint=cols[13] if len(cols) > 13 else "",
+            ))
+        elif tag == "ROUTE" and len(cols) >= 11:
+            data.routes.append(RawCtsRoute(
+                clock=cols[1],
+                layer=cols[2],
+                depth=int(cols[3]),
+                x0=float(cols[4]),
+                y0=float(cols[5]),
+                x1=float(cols[6]),
+                y1=float(cols[7]),
+                width_um=float(cols[8] or 0.0),
+                is_trunk=_bool_val(cols[9]),
+                is_leaf=_bool_val(cols[10]),
+                is_ndr=_bool_val(cols[11]) if len(cols) > 11 else False,
+                is_shield=_bool_val(cols[12]) if len(cols) > 12 else False,
+            ))
+    return data
+
+
+def _infer_role_from_master(master: str) -> str:
+    if _CLK_ICG_RE.search(master):
+        return "icg"
+    if _CLK_MUX_RE.search(master):
+        return "mux"
+    if _CLK_DIV_RE.search(master):
+        return "div"
+    if _CLK_INV_RE.search(master):
+        return "inv"
+    if _CLK_BUF_RE.search(master):
+        return "buf"
+    return "logic"
+
+
+def _parse_def_routed_segments(stmt: bytes, dbu: float) -> list[tuple[str, float, float, float, float]]:
+    """Extract (layer, x0_um, y0_um, x1_um, y1_um) wire segments from a single DEF NET statement."""
+    rm = _ROUTED_B_RE.search(stmt)
+    if not rm:
+        return []
+    body = rm.group(1)
+    segs: list[tuple[str, float, float, float, float]] = []
+    # Split into NEW sub-paths (first starts immediately after + ROUTED)
+    subpaths = re.split(rb"\bNEW\b", body, flags=re.IGNORECASE)
+    inv_dbu = 1.0 / max(dbu, 1.0)
+    for sp in subpaths:
+        toks = sp.lstrip()
+        if not toks:
+            continue
+        lay_m = re.match(rb"(\S+)", toks)
+        if not lay_m:
+            continue
+        layer = lay_m.group(1).decode("utf-8", "replace")
+        pts_raw = _PT_NUM_RE.findall(toks[lay_m.end() :])
+        if len(pts_raw) < 2:
+            continue
+        cur_x: float | None = None
+        cur_y: float | None = None
+        for rx, ry in pts_raw:
+            nx = cur_x if rx == b"*" else int(rx) * inv_dbu
+            ny = cur_y if ry == b"*" else int(ry) * inv_dbu
+            if nx is None or ny is None:
+                continue
+            if cur_x is not None and cur_y is not None and (nx != cur_x or ny != cur_y):
+                segs.append((layer, round(cur_x, 4), round(cur_y, 4), round(nx, 4), round(ny, 4)))
+            cur_x, cur_y = nx, ny
+    return segs
+
+
+def extract_cts_from_def(
+    def_path: Path,
+    scene: FloorplanScene,
+    *,
+    routing_mode: CtsRoutingMode = "full",
+) -> RawCtsData | None:
+    """Fast local DEF extractor for `+ USE CLOCK` nets (routing geometry + BFS topological clock tree depth)."""
+    if not def_path.is_file():
+        return None
+
+    dbu = float(scene.stats.get("dbu") or 1000.0)
+    # Pass 1: stream DEF NETS section, keeping ONLY statements containing `USE CLOCK`
+    clock_nets: list[tuple[str, list[tuple[str, str]], list[tuple[str, float, float, float, float]], bool, bool]] = []
+    referenced_insts: set[bytes] = set()
+
+    in_nets = False
+    buf = bytearray()
+    with _open_bin_maybe_gz(def_path) as f:
+        while True:
+            chunk = f.read(8 * 1024 * 1024)
+            if not chunk:
+                break
+            if not in_nets:
+                # Keep small overlap for section keyword straddling
+                scan = bytes(buf[-64:]) + chunk
+                m_start = re.search(rb"(?im)^[ \t]*NETS\b[^;]*;", scan)
+                if m_start:
+                    in_nets = True
+                    buf = bytearray(scan[m_start.end() :])
+                else:
+                    buf = bytearray(scan[-64:])
+                    continue
+            else:
+                buf.extend(chunk)
+
+            # Check for END NETS
+            m_end = re.search(rb"(?im)^[ \t]*END[ \t]+NETS\b", buf)
+            if m_end:
+                work = bytes(buf[: m_end.start()])
+                in_nets = False
+            else:
+                last_semi = buf.rfind(b";")
+                if last_semi < 0:
+                    continue
+                work = bytes(buf[: last_semi + 1])
+                del buf[: last_semi + 1]
+
+            # Fast pre-check: skip entire 8 MiB chunk if `CLOCK` does not appear
+            if b"CLOCK" not in work and b"clock" not in work:
+                if not in_nets:
+                    break
+                continue
+
+            for stmt in work.split(b";"):
+                if b"CLOCK" not in stmt and b"clock" not in stmt:
+                    continue
+                if not re.search(rb"\+\s*USE\s+CLOCK\b", stmt, re.IGNORECASE):
+                    continue
+                st_s = stmt.lstrip()
+                if not st_s.startswith(b"-"):
+                    continue
+                parts = st_s[1:].split(None, 1)
+                if not parts:
+                    continue
+                net_name = parts[0].decode("utf-8", "replace").replace("\\/", "/")
+                # Connections appear before first `+`
+                plus_idx = st_s.find(b"+")
+                conn_slice = st_s[1:plus_idx] if plus_idx > 0 else st_s[1:]
+                conns: list[tuple[str, str]] = []
+                for inst_b, pin_b in _PIN_CONN_B_RE.findall(conn_slice):
+                    inst_clean = inst_b.replace(b"\\", b"")
+                    if inst_clean != b"PIN":
+                        referenced_insts.add(inst_clean)
+                    conns.append((inst_clean.decode("utf-8", "replace"), pin_b.decode("utf-8", "replace")))
+                is_ndr = b"NONDEFAULTRULE" in stmt.upper()
+                is_shield = b"SHIELDNET" in stmt.upper()
+                segs = _parse_def_routed_segments(stmt, dbu) if routing_mode != "none" else []
+                clock_nets.append((net_name, conns, segs, is_ndr, is_shield))
+
+            if not in_nets:
+                break
+
+    if not clock_nets:
+        return None
+
+    # Pass 2: lightweight lookup of (x, y, master) ONLY for `referenced_insts` in COMPONENTS
+    inst_info: dict[str, tuple[float, float, str]] = {}
+    macro_map = {m.inst_name: m for m in scene.macros}
+    pin_map = {p.name: (p.x, p.y) for p in scene.pins}
+    for m in scene.macros:
+        ow = m.height if m.orient in ("E", "W", "FE", "FW") else m.width
+        oh = m.width if m.orient in ("E", "W", "FE", "FW") else m.height
+        inst_info[m.inst_name] = (round(m.llx + ow * 0.5, 4), round(m.lly + oh * 0.5, 4), m.master)
+
+    need_std = {ib for ib in referenced_insts if ib.decode("utf-8", "replace") not in inst_info}
+    if need_std:
+        inv_dbu = 1.0 / max(dbu, 1.0)
+        in_comp = False
+        cbuf = bytearray()
+        with _open_bin_maybe_gz(def_path) as f:
+            while True:
+                chunk = f.read(8 * 1024 * 1024)
+                if not chunk:
+                    break
+                if not in_comp:
+                    scan = bytes(cbuf[-64:]) + chunk
+                    ms = re.search(rb"(?im)^[ \t]*COMPONENTS\b[^;]*;", scan)
+                    if ms:
+                        in_comp = True
+                        cbuf = bytearray(scan[ms.end() :])
+                    else:
+                        cbuf = bytearray(scan[-64:])
+                        continue
+                else:
+                    cbuf.extend(chunk)
+                me = re.search(rb"(?im)^[ \t]*END[ \t]+COMPONENTS\b", cbuf)
+                if me:
+                    work = bytes(cbuf[: me.start()])
+                    in_comp = False
+                else:
+                    ls = cbuf.rfind(b";")
+                    if ls < 0:
+                        continue
+                    work = bytes(cbuf[: ls + 1])
+                    del cbuf[: ls + 1]
+                for stmt in work.split(b";"):
+                    st_s = stmt.lstrip()
+                    if len(st_s) < 6 or st_s[0] != 45:
+                        continue
+                    toks = st_s[1:].split(None, 2)
+                    if len(toks) < 2:
+                        continue
+                    inst_clean = toks[0].replace(b"\\", b"")
+                    if inst_clean not in need_std:
+                        continue
+                    pm = _COMP_POS_B_RE.search(st_s)
+                    if pm:
+                        x_um = round(int(pm.group(3)) * inv_dbu, 4)
+                        y_um = round(int(pm.group(4)) * inv_dbu, 4)
+                        inst_info[inst_clean.decode("utf-8", "replace")] = (
+                            x_um,
+                            y_um,
+                            toks[1].decode("utf-8", "replace"),
+                        )
+                if not in_comp:
+                    break
+
+    # Build directed clock graph from DEF clock nets (output pins drive input pins)
+    _OUT_PINS = {"Y", "Z", "ZN", "Q", "ZN", "GCLK", "ECK", "OUT", "O", "CLKOUT", "CO"}
+    _CLK_IN_PINS = {"CP", "CK", "CLK", "CLKA", "CLKB", "GCLK", "A", "I", "IN"}
+
+    driver_to_nets: dict[str, list[int]] = {}
+    net_driver: list[tuple[str, bool]] = []  # (driver_name, is_port)
+    net_loads: list[list[tuple[str, str]]] = []  # [(inst, pin)]
+    root_nets: list[tuple[str, int]] = []  # (clock_name, net_idx)
+
+    for idx, (nname, conns, _segs, _ndr, _sh) in enumerate(clock_nets):
+        drv_name = ""
+        drv_is_port = False
+        loads: list[tuple[str, str]] = []
+        for inst, pin in conns:
+            if inst == "PIN":
+                drv_name = pin
+                drv_is_port = True
+            elif pin.upper() in _OUT_PINS and not drv_name:
+                drv_name = inst
+            else:
+                loads.append((inst, pin))
+        if not drv_name and conns:
+            drv_name = conns[0][0]
+            loads = conns[1:]
+        net_driver.append((drv_name, drv_is_port))
+        net_loads.append(loads)
+        if drv_is_port:
+            root_nets.append((drv_name, idx))
+        else:
+            driver_to_nets.setdefault(drv_name, []).append(idx)
+
+    # Fallback if clock starts from an internal macro/PLL pin rather than top IO PIN
+    all_load_insts = {inst for loads in net_loads for inst, _ in loads}
+    if not root_nets:
+        for idx, (drv_name, _is_port) in enumerate(net_driver):
+            if drv_name and drv_name not in all_load_insts:
+                root_nets.append((clock_nets[idx][0], idx))
+
+    data = RawCtsData(source_tool="def")
+    next_node_id = 1
+    visited_nets: set[int] = set()
+    inst_to_node_id: dict[tuple[str, str], int] = {}
+
+    for clk_name, r_net_idx in root_nets:
+        drv_name, is_port = net_driver[r_net_idx]
+        rx, ry = pin_map.get(drv_name, inst_info.get(drv_name, (0.0, 0.0, ""))[:2])
+        root_nid = next_node_id
+        next_node_id += 1
+        data.clock_roots[clk_name] = (drv_name, rx, ry)
+        data.nodes.append(RawCtsNode(
+            node_id=root_nid,
+            parent_id=-1,
+            clock=clk_name,
+            x=rx,
+            y=ry,
+            depth=0,
+            role="root",
+            fanout=len(net_loads[r_net_idx]),
+        ))
+
+        queue: deque[tuple[int, int, int]] = deque([(r_net_idx, root_nid, 0)])
+        while queue:
+            n_idx, parent_nid, cur_depth = queue.popleft()
+            if n_idx in visited_nets:
+                continue
+            visited_nets.add(n_idx)
+            _nname, _conns, segs, is_ndr, is_shield = clock_nets[n_idx]
+            loads = net_loads[n_idx]
+            child_nets_found = False
+
+            for inst, pin in loads:
+                if inst == "PIN":
+                    continue
+                ix, iy, master = inst_info.get(inst, (rx, ry, ""))
+                downstream = driver_to_nets.get(inst, [])
+                is_macro = inst in macro_map
+                if downstream and not is_macro and not _FF_MASTER_RE.search(master):
+                    child_nets_found = True
+                    key = (clk_name, inst)
+                    if key in inst_to_node_id:
+                        continue
+                    nid = next_node_id
+                    next_node_id += 1
+                    inst_to_node_id[key] = nid
+                    role = _infer_role_from_master(master)
+                    fo = sum(len(net_loads[dn]) for dn in downstream)
+                    data.nodes.append(RawCtsNode(
+                        node_id=nid,
+                        parent_id=parent_nid,
+                        clock=clk_name,
+                        x=ix,
+                        y=iy,
+                        depth=min(255, cur_depth + 1),
+                        role=role,
+                        fanout=fo,
+                        inst_hint=inst,
+                    ))
+                    for dn in downstream:
+                        queue.append((dn, nid, min(255, cur_depth + 1)))
+                else:
+                    data.sinks.append(RawCtsSink(
+                        parent_node_id=parent_nid,
+                        clock=clk_name,
+                        x=ix,
+                        y=iy,
+                        depth=min(255, cur_depth + 1),
+                        is_macro=is_macro,
+                        is_latch=bool(re.search(r"latch|dlh|dll", master, re.IGNORECASE)),
+                        macro_inst=inst if is_macro else "",
+                        pin_name=pin if pin.upper() in _CLK_IN_PINS or is_macro else "CLK",
+                        inst_hint=inst,
+                    ))
+
+            is_leaf_net = not child_nets_found
+            is_trunk_net = not is_leaf_net
+            if routing_mode == "full" or (routing_mode == "trunk" and is_trunk_net):
+                for layer, x0, y0, x1, y1 in segs:
+                    data.routes.append(RawCtsRoute(
+                        clock=clk_name,
+                        layer=layer,
+                        x0=x0,
+                        y0=y0,
+                        x1=x1,
+                        y1=y1,
+                        depth=min(255, cur_depth),
+                        is_trunk=is_trunk_net,
+                        is_leaf=is_leaf_net,
+                        is_ndr=is_ndr,
+                        is_shield=is_shield,
+                    ))
+
+    if not data.nodes and not data.sinks and not data.routes:
+        return None
+    return data
+
+
+def _build_histogram(values: list[float], bins: int = 24) -> CtsHistogram | None:
+    if not values:
+        return None
+    lo = min(values)
+    hi = max(values)
+    span = hi - lo
+    if span <= 1e-6:
+        return CtsHistogram(min_val=round(lo, 2), bin_width=1.0, counts=[len(values)])
+    bw = max(0.5, span / bins)
+    counts = [0] * bins
+    for v in values:
+        bi = int((v - lo) / bw)
+        if bi >= bins:
+            bi = bins - 1
+        elif bi < 0:
+            bi = 0
+        counts[bi] += 1
+    return CtsHistogram(min_val=round(lo, 2), bin_width=round(bw, 3), counts=counts)
+
+
+def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> RawCtsData | None:
+    """Fuse EDA CTS timing/topology dump (`primary`) with DEF clock routing/bounds (`secondary`)."""
+    if primary is None:
+        return secondary
+    if secondary is None:
+        return primary
+    merged = RawCtsData(
+        source_tool=primary.source_tool if primary.source_tool != "def" else secondary.source_tool,
+        corner=primary.corner or secondary.corner,
+        clock_roots={**secondary.clock_roots, **primary.clock_roots},
+        bounds=list(primary.bounds),
+        nodes=list(primary.nodes) if primary.nodes else list(secondary.nodes),
+        sinks=list(primary.sinks) if primary.sinks else list(secondary.sinks),
+        routes=list(primary.routes) if primary.routes else list(secondary.routes),
+    )
+    if primary.nodes and secondary.routes and not primary.routes:
+        merged.source_tool = "mixed" if primary.source_tool == "def" else primary.source_tool
+    existing_b = {b.name for b in merged.bounds}
+    for b in secondary.bounds:
+        if b.name not in existing_b:
+            merged.bounds.append(b)
+            existing_b.add(b.name)
+    return merged
+
+
+def build_cts_pack_from_raw(
+    raw: RawCtsData,
+    *,
+    scene: FloorplanScene,
+    fp_ver: str,
+    routing_mode: CtsRoutingMode = "full",
+    extra_bounds: list[RawCtsBound] | None = None,
+) -> BuiltCtsPack:
+    """Quantize, anonymize, cross-check against Floorplan Bounds, and assemble `DAFPCTS1` v1 pack."""
+    x0_die, y0_die, x1_die, y1_die = scene.die_bbox
+
+    # 1. Merge Floorplan scene regions (`fence`/`guide`/`region`) + raw CTS bounds + extra bounds
+    bounds_by_name: dict[str, RawCtsBound] = {}
+    for reg in scene.regions:
+        if reg.kind in ("blockage", "soft_blockage"):
+            continue
+        bt = reg.bound_type if reg.bound_type in ("fence", "guide", "soft", "exclusive", "movebound", "region") else "region"
+        if reg.name in bounds_by_name:
+            bounds_by_name[reg.name].polygons.append(list(reg.points))
+        else:
+            bounds_by_name[reg.name] = RawCtsBound(
+                name=reg.name,
+                bound_type=bt,  # type: ignore[arg-type]
+                polygons=[list(reg.points)],
+                member_patterns=list(reg.member_patterns),
+            )
+    for b in list(raw.bounds) + list(extra_bounds or []):
+        if b.name in bounds_by_name:
+            existing = bounds_by_name[b.name]
+            existing.bound_type = b.bound_type
+            if b.polygons:
+                existing.polygons = list(b.polygons)
+            if b.member_patterns:
+                existing.member_patterns = list(b.member_patterns)
+        else:
+            bounds_by_name[b.name] = b
+
+    bound_list = list(bounds_by_name.values())[:1000]
+    bound_name_to_id = {b.name: idx for idx, b in enumerate(bound_list)}
+    bound_bboxes = [
+        (
+            min(pt[0] for poly in b.polygons for pt in poly),
+            min(pt[1] for poly in b.polygons for pt in poly),
+            max(pt[0] for poly in b.polygons for pt in poly),
+            max(pt[1] for poly in b.polygons for pt in poly),
+        )
+        for b in bound_list
+    ]
+
+    def _point_in_bound(bid: int, px: float, py: float) -> bool:
+        bx0, by0, bx1, by1 = bound_bboxes[bid]
+        if px < bx0 or px > bx1 or py < by0 or py > by1:
+            return False
+        return any(point_in_polygon(px, py, poly) for poly in bound_list[bid].polygons)
+
+    def _resolve_bound(px: float, py: float, explicit_name: str, expected_name: str, inst_hint: str) -> tuple[int, bool]:
+        exp_id = bound_name_to_id.get(expected_name, CTS_NO_BOUND) if expected_name else CTS_NO_BOUND
+        if exp_id == CTS_NO_BOUND and explicit_name and explicit_name in bound_name_to_id:
+            exp_id = bound_name_to_id[explicit_name]
+        if exp_id == CTS_NO_BOUND and inst_hint:
+            for bid, b in enumerate(bound_list):
+                if b.member_patterns and any(fnmatch.fnmatch(inst_hint, pat) for pat in b.member_patterns):
+                    exp_id = bid
+                    break
+        if exp_id != CTS_NO_BOUND:
+            inside = _point_in_bound(exp_id, px, py)
+            return exp_id, (not inside)
+        # Spatial containment lookup when no explicit expected bound
+        for bid in range(len(bound_list)):
+            if _point_in_bound(bid, px, py):
+                return bid, False
+        return CTS_NO_BOUND, False
+
+    # 2. Index clocks, skew groups, metal layers, widths
+    clock_names: list[str] = []
+    clock_id_map: dict[str, int] = {}
+
+    def _get_clock_id(cname: str) -> int:
+        c = (cname or "clk_default").strip()[:256]
+        if c not in clock_id_map:
+            clock_id_map[c] = len(clock_names)
+            clock_names.append(c)
+        return clock_id_map[c]
+
+    for cn in raw.clock_roots:
+        _get_clock_id(cn)
+    for nd in raw.nodes:
+        _get_clock_id(nd.clock)
+    for sk in raw.sinks:
+        _get_clock_id(sk.clock)
+    for rt in raw.routes:
+        _get_clock_id(rt.clock)
+
+    skew_groups: list[str] = []
+    sg_map: dict[str, int] = {}
+
+    def _get_sg_id(sg: str) -> int:
+        s = (sg or "").strip()[:120]
+        if not s:
+            return CTS_NO_SKEW_GROUP
+        if s not in sg_map:
+            if len(skew_groups) >= 512:
+                return CTS_NO_SKEW_GROUP
+            sg_map[s] = len(skew_groups)
+            skew_groups.append(s)
+        return sg_map[s]
+
+    metal_layers: list[str] = []
+    layer_map: dict[str, int] = {}
+    wire_widths: list[float] = []
+    width_map: dict[float, int] = {}
+
+    def _get_layer_idx(lay: str) -> int:
+        l = (lay or "M4").strip()[:32]
+        if l not in layer_map:
+            if len(metal_layers) >= 64:
+                return 0
+            layer_map[l] = len(metal_layers)
+            metal_layers.append(l)
+        return layer_map[l]
+
+    def _get_width_idx(w: float) -> int:
+        rw = round(max(0.0, w), 4)
+        if rw not in width_map:
+            if len(wire_widths) >= 256:
+                return 0
+            width_map[rw] = len(wire_widths)
+            wire_widths.append(rw)
+        return width_map[rw]
+
+    # 3. Compute per-clock latency medians so sink skew_ps is populated even if dump only gave arrival_ps
+    clk_arrivals: dict[int, list[float]] = {}
+    for sk in raw.sinks:
+        cid = _get_clock_id(sk.clock)
+        if sk.arrival_ps is not None:
+            clk_arrivals.setdefault(cid, []).append(sk.arrival_ps)
+    clk_median: dict[int, float] = {cid: statistics.median(vals) for cid, vals in clk_arrivals.items() if vals}
+    clk_gskew: dict[int, float] = {cid: (max(vals) - min(vals)) for cid, vals in clk_arrivals.items() if vals}
+
+    # Count downstream sinks per clock node (bottom-up accumulation)
+    direct_sinks_per_node: dict[int, int] = {}
+    for sk in raw.sinks:
+        if sk.parent_node_id >= 0:
+            direct_sinks_per_node[sk.parent_node_id] = direct_sinks_per_node.get(sk.parent_node_id, 0) + 1
+    children_map: dict[int, list[int]] = {}
+    for nd in raw.nodes:
+        if nd.parent_id >= 0:
+            children_map.setdefault(nd.parent_id, []).append(nd.node_id)
+
+    subtree_sinks_cache: dict[int, int] = {}
+
+    def _count_subtree_sinks(nid: int, visiting: set[int]) -> int:
+        if nid in subtree_sinks_cache:
+            return subtree_sinks_cache[nid]
+        if nid in visiting:
+            return 0
+        visiting.add(nid)
+        tot = direct_sinks_per_node.get(nid, 0)
+        for ch in children_map.get(nid, []):
+            tot += _count_subtree_sinks(ch, visiting)
+        visiting.remove(nid)
+        subtree_sinks_cache[nid] = tot
+        return tot
+
+    for nd in raw.nodes:
+        _count_subtree_sinks(nd.node_id, set())
+
+    # 4. Quantize & pack nodes, sinks, routes + collect per-clock & per-bound aggregates
+    bound_sink_cnt = [0] * len(bound_list)
+    bound_viol_cnt = [0] * len(bound_list)
+    bound_cell_cnt = [0] * len(bound_list)
+
+    clk_cell_cnt = [0] * len(clock_names)
+    clk_sink_cnt = [0] * len(clock_names)
+    clk_macro_cnt = [0] * len(clock_names)
+    clk_route_cnt = [0] * len(clock_names)
+    clk_trunk_cnt = [0] * len(clock_names)
+    clk_oob_cnt = [0] * len(clock_names)
+    clk_depths: list[list[int]] = [[] for _ in clock_names]
+    clk_skews: list[list[float]] = [[] for _ in clock_names]
+    clk_slews: list[list[float]] = [[] for _ in clock_names]
+    clk_sgs: list[set[str]] = [set() for _ in clock_names]
+    clk_root_xy: list[tuple[str, float, float]] = [("", x0_die, y0_die) for _ in clock_names]
+    for cn, (rpin, rx, ry) in raw.clock_roots.items():
+        if cn in clock_id_map:
+            clk_root_xy[clock_id_map[cn]] = (rpin, rx, ry)
+
+    node_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int, int, int, int]] = []
+    for nd in raw.nodes:
+        cid = _get_clock_id(nd.clock)
+        sgid = _get_sg_id(nd.skew_group)
+        if nd.skew_group:
+            clk_sgs[cid].add(nd.skew_group)
+        bid, oob = _resolve_bound(nd.x, nd.y, nd.bound, nd.expected_bound, nd.inst_hint)
+        if bid != CTS_NO_BOUND:
+            bound_cell_cnt[bid] += 1
+        role_id = CTS_ROLE_NAME_TO_ID.get(nd.role.lower(), CTS_ROLE_BUF)
+        if role_id == CTS_ROLE_ROOT and clk_root_xy[cid][0] == "":
+            clk_root_xy[cid] = (nd.clock, nd.x, nd.y)
+        arr_q = CTS_NO_TIMING_I32 if nd.arrival_ps is None else int(round(nd.arrival_ps * 10.0))
+        slew_q = 0 if nd.slew_ps is None else min(65535, max(0, int(round(nd.slew_ps * 10.0))))
+        flags = 0
+        if nd.reconvergent:
+            flags |= CTS_NODE_FLAG_RECONVERGENT
+        if oob:
+            flags |= CTS_NODE_FLAG_OUT_OF_BOUND
+        if nd.slew_violation:
+            flags |= CTS_NODE_FLAG_SLEW_VIOL
+        depth = max(0, min(255, nd.depth))
+        clk_cell_cnt[cid] += 1
+        node_rows.append((
+            max(0, nd.node_id),
+            nd.parent_id,
+            arr_q,
+            subtree_sinks_cache.get(nd.node_id, 0),
+            cid,
+            sgid,
+            quantize_coord_u16(nd.x, x0_die, x1_die),
+            quantize_coord_u16(nd.y, y0_die, y1_die),
+            slew_q,
+            min(65535, max(0, nd.fanout)),
+            bid,
+            depth,
+            role_id,
+            flags,
+        ))
+
+    sink_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int]] = []
+    macro_sinks: list[CtsMacroSink] = []
+    for sk in raw.sinks:
+        cid = _get_clock_id(sk.clock)
+        sgid = _get_sg_id(sk.skew_group)
+        if sk.skew_group:
+            clk_sgs[cid].add(sk.skew_group)
+        bid, oob_calc = _resolve_bound(sk.x, sk.y, sk.bound, sk.expected_bound, sk.inst_hint)
+        oob = bool(sk.out_of_bound or oob_calc)
+        if bid != CTS_NO_BOUND:
+            bound_sink_cnt[bid] += 1
+            if oob:
+                bound_viol_cnt[bid] += 1
+        if oob:
+            clk_oob_cnt[cid] += 1
+
+        arr_ps = sk.arrival_ps
+        skew_ps = sk.skew_ps
+        if skew_ps is None and arr_ps is not None and cid in clk_median:
+            skew_ps = arr_ps - clk_median[cid]
+        arr_q = CTS_NO_TIMING_I32 if arr_ps is None else int(round(arr_ps * 10.0))
+        if skew_ps is None:
+            skew_q = CTS_NO_SKEW_I16
+        else:
+            skew_q = max(-32767, min(32767, int(round(skew_ps * 10.0))))
+            clk_skews[cid].append(skew_ps)
+        slew_q = 0 if sk.slew_ps is None else min(65535, max(0, int(round(sk.slew_ps * 10.0))))
+        if sk.slew_ps is not None:
+            clk_slews[cid].append(sk.slew_ps)
+
+        gskew = clk_gskew.get(cid, 0.0)
+        is_outlier = bool(skew_ps is not None and abs(skew_ps) > max(12.0, gskew * 0.35))
+        flags = 0
+        if sk.is_macro:
+            flags |= CTS_SINK_FLAG_MACRO_CLK
+        if sk.is_latch:
+            flags |= CTS_SINK_FLAG_LATCH
+        if oob:
+            flags |= CTS_SINK_FLAG_OUT_OF_BOUND
+        if is_outlier:
+            flags |= CTS_SINK_FLAG_SKEW_OUTLIER
+        if sk.slew_violation:
+            flags |= CTS_SINK_FLAG_SLEW_VIOL
+
+        depth = max(0, min(255, sk.depth))
+        clk_sink_cnt[cid] += 1
+        clk_depths[cid].append(depth)
+        sink_rows.append((
+            sk.parent_node_id,
+            arr_q,
+            cid,
+            sgid,
+            quantize_coord_u16(sk.x, x0_die, x1_die),
+            quantize_coord_u16(sk.y, y0_die, y1_die),
+            skew_q,
+            slew_q,
+            bid,
+            depth,
+            flags,
+        ))
+        if sk.is_macro and sk.macro_inst:
+            clk_macro_cnt[cid] += 1
+            if len(macro_sinks) < 4000:
+                macro_sinks.append(CtsMacroSink(
+                    macro_inst=sk.macro_inst[:512],
+                    pin_name=(sk.pin_name or "CLK")[:128],
+                    clock_id=cid,
+                    parent_node_id=sk.parent_node_id,
+                    depth=depth,
+                    x=round(sk.x, 4),
+                    y=round(sk.y, 4),
+                    arrival_ps=round(arr_ps, 2) if arr_ps is not None else None,
+                    skew_ps=round(skew_ps, 2) if skew_ps is not None else None,
+                    slew_ps=round(sk.slew_ps, 2) if sk.slew_ps is not None else None,
+                    bound_id=bid,
+                    out_of_bound=oob,
+                ))
+
+    route_rows: list[tuple[int, int, int, int, int, int, int, int, int]] = []
+    if routing_mode != "none":
+        for rt in raw.routes:
+            if routing_mode == "trunk" and not rt.is_trunk:
+                continue
+            cid = _get_clock_id(rt.clock)
+            lidx = _get_layer_idx(rt.layer)
+            widx = _get_width_idx(rt.width_um)
+            flags = 0
+            if rt.is_trunk:
+                flags |= CTS_ROUTE_FLAG_TRUNK
+                clk_trunk_cnt[cid] += 1
+            if rt.is_leaf:
+                flags |= CTS_ROUTE_FLAG_LEAF
+            if rt.is_ndr:
+                flags |= CTS_ROUTE_FLAG_NDR
+            if rt.is_shield:
+                flags |= CTS_ROUTE_FLAG_SHIELD
+            clk_route_cnt[cid] += 1
+            route_rows.append((
+                cid,
+                quantize_coord_u16(rt.x0, x0_die, x1_die),
+                quantize_coord_u16(rt.y0, y0_die, y1_die),
+                quantize_coord_u16(rt.x1, x0_die, x1_die),
+                quantize_coord_u16(rt.y1, y0_die, y1_die),
+                max(0, min(255, rt.depth)),
+                lidx,
+                widx,
+                flags,
+            ))
+
+    clocks_summary: list[CtsClockSummary] = []
+    for cid, cname in enumerate(clock_names):
+        rpin, rx, ry = clk_root_xy[cid]
+        arrs = clk_arrivals.get(cid, [])
+        dlist = clk_depths[cid]
+        max_d = max(dlist) if dlist else 0
+        min_d = min(dlist) if dlist else 0
+        dhist = [0] * min(128, max_d + 1)
+        for dv in dlist:
+            if dv < len(dhist):
+                dhist[dv] += 1
+        clocks_summary.append(CtsClockSummary(
+            id=cid,
+            name=cname,
+            root_pin=rpin,
+            root_x=round(rx, 4),
+            root_y=round(ry, 4),
+            source_tool=raw.source_tool,
+            corner=raw.corner,
+            has_timing=bool(arrs),
+            cell_count=clk_cell_cnt[cid],
+            sink_count=clk_sink_cnt[cid],
+            macro_sink_count=clk_macro_cnt[cid],
+            route_seg_count=clk_route_cnt[cid],
+            trunk_seg_count=clk_trunk_cnt[cid],
+            min_depth=min_d,
+            max_depth=max_d,
+            min_latency_ps=round(min(arrs), 2) if arrs else None,
+            median_latency_ps=round(clk_median[cid], 2) if cid in clk_median else None,
+            max_latency_ps=round(max(arrs), 2) if arrs else None,
+            global_skew_ps=round(clk_gskew[cid], 2) if cid in clk_gskew else None,
+            max_slew_ps=round(max(clk_slews[cid]), 2) if clk_slews[cid] else None,
+            out_of_bound_sinks=clk_oob_cnt[cid],
+            depth_hist=dhist,
+            latency_hist=_build_histogram(arrs, bins=24),
+            skew_hist=_build_histogram(clk_skews[cid], bins=24),
+            skew_groups=sorted(clk_sgs[cid])[:128],
+        ))
+
+    bounds_summary = [
+        CtsBoundSummary(
+            id=bid,
+            name=b.name,
+            bound_type=b.bound_type,
+            polygons=b.polygons,
+            member_patterns=b.member_patterns[:64],
+            sink_count=bound_sink_cnt[bid],
+            violation_sink_count=bound_viol_cnt[bid],
+            clock_cell_count=bound_cell_cnt[bid],
+        )
+        for bid, b in enumerate(bound_list)
+    ]
+
+    return build_cts_pack_artifacts(
+        fp_ver=fp_ver,
+        design_name=scene.design_name,
+        source_tool=raw.source_tool,
+        routing_mode=routing_mode,
+        corner=raw.corner,
+        die_bbox_um=scene.die_bbox,
+        metal_layers=metal_layers,
+        wire_widths_um=wire_widths,
+        skew_groups=skew_groups,
+        clocks=clocks_summary,
+        bounds=bounds_summary,
+        macro_sinks=macro_sinks,
+        node_rows=node_rows,
+        sink_rows=sink_rows,
+        route_rows=route_rows,
+    )
+
+
+def extract_and_build_cts_pack(
+    *,
+    def_path: Path | None,
+    lef_paths: list[Path],
+    scene: FloorplanScene,
+    project: str,
+    block: str,
+    fp_ver: str,
+    cts_dump_path: Path | None = None,
+    cts_bounds_path: Path | None = None,
+    routing_mode: CtsRoutingMode = "full",
+    extractor: FloorplanCtsExtractor | None = None,
+) -> BuiltCtsPack | None:
+    """High-level VWP orchestrator fusing corporate extractor / `--cts-dump` / DEF `+ USE CLOCK` into `DAFPCTS1`."""
+    work_dir = (cts_dump_path or def_path or Path(".")).resolve().parent
+    primary: RawCtsData | None = None
+    if extractor is not None:
+        extractor.prepare(
+            work_dir=work_dir,
+            project=project,
+            block=block,
+            fp_ver=fp_ver,
+            def_path=def_path,
+            lef_paths=lef_paths,
+            scene=scene,
+        )
+        primary = extractor.extract(
+            work_dir=work_dir,
+            project=project,
+            block=block,
+            fp_ver=fp_ver,
+            def_path=def_path,
+            lef_paths=lef_paths,
+            scene=scene,
+            routing_mode=routing_mode,
+        )
+    if primary is None and cts_dump_path is not None and cts_dump_path.is_file():
+        primary = parse_cts_dump_file(cts_dump_path)
+
+    # Supplement with DEF `+ USE CLOCK` routes/topology whenever DEF is present and routes are missing (or pure DEF mode)
+    def_raw: RawCtsData | None = None
+    if def_path is not None and def_path.is_file():
+        if primary is None or (routing_mode != "none" and not primary.routes):
+            def_raw = extract_cts_from_def(def_path, scene, routing_mode=routing_mode)
+
+    fused = _merge_raw_cts(primary, def_raw)
+    if fused is None:
+        return None
+    extra_bounds = parse_cts_bounds_file(cts_bounds_path) if (cts_bounds_path and cts_bounds_path.is_file()) else None
+    return build_cts_pack_from_raw(
+        fused,
+        scene=scene,
+        fp_ver=fp_ver,
+        routing_mode=routing_mode,
+        extra_bounds=extra_bounds,
+    )

@@ -1,4 +1,5 @@
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
+import type { CtsClockSummary, CtsPackSummary, CtsViewState } from './ctsPack'
 
 export type Orient = 'N' | 'S' | 'E' | 'W' | 'FN' | 'FS' | 'FE' | 'FW'
 
@@ -42,6 +43,8 @@ export interface RegionBox {
   name: string
   kind: 'region' | 'group' | 'blockage' | 'soft_blockage'
   points: [number, number][]
+  bound_type?: 'fence' | 'guide' | 'soft' | 'exclusive' | 'movebound' | 'region' | 'blockage' | 'soft_blockage' | null
+  member_patterns?: string[]
 }
 
 export interface ModuleRegionSummary {
@@ -179,7 +182,7 @@ export interface ChecklistViewConfig {
   id: string
   caption: string
   colorBy: 'kind' | 'bist' | 'memgroup'
-  layers: Partial<Record<'density' | 'halo' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
+  layers: Partial<Record<'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
   moduleLayers: { path: string; color: string }[]
   selectedModule?: string
   selectedInst?: string
@@ -191,6 +194,7 @@ export interface ChecklistViewConfig {
   cellOpacity?: number
   cellBlurStrength?: number
   cellLabelMode?: 'auto' | 'focus' | 'off'
+  cts?: CtsViewState
 }
 
 export const AHB_CHECKLIST_ITEM_ID = 'chk_async_ahb_sram'
@@ -226,6 +230,7 @@ export interface ConfluencePublishOptions {
   include_metrics: boolean
   include_memory_groups: boolean
   include_instances: boolean
+  include_cts_summary?: boolean
   proposal_id: string | null
   extra_artifact_ids: string[]
   title_suffix: string
@@ -247,6 +252,7 @@ export interface ConfluencePublishOptions {
   } | null
   memory_groups_summary: ConfluenceMemoryGroupSummary[]
   active_instances_summary: ConfluenceInstanceSummary[]
+  cts_clocks_summary?: CtsClockSummary[]
 }
 
 const DEFAULT_CORPORATE_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
@@ -284,6 +290,33 @@ const DEFAULT_CORPORATE_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
 
 export const DEFAULT_TOP_CHECKLIST_ITEMS: ChecklistTemplateItem[] = DEFAULT_CORPORATE_CHECKLIST_ITEMS.map(x => ({ ...x }))
 export const DEFAULT_SUBBLOCK_CHECKLIST_ITEMS: ChecklistTemplateItem[] = DEFAULT_CORPORATE_CHECKLIST_ITEMS.map(x => ({ ...x }))
+
+export const DEFAULT_CTS_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
+  {
+    id: 'cts_bound_compliance',
+    title: '[CTS] Floorplan Bound별 Clock Sink·Cell 이탈 여부 확인',
+    description: '각 Floorplan Bound(FENCE · GUIDE · EXCLUSIVE · SOFT)에 소속된 Clock Sink 및 Clock Cell이 경계를 벗어나 배치되지 않았는지 확인합니다.',
+    active: true,
+  },
+  {
+    id: 'cts_depth_balance',
+    title: '[CTS] Clock Cell Depth(Level) 균형 및 버퍼 체인 적절성',
+    description: '각 Clock 도메인의 Root→ICG→Sink Depth(Level) 분포가 균일하고 과도한 버퍼 체인(Christmas Tree)이나 편중 구간이 없는지 확인합니다.',
+    active: true,
+  },
+  {
+    id: 'cts_routing_layout',
+    title: '[CTS] Clock Routing 배치 (Trunk·Leaf · Metal Layer · NDR/Shield)',
+    description: 'Clock Trunk/H-Tree 및 Leaf 배선의 상위 메탈 활용, 우회(Detour)/Snaking 여부, NDR·Shield 적용 상태를 확인합니다.',
+    active: true,
+  },
+  {
+    id: 'cts_skew_latency',
+    title: '[CTS] Clock별 Sink Latency · Global/Local Skew · Macro CLK 분포',
+    description: '각 Clock의 Insertion Delay(Latency), Global/Local Skew Outlier, Hard Macro(SRAM) CLK 핀의 Latency 균형을 확인합니다.',
+    active: true,
+  },
+]
 
 export interface MetricSlice {
   area: Record<string, string | number | null | undefined>
@@ -383,6 +416,7 @@ export interface FloorplanVersionDetail {
   scene: FloorplanScene | null
   compare_scene: FloorplanScene | null
   cell_pack?: CellPackSummary | null
+  cts_pack?: CtsPackSummary | null
   attachments: { id: string; artifact_kind: string; view_name: string; title: string; caption: string; mime_type: string; byte_length: number; created_at?: string }[]
   review: {
     overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
@@ -967,7 +1001,10 @@ function buildDemoScene(isTop: boolean, blockName: string, fpVer: string): Floor
       { name: 'out_pix_data[127:0]', direction: 'OUTPUT', x: 1200, y: 480, side: 'R' },
     ],
     regions: [
-      { name: 'KEEP_OUT_CENTER', kind: 'soft_blockage', points: [[540, 410], [660, 410], [660, 510], [540, 510]] },
+      { name: 'KEEP_OUT_CENTER', kind: 'soft_blockage', bound_type: 'soft_blockage', points: [[540, 410], [660, 410], [660, 510], [540, 510]] },
+      { name: 'BND_ALU_FENCE', kind: 'region', bound_type: 'fence', member_patterns: ['u_alu_cluster/*'], points: [[360, 270], [864, 270], [864, 648], [360, 648]] },
+      { name: 'BND_L1_GUIDE', kind: 'region', bound_type: 'guide', member_patterns: ['u_l1/*'], points: [[36, 342], [432, 342], [432, 864], [36, 864]] },
+      { name: 'BND_CSR_SOFT', kind: 'region', bound_type: 'soft', member_patterns: ['u_csr_if/*', 'u_warp/*'], points: [[264, 45], [672, 45], [672, 288], [264, 288]] },
     ],
     density_grid_size: 16,
     density_grid: Array.from({ length: 256 }, (_, i) => {
@@ -1556,6 +1593,17 @@ export async function floorplanRequest<T>(
         lines.push(`<table><thead><tr><th>Instance 경로</th><th>Std-cell 수</th><th>셀 면적 (µm²)</th><th>소속 Hard Macro</th></tr></thead><tbody>`)
         for (const inst of activeInsts) {
           lines.push(`<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${esc(inst.color)};margin-right:6px;"></span><code>${esc(inst.path)}</code></td><td>${inst.cell_count.toLocaleString()}</td><td>${inst.area_um2.toLocaleString()}</td><td>${inst.macro_count}</td></tr>`)
+        }
+        lines.push(`</tbody></table>`)
+      }
+      const ctsClocks = (Array.isArray(body.cts_clocks_summary) ? body.cts_clocks_summary : []) as CtsClockSummary[]
+      if (body.include_cts_summary !== false && ctsClocks.length) {
+        lines.push(`<h2>CTS · Clock Tree QoR 요약</h2>`)
+        lines.push(`<table><thead><tr><th>Clock</th><th>Sink 수</th><th>Clock Cell</th><th>Depth (Min~Max)</th><th>Latency (Min~Max ps)</th><th>Global Skew (ps)</th><th>Max Slew (ps)</th><th>Bound 이탈</th></tr></thead><tbody>`)
+        for (const ck of ctsClocks) {
+          const latStr = ck.min_latency_ps !== null && ck.max_latency_ps !== null ? `${ck.min_latency_ps} ~ ${ck.max_latency_ps}` : '—'
+          const oobHtml = ck.out_of_bound_sinks > 0 ? `<span style="color:#dc2626;font-weight:700;">${ck.out_of_bound_sinks}개</span>` : '0'
+          lines.push(`<tr><td><code>${esc(ck.name)}</code></td><td>${ck.sink_count.toLocaleString()}</td><td>${ck.cell_count.toLocaleString()}</td><td>L${ck.min_depth} ~ L${ck.max_depth}</td><td>${latStr}</td><td><strong>${ck.global_skew_ps ?? '—'}</strong></td><td>${ck.max_slew_ps ?? '—'}</td><td>${oobHtml}</td></tr>`)
         }
         lines.push(`</tbody></table>`)
       }
