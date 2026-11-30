@@ -1920,10 +1920,10 @@ export function FloorplanCanvas({
                   type="button"
                   className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen && ctsDockTab === 'tree' ? ' is-on' : ''}`}
                   aria-pressed={ctsDockOpen && ctsDockTab === 'tree'}
-                  title="하단 Clock Tree Schematic · Latency/Skew 히스토그램 창 열기/닫기"
+                  title="Fusion Compiler 스타일 Clock Tree Analysis 표 · Latency Graph 창 열기/닫기"
                   onClick={() => onToggleCtsDock('tree')}
                 >
-                  트리 · 히스토그램
+                  Clock Tree
                 </button>
               </>
             )}
