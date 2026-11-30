@@ -22,7 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, BinaryIO, Iterable
+from typing import Any, BinaryIO, Iterable, Literal
 import zlib
 
 from .cell_pack import (
@@ -36,7 +36,10 @@ from .cell_pack import (
     compute_chunk_quantization,
 )
 from .classifier import (
+    CellClassification,
+    DefaultCellClassifier,
     DefaultMacroClassifier,
+    FloorplanCellClassifier,
     FloorplanMacroClassifier,
     MacroClassification,
     sanitize_macro_attributes,
@@ -530,14 +533,31 @@ def _classify_master_with_fallback(
     return default_classifier.classify_master(master, lef_info, scope_kind=scope_kind)
 
 
+def _classify_cell_with_fallback(
+    master: str,
+    lef_info: dict[str, Any] | None,
+    *,
+    scope_kind: str,
+    cell_classifier: FloorplanCellClassifier | None,
+    default_cell_classifier: DefaultCellClassifier,
+) -> CellClassification:
+    if cell_classifier is not None:
+        res = cell_classifier.classify_cell_master(master, lef_info, scope_kind=scope_kind)
+        if res is not None:
+            return res
+    return default_cell_classifier.classify_cell_master(master, lef_info, scope_kind=scope_kind)
+
+
 def _build_master_seed(
     lef_macros: dict[str, dict[str, Any]],
     scope_kind: str,
     classifier: FloorplanMacroClassifier | None,
     default_classifier: DefaultMacroClassifier,
-) -> dict[bytes, tuple[float, float, float] | MacroClassification]:
-    """Pre-classify all LEF masters once into bytes -> (w_um, h_um, area_um2) or MacroClassification (Hard Macro)."""
-    seed: dict[bytes, tuple[float, float, float] | MacroClassification] = {}
+    cell_classifier: FloorplanCellClassifier | None,
+    default_cell_classifier: DefaultCellClassifier,
+) -> dict[bytes, tuple[float, float, float] | MacroClassification | Literal[False]]:
+    """Pre-classify all LEF masters once into (w_um, h_um, area_um2), MacroClassification, or False (ignored)."""
+    seed: dict[bytes, tuple[float, float, float] | MacroClassification | Literal[False]] = {}
     for master, info in lef_macros.items():
         mb = master.encode("utf-8")
         res = _classify_master_with_fallback(
@@ -557,18 +577,36 @@ def _build_master_seed(
                     attributes=res.attributes,
                 )
             seed[mb] = res
+        elif res.exclude_from_std_cells:
+            seed[mb] = False
         else:
-            seed[mb] = (w, h, w * h)
+            cres = _classify_cell_with_fallback(
+                master,
+                info,
+                scope_kind=scope_kind,
+                cell_classifier=cell_classifier,
+                default_cell_classifier=default_cell_classifier,
+            )
+            if not cres.include:
+                seed[mb] = False
+            else:
+                cw = float(cres.width_um or w)
+                ch = float(cres.height_um or h)
+                seed[mb] = (cw, ch, cw * ch)
     return seed
 
 
 def _process_components_block(
     block: bytes,
     *,
-    master_cache: dict[bytes, tuple[float, float, float] | MacroClassification],
+    master_cache: dict[bytes, tuple[float, float, float] | MacroClassification | Literal[False]],
     lef_macros: dict[str, dict[str, Any]],
     classifier: FloorplanMacroClassifier | None,
     default_classifier: DefaultMacroClassifier,
+    cell_classifier: FloorplanCellClassifier | None,
+    default_cell_classifier: DefaultCellClassifier,
+    ignored_inst_prefixes_b: tuple[bytes, ...],
+    has_ignored_inst_prefixes: bool,
     scope_kind: str,
     exact_macro_b_set: set[bytes],
     has_exact_macros: bool,
@@ -591,17 +629,19 @@ def _process_components_block(
     chunk_span_y: int = 1,
     pos_quantum: int = 1,
     cell_hier_depth: int = 2,
-) -> tuple[int, float]:
+) -> tuple[int, float, int]:
     """Ultra-fast zero-regex bytes parser for a semicolon-aligned COMPONENTS block.
 
     NEVER runs regexes against `inst_name` hierarchy paths (avoids false positives on std cells inside
-    e.g. `u_sram_ctrl/...`). Macro promotion uses ONLY `master` / LEF / corporate classifier / exact instance sets.
+    e.g. `u_sram_ctrl/...`). Macro promotion uses ONLY `master` / LEF / corporate classifier / exact instance sets,
+    and filler / physical-only exclusion is memoized per unique master (`False` sentinel in `master_cache`).
     """
     if b"#" in block:
         block = _COMMENT_B_RE.sub(b"", block)
 
     std_count = 0
     std_area = 0.0
+    ignored_count = 0
     grid_m1 = grid_size - 1
 
     for st in block.split(b";"):
@@ -633,14 +673,27 @@ def _process_components_block(
                         attributes=res.attributes,
                     )
                 info = res
+            elif res.exclude_from_std_cells:
+                info = False
             else:
-                if lef_info:
-                    sw = float(lef_info.get("width") or 0.5)
-                    sh = float(lef_info.get("height") or 0.5)
-                    info = (sw, sh, sw * sh)
+                cres = _classify_cell_with_fallback(
+                    clean_master_str,
+                    lef_info,
+                    scope_kind=scope_kind,
+                    cell_classifier=cell_classifier,
+                    default_cell_classifier=default_cell_classifier,
+                )
+                if not cres.include:
+                    info = False
                 else:
-                    info = (0.5, 0.5, 0.25)
+                    sw = float(cres.width_um or (lef_info.get("width") if lef_info else 0.0) or 0.5)
+                    sh = float(cres.height_um or (lef_info.get("height") if lef_info else 0.0) or 0.5)
+                    info = (sw, sh, sw * sh)
             master_cache[master_b] = info
+
+        if info is False and not has_bist and not has_exact_macros:
+            ignored_count += 1
+            continue
 
         # Optional exact instance promotion (O(1) bytes lookup ONLY when corporate set or BIST map is non-empty)
         bist_entry = None
@@ -658,6 +711,15 @@ def _process_components_block(
         is_macro = isinstance(info, MacroClassification) or (bist_entry is not None) or exact_hit
 
         if not is_macro:
+            if info is False:
+                ignored_count += 1
+                continue
+            if has_ignored_inst_prefixes:
+                if raw_inst_b.startswith(ignored_inst_prefixes_b) or (
+                    b"\\" in raw_inst_b and raw_inst_b.replace(b"\\", b"").startswith(ignored_inst_prefixes_b)
+                ):
+                    ignored_count += 1
+                    continue
             # === HOT PATH: 99.99% Standard Cell ===
             orient_rot = False
             kw = rest_b.find(b"+ PLACED")
@@ -874,7 +936,7 @@ def _process_components_block(
             )
         )
 
-    return std_count, std_area
+    return std_count, std_area, ignored_count
 
 
 # Globals populated right before `fork` so child processes inherit read-only state with zero IPC pickling
@@ -883,7 +945,7 @@ _FORK_CTX: dict[str, Any] = {}
 
 def _fork_parse_range(
     args: tuple[int, int],
-) -> tuple[list[MacroBox], list[float], dict[bytes, _FastModAcc], _CellPackCollector | None, int, float]:
+) -> tuple[list[MacroBox], list[float], dict[bytes, _FastModAcc], _CellPackCollector | None, int, float, int]:
     start_off, end_off = args
     ctx = _FORK_CTX
     def_path: Path = ctx["def_path"]
@@ -892,6 +954,10 @@ def _fork_parse_range(
     lef_macros: dict[str, dict[str, Any]] = ctx["lef_macros"]
     classifier: FloorplanMacroClassifier | None = ctx["classifier"]
     default_classifier: DefaultMacroClassifier = ctx["default_classifier"]
+    cell_classifier: FloorplanCellClassifier | None = ctx["cell_classifier"]
+    default_cell_classifier: DefaultCellClassifier = ctx["default_cell_classifier"]
+    ignored_inst_prefixes_b: tuple[bytes, ...] = ctx["ignored_inst_prefixes_b"]
+    has_ignored_inst_prefixes: bool = ctx["has_ignored_inst_prefixes"]
     scope_kind: str = ctx["scope_kind"]
     exact_macro_b_set: set[bytes] = ctx["exact_macro_b_set"]
     has_exact_macros: bool = ctx["has_exact_macros"]
@@ -917,6 +983,7 @@ def _fork_parse_range(
     cp_collector = _CellPackCollector() if include_cell_pack else None
     total_cnt = 0
     total_area = 0.0
+    total_ignored = 0
 
     rem = b""
     pos = start_off
@@ -935,12 +1002,16 @@ def _fork_parse_range(
                 continue
             block = buf[: last_semi + 1]
             rem = buf[last_semi + 1 :]
-            c, a = _process_components_block(
+            c, a, ign = _process_components_block(
                 block,
                 master_cache=master_cache,
                 lef_macros=lef_macros,
                 classifier=classifier,
                 default_classifier=default_classifier,
+                cell_classifier=cell_classifier,
+                default_cell_classifier=default_cell_classifier,
+                ignored_inst_prefixes_b=ignored_inst_prefixes_b,
+                has_ignored_inst_prefixes=has_ignored_inst_prefixes,
                 scope_kind=scope_kind,
                 exact_macro_b_set=exact_macro_b_set,
                 has_exact_macros=has_exact_macros,
@@ -966,14 +1037,19 @@ def _fork_parse_range(
             )
             total_cnt += c
             total_area += a
+            total_ignored += ign
 
     if rem.strip():
-        c, a = _process_components_block(
+        c, a, ign = _process_components_block(
             rem,
             master_cache=master_cache,
             lef_macros=lef_macros,
             classifier=classifier,
             default_classifier=default_classifier,
+            cell_classifier=cell_classifier,
+            default_cell_classifier=default_cell_classifier,
+            ignored_inst_prefixes_b=ignored_inst_prefixes_b,
+            has_ignored_inst_prefixes=has_ignored_inst_prefixes,
             scope_kind=scope_kind,
             exact_macro_b_set=exact_macro_b_set,
             has_exact_macros=has_exact_macros,
@@ -999,8 +1075,9 @@ def _fork_parse_range(
         )
         total_cnt += c
         total_area += a
+        total_ignored += ign
 
-    return macros_part, density_part, mod_accs_part, cp_collector, total_cnt, total_area
+    return macros_part, density_part, mod_accs_part, cp_collector, total_cnt, total_area, total_ignored
 
 
 def _parse_pins_bytes(buf: bytes, dbu: float, die_bbox: tuple[float, float, float, float], pins_out: list[PinMarker]) -> None:
@@ -1150,6 +1227,7 @@ def parse_def_with_cell_pack(
     scope_kind: str = "subblock",
     bist_map: dict[str, dict[str, str | None] | str] | None = None,
     macro_classifier: FloorplanMacroClassifier | None = None,
+    cell_classifier: FloorplanCellClassifier | None = None,
     hierarchy_separator: str = "/",
     grid_size: int = 64,
     workers: int | None = None,
@@ -1171,6 +1249,7 @@ def parse_def_with_cell_pack(
             )
     has_bist = bool(bist_b_lookup)
     default_classifier = DefaultMacroClassifier()
+    default_cell_classifier = DefaultCellClassifier()
     exact_macro_b_set: set[bytes] = set()
     if macro_classifier is not None:
         for raw_inst in macro_classifier.exact_hard_macro_instances() or ():
@@ -1178,8 +1257,18 @@ def parse_def_with_cell_pack(
             if clean_inst:
                 exact_macro_b_set.add(clean_inst.encode("utf-8"))
     has_exact_macros = bool(exact_macro_b_set)
+    ignored_inst_prefixes_list: list[bytes] = []
+    if cell_classifier is not None:
+        for raw_pref in cell_classifier.ignored_instance_prefixes() or ():
+            clean_pref = str(raw_pref).strip().replace("\\", "")
+            if clean_pref:
+                ignored_inst_prefixes_list.append(clean_pref.encode("utf-8"))
+    ignored_inst_prefixes_b = tuple(ignored_inst_prefixes_list)
+    has_ignored_inst_prefixes = bool(ignored_inst_prefixes_b)
     sep_b = hierarchy_separator.encode("ascii")
-    master_seed = _build_master_seed(lef_macros, scope_kind, macro_classifier, default_classifier)
+    master_seed = _build_master_seed(
+        lef_macros, scope_kind, macro_classifier, default_classifier, cell_classifier, default_cell_classifier
+    )
     master_cache = dict(master_seed)
 
     design_name = def_path.stem.removesuffix(".def")
@@ -1196,6 +1285,7 @@ def parse_def_with_cell_pack(
     fork_cp_collectors: list[_CellPackCollector] = []
     std_cell_count = 0
     std_cell_area = 0.0
+    ignored_cell_count = 0
 
     is_gz = def_path.name.lower().endswith(".gz")
     file_size = def_path.stat().st_size if def_path.is_file() else 0
@@ -1328,12 +1418,16 @@ def parse_def_with_cell_pack(
                     work = comp_rem + buf[pos:]
                     last_semi = work.rfind(b";")
                     if last_semi >= 0:
-                        c, a = _process_components_block(
+                        c, a, ign = _process_components_block(
                             work[: last_semi + 1],
                             master_cache=master_cache,
                             lef_macros=lef_macros,
                             classifier=macro_classifier,
                             default_classifier=default_classifier,
+                            cell_classifier=cell_classifier,
+                            default_cell_classifier=default_cell_classifier,
+                            ignored_inst_prefixes_b=ignored_inst_prefixes_b,
+                            has_ignored_inst_prefixes=has_ignored_inst_prefixes,
                             scope_kind=scope_kind,
                             exact_macro_b_set=exact_macro_b_set,
                             has_exact_macros=has_exact_macros,
@@ -1359,6 +1453,7 @@ def parse_def_with_cell_pack(
                         )
                         std_cell_count += c
                         std_cell_area += a
+                        ignored_cell_count += ign
                         comp_rem = work[last_semi + 1 :]
                     else:
                         comp_rem = work
@@ -1369,12 +1464,16 @@ def parse_def_with_cell_pack(
                 work = comp_rem + buf[pos : end_m.start()]
                 comp_rem = b""
                 if work:
-                    c, a = _process_components_block(
+                    c, a, ign = _process_components_block(
                         work,
                         master_cache=master_cache,
                         lef_macros=lef_macros,
                         classifier=macro_classifier,
                         default_classifier=default_classifier,
+                        cell_classifier=cell_classifier,
+                        default_cell_classifier=default_cell_classifier,
+                        ignored_inst_prefixes_b=ignored_inst_prefixes_b,
+                        has_ignored_inst_prefixes=has_ignored_inst_prefixes,
                         scope_kind=scope_kind,
                         exact_macro_b_set=exact_macro_b_set,
                         has_exact_macros=has_exact_macros,
@@ -1400,6 +1499,7 @@ def parse_def_with_cell_pack(
                     )
                     std_cell_count += c
                     std_cell_area += a
+                    ignored_cell_count += ign
                 pos = end_m.end()
                 mode = b"TOP"
                 continue
@@ -1516,6 +1616,10 @@ def parse_def_with_cell_pack(
             lef_macros=lef_macros,
             classifier=macro_classifier,
             default_classifier=default_classifier,
+            cell_classifier=cell_classifier,
+            default_cell_classifier=default_cell_classifier,
+            ignored_inst_prefixes_b=ignored_inst_prefixes_b,
+            has_ignored_inst_prefixes=has_ignored_inst_prefixes,
             scope_kind=scope_kind,
             exact_macro_b_set=exact_macro_b_set,
             has_exact_macros=has_exact_macros,
@@ -1542,7 +1646,7 @@ def parse_def_with_cell_pack(
         finally:
             _FORK_CTX.clear()
 
-        for m_part, d_part, mod_part, cp_part, cnt_part, area_part in results:
+        for m_part, d_part, mod_part, cp_part, cnt_part, area_part, ign_part in results:
             if len(macros) < 4000:
                 macros.extend(m_part[: 4000 - len(macros)])
             for idx in range(len(density)):
@@ -1557,6 +1661,7 @@ def parse_def_with_cell_pack(
                 fork_cp_collectors.append(cp_part)
             std_cell_count += cnt_part
             std_cell_area += area_part
+            ignored_cell_count += ign_part
 
     if not die_polygon:
         if macros:
@@ -1692,6 +1797,7 @@ def parse_def_with_cell_pack(
             "pin_count": len(pins),
             "std_cell_count": std_cell_count,
             "std_cell_area_um2": round(std_cell_area, 2),
+            "ignored_cell_count": ignored_cell_count,
             "macro_area_um2": round(macro_area, 2),
         },
     )
@@ -1707,6 +1813,7 @@ def parse_def_to_scene(
     scope_kind: str = "subblock",
     bist_map: dict[str, dict[str, str | None] | str] | None = None,
     macro_classifier: FloorplanMacroClassifier | None = None,
+    cell_classifier: FloorplanCellClassifier | None = None,
     hierarchy_separator: str = "/",
     grid_size: int = 64,
     workers: int | None = None,
@@ -1720,6 +1827,7 @@ def parse_def_to_scene(
         scope_kind=scope_kind,
         bist_map=bist_map,
         macro_classifier=macro_classifier,
+        cell_classifier=cell_classifier,
         hierarchy_separator=hierarchy_separator,
         grid_size=grid_size,
         workers=workers,

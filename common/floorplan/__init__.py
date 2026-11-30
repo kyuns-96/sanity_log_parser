@@ -23,7 +23,16 @@ from .cell_pack import (
     pack_frame,
     unpack_frame,
 )
-from .classifier import DefaultMacroClassifier, FloorplanMacroClassifier, MacroClassification, sanitize_macro_attributes
+from .classifier import (
+    CellCategory,
+    CellClassification,
+    DefaultCellClassifier,
+    DefaultMacroClassifier,
+    FloorplanCellClassifier,
+    FloorplanMacroClassifier,
+    MacroClassification,
+    sanitize_macro_attributes,
+)
 from .confluence import (
     ConfluenceAttachment,
     ConfluenceCreateRequest,
@@ -59,10 +68,11 @@ from .tcl_export import check_placement_collisions, export_delta_csv, export_icc
 __all__ = [
     "ARTIFACT_TYPE_INDEX", "ARTIFACT_TYPE_PART", "BIST_PALETTE", "BistGroupSummary", "BuiltCellPack",
     "CELL_PACK_FORMAT", "CELL_PACK_FORMAT_VERSION", "CELL_PACK_HEADER_SIZE", "CELL_PACK_MAGIC",
-    "CHUNK_GRID_SIZE", "CellPackCoverage", "CellPackIndex", "CellPackNode", "CellPackPartRef",
+    "CHUNK_GRID_SIZE", "CellCategory", "CellClassification", "CellPackCoverage", "CellPackIndex", "CellPackNode", "CellPackPartRef",
     "CellPackTotals", "ConfluenceAttachment", "ConfluenceCreateRequest",
     "ConfluenceNotConfigured", "ConfluencePublishError", "ConfluencePublisher", "ConfluenceReceipt",
-    "DEF_TO_ICC2_ORIENT", "DatapathFlow", "DefaultMacroClassifier", "FloorplanMacroClassifier",
+    "DEF_TO_ICC2_ORIENT", "DatapathFlow", "DefaultCellClassifier", "DefaultMacroClassifier",
+    "FloorplanCellClassifier", "FloorplanMacroClassifier",
     "FloorplanScene", "MAX_CELL_PACK_ARTIFACT_BYTES", "MAX_HIER_DEPTH", "MacroBox",
     "MacroClassification", "MacroOverride",
     "ModuleRegionSummary", "Orient", "PinMarker", "RegionBox", "ReviewPin", "VALID_ORIENTS",

@@ -1,14 +1,16 @@
-"""Abstract Hard Macro classifier & corporate instance-attribute contract (VWP local only).
+"""Abstract Hard Macro & Std-cell classifiers and corporate instance-attribute contracts (VWP local only).
 
-Why this abstraction exists:
+Why these abstractions exist:
 - Generic DEF/LEF heuristics MUST NEVER match regexes against full `inst_name` hierarchy paths
   (e.g. standard cells under `u_sram_ctrl/u_arb/U1234` would cause hundreds of thousands of false positives).
-- Company-specific master naming, non-standard LEF classes, and internal instance attributes
-  (power/voltage domain, macro family, custom IP classification, BIST mapping, exact macro lists)
-  are known only inside the corporate VWP environment.
-- Internal VWP AI implements a `FloorplanMacroClassifier` subclass in `vwp/integration/company_floorplan/`
-  and wires `vwp/integration/corporate_floorplan.py:create_macro_classifier()` without modifying any
-  protected common parser code.
+- Company-specific master naming, non-standard LEF classes, physical-only / filler / decap / tap /
+  endcap / spare cell libraries, and internal instance attributes are known only inside the corporate
+  VWP environment.
+- Internal VWP AI implements subclasses of `FloorplanMacroClassifier` and `FloorplanCellClassifier`
+  under `vwp/integration/company_floorplan/` and wires:
+    - `vwp/integration/corporate_floorplan.py:create_macro_classifier()`
+    - `vwp/integration/corporate_floorplan.py:create_cell_classifier()`
+  without modifying any protected common parser code.
 """
 from __future__ import annotations
 
@@ -19,11 +21,30 @@ import re
 from typing import Any, Literal
 
 MacroKind = Literal["sram", "ip", "subblock", "macro"]
+CellCategory = Literal[
+    "std_cell",
+    "filler",
+    "decap",
+    "tap",
+    "endcap",
+    "antenna",
+    "tie",
+    "spare",
+    "physical_only",
+    "other",
+]
 
 # Master-name-only fallback patterns (NEVER applied to `inst_name` hierarchy paths!)
 _SRAM_MASTER_RE = re.compile(r"(?:sram|rf_|regfile|rom_|ram_|mem_|spsram|dpsram|2prf|1prf|tcam|cam_)", re.IGNORECASE)
 _HARD_IP_MASTER_RE = re.compile(r"(?:pll|phy|serdes|pcie|usb|mipi|ddr|adc|dac|ldo|bandgap|efuse|otp|tsensor|osc|analog|pmu_ip)", re.IGNORECASE)
 _STD_EXCLUDE_MASTER_RE = re.compile(r"(?:^(?:fill|decap|welltap|tap_|endcap|bound|tie|ant_|spare)|_(?:fill|decap|tap|endcap)\b)", re.IGNORECASE)
+
+# Conservative built-in physical-only cell master patterns (overridable by corporate FloorplanCellClassifier)
+_FILLER_MASTER_RE = re.compile(r"(?:^(?:fill|filler|fcap|gfill|gfiller|sgfill)|_(?:fill|filler)(?:[_0-9]|$))", re.IGNORECASE)
+_DECAP_MASTER_RE = re.compile(r"(?:^(?:dcap|decap|gdcap|gdecap)|_(?:dcap|decap)(?:[_0-9]|$))", re.IGNORECASE)
+_TAP_MASTER_RE = re.compile(r"(?:^(?:tapcell|welltap|tap_|wtap)|_(?:welltap|tapcell)(?:[_0-9]|$))", re.IGNORECASE)
+_ENDCAP_MASTER_RE = re.compile(r"(?:^(?:endcap|ecap|bound|boundary|bndry)|_(?:endcap|boundary)(?:[_0-9]|$))", re.IGNORECASE)
+_ANTENNA_MASTER_RE = re.compile(r"(?:^(?:ant_|antenna|diode_ant)|_ant(?:enna)?(?:[_0-9]|$))", re.IGNORECASE)
 
 
 def sanitize_macro_attributes(raw: dict[str, Any] | None) -> dict[str, str | int | float | bool]:
@@ -57,6 +78,22 @@ class MacroClassification:
     bist_group: str | None = None
     bist_controller: str | None = None
     attributes: dict[str, Any] = field(default_factory=dict)
+    exclude_from_std_cells: bool = False
+
+
+@dataclass(frozen=True)
+class CellClassification:
+    """Result of classifying a non-macro cell master for density, module summary, and cell pack.
+
+    - `include=True`  -> included in std-cell density, module regions, stats, and `DAFPCELL` cell pack.
+    - `include=False` -> excluded completely (e.g. filler, decap, welltap, endcap, antenna, spare, dummy);
+                         counted only in `scene.stats["ignored_cell_count"]`.
+    """
+
+    include: bool
+    category: CellCategory = "std_cell"
+    width_um: float | None = None
+    height_um: float | None = None
 
 
 class FloorplanMacroClassifier(ABC):
@@ -66,7 +103,8 @@ class FloorplanMacroClassifier(ABC):
     1. `prepare(...)` runs ONCE in the parent process before `fork` (read-only inside local VWP files).
     2. `classify_master(...)` runs ONCE per unique DEF/LEF `master` (~500-3,000 calls, memoized by parser):
        - Return `MacroClassification(is_hard_macro=True, kind=...)` to treat all instances of this master as Hard Macros.
-       - Return `MacroClassification(is_hard_macro=False)` to force standard-cell treatment (overrides built-in heuristics).
+       - Return `MacroClassification(is_hard_macro=False)` to force non-macro treatment (overrides built-in macro heuristics;
+         set `exclude_from_std_cells=True` or use `FloorplanCellClassifier` to drop filler/physical-only cells).
        - Return `None` to delegate to `DefaultMacroClassifier` (LEF class/size + master-name fallback).
     3. `exact_hard_macro_instances()` optionally returns exact `inst_name` paths known to be Hard Macros
        (checked via O(1) bytes set lookup without scanning regexes over standard-cell hierarchy paths).
@@ -115,6 +153,48 @@ class FloorplanMacroClassifier(ABC):
         return base
 
 
+class FloorplanCellClassifier(ABC):
+    """Abstract corporate classifier for filtering non-macro cells (filler, decap, tap, endcap, etc.).
+
+    Performance & safety contract:
+    1. `prepare(...)` runs ONCE in the parent process before `fork` (read-only inside local VWP files).
+    2. `classify_cell_master(...)` runs ONCE per unique non-macro DEF/LEF `master` (memoized by parser):
+       - Return `CellClassification(include=False, category="filler"|"decap"|"tap"|"endcap"|...)` to drop
+         all instances of this master from `density_grid`, `module_regions`, `std_cell_count/area`, and `cell_pack`.
+       - Return `CellClassification(include=True, category="std_cell", width_um=..., height_um=...)` to
+         explicitly keep this master as a functional standard cell (overrides built-in defaults).
+       - Return `None` to delegate to `DefaultCellClassifier`.
+    3. `ignored_instance_prefixes()` optionally returns exact instance path prefixes (e.g. `("FILLER_", "ENDCAP_")`)
+       to skip in O(1) via `bytes.startswith(...)` without scanning Python regexes across millions of cells.
+    """
+
+    def prepare(
+        self,
+        *,
+        work_dir: Path,
+        project: str,
+        block: str,
+        fp_ver: str,
+        scope_kind: str,
+        lef_macros: dict[str, dict[str, Any]],
+    ) -> None:
+        return None
+
+    @abstractmethod
+    def classify_cell_master(
+        self,
+        master: str,
+        lef_info: dict[str, Any] | None,
+        *,
+        scope_kind: str,
+    ) -> CellClassification | None:
+        """Decide whether a unique non-macro `master` is a functional std cell or ignored physical cell."""
+
+    def ignored_instance_prefixes(self) -> tuple[str, ...] | set[str]:
+        """Optional instance-name prefixes to ignore in addition to master-level filtering."""
+        return ()
+
+
 class DefaultMacroClassifier(FloorplanMacroClassifier):
     """Built-in LEF-class/size and master-name-only classifier (never matches `inst_name` hierarchy paths)."""
 
@@ -153,3 +233,47 @@ class DefaultMacroClassifier(FloorplanMacroClassifier):
         if _HARD_IP_MASTER_RE.search(master):
             return MacroClassification(is_hard_macro=True, kind="ip")
         return MacroClassification(is_hard_macro=False)
+
+
+class DefaultCellClassifier(FloorplanCellClassifier):
+    """Built-in LEF-class and conservative master-name filter excluding filler/decap/tap/endcap/antenna cells."""
+
+    def classify_cell_master(
+        self,
+        master: str,
+        lef_info: dict[str, Any] | None,
+        *,
+        scope_kind: str,
+    ) -> CellClassification:
+        if lef_info:
+            mclass = str(lef_info.get("class") or "CORE").upper()
+            msub = str(lef_info.get("subclass") or "").upper()
+            if mclass == "ENDCAP":
+                return CellClassification(include=False, category="endcap")
+            if mclass == "SPACER" or msub == "SPACER":
+                return CellClassification(include=False, category="filler")
+            if msub == "WELLTAP":
+                return CellClassification(include=False, category="tap")
+            if msub == "ANTENNACELL":
+                return CellClassification(include=False, category="antenna")
+            if msub in ("TIEHIGH", "TIELOW"):
+                return CellClassification(include=False, category="tie")
+            if msub in ("BUMP", "FEEDTHRU"):
+                return CellClassification(include=False, category="physical_only")
+
+        if _FILLER_MASTER_RE.search(master):
+            return CellClassification(include=False, category="filler")
+        if _DECAP_MASTER_RE.search(master):
+            return CellClassification(include=False, category="decap")
+        if _TAP_MASTER_RE.search(master):
+            return CellClassification(include=False, category="tap")
+        if _ENDCAP_MASTER_RE.search(master):
+            return CellClassification(include=False, category="endcap")
+        if _ANTENNA_MASTER_RE.search(master):
+            return CellClassification(include=False, category="antenna")
+
+        if lef_info:
+            w = float(lef_info.get("width") or 0.0) or None
+            h = float(lef_info.get("height") or 0.0) or None
+            return CellClassification(include=True, category="std_cell", width_um=w, height_um=h)
+        return CellClassification(include=True, category="std_cell")

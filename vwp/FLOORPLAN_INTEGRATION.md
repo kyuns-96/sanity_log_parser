@@ -25,6 +25,23 @@
   4. `enrich_macro_instance(inst_name, master, base, *, status, llx, lly, orient) -> MacroClassification | None`: 판별된 Hard Macro 인스턴스에만 호출됩니다. 사내 인스턴스 속성(`attributes: dict`, 키 24개·값 200자 이내 스칼라만 자동 정제)과 `kind`/`bist_group`/`width_um`/`height_um`을 보강하거나, 제외할 인스턴스면 `None`을 반환합니다.
 - `create_macro_classifier()`가 구현되어 `FloorplanMacroClassifier`를 반환하면 `python -m vwp.floorplan`이 자동 사용하며, `--use-corporate-classifier`를 주면 미연결 시 즉시 실패(`CorporateClassifierNotConfigured`)로 검증할 수 있습니다.
 
+## 2-1. 사내 Std-cell 분류 및 Filler/Physical-only 제외 어댑터 (`FloorplanCellClassifier`)
+
+Filler, Decap, Welltap, Endcap, Boundary, Antenna, Tie, Spare, Dummy 등 **의미 없는 물리 전용 셀**을 `density_grid`, `std_cell_count/area`, `module_regions`, 그리고 `DAFPCELL` cell pack(DB)에서 완전히 제외하는 규칙은 **VWP 담당 내부 AI가 추상 계약(`common/floorplan/classifier.py:FloorplanCellClassifier`)을 구현**합니다.
+
+- **허용 수정 위치**:
+  - 팩토리 등록: `vwp/integration/corporate_floorplan.py:create_cell_classifier()`
+  - 사내 구현 패키지: `vwp/integration/company_floorplan/`
+- **추상 계약 (`common/floorplan/classifier.py` — 읽기 전용)**:
+  1. `prepare(*, work_dir, project, block, fp_ver, scope_kind, lef_macros)`: `fork` 병렬 워커 분기 전에 **1회** 실행됩니다. 사내 로컬 셀 라이브러리/속성 파일만 읽기 전용으로 로드합니다.
+  2. `classify_cell_master(master, lef_info, *, scope_kind) -> CellClassification | None`: Hard Macro가 아닌 고유 `master`당 **1회만 호출**(파서가 메모이즈)됩니다.
+     - Filler/Decap/Tap/Endcap/Spare 등 제외 대상이면 `CellClassification(include=False, category="filler"|"decap"|"tap"|"endcap"|"antenna"|"tie"|"spare"|"physical_only"|"other")` 반환 → 파서 hot loop에서 즉시 건너뛰어 density·DB·cell pack에 포함하지 않고 `scene.stats["ignored_cell_count"]`에만 집계합니다.
+     - 기능 표준셀로 강제 포함하려면 `CellClassification(include=True, category="std_cell", width_um=..., height_um=...)` 반환 (기본 내장 필터보다 우선하며 필요 시 회사 라이브러리 폭·높이도 주입 가능).
+     - 기본 내장 필터(`DefaultCellClassifier`: LEF `ENDCAP`/`SPACER`/`WELLTAP`/`ANTENNACELL`/`TIEHIGH`/`TIELOW` 및 보수적 `FILL`/`DCAP`/`TAPCELL`/`ENDCAP`/`ANTENNA` 패턴)에 위임하려면 `None` 반환.
+  3. `ignored_instance_prefixes() -> tuple[str, ...] | set[str]`: (선택) 마스터 기준만으로 거르기 어려운 특정 인스턴스 접두사(예: `("FILLER_", "ENDCAP_", "u_spare/")`)를 반환하면 파서가 O(1) 바이트 접두사 검사로 제외합니다.
+- 참고: 기존 `FloorplanMacroClassifier.classify_master`에서도 `MacroClassification(is_hard_macro=False, exclude_from_std_cells=True)`를 반환해 동일하게 제외할 수 있습니다.
+- `create_cell_classifier()`가 구현되어 `FloorplanCellClassifier`를 반환하면 `python -m vwp.floorplan`이 자동 사용하며, `--use-corporate-cell-classifier`를 주면 미연결 시 즉시 실패(`CorporateCellClassifierNotConfigured`)로 검증할 수 있습니다.
+
 ## 3. 사내 BIST 매핑 어댑터 연결 지점 (기존 호환 유지)
 
 - 파일 위치: `vwp/integration/corporate_floorplan.py:extract_bist_groups()` 및 `vwp/integration/company_floorplan/`
