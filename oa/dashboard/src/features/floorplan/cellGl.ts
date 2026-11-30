@@ -34,6 +34,7 @@ export interface CellRenderParams {
   vbW: number
   vbH: number
   k: number
+  zoom?: number
   baseOpacity?: number
   layers: CellHighlightLayer[]
   onDataReady: () => void
@@ -146,16 +147,45 @@ void main() {
 }
 `
 
+const BLUR_FS = `#version 300 es
+precision highp float;
+uniform sampler2D u_srcTex;
+uniform ivec2 u_dir;
+uniform int u_halfTaps;
+uniform float u_inv2Sig2;
+uniform ivec2 u_maxCoord;
+out vec4 o_cov;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float sum = texelFetch(u_srcTex, p, 0).r;
+  float wSum = 1.0;
+  for (int i = 1; i <= 8; i++) {
+    if (i > u_halfTaps) break;
+    ivec2 off = u_dir * i;
+    float d = float(abs(off.x + off.y));
+    float w = exp(-d * d * u_inv2Sig2);
+    float sPos = texelFetch(u_srcTex, clamp(p + off, ivec2(0), u_maxCoord), 0).r;
+    float sNeg = texelFetch(u_srcTex, clamp(p - off, ivec2(0), u_maxCoord), 0).r;
+    sum += (sPos + sNeg) * w;
+    wSum += 2.0 * w;
+  }
+  o_cov = vec4(sum / wSum, 0.0, 0.0, 1.0);
+}
+`
+
 const COMPOSITE_FS = `#version 300 es
 precision highp float;
 uniform sampler2D u_accumTex;
 uniform vec3 u_color;
 uniform float u_opacity;
+uniform float u_gain;
+uniform float u_gamma;
 out vec4 o_color;
 void main() {
-  float cov = clamp(texelFetch(u_accumTex, ivec2(gl_FragCoord.xy), 0).r, 0.0, 1.0);
-  if (cov <= 0.002) discard;
-  float alpha = u_opacity * pow(cov, 0.85);
+  float raw = texelFetch(u_accumTex, ivec2(gl_FragCoord.xy), 0).r;
+  float cov = clamp(raw * u_gain, 0.0, 1.0);
+  if (cov <= 0.004) discard;
+  float alpha = u_opacity * pow(cov, u_gamma);
   o_color = vec4(u_color * alpha, alpha);
 }
 `
@@ -255,6 +285,21 @@ interface GpuChunkEntry {
 
 const MAX_GPU_CHUNK_BYTES = 192 * 1024 * 1024
 
+/** Compute zoom-dependent Gaussian blur strength: smooth cohesive merge at zoom-out, 0px crisp on zoom-in. */
+function computeZoomBlur(
+  avgCellHeightCssPx: number,
+  zoom: number,
+  stageMinPx: number,
+): { blurT: number; sigmaCssPx: number } {
+  const cellT = Math.max(0, Math.min(1, (4.2 - avgCellHeightCssPx) / 3.7))
+  // Also tie blur to relative viewport zoom so 100% full-die overview looks cohesive on 5120x2160 too
+  const zoomT = Math.max(0, Math.min(1, (3.0 - zoom) / 2.0))
+  const t = Math.max(cellT, zoomT)
+  if (t <= 0.03) return { blurT: 0, sigmaCssPx: 0 }
+  const stageScale = Math.max(1.0, Math.min(2.2, stageMinPx / 820))
+  return { blurT: t, sigmaCssPx: 4.8 * stageScale * Math.pow(t, 1.05) }
+}
+
 export class CellPlacementRenderer {
   private readonly canvas: HTMLCanvasElement
   private gl: WebGL2RenderingContext | null = null
@@ -263,12 +308,15 @@ export class CellPlacementRenderer {
 
   private progCellAccum: WebGLProgram | null = null
   private progCovAccum: WebGLProgram | null = null
+  private progBlur: WebGLProgram | null = null
   private progComposite: WebGLProgram | null = null
   private progCellBorder: WebGLProgram | null = null
   private emptyVao: WebGLVertexArrayObject | null = null
 
   private accumFbo: WebGLFramebuffer | null = null
   private accumTex: WebGLTexture | null = null
+  private blurFbo: WebGLFramebuffer | null = null
+  private blurTex: WebGLTexture | null = null
   private accumW = 0
   private accumH = 0
 
@@ -282,6 +330,7 @@ export class CellPlacementRenderer {
   // Uniform locations
   private uCellAccum: Record<string, WebGLUniformLocation | null> = {}
   private uCovAccum: Record<string, WebGLUniformLocation | null> = {}
+  private uBlur: Record<string, WebGLUniformLocation | null> = {}
   private uComposite: Record<string, WebGLUniformLocation | null> = {}
   private uCellBorder: Record<string, WebGLUniformLocation | null> = {}
 
@@ -318,11 +367,14 @@ export class CellPlacementRenderer {
   private initGl(gl: WebGL2RenderingContext): void {
     this.progCellAccum = linkProgram(gl, CELL_ACCUM_VS, CELL_ACCUM_FS)
     this.progCovAccum = linkProgram(gl, COV_ACCUM_VS, COV_ACCUM_FS)
+    this.progBlur = linkProgram(gl, COMPOSITE_VS, BLUR_FS)
     this.progComposite = linkProgram(gl, COMPOSITE_VS, COMPOSITE_FS)
     this.progCellBorder = linkProgram(gl, CELL_BORDER_VS, CELL_BORDER_FS)
     this.emptyVao = gl.createVertexArray()
     this.accumFbo = gl.createFramebuffer()
     this.accumTex = gl.createTexture()
+    this.blurFbo = gl.createFramebuffer()
+    this.blurTex = gl.createTexture()
 
     this.uCellAccum = {
       sizeTex: gl.getUniformLocation(this.progCellAccum, 'u_sizeTex'),
@@ -336,10 +388,19 @@ export class CellPlacementRenderer {
       vb: gl.getUniformLocation(this.progCovAccum, 'u_vb'),
       covTex: gl.getUniformLocation(this.progCovAccum, 'u_covTex'),
     }
+    this.uBlur = {
+      srcTex: gl.getUniformLocation(this.progBlur, 'u_srcTex'),
+      dir: gl.getUniformLocation(this.progBlur, 'u_dir'),
+      halfTaps: gl.getUniformLocation(this.progBlur, 'u_halfTaps'),
+      inv2Sig2: gl.getUniformLocation(this.progBlur, 'u_inv2Sig2'),
+      maxCoord: gl.getUniformLocation(this.progBlur, 'u_maxCoord'),
+    }
     this.uComposite = {
       accumTex: gl.getUniformLocation(this.progComposite, 'u_accumTex'),
       color: gl.getUniformLocation(this.progComposite, 'u_color'),
       opacity: gl.getUniformLocation(this.progComposite, 'u_opacity'),
+      gain: gl.getUniformLocation(this.progComposite, 'u_gain'),
+      gamma: gl.getUniformLocation(this.progComposite, 'u_gamma'),
     }
     this.uCellBorder = {
       sizeTex: gl.getUniformLocation(this.progCellBorder, 'u_sizeTex'),
@@ -377,9 +438,12 @@ export class CellPlacementRenderer {
     if (gl) {
       if (this.accumTex) gl.deleteTexture(this.accumTex)
       if (this.accumFbo) gl.deleteFramebuffer(this.accumFbo)
+      if (this.blurTex) gl.deleteTexture(this.blurTex)
+      if (this.blurFbo) gl.deleteFramebuffer(this.blurFbo)
       if (this.emptyVao) gl.deleteVertexArray(this.emptyVao)
       if (this.progCellAccum) gl.deleteProgram(this.progCellAccum)
       if (this.progCovAccum) gl.deleteProgram(this.progCovAccum)
+      if (this.progBlur) gl.deleteProgram(this.progBlur)
       if (this.progComposite) gl.deleteProgram(this.progComposite)
       if (this.progCellBorder) gl.deleteProgram(this.progCellBorder)
     }
@@ -427,14 +491,19 @@ export class CellPlacementRenderer {
     if (this.accumW === fbW && this.accumH === fbH) return
     this.accumW = fbW
     this.accumH = fbH
-    gl.bindTexture(gl.TEXTURE_2D, this.accumTex)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, fbW, fbH, 0, gl.RED, gl.HALF_FLOAT, null)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.accumFbo)
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.accumTex, 0)
+    for (const [tex, fbo] of [
+      [this.accumTex, this.accumFbo],
+      [this.blurTex, this.blurFbo],
+    ] as const) {
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, fbW, fbH, 0, gl.RED, gl.HALF_FLOAT, null)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.bindTexture(gl.TEXTURE_2D, null)
   }
@@ -561,7 +630,16 @@ export class CellPlacementRenderer {
     const dieHUm = (dy1 - dy0) * invDbu
     const qUm = index.pos_quantum_dbu * invDbu
     const avgCellHeightCssPx = this.avgCellHeightUm / k
-    const drawBorders = avgCellHeightCssPx >= 4.0
+    const { blurT, sigmaCssPx } = computeZoomBlur(avgCellHeightCssPx, params.zoom ?? 1, Math.min(width, height))
+    const drawBorders = avgCellHeightCssPx >= 4.0 && blurT === 0
+    const sigmaFb = sigmaCssPx * dpr
+    const applyBlur = sigmaFb >= 0.45 && this.progBlur !== null && this.blurFbo !== null && this.blurTex !== null
+    const blurRawHalf = applyBlur ? Math.ceil(sigmaFb * 2.2) : 0
+    const blurStep = applyBlur ? Math.max(1, Math.ceil(blurRawHalf / 8)) : 1
+    const blurHalfTaps = applyBlur ? Math.min(8, Math.max(1, Math.ceil(blurRawHalf / blurStep))) : 0
+    const blurInv2Sig2 = applyBlur ? 1.0 / (2.0 * sigmaFb * sigmaFb) : 0
+    const compGain = 1.0 + 0.65 * blurT
+    const compGamma = 0.85 - 0.14 * blurT
 
     let anyCellsDrawn = false
     let anyCoverageDrawn = false
@@ -643,6 +721,34 @@ export class CellPlacementRenderer {
         gl.bindVertexArray(null)
       }
 
+      // Pass 1.5: Separable 1D Gaussian blur on R16F occupancy (zoom-out cohesive merge; skipped at zoom-in)
+      if (applyBlur) {
+        gl.disable(gl.BLEND)
+        gl.useProgram(this.progBlur)
+        gl.bindVertexArray(this.emptyVao)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.uniform1i(this.uBlur.srcTex, 0)
+        gl.uniform1i(this.uBlur.halfTaps, blurHalfTaps)
+        gl.uniform1f(this.uBlur.inv2Sig2, blurInv2Sig2)
+        gl.uniform2i(this.uBlur.maxCoord, fbW - 1, fbH - 1)
+
+        // Horizontal: accumTex -> blurFbo
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFbo)
+        gl.viewport(0, 0, fbW, fbH)
+        gl.bindTexture(gl.TEXTURE_2D, this.accumTex)
+        gl.uniform2i(this.uBlur.dir, blurStep, 0)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+        // Vertical: blurTex -> accumFbo
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.accumFbo)
+        gl.viewport(0, 0, fbW, fbH)
+        gl.bindTexture(gl.TEXTURE_2D, this.blurTex)
+        gl.uniform2i(this.uBlur.dir, 0, blurStep)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        gl.bindVertexArray(null)
+        gl.enable(gl.BLEND)
+      }
+
       // Pass 2: Composite accumulated layer onto screen framebuffer
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, fbW, fbH)
@@ -653,6 +759,8 @@ export class CellPlacementRenderer {
       gl.uniform1i(this.uComposite.accumTex, 0)
       gl.uniform3f(this.uComposite.color, cr, cg, cb)
       gl.uniform1f(this.uComposite.opacity, opacity)
+      gl.uniform1f(this.uComposite.gain, compGain)
+      gl.uniform1f(this.uComposite.gamma, compGamma)
       gl.bindVertexArray(this.emptyVao)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.bindVertexArray(null)
@@ -714,7 +822,10 @@ export class CellPlacementRenderer {
     const dieWUm = (dx1 - dx0) * invDbu
     const dieHUm = (dy1 - dy0) * invDbu
     const qUm = index.pos_quantum_dbu * invDbu
-    const drawBorders = this.avgCellHeightUm * invK >= 4.0
+    const avgCellHeightCssPx = this.avgCellHeightUm * invK
+    const { blurT, sigmaCssPx } = computeZoomBlur(avgCellHeightCssPx, params.zoom ?? 1, Math.min(width, height))
+    const drawBorders = avgCellHeightCssPx >= 4.0 && blurT === 0
+    const blurFilter = sigmaCssPx >= 0.4 ? `blur(${(sigmaCssPx * 0.85).toFixed(1)}px)` : 'none'
 
     let drawnCells = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 0.65))
@@ -743,6 +854,7 @@ export class CellPlacementRenderer {
 
       if (useCells) {
         drawnCells = true
+        ctx.filter = drawBorders ? 'none' : blurFilter
         ctx.fillStyle = `rgba(${r8},${g8},${b8},${layerOpacity})`
         ctx.strokeStyle = `rgba(${Math.round(r8 * 0.56)},${Math.round(g8 * 0.56)},${Math.round(b8 * 0.56)},${Math.min(0.9, layerOpacity + 0.16)})`
         ctx.lineWidth = 1
@@ -765,7 +877,9 @@ export class CellPlacementRenderer {
             if (drawBorders) ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1))
           }
         }
+        ctx.filter = 'none'
       } else {
+        ctx.filter = blurFilter
         store.ensureCoverage(layer.nodeIds, onDataReady)
         for (const nid of layer.nodeIds) {
           const cov = store.getCoverage(nid)
@@ -800,6 +914,7 @@ export class CellPlacementRenderer {
           const sy = (-ry1 - vbY) * invK
           ctx.drawImage(off, sx, sy, (rx1 - rx0) * invK, (ry1 - ry0) * invK)
         }
+        ctx.filter = 'none'
       }
     }
     return drawnCells ? 'cells' : 'coverage'

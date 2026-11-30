@@ -655,12 +655,13 @@ export function FloorplanCanvas({
       vbW,
       vbH,
       k,
+      zoom: view.zoom,
       baseOpacity: cellOpacity,
       layers: cellHighlightLayers,
       onDataReady: () => setCellPackRev(v => v + 1),
     })
     setCellRenderMode(prev => (prev === mode ? prev : mode))
-  }, [cellPackStore, cellPackRev, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, k, cellOpacity, cellHighlightLayers])
+  }, [cellPackStore, cellPackRev, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, k, view.zoom, cellOpacity, cellHighlightLayers])
 
   // Legacy 102 fallback canvas when `cellPackStore` is absent (pre-103 DB scenes)
   useLayoutEffect(() => {
