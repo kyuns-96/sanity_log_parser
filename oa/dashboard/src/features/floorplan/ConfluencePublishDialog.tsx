@@ -10,7 +10,6 @@ import {
   type ChecklistVerdict,
   type ChecklistViewConfig,
   type ConfluenceInstanceSummary,
-  type ConfluenceMemoryGroupSummary,
   type ConfluencePreviewData,
   type ConfluencePublishOptions,
   type ConfluenceTargetConfig,
@@ -59,7 +58,6 @@ interface ConfluencePublishDialogProps {
     customViewsOverride?: ChecklistViewConfig[],
   ) => Promise<CapturedCanvasSnapshot[]>
   activeInstancesSummary: ConfluenceInstanceSummary[]
-  memoryGroupsSummary: ConfluenceMemoryGroupSummary[]
   ctsClocksSummary?: CtsClockSummary[]
   canWrite: boolean
   onSaveTargetConfig: (scope: 'project' | 'block', spaceKey: string, urlOrId: string) => Promise<void>
@@ -105,7 +103,6 @@ export function ConfluencePublishDialog({
   onUpdateCustomViewCaption,
   onCaptureAllChecklistViews,
   activeInstancesSummary,
-  memoryGroupsSummary,
   ctsClocksSummary = [],
   canWrite,
   onSaveTargetConfig,
@@ -129,7 +126,6 @@ export function ConfluencePublishDialog({
   const [includeDatapath, setIncludeDatapath] = useState(false)
   const [includeMetrics, setIncludeMetrics] = useState(false)
   const [includeInstances, setIncludeInstances] = useState(false)
-  const [includeMemoryGroups, setIncludeMemoryGroups] = useState(false)
   const [includeCtsSummary, setIncludeCtsSummary] = useState(false)
   const [includePins, setIncludePins] = useState(false)
   const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>([])
@@ -205,7 +201,6 @@ export function ConfluencePublishDialog({
     setIncludeDatapath(false)
     setIncludeMetrics(false)
     setIncludeInstances(false)
-    setIncludeMemoryGroups(false)
     setIncludePins(false)
     let cancelled = false
     void runBatchCapture(() => cancelled)
@@ -245,7 +240,7 @@ export function ConfluencePublishDialog({
       include_bist: includeBist,
       include_datapath: includeDatapath,
       include_metrics: includeMetrics,
-      include_memory_groups: includeMemoryGroups,
+      include_memory_groups: false,
       include_instances: includeInstances,
       include_cts_summary: includeCtsSummary,
       include_pins: includePins,
@@ -264,7 +259,6 @@ export function ConfluencePublishDialog({
         checklist_views: checklistViews,
         custom_views: customViews,
       },
-      memory_groups_summary: memoryGroupsSummary,
       active_instances_summary: activeInstancesSummary,
       cts_clocks_summary: includeCtsSummary ? ctsClocksSummary : [],
     }
@@ -275,7 +269,6 @@ export function ConfluencePublishDialog({
     includeBist,
     includeDatapath,
     includeMetrics,
-    includeMemoryGroups,
     includeInstances,
     includeCtsSummary,
     includePins,
@@ -290,7 +283,6 @@ export function ConfluencePublishDialog({
     ahbSramList,
     checklistViews,
     customViews,
-    memoryGroupsSummary,
     activeInstancesSummary,
     ctsClocksSummary,
   ])
@@ -603,7 +595,7 @@ export function ConfluencePublishDialog({
               <summary className="fp-conf-summary">
                 <span><SlidersHorizontal size={13} /> 부가 요약표 · 서버 스냅샷 추가 (선택 · 기본 미포함)</span>
                 <span className="fp-pill">
-                  {[includeOverview, includeBist, includeDatapath, includeInstances, includeMemoryGroups, includeCtsSummary, includeMetrics, includePins].filter(Boolean).length}개 선택
+                  {[includeOverview, includeBist, includeDatapath, includeInstances, includeCtsSummary, includeMetrics, includePins].filter(Boolean).length}개 선택
                 </span>
               </summary>
               <div className="fp-conf-details-body">
@@ -617,9 +609,6 @@ export function ConfluencePublishDialog({
                   )}
                   {activeInstancesSummary.length > 0 && (
                     <label className="fp-tpl-check"><input type="checkbox" checked={includeInstances} onChange={e => setIncludeInstances(e.target.checked)} /><span>표시 Instance 배치 요약표 ({activeInstancesSummary.length}개)</span></label>
-                  )}
-                  {memoryGroupsSummary.length > 0 && (
-                    <label className="fp-tpl-check"><input type="checkbox" checked={includeMemoryGroups} onChange={e => setIncludeMemoryGroups(e.target.checked)} /><span>Data Memory 그룹 배치 요약표 ({memoryGroupsSummary.length}그룹)</span></label>
                   )}
                   {ctsClocksSummary.length > 0 && (
                     <label className="fp-tpl-check"><input type="checkbox" checked={includeCtsSummary} onChange={e => setIncludeCtsSummary(e.target.checked)} /><span>CTS · Clock Tree QoR 요약표 ({ctsClocksSummary.length}개 클럭)</span></label>

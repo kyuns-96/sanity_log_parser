@@ -14,6 +14,8 @@
 
 import { useMemo, useState, type ReactNode } from 'react'
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
@@ -512,6 +514,38 @@ export function DataChainStepWorkbench({
     if (selectedModule === path) onFocusModule('')
   }
 
+  function moveGroupOrder(groupId: string, delta: -1 | 1) {
+    if (!canWrite) return
+    const idx = groups.findIndex(g => g.id === groupId)
+    const targetIdx = idx + delta
+    if (idx < 0 || targetIdx < 0 || targetIdx >= groups.length) return
+    const cur = groups[idx]
+    const target = groups[targetIdx]
+    if (cur.isDraftOnly !== target.isDraftOnly) return
+    if (cur.isDraftOnly) {
+      setDraftGroups(prev => {
+        const i1 = prev.findIndex(d => d.id === cur.id)
+        const i2 = prev.findIndex(d => d.id === target.id)
+        if (i1 < 0 || i2 < 0) return prev
+        const copy = [...prev]
+        const tmp = copy[i1]
+        copy[i1] = copy[i2]
+        copy[i2] = tmp
+        return copy
+      })
+      return
+    }
+    const populated = groups.filter(g => !g.isDraftOnly)
+    const p1 = populated.findIndex(g => g.id === cur.id)
+    const p2 = populated.findIndex(g => g.id === target.id)
+    if (p1 < 0 || p2 < 0) return
+    const reordered = [...populated]
+    const tmp = reordered[p1]
+    reordered[p1] = reordered[p2]
+    reordered[p2] = tmp
+    onModuleLayersChange([...reordered.flatMap(g => g.members), ...ungrouped])
+  }
+
   function clearAll() {
     setDraftGroups([])
     setActiveGroupId(null)
@@ -585,6 +619,8 @@ export function DataChainStepWorkbench({
             const isFocused = selectedModule === focusKey
             const isEditing = editingGroup?.id === grp.id
             const showPalette = colorPickerKey === focusKey
+            const canMoveUp = canWrite && gIdx > 0 && groups[gIdx - 1].isDraftOnly === grp.isDraftOnly
+            const canMoveDown = canWrite && gIdx < groups.length - 1 && groups[gIdx + 1].isDraftOnly === grp.isDraftOnly
             return (
               <div
                 key={grp.id}
@@ -601,7 +637,29 @@ export function DataChainStepWorkbench({
                     disabled={!canWrite}
                     onClick={() => setColorPickerKey(showPalette ? null : focusKey)}
                   />
-                  <span className="fp-dc-order">{gIdx + 1}</span>
+                  <span className="fp-dc-order" title="Data Path 화살표 순서">{gIdx + 1}</span>
+                  {canWrite && groups.length >= 2 && (
+                    <span className="fp-dc-order-ctrl">
+                      <button
+                        type="button"
+                        disabled={!canMoveUp}
+                        title="순서 위로 (Data Path 앞 단계로)"
+                        aria-label={`${grp.name} 순서 위로`}
+                        onClick={() => moveGroupOrder(grp.id, -1)}
+                      >
+                        <ArrowUp size={9} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canMoveDown}
+                        title="순서 아래로 (Data Path 다음 단계로)"
+                        aria-label={`${grp.name} 순서 아래로`}
+                        onClick={() => moveGroupOrder(grp.id, 1)}
+                      >
+                        <ArrowDown size={9} aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
                   {isEditing ? (
                     <input
                       className="fp-dc-rename-input"

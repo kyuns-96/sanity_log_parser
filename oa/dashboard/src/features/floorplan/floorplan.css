@@ -254,13 +254,21 @@
 .fp-lod-badge.is-detail { border-color: var(--success-line); background: var(--success-soft); color: var(--success); }
 .fp-lod-badge b { color: inherit; font-weight: 600; }
 .fp-detail-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+.fp-group-flow-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; overflow: visible; }
+.fp-gf-halo { stroke: rgb(255 255 255 / 92%); stroke-width: 5.5px; stroke-linecap: round; fill: none; }
+.fp-gf-line { stroke: #0f172a; stroke-width: 2.4px; stroke-linecap: round; fill: none; }
+.fp-gf-arrow { fill: #0f172a; stroke: rgb(255 255 255 / 95%); stroke-width: 2.2px; stroke-linejoin: round; paint-order: stroke; }
+:root[data-theme='dark'] .fp-gf-halo { stroke: rgb(14 22 34 / 92%); }
+:root[data-theme='dark'] .fp-gf-line { stroke: #f8fafc; }
+:root[data-theme='dark'] .fp-gf-arrow { fill: #f8fafc; stroke: rgb(14 22 34 / 95%); }
 .fp-cell-pill-layer { position: absolute; inset: 0; pointer-events: none; z-index: 5; overflow: hidden; }
 .fp-cell-anchor-dot { position: absolute; width: 7px; height: 7px; border-radius: 999px; background: currentColor; border: 1.5px solid var(--fp-die); transform: translate(-50%, -50%); pointer-events: none; box-shadow: 0 1px 3px rgb(15 23 42 / 28%); }
 .fp-cell-anchor-dot.is-focused { width: 9px; height: 9px; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 28%, transparent), 0 1px 4px rgb(15 23 42 / 35%); z-index: 7; }
 .fp-cell-anchor-dot.is-dimmed { opacity: 0.2; }
-.fp-cell-pill { position: absolute; pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; height: 20px; max-width: 168px; padding: 0 7px 0 5px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 92%, transparent); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 600; line-height: 1; white-space: nowrap; box-shadow: 0 1px 4px rgb(15 23 42 / 16%); transition: opacity 100ms ease, box-shadow 100ms ease; }
+.fp-cell-pill { position: absolute; pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; height: 20px; max-width: 176px; padding: 0 7px 0 5px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 92%, transparent); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 600; line-height: 1; white-space: nowrap; box-shadow: 0 1px 4px rgb(15 23 42 / 16%); transition: opacity 100ms ease, box-shadow 100ms ease; }
 .fp-cell-pill-layer.is-passthrough .fp-cell-pill { pointer-events: none; }
 .fp-cell-pill i { flex: none; width: 6px; height: 6px; border-radius: 999px; }
+.fp-cell-pill-order { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 999px; color: #fff; font-style: normal; font-size: 9px; font-weight: 700; line-height: 1; font-family: var(--font-mono); }
 .fp-cell-pill span { overflow: hidden; text-overflow: ellipsis; }
 .fp-cell-pill:hover, .fp-cell-pill.is-focused { max-width: 260px; background: var(--surface); box-shadow: 0 3px 12px rgb(15 23 42 / 26%), 0 0 0 1px var(--fp-die); font-weight: 700; z-index: 8; }
 .fp-cell-pill.is-dimmed { opacity: 0.2; }
@@ -484,33 +492,7 @@
 .fp-layer-sep { height: 1px; margin: 5px 4px; background: var(--line-soft); }
 .fp-layer-option[data-disabled] { opacity: .4; cursor: default; }
 .fp-layer-swatch .sw-ip { fill: var(--fp-ip-fill); stroke: var(--fp-ip-line); }
-
-/* Data memory groups */
-.fp-mg-hint { margin: 0; font-size: var(--text-caption); color: var(--text-muted); line-height: 1.5; }
-.fp-mg-hint b { font-family: var(--font-mono); color: var(--ink); }
-.fp-mg-hint svg { display: inline; vertical-align: -2px; }
 .fp-card-head .fp-row-btns .fp-link-btn { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
-.fp-mg-list { max-height: 300px; }
-.fp-mg-row { display: flex; align-items: center; gap: 2px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); }
-.fp-mg-row:hover { border-color: var(--accent-line); }
-.fp-mg-row.is-ungrouped { border-style: dashed; }
-.fp-mg-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 6px 8px; border: 0; background: transparent; color: var(--ink); text-align: left; font-size: var(--text-caption); cursor: pointer; }
-.fp-mg-main:disabled { cursor: default; }
-.fp-mg-main .fp-bist-meta { min-width: 0; }
-.fp-mg-main .fp-bist-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fp-mg-actions { display: inline-flex; align-items: center; gap: 1px; padding-right: 4px; }
-.fp-mg-actions .fp-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border-radius: 5px; }
-.fp-mg-actions .fp-icon-btn:hover:not(:disabled) { background: var(--surface-recessed); color: var(--ink); }
-.fp-mg-actions .fp-icon-btn:disabled { opacity: .35; cursor: default; }
-.fp-mg-delta { font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 600; color: var(--accent); white-space: nowrap; }
-.fp-mg-name-input { flex: 1; min-width: 0; height: 26px; padding: 0 7px; border: 1px solid var(--accent-line); border-radius: 5px; background: var(--surface); color: var(--ink); font-size: var(--text-caption); font-weight: 600; }
-.fp-dot-empty { background: transparent; border: 1.5px dashed var(--text-muted); }
-.fp-mg-moves { font-size: var(--text-caption); }
-.fp-mg-moves summary { cursor: pointer; color: var(--text-secondary); font-weight: 600; }
-.fp-mg-moves ul { display: flex; flex-direction: column; gap: 3px; margin: 6px 0 0; padding: 0; list-style: none; max-height: 180px; overflow-y: auto; }
-.fp-mg-moves li { display: flex; align-items: baseline; gap: 6px; color: var(--text-muted); }
-.fp-mg-moves code { font-family: var(--font-mono); color: var(--ink); }
-.fp-mg-moves strong { color: var(--accent); font-weight: 600; }
 
 /* ── CTS · Clock Tree Analyzer Overlay, HUD, Inspector & Collapsible Dock ── */
 .fp-cts-gl-canvas { z-index: 4; pointer-events: none; }
@@ -2050,6 +2032,33 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--text-muted);
   flex-shrink: 0;
+}
+.fp-dc-order-ctrl {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.fp-dc-order-ctrl button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.fp-dc-order-ctrl button:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+.fp-dc-order-ctrl button:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 .fp-dc-expand-cnt {
   display: inline-flex;

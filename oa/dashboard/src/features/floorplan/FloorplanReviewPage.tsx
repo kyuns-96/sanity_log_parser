@@ -17,17 +17,15 @@ import {
   type CtsPackStore,
   type CtsViewState,
 } from './ctsPack'
-import { initMemoryGrouping, memoryGroupStats, memoryMoves, type ColorBy, type MemoryGrouping } from './memoryGroups'
 import {
-  evaluateSandboxState,
   floorplanRequest,
   type AhbSramEntry,
   type CapturedCanvasSnapshot,
   type ChecklistTemplateItem,
   type ChecklistVerdict,
   type ChecklistViewConfig,
+  type ColorBy,
   type ConfluenceInstanceSummary,
-  type ConfluenceMemoryGroupSummary,
   type DatapathFlow,
   type FloorplanVersionDetail,
   type FloorplanWorkspaceData,
@@ -86,7 +84,6 @@ export default function FloorplanReviewPage() {
   const [moduleLayers, setModuleLayers] = useState<ModuleLayer[]>([])
   const [selectedSet, setSelectedSet] = useState<Set<string>>(new Set())
   const [colorBy, setColorBy] = useState<ColorBy>('kind')
-  const [memoryGrouping, setMemoryGrouping] = useState<MemoryGrouping | null>(null)
   const [selectedBistGroup, setSelectedBistGroup] = useState('')
   const [overrides, setOverrides] = useState<Map<string, MacroOverride>>(new Map())
   const [overallVerdict, setOverallVerdict] = useState<'PENDING' | 'PASS' | 'WARN' | 'ACTION'>('PENDING')
@@ -152,7 +149,6 @@ export default function FloorplanReviewPage() {
     setModuleLayers([])
     setSelectedSet(new Set())
     setColorBy(d.scene?.bist_summary.length ? 'bist' : 'kind')
-    setMemoryGrouping(d.scene ? initMemoryGrouping(d.scene) : null)
     setSelectedBistGroup('')
     setOverallVerdict(d.review.overall_verdict || 'PENDING')
     setSummaryNote(d.review.summary_note || '')
@@ -438,28 +434,6 @@ export default function FloorplanReviewPage() {
     })
   }, [moduleLayers, cellPackStore, detail?.scene])
 
-  const memoryGroupsSummary = useMemo<ConfluenceMemoryGroupSummary[]>(() => {
-    if (!memoryGrouping || !detail?.scene) return []
-    const sb = evaluateSandboxState(detail.scene, overrides)
-    const stats = memoryGroupStats(memoryGrouping, sb.effectiveMacros, detail.scene.die_bbox)
-    const moves = memoryMoves(memoryGrouping)
-    return stats.map(st => {
-      const related = moves.filter(mv => mv.to === st.group.name || mv.from === st.group.name)
-      const delta = related.length
-        ? related.slice(0, 4).map(mv => `${mv.inst_name.split('/').pop()}: ${mv.from}→${mv.to}`).join(', ')
-          + (related.length > 4 ? ` 외 ${related.length - 4}건` : '')
-        : '변경 없음'
-      return {
-        name: st.group.name,
-        color: st.group.color,
-        member_count: st.members.length,
-        max_span_um: st.maxSpanUm,
-        dispersed: st.dispersed,
-        delta_note: delta,
-      }
-    })
-  }, [memoryGrouping, detail?.scene, overrides])
-
   const findMatchingInstancePaths = useCallback((pattern: RegExp): string[] => {
     const out: string[] = []
     if (cellPackStore) {
@@ -497,7 +471,7 @@ export default function FloorplanReviewPage() {
       zoom: 1,
       panX: 0,
       panY: 0,
-      cellOpacity: 0.62,
+      cellOpacity: 1.0,
       cellBlurStrength: 1.0,
       cellLabelMode: 'auto',
     }
@@ -645,7 +619,7 @@ export default function FloorplanReviewPage() {
       highlightAhb: false,
       cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
     }
-  }, [detail?.scene, findMatchingInstancePaths, memoryGrouping])
+  }, [detail?.scene, findMatchingInstancePaths])
 
   const resolvedChecklistViews = useMemo(() => {
     const out: Record<string, ChecklistViewConfig[]> = {}
@@ -661,7 +635,7 @@ export default function FloorplanReviewPage() {
     suppressViewSyncRef.current = true
     setTool('inspect')
     setSelectedSet(new Set())
-    setColorBy(cfg.colorBy)
+    setColorBy(cfg.colorBy === 'bist' ? 'bist' : 'kind')
     setHighlightAhbOnCanvas(Boolean(cfg.highlightAhb))
     setModuleLayers(cfg.moduleLayers || [])
     setSelectedModule(cfg.selectedModule || '')
@@ -673,7 +647,7 @@ export default function FloorplanReviewPage() {
       zoom: cfg.zoom ?? 1,
       panX: cfg.panX ?? 0,
       panY: cfg.panY ?? 0,
-      cellOpacity: cfg.cellOpacity ?? 0.62,
+      cellOpacity: cfg.cellOpacity ?? 1.0,
       cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
       cellLabelMode: cfg.cellLabelMode ?? 'auto',
     })
@@ -699,7 +673,7 @@ export default function FloorplanReviewPage() {
       zoom: curCanvas?.zoom ?? 1,
       panX: curCanvas?.panX ?? 0,
       panY: curCanvas?.panY ?? 0,
-      cellOpacity: curCanvas?.cellOpacity ?? 0.62,
+      cellOpacity: curCanvas?.cellOpacity ?? 1.0,
       cellBlurStrength: curCanvas?.cellBlurStrength ?? 1.0,
       cellLabelMode: curCanvas?.cellLabelMode ?? 'auto',
       cts: { ...ctsView },
@@ -728,7 +702,6 @@ export default function FloorplanReviewPage() {
     }
     if (highlightAhbOnCanvas) return `AHB Access Memory 배치${zoomTag}`
     if (colorBy === 'bist') return `Memory BIST Group 배치${zoomTag}`
-    if (colorBy === 'memgroup') return `Data Memory 그룹 배치${zoomTag}`
     return `Floorplan 뷰 #${nextIdx}${zoomTag}`
   }
 
@@ -937,7 +910,7 @@ export default function FloorplanReviewPage() {
       for (let i = 0; i < jobs.length; i++) {
         const { itemId, viewIdx, cfg } = jobs[i]
         onProgress?.(i, jobs.length, cfg.caption)
-        setColorBy(cfg.colorBy)
+        setColorBy(cfg.colorBy === 'bist' ? 'bist' : 'kind')
         setHighlightAhbOnCanvas(Boolean(cfg.highlightAhb))
         setModuleLayers(cfg.moduleLayers || [])
         setSelectedModule(cfg.selectedModule || '')
@@ -949,7 +922,7 @@ export default function FloorplanReviewPage() {
           zoom: cfg.zoom ?? 1,
           panX: cfg.panX ?? 0,
           panY: cfg.panY ?? 0,
-          cellOpacity: cfg.cellOpacity ?? 0.62,
+          cellOpacity: cfg.cellOpacity ?? 1.0,
           cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
           cellLabelMode: cfg.cellLabelMode ?? 'auto',
         })
@@ -1194,7 +1167,6 @@ export default function FloorplanReviewPage() {
             onSelectedSetChange={setSelectedSet}
             colorBy={colorBy}
             onColorByChange={setColorBy}
-            memoryGrouping={memoryGrouping}
             ahbHighlightInsts={ahbHighlightInsts}
             overrides={overrides}
             onOverridesChange={setOverrides}
@@ -1239,10 +1211,6 @@ export default function FloorplanReviewPage() {
             selectedBistGroup={selectedBistGroup}
             onSelectBistGroup={handleSelectBistGroup}
             selectedSet={selectedSet}
-            onSelectedSetChange={setSelectedSet}
-            onColorByChange={setColorBy}
-            memoryGrouping={memoryGrouping}
-            onMemoryGroupingChange={setMemoryGrouping}
             overrides={overrides}
             onOverridesChange={setOverrides}
             onEnsureSandboxMode={() => { if (tool !== 'sandbox') setTool('sandbox') }}
@@ -1328,7 +1296,6 @@ export default function FloorplanReviewPage() {
           onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
           onCaptureAllChecklistViews={handleCaptureAllChecklistViews}
           activeInstancesSummary={activeInstancesSummary}
-          memoryGroupsSummary={memoryGroupsSummary}
           ctsClocksSummary={ctsPackStore?.index.clocks || []}
           canWrite={canWrite}
           onSaveTargetConfig={async (scope, spaceKey, urlOrId) => {

@@ -53,6 +53,7 @@ import {
   polygonArea,
   rotateOrient90,
   type CapturedCanvasSnapshot,
+  type ColorBy,
   type DatapathFlow,
   type EffectiveMacroBox,
   type FloorplanScene,
@@ -80,7 +81,6 @@ import {
   metalColorHex,
 } from './ctsPack'
 import { CtsOverlayRenderer, resolveCtsSinkColorHex } from './ctsGl'
-import { isMemory, memoryGroupStats, UNGROUPED_LABEL, type ColorBy, type MemoryGrouping } from './memoryGroups'
 import {
   buildRulerObstacles,
   chopRulersByBox,
@@ -167,7 +167,6 @@ interface FloorplanCanvasProps {
   onSelectedSetChange: (next: Set<string>) => void
   colorBy: ColorBy
   onColorByChange: (next: ColorBy) => void
-  memoryGrouping: MemoryGrouping | null
   ahbHighlightInsts?: Set<string>
   overrides: Map<string, MacroOverride>
   onOverridesChange: (next: Map<string, MacroOverride>) => void
@@ -369,7 +368,6 @@ export function FloorplanCanvas({
   onSelectedSetChange,
   colorBy,
   onColorByChange,
-  memoryGrouping,
   ahbHighlightInsts,
   overrides,
   onOverridesChange,
@@ -390,7 +388,7 @@ export function FloorplanCanvas({
   const ctsRendererRef = useRef<CtsOverlayRenderer | null>(null)
   const [cellPackRev, setCellPackRev] = useState(0)
   const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
-  const [cellOpacity, setCellOpacity] = useState(0.62)
+  const [cellOpacity, setCellOpacity] = useState(1.0)
   const [cellBlurStrength, setCellBlurStrength] = useState(1.0)
   const [cellLabelMode, setCellLabelMode] = useState<CellLabelMode>('auto')
   const [hoveredModule, setHoveredModule] = useState('')
@@ -607,13 +605,6 @@ export function FloorplanCanvas({
     sandbox.liveBist.forEach((b, idx) => m.set(b.bist_group, BIST_PALETTE[idx % BIST_PALETTE.length]))
     return m
   }, [sandbox.liveBist])
-
-  const memoryStats = useMemo(
-    () => (memoryGrouping ? memoryGroupStats(memoryGrouping, sandbox.effectiveMacros, scene.die_bbox) : []),
-    [memoryGrouping, sandbox.effectiveMacros, scene.die_bbox],
-  )
-  const memoryColor = useMemo(() => new Map(memoryGrouping?.groups.map(g => [g.id, g.color]) || []), [memoryGrouping])
-  const hasMemoryGroups = Boolean(memoryGrouping && Object.keys(memoryGrouping.assign).length)
 
   const regionByPath = useMemo(() => new Map(scene.module_regions.map(mr => [mr.hier_path, mr])), [scene.module_regions])
   const preparedCache = useMemo(() => new Map<string, PreparedModuleRegion>(), [scene.module_regions, scene.die_bbox])
@@ -1025,6 +1016,49 @@ export function FloorplanCanvas({
     return { items, hiddenCount }
   }, [cellPackStore, cellLabelMode, cellLegendItems, k, vbX, vbY, stageSize.w, stageSize.h, activeFocusModule, hoveredModule, selectedModule])
 
+  // Ordered colored Data Chain group flow arrows (Group 1 -> Group 2 -> Group 3 ...)
+  const groupFlowOverlay = useMemo(() => {
+    const orderedGroups = cellLegendItems.filter(it => Boolean(it.layer.groupId || it.groupName) && Boolean(it.anchor))
+    const orderByKey = new Map<string, number>()
+    orderedGroups.forEach((g, idx) => orderByKey.set(g.key, idx + 1))
+    const isCtsOn = Boolean(ctsPackStore && ctsView?.enabled)
+    if (isCtsOn || !layers.datapaths || orderedGroups.length < 2 || !(k > 0)) {
+      return { orderByKey, nodes: [] as { key: string; order: number; sx: number; sy: number; color: string; dimmed: boolean }[], segments: [] as { id: string; x1: number; y1: number; x2: number; y2: number; mx: number; my: number; angleDeg: number; color: string; dimmed: boolean }[] }
+    }
+    const invK = 1 / k
+    const hasFocus = Boolean(activeFocusModule && orderedGroups.some(g => g.key === activeFocusModule))
+    const nodes = orderedGroups.map((g, idx) => ({
+      key: g.key,
+      order: idx + 1,
+      sx: (g.anchor!.x - vbX) * invK,
+      sy: (-g.anchor!.y - vbY) * invK,
+      color: g.layer.color,
+      dimmed: hasFocus && g.key !== activeFocusModule,
+    }))
+    const segments: { id: string; x1: number; y1: number; x2: number; y2: number; mx: number; my: number; angleDeg: number; color: string; dimmed: boolean }[] = []
+    for (let i = 0; i < nodes.length - 1; i++) {
+      const a = nodes[i]
+      const b = nodes[i + 1]
+      const dx = b.sx - a.sx
+      const dy = b.sy - a.sy
+      if (Math.hypot(dx, dy) < 6) continue
+      const segDimmed = hasFocus && a.key !== activeFocusModule && b.key !== activeFocusModule
+      segments.push({
+        id: `${a.key}->${b.key}`,
+        x1: a.sx,
+        y1: a.sy,
+        x2: b.sx,
+        y2: b.sy,
+        mx: a.sx + dx * 0.54,
+        my: a.sy + dy * 0.54,
+        angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI,
+        color: a.color,
+        dimmed: segDimmed,
+      })
+    }
+    return { orderByKey, nodes, segments }
+  }, [cellLegendItems, ctsPackStore, ctsView?.enabled, layers.datapaths, k, vbX, vbY, activeFocusModule])
+
   // Expose live high-DPI canvas snapshot capture (SVG + WebGL2 Cell View + Hard Macro colors + labels)
   const captureFnRef = useRef<CanvasCaptureFn>(async () => null)
   captureFnRef.current = async opts => {
@@ -1123,18 +1157,73 @@ export function FloorplanCanvas({
         ctx.drawImage(ctsGlCanvasRef.current, 0, 0, outW, stageOutH)
       }
 
-      // Draw crisp direct-on-core Instance labels on top of captured cell view
-      if (cellPackStore && cellLabelLayout.items.length > 0) {
+      // Draw ordered colored group Data Path arrows ABOVE opaque cell canvas and BELOW pills
+      if (groupFlowOverlay.segments.length > 0) {
+        ctx.save()
+        ctx.scale(scale, scale)
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        for (const seg of groupFlowOverlay.segments) {
+          ctx.save()
+          ctx.globalAlpha = seg.dimmed ? 0.22 : 1
+          ctx.strokeStyle = 'rgba(255,255,255,0.92)'
+          ctx.lineWidth = 5.5
+          ctx.beginPath()
+          ctx.moveTo(seg.x1, seg.y1)
+          ctx.lineTo(seg.x2, seg.y2)
+          ctx.stroke()
+
+          ctx.strokeStyle = '#0f172a'
+          ctx.lineWidth = 2.4
+          ctx.beginPath()
+          ctx.moveTo(seg.x1, seg.y1)
+          ctx.lineTo(seg.x2, seg.y2)
+          ctx.stroke()
+
+          ctx.translate(seg.mx, seg.my)
+          ctx.rotate((seg.angleDeg * Math.PI) / 180)
+          ctx.beginPath()
+          ctx.moveTo(-8, -5.5)
+          ctx.lineTo(5, 0)
+          ctx.lineTo(-8, 5.5)
+          ctx.lineTo(-5, 0)
+          ctx.closePath()
+          ctx.strokeStyle = 'rgba(255,255,255,0.95)'
+          ctx.lineWidth = 2.2
+          ctx.stroke()
+          ctx.fillStyle = '#0f172a'
+          ctx.fill()
+          ctx.restore()
+        }
+        for (const nd of groupFlowOverlay.nodes) {
+          ctx.save()
+          ctx.globalAlpha = nd.dimmed ? 0.25 : 1
+          ctx.beginPath()
+          ctx.arc(nd.sx, nd.sy, 4.2, 0, Math.PI * 2)
+          ctx.fillStyle = nd.color
+          ctx.fill()
+          ctx.lineWidth = 1.8
+          ctx.strokeStyle = '#ffffff'
+          ctx.stroke()
+          ctx.restore()
+        }
+        ctx.restore()
+      }
+
+      // Draw crisp direct-on-core Instance / Group labels on top of captured cell view
+      if (cellLabelLayout.items.length > 0) {
         ctx.save()
         ctx.scale(scale, scale)
         ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
         ctx.textBaseline = 'middle'
         for (const it of cellLabelLayout.items) {
+          const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(it.key) : undefined
           ctx.save()
           ctx.globalAlpha = it.dimmed ? 0.25 : 1
           const pillH = 20
           const textW = ctx.measureText(it.label).width
-          const pillW = Math.min(it.focused ? 260 : 168, Math.max(46, textW + 24))
+          const leftPad = grpOrder ? 23 : 16
+          const pillW = Math.min(it.focused ? 260 : 176, Math.max(46, textW + leftPad + 10))
           if (it.compact) {
             ctx.beginPath()
             ctx.arc(it.ax, it.ay, 3.5, 0, Math.PI * 2)
@@ -1154,11 +1243,23 @@ export function FloorplanCanvas({
           ctx.stroke()
           ctx.fillStyle = it.layer.color
           ctx.fillRect(it.px, it.py, 3, pillH)
-          ctx.beginPath()
-          ctx.arc(it.px + 9, it.py + pillH / 2, 3, 0, Math.PI * 2)
-          ctx.fill()
+          if (grpOrder) {
+            ctx.beginPath()
+            ctx.arc(it.px + 12, it.py + pillH / 2, 6.5, 0, Math.PI * 2)
+            ctx.fill()
+            ctx.fillStyle = '#ffffff'
+            ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+            ctx.textAlign = 'center'
+            ctx.fillText(String(grpOrder), it.px + 12, it.py + pillH / 2 + 0.5)
+            ctx.textAlign = 'left'
+            ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
+          } else {
+            ctx.beginPath()
+            ctx.arc(it.px + 9, it.py + pillH / 2, 3, 0, Math.PI * 2)
+            ctx.fill()
+          }
           ctx.fillStyle = '#0f172a'
-          ctx.fillText(it.label, it.px + 16, it.py + pillH / 2 + 0.5, pillW - 22)
+          ctx.fillText(it.label, it.px + leftPad, it.py + pillH / 2 + 0.5, pillW - leftPad - 6)
           ctx.restore()
         }
         ctx.restore()
@@ -1183,7 +1284,8 @@ export function FloorplanCanvas({
             const fk = moduleLayerFocusKey(l)
             if (seenKeys.has(fk)) continue
             seenKeys.add(fk)
-            const rawLabel = l.groupId && l.groupName ? l.groupName : l.path
+            const ord = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(fk) : undefined
+            const rawLabel = l.groupId && l.groupName ? `${ord ? `${ord}. ` : ''}${l.groupName}` : l.path
             const label = rawLabel.length > 26 ? `…${rawLabel.slice(-24)}` : rawLabel
             footerEntries.push({ label, color: l.color })
           }
@@ -1252,7 +1354,7 @@ export function FloorplanCanvas({
       const byteLength = Math.floor((b64.length * 3) / 4)
       const modeDesc = moduleLayers.length > 0
         ? `셀 뷰 · Instance ${moduleLayers.length}개 색칠 (${Math.round(view.zoom * 100)}%)`
-        : `${colorBy === 'bist' ? 'BIST' : colorBy === 'memgroup' ? 'Data Memory 그룹' : '기본 배치'} (${Math.round(view.zoom * 100)}%)`
+        : `${colorBy === 'bist' ? 'BIST' : '기본 배치'} (${Math.round(view.zoom * 100)}%)`
       return {
         id: `cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         filename: opts?.filename || `fp_live_view_${Date.now().toString(36)}.png`,
@@ -2334,13 +2436,11 @@ export function FloorplanCanvas({
                 {([
                   ['kind', '매크로 종류', true],
                   ['bist', 'BIST 그룹', scene.bist_summary.length > 0],
-                  ['memgroup', 'Data Memory 그룹', hasMemoryGroups],
                 ] as const).map(([value, label, enabled]) => (
                   <DropdownMenu.RadioItem key={value} value={value} disabled={!enabled} className="fp-layer-option" onSelect={e => e.preventDefault()}>
                     <svg className="fp-layer-swatch" viewBox="0 0 16 16" aria-hidden="true">
                       {value === 'kind' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-box" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-ip" /></>}
                       {value === 'bist' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-b1" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-b2" /></>}
-                      {value === 'memgroup' && <><rect x="1" y="1" width="14" height="14" rx="2" className="sw-dash" /><rect x="3.5" y="3.5" width="4" height="9" className="sw-b1" /><rect x="8.5" y="3.5" width="4" height="9" className="sw-b1" /></>}
                     </svg>
                     <span>{label}</span>
                     <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
@@ -2905,31 +3005,6 @@ export function FloorplanCanvas({
             )
           })}
 
-          {/* Data memory groups (hidden in clean CTS mode) */}
-          {!ctsActive && colorBy === 'memgroup' && memoryStats.map(st => {
-            if (!st.bbox) return null
-            const [gx0, gy0, gx1, gy1] = st.bbox
-            return (
-              <g key={`mg-${st.group.id}`} pointerEvents="none">
-                <rect
-                  x={gx0 - px(7)}
-                  y={-gy1 - px(7)}
-                  width={gx1 - gx0 + px(14)}
-                  height={gy1 - gy0 + px(14)}
-                  rx={px(4)}
-                  fill={st.group.color}
-                  fillOpacity={0.05}
-                  stroke={st.group.color}
-                  strokeDasharray={`${px(6)} ${px(3)}`}
-                  strokeWidth={px(st.dispersed ? 2 : 1.25)}
-                />
-                <g transform={screen(gx0 - px(7), -gy1 - px(7))}>
-                  <text x={0} y={-5} className="fp-bist-label" style={{ fill: st.group.color }}>{st.group.name} · {st.members.length}</text>
-                </g>
-              </g>
-            )
-          })}
-
           {/* Hard macros: SRAM / Hard IP / custom macro / sub-block */}
           {sandbox.effectiveMacros.map(m => {
             const kind: MacroKind = KIND_LABEL[m.kind] ? m.kind : 'macro'
@@ -2951,12 +3026,7 @@ export function FloorplanCanvas({
             const modDimmed = Boolean(activeFocusModule && moduleLayers.length > 0 && !isModFocused)
             const dimmed = bistDimmed || modDimmed
             const hasCollision = sandbox.outOfBounds.has(m.inst_name) || sandbox.overlapping.has(m.inst_name)
-            const memGroupId = memoryGrouping?.assign[m.inst_name]
-            const bCol = colorBy === 'bist' && m.bist_group
-              ? bistColorMap.get(m.bist_group)
-              : colorBy === 'memgroup' && isMemory(m) && memGroupId
-                ? memoryColor.get(memGroupId)
-                : undefined
+            const bCol = colorBy === 'bist' && m.bist_group ? bistColorMap.get(m.bist_group) : undefined
             const shortName = m.inst_name.split('/').pop() || m.inst_name
             const isAhbHighlighted = Boolean(
               ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
@@ -3174,7 +3244,7 @@ export function FloorplanCanvas({
             )
           })}
 
-          {/* Data-path flows (hidden in clean CTS mode) */}
+          {/* Data-path flows (dimmed subtly when live Group Data Chain arrows are active) */}
           {!ctsActive && layers.datapaths && datapaths.map(dp => {
             const color = dp.color || 'var(--fp-changed)'
             const pts = dp.waypoints
@@ -3182,7 +3252,7 @@ export function FloorplanCanvas({
             const prev = pts[pts.length - 2]
             const angle = last && prev ? (Math.atan2(-(last.y - prev.y), last.x - prev.x) * 180) / Math.PI : 0
             return (
-              <g key={dp.id} pointerEvents="none">
+              <g key={dp.id} pointerEvents="none" opacity={groupFlowOverlay.segments.length > 0 ? 0.2 : 1}>
                 <polyline
                   points={pts.map(wp => `${wp.x},${-wp.y}`).join(' ')}
                   fill="none"
@@ -3519,34 +3589,73 @@ export function FloorplanCanvas({
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
         )}
 
+        {groupFlowOverlay.segments.length > 0 && (
+          <svg
+            className="fp-group-flow-overlay"
+            width={stageSize.w}
+            height={stageSize.h}
+            viewBox={`0 0 ${Math.max(1, stageSize.w)} ${Math.max(1, stageSize.h)}`}
+            aria-hidden="true"
+          >
+            {groupFlowOverlay.segments.map(seg => (
+              <g key={seg.id} opacity={seg.dimmed ? 0.22 : 1}>
+                <line x1={seg.x1} y1={seg.y1} x2={seg.x2} y2={seg.y2} className="fp-gf-halo" />
+                <line x1={seg.x1} y1={seg.y1} x2={seg.x2} y2={seg.y2} className="fp-gf-line" />
+                <g transform={`translate(${seg.mx}, ${seg.my}) rotate(${seg.angleDeg})`}>
+                  <path d="M-8 -5.5 L5 0 L-8 5.5 L-5 0 Z" className="fp-gf-arrow" />
+                </g>
+              </g>
+            ))}
+            {groupFlowOverlay.nodes.map(nd => (
+              <circle
+                key={`gfn-${nd.key}`}
+                cx={nd.sx}
+                cy={nd.sy}
+                r={4.2}
+                fill={nd.color}
+                stroke="#ffffff"
+                strokeWidth={1.8}
+                opacity={nd.dimmed ? 0.25 : 1}
+              />
+            ))}
+          </svg>
+        )}
+
         {cellLabelLayout.items.length > 0 && (
           <div className={`fp-cell-pill-layer${tool !== 'inspect' ? ' is-passthrough' : ''}`}>
-            {cellLabelLayout.items.map(({ key, layer, groupName, memberPaths, label, cellCount, macroCount, areaUm2, focused, hovered: isHov, dimmed, ax, ay, px: lx, py: ly, compact }) => (
-              <div key={`cell-lbl-${key}`}>
-                {(compact || isHov) && (
-                  <span
-                    className={`fp-cell-anchor-dot${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
-                    style={{ left: ax, top: ay, color: layer.color }}
-                    aria-hidden="true"
-                  />
-                )}
-                <button
-                  type="button"
-                  className={`fp-cell-pill fp-mod-marker${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
-                  style={{ left: lx, top: ly, borderLeftColor: layer.color, ...(focused ? { borderColor: layer.color } : {}) }}
-                  title={groupName
-                    ? `${groupName} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조/해제)`
-                    : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조/해제)`}
-                  onMouseDown={e => e.stopPropagation()}
-                  onMouseEnter={() => setHoveredModule(key)}
-                  onMouseLeave={() => setHoveredModule(prev => (prev === key ? '' : prev))}
-                  onClick={() => onFocusModule(key === selectedModule && cellLegendItems.length > 1 ? '' : key)}
-                >
-                  <i style={{ background: layer.color }} aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              </div>
-            ))}
+            {cellLabelLayout.items.map(({ key, layer, groupName, memberPaths, label, cellCount, macroCount, areaUm2, focused, hovered: isHov, dimmed, ax, ay, px: lx, py: ly, compact }) => {
+              const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(key) : undefined
+              return (
+                <div key={`cell-lbl-${key}`}>
+                  {(compact || isHov) && (
+                    <span
+                      className={`fp-cell-anchor-dot${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
+                      style={{ left: ax, top: ay, color: layer.color }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className={`fp-cell-pill fp-mod-marker${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
+                    style={{ left: lx, top: ly, borderLeftColor: layer.color, ...(focused ? { borderColor: layer.color } : {}) }}
+                    title={groupName
+                      ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조/해제)`
+                      : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조/해제)`}
+                    onMouseDown={e => e.stopPropagation()}
+                    onMouseEnter={() => setHoveredModule(key)}
+                    onMouseLeave={() => setHoveredModule(prev => (prev === key ? '' : prev))}
+                    onClick={() => onFocusModule(key === selectedModule && cellLegendItems.length > 1 ? '' : key)}
+                  >
+                    {grpOrder ? (
+                      <em className="fp-cell-pill-order" style={{ background: layer.color }}>{grpOrder}</em>
+                    ) : (
+                      <i style={{ background: layer.color }} aria-hidden="true" />
+                    )}
+                    <span>{label}</span>
+                  </button>
+                </div>
+              )
+            })}
           </div>
         )}
 
@@ -3679,12 +3788,13 @@ export function FloorplanCanvas({
               {cellLegendItems.map(({ key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2 }) => {
                 const isFocused = key === selectedModule
                 const isHovered = key === hoveredModule
+                const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(key) : undefined
                 const titleName = groupName || layer.path
                 const metaText = groupName
                   ? `${memberPaths.length}개${cellCount > 0 ? ` · ${cellCount.toLocaleString()}` : ''}${macroCount > 0 ? ` · M${macroCount}` : ''}`
                   : `${cellCount > 0 ? cellCount.toLocaleString() : `M${macroCount}`} · ${formatArea(areaUm2)}`
                 const tip = groupName
-                  ? `${groupName} (${memberPaths.join(', ')}) — 클릭: 단독 강조/해제`
+                  ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.join(', ')}) — 클릭: 단독 강조/해제`
                   : `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)} (hover: 위치 강조 · 클릭: 단독 고정/해제)`
                 return (
                   <div
@@ -3699,7 +3809,11 @@ export function FloorplanCanvas({
                       title={tip}
                       onClick={() => onFocusModule(isFocused && cellLegendItems.length > 1 ? '' : key)}
                     >
-                      <i style={{ background: layer.color }} aria-hidden="true" />
+                      {grpOrder ? (
+                        <em className="fp-cell-pill-order" style={{ background: layer.color }}>{grpOrder}</em>
+                      ) : (
+                        <i style={{ background: layer.color }} aria-hidden="true" />
+                      )}
                       <span>{titleName}</span>
                       <small>{metaText}</small>
                     </button>
@@ -3791,9 +3905,6 @@ export function FloorplanCanvas({
               )}
               <dt>방향</dt><dd>{hovered.orient} <span className="fp-pop-dim">/ {DEF_TO_ICC2[hovered.orient]}</span></dd>
               <dt>상태</dt><dd>{hovered.status}</dd>
-              {memoryGrouping && isMemory(hovered) && (
-                <><dt>Memory 그룹</dt><dd>{memoryGrouping.groups.find(g => g.id === memoryGrouping.assign[hovered.inst_name])?.name || UNGROUPED_LABEL}</dd></>
-              )}
               {hovered.bist_group && (<><dt>BIST</dt><dd>{hovered.bist_group}{hovered.bist_controller ? <span className="fp-pop-dim"> · {hovered.bist_controller}</span> : null}</dd></>)}
             </dl>
             {hovered.attributes && Object.keys(hovered.attributes).length > 0 && (
