@@ -26,8 +26,12 @@ import {
   Redo2,
   RotateCcw,
   RotateCw,
+  Ruler,
   Save,
   Scan,
+  Scissors,
+  SplitSquareHorizontal,
+  Trash2,
   Undo2,
   Unlock,
   X,
@@ -77,8 +81,23 @@ import {
 } from './ctsPack'
 import { CtsOverlayRenderer, resolveCtsSinkColorHex } from './ctsGl'
 import { isMemory, memoryGroupStats, UNGROUPED_LABEL, type ColorBy, type MemoryGrouping } from './memoryGroups'
+import {
+  buildRulerObstacles,
+  chopRulersByBox,
+  computeChopSegments,
+  constrainRulerEnd,
+  expandChannelRuler,
+  explodeRulerSegments,
+  findClosestRulerHit,
+  formatRulerDim,
+  snapRulerPoint,
+  splitRulerAtParam,
+  type ChopSegment,
+  type RulerItem,
+  type RulerSnapResult,
+} from './rulerGeometry'
 
-export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
+export type CanvasTool = 'inspect' | 'ruler' | 'pin' | 'sandbox'
 export type CanvasLayerKey = 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
 
 export interface CanvasViewState {
@@ -179,7 +198,8 @@ const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
 ]
 
 const TOOL_HINT: Record<CanvasTool, string> = {
-  inspect: '드래그 이동 · Shift+드래그 영역 선택 · 휠 확대/축소 · F 화면 맞춤 · Esc 포커스 해제',
+  inspect: '드래그 이동 · Shift+드래그 영역 선택 · 휠 확대/축소 · K 자 측정 · F 화면 맞춤 · Esc 포커스 해제',
+  ruler: '드래그·클릭 측정 · 더블클릭 채널 자동 측정 · C: Chop(클릭 분할 / 드래그 잘라내기) · Alt: 자유 각도 · Shift+K: 전체 삭제 · Space+드래그 이동 · Esc 취소',
   pin: '리뷰 핀을 놓을 위치를 클릭하세요 · Esc 취소',
   sandbox: '빈 곳 드래그 영역 선택 · Shift/Ctrl+클릭 추가 · 방향키 이동 · Alt 드래그 시 스냅 해제 · Space 드래그 화면 이동 · Esc 선택 해제',
 }
@@ -193,6 +213,8 @@ type DragState =
   | { kind: 'pan'; startX: number; startY: number; umPerPx: number; origPan: { x: number; y: number }; moved: boolean; clearOnClick: boolean }
   | { kind: 'marquee'; startX: number; startY: number; additive: boolean; moved: boolean }
   | { kind: 'macro'; startUmX: number; startUmY: number; origins: Map<string, MacroOrigin>; group: Box; statics: Box[] }
+  | { kind: 'ruler-draw'; startClientX: number; startClientY: number; x1: number; y1: number; moved: boolean }
+  | { kind: 'ruler-chop'; startClientX: number; startClientY: number; startUmX: number; startUmY: number; moved: boolean }
 
 const SNAP_PX = 8
 const MIN_ZOOM = 0.5
@@ -408,15 +430,65 @@ export function FloorplanCanvas({
   const [, setHistTick] = useState(0)
   const histRef = useRef({ undo: [] as Map<string, MacroOverride>[], redo: [] as Map<string, MacroOverride>[], prev: overrides, applying: false, inDrag: false, dragPushed: false })
 
+  // EDA Ruler & Chop state
+  const [rulers, setRulers] = useState<RulerItem[]>([])
+  const rulerUndoRef = useRef<RulerItem[][]>([])
+  const [rulerUndoCount, setRulerUndoCount] = useState(0)
+  const rulerSeqRef = useRef(1)
+  const [rulerSubMode, setRulerSubMode] = useState<'measure' | 'chop'>('measure')
+  const [rulerAutoChop, setRulerAutoChop] = useState(true)
+  const [rulerChannelsOnly, setRulerChannelsOnly] = useState(false)
+  const [rulerSnapOn, setRulerSnapOn] = useState(true)
+  const [rulerOrtho, setRulerOrtho] = useState(true)
+  const [rulerDraft, setRulerDraft] = useState<{ x1: number; y1: number; x2: number; y2: number; clickMode: boolean } | null>(null)
+  const [rulerSnapPreview, setRulerSnapPreview] = useState<RulerSnapResult | null>(null)
+  const [chopHover, setChopHover] = useState<{ rulerId: string; x: number; y: number; t: number } | null>(null)
+  const [chopBox, setChopBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
+
+  const makeRulerId = () => `r-${rulerSeqRef.current++}`
+
+  function commitRulers(updater: (prev: RulerItem[]) => RulerItem[]) {
+    setRulers(prev => {
+      const next = updater(prev)
+      if (next === prev) return prev
+      rulerUndoRef.current = [...rulerUndoRef.current.slice(-29), prev]
+      setRulerUndoCount(rulerUndoRef.current.length)
+      return next
+    })
+  }
+
+  function undoRulers() {
+    if (!rulerUndoRef.current.length) return
+    const prev = rulerUndoRef.current.pop()!
+    setRulerUndoCount(rulerUndoRef.current.length)
+    setRulers(prev)
+  }
+
   useEffect(() => {
     setView({ zoom: 1, panX: 0, panY: 0 })
     setHoveredName('')
     setHoveredModule('')
     setSelectedSet(new Set())
+    setRulers([])
+    rulerUndoRef.current = []
+    setRulerUndoCount(0)
+    setRulerDraft(null)
+    setChopBox(null)
+    setChopHover(null)
+    setRulerSnapPreview(null)
     histRef.current = { undo: [], redo: [], prev: overrides, applying: false, inDrag: false, dragPushed: false }
     setHistTick(t => t + 1)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- history restarts with the scene only
   }, [scene.design_name, scene.fp_ver])
+
+  useEffect(() => {
+    if (tool !== 'ruler') {
+      setRulerDraft(null)
+      setChopBox(null)
+      setChopHover(null)
+      setRulerSnapPreview(null)
+    }
+  }, [tool])
 
   const suppressViewSyncRef = useRef(false)
   const onViewStateChangeRef = useRef(onViewStateChange)
@@ -1005,7 +1077,14 @@ export function FloorplanCanvas({
       .fp-mod-marker text{font-family:monospace;font-size:11.5px;font-weight:600;fill:currentColor;paint-order:stroke;stroke:var(--fp-die);stroke-width:3px;stroke-linejoin:round;}
       .fp-selection>rect,.fp-selection>polygon{fill:none;stroke:var(--fp-select);} .fp-handle{fill:var(--fp-die);stroke:var(--fp-select);stroke-width:1.25;}
       .fp-ahb-unified-label>rect:first-child{fill:var(--fp-die);stroke:#7c3aed;stroke-width:1.5;} .fp-ahb-unified-label .fp-ahb-swatch{fill:#7c3aed22;stroke:#7c3aed;stroke-width:2;} .fp-ahb-unified-label text{font-family:monospace;font-size:11px;font-weight:700;fill:#5b21b6;}
-      .fp-lock-badge>rect:first-child{fill:var(--fp-locked);} .fp-lock-badge path{fill:none;stroke:var(--fp-die);stroke-width:1.4;} .fp-lock-badge .fp-lock-body{fill:var(--fp-die);}`
+      .fp-lock-badge>rect:first-child{fill:var(--fp-locked);} .fp-lock-badge path{fill:none;stroke:var(--fp-die);stroke-width:1.4;} .fp-lock-badge .fp-lock-body{fill:var(--fp-die);}
+      .fp-ruler-line-channel{stroke:#d97706;stroke-linecap:butt;} .fp-ruler-line-macro{stroke:#6366f1;stroke-linecap:butt;} .fp-ruler-line-blockage{stroke:#dc2626;stroke-linecap:butt;}
+      .fp-ruler-tick{stroke:#b45309;} .fp-ruler-cut-tick{stroke:#dc2626;}
+      .fp-ruler-pill>rect{fill:#fffbeb;stroke:#d97706;stroke-width:1.25;} .fp-ruler-pill>text{font-family:monospace;font-size:10.5px;font-weight:700;fill:#92400e;}
+      .fp-ruler-pill.is-macro>rect{fill:#eef2ff;stroke:#6366f1;} .fp-ruler-pill.is-macro>text{fill:#3730a3;}
+      .fp-ruler-pill.is-blockage>rect{fill:#fef2f2;stroke:#dc2626;} .fp-ruler-pill.is-blockage>text{fill:#991b1b;}
+      .fp-ruler-pill.is-total>rect{fill:#0f172a;stroke:#0f172a;} .fp-ruler-pill.is-total>text{fill:#ffffff;}
+      .fp-ruler-del,.fp-ruler-interactive-only{display:none;}`
 
     const stageOutH = outH - footerH
     const clone = svg.cloneNode(true) as SVGSVGElement
@@ -1526,6 +1605,53 @@ export function FloorplanCanvas({
     onSelectInst(hits[0] ?? (drag.additive ? selectedInst : ''))
   }
 
+  const rulerObstacles = useMemo(
+    () => buildRulerObstacles(scene, sandbox.effectiveMacros, { includeHalo: layers.halo, includeBlockages: layers.halo }),
+    [scene, sandbox.effectiveMacros, layers.halo],
+  )
+
+  const computedRulers = useMemo(
+    () => rulers.map(r => {
+      const segs = computeChopSegments(r, rulerObstacles)
+      const visibleSegs = r.autoChop && r.channelsOnly ? segs.filter(s => s.kind === 'channel') : segs
+      const totalUm = Math.hypot(r.x2 - r.x1, r.y2 - r.y1)
+      return { ruler: r, allSegs: segs, visibleSegs, totalUm }
+    }),
+    [rulers, rulerObstacles],
+  )
+
+  const draftChopSegments = useMemo<ChopSegment[]>(() => {
+    if (!rulerDraft) return []
+    const item: RulerItem = {
+      id: '__draft__',
+      x1: rulerDraft.x1,
+      y1: rulerDraft.y1,
+      x2: rulerDraft.x2,
+      y2: rulerDraft.y2,
+      autoChop: rulerAutoChop,
+      channelsOnly: rulerChannelsOnly,
+    }
+    const segs = computeChopSegments(item, rulerObstacles)
+    return item.autoChop && item.channelsOnly ? segs.filter(s => s.kind === 'channel') : segs
+  }, [rulerDraft, rulerAutoChop, rulerChannelsOnly, rulerObstacles])
+
+  const hasAutoChoppedRuler = useMemo(
+    () => computedRulers.some(cr => cr.ruler.autoChop && cr.allSegs.length > 1),
+    [computedRulers],
+  )
+
+  function onCanvasDoubleClick(e: MouseEvent<SVGSVGElement>) {
+    if (tool !== 'ruler' || rulerSubMode !== 'measure' || e.button !== 0) return
+    const [ux, uy] = clientToUm(e.clientX, e.clientY)
+    setRulerDraft(null)
+    dragRef.current = null
+    const axis: 'x' | 'y' = e.shiftKey ? 'y' : 'x'
+    const expanded = expandChannelRuler(ux, uy, axis, scene.die_bbox, rulerObstacles, makeRulerId)
+    if (expanded) {
+      commitRulers(prev => [...prev, expanded])
+    }
+  }
+
   function onCanvasMouseDown(e: MouseEvent<SVGSVGElement>) {
     if (e.button === 1 || (e.button === 0 && spaceRef.current)) {
       e.preventDefault()
@@ -1533,6 +1659,37 @@ export function FloorplanCanvas({
       return
     }
     if (e.button !== 0) return
+    if (tool === 'ruler') {
+      const [ux, uy] = clientToUm(e.clientX, e.clientY)
+      const snapLimit = 10 * k
+      if (rulerSubMode === 'chop') {
+        dragRef.current = { kind: 'ruler-chop', startClientX: e.clientX, startClientY: e.clientY, startUmX: ux, startUmY: uy, moved: false }
+        setChopBox(null)
+        return
+      }
+      if (rulerDraft?.clickMode) {
+        const end = constrainRulerEnd(rulerDraft.x1, rulerDraft.y1, ux, uy, rulerOrtho && !e.altKey, rulerSnapOn && !e.altKey, rulerObstacles, rulers, snapLimit)
+        const dist = Math.hypot(end.x - rulerDraft.x1, end.y - rulerDraft.y1)
+        if (dist >= 0.2) {
+          commitRulers(prev => [...prev, {
+            id: makeRulerId(),
+            x1: rulerDraft.x1,
+            y1: rulerDraft.y1,
+            x2: end.x,
+            y2: end.y,
+            autoChop: rulerAutoChop,
+            channelsOnly: rulerChannelsOnly,
+          }])
+        }
+        setRulerDraft(null)
+        return
+      }
+      const start = snapRulerPoint(ux, uy, rulerObstacles, rulers, snapLimit, rulerSnapOn && !e.altKey)
+      setRulerSnapPreview(start.snapped ? start : null)
+      setRulerDraft({ x1: start.x, y1: start.y, x2: start.x, y2: start.y, clickMode: false })
+      dragRef.current = { kind: 'ruler-draw', startClientX: e.clientX, startClientY: e.clientY, x1: start.x, y1: start.y, moved: false }
+      return
+    }
     if (tool === 'pin') {
       const [ux, uy] = clientToUm(e.clientX, e.clientY)
       onAddPinAt(Number(ux.toFixed(1)), Number(uy.toFixed(1)))
@@ -1546,7 +1703,7 @@ export function FloorplanCanvas({
   }
 
   function onMacroMouseDown(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
-    if (tool === 'pin' || e.button !== 0 || spaceRef.current) return
+    if (tool === 'pin' || tool === 'ruler' || e.button !== 0 || spaceRef.current) return
     e.stopPropagation()
     const toggle = e.shiftKey || e.ctrlKey || e.metaKey
     const nextSel = new Set(currentSelection())
@@ -1626,6 +1783,25 @@ export function FloorplanCanvas({
     if (readoutRef.current) readoutRef.current.textContent = `${ux.toFixed(1)}, ${uy.toFixed(1)}`
     const drag = dragRef.current
     if (!drag) {
+      if (tool === 'ruler') {
+        const snapLimit = 10 * k
+        if (rulerSubMode === 'chop') {
+          const hit = findClosestRulerHit(ux, uy, rulers, Math.max(8 * k, 0.5))
+          setChopHover(hit ? { rulerId: hit.ruler.id, x: hit.x, y: hit.y, t: hit.t } : null)
+          if (rulerSnapPreview) setRulerSnapPreview(null)
+        } else {
+          if (chopHover) setChopHover(null)
+          if (rulerDraft?.clickMode) {
+            const end = constrainRulerEnd(rulerDraft.x1, rulerDraft.y1, ux, uy, rulerOrtho && !e.altKey, rulerSnapOn && !e.altKey, rulerObstacles, rulers, snapLimit)
+            setRulerDraft(prev => prev ? { ...prev, x2: end.x, y2: end.y } : null)
+            setRulerSnapPreview(end.snapped ? end : null)
+          } else {
+            const sp = snapRulerPoint(ux, uy, rulerObstacles, rulers, snapLimit, rulerSnapOn && !e.altKey)
+            setRulerSnapPreview(sp.snapped ? sp : null)
+          }
+        }
+        return
+      }
       if (ctsActive && ctsPackStore && ctsView?.showSinks && tool === 'inspect' && !hoveredName) {
         const hit = ctsPackStore.findNearestSink(ux, uy, Math.max(8, 12 * k), ctsView, ctsSubtreeNodeIds)
         if (hit !== ctsHoveredSinkIdx) onCtsHoverSink?.(hit)
@@ -1637,6 +1813,21 @@ export function FloorplanCanvas({
         }
       } else if (sinkTipPos) {
         setSinkTipPos(null)
+      }
+      return
+    }
+    if (drag.kind === 'ruler-draw') {
+      if (!drag.moved && Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 4) drag.moved = true
+      const end = constrainRulerEnd(drag.x1, drag.y1, ux, uy, rulerOrtho && !e.altKey, rulerSnapOn && !e.altKey, rulerObstacles, rulers, 10 * k)
+      setRulerDraft({ x1: drag.x1, y1: drag.y1, x2: end.x, y2: end.y, clickMode: false })
+      setRulerSnapPreview(end.snapped ? end : null)
+      return
+    }
+    if (drag.kind === 'ruler-chop') {
+      if (!drag.moved && Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 4) drag.moved = true
+      if (drag.moved) {
+        setChopBox({ x1: drag.startUmX, y1: drag.startUmY, x2: ux, y2: uy })
+        if (chopHover) setChopHover(null)
       }
       return
     }
@@ -1687,7 +1878,7 @@ export function FloorplanCanvas({
     if (nextGuides.length || guides.length) setGuides(nextGuides)
   }
 
-  function stopDrag(clientX?: number, clientY?: number) {
+  function stopDrag(clientX?: number, clientY?: number, altKey = false) {
     const drag = dragRef.current
     const narrow = narrowRef.current
     dragRef.current = null
@@ -1699,6 +1890,46 @@ export function FloorplanCanvas({
     }
     if (guides.length) setGuides([])
     if (!drag) return
+    if (drag.kind === 'ruler-draw') {
+      if (drag.moved && clientX !== undefined && clientY !== undefined) {
+        const [ux, uy] = clientToUm(clientX, clientY)
+        const end = constrainRulerEnd(drag.x1, drag.y1, ux, uy, rulerOrtho && !altKey, rulerSnapOn && !altKey, rulerObstacles, rulers, 10 * k)
+        const dist = Math.hypot(end.x - drag.x1, end.y - drag.y1)
+        if (dist >= 0.2) {
+          commitRulers(prev => [...prev, {
+            id: makeRulerId(),
+            x1: drag.x1,
+            y1: drag.y1,
+            x2: end.x,
+            y2: end.y,
+            autoChop: rulerAutoChop,
+            channelsOnly: rulerChannelsOnly,
+          }])
+        }
+        setRulerDraft(null)
+      } else {
+        setRulerDraft(prev => prev ? { ...prev, clickMode: true } : null)
+      }
+      return
+    }
+    if (drag.kind === 'ruler-chop') {
+      setChopBox(null)
+      if (clientX === undefined || clientY === undefined) return
+      const [ux, uy] = clientToUm(clientX, clientY)
+      if (drag.moved) {
+        const { next, affected } = chopRulersByBox(rulers, drag.startUmX, drag.startUmY, ux, uy, makeRulerId)
+        if (affected > 0) commitRulers(() => next)
+      } else {
+        const hit = findClosestRulerHit(ux, uy, rulers, Math.max(10 * k, 0.5))
+        if (hit) {
+          const pieces = splitRulerAtParam(hit.ruler, hit.t, rulerObstacles, rulerSnapOn ? 10 * k : 0, makeRulerId)
+          if (pieces.length === 2) {
+            commitRulers(prev => prev.flatMap(r => r.id === hit.ruler.id ? pieces : [r]))
+          }
+        }
+      }
+      return
+    }
     if (drag.kind === 'marquee') {
       hideMarquee()
       if (drag.moved && clientX !== undefined && clientY !== undefined) finishMarquee(drag, clientX, clientY)
@@ -1783,7 +2014,21 @@ export function FloorplanCanvas({
     const target = e.target as HTMLElement | null
     if (target?.closest('input:not([type="range"]), textarea, select, [contenteditable="true"], [role="dialog"]')) return
     if (e.key === 'Escape') {
-      if (tool === 'pin') onToolChange('inspect')
+      if (rulerDraft) {
+        setRulerDraft(null)
+        dragRef.current = null
+        return
+      }
+      if (chopBox) {
+        setChopBox(null)
+        dragRef.current = null
+        return
+      }
+      if (tool === 'ruler' && rulerSubMode === 'chop') {
+        setRulerSubMode('measure')
+        return
+      }
+      if (tool === 'pin' || tool === 'ruler') onToolChange('inspect')
       clearSelection()
       if (selectedModule) onFocusModule('')
       if (hoveredModule) setHoveredModule('')
@@ -1822,11 +2067,24 @@ export function FloorplanCanvas({
       selectByFilter('all')
     } else if (mod && key === 'z') {
       e.preventDefault()
-      if (e.shiftKey) redo()
+      if (tool === 'ruler' && !e.shiftKey) undoRulers()
+      else if (e.shiftKey) redo()
       else undo()
     } else if (mod && key === 'y') {
       e.preventDefault()
       redo()
+    } else if (!mod && key === 'k') {
+      e.preventDefault()
+      if (e.shiftKey) {
+        if (rulers.length) commitRulers(() => [])
+        setRulerDraft(null)
+      } else {
+        onToolChange(tool === 'ruler' ? 'inspect' : 'ruler')
+      }
+    } else if (!mod && key === 'c' && tool === 'ruler') {
+      e.preventDefault()
+      setRulerSubMode(m => (m === 'chop' ? 'measure' : 'chop'))
+      setRulerDraft(null)
     } else if (!mod && key === 'f') {
       setView({ zoom: 1, panX: 0, panY: 0 })
     } else if (tool === 'sandbox' && canWrite && e.key.startsWith('Arrow')) {
@@ -1988,7 +2246,7 @@ export function FloorplanCanvas({
 
   function onMacroHover(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
-    if (dragRef.current) {
+    if (dragRef.current || tool === 'ruler') {
       if (hoveredName) setHoveredName('')
       return
     }
@@ -2042,6 +2300,15 @@ export function FloorplanCanvas({
         <div className="fp-seg" role="group" aria-label="도구">
           <button type="button" aria-pressed={tool === 'inspect'} onClick={() => onToolChange('inspect')}>
             <MousePointer2 size={14} aria-hidden="true" />선택
+          </button>
+          <button
+            type="button"
+            aria-pressed={tool === 'ruler'}
+            title="자 · Chop 거리 측정 (단축키 K · 모두 지우기 Shift+K)"
+            onClick={() => onToolChange(tool === 'ruler' ? 'inspect' : 'ruler')}
+          >
+            <Ruler size={14} aria-hidden="true" />자
+            {rulers.length > 0 && <span className="fp-menu-count">{rulers.length}</span>}
           </button>
           {canWrite && (
             <button type="button" aria-pressed={tool === 'pin'} onClick={() => onToolChange('pin')}>
@@ -2279,6 +2546,111 @@ export function FloorplanCanvas({
         </div>
       )}
 
+      {tool === 'ruler' && (
+        <div className="fp-sandbox fp-ruler-bar" aria-label="자 · Chop 측정 도구바">
+          <div className="fp-sandbox-row">
+            <div className="fp-seg is-small" role="group" aria-label="자 동작 모드">
+              <button
+                type="button"
+                aria-pressed={rulerSubMode === 'measure'}
+                title="드래그하거나 시작·끝점을 클릭해 거리를 측정합니다 (빈 공간 더블클릭: 양쪽 경계까지 자동 측정)"
+                onClick={() => { setRulerSubMode('measure'); setChopBox(null); setChopHover(null) }}
+              >
+                <Ruler size={13} aria-hidden="true" />측정
+              </button>
+              <button
+                type="button"
+                aria-pressed={rulerSubMode === 'chop'}
+                title="Chop 자르기 (단축키 C) — 자 위 클릭: 2개로 분할 / 드래그 영역: 해당 구간 잘라내기"
+                onClick={() => { setRulerSubMode('chop'); setRulerDraft(null) }}
+              >
+                <Scissors size={13} aria-hidden="true" />Chop 자르기
+              </button>
+            </div>
+
+            <i className="fp-divider" aria-hidden="true" />
+
+            <button
+              type="button"
+              className={`fp-ruler-chip${rulerAutoChop ? ' is-on' : ''}`}
+              aria-pressed={rulerAutoChop}
+              title="Hard Macro·다각형 매크로·Blockage·Die 경계를 지날 때 구간별로 자동 분할(Chop)해 각 채널 간격과 매크로 폭을 표시합니다"
+              onClick={() => setRulerAutoChop(v => !v)}
+            >
+              <Scissors size={12} aria-hidden="true" />경계 자동 Chop
+            </button>
+
+            {rulerAutoChop && (
+              <button
+                type="button"
+                className={`fp-ruler-chip${rulerChannelsOnly ? ' is-on' : ''}`}
+                aria-pressed={rulerChannelsOnly}
+                title="자동 Chop 시 매크로·Blockage 내부 구간을 잘라내고 빈 채널 간격만 표시합니다"
+                onClick={() => {
+                  const nextVal = !rulerChannelsOnly
+                  setRulerChannelsOnly(nextVal)
+                  if (rulers.some(r => r.autoChop)) {
+                    commitRulers(prev => prev.map(r => (r.autoChop ? { ...r, channelsOnly: nextVal } : r)))
+                  }
+                }}
+              >
+                채널만 표시
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`fp-ruler-chip${rulerSnapOn ? ' is-on' : ''}`}
+              aria-pressed={rulerSnapOn}
+              title="Hard Macro 모서리·변·Halo·Blockage·Die 경계에 자동 스냅합니다 (Alt 키로 일시 해제)"
+              onClick={() => setRulerSnapOn(v => !v)}
+            >
+              <Magnet size={12} aria-hidden="true" />경계 스냅
+            </button>
+
+            <button
+              type="button"
+              className={`fp-ruler-chip${rulerOrtho ? ' is-on' : ''}`}
+              aria-pressed={rulerOrtho}
+              title="가로/세로 직교 측정 고정 (꺼짐 또는 Alt 홀드 시 대각선 거리·Δx·Δy 측정)"
+              onClick={() => setRulerOrtho(v => !v)}
+            >
+              {rulerOrtho ? 'H/V 직교' : '자유 각도'}
+            </button>
+
+            <i className="fp-divider" aria-hidden="true" />
+
+            {hasAutoChoppedRuler && (
+              <button
+                type="button"
+                className="fp-ruler-action-btn"
+                title="자동 Chop된 각 구간을 개별 자(Ruler)로 분리 확정해 개별 삭제·재분할할 수 있게 합니다"
+                onClick={() => {
+                  commitRulers(prev => prev.flatMap(r => (r.autoChop ? explodeRulerSegments(r, rulerObstacles, makeRulerId) : [r])))
+                }}
+              >
+                <SplitSquareHorizontal size={13} aria-hidden="true" />구간 개별화
+              </button>
+            )}
+
+            <span className="fp-sb-count">측정 <b>{rulers.length}</b>개</span>
+            <IconButton label="자 실행 취소 (Ctrl+Z)" disabled={rulerUndoCount === 0} onClick={undoRulers}><Undo2 size={14} /></IconButton>
+            <button
+              type="button"
+              className="fp-ruler-action-btn is-danger"
+              disabled={rulers.length === 0 && !rulerDraft}
+              title="모든 자 지우기 (Shift+K)"
+              onClick={() => {
+                if (rulers.length) commitRulers(() => [])
+                setRulerDraft(null)
+              }}
+            >
+              <Trash2 size={12} aria-hidden="true" />모두 지우기
+            </button>
+          </div>
+        </div>
+      )}
+
       <div
         ref={stageRef}
         className="fp-svg-stage"
@@ -2290,13 +2662,16 @@ export function FloorplanCanvas({
           ref={svgRef}
           viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
           preserveAspectRatio="none"
-          className={`fp-svg mode-${tool}`}
+          className={`fp-svg mode-${tool}${tool === 'ruler' && rulerSubMode === 'chop' ? ' is-chop' : ''}`}
           onMouseDown={onCanvasMouseDown}
+          onDoubleClick={onCanvasDoubleClick}
           onMouseMove={onMouseMove}
-          onMouseUp={e => stopDrag(e.clientX, e.clientY)}
+          onMouseUp={e => stopDrag(e.clientX, e.clientY, e.altKey)}
           onMouseLeave={e => {
-            stopDrag(e.clientX, e.clientY)
+            if (dragRef.current?.kind !== 'ruler-draw') stopDrag(e.clientX, e.clientY, e.altKey)
             setHoveredName('')
+            setRulerSnapPreview(null)
+            setChopHover(null)
             setSinkTipPos(null)
             onCtsHoverSink?.(null)
             if (readoutRef.current) readoutRef.current.textContent = '—'
@@ -2882,6 +3257,258 @@ export function FloorplanCanvas({
           {ctsActive && hoveredSinkRec && hoveredSinkRec.sinkIdx !== ctsView?.selectedSinkIdx && (
             <g pointerEvents="none" transform={screen(hoveredSinkRec.xUm, -hoveredSinkRec.yUm)}>
               <rect x={-7} y={-5.5} width={14} height={11} rx={1.5} fill="none" stroke="#0f172a" strokeWidth={1.8} />
+            </g>
+          )}
+
+          {/* EDA Measurement Rulers + Auto-Chop / Manual Chop Overlay */}
+          {(computedRulers.length > 0 || rulerDraft || rulerSnapPreview || chopHover || chopBox) && (
+            <g className="fp-ruler-layer">
+              {(() => {
+                const renderRuler = (
+                  keyId: string,
+                  x1: number, y1: number, x2: number, y2: number,
+                  segs: ChopSegment[],
+                  totalUm: number,
+                  isDraft: boolean,
+                  onDelete?: () => void,
+                ) => {
+                  const dx = x2 - x1
+                  const dy = y2 - y1
+                  const len = Math.hypot(dx, dy)
+                  if (len < 0.05) return null
+                  const ux = dx / len
+                  const uy = dy / len
+                  // Perpendicular normal in SVG coords (x right, -y down)
+                  const nx = uy
+                  const ny = ux
+                  const capUm = px(6)
+                  const cutUm = px(5)
+                  const tickUm = px(3)
+                  const tickStep = niceStep(k * 20)
+                  const isDiagonal = Math.abs(dx) > 0.25 && Math.abs(dy) > 0.25
+                  const isMulti = segs.length > 1
+
+                  return (
+                    <g key={keyId} className={`fp-ruler-item${isDraft ? ' is-draft' : ''}`}>
+                      {/* Guide baseline when channelsOnly hides obstacle spans */}
+                      {isMulti && (
+                        <line
+                          x1={x1}
+                          y1={-y1}
+                          x2={x2}
+                          y2={-y2}
+                          stroke="#94a3b8"
+                          strokeOpacity={0.35}
+                          strokeWidth={px(1)}
+                          strokeDasharray={`${px(3)} ${px(3)}`}
+                          pointerEvents="none"
+                        />
+                      )}
+
+                      {segs.map((seg, si) => {
+                        const sdx = seg.x2 - seg.x1
+                        const sdy = seg.y2 - seg.y1
+                        const slen = Math.hypot(sdx, sdy)
+                        if (slen < 0.05) return null
+                        const sPx = slen / k
+                        const midX = (seg.x1 + seg.x2) * 0.5
+                        const midY = (seg.y1 + seg.y2) * 0.5
+                        const cls = seg.kind === 'macro'
+                          ? 'fp-ruler-line-macro'
+                          : seg.kind === 'blockage'
+                            ? 'fp-ruler-line-blockage'
+                            : 'fp-ruler-line-channel'
+                        const pillCls = seg.kind === 'macro'
+                          ? 'fp-ruler-pill is-macro'
+                          : seg.kind === 'blockage'
+                            ? 'fp-ruler-pill is-blockage'
+                            : 'fp-ruler-pill'
+                        const showTicks = seg.kind === 'channel' && sPx >= 24
+                        const tickCount = showTicks ? Math.min(50, Math.floor(slen / tickStep)) : 0
+                        const labelText = !isMulti && isDiagonal
+                          ? `${formatRulerDim(seg.lengthUm)} (Δx ${formatUm(Math.abs(sdx))} · Δy ${formatUm(Math.abs(sdy))})`
+                          : formatRulerDim(seg.lengthUm)
+                        const pillW = Math.max(46, labelText.length * 6.8 + 12)
+                        const pillH = 18
+                        // Alternate pill side on dense chopped segments to prevent label collision
+                        const sideSign = isMulti && si % 2 === 1 ? 1 : -1
+                        const offPx = isMulti ? 15 * sideSign : -14
+                        const labelOffX = nx * offPx
+                        const labelOffY = ny * offPx
+
+                        return (
+                          <g key={`${keyId}-s-${si}`} pointerEvents="none">
+                            <line
+                              x1={seg.x1}
+                              y1={-seg.y1}
+                              x2={seg.x2}
+                              y2={-seg.y2}
+                              className={cls}
+                              strokeWidth={px(seg.kind === 'channel' ? 2 : 1.5)}
+                              strokeDasharray={seg.kind === 'channel' ? undefined : `${px(4)} ${px(3)}`}
+                            />
+                            {/* Segment end / chop boundary ticks */}
+                            <line
+                              x1={seg.x1 - nx * (si === 0 ? capUm : cutUm)}
+                              y1={-seg.y1 - ny * (si === 0 ? capUm : cutUm)}
+                              x2={seg.x1 + nx * (si === 0 ? capUm : cutUm)}
+                              y2={-seg.y1 + ny * (si === 0 ? capUm : cutUm)}
+                              className={si === 0 ? 'fp-ruler-tick' : 'fp-ruler-cut-tick'}
+                              strokeWidth={px(si === 0 ? 1.8 : 1.5)}
+                            />
+                            <line
+                              x1={seg.x2 - nx * (si === segs.length - 1 ? capUm : cutUm)}
+                              y1={-seg.y2 - ny * (si === segs.length - 1 ? capUm : cutUm)}
+                              x2={seg.x2 + nx * (si === segs.length - 1 ? capUm : cutUm)}
+                              y2={-seg.y2 + ny * (si === segs.length - 1 ? capUm : cutUm)}
+                              className={si === segs.length - 1 ? 'fp-ruler-tick' : 'fp-ruler-cut-tick'}
+                              strokeWidth={px(si === segs.length - 1 ? 1.8 : 1.5)}
+                            />
+                            {/* Ruler graduation ticks */}
+                            {tickCount > 0 && Array.from({ length: tickCount }, (_, ti) => {
+                              const d = (ti + 1) * tickStep
+                              if (d >= slen - tickStep * 0.25) return null
+                              const tx = seg.x1 + ux * d
+                              const ty = seg.y1 + uy * d
+                              const isMajor = (ti + 1) % 5 === 0
+                              const h = isMajor ? tickUm * 1.45 : tickUm
+                              return (
+                                <line
+                                  key={ti}
+                                  x1={tx}
+                                  y1={-ty}
+                                  x2={tx + nx * h}
+                                  y2={-ty + ny * h}
+                                  className="fp-ruler-tick"
+                                  strokeWidth={px(isMajor ? 1.2 : 0.9)}
+                                />
+                              )
+                            })}
+                            {/* Dimension pill */}
+                            {((seg.kind === 'channel' && sPx >= 8) || sPx >= 26 || !isMulti) && (
+                              <g transform={screen(midX, -midY)} className={pillCls}>
+                                <rect
+                                  x={labelOffX - pillW / 2}
+                                  y={labelOffY - pillH / 2}
+                                  width={pillW}
+                                  height={pillH}
+                                  rx={4}
+                                />
+                                <text x={labelOffX} y={labelOffY + 3.5} textAnchor="middle">
+                                  {labelText}
+                                </text>
+                              </g>
+                            )}
+                          </g>
+                        )
+                      })}
+
+                      {/* Overall total span pill when auto-chopped into multiple segments */}
+                      {isMulti && (
+                        <g transform={screen(x2, -y2)} className="fp-ruler-pill is-total" pointerEvents="none">
+                          {(() => {
+                            const txt = `총 ${formatRulerDim(totalUm)}`
+                            const tw = Math.max(54, txt.length * 6.8 + 12)
+                            return (
+                              <>
+                                <rect x={10} y={-22} width={tw} height={18} rx={4} />
+                                <text x={10 + tw / 2} y={-9.5} textAnchor="middle">{txt}</text>
+                              </>
+                            )
+                          })()}
+                        </g>
+                      )}
+
+                      {/* Inline delete button on placed rulers (excluded from Confluence PNG) */}
+                      {!isDraft && onDelete && tool !== 'sandbox' && (
+                        <g
+                          transform={screen(x2, -y2)}
+                          className="fp-ruler-del"
+                          onMouseDown={e => e.stopPropagation()}
+                          onClick={e => { e.stopPropagation(); onDelete() }}
+                        >
+                          <circle cx={0} cy={0} r={7.5} />
+                          <path d="M-2.6,-2.6 L2.6,2.6 M2.6,-2.6 L-2.6,2.6" />
+                          <title>이 자 삭제</title>
+                        </g>
+                      )}
+                    </g>
+                  )
+                }
+
+                return (
+                  <>
+                    {computedRulers.map(({ ruler, visibleSegs, totalUm }) => renderRuler(
+                      ruler.id,
+                      ruler.x1,
+                      ruler.y1,
+                      ruler.x2,
+                      ruler.y2,
+                      visibleSegs,
+                      totalUm,
+                      false,
+                      () => commitRulers(prev => prev.filter(r => r.id !== ruler.id)),
+                    ))}
+                    {rulerDraft && renderRuler(
+                      '__draft__',
+                      rulerDraft.x1,
+                      rulerDraft.y1,
+                      rulerDraft.x2,
+                      rulerDraft.y2,
+                      draftChopSegments,
+                      Math.hypot(rulerDraft.x2 - rulerDraft.x1, rulerDraft.y2 - rulerDraft.y1),
+                      true,
+                    )}
+                  </>
+                )
+              })()}
+
+              {/* Live snap target reticle */}
+              {tool === 'ruler' && rulerSubMode === 'measure' && rulerSnapPreview?.snapped && (
+                <g transform={screen(rulerSnapPreview.x, -rulerSnapPreview.y)} pointerEvents="none" className="fp-ruler-snap fp-ruler-interactive-only">
+                  {rulerSnapPreview.kind === 'corner' || rulerSnapPreview.kind === 'ruler' ? (
+                    <polygon points="0,-6 6,0 0,6 -6,0" />
+                  ) : (
+                    <>
+                      <line x1={-6} y1={0} x2={6} y2={0} />
+                      <line x1={0} y1={-6} x2={0} y2={6} />
+                      <circle r={3} />
+                    </>
+                  )}
+                  {rulerSnapPreview.label && (
+                    <text x={9} y={-7}>{rulerSnapPreview.label}</text>
+                  )}
+                </g>
+              )}
+
+              {/* Live Chop hover cut indicator on placed ruler */}
+              {tool === 'ruler' && rulerSubMode === 'chop' && chopHover && !chopBox && (
+                <g transform={screen(chopHover.x, -chopHover.y)} pointerEvents="none" className="fp-ruler-chop-mark fp-ruler-interactive-only">
+                  <circle r={6} />
+                  <line x1={-9} y1={-9} x2={9} y2={9} />
+                  <line x1={9} y1={-9} x2={-9} y2={9} />
+                  <rect x={10} y={-20} width={44} height={17} rx={4} />
+                  <text x={32} y={-8.5} textAnchor="middle">✂ 분할</text>
+                </g>
+              )}
+
+              {/* Live Chop drag box (cut out / trim intersected rulers) */}
+              {chopBox && (
+                <g pointerEvents="none" className="fp-ruler-chop-box fp-ruler-interactive-only">
+                  <rect
+                    x={Math.min(chopBox.x1, chopBox.x2)}
+                    y={-Math.max(chopBox.y1, chopBox.y2)}
+                    width={Math.abs(chopBox.x2 - chopBox.x1)}
+                    height={Math.abs(chopBox.y2 - chopBox.y1)}
+                    strokeWidth={px(1.6)}
+                    strokeDasharray={`${px(5)} ${px(3)}`}
+                  />
+                  <g transform={screen(Math.min(chopBox.x1, chopBox.x2), -Math.max(chopBox.y1, chopBox.y2))}>
+                    <rect x={0} y={-21} width={86} height={18} rx={4} className="fp-ruler-chop-badge" />
+                    <text x={43} y={-8.5} textAnchor="middle">✂ 구간 잘라내기</text>
+                  </g>
+                </g>
+              )}
             </g>
           )}
         </svg>
