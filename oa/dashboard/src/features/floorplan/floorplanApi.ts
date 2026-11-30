@@ -186,7 +186,9 @@ export interface ChecklistViewConfig {
   panY: number
   cellOpacity?: number
   cellBlurStrength?: number
-  cellLabelMode?: 'auto' | 'focus' | 'off'
+  cellLabelMode?: 'auto' | 'number' | 'focus' | 'off'
+  groupPillOffsets?: Record<string, [number, number]>
+  groupFlowArcOffsets?: Record<string, [number, number]>
   cts?: CtsViewState
 }
 

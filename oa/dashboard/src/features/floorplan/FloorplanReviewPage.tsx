@@ -650,6 +650,8 @@ export default function FloorplanReviewPage() {
       cellOpacity: cfg.cellOpacity ?? 1.0,
       cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
       cellLabelMode: cfg.cellLabelMode ?? 'auto',
+      groupPillOffsets: cfg.groupPillOffsets || {},
+      groupFlowArcOffsets: cfg.groupFlowArcOffsets || {},
     })
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
@@ -676,6 +678,8 @@ export default function FloorplanReviewPage() {
       cellOpacity: curCanvas?.cellOpacity ?? 1.0,
       cellBlurStrength: curCanvas?.cellBlurStrength ?? 1.0,
       cellLabelMode: curCanvas?.cellLabelMode ?? 'auto',
+      groupPillOffsets: curCanvas?.groupPillOffsets ? { ...curCanvas.groupPillOffsets } : {},
+      groupFlowArcOffsets: curCanvas?.groupFlowArcOffsets ? { ...curCanvas.groupFlowArcOffsets } : {},
       cts: { ...ctsView },
     }
   }
@@ -843,6 +847,8 @@ export default function FloorplanReviewPage() {
             cellOpacity: st.cellOpacity,
             cellBlurStrength: st.cellBlurStrength,
             cellLabelMode: st.cellLabelMode,
+            groupPillOffsets: st.groupPillOffsets ? { ...st.groupPillOffsets } : {},
+            groupFlowArcOffsets: st.groupFlowArcOffsets ? { ...st.groupFlowArcOffsets } : {},
           } : v),
         }
       })
@@ -856,6 +862,8 @@ export default function FloorplanReviewPage() {
         cellOpacity: st.cellOpacity,
         cellBlurStrength: st.cellBlurStrength,
         cellLabelMode: st.cellLabelMode,
+        groupPillOffsets: st.groupPillOffsets ? { ...st.groupPillOffsets } : {},
+        groupFlowArcOffsets: st.groupFlowArcOffsets ? { ...st.groupFlowArcOffsets } : {},
       } : v))
     }
   }, [activeChecklistView, activeCustomViewId, buildDefaultViewForItem])
@@ -925,6 +933,8 @@ export default function FloorplanReviewPage() {
           cellOpacity: cfg.cellOpacity ?? 1.0,
           cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
           cellLabelMode: cfg.cellLabelMode ?? 'auto',
+          groupPillOffsets: cfg.groupPillOffsets || {},
+          groupFlowArcOffsets: cfg.groupFlowArcOffsets || {},
         })
         await waitFrames(3)
         const fname = itemId

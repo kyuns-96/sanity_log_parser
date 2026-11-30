@@ -88,7 +88,9 @@ export interface CanvasViewState {
   panY: number
   cellOpacity: number
   cellBlurStrength: number
-  cellLabelMode: 'auto' | 'focus' | 'off'
+  cellLabelMode: 'auto' | 'number' | 'focus' | 'off'
+  groupPillOffsets?: Record<string, [number, number]>
+  groupFlowArcOffsets?: Record<string, [number, number]>
 }
 
 export interface CanvasHandle {
@@ -275,7 +277,36 @@ function hexWithAlpha(hex: string, alpha: number): string {
   return hex
 }
 
-type CellLabelMode = 'auto' | 'focus' | 'off'
+type CellLabelMode = 'auto' | 'number' | 'focus' | 'off'
+
+function clipRayToNodeBoundary(
+  cx: number,
+  cy: number,
+  tx: number,
+  ty: number,
+  shape: 'rect' | 'circle',
+  hw: number,
+  hh: number,
+): [number, number] {
+  const vx = tx - cx
+  const vy = ty - cy
+  const len = Math.hypot(vx, vy)
+  if (len < 1e-3) return [cx, cy]
+  if (shape === 'circle') {
+    const d = Math.min(len * 0.45, hw)
+    return [cx + (vx / len) * d, cy + (vy / len) * d]
+  }
+  const sx = Math.abs(vx) > 1e-4 ? hw / Math.abs(vx) : Infinity
+  const sy = Math.abs(vy) > 1e-4 ? hh / Math.abs(vy) : Infinity
+  const s = Math.min(Math.min(sx, sy), 0.82)
+  return [cx + vx * s, cy + vy * s]
+}
+
+function distPointToBox(px: number, py: number, b: { x0: number; y0: number; x1: number; y1: number }): number {
+  const dx = px < b.x0 ? b.x0 - px : px > b.x1 ? px - b.x1 : 0
+  const dy = py < b.y0 ? b.y0 - py : py > b.y1 ? py - b.y1 : 0
+  return Math.hypot(dx, dy)
+}
 
 /** Compute shortest unique trailing path suffix for each visible instance so pills stay compact on-core. */
 function computeShortLabels(paths: string[], sep = '/'): Map<string, string> {
@@ -370,6 +401,11 @@ export function FloorplanCanvas({
   const [cellBlurStrength, setCellBlurStrength] = useState(1.0)
   const [cellLabelMode, setCellLabelMode] = useState<CellLabelMode>('auto')
   const [hoveredModule, setHoveredModule] = useState('')
+  const [groupPillOffsets, setGroupPillOffsets] = useState<Record<string, [number, number]>>({})
+  const [groupFlowArcOffsets, setGroupFlowArcOffsets] = useState<Record<string, [number, number]>>({})
+  const [hoveredFlowSegId, setHoveredFlowSegId] = useState('')
+  const [draggingFlowId, setDraggingFlowId] = useState('')
+  const flowDragMovedRef = useRef(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const marqueeRef = useRef<HTMLDivElement>(null)
   const spaceRef = useRef(false)
@@ -410,6 +446,9 @@ export function FloorplanCanvas({
     setView({ zoom: 1, panX: 0, panY: 0 })
     setHoveredName('')
     setHoveredModule('')
+    setGroupPillOffsets({})
+    setGroupFlowArcOffsets({})
+    setHoveredFlowSegId('')
     setSelectedSet(new Set())
     histRef.current = { undo: [], redo: [], prev: overrides, applying: false, inDrag: false, dragPushed: false }
     setHistTick(t => t + 1)
@@ -428,6 +467,8 @@ export function FloorplanCanvas({
     cellOpacity,
     cellBlurStrength,
     cellLabelMode,
+    groupPillOffsets,
+    groupFlowArcOffsets,
   })
   currentViewStateRef.current = {
     layers,
@@ -437,9 +478,11 @@ export function FloorplanCanvas({
     cellOpacity,
     cellBlurStrength,
     cellLabelMode,
+    groupPillOffsets,
+    groupFlowArcOffsets,
   }
 
-  // Sync discrete layer/display edits immediately; debounce high-frequency pan/zoom to avoid full-page re-renders per frame
+  // Sync discrete layer/display edits immediately; debounce high-frequency pan/zoom/drag offsets to avoid full-page re-renders per frame
   useEffect(() => {
     if (suppressViewSyncRef.current) return
     onViewStateChangeRef.current?.(currentViewStateRef.current)
@@ -453,7 +496,7 @@ export function FloorplanCanvas({
       }
     }, 160)
     return () => window.clearTimeout(timer)
-  }, [view.zoom, view.panX, view.panY])
+  }, [view.zoom, view.panX, view.panY, groupPillOffsets, groupFlowArcOffsets])
 
   useEffect(() => {
     if (hoveredModule && !moduleLayers.some(l => moduleLayerFocusKey(l) === hoveredModule || l.path === hoveredModule)) {
@@ -740,7 +783,20 @@ export function FloorplanCanvas({
     })
   }, [cellPackStore, moduleLayers, sandbox.effectiveMacros, regionByPath])
 
-  // Direct-on-core centered labels (ZERO crossing leader lines, tight local fit + zoom-adaptive culling)
+  // Ordered map of colored Data Chain groups (1, 2, 3 ...) shared by pills, arrows, and legend
+  const groupOrderByKey = useMemo(() => {
+    const map = new Map<string, number>()
+    let idx = 0
+    for (const it of cellLegendItems) {
+      if ((it.layer.groupId || it.groupName) && it.anchor) {
+        idx += 1
+        map.set(it.key, idx)
+      }
+    }
+    return map
+  }, [cellLegendItems])
+
+  // Direct-on-core centered labels (collision-free slots + compact 'number' badge mode + user drag offsets)
   const cellLabelLayout = useMemo(() => {
     if (cellLabelMode === 'off' || !cellLegendItems.length || !(k > 0)) {
       return { items: [], hiddenCount: 0 }
@@ -749,12 +805,13 @@ export function FloorplanCanvas({
     const W = stageSize.w
     const H = stageSize.h
     const pad = 8
-    const pillH = 20
     const sep = cellPackStore?.index.hier_separator || '/'
     const ungroupedPaths = cellLegendItems.filter(it => !it.groupName).map(it => it.layer.path)
     const shortLabels = computeShortLabels(ungroupedPaths, sep)
     const hasActiveFocus = cellLegendItems.length > 1 && cellLegendItems.some(it => it.key === activeFocusModule)
     const onlyFocus = cellLabelMode === 'focus'
+    const numMode = cellLabelMode === 'number'
+    const showGroupOrder = groupOrderByKey.size >= 2
 
     const makeCandidate = (
       entry: (typeof cellLegendItems)[number],
@@ -762,9 +819,14 @@ export function FloorplanCanvas({
     ) => {
       const { key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2, anchor } = entry
       if (!anchor) return null
-      const ax = (anchor.x - vbX) * invK
-      const ay = (-anchor.y - vbY) * invK
-      if (ax < -24 || ax > W + 24 || ay < -24 || ay > H + 24) return null
+      const isGroup = Boolean(layer.groupId || groupName)
+      const grpOrder = groupOrderByKey.get(key)
+      const manualOff = groupPillOffsets[key]
+      const rawAx = (anchor.x - vbX) * invK
+      const rawAy = (-anchor.y - vbY) * invK
+      const ax = manualOff ? (anchor.x + manualOff[0] - vbX) * invK : rawAx
+      const ay = manualOff ? (-(anchor.y + manualOff[1]) - vbY) * invK : rawAy
+      if (ax < -40 || ax > W + 40 || ay < -40 || ay > H + 40) return null
       const [bx0, by0, bx1, by1] = anchor.bbox
       const sbx0 = (bx0 - vbX) * invK
       const sbx1 = (bx1 - vbX) * invK
@@ -776,12 +838,19 @@ export function FloorplanCanvas({
       const label = groupName
         ? groupName
         : (useFullPath ? layer.path : (shortLabels.get(layer.path) || layer.path))
-      const maxW = useFullPath ? 260 : 168
-      const pillW = Math.min(maxW, Math.max(46, label.length * 6.8 + 22))
+      const isNumOnly = numMode && Boolean(grpOrder)
+      const pillH = isNumOnly ? 22 : 20
+      const maxW = useFullPath ? 260 : 176
+      const extraLeft = isGroup && showGroupOrder ? 30 : 22
+      const pillW = isNumOnly ? 22 : Math.min(maxW, Math.max(46, label.length * 6.8 + extraLeft))
       return {
         key,
         layer,
         groupName,
+        isGroup,
+        grpOrder,
+        isNumOnly,
+        hasManualOffset: Boolean(manualOff),
         memberPaths,
         label,
         cellCount,
@@ -791,6 +860,8 @@ export function FloorplanCanvas({
         focused: key === activeFocusModule,
         hovered: key === hoveredModule,
         dimmed: hasActiveFocus && key !== activeFocusModule,
+        rawAx,
+        rawAy,
         ax,
         ay,
         sbx0,
@@ -799,21 +870,25 @@ export function FloorplanCanvas({
         sby1,
         compact,
         pillW,
+        pillH,
       }
     }
 
     const candidates = cellLegendItems.flatMap(entry => {
       if (onlyFocus && entry.key !== activeFocusModule) return []
-      // Keep pill width & position stable across hover so hovering a canvas pill never jitters
+      // In 'number' mode, keep non-group single instances hidden unless focused/hovered so the floorplan stays ultra-clean
+      if (numMode && !groupOrderByKey.has(entry.key) && entry.key !== activeFocusModule && entry.key !== hoveredModule) return []
       const useFullPath = entry.key === selectedModule || (onlyFocus && entry.key === hoveredModule)
       const cand = makeCandidate(entry, useFullPath)
       return cand ? [cand] : []
     })
 
-    // Stable priority: locked selection first, then groups, then area/cellCount descending
+    // Stable priority: manually positioned first, then locked selection, then groups in Data Chain order, then area descending
     candidates.sort((a, b) => {
+      if (a.hasManualOffset !== b.hasManualOffset) return a.hasManualOffset ? -1 : 1
       if (a.selected !== b.selected) return a.selected ? -1 : 1
-      if (Boolean(a.groupName) !== Boolean(b.groupName)) return a.groupName ? -1 : 1
+      if (a.isGroup !== b.isGroup) return a.isGroup ? -1 : 1
+      if (a.grpOrder !== undefined && b.grpOrder !== undefined) return a.grpOrder - b.grpOrder
       return (b.areaUm2 || b.cellCount) - (a.areaUm2 || a.cellCount)
     })
 
@@ -825,6 +900,8 @@ export function FloorplanCanvas({
       key: string
       layer: ModuleLayer
       groupName: string | null
+      isNumOnly: boolean
+      hasManualOffset: boolean
       memberPaths: string[]
       label: string
       cellCount: number
@@ -833,10 +910,14 @@ export function FloorplanCanvas({
       focused: boolean
       hovered: boolean
       dimmed: boolean
+      rawAx: number
+      rawAy: number
       ax: number
       ay: number
       px: number
       py: number
+      pillW: number
+      pillH: number
       compact: boolean
     }> = []
     const placedKeys = new Set<string>()
@@ -846,48 +927,69 @@ export function FloorplanCanvas({
       ax: number,
       ay: number,
       pillW: number,
+      pillH: number,
       compact: boolean,
+      isGroup: boolean,
     ): [number, number][] => {
       const clampX = (x: number) => Math.max(pad, Math.min(W - pillW - pad, x))
       const clampY = (y: number) => Math.max(pad, Math.min(H - pillH - pad, y))
-      return compact
-        ? [
-            [clampX(ax - pillW / 2), clampY(ay - pillH - 6)],
-            [clampX(ax - pillW / 2), clampY(ay + 6)],
-            [clampX(ax + 7), clampY(ay - pillH / 2)],
-            [clampX(ax - pillW - 7), clampY(ay - pillH / 2)],
-          ]
-        : [
-            [clampX(ax - pillW / 2), clampY(ay - pillH / 2)],
-            [clampX(ax - pillW / 2), clampY(ay - pillH - 4)],
-            [clampX(ax - pillW / 2), clampY(ay + 4)],
-            [clampX(ax - pillW / 2 - 16), clampY(ay - pillH / 2)],
-            [clampX(ax - pillW / 2 + 16), clampY(ay - pillH / 2)],
-          ]
+      if (compact && !isGroup) {
+        return [
+          [clampX(ax - pillW / 2), clampY(ay - pillH - 6)],
+          [clampX(ax - pillW / 2), clampY(ay + 6)],
+          [clampX(ax + 7), clampY(ay - pillH / 2)],
+          [clampX(ax - pillW - 7), clampY(ay - pillH / 2)],
+        ]
+      }
+      const list: [number, number][] = [
+        [clampX(ax - pillW / 2), clampY(ay - pillH / 2)],
+        [clampX(ax - pillW / 2), clampY(ay - pillH - 6)],
+        [clampX(ax - pillW / 2), clampY(ay + 6)],
+        [clampX(ax + pillW * 0.5 + 8), clampY(ay - pillH / 2)],
+        [clampX(ax - pillW * 1.5 - 8), clampY(ay - pillH / 2)],
+      ]
+      if (isGroup) {
+        list.push(
+          [clampX(ax - pillW / 2), clampY(ay - pillH * 2 - 12)],
+          [clampX(ax - pillW / 2), clampY(ay + pillH + 12)],
+          [clampX(ax + 12), clampY(ay - pillH - 8)],
+          [clampX(ax - pillW - 12), clampY(ay + 8)],
+        )
+      }
+      return list
     }
 
+    let fallbackIdx = 0
     for (const item of candidates) {
-      const { ax, ay, pillW, compact, selected, sbx0, sby0, sbx1, sby1 } = item
-      const slots = slotsFor(ax, ay, pillW, compact)
+      const { ax, ay, rawAx, rawAy, pillW, pillH, compact, isGroup, isNumOnly, hasManualOffset, selected, sbx0, sby0, sbx1, sby1 } = item
+      const clampX = (x: number) => Math.max(pad, Math.min(W - pillW - pad, x))
+      const clampY = (y: number) => Math.max(pad, Math.min(H - pillH - pad, y))
 
       let chosen: [number, number] | null = null
-      for (let si = 0; si < slots.length; si++) {
-        const [cx, cy] = slots[si]
-        if (!compact && si > 0 && (cx + pillW < sbx0 || cx > sbx1 || cy + pillH < sby0 || cy > sby1)) {
-          continue
+      if (hasManualOffset) {
+        // Respect exact user-dragged position without snapping away
+        chosen = [clampX(ax - pillW / 2), clampY(ay - pillH / 2)]
+      } else {
+        const slots = slotsFor(ax, ay, pillW, pillH, compact, isGroup)
+        for (let si = 0; si < slots.length; si++) {
+          const [cx, cy] = slots[si]
+          if (!compact && !isGroup && si > 0 && (cx + pillW < sbx0 || cx > sbx1 || cy + pillH < sby0 || cy > sby1)) {
+            continue
+          }
+          if (!overlaps(cx - 3, cy - 3, cx + pillW + 3, cy + pillH + 3)) {
+            chosen = [cx, cy]
+            break
+          }
         }
-        if (!overlaps(cx - 3, cy - 3, cx + pillW + 3, cy + pillH + 3)) {
-          chosen = [cx, cy]
-          break
-        }
-      }
-
-      if (!chosen) {
-        if (selected || onlyFocus) {
-          chosen = slots[0]
-        } else {
-          hiddenCount += 1
-          continue
+        if (!chosen) {
+          if (isGroup || selected || onlyFocus || numMode) {
+            // Keep colored groups visible even if many share an identical centroid
+            const shiftY = isGroup ? ((fallbackIdx++ % 4) + 1) * (pillH + 6) : 0
+            chosen = [clampX(ax - pillW / 2), clampY(ay - pillH / 2 - shiftY)]
+          } else {
+            hiddenCount += 1
+            continue
+          }
         }
       }
 
@@ -898,6 +1000,8 @@ export function FloorplanCanvas({
         key: item.key,
         layer: item.layer,
         groupName: item.groupName,
+        isNumOnly,
+        hasManualOffset,
         memberPaths: item.memberPaths,
         label: item.label,
         cellCount: item.cellCount,
@@ -906,10 +1010,14 @@ export function FloorplanCanvas({
         focused: item.focused,
         hovered: item.hovered,
         dimmed: item.dimmed,
+        rawAx,
+        rawAy,
         ax,
         ay,
         px,
         py,
+        pillW,
+        pillH,
         compact,
       })
     }
@@ -919,11 +1027,13 @@ export function FloorplanCanvas({
       const entry = cellLegendItems.find(it => it.key === hoveredModule)
       const hovCand = entry ? makeCandidate(entry, true) : null
       if (hovCand) {
-        const [px, py] = slotsFor(hovCand.ax, hovCand.ay, hovCand.pillW, hovCand.compact)[0]
+        const [px, py] = slotsFor(hovCand.ax, hovCand.ay, hovCand.pillW, hovCand.pillH, hovCand.compact, hovCand.isGroup)[0]
         items.push({
           key: hovCand.key,
           layer: hovCand.layer,
           groupName: hovCand.groupName,
+          isNumOnly: hovCand.isNumOnly,
+          hasManualOffset: hovCand.hasManualOffset,
           memberPaths: hovCand.memberPaths,
           label: hovCand.label,
           cellCount: hovCand.cellCount,
@@ -932,60 +1042,391 @@ export function FloorplanCanvas({
           focused: true,
           hovered: true,
           dimmed: false,
+          rawAx: hovCand.rawAx,
+          rawAy: hovCand.rawAy,
           ax: hovCand.ax,
           ay: hovCand.ay,
           px,
           py,
+          pillW: hovCand.pillW,
+          pillH: hovCand.pillH,
           compact: hovCand.compact,
         })
       }
     }
 
     return { items, hiddenCount }
-  }, [cellPackStore, cellLabelMode, cellLegendItems, k, vbX, vbY, stageSize.w, stageSize.h, activeFocusModule, hoveredModule, selectedModule])
+  }, [cellPackStore, cellLabelMode, cellLegendItems, groupOrderByKey, groupPillOffsets, k, vbX, vbY, stageSize.w, stageSize.h, activeFocusModule, hoveredModule, selectedModule])
 
   // Ordered colored Data Chain group flow arrows (Group 1 -> Group 2 -> Group 3 ...)
+  // Automatically routes around close/overlapping pills with curved Bezier arcs + supports manual pill/curve drag
   const groupFlowOverlay = useMemo(() => {
     const orderedGroups = cellLegendItems.filter(it => Boolean(it.layer.groupId || it.groupName) && Boolean(it.anchor))
-    const orderByKey = new Map<string, number>()
-    orderedGroups.forEach((g, idx) => orderByKey.set(g.key, idx + 1))
+    const orderByKey = groupOrderByKey
     const isCtsOn = Boolean(ctsPackStore && ctsView?.enabled)
+    type FlowNode = {
+      key: string
+      order: number
+      sx: number
+      sy: number
+      rawSx: number
+      rawSy: number
+      hasPill: boolean
+      hasManualOffset: boolean
+      shape: 'rect' | 'circle'
+      hw: number
+      hh: number
+      color: string
+      dimmed: boolean
+    }
+    type FlowSeg = {
+      id: string
+      fromKey: string
+      toKey: string
+      x1: number
+      y1: number
+      qx: number
+      qy: number
+      x2: number
+      y2: number
+      baseMx: number
+      baseMy: number
+      mx: number
+      my: number
+      angleDeg: number
+      color: string
+      dimmed: boolean
+      highlighted: boolean
+      isManual: boolean
+      ux: number
+      uy: number
+    }
     if (isCtsOn || !layers.datapaths || orderedGroups.length < 2 || !(k > 0)) {
-      return { orderByKey, nodes: [] as { key: string; order: number; sx: number; sy: number; color: string; dimmed: boolean }[], segments: [] as { id: string; x1: number; y1: number; x2: number; y2: number; mx: number; my: number; angleDeg: number; color: string; dimmed: boolean }[] }
+      return { orderByKey, nodes: [] as FlowNode[], segments: [] as FlowSeg[] }
     }
     const invK = 1 / k
+    const W = Math.max(1, stageSize.w)
+    const H = Math.max(1, stageSize.h)
     const hasFocus = Boolean(activeFocusModule && orderedGroups.some(g => g.key === activeFocusModule))
-    const nodes = orderedGroups.map((g, idx) => ({
-      key: g.key,
-      order: idx + 1,
-      sx: (g.anchor!.x - vbX) * invK,
-      sy: (-g.anchor!.y - vbY) * invK,
-      color: g.layer.color,
-      dimmed: hasFocus && g.key !== activeFocusModule,
+    const placedByKey = new Map(cellLabelLayout.items.map(it => [it.key, it]))
+    const allPillBoxes = cellLabelLayout.items.map(it => ({
+      key: it.key,
+      x0: it.px,
+      y0: it.py,
+      x1: it.px + it.pillW,
+      y1: it.py + it.pillH,
     }))
-    const segments: { id: string; x1: number; y1: number; x2: number; y2: number; mx: number; my: number; angleDeg: number; color: string; dimmed: boolean }[] = []
+
+    const nodes: FlowNode[] = orderedGroups.map((g, idx) => {
+      const rawSx = (g.anchor!.x - vbX) * invK
+      const rawSy = (-g.anchor!.y - vbY) * invK
+      const placed = placedByKey.get(g.key)
+      const manualOff = groupPillOffsets[g.key]
+      if (placed) {
+        return {
+          key: g.key,
+          order: idx + 1,
+          sx: placed.px + placed.pillW * 0.5,
+          sy: placed.py + placed.pillH * 0.5,
+          rawSx,
+          rawSy,
+          hasPill: true,
+          hasManualOffset: placed.hasManualOffset,
+          shape: placed.isNumOnly ? 'circle' : 'rect',
+          hw: placed.pillW * 0.5 + 4,
+          hh: placed.pillH * 0.5 + 4,
+          color: g.layer.color,
+          dimmed: hasFocus && g.key !== activeFocusModule,
+        }
+      }
+      const sx = manualOff ? (g.anchor!.x + manualOff[0] - vbX) * invK : rawSx
+      const sy = manualOff ? (-(g.anchor!.y + manualOff[1]) - vbY) * invK : rawSy
+      return {
+        key: g.key,
+        order: idx + 1,
+        sx,
+        sy,
+        rawSx,
+        rawSy,
+        hasPill: false,
+        hasManualOffset: Boolean(manualOff),
+        shape: 'circle',
+        hw: 7,
+        hh: 7,
+        color: g.layer.color,
+        dimmed: hasFocus && g.key !== activeFocusModule,
+      }
+    })
+
+    const minClearanceToBoxes = (px: number, py: number) => {
+      if (!allPillBoxes.length) return 999
+      let best = Infinity
+      for (const b of allPillBoxes) {
+        const d = distPointToBox(px, py, b)
+        if (d < best) best = d
+      }
+      return best
+    }
+
+    const segments: FlowSeg[] = []
     for (let i = 0; i < nodes.length - 1; i++) {
       const a = nodes[i]
       const b = nodes[i + 1]
+      const segId = `${a.key}->${b.key}`
       const dx = b.sx - a.sx
       const dy = b.sy - a.sy
-      if (Math.hypot(dx, dy) < 6) continue
+      const dist = Math.hypot(dx, dy)
+      const baseMx = (a.sx + b.sx) * 0.5
+      const baseMy = (a.sy + b.sy) * 0.5
       const segDimmed = hasFocus && a.key !== activeFocusModule && b.key !== activeFocusModule
+      const highlighted = Boolean(
+        draggingFlowId === segId ||
+        hoveredFlowSegId === segId ||
+        (hoveredModule && (a.key === hoveredModule || b.key === hoveredModule)),
+      )
+      const arcOff = groupFlowArcOffsets[segId]
+
+      // Identical-coordinate fallback (e.g., labels OFF + exact same centroid) -> crisp mini loop arc
+      if (dist < 4 && !arcOff) {
+        const sx1 = a.sx + 5
+        const sy1 = a.sy - 2
+        const sx2 = a.sx + 2
+        const sy2 = a.sy - 5
+        const qx = a.sx + 40
+        const qy = a.sy - 40
+        const mx = 0.25 * sx1 + 0.5 * qx + 0.25 * sx2
+        const my = 0.25 * sy1 + 0.5 * qy + 0.25 * sy2
+        segments.push({
+          id: segId,
+          fromKey: a.key,
+          toKey: b.key,
+          x1: sx1,
+          y1: sy1,
+          qx,
+          qy,
+          x2: sx2,
+          y2: sy2,
+          baseMx,
+          baseMy,
+          mx,
+          my,
+          angleDeg: 135,
+          color: a.color,
+          dimmed: segDimmed,
+          highlighted,
+          isManual: false,
+          ux: 0.707,
+          uy: -0.707,
+        })
+        continue
+      }
+
+      const ux = dist >= 1 ? dx / dist : 1
+      const uy = dist >= 1 ? dy / dist : 0
+      const nx = -uy
+      const ny = ux
+
+      let targetMx = baseMx
+      let targetMy = baseMy
+      if (arcOff) {
+        targetMx = baseMx + arcOff[0] * invK
+        targetMy = baseMy - arcOff[1] * invK
+      } else {
+        const [s0x, s0y] = clipRayToNodeBoundary(a.sx, a.sy, b.sx, b.sy, a.shape, a.hw, a.hh)
+        const [e0x, e0y] = clipRayToNodeBoundary(b.sx, b.sy, a.sx, a.sy, b.shape, b.hw, b.hh)
+        const edgeGap = Math.hypot(e0x - s0x, e0y - s0y)
+        const straightClear = minClearanceToBoxes(baseMx, baseMy)
+
+        // Check if straight segment passes through a third pill
+        let blockedByOther = false
+        for (const box of allPillBoxes) {
+          if (box.key === a.key || box.key === b.key) continue
+          for (const t of [0.3, 0.5, 0.7]) {
+            const px = a.sx + dx * t
+            const py = a.sy + dy * t
+            if (distPointToBox(px, py, box) < 10) {
+              blockedByOther = true
+              break
+            }
+          }
+          if (blockedByOther) break
+        }
+
+        // Check if an earlier segment runs near/antiparallel to this segment
+        const overlapsPrev = segments.find(prev => {
+          const midDist = Math.hypot(prev.baseMx - baseMx, prev.baseMy - baseMy)
+          const align = Math.abs(prev.ux * ux + prev.uy * uy)
+          return midDist < 48 && align > 0.8
+        })
+
+        if (straightClear < 18 || edgeGap < 44 || blockedByOther || overlapsPrev) {
+          const projA = Math.abs(nx) * a.hw + Math.abs(ny) * a.hh
+          const projB = Math.abs(nx) * b.hw + Math.abs(ny) * b.hh
+          const neededBow = Math.max(
+            28,
+            Math.max(projA, projB) + 18,
+            blockedByOther ? Math.min(72, Math.max(38, dist * 0.16)) : 0,
+          )
+          const bow = Math.min(115, neededBow)
+
+          const scoreSide = (sign: number) => {
+            const cx = baseMx + sign * nx * bow
+            const cy = baseMy + sign * ny * bow
+            let sc = Math.min(60, minClearanceToBoxes(cx, cy))
+            if (cx < 24 || cx > W - 24 || cy < 24 || cy > H - 24) sc -= 80
+            if (overlapsPrev) {
+              const prevSide = (overlapsPrev.mx - overlapsPrev.baseMx) * nx + (overlapsPrev.my - overlapsPrev.baseMy) * ny
+              if (prevSide * sign > 0) sc -= 60
+            }
+            // Gentle visual preference for arching upward (smaller screen Y)
+            if (sign * ny < -0.1) sc += 3
+            return sc
+          }
+          const bestSign = scoreSide(1) >= scoreSide(-1) ? 1 : -1
+          targetMx = baseMx + bestSign * nx * bow
+          targetMy = baseMy + bestSign * ny * bow
+        }
+      }
+
+      // Quadratic Bezier control point Q such that curve midpoint passes cleanly through (targetMx, targetMy)
+      const qx = 2 * targetMx - 0.5 * (a.sx + b.sx)
+      const qy = 2 * targetMy - 0.5 * (a.sy + b.sy)
+      const [sx1, sy1] = clipRayToNodeBoundary(a.sx, a.sy, qx, qy, a.shape, a.hw, a.hh)
+      const [sx2, sy2] = clipRayToNodeBoundary(b.sx, b.sy, qx, qy, b.shape, b.hw, b.hh)
+      const mx = 0.25 * sx1 + 0.5 * qx + 0.25 * sx2
+      const my = 0.25 * sy1 + 0.5 * qy + 0.25 * sy2
+      const tx = sx2 - sx1
+      const ty = sy2 - sy1
+      const angleDeg = (Math.atan2(Math.hypot(tx, ty) > 1 ? ty : dy, Math.hypot(tx, ty) > 1 ? tx : dx) * 180) / Math.PI
+
       segments.push({
-        id: `${a.key}->${b.key}`,
-        x1: a.sx,
-        y1: a.sy,
-        x2: b.sx,
-        y2: b.sy,
-        mx: a.sx + dx * 0.54,
-        my: a.sy + dy * 0.54,
-        angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI,
+        id: segId,
+        fromKey: a.key,
+        toKey: b.key,
+        x1: sx1,
+        y1: sy1,
+        qx,
+        qy,
+        x2: sx2,
+        y2: sy2,
+        baseMx,
+        baseMy,
+        mx,
+        my,
+        angleDeg,
         color: a.color,
         dimmed: segDimmed,
+        highlighted,
+        isManual: Boolean(arcOff),
+        ux,
+        uy,
       })
     }
+
     return { orderByKey, nodes, segments }
-  }, [cellLegendItems, ctsPackStore, ctsView?.enabled, layers.datapaths, k, vbX, vbY, activeFocusModule])
+  }, [
+    cellLegendItems,
+    groupOrderByKey,
+    cellLabelLayout.items,
+    groupPillOffsets,
+    groupFlowArcOffsets,
+    ctsPackStore,
+    ctsView?.enabled,
+    layers.datapaths,
+    k,
+    vbX,
+    vbY,
+    stageSize.w,
+    stageSize.h,
+    activeFocusModule,
+    hoveredModule,
+    hoveredFlowSegId,
+    draggingFlowId,
+  ])
+
+  const hasCustomFlowOffsets = useMemo(
+    () => Object.keys(groupPillOffsets).length > 0 || Object.keys(groupFlowArcOffsets).length > 0,
+    [groupPillOffsets, groupFlowArcOffsets],
+  )
+
+  function resetAllFlowOffsets() {
+    setGroupPillOffsets({})
+    setGroupFlowArcOffsets({})
+  }
+
+  function startPillDrag(
+    e: React.MouseEvent,
+    item: { key: string; rawAx: number; rawAy: number; px: number; py: number; pillW: number; pillH: number },
+  ) {
+    if (e.button !== 0 || tool !== 'inspect') return
+    e.stopPropagation()
+    const startX = e.clientX
+    const startY = e.clientY
+    const placedCx = item.px + item.pillW * 0.5
+    const placedCy = item.py + item.pillH * 0.5
+    const origDxUm = (placedCx - item.rawAx) * k
+    const origDyUm = -(placedCy - item.rawAy) * k
+    const kSnap = k
+    let moved = false
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const dxPx = ev.clientX - startX
+      const dyPx = ev.clientY - startY
+      if (!moved && Math.hypot(dxPx, dyPx) < 4) return
+      if (!moved) {
+        moved = true
+        flowDragMovedRef.current = true
+        setDraggingFlowId(item.key)
+      }
+      setGroupPillOffsets(prev => ({
+        ...prev,
+        [item.key]: [origDxUm + dxPx * kSnap, origDyUm - dyPx * kSnap],
+      }))
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      setDraggingFlowId('')
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  function startArcDrag(
+    e: React.MouseEvent,
+    seg: { id: string; baseMx: number; baseMy: number; mx: number; my: number },
+  ) {
+    if (e.button !== 0 || tool !== 'inspect') return
+    e.stopPropagation()
+    e.preventDefault()
+    const startX = e.clientX
+    const startY = e.clientY
+    const origDxUm = (seg.mx - seg.baseMx) * k
+    const origDyUm = -(seg.my - seg.baseMy) * k
+    const kSnap = k
+    let moved = false
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const dxPx = ev.clientX - startX
+      const dyPx = ev.clientY - startY
+      if (!moved && Math.hypot(dxPx, dyPx) < 3) return
+      if (!moved) {
+        moved = true
+        setDraggingFlowId(seg.id)
+      }
+      setGroupFlowArcOffsets(prev => ({
+        ...prev,
+        [seg.id]: [origDxUm + dxPx * kSnap, origDyUm - dyPx * kSnap],
+      }))
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      setDraggingFlowId('')
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
 
   // Expose live high-DPI canvas snapshot capture (SVG + WebGL2 Cell View + Hard Macro colors + labels)
   const captureFnRef = useRef<CanvasCaptureFn>(async () => null)
@@ -1078,59 +1519,6 @@ export function FloorplanCanvas({
         ctx.drawImage(ctsGlCanvasRef.current, 0, 0, outW, stageOutH)
       }
 
-      // Draw ordered colored group Data Path arrows ABOVE opaque cell canvas and BELOW pills
-      if (groupFlowOverlay.segments.length > 0) {
-        ctx.save()
-        ctx.scale(scale, scale)
-        ctx.lineCap = 'round'
-        ctx.lineJoin = 'round'
-        for (const seg of groupFlowOverlay.segments) {
-          ctx.save()
-          ctx.globalAlpha = seg.dimmed ? 0.22 : 1
-          ctx.strokeStyle = 'rgba(255,255,255,0.92)'
-          ctx.lineWidth = 5.5
-          ctx.beginPath()
-          ctx.moveTo(seg.x1, seg.y1)
-          ctx.lineTo(seg.x2, seg.y2)
-          ctx.stroke()
-
-          ctx.strokeStyle = '#0f172a'
-          ctx.lineWidth = 2.4
-          ctx.beginPath()
-          ctx.moveTo(seg.x1, seg.y1)
-          ctx.lineTo(seg.x2, seg.y2)
-          ctx.stroke()
-
-          ctx.translate(seg.mx, seg.my)
-          ctx.rotate((seg.angleDeg * Math.PI) / 180)
-          ctx.beginPath()
-          ctx.moveTo(-8, -5.5)
-          ctx.lineTo(5, 0)
-          ctx.lineTo(-8, 5.5)
-          ctx.lineTo(-5, 0)
-          ctx.closePath()
-          ctx.strokeStyle = 'rgba(255,255,255,0.95)'
-          ctx.lineWidth = 2.2
-          ctx.stroke()
-          ctx.fillStyle = '#0f172a'
-          ctx.fill()
-          ctx.restore()
-        }
-        for (const nd of groupFlowOverlay.nodes) {
-          ctx.save()
-          ctx.globalAlpha = nd.dimmed ? 0.25 : 1
-          ctx.beginPath()
-          ctx.arc(nd.sx, nd.sy, 4.2, 0, Math.PI * 2)
-          ctx.fillStyle = nd.color
-          ctx.fill()
-          ctx.lineWidth = 1.8
-          ctx.strokeStyle = '#ffffff'
-          ctx.stroke()
-          ctx.restore()
-        }
-        ctx.restore()
-      }
-
       // Draw crisp direct-on-core Instance / Group labels on top of captured cell view
       if (cellLabelLayout.items.length > 0) {
         ctx.save()
@@ -1138,16 +1526,52 @@ export function FloorplanCanvas({
         ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
         ctx.textBaseline = 'middle'
         for (const it of cellLabelLayout.items) {
-          const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(it.key) : undefined
+          const grpOrder = groupFlowOverlay.segments.length > 0 || it.isNumOnly ? groupOrderByKey.get(it.key) : undefined
           ctx.save()
           ctx.globalAlpha = it.dimmed ? 0.25 : 1
-          const pillH = 20
+          if (it.hasManualOffset && Math.hypot(it.px + it.pillW * 0.5 - it.rawAx, it.py + it.pillH * 0.5 - it.rawAy) > 12) {
+            ctx.save()
+            ctx.strokeStyle = it.layer.color
+            ctx.globalAlpha *= 0.45
+            ctx.lineWidth = 1.2
+            ctx.setLineDash([3, 3])
+            ctx.beginPath()
+            ctx.moveTo(it.rawAx, it.rawAy)
+            ctx.lineTo(it.px + it.pillW * 0.5, it.py + it.pillH * 0.5)
+            ctx.stroke()
+            ctx.setLineDash([])
+            ctx.beginPath()
+            ctx.arc(it.rawAx, it.rawAy, 3, 0, Math.PI * 2)
+            ctx.fillStyle = it.layer.color
+            ctx.fill()
+            ctx.restore()
+          }
+          if (it.isNumOnly && grpOrder) {
+            const cx = it.px + it.pillW / 2
+            const cy = it.py + it.pillH / 2
+            ctx.beginPath()
+            ctx.arc(cx, cy, 10.5, 0, Math.PI * 2)
+            ctx.fillStyle = it.layer.color
+            ctx.fill()
+            ctx.lineWidth = it.focused ? 2.4 : 1.8
+            ctx.strokeStyle = '#ffffff'
+            ctx.stroke()
+            ctx.fillStyle = '#ffffff'
+            ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace'
+            ctx.textAlign = 'center'
+            ctx.fillText(String(grpOrder), cx, cy + 0.5)
+            ctx.textAlign = 'left'
+            ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
+            ctx.restore()
+            continue
+          }
+          const pillH = it.pillH
           const textW = ctx.measureText(it.label).width
           const leftPad = grpOrder ? 23 : 16
           const pillW = Math.min(it.focused ? 260 : 176, Math.max(46, textW + leftPad + 10))
           if (it.compact) {
             ctx.beginPath()
-            ctx.arc(it.ax, it.ay, 3.5, 0, Math.PI * 2)
+            ctx.arc(it.rawAx, it.rawAy, 3.5, 0, Math.PI * 2)
             ctx.fillStyle = it.layer.color
             ctx.fill()
             ctx.lineWidth = 1.5
@@ -1181,6 +1605,60 @@ export function FloorplanCanvas({
           }
           ctx.fillStyle = '#0f172a'
           ctx.fillText(it.label, it.px + leftPad, it.py + pillH / 2 + 0.5, pillW - leftPad - 6)
+          ctx.restore()
+        }
+        ctx.restore()
+      }
+
+      // Draw ordered colored group Data Path curved arrows cleanly between pill boundaries
+      if (groupFlowOverlay.segments.length > 0) {
+        ctx.save()
+        ctx.scale(scale, scale)
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        for (const seg of groupFlowOverlay.segments) {
+          ctx.save()
+          ctx.globalAlpha = seg.dimmed ? 0.22 : 1
+          ctx.strokeStyle = 'rgba(255,255,255,0.92)'
+          ctx.lineWidth = 5.5
+          ctx.beginPath()
+          ctx.moveTo(seg.x1, seg.y1)
+          ctx.quadraticCurveTo(seg.qx, seg.qy, seg.x2, seg.y2)
+          ctx.stroke()
+
+          ctx.strokeStyle = '#0f172a'
+          ctx.lineWidth = 2.4
+          ctx.beginPath()
+          ctx.moveTo(seg.x1, seg.y1)
+          ctx.quadraticCurveTo(seg.qx, seg.qy, seg.x2, seg.y2)
+          ctx.stroke()
+
+          ctx.translate(seg.mx, seg.my)
+          ctx.rotate((seg.angleDeg * Math.PI) / 180)
+          ctx.beginPath()
+          ctx.moveTo(-8, -5.5)
+          ctx.lineTo(5, 0)
+          ctx.lineTo(-8, 5.5)
+          ctx.lineTo(-5, 0)
+          ctx.closePath()
+          ctx.strokeStyle = 'rgba(255,255,255,0.95)'
+          ctx.lineWidth = 2.2
+          ctx.stroke()
+          ctx.fillStyle = '#0f172a'
+          ctx.fill()
+          ctx.restore()
+        }
+        for (const nd of groupFlowOverlay.nodes) {
+          if (nd.hasPill) continue
+          ctx.save()
+          ctx.globalAlpha = nd.dimmed ? 0.25 : 1
+          ctx.beginPath()
+          ctx.arc(nd.sx, nd.sy, 4.2, 0, Math.PI * 2)
+          ctx.fillStyle = nd.color
+          ctx.fill()
+          ctx.lineWidth = 1.8
+          ctx.strokeStyle = '#ffffff'
+          ctx.stroke()
           ctx.restore()
         }
         ctx.restore()
@@ -1296,7 +1774,12 @@ export function FloorplanCanvas({
     if (!canvasHandleRef) return
     canvasHandleRef.current = {
       capture: opts => captureFnRef.current(opts),
-      getViewState: () => ({ ...currentViewStateRef.current, layers: { ...currentViewStateRef.current.layers } }),
+      getViewState: () => ({
+        ...currentViewStateRef.current,
+        layers: { ...currentViewStateRef.current.layers },
+        groupPillOffsets: { ...(currentViewStateRef.current.groupPillOffsets || {}) },
+        groupFlowArcOffsets: { ...(currentViewStateRef.current.groupFlowArcOffsets || {}) },
+      }),
       applyViewState: next => {
         suppressViewSyncRef.current = true
         if (next.layers) setLayers(prev => ({ ...prev, ...next.layers }))
@@ -1310,6 +1793,8 @@ export function FloorplanCanvas({
         if (next.cellOpacity !== undefined) setCellOpacity(next.cellOpacity)
         if (next.cellBlurStrength !== undefined) setCellBlurStrength(next.cellBlurStrength)
         if (next.cellLabelMode !== undefined) setCellLabelMode(next.cellLabelMode)
+        if (next.groupPillOffsets !== undefined) setGroupPillOffsets({ ...next.groupPillOffsets })
+        if (next.groupFlowArcOffsets !== undefined) setGroupFlowArcOffsets({ ...next.groupFlowArcOffsets })
         setHoveredName('')
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
@@ -2962,74 +3447,149 @@ export function FloorplanCanvas({
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
         )}
 
-        {groupFlowOverlay.segments.length > 0 && (
-          <svg
-            className="fp-group-flow-overlay"
-            width={stageSize.w}
-            height={stageSize.h}
-            viewBox={`0 0 ${Math.max(1, stageSize.w)} ${Math.max(1, stageSize.h)}`}
-            aria-hidden="true"
-          >
-            {groupFlowOverlay.segments.map(seg => (
-              <g key={seg.id} opacity={seg.dimmed ? 0.22 : 1}>
-                <line x1={seg.x1} y1={seg.y1} x2={seg.x2} y2={seg.y2} className="fp-gf-halo" />
-                <line x1={seg.x1} y1={seg.y1} x2={seg.x2} y2={seg.y2} className="fp-gf-line" />
-                <g transform={`translate(${seg.mx}, ${seg.my}) rotate(${seg.angleDeg})`}>
-                  <path d="M-8 -5.5 L5 0 L-8 5.5 L-5 0 Z" className="fp-gf-arrow" />
-                </g>
-              </g>
-            ))}
-            {groupFlowOverlay.nodes.map(nd => (
-              <circle
-                key={`gfn-${nd.key}`}
-                cx={nd.sx}
-                cy={nd.sy}
-                r={4.2}
-                fill={nd.color}
-                stroke="#ffffff"
-                strokeWidth={1.8}
-                opacity={nd.dimmed ? 0.25 : 1}
-              />
-            ))}
-          </svg>
-        )}
-
         {cellLabelLayout.items.length > 0 && (
           <div className={`fp-cell-pill-layer${tool !== 'inspect' ? ' is-passthrough' : ''}`}>
-            {cellLabelLayout.items.map(({ key, layer, groupName, memberPaths, label, cellCount, macroCount, areaUm2, focused, hovered: isHov, dimmed, ax, ay, px: lx, py: ly, compact }) => {
-              const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(key) : undefined
+            {cellLabelLayout.items.map(item => {
+              const { key, layer, groupName, isNumOnly, hasManualOffset, memberPaths, label, cellCount, macroCount, areaUm2, focused, hovered: isHov, dimmed, rawAx, rawAy, px: lx, py: ly, compact } = item
+              const grpOrder = groupFlowOverlay.segments.length > 0 || isNumOnly ? groupOrderByKey.get(key) : undefined
+              const isDraggingThis = draggingFlowId === key
               return (
                 <div key={`cell-lbl-${key}`}>
-                  {(compact || isHov) && (
+                  {(compact || isHov || hasManualOffset) && (
                     <span
                       className={`fp-cell-anchor-dot${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
-                      style={{ left: ax, top: ay, color: layer.color }}
+                      style={{ left: rawAx, top: rawAy, color: layer.color }}
                       aria-hidden="true"
                     />
                   )}
                   <button
                     type="button"
-                    className={`fp-cell-pill fp-mod-marker${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
-                    style={{ left: lx, top: ly, borderLeftColor: layer.color, ...(focused ? { borderColor: layer.color } : {}) }}
+                    className={`fp-cell-pill fp-mod-marker${isNumOnly ? ' is-num-only' : ''}${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
+                    style={isNumOnly
+                      ? { left: lx, top: ly, background: layer.color }
+                      : { left: lx, top: ly, borderLeftColor: layer.color, ...(focused ? { borderColor: layer.color } : {}) }}
                     title={groupName
-                      ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조/해제)`
-                      : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조/해제)`}
-                    onMouseDown={e => e.stopPropagation()}
+                      ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조 · 드래그: 위치 조정${hasManualOffset ? ' · 더블클릭: 원위치' : ''})`
+                      : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조 · 드래그: 위치 조정)`}
+                    onMouseDown={e => startPillDrag(e, item)}
+                    onDoubleClick={e => {
+                      e.stopPropagation()
+                      if (!hasManualOffset) return
+                      setGroupPillOffsets(prev => {
+                        const next = { ...prev }
+                        delete next[key]
+                        return next
+                      })
+                    }}
                     onMouseEnter={() => setHoveredModule(key)}
                     onMouseLeave={() => setHoveredModule(prev => (prev === key ? '' : prev))}
-                    onClick={() => onFocusModule(key === selectedModule && cellLegendItems.length > 1 ? '' : key)}
+                    onClick={() => {
+                      if (flowDragMovedRef.current) {
+                        flowDragMovedRef.current = false
+                        return
+                      }
+                      onFocusModule(key === selectedModule && cellLegendItems.length > 1 ? '' : key)
+                    }}
                   >
-                    {grpOrder ? (
-                      <em className="fp-cell-pill-order" style={{ background: layer.color }}>{grpOrder}</em>
+                    {isNumOnly && grpOrder ? (
+                      <span>{grpOrder}</span>
                     ) : (
-                      <i style={{ background: layer.color }} aria-hidden="true" />
+                      <>
+                        {grpOrder ? (
+                          <em className="fp-cell-pill-order" style={{ background: layer.color }}>{grpOrder}</em>
+                        ) : (
+                          <i style={{ background: layer.color }} aria-hidden="true" />
+                        )}
+                        <span>{label}</span>
+                      </>
                     )}
-                    <span>{label}</span>
                   </button>
                 </div>
               )
             })}
           </div>
+        )}
+
+        {(groupFlowOverlay.segments.length > 0 || cellLabelLayout.items.some(it => it.hasManualOffset)) && (
+          <svg
+            className="fp-group-flow-overlay"
+            width={stageSize.w}
+            height={stageSize.h}
+            viewBox={`0 0 ${Math.max(1, stageSize.w)} ${Math.max(1, stageSize.h)}`}
+            aria-label="그룹 순서 Data Path 화살표"
+          >
+            {/* Subtle dashed tether showing physical centroid when user dragged a pill away */}
+            {cellLabelLayout.items.map(it => {
+              if (!it.hasManualOffset) return null
+              const cx = it.px + it.pillW * 0.5
+              const cy = it.py + it.pillH * 0.5
+              if (Math.hypot(cx - it.rawAx, cy - it.rawAy) <= 12) return null
+              return (
+                <line
+                  key={`tether-${it.key}`}
+                  x1={it.rawAx}
+                  y1={it.rawAy}
+                  x2={cx}
+                  y2={cy}
+                  className="fp-gf-tether"
+                  stroke={it.layer.color}
+                  opacity={it.dimmed ? 0.15 : 0.45}
+                />
+              )
+            })}
+
+            {groupFlowOverlay.segments.map(seg => {
+              const d = `M ${seg.x1} ${seg.y1} Q ${seg.qx} ${seg.qy} ${seg.x2} ${seg.y2}`
+              const isDrag = draggingFlowId === seg.id
+              return (
+                <g
+                  key={seg.id}
+                  className={`fp-gf-seg${seg.highlighted ? ' is-highlighted' : ''}${isDrag ? ' is-dragging' : ''}`}
+                  opacity={seg.dimmed ? 0.22 : 1}
+                >
+                  <path d={d} className="fp-gf-halo" />
+                  <path d={d} className="fp-gf-line" />
+                  <g
+                    className={`fp-gf-handle${tool === 'inspect' ? ' is-interactive' : ''}${seg.isManual ? ' is-manual' : ''}`}
+                    transform={`translate(${seg.mx}, ${seg.my})`}
+                    onMouseDown={e => startArcDrag(e, seg)}
+                    onMouseEnter={() => setHoveredFlowSegId(seg.id)}
+                    onMouseLeave={() => setHoveredFlowSegId(prev => (prev === seg.id ? '' : prev))}
+                    onDoubleClick={e => {
+                      e.stopPropagation()
+                      if (!seg.isManual) return
+                      setGroupFlowArcOffsets(prev => {
+                        const next = { ...prev }
+                        delete next[seg.id]
+                        return next
+                      })
+                    }}
+                  >
+                    <title>드래그하여 화살표 곡선 위치 조정{seg.isManual ? ' · 더블클릭으로 자동 경로 복원' : ''}</title>
+                    <circle r={12} className="fp-gf-hit" />
+                    <circle r={8.5} className="fp-gf-ring" />
+                    <g transform={`rotate(${seg.angleDeg})`}>
+                      <path d="M-8 -5.5 L5 0 L-8 5.5 L-5 0 Z" className="fp-gf-arrow" />
+                    </g>
+                  </g>
+                </g>
+              )
+            })}
+            {groupFlowOverlay.nodes.map(nd => (
+              !nd.hasPill ? (
+                <circle
+                  key={`gfn-${nd.key}`}
+                  cx={nd.sx}
+                  cy={nd.sy}
+                  r={4.2}
+                  fill={nd.color}
+                  stroke="#ffffff"
+                  strokeWidth={1.8}
+                  opacity={nd.dimmed ? 0.25 : 1}
+                />
+              ) : null
+            ))}
+          </svg>
         )}
 
         <canvas
@@ -3112,8 +3672,9 @@ export function FloorplanCanvas({
                 <span>Instance <b>{cellLegendItems.length}</b></span>
                 <div className="fp-label-seg" role="group" aria-label="도면 라벨 표시 모드">
                   {([
-                    ['auto', '자동', '겹치지 않는 라벨만 실제 셀 중심에 직접 표시 (줌인 시 자동 추가)'],
-                    ['focus', '선택', '선택하거나 마우스를 올린 Instance 라벨만 표시'],
+                    ['auto', '자동', '겹치지 않는 라벨을 실제 셀 중심에 표시 (드래그로 위치 미세 조정)'],
+                    ['number', '번호', '그룹을 컴팩트 원형 번호(①②③)로만 표시해 근접 화살표 시야 확보'],
+                    ['focus', '선택', '선택하거나 마우스를 올린 항목 라벨만 표시'],
                     ['off', '끔', '도면 라벨 숨김'],
                   ] as const).map(([mode, text, tip]) => (
                     <button
@@ -3155,6 +3716,12 @@ export function FloorplanCanvas({
                   <b>{cellBlurStrength <= 0.01 ? '끔' : `${Math.round(cellBlurStrength * 100)}%`}</b>
                 </label>
               </div>
+              {hasCustomFlowOffsets && (
+                <div className="fp-legend-reset-bar">
+                  <span>라벨·화살표 수동 조정됨</span>
+                  <button type="button" onClick={resetAllFlowOffsets}>위치 초기화</button>
+                </div>
+              )}
               {cellLabelMode === 'auto' && cellLabelLayout.hiddenCount > 0 && (
                 <div className="fp-legend-cull-note">겹치는 라벨 {cellLabelLayout.hiddenCount}개 생략 · 줌인 또는 항목 hover 시 표시</div>
               )}
