@@ -88,6 +88,8 @@ interface FloorplanInspectorProps {
   onAhbSramListChange?: (list: AhbSramEntry[]) => void
   highlightAhbOnCanvas?: boolean
   onHighlightAhbOnCanvasChange?: (on: boolean) => void
+  activeChecklistItemId?: string
+  onActivateChecklistItem?: (itemId: string, itemNumber: number, itemTitle: string) => void
   onSaveReview: () => Promise<void>
   checklistCaptures?: CapturedCanvasSnapshot[]
   onCaptureForChecklist?: (itemId: string, itemTitle: string) => Promise<void>
@@ -99,6 +101,14 @@ interface FloorplanInspectorProps {
 }
 
 const ALL_ORIENTS: Orient[] = ['N', 'FN', 'S', 'FS', 'W', 'E', 'FW', 'FE']
+
+const CHECKLIST_PRESET_LABEL: Record<string, string> = {
+  chk_data_chain_mem: 'Data Memory · Data-path',
+  chk_bist_group_mem: 'Memory BIST Group',
+  chk_cmu_clock_skew: 'CMU · Clock 배치',
+  chk_async_ahb_sram: 'Async Bridge · AHB SRAM',
+  chk_macro_screenshots: 'Hard Macro 전체 위치',
+}
 
 const KIND_LABELS: Record<MacroBox['kind'], string> = {
   sram: 'SRAM',
@@ -164,6 +174,8 @@ export function FloorplanInspector({
   onAhbSramListChange,
   highlightAhbOnCanvas = false,
   onHighlightAhbOnCanvasChange,
+  activeChecklistItemId = '',
+  onActivateChecklistItem,
   onSaveReview,
   checklistCaptures = [],
   onCaptureForChecklist,
@@ -981,7 +993,7 @@ export function FloorplanInspector({
             <div className="fp-card-head">
               <div>
                 <h4>Confluence 작성 체크리스트 ({activeItems.filter(i => { const c = verdictMap.get(i.id); return c && (c.verdict !== 'PENDING' || c.comment.trim()); }).length}/{activeItems.length})</h4>
-                <small className="fp-card-sub">각 항목에 작성한 판정·근거·첨부 도면이 Confluence 페이지 섹션으로 자동 구성됩니다.</small>
+                <small className="fp-card-sub">카드를 누르면 해당 항목의 스크린샷 뷰로 도면이 자동 전환됩니다. 각 항목에 1장 이상 스크린샷을 첨부해 Confluence 페이지로 내보내세요.</small>
               </div>
               <div className="fp-row-btns">
                 {canWrite && (
@@ -1060,6 +1072,8 @@ export function FloorplanInspector({
                 const itemSnaps = checklistCaptures.filter(s => s.checklist_item_id === item.id)
                 const isAhbItem = item.id === AHB_CHECKLIST_ITEM_ID
                 const isMacroShotItem = item.id === MACRO_SCREENSHOT_CHECKLIST_ITEM_ID
+                const isActiveCard = activeChecklistItemId === item.id
+                const presetLabel = CHECKLIST_PRESET_LABEL[item.id] || '기본 도면 뷰'
                 const allMacros = liveSandbox?.effectiveMacros || []
                 const macroByInst = new Map(allMacros.map(m => [m.inst_name, m]))
                 const macroByShort = new Map(allMacros.map(m => [m.inst_name.split('/').pop() || m.inst_name, m]))
@@ -1070,11 +1084,35 @@ export function FloorplanInspector({
                 ]
                 const attrDetectedAhb = isAhbItem ? detectAhbSramsFromScene(scene).filter(e => !existingAhbSet.has(e.inst_name)) : []
                 return (
-                  <div key={item.id} className={`fp-check-item${!included ? ' is-excluded' : ''}`}>
+                  <div
+                    key={item.id}
+                    className={`fp-check-item${!included ? ' is-excluded' : ''}${isActiveCard ? ' is-active' : ''}`}
+                    onClick={e => {
+                      if (!onActivateChecklistItem) return
+                      const tag = (e.target as HTMLElement | null)?.closest('button, input, textarea, select, label')
+                      if (tag) return
+                      if (!isActiveCard) onActivateChecklistItem(item.id, idx + 1, item.title)
+                    }}
+                  >
                     <div className="fp-check-top">
                       <div>
                         <strong>{idx + 1}. {item.title}</strong>
                         {item.description && <small>{item.description}</small>}
+                        <div className="fp-chk-preset-row">
+                          {onActivateChecklistItem && (
+                            <button
+                              type="button"
+                              className={`fp-chk-preset-btn${isActiveCard ? ' is-active' : ''}`}
+                              title="도면 뷰어를 이 체크리스트 항목의 스크린샷 구성으로 전환합니다"
+                              onClick={() => onActivateChecklistItem(item.id, idx + 1, item.title)}
+                            >
+                              {isActiveCard ? `뷰 활성 · ${presetLabel}` : `뷰 전환 · ${presetLabel}`}
+                            </button>
+                          )}
+                          <span className={`fp-pill ${itemSnaps.length > 0 ? 'is-ok' : ''}`}>
+                            스크린샷 {itemSnaps.length}장
+                          </span>
+                        </div>
                       </div>
                       <select
                         value={v}
@@ -1117,10 +1155,10 @@ export function FloorplanInspector({
                               className={`fp-chip-toggle${highlightAhbOnCanvas ? ' is-on' : ''}`}
                               aria-pressed={highlightAhbOnCanvas}
                               disabled={ahbSramList.length === 0}
-                              title="등록된 AHB Access 필요 SRAM을 도면에서 보라색 AHB 배지로 강조 표시합니다"
+                              title="등록된 AHB Access Memory의 외곽선을 보라색으로 색칠하고 상단에 단일 통합 라벨을 표시합니다"
                               onClick={() => onHighlightAhbOnCanvasChange(!highlightAhbOnCanvas)}
                             >
-                              도면 강조
+                              AHB 외곽선 강조
                             </button>
                           )}
                         </div>

@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useAtlas } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
-import { FloorplanCanvas, type CanvasCaptureFn, type CanvasTool } from './FloorplanCanvas'
+import { FloorplanCanvas, type ActiveChecklistPreset, type CanvasCaptureFn, type CanvasTool } from './FloorplanCanvas'
 import { FloorplanInspector } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
@@ -81,6 +81,7 @@ export default function FloorplanReviewPage() {
   const [datapaths, setDatapaths] = useState<DatapathFlow[]>([])
   const [ahbSramList, setAhbSramList] = useState<AhbSramEntry[]>([])
   const [highlightAhbOnCanvas, setHighlightAhbOnCanvas] = useState(false)
+  const [activeChecklistPreset, setActiveChecklistPreset] = useState<ActiveChecklistPreset | null>(null)
   const [onlyChangedTcl, setOnlyChangedTcl] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
   const [checklistCaptures, setChecklistCaptures] = useState<CapturedCanvasSnapshot[]>([])
@@ -142,6 +143,7 @@ export default function FloorplanReviewPage() {
     setDatapaths(d.review.datapaths || [])
     setAhbSramList(d.review.ahb_sram_list || [])
     setHighlightAhbOnCanvas(false)
+    setActiveChecklistPreset(null)
     if (d.metrics?.upload_id && !selectedUploadId) setSelectedUploadId(d.metrics.upload_id)
   }, [auth.request, atlas.demo, atlas.catalog, compareFpId, selectedUploadId, project?.process])
 
@@ -361,18 +363,159 @@ export default function FloorplanReviewPage() {
     })
   }, [memoryGrouping, detail?.scene, overrides])
 
+  function findMatchingInstancePaths(pattern: RegExp): string[] {
+    const out: string[] = []
+    if (cellPackStore) {
+      const visit = (nodes: typeof cellPackStore.treeRoots) => {
+        for (const n of nodes) {
+          if (pattern.test(n.node.path) || pattern.test(n.node.name)) {
+            out.push(n.node.path)
+            if (out.length >= 4) return
+          } else if (n.children.length) {
+            visit(n.children)
+          }
+        }
+      }
+      visit(cellPackStore.treeRoots)
+    }
+    if (!out.length && detail?.scene?.module_regions?.length) {
+      for (const mr of detail.scene.module_regions) {
+        if (pattern.test(mr.hier_path)) {
+          out.push(mr.hier_path)
+          if (out.length >= 4) break
+        }
+      }
+    }
+    return out
+  }
+
+  function handleActivateChecklistItem(itemId: string, itemNumber: number, itemTitle: string) {
+    const sc = detail?.scene
+    setTool('inspect')
+    setSelectedSet(new Set())
+    setSelectedBistGroup('')
+    setSelectedModule('')
+
+    if (itemId === 'chk_data_chain_mem') {
+      setColorBy(memoryGrouping && sc?.macros.some(m => m.kind === 'sram') ? 'memgroup' : 'kind')
+      setHighlightAhbOnCanvas(false)
+      setModuleLayers([])
+      setSelectedInst('')
+      setActiveChecklistPreset(prev => ({
+        seq: (prev?.seq || 0) + 1,
+        itemId,
+        itemNumber,
+        itemTitle,
+        presetLabel: 'Data Memory · Data-path',
+        layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
+        resetView: true,
+      }))
+      return
+    }
+
+    if (itemId === 'chk_bist_group_mem') {
+      setColorBy(sc?.bist_summary?.length ? 'bist' : 'kind')
+      setHighlightAhbOnCanvas(false)
+      setModuleLayers([])
+      setSelectedInst('')
+      setActiveChecklistPreset(prev => ({
+        seq: (prev?.seq || 0) + 1,
+        itemId,
+        itemNumber,
+        itemTitle,
+        presetLabel: 'Memory BIST Group',
+        layers: { density: false, halo: false, notches: true, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
+        resetView: true,
+      }))
+      return
+    }
+
+    if (itemId === 'chk_cmu_clock_skew') {
+      setColorBy('kind')
+      setHighlightAhbOnCanvas(false)
+      const cmuPaths = findMatchingInstancePaths(/(?:^|\/|_)(?:cmu|clk|clock|pll|cgm|rcc)(?:$|\/|_|\d)/i)
+      if (cmuPaths.length) {
+        setModuleLayers(cmuPaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })))
+        setSelectedInst('')
+      } else {
+        setModuleLayers([])
+        const clkMacro = sc?.macros.find(m => /(?:cmu|clk|clock|pll|osc)/i.test(m.inst_name) || /(?:cmu|clk|clock|pll|osc)/i.test(m.master))
+        setSelectedInst(clkMacro?.inst_name || '')
+      }
+      setActiveChecklistPreset(prev => ({
+        seq: (prev?.seq || 0) + 1,
+        itemId,
+        itemNumber,
+        itemTitle,
+        presetLabel: 'CMU · Clock 배치',
+        layers: { density: false, halo: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        resetView: true,
+      }))
+      return
+    }
+
+    if (itemId === 'chk_async_ahb_sram') {
+      setColorBy('kind')
+      setHighlightAhbOnCanvas(true)
+      setSelectedInst('')
+      const bridgePaths = findMatchingInstancePaths(/(?:^|\/|_)(?:async|bridge|ahb|apb|bus|csr|xbar)(?:$|\/|_|\d)/i)
+      setModuleLayers(bridgePaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })))
+      setActiveChecklistPreset(prev => ({
+        seq: (prev?.seq || 0) + 1,
+        itemId,
+        itemNumber,
+        itemTitle,
+        presetLabel: 'Async Bridge · AHB SRAM',
+        layers: { density: false, halo: false, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        resetView: true,
+      }))
+      return
+    }
+
+    if (itemId === 'chk_macro_screenshots') {
+      setColorBy('kind')
+      setHighlightAhbOnCanvas(false)
+      setModuleLayers([])
+      setSelectedInst('')
+      setActiveChecklistPreset(prev => ({
+        seq: (prev?.seq || 0) + 1,
+        itemId,
+        itemNumber,
+        itemTitle,
+        presetLabel: 'Hard Macro 전체 위치',
+        layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        resetView: true,
+      }))
+      return
+    }
+
+    setColorBy('kind')
+    setHighlightAhbOnCanvas(false)
+    setSelectedInst('')
+    setActiveChecklistPreset(prev => ({
+      seq: (prev?.seq || 0) + 1,
+      itemId,
+      itemNumber,
+      itemTitle,
+      presetLabel: '도면 캡처 뷰',
+      layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+      resetView: true,
+    }))
+  }
+
   async function handleCaptureForChecklist(itemId: string, itemTitle: string) {
     const fn = canvasCaptureRef.current
     if (!fn) return
     const safeId = itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)
+    const seqNo = checklistCaptures.filter(s => s.checklist_item_id === itemId).length + 1
     const snap = await fn({
-      filename: `fp_chk_${safeId}.png`,
-      caption: `[체크리스트] ${itemTitle}`,
+      filename: `fp_chk_${safeId}_${String(seqNo).padStart(2, '0')}.png`,
+      caption: seqNo > 1 ? `${itemTitle} (#${seqNo})` : itemTitle,
       checklistItemId: itemId,
     })
     if (snap) {
-      setChecklistCaptures(prev => [...prev.slice(-10), snap])
-      setNotice(`'${itemTitle}' 항목에 현재 도면 캡처를 첨부했습니다.`)
+      setChecklistCaptures(prev => [...prev.slice(-23), snap])
+      setNotice(`'${itemTitle}' 항목에 스크린샷 #${seqNo}을 첨부했습니다.`)
     }
   }
 
@@ -479,6 +622,13 @@ export default function FloorplanReviewPage() {
             compareScene={detail.compare_scene}
             cellPackStore={cellPackStore}
             captureRef={canvasCaptureRef}
+            activeChecklistPreset={activeChecklistPreset}
+            onCaptureActiveChecklist={
+              activeChecklistPreset
+                ? () => handleCaptureForChecklist(activeChecklistPreset.itemId, activeChecklistPreset.itemTitle)
+                : undefined
+            }
+            onClearChecklistPreset={() => setActiveChecklistPreset(null)}
             tool={tool}
             onToolChange={setTool}
             selectedInst={selectedInst}
@@ -553,6 +703,8 @@ export default function FloorplanReviewPage() {
             onAhbSramListChange={setAhbSramList}
             highlightAhbOnCanvas={highlightAhbOnCanvas}
             onHighlightAhbOnCanvasChange={setHighlightAhbOnCanvas}
+            activeChecklistItemId={activeChecklistPreset?.itemId || ''}
+            onActivateChecklistItem={handleActivateChecklistItem}
             onSaveReview={handleSaveReview}
             checklistCaptures={checklistCaptures}
             onCaptureForChecklist={handleCaptureForChecklist}

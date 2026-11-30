@@ -9,6 +9,7 @@ import {
   AlignStartHorizontal,
   AlignStartVertical,
   AlignVerticalDistributeStart,
+  Camera,
   Check,
   ChevronDown,
   Download,
@@ -68,6 +69,17 @@ import { CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } f
 import { isMemory, memoryGroupStats, UNGROUPED_LABEL, type ColorBy, type MemoryGrouping } from './memoryGroups'
 
 export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
+export type CanvasLayerKey = 'density' | 'halo' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
+
+export interface ActiveChecklistPreset {
+  seq: number
+  itemId: string
+  itemNumber: number
+  itemTitle: string
+  presetLabel: string
+  layers: Partial<Record<CanvasLayerKey, boolean>>
+  resetView?: boolean
+}
 
 export type CanvasCaptureFn = (opts?: {
   filename?: string
@@ -80,6 +92,9 @@ interface FloorplanCanvasProps {
   compareScene: FloorplanScene | null
   cellPackStore?: CellPackStore | null
   captureRef?: MutableRefObject<CanvasCaptureFn | null>
+  activeChecklistPreset?: ActiveChecklistPreset | null
+  onCaptureActiveChecklist?: () => Promise<void>
+  onClearChecklistPreset?: () => void
   tool: CanvasTool
   onToolChange: (tool: CanvasTool) => void
   selectedInst: string
@@ -260,6 +275,9 @@ export function FloorplanCanvas({
   compareScene,
   cellPackStore = null,
   captureRef,
+  activeChecklistPreset = null,
+  onCaptureActiveChecklist,
+  onClearChecklistPreset,
   tool,
   onToolChange,
   selectedInst,
@@ -340,6 +358,14 @@ export function FloorplanCanvas({
     setHistTick(t => t + 1)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- history restarts with the scene only
   }, [scene.design_name, scene.fp_ver])
+
+  useEffect(() => {
+    if (!activeChecklistPreset) return
+    setLayers(prev => ({ ...prev, ...activeChecklistPreset.layers }))
+    if (activeChecklistPreset.resetView) setView({ zoom: 1, panX: 0, panY: 0 })
+    setHoveredName('')
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- apply preset only when preset seq increments
+  }, [activeChecklistPreset?.seq])
 
   useEffect(() => {
     if (hoveredModule && !moduleLayers.some(l => l.path === hoveredModule)) {
@@ -723,7 +749,7 @@ export function FloorplanCanvas({
       .fp-mod-marker circle{fill:currentColor;stroke:var(--fp-die);stroke-width:1.5;}
       .fp-mod-marker text{font-family:monospace;font-size:11.5px;font-weight:600;fill:currentColor;paint-order:stroke;stroke:var(--fp-die);stroke-width:3px;stroke-linejoin:round;}
       .fp-selection>rect,.fp-selection>polygon{fill:none;stroke:var(--fp-select);} .fp-handle{fill:var(--fp-die);stroke:var(--fp-select);stroke-width:1.25;}
-      .fp-ahb-ring{fill:none;stroke:#7c3aed;} .fp-ahb-tag rect{fill:#7c3aed;} .fp-ahb-tag text{font-family:monospace;font-size:10px;font-weight:700;fill:#ffffff;}
+      .fp-ahb-unified-label>rect:first-child{fill:var(--fp-die);stroke:#7c3aed;stroke-width:1.5;} .fp-ahb-unified-label .fp-ahb-swatch{fill:#7c3aed22;stroke:#7c3aed;stroke-width:2;} .fp-ahb-unified-label text{font-family:monospace;font-size:11px;font-weight:700;fill:#5b21b6;}
       .fp-lock-badge>rect:first-child{fill:var(--fp-locked);} .fp-lock-badge path{fill:none;stroke:var(--fp-die);stroke-width:1.4;} .fp-lock-badge .fp-lock-body{fill:var(--fp-die);}`
 
     const clone = svg.cloneNode(true) as SVGSVGElement
@@ -1486,7 +1512,21 @@ export function FloorplanCanvas({
     URL.revokeObjectURL(a.href)
   }
 
+  const matchedAhbCount = useMemo(() => {
+    if (!ahbHighlightInsts || ahbHighlightInsts.size === 0) return 0
+    let count = 0
+    for (const m of sandbox.effectiveMacros) {
+      const sn = m.inst_name.split('/').pop() || m.inst_name
+      if (ahbHighlightInsts.has(m.inst_name) || ahbHighlightInsts.has(sn)) count++
+    }
+    return count
+  }, [ahbHighlightInsts, sandbox.effectiveMacros])
+
   const hovered = hoveredName ? sandbox.effectiveMacros.find(m => m.inst_name === hoveredName) : undefined
+  const hoveredIsAhb = Boolean(
+    hovered && ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
+    (ahbHighlightInsts.has(hovered.inst_name) || ahbHighlightInsts.has(hovered.inst_name.split('/').pop() || hovered.inst_name)),
+  )
   const layerItems = compareScene ? [...LAYER_ITEMS, { key: 'diffOverlay' as const, label: `이전 버전 윤곽 (${compareScene.fp_ver})` }] : LAYER_ITEMS
   const layersOn = layerItems.filter(item => layers[item.key]).length
   const hasWarnings = sandbox.outOfBounds.size > 0 || sandbox.overlapping.size > 0
@@ -1558,6 +1598,23 @@ export function FloorplanCanvas({
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
+
+        {activeChecklistPreset && (
+          <div className="fp-preset-chip" title={`체크리스트 ${activeChecklistPreset.itemNumber}번 (${activeChecklistPreset.itemTitle}) 스크린샷 뷰`}>
+            <span className="fp-preset-dot" aria-hidden="true" />
+            <span><strong>#{activeChecklistPreset.itemNumber}</strong> {activeChecklistPreset.presetLabel}</span>
+            {onCaptureActiveChecklist && (
+              <button type="button" className="fp-preset-cap" onClick={() => void onCaptureActiveChecklist()}>
+                <Camera size={12} aria-hidden="true" />이 항목에 캡처
+              </button>
+            )}
+            {onClearChecklistPreset && (
+              <button type="button" className="fp-preset-x" aria-label="체크리스트 뷰 닫기" onClick={onClearChecklistPreset}>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
 
         {compareScene && layers.diffOverlay && (
           <span className="fp-compare-note"><i aria-hidden="true" />{compareScene.fp_ver} 윤곽 비교 중</span>
@@ -1734,6 +1791,13 @@ export function FloorplanCanvas({
                 {scene.design_name}<tspan dx={8} className="fp-die-sub">{scene.fp_ver}</tspan>
               </text>
             </g>
+            {matchedAhbCount > 0 && (
+              <g transform={screen((x0 + x1) * 0.5, -y1)} className="fp-ahb-unified-label">
+                <rect x={-96} y={-25} width={192} height={20} rx={5} />
+                <rect x={-86} y={-20} width={10} height={10} rx={2} className="fp-ahb-swatch" />
+                <text x={-70} y={-11}>AHB Access Memory ({matchedAhbCount})</text>
+              </g>
+            )}
             <g transform={screen(x1, -y1)}>
               <text x={0} y={-10} textAnchor="end" className="fp-coord">{formatUm(x1)}, {formatUm(y1)}</text>
             </g>
@@ -1926,13 +1990,26 @@ export function FloorplanCanvas({
               : colorBy === 'memgroup' && isMemory(m) && memGroupId
                 ? memoryColor.get(memGroupId)
                 : undefined
+            const shortName = m.inst_name.split('/').pop() || m.inst_name
+            const isAhbHighlighted = Boolean(
+              ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
+              (ahbHighlightInsts.has(m.inst_name) || ahbHighlightInsts.has(shortName)),
+            )
             const accentCol = modLayer ? modLayer.color : bCol
-            const line = hasCollision ? 'var(--fp-danger)' : m.locked ? 'var(--fp-locked)' : accentCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
+            const line = hasCollision
+              ? 'var(--fp-danger)'
+              : isAhbHighlighted
+                ? '#7c3aed'
+                : m.locked
+                  ? 'var(--fp-locked)'
+                  : accentCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
             const fill = modLayer
               ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
               : bCol
                 ? `${bCol}1f`
-                : `var(--fp-${kind}-fill)`
+                : isAhbHighlighted
+                  ? '#7c3aed18'
+                  : `var(--fp-${kind}-fill)`
             const [hl, hb, hr, ht] = m.halo_um
             const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
             const haloPoints = isPoly && worldPoly && hasHalo
@@ -1959,22 +2036,24 @@ export function FloorplanCanvas({
             const notch = Math.min(px(10), Math.min(ow, oh) * 0.3)
             const ncx = p1UmX
             const ncy = -p1UmY
-            const shortName = m.inst_name.split('/').pop() || m.inst_name
             const [labX0, labY0, labX1, labY1] = worldPoly ? largestInteriorRect(worldPoly) : [m.llx, m.lly, m.llx + ow, m.lly + oh]
             const labWPx = (labX1 - labX0) / k
             const labHPx = (labY1 - labY0) / k
             const showName = layers.labels && labWPx > 44 && labHPx > 20
             const showMaster = showName && labHPx > 40
-            const strokePx = isSelected || isBistFocused || isModFocused ? 2 : isHovered ? 1.75 : m.changed ? 1.5 : modLayer ? 1.35 : 1
+            const strokePx = isAhbHighlighted
+              ? 2.75
+              : isSelected || isBistFocused || isModFocused
+                ? 2
+                : isHovered
+                  ? 1.75
+                  : m.changed
+                    ? 1.5
+                    : modLayer
+                      ? 1.35
+                      : 1
             const selPolyPoints = isSelected && worldPoly
               ? offsetPolygonHalo(worldPoly, [px(3), px(3), px(3), px(3)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
-              : ''
-            const isAhbHighlighted = Boolean(
-              ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
-              (ahbHighlightInsts.has(m.inst_name) || ahbHighlightInsts.has(shortName)),
-            )
-            const ahbPolyPoints = isAhbHighlighted && worldPoly
-              ? offsetPolygonHalo(worldPoly, [px(3.5), px(3.5), px(3.5), px(3.5)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
               : ''
 
             return (
@@ -2065,19 +2144,6 @@ export function FloorplanCanvas({
                     <rect x={-19} y={4} width={15} height={15} rx={3} />
                     <path d="M-14.5 10.5V8.8a2 2 0 0 1 4 0v1.7" />
                     <rect x={-15.75} y={10.5} width={6.5} height={5} rx={1} className="fp-lock-body" />
-                  </g>
-                )}
-                {isAhbHighlighted && (
-                  <g pointerEvents="none">
-                    {isPoly ? (
-                      <polygon points={ahbPolyPoints} className="fp-ahb-ring" strokeWidth={px(2)} strokeDasharray={`${px(5)} ${px(2.5)}`} strokeLinejoin="miter" />
-                    ) : (
-                      <rect x={rx - px(3.5)} y={ry - px(3.5)} width={ow + px(7)} height={oh + px(7)} className="fp-ahb-ring" strokeWidth={px(2)} strokeDasharray={`${px(5)} ${px(2.5)}`} />
-                    )}
-                    <g transform={screen(labX0, -labY1)} className="fp-ahb-tag">
-                      <rect x={4} y={-14} width={30} height={14} rx={3} />
-                      <text x={19} y={-4} textAnchor="middle">AHB</text>
-                    </g>
                   </g>
                 )}
                 {isSelected && (
@@ -2326,6 +2392,7 @@ export function FloorplanCanvas({
           <div ref={popoverRef} className="fp-macro-popover" role="tooltip">
             <div className="fp-pop-head">
               <span className={`fp-kind-tag kind-${hovered.kind}`}>{KIND_LABEL[hovered.kind] || hovered.kind}</span>
+              {hoveredIsAhb && <span className="fp-pop-flag is-ahb">AHB Access</span>}
               {hovered.locked && <span className="fp-pop-flag is-locked"><Lock size={11} aria-hidden="true" />잠금</span>}
               {hovered.changed && <span className="fp-pop-flag is-changed">Δ 변경</span>}
             </div>

@@ -147,8 +147,9 @@ export function ConfluencePublishDialog({
     const included = mergedChecklist.filter(r => r.include_in_export !== false)
     const filled = included.filter(r => r.verdict !== 'PENDING' || r.comment.trim().length > 0).length
     const pending = included.filter(r => r.verdict === 'PENDING').length
-    return { total: included.length, filled, pending }
-  }, [mergedChecklist])
+    const withShot = included.filter(r => checklistCaptures.some(c => c.checklist_item_id === r.item_id)).length
+    return { total: included.length, filled, pending, withShot, totalShots: checklistCaptures.length }
+  }, [mergedChecklist, checklistCaptures])
 
   useEffect(() => {
     setSpaceKey(activeCfg.space_key || '')
@@ -169,7 +170,7 @@ export function ConfluencePublishDialog({
       .then(snap => {
         if (!cancelled) {
           setLiveCapture(snap)
-          setIncludeLiveCapture(Boolean(snap))
+          setIncludeLiveCapture(Boolean(snap) && checklistCaptures.length === 0)
         }
       })
       .catch(() => {
@@ -345,14 +346,19 @@ export function ConfluencePublishDialog({
             {/* 1. Checklist Review Content Composer */}
             <section className="fp-card">
               <div className="fp-card-head">
-                <h4><FileText size={14} /> 1. 체크리스트 작성 내용 (Confluence 핵심 본문)</h4>
-                <span className={`fp-pill ${checklistStats.pending === 0 ? 'is-ok' : 'is-warn'}`}>
-                  {checklistStats.pending === 0 ? (
-                    <><CheckCircle2 size={12} />전체 판정 완료 ({checklistStats.total}개)</>
-                  ) : (
-                    <>작성 {checklistStats.filled}/{checklistStats.total} · 미검토 {checklistStats.pending}</>
-                  )}
-                </span>
+                <h4><FileText size={14} /> 1. 체크리스트 작성 내용 · 항목별 스크린샷</h4>
+                <div className="fp-row-btns">
+                  <span className={`fp-pill ${checklistStats.withShot === checklistStats.total && checklistStats.total > 0 ? 'is-ok' : 'is-warn'}`}>
+                    스크린샷 {checklistStats.withShot}/{checklistStats.total}항목 ({checklistStats.totalShots}장)
+                  </span>
+                  <span className={`fp-pill ${checklistStats.pending === 0 ? 'is-ok' : 'is-warn'}`}>
+                    {checklistStats.pending === 0 ? (
+                      <><CheckCircle2 size={12} />전체 판정 완료</>
+                    ) : (
+                      <>작성 {checklistStats.filled}/{checklistStats.total}</>
+                    )}
+                  </span>
+                </div>
               </div>
 
               <div className="fp-conf-verdict-row">
@@ -460,7 +466,7 @@ export function ConfluencePublishDialog({
                     checked={includeLiveCapture && Boolean(liveCapture)}
                     onChange={e => setIncludeLiveCapture(e.target.checked)}
                   />
-                  <span><strong>현재 도면 화면 캡처</strong> (셀 뷰 · Instance · Hard Macro 색칠 · 라벨 그대로 포함)</span>
+                  <span><strong>추가 현재 도면 스냅샷 (선택)</strong> (체크리스트 첨부 외 전체 도면 1장 추가 포함)</span>
                 </label>
                 <div className="fp-row-btns">
                   {liveCapture && <small className="fp-muted-note">{fmtKb(liveCapture.byte_length)}</small>}

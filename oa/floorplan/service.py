@@ -170,7 +170,7 @@ class ConfluencePublishOptionsInput(BaseModel):
     proposal_id: UUID | None = None
     extra_artifact_ids: list[UUID] = Field(default_factory=list, max_length=10)
     title_suffix: str = Field(default="", max_length=80)
-    captured_snapshots: list[ConfluenceCapturedSnapshotInput] = Field(default_factory=list, max_length=12)
+    captured_snapshots: list[ConfluenceCapturedSnapshotInput] = Field(default_factory=list, max_length=24)
     live_review: SaveFloorplanReviewInput | None = None
     memory_groups_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
     active_instances_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=60)
