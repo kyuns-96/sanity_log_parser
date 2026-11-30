@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FolderInput, GitBranch, Lock, Pencil, Plus, RotateCcw, Save, Search, Send, Trash2, Unlock, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, FolderInput, GitBranch, Lock, Pencil, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { appUrl } from '@/lib/appUrl'
@@ -28,6 +28,7 @@ import {
   type PlacementProposal,
   type ReviewPin,
 } from './floorplanApi'
+import { DataChainStepWorkbench } from './DataChainStepWorkbench'
 import type { ModuleLayer } from './moduleContours'
 import type { CellPackStore, CellTreeNode } from './cellPack'
 import {
@@ -69,7 +70,9 @@ interface FloorplanInspectorProps {
   onSelectInst: (inst: string) => void
   selectedModule: string
   onSelectModule: (mod: string) => void
+  onFocusModule?: (key: string) => void
   moduleLayers: ModuleLayer[]
+  onModuleLayersChange?: (next: ModuleLayer[]) => void
   onToggleModuleLayer: (path: string) => void
   onClearModuleLayers: () => void
   selectedBistGroup: string
@@ -188,7 +191,9 @@ export function FloorplanInspector({
   onSelectInst,
   selectedModule,
   onSelectModule,
+  onFocusModule,
   moduleLayers,
+  onModuleLayersChange,
   onToggleModuleLayer,
   onClearModuleLayers,
   selectedBistGroup,
@@ -255,6 +260,7 @@ export function FloorplanInspector({
   const [savingRev, setSavingRev] = useState(false)
   const [ahbPasteOpen, setAhbPasteOpen] = useState(false)
   const [ahbPasteText, setAhbPasteText] = useState('')
+  const [wizardStep, setWizardStep] = useState<number | 'summary'>(0)
   const [ctsClockQuery, setCtsClockQuery] = useState('')
   const [ctsExpandedClocks, setCtsExpandedClocks] = useState<Record<number, boolean>>({})
 
@@ -531,6 +537,29 @@ export function FloorplanInspector({
   }, [ctsPackStore, ctsActiveClockIds])
 
   const activeItems = checklistTemplate.filter(i => i.active)
+  const completedCount = activeItems.filter(i => {
+    const c = verdictMap.get(i.id)
+    return Boolean(c && (c.verdict !== 'PENDING' || c.comment.trim()))
+  }).length
+
+  function goToChecklistStep(target: number | 'summary') {
+    setWizardStep(target)
+    if (target === 'summary') return
+    const item = activeItems[target]
+    if (!item || !onSelectChecklistView) return
+    const views = checklistViews[item.id] || []
+    const viewId = (activeChecklistView?.itemId === item.id ? activeChecklistView.viewId : views[0]?.id) || 'v1'
+    onSelectChecklistView(item.id, viewId, target + 1, item.title)
+  }
+
+  // Keep wizard step index valid if template changes
+  const safeWizardStep: number | 'summary' =
+    wizardStep === 'summary'
+      ? 'summary'
+      : activeItems.length === 0
+        ? 'summary'
+        : Math.min(wizardStep, activeItems.length - 1)
+
   const vth = activeMetricSlice.slice?.vth || {}
   const slvt = num(vth.vt_slvt_pct), lvt = num(vth.vt_lvt_pct), rvt = num(vth.vt_rvt_pct), hvt = num(vth.vt_hvt_pct)
   const drv = activeMetricSlice.slice?.drive || {}
@@ -559,8 +588,21 @@ export function FloorplanInspector({
         <button type="button" role="tab" aria-selected={tab === 'metrics'} onClick={() => setTab('metrics')}>
           Area · LVT
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'review'} onClick={() => setTab('review')}>
-          체크리스트 ({activeItems.length})
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'review'}
+          onClick={() => {
+            setTab('review')
+            if (safeWizardStep !== 'summary' && activeItems[safeWizardStep]) {
+              const it = activeItems[safeWizardStep]
+              if (activeChecklistView?.itemId !== it.id) {
+                goToChecklistStep(safeWizardStep)
+              }
+            }
+          }}
+        >
+          체크리스트 ({completedCount}/{activeItems.length})
         </button>
       </div>
 
@@ -1521,171 +1563,89 @@ export function FloorplanInspector({
       )}
 
       {tab === 'review' && (
-        <div className="fp-tab-body">
-          <section className="fp-card">
-            <div className="fp-card-head">
-              <h4>종합 판정 · 코멘트</h4>
-              {canWrite && (
-                <Button
-                  size="sm"
-                  disabled={savingRev}
-                  onClick={async () => {
-                    setSavingRev(true)
-                    try { await onSaveReview() } finally { setSavingRev(false) }
-                  }}
-                >
-                  <Save size={13} />리뷰 저장
-                </Button>
-              )}
-            </div>
-            <div className="fp-verdict-pills">
-              {(['PENDING', 'PASS', 'WARN', 'ACTION'] as const).map(v => (
-                <button
-                  key={v}
-                  type="button"
-                  disabled={!canWrite}
-                  className={`fp-verdict-btn is-${v.toLowerCase()}${overallVerdict === v ? ' is-active' : ''}`}
-                  onClick={() => onOverallVerdictChange(v)}
-                >
-                  {v}
-                </button>
-              ))}
-            </div>
-            <textarea
-              rows={2}
-              disabled={!canWrite}
-              placeholder="종합 리뷰 요약 및 후속 조치 메모"
-              value={summaryNote}
-              onChange={e => onSummaryNoteChange(e.target.value)}
-            />
-          </section>
-
-          <section className="fp-card">
-            <div className="fp-card-head">
-              <div>
-                <h4>Confluence 작성 체크리스트 ({activeItems.filter(i => { const c = verdictMap.get(i.id); return c && (c.verdict !== 'PENDING' || c.comment.trim()); }).length}/{activeItems.length})</h4>
-                <small className="fp-card-sub">카드를 누르면 Cell 뷰어가 해당 스크린샷 뷰로 전환되며 도면 변경이 자동 반영됩니다. Confluence 내보내기 시 모든 뷰가 자동 캡처됩니다.</small>
-              </div>
+        <div className="fp-tab-body fp-wiz-body">
+          {/* Compact Top Stepper */}
+          <section className="fp-card fp-wiz-head-card">
+            <div className="fp-wiz-top-row">
+              <span className="fp-wiz-progress">
+                <strong>체크리스트</strong>
+                <span>{completedCount}/{activeItems.length}</span>
+              </span>
               <div className="fp-row-btns">
-                {canWrite && ctsPackStore && DEFAULT_CTS_CHECKLIST_ITEMS.some(ci => !checklistTemplate.some(t => t.id === ci.id && t.active)) && (
+                {canWrite && (
                   <button
                     type="button"
-                    className="fp-link-btn"
-                    title="Floorplan 체크리스트에 CTS 4항목(Bound 이탈 · Depth 균형 · Clock Routing · Latency/Skew)을 추가합니다"
-                    onClick={() => {
-                      const existingIds = new Set(checklistTemplate.map(t => t.id))
-                      const merged = [
-                        ...checklistTemplate.map(t => (DEFAULT_CTS_CHECKLIST_ITEMS.some(c => c.id === t.id) ? { ...t, active: true } : t)),
-                        ...DEFAULT_CTS_CHECKLIST_ITEMS.filter(c => !existingIds.has(c.id)),
-                      ]
-                      void onSaveChecklistTemplate(merged)
+                    className="fp-wiz-tool-btn"
+                    disabled={savingRev}
+                    title="리뷰 저장"
+                    onClick={async () => {
+                      setSavingRev(true)
+                      try { await onSaveReview() } finally { setSavingRev(false) }
                     }}
                   >
-                    + CTS 항목 추가
+                    <Save size={12} aria-hidden="true" />저장
                   </button>
                 )}
                 {canWrite && (
-                  <button type="button" className="fp-link-btn" onClick={() => setEditingTpl(v => !v)}>
-                    {editingTpl ? '편집 닫기' : '+ 항목 관리'}
+                  <button
+                    type="button"
+                    className={`fp-wiz-tool-btn${editingTpl ? ' is-active' : ''}`}
+                    title="체크리스트 항목 관리"
+                    onClick={() => setEditingTpl(v => !v)}
+                  >
+                    <SlidersHorizontal size={12} aria-hidden="true" />설정
+                  </button>
+                )}
+                {onOpenConfluence && (
+                  <button
+                    type="button"
+                    className="fp-wiz-tool-btn is-accent"
+                    title="Confluence 미리보기 · 내보내기"
+                    onClick={onOpenConfluence}
+                  >
+                    <Send size={12} aria-hidden="true" />내보내기
                   </button>
                 )}
               </div>
             </div>
 
-            {onOpenConfluence && (
-              <div className="fp-chk-export-bar">
-                <span>
-                  {customViews.length > 0 && <>추가 뷰 <b>{customViews.length}</b>장 + </>}
-                  체크리스트 <b>
-                    {activeItems
-                      .filter(i => verdictMap.get(i.id)?.include_in_export !== false)
-                      .reduce((sum, i) => sum + Math.max(1, checklistViews[i.id]?.length || 1), 0)}
-                  </b>장 → 스크린샷 <b>
-                    {customViews.length + activeItems
-                      .filter(i => verdictMap.get(i.id)?.include_in_export !== false)
-                      .reduce((sum, i) => sum + Math.max(1, checklistViews[i.id]?.length || 1), 0)}
-                  </b>장
-                </span>
-                <Button size="sm" variant="outline" onClick={onOpenConfluence}>
-                  <Send size={12} />Confluence 미리보기 · 내보내기
-                </Button>
-              </div>
-            )}
+            {/* 1 -> 2 -> 3 -> ... -> 요약 Stepper */}
+            <div className="fp-wiz-stepper" role="tablist" aria-label="체크리스트 단계">
+              {activeItems.map((item, idx) => {
+                const v = verdictMap.get(item.id)?.verdict || 'PENDING'
+                const isCur = safeWizardStep === idx
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isCur}
+                    title={`${idx + 1}. ${item.title}`}
+                    className={`fp-wiz-step-pill is-v-${v.toLowerCase().replace('/', '')}${isCur ? ' is-current' : ''}`}
+                    onClick={() => goToChecklistStep(idx)}
+                  >
+                    <i className="fp-wiz-vdot" aria-hidden="true" />
+                    <span>{idx + 1}</span>
+                  </button>
+                )
+              })}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={safeWizardStep === 'summary'}
+                title="종합 판정 · Confluence 내보내기"
+                className={`fp-wiz-step-pill is-summary${safeWizardStep === 'summary' ? ' is-current' : ''}`}
+                onClick={() => goToChecklistStep('summary')}
+              >
+                요약
+              </button>
+            </div>
 
-            {onAddCustomView && (
-              <div className={`fp-custom-views-box${activeCustomViewId ? ' is-active' : ''}`}>
-                <div className="fp-card-head">
-                  <span>
-                    <strong>내가 추가한 Floorplan 뷰</strong>{' '}
-                    <span className={`fp-pill ${customViews.length > 0 ? 'is-ok' : ''}`}>{customViews.length}장</span>
-                  </span>
-                  {canWrite && customViews.length < 16 && (
-                    <button
-                      type="button"
-                      className="fp-view-add-btn"
-                      title="현재 Cell 뷰어 화면을 Confluence 최상단 Floorplan 스크린샷으로 추가합니다"
-                      onClick={onAddCustomView}
-                    >
-                      <Plus size={11} />현재 화면 추가
-                    </button>
-                  )}
-                </div>
-                {customViews.length === 0 ? (
-                  <small className="fp-muted-note">원하는 Instance 색칠·확대 화면을 맞춘 뒤 ‘현재 화면 추가’ 또는 상단 ‘+ Confluence 뷰 추가’를 누르면 Confluence 최상단에 스크린샷으로 첨부됩니다.</small>
-                ) : (() => {
-                  const activeCv = customViews.find(v => v.id === activeCustomViewId) || customViews[customViews.length - 1]
-                  return (
-                    <div className="fp-view-strip">
-                      <div className="fp-view-tabs">
-                        {customViews.map((vw, vIdx) => {
-                          const selected = activeCustomViewId === vw.id
-                          return (
-                            <span key={vw.id} className={`fp-view-chip${selected ? ' is-active' : ''}`}>
-                              <button
-                                type="button"
-                                className="fp-view-chip-btn"
-                                title={`${vw.caption} — 클릭 시 Cell 뷰어를 이 뷰로 전환합니다 (${summarizeViewConfig(vw)})`}
-                                onClick={() => onSelectCustomView?.(vw.id)}
-                              >
-                                뷰 {vIdx + 1}
-                              </button>
-                              {canWrite && onRemoveCustomView && (
-                                <button
-                                  type="button"
-                                  className="fp-view-chip-x"
-                                  aria-label={`추가 뷰 ${vIdx + 1} 삭제`}
-                                  onClick={() => onRemoveCustomView(vw.id)}
-                                >
-                                  <X size={10} />
-                                </button>
-                              )}
-                            </span>
-                          )
-                        })}
-                      </div>
-                      {activeCv && (
-                        <div className="fp-view-meta">
-                          <input
-                            type="text"
-                            disabled={!canWrite}
-                            aria-label="추가 Floorplan 뷰 제목"
-                            placeholder="Confluence에 표시될 스크린샷 제목"
-                            value={activeCv.caption}
-                            onChange={e => onUpdateCustomViewCaption?.(activeCv.id, e.target.value)}
-                          />
-                          <small className="fp-muted-note">{summarizeViewConfig(activeCv)}</small>
-                        </div>
-                      )}
-                    </div>
-                  )
-                })()}
-              </div>
-            )}
-
+            {/* Optional collapsible template settings drawer (hidden by default) */}
             {editingTpl && canWrite && (
               <div className="fp-tpl-editor">
                 <div className="fp-dp-row">
-                  <input type="text" placeholder="새 체크리스트 항목명" value={newItemTitle} onChange={e => setNewItemTitle(e.target.value)} />
+                  <input type="text" placeholder="새 항목명" value={newItemTitle} onChange={e => setNewItemTitle(e.target.value)} />
                   <Button
                     size="sm"
                     variant="outline"
@@ -1702,7 +1662,6 @@ export function FloorplanInspector({
                     <Plus size={13} />추가
                   </Button>
                 </div>
-                <input type="text" placeholder="항목 확인 가이드 / 설명 (선택)" value={newItemDesc} onChange={e => setNewItemDesc(e.target.value)} />
                 <div className="fp-tpl-toggle-list">
                   {checklistTemplate.map(item => (
                     <label key={item.id} className="fp-tpl-check">
@@ -1719,353 +1678,508 @@ export function FloorplanInspector({
                   ))}
                 </div>
                 <div className="fp-row-btns">
+                  {ctsPackStore && DEFAULT_CTS_CHECKLIST_ITEMS.some(ci => !checklistTemplate.some(t => t.id === ci.id && t.active)) && (
+                    <button
+                      type="button"
+                      className="fp-link-btn"
+                      onClick={() => {
+                        const existingIds = new Set(checklistTemplate.map(t => t.id))
+                        const merged = [
+                          ...checklistTemplate.map(t => (DEFAULT_CTS_CHECKLIST_ITEMS.some(c => c.id === t.id) ? { ...t, active: true } : t)),
+                          ...DEFAULT_CTS_CHECKLIST_ITEMS.filter(c => !existingIds.has(c.id)),
+                        ]
+                        void onSaveChecklistTemplate(merged)
+                      }}
+                    >
+                      + CTS 4항목 추가
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="fp-link-btn"
                     onClick={() => void onSaveChecklistTemplate((isTop ? DEFAULT_TOP_CHECKLIST_ITEMS : DEFAULT_SUBBLOCK_CHECKLIST_ITEMS).map(x => ({ ...x })))}
                   >
-                    <RotateCcw size={12} /> 최신 Confluence 기본 체크리스트 복원
+                    <RotateCcw size={11} />기본 복원
                   </button>
                 </div>
               </div>
             )}
+          </section>
 
-            <div className="fp-checklist-rows">
-              {activeItems.map((item, idx) => {
-                const cur = verdictMap.get(item.id)
-                const v = cur?.verdict || 'PENDING'
-                const included = cur?.include_in_export !== false
-                const isAhbItem = item.id === AHB_CHECKLIST_ITEM_ID
-                const itemViews = checklistViews[item.id] || []
-                const isActiveCard = activeChecklistView?.itemId === item.id
-                const activeViewObj = (isActiveCard ? itemViews.find(vw => vw.id === activeChecklistView?.viewId) : null) || itemViews[0]
-                const allMacros = liveSandbox?.effectiveMacros || []
-                const macroByInst = new Map(allMacros.map(m => [m.inst_name, m]))
-                const macroByShort = new Map(allMacros.map(m => [m.inst_name.split('/').pop() || m.inst_name, m]))
-                const existingAhbSet = new Set(ahbSramList.map(e => e.inst_name))
-                const candidateMacros = [
-                  ...allMacros.filter(m => m.kind === 'sram' && !existingAhbSet.has(m.inst_name)),
-                  ...allMacros.filter(m => m.kind !== 'sram' && !existingAhbSet.has(m.inst_name)),
-                ]
-                const attrDetectedAhb = isAhbItem ? detectAhbSramsFromScene(scene).filter(e => !existingAhbSet.has(e.inst_name)) : []
-                return (
-                  <div
-                    key={item.id}
-                    className={`fp-check-item${!included ? ' is-excluded' : ''}${isActiveCard ? ' is-active' : ''}`}
-                    onClick={e => {
-                      if (!onSelectChecklistView || !activeViewObj) return
-                      const tag = (e.target as HTMLElement | null)?.closest('button, input, textarea, select, label')
-                      if (tag) return
-                      if (!isActiveCard) onSelectChecklistView(item.id, activeViewObj.id, idx + 1, item.title)
-                    }}
-                  >
-                    <div className="fp-check-top">
-                      <div>
-                        <strong>{idx + 1}. {item.title}</strong>
-                        {item.description && <small>{item.description}</small>}
-                      </div>
-                      <select
-                        value={v}
-                        disabled={!canWrite}
-                        onChange={e => updateChecklistItem(item, { verdict: e.target.value as ChecklistVerdict['verdict'] })}
-                      >
-                        <option value="PENDING">미검토</option>
-                        <option value="PASS">PASS</option>
-                        <option value="WARN">WARN</option>
-                        <option value="ACTION">ACTION</option>
-                        <option value="N/A">N/A</option>
-                      </select>
-                    </div>
-                    <textarea
-                      rows={2}
+          {/* Active Single Step View */}
+          {safeWizardStep !== 'summary' && activeItems[safeWizardStep] ? (() => {
+            const idx = safeWizardStep
+            const item = activeItems[idx]
+            const cur = verdictMap.get(item.id)
+            const v = cur?.verdict || 'PENDING'
+            const included = cur?.include_in_export !== false
+            const isDataChainItem = item.id === 'chk_data_chain_mem'
+            const isAhbItem = item.id === AHB_CHECKLIST_ITEM_ID
+            const itemViews = checklistViews[item.id] || []
+            const isActiveCard = activeChecklistView?.itemId === item.id
+            const activeViewObj = (isActiveCard ? itemViews.find(vw => vw.id === activeChecklistView?.viewId) : null) || itemViews[0]
+            const allMacros = liveSandbox?.effectiveMacros || []
+            const macroByInst = new Map(allMacros.map(m => [m.inst_name, m]))
+            const macroByShort = new Map(allMacros.map(m => [m.inst_name.split('/').pop() || m.inst_name, m]))
+            const existingAhbSet = new Set(ahbSramList.map(e => e.inst_name))
+            const candidateMacros = [
+              ...allMacros.filter(m => m.kind === 'sram' && !existingAhbSet.has(m.inst_name)),
+              ...allMacros.filter(m => m.kind !== 'sram' && !existingAhbSet.has(m.inst_name)),
+            ]
+            const attrDetectedAhb = isAhbItem ? detectAhbSramsFromScene(scene).filter(e => !existingAhbSet.has(e.inst_name)) : []
+            const isLast = idx === activeItems.length - 1
+
+            return (
+              <section className="fp-card fp-wiz-step-card">
+                <div className="fp-wiz-step-head">
+                  <span className="fp-wiz-step-kicker">STEP {idx + 1} / {activeItems.length}</span>
+                  <h4>{item.title}</h4>
+                </div>
+
+                {/* 1-click Segmented Verdict Bar */}
+                <div className="fp-wiz-verdict-bar" role="group" aria-label="항목 판정">
+                  {(['PASS', 'WARN', 'ACTION', 'N/A'] as const).map(opt => (
+                    <button
+                      key={opt}
+                      type="button"
                       disabled={!canWrite}
-                      placeholder={
-                        isAhbItem
-                          ? 'Async Bridge 포트 배치 및 AHB Access SRAM 근접성 검토 결과를 입력하세요'
-                          : 'Confluence 페이지에 기록할 확인 결과 · 수치 근거 · 요청 사항을 입력하세요'
-                      }
-                      value={cur?.comment || ''}
-                      onChange={e => updateChecklistItem(item, { comment: e.target.value })}
-                    />
+                      className={`fp-verdict-btn is-${opt.toLowerCase().replace('/', '')}${v === opt ? ' is-active' : ''}`}
+                      onClick={() => updateChecklistItem(item, { verdict: v === opt ? 'PENDING' : opt })}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
 
-                    {isAhbItem && onAhbSramListChange && (
-                      <div className="fp-ahb-box">
-                        <div className="fp-ahb-head">
-                          <span>
-                            <strong>AHB Access 필요 SRAM Memory List</strong>{' '}
-                            <span className={`fp-pill ${ahbSramList.length > 0 ? 'is-ok' : 'is-warn'}`}>
-                              {ahbSramList.length > 0 ? `${ahbSramList.length}개` : '목록 입력 필요'}
-                            </span>
-                          </span>
-                          {onHighlightAhbOnCanvasChange && (
-                            <button
-                              type="button"
-                              className={`fp-chip-toggle${highlightAhbOnCanvas ? ' is-on' : ''}`}
-                              aria-pressed={highlightAhbOnCanvas}
-                              disabled={ahbSramList.length === 0}
-                              title="등록된 AHB Access Memory의 외곽선을 보라색으로 색칠하고 상단에 단일 통합 라벨을 표시합니다"
-                              onClick={() => onHighlightAhbOnCanvasChange(!highlightAhbOnCanvas)}
-                            >
-                              AHB 외곽선 강조
-                            </button>
-                          )}
-                        </div>
-                        {canWrite && (
-                          <div className="fp-dp-row">
-                            <select
-                              value=""
-                              aria-label="AHB Access 필요 SRAM 선택 추가"
-                              onChange={e => {
-                                const inst = e.target.value
-                                if (!inst) return
-                                const m = macroByInst.get(inst)
-                                onAhbSramListChange([...ahbSramList, { inst_name: inst, master: m?.master || '', note: '' }])
-                              }}
-                            >
-                              <option value="">+ 도면 SRAM / Macro 추가…</option>
-                              {candidateMacros.map(m => (
-                                <option key={m.inst_name} value={m.inst_name}>
-                                  [{KIND_LABELS[m.kind]}] {m.inst_name} ({m.llx}, {m.lly})
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              className="fp-chk-cap-btn"
-                              onClick={() => setAhbPasteOpen(open => !open)}
-                            >
-                              {ahbPasteOpen ? '닫기' : '목록 붙여넣기'}
-                            </button>
-                          </div>
-                        )}
-                        {canWrite && attrDetectedAhb.length > 0 && (
-                          <button
-                            type="button"
-                            className="fp-link-btn"
-                            onClick={() => onAhbSramListChange([...ahbSramList, ...attrDetectedAhb])}
-                          >
-                            + 사내 속성에서 감지된 AHB SRAM {attrDetectedAhb.length}개 자동 불러오기
-                          </button>
-                        )}
-                        {canWrite && ahbPasteOpen && (
-                          <div className="fp-ahb-paste">
-                            <textarea
-                              rows={3}
-                              placeholder={'AHB Access 필요 SRAM 인스턴스명을 줄바꿈/쉼표로 붙여넣으세요\n예: u_l1/sram_tag_0, rf_bank_0'}
-                              value={ahbPasteText}
-                              onChange={e => setAhbPasteText(e.target.value)}
-                            />
-                            <div className="fp-row-btns">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={!ahbPasteText.trim()}
-                                onClick={() => {
-                                  const tokens = ahbPasteText
-                                    .split(/[\r\n,\t;]+/)
-                                    .map(s => s.trim())
-                                    .filter(Boolean)
-                                  const next = [...ahbSramList]
-                                  const seen = new Set(next.map(x => x.inst_name))
-                                  for (const raw of tokens) {
-                                    const hit = macroByInst.get(raw) || macroByShort.get(raw.split('/').pop() || raw)
-                                    const key = hit ? hit.inst_name : raw
-                                    if (seen.has(key)) continue
-                                    seen.add(key)
-                                    next.push({ inst_name: key, master: hit?.master || '', note: '' })
-                                  }
-                                  onAhbSramListChange(next)
-                                  setAhbPasteText('')
-                                  setAhbPasteOpen(false)
-                                }}
-                              >
-                                <Plus size={12} />목록 반영
-                              </Button>
-                            </div>
-                          </div>
-                        )}
-                        {ahbSramList.length > 0 && (
-                          <div className="fp-ahb-list">
-                            {ahbSramList.map((entry, eIdx) => {
-                              const hit = macroByInst.get(entry.inst_name) || macroByShort.get(entry.inst_name.split('/').pop() || entry.inst_name)
-                              return (
-                                <div key={`${entry.inst_name}-${eIdx}`} className="fp-ahb-row">
-                                  <div className="fp-ahb-row-top">
-                                    <button
-                                      type="button"
-                                      className="fp-ahb-inst-btn"
-                                      disabled={!hit}
-                                      title={hit ? `도면에서 ${hit.inst_name} 선택` : '현재 도면 DEF에서 일치하는 인스턴스를 찾지 못함'}
-                                      onClick={() => hit && onSelectInst(hit.inst_name)}
-                                    >
-                                      <code>{entry.inst_name}</code>
-                                    </button>
-                                    {hit ? (
-                                      <small className="fp-muted-note">({hit.llx}, {hit.lly}) · {hit.orient}</small>
-                                    ) : (
-                                      <span className="fp-pill is-warn">미매칭</span>
-                                    )}
-                                    {canWrite && (
-                                      <button
-                                        type="button"
-                                        className="fp-icon-btn"
-                                        aria-label={`${entry.inst_name} 목록에서 삭제`}
-                                        onClick={() => onAhbSramListChange(ahbSramList.filter((_, i) => i !== eIdx))}
-                                      >
-                                        <X size={12} />
-                                      </button>
-                                    )}
-                                  </div>
-                                  <input
-                                    type="text"
-                                    disabled={!canWrite}
-                                    placeholder="연결 Async Bridge 포트 / 근접성 메모"
-                                    value={entry.note || ''}
-                                    onChange={e => {
-                                      const next = ahbSramList.map((x, i) => i === eIdx ? { ...x, note: e.target.value } : x)
-                                      onAhbSramListChange(next)
-                                    }}
-                                  />
-                                </div>
-                              )
-                            })}
-                          </div>
-                        )}
+                {/* Step 1 Dedicated Workbench: Data Chain Instance · Memory Grouping & Coloring */}
+                {isDataChainItem && onModuleLayersChange && (
+                  <DataChainStepWorkbench
+                    scene={scene}
+                    cellPackStore={cellPackStore}
+                    macros={allMacros}
+                    moduleLayers={moduleLayers}
+                    onModuleLayersChange={onModuleLayersChange}
+                    onToggleAllInstances={onToggleAllInstances}
+                    selectedModule={selectedModule}
+                    onFocusModule={key => (onFocusModule ? onFocusModule(key) : onSelectModule(key))}
+                    selectedInst={selectedInst}
+                    selectedSet={selectedSet}
+                    canWrite={canWrite}
+                  />
+                )}
+
+                {/* Step 4 Dedicated AHB SRAM Picker */}
+                {isAhbItem && onAhbSramListChange && (
+                  <div className="fp-ahb-box">
+                    <div className="fp-ahb-head">
+                      <span>
+                        <strong>AHB Access SRAM</strong>{' '}
+                        <span className={`fp-pill ${ahbSramList.length > 0 ? 'is-ok' : 'is-warn'}`}>
+                          {ahbSramList.length}개
+                        </span>
+                      </span>
+                      {onHighlightAhbOnCanvasChange && (
+                        <button
+                          type="button"
+                          className={`fp-chip-toggle${highlightAhbOnCanvas ? ' is-on' : ''}`}
+                          aria-pressed={highlightAhbOnCanvas}
+                          disabled={ahbSramList.length === 0}
+                          onClick={() => onHighlightAhbOnCanvasChange(!highlightAhbOnCanvas)}
+                        >
+                          외곽선 강조
+                        </button>
+                      )}
+                    </div>
+                    {canWrite && (
+                      <div className="fp-dp-row">
+                        <select
+                          value=""
+                          aria-label="AHB Access 필요 SRAM 선택 추가"
+                          onChange={e => {
+                            const inst = e.target.value
+                            if (!inst) return
+                            const m = macroByInst.get(inst)
+                            onAhbSramListChange([...ahbSramList, { inst_name: inst, master: m?.master || '', note: '' }])
+                          }}
+                        >
+                          <option value="">+ SRAM / Macro 추가…</option>
+                          {candidateMacros.map(m => (
+                            <option key={m.inst_name} value={m.inst_name}>
+                              [{KIND_LABELS[m.kind]}] {m.inst_name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="fp-chk-cap-btn"
+                          onClick={() => setAhbPasteOpen(open => !open)}
+                        >
+                          {ahbPasteOpen ? '닫기' : '붙여넣기'}
+                        </button>
                       </div>
                     )}
-
-                    {itemViews.length > 0 && activeViewObj && (
-                      <div className="fp-view-strip">
-                        <div className="fp-view-tabs">
-                          {itemViews.map((vw, vIdx) => {
-                            const selected = isActiveCard && activeChecklistView?.viewId === vw.id
-                            return (
-                              <span key={vw.id} className={`fp-view-chip${selected ? ' is-active' : ''}`}>
+                    {canWrite && attrDetectedAhb.length > 0 && (
+                      <button
+                        type="button"
+                        className="fp-link-btn"
+                        onClick={() => onAhbSramListChange([...ahbSramList, ...attrDetectedAhb])}
+                      >
+                        + 감지된 AHB SRAM {attrDetectedAhb.length}개 불러오기
+                      </button>
+                    )}
+                    {canWrite && ahbPasteOpen && (
+                      <div className="fp-ahb-paste">
+                        <textarea
+                          rows={2}
+                          placeholder="SRAM 인스턴스명 (줄바꿈/쉼표 구분)"
+                          value={ahbPasteText}
+                          onChange={e => setAhbPasteText(e.target.value)}
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!ahbPasteText.trim()}
+                          onClick={() => {
+                            const tokens = ahbPasteText.split(/[\r\n,\t;]+/).map(s => s.trim()).filter(Boolean)
+                            const next = [...ahbSramList]
+                            const seen = new Set(next.map(x => x.inst_name))
+                            for (const raw of tokens) {
+                              const hit = macroByInst.get(raw) || macroByShort.get(raw.split('/').pop() || raw)
+                              const key = hit ? hit.inst_name : raw
+                              if (seen.has(key)) continue
+                              seen.add(key)
+                              next.push({ inst_name: key, master: hit?.master || '', note: '' })
+                            }
+                            onAhbSramListChange(next)
+                            setAhbPasteText('')
+                            setAhbPasteOpen(false)
+                          }}
+                        >
+                          <Plus size={12} />반영
+                        </Button>
+                      </div>
+                    )}
+                    {ahbSramList.length > 0 && (
+                      <div className="fp-ahb-list">
+                        {ahbSramList.map((entry, eIdx) => {
+                          const hit = macroByInst.get(entry.inst_name) || macroByShort.get(entry.inst_name.split('/').pop() || entry.inst_name)
+                          return (
+                            <div key={`${entry.inst_name}-${eIdx}`} className="fp-ahb-row">
+                              <div className="fp-ahb-row-top">
                                 <button
                                   type="button"
-                                  className="fp-view-chip-btn"
-                                  title={`${vw.caption} — 클릭 시 Cell 뷰어를 이 모양으로 전환합니다 (${summarizeViewConfig(vw)})`}
-                                  onClick={() => onSelectChecklistView?.(item.id, vw.id, idx + 1, item.title)}
+                                  className="fp-ahb-inst-btn"
+                                  disabled={!hit}
+                                  onClick={() => hit && onSelectInst(hit.inst_name)}
                                 >
-                                  뷰 {vIdx + 1}
+                                  <code>{entry.inst_name}</code>
                                 </button>
-                                {itemViews.length > 1 && canWrite && onRemoveChecklistView && (
+                                {!hit && <span className="fp-pill is-warn">미매칭</span>}
+                                {canWrite && (
                                   <button
                                     type="button"
-                                    className="fp-view-chip-x"
-                                    aria-label={`뷰 ${vIdx + 1} 삭제`}
-                                    onClick={() => onRemoveChecklistView(item.id, vw.id)}
+                                    className="fp-icon-btn"
+                                    aria-label={`${entry.inst_name} 삭제`}
+                                    onClick={() => onAhbSramListChange(ahbSramList.filter((_, i) => i !== eIdx))}
                                   >
-                                    <X size={10} />
+                                    <X size={12} />
                                   </button>
                                 )}
-                              </span>
-                            )
-                          })}
-                          {canWrite && onAddChecklistView && itemViews.length < 6 && (
-                            <button
-                              type="button"
-                              className="fp-view-add-btn"
-                              title="이 체크리스트 항목에 Confluence 스크린샷 뷰를 1장 추가합니다"
-                              onClick={() => onAddChecklistView(item.id, idx + 1, item.title)}
-                            >
-                              <Plus size={11} />뷰 추가
-                            </button>
-                          )}
-                          {onResetChecklistView && (
-                            <button
-                              type="button"
-                              className="fp-icon-btn"
-                              title="이 뷰를 기본 프리셋 모양으로 되돌립니다"
-                              aria-label="기본 뷰 복원"
-                              onClick={() => onResetChecklistView(item.id, activeViewObj.id, idx + 1, item.title)}
-                            >
-                              <RotateCcw size={11} />
-                            </button>
-                          )}
-                        </div>
-                        <div className="fp-view-meta">
-                          <input
-                            type="text"
-                            disabled={!canWrite}
-                            aria-label="Cell 뷰어 스크린샷 제목"
-                            placeholder="Confluence 스크린샷 제목"
-                            value={activeViewObj.caption}
-                            onChange={e => onUpdateChecklistViewCaption?.(item.id, activeViewObj.id, e.target.value)}
-                          />
-                          <small className="fp-muted-note">{summarizeViewConfig(activeViewObj)}</small>
-                        </div>
+                              </div>
+                            </div>
+                          )
+                        })}
                       </div>
                     )}
+                  </div>
+                )}
 
-                    <div className="fp-check-foot">
-                      <label className="fp-tpl-check" title="체크 해제 시 이 항목은 Confluence 내보내기에서 제외됩니다">
+                {/* Compact Screenshot View Strip */}
+                {itemViews.length > 0 && activeViewObj && (
+                  <div className="fp-wiz-view-box">
+                    <div className="fp-view-tabs">
+                      {itemViews.map((vw, vIdx) => {
+                        const selected = isActiveCard && activeChecklistView?.viewId === vw.id
+                        return (
+                          <span key={vw.id} className={`fp-view-chip${selected ? ' is-active' : ''}`}>
+                            <button
+                              type="button"
+                              className="fp-view-chip-btn"
+                              onClick={() => onSelectChecklistView?.(item.id, vw.id, idx + 1, item.title)}
+                            >
+                              뷰 {vIdx + 1}
+                            </button>
+                            {itemViews.length > 1 && canWrite && onRemoveChecklistView && (
+                              <button
+                                type="button"
+                                className="fp-view-chip-x"
+                                aria-label={`뷰 ${vIdx + 1} 삭제`}
+                                onClick={() => onRemoveChecklistView(item.id, vw.id)}
+                              >
+                                <X size={10} />
+                              </button>
+                            )}
+                          </span>
+                        )
+                      })}
+                      {canWrite && onAddChecklistView && itemViews.length < 6 && (
+                        <button
+                          type="button"
+                          className="fp-view-add-btn"
+                          onClick={() => onAddChecklistView(item.id, idx + 1, item.title)}
+                        >
+                          <Plus size={11} />뷰
+                        </button>
+                      )}
+                      {onResetChecklistView && (
+                        <button
+                          type="button"
+                          className="fp-icon-btn"
+                          title="뷰 초기화"
+                          aria-label="뷰 초기화"
+                          onClick={() => onResetChecklistView(item.id, activeViewObj.id, idx + 1, item.title)}
+                        >
+                          <RotateCcw size={11} />
+                        </button>
+                      )}
+                      <label className="fp-tpl-check fp-wiz-inc-chk">
                         <input
                           type="checkbox"
                           disabled={!canWrite}
                           checked={included}
                           onChange={e => updateChecklistItem(item, { include_in_export: e.target.checked })}
                         />
-                        <span>Confluence 포함</span>
+                        <span>포함</span>
                       </label>
-                      <span className={`fp-pill ${isActiveCard ? 'is-ok' : ''}`}>
-                        Cell 뷰어 {itemViews.length}장{isActiveCard ? ' · 편집 중' : ''}
-                      </span>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </section>
-
-          <section className="fp-card">
-            <h4>도면 핀 코멘트 ({reviewPins.length})</h4>
-            {reviewPins.length === 0 ? (
-              <small className="text-muted">상단 ‘핀 코멘트 찍기’ 모드로 도면 위 위치를 클릭해 추가하세요.</small>
-            ) : (
-              <div className="fp-pin-list">
-                {reviewPins.map(pin => (
-                  <div key={pin.id} className={`fp-pin-item${pin.resolved ? ' is-resolved' : ''}`}>
-                    <div className="fp-check-top">
-                      <span>
-                        <strong>#{pin.number}</strong>{' '}
-                        <Badge variant="outline">{pin.severity}</Badge>{' '}
-                        <code>({pin.x}, {pin.y})</code>
-                        {pin.carried_from_fp_ver && <small> · {pin.carried_from_fp_ver} 이월</small>}
-                      </span>
-                      {canWrite && (
-                        <div className="fp-row-btns">
-                          <label className="fp-tpl-check">
-                            <input
-                              type="checkbox"
-                              checked={pin.resolved}
-                              onChange={e => onReviewPinsChange(reviewPins.map(p => p.id === pin.id ? { ...p, resolved: e.target.checked } : p))}
-                            />
-                            <span>해결</span>
-                          </label>
-                          <button
-                            type="button"
-                            className="fp-icon-btn"
-                            onClick={() => onReviewPinsChange(reviewPins.filter(p => p.id !== pin.id).map((p, idx) => ({ ...p, number: idx + 1 })))}
-                            aria-label="핀 삭제"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      )}
                     </div>
                     <input
                       type="text"
+                      className="fp-wiz-caption-in"
                       disabled={!canWrite}
-                      value={pin.title}
-                      onChange={e => onReviewPinsChange(reviewPins.map(p => p.id === pin.id ? { ...p, title: e.target.value } : p))}
-                      placeholder="이슈 제목"
+                      aria-label="스크린샷 제목"
+                      placeholder="스크린샷 제목"
+                      value={activeViewObj.caption}
+                      onChange={e => onUpdateChecklistViewCaption?.(item.id, activeViewObj.id, e.target.value)}
                     />
                   </div>
-                ))}
-              </div>
-            )}
-          </section>
+                )}
+
+                {/* Compact Memo Input */}
+                <textarea
+                  rows={2}
+                  className="fp-wiz-memo"
+                  disabled={!canWrite}
+                  placeholder="검토 메모 · 요청 사항"
+                  value={cur?.comment || ''}
+                  onChange={e => updateChecklistItem(item, { comment: e.target.value })}
+                />
+
+                {/* Clean Previous / Next Step Navigation */}
+                <div className="fp-wiz-nav-bar">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={idx === 0}
+                    onClick={() => goToChecklistStep(Math.max(0, idx - 1))}
+                  >
+                    <ChevronLeft size={13} />이전
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => goToChecklistStep(isLast ? 'summary' : idx + 1)}
+                  >
+                    {isLast ? '요약 · 내보내기' : `다음 (${idx + 2}번)`}
+                    <ChevronRight size={13} />
+                  </Button>
+                </div>
+              </section>
+            )
+          })() : (
+            /* Final Summary & Export Step */
+            <>
+              <section className="fp-card">
+                <div className="fp-card-head">
+                  <h4>항목별 점검 요약 ({completedCount}/{activeItems.length})</h4>
+                  {onOpenConfluence && (
+                    <Button size="sm" onClick={onOpenConfluence}>
+                      <Send size={12} />Confluence 내보내기
+                    </Button>
+                  )}
+                </div>
+                <div className="fp-wiz-summary-list">
+                  {activeItems.map((item, idx) => {
+                    const cur = verdictMap.get(item.id)
+                    const v = cur?.verdict || 'PENDING'
+                    const viewCnt = Math.max(1, checklistViews[item.id]?.length || 1)
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="fp-wiz-sum-row"
+                        onClick={() => goToChecklistStep(idx)}
+                      >
+                        <span className="fp-wiz-sum-left">
+                          <span className="fp-wiz-sum-num">{idx + 1}</span>
+                          <span className="fp-wiz-sum-title">{item.title}</span>
+                        </span>
+                        <span className="fp-wiz-sum-right">
+                          <small>{viewCnt}장</small>
+                          <em className={`fp-wiz-vbadge is-v-${v.toLowerCase().replace('/', '')}`}>
+                            {v === 'PENDING' ? '미검토' : v}
+                          </em>
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </section>
+
+              <section className="fp-card">
+                <div className="fp-card-head">
+                  <h4>종합 판정</h4>
+                  {canWrite && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={savingRev}
+                      onClick={async () => {
+                        setSavingRev(true)
+                        try { await onSaveReview() } finally { setSavingRev(false) }
+                      }}
+                    >
+                      <Save size={12} />저장
+                    </Button>
+                  )}
+                </div>
+                <div className="fp-verdict-pills">
+                  {(['PENDING', 'PASS', 'WARN', 'ACTION'] as const).map(v => (
+                    <button
+                      key={v}
+                      type="button"
+                      disabled={!canWrite}
+                      className={`fp-verdict-btn is-${v.toLowerCase()}${overallVerdict === v ? ' is-active' : ''}`}
+                      onClick={() => onOverallVerdictChange(v)}
+                    >
+                      {v}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={2}
+                  disabled={!canWrite}
+                  placeholder="종합 리뷰 요약 및 후속 조치"
+                  value={summaryNote}
+                  onChange={e => onSummaryNoteChange(e.target.value)}
+                />
+              </section>
+
+              {onAddCustomView && (
+                <section className="fp-card">
+                  <div className="fp-card-head">
+                    <h4>추가 뷰 ({customViews.length})</h4>
+                    {canWrite && customViews.length < 16 && (
+                      <button type="button" className="fp-view-add-btn" onClick={onAddCustomView}>
+                        <Plus size={11} />현재 화면 추가
+                      </button>
+                    )}
+                  </div>
+                  {customViews.length > 0 && (() => {
+                    const activeCv = customViews.find(v => v.id === activeCustomViewId) || customViews[customViews.length - 1]
+                    return (
+                      <div className="fp-view-strip">
+                        <div className="fp-view-tabs">
+                          {customViews.map((vw, vIdx) => (
+                            <span key={vw.id} className={`fp-view-chip${activeCustomViewId === vw.id ? ' is-active' : ''}`}>
+                              <button
+                                type="button"
+                                className="fp-view-chip-btn"
+                                title={summarizeViewConfig(vw)}
+                                onClick={() => onSelectCustomView?.(vw.id)}
+                              >
+                                뷰 {vIdx + 1}
+                              </button>
+                              {canWrite && onRemoveCustomView && (
+                                <button type="button" className="fp-view-chip-x" aria-label={`추가 뷰 ${vIdx + 1} 삭제`} onClick={() => onRemoveCustomView(vw.id)}>
+                                  <X size={10} />
+                                </button>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                        {activeCv && (
+                          <input
+                            type="text"
+                            className="fp-wiz-caption-in"
+                            disabled={!canWrite}
+                            placeholder="추가 뷰 제목"
+                            value={activeCv.caption}
+                            onChange={e => onUpdateCustomViewCaption?.(activeCv.id, e.target.value)}
+                          />
+                        )}
+                      </div>
+                    )
+                  })()}
+                </section>
+              )}
+
+              {reviewPins.length > 0 && (
+                <section className="fp-card">
+                  <h4>도면 핀 코멘트 ({reviewPins.length})</h4>
+                  <div className="fp-pin-list">
+                    {reviewPins.map(pin => (
+                      <div key={pin.id} className={`fp-pin-item${pin.resolved ? ' is-resolved' : ''}`}>
+                        <div className="fp-check-top">
+                          <span>
+                            <strong>#{pin.number}</strong> <Badge variant="outline">{pin.severity}</Badge> <code>({pin.x}, {pin.y})</code>
+                          </span>
+                          {canWrite && (
+                            <div className="fp-row-btns">
+                              <label className="fp-tpl-check">
+                                <input
+                                  type="checkbox"
+                                  checked={pin.resolved}
+                                  onChange={e => onReviewPinsChange(reviewPins.map(p => p.id === pin.id ? { ...p, resolved: e.target.checked } : p))}
+                                />
+                                <span>해결</span>
+                              </label>
+                              <button
+                                type="button"
+                                className="fp-icon-btn"
+                                onClick={() => onReviewPinsChange(reviewPins.filter(p => p.id !== pin.id).map((p, i) => ({ ...p, number: i + 1 })))}
+                                aria-label="핀 삭제"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          disabled={!canWrite}
+                          value={pin.title}
+                          onChange={e => onReviewPinsChange(reviewPins.map(p => p.id === pin.id ? { ...p, title: e.target.value } : p))}
+                          placeholder="이슈 제목"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {activeItems.length > 0 && (
+                <div className="fp-wiz-nav-bar">
+                  <Button size="sm" variant="outline" onClick={() => goToChecklistStep(activeItems.length - 1)}>
+                    <ChevronLeft size={13} />{activeItems.length}번으로
+                  </Button>
+                  {onOpenConfluence && (
+                    <Button size="sm" onClick={onOpenConfluence}>
+                      <Send size={12} />Confluence 미리보기
+                    </Button>
+                  )}
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
     </aside>

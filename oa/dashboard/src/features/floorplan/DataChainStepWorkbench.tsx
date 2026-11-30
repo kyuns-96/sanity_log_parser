@@ -1,0 +1,819 @@
+/**
+ * Dedicated zero-clutter workbench for Checklist Step 1:
+ *   "Data chain별 Memory & Instance 배치 확인"
+ *
+ * Designed to be immediately intuitive without instructional paragraphs:
+ *  - Paint individual Instances or Memories in 1 click.
+ *  - Create named Data Chain Groups (`+ 새 그룹`) and click Instances / Memories
+ *    (or canvas-selected Macros) to paint & group them together under ONE color + ONE label.
+ *  - Or check 2+ items and click `그룹으로 묶기` to merge them into one group.
+ *  - Click any color dot to switch colors inline from the 10-color palette.
+ */
+
+import { useMemo, useState, type ReactNode } from 'react'
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Crosshair,
+  FolderPlus,
+  Layers,
+  Pencil,
+  RotateCcw,
+  Search,
+  Trash2,
+  Ungroup,
+  X,
+} from 'lucide-react'
+import type { EffectiveMacroBox, FloorplanScene } from './floorplanApi'
+import type { CellPackStore, CellTreeNode } from './cellPack'
+import { MODULE_PALETTE, moduleLayerFocusKey, type ModuleLayer } from './moduleContours'
+
+interface DataChainStepWorkbenchProps {
+  scene: FloorplanScene | null
+  cellPackStore: CellPackStore | null
+  macros: EffectiveMacroBox[]
+  moduleLayers: ModuleLayer[]
+  onModuleLayersChange: (next: ModuleLayer[]) => void
+  onToggleAllInstances?: () => void
+  selectedModule: string
+  onFocusModule: (key: string) => void
+  selectedInst: string
+  selectedSet: Set<string>
+  canWrite: boolean
+}
+
+interface DraftGroup {
+  id: string
+  name: string
+  color: string
+}
+
+interface DerivedGroup {
+  id: string
+  name: string
+  color: string
+  members: ModuleLayer[]
+  isDraftOnly: boolean
+}
+
+function pickNextColor(usedColors: Iterable<string>, fallbackIndex: number): string {
+  const used = new Set(usedColors)
+  return MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[fallbackIndex % MODULE_PALETTE.length]
+}
+
+function shortInstLabel(path: string): string {
+  const parts = path.split('/').filter(Boolean)
+  return parts.length > 1 ? parts.slice(-2).join('/') : path
+}
+
+export function DataChainStepWorkbench({
+  scene,
+  cellPackStore,
+  macros,
+  moduleLayers,
+  onModuleLayersChange,
+  onToggleAllInstances,
+  selectedModule,
+  onFocusModule,
+  selectedInst,
+  selectedSet,
+  canWrite,
+}: DataChainStepWorkbenchProps) {
+  const hasInstances = Boolean(cellPackStore || (scene?.module_regions?.length ?? 0) > 0)
+  const [draftGroups, setDraftGroups] = useState<DraftGroup[]>([])
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null)
+  const [pickerTab, setPickerTab] = useState<'instance' | 'memory'>(() => (hasInstances ? 'instance' : 'memory'))
+  const [query, setQuery] = useState('')
+  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set())
+  const [checkedItems, setCheckedItems] = useState<Map<string, boolean>>(() => new Map()) // path -> isMacro
+  const [colorPickerKey, setColorPickerKey] = useState<string | null>(null)
+  const [editingGroup, setEditingGroup] = useState<{ id: string; name: string } | null>(null)
+
+  // Derive unified group list (populated groups from moduleLayers + empty newly created drafts)
+  const { groups, ungrouped, layerByPath } = useMemo(() => {
+    const byPath = new Map<string, ModuleLayer>()
+    const groupOrder: string[] = []
+    const groupMap = new Map<string, DerivedGroup>()
+    const singles: ModuleLayer[] = []
+
+    for (const l of moduleLayers) {
+      byPath.set(l.path, l)
+      if (l.groupId) {
+        let g = groupMap.get(l.groupId)
+        if (!g) {
+          g = {
+            id: l.groupId,
+            name: l.groupName || '그룹',
+            color: l.color,
+            members: [],
+            isDraftOnly: false,
+          }
+          groupMap.set(l.groupId, g)
+          groupOrder.push(l.groupId)
+        }
+        g.members.push(l)
+      } else {
+        singles.push(l)
+      }
+    }
+
+    for (const dg of draftGroups) {
+      if (!groupMap.has(dg.id)) {
+        groupMap.set(dg.id, { ...dg, members: [], isDraftOnly: true })
+        groupOrder.push(dg.id)
+      }
+    }
+
+    return {
+      groups: groupOrder.map(id => groupMap.get(id)!),
+      ungrouped: singles,
+      layerByPath: byPath,
+    }
+  }, [moduleLayers, draftGroups])
+
+  const activeGroup = useMemo(
+    () => (activeGroupId ? groups.find(g => g.id === activeGroupId) || null : null),
+    [groups, activeGroupId],
+  )
+
+  const canvasSelectedMacros = useMemo(() => {
+    const names = new Set<string>()
+    for (const n of selectedSet) names.add(n)
+    if (selectedInst) names.add(selectedInst)
+    return macros.filter(m => names.has(m.inst_name))
+  }, [macros, selectedSet, selectedInst])
+
+  const sortedMacros = useMemo(() => {
+    const srams = macros.filter(m => m.kind === 'sram')
+    const others = macros.filter(m => m.kind !== 'sram')
+    return [...srams, ...others]
+  }, [macros])
+
+  function nextGroupName(existingCount: number): string {
+    const used = new Set(groups.map(g => g.name))
+    let n = existingCount + 1
+    while (used.has(`Chain ${n}`)) n++
+    return `Chain ${n}`
+  }
+
+  function createNewGroup() {
+    const id = `dc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
+    const color = pickNextColor(
+      [...groups.map(g => g.color), ...ungrouped.map(u => u.color)],
+      groups.length + ungrouped.length,
+    )
+    const name = nextGroupName(groups.length)
+    setDraftGroups(prev => [...prev, { id, name, color }])
+    setActiveGroupId(id)
+    setCheckedItems(new Map())
+    setColorPickerKey(null)
+  }
+
+  function toggleItemInView(path: string, isMacro: boolean) {
+    if (!canWrite) return
+    const existing = layerByPath.get(path)
+
+    // When a Data Chain Group is active as the brush: click adds to or removes from that group
+    if (activeGroup) {
+      if (existing && existing.groupId === activeGroup.id) {
+        onModuleLayersChange(moduleLayers.filter(l => l.path !== path))
+        if (selectedModule === path) onFocusModule('')
+        return
+      }
+      const nextEntry: ModuleLayer = {
+        path,
+        color: activeGroup.color,
+        groupId: activeGroup.id,
+        groupName: activeGroup.name,
+        ...(isMacro ? { isMacro: true } : {}),
+      }
+      const filtered = moduleLayers.filter(l => l.path !== path)
+      onModuleLayersChange([...filtered, nextEntry])
+      setDraftGroups(prev => prev.filter(d => d.id !== activeGroup.id))
+      return
+    }
+
+    // Individual paint mode: click toggles single-item coloring
+    if (existing) {
+      onModuleLayersChange(moduleLayers.filter(l => l.path !== path))
+      if (selectedModule === path) onFocusModule('')
+    } else {
+      const color = pickNextColor(moduleLayers.map(l => l.color), moduleLayers.length)
+      onModuleLayersChange([
+        ...moduleLayers,
+        { path, color, ...(isMacro ? { isMacro: true } : {}) },
+      ])
+    }
+  }
+
+  function groupCheckedItems() {
+    if (!canWrite || checkedItems.size < 2) return
+    const id = `dc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
+    const name = nextGroupName(groups.length)
+    // Prefer first checked item's existing color if already painted
+    let chosenColor: string | null = null
+    for (const p of checkedItems.keys()) {
+      const ex = layerByPath.get(p)
+      if (ex) { chosenColor = ex.color; break }
+    }
+    const color = chosenColor || pickNextColor(moduleLayers.map(l => l.color), groups.length)
+    const checkedPaths = new Set(checkedItems.keys())
+    const kept = moduleLayers.filter(l => !checkedPaths.has(l.path))
+    const added: ModuleLayer[] = []
+    for (const [path, isMacro] of checkedItems.entries()) {
+      added.push({
+        path,
+        color,
+        groupId: id,
+        groupName: name,
+        ...(isMacro ? { isMacro: true } : {}),
+      })
+    }
+    onModuleLayersChange([...kept, ...added])
+    setCheckedItems(new Map())
+    setActiveGroupId(id)
+  }
+
+  function addCanvasSelectionToGroup(targetGroup: DerivedGroup) {
+    if (!canWrite || !canvasSelectedMacros.length) return
+    const addSet = new Set(canvasSelectedMacros.map(m => m.inst_name))
+    const kept = moduleLayers.filter(l => !addSet.has(l.path))
+    const added: ModuleLayer[] = canvasSelectedMacros.map(m => ({
+      path: m.inst_name,
+      color: targetGroup.color,
+      groupId: targetGroup.id,
+      groupName: targetGroup.name,
+      isMacro: true,
+    }))
+    onModuleLayersChange([...kept, ...added])
+    setDraftGroups(prev => prev.filter(d => d.id !== targetGroup.id))
+  }
+
+  function recolorGroup(groupId: string, color: string) {
+    setDraftGroups(prev => prev.map(d => d.id === groupId ? { ...d, color } : d))
+    onModuleLayersChange(moduleLayers.map(l => l.groupId === groupId ? { ...l, color } : l))
+    setColorPickerKey(null)
+  }
+
+  function recolorSingle(path: string, color: string) {
+    onModuleLayersChange(moduleLayers.map(l => l.path === path ? { ...l, color } : l))
+    setColorPickerKey(null)
+  }
+
+  function commitGroupRename() {
+    if (!editingGroup) return
+    const trimmed = editingGroup.name.trim()
+    if (trimmed) {
+      setDraftGroups(prev => prev.map(d => d.id === editingGroup.id ? { ...d, name: trimmed } : d))
+      onModuleLayersChange(moduleLayers.map(l => l.groupId === editingGroup.id ? { ...l, groupName: trimmed } : l))
+    }
+    setEditingGroup(null)
+  }
+
+  function ungroupMembers(groupId: string) {
+    const used = new Set(moduleLayers.filter(l => l.groupId !== groupId).map(l => l.color))
+    let idx = 0
+    onModuleLayersChange(moduleLayers.map(l => {
+      if (l.groupId !== groupId) return l
+      const c = idx === 0 ? l.color : pickNextColor(used, idx)
+      used.add(c)
+      idx++
+      return { path: l.path, color: c, ...(l.isMacro ? { isMacro: true } : {}) }
+    }))
+    setDraftGroups(prev => prev.filter(d => d.id !== groupId))
+    if (activeGroupId === groupId) setActiveGroupId(null)
+    if (selectedModule === `grp:${groupId}`) onFocusModule('')
+  }
+
+  function deleteGroup(groupId: string) {
+    setDraftGroups(prev => prev.filter(d => d.id !== groupId))
+    onModuleLayersChange(moduleLayers.filter(l => l.groupId !== groupId))
+    if (activeGroupId === groupId) setActiveGroupId(null)
+    if (selectedModule === `grp:${groupId}`) onFocusModule('')
+  }
+
+  function removeMember(path: string) {
+    onModuleLayersChange(moduleLayers.filter(l => l.path !== path))
+    if (selectedModule === path) onFocusModule('')
+  }
+
+  function clearAll() {
+    setDraftGroups([])
+    setActiveGroupId(null)
+    setCheckedItems(new Map())
+    setColorPickerKey(null)
+    onModuleLayersChange([])
+    onFocusModule('')
+  }
+
+  function toggleChecked(path: string, isMacro: boolean) {
+    setCheckedItems(prev => {
+      const next = new Map(prev)
+      if (next.has(path)) next.delete(path)
+      else next.set(path, isMacro)
+      return next
+    })
+  }
+
+  const effectivePickerTab: 'instance' | 'memory' = !hasInstances && sortedMacros.length > 0 ? 'memory' : pickerTab
+  const q = query.trim().toLowerCase()
+  const filteredMacros = useMemo(() => {
+    if (!q) return sortedMacros
+    return sortedMacros.filter(m =>
+      m.inst_name.toLowerCase().includes(q) || m.master.toLowerCase().includes(q),
+    )
+  }, [sortedMacros, q])
+
+  const hasAnyColored = groups.length > 0 || ungrouped.length > 0
+
+  return (
+    <div className="fp-dc-wb">
+      {/* Top compact action bar */}
+      <div className="fp-dc-head">
+        <span className="fp-dc-head-title">
+          색칠 · 그룹
+          {hasAnyColored && (
+            <em className="fp-dc-badge">
+              {groups.length > 0 ? `그룹 ${groups.length}` : ''}
+              {groups.length > 0 && ungrouped.length > 0 ? ' · ' : ''}
+              {ungrouped.length > 0 ? `개별 ${ungrouped.length}` : ''}
+            </em>
+          )}
+        </span>
+        <div className="fp-dc-actions">
+          {canWrite && (
+            <button type="button" className="fp-dc-btn is-primary" onClick={createNewGroup}>
+              <FolderPlus size={12} aria-hidden="true" />새 그룹
+            </button>
+          )}
+          {canWrite && cellPackStore && onToggleAllInstances && (
+            <button type="button" className="fp-dc-btn" onClick={() => { setActiveGroupId(null); onToggleAllInstances() }}>
+              <Layers size={12} aria-hidden="true" />전체 색칠
+            </button>
+          )}
+          {canWrite && hasAnyColored && (
+            <button type="button" className="fp-dc-btn is-ghost" onClick={clearAll} title="모든 색칠·그룹 해제">
+              <RotateCcw size={11} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Active Groups & Colored Items */}
+      {hasAnyColored && (
+        <div className="fp-dc-active-list">
+          {groups.map((grp, gIdx) => {
+            const isTarget = activeGroupId === grp.id
+            const focusKey = `grp:${grp.id}`
+            const isFocused = selectedModule === focusKey
+            const isEditing = editingGroup?.id === grp.id
+            const showPalette = colorPickerKey === focusKey
+            return (
+              <div
+                key={grp.id}
+                className={`fp-dc-group-card${isTarget ? ' is-target' : ''}${isFocused ? ' is-focused' : ''}`}
+                style={{ borderLeftColor: grp.color }}
+              >
+                <div className="fp-dc-group-top">
+                  <button
+                    type="button"
+                    className="fp-dc-swatch-btn"
+                    style={{ background: grp.color }}
+                    title="색상 변경"
+                    aria-label={`${grp.name} 색상 변경`}
+                    disabled={!canWrite}
+                    onClick={() => setColorPickerKey(showPalette ? null : focusKey)}
+                  />
+                  {isEditing ? (
+                    <input
+                      className="fp-dc-rename-input"
+                      autoFocus
+                      maxLength={40}
+                      value={editingGroup.name}
+                      onChange={e => setEditingGroup({ id: grp.id, name: e.target.value })}
+                      onBlur={commitGroupRename}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') commitGroupRename()
+                        if (e.key === 'Escape') setEditingGroup(null)
+                      }}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className="fp-dc-group-select"
+                      onClick={() => setActiveGroupId(isTarget ? null : grp.id)}
+                      title={isTarget ? '클릭 시 담기 모드 종료' : '클릭 시 아래 목록에서 이 그룹에 바로 추가/제거'}
+                    >
+                      <span className="fp-dc-order">{gIdx + 1}</span>
+                      <strong>{grp.name}</strong>
+                      <span className="fp-dc-cnt">{grp.members.length}</span>
+                      {isTarget && <span className="fp-dc-brush-tag">담기 중</span>}
+                    </button>
+                  )}
+
+                  <div className="fp-dc-row-tools">
+                    {canWrite && canvasSelectedMacros.length > 0 && (
+                      <button
+                        type="button"
+                        className="fp-dc-mini-add"
+                        title="도면에서 선택한 Memory/Macro를 이 그룹에 추가"
+                        onClick={() => addCanvasSelectionToGroup(grp)}
+                      >
+                        +선택 {canvasSelectedMacros.length}
+                      </button>
+                    )}
+                    {grp.members.length > 0 && (
+                      <button
+                        type="button"
+                        className={`fp-dc-icon${isFocused ? ' is-on' : ''}`}
+                        title={isFocused ? '단독 강조 해제' : '이 그룹만 도면에서 강조'}
+                        aria-label={`${grp.name} 도면 강조`}
+                        onClick={() => onFocusModule(isFocused ? '' : focusKey)}
+                      >
+                        <Crosshair size={12} />
+                      </button>
+                    )}
+                    {canWrite && !isEditing && (
+                      <button
+                        type="button"
+                        className="fp-dc-icon"
+                        title="그룹 이름 변경"
+                        aria-label={`${grp.name} 이름 변경`}
+                        onClick={() => setEditingGroup({ id: grp.id, name: grp.name })}
+                      >
+                        <Pencil size={11} />
+                      </button>
+                    )}
+                    {canWrite && grp.members.length > 1 && (
+                      <button
+                        type="button"
+                        className="fp-dc-icon"
+                        title="그룹 해제 (개별 색칠로 분리)"
+                        aria-label={`${grp.name} 그룹 해제`}
+                        onClick={() => ungroupMembers(grp.id)}
+                      >
+                        <Ungroup size={11} />
+                      </button>
+                    )}
+                    {canWrite && (
+                      <button
+                        type="button"
+                        className="fp-dc-icon is-danger"
+                        title="그룹 삭제"
+                        aria-label={`${grp.name} 삭제`}
+                        onClick={() => deleteGroup(grp.id)}
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {showPalette && canWrite && (
+                  <div className="fp-dc-palette" role="group" aria-label="그룹 색상 선택">
+                    {MODULE_PALETTE.map(c => (
+                      <button
+                        key={c}
+                        type="button"
+                        className={`fp-dc-pal-dot${c === grp.color ? ' is-active' : ''}`}
+                        style={{ background: c }}
+                        aria-label={`색상 ${c}`}
+                        onClick={() => recolorGroup(grp.id, c)}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {grp.members.length > 0 ? (
+                  <div className="fp-dc-member-chips">
+                    {grp.members.map(m => (
+                      <span key={m.path} className="fp-dc-mchip" title={m.path}>
+                        {m.isMacro && <em className="fp-dc-mtag">M</em>}
+                        <span>{shortInstLabel(m.path)}</span>
+                        {canWrite && (
+                          <button
+                            type="button"
+                            aria-label={`${m.path} 제거`}
+                            onClick={() => removeMember(m.path)}
+                          >
+                            <X size={10} />
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="fp-dc-empty-grp">아래에서 Instance · Memory 클릭</div>
+                )}
+              </div>
+            )
+          })}
+
+          {/* Ungrouped individually painted items */}
+          {ungrouped.length > 0 && (
+            <div className="fp-dc-singles">
+              {ungrouped.map(item => {
+                const fKey = moduleLayerFocusKey(item)
+                const isFocused = selectedModule === fKey
+                const showPalette = colorPickerKey === item.path
+                const isChecked = checkedItems.has(item.path)
+                return (
+                  <div key={item.path} className="fp-dc-single-wrap">
+                    <div className={`fp-dc-single-row${isFocused ? ' is-focused' : ''}`}>
+                      {canWrite && !activeGroup && (
+                        <input
+                          type="checkbox"
+                          className="fp-dc-chk"
+                          checked={isChecked}
+                          aria-label={`${item.path} 그룹화 선택`}
+                          onChange={() => toggleChecked(item.path, Boolean(item.isMacro))}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="fp-dc-swatch-btn"
+                        style={{ background: item.color }}
+                        title="색상 변경"
+                        disabled={!canWrite}
+                        onClick={() => setColorPickerKey(showPalette ? null : item.path)}
+                      />
+                      <button
+                        type="button"
+                        className="fp-dc-single-name"
+                        title={`${item.path} — 클릭 시 도면에서 단독 강조`}
+                        onClick={() => onFocusModule(isFocused ? '' : fKey)}
+                      >
+                        {item.isMacro && <em className="fp-dc-mtag">M</em>}
+                        <span>{shortInstLabel(item.path)}</span>
+                      </button>
+                      {canWrite && (
+                        <button
+                          type="button"
+                          className="fp-dc-icon"
+                          aria-label={`${item.path} 색칠 해제`}
+                          onClick={() => removeMember(item.path)}
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </div>
+                    {showPalette && canWrite && (
+                      <div className="fp-dc-palette" role="group" aria-label="색상 선택">
+                        {MODULE_PALETTE.map(c => (
+                          <button
+                            key={c}
+                            type="button"
+                            className={`fp-dc-pal-dot${c === item.color ? ' is-active' : ''}`}
+                            style={{ background: c }}
+                            aria-label={`색상 ${c}`}
+                            onClick={() => recolorSingle(item.path, c)}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Multi-select grouping bar */}
+      {canWrite && !activeGroup && checkedItems.size > 0 && (
+        <div className="fp-dc-batch-bar">
+          <span><b>{checkedItems.size}</b>개 선택</span>
+          <div className="fp-dc-actions">
+            <button
+              type="button"
+              className="fp-dc-btn is-primary"
+              disabled={checkedItems.size < 2}
+              onClick={groupCheckedItems}
+            >
+              <FolderPlus size={12} aria-hidden="true" />그룹으로 묶기
+            </button>
+            <button type="button" className="fp-dc-btn is-ghost" onClick={() => setCheckedItems(new Map())}>
+              취소
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Active paint mode indicator + Instance / Memory Picker */}
+      <div className="fp-dc-picker-box">
+        <div className="fp-dc-picker-bar">
+          <div className="fp-seg is-small" role="tablist" aria-label="배치 대상 선택">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectivePickerTab === 'instance'}
+              disabled={!hasInstances}
+              onClick={() => setPickerTab('instance')}
+            >
+              Instance
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectivePickerTab === 'memory'}
+              onClick={() => setPickerTab('memory')}
+            >
+              Memory ({sortedMacros.length})
+            </button>
+          </div>
+          <label className="fp-dc-search">
+            <Search size={11} aria-hidden="true" />
+            <input
+              type="text"
+              placeholder="검색…"
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+            />
+          </label>
+        </div>
+
+        {activeGroup && (
+          <div className="fp-dc-brush-banner" style={{ borderColor: activeGroup.color }}>
+            <span>
+              <i className="fp-dc-dot" style={{ background: activeGroup.color }} aria-hidden="true" />
+              <b>{activeGroup.name}</b>에 담기
+            </span>
+            <button type="button" className="fp-link-btn" onClick={() => setActiveGroupId(null)}>
+              완료
+            </button>
+          </div>
+        )}
+
+        <div className="fp-dc-picker-scroll">
+          {effectivePickerTab === 'instance' ? (
+            cellPackStore ? (
+              (() => {
+                const matches = (t: CellTreeNode): boolean =>
+                  !q || t.node.path.toLowerCase().includes(q) || t.children.some(matches)
+                const renderNode = (t: CellTreeNode): ReactNode => {
+                  if (!matches(t)) return null
+                  const hasKids = t.children.length > 0
+                  const isExp = Boolean(q) || expandedPaths.has(t.node.path)
+                  const layer = layerByPath.get(t.node.path)
+                  const inActive = Boolean(activeGroup && layer?.groupId === activeGroup.id)
+                  const isChecked = checkedItems.has(t.node.path)
+                  return (
+                    <div key={t.node.path}>
+                      <div
+                        className={`fp-dc-pick-row${layer ? ' is-painted' : ''}${inActive ? ' is-in-target' : ''}`}
+                        style={{ paddingLeft: `${4 + Math.max(0, t.node.depth - 1) * 13}px` }}
+                      >
+                        {canWrite && !activeGroup && (
+                          <input
+                            type="checkbox"
+                            className="fp-dc-chk"
+                            checked={isChecked}
+                            aria-label={`${t.node.path} 선택`}
+                            onChange={() => toggleChecked(t.node.path, false)}
+                          />
+                        )}
+                        {hasKids ? (
+                          <button
+                            type="button"
+                            className="fp-dc-exp"
+                            aria-label={isExp ? '접기' : '펼치기'}
+                            onClick={() => setExpandedPaths(prev => {
+                              const next = new Set(prev)
+                              if (next.has(t.node.path)) next.delete(t.node.path)
+                              else next.add(t.node.path)
+                              return next
+                            })}
+                          >
+                            {isExp ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                          </button>
+                        ) : (
+                          <span className="fp-dc-exp-sp" aria-hidden="true" />
+                        )}
+                        <button
+                          type="button"
+                          className="fp-dc-pick-btn"
+                          disabled={!canWrite}
+                          onClick={() => toggleItemInView(t.node.path, false)}
+                          title={t.node.path}
+                        >
+                          <span
+                            className="fp-dc-pick-dot"
+                            style={layer ? { background: layer.color, borderColor: layer.color } : undefined}
+                            aria-hidden="true"
+                          >
+                            {inActive && <Check size={8} color="#fff" strokeWidth={3} />}
+                          </span>
+                          <span className="fp-dc-pick-name">{t.node.name}</span>
+                          {layer?.groupName && (
+                            <span className="fp-dc-pick-grp" style={{ color: layer.color, borderColor: layer.color }}>
+                              {layer.groupName}
+                            </span>
+                          )}
+                          <small className="fp-dc-pick-meta">{t.subtreeCellCount.toLocaleString()}</small>
+                        </button>
+                      </div>
+                      {hasKids && isExp && t.children.map(renderNode)}
+                    </div>
+                  )
+                }
+                const nodes = cellPackStore.treeRoots.map(renderNode).filter(Boolean)
+                return nodes.length ? nodes : <div className="fp-dc-empty">일치하는 Instance가 없습니다.</div>
+              })()
+            ) : (
+              (() => {
+                const list = (scene?.module_regions || []).filter(mr => !q || mr.hier_path.toLowerCase().includes(q))
+                if (!list.length) return <div className="fp-dc-empty">Instance 정보가 없습니다.</div>
+                return list.map(mr => {
+                  const layer = layerByPath.get(mr.hier_path)
+                  const inActive = Boolean(activeGroup && layer?.groupId === activeGroup.id)
+                  const isChecked = checkedItems.has(mr.hier_path)
+                  return (
+                    <div key={mr.hier_path} className={`fp-dc-pick-row${layer ? ' is-painted' : ''}${inActive ? ' is-in-target' : ''}`}>
+                      {canWrite && !activeGroup && (
+                        <input
+                          type="checkbox"
+                          className="fp-dc-chk"
+                          checked={isChecked}
+                          aria-label={`${mr.hier_path} 선택`}
+                          onChange={() => toggleChecked(mr.hier_path, false)}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="fp-dc-pick-btn"
+                        disabled={!canWrite}
+                        onClick={() => toggleItemInView(mr.hier_path, false)}
+                        title={mr.hier_path}
+                      >
+                        <span
+                          className="fp-dc-pick-dot"
+                          style={layer ? { background: layer.color, borderColor: layer.color } : undefined}
+                          aria-hidden="true"
+                        >
+                          {inActive && <Check size={8} color="#fff" strokeWidth={3} />}
+                        </span>
+                        <span className="fp-dc-pick-name">{mr.hier_path}</span>
+                        {layer?.groupName && (
+                          <span className="fp-dc-pick-grp" style={{ color: layer.color, borderColor: layer.color }}>
+                            {layer.groupName}
+                          </span>
+                        )}
+                        <small className="fp-dc-pick-meta">{mr.cell_count.toLocaleString()}</small>
+                      </button>
+                    </div>
+                  )
+                })
+              })()
+            )
+          ) : (
+            filteredMacros.length === 0 ? (
+              <div className="fp-dc-empty">일치하는 Memory · Macro가 없습니다.</div>
+            ) : (
+              filteredMacros.map(m => {
+                const layer = layerByPath.get(m.inst_name)
+                const inActive = Boolean(activeGroup && layer?.groupId === activeGroup.id)
+                const isChecked = checkedItems.has(m.inst_name)
+                return (
+                  <div key={m.inst_name} className={`fp-dc-pick-row${layer ? ' is-painted' : ''}${inActive ? ' is-in-target' : ''}`}>
+                    {canWrite && !activeGroup && (
+                      <input
+                        type="checkbox"
+                        className="fp-dc-chk"
+                        checked={isChecked}
+                        aria-label={`${m.inst_name} 선택`}
+                        onChange={() => toggleChecked(m.inst_name, true)}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      className="fp-dc-pick-btn"
+                      disabled={!canWrite}
+                      onClick={() => toggleItemInView(m.inst_name, true)}
+                      title={`${m.inst_name} (${m.master})`}
+                    >
+                      <span
+                        className="fp-dc-pick-dot"
+                        style={layer ? { background: layer.color, borderColor: layer.color } : undefined}
+                        aria-hidden="true"
+                      >
+                        {inActive && <Check size={8} color="#fff" strokeWidth={3} />}
+                      </span>
+                      <em className={`fp-dc-kind-pill is-${m.kind}`}>{m.kind === 'sram' ? 'SRAM' : m.kind.toUpperCase()}</em>
+                      <span className="fp-dc-pick-name">{shortInstLabel(m.inst_name)}</span>
+                      {layer?.groupName && (
+                        <span className="fp-dc-pick-grp" style={{ color: layer.color, borderColor: layer.color }}>
+                          {layer.groupName}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                )
+              })
+            )
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

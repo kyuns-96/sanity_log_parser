@@ -183,7 +183,7 @@ export interface ChecklistViewConfig {
   caption: string
   colorBy: 'kind' | 'bist' | 'memgroup'
   layers: Partial<Record<'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
-  moduleLayers: { path: string; color: string }[]
+  moduleLayers: { path: string; color: string; groupId?: string; groupName?: string; isMacro?: boolean }[]
   selectedModule?: string
   selectedInst?: string
   selectedBistGroup?: string

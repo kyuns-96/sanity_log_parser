@@ -337,6 +337,12 @@ export default function FloorplanReviewPage() {
   }
 
   function toggleModuleLayer(path: string) {
+    if (path.startsWith('grp:')) {
+      const gid = path.slice(4)
+      setModuleLayers(prev => prev.filter(l => l.groupId !== gid))
+      if (selectedModule === path) setSelectedModule('')
+      return
+    }
     if (moduleLayers.some(l => l.path === path)) {
       const rest = moduleLayers.filter(l => l.path !== path)
       setModuleLayers(rest)
@@ -390,16 +396,44 @@ export default function FloorplanReviewPage() {
     if (!moduleLayers.length) return []
     const sep = cellPackStore?.index.hier_separator || '/'
     const macros = detail?.scene?.macros || []
-    return moduleLayers.map(layer => {
-      const tree = cellPackStore?.treeByPath.get(layer.path)
-      const mr = detail?.scene?.module_regions.find(m => m.hier_path === layer.path)
-      const macroCount = macros.filter(m => m.inst_name === layer.path || m.inst_name.startsWith(layer.path + sep)).length
+    const grouped = new Map<string, { label: string; color: string; members: number; cellCount: number; areaUm2: number; macroSet: Set<string> }>()
+    const order: string[] = []
+    for (const layer of moduleLayers) {
+      const key = layer.groupId ? `grp:${layer.groupId}` : layer.path
+      let entry = grouped.get(key)
+      if (!entry) {
+        entry = {
+          label: layer.groupId ? (layer.groupName || '그룹') : layer.path,
+          color: layer.color,
+          members: 0,
+          cellCount: 0,
+          areaUm2: 0,
+          macroSet: new Set(),
+        }
+        grouped.set(key, entry)
+        order.push(key)
+      }
+      entry.members += 1
+      if (!layer.isMacro) {
+        const tree = cellPackStore?.treeByPath.get(layer.path)
+        const mr = detail?.scene?.module_regions.find(m => m.hier_path === layer.path)
+        entry.cellCount += tree ? tree.subtreeCellCount : (mr?.cell_count || 0)
+        entry.areaUm2 += tree ? tree.subtreeAreaUm2 : (mr?.area_um2 || 0)
+      }
+      for (const m of macros) {
+        if (m.inst_name === layer.path || (!layer.isMacro && m.inst_name.startsWith(layer.path + sep))) {
+          entry.macroSet.add(m.inst_name)
+        }
+      }
+    }
+    return order.map(k => {
+      const e = grouped.get(k)!
       return {
-        path: layer.path,
-        color: layer.color,
-        cell_count: tree ? tree.subtreeCellCount : (mr?.cell_count || 0),
-        area_um2: Number((tree ? tree.subtreeAreaUm2 : (mr?.area_um2 || 0)).toFixed(2)),
-        macro_count: macroCount,
+        path: k.startsWith('grp:') ? `${e.label} (${e.members}개)` : e.label,
+        color: e.color,
+        cell_count: e.cellCount,
+        area_um2: Number(e.areaUm2.toFixed(2)),
+        macro_count: e.macroSet.size,
       }
     })
   }, [moduleLayers, cellPackStore, detail?.scene])
@@ -470,9 +504,9 @@ export default function FloorplanReviewPage() {
     if (itemId === 'chk_data_chain_mem') {
       return {
         ...base,
-        caption: 'Data chain · Memory 배치',
-        colorBy: memoryGrouping && sc?.macros.some(m => m.kind === 'sram') ? 'memgroup' : 'kind',
-        layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
+        caption: 'Data chain · Memory & Instance 배치',
+        colorBy: 'kind',
+        layers: { density: false, halo: false, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
       }
     }
@@ -1197,7 +1231,9 @@ export default function FloorplanReviewPage() {
             onSelectInst={setSelectedInst}
             selectedModule={selectedModule}
             onSelectModule={handleSelectModule}
+            onFocusModule={setSelectedModule}
             moduleLayers={moduleLayers}
+            onModuleLayersChange={setModuleLayers}
             onToggleModuleLayer={toggleModuleLayer}
             onClearModuleLayers={() => { setModuleLayers([]); setSelectedModule('') }}
             selectedBistGroup={selectedBistGroup}

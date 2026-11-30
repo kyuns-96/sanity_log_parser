@@ -60,6 +60,7 @@ import {
   drawModuleDetailCanvas,
   getLodTier,
   LOD_LABEL,
+  moduleLayerFocusKey,
   prepareModuleRegion,
   type ModuleLayer,
   type PreparedModuleRegion,
@@ -446,7 +447,7 @@ export function FloorplanCanvas({
   }, [layers, view.zoom, view.panX, view.panY, cellOpacity, cellBlurStrength, cellLabelMode])
 
   useEffect(() => {
-    if (hoveredModule && !moduleLayers.some(l => l.path === hoveredModule)) {
+    if (hoveredModule && !moduleLayers.some(l => moduleLayerFocusKey(l) === hoveredModule || l.path === hoveredModule)) {
       setHoveredModule('')
     }
   }, [hoveredModule, moduleLayers])
@@ -550,15 +551,26 @@ export function FloorplanCanvas({
 
   const activeFocusModule = hoveredModule || selectedModule
 
-  // Map each Hard Macro to its most-specific active instance highlight layer (natural hierarchy coloring)
+  // Map each Hard Macro to its active highlight layer (exact Macro/Memory match beats parent hierarchy prefix)
   const macroModuleMap = useMemo(() => {
     const out = new Map<string, ModuleLayer>()
     if (!moduleLayers.length || !sandbox.effectiveMacros.length) return out
     const sep = cellPackStore?.index.hier_separator || '/'
-    const sortedLayers = [...moduleLayers].sort((a, b) => b.path.length - a.path.length)
+    const exactByInst = new Map<string, ModuleLayer>()
+    const prefixLayers: ModuleLayer[] = []
+    for (const layer of moduleLayers) {
+      exactByInst.set(layer.path, layer)
+      if (!layer.isMacro) prefixLayers.push(layer)
+    }
+    prefixLayers.sort((a, b) => b.path.length - a.path.length)
     for (const m of sandbox.effectiveMacros) {
-      for (const layer of sortedLayers) {
-        if (m.inst_name === layer.path || m.inst_name.startsWith(layer.path + sep)) {
+      const exact = exactByInst.get(m.inst_name)
+      if (exact) {
+        out.set(m.inst_name, exact)
+        continue
+      }
+      for (const layer of prefixLayers) {
+        if (m.inst_name.startsWith(layer.path + sep)) {
           out.set(m.inst_name, layer)
           break
         }
@@ -570,34 +582,147 @@ export function FloorplanCanvas({
   const cellHighlightLayers: CellHighlightLayer[] = useMemo(() => {
     if (!cellPackStore) return []
     return moduleLayers.flatMap(layer => {
+      if (layer.isMacro) return []
       const nodeIds = cellPackStore.descendantIdsForPath(layer.path)
       if (!nodeIds.length) return []
+      const fKey = moduleLayerFocusKey(layer)
       return [{
         path: layer.path,
         color: layer.color,
-        focused: layer.path === activeFocusModule,
+        focused: fKey === activeFocusModule || layer.path === activeFocusModule,
         nodeIds,
       }]
     })
   }, [cellPackStore, moduleLayers, activeFocusModule])
 
+  // Aggregate grouped instances + memories into ONE clean legend & on-core label per group
   const cellLegendItems = useMemo(() => {
-    if (!cellPackStore) return []
-    return moduleLayers.flatMap(layer => {
-      const entry = cellPackStore.treeByPath.get(layer.path)
-      if (!entry) return []
+    if (!moduleLayers.length) return []
+    const macroByInst = new Map(sandbox.effectiveMacros.map(m => [m.inst_name, m]))
+    type Acc = {
+      key: string
+      layer: ModuleLayer
+      groupName: string | null
+      memberPaths: string[]
+      cellCount: number
+      areaUm2: number
+      macroCount: number
+      sumWX: number
+      sumWY: number
+      sumW: number
+      minX: number
+      minY: number
+      maxX: number
+      maxY: number
+    }
+    const order: string[] = []
+    const byKey = new Map<string, Acc>()
+
+    for (const layer of moduleLayers) {
+      const key = moduleLayerFocusKey(layer)
+      let acc = byKey.get(key)
+      if (!acc) {
+        acc = {
+          key,
+          layer,
+          groupName: layer.groupId ? (layer.groupName || '그룹') : null,
+          memberPaths: [],
+          cellCount: 0,
+          areaUm2: 0,
+          macroCount: 0,
+          sumWX: 0,
+          sumWY: 0,
+          sumW: 0,
+          minX: Infinity,
+          minY: Infinity,
+          maxX: -Infinity,
+          maxY: -Infinity,
+        }
+        byKey.set(key, acc)
+        order.push(key)
+      }
+      acc.memberPaths.push(layer.path)
+      if (layer.groupId && layer.groupName) acc.groupName = layer.groupName
+
+      const mac = macroByInst.get(layer.path)
+      if (mac) {
+        const [ow, oh] = orientedSize(mac.width, mac.height, mac.orient)
+        const mArea = Math.max(1, ow * oh)
+        const cx = mac.llx + ow * 0.5
+        const cy = mac.lly + oh * 0.5
+        acc.macroCount += 1
+        acc.areaUm2 += mArea
+        acc.sumWX += cx * mArea
+        acc.sumWY += cy * mArea
+        acc.sumW += mArea
+        if (mac.llx < acc.minX) acc.minX = mac.llx
+        if (mac.lly < acc.minY) acc.minY = mac.lly
+        if (mac.llx + ow > acc.maxX) acc.maxX = mac.llx + ow
+        if (mac.lly + oh > acc.maxY) acc.maxY = mac.lly + oh
+        continue
+      }
+
+      if (cellPackStore) {
+        const entry = cellPackStore.treeByPath.get(layer.path)
+        const anc = cellPackStore.anchorForPath(layer.path)
+        if (entry) {
+          acc.cellCount += entry.subtreeCellCount
+          acc.areaUm2 += entry.subtreeAreaUm2
+        }
+        if (anc) {
+          const w = Math.max(1, entry?.subtreeAreaUm2 || entry?.subtreeCellCount || 1)
+          acc.sumWX += anc.x * w
+          acc.sumWY += anc.y * w
+          acc.sumW += w
+          if (anc.bbox[0] < acc.minX) acc.minX = anc.bbox[0]
+          if (anc.bbox[1] < acc.minY) acc.minY = anc.bbox[1]
+          if (anc.bbox[2] > acc.maxX) acc.maxX = anc.bbox[2]
+          if (anc.bbox[3] > acc.maxY) acc.maxY = anc.bbox[3]
+        }
+      } else {
+        const mr = regionByPath.get(layer.path)
+        if (mr) {
+          const w = Math.max(1, mr.area_um2 || mr.cell_count || 1)
+          acc.cellCount += mr.cell_count
+          acc.areaUm2 += mr.area_um2
+          acc.sumWX += mr.cx * w
+          acc.sumWY += mr.cy * w
+          acc.sumW += w
+          if (mr.p10_x < acc.minX) acc.minX = mr.p10_x
+          if (mr.p10_y < acc.minY) acc.minY = mr.p10_y
+          if (mr.p90_x > acc.maxX) acc.maxX = mr.p90_x
+          if (mr.p90_y > acc.maxY) acc.maxY = mr.p90_y
+        }
+      }
+    }
+
+    return order.flatMap(key => {
+      const acc = byKey.get(key)!
+      const hasAnchor = acc.sumW > 0 && Number.isFinite(acc.minX)
+      const anchor = hasAnchor
+        ? {
+            x: acc.sumWX / acc.sumW,
+            y: acc.sumWY / acc.sumW,
+            bbox: [acc.minX, acc.minY, acc.maxX, acc.maxY] as [number, number, number, number],
+          }
+        : null
+      if (!anchor && acc.cellCount === 0 && acc.macroCount === 0) return []
       return [{
-        layer,
-        cellCount: entry.subtreeCellCount,
-        areaUm2: entry.subtreeAreaUm2,
-        anchor: cellPackStore.anchorForPath(layer.path),
+        key: acc.key,
+        layer: acc.layer,
+        groupName: acc.groupName,
+        memberPaths: acc.memberPaths,
+        cellCount: acc.cellCount,
+        macroCount: acc.macroCount,
+        areaUm2: acc.areaUm2,
+        anchor,
       }]
     })
-  }, [cellPackStore, moduleLayers])
+  }, [cellPackStore, moduleLayers, sandbox.effectiveMacros, regionByPath])
 
   // Direct-on-core centered labels (ZERO crossing leader lines, tight local fit + zoom-adaptive culling)
   const cellLabelLayout = useMemo(() => {
-    if (!cellPackStore || cellLabelMode === 'off' || !cellLegendItems.length || !(k > 0)) {
+    if (cellLabelMode === 'off' || !cellLegendItems.length || !(k > 0)) {
       return { items: [], hiddenCount: 0 }
     }
     const invK = 1 / k
@@ -605,16 +730,17 @@ export function FloorplanCanvas({
     const H = stageSize.h
     const pad = 8
     const pillH = 20
-    const sep = cellPackStore.index.hier_separator || '/'
-    const shortLabels = computeShortLabels(cellLegendItems.map(it => it.layer.path), sep)
-    const hasActiveFocus = cellLegendItems.length > 1 && cellLegendItems.some(it => it.layer.path === activeFocusModule)
+    const sep = cellPackStore?.index.hier_separator || '/'
+    const ungroupedPaths = cellLegendItems.filter(it => !it.groupName).map(it => it.layer.path)
+    const shortLabels = computeShortLabels(ungroupedPaths, sep)
+    const hasActiveFocus = cellLegendItems.length > 1 && cellLegendItems.some(it => it.key === activeFocusModule)
     const onlyFocus = cellLabelMode === 'focus'
 
     const makeCandidate = (
       entry: (typeof cellLegendItems)[number],
       useFullPath: boolean,
     ) => {
-      const { layer, cellCount, areaUm2, anchor } = entry
+      const { key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2, anchor } = entry
       if (!anchor) return null
       const ax = (anchor.x - vbX) * invK
       const ay = (-anchor.y - vbY) * invK
@@ -627,18 +753,24 @@ export function FloorplanCanvas({
       const bwPx = Math.max(0, sbx1 - sbx0)
       const bhPx = Math.max(0, sby1 - sby0)
       const compact = bwPx < 36 && bhPx < 24
-      const label = useFullPath ? layer.path : (shortLabels.get(layer.path) || layer.path)
+      const label = groupName
+        ? groupName
+        : (useFullPath ? layer.path : (shortLabels.get(layer.path) || layer.path))
       const maxW = useFullPath ? 260 : 168
       const pillW = Math.min(maxW, Math.max(46, label.length * 6.8 + 22))
       return {
+        key,
         layer,
+        groupName,
+        memberPaths,
         label,
         cellCount,
+        macroCount,
         areaUm2,
-        selected: layer.path === selectedModule,
-        focused: layer.path === activeFocusModule,
-        hovered: layer.path === hoveredModule,
-        dimmed: hasActiveFocus && layer.path !== activeFocusModule,
+        selected: key === selectedModule,
+        focused: key === activeFocusModule,
+        hovered: key === hoveredModule,
+        dimmed: hasActiveFocus && key !== activeFocusModule,
         ax,
         ay,
         sbx0,
@@ -651,17 +783,18 @@ export function FloorplanCanvas({
     }
 
     const candidates = cellLegendItems.flatMap(entry => {
-      if (onlyFocus && entry.layer.path !== activeFocusModule) return []
+      if (onlyFocus && entry.key !== activeFocusModule) return []
       // Keep pill width & position stable across hover so hovering a canvas pill never jitters
-      const useFullPath = entry.layer.path === selectedModule || (onlyFocus && entry.layer.path === hoveredModule)
+      const useFullPath = entry.key === selectedModule || (onlyFocus && entry.key === hoveredModule)
       const cand = makeCandidate(entry, useFullPath)
       return cand ? [cand] : []
     })
 
-    // Stable priority: locked selection first, then cellCount descending (hover never shifts placed pills)
+    // Stable priority: locked selection first, then groups, then area/cellCount descending
     candidates.sort((a, b) => {
       if (a.selected !== b.selected) return a.selected ? -1 : 1
-      return b.cellCount - a.cellCount
+      if (Boolean(a.groupName) !== Boolean(b.groupName)) return a.groupName ? -1 : 1
+      return (b.areaUm2 || b.cellCount) - (a.areaUm2 || a.cellCount)
     })
 
     const placedBoxes: { x0: number; y0: number; x1: number; y1: number }[] = []
@@ -669,9 +802,13 @@ export function FloorplanCanvas({
       placedBoxes.some(b => x0 < b.x1 && x1 > b.x0 && y0 < b.y1 && y1 > b.y0)
 
     const items: Array<{
+      key: string
       layer: ModuleLayer
+      groupName: string | null
+      memberPaths: string[]
       label: string
       cellCount: number
+      macroCount: number
       areaUm2: number
       focused: boolean
       hovered: boolean
@@ -682,7 +819,7 @@ export function FloorplanCanvas({
       py: number
       compact: boolean
     }> = []
-    const placedPaths = new Set<string>()
+    const placedKeys = new Set<string>()
     let hiddenCount = 0
 
     const slotsFor = (
@@ -736,11 +873,15 @@ export function FloorplanCanvas({
 
       const [px, py] = chosen
       placedBoxes.push({ x0: px - 3, y0: py - 3, x1: px + pillW + 3, y1: py + pillH + 3 })
-      placedPaths.add(item.layer.path)
+      placedKeys.add(item.key)
       items.push({
+        key: item.key,
         layer: item.layer,
+        groupName: item.groupName,
+        memberPaths: item.memberPaths,
         label: item.label,
         cellCount: item.cellCount,
+        macroCount: item.macroCount,
         areaUm2: item.areaUm2,
         focused: item.focused,
         hovered: item.hovered,
@@ -753,16 +894,20 @@ export function FloorplanCanvas({
       })
     }
 
-    // If a legend-hovered instance was culled in crowded auto mode, reveal it on top at its real core
-    if (hoveredModule && !placedPaths.has(hoveredModule)) {
-      const entry = cellLegendItems.find(it => it.layer.path === hoveredModule)
+    // If a legend-hovered item was culled in crowded auto mode, reveal it on top at its real core
+    if (hoveredModule && !placedKeys.has(hoveredModule)) {
+      const entry = cellLegendItems.find(it => it.key === hoveredModule)
       const hovCand = entry ? makeCandidate(entry, true) : null
       if (hovCand) {
         const [px, py] = slotsFor(hovCand.ax, hovCand.ay, hovCand.pillW, hovCand.compact)[0]
         items.push({
+          key: hovCand.key,
           layer: hovCand.layer,
+          groupName: hovCand.groupName,
+          memberPaths: hovCand.memberPaths,
           label: hovCand.label,
           cellCount: hovCand.cellCount,
+          macroCount: hovCand.macroCount,
           areaUm2: hovCand.areaUm2,
           focused: true,
           hovered: true,
@@ -924,17 +1069,26 @@ export function FloorplanCanvas({
         let cx = 12
         let cy = srcH + 16
         if (moduleLayers.length > 0) {
-          const maxPerRow = Math.min(moduleLayers.length, 12)
+          const footerEntries: { label: string; color: string }[] = []
+          const seenKeys = new Set<string>()
+          for (const l of moduleLayers) {
+            const fk = moduleLayerFocusKey(l)
+            if (seenKeys.has(fk)) continue
+            seenKeys.add(fk)
+            const rawLabel = l.groupId && l.groupName ? l.groupName : l.path
+            const label = rawLabel.length > 26 ? `…${rawLabel.slice(-24)}` : rawLabel
+            footerEntries.push({ label, color: l.color })
+          }
+          const maxPerRow = Math.min(footerEntries.length, 12)
           for (let i = 0; i < maxPerRow; i++) {
-            const l = moduleLayers[i]
-            const label = l.path.length > 26 ? `…${l.path.slice(-24)}` : l.path
+            const { label, color } = footerEntries[i]
             const itemW = ctx.measureText(label).width + 24
             if (cx + itemW > srcW - 12) {
               cx = 12
               cy += 22
               if (cy > srcH + footerH / scale - 6) break
             }
-            ctx.fillStyle = l.color
+            ctx.fillStyle = color
             ctx.fillRect(cx, cy - 4, 8, 8)
             ctx.fillStyle = '#334155'
             ctx.fillText(label, cx + 12, cy)
@@ -2367,7 +2521,8 @@ export function FloorplanCanvas({
             const isBistFocused = Boolean(selectedBistGroup && m.bist_group === selectedBistGroup)
             const bistDimmed = Boolean(selectedBistGroup && m.bist_group !== selectedBistGroup)
             const modLayer = !selectedBistGroup ? macroModuleMap.get(m.inst_name) : undefined
-            const isModFocused = Boolean(activeFocusModule && modLayer && modLayer.path === activeFocusModule)
+            const modFocusKey = modLayer ? moduleLayerFocusKey(modLayer) : ''
+            const isModFocused = Boolean(activeFocusModule && modLayer && (modFocusKey === activeFocusModule || modLayer.path === activeFocusModule))
             const modDimmed = Boolean(activeFocusModule && moduleLayers.length > 0 && !isModFocused)
             const dimmed = bistDimmed || modDimmed
             const hasCollision = sandbox.outOfBounds.has(m.inst_name) || sandbox.overlapping.has(m.inst_name)
@@ -2675,39 +2830,40 @@ export function FloorplanCanvas({
         </svg>
 
         {cellPackStore ? (
-          <>
-            <canvas key="cell-gl" ref={cellGlCanvasRef} className="fp-detail-canvas fp-cell-gl-canvas" aria-hidden="true" />
-            {cellLabelLayout.items.length > 0 && (
-              <div className={`fp-cell-pill-layer${tool !== 'inspect' ? ' is-passthrough' : ''}`}>
-                {cellLabelLayout.items.map(({ layer, label, cellCount, areaUm2, focused, hovered: isHov, dimmed, ax, ay, px: lx, py: ly, compact }) => (
-                  <div key={`cell-lbl-${layer.path}`}>
-                    {(compact || isHov) && (
-                      <span
-                        className={`fp-cell-anchor-dot${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
-                        style={{ left: ax, top: ay, color: layer.color }}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <button
-                      type="button"
-                      className={`fp-cell-pill fp-mod-marker${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
-                      style={{ left: lx, top: ly, borderLeftColor: layer.color, ...(focused ? { borderColor: layer.color } : {}) }}
-                      title={`${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조/해제)`}
-                      onMouseDown={e => e.stopPropagation()}
-                      onMouseEnter={() => setHoveredModule(layer.path)}
-                      onMouseLeave={() => setHoveredModule(prev => (prev === layer.path ? '' : prev))}
-                      onClick={() => onFocusModule(layer.path === selectedModule && cellLegendItems.length > 1 ? '' : layer.path)}
-                    >
-                      <i style={{ background: layer.color }} aria-hidden="true" />
-                      <span>{label}</span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </>
+          <canvas key="cell-gl" ref={cellGlCanvasRef} className="fp-detail-canvas fp-cell-gl-canvas" aria-hidden="true" />
         ) : (
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
+        )}
+
+        {cellLabelLayout.items.length > 0 && (
+          <div className={`fp-cell-pill-layer${tool !== 'inspect' ? ' is-passthrough' : ''}`}>
+            {cellLabelLayout.items.map(({ key, layer, groupName, memberPaths, label, cellCount, macroCount, areaUm2, focused, hovered: isHov, dimmed, ax, ay, px: lx, py: ly, compact }) => (
+              <div key={`cell-lbl-${key}`}>
+                {(compact || isHov) && (
+                  <span
+                    className={`fp-cell-anchor-dot${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
+                    style={{ left: ax, top: ay, color: layer.color }}
+                    aria-hidden="true"
+                  />
+                )}
+                <button
+                  type="button"
+                  className={`fp-cell-pill fp-mod-marker${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
+                  style={{ left: lx, top: ly, borderLeftColor: layer.color, ...(focused ? { borderColor: layer.color } : {}) }}
+                  title={groupName
+                    ? `${groupName} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조/해제)`
+                    : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조/해제)`}
+                  onMouseDown={e => e.stopPropagation()}
+                  onMouseEnter={() => setHoveredModule(key)}
+                  onMouseLeave={() => setHoveredModule(prev => (prev === key ? '' : prev))}
+                  onClick={() => onFocusModule(key === selectedModule && cellLegendItems.length > 1 ? '' : key)}
+                >
+                  <i style={{ background: layer.color }} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              </div>
+            ))}
+          </div>
         )}
 
         <canvas
@@ -2836,28 +2992,34 @@ export function FloorplanCanvas({
               {cellLabelMode === 'auto' && cellLabelLayout.hiddenCount > 0 && (
                 <div className="fp-legend-cull-note">겹치는 라벨 {cellLabelLayout.hiddenCount}개 생략 · 줌인 또는 항목 hover 시 표시</div>
               )}
-              {cellLegendItems.map(({ layer, cellCount, areaUm2 }) => {
-                const isFocused = layer.path === selectedModule
-                const isHovered = layer.path === hoveredModule
-                const tip = `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)} (hover: 위치 강조 · 클릭: 단독 고정/해제)`
+              {cellLegendItems.map(({ key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2 }) => {
+                const isFocused = key === selectedModule
+                const isHovered = key === hoveredModule
+                const titleName = groupName || layer.path
+                const metaText = groupName
+                  ? `${memberPaths.length}개${cellCount > 0 ? ` · ${cellCount.toLocaleString()}` : ''}${macroCount > 0 ? ` · M${macroCount}` : ''}`
+                  : `${cellCount > 0 ? cellCount.toLocaleString() : `M${macroCount}`} · ${formatArea(areaUm2)}`
+                const tip = groupName
+                  ? `${groupName} (${memberPaths.join(', ')}) — 클릭: 단독 강조/해제`
+                  : `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)} (hover: 위치 강조 · 클릭: 단독 고정/해제)`
                 return (
                   <div
-                    key={layer.path}
+                    key={key}
                     className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}`}
-                    onMouseEnter={() => setHoveredModule(layer.path)}
-                    onMouseLeave={() => setHoveredModule(prev => (prev === layer.path ? '' : prev))}
+                    onMouseEnter={() => setHoveredModule(key)}
+                    onMouseLeave={() => setHoveredModule(prev => (prev === key ? '' : prev))}
                   >
                     <button
                       type="button"
                       className="fp-mod-legend-name"
                       title={tip}
-                      onClick={() => onFocusModule(isFocused && cellLegendItems.length > 1 ? '' : layer.path)}
+                      onClick={() => onFocusModule(isFocused && cellLegendItems.length > 1 ? '' : key)}
                     >
                       <i style={{ background: layer.color }} aria-hidden="true" />
-                      <span>{layer.path}</span>
-                      <small>{cellCount.toLocaleString()} · {formatArea(areaUm2)}</small>
+                      <span>{titleName}</span>
+                      <small>{metaText}</small>
                     </button>
-                    <button type="button" className="fp-mod-legend-x" aria-label={`${layer.path} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(layer.path)}><X size={12} /></button>
+                    <button type="button" className="fp-mod-legend-x" aria-label={`${titleName} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(key)}><X size={12} /></button>
                   </div>
                 )
               })}

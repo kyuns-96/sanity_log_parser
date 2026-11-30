@@ -70,10 +70,20 @@ export interface PreparedModuleRegion {
   fine: ModuleContour
 }
 
-/** A std-cell hierarchy region shown on the canvas with its own colour. */
+/** A std-cell hierarchy region (or Hard Macro/Memory) shown on the canvas with its own or grouped colour. */
 export interface ModuleLayer {
   path: string
   color: string
+  /** Optional group ID shared by multiple instances/memories colored and labeled as one unit. */
+  groupId?: string
+  /** Display name for the shared group (shown on the canvas pill & legend). */
+  groupName?: string
+  /** True when `path` explicitly targets a Hard Macro / Memory instance name. */
+  isMacro?: boolean
+}
+
+export function moduleLayerFocusKey(layer: Pick<ModuleLayer, 'path' | 'groupId'>): string {
+  return layer.groupId ? `grp:${layer.groupId}` : layer.path
 }
 
 const UPSAMPLE_COARSE = 3
