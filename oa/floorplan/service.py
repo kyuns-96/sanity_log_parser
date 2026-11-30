@@ -74,7 +74,7 @@ DEFAULT_CORPORATE_CHECKLIST: list[dict[str, Any]] = [
     {
         "id": "chk_macro_screenshots",
         "title": "각 Hard Macro 위치가 첨부된 Screenshot 첨부",
-        "description": "각 Hard Macro(SRAM · Hard IP · Custom Macro · Sub-block)의 위치와 이름이 식별 가능한 도면 스크린샷을 첨부합니다.",
+        "description": "Cell 뷰어에 각 Hard Macro(SRAM · Hard IP · Custom Macro · Sub-block)의 위치와 이름이 식별되도록 뷰를 구성합니다(+ 뷰 추가로 확대 뷰 구성 가능).",
         "active": True,
     },
 ]
@@ -122,6 +122,7 @@ class SaveFloorplanReviewInput(BaseModel):
     review_pins: list[ReviewPin] = Field(default_factory=list, max_length=200)
     datapaths: list[DatapathFlow] = Field(default_factory=list, max_length=30)
     ahb_sram_list: list[AhbSramEntryInput] = Field(default_factory=list, max_length=400)
+    checklist_views: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
 
 
 class SavePlacementProposalInput(BaseModel):
@@ -444,6 +445,7 @@ def get_version_detail(
         carried_pins: list[dict[str, Any]] = []
         carried_actions: list[dict[str, Any]] = []
         carried_ahb_srams: list[dict[str, Any]] = []
+        carried_views: dict[str, list[dict[str, Any]]] = {}
         prev_ver_label = p.get("prev_fp_ver")
         if prev_ver_label:
             prev_candidates = [
@@ -461,6 +463,8 @@ def get_version_detail(
                         if ci.get("verdict") in ("ACTION", "WARN"):
                             carried_actions.append({**ci, "carried_from_fp_ver": prev_ver_label})
                     carried_ahb_srams = list(prp.get("ahb_sram_list") or [])
+                    if isinstance(prp.get("checklist_views"), dict):
+                        carried_views = dict(prp["checklist_views"])
 
         # Proposals
         prop_rows = service.all_records(conn, "fp_proposal", parent_id=fp_version_id, latest=True)
@@ -510,6 +514,7 @@ def get_version_detail(
                 "review_pins": carried_pins,
                 "datapaths": [],
                 "ahb_sram_list": carried_ahb_srams,
+                "checklist_views": carried_views,
             },
             "carried_over": {"prev_fp_ver": prev_ver_label, "pins": carried_pins, "checklist_issues": carried_actions},
             "proposals": proposals,
@@ -879,13 +884,13 @@ def _build_confluence_package(
             attachments.append(ConfluenceAttachment(fn, "image/png", png, "Floorplan Overview"))
             attachment_specs.append((fn, f"기본 Floorplan 배치 및 리뷰 핀 ({p['fp_ver']})"))
             inline_svgs.append((f"기본 Floorplan 배치 ({p['fp_ver']})", render_scene_svg(scene, mode="overview", review_pins=pins_models).decode("utf-8")))
-        if opts.include_bist and scene.bist_summary:
+        if opts.include_bist and scene.bist_summary and not checklist_attachments.get("chk_bist_group_mem"):
             png = render_scene_png(scene, mode="bist")
             fn = _unique_fname("fp_02_bist_groups.png")
             attachments.append(ConfluenceAttachment(fn, "image/png", png, "Memory BIST Groups"))
             attachment_specs.append((fn, "Memory BIST Group 색상 분포"))
             inline_svgs.append(("Memory BIST Group 분포", render_scene_svg(scene, mode="bist").decode("utf-8")))
-        if opts.include_datapath and dp_models:
+        if opts.include_datapath and dp_models and not checklist_attachments.get("chk_data_chain_mem"):
             png = render_scene_png(scene, mode="overview", datapaths=dp_models)
             fn = _unique_fname("fp_03_datapath.png")
             attachments.append(ConfluenceAttachment(fn, "image/png", png, "Data-path Flow"))

@@ -175,6 +175,24 @@ export interface AhbSramEntry {
   note?: string
 }
 
+export interface ChecklistViewConfig {
+  id: string
+  caption: string
+  colorBy: 'kind' | 'bist' | 'memgroup'
+  layers: Partial<Record<'density' | 'halo' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
+  moduleLayers: { path: string; color: string }[]
+  selectedModule?: string
+  selectedInst?: string
+  selectedBistGroup?: string
+  highlightAhb: boolean
+  zoom: number
+  panX: number
+  panY: number
+  cellOpacity?: number
+  cellBlurStrength?: number
+  cellLabelMode?: 'auto' | 'focus' | 'off'
+}
+
 export const AHB_CHECKLIST_ITEM_ID = 'chk_async_ahb_sram'
 export const MACRO_SCREENSHOT_CHECKLIST_ITEM_ID = 'chk_macro_screenshots'
 
@@ -225,6 +243,7 @@ export interface ConfluencePublishOptions {
     review_pins: ReviewPin[]
     datapaths: DatapathFlow[]
     ahb_sram_list: AhbSramEntry[]
+    checklist_views?: Record<string, ChecklistViewConfig[]>
   } | null
   memory_groups_summary: ConfluenceMemoryGroupSummary[]
   active_instances_summary: ConfluenceInstanceSummary[]
@@ -258,7 +277,7 @@ const DEFAULT_CORPORATE_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
   {
     id: 'chk_macro_screenshots',
     title: '각 Hard Macro 위치가 첨부된 Screenshot 첨부',
-    description: '각 Hard Macro(SRAM · Hard IP · Custom Macro · Sub-block)의 위치와 이름이 식별 가능한 도면 스크린샷을 첨부합니다.',
+    description: 'Cell 뷰어에 각 Hard Macro(SRAM · Hard IP · Custom Macro · Sub-block)의 위치와 이름이 식별되도록 뷰를 구성합니다(+ 뷰 추가로 확대 뷰 구성 가능).',
     active: true,
   },
 ]
@@ -372,6 +391,7 @@ export interface FloorplanVersionDetail {
     review_pins: ReviewPin[]
     datapaths: DatapathFlow[]
     ahb_sram_list?: AhbSramEntry[]
+    checklist_views?: Record<string, ChecklistViewConfig[]>
   }
   carried_over: { prev_fp_ver?: string | null; pins: ReviewPin[]; checklist_issues: ChecklistVerdict[] }
   proposals: PlacementProposal[]
@@ -1467,7 +1487,9 @@ export async function floorplanRequest<T>(
       }
     }
     if (body.include_overview !== false) atts.push({ filename: 'fp_01_overview.png', byte_length: 62400, comment: 'Floorplan Overview' })
-    if (body.include_bist !== false && !isTop) atts.push({ filename: 'fp_02_bist_groups.png', byte_length: 54800, comment: 'Memory BIST Groups' })
+    if (body.include_bist !== false && !isTop && !chkSnapMap.has('chk_bist_group_mem')) {
+      atts.push({ filename: 'fp_02_bist_groups.png', byte_length: 54800, comment: 'Memory BIST Groups' })
+    }
 
     const activeInsts = (Array.isArray(body.active_instances_summary) ? body.active_instances_summary : []) as ConfluenceInstanceSummary[]
     const memGroups = (Array.isArray(body.memory_groups_summary) ? body.memory_groups_summary : []) as ConfluenceMemoryGroupSummary[]
@@ -1584,7 +1606,8 @@ export async function floorplanRequest<T>(
     const list = demoState.publishes[vid] || []
     const revNo = list.length + 1
     const rawSnaps = Array.isArray(body.captured_snapshots) ? body.captured_snapshots : []
-    const attCount = rawSnaps.length + (body.include_overview !== false ? 1 : 0) + (body.include_bist !== false ? 1 : 0)
+    const hasBistLive = rawSnaps.some((s: { checklist_item_id?: string | null }) => s.checklist_item_id === 'chk_bist_group_mem')
+    const attCount = rawSnaps.length + (body.include_overview !== false ? 1 : 0) + (body.include_bist !== false && !hasBistLive ? 1 : 0)
     const entry = {
       id: `pub-${revNo}`,
       publish_rev: revNo,

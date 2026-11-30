@@ -9,7 +9,6 @@ import {
   AlignStartHorizontal,
   AlignStartVertical,
   AlignVerticalDistributeStart,
-  Camera,
   Check,
   ChevronDown,
   Download,
@@ -71,14 +70,28 @@ import { isMemory, memoryGroupStats, UNGROUPED_LABEL, type ColorBy, type MemoryG
 export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
 export type CanvasLayerKey = 'density' | 'halo' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
 
-export interface ActiveChecklistPreset {
-  seq: number
-  itemId: string
+export interface CanvasViewState {
+  layers: Record<CanvasLayerKey, boolean>
+  zoom: number
+  panX: number
+  panY: number
+  cellOpacity: number
+  cellBlurStrength: number
+  cellLabelMode: 'auto' | 'focus' | 'off'
+}
+
+export interface CanvasHandle {
+  capture: CanvasCaptureFn
+  applyViewState: (next: Partial<CanvasViewState>) => void
+  getViewState: () => CanvasViewState
+}
+
+export interface ActiveChecklistBanner {
   itemNumber: number
   itemTitle: string
-  presetLabel: string
-  layers: Partial<Record<CanvasLayerKey, boolean>>
-  resetView?: boolean
+  viewIndex: number
+  viewCount: number
+  viewCaption: string
 }
 
 export type CanvasCaptureFn = (opts?: {
@@ -91,10 +104,11 @@ interface FloorplanCanvasProps {
   scene: FloorplanScene
   compareScene: FloorplanScene | null
   cellPackStore?: CellPackStore | null
-  captureRef?: MutableRefObject<CanvasCaptureFn | null>
-  activeChecklistPreset?: ActiveChecklistPreset | null
-  onCaptureActiveChecklist?: () => Promise<void>
-  onClearChecklistPreset?: () => void
+  canvasHandleRef?: MutableRefObject<CanvasHandle | null>
+  onViewStateChange?: (state: CanvasViewState) => void
+  activeChecklistBanner?: ActiveChecklistBanner | null
+  onAddActiveChecklistView?: () => void
+  onClearChecklistView?: () => void
   tool: CanvasTool
   onToolChange: (tool: CanvasTool) => void
   selectedInst: string
@@ -274,10 +288,11 @@ export function FloorplanCanvas({
   scene,
   compareScene,
   cellPackStore = null,
-  captureRef,
-  activeChecklistPreset = null,
-  onCaptureActiveChecklist,
-  onClearChecklistPreset,
+  canvasHandleRef,
+  onViewStateChange,
+  activeChecklistBanner = null,
+  onAddActiveChecklistView,
+  onClearChecklistView,
   tool,
   onToolChange,
   selectedInst,
@@ -359,13 +374,33 @@ export function FloorplanCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- history restarts with the scene only
   }, [scene.design_name, scene.fp_ver])
 
+  const suppressViewSyncRef = useRef(false)
+  const onViewStateChangeRef = useRef(onViewStateChange)
+  onViewStateChangeRef.current = onViewStateChange
+
+  const currentViewStateRef = useRef<CanvasViewState>({
+    layers,
+    zoom: view.zoom,
+    panX: view.panX,
+    panY: view.panY,
+    cellOpacity,
+    cellBlurStrength,
+    cellLabelMode,
+  })
+  currentViewStateRef.current = {
+    layers,
+    zoom: view.zoom,
+    panX: view.panX,
+    panY: view.panY,
+    cellOpacity,
+    cellBlurStrength,
+    cellLabelMode,
+  }
+
   useEffect(() => {
-    if (!activeChecklistPreset) return
-    setLayers(prev => ({ ...prev, ...activeChecklistPreset.layers }))
-    if (activeChecklistPreset.resetView) setView({ zoom: 1, panX: 0, panY: 0 })
-    setHoveredName('')
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- apply preset only when preset seq increments
-  }, [activeChecklistPreset?.seq])
+    if (suppressViewSyncRef.current) return
+    onViewStateChangeRef.current?.(currentViewStateRef.current)
+  }, [layers, view.zoom, view.panX, view.panY, cellOpacity, cellBlurStrength, cellLabelMode])
 
   useEffect(() => {
     if (hoveredModule && !moduleLayers.some(l => l.path === hoveredModule)) {
@@ -752,10 +787,11 @@ export function FloorplanCanvas({
       .fp-ahb-unified-label>rect:first-child{fill:var(--fp-die);stroke:#7c3aed;stroke-width:1.5;} .fp-ahb-unified-label .fp-ahb-swatch{fill:#7c3aed22;stroke:#7c3aed;stroke-width:2;} .fp-ahb-unified-label text{font-family:monospace;font-size:11px;font-weight:700;fill:#5b21b6;}
       .fp-lock-badge>rect:first-child{fill:var(--fp-locked);} .fp-lock-badge path{fill:none;stroke:var(--fp-die);stroke-width:1.4;} .fp-lock-badge .fp-lock-body{fill:var(--fp-die);}`
 
+    const stageOutH = outH - footerH
     const clone = svg.cloneNode(true) as SVGSVGElement
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
-    clone.setAttribute('width', String(srcW))
-    clone.setAttribute('height', String(srcH))
+    clone.setAttribute('width', String(outW))
+    clone.setAttribute('height', String(stageOutH))
     const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style')
     styleEl.textContent = inlineSvgCss
     clone.insertBefore(styleEl, clone.firstChild)
@@ -776,7 +812,6 @@ export function FloorplanCanvas({
       if (!ctx) return null
 
       const paper = cs.getPropertyValue('--fp-paper').trim() || '#f8fafc'
-      const stageOutH = outH - footerH
       ctx.fillStyle = paper
       ctx.fillRect(0, 0, outW, outH)
       ctx.drawImage(img, 0, 0, outW, stageOutH)
@@ -881,10 +916,33 @@ export function FloorplanCanvas({
   }
 
   useEffect(() => {
-    if (!captureRef) return
-    captureRef.current = opts => captureFnRef.current(opts)
-    return () => { captureRef.current = null }
-  }, [captureRef])
+    if (!canvasHandleRef) return
+    canvasHandleRef.current = {
+      capture: opts => captureFnRef.current(opts),
+      getViewState: () => ({ ...currentViewStateRef.current, layers: { ...currentViewStateRef.current.layers } }),
+      applyViewState: next => {
+        suppressViewSyncRef.current = true
+        if (next.layers) setLayers(prev => ({ ...prev, ...next.layers }))
+        if (next.zoom !== undefined || next.panX !== undefined || next.panY !== undefined) {
+          setView(prev => ({
+            zoom: next.zoom ?? prev.zoom,
+            panX: next.panX ?? prev.panX,
+            panY: next.panY ?? prev.panY,
+          }))
+        }
+        if (next.cellOpacity !== undefined) setCellOpacity(next.cellOpacity)
+        if (next.cellBlurStrength !== undefined) setCellBlurStrength(next.cellBlurStrength)
+        if (next.cellLabelMode !== undefined) setCellLabelMode(next.cellLabelMode)
+        setHoveredName('')
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            suppressViewSyncRef.current = false
+          })
+        })
+      },
+    }
+    return () => { canvasHandleRef.current = null }
+  }, [canvasHandleRef])
 
   useEffect(() => {
     return () => {
@@ -1599,17 +1657,21 @@ export function FloorplanCanvas({
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
 
-        {activeChecklistPreset && (
-          <div className="fp-preset-chip" title={`체크리스트 ${activeChecklistPreset.itemNumber}번 (${activeChecklistPreset.itemTitle}) 스크린샷 뷰`}>
+        {activeChecklistBanner && (
+          <div className="fp-preset-chip" title={`체크리스트 ${activeChecklistBanner.itemNumber}번 (${activeChecklistBanner.itemTitle}) Cell 뷰어 화면 편집 중 — 도면 변경이 Confluence 스크린샷에 자동 반영됩니다`}>
             <span className="fp-preset-dot" aria-hidden="true" />
-            <span><strong>#{activeChecklistPreset.itemNumber}</strong> {activeChecklistPreset.presetLabel}</span>
-            {onCaptureActiveChecklist && (
-              <button type="button" className="fp-preset-cap" onClick={() => void onCaptureActiveChecklist()}>
-                <Camera size={12} aria-hidden="true" />이 항목에 캡처
+            <span>
+              <strong>#{activeChecklistBanner.itemNumber}</strong> {activeChecklistBanner.viewCaption}
+              {activeChecklistBanner.viewCount > 1 ? ` (${activeChecklistBanner.viewIndex + 1}/${activeChecklistBanner.viewCount})` : ''}
+              <small className="fp-preset-hint"> · 자동 반영</small>
+            </span>
+            {onAddActiveChecklistView && (
+              <button type="button" className="fp-preset-cap" onClick={onAddActiveChecklistView}>
+                <Plus size={12} aria-hidden="true" />뷰 추가
               </button>
             )}
-            {onClearChecklistPreset && (
-              <button type="button" className="fp-preset-x" aria-label="체크리스트 뷰 닫기" onClick={onClearChecklistPreset}>
+            {onClearChecklistView && (
+              <button type="button" className="fp-preset-x" aria-label="체크리스트 뷰 편집 종료" onClick={onClearChecklistView}>
                 <X size={12} aria-hidden="true" />
               </button>
             )}

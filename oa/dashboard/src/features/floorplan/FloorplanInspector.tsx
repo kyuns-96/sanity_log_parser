@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { AlertTriangle, Camera, CheckCircle2, ChevronDown, ChevronRight, FolderInput, Lock, Pencil, Plus, RotateCcw, Save, Send, Trash2, Unlock, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FolderInput, Lock, Pencil, Plus, RotateCcw, Save, Send, Trash2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { appUrl } from '@/lib/appUrl'
@@ -9,14 +9,13 @@ import {
   DEF_TO_ICC2,
   DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
   DEFAULT_TOP_CHECKLIST_ITEMS,
-  MACRO_SCREENSHOT_CHECKLIST_ITEM_ID,
   detectAhbSramsFromScene,
   evaluateSandboxState,
   orientedSize,
   type AhbSramEntry,
-  type CapturedCanvasSnapshot,
   type ChecklistTemplateItem,
   type ChecklistVerdict,
+  type ChecklistViewConfig,
   type DatapathFlow,
   type EffectiveMacroBox,
   type FloorplanMetricsData,
@@ -88,13 +87,14 @@ interface FloorplanInspectorProps {
   onAhbSramListChange?: (list: AhbSramEntry[]) => void
   highlightAhbOnCanvas?: boolean
   onHighlightAhbOnCanvasChange?: (on: boolean) => void
-  activeChecklistItemId?: string
-  onActivateChecklistItem?: (itemId: string, itemNumber: number, itemTitle: string) => void
+  checklistViews?: Record<string, ChecklistViewConfig[]>
+  activeChecklistView?: { itemId: string; viewId: string; itemNumber: number; itemTitle: string } | null
+  onSelectChecklistView?: (itemId: string, viewId: string, itemNumber: number, itemTitle: string) => void
+  onAddChecklistView?: (itemId: string, itemNumber: number, itemTitle: string) => void
+  onRemoveChecklistView?: (itemId: string, viewId: string) => void
+  onUpdateChecklistViewCaption?: (itemId: string, viewId: string, caption: string) => void
+  onResetChecklistView?: (itemId: string, viewId: string, itemNumber: number, itemTitle: string) => void
   onSaveReview: () => Promise<void>
-  checklistCaptures?: CapturedCanvasSnapshot[]
-  onCaptureForChecklist?: (itemId: string, itemTitle: string) => Promise<void>
-  onRemoveChecklistCapture?: (captureId: string) => void
-  onUpdateChecklistCaptureCaption?: (captureId: string, caption: string) => void
   onOpenConfluence?: () => void
   canWrite: boolean
   demo: boolean
@@ -102,12 +102,16 @@ interface FloorplanInspectorProps {
 
 const ALL_ORIENTS: Orient[] = ['N', 'FN', 'S', 'FS', 'W', 'E', 'FW', 'FE']
 
-const CHECKLIST_PRESET_LABEL: Record<string, string> = {
-  chk_data_chain_mem: 'Data Memory · Data-path',
-  chk_bist_group_mem: 'Memory BIST Group',
-  chk_cmu_clock_skew: 'CMU · Clock 배치',
-  chk_async_ahb_sram: 'Async Bridge · AHB SRAM',
-  chk_macro_screenshots: 'Hard Macro 전체 위치',
+function summarizeViewConfig(v: ChecklistViewConfig): string {
+  const parts: string[] = []
+  if (v.colorBy === 'bist') parts.push('BIST 그룹')
+  else if (v.colorBy === 'memgroup') parts.push('Data Memory')
+  else parts.push('Hard Macro')
+  if (v.moduleLayers.length > 0) parts.push(`Instance ${v.moduleLayers.length}`)
+  if (v.highlightAhb) parts.push('AHB 외곽선')
+  if (v.layers.datapaths) parts.push('Data-path')
+  parts.push(`${Math.round((v.zoom || 1) * 100)}%`)
+  return parts.join(' · ')
 }
 
 const KIND_LABELS: Record<MacroBox['kind'], string> = {
@@ -174,13 +178,14 @@ export function FloorplanInspector({
   onAhbSramListChange,
   highlightAhbOnCanvas = false,
   onHighlightAhbOnCanvasChange,
-  activeChecklistItemId = '',
-  onActivateChecklistItem,
+  checklistViews = {},
+  activeChecklistView = null,
+  onSelectChecklistView,
+  onAddChecklistView,
+  onRemoveChecklistView,
+  onUpdateChecklistViewCaption,
+  onResetChecklistView,
   onSaveReview,
-  checklistCaptures = [],
-  onCaptureForChecklist,
-  onRemoveChecklistCapture,
-  onUpdateChecklistCaptureCaption,
   onOpenConfluence,
   canWrite,
   demo,
@@ -993,7 +998,7 @@ export function FloorplanInspector({
             <div className="fp-card-head">
               <div>
                 <h4>Confluence 작성 체크리스트 ({activeItems.filter(i => { const c = verdictMap.get(i.id); return c && (c.verdict !== 'PENDING' || c.comment.trim()); }).length}/{activeItems.length})</h4>
-                <small className="fp-card-sub">카드를 누르면 해당 항목의 스크린샷 뷰로 도면이 자동 전환됩니다. 각 항목에 1장 이상 스크린샷을 첨부해 Confluence 페이지로 내보내세요.</small>
+                <small className="fp-card-sub">카드를 누르면 Cell 뷰어가 해당 스크린샷 뷰로 전환되며 도면 변경이 자동 반영됩니다. Confluence 내보내기 시 모든 뷰가 자동 캡처됩니다.</small>
               </div>
               <div className="fp-row-btns">
                 {canWrite && (
@@ -1008,7 +1013,11 @@ export function FloorplanInspector({
               <div className="fp-chk-export-bar">
                 <span>
                   포함 <b>{activeItems.filter(i => verdictMap.get(i.id)?.include_in_export !== false).length}</b>개 ·
-                  첨부 도면 <b>{checklistCaptures.length}</b>장
+                  Cell 뷰어 스크린샷 <b>
+                    {activeItems
+                      .filter(i => verdictMap.get(i.id)?.include_in_export !== false)
+                      .reduce((sum, i) => sum + Math.max(1, checklistViews[i.id]?.length || 1), 0)}
+                  </b>장
                 </span>
                 <Button size="sm" variant="outline" onClick={onOpenConfluence}>
                   <Send size={12} />Confluence 미리보기 · 내보내기
@@ -1069,11 +1078,10 @@ export function FloorplanInspector({
                 const cur = verdictMap.get(item.id)
                 const v = cur?.verdict || 'PENDING'
                 const included = cur?.include_in_export !== false
-                const itemSnaps = checklistCaptures.filter(s => s.checklist_item_id === item.id)
                 const isAhbItem = item.id === AHB_CHECKLIST_ITEM_ID
-                const isMacroShotItem = item.id === MACRO_SCREENSHOT_CHECKLIST_ITEM_ID
-                const isActiveCard = activeChecklistItemId === item.id
-                const presetLabel = CHECKLIST_PRESET_LABEL[item.id] || '기본 도면 뷰'
+                const itemViews = checklistViews[item.id] || []
+                const isActiveCard = activeChecklistView?.itemId === item.id
+                const activeViewObj = (isActiveCard ? itemViews.find(vw => vw.id === activeChecklistView?.viewId) : null) || itemViews[0]
                 const allMacros = liveSandbox?.effectiveMacros || []
                 const macroByInst = new Map(allMacros.map(m => [m.inst_name, m]))
                 const macroByShort = new Map(allMacros.map(m => [m.inst_name.split('/').pop() || m.inst_name, m]))
@@ -1088,31 +1096,16 @@ export function FloorplanInspector({
                     key={item.id}
                     className={`fp-check-item${!included ? ' is-excluded' : ''}${isActiveCard ? ' is-active' : ''}`}
                     onClick={e => {
-                      if (!onActivateChecklistItem) return
+                      if (!onSelectChecklistView || !activeViewObj) return
                       const tag = (e.target as HTMLElement | null)?.closest('button, input, textarea, select, label')
                       if (tag) return
-                      if (!isActiveCard) onActivateChecklistItem(item.id, idx + 1, item.title)
+                      if (!isActiveCard) onSelectChecklistView(item.id, activeViewObj.id, idx + 1, item.title)
                     }}
                   >
                     <div className="fp-check-top">
                       <div>
                         <strong>{idx + 1}. {item.title}</strong>
                         {item.description && <small>{item.description}</small>}
-                        <div className="fp-chk-preset-row">
-                          {onActivateChecklistItem && (
-                            <button
-                              type="button"
-                              className={`fp-chk-preset-btn${isActiveCard ? ' is-active' : ''}`}
-                              title="도면 뷰어를 이 체크리스트 항목의 스크린샷 구성으로 전환합니다"
-                              onClick={() => onActivateChecklistItem(item.id, idx + 1, item.title)}
-                            >
-                              {isActiveCard ? `뷰 활성 · ${presetLabel}` : `뷰 전환 · ${presetLabel}`}
-                            </button>
-                          )}
-                          <span className={`fp-pill ${itemSnaps.length > 0 ? 'is-ok' : ''}`}>
-                            스크린샷 {itemSnaps.length}장
-                          </span>
-                        </div>
                       </div>
                       <select
                         value={v}
@@ -1132,9 +1125,7 @@ export function FloorplanInspector({
                       placeholder={
                         isAhbItem
                           ? 'Async Bridge 포트 배치 및 AHB Access SRAM 근접성 검토 결과를 입력하세요'
-                          : isMacroShotItem
-                            ? '첨부한 Hard Macro 위치 스크린샷에 대한 설명/특이사항을 입력하세요'
-                            : 'Confluence 페이지에 기록할 확인 결과 · 수치 근거 · 요청 사항을 입력하세요'
+                          : 'Confluence 페이지에 기록할 확인 결과 · 수치 근거 · 요청 사항을 입력하세요'
                       }
                       value={cur?.comment || ''}
                       onChange={e => updateChecklistItem(item, { comment: e.target.value })}
@@ -1286,10 +1277,68 @@ export function FloorplanInspector({
                       </div>
                     )}
 
-                    {isMacroShotItem && itemSnaps.length === 0 && (
-                      <small className="fp-muted-note">
-                        도면에서 Hard Macro 위치·이름이 보이도록 화면을 맞춘 뒤 ‘Hard Macro 스크린샷 첨부’를 눌러 1장 이상 첨부하세요.
-                      </small>
+                    {itemViews.length > 0 && activeViewObj && (
+                      <div className="fp-view-strip">
+                        <div className="fp-view-tabs">
+                          {itemViews.map((vw, vIdx) => {
+                            const selected = isActiveCard && activeChecklistView?.viewId === vw.id
+                            return (
+                              <span key={vw.id} className={`fp-view-chip${selected ? ' is-active' : ''}`}>
+                                <button
+                                  type="button"
+                                  className="fp-view-chip-btn"
+                                  title={`${vw.caption} — 클릭 시 Cell 뷰어를 이 모양으로 전환합니다 (${summarizeViewConfig(vw)})`}
+                                  onClick={() => onSelectChecklistView?.(item.id, vw.id, idx + 1, item.title)}
+                                >
+                                  뷰 {vIdx + 1}
+                                </button>
+                                {itemViews.length > 1 && canWrite && onRemoveChecklistView && (
+                                  <button
+                                    type="button"
+                                    className="fp-view-chip-x"
+                                    aria-label={`뷰 ${vIdx + 1} 삭제`}
+                                    onClick={() => onRemoveChecklistView(item.id, vw.id)}
+                                  >
+                                    <X size={10} />
+                                  </button>
+                                )}
+                              </span>
+                            )
+                          })}
+                          {canWrite && onAddChecklistView && itemViews.length < 6 && (
+                            <button
+                              type="button"
+                              className="fp-view-add-btn"
+                              title="이 체크리스트 항목에 Confluence 스크린샷 뷰를 1장 추가합니다"
+                              onClick={() => onAddChecklistView(item.id, idx + 1, item.title)}
+                            >
+                              <Plus size={11} />뷰 추가
+                            </button>
+                          )}
+                          {onResetChecklistView && (
+                            <button
+                              type="button"
+                              className="fp-icon-btn"
+                              title="이 뷰를 기본 프리셋 모양으로 되돌립니다"
+                              aria-label="기본 뷰 복원"
+                              onClick={() => onResetChecklistView(item.id, activeViewObj.id, idx + 1, item.title)}
+                            >
+                              <RotateCcw size={11} />
+                            </button>
+                          )}
+                        </div>
+                        <div className="fp-view-meta">
+                          <input
+                            type="text"
+                            disabled={!canWrite}
+                            aria-label="Cell 뷰어 스크린샷 제목"
+                            placeholder="Confluence 스크린샷 제목"
+                            value={activeViewObj.caption}
+                            onChange={e => onUpdateChecklistViewCaption?.(item.id, activeViewObj.id, e.target.value)}
+                          />
+                          <small className="fp-muted-note">{summarizeViewConfig(activeViewObj)}</small>
+                        </div>
+                      </div>
                     )}
 
                     <div className="fp-check-foot">
@@ -1302,50 +1351,10 @@ export function FloorplanInspector({
                         />
                         <span>Confluence 포함</span>
                       </label>
-                      {onCaptureForChecklist && (
-                        <button
-                          type="button"
-                          className={`fp-chk-cap-btn${isMacroShotItem ? ' is-accent' : ''}`}
-                          title="현재 도면 화면(셀 뷰·Instance 색칠·Hard Macro·AHB 강조 포함)을 캡처해 이 항목 아래에 첨부합니다"
-                          onClick={() => void onCaptureForChecklist(item.id, item.title)}
-                        >
-                          <Camera size={12} />
-                          {isMacroShotItem ? 'Hard Macro 스크린샷 첨부' : '현재 도면 첨부'}
-                          {itemSnaps.length > 0 ? ` (${itemSnaps.length})` : ''}
-                        </button>
-                      )}
+                      <span className={`fp-pill ${isActiveCard ? 'is-ok' : ''}`}>
+                        Cell 뷰어 {itemViews.length}장{isActiveCard ? ' · 편집 중' : ''}
+                      </span>
                     </div>
-                    {itemSnaps.length > 0 && (
-                      <div className="fp-chk-thumbs-col">
-                        {itemSnaps.map(sn => (
-                          <div key={sn.id} className="fp-chk-thumb-card">
-                            <div className="fp-chk-thumb">
-                              <img src={sn.data_url} alt={sn.caption} title={`${sn.caption} (${(sn.byte_length / 1024).toFixed(0)} KB)`} />
-                              {onRemoveChecklistCapture && (
-                                <button
-                                  type="button"
-                                  className="fp-chk-thumb-x"
-                                  aria-label="첨부 캡처 삭제"
-                                  onClick={() => onRemoveChecklistCapture(sn.id)}
-                                >
-                                  <X size={11} />
-                                </button>
-                              )}
-                            </div>
-                            <div className="fp-chk-thumb-meta">
-                              <input
-                                type="text"
-                                aria-label="스크린샷 캡션"
-                                placeholder="도면 캡션 (예: 전체 Hard Macro 위치)"
-                                value={sn.caption}
-                                onChange={e => onUpdateChecklistCaptureCaption?.(sn.id, e.target.value)}
-                              />
-                              <small className="fp-muted-note">{sn.filename} · {(sn.byte_length / 1024).toFixed(0)} KB</small>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 )
               })}

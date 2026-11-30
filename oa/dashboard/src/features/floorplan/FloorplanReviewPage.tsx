@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useAtlas } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
-import { FloorplanCanvas, type ActiveChecklistPreset, type CanvasCaptureFn, type CanvasTool } from './FloorplanCanvas'
+import { FloorplanCanvas, type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState } from './FloorplanCanvas'
 import { FloorplanInspector } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
@@ -17,6 +17,7 @@ import {
   type CapturedCanvasSnapshot,
   type ChecklistTemplateItem,
   type ChecklistVerdict,
+  type ChecklistViewConfig,
   type ConfluenceInstanceSummary,
   type ConfluenceMemoryGroupSummary,
   type DatapathFlow,
@@ -81,11 +82,12 @@ export default function FloorplanReviewPage() {
   const [datapaths, setDatapaths] = useState<DatapathFlow[]>([])
   const [ahbSramList, setAhbSramList] = useState<AhbSramEntry[]>([])
   const [highlightAhbOnCanvas, setHighlightAhbOnCanvas] = useState(false)
-  const [activeChecklistPreset, setActiveChecklistPreset] = useState<ActiveChecklistPreset | null>(null)
+  const [checklistViews, setChecklistViews] = useState<Record<string, ChecklistViewConfig[]>>({})
+  const [activeChecklistView, setActiveChecklistView] = useState<{ itemId: string; viewId: string; itemNumber: number; itemTitle: string } | null>(null)
   const [onlyChangedTcl, setOnlyChangedTcl] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
-  const [checklistCaptures, setChecklistCaptures] = useState<CapturedCanvasSnapshot[]>([])
-  const canvasCaptureRef = useRef<CanvasCaptureFn | null>(null)
+  const canvasHandleRef = useRef<CanvasHandle | null>(null)
+  const suppressViewSyncRef = useRef(false)
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
     if (!areaProjectId && !atlas.demo) {
@@ -142,8 +144,9 @@ export default function FloorplanReviewPage() {
     setReviewPins(d.review.review_pins || [])
     setDatapaths(d.review.datapaths || [])
     setAhbSramList(d.review.ahb_sram_list || [])
+    setChecklistViews(d.review.checklist_views || {})
     setHighlightAhbOnCanvas(false)
-    setActiveChecklistPreset(null)
+    setActiveChecklistView(null)
     if (d.metrics?.upload_id && !selectedUploadId) setSelectedUploadId(d.metrics.upload_id)
   }, [auth.request, atlas.demo, atlas.catalog, compareFpId, selectedUploadId, project?.process])
 
@@ -176,6 +179,7 @@ export default function FloorplanReviewPage() {
       review_pins: reviewPins,
       datapaths,
       ahb_sram_list: ahbSramList,
+      checklist_views: checklistViews,
     })
     setNotice('Floorplan 리뷰 내용을 저장했습니다.')
     await loadWorkspace()
@@ -320,7 +324,7 @@ export default function FloorplanReviewPage() {
   }
 
   useEffect(() => {
-    setChecklistCaptures([])
+    setActiveChecklistView(null)
   }, [selectedFpId])
 
   const activeInstancesSummary = useMemo<ConfluenceInstanceSummary[]>(() => {
@@ -363,7 +367,7 @@ export default function FloorplanReviewPage() {
     })
   }, [memoryGrouping, detail?.scene, overrides])
 
-  function findMatchingInstancePaths(pattern: RegExp): string[] {
+  const findMatchingInstancePaths = useCallback((pattern: RegExp): string[] => {
     const out: string[] = []
     if (cellPackStore) {
       const visit = (nodes: typeof cellPackStore.treeRoots) => {
@@ -387,137 +391,340 @@ export default function FloorplanReviewPage() {
       }
     }
     return out
-  }
+  }, [cellPackStore, detail?.scene])
 
-  function handleActivateChecklistItem(itemId: string, itemNumber: number, itemTitle: string) {
+  const buildDefaultViewForItem = useCallback((itemId: string, itemTitle: string, viewId = 'v1'): ChecklistViewConfig => {
     const sc = detail?.scene
+    const base: Omit<ChecklistViewConfig, 'caption' | 'colorBy' | 'layers' | 'highlightAhb'> = {
+      id: viewId,
+      moduleLayers: [],
+      selectedModule: '',
+      selectedInst: '',
+      selectedBistGroup: '',
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      cellOpacity: 0.62,
+      cellBlurStrength: 1.0,
+      cellLabelMode: 'auto',
+    }
+    if (itemId === 'chk_data_chain_mem') {
+      return {
+        ...base,
+        caption: 'Data chain · Memory 배치',
+        colorBy: memoryGrouping && sc?.macros.some(m => m.kind === 'sram') ? 'memgroup' : 'kind',
+        layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
+        highlightAhb: false,
+      }
+    }
+    if (itemId === 'chk_bist_group_mem') {
+      return {
+        ...base,
+        caption: 'Memory BIST Group 배치',
+        colorBy: sc?.bist_summary?.length ? 'bist' : 'kind',
+        layers: { density: false, halo: false, notches: true, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
+        highlightAhb: false,
+      }
+    }
+    if (itemId === 'chk_cmu_clock_skew') {
+      const cmuPaths = findMatchingInstancePaths(/(?:^|\/|_)(?:cmu|clk|clock|pll|cgm|rcc)(?:$|\/|_|\d)/i)
+      const clkMacro = !cmuPaths.length
+        ? sc?.macros.find(m => /(?:cmu|clk|clock|pll|osc)/i.test(m.inst_name) || /(?:cmu|clk|clock|pll|osc)/i.test(m.master))
+        : undefined
+      return {
+        ...base,
+        caption: 'CMU · Clock 배치',
+        colorBy: 'kind',
+        moduleLayers: cmuPaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })),
+        selectedInst: clkMacro?.inst_name || '',
+        layers: { density: false, halo: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        highlightAhb: false,
+      }
+    }
+    if (itemId === 'chk_async_ahb_sram') {
+      const bridgePaths = findMatchingInstancePaths(/(?:^|\/|_)(?:async|bridge|ahb|apb|bus|csr|xbar)(?:$|\/|_|\d)/i)
+      return {
+        ...base,
+        caption: 'Async Bridge · AHB Access Memory',
+        colorBy: 'kind',
+        moduleLayers: bridgePaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })),
+        layers: { density: false, halo: false, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        highlightAhb: true,
+      }
+    }
+    if (itemId === 'chk_macro_screenshots') {
+      return {
+        ...base,
+        caption: '전체 Hard Macro 위치',
+        colorBy: 'kind',
+        layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        highlightAhb: false,
+      }
+    }
+    return {
+      ...base,
+      caption: itemTitle,
+      colorBy: 'kind',
+      layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+      highlightAhb: false,
+    }
+  }, [detail?.scene, findMatchingInstancePaths, memoryGrouping])
+
+  const resolvedChecklistViews = useMemo(() => {
+    const out: Record<string, ChecklistViewConfig[]> = {}
+    for (const item of activeChecklistTpl) {
+      if (!item.active) continue
+      const saved = checklistViews[item.id]
+      out[item.id] = saved && saved.length > 0 ? saved : [buildDefaultViewForItem(item.id, item.title)]
+    }
+    return out
+  }, [activeChecklistTpl, checklistViews, buildDefaultViewForItem])
+
+  const applyViewConfigToViewer = useCallback((cfg: ChecklistViewConfig) => {
+    suppressViewSyncRef.current = true
     setTool('inspect')
     setSelectedSet(new Set())
-    setSelectedBistGroup('')
-    setSelectedModule('')
+    setColorBy(cfg.colorBy)
+    setHighlightAhbOnCanvas(Boolean(cfg.highlightAhb))
+    setModuleLayers(cfg.moduleLayers || [])
+    setSelectedModule(cfg.selectedModule || '')
+    setSelectedInst(cfg.selectedInst || '')
+    setSelectedBistGroup(cfg.selectedBistGroup || '')
+    canvasHandleRef.current?.applyViewState({
+      layers: cfg.layers as Record<CanvasLayerKey, boolean>,
+      zoom: cfg.zoom ?? 1,
+      panX: cfg.panX ?? 0,
+      panY: cfg.panY ?? 0,
+      cellOpacity: cfg.cellOpacity ?? 0.62,
+      cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
+      cellLabelMode: cfg.cellLabelMode ?? 'auto',
+    })
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        suppressViewSyncRef.current = false
+      })
+    })
+  }, [])
 
-    if (itemId === 'chk_data_chain_mem') {
-      setColorBy(memoryGrouping && sc?.macros.some(m => m.kind === 'sram') ? 'memgroup' : 'kind')
-      setHighlightAhbOnCanvas(false)
-      setModuleLayers([])
-      setSelectedInst('')
-      setActiveChecklistPreset(prev => ({
-        seq: (prev?.seq || 0) + 1,
-        itemId,
-        itemNumber,
-        itemTitle,
-        presetLabel: 'Data Memory · Data-path',
-        layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
-        resetView: true,
-      }))
-      return
+  function handleSelectChecklistView(itemId: string, viewId: string, itemNumber: number, itemTitle: string) {
+    const list = resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)]
+    const target = list.find(v => v.id === viewId) || list[0]
+    if (!checklistViews[itemId]?.length) {
+      setChecklistViews(prev => ({ ...prev, [itemId]: list }))
     }
+    setActiveChecklistView({ itemId, viewId: target.id, itemNumber, itemTitle })
+    applyViewConfigToViewer(target)
+  }
 
-    if (itemId === 'chk_bist_group_mem') {
-      setColorBy(sc?.bist_summary?.length ? 'bist' : 'kind')
-      setHighlightAhbOnCanvas(false)
-      setModuleLayers([])
-      setSelectedInst('')
-      setActiveChecklistPreset(prev => ({
-        seq: (prev?.seq || 0) + 1,
-        itemId,
-        itemNumber,
-        itemTitle,
-        presetLabel: 'Memory BIST Group',
-        layers: { density: false, halo: false, notches: true, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
-        resetView: true,
-      }))
-      return
+  function handleAddChecklistView(itemId: string, itemNumber: number, itemTitle: string) {
+    const existing = resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)]
+    const curCanvas = canvasHandleRef.current?.getViewState()
+    const baseCaption = existing[0]?.caption?.replace(/\s*#\d+$/, '') || itemTitle
+    const newId = `v-${Date.now().toString(36)}`
+    const newView: ChecklistViewConfig = {
+      id: newId,
+      caption: `${baseCaption} #${existing.length + 1}`,
+      colorBy,
+      layers: curCanvas ? { ...curCanvas.layers } : { ...(existing[existing.length - 1]?.layers || {}) },
+      moduleLayers: moduleLayers.map(l => ({ ...l })),
+      selectedModule,
+      selectedInst,
+      selectedBistGroup,
+      highlightAhb: highlightAhbOnCanvas,
+      zoom: curCanvas?.zoom ?? 1,
+      panX: curCanvas?.panX ?? 0,
+      panY: curCanvas?.panY ?? 0,
+      cellOpacity: curCanvas?.cellOpacity ?? 0.62,
+      cellBlurStrength: curCanvas?.cellBlurStrength ?? 1.0,
+      cellLabelMode: curCanvas?.cellLabelMode ?? 'auto',
     }
+    const nextList = [...existing, newView]
+    setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
+    setActiveChecklistView({ itemId, viewId: newId, itemNumber, itemTitle })
+    setNotice(`'${itemTitle}' 항목에 Cell 뷰어 뷰 #${nextList.length}을 추가했습니다. 도면을 원하는 위치로 맞추면 자동 저장됩니다.`)
+  }
 
-    if (itemId === 'chk_cmu_clock_skew') {
-      setColorBy('kind')
-      setHighlightAhbOnCanvas(false)
-      const cmuPaths = findMatchingInstancePaths(/(?:^|\/|_)(?:cmu|clk|clock|pll|cgm|rcc)(?:$|\/|_|\d)/i)
-      if (cmuPaths.length) {
-        setModuleLayers(cmuPaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })))
-        setSelectedInst('')
-      } else {
-        setModuleLayers([])
-        const clkMacro = sc?.macros.find(m => /(?:cmu|clk|clock|pll|osc)/i.test(m.inst_name) || /(?:cmu|clk|clock|pll|osc)/i.test(m.master))
-        setSelectedInst(clkMacro?.inst_name || '')
-      }
-      setActiveChecklistPreset(prev => ({
-        seq: (prev?.seq || 0) + 1,
-        itemId,
-        itemNumber,
-        itemTitle,
-        presetLabel: 'CMU · Clock 배치',
-        layers: { density: false, halo: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
-        resetView: true,
-      }))
-      return
+  function handleRemoveChecklistView(itemId: string, viewId: string) {
+    const existing = resolvedChecklistViews[itemId] || []
+    if (existing.length <= 1) return
+    const nextList = existing.filter(v => v.id !== viewId)
+    setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
+    if (activeChecklistView?.itemId === itemId && activeChecklistView.viewId === viewId) {
+      const fallback = nextList[0]
+      setActiveChecklistView(prev => prev ? { ...prev, viewId: fallback.id } : null)
+      applyViewConfigToViewer(fallback)
     }
+  }
 
-    if (itemId === 'chk_async_ahb_sram') {
-      setColorBy('kind')
-      setHighlightAhbOnCanvas(true)
-      setSelectedInst('')
-      const bridgePaths = findMatchingInstancePaths(/(?:^|\/|_)(?:async|bridge|ahb|apb|bus|csr|xbar)(?:$|\/|_|\d)/i)
-      setModuleLayers(bridgePaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })))
-      setActiveChecklistPreset(prev => ({
-        seq: (prev?.seq || 0) + 1,
-        itemId,
-        itemNumber,
-        itemTitle,
-        presetLabel: 'Async Bridge · AHB SRAM',
-        layers: { density: false, halo: false, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
-        resetView: true,
-      }))
-      return
-    }
-
-    if (itemId === 'chk_macro_screenshots') {
-      setColorBy('kind')
-      setHighlightAhbOnCanvas(false)
-      setModuleLayers([])
-      setSelectedInst('')
-      setActiveChecklistPreset(prev => ({
-        seq: (prev?.seq || 0) + 1,
-        itemId,
-        itemNumber,
-        itemTitle,
-        presetLabel: 'Hard Macro 전체 위치',
-        layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
-        resetView: true,
-      }))
-      return
-    }
-
-    setColorBy('kind')
-    setHighlightAhbOnCanvas(false)
-    setSelectedInst('')
-    setActiveChecklistPreset(prev => ({
-      seq: (prev?.seq || 0) + 1,
-      itemId,
-      itemNumber,
-      itemTitle,
-      presetLabel: '도면 캡처 뷰',
-      layers: { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
-      resetView: true,
+  function handleUpdateChecklistViewCaption(itemId: string, viewId: string, caption: string) {
+    const existing = resolvedChecklistViews[itemId] || []
+    setChecklistViews(prev => ({
+      ...prev,
+      [itemId]: existing.map(v => v.id === viewId ? { ...v, caption } : v),
     }))
   }
 
-  async function handleCaptureForChecklist(itemId: string, itemTitle: string) {
-    const fn = canvasCaptureRef.current
-    if (!fn) return
-    const safeId = itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)
-    const seqNo = checklistCaptures.filter(s => s.checklist_item_id === itemId).length + 1
-    const snap = await fn({
-      filename: `fp_chk_${safeId}_${String(seqNo).padStart(2, '0')}.png`,
-      caption: seqNo > 1 ? `${itemTitle} (#${seqNo})` : itemTitle,
-      checklistItemId: itemId,
-    })
-    if (snap) {
-      setChecklistCaptures(prev => [...prev.slice(-23), snap])
-      setNotice(`'${itemTitle}' 항목에 스크린샷 #${seqNo}을 첨부했습니다.`)
-    }
+  function handleResetChecklistView(itemId: string, viewId: string, itemNumber: number, itemTitle: string) {
+    const existing = resolvedChecklistViews[itemId] || []
+    const def = buildDefaultViewForItem(itemId, itemTitle, viewId)
+    const nextList = existing.map(v => v.id === viewId ? def : v)
+    setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
+    setActiveChecklistView({ itemId, viewId, itemNumber, itemTitle })
+    applyViewConfigToViewer(def)
   }
+
+  // Live two-way sync: page-level Cell Viewer edits automatically update the active checklist view
+  useEffect(() => {
+    if (!activeChecklistView || suppressViewSyncRef.current) return
+    const { itemId, viewId, itemTitle } = activeChecklistView
+    setChecklistViews(prev => {
+      const baseList = prev[itemId]?.length ? prev[itemId] : [buildDefaultViewForItem(itemId, itemTitle)]
+      let changed = false
+      const nextList = baseList.map(v => {
+        if (v.id !== viewId) return v
+        changed = true
+        return {
+          ...v,
+          colorBy,
+          highlightAhb: highlightAhbOnCanvas,
+          moduleLayers: moduleLayers.map(l => ({ ...l })),
+          selectedModule,
+          selectedInst,
+          selectedBistGroup,
+        }
+      })
+      return changed ? { ...prev, [itemId]: nextList } : prev
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sync live viewer edits into active checklist view only
+  }, [colorBy, highlightAhbOnCanvas, moduleLayers, selectedModule, selectedInst, selectedBistGroup])
+
+  const handleCanvasViewStateChange = useCallback((st: CanvasViewState) => {
+    if (!activeChecklistView || suppressViewSyncRef.current) return
+    const { itemId, viewId, itemTitle } = activeChecklistView
+    setChecklistViews(prev => {
+      const baseList = prev[itemId]?.length ? prev[itemId] : [buildDefaultViewForItem(itemId, itemTitle)]
+      return {
+        ...prev,
+        [itemId]: baseList.map(v => v.id === viewId ? {
+          ...v,
+          layers: { ...st.layers },
+          zoom: st.zoom,
+          panX: st.panX,
+          panY: st.panY,
+          cellOpacity: st.cellOpacity,
+          cellBlurStrength: st.cellBlurStrength,
+          cellLabelMode: st.cellLabelMode,
+        } : v),
+      }
+    })
+  }, [activeChecklistView, buildDefaultViewForItem])
+
+  // Auto-capture every included checklist item's Cell Viewer view(s) sequentially for Confluence
+  const handleCaptureAllChecklistViews = useCallback(async (
+    includedItemIds: Set<string>,
+    onProgress?: (done: number, total: number, label: string) => void,
+  ): Promise<CapturedCanvasSnapshot[]> => {
+    const handle = canvasHandleRef.current
+    if (!handle) return []
+
+    const waitFrames = (n: number) => new Promise<void>(resolve => {
+      let left = n
+      const step = () => {
+        left -= 1
+        if (left <= 0) resolve()
+        else requestAnimationFrame(step)
+      }
+      requestAnimationFrame(step)
+    })
+
+    // Save current live viewer state so we can restore seamlessly after batch capture
+    const prevCanvas = handle.getViewState()
+    const prevPage = {
+      colorBy,
+      highlightAhbOnCanvas,
+      moduleLayers: moduleLayers.map(l => ({ ...l })),
+      selectedModule,
+      selectedInst,
+      selectedBistGroup,
+    }
+
+    const jobs: { itemId: string; viewIdx: number; cfg: ChecklistViewConfig }[] = []
+    for (const item of activeChecklistTpl) {
+      if (!item.active || !includedItemIds.has(item.id)) continue
+      const views = resolvedChecklistViews[item.id] || [buildDefaultViewForItem(item.id, item.title)]
+      views.forEach((cfg, idx) => {
+        if (jobs.length < 24) jobs.push({ itemId: item.id, viewIdx: idx, cfg })
+      })
+    }
+
+    const captured: CapturedCanvasSnapshot[] = []
+    suppressViewSyncRef.current = true
+    try {
+      for (let i = 0; i < jobs.length; i++) {
+        const { itemId, viewIdx, cfg } = jobs[i]
+        onProgress?.(i, jobs.length, cfg.caption)
+        setColorBy(cfg.colorBy)
+        setHighlightAhbOnCanvas(Boolean(cfg.highlightAhb))
+        setModuleLayers(cfg.moduleLayers || [])
+        setSelectedModule(cfg.selectedModule || '')
+        setSelectedInst(cfg.selectedInst || '')
+        setSelectedBistGroup(cfg.selectedBistGroup || '')
+        handle.applyViewState({
+          layers: cfg.layers as Record<CanvasLayerKey, boolean>,
+          zoom: cfg.zoom ?? 1,
+          panX: cfg.panX ?? 0,
+          panY: cfg.panY ?? 0,
+          cellOpacity: cfg.cellOpacity ?? 0.62,
+          cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
+          cellLabelMode: cfg.cellLabelMode ?? 'auto',
+        })
+        await waitFrames(3)
+        const safeId = itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)
+        const snap = await handle.capture({
+          filename: `fp_chk_${safeId}_${String(viewIdx + 1).padStart(2, '0')}.png`,
+          caption: cfg.caption,
+          checklistItemId: itemId,
+        })
+        if (snap) captured.push(snap)
+        onProgress?.(i + 1, jobs.length, cfg.caption)
+      }
+    } finally {
+      setColorBy(prevPage.colorBy)
+      setHighlightAhbOnCanvas(prevPage.highlightAhbOnCanvas)
+      setModuleLayers(prevPage.moduleLayers)
+      setSelectedModule(prevPage.selectedModule)
+      setSelectedInst(prevPage.selectedInst)
+      setSelectedBistGroup(prevPage.selectedBistGroup)
+      handle.applyViewState(prevCanvas)
+      await waitFrames(2)
+      suppressViewSyncRef.current = false
+    }
+    return captured
+  }, [
+    activeChecklistTpl,
+    buildDefaultViewForItem,
+    colorBy,
+    highlightAhbOnCanvas,
+    moduleLayers,
+    resolvedChecklistViews,
+    selectedBistGroup,
+    selectedInst,
+    selectedModule,
+  ])
+
+  const activeChecklistBanner = useMemo(() => {
+    if (!activeChecklistView) return null
+    const list = resolvedChecklistViews[activeChecklistView.itemId] || []
+    const idx = Math.max(0, list.findIndex(v => v.id === activeChecklistView.viewId))
+    const cur = list[idx]
+    return {
+      itemNumber: activeChecklistView.itemNumber,
+      itemTitle: activeChecklistView.itemTitle,
+      viewIndex: idx,
+      viewCount: list.length,
+      viewCaption: cur?.caption || activeChecklistView.itemTitle,
+    }
+  }, [activeChecklistView, resolvedChecklistViews])
 
   const canWrite = Boolean(project?.can_write ?? true)
 
@@ -621,14 +828,15 @@ export default function FloorplanReviewPage() {
             scene={detail.scene}
             compareScene={detail.compare_scene}
             cellPackStore={cellPackStore}
-            captureRef={canvasCaptureRef}
-            activeChecklistPreset={activeChecklistPreset}
-            onCaptureActiveChecklist={
-              activeChecklistPreset
-                ? () => handleCaptureForChecklist(activeChecklistPreset.itemId, activeChecklistPreset.itemTitle)
+            canvasHandleRef={canvasHandleRef}
+            onViewStateChange={handleCanvasViewStateChange}
+            activeChecklistBanner={activeChecklistBanner}
+            onAddActiveChecklistView={
+              activeChecklistView
+                ? () => handleAddChecklistView(activeChecklistView.itemId, activeChecklistView.itemNumber, activeChecklistView.itemTitle)
                 : undefined
             }
-            onClearChecklistPreset={() => setActiveChecklistPreset(null)}
+            onClearChecklistView={() => setActiveChecklistView(null)}
             tool={tool}
             onToolChange={setTool}
             selectedInst={selectedInst}
@@ -703,13 +911,14 @@ export default function FloorplanReviewPage() {
             onAhbSramListChange={setAhbSramList}
             highlightAhbOnCanvas={highlightAhbOnCanvas}
             onHighlightAhbOnCanvasChange={setHighlightAhbOnCanvas}
-            activeChecklistItemId={activeChecklistPreset?.itemId || ''}
-            onActivateChecklistItem={handleActivateChecklistItem}
+            checklistViews={resolvedChecklistViews}
+            activeChecklistView={activeChecklistView}
+            onSelectChecklistView={handleSelectChecklistView}
+            onAddChecklistView={handleAddChecklistView}
+            onRemoveChecklistView={handleRemoveChecklistView}
+            onUpdateChecklistViewCaption={handleUpdateChecklistViewCaption}
+            onResetChecklistView={handleResetChecklistView}
             onSaveReview={handleSaveReview}
-            checklistCaptures={checklistCaptures}
-            onCaptureForChecklist={handleCaptureForChecklist}
-            onRemoveChecklistCapture={id => setChecklistCaptures(prev => prev.filter(s => s.id !== id))}
-            onUpdateChecklistCaptureCaption={(id, caption) => setChecklistCaptures(prev => prev.map(s => s.id === id ? { ...s, caption } : s))}
             onOpenConfluence={() => setPublishOpen(true)}
             canWrite={canWrite}
             demo={atlas.demo}
@@ -745,9 +954,8 @@ export default function FloorplanReviewPage() {
           reviewPins={reviewPins}
           datapaths={datapaths}
           ahbSramList={ahbSramList}
-          checklistCaptures={checklistCaptures}
-          onRemoveChecklistCapture={id => setChecklistCaptures(prev => prev.filter(s => s.id !== id))}
-          onCaptureCurrentCanvas={async () => (canvasCaptureRef.current ? canvasCaptureRef.current() : null)}
+          checklistViews={resolvedChecklistViews}
+          onCaptureAllChecklistViews={handleCaptureAllChecklistViews}
           activeInstancesSummary={activeInstancesSummary}
           memoryGroupsSummary={memoryGroupsSummary}
           canWrite={canWrite}

@@ -1,23 +1,23 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Camera, Check, CheckCircle2, Copy, Download, ExternalLink, Eye, FileText, KeyRound, RefreshCw, Send, SlidersHorizontal, X } from 'lucide-react'
+import { Camera, Check, CheckCircle2, Copy, Download, ExternalLink, Eye, FileText, KeyRound, RefreshCw, Send, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   AHB_CHECKLIST_ITEM_ID,
-  MACRO_SCREENSHOT_CHECKLIST_ITEM_ID,
   type AhbSramEntry,
   type CapturedCanvasSnapshot,
-  ChecklistTemplateItem,
-  ChecklistVerdict,
-  ConfluenceInstanceSummary,
-  ConfluenceMemoryGroupSummary,
-  ConfluencePreviewData,
-  ConfluencePublishOptions,
-  ConfluenceTargetConfig,
-  DatapathFlow,
-  FloorplanVersionDetail,
-  PlacementProposal,
-  ReviewPin,
+  type ChecklistTemplateItem,
+  type ChecklistVerdict,
+  type ChecklistViewConfig,
+  type ConfluenceInstanceSummary,
+  type ConfluenceMemoryGroupSummary,
+  type ConfluencePreviewData,
+  type ConfluencePublishOptions,
+  type ConfluenceTargetConfig,
+  type DatapathFlow,
+  type FloorplanVersionDetail,
+  type PlacementProposal,
+  type ReviewPin,
 } from './floorplanApi'
 
 interface ConfluencePublishDialogProps {
@@ -47,9 +47,11 @@ interface ConfluencePublishDialogProps {
   reviewPins: ReviewPin[]
   datapaths: DatapathFlow[]
   ahbSramList?: AhbSramEntry[]
-  checklistCaptures: CapturedCanvasSnapshot[]
-  onRemoveChecklistCapture: (captureId: string) => void
-  onCaptureCurrentCanvas: () => Promise<CapturedCanvasSnapshot | null>
+  checklistViews: Record<string, ChecklistViewConfig[]>
+  onCaptureAllChecklistViews: (
+    includedItemIds: Set<string>,
+    onProgress?: (done: number, total: number, label: string) => void,
+  ) => Promise<CapturedCanvasSnapshot[]>
   activeInstancesSummary: ConfluenceInstanceSummary[]
   memoryGroupsSummary: ConfluenceMemoryGroupSummary[]
   canWrite: boolean
@@ -89,9 +91,8 @@ export function ConfluencePublishDialog({
   reviewPins,
   datapaths,
   ahbSramList = [],
-  checklistCaptures,
-  onRemoveChecklistCapture,
-  onCaptureCurrentCanvas,
+  checklistViews,
+  onCaptureAllChecklistViews,
   activeInstancesSummary,
   memoryGroupsSummary,
   canWrite,
@@ -107,10 +108,10 @@ export function ConfluencePublishDialog({
   const [parentUrl, setParentUrl] = useState(activeCfg.raw_url || activeCfg.parent_page_id || '')
   const [patInput, setPatInput] = useState('')
 
-  const [liveCapture, setLiveCapture] = useState<CapturedCanvasSnapshot | null>(null)
-  const [includeLiveCapture, setIncludeLiveCapture] = useState(true)
+  const [autoCaptures, setAutoCaptures] = useState<CapturedCanvasSnapshot[]>([])
   const [capturing, setCapturing] = useState(false)
-  const [includeOverview, setIncludeOverview] = useState(true)
+  const [captureProgress, setCaptureProgress] = useState('')
+  const [includeOverview, setIncludeOverview] = useState(false)
   const [includeBist, setIncludeBist] = useState(!isTop && hasBist)
   const [includeDatapath, setIncludeDatapath] = useState(hasDatapaths)
   const [includeMetrics, setIncludeMetrics] = useState(true)
@@ -147,40 +148,49 @@ export function ConfluencePublishDialog({
     const included = mergedChecklist.filter(r => r.include_in_export !== false)
     const filled = included.filter(r => r.verdict !== 'PENDING' || r.comment.trim().length > 0).length
     const pending = included.filter(r => r.verdict === 'PENDING').length
-    const withShot = included.filter(r => checklistCaptures.some(c => c.checklist_item_id === r.item_id)).length
-    return { total: included.length, filled, pending, withShot, totalShots: checklistCaptures.length }
-  }, [mergedChecklist, checklistCaptures])
+    const totalViews = included.reduce((sum, r) => sum + Math.max(1, checklistViews[r.item_id]?.length || 1), 0)
+    return { total: included.length, filled, pending, totalViews }
+  }, [mergedChecklist, checklistViews])
 
   useEffect(() => {
     setSpaceKey(activeCfg.space_key || '')
     setParentUrl(activeCfg.raw_url || activeCfg.parent_page_id || '')
   }, [cfgScope, activeCfg.space_key, activeCfg.raw_url, activeCfg.parent_page_id])
 
-  // Auto-capture current live Floorplan canvas (including WebGL2 cell view + Hard Macro colors + labels) on open
+  async function runBatchCapture(cancelledCheck?: () => boolean) {
+    const includedIds = new Set(mergedChecklist.filter(r => r.include_in_export !== false).map(r => r.item_id))
+    setCapturing(true)
+    setCaptureProgress('Cell 뷰어에서 체크리스트 뷰 캡처 준비 중…')
+    try {
+      const snaps = await onCaptureAllChecklistViews(includedIds, (done, total, label) => {
+        if (!cancelledCheck?.()) {
+          setCaptureProgress(`Cell 뷰어 스크린샷 자동 생성 중 (${Math.min(done + 1, total)}/${total}) — ${label}`)
+        }
+      })
+      if (!cancelledCheck?.()) setAutoCaptures(snaps)
+    } catch {
+      if (!cancelledCheck?.()) setAutoCaptures([])
+    } finally {
+      if (!cancelledCheck?.()) {
+        setCapturing(false)
+        setCaptureProgress('')
+      }
+    }
+  }
+
+  // Auto-capture every included checklist item's Cell Viewer view(s) when dialog opens
   useEffect(() => {
     if (!open) return
     setDialogTab('compose')
     setError('')
     setNotice('')
+    setIncludeOverview(false)
     setIncludeBist(!isTop && hasBist)
     setIncludeDatapath(hasDatapaths)
     let cancelled = false
-    setCapturing(true)
-    void onCaptureCurrentCanvas()
-      .then(snap => {
-        if (!cancelled) {
-          setLiveCapture(snap)
-          setIncludeLiveCapture(Boolean(snap) && checklistCaptures.length === 0)
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setLiveCapture(null)
-      })
-      .finally(() => {
-        if (!cancelled) setCapturing(false)
-      })
+    void runBatchCapture(() => cancelled)
     return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- capture snapshot once each time dialog opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- auto-capture checklist Cell Viewer views each time dialog opens
   }, [open])
 
   function updateChecklistRow(item: ChecklistTemplateItem, patch: Partial<ChecklistVerdict>) {
@@ -198,18 +208,9 @@ export function ConfluencePublishDialog({
   }
 
   const buildPayload = useMemo((): ConfluencePublishOptions => {
-    const snaps: ConfluencePublishOptions['captured_snapshots'] = []
-    if (includeLiveCapture && liveCapture) {
-      snaps.push({
-        filename: 'fp_00_live_view.png',
-        caption: liveCapture.caption,
-        mime_type: liveCapture.mime_type,
-        content_base64: liveCapture.content_base64,
-        checklist_item_id: null,
-      })
-    }
     const includedIds = new Set(mergedChecklist.filter(r => r.include_in_export !== false).map(r => r.item_id))
-    for (const cs of checklistCaptures) {
+    const snaps: ConfluencePublishOptions['captured_snapshots'] = []
+    for (const cs of autoCaptures) {
       if (cs.checklist_item_id && !includedIds.has(cs.checklist_item_id)) continue
       snaps.push({
         filename: cs.filename,
@@ -237,14 +238,13 @@ export function ConfluencePublishDialog({
         review_pins: reviewPins,
         datapaths,
         ahb_sram_list: ahbSramList,
+        checklist_views: checklistViews,
       },
       memory_groups_summary: memoryGroupsSummary,
       active_instances_summary: activeInstancesSummary,
     }
   }, [
-    includeLiveCapture,
-    liveCapture,
-    checklistCaptures,
+    autoCaptures,
     mergedChecklist,
     includeOverview,
     includeBist,
@@ -260,6 +260,7 @@ export function ConfluencePublishDialog({
     reviewPins,
     datapaths,
     ahbSramList,
+    checklistViews,
     memoryGroupsSummary,
     activeInstancesSummary,
   ])
@@ -339,17 +340,18 @@ export function ConfluencePublishDialog({
         </div>
 
         {error && <p className="fp-error-banner" role="alert">{error}</p>}
-        {notice && <p className="fp-notice-banner" role="status">{notice}</p>}
+        {capturing && captureProgress && <p className="fp-notice-banner" role="status">{captureProgress}</p>}
+        {!capturing && notice && <p className="fp-notice-banner" role="status">{notice}</p>}
 
         {dialogTab === 'compose' ? (
           <div className="fp-conf-grid">
             {/* 1. Checklist Review Content Composer */}
             <section className="fp-card">
               <div className="fp-card-head">
-                <h4><FileText size={14} /> 1. 체크리스트 작성 내용 · 항목별 스크린샷</h4>
+                <h4><FileText size={14} /> 1. 체크리스트 작성 내용 · Cell 뷰어 자동 스크린샷</h4>
                 <div className="fp-row-btns">
-                  <span className={`fp-pill ${checklistStats.withShot === checklistStats.total && checklistStats.total > 0 ? 'is-ok' : 'is-warn'}`}>
-                    스크린샷 {checklistStats.withShot}/{checklistStats.total}항목 ({checklistStats.totalShots}장)
+                  <span className="fp-pill is-ok">
+                    Cell 뷰어 {autoCaptures.length || checklistStats.totalViews}장 자동 생성
                   </span>
                   <span className={`fp-pill ${checklistStats.pending === 0 ? 'is-ok' : 'is-warn'}`}>
                     {checklistStats.pending === 0 ? (
@@ -390,7 +392,8 @@ export function ConfluencePublishDialog({
                   const cur = verdictMap.get(item.id)
                   const v = cur?.verdict || 'PENDING'
                   const included = cur?.include_in_export !== false
-                  const itemSnaps = checklistCaptures.filter(s => s.checklist_item_id === item.id)
+                  const itemSnaps = autoCaptures.filter(s => s.checklist_item_id === item.id)
+                  const viewCnt = Math.max(1, checklistViews[item.id]?.length || 1)
                   return (
                     <div key={item.id} className={`fp-conf-chk-row${!included ? ' is-excluded' : ''}`}>
                       <div className="fp-conf-chk-head">
@@ -403,17 +406,20 @@ export function ConfluencePublishDialog({
                           />
                           <strong>{idx + 1}. {item.title}</strong>
                         </label>
-                        <select
-                          value={v}
-                          disabled={!canWrite || !included}
-                          onChange={e => updateChecklistRow(item, { verdict: e.target.value as ChecklistVerdict['verdict'] })}
-                        >
-                          <option value="PENDING">미검토</option>
-                          <option value="PASS">PASS</option>
-                          <option value="WARN">WARN</option>
-                          <option value="ACTION">ACTION</option>
-                          <option value="N/A">N/A</option>
-                        </select>
+                        <div className="fp-row-btns">
+                          <small className="fp-muted-note">뷰 {viewCnt}장</small>
+                          <select
+                            value={v}
+                            disabled={!canWrite || !included}
+                            onChange={e => updateChecklistRow(item, { verdict: e.target.value as ChecklistVerdict['verdict'] })}
+                          >
+                            <option value="PENDING">미검토</option>
+                            <option value="PASS">PASS</option>
+                            <option value="WARN">WARN</option>
+                            <option value="ACTION">ACTION</option>
+                            <option value="N/A">N/A</option>
+                          </select>
+                        </div>
                       </div>
                       {included && (
                         <>
@@ -422,9 +428,6 @@ export function ConfluencePublishDialog({
                               AHB Access 필요 SRAM Memory List: <strong>{ahbSramList.length}개</strong>
                               {ahbSramList.length > 0 ? ` (${ahbSramList.slice(0, 4).map(x => x.inst_name).join(', ')}${ahbSramList.length > 4 ? ` 외 ${ahbSramList.length - 4}개` : ''})` : ' — 체크리스트 탭에서 Memory List를 등록하세요'}
                             </small>
-                          )}
-                          {item.id === MACRO_SCREENSHOT_CHECKLIST_ITEM_ID && itemSnaps.length === 0 && (
-                            <small className="fp-muted-note">※ Hard Macro 위치 스크린샷 미첨부 (아래 현재 도면 캡처 또는 체크리스트 탭에서 첨부 가능)</small>
                           )}
                           <input
                             type="text"
@@ -437,8 +440,7 @@ export function ConfluencePublishDialog({
                             <div className="fp-chk-thumbs">
                               {itemSnaps.map(sn => (
                                 <div key={sn.id} className="fp-chk-thumb">
-                                  <img src={sn.data_url} alt={sn.caption} title={sn.caption} />
-                                  <button type="button" className="fp-chk-thumb-x" aria-label="첨부 삭제" onClick={() => onRemoveChecklistCapture(sn.id)}><X size={11} /></button>
+                                  <img src={sn.data_url} alt={sn.caption} title={`${sn.caption} (${fmtKb(sn.byte_length)})`} />
                                 </div>
                               ))}
                             </div>
@@ -454,51 +456,26 @@ export function ConfluencePublishDialog({
             {/* 2. Snapshots & Included Modern Sections */}
             <section className="fp-card">
               <div className="fp-card-head">
-                <h4><Camera size={14} /> 2. 도면 스냅샷 · 포함 섹션</h4>
+                <h4><Camera size={14} /> 2. Cell 뷰어 자동 캡처 · 포함 섹션</h4>
                 {preview && <strong>총 {preview.attachment_count}장 · {fmtKb(preview.total_attachment_bytes)}</strong>}
               </div>
 
               <div className="fp-conf-live-box">
-                <label className="fp-tpl-check">
-                  <input
-                    type="checkbox"
-                    disabled={!liveCapture}
-                    checked={includeLiveCapture && Boolean(liveCapture)}
-                    onChange={e => setIncludeLiveCapture(e.target.checked)}
-                  />
-                  <span><strong>추가 현재 도면 스냅샷 (선택)</strong> (체크리스트 첨부 외 전체 도면 1장 추가 포함)</span>
-                </label>
-                <div className="fp-row-btns">
-                  {liveCapture && <small className="fp-muted-note">{fmtKb(liveCapture.byte_length)}</small>}
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={capturing}
-                    onClick={async () => {
-                      setCapturing(true)
-                      try {
-                        const snap = await onCaptureCurrentCanvas()
-                        setLiveCapture(snap)
-                        setIncludeLiveCapture(Boolean(snap))
-                      } finally {
-                        setCapturing(false)
-                      }
-                    }}
-                  >
-                    <RefreshCw size={12} />{capturing ? '캡처 중…' : '다시 캡처'}
-                  </Button>
-                </div>
+                <small className="fp-muted-note">
+                  포함된 체크리스트 항목의 Cell 뷰어 설정({autoCaptures.length}장)을 자동으로 순회 캡처해 각 항목 아래에 배치합니다.
+                </small>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={capturing}
+                  onClick={() => void runBatchCapture()}
+                >
+                  <RefreshCw size={12} />{capturing ? '생성 중…' : 'Cell 뷰어 다시 캡처'}
+                </Button>
               </div>
 
-              {liveCapture && includeLiveCapture && (
-                <div className="fp-conf-live-preview">
-                  <img src={liveCapture.data_url} alt={liveCapture.caption} />
-                  <small className="fp-muted-note">{liveCapture.caption}</small>
-                </div>
-              )}
-
               <div className="fp-tpl-toggle-list">
-                <label className="fp-tpl-check"><input type="checkbox" checked={includeOverview} onChange={e => setIncludeOverview(e.target.checked)} /><span>기본 배치 + 리뷰 핀 스냅샷</span></label>
+                <label className="fp-tpl-check"><input type="checkbox" checked={includeOverview} onChange={e => setIncludeOverview(e.target.checked)} /><span>서버 렌더링 기본 개요 스냅샷 추가</span></label>
                 {!isTop && hasBist && (
                   <label className="fp-tpl-check"><input type="checkbox" checked={includeBist} onChange={e => setIncludeBist(e.target.checked)} /><span>Memory BIST Group 스냅샷 · 요약표</span></label>
                 )}
