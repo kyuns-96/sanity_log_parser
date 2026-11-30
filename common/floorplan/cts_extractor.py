@@ -145,10 +145,19 @@ class RawCtsRoute:
 
 
 @dataclass
+class RawCtsClockMeta:
+    parent_clock: str = ""
+    is_generated: bool = False
+    gen_rule: str = ""
+    period_ns: float | None = None
+
+
+@dataclass
 class RawCtsData:
     source_tool: CtsToolKind = "def"
     corner: str = ""
     clock_roots: dict[str, tuple[str, float, float]] = field(default_factory=dict)  # clock -> (root_pin, x, y)
+    clock_meta: dict[str, RawCtsClockMeta] = field(default_factory=dict)  # clock -> hierarchy/gen metadata
     bounds: list[RawCtsBound] = field(default_factory=list)
     nodes: list[RawCtsNode] = field(default_factory=list)
     sinks: list[RawCtsSink] = field(default_factory=list)
@@ -301,10 +310,27 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
         data.corner = str(raw.get("corner") or "").strip()[:120]
         for ck in raw.get("clocks") or []:
             if isinstance(ck, dict) and ck.get("name"):
-                data.clock_roots[str(ck["name"])] = (
+                cname = str(ck["name"])
+                data.clock_roots[cname] = (
                     str(ck.get("root_pin") or ""),
                     float(ck.get("root_x") or 0.0),
                     float(ck.get("root_y") or 0.0),
+                )
+                parent_clk = str(ck.get("parent_clock") or ck.get("master_clock") or "").strip()
+                is_gen = _bool_val(ck.get("is_generated")) or bool(parent_clk)
+                gen_rule = str(ck.get("gen_rule") or "").strip()
+                if not gen_rule and ck.get("divide_by"):
+                    gen_rule = f"/{ck['divide_by']}"
+                elif not gen_rule and ck.get("multiply_by"):
+                    gen_rule = f"*{ck['multiply_by']}"
+                p_ns = _float_or_none(ck.get("period_ns") or ck.get("period"))
+                if p_ns is not None and p_ns <= 0:
+                    p_ns = None
+                data.clock_meta[cname] = RawCtsClockMeta(
+                    parent_clock=parent_clk[:256],
+                    is_generated=is_gen,
+                    gen_rule=gen_rule[:32],
+                    period_ns=p_ns,
                 )
         for b in raw.get("bounds") or []:
             if not isinstance(b, dict) or not b.get("name"):
@@ -407,7 +433,20 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
         cols = s.split("\t")
         tag = cols[0].upper()
         if tag == "CLOCK" and len(cols) >= 5:
-            data.clock_roots[cols[1]] = (cols[2], float(cols[3]), float(cols[4]))
+            cname = cols[1].strip()
+            data.clock_roots[cname] = (cols[2], float(cols[3]), float(cols[4]))
+            parent_clk = cols[5].strip() if len(cols) > 5 and cols[5].strip() not in ("-", "NA", "NONE") else ""
+            is_gen = (_bool_val(cols[6]) if len(cols) > 6 else False) or bool(parent_clk)
+            gen_rule = cols[7].strip()[:32] if len(cols) > 7 and cols[7].strip() not in ("-", "NA") else ""
+            p_ns = _float_or_none(cols[8]) if len(cols) > 8 else None
+            if p_ns is not None and p_ns <= 0:
+                p_ns = None
+            data.clock_meta[cname] = RawCtsClockMeta(
+                parent_clock=parent_clk[:256],
+                is_generated=is_gen,
+                gen_rule=gen_rule,
+                period_ns=p_ns,
+            )
         elif tag == "BOUND" and len(cols) >= 4:
             btype = cols[2].lower()
             if btype not in ("fence", "guide", "soft", "exclusive", "movebound", "region"):
@@ -834,6 +873,7 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
         source_tool=primary.source_tool if primary.source_tool != "def" else secondary.source_tool,
         corner=primary.corner or secondary.corner,
         clock_roots={**secondary.clock_roots, **primary.clock_roots},
+        clock_meta={**secondary.clock_meta, **primary.clock_meta},
         bounds=list(primary.bounds),
         nodes=list(primary.nodes) if primary.nodes else list(secondary.nodes),
         sinks=list(primary.sinks) if primary.sinks else list(secondary.sinks),
@@ -1185,6 +1225,49 @@ def build_cts_pack_from_raw(
                 flags,
             ))
 
+    # 5. Resolve Root Master -> Generated -> Generated clock hierarchy (explicit metadata + node-parent fallback)
+    node_clk_by_id: dict[int, int] = {}
+    for nd in raw.nodes:
+        node_clk_by_id[nd.node_id] = clock_id_map[nd.clock]
+
+    inferred_parent_cid: dict[int, int] = {}
+    for nd in raw.nodes:
+        cid = clock_id_map[nd.clock]
+        if cid in inferred_parent_cid:
+            continue
+        if nd.parent_id >= 0 and nd.parent_id in node_clk_by_id:
+            p_cid = node_clk_by_id[nd.parent_id]
+            if p_cid != cid:
+                inferred_parent_cid[cid] = p_cid
+
+    parent_cid_by_cid: dict[int, int | None] = {}
+    is_gen_by_cid: dict[int, bool] = {}
+    gen_rule_by_cid: dict[int, str] = {}
+    period_by_cid: dict[int, float | None] = {}
+    for cid, cname in enumerate(clock_names):
+        meta = raw.clock_meta.get(cname)
+        p_cid: int | None = None
+        if meta and meta.parent_clock and meta.parent_clock in clock_id_map and clock_id_map[meta.parent_clock] != cid:
+            p_cid = clock_id_map[meta.parent_clock]
+        elif cid in inferred_parent_cid:
+            p_cid = inferred_parent_cid[cid]
+        parent_cid_by_cid[cid] = p_cid
+        is_gen_by_cid[cid] = bool((meta and meta.is_generated) or p_cid is not None)
+        gen_rule_by_cid[cid] = meta.gen_rule if meta else ""
+        period_by_cid[cid] = meta.period_ns if meta else None
+
+    def _resolve_master_cid(cid: int) -> int | None:
+        cur = parent_cid_by_cid.get(cid)
+        if cur is None:
+            return None
+        seen = {cid}
+        top = cur
+        while cur is not None and cur not in seen:
+            seen.add(cur)
+            top = cur
+            cur = parent_cid_by_cid.get(cur)
+        return top
+
     clocks_summary: list[CtsClockSummary] = []
     for cid, cname in enumerate(clock_names):
         rpin, rx, ry = clk_root_xy[cid]
@@ -1202,6 +1285,11 @@ def build_cts_pack_from_raw(
             root_pin=rpin,
             root_x=round(rx, 4),
             root_y=round(ry, 4),
+            is_generated=is_gen_by_cid[cid],
+            parent_clock_id=parent_cid_by_cid[cid],
+            master_clock_id=_resolve_master_cid(cid),
+            gen_rule=gen_rule_by_cid[cid],
+            period_ns=period_by_cid[cid],
             source_tool=raw.source_tool,
             corner=raw.corner,
             has_timing=bool(arrs),

@@ -85,6 +85,7 @@ export type CtsRouteColorMode = 'metal' | 'depth' | 'clock' | 'trunk_leaf'
 export interface CtsViewState {
   enabled: boolean
   clockId: number | null // null = all clocks
+  includeDerivedClocks?: boolean // default true: selecting a Master/parent clock includes all descendant generated clocks
   colorBy: CtsColorMode
   routeColorBy: CtsRouteColorMode
   showBounds: boolean
@@ -105,6 +106,7 @@ export interface CtsViewState {
 export const DEFAULT_CTS_VIEW_STATE: CtsViewState = {
   enabled: false,
   clockId: null,
+  includeDerivedClocks: true,
   colorBy: 'depth',
   routeColorBy: 'depth',
   showBounds: true,
@@ -153,6 +155,11 @@ export interface CtsClockSummary {
   root_pin: string
   root_x: number
   root_y: number
+  is_generated?: boolean
+  parent_clock_id?: number | null
+  master_clock_id?: number | null
+  gen_rule?: string
+  period_ns?: number | null
   source_tool: 'icc2' | 'fc' | 'innovus' | 'def' | 'mixed'
   corner: string
   has_timing: boolean
@@ -327,6 +334,22 @@ export interface CtsPathStage {
   nodeId: number | null
 }
 
+export interface CtsClockFamilyTotals {
+  clockId: number
+  directSinks: number
+  familySinks: number
+  directCells: number
+  familyCells: number
+  familyOob: number
+  descendantCount: number
+  minDepth: number
+  maxDepth: number
+  minLat: number | null
+  maxLat: number | null
+  globalSkew: number | null
+  maxSlew: number | null
+}
+
 export class CtsPackStore {
   readonly index: CtsPackIndex
   readonly nodes: DecodedCtsNodes
@@ -335,9 +358,15 @@ export class CtsPackStore {
   readonly nodeIdxById: Map<number, number>
   readonly childrenByNodeId: Map<number, number[]>
   readonly rootsByClockId: Map<number, number[]>
+  readonly clockById: Map<number, CtsClockSummary>
   readonly clockNameById: Map<number, string>
   readonly boundNameById: Map<number, string>
   readonly macroSinkBySinkIdx: Map<number, CtsMacroSink>
+  readonly parentClockIdById: Map<number, number | null>
+  readonly childClockIdsById: Map<number, number[]>
+  readonly rootClockIds: number[]
+  readonly clockDepthById: Map<number, number>
+  readonly clockFamilyTotalsById: Map<number, CtsClockFamilyTotals>
 
   constructor(index: CtsPackIndex, nodes: DecodedCtsNodes, sinks: DecodedCtsSinks, routes: DecodedCtsRoutes) {
     this.index = index
@@ -347,15 +376,25 @@ export class CtsPackStore {
     this.nodeIdxById = new Map()
     this.childrenByNodeId = new Map()
     this.rootsByClockId = new Map()
+    this.clockById = new Map(index.clocks.map(c => [c.id, c]))
     this.clockNameById = new Map(index.clocks.map(c => [c.id, c.name]))
     this.boundNameById = new Map(index.bounds.map(b => [b.id, b.name]))
     this.macroSinkBySinkIdx = new Map()
+    this.parentClockIdById = new Map()
+    this.childClockIdsById = new Map()
+    this.rootClockIds = []
+    this.clockDepthById = new Map()
+    this.clockFamilyTotalsById = new Map()
 
+    for (let i = 0; i < nodes.count; i++) {
+      this.nodeIdxById.set(nodes.nodeId[i], i)
+    }
+
+    const inferredClockParent = new Map<number, number>()
     for (let i = 0; i < nodes.count; i++) {
       const nid = nodes.nodeId[i]
       const pid = nodes.parentId[i]
       const cid = nodes.clockId[i]
-      this.nodeIdxById.set(nid, i)
       if (pid < 0) {
         const list = this.rootsByClockId.get(cid) || []
         list.push(nid)
@@ -364,7 +403,101 @@ export class CtsPackStore {
         const list = this.childrenByNodeId.get(pid) || []
         list.push(nid)
         this.childrenByNodeId.set(pid, list)
+        const pIdx = this.nodeIdxById.get(pid)
+        if (pIdx !== undefined) {
+          const pCid = nodes.clockId[pIdx]
+          if (pCid !== cid) {
+            if (!inferredClockParent.has(cid)) inferredClockParent.set(cid, pCid)
+            // Also register cross-clock entry nodes as local tree roots for that generated clock
+            const rlist = this.rootsByClockId.get(cid) || []
+            rlist.push(nid)
+            this.rootsByClockId.set(cid, rlist)
+          }
+        }
       }
+    }
+
+    // Build cycle-safe Root Master -> Generated -> Generated clock hierarchy
+    for (const ck of index.clocks) {
+      let pCid: number | null = null
+      if (ck.parent_clock_id !== undefined && ck.parent_clock_id !== null && this.clockById.has(ck.parent_clock_id) && ck.parent_clock_id !== ck.id) {
+        pCid = ck.parent_clock_id
+      } else if (inferredClockParent.has(ck.id) && this.clockById.has(inferredClockParent.get(ck.id)!)) {
+        pCid = inferredClockParent.get(ck.id)!
+      }
+      this.parentClockIdById.set(ck.id, pCid)
+    }
+    // Break any cycle defensively
+    for (const ck of index.clocks) {
+      const seen = new Set<number>([ck.id])
+      let cur = this.parentClockIdById.get(ck.id) ?? null
+      while (cur !== null) {
+        if (seen.has(cur)) {
+          this.parentClockIdById.set(ck.id, null)
+          break
+        }
+        seen.add(cur)
+        cur = this.parentClockIdById.get(cur) ?? null
+      }
+    }
+    for (const ck of index.clocks) {
+      const pCid = this.parentClockIdById.get(ck.id) ?? null
+      if (pCid === null) {
+        this.rootClockIds.push(ck.id)
+      } else {
+        const kids = this.childClockIdsById.get(pCid) || []
+        kids.push(ck.id)
+        this.childClockIdsById.set(pCid, kids)
+      }
+    }
+    const assignDepth = (cid: number, d: number) => {
+      this.clockDepthById.set(cid, d)
+      for (const ch of this.childClockIdsById.get(cid) || []) assignDepth(ch, d + 1)
+    }
+    for (const rid of this.rootClockIds) assignDepth(rid, 0)
+
+    // Precompute rolled-up family totals per clock (for clean collapsed Master/Generated rows)
+    for (const ck of index.clocks) {
+      const fam = this.collectClockFamilyIds(ck.id)
+      let famSinks = 0
+      let famCells = 0
+      let famOob = 0
+      let minD = 255
+      let maxD = 0
+      let minL = Infinity
+      let maxL = -Infinity
+      let maxSl = 0
+      for (const id of fam) {
+        const c = this.clockById.get(id)
+        if (!c) continue
+        famSinks += c.sink_count
+        famCells += c.cell_count
+        famOob += c.out_of_bound_sinks
+        if (c.sink_count > 0) {
+          if (c.min_depth < minD) minD = c.min_depth
+          if (c.max_depth > maxD) maxD = c.max_depth
+        }
+        if (c.min_latency_ps !== null && c.min_latency_ps < minL) minL = c.min_latency_ps
+        if (c.max_latency_ps !== null && c.max_latency_ps > maxL) maxL = c.max_latency_ps
+        if (c.max_slew_ps !== null && c.max_slew_ps > maxSl) maxSl = c.max_slew_ps
+      }
+      const finMinL = Number.isFinite(minL) ? Number(minL.toFixed(1)) : null
+      const finMaxL = Number.isFinite(maxL) ? Number(maxL.toFixed(1)) : null
+      this.clockFamilyTotalsById.set(ck.id, {
+        clockId: ck.id,
+        directSinks: ck.sink_count,
+        familySinks: famSinks,
+        directCells: ck.cell_count,
+        familyCells: famCells,
+        familyOob: famOob,
+        descendantCount: Math.max(0, fam.size - 1),
+        minDepth: minD === 255 ? ck.min_depth : minD,
+        maxDepth: maxD,
+        minLat: finMinL,
+        maxLat: finMaxL,
+        globalSkew: finMinL !== null && finMaxL !== null ? Number((finMaxL - finMinL).toFixed(1)) : ck.global_skew_ps,
+        maxSlew: maxSl > 0 ? Number(maxSl.toFixed(1)) : ck.max_slew_ps,
+      })
     }
 
     // Match indexed Hard Macro CLK pin entries to their corresponding SoA sink indices
@@ -393,6 +526,42 @@ export class CtsPackStore {
         }
       }
     }
+  }
+
+  collectClockFamilyIds(clockId: number): Set<number> {
+    const out = new Set<number>()
+    const stack = [clockId]
+    while (stack.length > 0) {
+      const cur = stack.pop()!
+      if (out.has(cur)) continue
+      out.add(cur)
+      for (const ch of this.childClockIdsById.get(cur) || []) stack.push(ch)
+    }
+    return out
+  }
+
+  resolveActiveClockIds(view: CtsViewState): Set<number> | null {
+    if (view.clockId === null) return null
+    if (view.includeDerivedClocks === false) return new Set([view.clockId])
+    return this.collectClockFamilyIds(view.clockId)
+  }
+
+  getClockAncestorChain(clockId: number): CtsClockSummary[] {
+    const chain: CtsClockSummary[] = []
+    const seen = new Set<number>()
+    let cur: number | null = clockId
+    while (cur !== null && !seen.has(cur)) {
+      seen.add(cur)
+      const ck = this.clockById.get(cur)
+      if (ck) chain.push(ck)
+      cur = this.parentClockIdById.get(cur) ?? null
+    }
+    return chain.reverse()
+  }
+
+  isClockGenerated(clockId: number): boolean {
+    const ck = this.clockById.get(clockId)
+    return Boolean(ck?.is_generated || (this.parentClockIdById.get(clockId) ?? null) !== null)
   }
 
   collectSubtreeNodeIds(rootNodeId: number): Set<number> {
@@ -528,11 +697,12 @@ export class CtsPackStore {
     if (!view.enabled || !view.showSinks) return null
     const s = this.sinks
     const maxD2 = maxDistUm * maxDistUm
+    const activeClockIds = this.resolveActiveClockIds(view)
     const hasSubtree = Boolean(subtreeNodeIds && subtreeNodeIds.size > 0)
     let bestIdx = -1
     let bestD2 = maxD2
     for (let i = 0; i < s.count; i++) {
-      if (view.clockId !== null && s.clockId[i] !== view.clockId) continue
+      if (activeClockIds !== null && !activeClockIds.has(s.clockId[i])) continue
       const isMacro = (s.flags[i] & CTS_SINK_FLAG_MACRO_CLK) !== 0
       if (isMacro && !view.showMacroSinks) continue
       if (view.selectedDepth !== null && s.depth[i] !== view.selectedDepth) continue
@@ -990,86 +1160,126 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
     }
   }
 
-  // Clock 0: clk_core (H-tree + Spine + ICG + Full Leaf Routing)
+  // Realistic 4-level Master -> Generated -> Generated -> Generated demo clock tree (9 clocks, 2 root masters)
+  //   0: clk_pll_main [M] (1.0ns)
+  //      ├─ 1: clk_core [G /1] (1.0ns)
+  //      │   ├─ 2: clk_l1_div2 [G /2] (2.0ns, Q0 L1 + SRAM Macros)
+  //      │   ├─ 3: clk_alu_cg [G icg] (1.0ns, Q1/Q2 ALU FENCE)
+  //      │   └─ 4: clk_vec_cg [G icg] (1.0ns, Q3 Shader/Vector)
+  //      │       └─ 5: clk_vec_pipe_cg [G icg] (1.0ns, late skew hotspot branch)
+  //      └─ 6: clk_bus_div2 [G /2] (2.0ns)
+  //          └─ 7: clk_apb_div4 [G /2] (4.0ns)
+  //              └─ 8: clk_csr_cg [G icg] (4.0ns)
+  //   9: clk_mbist_ref [M] (2.0ns)
+  //      └─ 10: clk_mbist_div2 [G /2] (4.0ns)
+  const isTopScope = scene.scope_kind === 'top'
+  const clockDefs: {
+    id: number; name: string; parent: number | null; gen: boolean; rule: string; periodNs: number
+    tool: 'fc' | 'innovus'; rootPin: string; rx: number; ry: number; sgs: string[]
+  }[] = [
+    { id: 0, name: isTopScope ? 'clk_soc_pll' : 'clk_pll_main', parent: null, gen: false, rule: '', periodNs: 0.8, tool: 'fc', rootPin: '', rx: 0, ry: 0, sgs: ['sg_core_top'] },
+    { id: 1, name: isTopScope ? 'clk_soc_core' : 'clk_core', parent: 0, gen: true, rule: '/1', periodNs: 0.8, tool: 'fc', rootPin: 'u_cmu/u_core_mux/Z', rx: 0, ry: 0, sgs: ['sg_core_top', 'sg_core_bot'] },
+    { id: 2, name: 'clk_l1_div2', parent: 1, gen: true, rule: '/2', periodNs: 1.6, tool: 'fc', rootPin: 'u_cmu/u_l1_div/Q', rx: 0, ry: 0, sgs: ['sg_core_top'] },
+    { id: 3, name: 'clk_alu_cg', parent: 1, gen: true, rule: 'icg', periodNs: 0.8, tool: 'fc', rootPin: 'u_alu/u_icg_root/ECK', rx: 0, ry: 0, sgs: ['sg_core_top', 'sg_core_bot'] },
+    { id: 4, name: 'clk_vec_cg', parent: 1, gen: true, rule: 'icg', periodNs: 0.8, tool: 'fc', rootPin: 'u_vec/u_icg_root/ECK', rx: 0, ry: 0, sgs: ['sg_core_bot'] },
+    { id: 5, name: 'clk_vec_pipe_cg', parent: 4, gen: true, rule: 'icg', periodNs: 0.8, tool: 'fc', rootPin: 'u_vec/u_pipe_icg/ECK', rx: 0, ry: 0, sgs: ['sg_core_bot'] },
+    { id: 6, name: isTopScope ? 'clk_peri_ahb' : 'clk_bus_div2', parent: 0, gen: true, rule: '/2', periodNs: 1.6, tool: 'fc', rootPin: 'u_cmu/u_bus_div/Q', rx: 0, ry: 0, sgs: ['sg_bus_csr'] },
+    { id: 7, name: 'clk_apb_div4', parent: 6, gen: true, rule: '/2', periodNs: 3.2, tool: 'fc', rootPin: 'u_bus/u_apb_div/Q', rx: 0, ry: 0, sgs: ['sg_bus_csr'] },
+    { id: 8, name: 'clk_csr_cg', parent: 7, gen: true, rule: 'icg', periodNs: 3.2, tool: 'fc', rootPin: 'u_csr/u_icg/ECK', rx: 0, ry: 0, sgs: ['sg_bus_csr'] },
+    { id: 9, name: 'clk_mbist_ref', parent: null, gen: false, rule: '', periodNs: 2.0, tool: 'innovus', rootPin: 'mbist_clk_i', rx: 0, ry: 0, sgs: ['sg_mbist'] },
+    { id: 10, name: 'clk_mbist_div2', parent: 9, gen: true, rule: '/2', periodNs: 4.0, tool: 'innovus', rootPin: 'u_mbist/u_div2/Q', rx: 0, ry: 0, sgs: ['sg_mbist'] },
+  ]
+  const numClocks = clockDefs.length
+
   const pllMacro = scene.macros.find(m => /pll|cmu|clk/i.test(m.inst_name) || /pll/i.test(m.master))
   const c0RootX = pllMacro ? pllMacro.llx + pllMacro.width * 0.7 : dx0 + dw * 0.18
   const c0RootY = pllMacro ? pllMacro.lly + pllMacro.height * 0.8 : dy0 + dh * 0.16
   const c0CenterX = dx0 + dw * 0.50
   const c0CenterY = dy0 + dh * 0.50
+  clockDefs[0].rootPin = pllMacro ? `${pllMacro.inst_name}/CLKOUT` : 'clk_pll_main'
+  clockDefs[0].rx = c0RootX; clockDefs[0].ry = c0RootY
+  clockDefs[1].rx = c0CenterX; clockDefs[1].ry = c0CenterY
 
   const root0Id = nextId++
   tNodes.push({
     id: root0Id, parentId: -1, clockId: 0, sgId: 0, depth: 0, role: CTS_ROLE_ROOT,
-    x: c0RootX, y: c0RootY, arr: 0, slew: 16, fo: 1, sinkCnt: 0, bid: locateBound(c0RootX, c0RootY), flags: 0,
+    x: c0RootX, y: c0RootY, arr: 0, slew: 16, fo: 2, sinkCnt: 0, bid: locateBound(c0RootX, c0RootY), flags: 0,
   })
-  // Depth 1: Center H-tree trunk root buffer (M7/M6 NDR+Shield)
+  // Depth 1: Center H-tree trunk root buffer (clk_core generated from clk_pll_main)
   const l1Id = nextId++
   tNodes.push({
-    id: l1Id, parentId: root0Id, clockId: 0, sgId: 0, depth: 1, role: CTS_ROLE_BUF,
+    id: l1Id, parentId: root0Id, clockId: 1, sgId: 0, depth: 1, role: CTS_ROLE_BUF,
     x: c0CenterX, y: c0CenterY, arr: 88, slew: 22, fo: 4, sinkCnt: 0, bid: locateBound(c0CenterX, c0CenterY), flags: 0,
   })
-  addManhattanRoute(0, c0RootX, c0RootY, c0CenterX, c0CenterY, 0, 5, 4, 3, CTS_ROUTE_FLAG_TRUNK | CTS_ROUTE_FLAG_NDR | CTS_ROUTE_FLAG_SHIELD, false)
+  addManhattanRoute(1, c0RootX, c0RootY, c0CenterX, c0CenterY, 0, 5, 4, 3, CTS_ROUTE_FLAG_TRUNK | CTS_ROUTE_FLAG_NDR | CTS_ROUTE_FLAG_SHIELD, false)
 
-  // Depth 2: 4 H-tree quadrant splitters
+  // Depth 2: 4 H-tree quadrant splitters mapping cleanly to generated child clocks
+  //   qi=0 -> clk_l1_div2 (id 2)
+  //   qi=1,2 -> clk_alu_cg (id 3)
+  //   qi=3 -> clk_vec_cg (id 4), with deep hotspot leaf branch -> clk_vec_pipe_cg (id 5)
   const quads: [number, number][] = [
     [dx0 + dw * 0.28, dy0 + dh * 0.70],
     [dx0 + dw * 0.72, dy0 + dh * 0.70],
     [dx0 + dw * 0.28, dy0 + dh * 0.30],
     [dx0 + dw * 0.72, dy0 + dh * 0.30],
   ]
-  const l4LeafDrivers: { node: TempNode; boundTarget: number; region: [number, number, number, number]; extraDelay: number }[] = []
+  const l4LeafDrivers: { node: TempNode; clockId: number; boundTarget: number; region: [number, number, number, number]; extraDelay: number }[] = []
 
   quads.forEach(([qx, qy], qi) => {
+    const qCid = qi === 0 ? 2 : (qi === 3 ? 4 : 3)
+    if (clockDefs[qCid].rx === 0) { clockDefs[qCid].rx = qx; clockDefs[qCid].ry = qy }
     const l2Id = nextId++
     const l2Arr = 165 + (qi === 3 ? 14 : qi * 3)
     const bid2 = locateBound(qx, qy)
     tNodes.push({
-      id: l2Id, parentId: l1Id, clockId: 0, sgId: 0, depth: 2, role: qi % 2 === 0 ? CTS_ROLE_INV : CTS_ROLE_BUF,
+      id: l2Id, parentId: l1Id, clockId: qCid, sgId: qi < 2 ? 0 : 1, depth: 2,
+      role: qi === 0 ? CTS_ROLE_DIV : (qi % 2 === 0 ? CTS_ROLE_INV : CTS_ROLE_BUF),
       x: qx, y: qy, arr: l2Arr, slew: 25, fo: 2, sinkCnt: 0, bid: bid2, flags: 0,
     })
-    addManhattanRoute(0, c0CenterX, c0CenterY, qx, qy, 1, 5, 4, 3, CTS_ROUTE_FLAG_TRUNK | CTS_ROUTE_FLAG_NDR, true)
+    addManhattanRoute(qCid, c0CenterX, c0CenterY, qx, qy, 1, 5, 4, 3, CTS_ROUTE_FLAG_TRUNK | CTS_ROUTE_FLAG_NDR, true)
 
-    // Depth 3: 2 sub-spine inverters/muxes per quadrant (8 total)
     for (let s = 0; s < 2; s++) {
       const sx = qx + (s === 0 ? -dw * 0.11 : dw * 0.11)
       const sy = qy + (qi < 2 ? (s === 0 ? 0.08 : -0.07) * dh : (s === 0 ? 0.07 : -0.08) * dh)
       const l3Id = nextId++
       const l3Arr = l2Arr + 72 + (s * 4) + (qi === 3 && s === 1 ? 18 : 0)
       tNodes.push({
-        id: l3Id, parentId: l2Id, clockId: 0, sgId: 0, depth: 3, role: (qi === 1 && s === 0) ? CTS_ROLE_MUX : CTS_ROLE_INV,
+        id: l3Id, parentId: l2Id, clockId: qCid, sgId: qi < 2 ? 0 : 1, depth: 3, role: (qi === 1 && s === 0) ? CTS_ROLE_MUX : CTS_ROLE_INV,
         x: sx, y: sy, arr: l3Arr, slew: 28, fo: 2, sinkCnt: 0, bid: locateBound(sx, sy), flags: 0,
       })
-      addManhattanRoute(0, qx, qy, sx, sy, 2, 4, 3, 2, CTS_ROUTE_FLAG_TRUNK | CTS_ROUTE_FLAG_NDR, false)
+      addManhattanRoute(qCid, qx, qy, sx, sy, 2, 4, 3, 2, CTS_ROUTE_FLAG_TRUNK | CTS_ROUTE_FLAG_NDR, false)
 
-      // Depth 4: 2 ICGs per sub-spine (16 ICGs)
       for (let g = 0; g < 2; g++) {
         const gx = Math.max(dx0 + dw * 0.08, Math.min(dx1 - dw * 0.08, sx + (g === 0 ? -0.065 : 0.065) * dw))
         const gy = Math.max(dy0 + dh * 0.08, Math.min(dy1 - dh * 0.08, sy + (g === 0 ? 0.05 : -0.05) * dh))
+        const isPipeGen = qi === 3 && s === 1
+        const gCid = isPipeGen ? 5 : qCid
+        if (isPipeGen && clockDefs[5].rx === 0) { clockDefs[5].rx = gx; clockDefs[5].ry = gy }
         const l4Id = nextId++
         const l4Arr = l3Arr + 66 + (g * 5)
         const icgNode: TempNode = {
-          id: l4Id, parentId: l3Id, clockId: 0, sgId: qi < 2 ? 0 : 1, depth: 4, role: CTS_ROLE_ICG,
+          id: l4Id, parentId: l3Id, clockId: gCid, sgId: qi < 2 ? 0 : 1, depth: 4, role: CTS_ROLE_ICG,
           x: gx, y: gy, arr: l4Arr, slew: 31, fo: 2, sinkCnt: 0, bid: locateBound(gx, gy), flags: 0,
         }
         tNodes.push(icgNode)
-        addManhattanRoute(0, sx, sy, gx, gy, 3, 3, 2, 2, CTS_ROUTE_FLAG_TRUNK, true)
+        addManhattanRoute(gCid, sx, sy, gx, gy, 3, 3, 2, 2, CTS_ROUTE_FLAG_TRUNK, true)
 
-        // Depth 5: 2 leaf clock buffers under each ICG (32 leaf buffers)
         for (let b = 0; b < 2; b++) {
           const bx = Math.max(dx0 + dw * 0.06, Math.min(dx1 - dw * 0.06, gx + (b === 0 ? -0.045 : 0.045) * dw))
           const by = Math.max(dy0 + dh * 0.06, Math.min(dy1 - dh * 0.06, gy + (b === 0 ? -0.04 : 0.04) * dh))
-          const extraD = (qi === 3 && s === 1 && g === 1 && b === 1) ? 26 : 0 // deliberate late skew hotspot!
+          const extraD = (qi === 3 && s === 1 && g === 1 && b === 1) ? 26 : 0
           const l5Id = nextId++
           const bNode: TempNode = {
-            id: l5Id, parentId: l4Id, clockId: 0, sgId: qi < 2 ? 0 : 1, depth: 5, role: CTS_ROLE_BUF,
+            id: l5Id, parentId: l4Id, clockId: gCid, sgId: qi < 2 ? 0 : 1, depth: 5, role: CTS_ROLE_BUF,
             x: bx, y: by, arr: l4Arr + 58 + extraD, slew: 34 + (extraD > 0 ? 11 : 0), fo: 96, sinkCnt: 0,
             bid: locateBound(bx, by), flags: extraD > 0 ? CTS_NODE_FLAG_SLEW_VIOL : 0,
           }
           tNodes.push(bNode)
-          addManhattanRoute(0, gx, gy, bx, by, 4, 2, 1, 1, CTS_ROUTE_FLAG_TRUNK, b % 2 === 0)
+          addManhattanRoute(gCid, gx, gy, bx, by, 4, 2, 1, 1, CTS_ROUTE_FLAG_TRUNK, b % 2 === 0)
           const bTarget = qi === 0 ? 1 : (qi === 1 || qi === 2 ? 0 : CTS_NO_BOUND)
           l4LeafDrivers.push({
             node: bNode,
+            clockId: gCid,
             boundTarget: bTarget,
             region: [bx - dw * 0.08, by - dh * 0.08, bx + dw * 0.08, by + dh * 0.08],
             extraDelay: extraD,
@@ -1092,10 +1302,9 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
     return false
   }
 
-  // Generate FF sinks + FULL leaf wire stubs for clk_core (outside Hard Macros, L5/L6 branches)
   for (const drv of l4LeafDrivers) {
     const [rx0, ry0, rx1, ry1] = drv.region
-    const nSinks = 100
+    const nSinks = 95
     for (let k = 0; k < nSinks; k++) {
       let sx = 0
       let sy = 0
@@ -1117,24 +1326,23 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
       let bid = drv.boundTarget !== CTS_NO_BOUND ? drv.boundTarget : locateBound(sx, sy)
       let oob = false
       if (drv.boundTarget !== CTS_NO_BOUND && !inBoundBox(drv.boundTarget, sx, sy)) {
-        oob = rand() < 0.08 // realistic out-of-bound sinks violating FENCE/GUIDE
+        oob = rand() < 0.08
         if (!oob) bid = locateBound(sx, sy)
       }
       let flg = 0
       if (oob) flg |= CTS_SINK_FLAG_OUT_OF_BOUND
       if (slew > 48) flg |= CTS_SINK_FLAG_SLEW_VIOL
       tSinks.push({
-        parentId: drv.node.id, clockId: 0, sgId: drv.node.sgId, depth: drv.extraDelay > 0 ? 6 : 5,
+        parentId: drv.node.id, clockId: drv.clockId, sgId: drv.node.sgId, depth: drv.extraDelay > 0 ? 6 : 5,
         x: sx, y: sy, arr, skew: 0, slew, bid, flags: flg,
       })
-      // FULL leaf clock wire segments (connect every 2nd sink directly via M3/M2 stub + trunk comb)
       if (k % 2 === 0) {
-        addManhattanRoute(0, drv.node.x, drv.node.y, sx, sy, 5, 1, 0, 0, CTS_ROUTE_FLAG_LEAF, k % 4 === 0)
+        addManhattanRoute(drv.clockId, drv.node.x, drv.node.y, sx, sy, 5, 1, 0, 0, CTS_ROUTE_FLAG_LEAF, k % 4 === 0)
       }
     }
   }
 
-  // Attach Hard Macro SRAM CLK pins to nearest clk_core leaf driver
+  // Attach Hard Macro SRAM CLK pins to nearest leaf driver
   for (const mac of scene.macros) {
     if (mac.kind !== 'sram') continue
     const ow = (mac.orient === 'E' || mac.orient === 'W' || mac.orient === 'FE' || mac.orient === 'FW') ? mac.height : mac.width
@@ -1151,71 +1359,65 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
     const slew = bestDrv.node.slew + 6
     const bid = locateBound(mx, my)
     tSinks.push({
-      parentId: bestDrv.node.id, clockId: 0, sgId: 0, depth: 6,
+      parentId: bestDrv.node.id, clockId: bestDrv.clockId, sgId: bestDrv.node.sgId, depth: 6,
       x: mx, y: my, arr, skew: 0, slew, bid, flags: CTS_SINK_FLAG_MACRO_CLK,
     })
-    addManhattanRoute(0, bestDrv.node.x, bestDrv.node.y, mx, my, 5, 2, 1, 1, CTS_ROUTE_FLAG_TRUNK, true)
+    addManhattanRoute(bestDrv.clockId, bestDrv.node.x, bestDrv.node.y, mx, my, 5, 2, 1, 1, CTS_ROUTE_FLAG_TRUNK, true)
     macroSinks.push({
-      macro_inst: mac.inst_name, pin_name: 'CLK', clock_id: 0, parent_node_id: bestDrv.node.id,
+      macro_inst: mac.inst_name, pin_name: 'CLK', clock_id: bestDrv.clockId, parent_node_id: bestDrv.node.id,
       depth: 6, x: Number(mx.toFixed(2)), y: Number(my.toFixed(2)),
       arrival_ps: Number(arr.toFixed(1)), skew_ps: 0, slew_ps: Number(slew.toFixed(1)),
       bound_id: bid, out_of_bound: false,
     })
   }
 
-  // Clock 1: clk_bus (Depth 0..4 Async Bridge / CSR peripheral clock)
-  const c1RootX = dx0 + dw * 0.02
-  const c1RootY = dy0 + dh * 0.24
-  const root1Id = nextId++
-  tNodes.push({
-    id: root1Id, parentId: -1, clockId: 1, sgId: 2, depth: 0, role: CTS_ROLE_ROOT,
-    x: c1RootX, y: c1RootY, arr: 0, slew: 18, fo: 1, sinkCnt: 0, bid: CTS_NO_BOUND, flags: 0,
-  })
+  // Multi-level Peripheral Generated Chain under clk_pll_main (0 -> 6 clk_bus_div2 -> 7 clk_apb_div4 -> 8 clk_csr_cg)
   const b1L1 = nextId++
   const b1x = dx0 + dw * 0.24
   const b1y = dy0 + dh * 0.22
+  clockDefs[6].rx = b1x; clockDefs[6].ry = b1y
   tNodes.push({
-    id: b1L1, parentId: root1Id, clockId: 1, sgId: 2, depth: 1, role: CTS_ROLE_DIV,
+    id: b1L1, parentId: root0Id, clockId: 6, sgId: 2, depth: 1, role: CTS_ROLE_DIV,
     x: b1x, y: b1y, arr: 76, slew: 22, fo: 3, sinkCnt: 0, bid: locateBound(b1x, b1y), flags: 0,
   })
-  addManhattanRoute(1, c1RootX, c1RootY, b1x, b1y, 0, 4, 3, 2, CTS_ROUTE_FLAG_TRUNK | CTS_ROUTE_FLAG_NDR, true)
+  addManhattanRoute(6, c0RootX, c0RootY, b1x, b1y, 0, 4, 3, 2, CTS_ROUTE_FLAG_TRUNK | CTS_ROUTE_FLAG_NDR, true)
 
-  const busTaps: [number, number][] = [
-    [dx0 + dw * 0.30, dy0 + dh * 0.18],
-    [dx0 + dw * 0.44, dy0 + dh * 0.22],
-    [dx0 + dw * 0.50, dy0 + dh * 0.14],
+  const busTaps: { x: number; y: number; cid: number; role: number }[] = [
+    { x: dx0 + dw * 0.30, y: dy0 + dh * 0.18, cid: 6, role: CTS_ROLE_BUF },
+    { x: dx0 + dw * 0.44, y: dy0 + dh * 0.22, cid: 7, role: CTS_ROLE_DIV },
+    { x: dx0 + dw * 0.50, y: dy0 + dh * 0.14, cid: 8, role: CTS_ROLE_ICG },
   ]
-  busTaps.forEach(([tx, ty], ti) => {
-    const icgId = nextId++
-    const arr2 = 148 + ti * 8
+  let apbDivNodeId = b1L1
+  busTaps.forEach(({ x: tx, y: ty, cid: tapCid, role: tapRole }, ti) => {
+    const pNodeId = tapCid === 8 ? apbDivNodeId : b1L1
+    const tapId = nextId++
+    if (tapCid === 7) { apbDivNodeId = tapId; clockDefs[7].rx = tx; clockDefs[7].ry = ty }
+    if (tapCid === 8) { clockDefs[8].rx = tx; clockDefs[8].ry = ty }
+    const arr2 = 148 + ti * 14
     tNodes.push({
-      id: icgId, parentId: b1L1, clockId: 1, sgId: 2, depth: 2, role: CTS_ROLE_ICG,
+      id: tapId, parentId: pNodeId, clockId: tapCid, sgId: 2, depth: tapCid === 8 ? 3 : 2, role: tapRole,
       x: tx, y: ty, arr: arr2, slew: 26, fo: 2, sinkCnt: 0, bid: locateBound(tx, ty), flags: 0,
     })
-    addManhattanRoute(1, b1x, b1y, tx, ty, 1, 3, 2, 2, CTS_ROUTE_FLAG_TRUNK, ti % 2 === 0)
+    addManhattanRoute(tapCid, b1x, b1y, tx, ty, 1, 3, 2, 2, CTS_ROUTE_FLAG_TRUNK, ti % 2 === 0)
     for (let k = 0; k < 2; k++) {
       const lx = tx + (k === 0 ? -0.05 : 0.05) * dw
       const ly = ty + (k === 0 ? -0.04 : 0.04) * dh
       const l3Id = nextId++
       const arr3 = arr2 + 54 + k * 4
+      const l3Depth = tapCid === 8 ? 4 : 3
       tNodes.push({
-        id: l3Id, parentId: icgId, clockId: 1, sgId: 2, depth: 3, role: CTS_ROLE_BUF,
-        x: lx, y: ly, arr: arr3, slew: 29, fo: 80, sinkCnt: 0, bid: locateBound(lx, ly), flags: 0,
+        id: l3Id, parentId: tapId, clockId: tapCid, sgId: 2, depth: l3Depth, role: CTS_ROLE_BUF,
+        x: lx, y: ly, arr: arr3, slew: 29, fo: 70, sinkCnt: 0, bid: locateBound(lx, ly), flags: 0,
       })
-      addManhattanRoute(1, tx, ty, lx, ly, 2, 2, 1, 1, CTS_ROUTE_FLAG_TRUNK, true)
-      for (let s = 0; s < 90; s++) {
+      addManhattanRoute(tapCid, tx, ty, lx, ly, 2, 2, 1, 1, CTS_ROUTE_FLAG_TRUNK, true)
+      for (let s = 0; s < 85; s++) {
         let sx = 0
         let sy = 0
         let placed = false
         for (let attempt = 0; attempt < 6; attempt++) {
-          const cx = Math.max(dx0 + 20, Math.min(dx1 - 20, lx + (rand() - 0.5) * dw * 0.15))
-          const cy = Math.max(dy0 + 20, Math.min(dy1 - 20, ly + (rand() - 0.5) * dh * 0.14))
-          if (!insideMacro(cx, cy)) {
-            sx = cx
-            sy = cy
-            placed = true
-            break
-          }
+          const cx = Math.max(dx0 + 20, Math.min(dx1 - 20, lx + (rand() - 0.5) * dw * 0.14))
+          const cy = Math.max(dy0 + 20, Math.min(dy1 - 20, ly + (rand() - 0.5) * dh * 0.13))
+          if (!insideMacro(cx, cy)) { sx = cx; sy = cy; placed = true; break }
         }
         if (!placed) continue
         const d = Math.hypot(sx - lx, sy - ly)
@@ -1223,19 +1425,66 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
         const oob = !inBoundBox(2, sx, sy) && rand() < 0.06
         const bid = oob ? 2 : locateBound(sx, sy)
         tSinks.push({
-          parentId: l3Id, clockId: 1, sgId: 2, depth: 4,
+          parentId: l3Id, clockId: tapCid, sgId: 2, depth: l3Depth + 1,
           x: sx, y: sy, arr, skew: 0, slew: 31 + rand() * 6, bid,
           flags: oob ? CTS_SINK_FLAG_OUT_OF_BOUND : 0,
         })
         if (s % 2 === 0) {
-          addManhattanRoute(1, lx, ly, sx, sy, 3, 1, 0, 0, CTS_ROUTE_FLAG_LEAF, s % 4 === 0)
+          addManhattanRoute(tapCid, lx, ly, sx, sy, 3, 1, 0, 0, CTS_ROUTE_FLAG_LEAF, s % 4 === 0)
         }
       }
     }
   })
 
-  // Compute medians, skew, outlier flags, bound counts, and subtree sink totals
-  const arrsByClock: number[][] = [[], []]
+  // Secondary Independent Master Clock 9 (clk_mbist_ref [M] -> 10 clk_mbist_div2 [G /2])
+  const mbRootX = dx0 + dw * 0.04
+  const mbRootY = dy0 + dh * 0.86
+  clockDefs[9].rx = mbRootX; clockDefs[9].ry = mbRootY
+  const mbRootId = nextId++
+  tNodes.push({
+    id: mbRootId, parentId: -1, clockId: 9, sgId: 3, depth: 0, role: CTS_ROLE_ROOT,
+    x: mbRootX, y: mbRootY, arr: 0, slew: 18, fo: 2, sinkCnt: 0, bid: locateBound(mbRootX, mbRootY), flags: 0,
+  })
+  const mbDivX = dx0 + dw * 0.16
+  const mbDivY = dy0 + dh * 0.78
+  clockDefs[10].rx = mbDivX; clockDefs[10].ry = mbDivY
+  const mbDivId = nextId++
+  tNodes.push({
+    id: mbDivId, parentId: mbRootId, clockId: 10, sgId: 3, depth: 1, role: CTS_ROLE_DIV,
+    x: mbDivX, y: mbDivY, arr: 64, slew: 23, fo: 2, sinkCnt: 0, bid: locateBound(mbDivX, mbDivY), flags: 0,
+  })
+  addManhattanRoute(10, mbRootX, mbRootY, mbDivX, mbDivY, 0, 4, 3, 2, CTS_ROUTE_FLAG_TRUNK, true)
+  for (let k = 0; k < 2; k++) {
+    const bx = mbDivX + (k === 0 ? 0.06 : 0.16) * dw
+    const by = mbDivY + (k === 0 ? 0.05 : -0.05) * dh
+    const bId = nextId++
+    tNodes.push({
+      id: bId, parentId: mbDivId, clockId: 10, sgId: 3, depth: 2, role: CTS_ROLE_BUF,
+      x: bx, y: by, arr: 122 + k * 6, slew: 27, fo: 60, sinkCnt: 0, bid: locateBound(bx, by), flags: 0,
+    })
+    addManhattanRoute(10, mbDivX, mbDivY, bx, by, 1, 3, 2, 1, CTS_ROUTE_FLAG_TRUNK, false)
+    for (let s = 0; s < 65; s++) {
+      let sx = 0
+      let sy = 0
+      let placed = false
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const spreadX = attempt < 8 ? dw * 0.18 : dw * 0.48
+        const spreadY = attempt < 8 ? dh * 0.14 : dh * 0.42
+        const cx = Math.max(dx0 + 20, Math.min(dx1 - 20, bx + (rand() - 0.5) * spreadX))
+        const cy = Math.max(dy0 + 20, Math.min(dy1 - 20, by + (rand() - 0.5) * spreadY))
+        if (!insideMacro(cx, cy)) { sx = cx; sy = cy; placed = true; break }
+      }
+      if (!placed) continue
+      const arr = 152 + k * 6 + Math.hypot(sx - bx, sy - by) * 0.11 + (rand() - 0.5) * 9
+      tSinks.push({
+        parentId: bId, clockId: 10, sgId: 3, depth: 3,
+        x: sx, y: sy, arr, skew: 0, slew: 28 + rand() * 5, bid: locateBound(sx, sy), flags: 0,
+      })
+    }
+  }
+
+  // Compute medians, skew, outlier flags, bound counts, and subtree sink totals across all 11 clocks
+  const arrsByClock: number[][] = Array.from({ length: numClocks }, () => [])
   for (const sk of tSinks) arrsByClock[sk.clockId].push(sk.arr)
   const medByClock = arrsByClock.map(arr => {
     const s = [...arr].sort((a, b) => a - b)
@@ -1258,10 +1507,12 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
       childMap.set(nd.parentId, list)
     }
   }
-  const skewsByClock: number[][] = [[], []]
-  const depthHistByClock: number[][] = [[0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
-  const oobByClock = [0, 0]
-  const maxSlewByClock = [0, 0]
+  const skewsByClock: number[][] = Array.from({ length: numClocks }, () => [])
+  const depthHistByClock: number[][] = Array.from({ length: numClocks }, () => [0, 0, 0, 0, 0, 0, 0])
+  const oobByClock: number[] = Array(numClocks).fill(0)
+  const maxSlewByClock: number[] = Array(numClocks).fill(0)
+  const minDepthByClock: number[] = Array(numClocks).fill(255)
+  const maxDepthByClock: number[] = Array(numClocks).fill(0)
 
   for (const sk of tSinks) {
     sk.skew = sk.arr - medByClock[sk.clockId]
@@ -1271,6 +1522,8 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
     }
     if (sk.slew > maxSlewByClock[sk.clockId]) maxSlewByClock[sk.clockId] = sk.slew
     if (sk.depth < depthHistByClock[sk.clockId].length) depthHistByClock[sk.clockId][sk.depth]++
+    if (sk.depth < minDepthByClock[sk.clockId]) minDepthByClock[sk.clockId] = sk.depth
+    if (sk.depth > maxDepthByClock[sk.clockId]) maxDepthByClock[sk.clockId] = sk.depth
     if (sk.flags & CTS_SINK_FLAG_OUT_OF_BOUND) oobByClock[sk.clockId]++
     if (sk.bid !== CTS_NO_BOUND && bounds[sk.bid]) {
       bounds[sk.bid].sink_count++
@@ -1293,52 +1546,50 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
   }
   for (const nd of tNodes) nd.sinkCnt = calcSub(nd.id)
 
-  const clocks: CtsClockSummary[] = [
-    {
-      id: 0, name: scene.scope_kind === 'top' ? 'clk_soc_main' : 'clk_core',
-      root_pin: pllMacro ? `${pllMacro.inst_name}/CLKOUT` : 'clk_core',
-      root_x: Number(c0RootX.toFixed(2)), root_y: Number(c0RootY.toFixed(2)),
-      source_tool: 'fc', corner: 'ss_0p75v_125c', has_timing: true,
-      cell_count: tNodes.filter(n => n.clockId === 0).length,
-      sink_count: arrsByClock[0].length,
-      macro_sink_count: macroSinks.length,
-      route_seg_count: tRoutes.filter(r => r.clockId === 0).length,
-      trunk_seg_count: tRoutes.filter(r => r.clockId === 0 && (r.flags & CTS_ROUTE_FLAG_TRUNK)).length,
-      min_depth: 5, max_depth: 6,
-      min_latency_ps: Number(Math.min(...arrsByClock[0]).toFixed(1)),
-      median_latency_ps: Number(medByClock[0].toFixed(1)),
-      max_latency_ps: Number(Math.max(...arrsByClock[0]).toFixed(1)),
-      global_skew_ps: Number(gskewByClock[0].toFixed(1)),
-      max_slew_ps: Number(maxSlewByClock[0].toFixed(1)),
-      out_of_bound_sinks: oobByClock[0],
-      depth_hist: depthHistByClock[0],
-      latency_hist: buildHist(arrsByClock[0], 20),
-      skew_hist: buildHist(skewsByClock[0], 20),
-      skew_groups: ['sg_core_top', 'sg_core_bot'],
-    },
-    {
-      id: 1, name: scene.scope_kind === 'top' ? 'clk_peri_ahb' : 'clk_bus',
-      root_pin: 'clk_bus',
-      root_x: Number(c1RootX.toFixed(2)), root_y: Number(c1RootY.toFixed(2)),
-      source_tool: 'innovus', corner: 'ss_0p75v_125c', has_timing: true,
-      cell_count: tNodes.filter(n => n.clockId === 1).length,
-      sink_count: arrsByClock[1].length,
-      macro_sink_count: 0,
-      route_seg_count: tRoutes.filter(r => r.clockId === 1).length,
-      trunk_seg_count: tRoutes.filter(r => r.clockId === 1 && (r.flags & CTS_ROUTE_FLAG_TRUNK)).length,
-      min_depth: 4, max_depth: 4,
-      min_latency_ps: Number(Math.min(...arrsByClock[1]).toFixed(1)),
-      median_latency_ps: Number(medByClock[1].toFixed(1)),
-      max_latency_ps: Number(Math.max(...arrsByClock[1]).toFixed(1)),
-      global_skew_ps: Number(gskewByClock[1].toFixed(1)),
-      max_slew_ps: Number(maxSlewByClock[1].toFixed(1)),
-      out_of_bound_sinks: oobByClock[1],
-      depth_hist: depthHistByClock[1],
-      latency_hist: buildHist(arrsByClock[1], 18),
-      skew_hist: buildHist(skewsByClock[1], 18),
-      skew_groups: ['sg_bus_csr'],
-    },
-  ]
+  const resolveMaster = (cid: number): number | null => {
+    let cur = clockDefs[cid].parent
+    if (cur === null) return null
+    let top = cur
+    while (cur !== null) { top = cur; cur = clockDefs[cur].parent }
+    return top
+  }
+
+  const clocks: CtsClockSummary[] = clockDefs.map(def => {
+    const arrs = arrsByClock[def.id]
+    const hasArr = arrs.length > 0
+    return {
+      id: def.id,
+      name: def.name,
+      root_pin: def.rootPin,
+      root_x: Number(def.rx.toFixed(2)),
+      root_y: Number(def.ry.toFixed(2)),
+      is_generated: def.gen,
+      parent_clock_id: def.parent,
+      master_clock_id: resolveMaster(def.id),
+      gen_rule: def.rule,
+      period_ns: def.periodNs,
+      source_tool: def.tool,
+      corner: 'ss_0p75v_125c',
+      has_timing: hasArr,
+      cell_count: tNodes.filter(n => n.clockId === def.id).length,
+      sink_count: arrs.length,
+      macro_sink_count: macroSinks.filter(m => m.clock_id === def.id).length,
+      route_seg_count: tRoutes.filter(r => r.clockId === def.id).length,
+      trunk_seg_count: tRoutes.filter(r => r.clockId === def.id && (r.flags & CTS_ROUTE_FLAG_TRUNK)).length,
+      min_depth: minDepthByClock[def.id] === 255 ? 0 : minDepthByClock[def.id],
+      max_depth: maxDepthByClock[def.id],
+      min_latency_ps: hasArr ? Number(Math.min(...arrs).toFixed(1)) : null,
+      median_latency_ps: hasArr ? Number(medByClock[def.id].toFixed(1)) : null,
+      max_latency_ps: hasArr ? Number(Math.max(...arrs).toFixed(1)) : null,
+      global_skew_ps: hasArr ? Number(gskewByClock[def.id].toFixed(1)) : null,
+      max_slew_ps: maxSlewByClock[def.id] > 0 ? Number(maxSlewByClock[def.id].toFixed(1)) : null,
+      out_of_bound_sinks: oobByClock[def.id],
+      depth_hist: depthHistByClock[def.id],
+      latency_hist: hasArr ? buildHist(arrs, 20) : null,
+      skew_hist: hasArr ? buildHist(skewsByClock[def.id], 20) : null,
+      skew_groups: def.sgs,
+    }
+  })
 
   // Pack into typed arrays
   const nLen = tNodes.length
@@ -1442,7 +1693,7 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
     die_bbox_um: scene.die_bbox,
     metal_layers: metalLayers,
     wire_widths_um: wireWidths,
-    skew_groups: ['sg_core_top', 'sg_core_bot', 'sg_bus_csr'],
+    skew_groups: ['sg_core_top', 'sg_core_bot', 'sg_bus_csr', 'sg_mbist'],
     clocks,
     bounds,
     macro_sinks: macroSinks,
@@ -1458,7 +1709,7 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
       trunk_seg_count: tRoutes.filter(r => r.flags & CTS_ROUTE_FLAG_TRUNK).length,
       max_depth: 6,
       global_worst_skew_ps: Number(Math.max(...gskewByClock).toFixed(1)),
-      out_of_bound_sinks: oobByClock[0] + oobByClock[1],
+      out_of_bound_sinks: oobByClock.reduce((a, b) => a + b, 0),
       uncompressed_bytes: nLen * 33 + sLen * 24 + rLen * 14,
     },
   }

@@ -119,6 +119,11 @@ class CtsClockSummary(BaseModel):
     root_pin: str = Field(default="", max_length=256)
     root_x: float
     root_y: float
+    is_generated: bool = False
+    parent_clock_id: int | None = Field(default=None, ge=0, le=65_534)
+    master_clock_id: int | None = Field(default=None, ge=0, le=65_534)
+    gen_rule: str = Field(default="", max_length=32)
+    period_ns: float | None = Field(default=None, gt=0)
     source_tool: Literal["icc2", "fc", "innovus", "def", "mixed"] = "def"
     corner: str = Field(default="", max_length=120)
     has_timing: bool = False
@@ -142,7 +147,12 @@ class CtsClockSummary(BaseModel):
 
     @model_validator(mode="after")
     def _check_strings(self) -> "CtsClockSummary":
-        if not _is_printable(self.name) or not _is_printable(self.root_pin) or not _is_printable(self.corner):
+        if (
+            not _is_printable(self.name)
+            or not _is_printable(self.root_pin)
+            or not _is_printable(self.corner)
+            or not _is_printable(self.gen_rule)
+        ):
             raise ValueError("Clock summary text fields must contain only printable characters.")
         for sg in self.skew_groups:
             if not _is_printable(sg):

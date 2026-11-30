@@ -52,13 +52,14 @@ flowchart LR
 ```text
 # TOOL=fc          (icc2 | fc | innovus)
 # CORNER=ss_0p75v_125c
-CLOCK   <name>  <root_pin>  <root_x_um> <root_y_um>
+CLOCK   <name>  <root_pin>  <root_x_um> <root_y_um> [parent_clock] [is_generated:0|1] [gen_rule:/2|mux|icg] [period_ns]
 BOUND   <name>  <fence|guide|exclusive|soft|movebound>  <x0,y0,x1,y1>   [pat1,pat2]
 NODE    <id>    <parent_id> <clock> <depth> <root|buf|inv|icg|mux|div>  <x> <y> <arrival_ps> <slew_ps> <fanout> [skew_group] [bound] [inst_hint]
 SINK    <parent_id> <clock> <depth> <x> <y> <arrival_ps> <slew_ps> <is_macro:0|1> [macro_inst] [pin] [skew_group] [bound] [inst_hint]
 ROUTE   <clock> <metal_layer> <depth> <x0> <y0> <x1> <y1> <width_um> <trunk:0|1> <leaf:0|1> [ndr:0|1] [shield:0|1]
 ```
 
+> `CLOCK` 행의 선택 컬럼 `[parent_clock] [is_generated] [gen_rule] [period_ns]`로 **Root Master (`M`) → Generated (`G`) → Generated (`G`)** 다단 클럭 계층을 표현합니다(ICC2/FC `get_attribute $clk master_clock` / `is_generated` / `divide_by` · Innovus `get_db clocks .master_clock`). 생략 시에도 생성 클럭 루트 노드의 `parent_id`가 상위 클럭 노드를 가리키면 자동으로 `parent_clock` 관계를 복원합니다.
 > `inst_hint`는 VWP 로컬에서 Bound 소속 패턴(`GROUPS`/`movebound`) 대조에만 사용되며, `DAFPCTS1` 바이너리 생성 시 완전히 제거됩니다.
 
 ### 4.1 VWP CLI 실행 예시

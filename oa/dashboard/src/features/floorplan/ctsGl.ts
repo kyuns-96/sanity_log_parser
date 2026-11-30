@@ -60,15 +60,15 @@ function rgbToHex(rgb: [number, number, number]): string {
 }
 
 /** Shared timing-range helper used by cell outlines, macro outlines, and Sink Pins table. */
-export function resolveCtsTimingBounds(store: CtsPackStore, clockId: number | null): {
+export function resolveCtsTimingBounds(store: CtsPackStore, activeClockIds: Set<number> | null): {
   minLat: number
   latSpan: number
   maxAbsSkew: number
   maxSlew: number
 } {
-  const activeClocks = clockId === null
+  const activeClocks = activeClockIds === null
     ? store.index.clocks
-    : store.index.clocks.filter(c => c.id === clockId)
+    : store.index.clocks.filter(c => activeClockIds.has(c.id))
   let minLat = Infinity
   let maxLat = -Infinity
   let maxAbsSkew = 20
@@ -100,7 +100,7 @@ export function resolveCtsSinkColorHex(
     outOfBound: boolean
   },
 ): string {
-  const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, view.clockId)
+  const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, store.resolveActiveClockIds(view))
   if (view.colorBy === 'latency' && opts.arrivalPs !== null && Number.isFinite(opts.arrivalPs)) {
     return rgbToHex(spectrumRgb((opts.arrivalPs - minLat) / latSpan))
   }
@@ -381,7 +381,8 @@ export class CtsOverlayRenderer {
       return
     }
 
-    const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, view.clockId)
+    const activeClockIds = store.resolveActiveClockIds(view)
+    const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, activeClockIds)
     const depthRgb = Array.from({ length: 16 }, (_, i) => hexToRgb(depthColorHex(i)))
     const metalRgb = store.index.metal_layers.map((m, i) => hexToRgb(metalColorHex(m, i)))
     const clkRgb = Array.from({ length: 16 }, (_, i) => hexToRgb(clockColorHex(i)))
@@ -412,7 +413,7 @@ export class CtsOverlayRenderer {
       const zoomBoost = Math.min(1.9, Math.max(0.85, Math.sqrt(zoom)))
       for (let i = 0; i < r.count; i++) {
         const cid = r.clockId[i]
-        if (view.clockId !== null && cid !== view.clockId) continue
+        if (activeClockIds !== null && !activeClockIds.has(cid)) continue
         const flg = r.flags[i]
         const isTrunk = (flg & CTS_ROUTE_FLAG_TRUNK) !== 0
         const isLeaf = (flg & CTS_ROUTE_FLAG_LEAF) !== 0
@@ -512,7 +513,7 @@ export class CtsOverlayRenderer {
 
       for (let i = 0; i < s.count; i++) {
         const cid = s.clockId[i]
-        if (view.clockId !== null && cid !== view.clockId) continue
+        if (activeClockIds !== null && !activeClockIds.has(cid)) continue
         const x = s.xUm[i], y = s.yUm[i]
         if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
         const flg = s.flags[i]
@@ -581,7 +582,7 @@ export class CtsOverlayRenderer {
       const cH = Math.min(16, Math.max(5.0, 3.0 * pxPerUm))
       for (let i = 0; i < nd.count; i++) {
         const cid = nd.clockId[i]
-        if (view.clockId !== null && cid !== view.clockId) continue
+        if (activeClockIds !== null && !activeClockIds.has(cid)) continue
         const x = nd.xUm[i], y = nd.yUm[i]
         if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
 

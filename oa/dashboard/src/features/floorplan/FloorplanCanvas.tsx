@@ -1064,8 +1064,9 @@ export function FloorplanCanvas({
   const ctsMacroOutlineMap = useMemo(() => {
     const out = new Map<string, string>()
     if (!ctsPackStore || !ctsView?.enabled || !ctsView.showMacroSinks) return out
+    const activeClockIds = ctsPackStore.resolveActiveClockIds(ctsView)
     for (const ms of ctsPackStore.index.macro_sinks) {
-      if (ctsView.clockId !== null && ms.clock_id !== ctsView.clockId) continue
+      if (activeClockIds !== null && !activeClockIds.has(ms.clock_id)) continue
       if (ctsView.selectedDepth !== null && ms.depth !== ctsView.selectedDepth) continue
       if (ctsView.selectedBoundId !== null && ms.bound_id !== ctsView.selectedBoundId) continue
       if (ctsSubtreeNodeIds && ctsSubtreeNodeIds.size > 0 && !ctsSubtreeNodeIds.has(ms.parent_node_id)) continue
@@ -1512,8 +1513,9 @@ export function FloorplanCanvas({
           let bestId: number | null = null
           let bestDist = hitRadius
           const nd = ctsPackStore.nodes
+          const activeClockIds = ctsPackStore.resolveActiveClockIds(ctsView)
           for (let i = 0; i < nd.count; i++) {
-            if (ctsView.clockId !== null && nd.clockId[i] !== ctsView.clockId) continue
+            if (activeClockIds !== null && !activeClockIds.has(nd.clockId[i])) continue
             const d = Math.hypot(nd.xUm[i] - ux, nd.yUm[i] - uy)
             if (d < bestDist) {
               bestDist = d
@@ -2743,11 +2745,22 @@ export function FloorplanCanvas({
                 <span><i style={{ background: '#94a3b8' }} aria-hidden="true" />미지정</span>
               </div>
             ) : ctsView.colorBy === 'clock' ? (
-              <div className="fp-cts-swatches">
-                {ctsPackStore.index.clocks.map(ck => (
-                  <span key={ck.id}><i style={{ background: clockColorHex(ck.id) }} aria-hidden="true" />{ck.name}</span>
-                ))}
-              </div>
+              (() => {
+                const activeSet = ctsPackStore.resolveActiveClockIds(ctsView)
+                const pool = activeSet !== null
+                  ? ctsPackStore.index.clocks.filter(c => activeSet.has(c.id))
+                  : ctsPackStore.index.clocks
+                const visible = pool.slice(0, 8)
+                const hiddenCount = Math.max(0, pool.length - visible.length)
+                return (
+                  <div className="fp-cts-swatches">
+                    {visible.map(ck => (
+                      <span key={ck.id}><i style={{ background: clockColorHex(ck.id) }} aria-hidden="true" />{ck.name}</span>
+                    ))}
+                    {hiddenCount > 0 && <span className="fp-cts-hud-more">+ 외 {hiddenCount}개</span>}
+                  </div>
+                )
+              })()
             ) : (
               <div className="fp-cts-grad-wrap">
                 <div className={`fp-cts-grad-bar${ctsView.colorBy === 'skew' ? ' is-skew' : ''}`} />
@@ -2903,7 +2916,7 @@ export function FloorplanCanvas({
             </div>
             <strong>{hoveredSinkRec.label}</strong>
             <div className="fp-sink-pop-grid">
-              <span>Clock: <b>{hoveredSinkRec.clockName}</b></span>
+              <span>Clock: <b>{hoveredSinkRec.clockName}{ctsPackStore && ctsPackStore.isClockGenerated(hoveredSinkRec.clockId) ? ' [G]' : ''}</b></span>
               <span>Skew Grp: <b>{hoveredSinkRec.skewGroupName}</b></span>
               <span>Arrival: <b>{hoveredSinkRec.arrivalPs !== null ? `${hoveredSinkRec.arrivalPs} ps` : '—'}</b></span>
               <span>Skew: <b>{hoveredSinkRec.skewPs !== null ? `${hoveredSinkRec.skewPs >= 0 ? '+' : ''}${hoveredSinkRec.skewPs} ps` : '—'}</b></span>

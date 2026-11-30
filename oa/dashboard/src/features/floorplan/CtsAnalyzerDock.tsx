@@ -2,23 +2,26 @@
  * Collapsible Synopsys Fusion-Compiler-style Clock Tree Analysis Dock.
  *
  * Tab 1 (Default): **Sink Pins** (`Clock Tree Object List` / `Sink Pins` browser)
+ *   - Compact hierarchical `<select>` clock filter + `하위 포함` family toggle (scales cleanly to 30+ clocks).
  *   - Filterable, sortable table of ALL sink pins (FF / Latch / Hard Macro CLK) with real attributes:
  *     Sink Pin, Type, Clock, Skew Group, Level(Depth), Arrival(ps), Skew(ps), Slew(ps),
  *     Floorplan Bound (정상/이탈), Driver Node, and (X, Y) coordinates.
- *   - Right-hand Selected Sink Path Inspector: full `Root → L1 → ... → Leaf Driver → Sink`
- *     stage-by-stage delay breakdown + instant bidirectional Layout Cross-Probing.
+ *   - Right-hand Selected Sink Path Inspector: `Master → Generated → Generated` derivation breadcrumb +
+ *     full `Root → L1 → ... → Leaf Driver → Sink` stage delay breakdown + bidirectional Layout Cross-Probing.
  *
- * Tab 2: **Clock Tree** (`Window > Clock Tree Analysis Window` + `Clock Tree Latency Graph`)
- *   - Left pane: Hierarchical expandable Clock Tree Analysis table (`M` Master / `G` Generated /
- *     `SG` Skew Groups) showing Corner, Root Pin, Sinks, Cells, Levels, Latency Min~Max, Global Skew,
- *     Max Slew, and Bound 이탈 count.
- *   - Right pane: Fusion Compiler `Clock Tree Latency Graph` (Y-axis: Insertion Delay ps with shaded
- *     Global Skew Window band & per-leaf Sink Latency whiskers/endpoints; toggleable to `Level Graph`
- *     for discrete Logic Levels L0..Ln, or `히스토그램` for Latency/Skew/Depth bin filtering).
- *     Clicking any node isolates its subtree on the Floorplan AND offers 1-click jump to its Sink Pins!
+ * Tab 2: **Clock Tree** (`Window > Clock Tree Analysis Window` + `Domain Tree` / `Latency Graph`)
+ *   - Left pane: Recursive collapsible multi-level Clock Tree Analysis table
+ *     (`M` Root Master → `G` Generated → `G` Generated → `SG` Skew Groups) with quick search,
+ *     expand/collapse all, and rolled-up family Sink/Skew/OOB totals so 20–30+ clocks stay tidy.
+ *   - Right pane:
+ *     1) `계층도` (Domain Tree): Left-to-right visual `Root Master → Generated → Generated` schematic
+ *        showing `gen_rule` (`/2`, `icg`, `mux`), period, rolled-up sinks, Global Skew, and OOB status.
+ *     2) `Latency Graph` / `Level Graph`: Family-aware Fusion Compiler Insertion-Delay graph with shaded
+ *        Global Skew Window band, per-leaf Sink spread bars, and generated-clock branch labels.
+ *     3) `히스토그램`: Family-aware interactive Latency / Skew / Depth bin filter.
  */
 
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -29,6 +32,7 @@ import {
   GitBranch,
   ListFilter,
   Minus,
+  Network,
   Plus,
   RotateCcw,
   Search,
@@ -49,6 +53,8 @@ import {
   CTS_SINK_FLAG_OUT_OF_BOUND,
   CTS_SINK_FLAG_SKEW_OUTLIER,
   CTS_SINK_FLAG_SLEW_VIOL,
+  type CtsClockFamilyTotals,
+  type CtsClockSummary,
   type CtsPackStore,
   type CtsSinkRecord,
   type CtsViewState,
@@ -76,7 +82,7 @@ interface CtsAnalyzerDockProps {
 
 type SinkFilterKind = 'all' | 'oob' | 'skew_outlier' | 'slew_viol' | 'macro' | 'ff'
 type SinkSortKey = 'arrival' | 'skew_abs' | 'skew' | 'slew' | 'depth' | 'label' | 'bound' | 'clock'
-type TreeGraphMode = 'latency' | 'levels' | 'hist'
+type TreeGraphMode = 'hierarchy' | 'latency' | 'levels' | 'hist'
 
 interface LeafSinkBand {
   count: number
@@ -91,6 +97,7 @@ interface TreeNodeLayout {
   nodeId: number
   parentId: number
   clockId: number
+  isClockEntry: boolean
   depth: number
   role: number
   arrivalPs: number
@@ -118,8 +125,52 @@ interface SkewGroupRowStat {
   oobCount: number
 }
 
+interface OrderedClockItem {
+  clock: CtsClockSummary
+  depth: number
+  isGenerated: boolean
+  childIds: number[]
+  family: CtsClockFamilyTotals
+  selectPrefix: string
+}
+
+interface DomainCardLayout {
+  clock: CtsClockSummary
+  parentClockId: number | null
+  depth: number
+  isGenerated: boolean
+  family: CtsClockFamilyTotals
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
 function rgbCss(rgb: [number, number, number]): string {
   return `rgb(${Math.round(rgb[0] * 255)}, ${Math.round(rgb[1] * 255)}, ${Math.round(rgb[2] * 255)})`
+}
+
+function truncateText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, Math.max(1, maxChars - 1))}…`
+}
+
+function buildInitialClockExpansion(store: CtsPackStore): Record<number, boolean> {
+  const init: Record<number, boolean> = {}
+  // For small/demo hierarchies (<=12 clocks), expand depth <= 2 so multi-level M -> G -> G -> G shows clearly.
+  // For large chips (13-30+ clocks), expand only Root Masters (depth 0) so the table starts tidy and scannable.
+  const maxAutoDepth = store.index.clocks.length <= 12 ? 2 : 0
+  for (const ck of store.index.clocks) {
+    const dep = store.clockDepthById.get(ck.id) ?? 0
+    const hasKids = (store.childClockIdsById.get(ck.id)?.length ?? 0) > 0
+    if (hasKids && dep <= maxAutoDepth) {
+      init[ck.id] = true
+    }
+  }
+  if (Object.keys(init).length === 0 && store.index.clocks[0]) {
+    init[store.index.clocks[0].id] = true
+  }
+  return init
 }
 
 export function CtsAnalyzerDock({
@@ -135,15 +186,40 @@ export function CtsAnalyzerDock({
   onFocusNodeInLayout,
   onClose,
 }: CtsAnalyzerDockProps) {
-  const [graphMode, setGraphMode] = useState<TreeGraphMode>('latency')
+  const hasHierarchy = useMemo(
+    () => store.index.clocks.some(c => (store.parentClockIdById.get(c.id) ?? null) !== null),
+    [store],
+  )
+  const [graphMode, setGraphMode] = useState<TreeGraphMode>(() => (hasHierarchy ? 'hierarchy' : 'latency'))
   const [histMetric, setHistMetric] = useState<'latency' | 'skew' | 'depth'>('latency')
   const [graphZoomX, setGraphZoomX] = useState(1)
   const [showSinkBands, setShowSinkBands] = useState(true)
-  const [expandedClocks, setExpandedClocks] = useState<Record<number, boolean>>(() => {
-    const init: Record<number, boolean> = {}
-    if (store.index.clocks[0]) init[store.index.clocks[0].id] = true
-    return init
-  })
+  const [clockQuery, setClockQuery] = useState('')
+  const [expandedClocks, setExpandedClocks] = useState<Record<number, boolean>>(() => buildInitialClockExpansion(store))
+
+  // Reset expansion state cleanly when switching to a different pack
+  useEffect(() => {
+    setExpandedClocks(buildInitialClockExpansion(store))
+    setGraphMode(store.index.clocks.some(c => (store.parentClockIdById.get(c.id) ?? null) !== null) ? 'hierarchy' : 'latency')
+  }, [store])
+
+  // Auto-expand ancestor clocks whenever a nested generated clock is selected
+  useEffect(() => {
+    if (view.clockId === null) return
+    const chain = store.getClockAncestorChain(view.clockId)
+    if (chain.length <= 1) return
+    setExpandedClocks(prev => {
+      let changed = false
+      const next = { ...prev }
+      for (let i = 0; i < chain.length - 1; i++) {
+        if (!next[chain[i].id]) {
+          next[chain[i].id] = true
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [store, view.clockId])
 
   // Sink Pins table controls (shared Skew Group filter links Clock Tree table ↔ Sink Pins table)
   const [sinkFilter, setSinkFilter] = useState<SinkFilterKind>('all')
@@ -153,14 +229,30 @@ export function CtsAnalyzerDock({
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc')
   const [rowLimit, setRowLimit] = useState(150)
 
+  const includeDerived = view.includeDerivedClocks !== false
+  const activeClockIds = useMemo(() => store.resolveActiveClockIds(view), [store, view])
+
   const activeClock = useMemo(() => {
     if (view.clockId !== null) {
-      return store.index.clocks.find(c => c.id === view.clockId) || store.index.clocks[0] || null
+      return store.clockById.get(view.clockId) || store.index.clocks[0] || null
     }
-    return store.index.clocks[0] || null
-  }, [store.index.clocks, view.clockId])
+    const firstRootId = store.rootClockIds[0]
+    return (firstRootId !== undefined ? store.clockById.get(firstRootId) : null) || store.index.clocks[0] || null
+  }, [store, view.clockId])
+
+  const activeClockFamily = useMemo(
+    () => (activeClock ? store.clockFamilyTotalsById.get(activeClock.id) || null : null),
+    [store, activeClock],
+  )
 
   const effectiveClockId = view.clockId ?? (activeClock?.id ?? 0)
+
+  const graphClockIds = useMemo(() => {
+    if (activeClockIds !== null) return activeClockIds
+    if (includeDerived) return store.collectClockFamilyIds(effectiveClockId)
+    return new Set([effectiveClockId])
+  }, [store, activeClockIds, includeDerived, effectiveClockId])
+
   const ancestorSet = useMemo(
     () => (view.selectedNodeId !== null ? new Set(store.getNodeAncestors(view.selectedNodeId)) : null),
     [store, view.selectedNodeId],
@@ -170,8 +262,63 @@ export function CtsAnalyzerDock({
     [store, view.selectedNodeId],
   )
 
-  // ── Clock Tree Hierarchy Table: per-clock Skew Group breakdown + Generated detection ──
-  const clockHierarchyRows = useMemo(() => {
+  // ── Depth-first hierarchical clock ordering (for `<select>` dropdown & Tree Table) ──
+  const orderedClocks = useMemo<OrderedClockItem[]>(() => {
+    const out: OrderedClockItem[] = []
+    const visited = new Set<number>()
+    const walk = (cid: number, depth: number, ancestorHasNext: boolean[], isLast: boolean) => {
+      if (visited.has(cid)) return
+      visited.add(cid)
+      const ck = store.clockById.get(cid)
+      if (!ck) return
+      const childIds = store.childClockIdsById.get(cid) || []
+      const family = store.clockFamilyTotalsById.get(cid) || {
+        clockId: cid,
+        directSinks: ck.sink_count,
+        familySinks: ck.sink_count,
+        directCells: ck.cell_count,
+        familyCells: ck.cell_count,
+        familyOob: ck.out_of_bound_sinks,
+        descendantCount: 0,
+        minDepth: ck.min_depth,
+        maxDepth: ck.max_depth,
+        minLat: ck.min_latency_ps,
+        maxLat: ck.max_latency_ps,
+        globalSkew: ck.global_skew_ps,
+        maxSlew: ck.max_slew_ps,
+      }
+      let prefix = ''
+      if (depth > 0) {
+        for (let i = 0; i < ancestorHasNext.length; i++) {
+          prefix += ancestorHasNext[i] ? '│  ' : '   '
+        }
+        prefix += isLast ? '└─ ' : '├─ '
+      }
+      out.push({
+        clock: ck,
+        depth,
+        isGenerated: store.isClockGenerated(cid),
+        childIds,
+        family,
+        selectPrefix: prefix,
+      })
+      childIds.forEach((chId, idx) => {
+        walk(chId, depth + 1, depth === 0 ? [] : [...ancestorHasNext, !isLast], idx === childIds.length - 1)
+      })
+    }
+    store.rootClockIds.forEach((rid, idx) => walk(rid, 0, [], idx === store.rootClockIds.length - 1))
+    // Defensive fallback if any clock wasn't reached
+    for (const ck of store.index.clocks) {
+      if (!visited.has(ck.id)) walk(ck.id, 0, [], true)
+    }
+    return out
+  }, [store])
+
+  const masterCount = store.rootClockIds.length
+  const generatedCount = Math.max(0, store.index.clocks.length - masterCount)
+
+  // ── Per-clock Skew Group breakdown ──
+  const skewGroupsByClockId = useMemo(() => {
     const s = store.sinks
     const byClockSg = new Map<number, Map<number, {
       count: number
@@ -206,16 +353,8 @@ export function CtsAnalyzerDock({
       if ((s.flags[i] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0) st.oob++
     }
 
-    // Detect if clock has a divider/mux near root (heuristic Generated badge [G] vs Master [M])
-    const generatedClockIds = new Set<number>()
-    const nd = store.nodes
-    for (let i = 0; i < nd.count; i++) {
-      if (nd.depth[i] <= 1 && (nd.role[i] === CTS_ROLE_DIV || nd.role[i] === CTS_ROLE_MUX)) {
-        generatedClockIds.add(nd.clockId[i])
-      }
-    }
-
-    return store.index.clocks.map(ck => {
+    const out = new Map<number, SkewGroupRowStat[]>()
+    for (const ck of store.index.clocks) {
       const sgMap = byClockSg.get(ck.id)
       const skewGroups: SkewGroupRowStat[] = []
       if (sgMap) {
@@ -238,15 +377,136 @@ export function CtsAnalyzerDock({
         }
         skewGroups.sort((a, b) => b.sinkCount - a.sinkCount)
       }
-      return {
-        clock: ck,
-        isGenerated: generatedClockIds.has(ck.id),
-        skewGroups,
-      }
-    })
+      out.set(ck.id, skewGroups)
+    }
+    return out
   }, [store])
 
-  // ── Sink Pins Window: fast SoA scan + sort + KPI summary ───────────────────
+  // ── Visible rows for Clock Tree Analysis table (respecting collapse & search) ──
+  const visibleClockTreeRows = useMemo(() => {
+    const q = clockQuery.trim().toLowerCase()
+    let allowedIds: Set<number> | null = null
+    if (q) {
+      allowedIds = new Set<number>()
+      for (const item of orderedClocks) {
+        const hay = `${item.clock.name} ${item.clock.gen_rule || ''} ${item.clock.root_pin || ''}`.toLowerCase()
+        if (hay.includes(q)) {
+          allowedIds.add(item.clock.id)
+          for (const anc of store.getClockAncestorChain(item.clock.id)) {
+            allowedIds.add(anc.id)
+          }
+        }
+      }
+    }
+
+    const rows: OrderedClockItem[] = []
+    for (const item of orderedClocks) {
+      if (allowedIds && !allowedIds.has(item.clock.id)) continue
+      if (!q && item.depth > 0) {
+        // Hidden if any ancestor is collapsed
+        const anc = store.getClockAncestorChain(item.clock.id)
+        let hidden = false
+        for (let i = 0; i < anc.length - 1; i++) {
+          if (!expandedClocks[anc[i].id]) {
+            hidden = true
+            break
+          }
+        }
+        if (hidden) continue
+      }
+      rows.push(item)
+    }
+    return rows
+  }, [orderedClocks, clockQuery, expandedClocks, store])
+
+  // ── Visual Domain Tree (`Master [M] -> Generated [G] -> Generated [G]`) SVG Layout ──
+  const domainTreeGraph = useMemo(() => {
+    const cardW = 176
+    const cardH = 40
+    const colGap = 36
+    const rowGap = 8
+    const padX = 12
+    const padY = 10
+
+    let leafCursor = 0
+    const ySlotById = new Map<number, number>()
+    const visited = new Set<number>()
+
+    const placeY = (cid: number): number => {
+      if (visited.has(cid)) return ySlotById.get(cid) ?? 0
+      visited.add(cid)
+      const kids = store.childClockIdsById.get(cid) || []
+      if (kids.length === 0) {
+        const slot = leafCursor++
+        ySlotById.set(cid, slot)
+        return slot
+      }
+      let first = Infinity
+      let last = -Infinity
+      for (const ch of kids) {
+        const s = placeY(ch)
+        if (s < first) first = s
+        if (s > last) last = s
+      }
+      const mid = (first + last) * 0.5
+      ySlotById.set(cid, mid)
+      return mid
+    }
+
+    for (const rid of store.rootClockIds) {
+      placeY(rid)
+      leafCursor += 0.35 // subtle visual gap between separate Root Master families
+    }
+    for (const ck of store.index.clocks) {
+      if (!visited.has(ck.id)) placeY(ck.id)
+    }
+
+    let maxDepth = 0
+    const cards: DomainCardLayout[] = []
+    const cardById = new Map<number, DomainCardLayout>()
+
+    for (const item of orderedClocks) {
+      const dep = item.depth
+      if (dep > maxDepth) maxDepth = dep
+      const slot = ySlotById.get(item.clock.id) ?? 0
+      const x = padX + dep * (cardW + colGap)
+      const y = padY + slot * (cardH + rowGap)
+      const card: DomainCardLayout = {
+        clock: item.clock,
+        parentClockId: store.parentClockIdById.get(item.clock.id) ?? null,
+        depth: dep,
+        isGenerated: item.isGenerated,
+        family: item.family,
+        x,
+        y,
+        w: cardW,
+        h: cardH,
+      }
+      cards.push(card)
+      cardById.set(item.clock.id, card)
+    }
+
+    const edges: [DomainCardLayout, DomainCardLayout][] = []
+    for (const c of cards) {
+      if (c.parentClockId !== null) {
+        const p = cardById.get(c.parentClockId)
+        if (p) edges.push([p, c])
+      }
+    }
+
+    const rawW = padX * 2 + (maxDepth + 1) * cardW + maxDepth * colGap
+    const rawH = Math.max(198, padY * 2 + Math.max(1, leafCursor) * (cardH + rowGap))
+    return {
+      cards,
+      edges,
+      width: Math.round(Math.max(560, rawW) * graphZoomX),
+      height: Math.round(rawH),
+      viewW: Math.max(560, rawW),
+      viewH: rawH,
+    }
+  }, [store, orderedClocks, graphZoomX])
+
+  // ── Sink Pins Window: fast SoA scan + sort + KPI summary (Family-Aware) ──
   const sinkTableModel = useMemo(() => {
     const s = store.sinks
     const q = sinkQuery.trim().toLowerCase()
@@ -271,7 +531,7 @@ export function CtsAnalyzerDock({
     const matched: number[] = []
     for (let i = 0; i < s.count; i++) {
       const cid = s.clockId[i]
-      if (view.clockId !== null && cid !== view.clockId) continue
+      if (activeClockIds !== null && !activeClockIds.has(cid)) continue
       const dep = s.depth[i]
       if (view.selectedDepth !== null && dep !== view.selectedDepth) continue
       const bid = s.boundId[i]
@@ -382,7 +642,7 @@ export function CtsAnalyzerDock({
     }
   }, [
     store,
-    view.clockId,
+    activeClockIds,
     view.selectedDepth,
     view.selectedBoundId,
     view.latencyRangePs,
@@ -404,6 +664,10 @@ export function CtsAnalyzerDock({
     () => (view.selectedSinkIdx !== null ? store.getSinkPathToRoot(view.selectedSinkIdx) : []),
     [store, view.selectedSinkIdx],
   )
+  const selectedSinkClockChain = useMemo(
+    () => (selectedSink ? store.getClockAncestorChain(selectedSink.clockId) : []),
+    [store, selectedSink],
+  )
 
   function toggleSort(key: SinkSortKey) {
     if (sortKey === key) setSortDir(d => (d === 'desc' ? 'asc' : 'desc'))
@@ -420,7 +684,31 @@ export function CtsAnalyzerDock({
     if (focus) onFocusNodeInLayout?.(rec.xUm, rec.yUm)
   }
 
-  // ── Fusion Compiler Clock Tree Latency / Level Graph (with Leaf Sink Bands & Skew Window) ──
+  function selectClockId(nextId: number | null) {
+    setSkewGroupFilter('all')
+    onViewChange({
+      ...view,
+      clockId: nextId,
+      selectedNodeId: null,
+      selectedSinkIdx: null,
+      latencyRangePs: null,
+      skewRangePs: null,
+    })
+  }
+
+  function expandAllClocks() {
+    const next: Record<number, boolean> = {}
+    for (const ck of store.index.clocks) {
+      if ((store.childClockIdsById.get(ck.id)?.length ?? 0) > 0) next[ck.id] = true
+    }
+    setExpandedClocks(next)
+  }
+
+  function collapseAllClocks() {
+    setExpandedClocks({})
+  }
+
+  // ── Fusion Compiler Clock Tree Latency / Level Graph (Family-Aware across M → G → G) ──
   const treeGraph = useMemo(() => {
     const roots = store.rootsByClockId.get(effectiveClockId) || []
     const nd = store.nodes
@@ -444,15 +732,22 @@ export function CtsAnalyzerDock({
     const kept = new Set<number>()
     const bfsOrder: number[] = []
     const q = [...roots]
-    while (q.length > 0 && bfsOrder.length < 180) {
+    while (q.length > 0 && bfsOrder.length < 240) {
       const nid = q.shift()!
       if (kept.has(nid)) continue
+      const idx = store.nodeIdxById.get(nid)
+      if (idx === undefined) continue
+      if (!graphClockIds.has(nd.clockId[idx])) continue
       kept.add(nid)
       bfsOrder.push(nid)
-      for (const ch of store.childrenByNodeId.get(nid) || []) q.push(ch)
+      for (const ch of store.childrenByNodeId.get(nid) || []) {
+        const chIdx = store.nodeIdxById.get(ch)
+        if (chIdx !== undefined && graphClockIds.has(nd.clockId[chIdx])) {
+          q.push(ch)
+        }
+      }
     }
 
-    // Aggregate per-leaf-driver Sink Latency bands (min/median/max/OOB/worstSinkIdx)
     const sgTarget = skewGroupFilter === 'all' ? -1 : store.index.skew_groups.indexOf(skewGroupFilter)
     const sinkArrsByParent = new Map<number, { vals: number[]; oob: number; worstIdx: number; worstLat: number }>()
     let gMinSink = Infinity
@@ -460,7 +755,7 @@ export function CtsAnalyzerDock({
     const allSinkLats: number[] = []
 
     for (let i = 0; i < s.count; i++) {
-      if (s.clockId[i] !== effectiveClockId) continue
+      if (!graphClockIds.has(s.clockId[i])) continue
       if (sgTarget >= 0 && s.skewGroupId[i] !== sgTarget) continue
       const pNid = s.parentNodeId[i]
       const arr = s.arrivalPs[i]
@@ -493,8 +788,8 @@ export function CtsAnalyzerDock({
     }
 
     allSinkLats.sort((a, b) => a - b)
-    const sinkMinLat = Number.isFinite(gMinSink) ? gMinSink : (activeClock?.min_latency_ps ?? null)
-    const sinkMaxLat = Number.isFinite(gMaxSink) ? gMaxSink : (activeClock?.max_latency_ps ?? null)
+    const sinkMinLat = Number.isFinite(gMinSink) ? gMinSink : (activeClockFamily?.minLat ?? activeClock?.min_latency_ps ?? null)
+    const sinkMaxLat = Number.isFinite(gMaxSink) ? gMaxSink : (activeClockFamily?.maxLat ?? activeClock?.max_latency_ps ?? null)
     const sinkMedLat = allSinkLats.length
       ? allSinkLats[Math.floor(allSinkLats.length / 2)]
       : (activeClock?.median_latency_ps ?? null)
@@ -514,7 +809,9 @@ export function CtsAnalyzerDock({
       xSlot.set(nid, mid)
       return mid
     }
-    for (const r of roots) placeX(r)
+    for (const r of roots) {
+      if (kept.has(r)) placeX(r)
+    }
 
     let maxDepth = 1
     let maxLat = sinkMaxLat !== null ? sinkMaxLat * 1.04 : 1
@@ -551,8 +848,10 @@ export function CtsAnalyzerDock({
       const dep = nd.depth[idx]
       const arr = nd.arrivalPs[idx]
       const pid = nd.parentId[idx]
+      const cid = nd.clockId[idx]
       const pIdx = pid >= 0 ? store.nodeIdxById.get(pid) : undefined
       const pArr = pIdx !== undefined ? nd.arrivalPs[pIdx] : NaN
+      const isClockEntry = pIdx !== undefined && nd.clockId[pIdx] !== cid
       const stageDelayPs = Number.isFinite(arr) && Number.isFinite(pArr) ? Number((arr - pArr).toFixed(1)) : null
       const sx = padL + (leafCursor <= 1 ? usableW * 0.5 : ((xSlot.get(nid) || 0) / denomX) * usableW)
       const sy = useLatencyY
@@ -561,7 +860,8 @@ export function CtsAnalyzerDock({
       const item: TreeNodeLayout = {
         nodeId: nid,
         parentId: pid,
-        clockId: nd.clockId[idx],
+        clockId: cid,
+        isClockEntry,
         depth: dep,
         role: nd.role[idx],
         arrivalPs: arr,
@@ -598,7 +898,7 @@ export function CtsAnalyzerDock({
       padT,
       usableH,
     }
-  }, [store, effectiveClockId, activeClock, graphMode, graphZoomX, showSinkBands, skewGroupFilter])
+  }, [store, effectiveClockId, graphClockIds, activeClock, activeClockFamily, graphMode, graphZoomX, showSinkBands, skewGroupFilter])
 
   const hoveredInfo = useMemo(() => {
     const id = hoveredNodeId ?? view.selectedNodeId
@@ -624,10 +924,48 @@ export function CtsAnalyzerDock({
     return depthColorHex(n.depth)
   }
 
+  // ── Family-aware Histogram (dynamically aggregates across M → G → G when family > 1 clock) ──
   const histData = useMemo(() => {
     if (!activeClock) return [] as { label: string; count: number; color: string; lo: number; hi: number; active: boolean }[]
+    if (graphClockIds.size <= 1) {
+      if (histMetric === 'depth') {
+        return activeClock.depth_hist.map((cnt, dep) => ({
+          label: `L${dep}`,
+          count: cnt,
+          color: depthColorHex(dep),
+          lo: dep,
+          hi: dep,
+          active: view.selectedDepth === dep,
+        }))
+      }
+      const h = histMetric === 'skew' ? activeClock.skew_hist : activeClock.latency_hist
+      if (!h || !h.counts.length) return []
+      const totalBins = h.counts.length
+      const maxAbsSkew = Math.max(15, (activeClock.global_skew_ps || 30) * 0.6)
+      return h.counts.map((cnt, i) => {
+        const lo = h.min_val + i * h.bin_width
+        const hi = lo + h.bin_width
+        const mid = (lo + hi) * 0.5
+        const color = histMetric === 'skew'
+          ? rgbCss(divergingSkewRgb(mid / maxAbsSkew))
+          : rgbCss(spectrumRgb(i / Math.max(1, totalBins - 1)))
+        const rng = histMetric === 'skew' ? view.skewRangePs : view.latencyRangePs
+        const active = Boolean(rng && Math.abs(rng[0] - lo) < 0.25 && Math.abs(rng[1] - hi) < 0.25)
+        return { label: `${Math.round(lo)}~${Math.round(hi)} ps`, count: cnt, color, lo, hi, active }
+      })
+    }
+
+    // Multi-clock family dynamic histogram directly over SoA sinks
+    const s = store.sinks
     if (histMetric === 'depth') {
-      return activeClock.depth_hist.map((cnt, dep) => ({
+      const counts: number[] = []
+      for (let i = 0; i < s.count; i++) {
+        if (!graphClockIds.has(s.clockId[i])) continue
+        const dep = s.depth[i]
+        while (counts.length <= dep) counts.push(0)
+        counts[dep]++
+      }
+      return counts.map((cnt, dep) => ({
         label: `L${dep}`,
         count: cnt,
         color: depthColorHex(dep),
@@ -636,29 +974,40 @@ export function CtsAnalyzerDock({
         active: view.selectedDepth === dep,
       }))
     }
-    const h = histMetric === 'skew' ? activeClock.skew_hist : activeClock.latency_hist
-    if (!h || !h.counts.length) return []
-    const totalBins = h.counts.length
-    const maxAbsSkew = Math.max(15, (activeClock.global_skew_ps || 30) * 0.6)
-    return h.counts.map((cnt, i) => {
-      const lo = h.min_val + i * h.bin_width
-      const hi = lo + h.bin_width
+
+    const vals: number[] = []
+    let loV = Infinity
+    let hiV = -Infinity
+    for (let i = 0; i < s.count; i++) {
+      if (!graphClockIds.has(s.clockId[i])) continue
+      const v = histMetric === 'skew' ? s.skewPs[i] : s.arrivalPs[i]
+      if (!Number.isFinite(v)) continue
+      vals.push(v)
+      if (v < loV) loV = v
+      if (v > hiV) hiV = v
+    }
+    if (!vals.length) return []
+    const bins = 24
+    const span = Math.max(1, hiV - loV)
+    const bw = span / bins
+    const counts = new Array<number>(bins).fill(0)
+    for (const v of vals) {
+      const bi = Math.max(0, Math.min(bins - 1, Math.floor((v - loV) / bw)))
+      counts[bi]++
+    }
+    const maxAbsSkew = Math.max(15, Math.abs(loV), Math.abs(hiV))
+    return counts.map((cnt, i) => {
+      const lo = loV + i * bw
+      const hi = lo + bw
       const mid = (lo + hi) * 0.5
       const color = histMetric === 'skew'
         ? rgbCss(divergingSkewRgb(mid / maxAbsSkew))
-        : rgbCss(spectrumRgb(i / Math.max(1, totalBins - 1)))
+        : rgbCss(spectrumRgb(i / Math.max(1, bins - 1)))
       const rng = histMetric === 'skew' ? view.skewRangePs : view.latencyRangePs
-      const active = Boolean(rng && Math.abs(rng[0] - lo) < 0.25 && Math.abs(rng[1] - hi) < 0.25)
-      return {
-        label: `${Math.round(lo)}~${Math.round(hi)} ps`,
-        count: cnt,
-        color,
-        lo,
-        hi,
-        active,
-      }
+      const active = Boolean(rng && Math.abs(rng[0] - lo) < 0.35 && Math.abs(rng[1] - hi) < 0.35)
+      return { label: `${Math.round(lo)}~${Math.round(hi)} ps`, count: cnt, color, lo, hi, active }
     })
-  }, [activeClock, histMetric, view.selectedDepth, view.latencyRangePs, view.skewRangePs])
+  }, [store, activeClock, graphClockIds, histMetric, view.selectedDepth, view.latencyRangePs, view.skewRangePs])
 
   const maxHistCount = Math.max(1, ...histData.map(b => b.count))
 
@@ -669,6 +1018,34 @@ export function CtsAnalyzerDock({
   )
 
   const latToY = (ps: number) => treeGraph.padT + (Math.max(0, ps) / Math.max(1, treeGraph.maxLat)) * treeGraph.usableH
+
+  // Header KPI source: rolled-up family if selected clock includes derived clocks, else direct
+  const headerStat = useMemo(() => {
+    if (view.clockId === null) {
+      return {
+        label: `전체 ${store.index.clocks.length} clocks`,
+        sub: hasHierarchy ? `M ${masterCount} · G ${generatedCount}` : '',
+        minDepth: 0,
+        maxDepth: store.index.totals.max_depth,
+        minLat: null as number | null,
+        maxLat: null as number | null,
+        skew: store.index.totals.global_worst_skew_ps,
+        oob: store.index.totals.out_of_bound_sinks,
+      }
+    }
+    if (!activeClock) return null
+    const useFam = includeDerived && activeClockFamily && activeClockFamily.descendantCount > 0
+    return {
+      label: activeClock.name,
+      sub: useFam ? `+하위 ${activeClockFamily!.descendantCount} gen` : (activeClock.gen_rule || ''),
+      minDepth: useFam ? activeClockFamily!.minDepth : activeClock.min_depth,
+      maxDepth: useFam ? activeClockFamily!.maxDepth : activeClock.max_depth,
+      minLat: useFam ? activeClockFamily!.minLat : activeClock.min_latency_ps,
+      maxLat: useFam ? activeClockFamily!.maxLat : activeClock.max_latency_ps,
+      skew: useFam ? activeClockFamily!.globalSkew : activeClock.global_skew_ps,
+      oob: useFam ? activeClockFamily!.familyOob : activeClock.out_of_bound_sinks,
+    }
+  }, [store, view.clockId, activeClock, activeClockFamily, includeDerived, hasHierarchy, masterCount, generatedCount])
 
   return (
     <section className="fp-cts-dock" aria-label="Fusion Compiler Clock Tree 및 Sink Pins 창">
@@ -691,7 +1068,7 @@ export function CtsAnalyzerDock({
               onClick={() => onDockTabChange('tree')}
             >
               <GitBranch size={12} aria-hidden="true" />
-              Clock Tree ({store.index.totals.clock_count})
+              Clock Tree ({hasHierarchy ? `M${masterCount}·G${generatedCount}` : store.index.totals.clock_count})
             </button>
           </div>
 
@@ -702,48 +1079,58 @@ export function CtsAnalyzerDock({
           )}
 
           {dockTab === 'sinks' && (
-            <div className="fp-cts-clk-pills" role="group" aria-label="클럭 선택">
-              <button
-                type="button"
-                className={view.clockId === null ? 'is-active' : undefined}
-                onClick={() => onViewChange({ ...view, clockId: null, selectedNodeId: null, selectedSinkIdx: null, latencyRangePs: null, skewRangePs: null })}
+            <div className="fp-cts-clk-picker">
+              <select
+                className="fp-cts-clk-select"
+                aria-label="클럭 계층 필터"
+                value={view.clockId === null ? 'all' : String(view.clockId)}
+                onChange={e => selectClockId(e.target.value === 'all' ? null : Number(e.target.value))}
               >
-                전체 <span>{store.index.totals.sink_count.toLocaleString()}</span>
-              </button>
-              {store.index.clocks.map(ck => (
-                <button
-                  key={ck.id}
-                  type="button"
-                  className={view.clockId === ck.id ? 'is-active' : undefined}
-                  onClick={() => onViewChange({
-                    ...view,
-                    clockId: ck.id,
-                    selectedNodeId: null,
-                    selectedSinkIdx: null,
-                    latencyRangePs: null,
-                    skewRangePs: null,
-                  })}
-                >
-                  <i style={{ background: clockColorHex(ck.id) }} aria-hidden="true" />
-                  {ck.name}
-                  <span>{ck.sink_count.toLocaleString()}</span>
-                </button>
-              ))}
+                <option value="all">
+                  전체 Clock ({store.index.clocks.length}개 · {store.index.totals.sink_count.toLocaleString()} sinks)
+                </option>
+                {orderedClocks.map(item => {
+                  const tag = item.isGenerated
+                    ? `[G${item.clock.gen_rule ? ` ${item.clock.gen_rule}` : ''}]`
+                    : '[M]'
+                  const countText = item.family.descendantCount > 0
+                    ? `${item.family.familySinks.toLocaleString()} · 하위 ${item.family.descendantCount}`
+                    : `${item.clock.sink_count.toLocaleString()}`
+                  return (
+                    <option key={item.clock.id} value={String(item.clock.id)}>
+                      {`${item.selectPrefix}${tag} ${item.clock.name} (${countText})`}
+                    </option>
+                  )
+                })}
+              </select>
+              {hasHierarchy && view.clockId !== null && (activeClockFamily?.descendantCount ?? 0) > 0 && (
+                <label className="fp-cts-inline-chk" title="선택한 클럭에서 파생된 하위 Generated Clock까지 함께 포함">
+                  <input
+                    type="checkbox"
+                    checked={includeDerived}
+                    onChange={e => onViewChange({ ...view, includeDerivedClocks: e.target.checked })}
+                  />
+                  <span>하위 포함</span>
+                </label>
+              )}
             </div>
           )}
 
-          {activeClock && (
+          {headerStat && (
             <div className="fp-cts-kpis">
-              <span><b>{activeClock.name}</b></span>
-              <span>Levels <b>L{activeClock.min_depth}~L{activeClock.max_depth}</b></span>
-              {activeClock.min_latency_ps !== null && activeClock.max_latency_ps !== null && (
-                <span>Latency <b>{activeClock.min_latency_ps}~{activeClock.max_latency_ps} ps</b></span>
+              <span>
+                <b>{headerStat.label}</b>
+                {headerStat.sub ? <em className="fp-cts-kpi-sub"> ({headerStat.sub})</em> : null}
+              </span>
+              <span>Levels <b>L{headerStat.minDepth}~L{headerStat.maxDepth}</b></span>
+              {headerStat.minLat !== null && headerStat.maxLat !== null && (
+                <span>Latency <b>{headerStat.minLat}~{headerStat.maxLat} ps</b></span>
               )}
-              {activeClock.global_skew_ps !== null && (
-                <span>Global Skew <b>{activeClock.global_skew_ps} ps</b></span>
+              {headerStat.skew !== null && (
+                <span>Global Skew <b>{headerStat.skew} ps</b></span>
               )}
-              {activeClock.out_of_bound_sinks > 0 && (
-                <span className="is-danger">이탈 <b>{activeClock.out_of_bound_sinks}</b></span>
+              {headerStat.oob > 0 && (
+                <span className="is-danger">이탈 <b>{headerStat.oob}</b></span>
               )}
             </div>
           )}
@@ -820,7 +1207,7 @@ export function CtsAnalyzerDock({
                   <Search size={12} aria-hidden="true" />
                   <input
                     type="text"
-                    placeholder="Sink / Macro / Bound / L6 검색…"
+                    placeholder="Sink / Macro / Clock / L6 검색…"
                     value={sinkQuery}
                     onChange={e => setSinkQuery(e.target.value)}
                   />
@@ -938,6 +1325,28 @@ export function CtsAnalyzerDock({
                   </div>
                 </div>
 
+                {selectedSinkClockChain.length > 1 && (
+                  <div className="fp-cts-clk-chain" aria-label="클럭 파생 계층 경로">
+                    {selectedSinkClockChain.map((ck, i) => (
+                      <Fragment key={ck.id}>
+                        {i > 0 && <span className="fp-cts-chain-sep" aria-hidden="true">→</span>}
+                        <button
+                          type="button"
+                          className="fp-cts-chain-pill"
+                          onClick={() => selectClockId(ck.id)}
+                          title={`${ck.name} 클럭 패밀리로 필터`}
+                        >
+                          <em className={`fp-cts-mg-badge ${store.isClockGenerated(ck.id) ? 'is-g' : 'is-m'}`}>
+                            {store.isClockGenerated(ck.id) ? 'G' : 'M'}
+                          </em>
+                          {ck.name}
+                          {ck.gen_rule ? <small>{ck.gen_rule}</small> : null}
+                        </button>
+                      </Fragment>
+                    ))}
+                  </div>
+                )}
+
                 <div className="fp-cts-detail-grid">
                   <div><span>Clock</span><strong><i className="fp-cts-dot" style={{ background: clockColorHex(selectedSink.clockId) }} />{selectedSink.clockName}</strong></div>
                   <div><span>Skew Group</span><strong>{selectedSink.skewGroupName}</strong></div>
@@ -964,23 +1373,39 @@ export function CtsAnalyzerDock({
                       </tr>
                     </thead>
                     <tbody>
-                      {selectedSinkPath.map((st, idx) => (
-                        <tr
-                          key={`${st.kind}-${st.idLabel}-${idx}`}
-                          className={st.kind === 'sink' ? 'is-sink-stage' : undefined}
-                          onClick={() => onFocusNodeInLayout?.(st.xUm, st.yUm)}
-                          title={`클릭 시 (${st.xUm.toFixed(1)}, ${st.yUm.toFixed(1)}) µm 로 이동`}
-                        >
-                          <td className="is-mono">
-                            <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(st.depth), color: depthColorHex(st.depth) }}>L{st.depth}</span>{' '}
-                            {st.idLabel}
-                          </td>
-                          <td>{st.roleLabel}</td>
-                          <td className="is-num is-mono">{st.arrivalPs !== null ? `${st.arrivalPs}` : '—'}</td>
-                          <td className="is-num is-mono is-muted">{st.stageDelayPs !== null ? `+${st.stageDelayPs}` : '—'}</td>
-                          <td className="is-num is-mono">{st.slewPs !== null ? `${st.slewPs}` : '—'}</td>
-                        </tr>
-                      ))}
+                      {selectedSinkPath.map((st, idx) => {
+                        const nodeIdx = st.nodeId !== null ? store.nodeIdxById.get(st.nodeId) : undefined
+                        const stageClkId = nodeIdx !== undefined ? store.nodes.clockId[nodeIdx] : selectedSink.clockId
+                        const prevSt = idx > 0 ? selectedSinkPath[idx - 1] : null
+                        const prevNodeIdx = prevSt && prevSt.nodeId !== null ? store.nodeIdxById.get(prevSt.nodeId) : undefined
+                        const prevClkId = prevNodeIdx !== undefined ? store.nodes.clockId[prevNodeIdx] : stageClkId
+                        const clkChanged = idx > 0 && stageClkId !== prevClkId
+                        return (
+                          <tr
+                            key={`${st.kind}-${st.idLabel}-${idx}`}
+                            className={st.kind === 'sink' ? 'is-sink-stage' : undefined}
+                            onClick={() => onFocusNodeInLayout?.(st.xUm, st.yUm)}
+                            title={`클릭 시 (${st.xUm.toFixed(1)}, ${st.yUm.toFixed(1)}) µm 로 이동`}
+                          >
+                            <td className="is-mono">
+                              <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(st.depth), color: depthColorHex(st.depth) }}>L{st.depth}</span>{' '}
+                              {st.idLabel}
+                              {clkChanged && (
+                                <span
+                                  className="fp-cts-gen-tag"
+                                  style={{ borderColor: clockColorHex(stageClkId), color: clockColorHex(stageClkId) }}
+                                >
+                                  {store.clockNameById.get(stageClkId)}
+                                </span>
+                              )}
+                            </td>
+                            <td>{st.roleLabel}</td>
+                            <td className="is-num is-mono">{st.arrivalPs !== null ? `${st.arrivalPs}` : '—'}</td>
+                            <td className="is-num is-mono is-muted">{st.stageDelayPs !== null ? `+${st.stageDelayPs}` : '—'}</td>
+                            <td className="is-num is-mono">{st.slewPs !== null ? `${st.slewPs}` : '—'}</td>
+                          </tr>
+                        )
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -989,7 +1414,7 @@ export function CtsAnalyzerDock({
               <div className="fp-cts-sink-empty-detail">
                 <strong>Sink Pin 상세 · 클럭 경로 추적</strong>
                 <p>
-                  왼쪽 테이블의 Sink 행을 클릭하거나 도면 위의 Sink 셀을 클릭하면 속성(Clock · Skew Group · Latency · Skew · Slew · Bound)과 <b>Root → Sink 클럭 경로</b>가 도면에 바로 표시됩니다.
+                  왼쪽 테이블의 Sink 행을 클릭하거나 도면 위의 Sink 셀을 클릭하면 속성(Clock 계층 · Skew Group · Latency · Skew · Slew · Bound)과 <b>Root → Sink 클럭 경로</b>가 도면에 바로 표시됩니다.
                 </p>
                 <div className="fp-cts-quick-jumps">
                   {sinkTableModel.worstLatIdx !== null && (
@@ -1013,82 +1438,129 @@ export function CtsAnalyzerDock({
           </div>
         </div>
       ) : (
-        /* Tab 2: Fusion Compiler Clock Tree Analysis Table + Clock Tree Latency Graph */
+        /* Tab 2: Multi-Level Clock Tree Analysis Table + Domain Tree / Latency Graph */
         <div className="fp-cts-fc-tree-body">
-          {/* Left: Fusion Compiler Clock Tree Analysis Hierarchical Table (M / G / Skew Groups) */}
+          {/* Left: Recursive Collapsible Clock Tree Analysis Table (M → G → G → SG) */}
           <div className="fp-cts-cta-table-pane">
-            <div className="fp-cts-pane-meta">
-              <span>Clock Tree Analysis ({clockHierarchyRows.length} clocks)</span>
-              <span className="fp-cts-cta-legend">
-                <em className="fp-cts-mg-badge is-m">M</em> Master
-                <em className="fp-cts-mg-badge is-g">G</em> Gen
-                <em className="fp-cts-mg-badge is-sg">SG</em> Skew Grp
-              </span>
+            <div className="fp-cts-pane-meta is-cta-bar">
+              <div className="fp-cts-cta-bar-left">
+                <span>Clock Tree ({hasHierarchy ? `M ${masterCount} · G ${generatedCount}` : `${store.index.clocks.length}`})</span>
+                {hasHierarchy && (
+                  <label className="fp-cts-inline-chk" title="선택한 클럭의 하위 Generated 클럭을 도면·그래프에 포함">
+                    <input
+                      type="checkbox"
+                      checked={includeDerived}
+                      onChange={e => onViewChange({ ...view, includeDerivedClocks: e.target.checked })}
+                    />
+                    <span>하위 포함</span>
+                  </label>
+                )}
+              </div>
+              <div className="fp-cts-cta-bar-right">
+                <label className="fp-cts-search-box is-mini">
+                  <Search size={11} aria-hidden="true" />
+                  <input
+                    type="text"
+                    placeholder="클럭 검색…"
+                    value={clockQuery}
+                    onChange={e => setClockQuery(e.target.value)}
+                  />
+                </label>
+                <button type="button" className="fp-cts-tiny-btn" onClick={expandAllClocks} title="모든 클럭 계층 펼치기">펼침</button>
+                <button type="button" className="fp-cts-tiny-btn" onClick={collapseAllClocks} title="Root Master만 보이도록 접기">접기</button>
+              </div>
             </div>
             <div className="fp-cts-sinks-scroll">
               <table className="fp-cts-sinks-tbl fp-cts-cta-tbl">
                 <thead>
                   <tr>
-                    <th>Clock / Skew Group</th>
+                    <th>Clock 계층 (M → G → G)</th>
                     <th className="is-num">Sinks</th>
                     <th className="is-num">Lvl</th>
-                    <th className="is-num">Latency (ps)</th>
+                    <th className="is-num">Latency</th>
                     <th className="is-num">Skew</th>
-                    <th className="is-num">Slew</th>
                     <th className="is-num">이탈</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {clockHierarchyRows.map(({ clock: ck, isGenerated, skewGroups }) => {
-                    const isClkActive = effectiveClockId === ck.id && skewGroupFilter === 'all'
+                  <tr
+                    className={`is-all-clk-row${view.clockId === null ? ' is-selected' : ''}`}
+                    onClick={() => selectClockId(null)}
+                  >
+                    <td className="is-mono"><b>전체 Clock ({store.index.clocks.length})</b></td>
+                    <td className="is-num is-mono"><b>{store.index.totals.sink_count.toLocaleString()}</b></td>
+                    <td className="is-num is-mono is-muted">L0~{store.index.totals.max_depth}</td>
+                    <td className="is-num is-mono is-muted">—</td>
+                    <td className="is-num is-mono">{store.index.totals.global_worst_skew_ps !== null ? store.index.totals.global_worst_skew_ps.toFixed(1) : '—'}</td>
+                    <td className={`is-num is-mono ${store.index.totals.out_of_bound_sinks > 0 ? 'is-danger' : 'is-muted'}`}>
+                      {store.index.totals.out_of_bound_sinks}
+                    </td>
+                  </tr>
+                  {visibleClockTreeRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="fp-cts-empty-row">일치하는 클럭이 없습니다.</td>
+                    </tr>
+                  ) : visibleClockTreeRows.map(item => {
+                    const { clock: ck, depth, isGenerated, childIds, family } = item
+                    const skewGroups = skewGroupsByClockId.get(ck.id) || []
+                    const hasKids = childIds.length > 0
+                    const canExpand = hasKids || skewGroups.length > 1
                     const isExp = Boolean(expandedClocks[ck.id])
+                    const isClkActive = view.clockId === ck.id && skewGroupFilter === 'all'
+                    const inActiveFam = activeClockIds !== null && activeClockIds.has(ck.id) && view.clockId !== ck.id
+                    const displaySinks = hasKids ? family.familySinks : ck.sink_count
+                    const displayMinD = hasKids ? family.minDepth : ck.min_depth
+                    const displayMaxD = hasKids ? family.maxDepth : ck.max_depth
+                    const displayMinL = hasKids ? family.minLat : ck.min_latency_ps
+                    const displayMaxL = hasKids ? family.maxLat : ck.max_latency_ps
+                    const displaySkew = hasKids ? family.globalSkew : ck.global_skew_ps
+                    const displayOob = hasKids ? family.familyOob : ck.out_of_bound_sinks
+
                     return (
-                      <Fragment key={`clk-grp-${ck.id}`}>
+                      <Fragment key={`clk-node-${ck.id}`}>
                         <tr
-                          className={isClkActive ? 'is-selected' : undefined}
-                          onClick={() => {
-                            setSkewGroupFilter('all')
-                            onViewChange({
-                              ...view,
-                              clockId: ck.id,
-                              selectedNodeId: null,
-                              selectedSinkIdx: null,
-                              latencyRangePs: null,
-                              skewRangePs: null,
-                            })
-                          }}
+                          className={`${isClkActive ? 'is-selected' : inActiveFam ? 'is-in-family' : ''}`}
+                          onClick={() => selectClockId(ck.id)}
+                          title={hasKids
+                            ? `${ck.name} · 직접 ${ck.sink_count.toLocaleString()} / 하위 ${family.descendantCount}개 포함 ${family.familySinks.toLocaleString()} sinks`
+                            : `${ck.name} · ${ck.sink_count.toLocaleString()} sinks`}
                         >
-                          <td className="is-mono is-cta-name">
-                            <button
-                              type="button"
-                              className="fp-cts-exp-btn"
-                              aria-label={isExp ? 'Skew Group 접기' : 'Skew Group 펼치기'}
-                              onClick={e => {
-                                e.stopPropagation()
-                                setExpandedClocks(prev => ({ ...prev, [ck.id]: !prev[ck.id] }))
-                              }}
-                            >
-                              {isExp ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                            </button>
+                          <td className="is-mono is-cta-name" style={{ paddingLeft: `${6 + depth * 14}px` }}>
+                            {canExpand ? (
+                              <button
+                                type="button"
+                                className="fp-cts-exp-btn"
+                                aria-label={isExp ? '하위 접기' : '하위 펼치기'}
+                                onClick={e => {
+                                  e.stopPropagation()
+                                  setExpandedClocks(prev => ({ ...prev, [ck.id]: !prev[ck.id] }))
+                                }}
+                              >
+                                {isExp ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                              </button>
+                            ) : (
+                              <span className="fp-cts-exp-spacer" aria-hidden="true" />
+                            )}
                             <em className={`fp-cts-mg-badge ${isGenerated ? 'is-g' : 'is-m'}`}>{isGenerated ? 'G' : 'M'}</em>
                             <i className="fp-cts-dot" style={{ background: clockColorHex(ck.id) }} aria-hidden="true" />
-                            <b>{ck.name}</b>
+                            <b className="fp-cts-clk-lbl">{ck.name}</b>
+                            {ck.gen_rule && <span className="fp-cts-rule-tag">{ck.gen_rule}</span>}
+                            {hasKids && !isExp && <span className="fp-cts-sub-cnt">+{family.descendantCount}</span>}
                           </td>
-                          <td className="is-num is-mono">{ck.sink_count.toLocaleString()}</td>
-                          <td className="is-num is-mono">L{ck.min_depth}~{ck.max_depth}</td>
+                          <td className="is-num is-mono">{displaySinks.toLocaleString()}</td>
+                          <td className="is-num is-mono is-muted">{displayMinD}~{displayMaxD}</td>
                           <td className="is-num is-mono">
-                            {ck.min_latency_ps !== null && ck.max_latency_ps !== null
-                              ? `${Math.round(ck.min_latency_ps)}~${Math.round(ck.max_latency_ps)}`
+                            {displayMinL !== null && displayMaxL !== null
+                              ? `${Math.round(displayMinL)}~${Math.round(displayMaxL)}`
                               : '—'}
                           </td>
-                          <td className="is-num is-mono"><b>{ck.global_skew_ps !== null ? ck.global_skew_ps.toFixed(1) : '—'}</b></td>
-                          <td className="is-num is-mono">{ck.max_slew_ps !== null ? ck.max_slew_ps.toFixed(1) : '—'}</td>
-                          <td className={`is-num is-mono ${ck.out_of_bound_sinks > 0 ? 'is-danger' : 'is-muted'}`}>
-                            {ck.out_of_bound_sinks}
+                          <td className="is-num is-mono"><b>{displaySkew !== null ? displaySkew.toFixed(1) : '—'}</b></td>
+                          <td className={`is-num is-mono ${displayOob > 0 ? 'is-danger' : 'is-muted'}`}>
+                            {displayOob}
                           </td>
                         </tr>
-                        {isExp && skewGroups.map(sg => {
-                          const isSgAct = effectiveClockId === ck.id && skewGroupFilter === sg.name
+                        {!hasKids && isExp && skewGroups.length > 1 && skewGroups.map(sg => {
+                          const isSgAct = view.clockId === ck.id && skewGroupFilter === sg.name
                           return (
                             <tr
                               key={`sg-${ck.id}-${sg.sgId}`}
@@ -1099,7 +1571,7 @@ export function CtsAnalyzerDock({
                               }}
                               title="클릭 시 해당 Skew Group 기준으로 Latency Graph 및 Sink Pins 필터링"
                             >
-                              <td className="is-mono is-cta-sg">
+                              <td className="is-mono is-cta-sg" style={{ paddingLeft: `${24 + depth * 14}px` }}>
                                 <em className="fp-cts-mg-badge is-sg">SG</em>
                                 {sg.name}
                               </td>
@@ -1109,7 +1581,6 @@ export function CtsAnalyzerDock({
                                 {sg.minLat !== null && sg.maxLat !== null ? `${Math.round(sg.minLat)}~${Math.round(sg.maxLat)}` : '—'}
                               </td>
                               <td className="is-num is-mono">{sg.skewPs !== null ? sg.skewPs.toFixed(1) : '—'}</td>
-                              <td className="is-num is-mono is-muted">{sg.maxSlew !== null ? sg.maxSlew.toFixed(1) : '—'}</td>
                               <td className={`is-num is-mono ${sg.oobCount > 0 ? 'is-danger' : 'is-muted'}`}>{sg.oobCount}</td>
                             </tr>
                           )
@@ -1122,29 +1593,32 @@ export function CtsAnalyzerDock({
             </div>
           </div>
 
-          {/* Right: Fusion Compiler Clock Tree Latency Graph / Level Graph / Histogram */}
+          {/* Right: Domain Tree (M -> G -> G) / Latency Graph / Level Graph / Histogram */}
           <div className="fp-cts-fc-graph-pane">
             <div className="fp-cts-pane-meta">
               <div className="fp-cts-graph-controls">
                 <div className="fp-seg is-small" role="group" aria-label="Clock Tree 그래프 모드">
+                  <button type="button" aria-pressed={graphMode === 'hierarchy'} onClick={() => setGraphMode('hierarchy')}>
+                    <Network size={11} aria-hidden="true" /> 계층도
+                  </button>
                   <button type="button" aria-pressed={graphMode === 'latency'} onClick={() => setGraphMode('latency')}>Latency Graph</button>
                   <button type="button" aria-pressed={graphMode === 'levels'} onClick={() => setGraphMode('levels')}>Level Graph</button>
                   <button type="button" aria-pressed={graphMode === 'hist'} onClick={() => setGraphMode('hist')}>
                     <BarChart3 size={11} aria-hidden="true" /> 히스토그램
                   </button>
                 </div>
+                {(graphMode === 'latency' || graphMode === 'levels') && (
+                  <label className="fp-cts-inline-chk">
+                    <input type="checkbox" checked={showSinkBands} onChange={e => setShowSinkBands(e.target.checked)} />
+                    <span>Sink 분포</span>
+                  </label>
+                )}
                 {graphMode !== 'hist' && (
-                  <>
-                    <label className="fp-cts-inline-chk">
-                      <input type="checkbox" checked={showSinkBands} onChange={e => setShowSinkBands(e.target.checked)} />
-                      <span>Sink 분포 막대</span>
-                    </label>
-                    <div className="fp-cts-zoom-mini" role="group" aria-label="그래프 가로 확대">
-                      <button type="button" aria-label="그래프 축소" onClick={() => setGraphZoomX(z => Math.max(1, Number((z - 0.5).toFixed(1))))}><Minus size={11} /></button>
-                      <span>{Math.round(graphZoomX * 100)}%</span>
-                      <button type="button" aria-label="그래프 확대" onClick={() => setGraphZoomX(z => Math.min(3, Number((z + 0.5).toFixed(1))))}><Plus size={11} /></button>
-                    </div>
-                  </>
+                  <div className="fp-cts-zoom-mini" role="group" aria-label="그래프 가로 확대">
+                    <button type="button" aria-label="그래프 축소" onClick={() => setGraphZoomX(z => Math.max(0.8, Number((z - 0.25).toFixed(2))))}><Minus size={11} /></button>
+                    <span>{Math.round(graphZoomX * 100)}%</span>
+                    <button type="button" aria-label="그래프 확대" onClick={() => setGraphZoomX(z => Math.min(2.5, Number((z + 0.25).toFixed(2))))}><Plus size={11} /></button>
+                  </div>
                 )}
                 {graphMode === 'hist' && (
                   <div className="fp-seg is-small" role="group" aria-label="히스토그램 기준">
@@ -1156,13 +1630,36 @@ export function CtsAnalyzerDock({
               </div>
 
               <div className="fp-cts-graph-readout">
-                {hoveredInfo ? (
+                {graphMode === 'hierarchy' ? (
+                  <>
+                    {view.clockId !== null && activeClock ? (
+                      <>
+                        <button
+                          type="button"
+                          className="fp-cts-mini-btn"
+                          onClick={() => setGraphMode('latency')}
+                          title="선택한 클럭 패밀리의 셀 단위 Latency Graph 보기"
+                        >
+                          {activeClock.name} Latency Graph →
+                        </button>
+                        <button
+                          type="button"
+                          className="fp-cts-tiny-btn"
+                          onClick={() => selectClockId(null)}
+                        >
+                          전체 보기
+                        </button>
+                      </>
+                    ) : (
+                      <span className="fp-cts-graph-hint">클릭 → 클럭 패밀리 도면 필터 · 더블클릭 → Latency Graph</span>
+                    )}
+                  </>
+                ) : hoveredInfo ? (
                   <>
                     <span className="fp-cts-node-readout">
-                      <b>N#{hoveredInfo.nodeId} · {CTS_ROLE_LABELS[hoveredInfo.role] || 'Cell'}</b> · L{hoveredInfo.depth}
+                      <b>N#{hoveredInfo.nodeId} · {CTS_ROLE_LABELS[hoveredInfo.role] || 'Cell'}</b> · {store.clockNameById.get(hoveredInfo.clockId)} · L{hoveredInfo.depth}
                       {Number.isFinite(hoveredInfo.arrivalPs) ? ` · ${hoveredInfo.arrivalPs.toFixed(1)} ps` : ''}
                       {hoveredInfo.stageDelayPs !== null ? ` (+${hoveredInfo.stageDelayPs})` : ''}
-                      {hoveredInfo.slewPs > 0 ? ` · Slew ${hoveredInfo.slewPs.toFixed(1)}` : ''}
                       {` · Sink ${hoveredInfo.sinkCount.toLocaleString()}`}
                     </span>
                     {view.selectedNodeId !== null && (
@@ -1180,13 +1677,137 @@ export function CtsAnalyzerDock({
                   <span className="fp-cts-graph-hint">
                     {graphMode === 'hist'
                       ? '막대 클릭 → 해당 구간 Sink 도면 필터'
-                      : '노드 클릭 → 서브트리 도면 강조 · 하단 Sink 막대 클릭 → 최악 Sink 경로 추적'}
+                      : '노드 클릭 → 서브트리 도면 강조 · 하단 Sink 막대 클릭 → 최악 Sink 추적'}
                   </span>
                 )}
               </div>
             </div>
 
-            {graphMode === 'hist' ? (
+            {graphMode === 'hierarchy' ? (
+              <div className="fp-cts-tree-scroll fp-cts-domain-scroll">
+                <svg
+                  width={domainTreeGraph.width}
+                  height={domainTreeGraph.height}
+                  viewBox={`0 0 ${domainTreeGraph.viewW} ${domainTreeGraph.viewH}`}
+                  className="fp-cts-domain-svg"
+                >
+                  <defs>
+                    <marker id="fp-cts-dom-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                      <path d="M 0 1 L 7 4 L 0 7 z" fill="#94a3b8" />
+                    </marker>
+                  </defs>
+
+                  {/* Left-to-right M -> G -> G Bézier connectors */}
+                  {domainTreeGraph.edges.map(([p, c]) => {
+                    const x1 = p.x + p.w
+                    const y1 = p.y + p.h * 0.5
+                    const x2 = c.x
+                    const y2 = c.y + c.h * 0.5
+                    const mx = (x1 + x2) * 0.5
+                    const inFocus = activeClockIds === null || (activeClockIds.has(c.clock.id) && (activeClockIds.has(p.clock.id) || view.clockId === c.clock.id))
+                    const col = clockColorHex(c.clock.id)
+                    return (
+                      <g key={`de-${p.clock.id}-${c.clock.id}`} opacity={inFocus ? 0.9 : 0.2}>
+                        <path
+                          d={`M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2 - 2} ${y2}`}
+                          fill="none"
+                          stroke={inFocus ? col : '#94a3b8'}
+                          strokeWidth={inFocus ? 1.8 : 1.2}
+                          markerEnd="url(#fp-cts-dom-arrow)"
+                        />
+                        {c.clock.gen_rule && (
+                          <g transform={`translate(${mx}, ${(y1 + y2) * 0.5})`}>
+                            <rect x={-16} y={-7.5} width={32} height={15} rx={4} className="fp-cts-dom-edge-bg" />
+                            <text x={0} y={3} textAnchor="middle" className="fp-cts-dom-edge-lbl">
+                              {c.clock.gen_rule}
+                            </text>
+                          </g>
+                        )}
+                      </g>
+                    )
+                  })}
+
+                  {/* Clock Domain Cards */}
+                  {domainTreeGraph.cards.map(card => {
+                    const ck = card.clock
+                    const col = clockColorHex(ck.id)
+                    const isSel = view.clockId === ck.id
+                    const inFam = activeClockIds === null || activeClockIds.has(ck.id)
+                    const hasKids = card.family.descendantCount > 0
+                    const sinksNum = hasKids ? card.family.familySinks : ck.sink_count
+                    const skewVal = hasKids ? card.family.globalSkew : ck.global_skew_ps
+                    const oobVal = hasKids ? card.family.familyOob : ck.out_of_bound_sinks
+                    return (
+                      <g
+                        key={`dc-${ck.id}`}
+                        transform={`translate(${card.x}, ${card.y})`}
+                        className={`fp-cts-dom-card${isSel ? ' is-selected' : ''}`}
+                        opacity={inFam ? 1 : 0.34}
+                        onClick={() => selectClockId(isSel ? null : ck.id)}
+                        onDoubleClick={() => {
+                          selectClockId(ck.id)
+                          setGraphMode('latency')
+                        }}
+                      >
+                        <title>
+                          {`${ck.name}${ck.gen_rule ? ` (${ck.gen_rule})` : ''}${ck.period_ns ? ` · T=${ck.period_ns}ns` : ''} · Sinks ${sinksNum.toLocaleString()}${skewVal !== null ? ` · Skew ${skewVal}ps` : ''}${oobVal > 0 ? ` · Bound 이탈 ${oobVal}` : ''} — 클릭: 필터 / 더블클릭: Latency Graph`}
+                        </title>
+                        <rect
+                          x={0}
+                          y={0}
+                          width={card.w}
+                          height={card.h}
+                          rx={6}
+                          className="fp-cts-dom-rect"
+                          stroke={isSel ? col : undefined}
+                          strokeWidth={isSel ? 2 : 1}
+                        />
+                        <rect x={0} y={0} width={4} height={card.h} rx={2} fill={col} />
+                        {/* Badge [M] / [G] */}
+                        <rect
+                          x={9}
+                          y={6}
+                          width={15}
+                          height={12}
+                          rx={3}
+                          fill={card.isGenerated ? '#f3e8ff' : '#dbeafe'}
+                        />
+                        <text
+                          x={16.5}
+                          y={15}
+                          textAnchor="middle"
+                          className="fp-cts-dom-badge"
+                          fill={card.isGenerated ? '#7c3aed' : '#1d4ed8'}
+                        >
+                          {card.isGenerated ? 'G' : 'M'}
+                        </text>
+                        {/* Clock Name */}
+                        <text x={28} y={15.5} className="fp-cts-dom-name">
+                          {truncateText(ck.name, ck.period_ns ? 14 : 18)}
+                        </text>
+                        {ck.period_ns && (
+                          <text x={card.w - 6} y={15} textAnchor="end" className="fp-cts-dom-period">
+                            {ck.period_ns}ns
+                          </text>
+                        )}
+                        {/* Metrics Line */}
+                        <text x={10} y={32} className="fp-cts-dom-meta">
+                          {`${sinksNum.toLocaleString()}s${skewVal !== null ? ` · ${Math.round(skewVal)}ps` : ''}`}
+                        </text>
+                        {oobVal > 0 && (
+                          <g transform={`translate(${card.w - 42}, 22)`}>
+                            <rect x={0} y={0} width={36} height={13} rx={3} fill="#fee2e2" />
+                            <text x={18} y={9.5} textAnchor="middle" className="fp-cts-dom-oob">
+                              이탈 {oobVal}
+                            </text>
+                          </g>
+                        )}
+                      </g>
+                    )
+                  })}
+                </svg>
+              </div>
+            ) : graphMode === 'hist' ? (
               histData.length === 0 ? (
                 <div className="fp-cts-empty-hist">
                   {histMetric === 'depth' ? 'Depth 데이터가 없습니다.' : 'Timing(ps) 데이터 없음 — EDA CTS 덤프 연동 시 표시됩니다.'}
@@ -1227,7 +1848,7 @@ export function CtsAnalyzerDock({
                           ? `필터: ${Math.round(view.skewRangePs[0])}~${Math.round(view.skewRangePs[1])} ps`
                           : view.selectedDepth !== null
                             ? `필터: Depth L${view.selectedDepth}`
-                            : `총 ${(activeClock?.sink_count || 0).toLocaleString()} sinks`}
+                            : `총 ${(graphClockIds.size > 1 ? (activeClockFamily?.familySinks || 0) : (activeClock?.sink_count || 0)).toLocaleString()} sinks (${graphClockIds.size} clocks)`}
                     </span>
                     <span>{histData[histData.length - 1]?.label}</span>
                   </div>
@@ -1307,19 +1928,21 @@ export function CtsAnalyzerDock({
                   {treeGraph.edges.map(([p, c]) => {
                     const inSel = subtreeSet ? (subtreeSet.has(c.nodeId) || (ancestorSet?.has(p.nodeId) && ancestorSet?.has(c.nodeId))) : true
                     const midY = (p.sy + c.sy) * 0.5
+                    const crossClk = p.clockId !== c.clockId
                     return (
                       <path
                         key={`${p.nodeId}-${c.nodeId}`}
                         d={`M ${p.sx} ${p.sy} C ${p.sx} ${midY}, ${c.sx} ${midY}, ${c.sx} ${c.sy}`}
                         fill="none"
-                        stroke={nodeColor(c)}
-                        strokeWidth={inSel ? 1.5 : 1}
-                        opacity={inSel ? 0.85 : 0.16}
+                        stroke={crossClk ? clockColorHex(c.clockId) : nodeColor(c)}
+                        strokeWidth={inSel ? (crossClk ? 2 : 1.5) : 1}
+                        strokeDasharray={crossClk ? '4 2' : undefined}
+                        opacity={inSel ? 0.88 : 0.16}
                       />
                     )
                   })}
 
-                  {/* Per-leaf Sink Endpoint Latency Whiskers & Spread Bars (Fusion Compiler Latency Graph signature) */}
+                  {/* Per-leaf Sink Endpoint Latency Whiskers & Spread Bars */}
                   {showSinkBands && treeGraph.nodes.map(n => {
                     const sb = n.sinkBand
                     if (!sb) return null
@@ -1339,7 +1962,7 @@ export function CtsAnalyzerDock({
                         }}
                       >
                         <title>
-                          {`Leaf N#${n.nodeId} 하위 ${sb.count} sinks · ${sb.minLat.toFixed(1)}~${sb.maxLat.toFixed(1)} ps (중앙 ${sb.medLat.toFixed(1)} ps)${sb.oobCount > 0 ? ` · 이탈 ${sb.oobCount}` : ''} — 클릭하여 최악 Sink 경로 추적`}
+                          {`Leaf N#${n.nodeId} (${store.clockNameById.get(n.clockId)}) 하위 ${sb.count} sinks · ${sb.minLat.toFixed(1)}~${sb.maxLat.toFixed(1)} ps (중앙 ${sb.medLat.toFixed(1)} ps)${sb.oobCount > 0 ? ` · 이탈 ${sb.oobCount}` : ''} — 클릭하여 최악 Sink 경로 추적`}
                         </title>
                         <line x1={n.sx} y1={n.sy} x2={n.sx} y2={yMin} stroke={barCol} strokeWidth={1} strokeDasharray="2 2" opacity={0.55} />
                         <rect
@@ -1358,13 +1981,14 @@ export function CtsAnalyzerDock({
                     )
                   })}
 
-                  {/* Clock Tree Cell Nodes */}
+                  {/* Clock Tree Cell Nodes + Generated Clock Boundary Tags */}
                   {treeGraph.nodes.map(n => {
                     const col = nodeColor(n)
                     const isSelected = view.selectedNodeId === n.nodeId
                     const isHovered = hoveredNodeId === n.nodeId
                     const inFocus = !subtreeSet || subtreeSet.has(n.nodeId) || ancestorSet?.has(n.nodeId)
                     const r = n.role === CTS_ROLE_ROOT ? 6 : n.role === CTS_ROLE_ICG ? 5 : 4
+                    const genName = n.isClockEntry ? (store.clockNameById.get(n.clockId) || '') : ''
                     return (
                       <g
                         key={n.nodeId}
@@ -1375,7 +1999,7 @@ export function CtsAnalyzerDock({
                         onMouseLeave={() => onHoverNode(null)}
                         onClick={() => {
                           const nextSel = isSelected ? null : n.nodeId
-                          onViewChange({ ...view, clockId: n.clockId, selectedNodeId: nextSel, selectedSinkIdx: null })
+                          onViewChange({ ...view, selectedNodeId: nextSel, selectedSinkIdx: null })
                           if (nextSel !== null) onFocusNodeInLayout?.(n.xUm, n.yUm)
                         }}
                       >
@@ -1390,6 +2014,16 @@ export function CtsAnalyzerDock({
                           <polygon points={`${-r * 0.85},${-r * 0.85} ${r},0 ${-r * 0.85},${r * 0.85}`} fill={col} stroke="#0f172a" strokeWidth={0.8} />
                         ) : (
                           <circle r={r} fill={col} stroke="#0f172a" strokeWidth={0.8} />
+                        )}
+                        {genName && (
+                          <text
+                            x={r + 4}
+                            y={3}
+                            className="fp-cts-gen-node-lbl"
+                            fill={clockColorHex(n.clockId)}
+                          >
+                            {truncateText(genName, 14)}
+                          </text>
                         )}
                       </g>
                     )

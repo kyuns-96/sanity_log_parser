@@ -1,5 +1,5 @@
-import { useMemo, useState, type ReactNode } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FolderInput, GitBranch, Lock, Pencil, Plus, RotateCcw, Save, Send, Trash2, Unlock, X } from 'lucide-react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FolderInput, GitBranch, Lock, Pencil, Plus, RotateCcw, Save, Search, Send, Trash2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { appUrl } from '@/lib/appUrl'
@@ -255,6 +255,38 @@ export function FloorplanInspector({
   const [savingRev, setSavingRev] = useState(false)
   const [ahbPasteOpen, setAhbPasteOpen] = useState(false)
   const [ahbPasteText, setAhbPasteText] = useState('')
+  const [ctsClockQuery, setCtsClockQuery] = useState('')
+  const [ctsExpandedClocks, setCtsExpandedClocks] = useState<Record<number, boolean>>({})
+
+  useEffect(() => {
+    if (!ctsPackStore) return
+    const init: Record<number, boolean> = {}
+    const maxAutoDepth = ctsPackStore.index.clocks.length <= 12 ? 1 : 0
+    for (const ck of ctsPackStore.index.clocks) {
+      const dep = ctsPackStore.clockDepthById.get(ck.id) ?? 0
+      if ((ctsPackStore.childClockIdsById.get(ck.id)?.length ?? 0) > 0 && dep <= maxAutoDepth) {
+        init[ck.id] = true
+      }
+    }
+    setCtsExpandedClocks(init)
+  }, [ctsPackStore])
+
+  useEffect(() => {
+    if (!ctsPackStore || ctsView?.clockId === null || ctsView?.clockId === undefined) return
+    const chain = ctsPackStore.getClockAncestorChain(ctsView.clockId)
+    if (chain.length <= 1) return
+    setCtsExpandedClocks(prev => {
+      let changed = false
+      const next = { ...prev }
+      for (let i = 0; i < chain.length - 1; i++) {
+        if (!next[chain[i].id]) {
+          next[chain[i].id] = true
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [ctsPackStore, ctsView?.clockId])
 
   const liveSandbox = useMemo(() => scene ? evaluateSandboxState(scene, overrides) : null, [scene, overrides])
   const selectedMacro: EffectiveMacroBox | null = useMemo(
@@ -418,13 +450,68 @@ export function FloorplanInspector({
     setDpSequence([])
   }
 
+  const ctsActiveClockIds = useMemo(
+    () => (ctsPackStore && ctsView ? ctsPackStore.resolveActiveClockIds(ctsView) : null),
+    [ctsPackStore, ctsView],
+  )
+
+  const ctsHasHierarchy = useMemo(
+    () => Boolean(ctsPackStore && ctsPackStore.index.clocks.some(c => (ctsPackStore.parentClockIdById.get(c.id) ?? null) !== null)),
+    [ctsPackStore],
+  )
+
+  const ctsVisibleClockTree = useMemo(() => {
+    if (!ctsPackStore) return [] as { id: number; depth: number; hasKids: boolean }[]
+    const ordered: { id: number; depth: number; hasKids: boolean }[] = []
+    const seen = new Set<number>()
+    const walk = (cid: number, dep: number) => {
+      if (seen.has(cid)) return
+      seen.add(cid)
+      const kids = ctsPackStore.childClockIdsById.get(cid) || []
+      ordered.push({ id: cid, depth: dep, hasKids: kids.length > 0 })
+      for (const ch of kids) walk(ch, dep + 1)
+    }
+    for (const rid of ctsPackStore.rootClockIds) walk(rid, 0)
+    for (const ck of ctsPackStore.index.clocks) {
+      if (!seen.has(ck.id)) walk(ck.id, 0)
+    }
+
+    const q = ctsClockQuery.trim().toLowerCase()
+    if (q) {
+      const keep = new Set<number>()
+      for (const row of ordered) {
+        const ck = ctsPackStore.clockById.get(row.id)
+        if (!ck) continue
+        if (`${ck.name} ${ck.gen_rule || ''}`.toLowerCase().includes(q)) {
+          keep.add(ck.id)
+          for (const anc of ctsPackStore.getClockAncestorChain(ck.id)) keep.add(anc.id)
+        }
+      }
+      return ordered.filter(r => keep.has(r.id))
+    }
+
+    return ordered.filter(row => {
+      if (row.depth === 0) return true
+      const anc = ctsPackStore.getClockAncestorChain(row.id)
+      for (let i = 0; i < anc.length - 1; i++) {
+        if (!ctsExpandedClocks[anc[i].id]) return false
+      }
+      return true
+    })
+  }, [ctsPackStore, ctsClockQuery, ctsExpandedClocks])
+
+  const filteredCtsMacroSinks = useMemo(() => {
+    if (!ctsPackStore) return []
+    if (ctsActiveClockIds === null) return ctsPackStore.index.macro_sinks
+    return ctsPackStore.index.macro_sinks.filter(ms => ctsActiveClockIds.has(ms.clock_id))
+  }, [ctsPackStore, ctsActiveClockIds])
+
   const topCriticalSinks = useMemo<CtsSinkRecord[]>(() => {
     if (!ctsPackStore) return []
     const s = ctsPackStore.sinks
-    const activeClk = ctsView?.clockId ?? null
     const idxs: number[] = []
     for (let i = 0; i < s.count; i++) {
-      if (activeClk !== null && s.clockId[i] !== activeClk) continue
+      if (ctsActiveClockIds !== null && !ctsActiveClockIds.has(s.clockId[i])) continue
       idxs.push(i)
     }
     idxs.sort((a, b) => {
@@ -441,7 +528,7 @@ export function FloorplanInspector({
       if (rec) out.push(rec)
     }
     return out
-  }, [ctsPackStore, ctsView?.clockId])
+  }, [ctsPackStore, ctsActiveClockIds])
 
   const activeItems = checklistTemplate.filter(i => i.active)
   const vth = activeMetricSlice.slice?.vth || {}
@@ -1014,34 +1101,136 @@ export function FloorplanInspector({
               </section>
 
               <section className="fp-card">
-                <h4>Clock 도메인 ({ctsPackStore.index.clocks.length})</h4>
-                <div className="fp-cts-clk-list">
+                <div className="fp-card-head">
+                  <h4>
+                    Clock 계층 ({ctsPackStore.index.clocks.length}
+                    {ctsHasHierarchy ? ` · M${ctsPackStore.rootClockIds.length}` : ''})
+                  </h4>
+                  {ctsHasHierarchy && (
+                    <div className="fp-cts-tree-head-ctrl">
+                      <button
+                        type="button"
+                        className="fp-link-btn"
+                        onClick={() => {
+                          const anyCollapsed = ctsPackStore.index.clocks.some(
+                            c => (ctsPackStore.childClockIdsById.get(c.id)?.length ?? 0) > 0 && !ctsExpandedClocks[c.id],
+                          )
+                          if (anyCollapsed) {
+                            const next: Record<number, boolean> = {}
+                            for (const c of ctsPackStore.index.clocks) {
+                              if ((ctsPackStore.childClockIdsById.get(c.id)?.length ?? 0) > 0) next[c.id] = true
+                            }
+                            setCtsExpandedClocks(next)
+                          } else {
+                            setCtsExpandedClocks({})
+                          }
+                        }}
+                      >
+                        {ctsPackStore.index.clocks.some(
+                          c => (ctsPackStore.childClockIdsById.get(c.id)?.length ?? 0) > 0 && !ctsExpandedClocks[c.id],
+                        ) ? '모두 펼침' : '모두 접기'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {ctsHasHierarchy && (
+                  <label className="fp-tpl-check fp-cts-derived-chk">
+                    <input
+                      type="checkbox"
+                      checked={ctsView.includeDerivedClocks !== false}
+                      onChange={e => onCtsViewChange({ ...ctsView, enabled: true, includeDerivedClocks: e.target.checked })}
+                    />
+                    <span>하위 Generated 클럭 함께 표시 (M → G → G)</span>
+                  </label>
+                )}
+
+                {ctsPackStore.index.clocks.length > 4 && (
+                  <label className="fp-cts-tree-search">
+                    <Search size={11} aria-hidden="true" />
+                    <input
+                      type="text"
+                      placeholder="클럭 이름 검색…"
+                      value={ctsClockQuery}
+                      onChange={e => setCtsClockQuery(e.target.value)}
+                    />
+                  </label>
+                )}
+
+                <div className="fp-cts-tree-list" role="tree" aria-label="Clock 계층 목록">
                   <button
                     type="button"
-                    className={`fp-cts-clk-row${ctsView.clockId === null ? ' is-active' : ''}`}
-                    onClick={() => onCtsViewChange({ ...ctsView, enabled: true, clockId: null, selectedNodeId: null, latencyRangePs: null, skewRangePs: null })}
+                    className={`fp-cts-tree-row is-all${ctsView.clockId === null ? ' is-active' : ''}`}
+                    onClick={() => onCtsViewChange({ ...ctsView, enabled: true, clockId: null, selectedNodeId: null, selectedSinkIdx: null, latencyRangePs: null, skewRangePs: null })}
                   >
-                    <strong>전체 Clock ({ctsPackStore.index.clocks.length})</strong>
-                    <small>{ctsPackStore.index.totals.sink_count.toLocaleString()} sinks · {ctsPackStore.index.totals.route_seg_count.toLocaleString()} wires</small>
+                    <span className="fp-cts-tree-row-left">
+                      <strong>전체 Clock ({ctsPackStore.index.clocks.length})</strong>
+                    </span>
+                    <span className="fp-cts-tree-metrics">
+                      {ctsPackStore.index.totals.sink_count.toLocaleString()} sinks
+                    </span>
                   </button>
-                  {ctsPackStore.index.clocks.map(ck => (
-                    <button
-                      key={ck.id}
-                      type="button"
-                      className={`fp-cts-clk-row${ctsView.clockId === ck.id ? ' is-active' : ''}`}
-                      onClick={() => onCtsViewChange({ ...ctsView, enabled: true, clockId: ck.id, selectedNodeId: null, latencyRangePs: null, skewRangePs: null })}
-                    >
-                      <div className="fp-cts-clk-row-top">
-                        <span><i style={{ background: clockColorHex(ck.id) }} aria-hidden="true" /><strong>{ck.name}</strong></span>
-                        <span className="fp-pill">{ck.global_skew_ps !== null ? `Skew ${ck.global_skew_ps} ps` : `L${ck.min_depth}~L${ck.max_depth}`}</span>
+                  {ctsVisibleClockTree.map(row => {
+                    const ck = ctsPackStore.clockById.get(row.id)
+                    if (!ck) return null
+                    const fam = ctsPackStore.clockFamilyTotalsById.get(ck.id)
+                    const isGen = ctsPackStore.isClockGenerated(ck.id)
+                    const isSel = ctsView.clockId === ck.id
+                    const inFam = ctsActiveClockIds !== null && ctsActiveClockIds.has(ck.id) && !isSel
+                    const isExp = Boolean(ctsExpandedClocks[ck.id])
+                    const sinksNum = row.hasKids && fam ? fam.familySinks : ck.sink_count
+                    const skewVal = row.hasKids && fam ? fam.globalSkew : ck.global_skew_ps
+                    const oobVal = row.hasKids && fam ? fam.familyOob : ck.out_of_bound_sinks
+                    return (
+                      <div
+                        key={ck.id}
+                        role="treeitem"
+                        aria-selected={isSel}
+                        className={`fp-cts-tree-row${isSel ? ' is-active' : inFam ? ' is-in-family' : ''}`}
+                        style={{ paddingLeft: `${6 + row.depth * 13}px` }}
+                        onClick={() => onCtsViewChange({
+                          ...ctsView,
+                          enabled: true,
+                          clockId: ck.id,
+                          selectedNodeId: null,
+                          selectedSinkIdx: null,
+                          latencyRangePs: null,
+                          skewRangePs: null,
+                        })}
+                        title={row.hasKids && fam
+                          ? `${ck.name} · 직접 ${ck.sink_count} / 하위 ${fam.descendantCount}개 포함 ${fam.familySinks.toLocaleString()} sinks · L${fam.minDepth}~L${fam.maxDepth}`
+                          : `${ck.name} · ${ck.sink_count.toLocaleString()} sinks · L${ck.min_depth}~L${ck.max_depth}`}
+                      >
+                        <span className="fp-cts-tree-row-left">
+                          {row.hasKids ? (
+                            <button
+                              type="button"
+                              className="fp-cts-exp-btn"
+                              aria-label={isExp ? '하위 접기' : '하위 펼치기'}
+                              onClick={e => {
+                                e.stopPropagation()
+                                setCtsExpandedClocks(prev => ({ ...prev, [ck.id]: !prev[ck.id] }))
+                              }}
+                            >
+                              {isExp ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                            </button>
+                          ) : (
+                            <span className="fp-cts-exp-spacer" aria-hidden="true" />
+                          )}
+                          <em className={`fp-cts-mg-badge ${isGen ? 'is-g' : 'is-m'}`}>{isGen ? 'G' : 'M'}</em>
+                          <i className="fp-cts-dot" style={{ background: clockColorHex(ck.id) }} aria-hidden="true" />
+                          <strong className="fp-cts-tree-name">{ck.name}</strong>
+                          {ck.gen_rule && <span className="fp-cts-rule-tag">{ck.gen_rule}</span>}
+                          {row.hasKids && !isExp && fam && <span className="fp-cts-sub-cnt">+{fam.descendantCount}</span>}
+                        </span>
+                        <span className="fp-cts-tree-metrics">
+                          <span>{sinksNum.toLocaleString()}</span>
+                          {skewVal !== null && <b>{skewVal.toFixed(0)}ps</b>}
+                          {oobVal > 0 && <em className="is-oob">!{oobVal}</em>}
+                        </span>
                       </div>
-                      <small>
-                        Sink {ck.sink_count.toLocaleString()} · Cell {ck.cell_count} · Depth L{ck.min_depth}~L{ck.max_depth}
-                        {ck.min_latency_ps !== null && ck.max_latency_ps !== null ? ` · ${ck.min_latency_ps}~${ck.max_latency_ps} ps` : ''}
-                        {ck.out_of_bound_sinks > 0 ? ` · 이탈 ${ck.out_of_bound_sinks}` : ''}
-                      </small>
-                    </button>
-                  ))}
+                    )
+                  })}
                 </div>
               </section>
 
@@ -1220,11 +1409,11 @@ export function FloorplanInspector({
                 )}
               </section>
 
-              {ctsPackStore.index.macro_sinks.length > 0 && (
+              {filteredCtsMacroSinks.length > 0 && (
                 <section className="fp-card">
-                  <h4>Hard Macro CLK Pins ({ctsPackStore.index.macro_sinks.length})</h4>
+                  <h4>Hard Macro CLK Pins ({filteredCtsMacroSinks.length})</h4>
                   <div className="fp-cts-macro-list">
-                    {ctsPackStore.index.macro_sinks.slice(0, 40).map((ms, idx) => (
+                    {filteredCtsMacroSinks.slice(0, 40).map((ms, idx) => (
                       <button
                         key={`${ms.macro_inst}-${ms.pin_name}-${idx}`}
                         type="button"
