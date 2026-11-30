@@ -49,7 +49,14 @@ import {
   type MacroOverride,
   type ReviewPin,
 } from './floorplanApi'
-import { moduleContour, type ModuleContour, type ModuleLayer } from './moduleContours'
+import {
+  drawModuleDetailCanvas,
+  getLodTier,
+  LOD_LABEL,
+  prepareModuleRegion,
+  type ModuleLayer,
+  type PreparedModuleRegion,
+} from './moduleContours'
 import { isMemory, memoryGroupStats, UNGROUPED_LABEL, type ColorBy, type MemoryGrouping } from './memoryGroups'
 
 export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
@@ -135,6 +142,12 @@ function formatUm(v: number) {
   return Number.isInteger(v) ? String(v) : v.toFixed(2)
 }
 
+function formatArea(um2: number) {
+  if (um2 >= 1_000_000) return `${(um2 / 1_000_000).toFixed(2)} mm²`
+  if (um2 >= 1000) return `${(um2 / 1000).toFixed(1)}k µm²`
+  return `${Math.round(um2)} µm²`
+}
+
 function truncate(text: string, maxChars: number) {
   if (maxChars <= 1) return ''
   return text.length > maxChars ? `${text.slice(0, Math.max(1, maxChars - 1))}…` : text
@@ -208,6 +221,7 @@ export function FloorplanCanvas({
 }: FloorplanCanvasProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const svgRef = useRef<SVGSVGElement>(null)
+  const detailCanvasRef = useRef<HTMLCanvasElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const marqueeRef = useRef<HTMLDivElement>(null)
   const spaceRef = useRef(false)
@@ -311,6 +325,7 @@ export function FloorplanCanvas({
   const vbY = centerY - vbH / 2 + view.panY
   /** µm per screen pixel at the current zoom. */
   const k = vbW / Math.max(stageSize.w, 1)
+  const lod = getLodTier(view.zoom)
   const px = (n: number) => n * k
   const screen = (x: number, y: number) => `translate(${x} ${y}) scale(${k})`
 
@@ -329,17 +344,70 @@ export function FloorplanCanvas({
   const hasMemoryGroups = Boolean(memoryGrouping && Object.keys(memoryGrouping.assign).length)
 
   const regionByPath = useMemo(() => new Map(scene.module_regions.map(mr => [mr.hier_path, mr])), [scene.module_regions])
-  const contourCache = useMemo(() => new Map<string, ModuleContour>(), [scene.module_regions, scene.die_bbox])
-  const moduleShapes = moduleLayers.flatMap(layer => {
+  const preparedCache = useMemo(() => new Map<string, PreparedModuleRegion>(), [scene.module_regions, scene.die_bbox])
+  const moduleShapes = useMemo(() => moduleLayers.flatMap(layer => {
     const mr = regionByPath.get(layer.path)
     if (!mr) return []
-    let contour = contourCache.get(layer.path)
-    if (!contour) {
-      contour = moduleContour(mr.bins || [], scene.die_bbox)
-      contourCache.set(layer.path, contour)
+    let prepared = preparedCache.get(layer.path)
+    if (!prepared) {
+      prepared = prepareModuleRegion(mr, scene.die_bbox)
+      preparedCache.set(layer.path, prepared)
     }
-    return [{ layer, mr, contour }]
-  })
+    const contour = lod === 'coarse' ? prepared.coarse : prepared.fine
+    return [{ layer, mr, prepared, contour }]
+  }), [moduleLayers, regionByPath, preparedCache, scene.die_bbox, lod])
+
+  useLayoutEffect(() => {
+    const canvas = detailCanvasRef.current
+    if (!canvas) return
+    drawModuleDetailCanvas(canvas, {
+      width: stageSize.w,
+      height: stageSize.h,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+      k,
+      zoom: view.zoom,
+      lod,
+      dieBbox: scene.die_bbox,
+      diePolygon: scene.die_polygon,
+      macros: sandbox.effectiveMacros,
+      entries: moduleShapes,
+      selectedModule,
+    })
+  }, [
+    stageSize.w,
+    stageSize.h,
+    vbX,
+    vbY,
+    vbW,
+    vbH,
+    k,
+    view.zoom,
+    lod,
+    scene.die_bbox,
+    scene.die_polygon,
+    sandbox.effectiveMacros,
+    moduleShapes,
+    selectedModule,
+  ])
+
+  const visiblePins = useMemo(() => {
+    if (!layers.pins || !scene.pins.length) return []
+    const margin = k * 28
+    const inView = scene.pins.filter(p => (
+      p.x >= vbX - margin
+      && p.x <= vbX + vbW + margin
+      && -p.y >= vbY - margin
+      && -p.y <= vbY + vbH + margin
+    ))
+    if (lod === 'coarse' && inView.length > 300) {
+      const step = Math.ceil(inView.length / 300)
+      return inView.filter((_, idx) => idx % step === 0)
+    }
+    return inView
+  }, [layers.pins, scene.pins, vbX, vbY, vbW, vbH, k, lod])
 
   const activeTargets = useMemo(() => {
     const names = selectedSet.size ? [...selectedSet] : (selectedInst ? [selectedInst] : [])
@@ -1122,29 +1190,52 @@ export function FloorplanCanvas({
             </g>
           </g>
 
-          {/* Std-cell hierarchy placement contours — several at once, one colour each */}
+          {/* Std-cell hierarchy placement contours — EDA zoom-dependent LOD (coarse → regional → detail) */}
           {moduleShapes.length > 0 && (
             <g clipPath={`url(#${uid}-die)`} mask={`url(#${uid}-cells)`} pointerEvents="none">
-              {moduleShapes.map(({ layer, mr, contour }) => {
+              {moduleShapes.map(({ layer, mr, prepared, contour }) => {
                 const focused = layer.path === selectedModule
+                const outerFillOp = lod === 'detail'
+                  ? (focused ? 0.05 : 0.025) * contour.fillScale
+                  : lod === 'regional'
+                    ? (focused ? 0.13 : 0.075) * contour.fillScale
+                    : (focused ? 0.21 : 0.125) * contour.fillScale
+                const coreFillOp = lod === 'detail'
+                  ? 0
+                  : lod === 'regional'
+                    ? (focused ? 0.15 : 0.09) * contour.fillScale
+                    : (focused ? 0.29 : 0.18) * contour.fillScale
+                const hasPoints = Boolean(prepared.pointsUm && prepared.pointsUm.length > 0)
                 return (
                   <g key={layer.path}>
                     {contour.outer ? (
-                      <path d={contour.outer} fillRule="evenodd" style={{ fill: layer.color, stroke: layer.color }} fillOpacity={focused ? 0.18 : 0.11} strokeWidth={px(focused ? 2 : 1.25)} strokeLinejoin="round" />
-                    ) : (
-                      <rect
-                        x={mr.p10_x}
-                        y={-mr.p90_y}
-                        width={Math.max(mr.p90_x - mr.p10_x, 12)}
-                        height={Math.max(mr.p90_y - mr.p10_y, 12)}
-                        rx={px(8)}
+                      <path
+                        d={contour.outer}
+                        fillRule="evenodd"
                         style={{ fill: layer.color, stroke: layer.color }}
-                        fillOpacity={0.1}
-                        strokeDasharray={`${px(5)} ${px(3)}`}
-                        strokeWidth={px(focused ? 2 : 1.25)}
+                        fillOpacity={outerFillOp}
+                        strokeOpacity={lod === 'detail' ? (focused ? 0.72 : 0.45) : 0.9}
+                        strokeDasharray={lod === 'detail' ? `${px(4)} ${px(3)}` : undefined}
+                        strokeWidth={px(focused ? 1.9 : 1.2)}
+                        strokeLinejoin="round"
                       />
+                    ) : (
+                      (!hasPoints || focused) && (
+                        <circle
+                          cx={mr.cx}
+                          cy={-mr.cy}
+                          r={Math.max(prepared.equivRadiusUm, px(7))}
+                          style={{ fill: layer.color, stroke: layer.color }}
+                          fillOpacity={hasPoints ? 0.04 : 0.12}
+                          strokeOpacity={0.75}
+                          strokeDasharray={`${px(4)} ${px(3)}`}
+                          strokeWidth={px(focused ? 1.6 : 1.1)}
+                        />
+                      )
                     )}
-                    {contour.core && <path d={contour.core} fillRule="evenodd" style={{ fill: layer.color }} fillOpacity={focused ? 0.28 : 0.18} />}
+                    {contour.core && coreFillOp > 0 && (
+                      <path d={contour.core} fillRule="evenodd" style={{ fill: layer.color }} fillOpacity={coreFillOp} />
+                    )}
                   </g>
                 )
               })}
@@ -1287,7 +1378,7 @@ export function FloorplanCanvas({
                 onMouseMove={e => onMacroHover(e, m)}
                 onMouseLeave={() => setHoveredName(prev => (prev === m.inst_name ? '' : prev))}
               >
-                {layers.halo && (hl > 0 || hb > 0 || hr > 0 || ht > 0) && (
+                {layers.halo && (hl > 0 || hb > 0 || hr > 0 || ht > 0) && (lod !== 'coarse' || Math.max(hl, hb, hr, ht) / k >= 1.5) && (
                   <rect
                     x={rx - hl}
                     y={ry - ht}
@@ -1308,7 +1399,7 @@ export function FloorplanCanvas({
                   strokeWidth={px(strokePx)}
                 />
                 {hasCollision && <rect x={rx} y={ry} width={ow} height={oh} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />}
-                {layers.notches && notch > 0 && (
+                {layers.notches && notch > 0 && (lod !== 'coarse' || Math.min(wPx, hPx) >= 12) && (
                   <polygon
                     points={`${ncx},${ncy} ${ncx + ix * notch},${ncy} ${ncx},${ncy + iy * notch}`}
                     style={{ fill: line }}
@@ -1359,14 +1450,15 @@ export function FloorplanCanvas({
             <line key={gi} y1={-g.line} y2={-g.line} x1={g.span[0] - px(16)} x2={g.span[1] + px(16)} className={`fp-guide is-${g.kind}`} strokeWidth={px(1)} strokeDasharray={g.kind === 'abut' ? `${px(4)} ${px(3)}` : undefined} pointerEvents="none" />
           )))}
 
-          {/* IO pins */}
-          {layers.pins && scene.pins.map((p, idx) => {
+          {/* IO pins (viewport-culled + zoom LOD labels) */}
+          {layers.pins && visiblePins.map((p, idx) => {
             const tri = p.side === 'R' ? '0,-4.5 -7.5,0 0,4.5' : p.side === 'B' ? '-4.5,0 0,-7.5 4.5,0' : p.side === 'T' ? '-4.5,0 0,7.5 4.5,0' : '0,-4.5 7.5,0 0,4.5'
             const label = p.side === 'R' ? { x: -11, y: 4, a: 'end' } : p.side === 'B' ? { x: 0, y: -12, a: 'middle' } : p.side === 'T' ? { x: 0, y: 19, a: 'middle' } : { x: 11, y: 4, a: 'start' }
+            const showPinLabel = (layers.labels || lod === 'detail') && visiblePins.length <= 48
             return (
               <g key={`${p.name}-${idx}`} transform={screen(p.x, -p.y)} className={`fp-io-pin dir-${String(p.direction || '').toLowerCase()}`}>
                 <polygon points={tri} />
-                {layers.labels && scene.pins.length <= 48 && (
+                {showPinLabel && (
                   <text x={label.x} y={label.y} textAnchor={label.a as 'start' | 'middle' | 'end'} className="fp-pin-label">{p.name}</text>
                 )}
                 <title>{`${p.name} (${p.direction}) @ (${p.x}, ${p.y})`}</title>
@@ -1415,21 +1507,30 @@ export function FloorplanCanvas({
           ))}
         </svg>
 
+        <canvas ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
+
         <div ref={marqueeRef} className="fp-marquee" aria-hidden="true" />
 
         {moduleShapes.length > 0 && (
           <div className="fp-mod-legend" aria-label="표시 중인 Instance 위치">
             <div className="fp-mod-legend-head">Instance 위치<span>{moduleShapes.length}</span></div>
-            {moduleShapes.map(({ layer, mr }) => (
-              <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}`}>
-                <button type="button" className="fp-mod-legend-name" title={`${layer.path} 강조`} onClick={() => onFocusModule(layer.path)}>
-                  <i style={{ background: layer.color }} aria-hidden="true" />
-                  <span>{layer.path}</span>
-                  <small>{mr.cell_count.toLocaleString()}</small>
-                </button>
-                <button type="button" className="fp-mod-legend-x" aria-label={`${layer.path} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(layer.path)}><X size={12} /></button>
-              </div>
-            ))}
+            {moduleShapes.map(({ layer, mr, prepared, contour }) => {
+              const peakPct = Math.round(prepared.peakOcc * 100)
+              const ptNote = prepared.pointsUm
+                ? (prepared.isExactPoints ? ` · 실제 셀 100% (${prepared.pointsUm.length / 2}점)` : ` · 균등 샘플 ${prepared.pointsUm.length / 2}점`)
+                : ' · 구버전 32×32 추정'
+              const tip = `${layer.path} — ${mr.cell_count.toLocaleString()} cells · 셀 면적 ${formatArea(mr.area_um2)}${contour.outerAreaUm2 > 0 ? ` · 윤곽 ${formatArea(contour.outerAreaUm2)}` : ''} · 최대 타일 점유 ${peakPct}%${ptNote}`
+              return (
+                <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}`}>
+                  <button type="button" className="fp-mod-legend-name" title={tip} onClick={() => onFocusModule(layer.path)}>
+                    <i style={{ background: layer.color }} aria-hidden="true" />
+                    <span>{layer.path}</span>
+                    <small>{mr.cell_count.toLocaleString()} · {formatArea(mr.area_um2)}</small>
+                  </button>
+                  <button type="button" className="fp-mod-legend-x" aria-label={`${layer.path} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(layer.path)}><X size={12} /></button>
+                </div>
+              )
+            })}
           </div>
         )}
 
@@ -1484,6 +1585,7 @@ export function FloorplanCanvas({
         <div className="fp-readout">
           <span>X, Y <b ref={readoutRef}>—</b> µm</span>
           <span>Die <b>{formatUm(dw)} × {formatUm(dh)}</b> µm</span>
+          <span className={`fp-lod-badge is-${lod}`} title="줌 배율에 따라 광역(뭉갬) → 구역(64×64) → 정밀(타일·셀) 단계로 자동 전환됩니다">LOD <b>{LOD_LABEL[lod]}</b></span>
           <span><b>{Math.round(view.zoom * 100)}</b>%</span>
         </div>
       </div>

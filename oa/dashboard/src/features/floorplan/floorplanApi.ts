@@ -54,6 +54,10 @@ export interface ModuleRegionSummary {
   p90_x: number
   p90_y: number
   bins: [number, number, number][]
+  bins_grid_size?: number
+  bin_metric?: 'rel_pct' | 'occ_permille'
+  sample_points_b64?: string | null
+  sample_point_count?: number
 }
 
 export interface BistGroupSummary {
@@ -513,10 +517,11 @@ function buildDemoScene(isTop: boolean, blockName: string, fpVer: string): Floor
       return gx >= 5 && gx <= 11 && gy >= 4 && gy <= 12 ? 68 : 24
     }),
     module_regions: [
-      { hier_path: 'u_l1', cell_count: 42100, area_um2: 58400, cx: 290, cy: 560, p10_x: 190, p10_y: 390, p90_x: 430, p90_y: 780, bins: [] },
       { hier_path: 'u_alu_cluster', cell_count: 118400, area_um2: 164200, cx: 610, cy: 500, p10_x: 450, p10_y: 310, p90_x: 790, p90_y: 710, bins: [] },
       { hier_path: 'u_tex', cell_count: 64300, area_um2: 89200, cx: 830, cy: 510, p10_x: 720, p10_y: 340, p90_x: 930, p90_y: 730, bins: [] },
+      { hier_path: 'u_l1', cell_count: 42100, area_um2: 58400, cx: 290, cy: 560, p10_x: 190, p10_y: 390, p90_x: 430, p90_y: 780, bins: [] },
       { hier_path: 'u_warp', cell_count: 38900, area_um2: 51000, cx: 620, cy: 210, p10_x: 410, p10_y: 80, p90_x: 880, p90_y: 290, bins: [] },
+      { hier_path: 'u_csr_if', cell_count: 420, area_um2: 580, cx: 290, cy: 265, p10_x: 245, p10_y: 215, p90_x: 345, p90_y: 315, bins: [] },
     ],
     bist_summary: [
       { bist_group: 'MBIST_G0', controller: 'u_mbist_0', member_count: 3, bbox_um: [60, 380, 380, 830], max_manhattan_span_um: 415, dispersed_warning: false },
@@ -529,43 +534,134 @@ function buildDemoScene(isTop: boolean, blockName: string, fpVer: string): Floor
   return sub
 }
 
-/** Synthetic std-cell placement histograms (32×32 tiles, cells never under macros) so demo contours look realistic. */
+/** Synthetic std-cell placement histograms (64×64 absolute area occupancy + quantized cell samples). */
 const DEMO_MODULE_BLOBS: Record<string, [number, number, number, number, number][]> = {
-  u_l1: [[300, 520, 90, 120, 1], [420, 720, 60, 70, 0.7], [250, 860, 120, 30, 0.35]],
-  u_alu_cluster: [[610, 500, 150, 120, 1], [500, 370, 80, 60, 0.6], [760, 640, 70, 60, 0.5]],
-  u_tex: [[860, 520, 60, 130, 1], [900, 300, 70, 45, 0.55]],
-  u_warp: [[620, 200, 170, 55, 1], [820, 150, 70, 40, 0.6], [330, 160, 60, 50, 0.4]],
+  u_alu_cluster: [[610, 500, 125, 105, 1], [500, 385, 68, 52, 0.55], [755, 625, 60, 52, 0.45]],
+  u_tex: [[855, 520, 52, 105, 1], [895, 305, 58, 38, 0.5]],
+  u_l1: [[305, 520, 62, 85, 1], [415, 695, 45, 52, 0.62]],
+  u_warp: [[625, 195, 115, 40, 1], [810, 155, 50, 32, 0.55]],
+  u_csr_if: [[290, 265, 22, 20, 1], [332, 232, 16, 15, 0.5]],
+}
+
+function encodeDemoSamplePoints(points: [number, number][], dieBbox: [number, number, number, number]): string {
+  const [x0, y0, x1, y1] = dieBbox
+  const invX = 65535 / Math.max(x1 - x0, 1e-6)
+  const invY = 65535 / Math.max(y1 - y0, 1e-6)
+  const bytes = new Uint8Array(points.length * 4)
+  for (let i = 0; i < points.length; i++) {
+    const qx = Math.max(0, Math.min(65535, Math.round((points[i][0] - x0) * invX)))
+    const qy = Math.max(0, Math.min(65535, Math.round((points[i][1] - y0) * invY)))
+    const o = i * 4
+    bytes[o] = qx & 0xff
+    bytes[o + 1] = (qx >> 8) & 0xff
+    bytes[o + 2] = qy & 0xff
+    bytes[o + 3] = (qy >> 8) & 0xff
+  }
+  let bin = ''
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+  return typeof btoa === 'function' ? btoa(bin) : ''
 }
 
 function withDemoModuleBins(scene: FloorplanScene): ModuleRegionSummary[] {
   const [x0, y0, x1, y1] = scene.die_bbox
-  const g = 32
-  const tw = (x1 - x0) / g, th = (y1 - y0) / g
+  const g = 64
+  const tw = (x1 - x0) / g
+  const th = (y1 - y0) / g
+  const tileArea = tw * th
   const blocked = (cx: number, cy: number) => scene.macros.some(m => {
     const [ow, oh] = orientedSize(m.width, m.height, m.orient)
     const [hl, hb, hr, ht] = m.halo_um
     return cx > m.llx - hl && cx < m.llx + ow + hr && cy > m.lly - hb && cy < m.lly + oh + ht
   })
-  return scene.module_regions.map(mr => {
+  return scene.module_regions.map((mr, mIdx) => {
     const blobs = DEMO_MODULE_BLOBS[mr.hier_path]
     if (!blobs) return mr
-    const raw: number[] = []
+    const raw = new Float64Array(g * g)
+    let rawSum = 0
     for (let gy = 0; gy < g; gy++) {
       for (let gx = 0; gx < g; gx++) {
-        const cx = x0 + (gx + 0.5) * tw, cy = y0 + (gy + 0.5) * th
+        const cx = x0 + (gx + 0.5) * tw
+        const cy = y0 + (gy + 0.5) * th
+        if (blocked(cx, cy)) continue
         let v = 0
-        for (const [bx, by, sx, sy, w] of blobs) v += w * Math.exp(-(((cx - bx) / sx) ** 2 + ((cy - by) / sy) ** 2) / 2)
+        for (const [bx, by, sx, sy, w] of blobs) {
+          const d2 = ((cx - bx) / sx) ** 2 + ((cy - by) / sy) ** 2
+          if (d2 < 14) v += w * Math.exp(-d2 / 2)
+        }
+        if (v < 0.02) continue
         const noise = Math.sin((gx + 1) * 12.9898 + (gy + 1) * 78.233 + mr.hier_path.length) * 43758.5453
-        raw.push(blocked(cx, cy) ? 0 : v * (0.8 + 0.4 * (noise - Math.floor(noise))))
+        const val = v * (0.82 + 0.36 * (noise - Math.floor(noise)))
+        raw[gy * g + gx] = val
+        rawSum += val
       }
     }
-    const peak = Math.max(...raw, 1e-9)
+    if (!(rawSum > 0)) return mr
+
+    // Normalize tile areas so sum(tile_area_i) matches mr.area_um2 (capped at 88% physical utilization)
+    const areaPerUnit = mr.area_um2 / rawSum
+    const ranked: [number, number, number][] = []
+    const cdfTiles: { gx: number; gy: number; cum: number }[] = []
+    let cum = 0
+    for (let idx = 0; idx < raw.length; idx++) {
+      const v = raw[idx]
+      if (!(v > 0)) continue
+      const tileModArea = Math.min(tileArea * 0.88, v * areaPerUnit)
+      const permille = Math.min(1000, Math.max(1, Math.round((tileModArea / tileArea) * 1000)))
+      const gx = idx % g
+      const gy = Math.floor(idx / g)
+      ranked.push([gx, gy, permille])
+      cum += tileModArea
+      cdfTiles.push({ gx, gy, cum })
+    }
+    ranked.sort((a, b) => b[2] - a[2])
     const bins: [number, number, number][] = []
-    raw.forEach((v, idx) => {
-      const pct = Math.round((v / peak) * 100)
-      if (pct >= 5 && bins.length < 512) bins.push([idx % g, Math.floor(idx / g), pct])
-    })
-    return { ...mr, bins }
+    for (const item of ranked.slice(0, 2048)) {
+      if (item[2] < 3 && bins.length >= 64) break
+      bins.push(item)
+    }
+
+    // Generate deterministic spatially-stratified cell sample points (100% for <= 1,200 cells)
+    const targetPts = Math.min(mr.cell_count, 1200)
+    const pts: [number, number][] = []
+    let seed = (mIdx + 1) * 2654435761 + mr.hier_path.length * 1013904223
+    const nextRand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed / 4294967296
+    }
+    if (cum > 0 && cdfTiles.length > 0) {
+      for (let i = 0; i < targetPts; i++) {
+        const u = ((i + nextRand()) / targetPts) * cum
+        let lo = 0
+        let hi = cdfTiles.length - 1
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1
+          if (cdfTiles[mid].cum < u) lo = mid + 1
+          else hi = mid
+        }
+        const t = cdfTiles[lo]
+        let px = x0 + (t.gx + 0.5) * tw
+        let py = y0 + (t.gy + 0.5) * th
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const cx = x0 + (t.gx + nextRand()) * tw
+          const cy = y0 + (t.gy + nextRand()) * th
+          if (!blocked(cx, cy)) {
+            px = cx
+            py = cy
+            break
+          }
+        }
+        pts.push([px, py])
+      }
+    }
+    const sample_points_b64 = pts.length ? encodeDemoSamplePoints(pts, scene.die_bbox) : null
+    return {
+      ...mr,
+      bins,
+      bins_grid_size: g,
+      bin_metric: 'occ_permille',
+      sample_points_b64,
+      sample_point_count: pts.length,
+    }
   })
 }
 
@@ -612,6 +708,11 @@ function normalizeScene(raw: FloorplanScene | null | undefined): FloorplanScene 
       p10_y: toNum(mr.p10_y),
       p90_x: toNum(mr.p90_x),
       p90_y: toNum(mr.p90_y),
+      bins: (mr.bins || []).map(b => [toNum(b[0]), toNum(b[1]), toNum(b[2])] as [number, number, number]),
+      bins_grid_size: toNum(mr.bins_grid_size, 32),
+      bin_metric: mr.bin_metric === 'occ_permille' ? 'occ_permille' : 'rel_pct',
+      sample_points_b64: typeof mr.sample_points_b64 === 'string' ? mr.sample_points_b64 : null,
+      sample_point_count: toNum(mr.sample_point_count, 0),
     })),
     bist_summary: (raw.bist_summary || []).map(b => ({
       ...b,

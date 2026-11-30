@@ -134,7 +134,11 @@ class ModuleRegionSummary(BaseModel):
     p10_y: float
     p90_x: float
     p90_y: float
-    bins: list[tuple[int, int, int]] = Field(default_factory=list, max_length=1024)
+    bins: list[tuple[int, int, int]] = Field(default_factory=list, max_length=4096)
+    bins_grid_size: int = Field(default=32, ge=8, le=128)
+    bin_metric: Literal["rel_pct", "occ_permille"] = "rel_pct"
+    sample_points_b64: str | None = Field(default=None, max_length=16384)
+    sample_point_count: int = Field(default=0, ge=0, le=4096)
 
 
 class BistGroupSummary(BaseModel):

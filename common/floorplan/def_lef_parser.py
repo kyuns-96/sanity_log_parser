@@ -12,6 +12,8 @@ Optimizations for multi-GB DEF files (1.5 GB - 10+ GB):
 """
 from __future__ import annotations
 
+from array import array
+import base64
 import gzip
 import multiprocessing as mp
 import os
@@ -44,6 +46,9 @@ from .models import (
 CHUNK_BYTES = 16 * 1024 * 1024  # 16 MiB streaming chunks
 COMP_BLOCK_BYTES = 8 * 1024 * 1024  # 8 MiB semicolon-aligned component blocks
 PARALLEL_DEF_MIN_BYTES = 32 * 1024 * 1024  # Use fork workers for >= 32 MiB uncompressed DEF
+MODULE_TILE_GRID = 64  # 64x64 absolute area occupancy grid per std-cell hierarchy module
+MODULE_TILE_COUNT = MODULE_TILE_GRID * MODULE_TILE_GRID
+MAX_MOD_SAMPLES = 1200  # Keep 100% of cells for <= 1,200-cell modules; uniform reservoir for larger modules
 
 _COMMENT_B_RE = re.compile(rb"#[^\n]*")
 _COMP_PLACE_B_RE = re.compile(rb"\+\s*(FIXED|PLACED|COVER)\s*\(\s*([+-]?\d+)\s+([+-]?\d+)\s*\)\s*(\S+)", re.IGNORECASE)
@@ -242,20 +247,38 @@ class _FastModAcc:
         self.sum_iy = 0
         self.ixs: list[int] = []
         self.iys: list[int] = []
-        self.tiles: list[int] = [0] * 1024
+        self.tiles: list[float] = [0.0] * MODULE_TILE_COUNT
 
     def merge_from(self, other: "_FastModAcc") -> None:
-        self.count += other.count
+        n1 = self.count
+        n2 = other.count
+        total = n1 + n2
+        self.count = total
         self.area += other.area
         self.sum_ix += other.sum_ix
         self.sum_iy += other.sum_iy
-        if len(self.ixs) < 2048:
-            room = 2048 - len(self.ixs)
-            self.ixs.extend(other.ixs[:room])
-            self.iys.extend(other.iys[:room])
+        if total <= MAX_MOD_SAMPLES:
+            self.ixs.extend(other.ixs)
+            self.iys.extend(other.iys)
+        elif other.ixs:
+            target1 = min(len(self.ixs), max(1, int(round(MAX_MOD_SAMPLES * (n1 / total))))) if n1 > 0 else 0
+            target2 = min(len(other.ixs), MAX_MOD_SAMPLES - target1)
+            if target1 + target2 < MAX_MOD_SAMPLES and len(self.ixs) > target1:
+                target1 = min(len(self.ixs), MAX_MOD_SAMPLES - target2)
+            if target1 < len(self.ixs):
+                step1 = len(self.ixs) / target1 if target1 > 0 else 1.0
+                self.ixs = [self.ixs[int(i * step1)] for i in range(target1)]
+                self.iys = [self.iys[int(i * step1)] for i in range(target1)]
+            if target2 < len(other.ixs):
+                step2 = len(other.ixs) / target2 if target2 > 0 else 1.0
+                self.ixs.extend(other.ixs[int(i * step2)] for i in range(target2))
+                self.iys.extend(other.iys[int(i * step2)] for i in range(target2))
+            else:
+                self.ixs.extend(other.ixs)
+                self.iys.extend(other.iys)
         t_self = self.tiles
         t_other = other.tiles
-        for idx in range(1024):
+        for idx in range(MODULE_TILE_COUNT):
             v = t_other[idx]
             if v:
                 t_self[idx] += v
@@ -455,20 +478,26 @@ def _process_components_block(
                 acc.area += c_area
                 acc.sum_ix += ix
                 acc.sum_iy += iy
-                if (cnt <= 512 or (cnt & 63) == 0) and len(acc.ixs) < 2048:
+                if cnt <= MAX_MOD_SAMPLES:
                     acc.ixs.append(ix)
                     acc.iys.append(iy)
+                else:
+                    h = (cnt * 2654435761) & 0xFFFFFFFF
+                    r = ((h ^ (h >> 16)) * cnt) >> 32
+                    if r < MAX_MOD_SAMPLES:
+                        acc.ixs[r] = ix
+                        acc.iys[r] = iy
                 tx = int((ix - die_x0_i) * inv_span_x_tile)
                 if tx < 0:
                     tx = 0
-                elif tx > 31:
-                    tx = 31
+                elif tx > 63:
+                    tx = 63
                 ty = int((iy - die_y0_i) * inv_span_y_tile)
                 if ty < 0:
                     ty = 0
-                elif ty > 31:
-                    ty = 31
-                acc.tiles[(ty << 5) | tx] += 1
+                elif ty > 63:
+                    ty = 63
+                acc.tiles[(ty << 6) | tx] += c_area
             continue
 
         # === COLD PATH: Hard Macro (SRAM / IP / Custom Macro / Sub-block) ===
@@ -868,8 +897,8 @@ def parse_def_to_scene(
             int(round(y0 * dbu)),
             grid_size / dx_i,
             grid_size / dy_i,
-            32.0 / dx_i,
-            32.0 / dy_i,
+            float(MODULE_TILE_GRID) / dx_i,
+            float(MODULE_TILE_GRID) / dy_i,
         )
 
     # State machine over 16 MiB raw byte chunks
@@ -1212,6 +1241,9 @@ def parse_def_to_scene(
             cleaned_mods[pk_str] = acc
 
     inv_dbu = 1.0 / dbu
+    mod_tile_area = max(((x1 - x0) / MODULE_TILE_GRID) * ((y1 - y0) / MODULE_TILE_GRID), 1e-6)
+    inv_span_x_q = 65535.0 / max(x1 - x0, 1e-6)
+    inv_span_y_q = 65535.0 / max(y1 - y0, 1e-6)
     sorted_mods = sorted(cleaned_mods.items(), key=lambda kv: kv[1].area, reverse=True)[:250]
     module_regions: list[ModuleRegionSummary] = []
     for path_key, acc in sorted_mods:
@@ -1222,13 +1254,26 @@ def parse_def_to_scene(
         p90_x = sxs[min(n - 1, int(n * 0.9))] * inv_dbu
         p10_y = sys_[int(n * 0.1)] * inv_dbu
         p90_y = sys_[min(n - 1, int(n * 0.9))] * inv_dbu
-        max_tile = max(acc.tiles) if acc.tiles else 1
-        max_tile = max(max_tile, 1)
-        bins = [
-            (t_idx & 31, t_idx >> 5, max(1, int(round(cnt / max_tile * 100))))
-            for t_idx, cnt in enumerate(acc.tiles)
-            if cnt > 0 and (cnt / max_tile) >= 0.05
-        ][:512]
+        ranked_tiles = sorted(
+            ((t_idx, area_val) for t_idx, area_val in enumerate(acc.tiles) if area_val > 0.0),
+            key=lambda kv: kv[1],
+            reverse=True,
+        )
+        bins: list[tuple[int, int, int]] = []
+        for t_idx, area_val in ranked_tiles[:2048]:
+            permille = min(1000, max(1, int(round((area_val / mod_tile_area) * 1000.0))))
+            if permille < 3 and len(bins) >= 64:
+                break
+            bins.append((t_idx & 63, t_idx >> 6, permille))
+        pts_buf = array("H")
+        for px_i, py_i in zip(acc.ixs, acc.iys):
+            qx = int(round((px_i * inv_dbu - x0) * inv_span_x_q))
+            qy = int(round((py_i * inv_dbu - y0) * inv_span_y_q))
+            pts_buf.append(0 if qx < 0 else (65535 if qx > 65535 else qx))
+            pts_buf.append(0 if qy < 0 else (65535 if qy > 65535 else qy))
+        if sys.byteorder != "little":
+            pts_buf.byteswap()
+        sample_points_b64 = base64.b64encode(pts_buf.tobytes()).decode("ascii") if pts_buf else None
         module_regions.append(
             ModuleRegionSummary(
                 hier_path=path_key,
@@ -1241,6 +1286,10 @@ def parse_def_to_scene(
                 p90_x=round(p90_x, 2),
                 p90_y=round(p90_y, 2),
                 bins=bins,
+                bins_grid_size=MODULE_TILE_GRID,
+                bin_metric="occ_permille",
+                sample_points_b64=sample_points_b64,
+                sample_point_count=len(acc.ixs),
             )
         )
 

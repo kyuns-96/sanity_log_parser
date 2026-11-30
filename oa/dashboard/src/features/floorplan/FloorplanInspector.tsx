@@ -653,7 +653,7 @@ export function FloorplanInspector({
                     >
                       <span className="fp-mod-name">
                         <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
-                        <strong>{mr.hier_path}</strong> <small>{mr.cell_count.toLocaleString()} cells</small>
+                        <strong>{mr.hier_path}</strong> <small>{mr.cell_count.toLocaleString()} cells · {mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : Math.round(mr.area_um2)} µm²</small>
                       </span>
                       <code>중심 ({mr.cx}, {mr.cy})</code>
                     </button>
