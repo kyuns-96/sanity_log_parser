@@ -512,7 +512,6 @@
 .fp-mg-moves code { font-family: var(--font-mono); color: var(--ink); }
 .fp-mg-moves strong { color: var(--accent); font-weight: 600; }
 
-
 /* ── CTS · Clock Tree Analyzer Overlay, HUD, Inspector & Collapsible Dock ── */
 .fp-cts-gl-canvas { z-index: 4; pointer-events: none; }
 
@@ -935,3 +934,19 @@
 .fp-cts-macro-row code { font-size: 10.5px; color: var(--ink); }
 .fp-cts-macro-row span { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--text-muted); }
 .fp-pill.is-danger { background: #fee2e2; color: #b91c1c; border-color: #fca5a5; }
+
+/* Custom Floorplan views & screenshot-first Confluence composer */
+.fp-toolbar-add-view-btn { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border: 1px solid var(--accent-line); border-radius: 7px; background: var(--accent-soft); color: var(--accent); font-size: var(--text-caption); font-weight: 600; cursor: pointer; white-space: nowrap; }
+.fp-toolbar-add-view-btn:hover { background: var(--accent); color: var(--primary-foreground); }
+.fp-toolbar-add-view-btn:hover .fp-menu-count { background: rgba(255, 255, 255, 0.22); color: inherit; }
+.fp-custom-views-box { display: flex; flex-direction: column; gap: 6px; padding: 8px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--card); }
+.fp-custom-views-box.is-active { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.fp-custom-shot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.fp-custom-shot-card { display: flex; flex-direction: column; gap: 6px; padding: 7px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-soft); }
+.fp-custom-shot-img { aspect-ratio: 16 / 10; border: 1px solid var(--line-soft); border-radius: 6px; overflow: hidden; background: var(--fp-paper); display: flex; align-items: center; justify-content: center; }
+.fp-custom-shot-img img { width: 100%; height: 100%; object-fit: contain; display: block; background: #fff; }
+.fp-custom-shot-foot { display: flex; align-items: center; gap: 5px; }
+.fp-custom-shot-foot input[type="text"] { flex: 1; min-width: 0; height: 26px; padding: 0 7px; font-size: var(--text-caption); }
+.fp-chk-thumb.is-wide { width: 148px; height: 92px; }
+.fp-chk-thumb.is-wide img { object-fit: contain; background: #fff; }
+.fp-scope-switch button { display: inline-flex; align-items: center; gap: 4px; }

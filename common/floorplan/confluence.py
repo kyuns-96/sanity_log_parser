@@ -147,68 +147,89 @@ def build_confluence_storage_xhtml(
     active_instances: list[dict[str, Any]] | None = None,
     memory_groups: list[dict[str, Any]] | None = None,
     cts_clocks_summary: list[dict[str, Any]] | None = None,
+    screenshot_layout: str = "grid",
 ) -> str:
     """Build modern Confluence Storage Format XHTML pre-referencing exact attachment filenames.
 
-    Pre-referencing `<ac:image><ri:attachment ri:filename="..."/></ac:image>` inside the initial
-    `POST /rest/api/content` body allows subsequent `POST .../child/attachment` calls to populate
-    all images without ever needing `PUT` (update) or `GET` (read) permissions!
+    Screenshot-first layout: displays user-added Floorplan views and checklist Floorplan screenshots
+    immediately above the fold (2-column at-a-glance grid or full-width 1-column stack) without
+    burying screenshots under text summary tables.
     """
     scope_label = "TOP (Full-chip)" if is_top else f"Sub-block ({block_name})"
+    use_grid = screenshot_layout != "stack"
     included_checklist = [row for row in checklist_rows if row.get("include_in_export", True) is not False]
+    chk_att_map = checklist_attachments or {}
+    ahb_rows = list(ahb_sram_rows or [])
+    total_shots = len(attachment_specs) + sum(
+        len(chk_att_map.get(str(row.get("item_id") or row.get("id") or "")) or [])
+        for row in included_checklist
+    )
+
     verdict_counts = {"PASS": 0, "WARN": 0, "ACTION": 0, "N/A": 0, "PENDING": 0}
     for row in included_checklist:
         vv = str(row.get("verdict") or "PENDING").upper()
         verdict_counts[vv if vv in verdict_counts else "PENDING"] += 1
 
+    # Compact header bar so Floorplan screenshots are immediately visible on the first screen
+    ver_str = f"<strong>{escape(fp_ver)}</strong>" + (f" (이전: {escape(prev_fp_ver)})" if prev_fp_ver else "")
+    if linked_net_ver:
+        ver_str += f" · <code>{escape(str(linked_net_ver))}</code>"
+    die_meta = ""
+    if scene_stats and scene_stats.get("die_width_um") is not None and scene_stats.get("die_height_um") is not None:
+        die_meta = f" · Die {_fmt_val(scene_stats.get('die_width_um'))}×{_fmt_val(scene_stats.get('die_height_um'))} µm"
+
     out = [
-        f"<p><strong>Design Atlas Floorplan Review</strong> · 게시 회차 <code>Rev.{publish_rev}</code> · {escape(published_at_display)}</p>",
-        "<table><tbody>",
-        f"<tr><th>Project</th><td><strong>{escape(project_name)}</strong></td><th>대상</th><td>{escape(scope_label)}</td></tr>",
-        f"<tr><th>Floorplan 버전</th><td><strong>{escape(fp_ver)}</strong>"
-        + (f" (이전: {escape(prev_fp_ver)})" if prev_fp_ver else "")
-        + f"</td><th>연결 NET_VER</th><td>{_fmt_val(linked_net_ver)}</td></tr>",
-        f"<tr><th>종합 판정</th><td>{_status_macro_xhtml(overall_verdict)}</td><th>검토자</th><td>{escape(reviewer)}</td></tr>",
+        f"<p><strong>Design Atlas Floorplan Review</strong> · <code>Rev.{publish_rev}</code> · {escape(published_at_display)}"
+        + (f' · <a href="{escape(dashboard_link)}">Design Atlas 열기</a>' if dashboard_link else "")
+        + "</p>",
+        '<table class="fp-meta-tbl"><tbody>',
+        f"<tr><th>Project / 대상</th><td><strong>{escape(project_name)}</strong> / {escape(scope_label)}{die_meta}</td>"
+        f"<th>Floorplan 버전</th><td>{ver_str}</td>"
+        f"<th>종합 판정</th><td>{_status_macro_xhtml(overall_verdict)}</td></tr>",
+        f"<tr><th>검토자</th><td>{escape(reviewer)}</td>"
+        f"<th>첨부 스크린샷</th><td><strong>{total_shots}장</strong></td>"
+        f"<th>체크리스트</th><td>"
+        + (
+            f"PASS <strong>{verdict_counts['PASS']}</strong> · WARN <strong>{verdict_counts['WARN']}</strong> · "
+            f"ACTION <strong>{verdict_counts['ACTION']}</strong> · 미검토 {verdict_counts['PENDING']}"
+            if included_checklist
+            else "—"
+        )
+        + "</td></tr>",
+        "</tbody></table>",
     ]
-    if scene_stats:
-        dw = scene_stats.get("die_width_um")
-        dh = scene_stats.get("die_height_um")
-        die_str = f"{_fmt_val(dw)} × {_fmt_val(dh)} µm" if dw is not None and dh is not None else "—"
-        mac_cnt = scene_stats.get("macro_count")
-        sram_cnt = scene_stats.get("sram_count")
-        std_cnt = scene_stats.get("std_cell_count")
-        ign_cnt = scene_stats.get("ignored_cell_count")
-        cell_parts = []
-        if std_cnt is not None:
-            cell_parts.append(f"Std-cell {_fmt_val(std_cnt)}")
-        if ign_cnt:
-            cell_parts.append(f"제외(Filler 등) {_fmt_val(ign_cnt)}")
-        mac_str = f"Hard Macro {_fmt_val(mac_cnt)}" + (f" (SRAM {_fmt_val(sram_cnt)})" if sram_cnt is not None else "")
-        out.append(
-            f"<tr><th>Die 크기</th><td>{die_str}</td><th>배치 규모</th><td>{mac_str}"
-            + (f" · {' / '.join(cell_parts)}" if cell_parts else "")
-            + "</td></tr>"
-        )
-    if included_checklist:
-        out.append(
-            "<tr><th>체크리스트 현황</th><td colspan=\"3\">"
-            f"총 <strong>{len(included_checklist)}</strong>개 항목 — "
-            f"PASS <strong>{verdict_counts['PASS']}</strong> · "
-            f"WARN <strong>{verdict_counts['WARN']}</strong> · "
-            f"ACTION <strong>{verdict_counts['ACTION']}</strong> · "
-            f"N/A {verdict_counts['N/A']} · "
-            f"미검토 {verdict_counts['PENDING']}</td></tr>"
-        )
-    if dashboard_link:
-        out.append(f'<tr><th>Design Atlas 링크</th><td colspan="3"><a href="{escape(dashboard_link)}">{escape(dashboard_link)}</a></td></tr>')
-    out.append("</tbody></table>")
 
     if summary_note.strip():
         out.append(_info_panel_xhtml("종합 검토 의견", f"<p>{_multiline_html(summary_note.strip())}</p>"))
 
-    # 1. Checklist Review Summary + Detailed Per-Item Confluence Sections
-    chk_att_map = checklist_attachments or {}
-    ahb_rows = list(ahb_sram_rows or [])
+    def _img_block(fname: str, cap: str, width: int) -> str:
+        return (
+            f'<p class="fp-shot-cap"><strong>{escape(cap)}</strong></p>'
+            f'<p><ac:image ac:width="{width}"><ri:attachment ri:filename="{escape(fname)}"/></ac:image></p>'
+        )
+
+    def _render_shot_pairs(shots: list[tuple[str, str]]) -> list[str]:
+        if not shots:
+            return []
+        if not use_grid or len(shots) == 1:
+            return [_img_block(fn, cap, 920) for fn, cap in shots]
+        rows_html = ['<table class="fp-shot-grid"><tbody>']
+        for i in range(0, len(shots), 2):
+            left = shots[i]
+            right = shots[i + 1] if i + 1 < len(shots) else None
+            if right is None:
+                rows_html.append(
+                    f'<tr><td colspan="2" style="width:100%;vertical-align:top;">{_img_block(left[0], left[1], 920)}</td></tr>'
+                )
+            else:
+                rows_html.append(
+                    "<tr>"
+                    f'<td style="width:50%;vertical-align:top;">{_img_block(left[0], left[1], 520)}</td>'
+                    f'<td style="width:50%;vertical-align:top;">{_img_block(right[0], right[1], 520)}</td>'
+                    "</tr>"
+                )
+        rows_html.append("</tbody></table>")
+        return rows_html
 
     def _ahb_table_xhtml(rows: list[dict[str, Any]]) -> list[str]:
         if not rows:
@@ -233,73 +254,88 @@ def build_confluence_storage_xhtml(
         tbl.append("</tbody></table>")
         return tbl
 
+    sec_no = 1
+
+    # 1. User-added Floorplan View Screenshots (FRONT AND CENTER, immediately visible above the fold)
+    if attachment_specs:
+        out.append(f"<h2>{sec_no}. Floorplan 추가 뷰 스크린샷 ({len(attachment_specs)}장)</h2>")
+        sec_no += 1
+        out.extend(_render_shot_pairs(attachment_specs))
+
+    # 2. Checklist Floorplan Screenshots (directly visual, no redundant text-only pre-table hiding images)
     ahb_rendered_in_item = False
     if included_checklist:
-        out.append("<h2>1. 체크리스트 기반 Floorplan 검토 결과</h2>")
-        out.append("<table><thead><tr><th>#</th><th>확인 항목</th><th>판정</th><th>작성 코멘트 / 근거</th><th>첨부 도면</th></tr></thead><tbody>")
+        out.append(f"<h2>{sec_no}. 체크리스트별 Floorplan 스크린샷</h2>")
+        sec_no += 1
+
+        def _render_compact_card_cell(idx: int, row: dict[str, Any], img_width: int = 520) -> str:
+            item_id = str(row.get("item_id") or row.get("id") or "")
+            verdict = str(row.get("verdict") or "PENDING")
+            comment_txt = str(row.get("comment") or "").strip()
+            item_atts = chk_att_map.get(item_id) or []
+            parts = [
+                f'<p class="fp-chk-card-head"><strong>{idx}. {escape(str(row.get("title") or ""))}</strong> {_status_macro_xhtml(verdict)}</p>'
+            ]
+            if comment_txt:
+                parts.append(f'<p class="fp-chk-comment">{_multiline_html(comment_txt)}</p>')
+            if item_atts:
+                fn, cap = item_atts[0]
+                parts.append(_img_block(fn, cap, img_width))
+            return "".join(parts)
+
+        pending_grid_cards: list[tuple[int, dict[str, Any]]] = []
+
+        def _flush_grid_cards() -> None:
+            if not pending_grid_cards:
+                return
+            out.append('<table class="fp-shot-grid"><tbody>')
+            for i in range(0, len(pending_grid_cards), 2):
+                l_idx, l_row = pending_grid_cards[i]
+                r_pair = pending_grid_cards[i + 1] if i + 1 < len(pending_grid_cards) else None
+                if r_pair is None:
+                    out.append(
+                        f'<tr><td colspan="2" style="width:100%;vertical-align:top;">{_render_compact_card_cell(l_idx, l_row, 920)}</td></tr>'
+                    )
+                else:
+                    out.append(
+                        "<tr>"
+                        f'<td style="width:50%;vertical-align:top;">{_render_compact_card_cell(l_idx, l_row, 520)}</td>'
+                        f'<td style="width:50%;vertical-align:top;">{_render_compact_card_cell(r_pair[0], r_pair[1], 520)}</td>'
+                        "</tr>"
+                    )
+            out.append("</tbody></table>")
+            pending_grid_cards.clear()
+
         for idx, row in enumerate(included_checklist, start=1):
             item_id = str(row.get("item_id") or row.get("id") or "")
-            item_atts = chk_att_map.get(item_id) or []
+            verdict = str(row.get("verdict") or "PENDING")
             comment_txt = str(row.get("comment") or "").strip()
-            att_label = f"{len(item_atts)}장" if item_atts else "—"
-            extra_tag = ""
-            if item_id == "chk_async_ahb_sram":
-                extra_tag = f"<br/><span style=\"color:#1d4ed8;font-size:12px;\">AHB SRAM Memory List: {len(ahb_rows)}개</span>"
-            out.append(
-                f"<tr><td><strong>{idx}</strong></td>"
-                f"<td><strong>{escape(str(row.get('title') or ''))}</strong>"
-                + (f"<br/><span style=\"color:#64748b;font-size:12px;\">{escape(str(row.get('description')))}</span>" if row.get("description") else "")
-                + extra_tag
-                + "</td>"
-                f"<td>{_status_macro_xhtml(str(row.get('verdict') or 'PENDING'))}</td>"
-                f"<td>{_multiline_html(comment_txt) if comment_txt else '—'}</td>"
-                f"<td>{att_label}</td></tr>"
-            )
-        out.append("</tbody></table>")
+            item_atts = chk_att_map.get(item_id) or []
+            is_wide = (item_id == "chk_async_ahb_sram") or (len(item_atts) >= 2) or (not use_grid)
 
-        detailed_items = [
-            (idx, row)
-            for idx, row in enumerate(included_checklist, start=1)
-            if str(row.get("comment") or "").strip()
-            or (chk_att_map.get(str(row.get("item_id") or row.get("id") or "")))
-            or (str(row.get("item_id") or row.get("id") or "") == "chk_async_ahb_sram" and ahb_rows)
-        ]
-        if detailed_items:
-            out.append("<h3>항목별 상세 검토 및 첨부 도면</h3>")
-            for idx, row in detailed_items:
-                item_id = str(row.get("item_id") or row.get("id") or "")
-                verdict = str(row.get("verdict") or "PENDING")
-                comment_txt = str(row.get("comment") or "").strip()
-                item_atts = chk_att_map.get(item_id) or []
-                out.append(f"<h4>1.{idx}. {escape(str(row.get('title') or ''))} {_status_macro_xhtml(verdict)}</h4>")
-                if row.get("description"):
-                    out.append(f'<p style="color:#475569;font-size:13px;"><em>확인 기준: {escape(str(row.get("description")))}</em></p>')
-                if comment_txt:
-                    out.append(f"<p>{_multiline_html(comment_txt)}</p>")
-                if item_id == "chk_async_ahb_sram":
-                    out.extend(_ahb_table_xhtml(ahb_rows))
-                    ahb_rendered_in_item = True
-                for fname, cap in item_atts:
-                    out.append(
-                        f"<p><strong>{escape(cap)}</strong></p>"
-                        f'<p><ac:image ac:width="920"><ri:attachment ri:filename="{escape(fname)}"/></ac:image></p>'
-                    )
+            if not is_wide:
+                pending_grid_cards.append((idx, row))
+                continue
+
+            _flush_grid_cards()
+            out.append(f"<h3>{idx}. {escape(str(row.get('title') or ''))} {_status_macro_xhtml(verdict)}</h3>")
+            if comment_txt:
+                out.append(f"<p>{_multiline_html(comment_txt)}</p>")
+            if item_id == "chk_async_ahb_sram":
+                out.extend(_ahb_table_xhtml(ahb_rows))
+                ahb_rendered_in_item = True
+            if item_atts:
+                out.extend(_render_shot_pairs(item_atts))
+
+        _flush_grid_cards()
 
     if ahb_rows and not ahb_rendered_in_item:
         out.extend(_ahb_table_xhtml(ahb_rows))
 
-    # 2. Main Floorplan Snapshots (Live Cell View / Overview / BIST / Data-path / Proposal)
-    if attachment_specs:
-        out.append("<h2>2. Floorplan 도면 스냅샷</h2>")
-        for fname, caption in attachment_specs:
-            out.append(
-                f"<h4>{escape(caption)}</h4>"
-                f'<p><ac:image ac:width="920"><ri:attachment ri:filename="{escape(fname)}"/></ac:image></p>'
-            )
-
-    # 3. Active Instance Placement Summary (from live Cell View / Instance coloring)
+    # Optional supplementary tables (only rendered when explicitly opted in)
     if active_instances:
-        out.append("<h2>3. 표시 Instance 물리 배치 요약</h2>")
+        out.append(f"<h2>{sec_no}. 표시 Instance 물리 배치 요약</h2>")
+        sec_no += 1
         out.append("<table><thead><tr><th>Instance 경로</th><th>Std-cell 수</th><th>셀 면적 (µm²)</th><th>소속 Hard Macro</th></tr></thead><tbody>")
         for inst in active_instances[:40]:
             col = _safe_hex_color(inst.get("color"))
@@ -312,9 +348,9 @@ def build_confluence_storage_xhtml(
             )
         out.append("</tbody></table>")
 
-    # 3b. CTS / Clock Tree QoR Summary
     if cts_clocks_summary:
-        out.append("<h2>CTS · Clock Tree QoR 요약</h2>")
+        out.append(f"<h2>{sec_no}. CTS · Clock Tree QoR 요약</h2>")
+        sec_no += 1
         out.append(
             "<table><thead><tr><th>Clock</th><th>Sink 수</th><th>Clock Cell</th><th>Depth (Min~Max)</th>"
             "<th>Latency (Min~Max ps)</th><th>Global Skew (ps)</th><th>Max Slew (ps)</th><th>Bound 이탈</th></tr></thead><tbody>"
@@ -337,13 +373,12 @@ def build_confluence_storage_xhtml(
             )
         out.append("</tbody></table>")
 
-    # 4. Quantitative metrics (Area, Vth/LVT, Drive Strength)
     if metrics:
         area_m = metrics.get("area") or {}
         vth_m = metrics.get("vth") or {}
         drv_m = metrics.get("drive") or {}
         out.extend([
-            "<h2>4. 물리 지표 요약 (Area · LVT Ratio · Drive Strength)</h2>",
+            f"<h2>{sec_no}. 물리 지표 요약 (Area · LVT Ratio · Drive Strength)</h2>",
             "<table><thead><tr><th>분류</th><th>주요 지표</th><th>수치</th></tr></thead><tbody>",
             "<tr><td><strong>Area</strong></td><td>Total / Logic / SRAM / CTS(%)</td><td>"
             f"Total {_fmt_val(area_m.get('total_area'))} · Logic {_fmt_val(area_m.get('logic_area'))} · "
@@ -358,6 +393,7 @@ def build_confluence_storage_xhtml(
             f"D4+ {_fmt_val(drv_m.get('drv_d4_plus_pct'), '%')}</td></tr>",
             "</tbody></table>",
         ])
+        sec_no += 1
         if metrics_instances:
             top_insts = [it for it in metrics_instances if it.get("depth", 1) == 1][:10] or metrics_instances[:10]
             if top_insts:
@@ -381,9 +417,9 @@ def build_confluence_storage_xhtml(
                     )
                 out.append("</tbody></table>")
 
-    # 5. Memory BIST & Data Memory Groups
     if bist_summary or memory_groups:
-        out.append("<h2>5. Memory BIST · Data Memory 그룹 배치 요약</h2>")
+        out.append(f"<h2>{sec_no}. Memory BIST · Data Memory 그룹 배치 요약</h2>")
+        sec_no += 1
     if bist_summary:
         out.append("<h3>Memory BIST Group</h3>")
         out.append("<table><thead><tr><th>BIST Group</th><th>Controller</th><th>SRAM 수</th><th>최대 이격 거리 (µm)</th><th>상태</th></tr></thead><tbody>")
@@ -414,9 +450,9 @@ def build_confluence_storage_xhtml(
             )
         out.append("</tbody></table>")
 
-    # 6. Coordinate Review Pins
     if review_pins:
-        out.append("<h2>6. 도면 위치별 코멘트 (Review Pins)</h2>")
+        out.append(f"<h2>{sec_no}. 도면 위치별 코멘트 (Review Pins)</h2>")
+        sec_no += 1
         out.append("<table><thead><tr><th>#</th><th>구분</th><th>좌표 (µm)</th><th>제목 및 상세 의견</th><th>상태</th></tr></thead><tbody>")
         for pin in review_pins:
             out.append(
@@ -429,10 +465,9 @@ def build_confluence_storage_xhtml(
             )
         out.append("</tbody></table>")
 
-    # 7. Designer Placement Proposal
     if proposal_summary:
         out.extend([
-            "<h2>7. Designer Hard Macro 배치 제안안</h2>",
+            f"<h2>{sec_no}. Designer Hard Macro 배치 제안안</h2>",
             f"<p><strong>{escape(str(proposal_summary.get('title') or ''))}</strong> · "
             f"변경 매크로 {int(proposal_summary.get('changed_count') or 0)}개 · "
             f"경계 이탈 {int(proposal_summary.get('out_of_bounds_count') or 0)}건 · "
@@ -495,8 +530,7 @@ def build_standalone_review_html(
         embedded_fnames.add(fname)
         b64 = base64.b64encode(raw).decode("ascii")
         return (
-            f'<figure class="fp-fig"><img src="data:{escape(mime)};base64,{b64}" alt="{escape(fname)}" />'
-            f"<figcaption>{escape(fname)}</figcaption></figure>"
+            f'<figure class="fp-fig"><img src="data:{escape(mime)};base64,{b64}" alt="{escape(fname)}" title="{escape(fname)}" /></figure>'
         )
 
     def _replace_status(m: re.Match[str]) -> str:
@@ -531,22 +565,28 @@ def build_standalone_review_html(
 <meta charset="utf-8"/>
 <title>{escape(title)}</title>
 <style>
-body {{ font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", sans-serif; color:#0f172a; background:#ffffff; max-width:1180px; margin:20px auto; padding:0 22px 32px; line-height:1.55; font-size:14px; }}
-h1 {{ font-size:20px; border-bottom:2px solid #0f172a; padding-bottom:8px; margin:0 0 14px; }}
-h2 {{ font-size:16px; margin:26px 0 10px; color:#0f172a; border-left:3.5px solid #2563eb; padding-left:9px; }}
-h3 {{ font-size:14.5px; margin:18px 0 8px; color:#1e293b; }}
-h4 {{ font-size:13.5px; margin:14px 0 6px; color:#1e293b; display:flex; align-items:center; gap:8px; }}
-table {{ border-collapse:collapse; width:100%; margin:10px 0 18px; font-size:13px; }}
-th, td {{ border:1px solid #cbd5e1; padding:7px 11px; text-align:left; vertical-align:top; }}
-th {{ background:#f8fafc; font-weight:600; color:#334155; }}
+body {{ font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", sans-serif; color:#0f172a; background:#ffffff; max-width:1240px; margin:16px auto; padding:0 20px 32px; line-height:1.48; font-size:13.5px; }}
+h1 {{ font-size:19px; border-bottom:2px solid #0f172a; padding-bottom:6px; margin:0 0 10px; }}
+h2 {{ font-size:15.5px; margin:18px 0 8px; color:#0f172a; border-left:3.5px solid #2563eb; padding-left:9px; }}
+h3 {{ font-size:14px; margin:14px 0 6px; color:#1e293b; display:flex; align-items:center; gap:8px; }}
+h4 {{ font-size:13.5px; margin:12px 0 6px; color:#1e293b; display:flex; align-items:center; gap:8px; }}
+table {{ border-collapse:collapse; width:100%; margin:8px 0 14px; font-size:12.5px; }}
+th, td {{ border:1px solid #cbd5e1; padding:6px 9px; text-align:left; vertical-align:top; }}
+th {{ background:#f8fafc; font-weight:600; color:#334155; white-space:nowrap; }}
+table.fp-shot-grid {{ border-collapse:separate; border-spacing:10px; margin:6px -10px 14px; width:calc(100% + 20px); table-layout:fixed; }}
+table.fp-shot-grid td {{ border:1px solid #cbd5e1; border-radius:8px; background:#f8fafc; padding:10px; }}
+table.fp-shot-grid td:empty {{ border:none; background:transparent; }}
+.fp-chk-card-head {{ margin:0 0 5px; font-size:13px; display:flex; align-items:center; justify-content:space-between; gap:8px; }}
+.fp-chk-comment {{ margin:0 0 6px; font-size:12.5px; color:#334155; }}
+.fp-shot-cap {{ margin:0 0 6px; font-size:12.5px; color:#1e293b; }}
 code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background:#f1f5f9; padding:1px 5px; border-radius:4px; font-size:12px; }}
-.badge {{ display:inline-block; padding:2px 8px; border-radius:4px; font-weight:700; font-size:11.5px; white-space:nowrap; }}
-.info-box {{ margin:14px 0 18px; padding:12px 14px; border:1px solid #bfdbfe; border-left:4px solid #2563eb; border-radius:6px; background:#eff6ff; }}
-.info-box strong {{ display:block; margin-bottom:4px; color:#1e3a8a; font-size:13.5px; }}
+.badge {{ display:inline-block; padding:2px 8px; border-radius:4px; font-weight:700; font-size:11px; white-space:nowrap; }}
+.info-box {{ margin:10px 0 14px; padding:10px 13px; border:1px solid #bfdbfe; border-left:4px solid #2563eb; border-radius:6px; background:#eff6ff; }}
+.info-box strong {{ display:block; margin-bottom:3px; color:#1e3a8a; font-size:13px; }}
 .info-box p {{ margin:0; }}
-.fp-fig {{ margin:8px 0 18px; padding:10px; border:1px solid #cbd5e1; border-radius:8px; background:#f8fafc; }}
-.fp-fig img {{ display:block; max-width:100%; height:auto; border-radius:4px; background:#fff; }}
-.fp-fig figcaption {{ margin-top:6px; font-size:11.5px; color:#64748b; font-family:monospace; }}
+.fp-fig {{ margin:4px 0 8px; padding:6px; border:1px solid #e2e8f0; border-radius:6px; background:#fff; }}
+table.fp-shot-grid .fp-fig {{ margin:0; padding:4px; }}
+.fp-fig img {{ display:block; width:100%; height:auto; border-radius:4px; background:#fff; }}
 .svg-box {{ border:1px solid #cbd5e1; border-radius:8px; overflow:auto; padding:8px; background:#f8fafc; }}
 </style>
 </head>

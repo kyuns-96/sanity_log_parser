@@ -231,6 +231,8 @@ export interface ConfluencePublishOptions {
   include_memory_groups: boolean
   include_instances: boolean
   include_cts_summary?: boolean
+  include_pins: boolean
+  screenshot_layout: 'grid' | 'stack'
   proposal_id: string | null
   extra_artifact_ids: string[]
   title_suffix: string
@@ -249,6 +251,7 @@ export interface ConfluencePublishOptions {
     datapaths: DatapathFlow[]
     ahb_sram_list: AhbSramEntry[]
     checklist_views?: Record<string, ChecklistViewConfig[]>
+    custom_views?: ChecklistViewConfig[]
   } | null
   memory_groups_summary: ConfluenceMemoryGroupSummary[]
   active_instances_summary: ConfluenceInstanceSummary[]
@@ -426,6 +429,7 @@ export interface FloorplanVersionDetail {
     datapaths: DatapathFlow[]
     ahb_sram_list?: AhbSramEntry[]
     checklist_views?: Record<string, ChecklistViewConfig[]>
+    custom_views?: ChecklistViewConfig[]
   }
   carried_over: { prev_fp_ver?: string | null; pins: ReviewPin[]; checklist_issues: ChecklistVerdict[] }
   proposals: PlacementProposal[]
@@ -1523,28 +1527,55 @@ export async function floorplanRequest<T>(
         mainSnaps.push(rec)
       }
     }
-    if (body.include_overview !== false) atts.push({ filename: 'fp_01_overview.png', byte_length: 62400, comment: 'Floorplan Overview' })
-    if (body.include_bist !== false && !isTop && !chkSnapMap.has('chk_bist_group_mem')) {
+    if (body.include_overview === true) atts.push({ filename: 'fp_01_overview.png', byte_length: 62400, comment: 'Floorplan Overview' })
+    if (body.include_bist === true && !isTop && !chkSnapMap.has('chk_bist_group_mem')) {
       atts.push({ filename: 'fp_02_bist_groups.png', byte_length: 54800, comment: 'Memory BIST Groups' })
     }
 
+    const useGrid = body.screenshot_layout !== 'stack'
     const activeInsts = (Array.isArray(body.active_instances_summary) ? body.active_instances_summary : []) as ConfluenceInstanceSummary[]
     const memGroups = (Array.isArray(body.memory_groups_summary) ? body.memory_groups_summary : []) as ConfluenceMemoryGroupSummary[]
     const counts = { PASS: 0, WARN: 0, ACTION: 0, 'N/A': 0, PENDING: 0 }
     for (const r of mergedChecklist) counts[(r.verdict in counts ? r.verdict : 'PENDING') as keyof typeof counts]++
+    const totalShots = mainSnaps.length + mergedChecklist.reduce((sum, r) => sum + (chkSnapMap.get(r.item_id)?.length || 0), 0)
 
     const renderSection = (forHtml: boolean) => {
       const bOf = (v: string) => (forHtml ? badge(v).html : badge(v).xhtml)
-      const imgOf = (rec: { filename: string; caption: string; mime: string; b64: string }) =>
+      const imgOf = (rec: { filename: string; caption: string; mime: string; b64: string }, width = 920) =>
         forHtml
-          ? `<figure class="fp-fig"><img src="data:${rec.mime};base64,${rec.b64}" alt="${esc(rec.caption)}" /><figcaption>${esc(rec.caption)} (${esc(rec.filename)})</figcaption></figure>`
-          : `<p><strong>${esc(rec.caption)}</strong></p><p><ac:image ac:width="920"><ri:attachment ri:filename="${esc(rec.filename)}"/></ac:image></p>`
+          ? `<p class="fp-shot-cap"><strong>${esc(rec.caption)}</strong></p><figure class="fp-fig"><img src="data:${rec.mime};base64,${rec.b64}" alt="${esc(rec.caption)}" title="${esc(rec.filename)}" /></figure>`
+          : `<p class="fp-shot-cap"><strong>${esc(rec.caption)}</strong></p><p><ac:image ac:width="${width}"><ri:attachment ri:filename="${esc(rec.filename)}"/></ac:image></p>`
+
+      const renderShotPairs = (shots: { filename: string; caption: string; mime: string; b64: string }[]) => {
+        if (!shots.length) return []
+        if (!useGrid || shots.length === 1) return shots.map(s => imgOf(s, 920))
+        const rows: string[] = [`<table class="fp-shot-grid"><tbody>`]
+        for (let i = 0; i < shots.length; i += 2) {
+          const left = shots[i]
+          const right = shots[i + 1]
+          if (!right) {
+            rows.push(`<tr><td colspan="2" style="width:100%;vertical-align:top;">${imgOf(left, 920)}</td></tr>`)
+          } else {
+            rows.push(
+              `<tr><td style="width:50%;vertical-align:top;">${imgOf(left, 520)}</td>` +
+              `<td style="width:50%;vertical-align:top;">${imgOf(right, 520)}</td></tr>`,
+            )
+          }
+        }
+        rows.push(`</tbody></table>`)
+        return rows
+      }
+
+      const renderAhbTable = () => {
+        if (!ahbRows.length) return `<p style="color:#92400e;font-size:13px;"><em>※ AHB Bus Access 필요 SRAM Memory List 미등록</em></p>`
+        return `<p><strong>AHB Bus Access 필요 SRAM Memory List (${ahbRows.length}개)</strong></p><table><thead><tr><th>#</th><th>SRAM Instance</th><th>Master</th><th>배치 좌표 (µm)</th><th>방향</th><th>BIST Group</th><th>Async Bridge / 포트 근접 메모</th></tr></thead><tbody>${ahbRows.map((sr, i) => `<tr><td>${i + 1}</td><td><code>${esc(sr.inst_name)}</code></td><td><code>${esc(sr.master)}</code></td><td>${sr.llx !== null && sr.lly !== null ? `<code>(${sr.llx}, ${sr.lly})</code>` : '<span style="color:#92400e;">도면 미매칭</span>'}</td><td><code>${esc(sr.orient)}</code></td><td>${esc(sr.bist_group)}</td><td>${sr.note ? esc(sr.note) : '—'}</td></tr>`).join('')}</tbody></table>`
+      }
+
       const lines: string[] = [
-        `<p><strong>Design Atlas Floorplan Review</strong> · 게시 회차 <code>Rev.${revNo}</code></p>`,
-        `<table><tbody>`,
-        `<tr><th>Project</th><td><strong>${esc(proj?.name || 'Atlas')}</strong></td><th>대상</th><td>${isTop ? 'TOP (Full-chip)' : `Sub-block (${esc(blkName)})`}</td></tr>`,
-        `<tr><th>Floorplan 버전</th><td><strong>${esc(fpVer)}</strong></td><th>종합 판정</th><td>${bOf(liveRev.overall_verdict)}</td></tr>`,
-        `<tr><th>체크리스트 현황</th><td colspan="3">총 <strong>${mergedChecklist.length}</strong>개 — PASS <strong>${counts.PASS}</strong> · WARN <strong>${counts.WARN}</strong> · ACTION <strong>${counts.ACTION}</strong> · N/A ${counts['N/A']} · 미검토 ${counts.PENDING}</td></tr>`,
+        `<p><strong>Design Atlas Floorplan Review</strong> · <code>Rev.${revNo}</code></p>`,
+        `<table class="fp-meta-tbl"><tbody>`,
+        `<tr><th>Project / 대상</th><td><strong>${esc(proj?.name || 'Atlas')}</strong> / ${isTop ? 'TOP (Full-chip)' : `Sub-block (${esc(blkName)})`}</td><th>Floorplan 버전</th><td><strong>${esc(fpVer)}</strong></td><th>종합 판정</th><td>${bOf(liveRev.overall_verdict)}</td></tr>`,
+        `<tr><th>첨부 스크린샷</th><td><strong>${totalShots}장</strong></td><th>체크리스트</th><td colspan="3">${mergedChecklist.length ? `PASS <strong>${counts.PASS}</strong> · WARN <strong>${counts.WARN}</strong> · ACTION <strong>${counts.ACTION}</strong> · 미검토 ${counts.PENDING}` : '—'}</td></tr>`,
         `</tbody></table>`,
       ]
       if (liveRev.summary_note?.trim()) {
@@ -1553,43 +1584,65 @@ export async function floorplanRequest<T>(
           ? `<div class="info-box"><strong>종합 검토 의견</strong><p>${noteHtml}</p></div>`
           : `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">종합 검토 의견</ac:parameter><ac:rich-text-body><p>${noteHtml}</p></ac:rich-text-body></ac:structured-macro>`)
       }
-      if (mergedChecklist.length) {
-        const renderAhbTable = () => {
-          if (!ahbRows.length) return `<p style="color:#92400e;font-size:13px;"><em>※ AHB Bus Access 필요 SRAM Memory List 미등록</em></p>`
-          return `<p><strong>AHB Bus Access 필요 SRAM Memory List (${ahbRows.length}개)</strong></p><table><thead><tr><th>#</th><th>SRAM Instance</th><th>Master</th><th>배치 좌표 (µm)</th><th>방향</th><th>BIST Group</th><th>Async Bridge / 포트 근접 메모</th></tr></thead><tbody>${ahbRows.map((sr, i) => `<tr><td>${i + 1}</td><td><code>${esc(sr.inst_name)}</code></td><td><code>${esc(sr.master)}</code></td><td>${sr.llx !== null && sr.lly !== null ? `<code>(${sr.llx}, ${sr.lly})</code>` : '<span style="color:#92400e;">도면 미매칭</span>'}</td><td><code>${esc(sr.orient)}</code></td><td>${esc(sr.bist_group)}</td><td>${sr.note ? esc(sr.note) : '—'}</td></tr>`).join('')}</tbody></table>`
-        }
-        lines.push(`<h2>1. 체크리스트 기반 Floorplan 검토 결과</h2>`)
-        lines.push(`<table><thead><tr><th>#</th><th>확인 항목</th><th>판정</th><th>작성 코멘트 / 근거</th><th>첨부 도면</th></tr></thead><tbody>`)
-        mergedChecklist.forEach((r, idx) => {
-          const itemSnaps = chkSnapMap.get(r.item_id) || []
-          const ahbTag = r.item_id === AHB_CHECKLIST_ITEM_ID ? `<br/><span style="color:#1d4ed8;font-size:12px;">AHB SRAM Memory List: ${ahbRows.length}개</span>` : ''
-          lines.push(`<tr><td><strong>${idx + 1}</strong></td><td><strong>${esc(r.title)}</strong>${r.description ? `<br/><span style="color:#64748b;font-size:12px;">${esc(r.description)}</span>` : ''}${ahbTag}</td><td>${bOf(r.verdict)}</td><td>${r.comment ? esc(r.comment).replace(/\n/g, '<br/>') : '—'}</td><td>${itemSnaps.length ? `${itemSnaps.length}장` : '—'}</td></tr>`)
-        })
-        lines.push(`</tbody></table>`)
-        const detailed = mergedChecklist
-          .map((r, idx) => ({ r, idx: idx + 1, snaps: chkSnapMap.get(r.item_id) || [] }))
-          .filter(x => x.r.comment.trim() || x.snaps.length || (x.r.item_id === AHB_CHECKLIST_ITEM_ID && ahbRows.length))
-        let ahbRendered = false
-        if (detailed.length) {
-          lines.push(`<h3>항목별 상세 검토 및 첨부 도면</h3>`)
-          for (const d of detailed) {
-            lines.push(`<h4>1.${d.idx}. ${esc(d.r.title)} ${bOf(d.r.verdict)}</h4>`)
-            if (d.r.comment.trim()) lines.push(`<p>${esc(d.r.comment.trim()).replace(/\n/g, '<br/>')}</p>`)
-            if (d.r.item_id === AHB_CHECKLIST_ITEM_ID) {
-              lines.push(renderAhbTable())
-              ahbRendered = true
-            }
-            for (const s of d.snaps) lines.push(imgOf(s))
-          }
-        }
-        if (ahbRows.length && !ahbRendered) lines.push(renderAhbTable())
-      }
+
+      let secNo = 1
       if (mainSnaps.length) {
-        lines.push(`<h2>2. Floorplan 도면 스냅샷</h2>`)
-        for (const s of mainSnaps) lines.push(imgOf(s))
+        lines.push(`<h2>${secNo++}. Floorplan 추가 뷰 스크린샷 (${mainSnaps.length}장)</h2>`)
+        lines.push(...renderShotPairs(mainSnaps))
       }
-      if (body.include_instances !== false && activeInsts.length) {
-        lines.push(`<h2>3. 표시 Instance 물리 배치 요약</h2>`)
+
+      let ahbRendered = false
+      if (mergedChecklist.length) {
+        lines.push(`<h2>${secNo++}. 체크리스트별 Floorplan 스크린샷</h2>`)
+        const pendingCards: { idx: number; r: ChecklistVerdict; snaps: { filename: string; caption: string; mime: string; b64: string }[] }[] = []
+        const renderCompactCard = (c: { idx: number; r: ChecklistVerdict; snaps: { filename: string; caption: string; mime: string; b64: string }[] }, imgWidth = 520) => {
+          const parts = [`<p class="fp-chk-card-head"><strong>${c.idx}. ${esc(c.r.title)}</strong> ${bOf(c.r.verdict)}</p>`]
+          if (c.r.comment.trim()) parts.push(`<p class="fp-chk-comment">${esc(c.r.comment.trim()).replace(/\n/g, '<br/>')}</p>`)
+          if (c.snaps.length) parts.push(imgOf(c.snaps[0], imgWidth))
+          return parts.join('')
+        }
+        const flushCards = () => {
+          if (!pendingCards.length) return
+          lines.push(`<table class="fp-shot-grid"><tbody>`)
+          for (let i = 0; i < pendingCards.length; i += 2) {
+            const left = pendingCards[i]
+            const right = pendingCards[i + 1]
+            if (!right) {
+              lines.push(`<tr><td colspan="2" style="width:100%;vertical-align:top;">${renderCompactCard(left, 920)}</td></tr>`)
+            } else {
+              lines.push(
+                `<tr><td style="width:50%;vertical-align:top;">${renderCompactCard(left, 520)}</td>` +
+                `<td style="width:50%;vertical-align:top;">${renderCompactCard(right, 520)}</td></tr>`,
+              )
+            }
+          }
+          lines.push(`</tbody></table>`)
+          pendingCards.length = 0
+        }
+
+        mergedChecklist.forEach((r, i) => {
+          const idx = i + 1
+          const itemSnaps = chkSnapMap.get(r.item_id) || []
+          const isWide = r.item_id === AHB_CHECKLIST_ITEM_ID || itemSnaps.length >= 2 || !useGrid
+          if (!isWide) {
+            pendingCards.push({ idx, r, snaps: itemSnaps })
+            return
+          }
+          flushCards()
+          lines.push(`<h3>${idx}. ${esc(r.title)} ${bOf(r.verdict)}</h3>`)
+          if (r.comment.trim()) lines.push(`<p>${esc(r.comment.trim()).replace(/\n/g, '<br/>')}</p>`)
+          if (r.item_id === AHB_CHECKLIST_ITEM_ID) {
+            lines.push(renderAhbTable())
+            ahbRendered = true
+          }
+          if (itemSnaps.length) lines.push(...renderShotPairs(itemSnaps))
+        })
+        flushCards()
+      }
+      if (ahbRows.length && !ahbRendered) lines.push(renderAhbTable())
+
+      if (body.include_instances === true && activeInsts.length) {
+        lines.push(`<h2>${secNo++}. 표시 Instance 물리 배치 요약</h2>`)
         lines.push(`<table><thead><tr><th>Instance 경로</th><th>Std-cell 수</th><th>셀 면적 (µm²)</th><th>소속 Hard Macro</th></tr></thead><tbody>`)
         for (const inst of activeInsts) {
           lines.push(`<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${esc(inst.color)};margin-right:6px;"></span><code>${esc(inst.path)}</code></td><td>${inst.cell_count.toLocaleString()}</td><td>${inst.area_um2.toLocaleString()}</td><td>${inst.macro_count}</td></tr>`)
@@ -1597,8 +1650,8 @@ export async function floorplanRequest<T>(
         lines.push(`</tbody></table>`)
       }
       const ctsClocks = (Array.isArray(body.cts_clocks_summary) ? body.cts_clocks_summary : []) as CtsClockSummary[]
-      if (body.include_cts_summary !== false && ctsClocks.length) {
-        lines.push(`<h2>CTS · Clock Tree QoR 요약</h2>`)
+      if (body.include_cts_summary === true && ctsClocks.length) {
+        lines.push(`<h2>${secNo++}. CTS · Clock Tree QoR 요약</h2>`)
         lines.push(`<table><thead><tr><th>Clock</th><th>Sink 수</th><th>Clock Cell</th><th>Depth (Min~Max)</th><th>Latency (Min~Max ps)</th><th>Global Skew (ps)</th><th>Max Slew (ps)</th><th>Bound 이탈</th></tr></thead><tbody>`)
         for (const ck of ctsClocks) {
           const latStr = ck.min_latency_ps !== null && ck.max_latency_ps !== null ? `${ck.min_latency_ps} ~ ${ck.max_latency_ps}` : '—'
@@ -1607,20 +1660,20 @@ export async function floorplanRequest<T>(
         }
         lines.push(`</tbody></table>`)
       }
-      if (body.include_metrics !== false) {
-        lines.push(`<h2>4. 물리 지표 요약 (Area · LVT Ratio · Drive Strength)</h2>`)
+      if (body.include_metrics === true) {
+        lines.push(`<h2>${secNo++}. 물리 지표 요약 (Area · LVT Ratio · Drive Strength)</h2>`)
         lines.push(`<table><thead><tr><th>분류</th><th>주요 지표</th><th>수치</th></tr></thead><tbody><tr><td><strong>Area</strong></td><td>Total / Logic / SRAM / CTS</td><td>Total 482,600 · Logic 362,800 · SRAM 98,400 · CTS 4.43%</td></tr><tr><td><strong>Vth</strong></td><td>SLVT / LVT / RVT / HVT</td><td>SLVT 8.4% · <strong>LVT 29.6%</strong> · RVT 48.2% · HVT 13.8%</td></tr><tr><td><strong>Drive</strong></td><td>sub-1x / D1–D3 / D4+</td><td>sub-1x 11.2% · D1–D3 72.5% · D4+ 16.3%</td></tr></tbody></table>`)
       }
-      if (body.include_memory_groups !== false && memGroups.length) {
-        lines.push(`<h2>5. Data Memory 그룹 배치 요약</h2>`)
+      if (body.include_memory_groups === true && memGroups.length) {
+        lines.push(`<h2>${secNo++}. Data Memory 그룹 배치 요약</h2>`)
         lines.push(`<table><thead><tr><th>그룹명</th><th>메모리 수</th><th>최대 이격 (µm)</th><th>변경 내역</th><th>상태</th></tr></thead><tbody>`)
         for (const mg of memGroups) {
           lines.push(`<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:999px;background:${esc(mg.color)};margin-right:6px;"></span><strong>${esc(mg.name)}</strong></td><td>${mg.member_count}</td><td>${mg.max_span_um} µm</td><td>${esc(mg.delta_note || '—')}</td><td>${bOf(mg.dispersed ? 'WARN' : 'PASS')}</td></tr>`)
         }
         lines.push(`</tbody></table>`)
       }
-      if (liveRev.review_pins?.length) {
-        lines.push(`<h2>6. 도면 위치별 코멘트 (Review Pins)</h2>`)
+      if (body.include_pins === true && liveRev.review_pins?.length) {
+        lines.push(`<h2>${secNo++}. 도면 위치별 코멘트 (Review Pins)</h2>`)
         lines.push(`<table><thead><tr><th>#</th><th>구분</th><th>좌표 (µm)</th><th>제목 및 상세 의견</th><th>상태</th></tr></thead><tbody>`)
         for (const pin of liveRev.review_pins) {
           lines.push(`<tr><td><strong>#${pin.number}</strong></td><td>${bOf(pin.severity)}</td><td><code>(${pin.x}, ${pin.y})</code></td><td><strong>${esc(pin.title)}</strong>${pin.comment ? `<br/>${esc(pin.comment)}` : ''}</td><td>${pin.resolved ? '해결됨' : '미해결'}</td></tr>`)
@@ -1631,7 +1684,7 @@ export async function floorplanRequest<T>(
     }
 
     const storage_xhtml = renderSection(false)
-    const standalone_html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"/><title>${esc(title)}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Pretendard","Segoe UI",sans-serif;color:#0f172a;background:#fff;max-width:1180px;margin:20px auto;padding:0 22px 32px;line-height:1.55;font-size:14px}h1{font-size:20px;border-bottom:2px solid #0f172a;padding-bottom:8px;margin:0 0 14px}h2{font-size:16px;margin:24px 0 10px;border-left:3.5px solid #2563eb;padding-left:9px}h3{font-size:14.5px;margin:16px 0 8px}h4{font-size:13.5px;margin:12px 0 6px;display:flex;align-items:center;gap:8px}table{border-collapse:collapse;width:100%;margin:10px 0 18px;font-size:13px}th,td{border:1px solid #cbd5e1;padding:7px 11px;text-align:left;vertical-align:top}th{background:#f8fafc;font-weight:600;color:#334155}code{font-family:monospace;background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px}.badge{display:inline-block;padding:2px 8px;border-radius:4px;font-weight:700;font-size:11.5px;white-space:nowrap}.info-box{margin:14px 0 18px;padding:12px 14px;border:1px solid #bfdbfe;border-left:4px solid #2563eb;border-radius:6px;background:#eff6ff}.info-box strong{display:block;margin-bottom:4px;color:#1e3a8a}.info-box p{margin:0}.fp-fig{margin:8px 0 18px;padding:10px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc}.fp-fig img{display:block;max-width:100%;height:auto;border-radius:4px;background:#fff}.fp-fig figcaption{margin-top:6px;font-size:11.5px;color:#64748b;font-family:monospace}</style></head><body><h1>${esc(title)}</h1>${renderSection(true)}</body></html>`
+    const standalone_html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"/><title>${esc(title)}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Pretendard","Segoe UI",sans-serif;color:#0f172a;background:#fff;max-width:1240px;margin:16px auto;padding:0 20px 32px;line-height:1.48;font-size:13.5px}h1{font-size:19px;border-bottom:2px solid #0f172a;padding-bottom:6px;margin:0 0 10px}h2{font-size:15.5px;margin:18px 0 8px;border-left:3.5px solid #2563eb;padding-left:9px}h3{font-size:14px;margin:14px 0 6px;display:flex;align-items:center;gap:8px}h4{font-size:13.5px;margin:12px 0 6px;display:flex;align-items:center;gap:8px}table{border-collapse:collapse;width:100%;margin:8px 0 14px;font-size:12.5px}th,td{border:1px solid #cbd5e1;padding:6px 9px;text-align:left;vertical-align:top}th{background:#f8fafc;font-weight:600;color:#334155;white-space:nowrap}table.fp-shot-grid{border-collapse:separate;border-spacing:10px;margin:6px -10px 14px;width:calc(100% + 20px);table-layout:fixed}table.fp-shot-grid td{border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;padding:10px}table.fp-shot-grid td:empty{border:none;background:transparent}.fp-chk-card-head{margin:0 0 5px;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px}.fp-chk-comment{margin:0 0 6px;font-size:12.5px;color:#334155}.fp-shot-cap{margin:0 0 6px;font-size:12.5px;color:#1e293b}code{font-family:monospace;background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px}.badge{display:inline-block;padding:2px 8px;border-radius:4px;font-weight:700;font-size:11px;white-space:nowrap}.info-box{margin:10px 0 14px;padding:10px 13px;border:1px solid #bfdbfe;border-left:4px solid #2563eb;border-radius:6px;background:#eff6ff}.info-box strong{display:block;margin-bottom:3px;color:#1e3a8a}.info-box p{margin:0}.fp-fig{margin:4px 0 8px;padding:6px;border:1px solid #e2e8f0;border-radius:6px;background:#fff}table.fp-shot-grid .fp-fig{margin:0;padding:4px}.fp-fig img{display:block;width:100%;height:auto;border-radius:4px;background:#fff}</style></head><body><h1>${esc(title)}</h1>${renderSection(true)}</body></html>`
     return {
       title,
       publish_rev: revNo,
@@ -1655,7 +1708,7 @@ export async function floorplanRequest<T>(
     const revNo = list.length + 1
     const rawSnaps = Array.isArray(body.captured_snapshots) ? body.captured_snapshots : []
     const hasBistLive = rawSnaps.some((s: { checklist_item_id?: string | null }) => s.checklist_item_id === 'chk_bist_group_mem')
-    const attCount = rawSnaps.length + (body.include_overview !== false ? 1 : 0) + (body.include_bist !== false && !hasBistLive ? 1 : 0)
+    const attCount = rawSnaps.length + (body.include_overview === true ? 1 : 0) + (body.include_bist === true && !hasBistLive ? 1 : 0)
     const entry = {
       id: `pub-${revNo}`,
       publish_rev: revNo,

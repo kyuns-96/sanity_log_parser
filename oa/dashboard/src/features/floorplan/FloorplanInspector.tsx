@@ -109,6 +109,12 @@ interface FloorplanInspectorProps {
   onRemoveChecklistView?: (itemId: string, viewId: string) => void
   onUpdateChecklistViewCaption?: (itemId: string, viewId: string, caption: string) => void
   onResetChecklistView?: (itemId: string, viewId: string, itemNumber: number, itemTitle: string) => void
+  customViews?: ChecklistViewConfig[]
+  activeCustomViewId?: string | null
+  onSelectCustomView?: (viewId: string) => void
+  onAddCustomView?: () => void
+  onRemoveCustomView?: (viewId: string) => void
+  onUpdateCustomViewCaption?: (viewId: string, caption: string) => void
   onSaveReview: () => Promise<void>
   onOpenConfluence?: () => void
   canWrite: boolean
@@ -221,6 +227,12 @@ export function FloorplanInspector({
   onRemoveChecklistView,
   onUpdateChecklistViewCaption,
   onResetChecklistView,
+  customViews = [],
+  activeCustomViewId = null,
+  onSelectCustomView,
+  onAddCustomView,
+  onRemoveCustomView,
+  onUpdateCustomViewCaption,
   onSaveReview,
   onOpenConfluence,
   canWrite,
@@ -1322,9 +1334,13 @@ export function FloorplanInspector({
             {onOpenConfluence && (
               <div className="fp-chk-export-bar">
                 <span>
-                  포함 <b>{activeItems.filter(i => verdictMap.get(i.id)?.include_in_export !== false).length}</b>개 ·
-                  Cell 뷰어 스크린샷 <b>
+                  {customViews.length > 0 && <>추가 뷰 <b>{customViews.length}</b>장 + </>}
+                  체크리스트 <b>
                     {activeItems
+                      .filter(i => verdictMap.get(i.id)?.include_in_export !== false)
+                      .reduce((sum, i) => sum + Math.max(1, checklistViews[i.id]?.length || 1), 0)}
+                  </b>장 → 스크린샷 <b>
+                    {customViews.length + activeItems
                       .filter(i => verdictMap.get(i.id)?.include_in_export !== false)
                       .reduce((sum, i) => sum + Math.max(1, checklistViews[i.id]?.length || 1), 0)}
                   </b>장
@@ -1332,6 +1348,76 @@ export function FloorplanInspector({
                 <Button size="sm" variant="outline" onClick={onOpenConfluence}>
                   <Send size={12} />Confluence 미리보기 · 내보내기
                 </Button>
+              </div>
+            )}
+
+            {onAddCustomView && (
+              <div className={`fp-custom-views-box${activeCustomViewId ? ' is-active' : ''}`}>
+                <div className="fp-card-head">
+                  <span>
+                    <strong>내가 추가한 Floorplan 뷰</strong>{' '}
+                    <span className={`fp-pill ${customViews.length > 0 ? 'is-ok' : ''}`}>{customViews.length}장</span>
+                  </span>
+                  {canWrite && customViews.length < 16 && (
+                    <button
+                      type="button"
+                      className="fp-view-add-btn"
+                      title="현재 Cell 뷰어 화면을 Confluence 최상단 Floorplan 스크린샷으로 추가합니다"
+                      onClick={onAddCustomView}
+                    >
+                      <Plus size={11} />현재 화면 추가
+                    </button>
+                  )}
+                </div>
+                {customViews.length === 0 ? (
+                  <small className="fp-muted-note">원하는 Instance 색칠·확대 화면을 맞춘 뒤 ‘현재 화면 추가’ 또는 상단 ‘+ Confluence 뷰 추가’를 누르면 Confluence 최상단에 스크린샷으로 첨부됩니다.</small>
+                ) : (() => {
+                  const activeCv = customViews.find(v => v.id === activeCustomViewId) || customViews[customViews.length - 1]
+                  return (
+                    <div className="fp-view-strip">
+                      <div className="fp-view-tabs">
+                        {customViews.map((vw, vIdx) => {
+                          const selected = activeCustomViewId === vw.id
+                          return (
+                            <span key={vw.id} className={`fp-view-chip${selected ? ' is-active' : ''}`}>
+                              <button
+                                type="button"
+                                className="fp-view-chip-btn"
+                                title={`${vw.caption} — 클릭 시 Cell 뷰어를 이 뷰로 전환합니다 (${summarizeViewConfig(vw)})`}
+                                onClick={() => onSelectCustomView?.(vw.id)}
+                              >
+                                뷰 {vIdx + 1}
+                              </button>
+                              {canWrite && onRemoveCustomView && (
+                                <button
+                                  type="button"
+                                  className="fp-view-chip-x"
+                                  aria-label={`추가 뷰 ${vIdx + 1} 삭제`}
+                                  onClick={() => onRemoveCustomView(vw.id)}
+                                >
+                                  <X size={10} />
+                                </button>
+                              )}
+                            </span>
+                          )
+                        })}
+                      </div>
+                      {activeCv && (
+                        <div className="fp-view-meta">
+                          <input
+                            type="text"
+                            disabled={!canWrite}
+                            aria-label="추가 Floorplan 뷰 제목"
+                            placeholder="Confluence에 표시될 스크린샷 제목"
+                            value={activeCv.caption}
+                            onChange={e => onUpdateCustomViewCaption?.(activeCv.id, e.target.value)}
+                          />
+                          <small className="fp-muted-note">{summarizeViewConfig(activeCv)}</small>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })()}
               </div>
             )}
 
