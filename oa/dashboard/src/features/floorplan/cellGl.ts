@@ -678,7 +678,7 @@ export class CellPlacementRenderer {
 
     let anyCellsDrawn = false
     let anyCoverageDrawn = false
-    const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 0.65))
+    const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
     const hasFocused = layers.length > 1 && layers.some(l => l.focused)
     const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
 
@@ -872,7 +872,7 @@ export class CellPlacementRenderer {
     const blurFilter = sigmaCssPx >= 0.4 ? `blur(${(sigmaCssPx * 0.7).toFixed(1)}px)` : 'none'
 
     let drawnCells = false
-    const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 0.65))
+    const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
     const hasFocused = layers.length > 1 && layers.some(l => l.focused)
     const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
     for (const layer of orderedLayers) {

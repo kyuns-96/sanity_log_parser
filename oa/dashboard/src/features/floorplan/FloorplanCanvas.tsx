@@ -368,7 +368,7 @@ export function FloorplanCanvas({
   const ctsRendererRef = useRef<CtsOverlayRenderer | null>(null)
   const [cellPackRev, setCellPackRev] = useState(0)
   const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
-  const [cellOpacity, setCellOpacity] = useState(0.62)
+  const [cellOpacity, setCellOpacity] = useState(1.0)
   const [cellBlurStrength, setCellBlurStrength] = useState(1.0)
   const [cellLabelMode, setCellLabelMode] = useState<CellLabelMode>('auto')
   const [hoveredModule, setHoveredModule] = useState('')
@@ -953,6 +953,49 @@ export function FloorplanCanvas({
     return { items, hiddenCount }
   }, [cellPackStore, cellLabelMode, cellLegendItems, k, vbX, vbY, stageSize.w, stageSize.h, activeFocusModule, hoveredModule, selectedModule])
 
+  // Ordered colored Data Chain group flow arrows (Group 1 -> Group 2 -> Group 3 ...)
+  const groupFlowOverlay = useMemo(() => {
+    const orderedGroups = cellLegendItems.filter(it => Boolean(it.layer.groupId || it.groupName) && Boolean(it.anchor))
+    const orderByKey = new Map<string, number>()
+    orderedGroups.forEach((g, idx) => orderByKey.set(g.key, idx + 1))
+    const isCtsOn = Boolean(ctsPackStore && ctsView?.enabled)
+    if (isCtsOn || !layers.datapaths || orderedGroups.length < 2 || !(k > 0)) {
+      return { orderByKey, nodes: [] as { key: string; order: number; sx: number; sy: number; color: string; dimmed: boolean }[], segments: [] as { id: string; x1: number; y1: number; x2: number; y2: number; mx: number; my: number; angleDeg: number; color: string; dimmed: boolean }[] }
+    }
+    const invK = 1 / k
+    const hasFocus = Boolean(activeFocusModule && orderedGroups.some(g => g.key === activeFocusModule))
+    const nodes = orderedGroups.map((g, idx) => ({
+      key: g.key,
+      order: idx + 1,
+      sx: (g.anchor!.x - vbX) * invK,
+      sy: (-g.anchor!.y - vbY) * invK,
+      color: g.layer.color,
+      dimmed: hasFocus && g.key !== activeFocusModule,
+    }))
+    const segments: { id: string; x1: number; y1: number; x2: number; y2: number; mx: number; my: number; angleDeg: number; color: string; dimmed: boolean }[] = []
+    for (let i = 0; i < nodes.length - 1; i++) {
+      const a = nodes[i]
+      const b = nodes[i + 1]
+      const dx = b.sx - a.sx
+      const dy = b.sy - a.sy
+      if (Math.hypot(dx, dy) < 6) continue
+      const segDimmed = hasFocus && a.key !== activeFocusModule && b.key !== activeFocusModule
+      segments.push({
+        id: `${a.key}->${b.key}`,
+        x1: a.sx,
+        y1: a.sy,
+        x2: b.sx,
+        y2: b.sy,
+        mx: a.sx + dx * 0.54,
+        my: a.sy + dy * 0.54,
+        angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI,
+        color: a.color,
+        dimmed: segDimmed,
+      })
+    }
+    return { orderByKey, nodes, segments }
+  }, [cellLegendItems, ctsPackStore, ctsView?.enabled, layers.datapaths, k, vbX, vbY, activeFocusModule])
+
   // Expose live high-DPI canvas snapshot capture (SVG + WebGL2 Cell View + Hard Macro colors + labels)
   const captureFnRef = useRef<CanvasCaptureFn>(async () => null)
   captureFnRef.current = async opts => {
@@ -1044,18 +1087,73 @@ export function FloorplanCanvas({
         ctx.drawImage(ctsGlCanvasRef.current, 0, 0, outW, stageOutH)
       }
 
-      // Draw crisp direct-on-core Instance labels on top of captured cell view
-      if (cellPackStore && cellLabelLayout.items.length > 0) {
+      // Draw ordered colored group Data Path arrows ABOVE opaque cell canvas and BELOW pills
+      if (groupFlowOverlay.segments.length > 0) {
+        ctx.save()
+        ctx.scale(scale, scale)
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        for (const seg of groupFlowOverlay.segments) {
+          ctx.save()
+          ctx.globalAlpha = seg.dimmed ? 0.22 : 1
+          ctx.strokeStyle = 'rgba(255,255,255,0.92)'
+          ctx.lineWidth = 5.5
+          ctx.beginPath()
+          ctx.moveTo(seg.x1, seg.y1)
+          ctx.lineTo(seg.x2, seg.y2)
+          ctx.stroke()
+
+          ctx.strokeStyle = '#0f172a'
+          ctx.lineWidth = 2.4
+          ctx.beginPath()
+          ctx.moveTo(seg.x1, seg.y1)
+          ctx.lineTo(seg.x2, seg.y2)
+          ctx.stroke()
+
+          ctx.translate(seg.mx, seg.my)
+          ctx.rotate((seg.angleDeg * Math.PI) / 180)
+          ctx.beginPath()
+          ctx.moveTo(-8, -5.5)
+          ctx.lineTo(5, 0)
+          ctx.lineTo(-8, 5.5)
+          ctx.lineTo(-5, 0)
+          ctx.closePath()
+          ctx.strokeStyle = 'rgba(255,255,255,0.95)'
+          ctx.lineWidth = 2.2
+          ctx.stroke()
+          ctx.fillStyle = '#0f172a'
+          ctx.fill()
+          ctx.restore()
+        }
+        for (const nd of groupFlowOverlay.nodes) {
+          ctx.save()
+          ctx.globalAlpha = nd.dimmed ? 0.25 : 1
+          ctx.beginPath()
+          ctx.arc(nd.sx, nd.sy, 4.2, 0, Math.PI * 2)
+          ctx.fillStyle = nd.color
+          ctx.fill()
+          ctx.lineWidth = 1.8
+          ctx.strokeStyle = '#ffffff'
+          ctx.stroke()
+          ctx.restore()
+        }
+        ctx.restore()
+      }
+
+      // Draw crisp direct-on-core Instance / Group labels on top of captured cell view
+      if (cellLabelLayout.items.length > 0) {
         ctx.save()
         ctx.scale(scale, scale)
         ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
         ctx.textBaseline = 'middle'
         for (const it of cellLabelLayout.items) {
+          const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(it.key) : undefined
           ctx.save()
           ctx.globalAlpha = it.dimmed ? 0.25 : 1
           const pillH = 20
           const textW = ctx.measureText(it.label).width
-          const pillW = Math.min(it.focused ? 260 : 168, Math.max(46, textW + 24))
+          const leftPad = grpOrder ? 23 : 16
+          const pillW = Math.min(it.focused ? 260 : 176, Math.max(46, textW + leftPad + 10))
           if (it.compact) {
             ctx.beginPath()
             ctx.arc(it.ax, it.ay, 3.5, 0, Math.PI * 2)
@@ -1075,11 +1173,23 @@ export function FloorplanCanvas({
           ctx.stroke()
           ctx.fillStyle = it.layer.color
           ctx.fillRect(it.px, it.py, 3, pillH)
-          ctx.beginPath()
-          ctx.arc(it.px + 9, it.py + pillH / 2, 3, 0, Math.PI * 2)
-          ctx.fill()
+          if (grpOrder) {
+            ctx.beginPath()
+            ctx.arc(it.px + 12, it.py + pillH / 2, 6.5, 0, Math.PI * 2)
+            ctx.fill()
+            ctx.fillStyle = '#ffffff'
+            ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+            ctx.textAlign = 'center'
+            ctx.fillText(String(grpOrder), it.px + 12, it.py + pillH / 2 + 0.5)
+            ctx.textAlign = 'left'
+            ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
+          } else {
+            ctx.beginPath()
+            ctx.arc(it.px + 9, it.py + pillH / 2, 3, 0, Math.PI * 2)
+            ctx.fill()
+          }
           ctx.fillStyle = '#0f172a'
-          ctx.fillText(it.label, it.px + 16, it.py + pillH / 2 + 0.5, pillW - 22)
+          ctx.fillText(it.label, it.px + leftPad, it.py + pillH / 2 + 0.5, pillW - leftPad - 6)
           ctx.restore()
         }
         ctx.restore()
@@ -1104,7 +1214,8 @@ export function FloorplanCanvas({
             const fk = moduleLayerFocusKey(l)
             if (seenKeys.has(fk)) continue
             seenKeys.add(fk)
-            const rawLabel = l.groupId && l.groupName ? l.groupName : l.path
+            const ord = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(fk) : undefined
+            const rawLabel = l.groupId && l.groupName ? `${ord ? `${ord}. ` : ''}${l.groupName}` : l.path
             const label = rawLabel.length > 26 ? `…${rawLabel.slice(-24)}` : rawLabel
             footerEntries.push({ label, color: l.color })
           }
@@ -2799,7 +2910,7 @@ export function FloorplanCanvas({
             )
           })}
 
-          {/* Data-path flows (hidden in clean CTS mode) */}
+          {/* Data-path flows (dimmed subtly when live Group Data Chain arrows are active) */}
           {!ctsActive && layers.datapaths && datapaths.map(dp => {
             const color = dp.color || 'var(--fp-changed)'
             const pts = dp.waypoints
@@ -2807,7 +2918,7 @@ export function FloorplanCanvas({
             const prev = pts[pts.length - 2]
             const angle = last && prev ? (Math.atan2(-(last.y - prev.y), last.x - prev.x) * 180) / Math.PI : 0
             return (
-              <g key={dp.id} pointerEvents="none">
+              <g key={dp.id} pointerEvents="none" opacity={groupFlowOverlay.segments.length > 0 ? 0.2 : 1}>
                 <polyline
                   points={pts.map(wp => `${wp.x},${-wp.y}`).join(' ')}
                   fill="none"
@@ -2892,34 +3003,73 @@ export function FloorplanCanvas({
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
         )}
 
+        {groupFlowOverlay.segments.length > 0 && (
+          <svg
+            className="fp-group-flow-overlay"
+            width={stageSize.w}
+            height={stageSize.h}
+            viewBox={`0 0 ${Math.max(1, stageSize.w)} ${Math.max(1, stageSize.h)}`}
+            aria-hidden="true"
+          >
+            {groupFlowOverlay.segments.map(seg => (
+              <g key={seg.id} opacity={seg.dimmed ? 0.22 : 1}>
+                <line x1={seg.x1} y1={seg.y1} x2={seg.x2} y2={seg.y2} className="fp-gf-halo" />
+                <line x1={seg.x1} y1={seg.y1} x2={seg.x2} y2={seg.y2} className="fp-gf-line" />
+                <g transform={`translate(${seg.mx}, ${seg.my}) rotate(${seg.angleDeg})`}>
+                  <path d="M-8 -5.5 L5 0 L-8 5.5 L-5 0 Z" className="fp-gf-arrow" />
+                </g>
+              </g>
+            ))}
+            {groupFlowOverlay.nodes.map(nd => (
+              <circle
+                key={`gfn-${nd.key}`}
+                cx={nd.sx}
+                cy={nd.sy}
+                r={4.2}
+                fill={nd.color}
+                stroke="#ffffff"
+                strokeWidth={1.8}
+                opacity={nd.dimmed ? 0.25 : 1}
+              />
+            ))}
+          </svg>
+        )}
+
         {cellLabelLayout.items.length > 0 && (
           <div className={`fp-cell-pill-layer${tool !== 'inspect' ? ' is-passthrough' : ''}`}>
-            {cellLabelLayout.items.map(({ key, layer, groupName, memberPaths, label, cellCount, macroCount, areaUm2, focused, hovered: isHov, dimmed, ax, ay, px: lx, py: ly, compact }) => (
-              <div key={`cell-lbl-${key}`}>
-                {(compact || isHov) && (
-                  <span
-                    className={`fp-cell-anchor-dot${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
-                    style={{ left: ax, top: ay, color: layer.color }}
-                    aria-hidden="true"
-                  />
-                )}
-                <button
-                  type="button"
-                  className={`fp-cell-pill fp-mod-marker${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
-                  style={{ left: lx, top: ly, borderLeftColor: layer.color, ...(focused ? { borderColor: layer.color } : {}) }}
-                  title={groupName
-                    ? `${groupName} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조/해제)`
-                    : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조/해제)`}
-                  onMouseDown={e => e.stopPropagation()}
-                  onMouseEnter={() => setHoveredModule(key)}
-                  onMouseLeave={() => setHoveredModule(prev => (prev === key ? '' : prev))}
-                  onClick={() => onFocusModule(key === selectedModule && cellLegendItems.length > 1 ? '' : key)}
-                >
-                  <i style={{ background: layer.color }} aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              </div>
-            ))}
+            {cellLabelLayout.items.map(({ key, layer, groupName, memberPaths, label, cellCount, macroCount, areaUm2, focused, hovered: isHov, dimmed, ax, ay, px: lx, py: ly, compact }) => {
+              const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(key) : undefined
+              return (
+                <div key={`cell-lbl-${key}`}>
+                  {(compact || isHov) && (
+                    <span
+                      className={`fp-cell-anchor-dot${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
+                      style={{ left: ax, top: ay, color: layer.color }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className={`fp-cell-pill fp-mod-marker${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
+                    style={{ left: lx, top: ly, borderLeftColor: layer.color, ...(focused ? { borderColor: layer.color } : {}) }}
+                    title={groupName
+                      ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조/해제)`
+                      : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조/해제)`}
+                    onMouseDown={e => e.stopPropagation()}
+                    onMouseEnter={() => setHoveredModule(key)}
+                    onMouseLeave={() => setHoveredModule(prev => (prev === key ? '' : prev))}
+                    onClick={() => onFocusModule(key === selectedModule && cellLegendItems.length > 1 ? '' : key)}
+                  >
+                    {grpOrder ? (
+                      <em className="fp-cell-pill-order" style={{ background: layer.color }}>{grpOrder}</em>
+                    ) : (
+                      <i style={{ background: layer.color }} aria-hidden="true" />
+                    )}
+                    <span>{label}</span>
+                  </button>
+                </div>
+              )
+            })}
           </div>
         )}
 
@@ -3052,12 +3202,13 @@ export function FloorplanCanvas({
               {cellLegendItems.map(({ key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2 }) => {
                 const isFocused = key === selectedModule
                 const isHovered = key === hoveredModule
+                const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(key) : undefined
                 const titleName = groupName || layer.path
                 const metaText = groupName
                   ? `${memberPaths.length}개${cellCount > 0 ? ` · ${cellCount.toLocaleString()}` : ''}${macroCount > 0 ? ` · M${macroCount}` : ''}`
                   : `${cellCount > 0 ? cellCount.toLocaleString() : `M${macroCount}`} · ${formatArea(areaUm2)}`
                 const tip = groupName
-                  ? `${groupName} (${memberPaths.join(', ')}) — 클릭: 단독 강조/해제`
+                  ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.join(', ')}) — 클릭: 단독 강조/해제`
                   : `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)} (hover: 위치 강조 · 클릭: 단독 고정/해제)`
                 return (
                   <div
@@ -3072,7 +3223,11 @@ export function FloorplanCanvas({
                       title={tip}
                       onClick={() => onFocusModule(isFocused && cellLegendItems.length > 1 ? '' : key)}
                     >
-                      <i style={{ background: layer.color }} aria-hidden="true" />
+                      {grpOrder ? (
+                        <em className="fp-cell-pill-order" style={{ background: layer.color }}>{grpOrder}</em>
+                      ) : (
+                        <i style={{ background: layer.color }} aria-hidden="true" />
+                      )}
                       <span>{titleName}</span>
                       <small>{metaText}</small>
                     </button>

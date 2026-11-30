@@ -497,7 +497,7 @@ export default function FloorplanReviewPage() {
       zoom: 1,
       panX: 0,
       panY: 0,
-      cellOpacity: 0.62,
+      cellOpacity: 1.0,
       cellBlurStrength: 1.0,
       cellLabelMode: 'auto',
     }
@@ -673,7 +673,7 @@ export default function FloorplanReviewPage() {
       zoom: cfg.zoom ?? 1,
       panX: cfg.panX ?? 0,
       panY: cfg.panY ?? 0,
-      cellOpacity: cfg.cellOpacity ?? 0.62,
+      cellOpacity: cfg.cellOpacity ?? 1.0,
       cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
       cellLabelMode: cfg.cellLabelMode ?? 'auto',
     })
@@ -699,7 +699,7 @@ export default function FloorplanReviewPage() {
       zoom: curCanvas?.zoom ?? 1,
       panX: curCanvas?.panX ?? 0,
       panY: curCanvas?.panY ?? 0,
-      cellOpacity: curCanvas?.cellOpacity ?? 0.62,
+      cellOpacity: curCanvas?.cellOpacity ?? 1.0,
       cellBlurStrength: curCanvas?.cellBlurStrength ?? 1.0,
       cellLabelMode: curCanvas?.cellLabelMode ?? 'auto',
       cts: { ...ctsView },
@@ -949,7 +949,7 @@ export default function FloorplanReviewPage() {
           zoom: cfg.zoom ?? 1,
           panX: cfg.panX ?? 0,
           panY: cfg.panY ?? 0,
-          cellOpacity: cfg.cellOpacity ?? 0.62,
+          cellOpacity: cfg.cellOpacity ?? 1.0,
           cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
           cellLabelMode: cfg.cellLabelMode ?? 'auto',
         })
