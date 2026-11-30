@@ -2395,7 +2395,7 @@ export function FloorplanCanvas({
             const maxX = Math.max(...reg.points.map(p => p[0]))
             const maxY = Math.max(...reg.points.map(p => p[1]))
             const badgeText = isBlockage
-              ? reg.name
+              ? ''
               : `${reg.name} [${bType.toUpperCase()}]${ctsBound ? ` · ${ctsBound.sink_count.toLocaleString()} sinks${ctsBound.violation_sink_count > 0 ? ` · 이탈 ${ctsBound.violation_sink_count}` : ''}` : ''}`
             return (
               <g key={`${reg.name}-${idx}`} pointerEvents="none" opacity={isBoundDimmed ? 0.22 : 1}>
@@ -2408,13 +2408,13 @@ export function FloorplanCanvas({
                   strokeDasharray={dash}
                   strokeWidth={px(isBoundSelected ? 2.0 : (ctsActive ? 1.15 : (bType === 'fence' || bType === 'exclusive' ? 1.8 : 1.2)))}
                 />
-                {(maxX - minX) / k > 70 && (
+                {!isBlockage && (maxX - minX) / k > 70 && (
                   <g transform={screen(minX, -maxY)}>
                     <text
                       x={5}
                       y={14}
-                      className={`fp-region-label${isHard ? ' is-danger' : isSoftBlk ? ' is-warn' : ''}`}
-                      style={isBlockage ? undefined : { fill: boundColor }}
+                      className="fp-region-label"
+                      style={{ fill: boundColor }}
                     >
                       {badgeText}
                     </text>
