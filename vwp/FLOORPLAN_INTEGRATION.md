@@ -17,7 +17,7 @@
 - **추상 계약 (`common/floorplan/classifier.py` — 읽기 전용)**:
   1. `prepare(*, work_dir, project, block, fp_ver, scope_kind, lef_macros)`: `fork` 병렬 워커 분기 전에 **1회** 실행됩니다. 사내 로컬 리포트/속성 파일만 읽기 전용으로 로드합니다.
   2. `classify_master(master, lef_info, *, scope_kind) -> MacroClassification | None`: 고유 `master`당 **1회만 호출**(파서가 메모이즈)됩니다.
-     - Hard Macro면 `MacroClassification(is_hard_macro=True, kind="sram"|"ip"|"subblock"|"macro", width_um=..., height_um=...)` 반환
+     - Hard Macro면 `MacroClassification(is_hard_macro=True, kind="sram"|"ip"|"subblock"|"macro", width_um=..., height_um=..., polygon=...)` 반환 (`polygon` 생략 시 파서가 LEF `OBS`의 `LAYER OVERLAP`·경계 레이어·비사각형 `POLYGON`/`RECT` 합집합에서 자동 추출한 `lef_info["polygon"]`을 그대로 사용합니다)
      - 강제 표준셀 제외면 `MacroClassification(is_hard_macro=False)` 반환
      - 기본 LEF/마스터 판정에 위임하려면 `None` 반환
      - **주의**: 표준셀 수백만 개의 `inst_name` 전체 계층 경로에 정규식을 매칭하지 않습니다(예: `u_sram_ctrl/.../U1234` 오탐 방지).

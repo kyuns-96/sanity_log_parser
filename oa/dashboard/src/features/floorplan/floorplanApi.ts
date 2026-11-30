@@ -25,6 +25,7 @@ export interface MacroBox {
   bist_group?: string | null
   bist_controller?: string | null
   hier_prefix?: string
+  polygon?: [number, number][] | null
   attributes?: Record<string, string | number | boolean>
 }
 
@@ -367,8 +368,275 @@ export function flipOrientY(orient: Orient): Orient {
 }
 
 export function rotateOrient90(orient: Orient): Orient {
-  const map: Record<Orient, Orient> = { N: 'W', W: 'S', S: 'E', E: 'N', FN: 'FW', FW: 'FS', FS: 'FE', FE: 'FN' }
+  const map: Record<Orient, Orient> = { N: 'W', W: 'S', S: 'E', E: 'N', FN: 'FE', FE: 'FS', FS: 'FW', FW: 'FN' }
   return map[orient]
+}
+
+export function transformLocalPoint(
+  u: number,
+  v: number,
+  width: number,
+  height: number,
+  orient: Orient,
+  llx = 0,
+  lly = 0,
+): [number, number] {
+  switch (orient) {
+    case 'N': return [llx + u, lly + v]
+    case 'S': return [llx + width - u, lly + height - v]
+    case 'FN': return [llx + width - u, lly + v]
+    case 'FS': return [llx + u, lly + height - v]
+    case 'W': return [llx + height - v, lly + u]
+    case 'E': return [llx + v, lly + width - u]
+    case 'FW': return [llx + v, lly + u]
+    case 'FE': return [llx + height - v, lly + width - u]
+  }
+}
+
+export function polygonSignedArea(pts: [number, number][]): number {
+  const n = pts.length
+  if (n < 3) return 0
+  let acc = 0
+  for (let i = 0; i < n; i++) {
+    const [x1, y1] = pts[i]
+    const [x2, y2] = pts[(i + 1) % n]
+    acc += x1 * y2 - x2 * y1
+  }
+  return 0.5 * acc
+}
+
+export function polygonArea(pts: [number, number][]): number {
+  return Math.abs(polygonSignedArea(pts))
+}
+
+export function ensureCcw(pts: [number, number][]): [number, number][] {
+  return pts.length >= 3 && polygonSignedArea(pts) < 0 ? [...pts].reverse() : [...pts]
+}
+
+export function simplifyPolygon(pts: [number, number][], eps = 1e-4): [number, number][] {
+  const dedup: [number, number][] = []
+  for (const [x, y] of pts) {
+    const rx = Number(x.toFixed(4))
+    const ry = Number(y.toFixed(4))
+    if (!dedup.length || Math.abs(rx - dedup[dedup.length - 1][0]) > eps || Math.abs(ry - dedup[dedup.length - 1][1]) > eps) {
+      dedup.push([rx, ry])
+    }
+  }
+  while (dedup.length >= 2 && Math.abs(dedup[0][0] - dedup[dedup.length - 1][0]) <= eps && Math.abs(dedup[0][1] - dedup[dedup.length - 1][1]) <= eps) {
+    dedup.pop()
+  }
+  if (dedup.length < 3) return dedup
+  let out = dedup
+  for (let pass = 0; pass < 3; pass++) {
+    const n = out.length
+    if (n < 3) break
+    const nxt: [number, number][] = []
+    for (let i = 0; i < n; i++) {
+      const [ax, ay] = out[(i - 1 + n) % n]
+      const [bx, by] = out[i]
+      const [cx, cy] = out[(i + 1) % n]
+      const abx = bx - ax, aby = by - ay
+      const bcx = cx - bx, bcy = cy - by
+      const cross = abx * bcy - aby * bcx
+      const dot = abx * bcx + aby * bcy
+      const scale = Math.max(Math.abs(abx) + Math.abs(aby), Math.abs(bcx) + Math.abs(bcy), 1)
+      if (Math.abs(cross) <= eps * scale && dot >= -eps) continue
+      nxt.push([bx, by])
+    }
+    if (nxt.length === out.length) break
+    out = nxt
+  }
+  return out
+}
+
+export function macroWorldPolygon(m: Pick<MacroBox, 'llx' | 'lly' | 'width' | 'height' | 'orient' | 'polygon'>): [number, number][] {
+  if (m.polygon && m.polygon.length >= 3) {
+    return ensureCcw(m.polygon.map(([u, v]) => transformLocalPoint(u, v, m.width, m.height, m.orient, m.llx, m.lly)))
+  }
+  const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+  return [[m.llx, m.lly], [m.llx + ow, m.lly], [m.llx + ow, m.lly + oh], [m.llx, m.lly + oh]]
+}
+
+function segIntersectStrict(a1: [number, number], a2: [number, number], b1: [number, number], b2: [number, number], eps = 1e-4): boolean {
+  const ori = (p: [number, number], q: [number, number], r: [number, number]) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+  const o1 = ori(a1, a2, b1), o2 = ori(a1, a2, b2)
+  const o3 = ori(b1, b2, a1), o4 = ori(b1, b2, a2)
+  return ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) && ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))
+}
+
+function distPointToSeg(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax, dy = by - ay
+  const len2 = dx * dx + dy * dy
+  if (len2 <= 1e-12) return Math.hypot(px - ax, py - ay)
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2))
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+}
+
+export function pointInPolygon(px: number, py: number, poly: [number, number][], includeBoundary = true, eps = 0.01): boolean {
+  const n = poly.length
+  if (n < 3) return false
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = poly[i]
+    const [bx, by] = poly[(i + 1) % n]
+    if (distPointToSeg(px, py, ax, ay, bx, by) <= eps) return includeBoundary
+  }
+  let inside = false
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const [xi, yi] = poly[i]
+    const [xj, yj] = poly[j]
+    if ((yi > py) !== (yj > py)) {
+      const xInt = ((xj - xi) * (py - yi)) / (yj - yi) + xi
+      if (px < xInt) inside = !inside
+    }
+  }
+  return inside
+}
+
+export function largestInteriorRect(poly: [number, number][]): [number, number, number, number] {
+  const n = poly.length
+  if (n < 3) return [0, 0, 0, 0]
+  const ys = [...new Set(poly.map(p => Number(p[1].toFixed(4))))].sort((a, b) => a - b)
+  if (ys.length < 2) {
+    const xs = poly.map(p => p[0])
+    return [Math.min(...xs), ys[0], Math.max(...xs), ys[0]]
+  }
+  const slabs: { y0: number; y1: number; runs: [number, number][] }[] = []
+  for (let si = 0; si < ys.length - 1; si++) {
+    const y0 = ys[si], y1 = ys[si + 1]
+    if (y1 - y0 <= 1e-4) continue
+    const ym = 0.5 * (y0 + y1)
+    const hits: number[] = []
+    for (let i = 0; i < n; i++) {
+      const [ax, ay] = poly[i]
+      const [bx, by] = poly[(i + 1) % n]
+      if ((ay <= ym && ym < by) || (by <= ym && ym < ay)) {
+        hits.push(ax + ((ym - ay) * (bx - ax)) / (by - ay))
+      }
+    }
+    hits.sort((a, b) => a - b)
+    const runs: [number, number][] = []
+    for (let k = 0; k < hits.length - 1; k += 2) {
+      if (hits[k + 1] - hits[k] > 1e-4) runs.push([hits[k], hits[k + 1]])
+    }
+    if (runs.length) slabs.push({ y0, y1, runs })
+  }
+  if (!slabs.length) {
+    const xs = poly.map(p => p[0])
+    return [Math.min(...xs), ys[0], Math.max(...xs), ys[ys.length - 1]]
+  }
+  let best: [number, number, number, number] = [slabs[0].runs[0][0], slabs[0].y0, slabs[0].runs[0][1], slabs[0].y1]
+  let bestScore = -1
+  for (let i = 0; i < slabs.length; i++) {
+    const yLo = slabs[i].y0
+    for (const [xa, xb] of slabs[i].runs) {
+      let curL = xa, curR = xb
+      for (let j = i; j < slabs.length; j++) {
+        let bestW = 0
+        let bestOv: [number, number] | null = null
+        for (const [rx0, rx1] of slabs[j].runs) {
+          const ol = Math.max(curL, rx0), orr = Math.min(curR, rx1)
+          if (orr - ol > bestW) { bestW = orr - ol; bestOv = [ol, orr] }
+        }
+        if (!bestOv || bestW <= 1e-4) break
+        curL = bestOv[0]; curR = bestOv[1]
+        const yHi = slabs[j].y1
+        const score = (curR - curL) * (yHi - yLo)
+        if (score > bestScore) { bestScore = score; best = [curL, yLo, curR, yHi] }
+      }
+    }
+  }
+  return best
+}
+
+function polygonSelfIntersects(poly: [number, number][]): boolean {
+  const n = poly.length
+  if (n < 4) return false
+  for (let i = 0; i < n; i++) {
+    const a1 = poly[i], a2 = poly[(i + 1) % n]
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue
+      if (segIntersectStrict(a1, a2, poly[j], poly[(j + 1) % n], 1e-4)) return true
+    }
+  }
+  return false
+}
+
+export function offsetPolygonHalo(worldPts: [number, number][], haloUm: [number, number, number, number]): [number, number][] {
+  const [hl, hb, hr, ht] = haloUm
+  if (hl <= 0 && hb <= 0 && hr <= 0 && ht <= 0) return worldPts
+  const pts = ensureCcw(simplifyPolygon(worldPts))
+  const n = pts.length
+  if (n < 3) return pts
+  const lines: [number, number, number, number][] = []
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = pts[i]
+    const [bx, by] = pts[(i + 1) % n]
+    const dx = bx - ax, dy = by - ay
+    const len = Math.hypot(dx, dy)
+    if (len <= 1e-6) continue
+    const nx = dy / len, ny = -dx / len
+    const dist = Math.abs(nx) * (nx > 0 ? hr : hl) + Math.abs(ny) * (ny > 0 ? ht : hb)
+    lines.push([ax + nx * dist, ay + ny * dist, dx / len, dy / len])
+  }
+  const m = lines.length
+  if (m < 3) return pts
+  const out: [number, number][] = []
+  for (let i = 0; i < m; i++) {
+    const [p1x, p1y, d1x, d1y] = lines[(i - 1 + m) % m]
+    const [p2x, p2y, d2x, d2y] = lines[i]
+    const denom = d1x * d2y - d1y * d2x
+    if (Math.abs(denom) <= 1e-6) {
+      out.push([Number(p2x.toFixed(4)), Number(p2y.toFixed(4))])
+    } else {
+      const t = ((p2x - p1x) * d2y - (p2y - p1y) * d2x) / denom
+      out.push([Number((p1x + t * d1x).toFixed(4)), Number((p1y + t * d1y).toFixed(4))])
+    }
+  }
+  const clean = simplifyPolygon(out)
+  if (clean.length >= 3 && polygonSignedArea(clean) > polygonArea(pts) * 0.99 && !polygonSelfIntersects(clean)) {
+    return clean
+  }
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1])
+  return [
+    [Math.min(...xs) - hl, Math.min(...ys) - hb],
+    [Math.max(...xs) + hr, Math.min(...ys) - hb],
+    [Math.max(...xs) + hr, Math.max(...ys) + ht],
+    [Math.min(...xs) - hl, Math.max(...ys) + ht],
+  ]
+}
+
+export function polygonsOverlap(polyA: [number, number][], polyB: [number, number][], eps = 0.01): boolean {
+  if (polyA.length < 3 || polyB.length < 3) return false
+  let ax0 = Infinity, ax1 = -Infinity, ay0 = Infinity, ay1 = -Infinity
+  for (const [x, y] of polyA) { if (x < ax0) ax0 = x; if (x > ax1) ax1 = x; if (y < ay0) ay0 = y; if (y > ay1) ay1 = y }
+  let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity
+  for (const [x, y] of polyB) { if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y }
+  if (ax0 >= bx1 - eps || ax1 <= bx0 + eps || ay0 >= by1 - eps || ay1 <= by0 + eps) return false
+
+  const na = polyA.length, nb = polyB.length
+  for (let i = 0; i < na; i++) {
+    const a1 = polyA[i], a2 = polyA[(i + 1) % na]
+    for (let j = 0; j < nb; j++) {
+      if (segIntersectStrict(a1, a2, polyB[j], polyB[(j + 1) % nb], eps * 0.1)) return true
+    }
+  }
+  for (const [px, py] of polyA) if (pointInPolygon(px, py, polyB, false, eps)) return true
+  for (const [px, py] of polyB) if (pointInPolygon(px, py, polyA, false, eps)) return true
+  for (let i = 0; i < na; i++) {
+    const mx = 0.5 * (polyA[i][0] + polyA[(i + 1) % na][0])
+    const my = 0.5 * (polyA[i][1] + polyA[(i + 1) % na][1])
+    if (pointInPolygon(mx, my, polyB, false, eps)) return true
+  }
+  for (let j = 0; j < nb; j++) {
+    const mx = 0.5 * (polyB[j][0] + polyB[(j + 1) % nb][0])
+    const my = 0.5 * (polyB[j][1] + polyB[(j + 1) % nb][1])
+    if (pointInPolygon(mx, my, polyA, false, eps)) return true
+  }
+  const ra = largestInteriorRect(polyA)
+  if (pointInPolygon(0.5 * (ra[0] + ra[2]), 0.5 * (ra[1] + ra[3]), polyB, false, eps)) return true
+  const rb = largestInteriorRect(polyB)
+  if (pointInPolygon(0.5 * (rb[0] + rb[2]), 0.5 * (rb[1] + rb[3]), polyA, false, eps)) return true
+  return false
 }
 
 export interface EffectiveMacroBox extends MacroBox {
@@ -404,21 +672,33 @@ export function evaluateSandboxState(scene: FloorplanScene, overrideMap: Map<str
       : { ...m, locked: false, changed: false }
   })
 
+  const hasPolyDie = scene.die_polygon.length > 4
   const boxes = effectiveMacros.map(m => {
     const [ow, oh] = orientedSize(m.width, m.height, m.orient)
     const urx = m.llx + ow
     const ury = m.lly + oh
-    if (m.llx < x0 - 0.01 || m.lly < y0 - 0.01 || urx > x1 + 0.01 || ury > y1 + 0.01) {
+    const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
+    const worldPoly = macroWorldPolygon(m)
+    if (hasPolyDie) {
+      if (worldPoly.some(([px, py]) => !pointInPolygon(px, py, scene.die_polygon, true, 0.02))) {
+        outOfBounds.add(m.inst_name)
+      }
+    } else if (m.llx < x0 - 0.01 || m.lly < y0 - 0.01 || urx > x1 + 0.01 || ury > y1 + 0.01) {
       outOfBounds.add(m.inst_name)
     }
     const [hl, hb, hr, ht] = m.halo_um
-    return { name: m.inst_name, ax0: m.llx - hl, ay0: m.lly - hb, ax1: urx + hr, ay1: ury + ht }
+    const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
+    const haloPoly: [number, number][] = isPoly
+      ? (hasHalo ? offsetPolygonHalo(worldPoly, m.halo_um) : worldPoly)
+      : [[m.llx - hl, m.lly - hb], [urx + hr, m.lly - hb], [urx + hr, ury + ht], [m.llx - hl, ury + ht]]
+    return { name: m.inst_name, ax0: m.llx - hl, ay0: m.lly - hb, ax1: urx + hr, ay1: ury + ht, isPoly, haloPoly }
   })
 
   for (let i = 0; i < boxes.length; i++) {
     for (let j = i + 1; j < boxes.length; j++) {
       const a = boxes[i], b = boxes[j]
       if (a.ax0 < b.ax1 - 0.01 && a.ax1 > b.ax0 + 0.01 && a.ay0 < b.ay1 - 0.01 && a.ay1 > b.ay0 + 0.01) {
+        if ((a.isPoly || b.isPoly) && !polygonsOverlap(a.haloPoly, b.haloPoly, 0.01)) continue
         overlapping.add(a.name)
         overlapping.add(b.name)
       }
@@ -555,8 +835,14 @@ function buildDemoScene(isTop: boolean, blockName: string, fpVer: string): Floor
       die_bbox: [0, 0, 2400, 1800],
       die_polygon: [[0, 0], [2400, 0], [2400, 1800], [0, 1800]],
       macros: [
-        { inst_name: 'u_cpu_core', master: 'CPU_CORE', kind: 'subblock', llx: 120, lly: 920, width: 920, height: 760, orient: 'N', status: 'FIXED', halo_um: [15, 15, 15, 15] },
-        { inst_name: 'u_gpu_shader', master: 'GPU_SHADER', kind: 'subblock', llx: 1120, lly: 780, width: 1140, height: 900, orient: 'N', status: 'FIXED', halo_um: [15, 15, 15, 15] },
+        {
+          inst_name: 'u_cpu_core', master: 'CPU_CORE', kind: 'subblock', llx: 120, lly: 920, width: 920, height: 760, orient: 'N', status: 'FIXED', halo_um: [15, 15, 15, 15],
+          polygon: [[0, 0], [920, 0], [920, 520], [700, 520], [700, 760], [0, 760]],
+        },
+        {
+          inst_name: 'u_gpu_shader', master: 'GPU_SHADER', kind: 'subblock', llx: 1120, lly: 360, width: 1140, height: 1320, orient: 'N', status: 'FIXED', halo_um: [15, 15, 15, 15],
+          polygon: [[340, 0], [1140, 0], [1140, 1320], [0, 1320], [0, 360], [340, 360]],
+        },
         { inst_name: 'u_npu_tile', master: 'NPU_TILE', kind: 'subblock', llx: 120, lly: 120, width: 920, height: 700, orient: 'FN', status: 'FIXED', halo_um: [15, 15, 15, 15] },
         { inst_name: 'u_ddr_phy_0', master: 'DDR5_PHY', kind: 'ip', llx: 1140, lly: 90, width: 520, height: 220, orient: 'N', status: 'FIXED', halo_um: [20, 20, 20, 20] },
         { inst_name: 'u_ddr_phy_1', master: 'DDR5_PHY', kind: 'ip', llx: 1720, lly: 90, width: 520, height: 220, orient: 'FN', status: 'FIXED', halo_um: [20, 20, 20, 20] },
@@ -594,8 +880,14 @@ function buildDemoScene(isTop: boolean, blockName: string, fpVer: string): Floor
       { inst_name: 'u_warp/rf_bank_0', master: 'RF_128x64', kind: 'sram', llx: 420, lly: 90, width: 130, height: 140, orient: 'N', status: 'FIXED', halo_um: [5, 5, 5, 5], bist_group: 'MBIST_G2', bist_controller: 'u_mbist_2', hier_prefix: 'u_warp' },
       { inst_name: 'u_warp/rf_bank_1', master: 'RF_128x64', kind: 'sram', llx: 960 + shift, lly: 90, width: 130, height: 140, orient: 'S', status: 'FIXED', halo_um: [5, 5, 5, 5], bist_group: 'MBIST_G2', bist_controller: 'u_mbist_2', hier_prefix: 'u_warp' },
       { inst_name: 'u_clk/pll_core', master: 'PLL_FRAC_N', kind: 'ip', llx: 60, lly: 90, width: 160, height: 150, orient: 'N', status: 'FIXED', halo_um: [20, 20, 20, 20], hier_prefix: 'u_clk' },
-      { inst_name: 'u_phy/serdes_lane0', master: 'SERDES_RXTX', kind: 'ip', llx: 460, lly: 710, width: 210, height: 120, orient: 'FN', status: 'FIXED', halo_um: [15, 15, 15, 15], hier_prefix: 'u_phy' },
-      { inst_name: 'u_sec/aes_crypto_macro', master: 'AES_CRYPTO_HARD', kind: 'macro', llx: 710, lly: 720, width: 140, height: 110, orient: 'N', status: 'FIXED', halo_um: [10, 10, 10, 10], hier_prefix: 'u_sec' },
+      {
+        inst_name: 'u_phy/serdes_lane0', master: 'SERDES_RXTX', kind: 'ip', llx: 460, lly: 710, width: 210, height: 120, orient: 'FN', status: 'FIXED', halo_um: [15, 15, 15, 15], hier_prefix: 'u_phy',
+        polygon: [[0, 0], [210, 0], [210, 62], [115, 62], [115, 120], [0, 120]],
+      },
+      {
+        inst_name: 'u_sec/aes_crypto_macro', master: 'AES_CRYPTO_HARD', kind: 'macro', llx: 710, lly: 700, width: 170, height: 130, orient: 'N', status: 'FIXED', halo_um: [10, 10, 10, 10], hier_prefix: 'u_sec',
+        polygon: [[32, 0], [138, 0], [138, 52], [170, 52], [170, 130], [0, 130], [0, 52], [32, 52]],
+      },
     ],
     pins: [
       { name: 'in_cmd_valid', direction: 'INPUT', x: 0, y: 720, side: 'L' },
@@ -776,6 +1068,9 @@ function normalizeScene(raw: FloorplanScene | null | undefined): FloorplanScene 
     die_polygon: (raw.die_polygon || []).map(pt => [toNum(pt[0]), toNum(pt[1])] as [number, number]),
     macros: (raw.macros || []).map(m => {
       const h = Array.isArray(m.halo_um) && m.halo_um.length >= 4 ? m.halo_um : [0, 0, 0, 0]
+      const poly = Array.isArray(m.polygon) && m.polygon.length >= 3
+        ? m.polygon.map(pt => [toNum(pt[0]), toNum(pt[1])] as [number, number])
+        : null
       return {
         ...m,
         llx: toNum(m.llx),
@@ -783,6 +1078,7 @@ function normalizeScene(raw: FloorplanScene | null | undefined): FloorplanScene 
         width: toNum(m.width, 40),
         height: toNum(m.height, 40),
         halo_um: [toNum(h[0]), toNum(h[1]), toNum(h[2]), toNum(h[3])] as [number, number, number, number],
+        polygon: poly,
       }
     }),
     pins: (raw.pins || []).map(p => ({ ...p, x: toNum(p.x), y: toNum(p.y) })),

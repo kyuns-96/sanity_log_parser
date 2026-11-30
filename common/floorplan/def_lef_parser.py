@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from array import array
 import base64
+from bisect import bisect_left
+from collections import deque
 import gzip
 import multiprocessing as mp
 import os
@@ -53,7 +55,11 @@ from .models import (
     PinMarker,
     RegionBox,
     VALID_ORIENTS,
+    ensure_ccw,
+    is_rect_polygon,
     oriented_size,
+    polygon_area,
+    simplify_polygon,
 )
 
 CHUNK_BYTES = 16 * 1024 * 1024  # 16 MiB streaming chunks
@@ -103,6 +109,10 @@ _LEF_TOP_B_RE = re.compile(
 _LEF_PROPDEF_END_B_RE = re.compile(rb"^[ \t]*END[ \t]+PROPERTYDEFINITIONS\b", re.IGNORECASE | re.MULTILINE)
 _LEF_CLASS_B_RE = re.compile(rb"^[ \t]*CLASS[ \t]+([^\s;]+)(?:[ \t]+([^\s;]+))?", re.IGNORECASE | re.MULTILINE)
 _LEF_SIZE_B_RE = re.compile(rb"^[ \t]*SIZE[ \t]+([0-9.eE+-]+)[ \t]+BY[ \t]+([0-9.eE+-]+)", re.IGNORECASE | re.MULTILINE)
+_LEF_ORIGIN_B_RE = re.compile(rb"^[ \t]*ORIGIN[ \t]+([0-9.eE+-]+)[ \t]+([0-9.eE+-]+)", re.IGNORECASE | re.MULTILINE)
+_LEF_OBS_START_B_RE = re.compile(rb"^[ \t]*OBS[ \t]*(?:\r?\n|$)", re.IGNORECASE | re.MULTILINE)
+_LEF_OBS_END_B_RE = re.compile(rb"^[ \t]*END(?:[ \t]+OBS)?[ \t]*;?[ \t]*(?:\r?\n|$)", re.IGNORECASE | re.MULTILINE)
+_LEF_BOUNDARY_LAYERS: frozenset[str] = frozenset({"PRBOUNDARY", "BOUNDARY", "OUTLINE", "CELL_BOUNDARY", "MACRO_BOUNDARY"})
 
 _VALID_ORIENTS_B: dict[bytes, Orient] = {k.encode("ascii"): k for k in VALID_ORIENTS}
 
@@ -177,8 +187,395 @@ def _find_lef_macro_end(data: bytes, name_b: bytes, start: int) -> tuple[int, in
     return None
 
 
+def _is_axis_aligned_poly(pts: list[tuple[float, float]], eps: float = 1e-3) -> bool:
+    n = len(pts)
+    if n < 3:
+        return False
+    for i in range(n):
+        ax, ay = pts[i]
+        bx, by = pts[(i + 1) % n]
+        if abs(bx - ax) > eps and abs(by - ay) > eps:
+            return False
+    return True
+
+
+def _rectilinear_union_outer_loops(
+    rects: list[tuple[float, float, float, float]],
+    polys: list[list[tuple[float, float]]],
+) -> list[list[tuple[float, float]]]:
+    """Compute exact outer CCW boundary polygon(s) of the union of axis-aligned RECTs and rectilinear POLYGONs."""
+    xs_set: set[float] = set()
+    ys_set: set[float] = set()
+    for x0, y0, x1, y1 in rects:
+        if x1 > x0 and y1 > y0:
+            xs_set.add(round(x0, 4))
+            xs_set.add(round(x1, 4))
+            ys_set.add(round(y0, 4))
+            ys_set.add(round(y1, 4))
+    for poly in polys:
+        for px, py in poly:
+            xs_set.add(round(px, 4))
+            ys_set.add(round(py, 4))
+
+    xs = sorted(xs_set)
+    ys = sorted(ys_set)
+    nx = len(xs) - 1
+    ny = len(ys) - 1
+    if nx <= 0 or ny <= 0 or nx * ny > 250_000:
+        return []
+
+    stride = nx + 2
+    grid = bytearray(stride * (ny + 2))
+
+    # Fill rectangles into coordinate-compressed grid
+    for x0, y0, x1, y1 in rects:
+        if x1 <= x0 or y1 <= y0:
+            continue
+        ix0 = bisect_left(xs, round(x0, 4))
+        ix1 = bisect_left(xs, round(x1, 4))
+        iy0 = bisect_left(ys, round(y0, 4))
+        iy1 = bisect_left(ys, round(y1, 4))
+        for iy in range(iy0, iy1):
+            row_off = (iy + 1) * stride + 1
+            for ix in range(ix0, ix1):
+                grid[row_off + ix] = 1
+
+    # Fill rectilinear polygons via exact horizontal scanline parity per slab
+    for poly in polys:
+        pn = len(poly)
+        if pn < 3:
+            continue
+        for iy in range(ny):
+            ym = 0.5 * (ys[iy] + ys[iy + 1])
+            hits: list[float] = []
+            for i in range(pn):
+                ax, ay = poly[i]
+                bx, by = poly[(i + 1) % pn]
+                if (ay <= ym < by) or (by <= ym < ay):
+                    hits.append(ax + (ym - ay) * (bx - ax) / (by - ay))
+            if len(hits) < 2:
+                continue
+            hits.sort()
+            row_off = (iy + 1) * stride + 1
+            for k in range(0, len(hits) - 1, 2):
+                xa, xb = hits[k], hits[k + 1]
+                for ix in range(nx):
+                    xm = 0.5 * (xs[ix] + xs[ix + 1])
+                    if xa < xm < xb:
+                        grid[row_off + ix] = 1
+
+    # Flood-fill exterior empty cells starting from 1-cell border (0, 0) -> value 2
+    h_tot = ny + 2
+    q: deque[int] = deque([0])
+    grid[0] = 2
+    while q:
+        cur = q.popleft()
+        cx = cur % stride
+        cy = cur // stride
+        if cx > 0 and grid[cur - 1] == 0:
+            grid[cur - 1] = 2
+            q.append(cur - 1)
+        if cx + 1 < stride and grid[cur + 1] == 0:
+            grid[cur + 1] = 2
+            q.append(cur + 1)
+        if cy > 0 and grid[cur - stride] == 0:
+            grid[cur - stride] = 2
+            q.append(cur - stride)
+        if cy + 1 < h_tot and grid[cur + stride] == 0:
+            grid[cur + stride] = 2
+            q.append(cur + stride)
+
+    # Collect CCW boundary edges between interior (grid != 2) and exterior (grid == 2)
+    # Direction codes: 0=E (+x), 1=N (+y), 2=W (-x), 3=S (-y)
+    outgoing: dict[tuple[int, int], list[tuple[tuple[int, int], int]]] = {}
+    for iy in range(ny):
+        row_off = (iy + 1) * stride + 1
+        for ix in range(nx):
+            idx = row_off + ix
+            if grid[idx] == 2:
+                continue
+            if grid[idx - stride] == 2:
+                outgoing.setdefault((ix, iy), []).append(((ix + 1, iy), 0))
+            if grid[idx + 1] == 2:
+                outgoing.setdefault((ix + 1, iy), []).append(((ix + 1, iy + 1), 1))
+            if grid[idx + stride] == 2:
+                outgoing.setdefault((ix + 1, iy + 1), []).append(((ix, iy + 1), 2))
+            if grid[idx - 1] == 2:
+                outgoing.setdefault((ix, iy + 1), []).append(((ix, iy), 3))
+
+    if not outgoing:
+        return []
+
+    # Trace simple CCW closed loops (left-turn priority decomposes pinch vertices cleanly)
+    used: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+    loops: list[list[tuple[float, float]]] = []
+    for start_v, edges in outgoing.items():
+        for nxt_v, first_dir in edges:
+            if (start_v, nxt_v) in used:
+                continue
+            used.add((start_v, nxt_v))
+            raw_loop = [start_v, nxt_v]
+            cur_v = nxt_v
+            cur_dir = first_dir
+            guard = 0
+            max_steps = (nx + 1) * (ny + 1) * 4 + 16
+            while cur_v != start_v and guard < max_steps:
+                guard += 1
+                cands = [e for e in outgoing.get(cur_v, ()) if (cur_v, e[0]) not in used]
+                if not cands:
+                    break
+                if len(cands) == 1:
+                    chosen = cands[0]
+                else:
+                    pref = ((cur_dir + 1) & 3, cur_dir, (cur_dir - 1) & 3, (cur_dir + 2) & 3)
+                    by_d = {d: (nv, d) for nv, d in cands}
+                    chosen = next((by_d[d] for d in pref if d in by_d), cands[0])
+                used.add((cur_v, chosen[0]))
+                cur_v, cur_dir = chosen
+                if cur_v != start_v:
+                    raw_loop.append(cur_v)
+            if cur_v == start_v and len(raw_loop) >= 4:
+                pts = simplify_polygon([(xs[vx], ys[vy]) for vx, vy in raw_loop])
+                if len(pts) >= 3 and polygon_area(pts) > 1e-6:
+                    loops.append(ensure_ccw(pts))
+
+    loops.sort(key=polygon_area, reverse=True)
+    return loops
+
+
+def _parse_lef_obs_layers(
+    body: bytes,
+    ox: float,
+    oy: float,
+) -> dict[str, tuple[list[tuple[float, float, float, float]], list[list[tuple[float, float]]]]]:
+    """Parse OBS ... END blocks in a LEF MACRO body into per-layer RECT and POLYGON lists."""
+    layers: dict[str, tuple[list[tuple[float, float, float, float]], list[list[tuple[float, float]]]]] = {}
+    pos = 0
+    blen = len(body)
+    while pos < blen:
+        om = _LEF_OBS_START_B_RE.search(body, pos)
+        if not om:
+            break
+        em = _LEF_OBS_END_B_RE.search(body, om.end())
+        if not em:
+            break
+        obs_chunk = body[om.end() : em.start()]
+        pos = em.end()
+
+        cur_layer = ""
+        for raw_st in obs_chunk.split(b";"):
+            toks = raw_st.split()
+            if not toks:
+                continue
+            kw = toks[0].upper()
+            if kw == b"LAYER" and len(toks) >= 2:
+                cur_layer = toks[1].decode("ascii", "replace").upper()
+                layers.setdefault(cur_layer, ([], []))
+                continue
+            if not cur_layer:
+                continue
+            rects, polys = layers[cur_layer]
+            if kw == b"RECT":
+                idx = 1
+                while idx < len(toks):
+                    t_up = toks[idx].upper()
+                    if t_up == b"MASK":
+                        idx += 2
+                    elif t_up == b"ITERATE":
+                        idx += 1
+                    else:
+                        break
+                if idx + 4 > len(toks):
+                    continue
+                try:
+                    x1 = float(toks[idx]) + ox
+                    y1 = float(toks[idx + 1]) + oy
+                    x2 = float(toks[idx + 2]) + ox
+                    y2 = float(toks[idx + 3]) + oy
+                except ValueError:
+                    continue
+                rx0, rx1 = (x1, x2) if x1 <= x2 else (x2, x1)
+                ry0, ry1 = (y1, y2) if y1 <= y2 else (y2, y1)
+                idx += 4
+                nx_rep, ny_rep, sdx, sdy = 1, 1, 0.0, 0.0
+                if idx + 6 < len(toks) and toks[idx].upper() == b"DO" and toks[idx + 2].upper() == b"BY" and toks[idx + 4].upper() == b"STEP":
+                    try:
+                        nx_rep = max(1, min(64, int(toks[idx + 1])))
+                        ny_rep = max(1, min(64, int(toks[idx + 3])))
+                        sdx = float(toks[idx + 5])
+                        sdy = float(toks[idx + 6])
+                    except ValueError:
+                        nx_rep, ny_rep = 1, 1
+                if len(rects) + nx_rep * ny_rep <= 4000:
+                    for ix_r in range(nx_rep):
+                        dx_r = ix_r * sdx
+                        for iy_r in range(ny_rep):
+                            dy_r = iy_r * sdy
+                            rects.append((rx0 + dx_r, ry0 + dy_r, rx1 + dx_r, ry1 + dy_r))
+            elif kw == b"POLYGON":
+                idx = 1
+                while idx < len(toks):
+                    t_up = toks[idx].upper()
+                    if t_up == b"MASK":
+                        idx += 2
+                    elif t_up == b"ITERATE":
+                        idx += 1
+                    else:
+                        break
+                nums: list[float] = []
+                while idx < len(toks):
+                    if toks[idx].upper() == b"DO":
+                        break
+                    try:
+                        nums.append(float(toks[idx]))
+                    except ValueError:
+                        break
+                    idx += 1
+                if len(nums) >= 6:
+                    base_pts = [(nums[k] + ox, nums[k + 1] + oy) for k in range(0, len(nums) - 1, 2)]
+                    nx_rep, ny_rep, sdx, sdy = 1, 1, 0.0, 0.0
+                    if idx + 6 < len(toks) and toks[idx].upper() == b"DO" and toks[idx + 2].upper() == b"BY" and toks[idx + 4].upper() == b"STEP":
+                        try:
+                            nx_rep = max(1, min(16, int(toks[idx + 1])))
+                            ny_rep = max(1, min(16, int(toks[idx + 3])))
+                            sdx = float(toks[idx + 5])
+                            sdy = float(toks[idx + 6])
+                        except ValueError:
+                            nx_rep, ny_rep = 1, 1
+                    if len(polys) + nx_rep * ny_rep <= 512:
+                        for ix_r in range(nx_rep):
+                            dx_r = ix_r * sdx
+                            for iy_r in range(ny_rep):
+                                dy_r = iy_r * sdy
+                                polys.append([(px + dx_r, py + dy_r) for px, py in base_pts])
+    return layers
+
+
+def _normalize_macro_outline(
+    poly: list[tuple[float, float]],
+    width: float,
+    height: float,
+    has_explicit_origin: bool,
+    strict_bbox: bool,
+) -> list[tuple[float, float]] | None:
+    clean = ensure_ccw(simplify_polygon(poly))
+    if len(clean) < 3 or len(clean) > 256:
+        return None
+    xs = [p[0] for p in clean]
+    ys = [p[1] for p in clean]
+    bx0, bx1 = min(xs), max(xs)
+    by0, by1 = min(ys), max(ys)
+    span_x = bx1 - bx0
+    span_y = by1 - by0
+    if span_x <= 0 or span_y <= 0:
+        return None
+
+    tol = max(1.0, 0.03 * max(width, height))
+    # If ORIGIN was omitted but LEF geometry is shifted (e.g. centered origin), re-anchor to [0..width] x [0..height]
+    if not has_explicit_origin and (bx0 < -tol * 0.25 or by0 < -tol * 0.25) and abs(span_x - width) <= tol and abs(span_y - height) <= tol:
+        clean = [(round(px - bx0, 4), round(py - by0, 4)) for px, py in clean]
+        bx1 -= bx0
+        by1 -= by0
+        bx0 = 0.0
+        by0 = 0.0
+
+    if is_rect_polygon(clean, width, height):
+        return None
+
+    area = polygon_area(clean)
+    box_area = max(width * height, 1e-9)
+    ratio = area / box_area
+    if strict_bbox:
+        if (
+            abs(bx0) > tol
+            or abs(by0) > tol
+            or abs(bx1 - width) > tol
+            or abs(by1 - height) > tol
+            or ratio < 0.15
+            or ratio > 0.985
+        ):
+            return None
+    else:
+        if ratio < 0.05 or bx0 < -tol * 2 or by0 < -tol * 2 or bx1 > width + tol * 2 or by1 > height + tol * 2:
+            return None
+    return clean
+
+
+def _resolve_shapes_to_outline(
+    rects: list[tuple[float, float, float, float]],
+    polys: list[list[tuple[float, float]]],
+    width: float,
+    height: float,
+    has_explicit_origin: bool,
+    strict_bbox: bool,
+) -> list[tuple[float, float]] | None:
+    if not rects and not polys:
+        return None
+    # Single explicit POLYGON preserves arbitrary/45-degree angles directly without grid discretization
+    if len(polys) == 1 and not rects:
+        return _normalize_macro_outline(polys[0], width, height, has_explicit_origin, strict_bbox)
+    # Multiple shapes: if all polygons are axis-aligned, compute exact rectilinear union outer contour
+    if all(_is_axis_aligned_poly(p) for p in polys):
+        loops = _rectilinear_union_outer_loops(rects, polys)
+        if not loops:
+            return None
+        if strict_bbox and len(loops) != 1:
+            return None
+        return _normalize_macro_outline(loops[0], width, height, has_explicit_origin, strict_bbox)
+    # Non-rectilinear multiple polygons fallback: pick largest polygon
+    best = max(polys, key=polygon_area)
+    return _normalize_macro_outline(best, width, height, has_explicit_origin, strict_bbox)
+
+
+def _extract_lef_macro_polygon(
+    body: bytes,
+    width: float,
+    height: float,
+    ox: float,
+    oy: float,
+    has_explicit_origin: bool,
+) -> list[tuple[float, float]] | None:
+    """Extract non-rectangular macro outline from LEF OBS (LAYER OVERLAP -> boundary layer -> rectilinear OBS union)."""
+    layers = _parse_lef_obs_layers(body, ox, oy)
+    if not layers:
+        return None
+
+    # Priority 1: Official LEF 5.7/5.8 rectilinear boundary layer `LAYER OVERLAP`
+    if "OVERLAP" in layers:
+        r, p = layers["OVERLAP"]
+        return _resolve_shapes_to_outline(r, p, width, height, has_explicit_origin, strict_bbox=False)
+
+    # Priority 2: Explicit boundary layer names (`PRBOUNDARY`, `BOUNDARY`, `OUTLINE`, etc.)
+    for lname, (r, p) in layers.items():
+        if lname in _LEF_BOUNDARY_LAYERS:
+            hit = _resolve_shapes_to_outline(r, p, width, height, has_explicit_origin, strict_bbox=False)
+            if hit:
+                return hit
+
+    # Priority 3a: Any OBS layer carrying an explicit non-rectangular POLYGON matching SIZE
+    for r, p in layers.values():
+        if p and not r:
+            hit = _resolve_shapes_to_outline(r, p, width, height, has_explicit_origin, strict_bbox=True)
+            if hit:
+                return hit
+
+    # Priority 3b: Combined rectilinear union across all OBS layers (fills internal pin cutouts, preserves outer L/T/U notch)
+    all_rects: list[tuple[float, float, float, float]] = []
+    all_polys: list[list[tuple[float, float]]] = []
+    for r, p in layers.values():
+        if len(r) > 2000:
+            continue
+        if len(all_rects) + len(r) <= 4000:
+            all_rects.extend(r)
+        if len(all_polys) + len(p) <= 256:
+            all_polys.extend(p)
+    if all_rects or all_polys:
+        return _resolve_shapes_to_outline(all_rects, all_polys, width, height, has_explicit_origin, strict_bbox=True)
+    return None
+
+
 def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
-    """Fast byte-scanning LEF macro extractor; skips PROPERTYDEFINITIONS, PIN, and OBS blocks safely."""
+    """Fast byte-scanning LEF macro extractor; extracts rectilinear/polygonal OBS outlines for Hard Macros."""
     macros: dict[str, dict[str, Any]] = {}
     for path in lef_paths:
         data = b"".join(_iter_raw_chunks(path))
@@ -205,7 +602,7 @@ def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
                 continue
             end_pos, next_pos = end_hit
 
-            # CLASS and SIZE are in the macro header right after MACRO <name> (before PIN/OBS)
+            # CLASS, ORIGIN, and SIZE are in the macro header right after MACRO <name> (before PIN/OBS)
             probe_end = min(end_pos, body_start + 8192)
             header = data[body_start:probe_end]
             sm = _LEF_SIZE_B_RE.search(header)
@@ -219,12 +616,39 @@ def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
                     cm = _LEF_CLASS_B_RE.search(header)
                     mclass = cm.group(1).decode("ascii", "replace").upper() if cm else "CORE"
                     msub = cm.group(2).decode("ascii", "replace").upper() if (cm and cm.group(2)) else ""
-                    macros[name_b.decode("utf-8", "replace")] = {
+                    om = _LEF_ORIGIN_B_RE.search(header)
+                    ox = float(om.group(1)) if om else 0.0
+                    oy = float(om.group(2)) if om else 0.0
+
+                    # Only scan OBS for candidate Hard Macros or macros containing LAYER OVERLAP (zero overhead on std-cells)
+                    poly: list[tuple[float, float]] | None = None
+                    is_candidate_macro = (
+                        mclass in ("BLOCK", "RING", "COVER", "PAD")
+                        or (min(w, h) >= 5.0 and (w * h) >= 25.0)
+                        or data.find(b"OVERLAP", body_start, end_pos) >= 0
+                        or data.find(b"overlap", body_start, end_pos) >= 0
+                    )
+                    if is_candidate_macro and (
+                        data.find(b"OBS", body_start, end_pos) >= 0 or data.find(b"obs", body_start, end_pos) >= 0
+                    ):
+                        poly = _extract_lef_macro_polygon(
+                            data[body_start:end_pos],
+                            w,
+                            h,
+                            ox,
+                            oy,
+                            has_explicit_origin=om is not None,
+                        )
+
+                    entry: dict[str, Any] = {
                         "class": mclass,
                         "subclass": msub,
                         "width": w,
                         "height": h,
                     }
+                    if poly is not None:
+                        entry["polygon"] = poly
+                    macros[name_b.decode("utf-8", "replace")] = entry
             pos = next_pos
     return macros
 
@@ -566,7 +990,9 @@ def _build_master_seed(
         w = float(info.get("width") or 0.5)
         h = float(info.get("height") or 0.5)
         if res.is_hard_macro:
-            if res.width_um is None or res.height_um is None:
+            lef_poly = info.get("polygon")
+            poly = res.polygon if res.polygon is not None else lef_poly
+            if res.width_um is None or res.height_um is None or (res.polygon is None and poly is not None):
                 res = MacroClassification(
                     is_hard_macro=True,
                     kind=res.kind,
@@ -575,6 +1001,7 @@ def _build_master_seed(
                     bist_group=res.bist_group,
                     bist_controller=res.bist_controller,
                     attributes=res.attributes,
+                    polygon=tuple(poly) if poly else None,
                 )
             seed[mb] = res
         elif res.exclude_from_std_cells:
@@ -662,15 +1089,18 @@ def _process_components_block(
                 clean_master_str, lef_info, scope_kind=scope_kind, classifier=classifier, default_classifier=default_classifier
             )
             if res.is_hard_macro:
-                if lef_info and (res.width_um is None or res.height_um is None):
+                lef_poly = lef_info.get("polygon") if lef_info else None
+                poly = res.polygon if res.polygon is not None else lef_poly
+                if (lef_info and (res.width_um is None or res.height_um is None)) or (res.polygon is None and poly is not None):
                     res = MacroClassification(
                         is_hard_macro=True,
                         kind=res.kind,
-                        width_um=res.width_um or float(lef_info.get("width") or 40.0),
-                        height_um=res.height_um or float(lef_info.get("height") or 40.0),
+                        width_um=res.width_um or float((lef_info or {}).get("width") or 40.0),
+                        height_um=res.height_um or float((lef_info or {}).get("height") or 40.0),
                         bist_group=res.bist_group,
                         bist_controller=res.bist_controller,
                         attributes=res.attributes,
+                        polygon=tuple(poly) if poly else None,
                     )
                 info = res
             elif res.exclude_from_std_cells:
@@ -917,6 +1347,12 @@ def _process_components_block(
             if len(parts) > 1:
                 hier_pref = sep_str.join(parts[: min(2, len(parts) - 1)])
 
+        macro_poly: list[tuple[float, float]] | None = None
+        if final_cls.polygon and len(final_cls.polygon) >= 3:
+            cleaned = ensure_ccw(simplify_polygon([(float(px), float(py)) for px, py in final_cls.polygon]))
+            if len(cleaned) >= 3 and len(cleaned) <= 256 and not is_rect_polygon(cleaned, w, h):
+                macro_poly = cleaned
+
         macros_out.append(
             MacroBox(
                 inst_name=inst_str,
@@ -932,6 +1368,7 @@ def _process_components_block(
                 bist_group=bist_grp,
                 bist_controller=bist_ctrl,
                 hier_prefix=hier_pref,
+                polygon=macro_poly,
                 attributes=attrs,
             )
         )
@@ -1768,8 +2205,11 @@ def parse_def_with_cell_pack(
         )
 
     bist_summary = _compute_bist_summary(macros, die_bbox)
-    macro_area = sum(oriented_size(m.width, m.height, m.orient)[0] * oriented_size(m.width, m.height, m.orient)[1] for m in macros)
-    die_area = max((x1 - x0) * (y1 - y0), 1.0)
+    macro_area = sum(
+        polygon_area(m.polygon) if (m.polygon and len(m.polygon) >= 3) else (m.width * m.height)
+        for m in macros
+    )
+    die_area = max(polygon_area(die_polygon) if len(die_polygon) >= 3 else (x1 - x0) * (y1 - y0), 1.0)
     scene = FloorplanScene(
         scope_kind="top" if scope_kind == "top" else "subblock",
         design_name=design_name,
@@ -1789,6 +2229,7 @@ def parse_def_with_cell_pack(
             "die_height_um": round(y1 - y0, 2),
             "die_area_um2": round(die_area, 2),
             "macro_count": len(macros),
+            "polygonal_macro_count": sum(1 for m in macros if m.polygon and len(m.polygon) >= 3),
             "sram_count": sum(1 for m in macros if m.kind == "sram"),
             "ip_count": sum(1 for m in macros if m.kind == "ip"),
             "subblock_count": sum(1 for m in macros if m.kind == "subblock"),

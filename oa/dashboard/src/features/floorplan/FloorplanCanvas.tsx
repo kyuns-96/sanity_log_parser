@@ -39,8 +39,13 @@ import {
   flipOrientX,
   flipOrientY,
   generateClientTcl,
+  largestInteriorRect,
+  macroWorldPolygon,
+  offsetPolygonHalo,
   orientedSize,
   pin1Offset,
+  pointInPolygon,
+  polygonArea,
   rotateOrient90,
   type CapturedCanvasSnapshot,
   type DatapathFlow,
@@ -715,7 +720,7 @@ export function FloorplanCanvas({
       .fp-review-pin.sev-action path{fill:var(--fp-danger);} .fp-review-pin.sev-warn path{fill:var(--fp-warn);} .fp-review-pin.sev-pass path{fill:var(--success);} .fp-review-pin.sev-resolved path{fill:var(--fp-ghost);}
       .fp-mod-marker circle{fill:currentColor;stroke:var(--fp-die);stroke-width:1.5;}
       .fp-mod-marker text{font-family:monospace;font-size:11.5px;font-weight:600;fill:currentColor;paint-order:stroke;stroke:var(--fp-die);stroke-width:3px;stroke-linejoin:round;}
-      .fp-selection>rect{fill:none;stroke:var(--fp-select);} .fp-handle{fill:var(--fp-die);stroke:var(--fp-select);stroke-width:1.25;}
+      .fp-selection>rect,.fp-selection>polygon{fill:none;stroke:var(--fp-select);} .fp-handle{fill:var(--fp-die);stroke:var(--fp-select);stroke-width:1.25;}
       .fp-lock-badge>rect:first-child{fill:var(--fp-locked);} .fp-lock-badge path{fill:none;stroke:var(--fp-die);stroke-width:1.4;} .fp-lock-badge .fp-lock-body{fill:var(--fp-die);}`
 
     const clone = svg.cloneNode(true) as SVGSVGElement
@@ -1813,6 +1818,19 @@ export function FloorplanCanvas({
 
           {/* Previous FP_VER outlines */}
           {compareScene && layers.diffOverlay && compareScene.macros.map(pm => {
+            if (pm.polygon && pm.polygon.length >= 3) {
+              const pts = macroWorldPolygon(pm).map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
+              return (
+                <polygon
+                  key={`prev-${pm.inst_name}`}
+                  points={pts}
+                  className="fp-ghost"
+                  strokeDasharray={`${px(3)} ${px(3)}`}
+                  strokeWidth={px(1)}
+                  pointerEvents="none"
+                />
+              )
+            }
             const [ow, oh] = orientedSize(pm.width, pm.height, pm.orient)
             return (
               <rect
@@ -1887,6 +1905,9 @@ export function FloorplanCanvas({
             const ry = -(m.lly + oh)
             const wPx = ow / k
             const hPx = oh / k
+            const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
+            const worldPoly = isPoly ? macroWorldPolygon(m) : null
+            const polyPoints = worldPoly ? worldPoly.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ') : ''
             const isSelected = m.inst_name === selectedInst || selectedSet.has(m.inst_name)
             const isHovered = m.inst_name === hoveredName
             const isBistFocused = Boolean(selectedBistGroup && m.bist_group === selectedBistGroup)
@@ -1910,16 +1931,41 @@ export function FloorplanCanvas({
                 ? `${bCol}1f`
                 : `var(--fp-${kind}-fill)`
             const [hl, hb, hr, ht] = m.halo_um
+            const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
+            const haloPoints = isPoly && worldPoly && hasHalo
+              ? offsetPolygonHalo(worldPoly, m.halo_um).map(([hx, hy]) => `${hx},${-hy}`).join(' ')
+              : ''
             const [nx, ny] = pin1Offset(m.width, m.height, m.orient)
-            const notch = Math.min(px(10), Math.min(ow, oh) * 0.3)
-            const ncx = m.llx + nx
-            const ncy = -(m.lly + ny)
+            const p1UmX = m.llx + nx
+            const p1UmY = m.lly + ny
             const ix = nx === 0 ? 1 : -1
-            const iy = ny === 0 ? -1 : 1
+            const cadIy = ny === 0 ? 1 : -1
+            const iy = -cadIy
+            const p1InsidePoly = !worldPoly || (
+              pointInPolygon(p1UmX, p1UmY, worldPoly, true, 0.05) &&
+              pointInPolygon(p1UmX + ix * Math.min(0.5, ow * 0.05), p1UmY + cadIy * Math.min(0.5, oh * 0.05), worldPoly, true, 0.02)
+            )
+            let p1SnapPt: [number, number] | null = null
+            if (worldPoly && !p1InsidePoly) {
+              let bestD = Infinity
+              for (const pt of worldPoly) {
+                const d = (pt[0] - p1UmX) ** 2 + (pt[1] - p1UmY) ** 2
+                if (d < bestD) { bestD = d; p1SnapPt = pt }
+              }
+            }
+            const notch = Math.min(px(10), Math.min(ow, oh) * 0.3)
+            const ncx = p1UmX
+            const ncy = -p1UmY
             const shortName = m.inst_name.split('/').pop() || m.inst_name
-            const showName = layers.labels && wPx > 44 && hPx > 20
-            const showMaster = showName && hPx > 40
+            const [labX0, labY0, labX1, labY1] = worldPoly ? largestInteriorRect(worldPoly) : [m.llx, m.lly, m.llx + ow, m.lly + oh]
+            const labWPx = (labX1 - labX0) / k
+            const labHPx = (labY1 - labY0) / k
+            const showName = layers.labels && labWPx > 44 && labHPx > 20
+            const showMaster = showName && labHPx > 40
             const strokePx = isSelected || isBistFocused || isModFocused ? 2 : isHovered ? 1.75 : m.changed ? 1.5 : modLayer ? 1.35 : 1
+            const selPolyPoints = isSelected && worldPoly
+              ? offsetPolygonHalo(worldPoly, [px(3), px(3), px(3), px(3)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
+              : ''
 
             return (
               <g
@@ -1931,46 +1977,81 @@ export function FloorplanCanvas({
                 onMouseMove={e => onMacroHover(e, m)}
                 onMouseLeave={() => setHoveredName(prev => (prev === m.inst_name ? '' : prev))}
               >
-                {layers.halo && (hl > 0 || hb > 0 || hr > 0 || ht > 0) && (lod !== 'coarse' || Math.max(hl, hb, hr, ht) / k >= 1.5) && (
+                {layers.halo && hasHalo && (lod !== 'coarse' || Math.max(hl, hb, hr, ht) / k >= 1.5) && (
+                  isPoly ? (
+                    <polygon
+                      points={haloPoints}
+                      className="fp-halo"
+                      strokeDasharray={`${px(2)} ${px(2)}`}
+                      strokeWidth={px(1)}
+                    />
+                  ) : (
+                    <rect
+                      x={rx - hl}
+                      y={ry - ht}
+                      width={ow + hl + hr}
+                      height={oh + hb + ht}
+                      className="fp-halo"
+                      strokeDasharray={`${px(2)} ${px(2)}`}
+                      strokeWidth={px(1)}
+                    />
+                  )
+                )}
+                {isPoly ? (
+                  <polygon
+                    points={polyPoints}
+                    style={{ fill, stroke: line }}
+                    strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                    strokeWidth={px(strokePx)}
+                    strokeLinejoin="miter"
+                  />
+                ) : (
                   <rect
-                    x={rx - hl}
-                    y={ry - ht}
-                    width={ow + hl + hr}
-                    height={oh + hb + ht}
-                    className="fp-halo"
-                    strokeDasharray={`${px(2)} ${px(2)}`}
-                    strokeWidth={px(1)}
+                    x={rx}
+                    y={ry}
+                    width={ow}
+                    height={oh}
+                    style={{ fill, stroke: line }}
+                    strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                    strokeWidth={px(strokePx)}
                   />
                 )}
-                <rect
-                  x={rx}
-                  y={ry}
-                  width={ow}
-                  height={oh}
-                  style={{ fill, stroke: line }}
-                  strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
-                  strokeWidth={px(strokePx)}
-                />
-                {hasCollision && <rect x={rx} y={ry} width={ow} height={oh} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />}
+                {hasCollision && (
+                  isPoly ? (
+                    <polygon points={polyPoints} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />
+                  ) : (
+                    <rect x={rx} y={ry} width={ow} height={oh} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />
+                  )
+                )}
                 {layers.notches && notch > 0 && (lod !== 'coarse' || Math.min(wPx, hPx) >= 12) && (
-                  <polygon
-                    points={`${ncx},${ncy} ${ncx + ix * notch},${ncy} ${ncx},${ncy + iy * notch}`}
-                    style={{ fill: line }}
-                    pointerEvents="none"
-                  />
+                  p1SnapPt ? (
+                    <circle
+                      cx={p1SnapPt[0]}
+                      cy={-p1SnapPt[1]}
+                      r={Math.min(px(4), Math.min(ow, oh) * 0.12)}
+                      style={{ fill: line }}
+                      pointerEvents="none"
+                    />
+                  ) : (
+                    <polygon
+                      points={`${ncx},${ncy} ${ncx + ix * notch},${ncy} ${ncx},${ncy + iy * notch}`}
+                      style={{ fill: line }}
+                      pointerEvents="none"
+                    />
+                  )
                 )}
                 {showName && (
-                  <g transform={screen(rx, ry)} pointerEvents="none">
+                  <g transform={screen(labX0, -labY1)} pointerEvents="none">
                     <text x={7} y={17} className="fp-macro-name">
-                      {truncate(`${shortName}${m.changed ? ' Δ' : ''}`, Math.floor((wPx - 14 - (m.locked ? 18 : 0)) / 7.3))}
+                      {truncate(`${shortName}${m.changed ? ' Δ' : ''}`, Math.floor((labWPx - 14 - (m.locked ? 18 : 0)) / 7.3))}
                     </text>
                     {showMaster && (
-                      <text x={7} y={32} className="fp-macro-master">{truncate(m.master, Math.floor((wPx - 14) / 6.7))}</text>
+                      <text x={7} y={32} className="fp-macro-master">{truncate(m.master, Math.floor((labWPx - 14) / 6.7))}</text>
                     )}
                   </g>
                 )}
-                {m.locked && wPx > 28 && hPx > 24 && (
-                  <g transform={screen(rx + ow, ry)} pointerEvents="none" className="fp-lock-badge">
+                {m.locked && labWPx > 28 && labHPx > 24 && (
+                  <g transform={screen(labX1, -labY1)} pointerEvents="none" className="fp-lock-badge">
                     <rect x={-19} y={4} width={15} height={15} rx={3} />
                     <path d="M-14.5 10.5V8.8a2 2 0 0 1 4 0v1.7" />
                     <rect x={-15.75} y={10.5} width={6.5} height={5} rx={1} className="fp-lock-body" />
@@ -1978,7 +2059,11 @@ export function FloorplanCanvas({
                 )}
                 {isSelected && (
                   <g pointerEvents="none" className="fp-selection">
-                    <rect x={rx - px(3)} y={ry - px(3)} width={ow + px(6)} height={oh + px(6)} strokeWidth={px(1.25)} />
+                    {isPoly ? (
+                      <polygon points={selPolyPoints} strokeWidth={px(1.4)} strokeLinejoin="miter" />
+                    ) : (
+                      <rect x={rx - px(3)} y={ry - px(3)} width={ow + px(6)} height={oh + px(6)} strokeWidth={px(1.25)} />
+                    )}
                     {[[rx - px(3), ry - px(3)], [rx + ow + px(3), ry - px(3)], [rx - px(3), ry + oh + px(3)], [rx + ow + px(3), ry + oh + px(3)]].map(([hx, hy], hi) => (
                       <g key={hi} transform={screen(hx, hy)}>
                         <rect x={-3.5} y={-3.5} width={7} height={7} className="fp-handle" />
@@ -2226,6 +2311,9 @@ export function FloorplanCanvas({
               <dt>Master</dt><dd>{hovered.master}</dd>
               <dt>원점</dt><dd>{formatUm(hovered.llx)}, {formatUm(hovered.lly)} µm</dd>
               <dt>크기</dt><dd>{orientedSize(hovered.width, hovered.height, hovered.orient).map(formatUm).join(' × ')} µm</dd>
+              {hovered.polygon && hovered.polygon.length >= 3 && (
+                <><dt>형태</dt><dd>다각형 ({hovered.polygon.length}꼭짓점 · 실면적 {formatArea(polygonArea(hovered.polygon))})</dd></>
+              )}
               <dt>방향</dt><dd>{hovered.orient} <span className="fp-pop-dim">/ {DEF_TO_ICC2[hovered.orient]}</span></dd>
               <dt>상태</dt><dd>{hovered.status}</dd>
               {memoryGrouping && isMemory(hovered) && (

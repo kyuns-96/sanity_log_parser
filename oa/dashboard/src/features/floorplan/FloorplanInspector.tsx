@@ -367,6 +367,7 @@ export function FloorplanInspector({
               </div>
               <small>
                 Master: <code>{selectedMacro.master}</code> · 크기 <code>{orientedSize(selectedMacro.width, selectedMacro.height, selectedMacro.orient).join(' × ')} µm</code>
+                {selectedMacro.polygon && selectedMacro.polygon.length >= 3 && <> · <strong>다각형 ({selectedMacro.polygon.length}꼭짓점)</strong></>}
                 {selectedMacro.bist_group && <> · BIST <strong>{selectedMacro.bist_group}</strong></>}
               </small>
               {selectedMacro.attributes && Object.keys(selectedMacro.attributes).length > 0 && (

@@ -185,7 +185,7 @@
 .fp-lock-badge > rect:first-child { fill: var(--fp-locked); }
 .fp-lock-badge path { fill: none; stroke: var(--fp-die); stroke-width: 1.4; }
 .fp-lock-badge .fp-lock-body { fill: var(--fp-die); }
-.fp-selection > rect { fill: none; stroke: var(--fp-select); }
+.fp-selection > rect, .fp-selection > polygon { fill: none; stroke: var(--fp-select); }
 .fp-handle { fill: var(--fp-die); stroke: var(--fp-select); stroke-width: 1.25; }
 
 .fp-io-pin polygon { fill: var(--fp-pin-io); }

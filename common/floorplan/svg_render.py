@@ -6,7 +6,18 @@ import struct
 from typing import Any
 import zlib
 
-from .models import DatapathFlow, FloorplanScene, MacroBox, MacroOverride, ReviewPin, oriented_size, pin1_corner_offset
+from .models import (
+    DatapathFlow,
+    FloorplanScene,
+    MacroBox,
+    MacroOverride,
+    ReviewPin,
+    largest_interior_rect,
+    offset_polygon_halo,
+    oriented_size,
+    pin1_corner_offset,
+    point_in_polygon,
+)
 
 BIST_PALETTE: tuple[str, ...] = (
     "#2563eb", "#dc2626", "#16a34a", "#d97706", "#9333ea",
@@ -119,6 +130,8 @@ def render_scene_svg(
         ow, oh = oriented_size(m.width, m.height, m.orient)
         rx = m.llx
         ry = sy(m.lly + oh)
+        is_poly = bool(m.polygon and len(m.polygon) >= 3)
+        world_poly = m.world_polygon() if is_poly else []
         if mode == "bist" and m.bist_group and m.bist_group in bist_colors:
             stroke = bist_colors[m.bist_group]
             fill = stroke + "28"
@@ -126,25 +139,50 @@ def render_scene_svg(
             fill, stroke = KIND_FILL.get(m.kind, KIND_FILL["macro"])
         hl, hb, hr, ht = m.halo_um
         if any(v > 0 for v in m.halo_um):
+            if is_poly:
+                halo_pts = " ".join(
+                    f"{hx:.2f},{sy(hy):.2f}" for hx, hy in offset_polygon_halo(world_poly, m.halo_um)
+                )
+                m_parts.append(
+                    f'<polygon points="{halo_pts}" fill="none" stroke="#94a3b8" stroke-dasharray="3 3" stroke-width="{stroke_w * 0.7:.2f}"/>'
+                )
+            else:
+                m_parts.append(
+                    f'<rect x="{rx - hl:.2f}" y="{ry - ht:.2f}" width="{ow + hl + hr:.2f}" height="{oh + hb + ht:.2f}" '
+                    f'fill="none" stroke="#94a3b8" stroke-dasharray="3 3" stroke-width="{stroke_w * 0.7:.2f}"/>'
+                )
+        if is_poly:
+            poly_pts = " ".join(f"{pxu:.2f},{sy(pyu):.2f}" for pxu, pyu in world_poly)
             m_parts.append(
-                f'<rect x="{rx - hl:.2f}" y="{ry - ht:.2f}" width="{ow + hl + hr:.2f}" height="{oh + hb + ht:.2f}" '
-                f'fill="none" stroke="#94a3b8" stroke-dasharray="3 3" stroke-width="{stroke_w * 0.7:.2f}"/>'
+                f'<polygon data-inst="{escape(m.inst_name)}" data-bist="{escape(m.bist_group or "")}" '
+                f'points="{poly_pts}" fill="{fill}" stroke="{stroke}" stroke-width="{stroke_w:.2f}" stroke-linejoin="miter"/>'
             )
-        m_parts.append(
-            f'<rect data-inst="{escape(m.inst_name)}" data-bist="{escape(m.bist_group or "")}" '
-            f'x="{rx:.2f}" y="{ry:.2f}" width="{ow:.2f}" height="{oh:.2f}" fill="{fill}" stroke="{stroke}" stroke-width="{stroke_w:.2f}"/>'
-        )
-        # Orientation notch at pin-1 corner
+        else:
+            m_parts.append(
+                f'<rect data-inst="{escape(m.inst_name)}" data-bist="{escape(m.bist_group or "")}" '
+                f'x="{rx:.2f}" y="{ry:.2f}" width="{ow:.2f}" height="{oh:.2f}" fill="{fill}" stroke="{stroke}" stroke-width="{stroke_w:.2f}"/>'
+            )
+        # Orientation notch at pin-1 corner (snap to nearest polygon vertex if pin-1 corner is notched out)
         dx, dy = pin1_corner_offset(m.width, m.height, m.orient)
-        px = m.llx + dx
-        py = sy(m.lly + dy)
+        p1x, p1y = m.llx + dx, m.lly + dy
+        if is_poly and not point_in_polygon(p1x, p1y, world_poly, include_boundary=True, eps=0.05):
+            p1x, p1y = min(world_poly, key=lambda pt: (pt[0] - p1x) ** 2 + (pt[1] - p1y) ** 2)
+        px = p1x
+        py = sy(p1y)
         notch = min(ow, oh) * 0.18
         m_parts.append(f'<circle cx="{px:.2f}" cy="{py:.2f}" r="{max(notch * 0.45, stroke_w * 1.3):.2f}" fill="{stroke}"/>')
         short_label = m.inst_name.rsplit("/", 1)[-1]
-        font_sz = max(min(ow / max(len(short_label) * 0.68, 4), oh * 0.34), max(w, h) * 0.008)
-        if min(ow, oh) >= max(w, h) * 0.022:
+        if is_poly:
+            lx0, ly0, lx1, ly1 = largest_interior_rect(world_poly)
+            lw, lh = max(lx1 - lx0, 1.0), max(ly1 - ly0, 1.0)
+            lcx, lcy = 0.5 * (lx0 + lx1), sy(0.5 * (ly0 + ly1))
+        else:
+            lw, lh = ow, oh
+            lcx, lcy = rx + ow * 0.5, ry + oh * 0.5
+        font_sz = max(min(lw / max(len(short_label) * 0.68, 4), lh * 0.34), max(w, h) * 0.008)
+        if min(lw, lh) >= max(w, h) * 0.022:
             m_parts.append(
-                f'<text x="{rx + ow * 0.5:.2f}" y="{ry + oh * 0.54:.2f}" text-anchor="middle" '
+                f'<text x="{lcx:.2f}" y="{lcy + font_sz * 0.34:.2f}" text-anchor="middle" '
                 f'font-size="{font_sz:.2f}" fill="#0f172a">{escape(short_label[:26])}</text>'
             )
     m_parts.append("</g>")
@@ -308,10 +346,45 @@ def render_scene_png(
             cy = ay + (by - ay) * s // steps
             fill_rect(cx - half, cy - half, cx + half, cy + half, col)
 
-    # Die box
+    def fill_polygon(pts_px: list[tuple[int, int]], col: int) -> None:
+        pn = len(pts_px)
+        if pn < 3:
+            return
+        min_y = max(0, min(p[1] for p in pts_px))
+        max_y = min(img_h - 1, max(p[1] for p in pts_px))
+        for yy in range(min_y, max_y + 1):
+            ym = yy + 0.5
+            xs_hit: list[float] = []
+            for i in range(pn):
+                ax, ay = pts_px[i]
+                bx, by = pts_px[(i + 1) % pn]
+                if (ay <= ym < by) or (by <= ym < ay):
+                    xs_hit.append(ax + (ym - ay) * (bx - ax) / (by - ay))
+            if len(xs_hit) < 2:
+                continue
+            xs_hit.sort()
+            row_off = yy * img_w
+            for k in range(0, len(xs_hit) - 1, 2):
+                lx = max(0, int(xs_hit[k]))
+                rx = min(img_w - 1, int(xs_hit[k + 1]))
+                if lx <= rx:
+                    buf[row_off + lx : row_off + rx + 1] = bytes([col]) * (rx - lx + 1)
+
+    def stroke_polygon(pts_px: list[tuple[int, int]], col: int, thick: int = 2) -> None:
+        pn = len(pts_px)
+        for i in range(pn):
+            ax, ay = pts_px[i]
+            bx, by = pts_px[(i + 1) % pn]
+            draw_line(ax, ay, bx, by, col, thick=thick)
+
+    # Die boundary (supports polygonal Die as well as rectangular)
+    die_pts_px = [to_px(pxu, pyu) for pxu, pyu in scene.die_polygon] if len(scene.die_polygon) >= 3 else []
     dx0, dy0 = to_px(x0, y1)
     dx1, dy1 = to_px(x1, y0)
-    fill_rect(dx0, dy0, dx1, dy1, 1)
+    if len(die_pts_px) > 4:
+        fill_polygon(die_pts_px, 1)
+    else:
+        fill_rect(dx0, dy0, dx1, dy1, 1)
 
     # Density
     gsize = scene.density_grid_size
@@ -327,7 +400,10 @@ def render_scene_png(
                 p1x, p1y = to_px(x0 + (gx + 1) * tw, y0 + gy * th)
                 fill_rect(p0x, p0y, p1x, p1y, col)
 
-    stroke_rect(dx0, dy0, dx1, dy1, 2, thick=2)
+    if len(die_pts_px) > 4:
+        stroke_polygon(die_pts_px, 2, thick=2)
+    else:
+        stroke_rect(dx0, dy0, dx1, dy1, 2, thick=2)
 
     bist_idx = {b.bist_group: idx % 10 for idx, b in enumerate(scene.bist_summary)}
     macros = apply_overrides(scene, placement_overrides)
@@ -344,10 +420,20 @@ def render_scene_png(
             fcol, scol = 7, 8
         else:
             fcol, scol = 3, 4
-        fill_rect(mx0, my0, mx1, my1, fcol)
-        stroke_rect(mx0, my0, mx1, my1, scol, thick=2)
+        is_poly = bool(m.polygon and len(m.polygon) >= 3)
+        world_poly = m.world_polygon() if is_poly else []
+        if is_poly:
+            m_pts_px = [to_px(pxu, pyu) for pxu, pyu in world_poly]
+            fill_polygon(m_pts_px, fcol)
+            stroke_polygon(m_pts_px, scol, thick=2)
+        else:
+            fill_rect(mx0, my0, mx1, my1, fcol)
+            stroke_rect(mx0, my0, mx1, my1, scol, thick=2)
         ox, oy = pin1_corner_offset(m.width, m.height, m.orient)
-        nx, ny = to_px(m.llx + ox, m.lly + oy)
+        p1x, p1y = m.llx + ox, m.lly + oy
+        if is_poly and not point_in_polygon(p1x, p1y, world_poly, include_boundary=True, eps=0.05):
+            p1x, p1y = min(world_poly, key=lambda pt: (pt[0] - p1x) ** 2 + (pt[1] - p1y) ** 2)
+        nx, ny = to_px(p1x, p1y)
         fill_rect(nx - 3, ny - 3, nx + 3, ny + 3, scol)
 
     if datapaths:

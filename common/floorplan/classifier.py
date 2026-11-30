@@ -79,6 +79,7 @@ class MacroClassification:
     bist_controller: str | None = None
     attributes: dict[str, Any] = field(default_factory=dict)
     exclude_from_std_cells: bool = False
+    polygon: tuple[tuple[float, float], ...] | list[tuple[float, float]] | None = None
 
 
 @dataclass(frozen=True)
