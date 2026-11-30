@@ -59,7 +59,14 @@ class RequestBoundary:
             if scope["path"].startswith("/api/workbench/"):
                 ceiling = workbench_body_ceiling(scope["path"], default_ceiling=65536)
             elif scope["path"].startswith("/api/floorplan/"):
-                ceiling = 25 * 1024 * 1024 if scope["path"].endswith("/attachments") else 1024 * 1024
+                if scope["path"].endswith(("/confluence-preview", "/confluence-publish")):
+                    ceiling = 48 * 1024 * 1024
+                elif scope["path"].endswith("/attachments"):
+                    ceiling = 25 * 1024 * 1024
+                elif scope["path"].endswith("/review"):
+                    ceiling = 4 * 1024 * 1024
+                else:
+                    ceiling = 1024 * 1024
             chunks, size = [], 0
             while True:
                 message = await receive()

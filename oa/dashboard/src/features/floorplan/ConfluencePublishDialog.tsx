@@ -168,9 +168,14 @@ export function ConfluencePublishDialog({
     setParentUrl(activeCfg.raw_url || activeCfg.parent_page_id || '')
   }, [cfgScope, activeCfg.space_key, activeCfg.raw_url, activeCfg.parent_page_id])
 
-  async function runBatchCapture(cancelledCheck?: () => boolean, customViewsOverride?: ChecklistViewConfig[]) {
-    const includedIds = new Set(mergedChecklist.filter(r => r.include_in_export !== false).map(r => r.item_id))
+  async function runBatchCapture(
+    cancelledCheck?: () => boolean,
+    customViewsOverride?: ChecklistViewConfig[],
+    includedIdsOverride?: Set<string>,
+  ) {
+    const includedIds = includedIdsOverride ?? new Set(mergedChecklist.filter(r => r.include_in_export !== false).map(r => r.item_id))
     setCapturing(true)
+    setError('')
     setCaptureProgress('Cell 뷰어에서 Floorplan 스크린샷 생성 준비 중…')
     try {
       const snaps = await onCaptureAllChecklistViews(includedIds, (done, total, label) => {
@@ -178,9 +183,17 @@ export function ConfluencePublishDialog({
           setCaptureProgress(`Cell 뷰어 스크린샷 자동 생성 중 (${Math.min(done + 1, total)}/${total}) — ${label}`)
         }
       }, customViewsOverride)
-      if (!cancelledCheck?.()) setAutoCaptures(snaps)
-    } catch {
-      if (!cancelledCheck?.()) setAutoCaptures([])
+      if (!cancelledCheck?.()) {
+        setAutoCaptures(snaps)
+        if (includedIds.size > 0 && snaps.length === 0) {
+          setError('도면 스크린샷 자동 캡처에 실패했습니다. ‘다시 캡처’를 눌러 재시도해 주세요.')
+        }
+      }
+    } catch (err) {
+      if (!cancelledCheck?.()) {
+        setAutoCaptures([])
+        setError(err instanceof Error ? `스크린샷 캡처 실패: ${err.message}` : '도면 스크린샷 캡처에 실패했습니다.')
+      }
     } finally {
       if (!cancelledCheck?.()) {
         setCapturing(false)
@@ -532,9 +545,17 @@ export function ConfluencePublishDialog({
                         <label className="fp-tpl-check">
                           <input
                             type="checkbox"
-                            disabled={!canWrite}
+                            disabled={!canWrite || capturing}
                             checked={included}
-                            onChange={e => updateChecklistRow(item, { include_in_export: e.target.checked })}
+                            onChange={e => {
+                              const nextChecked = e.target.checked
+                              updateChecklistRow(item, { include_in_export: nextChecked })
+                              if (nextChecked && !autoCaptures.some(s => s.checklist_item_id === item.id)) {
+                                const nextIncluded = new Set(mergedChecklist.filter(r => r.include_in_export !== false).map(r => r.item_id))
+                                nextIncluded.add(item.id)
+                                void runBatchCapture(undefined, undefined, nextIncluded)
+                              }
+                            }}
                           />
                           <strong>{idx + 1}. {item.title}</strong>
                         </label>
@@ -568,7 +589,7 @@ export function ConfluencePublishDialog({
                             value={cur?.comment || ''}
                             onChange={e => updateChecklistRow(item, { comment: e.target.value })}
                           />
-                          {itemSnaps.length > 0 && (
+                          {itemSnaps.length > 0 ? (
                             <div className="fp-chk-thumbs">
                               {itemSnaps.map(sn => (
                                 <div key={sn.id} className="fp-chk-thumb is-wide">
@@ -576,6 +597,10 @@ export function ConfluencePublishDialog({
                                 </div>
                               ))}
                             </div>
+                          ) : (
+                            <small className="fp-muted-note">
+                              {capturing ? '스크린샷 생성 중…' : '스크린샷이 아직 생성되지 않았습니다. 상단 ‘다시 캡처’를 눌러 주세요.'}
+                            </small>
                           )}
                         </>
                       )}
@@ -755,14 +780,14 @@ export function ConfluencePublishDialog({
         )}
 
         <div className="fp-dialog-footer">
-          <Button variant="ghost" size="sm" disabled={!preview} onClick={() => void copyStorageXhtml()}>
+          <Button variant="ghost" size="sm" disabled={capturing || !preview} onClick={() => void copyStorageXhtml()}>
             {copiedXhtml ? <><Check size={14} />XHTML 복사됨</> : <><Copy size={14} />Storage XHTML 복사</>}
           </Button>
-          <Button variant="outline" disabled={!preview} onClick={downloadStandaloneHtml}>
+          <Button variant="outline" disabled={capturing || !preview} onClick={downloadStandaloneHtml}>
             <Download size={14} />단독 HTML 다운로드
           </Button>
           <Button
-            disabled={busy || !canWrite || !targetReady}
+            disabled={busy || capturing || !canWrite || !targetReady}
             onClick={async () => {
               setBusy(true); setError(''); setNotice('')
               try {
@@ -775,7 +800,7 @@ export function ConfluencePublishDialog({
               }
             }}
           >
-            <Send size={14} />Confluence 신규 하위 페이지 생성 (Rev.{preview?.publish_rev ?? 1})
+            <Send size={14} />{capturing ? '스크린샷 생성 중…' : `Confluence 신규 하위 페이지 생성 (Rev.${preview?.publish_rev ?? 1})`}
           </Button>
         </div>
       </DialogContent>

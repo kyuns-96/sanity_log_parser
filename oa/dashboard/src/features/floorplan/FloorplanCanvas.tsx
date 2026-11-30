@@ -164,6 +164,17 @@ interface FloorplanCanvasProps {
 
 type MacroKind = MacroBox['kind']
 type LayerKey = 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
+const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
+  density: false,
+  halo: false,
+  bounds: false,
+  notches: true,
+  labels: true,
+  pins: true,
+  datapaths: false,
+  reviewPins: false,
+  diffOverlay: false,
+}
 
 const KIND_ORDER: MacroKind[] = ['sram', 'ip', 'macro', 'subblock']
 const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', ip: 'Hard IP', macro: 'Macro', subblock: 'Sub-block' }
@@ -456,6 +467,7 @@ export function FloorplanCanvas({
   }, [scene.design_name, scene.fp_ver])
 
   const suppressViewSyncRef = useRef(false)
+  const viewSyncTimerRef = useRef<number | null>(null)
   const onViewStateChangeRef = useRef(onViewStateChange)
   onViewStateChangeRef.current = onViewStateChange
 
@@ -490,12 +502,19 @@ export function FloorplanCanvas({
 
   useEffect(() => {
     if (suppressViewSyncRef.current) return
-    const timer = window.setTimeout(() => {
+    if (viewSyncTimerRef.current !== null) window.clearTimeout(viewSyncTimerRef.current)
+    viewSyncTimerRef.current = window.setTimeout(() => {
+      viewSyncTimerRef.current = null
       if (!suppressViewSyncRef.current) {
         onViewStateChangeRef.current?.(currentViewStateRef.current)
       }
     }, 160)
-    return () => window.clearTimeout(timer)
+    return () => {
+      if (viewSyncTimerRef.current !== null) {
+        window.clearTimeout(viewSyncTimerRef.current)
+        viewSyncTimerRef.current = null
+      }
+    }
   }, [view.zoom, view.panX, view.panY, groupPillOffsets, groupFlowArcOffsets])
 
   useEffect(() => {
@@ -1436,7 +1455,7 @@ export function FloorplanCanvas({
     if (!svg || !stage) return null
     const srcW = Math.max(1, stageSize.w)
     const srcH = Math.max(1, stageSize.h)
-    const maxOutW = 1600
+    const maxOutW = 1400
     const scale = Math.min(2, maxOutW / srcW)
     const outW = Math.max(1, Math.round(srcW * scale))
     const hasCtsFooter = Boolean(ctsPackStore && ctsView?.enabled)
@@ -1491,20 +1510,20 @@ export function FloorplanCanvas({
     styleEl.textContent = inlineSvgCss
     clone.insertBefore(styleEl, clone.firstChild)
 
-    const svgBlob = new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml;charset=utf-8' })
-    const svgUrl = URL.createObjectURL(svgBlob)
-    try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image()
-        el.onload = () => resolve(el)
-        el.onerror = () => reject(new Error('Failed to rasterize floorplan SVG'))
-        el.src = svgUrl
-      })
-      const out = document.createElement('canvas')
-      out.width = outW
-      out.height = outH
-      const ctx = out.getContext('2d')
-      if (!ctx) return null
+    const svgXml = new XMLSerializer().serializeToString(clone)
+    // Use data: URI instead of blob: URI so strict OA CSP (img-src 'self' data:) never blocks SVG rasterization
+    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgXml)}`
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('Failed to rasterize floorplan SVG'))
+      el.src = svgDataUrl
+    })
+    const out = document.createElement('canvas')
+    out.width = outW
+    out.height = outH
+    const ctx = out.getContext('2d')
+    if (!ctx) return null
 
       const paper = cs.getPropertyValue('--fp-paper').trim() || '#f8fafc'
       ctx.fillStyle = paper
@@ -1748,9 +1767,21 @@ export function FloorplanCanvas({
         ctx.restore()
       }
 
-      const dataUrl = out.toDataURL('image/png')
-      const b64 = dataUrl.split(',', 2)[1] || ''
-      const byteLength = Math.floor((b64.length * 3) / 4)
+      let dataUrl = out.toDataURL('image/png')
+      let b64 = dataUrl.split(',', 2)[1] || ''
+      let byteLength = Math.floor((b64.length * 3) / 4)
+      if (byteLength > 4 * 1024 * 1024) {
+        const shrink = document.createElement('canvas')
+        shrink.width = Math.max(1, Math.round(out.width * 0.72))
+        shrink.height = Math.max(1, Math.round(out.height * 0.72))
+        const sctx = shrink.getContext('2d')
+        if (sctx) {
+          sctx.drawImage(out, 0, 0, shrink.width, shrink.height)
+          dataUrl = shrink.toDataURL('image/png')
+          b64 = dataUrl.split(',', 2)[1] || ''
+          byteLength = Math.floor((b64.length * 3) / 4)
+        }
+      }
       const modeDesc = moduleLayers.length > 0
         ? `셀 뷰 · Instance ${moduleLayers.length}개 색칠 (${Math.round(view.zoom * 100)}%)`
         : `${colorBy === 'bist' ? 'BIST' : '기본 배치'} (${Math.round(view.zoom * 100)}%)`
@@ -1765,9 +1796,6 @@ export function FloorplanCanvas({
         checklist_item_id: opts?.checklistItemId ?? null,
         captured_at: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
       }
-    } finally {
-      URL.revokeObjectURL(svgUrl)
-    }
   }
 
   useEffect(() => {
@@ -1781,8 +1809,12 @@ export function FloorplanCanvas({
         groupFlowArcOffsets: { ...(currentViewStateRef.current.groupFlowArcOffsets || {}) },
       }),
       applyViewState: next => {
+        if (viewSyncTimerRef.current !== null) {
+          window.clearTimeout(viewSyncTimerRef.current)
+          viewSyncTimerRef.current = null
+        }
         suppressViewSyncRef.current = true
-        if (next.layers) setLayers(prev => ({ ...prev, ...next.layers }))
+        if (next.layers) setLayers({ ...DEFAULT_CANVAS_LAYERS, ...next.layers })
         if (next.zoom !== undefined || next.panX !== undefined || next.panY !== undefined) {
           setView(prev => ({
             zoom: next.zoom ?? prev.zoom,

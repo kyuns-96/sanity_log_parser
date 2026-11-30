@@ -480,7 +480,7 @@ export default function FloorplanReviewPage() {
         ...base,
         caption: 'Data chain · Memory & Instance 배치',
         colorBy: 'kind',
-        layers: { density: false, halo: false, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
+        layers: { density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
       }
     }
@@ -489,7 +489,7 @@ export default function FloorplanReviewPage() {
         ...base,
         caption: 'Memory BIST Group 배치',
         colorBy: sc?.bist_summary?.length ? 'bist' : 'kind',
-        layers: { density: false, halo: false, notches: true, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { density: false, halo: false, bounds: false, notches: true, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
       }
     }
@@ -504,7 +504,7 @@ export default function FloorplanReviewPage() {
         colorBy: 'kind',
         moduleLayers: cmuPaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })),
         selectedInst: clkMacro?.inst_name || '',
-        layers: { density: false, halo: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
       }
     }
@@ -515,7 +515,7 @@ export default function FloorplanReviewPage() {
         caption: 'Async Bridge · AHB Access Memory',
         colorBy: 'kind',
         moduleLayers: bridgePaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })),
-        layers: { density: false, halo: false, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { density: false, halo: false, bounds: false, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: true,
       }
     }
@@ -710,11 +710,30 @@ export default function FloorplanReviewPage() {
   }
 
   function handleSelectChecklistView(itemId: string, viewId: string, itemNumber: number, itemTitle: string) {
-    const list = resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)]
-    const target = list.find(v => v.id === viewId) || list[0]
+    let list = resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)]
     if (!checklistViews[itemId]?.length) {
+      // Preserve any live Data Chain coloring done before first visiting Step 1 instead of blanking it
+      if (itemId === 'chk_data_chain_mem' && moduleLayers.length > 0 && !activeChecklistView && !activeCustomViewId) {
+        const liveCanvas = canvasHandleRef.current?.getViewState()
+        list = [{
+          ...list[0],
+          moduleLayers: moduleLayers.map(l => ({ ...l })),
+          selectedModule,
+          ...(liveCanvas ? {
+            zoom: liveCanvas.zoom,
+            panX: liveCanvas.panX,
+            panY: liveCanvas.panY,
+            cellOpacity: liveCanvas.cellOpacity,
+            cellBlurStrength: liveCanvas.cellBlurStrength,
+            cellLabelMode: liveCanvas.cellLabelMode,
+            groupPillOffsets: liveCanvas.groupPillOffsets ? { ...liveCanvas.groupPillOffsets } : {},
+            groupFlowArcOffsets: liveCanvas.groupFlowArcOffsets ? { ...liveCanvas.groupFlowArcOffsets } : {},
+          } : {}),
+        }]
+      }
       setChecklistViews(prev => ({ ...prev, [itemId]: list }))
     }
+    const target = list.find(v => v.id === viewId) || list[0]
     setActiveCustomViewId(null)
     setActiveChecklistView({ itemId, viewId: target.id, itemNumber, itemTitle })
     applyViewConfigToViewer(target)
@@ -899,20 +918,56 @@ export default function FloorplanReviewPage() {
       ctsView: { ...ctsView },
     }
 
+    // Flush any pending (debounced) live edits into the active view before building capture jobs
+    const mergeLiveIntoView = (cfg: ChecklistViewConfig): ChecklistViewConfig => ({
+      ...cfg,
+      colorBy: prevPage.colorBy,
+      highlightAhb: prevPage.highlightAhbOnCanvas,
+      moduleLayers: prevPage.moduleLayers.map(l => ({ ...l })),
+      selectedModule: prevPage.selectedModule,
+      selectedInst: prevPage.selectedInst,
+      selectedBistGroup: prevPage.selectedBistGroup,
+      cts: { ...prevPage.ctsView },
+      layers: { ...prevCanvas.layers },
+      zoom: prevCanvas.zoom,
+      panX: prevCanvas.panX,
+      panY: prevCanvas.panY,
+      cellOpacity: prevCanvas.cellOpacity,
+      cellBlurStrength: prevCanvas.cellBlurStrength,
+      cellLabelMode: prevCanvas.cellLabelMode,
+      groupPillOffsets: prevCanvas.groupPillOffsets ? { ...prevCanvas.groupPillOffsets } : {},
+      groupFlowArcOffsets: prevCanvas.groupFlowArcOffsets ? { ...prevCanvas.groupFlowArcOffsets } : {},
+    })
+
     const jobs: { itemId: string | null; viewIdx: number; cfg: ChecklistViewConfig }[] = []
     const activeCustoms = customViewsOverride ?? customViews
     activeCustoms.forEach((cfg, idx) => {
-      if (jobs.length < 30) jobs.push({ itemId: null, viewIdx: idx, cfg })
+      const effectiveCfg = activeCustomViewId === cfg.id ? mergeLiveIntoView(cfg) : cfg
+      if (jobs.length < 30) jobs.push({ itemId: null, viewIdx: idx, cfg: effectiveCfg })
     })
     for (const item of activeChecklistTpl) {
       if (!item.active || !includedItemIds.has(item.id)) continue
       const views = resolvedChecklistViews[item.id] || [buildDefaultViewForItem(item.id, item.title)]
       views.forEach((cfg, idx) => {
-        if (jobs.length < 30) jobs.push({ itemId: item.id, viewIdx: idx, cfg })
+        let effectiveCfg = cfg
+        if (activeChecklistView?.itemId === item.id && activeChecklistView.viewId === cfg.id) {
+          effectiveCfg = mergeLiveIntoView(cfg)
+        } else if (
+          !activeChecklistView &&
+          !activeCustomViewId &&
+          item.id === 'chk_data_chain_mem' &&
+          idx === 0 &&
+          !checklistViews[item.id]?.length &&
+          prevPage.moduleLayers.length > 0
+        ) {
+          effectiveCfg = mergeLiveIntoView(cfg)
+        }
+        if (jobs.length < 30) jobs.push({ itemId: item.id, viewIdx: idx, cfg: effectiveCfg })
       })
     }
 
     const captured: CapturedCanvasSnapshot[] = []
+    let firstCaptureError: Error | null = null
     suppressViewSyncRef.current = true
     try {
       for (let i = 0; i < jobs.length; i++) {
@@ -936,17 +991,26 @@ export default function FloorplanReviewPage() {
           groupPillOffsets: cfg.groupPillOffsets || {},
           groupFlowArcOffsets: cfg.groupFlowArcOffsets || {},
         })
-        await waitFrames(3)
+        await waitFrames(4)
         const fname = itemId
           ? `fp_chk_${itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)}_${String(viewIdx + 1).padStart(2, '0')}.png`
           : `fp_view_${String(viewIdx + 1).padStart(2, '0')}.png`
-        const snap = await handle.capture({
-          filename: fname,
-          caption: cfg.caption,
-          checklistItemId: itemId,
-        })
-        if (snap) captured.push(snap)
+        try {
+          const snap = await handle.capture({
+            filename: fname,
+            caption: cfg.caption,
+            checklistItemId: itemId,
+          })
+          if (snap && snap.content_base64) captured.push(snap)
+        } catch (err) {
+          if (!firstCaptureError) {
+            firstCaptureError = err instanceof Error ? err : new Error(String(err))
+          }
+        }
         onProgress?.(i + 1, jobs.length, cfg.caption)
+      }
+      if (jobs.length > 0 && captured.length === 0 && firstCaptureError) {
+        throw firstCaptureError
       }
     } finally {
       setColorBy(prevPage.colorBy)
@@ -957,13 +1021,18 @@ export default function FloorplanReviewPage() {
       setSelectedBistGroup(prevPage.selectedBistGroup)
       setCtsView(prevPage.ctsView)
       handle.applyViewState(prevCanvas)
-      await waitFrames(2)
-      suppressViewSyncRef.current = false
+      await waitFrames(3)
+      window.setTimeout(() => {
+        suppressViewSyncRef.current = false
+      }, 220)
     }
     return captured
   }, [
     activeChecklistTpl,
+    activeChecklistView,
+    activeCustomViewId,
     buildDefaultViewForItem,
+    checklistViews,
     colorBy,
     ctsView,
     customViews,
