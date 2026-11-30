@@ -358,14 +358,17 @@ def get_version_detail(
                 art_rows.append(tmp_row)
 
         for a in art_rows:
-            if a["artifact_kind"] == "floorplan" and a["view_name"] == "vector_master" and scene is None:
+            vname = str(a.get("view_name") or "")
+            if vname.startswith("cell_pack:"):
+                continue
+            if a["artifact_kind"] == "floorplan" and vname == "vector_master" and scene is None:
                 scene = a["metadata"]
             else:
                 attachments.append({
                     "id": str(a["id"]),
                     "artifact_kind": a["artifact_kind"],
-                    "view_name": a["view_name"] or "",
-                    "title": a["title"] or a["view_name"] or "",
+                    "view_name": vname,
+                    "title": a["title"] or vname or "",
                     "caption": a["caption"] or "",
                     "mime_type": a["mime_type"],
                     "byte_length": a["byte_length"],
@@ -449,6 +452,7 @@ def get_version_detail(
             "fp_version": {"id": str(fp_row["id"]), "project_id": str(fp_row["project_id"]), "block_id": str(fp_row["block_id"]), **p},
             "scene": scene,
             "compare_scene": compare_scene,
+            "cell_pack": p.get("cell_pack"),
             "attachments": attachments,
             "review": review or {
                 "overall_verdict": "PENDING",
@@ -777,7 +781,7 @@ def _build_confluence_package(
                 t_extra = temp_get_artifact(conn, schema, aid, include_bytes=True)
                 if t_extra and t_extra.get("state") == "active":
                     arow = t_extra
-            if arow:
+            if arow and not str(arow.get("view_name") or "").startswith("cell_pack:"):
                 ext = ".png" if arow["mime_type"] == "image/png" else (".webp" if arow["mime_type"] == "image/webp" else ".jpg")
                 fname = f"fp_extra_{idx:02d}{ext}"
                 cap = arow["title"] or arow["view_name"] or fname

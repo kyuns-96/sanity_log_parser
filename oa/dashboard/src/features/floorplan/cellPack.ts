@@ -1,0 +1,803 @@
+/**
+ * Client-side loader, zlib decompressor (`DecompressionStream('deflate')`),
+ * hierarchy tree builder, and LRU cache for `DAFPCELL` v1 std-cell packs.
+ *
+ * Also synthesizes a realistic row-based demo cell pack for `?demo=1` so the
+ * exact WebGL2 area-accumulation & 1px-border pipeline works without a backend.
+ */
+
+import { orientedSize, type CellPackSummary, type FloorplanScene } from './floorplanApi'
+
+export const CELL_PACK_MAGIC = 'DAFPCELL'
+export const CELL_PACK_HEADER_SIZE = 16
+export const ARTIFACT_TYPE_INDEX = 1
+export const ARTIFACT_TYPE_PART = 2
+
+export interface CellPackNode {
+  id: number
+  parent: number
+  name: string
+  path: string
+  depth: number
+  cell_count: number
+  cell_area_um2: number
+}
+
+export interface CellPackPartRef {
+  part_no: number
+  sha256: string
+  byte_length: number
+}
+
+export interface CellPackIndex {
+  format: 'design-atlas.fp-cells'
+  format_version: 1
+  pack_id: string
+  fp_ver: string
+  design_name: string
+  dbu: number
+  die_bbox_dbu: [number, number, number, number]
+  chunk_grid: [number, number]
+  chunk_span_dbu: [number, number]
+  pos_quantum_dbu: number
+  hier_separator: string
+  hier_depth: number
+  size_table_dbu: [number, number][]
+  nodes: CellPackNode[]
+  coverage: {
+    raster: [number, number]
+    pixel_um: number
+    // [node_id, part_no, offset, length, bx, by, bw, bh]
+    blocks: [number, number, number, number, number, number, number, number][]
+  }
+  // [node_id, cx, cy, part_no, offset, length, cell_count]
+  chunks: [number, number, number, number, number, number, number][]
+  parts: CellPackPartRef[]
+  totals: {
+    cell_count: number
+    cell_area_um2: number
+    uncompressed_bytes: number
+  }
+}
+
+export interface CellTreeNode {
+  node: CellPackNode
+  children: CellTreeNode[]
+  subtreeCellCount: number
+  subtreeAreaUm2: number
+  descendantIds: number[]
+}
+
+export interface CovBlockMeta {
+  nodeId: number
+  partNo: number
+  offset: number
+  length: number
+  bx: number
+  by: number
+  bw: number
+  bh: number
+}
+
+export interface ChunkBlockMeta {
+  key: string
+  nodeId: number
+  cx: number
+  cy: number
+  partNo: number
+  offset: number
+  length: number
+  cellCount: number
+}
+
+export interface DecodedCoverageBlock {
+  nodeId: number
+  bx: number
+  by: number
+  bw: number
+  bh: number
+  data: Uint8Array
+}
+
+export interface DecodedChunkBlock {
+  key: string
+  nodeId: number
+  cx: number
+  cy: number
+  cellCount: number
+  xs: Uint16Array
+  ys: Uint16Array
+  sizeIdx: Uint16Array
+  byteSize: number
+}
+
+export type FetchArtifactBytes = (artifactId: string, signal?: AbortSignal) => Promise<ArrayBuffer>
+
+const MAX_CACHE_BYTES = 384 * 1024 * 1024 // 384 MiB client LRU cap (well under 512 MB target)
+
+export function unpackCellPackFrame(buf: ArrayBuffer): { artifactType: number; body: Uint8Array } {
+  if (buf.byteLength < CELL_PACK_HEADER_SIZE) {
+    throw new Error('Cell pack artifact is truncated.')
+  }
+  const view = new DataView(buf)
+  let magic = ''
+  for (let i = 0; i < 8; i++) magic += String.fromCharCode(view.getUint8(i))
+  if (magic !== CELL_PACK_MAGIC) {
+    throw new Error(`Invalid cell pack magic: ${magic}`)
+  }
+  const version = view.getUint16(8, true)
+  if (version !== 1) {
+    throw new Error(`Unsupported cell pack version: ${version}`)
+  }
+  const artifactType = view.getUint16(10, true)
+  const bodyLength = view.getUint32(12, true)
+  if (bodyLength !== buf.byteLength - CELL_PACK_HEADER_SIZE) {
+    throw new Error(`Cell pack body length mismatch (${bodyLength} vs ${buf.byteLength - CELL_PACK_HEADER_SIZE}).`)
+  }
+  return { artifactType, body: new Uint8Array(buf, CELL_PACK_HEADER_SIZE, bodyLength) }
+}
+
+export async function inflateZlib(compressed: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('Browser does not support DecompressionStream("deflate").')
+  }
+  const ds = new DecompressionStream('deflate')
+  const writer = ds.writable.getWriter()
+  // Copy into a plain ArrayBuffer-backed view so TypeScript's BufferSource check is always satisfied
+  const payload = new Uint8Array(compressed.byteLength)
+  payload.set(compressed)
+  const writePromise = writer.write(payload).then(() => writer.close())
+  const chunks: Uint8Array[] = []
+  const reader = ds.readable.getReader()
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (value) {
+      chunks.push(value)
+      total += value.byteLength
+    }
+  }
+  await writePromise
+  const out = new Uint8Array(total)
+  let off = 0
+  for (const ch of chunks) {
+    out.set(ch, off)
+    off += ch.byteLength
+  }
+  return out
+}
+
+export async function decodeIndexFrame(buf: ArrayBuffer): Promise<CellPackIndex> {
+  const { artifactType, body } = unpackCellPackFrame(buf)
+  if (artifactType !== ARTIFACT_TYPE_INDEX) {
+    throw new Error('Expected cell pack index frame (artifact_type=1).')
+  }
+  const raw = await inflateZlib(body)
+  const jsonText = new TextDecoder('utf-8').decode(raw)
+  return JSON.parse(jsonText) as CellPackIndex
+}
+
+export function buildCellTree(nodes: CellPackNode[]): {
+  roots: CellTreeNode[]
+  byId: Map<number, CellTreeNode>
+  byPath: Map<string, CellTreeNode>
+} {
+  const byId = new Map<number, CellTreeNode>()
+  const byPath = new Map<string, CellTreeNode>()
+  for (const node of nodes) {
+    const entry: CellTreeNode = {
+      node,
+      children: [],
+      subtreeCellCount: node.cell_count,
+      subtreeAreaUm2: node.cell_area_um2,
+      descendantIds: [node.id],
+    }
+    byId.set(node.id, entry)
+    byPath.set(node.path, entry)
+  }
+  const roots: CellTreeNode[] = []
+  for (const entry of byId.values()) {
+    const parent = entry.node.parent >= 0 ? byId.get(entry.node.parent) : undefined
+    if (parent) parent.children.push(entry)
+    else roots.push(entry)
+  }
+
+  const rollup = (t: CellTreeNode): void => {
+    let cells = t.node.cell_count
+    let area = t.node.cell_area_um2
+    const desc: number[] = [t.node.id]
+    for (const ch of t.children) {
+      rollup(ch)
+      cells += ch.subtreeCellCount
+      area += ch.subtreeAreaUm2
+      for (const id of ch.descendantIds) desc.push(id)
+    }
+    t.children.sort((a, b) => b.subtreeAreaUm2 - a.subtreeAreaUm2 || a.node.name.localeCompare(b.node.name))
+    t.subtreeCellCount = cells
+    t.subtreeAreaUm2 = area
+    t.descendantIds = desc
+  }
+  for (const r of roots) rollup(r)
+  roots.sort((a, b) => b.subtreeAreaUm2 - a.subtreeAreaUm2 || a.node.name.localeCompare(b.node.name))
+  return { roots, byId, byPath }
+}
+
+export class CellPackStore {
+  readonly index: CellPackIndex
+  readonly treeRoots: CellTreeNode[]
+  readonly treeById: Map<number, CellTreeNode>
+  readonly treeByPath: Map<string, CellTreeNode>
+  readonly coverageMetaByNode = new Map<number, CovBlockMeta>()
+  readonly chunksMetaByNode = new Map<number, ChunkBlockMeta[]>()
+  readonly partArtifactIds = new Map<number, string>()
+
+  private readonly fetchBytes: FetchArtifactBytes | null
+  private readonly partCache = new Map<number, Uint8Array>()
+  private readonly partInflight = new Map<number, Promise<Uint8Array>>()
+  private readonly covCache = new Map<number, DecodedCoverageBlock>()
+  private readonly covInflight = new Set<number>()
+  private readonly chunkCache = new Map<string, DecodedChunkBlock>()
+  private readonly chunkInflight = new Set<string>()
+  private cachedBytes = 0
+  private disposed = false
+
+  constructor(
+    index: CellPackIndex,
+    summary: CellPackSummary | null,
+    fetchBytes: FetchArtifactBytes | null,
+    preloaded?: {
+      coverage?: Map<number, DecodedCoverageBlock>
+      chunks?: Map<string, DecodedChunkBlock>
+    },
+  ) {
+    this.index = index
+    this.fetchBytes = fetchBytes
+    const built = buildCellTree(index.nodes)
+    this.treeRoots = built.roots
+    this.treeById = built.byId
+    this.treeByPath = built.byPath
+
+    if (summary) {
+      for (const p of summary.parts) this.partArtifactIds.set(p.part_no, p.artifact_id)
+    }
+    for (const blk of index.coverage.blocks) {
+      const [nodeId, partNo, offset, length, bx, by, bw, bh] = blk
+      this.coverageMetaByNode.set(nodeId, { nodeId, partNo, offset, length, bx, by, bw, bh })
+    }
+    for (const ch of index.chunks) {
+      const [nodeId, cx, cy, partNo, offset, length, cellCount] = ch
+      const meta: ChunkBlockMeta = {
+        key: `${nodeId}:${cx}:${cy}:${offset}`,
+        nodeId,
+        cx,
+        cy,
+        partNo,
+        offset,
+        length,
+        cellCount,
+      }
+      const list = this.chunksMetaByNode.get(nodeId)
+      if (list) list.push(meta)
+      else this.chunksMetaByNode.set(nodeId, [meta])
+    }
+    if (preloaded?.coverage) {
+      for (const [k, v] of preloaded.coverage) this.covCache.set(k, v)
+    }
+    if (preloaded?.chunks) {
+      for (const [k, v] of preloaded.chunks) this.chunkCache.set(k, v)
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.partCache.clear()
+    this.partInflight.clear()
+    this.covCache.clear()
+    this.chunkCache.clear()
+    this.cachedBytes = 0
+  }
+
+  descendantIdsForPath(path: string): number[] {
+    const hit = this.treeByPath.get(path)
+    return hit ? hit.descendantIds : []
+  }
+
+  getCoverage(nodeId: number): DecodedCoverageBlock | undefined {
+    const hit = this.covCache.get(nodeId)
+    if (hit) {
+      this.covCache.delete(nodeId)
+      this.covCache.set(nodeId, hit)
+    }
+    return hit
+  }
+
+  getChunk(key: string): DecodedChunkBlock | undefined {
+    const hit = this.chunkCache.get(key)
+    if (hit) {
+      this.chunkCache.delete(key)
+      this.chunkCache.set(key, hit)
+    }
+    return hit
+  }
+
+  private evictIfNeeded(): void {
+    if (this.cachedBytes <= MAX_CACHE_BYTES) return
+    for (const [key, ch] of this.chunkCache) {
+      this.chunkCache.delete(key)
+      this.cachedBytes -= ch.byteSize
+      if (this.cachedBytes <= MAX_CACHE_BYTES * 0.8) break
+    }
+    if (this.cachedBytes > MAX_CACHE_BYTES) {
+      for (const [pno, body] of this.partCache) {
+        this.partCache.delete(pno)
+        this.cachedBytes -= body.byteLength
+        if (this.cachedBytes <= MAX_CACHE_BYTES * 0.8) break
+      }
+    }
+  }
+
+  private loadPartBody(partNo: number): Promise<Uint8Array> {
+    const cached = this.partCache.get(partNo)
+    if (cached) {
+      this.partCache.delete(partNo)
+      this.partCache.set(partNo, cached)
+      return Promise.resolve(cached)
+    }
+    const inflight = this.partInflight.get(partNo)
+    if (inflight) return inflight
+    const aid = this.partArtifactIds.get(partNo)
+    if (!aid || !this.fetchBytes) {
+      return Promise.reject(new Error(`Missing artifact id for cell pack part ${partNo}.`))
+    }
+    const promise = this.fetchBytes(aid)
+      .then(buf => {
+        const { artifactType, body } = unpackCellPackFrame(buf)
+        if (artifactType !== ARTIFACT_TYPE_PART) {
+          throw new Error(`Expected cell pack data part frame for part ${partNo}.`)
+        }
+        // Copy body out of full frame ArrayBuffer so header overhead isn't retained if sliced
+        const copy = new Uint8Array(body.byteLength)
+        copy.set(body)
+        this.partCache.set(partNo, copy)
+        this.cachedBytes += copy.byteLength
+        this.evictIfNeeded()
+        return copy
+      })
+      .finally(() => {
+        this.partInflight.delete(partNo)
+      })
+    this.partInflight.set(partNo, promise)
+    return promise
+  }
+
+  /** Request L0 coverage blocks for the given node IDs; invokes `onReady` when newly decoded. */
+  ensureCoverage(nodeIds: number[], onReady: () => void): void {
+    if (!this.fetchBytes || this.disposed) return
+    const missing: CovBlockMeta[] = []
+    for (const nid of nodeIds) {
+      if (this.covCache.has(nid) || this.covInflight.has(nid)) continue
+      const meta = this.coverageMetaByNode.get(nid)
+      if (meta) missing.push(meta)
+    }
+    if (!missing.length) return
+
+    const byPart = new Map<number, CovBlockMeta[]>()
+    for (const m of missing) {
+      this.covInflight.add(m.nodeId)
+      const list = byPart.get(m.partNo)
+      if (list) list.push(m)
+      else byPart.set(m.partNo, [m])
+    }
+
+    for (const [partNo, metas] of byPart) {
+      void this.loadPartBody(partNo)
+        .then(async body => {
+          if (this.disposed) return
+          let decodedAny = false
+          for (const m of metas) {
+            try {
+              const slice = body.subarray(m.offset, m.offset + m.length)
+              const raw = await inflateZlib(slice)
+              if (this.disposed) return
+              if (raw.byteLength === m.bw * m.bh) {
+                this.covCache.set(m.nodeId, {
+                  nodeId: m.nodeId,
+                  bx: m.bx,
+                  by: m.by,
+                  bw: m.bw,
+                  bh: m.bh,
+                  data: raw,
+                })
+                this.cachedBytes += raw.byteLength
+                decodedAny = true
+              }
+            } finally {
+              this.covInflight.delete(m.nodeId)
+            }
+          }
+          if (decodedAny && !this.disposed) {
+            this.evictIfNeeded()
+            onReady()
+          }
+        })
+        .catch(() => {
+          for (const m of metas) this.covInflight.delete(m.nodeId)
+        })
+    }
+  }
+
+  /** Return chunk metadata overlapping CAD viewport `[vx0..vx1, vy0..vy1]` for `nodeIds`. */
+  visibleChunksForNodes(nodeIds: number[], vx0: number, vy0: number, vx1: number, vy1: number): ChunkBlockMeta[] {
+    const [dx0, dy0] = this.index.die_bbox_dbu
+    const [spanX, spanY] = this.index.chunk_span_dbu
+    const [gx, gy] = this.index.chunk_grid
+    const dbu = this.index.dbu
+    const cxMin = Math.max(0, Math.floor((vx0 * dbu - dx0) / spanX) - 1)
+    const cxMax = Math.min(gx - 1, Math.floor((vx1 * dbu - dx0) / spanX))
+    const cyMin = Math.max(0, Math.floor((vy0 * dbu - dy0) / spanY) - 1)
+    const cyMax = Math.min(gy - 1, Math.floor((vy1 * dbu - dy0) / spanY))
+    const out: ChunkBlockMeta[] = []
+    for (const nid of nodeIds) {
+      const list = this.chunksMetaByNode.get(nid)
+      if (!list) continue
+      for (const ch of list) {
+        if (ch.cx >= cxMin && ch.cx <= cxMax && ch.cy >= cyMin && ch.cy <= cyMax) {
+          out.push(ch)
+        }
+      }
+    }
+    return out
+  }
+
+  /** Ensure all visible chunks for `nodeIds` are decoded; returns true if all are already cached. */
+  ensureVisibleChunks(chunks: ChunkBlockMeta[], onReady: () => void): boolean {
+    const missing: ChunkBlockMeta[] = []
+    for (const ch of chunks) {
+      if (!this.chunkCache.has(ch.key)) missing.push(ch)
+    }
+    if (!missing.length) return true
+    if (!this.fetchBytes || this.disposed) return false
+
+    const toFetch: ChunkBlockMeta[] = []
+    for (const ch of missing) {
+      if (!this.chunkInflight.has(ch.key)) {
+        this.chunkInflight.add(ch.key)
+        toFetch.push(ch)
+      }
+    }
+    if (!toFetch.length) return false
+
+    const byPart = new Map<number, ChunkBlockMeta[]>()
+    for (const ch of toFetch) {
+      const list = byPart.get(ch.partNo)
+      if (list) list.push(ch)
+      else byPart.set(ch.partNo, [ch])
+    }
+
+    for (const [partNo, metas] of byPart) {
+      void this.loadPartBody(partNo)
+        .then(async body => {
+          if (this.disposed) return
+          let decodedAny = false
+          for (const ch of metas) {
+            try {
+              const slice = body.subarray(ch.offset, ch.offset + ch.length)
+              const raw = await inflateZlib(slice)
+              if (this.disposed) return
+              const n = ch.cellCount
+              if (raw.byteLength === n * 6) {
+                const n2 = n * 2
+                // Copy aligned Uint16Arrays from decompressed little-endian SoA buffer
+                const xs = new Uint16Array(n)
+                const ys = new Uint16Array(n)
+                const sizeIdx = new Uint16Array(n)
+                const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+                for (let i = 0; i < n; i++) {
+                  xs[i] = dv.getUint16(i * 2, true)
+                  ys[i] = dv.getUint16(n2 + i * 2, true)
+                  sizeIdx[i] = dv.getUint16(n2 * 2 + i * 2, true)
+                }
+                const decoded: DecodedChunkBlock = {
+                  key: ch.key,
+                  nodeId: ch.nodeId,
+                  cx: ch.cx,
+                  cy: ch.cy,
+                  cellCount: n,
+                  xs,
+                  ys,
+                  sizeIdx,
+                  byteSize: n * 6,
+                }
+                this.chunkCache.set(ch.key, decoded)
+                this.cachedBytes += decoded.byteSize
+                decodedAny = true
+              }
+            } finally {
+              this.chunkInflight.delete(ch.key)
+            }
+          }
+          if (decodedAny && !this.disposed) {
+            this.evictIfNeeded()
+            onReady()
+          }
+        })
+        .catch(() => {
+          for (const ch of metas) this.chunkInflight.delete(ch.key)
+        })
+    }
+    return false
+  }
+}
+
+export async function loadCellPackStore(
+  summary: CellPackSummary,
+  fetchBytes: FetchArtifactBytes,
+  signal?: AbortSignal,
+): Promise<CellPackStore> {
+  const indexBuf = await fetchBytes(summary.index_artifact_id, signal)
+  const index = await decodeIndexFrame(indexBuf)
+  return new CellPackStore(index, summary, fetchBytes)
+}
+
+/**
+ * Build a realistic in-memory demo `CellPackStore` with standard-cell rows and exact cell bboxes
+ * (never overlapping Hard Macros) so `?demo=1&page=floorplan` exercises the real EDA WebGL2 renderer.
+ */
+export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
+  const dbu = 1000
+  const [x0, y0, x1, y1] = scene.die_bbox
+  const dieX0 = Math.round(x0 * dbu)
+  const dieY0 = Math.round(y0 * dbu)
+  const dieX1 = Math.max(dieX0 + dbu, Math.round(x1 * dbu))
+  const dieY1 = Math.max(dieY0 + dbu, Math.round(y1 * dbu))
+  const dieW = dieX1 - dieX0
+  const dieH = dieY1 - dieY0
+  const gx = 64
+  const gy = 64
+  const spanX = Math.max(1, Math.ceil(dieW / gx))
+  const spanY = Math.max(1, Math.ceil(dieH / gy))
+  const q = Math.max(1, Math.ceil(Math.max(spanX, spanY) / 65535))
+
+  // Realistic standard-cell sizes (row height = 1.8 µm, widths 0.9..3.6 µm)
+  const sizeTableDbu: [number, number][] = [
+    [900, 1800],
+    [1350, 1800],
+    [1800, 1800],
+    [2700, 1800],
+    [3600, 1800],
+  ]
+
+  const macroBoxes = scene.macros.map(m => {
+    const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+    const [hl, hb, hr, ht] = m.halo_um
+    return [m.llx - hl, m.lly - hb, m.llx + ow + hr, m.lly + oh + ht] as const
+  })
+  const overlapsMacro = (cx0: number, cy0: number, cx1: number, cy1: number) => {
+    for (const [mx0, my0, mx1, my1] of macroBoxes) {
+      if (cx0 < mx1 && cx1 > mx0 && cy0 < my1 && cy1 > my0) return true
+    }
+    return false
+  }
+
+  interface DemoSpec {
+    id: number
+    parent: number
+    name: string
+    path: string
+    depth: number
+    // [centerX, centerY, rx, ry, density]
+    regions: [number, number, number, number, number][]
+    maxCells?: number
+  }
+  const specs: DemoSpec[] = [
+    { id: 0, parent: -1, name: 'u_alu_cluster', path: 'u_alu_cluster', depth: 1, regions: [] },
+    { id: 1, parent: 0, name: 'u_mac', path: 'u_alu_cluster/u_mac', depth: 2, regions: [[600, 505, 160, 130, 0.72], [500, 390, 85, 65, 0.55]] },
+    { id: 2, parent: 0, name: 'u_regfile', path: 'u_alu_cluster/u_regfile', depth: 2, regions: [[745, 600, 95, 85, 0.65], [645, 395, 90, 55, 0.52]] },
+    { id: 3, parent: -1, name: 'u_tex', path: 'u_tex', depth: 1, regions: [] },
+    { id: 4, parent: 3, name: 'u_filter', path: 'u_tex/u_filter', depth: 2, regions: [[855, 535, 62, 130, 0.68]] },
+    { id: 5, parent: 3, name: 'u_addr', path: 'u_tex/u_addr', depth: 2, regions: [[870, 315, 78, 52, 0.58]] },
+    { id: 6, parent: -1, name: 'u_l1', path: 'u_l1', depth: 1, regions: [] },
+    { id: 7, parent: 6, name: 'u_tag_ctrl', path: 'u_l1/u_tag_ctrl', depth: 2, regions: [[315, 530, 72, 105, 0.64]] },
+    { id: 8, parent: 6, name: 'u_miss_q', path: 'u_l1/u_miss_q', depth: 2, regions: [[415, 690, 55, 65, 0.56]] },
+    { id: 9, parent: -1, name: 'u_warp', path: 'u_warp', depth: 1, regions: [] },
+    { id: 10, parent: 9, name: 'u_sched', path: 'u_warp/u_sched', depth: 2, regions: [[635, 195, 135, 48, 0.58], [805, 155, 65, 38, 0.48]] },
+    { id: 11, parent: -1, name: 'u_csr_if', path: 'u_csr_if', depth: 1, regions: [[292, 268, 22, 20, 0.52]], maxCells: 420 },
+  ]
+
+  // Coverage raster dimensions (long side 1024)
+  const rw = dieW >= dieH ? 1024 : Math.max(1, Math.round(1024 * (dieW / dieH)))
+  const rh = dieW >= dieH ? Math.max(1, Math.round(1024 * (dieH / dieW))) : 1024
+  const pixW = dieW / rw
+  const pixH = dieH / rh
+  const pixArea = pixW * pixH
+  const pixelUm = Number((Math.max(pixW, pixH) / dbu).toFixed(4))
+
+  const covMap = new Map<number, DecodedCoverageBlock>()
+  const chunkMap = new Map<string, DecodedChunkBlock>()
+  const covBlocksIndex: [number, number, number, number, number, number, number, number][] = []
+  const chunkIndex: [number, number, number, number, number, number, number][] = []
+  const nodes: CellPackNode[] = []
+  let totalCells = 0
+  let totalAreaUm2 = 0
+
+  const rowH = 1.8
+  let seed = 0x51a7c3d1
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 4294967296
+  }
+
+  for (const sp of specs) {
+    if (!sp.regions.length) {
+      nodes.push({ id: sp.id, parent: sp.parent, name: sp.name, path: sp.path, depth: sp.depth, cell_count: 0, cell_area_um2: 0 })
+      continue
+    }
+    const perChunk = new Map<string, { cx: number; cy: number; xs: number[]; ys: number[]; ss: number[] }>()
+    const covAccum = new Float32Array(rw * rh)
+    let minPx = rw
+    let maxPx = -1
+    let minPy = rh
+    let maxPy = -1
+    let nodeCells = 0
+    let nodeArea = 0
+
+    // Bounding box of all regions for this node
+    let minX = x1
+    let maxX = x0
+    let minY = y1
+    let maxY = y0
+    for (const [bx, by, rx, ry] of sp.regions) {
+      minX = Math.min(minX, Math.max(x0 + 2, bx - rx * 1.4))
+      maxX = Math.max(maxX, Math.min(x1 - 2, bx + rx * 1.4))
+      minY = Math.min(minY, Math.max(y0 + 2, by - ry * 1.4))
+      maxY = Math.max(maxY, Math.min(y1 - 2, by + ry * 1.4))
+    }
+
+    const rowStart = Math.floor((minY - y0) / rowH)
+    const rowEnd = Math.ceil((maxY - y0) / rowH)
+    const limit = sp.maxCells ?? 40000
+
+    outer: for (let r = rowStart; r <= rowEnd; r++) {
+      const cyUm = y0 + r * rowH
+      if (cyUm < y0 || cyUm + rowH > y1) continue
+      let cxUm = minX + nextRand() * 1.35
+      while (cxUm < maxX) {
+        const sid = Math.floor(nextRand() * sizeTableDbu.length)
+        const wUm = sizeTableDbu[sid][0] / dbu
+        const hUm = sizeTableDbu[sid][1] / dbu
+        const midX = cxUm + wUm * 0.5
+        const midY = cyUm + hUm * 0.5
+        let prob = 0
+        for (const [bx, by, rx, ry, dens] of sp.regions) {
+          const d2 = ((midX - bx) / rx) ** 2 + ((midY - by) / ry) ** 2
+          if (d2 < 2.2) prob = Math.max(prob, dens * Math.exp(-d2 * 0.9))
+        }
+        if (prob > 0.08 && nextRand() < prob && !overlapsMacro(cxUm, cyUm, cxUm + wUm, cyUm + hUm)) {
+          const ix = Math.round(cxUm * dbu)
+          const iy = Math.round(cyUm * dbu)
+          const cx = Math.max(0, Math.min(gx - 1, Math.floor((ix - dieX0) / spanX)))
+          const cy = Math.max(0, Math.min(gy - 1, Math.floor((iy - dieY0) / spanY)))
+          const xq = Math.max(0, Math.min(65535, Math.round((ix - dieX0 - cx * spanX) / q)))
+          const yq = Math.max(0, Math.min(65535, Math.round((iy - dieY0 - cy * spanY) / q)))
+          const ckey = `${cx}:${cy}`
+          let bucket = perChunk.get(ckey)
+          if (!bucket) {
+            bucket = { cx, cy, xs: [], ys: [], ss: [] }
+            perChunk.set(ckey, bucket)
+          }
+          bucket.xs.push(xq)
+          bucket.ys.push(yq)
+          bucket.ss.push(sid)
+
+          // Accumulate exact overlap into L0 coverage raster
+          const lx = ix - dieX0
+          const ly = iy - dieY0
+          const rxDbu = lx + sizeTableDbu[sid][0]
+          const tyDbu = ly + sizeTableDbu[sid][1]
+          const px0 = Math.max(0, Math.min(rw - 1, Math.floor(lx / pixW)))
+          const px1 = Math.max(0, Math.min(rw - 1, Math.floor(rxDbu / pixW)))
+          const py0 = Math.max(0, Math.min(rh - 1, Math.floor(ly / pixH)))
+          const py1 = Math.max(0, Math.min(rh - 1, Math.floor(tyDbu / pixH)))
+          for (let py = py0; py <= py1; py++) {
+            const oy = Math.min(tyDbu, (py + 1) * pixH) - Math.max(ly, py * pixH)
+            if (oy <= 0) continue
+            for (let px = px0; px <= px1; px++) {
+              const ox = Math.min(rxDbu, (px + 1) * pixW) - Math.max(lx, px * pixW)
+              if (ox > 0) covAccum[py * rw + px] += (ox * oy) / pixArea
+            }
+          }
+          if (px0 < minPx) minPx = px0
+          if (px1 > maxPx) maxPx = px1
+          if (py0 < minPy) minPy = py0
+          if (py1 > maxPy) maxPy = py1
+
+          nodeCells++
+          nodeArea += wUm * hUm
+          cxUm += wUm + 0.15
+          if (nodeCells >= limit) break outer
+        } else {
+          cxUm += 1.8
+        }
+      }
+    }
+
+    nodes.push({
+      id: sp.id,
+      parent: sp.parent,
+      name: sp.name,
+      path: sp.path,
+      depth: sp.depth,
+      cell_count: nodeCells,
+      cell_area_um2: Number(nodeArea.toFixed(2)),
+    })
+    totalCells += nodeCells
+    totalAreaUm2 += nodeArea
+
+    if (maxPx >= minPx && maxPy >= minPy) {
+      const bw = maxPx - minPx + 1
+      const bh = maxPy - minPy + 1
+      const u8 = new Uint8Array(bw * bh)
+      for (let py = minPy; py <= maxPy; py++) {
+        const dstRow = (py - minPy) * bw
+        const srcRow = py * rw
+        for (let px = minPx; px <= maxPx; px++) {
+          const val = covAccum[srcRow + px]
+          if (val > 0) u8[dstRow + (px - minPx)] = Math.min(255, Math.max(1, Math.round(val * 255)))
+        }
+      }
+      covMap.set(sp.id, { nodeId: sp.id, bx: minPx, by: minPy, bw, bh, data: u8 })
+      covBlocksIndex.push([sp.id, 0, 0, 1, minPx, minPy, bw, bh])
+    }
+
+    let fakeOff = 1
+    for (const bucket of perChunk.values()) {
+      const n = bucket.xs.length
+      if (!n) continue
+      const key = `${sp.id}:${bucket.cx}:${bucket.cy}:${fakeOff}`
+      chunkMap.set(key, {
+        key,
+        nodeId: sp.id,
+        cx: bucket.cx,
+        cy: bucket.cy,
+        cellCount: n,
+        xs: Uint16Array.from(bucket.xs),
+        ys: Uint16Array.from(bucket.ys),
+        sizeIdx: Uint16Array.from(bucket.ss),
+        byteSize: n * 6,
+      })
+      chunkIndex.push([sp.id, bucket.cx, bucket.cy, 0, fakeOff, 1, n])
+      fakeOff++
+    }
+  }
+
+  const index: CellPackIndex = {
+    format: 'design-atlas.fp-cells',
+    format_version: 1,
+    pack_id: `demo-${scene.design_name}-${scene.fp_ver}`,
+    fp_ver: scene.fp_ver,
+    design_name: scene.design_name,
+    dbu,
+    die_bbox_dbu: [dieX0, dieY0, dieX1, dieY1],
+    chunk_grid: [gx, gy],
+    chunk_span_dbu: [spanX, spanY],
+    pos_quantum_dbu: q,
+    hier_separator: '/',
+    hier_depth: 2,
+    size_table_dbu: sizeTableDbu,
+    nodes,
+    coverage: {
+      raster: [rw, rh],
+      pixel_um: pixelUm,
+      blocks: covBlocksIndex,
+    },
+    chunks: chunkIndex,
+    parts: [{ part_no: 0, sha256: '0'.repeat(64), byte_length: 1024 }],
+    totals: {
+      cell_count: totalCells,
+      cell_area_um2: Number(totalAreaUm2.toFixed(2)),
+      uncompressed_bytes: totalCells * 6,
+    },
+  }
+  return new CellPackStore(index, null, null, { coverage: covMap, chunks: chunkMap })
+}

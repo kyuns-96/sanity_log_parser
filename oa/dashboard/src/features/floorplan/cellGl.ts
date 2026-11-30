@@ -1,0 +1,795 @@
+/**
+ * WebGL2 EDA-style std-cell placement renderer with area-preserving pixel accumulation
+ * (and graceful Canvas2D fallback when WebGL2 / EXT_color_buffer_float is unavailable).
+ *
+ * Rendering model (matches Innovus / ICC2 highlight behavior):
+ *  - Zoomed out (`k >= coverage.pixel_um` or chunks still loading):
+ *      Renders precomputed L0 coverage raster blocks into an R16F accumulation FBO (additive)
+ *      and composites with node color — multiple child nodes physically sum without inflation.
+ *  - Zoomed in (`k < coverage.pixel_um` and visible chunks cached):
+ *      Pass 1: Instanced quad draw per visible chunk into R16F FBO (additive ONE, ONE).
+ *              Cells smaller than 1px expand to 1px with weight = trueArea / drawArea so area
+ *              is strictly conserved (natural zoom-out merging, zero small-module inflation).
+ *      Pass 2: Composite accumulated occupancy to screen with layer color.
+ *      Pass 3: When average cell height on screen >= 4px, draw crisp 1px cell borders so
+ *              individual standard-cell rectangles stand out clearly.
+ */
+
+import type { CellPackIndex, CellPackStore, DecodedChunkBlock, DecodedCoverageBlock } from './cellPack'
+
+export type CellRenderMode = 'idle' | 'coverage' | 'cells'
+
+export interface CellHighlightLayer {
+  path: string
+  color: string
+  focused: boolean
+  nodeIds: number[]
+}
+
+export interface CellRenderParams {
+  width: number
+  height: number
+  vbX: number
+  vbY: number
+  vbW: number
+  vbH: number
+  k: number
+  layers: CellHighlightLayer[]
+  onDataReady: () => void
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '')
+  if (clean.length === 3) {
+    return [
+      parseInt(clean[0] + clean[0], 16) / 255,
+      parseInt(clean[1] + clean[1], 16) / 255,
+      parseInt(clean[2] + clean[2], 16) / 255,
+    ]
+  }
+  if (clean.length >= 6) {
+    return [
+      parseInt(clean.slice(0, 2), 16) / 255,
+      parseInt(clean.slice(2, 4), 16) / 255,
+      parseInt(clean.slice(4, 6), 16) / 255,
+    ]
+  }
+  return [0.18, 0.5, 0.85]
+}
+
+// ── Shaders (GLSL ES 3.00) ────────────────────────────────────────────────────
+
+const CELL_ACCUM_VS = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location = 0) in uint a_xq;
+layout(location = 1) in uint a_yq;
+layout(location = 2) in uint a_sid;
+
+uniform sampler2D u_sizeTex;
+uniform vec2 u_chunkOriginUm;
+uniform float u_qUm;
+uniform vec4 u_vb;         // (vbX, vbY, vbW, vbH) where SVG y = -CAD y
+uniform vec2 u_viewportPx; // (fbW, fbH)
+
+out float v_weight;
+
+void main() {
+  vec2 sz = texelFetch(u_sizeTex, ivec2(int(a_sid & 255u), int(a_sid >> 8u)), 0).rg;
+  vec2 p0 = u_chunkOriginUm + vec2(float(a_xq), float(a_yq)) * u_qUm;
+  float sx0 = (p0.x - u_vb.x) / u_vb.z * u_viewportPx.x;
+  float sx1 = (p0.x + sz.x - u_vb.x) / u_vb.z * u_viewportPx.x;
+  float syTop = (-(p0.y + sz.y) - u_vb.y) / u_vb.w * u_viewportPx.y;
+  float syBot = (-p0.y - u_vb.y) / u_vb.w * u_viewportPx.y;
+
+  float trueW = max(sx1 - sx0, 1e-6);
+  float trueH = max(syBot - syTop, 1e-6);
+  float drawW = max(trueW, 1.0);
+  float drawH = max(trueH, 1.0);
+  float cx = 0.5 * (sx0 + sx1);
+  float cy = 0.5 * (syTop + syBot);
+  v_weight = (trueW * trueH) / (drawW * drawH);
+
+  vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+  float px = (cx - 0.5 * drawW) + corner.x * drawW;
+  float py = (cy - 0.5 * drawH) + corner.y * drawH;
+  vec2 ndc = vec2((px / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (py / u_viewportPx.y) * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}
+`
+
+const CELL_ACCUM_FS = `#version 300 es
+precision highp float;
+in float v_weight;
+out vec4 o_cov;
+void main() {
+  o_cov = vec4(v_weight, 0.0, 0.0, 1.0);
+}
+`
+
+const COV_ACCUM_VS = `#version 300 es
+precision highp float;
+uniform vec4 u_rectUm; // (x0, y0, x1, y1) in CAD µm
+uniform vec4 u_vb;     // (vbX, vbY, vbW, vbH)
+out vec2 v_uv;
+void main() {
+  vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+  float ux = mix(u_rectUm.x, u_rectUm.z, c.x);
+  float uy = mix(u_rectUm.y, u_rectUm.w, c.y);
+  float nx = ((ux - u_vb.x) / u_vb.z) * 2.0 - 1.0;
+  float ny = 1.0 - ((-uy - u_vb.y) / u_vb.w) * 2.0;
+  v_uv = c;
+  gl_Position = vec4(nx, ny, 0.0, 1.0);
+}
+`
+
+const COV_ACCUM_FS = `#version 300 es
+precision highp float;
+uniform sampler2D u_covTex;
+in vec2 v_uv;
+out vec4 o_cov;
+void main() {
+  float v = texture(u_covTex, v_uv).r;
+  o_cov = vec4(v, 0.0, 0.0, 1.0);
+}
+`
+
+const COMPOSITE_VS = `#version 300 es
+precision highp float;
+void main() {
+  vec2 pos = vec2(
+    (gl_VertexID == 1) ? 3.0 : -1.0,
+    (gl_VertexID == 2) ? 3.0 : -1.0
+  );
+  gl_Position = vec4(pos, 0.0, 1.0);
+}
+`
+
+const COMPOSITE_FS = `#version 300 es
+precision highp float;
+uniform sampler2D u_accumTex;
+uniform vec3 u_color;
+uniform float u_opacity;
+out vec4 o_color;
+void main() {
+  float cov = clamp(texelFetch(u_accumTex, ivec2(gl_FragCoord.xy), 0).r, 0.0, 1.0);
+  if (cov <= 0.002) discard;
+  float alpha = u_opacity * pow(cov, 0.85);
+  o_color = vec4(u_color * alpha, alpha);
+}
+`
+
+const CELL_BORDER_VS = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location = 0) in uint a_xq;
+layout(location = 1) in uint a_yq;
+layout(location = 2) in uint a_sid;
+
+uniform sampler2D u_sizeTex;
+uniform vec2 u_chunkOriginUm;
+uniform float u_qUm;
+uniform vec4 u_vb;
+uniform vec2 u_viewportPx;
+
+out vec2 v_localPx;
+out vec2 v_sizePx;
+
+void main() {
+  vec2 sz = texelFetch(u_sizeTex, ivec2(int(a_sid & 255u), int(a_sid >> 8u)), 0).rg;
+  vec2 p0 = u_chunkOriginUm + vec2(float(a_xq), float(a_yq)) * u_qUm;
+  float sx0 = (p0.x - u_vb.x) / u_vb.z * u_viewportPx.x;
+  float sx1 = (p0.x + sz.x - u_vb.x) / u_vb.z * u_viewportPx.x;
+  float syTop = (-(p0.y + sz.y) - u_vb.y) / u_vb.w * u_viewportPx.y;
+  float syBot = (-p0.y - u_vb.y) / u_vb.w * u_viewportPx.y;
+
+  float drawW = max(sx1 - sx0, 1.0);
+  float drawH = max(syBot - syTop, 1.0);
+  vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+  float px = sx0 + corner.x * drawW;
+  float py = syTop + corner.y * drawH;
+  v_localPx = corner * vec2(drawW, drawH);
+  v_sizePx = vec2(drawW, drawH);
+  vec2 ndc = vec2((px / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (py / u_viewportPx.y) * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}
+`
+
+const CELL_BORDER_FS = `#version 300 es
+precision highp float;
+uniform vec3 u_color;
+uniform float u_alpha;
+uniform float u_borderPx;
+in vec2 v_localPx;
+in vec2 v_sizePx;
+out vec4 o_color;
+void main() {
+  float dx = min(v_localPx.x, v_sizePx.x - v_localPx.x);
+  float dy = min(v_localPx.y, v_sizePx.y - v_localPx.y);
+  if (min(dx, dy) > u_borderPx) discard;
+  vec3 c = u_color * 0.56;
+  o_color = vec4(c * u_alpha, u_alpha);
+}
+`
+
+function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
+  const sh = gl.createShader(type)
+  if (!sh) throw new Error('Failed to create WebGL shader.')
+  gl.shaderSource(sh, src)
+  gl.compileShader(sh)
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(sh) || 'unknown'
+    gl.deleteShader(sh)
+    throw new Error(`Shader compile error: ${log}`)
+  }
+  return sh
+}
+
+function linkProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string): WebGLProgram {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc)
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc)
+  const prog = gl.createProgram()
+  if (!prog) throw new Error('Failed to create WebGL program.')
+  gl.attachShader(prog, vs)
+  gl.attachShader(prog, fs)
+  gl.linkProgram(prog)
+  gl.deleteShader(vs)
+  gl.deleteShader(fs)
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const log = gl.getProgramInfoLog(prog) || 'unknown'
+    gl.deleteProgram(prog)
+    throw new Error(`Program link error: ${log}`)
+  }
+  return prog
+}
+
+interface GpuChunkEntry {
+  vao: WebGLVertexArrayObject
+  bufX: WebGLBuffer
+  bufY: WebGLBuffer
+  bufS: WebGLBuffer
+  count: number
+  bytes: number
+}
+
+const MAX_GPU_CHUNK_BYTES = 192 * 1024 * 1024
+
+export class CellPlacementRenderer {
+  private readonly canvas: HTMLCanvasElement
+  private gl: WebGL2RenderingContext | null = null
+  private ctx2d: CanvasRenderingContext2D | null = null
+  private readonly useWebGl: boolean
+
+  private progCellAccum: WebGLProgram | null = null
+  private progCovAccum: WebGLProgram | null = null
+  private progComposite: WebGLProgram | null = null
+  private progCellBorder: WebGLProgram | null = null
+  private emptyVao: WebGLVertexArrayObject | null = null
+
+  private accumFbo: WebGLFramebuffer | null = null
+  private accumTex: WebGLTexture | null = null
+  private accumW = 0
+  private accumH = 0
+
+  private packId = ''
+  private sizeTex: WebGLTexture | null = null
+  private avgCellHeightUm = 1.5
+  private readonly gpuChunks = new Map<string, GpuChunkEntry>()
+  private gpuChunkBytes = 0
+  private readonly covTextures = new Map<number, WebGLTexture>()
+
+  // Uniform locations
+  private uCellAccum: Record<string, WebGLUniformLocation | null> = {}
+  private uCovAccum: Record<string, WebGLUniformLocation | null> = {}
+  private uComposite: Record<string, WebGLUniformLocation | null> = {}
+  private uCellBorder: Record<string, WebGLUniformLocation | null> = {}
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas
+    let glOk = false
+    try {
+      const gl = canvas.getContext('webgl2', {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: true,
+      })
+      if (gl && (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))) {
+        this.gl = gl
+        this.initGl(gl)
+        glOk = true
+      }
+    } catch {
+      this.gl = null
+    }
+    this.useWebGl = glOk
+    if (!glOk) {
+      this.ctx2d = canvas.getContext('2d')
+    }
+  }
+
+  get backend(): 'webgl2' | 'canvas2d' {
+    return this.useWebGl ? 'webgl2' : 'canvas2d'
+  }
+
+  private initGl(gl: WebGL2RenderingContext): void {
+    this.progCellAccum = linkProgram(gl, CELL_ACCUM_VS, CELL_ACCUM_FS)
+    this.progCovAccum = linkProgram(gl, COV_ACCUM_VS, COV_ACCUM_FS)
+    this.progComposite = linkProgram(gl, COMPOSITE_VS, COMPOSITE_FS)
+    this.progCellBorder = linkProgram(gl, CELL_BORDER_VS, CELL_BORDER_FS)
+    this.emptyVao = gl.createVertexArray()
+    this.accumFbo = gl.createFramebuffer()
+    this.accumTex = gl.createTexture()
+
+    this.uCellAccum = {
+      sizeTex: gl.getUniformLocation(this.progCellAccum, 'u_sizeTex'),
+      chunkOriginUm: gl.getUniformLocation(this.progCellAccum, 'u_chunkOriginUm'),
+      qUm: gl.getUniformLocation(this.progCellAccum, 'u_qUm'),
+      vb: gl.getUniformLocation(this.progCellAccum, 'u_vb'),
+      viewportPx: gl.getUniformLocation(this.progCellAccum, 'u_viewportPx'),
+    }
+    this.uCovAccum = {
+      rectUm: gl.getUniformLocation(this.progCovAccum, 'u_rectUm'),
+      vb: gl.getUniformLocation(this.progCovAccum, 'u_vb'),
+      covTex: gl.getUniformLocation(this.progCovAccum, 'u_covTex'),
+    }
+    this.uComposite = {
+      accumTex: gl.getUniformLocation(this.progComposite, 'u_accumTex'),
+      color: gl.getUniformLocation(this.progComposite, 'u_color'),
+      opacity: gl.getUniformLocation(this.progComposite, 'u_opacity'),
+    }
+    this.uCellBorder = {
+      sizeTex: gl.getUniformLocation(this.progCellBorder, 'u_sizeTex'),
+      chunkOriginUm: gl.getUniformLocation(this.progCellBorder, 'u_chunkOriginUm'),
+      qUm: gl.getUniformLocation(this.progCellBorder, 'u_qUm'),
+      vb: gl.getUniformLocation(this.progCellBorder, 'u_vb'),
+      viewportPx: gl.getUniformLocation(this.progCellBorder, 'u_viewportPx'),
+      color: gl.getUniformLocation(this.progCellBorder, 'u_color'),
+      alpha: gl.getUniformLocation(this.progCellBorder, 'u_alpha'),
+      borderPx: gl.getUniformLocation(this.progCellBorder, 'u_borderPx'),
+    }
+  }
+
+  private clearPackResources(): void {
+    const gl = this.gl
+    if (gl) {
+      if (this.sizeTex) { gl.deleteTexture(this.sizeTex); this.sizeTex = null }
+      for (const e of this.gpuChunks.values()) {
+        gl.deleteVertexArray(e.vao)
+        gl.deleteBuffer(e.bufX)
+        gl.deleteBuffer(e.bufY)
+        gl.deleteBuffer(e.bufS)
+      }
+      for (const tex of this.covTextures.values()) gl.deleteTexture(tex)
+    }
+    this.gpuChunks.clear()
+    this.gpuChunkBytes = 0
+    this.covTextures.clear()
+    this.packId = ''
+  }
+
+  dispose(): void {
+    this.clearPackResources()
+    const gl = this.gl
+    if (gl) {
+      if (this.accumTex) gl.deleteTexture(this.accumTex)
+      if (this.accumFbo) gl.deleteFramebuffer(this.accumFbo)
+      if (this.emptyVao) gl.deleteVertexArray(this.emptyVao)
+      if (this.progCellAccum) gl.deleteProgram(this.progCellAccum)
+      if (this.progCovAccum) gl.deleteProgram(this.progCovAccum)
+      if (this.progComposite) gl.deleteProgram(this.progComposite)
+      if (this.progCellBorder) gl.deleteProgram(this.progCellBorder)
+    }
+    this.gl = null
+    this.ctx2d = null
+  }
+
+  private syncPack(index: CellPackIndex): void {
+    if (this.packId === index.pack_id) return
+    this.clearPackResources()
+    this.packId = index.pack_id
+
+    // Estimate median/average cell height for crisp 1px border threshold (>= 4px on screen)
+    const sizes = index.size_table_dbu
+    if (sizes.length > 0) {
+      let sumH = 0
+      for (const [, h] of sizes) sumH += h
+      this.avgCellHeightUm = Math.max(0.05, (sumH / sizes.length) / index.dbu)
+    } else {
+      this.avgCellHeightUm = 1.5
+    }
+
+    const gl = this.gl
+    if (!gl) return
+    const texW = 256
+    const texH = Math.max(1, Math.ceil(Math.max(1, sizes.length) / texW))
+    const data = new Float32Array(texW * texH * 2)
+    const invDbu = 1 / index.dbu
+    for (let i = 0; i < sizes.length; i++) {
+      data[i * 2] = sizes[i][0] * invDbu
+      data[i * 2 + 1] = sizes[i][1] * invDbu
+    }
+    const tex = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, texW, texH, 0, gl.RG, gl.FLOAT, data)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    this.sizeTex = tex
+  }
+
+  private ensureAccumTarget(gl: WebGL2RenderingContext, fbW: number, fbH: number): void {
+    if (this.accumW === fbW && this.accumH === fbH) return
+    this.accumW = fbW
+    this.accumH = fbH
+    gl.bindTexture(gl.TEXTURE_2D, this.accumTex)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, fbW, fbH, 0, gl.RED, gl.HALF_FLOAT, null)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.accumFbo)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.accumTex, 0)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+  }
+
+  private getOrUploadChunk(gl: WebGL2RenderingContext, ch: DecodedChunkBlock): GpuChunkEntry {
+    const existing = this.gpuChunks.get(ch.key)
+    if (existing) {
+      this.gpuChunks.delete(ch.key)
+      this.gpuChunks.set(ch.key, existing)
+      return existing
+    }
+    const vao = gl.createVertexArray()!
+    const bufX = gl.createBuffer()!
+    const bufY = gl.createBuffer()!
+    const bufS = gl.createBuffer()!
+
+    gl.bindVertexArray(vao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufX)
+    gl.bufferData(gl.ARRAY_BUFFER, ch.xs, gl.STATIC_DRAW)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribIPointer(0, 1, gl.UNSIGNED_SHORT, 0, 0)
+    gl.vertexAttribDivisor(0, 1)
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufY)
+    gl.bufferData(gl.ARRAY_BUFFER, ch.ys, gl.STATIC_DRAW)
+    gl.enableVertexAttribArray(1)
+    gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_SHORT, 0, 0)
+    gl.vertexAttribDivisor(1, 1)
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufS)
+    gl.bufferData(gl.ARRAY_BUFFER, ch.sizeIdx, gl.STATIC_DRAW)
+    gl.enableVertexAttribArray(2)
+    gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_SHORT, 0, 0)
+    gl.vertexAttribDivisor(2, 1)
+
+    gl.bindVertexArray(null)
+    gl.bindBuffer(gl.ARRAY_BUFFER, null)
+
+    const entry: GpuChunkEntry = { vao, bufX, bufY, bufS, count: ch.cellCount, bytes: ch.byteSize }
+    this.gpuChunks.set(ch.key, entry)
+    this.gpuChunkBytes += entry.bytes
+    if (this.gpuChunkBytes > MAX_GPU_CHUNK_BYTES) {
+      for (const [k, old] of this.gpuChunks) {
+        if (k === ch.key) continue
+        this.gpuChunks.delete(k)
+        this.gpuChunkBytes -= old.bytes
+        gl.deleteVertexArray(old.vao)
+        gl.deleteBuffer(old.bufX)
+        gl.deleteBuffer(old.bufY)
+        gl.deleteBuffer(old.bufS)
+        if (this.gpuChunkBytes <= MAX_GPU_CHUNK_BYTES * 0.8) break
+      }
+    }
+    return entry
+  }
+
+  private getOrUploadCoverage(gl: WebGL2RenderingContext, cov: DecodedCoverageBlock): WebGLTexture {
+    const existing = this.covTextures.get(cov.nodeId)
+    if (existing) return existing
+    const tex = gl.createTexture()!
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, cov.bw, cov.bh, 0, gl.RED, gl.UNSIGNED_BYTE, cov.data)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    this.covTextures.set(cov.nodeId, tex)
+    return tex
+  }
+
+  render(store: CellPackStore | null, params: CellRenderParams): CellRenderMode {
+    const { width, height, vbX, vbY, vbW, vbH, k, layers, onDataReady } = params
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1
+    const fbW = Math.max(1, Math.round(width * dpr))
+    const fbH = Math.max(1, Math.round(height * dpr))
+    if (this.canvas.width !== fbW || this.canvas.height !== fbH) {
+      this.canvas.width = fbW
+      this.canvas.height = fbH
+    }
+
+    if (!store || !layers.length || !(k > 0)) {
+      if (this.gl) {
+        this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null)
+        this.gl.viewport(0, 0, fbW, fbH)
+        this.gl.clearColor(0, 0, 0, 0)
+        this.gl.clear(this.gl.COLOR_BUFFER_BIT)
+      } else if (this.ctx2d) {
+        this.ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0)
+        this.ctx2d.clearRect(0, 0, width, height)
+      }
+      return 'idle'
+    }
+
+    this.syncPack(store.index)
+    const index = store.index
+    const wantCells = k < index.coverage.pixel_um
+    const vx0 = vbX
+    const vx1 = vbX + vbW
+    const vy0 = -(vbY + vbH)
+    const vy1 = -vbY
+
+    if (!this.useWebGl || !this.gl) {
+      return this.renderCanvas2dFallback(store, params, dpr, wantCells, vx0, vy0, vx1, vy1)
+    }
+
+    const gl = this.gl
+    this.ensureAccumTarget(gl, fbW, fbH)
+
+    // Clear screen framebuffer
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, fbW, fbH)
+    gl.clearColor(0, 0, 0, 0)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+
+    const [dx0, dy0, dx1, dy1] = index.die_bbox_dbu
+    const [spanX, spanY] = index.chunk_span_dbu
+    const [rw, rh] = index.coverage.raster
+    const invDbu = 1 / index.dbu
+    const dieX0Um = dx0 * invDbu
+    const dieY0Um = dy0 * invDbu
+    const dieWUm = (dx1 - dx0) * invDbu
+    const dieHUm = (dy1 - dy0) * invDbu
+    const qUm = index.pos_quantum_dbu * invDbu
+    const avgCellHeightCssPx = this.avgCellHeightUm / k
+    const drawBorders = avgCellHeightCssPx >= 4.0
+
+    let anyCellsDrawn = false
+    let anyCoverageDrawn = false
+
+    for (const layer of layers) {
+      if (!layer.nodeIds.length) continue
+      const [cr, cg, cb] = hexToRgb(layer.color)
+      const opacity = layer.focused ? 0.86 : 0.72
+
+      let useCellChunks = false
+      let decodedChunks: DecodedChunkBlock[] = []
+      if (wantCells) {
+        const visMetas = store.visibleChunksForNodes(layer.nodeIds, vx0, vy0, vx1, vy1)
+        const allReady = store.ensureVisibleChunks(visMetas, onDataReady)
+        if (allReady) {
+          useCellChunks = true
+          decodedChunks = visMetas
+            .map(m => store.getChunk(m.key))
+            .filter((c): c is DecodedChunkBlock => Boolean(c))
+        }
+      }
+
+      // Pass 1: Accumulate into R16F FBO
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.accumFbo)
+      gl.viewport(0, 0, fbW, fbH)
+      gl.clearColor(0, 0, 0, 0)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+      gl.enable(gl.BLEND)
+      gl.blendFunc(gl.ONE, gl.ONE)
+
+      if (useCellChunks) {
+        if (decodedChunks.length > 0 && this.sizeTex) {
+          anyCellsDrawn = true
+          gl.useProgram(this.progCellAccum)
+          gl.activeTexture(gl.TEXTURE0)
+          gl.bindTexture(gl.TEXTURE_2D, this.sizeTex)
+          gl.uniform1i(this.uCellAccum.sizeTex, 0)
+          gl.uniform1f(this.uCellAccum.qUm, qUm)
+          gl.uniform4f(this.uCellAccum.vb, vbX, vbY, vbW, vbH)
+          gl.uniform2f(this.uCellAccum.viewportPx, fbW, fbH)
+
+          for (const ch of decodedChunks) {
+            const gpu = this.getOrUploadChunk(gl, ch)
+            const origX = (dx0 + ch.cx * spanX) * invDbu
+            const origY = (dy0 + ch.cy * spanY) * invDbu
+            gl.uniform2f(this.uCellAccum.chunkOriginUm, origX, origY)
+            gl.bindVertexArray(gpu.vao)
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, gpu.count)
+          }
+          gl.bindVertexArray(null)
+        }
+      } else {
+        // L0 Coverage raster blocks (instant at zoom-out and while chunks stream in)
+        store.ensureCoverage(layer.nodeIds, onDataReady)
+        gl.useProgram(this.progCovAccum)
+        gl.uniform4f(this.uCovAccum.vb, vbX, vbY, vbW, vbH)
+        gl.uniform1i(this.uCovAccum.covTex, 0)
+        gl.bindVertexArray(this.emptyVao)
+        gl.activeTexture(gl.TEXTURE0)
+        for (const nid of layer.nodeIds) {
+          const cov = store.getCoverage(nid)
+          if (!cov) continue
+          const rx0 = dieX0Um + (cov.bx / rw) * dieWUm
+          const ry0 = dieY0Um + (cov.by / rh) * dieHUm
+          const rx1 = dieX0Um + ((cov.bx + cov.bw) / rw) * dieWUm
+          const ry1 = dieY0Um + ((cov.by + cov.bh) / rh) * dieHUm
+          if (rx1 < vx0 || rx0 > vx1 || ry1 < vy0 || ry0 > vy1) continue
+          const tex = this.getOrUploadCoverage(gl, cov)
+          gl.bindTexture(gl.TEXTURE_2D, tex)
+          gl.uniform4f(this.uCovAccum.rectUm, rx0, ry0, rx1, ry1)
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+          anyCoverageDrawn = true
+        }
+        gl.bindVertexArray(null)
+      }
+
+      // Pass 2: Composite accumulated layer onto screen framebuffer
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.viewport(0, 0, fbW, fbH)
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      gl.useProgram(this.progComposite)
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_2D, this.accumTex)
+      gl.uniform1i(this.uComposite.accumTex, 0)
+      gl.uniform3f(this.uComposite.color, cr, cg, cb)
+      gl.uniform1f(this.uComposite.opacity, opacity)
+      gl.bindVertexArray(this.emptyVao)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      gl.bindVertexArray(null)
+
+      // Pass 3: Crisp 1px borders around individual cells when zoomed in (avg height >= 4px)
+      if (useCellChunks && drawBorders && decodedChunks.length > 0 && this.sizeTex) {
+        gl.useProgram(this.progCellBorder)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, this.sizeTex)
+        gl.uniform1i(this.uCellBorder.sizeTex, 0)
+        gl.uniform1f(this.uCellBorder.qUm, qUm)
+        gl.uniform4f(this.uCellBorder.vb, vbX, vbY, vbW, vbH)
+        gl.uniform2f(this.uCellBorder.viewportPx, fbW, fbH)
+        gl.uniform3f(this.uCellBorder.color, cr, cg, cb)
+        gl.uniform1f(this.uCellBorder.alpha, layer.focused ? 0.92 : 0.78)
+        gl.uniform1f(this.uCellBorder.borderPx, Math.max(1.0, dpr))
+
+        for (const ch of decodedChunks) {
+          const gpu = this.getOrUploadChunk(gl, ch)
+          const origX = (dx0 + ch.cx * spanX) * invDbu
+          const origY = (dy0 + ch.cy * spanY) * invDbu
+          gl.uniform2f(this.uCellBorder.chunkOriginUm, origX, origY)
+          gl.bindVertexArray(gpu.vao)
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, gpu.count)
+        }
+        gl.bindVertexArray(null)
+      }
+    }
+
+    if (anyCellsDrawn) return 'cells'
+    if (anyCoverageDrawn) return 'coverage'
+    return wantCells ? 'cells' : 'coverage'
+  }
+
+  private renderCanvas2dFallback(
+    store: CellPackStore,
+    params: CellRenderParams,
+    dpr: number,
+    wantCells: boolean,
+    vx0: number,
+    vy0: number,
+    vx1: number,
+    vy1: number,
+  ): CellRenderMode {
+    const ctx = this.ctx2d
+    if (!ctx) return 'idle'
+    const { width, height, vbX, vbY, k, layers, onDataReady } = params
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, width, height)
+
+    const index = store.index
+    const [dx0, dy0, dx1, dy1] = index.die_bbox_dbu
+    const [spanX, spanY] = index.chunk_span_dbu
+    const [rw, rh] = index.coverage.raster
+    const invDbu = 1 / index.dbu
+    const invK = 1 / k
+    const dieX0Um = dx0 * invDbu
+    const dieY0Um = dy0 * invDbu
+    const dieWUm = (dx1 - dx0) * invDbu
+    const dieHUm = (dy1 - dy0) * invDbu
+    const qUm = index.pos_quantum_dbu * invDbu
+    const drawBorders = this.avgCellHeightUm * invK >= 4.0
+
+    let drawnCells = false
+    for (const layer of layers) {
+      if (!layer.nodeIds.length) continue
+      const [cr, cg, cb] = hexToRgb(layer.color)
+      const r8 = Math.round(cr * 255)
+      const g8 = Math.round(cg * 255)
+      const b8 = Math.round(cb * 255)
+
+      let useCells = false
+      let decodedChunks: DecodedChunkBlock[] = []
+      if (wantCells) {
+        const visMetas = store.visibleChunksForNodes(layer.nodeIds, vx0, vy0, vx1, vy1)
+        const visCount = visMetas.reduce((acc, m) => acc + m.cellCount, 0)
+        if (visCount <= 50_000 && store.ensureVisibleChunks(visMetas, onDataReady)) {
+          useCells = true
+          decodedChunks = visMetas.map(m => store.getChunk(m.key)).filter((c): c is DecodedChunkBlock => Boolean(c))
+        }
+      }
+
+      if (useCells) {
+        drawnCells = true
+        ctx.fillStyle = `rgba(${r8},${g8},${b8},${layer.focused ? 0.78 : 0.64})`
+        ctx.strokeStyle = `rgba(${Math.round(r8 * 0.56)},${Math.round(g8 * 0.56)},${Math.round(b8 * 0.56)},0.85)`
+        ctx.lineWidth = 1
+        for (const ch of decodedChunks) {
+          const origX = (dx0 + ch.cx * spanX) * invDbu
+          const origY = (dy0 + ch.cy * spanY) * invDbu
+          for (let i = 0; i < ch.cellCount; i++) {
+            const sz = index.size_table_dbu[ch.sizeIdx[i]]
+            if (!sz) continue
+            const ux = origX + ch.xs[i] * qUm
+            const uy = origY + ch.ys[i] * qUm
+            const uw = sz[0] * invDbu
+            const uh = sz[1] * invDbu
+            if (ux + uw < vx0 || ux > vx1 || uy + uh < vy0 || uy > vy1) continue
+            const sx = (ux - vbX) * invK
+            const sy = (-(uy + uh) - vbY) * invK
+            const sw = Math.max(1, uw * invK)
+            const sh = Math.max(1, uh * invK)
+            ctx.fillRect(sx, sy, sw, sh)
+            if (drawBorders) ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1))
+          }
+        }
+      } else {
+        store.ensureCoverage(layer.nodeIds, onDataReady)
+        for (const nid of layer.nodeIds) {
+          const cov = store.getCoverage(nid)
+          if (!cov) continue
+          const off = document.createElement('canvas')
+          off.width = cov.bw
+          off.height = cov.bh
+          const octx = off.getContext('2d')
+          if (!octx) continue
+          const img = octx.createImageData(cov.bw, cov.bh)
+          const baseOp = layer.focused ? 0.85 : 0.72
+          for (let py = 0; py < cov.bh; py++) {
+            // Flip row vertically (cov row 0 = bottom CAD y -> canvas row bh - 1)
+            const dstRow = (cov.bh - 1 - py) * cov.bw
+            const srcRow = py * cov.bw
+            for (let px = 0; px < cov.bw; px++) {
+              const v = cov.data[srcRow + px]
+              if (!v) continue
+              const o = (dstRow + px) * 4
+              img.data[o] = r8
+              img.data[o + 1] = g8
+              img.data[o + 2] = b8
+              img.data[o + 3] = Math.min(255, Math.round(Math.pow(v / 255, 0.85) * 255 * baseOp))
+            }
+          }
+          octx.putImageData(img, 0, 0)
+          const rx0 = dieX0Um + (cov.bx / rw) * dieWUm
+          const ry0 = dieY0Um + (cov.by / rh) * dieHUm
+          const rx1 = dieX0Um + ((cov.bx + cov.bw) / rw) * dieWUm
+          const ry1 = dieY0Um + ((cov.by + cov.bh) / rh) * dieHUm
+          const sx = (rx0 - vbX) * invK
+          const sy = (-ry1 - vbY) * invK
+          ctx.drawImage(off, sx, sy, (rx1 - rx0) * invK, (ry1 - ry0) * invK)
+        }
+      }
+    }
+    return drawnCells ? 'cells' : 'coverage'
+  }
+}

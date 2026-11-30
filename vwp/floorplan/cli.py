@@ -17,8 +17,10 @@ import httpx
 
 from common.area_power.jsonutil import dumps, loads
 from common.floorplan import (
+    CELL_PACK_FORMAT_VERSION,
+    MAX_HIER_DEPTH,
     apply_bist_map_to_scene,
-    parse_def_to_scene,
+    parse_def_with_cell_pack,
     parse_lef_macros,
     reject_raw_def_or_lef,
     render_scene_svg,
@@ -68,6 +70,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--extra-image", dest="extra_images", action="append", default=[], metavar="KIND:VIEW:PATH",
                    help="Optional auxiliary PNG/WebP/JPEG screenshot (e.g. congestion:routing_cong:./cong.png)")
     p.add_argument("--dry-run-svg", dest="dry_run_svg", type=Path, help="Write extracted SVG locally and exit without HTTP upload")
+    p.add_argument("--cell-pack", dest="cell_pack", action=argparse.BooleanOptionalAction, default=True,
+                   help="Extract and upload anonymized std-cell placement pack (default: enabled)")
+    p.add_argument("--cell-hier-depth", dest="cell_hier_depth", type=int, default=2,
+                   help=f"Std-cell hierarchy node depth for cell pack (1..{MAX_HIER_DEPTH}, default: 2)")
+    p.add_argument("--dry-run-cell-pack", dest="dry_run_cell_pack", type=Path,
+                   help="Write extracted cell pack index/parts locally into DIR and exit without HTTP upload")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker processes for large uncompressed DEF parsing (default: auto)")
     p.add_argument("--url", default=os.environ.get("AREA_POWER_SERVER_URL"), help="VWP-bridge base URL (or AREA_POWER_SERVER_URL)")
     p.add_argument("--timeout", type=float, default=180.0, help="HTTP timeout seconds")
@@ -82,6 +90,11 @@ def main(argv: list[str] | None = None) -> int:
 
     scene_dict: dict[str, Any] | None = None
     svg_bytes: bytes | None = None
+    built_cell_pack = None
+
+    if args.cell_hier_depth < 1 or args.cell_hier_depth > MAX_HIER_DEPTH:
+        print(f"--cell-hier-depth must be between 1 and {MAX_HIER_DEPTH}.", file=sys.stderr)
+        return 2
 
     if args.def_path:
         if not args.def_path.is_file():
@@ -109,7 +122,8 @@ def main(argv: list[str] | None = None) -> int:
         bist_map: dict[str, Any] = {}
         if args.bist_map:
             bist_map.update(_load_bist_map_file(args.bist_map))
-        prelim = parse_def_to_scene(
+        want_cell_pack = bool(args.cell_pack or args.dry_run_cell_pack)
+        prelim, built_cell_pack = parse_def_with_cell_pack(
             args.def_path,
             lef_macros,
             fp_ver=args.fp_ver.strip(),
@@ -118,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
             bist_map=bist_map,
             macro_classifier=classifier,
             workers=args.workers,
+            include_cell_pack=want_cell_pack,
+            cell_hier_depth=args.cell_hier_depth,
         )
         if args.use_corporate_bist:
             sram_list = [
@@ -138,9 +154,31 @@ def main(argv: list[str] | None = None) -> int:
         reject_raw_def_or_lef(svg_bytes, f"{prelim.design_name}.svg")
         scene_dict = prelim.model_dump(mode="python")
 
-        if args.dry_run_svg:
-            args.dry_run_svg.write_bytes(svg_bytes)
-            print(dumps({"status": "dry_run_ok", "svg_path": str(args.dry_run_svg), "stats": prelim.stats}))
+        if args.dry_run_svg or args.dry_run_cell_pack:
+            dry_summary: dict[str, Any] = {"status": "dry_run_ok", "stats": prelim.stats}
+            if args.dry_run_svg:
+                args.dry_run_svg.write_bytes(svg_bytes)
+                dry_summary["svg_path"] = str(args.dry_run_svg)
+            if args.dry_run_cell_pack:
+                args.dry_run_cell_pack.mkdir(parents=True, exist_ok=True)
+                if built_cell_pack is not None:
+                    idx_file = args.dry_run_cell_pack / "index.fpcell"
+                    idx_file.write_bytes(built_cell_pack.index_bytes)
+                    for part_no, pbytes, _ in built_cell_pack.parts:
+                        (args.dry_run_cell_pack / f"part_{part_no:04d}.fpcell").write_bytes(pbytes)
+                    dry_summary["cell_pack"] = {
+                        "dir": str(args.dry_run_cell_pack),
+                        "pack_id": built_cell_pack.index.pack_id,
+                        "part_count": len(built_cell_pack.parts),
+                        "index_bytes": len(built_cell_pack.index_bytes),
+                        "total_bytes": len(built_cell_pack.index_bytes) + sum(len(pb) for _, pb, _ in built_cell_pack.parts),
+                        "cell_count": built_cell_pack.index.totals.cell_count,
+                        "node_count": len(built_cell_pack.index.nodes),
+                        "chunk_count": len(built_cell_pack.index.chunks),
+                    }
+                else:
+                    dry_summary["cell_pack"] = None
+            print(dumps(dry_summary))
             return 0
 
     if not args.url:
@@ -172,6 +210,52 @@ def main(argv: list[str] | None = None) -> int:
                 print(resp.text, file=sys.stderr)
                 return 1
             print(resp.text)
+
+            if built_cell_pack is not None:
+                part_count = len(built_cell_pack.parts)
+                pack_id = built_cell_pack.index.pack_id
+                common_cp = {
+                    "project": args.project.strip(),
+                    "block": args.block.strip(),
+                    "fp_ver": args.fp_ver.strip(),
+                    "net_ver": args.net_ver.strip() if args.net_ver else None,
+                    "revision": args.revision.strip() if args.revision else None,
+                    "layout": args.layout,
+                    "eco_num": args.eco_num.strip() if args.eco_num else None,
+                    "pack_id": pack_id,
+                    "part_count": part_count,
+                    "format_version": CELL_PACK_FORMAT_VERSION,
+                }
+                for part_no, part_bytes, part_sha in built_cell_pack.parts:
+                    p_meta = {
+                        **common_cp,
+                        "artifact_type": "part",
+                        "part_no": part_no,
+                        "sha256": part_sha,
+                    }
+                    presp = client.post(
+                        f"{base}/api/area-power/floorplans/cell-pack",
+                        data={"metadata": dumps(p_meta)},
+                        files={"file": (f"{args.block.strip()}_{args.fp_ver.strip()}_part_{part_no:04d}.fpcell", part_bytes, "application/octet-stream")},
+                    )
+                    if presp.status_code not in (200, 201):
+                        print(presp.text, file=sys.stderr)
+                        return 1
+                idx_meta = {
+                    **common_cp,
+                    "artifact_type": "index",
+                    "part_no": None,
+                    "sha256": built_cell_pack.index_sha256,
+                }
+                iresp = client.post(
+                    f"{base}/api/area-power/floorplans/cell-pack",
+                    data={"metadata": dumps(idx_meta)},
+                    files={"file": (f"{args.block.strip()}_{args.fp_ver.strip()}_index.fpcell", built_cell_pack.index_bytes, "application/octet-stream")},
+                )
+                if iresp.status_code not in (200, 201):
+                    print(iresp.text, file=sys.stderr)
+                    return 1
+                print(iresp.text)
 
         for spec in args.extra_images:
             parts = spec.split(":", 2)

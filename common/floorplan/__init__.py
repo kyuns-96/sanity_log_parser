@@ -1,4 +1,28 @@
 """Shared Floorplan Review domain package (VWP extraction, SVG/PNG rendering, Tcl & Confluence)."""
+from .cell_pack import (
+    ARTIFACT_TYPE_INDEX,
+    ARTIFACT_TYPE_PART,
+    BuiltCellPack,
+    CELL_PACK_FORMAT,
+    CELL_PACK_FORMAT_VERSION,
+    CELL_PACK_HEADER_SIZE,
+    CELL_PACK_MAGIC,
+    CHUNK_GRID_SIZE,
+    CellPackCoverage,
+    CellPackIndex,
+    CellPackNode,
+    CellPackPartRef,
+    CellPackTotals,
+    MAX_CELL_PACK_ARTIFACT_BYTES,
+    MAX_HIER_DEPTH,
+    build_cell_pack_artifacts,
+    compute_chunk_quantization,
+    decode_chunk_block,
+    decode_index_artifact,
+    encode_chunk_block,
+    pack_frame,
+    unpack_frame,
+)
 from .classifier import DefaultMacroClassifier, FloorplanMacroClassifier, MacroClassification, sanitize_macro_attributes
 from .confluence import (
     ConfluenceAttachment,
@@ -11,7 +35,7 @@ from .confluence import (
     build_standalone_review_html,
     parse_confluence_parent_config,
 )
-from .def_lef_parser import apply_bist_map_to_scene, parse_def_to_scene, parse_lef_macros
+from .def_lef_parser import apply_bist_map_to_scene, parse_def_to_scene, parse_def_with_cell_pack, parse_lef_macros
 from .models import (
     BistGroupSummary,
     DEF_TO_ICC2_ORIENT,
@@ -33,14 +57,21 @@ from .svg_render import BIST_PALETTE, apply_overrides, render_scene_png, render_
 from .tcl_export import check_placement_collisions, export_delta_csv, export_icc2_tcl, export_innovus_tcl, is_macro_modified
 
 __all__ = [
-    "BIST_PALETTE", "BistGroupSummary", "ConfluenceAttachment", "ConfluenceCreateRequest",
+    "ARTIFACT_TYPE_INDEX", "ARTIFACT_TYPE_PART", "BIST_PALETTE", "BistGroupSummary", "BuiltCellPack",
+    "CELL_PACK_FORMAT", "CELL_PACK_FORMAT_VERSION", "CELL_PACK_HEADER_SIZE", "CELL_PACK_MAGIC",
+    "CHUNK_GRID_SIZE", "CellPackCoverage", "CellPackIndex", "CellPackNode", "CellPackPartRef",
+    "CellPackTotals", "ConfluenceAttachment", "ConfluenceCreateRequest",
     "ConfluenceNotConfigured", "ConfluencePublishError", "ConfluencePublisher", "ConfluenceReceipt",
     "DEF_TO_ICC2_ORIENT", "DatapathFlow", "DefaultMacroClassifier", "FloorplanMacroClassifier",
-    "FloorplanScene", "MacroBox", "MacroClassification", "MacroOverride",
+    "FloorplanScene", "MAX_CELL_PACK_ARTIFACT_BYTES", "MAX_HIER_DEPTH", "MacroBox",
+    "MacroClassification", "MacroOverride",
     "ModuleRegionSummary", "Orient", "PinMarker", "RegionBox", "ReviewPin", "VALID_ORIENTS",
-    "apply_bist_map_to_scene", "apply_overrides", "build_confluence_storage_xhtml", "build_standalone_review_html",
-    "check_placement_collisions", "export_delta_csv", "export_icc2_tcl", "export_innovus_tcl",
-    "is_macro_modified", "oriented_size", "parse_confluence_parent_config", "parse_def_to_scene",
+    "apply_bist_map_to_scene", "apply_overrides", "build_cell_pack_artifacts",
+    "build_confluence_storage_xhtml", "build_standalone_review_html",
+    "check_placement_collisions", "compute_chunk_quantization", "decode_chunk_block",
+    "decode_index_artifact", "encode_chunk_block", "export_delta_csv", "export_icc2_tcl",
+    "export_innovus_tcl", "is_macro_modified", "oriented_size", "pack_frame",
+    "parse_confluence_parent_config", "parse_def_to_scene", "parse_def_with_cell_pack",
     "parse_lef_macros", "pin1_corner_offset", "reject_raw_def_or_lef", "render_scene_png",
-    "render_scene_svg", "sanitize_macro_attributes",
+    "render_scene_svg", "sanitize_macro_attributes", "unpack_frame",
 ]

@@ -1,9 +1,10 @@
 # Floorplan Std-cell 실제 배치 뷰 (EDA 방식) 설계
 
-- 상태: **설계 확정 · 미구현** (구현 담당은 별도 AI)
+- 상태: **구현 완료** (`103` 반영)
 - 작성: 2026-11-30, 외부 설계 AI
-- 기준 코드: `origin/main` `ae687e1a5c68335820c1dfe1ab20be97bf28b07c` (`102` 반영 상태)
-- 대체 대상: `102`에서 만든 Std-cell instance 영역의 **윤곽선 + 64×64 타일 + 샘플 점군** 렌더링
+- 기준 코드: `origin/main` `ae687e1a5c68335820c1dfe1ab20be97bf28b07c` (`102`) → `103` 구현 완료
+- 대체 대상: `102`에서 만든 Std-cell instance 영역의 **윤곽선 + 64×64 타일 + 샘플 점군** 렌더링 (`cell_pack` 없는 구버전 scene은 기존 `102` 경로로 하위 호환)
+- 실측 요약 (65만 셀 / 45.4 MiB 합성 DEF, 4코어): `no_cp=0.86s` → `with_cp=2.77s (+1.91s)`, `pack=1.62 MiB (2.62 B/cell, index 112.3 KiB)`, `peak RSS=175.1 MiB`, `workers=1` vs `4` 완전 일치. WebGL2 8단계 줌: `1920×1080` `744ms`, `5120×2160` `735ms` (SwiftShader 기준).
 
 > [!IMPORTANT]
 > 구현 전에 [AGENTS.md](../../AGENTS.md)를 먼저 읽는다. 새 테스트·fixture·mock·검증 스크립트 파일을 추가하려면 **사용자 승인이 먼저** 필요하다. UI 검증은 데스크톱 `1920×1080`, `5120×2160`만 한다(모바일 금지). 구현을 마치고 push하면 `artifacts/internal-handoff/` 인계문을 작성한다(§11).

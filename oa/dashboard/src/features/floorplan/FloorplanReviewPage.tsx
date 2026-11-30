@@ -8,6 +8,7 @@ import { FloorplanCanvas, type CanvasTool } from './FloorplanCanvas'
 import { FloorplanInspector } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
+import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
 import { initMemoryGrouping, type ColorBy, type MemoryGrouping } from './memoryGroups'
 import {
   floorplanRequest,
@@ -53,6 +54,7 @@ export default function FloorplanReviewPage() {
   const [compareFpId, setCompareFpId] = useState('')
   const [selectedUploadId, setSelectedUploadId] = useState('')
   const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
+  const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -196,6 +198,58 @@ export default function FloorplanReviewPage() {
     setTool('inspect')
   }
 
+  useEffect(() => {
+    const cp = detail?.cell_pack
+    const sc = detail?.scene
+    if (!cp || !sc) {
+      setCellPackStore(prev => {
+        prev?.dispose()
+        return null
+      })
+      return
+    }
+    if (atlas.demo) {
+      const demoStore = buildDemoCellPackStore(sc)
+      setCellPackStore(prev => {
+        prev?.dispose()
+        return demoStore
+      })
+      return () => {
+        demoStore.dispose()
+      }
+    }
+    const ctrl = new AbortController()
+    let activeStore: CellPackStore | null = null
+    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+      const blob = await auth.request<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    void loadCellPackStore(cp, fetchArtifactBytes, ctrl.signal)
+      .then(store => {
+        if (ctrl.signal.aborted) {
+          store.dispose()
+          return
+        }
+        activeStore = store
+        setCellPackStore(prev => {
+          prev?.dispose()
+          return store
+        })
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setCellPackStore(null)
+      })
+    return () => {
+      ctrl.abort()
+      activeStore?.dispose()
+    }
+  }, [atlas.demo, auth.request, detail?.cell_pack, detail?.scene])
+
   function addModuleLayer(path: string) {
     setModuleLayers(prev => {
       if (prev.some(l => l.path === path)) return prev
@@ -218,8 +272,31 @@ export default function FloorplanReviewPage() {
 
   function handleSelectModule(path: string) {
     setSelectedModule(path)
+    if (cellPackStore) {
+      const hit = cellPackStore.treeByPath.get(path)
+      if (hit) {
+        addModuleLayer(hit.node.path)
+        return
+      }
+    }
     const region = detail?.scene?.module_regions.find(mr => mr.hier_path === path || path.startsWith(mr.hier_path + '/'))
     if (region) addModuleLayer(region.hier_path)
+  }
+
+  function handleToggleAllInstances() {
+    if (!cellPackStore) return
+    const depth1 = cellPackStore.treeRoots.filter(r => r.node.depth === 1)
+    const targets = depth1.length ? depth1 : cellPackStore.treeRoots
+    if (!targets.length) return
+    const activeSet = new Set(moduleLayers.map(l => l.path))
+    const allActive = targets.every(t => activeSet.has(t.node.path))
+    if (allActive) {
+      setModuleLayers([])
+      setSelectedModule('')
+    } else {
+      setModuleLayers(targets.map((t, idx) => ({ path: t.node.path, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })))
+      setSelectedModule(targets[0].node.path)
+    }
   }
 
   function handleSelectBistGroup(group: string) {
@@ -323,6 +400,7 @@ export default function FloorplanReviewPage() {
           <FloorplanCanvas
             scene={detail.scene}
             compareScene={detail.compare_scene}
+            cellPackStore={cellPackStore}
             tool={tool}
             onToolChange={setTool}
             selectedInst={selectedInst}
@@ -349,6 +427,8 @@ export default function FloorplanReviewPage() {
           />
           <FloorplanInspector
             scene={detail.scene}
+            cellPackStore={cellPackStore}
+            onToggleAllInstances={handleToggleAllInstances}
             isTop={activeIsTop}
             selectedInst={selectedInst}
             onSelectInst={setSelectedInst}

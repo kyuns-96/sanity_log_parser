@@ -26,9 +26,11 @@ from common.area_power.models import UploadMetadata
 from vwp_bridge.area_power.catalog import register_version, resolve_catalog
 from vwp_bridge.area_power.floorplan_ingest import (
     FloorplanAttachmentInput,
+    FloorplanCellPackInput,
     FloorplanIngestInput,
     ingest_floorplan,
     ingest_floorplan_attachment,
+    ingest_floorplan_cell_pack,
 )
 from vwp_bridge.area_power.ingest import ingest_upload
 from vwp_bridge.area_power.worker import ProcessingWorker
@@ -308,6 +310,16 @@ def create_app(settings=None, db=None) -> FastAPI:
         except (ValueError, TypeError, ValidationError) as exc:
             raise DomainError("Attachment metadata is invalid.", code="invalid_metadata") from exc
         result = await run_in_threadpool(ingest_floorplan_attachment, db, settings, raw_bytes, filename, body, "vwp_server")
+        return JSONResponse(public(result), status_code=201)
+
+    @app.post("/api/area-power/floorplans/cell-pack", status_code=201)
+    async def upload_floorplan_cell_pack(request: Request):
+        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
+        try:
+            body = FloorplanCellPackInput.model_validate(loads(metadata_json))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Cell pack metadata is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(ingest_floorplan_cell_pack, db, settings, raw_bytes, filename, body, "vwp_server")
         return JSONResponse(public(result), status_code=201)
 
     return app

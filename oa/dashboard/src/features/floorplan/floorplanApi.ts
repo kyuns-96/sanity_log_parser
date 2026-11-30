@@ -214,10 +214,27 @@ export interface FloorplanWorkspaceData {
   confluence_pat: { registered: boolean; revision: number; updated_at?: string | null }
 }
 
+export interface CellPackPartSummary {
+  part_no: number
+  artifact_id: string
+  byte_length: number
+}
+
+export interface CellPackSummary {
+  pack_id: string
+  format_version: number
+  index_artifact_id: string
+  parts: CellPackPartSummary[]
+  cell_count: number
+  total_bytes: number
+  hier_depth: number
+}
+
 export interface FloorplanVersionDetail {
   fp_version: FloorplanVersionSummary
   scene: FloorplanScene | null
   compare_scene: FloorplanScene | null
+  cell_pack?: CellPackSummary | null
   attachments: { id: string; artifact_kind: string; view_name: string; title: string; caption: string; mime_type: string; byte_length: number; created_at?: string }[]
   review: {
     overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
@@ -738,6 +755,20 @@ export async function floorplanRequest<T>(
       const det = res as unknown as FloorplanVersionDetail
       det.scene = normalizeScene(det.scene)
       det.compare_scene = normalizeScene(det.compare_scene)
+      if (det.cell_pack) {
+        det.cell_pack = {
+          ...det.cell_pack,
+          format_version: toNum(det.cell_pack.format_version, 1),
+          cell_count: toNum(det.cell_pack.cell_count, 0),
+          total_bytes: toNum(det.cell_pack.total_bytes, 0),
+          hier_depth: toNum(det.cell_pack.hier_depth, 2),
+          parts: (det.cell_pack.parts || []).map(p => ({
+            ...p,
+            part_no: toNum(p.part_no, 0),
+            byte_length: toNum(p.byte_length, 0),
+          })),
+        }
+      }
       if (det.review) {
         det.review.review_pins = (det.review.review_pins || []).map(p => ({ ...p, number: toNum(p.number, 1), x: toNum(p.x), y: toNum(p.y) }))
         det.review.datapaths = (det.review.datapaths || []).map(dp => ({
@@ -880,6 +911,15 @@ export async function floorplanRequest<T>(
       },
       scene,
       compare_scene: path.includes('compare_fp_version_id=') ? buildDemoScene(isTop, blkName, 'FP_v1.1') : null,
+      cell_pack: isTop ? null : {
+        pack_id: `demo-${blkName}-${fpVer}`,
+        format_version: 1,
+        index_artifact_id: `demo-idx-${blkName}-${fpVer}`,
+        parts: [{ part_no: 0, artifact_id: `demo-part0-${blkName}-${fpVer}`, byte_length: 0 }],
+        cell_count: scene.stats.std_cell_count || 0,
+        total_bytes: 0,
+        hier_depth: 2,
+      },
       attachments: [],
       review: savedRev,
       carried_over: { prev_fp_ver: 'FP_v1.1', pins: [], checklist_issues: [] },

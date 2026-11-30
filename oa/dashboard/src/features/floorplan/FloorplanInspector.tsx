@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { AlertTriangle, CheckCircle2, FolderInput, Lock, Pencil, Plus, RotateCcw, Save, Trash2, Unlock } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FolderInput, Lock, Pencil, Plus, RotateCcw, Save, Trash2, Unlock } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { appUrl } from '@/lib/appUrl'
@@ -22,6 +22,7 @@ import {
   type ReviewPin,
 } from './floorplanApi'
 import type { ModuleLayer } from './moduleContours'
+import type { CellPackStore, CellTreeNode } from './cellPack'
 import {
   initMemoryGrouping,
   isMemory,
@@ -37,6 +38,8 @@ import {
 
 interface FloorplanInspectorProps {
   scene: FloorplanScene | null
+  cellPackStore?: CellPackStore | null
+  onToggleAllInstances?: () => void
   isTop: boolean
   selectedInst: string
   onSelectInst: (inst: string) => void
@@ -102,6 +105,8 @@ function fmtMetric(v: unknown, suffix = ''): string {
 
 export function FloorplanInspector({
   scene,
+  cellPackStore = null,
+  onToggleAllInstances,
   isTop,
   selectedInst,
   onSelectInst,
@@ -146,6 +151,8 @@ export function FloorplanInspector({
   const [tab, setTab] = useState<'layout' | 'metrics' | 'review'>('layout')
   const [macroKindFilter, setMacroKindFilter] = useState<'all' | MacroBox['kind'] | 'changed'>('all')
   const [macroQuery, setMacroQuery] = useState('')
+  const [treeQuery, setTreeQuery] = useState('')
+  const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => new Set())
   const [editingTpl, setEditingTpl] = useState(false)
   const [newItemTitle, setNewItemTitle] = useState('')
   const [newItemDesc, setNewItemDesc] = useState('')
@@ -635,32 +642,108 @@ export function FloorplanInspector({
             <section className="fp-card">
               <div className="fp-card-head">
                 <h4>Instance별 물리 위치 확인 (Std-cell 계층){moduleLayers.length > 0 && <span className="fp-mod-count">{moduleLayers.length}개 표시</span>}</h4>
-                {moduleLayers.length > 0 && <button type="button" className="fp-link-btn" onClick={onClearModuleLayers}>모두 해제</button>}
-              </div>
-              <div className="fp-compact-list">
-                {(scene?.module_regions || []).map(mr => {
-                  const layer = moduleLayers.find(l => l.path === mr.hier_path)
-                  const focused = Boolean(layer && selectedModule === mr.hier_path)
-                  return (
-                    <button
-                      key={mr.hier_path}
-                      type="button"
-                      aria-pressed={Boolean(layer)}
-                      className={`fp-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
-                      style={layer ? { borderColor: layer.color } : undefined}
-                      onClick={() => onToggleModuleLayer(mr.hier_path)}
-                      title={layer ? '도면에서 숨기기' : '도면에 표시 (여러 개 동시 표시 가능)'}
-                    >
-                      <span className="fp-mod-name">
-                        <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
-                        <strong>{mr.hier_path}</strong> <small>{mr.cell_count.toLocaleString()} cells · {mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : Math.round(mr.area_um2)} µm²</small>
-                      </span>
-                      <code>중심 ({mr.cx}, {mr.cy})</code>
+                <div className="fp-row-btns">
+                  {cellPackStore && onToggleAllInstances && (
+                    <button type="button" className="fp-link-btn" onClick={onToggleAllInstances} title="모든 1단계 Instance를 서로 다른 색으로 한꺼번에 표시/해제 (Innovus color-by-hierarchy)">
+                      전체 색칠
                     </button>
-                  )
-                })}
-                {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
+                  )}
+                  {moduleLayers.length > 0 && <button type="button" className="fp-link-btn" onClick={onClearModuleLayers}>모두 해제</button>}
+                </div>
               </div>
+              {cellPackStore ? (
+                <>
+                  <input
+                    type="search"
+                    className="fp-macro-search"
+                    placeholder="Instance 계층 검색…"
+                    value={treeQuery}
+                    onChange={e => setTreeQuery(e.target.value)}
+                  />
+                  <div className="fp-compact-list fp-tree-list">
+                    {(() => {
+                      const q = treeQuery.trim().toLowerCase()
+                      const matches = (t: CellTreeNode): boolean =>
+                        !q || t.node.path.toLowerCase().includes(q) || t.children.some(matches)
+                      const fmtArea = (a: number) => (a >= 1_000_000 ? `${(a / 1_000_000).toFixed(2)} mm²` : a >= 1000 ? `${(a / 1000).toFixed(1)}k µm²` : `${Math.round(a)} µm²`)
+                      const renderNode = (t: CellTreeNode): ReactNode => {
+                        if (!matches(t)) return null
+                        const hasChildren = t.children.length > 0
+                        const isExpanded = Boolean(q) || expandedNodes.has(t.node.path)
+                        const layer = moduleLayers.find(l => l.path === t.node.path)
+                        const focused = Boolean(layer && selectedModule === t.node.path)
+                        return (
+                          <div key={t.node.path}>
+                            <div
+                              className={`fp-tree-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
+                              style={{ paddingLeft: `${Math.max(0, t.node.depth - 1) * 14 + 4}px`, ...(layer ? { borderColor: layer.color } : {}) }}
+                            >
+                              {hasChildren ? (
+                                <button
+                                  type="button"
+                                  className="fp-tree-chevron"
+                                  aria-label={isExpanded ? `${t.node.name} 접기` : `${t.node.name} 펼치기`}
+                                  onClick={() => setExpandedNodes(prev => {
+                                    const next = new Set(prev)
+                                    if (next.has(t.node.path)) next.delete(t.node.path)
+                                    else next.add(t.node.path)
+                                    return next
+                                  })}
+                                >
+                                  {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                </button>
+                              ) : (
+                                <span className="fp-tree-spacer" aria-hidden="true" />
+                              )}
+                              <button
+                                type="button"
+                                aria-pressed={Boolean(layer)}
+                                className="fp-tree-btn"
+                                onClick={() => onToggleModuleLayer(t.node.path)}
+                                title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)})`}
+                              >
+                                <span className="fp-mod-name">
+                                  <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
+                                  <strong>{t.node.name}</strong>
+                                </span>
+                                <small className="fp-tree-meta">{t.subtreeCellCount.toLocaleString()} · {fmtArea(t.subtreeAreaUm2)}</small>
+                              </button>
+                            </div>
+                            {hasChildren && isExpanded && t.children.map(renderNode)}
+                          </div>
+                        )
+                      }
+                      const rendered = cellPackStore.treeRoots.map(renderNode).filter(Boolean)
+                      return rendered.length ? rendered : <small className="text-muted">일치하는 계층이 없습니다.</small>
+                    })()}
+                  </div>
+                </>
+              ) : (
+                <div className="fp-compact-list">
+                  {(scene?.module_regions || []).map(mr => {
+                    const layer = moduleLayers.find(l => l.path === mr.hier_path)
+                    const focused = Boolean(layer && selectedModule === mr.hier_path)
+                    return (
+                      <button
+                        key={mr.hier_path}
+                        type="button"
+                        aria-pressed={Boolean(layer)}
+                        className={`fp-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
+                        style={layer ? { borderColor: layer.color } : undefined}
+                        onClick={() => onToggleModuleLayer(mr.hier_path)}
+                        title={layer ? '도면에서 숨기기' : '도면에 표시 (여러 개 동시 표시 가능)'}
+                      >
+                        <span className="fp-mod-name">
+                          <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
+                          <strong>{mr.hier_path}</strong> <small>{mr.cell_count.toLocaleString()} cells · {mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : Math.round(mr.area_um2)} µm²</small>
+                        </span>
+                        <code>중심 ({mr.cx}, {mr.cy})</code>
+                      </button>
+                    )
+                  })}
+                  {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
+                </div>
+              )}
             </section>
           )}
 

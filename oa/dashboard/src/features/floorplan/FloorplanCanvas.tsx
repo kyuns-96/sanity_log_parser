@@ -57,6 +57,8 @@ import {
   type ModuleLayer,
   type PreparedModuleRegion,
 } from './moduleContours'
+import type { CellPackStore } from './cellPack'
+import { CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } from './cellGl'
 import { isMemory, memoryGroupStats, UNGROUPED_LABEL, type ColorBy, type MemoryGrouping } from './memoryGroups'
 
 export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
@@ -64,6 +66,7 @@ export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
 interface FloorplanCanvasProps {
   scene: FloorplanScene
   compareScene: FloorplanScene | null
+  cellPackStore?: CellPackStore | null
   tool: CanvasTool
   onToolChange: (tool: CanvasTool) => void
   selectedInst: string
@@ -195,6 +198,7 @@ function IconButton({ label, onClick, disabled, pressed, children }: { label: st
 export function FloorplanCanvas({
   scene,
   compareScene,
+  cellPackStore = null,
   tool,
   onToolChange,
   selectedInst,
@@ -222,6 +226,10 @@ export function FloorplanCanvas({
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const svgRef = useRef<SVGSVGElement>(null)
   const detailCanvasRef = useRef<HTMLCanvasElement>(null)
+  const cellGlCanvasRef = useRef<HTMLCanvasElement>(null)
+  const cellRendererRef = useRef<CellPlacementRenderer | null>(null)
+  const [cellPackRev, setCellPackRev] = useState(0)
+  const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
   const panelRef = useRef<HTMLDivElement>(null)
   const marqueeRef = useRef<HTMLDivElement>(null)
   const spaceRef = useRef(false)
@@ -345,19 +353,85 @@ export function FloorplanCanvas({
 
   const regionByPath = useMemo(() => new Map(scene.module_regions.map(mr => [mr.hier_path, mr])), [scene.module_regions])
   const preparedCache = useMemo(() => new Map<string, PreparedModuleRegion>(), [scene.module_regions, scene.die_bbox])
-  const moduleShapes = useMemo(() => moduleLayers.flatMap(layer => {
-    const mr = regionByPath.get(layer.path)
-    if (!mr) return []
-    let prepared = preparedCache.get(layer.path)
-    if (!prepared) {
-      prepared = prepareModuleRegion(mr, scene.die_bbox)
-      preparedCache.set(layer.path, prepared)
-    }
-    const contour = lod === 'coarse' ? prepared.coarse : prepared.fine
-    return [{ layer, mr, prepared, contour }]
-  }), [moduleLayers, regionByPath, preparedCache, scene.die_bbox, lod])
+  const moduleShapes = useMemo(() => {
+    if (cellPackStore) return []
+    return moduleLayers.flatMap(layer => {
+      const mr = regionByPath.get(layer.path)
+      if (!mr) return []
+      let prepared = preparedCache.get(layer.path)
+      if (!prepared) {
+        prepared = prepareModuleRegion(mr, scene.die_bbox)
+        preparedCache.set(layer.path, prepared)
+      }
+      const contour = lod === 'coarse' ? prepared.coarse : prepared.fine
+      return [{ layer, mr, prepared, contour }]
+    })
+  }, [cellPackStore, moduleLayers, regionByPath, preparedCache, scene.die_bbox, lod])
 
+  const cellHighlightLayers: CellHighlightLayer[] = useMemo(() => {
+    if (!cellPackStore) return []
+    return moduleLayers.flatMap(layer => {
+      const nodeIds = cellPackStore.descendantIdsForPath(layer.path)
+      if (!nodeIds.length) return []
+      return [{
+        path: layer.path,
+        color: layer.color,
+        focused: layer.path === selectedModule,
+        nodeIds,
+      }]
+    })
+  }, [cellPackStore, moduleLayers, selectedModule])
+
+  const cellLegendItems = useMemo(() => {
+    if (!cellPackStore) return []
+    return moduleLayers.flatMap(layer => {
+      const entry = cellPackStore.treeByPath.get(layer.path)
+      if (!entry) return []
+      return [{
+        layer,
+        cellCount: entry.subtreeCellCount,
+        areaUm2: entry.subtreeAreaUm2,
+      }]
+    })
+  }, [cellPackStore, moduleLayers])
+
+  useEffect(() => {
+    return () => {
+      cellRendererRef.current?.dispose()
+      cellRendererRef.current = null
+    }
+  }, [])
+
+  // WebGL2 EDA std-cell renderer when `cellPackStore` is active
   useLayoutEffect(() => {
+    if (!cellPackStore) {
+      cellRendererRef.current?.dispose()
+      cellRendererRef.current = null
+      setCellRenderMode('idle')
+      return
+    }
+    const canvas = cellGlCanvasRef.current
+    if (!canvas) return
+    if (!cellRendererRef.current) {
+      cellRendererRef.current = new CellPlacementRenderer(canvas)
+    }
+    const mode = cellRendererRef.current.render(cellPackStore, {
+      width: stageSize.w,
+      height: stageSize.h,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+      k,
+      layers: cellHighlightLayers,
+      onDataReady: () => setCellPackRev(v => v + 1),
+    })
+    setCellRenderMode(prev => (prev === mode ? prev : mode))
+  }, [cellPackStore, cellPackRev, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, k, cellHighlightLayers])
+
+  // Legacy 102 fallback canvas when `cellPackStore` is absent (pre-103 DB scenes)
+  useLayoutEffect(() => {
+    if (cellPackStore) return
     const canvas = detailCanvasRef.current
     if (!canvas) return
     drawModuleDetailCanvas(canvas, {
@@ -377,6 +451,7 @@ export function FloorplanCanvas({
       selectedModule,
     })
   }, [
+    cellPackStore,
     stageSize.w,
     stageSize.h,
     vbX,
@@ -1507,31 +1582,56 @@ export function FloorplanCanvas({
           ))}
         </svg>
 
-        <canvas ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
+        {cellPackStore ? (
+          <canvas key="cell-gl" ref={cellGlCanvasRef} className="fp-detail-canvas fp-cell-gl-canvas" aria-hidden="true" />
+        ) : (
+          <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
+        )}
 
         <div ref={marqueeRef} className="fp-marquee" aria-hidden="true" />
 
-        {moduleShapes.length > 0 && (
-          <div className="fp-mod-legend" aria-label="표시 중인 Instance 위치">
-            <div className="fp-mod-legend-head">Instance 위치<span>{moduleShapes.length}</span></div>
-            {moduleShapes.map(({ layer, mr, prepared, contour }) => {
-              const peakPct = Math.round(prepared.peakOcc * 100)
-              const ptNote = prepared.pointsUm
-                ? (prepared.isExactPoints ? ` · 실제 셀 100% (${prepared.pointsUm.length / 2}점)` : ` · 균등 샘플 ${prepared.pointsUm.length / 2}점`)
-                : ' · 구버전 32×32 추정'
-              const tip = `${layer.path} — ${mr.cell_count.toLocaleString()} cells · 셀 면적 ${formatArea(mr.area_um2)}${contour.outerAreaUm2 > 0 ? ` · 윤곽 ${formatArea(contour.outerAreaUm2)}` : ''} · 최대 타일 점유 ${peakPct}%${ptNote}`
-              return (
-                <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}`}>
-                  <button type="button" className="fp-mod-legend-name" title={tip} onClick={() => onFocusModule(layer.path)}>
-                    <i style={{ background: layer.color }} aria-hidden="true" />
-                    <span>{layer.path}</span>
-                    <small>{mr.cell_count.toLocaleString()} · {formatArea(mr.area_um2)}</small>
-                  </button>
-                  <button type="button" className="fp-mod-legend-x" aria-label={`${layer.path} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(layer.path)}><X size={12} /></button>
-                </div>
-              )
-            })}
-          </div>
+        {cellPackStore ? (
+          cellLegendItems.length > 0 && (
+            <div className="fp-mod-legend" aria-label="표시 중인 Instance 위치">
+              <div className="fp-mod-legend-head">Instance 배치<span>{cellLegendItems.length}</span></div>
+              {cellLegendItems.map(({ layer, cellCount, areaUm2 }) => {
+                const tip = `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)}`
+                return (
+                  <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}`}>
+                    <button type="button" className="fp-mod-legend-name" title={tip} onClick={() => onFocusModule(layer.path)}>
+                      <i style={{ background: layer.color }} aria-hidden="true" />
+                      <span>{layer.path}</span>
+                      <small>{cellCount.toLocaleString()} · {formatArea(areaUm2)}</small>
+                    </button>
+                    <button type="button" className="fp-mod-legend-x" aria-label={`${layer.path} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(layer.path)}><X size={12} /></button>
+                  </div>
+                )
+              })}
+            </div>
+          )
+        ) : (
+          moduleShapes.length > 0 && (
+            <div className="fp-mod-legend" aria-label="표시 중인 Instance 위치">
+              <div className="fp-mod-legend-head">Instance 위치<span>{moduleShapes.length}</span></div>
+              {moduleShapes.map(({ layer, mr, prepared, contour }) => {
+                const peakPct = Math.round(prepared.peakOcc * 100)
+                const ptNote = prepared.pointsUm
+                  ? (prepared.isExactPoints ? ` · 실제 셀 100% (${prepared.pointsUm.length / 2}점)` : ` · 균등 샘플 ${prepared.pointsUm.length / 2}점`)
+                  : ' · 구버전 32×32 추정'
+                const tip = `${layer.path} — ${mr.cell_count.toLocaleString()} cells · 셀 면적 ${formatArea(mr.area_um2)}${contour.outerAreaUm2 > 0 ? ` · 윤곽 ${formatArea(contour.outerAreaUm2)}` : ''} · 최대 타일 점유 ${peakPct}%${ptNote}`
+                return (
+                  <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}`}>
+                    <button type="button" className="fp-mod-legend-name" title={tip} onClick={() => onFocusModule(layer.path)}>
+                      <i style={{ background: layer.color }} aria-hidden="true" />
+                      <span>{layer.path}</span>
+                      <small>{mr.cell_count.toLocaleString()} · {formatArea(mr.area_um2)}</small>
+                    </button>
+                    <button type="button" className="fp-mod-legend-x" aria-label={`${layer.path} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(layer.path)}><X size={12} /></button>
+                  </div>
+                )
+              })}
+            </div>
+          )
         )}
 
         <div className="fp-scalebar" aria-hidden="true">
@@ -1585,7 +1685,22 @@ export function FloorplanCanvas({
         <div className="fp-readout">
           <span>X, Y <b ref={readoutRef}>—</b> µm</span>
           <span>Die <b>{formatUm(dw)} × {formatUm(dh)}</b> µm</span>
-          <span className={`fp-lod-badge is-${lod}`} title="줌 배율에 따라 광역(뭉갬) → 구역(64×64) → 정밀(타일·셀) 단계로 자동 전환됩니다">LOD <b>{LOD_LABEL[lod]}</b></span>
+          {cellPackStore ? (
+            <span
+              className={`fp-lod-badge ${cellRenderMode === 'cells' ? 'is-detail' : cellRenderMode === 'coverage' ? 'is-regional' : ''}`}
+              title="실제 Std-cell 사각형 배치 뷰 (줌아웃: L0 면적 개요 · 줌인: 개별 셀 사각형 + 1px 테두리)"
+            >
+              {cellRenderMode === 'cells' ? (
+                <>셀 뷰 <b>셀</b></>
+              ) : cellRenderMode === 'coverage' ? (
+                <>셀 뷰 <b>L0 개요</b></>
+              ) : (
+                <>셀 팩 <b>{cellPackStore.index.totals.cell_count.toLocaleString()}</b></>
+              )}
+            </span>
+          ) : (
+            <span className={`fp-lod-badge is-${lod}`} title="줌 배율에 따라 광역(뭉갬) → 구역(64×64) → 정밀(타일·셀) 단계로 자동 전환됩니다">LOD <b>{LOD_LABEL[lod]}</b></span>
+          )}
           <span><b>{Math.round(view.zoom * 100)}</b>%</span>
         </div>
       </div>

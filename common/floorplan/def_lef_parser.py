@@ -25,6 +25,16 @@ import sys
 from typing import Any, BinaryIO, Iterable
 import zlib
 
+from .cell_pack import (
+    BuiltCellPack,
+    CHUNK_GRID_SIZE,
+    CellPackNode,
+    MAX_HIER_DEPTH,
+    MAX_HIER_NODES,
+    MAX_SIZE_TABLE,
+    build_cell_pack_artifacts,
+    compute_chunk_quantization,
+)
 from .classifier import (
     DefaultMacroClassifier,
     FloorplanMacroClassifier,
@@ -284,6 +294,227 @@ class _FastModAcc:
                 t_self[idx] += v
 
 
+class _CellPackCollector:
+    """Per-worker anonymized std-cell bbox collector (`array('H')` SoA per `(local_nid, cx, cy)`)."""
+
+    __slots__ = ("size_map", "size_list", "master_size_cache", "node_map", "node_keys", "node_counts", "node_areas", "chunks")
+
+    def __init__(self) -> None:
+        self.size_map: dict[tuple[int, int], int] = {}
+        self.size_list: list[tuple[int, int]] = []
+        self.master_size_cache: dict[tuple[bytes, bool], int] = {}
+        self.node_map: dict[bytes, int] = {}
+        self.node_keys: list[bytes] = []
+        self.node_counts: list[int] = []
+        self.node_areas: list[float] = []
+        self.chunks: dict[tuple[int, int, int], tuple[array, array, array]] = {}
+
+    def get_size_idx(self, master_b: bytes, rotated: bool, w_um: float, h_um: float, dbu: float) -> int:
+        key = (master_b, rotated)
+        hit = self.master_size_cache.get(key)
+        if hit is not None:
+            return hit
+        w_dbu = max(1, int(round((h_um if rotated else w_um) * dbu)))
+        h_dbu = max(1, int(round((w_um if rotated else h_um) * dbu)))
+        dim = (w_dbu, h_dbu)
+        sid = self.size_map.get(dim)
+        if sid is None:
+            if len(self.size_list) < MAX_SIZE_TABLE:
+                sid = len(self.size_list)
+                self.size_list.append(dim)
+                self.size_map[dim] = sid
+            else:
+                sid = 0
+        self.master_size_cache[key] = sid
+        return sid
+
+    def add_cell(self, node_key_b: bytes, cx: int, cy: int, x_q: int, y_q: int, sid: int, c_area: float) -> None:
+        nid = self.node_map.get(node_key_b)
+        if nid is None:
+            nid = len(self.node_keys)
+            self.node_map[node_key_b] = nid
+            self.node_keys.append(node_key_b)
+            self.node_counts.append(1)
+            self.node_areas.append(c_area)
+        else:
+            self.node_counts[nid] += 1
+            self.node_areas[nid] += c_area
+        ckey = (nid, cx, cy)
+        buf = self.chunks.get(ckey)
+        if buf is None:
+            xs = array("H", (x_q,))
+            ys = array("H", (y_q,))
+            ss = array("H", (sid,))
+            self.chunks[ckey] = (xs, ys, ss)
+        else:
+            buf[0].append(x_q)
+            buf[1].append(y_q)
+            buf[2].append(sid)
+
+
+def _finalize_cell_pack(
+    collectors: list[_CellPackCollector],
+    *,
+    fp_ver: str,
+    design_name: str,
+    dbu: int,
+    die_bbox_dbu: tuple[int, int, int, int],
+    hier_separator: str,
+    hier_depth: int,
+) -> BuiltCellPack | None:
+    """Merge per-worker collectors deterministically (workers=1 == workers=N) and build `DAFPCELL` v1."""
+    if not collectors:
+        return None
+
+    # 1. Global deterministic size table
+    all_dims: set[tuple[int, int]] = set()
+    for col in collectors:
+        all_dims.update(col.size_list)
+    if not all_dims:
+        return None
+    size_table_dbu = sorted(all_dims)[:MAX_SIZE_TABLE]
+    global_size_idx = {dim: idx for idx, dim in enumerate(size_table_dbu)}
+
+    # 2. Clean node paths & aggregate direct stats
+    direct_counts: dict[str, int] = {}
+    direct_areas: dict[str, float] = {}
+    worker_clean_paths: list[list[str]] = []
+    for col in collectors:
+        clean_list: list[str] = []
+        for idx, raw_b in enumerate(col.node_keys):
+            if raw_b == b"(top)":
+                path = "(top)"
+            else:
+                s = raw_b.replace(b"\\", b"").decode("utf-8", "replace").strip(hier_separator)
+                path = s if s else "(top)"
+            clean_list.append(path)
+            direct_counts[path] = direct_counts.get(path, 0) + col.node_counts[idx]
+            direct_areas[path] = direct_areas.get(path, 0.0) + col.node_areas[idx]
+        worker_clean_paths.append(clean_list)
+
+    if not direct_counts:
+        return None
+
+    # 3. Expand ancestor paths (depth 1..hier_depth)
+    all_paths: set[str] = set()
+    for p in direct_counts:
+        if p == "(top)":
+            all_paths.add("(top)")
+            continue
+        segs = [seg for seg in p.split(hier_separator) if seg]
+        if not segs:
+            all_paths.add("(top)")
+            continue
+        for d in range(1, min(len(segs), hier_depth) + 1):
+            all_paths.add(hier_separator.join(segs[:d]))
+
+    def _path_depth(p: str) -> int:
+        return 0 if p == "(top)" else p.count(hier_separator) + 1
+
+    # Enforce MAX_HIER_NODES cap (keep ancestors + largest nodes by area; fold overflow to nearest kept ancestor)
+    if len(all_paths) > MAX_HIER_NODES:
+        subtree_area: dict[str, float] = {}
+        for p, area in direct_areas.items():
+            if p == "(top)":
+                subtree_area["(top)"] = subtree_area.get("(top)", 0.0) + area
+                continue
+            segs = [seg for seg in p.split(hier_separator) if seg]
+            for d in range(1, min(len(segs), hier_depth) + 1):
+                anc = hier_separator.join(segs[:d])
+                subtree_area[anc] = subtree_area.get(anc, 0.0) + area
+        ranked = sorted(all_paths, key=lambda p: (_path_depth(p), -subtree_area.get(p, 0.0), p))
+        kept_set: set[str] = set()
+        for p in ranked:
+            if len(kept_set) >= MAX_HIER_NODES:
+                break
+            kept_set.add(p)
+        kept_set.add("(top)")
+    else:
+        kept_set = all_paths
+
+    def _resolve_kept(p: str) -> str:
+        if p in kept_set:
+            return p
+        if p != "(top)":
+            segs = [seg for seg in p.split(hier_separator) if seg]
+            for d in range(len(segs) - 1, 0, -1):
+                anc = hier_separator.join(segs[:d])
+                if anc in kept_set:
+                    return anc
+        return "(top)"
+
+    # Recompute direct stats after optional overflow folding
+    folded_counts: dict[str, int] = {p: 0 for p in kept_set}
+    folded_areas: dict[str, float] = {p: 0.0 for p in kept_set}
+    for p, cnt in direct_counts.items():
+        target = _resolve_kept(p)
+        folded_counts[target] = folded_counts.get(target, 0) + cnt
+        folded_areas[target] = folded_areas.get(target, 0.0) + direct_areas.get(p, 0.0)
+
+    ordered_paths = sorted(kept_set, key=lambda p: (_path_depth(p), p))
+    path_to_gid = {p: idx for idx, p in enumerate(ordered_paths)}
+    nodes: list[CellPackNode] = []
+    for gid, p in enumerate(ordered_paths):
+        if p == "(top)":
+            parent_gid = -1
+            name = "(top)"
+            depth = 0
+        else:
+            last_sep = p.rfind(hier_separator)
+            if last_sep > 0:
+                parent_path = p[:last_sep]
+                parent_gid = path_to_gid.get(parent_path, -1)
+                name = p[last_sep + len(hier_separator) :]
+            else:
+                parent_gid = -1
+                name = p
+            depth = _path_depth(p)
+        nodes.append(
+            CellPackNode(
+                id=gid,
+                parent=parent_gid,
+                name=name[:256] or "(top)",
+                path=p[:512],
+                depth=depth,
+                cell_count=folded_counts.get(p, 0),
+                cell_area_um2=round(folded_areas.get(p, 0.0), 2),
+            )
+        )
+
+    # 4. Merge chunks into global `(global_nid, cx, cy)` with global `size_idx`
+    merged_chunks: dict[tuple[int, int, int], tuple[array, array, array]] = {}
+    for col, clean_paths in zip(collectors, worker_clean_paths):
+        size_remap = [global_size_idx.get(dim, 0) for dim in col.size_list]
+        identity_sizes = all(size_remap[i] == i for i in range(len(size_remap)))
+        node_remap = [path_to_gid[_resolve_kept(p)] for p in clean_paths]
+        for (lnid, cx, cy), (xs, ys, ss) in col.chunks.items():
+            gnid = node_remap[lnid]
+            gkey = (gnid, cx, cy)
+            remapped_ss = ss if identity_sizes else array("H", (size_remap[s] for s in ss))
+            dst = merged_chunks.get(gkey)
+            if dst is None:
+                if identity_sizes:
+                    merged_chunks[gkey] = (xs, ys, ss)
+                else:
+                    merged_chunks[gkey] = (xs, ys, remapped_ss)
+            else:
+                dst[0].extend(xs)
+                dst[1].extend(ys)
+                dst[2].extend(remapped_ss)
+
+    return build_cell_pack_artifacts(
+        fp_ver=fp_ver,
+        design_name=design_name,
+        dbu=dbu,
+        die_bbox_dbu=die_bbox_dbu,
+        hier_separator=hier_separator,
+        hier_depth=hier_depth,
+        size_table_dbu=size_table_dbu,
+        nodes=nodes,
+        chunks_by_key=merged_chunks,
+    )
+
+
 def _classify_master_with_fallback(
     master: str,
     lef_info: dict[str, Any] | None,
@@ -304,9 +535,9 @@ def _build_master_seed(
     scope_kind: str,
     classifier: FloorplanMacroClassifier | None,
     default_classifier: DefaultMacroClassifier,
-) -> dict[bytes, float | MacroClassification]:
-    """Pre-classify all LEF masters once into bytes -> float (stdcell area) or MacroClassification (Hard Macro)."""
-    seed: dict[bytes, float | MacroClassification] = {}
+) -> dict[bytes, tuple[float, float, float] | MacroClassification]:
+    """Pre-classify all LEF masters once into bytes -> (w_um, h_um, area_um2) or MacroClassification (Hard Macro)."""
+    seed: dict[bytes, tuple[float, float, float] | MacroClassification] = {}
     for master, info in lef_macros.items():
         mb = master.encode("utf-8")
         res = _classify_master_with_fallback(
@@ -327,14 +558,14 @@ def _build_master_seed(
                 )
             seed[mb] = res
         else:
-            seed[mb] = w * h
+            seed[mb] = (w, h, w * h)
     return seed
 
 
 def _process_components_block(
     block: bytes,
     *,
-    master_cache: dict[bytes, float | MacroClassification],
+    master_cache: dict[bytes, tuple[float, float, float] | MacroClassification],
     lef_macros: dict[str, dict[str, Any]],
     classifier: FloorplanMacroClassifier | None,
     default_classifier: DefaultMacroClassifier,
@@ -355,6 +586,11 @@ def _process_components_block(
     macros_out: list[MacroBox],
     density_out: list[float],
     mod_accs: dict[bytes, _FastModAcc],
+    cell_pack_collector: _CellPackCollector | None = None,
+    chunk_span_x: int = 1,
+    chunk_span_y: int = 1,
+    pos_quantum: int = 1,
+    cell_hier_depth: int = 2,
 ) -> tuple[int, float]:
     """Ultra-fast zero-regex bytes parser for a semicolon-aligned COMPONENTS block.
 
@@ -399,9 +635,11 @@ def _process_components_block(
                 info = res
             else:
                 if lef_info:
-                    info = float(lef_info.get("width") or 0.5) * float(lef_info.get("height") or 0.5)
+                    sw = float(lef_info.get("width") or 0.5)
+                    sh = float(lef_info.get("height") or 0.5)
+                    info = (sw, sh, sw * sh)
                 else:
-                    info = 0.25
+                    info = (0.5, 0.5, 0.25)
             master_cache[master_b] = info
 
         # Optional exact instance promotion (O(1) bytes lookup ONLY when corporate set or BIST map is non-empty)
@@ -421,6 +659,7 @@ def _process_components_block(
 
         if not is_macro:
             # === HOT PATH: 99.99% Standard Cell ===
+            orient_rot = False
             kw = rest_b.find(b"+ PLACED")
             if kw < 0:
                 kw = rest_b.find(b"+ FIXED")
@@ -432,6 +671,13 @@ def _process_components_block(
                             continue
                         ix = int(pm_std.group(2))
                         iy = int(pm_std.group(3))
+                        ob = pm_std.group(4)
+                        if ob:
+                            c0 = ob[0]
+                            if c0 in (69, 87, 101, 119):
+                                orient_rot = True
+                            elif c0 in (70, 102) and len(ob) >= 2 and ob[1] in (69, 87, 101, 119):
+                                orient_rot = True
                         kw = -2
             if kw >= 0:
                 lp = rest_b.find(b"(", kw + 7)
@@ -445,8 +691,16 @@ def _process_components_block(
                     continue
                 ix = int(xy[0])
                 iy = int(xy[1])
+                if cell_pack_collector is not None:
+                    tail = rest_b[rp + 1 :].lstrip()
+                    if tail:
+                        c0 = tail[0]
+                        if c0 in (69, 87, 101, 119):
+                            orient_rot = True
+                        elif c0 in (70, 102) and len(tail) >= 2 and tail[1] in (69, 87, 101, 119):
+                            orient_rot = True
 
-            c_area: float = info  # type: ignore[assignment]
+            c_w_um, c_h_um, c_area = info  # type: ignore[misc]
             std_count += 1
             std_area += c_area
 
@@ -463,6 +717,48 @@ def _process_components_block(
             density_out[gy * grid_size + gx] += c_area
 
             s1 = raw_inst_b.find(sep_b)
+            if cell_pack_collector is not None:
+                if s1 <= 0:
+                    cp_node_b = b"(top)"
+                else:
+                    d_found = 1
+                    p_sep = s1
+                    while d_found < cell_hier_depth:
+                        nxt_sep = raw_inst_b.find(sep_b, p_sep + 1)
+                        if nxt_sep < 0:
+                            break
+                        p_sep = nxt_sep
+                        d_found += 1
+                    cp_node_b = raw_inst_b[:p_sep]
+                dx_rel = ix - die_x0_i
+                dy_rel = iy - die_y0_i
+                if dx_rel <= 0:
+                    cx = 0
+                    x_q = 0
+                else:
+                    cx = dx_rel // chunk_span_x
+                    if cx >= CHUNK_GRID_SIZE:
+                        cx = CHUNK_GRID_SIZE - 1
+                        x_q = 65535
+                    else:
+                        x_q = ((dx_rel - cx * chunk_span_x) + (pos_quantum >> 1)) // pos_quantum
+                        if x_q > 65535:
+                            x_q = 65535
+                if dy_rel <= 0:
+                    cy = 0
+                    y_q = 0
+                else:
+                    cy = dy_rel // chunk_span_y
+                    if cy >= CHUNK_GRID_SIZE:
+                        cy = CHUNK_GRID_SIZE - 1
+                        y_q = 65535
+                    else:
+                        y_q = ((dy_rel - cy * chunk_span_y) + (pos_quantum >> 1)) // pos_quantum
+                        if y_q > 65535:
+                            y_q = 65535
+                sid = cell_pack_collector.get_size_idx(master_b, orient_rot, c_w_um, c_h_um, dbu)
+                cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area)
+
             if s1 > 0:
                 s2 = raw_inst_b.find(sep_b, s1 + 1)
                 prefix_b = raw_inst_b[:s2] if s2 > 0 else raw_inst_b[:s1]
@@ -585,7 +881,9 @@ def _process_components_block(
 _FORK_CTX: dict[str, Any] = {}
 
 
-def _fork_parse_range(args: tuple[int, int]) -> tuple[list[MacroBox], list[float], dict[bytes, _FastModAcc], int, float]:
+def _fork_parse_range(
+    args: tuple[int, int],
+) -> tuple[list[MacroBox], list[float], dict[bytes, _FastModAcc], _CellPackCollector | None, int, float]:
     start_off, end_off = args
     ctx = _FORK_CTX
     def_path: Path = ctx["def_path"]
@@ -607,10 +905,16 @@ def _fork_parse_range(args: tuple[int, int]) -> tuple[list[MacroBox], list[float
     inv_span_x_tile: float = ctx["inv_span_x_tile"]
     inv_span_y_tile: float = ctx["inv_span_y_tile"]
     sep_b: bytes = ctx["sep_b"]
+    include_cell_pack: bool = ctx["include_cell_pack"]
+    chunk_span_x: int = ctx["chunk_span_x"]
+    chunk_span_y: int = ctx["chunk_span_y"]
+    pos_quantum: int = ctx["pos_quantum"]
+    cell_hier_depth: int = ctx["cell_hier_depth"]
 
     macros_part: list[MacroBox] = []
     density_part = [0.0] * (grid_size * grid_size)
     mod_accs_part: dict[bytes, _FastModAcc] = {}
+    cp_collector = _CellPackCollector() if include_cell_pack else None
     total_cnt = 0
     total_area = 0.0
 
@@ -654,6 +958,11 @@ def _fork_parse_range(args: tuple[int, int]) -> tuple[list[MacroBox], list[float
                 macros_out=macros_part,
                 density_out=density_part,
                 mod_accs=mod_accs_part,
+                cell_pack_collector=cp_collector,
+                chunk_span_x=chunk_span_x,
+                chunk_span_y=chunk_span_y,
+                pos_quantum=pos_quantum,
+                cell_hier_depth=cell_hier_depth,
             )
             total_cnt += c
             total_area += a
@@ -682,11 +991,16 @@ def _fork_parse_range(args: tuple[int, int]) -> tuple[list[MacroBox], list[float
             macros_out=macros_part,
             density_out=density_part,
             mod_accs=mod_accs_part,
+            cell_pack_collector=cp_collector,
+            chunk_span_x=chunk_span_x,
+            chunk_span_y=chunk_span_y,
+            pos_quantum=pos_quantum,
+            cell_hier_depth=cell_hier_depth,
         )
         total_cnt += c
         total_area += a
 
-    return macros_part, density_part, mod_accs_part, total_cnt, total_area
+    return macros_part, density_part, mod_accs_part, cp_collector, total_cnt, total_area
 
 
 def _parse_pins_bytes(buf: bytes, dbu: float, die_bbox: tuple[float, float, float, float], pins_out: list[PinMarker]) -> None:
@@ -827,7 +1141,7 @@ def apply_bist_map_to_scene(
     return scene.model_copy(update={"macros": updated_macros, "bist_summary": bist_summary, "stats": new_stats})
 
 
-def parse_def_to_scene(
+def parse_def_with_cell_pack(
     def_path: Path,
     lef_macros: dict[str, dict[str, Any]],
     *,
@@ -839,8 +1153,12 @@ def parse_def_to_scene(
     hierarchy_separator: str = "/",
     grid_size: int = 64,
     workers: int | None = None,
-) -> FloorplanScene:
-    """High-speed DEF(.gz) + LEF extractor using C byte-chunk skipping, FloorplanMacroClassifier, and fork workers."""
+    include_cell_pack: bool = True,
+    cell_hier_depth: int = 2,
+) -> tuple[FloorplanScene, BuiltCellPack | None]:
+    """High-speed DEF(.gz) + LEF extractor returning `(FloorplanScene, BuiltCellPack | None)`."""
+    if not (1 <= cell_hier_depth <= MAX_HIER_DEPTH):
+        raise ValueError(f"cell_hier_depth must be between 1 and {MAX_HIER_DEPTH}.")
     bist_b_lookup: dict[bytes, tuple[str, str | None]] = {}
     for k, v in (bist_map or {}).items():
         clean_b = k.strip().replace("\\", "").encode("utf-8")
@@ -874,6 +1192,8 @@ def parse_def_to_scene(
     regions: list[RegionBox] = []
     density = [0.0] * (grid_size * grid_size)
     mod_accs: dict[bytes, _FastModAcc] = {}
+    stream_cp_collector: _CellPackCollector | None = _CellPackCollector() if include_cell_pack else None
+    fork_cp_collectors: list[_CellPackCollector] = []
     std_cell_count = 0
     std_cell_area = 0.0
 
@@ -888,17 +1208,25 @@ def parse_def_to_scene(
     )
     comp_ranges: list[tuple[int, int]] = []  # Recorded during scan if can_fork is True
 
-    def _grid_factors() -> tuple[int, int, float, float, float, float]:
+    def _grid_factors() -> tuple[int, int, float, float, float, float, int, int, int]:
         x0, y0, x1, y1 = die_bbox
-        dx_i = max(int(round((x1 - x0) * dbu)), 1)
-        dy_i = max(int(round((y1 - y0) * dbu)), 1)
+        x0_i = int(round(x0 * dbu))
+        y0_i = int(round(y0 * dbu))
+        x1_i = max(x0_i + 1, int(round(x1 * dbu)))
+        y1_i = max(y0_i + 1, int(round(y1 * dbu)))
+        dx_i = max(x1_i - x0_i, 1)
+        dy_i = max(y1_i - y0_i, 1)
+        (c_span_x, c_span_y), pos_q = compute_chunk_quantization((x0_i, y0_i, x1_i, y1_i))
         return (
-            int(round(x0 * dbu)),
-            int(round(y0 * dbu)),
+            x0_i,
+            y0_i,
             grid_size / dx_i,
             grid_size / dy_i,
             float(MODULE_TILE_GRID) / dx_i,
             float(MODULE_TILE_GRID) / dy_i,
+            c_span_x,
+            c_span_y,
+            pos_q,
         )
 
     # State machine over 16 MiB raw byte chunks
@@ -995,7 +1323,7 @@ def parse_def_to_scene(
 
                 end_m = _END_SEC_RES[b"COMPONENTS"].search(buf, pos)
                 # Streaming single-process bytes fast path (for .def.gz or < 32 MiB .def)
-                die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty = _grid_factors()
+                die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, c_span_x, c_span_y, pos_q = _grid_factors()
                 if end_m is None:
                     work = comp_rem + buf[pos:]
                     last_semi = work.rfind(b";")
@@ -1023,6 +1351,11 @@ def parse_def_to_scene(
                             macros_out=macros,
                             density_out=density,
                             mod_accs=mod_accs,
+                            cell_pack_collector=stream_cp_collector,
+                            chunk_span_x=c_span_x,
+                            chunk_span_y=c_span_y,
+                            pos_quantum=pos_q,
+                            cell_hier_depth=cell_hier_depth,
                         )
                         std_cell_count += c
                         std_cell_area += a
@@ -1059,6 +1392,11 @@ def parse_def_to_scene(
                         macros_out=macros,
                         density_out=density,
                         mod_accs=mod_accs,
+                        cell_pack_collector=stream_cp_collector,
+                        chunk_span_x=c_span_x,
+                        chunk_span_y=c_span_y,
+                        pos_quantum=pos_q,
+                        cell_hier_depth=cell_hier_depth,
                     )
                     std_cell_count += c
                     std_cell_area += a
@@ -1148,7 +1486,7 @@ def parse_def_to_scene(
 
     # Execute parallel fork range workers for large uncompressed DEF COMPONENTS
     if can_fork and comp_ranges:
-        die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty = _grid_factors()
+        die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, c_span_x, c_span_y, pos_q = _grid_factors()
         n_workers = min(workers or (os.cpu_count() or 4), 16)
         sub_ranges: list[tuple[int, int]] = []
         with def_path.open("rb") as f:
@@ -1191,6 +1529,11 @@ def parse_def_to_scene(
             inv_span_x_tile=inv_tx,
             inv_span_y_tile=inv_ty,
             sep_b=sep_b,
+            include_cell_pack=include_cell_pack,
+            chunk_span_x=c_span_x,
+            chunk_span_y=c_span_y,
+            pos_quantum=pos_q,
+            cell_hier_depth=cell_hier_depth,
         )
         try:
             ctx_mp = mp.get_context("fork")
@@ -1199,7 +1542,7 @@ def parse_def_to_scene(
         finally:
             _FORK_CTX.clear()
 
-        for m_part, d_part, mod_part, cnt_part, area_part in results:
+        for m_part, d_part, mod_part, cp_part, cnt_part, area_part in results:
             if len(macros) < 4000:
                 macros.extend(m_part[: 4000 - len(macros)])
             for idx in range(len(density)):
@@ -1210,6 +1553,8 @@ def parse_def_to_scene(
                     existing_acc.merge_from(pacc)
                 elif len(mod_accs) < 800:
                     mod_accs[pk] = pacc
+            if cp_part is not None and cp_part.node_keys:
+                fork_cp_collectors.append(cp_part)
             std_cell_count += cnt_part
             std_cell_area += area_part
 
@@ -1225,6 +1570,25 @@ def parse_def_to_scene(
     x0, y0, x1, y1 = die_bbox
     tile_area = max(((x1 - x0) / grid_size) * ((y1 - y0) / grid_size), 1e-6)
     density_pct = [min(100, int(round((val / tile_area) * 100))) for val in density]
+
+    built_cell_pack: BuiltCellPack | None = None
+    if include_cell_pack and std_cell_count > 0:
+        cp_collectors = list(fork_cp_collectors)
+        if stream_cp_collector is not None and stream_cp_collector.node_keys:
+            cp_collectors.append(stream_cp_collector)
+        x0_i = int(round(x0 * dbu))
+        y0_i = int(round(y0 * dbu))
+        x1_i = max(x0_i + 1, int(round(x1 * dbu)))
+        y1_i = max(y0_i + 1, int(round(y1 * dbu)))
+        built_cell_pack = _finalize_cell_pack(
+            cp_collectors,
+            fp_ver=fp_ver,
+            design_name=design_name,
+            dbu=max(1, int(round(dbu))),
+            die_bbox_dbu=(x0_i, y0_i, x1_i, y1_i),
+            hier_separator=hierarchy_separator,
+            hier_depth=cell_hier_depth,
+        )
 
     # Clean escaped backslashes on the <= 600 module keys once (instead of 10M times per cell)
     cleaned_mods: dict[str, _FastModAcc] = {}
@@ -1246,6 +1610,7 @@ def parse_def_to_scene(
     inv_span_y_q = 65535.0 / max(y1 - y0, 1e-6)
     sorted_mods = sorted(cleaned_mods.items(), key=lambda kv: kv[1].area, reverse=True)[:250]
     module_regions: list[ModuleRegionSummary] = []
+    emit_sample_points = built_cell_pack is None
     for path_key, acc in sorted_mods:
         sxs = sorted(acc.ixs)
         sys_ = sorted(acc.iys)
@@ -1265,15 +1630,19 @@ def parse_def_to_scene(
             if permille < 3 and len(bins) >= 64:
                 break
             bins.append((t_idx & 63, t_idx >> 6, permille))
-        pts_buf = array("H")
-        for px_i, py_i in zip(acc.ixs, acc.iys):
-            qx = int(round((px_i * inv_dbu - x0) * inv_span_x_q))
-            qy = int(round((py_i * inv_dbu - y0) * inv_span_y_q))
-            pts_buf.append(0 if qx < 0 else (65535 if qx > 65535 else qx))
-            pts_buf.append(0 if qy < 0 else (65535 if qy > 65535 else qy))
-        if sys.byteorder != "little":
-            pts_buf.byteswap()
-        sample_points_b64 = base64.b64encode(pts_buf.tobytes()).decode("ascii") if pts_buf else None
+        sample_points_b64: str | None = None
+        sample_point_count = 0
+        if emit_sample_points:
+            pts_buf = array("H")
+            for px_i, py_i in zip(acc.ixs, acc.iys):
+                qx = int(round((px_i * inv_dbu - x0) * inv_span_x_q))
+                qy = int(round((py_i * inv_dbu - y0) * inv_span_y_q))
+                pts_buf.append(0 if qx < 0 else (65535 if qx > 65535 else qx))
+                pts_buf.append(0 if qy < 0 else (65535 if qy > 65535 else qy))
+            if sys.byteorder != "little":
+                pts_buf.byteswap()
+            sample_points_b64 = base64.b64encode(pts_buf.tobytes()).decode("ascii") if pts_buf else None
+            sample_point_count = len(acc.ixs)
         module_regions.append(
             ModuleRegionSummary(
                 hier_path=path_key,
@@ -1289,14 +1658,14 @@ def parse_def_to_scene(
                 bins_grid_size=MODULE_TILE_GRID,
                 bin_metric="occ_permille",
                 sample_points_b64=sample_points_b64,
-                sample_point_count=len(acc.ixs),
+                sample_point_count=sample_point_count,
             )
         )
 
     bist_summary = _compute_bist_summary(macros, die_bbox)
     macro_area = sum(oriented_size(m.width, m.height, m.orient)[0] * oriented_size(m.width, m.height, m.orient)[1] for m in macros)
     die_area = max((x1 - x0) * (y1 - y0), 1.0)
-    return FloorplanScene(
+    scene = FloorplanScene(
         scope_kind="top" if scope_kind == "top" else "subblock",
         design_name=design_name,
         fp_ver=fp_ver,
@@ -1326,3 +1695,34 @@ def parse_def_to_scene(
             "macro_area_um2": round(macro_area, 2),
         },
     )
+    return scene, built_cell_pack
+
+
+def parse_def_to_scene(
+    def_path: Path,
+    lef_macros: dict[str, dict[str, Any]],
+    *,
+    fp_ver: str,
+    prev_fp_ver: str | None = None,
+    scope_kind: str = "subblock",
+    bist_map: dict[str, dict[str, str | None] | str] | None = None,
+    macro_classifier: FloorplanMacroClassifier | None = None,
+    hierarchy_separator: str = "/",
+    grid_size: int = 64,
+    workers: int | None = None,
+) -> FloorplanScene:
+    """Backward-compatible DEF(.gz) + LEF scene extractor returning `FloorplanScene` only."""
+    scene, _ = parse_def_with_cell_pack(
+        def_path,
+        lef_macros,
+        fp_ver=fp_ver,
+        prev_fp_ver=prev_fp_ver,
+        scope_kind=scope_kind,
+        bist_map=bist_map,
+        macro_classifier=macro_classifier,
+        hierarchy_separator=hierarchy_separator,
+        grid_size=grid_size,
+        workers=workers,
+        include_cell_pack=False,
+    )
+    return scene
