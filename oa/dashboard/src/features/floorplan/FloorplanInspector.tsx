@@ -1,13 +1,16 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FolderInput, Lock, Pencil, Plus, RotateCcw, Save, Trash2, Unlock } from 'lucide-react'
+import { AlertTriangle, Camera, CheckCircle2, ChevronDown, ChevronRight, FolderInput, Lock, Pencil, Plus, RotateCcw, Save, Send, Trash2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { appUrl } from '@/lib/appUrl'
 import {
   BIST_PALETTE,
   DEF_TO_ICC2,
+  DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
+  DEFAULT_TOP_CHECKLIST_ITEMS,
   evaluateSandboxState,
   orientedSize,
+  type CapturedCanvasSnapshot,
   type ChecklistTemplateItem,
   type ChecklistVerdict,
   type DatapathFlow,
@@ -78,6 +81,10 @@ interface FloorplanInspectorProps {
   datapaths: DatapathFlow[]
   onDatapathsChange: (dps: DatapathFlow[]) => void
   onSaveReview: () => Promise<void>
+  checklistCaptures?: CapturedCanvasSnapshot[]
+  onCaptureForChecklist?: (itemId: string, itemTitle: string) => Promise<void>
+  onRemoveChecklistCapture?: (captureId: string) => void
+  onOpenConfluence?: () => void
   canWrite: boolean
   demo: boolean
 }
@@ -145,6 +152,10 @@ export function FloorplanInspector({
   datapaths,
   onDatapathsChange,
   onSaveReview,
+  checklistCaptures = [],
+  onCaptureForChecklist,
+  onRemoveChecklistCapture,
+  onOpenConfluence,
   canWrite,
   demo,
 }: FloorplanInspectorProps) {
@@ -279,8 +290,15 @@ export function FloorplanInspector({
   const verdictMap = useMemo(() => new Map(checklistVerdicts.map(v => [v.item_id, v])), [checklistVerdicts])
 
   function updateChecklistItem(item: ChecklistTemplateItem, patch: Partial<ChecklistVerdict>) {
-    const cur = verdictMap.get(item.id) || { item_id: item.id, title: item.title, verdict: 'PENDING' as const, comment: '' }
-    const updated = { ...cur, title: item.title, ...patch }
+    const cur = verdictMap.get(item.id) || {
+      item_id: item.id,
+      title: item.title,
+      description: item.description,
+      verdict: 'PENDING' as const,
+      comment: '',
+      include_in_export: true,
+    }
+    const updated = { ...cur, title: item.title, description: item.description, ...patch }
     const rest = checklistVerdicts.filter(v => v.item_id !== item.id)
     onChecklistVerdictsChange([...rest, updated])
   }
@@ -944,13 +962,30 @@ export function FloorplanInspector({
 
           <section className="fp-card">
             <div className="fp-card-head">
-              <h4>검토 체크리스트 ({activeItems.length})</h4>
-              {canWrite && (
-                <button type="button" className="fp-link-btn" onClick={() => setEditingTpl(v => !v)}>
-                  {editingTpl ? '항목 편집 닫기' : '+ 항목 추가·관리'}
-                </button>
-              )}
+              <div>
+                <h4>Confluence 작성 체크리스트 ({activeItems.filter(i => { const c = verdictMap.get(i.id); return c && (c.verdict !== 'PENDING' || c.comment.trim()); }).length}/{activeItems.length})</h4>
+                <small className="fp-card-sub">각 항목에 작성한 판정·근거·첨부 도면이 Confluence 페이지 섹션으로 자동 구성됩니다.</small>
+              </div>
+              <div className="fp-row-btns">
+                {canWrite && (
+                  <button type="button" className="fp-link-btn" onClick={() => setEditingTpl(v => !v)}>
+                    {editingTpl ? '편집 닫기' : '+ 항목 관리'}
+                  </button>
+                )}
+              </div>
             </div>
+
+            {onOpenConfluence && (
+              <div className="fp-chk-export-bar">
+                <span>
+                  포함 <b>{activeItems.filter(i => verdictMap.get(i.id)?.include_in_export !== false).length}</b>개 ·
+                  첨부 도면 <b>{checklistCaptures.length}</b>장
+                </span>
+                <Button size="sm" variant="outline" onClick={onOpenConfluence}>
+                  <Send size={12} />Confluence 미리보기 · 내보내기
+                </Button>
+              </div>
+            )}
 
             {editingTpl && canWrite && (
               <div className="fp-tpl-editor">
@@ -972,7 +1007,7 @@ export function FloorplanInspector({
                     <Plus size={13} />추가
                   </Button>
                 </div>
-                <input type="text" placeholder="항목 설명 (선택)" value={newItemDesc} onChange={e => setNewItemDesc(e.target.value)} />
+                <input type="text" placeholder="항목 확인 가이드 / 설명 (선택)" value={newItemDesc} onChange={e => setNewItemDesc(e.target.value)} />
                 <div className="fp-tpl-toggle-list">
                   {checklistTemplate.map(item => (
                     <label key={item.id} className="fp-tpl-check">
@@ -988,18 +1023,29 @@ export function FloorplanInspector({
                     </label>
                   ))}
                 </div>
+                <div className="fp-row-btns">
+                  <button
+                    type="button"
+                    className="fp-link-btn"
+                    onClick={() => void onSaveChecklistTemplate((isTop ? DEFAULT_TOP_CHECKLIST_ITEMS : DEFAULT_SUBBLOCK_CHECKLIST_ITEMS).map(x => ({ ...x })))}
+                  >
+                    <RotateCcw size={12} /> 최신 Confluence 기본 체크리스트 복원
+                  </button>
+                </div>
               </div>
             )}
 
             <div className="fp-checklist-rows">
-              {activeItems.map(item => {
+              {activeItems.map((item, idx) => {
                 const cur = verdictMap.get(item.id)
                 const v = cur?.verdict || 'PENDING'
+                const included = cur?.include_in_export !== false
+                const itemSnaps = checklistCaptures.filter(s => s.checklist_item_id === item.id)
                 return (
-                  <div key={item.id} className="fp-check-item">
+                  <div key={item.id} className={`fp-check-item${!included ? ' is-excluded' : ''}`}>
                     <div className="fp-check-top">
                       <div>
-                        <strong>{item.title}</strong>
+                        <strong>{idx + 1}. {item.title}</strong>
                         {item.description && <small>{item.description}</small>}
                       </div>
                       <select
@@ -1014,13 +1060,53 @@ export function FloorplanInspector({
                         <option value="N/A">N/A</option>
                       </select>
                     </div>
-                    <input
-                      type="text"
+                    <textarea
+                      rows={2}
                       disabled={!canWrite}
-                      placeholder="검토 근거 / 코멘트"
+                      placeholder="Confluence 페이지에 기록할 확인 결과 · 수치 근거 · 요청 사항을 입력하세요"
                       value={cur?.comment || ''}
                       onChange={e => updateChecklistItem(item, { comment: e.target.value })}
                     />
+                    <div className="fp-check-foot">
+                      <label className="fp-tpl-check" title="체크 해제 시 이 항목은 Confluence 내보내기에서 제외됩니다">
+                        <input
+                          type="checkbox"
+                          disabled={!canWrite}
+                          checked={included}
+                          onChange={e => updateChecklistItem(item, { include_in_export: e.target.checked })}
+                        />
+                        <span>Confluence 포함</span>
+                      </label>
+                      {onCaptureForChecklist && (
+                        <button
+                          type="button"
+                          className="fp-chk-cap-btn"
+                          title="현재 도면 화면(셀 뷰·Instance 색칠·Hard Macro 포함)을 캡처해 이 항목 아래에 첨부합니다"
+                          onClick={() => void onCaptureForChecklist(item.id, item.title)}
+                        >
+                          <Camera size={12} />현재 도면 첨부{itemSnaps.length > 0 ? ` (${itemSnaps.length})` : ''}
+                        </button>
+                      )}
+                    </div>
+                    {itemSnaps.length > 0 && (
+                      <div className="fp-chk-thumbs">
+                        {itemSnaps.map(sn => (
+                          <div key={sn.id} className="fp-chk-thumb">
+                            <img src={sn.data_url} alt={sn.caption} title={`${sn.caption} (${(sn.byte_length / 1024).toFixed(0)} KB)`} />
+                            {onRemoveChecklistCapture && (
+                              <button
+                                type="button"
+                                className="fp-chk-thumb-x"
+                                aria-label="첨부 캡처 삭제"
+                                onClick={() => onRemoveChecklistCapture(sn.id)}
+                              >
+                                <X size={11} />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )
               })}

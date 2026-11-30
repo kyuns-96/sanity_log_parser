@@ -1,19 +1,23 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Share2, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useAtlas } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
-import { FloorplanCanvas, type CanvasTool } from './FloorplanCanvas'
+import { FloorplanCanvas, type CanvasCaptureFn, type CanvasTool } from './FloorplanCanvas'
 import { FloorplanInspector } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
-import { initMemoryGrouping, type ColorBy, type MemoryGrouping } from './memoryGroups'
+import { initMemoryGrouping, memoryGroupStats, memoryMoves, type ColorBy, type MemoryGrouping } from './memoryGroups'
 import {
+  evaluateSandboxState,
   floorplanRequest,
+  type CapturedCanvasSnapshot,
   type ChecklistTemplateItem,
   type ChecklistVerdict,
+  type ConfluenceInstanceSummary,
+  type ConfluenceMemoryGroupSummary,
   type DatapathFlow,
   type FloorplanVersionDetail,
   type FloorplanWorkspaceData,
@@ -76,6 +80,8 @@ export default function FloorplanReviewPage() {
   const [datapaths, setDatapaths] = useState<DatapathFlow[]>([])
   const [onlyChangedTcl, setOnlyChangedTcl] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
+  const [checklistCaptures, setChecklistCaptures] = useState<CapturedCanvasSnapshot[]>([])
+  const canvasCaptureRef = useRef<CanvasCaptureFn | null>(null)
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
     if (!areaProjectId && !atlas.demo) {
@@ -305,6 +311,65 @@ export default function FloorplanReviewPage() {
     if (group) setColorBy('bist')
   }
 
+  useEffect(() => {
+    setChecklistCaptures([])
+  }, [selectedFpId])
+
+  const activeInstancesSummary = useMemo<ConfluenceInstanceSummary[]>(() => {
+    if (!moduleLayers.length) return []
+    const sep = cellPackStore?.index.hier_separator || '/'
+    const macros = detail?.scene?.macros || []
+    return moduleLayers.map(layer => {
+      const tree = cellPackStore?.treeByPath.get(layer.path)
+      const mr = detail?.scene?.module_regions.find(m => m.hier_path === layer.path)
+      const macroCount = macros.filter(m => m.inst_name === layer.path || m.inst_name.startsWith(layer.path + sep)).length
+      return {
+        path: layer.path,
+        color: layer.color,
+        cell_count: tree ? tree.subtreeCellCount : (mr?.cell_count || 0),
+        area_um2: Number((tree ? tree.subtreeAreaUm2 : (mr?.area_um2 || 0)).toFixed(2)),
+        macro_count: macroCount,
+      }
+    })
+  }, [moduleLayers, cellPackStore, detail?.scene])
+
+  const memoryGroupsSummary = useMemo<ConfluenceMemoryGroupSummary[]>(() => {
+    if (!memoryGrouping || !detail?.scene) return []
+    const sb = evaluateSandboxState(detail.scene, overrides)
+    const stats = memoryGroupStats(memoryGrouping, sb.effectiveMacros, detail.scene.die_bbox)
+    const moves = memoryMoves(memoryGrouping)
+    return stats.map(st => {
+      const related = moves.filter(mv => mv.to === st.group.name || mv.from === st.group.name)
+      const delta = related.length
+        ? related.slice(0, 4).map(mv => `${mv.inst_name.split('/').pop()}: ${mv.from}→${mv.to}`).join(', ')
+          + (related.length > 4 ? ` 외 ${related.length - 4}건` : '')
+        : '변경 없음'
+      return {
+        name: st.group.name,
+        color: st.group.color,
+        member_count: st.members.length,
+        max_span_um: st.maxSpanUm,
+        dispersed: st.dispersed,
+        delta_note: delta,
+      }
+    })
+  }, [memoryGrouping, detail?.scene, overrides])
+
+  async function handleCaptureForChecklist(itemId: string, itemTitle: string) {
+    const fn = canvasCaptureRef.current
+    if (!fn) return
+    const safeId = itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)
+    const snap = await fn({
+      filename: `fp_chk_${safeId}.png`,
+      caption: `[체크리스트] ${itemTitle}`,
+      checklistItemId: itemId,
+    })
+    if (snap) {
+      setChecklistCaptures(prev => [...prev.slice(-10), snap])
+      setNotice(`'${itemTitle}' 항목에 현재 도면 캡처를 첨부했습니다.`)
+    }
+  }
+
   const canWrite = Boolean(project?.can_write ?? true)
 
   return (
@@ -402,6 +467,7 @@ export default function FloorplanReviewPage() {
             scene={detail.scene}
             compareScene={detail.compare_scene}
             cellPackStore={cellPackStore}
+            captureRef={canvasCaptureRef}
             tool={tool}
             onToolChange={setTool}
             selectedInst={selectedInst}
@@ -472,6 +538,10 @@ export default function FloorplanReviewPage() {
             datapaths={datapaths}
             onDatapathsChange={setDatapaths}
             onSaveReview={handleSaveReview}
+            checklistCaptures={checklistCaptures}
+            onCaptureForChecklist={handleCaptureForChecklist}
+            onRemoveChecklistCapture={id => setChecklistCaptures(prev => prev.filter(s => s.id !== id))}
+            onOpenConfluence={() => setPublishOpen(true)}
             canWrite={canWrite}
             demo={atlas.demo}
           />
@@ -486,11 +556,30 @@ export default function FloorplanReviewPage() {
           blockName={selectedBlock?.name || ''}
           blockId={selectedBlockId}
           fpVer={detail.fp_version.fp_ver}
+          isTop={activeIsTop}
           projectConfluence={workspace.project_confluence}
           blockConfluence={workspace.block_confluence[selectedBlockId]}
           patStatus={workspace.confluence_pat}
           proposals={detail.proposals}
+          extraAttachments={detail.attachments}
           publishes={detail.publishes}
+          hasBist={Boolean(detail.scene?.bist_summary?.length)}
+          hasDatapaths={datapaths.length > 0}
+          hasMetrics={Boolean(detail.metrics)}
+          overallVerdict={overallVerdict}
+          onOverallVerdictChange={setOverallVerdict}
+          summaryNote={summaryNote}
+          onSummaryNoteChange={setSummaryNote}
+          checklistTemplate={activeChecklistTpl}
+          checklistVerdicts={checklistVerdicts}
+          onChecklistVerdictsChange={setChecklistVerdicts}
+          reviewPins={reviewPins}
+          datapaths={datapaths}
+          checklistCaptures={checklistCaptures}
+          onRemoveChecklistCapture={id => setChecklistCaptures(prev => prev.filter(s => s.id !== id))}
+          onCaptureCurrentCanvas={async () => (canvasCaptureRef.current ? canvasCaptureRef.current() : null)}
+          activeInstancesSummary={activeInstancesSummary}
+          memoryGroupsSummary={memoryGroupsSummary}
           canWrite={canWrite}
           onSaveTargetConfig={async (scope, spaceKey, urlOrId) => {
             await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/projects/${encodeURIComponent(workspace.project_id)}/confluence-config`, {
@@ -508,9 +597,9 @@ export default function FloorplanReviewPage() {
             }
             await loadWorkspace()
           }}
-          onPreview={opts => floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-preview`, opts)}
+          onPreview={opts => floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-preview`, opts as unknown as Record<string, unknown>)}
           onPublish={async opts => {
-            await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-publish`, opts)
+            await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-publish`, opts as unknown as Record<string, unknown>)
             await loadDetail(detail.fp_version.id)
           }}
         />

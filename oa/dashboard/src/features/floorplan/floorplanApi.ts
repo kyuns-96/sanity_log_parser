@@ -133,9 +133,86 @@ export interface ChecklistTemplateItem {
 export interface ChecklistVerdict {
   item_id: string
   title: string
+  description?: string
   verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION' | 'N/A'
   comment: string
+  include_in_export?: boolean
 }
+
+export interface CapturedCanvasSnapshot {
+  id: string
+  filename: string
+  caption: string
+  mime_type: 'image/png' | 'image/webp'
+  content_base64: string
+  data_url: string
+  byte_length: number
+  checklist_item_id?: string | null
+  captured_at: string
+}
+
+export interface ConfluenceMemoryGroupSummary {
+  name: string
+  color: string
+  member_count: number
+  max_span_um: number
+  dispersed: boolean
+  delta_note: string
+}
+
+export interface ConfluenceInstanceSummary {
+  path: string
+  color: string
+  cell_count: number
+  area_um2: number
+  macro_count: number
+}
+
+export interface ConfluencePublishOptions {
+  include_overview: boolean
+  include_bist: boolean
+  include_datapath: boolean
+  include_metrics: boolean
+  include_memory_groups: boolean
+  include_instances: boolean
+  proposal_id: string | null
+  extra_artifact_ids: string[]
+  title_suffix: string
+  captured_snapshots: {
+    filename: string
+    caption: string
+    mime_type: 'image/png' | 'image/webp'
+    content_base64: string
+    checklist_item_id?: string | null
+  }[]
+  live_review?: {
+    overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
+    summary_note: string
+    checklist: ChecklistVerdict[]
+    review_pins: ReviewPin[]
+    datapaths: DatapathFlow[]
+  } | null
+  memory_groups_summary: ConfluenceMemoryGroupSummary[]
+  active_instances_summary: ConfluenceInstanceSummary[]
+}
+
+export const DEFAULT_TOP_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
+  { id: 'top_subblock_aspect', title: 'TOP Die · Sub-block 위치 · 크기 · 종횡비(Aspect Ratio)', description: '전체 Die 크기, 각 Sub-block 경계와 Aspect Ratio, 인접 블록 배치가 아키텍처 의도와 일치하는지 확인하고 근거를 작성합니다.', active: true },
+  { id: 'top_hard_ip', title: 'Hard IP / PHY / PLL 배치 · Keepout · 노이즈 격리', description: '아날로그/고속 IP 위치, Bump/IO 거리 및 주변 디지털 노이즈 격리·Keepout 여유를 확인합니다.', active: true },
+  { id: 'top_channel_feedthru', title: '블록 간 라우팅 채널 · Feedthrough 여유', description: '협소 채널 구간 및 상위 글로벌 버스 Feedthrough 통과 경로 병목 여부를 확인합니다.', active: true },
+  { id: 'top_pin_align', title: 'Sub-block 포트 · TOP IO 정렬 및 Data-path 흐름', description: '인접 블록 간 인터페이스 핀 대면 정렬 및 블록 간 주요 Data-path 우회 배선 유무를 확인합니다.', active: true },
+  { id: 'top_area_lvt', title: 'TOP · Sub-block Area · LVT 비율 · Drive 균형', description: '특정 블록의 과도한 면적 증가, SLVT/LVT 편중 또는 고구동 셀 집중 여부를 확인합니다.', active: true },
+  { id: 'top_delta_actions', title: '이전 버전 대비 변경점 · 이월 이슈 및 후속 조치', description: '이전 FP_VER 대비 주요 배치 변경점, 미해결 이월 이슈 해소 현황 및 차기 버전 요청 사항을 정리합니다.', active: true },
+]
+
+export const DEFAULT_SUBBLOCK_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
+  { id: 'sub_macro_halo', title: 'Die 크기 · Hard Macro 배치 · Pin-1 방향 · Halo/Channel', description: 'SRAM/Hard IP 배치, Pin-1 방향의 채널 정렬, 매크로 간 스탠다드셀 채널·Halo 여유를 확인하고 근거를 작성합니다.', active: true },
+  { id: 'sub_inst_locality', title: 'Instance별 물리 배치 · Std-cell 응집도 · 소속 Macro 정합성', description: '셀 뷰(Instance 색칠)에서 주요 하위 모듈의 실제 셀 분포, 밀집도, 소속 Hard Macro와 로직 간 인접성을 확인하고 필요 시 도면을 캡처 첨부합니다.', active: true },
+  { id: 'sub_bist_cohesion', title: 'Memory BIST Group · Data Memory 그룹 응집도', description: '동일 BIST / Data Memory 그룹의 최대 이격 거리, 분산 경고 여부 및 메모리 그룹 변경 내역을 확인합니다.', active: true },
+  { id: 'sub_datapath_flow', title: 'Data-path 흐름 및 IO Pin 정렬 (In → Logic → Memory → Out)', description: '데이터 흐름 순서에 맞게 포트·연산 모듈·메모리가 배치되어 역류/우회/꼬임이 없는지 확인합니다.', active: true },
+  { id: 'sub_metrics_health', title: 'Area · LVT Ratio · Drive Strength 지표 건전성', description: 'Total/Logic/SRAM/CTS 비중, SLVT+LVT 비율, sub-1x 및 D4+ 고구동 셀 분포 이상 유무를 확인합니다.', active: true },
+  { id: 'sub_delta_actions', title: '이전 버전 대비 변경점 · 이월 이슈 및 후속 조치', description: '이전 FP_VER 대비 배치 변화, 미해결 이월 핀 해소 여부, Designer 배치 제안안 및 차기 버전 Action Item을 정리합니다.', active: true },
+]
 
 export interface MetricSlice {
   area: Record<string, string | number | null | undefined>
@@ -802,18 +879,8 @@ export async function floorplanRequest<T>(
   const subBlk = blocks[1] || blocks[0]
 
   const defaultTpl = demoState.templates[areaProjId] || {
-    top_items: [
-      { id: 'top_subblock_aspect', title: 'Sub-block 위치 · 크기 · 종횡비 적정성', description: '각 Sub-block 경계와 인접 배치 확인', active: true },
-      { id: 'top_hard_ip', title: 'Hard IP / PHY / PLL 배치 및 Keepout', description: '고속 IP 위치 및 격리 확인', active: true },
-      { id: 'top_channel_feedthru', title: '블록 간 라우팅 채널 · Feedthrough 여유', description: '협소 채널 병목 확인', active: true },
-    ],
-    subblock_items: [
-      { id: 'sub_macro_halo', title: 'Memory / Macro 배치 · 방향(Pin-1) · Halo/Channel', description: 'SRAM 핀 방향 및 채널 폭 확인', active: true },
-      { id: 'sub_bist_cohesion', title: 'Memory BIST Group 응집도 검토', description: '동일 BIST 그룹 메모리 분산 여부 확인', active: true },
-      { id: 'sub_datapath_flow', title: 'Data-path 흐름 정합성 (In → Logic → Memory → Out)', description: '데이터 흐름 정합성 확인', active: true },
-      { id: 'sub_inst_locality', title: '주요 Sub-instance 밀집도 및 물리 위치', description: '핵심 인스턴스 응집 확인', active: true },
-      { id: 'sub_metrics_health', title: 'Area · LVT Ratio · Drive Strength 분포 건전성', description: '면적, LVT 비율, Drive 분포 확인', active: true },
-    ],
+    top_items: DEFAULT_TOP_CHECKLIST_ITEMS.map(x => ({ ...x })),
+    subblock_items: DEFAULT_SUBBLOCK_CHECKLIST_ITEMS.map(x => ({ ...x })),
   }
 
   if (path === '/pat' && !body) {
@@ -970,30 +1037,173 @@ export async function floorplanRequest<T>(
   const prevMatch = /^\/versions\/([^/]+)\/confluence-preview$/.exec(path)
   if (prevMatch && body) {
     const vid = prevMatch[1]
+    const isTop = vid.includes('top')
+    const blkName = isTop ? (proj?.name || 'SOC_TOP') : (subBlk?.name || 'GPU')
+    const fpVer = vid.endsWith('11') && !isTop ? 'FP_v1.1' : (isTop ? 'FP_v1.1' : 'FP_v1.2')
     const revNo = (demoState.publishes[vid]?.length || 0) + 1
-    const title = `[${proj?.name || 'Atlas'}][${subBlk?.name || 'Block'}] Floorplan Review - FP_v1.2 (Rev.${revNo} · 합성 미리보기)`
-    const atts = [
-      ...(body.include_overview !== false ? [{ filename: 'fp_01_overview.png', byte_length: 62400, comment: 'Floorplan Overview' }] : []),
-      ...(body.include_bist !== false ? [{ filename: 'fp_02_bist_groups.png', byte_length: 54800, comment: 'Memory BIST Groups' }] : []),
-    ]
+    const suffix = String(body.title_suffix || '').trim()
+    const title = `[${proj?.name || 'Atlas'}][${blkName}] Floorplan Review - ${fpVer}${suffix ? ` · ${suffix}` : ''} (Rev.${revNo})`
+    const cfg = demoState.confluenceCfg[subBlk?.area_id || ''] || demoState.confluenceCfg['project'] || { space_key: 'SOCFP', parent_page_id: '102030', raw_url: '' }
+    const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+    const badge = (v: string) => {
+      const up = (v || 'PENDING').toUpperCase()
+      const pal: Record<string, [string, string, string]> = {
+        PASS: ['Green', '#dcfce7', '#166534'],
+        WARN: ['Yellow', '#fef3c7', '#92400e'],
+        ACTION: ['Red', '#fee2e2', '#991b1b'],
+        'N/A': ['Grey', '#f1f5f9', '#475569'],
+      }
+      const [col, bg, fg] = pal[up] || ['Grey', '#f1f5f9', '#475569']
+      const lbl = up === 'PENDING' ? '미검토' : up
+      return {
+        xhtml: `<ac:structured-macro ac:name="status"><ac:parameter ac:name="colour">${col}</ac:parameter><ac:parameter ac:name="title">${lbl}</ac:parameter></ac:structured-macro>`,
+        html: `<span class="badge" style="background:${bg};color:${fg};">${lbl}</span>`,
+      }
+    }
+
+    const liveRev = (body.live_review as FloorplanVersionDetail['review'] | undefined) || demoState.reviews[vid] || {
+      overall_verdict: isTop ? 'PASS' : 'WARN',
+      summary_note: isTop ? 'Sub-block 채널 간격 양호' : 'MBIST_G2의 rf_bank_1 우하단 이격 확인 필요',
+      checklist: [],
+      review_pins: [],
+      datapaths: [],
+    }
+    const tplItems = (isTop ? defaultTpl.top_items : defaultTpl.subblock_items).filter(x => x.active)
+    const vMap = new Map((liveRev.checklist || []).map(c => [c.item_id, c]))
+    const mergedChecklist = tplItems.map(it => {
+      const cur = vMap.get(it.id)
+      return {
+        item_id: it.id,
+        title: cur?.title || it.title,
+        description: cur?.description || it.description,
+        verdict: cur?.verdict || 'PENDING',
+        comment: cur?.comment || '',
+        include_in_export: cur?.include_in_export !== false,
+      }
+    }).filter(r => r.include_in_export)
+
+    const rawSnaps = (Array.isArray(body.captured_snapshots) ? body.captured_snapshots : []) as NonNullable<ConfluencePublishOptions['captured_snapshots']>
+    const atts: { filename: string; byte_length: number; comment: string }[] = []
+    const chkSnapMap = new Map<string, { filename: string; caption: string; mime: string; b64: string }[]>()
+    const mainSnaps: { filename: string; caption: string; mime: string; b64: string }[] = []
+    for (const s of rawSnaps) {
+      const bytes = Math.floor((s.content_base64.length * 3) / 4)
+      atts.push({ filename: s.filename, byte_length: bytes, comment: s.caption || '도면 캡처' })
+      const rec = { filename: s.filename, caption: s.caption || s.filename, mime: s.mime_type || 'image/png', b64: s.content_base64 }
+      if (s.checklist_item_id) {
+        const arr = chkSnapMap.get(s.checklist_item_id) || []
+        arr.push(rec)
+        chkSnapMap.set(s.checklist_item_id, arr)
+      } else {
+        mainSnaps.push(rec)
+      }
+    }
+    if (body.include_overview !== false) atts.push({ filename: 'fp_01_overview.png', byte_length: 62400, comment: 'Floorplan Overview' })
+    if (body.include_bist !== false && !isTop) atts.push({ filename: 'fp_02_bist_groups.png', byte_length: 54800, comment: 'Memory BIST Groups' })
+
+    const activeInsts = (Array.isArray(body.active_instances_summary) ? body.active_instances_summary : []) as ConfluenceInstanceSummary[]
+    const memGroups = (Array.isArray(body.memory_groups_summary) ? body.memory_groups_summary : []) as ConfluenceMemoryGroupSummary[]
+    const counts = { PASS: 0, WARN: 0, ACTION: 0, 'N/A': 0, PENDING: 0 }
+    for (const r of mergedChecklist) counts[(r.verdict in counts ? r.verdict : 'PENDING') as keyof typeof counts]++
+
+    const renderSection = (forHtml: boolean) => {
+      const bOf = (v: string) => (forHtml ? badge(v).html : badge(v).xhtml)
+      const imgOf = (rec: { filename: string; caption: string; mime: string; b64: string }) =>
+        forHtml
+          ? `<figure class="fp-fig"><img src="data:${rec.mime};base64,${rec.b64}" alt="${esc(rec.caption)}" /><figcaption>${esc(rec.caption)} (${esc(rec.filename)})</figcaption></figure>`
+          : `<p><strong>${esc(rec.caption)}</strong></p><p><ac:image ac:width="920"><ri:attachment ri:filename="${esc(rec.filename)}"/></ac:image></p>`
+      const lines: string[] = [
+        `<p><strong>Design Atlas Floorplan Review</strong> · 게시 회차 <code>Rev.${revNo}</code></p>`,
+        `<table><tbody>`,
+        `<tr><th>Project</th><td><strong>${esc(proj?.name || 'Atlas')}</strong></td><th>대상</th><td>${isTop ? 'TOP (Full-chip)' : `Sub-block (${esc(blkName)})`}</td></tr>`,
+        `<tr><th>Floorplan 버전</th><td><strong>${esc(fpVer)}</strong></td><th>종합 판정</th><td>${bOf(liveRev.overall_verdict)}</td></tr>`,
+        `<tr><th>체크리스트 현황</th><td colspan="3">총 <strong>${mergedChecklist.length}</strong>개 — PASS <strong>${counts.PASS}</strong> · WARN <strong>${counts.WARN}</strong> · ACTION <strong>${counts.ACTION}</strong> · N/A ${counts['N/A']} · 미검토 ${counts.PENDING}</td></tr>`,
+        `</tbody></table>`,
+      ]
+      if (liveRev.summary_note?.trim()) {
+        const noteHtml = esc(liveRev.summary_note.trim()).replace(/\n/g, '<br/>')
+        lines.push(forHtml
+          ? `<div class="info-box"><strong>종합 검토 의견</strong><p>${noteHtml}</p></div>`
+          : `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">종합 검토 의견</ac:parameter><ac:rich-text-body><p>${noteHtml}</p></ac:rich-text-body></ac:structured-macro>`)
+      }
+      if (mergedChecklist.length) {
+        lines.push(`<h2>1. 체크리스트 기반 Floorplan 검토 결과</h2>`)
+        lines.push(`<table><thead><tr><th>#</th><th>확인 항목</th><th>판정</th><th>작성 코멘트 / 근거</th><th>첨부 도면</th></tr></thead><tbody>`)
+        mergedChecklist.forEach((r, idx) => {
+          const itemSnaps = chkSnapMap.get(r.item_id) || []
+          lines.push(`<tr><td><strong>${idx + 1}</strong></td><td><strong>${esc(r.title)}</strong>${r.description ? `<br/><span style="color:#64748b;font-size:12px;">${esc(r.description)}</span>` : ''}</td><td>${bOf(r.verdict)}</td><td>${r.comment ? esc(r.comment).replace(/\n/g, '<br/>') : '—'}</td><td>${itemSnaps.length ? `${itemSnaps.length}장` : '—'}</td></tr>`)
+        })
+        lines.push(`</tbody></table>`)
+        const detailed = mergedChecklist.map((r, idx) => ({ r, idx: idx + 1, snaps: chkSnapMap.get(r.item_id) || [] })).filter(x => x.r.comment.trim() || x.snaps.length)
+        if (detailed.length) {
+          lines.push(`<h3>항목별 상세 검토 및 첨부 도면</h3>`)
+          for (const d of detailed) {
+            lines.push(`<h4>1.${d.idx}. ${esc(d.r.title)} ${bOf(d.r.verdict)}</h4>`)
+            if (d.r.comment.trim()) lines.push(`<p>${esc(d.r.comment.trim()).replace(/\n/g, '<br/>')}</p>`)
+            for (const s of d.snaps) lines.push(imgOf(s))
+          }
+        }
+      }
+      if (mainSnaps.length) {
+        lines.push(`<h2>2. Floorplan 도면 스냅샷</h2>`)
+        for (const s of mainSnaps) lines.push(imgOf(s))
+      }
+      if (body.include_instances !== false && activeInsts.length) {
+        lines.push(`<h2>3. 표시 Instance 물리 배치 요약</h2>`)
+        lines.push(`<table><thead><tr><th>Instance 경로</th><th>Std-cell 수</th><th>셀 면적 (µm²)</th><th>소속 Hard Macro</th></tr></thead><tbody>`)
+        for (const inst of activeInsts) {
+          lines.push(`<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${esc(inst.color)};margin-right:6px;"></span><code>${esc(inst.path)}</code></td><td>${inst.cell_count.toLocaleString()}</td><td>${inst.area_um2.toLocaleString()}</td><td>${inst.macro_count}</td></tr>`)
+        }
+        lines.push(`</tbody></table>`)
+      }
+      if (body.include_metrics !== false) {
+        lines.push(`<h2>4. 물리 지표 요약 (Area · LVT Ratio · Drive Strength)</h2>`)
+        lines.push(`<table><thead><tr><th>분류</th><th>주요 지표</th><th>수치</th></tr></thead><tbody><tr><td><strong>Area</strong></td><td>Total / Logic / SRAM / CTS</td><td>Total 482,600 · Logic 362,800 · SRAM 98,400 · CTS 4.43%</td></tr><tr><td><strong>Vth</strong></td><td>SLVT / LVT / RVT / HVT</td><td>SLVT 8.4% · <strong>LVT 29.6%</strong> · RVT 48.2% · HVT 13.8%</td></tr><tr><td><strong>Drive</strong></td><td>sub-1x / D1–D3 / D4+</td><td>sub-1x 11.2% · D1–D3 72.5% · D4+ 16.3%</td></tr></tbody></table>`)
+      }
+      if (body.include_memory_groups !== false && memGroups.length) {
+        lines.push(`<h2>5. Data Memory 그룹 배치 요약</h2>`)
+        lines.push(`<table><thead><tr><th>그룹명</th><th>메모리 수</th><th>최대 이격 (µm)</th><th>변경 내역</th><th>상태</th></tr></thead><tbody>`)
+        for (const mg of memGroups) {
+          lines.push(`<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:999px;background:${esc(mg.color)};margin-right:6px;"></span><strong>${esc(mg.name)}</strong></td><td>${mg.member_count}</td><td>${mg.max_span_um} µm</td><td>${esc(mg.delta_note || '—')}</td><td>${bOf(mg.dispersed ? 'WARN' : 'PASS')}</td></tr>`)
+        }
+        lines.push(`</tbody></table>`)
+      }
+      if (liveRev.review_pins?.length) {
+        lines.push(`<h2>6. 도면 위치별 코멘트 (Review Pins)</h2>`)
+        lines.push(`<table><thead><tr><th>#</th><th>구분</th><th>좌표 (µm)</th><th>제목 및 상세 의견</th><th>상태</th></tr></thead><tbody>`)
+        for (const pin of liveRev.review_pins) {
+          lines.push(`<tr><td><strong>#${pin.number}</strong></td><td>${bOf(pin.severity)}</td><td><code>(${pin.x}, ${pin.y})</code></td><td><strong>${esc(pin.title)}</strong>${pin.comment ? `<br/>${esc(pin.comment)}` : ''}</td><td>${pin.resolved ? '해결됨' : '미해결'}</td></tr>`)
+        }
+        lines.push(`</tbody></table>`)
+      }
+      return lines.join('\n')
+    }
+
+    const storage_xhtml = renderSection(false)
+    const standalone_html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"/><title>${esc(title)}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Pretendard","Segoe UI",sans-serif;color:#0f172a;background:#fff;max-width:1180px;margin:20px auto;padding:0 22px 32px;line-height:1.55;font-size:14px}h1{font-size:20px;border-bottom:2px solid #0f172a;padding-bottom:8px;margin:0 0 14px}h2{font-size:16px;margin:24px 0 10px;border-left:3.5px solid #2563eb;padding-left:9px}h3{font-size:14.5px;margin:16px 0 8px}h4{font-size:13.5px;margin:12px 0 6px;display:flex;align-items:center;gap:8px}table{border-collapse:collapse;width:100%;margin:10px 0 18px;font-size:13px}th,td{border:1px solid #cbd5e1;padding:7px 11px;text-align:left;vertical-align:top}th{background:#f8fafc;font-weight:600;color:#334155}code{font-family:monospace;background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px}.badge{display:inline-block;padding:2px 8px;border-radius:4px;font-weight:700;font-size:11.5px;white-space:nowrap}.info-box{margin:14px 0 18px;padding:12px 14px;border:1px solid #bfdbfe;border-left:4px solid #2563eb;border-radius:6px;background:#eff6ff}.info-box strong{display:block;margin-bottom:4px;color:#1e3a8a}.info-box p{margin:0}.fp-fig{margin:8px 0 18px;padding:10px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc}.fp-fig img{display:block;max-width:100%;height:auto;border-radius:4px;background:#fff}.fp-fig figcaption{margin-top:6px;font-size:11.5px;color:#64748b;font-family:monospace}</style></head><body><h1>${esc(title)}</h1>${renderSection(true)}</body></html>`
     return {
       title,
       publish_rev: revNo,
-      space_key: 'SOCFP',
-      parent_page_id: '102030',
+      space_key: cfg.space_key || 'SOCFP',
+      parent_page_id: cfg.parent_page_id || '102030',
       attachment_count: atts.length,
       total_attachment_bytes: atts.reduce((s, a) => s + a.byte_length, 0),
       attachments: atts,
-      storage_xhtml: `<p><strong>${title}</strong></p>`,
-      standalone_html: `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body><h1>${title}</h1><p>합성 데모 내보내기 문서입니다.</p></body></html>`,
+      storage_xhtml,
+      standalone_html,
     } as T
   }
 
   const pubMatch = /^\/versions\/([^/]+)\/confluence-publish$/.exec(path)
   if (pubMatch && body) {
     const vid = pubMatch[1]
+    if (body.live_review) {
+      demoState.reviews[vid] = body.live_review as FloorplanVersionDetail['review']
+    }
     const list = demoState.publishes[vid] || []
     const revNo = list.length + 1
+    const rawSnaps = Array.isArray(body.captured_snapshots) ? body.captured_snapshots : []
+    const attCount = rawSnaps.length + (body.include_overview !== false ? 1 : 0) + (body.include_bist !== false ? 1 : 0)
     const entry = {
       id: `pub-${revNo}`,
       publish_rev: revNo,
@@ -1002,8 +1212,8 @@ export async function floorplanRequest<T>(
       parent_page_id: '102030',
       page_id: String(900100 + revNo),
       page_url: `https://confluence.example/pages/viewpage.action?pageId=${900100 + revNo}`,
-      attachment_count: 2,
-      total_attachment_bytes: 117200,
+      attachment_count: attCount,
+      total_attachment_bytes: 117200 + rawSnaps.length * 95000,
       created_at: new Date().toISOString(),
     }
     demoState.publishes[vid] = [entry, ...list]

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type MutableRefObject, type ReactNode } from 'react'
 import { DropdownMenu } from 'radix-ui'
 import {
   AlignCenterHorizontal,
@@ -42,6 +42,7 @@ import {
   orientedSize,
   pin1Offset,
   rotateOrient90,
+  type CapturedCanvasSnapshot,
   type DatapathFlow,
   type EffectiveMacroBox,
   type FloorplanScene,
@@ -63,10 +64,17 @@ import { isMemory, memoryGroupStats, UNGROUPED_LABEL, type ColorBy, type MemoryG
 
 export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
 
+export type CanvasCaptureFn = (opts?: {
+  filename?: string
+  caption?: string
+  checklistItemId?: string | null
+}) => Promise<CapturedCanvasSnapshot | null>
+
 interface FloorplanCanvasProps {
   scene: FloorplanScene
   compareScene: FloorplanScene | null
   cellPackStore?: CellPackStore | null
+  captureRef?: MutableRefObject<CanvasCaptureFn | null>
   tool: CanvasTool
   onToolChange: (tool: CanvasTool) => void
   selectedInst: string
@@ -245,6 +253,7 @@ export function FloorplanCanvas({
   scene,
   compareScene,
   cellPackStore = null,
+  captureRef,
   tool,
   onToolChange,
   selectedInst,
@@ -656,6 +665,192 @@ export function FloorplanCanvas({
 
     return { items, hiddenCount }
   }, [cellPackStore, cellLabelMode, cellLegendItems, k, vbX, vbY, stageSize.w, stageSize.h, activeFocusModule, hoveredModule, selectedModule])
+
+  // Expose live high-DPI canvas snapshot capture (SVG + WebGL2 Cell View + Hard Macro colors + labels)
+  const captureFnRef = useRef<CanvasCaptureFn>(async () => null)
+  captureFnRef.current = async opts => {
+    const svg = svgRef.current
+    const stage = stageRef.current
+    if (!svg || !stage) return null
+    const srcW = Math.max(1, stageSize.w)
+    const srcH = Math.max(1, stageSize.h)
+    const maxOutW = 1600
+    const scale = Math.min(2, maxOutW / srcW)
+    const outW = Math.max(1, Math.round(srcW * scale))
+    const legendRows = moduleLayers.length > 0 ? Math.min(2, Math.ceil(moduleLayers.length / 6)) : 0
+    const footerH = legendRows > 0 ? Math.round((legendRows * 22 + 12) * scale) : 0
+    const outH = Math.max(1, Math.round(srcH * scale)) + footerH
+
+    const cs = getComputedStyle(stage)
+    const cssVarNames = [
+      '--fp-paper', '--fp-die', '--fp-die-line', '--fp-grid-minor', '--fp-grid-major',
+      '--fp-halo', '--fp-ghost', '--fp-region', '--fp-danger', '--fp-warn', '--fp-locked',
+      '--fp-changed', '--fp-select', '--fp-sram-fill', '--fp-sram-line', '--fp-ip-fill',
+      '--fp-ip-line', '--fp-macro-fill', '--fp-macro-line', '--fp-subblock-fill',
+      '--fp-subblock-line', '--fp-pin-io', '--fp-pin-in', '--fp-pin-out',
+      '--ink', '--text-secondary', '--text-muted', '--success', '--surface', '--line',
+    ]
+    const varDecls = cssVarNames
+      .map(v => `${v}:${cs.getPropertyValue(v).trim() || '#64748b'};`)
+      .join('')
+    const inlineSvgCss = `:root{${varDecls}}
+      .fp-die-fill{fill:var(--fp-die);} .fp-die-line{fill:none;stroke:var(--fp-die-line);}
+      .fp-grid-minor{fill:none;stroke:var(--fp-grid-minor);} .fp-grid-major{fill:none;stroke:var(--fp-grid-major);}
+      .fp-density{fill:#2563eb;fill-opacity:.14;} .fp-hatch-danger{stroke:var(--fp-danger);stroke-opacity:.55;}
+      .fp-hatch-warn{stroke:var(--fp-warn);stroke-opacity:.5;}
+      .fp-die-title{font-family:sans-serif;font-size:13px;font-weight:700;fill:var(--ink);}
+      .fp-die-sub{font-family:monospace;font-weight:500;fill:var(--text-muted);}
+      .fp-coord{font-family:monospace;font-size:11px;fill:var(--text-muted);}
+      .fp-halo{fill:none;stroke:var(--fp-halo);} .fp-ghost{fill:none;stroke:var(--fp-ghost);}
+      .fp-region{fill:var(--fp-region);fill-opacity:.06;stroke:var(--fp-region);}
+      .fp-blockage{stroke:var(--fp-danger);} .fp-soft-blockage{stroke:var(--fp-warn);}
+      .fp-region-label,.fp-bist-label,.fp-pin-label,.fp-waypoint-label{font-family:monospace;font-size:11px;font-weight:600;paint-order:stroke;stroke:var(--fp-die);stroke-width:3px;stroke-linejoin:round;}
+      .fp-region-label{fill:var(--fp-region);} .fp-region-label.is-danger{fill:var(--fp-danger);} .fp-region-label.is-warn{fill:var(--fp-warn);}
+      .fp-macro-name{font-family:monospace;font-size:11.5px;font-weight:600;fill:var(--ink);}
+      .fp-macro-master{font-family:monospace;font-size:10.5px;fill:var(--text-muted);}
+      .fp-io-pin polygon{fill:var(--fp-pin-io);} .fp-io-pin.dir-input polygon{fill:var(--fp-pin-in);} .fp-io-pin.dir-output polygon{fill:var(--fp-pin-out);}
+      .fp-pin-label,.fp-waypoint-label{fill:var(--text-secondary);}
+      .fp-waypoint{fill:var(--fp-die);stroke-width:1.75;}
+      .fp-review-pin path{stroke:var(--fp-die);stroke-width:1.5;} .fp-review-pin text{font-family:sans-serif;font-size:11px;font-weight:700;fill:var(--fp-die);}
+      .fp-review-pin.sev-action path{fill:var(--fp-danger);} .fp-review-pin.sev-warn path{fill:var(--fp-warn);} .fp-review-pin.sev-pass path{fill:var(--success);} .fp-review-pin.sev-resolved path{fill:var(--fp-ghost);}
+      .fp-mod-marker circle{fill:currentColor;stroke:var(--fp-die);stroke-width:1.5;}
+      .fp-mod-marker text{font-family:monospace;font-size:11.5px;font-weight:600;fill:currentColor;paint-order:stroke;stroke:var(--fp-die);stroke-width:3px;stroke-linejoin:round;}
+      .fp-selection>rect{fill:none;stroke:var(--fp-select);} .fp-handle{fill:var(--fp-die);stroke:var(--fp-select);stroke-width:1.25;}
+      .fp-lock-badge>rect:first-child{fill:var(--fp-locked);} .fp-lock-badge path{fill:none;stroke:var(--fp-die);stroke-width:1.4;} .fp-lock-badge .fp-lock-body{fill:var(--fp-die);}`
+
+    const clone = svg.cloneNode(true) as SVGSVGElement
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+    clone.setAttribute('width', String(srcW))
+    clone.setAttribute('height', String(srcH))
+    const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style')
+    styleEl.textContent = inlineSvgCss
+    clone.insertBefore(styleEl, clone.firstChild)
+
+    const svgBlob = new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml;charset=utf-8' })
+    const svgUrl = URL.createObjectURL(svgBlob)
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image()
+        el.onload = () => resolve(el)
+        el.onerror = () => reject(new Error('Failed to rasterize floorplan SVG'))
+        el.src = svgUrl
+      })
+      const out = document.createElement('canvas')
+      out.width = outW
+      out.height = outH
+      const ctx = out.getContext('2d')
+      if (!ctx) return null
+
+      const paper = cs.getPropertyValue('--fp-paper').trim() || '#f8fafc'
+      const stageOutH = outH - footerH
+      ctx.fillStyle = paper
+      ctx.fillRect(0, 0, outW, outH)
+      ctx.drawImage(img, 0, 0, outW, stageOutH)
+
+      const cellCanvas = cellPackStore ? cellGlCanvasRef.current : detailCanvasRef.current
+      if (cellCanvas && cellCanvas.width > 0 && cellCanvas.height > 0) {
+        ctx.drawImage(cellCanvas, 0, 0, outW, stageOutH)
+      }
+
+      // Draw crisp direct-on-core Instance labels on top of captured cell view
+      if (cellPackStore && cellLabelLayout.items.length > 0) {
+        ctx.save()
+        ctx.scale(scale, scale)
+        ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
+        ctx.textBaseline = 'middle'
+        for (const it of cellLabelLayout.items) {
+          ctx.save()
+          ctx.globalAlpha = it.dimmed ? 0.25 : 1
+          const pillH = 20
+          const textW = ctx.measureText(it.label).width
+          const pillW = Math.min(it.focused ? 260 : 168, Math.max(46, textW + 24))
+          if (it.compact) {
+            ctx.beginPath()
+            ctx.arc(it.ax, it.ay, 3.5, 0, Math.PI * 2)
+            ctx.fillStyle = it.layer.color
+            ctx.fill()
+            ctx.lineWidth = 1.5
+            ctx.strokeStyle = '#ffffff'
+            ctx.stroke()
+          }
+          ctx.fillStyle = 'rgba(255,255,255,0.94)'
+          ctx.strokeStyle = it.focused ? it.layer.color : '#cbd5e1'
+          ctx.lineWidth = it.focused ? 1.5 : 1
+          ctx.beginPath()
+          if (typeof ctx.roundRect === 'function') ctx.roundRect(it.px, it.py, pillW, pillH, 4)
+          else ctx.rect(it.px, it.py, pillW, pillH)
+          ctx.fill()
+          ctx.stroke()
+          ctx.fillStyle = it.layer.color
+          ctx.fillRect(it.px, it.py, 3, pillH)
+          ctx.beginPath()
+          ctx.arc(it.px + 9, it.py + pillH / 2, 3, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.fillStyle = '#0f172a'
+          ctx.fillText(it.label, it.px + 16, it.py + pillH / 2 + 0.5, pillW - 22)
+          ctx.restore()
+        }
+        ctx.restore()
+      }
+
+      // Draw clean color legend strip at bottom when Instance coloring is active
+      if (footerH > 0) {
+        ctx.save()
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, stageOutH, outW, footerH)
+        ctx.fillStyle = '#e2e8f0'
+        ctx.fillRect(0, stageOutH, outW, 1)
+        ctx.scale(scale, scale)
+        ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
+        ctx.textBaseline = 'middle'
+        let cx = 12
+        let cy = srcH + 16
+        const maxPerRow = Math.min(moduleLayers.length, 12)
+        for (let i = 0; i < maxPerRow; i++) {
+          const l = moduleLayers[i]
+          const label = l.path.length > 26 ? `…${l.path.slice(-24)}` : l.path
+          const itemW = ctx.measureText(label).width + 24
+          if (cx + itemW > srcW - 12) {
+            cx = 12
+            cy += 22
+            if (cy > srcH + footerH / scale - 6) break
+          }
+          ctx.fillStyle = l.color
+          ctx.fillRect(cx, cy - 4, 8, 8)
+          ctx.fillStyle = '#334155'
+          ctx.fillText(label, cx + 12, cy)
+          cx += itemW + 8
+        }
+        ctx.restore()
+      }
+
+      const dataUrl = out.toDataURL('image/png')
+      const b64 = dataUrl.split(',', 2)[1] || ''
+      const byteLength = Math.floor((b64.length * 3) / 4)
+      const modeDesc = moduleLayers.length > 0
+        ? `셀 뷰 · Instance ${moduleLayers.length}개 색칠 (${Math.round(view.zoom * 100)}%)`
+        : `${colorBy === 'bist' ? 'BIST' : colorBy === 'memgroup' ? 'Data Memory 그룹' : '기본 배치'} (${Math.round(view.zoom * 100)}%)`
+      return {
+        id: `cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        filename: opts?.filename || `fp_live_view_${Date.now().toString(36)}.png`,
+        caption: opts?.caption || `${scene.design_name} ${scene.fp_ver} — ${modeDesc}`,
+        mime_type: 'image/png',
+        content_base64: b64,
+        data_url: dataUrl,
+        byte_length: byteLength,
+        checklist_item_id: opts?.checklistItemId ?? null,
+        captured_at: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+      }
+    } finally {
+      URL.revokeObjectURL(svgUrl)
+    }
+  }
+
+  useEffect(() => {
+    if (!captureRef) return
+    captureRef.current = opts => captureFnRef.current(opts)
+    return () => { captureRef.current = null }
+  }, [captureRef])
 
   useEffect(() => {
     return () => {

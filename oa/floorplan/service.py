@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+import re
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -46,19 +47,21 @@ from oa.integration.corporate_confluence import create_confluence_publisher
 KST = timezone(timedelta(hours=9))
 
 DEFAULT_TOP_CHECKLIST: list[dict[str, Any]] = [
-    {"id": "top_subblock_aspect", "title": "Sub-block 위치 · 크기 · 종횡비 적정성", "description": "각 Sub-block 경계와 Aspect Ratio, 인접 블록 배치가 아키텍처 의도와 일치하는지 확인", "active": True},
-    {"id": "top_hard_ip", "title": "Hard IP / PHY / PLL 배치 및 Keepout", "description": "아날로그/고속 IP 위치, Bump/IO 거리 및 주변 노이즈 격리 확인", "active": True},
-    {"id": "top_channel_feedthru", "title": "블록 간 라우팅 채널 · Feedthrough 여유", "description": "협소 채널 구간 및 상위 글로벌 버스 통과 경로 병목 여부 확인", "active": True},
-    {"id": "top_pin_align", "title": "Sub-block 포트 / TOP IO 정렬", "description": "인접 블록 간 인터페이스 핀 대면 정렬 및 우회 배선 유무 확인", "active": True},
-    {"id": "top_area_lvt", "title": "TOP · Sub-block Area 및 LVT 비율 균형", "description": "특정 블록의 과도한 면적 증가 또는 SLVT/LVT 편중 여부 확인", "active": True},
+    {"id": "top_subblock_aspect", "title": "TOP Die · Sub-block 위치 · 크기 · 종횡비(Aspect Ratio)", "description": "전체 Die 크기, 각 Sub-block 경계와 Aspect Ratio, 인접 블록 배치가 아키텍처 의도와 일치하는지 확인하고 근거를 작성합니다.", "active": True},
+    {"id": "top_hard_ip", "title": "Hard IP / PHY / PLL 배치 · Keepout · 노이즈 격리", "description": "아날로그/고속 IP 위치, Bump/IO 거리 및 주변 디지털 노이즈 격리·Keepout 여유를 확인합니다.", "active": True},
+    {"id": "top_channel_feedthru", "title": "블록 간 라우팅 채널 · Feedthrough 여유", "description": "협소 채널 구간 및 상위 글로벌 버스 Feedthrough 통과 경로 병목 여부를 확인합니다.", "active": True},
+    {"id": "top_pin_align", "title": "Sub-block 포트 · TOP IO 정렬 및 Data-path 흐름", "description": "인접 블록 간 인터페이스 핀 대면 정렬 및 블록 간 주요 Data-path 우회 배선 유무를 확인합니다.", "active": True},
+    {"id": "top_area_lvt", "title": "TOP · Sub-block Area · LVT 비율 · Drive 균형", "description": "특정 블록의 과도한 면적 증가, SLVT/LVT 편중 또는 고구동 셀 집중 여부를 확인합니다.", "active": True},
+    {"id": "top_delta_actions", "title": "이전 버전 대비 변경점 · 이월 이슈 및 후속 조치", "description": "이전 FP_VER 대비 주요 배치 변경점, 미해결 이월 이슈 해소 현황 및 차기 버전 요청 사항을 정리합니다.", "active": True},
 ]
 
 DEFAULT_SUBBLOCK_CHECKLIST: list[dict[str, Any]] = [
-    {"id": "sub_macro_halo", "title": "Memory / Macro 배치 · 방향(Pin-1) · Halo/Channel", "description": "SRAM 핀 방향이 채널을 향하는지, 매크로 간 스탠다드셀 채널 폭이 충분한지 확인", "active": True},
-    {"id": "sub_bist_cohesion", "title": "Memory BIST Group 응집도 검토", "description": "동일 BIST 그룹 메모리가 과도하게 분산되어 BIST 배선 혼잡을 유발하지 않는지 확인", "active": True},
-    {"id": "sub_datapath_flow", "title": "Data-path 흐름 정합성 (In → Logic → Memory → Out)", "description": "데이터 흐름 순서에 맞게 포트·연산 모듈·메모리가 배치되어 역류/꼬임이 없는지 확인", "active": True},
-    {"id": "sub_inst_locality", "title": "주요 Sub-instance 밀집도 및 물리 위치", "description": "핵심 하위 인스턴스가 의도한 구역에 응집되어 있는지 확인", "active": True},
-    {"id": "sub_metrics_health", "title": "Area · LVT Ratio · Drive Strength 분포 건전성", "description": "SRAM/CTS 비중, SLVT+LVT 비율, sub-1x 및 D4+/D8+ 구동 셀 분포 이상 유무 확인", "active": True},
+    {"id": "sub_macro_halo", "title": "Die 크기 · Hard Macro 배치 · Pin-1 방향 · Halo/Channel", "description": "SRAM/Hard IP 배치, Pin-1 방향의 채널 정렬, 매크로 간 스탠다드셀 채널·Halo 여유를 확인하고 근거를 작성합니다.", "active": True},
+    {"id": "sub_inst_locality", "title": "Instance별 물리 배치 · Std-cell 응집도 · 소속 Macro 정합성", "description": "셀 뷰(Instance 색칠)에서 주요 하위 모듈의 실제 셀 분포, 밀집도, 소속 Hard Macro와 로직 간 인접성을 확인하고 필요 시 도면을 캡처 첨부합니다.", "active": True},
+    {"id": "sub_bist_cohesion", "title": "Memory BIST Group · Data Memory 그룹 응집도", "description": "동일 BIST / Data Memory 그룹의 최대 이격 거리, 분산 경고 여부 및 메모리 그룹 변경 내역을 확인합니다.", "active": True},
+    {"id": "sub_datapath_flow", "title": "Data-path 흐름 및 IO Pin 정렬 (In → Logic → Memory → Out)", "description": "데이터 흐름 순서에 맞게 포트·연산 모듈·메모리가 배치되어 역류/우회/꼬임이 없는지 확인합니다.", "active": True},
+    {"id": "sub_metrics_health", "title": "Area · LVT Ratio · Drive Strength 지표 건전성", "description": "Total/Logic/SRAM/CTS 비중, SLVT+LVT 비율, sub-1x 및 D4+ 고구동 셀 분포 이상 유무를 확인합니다.", "active": True},
+    {"id": "sub_delta_actions", "title": "이전 버전 대비 변경점 · 이월 이슈 및 후속 조치", "description": "이전 FP_VER 대비 배치 변화, 미해결 이월 핀 해소 여부, Designer 배치 제안안 및 차기 버전 Action Item을 정리합니다.", "active": True},
 ]
 
 
@@ -80,8 +83,10 @@ class ChecklistVerdictInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     item_id: str = Field(min_length=1, max_length=80)
     title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=600)
     verdict: Literal["PENDING", "PASS", "WARN", "ACTION", "N/A"] = "PENDING"
-    comment: str = Field(default="", max_length=1000)
+    comment: str = Field(default="", max_length=2000)
+    include_in_export: bool = True
 
 
 class SaveFloorplanReviewInput(BaseModel):
@@ -119,14 +124,30 @@ class UploadWebAttachmentInput(BaseModel):
     content_base64: str = Field(min_length=4, max_length=24_000_000)
 
 
+class ConfluenceCapturedSnapshotInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    filename: str = Field(min_length=1, max_length=120)
+    caption: str = Field(default="", max_length=240)
+    mime_type: Literal["image/png", "image/webp"] = "image/png"
+    content_base64: str = Field(min_length=8, max_length=9_000_000)
+    checklist_item_id: str | None = Field(default=None, max_length=80)
+
+
 class ConfluencePublishOptionsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     include_overview: bool = True
     include_bist: bool = True
     include_datapath: bool = False
+    include_metrics: bool = True
+    include_memory_groups: bool = True
+    include_instances: bool = True
     proposal_id: UUID | None = None
     extra_artifact_ids: list[UUID] = Field(default_factory=list, max_length=10)
     title_suffix: str = Field(default="", max_length=80)
+    captured_snapshots: list[ConfluenceCapturedSnapshotInput] = Field(default_factory=list, max_length=12)
+    live_review: SaveFloorplanReviewInput | None = None
+    memory_groups_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
+    active_instances_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=60)
 
 
 def _artifact_table_exists(conn: Any, schema: str) -> bool:
@@ -725,8 +746,47 @@ def _build_confluence_package(
     suffix = f" · {opts.title_suffix.strip()}" if opts.title_suffix.strip() else ""
     title = f"[{proj_name}][{blk_name}] Floorplan Review - {p['fp_ver']}{suffix} (Rev.{publish_rev} · {now_kst})"
 
-    rev_rows = service.db.records(conn, "fp_review", parent_id=fp_row["id"], latest=True, limit=1)
-    rev_payload = rev_rows[0]["payload"] if rev_rows else {}
+    if opts.live_review is not None:
+        rev_payload = opts.live_review.model_dump(mode="python")
+    else:
+        rev_rows = service.db.records(conn, "fp_review", parent_id=fp_row["id"], latest=True, limit=1)
+        rev_payload = rev_rows[0]["payload"] if rev_rows else {}
+
+    # Merge project checklist template with current review verdicts so all active Confluence review items are present
+    tpl_all = _load_checklist_template(service, conn, fp_row["project_id"])
+    tpl_items = [x for x in (tpl_all["top_items"] if is_top else tpl_all["subblock_items"]) if x.get("active", True)]
+    verdict_by_id = {
+        str(row.get("item_id") or ""): dict(row)
+        for row in (rev_payload.get("checklist") or [])
+        if row.get("item_id")
+    }
+    merged_checklist: list[dict[str, Any]] = []
+    seen_item_ids: set[str] = set()
+    for tpl_item in tpl_items:
+        iid = str(tpl_item["id"])
+        seen_item_ids.add(iid)
+        cur = verdict_by_id.get(iid) or {}
+        merged_checklist.append({
+            "item_id": iid,
+            "title": cur.get("title") or tpl_item.get("title") or iid,
+            "description": cur.get("description") or tpl_item.get("description") or "",
+            "verdict": cur.get("verdict") or "PENDING",
+            "comment": cur.get("comment") or "",
+            "include_in_export": cur.get("include_in_export", True),
+        })
+    for row in rev_payload.get("checklist") or []:
+        iid = str(row.get("item_id") or "")
+        if iid and iid not in seen_item_ids:
+            seen_item_ids.add(iid)
+            merged_checklist.append({
+                "item_id": iid,
+                "title": row.get("title") or iid,
+                "description": row.get("description") or "",
+                "verdict": row.get("verdict") or "PENDING",
+                "comment": row.get("comment") or "",
+                "include_in_export": row.get("include_in_export", True),
+            })
+
     pins_models = [ReviewPin.model_validate(pin) for pin in (rev_payload.get("review_pins") or [])]
     dp_models = [DatapathFlow.model_validate(dp) for dp in (rev_payload.get("datapaths") or [])]
 
@@ -739,30 +799,72 @@ def _build_confluence_package(
 
     attachments: list[ConfluenceAttachment] = []
     attachment_specs: list[tuple[str, str]] = []
+    checklist_attachments: dict[str, list[tuple[str, str]]] = {}
     inline_svgs: list[tuple[str, str]] = []
+    used_filenames: set[str] = set()
 
+    def _unique_fname(raw_name: str, default_ext: str = ".png") -> str:
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", (raw_name or "").strip()).strip("._") or f"snapshot{default_ext}"
+        if "." not in safe:
+            safe += default_ext
+        cand = safe
+        seq = 2
+        while cand in used_filenames:
+            stem, ext = safe.rsplit(".", 1)
+            cand = f"{stem}_{seq}.{ext}"
+            seq += 1
+        used_filenames.add(cand)
+        return cand
+
+    # Live browser canvas captures (WebGL2 cell view + Hard Macro colors + direct labels, or per-checklist captures)
+    for snap in opts.captured_snapshots:
+        try:
+            raw_bytes = base64.b64decode(snap.content_base64, validate=True)
+        except Exception as exc:
+            raise DomainError("Invalid captured snapshot base64 payload.", code="invalid_image", status_code=422) from exc
+        reject_raw_def_or_lef(raw_bytes, snap.filename)
+        if not raw_bytes or len(raw_bytes) > 6 * 1024 * 1024:
+            raise DomainError("Captured snapshot exceeds 6 MiB safety limit.", code="file_too_large", status_code=413)
+        ext = ".webp" if snap.mime_type == "image/webp" else ".png"
+        fname = _unique_fname(snap.filename, ext)
+        cap = snap.caption.strip() or "실시간 도면 캡처"
+        attachments.append(ConfluenceAttachment(fname, snap.mime_type, raw_bytes, cap))
+        if snap.checklist_item_id:
+            checklist_attachments.setdefault(snap.checklist_item_id, []).append((fname, cap))
+        else:
+            attachment_specs.append((fname, cap))
+
+    scene_stats: dict[str, Any] | None = p.get("stats") or None
+    scene_bist = p.get("bist_summary") or []
     table_ready = _artifact_table_exists(conn, schema)
     if p.get("master_artifact_id") and (table_ready or is_temp_fallback_enabled()):  # [TEMP_ARTIFACT_FALLBACK]
         scene = _load_master_scene(conn, schema, fp_row)
+        scene_stats = scene.stats or scene_stats
+        if not scene_bist and scene.bist_summary:
+            scene_bist = [b.model_dump(mode="python") for b in scene.bist_summary]
         if opts.include_overview:
             png = render_scene_png(scene, mode="overview", review_pins=pins_models)
-            attachments.append(ConfluenceAttachment("fp_01_overview.png", "image/png", png, "Floorplan Overview"))
-            attachment_specs.append(("fp_01_overview.png", f"기본 Floorplan 배치 및 리뷰 핀 ({p['fp_ver']})"))
+            fn = _unique_fname("fp_01_overview.png")
+            attachments.append(ConfluenceAttachment(fn, "image/png", png, "Floorplan Overview"))
+            attachment_specs.append((fn, f"기본 Floorplan 배치 및 리뷰 핀 ({p['fp_ver']})"))
             inline_svgs.append((f"기본 Floorplan 배치 ({p['fp_ver']})", render_scene_svg(scene, mode="overview", review_pins=pins_models).decode("utf-8")))
         if opts.include_bist and scene.bist_summary:
             png = render_scene_png(scene, mode="bist")
-            attachments.append(ConfluenceAttachment("fp_02_bist_groups.png", "image/png", png, "Memory BIST Groups"))
-            attachment_specs.append(("fp_02_bist_groups.png", "Memory BIST Group 색상 분포"))
+            fn = _unique_fname("fp_02_bist_groups.png")
+            attachments.append(ConfluenceAttachment(fn, "image/png", png, "Memory BIST Groups"))
+            attachment_specs.append((fn, "Memory BIST Group 색상 분포"))
             inline_svgs.append(("Memory BIST Group 분포", render_scene_svg(scene, mode="bist").decode("utf-8")))
         if opts.include_datapath and dp_models:
             png = render_scene_png(scene, mode="overview", datapaths=dp_models)
-            attachments.append(ConfluenceAttachment("fp_03_datapath.png", "image/png", png, "Data-path Flow"))
-            attachment_specs.append(("fp_03_datapath.png", "Data-path 흐름 검토"))
+            fn = _unique_fname("fp_03_datapath.png")
+            attachments.append(ConfluenceAttachment(fn, "image/png", png, "Data-path Flow"))
+            attachment_specs.append((fn, "Data-path 흐름 검토"))
             inline_svgs.append(("Data-path 흐름 검토", render_scene_svg(scene, mode="overview", datapaths=dp_models).decode("utf-8")))
         if prop_overrides and prop_summary:
             png = render_scene_png(scene, mode="bist" if scene.bist_summary else "overview", placement_overrides=prop_overrides)
-            attachments.append(ConfluenceAttachment("fp_04_designer_proposal.png", "image/png", png, "Designer Proposal"))
-            attachment_specs.append(("fp_04_designer_proposal.png", f"Designer 제안 배치안: {prop_summary.get('title')}"))
+            fn = _unique_fname("fp_04_designer_proposal.png")
+            attachments.append(ConfluenceAttachment(fn, "image/png", png, "Designer Proposal"))
+            attachment_specs.append((fn, f"Designer 제안 배치안: {prop_summary.get('title')}"))
             inline_svgs.append((f"Designer 제안 배치안: {prop_summary.get('title')}", render_scene_svg(scene, mode="overview", placement_overrides=prop_overrides).decode("utf-8")))
 
     if opts.extra_artifact_ids and (table_ready or is_temp_fallback_enabled()):  # [TEMP_ARTIFACT_FALLBACK]
@@ -783,20 +885,27 @@ def _build_confluence_package(
                     arow = t_extra
             if arow and not str(arow.get("view_name") or "").startswith("cell_pack:"):
                 ext = ".png" if arow["mime_type"] == "image/png" else (".webp" if arow["mime_type"] == "image/webp" else ".jpg")
-                fname = f"fp_extra_{idx:02d}{ext}"
+                fname = _unique_fname(f"fp_extra_{idx:02d}{ext}", ext)
                 cap = arow["title"] or arow["view_name"] or fname
                 attachments.append(ConfluenceAttachment(fname, arow["mime_type"], bytes(arow["artifact_bytes"]), cap))
                 attachment_specs.append((fname, f"보조 뷰: {cap}"))
 
     # Metrics from linked Area CSV
-    upload_row = None
-    if p.get("linked_area_upload_id"):
-        try:
-            upload_row = service.db.upload(conn, UUID(str(p["linked_area_upload_id"])))
-        except Exception:
-            upload_row = None
-    metrics_full = _extract_upload_metrics(service, conn, upload_row)
-    root_metrics = metrics_full["root"] if metrics_full else None
+    root_metrics = None
+    metrics_instances = None
+    if opts.include_metrics:
+        upload_row = None
+        if p.get("linked_area_upload_id"):
+            try:
+                upload_row = service.db.upload(conn, UUID(str(p["linked_area_upload_id"])))
+            except Exception:
+                upload_row = None
+        if upload_row is None:
+            fallback_ups = service.db.uploads(conn, project_id=fp_row["project_id"], block_id=fp_row["block_id"], state="ready", limit=1)
+            upload_row = fallback_ups[0] if fallback_ups else None
+        metrics_full = _extract_upload_metrics(service, conn, upload_row)
+        root_metrics = metrics_full["root"] if metrics_full else None
+        metrics_instances = metrics_full["instances"] if metrics_full else None
 
     dashboard_url = getattr(getattr(service.db, "settings", None), "dashboard_url", None)
     dash_link = f"{dashboard_url.rstrip('/')}/?page=floorplan" if dashboard_url else None
@@ -815,13 +924,24 @@ def _build_confluence_package(
         publish_rev=publish_rev,
         dashboard_link=dash_link,
         metrics=root_metrics,
-        checklist_rows=rev_payload.get("checklist") or [],
+        metrics_instances=metrics_instances,
+        scene_stats=scene_stats,
+        checklist_rows=merged_checklist,
+        checklist_attachments=checklist_attachments,
         review_pins=rev_payload.get("review_pins") or [],
-        bist_summary=p.get("bist_summary") or [],
+        bist_summary=scene_bist if opts.include_bist else [],
+        memory_groups=opts.memory_groups_summary if opts.include_memory_groups else [],
+        active_instances=opts.active_instances_summary if opts.include_instances else [],
         proposal_summary=prop_summary,
         attachment_specs=attachment_specs,
     )
-    standalone_html = build_standalone_review_html(title=title, body_xhtml=xhtml, inline_svgs=inline_svgs)
+    inline_images = {att.filename: (att.mime_type, att.content_bytes) for att in attachments}
+    standalone_html = build_standalone_review_html(
+        title=title,
+        body_xhtml=xhtml,
+        inline_svgs=inline_svgs,
+        inline_images=inline_images,
+    )
     return {
         "title": title,
         "publish_rev": publish_rev,
@@ -862,6 +982,9 @@ def execute_confluence_publish(
     actor_user_id: str,
     reviewer: str,
 ) -> dict[str, Any]:
+    if opts.live_review is not None:
+        save_review(service, fp_version_id, opts.live_review, actor_user_id)
+
     with service.db.connect() as conn:
         fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
         proj = service.db.record(conn, fp_row["project_id"], kind="project")
