@@ -32,10 +32,11 @@ import type { ModuleLayer } from './moduleContours'
 import type { CellPackStore, CellTreeNode } from './cellPack'
 import {
   CTS_DEPTH_PALETTE,
+  CTS_SINK_FLAG_OUT_OF_BOUND,
   type CtsColorMode,
   type CtsPackStore,
   type CtsRouteColorMode,
-  type CtsSinkDisplayMode,
+  type CtsSinkRecord,
   type CtsViewState,
   clockColorHex,
   depthColorHex,
@@ -61,6 +62,7 @@ interface FloorplanInspectorProps {
   onCtsViewChange?: (next: CtsViewState) => void
   ctsDockOpen?: boolean
   onToggleCtsDock?: () => void
+  onFocusCtsPoint?: (xUm: number, yUm: number) => void
   onToggleAllInstances?: () => void
   isTop: boolean
   selectedInst: string
@@ -136,7 +138,6 @@ function summarizeViewConfig(v: ChecklistViewConfig): string {
       bound: 'Bound 이탈',
     }
     parts.push(`CTS ${modeMap[v.cts.colorBy] || v.cts.colorBy}`)
-    parts.push((v.cts.sinkDisplay || 'contour') === 'contour' ? '영역 윤곽선' : '개별 셀')
     if (v.cts.showTrunkRoutes || v.cts.showLeafRoutes) {
       parts.push(v.cts.routeColorBy === 'metal' ? 'Metal 배선' : 'Clock 배선')
     }
@@ -180,6 +181,7 @@ export function FloorplanInspector({
   onCtsViewChange,
   ctsDockOpen = false,
   onToggleCtsDock,
+  onFocusCtsPoint,
   onToggleAllInstances,
   isTop,
   selectedInst,
@@ -415,6 +417,31 @@ export function FloorplanInspector({
     setDpName('')
     setDpSequence([])
   }
+
+  const topCriticalSinks = useMemo<CtsSinkRecord[]>(() => {
+    if (!ctsPackStore) return []
+    const s = ctsPackStore.sinks
+    const activeClk = ctsView?.clockId ?? null
+    const idxs: number[] = []
+    for (let i = 0; i < s.count; i++) {
+      if (activeClk !== null && s.clockId[i] !== activeClk) continue
+      idxs.push(i)
+    }
+    idxs.sort((a, b) => {
+      const oa = (s.flags[a] & CTS_SINK_FLAG_OUT_OF_BOUND) ? 1 : 0
+      const ob = (s.flags[b] & CTS_SINK_FLAG_OUT_OF_BOUND) ? 1 : 0
+      if (oa !== ob) return ob - oa
+      const aa = Number.isFinite(s.arrivalPs[a]) ? s.arrivalPs[a] : -1e9
+      const ab = Number.isFinite(s.arrivalPs[b]) ? s.arrivalPs[b] : -1e9
+      return ab - aa
+    })
+    const out: CtsSinkRecord[] = []
+    for (let k = 0; k < Math.min(8, idxs.length); k++) {
+      const rec = ctsPackStore.getSinkRecord(idxs[k])
+      if (rec) out.push(rec)
+    }
+    return out
+  }, [ctsPackStore, ctsView?.clockId])
 
   const activeItems = checklistTemplate.filter(i => i.active)
   const vth = activeMetricSlice.slice?.vth || {}
@@ -965,7 +992,7 @@ export function FloorplanInspector({
                     </button>
                     {onToggleCtsDock && (
                       <Button size="sm" variant="outline" onClick={onToggleCtsDock}>
-                        {ctsDockOpen ? '도크 닫기' : 'Tree · 히스토그램'}
+                        {ctsDockOpen ? 'Sink Pins 닫기' : 'Sink Pins 창'}
                       </Button>
                     )}
                   </div>
@@ -1019,25 +1046,8 @@ export function FloorplanInspector({
               </section>
 
               <section className="fp-card">
-                <h4>Sink 윤곽선 · 표시 설정</h4>
-                <div className="fp-cts-ctrl-label">Sink 표시 방식</div>
-                <div className="fp-cts-mode-grid is-2" role="group" aria-label="Sink 표시 방식">
-                  {([
-                    ['contour', '영역 윤곽선 (심플)'],
-                    ['cell_outline', '개별 셀 윤곽선'],
-                  ] as [CtsSinkDisplayMode, string][]).map(([mode, lbl]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={(ctsView.sinkDisplay || 'contour') === mode ? 'is-active' : undefined}
-                      onClick={() => onCtsViewChange({ ...ctsView, enabled: true, sinkDisplay: mode, showSinks: true })}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="fp-cts-ctrl-label">Sink 컬러 기준</div>
+                <h4>Sink 셀 윤곽선 · 표시 설정</h4>
+                <div className="fp-cts-ctrl-label">Sink 셀 컬러 기준</div>
                 <div className="fp-cts-mode-grid" role="group" aria-label="CTS 컬러링 기준">
                   {([
                     ['depth', 'Depth별'],
@@ -1123,6 +1133,45 @@ export function FloorplanInspector({
                   ))}
                 </div>
               </section>
+
+              {topCriticalSinks.length > 0 && (
+                <section className="fp-card">
+                  <div className="fp-card-head">
+                    <h4>주요 Sink Pins (이탈 · 최대 지연)</h4>
+                    {onToggleCtsDock && (
+                      <button type="button" className="fp-link-btn" onClick={onToggleCtsDock}>
+                        전체 {ctsPackStore.index.totals.sink_count.toLocaleString()}개 창 열기
+                      </button>
+                    )}
+                  </div>
+                  <div className="fp-cts-macro-list">
+                    {topCriticalSinks.map(sk => {
+                      const isSel = ctsView.selectedSinkIdx === sk.sinkIdx
+                      return (
+                        <button
+                          key={sk.sinkIdx}
+                          type="button"
+                          className={`fp-cts-macro-row${isSel ? ' is-active' : ''}`}
+                          onClick={() => {
+                            onCtsViewChange({ ...ctsView, enabled: true, showSinks: true, selectedSinkIdx: sk.sinkIdx })
+                            onFocusCtsPoint?.(sk.xUm, sk.yUm)
+                          }}
+                        >
+                          <span>
+                            <code>{sk.label}</code>
+                            {sk.outOfBound && <span className="fp-cts-oob-tag">이탈</span>}
+                          </span>
+                          <span>
+                            L{sk.depth}
+                            {sk.arrivalPs !== null ? ` · ${sk.arrivalPs}ps` : ''}
+                            {sk.skewPs !== null ? ` (${sk.skewPs >= 0 ? '+' : ''}${sk.skewPs})` : ''}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
 
               <section className="fp-card">
                 <div className="fp-card-head">

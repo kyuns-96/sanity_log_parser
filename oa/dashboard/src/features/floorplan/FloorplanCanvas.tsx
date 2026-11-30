@@ -74,7 +74,7 @@ import {
   depthColorHex,
   metalColorHex,
 } from './ctsPack'
-import { CtsOverlayRenderer, computeCtsSinkContours, resolveCtsSinkColorHex } from './ctsGl'
+import { CtsOverlayRenderer, resolveCtsSinkColorHex } from './ctsGl'
 import { isMemory, memoryGroupStats, UNGROUPED_LABEL, type ColorBy, type MemoryGrouping } from './memoryGroups'
 
 export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
@@ -119,8 +119,12 @@ interface FloorplanCanvasProps {
   ctsView?: CtsViewState
   onCtsViewChange?: (next: CtsViewState) => void
   ctsDockOpen?: boolean
-  onToggleCtsDock?: () => void
+  ctsDockTab?: 'sinks' | 'tree'
+  onToggleCtsDock?: (tab?: 'sinks' | 'tree') => void
+  onOpenCtsDockTab?: (tab: 'sinks' | 'tree') => void
   ctsHoveredNodeId?: number | null
+  ctsHoveredSinkIdx?: number | null
+  onCtsHoverSink?: (sinkIdx: number | null) => void
   bottomDock?: ReactNode
   canvasHandleRef?: MutableRefObject<CanvasHandle | null>
   onViewStateChange?: (state: CanvasViewState) => void
@@ -314,8 +318,12 @@ export function FloorplanCanvas({
   ctsView,
   onCtsViewChange,
   ctsDockOpen = false,
+  ctsDockTab = 'sinks',
   onToggleCtsDock,
+  onOpenCtsDockTab,
   ctsHoveredNodeId = null,
+  ctsHoveredSinkIdx = null,
+  onCtsHoverSink,
   bottomDock = null,
   canvasHandleRef,
   onViewStateChange,
@@ -377,6 +385,7 @@ export function FloorplanCanvas({
   const [stageSize, setStageSize] = useState({ w: 1000, h: 640 })
   const [stageHeight, setStageHeight] = useState(560)
   const [hoveredName, setHoveredName] = useState('')
+  const [sinkTipPos, setSinkTipPos] = useState<{ x: number; y: number } | null>(null)
   const [layers, setLayers] = useState<Record<LayerKey, boolean>>({
     density: true,
     halo: true,
@@ -1077,10 +1086,15 @@ export function FloorplanCanvas({
     return out
   }, [ctsPackStore, ctsView, ctsSubtreeNodeIds])
 
-  const ctsSinkContours = useMemo(() => {
-    if (!ctsPackStore || !ctsView?.enabled || (ctsView.sinkDisplay || 'contour') !== 'contour') return []
-    return computeCtsSinkContours(ctsPackStore, ctsView, scene.die_bbox, ctsSubtreeNodeIds)
-  }, [ctsPackStore, ctsView, scene.die_bbox, ctsSubtreeNodeIds])
+  const selectedSinkPath = useMemo(() => {
+    if (!ctsPackStore || !ctsView?.enabled || ctsView.selectedSinkIdx === null || ctsView.selectedSinkIdx === undefined) return []
+    return ctsPackStore.getSinkPathToRoot(ctsView.selectedSinkIdx)
+  }, [ctsPackStore, ctsView?.enabled, ctsView?.selectedSinkIdx])
+
+  const hoveredSinkRec = useMemo(() => {
+    if (!ctsPackStore || !ctsView?.enabled || ctsHoveredSinkIdx === null || ctsHoveredSinkIdx === undefined) return null
+    return ctsPackStore.getSinkRecord(ctsHoveredSinkIdx)
+  }, [ctsPackStore, ctsView?.enabled, ctsHoveredSinkIdx])
 
   useLayoutEffect(() => {
     const canvas = ctsGlCanvasRef.current
@@ -1103,8 +1117,9 @@ export function FloorplanCanvas({
       view: ctsView,
       subtreeNodeIds: ctsSubtreeNodeIds,
       hoveredNodeId: ctsHoveredNodeId,
+      hoveredSinkIdx: ctsHoveredSinkIdx,
     })
-  }, [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsHoveredNodeId, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom])
+  }, [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsHoveredNodeId, ctsHoveredSinkIdx, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom])
 
   // WebGL2 EDA std-cell renderer when `cellPackStore` is active
   useLayoutEffect(() => {
@@ -1403,7 +1418,21 @@ export function FloorplanCanvas({
     const [ux, uy] = clientToUm(e.clientX, e.clientY)
     if (readoutRef.current) readoutRef.current.textContent = `${ux.toFixed(1)}, ${uy.toFixed(1)}`
     const drag = dragRef.current
-    if (!drag) return
+    if (!drag) {
+      if (ctsActive && ctsPackStore && ctsView?.showSinks && tool === 'inspect' && !hoveredName) {
+        const hit = ctsPackStore.findNearestSink(ux, uy, Math.max(8, 12 * k), ctsView, ctsSubtreeNodeIds)
+        if (hit !== ctsHoveredSinkIdx) onCtsHoverSink?.(hit)
+        if (hit !== null && stageRef.current) {
+          const r = stageRef.current.getBoundingClientRect()
+          setSinkTipPos({ x: e.clientX - r.left, y: e.clientY - r.top })
+        } else if (sinkTipPos) {
+          setSinkTipPos(null)
+        }
+      } else if (sinkTipPos) {
+        setSinkTipPos(null)
+      }
+      return
+    }
     if (drag.kind === 'pan') {
       if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 3) drag.moved = true
       setView(prev => ({
@@ -1468,23 +1497,36 @@ export function FloorplanCanvas({
       if (drag.moved && clientX !== undefined && clientY !== undefined) finishMarquee(drag, clientX, clientY)
       else if (!drag.additive) clearSelection()
     } else if (drag.kind === 'pan' && !drag.moved && drag.clearOnClick) {
-      if (ctsPackStore && ctsView?.enabled && ctsView.showClockCells && onCtsViewChange && clientX !== undefined && clientY !== undefined) {
+      if (ctsPackStore && ctsView?.enabled && onCtsViewChange && clientX !== undefined && clientY !== undefined) {
         const [ux, uy] = clientToUm(clientX, clientY)
-        const hitRadius = Math.max(8, 12 * k)
-        let bestId: number | null = null
-        let bestDist = hitRadius
-        const nd = ctsPackStore.nodes
-        for (let i = 0; i < nd.count; i++) {
-          if (ctsView.clockId !== null && nd.clockId[i] !== ctsView.clockId) continue
-          const d = Math.hypot(nd.xUm[i] - ux, nd.yUm[i] - uy)
-          if (d < bestDist) {
-            bestDist = d
-            bestId = nd.nodeId[i]
+        if (ctsView.showSinks) {
+          const hitSink = ctsPackStore.findNearestSink(ux, uy, Math.max(8, 13 * k), ctsView, ctsSubtreeNodeIds)
+          if (hitSink !== null) {
+            onCtsViewChange({ ...ctsView, selectedSinkIdx: ctsView.selectedSinkIdx === hitSink ? null : hitSink })
+            if (ctsView.selectedSinkIdx !== hitSink) onOpenCtsDockTab?.('sinks')
+            return
           }
         }
-        if (bestId !== null) {
-          onCtsViewChange({ ...ctsView, selectedNodeId: ctsView.selectedNodeId === bestId ? null : bestId })
-          return
+        if (ctsView.showClockCells) {
+          const hitRadius = Math.max(8, 12 * k)
+          let bestId: number | null = null
+          let bestDist = hitRadius
+          const nd = ctsPackStore.nodes
+          for (let i = 0; i < nd.count; i++) {
+            if (ctsView.clockId !== null && nd.clockId[i] !== ctsView.clockId) continue
+            const d = Math.hypot(nd.xUm[i] - ux, nd.yUm[i] - uy)
+            if (d < bestDist) {
+              bestDist = d
+              bestId = nd.nodeId[i]
+            }
+          }
+          if (bestId !== null) {
+            onCtsViewChange({ ...ctsView, selectedNodeId: ctsView.selectedNodeId === bestId ? null : bestId })
+            return
+          }
+        }
+        if (ctsView.selectedSinkIdx !== null) {
+          onCtsViewChange({ ...ctsView, selectedSinkIdx: null })
         }
       }
       clearSelection()
@@ -1540,6 +1582,7 @@ export function FloorplanCanvas({
       if (selectedBistGroup) onSelectBistGroup?.('')
       if (ctsView?.enabled && onCtsViewChange && (
         ctsView.selectedNodeId !== null ||
+        ctsView.selectedSinkIdx !== null ||
         ctsView.selectedDepth !== null ||
         ctsView.selectedBoundId !== null ||
         ctsView.latencyRangePs !== null ||
@@ -1548,6 +1591,7 @@ export function FloorplanCanvas({
         onCtsViewChange({
           ...ctsView,
           selectedNodeId: null,
+          selectedSinkIdx: null,
           selectedDepth: null,
           selectedBoundId: null,
           latencyRangePs: null,
@@ -1861,15 +1905,27 @@ export function FloorplanCanvas({
               <span className="fp-menu-count">{ctsPackStore.index.totals.clock_count}</span>
             </button>
             {ctsView.enabled && onToggleCtsDock && (
-              <button
-                type="button"
-                className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen ? ' is-on' : ''}`}
-                aria-pressed={ctsDockOpen}
-                title="하단 Clock Tree Schematic · Latency/Skew 히스토그램 도크 열기/닫기"
-                onClick={onToggleCtsDock}
-              >
-                {ctsDockOpen ? '트리 도크 닫기' : '트리 · 히스토그램'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen && ctsDockTab === 'sinks' ? ' is-on' : ''}`}
+                  aria-pressed={ctsDockOpen && ctsDockTab === 'sinks'}
+                  title="Fusion Compiler 스타일 Sink Pins 테이블 · 클럭 경로 추적 창 열기/닫기"
+                  onClick={() => onToggleCtsDock('sinks')}
+                >
+                  Sink Pins
+                  <span className="fp-menu-count">{ctsPackStore.index.totals.sink_count.toLocaleString()}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen && ctsDockTab === 'tree' ? ' is-on' : ''}`}
+                  aria-pressed={ctsDockOpen && ctsDockTab === 'tree'}
+                  title="하단 Clock Tree Schematic · Latency/Skew 히스토그램 창 열기/닫기"
+                  onClick={() => onToggleCtsDock('tree')}
+                >
+                  트리 · 히스토그램
+                </button>
+              </>
             )}
           </div>
         )}
@@ -2033,6 +2089,8 @@ export function FloorplanCanvas({
           onMouseLeave={e => {
             stopDrag(e.clientX, e.clientY)
             setHoveredName('')
+            setSinkTipPos(null)
+            onCtsHoverSink?.(null)
             if (readoutRef.current) readoutRef.current.textContent = '—'
           }}
         >
@@ -2052,7 +2110,7 @@ export function FloorplanCanvas({
             <clipPath id={`${uid}-die`}>
               <polygon points={diePoints} />
             </clipPath>
-            {(moduleShapes.length > 0 || ctsSinkContours.length > 0) && (
+            {moduleShapes.length > 0 && (
               <mask id={`${uid}-cells`} maskUnits="userSpaceOnUse" x={vbX} y={vbY} width={vbW} height={vbH}>
                 <rect x={vbX} y={vbY} width={vbW} height={vbH} fill="white" />
                 {sandbox.effectiveMacros.map(m => {
@@ -2209,25 +2267,6 @@ export function FloorplanCanvas({
               </g>
             )
           })}
-
-          {/* CTS Sink Cluster Contours (crisp outer outlines masked cleanly around Hard Macros) */}
-          {ctsSinkContours.length > 0 && (
-            <g clipPath={`url(#${uid}-die)`} mask={`url(#${uid}-cells)`} pointerEvents="none">
-              {ctsSinkContours.map(layer => (
-                <path
-                  key={layer.key}
-                  d={layer.pathD}
-                  fillRule="evenodd"
-                  fill={layer.color}
-                  fillOpacity={layer.emphasized ? 0.13 : 0.065}
-                  stroke={layer.color}
-                  strokeOpacity={layer.dimmed ? 0.2 : 0.94}
-                  strokeWidth={px(layer.emphasized ? 2.2 : 1.75)}
-                  strokeLinejoin="round"
-                />
-              ))}
-            </g>
-          )}
 
           {/* Previous FP_VER outlines */}
           {compareScene && layers.diffOverlay && compareScene.macros.map(pm => {
@@ -2585,6 +2624,52 @@ export function FloorplanCanvas({
               <text x={0} y={-12.8} textAnchor="middle">{pin.number}</text>
             </g>
           ))}
+
+          {/* Selected Sink Pin Root → Sink Clock Path Trace & Hovered Sink Cross-Probe Frame */}
+          {ctsActive && selectedSinkPath.length > 0 && (
+            <g pointerEvents="none" className="fp-cts-trace-layer">
+              {selectedSinkPath.length >= 2 && (
+                <polyline
+                  points={selectedSinkPath.map(st => `${st.xUm},${-st.yUm}`).join(' ')}
+                  fill="none"
+                  stroke="#0f172a"
+                  strokeWidth={px(2.4)}
+                  strokeDasharray={`${px(6)} ${px(3)}`}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity={0.9}
+                />
+              )}
+              {selectedSinkPath.map((st, idx) => (
+                <g key={`stp-${idx}`} transform={screen(st.xUm, -st.yUm)}>
+                  {st.kind === 'sink' ? (
+                    <>
+                      <rect x={-9} y={-7} width={18} height={14} rx={2} fill="none" stroke="#0f172a" strokeWidth={2.2} />
+                      <line x1={-13} y1={0} x2={-9} y2={0} stroke="#0f172a" strokeWidth={1.6} />
+                      <line x1={9} y1={0} x2={13} y2={0} stroke="#0f172a" strokeWidth={1.6} />
+                      <line x1={0} y1={-11} x2={0} y2={-7} stroke="#0f172a" strokeWidth={1.6} />
+                      <line x1={0} y1={7} x2={0} y2={11} stroke="#0f172a" strokeWidth={1.6} />
+                      <text x={13} y={-6} className="fp-cts-trace-lbl">
+                        {st.idLabel}{st.arrivalPs !== null ? ` · ${st.arrivalPs}ps` : ''}
+                      </text>
+                    </>
+                  ) : (
+                    <>
+                      <rect x={-5} y={-4} width={10} height={8} rx={1.5} fill="#ffffff" stroke={depthColorHex(st.depth)} strokeWidth={2} />
+                      <text x={8} y={3.5} className="fp-cts-stage-lbl">
+                        L{st.depth} {st.roleLabel}
+                      </text>
+                    </>
+                  )}
+                </g>
+              ))}
+            </g>
+          )}
+          {ctsActive && hoveredSinkRec && hoveredSinkRec.sinkIdx !== ctsView?.selectedSinkIdx && (
+            <g pointerEvents="none" transform={screen(hoveredSinkRec.xUm, -hoveredSinkRec.yUm)}>
+              <rect x={-7} y={-5.5} width={14} height={11} rx={1.5} fill="none" stroke="#0f172a" strokeWidth={1.8} />
+            </g>
+          )}
         </svg>
 
         {cellPackStore ? (
@@ -2636,24 +2721,7 @@ export function FloorplanCanvas({
               <strong>
                 CTS · {ctsView.colorBy === 'depth' ? 'Depth(Level)' : ctsView.colorBy === 'latency' ? 'Latency (ps)' : ctsView.colorBy === 'skew' ? 'Skew (ps)' : ctsView.colorBy === 'slew' ? 'Slew (ps)' : ctsView.colorBy === 'bound' ? 'Bound 소속·이탈' : 'Clock 도메인'}
               </strong>
-              {onCtsViewChange && (
-                <div className="fp-cts-hud-toggle" role="group" aria-label="Sink 표시 방식">
-                  <button
-                    type="button"
-                    className={(ctsView.sinkDisplay || 'contour') === 'contour' ? 'is-on' : undefined}
-                    onClick={() => onCtsViewChange({ ...ctsView, sinkDisplay: 'contour', showSinks: true })}
-                  >
-                    영역 윤곽선
-                  </button>
-                  <button
-                    type="button"
-                    className={ctsView.sinkDisplay === 'cell_outline' ? 'is-on' : undefined}
-                    onClick={() => onCtsViewChange({ ...ctsView, sinkDisplay: 'cell_outline', showSinks: true })}
-                  >
-                    개별 셀
-                  </button>
-                </div>
-              )}
+              <span>□ Sink 셀 클릭 → 상세</span>
             </div>
             {ctsView.colorBy === 'depth' ? (
               <div className="fp-cts-swatches">
@@ -2817,6 +2885,34 @@ export function FloorplanCanvas({
           <button type="button" title="축소" aria-label="축소" onClick={() => zoomAt(1 / 1.4)}><Minus size={15} /></button>
           <button type="button" title="화면 맞춤" aria-label="화면 맞춤" onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}><Scan size={14} /></button>
         </div>
+
+        {!hovered && ctsActive && hoveredSinkRec && sinkTipPos && (
+          <div
+            className="fp-macro-popover fp-sink-popover"
+            role="tooltip"
+            style={{
+              transform: `translate(${Math.min(Math.max(10, sinkTipPos.x + 14), Math.max(10, stageSize.w - 255))}px, ${Math.min(Math.max(10, sinkTipPos.y + 14), Math.max(10, stageSize.h - 135))}px)`,
+            }}
+          >
+            <div className="fp-pop-head">
+              <span className="fp-cts-kind-tag">{hoveredSinkRec.kind}</span>
+              <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(hoveredSinkRec.depth), color: depthColorHex(hoveredSinkRec.depth) }}>
+                L{hoveredSinkRec.depth}
+              </span>
+              {hoveredSinkRec.outOfBound && <span className="fp-cts-oob-tag">Bound 이탈</span>}
+            </div>
+            <strong>{hoveredSinkRec.label}</strong>
+            <div className="fp-sink-pop-grid">
+              <span>Clock: <b>{hoveredSinkRec.clockName}</b></span>
+              <span>Skew Grp: <b>{hoveredSinkRec.skewGroupName}</b></span>
+              <span>Arrival: <b>{hoveredSinkRec.arrivalPs !== null ? `${hoveredSinkRec.arrivalPs} ps` : '—'}</b></span>
+              <span>Skew: <b>{hoveredSinkRec.skewPs !== null ? `${hoveredSinkRec.skewPs >= 0 ? '+' : ''}${hoveredSinkRec.skewPs} ps` : '—'}</b></span>
+              <span>Slew: <b>{hoveredSinkRec.slewPs !== null ? `${hoveredSinkRec.slewPs} ps` : '—'}</b></span>
+              <span>Bound: <b>{hoveredSinkRec.boundName}</b></span>
+            </div>
+            <small className="fp-sink-pop-hint">클릭하여 Root → Sink 경로 추적</small>
+          </div>
+        )}
 
         {hovered && (
           <div ref={popoverRef} className="fp-macro-popover" role="tooltip">

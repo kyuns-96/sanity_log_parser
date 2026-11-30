@@ -1,16 +1,15 @@
 /**
- * Clean EDA-style WebGL2 Clock Tree Overlay Renderer (with Canvas2D fallback) +
- * Marching-Squares Sink Region Contour Builder.
+ * Clean Fusion-Compiler-style WebGL2 Clock Tree Overlay Renderer (with Canvas2D fallback).
  *
- * Visual design (uncluttered, sink-outline-first):
- *   1. Sink Cells (`sinkDisplay === 'cell_outline'`, default): crisp hollow/lightly-tinted
- *      rectangular standard-cell outlines colored by Depth, Clock, Latency, Skew, Slew, or Bound.
- *      Zero cartoon dots, triangles, hexagons, or concentric bullseye rings.
- *      Hard Macro CLK sinks are highlighted directly on the macro's own outline in FloorplanCanvas.
- *   2. Sink Region Contours (`sinkDisplay === 'contour'`): clean outer contour polygons wrapping
- *      each Depth / Clock / Timing-band / Bound sink cluster (`computeCtsSinkContours`).
- *   3. Optional Clock Cells (`showClockCells`, default OFF): crisp white-filled outlined cell boxes.
- *   4. Optional Clock Routing (`showTrunkRoutes` / `showLeafRoutes`, default OFF): clean thin wires.
+ * Renders crisp, uncluttered rectangular Sink Cell outlines directly on the physical Floorplan:
+ *   1. Sink Cells (`showSinks`, default ON): crisp rectangular standard-cell outlines colored by
+ *      Depth, Latency, Skew, Slew, Clock, or Bound — zero cartoon dots, triangles, hexagons,
+ *      concentric rings, or amoeba blobs.
+ *      Hard Macro CLK sinks highlight the Hard Macro's own polygon/rectangle outline directly.
+ *      When a specific Sink Pin is selected in the Sink Pins window or on canvas, sibling sinks
+ *      under the same leaf driver stay bright while unrelated sinks softly dim.
+ *   2. Optional Clock Cells (`showClockCells`, default OFF): crisp white-interior outlined cell boxes.
+ *   3. Optional Clock Routing (`showTrunkRoutes` / `showLeafRoutes`, default OFF): clean thin wires.
  */
 
 import {
@@ -44,16 +43,7 @@ export interface CtsRenderParams {
   view: CtsViewState
   subtreeNodeIds: Set<number> | null
   hoveredNodeId: number | null
-}
-
-export interface CtsSinkContourLayer {
-  key: string
-  label: string
-  color: string
-  pathD: string
-  sinkCount: number
-  emphasized: boolean
-  dimmed: boolean
+  hoveredSinkIdx: number | null
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -69,7 +59,7 @@ function rgbToHex(rgb: [number, number, number]): string {
   return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`
 }
 
-/** Shared timing-range helper used by cell outlines, macro outlines, and contours. */
+/** Shared timing-range helper used by cell outlines, macro outlines, and Sink Pins table. */
 export function resolveCtsTimingBounds(store: CtsPackStore, clockId: number | null): {
   minLat: number
   latSpan: number
@@ -131,290 +121,6 @@ export function resolveCtsSinkColorHex(
   return depthColorHex(opts.depth)
 }
 
-// ── Marching-Squares Sink Region Contour Extractor (`sinkDisplay === 'contour'`) ──
-
-function extractContourPathD(
-  grid: Float32Array,
-  nx: number,
-  ny: number,
-  x0: number,
-  y0: number,
-  dx: number,
-  dy: number,
-  threshold: number,
-): string {
-  // Segment stitching from marching squares on cell-centered scalar field
-  const segs: [number, number, number, number][] = []
-  const interp = (a: number, b: number) => {
-    const den = b - a
-    if (Math.abs(den) < 1e-6) return 0.5
-    return Math.max(0.02, Math.min(0.98, (threshold - a) / den))
-  }
-
-  for (let gy = 0; gy < ny - 1; gy++) {
-    const row0 = gy * nx
-    const row1 = (gy + 1) * nx
-    for (let gx = 0; gx < nx - 1; gx++) {
-      const v00 = grid[row0 + gx]
-      const v10 = grid[row0 + gx + 1]
-      const v11 = grid[row1 + gx + 1]
-      const v01 = grid[row1 + gx]
-      const mask =
-        (v00 >= threshold ? 1 : 0) |
-        (v10 >= threshold ? 2 : 0) |
-        (v11 >= threshold ? 4 : 0) |
-        (v01 >= threshold ? 8 : 0)
-      if (mask === 0 || mask === 15) continue
-
-      const bx = x0 + (gx + 0.5) * dx
-      const by = y0 + (gy + 0.5) * dy
-      // Edge midpoints: 0=bottom(v00-v10), 1=right(v10-v11), 2=top(v01-v11), 3=left(v00-v01)
-      const pt = (edge: number): [number, number] => {
-        if (edge === 0) return [bx + interp(v00, v10) * dx, by]
-        if (edge === 1) return [bx + dx, by + interp(v10, v11) * dy]
-        if (edge === 2) return [bx + interp(v01, v11) * dx, by + dy]
-        return [bx, by + interp(v00, v01) * dy]
-      }
-
-      const addPair = (eA: number, eB: number) => {
-        const a = pt(eA)
-        const b = pt(eB)
-        segs.push([a[0], a[1], b[0], b[1]])
-      }
-
-      switch (mask) {
-        case 1: case 14: addPair(3, 0); break
-        case 2: case 13: addPair(0, 1); break
-        case 3: case 12: addPair(3, 1); break
-        case 4: case 11: addPair(1, 2); break
-        case 5: {
-          const avg = 0.25 * (v00 + v10 + v11 + v01)
-          if (avg >= threshold) { addPair(3, 2); addPair(0, 1) }
-          else { addPair(3, 0); addPair(1, 2) }
-          break
-        }
-        case 6: case 9: addPair(0, 2); break
-        case 7: case 8: addPair(3, 2); break
-        case 10: {
-          const avg = 0.25 * (v00 + v10 + v11 + v01)
-          if (avg >= threshold) { addPair(3, 0); addPair(1, 2) }
-          else { addPair(3, 2); addPair(0, 1) }
-          break
-        }
-      }
-    }
-  }
-  if (segs.length === 0) return ''
-
-  // Stitch connected segments into clean closed polylines
-  const keyOf = (x: number, y: number) => `${Math.round(x * 10)},${Math.round(y * 10)}`
-  const adj = new Map<string, number[]>()
-  for (let i = 0; i < segs.length; i++) {
-    const k0 = keyOf(segs[i][0], segs[i][1])
-    const k1 = keyOf(segs[i][2], segs[i][3])
-    const l0 = adj.get(k0); if (l0) l0.push(i); else adj.set(k0, [i])
-    const l1 = adj.get(k1); if (l1) l1.push(i); else adj.set(k1, [i])
-  }
-
-  const used = new Uint8Array(segs.length)
-  const parts: string[] = []
-
-  for (let i = 0; i < segs.length; i++) {
-    if (used[i]) continue
-    used[i] = 1
-    const chain: [number, number][] = [[segs[i][0], segs[i][1]], [segs[i][2], segs[i][3]]]
-    // Extend forward
-    for (let guard = 0; guard < 2048; guard++) {
-      const tail = chain[chain.length - 1]
-      const list = adj.get(keyOf(tail[0], tail[1]))
-      if (!list) break
-      let nextIdx = -1
-      for (const idx of list) {
-        if (!used[idx]) { nextIdx = idx; break }
-      }
-      if (nextIdx < 0) break
-      used[nextIdx] = 1
-      const s = segs[nextIdx]
-      const kTail = keyOf(tail[0], tail[1])
-      if (keyOf(s[0], s[1]) === kTail) chain.push([s[2], s[3]])
-      else chain.push([s[0], s[1]])
-      if (keyOf(chain[chain.length - 1][0], chain[chain.length - 1][1]) === keyOf(chain[0][0], chain[0][1])) break
-    }
-    if (chain.length < 3) continue
-    // SVG uses y = -CAD_y
-    const d = chain.map(([cx, cy], idx) => `${idx === 0 ? 'M' : 'L'}${cx.toFixed(1)},${(-cy).toFixed(1)}`).join(' ')
-    parts.push(`${d} Z`)
-  }
-  return parts.join(' ')
-}
-
-/** Build crisp vector outer contour outlines wrapping each sink group (Depth / Clock / Bound / Timing band). */
-export function computeCtsSinkContours(
-  store: CtsPackStore,
-  view: CtsViewState,
-  dieBbox: [number, number, number, number],
-  subtreeNodeIds: Set<number> | null,
-): CtsSinkContourLayer[] {
-  if (!view.enabled || !view.showSinks) return []
-  const s = store.sinks
-  if (s.count === 0) return []
-
-  const [bx0, by0, bx1, by1] = dieBbox
-  const spanX = Math.max(1, bx1 - bx0)
-  const spanY = Math.max(1, by1 - by0)
-  const padX = spanX * 0.04
-  const padY = spanY * 0.04
-  const x0 = bx0 - padX
-  const y0 = by0 - padY
-  const w = spanX + padX * 2
-  const h = spanY + padY * 2
-  const nx = 76
-  const ny = Math.max(48, Math.min(96, Math.round(nx * (h / w))))
-  const dx = w / nx
-  const dy = h / ny
-
-  const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, view.clockId)
-  const hasSubtree = Boolean(subtreeNodeIds && subtreeNodeIds.size > 0)
-
-  interface Bucket {
-    key: string
-    label: string
-    color: string
-    grid: Float32Array
-    count: number
-    emphasized: boolean
-    dimmed: boolean
-  }
-  const buckets = new Map<string, Bucket>()
-
-  const getBucket = (key: string, label: string, color: string, emphasized: boolean, dimmed: boolean): Bucket => {
-    let b = buckets.get(key)
-    if (!b) {
-      b = { key, label, color, grid: new Float32Array(nx * ny), count: 0, emphasized, dimmed }
-      buckets.set(key, b)
-    }
-    return b
-  }
-
-  for (let i = 0; i < s.count; i++) {
-    const cid = s.clockId[i]
-    if (view.clockId !== null && cid !== view.clockId) continue
-    const flg = s.flags[i]
-    if ((flg & CTS_SINK_FLAG_MACRO_CLK) !== 0) continue
-
-    const dep = s.depth[i]
-    const bid = s.boundId[i]
-    const isOob = (flg & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0
-    const arr = s.arrivalPs[i]
-    const skw = s.skewPs[i]
-    const slw = s.slewPs[i]
-
-    let active = true
-    if (view.selectedDepth !== null && dep !== view.selectedDepth) active = false
-    if (view.selectedBoundId !== null && bid !== view.selectedBoundId) active = false
-    if (hasSubtree && !subtreeNodeIds!.has(s.parentNodeId[i])) active = false
-    if (view.latencyRangePs && Number.isFinite(arr) && (arr < view.latencyRangePs[0] || arr > view.latencyRangePs[1])) active = false
-    if (view.skewRangePs && Number.isFinite(skw) && (skw < view.skewRangePs[0] || skw > view.skewRangePs[1])) active = false
-    if (!active && (view.selectedDepth !== null || view.selectedBoundId !== null || hasSubtree || view.latencyRangePs || view.skewRangePs)) {
-      continue
-    }
-
-    let key: string
-    let label: string
-    let color: string
-    let emphasized = false
-    if (view.colorBy === 'clock') {
-      key = `clk-${cid}`
-      label = store.index.clocks.find(c => c.id === cid)?.name || `clk${cid}`
-      color = clockColorHex(cid)
-    } else if (view.colorBy === 'bound') {
-      if (isOob) {
-        key = 'bound-oob'
-        label = 'Bound 이탈'
-        color = '#dc2626'
-        emphasized = true
-      } else if (bid === CTS_NO_BOUND) {
-        key = 'bound-none'
-        label = '미지정'
-        color = '#94a3b8'
-      } else {
-        key = `bound-${bid}`
-        label = store.index.bounds.find(b => b.id === bid)?.name || `Bound ${bid}`
-        color = clockColorHex(bid)
-      }
-    } else if (view.colorBy === 'latency' && Number.isFinite(arr)) {
-      const band = Math.max(0, Math.min(4, Math.floor(((arr - minLat) / latSpan) * 5)))
-      key = `lat-${band}`
-      label = `Latency Q${band + 1}`
-      color = rgbToHex(spectrumRgb((band + 0.5) / 5))
-    } else if (view.colorBy === 'skew' && Number.isFinite(skw)) {
-      const norm = Math.max(-1, Math.min(1, skw / maxAbsSkew))
-      const band = Math.max(0, Math.min(4, Math.floor(((norm + 1) * 0.5) * 5)))
-      key = `skew-${band}`
-      label = `Skew B${band + 1}`
-      color = rgbToHex(divergingSkewRgb(((band + 0.5) / 5) * 2 - 1))
-      emphasized = band === 0 || band === 4
-    } else if (view.colorBy === 'slew' && slw > 0) {
-      const band = Math.max(0, Math.min(4, Math.floor((slw / Math.max(1, maxSlew)) * 5)))
-      key = `slew-${band}`
-      label = `Slew Q${band + 1}`
-      color = rgbToHex(spectrumRgb((band + 0.5) / 5))
-      emphasized = band === 4
-    } else {
-      key = `depth-${dep}`
-      label = `L${dep}`
-      color = depthColorHex(dep)
-    }
-
-    const bucket = getBucket(key, label, color, emphasized, false)
-    const gx = Math.floor((s.xUm[i] - x0) / dx)
-    const gy = Math.floor((s.yUm[i] - y0) / dy)
-    if (gx >= 1 && gx < nx - 1 && gy >= 1 && gy < ny - 1) {
-      const cIdx = gy * nx + gx
-      bucket.grid[cIdx] += 1.0
-      bucket.grid[cIdx - 1] += 0.45
-      bucket.grid[cIdx + 1] += 0.45
-      bucket.grid[cIdx - nx] += 0.45
-      bucket.grid[cIdx + nx] += 0.45
-      bucket.count++
-    }
-  }
-
-  const out: CtsSinkContourLayer[] = []
-  const tmp = new Float32Array(nx * ny)
-  for (const b of buckets.values()) {
-    if (b.count < (b.emphasized ? 1 : 3)) continue
-    // Single lightweight 3x3 smoothing pass for clean closed contours
-    tmp.fill(0)
-    for (let gy = 1; gy < ny - 1; gy++) {
-      const r = gy * nx
-      for (let gx = 1; gx < nx - 1; gx++) {
-        const idx = r + gx
-        tmp[idx] = (
-          b.grid[idx] * 4 +
-          (b.grid[idx - 1] + b.grid[idx + 1] + b.grid[idx - nx] + b.grid[idx + nx]) * 2 +
-          (b.grid[idx - nx - 1] + b.grid[idx - nx + 1] + b.grid[idx + nx - 1] + b.grid[idx + nx + 1])
-        ) / 16
-      }
-    }
-    const pathD = extractContourPathD(tmp, nx, ny, x0, y0, dx, dy, b.emphasized ? 0.22 : 0.36)
-    if (pathD) {
-      out.push({
-        key: b.key,
-        label: b.label,
-        color: b.color,
-        pathD,
-        sinkCount: b.count,
-        emphasized: b.emphasized,
-        dimmed: b.dimmed,
-      })
-    }
-  }
-  // Draw emphasized layers (e.g. OOB / extreme skew) last so they stay crisp on top
-  out.sort((a, b) => Number(a.emphasized) - Number(b.emphasized))
-  return out
-}
-
 // ── WebGL2 Shaders ───────────────────────────────────────────────────────────
 
 const WIRE_VS = `#version 300 es
@@ -462,10 +168,6 @@ void main() {
 }
 `
 
-// Crisp rectangular cell outline shader (zero round dots / triangles / hexagons / rings)
-// a_rect: cx_um, cy_um, w_css_px, h_css_px
-// a_rgba: r, g, b, stroke_alpha
-// a_style: border_css_px, fill_alpha (<0 => crisp white interior for optional clock cells), unused, unused
 const BOX_VS = `#version 300 es
 precision highp float;
 layout(location = 0) in vec4 a_rect;
@@ -516,7 +218,6 @@ void main() {
   if (edge <= v_borderPx) {
     o_color = v_rgba;
   } else if (v_fillAlpha < 0.0) {
-    // Crisp white interior for optional clock buffer/ICG cells so outline reads cleanly
     o_color = vec4(1.0, 1.0, 1.0, min(0.92, v_rgba.a));
   } else if (v_fillAlpha > 0.004) {
     o_color = vec4(v_rgba.rgb, v_fillAlpha * v_rgba.a);
@@ -664,7 +365,7 @@ export class CtsOverlayRenderer {
   }
 
   render(store: CtsPackStore, params: CtsRenderParams): void {
-    const { width, height, vbX, vbY, vbW, vbH, zoom, view, subtreeNodeIds, hoveredNodeId } = params
+    const { width, height, vbX, vbY, vbW, vbH, zoom, view, subtreeNodeIds, hoveredNodeId, hoveredSinkIdx } = params
     if (width <= 0 || height <= 0) return
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -692,7 +393,10 @@ export class CtsOverlayRenderer {
     const visY0 = -(vbY + vbH) - padY
     const visY1 = -vbY + padY
     const hasSubtree = Boolean(subtreeNodeIds && subtreeNodeIds.size > 0)
-    const sinkDisplay = view.sinkDisplay || 'contour'
+    const selSinkIdx = view.selectedSinkIdx
+    const selSinkParent = selSinkIdx !== null && selSinkIdx >= 0 && selSinkIdx < store.sinks.count
+      ? store.sinks.parentNodeId[selSinkIdx]
+      : null
 
     // ── 1. Optional Clock Routing wires (OFF by default) ─────────────────────
     const r = store.routes
@@ -739,8 +443,8 @@ export class CtsOverlayRenderer {
 
         let alpha = isTrunk ? 0.68 : 0.30
         let wpx = isTrunk ? (isNdr ? 2.2 : 1.55) * zoomBoost : 0.85 * zoomBoost
-        if (!depthMatch || hasSubtree) {
-          alpha *= hasSubtree ? 0.18 : 0.12
+        if (!depthMatch || hasSubtree || selSinkIdx !== null) {
+          alpha *= 0.16
         }
         if (view.highlightNdrShield && isNdr) {
           alpha = 0.92
@@ -764,8 +468,7 @@ export class CtsOverlayRenderer {
     // ── 2. Crisp Rectangular Cell Outlines (Sinks + optional Clock Cells) ────
     const s = store.sinks
     const nd = store.nodes
-    const drawSinkOutlines = view.showSinks && sinkDisplay === 'cell_outline'
-    const maxBoxes = (drawSinkOutlines ? s.count : 0) + (view.showClockCells ? nd.count + 4 : 4)
+    const maxBoxes = (view.showSinks ? s.count + 4 : 4) + (view.showClockCells ? nd.count + 4 : 4)
     if (this.boxRectData.length < maxBoxes * 4) {
       this.boxRectData = new Float32Array(Math.max(maxBoxes * 4, 4096))
       this.boxRgbaData = new Float32Array(Math.max(maxBoxes * 4, 4096))
@@ -801,8 +504,7 @@ export class CtsOverlayRenderer {
       boxCount++
     }
 
-    if (drawSinkOutlines) {
-      // Scale physical FF cell rectangle (~3.2 x 1.8 um) smoothly with zoom, compact crisp minimum
+    if (view.showSinks) {
       const pxPerUm = width / Math.max(1, vbW)
       const baseW = Math.min(26, Math.max(3.8, 3.2 * pxPerUm))
       const baseH = Math.min(16, Math.max(2.6, 1.8 * pxPerUm))
@@ -835,6 +537,10 @@ export class CtsOverlayRenderer {
           if (skw < view.skewRangePs[0] || skw > view.skewRangePs[1]) active = false
         }
 
+        const isSel = i === selSinkIdx
+        const isHov = i === hoveredSinkIdx
+        const isSibling = selSinkParent !== null && s.parentNodeId[i] === selSinkParent
+
         let rgb: [number, number, number]
         if (view.colorBy === 'latency' && Number.isFinite(arr)) {
           rgb = spectrumRgb((arr - minLat) / latSpan)
@@ -853,15 +559,17 @@ export class CtsOverlayRenderer {
         }
 
         const isEmph = active && (
+          isSel || isHov ||
           (isOob && view.colorBy === 'bound') ||
           ((flg & CTS_SINK_FLAG_SKEW_OUTLIER) !== 0 && view.colorBy === 'skew') ||
           ((flg & CTS_SINK_FLAG_SLEW_VIOL) !== 0 && view.colorBy === 'slew')
         )
-        const wPx = isEmph ? baseW * 1.18 : baseW
-        const hPx = isEmph ? baseH * 1.18 : baseH
-        const borderPx = isEmph ? Math.max(1.6, baseBorder * 1.35) : baseBorder
-        const strokeAlpha = active ? (isEmph ? 0.98 : 0.88) : 0.10
-        const fillAlpha = active ? (isEmph ? 0.16 : 0.08) : 0.0
+        const dimmedBySel = selSinkIdx !== null && !isSel && !isHov && !isSibling
+        const wPx = (isSel || isHov) ? Math.max(baseW * 1.6, 8) : (isEmph ? baseW * 1.2 : baseW)
+        const hPx = (isSel || isHov) ? Math.max(baseH * 1.6, 6) : (isEmph ? baseH * 1.2 : baseH)
+        const borderPx = (isSel || isHov) ? 2.0 : (isEmph ? Math.max(1.5, baseBorder * 1.3) : baseBorder)
+        const strokeAlpha = !active ? 0.10 : dimmedBySel ? 0.22 : (isEmph ? 0.98 : 0.88)
+        const fillAlpha = !active || dimmedBySel ? 0.0 : (isSel ? 0.26 : isEmph ? 0.14 : 0.07)
 
         pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], strokeAlpha, borderPx, fillAlpha)
       }
@@ -906,7 +614,6 @@ export class CtsOverlayRenderer {
         }
       }
     } else if (view.selectedNodeId !== null || hoveredNodeId !== null) {
-      // Even when Clock Cells layer is OFF, highlight a node hovered/selected from the Schematic Dock
       for (let i = 0; i < nd.count; i++) {
         const nid = nd.nodeId[i]
         if (nid !== view.selectedNodeId && nid !== hoveredNodeId) continue

@@ -81,14 +81,12 @@ export const CTS_CLOCK_PALETTE: readonly string[] = [
 
 export type CtsColorMode = 'depth' | 'latency' | 'skew' | 'slew' | 'clock' | 'bound'
 export type CtsRouteColorMode = 'metal' | 'depth' | 'clock' | 'trunk_leaf'
-export type CtsSinkDisplayMode = 'cell_outline' | 'contour'
 
 export interface CtsViewState {
   enabled: boolean
   clockId: number | null // null = all clocks
   colorBy: CtsColorMode
   routeColorBy: CtsRouteColorMode
-  sinkDisplay?: CtsSinkDisplayMode
   showBounds: boolean
   showClockCells: boolean
   showSinks: boolean
@@ -99,6 +97,7 @@ export interface CtsViewState {
   selectedDepth: number | null
   selectedBoundId: number | null
   selectedNodeId: number | null
+  selectedSinkIdx: number | null
   latencyRangePs: [number, number] | null
   skewRangePs: [number, number] | null
 }
@@ -108,7 +107,6 @@ export const DEFAULT_CTS_VIEW_STATE: CtsViewState = {
   clockId: null,
   colorBy: 'depth',
   routeColorBy: 'depth',
-  sinkDisplay: 'contour',
   showBounds: true,
   showClockCells: false,
   showSinks: true,
@@ -119,6 +117,7 @@ export const DEFAULT_CTS_VIEW_STATE: CtsViewState = {
   selectedDepth: null,
   selectedBoundId: null,
   selectedNodeId: null,
+  selectedSinkIdx: null,
   latencyRangePs: null,
   skewRangePs: null,
 }
@@ -289,6 +288,45 @@ export interface DecodedCtsRoutes {
   flags: Uint8Array
 }
 
+export interface CtsSinkRecord {
+  sinkIdx: number
+  label: string
+  macroInst: string | null
+  kind: 'FF' | 'Latch' | 'Macro CLK'
+  sinkRole: 'Implicit Sink' | 'Macro Sink'
+  clockId: number
+  clockName: string
+  skewGroupId: number
+  skewGroupName: string
+  depth: number
+  arrivalPs: number | null
+  skewPs: number | null
+  slewPs: number | null
+  boundId: number
+  boundName: string
+  outOfBound: boolean
+  skewOutlier: boolean
+  slewViol: boolean
+  parentNodeId: number
+  parentDepth: number | null
+  parentRoleLabel: string
+  xUm: number
+  yUm: number
+}
+
+export interface CtsPathStage {
+  kind: 'node' | 'sink'
+  idLabel: string
+  roleLabel: string
+  depth: number
+  arrivalPs: number | null
+  stageDelayPs: number | null
+  slewPs: number | null
+  xUm: number
+  yUm: number
+  nodeId: number | null
+}
+
 export class CtsPackStore {
   readonly index: CtsPackIndex
   readonly nodes: DecodedCtsNodes
@@ -297,6 +335,9 @@ export class CtsPackStore {
   readonly nodeIdxById: Map<number, number>
   readonly childrenByNodeId: Map<number, number[]>
   readonly rootsByClockId: Map<number, number[]>
+  readonly clockNameById: Map<number, string>
+  readonly boundNameById: Map<number, string>
+  readonly macroSinkBySinkIdx: Map<number, CtsMacroSink>
 
   constructor(index: CtsPackIndex, nodes: DecodedCtsNodes, sinks: DecodedCtsSinks, routes: DecodedCtsRoutes) {
     this.index = index
@@ -306,6 +347,9 @@ export class CtsPackStore {
     this.nodeIdxById = new Map()
     this.childrenByNodeId = new Map()
     this.rootsByClockId = new Map()
+    this.clockNameById = new Map(index.clocks.map(c => [c.id, c.name]))
+    this.boundNameById = new Map(index.bounds.map(b => [b.id, b.name]))
+    this.macroSinkBySinkIdx = new Map()
 
     for (let i = 0; i < nodes.count; i++) {
       const nid = nodes.nodeId[i]
@@ -320,6 +364,33 @@ export class CtsPackStore {
         const list = this.childrenByNodeId.get(pid) || []
         list.push(nid)
         this.childrenByNodeId.set(pid, list)
+      }
+    }
+
+    // Match indexed Hard Macro CLK pin entries to their corresponding SoA sink indices
+    if (index.macro_sinks.length > 0 && sinks.count > 0) {
+      const usedMacro = new Uint8Array(index.macro_sinks.length)
+      for (let i = 0; i < sinks.count; i++) {
+        if ((sinks.flags[i] & CTS_SINK_FLAG_MACRO_CLK) === 0) continue
+        const sx = sinks.xUm[i]
+        const sy = sinks.yUm[i]
+        const scid = sinks.clockId[i]
+        let bestIdx = -1
+        let bestD2 = Infinity
+        for (let j = 0; j < index.macro_sinks.length; j++) {
+          if (usedMacro[j]) continue
+          const ms = index.macro_sinks[j]
+          if (ms.clock_id !== scid) continue
+          const d2 = (ms.x - sx) ** 2 + (ms.y - sy) ** 2
+          if (d2 < bestD2) {
+            bestD2 = d2
+            bestIdx = j
+          }
+        }
+        if (bestIdx >= 0 && bestD2 < 25) {
+          usedMacro[bestIdx] = 1
+          this.macroSinkBySinkIdx.set(i, index.macro_sinks[bestIdx])
+        }
       }
     }
   }
@@ -351,6 +422,135 @@ export class CtsPackStore {
       cur = this.nodes.parentId[idx]
     }
     return chain.reverse()
+  }
+
+  getSinkRecord(sinkIdx: number): CtsSinkRecord | null {
+    const s = this.sinks
+    if (sinkIdx < 0 || sinkIdx >= s.count) return null
+    const flg = s.flags[sinkIdx]
+    const isMacro = (flg & CTS_SINK_FLAG_MACRO_CLK) !== 0
+    const isLatch = (flg & CTS_SINK_FLAG_LATCH) !== 0
+    const ms = isMacro ? this.macroSinkBySinkIdx.get(sinkIdx) : undefined
+    const kind: CtsSinkRecord['kind'] = isMacro ? 'Macro CLK' : isLatch ? 'Latch' : 'FF'
+    const label = ms
+      ? `${ms.macro_inst}/${ms.pin_name}`
+      : isMacro
+        ? `MACRO_CLK #${String(sinkIdx + 1).padStart(4, '0')}`
+        : isLatch
+          ? `LATCH #${String(sinkIdx + 1).padStart(4, '0')}`
+          : `FF #${String(sinkIdx + 1).padStart(4, '0')}`
+    const cid = s.clockId[sinkIdx]
+    const sgId = s.skewGroupId[sinkIdx]
+    const bid = s.boundId[sinkIdx]
+    const pNid = s.parentNodeId[sinkIdx]
+    const pIdx = this.nodeIdxById.get(pNid)
+    const arr = s.arrivalPs[sinkIdx]
+    const skw = s.skewPs[sinkIdx]
+    const slw = s.slewPs[sinkIdx]
+    return {
+      sinkIdx,
+      label,
+      macroInst: ms ? ms.macro_inst : null,
+      kind,
+      sinkRole: isMacro ? 'Macro Sink' : 'Implicit Sink',
+      clockId: cid,
+      clockName: this.clockNameById.get(cid) || `clk_${cid}`,
+      skewGroupId: sgId,
+      skewGroupName: sgId !== CTS_NO_SKEW_GROUP ? (this.index.skew_groups[sgId] || `sg_${sgId}`) : 'default',
+      depth: s.depth[sinkIdx],
+      arrivalPs: Number.isFinite(arr) ? Number(arr.toFixed(1)) : null,
+      skewPs: Number.isFinite(skw) ? Number(skw.toFixed(1)) : null,
+      slewPs: slw > 0 ? Number(slw.toFixed(1)) : null,
+      boundId: bid,
+      boundName: bid !== CTS_NO_BOUND ? (this.boundNameById.get(bid) || `BND_${bid}`) : '—',
+      outOfBound: (flg & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0,
+      skewOutlier: (flg & CTS_SINK_FLAG_SKEW_OUTLIER) !== 0,
+      slewViol: (flg & CTS_SINK_FLAG_SLEW_VIOL) !== 0,
+      parentNodeId: pNid,
+      parentDepth: pIdx !== undefined ? this.nodes.depth[pIdx] : null,
+      parentRoleLabel: pIdx !== undefined ? (CTS_ROLE_LABELS[this.nodes.role[pIdx]] || 'Cell') : '—',
+      xUm: Number(s.xUm[sinkIdx].toFixed(1)),
+      yUm: Number(s.yUm[sinkIdx].toFixed(1)),
+    }
+  }
+
+  getSinkPathToRoot(sinkIdx: number): CtsPathStage[] {
+    const rec = this.getSinkRecord(sinkIdx)
+    if (!rec) return []
+    const stages: CtsPathStage[] = []
+    let prevArr: number | null = null
+    if (rec.parentNodeId >= 0) {
+      const anc = this.getNodeAncestors(rec.parentNodeId)
+      for (const nid of anc) {
+        const idx = this.nodeIdxById.get(nid)
+        if (idx === undefined) continue
+        const arrRaw = this.nodes.arrivalPs[idx]
+        const arr = Number.isFinite(arrRaw) ? Number(arrRaw.toFixed(1)) : null
+        const delta = arr !== null && prevArr !== null ? Number((arr - prevArr).toFixed(1)) : (arr !== null ? arr : null)
+        prevArr = arr
+        stages.push({
+          kind: 'node',
+          idLabel: `N#${nid}`,
+          roleLabel: CTS_ROLE_LABELS[this.nodes.role[idx]] || 'BUF',
+          depth: this.nodes.depth[idx],
+          arrivalPs: arr,
+          stageDelayPs: delta,
+          slewPs: this.nodes.slewPs[idx] > 0 ? Number(this.nodes.slewPs[idx].toFixed(1)) : null,
+          xUm: this.nodes.xUm[idx],
+          yUm: this.nodes.yUm[idx],
+          nodeId: nid,
+        })
+      }
+    }
+    const sinkDelta = rec.arrivalPs !== null && prevArr !== null ? Number((rec.arrivalPs - prevArr).toFixed(1)) : null
+    stages.push({
+      kind: 'sink',
+      idLabel: rec.label,
+      roleLabel: rec.kind,
+      depth: rec.depth,
+      arrivalPs: rec.arrivalPs,
+      stageDelayPs: sinkDelta,
+      slewPs: rec.slewPs,
+      xUm: rec.xUm,
+      yUm: rec.yUm,
+      nodeId: null,
+    })
+    return stages
+  }
+
+  findNearestSink(
+    xUm: number,
+    yUm: number,
+    maxDistUm: number,
+    view: CtsViewState,
+    subtreeNodeIds: Set<number> | null,
+  ): number | null {
+    if (!view.enabled || !view.showSinks) return null
+    const s = this.sinks
+    const maxD2 = maxDistUm * maxDistUm
+    const hasSubtree = Boolean(subtreeNodeIds && subtreeNodeIds.size > 0)
+    let bestIdx = -1
+    let bestD2 = maxD2
+    for (let i = 0; i < s.count; i++) {
+      if (view.clockId !== null && s.clockId[i] !== view.clockId) continue
+      const isMacro = (s.flags[i] & CTS_SINK_FLAG_MACRO_CLK) !== 0
+      if (isMacro && !view.showMacroSinks) continue
+      if (view.selectedDepth !== null && s.depth[i] !== view.selectedDepth) continue
+      if (view.selectedBoundId !== null && s.boundId[i] !== view.selectedBoundId) continue
+      if (hasSubtree && !subtreeNodeIds!.has(s.parentNodeId[i])) continue
+      const arr = s.arrivalPs[i]
+      if (view.latencyRangePs && Number.isFinite(arr) && (arr < view.latencyRangePs[0] || arr > view.latencyRangePs[1])) continue
+      const skw = s.skewPs[i]
+      if (view.skewRangePs && Number.isFinite(skw) && (skw < view.skewRangePs[0] || skw > view.skewRangePs[1])) continue
+      const dx = s.xUm[i] - xUm
+      const dy = s.yUm[i] - yUm
+      const d2 = dx * dx + dy * dy
+      if (d2 <= bestD2) {
+        bestD2 = d2
+        bestIdx = i
+      }
+    }
+    return bestIdx >= 0 ? bestIdx : null
   }
 }
 

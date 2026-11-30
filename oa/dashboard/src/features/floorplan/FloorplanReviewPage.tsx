@@ -7,7 +7,7 @@ import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { FloorplanCanvas, type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState } from './FloorplanCanvas'
 import { FloorplanInspector } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
-import { CtsAnalyzerDock } from './CtsAnalyzerDock'
+import { CtsAnalyzerDock, type CtsDockTab } from './CtsAnalyzerDock'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
 import {
@@ -72,7 +72,9 @@ export default function FloorplanReviewPage() {
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
   const [ctsView, setCtsView] = useState<CtsViewState>(() => ({ ...DEFAULT_CTS_VIEW_STATE }))
   const [ctsDockOpen, setCtsDockOpen] = useState(false)
+  const [ctsDockTab, setCtsDockTab] = useState<CtsDockTab>('sinks')
   const [ctsHoveredNodeId, setCtsHoveredNodeId] = useState<number | null>(null)
+  const [ctsHoveredSinkIdx, setCtsHoveredSinkIdx] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -531,7 +533,6 @@ export default function FloorplanReviewPage() {
           enabled: true,
           colorBy: 'bound',
           routeColorBy: 'depth',
-          sinkDisplay: 'contour',
           showBounds: true,
           showClockCells: false,
           showSinks: true,
@@ -552,7 +553,6 @@ export default function FloorplanReviewPage() {
           enabled: true,
           colorBy: 'depth',
           routeColorBy: 'depth',
-          sinkDisplay: 'contour',
           showBounds: true,
           showClockCells: false,
           showSinks: true,
@@ -573,7 +573,6 @@ export default function FloorplanReviewPage() {
           enabled: true,
           colorBy: 'depth',
           routeColorBy: 'metal',
-          sinkDisplay: 'contour',
           showBounds: true,
           showClockCells: false,
           showSinks: false,
@@ -595,7 +594,6 @@ export default function FloorplanReviewPage() {
           enabled: true,
           colorBy: 'skew',
           routeColorBy: 'trunk_leaf',
-          sinkDisplay: 'contour',
           showBounds: false,
           showClockCells: false,
           showSinks: true,
@@ -1092,19 +1090,45 @@ export default function FloorplanReviewPage() {
             cellPackStore={cellPackStore}
             ctsPackStore={ctsPackStore}
             ctsView={ctsView}
-            onCtsViewChange={setCtsView}
+            onCtsViewChange={next => {
+              const turningOn = next.enabled && !ctsView.enabled
+              setCtsView(next)
+              if (turningOn) {
+                setCtsDockTab('sinks')
+                setCtsDockOpen(true)
+              }
+            }}
             ctsDockOpen={ctsDockOpen}
-            onToggleCtsDock={() => setCtsDockOpen(v => !v)}
+            ctsDockTab={ctsDockTab}
+            onToggleCtsDock={tab => {
+              const target = tab || ctsDockTab
+              if (ctsDockOpen && ctsDockTab === target) {
+                setCtsDockOpen(false)
+              } else {
+                setCtsDockTab(target)
+                setCtsDockOpen(true)
+              }
+            }}
+            onOpenCtsDockTab={tab => {
+              setCtsDockTab(tab)
+              setCtsDockOpen(true)
+            }}
             ctsHoveredNodeId={ctsHoveredNodeId}
+            ctsHoveredSinkIdx={ctsHoveredSinkIdx}
+            onCtsHoverSink={setCtsHoveredSinkIdx}
             bottomDock={
               ctsPackStore && ctsView.enabled && ctsDockOpen ? (
                 <CtsAnalyzerDock
                   store={ctsPackStore}
                   view={ctsView}
                   onViewChange={setCtsView}
+                  dockTab={ctsDockTab}
+                  onDockTabChange={setCtsDockTab}
                   hoveredNodeId={ctsHoveredNodeId}
                   onHoverNode={setCtsHoveredNodeId}
-                  onFocusNodeInLayout={(xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.5)}
+                  hoveredSinkIdx={ctsHoveredSinkIdx}
+                  onHoverSink={setCtsHoveredSinkIdx}
+                  onFocusNodeInLayout={(xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)}
                   onClose={() => setCtsDockOpen(false)}
                 />
               ) : null
@@ -1154,10 +1178,19 @@ export default function FloorplanReviewPage() {
             ctsPackStore={ctsPackStore}
             ctsView={ctsView}
             onCtsViewChange={next => {
+              const turningOn = next.enabled && !ctsView.enabled
               setCtsView(next)
+              if (turningOn) {
+                setCtsDockTab('sinks')
+                setCtsDockOpen(true)
+              }
             }}
             ctsDockOpen={ctsDockOpen}
-            onToggleCtsDock={() => setCtsDockOpen(v => !v)}
+            onToggleCtsDock={() => {
+              if (ctsDockOpen && ctsDockTab === 'sinks') setCtsDockOpen(false)
+              else { setCtsDockTab('sinks'); setCtsDockOpen(true) }
+            }}
+            onFocusCtsPoint={(xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)}
             onToggleAllInstances={handleToggleAllInstances}
             isTop={activeIsTop}
             selectedInst={selectedInst}
