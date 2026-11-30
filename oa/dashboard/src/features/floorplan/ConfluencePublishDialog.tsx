@@ -2,8 +2,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { Camera, Check, CheckCircle2, Copy, Download, ExternalLink, Eye, FileText, KeyRound, RefreshCw, Send, SlidersHorizontal, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import type {
-  CapturedCanvasSnapshot,
+import {
+  AHB_CHECKLIST_ITEM_ID,
+  MACRO_SCREENSHOT_CHECKLIST_ITEM_ID,
+  type AhbSramEntry,
+  type CapturedCanvasSnapshot,
   ChecklistTemplateItem,
   ChecklistVerdict,
   ConfluenceInstanceSummary,
@@ -43,6 +46,7 @@ interface ConfluencePublishDialogProps {
   onChecklistVerdictsChange: (items: ChecklistVerdict[]) => void
   reviewPins: ReviewPin[]
   datapaths: DatapathFlow[]
+  ahbSramList?: AhbSramEntry[]
   checklistCaptures: CapturedCanvasSnapshot[]
   onRemoveChecklistCapture: (captureId: string) => void
   onCaptureCurrentCanvas: () => Promise<CapturedCanvasSnapshot | null>
@@ -84,6 +88,7 @@ export function ConfluencePublishDialog({
   onChecklistVerdictsChange,
   reviewPins,
   datapaths,
+  ahbSramList = [],
   checklistCaptures,
   onRemoveChecklistCapture,
   onCaptureCurrentCanvas,
@@ -230,6 +235,7 @@ export function ConfluencePublishDialog({
         checklist: mergedChecklist,
         review_pins: reviewPins,
         datapaths,
+        ahb_sram_list: ahbSramList,
       },
       memory_groups_summary: memoryGroupsSummary,
       active_instances_summary: activeInstancesSummary,
@@ -252,6 +258,7 @@ export function ConfluencePublishDialog({
     summaryNote,
     reviewPins,
     datapaths,
+    ahbSramList,
     memoryGroupsSummary,
     activeInstancesSummary,
   ])
@@ -404,6 +411,15 @@ export function ConfluencePublishDialog({
                       </div>
                       {included && (
                         <>
+                          {item.id === AHB_CHECKLIST_ITEM_ID && (
+                            <small className="fp-muted-note">
+                              AHB Access 필요 SRAM Memory List: <strong>{ahbSramList.length}개</strong>
+                              {ahbSramList.length > 0 ? ` (${ahbSramList.slice(0, 4).map(x => x.inst_name).join(', ')}${ahbSramList.length > 4 ? ` 외 ${ahbSramList.length - 4}개` : ''})` : ' — 체크리스트 탭에서 Memory List를 등록하세요'}
+                            </small>
+                          )}
+                          {item.id === MACRO_SCREENSHOT_CHECKLIST_ITEM_ID && itemSnaps.length === 0 && (
+                            <small className="fp-muted-note">※ Hard Macro 위치 스크린샷 미첨부 (아래 현재 도면 캡처 또는 체크리스트 탭에서 첨부 가능)</small>
+                          )}
                           <input
                             type="text"
                             disabled={!canWrite}

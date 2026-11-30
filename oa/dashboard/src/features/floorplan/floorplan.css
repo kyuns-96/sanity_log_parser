@@ -187,6 +187,9 @@
 .fp-lock-badge .fp-lock-body { fill: var(--fp-die); }
 .fp-selection > rect, .fp-selection > polygon { fill: none; stroke: var(--fp-select); }
 .fp-handle { fill: var(--fp-die); stroke: var(--fp-select); stroke-width: 1.25; }
+.fp-ahb-ring { fill: none; stroke: #7c3aed; }
+.fp-ahb-tag rect { fill: #7c3aed; }
+.fp-ahb-tag text { font-family: var(--font-mono); font-size: 10px; font-weight: 700; fill: #ffffff; }
 
 .fp-io-pin polygon { fill: var(--fp-pin-io); }
 .fp-io-pin.dir-input polygon { fill: var(--fp-pin-in); }
@@ -364,12 +367,26 @@
 
 .fp-chk-export-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--surface-soft); font-size: var(--text-caption); color: var(--text-secondary); }
 .fp-chk-export-bar b { color: var(--ink); font-family: var(--font-mono); }
-.fp-chk-cap-btn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--ink); font-size: var(--text-micro); font-weight: 600; cursor: pointer; }
-.fp-chk-cap-btn:hover { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
+.fp-chk-cap-btn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--ink); font-size: var(--text-micro); font-weight: 600; cursor: pointer; white-space: nowrap; }
+.fp-chk-cap-btn:hover, .fp-chk-cap-btn.is-accent { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .fp-chk-thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
-.fp-chk-thumb { position: relative; width: 96px; height: 60px; border: 1px solid var(--border); border-radius: 5px; overflow: hidden; background: var(--fp-paper); }
+.fp-chk-thumbs-col { display: flex; flex-direction: column; gap: 6px; }
+.fp-chk-thumb-card { display: flex; align-items: center; gap: 8px; padding: 5px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-soft); }
+.fp-chk-thumb-meta { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.fp-chk-thumb-meta input[type="text"] { height: 24px; padding: 0 6px; font-size: var(--text-micro); }
+.fp-chk-thumb { position: relative; flex: none; width: 88px; height: 54px; border: 1px solid var(--border); border-radius: 5px; overflow: hidden; background: var(--fp-paper); }
 .fp-chk-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .fp-chk-thumb-x { position: absolute; top: 2px; right: 2px; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 999px; background: rgb(15 23 42 / 72%); color: #fff; cursor: pointer; }
+.fp-ahb-box { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-soft); }
+.fp-ahb-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: var(--text-micro); }
+.fp-ahb-head > span { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.fp-ahb-paste { display: flex; flex-direction: column; gap: 5px; }
+.fp-ahb-list { display: flex; flex-direction: column; gap: 5px; max-height: 180px; overflow-y: auto; }
+.fp-ahb-row { display: flex; flex-direction: column; gap: 4px; padding: 5px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--card); }
+.fp-ahb-row-top { display: flex; align-items: center; gap: 6px; }
+.fp-ahb-inst-btn { border: 0; background: transparent; padding: 0; color: var(--accent); font-size: var(--text-micro); font-weight: 600; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.fp-ahb-inst-btn:disabled { color: var(--ink); cursor: default; }
+.fp-ahb-row input[type="text"] { height: 24px; padding: 0 6px; font-size: var(--text-micro); }
 
 .fp-confluence-dialog { max-width: 960px; width: 94vw; }
 .fp-conf-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }

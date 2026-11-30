@@ -46,23 +46,48 @@ from oa.integration.corporate_confluence import create_confluence_publisher
 
 KST = timezone(timedelta(hours=9))
 
-DEFAULT_TOP_CHECKLIST: list[dict[str, Any]] = [
-    {"id": "top_subblock_aspect", "title": "TOP Die · Sub-block 위치 · 크기 · 종횡비(Aspect Ratio)", "description": "전체 Die 크기, 각 Sub-block 경계와 Aspect Ratio, 인접 블록 배치가 아키텍처 의도와 일치하는지 확인하고 근거를 작성합니다.", "active": True},
-    {"id": "top_hard_ip", "title": "Hard IP / PHY / PLL 배치 · Keepout · 노이즈 격리", "description": "아날로그/고속 IP 위치, Bump/IO 거리 및 주변 디지털 노이즈 격리·Keepout 여유를 확인합니다.", "active": True},
-    {"id": "top_channel_feedthru", "title": "블록 간 라우팅 채널 · Feedthrough 여유", "description": "협소 채널 구간 및 상위 글로벌 버스 Feedthrough 통과 경로 병목 여부를 확인합니다.", "active": True},
-    {"id": "top_pin_align", "title": "Sub-block 포트 · TOP IO 정렬 및 Data-path 흐름", "description": "인접 블록 간 인터페이스 핀 대면 정렬 및 블록 간 주요 Data-path 우회 배선 유무를 확인합니다.", "active": True},
-    {"id": "top_area_lvt", "title": "TOP · Sub-block Area · LVT 비율 · Drive 균형", "description": "특정 블록의 과도한 면적 증가, SLVT/LVT 편중 또는 고구동 셀 집중 여부를 확인합니다.", "active": True},
-    {"id": "top_delta_actions", "title": "이전 버전 대비 변경점 · 이월 이슈 및 후속 조치", "description": "이전 FP_VER 대비 주요 배치 변경점, 미해결 이월 이슈 해소 현황 및 차기 버전 요청 사항을 정리합니다.", "active": True},
+DEFAULT_CORPORATE_CHECKLIST: list[dict[str, Any]] = [
+    {
+        "id": "chk_data_chain_mem",
+        "title": "Data chain에 맞게 Memory가 잘 배치되어 있는가",
+        "description": "Data chain(입력 → 연산/로직 → 메모리 → 출력) 흐름에 맞게 Memory 및 Data Memory 그룹이 역류·우회 없이 순서대로 배치되어 있는지 확인하고 근거를 작성합니다.",
+        "active": True,
+    },
+    {
+        "id": "chk_bist_group_mem",
+        "title": "Memory들은 BIST Group 별로 가깝게 잘 배치되어 있는가",
+        "description": "동일 Memory BIST Group 소속 SRAM들이 서로 가깝게 응집 배치되어 있는지(최대 이격 거리·분산 경고 여부) 확인하고 근거를 작성합니다.",
+        "active": True,
+    },
+    {
+        "id": "chk_cmu_clock_skew",
+        "title": "CMU는 Clock Skew가 최소화되게 배치가 잘 되어 있는가",
+        "description": "CMU(Clock Management Unit)가 주요 클럭 도메인·하위 모듈·메모리까지의 배선 균형과 Clock Skew 최소화에 유리하게 배치되어 있는지 확인하고 근거를 작성합니다.",
+        "active": True,
+    },
+    {
+        "id": "chk_async_ahb_sram",
+        "title": "Async Bridge 포트 배치 및 AHB Bus Access 필요 SRAM 근접 배치 여부",
+        "description": "Async Bridge들의 포트 배치가 적절한지, Async Bridge와 AHB Bus Access가 필요한 SRAM들이 포트에 가깝게 배치되었는지 확인합니다. AHB Access가 필요한 SRAM은 Memory List 정보를 함께 등록합니다.",
+        "active": True,
+    },
+    {
+        "id": "chk_macro_screenshots",
+        "title": "각 Hard Macro 위치가 첨부된 Screenshot 첨부",
+        "description": "각 Hard Macro(SRAM · Hard IP · Custom Macro · Sub-block)의 위치와 이름이 식별 가능한 도면 스크린샷을 첨부합니다.",
+        "active": True,
+    },
 ]
 
-DEFAULT_SUBBLOCK_CHECKLIST: list[dict[str, Any]] = [
-    {"id": "sub_macro_halo", "title": "Die 크기 · Hard Macro 배치 · Pin-1 방향 · Halo/Channel", "description": "SRAM/Hard IP 배치, Pin-1 방향의 채널 정렬, 매크로 간 스탠다드셀 채널·Halo 여유를 확인하고 근거를 작성합니다.", "active": True},
-    {"id": "sub_inst_locality", "title": "Instance별 물리 배치 · Std-cell 응집도 · 소속 Macro 정합성", "description": "셀 뷰(Instance 색칠)에서 주요 하위 모듈의 실제 셀 분포, 밀집도, 소속 Hard Macro와 로직 간 인접성을 확인하고 필요 시 도면을 캡처 첨부합니다.", "active": True},
-    {"id": "sub_bist_cohesion", "title": "Memory BIST Group · Data Memory 그룹 응집도", "description": "동일 BIST / Data Memory 그룹의 최대 이격 거리, 분산 경고 여부 및 메모리 그룹 변경 내역을 확인합니다.", "active": True},
-    {"id": "sub_datapath_flow", "title": "Data-path 흐름 및 IO Pin 정렬 (In → Logic → Memory → Out)", "description": "데이터 흐름 순서에 맞게 포트·연산 모듈·메모리가 배치되어 역류/우회/꼬임이 없는지 확인합니다.", "active": True},
-    {"id": "sub_metrics_health", "title": "Area · LVT Ratio · Drive Strength 지표 건전성", "description": "Total/Logic/SRAM/CTS 비중, SLVT+LVT 비율, sub-1x 및 D4+ 고구동 셀 분포 이상 유무를 확인합니다.", "active": True},
-    {"id": "sub_delta_actions", "title": "이전 버전 대비 변경점 · 이월 이슈 및 후속 조치", "description": "이전 FP_VER 대비 배치 변화, 미해결 이월 핀 해소 여부, Designer 배치 제안안 및 차기 버전 Action Item을 정리합니다.", "active": True},
-]
+DEFAULT_TOP_CHECKLIST: list[dict[str, Any]] = [dict(x) for x in DEFAULT_CORPORATE_CHECKLIST]
+DEFAULT_SUBBLOCK_CHECKLIST: list[dict[str, Any]] = [dict(x) for x in DEFAULT_CORPORATE_CHECKLIST]
+
+
+class AhbSramEntryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    inst_name: str = Field(min_length=1, max_length=512)
+    master: str = Field(default="", max_length=256)
+    note: str = Field(default="", max_length=400)
 
 
 class ChecklistTemplateItemInput(BaseModel):
@@ -96,6 +121,7 @@ class SaveFloorplanReviewInput(BaseModel):
     checklist: list[ChecklistVerdictInput] = Field(default_factory=list, max_length=80)
     review_pins: list[ReviewPin] = Field(default_factory=list, max_length=200)
     datapaths: list[DatapathFlow] = Field(default_factory=list, max_length=30)
+    ahb_sram_list: list[AhbSramEntryInput] = Field(default_factory=list, max_length=400)
 
 
 class SavePlacementProposalInput(BaseModel):
@@ -417,6 +443,7 @@ def get_version_detail(
         review = rev_rows[0]["payload"] if rev_rows else None
         carried_pins: list[dict[str, Any]] = []
         carried_actions: list[dict[str, Any]] = []
+        carried_ahb_srams: list[dict[str, Any]] = []
         prev_ver_label = p.get("prev_fp_ver")
         if prev_ver_label:
             prev_candidates = [
@@ -433,6 +460,7 @@ def get_version_detail(
                     for ci in prp.get("checklist") or []:
                         if ci.get("verdict") in ("ACTION", "WARN"):
                             carried_actions.append({**ci, "carried_from_fp_ver": prev_ver_label})
+                    carried_ahb_srams = list(prp.get("ahb_sram_list") or [])
 
         # Proposals
         prop_rows = service.all_records(conn, "fp_proposal", parent_id=fp_version_id, latest=True)
@@ -481,6 +509,7 @@ def get_version_detail(
                 "checklist": [],
                 "review_pins": carried_pins,
                 "datapaths": [],
+                "ahb_sram_list": carried_ahb_srams,
             },
             "carried_over": {"prev_fp_ver": prev_ver_label, "pins": carried_pins, "checklist_issues": carried_actions},
             "proposals": proposals,
@@ -836,9 +865,11 @@ def _build_confluence_package(
 
     scene_stats: dict[str, Any] | None = p.get("stats") or None
     scene_bist = p.get("bist_summary") or []
+    loaded_scene: FloorplanScene | None = None
     table_ready = _artifact_table_exists(conn, schema)
     if p.get("master_artifact_id") and (table_ready or is_temp_fallback_enabled()):  # [TEMP_ARTIFACT_FALLBACK]
         scene = _load_master_scene(conn, schema, fp_row)
+        loaded_scene = scene
         scene_stats = scene.stats or scene_stats
         if not scene_bist and scene.bist_summary:
             scene_bist = [b.model_dump(mode="python") for b in scene.bist_summary]
@@ -907,6 +938,29 @@ def _build_confluence_package(
         root_metrics = metrics_full["root"] if metrics_full else None
         metrics_instances = metrics_full["instances"] if metrics_full else None
 
+    # Enrich AHB Bus Access SRAM Memory List with live coordinates/BIST from scene.macros
+    scene_macros_by_inst = {m.inst_name: m for m in (loaded_scene.macros if loaded_scene else [])}
+    scene_macros_by_short: dict[str, Any] = {}
+    for m in (loaded_scene.macros if loaded_scene else []):
+        short = m.inst_name.rsplit("/", 1)[-1]
+        scene_macros_by_short.setdefault(short, m)
+    ahb_sram_rows: list[dict[str, Any]] = []
+    for entry in (rev_payload.get("ahb_sram_list") or []):
+        iname = str(entry.get("inst_name") or "").strip()
+        if not iname:
+            continue
+        matched = scene_macros_by_inst.get(iname) or scene_macros_by_short.get(iname.rsplit("/", 1)[-1])
+        ahb_sram_rows.append({
+            "inst_name": matched.inst_name if matched else iname,
+            "master": str(entry.get("master") or (matched.master if matched else "")),
+            "llx": matched.llx if matched else None,
+            "lly": matched.lly if matched else None,
+            "orient": matched.orient if matched else None,
+            "bist_group": matched.bist_group if matched else None,
+            "matched": matched is not None,
+            "note": str(entry.get("note") or ""),
+        })
+
     dashboard_url = getattr(getattr(service.db, "settings", None), "dashboard_url", None)
     dash_link = f"{dashboard_url.rstrip('/')}/?page=floorplan" if dashboard_url else None
 
@@ -928,6 +982,7 @@ def _build_confluence_package(
         scene_stats=scene_stats,
         checklist_rows=merged_checklist,
         checklist_attachments=checklist_attachments,
+        ahb_sram_rows=ahb_sram_rows,
         review_pins=rev_payload.get("review_pins") or [],
         bist_summary=scene_bist if opts.include_bist else [],
         memory_groups=opts.memory_groups_summary if opts.include_memory_groups else [],

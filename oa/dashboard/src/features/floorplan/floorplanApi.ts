@@ -169,6 +169,38 @@ export interface ConfluenceInstanceSummary {
   macro_count: number
 }
 
+export interface AhbSramEntry {
+  inst_name: string
+  master?: string
+  note?: string
+}
+
+export const AHB_CHECKLIST_ITEM_ID = 'chk_async_ahb_sram'
+export const MACRO_SCREENSHOT_CHECKLIST_ITEM_ID = 'chk_macro_screenshots'
+
+export function detectAhbSramsFromScene(scene: FloorplanScene | null | undefined): AhbSramEntry[] {
+  if (!scene?.macros?.length) return []
+  const out: AhbSramEntry[] = []
+  for (const m of scene.macros) {
+    const attrs = m.attributes || {}
+    const isAhb = Object.entries(attrs).some(([k, v]) => {
+      const kl = k.toLowerCase()
+      const vl = String(v ?? '').toLowerCase()
+      if (kl.includes('ahb') && (v === true || vl === 'true' || vl === '1' || vl === 'y' || vl === 'yes' || vl.includes('ahb'))) {
+        return true
+      }
+      if ((kl.includes('bus') || kl.includes('access') || kl.includes('interface')) && vl.includes('ahb')) {
+        return true
+      }
+      return false
+    })
+    if (isAhb) {
+      out.push({ inst_name: m.inst_name, master: m.master, note: '사내 속성 자동 감지 (AHB)' })
+    }
+  }
+  return out
+}
+
 export interface ConfluencePublishOptions {
   include_overview: boolean
   include_bist: boolean
@@ -192,28 +224,47 @@ export interface ConfluencePublishOptions {
     checklist: ChecklistVerdict[]
     review_pins: ReviewPin[]
     datapaths: DatapathFlow[]
+    ahb_sram_list: AhbSramEntry[]
   } | null
   memory_groups_summary: ConfluenceMemoryGroupSummary[]
   active_instances_summary: ConfluenceInstanceSummary[]
 }
 
-export const DEFAULT_TOP_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
-  { id: 'top_subblock_aspect', title: 'TOP Die · Sub-block 위치 · 크기 · 종횡비(Aspect Ratio)', description: '전체 Die 크기, 각 Sub-block 경계와 Aspect Ratio, 인접 블록 배치가 아키텍처 의도와 일치하는지 확인하고 근거를 작성합니다.', active: true },
-  { id: 'top_hard_ip', title: 'Hard IP / PHY / PLL 배치 · Keepout · 노이즈 격리', description: '아날로그/고속 IP 위치, Bump/IO 거리 및 주변 디지털 노이즈 격리·Keepout 여유를 확인합니다.', active: true },
-  { id: 'top_channel_feedthru', title: '블록 간 라우팅 채널 · Feedthrough 여유', description: '협소 채널 구간 및 상위 글로벌 버스 Feedthrough 통과 경로 병목 여부를 확인합니다.', active: true },
-  { id: 'top_pin_align', title: 'Sub-block 포트 · TOP IO 정렬 및 Data-path 흐름', description: '인접 블록 간 인터페이스 핀 대면 정렬 및 블록 간 주요 Data-path 우회 배선 유무를 확인합니다.', active: true },
-  { id: 'top_area_lvt', title: 'TOP · Sub-block Area · LVT 비율 · Drive 균형', description: '특정 블록의 과도한 면적 증가, SLVT/LVT 편중 또는 고구동 셀 집중 여부를 확인합니다.', active: true },
-  { id: 'top_delta_actions', title: '이전 버전 대비 변경점 · 이월 이슈 및 후속 조치', description: '이전 FP_VER 대비 주요 배치 변경점, 미해결 이월 이슈 해소 현황 및 차기 버전 요청 사항을 정리합니다.', active: true },
+const DEFAULT_CORPORATE_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
+  {
+    id: 'chk_data_chain_mem',
+    title: 'Data chain에 맞게 Memory가 잘 배치되어 있는가',
+    description: 'Data chain(입력 → 연산/로직 → 메모리 → 출력) 흐름에 맞게 Memory 및 Data Memory 그룹이 역류·우회 없이 순서대로 배치되어 있는지 확인하고 근거를 작성합니다.',
+    active: true,
+  },
+  {
+    id: 'chk_bist_group_mem',
+    title: 'Memory들은 BIST Group 별로 가깝게 잘 배치되어 있는가',
+    description: '동일 Memory BIST Group 소속 SRAM들이 서로 가깝게 응집 배치되어 있는지(최대 이격 거리·분산 경고 여부) 확인하고 근거를 작성합니다.',
+    active: true,
+  },
+  {
+    id: 'chk_cmu_clock_skew',
+    title: 'CMU는 Clock Skew가 최소화되게 배치가 잘 되어 있는가',
+    description: 'CMU(Clock Management Unit)가 주요 클럭 도메인·하위 모듈·메모리까지의 배선 균형과 Clock Skew 최소화에 유리하게 배치되어 있는지 확인하고 근거를 작성합니다.',
+    active: true,
+  },
+  {
+    id: 'chk_async_ahb_sram',
+    title: 'Async Bridge 포트 배치 및 AHB Bus Access 필요 SRAM 근접 배치 여부',
+    description: 'Async Bridge들의 포트 배치가 적절한지, Async Bridge와 AHB Bus Access가 필요한 SRAM들이 포트에 가깝게 배치되었는지 확인합니다. AHB Access가 필요한 SRAM은 Memory List 정보를 함께 등록합니다.',
+    active: true,
+  },
+  {
+    id: 'chk_macro_screenshots',
+    title: '각 Hard Macro 위치가 첨부된 Screenshot 첨부',
+    description: '각 Hard Macro(SRAM · Hard IP · Custom Macro · Sub-block)의 위치와 이름이 식별 가능한 도면 스크린샷을 첨부합니다.',
+    active: true,
+  },
 ]
 
-export const DEFAULT_SUBBLOCK_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
-  { id: 'sub_macro_halo', title: 'Die 크기 · Hard Macro 배치 · Pin-1 방향 · Halo/Channel', description: 'SRAM/Hard IP 배치, Pin-1 방향의 채널 정렬, 매크로 간 스탠다드셀 채널·Halo 여유를 확인하고 근거를 작성합니다.', active: true },
-  { id: 'sub_inst_locality', title: 'Instance별 물리 배치 · Std-cell 응집도 · 소속 Macro 정합성', description: '셀 뷰(Instance 색칠)에서 주요 하위 모듈의 실제 셀 분포, 밀집도, 소속 Hard Macro와 로직 간 인접성을 확인하고 필요 시 도면을 캡처 첨부합니다.', active: true },
-  { id: 'sub_bist_cohesion', title: 'Memory BIST Group · Data Memory 그룹 응집도', description: '동일 BIST / Data Memory 그룹의 최대 이격 거리, 분산 경고 여부 및 메모리 그룹 변경 내역을 확인합니다.', active: true },
-  { id: 'sub_datapath_flow', title: 'Data-path 흐름 및 IO Pin 정렬 (In → Logic → Memory → Out)', description: '데이터 흐름 순서에 맞게 포트·연산 모듈·메모리가 배치되어 역류/우회/꼬임이 없는지 확인합니다.', active: true },
-  { id: 'sub_metrics_health', title: 'Area · LVT Ratio · Drive Strength 지표 건전성', description: 'Total/Logic/SRAM/CTS 비중, SLVT+LVT 비율, sub-1x 및 D4+ 고구동 셀 분포 이상 유무를 확인합니다.', active: true },
-  { id: 'sub_delta_actions', title: '이전 버전 대비 변경점 · 이월 이슈 및 후속 조치', description: '이전 FP_VER 대비 배치 변화, 미해결 이월 핀 해소 여부, Designer 배치 제안안 및 차기 버전 Action Item을 정리합니다.', active: true },
-]
+export const DEFAULT_TOP_CHECKLIST_ITEMS: ChecklistTemplateItem[] = DEFAULT_CORPORATE_CHECKLIST_ITEMS.map(x => ({ ...x }))
+export const DEFAULT_SUBBLOCK_CHECKLIST_ITEMS: ChecklistTemplateItem[] = DEFAULT_CORPORATE_CHECKLIST_ITEMS.map(x => ({ ...x }))
 
 export interface MetricSlice {
   area: Record<string, string | number | null | undefined>
@@ -320,6 +371,7 @@ export interface FloorplanVersionDetail {
     checklist: ChecklistVerdict[]
     review_pins: ReviewPin[]
     datapaths: DatapathFlow[]
+    ahb_sram_list?: AhbSramEntry[]
   }
   carried_over: { prev_fp_ver?: string | null; pins: ReviewPin[]; checklist_issues: ChecklistVerdict[] }
   proposals: PlacementProposal[]
@@ -1264,6 +1316,10 @@ export async function floorplanRequest<T>(
       checklist: [],
       review_pins: isTop ? [] : [{ id: 'p1', number: 1, x: 1020, y: 160, severity: 'ACTION', title: 'MBIST_G2 rf_bank_1 이격 과다', comment: 'rf_bank_0 옆으로 이동 검토 (Designer 배치 툴 확인)', resolved: false }],
       datapaths: isTop ? [] : [{ id: 'dp1', name: 'Main Shader Pipe', color: '#2563eb', waypoints: [{ label: 'in_pkt_data', x: 10, y: 520 }, { label: 'u_l1', x: 290, y: 560 }, { label: 'u_alu_cluster', x: 610, y: 500 }, { label: 'u_tex', x: 830, y: 510 }, { label: 'out_pix_data', x: 1190, y: 480 }], note: '좌→우 직선 플로우' }],
+      ahb_sram_list: isTop ? [] : [
+        { inst_name: 'u_l1/sram_tag_0', master: 'SRAM_256x64', note: '좌측 AHB Async Bridge 포트 근접 확인' },
+        { inst_name: 'u_warp/rf_bank_0', master: 'RF_128x64', note: '하단 AHB 슬레이브 포트 경유 거리 검토' },
+      ],
     }
     return {
       fp_version: {
@@ -1363,7 +1419,23 @@ export async function floorplanRequest<T>(
       checklist: [],
       review_pins: [],
       datapaths: [],
+      ahb_sram_list: [],
     }
+    const demoScene = buildDemoScene(isTop, blkName, fpVer)
+    const macroByName = new Map(demoScene.macros.map(m => [m.inst_name, m]))
+    const macroByShort = new Map(demoScene.macros.map(m => [m.inst_name.split('/').pop() || m.inst_name, m]))
+    const ahbRows = (liveRev.ahb_sram_list || []).filter(e => e.inst_name?.trim()).map(e => {
+      const hit = macroByName.get(e.inst_name) || macroByShort.get(e.inst_name.split('/').pop() || e.inst_name)
+      return {
+        inst_name: hit ? hit.inst_name : e.inst_name,
+        master: e.master || hit?.master || '—',
+        llx: hit?.llx ?? null,
+        lly: hit?.lly ?? null,
+        orient: hit?.orient ?? '—',
+        bist_group: hit?.bist_group ?? '—',
+        note: e.note || '',
+      }
+    })
     const tplItems = (isTop ? defaultTpl.top_items : defaultTpl.subblock_items).filter(x => x.active)
     const vMap = new Map((liveRev.checklist || []).map(c => [c.item_id, c]))
     const mergedChecklist = tplItems.map(it => {
@@ -1423,22 +1495,35 @@ export async function floorplanRequest<T>(
           : `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">종합 검토 의견</ac:parameter><ac:rich-text-body><p>${noteHtml}</p></ac:rich-text-body></ac:structured-macro>`)
       }
       if (mergedChecklist.length) {
+        const renderAhbTable = () => {
+          if (!ahbRows.length) return `<p style="color:#92400e;font-size:13px;"><em>※ AHB Bus Access 필요 SRAM Memory List 미등록</em></p>`
+          return `<p><strong>AHB Bus Access 필요 SRAM Memory List (${ahbRows.length}개)</strong></p><table><thead><tr><th>#</th><th>SRAM Instance</th><th>Master</th><th>배치 좌표 (µm)</th><th>방향</th><th>BIST Group</th><th>Async Bridge / 포트 근접 메모</th></tr></thead><tbody>${ahbRows.map((sr, i) => `<tr><td>${i + 1}</td><td><code>${esc(sr.inst_name)}</code></td><td><code>${esc(sr.master)}</code></td><td>${sr.llx !== null && sr.lly !== null ? `<code>(${sr.llx}, ${sr.lly})</code>` : '<span style="color:#92400e;">도면 미매칭</span>'}</td><td><code>${esc(sr.orient)}</code></td><td>${esc(sr.bist_group)}</td><td>${sr.note ? esc(sr.note) : '—'}</td></tr>`).join('')}</tbody></table>`
+        }
         lines.push(`<h2>1. 체크리스트 기반 Floorplan 검토 결과</h2>`)
         lines.push(`<table><thead><tr><th>#</th><th>확인 항목</th><th>판정</th><th>작성 코멘트 / 근거</th><th>첨부 도면</th></tr></thead><tbody>`)
         mergedChecklist.forEach((r, idx) => {
           const itemSnaps = chkSnapMap.get(r.item_id) || []
-          lines.push(`<tr><td><strong>${idx + 1}</strong></td><td><strong>${esc(r.title)}</strong>${r.description ? `<br/><span style="color:#64748b;font-size:12px;">${esc(r.description)}</span>` : ''}</td><td>${bOf(r.verdict)}</td><td>${r.comment ? esc(r.comment).replace(/\n/g, '<br/>') : '—'}</td><td>${itemSnaps.length ? `${itemSnaps.length}장` : '—'}</td></tr>`)
+          const ahbTag = r.item_id === AHB_CHECKLIST_ITEM_ID ? `<br/><span style="color:#1d4ed8;font-size:12px;">AHB SRAM Memory List: ${ahbRows.length}개</span>` : ''
+          lines.push(`<tr><td><strong>${idx + 1}</strong></td><td><strong>${esc(r.title)}</strong>${r.description ? `<br/><span style="color:#64748b;font-size:12px;">${esc(r.description)}</span>` : ''}${ahbTag}</td><td>${bOf(r.verdict)}</td><td>${r.comment ? esc(r.comment).replace(/\n/g, '<br/>') : '—'}</td><td>${itemSnaps.length ? `${itemSnaps.length}장` : '—'}</td></tr>`)
         })
         lines.push(`</tbody></table>`)
-        const detailed = mergedChecklist.map((r, idx) => ({ r, idx: idx + 1, snaps: chkSnapMap.get(r.item_id) || [] })).filter(x => x.r.comment.trim() || x.snaps.length)
+        const detailed = mergedChecklist
+          .map((r, idx) => ({ r, idx: idx + 1, snaps: chkSnapMap.get(r.item_id) || [] }))
+          .filter(x => x.r.comment.trim() || x.snaps.length || (x.r.item_id === AHB_CHECKLIST_ITEM_ID && ahbRows.length))
+        let ahbRendered = false
         if (detailed.length) {
           lines.push(`<h3>항목별 상세 검토 및 첨부 도면</h3>`)
           for (const d of detailed) {
             lines.push(`<h4>1.${d.idx}. ${esc(d.r.title)} ${bOf(d.r.verdict)}</h4>`)
             if (d.r.comment.trim()) lines.push(`<p>${esc(d.r.comment.trim()).replace(/\n/g, '<br/>')}</p>`)
+            if (d.r.item_id === AHB_CHECKLIST_ITEM_ID) {
+              lines.push(renderAhbTable())
+              ahbRendered = true
+            }
             for (const s of d.snaps) lines.push(imgOf(s))
           }
         }
+        if (ahbRows.length && !ahbRendered) lines.push(renderAhbTable())
       }
       if (mainSnaps.length) {
         lines.push(`<h2>2. Floorplan 도면 스냅샷</h2>`)

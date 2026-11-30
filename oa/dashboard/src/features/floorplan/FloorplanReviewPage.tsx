@@ -13,6 +13,7 @@ import { initMemoryGrouping, memoryGroupStats, memoryMoves, type ColorBy, type M
 import {
   evaluateSandboxState,
   floorplanRequest,
+  type AhbSramEntry,
   type CapturedCanvasSnapshot,
   type ChecklistTemplateItem,
   type ChecklistVerdict,
@@ -78,6 +79,8 @@ export default function FloorplanReviewPage() {
   const [checklistVerdicts, setChecklistVerdicts] = useState<ChecklistVerdict[]>([])
   const [reviewPins, setReviewPins] = useState<ReviewPin[]>([])
   const [datapaths, setDatapaths] = useState<DatapathFlow[]>([])
+  const [ahbSramList, setAhbSramList] = useState<AhbSramEntry[]>([])
+  const [highlightAhbOnCanvas, setHighlightAhbOnCanvas] = useState(false)
   const [onlyChangedTcl, setOnlyChangedTcl] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
   const [checklistCaptures, setChecklistCaptures] = useState<CapturedCanvasSnapshot[]>([])
@@ -137,6 +140,8 @@ export default function FloorplanReviewPage() {
     setChecklistVerdicts(d.review.checklist || [])
     setReviewPins(d.review.review_pins || [])
     setDatapaths(d.review.datapaths || [])
+    setAhbSramList(d.review.ahb_sram_list || [])
+    setHighlightAhbOnCanvas(false)
     if (d.metrics?.upload_id && !selectedUploadId) setSelectedUploadId(d.metrics.upload_id)
   }, [auth.request, atlas.demo, atlas.catalog, compareFpId, selectedUploadId, project?.process])
 
@@ -168,6 +173,7 @@ export default function FloorplanReviewPage() {
       checklist: checklistVerdicts,
       review_pins: reviewPins,
       datapaths,
+      ahb_sram_list: ahbSramList,
     })
     setNotice('Floorplan 리뷰 내용을 저장했습니다.')
     await loadWorkspace()
@@ -372,6 +378,11 @@ export default function FloorplanReviewPage() {
 
   const canWrite = Boolean(project?.can_write ?? true)
 
+  const ahbHighlightInsts = useMemo(
+    () => (highlightAhbOnCanvas ? new Set(ahbSramList.map(e => e.inst_name).filter(Boolean)) : undefined),
+    [highlightAhbOnCanvas, ahbSramList],
+  )
+
   return (
     <main className="fp-page" aria-label="Floorplan 리뷰">
       <header className="fp-topbar">
@@ -483,6 +494,7 @@ export default function FloorplanReviewPage() {
             colorBy={colorBy}
             onColorByChange={setColorBy}
             memoryGrouping={memoryGrouping}
+            ahbHighlightInsts={ahbHighlightInsts}
             overrides={overrides}
             onOverridesChange={setOverrides}
             datapaths={datapaths}
@@ -537,10 +549,15 @@ export default function FloorplanReviewPage() {
             onReviewPinsChange={setReviewPins}
             datapaths={datapaths}
             onDatapathsChange={setDatapaths}
+            ahbSramList={ahbSramList}
+            onAhbSramListChange={setAhbSramList}
+            highlightAhbOnCanvas={highlightAhbOnCanvas}
+            onHighlightAhbOnCanvasChange={setHighlightAhbOnCanvas}
             onSaveReview={handleSaveReview}
             checklistCaptures={checklistCaptures}
             onCaptureForChecklist={handleCaptureForChecklist}
             onRemoveChecklistCapture={id => setChecklistCaptures(prev => prev.filter(s => s.id !== id))}
+            onUpdateChecklistCaptureCaption={(id, caption) => setChecklistCaptures(prev => prev.map(s => s.id === id ? { ...s, caption } : s))}
             onOpenConfluence={() => setPublishOpen(true)}
             canWrite={canWrite}
             demo={atlas.demo}
@@ -575,6 +592,7 @@ export default function FloorplanReviewPage() {
           onChecklistVerdictsChange={setChecklistVerdicts}
           reviewPins={reviewPins}
           datapaths={datapaths}
+          ahbSramList={ahbSramList}
           checklistCaptures={checklistCaptures}
           onRemoveChecklistCapture={id => setChecklistCaptures(prev => prev.filter(s => s.id !== id))}
           onCaptureCurrentCanvas={async () => (canvasCaptureRef.current ? canvasCaptureRef.current() : null)}

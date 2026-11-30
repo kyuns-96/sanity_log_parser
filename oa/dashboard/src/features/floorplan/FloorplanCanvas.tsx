@@ -95,6 +95,7 @@ interface FloorplanCanvasProps {
   colorBy: ColorBy
   onColorByChange: (next: ColorBy) => void
   memoryGrouping: MemoryGrouping | null
+  ahbHighlightInsts?: Set<string>
   overrides: Map<string, MacroOverride>
   onOverridesChange: (next: Map<string, MacroOverride>) => void
   datapaths: DatapathFlow[]
@@ -274,6 +275,7 @@ export function FloorplanCanvas({
   colorBy,
   onColorByChange,
   memoryGrouping,
+  ahbHighlightInsts,
   overrides,
   onOverridesChange,
   datapaths,
@@ -721,6 +723,7 @@ export function FloorplanCanvas({
       .fp-mod-marker circle{fill:currentColor;stroke:var(--fp-die);stroke-width:1.5;}
       .fp-mod-marker text{font-family:monospace;font-size:11.5px;font-weight:600;fill:currentColor;paint-order:stroke;stroke:var(--fp-die);stroke-width:3px;stroke-linejoin:round;}
       .fp-selection>rect,.fp-selection>polygon{fill:none;stroke:var(--fp-select);} .fp-handle{fill:var(--fp-die);stroke:var(--fp-select);stroke-width:1.25;}
+      .fp-ahb-ring{fill:none;stroke:#7c3aed;} .fp-ahb-tag rect{fill:#7c3aed;} .fp-ahb-tag text{font-family:monospace;font-size:10px;font-weight:700;fill:#ffffff;}
       .fp-lock-badge>rect:first-child{fill:var(--fp-locked);} .fp-lock-badge path{fill:none;stroke:var(--fp-die);stroke-width:1.4;} .fp-lock-badge .fp-lock-body{fill:var(--fp-die);}`
 
     const clone = svg.cloneNode(true) as SVGSVGElement
@@ -1966,6 +1969,13 @@ export function FloorplanCanvas({
             const selPolyPoints = isSelected && worldPoly
               ? offsetPolygonHalo(worldPoly, [px(3), px(3), px(3), px(3)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
               : ''
+            const isAhbHighlighted = Boolean(
+              ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
+              (ahbHighlightInsts.has(m.inst_name) || ahbHighlightInsts.has(shortName)),
+            )
+            const ahbPolyPoints = isAhbHighlighted && worldPoly
+              ? offsetPolygonHalo(worldPoly, [px(3.5), px(3.5), px(3.5), px(3.5)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
+              : ''
 
             return (
               <g
@@ -2055,6 +2065,19 @@ export function FloorplanCanvas({
                     <rect x={-19} y={4} width={15} height={15} rx={3} />
                     <path d="M-14.5 10.5V8.8a2 2 0 0 1 4 0v1.7" />
                     <rect x={-15.75} y={10.5} width={6.5} height={5} rx={1} className="fp-lock-body" />
+                  </g>
+                )}
+                {isAhbHighlighted && (
+                  <g pointerEvents="none">
+                    {isPoly ? (
+                      <polygon points={ahbPolyPoints} className="fp-ahb-ring" strokeWidth={px(2)} strokeDasharray={`${px(5)} ${px(2.5)}`} strokeLinejoin="miter" />
+                    ) : (
+                      <rect x={rx - px(3.5)} y={ry - px(3.5)} width={ow + px(7)} height={oh + px(7)} className="fp-ahb-ring" strokeWidth={px(2)} strokeDasharray={`${px(5)} ${px(2.5)}`} />
+                    )}
+                    <g transform={screen(labX0, -labY1)} className="fp-ahb-tag">
+                      <rect x={4} y={-14} width={30} height={14} rx={3} />
+                      <text x={19} y={-4} textAnchor="middle">AHB</text>
+                    </g>
                   </g>
                 )}
                 {isSelected && (

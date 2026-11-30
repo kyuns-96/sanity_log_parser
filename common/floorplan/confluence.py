@@ -143,6 +143,7 @@ def build_confluence_storage_xhtml(
     scene_stats: dict[str, Any] | None = None,
     metrics_instances: list[dict[str, Any]] | None = None,
     checklist_attachments: dict[str, list[tuple[str, str]]] | None = None,
+    ahb_sram_rows: list[dict[str, Any]] | None = None,
     active_instances: list[dict[str, Any]] | None = None,
     memory_groups: list[dict[str, Any]] | None = None,
 ) -> str:
@@ -206,6 +207,32 @@ def build_confluence_storage_xhtml(
 
     # 1. Checklist Review Summary + Detailed Per-Item Confluence Sections
     chk_att_map = checklist_attachments or {}
+    ahb_rows = list(ahb_sram_rows or [])
+
+    def _ahb_table_xhtml(rows: list[dict[str, Any]]) -> list[str]:
+        if not rows:
+            return ['<p style="color:#92400e;font-size:13px;"><em>※ AHB Bus Access 필요 SRAM Memory List 미등록</em></p>']
+        tbl = [
+            f"<p><strong>AHB Bus Access 필요 SRAM Memory List ({len(rows)}개)</strong></p>",
+            "<table><thead><tr><th>#</th><th>SRAM Instance</th><th>Master</th><th>배치 좌표 (µm)</th><th>방향</th><th>BIST Group</th><th>Async Bridge / 포트 근접 메모</th></tr></thead><tbody>",
+        ]
+        for r_idx, sr in enumerate(rows, start=1):
+            llx_v = sr.get("llx")
+            lly_v = sr.get("lly")
+            coord_s = f"<code>({llx_v}, {lly_v})</code>" if (llx_v is not None and lly_v is not None) else '<span style="color:#92400e;">도면 미매칭</span>'
+            tbl.append(
+                f"<tr><td>{r_idx}</td>"
+                f"<td><code>{escape(str(sr.get('inst_name') or ''))}</code></td>"
+                f"<td><code>{escape(str(sr.get('master') or '—'))}</code></td>"
+                f"<td>{coord_s}</td>"
+                f"<td><code>{escape(str(sr.get('orient') or '—'))}</code></td>"
+                f"<td>{_fmt_val(sr.get('bist_group'))}</td>"
+                f"<td>{_multiline_html(str(sr.get('note') or '').strip()) if str(sr.get('note') or '').strip() else '—'}</td></tr>"
+            )
+        tbl.append("</tbody></table>")
+        return tbl
+
+    ahb_rendered_in_item = False
     if included_checklist:
         out.append("<h2>1. 체크리스트 기반 Floorplan 검토 결과</h2>")
         out.append("<table><thead><tr><th>#</th><th>확인 항목</th><th>판정</th><th>작성 코멘트 / 근거</th><th>첨부 도면</th></tr></thead><tbody>")
@@ -214,10 +241,14 @@ def build_confluence_storage_xhtml(
             item_atts = chk_att_map.get(item_id) or []
             comment_txt = str(row.get("comment") or "").strip()
             att_label = f"{len(item_atts)}장" if item_atts else "—"
+            extra_tag = ""
+            if item_id == "chk_async_ahb_sram":
+                extra_tag = f"<br/><span style=\"color:#1d4ed8;font-size:12px;\">AHB SRAM Memory List: {len(ahb_rows)}개</span>"
             out.append(
                 f"<tr><td><strong>{idx}</strong></td>"
                 f"<td><strong>{escape(str(row.get('title') or ''))}</strong>"
                 + (f"<br/><span style=\"color:#64748b;font-size:12px;\">{escape(str(row.get('description')))}</span>" if row.get("description") else "")
+                + extra_tag
                 + "</td>"
                 f"<td>{_status_macro_xhtml(str(row.get('verdict') or 'PENDING'))}</td>"
                 f"<td>{_multiline_html(comment_txt) if comment_txt else '—'}</td>"
@@ -228,7 +259,9 @@ def build_confluence_storage_xhtml(
         detailed_items = [
             (idx, row)
             for idx, row in enumerate(included_checklist, start=1)
-            if str(row.get("comment") or "").strip() or (chk_att_map.get(str(row.get("item_id") or row.get("id") or "")))
+            if str(row.get("comment") or "").strip()
+            or (chk_att_map.get(str(row.get("item_id") or row.get("id") or "")))
+            or (str(row.get("item_id") or row.get("id") or "") == "chk_async_ahb_sram" and ahb_rows)
         ]
         if detailed_items:
             out.append("<h3>항목별 상세 검토 및 첨부 도면</h3>")
@@ -242,11 +275,17 @@ def build_confluence_storage_xhtml(
                     out.append(f'<p style="color:#475569;font-size:13px;"><em>확인 기준: {escape(str(row.get("description")))}</em></p>')
                 if comment_txt:
                     out.append(f"<p>{_multiline_html(comment_txt)}</p>")
+                if item_id == "chk_async_ahb_sram":
+                    out.extend(_ahb_table_xhtml(ahb_rows))
+                    ahb_rendered_in_item = True
                 for fname, cap in item_atts:
                     out.append(
                         f"<p><strong>{escape(cap)}</strong></p>"
                         f'<p><ac:image ac:width="920"><ri:attachment ri:filename="{escape(fname)}"/></ac:image></p>'
                     )
+
+    if ahb_rows and not ahb_rendered_in_item:
+        out.extend(_ahb_table_xhtml(ahb_rows))
 
     # 2. Main Floorplan Snapshots (Live Cell View / Overview / BIST / Data-path / Proposal)
     if attachment_specs:

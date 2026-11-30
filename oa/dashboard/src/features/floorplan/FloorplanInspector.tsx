@@ -4,12 +4,16 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { appUrl } from '@/lib/appUrl'
 import {
+  AHB_CHECKLIST_ITEM_ID,
   BIST_PALETTE,
   DEF_TO_ICC2,
   DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
   DEFAULT_TOP_CHECKLIST_ITEMS,
+  MACRO_SCREENSHOT_CHECKLIST_ITEM_ID,
+  detectAhbSramsFromScene,
   evaluateSandboxState,
   orientedSize,
+  type AhbSramEntry,
   type CapturedCanvasSnapshot,
   type ChecklistTemplateItem,
   type ChecklistVerdict,
@@ -80,10 +84,15 @@ interface FloorplanInspectorProps {
   onReviewPinsChange: (pins: ReviewPin[]) => void
   datapaths: DatapathFlow[]
   onDatapathsChange: (dps: DatapathFlow[]) => void
+  ahbSramList?: AhbSramEntry[]
+  onAhbSramListChange?: (list: AhbSramEntry[]) => void
+  highlightAhbOnCanvas?: boolean
+  onHighlightAhbOnCanvasChange?: (on: boolean) => void
   onSaveReview: () => Promise<void>
   checklistCaptures?: CapturedCanvasSnapshot[]
   onCaptureForChecklist?: (itemId: string, itemTitle: string) => Promise<void>
   onRemoveChecklistCapture?: (captureId: string) => void
+  onUpdateChecklistCaptureCaption?: (captureId: string, caption: string) => void
   onOpenConfluence?: () => void
   canWrite: boolean
   demo: boolean
@@ -151,10 +160,15 @@ export function FloorplanInspector({
   onReviewPinsChange,
   datapaths,
   onDatapathsChange,
+  ahbSramList = [],
+  onAhbSramListChange,
+  highlightAhbOnCanvas = false,
+  onHighlightAhbOnCanvasChange,
   onSaveReview,
   checklistCaptures = [],
   onCaptureForChecklist,
   onRemoveChecklistCapture,
+  onUpdateChecklistCaptureCaption,
   onOpenConfluence,
   canWrite,
   demo,
@@ -170,6 +184,8 @@ export function FloorplanInspector({
   const [dpName, setDpName] = useState('')
   const [dpSequence, setDpSequence] = useState<string[]>([])
   const [savingRev, setSavingRev] = useState(false)
+  const [ahbPasteOpen, setAhbPasteOpen] = useState(false)
+  const [ahbPasteText, setAhbPasteText] = useState('')
 
   const liveSandbox = useMemo(() => scene ? evaluateSandboxState(scene, overrides) : null, [scene, overrides])
   const selectedMacro: EffectiveMacroBox | null = useMemo(
@@ -1042,6 +1058,17 @@ export function FloorplanInspector({
                 const v = cur?.verdict || 'PENDING'
                 const included = cur?.include_in_export !== false
                 const itemSnaps = checklistCaptures.filter(s => s.checklist_item_id === item.id)
+                const isAhbItem = item.id === AHB_CHECKLIST_ITEM_ID
+                const isMacroShotItem = item.id === MACRO_SCREENSHOT_CHECKLIST_ITEM_ID
+                const allMacros = liveSandbox?.effectiveMacros || []
+                const macroByInst = new Map(allMacros.map(m => [m.inst_name, m]))
+                const macroByShort = new Map(allMacros.map(m => [m.inst_name.split('/').pop() || m.inst_name, m]))
+                const existingAhbSet = new Set(ahbSramList.map(e => e.inst_name))
+                const candidateMacros = [
+                  ...allMacros.filter(m => m.kind === 'sram' && !existingAhbSet.has(m.inst_name)),
+                  ...allMacros.filter(m => m.kind !== 'sram' && !existingAhbSet.has(m.inst_name)),
+                ]
+                const attrDetectedAhb = isAhbItem ? detectAhbSramsFromScene(scene).filter(e => !existingAhbSet.has(e.inst_name)) : []
                 return (
                   <div key={item.id} className={`fp-check-item${!included ? ' is-excluded' : ''}`}>
                     <div className="fp-check-top">
@@ -1064,10 +1091,169 @@ export function FloorplanInspector({
                     <textarea
                       rows={2}
                       disabled={!canWrite}
-                      placeholder="Confluence 페이지에 기록할 확인 결과 · 수치 근거 · 요청 사항을 입력하세요"
+                      placeholder={
+                        isAhbItem
+                          ? 'Async Bridge 포트 배치 및 AHB Access SRAM 근접성 검토 결과를 입력하세요'
+                          : isMacroShotItem
+                            ? '첨부한 Hard Macro 위치 스크린샷에 대한 설명/특이사항을 입력하세요'
+                            : 'Confluence 페이지에 기록할 확인 결과 · 수치 근거 · 요청 사항을 입력하세요'
+                      }
                       value={cur?.comment || ''}
                       onChange={e => updateChecklistItem(item, { comment: e.target.value })}
                     />
+
+                    {isAhbItem && onAhbSramListChange && (
+                      <div className="fp-ahb-box">
+                        <div className="fp-ahb-head">
+                          <span>
+                            <strong>AHB Access 필요 SRAM Memory List</strong>{' '}
+                            <span className={`fp-pill ${ahbSramList.length > 0 ? 'is-ok' : 'is-warn'}`}>
+                              {ahbSramList.length > 0 ? `${ahbSramList.length}개` : '목록 입력 필요'}
+                            </span>
+                          </span>
+                          {onHighlightAhbOnCanvasChange && (
+                            <button
+                              type="button"
+                              className={`fp-chip-toggle${highlightAhbOnCanvas ? ' is-on' : ''}`}
+                              aria-pressed={highlightAhbOnCanvas}
+                              disabled={ahbSramList.length === 0}
+                              title="등록된 AHB Access 필요 SRAM을 도면에서 보라색 AHB 배지로 강조 표시합니다"
+                              onClick={() => onHighlightAhbOnCanvasChange(!highlightAhbOnCanvas)}
+                            >
+                              도면 강조
+                            </button>
+                          )}
+                        </div>
+                        {canWrite && (
+                          <div className="fp-dp-row">
+                            <select
+                              value=""
+                              aria-label="AHB Access 필요 SRAM 선택 추가"
+                              onChange={e => {
+                                const inst = e.target.value
+                                if (!inst) return
+                                const m = macroByInst.get(inst)
+                                onAhbSramListChange([...ahbSramList, { inst_name: inst, master: m?.master || '', note: '' }])
+                              }}
+                            >
+                              <option value="">+ 도면 SRAM / Macro 추가…</option>
+                              {candidateMacros.map(m => (
+                                <option key={m.inst_name} value={m.inst_name}>
+                                  [{KIND_LABELS[m.kind]}] {m.inst_name} ({m.llx}, {m.lly})
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="fp-chk-cap-btn"
+                              onClick={() => setAhbPasteOpen(open => !open)}
+                            >
+                              {ahbPasteOpen ? '닫기' : '목록 붙여넣기'}
+                            </button>
+                          </div>
+                        )}
+                        {canWrite && attrDetectedAhb.length > 0 && (
+                          <button
+                            type="button"
+                            className="fp-link-btn"
+                            onClick={() => onAhbSramListChange([...ahbSramList, ...attrDetectedAhb])}
+                          >
+                            + 사내 속성에서 감지된 AHB SRAM {attrDetectedAhb.length}개 자동 불러오기
+                          </button>
+                        )}
+                        {canWrite && ahbPasteOpen && (
+                          <div className="fp-ahb-paste">
+                            <textarea
+                              rows={3}
+                              placeholder={'AHB Access 필요 SRAM 인스턴스명을 줄바꿈/쉼표로 붙여넣으세요\n예: u_l1/sram_tag_0, rf_bank_0'}
+                              value={ahbPasteText}
+                              onChange={e => setAhbPasteText(e.target.value)}
+                            />
+                            <div className="fp-row-btns">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={!ahbPasteText.trim()}
+                                onClick={() => {
+                                  const tokens = ahbPasteText
+                                    .split(/[\r\n,\t;]+/)
+                                    .map(s => s.trim())
+                                    .filter(Boolean)
+                                  const next = [...ahbSramList]
+                                  const seen = new Set(next.map(x => x.inst_name))
+                                  for (const raw of tokens) {
+                                    const hit = macroByInst.get(raw) || macroByShort.get(raw.split('/').pop() || raw)
+                                    const key = hit ? hit.inst_name : raw
+                                    if (seen.has(key)) continue
+                                    seen.add(key)
+                                    next.push({ inst_name: key, master: hit?.master || '', note: '' })
+                                  }
+                                  onAhbSramListChange(next)
+                                  setAhbPasteText('')
+                                  setAhbPasteOpen(false)
+                                }}
+                              >
+                                <Plus size={12} />목록 반영
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                        {ahbSramList.length > 0 && (
+                          <div className="fp-ahb-list">
+                            {ahbSramList.map((entry, eIdx) => {
+                              const hit = macroByInst.get(entry.inst_name) || macroByShort.get(entry.inst_name.split('/').pop() || entry.inst_name)
+                              return (
+                                <div key={`${entry.inst_name}-${eIdx}`} className="fp-ahb-row">
+                                  <div className="fp-ahb-row-top">
+                                    <button
+                                      type="button"
+                                      className="fp-ahb-inst-btn"
+                                      disabled={!hit}
+                                      title={hit ? `도면에서 ${hit.inst_name} 선택` : '현재 도면 DEF에서 일치하는 인스턴스를 찾지 못함'}
+                                      onClick={() => hit && onSelectInst(hit.inst_name)}
+                                    >
+                                      <code>{entry.inst_name}</code>
+                                    </button>
+                                    {hit ? (
+                                      <small className="fp-muted-note">({hit.llx}, {hit.lly}) · {hit.orient}</small>
+                                    ) : (
+                                      <span className="fp-pill is-warn">미매칭</span>
+                                    )}
+                                    {canWrite && (
+                                      <button
+                                        type="button"
+                                        className="fp-icon-btn"
+                                        aria-label={`${entry.inst_name} 목록에서 삭제`}
+                                        onClick={() => onAhbSramListChange(ahbSramList.filter((_, i) => i !== eIdx))}
+                                      >
+                                        <X size={12} />
+                                      </button>
+                                    )}
+                                  </div>
+                                  <input
+                                    type="text"
+                                    disabled={!canWrite}
+                                    placeholder="연결 Async Bridge 포트 / 근접성 메모"
+                                    value={entry.note || ''}
+                                    onChange={e => {
+                                      const next = ahbSramList.map((x, i) => i === eIdx ? { ...x, note: e.target.value } : x)
+                                      onAhbSramListChange(next)
+                                    }}
+                                  />
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {isMacroShotItem && itemSnaps.length === 0 && (
+                      <small className="fp-muted-note">
+                        도면에서 Hard Macro 위치·이름이 보이도록 화면을 맞춘 뒤 ‘Hard Macro 스크린샷 첨부’를 눌러 1장 이상 첨부하세요.
+                      </small>
+                    )}
+
                     <div className="fp-check-foot">
                       <label className="fp-tpl-check" title="체크 해제 시 이 항목은 Confluence 내보내기에서 제외됩니다">
                         <input
@@ -1081,29 +1267,43 @@ export function FloorplanInspector({
                       {onCaptureForChecklist && (
                         <button
                           type="button"
-                          className="fp-chk-cap-btn"
-                          title="현재 도면 화면(셀 뷰·Instance 색칠·Hard Macro 포함)을 캡처해 이 항목 아래에 첨부합니다"
+                          className={`fp-chk-cap-btn${isMacroShotItem ? ' is-accent' : ''}`}
+                          title="현재 도면 화면(셀 뷰·Instance 색칠·Hard Macro·AHB 강조 포함)을 캡처해 이 항목 아래에 첨부합니다"
                           onClick={() => void onCaptureForChecklist(item.id, item.title)}
                         >
-                          <Camera size={12} />현재 도면 첨부{itemSnaps.length > 0 ? ` (${itemSnaps.length})` : ''}
+                          <Camera size={12} />
+                          {isMacroShotItem ? 'Hard Macro 스크린샷 첨부' : '현재 도면 첨부'}
+                          {itemSnaps.length > 0 ? ` (${itemSnaps.length})` : ''}
                         </button>
                       )}
                     </div>
                     {itemSnaps.length > 0 && (
-                      <div className="fp-chk-thumbs">
+                      <div className="fp-chk-thumbs-col">
                         {itemSnaps.map(sn => (
-                          <div key={sn.id} className="fp-chk-thumb">
-                            <img src={sn.data_url} alt={sn.caption} title={`${sn.caption} (${(sn.byte_length / 1024).toFixed(0)} KB)`} />
-                            {onRemoveChecklistCapture && (
-                              <button
-                                type="button"
-                                className="fp-chk-thumb-x"
-                                aria-label="첨부 캡처 삭제"
-                                onClick={() => onRemoveChecklistCapture(sn.id)}
-                              >
-                                <X size={11} />
-                              </button>
-                            )}
+                          <div key={sn.id} className="fp-chk-thumb-card">
+                            <div className="fp-chk-thumb">
+                              <img src={sn.data_url} alt={sn.caption} title={`${sn.caption} (${(sn.byte_length / 1024).toFixed(0)} KB)`} />
+                              {onRemoveChecklistCapture && (
+                                <button
+                                  type="button"
+                                  className="fp-chk-thumb-x"
+                                  aria-label="첨부 캡처 삭제"
+                                  onClick={() => onRemoveChecklistCapture(sn.id)}
+                                >
+                                  <X size={11} />
+                                </button>
+                              )}
+                            </div>
+                            <div className="fp-chk-thumb-meta">
+                              <input
+                                type="text"
+                                aria-label="스크린샷 캡션"
+                                placeholder="도면 캡션 (예: 전체 Hard Macro 위치)"
+                                value={sn.caption}
+                                onChange={e => onUpdateChecklistCaptureCaption?.(sn.id, e.target.value)}
+                              />
+                              <small className="fp-muted-note">{sn.filename} · {(sn.byte_length / 1024).toFixed(0)} KB</small>
+                            </div>
                           </div>
                         ))}
                       </div>
