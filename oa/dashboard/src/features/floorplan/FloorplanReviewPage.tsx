@@ -411,6 +411,7 @@ export default function FloorplanReviewPage() {
             onToggleModuleLayer={toggleModuleLayer}
             onFocusModule={setSelectedModule}
             selectedBistGroup={selectedBistGroup}
+            onSelectBistGroup={handleSelectBistGroup}
             selectedSet={selectedSet}
             onSelectedSetChange={setSelectedSet}
             colorBy={colorBy}

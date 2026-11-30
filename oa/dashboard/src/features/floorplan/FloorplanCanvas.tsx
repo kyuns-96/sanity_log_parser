@@ -76,6 +76,7 @@ interface FloorplanCanvasProps {
   onToggleModuleLayer: (path: string) => void
   onFocusModule: (path: string) => void
   selectedBistGroup: string
+  onSelectBistGroup?: (group: string) => void
   selectedSet: Set<string>
   onSelectedSetChange: (next: Set<string>) => void
   colorBy: ColorBy
@@ -109,9 +110,9 @@ const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
 ]
 
 const TOOL_HINT: Record<CanvasTool, string> = {
-  inspect: '드래그 이동 · Shift+드래그 영역 선택 · 휠 확대/축소 · F 화면 맞춤',
+  inspect: '드래그 이동 · Shift+드래그 영역 선택 · 휠 확대/축소 · F 화면 맞춤 · Esc 포커스 해제',
   pin: '리뷰 핀을 놓을 위치를 클릭하세요 · Esc 취소',
-  sandbox: '빈 곳 드래그 영역 선택 · Shift/Ctrl+클릭 추가 · 방향키 이동 · Alt 드래그 시 스냅 해제 · Space 드래그 화면 이동',
+  sandbox: '빈 곳 드래그 영역 선택 · Shift/Ctrl+클릭 추가 · 방향키 이동 · Alt 드래그 시 스냅 해제 · Space 드래그 화면 이동 · Esc 선택 해제',
 }
 
 type AlignEdge = 'left' | 'right' | 'bottom' | 'top' | 'hcenter' | 'vcenter'
@@ -195,6 +196,16 @@ function IconButton({ label, onClick, disabled, pressed, children }: { label: st
   )
 }
 
+function hexWithAlpha(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '')
+  const a = Math.max(0, Math.min(255, Math.round(alpha * 255))).toString(16).padStart(2, '0')
+  if (clean.length === 3) {
+    return `#${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}${a}`
+  }
+  if (clean.length >= 6) return `#${clean.slice(0, 6)}${a}`
+  return hex
+}
+
 type CellLabelMode = 'auto' | 'focus' | 'off'
 
 /** Compute shortest unique trailing path suffix for each visible instance so pills stay compact on-core. */
@@ -243,6 +254,7 @@ export function FloorplanCanvas({
   onToggleModuleLayer,
   onFocusModule,
   selectedBistGroup,
+  onSelectBistGroup,
   selectedSet,
   onSelectedSetChange,
   colorBy,
@@ -266,6 +278,7 @@ export function FloorplanCanvas({
   const [cellPackRev, setCellPackRev] = useState(0)
   const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
   const [cellOpacity, setCellOpacity] = useState(0.62)
+  const [cellBlurStrength, setCellBlurStrength] = useState(1.0)
   const [cellLabelMode, setCellLabelMode] = useState<CellLabelMode>('auto')
   const [hoveredModule, setHoveredModule] = useState('')
   const panelRef = useRef<HTMLDivElement>(null)
@@ -414,6 +427,23 @@ export function FloorplanCanvas({
   }, [cellPackStore, moduleLayers, regionByPath, preparedCache, scene.die_bbox, lod])
 
   const activeFocusModule = hoveredModule || selectedModule
+
+  // Map each Hard Macro to its most-specific active instance highlight layer (natural hierarchy coloring)
+  const macroModuleMap = useMemo(() => {
+    const out = new Map<string, ModuleLayer>()
+    if (!moduleLayers.length || !sandbox.effectiveMacros.length) return out
+    const sep = cellPackStore?.index.hier_separator || '/'
+    const sortedLayers = [...moduleLayers].sort((a, b) => b.path.length - a.path.length)
+    for (const m of sandbox.effectiveMacros) {
+      for (const layer of sortedLayers) {
+        if (m.inst_name === layer.path || m.inst_name.startsWith(layer.path + sep)) {
+          out.set(m.inst_name, layer)
+          break
+        }
+      }
+    }
+    return out
+  }, [moduleLayers, sandbox.effectiveMacros, cellPackStore])
 
   const cellHighlightLayers: CellHighlightLayer[] = useMemo(() => {
     if (!cellPackStore) return []
@@ -657,11 +687,12 @@ export function FloorplanCanvas({
       k,
       zoom: view.zoom,
       baseOpacity: cellOpacity,
+      blurStrength: cellBlurStrength,
       layers: cellHighlightLayers,
       onDataReady: () => setCellPackRev(v => v + 1),
     })
     setCellRenderMode(prev => (prev === mode ? prev : mode))
-  }, [cellPackStore, cellPackRev, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, k, view.zoom, cellOpacity, cellHighlightLayers])
+  }, [cellPackStore, cellPackRev, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, k, view.zoom, cellOpacity, cellBlurStrength, cellHighlightLayers])
 
   // Legacy 102 fallback canvas when `cellPackStore` is absent (pre-103 DB scenes)
   useLayoutEffect(() => {
@@ -1039,6 +1070,15 @@ export function FloorplanCanvas({
     }
     if (!isDown) return
     const target = e.target as HTMLElement | null
+    if (target?.closest('input:not([type="range"]), textarea, select, [contenteditable="true"], [role="dialog"]')) return
+    if (e.key === 'Escape') {
+      if (tool === 'pin') onToolChange('inspect')
+      clearSelection()
+      if (selectedModule) onFocusModule('')
+      if (hoveredModule) setHoveredModule('')
+      if (selectedBistGroup) onSelectBistGroup?.('')
+      return
+    }
     if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
     const inPanel = Boolean(panelRef.current && document.activeElement && panelRef.current.contains(document.activeElement))
     if (!pointerInsideRef.current && !inPanel) return
@@ -1048,9 +1088,6 @@ export function FloorplanCanvas({
       e.preventDefault()
       spaceRef.current = true
       svgRef.current?.classList.add('is-space')
-    } else if (e.key === 'Escape') {
-      if (tool === 'pin') onToolChange('inspect')
-      clearSelection()
     } else if (mod && key === 'a') {
       e.preventDefault()
       selectByFilter('all')
@@ -1658,7 +1695,11 @@ export function FloorplanCanvas({
             const isSelected = m.inst_name === selectedInst || selectedSet.has(m.inst_name)
             const isHovered = m.inst_name === hoveredName
             const isBistFocused = Boolean(selectedBistGroup && m.bist_group === selectedBistGroup)
-            const dimmed = Boolean(selectedBistGroup && m.bist_group !== selectedBistGroup)
+            const bistDimmed = Boolean(selectedBistGroup && m.bist_group !== selectedBistGroup)
+            const modLayer = !selectedBistGroup ? macroModuleMap.get(m.inst_name) : undefined
+            const isModFocused = Boolean(activeFocusModule && modLayer && modLayer.path === activeFocusModule)
+            const modDimmed = Boolean(activeFocusModule && moduleLayers.length > 0 && !isModFocused)
+            const dimmed = bistDimmed || modDimmed
             const hasCollision = sandbox.outOfBounds.has(m.inst_name) || sandbox.overlapping.has(m.inst_name)
             const memGroupId = memoryGrouping?.assign[m.inst_name]
             const bCol = colorBy === 'bist' && m.bist_group
@@ -1666,8 +1707,13 @@ export function FloorplanCanvas({
               : colorBy === 'memgroup' && isMemory(m) && memGroupId
                 ? memoryColor.get(memGroupId)
                 : undefined
-            const line = hasCollision ? 'var(--fp-danger)' : m.locked ? 'var(--fp-locked)' : bCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
-            const fill = bCol ? `${bCol}1f` : `var(--fp-${kind}-fill)`
+            const accentCol = modLayer ? modLayer.color : bCol
+            const line = hasCollision ? 'var(--fp-danger)' : m.locked ? 'var(--fp-locked)' : accentCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
+            const fill = modLayer
+              ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
+              : bCol
+                ? `${bCol}1f`
+                : `var(--fp-${kind}-fill)`
             const [hl, hb, hr, ht] = m.halo_um
             const [nx, ny] = pin1Offset(m.width, m.height, m.orient)
             const notch = Math.min(px(10), Math.min(ow, oh) * 0.3)
@@ -1678,7 +1724,7 @@ export function FloorplanCanvas({
             const shortName = m.inst_name.split('/').pop() || m.inst_name
             const showName = layers.labels && wPx > 44 && hPx > 20
             const showMaster = showName && hPx > 40
-            const strokePx = isSelected || isBistFocused ? 2 : isHovered ? 1.75 : m.changed ? 1.5 : 1
+            const strokePx = isSelected || isBistFocused || isModFocused ? 2 : isHovered ? 1.75 : m.changed ? 1.5 : modLayer ? 1.35 : 1
 
             return (
               <g
@@ -1881,18 +1927,32 @@ export function FloorplanCanvas({
                   ))}
                 </div>
               </div>
-              <label className="fp-legend-opacity" title="셀 하이라이트 투명도 조절">
-                <span>투명도</span>
-                <input
-                  type="range"
-                  min={20}
-                  max={100}
-                  step={5}
-                  value={Math.round(cellOpacity * 100)}
-                  onChange={e => setCellOpacity(Number(e.target.value) / 100)}
-                />
-                <b>{Math.round(cellOpacity * 100)}%</b>
-              </label>
+              <div className="fp-legend-sliders">
+                <label className="fp-legend-slider" title="셀·매크로 하이라이트 투명도 조절">
+                  <span>투명도</span>
+                  <input
+                    type="range"
+                    min={20}
+                    max={100}
+                    step={5}
+                    value={Math.round(cellOpacity * 100)}
+                    onChange={e => setCellOpacity(Number(e.target.value) / 100)}
+                  />
+                  <b>{Math.round(cellOpacity * 100)}%</b>
+                </label>
+                <label className="fp-legend-slider" title="줌아웃 시 셀 연결 블러 강도 조절 (0% 끔 · 줌인 시 자동 0%)">
+                  <span>블러</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={200}
+                    step={10}
+                    value={Math.round(cellBlurStrength * 100)}
+                    onChange={e => setCellBlurStrength(Number(e.target.value) / 100)}
+                  />
+                  <b>{cellBlurStrength <= 0.01 ? '끔' : `${Math.round(cellBlurStrength * 100)}%`}</b>
+                </label>
+              </div>
               {cellLabelMode === 'auto' && cellLabelLayout.hiddenCount > 0 && (
                 <div className="fp-legend-cull-note">겹치는 라벨 {cellLabelLayout.hiddenCount}개 생략 · 줌인 또는 항목 hover 시 표시</div>
               )}

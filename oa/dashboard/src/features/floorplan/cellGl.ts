@@ -36,6 +36,8 @@ export interface CellRenderParams {
   k: number
   zoom?: number
   baseOpacity?: number
+  /** User-adjustable blur strength multiplier (`0` = off/crisp, `1` = default crisp-connected, `2` = stronger). */
+  blurStrength?: number
   layers: CellHighlightLayer[]
   onDataReady: () => void
 }
@@ -159,7 +161,7 @@ void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   float sum = texelFetch(u_srcTex, p, 0).r;
   float wSum = 1.0;
-  for (int i = 1; i <= 8; i++) {
+  for (int i = 1; i <= 10; i++) {
     if (i > u_halfTaps) break;
     ivec2 off = u_dir * i;
     float d = float(abs(off.x + off.y));
@@ -175,18 +177,34 @@ void main() {
 
 const COMPOSITE_FS = `#version 300 es
 precision highp float;
-uniform sampler2D u_accumTex;
+uniform sampler2D u_rawTex;
+uniform sampler2D u_blurTex;
 uniform vec3 u_color;
 uniform float u_opacity;
-uniform float u_gain;
-uniform float u_gamma;
+uniform float u_blurMix;
+uniform float u_softEdge;
 out vec4 o_color;
 void main() {
-  float raw = texelFetch(u_accumTex, ivec2(gl_FragCoord.xy), 0).r;
-  float cov = clamp(raw * u_gain, 0.0, 1.0);
-  if (cov <= 0.004) discard;
-  float alpha = u_opacity * pow(cov, u_gamma);
-  o_color = vec4(u_color * alpha, alpha);
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float raw = clamp(texelFetch(u_rawTex, p, 0).r, 0.0, 1.0);
+  if (u_blurMix <= 0.001) {
+    if (raw <= 0.002) discard;
+    float alpha = u_opacity * pow(raw, 0.85);
+    o_color = vec4(u_color * alpha, alpha);
+    return;
+  }
+  float sm = clamp(texelFetch(u_blurTex, p, 0).r, 0.0, 1.0);
+  // Crisp S-curve bridges small inter-cell gaps into a cohesive zone without fuzzy fog halos
+  float lo = mix(0.11, 0.05, u_softEdge);
+  float hi = mix(0.30, 0.42, u_softEdge);
+  float body = smoothstep(lo, hi, sm) * (0.76 + 0.24 * smoothstep(0.28, 0.85, sm));
+  float sharpCell = pow(raw, 0.72);
+  float merged = clamp(max(body * 0.84, sharpCell) + sharpCell * 0.16, 0.0, 1.0);
+  float cov = mix(pow(raw, 0.85), merged, u_blurMix);
+  if (cov <= 0.006) discard;
+  float alpha = u_opacity * cov;
+  vec3 col = mix(u_color, u_color * 0.86, sharpCell * u_blurMix * 0.38);
+  o_color = vec4(col * alpha, alpha);
 }
 `
 
@@ -285,19 +303,25 @@ interface GpuChunkEntry {
 
 const MAX_GPU_CHUNK_BYTES = 192 * 1024 * 1024
 
-/** Compute zoom-dependent Gaussian blur strength: smooth cohesive merge at zoom-out, 0px crisp on zoom-in. */
+/** Compute zoom-dependent crisp-connected blur: cohesive sharp-edged merge at zoom-out, 0px on zoom-in. */
 function computeZoomBlur(
   avgCellHeightCssPx: number,
   zoom: number,
   stageMinPx: number,
-): { blurT: number; sigmaCssPx: number } {
+  blurStrength: number,
+): { blurT: number; sigmaCssPx: number; blurMix: number; softEdge: number } {
+  const strength = Math.max(0, Math.min(2, blurStrength))
+  if (strength <= 0.01) return { blurT: 0, sigmaCssPx: 0, blurMix: 0, softEdge: 0 }
   const cellT = Math.max(0, Math.min(1, (4.2 - avgCellHeightCssPx) / 3.7))
-  // Also tie blur to relative viewport zoom so 100% full-die overview looks cohesive on 5120x2160 too
+  // Tie blur to relative viewport zoom so 100% full-die overview stays cohesive on 5120x2160 too
   const zoomT = Math.max(0, Math.min(1, (3.0 - zoom) / 2.0))
   const t = Math.max(cellT, zoomT)
-  if (t <= 0.03) return { blurT: 0, sigmaCssPx: 0 }
-  const stageScale = Math.max(1.0, Math.min(2.2, stageMinPx / 820))
-  return { blurT: t, sigmaCssPx: 4.8 * stageScale * Math.pow(t, 1.05) }
+  if (t <= 0.03) return { blurT: 0, sigmaCssPx: 0, blurMix: 0, softEdge: 0 }
+  const stageScale = Math.max(1.0, Math.min(1.8, stageMinPx / 900))
+  const sigmaCssPx = 2.6 * stageScale * Math.pow(t, 1.05) * strength
+  const blurMix = Math.min(1.0, t * Math.min(1.2, strength))
+  const softEdge = Math.max(0, Math.min(0.4, (strength - 1.0) * 0.35))
+  return { blurT: t, sigmaCssPx, blurMix, softEdge }
 }
 
 export class CellPlacementRenderer {
@@ -313,6 +337,8 @@ export class CellPlacementRenderer {
   private progCellBorder: WebGLProgram | null = null
   private emptyVao: WebGLVertexArrayObject | null = null
 
+  private rawFbo: WebGLFramebuffer | null = null
+  private rawTex: WebGLTexture | null = null
   private accumFbo: WebGLFramebuffer | null = null
   private accumTex: WebGLTexture | null = null
   private blurFbo: WebGLFramebuffer | null = null
@@ -371,6 +397,8 @@ export class CellPlacementRenderer {
     this.progComposite = linkProgram(gl, COMPOSITE_VS, COMPOSITE_FS)
     this.progCellBorder = linkProgram(gl, CELL_BORDER_VS, CELL_BORDER_FS)
     this.emptyVao = gl.createVertexArray()
+    this.rawFbo = gl.createFramebuffer()
+    this.rawTex = gl.createTexture()
     this.accumFbo = gl.createFramebuffer()
     this.accumTex = gl.createTexture()
     this.blurFbo = gl.createFramebuffer()
@@ -396,11 +424,12 @@ export class CellPlacementRenderer {
       maxCoord: gl.getUniformLocation(this.progBlur, 'u_maxCoord'),
     }
     this.uComposite = {
-      accumTex: gl.getUniformLocation(this.progComposite, 'u_accumTex'),
+      rawTex: gl.getUniformLocation(this.progComposite, 'u_rawTex'),
+      blurTex: gl.getUniformLocation(this.progComposite, 'u_blurTex'),
       color: gl.getUniformLocation(this.progComposite, 'u_color'),
       opacity: gl.getUniformLocation(this.progComposite, 'u_opacity'),
-      gain: gl.getUniformLocation(this.progComposite, 'u_gain'),
-      gamma: gl.getUniformLocation(this.progComposite, 'u_gamma'),
+      blurMix: gl.getUniformLocation(this.progComposite, 'u_blurMix'),
+      softEdge: gl.getUniformLocation(this.progComposite, 'u_softEdge'),
     }
     this.uCellBorder = {
       sizeTex: gl.getUniformLocation(this.progCellBorder, 'u_sizeTex'),
@@ -436,6 +465,8 @@ export class CellPlacementRenderer {
     this.clearPackResources()
     const gl = this.gl
     if (gl) {
+      if (this.rawTex) gl.deleteTexture(this.rawTex)
+      if (this.rawFbo) gl.deleteFramebuffer(this.rawFbo)
       if (this.accumTex) gl.deleteTexture(this.accumTex)
       if (this.accumFbo) gl.deleteFramebuffer(this.accumFbo)
       if (this.blurTex) gl.deleteTexture(this.blurTex)
@@ -492,6 +523,7 @@ export class CellPlacementRenderer {
     this.accumW = fbW
     this.accumH = fbH
     for (const [tex, fbo] of [
+      [this.rawTex, this.rawFbo],
       [this.accumTex, this.accumFbo],
       [this.blurTex, this.blurFbo],
     ] as const) {
@@ -630,16 +662,19 @@ export class CellPlacementRenderer {
     const dieHUm = (dy1 - dy0) * invDbu
     const qUm = index.pos_quantum_dbu * invDbu
     const avgCellHeightCssPx = this.avgCellHeightUm / k
-    const { blurT, sigmaCssPx } = computeZoomBlur(avgCellHeightCssPx, params.zoom ?? 1, Math.min(width, height))
+    const { blurT, sigmaCssPx, blurMix, softEdge } = computeZoomBlur(
+      avgCellHeightCssPx,
+      params.zoom ?? 1,
+      Math.min(width, height),
+      params.blurStrength ?? 1.0,
+    )
     const drawBorders = avgCellHeightCssPx >= 4.0 && blurT === 0
     const sigmaFb = sigmaCssPx * dpr
-    const applyBlur = sigmaFb >= 0.45 && this.progBlur !== null && this.blurFbo !== null && this.blurTex !== null
+    const applyBlur = sigmaFb >= 0.4 && this.progBlur !== null && this.blurFbo !== null && this.blurTex !== null && this.rawFbo !== null && this.rawTex !== null
     const blurRawHalf = applyBlur ? Math.ceil(sigmaFb * 2.2) : 0
-    const blurStep = applyBlur ? Math.max(1, Math.ceil(blurRawHalf / 8)) : 1
-    const blurHalfTaps = applyBlur ? Math.min(8, Math.max(1, Math.ceil(blurRawHalf / blurStep))) : 0
+    const blurStep = applyBlur ? Math.max(1, Math.ceil(blurRawHalf / 10)) : 1
+    const blurHalfTaps = applyBlur ? Math.min(10, Math.max(1, Math.ceil(blurRawHalf / blurStep))) : 0
     const blurInv2Sig2 = applyBlur ? 1.0 / (2.0 * sigmaFb * sigmaFb) : 0
-    const compGain = 1.0 + 0.65 * blurT
-    const compGamma = 0.85 - 0.14 * blurT
 
     let anyCellsDrawn = false
     let anyCoverageDrawn = false
@@ -667,8 +702,8 @@ export class CellPlacementRenderer {
         }
       }
 
-      // Pass 1: Accumulate into R16F FBO
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.accumFbo)
+      // Pass 1: Accumulate exact unblurred occupancy into rawFbo
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.rawFbo)
       gl.viewport(0, 0, fbW, fbH)
       gl.clearColor(0, 0, 0, 0)
       gl.clear(gl.COLOR_BUFFER_BIT)
@@ -721,7 +756,7 @@ export class CellPlacementRenderer {
         gl.bindVertexArray(null)
       }
 
-      // Pass 1.5: Separable 1D Gaussian blur on R16F occupancy (zoom-out cohesive merge; skipped at zoom-in)
+      // Pass 1.5: Tight separable Gaussian bridge (rawTex -> blurTex -> accumTex), keeping rawTex intact for sharpness
       if (applyBlur) {
         gl.disable(gl.BLEND)
         gl.useProgram(this.progBlur)
@@ -732,10 +767,10 @@ export class CellPlacementRenderer {
         gl.uniform1f(this.uBlur.inv2Sig2, blurInv2Sig2)
         gl.uniform2i(this.uBlur.maxCoord, fbW - 1, fbH - 1)
 
-        // Horizontal: accumTex -> blurFbo
+        // Horizontal: rawTex -> blurFbo
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFbo)
         gl.viewport(0, 0, fbW, fbH)
-        gl.bindTexture(gl.TEXTURE_2D, this.accumTex)
+        gl.bindTexture(gl.TEXTURE_2D, this.rawTex)
         gl.uniform2i(this.uBlur.dir, blurStep, 0)
         gl.drawArrays(gl.TRIANGLES, 0, 3)
 
@@ -749,18 +784,22 @@ export class CellPlacementRenderer {
         gl.enable(gl.BLEND)
       }
 
-      // Pass 2: Composite accumulated layer onto screen framebuffer
+      // Pass 2: Composite crisp raw detail + sharp-edged connected bridge onto screen framebuffer
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, fbW, fbH)
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
       gl.useProgram(this.progComposite)
       gl.activeTexture(gl.TEXTURE0)
-      gl.bindTexture(gl.TEXTURE_2D, this.accumTex)
-      gl.uniform1i(this.uComposite.accumTex, 0)
+      gl.bindTexture(gl.TEXTURE_2D, this.rawTex)
+      gl.uniform1i(this.uComposite.rawTex, 0)
+      gl.activeTexture(gl.TEXTURE1)
+      gl.bindTexture(gl.TEXTURE_2D, applyBlur ? this.accumTex : this.rawTex)
+      gl.uniform1i(this.uComposite.blurTex, 1)
+      gl.activeTexture(gl.TEXTURE0)
       gl.uniform3f(this.uComposite.color, cr, cg, cb)
       gl.uniform1f(this.uComposite.opacity, opacity)
-      gl.uniform1f(this.uComposite.gain, compGain)
-      gl.uniform1f(this.uComposite.gamma, compGamma)
+      gl.uniform1f(this.uComposite.blurMix, applyBlur ? blurMix : 0.0)
+      gl.uniform1f(this.uComposite.softEdge, softEdge)
       gl.bindVertexArray(this.emptyVao)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.bindVertexArray(null)
@@ -823,9 +862,14 @@ export class CellPlacementRenderer {
     const dieHUm = (dy1 - dy0) * invDbu
     const qUm = index.pos_quantum_dbu * invDbu
     const avgCellHeightCssPx = this.avgCellHeightUm * invK
-    const { blurT, sigmaCssPx } = computeZoomBlur(avgCellHeightCssPx, params.zoom ?? 1, Math.min(width, height))
+    const { blurT, sigmaCssPx } = computeZoomBlur(
+      avgCellHeightCssPx,
+      params.zoom ?? 1,
+      Math.min(width, height),
+      params.blurStrength ?? 1.0,
+    )
     const drawBorders = avgCellHeightCssPx >= 4.0 && blurT === 0
-    const blurFilter = sigmaCssPx >= 0.4 ? `blur(${(sigmaCssPx * 0.85).toFixed(1)}px)` : 'none'
+    const blurFilter = sigmaCssPx >= 0.4 ? `blur(${(sigmaCssPx * 0.7).toFixed(1)}px)` : 'none'
 
     let drawnCells = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 0.65))

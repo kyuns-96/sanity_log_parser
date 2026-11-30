@@ -255,9 +255,11 @@
 .fp-label-seg button { height: 20px; padding: 0 7px; border: 0; background: transparent; color: var(--text-muted); font-size: var(--text-micro); font-weight: 600; cursor: pointer; }
 .fp-label-seg button + button { border-left: 1px solid var(--line-soft); }
 .fp-label-seg button.is-on { background: var(--accent-soft); color: var(--accent); }
-.fp-legend-opacity { display: flex; align-items: center; gap: 7px; padding: 3px 6px 5px; border-bottom: 1px solid var(--line-soft); margin-bottom: 3px; font-size: var(--text-micro); color: var(--text-muted); }
-.fp-legend-opacity input[type="range"] { flex: 1; height: 4px; accent-color: var(--accent); cursor: pointer; }
-.fp-legend-opacity b { font-family: var(--font-mono); font-weight: 600; color: var(--ink); min-width: 3.5ch; text-align: right; }
+.fp-legend-sliders { display: flex; flex-direction: column; gap: 3px; padding: 3px 6px 5px; border-bottom: 1px solid var(--line-soft); margin-bottom: 3px; }
+.fp-legend-slider { display: flex; align-items: center; gap: 7px; font-size: var(--text-micro); color: var(--text-muted); }
+.fp-legend-slider span { min-width: 34px; }
+.fp-legend-slider input[type="range"] { flex: 1; height: 4px; accent-color: var(--accent); cursor: pointer; }
+.fp-legend-slider b { font-family: var(--font-mono); font-weight: 600; color: var(--ink); min-width: 4ch; text-align: right; }
 .fp-legend-cull-note { padding: 2px 6px 4px; font-size: var(--text-micro); color: var(--text-muted); }
 
 /* ── Inspector ────────────────────────────────────────────── */
