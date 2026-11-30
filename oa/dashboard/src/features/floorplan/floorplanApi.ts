@@ -155,14 +155,7 @@ export interface CapturedCanvasSnapshot {
   captured_at: string
 }
 
-export interface ConfluenceMemoryGroupSummary {
-  name: string
-  color: string
-  member_count: number
-  max_span_um: number
-  dispersed: boolean
-  delta_note: string
-}
+export type ColorBy = 'kind' | 'bist'
 
 export interface ConfluenceInstanceSummary {
   path: string
@@ -181,7 +174,7 @@ export interface AhbSramEntry {
 export interface ChecklistViewConfig {
   id: string
   caption: string
-  colorBy: 'kind' | 'bist' | 'memgroup'
+  colorBy: ColorBy | 'memgroup'
   layers: Partial<Record<'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
   moduleLayers: { path: string; color: string; groupId?: string; groupName?: string; isMacro?: boolean }[]
   selectedModule?: string
@@ -228,7 +221,7 @@ export interface ConfluencePublishOptions {
   include_bist: boolean
   include_datapath: boolean
   include_metrics: boolean
-  include_memory_groups: boolean
+  include_memory_groups?: boolean
   include_instances: boolean
   include_cts_summary?: boolean
   include_pins: boolean
@@ -253,7 +246,6 @@ export interface ConfluencePublishOptions {
     checklist_views?: Record<string, ChecklistViewConfig[]>
     custom_views?: ChecklistViewConfig[]
   } | null
-  memory_groups_summary: ConfluenceMemoryGroupSummary[]
   active_instances_summary: ConfluenceInstanceSummary[]
   cts_clocks_summary?: CtsClockSummary[]
 }
@@ -262,7 +254,7 @@ const DEFAULT_CORPORATE_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
   {
     id: 'chk_data_chain_mem',
     title: 'Data chain에 맞게 Memory가 잘 배치되어 있는가',
-    description: 'Data chain(입력 → 연산/로직 → 메모리 → 출력) 흐름에 맞게 Memory 및 Data Memory 그룹이 역류·우회 없이 순서대로 배치되어 있는지 확인하고 근거를 작성합니다.',
+    description: 'Data chain(입력 → 연산/로직 → 메모리 → 출력) 흐름에 맞게 Memory와 Instance 그룹이 역류·우회 없이 순서대로 배치되어 있는지 확인하고 근거를 작성합니다.',
     active: true,
   },
   {
@@ -1534,7 +1526,6 @@ export async function floorplanRequest<T>(
 
     const useGrid = body.screenshot_layout !== 'stack'
     const activeInsts = (Array.isArray(body.active_instances_summary) ? body.active_instances_summary : []) as ConfluenceInstanceSummary[]
-    const memGroups = (Array.isArray(body.memory_groups_summary) ? body.memory_groups_summary : []) as ConfluenceMemoryGroupSummary[]
     const counts = { PASS: 0, WARN: 0, ACTION: 0, 'N/A': 0, PENDING: 0 }
     for (const r of mergedChecklist) counts[(r.verdict in counts ? r.verdict : 'PENDING') as keyof typeof counts]++
     const totalShots = mainSnaps.length + mergedChecklist.reduce((sum, r) => sum + (chkSnapMap.get(r.item_id)?.length || 0), 0)
@@ -1663,14 +1654,6 @@ export async function floorplanRequest<T>(
       if (body.include_metrics === true) {
         lines.push(`<h2>${secNo++}. 물리 지표 요약 (Area · LVT Ratio · Drive Strength)</h2>`)
         lines.push(`<table><thead><tr><th>분류</th><th>주요 지표</th><th>수치</th></tr></thead><tbody><tr><td><strong>Area</strong></td><td>Total / Logic / SRAM / CTS</td><td>Total 482,600 · Logic 362,800 · SRAM 98,400 · CTS 4.43%</td></tr><tr><td><strong>Vth</strong></td><td>SLVT / LVT / RVT / HVT</td><td>SLVT 8.4% · <strong>LVT 29.6%</strong> · RVT 48.2% · HVT 13.8%</td></tr><tr><td><strong>Drive</strong></td><td>sub-1x / D1–D3 / D4+</td><td>sub-1x 11.2% · D1–D3 72.5% · D4+ 16.3%</td></tr></tbody></table>`)
-      }
-      if (body.include_memory_groups === true && memGroups.length) {
-        lines.push(`<h2>${secNo++}. Data Memory 그룹 배치 요약</h2>`)
-        lines.push(`<table><thead><tr><th>그룹명</th><th>메모리 수</th><th>최대 이격 (µm)</th><th>변경 내역</th><th>상태</th></tr></thead><tbody>`)
-        for (const mg of memGroups) {
-          lines.push(`<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:999px;background:${esc(mg.color)};margin-right:6px;"></span><strong>${esc(mg.name)}</strong></td><td>${mg.member_count}</td><td>${mg.max_span_um} µm</td><td>${esc(mg.delta_note || '—')}</td><td>${bOf(mg.dispersed ? 'WARN' : 'PASS')}</td></tr>`)
-        }
-        lines.push(`</tbody></table>`)
       }
       if (body.include_pins === true && liveRev.review_pins?.length) {
         lines.push(`<h2>${secNo++}. 도면 위치별 코멘트 (Review Pins)</h2>`)

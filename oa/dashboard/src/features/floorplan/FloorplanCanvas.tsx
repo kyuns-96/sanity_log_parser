@@ -49,6 +49,7 @@ import {
   polygonArea,
   rotateOrient90,
   type CapturedCanvasSnapshot,
+  type ColorBy,
   type DatapathFlow,
   type EffectiveMacroBox,
   type FloorplanScene,
@@ -76,7 +77,6 @@ import {
   metalColorHex,
 } from './ctsPack'
 import { CtsOverlayRenderer, resolveCtsSinkColorHex } from './ctsGl'
-import { isMemory, memoryGroupStats, UNGROUPED_LABEL, type ColorBy, type MemoryGrouping } from './memoryGroups'
 
 export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
 export type CanvasLayerKey = 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
@@ -148,7 +148,6 @@ interface FloorplanCanvasProps {
   onSelectedSetChange: (next: Set<string>) => void
   colorBy: ColorBy
   onColorByChange: (next: ColorBy) => void
-  memoryGrouping: MemoryGrouping | null
   ahbHighlightInsts?: Set<string>
   overrides: Map<string, MacroOverride>
   onOverridesChange: (next: Map<string, MacroOverride>) => void
@@ -347,7 +346,6 @@ export function FloorplanCanvas({
   onSelectedSetChange,
   colorBy,
   onColorByChange,
-  memoryGrouping,
   ahbHighlightInsts,
   overrides,
   onOverridesChange,
@@ -535,13 +533,6 @@ export function FloorplanCanvas({
     sandbox.liveBist.forEach((b, idx) => m.set(b.bist_group, BIST_PALETTE[idx % BIST_PALETTE.length]))
     return m
   }, [sandbox.liveBist])
-
-  const memoryStats = useMemo(
-    () => (memoryGrouping ? memoryGroupStats(memoryGrouping, sandbox.effectiveMacros, scene.die_bbox) : []),
-    [memoryGrouping, sandbox.effectiveMacros, scene.die_bbox],
-  )
-  const memoryColor = useMemo(() => new Map(memoryGrouping?.groups.map(g => [g.id, g.color]) || []), [memoryGrouping])
-  const hasMemoryGroups = Boolean(memoryGrouping && Object.keys(memoryGrouping.assign).length)
 
   const regionByPath = useMemo(() => new Map(scene.module_regions.map(mr => [mr.hier_path, mr])), [scene.module_regions])
   const preparedCache = useMemo(() => new Map<string, PreparedModuleRegion>(), [scene.module_regions, scene.die_bbox])
@@ -1284,7 +1275,7 @@ export function FloorplanCanvas({
       const byteLength = Math.floor((b64.length * 3) / 4)
       const modeDesc = moduleLayers.length > 0
         ? `셀 뷰 · Instance ${moduleLayers.length}개 색칠 (${Math.round(view.zoom * 100)}%)`
-        : `${colorBy === 'bist' ? 'BIST' : colorBy === 'memgroup' ? 'Data Memory 그룹' : '기본 배치'} (${Math.round(view.zoom * 100)}%)`
+        : `${colorBy === 'bist' ? 'BIST' : '기본 배치'} (${Math.round(view.zoom * 100)}%)`
       return {
         id: `cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         filename: opts?.filename || `fp_live_view_${Date.now().toString(36)}.png`,
@@ -2178,13 +2169,11 @@ export function FloorplanCanvas({
                 {([
                   ['kind', '매크로 종류', true],
                   ['bist', 'BIST 그룹', scene.bist_summary.length > 0],
-                  ['memgroup', 'Data Memory 그룹', hasMemoryGroups],
                 ] as const).map(([value, label, enabled]) => (
                   <DropdownMenu.RadioItem key={value} value={value} disabled={!enabled} className="fp-layer-option" onSelect={e => e.preventDefault()}>
                     <svg className="fp-layer-swatch" viewBox="0 0 16 16" aria-hidden="true">
                       {value === 'kind' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-box" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-ip" /></>}
                       {value === 'bist' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-b1" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-b2" /></>}
-                      {value === 'memgroup' && <><rect x="1" y="1" width="14" height="14" rx="2" className="sw-dash" /><rect x="3.5" y="3.5" width="4" height="9" className="sw-b1" /><rect x="8.5" y="3.5" width="4" height="9" className="sw-b1" /></>}
                     </svg>
                     <span>{label}</span>
                     <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
@@ -2641,31 +2630,6 @@ export function FloorplanCanvas({
             )
           })}
 
-          {/* Data memory groups (hidden in clean CTS mode) */}
-          {!ctsActive && colorBy === 'memgroup' && memoryStats.map(st => {
-            if (!st.bbox) return null
-            const [gx0, gy0, gx1, gy1] = st.bbox
-            return (
-              <g key={`mg-${st.group.id}`} pointerEvents="none">
-                <rect
-                  x={gx0 - px(7)}
-                  y={-gy1 - px(7)}
-                  width={gx1 - gx0 + px(14)}
-                  height={gy1 - gy0 + px(14)}
-                  rx={px(4)}
-                  fill={st.group.color}
-                  fillOpacity={0.05}
-                  stroke={st.group.color}
-                  strokeDasharray={`${px(6)} ${px(3)}`}
-                  strokeWidth={px(st.dispersed ? 2 : 1.25)}
-                />
-                <g transform={screen(gx0 - px(7), -gy1 - px(7))}>
-                  <text x={0} y={-5} className="fp-bist-label" style={{ fill: st.group.color }}>{st.group.name} · {st.members.length}</text>
-                </g>
-              </g>
-            )
-          })}
-
           {/* Hard macros: SRAM / Hard IP / custom macro / sub-block */}
           {sandbox.effectiveMacros.map(m => {
             const kind: MacroKind = KIND_LABEL[m.kind] ? m.kind : 'macro'
@@ -2687,12 +2651,7 @@ export function FloorplanCanvas({
             const modDimmed = Boolean(activeFocusModule && moduleLayers.length > 0 && !isModFocused)
             const dimmed = bistDimmed || modDimmed
             const hasCollision = sandbox.outOfBounds.has(m.inst_name) || sandbox.overlapping.has(m.inst_name)
-            const memGroupId = memoryGrouping?.assign[m.inst_name]
-            const bCol = colorBy === 'bist' && m.bist_group
-              ? bistColorMap.get(m.bist_group)
-              : colorBy === 'memgroup' && isMemory(m) && memGroupId
-                ? memoryColor.get(memGroupId)
-                : undefined
+            const bCol = colorBy === 'bist' && m.bist_group ? bistColorMap.get(m.bist_group) : undefined
             const shortName = m.inst_name.split('/').pop() || m.inst_name
             const isAhbHighlighted = Boolean(
               ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
@@ -3319,9 +3278,6 @@ export function FloorplanCanvas({
               )}
               <dt>방향</dt><dd>{hovered.orient} <span className="fp-pop-dim">/ {DEF_TO_ICC2[hovered.orient]}</span></dd>
               <dt>상태</dt><dd>{hovered.status}</dd>
-              {memoryGrouping && isMemory(hovered) && (
-                <><dt>Memory 그룹</dt><dd>{memoryGrouping.groups.find(g => g.id === memoryGrouping.assign[hovered.inst_name])?.name || UNGROUPED_LABEL}</dd></>
-              )}
               {hovered.bist_group && (<><dt>BIST</dt><dd>{hovered.bist_group}{hovered.bist_controller ? <span className="fp-pop-dim"> · {hovered.bist_controller}</span> : null}</dd></>)}
             </dl>
             {hovered.attributes && Object.keys(hovered.attributes).length > 0 && (
