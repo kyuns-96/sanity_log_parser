@@ -787,6 +787,7 @@ def _finalize_cell_pack(
     die_bbox_dbu: tuple[int, int, int, int],
     hier_separator: str,
     hier_depth: int,
+    design_stage: str | None = None,
 ) -> BuiltCellPack | None:
     """Merge per-worker collectors deterministically (workers=1 == workers=N) and build `DAFPCELL` v1."""
     if not collectors:
@@ -938,6 +939,7 @@ def _finalize_cell_pack(
         size_table_dbu=size_table_dbu,
         nodes=nodes,
         chunks_by_key=merged_chunks,
+        design_stage=design_stage,
     )
 
 
@@ -1691,6 +1693,12 @@ def parse_def_with_cell_pack(
     *,
     fp_ver: str,
     prev_fp_ver: str | None = None,
+    design_stage: str | None = None,
+    tool_name: str | None = None,
+    net_ver: str | None = None,
+    revision: str | None = None,
+    layout: str | None = None,
+    eco_num: str | None = None,
     scope_kind: str = "subblock",
     bist_map: dict[str, dict[str, str | None] | str] | None = None,
     macro_classifier: FloorplanMacroClassifier | None = None,
@@ -2174,6 +2182,7 @@ def parse_def_with_cell_pack(
             die_bbox_dbu=(x0_i, y0_i, x1_i, y1_i),
             hier_separator=hierarchy_separator,
             hier_depth=cell_hier_depth,
+            design_stage=design_stage,
         )
 
     # Clean escaped backslashes on the <= 600 module keys once (instead of 10M times per cell)
@@ -2259,6 +2268,12 @@ def parse_def_with_cell_pack(
         design_name=design_name,
         fp_ver=fp_ver,
         prev_fp_ver=prev_fp_ver,
+        design_stage=design_stage,
+        tool_name=tool_name,
+        net_ver=net_ver,
+        revision=revision,
+        layout=layout if layout in ("PRE", "POST") else None,
+        eco_num=eco_num,
         die_bbox=die_bbox,
         die_polygon=die_polygon,
         macros=macros,
@@ -2295,6 +2310,12 @@ def parse_def_to_scene(
     *,
     fp_ver: str,
     prev_fp_ver: str | None = None,
+    design_stage: str | None = None,
+    tool_name: str | None = None,
+    net_ver: str | None = None,
+    revision: str | None = None,
+    layout: str | None = None,
+    eco_num: str | None = None,
     scope_kind: str = "subblock",
     bist_map: dict[str, dict[str, str | None] | str] | None = None,
     macro_classifier: FloorplanMacroClassifier | None = None,
@@ -2309,6 +2330,12 @@ def parse_def_to_scene(
         lef_macros,
         fp_ver=fp_ver,
         prev_fp_ver=prev_fp_ver,
+        design_stage=design_stage,
+        tool_name=tool_name,
+        net_ver=net_ver,
+        revision=revision,
+        layout=layout,
+        eco_num=eco_num,
         scope_kind=scope_kind,
         bist_map=bist_map,
         macro_classifier=macro_classifier,

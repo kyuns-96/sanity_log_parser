@@ -24,6 +24,8 @@ import re
 import statistics
 from typing import Any, Literal
 
+from common.design_steps import call_with_supported_kwargs
+
 from .cts_pack import (
     BuiltCtsPack,
     CTS_NODE_FLAG_OUT_OF_BOUND,
@@ -181,6 +183,11 @@ class FloorplanCtsExtractor(ABC):
         def_path: Path | None,
         lef_paths: list[Path],
         scene: FloorplanScene,
+        design_stage: str | None = None,
+        net_ver: str | None = None,
+        revision: str | None = None,
+        layout: str | None = None,
+        eco_num: str | None = None,
     ) -> None:
         """Optional one-time preparation before CTS extraction."""
 
@@ -196,6 +203,11 @@ class FloorplanCtsExtractor(ABC):
         lef_paths: list[Path],
         scene: FloorplanScene,
         routing_mode: CtsRoutingMode = "full",
+        design_stage: str | None = None,
+        net_ver: str | None = None,
+        revision: str | None = None,
+        layout: str | None = None,
+        eco_num: str | None = None,
     ) -> RawCtsData | None:
         """Return extracted `RawCtsData` (bounds, clock nodes, sinks, routes), or `None` to fall back to built-in DEF/dump extraction."""
 
@@ -894,6 +906,7 @@ def build_cts_pack_from_raw(
     *,
     scene: FloorplanScene,
     fp_ver: str,
+    design_stage: str | None = None,
     routing_mode: CtsRoutingMode = "full",
     extra_bounds: list[RawCtsBound] | None = None,
 ) -> BuiltCtsPack:
@@ -1328,6 +1341,7 @@ def build_cts_pack_from_raw(
 
     return build_cts_pack_artifacts(
         fp_ver=fp_ver,
+        design_stage=design_stage,
         design_name=scene.design_name,
         source_tool=raw.source_tool,
         routing_mode=routing_mode,
@@ -1353,6 +1367,11 @@ def extract_and_build_cts_pack(
     project: str,
     block: str,
     fp_ver: str,
+    design_stage: str | None = None,
+    net_ver: str | None = None,
+    revision: str | None = None,
+    layout: str | None = None,
+    eco_num: str | None = None,
     cts_dump_path: Path | None = None,
     cts_bounds_path: Path | None = None,
     routing_mode: CtsRoutingMode = "full",
@@ -1362,7 +1381,8 @@ def extract_and_build_cts_pack(
     work_dir = (cts_dump_path or def_path or Path(".")).resolve().parent
     primary: RawCtsData | None = None
     if extractor is not None:
-        extractor.prepare(
+        call_with_supported_kwargs(
+            extractor.prepare,
             work_dir=work_dir,
             project=project,
             block=block,
@@ -1370,8 +1390,14 @@ def extract_and_build_cts_pack(
             def_path=def_path,
             lef_paths=lef_paths,
             scene=scene,
+            design_stage=design_stage,
+            net_ver=net_ver,
+            revision=revision,
+            layout=layout,
+            eco_num=eco_num,
         )
-        primary = extractor.extract(
+        primary = call_with_supported_kwargs(
+            extractor.extract,
             work_dir=work_dir,
             project=project,
             block=block,
@@ -1380,6 +1406,11 @@ def extract_and_build_cts_pack(
             lef_paths=lef_paths,
             scene=scene,
             routing_mode=routing_mode,
+            design_stage=design_stage,
+            net_ver=net_ver,
+            revision=revision,
+            layout=layout,
+            eco_num=eco_num,
         )
     if primary is None and cts_dump_path is not None and cts_dump_path.is_file():
         primary = parse_cts_dump_file(cts_dump_path)
@@ -1398,6 +1429,7 @@ def extract_and_build_cts_pack(
         fused,
         scene=scene,
         fp_ver=fp_ver,
+        design_stage=design_stage,
         routing_mode=routing_mode,
         extra_bounds=extra_bounds,
     )

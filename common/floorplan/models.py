@@ -543,6 +543,12 @@ class FloorplanScene(BaseModel):
     design_name: str = Field(min_length=1, max_length=256)
     fp_ver: str = Field(min_length=1, max_length=120)
     prev_fp_ver: str | None = Field(default=None, max_length=120)
+    design_stage: str | None = Field(default=None, max_length=32)
+    tool_name: str | None = Field(default=None, max_length=64)
+    net_ver: str | None = Field(default=None, max_length=120)
+    revision: str | None = Field(default=None, max_length=200)
+    layout: Literal["PRE", "POST"] | None = None
+    eco_num: str | None = Field(default=None, max_length=120)
     die_bbox: tuple[float, float, float, float]
     die_polygon: list[tuple[float, float]] = Field(min_length=3, max_length=256)
     macros: list[MacroBox] = Field(default_factory=list, max_length=4000)

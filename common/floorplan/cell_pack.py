@@ -95,6 +95,7 @@ class CellPackIndex(BaseModel):
     format_version: Literal[1] = CELL_PACK_FORMAT_VERSION
     pack_id: str = Field(min_length=1, max_length=80)
     fp_ver: str = Field(min_length=1, max_length=120)
+    design_stage: str | None = Field(default=None, max_length=32)
     design_name: str = Field(min_length=1, max_length=256)
     dbu: int = Field(gt=0)
     die_bbox_dbu: tuple[int, int, int, int]
@@ -115,6 +116,8 @@ class CellPackIndex(BaseModel):
     def _validate_integrity(self) -> "CellPackIndex":
         if not _is_printable_text(self.fp_ver) or not _is_printable_text(self.design_name):
             raise ValueError("fp_ver and design_name must contain only printable characters.")
+        if self.design_stage is not None and not _is_printable_text(self.design_stage):
+            raise ValueError("design_stage must contain only printable characters.")
         x0, y0, x1, y1 = self.die_bbox_dbu
         if x1 <= x0 or y1 <= y0:
             raise ValueError("die_bbox_dbu must have positive width and height.")
@@ -408,6 +411,7 @@ def build_cell_pack_artifacts(
     size_table_dbu: list[tuple[int, int]],
     nodes: list[CellPackNode],
     chunks_by_key: dict[tuple[int, int, int], tuple[array, array, array]],
+    design_stage: str | None = None,
     pack_id: str | None = None,
     chunk_grid: tuple[int, int] = (CHUNK_GRID_SIZE, CHUNK_GRID_SIZE),
     compress_level: int = 6,
@@ -523,6 +527,7 @@ def build_cell_pack_artifacts(
         format_version=CELL_PACK_FORMAT_VERSION,
         pack_id=pid,
         fp_ver=fp_ver,
+        design_stage=design_stage,
         design_name=design_name,
         dbu=dbu,
         die_bbox_dbu=die_bbox_dbu,

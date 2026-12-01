@@ -9,8 +9,11 @@
 3. **제약·TOAST 스토리지 적용**: 테이블 생성 완료 후 [02_constraints.sql](02_constraints.sql) 실행.
    - `artifact_bytes`·`thumbnail_bytes`에 `STORAGE EXTERNAL`을 적용해 이미 압축된 PNG/WebP의 중복 압축 CPU 낭비를 막고 본 테이블 스캔과 물리 분리합니다.
    - 단일 파일 상한 **16 MiB**, 썸네일 상한 **256 KiB**, DB 레벨 `sha256(artifact_bytes)` 무결성 검증을 포함합니다.
-4. **인덱스 적용**: [03_indexes.sql](03_indexes.sql) 실행(중복 업로드 방지용 부분 UNIQUE 인덱스 포함).
-5. **권한 부여**: OA/VWP 앱 계정에 `SELECT, INSERT, UPDATE, DELETE` 부여(단일 계정 모드는 기존 공용 계정에 동일 부여).
+4. **인덱스 적용**: [03_indexes.sql](03_indexes.sql) 실행(버전·단계별 조회 인덱스 및 중복 업로드 방지용 부분 UNIQUE 인덱스 포함).
+5. **기존 생성 테이블 증분 마이그레이션 (이미 테이블이 생성된 환경)**: [04_step_and_pack_migration.sql](04_step_and_pack_migration.sql) 실행.
+   - `di_design_artifact_mime_ck`에 `'application/octet-stream'`(`DAFPCELL`/`DAFPCTS1` 바이너리 팩) 허용 추가.
+   - `design_stage`(표준 7개 PnR step: `syn`, `place`, `cts`, `psyn`, `route`, `route_opt`, `chip_finish`) 포함 조회 인덱스(`di_design_artifact_version_stage_idx`) 및 `di_design_artifact_dedupe_uq` 갱신.
+6. **권한 부여**: OA/VWP 앱 계정에 `SELECT, INSERT, UPDATE, DELETE` 부여(단일 계정 모드는 기존 공용 계정에 동일 부여).
 
 ## 2. 컬럼 구조 및 설계 의도
 
@@ -19,7 +22,7 @@
 | **OA 공통 식별 키** | `project_id`, `block_id`, `version_id` | `sanity_oa_data`의 `WS_PROJECT / WS_BLOCK / WS_VERSION` `workspace_key`와 1:1 매칭 (`version_id` NULL 허용으로 블록 공통 자료도 지원) |
 | **설계 버전 비즈니스 키** | `net_ver`, `revision`, `eco_num`, `layout` | JSON 파싱 없이 버전별 타임라인·ECO 추이 조회 및 VWP 자동 수집 시 직접 기록 |
 | **Area/Power · Sanity 브리지 키** | `area_project_id`, `area_block_id`, `area_version_id`, `area_snapshot_id`, `area_upload_id`, `sanity_report_id` | Area/Power 비교·특정 PTPX 코너 업로드·특정 Sanity 보고서와 선택적 1:1 조인(크로스 테이블 하드 FK 없이 독립 수명주기 유지) |
-| **분류·조건 메타** | `artifact_kind`, `design_stage`, `tool_name`, `view_name`, `process_label`, `voltage_v`, `temp_c`, `pex` | `floorplan / placement / congestion / clock_tree / routing / power_map / ir_drop / timing_map / density_map / drc_map / screenshot / other` 구분. Floorplan은 코너 NULL, IR-drop/Power map은 코너 기입 |
+| **분류·조건 메타** | `artifact_kind`, `design_stage`, `tool_name`, `view_name`, `process_label`, `voltage_v`, `temp_c`, `pex` | `artifact_kind`는 `floorplan / placement / congestion / clock_tree / routing / power_map / ir_drop / timing_map / density_map / drc_map / screenshot / other`. `design_stage`는 표준 7단계 물리 PnR step(`syn`, `place`, `cts`, `psyn`, `route`, `route_opt`, `chip_finish`)을 저장하고, `view_name`은 `<step>:` 접두사로 단계별 격리. Floorplan은 코너 NULL, IR-drop/Power map은 코너 기입 |
 | **설명·확장 메타** | `title`, `caption`, `tags` (JSONB 배열), `metadata` (JSONB 객체) | 검색 태그, 툴 버전·좌표/스케일(오버레이 정렬용), 추후 VLM(이미지 AI) 요약·주석 확장 |
 | **바이너리·무결성** | `original_filename`, `mime_type`, `width_px`, `height_px`, `sha256`, `byte_length`, `artifact_bytes`, `thumbnail_bytes` | 목록 조회 시 `artifact_bytes` 제외해 고속 조회, 단건 조회 시 `ETag=sha256` + `Cache-Control: immutable` 캐시, `thumbnail_bytes`로 갤러리 즉시 로딩 |
 | **상태·감사** | `state` (`active`/`archived`), `uploaded_by`, `created_at`, `updated_at` | 소프트 보관(숨김)과 물리 삭제 모두 지원 |
