@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { FolderInput, LoaderCircle, Share2, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -221,6 +221,8 @@ export default function FloorplanReviewPage() {
   const [cellPackLoading, setCellPackLoading] = useState(false)
   const [cellPackStreaming, setCellPackStreaming] = useState(false)
   const [ctsPackLoading, setCtsPackLoading] = useState(false)
+  const [savingReview, setSavingReview] = useState(false)
+  const [viewTransitionLabel, setViewTransitionLabel] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
@@ -255,8 +257,55 @@ export default function FloorplanReviewPage() {
   const applyGenRef = useRef(0)
   const hardMacroViewSnapshotRef = useRef<ChecklistViewConfig | null>(null)
   const detailReqSeqRef = useRef(0)
+  const viewTransitionGenRef = useRef(0)
+  const viewTransitionRafsRef = useRef<number[]>([])
   const loadedFpIdRef = useRef('')
   const autoUploadIdRef = useRef('')
+
+  const cancelPendingViewTransition = useCallback(() => {
+    viewTransitionGenRef.current += 1
+    for (const id of viewTransitionRafsRef.current) cancelAnimationFrame(id)
+    viewTransitionRafsRef.current = []
+    setViewTransitionLabel('')
+  }, [])
+
+  const scheduleViewTransition = useCallback((label: string, apply: () => void) => {
+    viewTransitionGenRef.current += 1
+    for (const id of viewTransitionRafsRef.current) cancelAnimationFrame(id)
+    viewTransitionRafsRef.current = []
+    const gen = viewTransitionGenRef.current
+    setViewTransitionLabel(label)
+    const schedule = (fn: () => void) => {
+      const id = requestAnimationFrame(() => {
+        viewTransitionRafsRef.current = viewTransitionRafsRef.current.filter(x => x !== id)
+        if (viewTransitionGenRef.current !== gen) return
+        fn()
+      })
+      viewTransitionRafsRef.current.push(id)
+    }
+    // Wait two rAF ticks so the browser paints the progress cursor & spinner before heavy view/WebGL work runs.
+    schedule(() => {
+      schedule(() => {
+        try {
+          apply()
+        } finally {
+          schedule(() => {
+            schedule(() => {
+              if (viewTransitionGenRef.current === gen) {
+                setViewTransitionLabel('')
+              }
+            })
+          })
+        }
+      })
+    })
+  }, [])
+
+  useEffect(() => () => {
+    viewTransitionGenRef.current += 1
+    for (const id of viewTransitionRafsRef.current) cancelAnimationFrame(id)
+    viewTransitionRafsRef.current = []
+  }, [])
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
     if (!areaProjectId && !atlas.demo) {
@@ -317,6 +366,7 @@ export default function FloorplanReviewPage() {
       return
     }
     const reqSeq = ++detailReqSeqRef.current
+    cancelPendingViewTransition()
     setDetailLoading(true)
     setError('')
     try {
@@ -365,12 +415,13 @@ export default function FloorplanReviewPage() {
         setDetailLoading(false)
       }
     }
-  }, [auth.request, atlas.demo, atlas.catalog, compareFpId, selectedUploadId, project?.process])
+  }, [auth.request, atlas.demo, atlas.catalog, compareFpId, selectedUploadId, project?.process, cancelPendingViewTransition])
 
   useEffect(() => {
     if (!selectedFpId) {
       detailReqSeqRef.current += 1
       loadedFpIdRef.current = ''
+      cancelPendingViewTransition()
       setDetailLoading(false)
       return
     }
@@ -397,22 +448,27 @@ export default function FloorplanReviewPage() {
 
   async function handleSaveReview() {
     if (!selectedFpId) return
+    setSavingReview(true)
     setError(''); setNotice('')
-    const flushed = buildFlushedViews()
-    if (flushed.checklistViews !== checklistViews) setChecklistViews(flushed.checklistViews)
-    if (flushed.customViews !== customViews) setCustomViews(flushed.customViews)
-    await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(selectedFpId)}/review`, {
-      overall_verdict: overallVerdict,
-      summary_note: summaryNote,
-      checklist: checklistVerdicts,
-      review_pins: reviewPins,
-      datapaths,
-      ahb_sram_list: ahbSramList,
-      checklist_views: flushed.checklistViews,
-      custom_views: flushed.customViews,
-    })
-    setNotice('Floorplan 리뷰 내용을 저장했습니다.')
-    await loadWorkspace()
+    try {
+      const flushed = buildFlushedViews()
+      if (flushed.checklistViews !== checklistViews) setChecklistViews(flushed.checklistViews)
+      if (flushed.customViews !== customViews) setCustomViews(flushed.customViews)
+      await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(selectedFpId)}/review`, {
+        overall_verdict: overallVerdict,
+        summary_note: summaryNote,
+        checklist: checklistVerdicts,
+        review_pins: reviewPins,
+        datapaths,
+        ahb_sram_list: ahbSramList,
+        checklist_views: flushed.checklistViews,
+        custom_views: flushed.customViews,
+      })
+      setNotice('Floorplan 리뷰 내용을 저장했습니다.')
+      await loadWorkspace()
+    } finally {
+      setSavingReview(false)
+    }
   }
 
   async function handleSaveChecklistTemplate(items: ChecklistTemplateItem[]) {
@@ -1748,24 +1804,27 @@ export default function FloorplanReviewPage() {
   const detailPending = detailLoading || Boolean(selectedFpId && !error && (!detail || detail.fp_version.id !== selectedFpId))
   const cellBusy = cellPackLoading || cellPackStreaming || Boolean(cellPackStore?.hasPendingLoads)
   const ctsBusy = ctsPackLoading
-  const isDbLoading = catalogLoading || workspacePending || detailPending || cellBusy || ctsBusy
+  const viewTransitionBusy = Boolean(viewTransitionLabel)
+  const isDbLoading = catalogLoading || workspacePending || detailPending || savingReview || cellBusy || ctsBusy || viewTransitionBusy
   const isStageBlockingLoading = Boolean(detail && detail.scene) && (detailPending || (loading && !selectedFpId))
-  const isStageBackgroundLoading = Boolean(detail && detail.scene) && !isStageBlockingLoading && (cellBusy || ctsBusy)
+  const isStageBackgroundLoading = Boolean(detail && detail.scene) && !isStageBlockingLoading && (savingReview || cellBusy || ctsBusy || viewTransitionBusy)
   const dbLoadingLabel = catalogLoading
     ? '카탈로그 불러오는 중…'
     : detailPending
       ? 'Floorplan DB 불러오는 중…'
       : workspacePending
         ? 'Floorplan 목록 불러오는 중…'
-        : cellBusy && ctsBusy
-          ? 'DB 로딩 중 (Std-Cell · CTS)…'
-          : cellBusy
-            ? 'Std-Cell DB 불러오는 중…'
-            : ctsBusy
-              ? 'CTS DB 불러오는 중…'
-              : ''
+        : savingReview
+          ? '리뷰 저장 중…'
+          : cellBusy && ctsBusy
+            ? 'DB 로딩 중 (Std-Cell · CTS)…'
+            : cellBusy
+              ? 'Std-Cell DB 불러오는 중…'
+              : ctsBusy
+                ? 'CTS DB 불러오는 중…'
+                : viewTransitionLabel
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isDbLoading) return
     document.documentElement.classList.add('fp-db-loading')
     return () => {
@@ -2122,6 +2181,9 @@ export default function FloorplanReviewPage() {
             onCtsViewChange={handleCtsViewChange}
             onEnterHardMacroTab={handleEnterHardMacroTab}
             onEnterCtsTab={handleEnterCtsTab}
+            viewTransitionActive={viewTransitionBusy}
+            onScheduleViewTransition={scheduleViewTransition}
+            onCancelViewTransition={cancelPendingViewTransition}
             ctsDockOpen={ctsDockOpen}
             onToggleCtsDock={() => {
               if (ctsDockOpen && ctsDockTab === 'sinks') setCtsDockOpen(false)
