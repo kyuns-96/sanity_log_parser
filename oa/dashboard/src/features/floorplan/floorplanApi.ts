@@ -1,5 +1,6 @@
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from './ctsPack'
+import type { DensityMapMode } from './densityMap'
 
 export type Orient = 'N' | 'S' | 'E' | 'W' | 'FN' | 'FS' | 'FE' | 'FW'
 
@@ -175,7 +176,8 @@ export interface ChecklistViewConfig {
   id: string
   caption: string
   colorBy: ColorBy | 'memgroup'
-  layers: Partial<Record<'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
+  layers: Partial<Record<'density' | 'cellOutline' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
+  densityMap?: DensityMapMode
   moduleLayers: { path: string; color: string; groupId?: string; groupName?: string; isMacro?: boolean }[]
   selectedModule?: string
   selectedInst?: string

@@ -8,6 +8,7 @@ import { FloorplanCanvas, type CanvasHandle, type CanvasLayerKey, type CanvasToo
 import { FloorplanInspector } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import { CtsAnalyzerDock, type CtsDockTab } from './CtsAnalyzerDock'
+import { DENSITY_MAP_META } from './densityMap'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
 import {
@@ -464,6 +465,7 @@ export default function FloorplanReviewPage() {
     const sc = detail?.scene
     const base: Omit<ChecklistViewConfig, 'caption' | 'colorBy' | 'layers' | 'highlightAhb'> = {
       id: viewId,
+      densityMap: 'off',
       moduleLayers: [],
       selectedModule: '',
       selectedInst: '',
@@ -480,7 +482,7 @@ export default function FloorplanReviewPage() {
         ...base,
         caption: 'Data chain · Memory & Instance 배치',
         colorBy: 'kind',
-        layers: { density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
+        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
       }
     }
@@ -489,7 +491,7 @@ export default function FloorplanReviewPage() {
         ...base,
         caption: 'Memory BIST Group 배치',
         colorBy: sc?.bist_summary?.length ? 'bist' : 'kind',
-        layers: { density: false, halo: false, bounds: false, notches: true, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: true, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
       }
     }
@@ -504,7 +506,7 @@ export default function FloorplanReviewPage() {
         colorBy: 'kind',
         moduleLayers: cmuPaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })),
         selectedInst: clkMacro?.inst_name || '',
-        layers: { density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
       }
     }
@@ -515,7 +517,7 @@ export default function FloorplanReviewPage() {
         caption: 'Async Bridge · AHB Access Memory',
         colorBy: 'kind',
         moduleLayers: bridgePaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })),
-        layers: { density: false, halo: false, bounds: false, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: true,
       }
     }
@@ -524,7 +526,7 @@ export default function FloorplanReviewPage() {
         ...base,
         caption: '전체 Hard Macro 위치',
         colorBy: 'kind',
-        layers: { density: false, halo: true, bounds: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { cellOutline: true, density: false, halo: true, bounds: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
         cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
       }
@@ -534,7 +536,7 @@ export default function FloorplanReviewPage() {
         ...base,
         caption: 'CTS Floorplan Bound · Sink 이탈 확인',
         colorBy: 'kind',
-        layers: { density: false, halo: false, bounds: true, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { cellOutline: true, density: false, halo: false, bounds: true, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
         cts: {
           ...DEFAULT_CTS_VIEW_STATE,
@@ -554,7 +556,7 @@ export default function FloorplanReviewPage() {
         ...base,
         caption: 'CTS Sink Cell Depth(Level) 분포',
         colorBy: 'kind',
-        layers: { density: false, halo: false, bounds: true, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { cellOutline: true, density: false, halo: false, bounds: true, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
         cts: {
           ...DEFAULT_CTS_VIEW_STATE,
@@ -574,7 +576,7 @@ export default function FloorplanReviewPage() {
         ...base,
         caption: 'CTS Clock Routing (Metal Layer · NDR/Shield)',
         colorBy: 'kind',
-        layers: { density: false, halo: false, bounds: true, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { cellOutline: true, density: false, halo: false, bounds: true, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
         cts: {
           ...DEFAULT_CTS_VIEW_STATE,
@@ -595,7 +597,7 @@ export default function FloorplanReviewPage() {
         ...base,
         caption: 'CTS Sink Latency · Skew · Macro CLK 분포',
         colorBy: 'kind',
-        layers: { density: false, halo: false, bounds: false, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
         cts: {
           ...DEFAULT_CTS_VIEW_STATE,
@@ -615,7 +617,7 @@ export default function FloorplanReviewPage() {
       ...base,
       caption: itemTitle,
       colorBy: 'kind',
-      layers: { density: false, halo: true, bounds: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+      layers: { cellOutline: true, density: false, halo: true, bounds: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
       highlightAhb: false,
       cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
     }
@@ -644,6 +646,7 @@ export default function FloorplanReviewPage() {
     setCtsView(cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false })
     canvasHandleRef.current?.applyViewState({
       layers: cfg.layers as Record<CanvasLayerKey, boolean>,
+      densityMap: cfg.densityMap ?? (cfg.layers?.density ? 'cell_fc' : 'off'),
       zoom: cfg.zoom ?? 1,
       panX: cfg.panX ?? 0,
       panY: cfg.panY ?? 0,
@@ -666,7 +669,8 @@ export default function FloorplanReviewPage() {
       id: newId,
       caption,
       colorBy,
-      layers: curCanvas ? { ...curCanvas.layers } : { ...(fallbackLayers || { density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false }) },
+      layers: curCanvas ? { ...curCanvas.layers } : { ...(fallbackLayers || { cellOutline: true, density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false }) },
+      densityMap: curCanvas?.densityMap ?? 'off',
       moduleLayers: moduleLayers.map(l => ({ ...l })),
       selectedModule,
       selectedInst,
@@ -685,7 +689,8 @@ export default function FloorplanReviewPage() {
   }
 
   function suggestCustomViewCaption(nextIdx: number): string {
-    const curZoom = Math.round((canvasHandleRef.current?.getViewState().zoom ?? 1) * 100)
+    const curCanvas = canvasHandleRef.current?.getViewState()
+    const curZoom = Math.round((curCanvas?.zoom ?? 1) * 100)
     const zoomTag = curZoom !== 100 ? ` (${curZoom}%)` : ''
     if (ctsView.enabled) {
       const modeLabel: Record<typeof ctsView.colorBy, string> = {
@@ -704,6 +709,9 @@ export default function FloorplanReviewPage() {
       const extra = moduleLayers.length > 2 ? ` 외 ${moduleLayers.length - 2}` : ''
       return `Instance 배치 · ${names}${extra}${zoomTag}`
     }
+    if (curCanvas?.densityMap && curCanvas.densityMap !== 'off') {
+      return `${DENSITY_MAP_META[curCanvas.densityMap].shortLabel}${zoomTag}`
+    }
     if (highlightAhbOnCanvas) return `AHB Access Memory 배치${zoomTag}`
     if (colorBy === 'bist') return `Memory BIST Group 배치${zoomTag}`
     return `Floorplan 뷰 #${nextIdx}${zoomTag}`
@@ -720,6 +728,7 @@ export default function FloorplanReviewPage() {
           moduleLayers: moduleLayers.map(l => ({ ...l })),
           selectedModule,
           ...(liveCanvas ? {
+            densityMap: liveCanvas.densityMap ?? 'off',
             zoom: liveCanvas.zoom,
             panX: liveCanvas.panX,
             panY: liveCanvas.panY,
@@ -860,6 +869,7 @@ export default function FloorplanReviewPage() {
           [itemId]: baseList.map(v => v.id === viewId ? {
             ...v,
             layers: { ...st.layers },
+            densityMap: st.densityMap ?? 'off',
             zoom: st.zoom,
             panX: st.panX,
             panY: st.panY,
@@ -875,6 +885,7 @@ export default function FloorplanReviewPage() {
       setCustomViews(prev => prev.map(v => v.id === activeCustomViewId ? {
         ...v,
         layers: { ...st.layers },
+        densityMap: st.densityMap ?? 'off',
         zoom: st.zoom,
         panX: st.panX,
         panY: st.panY,
@@ -929,6 +940,7 @@ export default function FloorplanReviewPage() {
       selectedBistGroup: prevPage.selectedBistGroup,
       cts: { ...prevPage.ctsView },
       layers: { ...prevCanvas.layers },
+      densityMap: prevCanvas.densityMap ?? 'off',
       zoom: prevCanvas.zoom,
       panX: prevCanvas.panX,
       panY: prevCanvas.panY,
@@ -982,6 +994,7 @@ export default function FloorplanReviewPage() {
         setCtsView(cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false })
         handle.applyViewState({
           layers: cfg.layers as Record<CanvasLayerKey, boolean>,
+          densityMap: cfg.densityMap ?? (cfg.layers?.density ? 'cell_fc' : 'off'),
           zoom: cfg.zoom ?? 1,
           panX: cfg.panX ?? 0,
           panY: cfg.panY ?? 0,

@@ -26,6 +26,12 @@ export interface CellHighlightLayer {
   nodeIds: number[]
 }
 
+export interface CellOutlineBackground {
+  nodeIds: number[]
+  color: string
+  opacity: number
+}
+
 export interface CellRenderParams {
   width: number
   height: number
@@ -38,6 +44,8 @@ export interface CellRenderParams {
   baseOpacity?: number
   /** User-adjustable blur strength multiplier (`0` = off/crisp, `1` = default crisp-connected, `2` = stronger). */
   blurStrength?: number
+  /** Subtle global std-cell footprint/outline painted lightly across the whole die underneath highlights. */
+  backgroundOutline?: CellOutlineBackground | null
   layers: CellHighlightLayer[]
   onDataReady: () => void
 }
@@ -183,10 +191,27 @@ uniform vec3 u_color;
 uniform float u_opacity;
 uniform float u_blurMix;
 uniform float u_softEdge;
+uniform float u_outlineEdge;
+uniform ivec2 u_maxCoord;
 out vec4 o_color;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   float raw = clamp(texelFetch(u_rawTex, p, 0).r, 0.0, 1.0);
+  if (u_outlineEdge > 0.001) {
+    if (raw <= 0.015) discard;
+    float rL = clamp(texelFetch(u_rawTex, clamp(p + ivec2(-1, 0), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
+    float rR = clamp(texelFetch(u_rawTex, clamp(p + ivec2(1, 0), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
+    float rD = clamp(texelFetch(u_rawTex, clamp(p + ivec2(0, -1), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
+    float rU = clamp(texelFetch(u_rawTex, clamp(p + ivec2(0, 1), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
+    float minN = min(min(rL, rR), min(rD, rU));
+    float edge = clamp((raw - minN) * 2.4, 0.0, 1.0);
+    float bodyAlpha = u_opacity * 0.52 * pow(raw, 0.72);
+    float edgeAlpha = min(0.62, u_opacity * 1.55) * edge * u_outlineEdge;
+    float alpha = max(bodyAlpha, edgeAlpha);
+    vec3 col = mix(u_color, u_color * 0.62, edge);
+    o_color = vec4(col * alpha, alpha);
+    return;
+  }
   if (u_blurMix <= 0.001) {
     if (raw <= 0.002) discard;
     float alpha = u_opacity * pow(raw, 0.85);
@@ -430,6 +455,8 @@ export class CellPlacementRenderer {
       opacity: gl.getUniformLocation(this.progComposite, 'u_opacity'),
       blurMix: gl.getUniformLocation(this.progComposite, 'u_blurMix'),
       softEdge: gl.getUniformLocation(this.progComposite, 'u_softEdge'),
+      outlineEdge: gl.getUniformLocation(this.progComposite, 'u_outlineEdge'),
+      maxCoord: gl.getUniformLocation(this.progComposite, 'u_maxCoord'),
     }
     this.uCellBorder = {
       sizeTex: gl.getUniformLocation(this.progCellBorder, 'u_sizeTex'),
@@ -609,7 +636,7 @@ export class CellPlacementRenderer {
   }
 
   render(store: CellPackStore | null, params: CellRenderParams): CellRenderMode {
-    const { width, height, vbX, vbY, vbW, vbH, k, layers, onDataReady } = params
+    const { width, height, vbX, vbY, vbW, vbH, k, layers, backgroundOutline, onDataReady } = params
     const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1
     const fbW = Math.max(1, Math.round(width * dpr))
     const fbH = Math.max(1, Math.round(height * dpr))
@@ -618,7 +645,8 @@ export class CellPlacementRenderer {
       this.canvas.height = fbH
     }
 
-    if (!store || !layers.length || !(k > 0)) {
+    const hasBg = Boolean(backgroundOutline && backgroundOutline.nodeIds.length > 0 && backgroundOutline.opacity > 0.005)
+    if (!store || (!layers.length && !hasBg) || !(k > 0)) {
       if (this.gl) {
         this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null)
         this.gl.viewport(0, 0, fbW, fbH)
@@ -682,19 +710,49 @@ export class CellPlacementRenderer {
     const hasFocused = layers.length > 1 && layers.some(l => l.focused)
     const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
 
+    type RenderPassSpec = {
+      nodeIds: number[]
+      color: string
+      opacity: number
+      isOutline: boolean
+      dimBorder: boolean
+    }
+    const passes: RenderPassSpec[] = []
+    if (hasBg && backgroundOutline) {
+      passes.push({
+        nodeIds: backgroundOutline.nodeIds,
+        color: backgroundOutline.color,
+        opacity: backgroundOutline.opacity,
+        isOutline: true,
+        dimBorder: true,
+      })
+    }
     for (const layer of orderedLayers) {
       if (!layer.nodeIds.length) continue
-      const [cr, cg, cb] = hexToRgb(layer.color)
       const opacity = hasFocused
         ? (layer.focused ? Math.min(0.96, userOpacity * 1.24) : Math.max(0.08, userOpacity * 0.22))
         : userOpacity
+      passes.push({
+        nodeIds: layer.nodeIds,
+        color: layer.color,
+        opacity,
+        isOutline: false,
+        dimBorder: hasFocused && !layer.focused,
+      })
+    }
+
+    for (const pass of passes) {
+      const [cr, cg, cb] = hexToRgb(pass.color)
+      const opacity = pass.opacity
 
       let useCellChunks = false
       let decodedChunks: DecodedChunkBlock[] = []
-      if (wantCells) {
-        const visMetas = store.visibleChunksForNodes(layer.nodeIds, vx0, vy0, vx1, vy1)
-        const allReady = store.ensureVisibleChunks(visMetas, onDataReady)
-        if (allReady) {
+      // Keep full-chip outline on ultra-fast L0 coverage until genuinely zoomed into local rows
+      const allowChunksForPass = pass.isOutline ? (wantCells && avgCellHeightCssPx >= 2.2) : wantCells
+      if (allowChunksForPass) {
+        const visMetas = store.visibleChunksForNodes(pass.nodeIds, vx0, vy0, vx1, vy1)
+        const withinBudget = !pass.isOutline || visMetas.reduce((acc, m) => acc + m.cellCount, 0) <= 120_000
+        if (withinBudget && store.ensureVisibleChunks(visMetas, onDataReady)) {
           useCellChunks = true
           decodedChunks = visMetas
             .map(m => store.getChunk(m.key))
@@ -733,13 +791,13 @@ export class CellPlacementRenderer {
         }
       } else {
         // L0 Coverage raster blocks (instant at zoom-out and while chunks stream in)
-        store.ensureCoverage(layer.nodeIds, onDataReady)
+        store.ensureCoverage(pass.nodeIds, onDataReady)
         gl.useProgram(this.progCovAccum)
         gl.uniform4f(this.uCovAccum.vb, vbX, vbY, vbW, vbH)
         gl.uniform1i(this.uCovAccum.covTex, 0)
         gl.bindVertexArray(this.emptyVao)
         gl.activeTexture(gl.TEXTURE0)
-        for (const nid of layer.nodeIds) {
+        for (const nid of pass.nodeIds) {
           const cov = store.getCoverage(nid)
           if (!cov) continue
           const rx0 = dieX0Um + (cov.bx / rw) * dieWUm
@@ -756,8 +814,9 @@ export class CellPlacementRenderer {
         gl.bindVertexArray(null)
       }
 
-      // Pass 1.5: Tight separable Gaussian bridge (rawTex -> blurTex -> accumTex), keeping rawTex intact for sharpness
-      if (applyBlur) {
+      // Pass 1.5: Tight separable Gaussian bridge (rawTex -> blurTex -> accumTex), keeping global outline razor-sharp
+      const passApplyBlur = applyBlur && !pass.isOutline
+      if (passApplyBlur) {
         gl.disable(gl.BLEND)
         gl.useProgram(this.progBlur)
         gl.bindVertexArray(this.emptyVao)
@@ -793,13 +852,15 @@ export class CellPlacementRenderer {
       gl.bindTexture(gl.TEXTURE_2D, this.rawTex)
       gl.uniform1i(this.uComposite.rawTex, 0)
       gl.activeTexture(gl.TEXTURE1)
-      gl.bindTexture(gl.TEXTURE_2D, applyBlur ? this.accumTex : this.rawTex)
+      gl.bindTexture(gl.TEXTURE_2D, passApplyBlur ? this.accumTex : this.rawTex)
       gl.uniform1i(this.uComposite.blurTex, 1)
       gl.activeTexture(gl.TEXTURE0)
       gl.uniform3f(this.uComposite.color, cr, cg, cb)
       gl.uniform1f(this.uComposite.opacity, opacity)
-      gl.uniform1f(this.uComposite.blurMix, applyBlur ? blurMix : 0.0)
-      gl.uniform1f(this.uComposite.softEdge, softEdge)
+      gl.uniform1f(this.uComposite.blurMix, passApplyBlur ? blurMix : 0.0)
+      gl.uniform1f(this.uComposite.softEdge, pass.isOutline ? 0.0 : softEdge)
+      gl.uniform1f(this.uComposite.outlineEdge, pass.isOutline ? 1.0 : 0.0)
+      gl.uniform2i(this.uComposite.maxCoord, fbW - 1, fbH - 1)
       gl.bindVertexArray(this.emptyVao)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.bindVertexArray(null)
@@ -814,7 +875,12 @@ export class CellPlacementRenderer {
         gl.uniform4f(this.uCellBorder.vb, vbX, vbY, vbW, vbH)
         gl.uniform2f(this.uCellBorder.viewportPx, fbW, fbH)
         gl.uniform3f(this.uCellBorder.color, cr, cg, cb)
-        gl.uniform1f(this.uCellBorder.alpha, hasFocused && !layer.focused ? Math.max(0.22, opacity * 1.1) : Math.min(0.92, opacity + 0.18))
+        gl.uniform1f(
+          this.uCellBorder.alpha,
+          pass.isOutline
+            ? Math.min(0.45, opacity * 1.45)
+            : (pass.dimBorder ? Math.max(0.22, opacity * 1.1) : Math.min(0.92, opacity + 0.18)),
+        )
         gl.uniform1f(this.uCellBorder.borderPx, Math.max(1.0, dpr))
 
         for (const ch of decodedChunks) {
@@ -846,7 +912,7 @@ export class CellPlacementRenderer {
   ): CellRenderMode {
     const ctx = this.ctx2d
     if (!ctx) return 'idle'
-    const { width, height, vbX, vbY, k, layers, onDataReady } = params
+    const { width, height, vbX, vbY, k, layers, backgroundOutline, onDataReady } = params
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, width, height)
 
@@ -875,22 +941,32 @@ export class CellPlacementRenderer {
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
     const hasFocused = layers.length > 1 && layers.some(l => l.focused)
     const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
+    const passes: { nodeIds: number[]; color: string; opacity: number; isOutline: boolean }[] = []
+    if (backgroundOutline && backgroundOutline.nodeIds.length > 0 && backgroundOutline.opacity > 0.005) {
+      passes.push({ nodeIds: backgroundOutline.nodeIds, color: backgroundOutline.color, opacity: backgroundOutline.opacity, isOutline: true })
+    }
     for (const layer of orderedLayers) {
       if (!layer.nodeIds.length) continue
-      const [cr, cg, cb] = hexToRgb(layer.color)
-      const r8 = Math.round(cr * 255)
-      const g8 = Math.round(cg * 255)
-      const b8 = Math.round(cb * 255)
       const layerOpacity = hasFocused
         ? (layer.focused ? Math.min(0.96, userOpacity * 1.24) : Math.max(0.08, userOpacity * 0.22))
         : userOpacity
+      passes.push({ nodeIds: layer.nodeIds, color: layer.color, opacity: layerOpacity, isOutline: false })
+    }
+    for (const pass of passes) {
+      const [cr, cg, cb] = hexToRgb(pass.color)
+      const r8 = Math.round(cr * 255)
+      const g8 = Math.round(cg * 255)
+      const b8 = Math.round(cb * 255)
+      const layerOpacity = pass.opacity
 
       let useCells = false
       let decodedChunks: DecodedChunkBlock[] = []
-      if (wantCells) {
-        const visMetas = store.visibleChunksForNodes(layer.nodeIds, vx0, vy0, vx1, vy1)
+      const allowCells = pass.isOutline ? (wantCells && avgCellHeightCssPx >= 2.2) : wantCells
+      if (allowCells) {
+        const visMetas = store.visibleChunksForNodes(pass.nodeIds, vx0, vy0, vx1, vy1)
         const visCount = visMetas.reduce((acc, m) => acc + m.cellCount, 0)
-        if (visCount <= 50_000 && store.ensureVisibleChunks(visMetas, onDataReady)) {
+        const maxCells = pass.isOutline ? 30_000 : 50_000
+        if (visCount <= maxCells && store.ensureVisibleChunks(visMetas, onDataReady)) {
           useCells = true
           decodedChunks = visMetas.map(m => store.getChunk(m.key)).filter((c): c is DecodedChunkBlock => Boolean(c))
         }
@@ -898,9 +974,9 @@ export class CellPlacementRenderer {
 
       if (useCells) {
         drawnCells = true
-        ctx.filter = drawBorders ? 'none' : blurFilter
+        ctx.filter = drawBorders || pass.isOutline ? 'none' : blurFilter
         ctx.fillStyle = `rgba(${r8},${g8},${b8},${layerOpacity})`
-        ctx.strokeStyle = `rgba(${Math.round(r8 * 0.56)},${Math.round(g8 * 0.56)},${Math.round(b8 * 0.56)},${Math.min(0.9, layerOpacity + 0.16)})`
+        ctx.strokeStyle = `rgba(${Math.round(r8 * 0.56)},${Math.round(g8 * 0.56)},${Math.round(b8 * 0.56)},${pass.isOutline ? Math.min(0.42, layerOpacity * 1.4) : Math.min(0.9, layerOpacity + 0.16)})`
         ctx.lineWidth = 1
         for (const ch of decodedChunks) {
           const origX = (dx0 + ch.cx * spanX) * invDbu
@@ -923,9 +999,9 @@ export class CellPlacementRenderer {
         }
         ctx.filter = 'none'
       } else {
-        ctx.filter = blurFilter
-        store.ensureCoverage(layer.nodeIds, onDataReady)
-        for (const nid of layer.nodeIds) {
+        ctx.filter = pass.isOutline ? 'none' : blurFilter
+        store.ensureCoverage(pass.nodeIds, onDataReady)
+        for (const nid of pass.nodeIds) {
           const cov = store.getCoverage(nid)
           if (!cov) continue
           const off = document.createElement('canvas')

@@ -77,12 +77,14 @@ import {
   metalColorHex,
 } from './ctsPack'
 import { CtsOverlayRenderer, resolveCtsSinkColorHex } from './ctsGl'
+import { computeDensityMap, DENSITY_MAP_META, sampleDensityAtUm, type DensityMapMode } from './densityMap'
 
 export type CanvasTool = 'inspect' | 'pin' | 'sandbox'
-export type CanvasLayerKey = 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
+export type CanvasLayerKey = 'cellOutline' | 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
 
 export interface CanvasViewState {
   layers: Record<CanvasLayerKey, boolean>
+  densityMap?: DensityMapMode
   zoom: number
   panX: number
   panY: number
@@ -163,8 +165,9 @@ interface FloorplanCanvasProps {
 }
 
 type MacroKind = MacroBox['kind']
-type LayerKey = 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
+type LayerKey = CanvasLayerKey
 const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
+  cellOutline: true,
   density: false,
   halo: false,
   bounds: false,
@@ -179,12 +182,14 @@ const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
 const KIND_ORDER: MacroKind[] = ['sram', 'ip', 'macro', 'subblock']
 const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', ip: 'Hard IP', macro: 'Macro', subblock: 'Sub-block' }
 
+const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'cell_innovus', 'pin', 'macro_cell']
+
 const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
+  { key: 'cellOutline', label: '전체 셀 윤곽' },
   { key: 'labels', label: '이름 라벨' },
   { key: 'notches', label: 'Pin-1 방향' },
   { key: 'halo', label: 'Halo · Blockage' },
   { key: 'bounds', label: 'Floorplan Bounds' },
-  { key: 'density', label: '셀 밀도' },
   { key: 'pins', label: 'IO Pin' },
   { key: 'datapaths', label: 'Data-path' },
   { key: 'reviewPins', label: '리뷰 핀' },
@@ -257,6 +262,15 @@ function scrollOffset(el: HTMLElement) {
 function LayerSwatch({ layer }: { layer: LayerKey }) {
   return (
     <svg className="fp-layer-swatch" viewBox="0 0 16 16" aria-hidden="true">
+      {layer === 'cellOutline' && (
+        <>
+          <rect x="1.5" y="2" width="5.5" height="3.5" rx="0.5" className="sw-cell-outline" />
+          <rect x="8.5" y="2" width="6" height="3.5" rx="0.5" className="sw-cell-outline" />
+          <rect x="1.5" y="7" width="8" height="3.5" rx="0.5" className="sw-cell-outline" />
+          <rect x="11" y="7" width="3.5" height="3.5" rx="0.5" className="sw-cell-outline" />
+          <rect x="1.5" y="12" width="13" height="2.5" rx="0.5" className="sw-cell-outline" />
+        </>
+      )}
       {layer === 'labels' && <path d="M3 4h10M3 8h7M3 12h9" />}
       {layer === 'notches' && <><rect x="2.5" y="2.5" width="11" height="11" className="sw-box" /><path d="M2.5 13.5v-5l5 5z" className="sw-fill" /></>}
       {layer === 'halo' && <><rect x="1.5" y="1.5" width="13" height="13" className="sw-dash" /><rect x="4.5" y="4.5" width="7" height="7" className="sw-box" /></>}
@@ -268,6 +282,28 @@ function LayerSwatch({ layer }: { layer: LayerKey }) {
       {layer === 'diffOverlay' && <><rect x="1.5" y="3.5" width="9" height="9" className="sw-dash" /><rect x="5.5" y="1.5" width="9" height="9" className="sw-box" /></>}
     </svg>
   )
+}
+
+function DensitySwatch({ mode }: { mode: DensityMapMode }) {
+  if (mode === 'off') {
+    return (
+      <svg className="fp-layer-swatch" viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="2" y="2" width="12" height="12" rx="2" className="sw-dash" />
+        <path d="M4 12 12 4" />
+      </svg>
+    )
+  }
+  if (mode === 'cell_innovus') {
+    return (
+      <span className="fp-density-mini-bins" aria-hidden="true">
+        <i style={{ background: '#3b82f6' }} />
+        <i style={{ background: '#22c55e' }} />
+        <i style={{ background: '#eab308' }} />
+        <i style={{ background: '#ef4444' }} />
+      </span>
+    )
+  }
+  return <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META[mode].gradientCss }} aria-hidden="true" />
 }
 
 function IconButton({ label, onClick, disabled, pressed, children }: { label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; children: ReactNode }) {
@@ -426,14 +462,17 @@ export function FloorplanCanvas({
   const stageRef = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const readoutRef = useRef<HTMLSpanElement>(null)
+  const densityReadoutRef = useRef<HTMLSpanElement>(null)
   const pointerRef = useRef({ x: 0, y: 0 })
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 })
   const [stageSize, setStageSize] = useState({ w: 1000, h: 640 })
   const [stageHeight, setStageHeight] = useState(560)
   const [hoveredName, setHoveredName] = useState('')
   const [sinkTipPos, setSinkTipPos] = useState<{ x: number; y: number } | null>(null)
+  const [densityMap, setDensityMap] = useState<DensityMapMode>('off')
   const [layers, setLayers] = useState<Record<LayerKey, boolean>>({
-    density: true,
+    cellOutline: true,
+    density: false,
     halo: true,
     bounds: true,
     notches: true,
@@ -455,6 +494,7 @@ export function FloorplanCanvas({
 
   useEffect(() => {
     setView({ zoom: 1, panX: 0, panY: 0 })
+    setDensityMap('off')
     setHoveredName('')
     setHoveredModule('')
     setGroupPillOffsets({})
@@ -473,6 +513,7 @@ export function FloorplanCanvas({
 
   const currentViewStateRef = useRef<CanvasViewState>({
     layers,
+    densityMap,
     zoom: view.zoom,
     panX: view.panX,
     panY: view.panY,
@@ -484,6 +525,7 @@ export function FloorplanCanvas({
   })
   currentViewStateRef.current = {
     layers,
+    densityMap,
     zoom: view.zoom,
     panX: view.panX,
     panY: view.panY,
@@ -498,7 +540,7 @@ export function FloorplanCanvas({
   useEffect(() => {
     if (suppressViewSyncRef.current) return
     onViewStateChangeRef.current?.(currentViewStateRef.current)
-  }, [layers, cellOpacity, cellBlurStrength, cellLabelMode])
+  }, [layers, densityMap, cellOpacity, cellBlurStrength, cellLabelMode])
 
   useEffect(() => {
     if (suppressViewSyncRef.current) return
@@ -590,6 +632,22 @@ export function FloorplanCanvas({
   const screen = (x: number, y: number) => `translate(${x} ${y}) scale(${k})`
 
   const sandbox = useMemo(() => evaluateSandboxState(scene, overrides), [scene, overrides])
+  const allCellNodeIds = useMemo(
+    () => (cellPackStore ? Array.from(cellPackStore.coverageMetaByNode.keys()) : []),
+    [cellPackStore],
+  )
+  useEffect(() => {
+    if (!cellPackStore || !allCellNodeIds.length) return
+    if (densityMap !== 'off' || layers.cellOutline) {
+      cellPackStore.ensureCoverage(allCellNodeIds, () => setCellPackRev(v => v + 1))
+    }
+  }, [cellPackStore, allCellNodeIds, densityMap, layers.cellOutline])
+
+  const densityMapResult = useMemo(() => {
+    const isCts = Boolean(ctsPackStore && ctsView?.enabled)
+    if (isCts || densityMap === 'off') return null
+    return computeDensityMap(densityMap, scene, sandbox.effectiveMacros, cellPackStore, allCellNodeIds)
+  }, [ctsPackStore, ctsView?.enabled, densityMap, scene, sandbox.effectiveMacros, cellPackStore, allCellNodeIds, cellPackRev])
   const bistColorMap = useMemo(() => {
     const m = new Map<string, string>()
     sandbox.liveBist.forEach((b, idx) => m.set(b.bist_group, BIST_PALETTE[idx % BIST_PALETTE.length]))
@@ -1459,7 +1517,10 @@ export function FloorplanCanvas({
     const scale = Math.min(2, maxOutW / srcW)
     const outW = Math.max(1, Math.round(srcW * scale))
     const hasCtsFooter = Boolean(ctsPackStore && ctsView?.enabled)
-    const legendRows = moduleLayers.length > 0 ? Math.min(2, Math.ceil(moduleLayers.length / 6)) : (hasCtsFooter ? 1 : 0)
+    const hasDensityFooter = Boolean(densityMapResult)
+    const legendRows = moduleLayers.length > 0
+      ? Math.min(2, Math.ceil(moduleLayers.length / 6))
+      : (hasCtsFooter || hasDensityFooter ? 1 : 0)
     const footerH = legendRows > 0 ? Math.round((legendRows * 22 + 12) * scale) : 0
     const outH = Math.max(1, Math.round(srcH * scale)) + footerH
 
@@ -1531,7 +1592,8 @@ export function FloorplanCanvas({
       ctx.drawImage(img, 0, 0, outW, stageOutH)
 
       const cellCanvas = cellPackStore ? cellGlCanvasRef.current : detailCanvasRef.current
-      if (moduleLayers.length > 0 && cellCanvas && cellCanvas.width > 0 && cellCanvas.height > 0) {
+      const hasCellDraw = moduleLayers.length > 0 || (Boolean(cellPackStore) && layers.cellOutline && !hasCtsFooter)
+      if (hasCellDraw && cellCanvas && cellCanvas.width > 0 && cellCanvas.height > 0) {
         ctx.drawImage(cellCanvas, 0, 0, outW, stageOutH)
       }
       if (ctsPackStore && ctsView?.enabled && ctsGlCanvasRef.current && ctsGlCanvasRef.current.width > 0 && ctsGlCanvasRef.current.height > 0) {
@@ -1763,6 +1825,47 @@ export function FloorplanCanvas({
             ctx.fillStyle = '#64748b'
             ctx.fillText(`| Route: ${ctsView.routeColorBy === 'metal' ? ctsPackStore.index.metal_layers.join('/') : ctsView.routeColorBy}`, cx + 4, cy)
           }
+        } else if (densityMapResult) {
+          const meta = DENSITY_MAP_META[densityMapResult.mode]
+          const labelText = `${meta.shortLabel} (${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)}µm):`
+          ctx.fillStyle = '#0f172a'
+          ctx.fillText(labelText, cx, cy)
+          cx += ctx.measureText(labelText).width + 10
+          if (meta.discrete && meta.stops) {
+            for (const st of meta.stops) {
+              ctx.fillStyle = st.color
+              ctx.fillRect(cx, cy - 4, 10, 8)
+              ctx.fillStyle = '#334155'
+              ctx.fillText(st.label, cx + 13, cy)
+              cx += ctx.measureText(st.label).width + 20
+            }
+          } else {
+            const grad = ctx.createLinearGradient(cx, 0, cx + 140, 0)
+            if (densityMapResult.mode === 'pin') {
+              grad.addColorStop(0, '#4f46e5')
+              grad.addColorStop(0.3, '#0ea5e9')
+              grad.addColorStop(0.55, '#22d3ee')
+              grad.addColorStop(0.78, '#facc15')
+              grad.addColorStop(1, '#ec4899')
+            } else if (densityMapResult.mode === 'macro_cell') {
+              grad.addColorStop(0, '#16a34a')
+              grad.addColorStop(0.35, '#84cc16')
+              grad.addColorStop(0.7, '#f59e0b')
+              grad.addColorStop(1, '#dc2626')
+            } else {
+              grad.addColorStop(0, '#1d4ed8')
+              grad.addColorStop(0.25, '#06b6d4')
+              grad.addColorStop(0.5, '#10b981')
+              grad.addColorStop(0.72, '#facc15')
+              grad.addColorStop(0.86, '#f97316')
+              grad.addColorStop(1, '#dc2626')
+            }
+            ctx.fillStyle = grad
+            ctx.fillRect(cx, cy - 4, 140, 8)
+            cx += 148
+          }
+          ctx.fillStyle = '#475569'
+          ctx.fillText(`최대 ${densityMapResult.peakPct}% · 평균 ${densityMapResult.meanPct}%`, cx + 4, cy)
         }
         ctx.restore()
       }
@@ -1784,7 +1887,9 @@ export function FloorplanCanvas({
       }
       const modeDesc = moduleLayers.length > 0
         ? `셀 뷰 · Instance ${moduleLayers.length}개 색칠 (${Math.round(view.zoom * 100)}%)`
-        : `${colorBy === 'bist' ? 'BIST' : '기본 배치'} (${Math.round(view.zoom * 100)}%)`
+        : densityMapResult
+          ? `${DENSITY_MAP_META[densityMapResult.mode].shortLabel} (${Math.round(view.zoom * 100)}%)`
+          : `${colorBy === 'bist' ? 'BIST' : '기본 배치'} (${Math.round(view.zoom * 100)}%)`
       return {
         id: `cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         filename: opts?.filename || `fp_live_view_${Date.now().toString(36)}.png`,
@@ -1815,6 +1920,11 @@ export function FloorplanCanvas({
         }
         suppressViewSyncRef.current = true
         if (next.layers) setLayers({ ...DEFAULT_CANVAS_LAYERS, ...next.layers })
+        if (next.densityMap !== undefined) {
+          setDensityMap(next.densityMap)
+        } else if (next.layers) {
+          setDensityMap(next.layers.density ? 'cell_fc' : 'off')
+        }
         if (next.zoom !== undefined || next.panX !== undefined || next.panY !== undefined) {
           setView(prev => ({
             zoom: next.zoom ?? prev.zoom,
@@ -1972,10 +2082,39 @@ export function FloorplanCanvas({
       baseOpacity: cellOpacity,
       blurStrength: cellBlurStrength,
       layers: cellHighlightLayers,
+      backgroundOutline: !ctsActive && layers.cellOutline && allCellNodeIds.length > 0
+        ? {
+            nodeIds: allCellNodeIds,
+            color: '#64748b',
+            opacity: activeFocusModule || densityMap !== 'off'
+              ? 0.12
+              : (moduleLayers.length > 0 ? 0.16 : 0.30),
+          }
+        : null,
       onDataReady: () => setCellPackRev(v => v + 1),
     })
     setCellRenderMode(prev => (prev === mode ? prev : mode))
-  }, [cellPackStore, cellPackRev, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, k, view.zoom, cellOpacity, cellBlurStrength, cellHighlightLayers])
+  }, [
+    cellPackStore,
+    cellPackRev,
+    stageSize.w,
+    stageSize.h,
+    vbX,
+    vbY,
+    vbW,
+    vbH,
+    k,
+    view.zoom,
+    cellOpacity,
+    cellBlurStrength,
+    cellHighlightLayers,
+    ctsActive,
+    layers.cellOutline,
+    allCellNodeIds,
+    activeFocusModule,
+    densityMap,
+    moduleLayers.length,
+  ])
 
   // Legacy 102 fallback canvas when `cellPackStore` is absent (pre-103 DB scenes)
   useLayoutEffect(() => {
@@ -2042,29 +2181,6 @@ export function FloorplanCanvas({
   const kindsPresent = useMemo(() => KIND_ORDER.filter(kind => scene.macros.some(m => m.kind === kind)), [scene.macros])
   const hasSram = kindsPresent.includes('sram')
   const hasNonSram = scene.macros.some(m => m.kind !== 'sram')
-
-  const densityHref = useMemo(() => {
-    const g = scene.density_grid_size
-    if (!g || scene.density_grid.length !== g * g || typeof document === 'undefined') return ''
-    const canvas = document.createElement('canvas')
-    canvas.width = g
-    canvas.height = g
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return ''
-    const img = ctx.createImageData(g, g)
-    scene.density_grid.forEach((val, idx) => {
-      const gx = idx % g
-      const row = g - 1 - Math.floor(idx / g)
-      const lum = Math.round(Math.max(0, Math.min(1, (Number(val) - 10) / 90)) * 255)
-      const o = (row * g + gx) * 4
-      img.data[o] = lum
-      img.data[o + 1] = lum
-      img.data[o + 2] = lum
-      img.data[o + 3] = 255
-    })
-    ctx.putImageData(img, 0, 0)
-    return canvas.toDataURL()
-  }, [scene.density_grid, scene.density_grid_size])
 
   const primaryTarget = activeTargets[0]
   const anySelectedUnlocked = activeTargets.some(m => !m.locked)
@@ -2243,6 +2359,10 @@ export function FloorplanCanvas({
   function onMouseMove(e: MouseEvent<SVGSVGElement>) {
     const [ux, uy] = clientToUm(e.clientX, e.clientY)
     if (readoutRef.current) readoutRef.current.textContent = `${ux.toFixed(1)}, ${uy.toFixed(1)}`
+    if (densityReadoutRef.current && densityMapResult) {
+      const d = sampleDensityAtUm(densityMapResult, scene.die_bbox, ux, uy)
+      densityReadoutRef.current.textContent = d !== null ? `${d}%` : '—'
+    }
     const drag = dragRef.current
     if (!drag) {
       if (ctsActive && ctsPackStore && ctsView?.showSinks && tool === 'inspect' && !hoveredName) {
@@ -2698,6 +2818,20 @@ export function FloorplanCanvas({
                 ))}
               </DropdownMenu.RadioGroup>
               <DropdownMenu.Separator className="fp-layer-sep" />
+              <DropdownMenu.Label className="fp-layer-menu-label">Density Map (FC · Innovus)</DropdownMenu.Label>
+              <DropdownMenu.RadioGroup value={densityMap} onValueChange={value => setDensityMap(value as DensityMapMode)}>
+                {DENSITY_MODE_ORDER.map(mode => {
+                  const meta = DENSITY_MAP_META[mode]
+                  return (
+                    <DropdownMenu.RadioItem key={mode} value={mode} className="fp-layer-option" onSelect={e => e.preventDefault()}>
+                      <DensitySwatch mode={mode} />
+                      <span>{meta.label}</span>
+                      <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+                    </DropdownMenu.RadioItem>
+                  )
+                })}
+              </DropdownMenu.RadioGroup>
+              <DropdownMenu.Separator className="fp-layer-sep" />
               <DropdownMenu.Label className="fp-layer-menu-label">표시 레이어</DropdownMenu.Label>
               {layerItems.map(item => (
                 <DropdownMenu.CheckboxItem
@@ -2715,6 +2849,16 @@ export function FloorplanCanvas({
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
+
+        {densityMap !== 'off' && !ctsActive && (
+          <div className="fp-density-chip" title={`${DENSITY_MAP_META[densityMap].label} 활성 중 — 클릭하여 끄기`}>
+            <DensitySwatch mode={densityMap} />
+            <span>{DENSITY_MAP_META[densityMap].shortLabel}</span>
+            <button type="button" className="fp-preset-x" aria-label="Density Map 끄기" onClick={() => setDensityMap('off')}>
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
         {ctsPackStore && ctsView && onCtsViewChange && (
           <div className="fp-cts-tb-group" role="group" aria-label="CTS Clock Tree 분석">
@@ -2948,17 +3092,22 @@ export function FloorplanCanvas({
                 })}
               </mask>
             )}
-            {densityHref && (
-              <mask id={`${uid}-density`} maskUnits="userSpaceOnUse" x={x0} y={-(y0 + dh)} width={dw} height={dh}>
-                <image href={densityHref} x={x0} y={-(y0 + dh)} width={dw} height={dh} preserveAspectRatio="none" />
-              </mask>
-            )}
           </defs>
 
-          {/* Die, density and µm grid */}
+          {/* Die, Fusion Compiler / Innovus Density Map and µm grid */}
           <polygon points={diePoints} className="fp-die-fill" />
-          {layers.density && densityHref && (
-            <rect x={x0} y={-(y0 + dh)} width={dw} height={dh} className="fp-density" mask={`url(#${uid}-density)`} clipPath={`url(#${uid}-die)`} />
+          {densityMapResult && (
+            <image
+              href={densityMapResult.dataUrl}
+              x={x0}
+              y={-(y0 + dh)}
+              width={dw}
+              height={dh}
+              preserveAspectRatio="none"
+              clipPath={`url(#${uid}-die)`}
+              pointerEvents="none"
+              style={{ imageRendering: densityMapResult.pixelated ? 'pixelated' : 'auto' }}
+            />
           )}
           <rect x={vbX} y={vbY} width={vbW} height={vbH} fill={`url(#${uid}-grid-minor)`} pointerEvents="none" />
           <rect x={vbX} y={vbY} width={vbW} height={vbH} fill={`url(#${uid}-grid-major)`} pointerEvents="none" />
@@ -3820,6 +3969,40 @@ export function FloorplanCanvas({
           )
         )}
 
+        {densityMapResult && (
+          <div className="fp-density-hud" aria-label="Density Map 범례">
+            <div className="fp-density-hud-head">
+              <strong>{DENSITY_MAP_META[densityMapResult.mode].shortLabel}</strong>
+              <span className="fp-density-bin-tag">{Math.round(densityMapResult.binUmW)}×{Math.round(densityMapResult.binUmH)} µm</span>
+              <button type="button" className="fp-preset-x" aria-label="Density Map 닫기" title="Density Map 끄기" onClick={() => setDensityMap('off')}>
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+            {DENSITY_MAP_META[densityMapResult.mode].discrete && DENSITY_MAP_META[densityMapResult.mode].stops ? (
+              <div className="fp-density-bins">
+                {DENSITY_MAP_META[densityMapResult.mode].stops!.map(st => (
+                  <div key={st.label} className="fp-density-bin-step">
+                    <i style={{ background: st.color }} />
+                    <span>{st.label}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="fp-density-ramp">
+                <div className="fp-density-grad" style={{ background: DENSITY_MAP_META[densityMapResult.mode].gradientCss }} />
+                <div className="fp-density-ticks">
+                  {DENSITY_MAP_META[densityMapResult.mode].ticks.map(t => <span key={t}>{t}</span>)}
+                </div>
+              </div>
+            )}
+            <div className="fp-density-kpis">
+              <span>최대 <b>{densityMapResult.peakPct}%</b></span>
+              <span>평균 <b>{densityMapResult.meanPct}%</b></span>
+              <span>고밀도(&gt;85%) <b className={densityMapResult.hotspotBins > 0 ? 'is-hot' : ''}>{densityMapResult.hotspotBins}</b></span>
+            </div>
+          </div>
+        )}
+
         <div className="fp-scalebar" aria-hidden="true">
           <span style={{ width: scaleUm / k }} />
           <em>{formatLength(scaleUm)}</em>
@@ -3901,6 +4084,9 @@ export function FloorplanCanvas({
         <span className="fp-status-hint">{TOOL_HINT[tool]}</span>
         <div className="fp-readout">
           <span>X, Y <b ref={readoutRef}>—</b> µm</span>
+          {densityMapResult && (
+            <span className="fp-readout-density">밀도 <b ref={densityReadoutRef}>—</b></span>
+          )}
           <span>Die <b>{formatUm(dw)} × {formatUm(dh)}</b> µm</span>
           {cellPackStore ? (
             <span
