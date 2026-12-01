@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from common.area_power.csv_input import UNKNOWN_METADATA_TOKENS
+from common.design_steps import design_stages_match
 from .groups import (
     D,
     DISTRIBUTIONS,
@@ -91,7 +92,12 @@ def comparability(metric, group, cm, bm, current, baseline, cu, bu):
     checks = ('design_stage', 'constraint_context', 'classification', 'library')
     if '_area' in metric or metric.endswith('_pct') or metric in DISTRIBUTIONS:
         checks += ('area_unit', 'area_basis')
-    if any(not known_metadata(getattr(cm, k)) or not known_metadata(getattr(bm, k)) or getattr(cm, k) != getattr(bm, k) for k in checks):
+    if any(
+        not known_metadata(getattr(cm, k))
+        or not known_metadata(getattr(bm, k))
+        or (not design_stages_match(getattr(cm, k), getattr(bm, k)) if k == 'design_stage' else getattr(cm, k) != getattr(bm, k))
+        for k in checks
+    ):
         return 'contextual', 'structural_metadata_unknown_or_different'
     return 'comparable', None
 

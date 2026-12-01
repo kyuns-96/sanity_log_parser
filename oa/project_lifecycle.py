@@ -46,6 +46,22 @@ def _area_delete_available(area_db, aconn) -> bool:
     return bool(row and row["allowed"])
 
 
+def _design_artifact_table_exists(area_db, aconn) -> bool:
+    row = aconn.execute(
+        "SELECT to_regclass(quote_ident(%s)||'.di_design_artifact') IS NOT NULL AS present",
+        (area_db.settings.db_schema,),
+    ).fetchone()
+    return bool(row and row["present"])
+
+
+def _design_artifact_delete_available(area_db, aconn) -> bool:
+    row = aconn.execute(
+        "SELECT has_table_privilege(current_user, quote_ident(%s)||'.di_design_artifact', 'DELETE') AS allowed",
+        (area_db.settings.db_schema,),
+    ).fetchone()
+    return bool(row and row["allowed"])
+
+
 def project_meta_overrides(db) -> dict[str, dict[str, Any]]:
     rows = db.execute(
         "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s "
@@ -252,18 +268,46 @@ def _find_area_project_id(area_db, aconn, project_id: str):
     return row["id"] if row else None
 
 
+def _design_artifact_table(area_db):
+    return sql.Identifier(area_db.settings.db_schema, "di_design_artifact")
+
+
+def _count_project_design_artifacts(area_db, aconn, project_id: str, area_pid) -> int:
+    if not _design_artifact_table_exists(area_db, aconn):
+        return 0
+    art_tbl = _design_artifact_table(area_db)
+    if area_pid is not None:
+        row = aconn.execute(
+            sql.SQL("SELECT count(*) AS n FROM {} WHERE project_id=ANY(%s) OR area_project_id=%s").format(art_tbl),
+            ([project_id, str(area_pid)], area_pid),
+        ).fetchone()
+    else:
+        row = aconn.execute(
+            sql.SQL("SELECT count(*) AS n FROM {} WHERE project_id=%s").format(art_tbl),
+            (project_id,),
+        ).fetchone()
+    return int(row["n"]) if row else 0
+
+
 def _area_counts(project_id: str) -> dict[str, Any]:
+    empty = {
+        "linked": False, "area_project_id": None,
+        "uploads": 0, "records": 0, "design_artifacts": 0, "external_refs": 0,
+        "delete_available": True,
+    }
     try:
         from common.area_power.db import Database as AreaDatabase
         from common.area_power.errors import ConfigurationError, DomainError
     except Exception:
-        return {"linked": False, "area_project_id": None, "uploads": 0, "records": 0, "external_refs": 0, "delete_available": True}
+        return empty
     try:
         area_db = AreaDatabase()
         with area_db.connect() as aconn:
             area_pid = _find_area_project_id(area_db, aconn, project_id)
+            design_artifacts = _count_project_design_artifacts(area_db, aconn, project_id, area_pid)
+            art_can_del = _design_artifact_delete_available(area_db, aconn) if design_artifacts > 0 else True
             if area_pid is None:
-                return {"linked": False, "area_project_id": None, "uploads": 0, "records": 0, "external_refs": 0, "delete_available": True}
+                return {**empty, "design_artifacts": design_artifacts, "delete_available": art_can_del}
             csv_tbl = area_db.table("di_area_power_csv")
             rec_tbl = area_db.table("di_area_power_tracking_record")
             uploads = aconn.execute(sql.SQL("SELECT count(*) AS n FROM {} WHERE project_id=%s").format(csv_tbl), (area_pid,)).fetchone()["n"]
@@ -279,17 +323,18 @@ def _area_counts(project_id: str) -> dict[str, Any]:
                 ).format(rec_tbl, csv_tbl),
                 (area_pid, area_pid, str(area_pid)),
             ).fetchone()["n"]
-            can_del = _area_delete_available(area_db, aconn)
+            can_del = _area_delete_available(area_db, aconn) and art_can_del
             return {
                 "linked": True,
                 "area_project_id": str(area_pid),
                 "uploads": int(uploads),
                 "records": int(records),
+                "design_artifacts": design_artifacts,
                 "external_refs": int(ext_upload_refs),
                 "delete_available": can_del,
             }
     except (ConfigurationError, DomainError):
-        return {"linked": False, "area_project_id": None, "uploads": 0, "records": 0, "external_refs": 0, "delete_available": True}
+        return empty
 
 
 def project_delete_preview(db, project_id: str, *, area_enabled: bool = False) -> dict[str, Any]:
@@ -321,11 +366,14 @@ def project_delete_preview(db, project_id: str, *, area_enabled: bool = False) -
     versions = by_type.get("WS_VERSION", 0)
     reports = by_type.get("WS_REPORT", 0)
     submissions = by_type.get("WS_SUBMISSION", 0)
-    area = _area_counts(project_id) if area_enabled else {"linked": False, "area_project_id": None, "uploads": 0, "records": 0, "external_refs": 0, "delete_available": True}
+    area = _area_counts(project_id) if area_enabled else {
+        "linked": False, "area_project_id": None,
+        "uploads": 0, "records": 0, "design_artifacts": 0, "external_refs": 0, "delete_available": True,
+    }
 
-    is_empty = (blocks + versions + reports + submissions + reviews + area["uploads"] + area["records"]) == 0
+    is_empty = (blocks + versions + reports + submissions + reviews + area["uploads"] + area["records"] + area["design_artifacts"]) == 0
     oa_del = oa_delete_available(db)
-    delete_available = oa_del and (area["delete_available"] if area["linked"] else True)
+    delete_available = oa_del and (area["delete_available"] if (area["linked"] or area["design_artifacts"] > 0) else True)
     kill_switch_allowed = not force_delete_disabled_by_env()
 
     blockers: list[str] = []
@@ -348,6 +396,7 @@ def project_delete_preview(db, project_id: str, *, area_enabled: bool = False) -
             "reviews": reviews,
             "area_uploads": area["uploads"],
             "area_records": area["records"],
+            "design_artifacts": area["design_artifacts"],
             "external_area_refs": area["external_refs"],
         },
         "is_empty": is_empty,
@@ -364,13 +413,31 @@ def _purge_area_project(project_id: str, actor_id: str) -> dict[str, int]:
         from common.area_power.db import Database as AreaDatabase
         from common.area_power.errors import ConfigurationError, DomainError
     except Exception:
-        return {"uploads": 0, "records": 0}
+        return {"uploads": 0, "records": 0, "design_artifacts": 0}
     try:
         area_db = AreaDatabase()
         with area_db.connect() as aconn:
             area_pid = _find_area_project_id(area_db, aconn, project_id)
+            deleted_artifacts = 0
+            if _design_artifact_table_exists(area_db, aconn):
+                art_count = _count_project_design_artifacts(area_db, aconn, project_id, area_pid)
+                if art_count > 0:
+                    if not _design_artifact_delete_available(area_db, aconn):
+                        raise ReviewError("DATA_DELETE_NOT_CONFIGURED", "Design artifact table DELETE permission is unavailable")
+                    art_tbl = _design_artifact_table(area_db)
+                    if area_pid is not None:
+                        cur = aconn.execute(
+                            sql.SQL("DELETE FROM {} WHERE project_id=ANY(%s) OR area_project_id=%s").format(art_tbl),
+                            ([project_id, str(area_pid)], area_pid),
+                        )
+                    else:
+                        cur = aconn.execute(
+                            sql.SQL("DELETE FROM {} WHERE project_id=%s").format(art_tbl),
+                            (project_id,),
+                        )
+                    deleted_artifacts = int(cur.rowcount or 0)
             if area_pid is None:
-                return {"uploads": 0, "records": 0}
+                return {"uploads": 0, "records": 0, "design_artifacts": deleted_artifacts}
             if not _area_delete_available(area_db, aconn):
                 raise ReviewError("DATA_DELETE_NOT_CONFIGURED", "Area/Power table DELETE permission is unavailable")
             csv_tbl = area_db.table("di_area_power_csv")
@@ -430,11 +497,11 @@ def _purge_area_project(project_id: str, actor_id: str) -> dict[str, int]:
             if upload_ids:
                 aconn.execute(sql.SQL("DELETE FROM {} WHERE id=ANY(%s)").format(csv_tbl), (upload_ids,))
                 deleted_uploads = len(upload_ids)
-            return {"uploads": deleted_uploads, "records": deleted_records}
+            return {"uploads": deleted_uploads, "records": deleted_records, "design_artifacts": deleted_artifacts}
     except InsufficientPrivilege as exc:
         raise ReviewError("DATA_DELETE_NOT_CONFIGURED", "Area/Power table DELETE permission is unavailable") from exc
     except (ConfigurationError, DomainError):
-        return {"uploads": 0, "records": 0}
+        return {"uploads": 0, "records": 0, "design_artifacts": 0}
 
 
 def delete_project(
@@ -484,7 +551,7 @@ def delete_project(
     report_refs = [r["record_id"] for r in report_rows]
     report_ids = [r["workspace_key"] for r in report_rows]
 
-    area_deleted = _purge_area_project(project_id, actor_id) if area_enabled else {"uploads": 0, "records": 0}
+    area_deleted = _purge_area_project(project_id, actor_id) if area_enabled else {"uploads": 0, "records": 0, "design_artifacts": 0}
 
     # Append PROJECT_DELETE event while WS_PROJECT is still present so _validate_registry() passes,
     # then physically delete WS_PROJECT and children in the same transaction.
@@ -545,5 +612,6 @@ def delete_project(
             **preview["counts"],
             "area_uploads": area_deleted["uploads"],
             "area_records": area_deleted["records"],
+            "design_artifacts": area_deleted["design_artifacts"],
         },
     }

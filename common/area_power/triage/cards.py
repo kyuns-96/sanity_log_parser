@@ -177,12 +177,13 @@ If comparison.same_rtl is true the RTL did not change, so a structural change ne
 If comparison.library is not "same", Vth and drive classes may not be equivalent on both sides: mention them only as a
 hint, never as an established cause.
 Flags describe unverified or excluded conditions; mention them when they limit the conclusion.
+If comparison.physical_step_context is present, use its per-step physical PnR KPIs (std-cell count, density peak/mean, CTS buffer count/skew across syn..chip_finish) only as supporting physical context; never invent measurements or treat it as an approved note.
 Return exactly one item per supplied instance id and no other ids. Write `explanation` in Korean, at most three short
 sentences, quoting only the supplied numbers.
 '''
 
 
-def batch_request(cards, notes, context, same_rtl, comparison_kind, attribution=None):
+def batch_request(cards, notes, context, same_rtl, comparison_kind, attribution=None, *, physical_context=None):
     """The model's evidence packet and instructions for one batch of cards."""
     comp = {
         'kind': comparison_kind,
@@ -193,6 +194,8 @@ def batch_request(cards, notes, context, same_rtl, comparison_kind, attribution=
     }
     if attribution:
         comp['level1_attribution'] = attribution
+    if physical_context:
+        comp['physical_step_context'] = physical_context
     evidence = {
         'comparison': comp,
         'notes': [{key: note.get(key) for key in ('id', 'kind', 'net_ver', 'text')} for note in notes],
