@@ -12,6 +12,8 @@ import {
   Check,
   ChevronDown,
   Download,
+  Eye,
+  EyeOff,
   FlipHorizontal2,
   FlipVertical2,
   GitBranch,
@@ -110,6 +112,7 @@ import {
   type RulerItem,
   type RulerSnapResult,
 } from './rulerGeometry'
+import { FloatingLegendPanel } from './FloatingLegendPanel'
 
 export type CanvasTool = 'inspect' | 'ruler' | 'pin' | 'sandbox'
 export type CanvasLayerKey = 'cellOutline' | 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'pinLabels' | 'datapaths' | 'reviewPins' | 'diffOverlay'
@@ -701,6 +704,12 @@ export function FloorplanCanvas({
   const groupFlowArcOffsets = captureViewState ? (captureViewState.groupFlowArcOffsets ?? EMPTY_OFFSET_MAP) : groupFlowArcOffsetsState
   const [hoveredFlowSegId, setHoveredFlowSegId] = useState('')
   const [draggingFlowId, setDraggingFlowId] = useState('')
+  const [modLegendOpen, setModLegendOpen] = useState(true)
+  const [ctsLegendOpen, setCtsLegendOpen] = useState(true)
+  const [frontLegend, setFrontLegend] = useState<'mod' | 'cts'>('mod')
+  const [modLegendRightSpan, setModLegendRightSpan] = useState(0)
+  const [legendInteracting, setLegendInteracting] = useState(false)
+  const legendInteractingRef = useRef(false)
   const flowDragRef = useRef<{ kind: 'pill' | 'arc'; id: string } | null>(null)
   const flowDragCleanupRef = useRef<(() => void) | null>(null)
   const pendingFlowHoverSyncRef = useRef<{ x: number; y: number } | null>(null)
@@ -3313,7 +3322,7 @@ export function FloorplanCanvas({
     const stage = stageRef.current
     if (!stage) return
     const handler = (e: globalThis.WheelEvent) => {
-      if ((e.target as Element | null)?.closest('.fp-mod-legend')) return
+      if ((e.target as Element | null)?.closest('.fp-floating-legend, .fp-mod-legend')) return
       wheelRef.current(e)
     }
     stage.addEventListener('wheel', handler, { passive: false })
@@ -4064,9 +4073,15 @@ export function FloorplanCanvas({
     pop.style.transform = `translate(${Math.round(Math.max(8, left))}px, ${Math.round(Math.max(8, top))}px)`
   }
 
+  function handleLegendInteracting(active: boolean) {
+    legendInteractingRef.current = active
+    setLegendInteracting(active)
+    if (active) setHoveredName('')
+  }
+
   function onMacroHover(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
-    if (dragRef.current || flowDragRef.current || tool === 'ruler') {
+    if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler') {
       if (hoveredName) setHoveredName('')
       return
     }
@@ -4122,6 +4137,23 @@ export function FloorplanCanvas({
   const layerItems = compareScene ? [...LAYER_ITEMS, { key: 'diffOverlay' as const, label: `이전 버전 윤곽 (${compareScene.fp_ver})` }] : LAYER_ITEMS
   const layersOn = layerItems.filter(item => layers[item.key]).length
   const hasWarnings = sandbox.outOfBounds.size > 0 || sandbox.overlapping.size > 0
+  const modLegendKind: 'instance' | 'bist' | null =
+    cellPackStore && cellLegendItems.length > 0
+      ? 'instance'
+      : !cellPackStore && moduleShapes.length > 0
+        ? 'instance'
+        : !ctsActive && colorBy === 'bist' && bistVisualGroups.length > 0
+          ? 'bist'
+          : null
+  const modLegendCount =
+    modLegendKind === 'bist'
+      ? bistVisualGroups.length
+      : cellPackStore
+        ? cellLegendItems.length
+        : moduleShapes.length
+  const hasModLegend = modLegendKind !== null
+  const modLegendLabel = modLegendKind === 'bist' ? 'BIST 범례' : '범례'
+  const hasCtsLegend = Boolean(ctsPackStore && ctsView?.enabled)
 
   const gridMinor = niceStep(k * 22)
   const gridMajor = gridMinor * 5
@@ -4401,6 +4433,50 @@ export function FloorplanCanvas({
             Δ 밀도
           </button>
         )}
+
+        {(hasModLegend || hasCtsLegend) && (
+          <div className="fp-toolbar-legend-toggles" role="group" aria-label="범례 표시">
+            {hasModLegend && (
+              <button
+                type="button"
+                className={`fp-menu-trigger fp-legend-tb-btn${modLegendOpen ? ' is-on' : ''}`}
+                aria-pressed={modLegendOpen}
+                title={modLegendOpen
+                  ? `${modLegendKind === 'bist' ? 'BIST' : 'Instance'} 범례 숨기기 (선택 항목은 유지됩니다)`
+                  : `${modLegendKind === 'bist' ? 'BIST' : 'Instance'} 범례 표시`}
+                onClick={() => {
+                  setModLegendOpen(v => {
+                    const next = !v
+                    if (next) setFrontLegend('mod')
+                    return next
+                  })
+                }}
+              >
+                {modLegendOpen ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
+                <span>{modLegendLabel}</span>
+                <span className="fp-menu-count">{modLegendCount}</span>
+              </button>
+            )}
+            {hasCtsLegend && (
+              <button
+                type="button"
+                className={`fp-menu-trigger fp-legend-tb-btn${ctsLegendOpen ? ' is-on' : ''}`}
+                aria-pressed={ctsLegendOpen}
+                title={ctsLegendOpen ? 'CTS 컬러 범례 숨기기' : 'CTS 컬러 범례 표시'}
+                onClick={() => {
+                  setCtsLegendOpen(v => {
+                    const next = !v
+                    if (next) setFrontLegend('cts')
+                    return next
+                  })
+                }}
+              >
+                {ctsLegendOpen ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
+                <span>CTS 범례</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {tool === 'sandbox' && (
@@ -4614,7 +4690,7 @@ export function FloorplanCanvas({
 
       <div
         ref={stageRef}
-        className={isOffscreenCapture ? 'fp-offscreen-stage' : `fp-svg-stage${draggingFlowId ? ' is-flow-dragging' : ''}`}
+        className={isOffscreenCapture ? 'fp-offscreen-stage' : `fp-svg-stage${draggingFlowId ? ' is-flow-dragging' : ''}${legendInteracting ? ' is-legend-interacting' : ''}`}
         tabIndex={isOffscreenCapture ? undefined : -1}
         style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : { height: stageHeight }}
         onMouseEnter={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = true }}
@@ -5687,14 +5763,32 @@ export function FloorplanCanvas({
           </svg>
         )}
 
-        {ctsPackStore && ctsView?.enabled && (
-          <div className="fp-cts-hud" aria-label="CTS 컬러 범례">
-            <div className="fp-cts-hud-head">
+        {hasCtsLegend && ctsPackStore && ctsView && ctsLegendOpen && (
+          <FloatingLegendPanel
+            storageKey="design_atlas.fp.cts_legend.v1"
+            className="fp-cts-hud"
+            ariaLabel="CTS 컬러 범례"
+            title={
               <strong>
                 CTS · {ctsView.colorBy === 'depth' ? 'Depth(Level)' : ctsView.colorBy === 'latency' ? 'Latency (ps)' : ctsView.colorBy === 'skew' ? 'Skew (ps)' : ctsView.colorBy === 'slew' ? 'Slew (ps)' : ctsView.colorBy === 'bound' ? 'Bound 소속·이탈' : 'Clock 도메인'}
               </strong>
-              <span>□ Sink 셀 클릭 → 상세</span>
-            </div>
+            }
+            stageSize={stageSize}
+            stageRef={stageRef}
+            defaultTop={12}
+            defaultRight={hasModLegend && modLegendOpen && modLegendRightSpan > 0 && stageSize.w >= modLegendRightSpan + 220 ? modLegendRightSpan + 10 : 12}
+            defaultMaxWidth={310}
+            defaultMaxHeightRatio={0.45}
+            minWidth={196}
+            minHeight={82}
+            zIndex={frontLegend === 'cts' ? 11 : 10}
+            onFocus={() => setFrontLegend('cts')}
+            onHide={() => setCtsLegendOpen(false)}
+            hideLabel="CTS 범례 숨기기"
+            hideTitle="CTS 범례 숨기기 (상단 툴바 'CTS 범례' 버튼으로 다시 표시)"
+            onInteractingChange={handleLegendInteracting}
+          >
+            <div className="fp-cts-hud-hint">□ Sink 셀 클릭 → 상세</div>
             {ctsView.colorBy === 'depth' ? (
               <div className="fp-cts-swatches">
                 {Array.from({ length: Math.min(CTS_DEPTH_PALETTE.length, ctsPackStore.index.totals.max_depth + 1) }, (_, d) => (
@@ -5748,15 +5842,36 @@ export function FloorplanCanvas({
                 ))}
               </div>
             )}
-          </div>
+          </FloatingLegendPanel>
         )}
 
         <div ref={marqueeRef} className="fp-marquee" aria-hidden="true" />
 
-        {cellPackStore && cellLegendItems.length > 0 ? (
-            <div className="fp-mod-legend" aria-label="표시 중인 Instance 위치">
-              <div className="fp-mod-legend-head">
-                <span>Instance <b>{cellLegendItems.length}</b></span>
+        {modLegendOpen && (cellPackStore && cellLegendItems.length > 0 ? (
+            <FloatingLegendPanel
+              storageKey="design_atlas.fp.mod_legend.v1"
+              className="fp-mod-legend"
+              ariaLabel="표시 중인 Instance 위치"
+              title={<span>Instance</span>}
+              count={cellLegendItems.length}
+              stageSize={stageSize}
+              stageRef={stageRef}
+              defaultTop={12}
+              defaultRight={12}
+              defaultMaxWidth={320}
+              defaultMaxHeightRatio={0.45}
+              minWidth={220}
+              minHeight={116}
+              zIndex={frontLegend === 'mod' ? 11 : 10}
+              onFocus={() => setFrontLegend('mod')}
+              onHide={() => setModLegendOpen(false)}
+              hideLabel="Instance 범례 숨기기"
+              hideTitle="Instance 범례 숨기기 (상단 툴바 '범례' 버튼으로 다시 표시)"
+              onInteractingChange={handleLegendInteracting}
+              onAnchoredRightSpanChange={setModLegendRightSpan}
+            >
+              <div className="fp-legend-label-row">
+                <span>라벨</span>
                 <div className="fp-label-seg" role="group" aria-label="도면 라벨 표시 모드">
                   {([
                     ['auto', '자동', '겹치지 않는 라벨을 실제 셀 중심에 표시 (드래그로 위치 미세 조정)'],
@@ -5812,73 +5927,118 @@ export function FloorplanCanvas({
               {cellLabelMode === 'auto' && cellLabelLayout.hiddenCount > 0 && (
                 <div className="fp-legend-cull-note">겹치는 라벨 {cellLabelLayout.hiddenCount}개 생략 · 줌인 또는 항목 hover 시 표시</div>
               )}
-              {cellLegendItems.map(({ key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2 }) => {
-                const isFocused = key === selectedModule
-                const isHovered = key === hoveredModule
-                const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(key) : undefined
-                const titleName = groupName || layer.path
-                const metaText = groupName
-                  ? `${memberPaths.length}개${cellCount > 0 ? ` · ${cellCount.toLocaleString()}` : ''}${macroCount > 0 ? ` · M${macroCount}` : ''}`
-                  : `${cellCount > 0 ? cellCount.toLocaleString() : `M${macroCount}`} · ${formatArea(areaUm2)}`
-                const tip = groupName
-                  ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.join(', ')}) — 클릭: 단독 강조/해제`
-                  : `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)} (hover: 위치 강조 · 클릭: 단독 고정/해제)`
-                return (
-                  <div
-                    key={key}
-                    data-pill-key={key}
-                    className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}`}
-                    onMouseEnter={() => {
-                      if (!flowDragRef.current) setHoveredModule(key)
-                    }}
-                    onMouseLeave={() => {
-                      if (!flowDragRef.current) setHoveredModule(prev => (prev === key ? '' : prev))
-                    }}
-                  >
-                    <button
-                      type="button"
-                      className="fp-mod-legend-name"
-                      title={tip}
-                      onClick={() => onFocusModule(isFocused && cellLegendItems.length > 1 ? '' : key)}
+              <div className="fp-mod-legend-list">
+                {cellLegendItems.map(({ key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2 }) => {
+                  const isFocused = key === selectedModule
+                  const isHovered = key === hoveredModule
+                  const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(key) : undefined
+                  const titleName = groupName || layer.path
+                  const metaText = groupName
+                    ? `${memberPaths.length}개${cellCount > 0 ? ` · ${cellCount.toLocaleString()}` : ''}${macroCount > 0 ? ` · M${macroCount}` : ''}`
+                    : `${cellCount > 0 ? cellCount.toLocaleString() : `M${macroCount}`} · ${formatArea(areaUm2)}`
+                  const tip = groupName
+                    ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.join(', ')}) — 클릭: 단독 강조/해제`
+                    : `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)} (hover: 위치 강조 · 클릭: 단독 고정/해제)`
+                  return (
+                    <div
+                      key={key}
+                      data-pill-key={key}
+                      className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}`}
+                      onMouseEnter={() => {
+                        if (!flowDragRef.current) setHoveredModule(key)
+                      }}
+                      onMouseLeave={() => {
+                        if (!flowDragRef.current) setHoveredModule(prev => (prev === key ? '' : prev))
+                      }}
                     >
-                      {grpOrder ? (
-                        <em className="fp-cell-pill-order" style={{ background: layer.color }}>{grpOrder}</em>
-                      ) : (
-                        <i style={{ background: layer.color }} aria-hidden="true" />
-                      )}
-                      <span>{titleName}</span>
-                      <small>{metaText}</small>
-                    </button>
-                    <button type="button" className="fp-mod-legend-x" aria-label={`${titleName} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(key)}><X size={12} /></button>
-                  </div>
-                )
-              })}
-            </div>
+                      <button
+                        type="button"
+                        className="fp-mod-legend-name"
+                        title={tip}
+                        onClick={() => onFocusModule(isFocused && cellLegendItems.length > 1 ? '' : key)}
+                      >
+                        {grpOrder ? (
+                          <em className="fp-cell-pill-order" style={{ background: layer.color }}>{grpOrder}</em>
+                        ) : (
+                          <i style={{ background: layer.color }} aria-hidden="true" />
+                        )}
+                        <span>{titleName}</span>
+                        <small>{metaText}</small>
+                      </button>
+                      <button type="button" className="fp-mod-legend-x" aria-label={`${titleName} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(key)}><X size={12} /></button>
+                    </div>
+                  )
+                })}
+              </div>
+            </FloatingLegendPanel>
         ) : !cellPackStore && moduleShapes.length > 0 ? (
-            <div className="fp-mod-legend" aria-label="표시 중인 Instance 위치">
-              <div className="fp-mod-legend-head">Instance 위치<span>{moduleShapes.length}</span></div>
-              {moduleShapes.map(({ layer, mr, prepared, contour }) => {
-                const peakPct = Math.round(prepared.peakOcc * 100)
-                const ptNote = prepared.pointsUm
-                  ? (prepared.isExactPoints ? ` · 실제 셀 100% (${prepared.pointsUm.length / 2}점)` : ` · 균등 샘플 ${prepared.pointsUm.length / 2}점`)
-                  : ' · 구버전 32×32 추정'
-                const tip = `${layer.path} — ${mr.cell_count.toLocaleString()} cells · 셀 면적 ${formatArea(mr.area_um2)}${contour.outerAreaUm2 > 0 ? ` · 윤곽 ${formatArea(contour.outerAreaUm2)}` : ''} · 최대 타일 점유 ${peakPct}%${ptNote}`
-                return (
-                  <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}`}>
-                    <button type="button" className="fp-mod-legend-name" title={tip} onClick={() => onFocusModule(layer.path)}>
-                      <i style={{ background: layer.color }} aria-hidden="true" />
-                      <span>{layer.path}</span>
-                      <small>{mr.cell_count.toLocaleString()} · {formatArea(mr.area_um2)}</small>
-                    </button>
-                    <button type="button" className="fp-mod-legend-x" aria-label={`${layer.path} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(layer.path)}><X size={12} /></button>
-                  </div>
-                )
-              })}
-            </div>
+            <FloatingLegendPanel
+              storageKey="design_atlas.fp.mod_legend.v1"
+              className="fp-mod-legend"
+              ariaLabel="표시 중인 Instance 위치"
+              title={<span>Instance 위치</span>}
+              count={moduleShapes.length}
+              stageSize={stageSize}
+              stageRef={stageRef}
+              defaultTop={12}
+              defaultRight={12}
+              defaultMaxWidth={320}
+              defaultMaxHeightRatio={0.45}
+              minWidth={220}
+              minHeight={96}
+              zIndex={frontLegend === 'mod' ? 11 : 10}
+              onFocus={() => setFrontLegend('mod')}
+              onHide={() => setModLegendOpen(false)}
+              hideLabel="Instance 범례 숨기기"
+              hideTitle="Instance 범례 숨기기 (상단 툴바 '범례' 버튼으로 다시 표시)"
+              onInteractingChange={handleLegendInteracting}
+              onAnchoredRightSpanChange={setModLegendRightSpan}
+            >
+              <div className="fp-mod-legend-list">
+                {moduleShapes.map(({ layer, mr, prepared, contour }) => {
+                  const peakPct = Math.round(prepared.peakOcc * 100)
+                  const ptNote = prepared.pointsUm
+                    ? (prepared.isExactPoints ? ` · 실제 셀 100% (${prepared.pointsUm.length / 2}점)` : ` · 균등 샘플 ${prepared.pointsUm.length / 2}점`)
+                    : ' · 구버전 32×32 추정'
+                  const tip = `${layer.path} — ${mr.cell_count.toLocaleString()} cells · 셀 면적 ${formatArea(mr.area_um2)}${contour.outerAreaUm2 > 0 ? ` · 윤곽 ${formatArea(contour.outerAreaUm2)}` : ''} · 최대 타일 점유 ${peakPct}%${ptNote}`
+                  return (
+                    <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}`}>
+                      <button type="button" className="fp-mod-legend-name" title={tip} onClick={() => onFocusModule(layer.path)}>
+                        <i style={{ background: layer.color }} aria-hidden="true" />
+                        <span>{layer.path}</span>
+                        <small>{mr.cell_count.toLocaleString()} · {formatArea(mr.area_um2)}</small>
+                      </button>
+                      <button type="button" className="fp-mod-legend-x" aria-label={`${layer.path} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(layer.path)}><X size={12} /></button>
+                    </div>
+                  )
+                })}
+              </div>
+            </FloatingLegendPanel>
         ) : !ctsActive && colorBy === 'bist' && bistVisualGroups.length > 0 ? (
-            <div className="fp-mod-legend" aria-label="표시 중인 BIST 그룹">
-              <div className="fp-mod-legend-head">
-                <span>BIST <b>{bistVisualGroups.length}</b></span>
+            <FloatingLegendPanel
+              storageKey="design_atlas.fp.mod_legend.v1"
+              className="fp-mod-legend"
+              ariaLabel="표시 중인 BIST 그룹"
+              title={<span>BIST</span>}
+              count={bistVisualGroups.length}
+              stageSize={stageSize}
+              stageRef={stageRef}
+              defaultTop={12}
+              defaultRight={12}
+              defaultMaxWidth={320}
+              defaultMaxHeightRatio={0.45}
+              minWidth={220}
+              minHeight={116}
+              zIndex={frontLegend === 'mod' ? 11 : 10}
+              onFocus={() => setFrontLegend('mod')}
+              onHide={() => setModLegendOpen(false)}
+              hideLabel="BIST 범례 숨기기"
+              hideTitle="BIST 범례 숨기기 (상단 툴바 'BIST 범례' 버튼으로 다시 표시)"
+              onInteractingChange={handleLegendInteracting}
+              onAnchoredRightSpanChange={setModLegendRightSpan}
+            >
+              <div className="fp-legend-label-row">
+                <span>라벨</span>
                 <div className="fp-label-seg" role="group" aria-label="BIST 라벨 표시 모드">
                   {([
                     ['auto', '자동', '모든 BIST 그룹 라벨을 중심에 표시 (드래그로 위치 미세 조정)'],
@@ -5932,40 +6092,42 @@ export function FloorplanCanvas({
                   <button type="button" onClick={resetAllFlowOffsets}>위치 초기화</button>
                 </div>
               )}
-              {bistVisualGroups.map(bg => {
-                const isFocused = bg.bist.bist_group === selectedBistGroup
-                const isHovered = bg.bist.bist_group === hoveredBistGroup
-                const ctrlNote = bg.ctrlCellCount > 0
-                  ? ` · ${bg.ctrlCellCount.toLocaleString()}c`
-                  : (bg.ctrlMacroCount > 0 ? ` · +Ctrl` : '')
-                const tip = `${bg.bist.bist_group} · ${bg.bist.member_count}개 SRAM${bg.bist.controller ? ` · Ctrl: ${bg.bist.controller}${bg.ctrlCellCount > 0 ? ` (${bg.ctrlCellCount.toLocaleString()} cells)` : ''}` : ''} · 최대 이격 ${bg.bist.max_manhattan_span_um} µm (hover: 강조 · 클릭: 단독 고정/해제)`
-                return (
-                  <div
-                    key={bg.key}
-                    data-pill-key={bg.key}
-                    className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}`}
-                    onMouseEnter={() => {
-                      if (!flowDragRef.current) setHoveredBistGroup(bg.bist.bist_group)
-                    }}
-                    onMouseLeave={() => {
-                      if (!flowDragRef.current) setHoveredBistGroup(prev => (prev === bg.bist.bist_group ? '' : prev))
-                    }}
-                  >
-                    <button
-                      type="button"
-                      className="fp-mod-legend-name"
-                      title={tip}
-                      onClick={() => onSelectBistGroup?.(isFocused ? '' : bg.bist.bist_group)}
+              <div className="fp-mod-legend-list">
+                {bistVisualGroups.map(bg => {
+                  const isFocused = bg.bist.bist_group === selectedBistGroup
+                  const isHovered = bg.bist.bist_group === hoveredBistGroup
+                  const ctrlNote = bg.ctrlCellCount > 0
+                    ? ` · ${bg.ctrlCellCount.toLocaleString()}c`
+                    : (bg.ctrlMacroCount > 0 ? ` · +Ctrl` : '')
+                  const tip = `${bg.bist.bist_group} · ${bg.bist.member_count}개 SRAM${bg.bist.controller ? ` · Ctrl: ${bg.bist.controller}${bg.ctrlCellCount > 0 ? ` (${bg.ctrlCellCount.toLocaleString()} cells)` : ''}` : ''} · 최대 이격 ${bg.bist.max_manhattan_span_um} µm (hover: 강조 · 클릭: 단독 고정/해제)`
+                  return (
+                    <div
+                      key={bg.key}
+                      data-pill-key={bg.key}
+                      className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}`}
+                      onMouseEnter={() => {
+                        if (!flowDragRef.current) setHoveredBistGroup(bg.bist.bist_group)
+                      }}
+                      onMouseLeave={() => {
+                        if (!flowDragRef.current) setHoveredBistGroup(prev => (prev === bg.bist.bist_group ? '' : prev))
+                      }}
                     >
-                      <i style={{ background: bg.color }} aria-hidden="true" />
-                      <span>{bg.bist.bist_group}</span>
-                      <small>{bg.bist.member_count}M{ctrlNote}</small>
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-        ) : null}
+                      <button
+                        type="button"
+                        className="fp-mod-legend-name"
+                        title={tip}
+                        onClick={() => onSelectBistGroup?.(isFocused ? '' : bg.bist.bist_group)}
+                      >
+                        <i style={{ background: bg.color }} aria-hidden="true" />
+                        <span>{bg.bist.bist_group}</span>
+                        <small>{bg.bist.member_count}M{ctrlNote}</small>
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            </FloatingLegendPanel>
+        ) : null)}
 
         {densityMapResult && (
           <div className="fp-density-hud" aria-label="Density Map 범례">
