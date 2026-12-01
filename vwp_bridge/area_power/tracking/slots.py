@@ -16,6 +16,7 @@ from common.area_power.tracking import (
     upload_corner_label,
 )
 from common.area_power.triage import ENGINE as TRIAGE_ENGINE, Thresholds
+from common.design_steps import design_stages_match
 from ..ai_runtime import ACTOR
 from .context import (
     applicable_notes_and_watch,
@@ -298,7 +299,7 @@ def on_upload_ready(db, settings, upload: dict, *, host_db=None) -> list[dict]:
             proj_cfg, block_cfg = project_cfg_row["payload"], block_cfg_row["payload"]
             stage_filter = block_cfg.get("design_stage")
             upload_stage = ((upload.get("input_contract") or {}).get("metadata") or {}).get("design_stage")
-            if stage_filter and upload_stage and stage_filter != upload_stage:
+            if stage_filter and upload_stage and not design_stages_match(stage_filter, upload_stage):
                 return []
             version_info = resolve_version_info(db, conn, upload["version_id"], upload["block_id"], host_db=host_db)
             net_ver = version_info.get("net_ver")
@@ -388,7 +389,7 @@ def reconcile_round(db, settings, round_id: UUID, *, host_db=None) -> list[dict]
             chosen: dict[str, tuple[dict, dict]] = {}
             for upload in uploads:
                 upload_stage = ((upload.get("input_contract") or {}).get("metadata") or {}).get("design_stage")
-                if stage_filter and upload_stage and stage_filter != upload_stage:
+                if stage_filter and upload_stage and not design_stages_match(stage_filter, upload_stage):
                     continue
                 vinfo = resolve_version_info(db, conn, upload["version_id"], bid, host_db=host_db)
                 if vinfo.get("net_ver") != net_ver:

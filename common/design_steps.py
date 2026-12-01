@@ -116,6 +116,24 @@ def try_normalize_design_step(raw: str | None) -> DesignStep | None:
     return _STEP_ALIASES.get(cleaned)
 
 
+def design_stages_match(a: str | None, b: str | None) -> bool:
+    """Compare two EDA design_stage labels using canonical 7-step equivalence when both resolve.
+
+    When both labels normalize to one of the 7 canonical PnR steps (for example `clock_opt`
+    and `cts`, or `post_route` and `route_opt`), equality is checked on the canonical step.
+    Otherwise falls back to exact string equality so non-standard stages stay strictly distinct.
+    """
+    if a == b:
+        return True
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    ca = try_normalize_design_step(a)
+    cb = try_normalize_design_step(b)
+    if ca is not None and cb is not None:
+        return ca == cb
+    return False
+
+
 def previous_design_step(step: str) -> DesignStep | None:
     """Return the immediately preceding canonical step, or None for `syn`."""
     canon = normalize_design_step(step)

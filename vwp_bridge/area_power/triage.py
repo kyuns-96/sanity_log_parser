@@ -8,6 +8,7 @@ or failing model never becomes a success: affected instances stay
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from time import monotonic
 
 from common.area_power.analysis import advisory_lock, existing_dedupe, observation_view
@@ -16,6 +17,7 @@ from common.area_power.jsonutil import digest
 from common.area_power.tracking import match_approved_expectations
 from common.area_power.triage import (BATCH_SIZE, PROMPT_VERSION, Thresholds, batch_request, build_card, select_items,
                                       side_context, validate_batch)
+from common.design_steps import DESIGN_STEP_ORDER, try_normalize_design_step
 from common.sanity_common import ReviewError
 from .ai_runtime import (
     ACTOR,
@@ -39,9 +41,113 @@ def _now_iso() -> str:
     return _now().isoformat()
 
 
-def judge(runtime, cards, notes, context, same_rtl, kind, task, retry_limit, coverage, *, on_progress=None, attribution=None):
+_PHYSICAL_KPI_KEYS = (
+    'std_cell_count',
+    'macro_count',
+    'sram_count',
+    'density_peak_pct',
+    'density_mean_pct',
+    'density_hotspot_bins',
+    'cts_node_count',
+    'cts_worst_skew_ps',
+    'cts_out_of_bound_sinks',
+)
+
+
+def _compact_step_kpi(step: str, raw_kpi: dict) -> dict:
+    entry: dict = {'step': step}
+    for key in _PHYSICAL_KPI_KEYS:
+        val = raw_kpi.get(key)
+        if val is not None:
+            entry[key] = val
+    return entry
+
+
+def _side_physical_steps(db, conn, upload: dict | None) -> dict | None:
+    if not upload or not upload.get('project_id') or not upload.get('block_id') or not upload.get('version_id'):
+        return None
+    rows = db.records(
+        conn, 'fp_version',
+        project_id=upload['project_id'],
+        block_id=upload['block_id'],
+        latest=True,
+        limit=200,
+    )
+    target_vid = str(upload['version_id'])
+    by_step: dict[str, dict] = {}
+    for row in rows:
+        if row.get('state') != 'active':
+            continue
+        if str(row.get('version_id') or '') != target_vid:
+            continue
+        payload = row.get('payload') or {}
+        step = try_normalize_design_step(payload.get('design_stage') or payload.get('step'))
+        if not step or step in by_step:
+            continue
+        raw_kpi = payload.get('step_kpi')
+        if not isinstance(raw_kpi, dict) or not raw_kpi:
+            continue
+        by_step[step] = _compact_step_kpi(step, raw_kpi)
+    if not by_step:
+        return None
+    ordered = [by_step[st] for st in sorted(by_step, key=lambda s: DESIGN_STEP_ORDER.get(s, 99))]
+    raw_stage = ((upload.get('input_contract') or {}).get('metadata') or {}).get('design_stage')
+    upload_step = try_normalize_design_step(raw_stage)
+    matched = by_step.get(upload_step) if upload_step else None
+    out: dict = {'steps': ordered}
+    if upload_step:
+        out['upload_step'] = upload_step
+    if matched:
+        out['matched_step'] = matched
+    return out
+
+
+def _load_physical_step_context(db, view) -> dict | None:
+    """Attach compact per-step physical PnR KPIs (syn..chip_finish) for current/baseline when present."""
+    try:
+        with db.connect() as conn:
+            cur = _side_physical_steps(db, conn, getattr(view, 'cu', None))
+            base = _side_physical_steps(db, conn, getattr(view, 'bu', None))
+    except (DomainError, KeyError, TypeError, ValueError):
+        return None
+    if not cur and not base:
+        return None
+    ctx: dict = {}
+    if cur:
+        ctx['current'] = cur
+    if base:
+        ctx['baseline'] = base
+    cur_ref = (cur.get('matched_step') or cur['steps'][-1]) if cur else None
+    base_ref = (base.get('matched_step') or base['steps'][-1]) if base else None
+    if cur_ref and base_ref:
+        delta: dict = {'current_step': cur_ref['step'], 'baseline_step': base_ref['step']}
+        for src_key, dst_key, digits in (
+            ('std_cell_count', 'std_cell_delta', 0),
+            ('density_peak_pct', 'density_peak_delta_pp', 1),
+            ('density_mean_pct', 'density_mean_delta_pp', 1),
+            ('cts_node_count', 'cts_node_delta', 0),
+            ('cts_worst_skew_ps', 'cts_worst_skew_delta_ps', 1),
+        ):
+            cv, bv = cur_ref.get(src_key), base_ref.get(src_key)
+            if (
+                isinstance(cv, (int, float, Decimal)) and not isinstance(cv, bool)
+                and isinstance(bv, (int, float, Decimal)) and not isinstance(bv, bool)
+            ):
+                diff = float(cv) - float(bv)
+                delta[dst_key] = int(round(diff)) if digits == 0 else round(diff, digits)
+        if len(delta) > 2:
+            ctx['matched_delta'] = delta
+    return ctx
+
+
+def judge(
+    runtime, cards, notes, context, same_rtl, kind, task, retry_limit, coverage,
+    *, on_progress=None, attribution=None, physical_context=None,
+):
     """Retry this batch only after a confirmed, retryable failure."""
-    evidence, instructions = batch_request(cards, notes, context, same_rtl, kind, attribution=attribution)
+    evidence, instructions = batch_request(
+        cards, notes, context, same_rtl, kind, attribution=attribution, physical_context=physical_context,
+    )
     state = {'attempt': 1, 'max_attempts': retry_limit + 1}
 
     def report(**fields):
@@ -198,6 +304,7 @@ def _run(db, settings, run, comparison):
     publish_progress(phase='loading_comparison', sub_phase=None, last_error=abort['code'] if abort else None)
     view = observation_view(db, settings, comparison)
     context = side_context(view, process.get('current'), process.get('baseline'))
+    physical_context = _load_physical_step_context(db, view)
     selection = select_items(view, thresholds, payload.get('watched_paths', []), context)
     if selection.over_limit:
         fail_coverage = {'expected_items': selection.counts['total'], 'processed_items': 0, 'failed_items': 0,
@@ -237,14 +344,19 @@ def _run(db, settings, run, comparison):
         'code_explained_items': len(code_explained_results),
         'batches': len(batches), 'processed_batches': 0, 'retry_calls': 0,
     }
+    extra_run_meta = {
+        'prompt_version': PROMPT_VERSION, 'side_context': context,
+        'counts': selection.counts, 'attribution': selection.attribution,
+        'missing_watched': selection.missing_watched,
+    }
+    if physical_context:
+        extra_run_meta['physical_step_context'] = physical_context
     publish_progress(
         state='running', error=None, coverage=coverage,
         phase='saving_batch' if code_explained_results and not batches else ('calling_model' if batches else 'saving_batch'),
         sub_phase='preparing' if batches else None,
         total_batches=len(batches),
-        extra={'prompt_version': PROMPT_VERSION, 'side_context': context,
-               'counts': selection.counts, 'attribution': selection.attribution,
-               'missing_watched': selection.missing_watched},
+        extra=extra_run_meta,
     )
     if code_explained_results:
         _store(db, run, code_explained_results)
@@ -279,7 +391,8 @@ def _run(db, settings, run, comparison):
                 try:
                     results = judge(runtime, part, notes, context, payload.get('same_rtl', False),
                                     payload.get('comparison_kind'), task, payload.get('retry_limit', 0),
-                                    coverage, on_progress=on_call_progress, attribution=selection.attribution)
+                                    coverage, on_progress=on_call_progress, attribution=selection.attribution,
+                                    physical_context=physical_context)
                 except ReviewError as exc:
                     if exc.code == 'AI_INPUT_LIMIT':
                         if len(part) > 1:

@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest
 from common.area_power.models import FIXED_AREA_UNIT, UploadMetadata
+from common.design_steps import design_stages_match
 from common.area_power.csv_input import parse_csv, structural_metadata, structural_rows
 from common.area_power.layered_csv import (
     is_power_layer_upload,
@@ -61,7 +62,7 @@ def _find_duplicate_upload(
         existing_meta = contract.get("metadata") or {}
         if (existing_meta.get("eco_num") or "").strip() != (metadata.eco_num or "").strip():
             continue
-        if existing_meta.get("design_stage") != metadata.design_stage:
+        if not design_stages_match(existing_meta.get("design_stage"), metadata.design_stage):
             continue
         return row
     return None

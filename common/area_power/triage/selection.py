@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from common.area_power.analysis import known_metadata, total
+from common.design_steps import design_stages_match
 
 D = Decimal
 ENGINE = 'instance-triage-v1'
@@ -111,8 +112,12 @@ def side_context(view, current_process=None, baseline_process=None) -> dict:
         area = {'analyzed': False, 'unconfirmed': False, 'reason': 'area_unit_different'}
     else:
         checks = ('design_stage', 'constraint_context', 'classification', 'library', 'area_unit', 'area_basis')
-        unconfirmed = any(not known_metadata(getattr(cm, key)) or not known_metadata(getattr(bm, key))
-                          or getattr(cm, key) != getattr(bm, key) for key in checks)
+        unconfirmed = any(
+            not known_metadata(getattr(cm, key))
+            or not known_metadata(getattr(bm, key))
+            or (not design_stages_match(getattr(cm, key), getattr(bm, key)) if key == 'design_stage' else getattr(cm, key) != getattr(bm, key))
+            for key in checks
+        )
         area = {'analyzed': True, 'unconfirmed': unconfirmed, 'reason': None}
     left, right = (current_process or '').strip(), (baseline_process or '').strip()
     if not area_only_pair and not same_corner:
