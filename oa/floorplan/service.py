@@ -16,11 +16,13 @@ from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest, dumps
 from common.area_power.layered_csv import load_base_upload, read_layered_hierarchy
 from common.design_steps import (
+    DESIGN_STEP_ORDER,
     is_internal_pack_view_name,
     is_vector_master_view_name,
     previous_design_step,
     scoped_view_name,
     strip_step_view_prefix,
+    try_normalize_design_step,
 )
 from common.floorplan import (
     ConfluenceAttachment,
@@ -370,6 +372,8 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
                 "linked_area_upload_id": p.get("linked_area_upload_id"),
                 "stats": p.get("stats") or {},
                 "step_kpi": p.get("step_kpi"),
+                "has_cell_pack": bool(p.get("cell_pack")),
+                "has_cts_pack": bool(p.get("cts_pack")),
                 "overall_verdict": rev.get("overall_verdict") or "PENDING",
                 "open_action_pins": action_open,
                 "created_at": row.get("created_at"),
@@ -392,6 +396,8 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
                     "version_id": str(u["version_id"]),
                     "original_filename": u.get("original_filename") or "",
                     "process_label": u.get("process_label") or "",
+                    "design_stage": ((u.get("input_contract") or {}).get("metadata") or {}).get("design_stage") if isinstance(u.get("input_contract"), dict) else None,
+                    "step": try_normalize_design_step(((u.get("input_contract") or {}).get("metadata") or {}).get("design_stage") if isinstance(u.get("input_contract"), dict) else None),
                     "created_at": u.get("created_at"),
                 }
                 for u in block_uploads
@@ -574,12 +580,79 @@ def get_version_detail(
             if r.get("state") != "archived"
         ]
 
-        # Linked Area/Power metrics
-        target_uid = area_upload_id or (UUID(str(p["linked_area_upload_id"])) if p.get("linked_area_upload_id") else None)
+        # Sibling steps belonging to the same catalog version (ordered syn -> chip_finish)
+        cur_area_vid_str = str(p.get("area_version_id") or p.get("linked_area_version_id") or (fp_row["version_id"] if fp_row.get("version_id") else "") or "")
+        sibling_steps: list[dict[str, Any]] = []
+        if cur_area_vid_str:
+            sib_rows = [
+                r for r in block_fp_rows
+                if r.get("state") != "archived"
+                and str((r.get("payload") or {}).get("area_version_id") or (r.get("payload") or {}).get("linked_area_version_id") or (r.get("version_id") or "")) == cur_area_vid_str
+                and try_normalize_design_step((r.get("payload") or {}).get("design_stage") or (r.get("payload") or {}).get("step"))
+            ]
+            sib_reviews: dict[str, dict[str, Any]] = {}
+            for rv in service.all_records(conn, "fp_review", project_id=fp_row["project_id"], block_id=fp_row["block_id"], latest=True):
+                if rv.get("parent_id"):
+                    sib_reviews[str(rv["parent_id"])] = rv.get("payload") or {}
+            for sr in sib_rows:
+                sp = sr.get("payload") or {}
+                s_step = try_normalize_design_step(sp.get("design_stage") or sp.get("step"))
+                if not s_step:
+                    continue
+                srev = sib_reviews.get(str(sr["id"])) or {}
+                spins = srev.get("review_pins") or []
+                sibling_steps.append({
+                    "id": str(sr["id"]),
+                    "step": s_step,
+                    "fp_ver": sp.get("fp_ver") or "",
+                    "tool_name": sp.get("tool_name"),
+                    "overall_verdict": srev.get("overall_verdict") or "PENDING",
+                    "open_action_pins": sum(1 for pin in spins if pin.get("severity") == "ACTION" and not pin.get("resolved")),
+                    "has_cell_pack": bool(sp.get("cell_pack")),
+                    "has_cts_pack": bool(sp.get("cts_pack")),
+                    "linked_area_upload_id": sp.get("linked_area_upload_id"),
+                    "step_kpi": sp.get("step_kpi"),
+                    "updated_at": sr.get("updated_at") or sr.get("created_at"),
+                })
+            sibling_steps.sort(key=lambda item: DESIGN_STEP_ORDER.get(item["step"], 99))
+
+        # Linked Area/Power metrics (explicit -> step-matched in same version -> linked -> latest in version -> latest in block)
         upload_row = None
-        if target_uid:
+        if area_upload_id:
             try:
-                upload_row = service.db.upload(conn, target_uid)
+                upload_row = service.db.upload(conn, area_upload_id)
+            except Exception:
+                upload_row = None
+        if upload_row is None and cur_area_vid_str:
+            try:
+                ver_ups = service.db.uploads(
+                    conn,
+                    project_id=fp_row["project_id"],
+                    block_id=fp_row["block_id"],
+                    version_id=UUID(cur_area_vid_str),
+                    state="ready",
+                    limit=50,
+                )
+            except Exception:
+                ver_ups = []
+            if ver_ups and step:
+                canon_step = try_normalize_design_step(step)
+                for u in ver_ups:
+                    u_meta = (u.get("input_contract") or {}).get("metadata") if isinstance(u.get("input_contract"), dict) else None
+                    u_stage = u_meta.get("design_stage") if isinstance(u_meta, dict) else None
+                    if canon_step and try_normalize_design_step(u_stage) == canon_step:
+                        upload_row = u
+                        break
+            if upload_row is None and p.get("linked_area_upload_id"):
+                try:
+                    upload_row = service.db.upload(conn, UUID(str(p["linked_area_upload_id"])))
+                except Exception:
+                    upload_row = None
+            if upload_row is None and ver_ups:
+                upload_row = ver_ups[0]
+        if upload_row is None and p.get("linked_area_upload_id"):
+            try:
+                upload_row = service.db.upload(conn, UUID(str(p["linked_area_upload_id"])))
             except Exception:
                 upload_row = None
         if upload_row is None:
@@ -598,6 +671,7 @@ def get_version_detail(
             "compare_scene": compare_scene,
             "cell_pack": p.get("cell_pack"),
             "cts_pack": p.get("cts_pack"),
+            "sibling_steps": sibling_steps,
             "attachments": attachments,
             "review": review or {
                 "overall_verdict": "PENDING",
@@ -717,6 +791,11 @@ def list_reusable_checklist_sources(
                 "block_id": bid,
                 "block_name": block_name_by_id.get(bid) or vp.get("design_name") or "",
                 "fp_ver": vp.get("fp_ver") or "",
+                "step": vp.get("design_stage") or vp.get("step"),
+                "net_ver": vp.get("net_ver") or vp.get("linked_net_ver"),
+                "revision": vp.get("revision") or vp.get("linked_revision"),
+                "layout": vp.get("layout") or vp.get("linked_layout"),
+                "eco_num": vp.get("eco_num") or vp.get("linked_eco_num"),
                 "scope_kind": vp.get("scope_kind") or "subblock",
                 "summary": summary,
                 "updated_at": rev_row.get("updated_at") or rev_row.get("created_at"),
@@ -788,6 +867,11 @@ def get_reusable_review_settings(service: Any, fp_version_id: UUID) -> dict[str,
                 "block_name": (blk.get("payload") or {}).get("name") or vp.get("design_name") or "",
                 "fp_version_id": str(fp_row["id"]),
                 "fp_ver": vp.get("fp_ver") or "",
+                "step": vp.get("design_stage") or vp.get("step"),
+                "net_ver": vp.get("net_ver") or vp.get("linked_net_ver"),
+                "revision": vp.get("revision") or vp.get("linked_revision"),
+                "layout": vp.get("layout") or vp.get("linked_layout"),
+                "eco_num": vp.get("eco_num") or vp.get("linked_eco_num"),
                 "scope_kind": vp.get("scope_kind") or "subblock",
             },
             "checklist_template": tpl,

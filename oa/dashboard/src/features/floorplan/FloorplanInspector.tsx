@@ -78,7 +78,7 @@ interface FloorplanInspectorProps {
   onlyChangedTcl: boolean
   proposals: PlacementProposal[]
   metrics: FloorplanMetricsData | null
-  availableUploads: { id: string; original_filename: string; process_label: string }[]
+  availableUploads: { id: string; original_filename: string; process_label: string; design_stage?: string | null; step?: string | null }[]
   selectedUploadId: string
   onSelectUploadId: (id: string) => void
   overallVerdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
@@ -1369,7 +1369,10 @@ export function FloorplanInspector({
               <strong>{activeMetricSlice.label}</strong>
               {availableUploads.length > 0 && (
                 <select className="fp-upload-select" value={selectedUploadId} onChange={e => onSelectUploadId(e.target.value)}>
-                  {availableUploads.map(u => <option key={u.id} value={u.id}>{u.process_label} · {u.original_filename}</option>)}
+                  {availableUploads.map(u => {
+                    const stepTag = (u.step || u.design_stage) ? `[${String(u.step || u.design_stage).toUpperCase()}] ` : ''
+                    return <option key={u.id} value={u.id}>{stepTag}{u.process_label} · {u.original_filename}</option>
+                  })}
                 </select>
               )}
             </div>

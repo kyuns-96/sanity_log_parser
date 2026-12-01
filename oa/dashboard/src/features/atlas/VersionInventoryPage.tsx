@@ -17,6 +17,7 @@ import {
 import { useAtlas } from './atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
+import { DESIGN_STEPS, type DesignStep } from '@/features/floorplan/designSteps'
 import WorkspaceRemoval from '@/features/workspace/WorkspaceRemoval'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -52,6 +53,17 @@ type InventoryCorner = {
   latest_created_at?: string | null
 }
 
+type InventoryPhysicalStep = {
+  fp_version_id: string
+  step: DesignStep
+  overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
+  has_cell_pack: boolean
+  has_cts_pack: boolean
+  tool_name?: string | null
+  updated_at?: string | null
+  step_kpi?: Record<string, unknown> | null
+}
+
 type InventoryItem = {
   block_id: string
   block_name: string
@@ -77,13 +89,18 @@ type InventoryItem = {
     corners: InventoryCorner[]
     uploads: InventoryUpload[]
   }
+  physical?: {
+    step_count: number
+    latest_at?: string | null
+    steps: InventoryPhysicalStep[]
+  }
   latest_activity_at?: string | null
 }
 
 type InventoryResponse = {
   project: { id: string; name: string; description?: string; process?: string | null; can_write: boolean; can_manage: boolean; area_id?: string | null }
   area_enabled: boolean
-  summary: { total_blocks: number; total_versions: number; por_count: number; with_reports: number; with_area: number; with_power: number; empty_versions: number }
+  summary: { total_blocks: number; total_versions: number; por_count: number; with_reports: number; with_area: number; with_power: number; with_physical?: number; empty_versions: number }
   items: InventoryItem[]
 }
 
@@ -110,7 +127,7 @@ type UploadDeletePreview = {
   can_force_delete: boolean
 }
 
-type StatusFilter = 'all' | 'por' | 'sanity' | 'area' | 'power' | 'empty'
+type StatusFilter = 'all' | 'por' | 'sanity' | 'area' | 'power' | 'physical' | 'empty'
 
 const formatTime = (value?: string | null) => value ? new Date(value).toLocaleString('ko-KR', { hour12: false }) : '—'
 const formatBytes = (value?: number | null) => {
@@ -209,12 +226,13 @@ export default function VersionInventoryPage() {
     }
   }
 
-  async function openScoped(page: string, item: InventoryItem) {
+  async function openScoped(page: string, item: InventoryItem, step?: DesignStep) {
     const url = new URL(location.origin + '/')
     url.searchParams.set('page', page)
     url.searchParams.set('project', selectedProjectId)
     url.searchParams.set('block', item.block_id)
     url.searchParams.set('version', item.version_id)
+    if (step) url.searchParams.set('step', step)
     if (atlas.demo) url.searchParams.set('demo', '1')
     await navigate(url.pathname + url.search, auth.session?.user_id).catch(cause => setError(String(cause)))
   }
@@ -228,11 +246,13 @@ export default function VersionInventoryPage() {
   const filtered = useMemo(() => {
     const needle = search.trim().toLowerCase()
     return (data?.items || []).filter(item => {
+      const physCount = item.physical?.step_count || 0
       if (statusFilter === 'por' && !item.is_por) return false
       if (statusFilter === 'sanity' && item.sanity.total === 0) return false
       if (statusFilter === 'area' && !item.area_power.has_area) return false
       if (statusFilter === 'power' && !item.area_power.has_power) return false
-      if (statusFilter === 'empty' && (item.sanity.total > 0 || item.area_power.total_uploads > 0)) return false
+      if (statusFilter === 'physical' && physCount === 0) return false
+      if (statusFilter === 'empty' && (item.sanity.total > 0 || item.area_power.total_uploads > 0 || physCount > 0)) return false
       if (needle) {
         const hay = `${item.block_name} ${item.net_ver} ${item.revision} ${item.eco_num || ''} ${item.layout}`.toLowerCase()
         if (!hay.includes(needle)) return false
@@ -248,7 +268,7 @@ export default function VersionInventoryPage() {
           <h1>버전 · 자료 현황</h1>
           {data && (
             <span className="text-xs text-muted-foreground">
-              버전 <strong>{data.summary.total_versions}</strong> · PoR <strong>{data.summary.por_count}/{data.summary.total_blocks}</strong> · Sanity <strong>{data.summary.with_reports}</strong> · Area <strong>{data.summary.with_area}</strong> · Power <strong>{data.summary.with_power}</strong>{data.summary.empty_versions > 0 ? <> · 빈 버전 <strong>{data.summary.empty_versions}</strong></> : null}
+              버전 <strong>{data.summary.total_versions}</strong> · PoR <strong>{data.summary.por_count}/{data.summary.total_blocks}</strong> · Sanity <strong>{data.summary.with_reports}</strong> · Area <strong>{data.summary.with_area}</strong> · Power <strong>{data.summary.with_power}</strong> · 물리 Step <strong>{data.summary.with_physical ?? 0}</strong>{data.summary.empty_versions > 0 ? <> · 빈 버전 <strong>{data.summary.empty_versions}</strong></> : null}
             </span>
           )}
         </div>
@@ -287,6 +307,7 @@ export default function VersionInventoryPage() {
             ['sanity', 'Sanity'],
             ['area', 'Area'],
             ['power', 'Power'],
+            ['physical', '물리 Step'],
             ['empty', '빈 버전'],
           ] as [StatusFilter, string][]).map(([key, label]) => (
             <Button key={key} size="sm" variant={statusFilter === key ? 'default' : 'outline'} onClick={() => setStatusFilter(key)}>
@@ -314,6 +335,7 @@ export default function VersionInventoryPage() {
                 <th className="px-3 py-2.5">Sanity 보고서</th>
                 <th className="px-3 py-2.5">Area 기준</th>
                 <th className="px-3 py-2.5">Power 코너</th>
+                <th className="px-3 py-2.5">물리 Step (SYN→CF)</th>
                 <th className="px-3 py-2.5">최근 갱신</th>
                 <th className="px-3 py-2.5 text-right">빠른 이동</th>
               </tr>
@@ -327,6 +349,8 @@ export default function VersionInventoryPage() {
                 const powerLayerUploads = item.area_power.uploads.filter(u => u.is_power_layer)
                 const powerCorners = item.area_power.corners.filter(c => !c.is_area_only)
                 const latestAreaBase = areaBaseUploads.find(u => u.state === 'ready') || areaBaseUploads[0]
+                const stepByKey = new Map((item.physical?.steps || []).map(s => [s.step, s]))
+                const latestPhysStep = item.physical?.steps?.length ? item.physical.steps[item.physical.steps.length - 1].step : undefined
                 return (
                   <Fragment key={key}>
                     <tr
@@ -384,18 +408,59 @@ export default function VersionInventoryPage() {
                           <span className="text-muted-foreground">—</span>
                         )}
                       </td>
+                      <td className="px-3 py-2" onClick={e => e.stopPropagation()}>
+                        {stepByKey.size > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {DESIGN_STEPS.map(spec => {
+                              const st = stepByKey.get(spec.key)
+                              if (!st) {
+                                return (
+                                  <span
+                                    key={spec.key}
+                                    className="rounded border border-dashed border-border/60 px-1 py-0.5 font-mono text-[10px] text-muted-foreground/45"
+                                    title={`${spec.label} (${spec.titleKo}) · 미수집`}
+                                  >
+                                    {spec.shortLabel}
+                                  </span>
+                                )
+                              }
+                              const verdictColor = st.overall_verdict === 'PASS'
+                                ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                : st.overall_verdict === 'WARN'
+                                  ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                  : st.overall_verdict === 'ACTION'
+                                    ? 'border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300'
+                                    : 'border-primary/40 bg-primary/10 text-foreground'
+                              return (
+                                <button
+                                  key={spec.key}
+                                  type="button"
+                                  className={`cursor-pointer rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition hover:brightness-95 ${verdictColor}`}
+                                  title={`${spec.label} (${spec.titleKo}) · 판정 ${st.overall_verdict}${st.has_cts_pack ? ' · CTS' : ''}${st.tool_name ? ` · ${st.tool_name.toUpperCase()}` : ''} — 클릭해 리뷰 열기`}
+                                  onClick={() => void openScoped('floorplan', item, spec.key)}
+                                >
+                                  {spec.shortLabel}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-muted-foreground">{formatTime(item.latest_activity_at)}</td>
                       <td className="px-3 py-2 text-right" onClick={e => e.stopPropagation()}>
                         <div className="inline-flex items-center gap-1">
                           <Button size="sm" variant="ghost" onClick={() => void openScoped(logsPage, item)}>로그<ArrowRight size={12} /></Button>
                           {data?.area_enabled && <Button size="sm" variant="ghost" onClick={() => void openScoped('area-power', item)}>비교<ArrowRight size={12} /></Button>}
+                          {data?.area_enabled && <Button size="sm" variant="ghost" onClick={() => void openScoped('floorplan', item, latestPhysStep)}>물리<ArrowRight size={12} /></Button>}
                         </div>
                       </td>
                     </tr>
 
                     {isOpen && (
                       <tr className="border-b border-border bg-muted/10">
-                        <td colSpan={8} className="p-3">
+                        <td colSpan={9} className="p-3">
                           <div className="space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
                               <div className="text-xs font-medium">

@@ -1,6 +1,7 @@
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from './ctsPack'
 import { normalizeDensityMapMode, type DensityMapMode } from './densityMap'
+import { DESIGN_STEPS, type DesignStep, normalizeDesignStep } from './designSteps'
 import {
   summarizeChecklistViewsClient,
   type ChecklistCopiedFrom,
@@ -91,6 +92,12 @@ export interface FloorplanScene {
   design_name: string
   fp_ver: string
   prev_fp_ver?: string | null
+  design_stage?: DesignStep | string | null
+  tool_name?: string | null
+  net_ver?: string | null
+  revision?: string | null
+  layout?: 'PRE' | 'POST' | null
+  eco_num?: string | null
   die_bbox: [number, number, number, number]
   die_polygon: [number, number][]
   macros: MacroBox[]
@@ -363,12 +370,57 @@ export interface PlacementProposal {
   created_at?: string
 }
 
+export interface StepKpiSummary {
+  std_cell_count?: number
+  macro_count?: number
+  sram_count?: number
+  ignored_cell_count?: number
+  die_area_um2?: number
+  density_peak_pct?: number
+  density_mean_pct?: number
+  density_hotspot_bins?: number
+  has_cell_pack?: boolean
+  has_cts_pack?: boolean
+  cell_pack_cell_count?: number
+  cell_pack_total_bytes?: number
+  cts_clock_count?: number
+  cts_node_count?: number
+  cts_sink_count?: number
+  cts_max_depth?: number
+  cts_worst_skew_ps?: number | null
+  cts_out_of_bound_sinks?: number
+  cts_routing_mode?: string | null
+}
+
+export interface SiblingStepSummary {
+  id: string
+  step: DesignStep
+  fp_ver: string
+  tool_name?: string | null
+  overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
+  open_action_pins: number
+  has_cell_pack: boolean
+  has_cts_pack: boolean
+  linked_area_upload_id?: string | null
+  step_kpi?: StepKpiSummary | null
+  updated_at?: string | null
+}
+
 export interface FloorplanVersionSummary {
   id: string
   project_id: string
   block_id: string
   fp_ver: string
   prev_fp_ver?: string | null
+  step?: DesignStep | string | null
+  design_stage?: DesignStep | string | null
+  tool_name?: string | null
+  area_version_id?: string | null
+  native_version_id?: string | null
+  net_ver?: string | null
+  revision?: string | null
+  layout?: string | null
+  eco_num?: string | null
   scope_kind: 'top' | 'subblock'
   title: string
   design_name: string
@@ -379,9 +431,13 @@ export interface FloorplanVersionSummary {
   linked_eco_num?: string | null
   linked_area_upload_id?: string | null
   stats: Record<string, number>
+  step_kpi?: StepKpiSummary | null
+  has_cell_pack?: boolean
+  has_cts_pack?: boolean
   overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
   open_action_pins: number
   created_at?: string
+  updated_at?: string
 }
 
 export interface ConfluenceTargetConfig {
@@ -403,7 +459,16 @@ export interface FloorplanWorkspaceData {
   }
   project_confluence: ConfluenceTargetConfig
   block_confluence: Record<string, ConfluenceTargetConfig>
-  available_area_uploads: { id: string; block_id: string; version_id: string; original_filename: string; process_label: string; created_at?: string }[]
+  available_area_uploads: {
+    id: string
+    block_id: string
+    version_id: string
+    original_filename: string
+    process_label: string
+    design_stage?: string | null
+    step?: DesignStep | null
+    created_at?: string
+  }[]
   confluence_pat: { registered: boolean; revision: number; updated_at?: string | null }
 }
 
@@ -416,6 +481,7 @@ export interface CellPackPartSummary {
 export interface CellPackSummary {
   pack_id: string
   format_version: number
+  design_stage?: string | null
   index_artifact_id: string
   parts: CellPackPartSummary[]
   cell_count: number
@@ -429,6 +495,7 @@ export interface FloorplanVersionDetail {
   compare_scene: FloorplanScene | null
   cell_pack?: CellPackSummary | null
   cts_pack?: CtsPackSummary | null
+  sibling_steps?: SiblingStepSummary[]
   attachments: { id: string; artifact_kind: string; view_name: string; title: string; caption: string; mime_type: string; byte_length: number; created_at?: string }[]
   review: {
     overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
@@ -1015,14 +1082,46 @@ function ensureDemoPresets() {
   demoState.personalPresets = []
 }
 
-function buildDemoScene(isTop: boolean, blockName: string, fpVer: string): FloorplanScene {
+const DEMO_STEP_PROFILE: Record<DesignStep, {
+  cellScale: number
+  densityBoost: number
+  ctsAreaPct: number
+  lvtDelta: number
+  slvtDelta: number
+  ctsBuffers: number
+  ctsSkewPs: number | null
+  ctsOob: number
+}> = {
+  syn: { cellScale: 0.94, densityBoost: -6, ctsAreaPct: 0.0, lvtDelta: -4.2, slvtDelta: -2.0, ctsBuffers: 0, ctsSkewPs: null, ctsOob: 0 },
+  place: { cellScale: 1.0, densityBoost: 0, ctsAreaPct: 0.0, lvtDelta: -1.8, slvtDelta: -0.9, ctsBuffers: 0, ctsSkewPs: null, ctsOob: 0 },
+  cts: { cellScale: 1.05, densityBoost: 4, ctsAreaPct: 4.1, lvtDelta: 0.0, slvtDelta: 0.0, ctsBuffers: 1840, ctsSkewPs: 34.2, ctsOob: 18 },
+  psyn: { cellScale: 1.11, densityBoost: 8, ctsAreaPct: 4.35, lvtDelta: 3.1, slvtDelta: 1.4, ctsBuffers: 1920, ctsSkewPs: 29.8, ctsOob: 11 },
+  route: { cellScale: 1.12, densityBoost: 9, ctsAreaPct: 4.4, lvtDelta: 3.4, slvtDelta: 1.6, ctsBuffers: 1945, ctsSkewPs: 31.5, ctsOob: 9 },
+  route_opt: { cellScale: 1.15, densityBoost: 11, ctsAreaPct: 4.52, lvtDelta: 5.2, slvtDelta: 2.3, ctsBuffers: 2010, ctsSkewPs: 24.6, ctsOob: 4 },
+  chip_finish: { cellScale: 1.16, densityBoost: 12, ctsAreaPct: 4.55, lvtDelta: 5.4, slvtDelta: 2.4, ctsBuffers: 2018, ctsSkewPs: 24.1, ctsOob: 4 },
+}
+
+function buildDemoScene(
+  isTop: boolean,
+  blockName: string,
+  fpVer: string,
+  step: DesignStep = 'cts',
+  meta?: { net_ver?: string; revision?: string; layout?: 'PRE' | 'POST'; eco_num?: string; revShift?: number },
+): FloorplanScene {
+  const prof = DEMO_STEP_PROFILE[step] || DEMO_STEP_PROFILE.cts
   if (isTop) {
     return {
       schema_version: 1,
       scope_kind: 'top',
       design_name: blockName,
       fp_ver: fpVer,
-      prev_fp_ver: fpVer === 'FP_v1.1' ? 'FP_v1.0' : null,
+      prev_fp_ver: null,
+      design_stage: step,
+      tool_name: 'fc',
+      net_ver: meta?.net_ver || 'NET_02',
+      revision: meta?.revision || 'rev2',
+      layout: meta?.layout || 'POST',
+      eco_num: meta?.eco_num || 'ECO_01',
       die_bbox: [0, 0, 2400, 1800],
       die_polygon: [[0, 0], [2400, 0], [2400, 1800], [0, 1800]],
       macros: [
@@ -1047,19 +1146,26 @@ function buildDemoScene(isTop: boolean, blockName: string, fpVer: string): Floor
       ],
       regions: [{ name: 'TOP_CHANNEL_SPINE', kind: 'region', points: [[1050, 100], [1110, 100], [1110, 1700], [1050, 1700]] }],
       density_grid_size: 16,
-      density_grid: Array.from({ length: 256 }, (_, i) => ((i * 17) % 45) + 15),
+      density_grid: Array.from({ length: 256 }, (_, i) => Math.max(8, Math.min(95, ((i * 17) % 45) + 15 + prof.densityBoost))),
       module_regions: [],
       bist_summary: [],
-      stats: { die_width_um: 2400, die_height_um: 1800, macro_count: 6, sram_count: 0, bist_group_count: 0, pin_count: 4 },
+      stats: { die_width_um: 2400, die_height_um: 1800, macro_count: 6, sram_count: 0, bist_group_count: 0, pin_count: 4, std_cell_count: Math.round(48000 * prof.cellScale) },
     }
   }
-  const shift = fpVer === 'FP_v1.1' ? -60 : 0
+  const shift = meta?.revShift ?? 0
+  const scale = prof.cellScale
   const sub: FloorplanScene = {
     schema_version: 1,
     scope_kind: 'subblock',
     design_name: blockName,
     fp_ver: fpVer,
-    prev_fp_ver: fpVer === 'FP_v1.2' ? 'FP_v1.1' : null,
+    prev_fp_ver: null,
+    design_stage: step,
+    tool_name: 'fc',
+    net_ver: meta?.net_ver || 'NET_02',
+    revision: meta?.revision || 'rev2',
+    layout: meta?.layout || 'POST',
+    eco_num: meta?.eco_num || 'ECO_01',
     die_bbox: [0, 0, 1200, 900],
     die_polygon: [[0, 0], [1200, 0], [1200, 900], [0, 900]],
     macros: [
@@ -1094,21 +1200,22 @@ function buildDemoScene(isTop: boolean, blockName: string, fpVer: string): Floor
     density_grid_size: 16,
     density_grid: Array.from({ length: 256 }, (_, i) => {
       const gx = i % 16, gy = Math.floor(i / 16)
-      return gx >= 5 && gx <= 11 && gy >= 4 && gy <= 12 ? 68 : 24
+      const base = gx >= 5 && gx <= 11 && gy >= 4 && gy <= 12 ? 68 : 24
+      return Math.max(8, Math.min(96, base + prof.densityBoost))
     }),
     module_regions: [
-      { hier_path: 'u_alu_cluster', cell_count: 118400, area_um2: 164200, cx: 610, cy: 500, p10_x: 450, p10_y: 310, p90_x: 790, p90_y: 710, bins: [] },
-      { hier_path: 'u_tex', cell_count: 64300, area_um2: 89200, cx: 830, cy: 510, p10_x: 720, p10_y: 340, p90_x: 930, p90_y: 730, bins: [] },
-      { hier_path: 'u_l1', cell_count: 42100, area_um2: 58400, cx: 290, cy: 560, p10_x: 190, p10_y: 390, p90_x: 430, p90_y: 780, bins: [] },
-      { hier_path: 'u_warp', cell_count: 38900, area_um2: 51000, cx: 620, cy: 210, p10_x: 410, p10_y: 80, p90_x: 880, p90_y: 290, bins: [] },
-      { hier_path: 'u_csr_if', cell_count: 420, area_um2: 580, cx: 290, cy: 265, p10_x: 245, p10_y: 215, p90_x: 345, p90_y: 315, bins: [] },
+      { hier_path: 'u_alu_cluster', cell_count: Math.round(118400 * scale), area_um2: Math.round(164200 * scale), cx: 610, cy: 500, p10_x: 450, p10_y: 310, p90_x: 790, p90_y: 710, bins: [] },
+      { hier_path: 'u_tex', cell_count: Math.round(64300 * scale), area_um2: Math.round(89200 * scale), cx: 830, cy: 510, p10_x: 720, p10_y: 340, p90_x: 930, p90_y: 730, bins: [] },
+      { hier_path: 'u_l1', cell_count: Math.round(42100 * scale), area_um2: Math.round(58400 * scale), cx: 290, cy: 560, p10_x: 190, p10_y: 390, p90_x: 430, p90_y: 780, bins: [] },
+      { hier_path: 'u_warp', cell_count: Math.round(38900 * scale), area_um2: Math.round(51000 * scale), cx: 620, cy: 210, p10_x: 410, p10_y: 80, p90_x: 880, p90_y: 290, bins: [] },
+      { hier_path: 'u_csr_if', cell_count: Math.round(420 * scale), area_um2: Math.round(580 * scale), cx: 290, cy: 265, p10_x: 245, p10_y: 215, p90_x: 345, p90_y: 315, bins: [] },
     ],
     bist_summary: [
       { bist_group: 'MBIST_G0', controller: 'u_mbist_0', member_count: 3, bbox_um: [60, 380, 380, 830], max_manhattan_span_um: 415, dispersed_warning: false },
       { bist_group: 'MBIST_G1', controller: 'u_mbist_1', member_count: 2, bbox_um: [940, 350, 1130, 830], max_manhattan_span_um: 260, dispersed_warning: false },
-      { bist_group: 'MBIST_G2', controller: 'u_mbist_2', member_count: 2, bbox_um: [420, 90, 1090 + shift, 230], max_manhattan_span_um: 540 + shift, dispersed_warning: fpVer === 'FP_v1.2' },
+      { bist_group: 'MBIST_G2', controller: 'u_mbist_2', member_count: 2, bbox_um: [420, 90, 1090 + shift, 230], max_manhattan_span_um: 540 + shift, dispersed_warning: shift === 0 },
     ],
-    stats: { die_width_um: 1200, die_height_um: 900, macro_count: 10, sram_count: 7, ip_count: 2, custom_macro_count: 1, bist_group_count: 3, pin_count: 3, std_cell_count: 263700 },
+    stats: { die_width_um: 1200, die_height_um: 900, macro_count: 10, sram_count: 7, ip_count: 2, custom_macro_count: 1, bist_group_count: 3, pin_count: 3, std_cell_count: Math.round(263700 * scale) },
   }
   sub.module_regions = withDemoModuleBins(sub)
   return sub
@@ -1627,46 +1734,146 @@ export async function floorplanRequest<T>(
   const subBlk = blocks[1] || blocks[0]
   const defaultTpl = getDemoTemplate(areaProjId)
 
+  const buildDemoStepSummaries = (
+    targetProj: typeof proj,
+    targetBlk: typeof topBlk,
+    isTop: boolean,
+  ): FloorplanVersionSummary[] => {
+    if (!targetBlk) return []
+    const tProjId = targetProj?.area_id || targetProj?.id || 'demo-proj'
+    const tBlkId = targetBlk.area_id || targetBlk.id
+    const blkVers = targetBlk.versions || []
+    const versionSpecs = blkVers.length
+      ? blkVers.slice(0, 2).map((av, idx) => ({
+          areaVid: av.area_id || av.id,
+          nativeVid: av.id,
+          netVer: av.net_ver || 'NET_02',
+          revision: av.revision || (idx === 0 ? 'rev2' : 'rev1'),
+          layout: (av.layout === 'PRE' ? 'PRE' : 'POST') as 'PRE' | 'POST',
+          ecoNum: av.eco_num || 'ECO_01',
+          steps: (isTop
+            ? ['syn', 'place', 'cts', 'route_opt']
+            : idx === 0
+              ? ['syn', 'place', 'cts', 'psyn', 'route', 'route_opt', 'chip_finish']
+              : ['syn', 'place', 'cts', 'route_opt']) as DesignStep[],
+          revShift: idx === 0 ? 0 : -60,
+        }))
+      : [
+          {
+            areaVid: `demo-ver-${tBlkId}-r2`,
+            nativeVid: `demo-ver-${tBlkId}-r2`,
+            netVer: 'NET_02',
+            revision: 'rev2',
+            layout: 'POST' as const,
+            ecoNum: 'ECO_01',
+            steps: (isTop
+              ? ['syn', 'place', 'cts', 'route_opt']
+              : ['syn', 'place', 'cts', 'psyn', 'route', 'route_opt', 'chip_finish']) as DesignStep[],
+            revShift: 0,
+          },
+        ]
+
+    const list: FloorplanVersionSummary[] = []
+    for (const vs of versionSpecs) {
+      for (const st of vs.steps) {
+        const prof = DEMO_STEP_PROFILE[st]
+        const id = `demo-fp::${tProjId}::${tBlkId}::${vs.areaVid}::${st}::${isTop ? 'top' : 'sub'}::${vs.revShift}`
+        const fpVer = `${vs.netVer}/${vs.revision}/${vs.layout}/${vs.ecoNum}@${st}`
+        const hasCts = st !== 'syn' && st !== 'place'
+        const saved = demoState.reviews[id]
+        const defaultVerdict: FloorplanVersionSummary['overall_verdict'] =
+          saved?.overall_verdict || (isTop ? 'PASS' : (st === 'syn' || st === 'place' ? 'PASS' : st === 'cts' || st === 'psyn' ? 'WARN' : 'PENDING'))
+        const cellCount = Math.round((isTop ? 48000 : 263700) * prof.cellScale)
+        const peakPct = Math.min(96, (isTop ? 60 : 68) + prof.densityBoost)
+        const meanPct = Math.round(((isTop ? 36 : 44) + prof.densityBoost * 0.65) * 10) / 10
+        const hotspots = peakPct >= 85 ? Math.max(2, Math.round((peakPct - 82) * 3)) : 0
+        list.push({
+          id,
+          project_id: tProjId,
+          block_id: tBlkId,
+          fp_ver: fpVer,
+          prev_fp_ver: null,
+          step: st,
+          design_stage: st,
+          tool_name: 'fc',
+          area_version_id: vs.areaVid,
+          native_version_id: vs.nativeVid,
+          net_ver: vs.netVer,
+          revision: vs.revision,
+          layout: vs.layout,
+          eco_num: vs.ecoNum,
+          scope_kind: isTop ? 'top' : 'subblock',
+          title: `${isTop ? (targetProj?.name || 'SOC_TOP') : targetBlk.name} · ${vs.netVer} · ${vs.revision} · ${st.toUpperCase()}`,
+          design_name: isTop ? (targetProj?.name || 'SOC_TOP') : targetBlk.name,
+          linked_net_ver: vs.netVer,
+          linked_revision: vs.revision,
+          linked_layout: vs.layout,
+          linked_eco_num: vs.ecoNum,
+          linked_area_upload_id: `demo-up-${tBlkId}-${vs.areaVid}-${st}`,
+          stats: {
+            die_width_um: isTop ? 2400 : 1200,
+            die_height_um: isTop ? 1800 : 900,
+            macro_count: isTop ? 6 : 10,
+            sram_count: isTop ? 0 : 7,
+            std_cell_count: cellCount,
+          },
+          step_kpi: {
+            std_cell_count: cellCount,
+            macro_count: isTop ? 6 : 10,
+            sram_count: isTop ? 0 : 7,
+            ignored_cell_count: st === 'chip_finish' ? 42800 : 3200,
+            die_area_um2: isTop ? 4320000 : 1080000,
+            density_peak_pct: peakPct,
+            density_mean_pct: meanPct,
+            density_hotspot_bins: hotspots,
+            has_cell_pack: !isTop,
+            has_cts_pack: hasCts,
+            cell_pack_cell_count: !isTop ? cellCount : undefined,
+            cts_clock_count: hasCts ? 11 : undefined,
+            cts_node_count: hasCts ? prof.ctsBuffers : undefined,
+            cts_sink_count: hasCts ? 14200 : undefined,
+            cts_max_depth: hasCts ? 9 : undefined,
+            cts_worst_skew_ps: hasCts ? prof.ctsSkewPs : undefined,
+            cts_out_of_bound_sinks: hasCts ? prof.ctsOob : undefined,
+            cts_routing_mode: hasCts ? (st === 'cts' ? 'trunk' : 'full') : undefined,
+          },
+          has_cell_pack: !isTop,
+          has_cts_pack: hasCts,
+          overall_verdict: defaultVerdict,
+          open_action_pins: saved ? saved.review_pins.filter(p => !p.resolved && p.severity === 'ACTION').length : (!isTop && st === 'cts' ? 1 : 0),
+        })
+      }
+    }
+    return list
+  }
+
   if (wsMatch && !body) {
     const url = new URL(`http://demo.local${path}`)
     const bid = url.searchParams.get('block_id') || ''
-    const allVers: FloorplanVersionSummary[] = []
-    if (topBlk) {
-      const topVid = `demo-fp-${areaProjId}-top-11`
-      allVers.push({
-        id: topVid, project_id: areaProjId, block_id: topBlk.area_id || topBlk.id,
-        fp_ver: 'FP_v1.1', prev_fp_ver: 'FP_v1.0', scope_kind: 'top', title: `${proj?.name || 'SOC'} TOP · FP_v1.1`,
-        design_name: proj?.name || 'SOC_TOP', linked_net_ver: 'NET_02', stats: { die_width_um: 2400, die_height_um: 1800, macro_count: 6, sram_count: 0 },
-        overall_verdict: demoState.reviews[topVid]?.overall_verdict || 'PASS', open_action_pins: 0,
-      })
-    }
-    if (subBlk) {
-      const sub12 = `demo-fp-${areaProjId}-sub-12`
-      const sub11 = `demo-fp-${areaProjId}-sub-11`
-      allVers.push(
-        {
-          id: sub12, project_id: areaProjId, block_id: subBlk.area_id || subBlk.id,
-          fp_ver: 'FP_v1.2', prev_fp_ver: 'FP_v1.1', scope_kind: 'subblock', title: `${subBlk.name} · FP_v1.2`,
-          design_name: subBlk.name, linked_net_ver: 'NET_02', stats: { die_width_um: 1200, die_height_um: 900, macro_count: 7, sram_count: 7 },
-          overall_verdict: demoState.reviews[sub12]?.overall_verdict || 'WARN', open_action_pins: 1,
-        },
-        {
-          id: sub11, project_id: areaProjId, block_id: subBlk.area_id || subBlk.id,
-          fp_ver: 'FP_v1.1', prev_fp_ver: null, scope_kind: 'subblock', title: `${subBlk.name} · FP_v1.1`,
-          design_name: subBlk.name, linked_net_ver: 'NET_01', stats: { die_width_um: 1200, die_height_um: 900, macro_count: 7, sram_count: 7 },
-          overall_verdict: 'ACTION', open_action_pins: 1,
-        },
-      )
-    }
+    const allVers: FloorplanVersionSummary[] = [
+      ...buildDemoStepSummaries(proj, topBlk, true),
+      ...(subBlk && subBlk !== topBlk ? buildDemoStepSummaries(proj, subBlk, false) : []),
+    ]
+    const filteredVers = bid ? allVers.filter(v => v.block_id === bid) : allVers
+    const areaUploads = filteredVers.map(v => ({
+      id: v.linked_area_upload_id || `demo-up-${v.id}`,
+      block_id: v.block_id,
+      version_id: v.area_version_id || 'demo-ver-1',
+      original_filename: `area_power_${v.net_ver || 'net02'}_${v.revision || 'rev2'}_${v.step || 'cts'}.csv`,
+      process_label: 'TT',
+      design_stage: (v.step as DesignStep) || 'cts',
+      step: (normalizeDesignStep(v.step) || 'cts') as DesignStep,
+    }))
     return {
       project_id: areaProjId,
       project_name: proj?.name || 'DemoProject',
       artifact_table_ready: true,
-      versions: bid ? allVers.filter(v => v.block_id === bid) : allVers,
+      storage_mode: 'di_design_artifact',
+      versions: filteredVers,
       checklist_template: defaultTpl,
       project_confluence: demoState.confluenceCfg['project'] || { space_key: 'SOCFP', parent_page_id: '102030', raw_url: 'https://confluence.example/pages/viewpage.action?pageId=102030' },
       block_confluence: demoState.confluenceCfg,
-      available_area_uploads: [{ id: 'demo-up-1', block_id: subBlk?.area_id || '', version_id: 'demo-ver-1', original_filename: 'area_power_net02.csv', process_label: 'TT' }],
+      available_area_uploads: areaUploads,
       confluence_pat: { registered: demoState.patRegistered, revision: demoState.patRevision },
     } as T
   }
@@ -1688,59 +1895,153 @@ export async function floorplanRequest<T>(
   const verMatch = /^\/versions\/([^/?]+)$/.exec(path.split('?')[0])
   if (verMatch && !body) {
     const vid = decodeURIComponent(verMatch[1])
-    const verProj = allCatalogProjs.find(p => vid.includes(p.area_id || p.id)) || proj
-    const verProjId = verProj?.area_id || verProj?.id || areaProjId
-    const verTopBlk = verProj?.blocks?.[0]
-    const verSubBlk = verProj?.blocks?.[1] || verTopBlk
-    const isTop = vid.includes('-top-') || vid.includes('top')
-    const blkName = isTop ? (verProj?.name || 'SOC_TOP') : (verSubBlk?.name || 'SUB_BLK')
-    const fpVer = vid.endsWith('11') && !isTop ? 'FP_v1.1' : (isTop ? 'FP_v1.1' : 'FP_v1.2')
-    const scene = buildDemoScene(isTop, blkName, fpVer)
+    const url = new URL(`http://demo.local${path}`)
+    const cmpVid = url.searchParams.get('compare_fp_version_id')
+    const allDemoVers: FloorplanVersionSummary[] = []
+    for (const cp of allCatalogProjs) {
+      const cTop = cp.blocks?.[0]
+      const cSub = cp.blocks?.[1]
+      allDemoVers.push(...buildDemoStepSummaries(cp, cTop, true))
+      if (cSub && cSub !== cTop) allDemoVers.push(...buildDemoStepSummaries(cp, cSub, false))
+    }
+    const matched = allDemoVers.find(v => v.id === vid) || buildDemoStepSummaries(proj, subBlk, false)[0]
+    const step = (normalizeDesignStep(matched?.design_stage || matched?.step) || 'cts') as DesignStep
+    const isTop = matched?.scope_kind === 'top'
+    const blkName = matched?.design_name || (isTop ? (proj?.name || 'SOC_TOP') : (subBlk?.name || 'SUB_BLK'))
+    const fpVer = matched?.fp_ver || `NET_02/rev2/POST/ECO_01@${step}`
+    const revShift = vid.endsWith('::-60') ? -60 : 0
+    const scene = buildDemoScene(isTop, blkName, fpVer, step, {
+      net_ver: matched?.net_ver || 'NET_02',
+      revision: matched?.revision || 'rev2',
+      layout: matched?.layout === 'PRE' ? 'PRE' : 'POST',
+      eco_num: matched?.eco_num || 'ECO_01',
+      revShift,
+    })
+
+    let compareScene: FloorplanScene | null = null
+    if (cmpVid) {
+      const cmpItem = allDemoVers.find(v => v.id === cmpVid)
+      const cmpStep = (normalizeDesignStep(cmpItem?.design_stage || cmpItem?.step) || 'place') as DesignStep
+      const cmpShift = cmpVid.endsWith('::-60') ? -60 : 0
+      compareScene = buildDemoScene(
+        cmpItem?.scope_kind === 'top',
+        cmpItem?.design_name || blkName,
+        cmpItem?.fp_ver || `NET_02/rev1/POST/ECO_01@${cmpStep}`,
+        cmpStep,
+        {
+          net_ver: cmpItem?.net_ver || 'NET_02',
+          revision: cmpItem?.revision || 'rev1',
+          layout: cmpItem?.layout === 'PRE' ? 'PRE' : 'POST',
+          eco_num: cmpItem?.eco_num || 'ECO_01',
+          revShift: cmpShift,
+        },
+      )
+    }
+
+    const siblings = allDemoVers
+      .filter(v => v.project_id === matched.project_id && v.block_id === matched.block_id && v.area_version_id === matched.area_version_id && v.step)
+      .sort((a, b) => DESIGN_STEPS.findIndex(s => s.key === a.step) - DESIGN_STEPS.findIndex(s => s.key === b.step))
+      .map(s => ({
+        id: s.id,
+        step: normalizeDesignStep(s.step)!,
+        fp_ver: s.fp_ver,
+        tool_name: s.tool_name,
+        overall_verdict: s.overall_verdict,
+        open_action_pins: s.open_action_pins,
+        has_cell_pack: Boolean(s.has_cell_pack),
+        has_cts_pack: Boolean(s.has_cts_pack),
+        linked_area_upload_id: s.linked_area_upload_id,
+        step_kpi: s.step_kpi,
+      }))
+
     const savedRev = demoState.reviews[vid] || {
-      overall_verdict: isTop ? 'PASS' : 'WARN',
-      summary_note: isTop ? 'Sub-block 채널 간격 양호' : 'MBIST_G2의 rf_bank_1 우하단 이격 확인 필요',
+      overall_verdict: matched.overall_verdict,
+      summary_note: isTop ? 'Sub-block 채널 간격 양호' : `${step.toUpperCase()} 단계 물리 리뷰 메모 — MBIST_G2 rf_bank_1 이격 및 밀집 구간 확인`,
       checklist: [],
-      review_pins: isTop ? [] : [{ id: 'p1', number: 1, x: 1020, y: 160, severity: 'ACTION', title: 'MBIST_G2 rf_bank_1 이격 과다', comment: 'rf_bank_0 옆으로 이동 검토 (Designer 배치 툴 확인)', resolved: false }],
+      review_pins: !isTop && step === 'cts'
+        ? [{ id: 'p1', number: 1, x: 1020, y: 160, severity: 'ACTION' as const, title: 'MBIST_G2 rf_bank_1 이격 과다', comment: 'rf_bank_0 옆으로 이동 검토 (Designer 배치 툴 확인)', resolved: false }]
+        : [],
       datapaths: isTop ? [] : [{ id: 'dp1', name: 'Main Shader Pipe', color: '#2563eb', waypoints: [{ label: 'in_pkt_data', x: 10, y: 520 }, { label: 'u_l1', x: 290, y: 560 }, { label: 'u_alu_cluster', x: 610, y: 500 }, { label: 'u_tex', x: 830, y: 510 }, { label: 'out_pix_data', x: 1190, y: 480 }], note: '좌→우 직선 플로우' }],
       ahb_sram_list: isTop ? [] : [
         { inst_name: 'u_l1/sram_tag_0', master: 'SRAM_256x64', note: '좌측 AHB Async Bridge 포트 근접 확인' },
         { inst_name: 'u_warp/rf_bank_0', master: 'RF_128x64', note: '하단 AHB 슬레이브 포트 경유 거리 검토' },
       ],
     }
+
+    const prof = DEMO_STEP_PROFILE[step]
+    const scale = prof.cellScale
+    const totalArea = Math.round(482600 * scale)
+    const logicArea = Math.round(362800 * scale)
+    const ctsArea = Math.round(totalArea * (prof.ctsAreaPct / 100))
+    const slvtPct = Math.max(2, +(8.4 + prof.slvtDelta).toFixed(1))
+    const lvtPct = Math.max(10, +(29.6 + prof.lvtDelta).toFixed(1))
+    const rvtPct = Math.max(20, +(48.2 - prof.lvtDelta * 0.7).toFixed(1))
+    const hvtPct = Math.max(4, +(100 - slvtPct - lvtPct - rvtPct).toFixed(1))
+
     return {
       fp_version: {
-        id: vid, project_id: verProjId, block_id: (isTop ? verTopBlk : verSubBlk)?.area_id || (isTop ? verTopBlk : verSubBlk)?.id || 'blk',
-        fp_ver: fpVer, prev_fp_ver: fpVer === 'FP_v1.2' ? 'FP_v1.1' : null, scope_kind: isTop ? 'top' : 'subblock',
-        title: `${blkName} · ${fpVer}`, design_name: blkName, linked_net_ver: 'NET_02', stats: scene.stats,
-        overall_verdict: savedRev.overall_verdict, open_action_pins: savedRev.review_pins.filter(p => !p.resolved && p.severity === 'ACTION').length,
+        ...matched,
+        stats: scene.stats,
+        overall_verdict: savedRev.overall_verdict,
+        open_action_pins: savedRev.review_pins.filter(p => !p.resolved && p.severity === 'ACTION').length,
       },
       scene,
-      compare_scene: path.includes('compare_fp_version_id=') ? buildDemoScene(isTop, blkName, 'FP_v1.1') : null,
+      compare_scene: compareScene,
       cell_pack: isTop ? null : {
         pack_id: `demo-${blkName}-${fpVer}`,
         format_version: 1,
+        design_stage: step,
         index_artifact_id: `demo-idx-${blkName}-${fpVer}`,
         parts: [{ part_no: 0, artifact_id: `demo-part0-${blkName}-${fpVer}`, byte_length: 0 }],
         cell_count: scene.stats.std_cell_count || 0,
         total_bytes: 0,
         hier_depth: 2,
       },
+      cts_pack: matched.has_cts_pack ? {
+        pack_id: `demo-cts-${blkName}-${fpVer}`,
+        format_version: 1,
+        index_artifact_id: `demo-cts-idx-${blkName}-${fpVer}`,
+        parts: [{ part_no: 0, artifact_id: `demo-cts-part0-${blkName}-${fpVer}`, byte_length: 0 }],
+        source_tool: 'fc',
+        routing_mode: step === 'cts' ? 'trunk' : 'full',
+        corner: 'TT_0p75V_25C',
+        clock_count: 11,
+        bound_count: 3,
+        node_count: prof.ctsBuffers,
+        sink_count: 14200,
+        route_seg_count: step === 'cts' ? 4200 : 12800,
+        max_depth: 9,
+        global_worst_skew_ps: prof.ctsSkewPs,
+        out_of_bound_sinks: prof.ctsOob,
+        total_bytes: 0,
+      } : null,
+      sibling_steps: siblings,
       attachments: [],
       review: savedRev,
-      carried_over: { prev_fp_ver: 'FP_v1.1', pins: [], checklist_issues: [] },
+      carried_over: { prev_fp_ver: null, pins: [], checklist_issues: [] },
       proposals: demoState.proposals[vid] || [],
       metrics: {
-        upload_id: 'demo-up-1', version_id: 'demo-ver-1', original_filename: 'area_power_net02.csv', process_label: 'TT',
+        upload_id: matched.linked_area_upload_id || 'demo-up-1',
+        version_id: matched.area_version_id || 'demo-ver-1',
+        original_filename: `area_power_${matched.net_ver || 'net02'}_${matched.revision || 'rev2'}_${step}.csv`,
+        process_label: 'TT',
         root: {
-          area: { total_area: '482600', logic_area: '362800', sram_area: '98400', cts_area: '21400', cts_area_pct: '4.43', gate_count: 17276190 },
-          vth: { vt_slvt_pct: '8.4', vt_lvt_pct: '29.6', vt_rvt_pct: '48.2', vt_hvt_pct: '13.8' },
+          area: {
+            total_area: String(totalArea),
+            logic_area: String(logicArea),
+            sram_area: '98400',
+            cts_area: String(ctsArea),
+            cts_area_pct: prof.ctsAreaPct.toFixed(2),
+            gate_count: Math.round(17276190 * scale),
+          },
+          vth: { vt_slvt_pct: String(slvtPct), vt_lvt_pct: String(lvtPct), vt_rvt_pct: String(rvtPct), vt_hvt_pct: String(hvtPct) },
           drive: { drv_sub1x_pct: '11.2', drv_d1_d3_pct: '72.5', drv_d4_plus_pct: '16.3', bins: { D0P5: '3.2', D0P7: '8.0', D1: '34.5', D2: '24.0', D3: '14.0', D4: '9.1', D6: '4.4', D8: '2.1', D12: '0.7' } },
         },
         instances: [
-          { path: 'u_l1', name: 'u_l1', depth: 1, area: { total_area: '112000', logic_area: '58400', sram_area: '53600', cts_area_pct: '3.8', gate_count: 2780952 }, vth: { vt_slvt_pct: '6.0', vt_lvt_pct: '24.0', vt_rvt_pct: '55.0', vt_hvt_pct: '15.0' }, drive: { drv_sub1x_pct: '14.0', drv_d1_d3_pct: '74.0', drv_d4_plus_pct: '12.0', bins: { D1: '38.0', D2: '24.0', D4: '8.0' } } },
-          { path: 'u_alu_cluster', name: 'u_alu_cluster', depth: 1, area: { total_area: '164200', logic_area: '164200', sram_area: '0', cts_area_pct: '5.1', gate_count: 7819047 }, vth: { vt_slvt_pct: '12.8', vt_lvt_pct: '36.4', vt_rvt_pct: '41.8', vt_hvt_pct: '9.0' }, drive: { drv_sub1x_pct: '7.5', drv_d1_d3_pct: '69.0', drv_d4_plus_pct: '23.5', bins: { D1: '30.0', D2: '25.0', D4: '13.5', D8: '6.2' } } },
-          { path: 'u_tex', name: 'u_tex', depth: 1, area: { total_area: '131000', logic_area: '89200', sram_area: '41800', cts_area_pct: '4.1', gate_count: 4247619 }, vth: { vt_slvt_pct: '5.2', vt_lvt_pct: '26.8', vt_rvt_pct: '51.0', vt_hvt_pct: '17.0' }, drive: { drv_sub1x_pct: '13.2', drv_d1_d3_pct: '74.8', drv_d4_plus_pct: '12.0', bins: { D1: '36.0', D2: '25.8', D4: '8.0' } } },
-          { path: 'u_warp', name: 'u_warp', depth: 1, area: { total_area: '75400', logic_area: '51000', sram_area: '24400', cts_area_pct: '4.6', gate_count: 2428571 }, vth: { vt_slvt_pct: '7.0', vt_lvt_pct: '25.0', vt_rvt_pct: '50.0', vt_hvt_pct: '18.0' }, drive: { drv_sub1x_pct: '12.0', drv_d1_d3_pct: '75.0', drv_d4_plus_pct: '13.0', bins: { D1: '35.0', D2: '26.0', D4: '9.0' } } },
+          { path: 'u_l1', name: 'u_l1', depth: 1, area: { total_area: String(Math.round(112000 * scale)), logic_area: String(Math.round(58400 * scale)), sram_area: '53600', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(2780952 * scale) }, vth: { vt_slvt_pct: '6.0', vt_lvt_pct: String(Math.max(12, +(24.0 + prof.lvtDelta).toFixed(1))), vt_rvt_pct: '55.0', vt_hvt_pct: '15.0' }, drive: { drv_sub1x_pct: '14.0', drv_d1_d3_pct: '74.0', drv_d4_plus_pct: '12.0', bins: { D1: '38.0', D2: '24.0', D4: '8.0' } } },
+          { path: 'u_alu_cluster', name: 'u_alu_cluster', depth: 1, area: { total_area: String(Math.round(164200 * scale)), logic_area: String(Math.round(164200 * scale)), sram_area: '0', cts_area_pct: (prof.ctsAreaPct * 1.15).toFixed(1), gate_count: Math.round(7819047 * scale) }, vth: { vt_slvt_pct: String(Math.max(4, +(12.8 + prof.slvtDelta).toFixed(1))), vt_lvt_pct: String(Math.max(15, +(36.4 + prof.lvtDelta).toFixed(1))), vt_rvt_pct: '41.8', vt_hvt_pct: '9.0' }, drive: { drv_sub1x_pct: '7.5', drv_d1_d3_pct: '69.0', drv_d4_plus_pct: '23.5', bins: { D1: '30.0', D2: '25.0', D4: '13.5', D8: '6.2' } } },
+          { path: 'u_tex', name: 'u_tex', depth: 1, area: { total_area: String(Math.round(131000 * scale)), logic_area: String(Math.round(89200 * scale)), sram_area: '41800', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(4247619 * scale) }, vth: { vt_slvt_pct: '5.2', vt_lvt_pct: '26.8', vt_rvt_pct: '51.0', vt_hvt_pct: '17.0' }, drive: { drv_sub1x_pct: '13.2', drv_d1_d3_pct: '74.8', drv_d4_plus_pct: '12.0', bins: { D1: '36.0', D2: '25.8', D4: '8.0' } } },
+          { path: 'u_warp', name: 'u_warp', depth: 1, area: { total_area: String(Math.round(75400 * scale)), logic_area: String(Math.round(51000 * scale)), sram_area: '24400', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(2428571 * scale) }, vth: { vt_slvt_pct: '7.0', vt_lvt_pct: '25.0', vt_rvt_pct: '50.0', vt_hvt_pct: '18.0' }, drive: { drv_sub1x_pct: '12.0', drv_d1_d3_pct: '75.0', drv_d4_plus_pct: '13.0', bins: { D1: '35.0', D2: '26.0', D4: '9.0' } } },
         ],
       },
       publishes: demoState.publishes[vid] || [],

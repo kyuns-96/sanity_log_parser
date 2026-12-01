@@ -85,7 +85,14 @@ export default function AtlasHome() {
         {atlas.project && catalog?.can_manage_catalog && <button type="button" className="atlas-button secondary" disabled={busyAction} onClick={() => setManagingProject(atlas.project!)}><Pencil size={15} />수정·숨김·삭제</button>}
         {atlas.project && canWrite && <button type="button" className="atlas-button secondary" disabled={busyAction} onClick={() => void toggleProjectStatus()}><CheckCircle2 size={15} />{selectedProjectStatus === 'completed' ? '진행 중으로 전환' : '완료로 전환'}</button>}
         <button className="atlas-button" onClick={() => open(logsPath)}>{catalog?.local_mode ? '수신 로그 대장 열기' : '로그 검토 열기'}<ArrowRight size={16} /></button>
-        {catalog && !catalog.area_enabled ? <span className="atlas-selection-note">수치 분석 서비스를 사용할 수 없습니다. {catalog.area_error || ''}</span> : <button className="atlas-button secondary" onClick={() => open('/?page=area-power')}>프로젝트 비교 열기<ArrowRight size={16} /></button>}
+        {catalog && !catalog.area_enabled ? (
+          <span className="atlas-selection-note">수치 분석 서비스를 사용할 수 없습니다. {catalog.area_error || ''}</span>
+        ) : (
+          <>
+            <button className="atlas-button secondary" onClick={() => open('/?page=area-power')}>프로젝트 비교 열기<ArrowRight size={16} /></button>
+            <button className="atlas-button secondary" onClick={() => open('/?page=floorplan')}>Floorplan · Step 리뷰 열기<ArrowRight size={16} /></button>
+          </>
+        )}
       </div>
     </section>
     <section className="atlas-picker" aria-label="프로젝트 · 블록 · 버전">

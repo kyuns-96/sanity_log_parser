@@ -7,6 +7,7 @@ from typing import Any
 
 from psycopg import sql
 
+from common.design_steps import DESIGN_STEP_ORDER, try_normalize_design_step
 from oa.atlas_area_sync import AreaAdapters
 from oa.project_lifecycle import effective_project_info
 from oa.sanity_workspace_sources import CURRENT_SOURCES_SQL
@@ -42,12 +43,17 @@ def _corner_label(upload: dict[str, Any]) -> tuple[str, bool]:
     return (joined or "Area 전용"), is_area_only
 
 
-def _load_area_uploads_by_version(store, project_id: str, blocks: list[dict[str, Any]], versions: list[dict[str, Any]]) -> tuple[str | None, dict[str, str], dict[str, str], dict[str, list[dict[str, Any]]]]:
+def _load_area_uploads_by_version(
+    store,
+    project_id: str,
+    blocks: list[dict[str, Any]],
+    versions: list[dict[str, Any]],
+) -> tuple[str | None, dict[str, str], dict[str, str], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
     try:
         from common.area_power.db import UPLOAD_METADATA
         from common.area_power.errors import ConfigurationError, DomainError
     except Exception:
-        return None, {}, {}, {}
+        return None, {}, {}, {}, {}
     try:
         adapters = AreaAdapters(store)
         bindings = adapters.bindings()
@@ -56,7 +62,7 @@ def _load_area_uploads_by_version(store, project_id: str, blocks: list[dict[str,
             rows = adapters.rows(aconn)
             p_row = adapters.match(rows, "project", project_id)
             if p_row is None:
-                return None, {}, {}, {}
+                return None, {}, {}, {}, {}
             area_pid = p_row["id"]
             area_block_by_native: dict[str, str] = {}
             for blk in blocks:
@@ -76,8 +82,25 @@ def _load_area_uploads_by_version(store, project_id: str, blocks: list[dict[str,
                 sql.SQL("SELECT {} FROM {} WHERE project_id=%s ORDER BY created_at DESC, id DESC").format(cols, csv_tbl),
                 (area_pid,),
             ).fetchall()
+
+            tr_tbl = adapters.db.table("di_area_power_tracking_record")
+            fp_rows = aconn.execute(
+                sql.SQL(
+                    "SELECT id, version_id, state, payload, created_at, updated_at FROM {} "
+                    "WHERE record_type='fp_version' AND project_id=%s AND state <> 'archived'"
+                ).format(tr_tbl),
+                (area_pid,),
+            ).fetchall()
+            fp_review_rows = aconn.execute(
+                sql.SQL(
+                    "SELECT DISTINCT ON (parent_id) parent_id, payload "
+                    "FROM {} WHERE record_type='fp_review' AND project_id=%s AND parent_id IS NOT NULL "
+                    "ORDER BY parent_id, revision DESC, updated_at DESC"
+                ).format(tr_tbl),
+                (area_pid,),
+            ).fetchall()
     except (ConfigurationError, DomainError):
-        return None, {}, {}, {}
+        return None, {}, {}, {}, {}
 
     by_area_ver: dict[str, list[dict[str, Any]]] = {}
     for row in upload_rows:
@@ -86,6 +109,7 @@ def _load_area_uploads_by_version(store, project_id: str, blocks: list[dict[str,
         meta = contract.get("metadata") if isinstance(contract.get("metadata"), dict) else {}
         label, is_area_only = _corner_label(row)
         storage_mode = contract.get("storage_mode") or "standalone"
+        raw_stage = meta.get("design_stage")
         by_area_ver.setdefault(avid, []).append({
             "id": str(row["id"]),
             "state": row["state"],
@@ -102,13 +126,43 @@ def _load_area_uploads_by_version(store, project_id: str, blocks: list[dict[str,
             "storage_mode": storage_mode,
             "has_power": contract.get("has_power", not is_area_only),
             "eco_num": meta.get("eco_num"),
+            "design_stage": raw_stage,
+            "step": try_normalize_design_step(raw_stage),
             "row_count": row.get("row_count"),
             "original_byte_length": row.get("original_byte_length"),
             "compressed_byte_length": row.get("compressed_byte_length"),
             "snapshot_id": str(row["snapshot_id"]) if row.get("snapshot_id") else None,
             "created_at": _iso(row.get("created_at")),
         })
-    return str(area_pid), area_block_by_native, area_version_by_native, by_area_ver
+
+    verdict_by_fp: dict[str, str] = {}
+    for rr in fp_review_rows:
+        if rr.get("parent_id"):
+            verdict_by_fp[str(rr["parent_id"])] = str((rr.get("payload") or {}).get("overall_verdict") or "PENDING")
+
+    physical_by_area_ver: dict[str, list[dict[str, Any]]] = {}
+    for fr in fp_rows:
+        p = fr.get("payload") or {}
+        avid_val = fr.get("version_id") or p.get("area_version_id") or p.get("linked_area_version_id")
+        step = try_normalize_design_step(p.get("design_stage") or p.get("step"))
+        if not avid_val or not step:
+            continue
+        avid = str(avid_val)
+        fid = str(fr["id"])
+        physical_by_area_ver.setdefault(avid, []).append({
+            "fp_version_id": fid,
+            "step": step,
+            "overall_verdict": verdict_by_fp.get(fid, "PENDING"),
+            "has_cell_pack": bool(p.get("cell_pack")),
+            "has_cts_pack": bool(p.get("cts_pack")),
+            "tool_name": p.get("tool_name"),
+            "updated_at": _iso(fr.get("updated_at") or fr.get("created_at")),
+            "step_kpi": p.get("step_kpi"),
+        })
+    for avid, step_list in physical_by_area_ver.items():
+        step_list.sort(key=lambda s: DESIGN_STEP_ORDER.get(s["step"], 99))
+
+    return str(area_pid), area_block_by_native, area_version_by_native, by_area_ver, physical_by_area_ver
 
 
 def build_version_inventory(store, project_id: str, *, block_id: str | None = None, area_enabled: bool = False) -> dict[str, Any]:
@@ -179,10 +233,10 @@ def build_version_inventory(store, project_id: str, *, block_id: str | None = No
                 "latest_at": _iso(row["latest_at"]),
             }
 
-    area_pid, area_block_map, area_ver_map, area_uploads_by_ver = (
+    area_pid, area_block_map, area_ver_map, area_uploads_by_ver, physical_by_ver = (
         _load_area_uploads_by_version(store, project_id, blocks, versions)
         if area_enabled
-        else (None, {}, {}, {})
+        else (None, {}, {}, {}, {})
     )
 
     writable_projects = None if store.local else {g["project_id"] for g in store.access.snapshot(store.actor.user_id)["grants"]}
@@ -193,6 +247,7 @@ def build_version_inventory(store, project_id: str, *, block_id: str | None = No
     with_reports = 0
     with_area = 0
     with_power = 0
+    with_physical = 0
     empty_versions = 0
 
     for ver in versions:
@@ -238,6 +293,8 @@ def build_version_inventory(store, project_id: str, *, block_id: str | None = No
                 entry["count"] += 1
         corners = sorted(corner_map.values(), key=lambda c: (not c["is_area_only"], c["label"]))
         area_latest = uploads[0]["created_at"] if uploads else None
+        physical_steps = physical_by_ver.get(avid, []) if avid else []
+        physical_latest = max((s["updated_at"] for s in physical_steps if s.get("updated_at")), default=None)
 
         if sanity["total"] > 0:
             with_reports += 1
@@ -245,10 +302,12 @@ def build_version_inventory(store, project_id: str, *, block_id: str | None = No
             with_area += 1
         if has_power_val:
             with_power += 1
-        if sanity["total"] == 0 and not uploads:
+        if physical_steps:
+            with_physical += 1
+        if sanity["total"] == 0 and not uploads and not physical_steps:
             empty_versions += 1
 
-        candidates_ts = [ts for ts in (sanity["latest_at"], area_latest, _iso(ver.get("created_at"))) if ts]
+        candidates_ts = [ts for ts in (sanity["latest_at"], area_latest, physical_latest, _iso(ver.get("created_at"))) if ts]
         latest_activity = max(candidates_ts) if candidates_ts else None
 
         items.append({
@@ -276,6 +335,11 @@ def build_version_inventory(store, project_id: str, *, block_id: str | None = No
                 "corners": corners,
                 "uploads": uploads,
             },
+            "physical": {
+                "step_count": len(physical_steps),
+                "latest_at": physical_latest,
+                "steps": physical_steps,
+            },
             "latest_activity_at": latest_activity,
         })
 
@@ -298,6 +362,7 @@ def build_version_inventory(store, project_id: str, *, block_id: str | None = No
             "with_reports": with_reports,
             "with_area": with_area,
             "with_power": with_power,
+            "with_physical": with_physical,
             "empty_versions": empty_versions,
         },
         "items": items,
