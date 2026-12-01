@@ -91,6 +91,7 @@ export interface FloatingLegendPanelProps {
   count?: ReactNode
   stageSize: { w: number; h: number }
   stageRef: RefObject<HTMLDivElement | null>
+  topInset?: number
   defaultTop?: number
   defaultRight?: number
   defaultMaxWidth?: number
@@ -115,6 +116,7 @@ export function FloatingLegendPanel({
   count,
   stageSize,
   stageRef,
+  topInset = 0,
   defaultTop = 12,
   defaultRight = 12,
   defaultMaxWidth = 320,
@@ -190,22 +192,25 @@ export function FloatingLegendPanel({
     layout.width !== null ||
     layout.height !== null
 
+  const safeTopInset = Math.max(0, Math.round(topInset))
+  const minTop = STAGE_MARGIN + safeTopInset
+
   const panelStyle = useMemo<CSSProperties>(() => {
     const stageW = Math.max(stageSize.w, 1)
     const stageH = Math.max(stageSize.h, 1)
     const effMinW = Math.min(minWidth, Math.max(120, stageW - STAGE_MARGIN * 2))
-    const effMinH = Math.min(minHeight, Math.max(72, stageH - STAGE_MARGIN * 2))
+    const effMinH = Math.min(minHeight, Math.max(72, stageH - minTop - STAGE_MARGIN))
     const maxAllowedW = Math.max(effMinW, stageW - STAGE_MARGIN * 2)
-    const maxAllowedH = Math.max(effMinH, stageH - STAGE_MARGIN * 2)
+    const maxAllowedH = Math.max(effMinH, stageH - minTop - STAGE_MARGIN)
     const appliedW = layout.width !== null ? clamp(layout.width, effMinW, maxAllowedW) : null
     const appliedH = layout.height !== null ? clamp(layout.height, effMinH, maxAllowedH) : null
-    const defaultMaxH = Math.max(effMinH, Math.round(stageH * defaultMaxHeightRatio))
+    const defaultMaxH = Math.max(effMinH, Math.round((stageH - safeTopInset) * defaultMaxHeightRatio))
 
     if (layout.left !== null && layout.top !== null) {
       const estW = appliedW ?? Math.min(measuredSize.w > 0 ? measuredSize.w : defaultMaxWidth, maxAllowedW)
       const estH = appliedH ?? Math.min(measuredSize.h > 0 ? measuredSize.h : defaultMaxH, maxAllowedH)
       const clampedLeft = Math.round(clamp(layout.left, STAGE_MARGIN, Math.max(STAGE_MARGIN, stageW - estW - STAGE_MARGIN)))
-      const clampedTop = Math.round(clamp(layout.top, STAGE_MARGIN, Math.max(STAGE_MARGIN, stageH - estH - STAGE_MARGIN)))
+      const clampedTop = Math.round(clamp(layout.top, minTop, Math.max(minTop, stageH - estH - STAGE_MARGIN)))
       const availW = Math.max(effMinW, stageW - clampedLeft - STAGE_MARGIN)
       const availH = Math.max(effMinH, stageH - clampedTop - STAGE_MARGIN)
       return {
@@ -222,7 +227,7 @@ export function FloatingLegendPanel({
     }
 
     const effRight = Math.round(clamp(defaultRight, STAGE_MARGIN, Math.max(STAGE_MARGIN, stageW - effMinW - STAGE_MARGIN)))
-    const effTop = Math.round(clamp(defaultTop, STAGE_MARGIN, Math.max(STAGE_MARGIN, stageH - effMinH - STAGE_MARGIN)))
+    const effTop = Math.round(clamp(defaultTop + safeTopInset, minTop, Math.max(minTop, stageH - effMinH - STAGE_MARGIN)))
     const availW = Math.max(effMinW, stageW - effRight - STAGE_MARGIN)
     const availH = Math.max(effMinH, stageH - effTop - STAGE_MARGIN)
     return {
@@ -244,6 +249,8 @@ export function FloatingLegendPanel({
     measuredSize.h,
     minWidth,
     minHeight,
+    safeTopInset,
+    minTop,
     defaultTop,
     defaultRight,
     defaultMaxWidth,
@@ -299,7 +306,7 @@ export function FloatingLegendPanel({
         document.body.style.userSelect = 'none'
       }
       const nextLeft = Math.round(clamp(startLeft + dx, STAGE_MARGIN, Math.max(STAGE_MARGIN, stageW - panelW - STAGE_MARGIN)))
-      const nextTop = Math.round(clamp(startTop + dy, STAGE_MARGIN, Math.max(STAGE_MARGIN, stageH - panelH - STAGE_MARGIN)))
+      const nextTop = Math.round(clamp(startTop + dy, minTop, Math.max(minTop, stageH - panelH - STAGE_MARGIN)))
       latest = {
         ...layoutRef.current,
         left: nextLeft,
@@ -359,7 +366,7 @@ export function FloatingLegendPanel({
     const stageW = Math.max(stageRect.width, 1)
     const stageH = Math.max(stageRect.height, 1)
     const effMinW = Math.min(minWidth, Math.max(120, stageW - STAGE_MARGIN * 2))
-    const effMinH = Math.min(minHeight, Math.max(72, stageH - STAGE_MARGIN * 2))
+    const effMinH = Math.min(minHeight, Math.max(72, stageH - minTop - STAGE_MARGIN))
 
     const hasW = dir.includes('w')
     const hasE = dir.includes('e')
@@ -419,7 +426,7 @@ export function FloatingLegendPanel({
           nextH = Math.round(clamp(startH + dy, effMinH, Math.max(effMinH, stageH - startTop - STAGE_MARGIN)))
         } else if (hasN) {
           const bottomEdge = startTop + startH
-          nextTop = Math.round(clamp(startTop + dy, STAGE_MARGIN, Math.max(STAGE_MARGIN, bottomEdge - effMinH)))
+          nextTop = Math.round(clamp(startTop + dy, minTop, Math.max(minTop, bottomEdge - effMinH)))
           nextH = Math.round(Math.max(effMinH, bottomEdge - nextTop))
         }
 
