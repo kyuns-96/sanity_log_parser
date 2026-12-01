@@ -2,8 +2,10 @@
  * High-resolution Floorplan Cell Density Map engine.
  *
  * Computes real spatial std-cell utilization directly from loaded `DAFPCELL`
- * high-res coverage rasters (falling back cleanly to coarse `scene.density_grid`
- * when no cell pack is present) and renders crisp per-bin thermal tiles without blur.
+ * high-res coverage rasters using an exact sliding-window integral image masked
+ * strictly to occupied std-cell pixels (preserving the true cell footprint/outline
+ * with smooth thermal coloring and zero bleed into empty space), falling back
+ * cleanly to `scene.density_grid` when no cell pack is present.
  */
 
 import type { FloorplanScene } from './floorplanApi'
@@ -82,10 +84,10 @@ const CELL_DENSITY_STOPS: [number, number, number, number][] = [
   [1.0, 220, 38, 38],   // red
 ]
 
-function mapValueToRgba(v: number): [number, number, number, number] {
+function mapGridValueToRgba(v: number): [number, number, number, number] {
   if (v < 0.03) return [0, 0, 0, 0]
   const [r, g, b] = sampleRamp(v, CELL_DENSITY_STOPS)
-  const a = Math.round((0.24 + Math.pow(Math.min(1, v), 0.72) * 0.56) * 255)
+  const a = Math.round((0.28 + Math.pow(Math.min(1, v), 0.7) * 0.56) * 255)
   return [r, g, b, a]
 }
 
@@ -100,7 +102,7 @@ export function computeDensityMap(
   const dw = Math.max(1, x1 - x0)
   const dh = Math.max(1, y1 - y0)
 
-  // Aspect-ratio matched square bins (~60 bins on longer axis, ~15-25µm window)
+  // Aspect-ratio matched square measurement windows (~60 windows on longer axis, ~15-25µm)
   const targetLong = 60
   const cols = dw >= dh ? targetLong : Math.max(24, Math.round((dw / dh) * targetLong))
   const rows = dh > dw ? targetLong : Math.max(24, Math.round((dh / dw) * targetLong))
@@ -108,22 +110,30 @@ export function computeDensityMap(
   const binUmH = dh / rows
   const totalBins = cols * rows
 
-  // 1. Build exact physical std-cell utilization grid [0..1] without spatial blurring
+  // 1. Build exact physical std-cell utilization grid [0..1] for KPIs & hover readout
   const cellUtil = new Float32Array(totalBins)
   let source: 'cell_pack' | 'density_grid' = 'density_grid'
 
+  let rasterSum: Float32Array | null = null
+  let rw = 0
+  let rh = 0
+  let pDieX0 = x0
+  let pDieY0 = y0
+  let pDieW = dw
+  let pDieH = dh
+
   if (cellPackStore && allCellNodeIds.length > 0) {
     const idx = cellPackStore.index
-    const [rw, rh] = idx.coverage.raster
+    ;[rw, rh] = idx.coverage.raster
     const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
     const invDbu = 1 / idx.dbu
-    const pDieX0 = dx0 * invDbu
-    const pDieY0 = dy0 * invDbu
-    const pDieW = Math.max(1e-6, (dx1 - dx0) * invDbu)
-    const pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
+    pDieX0 = dx0 * invDbu
+    pDieY0 = dy0 * invDbu
+    pDieW = Math.max(1e-6, (dx1 - dx0) * invDbu)
+    pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
 
-    // Sum all disjoint node coverage rasters directly into a full-raster Float32 buffer first (exact physical area!)
-    const rasterSum = new Float32Array(rw * rh)
+    // Sum all disjoint node coverage rasters directly into a full-raster Float32 buffer (exact physical footprint!)
+    const buf = new Float32Array(rw * rh)
     let anyCov = false
     for (const nid of allCellNodeIds) {
       const cov = cellPackStore.getCoverage(nid)
@@ -138,13 +148,14 @@ export function computeDensityMap(
           const gx = cov.bx + px
           if (gx < 0 || gx >= rw) continue
           const v = cov.data[srcRow + px]
-          if (v > 0) rasterSum[dstRow + gx] += v / 255
+          if (v > 0) buf[dstRow + gx] += v / 255
         }
       }
     }
 
     if (anyCov) {
       source = 'cell_pack'
+      rasterSum = buf
       const binCounts = new Uint32Array(totalBins)
       for (let ry = 0; ry < rh; ry++) {
         const wy = pDieY0 + ((ry + 0.5) / rh) * pDieH
@@ -157,7 +168,7 @@ export function computeDensityMap(
           const bx = Math.floor(((wx - x0) / dw) * cols)
           if (bx < 0 || bx >= cols) continue
           const bi = bRow + bx
-          cellUtil[bi] += Math.min(1.15, rasterSum[rRow + rx])
+          cellUtil[bi] += Math.min(1.15, buf[rRow + rx])
           binCounts[bi] += 1
         }
       }
@@ -167,8 +178,13 @@ export function computeDensityMap(
     }
   }
 
-  // Fallback to scene.density_grid using exact nearest-bin lookup (never bleeds into empty cells)
-  if (source === 'density_grid' && scene.density_grid_size > 0 && scene.density_grid.length === scene.density_grid_size * scene.density_grid_size) {
+  // Fallback to scene.density_grid when cell pack coverage is unavailable
+  const hasCoarseGrid =
+    source === 'density_grid' &&
+    scene.density_grid_size > 0 &&
+    scene.density_grid.length === scene.density_grid_size * scene.density_grid_size
+
+  if (hasCoarseGrid) {
     const g = scene.density_grid_size
     for (let by = 0; by < rows; by++) {
       const gy = Math.max(0, Math.min(g - 1, Math.floor(((by + 0.5) / rows) * g)))
@@ -180,7 +196,7 @@ export function computeDensityMap(
     }
   }
 
-  // 2. Compute real summary KPIs directly from unblurred per-bin utilization
+  // 2. Compute real summary KPIs directly from per-window utilization
   let peak = 0
   let sumActive = 0
   let activeCount = 0
@@ -195,26 +211,139 @@ export function computeDensityMap(
     if (v >= 0.85) hotspotBins += 1
   }
 
-  // 3. Render crisp per-bin RGBA tiles without bilinear smoothing so empty bins remain completely transparent
-  const cellPx = 8
-  const outW = cols * cellPx
-  const outH = rows * cellPx
+  // 3. Render smooth continuous thermal map strictly masked to real occupied cell footprint (zero blur spill)
   const canvas = document.createElement('canvas')
-  canvas.width = outW
-  canvas.height = outH
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return null
-  ctx.imageSmoothingEnabled = false
-
-  for (let by = 0; by < rows; by++) {
-    const py = (rows - 1 - by) * cellPx
-    const srcRow = by * cols
-    for (let bx = 0; bx < cols; bx++) {
-      const [r, g, b, a] = mapValueToRgba(cellUtil[srcRow + bx])
-      if (a <= 0) continue
-      ctx.fillStyle = `rgba(${r},${g},${b},${(a / 255).toFixed(3)})`
-      ctx.fillRect(bx * cellPx, py, cellPx, cellPx)
+  if (rasterSum && rw > 0 && rh > 0) {
+    // High-res sliding-window integral image over exact std-cell coverage:
+    // - smooth continuous thermal gradient (no blocky bin squares)
+    // - strictly painted ONLY on pixels where std-cells actually exist (preserves true cell contour)
+    const satW = rw + 1
+    const sat = new Float64Array(satW * (rh + 1))
+    for (let ry = 0; ry < rh; ry++) {
+      let rowAcc = 0
+      const srcRow = ry * rw
+      const curSatRow = (ry + 1) * satW
+      const prevSatRow = ry * satW
+      for (let rx = 0; rx < rw; rx++) {
+        rowAcc += Math.min(1.0, rasterSum[srcRow + rx])
+        sat[curSatRow + rx + 1] = sat[prevSatRow + rx + 1] + rowAcc
+      }
     }
+
+    const winPxW = Math.max(3, Math.round((binUmW / pDieW) * rw))
+    const winPxH = Math.max(3, Math.round((binUmH / pDieH) * rh))
+    const halfW = Math.floor(winPxW / 2)
+    const halfH = Math.floor(winPxH / 2)
+
+    const maxOutLong = 1024
+    const scale = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
+    const outW = Math.max(1, Math.round(rw * scale))
+    const outH = Math.max(1, Math.round(rh * scale))
+    canvas.width = outW
+    canvas.height = outH
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    const img = ctx.createImageData(outW, outH)
+    const data = img.data
+
+    const invOutW = dw / outW
+    const invOutH = dh / outH
+    const invPDieW = rw / pDieW
+    const invPDieH = rh / pDieH
+
+    for (let oy = 0; oy < outH; oy++) {
+      const wy = y0 + (outH - 0.5 - oy) * invOutH
+      const ry = Math.floor((wy - pDieY0) * invPDieH)
+      if (ry < 0 || ry >= rh) continue
+      const rRow = ry * rw
+      const sy0 = Math.max(0, ry - halfH)
+      const sy1 = Math.min(rh - 1, ry + halfH)
+      const satRow0 = sy0 * satW
+      const satRow1 = (sy1 + 1) * satW
+      const winH = sy1 - sy0 + 1
+      const dstRow = oy * outW
+
+      for (let ox = 0; ox < outW; ox++) {
+        const wx = x0 + (ox + 0.5) * invOutW
+        const rx = Math.floor((wx - pDieX0) * invPDieW)
+        if (rx < 0 || rx >= rw) continue
+        const cov = rasterSum[rRow + rx]
+        if (cov <= 0.015) continue
+
+        const sx0 = Math.max(0, rx - halfW)
+        const sx1 = Math.min(rw - 1, rx + halfW)
+        const area = (sx1 - sx0 + 1) * winH
+        const sum = sat[satRow1 + sx1 + 1] - sat[satRow0 + sx1 + 1] - sat[satRow1 + sx0] + sat[satRow0 + sx0]
+        const localUtil = Math.min(1.0, sum / area)
+
+        const [r, g, b] = sampleRamp(localUtil, CELL_DENSITY_STOPS)
+        const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
+        const alpha = Math.round(cellCov * (0.76 + 0.22 * Math.pow(localUtil, 0.55)) * 255)
+        const o = (dstRow + ox) * 4
+        data[o] = r
+        data[o + 1] = g
+        data[o + 2] = b
+        data[o + 3] = alpha
+      }
+    }
+    ctx.putImageData(img, 0, 0)
+  } else if (hasCoarseGrid) {
+    // Fallback without cell pack: smooth thermal interpolation strictly gated to non-empty density_grid cells
+    const g = scene.density_grid_size
+    const outW = cols * 4
+    const outH = rows * 4
+    canvas.width = outW
+    canvas.height = outH
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    const img = ctx.createImageData(outW, outH)
+    const data = img.data
+
+    for (let oy = 0; oy < outH; oy++) {
+      const fy = ((outH - 0.5 - oy) / outH) * g - 0.5
+      const nearY = Math.max(0, Math.min(g - 1, Math.floor(((outH - 0.5 - oy) / outH) * g)))
+      const yA = Math.max(0, Math.min(g - 1, Math.floor(fy)))
+      const yB = Math.max(0, Math.min(g - 1, yA + 1))
+      const ty = Math.max(0, Math.min(1, fy - yA))
+      const dstRow = oy * outW
+
+      for (let ox = 0; ox < outW; ox++) {
+        const nearX = Math.max(0, Math.min(g - 1, Math.floor(((ox + 0.5) / outW) * g)))
+        const nearVal = (Number(scene.density_grid[nearY * g + nearX]) || 0) / 100
+        if (nearVal < 0.03) continue
+
+        const fx = ((ox + 0.5) / outW) * g - 0.5
+        const xA = Math.max(0, Math.min(g - 1, Math.floor(fx)))
+        const xB = Math.max(0, Math.min(g - 1, xA + 1))
+        const tx = Math.max(0, Math.min(1, fx - xA))
+
+        const samples: [number, number][] = [
+          [(Number(scene.density_grid[yA * g + xA]) || 0) / 100, (1 - tx) * (1 - ty)],
+          [(Number(scene.density_grid[yA * g + xB]) || 0) / 100, tx * (1 - ty)],
+          [(Number(scene.density_grid[yB * g + xA]) || 0) / 100, (1 - tx) * ty],
+          [(Number(scene.density_grid[yB * g + xB]) || 0) / 100, tx * ty],
+        ]
+        let wSum = 0
+        let vSum = 0
+        for (const [sv, w] of samples) {
+          if (sv >= 0.03) {
+            vSum += sv * w
+            wSum += w
+          }
+        }
+        const v = wSum > 0 ? Math.max(0, Math.min(1, vSum / wSum)) : nearVal
+        const [r, gCol, b, a] = mapGridValueToRgba(v)
+        if (a <= 0) continue
+        const o = (dstRow + ox) * 4
+        data[o] = r
+        data[o + 1] = gCol
+        data[o + 2] = b
+        data[o + 3] = a
+      }
+    }
+    ctx.putImageData(img, 0, 0)
+  } else {
+    return null
   }
 
   return {
