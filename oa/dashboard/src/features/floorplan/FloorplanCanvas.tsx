@@ -112,7 +112,7 @@ import {
 } from './rulerGeometry'
 
 export type CanvasTool = 'inspect' | 'ruler' | 'pin' | 'sandbox'
-export type CanvasLayerKey = 'cellOutline' | 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay'
+export type CanvasLayerKey = 'cellOutline' | 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'pinLabels' | 'datapaths' | 'reviewPins' | 'diffOverlay'
 
 export interface CanvasViewState {
   layers: Record<CanvasLayerKey, boolean>
@@ -235,6 +235,7 @@ const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
   notches: true,
   labels: true,
   pins: true,
+  pinLabels: false,
   datapaths: false,
   reviewPins: false,
   diffOverlay: false,
@@ -252,6 +253,7 @@ const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
   { key: 'halo', label: 'Halo · Blockage' },
   { key: 'bounds', label: 'Floorplan Bounds' },
   { key: 'pins', label: 'IO Pin' },
+  { key: 'pinLabels', label: 'IO Pin 이름 라벨' },
   { key: 'datapaths', label: 'Data-path' },
   { key: 'reviewPins', label: '리뷰 핀' },
 ]
@@ -329,15 +331,27 @@ function scrollOffset(el: HTMLElement) {
 
 const PIN_MARKER_HALF = 6.5
 const PIN_MARKER_SIZE = PIN_MARKER_HALF * 2
-/** Minimum zoom required before IO port name labels are shown. */
-const PIN_LABEL_MIN_ZOOM = 4
 /** Target world-space dyadic cell width (in screen px) for overlapping IO pin deduplication. */
 const PIN_DEDUP_CELL_PX = 5.5
-/** Safety cap on simultaneous port name labels (primarily for interior-pin layouts). */
+/** Safety cap on simultaneous port name labels when the IO Pin label layer is enabled. */
 const PIN_LABEL_MAX_COUNT = 200
+/** Maximum representative port names stored per zoomed-out IO pin cluster for hover inspection. */
+const PIN_CLUSTER_SAMPLE_LIMIT = 6
 
 const PIN_SIDE_ORDER: Record<string, number> = { L: 0, T: 1, R: 2, B: 3 }
 const PIN_DIR_ORDER: Record<string, number> = { I: 0, O: 1, IO: 2, F: 3 }
+const PIN_SIDE_LABEL: Record<PinMarker['side'], string> = {
+  L: '왼쪽 (L)',
+  R: '오른쪽 (R)',
+  T: '상단 (T)',
+  B: '하단 (B)',
+}
+const PIN_DIRECTION_KR: Record<PinMarker['direction'], string> = {
+  INPUT: '입력',
+  OUTPUT: '출력',
+  INOUT: '양방향',
+  FEEDTHRU: '관통',
+}
 
 const PIN_MARKER_GLYPHS = {
   input: { label: 'I', path: 'M-2-3.2H2M0-3.2V3.2M-2 3.2H2' },
@@ -368,6 +382,7 @@ interface VisiblePinEntry {
   marker: ResolvedPinMarker
   clusterCount: number
   sampleNames: string[]
+  clusterLayers: string[]
   showLabel: boolean
 }
 
@@ -399,6 +414,13 @@ function LayerSwatch({ layer }: { layer: LayerKey }) {
         <>
           <rect x="2.5" y="2.5" width="11" height="11" rx="1.25" className="sw-pin-box" />
           <path d="M6.2 5.2h3.6M8 5.2v5.6M6.2 10.8h3.6" className="sw-pin-glyph" />
+        </>
+      )}
+      {layer === 'pinLabels' && (
+        <>
+          <rect x="1.5" y="4" width="6.5" height="8" rx="1" className="sw-pin-box" />
+          <path d="M3.7 6.2h2.1M4.75 6.2v3.6M3.7 9.8h2.1" className="sw-pin-glyph" />
+          <path d="M10 6h4.5M10 10h3.5" />
         </>
       )}
       {layer === 'datapaths' && <path d="M2 12 7 6l3 3 4-5" className="sw-line" />}
@@ -671,6 +693,7 @@ export function FloorplanCanvas({
   }
   const [stageHeight, setStageHeight] = useState(560)
   const [hoveredName, setHoveredName] = useState('')
+  const [hoveredPinId, setHoveredPinId] = useState<number | null>(null)
   const [sinkTipPos, setSinkTipPos] = useState<{ x: number; y: number } | null>(null)
   const [densityMapState, setDensityMap] = useState<DensityMapMode>('off')
   const [layersState, setLayers] = useState<Record<LayerKey, boolean>>({
@@ -681,6 +704,7 @@ export function FloorplanCanvas({
     notches: true,
     labels: false,
     pins: true,
+    pinLabels: false,
     datapaths: true,
     reviewPins: true,
     diffOverlay: true,
@@ -740,6 +764,9 @@ export function FloorplanCanvas({
       setChopBox(null)
       setChopHover(null)
       setRulerSnapPreview(null)
+    } else {
+      setHoveredName('')
+      setHoveredPinId(null)
     }
   }, [tool])
 
@@ -2012,6 +2039,7 @@ export function FloorplanCanvas({
       .fp-macro-name{font-family:monospace;font-size:11.5px;font-weight:600;fill:var(--ink);}
       .fp-macro-master{font-family:monospace;font-size:10.5px;fill:var(--text-muted);}
       .fp-io-pin{color:var(--fp-pin-io);} .fp-io-pin.dir-input{color:var(--fp-pin-in);} .fp-io-pin.dir-output{color:var(--fp-pin-out);}
+      .fp-io-pin .fp-pin-hit{fill:transparent;stroke:none;}
       .fp-io-pin .fp-pin-box{fill:var(--fp-die);stroke:currentColor;stroke-width:1.3;}
       .fp-io-pin .fp-pin-glyph{fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;}
       .fp-io-pin.dir-inout .fp-pin-glyph{stroke-width:1.15;}
@@ -2415,6 +2443,7 @@ export function FloorplanCanvas({
         if (next.groupPillOffsets !== undefined) setGroupPillOffsets(nextPillOffsets)
         if (next.groupFlowArcOffsets !== undefined) setGroupFlowArcOffsets(nextArcOffsets)
         setHoveredName('')
+        setHoveredPinId(null)
         setHoveredModule('')
         releaseViewSyncSuppression(gen)
       },
@@ -2666,7 +2695,7 @@ export function FloorplanCanvas({
     // monotonically by (cell, direction) without index-shift flickering or dropping isolated edge clusters.
     const rawCellUm = Math.max(k * PIN_DEDUP_CELL_PX, 1e-4)
     const cellUm = Math.pow(2, Math.floor(Math.log2(rawCellUm)))
-    const allowLabels = view.zoom >= PIN_LABEL_MIN_ZOOM
+    const allowLabels = Boolean(layers.pins && layers.pinLabels)
     const labelStepX = allowLabels ? Math.pow(2, Math.ceil(Math.log2(Math.max(k * 72, 1e-4)))) : 0
     const labelStepY = allowLabels ? Math.pow(2, Math.ceil(Math.log2(Math.max(k * 14, 1e-4)))) : 0
 
@@ -2695,7 +2724,10 @@ export function FloorplanCanvas({
       const existing = cellMap.get(key)
       if (existing) {
         existing.clusterCount += 1
-        if (existing.sampleNames.length < 3) existing.sampleNames.push(p.name)
+        if (existing.sampleNames.length < PIN_CLUSTER_SAMPLE_LIMIT) existing.sampleNames.push(p.name)
+        if (p.layer && existing.clusterLayers.length < 4 && !existing.clusterLayers.includes(p.layer)) {
+          existing.clusterLayers.push(p.layer)
+        }
       } else {
         const next: VisiblePinEntry = {
           id: entry.id,
@@ -2703,6 +2735,7 @@ export function FloorplanCanvas({
           marker: entry.marker,
           clusterCount: 1,
           sampleNames: [p.name],
+          clusterLayers: p.layer ? [p.layer] : [],
           showLabel: false,
         }
         cellMap.set(key, next)
@@ -2743,7 +2776,7 @@ export function FloorplanCanvas({
       const p = item.pin
       return p.x >= renderMinX && p.x <= renderMaxX && p.y >= renderMinY && p.y <= renderMaxY
     })
-  }, [layers.pins, indexedPins, vbX, vbY, vbW, vbH, k, view.zoom])
+  }, [layers.pins, layers.pinLabels, indexedPins, vbX, vbY, vbW, vbH, k])
 
   const activeTargets = useMemo(() => {
     const names = selectedSet.size ? [...selectedSet] : (selectedInst ? [selectedInst] : [])
@@ -2884,6 +2917,8 @@ export function FloorplanCanvas({
   }
 
   function onCanvasMouseDown(e: MouseEvent<SVGSVGElement>) {
+    if (hoveredPinId !== null) setHoveredPinId(null)
+    if (hoveredName) setHoveredName('')
     if (e.button === 0 || e.button === 1) {
       stageRef.current?.focus({ preventScroll: true })
     }
@@ -3051,7 +3086,7 @@ export function FloorplanCanvas({
         }
         return
       }
-      if (ctsActive && ctsPackStore && ctsView?.showSinks && tool === 'inspect' && !hoveredName) {
+      if (ctsActive && ctsPackStore && ctsView?.showSinks && tool === 'inspect' && !hoveredName && hoveredPinId === null) {
         const hit = ctsPackStore.findNearestSink(ux, uy, Math.max(8, 12 * k), ctsView, ctsSubtreeNodeIds)
         if (hit !== ctsHoveredSinkIdx) onCtsHoverSink?.(hit)
         if (hit !== null && stageRef.current) {
@@ -3554,13 +3589,27 @@ export function FloorplanCanvas({
       if (hoveredName) setHoveredName('')
       return
     }
+    if (hoveredPinId !== null) setHoveredPinId(null)
     if (hoveredName !== macro.inst_name) setHoveredName(macro.inst_name)
     else placePopover()
   }
 
+  function onPinHover(e: MouseEvent<SVGGElement>, pinEntry: VisiblePinEntry) {
+    pointerRef.current = { x: e.clientX, y: e.clientY }
+    if (dragRef.current || flowDragRef.current || tool === 'ruler') {
+      if (hoveredPinId !== null) setHoveredPinId(null)
+      return
+    }
+    if (hoveredName) setHoveredName('')
+    if (hoveredPinId !== pinEntry.id) setHoveredPinId(pinEntry.id)
+    else placePopover()
+  }
+
+  const hoveredPin = hoveredPinId !== null ? visiblePins.find(item => item.id === hoveredPinId) : undefined
+
   useLayoutEffect(() => {
-    if (hoveredName) placePopover()
-  }, [hoveredName])
+    if (hoveredName || hoveredPin) placePopover()
+  }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount])
 
   function downloadClientExport(format: 'innovus' | 'icc2' | 'csv') {
     const content = generateClientTcl(scene, overrides, format, proposalTitle || 'Designer_Draft', onlyChangedTcl)
@@ -3740,7 +3789,18 @@ export function FloorplanCanvas({
                   key={item.key}
                   className="fp-layer-option"
                   checked={layers[item.key]}
-                  onCheckedChange={checked => setLayers(prev => ({ ...prev, [item.key]: checked === true }))}
+                  onCheckedChange={checked => {
+                    const on = checked === true
+                    setLayers(prev => {
+                      if (item.key === 'pinLabels' && on && !prev.pins) {
+                        return { ...prev, pins: true, pinLabels: true }
+                      }
+                      if (item.key === 'pins' && !on && prev.pinLabels) {
+                        return { ...prev, pins: false, pinLabels: false }
+                      }
+                      return { ...prev, [item.key]: on }
+                    })
+                  }}
                   onSelect={e => e.preventDefault()}
                 >
                   <LayerSwatch layer={item.key} />
@@ -4091,6 +4151,7 @@ export function FloorplanCanvas({
           onMouseLeave={e => {
             if (dragRef.current?.kind !== 'ruler-draw') stopDrag(e.clientX, e.clientY, e.altKey)
             setHoveredName('')
+            setHoveredPinId(null)
             setRulerSnapPreview(null)
             setChopHover(null)
             setSinkTipPos(null)
@@ -4567,11 +4628,13 @@ export function FloorplanCanvas({
             <line key={gi} y1={-g.line} y2={-g.line} x1={g.span[0] - px(16)} x2={g.span[1] + px(16)} className={`fp-guide is-${g.kind}`} strokeWidth={px(1)} strokeDasharray={g.kind === 'abut' ? `${px(4)} ${px(3)}` : undefined} pointerEvents="none" />
           )))}
 
-          {/* IO pins (Fusion Compiler square [I]/[O]/[IO] markers, dyadic spatial LOD + zoom-scaled markers + zoom-in labels) */}
+          {/* IO pins (Fusion Compiler square [I]/[O]/[IO] markers, dyadic spatial LOD + zoom-scaled markers + opt-in label layer + hover popover) */}
           {layers.pins && visiblePins.map(item => {
             const p = item.pin
             const marker = item.marker
             const markerHalfPx = PIN_MARKER_HALF * pinMarkerScale
+            const hitHalf = Math.max(markerHalfPx + 2.5, 6.5)
+            const isPinHovered = !isOffscreenCapture && hoveredPin?.id === item.id
             const label = p.side === 'R'
               ? { x: -(markerHalfPx + 4.5), y: 3.5, a: 'end' as const }
               : p.side === 'B'
@@ -4580,27 +4643,34 @@ export function FloorplanCanvas({
                   ? { x: 0, y: markerHalfPx + 11.5, a: 'middle' as const }
                   : { x: markerHalfPx + 4.5, y: 3.5, a: 'start' as const }
             const markerTransform = pinMarkerScale < 0.999 ? `scale(${pinMarkerScale.toFixed(4)})` : undefined
-            const pinTitle = item.clusterCount === 1
-              ? `${p.name} (${p.direction}) @ (${p.x}, ${p.y})`
-              : item.clusterCount <= 3
-                ? `${item.sampleNames.join(', ')} (${p.direction}) @ (${p.x}, ${p.y})`
-                : `${p.name} 외 ${item.clusterCount - 1}개 (${p.direction}) @ (${p.x}, ${p.y}) — 확대하면 개별 포트 표시`
             return (
               <g
                 key={item.id}
                 transform={screen(p.x, -p.y)}
-                className={`fp-io-pin ${marker.dirClass}`}
+                className={`fp-io-pin ${marker.dirClass}${isPinHovered ? ' is-hovered' : ''}`}
                 data-pin-glyph={marker.label}
+                data-pin-name={p.name}
                 data-pin-scale={pinMarkerScale.toFixed(3)}
+                onMouseEnter={isOffscreenCapture ? undefined : e => onPinHover(e, item)}
+                onMouseMove={isOffscreenCapture ? undefined : e => onPinHover(e, item)}
+                onMouseLeave={isOffscreenCapture ? undefined : () => setHoveredPinId(prev => (prev === item.id ? null : prev))}
               >
-                <g transform={markerTransform}>
+                <rect
+                  x={-hitHalf}
+                  y={-hitHalf}
+                  width={hitHalf * 2}
+                  height={hitHalf * 2}
+                  fill="transparent"
+                  stroke="none"
+                  className="fp-pin-hit"
+                />
+                <g transform={markerTransform} pointerEvents="none">
                   <rect x={-PIN_MARKER_HALF} y={-PIN_MARKER_HALF} width={PIN_MARKER_SIZE} height={PIN_MARKER_SIZE} rx={1.25} className="fp-pin-box" />
                   <path d={marker.path} className="fp-pin-glyph" />
                 </g>
                 {item.showLabel && (
-                  <text x={label.x} y={label.y} textAnchor={label.a} className="fp-pin-label">{p.name}</text>
+                  <text x={label.x} y={label.y} textAnchor={label.a} className="fp-pin-label" pointerEvents="none">{p.name}</text>
                 )}
-                <title>{pinTitle}</title>
               </g>
             )
           })}
@@ -5375,7 +5445,7 @@ export function FloorplanCanvas({
           <button type="button" title="화면 맞춤" aria-label="화면 맞춤" onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}><Scan size={14} /></button>
         </div>
 
-        {!hovered && ctsActive && hoveredSinkRec && sinkTipPos && (
+        {!hovered && !hoveredPin && ctsActive && hoveredSinkRec && sinkTipPos && (
           <div
             className="fp-macro-popover fp-sink-popover"
             role="tooltip"
@@ -5429,6 +5499,53 @@ export function FloorplanCanvas({
                   <span key={key}>{key}=<b>{String(value)}</b></span>
                 ))}
               </div>
+            )}
+          </div>
+        )}
+
+        {!hovered && hoveredPin && (
+          <div ref={popoverRef} className="fp-macro-popover fp-pin-popover" role="tooltip">
+            <div className="fp-pop-head">
+              <span className={`fp-pin-dir-tag ${hoveredPin.marker.dirClass}`}>
+                <i className="fp-pin-dir-glyph" aria-hidden="true"><b>{hoveredPin.marker.label}</b></i>
+                {hoveredPin.pin.direction}
+              </span>
+              {hoveredPin.clusterCount > 1 && (
+                <span className="fp-pop-flag is-pin-cluster">{hoveredPin.clusterCount}개 포트</span>
+              )}
+            </div>
+            <div className="fp-pop-name">
+              {hoveredPin.pin.name}
+              {hoveredPin.clusterCount > 1 && (
+                <span className="fp-pop-dim"> 외 {hoveredPin.clusterCount - 1}개</span>
+              )}
+            </div>
+            <dl className="fp-pop-grid">
+              <dt>방향</dt>
+              <dd>{PIN_DIRECTION_KR[hoveredPin.pin.direction] || hoveredPin.pin.direction} <span className="fp-pop-dim">/ {hoveredPin.pin.direction}</span></dd>
+              <dt>좌표</dt>
+              <dd>{formatUm(hoveredPin.pin.x)}, {formatUm(hoveredPin.pin.y)} µm</dd>
+              <dt>위치</dt>
+              <dd>{PIN_SIDE_LABEL[hoveredPin.pin.side] || hoveredPin.pin.side}</dd>
+              {hoveredPin.clusterCount === 1 && hoveredPin.pin.layer && (
+                <><dt>레이어</dt><dd>{hoveredPin.pin.layer}</dd></>
+              )}
+              {hoveredPin.clusterCount > 1 && hoveredPin.clusterLayers.length > 0 && (
+                <><dt>레이어</dt><dd>{hoveredPin.clusterLayers.join(', ')}</dd></>
+              )}
+            </dl>
+            {hoveredPin.clusterCount > 1 && (
+              <>
+                <div className="fp-pin-pop-list">
+                  {hoveredPin.sampleNames.map(name => (
+                    <span key={name}>{name}</span>
+                  ))}
+                  {hoveredPin.clusterCount > hoveredPin.sampleNames.length && (
+                    <span className="is-more">+{hoveredPin.clusterCount - hoveredPin.sampleNames.length}개 더</span>
+                  )}
+                </div>
+                <small className="fp-sink-pop-hint">확대하면 개별 IO 포트를 확인할 수 있습니다</small>
+              </>
             )}
           </div>
         )}

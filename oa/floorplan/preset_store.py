@@ -36,6 +36,7 @@ ALLOWED_LAYER_KEYS = frozenset({
     "notches",
     "labels",
     "pins",
+    "pinLabels",
     "datapaths",
     "reviewPins",
     "diffOverlay",

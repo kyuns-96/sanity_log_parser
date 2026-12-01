@@ -194,7 +194,7 @@ export interface ChecklistViewConfig {
   id: string
   caption: string
   colorBy: ColorBy | 'memgroup'
-  layers: Partial<Record<'density' | 'cellOutline' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
+  layers: Partial<Record<'density' | 'cellOutline' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'pinLabels' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
   densityMap?: DensityMapMode
   moduleLayers: { path: string; color: string; groupId?: string; groupName?: string; isMacro?: boolean; matchPattern?: string }[]
   groupRules?: DataChainGroupRule[]
