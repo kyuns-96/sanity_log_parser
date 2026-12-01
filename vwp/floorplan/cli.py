@@ -104,6 +104,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--def", dest="def_path", type=Path, help="Local DEF or .def.gz path (parsed locally, NEVER uploaded)")
     p.add_argument("--lef", dest="lef_paths", nargs="*", type=Path, default=[], help="Local LEF or .lef.gz paths for macro sizes (parsed locally, NEVER uploaded)")
     p.add_argument("--bist-map", dest="bist_map", type=Path, help="Optional JSON or CSV mapping SRAM instances to BIST groups")
+    p.add_argument("--auto-bist", dest="auto_bist", action=argparse.BooleanOptionalAction, default=True,
+                   help="Auto-detect Tessent MBIST groups (*_rtl_tessent_mbist_c<N>_controller_inst fanout -> SRAM) locally from DEF/LEF (default: enabled)")
     p.add_argument("--use-corporate-bist", action="store_true", help="Invoke vwp.integration.corporate_floorplan.extract_bist_groups")
     p.add_argument("--use-corporate-classifier", action="store_true", help="Require vwp.integration.corporate_floorplan.create_macro_classifier()")
     p.add_argument("--use-corporate-cell-classifier", action="store_true", help="Require vwp.integration.corporate_floorplan.create_cell_classifier()")
@@ -339,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
             workers=args.workers,
             include_cell_pack=want_cell_pack,
             cell_hier_depth=args.cell_hier_depth,
+            auto_detect_bist=args.auto_bist,
         )
         if args.use_corporate_bist:
             sram_list = [

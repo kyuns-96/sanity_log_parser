@@ -60,6 +60,7 @@ Synopsys **ICC2 / Fusion Compiler** 및 Cadence **Innovus (CCOpt)** 런 디렉�
 ## 3. 사내 BIST 매핑 어댑터 연결 지점 (기존 호환 유지)
 
 - 파일 위치: `vwp/integration/corporate_floorplan.py:extract_bist_groups()` 및 `vwp/integration/company_floorplan/`
+- 기본 내장 Tessent MBIST 자동 추출(VWP 로컬 전용, `--auto-bist` 기본 활성 / `--no-auto-bist`로 비활성화): `COMPONENTS`에 `.*_rtl_tessent_mbist_c<N>_controller_inst` controller 셀이 존재할 때 LEF `PIN DIRECTION`과 DEF `NETS`의 조합회로 방향성 fanout(FF/Latch·Hard Macro에서 중단)을 로컬 추적해 도달하는 `kind == "sram"` 매크로에 `MBIST_C<N>` 그룹과 controller 모듈 경로(leaf FF명 제외)를 자동 부여합니다. 동일 `<N>`의 서로 다른 prefix가 공존하면 prefix로 분리하며, `--bist-map` · `enrich_macro_instance` · `--use-corporate-bist`가 지정한 값이 우선합니다.
 - `FloorplanMacroClassifier.enrich_macro_instance`에서 `bist_group`/`bist_controller`를 직접 채우거나, 기존처럼 `extract_bist_groups` (`--use-corporate-bist`) 또는 `--bist-map <bist.json|bist.csv>`를 사용할 수 있습니다.
 - 반환 형식:
   ```python
