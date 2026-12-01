@@ -296,6 +296,24 @@ function scrollOffset(el: HTMLElement) {
   return total
 }
 
+const PIN_MARKER_HALF = 6.5
+const PIN_MARKER_SIZE = PIN_MARKER_HALF * 2
+
+const PIN_MARKER_GLYPHS = {
+  input: { label: 'I', path: 'M-2-3.2H2M0-3.2V3.2M-2 3.2H2' },
+  output: { label: 'O', path: 'M-2.35-1.2A2.35 2 0 0 1 2.35-1.2V1.2A2.35 2 0 0 1-2.35 1.2Z' },
+  inout: { label: 'IO', path: 'M-4.05-2.9H-2.25M-3.15-2.9V2.9M-4.05 2.9H-2.25M-0.15-1A2.05 1.9 0 0 1 3.95-1V1A2.05 1.9 0 0 1-0.15 1Z' },
+  feedthru: { label: 'F', path: 'M2.1-3.2H-2V3.2M-2 0H1.4' },
+} as const
+
+function resolvePinMarker(direction?: string) {
+  const dir = String(direction || '').trim().toUpperCase()
+  if (dir === 'INPUT' || dir === 'IN') return { dirClass: 'dir-input', ...PIN_MARKER_GLYPHS.input }
+  if (dir === 'OUTPUT' || dir === 'OUT') return { dirClass: 'dir-output', ...PIN_MARKER_GLYPHS.output }
+  if (dir === 'FEEDTHRU') return { dirClass: 'dir-feedthru', ...PIN_MARKER_GLYPHS.feedthru }
+  return { dirClass: 'dir-inout', ...PIN_MARKER_GLYPHS.inout }
+}
+
 function LayerSwatch({ layer }: { layer: LayerKey }) {
   return (
     <svg className="fp-layer-swatch" viewBox="0 0 16 16" aria-hidden="true">
@@ -313,7 +331,12 @@ function LayerSwatch({ layer }: { layer: LayerKey }) {
       {layer === 'halo' && <><rect x="1.5" y="1.5" width="13" height="13" className="sw-dash" /><rect x="4.5" y="4.5" width="7" height="7" className="sw-box" /></>}
       {layer === 'bounds' && <rect x="2" y="2" width="12" height="12" rx="1.5" style={{ fill: '#7c3aed22', stroke: '#7c3aed', strokeWidth: 1.5 }} />}
       {layer === 'density' && <rect x="1.5" y="1.5" width="13" height="13" rx="2" className="sw-density" />}
-      {layer === 'pins' && <path d="M2 4.5 8 8l-6 3.5z" className="sw-fill" />}
+      {layer === 'pins' && (
+        <>
+          <rect x="2.5" y="2.5" width="11" height="11" rx="1.25" className="sw-pin-box" />
+          <path d="M6.2 5.2h3.6M8 5.2v5.6M6.2 10.8h3.6" className="sw-pin-glyph" />
+        </>
+      )}
       {layer === 'datapaths' && <path d="M2 12 7 6l3 3 4-5" className="sw-line" />}
       {layer === 'reviewPins' && <circle cx="8" cy="8" r="5" className="sw-fill" />}
       {layer === 'diffOverlay' && <><rect x="1.5" y="3.5" width="9" height="9" className="sw-dash" /><rect x="5.5" y="1.5" width="9" height="9" className="sw-box" /></>}
@@ -1887,7 +1910,10 @@ export function FloorplanCanvas({
       .fp-region-label{fill:var(--fp-region);} .fp-region-label.is-danger{fill:var(--fp-danger);} .fp-region-label.is-warn{fill:var(--fp-warn);}
       .fp-macro-name{font-family:monospace;font-size:11.5px;font-weight:600;fill:var(--ink);}
       .fp-macro-master{font-family:monospace;font-size:10.5px;fill:var(--text-muted);}
-      .fp-io-pin polygon{fill:var(--fp-pin-io);} .fp-io-pin.dir-input polygon{fill:var(--fp-pin-in);} .fp-io-pin.dir-output polygon{fill:var(--fp-pin-out);}
+      .fp-io-pin{color:var(--fp-pin-io);} .fp-io-pin.dir-input{color:var(--fp-pin-in);} .fp-io-pin.dir-output{color:var(--fp-pin-out);}
+      .fp-io-pin .fp-pin-box{fill:var(--fp-die);stroke:currentColor;stroke-width:1.3;}
+      .fp-io-pin .fp-pin-glyph{fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;}
+      .fp-io-pin.dir-inout .fp-pin-glyph{stroke-width:1.15;}
       .fp-pin-label,.fp-waypoint-label{fill:var(--text-secondary);}
       .fp-waypoint{fill:var(--fp-die);stroke-width:1.75;}
       .fp-review-pin path{stroke:var(--fp-die);stroke-width:1.5;} .fp-review-pin text{font-family:sans-serif;font-size:11px;font-weight:700;fill:var(--fp-die);}
@@ -4231,14 +4257,15 @@ export function FloorplanCanvas({
             <line key={gi} y1={-g.line} y2={-g.line} x1={g.span[0] - px(16)} x2={g.span[1] + px(16)} className={`fp-guide is-${g.kind}`} strokeWidth={px(1)} strokeDasharray={g.kind === 'abut' ? `${px(4)} ${px(3)}` : undefined} pointerEvents="none" />
           )))}
 
-          {/* IO pins (viewport-culled + zoom LOD labels) */}
+          {/* IO pins (Fusion Compiler square [I]/[O]/[IO] markers, viewport-culled + zoom LOD labels) */}
           {layers.pins && visiblePins.map((p, idx) => {
-            const tri = p.side === 'R' ? '0,-4.5 -7.5,0 0,4.5' : p.side === 'B' ? '-4.5,0 0,-7.5 4.5,0' : p.side === 'T' ? '-4.5,0 0,7.5 4.5,0' : '0,-4.5 7.5,0 0,4.5'
-            const label = p.side === 'R' ? { x: -11, y: 4, a: 'end' } : p.side === 'B' ? { x: 0, y: -12, a: 'middle' } : p.side === 'T' ? { x: 0, y: 19, a: 'middle' } : { x: 11, y: 4, a: 'start' }
+            const marker = resolvePinMarker(p.direction)
+            const label = p.side === 'R' ? { x: -11, y: 3.5, a: 'end' } : p.side === 'B' ? { x: 0, y: -11, a: 'middle' } : p.side === 'T' ? { x: 0, y: 18, a: 'middle' } : { x: 11, y: 3.5, a: 'start' }
             const showPinLabel = (layers.labels || lod === 'detail') && visiblePins.length <= 48
             return (
-              <g key={`${p.name}-${idx}`} transform={screen(p.x, -p.y)} className={`fp-io-pin dir-${String(p.direction || '').toLowerCase()}`}>
-                <polygon points={tri} />
+              <g key={`${p.name}-${idx}`} transform={screen(p.x, -p.y)} className={`fp-io-pin ${marker.dirClass}`} data-pin-glyph={marker.label}>
+                <rect x={-PIN_MARKER_HALF} y={-PIN_MARKER_HALF} width={PIN_MARKER_SIZE} height={PIN_MARKER_SIZE} rx={1.25} className="fp-pin-box" />
+                <path d={marker.path} className="fp-pin-glyph" />
                 {showPinLabel && (
                   <text x={label.x} y={label.y} textAnchor={label.a as 'start' | 'middle' | 'end'} className="fp-pin-label">{p.name}</text>
                 )}
