@@ -85,6 +85,7 @@ export type CtsRouteColorMode = 'metal' | 'depth' | 'clock' | 'trunk_leaf'
 export interface CtsViewState {
   enabled: boolean
   clockId: number | null // null = all clocks
+  clockName?: string | null // optional clock name for cross-project re-binding
   includeDerivedClocks?: boolean // default true: selecting a Master/parent clock includes all descendant generated clocks
   colorBy: CtsColorMode
   routeColorBy: CtsRouteColorMode
@@ -97,6 +98,7 @@ export interface CtsViewState {
   highlightNdrShield: boolean
   selectedDepth: number | null
   selectedBoundId: number | null
+  boundName?: string | null // optional bound name for cross-project re-binding
   selectedNodeId: number | null
   selectedSinkIdx: number | null
   latencyRangePs: [number, number] | null

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Share2, Terminal } from 'lucide-react'
+import { FolderInput, Share2, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useAtlas } from '@/features/atlas/atlasContext'
@@ -7,8 +7,19 @@ import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { FloorplanCanvas, type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState } from './FloorplanCanvas'
 import { FloorplanInspector } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
+import { ChecklistReuseDialog, type ChecklistReuseApplyPayload } from './ChecklistReuseDialog'
 import { CtsAnalyzerDock, type CtsDockTab } from './CtsAnalyzerDock'
 import { DENSITY_MAP_META } from './densityMap'
+import {
+  buildTargetDesignIndex,
+  createEmptyRebindReport,
+  extractGroupRulesFromLayers,
+  formatRebindSummary,
+  mergeChecklistTemplates,
+  rebindAhbSramList,
+  rebindViewConfigForTarget,
+  type RebindReport,
+} from './checklistReuse'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
 import {
@@ -43,8 +54,10 @@ export default function FloorplanReviewPage() {
   const [projectId, setProjectId] = useState(() => atlas.scope.projectId || projects[0]?.id || '')
   useEffect(() => {
     if (atlas.scope.projectId) setProjectId(atlas.scope.projectId)
-    else if (!projectId && projects[0]) setProjectId(projects[0].id)
-  }, [atlas.scope.projectId, projects, projectId])
+  }, [atlas.scope.projectId])
+  useEffect(() => {
+    if (!projectId && projects[0]) setProjectId(projects[0].id)
+  }, [projects, projectId])
 
   const project = projects.find(p => p.id === projectId)
   const areaProjectId = project?.area_id || ''
@@ -100,6 +113,7 @@ export default function FloorplanReviewPage() {
   const [activeCustomViewId, setActiveCustomViewId] = useState<string | null>(null)
   const [onlyChangedTcl, setOnlyChangedTcl] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
+  const [reuseOpen, setReuseOpen] = useState(false)
   const canvasHandleRef = useRef<CanvasHandle | null>(null)
   const suppressViewSyncRef = useRef(false)
 
@@ -210,6 +224,130 @@ export default function FloorplanReviewPage() {
       auth.request, atlas.demo, atlas.catalog, `/projects/${encodeURIComponent(workspace.project_id)}/checklist-template`, body,
     )
     setWorkspace(prev => prev ? { ...prev, checklist_template: saved } : prev)
+  }
+
+  async function handleApplyReusedSettings(payload: ChecklistReuseApplyPayload): Promise<RebindReport> {
+    if (!workspace) throw new Error('프로젝트 워크스페이스가 로드되지 않았습니다.')
+    const report = createEmptyRebindReport()
+    setError('')
+
+    // 1) Checklist template (TOP / Sub-block) merge or replace
+    if (payload.includeTemplate && payload.template) {
+      const curTop = workspace.checklist_template.top_items || []
+      const curSub = workspace.checklist_template.subblock_items || []
+      const srcTop = payload.template.top_items?.length ? payload.template.top_items : (payload.template.subblock_items || [])
+      const srcSub = payload.template.subblock_items?.length ? payload.template.subblock_items : (payload.template.top_items || [])
+
+      let nextTop = curTop
+      let nextSub = curSub
+      if (payload.templateScope === 'both' || activeIsTop) {
+        if (srcTop.length) {
+          const res = mergeChecklistTemplates(curTop, srcTop, payload.templateMode, activeIsTop ? checklistVerdicts : [])
+          nextTop = res.items
+          report.templateApplied = true
+          report.templateAdded += res.added
+          report.templateUpdated += res.updated
+          report.templateKept += res.kept
+        }
+      }
+      if (payload.templateScope === 'both' || !activeIsTop) {
+        if (srcSub.length) {
+          const res = mergeChecklistTemplates(curSub, srcSub, payload.templateMode, !activeIsTop ? checklistVerdicts : [])
+          nextSub = res.items
+          report.templateApplied = true
+          report.templateAdded += res.added
+          report.templateUpdated += res.updated
+          report.templateKept += res.kept
+        }
+      }
+      if (report.templateApplied) {
+        const savedTpl = await floorplanRequest<FloorplanWorkspaceData['checklist_template']>(
+          auth.request,
+          atlas.demo,
+          atlas.catalog,
+          `/projects/${encodeURIComponent(workspace.project_id)}/checklist-template`,
+          {
+            top_items: nextTop,
+            subblock_items: nextSub,
+            copied_from: {
+              source_kind: payload.sourceKind,
+              source_label: payload.sourceLabel,
+              source_ref: payload.sourceRef || null,
+            },
+          },
+        )
+        setWorkspace(prev => prev ? { ...prev, checklist_template: savedTpl } : prev)
+      }
+    }
+
+    // 2) Re-bind Checklist views, Custom views & AHB SRAM list to target design
+    let nextChecklistViews = checklistViews
+    let nextCustomViews = customViews
+    let nextAhbList = ahbSramList
+
+    if (detail?.scene && (payload.includeViews || payload.includeAhb)) {
+      const targetIndex = buildTargetDesignIndex(detail.scene, cellPackStore)
+
+      if (payload.includeViews) {
+        const incomingViews = payload.checklistViews || {}
+        const mergedViews: Record<string, ChecklistViewConfig[]> = { ...checklistViews }
+        for (const [itemId, list] of Object.entries(incomingViews)) {
+          if (!list?.length) continue
+          mergedViews[itemId] = list.map(cfg =>
+            rebindViewConfigForTarget(cfg, targetIndex, ctsPackStore, { preserveCamera: payload.preserveCamera }, report),
+          )
+          report.viewItemsApplied += 1
+          report.viewsApplied += list.length
+        }
+        nextChecklistViews = mergedViews
+        setChecklistViews(mergedViews)
+
+        if (payload.customViews?.length) {
+          const reboundCustom = payload.customViews.map(cfg =>
+            rebindViewConfigForTarget(cfg, targetIndex, ctsPackStore, { preserveCamera: payload.preserveCamera }, report),
+          )
+          nextCustomViews = reboundCustom
+          report.customViewsApplied = reboundCustom.length
+          setCustomViews(reboundCustom)
+        }
+
+        // Immediately reflect on live canvas if the currently active view was updated
+        if (activeChecklistView && mergedViews[activeChecklistView.itemId]?.length) {
+          const updatedList = mergedViews[activeChecklistView.itemId]
+          const match = updatedList.find(v => v.id === activeChecklistView.viewId) || updatedList[0]
+          if (match) {
+            setActiveChecklistView(prev => prev ? { ...prev, viewId: match.id } : null)
+            applyViewConfigToViewer(match)
+          }
+        } else if (activeCustomViewId && nextCustomViews.length) {
+          const match = nextCustomViews.find(v => v.id === activeCustomViewId)
+          if (match) applyViewConfigToViewer(match)
+        }
+      }
+
+      if (payload.includeAhb && payload.ahbSramList?.length) {
+        nextAhbList = rebindAhbSramList(payload.ahbSramList, targetIndex, report)
+        setAhbSramList(nextAhbList)
+      }
+    }
+
+    // 3) Optionally persist review right away with the freshly rebound state
+    if (payload.saveReviewAfter && selectedFpId) {
+      await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(selectedFpId)}/review`, {
+        overall_verdict: overallVerdict,
+        summary_note: summaryNote,
+        checklist: checklistVerdicts,
+        review_pins: reviewPins,
+        datapaths,
+        ahb_sram_list: nextAhbList,
+        checklist_views: nextChecklistViews,
+        custom_views: nextCustomViews,
+      })
+      await loadWorkspace()
+    }
+
+    setNotice(`설정 재활용 완료 (${payload.sourceLabel}): ${formatRebindSummary(report)}`)
+    return report
   }
 
   async function handleSaveProposal(title: string, note: string) {
@@ -663,8 +801,19 @@ export default function FloorplanReviewPage() {
     })
   }, [])
 
+  const withCtsNames = useCallback((view: CtsViewState): CtsViewState => {
+    const clockName = view.clockId !== null && view.clockId !== undefined
+      ? (ctsPackStore?.clockById.get(view.clockId)?.name ?? view.clockName ?? null)
+      : null
+    const boundName = view.selectedBoundId !== null && view.selectedBoundId !== undefined
+      ? (ctsPackStore?.index.bounds.find(b => b.id === view.selectedBoundId)?.name ?? view.boundName ?? null)
+      : null
+    return { ...view, clockName, boundName }
+  }, [ctsPackStore])
+
   function buildCurrentViewConfig(newId: string, caption: string, fallbackLayers?: ChecklistViewConfig['layers']): ChecklistViewConfig {
     const curCanvas = canvasHandleRef.current?.getViewState()
+    const rules = extractGroupRulesFromLayers(moduleLayers, true)
     return {
       id: newId,
       caption,
@@ -672,6 +821,7 @@ export default function FloorplanReviewPage() {
       layers: curCanvas ? { ...curCanvas.layers } : { ...(fallbackLayers || { cellOutline: true, density: false, halo: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false }) },
       densityMap: curCanvas?.densityMap ?? 'off',
       moduleLayers: moduleLayers.map(l => ({ ...l })),
+      ...(rules.length ? { groupRules: rules } : {}),
       selectedModule,
       selectedInst,
       selectedBistGroup,
@@ -684,7 +834,7 @@ export default function FloorplanReviewPage() {
       cellLabelMode: curCanvas?.cellLabelMode ?? 'auto',
       groupPillOffsets: curCanvas?.groupPillOffsets ? { ...curCanvas.groupPillOffsets } : {},
       groupFlowArcOffsets: curCanvas?.groupFlowArcOffsets ? { ...curCanvas.groupFlowArcOffsets } : {},
-      cts: { ...ctsView },
+      cts: withCtsNames(ctsView),
     }
   }
 
@@ -822,6 +972,8 @@ export default function FloorplanReviewPage() {
   // Live two-way sync: page-level Cell Viewer edits automatically update active checklist view or custom view
   useEffect(() => {
     if (suppressViewSyncRef.current) return
+    const nextRules = extractGroupRulesFromLayers(moduleLayers, true)
+    const nextCts = withCtsNames(ctsView)
     if (activeChecklistView) {
       const { itemId, viewId, itemTitle } = activeChecklistView
       setChecklistViews(prev => {
@@ -835,10 +987,11 @@ export default function FloorplanReviewPage() {
             colorBy,
             highlightAhb: highlightAhbOnCanvas,
             moduleLayers: moduleLayers.map(l => ({ ...l })),
+            groupRules: nextRules.length ? nextRules : (v.moduleLayers.length === 0 ? v.groupRules : undefined),
             selectedModule,
             selectedInst,
             selectedBistGroup,
-            cts: { ...ctsView },
+            cts: nextCts,
           }
         })
         return changed ? { ...prev, [itemId]: nextList } : prev
@@ -849,10 +1002,11 @@ export default function FloorplanReviewPage() {
         colorBy,
         highlightAhb: highlightAhbOnCanvas,
         moduleLayers: moduleLayers.map(l => ({ ...l })),
+        groupRules: nextRules.length ? nextRules : v.groupRules,
         selectedModule,
         selectedInst,
         selectedBistGroup,
-        cts: { ...ctsView },
+        cts: nextCts,
       } : v))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sync live viewer edits into active view only
@@ -1098,7 +1252,19 @@ export default function FloorplanReviewPage() {
         <div className="fp-topbar-selectors">
           <label className="fp-select-field">
             <span>프로젝트</span>
-            <select value={projectId} onChange={e => { setProjectId(e.target.value); setSelectedFpId(''); setCompareFpId(''); setSelectedUploadId('') }}>
+            <select
+              value={projectId}
+              onChange={e => {
+                const nextPid = e.target.value
+                setProjectId(nextPid)
+                setSelectedFpId('')
+                setCompareFpId('')
+                setSelectedUploadId('')
+                if (nextPid && atlas.scope.projectId && atlas.scope.projectId !== nextPid) {
+                  void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' })
+                }
+              }}
+            >
               <option value="">프로젝트 선택</option>
               {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
@@ -1146,6 +1312,11 @@ export default function FloorplanReviewPage() {
             <Badge variant="outline" title="di_design_artifact 테이블 생성 전까지 di_area_power_tracking_record 임시 저장 경로로 동작 중">
               임시 DB 우회 모드
             </Badge>
+          )}
+          {workspace && (
+            <Button size="sm" variant="outline" onClick={() => setReuseOpen(true)} title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 프리셋 저장">
+              <FolderInput size={14} />체크리스트 재활용
+            </Button>
           )}
           {detail && (
             <>
@@ -1321,7 +1492,9 @@ export default function FloorplanReviewPage() {
             summaryNote={summaryNote}
             onSummaryNoteChange={setSummaryNote}
             checklistTemplate={activeChecklistTpl}
+            checklistCopiedFrom={workspace?.checklist_template.copied_from}
             onSaveChecklistTemplate={handleSaveChecklistTemplate}
+            onOpenChecklistReuse={() => setReuseOpen(true)}
             checklistVerdicts={checklistVerdicts}
             onChecklistVerdictsChange={setChecklistVerdicts}
             reviewPins={reviewPins}
@@ -1411,6 +1584,31 @@ export default function FloorplanReviewPage() {
             await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-publish`, opts as unknown as Record<string, unknown>)
             await loadDetail(detail.fp_version.id)
           }}
+        />
+      )}
+
+      {workspace && (
+        <ChecklistReuseDialog
+          open={reuseOpen}
+          onOpenChange={setReuseOpen}
+          authRequest={auth.request}
+          demo={atlas.demo}
+          catalog={atlas.catalog}
+          currentProjectId={workspace.project_id}
+          currentProjectName={project?.name || workspace.project_name}
+          currentBlockName={selectedBlock?.name || ''}
+          isTop={activeIsTop}
+          hasActiveVersion={Boolean(detail && detail.scene)}
+          canWrite={canWrite}
+          checklistTemplate={workspace.checklist_template}
+          checklistVerdicts={checklistVerdicts}
+          checklistViews={resolvedChecklistViews}
+          customViews={customViews}
+          ahbSramList={ahbSramList}
+          scene={detail?.scene || null}
+          cellPackStore={cellPackStore}
+          ctsPackStore={ctsPackStore}
+          onApplySettings={handleApplyReusedSettings}
         />
       )}
     </main>

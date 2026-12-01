@@ -1,6 +1,17 @@
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from './ctsPack'
 import type { DensityMapMode } from './densityMap'
+import {
+  summarizeChecklistViewsClient,
+  type ChecklistCopiedFrom,
+  type ChecklistPreset,
+  type ChecklistPresetScope,
+  type ChecklistPresetsResponse,
+  type DataChainGroupRule,
+  type ReusableProjectSource,
+  type ReusableReviewSettingsResponse,
+  type ReusableSourcesResponse,
+} from './checklistReuse'
 
 export type Orient = 'N' | 'S' | 'E' | 'W' | 'FN' | 'FS' | 'FE' | 'FW'
 
@@ -178,7 +189,8 @@ export interface ChecklistViewConfig {
   colorBy: ColorBy | 'memgroup'
   layers: Partial<Record<'density' | 'cellOutline' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
   densityMap?: DensityMapMode
-  moduleLayers: { path: string; color: string; groupId?: string; groupName?: string; isMacro?: boolean }[]
+  moduleLayers: { path: string; color: string; groupId?: string; groupName?: string; isMacro?: boolean; matchPattern?: string }[]
+  groupRules?: DataChainGroupRule[]
   selectedModule?: string
   selectedInst?: string
   selectedBistGroup?: string
@@ -387,6 +399,7 @@ export interface FloorplanWorkspaceData {
   checklist_template: {
     top_items: ChecklistTemplateItem[]
     subblock_items: ChecklistTemplateItem[]
+    copied_from?: ChecklistCopiedFrom | null
   }
   project_confluence: ConfluenceTargetConfig
   block_confluence: Record<string, ConfluenceTargetConfig>
@@ -920,6 +933,11 @@ const demoState: {
   publishes: Record<string, FloorplanVersionDetail['publishes']>
   confluenceCfg: Record<string, ConfluenceTargetConfig>
   templates: Record<string, FloorplanWorkspaceData['checklist_template']>
+  presetsInitialized: boolean
+  personalPresets: ChecklistPreset[]
+  sharedPresets: ChecklistPreset[]
+  personalPresetRev: number
+  sharedPresetRev: number
 } = {
   patRegistered: true,
   patRevision: 1,
@@ -928,6 +946,73 @@ const demoState: {
   publishes: {},
   confluenceCfg: {},
   templates: {},
+  presetsInitialized: false,
+  personalPresets: [],
+  sharedPresets: [],
+  personalPresetRev: 1,
+  sharedPresetRev: 1,
+}
+
+function ensureDemoPresets() {
+  if (demoState.presetsInitialized) return
+  demoState.presetsInitialized = true
+  const now = new Date().toISOString()
+  const stdItems: ChecklistTemplateItem[] = [
+    ...DEFAULT_SUBBLOCK_CHECKLIST_ITEMS.map(x => ({ ...x })),
+    ...DEFAULT_CTS_CHECKLIST_ITEMS.map(x => ({ ...x })),
+    {
+      id: 'std_power_grid_halo',
+      title: 'Hard Macro 주변 Power Mesh · Halo 간격 적절성 확인',
+      description: '고전류 SRAM 및 Hard IP 주변 Keepout Halo와 IR-drop 취약 채널 간격이 확보되어 있는지 확인합니다.',
+      active: true,
+    },
+  ]
+  const stdViews: Record<string, ChecklistViewConfig[]> = {
+    chk_data_chain_mem: [
+      {
+        id: 'v1',
+        caption: 'Data chain · 기본 그룹 패턴',
+        colorBy: 'kind',
+        layers: { density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
+        moduleLayers: [],
+        groupRules: [
+          { groupId: 'std-dc-1', groupName: 'L1 / Input', color: '#2f7ed8', order: 0, patterns: ['*l1*'], target: 'both' },
+          { groupId: 'std-dc-2', groupName: 'ALU / Core', color: '#e0663a', order: 1, patterns: ['*alu*'], target: 'instance' },
+          { groupId: 'std-dc-3', groupName: 'TEX / Output', color: '#2a9d6f', order: 2, patterns: ['*tex*'], target: 'both' },
+        ],
+        highlightAhb: false,
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+        cellOpacity: 1,
+        cellBlurStrength: 1,
+        cellLabelMode: 'auto',
+      },
+    ],
+  }
+  demoState.sharedPresets = [
+    {
+      id: 'demo-shared-std-cts',
+      scope: 'shared',
+      name: 'SoC Sub-block 표준 + CTS + DataChain 패턴',
+      description: '사내 기본 5항목 + CTS 4항목 + Power Mesh 확인 및 Data Chain 와일드카드 패턴이 포함된 팀 표준 프리셋입니다.',
+      scope_kind: 'both',
+      checklist_template: {
+        top_items: DEFAULT_TOP_CHECKLIST_ITEMS.map(x => ({ ...x })),
+        subblock_items: stdItems,
+      },
+      checklist_views: stdViews,
+      custom_views: [],
+      ahb_sram_list: [],
+      summary: summarizeChecklistViewsClient(stdViews, [], []),
+      design_stripped: true,
+      created_by: 'SoC 방법론팀',
+      updated_by: 'SoC 방법론팀',
+      created_at: now,
+      updated_at: now,
+    },
+  ]
+  demoState.personalPresets = []
 }
 
 function buildDemoScene(isTop: boolean, blockName: string, fpVer: string): FloorplanScene {
@@ -1277,16 +1362,22 @@ export async function floorplanRequest<T>(
   }
 
   // Synthetic memory demo handler
-  const proj = catalog?.projects?.[0]
-  const areaProjId = proj?.area_id || proj?.id || 'demo-proj'
-  const blocks = proj?.blocks || []
-  const topBlk = blocks[0]
-  const subBlk = blocks[1] || blocks[0]
-
-  const defaultTpl = demoState.templates[areaProjId] || {
-    top_items: DEFAULT_TOP_CHECKLIST_ITEMS.map(x => ({ ...x })),
-    subblock_items: DEFAULT_SUBBLOCK_CHECKLIST_ITEMS.map(x => ({ ...x })),
+  ensureDemoPresets()
+  const allCatalogProjs = catalog?.projects || []
+  const resolveDemoProject = (rawId?: string | null) => {
+    if (rawId) {
+      const dec = decodeURIComponent(rawId)
+      const hit = allCatalogProjs.find(p => (p.area_id || p.id) === dec || p.id === dec)
+      if (hit) return hit
+    }
+    return allCatalogProjs[0]
   }
+  const getDemoTemplate = (pid: string): FloorplanWorkspaceData['checklist_template'] => (
+    demoState.templates[pid] || {
+      top_items: DEFAULT_TOP_CHECKLIST_ITEMS.map(x => ({ ...x })),
+      subblock_items: DEFAULT_SUBBLOCK_CHECKLIST_ITEMS.map(x => ({ ...x })),
+    }
+  )
 
   if (path === '/pat' && !body) {
     return { registered: demoState.patRegistered, revision: demoState.patRevision } as T
@@ -1302,29 +1393,218 @@ export async function floorplanRequest<T>(
     return { registered: false, revision: demoState.patRevision } as T
   }
 
+  if (path.startsWith('/checklist-reuse/sources') && !body) {
+    const url = new URL(`http://demo.local${path}`)
+    const targetPid = url.searchParams.get('target_project_id') || ''
+    const projects: ReusableProjectSource[] = allCatalogProjs.map((p, idx) => {
+      const pid = p.area_id || p.id
+      const tpl = getDemoTemplate(pid)
+      const pBlocks = p.blocks || []
+      const subB = pBlocks[1] || pBlocks[0]
+      const subVid = `demo-fp-${pid}-sub-12`
+      const savedSubRev = demoState.reviews[subVid]
+      const sampleViews: Record<string, ChecklistViewConfig[]> = savedSubRev?.checklist_views || (idx === 0 ? {
+        chk_data_chain_mem: [{
+          id: 'v1',
+          caption: 'Data chain · L1 → ALU → TEX',
+          colorBy: 'kind',
+          layers: { density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
+          moduleLayers: [
+            { path: 'u_l1', color: '#2f7ed8', groupId: 'demo-g1', groupName: 'L1 Input', matchPattern: '*l1*' },
+            { path: 'u_alu_cluster', color: '#e0663a', groupId: 'demo-g2', groupName: 'ALU Core', matchPattern: '*alu*' },
+            { path: 'u_tex', color: '#2a9d6f', groupId: 'demo-g3', groupName: 'TEX Out', matchPattern: '*tex*' },
+          ],
+          groupRules: [
+            { groupId: 'demo-g1', groupName: 'L1 Input', color: '#2f7ed8', order: 0, patterns: ['*l1*'], target: 'instance' },
+            { groupId: 'demo-g2', groupName: 'ALU Core', color: '#e0663a', order: 1, patterns: ['*alu*'], target: 'instance' },
+            { groupId: 'demo-g3', groupName: 'TEX Out', color: '#2a9d6f', order: 2, patterns: ['*tex*'], target: 'instance' },
+          ],
+          highlightAhb: false,
+          zoom: 1,
+          panX: 0,
+          panY: 0,
+        }],
+      } : {})
+      const sampleAhb: AhbSramEntry[] = savedSubRev?.ahb_sram_list || (idx === 0 ? [
+        { inst_name: 'u_l1/sram_tag_0', master: 'SRAM_256x64', note: '좌측 AHB Async Bridge 포트 근접 확인' },
+        { inst_name: 'u_warp/rf_bank_0', master: 'RF_128x64', note: '하단 AHB 슬레이브 포트 경유 거리 검토' },
+      ] : [])
+      const sampleCustom = savedSubRev?.custom_views || []
+      const sum = summarizeChecklistViewsClient(sampleViews, sampleCustom, sampleAhb)
+      const versions = subB && (sum.total_view_count || sum.custom_view_count || sum.ahb_sram_count) ? [{
+        fp_version_id: subVid,
+        block_id: subB.area_id || subB.id,
+        block_name: subB.name,
+        fp_ver: 'FP_v1.2',
+        scope_kind: 'subblock' as const,
+        summary: sum,
+        updated_at: new Date().toISOString(),
+        updated_by: 'demo_user',
+      }] : []
+      return {
+        project_id: pid,
+        project_name: p.name,
+        is_baseline: idx === 0 && Boolean(targetPid && targetPid !== pid),
+        is_current: pid === targetPid,
+        has_custom_template: Boolean(demoState.templates[pid]),
+        template_updated_at: demoState.templates[pid] ? new Date().toISOString() : null,
+        template_updated_by: demoState.templates[pid] ? 'demo_user' : '',
+        checklist_template: tpl,
+        versions,
+      }
+    })
+    return { projects, baseline_project_id: allCatalogProjs[0] ? (allCatalogProjs[0].area_id || allCatalogProjs[0].id) : null } as ReusableSourcesResponse as T
+  }
+
+  const reusableVerMatch = /^\/versions\/([^/]+)\/reusable-settings$/.exec(path)
+  if (reusableVerMatch && !body) {
+    const vid = decodeURIComponent(reusableVerMatch[1])
+    const matchedProj = allCatalogProjs.find(p => vid.includes(p.area_id || p.id)) || allCatalogProjs[0]
+    const pid = matchedProj?.area_id || matchedProj?.id || 'demo-proj'
+    const blk = matchedProj?.blocks?.[1] || matchedProj?.blocks?.[0]
+    const saved = demoState.reviews[vid]
+    const cviews: Record<string, ChecklistViewConfig[]> = saved?.checklist_views || {
+      chk_data_chain_mem: [{
+        id: 'v1',
+        caption: 'Data chain · L1 → ALU → TEX',
+        colorBy: 'kind',
+        layers: { density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
+        moduleLayers: [
+          { path: 'u_l1', color: '#2f7ed8', groupId: 'demo-g1', groupName: 'L1 Input', matchPattern: '*l1*' },
+          { path: 'u_alu_cluster', color: '#e0663a', groupId: 'demo-g2', groupName: 'ALU Core', matchPattern: '*alu*' },
+          { path: 'u_tex', color: '#2a9d6f', groupId: 'demo-g3', groupName: 'TEX Out', matchPattern: '*tex*' },
+        ],
+        groupRules: [
+          { groupId: 'demo-g1', groupName: 'L1 Input', color: '#2f7ed8', order: 0, patterns: ['*l1*'], target: 'instance' },
+          { groupId: 'demo-g2', groupName: 'ALU Core', color: '#e0663a', order: 1, patterns: ['*alu*'], target: 'instance' },
+          { groupId: 'demo-g3', groupName: 'TEX Out', color: '#2a9d6f', order: 2, patterns: ['*tex*'], target: 'instance' },
+        ],
+        highlightAhb: false,
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+      }],
+    }
+    const custom = saved?.custom_views || []
+    const ahb: AhbSramEntry[] = saved?.ahb_sram_list || [
+      { inst_name: 'u_l1/sram_tag_0', master: 'SRAM_256x64', note: '좌측 AHB Async Bridge 포트 근접 확인' },
+      { inst_name: 'u_warp/rf_bank_0', master: 'RF_128x64', note: '하단 AHB 슬레이브 포트 경유 거리 검토' },
+    ]
+    const resp: ReusableReviewSettingsResponse = {
+      source_meta: {
+        project_id: pid,
+        project_name: matchedProj?.name || 'DemoProject',
+        block_id: blk?.area_id || blk?.id || 'blk',
+        block_name: blk?.name || 'SUB_BLK',
+        fp_version_id: vid,
+        fp_ver: vid.includes('top') || vid.endsWith('11') ? 'FP_v1.1' : 'FP_v1.2',
+        scope_kind: vid.includes('top') ? 'top' : 'subblock',
+      },
+      checklist_template: getDemoTemplate(pid),
+      checklist_views: cviews,
+      custom_views: custom,
+      ahb_sram_list: ahb,
+      summary: summarizeChecklistViewsClient(cviews, custom, ahb),
+    }
+    return resp as T
+  }
+
+  if (path === '/checklist-presets' && !body) {
+    const resp: ChecklistPresetsResponse = {
+      personal: demoState.personalPresets,
+      shared: demoState.sharedPresets,
+      can_manage_shared: true,
+      personal_revision: demoState.personalPresetRev,
+      shared_revision: demoState.sharedPresetRev,
+    }
+    return resp as T
+  }
+
+  if (path === '/checklist-presets' && body) {
+    const scope: ChecklistPresetScope = body.scope === 'shared' ? 'shared' : 'personal'
+    const strip = scope === 'shared'
+    const now = new Date().toISOString()
+    const id = typeof body.preset_id === 'string' && body.preset_id ? body.preset_id : `preset-${Date.now().toString(36)}`
+    const cviews = (body.checklist_views as Record<string, ChecklistViewConfig[]>) || {}
+    const custom = (body.custom_views as ChecklistViewConfig[]) || []
+    const ahb = strip ? [] : ((body.ahb_sram_list as AhbSramEntry[]) || [])
+    const rec: ChecklistPreset = {
+      id,
+      scope,
+      name: String(body.name || '새 프리셋').trim(),
+      description: String(body.description || '').trim(),
+      scope_kind: (body.scope_kind as 'both' | 'top' | 'subblock') || 'both',
+      checklist_template: (body.checklist_template as ChecklistPreset['checklist_template']) || null,
+      checklist_views: cviews,
+      custom_views: custom,
+      ahb_sram_list: ahb,
+      summary: summarizeChecklistViewsClient(cviews, custom, ahb),
+      design_stripped: strip,
+      source_project_name: strip ? '' : String(body.source_project_name || ''),
+      source_block_name: strip ? '' : String(body.source_block_name || ''),
+      created_by: 'demo_user',
+      updated_by: 'demo_user',
+      created_at: now,
+      updated_at: now,
+    }
+    if (scope === 'shared') {
+      demoState.sharedPresets = [rec, ...demoState.sharedPresets.filter(p => p.id !== id)]
+      demoState.sharedPresetRev += 1
+      return { preset: rec, revision: demoState.sharedPresetRev } as T
+    }
+    demoState.personalPresets = [rec, ...demoState.personalPresets.filter(p => p.id !== id)]
+    demoState.personalPresetRev += 1
+    return { preset: rec, revision: demoState.personalPresetRev } as T
+  }
+
+  const delPresetMatch = /^\/checklist-presets\/([^/]+)\/delete$/.exec(path)
+  if (delPresetMatch && body) {
+    const pid = decodeURIComponent(delPresetMatch[1])
+    if (body.scope === 'shared') {
+      demoState.sharedPresets = demoState.sharedPresets.filter(p => p.id !== pid)
+      demoState.sharedPresetRev += 1
+      return { deleted_id: pid, revision: demoState.sharedPresetRev } as T
+    }
+    demoState.personalPresets = demoState.personalPresets.filter(p => p.id !== pid)
+    demoState.personalPresetRev += 1
+    return { deleted_id: pid, revision: demoState.personalPresetRev } as T
+  }
+
   const wsMatch = /^\/projects\/([^/]+)\/workspace/.exec(path)
+  const tplMatch = /^\/projects\/([^/]+)\/checklist-template$/.exec(path)
+  const cfgMatch = /^\/projects\/([^/]+)\/confluence-config$/.exec(path)
+  const proj = resolveDemoProject(wsMatch?.[1] || tplMatch?.[1] || cfgMatch?.[1])
+  const areaProjId = proj?.area_id || proj?.id || 'demo-proj'
+  const blocks = proj?.blocks || []
+  const topBlk = blocks[0]
+  const subBlk = blocks[1] || blocks[0]
+  const defaultTpl = getDemoTemplate(areaProjId)
+
   if (wsMatch && !body) {
     const url = new URL(`http://demo.local${path}`)
     const bid = url.searchParams.get('block_id') || ''
     const allVers: FloorplanVersionSummary[] = []
     if (topBlk) {
+      const topVid = `demo-fp-${areaProjId}-top-11`
       allVers.push({
-        id: 'demo-fp-top-11', project_id: areaProjId, block_id: topBlk.area_id || topBlk.id,
+        id: topVid, project_id: areaProjId, block_id: topBlk.area_id || topBlk.id,
         fp_ver: 'FP_v1.1', prev_fp_ver: 'FP_v1.0', scope_kind: 'top', title: `${proj?.name || 'SOC'} TOP · FP_v1.1`,
         design_name: proj?.name || 'SOC_TOP', linked_net_ver: 'NET_02', stats: { die_width_um: 2400, die_height_um: 1800, macro_count: 6, sram_count: 0 },
-        overall_verdict: demoState.reviews['demo-fp-top-11']?.overall_verdict || 'PASS', open_action_pins: 0,
+        overall_verdict: demoState.reviews[topVid]?.overall_verdict || 'PASS', open_action_pins: 0,
       })
     }
     if (subBlk) {
+      const sub12 = `demo-fp-${areaProjId}-sub-12`
+      const sub11 = `demo-fp-${areaProjId}-sub-11`
       allVers.push(
         {
-          id: 'demo-fp-sub-12', project_id: areaProjId, block_id: subBlk.area_id || subBlk.id,
+          id: sub12, project_id: areaProjId, block_id: subBlk.area_id || subBlk.id,
           fp_ver: 'FP_v1.2', prev_fp_ver: 'FP_v1.1', scope_kind: 'subblock', title: `${subBlk.name} · FP_v1.2`,
           design_name: subBlk.name, linked_net_ver: 'NET_02', stats: { die_width_um: 1200, die_height_um: 900, macro_count: 7, sram_count: 7 },
-          overall_verdict: demoState.reviews['demo-fp-sub-12']?.overall_verdict || 'WARN', open_action_pins: 1,
+          overall_verdict: demoState.reviews[sub12]?.overall_verdict || 'WARN', open_action_pins: 1,
         },
         {
-          id: 'demo-fp-sub-11', project_id: areaProjId, block_id: subBlk.area_id || subBlk.id,
+          id: sub11, project_id: areaProjId, block_id: subBlk.area_id || subBlk.id,
           fp_ver: 'FP_v1.1', prev_fp_ver: null, scope_kind: 'subblock', title: `${subBlk.name} · FP_v1.1`,
           design_name: subBlk.name, linked_net_ver: 'NET_01', stats: { die_width_um: 1200, die_height_um: 900, macro_count: 7, sram_count: 7 },
           overall_verdict: 'ACTION', open_action_pins: 1,
@@ -1344,13 +1624,11 @@ export async function floorplanRequest<T>(
     } as T
   }
 
-  const tplMatch = /^\/projects\/([^/]+)\/checklist-template$/.exec(path)
   if (tplMatch && body) {
     demoState.templates[areaProjId] = body as unknown as FloorplanWorkspaceData['checklist_template']
     return demoState.templates[areaProjId] as T
   }
 
-  const cfgMatch = /^\/projects\/([^/]+)\/confluence-config$/.exec(path)
   if (cfgMatch && body) {
     const raw = String(body.parent_url_or_id || '')
     const m = /pageId=(\d+)|\/pages\/(\d+)|^(\d+)$/.exec(raw.trim())
@@ -1360,11 +1638,15 @@ export async function floorplanRequest<T>(
     return demoState.confluenceCfg[key] as T
   }
 
-  const verMatch = /^\/versions\/([^/?]+)/.exec(path)
+  const verMatch = /^\/versions\/([^/?]+)$/.exec(path.split('?')[0])
   if (verMatch && !body) {
-    const vid = verMatch[1]
-    const isTop = vid.includes('top')
-    const blkName = isTop ? (proj?.name || 'SOC_TOP') : (subBlk?.name || 'SUB_BLK')
+    const vid = decodeURIComponent(verMatch[1])
+    const verProj = allCatalogProjs.find(p => vid.includes(p.area_id || p.id)) || proj
+    const verProjId = verProj?.area_id || verProj?.id || areaProjId
+    const verTopBlk = verProj?.blocks?.[0]
+    const verSubBlk = verProj?.blocks?.[1] || verTopBlk
+    const isTop = vid.includes('-top-') || vid.includes('top')
+    const blkName = isTop ? (verProj?.name || 'SOC_TOP') : (verSubBlk?.name || 'SUB_BLK')
     const fpVer = vid.endsWith('11') && !isTop ? 'FP_v1.1' : (isTop ? 'FP_v1.1' : 'FP_v1.2')
     const scene = buildDemoScene(isTop, blkName, fpVer)
     const savedRev = demoState.reviews[vid] || {
@@ -1380,7 +1662,7 @@ export async function floorplanRequest<T>(
     }
     return {
       fp_version: {
-        id: vid, project_id: areaProjId, block_id: (isTop ? topBlk : subBlk)?.area_id || 'blk',
+        id: vid, project_id: verProjId, block_id: (isTop ? verTopBlk : verSubBlk)?.area_id || (isTop ? verTopBlk : verSubBlk)?.id || 'blk',
         fp_ver: fpVer, prev_fp_ver: fpVer === 'FP_v1.2' ? 'FP_v1.1' : null, scope_kind: isTop ? 'top' : 'subblock',
         title: `${blkName} · ${fpVer}`, design_name: blkName, linked_net_ver: 'NET_02', stats: scene.stats,
         overall_verdict: savedRev.overall_verdict, open_action_pins: savedRev.review_pins.filter(p => !p.resolved && p.severity === 'ACTION').length,

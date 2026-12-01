@@ -1,0 +1,1135 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  Bookmark,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  FileJson,
+  FolderInput,
+  Globe2,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  User,
+} from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import type { AtlasCatalog } from '@/features/atlas/atlasContext'
+import {
+  floorplanRequest,
+  type AhbSramEntry,
+  type ChecklistTemplateItem,
+  type ChecklistVerdict,
+  type ChecklistViewConfig,
+  type FloorplanScene,
+  type FloorplanWorkspaceData,
+} from './floorplanApi'
+import type { CellPackStore } from './cellPack'
+import type { CtsPackStore } from './ctsPack'
+import {
+  buildJsonPresetBundle,
+  enrichViewForExport,
+  formatRebindSummary,
+  mergeChecklistTemplates,
+  parseJsonPresetBundle,
+  summarizeChecklistViewsClient,
+  type ChecklistCopiedFrom,
+  type ChecklistJsonBundle,
+  type ChecklistPreset,
+  type ChecklistPresetScope,
+  type ChecklistPresetsResponse,
+  type RebindReport,
+  type ReusableProjectSource,
+  type ReusableReviewSettingsResponse,
+  type ReusableSourcesResponse,
+} from './checklistReuse'
+
+export interface ChecklistReuseApplyPayload {
+  sourceKind: 'project' | 'preset' | 'json'
+  sourceLabel: string
+  sourceRef?: string | null
+  includeTemplate: boolean
+  templateScope: 'current' | 'both'
+  templateMode: 'merge' | 'replace'
+  template?: {
+    top_items: ChecklistTemplateItem[]
+    subblock_items: ChecklistTemplateItem[]
+  } | null
+  includeViews: boolean
+  preserveCamera: boolean
+  checklistViews?: Record<string, ChecklistViewConfig[]>
+  customViews?: ChecklistViewConfig[]
+  includeAhb: boolean
+  ahbSramList?: AhbSramEntry[]
+  saveReviewAfter?: boolean
+}
+
+interface ChecklistReuseDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
+  demo: boolean
+  catalog: AtlasCatalog | null
+  currentProjectId: string
+  currentProjectName: string
+  currentBlockName: string
+  isTop: boolean
+  hasActiveVersion: boolean
+  canWrite: boolean
+  checklistTemplate: FloorplanWorkspaceData['checklist_template']
+  checklistVerdicts: ChecklistVerdict[]
+  checklistViews: Record<string, ChecklistViewConfig[]>
+  customViews: ChecklistViewConfig[]
+  ahbSramList: AhbSramEntry[]
+  scene: FloorplanScene | null
+  cellPackStore: CellPackStore | null
+  ctsPackStore: CtsPackStore | null
+  onApplySettings: (payload: ChecklistReuseApplyPayload) => Promise<RebindReport>
+}
+
+function fmtDate(iso?: string | null): string {
+  if (!iso) return ''
+  try {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return ''
+    return d.toLocaleDateString('ko-KR', { month: '2-digit', day: '2-digit' })
+      + ' ' + d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false })
+  } catch {
+    return ''
+  }
+}
+
+function summarizeTpl(tpl?: { top_items: ChecklistTemplateItem[]; subblock_items: ChecklistTemplateItem[] } | null): string {
+  if (!tpl) return '템플릿 미포함'
+  const topActive = (tpl.top_items || []).filter(i => i.active).length
+  const subActive = (tpl.subblock_items || []).filter(i => i.active).length
+  return `TOP ${topActive}/${tpl.top_items?.length || 0} · Sub ${subActive}/${tpl.subblock_items?.length || 0}`
+}
+
+export function ChecklistReuseDialog({
+  open,
+  onOpenChange,
+  authRequest,
+  demo,
+  catalog,
+  currentProjectId,
+  currentProjectName,
+  currentBlockName,
+  isTop,
+  hasActiveVersion,
+  canWrite,
+  checklistTemplate,
+  checklistVerdicts,
+  checklistViews,
+  customViews,
+  ahbSramList,
+  ctsPackStore,
+  onApplySettings,
+}: ChecklistReuseDialogProps) {
+  const [tab, setTab] = useState<'project' | 'presets' | 'json'>('project')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [lastReport, setLastReport] = useState<RebindReport | null>(null)
+  const [lastReportLabel, setLastReportLabel] = useState('')
+
+  // Shared apply options
+  const [templateScope, setTemplateScope] = useState<'current' | 'both'>('current')
+  const [templateMode, setTemplateMode] = useState<'merge' | 'replace'>('merge')
+  const [includeTemplate, setIncludeTemplate] = useState(true)
+  const [includeViews, setIncludeViews] = useState(true)
+  const [includeAhb, setIncludeAhb] = useState(false)
+  const [preserveCamera, setPreserveCamera] = useState(false)
+
+  // Tab 1: Project-to-Project state
+  const [sourcesLoading, setSourcesLoading] = useState(false)
+  const [sources, setSources] = useState<ReusableProjectSource[]>([])
+  const [selectedSourceProjId, setSelectedSourceProjId] = useState('')
+  const [selectedSourceVerId, setSelectedSourceVerId] = useState('')
+  const [loadedSourceSettings, setLoadedSourceSettings] = useState<ReusableReviewSettingsResponse | null>(null)
+  const [loadingVerSettings, setLoadingVerSettings] = useState(false)
+
+  // Tab 2: Presets state
+  const [presetsLoading, setPresetsLoading] = useState(false)
+  const [personalPresets, setPersonalPresets] = useState<ChecklistPreset[]>([])
+  const [sharedPresets, setSharedPresets] = useState<ChecklistPreset[]>([])
+  const [canManageShared, setCanManageShared] = useState(false)
+  const [presetFilter, setPresetFilter] = useState<'all' | 'personal' | 'shared'>('all')
+  const [saveName, setSaveName] = useState('')
+  const [saveDesc, setSaveDesc] = useState('')
+  const [saveScope, setSaveScope] = useState<ChecklistPresetScope>('personal')
+  const [saveIncTpl, setSaveIncTpl] = useState(true)
+  const [saveIncViews, setSaveIncViews] = useState(true)
+  const [saveIncAhb, setSaveIncAhb] = useState(false)
+  const [savingPreset, setSavingPreset] = useState(false)
+  const [presetNotice, setPresetNotice] = useState('')
+
+  // Tab 3: JSON Export/Import state
+  const [jsonExpTpl, setJsonExpTpl] = useState(true)
+  const [jsonExpViews, setJsonExpViews] = useState(true)
+  const [jsonExpAhb, setJsonExpAhb] = useState(false)
+  const [jsonExpStrip, setJsonExpStrip] = useState(false)
+  const [jsonCopied, setJsonCopied] = useState(false)
+  const [jsonPasteText, setJsonPasteText] = useState('')
+  const [jsonParsed, setJsonParsed] = useState<ChecklistJsonBundle | null>(null)
+  const [jsonParseErr, setJsonParseErr] = useState('')
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const loadSources = useCallback(async () => {
+    setSourcesLoading(true)
+    setError('')
+    try {
+      const qs = currentProjectId ? `?target_project_id=${encodeURIComponent(currentProjectId)}` : ''
+      const res = await floorplanRequest<ReusableSourcesResponse>(
+        authRequest, demo, catalog, `/checklist-reuse/sources${qs}`,
+      )
+      setSources(res.projects || [])
+      const preferred =
+        res.projects.find(p => p.is_baseline && !p.is_current)
+        || res.projects.find(p => !p.is_current && (p.has_custom_template || p.versions.length > 0))
+        || res.projects.find(p => !p.is_current)
+        || res.projects[0]
+      setSelectedSourceProjId(prev => (
+        prev && res.projects.some(p => p.project_id === prev) ? prev : (preferred?.project_id || '')
+      ))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '프로젝트 목록을 불러오지 못했습니다.')
+    } finally {
+      setSourcesLoading(false)
+    }
+  }, [authRequest, demo, catalog, currentProjectId])
+
+  const loadPresets = useCallback(async () => {
+    setPresetsLoading(true)
+    setError('')
+    try {
+      const res = await floorplanRequest<ChecklistPresetsResponse>(
+        authRequest, demo, catalog, '/checklist-presets',
+      )
+      setPersonalPresets(res.personal || [])
+      setSharedPresets(res.shared || [])
+      setCanManageShared(Boolean(res.can_manage_shared))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '프리셋 목록을 불러오지 못했습니다.')
+    } finally {
+      setPresetsLoading(false)
+    }
+  }, [authRequest, demo, catalog])
+
+  useEffect(() => {
+    if (!open) return
+    setLastReport(null)
+    setLastReportLabel('')
+    setPresetNotice('')
+    setError('')
+    void loadSources()
+    void loadPresets()
+  }, [open, loadSources, loadPresets])
+
+  const selectedSourceProj = useMemo(
+    () => sources.find(p => p.project_id === selectedSourceProjId) || null,
+    [sources, selectedSourceProjId],
+  )
+
+  // Auto-pick best matching block/version whenever source project changes
+  useEffect(() => {
+    if (!selectedSourceProj || !selectedSourceProj.versions.length) {
+      setSelectedSourceVerId('')
+      setLoadedSourceSettings(null)
+      return
+    }
+    const normBlk = currentBlockName.trim().toLowerCase()
+    const targetKind = isTop ? 'top' : 'subblock'
+    const best =
+      selectedSourceProj.versions.find(v => normBlk && v.block_name.trim().toLowerCase() === normBlk)
+      || selectedSourceProj.versions.find(v => v.scope_kind === targetKind)
+      || selectedSourceProj.versions[0]
+    setSelectedSourceVerId(best?.fp_version_id || '')
+  }, [selectedSourceProj, currentBlockName, isTop])
+
+  useEffect(() => {
+    if (!open || !selectedSourceVerId) {
+      setLoadedSourceSettings(null)
+      return
+    }
+    const ctrl = new AbortController()
+    setLoadingVerSettings(true)
+    void floorplanRequest<ReusableReviewSettingsResponse>(
+      authRequest, demo, catalog, `/versions/${encodeURIComponent(selectedSourceVerId)}/reusable-settings`, undefined, ctrl.signal,
+    )
+      .then(res => {
+        if (!ctrl.signal.aborted) setLoadedSourceSettings(res)
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setLoadedSourceSettings(null)
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingVerSettings(false)
+      })
+    return () => ctrl.abort()
+  }, [open, selectedSourceVerId, authRequest, demo, catalog])
+
+  // Live preview of current settings summary (for Save as Preset / JSON export)
+  const currentSettingsSummary = useMemo(
+    () => summarizeChecklistViewsClient(checklistViews, customViews, ahbSramList),
+    [checklistViews, customViews, ahbSramList],
+  )
+
+  // Detect potential verdict loss when Replace mode is selected
+  const activeCurrentItems = isTop ? checklistTemplate.top_items : checklistTemplate.subblock_items
+  const replaceWarningCount = useMemo(() => {
+    if (!includeTemplate || templateMode !== 'replace') return 0
+    const srcTpl = tab === 'project'
+      ? selectedSourceProj?.checklist_template
+      : tab === 'json'
+        ? jsonParsed?.checklist_template
+        : null
+    if (!srcTpl) return 0
+    const incoming = isTop
+      ? (srcTpl.top_items?.length ? srcTpl.top_items : srcTpl.subblock_items)
+      : (srcTpl.subblock_items?.length ? srcTpl.subblock_items : srcTpl.top_items)
+    if (!incoming?.length) return 0
+    return mergeChecklistTemplates(activeCurrentItems, incoming, 'replace', checklistVerdicts).removedWithVerdictIds.length
+  }, [includeTemplate, templateMode, tab, selectedSourceProj, jsonParsed, isTop, activeCurrentItems, checklistVerdicts])
+
+  async function runApply(payload: ChecklistReuseApplyPayload) {
+    if (!canWrite) return
+    setBusy(true)
+    setError('')
+    try {
+      const report = await onApplySettings(payload)
+      setLastReport(report)
+      setLastReportLabel(payload.sourceLabel)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '설정을 적용하지 못했습니다.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleApplyFromProject(saveReviewAfter = false) {
+    if (!selectedSourceProj) return
+    const hasVerViews = Boolean(
+      loadedSourceSettings && (
+        Object.keys(loadedSourceSettings.checklist_views || {}).length > 0
+        || (loadedSourceSettings.custom_views || []).length > 0
+      ),
+    )
+    const hasVerAhb = Boolean(loadedSourceSettings && (loadedSourceSettings.ahb_sram_list || []).length > 0)
+    const verLabel = loadedSourceSettings
+      ? `${selectedSourceProj.project_name} / ${loadedSourceSettings.source_meta.block_name} (${loadedSourceSettings.source_meta.fp_ver})`
+      : selectedSourceProj.project_name
+
+    await runApply({
+      sourceKind: 'project',
+      sourceLabel: verLabel,
+      sourceRef: selectedSourceProj.project_id,
+      includeTemplate,
+      templateScope,
+      templateMode,
+      template: selectedSourceProj.checklist_template,
+      includeViews: hasActiveVersion && includeViews && hasVerViews,
+      preserveCamera,
+      checklistViews: loadedSourceSettings?.checklist_views,
+      customViews: loadedSourceSettings?.custom_views,
+      includeAhb: hasActiveVersion && includeAhb && hasVerAhb,
+      ahbSramList: loadedSourceSettings?.ahb_sram_list,
+      saveReviewAfter,
+    })
+  }
+
+  async function handleSavePreset() {
+    const trimmedName = saveName.trim()
+    if (!trimmedName) return
+    const strip = saveScope === 'shared'
+    const viewsPayload: Record<string, ChecklistViewConfig[]> = {}
+    if (saveIncViews) {
+      for (const [k, list] of Object.entries(checklistViews)) {
+        viewsPayload[k] = list.map(v => enrichViewForExport(v, { ctsPackStore, stripDesignSpecific: strip }))
+      }
+    }
+    const customPayload = saveIncViews
+      ? customViews.map(v => enrichViewForExport(v, { ctsPackStore, stripDesignSpecific: strip }))
+      : []
+    const ahbPayload = saveIncAhb && !strip ? ahbSramList.map(a => ({ ...a })) : []
+
+    setSavingPreset(true)
+    setError('')
+    setPresetNotice('')
+    try {
+      await floorplanRequest(authRequest, demo, catalog, '/checklist-presets', {
+        scope: saveScope,
+        name: trimmedName,
+        description: saveDesc.trim(),
+        scope_kind: 'both',
+        checklist_template: saveIncTpl
+          ? {
+              top_items: checklistTemplate.top_items,
+              subblock_items: checklistTemplate.subblock_items,
+            }
+          : null,
+        checklist_views: viewsPayload,
+        custom_views: customPayload,
+        ahb_sram_list: ahbPayload,
+        source_project_name: strip ? '' : currentProjectName,
+        source_block_name: strip ? '' : currentBlockName,
+      })
+      setSaveName('')
+      setSaveDesc('')
+      setPresetNotice(
+        saveScope === 'shared'
+          ? `팀 표준 프리셋 '${trimmedName}'을 저장했습니다 (프로젝트별 경로는 자동 제거됨).`
+          : `내 프리셋 '${trimmedName}'을 저장했습니다.`,
+      )
+      await loadPresets()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '프리셋을 저장하지 못했습니다.')
+    } finally {
+      setSavingPreset(false)
+    }
+  }
+
+  async function handleDeletePreset(preset: ChecklistPreset) {
+    setError('')
+    setPresetNotice('')
+    try {
+      await floorplanRequest(
+        authRequest, demo, catalog, `/checklist-presets/${encodeURIComponent(preset.id)}/delete`, { scope: preset.scope },
+      )
+      setPresetNotice(`프리셋 '${preset.name}'을 삭제했습니다.`)
+      await loadPresets()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '프리셋을 삭제하지 못했습니다.')
+    }
+  }
+
+  async function handleApplyPreset(preset: ChecklistPreset, saveReviewAfter = false) {
+    const hasTpl = Boolean(preset.checklist_template)
+    const hasViews = Object.keys(preset.checklist_views || {}).length > 0 || (preset.custom_views || []).length > 0
+    const hasAhb = (preset.ahb_sram_list || []).length > 0
+    await runApply({
+      sourceKind: 'preset',
+      sourceLabel: `${preset.scope === 'shared' ? '[팀 표준]' : '[내 프리셋]'} ${preset.name}`,
+      sourceRef: preset.id,
+      includeTemplate: includeTemplate && hasTpl,
+      templateScope,
+      templateMode,
+      template: preset.checklist_template,
+      includeViews: hasActiveVersion && includeViews && hasViews,
+      preserveCamera,
+      checklistViews: preset.checklist_views,
+      customViews: preset.custom_views,
+      includeAhb: hasActiveVersion && includeAhb && hasAhb,
+      ahbSramList: preset.ahb_sram_list,
+      saveReviewAfter,
+    })
+  }
+
+  function makeExportJsonString(): string {
+    const bundle = buildJsonPresetBundle({
+      sourceLabel: `${currentProjectName}${currentBlockName ? ` / ${currentBlockName}` : ''}`,
+      scopeKind: 'both',
+      includeTemplate: jsonExpTpl,
+      includeViews: jsonExpViews,
+      includeAhb: jsonExpAhb,
+      stripDesignSpecific: jsonExpStrip,
+      checklistTemplate,
+      checklistViews,
+      customViews,
+      ahbSramList,
+      ctsPackStore,
+    })
+    return JSON.stringify(bundle, null, 2)
+  }
+
+  function handleDownloadJson() {
+    const text = makeExportJsonString()
+    const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    const safeName = `${currentProjectName || 'floorplan'}_${currentBlockName || 'checklist'}`
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .slice(0, 48)
+    a.href = url
+    a.download = `fp_checklist_preset_${safeName}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  async function handleCopyJson() {
+    try {
+      await navigator.clipboard.writeText(makeExportJsonString())
+      setJsonCopied(true)
+      window.setTimeout(() => setJsonCopied(false), 1800)
+    } catch {
+      setError('클립보드 복사에 실패했습니다. 파일 다운로드를 이용해 주세요.')
+    }
+  }
+
+  function handleJsonTextChange(text: string) {
+    setJsonPasteText(text)
+    if (!text.trim()) {
+      setJsonParsed(null)
+      setJsonParseErr('')
+      return
+    }
+    try {
+      const parsed = parseJsonPresetBundle(text)
+      setJsonParsed(parsed)
+      setJsonParseErr('')
+    } catch (err) {
+      setJsonParsed(null)
+      setJsonParseErr(err instanceof Error ? err.message : 'JSON 해석 실패')
+    }
+  }
+
+  async function handleJsonFilePick(file: File | null) {
+    if (!file) return
+    try {
+      const text = await file.text()
+      handleJsonTextChange(text)
+    } catch {
+      setJsonParseErr('파일을 읽지 못했습니다.')
+    }
+  }
+
+  async function handleApplyJson(saveReviewAfter = false) {
+    if (!jsonParsed) return
+    const hasTpl = Boolean(jsonParsed.checklist_template)
+    const hasViews = Object.keys(jsonParsed.checklist_views || {}).length > 0 || (jsonParsed.custom_views || []).length > 0
+    const hasAhb = (jsonParsed.ahb_sram_list || []).length > 0
+    await runApply({
+      sourceKind: 'json',
+      sourceLabel: jsonParsed.source_label || 'JSON 파일',
+      sourceRef: null,
+      includeTemplate: includeTemplate && hasTpl,
+      templateScope,
+      templateMode,
+      template: jsonParsed.checklist_template,
+      includeViews: hasActiveVersion && includeViews && hasViews,
+      preserveCamera,
+      checklistViews: jsonParsed.checklist_views,
+      customViews: jsonParsed.custom_views,
+      includeAhb: hasActiveVersion && includeAhb && hasAhb,
+      ahbSramList: jsonParsed.ahb_sram_list,
+      saveReviewAfter,
+    })
+  }
+
+  const visiblePresets = useMemo(() => {
+    if (presetFilter === 'personal') return personalPresets
+    if (presetFilter === 'shared') return sharedPresets
+    return [...sharedPresets, ...personalPresets]
+  }, [presetFilter, personalPresets, sharedPresets])
+
+  const selectedSourceTplItems = useMemo(() => {
+    if (!selectedSourceProj) return []
+    const t = selectedSourceProj.checklist_template
+    return isTop ? t.top_items : t.subblock_items
+  }, [selectedSourceProj, isTop])
+
+  const copiedFrom: ChecklistCopiedFrom | null | undefined = checklistTemplate.copied_from
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="fp-dialog fp-reuse-dialog">
+        <DialogHeader>
+          <DialogTitle>체크리스트 · 뷰 설정 재활용</DialogTitle>
+          <DialogDescription>
+            현재 대상: <strong>{currentProjectName || '프로젝트'}</strong>
+            {currentBlockName ? ` · ${currentBlockName}` : ''} ({isTop ? 'TOP' : 'Sub-block'})
+            {' — '}다른 프로젝트에서 불러오거나 프리셋·JSON으로 저장해 재활용합니다. 판정·메모·핀은 복사되지 않습니다.
+          </DialogDescription>
+        </DialogHeader>
+
+        {copiedFrom && (
+          <div className="fp-reuse-origin-bar">
+            <span>현재 프로젝트 템플릿 출처: <strong>{copiedFrom.source_label}</strong></span>
+            {copiedFrom.copied_at && <small>{fmtDate(copiedFrom.copied_at)}</small>}
+          </div>
+        )}
+
+        <div className="fp-reuse-tabs" role="tablist" aria-label="설정 재활용 방식">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'project'}
+            className={tab === 'project' ? 'is-active' : undefined}
+            onClick={() => setTab('project')}
+          >
+            <FolderInput size={13} aria-hidden="true" />
+            다른 프로젝트에서 불러오기 ({sources.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'presets'}
+            className={tab === 'presets' ? 'is-active' : undefined}
+            onClick={() => setTab('presets')}
+          >
+            <Bookmark size={13} aria-hidden="true" />
+            프리셋 라이브러리 ({sharedPresets.length + personalPresets.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'json'}
+            className={tab === 'json' ? 'is-active' : undefined}
+            onClick={() => setTab('json')}
+          >
+            <FileJson size={13} aria-hidden="true" />
+            JSON 내보내기 · 가져오기
+          </button>
+        </div>
+
+        {error && <div className="fp-error-banner" role="alert">{error}</div>}
+        {presetNotice && <div className="fp-notice-banner" role="status">{presetNotice}</div>}
+
+        {lastReport && (
+          <div className="fp-reuse-report" role="status">
+            <div className="fp-reuse-report-head">
+              <CheckCircle2 size={14} aria-hidden="true" />
+              <strong>적용 완료 — {lastReportLabel}</strong>
+            </div>
+            <p>{formatRebindSummary(lastReport)}</p>
+            {lastReport.unmatchedLayerSamples.length > 0 && (
+              <div className="fp-reuse-unmatched">
+                <span>미매칭 예시:</span>
+                {lastReport.unmatchedLayerSamples.map(s => <code key={s}>{s}</code>)}
+              </div>
+            )}
+          </div>
+        )}
+
+        {!canWrite && (
+          <div className="fp-reuse-warn-box">
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span>현재 프로젝트는 읽기 전용입니다. 프리셋 저장과 JSON 내보내기는 가능하지만, 이 프로젝트에 설정 적용은 불가합니다.</span>
+          </div>
+        )}
+
+        <div className="fp-reuse-body">
+          {/* ── TAB 1: Project-to-Project Import ───────────────────────── */}
+          {tab === 'project' && (
+            <div className="fp-reuse-section-stack">
+              <section className="fp-reuse-card">
+                <div className="fp-reuse-card-head">
+                  <h4>1. 원본 프로젝트 · 블록 선택</h4>
+                  <button type="button" className="fp-link-btn" onClick={() => void loadSources()} disabled={sourcesLoading}>
+                    <RefreshCw size={11} aria-hidden="true" />새로고침
+                  </button>
+                </div>
+
+                {sourcesLoading ? (
+                  <small className="text-muted">접근 가능한 프로젝트 목록을 불러오는 중…</small>
+                ) : sources.length === 0 ? (
+                  <small className="text-muted">불러올 수 있는 프로젝트가 없습니다.</small>
+                ) : (
+                  <>
+                    <div className="fp-reuse-grid-2">
+                      <label className="fp-reuse-field">
+                        <span>원본 프로젝트</span>
+                        <select
+                          aria-label="원본 프로젝트 선택"
+                          value={selectedSourceProjId}
+                          onChange={e => setSelectedSourceProjId(e.target.value)}
+                        >
+                          {sources.map(p => {
+                            const tags: string[] = []
+                            if (p.is_baseline) tags.push('기준 프로젝트')
+                            if (p.is_current) tags.push('현재 프로젝트')
+                            if (p.has_custom_template) tags.push('커스텀 항목')
+                            if (p.versions.length > 0) tags.push(`뷰 세팅 ${p.versions.length}`)
+                            return (
+                              <option key={p.project_id} value={p.project_id}>
+                                {p.project_name}{tags.length ? ` (${tags.join(' · ')})` : ''}
+                              </option>
+                            )
+                          })}
+                        </select>
+                      </label>
+
+                      <label className="fp-reuse-field">
+                        <span>뷰 · Data Chain · AHB 원본 버전 (선택)</span>
+                        <select
+                          aria-label="원본 블록 버전 선택"
+                          value={selectedSourceVerId}
+                          disabled={!selectedSourceProj?.versions.length}
+                          onChange={e => setSelectedSourceVerId(e.target.value)}
+                        >
+                          {!selectedSourceProj?.versions.length && <option value="">저장된 뷰 세팅 없음</option>}
+                          {selectedSourceProj?.versions.map(v => {
+                            const sameBlk = currentBlockName && v.block_name.trim().toLowerCase() === currentBlockName.trim().toLowerCase()
+                            return (
+                              <option key={v.fp_version_id} value={v.fp_version_id}>
+                                {v.block_name} · {v.fp_ver} ({v.scope_kind === 'top' ? 'TOP' : 'Sub'})
+                                {sameBlk ? ' ★동일 블록명' : ''}
+                                {` — 뷰 ${v.summary.total_view_count} · 그룹 ${v.summary.data_chain_group_count}`}
+                              </option>
+                            )
+                          })}
+                        </select>
+                      </label>
+                    </div>
+
+                    {selectedSourceProj && (
+                      <div className="fp-reuse-preview">
+                        <div className="fp-reuse-preview-head">
+                          <span>
+                            <strong>{selectedSourceProj.project_name}</strong> 체크리스트 미리보기 ({isTop ? 'TOP' : 'Sub-block'} 기준)
+                          </span>
+                          <div className="fp-row-btns">
+                            {selectedSourceProj.is_baseline && <Badge variant="secondary">기준 프로젝트</Badge>}
+                            <Badge variant="outline">{summarizeTpl(selectedSourceProj.checklist_template)}</Badge>
+                          </div>
+                        </div>
+                        <ul className="fp-reuse-item-list">
+                          {selectedSourceTplItems.map((it, i) => (
+                            <li key={it.id} className={it.active ? undefined : 'is-inactive'}>
+                              <span className="fp-reuse-item-num">{i + 1}</span>
+                              <span className="fp-reuse-item-title">{it.title}</span>
+                              {!it.active && <Badge variant="outline">비활성</Badge>}
+                            </li>
+                          ))}
+                        </ul>
+
+                        {loadingVerSettings ? (
+                          <small className="text-muted">선택 버전의 뷰·Data Chain 세팅을 읽는 중…</small>
+                        ) : loadedSourceSettings && (
+                          <div className="fp-reuse-chips">
+                            <Badge variant="outline">항목별 뷰 {loadedSourceSettings.summary.total_view_count}개 ({loadedSourceSettings.summary.view_item_count}항목)</Badge>
+                            {loadedSourceSettings.summary.data_chain_group_count > 0 && (
+                              <Badge variant="outline">
+                                Data Chain 그룹 {loadedSourceSettings.summary.data_chain_group_count}개
+                                {loadedSourceSettings.summary.pattern_rule_count > 0 ? ` (패턴 ${loadedSourceSettings.summary.pattern_rule_count})` : ''}
+                              </Badge>
+                            )}
+                            {loadedSourceSettings.summary.custom_view_count > 0 && (
+                              <Badge variant="outline">추가 뷰 {loadedSourceSettings.summary.custom_view_count}개</Badge>
+                            )}
+                            {loadedSourceSettings.summary.ahb_sram_count > 0 && (
+                              <Badge variant="outline">AHB SRAM {loadedSourceSettings.summary.ahb_sram_count}개</Badge>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </section>
+
+              <section className="fp-reuse-card">
+                <h4>2. 가져올 항목 및 적용 방식</h4>
+                <div className="fp-reuse-opt-list">
+                  <label className="fp-tpl-check">
+                    <input type="checkbox" checked={includeTemplate} onChange={e => setIncludeTemplate(e.target.checked)} />
+                    <span><strong>체크리스트 항목 템플릿</strong> ({selectedSourceProj ? summarizeTpl(selectedSourceProj.checklist_template) : '—'})</span>
+                  </label>
+                  {includeTemplate && (
+                    <div className="fp-reuse-subopts">
+                      <label>
+                        <span>적용 스코프</span>
+                        <select value={templateScope} onChange={e => setTemplateScope(e.target.value as 'current' | 'both')}>
+                          <option value="current">현재 스코프만 ({isTop ? 'TOP' : 'Sub-block'})</option>
+                          <option value="both">프로젝트 전체 (TOP + Sub-block 모두)</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>반영 방식</span>
+                        <select value={templateMode} onChange={e => setTemplateMode(e.target.value as 'merge' | 'replace')}>
+                          <option value="merge">기존 항목에 병합 (권장 · 기존 판정 유지)</option>
+                          <option value="replace">덮어쓰기 (원본 구성 그대로 교체)</option>
+                        </select>
+                      </label>
+                    </div>
+                  )}
+
+                  <label className="fp-tpl-check">
+                    <input
+                      type="checkbox"
+                      disabled={!hasActiveVersion || !loadedSourceSettings || !(loadedSourceSettings.summary.total_view_count || loadedSourceSettings.summary.custom_view_count)}
+                      checked={includeViews && Boolean(hasActiveVersion && loadedSourceSettings && (loadedSourceSettings.summary.total_view_count || loadedSourceSettings.summary.custom_view_count))}
+                      onChange={e => setIncludeViews(e.target.checked)}
+                    />
+                    <span>
+                      <strong>항목별 뷰 · Data Chain 그룹 · CTS 표시 설정</strong>
+                      <small className="text-muted"> (패턴 → 정확 경로 → 이름 유사 3단계 자동 재매핑)</small>
+                    </span>
+                  </label>
+                  {includeViews && hasActiveVersion && loadedSourceSettings && (loadedSourceSettings.summary.total_view_count > 0 || loadedSourceSettings.summary.custom_view_count > 0) && (
+                    <div className="fp-reuse-subopts">
+                      <label className="fp-tpl-check">
+                        <input type="checkbox" checked={preserveCamera} onChange={e => setPreserveCamera(e.target.checked)} />
+                        <span>카메라(확대·이동 위치) 유지 (동일 Die 크기 파생 블록인 경우만 권장)</span>
+                      </label>
+                    </div>
+                  )}
+
+                  <label className="fp-tpl-check">
+                    <input
+                      type="checkbox"
+                      disabled={!hasActiveVersion || !loadedSourceSettings || !loadedSourceSettings.summary.ahb_sram_count}
+                      checked={includeAhb && Boolean(hasActiveVersion && loadedSourceSettings?.summary.ahb_sram_count)}
+                      onChange={e => setIncludeAhb(e.target.checked)}
+                    />
+                    <span>
+                      <strong>AHB Bus Access SRAM 목록</strong>
+                      {loadedSourceSettings?.summary.ahb_sram_count ? ` (${loadedSourceSettings.summary.ahb_sram_count}개 · 이름 자동 매칭)` : ' (원본 없음)'}
+                    </span>
+                  </label>
+                </div>
+
+                {replaceWarningCount > 0 && (
+                  <div className="fp-reuse-warn-box">
+                    <AlertTriangle size={13} aria-hidden="true" />
+                    <span>덮어쓰기 시 이미 판정/메모가 있는 {replaceWarningCount}개 항목이 현재 템플릿 목록에서 제외됩니다. 기존 항목을 유지하려면 <strong>병합</strong>을 선택하세요.</span>
+                  </div>
+                )}
+
+                <div className="fp-reuse-actions">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || !canWrite || !selectedSourceProj || (!includeTemplate && !includeViews && !includeAhb)}
+                    onClick={() => void handleApplyFromProject(false)}
+                  >
+                    현재 화면에 적용
+                  </Button>
+                  {hasActiveVersion && (
+                    <Button
+                      size="sm"
+                      disabled={busy || !canWrite || !selectedSourceProj || (!includeTemplate && !includeViews && !includeAhb)}
+                      onClick={() => void handleApplyFromProject(true)}
+                    >
+                      <Save size={13} />적용 후 리뷰 저장
+                    </Button>
+                  )}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* ── TAB 2: Named Preset Library (Personal & Shared) ────────── */}
+          {tab === 'presets' && (
+            <div className="fp-reuse-section-stack">
+              <section className="fp-reuse-card">
+                <div className="fp-reuse-card-head">
+                  <h4>현재 설정을 프리셋으로 저장</h4>
+                  <small className="text-muted">
+                    {summarizeTpl(checklistTemplate)} · 뷰 {currentSettingsSummary.total_view_count} · 그룹 {currentSettingsSummary.data_chain_group_count}
+                  </small>
+                </div>
+
+                <div className="fp-reuse-grid-2">
+                  <label className="fp-reuse-field">
+                    <span>프리셋 이름</span>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      placeholder="예: Sub-block 표준 + CTS + DataChain"
+                      value={saveName}
+                      onChange={e => setSaveName(e.target.value)}
+                    />
+                  </label>
+                  <label className="fp-reuse-field">
+                    <span>저장 범위</span>
+                    <select
+                      aria-label="프리셋 저장 범위"
+                      value={saveScope}
+                      onChange={e => setSaveScope(e.target.value as ChecklistPresetScope)}
+                    >
+                      <option value="personal">내 프리셋 (본인 전용 · 모든 프로젝트에서 사용)</option>
+                      {canManageShared && <option value="shared">팀 표준 프리셋 (전체 공유 · 관리자)</option>}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="fp-reuse-field">
+                  <span>설명 (선택)</span>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    placeholder="용도·권장 대상 블록 등 간단한 메모"
+                    value={saveDesc}
+                    onChange={e => setSaveDesc(e.target.value)}
+                  />
+                </label>
+
+                <div className="fp-reuse-inline-checks">
+                  <label className="fp-tpl-check">
+                    <input type="checkbox" checked={saveIncTpl} onChange={e => setSaveIncTpl(e.target.checked)} />
+                    <span>체크리스트 항목 템플릿</span>
+                  </label>
+                  <label className="fp-tpl-check">
+                    <input type="checkbox" checked={saveIncViews} onChange={e => setSaveIncViews(e.target.checked)} />
+                    <span>항목별 뷰 · Data Chain 패턴 · CTS 설정</span>
+                  </label>
+                  <label className="fp-tpl-check">
+                    <input
+                      type="checkbox"
+                      disabled={saveScope === 'shared' || ahbSramList.length === 0}
+                      checked={saveScope !== 'shared' && saveIncAhb && ahbSramList.length > 0}
+                      onChange={e => setSaveIncAhb(e.target.checked)}
+                    />
+                    <span>AHB SRAM 목록 ({ahbSramList.length})</span>
+                  </label>
+                </div>
+
+                {saveScope === 'shared' && (
+                  <div className="fp-reuse-sec-note">
+                    <ShieldCheck size={13} aria-hidden="true" />
+                    <span>보안 보호: 팀 표준 프리셋은 프로젝트별 인스턴스 경로·AHB SRAM 이름·카메라 좌표를 자동 제거하고, 항목 구성·레이어/CTS 설정·Data Chain 와일드카드 패턴만 공유합니다.</span>
+                  </div>
+                )}
+
+                <div className="fp-reuse-actions">
+                  <Button
+                    size="sm"
+                    disabled={savingPreset || !saveName.trim() || (!saveIncTpl && !saveIncViews && !(saveScope !== 'shared' && saveIncAhb))}
+                    onClick={() => void handleSavePreset()}
+                  >
+                    <Bookmark size={13} />{savingPreset ? '저장 중…' : '프리셋으로 저장'}
+                  </Button>
+                </div>
+              </section>
+
+              <section className="fp-reuse-card">
+                <div className="fp-reuse-card-head">
+                  <h4>저장된 프리셋 불러오기</h4>
+                  <div className="fp-reuse-filter-pills">
+                    <button type="button" className={presetFilter === 'all' ? 'is-active' : undefined} onClick={() => setPresetFilter('all')}>
+                      전체 ({sharedPresets.length + personalPresets.length})
+                    </button>
+                    <button type="button" className={presetFilter === 'shared' ? 'is-active' : undefined} onClick={() => setPresetFilter('shared')}>
+                      팀 표준 ({sharedPresets.length})
+                    </button>
+                    <button type="button" className={presetFilter === 'personal' ? 'is-active' : undefined} onClick={() => setPresetFilter('personal')}>
+                      내 프리셋 ({personalPresets.length})
+                    </button>
+                  </div>
+                </div>
+
+                <div className="fp-reuse-subopts fp-reuse-preset-opts">
+                  <label>
+                    <span>항목 반영</span>
+                    <select value={templateMode} onChange={e => setTemplateMode(e.target.value as 'merge' | 'replace')}>
+                      <option value="merge">기존에 병합</option>
+                      <option value="replace">덮어쓰기</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>스코프</span>
+                    <select value={templateScope} onChange={e => setTemplateScope(e.target.value as 'current' | 'both')}>
+                      <option value="current">현재 ({isTop ? 'TOP' : 'Sub-block'})만</option>
+                      <option value="both">TOP + Sub 전체</option>
+                    </select>
+                  </label>
+                  <label className="fp-tpl-check">
+                    <input type="checkbox" checked={includeTemplate} onChange={e => setIncludeTemplate(e.target.checked)} />
+                    <span>항목</span>
+                  </label>
+                  <label className="fp-tpl-check">
+                    <input type="checkbox" disabled={!hasActiveVersion} checked={includeViews && hasActiveVersion} onChange={e => setIncludeViews(e.target.checked)} />
+                    <span>뷰·패턴</span>
+                  </label>
+                  <label className="fp-tpl-check">
+                    <input type="checkbox" disabled={!hasActiveVersion} checked={includeAhb && hasActiveVersion} onChange={e => setIncludeAhb(e.target.checked)} />
+                    <span>AHB</span>
+                  </label>
+                </div>
+
+                {presetsLoading ? (
+                  <small className="text-muted">프리셋을 불러오는 중…</small>
+                ) : visiblePresets.length === 0 ? (
+                  <small className="text-muted">저장된 프리셋이 없습니다. 위에서 현재 설정을 프리셋으로 저장해 보세요.</small>
+                ) : (
+                  <div className="fp-reuse-preset-list">
+                    {visiblePresets.map(preset => {
+                      const canDel = preset.scope === 'personal' || canManageShared
+                      return (
+                        <div key={`${preset.scope}:${preset.id}`} className="fp-reuse-preset-row">
+                          <div className="fp-reuse-preset-main">
+                            <div className="fp-reuse-preset-title">
+                              <Badge variant={preset.scope === 'shared' ? 'secondary' : 'outline'}>
+                                {preset.scope === 'shared'
+                                  ? <><Globe2 size={10} />팀 표준</>
+                                  : <><User size={10} />내 프리셋</>}
+                              </Badge>
+                              <strong>{preset.name}</strong>
+                              <small>{preset.updated_by} · {fmtDate(preset.updated_at)}</small>
+                            </div>
+                            {preset.description && <p className="fp-reuse-preset-desc">{preset.description}</p>}
+                            <div className="fp-reuse-chips">
+                              {preset.checklist_template && <Badge variant="outline">{summarizeTpl(preset.checklist_template)}</Badge>}
+                              {preset.summary.total_view_count > 0 && <Badge variant="outline">뷰 {preset.summary.total_view_count}개</Badge>}
+                              {preset.summary.pattern_rule_count > 0 && <Badge variant="outline">DataChain 패턴 {preset.summary.pattern_rule_count}개</Badge>}
+                              {preset.summary.data_chain_group_count > 0 && preset.summary.pattern_rule_count === 0 && (
+                                <Badge variant="outline">DataChain 그룹 {preset.summary.data_chain_group_count}개</Badge>
+                              )}
+                              {preset.summary.ahb_sram_count > 0 && <Badge variant="outline">AHB {preset.summary.ahb_sram_count}개</Badge>}
+                              {preset.source_project_name && <small className="text-muted">출처: {preset.source_project_name}{preset.source_block_name ? `/${preset.source_block_name}` : ''}</small>}
+                            </div>
+                          </div>
+                          <div className="fp-reuse-preset-btns">
+                            <Button
+                              size="sm"
+                              disabled={busy || !canWrite}
+                              onClick={() => void handleApplyPreset(preset, false)}
+                            >
+                              적용
+                            </Button>
+                            {canDel && (
+                              <button
+                                type="button"
+                                className="fp-icon-btn"
+                                title="프리셋 삭제"
+                                aria-label={`${preset.name} 삭제`}
+                                onClick={() => void handleDeletePreset(preset)}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* ── TAB 3: JSON Export / Import ────────────────────────────── */}
+          {tab === 'json' && (
+            <div className="fp-reuse-section-stack">
+              <section className="fp-reuse-card">
+                <h4>현재 설정 JSON 내보내기</h4>
+                <div className="fp-reuse-inline-checks">
+                  <label className="fp-tpl-check">
+                    <input type="checkbox" checked={jsonExpTpl} onChange={e => setJsonExpTpl(e.target.checked)} />
+                    <span>체크리스트 항목 템플릿</span>
+                  </label>
+                  <label className="fp-tpl-check">
+                    <input type="checkbox" checked={jsonExpViews} onChange={e => setJsonExpViews(e.target.checked)} />
+                    <span>항목별 뷰 · Data Chain · CTS 설정</span>
+                  </label>
+                  <label className="fp-tpl-check">
+                    <input
+                      type="checkbox"
+                      disabled={jsonExpStrip || ahbSramList.length === 0}
+                      checked={!jsonExpStrip && jsonExpAhb && ahbSramList.length > 0}
+                      onChange={e => setJsonExpAhb(e.target.checked)}
+                    />
+                    <span>AHB SRAM 목록 ({ahbSramList.length})</span>
+                  </label>
+                  <label className="fp-tpl-check">
+                    <input type="checkbox" checked={jsonExpStrip} onChange={e => setJsonExpStrip(e.target.checked)} />
+                    <span>프로젝트별 경로 제외 (외부/타팀 공유용)</span>
+                  </label>
+                </div>
+                <div className="fp-reuse-actions">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!jsonExpTpl && !jsonExpViews && !jsonExpAhb}
+                    onClick={handleDownloadJson}
+                  >
+                    <Download size={13} />JSON 파일 다운로드
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!jsonExpTpl && !jsonExpViews && !jsonExpAhb}
+                    onClick={() => void handleCopyJson()}
+                  >
+                    {jsonCopied ? <><Check size={13} />복사됨</> : <><Copy size={13} />클립보드 복사</>}
+                  </Button>
+                </div>
+              </section>
+
+              <section className="fp-reuse-card">
+                <div className="fp-reuse-card-head">
+                  <h4>JSON 파일 / 텍스트에서 가져오기</h4>
+                  <div>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      className="sr-only"
+                      onChange={e => {
+                        void handleJsonFilePick(e.target.files?.[0] || null)
+                        e.currentTarget.value = ''
+                      }}
+                    />
+                    <Button size="sm" variant="outline" onClick={() => fileInputRef.current?.click()}>
+                      <Upload size={12} />파일 선택
+                    </Button>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={5}
+                  className="fp-reuse-json-area"
+                  placeholder='내보낸 JSON 내용을 붙여넣거나 위 "파일 선택"으로 불러오세요.'
+                  value={jsonPasteText}
+                  onChange={e => handleJsonTextChange(e.target.value)}
+                />
+                {jsonParseErr && <small className="fp-reuse-err-inline">{jsonParseErr}</small>}
+                {jsonParsed && (() => {
+                  const sum = summarizeChecklistViewsClient(
+                    jsonParsed.checklist_views || {},
+                    jsonParsed.custom_views || [],
+                    jsonParsed.ahb_sram_list || [],
+                  )
+                  return (
+                    <div className="fp-reuse-preview">
+                      <div className="fp-reuse-preview-head">
+                        <span><strong>{jsonParsed.source_label}</strong> 검증 완료</span>
+                        <div className="fp-reuse-chips">
+                          {jsonParsed.checklist_template && <Badge variant="outline">{summarizeTpl(jsonParsed.checklist_template)}</Badge>}
+                          {sum.total_view_count > 0 && <Badge variant="outline">뷰 {sum.total_view_count}개</Badge>}
+                          {sum.data_chain_group_count > 0 && <Badge variant="outline">DataChain 그룹 {sum.data_chain_group_count}개</Badge>}
+                          {sum.ahb_sram_count > 0 && <Badge variant="outline">AHB {sum.ahb_sram_count}개</Badge>}
+                        </div>
+                      </div>
+                      <div className="fp-reuse-subopts">
+                        <label>
+                          <span>스코프</span>
+                          <select value={templateScope} onChange={e => setTemplateScope(e.target.value as 'current' | 'both')}>
+                            <option value="current">현재 ({isTop ? 'TOP' : 'Sub-block'})만</option>
+                            <option value="both">TOP + Sub 전체</option>
+                          </select>
+                        </label>
+                        <label>
+                          <span>항목 반영</span>
+                          <select value={templateMode} onChange={e => setTemplateMode(e.target.value as 'merge' | 'replace')}>
+                            <option value="merge">기존에 병합 (권장)</option>
+                            <option value="replace">덮어쓰기</option>
+                          </select>
+                        </label>
+                      </div>
+                      <div className="fp-reuse-actions">
+                        <Button size="sm" disabled={busy || !canWrite} onClick={() => void handleApplyJson(false)}>
+                          JSON 설정 적용
+                        </Button>
+                        {hasActiveVersion && (
+                          <Button size="sm" variant="outline" disabled={busy || !canWrite} onClick={() => void handleApplyJson(true)}>
+                            <Save size={13} />적용 후 리뷰 저장
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })()}
+              </section>
+            </div>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

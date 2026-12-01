@@ -43,6 +43,12 @@ from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK
     temp_list_version_artifacts,
 )
 from oa.integration.corporate_confluence import create_confluence_publisher
+from .preset_store import (
+    sanitize_ahb_sram_list,
+    sanitize_checklist_views,
+    sanitize_custom_views,
+    summarize_reusable_settings,
+)
 
 KST = timezone(timedelta(hours=9))
 
@@ -98,10 +104,19 @@ class ChecklistTemplateItemInput(BaseModel):
     active: bool = True
 
 
+class ChecklistCopiedFromInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_kind: Literal["project", "preset", "json"]
+    source_label: str = Field(min_length=1, max_length=200)
+    source_ref: str | None = Field(default=None, max_length=120)
+    copied_at: str | None = Field(default=None, max_length=64)
+
+
 class SaveChecklistTemplateInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     top_items: list[ChecklistTemplateItemInput] = Field(min_length=1, max_length=50)
     subblock_items: list[ChecklistTemplateItemInput] = Field(min_length=1, max_length=50)
+    copied_from: ChecklistCopiedFromInput | None = None
 
 
 class ChecklistVerdictInput(BaseModel):
@@ -187,14 +202,17 @@ def _artifact_table_exists(conn: Any, schema: str) -> bool:
     return bool(row and row["ok"])
 
 
-def _load_checklist_template(service: Any, conn: Any, project_id: UUID) -> dict[str, list[dict[str, Any]]]:
+def _load_checklist_template(service: Any, conn: Any, project_id: UUID) -> dict[str, Any]:
     rows = service.db.records(conn, "fp_checklist_template", project_id=project_id, latest=True, limit=1)
     if rows:
         p = rows[0]["payload"]
-        return {
+        out: dict[str, Any] = {
             "top_items": list(p.get("top_items") or DEFAULT_TOP_CHECKLIST),
             "subblock_items": list(p.get("subblock_items") or DEFAULT_SUBBLOCK_CHECKLIST),
         }
+        if isinstance(p.get("copied_from"), dict):
+            out["copied_from"] = p["copied_from"]
+        return out
     return {
         "top_items": [dict(x) for x in DEFAULT_TOP_CHECKLIST],
         "subblock_items": [dict(x) for x in DEFAULT_SUBBLOCK_CHECKLIST],
@@ -567,13 +585,152 @@ def save_checklist_template(service: Any, project_id: UUID, body: SaveChecklistT
         service.authorize(conn, proj, write=True)
         service.lock(conn, ["fp_checklist_template", str(project_id)])
         existing = service.db.records(conn, "fp_checklist_template", project_id=project_id, latest=True, limit=1)
-        payload = body.model_dump(mode="python")
+        payload = body.model_dump(mode="python", exclude_none=True)
+        if isinstance(payload.get("copied_from"), dict) and not payload["copied_from"].get("copied_at"):
+            payload["copied_from"]["copied_at"] = datetime.now(timezone.utc).isoformat()
         fields: dict[str, Any] = {"project_id": project_id, "state": "active"}
         if existing:
             prev = existing[0]
             fields.update(entity_id=prev["entity_id"], revision=prev["revision"] + 1, row_version=prev["row_version"] + 1, previous_id=prev["id"])
         saved = service.db.insert_record(conn, "fp_checklist_template", payload, actor, **fields)
         return saved["payload"]
+
+
+def list_reusable_checklist_sources(
+    service: Any,
+    target_project_id: UUID | None = None,
+) -> dict[str, Any]:
+    """List authorized projects with their checklist templates and reusable version view summaries."""
+    with service.db.connect() as conn:
+        proj_rows = service.all_records(conn, "project")
+        baseline_id: str | None = None
+        if target_project_id is not None:
+            try:
+                target_proj = service.db.record(conn, target_project_id, kind="project")
+                raw_base = (target_proj.get("payload") or {}).get("baseline_project_id")
+                if raw_base:
+                    baseline_id = str(raw_base)
+            except DomainError:
+                baseline_id = None
+
+        tpl_by_proj: dict[str, dict[str, Any]] = {}
+        for row in service.all_records(conn, "fp_checklist_template", latest=True):
+            pid = str(row.get("project_id") or "")
+            if pid and pid not in tpl_by_proj:
+                tpl_by_proj[pid] = row
+
+        block_name_by_id: dict[str, str] = {}
+        for brow in service.all_records(conn, "block"):
+            block_name_by_id[str(brow["id"])] = str((brow.get("payload") or {}).get("name") or "")
+
+        review_by_fp: dict[str, dict[str, Any]] = {}
+        for rrow in service.all_records(conn, "fp_review", latest=True):
+            fid = str(rrow.get("parent_id") or "")
+            if fid and fid not in review_by_fp:
+                review_by_fp[fid] = rrow
+
+        versions_by_proj: dict[str, list[dict[str, Any]]] = {}
+        for vrow in service.all_records(conn, "fp_version"):
+            if vrow.get("state") == "archived":
+                continue
+            vid = str(vrow["id"])
+            rev_row = review_by_fp.get(vid)
+            if not rev_row:
+                continue
+            rpay = rev_row.get("payload") or {}
+            cviews = sanitize_checklist_views(rpay.get("checklist_views"), strip_design_specific=False)
+            custom = sanitize_custom_views(rpay.get("custom_views"), strip_design_specific=False)
+            ahb = sanitize_ahb_sram_list(rpay.get("ahb_sram_list"), strip_design_specific=False)
+            summary = summarize_reusable_settings(cviews, custom, ahb)
+            if not (summary["total_view_count"] or summary["custom_view_count"] or summary["ahb_sram_count"]):
+                continue
+            vp = vrow.get("payload") or {}
+            bid = str(vrow.get("block_id") or "")
+            pid = str(vrow.get("project_id") or "")
+            versions_by_proj.setdefault(pid, []).append({
+                "fp_version_id": vid,
+                "block_id": bid,
+                "block_name": block_name_by_id.get(bid) or vp.get("design_name") or "",
+                "fp_ver": vp.get("fp_ver") or "",
+                "scope_kind": vp.get("scope_kind") or "subblock",
+                "summary": summary,
+                "updated_at": rev_row.get("updated_at") or rev_row.get("created_at"),
+                "updated_by": rev_row.get("updated_by") or rev_row.get("created_by") or "",
+            })
+
+        projects_out: list[dict[str, Any]] = []
+        for prow in proj_rows:
+            if prow.get("state") == "archived":
+                continue
+            pid = str(prow["id"])
+            pname = str((prow.get("payload") or {}).get("name") or "")
+            trow = tpl_by_proj.get(pid)
+            tp = (trow.get("payload") or {}) if trow else {}
+            tpl_out: dict[str, Any] = {
+                "top_items": list(tp.get("top_items") or DEFAULT_TOP_CHECKLIST),
+                "subblock_items": list(tp.get("subblock_items") or DEFAULT_SUBBLOCK_CHECKLIST),
+            }
+            if isinstance(tp.get("copied_from"), dict):
+                tpl_out["copied_from"] = tp["copied_from"]
+            pvers = versions_by_proj.get(pid, [])
+            pvers.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+            projects_out.append({
+                "project_id": pid,
+                "project_name": pname,
+                "is_baseline": bool(baseline_id and pid == baseline_id),
+                "is_current": bool(target_project_id and pid == str(target_project_id)),
+                "has_custom_template": trow is not None,
+                "template_updated_at": (trow.get("updated_at") or trow.get("created_at")) if trow else None,
+                "template_updated_by": (trow.get("updated_by") or trow.get("created_by") or "") if trow else "",
+                "checklist_template": tpl_out,
+                "versions": pvers[:40],
+            })
+
+        projects_out.sort(
+            key=lambda p: (
+                0 if p["is_baseline"] else 1,
+                1 if p["is_current"] else 0,
+                0 if (p["has_custom_template"] or p["versions"]) else 1,
+                p["project_name"].lower(),
+            )
+        )
+        return {"projects": projects_out, "baseline_project_id": baseline_id}
+
+
+def get_reusable_review_settings(service: Any, fp_version_id: UUID) -> dict[str, Any]:
+    """Return sanitized reusable checklist & view settings from an authorized source FP version.
+
+    Review verdicts, comments, summary notes, pins, and absolute-coordinate datapaths are never returned.
+    """
+    with service.db.connect() as conn:
+        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
+        proj = service.db.record(conn, fp_row["project_id"], kind="project")
+        service.authorize(conn, proj, write=False)
+        blk = service.db.record(conn, fp_row["block_id"], kind="block")
+        vp = fp_row.get("payload") or {}
+        tpl = _load_checklist_template(service, conn, fp_row["project_id"])
+        rev_rows = service.db.records(conn, "fp_review", parent_id=fp_version_id, latest=True, limit=1)
+        rpay = rev_rows[0]["payload"] if rev_rows else {}
+
+        cviews = sanitize_checklist_views(rpay.get("checklist_views"), strip_design_specific=False)
+        custom = sanitize_custom_views(rpay.get("custom_views"), strip_design_specific=False)
+        ahb = sanitize_ahb_sram_list(rpay.get("ahb_sram_list"), strip_design_specific=False)
+        return {
+            "source_meta": {
+                "project_id": str(fp_row["project_id"]),
+                "project_name": (proj.get("payload") or {}).get("name") or "",
+                "block_id": str(fp_row["block_id"]),
+                "block_name": (blk.get("payload") or {}).get("name") or vp.get("design_name") or "",
+                "fp_version_id": str(fp_row["id"]),
+                "fp_ver": vp.get("fp_ver") or "",
+                "scope_kind": vp.get("scope_kind") or "subblock",
+            },
+            "checklist_template": tpl,
+            "checklist_views": cviews,
+            "custom_views": custom,
+            "ahb_sram_list": ahb,
+            "summary": summarize_reusable_settings(cviews, custom, ahb),
+        }
 
 
 def save_review(service: Any, fp_version_id: UUID, body: SaveFloorplanReviewInput, actor: str) -> dict[str, Any]:

@@ -1,6 +1,7 @@
 """OA Floorplan Review FastAPI router mounted under /api/floorplan."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
 from math import isfinite
@@ -23,6 +24,7 @@ from oa.area_power.service import Service
 from oa.confluence_pat_store import ConfluencePatStore
 from oa.sanity_access import require_mutation_request
 from oa.sanity_workspace import WorkspaceStore
+from .preset_store import ChecklistPresetStore
 from .service import (
     ConfluencePublishOptionsInput,
     SaveChecklistTemplateInput,
@@ -32,8 +34,10 @@ from .service import (
     UploadWebAttachmentInput,
     execute_confluence_publish,
     export_proposal_script,
+    get_reusable_review_settings,
     get_version_detail,
     get_workspace_overview,
+    list_reusable_checklist_sources,
     preview_confluence_publish,
     read_artifact_binary,
     save_checklist_template,
@@ -53,6 +57,26 @@ class PatSaveInput(BaseModel):
 class PatRemoveInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(ge=0)
+
+
+class SaveChecklistPresetInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["personal", "shared"] = "personal"
+    preset_id: str | None = Field(default=None, max_length=80)
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    scope_kind: Literal["both", "top", "subblock"] = "both"
+    checklist_template: dict[str, Any] | None = None
+    checklist_views: dict[str, list[dict[str, Any]]] | None = None
+    custom_views: list[dict[str, Any]] | None = None
+    ahb_sram_list: list[dict[str, Any]] | None = None
+    source_project_name: str = Field(default="", max_length=160)
+    source_block_name: str = Field(default="", max_length=160)
+
+
+class DeleteChecklistPresetInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["personal", "shared"] = "personal"
 
 
 def _host_unit_area(identity: object, process_name: str | None) -> float | None:
@@ -90,6 +114,24 @@ def _close_pat_context(ctx) -> None:
             tx.__exit__(None, None, None)
         finally:
             host.__exit__(None, None, None)
+
+
+@contextmanager
+def _preset_store_context(identity: object):
+    store = getattr(identity, "access", None)
+    if store is not None:
+        yield ChecklistPresetStore(store.db)
+        return
+    with HostDatabase("oa") as host:
+        with host.transaction():
+            yield ChecklistPresetStore(host)
+
+
+def _can_manage_shared_presets(identity: object) -> bool:
+    if getattr(identity, "auth_method", None) == "local_token":
+        return True
+    store = getattr(identity, "access", None)
+    return bool(store is not None and store.is_admin(identity.user_id))
 
 
 def _floorplan_json(value: Any) -> Any:
@@ -217,6 +259,60 @@ def create_floorplan_router(authorized_dependency):
     def save_checklist_route(project_id: UUID, body: SaveChecklistTemplateInput, ctx=Depends(context)):
         svc, identity = ctx
         return json_resp(save_checklist_template(svc, project_id, body, identity.user_id))
+
+    @router.get("/checklist-reuse/sources")
+    def checklist_reuse_sources_route(target_project_id: UUID | None = None, ctx=Depends(context)):
+        svc, _ = ctx
+        return json_resp(list_reusable_checklist_sources(svc, target_project_id=target_project_id))
+
+    @router.get("/versions/{fp_version_id}/reusable-settings")
+    def reusable_review_settings_route(fp_version_id: UUID, ctx=Depends(context)):
+        svc, _ = ctx
+        return json_resp(get_reusable_review_settings(svc, fp_version_id))
+
+    @router.get("/checklist-presets")
+    def list_checklist_presets_route(ctx=Depends(context)):
+        _, identity = ctx
+        with _preset_store_context(identity) as pstore:
+            data = pstore.list_presets(identity.user_id)
+        return json_resp({**data, "can_manage_shared": _can_manage_shared_presets(identity)})
+
+    @router.post("/checklist-presets")
+    def save_checklist_preset_route(body: SaveChecklistPresetInput, ctx=Depends(context)):
+        _, identity = ctx
+        is_admin = _can_manage_shared_presets(identity)
+        actor_label = getattr(identity, "reviewer", None) or identity.user_id
+        with _preset_store_context(identity) as pstore:
+            res = pstore.save_preset(
+                identity.user_id,
+                actor_label,
+                scope=body.scope,
+                is_admin=is_admin,
+                name=body.name,
+                description=body.description,
+                preset_id=body.preset_id,
+                scope_kind=body.scope_kind,
+                checklist_template=body.checklist_template,
+                checklist_views=body.checklist_views,
+                custom_views=body.custom_views,
+                ahb_sram_list=body.ahb_sram_list,
+                source_project_name=body.source_project_name,
+                source_block_name=body.source_block_name,
+            )
+        return json_resp(res)
+
+    @router.post("/checklist-presets/{preset_id}/delete")
+    def delete_checklist_preset_route(preset_id: str, body: DeleteChecklistPresetInput, ctx=Depends(context)):
+        _, identity = ctx
+        is_admin = _can_manage_shared_presets(identity)
+        with _preset_store_context(identity) as pstore:
+            res = pstore.delete_preset(
+                identity.user_id,
+                scope=body.scope,
+                is_admin=is_admin,
+                preset_id=preset_id,
+            )
+        return json_resp(res)
 
     @router.post("/projects/{project_id}/confluence-config")
     def save_conf_cfg_route(project_id: UUID, body: SaveConfluenceConfigInput, ctx=Depends(context)):
