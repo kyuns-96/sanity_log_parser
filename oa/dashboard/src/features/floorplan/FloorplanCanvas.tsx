@@ -281,6 +281,94 @@ type DragState =
   | { kind: 'ruler-draw'; startClientX: number; startClientY: number; x1: number; y1: number; moved: boolean }
   | { kind: 'ruler-chop'; startClientX: number; startClientY: number; startUmX: number; startUmY: number; moved: boolean }
 
+const BIST_PILL_PREFIX = 'bist:'
+
+function normalizeHierPath(raw: string, sep: string): string {
+  const trimmed = raw.trim().replace(/\\/g, '')
+  if (!trimmed) return ''
+  const unified = sep === '/' ? trimmed.replace(/\./g, '/') : trimmed.replace(/\//g, sep)
+  return unified.split(sep).filter(Boolean).join(sep)
+}
+
+function matchControllerPath(candidate: string, ctrlPaths: string[], sep: string): boolean {
+  if (!candidate || !ctrlPaths.length) return false
+  const norm = normalizeHierPath(candidate, sep)
+  if (!norm) return false
+  const normLower = norm.toLowerCase()
+  const leaf = norm.split(sep).pop() || norm
+  const leafLower = leaf.toLowerCase()
+  for (const cp of ctrlPaths) {
+    const cpLower = cp.toLowerCase()
+    if (norm === cp || norm.startsWith(cp + sep) || normLower === cpLower || normLower.startsWith(cpLower + sep)) {
+      return true
+    }
+    if (!cp.includes(sep) && (leaf === cp || leafLower === cpLower)) {
+      return true
+    }
+  }
+  return false
+}
+
+function resolveControllerCellNodes(
+  store: CellPackStore,
+  ctrlPaths: string[],
+): { nodeIds: number[]; matchedPaths: string[]; cellCount: number; areaUm2: number } {
+  if (!ctrlPaths.length) return { nodeIds: [], matchedPaths: [], cellCount: 0, areaUm2: 0 }
+  const sep = store.index.hier_separator || '/'
+  const nodeSet = new Set<number>()
+  const matchedPaths: string[] = []
+  const matchedPathSet = new Set<string>()
+  const addEntry = (path: string, ids: number[]) => {
+    for (let i = 0; i < ids.length; i++) nodeSet.add(ids[i])
+    if (!matchedPathSet.has(path)) {
+      matchedPathSet.add(path)
+      matchedPaths.push(path)
+    }
+  }
+
+  for (const cp of ctrlPaths) {
+    const exact = store.treeByPath.get(cp)
+    if (exact && exact.descendantIds.length > 0) {
+      addEntry(exact.node.path, exact.descendantIds)
+      continue
+    }
+    const cpLower = cp.toLowerCase()
+    const cpPrefix = cp + sep
+    const cpPrefixLower = cpLower + sep
+    const isLeafOnly = !cp.includes(sep)
+    let matchedAny = false
+    for (const nd of store.index.nodes) {
+      if (nd.path === '(top)') continue
+      const pLower = nd.path.toLowerCase()
+      if (nd.path === cp || pLower === cpLower || nd.path.startsWith(cpPrefix) || pLower.startsWith(cpPrefixLower)) {
+        const entry = store.treeById.get(nd.id)
+        addEntry(nd.path, entry ? entry.descendantIds : [nd.id])
+        matchedAny = true
+      }
+    }
+    if (!matchedAny && isLeafOnly) {
+      for (const nd of store.index.nodes) {
+        if (nd.path === '(top)') continue
+        if (nd.name === cp || nd.name.toLowerCase() === cpLower) {
+          const entry = store.treeById.get(nd.id)
+          addEntry(nd.path, entry ? entry.descendantIds : [nd.id])
+        }
+      }
+    }
+  }
+
+  let cellCount = 0
+  let areaUm2 = 0
+  for (const nid of nodeSet) {
+    const entry = store.treeById.get(nid)
+    if (entry) {
+      cellCount += entry.node.cell_count
+      areaUm2 += entry.node.cell_area_um2
+    }
+  }
+  return { nodeIds: Array.from(nodeSet), matchedPaths, cellCount, areaUm2 }
+}
+
 const SNAP_PX = 8
 const MIN_ZOOM = 0.5
 const MAX_ZOOM = 64
@@ -603,6 +691,7 @@ export function FloorplanCanvas({
   const [cellBlurStrengthState, setCellBlurStrength] = useState(1.0)
   const [cellLabelModeState, setCellLabelMode] = useState<CellLabelMode>('auto')
   const [hoveredModule, setHoveredModule] = useState('')
+  const [hoveredBistGroup, setHoveredBistGroup] = useState('')
   const [groupPillOffsetsState, setGroupPillOffsets] = useState<Record<string, [number, number]>>({})
   const [groupFlowArcOffsetsState, setGroupFlowArcOffsets] = useState<Record<string, [number, number]>>({})
   const cellOpacity = captureViewState ? captureViewState.cellOpacity : cellOpacityState
@@ -1001,6 +1090,13 @@ export function FloorplanCanvas({
     if (isCts || densityDeltaResult || densityMap === 'off') return null
     return computeDensityMap(densityMap, scene, cellPackStore, allCellNodeIds)
   }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev])
+  const isCtsEnabled = Boolean(ctsPackStore && ctsView?.enabled)
+  const activeFocusBist = !isCtsEnabled && colorBy === 'bist' ? (hoveredBistGroup || selectedBistGroup) : ''
+
+  useEffect(() => {
+    if (colorBy !== 'bist' || isCtsEnabled) setHoveredBistGroup('')
+  }, [colorBy, isCtsEnabled])
+
   const bistColorMap = useMemo(() => {
     const m = new Map<string, string>()
     sandbox.liveBist.forEach((b, idx) => m.set(b.bist_group, BIST_PALETTE[idx % BIST_PALETTE.length]))
@@ -1009,6 +1105,154 @@ export function FloorplanCanvas({
 
   const regionByPath = useMemo(() => new Map(scene.module_regions.map(mr => [mr.hier_path, mr])), [scene.module_regions])
   const preparedCache = useMemo(() => new Map<string, PreparedModuleRegion>(), [scene.module_regions, scene.die_bbox])
+
+  // BIST group visual aggregation: SRAM memories + controller std-cells + controller macros + area-weighted centroid
+  const { bistVisualGroups, bistControllerMacroMap } = useMemo(() => {
+    const ctrlMacroMap = new Map<string, { bistGroup: string; color: string; controller: string }>()
+    if (isCtsEnabled || colorBy !== 'bist' || !sandbox.liveBist.length) {
+      return {
+        bistVisualGroups: [] as Array<{
+          key: string
+          bist: (typeof sandbox.liveBist)[number]
+          color: string
+          ctrlPaths: string[]
+          ctrlNodeIds: number[]
+          ctrlCellCount: number
+          ctrlMacroCount: number
+          ctrlRegions: (typeof scene.module_regions)[number][]
+          areaUm2: number
+          anchor: { x: number; y: number; bbox: [number, number, number, number] } | null
+        }>,
+        bistControllerMacroMap: ctrlMacroMap,
+      }
+    }
+    const sep = cellPackStore?.index.hier_separator || '/'
+    const membersByGroup = new Map<string, MacroBox[]>()
+    for (const m of sandbox.effectiveMacros) {
+      if (!m.bist_group) continue
+      const arr = membersByGroup.get(m.bist_group) || []
+      arr.push(m)
+      membersByGroup.set(m.bist_group, arr)
+    }
+
+    const groups = sandbox.liveBist.map(b => {
+      const color = bistColorMap.get(b.bist_group) || BIST_PALETTE[0]
+      const memMacros = membersByGroup.get(b.bist_group) || []
+      const ctrlSet = new Set<string>()
+      const addCtrl = (raw?: string | null) => {
+        if (!raw) return
+        const norm = normalizeHierPath(raw, sep)
+        if (norm) ctrlSet.add(norm)
+      }
+      addCtrl(b.controller)
+      for (const m of memMacros) addCtrl(m.bist_controller)
+      const ctrlPaths = Array.from(ctrlSet)
+
+      let sumWX = 0
+      let sumWY = 0
+      let sumW = 0
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      let areaUm2 = 0
+
+      const addMacroExtent = (m: MacroBox) => {
+        const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+        const mArea = Math.max(1, ow * oh)
+        areaUm2 += mArea
+        sumWX += (m.llx + ow * 0.5) * mArea
+        sumWY += (m.lly + oh * 0.5) * mArea
+        sumW += mArea
+        if (m.llx < minX) minX = m.llx
+        if (m.lly < minY) minY = m.lly
+        if (m.llx + ow > maxX) maxX = m.llx + ow
+        if (m.lly + oh > maxY) maxY = m.lly + oh
+      }
+
+      for (const m of memMacros) addMacroExtent(m)
+
+      let ctrlMacroCount = 0
+      if (ctrlPaths.length > 0) {
+        for (const m of sandbox.effectiveMacros) {
+          if (m.bist_group) continue
+          if (ctrlMacroMap.has(m.inst_name)) continue
+          if (matchControllerPath(m.inst_name, ctrlPaths, sep)) {
+            ctrlMacroMap.set(m.inst_name, {
+              bistGroup: b.bist_group,
+              color,
+              controller: b.controller || ctrlPaths[0],
+            })
+            ctrlMacroCount += 1
+            addMacroExtent(m)
+          }
+        }
+      }
+
+      let ctrlNodeIds: number[] = []
+      let ctrlCellCount = 0
+      const ctrlRegions: (typeof scene.module_regions)[number][] = []
+
+      if (cellPackStore && ctrlPaths.length > 0) {
+        const resolved = resolveControllerCellNodes(cellPackStore, ctrlPaths)
+        ctrlNodeIds = resolved.nodeIds
+        ctrlCellCount = resolved.cellCount
+        areaUm2 += resolved.areaUm2
+        for (const mp of resolved.matchedPaths) {
+          const anc = cellPackStore.anchorForPath(mp)
+          if (!anc) continue
+          const entry = cellPackStore.treeByPath.get(mp)
+          const w = Math.max(1, entry?.subtreeAreaUm2 || entry?.subtreeCellCount || 1)
+          sumWX += anc.x * w
+          sumWY += anc.y * w
+          sumW += w
+          if (anc.bbox[0] < minX) minX = anc.bbox[0]
+          if (anc.bbox[1] < minY) minY = anc.bbox[1]
+          if (anc.bbox[2] > maxX) maxX = anc.bbox[2]
+          if (anc.bbox[3] > maxY) maxY = anc.bbox[3]
+        }
+      } else if (!cellPackStore && ctrlPaths.length > 0) {
+        for (const mr of scene.module_regions) {
+          if (!matchControllerPath(mr.hier_path, ctrlPaths, sep)) continue
+          ctrlRegions.push(mr)
+          ctrlCellCount += mr.cell_count
+          areaUm2 += mr.area_um2
+          const w = Math.max(1, mr.area_um2 || mr.cell_count || 1)
+          sumWX += mr.cx * w
+          sumWY += mr.cy * w
+          sumW += w
+          if (mr.p10_x < minX) minX = mr.p10_x
+          if (mr.p10_y < minY) minY = mr.p10_y
+          if (mr.p90_x > maxX) maxX = mr.p90_x
+          if (mr.p90_y > maxY) maxY = mr.p90_y
+        }
+      }
+
+      const anchor = sumW > 0 && Number.isFinite(minX)
+        ? {
+            x: sumWX / sumW,
+            y: sumWY / sumW,
+            bbox: [minX, minY, maxX, maxY] as [number, number, number, number],
+          }
+        : null
+
+      return {
+        key: `${BIST_PILL_PREFIX}${b.bist_group}`,
+        bist: b,
+        color,
+        ctrlPaths,
+        ctrlNodeIds,
+        ctrlCellCount,
+        ctrlMacroCount,
+        ctrlRegions,
+        areaUm2,
+        anchor,
+      }
+    })
+
+    return { bistVisualGroups: groups, bistControllerMacroMap: ctrlMacroMap }
+  }, [isCtsEnabled, colorBy, sandbox.liveBist, sandbox.effectiveMacros, bistColorMap, cellPackStore, cellPackRev, scene.module_regions])
+
   const moduleShapes = useMemo(() => {
     if (cellPackStore) return []
     return moduleLayers.flatMap(layer => {
@@ -1023,6 +1267,37 @@ export function FloorplanCanvas({
       return [{ layer, mr, prepared, contour }]
     })
   }, [cellPackStore, moduleLayers, regionByPath, preparedCache, scene.die_bbox, lod])
+
+  const bistModuleShapes = useMemo(() => {
+    if (cellPackStore || !bistVisualGroups.length) return []
+    const usedPaths = new Set(moduleLayers.map(l => l.path))
+    const out: Array<{ layer: ModuleLayer; mr: (typeof scene.module_regions)[number]; prepared: PreparedModuleRegion; contour: PreparedModuleRegion['coarse'] }> = []
+    for (const bg of bistVisualGroups) {
+      if (activeFocusBist && activeFocusBist !== bg.bist.bist_group) continue
+      for (const mr of bg.ctrlRegions) {
+        if (usedPaths.has(mr.hier_path)) continue
+        usedPaths.add(mr.hier_path)
+        let prepared = preparedCache.get(mr.hier_path)
+        if (!prepared) {
+          prepared = prepareModuleRegion(mr, scene.die_bbox)
+          preparedCache.set(mr.hier_path, prepared)
+        }
+        const contour = lod === 'coarse' ? prepared.coarse : prepared.fine
+        out.push({
+          layer: { path: mr.hier_path, color: bg.color, groupId: bg.key, groupName: bg.bist.bist_group },
+          mr,
+          prepared,
+          contour,
+        })
+      }
+    }
+    return out
+  }, [cellPackStore, bistVisualGroups, moduleLayers, activeFocusBist, preparedCache, scene.die_bbox, lod])
+
+  const allLegacyShapes = useMemo(
+    () => (bistModuleShapes.length > 0 ? [...moduleShapes, ...bistModuleShapes] : moduleShapes),
+    [moduleShapes, bistModuleShapes],
+  )
 
   const activeFocusModule = hoveredModule || selectedModule
 
@@ -1054,11 +1329,11 @@ export function FloorplanCanvas({
     return out
   }, [moduleLayers, sandbox.effectiveMacros, cellPackStore])
 
-  // Merge all grouped std-cell layers into ONE WebGL2 pass per group with deduplicated nodeIds (avoids N× full-screen blur passes)
+  // Merge all grouped std-cell layers + BIST controller std-cells into ONE WebGL2 pass per group
   const cellHighlightLayers: CellHighlightLayer[] = useMemo(() => {
     if (!cellPackStore) return []
     const order: string[] = []
-    const grouped = new Map<string, { path: string; color: string; focused: boolean; nodeSet: Set<number> }>()
+    const grouped = new Map<string, { path: string; color: string; focused: boolean; dimmed?: boolean; nodeSet: Set<number> }>()
     for (const layer of moduleLayers) {
       if (layer.isMacro) continue
       const nodeIds = cellPackStore.descendantIdsForPath(layer.path)
@@ -1067,7 +1342,7 @@ export function FloorplanCanvas({
       const focused = fKey === activeFocusModule || layer.path === activeFocusModule
       let entry = grouped.get(fKey)
       if (!entry) {
-        entry = { path: fKey, color: layer.color, focused, nodeSet: new Set<number>() }
+        entry = { path: fKey, color: layer.color, focused, dimmed: Boolean(activeFocusBist), nodeSet: new Set<number>() }
         grouped.set(fKey, entry)
         order.push(fKey)
       } else if (focused) {
@@ -1077,16 +1352,32 @@ export function FloorplanCanvas({
         entry.nodeSet.add(nodeIds[i])
       }
     }
+    if (!isCtsEnabled && colorBy === 'bist' && bistVisualGroups.length > 0) {
+      for (const bg of bistVisualGroups) {
+        if (!bg.ctrlNodeIds.length) continue
+        const focused = activeFocusBist === bg.bist.bist_group
+        const dimmed = Boolean(activeFocusBist && !focused) || Boolean(activeFocusModule && moduleLayers.length > 0 && !activeFocusBist)
+        grouped.set(bg.key, {
+          path: bg.key,
+          color: bg.color,
+          focused,
+          dimmed,
+          nodeSet: new Set(bg.ctrlNodeIds),
+        })
+        order.push(bg.key)
+      }
+    }
     return order.map(k => {
       const e = grouped.get(k)!
       return {
         path: e.path,
         color: e.color,
         focused: e.focused,
+        dimmed: e.dimmed,
         nodeIds: Array.from(e.nodeSet),
       }
     })
-  }, [cellPackStore, moduleLayers, activeFocusModule])
+  }, [cellPackStore, moduleLayers, activeFocusModule, isCtsEnabled, colorBy, bistVisualGroups, activeFocusBist])
 
   // Aggregate grouped instances + memories into ONE clean legend & on-core label per group
   const cellLegendItems = useMemo(() => {
@@ -1226,9 +1517,11 @@ export function FloorplanCanvas({
     return map
   }, [cellLegendItems])
 
-  // Direct-on-core centered labels (collision-free slots + compact 'number' badge mode + user drag offsets)
+  // Direct-on-core centered labels for Instance groups AND BIST groups (collision-free slots + drag offsets)
   const cellLabelLayout = useMemo(() => {
-    if (cellLabelMode === 'off' || !cellLegendItems.length || !(k > 0)) {
+    const hasModules = cellLegendItems.length > 0
+    const hasBist = !isCtsEnabled && colorBy === 'bist' && bistVisualGroups.length > 0
+    if (cellLabelMode === 'off' || (!hasModules && !hasBist) || !(k > 0)) {
       return { items: [], hiddenCount: 0 }
     }
     const invK = 1 / k
@@ -1239,14 +1532,51 @@ export function FloorplanCanvas({
     const ungroupedPaths = cellLegendItems.filter(it => !it.groupName).map(it => it.layer.path)
     const shortLabels = computeShortLabels(ungroupedPaths, sep)
     const hasActiveFocus = cellLegendItems.length > 1 && cellLegendItems.some(it => it.key === activeFocusModule)
+    const hasBistFocus = Boolean(activeFocusBist)
     const onlyFocus = cellLabelMode === 'focus'
     const numMode = cellLabelMode === 'number'
     const showGroupOrder = groupOrderByKey.size >= 2
 
+    type Candidate = {
+      kind: 'module' | 'bist'
+      key: string
+      layer: ModuleLayer
+      groupName: string | null
+      bistGroup: string | null
+      bistMemberCount: number
+      bistMaxSpanUm: number
+      bistController: string | null
+      bistCtrlMacroCount: number
+      isGroup: boolean
+      grpOrder: number | undefined
+      isNumOnly: boolean
+      hasManualOffset: boolean
+      memberPaths: string[]
+      label: string
+      cellCount: number
+      macroCount: number
+      areaUm2: number
+      selected: boolean
+      focused: boolean
+      hovered: boolean
+      dimmed: boolean
+      rawAx: number
+      rawAy: number
+      ax: number
+      ay: number
+      sbx0: number
+      sby0: number
+      sbx1: number
+      sby1: number
+      compact: boolean
+      pillW: number
+      pillH: number
+    }
+
     const makeCandidate = (
       entry: (typeof cellLegendItems)[number],
       useFullPath: boolean,
-    ) => {
+    ): Candidate | null => {
       const { key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2, anchor } = entry
       if (!anchor) return null
       const isGroup = Boolean(layer.groupId || groupName)
@@ -1274,9 +1604,15 @@ export function FloorplanCanvas({
       const extraLeft = isGroup && showGroupOrder ? 30 : 22
       const pillW = isNumOnly ? 22 : Math.min(maxW, Math.max(46, label.length * 6.8 + extraLeft))
       return {
+        kind: 'module',
         key,
         layer,
         groupName,
+        bistGroup: null,
+        bistMemberCount: 0,
+        bistMaxSpanUm: 0,
+        bistController: null,
+        bistCtrlMacroCount: 0,
         isGroup,
         grpOrder,
         isNumOnly,
@@ -1289,7 +1625,7 @@ export function FloorplanCanvas({
         selected: key === selectedModule,
         focused: key === activeFocusModule,
         hovered: key === hoveredModule,
-        dimmed: hasActiveFocus && key !== activeFocusModule,
+        dimmed: (hasActiveFocus && key !== activeFocusModule) || hasBistFocus,
         rawAx,
         rawAy,
         ax,
@@ -1304,7 +1640,66 @@ export function FloorplanCanvas({
       }
     }
 
-    const candidates = cellLegendItems.flatMap(entry => {
+    const makeBistCandidate = (bg: (typeof bistVisualGroups)[number]): Candidate | null => {
+      if (!bg.anchor) return null
+      const { key, bist, color, ctrlPaths, ctrlCellCount, ctrlMacroCount, areaUm2, anchor } = bg
+      const manualOff = groupPillOffsets[key]
+      const rawAx = (anchor.x - vbX) * invK
+      const rawAy = (-anchor.y - vbY) * invK
+      const ax = manualOff ? (anchor.x + manualOff[0] - vbX) * invK : rawAx
+      const ay = manualOff ? (-(anchor.y + manualOff[1]) - vbY) * invK : rawAy
+      if (ax < -40 || ax > W + 40 || ay < -40 || ay > H + 40) return null
+      const [bx0, by0, bx1, by1] = anchor.bbox
+      const sbx0 = (bx0 - vbX) * invK
+      const sbx1 = (bx1 - vbX) * invK
+      const sby0 = (-by1 - vbY) * invK
+      const sby1 = (-by0 - vbY) * invK
+      const bwPx = Math.max(0, sbx1 - sbx0)
+      const bhPx = Math.max(0, sby1 - sby0)
+      const compact = bwPx < 36 && bhPx < 24
+      const label = bist.bist_group
+      const isFocused = bist.bist_group === activeFocusBist
+      const pillH = 20
+      const maxW = isFocused ? 260 : 176
+      const pillW = Math.min(maxW, Math.max(46, label.length * 6.8 + 22))
+      return {
+        kind: 'bist',
+        key,
+        layer: { path: bist.bist_group, color, groupId: key, groupName: bist.bist_group },
+        groupName: bist.bist_group,
+        bistGroup: bist.bist_group,
+        bistMemberCount: bist.member_count,
+        bistMaxSpanUm: bist.max_manhattan_span_um,
+        bistController: bist.controller || ctrlPaths[0] || null,
+        bistCtrlMacroCount: ctrlMacroCount,
+        isGroup: true,
+        grpOrder: undefined,
+        isNumOnly: false,
+        hasManualOffset: Boolean(manualOff),
+        memberPaths: ctrlPaths,
+        label,
+        cellCount: ctrlCellCount,
+        macroCount: bist.member_count + ctrlMacroCount,
+        areaUm2,
+        selected: bist.bist_group === selectedBistGroup,
+        focused: isFocused,
+        hovered: bist.bist_group === hoveredBistGroup,
+        dimmed: Boolean(activeFocusBist && activeFocusBist !== bist.bist_group) || (hasActiveFocus && !activeFocusBist),
+        rawAx,
+        rawAy,
+        ax,
+        ay,
+        sbx0,
+        sby0,
+        sbx1,
+        sby1,
+        compact,
+        pillW,
+        pillH,
+      }
+    }
+
+    const candidates: Candidate[] = cellLegendItems.flatMap(entry => {
       if (onlyFocus && entry.key !== activeFocusModule) return []
       // In 'number' mode, keep non-group single instances hidden unless focused/hovered so the floorplan stays ultra-clean
       if (numMode && !groupOrderByKey.has(entry.key) && entry.key !== activeFocusModule && entry.key !== hoveredModule) return []
@@ -1312,6 +1707,14 @@ export function FloorplanCanvas({
       const cand = makeCandidate(entry, useFullPath)
       return cand ? [cand] : []
     })
+
+    if (hasBist) {
+      for (const bg of bistVisualGroups) {
+        if (onlyFocus && bg.bist.bist_group !== activeFocusBist) continue
+        const cand = makeBistCandidate(bg)
+        if (cand) candidates.push(cand)
+      }
+    }
 
     // Stable priority: manually positioned first, then locked selection, then groups in Data Chain order, then area descending
     candidates.sort((a, b) => {
@@ -1327,9 +1730,15 @@ export function FloorplanCanvas({
       placedBoxes.some(b => x0 < b.x1 && x1 > b.x0 && y0 < b.y1 && y1 > b.y0)
 
     const items: Array<{
+      kind: 'module' | 'bist'
       key: string
       layer: ModuleLayer
       groupName: string | null
+      bistGroup: string | null
+      bistMemberCount: number
+      bistMaxSpanUm: number
+      bistController: string | null
+      bistCtrlMacroCount: number
       isNumOnly: boolean
       hasManualOffset: boolean
       memberPaths: string[]
@@ -1427,9 +1836,15 @@ export function FloorplanCanvas({
       placedBoxes.push({ x0: px - 3, y0: py - 3, x1: px + pillW + 3, y1: py + pillH + 3 })
       placedKeys.add(item.key)
       items.push({
+        kind: item.kind,
         key: item.key,
         layer: item.layer,
         groupName: item.groupName,
+        bistGroup: item.bistGroup,
+        bistMemberCount: item.bistMemberCount,
+        bistMaxSpanUm: item.bistMaxSpanUm,
+        bistController: item.bistController,
+        bistCtrlMacroCount: item.bistCtrlMacroCount,
         isNumOnly,
         hasManualOffset,
         memberPaths: item.memberPaths,
@@ -1459,9 +1874,15 @@ export function FloorplanCanvas({
       if (hovCand) {
         const [px, py] = slotsFor(hovCand.ax, hovCand.ay, hovCand.pillW, hovCand.pillH, hovCand.compact, hovCand.isGroup)[0]
         items.push({
+          kind: 'module',
           key: hovCand.key,
           layer: hovCand.layer,
           groupName: hovCand.groupName,
+          bistGroup: null,
+          bistMemberCount: 0,
+          bistMaxSpanUm: 0,
+          bistController: null,
+          bistCtrlMacroCount: 0,
           isNumOnly: hovCand.isNumOnly,
           hasManualOffset: hovCand.hasManualOffset,
           memberPaths: hovCand.memberPaths,
@@ -1486,7 +1907,27 @@ export function FloorplanCanvas({
     }
 
     return { items, hiddenCount }
-  }, [cellPackStore, cellLabelMode, cellLegendItems, groupOrderByKey, groupPillOffsets, k, vbX, vbY, stageSize.w, stageSize.h, activeFocusModule, hoveredModule, selectedModule])
+  }, [
+    cellPackStore,
+    cellLabelMode,
+    cellLegendItems,
+    isCtsEnabled,
+    colorBy,
+    bistVisualGroups,
+    groupOrderByKey,
+    groupPillOffsets,
+    k,
+    vbX,
+    vbY,
+    stageSize.w,
+    stageSize.h,
+    activeFocusModule,
+    hoveredModule,
+    selectedModule,
+    activeFocusBist,
+    hoveredBistGroup,
+    selectedBistGroup,
+  ])
 
   // Ordered colored Data Chain group flow arrows (Group 1 -> Group 2 -> Group 3 ...)
   // Automatically routes around close/overlapping pills with curved Bezier arcs + supports manual pill/curve drag
@@ -1775,11 +2216,14 @@ export function FloorplanCanvas({
   ])
 
   const hasCustomFlowOffsets = useMemo(() => {
-    const activePillKeys = new Set(cellLegendItems.map(it => it.key))
+    const activePillKeys = new Set([
+      ...cellLegendItems.map(it => it.key),
+      ...bistVisualGroups.map(bg => bg.key),
+    ])
     if (Object.keys(groupPillOffsets).some(key => activePillKeys.has(key))) return true
     const activeSegIds = new Set(groupFlowOverlay.segments.map(seg => seg.id))
     return Object.keys(groupFlowArcOffsets).some(id => activeSegIds.has(id))
-  }, [cellLegendItems, groupFlowOverlay.segments, groupPillOffsets, groupFlowArcOffsets])
+  }, [cellLegendItems, bistVisualGroups, groupFlowOverlay.segments, groupPillOffsets, groupFlowArcOffsets])
 
   function resetAllFlowOffsets() {
     setGroupPillOffsets({})
@@ -1798,7 +2242,13 @@ export function FloorplanCanvas({
     const el = document.elementFromPoint(clientX, clientY)
     const pillKey = el?.closest<HTMLElement>('[data-pill-key]')?.dataset.pillKey || ''
     const segId = el?.closest<Element>('[data-flow-seg-id]')?.getAttribute('data-flow-seg-id') || ''
-    setHoveredModule(pillKey)
+    if (pillKey.startsWith(BIST_PILL_PREFIX)) {
+      setHoveredBistGroup(pillKey.slice(BIST_PILL_PREFIX.length))
+      setHoveredModule('')
+    } else {
+      setHoveredBistGroup('')
+      setHoveredModule(pillKey)
+    }
     setHoveredFlowSegId(segId)
   }
 
@@ -1826,7 +2276,14 @@ export function FloorplanCanvas({
     flowDragRef.current = { kind: 'pill', id: item.key }
     if (hoveredName) setHoveredName('')
     if (hoveredFlowSegId) setHoveredFlowSegId('')
-    if (hoveredModule !== item.key) setHoveredModule(item.key)
+    if (item.key.startsWith(BIST_PILL_PREFIX)) {
+      const bName = item.key.slice(BIST_PILL_PREFIX.length)
+      if (hoveredModule) setHoveredModule('')
+      if (hoveredBistGroup !== bName) setHoveredBistGroup(bName)
+    } else {
+      if (hoveredBistGroup) setHoveredBistGroup('')
+      if (hoveredModule !== item.key) setHoveredModule(item.key)
+    }
 
     const startX = e.clientX
     const startY = e.clientY
@@ -1897,6 +2354,7 @@ export function FloorplanCanvas({
       flowDragMovedRef.current = false
       setDraggingFlowId('')
       setHoveredModule('')
+      setHoveredBistGroup('')
       setHoveredFlowSegId('')
       setHoveredName('')
     }
@@ -1983,6 +2441,7 @@ export function FloorplanCanvas({
       commitIfMoved()
       setDraggingFlowId('')
       setHoveredModule('')
+      setHoveredBistGroup('')
       setHoveredFlowSegId('')
       setHoveredName('')
     }
@@ -2005,9 +2464,12 @@ export function FloorplanCanvas({
     const outW = Math.max(1, Math.round(srcW * scale))
     const hasCtsFooter = Boolean(ctsPackStore && ctsView?.enabled)
     const hasDensityFooter = Boolean(densityMapResult)
+    const hasBistFooter = !hasCtsFooter && moduleLayers.length === 0 && colorBy === 'bist' && bistVisualGroups.length > 0
     const legendRows = moduleLayers.length > 0
       ? Math.min(2, Math.ceil(moduleLayers.length / 6))
-      : (hasCtsFooter || hasDensityFooter ? 1 : 0)
+      : hasBistFooter
+        ? Math.min(2, Math.ceil(bistVisualGroups.length / 6))
+        : (hasCtsFooter || hasDensityFooter ? 1 : 0)
     const footerH = legendRows > 0 ? Math.round((legendRows * 22 + 12) * scale) : 0
     const outH = Math.max(1, Math.round(srcH * scale)) + footerH
 
@@ -2034,7 +2496,7 @@ export function FloorplanCanvas({
       .fp-halo{fill:none;stroke:var(--fp-halo);} .fp-ghost{fill:none;stroke:var(--fp-ghost);}
       .fp-region{fill:var(--fp-region);fill-opacity:.06;stroke:var(--fp-region);}
       .fp-blockage{stroke:var(--fp-danger);} .fp-soft-blockage{stroke:var(--fp-warn);}
-      .fp-region-label,.fp-bist-label,.fp-pin-label,.fp-waypoint-label{font-family:monospace;font-size:11px;font-weight:600;paint-order:stroke;stroke:var(--fp-die);stroke-width:3px;stroke-linejoin:round;}
+      .fp-region-label,.fp-pin-label,.fp-waypoint-label{font-family:monospace;font-size:11px;font-weight:600;paint-order:stroke;stroke:var(--fp-die);stroke-width:3px;stroke-linejoin:round;}
       .fp-region-label{fill:var(--fp-region);} .fp-region-label.is-danger{fill:var(--fp-danger);} .fp-region-label.is-warn{fill:var(--fp-warn);}
       .fp-macro-name{font-family:monospace;font-size:11.5px;font-weight:600;fill:var(--ink);}
       .fp-macro-master{font-family:monospace;font-size:10.5px;fill:var(--text-muted);}
@@ -2090,7 +2552,7 @@ export function FloorplanCanvas({
       ctx.drawImage(img, 0, 0, outW, stageOutH)
 
       const cellCanvas = cellPackStore ? cellGlCanvasRef.current : detailCanvasRef.current
-      const hasCellDraw = moduleLayers.length > 0 || (Boolean(cellPackStore) && layers.cellOutline && !hasCtsFooter)
+      const hasCellDraw = cellHighlightLayers.length > 0 || moduleLayers.length > 0 || allLegacyShapes.length > 0 || (Boolean(cellPackStore) && layers.cellOutline && !hasCtsFooter)
       if (hasCellDraw && cellCanvas && cellCanvas.width > 0 && cellCanvas.height > 0) {
         ctx.drawImage(cellCanvas, 0, 0, outW, stageOutH)
       }
@@ -2277,6 +2739,24 @@ export function FloorplanCanvas({
               if (cy > srcH + footerH / scale - 6) break
             }
             ctx.fillStyle = color
+            ctx.fillRect(cx, cy - 4, 8, 8)
+            ctx.fillStyle = '#334155'
+            ctx.fillText(label, cx + 12, cy)
+            cx += itemW + 8
+          }
+        } else if (hasBistFooter) {
+          const maxPerRow = Math.min(bistVisualGroups.length, 12)
+          for (let i = 0; i < maxPerRow; i++) {
+            const bg = bistVisualGroups[i]
+            const rawLabel = bg.bist.bist_group
+            const label = rawLabel.length > 26 ? `${rawLabel.slice(0, 24)}…` : rawLabel
+            const itemW = ctx.measureText(label).width + 24
+            if (cx + itemW > srcW - 12) {
+              cx = 12
+              cy += 22
+              if (cy > srcH + footerH / scale - 6) break
+            }
+            ctx.fillStyle = bg.color
             ctx.fillRect(cx, cy - 4, 8, 8)
             ctx.fillStyle = '#334155'
             ctx.fillText(label, cx + 12, cy)
@@ -2589,9 +3069,9 @@ export function FloorplanCanvas({
         ? {
             nodeIds: allCellNodeIds,
             color: '#64748b',
-            opacity: activeFocusModule || densityMap !== 'off'
+            opacity: activeFocusModule || activeFocusBist || densityMap !== 'off'
               ? 0.12
-              : (moduleLayers.length > 0 ? 0.16 : 0.30),
+              : (cellHighlightLayers.length > 0 || moduleLayers.length > 0 ? 0.16 : 0.30),
           }
         : null,
       onDataReady: () => setCellPackRev(v => v + 1),
@@ -2615,6 +3095,7 @@ export function FloorplanCanvas({
     layers.cellOutline,
     allCellNodeIds,
     activeFocusModule,
+    activeFocusBist,
     densityMap,
     moduleLayers.length,
   ])
@@ -2637,7 +3118,7 @@ export function FloorplanCanvas({
       dieBbox: scene.die_bbox,
       diePolygon: scene.die_polygon,
       macros: sandbox.effectiveMacros,
-      entries: moduleShapes,
+      entries: allLegacyShapes,
       selectedModule,
     })
   }, [
@@ -2654,7 +3135,7 @@ export function FloorplanCanvas({
     scene.die_bbox,
     scene.die_polygon,
     sandbox.effectiveMacros,
-    moduleShapes,
+    allLegacyShapes,
     selectedModule,
   ])
 
@@ -4175,7 +4656,7 @@ export function FloorplanCanvas({
             <clipPath id={`${uid}-die`}>
               <polygon points={diePoints} />
             </clipPath>
-            {moduleShapes.length > 0 && (
+            {allLegacyShapes.length > 0 && (
               <mask id={`${uid}-cells`} maskUnits="userSpaceOnUse" x={vbX} y={vbY} width={vbW} height={vbH}>
                 <rect x={vbX} y={vbY} width={vbW} height={vbH} fill="white" />
                 {sandbox.effectiveMacros.map(m => {
@@ -4244,10 +4725,10 @@ export function FloorplanCanvas({
           </g>
 
           {/* Std-cell hierarchy placement contours — EDA zoom-dependent LOD (coarse → regional → detail) */}
-          {moduleShapes.length > 0 && (
+          {allLegacyShapes.length > 0 && (
             <g clipPath={`url(#${uid}-die)`} mask={`url(#${uid}-cells)`} pointerEvents="none">
-              {moduleShapes.map(({ layer, mr, prepared, contour }) => {
-                const focused = layer.path === selectedModule
+              {allLegacyShapes.map(({ layer, mr, prepared, contour }) => {
+                const focused = layer.path === selectedModule || (Boolean(layer.groupName) && layer.groupName === activeFocusBist)
                 const outerFillOp = lod === 'detail'
                   ? (focused ? 0.05 : 0.025) * contour.fillScale
                   : lod === 'regional'
@@ -4307,7 +4788,7 @@ export function FloorplanCanvas({
             const ctsBound = !isBlockage && ctsBoundByName ? ctsBoundByName.get(reg.name) : undefined
             const isBoundSelected = Boolean(ctsBound && ctsView?.selectedBoundId === ctsBound.id)
             const isBoundDimmed = Boolean(ctsView?.enabled && ctsView.selectedBoundId !== null && (!ctsBound || ctsBound.id !== ctsView.selectedBoundId))
-            const isFocusDimmed = Boolean((activeFocusModule && moduleLayers.length > 0) || selectedBistGroup)
+            const isFocusDimmed = Boolean((activeFocusModule && moduleLayers.length > 0) || activeFocusBist)
             const isRegionDimmed = isBoundDimmed || isFocusDimmed
             const boundColor = bType === 'fence' ? '#7c3aed'
               : bType === 'exclusive' ? '#db2777'
@@ -4380,32 +4861,7 @@ export function FloorplanCanvas({
             )
           })}
 
-          {/* Live BIST group bounding boxes (hidden in clean CTS mode) */}
-          {!ctsActive && colorBy === 'bist' && sandbox.liveBist.map(b => {
-            if (selectedBistGroup && selectedBistGroup !== b.bist_group) return null
-            const [bx0, by0, bx1, by1] = b.bbox_um
-            const col = bistColorMap.get(b.bist_group) || BIST_PALETTE[0]
-            const focused = selectedBistGroup === b.bist_group
-            return (
-              <g key={`bist-${b.bist_group}`} pointerEvents="none">
-                <rect
-                  x={bx0 - px(6)}
-                  y={-by1 - px(6)}
-                  width={Math.max(bx1 - bx0, 1) + px(12)}
-                  height={Math.max(by1 - by0, 1) + px(12)}
-                  fill="none"
-                  stroke={col}
-                  strokeDasharray={`${px(6)} ${px(3)}`}
-                  strokeWidth={px(focused ? 2 : 1.25)}
-                />
-                <g transform={screen(bx0 - px(6), -by1 - px(6))}>
-                  <text x={0} y={-5} className="fp-bist-label" style={{ fill: col }}>{b.bist_group}</text>
-                </g>
-              </g>
-            )
-          })}
-
-          {/* Hard macros: SRAM / Hard IP / custom macro / sub-block */}
+          {/* Hard macros: SRAM / Hard IP / custom macro / sub-block (BIST memories + controller macros colored without dashed boxes) */}
           {sandbox.effectiveMacros.map(m => {
             const kind: MacroKind = KIND_LABEL[m.kind] ? m.kind : 'macro'
             const [ow, oh] = orientedSize(m.width, m.height, m.orient)
@@ -4418,15 +4874,17 @@ export function FloorplanCanvas({
             const polyPoints = worldPoly ? worldPoly.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ') : ''
             const isSelected = m.inst_name === selectedInst || selectedSet.has(m.inst_name)
             const isHovered = m.inst_name === hoveredName
-            const isBistFocused = Boolean(selectedBistGroup && m.bist_group === selectedBistGroup)
-            const bistDimmed = Boolean(selectedBistGroup && m.bist_group !== selectedBistGroup)
-            const modLayer = !selectedBistGroup ? macroModuleMap.get(m.inst_name) : undefined
+            const ctrlBistInfo = colorBy === 'bist' ? bistControllerMacroMap.get(m.inst_name) : undefined
+            const effBistGroup = m.bist_group || ctrlBistInfo?.bistGroup || ''
+            const isBistFocused = Boolean(activeFocusBist && effBistGroup === activeFocusBist)
+            const bistDimmed = Boolean(activeFocusBist && effBistGroup !== activeFocusBist)
+            const modLayer = !activeFocusBist ? macroModuleMap.get(m.inst_name) : undefined
             const modFocusKey = modLayer ? moduleLayerFocusKey(modLayer) : ''
             const isModFocused = Boolean(activeFocusModule && modLayer && (modFocusKey === activeFocusModule || modLayer.path === activeFocusModule))
             const modDimmed = Boolean(activeFocusModule && moduleLayers.length > 0 && !isModFocused)
             const dimmed = bistDimmed || modDimmed
             const hasCollision = sandbox.outOfBounds.has(m.inst_name) || sandbox.overlapping.has(m.inst_name)
-            const bCol = colorBy === 'bist' && m.bist_group ? bistColorMap.get(m.bist_group) : undefined
+            const bCol = colorBy === 'bist' && effBistGroup ? (ctrlBistInfo?.color || bistColorMap.get(effBistGroup)) : undefined
             const shortName = m.inst_name.split('/').pop() || m.inst_name
             const isAhbHighlighted = Boolean(
               ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
@@ -4448,7 +4906,7 @@ export function FloorplanCanvas({
               : modLayer
                 ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
                 : bCol
-                  ? `${bCol}1f`
+                  ? hexWithAlpha(bCol, isBistFocused ? Math.min(0.56, Math.max(0.26, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.20, cellOpacity * 0.42)))
                   : isAhbHighlighted
                     ? '#7c3aed18'
                     : `var(--fp-${kind}-fill)`
@@ -4493,7 +4951,7 @@ export function FloorplanCanvas({
                     ? 1.75
                     : m.changed
                       ? 1.5
-                      : modLayer
+                      : modLayer || bCol
                         ? 1.35
                         : 1
             const selPolyPoints = isSelected && worldPoly
@@ -5032,9 +5490,40 @@ export function FloorplanCanvas({
         {cellLabelLayout.items.length > 0 && (
           <div className={`fp-cell-pill-layer${tool !== 'inspect' ? ' is-passthrough' : ''}`}>
             {cellLabelLayout.items.map(item => {
-              const { key, layer, groupName, isNumOnly, hasManualOffset, memberPaths, label, cellCount, macroCount, areaUm2, focused, hovered: isHov, dimmed, rawAx, rawAy, px: lx, py: ly, compact } = item
-              const grpOrder = groupFlowOverlay.segments.length > 0 || isNumOnly ? groupOrderByKey.get(key) : undefined
+              const {
+                kind,
+                key,
+                layer,
+                groupName,
+                bistGroup,
+                bistMemberCount,
+                bistMaxSpanUm,
+                bistController,
+                bistCtrlMacroCount,
+                isNumOnly,
+                hasManualOffset,
+                memberPaths,
+                label,
+                cellCount,
+                macroCount,
+                areaUm2,
+                focused,
+                hovered: isHov,
+                dimmed,
+                rawAx,
+                rawAy,
+                px: lx,
+                py: ly,
+                compact,
+              } = item
+              const isBist = kind === 'bist' && Boolean(bistGroup)
+              const grpOrder = !isBist && (groupFlowOverlay.segments.length > 0 || isNumOnly) ? groupOrderByKey.get(key) : undefined
               const isDraggingThis = draggingFlowId === key
+              const pillTitle = isBist
+                ? `${bistGroup} · ${bistMemberCount}개 SRAM${bistController ? ` · Controller: ${bistController}${cellCount > 0 ? ` (${cellCount.toLocaleString()} cells)` : (bistCtrlMacroCount > 0 ? ` (${bistCtrlMacroCount} macro)` : '')}` : ''} · 최대 이격 ${bistMaxSpanUm} µm (클릭: 단독 강조 · 드래그: 위치 조정${hasManualOffset ? ' · 더블클릭: 원위치' : ''})`
+                : groupName
+                  ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조 · 드래그: 위치 조정${hasManualOffset ? ' · 더블클릭: 원위치' : ''})`
+                  : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조 · 드래그: 위치 조정)`
               return (
                 <div key={`cell-lbl-${key}`}>
                   {(compact || isHov || hasManualOffset) && (
@@ -5047,6 +5536,7 @@ export function FloorplanCanvas({
                   <button
                     type="button"
                     data-pill-key={key}
+                    data-bist-group={isBist ? bistGroup || undefined : undefined}
                     className={`fp-cell-pill fp-mod-marker${isNumOnly ? ' is-num-only' : ''}${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
                     style={isNumOnly
                       ? { left: lx, top: ly, background: layer.color }
@@ -5056,9 +5546,7 @@ export function FloorplanCanvas({
                           borderLeftColor: layer.color,
                           ...(focused ? { borderTopColor: layer.color, borderRightColor: layer.color, borderBottomColor: layer.color } : {}),
                         }}
-                    title={groupName
-                      ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조 · 드래그: 위치 조정${hasManualOffset ? ' · 더블클릭: 원위치' : ''})`
-                      : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조 · 드래그: 위치 조정)`}
+                    title={pillTitle}
                     onMouseDown={e => startPillDrag(e, item)}
                     onDoubleClick={e => {
                       e.stopPropagation()
@@ -5071,17 +5559,25 @@ export function FloorplanCanvas({
                       emitViewStateNow(nextState)
                     }}
                     onMouseEnter={() => {
-                      if (!flowDragRef.current) setHoveredModule(key)
+                      if (flowDragRef.current) return
+                      if (isBist && bistGroup) setHoveredBistGroup(bistGroup)
+                      else setHoveredModule(key)
                     }}
                     onMouseLeave={() => {
-                      if (!flowDragRef.current) setHoveredModule(prev => (prev === key ? '' : prev))
+                      if (flowDragRef.current) return
+                      if (isBist && bistGroup) setHoveredBistGroup(prev => (prev === bistGroup ? '' : prev))
+                      else setHoveredModule(prev => (prev === key ? '' : prev))
                     }}
                     onClick={() => {
                       if (flowDragMovedRef.current) {
                         flowDragMovedRef.current = false
                         return
                       }
-                      onFocusModule(key === selectedModule && cellLegendItems.length > 1 ? '' : key)
+                      if (isBist && bistGroup) {
+                        onSelectBistGroup?.(selectedBistGroup === bistGroup ? '' : bistGroup)
+                      } else {
+                        onFocusModule(key === selectedModule && cellLegendItems.length > 1 ? '' : key)
+                      }
                     }}
                   >
                     {isNumOnly && grpOrder ? (
@@ -5257,8 +5753,7 @@ export function FloorplanCanvas({
 
         <div ref={marqueeRef} className="fp-marquee" aria-hidden="true" />
 
-        {cellPackStore ? (
-          cellLegendItems.length > 0 && (
+        {cellPackStore && cellLegendItems.length > 0 ? (
             <div className="fp-mod-legend" aria-label="표시 중인 Instance 위치">
               <div className="fp-mod-legend-head">
                 <span>Instance <b>{cellLegendItems.length}</b></span>
@@ -5359,9 +5854,7 @@ export function FloorplanCanvas({
                 )
               })}
             </div>
-          )
-        ) : (
-          moduleShapes.length > 0 && (
+        ) : !cellPackStore && moduleShapes.length > 0 ? (
             <div className="fp-mod-legend" aria-label="표시 중인 Instance 위치">
               <div className="fp-mod-legend-head">Instance 위치<span>{moduleShapes.length}</span></div>
               {moduleShapes.map(({ layer, mr, prepared, contour }) => {
@@ -5382,8 +5875,97 @@ export function FloorplanCanvas({
                 )
               })}
             </div>
-          )
-        )}
+        ) : !ctsActive && colorBy === 'bist' && bistVisualGroups.length > 0 ? (
+            <div className="fp-mod-legend" aria-label="표시 중인 BIST 그룹">
+              <div className="fp-mod-legend-head">
+                <span>BIST <b>{bistVisualGroups.length}</b></span>
+                <div className="fp-label-seg" role="group" aria-label="BIST 라벨 표시 모드">
+                  {([
+                    ['auto', '자동', '모든 BIST 그룹 라벨을 중심에 표시 (드래그로 위치 미세 조정)'],
+                    ['focus', '선택', '선택하거나 마우스를 올린 BIST 그룹 라벨만 표시'],
+                    ['off', '끔', '도면 라벨 숨김'],
+                  ] as const).map(([mode, text, tip]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={(cellLabelMode === 'number' ? 'auto' : cellLabelMode) === mode ? 'is-on' : undefined}
+                      aria-pressed={(cellLabelMode === 'number' ? 'auto' : cellLabelMode) === mode}
+                      title={tip}
+                      onClick={() => setCellLabelMode(mode)}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {cellPackStore && bistVisualGroups.some(bg => bg.ctrlNodeIds.length > 0) && (
+                <div className="fp-legend-sliders">
+                  <label className="fp-legend-slider" title="BIST 메모리·컨트롤러 하이라이트 투명도 조절">
+                    <span>투명도</span>
+                    <input
+                      type="range"
+                      min={20}
+                      max={100}
+                      step={5}
+                      value={Math.round(cellOpacity * 100)}
+                      onChange={e => setCellOpacity(Number(e.target.value) / 100)}
+                    />
+                    <b>{Math.round(cellOpacity * 100)}%</b>
+                  </label>
+                  <label className="fp-legend-slider" title="줌아웃 시 컨트롤러 셀 연결 블러 강도 조절">
+                    <span>블러</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={200}
+                      step={10}
+                      value={Math.round(cellBlurStrength * 100)}
+                      onChange={e => setCellBlurStrength(Number(e.target.value) / 100)}
+                    />
+                    <b>{cellBlurStrength <= 0.01 ? '끔' : `${Math.round(cellBlurStrength * 100)}%`}</b>
+                  </label>
+                </div>
+              )}
+              {hasCustomFlowOffsets && (
+                <div className="fp-legend-reset-bar">
+                  <span>라벨 위치 수동 조정됨</span>
+                  <button type="button" onClick={resetAllFlowOffsets}>위치 초기화</button>
+                </div>
+              )}
+              {bistVisualGroups.map(bg => {
+                const isFocused = bg.bist.bist_group === selectedBistGroup
+                const isHovered = bg.bist.bist_group === hoveredBistGroup
+                const ctrlNote = bg.ctrlCellCount > 0
+                  ? ` · ${bg.ctrlCellCount.toLocaleString()}c`
+                  : (bg.ctrlMacroCount > 0 ? ` · +Ctrl` : '')
+                const tip = `${bg.bist.bist_group} · ${bg.bist.member_count}개 SRAM${bg.bist.controller ? ` · Ctrl: ${bg.bist.controller}${bg.ctrlCellCount > 0 ? ` (${bg.ctrlCellCount.toLocaleString()} cells)` : ''}` : ''} · 최대 이격 ${bg.bist.max_manhattan_span_um} µm (hover: 강조 · 클릭: 단독 고정/해제)`
+                return (
+                  <div
+                    key={bg.key}
+                    data-pill-key={bg.key}
+                    className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}`}
+                    onMouseEnter={() => {
+                      if (!flowDragRef.current) setHoveredBistGroup(bg.bist.bist_group)
+                    }}
+                    onMouseLeave={() => {
+                      if (!flowDragRef.current) setHoveredBistGroup(prev => (prev === bg.bist.bist_group ? '' : prev))
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="fp-mod-legend-name"
+                      title={tip}
+                      onClick={() => onSelectBistGroup?.(isFocused ? '' : bg.bist.bist_group)}
+                    >
+                      <i style={{ background: bg.color }} aria-hidden="true" />
+                      <span>{bg.bist.bist_group}</span>
+                      <small>{bg.bist.member_count}M{ctrlNote}</small>
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+        ) : null}
 
         {densityMapResult && (
           <div className="fp-density-hud" aria-label="Density Map 범례">
@@ -5491,7 +6073,11 @@ export function FloorplanCanvas({
               )}
               <dt>방향</dt><dd>{hovered.orient} <span className="fp-pop-dim">/ {DEF_TO_ICC2[hovered.orient]}</span></dd>
               <dt>상태</dt><dd>{hovered.status}</dd>
-              {hovered.bist_group && (<><dt>BIST</dt><dd>{hovered.bist_group}{hovered.bist_controller ? <span className="fp-pop-dim"> · {hovered.bist_controller}</span> : null}</dd></>)}
+              {hovered.bist_group ? (
+                <><dt>BIST</dt><dd>{hovered.bist_group}{hovered.bist_controller ? <span className="fp-pop-dim"> · {hovered.bist_controller}</span> : null}</dd></>
+              ) : bistControllerMacroMap.get(hovered.inst_name) ? (
+                <><dt>BIST Ctrl</dt><dd>{bistControllerMacroMap.get(hovered.inst_name)!.bistGroup}</dd></>
+              ) : null}
             </dl>
             {hovered.attributes && Object.keys(hovered.attributes).length > 0 && (
               <div className="fp-pop-attrs">

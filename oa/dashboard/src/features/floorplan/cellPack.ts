@@ -845,6 +845,9 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
     { id: 9, parent: -1, name: 'u_warp', path: 'u_warp', depth: 1, regions: [] },
     { id: 10, parent: 9, name: 'u_sched', path: 'u_warp/u_sched', depth: 2, regions: [[635, 195, 135, 48, adj(0.58, incShift * 0.7)], [805, 155, 65, 38, adj(0.48, decShift)]] },
     { id: 11, parent: -1, name: 'u_csr_if', path: 'u_csr_if', depth: 1, regions: [[292, 268, 22, 20, adj(0.52, incShift * 0.4)]], maxCells: 420 },
+    { id: 12, parent: -1, name: 'u_mbist_0', path: 'u_mbist_0', depth: 1, regions: [[318, 492, 42, 56, adj(0.76, incShift * 0.4)]], maxCells: 1850 },
+    { id: 13, parent: -1, name: 'u_mbist_1', path: 'u_mbist_1', depth: 1, regions: [[868, 588, 38, 60, adj(0.76, incShift * 0.4)]], maxCells: 1620 },
+    { id: 14, parent: -1, name: 'u_mbist_2', path: 'u_mbist_2', depth: 1, regions: [[720, 142, 62, 36, adj(0.74, incShift * 0.4)]], maxCells: 1480 },
   ]
 
   // Coverage raster dimensions (long side 1024)

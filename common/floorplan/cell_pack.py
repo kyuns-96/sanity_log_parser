@@ -43,6 +43,7 @@ CHUNK_GRID_SIZE = 64
 MAX_HIER_NODES = 65_534
 MAX_SIZE_TABLE = 65_535
 MAX_HIER_DEPTH = 4
+MAX_NODE_DEPTH = 16
 COVERAGE_LONG_SIDE = 1024
 
 
@@ -56,7 +57,7 @@ class CellPackNode(BaseModel):
     parent: int = Field(ge=-1, le=MAX_HIER_NODES)
     name: str = Field(min_length=1, max_length=256)
     path: str = Field(min_length=1, max_length=512)
-    depth: int = Field(ge=0, le=MAX_HIER_DEPTH)
+    depth: int = Field(ge=0, le=MAX_NODE_DEPTH)
     cell_count: int = Field(ge=0)
     cell_area_um2: float = Field(ge=0)
 

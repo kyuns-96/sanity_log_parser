@@ -36,6 +36,7 @@ from .cell_pack import (
     CellPackNode,
     MAX_HIER_DEPTH,
     MAX_HIER_NODES,
+    MAX_NODE_DEPTH,
     MAX_SIZE_TABLE,
     build_cell_pack_artifacts,
     compute_chunk_quantization,
@@ -987,6 +988,7 @@ def _finalize_cell_pack(
     hier_separator: str,
     hier_depth: int,
     design_stage: str | None = None,
+    preserved_paths: set[str] | None = None,
 ) -> BuiltCellPack | None:
     """Merge per-worker collectors deterministically (workers=1 == workers=N) and build `DAFPCELL` v1."""
     if not collectors:
@@ -1021,7 +1023,17 @@ def _finalize_cell_pack(
     if not direct_counts:
         return None
 
-    # 3. Expand ancestor paths (depth 1..hier_depth)
+    # 3. Expand ancestor paths (normal nodes up to hier_depth; preserved controller nodes up to MAX_NODE_DEPTH)
+    preserved_norm: set[str] = set()
+    for pp in preserved_paths or ():
+        clean_pp = pp.strip(hier_separator)
+        if not clean_pp:
+            continue
+        pp_segs = [seg for seg in clean_pp.split(hier_separator) if seg]
+        if 1 <= len(pp_segs) <= MAX_NODE_DEPTH:
+            for d in range(1, len(pp_segs) + 1):
+                preserved_norm.add(hier_separator.join(pp_segs[:d]))
+
     all_paths: set[str] = set()
     for p in direct_counts:
         if p == "(top)":
@@ -1031,13 +1043,14 @@ def _finalize_cell_pack(
         if not segs:
             all_paths.add("(top)")
             continue
-        for d in range(1, min(len(segs), hier_depth) + 1):
+        max_d = min(len(segs), MAX_NODE_DEPTH) if p in preserved_norm else min(len(segs), hier_depth)
+        for d in range(1, max_d + 1):
             all_paths.add(hier_separator.join(segs[:d]))
 
     def _path_depth(p: str) -> int:
         return 0 if p == "(top)" else p.count(hier_separator) + 1
 
-    # Enforce MAX_HIER_NODES cap (keep ancestors + largest nodes by area; fold overflow to nearest kept ancestor)
+    # Enforce MAX_HIER_NODES cap (keep preserved controller paths + ancestors + largest nodes by area)
     if len(all_paths) > MAX_HIER_NODES:
         subtree_area: dict[str, float] = {}
         for p, area in direct_areas.items():
@@ -1045,10 +1058,14 @@ def _finalize_cell_pack(
                 subtree_area["(top)"] = subtree_area.get("(top)", 0.0) + area
                 continue
             segs = [seg for seg in p.split(hier_separator) if seg]
-            for d in range(1, min(len(segs), hier_depth) + 1):
+            max_d = min(len(segs), MAX_NODE_DEPTH) if p in preserved_norm else min(len(segs), hier_depth)
+            for d in range(1, max_d + 1):
                 anc = hier_separator.join(segs[:d])
                 subtree_area[anc] = subtree_area.get(anc, 0.0) + area
-        ranked = sorted(all_paths, key=lambda p: (_path_depth(p), -subtree_area.get(p, 0.0), p))
+        ranked = sorted(
+            all_paths,
+            key=lambda p: (0 if p in preserved_norm else 1, _path_depth(p), -subtree_area.get(p, 0.0), p),
+        )
         kept_set: set[str] = set()
         for p in ranked:
             if len(kept_set) >= MAX_HIER_NODES:
@@ -1409,6 +1426,7 @@ def _process_components_block(
     mbist_seq_hashes_out: array | None = None,
     mbist_exc_hashes_out: array | None = None,
     mbist_exc_pids_out: array | None = None,
+    bist_ctrl_prefixes_b: tuple[tuple[bytes, bytes], ...] = (),
 ) -> tuple[int, float, int]:
     """Ultra-fast zero-regex bytes parser for a semicolon-aligned COMPONENTS block.
 
@@ -1519,6 +1537,7 @@ def _process_components_block(
             continue
 
         clean_inst_cached: bytes | None = None
+        bist_ctrl_node_b: bytes | None = None
         if (
             check_mbist_ctrl
             and info is not False
@@ -1527,10 +1546,20 @@ def _process_components_block(
             clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
             cm_bist = mbist_ctrl_re.match(clean_inst_cached)  # type: ignore[union-attr]
             if cm_bist is not None:
+                ctrl_path_b = cm_bist.group(1)
                 controller_cells_out[clean_inst_cached] = (  # type: ignore[index]
-                    cm_bist.group(1).decode("utf-8", "replace"),
+                    ctrl_path_b.decode("utf-8", "replace"),
                     cm_bist.group(2).decode("ascii", "replace"),
                 )
+                if ctrl_path_b.count(sep_b) + 1 <= MAX_NODE_DEPTH:
+                    bist_ctrl_node_b = ctrl_path_b
+        if bist_ctrl_node_b is None and bist_ctrl_prefixes_b and info is not False:
+            if clean_inst_cached is None:
+                clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
+            for cp_b, cp_sep_b in bist_ctrl_prefixes_b:
+                if clean_inst_cached == cp_b or clean_inst_cached.startswith(cp_sep_b):
+                    bist_ctrl_node_b = cp_b
+                    break
 
         # Optional exact instance promotion (O(1) bytes lookup ONLY when corporate set or BIST map is non-empty)
         bist_entry = None
@@ -1630,7 +1659,9 @@ def _process_components_block(
 
             s1 = raw_inst_b.find(sep_b)
             if cell_pack_collector is not None:
-                if s1 <= 0:
+                if bist_ctrl_node_b is not None:
+                    cp_node_b = bist_ctrl_node_b
+                elif s1 <= 0:
                     cp_node_b = b"(top)"
                 else:
                     d_found = 1
@@ -1671,12 +1702,15 @@ def _process_components_block(
                 sid = cell_pack_collector.get_size_idx(master_b, orient_rot, c_w_um, c_h_um, dbu)
                 cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area)
 
-            if s1 > 0:
-                s2 = raw_inst_b.find(sep_b, s1 + 1)
-                prefix_b = raw_inst_b[:s2] if s2 > 0 else raw_inst_b[:s1]
+            if bist_ctrl_node_b is not None or s1 > 0:
+                if bist_ctrl_node_b is not None:
+                    prefix_b = bist_ctrl_node_b
+                else:
+                    s2 = raw_inst_b.find(sep_b, s1 + 1)
+                    prefix_b = raw_inst_b[:s2] if s2 > 0 else raw_inst_b[:s1]
                 acc = mod_accs.get(prefix_b)
                 if acc is None:
-                    if len(mod_accs) < 600:
+                    if len(mod_accs) < 600 or (bist_ctrl_node_b is not None and len(mod_accs) < 1000):
                         acc = _FastModAcc()
                         mod_accs[prefix_b] = acc
                     else:
@@ -1847,6 +1881,7 @@ def _fork_parse_range(
     cell_hier_depth: int = ctx["cell_hier_depth"]
     mbist_ctrl_re: re.Pattern[bytes] | None = ctx["mbist_ctrl_re"]
     mbist_index: _MbistMasterIndex | None = ctx["mbist_index"]
+    bist_ctrl_prefixes_b: tuple[tuple[bytes, bytes], ...] = ctx["bist_ctrl_prefixes_b"]
 
     macros_part: list[MacroBox] = []
     density_part = [0.0] * (grid_size * grid_size)
@@ -1915,6 +1950,7 @@ def _fork_parse_range(
                 mbist_seq_hashes_out=seq_hashes_part,
                 mbist_exc_hashes_out=exc_hashes_part,
                 mbist_exc_pids_out=exc_pids_part,
+                bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
             )
             total_cnt += c
             total_area += a
@@ -1959,6 +1995,7 @@ def _fork_parse_range(
             mbist_seq_hashes_out=seq_hashes_part,
             mbist_exc_hashes_out=exc_hashes_part,
             mbist_exc_pids_out=exc_pids_part,
+            bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
         )
         total_cnt += c
         total_area += a
@@ -3240,6 +3277,17 @@ def parse_def_with_cell_pack(
     ignored_inst_prefixes_b = tuple(ignored_inst_prefixes_list)
     has_ignored_inst_prefixes = bool(ignored_inst_prefixes_b)
     sep_b = hierarchy_separator.encode("ascii")
+    bist_ctrl_set_s: set[str] = set()
+    for _, ctrl_s in bist_b_lookup.values():
+        if not ctrl_s:
+            continue
+        clean_ctrl = ctrl_s.replace("\\", "").strip().strip(hierarchy_separator)
+        if clean_ctrl and clean_ctrl.count(hierarchy_separator) + 1 <= MAX_NODE_DEPTH:
+            bist_ctrl_set_s.add(clean_ctrl)
+    bist_ctrl_prefixes_b: tuple[tuple[bytes, bytes], ...] = tuple(
+        (cp_b, cp_b + sep_b)
+        for cp_b in sorted((s.encode("utf-8") for s in bist_ctrl_set_s), key=len, reverse=True)
+    )
     master_seed = _build_master_seed(
         lef_macros, scope_kind, macro_classifier, default_classifier, cell_classifier, default_cell_classifier
     )
@@ -3518,6 +3566,7 @@ def parse_def_with_cell_pack(
                                 mbist_seq_hashes_out=stream_seq_hashes,
                                 mbist_exc_hashes_out=stream_exc_hashes,
                                 mbist_exc_pids_out=stream_exc_pids,
+                                bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
                             )
                             std_cell_count += c
                             std_cell_area += a
@@ -3570,6 +3619,7 @@ def parse_def_with_cell_pack(
                             mbist_seq_hashes_out=stream_seq_hashes,
                             mbist_exc_hashes_out=stream_exc_hashes,
                             mbist_exc_pids_out=stream_exc_pids,
+                            bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
                         )
                         std_cell_count += c
                         std_cell_area += a
@@ -3745,6 +3795,7 @@ def parse_def_with_cell_pack(
             cell_hier_depth=cell_hier_depth,
             mbist_ctrl_re=mbist_ctrl_re,
             mbist_index=mbist_index,
+            bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
         )
         try:
             ctx_mp = mp.get_context("fork")
@@ -3774,7 +3825,7 @@ def parse_def_with_cell_pack(
                 existing_acc = mod_accs.get(pk)
                 if existing_acc is not None:
                     existing_acc.merge_from(pacc)
-                elif len(mod_accs) < 800:
+                elif len(mod_accs) < 1000:
                     mod_accs[pk] = pacc
             if cp_part is not None and cp_part.node_keys:
                 fork_cp_collectors.append(cp_part)
@@ -3807,6 +3858,12 @@ def parse_def_with_cell_pack(
     tile_area = max(((x1 - x0) / grid_size) * ((y1 - y0) / grid_size), 1e-6)
     density_pct = [min(100, int(round((val / tile_area) * 100))) for val in density]
 
+    preserved_ctrl_paths: set[str] = set(bist_ctrl_set_s)
+    for ctrl_path, _ in controller_cells.values():
+        clean_cp = ctrl_path.strip(hierarchy_separator)
+        if clean_cp and clean_cp.count(hierarchy_separator) + 1 <= MAX_NODE_DEPTH:
+            preserved_ctrl_paths.add(clean_cp)
+
     built_cell_pack: BuiltCellPack | None = None
     if include_cell_pack and std_cell_count > 0:
         cp_collectors = list(fork_cp_collectors)
@@ -3825,6 +3882,7 @@ def parse_def_with_cell_pack(
             hier_separator=hierarchy_separator,
             hier_depth=cell_hier_depth,
             design_stage=design_stage,
+            preserved_paths=preserved_ctrl_paths or None,
         )
 
     # Clean escaped backslashes on the <= 600 module keys once (instead of 10M times per cell)
@@ -3845,7 +3903,10 @@ def parse_def_with_cell_pack(
     mod_tile_area = max(((x1 - x0) / MODULE_TILE_GRID) * ((y1 - y0) / MODULE_TILE_GRID), 1e-6)
     inv_span_x_q = 65535.0 / max(x1 - x0, 1e-6)
     inv_span_y_q = 65535.0 / max(y1 - y0, 1e-6)
-    sorted_mods = sorted(cleaned_mods.items(), key=lambda kv: kv[1].area, reverse=True)[:250]
+    sorted_mods = sorted(
+        cleaned_mods.items(),
+        key=lambda kv: (0 if kv[0] in preserved_ctrl_paths else 1, -kv[1].area, kv[0]),
+    )[:250]
     module_regions: list[ModuleRegionSummary] = []
     emit_sample_points = built_cell_pack is None
     for path_key, acc in sorted_mods:

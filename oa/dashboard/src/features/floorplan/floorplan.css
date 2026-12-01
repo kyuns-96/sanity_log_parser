@@ -510,10 +510,9 @@
 .fp-module-label { font-family: var(--font-mono); font-size: var(--text-caption); font-weight: 600; fill: var(--success); }
 .fp-module-center path { fill: none; stroke: var(--success); stroke-width: 1.5; }
 .fp-module-center circle { fill: var(--success); }
-.fp-bist-label { font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 600; }
 
 /* Label halo keeps text legible where it crosses lines or hatching. */
-.fp-region-label, .fp-module-label, .fp-bist-label, .fp-pin-label, .fp-waypoint-label { paint-order: stroke; stroke: var(--fp-die); stroke-width: 3px; stroke-linejoin: round; }
+.fp-region-label, .fp-module-label, .fp-pin-label, .fp-waypoint-label { paint-order: stroke; stroke: var(--fp-die); stroke-width: 3px; stroke-linejoin: round; }
 
 .fp-macro-name { font-family: var(--font-mono); font-size: var(--text-caption); font-weight: 600; fill: var(--ink); }
 .fp-macro-master { font-family: var(--font-mono); font-size: var(--text-micro); fill: var(--text-muted); }

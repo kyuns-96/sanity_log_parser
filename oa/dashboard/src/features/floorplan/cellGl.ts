@@ -23,6 +23,7 @@ export interface CellHighlightLayer {
   path: string
   color: string
   focused: boolean
+  dimmed?: boolean
   nodeIds: number[]
 }
 
@@ -708,7 +709,7 @@ export class CellPlacementRenderer {
     let anyCellsDrawn = false
     let anyCoverageDrawn = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
-    const hasFocused = layers.length > 1 && layers.some(l => l.focused)
+    const hasFocused = (layers.length > 1 && layers.some(l => l.focused)) || layers.some(l => l.dimmed)
     const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
 
     type RenderPassSpec = {
@@ -730,15 +731,16 @@ export class CellPlacementRenderer {
     }
     for (const layer of orderedLayers) {
       if (!layer.nodeIds.length) continue
-      const opacity = hasFocused
-        ? (layer.focused ? Math.min(0.96, userOpacity * 1.24) : Math.max(0.08, userOpacity * 0.22))
-        : userOpacity
+      const isDim = Boolean(layer.dimmed || (hasFocused && !layer.focused))
+      const opacity = isDim
+        ? Math.max(0.08, userOpacity * 0.22)
+        : (layer.focused ? Math.min(0.96, userOpacity * 1.24) : userOpacity)
       passes.push({
         nodeIds: layer.nodeIds,
         color: layer.color,
         opacity,
         isOutline: false,
-        dimBorder: hasFocused && !layer.focused,
+        dimBorder: isDim,
       })
     }
 
@@ -940,7 +942,7 @@ export class CellPlacementRenderer {
 
     let drawnCells = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
-    const hasFocused = layers.length > 1 && layers.some(l => l.focused)
+    const hasFocused = (layers.length > 1 && layers.some(l => l.focused)) || layers.some(l => l.dimmed)
     const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
     const passes: { nodeIds: number[]; color: string; opacity: number; isOutline: boolean }[] = []
     if (backgroundOutline && backgroundOutline.nodeIds.length > 0 && backgroundOutline.opacity > 0.005) {
@@ -948,9 +950,10 @@ export class CellPlacementRenderer {
     }
     for (const layer of orderedLayers) {
       if (!layer.nodeIds.length) continue
-      const layerOpacity = hasFocused
-        ? (layer.focused ? Math.min(0.96, userOpacity * 1.24) : Math.max(0.08, userOpacity * 0.22))
-        : userOpacity
+      const isDim = Boolean(layer.dimmed || (hasFocused && !layer.focused))
+      const layerOpacity = isDim
+        ? Math.max(0.08, userOpacity * 0.22)
+        : (layer.focused ? Math.min(0.96, userOpacity * 1.24) : userOpacity)
       passes.push({ nodeIds: layer.nodeIds, color: layer.color, opacity: layerOpacity, isOutline: false })
     }
     for (const pass of passes) {
