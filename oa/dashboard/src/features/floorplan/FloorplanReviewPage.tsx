@@ -4,8 +4,8 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useAtlas } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
-import { FloorplanCanvas, type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState } from './FloorplanCanvas'
-import { FloorplanInspector } from './FloorplanInspector'
+import { FloorplanCanvas, type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type ViewerTabItem } from './FloorplanCanvas'
+import { FloorplanInspector, type InspectorTab } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import { ChecklistReuseDialog, type ChecklistReuseApplyPayload } from './ChecklistReuseDialog'
 import { CtsAnalyzerDock, type CtsDockTab } from './CtsAnalyzerDock'
@@ -60,6 +60,42 @@ import './floorplan.css'
 const EMPTY_SELECTED_SET = new Set<string>()
 const NOOP = () => {}
 const NOOP_ASYNC = async () => {}
+
+interface ViewerTabRecord {
+  id: string
+  kind: 'window' | 'checklist' | 'custom'
+  title: string
+  checklistItemId?: string
+  checklistViewId?: string
+  customViewId?: string
+  viewState?: ChecklistViewConfig
+  inspectorTab: InspectorTab
+  ctsDockOpen: boolean
+  ctsDockTab: CtsDockTab
+}
+
+function createInitialWindowTab(inspectorTab: InspectorTab = 'layout'): ViewerTabRecord {
+  return {
+    id: 'win-1',
+    kind: 'window',
+    title: 'Window 1',
+    inspectorTab: inspectorTab === 'review' ? 'layout' : inspectorTab,
+    ctsDockOpen: false,
+    ctsDockTab: 'sinks',
+  }
+}
+
+function allocateNextWindowTitle(tabs: ViewerTabRecord[]): string {
+  const used = new Set<number>()
+  for (const t of tabs) {
+    if (t.kind !== 'window') continue
+    const m = /^Window\s+(\d+)$/i.exec(t.title.trim())
+    if (m) used.add(Number(m[1]))
+  }
+  let n = 1
+  while (used.has(n)) n += 1
+  return `Window ${n}`
+}
 
 interface OffscreenCaptureJob {
   stageSize: { w: number; h: number }
@@ -250,6 +286,11 @@ export default function FloorplanReviewPage() {
   const [activeChecklistView, setActiveChecklistView] = useState<{ itemId: string; viewId: string; itemNumber: number; itemTitle: string } | null>(null)
   const [customViews, setCustomViews] = useState<ChecklistViewConfig[]>([])
   const [activeCustomViewId, setActiveCustomViewId] = useState<string | null>(null)
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('layout')
+  const [wizardStep, setWizardStep] = useState<number | 'summary'>(0)
+  const [viewerTabs, setViewerTabs] = useState<ViewerTabRecord[]>(() => [createInitialWindowTab('layout')])
+  const [activeViewerTabId, setActiveViewerTabId] = useState<string>('win-1')
+  const [pendingViewerTabId, setPendingViewerTabId] = useState<string | null>(null)
   const [onlyChangedTcl, setOnlyChangedTcl] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
   const [reuseOpen, setReuseOpen] = useState(false)
@@ -259,18 +300,30 @@ export default function FloorplanReviewPage() {
   const offscreenCaptureGenRef = useRef(0)
   const suppressViewSyncRef = useRef(false)
   const applyGenRef = useRef(0)
-  const hardMacroViewSnapshotRef = useRef<ChecklistViewConfig | null>(null)
+  const viewerTabsRef = useRef<ViewerTabRecord[]>(viewerTabs)
+  const activeViewerTabIdRef = useRef<string>(activeViewerTabId)
+  const lastWindowTabIdRef = useRef<string>('win-1')
+  const inspectorTabRef = useRef<InspectorTab>(inspectorTab)
+  inspectorTabRef.current = inspectorTab
   const detailReqSeqRef = useRef(0)
   const viewTransitionGenRef = useRef(0)
   const viewTransitionRafsRef = useRef<number[]>([])
   const loadedFpIdRef = useRef('')
   const autoUploadIdRef = useRef('')
 
+  const commitViewerTabs = useCallback((nextTabs: ViewerTabRecord[], nextActiveId: string) => {
+    viewerTabsRef.current = nextTabs
+    activeViewerTabIdRef.current = nextActiveId
+    setViewerTabs(nextTabs)
+    setActiveViewerTabId(nextActiveId)
+  }, [])
+
   const cancelPendingViewTransition = useCallback(() => {
     viewTransitionGenRef.current += 1
     for (const id of viewTransitionRafsRef.current) cancelAnimationFrame(id)
     viewTransitionRafsRef.current = []
     setViewTransitionLabel('')
+    setPendingViewerTabId(null)
   }, [])
 
   const scheduleViewTransition = useCallback((label: string, apply: () => void) => {
@@ -297,6 +350,7 @@ export default function FloorplanReviewPage() {
             schedule(() => {
               if (viewTransitionGenRef.current === gen) {
                 setViewTransitionLabel('')
+                setPendingViewerTabId(null)
               }
             })
           })
@@ -407,7 +461,10 @@ export default function FloorplanReviewPage() {
         setHighlightAhbOnCanvas(false)
         setActiveChecklistView(null)
         setActiveCustomViewId(null)
-        hardMacroViewSnapshotRef.current = null
+        const initialWin = createInitialWindowTab(inspectorTabRef.current)
+        commitViewerTabs([initialWin], initialWin.id)
+        lastWindowTabIdRef.current = initialWin.id
+        setPendingViewerTabId(null)
         setDetailLoadSeq(n => n + 1)
       }
       if (d.metrics?.upload_id && !selectedUploadId) {
@@ -419,7 +476,7 @@ export default function FloorplanReviewPage() {
         setDetailLoading(false)
       }
     }
-  }, [auth.request, atlas.demo, atlas.catalog, compareFpId, selectedUploadId, project?.process, cancelPendingViewTransition])
+  }, [auth.request, atlas.demo, atlas.catalog, compareFpId, selectedUploadId, project?.process, cancelPendingViewTransition, commitViewerTabs])
 
   useEffect(() => {
     if (!selectedFpId) {
@@ -449,6 +506,10 @@ export default function FloorplanReviewPage() {
   const activeChecklistTpl = activeIsTop
     ? (workspace?.checklist_template.top_items || [])
     : (workspace?.checklist_template.subblock_items || [])
+  const activeChecklistItems = useMemo(
+    () => activeChecklistTpl.filter(i => i.active),
+    [activeChecklistTpl],
+  )
 
   async function handleSaveReview() {
     if (!selectedFpId) return
@@ -571,7 +632,35 @@ export default function FloorplanReviewPage() {
           setCustomViews(reboundCustom)
         }
 
-        // Immediately reflect on live canvas if the currently active view was updated
+        // Reconcile open viewer tabs with rebound views and immediately reflect on live canvas
+        const reconciledTabs: ViewerTabRecord[] = []
+        let nextActiveId = activeViewerTabIdRef.current
+        for (const t of viewerTabsRef.current) {
+          if (t.kind === 'checklist' && t.checklistItemId && mergedViews[t.checklistItemId]?.length) {
+            const updatedList = mergedViews[t.checklistItemId]
+            const match = updatedList.find(v => v.id === t.checklistViewId) || updatedList[0]
+            reconciledTabs.push({ ...t, checklistViewId: match.id })
+          } else if (t.kind === 'custom' && payload.customViews?.length) {
+            const match = nextCustomViews.find(v => v.id === t.customViewId)
+            if (match) {
+              reconciledTabs.push(t)
+            } else if (t.id === nextActiveId) {
+              nextActiveId = ''
+            }
+          } else {
+            reconciledTabs.push(t)
+          }
+        }
+        if (reconciledTabs.length === 0) {
+          const fallbackWin = createInitialWindowTab('layout')
+          reconciledTabs.push(fallbackWin)
+          nextActiveId = fallbackWin.id
+          lastWindowTabIdRef.current = fallbackWin.id
+        } else if (!nextActiveId || !reconciledTabs.some(t => t.id === nextActiveId)) {
+          nextActiveId = reconciledTabs[0].id
+        }
+        commitViewerTabs(reconciledTabs, nextActiveId)
+
         if (activeChecklistView && mergedViews[activeChecklistView.itemId]?.length) {
           const updatedList = mergedViews[activeChecklistView.itemId]
           const match = updatedList.find(v => v.id === activeChecklistView.viewId) || updatedList[0]
@@ -581,7 +670,12 @@ export default function FloorplanReviewPage() {
           }
         } else if (activeCustomViewId && nextCustomViews.length) {
           const match = nextCustomViews.find(v => v.id === activeCustomViewId)
-          if (match) applyViewConfigToViewer(match)
+          if (match) {
+            applyViewConfigToViewer(match)
+          } else {
+            const nextTab = reconciledTabs.find(t => t.id === nextActiveId)
+            if (nextTab) activateViewerTabRecord(nextTab, reconciledTabs, mergedViews, nextCustomViews)
+          }
         }
       }
 
@@ -877,7 +971,12 @@ export default function FloorplanReviewPage() {
 
   useEffect(() => {
     setActiveChecklistView(null)
-  }, [selectedFpId])
+    setActiveCustomViewId(null)
+    const initialWin = createInitialWindowTab(inspectorTabRef.current)
+    commitViewerTabs([initialWin], initialWin.id)
+    lastWindowTabIdRef.current = initialWin.id
+    setPendingViewerTabId(null)
+  }, [selectedFpId, commitViewerTabs])
 
   const activeInstancesSummary = useMemo<ConfluenceInstanceSummary[]>(() => {
     if (!moduleLayers.length) return []
@@ -1285,78 +1384,374 @@ export default function FloorplanReviewPage() {
     }
   }
 
-  function captureHardMacroSnapshotIfNeeded() {
-    if (activeChecklistView || activeCustomViewId || hardMacroViewSnapshotRef.current) return
-    const cur = buildCurrentViewConfig('__hard_macro__', 'Hard Macro')
-    hardMacroViewSnapshotRef.current = {
-      ...cur,
-      cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
+  function flushActiveTabSnapshot(
+    tabs: ViewerTabRecord[],
+    activeId: string,
+    opts?: { skipWindowSnapshot?: boolean },
+  ): {
+    tabs: ViewerTabRecord[]
+    checklistViews: Record<string, ChecklistViewConfig[]>
+    customViews: ChecklistViewConfig[]
+  } {
+    const flushed = flushActiveViewToState()
+    const nextTabs = tabs.map(t => {
+      if (t.id !== activeId) return t
+      if (t.kind === 'window') {
+        return {
+          ...t,
+          ...(opts?.skipWindowSnapshot ? {} : { viewState: buildCurrentViewConfig(t.id, t.title) }),
+          ctsDockOpen,
+          ctsDockTab,
+        }
+      }
+      return { ...t, ctsDockOpen, ctsDockTab }
+    })
+    return {
+      tabs: nextTabs,
+      checklistViews: flushed.checklistViews,
+      customViews: flushed.customViews,
+    }
+  }
+
+  function activateWindowTab(
+    targetWin: ViewerTabRecord,
+    opts?: { overrideInspectorTab?: InspectorTab; overrideCtsEnabled?: boolean; overrideCtsDockOpen?: boolean },
+  ) {
+    lastWindowTabIdRef.current = targetWin.id
+    setActiveChecklistView(null)
+    setActiveCustomViewId(null)
+    const nextInspTab: InspectorTab = opts?.overrideInspectorTab ?? (targetWin.inspectorTab === 'review' ? 'layout' : targetWin.inspectorTab)
+    setInspectorTab(nextInspTab)
+    const baseCfg = targetWin.viewState ?? buildDefaultHardMacroView()
+    const effectiveCfg = opts?.overrideCtsEnabled !== undefined
+      ? {
+          ...baseCfg,
+          cts: { ...(baseCfg.cts || DEFAULT_CTS_VIEW_STATE), enabled: opts.overrideCtsEnabled },
+        }
+      : baseCfg
+    applyViewConfigToViewer(effectiveCfg)
+    if (effectiveCfg.cts?.enabled) {
+      setCtsDockTab(targetWin.ctsDockTab || 'sinks')
+      setCtsDockOpen(opts?.overrideCtsDockOpen !== undefined ? opts.overrideCtsDockOpen : Boolean(targetWin.ctsDockOpen))
+    } else {
+      setCtsDockOpen(false)
+    }
+  }
+
+  function activateViewerTabRecord(
+    targetTab: ViewerTabRecord,
+    allTabs: ViewerTabRecord[],
+    chkViewsMap: Record<string, ChecklistViewConfig[]>,
+    customViewsList: ChecklistViewConfig[],
+  ) {
+    if (targetTab.kind === 'window') {
+      activateWindowTab(targetTab)
+      return
+    }
+    if (targetTab.kind === 'checklist' && targetTab.checklistItemId) {
+      const itemIdx = activeChecklistItems.findIndex(i => i.id === targetTab.checklistItemId)
+      const item = itemIdx >= 0 ? activeChecklistItems[itemIdx] : null
+      if (item) {
+        const list = chkViewsMap[item.id]?.length
+          ? chkViewsMap[item.id]
+          : (resolvedChecklistViews[item.id] || [buildDefaultViewForItem(item.id, item.title)])
+        const viewObj = list.find(v => v.id === targetTab.checklistViewId) || list[0]
+        setActiveCustomViewId(null)
+        setActiveChecklistView({ itemId: item.id, viewId: viewObj.id, itemNumber: itemIdx + 1, itemTitle: item.title })
+        setInspectorTab('review')
+        setWizardStep(itemIdx)
+        applyViewConfigToViewer(viewObj)
+        if (viewObj.cts?.enabled) {
+          setCtsDockTab(targetTab.ctsDockTab || 'sinks')
+          setCtsDockOpen(Boolean(targetTab.ctsDockOpen))
+        } else {
+          setCtsDockOpen(false)
+        }
+        return
+      }
+    }
+    if (targetTab.kind === 'custom' && targetTab.customViewId) {
+      const viewObj = customViewsList.find(v => v.id === targetTab.customViewId)
+      if (viewObj) {
+        setActiveChecklistView(null)
+        setActiveCustomViewId(viewObj.id)
+        setInspectorTab('review')
+        setWizardStep('summary')
+        applyViewConfigToViewer(viewObj)
+        if (viewObj.cts?.enabled) {
+          setCtsDockTab(targetTab.ctsDockTab || 'sinks')
+          setCtsDockOpen(Boolean(targetTab.ctsDockOpen))
+        } else {
+          setCtsDockOpen(false)
+        }
+        return
+      }
+    }
+    // Fallback if target checklist/custom item no longer exists
+    const fallbackWin = allTabs.find(t => t.kind === 'window') || createInitialWindowTab('layout')
+    const nextTabs = allTabs.some(t => t.id === fallbackWin.id) ? allTabs : [fallbackWin, ...allTabs]
+    commitViewerTabs(nextTabs, fallbackWin.id)
+    activateWindowTab(fallbackWin)
+  }
+
+  function selectViewerTabNow(tabId: string) {
+    setPendingViewerTabId(null)
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const target = curTabs.find(t => t.id === tabId)
+    if (!target) return
+    if (tabId === curActiveId) {
+      if (target.kind === 'window') {
+        const expected = target.inspectorTab === 'review' ? 'layout' : target.inspectorTab
+        if (inspectorTab !== expected) setInspectorTab(expected)
+      } else if (target.kind === 'checklist' && target.checklistItemId) {
+        const itemIdx = activeChecklistItems.findIndex(i => i.id === target.checklistItemId)
+        if (inspectorTab !== 'review') setInspectorTab('review')
+        if (itemIdx >= 0 && wizardStep !== itemIdx) setWizardStep(itemIdx)
+      } else if (target.kind === 'custom') {
+        if (inspectorTab !== 'review') setInspectorTab('review')
+        if (wizardStep !== 'summary') setWizardStep('summary')
+      }
+      return
+    }
+    const { tabs: flushedTabs, checklistViews: flushedChk, customViews: flushedCustom } = flushActiveTabSnapshot(curTabs, curActiveId)
+    const nextTarget = flushedTabs.find(t => t.id === tabId)
+    if (!nextTarget) return
+    commitViewerTabs(flushedTabs, nextTarget.id)
+    activateViewerTabRecord(nextTarget, flushedTabs, flushedChk, flushedCustom)
+  }
+
+  function closeViewerTabNow(tabId: string) {
+    setPendingViewerTabId(null)
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const closedIdx = curTabs.findIndex(t => t.id === tabId)
+    if (closedIdx < 0) return
+    const closedTab = curTabs[closedIdx]
+    if (curTabs.length <= 1 && closedTab.kind === 'window') return
+    if (tabId !== curActiveId) {
+      const remaining = curTabs.filter(t => t.id !== tabId)
+      commitViewerTabs(remaining, curActiveId)
+      return
+    }
+    const { tabs: flushedTabs, checklistViews: flushedChk, customViews: flushedCustom } = flushActiveTabSnapshot(curTabs, curActiveId)
+    const remaining = flushedTabs.filter(t => t.id !== tabId)
+    if (remaining.length === 0) {
+      const freshWin: ViewerTabRecord = {
+        ...createInitialWindowTab('layout'),
+        viewState: buildDefaultHardMacroView(),
+      }
+      commitViewerTabs([freshWin], freshWin.id)
+      activateWindowTab(freshWin)
+      return
+    }
+    const neighbor = remaining[Math.max(0, closedIdx - 1)]
+    commitViewerTabs(remaining, neighbor.id)
+    activateViewerTabRecord(neighbor, remaining, flushedChk, flushedCustom)
+  }
+
+  function addWindowTabNow() {
+    setPendingViewerTabId(null)
+    const { tabs: flushedTabs } = flushActiveTabSnapshot(viewerTabsRef.current, activeViewerTabIdRef.current)
+    const title = allocateNextWindowTitle(flushedTabs)
+    const newWin: ViewerTabRecord = {
+      id: `win-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      kind: 'window',
+      title,
+      viewState: buildDefaultHardMacroView(),
+      inspectorTab: 'layout',
+      ctsDockOpen: false,
+      ctsDockTab: 'sinks',
+    }
+    const nextTabs = [...flushedTabs, newWin]
+    commitViewerTabs(nextTabs, newWin.id)
+    activateWindowTab(newWin)
+  }
+
+  const tabActionsRef = useRef({ selectViewerTabNow, closeViewerTabNow, addWindowTabNow })
+  tabActionsRef.current = { selectViewerTabNow, closeViewerTabNow, addWindowTabNow }
+
+  function describeViewerTab(tab: ViewerTabRecord): string {
+    if (tab.kind === 'window') return tab.title
+    if (tab.kind === 'checklist' && tab.checklistItemId) {
+      const idx = activeChecklistItems.findIndex(i => i.id === tab.checklistItemId)
+      return idx >= 0 ? `체크리스트 #${idx + 1}` : tab.title
+    }
+    if (tab.kind === 'custom' && tab.customViewId) {
+      const idx = customViews.findIndex(v => v.id === tab.customViewId)
+      return idx >= 0 ? `추가 뷰 ${idx + 1}` : tab.title
+    }
+    return tab.title
+  }
+
+  function handleSelectViewerTab(tabId: string) {
+    const target = viewerTabsRef.current.find(t => t.id === tabId)
+    if (!target) return
+    if (tabId === activeViewerTabIdRef.current) {
+      cancelPendingViewTransition()
+      selectViewerTabNow(tabId)
+      return
+    }
+    setPendingViewerTabId(tabId)
+    scheduleViewTransition(`${describeViewerTab(target)} 불러오는 중…`, () => {
+      tabActionsRef.current.selectViewerTabNow(tabId)
+    })
+  }
+
+  function handleCloseViewerTab(tabId: string) {
+    const curTabs = viewerTabsRef.current
+    const target = curTabs.find(t => t.id === tabId)
+    if (!target) return
+    if (curTabs.length <= 1 && target.kind === 'window') return
+    if (tabId !== activeViewerTabIdRef.current) {
+      if (pendingViewerTabId === tabId) cancelPendingViewTransition()
+      closeViewerTabNow(tabId)
+      return
+    }
+    const closedIdx = curTabs.findIndex(t => t.id === tabId)
+    const remaining = curTabs.filter(t => t.id !== tabId)
+    const nextLabel = remaining.length > 0 ? describeViewerTab(remaining[Math.max(0, closedIdx - 1)]) : 'Window 1'
+    scheduleViewTransition(`${nextLabel} 복원 중…`, () => {
+      tabActionsRef.current.closeViewerTabNow(tabId)
+    })
+  }
+
+  function handleAddWindowTab() {
+    scheduleViewTransition('새 Window 탭 여는 중…', () => {
+      tabActionsRef.current.addWindowTabNow()
+    })
+  }
+
+  function handleInspectorTabChange(nextTab: InspectorTab) {
+    setInspectorTab(nextTab)
+    if (nextTab === 'review') return
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const curTab = curTabs.find(t => t.id === curActiveId)
+    if (curTab && curTab.kind === 'window' && curTab.inspectorTab !== nextTab) {
+      const nextTabs = curTabs.map(t => (t.id === curTab.id ? { ...t, inspectorTab: nextTab } : t))
+      commitViewerTabs(nextTabs, curActiveId)
     }
   }
 
   function handleExitCtsOnly() {
     if (!ctsView.enabled && !ctsDockOpen) return
-    if (activeChecklistView) {
-      const list = resolvedChecklistViews[activeChecklistView.itemId] || []
-      const curView = list.find(v => v.id === activeChecklistView.viewId) || list[0]
-      const isCtsChecklistItem = activeChecklistView.itemId.startsWith('cts_') || Boolean(curView?.cts?.enabled)
-      if (isCtsChecklistItem) {
-        flushActiveViewToState()
-        setActiveChecklistView(null)
-      }
-    }
-    if (activeCustomViewId) {
-      const curCustom = customViews.find(v => v.id === activeCustomViewId)
-      if (curCustom?.cts?.enabled) {
-        flushActiveViewToState()
-        setActiveCustomViewId(null)
-      }
-    }
-    setCtsView(prev => (prev.enabled ? { ...prev, enabled: false } : prev))
-    setCtsDockOpen(false)
-  }
-
-  function handleEnterHardMacroTab() {
-    const hasActiveSavedView = Boolean(activeChecklistView || activeCustomViewId)
-    const snapshot = hardMacroViewSnapshotRef.current
-    if (!hasActiveSavedView && !snapshot && !ctsView.enabled && !ctsDockOpen) return
-    if (hasActiveSavedView) {
-      flushActiveViewToState()
-      setActiveChecklistView(null)
-      setActiveCustomViewId(null)
-    }
-    if (hasActiveSavedView || snapshot) {
-      const restoreTarget = snapshot ?? buildDefaultHardMacroView()
-      hardMacroViewSnapshotRef.current = null
-      applyViewConfigToViewer({
-        ...restoreTarget,
-        cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
-      })
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const curTab = curTabs.find(t => t.id === curActiveId)
+    const isSavedCtsTab = Boolean(
+      (curTab?.kind === 'checklist' && (curTab.checklistItemId?.startsWith('cts_') || ctsView.enabled))
+      || (curTab?.kind === 'custom' && ctsView.enabled),
+    )
+    if (isSavedCtsTab) {
+      handleEnterHardMacroTab()
       return
     }
     setCtsView(prev => (prev.enabled ? { ...prev, enabled: false } : prev))
     setCtsDockOpen(false)
+    if (curTab?.kind === 'window' && curTab.inspectorTab === 'cts') {
+      const nextTabs = curTabs.map(t => (t.id === curTab.id ? { ...t, inspectorTab: 'layout' as InspectorTab, ctsDockOpen: false } : t))
+      commitViewerTabs(nextTabs, curTab.id)
+      setInspectorTab('layout')
+    }
+  }
+
+  function handleEnterHardMacroTab() {
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const curTab = curTabs.find(t => t.id === curActiveId)
+    if (curTab && curTab.kind === 'window') {
+      const nextTabs = curTabs.map(t => (t.id === curTab.id ? { ...t, inspectorTab: 'layout' as InspectorTab, ctsDockOpen: false } : t))
+      commitViewerTabs(nextTabs, curTab.id)
+      setInspectorTab('layout')
+      if (ctsView.enabled) setCtsView(prev => ({ ...prev, enabled: false }))
+      if (ctsDockOpen) setCtsDockOpen(false)
+      return
+    }
+    const { tabs: flushedTabs } = flushActiveTabSnapshot(curTabs, curActiveId)
+    const targetWin =
+      flushedTabs.find(t => t.id === lastWindowTabIdRef.current && t.kind === 'window' && t.inspectorTab !== 'cts')
+      || flushedTabs.find(t => t.kind === 'window' && t.inspectorTab !== 'cts')
+      || flushedTabs.find(t => t.id === lastWindowTabIdRef.current && t.kind === 'window')
+      || flushedTabs.find(t => t.kind === 'window')
+
+    if (targetWin) {
+      const nextTabs = flushedTabs.map(t => (t.id === targetWin.id ? { ...t, inspectorTab: 'layout' as InspectorTab, ctsDockOpen: false } : t))
+      commitViewerTabs(nextTabs, targetWin.id)
+      activateWindowTab(targetWin, { overrideInspectorTab: 'layout', overrideCtsEnabled: false, overrideCtsDockOpen: false })
+    } else {
+      const newWin: ViewerTabRecord = {
+        id: `win-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        kind: 'window',
+        title: allocateNextWindowTitle(flushedTabs),
+        viewState: buildDefaultHardMacroView(),
+        inspectorTab: 'layout',
+        ctsDockOpen: false,
+        ctsDockTab: 'sinks',
+      }
+      const nextTabs = [newWin, ...flushedTabs]
+      commitViewerTabs(nextTabs, newWin.id)
+      activateWindowTab(newWin, { overrideInspectorTab: 'layout', overrideCtsEnabled: false, overrideCtsDockOpen: false })
+    }
   }
 
   function handleEnterCtsTab() {
-    if (!ctsPackStore || ctsView.enabled) return
-    if (activeChecklistView) {
-      const list = resolvedChecklistViews[activeChecklistView.itemId] || []
-      const curView = list.find(v => v.id === activeChecklistView.viewId) || list[0]
-      const isCtsChecklistItem = activeChecklistView.itemId.startsWith('cts_') || Boolean(curView?.cts?.enabled)
-      if (!isCtsChecklistItem) {
-        flushActiveViewToState()
-        setActiveChecklistView(null)
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const curTab = curTabs.find(t => t.id === curActiveId)
+
+    if (curTab && curTab.kind === 'checklist' && curTab.checklistItemId) {
+      const list = resolvedChecklistViews[curTab.checklistItemId] || []
+      const curView = list.find(v => v.id === curTab.checklistViewId) || list[0]
+      const isCtsChecklistItem = curTab.checklistItemId.startsWith('cts_') || Boolean(curView?.cts?.enabled) || ctsView.enabled
+      if (isCtsChecklistItem) {
+        setInspectorTab('cts')
+        if (ctsPackStore && !ctsView.enabled) handleCtsViewChange({ ...ctsView, enabled: true })
+        return
       }
     }
-    if (activeCustomViewId) {
-      const curCustom = customViews.find(v => v.id === activeCustomViewId)
-      if (!curCustom?.cts?.enabled) {
-        flushActiveViewToState()
-        setActiveCustomViewId(null)
+    if (curTab && curTab.kind === 'custom' && curTab.customViewId) {
+      const curCustom = customViews.find(v => v.id === curTab.customViewId)
+      if (curCustom?.cts?.enabled || ctsView.enabled) {
+        setInspectorTab('cts')
+        if (ctsPackStore && !ctsView.enabled) handleCtsViewChange({ ...ctsView, enabled: true })
+        return
       }
     }
-    handleCtsViewChange({ ...ctsView, enabled: true })
+    if (curTab && curTab.kind === 'window') {
+      const nextTabs = curTabs.map(t => (t.id === curTab.id ? { ...t, inspectorTab: 'cts' as InspectorTab } : t))
+      commitViewerTabs(nextTabs, curTab.id)
+      setInspectorTab('cts')
+      if (ctsPackStore && !ctsView.enabled) handleCtsViewChange({ ...ctsView, enabled: true })
+      return
+    }
+
+    const { tabs: flushedTabs } = flushActiveTabSnapshot(curTabs, curActiveId)
+    const targetWin =
+      flushedTabs.find(t => t.id === lastWindowTabIdRef.current && t.kind === 'window' && t.inspectorTab === 'cts')
+      || flushedTabs.find(t => t.kind === 'window' && t.inspectorTab === 'cts')
+      || flushedTabs.find(t => t.id === lastWindowTabIdRef.current && t.kind === 'window')
+      || flushedTabs.find(t => t.kind === 'window')
+    const enableCts = Boolean(ctsPackStore)
+
+    if (targetWin) {
+      const nextTabs = flushedTabs.map(t => (t.id === targetWin.id ? { ...t, inspectorTab: 'cts' as InspectorTab, ctsDockOpen: enableCts } : t))
+      commitViewerTabs(nextTabs, targetWin.id)
+      activateWindowTab(targetWin, { overrideInspectorTab: 'cts', overrideCtsEnabled: enableCts, overrideCtsDockOpen: enableCts })
+    } else {
+      const newWin: ViewerTabRecord = {
+        id: `win-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        kind: 'window',
+        title: allocateNextWindowTitle(flushedTabs),
+        viewState: buildDefaultHardMacroView(),
+        inspectorTab: 'cts',
+        ctsDockOpen: enableCts,
+        ctsDockTab: 'sinks',
+      }
+      const nextTabs = [newWin, ...flushedTabs]
+      commitViewerTabs(nextTabs, newWin.id)
+      activateWindowTab(newWin, { overrideInspectorTab: 'cts', overrideCtsEnabled: enableCts, overrideCtsDockOpen: enableCts })
+    }
   }
 
   function handleToolChange(nextTool: CanvasTool) {
@@ -1433,16 +1828,17 @@ export default function FloorplanReviewPage() {
     viewId: string,
     itemNumber: number,
     itemTitle: string,
-    opts?: { skipHardMacroSnapshot?: boolean },
+    opts?: { skipHardMacroSnapshot?: boolean; matchAnyItemTab?: boolean },
   ) {
-    if (!opts?.skipHardMacroSnapshot) {
-      captureHardMacroSnapshotIfNeeded()
-    }
-    const flushed = flushActiveViewToState()
-    let list = flushed.checklistViews[itemId]?.length
-      ? flushed.checklistViews[itemId]
+    const { tabs: flushedTabs, checklistViews: flushedChk } = flushActiveTabSnapshot(
+      viewerTabsRef.current,
+      activeViewerTabIdRef.current,
+      { skipWindowSnapshot: Boolean(opts?.skipHardMacroSnapshot) },
+    )
+    let list = flushedChk[itemId]?.length
+      ? flushedChk[itemId]
       : (resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)])
-    if (!flushed.checklistViews[itemId]?.length) {
+    if (!flushedChk[itemId]?.length) {
       // Preserve any live Data Chain coloring done before first visiting Step 1 instead of blanking it
       if (itemId === 'chk_data_chain_mem' && moduleLayers.length > 0 && !activeChecklistView && !activeCustomViewId) {
         const liveCanvas = canvasHandleRef.current?.getViewState()
@@ -1465,24 +1861,103 @@ export default function FloorplanReviewPage() {
       }
       setChecklistViews(prev => ({ ...prev, [itemId]: list }))
     }
-    const target = list.find(v => v.id === viewId) || list[0]
+
+    let existingTab = flushedTabs.find(t => t.kind === 'checklist' && t.checklistItemId === itemId && t.checklistViewId === viewId)
+    if (!existingTab && opts?.matchAnyItemTab) {
+      existingTab = flushedTabs.find(t => t.kind === 'checklist' && t.checklistItemId === itemId)
+    }
+    const targetViewId = existingTab?.checklistViewId || viewId
+    const target = list.find(v => v.id === targetViewId) || list[0]
+
+    let nextTabs = flushedTabs
+    let targetTabId: string
+    if (existingTab) {
+      targetTabId = existingTab.id
+      if (existingTab.checklistViewId !== target.id) {
+        nextTabs = flushedTabs.map(t => (t.id === existingTab!.id ? { ...t, checklistViewId: target.id } : t))
+      }
+    } else {
+      targetTabId = `chk:${itemId}:${target.id}`
+      const newTab: ViewerTabRecord = {
+        id: targetTabId,
+        kind: 'checklist',
+        title: target.caption || itemTitle,
+        checklistItemId: itemId,
+        checklistViewId: target.id,
+        inspectorTab: 'review',
+        ctsDockOpen: false,
+        ctsDockTab: 'sinks',
+      }
+      let insertIdx = -1
+      for (let i = flushedTabs.length - 1; i >= 0; i--) {
+        if (flushedTabs[i].kind === 'checklist' && flushedTabs[i].checklistItemId === itemId) {
+          insertIdx = i + 1
+          break
+        }
+      }
+      nextTabs = insertIdx >= 0
+        ? [...flushedTabs.slice(0, insertIdx), newTab, ...flushedTabs.slice(insertIdx)]
+        : [...flushedTabs, newTab]
+    }
+
+    commitViewerTabs(nextTabs, targetTabId)
     setActiveCustomViewId(null)
     setActiveChecklistView({ itemId, viewId: target.id, itemNumber, itemTitle })
+    setInspectorTab('review')
+    const itemIdx = activeChecklistItems.findIndex(i => i.id === itemId)
+    if (itemIdx >= 0) setWizardStep(itemIdx)
     applyViewConfigToViewer(target)
+    if (target.cts?.enabled) {
+      const tabObj = nextTabs.find(t => t.id === targetTabId)
+      setCtsDockTab(tabObj?.ctsDockTab || 'sinks')
+      setCtsDockOpen(Boolean(tabObj?.ctsDockOpen))
+    } else {
+      setCtsDockOpen(false)
+    }
   }
 
   function handleAddChecklistView(itemId: string, itemNumber: number, itemTitle: string) {
-    const flushed = flushActiveViewToState()
-    const existing = flushed.checklistViews[itemId]?.length
-      ? flushed.checklistViews[itemId]
+    const { tabs: flushedTabs, checklistViews: flushedChk } = flushActiveTabSnapshot(
+      viewerTabsRef.current,
+      activeViewerTabIdRef.current,
+    )
+    const existing = flushedChk[itemId]?.length
+      ? flushedChk[itemId]
       : (resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)])
     const baseCaption = existing[0]?.caption?.replace(/\s*#\d+$/, '') || itemTitle
     const newId = `v-${Date.now().toString(36)}`
     const newView = buildCurrentViewConfig(newId, `${baseCaption} #${existing.length + 1}`, existing[existing.length - 1]?.layers)
     const nextList = [...existing, newView]
     setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
+
+    const newTabId = `chk:${itemId}:${newId}`
+    const newTab: ViewerTabRecord = {
+      id: newTabId,
+      kind: 'checklist',
+      title: newView.caption,
+      checklistItemId: itemId,
+      checklistViewId: newId,
+      inspectorTab: 'review',
+      ctsDockOpen,
+      ctsDockTab,
+    }
+    let insertIdx = -1
+    for (let i = flushedTabs.length - 1; i >= 0; i--) {
+      if (flushedTabs[i].kind === 'checklist' && flushedTabs[i].checklistItemId === itemId) {
+        insertIdx = i + 1
+        break
+      }
+    }
+    const nextTabs = insertIdx >= 0
+      ? [...flushedTabs.slice(0, insertIdx), newTab, ...flushedTabs.slice(insertIdx)]
+      : [...flushedTabs, newTab]
+
+    commitViewerTabs(nextTabs, newTabId)
     setActiveCustomViewId(null)
     setActiveChecklistView({ itemId, viewId: newId, itemNumber, itemTitle })
+    setInspectorTab('review')
+    const itemIdx = activeChecklistItems.findIndex(i => i.id === itemId)
+    if (itemIdx >= 0) setWizardStep(itemIdx)
     setNotice(`'${itemTitle}' 항목에 Cell 뷰어 뷰 #${nextList.length}을 추가했습니다. 도면을 원하는 위치로 맞추면 자동 저장됩니다.`)
   }
 
@@ -1491,10 +1966,41 @@ export default function FloorplanReviewPage() {
     if (existing.length <= 1) return
     const nextList = existing.filter(v => v.id !== viewId)
     setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
+
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const removedIdx = curTabs.findIndex(t => t.kind === 'checklist' && t.checklistItemId === itemId && t.checklistViewId === viewId)
+    const wasActiveRemoved = removedIdx >= 0 && curTabs[removedIdx].id === curActiveId
+    const remaining = curTabs.filter(t => !(t.kind === 'checklist' && t.checklistItemId === itemId && t.checklistViewId === viewId))
+
     if (activeChecklistView?.itemId === itemId && activeChecklistView.viewId === viewId) {
       const fallback = nextList[0]
+      const existingFallbackTab = remaining.find(t => t.kind === 'checklist' && t.checklistItemId === itemId && t.checklistViewId === fallback.id)
+      let nextTabs = remaining
+      let nextActiveId: string
+      if (existingFallbackTab) {
+        nextActiveId = existingFallbackTab.id
+      } else {
+        nextActiveId = `chk:${itemId}:${fallback.id}`
+        const fbTab: ViewerTabRecord = {
+          id: nextActiveId,
+          kind: 'checklist',
+          title: fallback.caption || activeChecklistView.itemTitle,
+          checklistItemId: itemId,
+          checklistViewId: fallback.id,
+          inspectorTab: 'review',
+          ctsDockOpen: false,
+          ctsDockTab: 'sinks',
+        }
+        nextTabs = removedIdx >= 0
+          ? [...remaining.slice(0, removedIdx), fbTab, ...remaining.slice(removedIdx)]
+          : [...remaining, fbTab]
+      }
+      commitViewerTabs(nextTabs, nextActiveId)
       setActiveChecklistView(prev => prev ? { ...prev, viewId: fallback.id } : null)
       applyViewConfigToViewer(fallback)
+    } else if (removedIdx >= 0 && !wasActiveRemoved) {
+      commitViewerTabs(remaining, curActiveId)
     }
   }
 
@@ -1511,38 +2017,123 @@ export default function FloorplanReviewPage() {
     const def = buildDefaultViewForItem(itemId, itemTitle, viewId)
     const nextList = existing.map(v => v.id === viewId ? def : v)
     setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
+    const curTabs = viewerTabsRef.current
+    const existingTab = curTabs.find(t => t.kind === 'checklist' && t.checklistItemId === itemId && t.checklistViewId === viewId)
+    if (existingTab) {
+      commitViewerTabs(curTabs, existingTab.id)
+    } else {
+      const tabId = `chk:${itemId}:${viewId}`
+      commitViewerTabs([...curTabs, {
+        id: tabId,
+        kind: 'checklist',
+        title: def.caption || itemTitle,
+        checklistItemId: itemId,
+        checklistViewId: viewId,
+        inspectorTab: 'review',
+        ctsDockOpen: false,
+        ctsDockTab: 'sinks',
+      }], tabId)
+    }
     setActiveCustomViewId(null)
     setActiveChecklistView({ itemId, viewId, itemNumber, itemTitle })
+    setInspectorTab('review')
+    const itemIdx = activeChecklistItems.findIndex(i => i.id === itemId)
+    if (itemIdx >= 0) setWizardStep(itemIdx)
     applyViewConfigToViewer(def)
   }
 
   function handleAddCustomView(explicitCaption?: string): ChecklistViewConfig | null {
     if (customViews.length >= 16) return null
-    captureHardMacroSnapshotIfNeeded()
-    const flushed = flushActiveViewToState()
+    const { tabs: flushedTabs, customViews: flushedCustom } = flushActiveTabSnapshot(
+      viewerTabsRef.current,
+      activeViewerTabIdRef.current,
+    )
     const newId = `cv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
-    const caption = (explicitCaption || '').trim() || suggestCustomViewCaption(flushed.customViews.length + 1)
+    const caption = (explicitCaption || '').trim() || suggestCustomViewCaption(flushedCustom.length + 1)
     const newView = buildCurrentViewConfig(newId, caption)
-    setCustomViews([...flushed.customViews, newView])
+    setCustomViews([...flushedCustom, newView])
+    const newTabId = `custom:${newId}`
+    const newTab: ViewerTabRecord = {
+      id: newTabId,
+      kind: 'custom',
+      title: caption,
+      customViewId: newId,
+      inspectorTab: 'review',
+      ctsDockOpen,
+      ctsDockTab,
+    }
+    commitViewerTabs([...flushedTabs, newTab], newTabId)
     setActiveChecklistView(null)
     setActiveCustomViewId(newId)
+    setInspectorTab('review')
+    setWizardStep('summary')
     setNotice(`Confluence Floorplan 추가 뷰 '${caption}'을 추가했습니다. 도면 변경은 자동 반영됩니다.`)
     return newView
   }
 
   function handleSelectCustomView(viewId: string) {
-    captureHardMacroSnapshotIfNeeded()
-    const flushed = flushActiveViewToState()
-    const target = flushed.customViews.find(v => v.id === viewId)
+    const { tabs: flushedTabs, customViews: flushedCustom } = flushActiveTabSnapshot(
+      viewerTabsRef.current,
+      activeViewerTabIdRef.current,
+    )
+    const target = flushedCustom.find(v => v.id === viewId)
     if (!target) return
+    const existingTab = flushedTabs.find(t => t.kind === 'custom' && t.customViewId === viewId)
+    let nextTabs = flushedTabs
+    let targetTabId: string
+    if (existingTab) {
+      targetTabId = existingTab.id
+    } else {
+      targetTabId = `custom:${target.id}`
+      nextTabs = [...flushedTabs, {
+        id: targetTabId,
+        kind: 'custom',
+        title: target.caption,
+        customViewId: target.id,
+        inspectorTab: 'review',
+        ctsDockOpen: false,
+        ctsDockTab: 'sinks',
+      }]
+    }
+    commitViewerTabs(nextTabs, targetTabId)
     setActiveChecklistView(null)
     setActiveCustomViewId(target.id)
+    setInspectorTab('review')
+    setWizardStep('summary')
     applyViewConfigToViewer(target)
+    if (target.cts?.enabled) {
+      const tabObj = nextTabs.find(t => t.id === targetTabId)
+      setCtsDockTab(tabObj?.ctsDockTab || 'sinks')
+      setCtsDockOpen(Boolean(tabObj?.ctsDockOpen))
+    } else {
+      setCtsDockOpen(false)
+    }
   }
 
   function handleRemoveCustomView(viewId: string) {
-    setCustomViews(prev => prev.filter(v => v.id !== viewId))
-    if (activeCustomViewId === viewId) setActiveCustomViewId(null)
+    const nextCustoms = customViews.filter(v => v.id !== viewId)
+    setCustomViews(nextCustoms)
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const removedIdx = curTabs.findIndex(t => t.kind === 'custom' && t.customViewId === viewId)
+    const remaining = curTabs.filter(t => !(t.kind === 'custom' && t.customViewId === viewId))
+    if (activeCustomViewId === viewId || (removedIdx >= 0 && curTabs[removedIdx].id === curActiveId)) {
+      setActiveCustomViewId(null)
+      if (remaining.length === 0) {
+        const freshWin: ViewerTabRecord = {
+          ...createInitialWindowTab('layout'),
+          viewState: buildDefaultHardMacroView(),
+        }
+        commitViewerTabs([freshWin], freshWin.id)
+        activateWindowTab(freshWin)
+      } else {
+        const neighbor = remaining[Math.max(0, (removedIdx >= 0 ? removedIdx : 1) - 1)]
+        commitViewerTabs(remaining, neighbor.id)
+        activateViewerTabRecord(neighbor, remaining, checklistViews, nextCustoms)
+      }
+    } else if (removedIdx >= 0) {
+      commitViewerTabs(remaining, curActiveId)
+    }
   }
 
   function handleUpdateCustomViewCaption(viewId: string, caption: string) {
@@ -1833,13 +2424,92 @@ export default function FloorplanReviewPage() {
     selectedModule,
   ])
 
+  // Prune any open checklist tabs whose item was deactivated from the checklist template
+  useEffect(() => {
+    if (!activeChecklistItems.length) return
+    const validIds = new Set(activeChecklistItems.map(i => i.id))
+    const curTabs = viewerTabsRef.current
+    if (!curTabs.some(t => t.kind === 'checklist' && t.checklistItemId && !validIds.has(t.checklistItemId))) return
+    const remaining = curTabs.filter(t => t.kind !== 'checklist' || !t.checklistItemId || validIds.has(t.checklistItemId))
+    const curActiveId = activeViewerTabIdRef.current
+    if (remaining.some(t => t.id === curActiveId)) {
+      commitViewerTabs(remaining, curActiveId)
+      return
+    }
+    if (remaining.length === 0) {
+      const freshWin: ViewerTabRecord = {
+        ...createInitialWindowTab('layout'),
+        viewState: buildDefaultHardMacroView(),
+      }
+      commitViewerTabs([freshWin], freshWin.id)
+      activateWindowTab(freshWin)
+    } else {
+      const fallback = remaining[0]
+      commitViewerTabs(remaining, fallback.id)
+      activateViewerTabRecord(fallback, remaining, checklistViews, customViews)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only reconcile when active template items change
+  }, [activeChecklistItems])
+
+  const viewerTabItems = useMemo<ViewerTabItem[]>(() => {
+    const activeItemIndexById = new Map(activeChecklistItems.map((it, idx) => [it.id, idx]))
+    return viewerTabs.map(t => {
+      const isThisActive = t.id === activeViewerTabId
+      if (t.kind === 'window') {
+        const ctsOn = isThisActive ? ctsView.enabled : Boolean(t.viewState?.cts?.enabled)
+        const modeHint = ctsOn ? ' · CTS' : t.inspectorTab === 'metrics' ? ' · Area/LVT' : ''
+        return {
+          id: t.id,
+          kind: 'window',
+          label: t.title,
+          title: `${t.title}${modeHint}`,
+          ctsActive: ctsOn,
+          closable: viewerTabs.length > 1,
+        }
+      }
+      if (t.kind === 'checklist' && t.checklistItemId) {
+        const itemIdx = activeItemIndexById.get(t.checklistItemId)
+        const item = itemIdx !== undefined ? activeChecklistItems[itemIdx] : null
+        const views = item ? (resolvedChecklistViews[item.id] || []) : []
+        const vIdx = Math.max(0, views.findIndex(v => v.id === t.checklistViewId))
+        const viewObj = views[vIdx] || views[0]
+        const badge = itemIdx !== undefined ? `#${itemIdx + 1}` : '#'
+        const label = viewObj?.caption || item?.title || t.title
+        const subBadge = views.length > 1 ? `${vIdx + 1}/${views.length}` : undefined
+        return {
+          id: t.id,
+          kind: 'checklist',
+          badge,
+          label,
+          subBadge,
+          title: `${badge} ${label}${subBadge ? ` (뷰 ${subBadge})` : ''} · 체크리스트 자동 반영`,
+          closable: true,
+        }
+      }
+      const cIdx = customViews.findIndex(v => v.id === t.customViewId)
+      const cv = cIdx >= 0 ? customViews[cIdx] : null
+      const badge = cIdx >= 0 ? `추가 ${cIdx + 1}` : '추가'
+      const label = cv?.caption || t.title
+      return {
+        id: t.id,
+        kind: 'custom',
+        badge,
+        label,
+        title: `${badge} · ${label} · Confluence 자동 반영`,
+        closable: true,
+      }
+    })
+  }, [viewerTabs, activeViewerTabId, activeChecklistItems, resolvedChecklistViews, customViews, ctsView.enabled])
+
   const activeChecklistBanner = useMemo(() => {
     if (activeChecklistView) {
       const list = resolvedChecklistViews[activeChecklistView.itemId] || []
       const idx = Math.max(0, list.findIndex(v => v.id === activeChecklistView.viewId))
       const cur = list[idx]
+      const liveItemIdx = activeChecklistItems.findIndex(i => i.id === activeChecklistView.itemId)
+      const displayNum = liveItemIdx >= 0 ? liveItemIdx + 1 : activeChecklistView.itemNumber
       return {
-        badgeLabel: `#${activeChecklistView.itemNumber}`,
+        badgeLabel: `#${displayNum}`,
         itemTitle: activeChecklistView.itemTitle,
         viewIndex: idx,
         viewCount: list.length,
@@ -1859,7 +2529,7 @@ export default function FloorplanReviewPage() {
       }
     }
     return null
-  }, [activeChecklistView, activeCustomViewId, customViews, resolvedChecklistViews])
+  }, [activeChecklistView, activeChecklistItems, activeCustomViewId, customViews, resolvedChecklistViews])
 
   const canWrite = Boolean(project?.can_write ?? true)
 
@@ -2296,6 +2966,12 @@ export default function FloorplanReviewPage() {
             }
             canvasHandleRef={canvasHandleRef}
             onViewStateChange={handleCanvasViewStateChange}
+            viewerTabs={viewerTabItems}
+            activeViewerTabId={activeViewerTabId}
+            pendingViewerTabId={pendingViewerTabId}
+            onSelectViewerTab={handleSelectViewerTab}
+            onCloseViewerTab={handleCloseViewerTab}
+            onAddWindowTab={handleAddWindowTab}
             activeChecklistBanner={activeChecklistBanner}
             onAddActiveChecklistView={
               activeChecklistView
@@ -2305,10 +2981,7 @@ export default function FloorplanReviewPage() {
                   : undefined
             }
             onClearChecklistView={() => {
-              flushActiveViewToState()
-              setActiveChecklistView(null)
-              setActiveCustomViewId(null)
-              hardMacroViewSnapshotRef.current = null
+              handleCloseViewerTab(activeViewerTabIdRef.current)
             }}
             onAddCustomView={() => { handleAddCustomView() }}
             customViewCount={customViews.length}
@@ -2345,6 +3018,10 @@ export default function FloorplanReviewPage() {
             ctsPackLoading={ctsBusy}
             ctsView={ctsView}
             onCtsViewChange={handleCtsViewChange}
+            inspectorTab={inspectorTab}
+            onInspectorTabChange={handleInspectorTabChange}
+            wizardStep={wizardStep}
+            onWizardStepChange={setWizardStep}
             onEnterHardMacroTab={handleEnterHardMacroTab}
             onEnterCtsTab={handleEnterCtsTab}
             viewTransitionActive={viewTransitionBusy}
