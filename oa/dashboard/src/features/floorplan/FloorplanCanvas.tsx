@@ -479,6 +479,9 @@ export function FloorplanCanvas({
   const [groupFlowArcOffsets, setGroupFlowArcOffsets] = useState<Record<string, [number, number]>>({})
   const [hoveredFlowSegId, setHoveredFlowSegId] = useState('')
   const [draggingFlowId, setDraggingFlowId] = useState('')
+  const flowDragRef = useRef<{ kind: 'pill' | 'arc'; id: string } | null>(null)
+  const flowDragCleanupRef = useRef<(() => void) | null>(null)
+  const pendingFlowHoverSyncRef = useRef<{ x: number; y: number } | null>(null)
   const flowDragMovedRef = useRef(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const marqueeRef = useRef<HTMLDivElement>(null)
@@ -678,6 +681,7 @@ export function FloorplanCanvas({
       groupPillOffsets: {},
       groupFlowArcOffsets: {},
     }
+    flowDragCleanupRef.current?.()
     setView({ zoom: 1, panX: 0, panY: 0 })
     setDensityMap('off')
     setHoveredName('')
@@ -685,6 +689,7 @@ export function FloorplanCanvas({
     setGroupPillOffsets({})
     setGroupFlowArcOffsets({})
     setHoveredFlowSegId('')
+    setDraggingFlowId('')
     setSelectedSet(new Set())
     setRulerState({ items: [], undo: [] })
     setRulerDraft(null)
@@ -1602,12 +1607,41 @@ export function FloorplanCanvas({
     emitViewStateNow(nextState)
   }
 
+  function syncFlowHoverAt(clientX: number, clientY: number) {
+    if (flowDragRef.current) return
+    const el = document.elementFromPoint(clientX, clientY)
+    const pillKey = el?.closest<HTMLElement>('[data-pill-key]')?.dataset.pillKey || ''
+    const segId = el?.closest<Element>('[data-flow-seg-id]')?.getAttribute('data-flow-seg-id') || ''
+    setHoveredModule(pillKey)
+    setHoveredFlowSegId(segId)
+  }
+
+  useLayoutEffect(() => {
+    if (draggingFlowId) return
+    const pending = pendingFlowHoverSyncRef.current
+    if (!pending) return
+    pendingFlowHoverSyncRef.current = null
+    syncFlowHoverAt(pending.x, pending.y)
+  }, [draggingFlowId])
+
+  useEffect(() => () => {
+    flowDragCleanupRef.current?.()
+  }, [])
+
   function startPillDrag(
     e: React.MouseEvent,
     item: { key: string; rawAx: number; rawAy: number; px: number; py: number; pillW: number; pillH: number },
   ) {
     if (e.button !== 0 || tool !== 'inspect') return
     e.stopPropagation()
+    e.preventDefault()
+    flowDragCleanupRef.current?.()
+    pendingFlowHoverSyncRef.current = null
+    flowDragRef.current = { kind: 'pill', id: item.key }
+    if (hoveredName) setHoveredName('')
+    if (hoveredFlowSegId) setHoveredFlowSegId('')
+    if (hoveredModule !== item.key) setHoveredModule(item.key)
+
     const startX = e.clientX
     const startY = e.clientY
     const placedCx = item.px + item.pillW * 0.5
@@ -1638,10 +1672,19 @@ export function FloorplanCanvas({
         [item.key]: finalOffset!,
       }))
     }
-    const onUp = () => {
+    const detach = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
-      setDraggingFlowId('')
+      window.removeEventListener('blur', onBlur)
+      if (flowDragCleanupRef.current === cleanup) flowDragCleanupRef.current = null
+      flowDragRef.current = null
+    }
+    const cleanup = () => {
+      detach()
+      pendingFlowHoverSyncRef.current = null
+      flowDragMovedRef.current = false
+    }
+    const commitIfMoved = () => {
       if (moved && finalOffset) {
         const nextOffsets = { ...(currentViewStateRef.current.groupPillOffsets || {}), [item.key]: finalOffset }
         const nextState: CanvasViewState = { ...currentViewStateRef.current, groupPillOffsets: nextOffsets }
@@ -1650,8 +1693,31 @@ export function FloorplanCanvas({
         window.setTimeout(() => { flowDragMovedRef.current = false }, 0)
       }
     }
+    const onUp = (ev: globalThis.MouseEvent) => {
+      detach()
+      commitIfMoved()
+      if (stageRef.current?.classList.contains('is-flow-dragging')) {
+        pendingFlowHoverSyncRef.current = { x: ev.clientX, y: ev.clientY }
+        setDraggingFlowId('')
+      } else {
+        setDraggingFlowId('')
+        syncFlowHoverAt(ev.clientX, ev.clientY)
+      }
+    }
+    const onBlur = () => {
+      detach()
+      pendingFlowHoverSyncRef.current = null
+      commitIfMoved()
+      flowDragMovedRef.current = false
+      setDraggingFlowId('')
+      setHoveredModule('')
+      setHoveredFlowSegId('')
+      setHoveredName('')
+    }
+    flowDragCleanupRef.current = cleanup
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onBlur)
   }
 
   function startArcDrag(
@@ -1661,6 +1727,13 @@ export function FloorplanCanvas({
     if (e.button !== 0 || tool !== 'inspect') return
     e.stopPropagation()
     e.preventDefault()
+    flowDragCleanupRef.current?.()
+    pendingFlowHoverSyncRef.current = null
+    flowDragRef.current = { kind: 'arc', id: seg.id }
+    if (hoveredName) setHoveredName('')
+    if (hoveredModule) setHoveredModule('')
+    if (hoveredFlowSegId !== seg.id) setHoveredFlowSegId(seg.id)
+
     const startX = e.clientX
     const startY = e.clientY
     const origDxUm = (seg.mx - seg.baseMx) * k
@@ -1688,10 +1761,18 @@ export function FloorplanCanvas({
         [seg.id]: finalOffset!,
       }))
     }
-    const onUp = () => {
+    const detach = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
-      setDraggingFlowId('')
+      window.removeEventListener('blur', onBlur)
+      if (flowDragCleanupRef.current === cleanup) flowDragCleanupRef.current = null
+      flowDragRef.current = null
+    }
+    const cleanup = () => {
+      detach()
+      pendingFlowHoverSyncRef.current = null
+    }
+    const commitIfMoved = () => {
       if (moved && finalOffset) {
         const nextOffsets = { ...(currentViewStateRef.current.groupFlowArcOffsets || {}), [seg.id]: finalOffset }
         const nextState: CanvasViewState = { ...currentViewStateRef.current, groupFlowArcOffsets: nextOffsets }
@@ -1699,8 +1780,30 @@ export function FloorplanCanvas({
         emitViewStateNow(nextState)
       }
     }
+    const onUp = (ev: globalThis.MouseEvent) => {
+      detach()
+      commitIfMoved()
+      if (stageRef.current?.classList.contains('is-flow-dragging')) {
+        pendingFlowHoverSyncRef.current = { x: ev.clientX, y: ev.clientY }
+        setDraggingFlowId('')
+      } else {
+        setDraggingFlowId('')
+        syncFlowHoverAt(ev.clientX, ev.clientY)
+      }
+    }
+    const onBlur = () => {
+      detach()
+      pendingFlowHoverSyncRef.current = null
+      commitIfMoved()
+      setDraggingFlowId('')
+      setHoveredModule('')
+      setHoveredFlowSegId('')
+      setHoveredName('')
+    }
+    flowDragCleanupRef.current = cleanup
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onBlur)
   }
 
   // Expose live high-DPI canvas snapshot capture (SVG + WebGL2 Cell View + Hard Macro colors + labels)
@@ -2672,6 +2775,7 @@ export function FloorplanCanvas({
 
   function onMouseMove(e: MouseEvent<SVGSVGElement>) {
     pointerInsideRef.current = true
+    if (flowDragRef.current) return
     const [ux, uy] = clientToUm(e.clientX, e.clientY)
     if (readoutRef.current) readoutRef.current.textContent = `${ux.toFixed(1)}, ${uy.toFixed(1)}`
     if (densityReadoutRef.current && densityMapResult) {
@@ -3197,7 +3301,7 @@ export function FloorplanCanvas({
 
   function onMacroHover(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
-    if (dragRef.current || tool === 'ruler') {
+    if (dragRef.current || flowDragRef.current || tool === 'ruler') {
       if (hoveredName) setHoveredName('')
       return
     }
@@ -3626,7 +3730,7 @@ export function FloorplanCanvas({
 
       <div
         ref={stageRef}
-        className="fp-svg-stage"
+        className={`fp-svg-stage${draggingFlowId ? ' is-flow-dragging' : ''}`}
         tabIndex={-1}
         style={{ height: stageHeight }}
         onMouseEnter={() => { pointerInsideRef.current = true }}
@@ -4485,6 +4589,7 @@ export function FloorplanCanvas({
                   )}
                   <button
                     type="button"
+                    data-pill-key={key}
                     className={`fp-cell-pill fp-mod-marker${isNumOnly ? ' is-num-only' : ''}${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
                     style={isNumOnly
                       ? { left: lx, top: ly, background: layer.color }
@@ -4508,8 +4613,12 @@ export function FloorplanCanvas({
                       setGroupPillOffsets(nextOffsets)
                       emitViewStateNow(nextState)
                     }}
-                    onMouseEnter={() => setHoveredModule(key)}
-                    onMouseLeave={() => setHoveredModule(prev => (prev === key ? '' : prev))}
+                    onMouseEnter={() => {
+                      if (!flowDragRef.current) setHoveredModule(key)
+                    }}
+                    onMouseLeave={() => {
+                      if (!flowDragRef.current) setHoveredModule(prev => (prev === key ? '' : prev))
+                    }}
                     onClick={() => {
                       if (flowDragMovedRef.current) {
                         flowDragMovedRef.current = false
@@ -4577,11 +4686,16 @@ export function FloorplanCanvas({
                   <path d={d} className="fp-gf-halo" />
                   <path d={d} className="fp-gf-line" />
                   <g
+                    data-flow-seg-id={seg.id}
                     className={`fp-gf-handle${tool === 'inspect' ? ' is-interactive' : ''}${seg.isManual ? ' is-manual' : ''}`}
                     transform={`translate(${seg.mx}, ${seg.my})`}
                     onMouseDown={e => startArcDrag(e, seg)}
-                    onMouseEnter={() => setHoveredFlowSegId(seg.id)}
-                    onMouseLeave={() => setHoveredFlowSegId(prev => (prev === seg.id ? '' : prev))}
+                    onMouseEnter={() => {
+                      if (!flowDragRef.current) setHoveredFlowSegId(seg.id)
+                    }}
+                    onMouseLeave={() => {
+                      if (!flowDragRef.current) setHoveredFlowSegId(prev => (prev === seg.id ? '' : prev))
+                    }}
                     onDoubleClick={e => {
                       e.stopPropagation()
                       if (!seg.isManual) return
@@ -4767,9 +4881,14 @@ export function FloorplanCanvas({
                 return (
                   <div
                     key={key}
+                    data-pill-key={key}
                     className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}`}
-                    onMouseEnter={() => setHoveredModule(key)}
-                    onMouseLeave={() => setHoveredModule(prev => (prev === key ? '' : prev))}
+                    onMouseEnter={() => {
+                      if (!flowDragRef.current) setHoveredModule(key)
+                    }}
+                    onMouseLeave={() => {
+                      if (!flowDragRef.current) setHoveredModule(prev => (prev === key ? '' : prev))
+                    }}
                   >
                     <button
                       type="button"
