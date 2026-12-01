@@ -515,9 +515,9 @@ export function FloorplanCanvas({
   const histRef = useRef({ undo: [] as Map<string, MacroOverride>[], redo: [] as Map<string, MacroOverride>[], prev: overrides, applying: false, inDrag: false, dragPushed: false })
 
   // EDA Ruler & Chop state
-  const [rulers, setRulers] = useState<RulerItem[]>([])
-  const rulerUndoRef = useRef<RulerItem[][]>([])
-  const [rulerUndoCount, setRulerUndoCount] = useState(0)
+  const [rulerState, setRulerState] = useState<{ items: RulerItem[]; undo: RulerItem[][] }>({ items: [], undo: [] })
+  const rulers = rulerState.items
+  const rulerUndoCount = rulerState.undo.length
   const rulerSeqRef = useRef(1)
   const [rulerSubMode, setRulerSubMode] = useState<'measure' | 'chop'>('measure')
   const [rulerAutoChop, setRulerAutoChop] = useState(true)
@@ -532,20 +532,18 @@ export function FloorplanCanvas({
   const makeRulerId = () => `r-${rulerSeqRef.current++}`
 
   function commitRulers(updater: (prev: RulerItem[]) => RulerItem[]) {
-    setRulers(prev => {
-      const next = updater(prev)
-      if (next === prev) return prev
-      rulerUndoRef.current = [...rulerUndoRef.current.slice(-29), prev]
-      setRulerUndoCount(rulerUndoRef.current.length)
-      return next
+    setRulerState(state => {
+      const next = updater(state.items)
+      if (next === state.items) return state
+      return { items: next, undo: [...state.undo.slice(-29), state.items] }
     })
   }
 
   function undoRulers() {
-    if (!rulerUndoRef.current.length) return
-    const prev = rulerUndoRef.current.pop()!
-    setRulerUndoCount(rulerUndoRef.current.length)
-    setRulers(prev)
+    setRulerState(state => {
+      if (!state.undo.length) return state
+      return { items: state.undo[state.undo.length - 1], undo: state.undo.slice(0, -1) }
+    })
   }
 
   useEffect(() => {
@@ -557,9 +555,7 @@ export function FloorplanCanvas({
     setGroupFlowArcOffsets({})
     setHoveredFlowSegId('')
     setSelectedSet(new Set())
-    setRulers([])
-    rulerUndoRef.current = []
-    setRulerUndoCount(0)
+    setRulerState({ items: [], undo: [] })
     setRulerDraft(null)
     setChopBox(null)
     setChopHover(null)
@@ -2835,19 +2831,32 @@ export function FloorplanCanvas({
       else if (e.key === 'ArrowDown') nudge(0, -step)
     }
   }
+  const stopDragRef = useRef(stopDrag)
+  stopDragRef.current = stopDrag
   useEffect(() => {
     const down = (e: globalThis.KeyboardEvent) => keyRef.current(e, true)
     const up = (e: globalThis.KeyboardEvent) => keyRef.current(e, false)
+    const onWindowMouseUp = (e: globalThis.MouseEvent) => {
+      if (dragRef.current?.kind === 'ruler-draw') {
+        stopDragRef.current(e.clientX, e.clientY, e.altKey)
+      }
+    }
     const blur = () => {
       spaceRef.current = false
       svgRef.current?.classList.remove('is-space')
+      if (dragRef.current?.kind === 'ruler-draw') {
+        dragRef.current = null
+        setRulerDraft(null)
+      }
     }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
+    window.addEventListener('mouseup', onWindowMouseUp)
     window.addEventListener('blur', blur)
     return () => {
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
+      window.removeEventListener('mouseup', onWindowMouseUp)
       window.removeEventListener('blur', blur)
     }
   }, [])
