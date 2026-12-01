@@ -1,8 +1,17 @@
-"""Extract a sanitized Floorplan SVG + Scene locally from DEF/LEF on VWP and upload via VWP-bridge.
+"""Extract physical step Floorplan SVG + Scene + Cell/CTS packs locally from DEF/LEF on VWP and upload via VWP-bridge.
 
 SECURITY & DB BOUNDARY:
 - Raw DEF/LEF files are parsed strictly locally on VWP and NEVER transmitted over HTTP or stored in PostgreSQL.
-- Run with: python -m vwp.floorplan --project PROJ --block BLK --fp-ver FP_v1.0 --def block.def.gz --lef macros.lef
+- Uses the same Design Atlas catalog identity (`--project`, `--block`, `--net-ver`, `--revision`, `--layout`, `--eco-num`)
+  as Area/Power & Sanity, scoped by canonical physical PnR `--step`
+  (`syn`, `place`, `cts`, `psyn`, `route`, `route_opt`, `chip_finish`).
+
+Example:
+  python -m vwp.floorplan \\
+    --project PROJ --block BLK \\
+    --net-ver NET_04 --revision rev2 --layout POST --eco-num ECO_01 --register-version \\
+    --step cts --tool fc \\
+    --def block.def.gz --lef macros.lef
 """
 from __future__ import annotations
 
@@ -16,6 +25,12 @@ from typing import Any
 import httpx
 
 from common.area_power.jsonutil import dumps, loads
+from common.design_steps import (
+    CANONICAL_DESIGN_STEPS,
+    call_with_supported_kwargs,
+    format_version_step_label,
+    normalize_design_step,
+)
 from common.floorplan import (
     CELL_PACK_FORMAT_VERSION,
     CTS_PACK_FORMAT_VERSION,
@@ -58,16 +73,34 @@ def _load_bist_map_file(path: Path) -> dict[str, dict[str, str | None] | str]:
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="vwp-floorplan", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--project", required=True, help="Registered project name or ID")
-    p.add_argument("--block", required=True, help="Registered block name or ID")
-    p.add_argument("--fp-ver", dest="fp_ver", required=True, help="Independent Floorplan version label (e.g. FP_v1.0)")
-    p.add_argument("--prev-fp-ver", dest="prev_fp_ver", help="Optional previous Floorplan version label for diff/carry-over")
+    p.add_argument("--project", required=True, help="Registered project name or native project ID")
+    p.add_argument("--block", required=True, help="Registered block name or native block ID")
+    p.add_argument(
+        "--step",
+        required=True,
+        help=f"Physical PnR step ({', '.join(CANONICAL_DESIGN_STEPS)}; common EDA aliases normalized automatically)",
+    )
+    p.add_argument("--tool", dest="tool_name", help="Optional EDA tool label (e.g. fc, icc2, innovus, dc)")
+    p.add_argument("--net-ver", dest="net_ver", help="NET_VER for catalog lookup or version registration")
+    p.add_argument("--revision", help="Revision for catalog lookup or version registration")
+    p.add_argument("--layout", choices=("PRE", "POST"), help="PRE or POST layout stage (required when creating a new version)")
+    p.add_argument("--eco-num", "--eco", dest="eco_num", help="ECO_NUM for catalog lookup or version registration")
+    p.add_argument("--source-namespace", dest="source_namespace", help="Optional source_namespace to narrow lookup or register")
+    p.add_argument("--version", help="Optional registered native version ID or Area version name for read-only lookup")
+    p.add_argument(
+        "--register-version",
+        dest="register_version",
+        action="store_true",
+        help="Register (or reuse) net_ver + revision + eco_num under an already OA-registered & Area-bound project/block",
+    )
+    p.add_argument("--previous-version", dest="previous_version", help="Optional previous version ID lineage (with --register-version)")
+    p.add_argument("--previous-net-ver", dest="previous_net_ver", help="Optional previous NET_VER lineage (with --register-version)")
+    p.add_argument("--previous-revision", dest="previous_revision", help="Optional previous revision lineage (with --register-version)")
+    p.add_argument("--previous-layout", dest="previous_layout", choices=("PRE", "POST"), help="Optional previous layout lineage (with --register-version)")
+    p.add_argument("--previous-eco-num", "--previous-eco", dest="previous_eco_num", help="Optional previous ECO_NUM lineage (with --register-version)")
+    p.add_argument("--previous-source-namespace", dest="previous_source_namespace", help="Optional previous source_namespace lineage (with --register-version)")
     p.add_argument("--scope-kind", choices=("top", "subblock"), default="subblock", help="top (Full-chip) or subblock")
-    p.add_argument("--title", default="", help="Optional Floorplan version title")
-    p.add_argument("--net-ver", dest="net_ver", help="Optional linked NET_VER")
-    p.add_argument("--revision", help="Optional linked revision")
-    p.add_argument("--layout", choices=("PRE", "POST"), help="Optional PRE or POST layout stage")
-    p.add_argument("--eco-num", dest="eco_num", help="Optional linked ECO_NUM")
+    p.add_argument("--title", default="", help="Optional snapshot title")
     p.add_argument("--def", dest="def_path", type=Path, help="Local DEF or .def.gz path (parsed locally, NEVER uploaded)")
     p.add_argument("--lef", dest="lef_paths", nargs="*", type=Path, default=[], help="Local LEF or .lef.gz paths for macro sizes (parsed locally, NEVER uploaded)")
     p.add_argument("--bist-map", dest="bist_map", type=Path, help="Optional JSON or CSV mapping SRAM instances to BIST groups")
@@ -101,20 +134,140 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _validate_catalog_args(args: argparse.Namespace) -> str | None:
+    has_prev = any(
+        getattr(args, attr, None)
+        for attr in (
+            "previous_version",
+            "previous_net_ver",
+            "previous_revision",
+            "previous_layout",
+            "previous_eco_num",
+            "previous_source_namespace",
+        )
+    )
+    if args.register_version:
+        if args.version:
+            return "--register-version uses --net-ver, --revision, and --eco-num, not --version."
+        if not (args.net_ver and args.net_ver.strip()) or not (args.revision and args.revision.strip()) or not (args.eco_num and args.eco_num.strip()):
+            return "--register-version requires --net-ver, --revision, and --eco-num."
+    else:
+        if has_prev:
+            return "Previous version lineage flags (--previous-*) require --register-version."
+        if not (args.net_ver and args.net_ver.strip()) and not (args.version and args.version.strip()):
+            return "Provide --net-ver (with --revision) or --version to identify the target catalog version."
+    return None
+
+
+def _resolve_or_register_remote_version(client: httpx.Client, base: str, args: argparse.Namespace) -> dict[str, Any]:
+    """Fail fast before large DEF parsing and obtain canonical (net_ver, revision, layout, eco_num) from bridge."""
+    if args.register_version:
+        payload: dict[str, Any] = {
+            "project": args.project.strip(),
+            "block": args.block.strip(),
+            "net_ver": args.net_ver.strip(),
+            "revision": args.revision.strip(),
+            "eco_num": args.eco_num.strip(),
+        }
+        for field in (
+            "layout",
+            "source_namespace",
+            "previous_version",
+            "previous_net_ver",
+            "previous_revision",
+            "previous_layout",
+            "previous_eco_num",
+            "previous_source_namespace",
+        ):
+            val = getattr(args, field, None)
+            if isinstance(val, str) and val.strip():
+                payload[field] = val.strip()
+        resp = client.post(f"{base}/api/area-power/catalog/versions", json=payload)
+    else:
+        params: dict[str, str] = {
+            "project": args.project.strip(),
+            "block": args.block.strip(),
+        }
+        for field in ("version", "net_ver", "revision", "layout", "eco_num", "source_namespace"):
+            val = getattr(args, field, None)
+            if isinstance(val, str) and val.strip():
+                params[field] = val.strip()
+        resp = client.get(f"{base}/api/area-power/catalog/resolve", params=params)
+    if resp.status_code not in (200, 201):
+        raise RuntimeError(resp.text)
+    return loads(resp.text)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if not args.def_path and not args.extra_images:
-        print("Provide --def (for vector floorplan extraction) and/or --extra-image.", file=sys.stderr)
+        print("Provide --def (for vector extraction) and/or --extra-image.", file=sys.stderr)
         return 2
+
+    try:
+        step = normalize_design_step(args.step)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    catalog_err = _validate_catalog_args(args)
+    if catalog_err:
+        print(catalog_err, file=sys.stderr)
+        return 2
+
+    if args.cell_hier_depth < 1 or args.cell_hier_depth > MAX_HIER_DEPTH:
+        print(f"--cell-hier-depth must be between 1 and {MAX_HIER_DEPTH}.", file=sys.stderr)
+        return 2
+
+    is_dry_run = bool(args.dry_run_svg or args.dry_run_cell_pack or args.dry_run_cts_pack)
+    if is_dry_run and not args.def_path:
+        print("--dry-run-* options require --def.", file=sys.stderr)
+        return 2
+    if not is_dry_run and not args.url:
+        print("VWP-bridge URL required (--url or AREA_POWER_SERVER_URL).", file=sys.stderr)
+        return 2
+
+    project_s = args.project.strip()
+    block_s = args.block.strip()
+    tool_s = args.tool_name.strip() if args.tool_name and args.tool_name.strip() else None
+
+    net_ver_s = args.net_ver.strip() if args.net_ver and args.net_ver.strip() else None
+    revision_s = args.revision.strip() if args.revision and args.revision.strip() else None
+    layout_s = args.layout
+    eco_num_s = args.eco_num.strip() if args.eco_num and args.eco_num.strip() else None
+    source_ns_s = args.source_namespace.strip() if args.source_namespace and args.source_namespace.strip() else None
+    version_s = args.version.strip() if args.version and args.version.strip() else None
+
+    # Resolve/register catalog version up front on live uploads so pack labels match canonical server metadata
+    resolved_catalog: dict[str, Any] | None = None
+    base = args.url.rstrip("/") if args.url else ""
+    if not is_dry_run:
+        with httpx.Client(timeout=args.timeout) as pre_client:
+            try:
+                resolved_catalog = _resolve_or_register_remote_version(pre_client, base, args)
+            except RuntimeError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
+        ver_meta = resolved_catalog.get("version") or {}
+        net_ver_s = ver_meta.get("net_ver") or net_ver_s
+        revision_s = ver_meta.get("revision") or revision_s
+        layout_s = ver_meta.get("layout") or layout_s
+        eco_num_s = ver_meta.get("eco_num") or eco_num_s
+        source_ns_s = ver_meta.get("source_namespace") or source_ns_s
+
+    version_step_label = format_version_step_label(
+        net_ver=net_ver_s or version_s,
+        revision=revision_s,
+        layout=layout_s,
+        eco_num=eco_num_s,
+        step=step,
+    )
+    safe_file_stem = f"{block_s}_{step}"
 
     scene_dict: dict[str, Any] | None = None
     svg_bytes: bytes | None = None
     built_cell_pack = None
     built_cts_pack = None
-
-    if args.cell_hier_depth < 1 or args.cell_hier_depth > MAX_HIER_DEPTH:
-        print(f"--cell-hier-depth must be between 1 and {MAX_HIER_DEPTH}.", file=sys.stderr)
-        return 2
 
     if args.def_path:
         if not args.def_path.is_file():
@@ -131,13 +284,19 @@ def main(argv: list[str] | None = None) -> int:
                 "Corporate macro classifier is not configured yet. Implement vwp/integration/corporate_floorplan.py:create_macro_classifier()."
             )
         if classifier is not None:
-            classifier.prepare(
+            call_with_supported_kwargs(
+                classifier.prepare,
                 work_dir=args.def_path.resolve().parent,
-                project=args.project.strip(),
-                block=args.block.strip(),
-                fp_ver=args.fp_ver.strip(),
+                project=project_s,
+                block=block_s,
+                fp_ver=version_step_label,
                 scope_kind=args.scope_kind,
                 lef_macros=lef_macros,
+                design_stage=step,
+                net_ver=net_ver_s,
+                revision=revision_s,
+                layout=layout_s,
+                eco_num=eco_num_s,
             )
         cell_classifier = create_cell_classifier()
         if args.use_corporate_cell_classifier and cell_classifier is None:
@@ -145,13 +304,19 @@ def main(argv: list[str] | None = None) -> int:
                 "Corporate cell classifier is not configured yet. Implement vwp/integration/corporate_floorplan.py:create_cell_classifier()."
             )
         if cell_classifier is not None:
-            cell_classifier.prepare(
+            call_with_supported_kwargs(
+                cell_classifier.prepare,
                 work_dir=args.def_path.resolve().parent,
-                project=args.project.strip(),
-                block=args.block.strip(),
-                fp_ver=args.fp_ver.strip(),
+                project=project_s,
+                block=block_s,
+                fp_ver=version_step_label,
                 scope_kind=args.scope_kind,
                 lef_macros=lef_macros,
+                design_stage=step,
+                net_ver=net_ver_s,
+                revision=revision_s,
+                layout=layout_s,
+                eco_num=eco_num_s,
             )
         bist_map: dict[str, Any] = {}
         if args.bist_map:
@@ -160,8 +325,13 @@ def main(argv: list[str] | None = None) -> int:
         prelim, built_cell_pack = parse_def_with_cell_pack(
             args.def_path,
             lef_macros,
-            fp_ver=args.fp_ver.strip(),
-            prev_fp_ver=args.prev_fp_ver.strip() if args.prev_fp_ver else None,
+            fp_ver=version_step_label,
+            design_stage=step,
+            tool_name=tool_s,
+            net_ver=net_ver_s,
+            revision=revision_s,
+            layout=layout_s,
+            eco_num=eco_num_s,
             scope_kind=args.scope_kind,
             bist_map=bist_map,
             macro_classifier=classifier,
@@ -176,12 +346,18 @@ def main(argv: list[str] | None = None) -> int:
                 for m in prelim.macros
                 if m.kind == "sram"
             ]
-            corp_map = extract_bist_groups(
+            corp_map = call_with_supported_kwargs(
+                extract_bist_groups,
                 sram_list,
                 work_dir=args.def_path.resolve().parent,
-                project=args.project,
-                block=args.block,
-                fp_ver=args.fp_ver.strip(),
+                project=project_s,
+                block=block_s,
+                fp_ver=version_step_label,
+                design_stage=step,
+                net_ver=net_ver_s,
+                revision=revision_s,
+                layout=layout_s,
+                eco_num=eco_num_s,
             )
             if corp_map:
                 prelim = apply_bist_map_to_scene(prelim, corp_map)
@@ -200,17 +376,27 @@ def main(argv: list[str] | None = None) -> int:
                 def_path=args.def_path,
                 lef_paths=list(args.lef_paths),
                 scene=prelim,
-                project=args.project.strip(),
-                block=args.block.strip(),
-                fp_ver=args.fp_ver.strip(),
+                project=project_s,
+                block=block_s,
+                fp_ver=version_step_label,
+                design_stage=step,
+                net_ver=net_ver_s,
+                revision=revision_s,
+                layout=layout_s,
+                eco_num=eco_num_s,
                 cts_dump_path=args.cts_dump,
                 cts_bounds_path=args.cts_bounds,
                 routing_mode=args.cts_routing,
                 extractor=cts_extractor,
             )
 
-        if args.dry_run_svg or args.dry_run_cell_pack or args.dry_run_cts_pack:
-            dry_summary: dict[str, Any] = {"status": "dry_run_ok", "stats": prelim.stats}
+        if is_dry_run:
+            dry_summary: dict[str, Any] = {
+                "status": "dry_run_ok",
+                "step": step,
+                "fp_ver": version_step_label,
+                "stats": prelim.stats,
+            }
             if args.dry_run_svg:
                 args.dry_run_svg.write_bytes(svg_bytes)
                 dry_summary["svg_path"] = str(args.dry_run_svg)
@@ -224,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
                     dry_summary["cell_pack"] = {
                         "dir": str(args.dry_run_cell_pack),
                         "pack_id": built_cell_pack.index.pack_id,
+                        "design_stage": built_cell_pack.index.design_stage,
                         "part_count": len(built_cell_pack.parts),
                         "index_bytes": len(built_cell_pack.index_bytes),
                         "total_bytes": len(built_cell_pack.index_bytes) + sum(len(pb) for _, pb, _ in built_cell_pack.parts),
@@ -242,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
                     dry_summary["cts_pack"] = {
                         "dir": str(args.dry_run_cts_pack),
                         "pack_id": built_cts_pack.index.pack_id,
+                        "design_stage": built_cts_pack.index.design_stage,
                         "part_count": len(built_cts_pack.parts),
                         "index_bytes": len(built_cts_pack.index_bytes),
                         "total_bytes": built_cts_pack.total_bytes,
@@ -252,30 +440,31 @@ def main(argv: list[str] | None = None) -> int:
             print(dumps(dry_summary))
             return 0
 
-    if not args.url:
-        print("VWP-bridge URL required (--url or AREA_POWER_SERVER_URL).", file=sys.stderr)
-        return 2
+    common_identity: dict[str, Any] = {
+        "project": project_s,
+        "block": block_s,
+        "version": version_s if not net_ver_s else None,
+        "net_ver": net_ver_s,
+        "revision": revision_s,
+        "layout": layout_s,
+        "eco_num": eco_num_s,
+        "source_namespace": source_ns_s,
+        "step": step,
+        "tool_name": tool_s,
+    }
 
-    base = args.url.rstrip("/")
     with httpx.Client(timeout=args.timeout) as client:
         if svg_bytes is not None and scene_dict is not None:
             meta = {
-                "project": args.project.strip(),
-                "block": args.block.strip(),
-                "fp_ver": args.fp_ver.strip(),
-                "prev_fp_ver": args.prev_fp_ver.strip() if args.prev_fp_ver else None,
+                **common_identity,
                 "scope_kind": args.scope_kind,
                 "title": args.title.strip(),
-                "net_ver": args.net_ver.strip() if args.net_ver else None,
-                "revision": args.revision.strip() if args.revision else None,
-                "layout": args.layout,
-                "eco_num": args.eco_num.strip() if args.eco_num else None,
                 "scene": scene_dict,
             }
             resp = client.post(
                 f"{base}/api/area-power/floorplans",
                 data={"metadata": dumps(meta)},
-                files={"file": (f"{args.block.strip()}_{args.fp_ver.strip()}.svg", svg_bytes, "image/svg+xml")},
+                files={"file": (f"{safe_file_stem}.svg", svg_bytes, "image/svg+xml")},
             )
             if resp.status_code not in (200, 201):
                 print(resp.text, file=sys.stderr)
@@ -286,13 +475,7 @@ def main(argv: list[str] | None = None) -> int:
                 part_count = len(built_cell_pack.parts)
                 pack_id = built_cell_pack.index.pack_id
                 common_cp = {
-                    "project": args.project.strip(),
-                    "block": args.block.strip(),
-                    "fp_ver": args.fp_ver.strip(),
-                    "net_ver": args.net_ver.strip() if args.net_ver else None,
-                    "revision": args.revision.strip() if args.revision else None,
-                    "layout": args.layout,
-                    "eco_num": args.eco_num.strip() if args.eco_num else None,
+                    **common_identity,
                     "pack_id": pack_id,
                     "part_count": part_count,
                     "format_version": CELL_PACK_FORMAT_VERSION,
@@ -307,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
                     presp = client.post(
                         f"{base}/api/area-power/floorplans/cell-pack",
                         data={"metadata": dumps(p_meta)},
-                        files={"file": (f"{args.block.strip()}_{args.fp_ver.strip()}_part_{part_no:04d}.fpcell", part_bytes, "application/octet-stream")},
+                        files={"file": (f"{safe_file_stem}_part_{part_no:04d}.fpcell", part_bytes, "application/octet-stream")},
                     )
                     if presp.status_code not in (200, 201):
                         print(presp.text, file=sys.stderr)
@@ -321,7 +504,7 @@ def main(argv: list[str] | None = None) -> int:
                 iresp = client.post(
                     f"{base}/api/area-power/floorplans/cell-pack",
                     data={"metadata": dumps(idx_meta)},
-                    files={"file": (f"{args.block.strip()}_{args.fp_ver.strip()}_index.fpcell", built_cell_pack.index_bytes, "application/octet-stream")},
+                    files={"file": (f"{safe_file_stem}_index.fpcell", built_cell_pack.index_bytes, "application/octet-stream")},
                 )
                 if iresp.status_code not in (200, 201):
                     print(iresp.text, file=sys.stderr)
@@ -332,13 +515,7 @@ def main(argv: list[str] | None = None) -> int:
                 cts_part_count = len(built_cts_pack.parts)
                 cts_pack_id = built_cts_pack.index.pack_id
                 common_cts = {
-                    "project": args.project.strip(),
-                    "block": args.block.strip(),
-                    "fp_ver": args.fp_ver.strip(),
-                    "net_ver": args.net_ver.strip() if args.net_ver else None,
-                    "revision": args.revision.strip() if args.revision else None,
-                    "layout": args.layout,
-                    "eco_num": args.eco_num.strip() if args.eco_num else None,
+                    **common_identity,
                     "pack_id": cts_pack_id,
                     "part_count": cts_part_count,
                     "format_version": CTS_PACK_FORMAT_VERSION,
@@ -353,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
                     presp = client.post(
                         f"{base}/api/area-power/floorplans/cts-pack",
                         data={"metadata": dumps(p_meta)},
-                        files={"file": (f"{args.block.strip()}_{args.fp_ver.strip()}_cts_part_{part_no:04d}.fpcts", part_bytes, "application/octet-stream")},
+                        files={"file": (f"{safe_file_stem}_cts_part_{part_no:04d}.fpcts", part_bytes, "application/octet-stream")},
                     )
                     if presp.status_code not in (200, 201):
                         print(presp.text, file=sys.stderr)
@@ -367,7 +544,7 @@ def main(argv: list[str] | None = None) -> int:
                 iresp = client.post(
                     f"{base}/api/area-power/floorplans/cts-pack",
                     data={"metadata": dumps(idx_meta)},
-                    files={"file": (f"{args.block.strip()}_{args.fp_ver.strip()}_cts_index.fpcts", built_cts_pack.index_bytes, "application/octet-stream")},
+                    files={"file": (f"{safe_file_stem}_cts_index.fpcts", built_cts_pack.index_bytes, "application/octet-stream")},
                 )
                 if iresp.status_code not in (200, 201):
                     print(iresp.text, file=sys.stderr)
@@ -385,16 +562,10 @@ def main(argv: list[str] | None = None) -> int:
             ext = raw_path.suffix.lower()
             mime = {".png": "image/png", ".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".svg": "image/svg+xml"}.get(ext, "image/png")
             att_meta = {
-                "project": args.project.strip(),
-                "block": args.block.strip(),
-                "fp_ver": args.fp_ver.strip(),
+                **common_identity,
                 "artifact_kind": kind,
                 "view_name": view_name,
                 "mime_type": mime,
-                "net_ver": args.net_ver.strip() if args.net_ver else None,
-                "revision": args.revision.strip() if args.revision else None,
-                "layout": args.layout,
-                "eco_num": args.eco_num.strip() if args.eco_num else None,
             }
             aresp = client.post(
                 f"{base}/api/area-power/floorplans/attachments",

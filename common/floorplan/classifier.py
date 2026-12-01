@@ -123,6 +123,11 @@ class FloorplanMacroClassifier(ABC):
         fp_ver: str,
         scope_kind: str,
         lef_macros: dict[str, dict[str, Any]],
+        design_stage: str | None = None,
+        net_ver: str | None = None,
+        revision: str | None = None,
+        layout: str | None = None,
+        eco_num: str | None = None,
     ) -> None:
         return None
 
@@ -178,6 +183,11 @@ class FloorplanCellClassifier(ABC):
         fp_ver: str,
         scope_kind: str,
         lef_macros: dict[str, dict[str, Any]],
+        design_stage: str | None = None,
+        net_ver: str | None = None,
+        revision: str | None = None,
+        layout: str | None = None,
+        eco_num: str | None = None,
     ) -> None:
         return None
 

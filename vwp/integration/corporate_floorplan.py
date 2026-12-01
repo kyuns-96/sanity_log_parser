@@ -60,6 +60,11 @@ def extract_bist_groups(
     project: str,
     block: str,
     fp_ver: str,
+    design_stage: str | None = None,
+    net_ver: str | None = None,
+    revision: str | None = None,
+    layout: str | None = None,
+    eco_num: str | None = None,
 ) -> dict[str, dict[str, str | None] | str]:
     """Return instance-to-BIST-group assignments for extracted SRAM/Memory macros."""
     raise CorporateBistNotConfigured(

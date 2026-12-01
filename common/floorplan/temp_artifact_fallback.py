@@ -32,6 +32,7 @@ from psycopg import sql
 
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest, dumps
+from common.design_steps import is_vector_master_view_name
 
 TEMP_RECORD_TYPE = "fp_artifact_tmp"
 MAX_TEMP_ARTIFACT_BYTES = 4 * 1024 * 1024  # 4 MiB uncompressed cap while riding JSONB
@@ -72,7 +73,10 @@ def temp_insert_artifact(
     artifact_id: UUID,
     project_id: str,
     block_id: str,
-    fp_ver: str,
+    fp_ver: str | None = None,
+    version_id: str | None = None,
+    design_stage: str | None = None,
+    tool_name: str | None = None,
     net_ver: str | None,
     revision: str | None,
     eco_num: str | None,
@@ -102,8 +106,11 @@ def temp_insert_artifact(
         )
     actor = (uploaded_by or "").strip() or "system"
     digest_hex = sha256(artifact_bytes).hexdigest()
-    version_tag = f"fp:{fp_ver}"
-    dedupe_key = digest([TEMP_RECORD_TYPE, project_id, block_id, version_tag, artifact_kind, view_name, digest_hex])
+    version_tag = (version_id or "").strip() or (f"fp:{fp_ver}" if fp_ver else "")
+    stage_key = (design_stage or "").strip()
+    dedupe_key = digest(
+        [TEMP_RECORD_TYPE, project_id, block_id, version_tag, stage_key, artifact_kind, view_name, digest_hex]
+    )
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
 
     existing = conn.execute(
@@ -119,16 +126,17 @@ def temp_insert_artifact(
             "storage_mode": "temp_tracking_fallback",
         }
 
-    if view_name == "vector_master" and artifact_kind == "floorplan":
+    if is_vector_master_view_name(view_name, design_stage) and artifact_kind == "floorplan":
         conn.execute(
             sql.SQL(
                 "UPDATE {} SET state='archived', row_version=row_version+1, updated_at=CURRENT_TIMESTAMP, updated_by=%s "
                 "WHERE record_type=%s AND state='active' "
                 "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-                "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='floorplan' "
-                "AND payload->>'view_name'='vector_master'"
+                "AND payload->>'version_id'=%s AND COALESCE(payload->>'design_stage', '')=%s "
+                "AND payload->>'artifact_kind'='floorplan' "
+                "AND payload->>'view_name'=%s"
             ).format(tr_tbl),
-            (actor, TEMP_RECORD_TYPE, project_id, block_id, version_tag),
+            (actor, TEMP_RECORD_TYPE, project_id, block_id, version_tag, stage_key, view_name),
         )
 
     if existing:
@@ -149,7 +157,9 @@ def temp_insert_artifact(
         "native_project_id": project_id,
         "native_block_id": block_id,
         "version_id": version_tag,
-        "fp_ver": fp_ver,
+        "fp_ver": fp_ver or "",
+        "design_stage": design_stage,
+        "tool_name": tool_name,
         "net_ver": net_ver,
         "revision": revision,
         "eco_num": eco_num,
@@ -205,30 +215,38 @@ def temp_list_version_artifacts(
     native_project_id: str,
     native_block_id: str,
     version_tag: str,
+    design_stage: str | None = None,
     area_project_id: UUID | None = None,
     area_block_id: UUID | None = None,
 ) -> list[dict[str, Any]]:
     if not is_temp_fallback_enabled():
         return []
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
     if area_project_id and area_block_id:
+        params: list[Any] = [TEMP_RECORD_TYPE, area_project_id, area_block_id, version_tag]
+        if design_stage is not None:
+            params.append(design_stage)
         rows = conn.execute(
             sql.SQL(
                 "SELECT id, payload, created_at FROM {} "
                 "WHERE record_type=%s AND project_id=%s AND block_id=%s AND state='active' "
-                "AND payload->>'version_id'=%s ORDER BY created_at DESC"
+                "AND payload->>'version_id'=%s" + stage_clause + " ORDER BY created_at DESC"
             ).format(tr_tbl),
-            (TEMP_RECORD_TYPE, area_project_id, area_block_id, version_tag),
+            tuple(params),
         ).fetchall()
     else:
+        params = [TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag]
+        if design_stage is not None:
+            params.append(design_stage)
         rows = conn.execute(
             sql.SQL(
                 "SELECT id, payload, created_at FROM {} "
                 "WHERE record_type=%s AND state='active' "
                 "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-                "AND payload->>'version_id'=%s ORDER BY created_at DESC"
+                "AND payload->>'version_id'=%s" + stage_clause + " ORDER BY created_at DESC"
             ).format(tr_tbl),
-            (TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag),
+            tuple(params),
         ).fetchall()
 
     out: list[dict[str, Any]] = []
@@ -237,6 +255,7 @@ def temp_list_version_artifacts(
         out.append({
             "id": r["id"],
             "artifact_kind": p.get("artifact_kind") or "floorplan",
+            "design_stage": p.get("design_stage"),
             "view_name": p.get("view_name") or "",
             "title": p.get("title") or "",
             "caption": p.get("caption") or "",
@@ -293,11 +312,16 @@ def temp_list_cell_pack_parts(
     native_block_id: str,
     version_tag: str,
     pack_id: str,
+    design_stage: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return active cell_pack part rows stored in `fp_artifact_tmp` for activation validation."""
     if not is_temp_fallback_enabled():
         return []
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
+    params: list[Any] = [TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag, pack_id]
+    if design_stage is not None:
+        params.append(design_stage)
     rows = conn.execute(
         sql.SQL(
             "SELECT id, payload FROM {} "
@@ -305,8 +329,9 @@ def temp_list_cell_pack_parts(
             "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
             "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='placement' "
             "AND payload->'metadata'->>'pack_id'=%s AND payload->'metadata'->>'artifact_type'='part'"
+            + stage_clause
         ).format(tr_tbl),
-        (TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag, pack_id),
+        tuple(params),
     ).fetchall()
     out: list[dict[str, Any]] = []
     for r in rows:
@@ -330,21 +355,36 @@ def temp_archive_previous_cell_packs(
     version_tag: str,
     keep_pack_id: str,
     actor: str,
+    design_stage: str | None = None,
 ) -> None:
-    """Archive superseded `cell_pack:*` artifacts in `fp_artifact_tmp` for the same fp_ver."""
+    """Archive superseded `cell_pack:*` artifacts in `fp_artifact_tmp` for the same version & step."""
     if not is_temp_fallback_enabled():
         return
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    view_like = f"{design_stage}:cell_pack:%" if design_stage else "cell_pack:%"
+    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
+    params: list[Any] = [
+        (actor or "").strip() or "system",
+        TEMP_RECORD_TYPE,
+        native_project_id,
+        native_block_id,
+        version_tag,
+        view_like,
+        keep_pack_id,
+    ]
+    if design_stage is not None:
+        params.append(design_stage)
     conn.execute(
         sql.SQL(
             "UPDATE {} SET state='archived', row_version=row_version+1, updated_at=CURRENT_TIMESTAMP, updated_by=%s "
             "WHERE record_type=%s AND state='active' "
             "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
             "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='placement' "
-            "AND payload->>'view_name' LIKE 'cell_pack:%%' "
+            "AND payload->>'view_name' LIKE %s "
             "AND COALESCE(payload->'metadata'->>'pack_id', '') <> %s"
+            + stage_clause
         ).format(tr_tbl),
-        ((actor or "").strip() or "system", TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag, keep_pack_id),
+        tuple(params),
     )
 
 
@@ -356,11 +396,16 @@ def temp_list_cts_pack_parts(
     native_block_id: str,
     version_tag: str,
     pack_id: str,
+    design_stage: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return active cts_pack part rows stored in `fp_artifact_tmp` for activation validation."""
     if not is_temp_fallback_enabled():
         return []
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
+    params: list[Any] = [TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag, pack_id]
+    if design_stage is not None:
+        params.append(design_stage)
     rows = conn.execute(
         sql.SQL(
             "SELECT id, payload FROM {} "
@@ -368,8 +413,9 @@ def temp_list_cts_pack_parts(
             "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
             "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='clock_tree' "
             "AND payload->'metadata'->>'pack_id'=%s AND payload->'metadata'->>'artifact_type'='part'"
+            + stage_clause
         ).format(tr_tbl),
-        (TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag, pack_id),
+        tuple(params),
     ).fetchall()
     out: list[dict[str, Any]] = []
     for r in rows:
@@ -393,21 +439,36 @@ def temp_archive_previous_cts_packs(
     version_tag: str,
     keep_pack_id: str,
     actor: str,
+    design_stage: str | None = None,
 ) -> None:
-    """Archive superseded `cts_pack:*` artifacts in `fp_artifact_tmp` for the same fp_ver."""
+    """Archive superseded `cts_pack:*` artifacts in `fp_artifact_tmp` for the same version & step."""
     if not is_temp_fallback_enabled():
         return
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    view_like = f"{design_stage}:cts_pack:%" if design_stage else "cts_pack:%"
+    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
+    params: list[Any] = [
+        (actor or "").strip() or "system",
+        TEMP_RECORD_TYPE,
+        native_project_id,
+        native_block_id,
+        version_tag,
+        view_like,
+        keep_pack_id,
+    ]
+    if design_stage is not None:
+        params.append(design_stage)
     conn.execute(
         sql.SQL(
             "UPDATE {} SET state='archived', row_version=row_version+1, updated_at=CURRENT_TIMESTAMP, updated_by=%s "
             "WHERE record_type=%s AND state='active' "
             "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
             "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='clock_tree' "
-            "AND payload->>'view_name' LIKE 'cts_pack:%%' "
+            "AND payload->>'view_name' LIKE %s "
             "AND COALESCE(payload->'metadata'->>'pack_id', '') <> %s"
+            + stage_clause
         ).format(tr_tbl),
-        ((actor or "").strip() or "system", TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag, keep_pack_id),
+        tuple(params),
     )
 
 
@@ -435,13 +496,13 @@ def migrate_temp_artifacts_to_table(conn: Any, schema: str, *, purge_after_migra
                     "INSERT INTO {} ("
                     "id, project_id, block_id, version_id, net_ver, revision, eco_num, layout, "
                     "area_project_id, area_block_id, area_version_id, area_snapshot_id, area_upload_id, "
-                    "artifact_kind, view_name, title, caption, tags, metadata, "
+                    "artifact_kind, design_stage, tool_name, view_name, title, caption, tags, metadata, "
                     "original_filename, mime_type, width_px, height_px, sha256, byte_length, "
                     "artifact_bytes, thumbnail_bytes, state, uploaded_by, created_at, updated_at"
                     ") VALUES ("
                     "%s, %s, %s, %s, %s, %s, %s, %s, "
                     "%s, %s, %s, NULL, %s, "
-                    "%s, %s, %s, %s, '[]'::jsonb, %s::jsonb, "
+                    "%s, %s, %s, %s, %s, %s, '[]'::jsonb, %s::jsonb, "
                     "%s, %s, %s, %s, %s, %s, "
                     "%s, %s, %s, %s, %s, %s"
                     ")"
@@ -460,6 +521,8 @@ def migrate_temp_artifacts_to_table(conn: Any, schema: str, *, purge_after_migra
                     r["version_id"],
                     r["upload_id"],
                     p.get("artifact_kind") or "floorplan",
+                    (p.get("design_stage") or "").strip() or None,
+                    (p.get("tool_name") or "").strip() or None,
                     (p.get("view_name") or "").strip() or None,
                     (p.get("title") or "").strip() or None,
                     (p.get("caption") or "").strip() or None,

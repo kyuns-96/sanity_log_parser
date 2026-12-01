@@ -234,6 +234,7 @@ class CtsPackIndex(BaseModel):
     format_version: Literal[1] = CTS_PACK_FORMAT_VERSION
     pack_id: str = Field(min_length=1, max_length=80)
     fp_ver: str = Field(min_length=1, max_length=120)
+    design_stage: str | None = Field(default=None, max_length=32)
     design_name: str = Field(min_length=1, max_length=256)
     source_tool: Literal["icc2", "fc", "innovus", "def", "mixed"] = "def"
     routing_mode: Literal["full", "trunk", "none"] = "full"
@@ -253,6 +254,8 @@ class CtsPackIndex(BaseModel):
     def _validate_integrity(self) -> "CtsPackIndex":
         if not _is_printable(self.fp_ver) or not _is_printable(self.design_name) or not _is_printable(self.corner):
             raise ValueError("fp_ver, design_name, and corner must be printable.")
+        if self.design_stage is not None and not _is_printable(self.design_stage):
+            raise ValueError("design_stage must be printable.")
         x0, y0, x1, y1 = self.die_bbox_um
         if x1 <= x0 or y1 <= y0:
             raise ValueError("die_bbox_um must have positive width and height.")
@@ -563,6 +566,7 @@ def build_cts_pack_artifacts(
     node_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int, int, int, int]],
     sink_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int]],
     route_rows: list[tuple[int, int, int, int, int, int, int, int, int]],
+    design_stage: str | None = None,
     pack_id: str | None = None,
 ) -> BuiltCtsPack:
     """Assemble validated `DAFPCTS1` v1 index + data part artifacts (each <= 3.5 MiB)."""
@@ -630,6 +634,7 @@ def build_cts_pack_artifacts(
     index = CtsPackIndex(
         pack_id=pid,
         fp_ver=fp_ver,
+        design_stage=design_stage,
         design_name=design_name,
         source_tool=source_tool,
         routing_mode=routing_mode,

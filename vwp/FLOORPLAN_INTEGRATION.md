@@ -69,16 +69,19 @@ Synopsys **ICC2 / Fusion Compiler** 및 Cadence **Innovus (CCOpt)** 런 디렉�
   }
   ```
 
-## 4. CLI 실행 예시
+## 4. CLI 실행 예시 (통합 `NET_VER + Revision + layout + eco_num` + 7단계 물리 PnR `--step`)
+
+별도의 `--fp-ver` 체계를 사용하지 않고, Area/Power · Sanity와 동일한 Design Atlas 카탈로그 버전(`--net-ver`, `--revision`, `--layout`, `--eco-num`) 및 표준 7개 물리 PnR `--step`(`syn`, `place`, `cts`, `psyn`, `route`, `route_opt`, `chip_finish`)으로 수집합니다.
+사내 어댑터(`FloorplanMacroClassifier.prepare`, `FloorplanCellClassifier.prepare`, `FloorplanCtsExtractor.prepare/extract`, `extract_bist_groups`)에는 기존 `fp_ver`(자동 생성된 `<version>@<step>` 라벨)과 함께 선택적 키워드 인자 `design_stage`, `net_ver`, `revision`, `layout`, `eco_num`가 하위 호환 방식으로 전달됩니다.
 
 ```bash
 python -m vwp.floorplan \
   --project ProjA --block GPU_SHADER \
-  --fp-ver FP_v1.2 --prev-fp-ver FP_v1.1 \
+  --net-ver NET_04 --revision rev2 --layout POST --eco-num ECO_01 --register-version \
+  --step cts --tool fc \
   --scope-kind subblock \
-  --net-ver NET_04 --revision rev2 --layout POST --eco-num ECO_01 \
-  --def ./pnr/GPU_SHADER.def \
+  --def ./pnr/cts/GPU_SHADER.def.gz \
   --lef ./lef/tech.lef ./lef/sram_macros.lef \
-  --use-corporate-classifier --use-corporate-bist \
+  --use-corporate-classifier --use-corporate-cell-classifier --use-corporate-cts-extractor --use-corporate-bist \
   --url https://vwp-bridge.internal:8081
 ```
