@@ -133,6 +133,17 @@ export interface ActiveChecklistBanner {
   viewCaption: string
 }
 
+export interface ViewerTabItem {
+  id: string
+  kind: 'window' | 'checklist' | 'custom'
+  label: string
+  badge?: string
+  subBadge?: string
+  title?: string
+  ctsActive?: boolean
+  closable: boolean
+}
+
 export type CanvasCaptureFn = (opts?: {
   filename?: string
   caption?: string
@@ -168,6 +179,12 @@ interface FloorplanCanvasProps {
   onClearChecklistView?: () => void
   onAddCustomView?: () => void
   customViewCount?: number
+  viewerTabs?: ViewerTabItem[]
+  activeViewerTabId?: string
+  pendingViewerTabId?: string | null
+  onSelectViewerTab?: (tabId: string) => void
+  onCloseViewerTab?: (tabId: string) => void
+  onAddWindowTab?: () => void
   tool: CanvasTool
   onToolChange: (tool: CanvasTool) => void
   selectedInst: string
@@ -469,6 +486,12 @@ export function FloorplanCanvas({
   onClearChecklistView,
   onAddCustomView,
   customViewCount = 0,
+  viewerTabs,
+  activeViewerTabId = '',
+  pendingViewerTabId = null,
+  onSelectViewerTab,
+  onCloseViewerTab,
+  onAddWindowTab,
   tool,
   onToolChange,
   selectedInst,
@@ -523,6 +546,12 @@ export function FloorplanCanvas({
   const flowDragMovedRef = useRef(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const marqueeRef = useRef<HTMLDivElement>(null)
+  const activeTabElRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (isOffscreenCapture || !activeViewerTabId) return
+    activeTabElRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [isOffscreenCapture, activeViewerTabId])
   const spaceRef = useRef(false)
   const pointerInsideRef = useRef(false)
   /** A plain click on a macro that is already part of a multi-selection narrows the selection on release. */
@@ -2314,6 +2343,7 @@ export function FloorplanCanvas({
         if (next.groupPillOffsets !== undefined) setGroupPillOffsets(nextPillOffsets)
         if (next.groupFlowArcOffsets !== undefined) setGroupFlowArcOffsets(nextArcOffsets)
         setHoveredName('')
+        setHoveredModule('')
         releaseViewSyncSuppression(gen)
       },
       focusPoint: (xUm, yUm, minZoom = 1.6) => {
@@ -3395,6 +3425,74 @@ export function FloorplanCanvas({
     <div ref={panelRef} className={isOffscreenCapture ? 'fp-offscreen-panel' : 'fp-canvas-panel'}>
       {!isOffscreenCapture && (
         <>
+      {viewerTabs && viewerTabs.length > 0 && (
+        <div className="fp-view-tabbar" role="tablist" aria-label="도면 뷰 탭">
+          <div className="fp-view-tabs-track">
+            {viewerTabs.map(t => {
+              const isActive = t.id === activeViewerTabId
+              const isPending = pendingViewerTabId === t.id
+              return (
+                <div
+                  key={t.id}
+                  ref={isActive ? activeTabElRef : undefined}
+                  className={`fp-vtab is-${t.kind}${isActive ? ' is-active' : ''}${isPending ? ' is-pending' : ''}`}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className="fp-vtab-btn"
+                    title={t.title || t.label}
+                    onClick={() => onSelectViewerTab?.(t.id)}
+                    onMouseDown={e => {
+                      if (e.button === 1 && t.closable && onCloseViewerTab) {
+                        e.preventDefault()
+                        onCloseViewerTab(t.id)
+                      }
+                    }}
+                  >
+                    {isPending ? (
+                      <LoaderCircle size={11} className="spin fp-vtab-spin" aria-hidden="true" />
+                    ) : t.badge ? (
+                      <span className={`fp-vtab-badge is-${t.kind}`}>{t.badge}</span>
+                    ) : (
+                      <span className={`fp-vtab-dot${t.ctsActive ? ' is-cts' : ''}`} aria-hidden="true" />
+                    )}
+                    <span className="fp-vtab-label">{t.label}</span>
+                    {t.ctsActive && t.kind === 'window' && <span className="fp-vtab-cts">CTS</span>}
+                    {t.subBadge && <span className="fp-vtab-sub">{t.subBadge}</span>}
+                  </button>
+                  {t.closable && onCloseViewerTab && (
+                    <button
+                      type="button"
+                      className="fp-vtab-close"
+                      aria-label={`${t.badge ? `${t.badge} ` : ''}${t.label} 탭 닫기`}
+                      title="탭 닫기"
+                      onClick={e => {
+                        e.stopPropagation()
+                        onCloseViewerTab(t.id)
+                      }}
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+          {onAddWindowTab && (
+            <button
+              type="button"
+              className="fp-vtab-add"
+              title="새 Window 탭 열기"
+              aria-label="새 Window 탭 열기"
+              onClick={onAddWindowTab}
+            >
+              <Plus size={13} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
       <div className="fp-canvas-toolbar" role="toolbar" aria-label="도면 도구">
         <div className="fp-seg" role="group" aria-label="도구">
           <button type="button" aria-pressed={tool === 'inspect'} onClick={() => onToolChange('inspect')}>
@@ -3529,17 +3627,25 @@ export function FloorplanCanvas({
         {activeChecklistBanner ? (
           <div className="fp-preset-chip" title={`${activeChecklistBanner.badgeLabel} (${activeChecklistBanner.itemTitle}) Cell 뷰어 화면 편집 중 — 도면 변경이 Confluence 스크린샷에 자동 반영됩니다`}>
             <span className="fp-preset-dot" aria-hidden="true" />
-            <span>
-              <strong>{activeChecklistBanner.badgeLabel}</strong> {activeChecklistBanner.viewCaption}
-              {activeChecklistBanner.viewCount > 1 ? ` (${activeChecklistBanner.viewIndex + 1}/${activeChecklistBanner.viewCount})` : ''}
-              <small className="fp-preset-hint"> · 자동 반영</small>
-            </span>
+            {viewerTabs && viewerTabs.length > 0 ? (
+              <span>
+                <strong>{activeChecklistBanner.badgeLabel}</strong>
+                {activeChecklistBanner.viewCount > 1 ? ` (${activeChecklistBanner.viewIndex + 1}/${activeChecklistBanner.viewCount})` : ''}
+                <small className="fp-preset-hint"> · 자동 반영</small>
+              </span>
+            ) : (
+              <span>
+                <strong>{activeChecklistBanner.badgeLabel}</strong> {activeChecklistBanner.viewCaption}
+                {activeChecklistBanner.viewCount > 1 ? ` (${activeChecklistBanner.viewIndex + 1}/${activeChecklistBanner.viewCount})` : ''}
+                <small className="fp-preset-hint"> · 자동 반영</small>
+              </span>
+            )}
             {onAddActiveChecklistView && (
               <button type="button" className="fp-preset-cap" onClick={onAddActiveChecklistView}>
                 <Plus size={12} aria-hidden="true" />뷰 추가
               </button>
             )}
-            {onClearChecklistView && (
+            {!(viewerTabs && viewerTabs.length > 0) && onClearChecklistView && (
               <button type="button" className="fp-preset-x" aria-label="뷰 편집 종료" onClick={onClearChecklistView}>
                 <X size={12} aria-hidden="true" />
               </button>

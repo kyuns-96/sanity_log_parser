@@ -44,6 +44,8 @@ import {
   depthColorHex,
 } from './ctsPack'
 
+export type InspectorTab = 'layout' | 'cts' | 'metrics' | 'review'
+
 interface FloorplanInspectorProps {
   scene: FloorplanScene | null
   cellPackStore?: CellPackStore | null
@@ -52,6 +54,10 @@ interface FloorplanInspectorProps {
   ctsPackLoading?: boolean
   ctsView?: CtsViewState
   onCtsViewChange?: (next: CtsViewState) => void
+  inspectorTab?: InspectorTab
+  onInspectorTabChange?: (next: InspectorTab) => void
+  wizardStep?: number | 'summary'
+  onWizardStepChange?: (next: number | 'summary') => void
   onEnterHardMacroTab?: () => void
   onEnterCtsTab?: () => void
   viewTransitionActive?: boolean
@@ -109,7 +115,7 @@ interface FloorplanInspectorProps {
     viewId: string,
     itemNumber: number,
     itemTitle: string,
-    opts?: { skipHardMacroSnapshot?: boolean },
+    opts?: { skipHardMacroSnapshot?: boolean; matchAnyItemTab?: boolean },
   ) => void
   onAddChecklistView?: (itemId: string, itemNumber: number, itemTitle: string) => void
   onRemoveChecklistView?: (itemId: string, viewId: string) => void
@@ -184,6 +190,10 @@ export function FloorplanInspector({
   ctsPackLoading = false,
   ctsView,
   onCtsViewChange,
+  inspectorTab,
+  onInspectorTabChange,
+  wizardStep: wizardStepProp,
+  onWizardStepChange,
   onEnterHardMacroTab,
   onEnterCtsTab,
   viewTransitionActive = false,
@@ -253,7 +263,12 @@ export function FloorplanInspector({
   canWrite,
   demo,
 }: FloorplanInspectorProps) {
-  const [tab, setTab] = useState<'layout' | 'cts' | 'metrics' | 'review'>('layout')
+  const [localTab, setLocalTab] = useState<InspectorTab>('layout')
+  const tab: InspectorTab = inspectorTab ?? localTab
+  const setTab = (next: InspectorTab) => {
+    setLocalTab(next)
+    onInspectorTabChange?.(next)
+  }
   const [pendingTab, setPendingTab] = useState<'layout' | 'cts' | 'review' | null>(null)
   useEffect(() => {
     if (!viewTransitionActive) setPendingTab(null)
@@ -270,7 +285,12 @@ export function FloorplanInspector({
   const [savingRev, setSavingRev] = useState(false)
   const [ahbPasteOpen, setAhbPasteOpen] = useState(false)
   const [ahbPasteText, setAhbPasteText] = useState('')
-  const [wizardStep, setWizardStep] = useState<number | 'summary'>(0)
+  const [localWizardStep, setLocalWizardStep] = useState<number | 'summary'>(0)
+  const wizardStep: number | 'summary' = wizardStepProp ?? localWizardStep
+  const setWizardStep = (next: number | 'summary') => {
+    setLocalWizardStep(next)
+    onWizardStepChange?.(next)
+  }
   const [ctsClockQuery, setCtsClockQuery] = useState('')
   const [ctsExpandedClocks, setCtsExpandedClocks] = useState<Record<number, boolean>>({})
 
@@ -497,13 +517,17 @@ export function FloorplanInspector({
       setWizardStep('summary')
       return
     }
+    const item = activeItems[target]
+    if (!opts?.skipHardMacroSnapshot && item && safeWizardStep === target && activeChecklistView?.itemId === item.id) {
+      return
+    }
     const applyStep = () => {
       setWizardStep(target)
-      const item = activeItems[target]
-      if (!item || !onSelectChecklistView) return
-      const views = checklistViews[item.id] || []
-      const viewId = (activeChecklistView?.itemId === item.id ? activeChecklistView.viewId : views[0]?.id) || 'v1'
-      onSelectChecklistView(item.id, viewId, target + 1, item.title, opts)
+      const curItem = activeItems[target]
+      if (!curItem || !onSelectChecklistView) return
+      const views = checklistViews[curItem.id] || []
+      const viewId = (activeChecklistView?.itemId === curItem.id ? activeChecklistView.viewId : views[0]?.id) || 'v1'
+      onSelectChecklistView(curItem.id, viewId, target + 1, curItem.title, { ...opts, matchAnyItemTab: true })
     }
     if (!opts?.immediate && onScheduleViewTransition) {
       onScheduleViewTransition(`체크리스트 #${target + 1} 불러오는 중…`, applyStep)
@@ -546,11 +570,14 @@ export function FloorplanInspector({
           onClick={() => {
             const enterHardMacro = () => {
               setPendingTab(null)
-              setTab('layout')
               if (onEnterHardMacroTab) {
+                setLocalTab('layout')
                 onEnterHardMacroTab()
-              } else if (ctsView?.enabled && onCtsViewChange) {
-                onCtsViewChange({ ...ctsView, enabled: false })
+              } else {
+                setTab('layout')
+                if (ctsView?.enabled && onCtsViewChange) {
+                  onCtsViewChange({ ...ctsView, enabled: false })
+                }
               }
             }
             const needsRestore = Boolean(tab === 'review' || tab === 'cts' || ctsView?.enabled || activeChecklistView || activeCustomViewId)
@@ -575,14 +602,18 @@ export function FloorplanInspector({
           onClick={() => {
             const enterCts = () => {
               setPendingTab(null)
-              setTab('cts')
               if (onEnterCtsTab) {
+                setLocalTab('cts')
                 onEnterCtsTab()
-              } else if (ctsPackStore && ctsView && !ctsView.enabled && onCtsViewChange) {
-                onCtsViewChange({ ...ctsView, enabled: true })
+              } else {
+                setTab('cts')
+                if (ctsPackStore && ctsView && !ctsView.enabled && onCtsViewChange) {
+                  onCtsViewChange({ ...ctsView, enabled: true })
+                }
               }
             }
-            if (tab !== 'cts' && ctsPackStore && onScheduleViewTransition) {
+            const needsCtsTransition = Boolean(ctsPackStore && (!ctsView?.enabled || Boolean(activeChecklistView && !activeChecklistView.itemId.startsWith('cts_'))))
+            if (tab !== 'cts' && needsCtsTransition && onScheduleViewTransition) {
               setPendingTab('cts')
               onScheduleViewTransition('CTS 뷰 불러오는 중…', enterCts)
             } else {
@@ -613,6 +644,8 @@ export function FloorplanInspector({
           role="tab"
           aria-selected={tab === 'review'}
           onClick={() => {
+            const targetItem = safeWizardStep !== 'summary' ? activeItems[safeWizardStep] : null
+            const needsViewSwitch = Boolean(targetItem && activeChecklistView?.itemId !== targetItem.id)
             const enterReview = () => {
               setPendingTab(null)
               setTab('review')
@@ -623,7 +656,7 @@ export function FloorplanInspector({
                 }
               }
             }
-            if (tab !== 'review' && onScheduleViewTransition) {
+            if (tab !== 'review' && needsViewSwitch && onScheduleViewTransition) {
               setPendingTab('review')
               onScheduleViewTransition('체크리스트 불러오는 중…', enterReview)
             } else {
@@ -1884,7 +1917,7 @@ export function FloorplanInspector({
                               type="button"
                               className="fp-view-chip-btn"
                               onClick={() => {
-                                if (!onSelectChecklistView) return
+                                if (!onSelectChecklistView || selected) return
                                 if (onScheduleViewTransition) {
                                   onScheduleViewTransition(`체크리스트 #${idx + 1} 뷰 ${vIdx + 1} 불러오는 중…`, () => onSelectChecklistView(item.id, vw.id, idx + 1, item.title))
                                 } else {
@@ -2080,7 +2113,7 @@ export function FloorplanInspector({
                                 className="fp-view-chip-btn"
                                 title={summarizeViewConfig(vw)}
                                 onClick={() => {
-                                  if (!onSelectCustomView) return
+                                  if (!onSelectCustomView || activeCustomViewId === vw.id) return
                                   if (onScheduleViewTransition) {
                                     onScheduleViewTransition(`추가 뷰 ${vIdx + 1} 불러오는 중…`, () => onSelectCustomView(vw.id))
                                   } else {
