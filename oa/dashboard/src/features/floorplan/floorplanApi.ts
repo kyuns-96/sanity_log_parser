@@ -1211,6 +1211,9 @@ function buildDemoScene(
       { hier_path: 'u_l1', cell_count: Math.round(42100 * scale), area_um2: Math.round(58400 * scale), cx: 290, cy: 560, p10_x: 190, p10_y: 390, p90_x: 430, p90_y: 780, bins: [] },
       { hier_path: 'u_warp', cell_count: Math.round(38900 * scale), area_um2: Math.round(51000 * scale), cx: 620, cy: 210, p10_x: 410, p10_y: 80, p90_x: 880, p90_y: 290, bins: [] },
       { hier_path: 'u_csr_if', cell_count: Math.round(420 * scale), area_um2: Math.round(580 * scale), cx: 290, cy: 265, p10_x: 245, p10_y: 215, p90_x: 345, p90_y: 315, bins: [] },
+      { hier_path: 'u_mbist_0', cell_count: Math.round(1850 * scale), area_um2: Math.round(2950 * scale), cx: 318, cy: 492, p10_x: 274, p10_y: 434, p90_x: 362, p90_y: 550, bins: [] },
+      { hier_path: 'u_mbist_1', cell_count: Math.round(1620 * scale), area_um2: Math.round(2580 * scale), cx: 868, cy: 588, p10_x: 828, p10_y: 526, p90_x: 908, p90_y: 650, bins: [] },
+      { hier_path: 'u_mbist_2', cell_count: Math.round(1480 * scale), area_um2: Math.round(2360 * scale), cx: 720, cy: 142, p10_x: 656, p10_y: 104, p90_x: 784, p90_y: 180, bins: [] },
     ],
     bist_summary: [
       { bist_group: 'MBIST_G0', controller: 'u_mbist_0', member_count: 3, bbox_um: [60, 380, 380, 830], max_manhattan_span_um: 415, dispersed_warning: false },

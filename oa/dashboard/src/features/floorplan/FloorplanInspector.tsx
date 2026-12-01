@@ -867,7 +867,10 @@ export function FloorplanInspector({
                       <span className="fp-color-dot" style={{ background: BIST_PALETTE[idx % BIST_PALETTE.length] }} />
                       <div className="fp-bist-meta">
                         <strong>{b.bist_group}</strong>
-                        <small>{b.member_count}개 SRAM · 최대 이격 {b.max_manhattan_span_um} µm</small>
+                        <small>
+                          {b.member_count}개 SRAM · 최대 이격 {b.max_manhattan_span_um} µm
+                          {b.controller ? ` · Ctrl: ${b.controller.split('/').pop() || b.controller}` : ''}
+                        </small>
                       </div>
                       {b.dispersed_warning ? (
                         <span className="fp-pill is-warn"><AlertTriangle size={12} />분산 주의</span>

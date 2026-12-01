@@ -32,6 +32,40 @@ KIND_FILL: dict[str, tuple[str, str]] = {
 }
 
 
+def _build_bist_controller_lookup(
+    scene: FloorplanScene,
+    macros: list[MacroBox],
+) -> list[tuple[str, str]]:
+    """Return `(normalized_controller_path, bist_group)` sorted longest-first."""
+    by_ctrl: dict[str, str] = {}
+    for b in scene.bist_summary:
+        if b.controller:
+            clean = b.controller.strip().strip("/.")
+            if clean:
+                by_ctrl.setdefault(clean, b.bist_group)
+    for m in macros:
+        if m.bist_group and m.bist_controller:
+            clean = m.bist_controller.strip().strip("/.")
+            if clean:
+                by_ctrl.setdefault(clean, m.bist_group)
+    return sorted(by_ctrl.items(), key=lambda kv: (-len(kv[0]), kv[0]))
+
+
+def _match_bist_controller_group(path: str, ctrl_lookup: list[tuple[str, str]]) -> str | None:
+    if not path or not ctrl_lookup:
+        return None
+    norm = path.strip().strip("/.")
+    if not norm:
+        return None
+    leaf = norm.rsplit("/", 1)[-1].rsplit(".", 1)[-1]
+    for ctrl, grp in ctrl_lookup:
+        if norm == ctrl or norm.startswith(ctrl + "/") or norm.startswith(ctrl + "."):
+            return grp
+        if "/" not in ctrl and "." not in ctrl and leaf == ctrl:
+            return grp
+    return None
+
+
 def apply_overrides(scene: FloorplanScene, overrides: list[MacroOverride] | None) -> list[MacroBox]:
     if not overrides:
         return list(scene.macros)
@@ -81,6 +115,7 @@ def render_scene_svg(
         for idx, b in enumerate(scene.bist_summary)
     }
     macros = apply_overrides(scene, placement_overrides)
+    bist_ctrl_lookup = _build_bist_controller_lookup(scene, macros) if mode == "bist" and bist_colors else []
 
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb_x:.2f} {vb_y:.2f} {vb_w:.2f} {vb_h:.2f}" '
@@ -123,18 +158,58 @@ def render_scene_svg(
         r_parts.append("</g>")
         parts.append("".join(r_parts))
 
+    # BIST controller std-cell regions (colored together with their BIST group memories)
+    bist_ctrl_regions: dict[str, list[Any]] = {}
+    if mode == "bist" and bist_ctrl_lookup and scene.module_regions:
+        c_parts = ['<g data-layer="bist-controllers">']
+        for mr in scene.module_regions:
+            grp = _match_bist_controller_group(mr.hier_path, bist_ctrl_lookup)
+            if not grp or grp not in bist_colors:
+                continue
+            bist_ctrl_regions.setdefault(grp, []).append(mr)
+            col = bist_colors[grp]
+            if mr.bins and mr.bins_grid_size > 0:
+                gsz = mr.bins_grid_size
+                tw = w / gsz
+                th = h / gsz
+                for bx, by, permille in mr.bins:
+                    alpha = min(0.55, max(0.18, (permille / 1000.0) * 0.65))
+                    rx = x0 + bx * tw
+                    ry = sy(y0 + (by + 1) * th)
+                    c_parts.append(
+                        f'<rect x="{rx:.2f}" y="{ry:.2f}" width="{tw:.2f}" height="{th:.2f}" '
+                        f'fill="{col}" fill-opacity="{alpha:.2f}"/>'
+                    )
+            else:
+                rw = max(mr.p90_x - mr.p10_x, max(w, h) * 0.012)
+                rh = max(mr.p90_y - mr.p10_y, max(w, h) * 0.012)
+                c_parts.append(
+                    f'<rect x="{mr.p10_x:.2f}" y="{sy(mr.p10_y + rh):.2f}" width="{rw:.2f}" height="{rh:.2f}" '
+                    f'fill="{col}" fill-opacity="0.32" stroke="{col}" stroke-width="{max(w, h) * 0.0012:.2f}"/>'
+                )
+        c_parts.append("</g>")
+        if len(c_parts) > 2:
+            parts.append("".join(c_parts))
+
     # Macros / SRAMs / Subblocks
     m_parts = ['<g data-layer="macros">']
     stroke_w = max(w, h) * 0.0016
+    bist_macro_group_by_inst: dict[str, str] = {}
     for m in macros:
         ow, oh = oriented_size(m.width, m.height, m.orient)
         rx = m.llx
         ry = sy(m.lly + oh)
         is_poly = bool(m.polygon and len(m.polygon) >= 3)
         world_poly = m.world_polygon() if is_poly else []
-        if mode == "bist" and m.bist_group and m.bist_group in bist_colors:
-            stroke = bist_colors[m.bist_group]
-            fill = stroke + "28"
+        eff_bist_group = (
+            m.bist_group
+            if (mode == "bist" and m.bist_group and m.bist_group in bist_colors)
+            else (_match_bist_controller_group(m.inst_name, bist_ctrl_lookup) if mode == "bist" else None)
+        )
+        if eff_bist_group and eff_bist_group in bist_colors:
+            bist_macro_group_by_inst[m.inst_name] = eff_bist_group
+            stroke = bist_colors[eff_bist_group]
+            fill = stroke + "45"
         else:
             fill, stroke = KIND_FILL.get(m.kind, KIND_FILL["macro"])
         hl, hb, hr, ht = m.halo_um
@@ -188,21 +263,70 @@ def render_scene_svg(
     m_parts.append("</g>")
     parts.append("".join(m_parts))
 
-    # BIST group bounding boxes in bist mode
+    # Inst-group style BIST group pill labels in bist mode (no dashed bounding boxes)
     if mode == "bist" and scene.bist_summary:
-        b_parts = ['<g data-layer="bist-boxes">']
+        unit_per_px = max(vb_w / 1600.0, 1e-4)
+        pill_h = 20.0 * unit_per_px
+        font_sz = 11.0 * unit_per_px
+        bar_w = 3.0 * unit_per_px
+        dot_r = 3.0 * unit_per_px
+        rad = 4.0 * unit_per_px
+        b_parts = ['<g data-layer="bist-labels">']
+        placed_pills: list[tuple[float, float, float, float]] = []
         for b in scene.bist_summary:
-            members = [m for m in macros if m.bist_group == b.bist_group]
-            if not members:
+            members = [m for m in macros if bist_macro_group_by_inst.get(m.inst_name) == b.bist_group]
+            ctrl_regs = bist_ctrl_regions.get(b.bist_group, [])
+            if not members and not ctrl_regs:
                 continue
-            bx0 = min(m.llx for m in members)
-            by0 = min(m.lly for m in members)
-            bx1 = max(m.bbox()[2] for m in members)
-            by1 = max(m.bbox()[3] for m in members)
+            sum_wx = 0.0
+            sum_wy = 0.0
+            sum_w = 0.0
+            for m in members:
+                ow, oh = oriented_size(m.width, m.height, m.orient)
+                m_area = max(1.0, ow * oh)
+                sum_wx += (m.llx + ow * 0.5) * m_area
+                sum_wy += (m.lly + oh * 0.5) * m_area
+                sum_w += m_area
+            for mr in ctrl_regs:
+                mr_w = max(1.0, mr.area_um2 or float(mr.cell_count or 1))
+                sum_wx += mr.cx * mr_w
+                sum_wy += mr.cy * mr_w
+                sum_w += mr_w
+            if sum_w <= 0.0:
+                continue
+            ax = sum_wx / sum_w
+            ay = sy(sum_wy / sum_w)
             col = bist_colors.get(b.bist_group, "#2563eb")
+            label_text = b.bist_group[:32]
+            pill_w = min(200.0 * unit_per_px, max(48.0 * unit_per_px, (len(label_text) * 6.8 + 22.0) * unit_per_px))
+            slots = [
+                (ax - pill_w * 0.5, ay - pill_h * 0.5),
+                (ax - pill_w * 0.5, ay - pill_h - 6.0 * unit_per_px),
+                (ax - pill_w * 0.5, ay + 6.0 * unit_per_px),
+                (ax + pill_w * 0.5 + 8.0 * unit_per_px, ay - pill_h * 0.5),
+                (ax - pill_w * 1.5 - 8.0 * unit_per_px, ay - pill_h * 0.5),
+            ]
+            px_val, py_val = slots[0]
+            pad_u = 3.0 * unit_per_px
+            for sx_c, sy_c in slots:
+                cx0 = max(vb_x + pad_u, min(vb_x + vb_w - pill_w - pad_u, sx_c))
+                cy0 = max(vb_y + pad_u, min(vb_y + vb_h - pill_h - pad_u, sy_c))
+                if not any(
+                    cx0 < bx1 + pad_u and cx0 + pill_w + pad_u > bx0 and cy0 < by1 + pad_u and cy0 + pill_h + pad_u > by0
+                    for bx0, by0, bx1, by1 in placed_pills
+                ):
+                    px_val, py_val = cx0, cy0
+                    break
+            placed_pills.append((px_val, py_val, px_val + pill_w, py_val + pill_h))
             b_parts.append(
-                f'<rect x="{bx0:.2f}" y="{sy(by1):.2f}" width="{max(bx1 - bx0, 1.0):.2f}" height="{max(by1 - by0, 1.0):.2f}" '
-                f'fill="none" stroke="{col}" stroke-dasharray="8 4" stroke-width="{stroke_w * 1.6:.2f}"/>'
+                f'<g data-bist-label="{escape(b.bist_group)}">'
+                f'<rect x="{px_val:.2f}" y="{py_val:.2f}" width="{pill_w:.2f}" height="{pill_h:.2f}" rx="{rad:.2f}" '
+                f'fill="#ffffff" fill-opacity="0.94" stroke="#cbd5e1" stroke-width="{unit_per_px:.2f}"/>'
+                f'<rect x="{px_val:.2f}" y="{py_val:.2f}" width="{bar_w:.2f}" height="{pill_h:.2f}" rx="{bar_w * 0.4:.2f}" fill="{col}"/>'
+                f'<circle cx="{px_val + 9.0 * unit_per_px:.2f}" cy="{py_val + pill_h * 0.5:.2f}" r="{dot_r:.2f}" fill="{col}"/>'
+                f'<text x="{px_val + 16.0 * unit_per_px:.2f}" y="{py_val + pill_h * 0.5 + font_sz * 0.34:.2f}" '
+                f'font-size="{font_sz:.2f}" font-weight="700" fill="#0f172a">{escape(label_text)}</text>'
+                f'</g>'
             )
         b_parts.append("</g>")
         parts.append("".join(b_parts))
@@ -428,12 +552,36 @@ def render_scene_png(
 
     bist_idx = {b.bist_group: idx % 10 for idx, b in enumerate(scene.bist_summary)}
     macros = apply_overrides(scene, placement_overrides)
+    bist_ctrl_lookup = _build_bist_controller_lookup(scene, macros) if mode == "bist" and bist_idx else []
+    if mode == "bist" and bist_ctrl_lookup and scene.module_regions:
+        for mr in scene.module_regions:
+            grp = _match_bist_controller_group(mr.hier_path, bist_ctrl_lookup)
+            if not grp or grp not in bist_idx:
+                continue
+            bi = bist_idx[grp]
+            if mr.bins and mr.bins_grid_size > 0:
+                gsz = mr.bins_grid_size
+                tw, th = dw / gsz, dh / gsz
+                for bx, by, _ in mr.bins:
+                    p0x, p0y = to_px(x0 + bx * tw, y0 + (by + 1) * th)
+                    p1x, p1y = to_px(x0 + (bx + 1) * tw, y0 + by * th)
+                    fill_rect(p0x, p0y, p1x, p1y, 26 + bi)
+            else:
+                p0x, p0y = to_px(mr.p10_x, mr.p90_y)
+                p1x, p1y = to_px(mr.p90_x, mr.p10_y)
+                fill_rect(p0x, p0y, p1x, p1y, 26 + bi)
+                stroke_rect(p0x, p0y, p1x, p1y, 16 + bi, thick=1)
     for m in macros:
         ow, oh = oriented_size(m.width, m.height, m.orient)
         mx0, my0 = to_px(m.llx, m.lly + oh)
         mx1, my1 = to_px(m.llx + ow, m.lly)
-        if mode == "bist" and m.bist_group and m.bist_group in bist_idx:
-            bi = bist_idx[m.bist_group]
+        eff_bist_group = (
+            m.bist_group
+            if (mode == "bist" and m.bist_group and m.bist_group in bist_idx)
+            else (_match_bist_controller_group(m.inst_name, bist_ctrl_lookup) if mode == "bist" else None)
+        )
+        if eff_bist_group and eff_bist_group in bist_idx:
+            bi = bist_idx[eff_bist_group]
             fcol, scol = 26 + bi, 16 + bi
         elif m.kind == "ip":
             fcol, scol = 5, 6
