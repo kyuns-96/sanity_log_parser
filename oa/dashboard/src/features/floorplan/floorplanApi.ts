@@ -1,6 +1,6 @@
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from './ctsPack'
-import type { DensityMapMode } from './densityMap'
+import { normalizeDensityMapMode, type DensityMapMode } from './densityMap'
 import {
   summarizeChecklistViewsClient,
   type ChecklistCopiedFrom,
@@ -1328,6 +1328,7 @@ function normalizeViewConfig(raw: ChecklistViewConfig): ChecklistViewConfig {
   return {
     ...raw,
     layers: raw.layers && typeof raw.layers === 'object' ? { ...raw.layers } : {},
+    ...(raw.densityMap !== undefined ? { densityMap: normalizeDensityMapMode(raw.densityMap) } : {}),
     moduleLayers: Array.isArray(raw.moduleLayers) ? raw.moduleLayers.map(l => ({ ...l })) : [],
     highlightAhb: Boolean(raw.highlightAhb),
     zoom: toNum(raw.zoom, 1),

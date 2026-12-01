@@ -1,5 +1,5 @@
 /**
- * Clean Fusion-Compiler-style WebGL2 Clock Tree Overlay Renderer (with Canvas2D fallback).
+ * Clean WebGL2 Clock Tree Overlay Renderer (with Canvas2D fallback).
  *
  * Renders crisp, uncluttered rectangular Sink Cell outlines directly on the physical Floorplan:
  *   1. Sink Cells (`showSinks`, default ON): crisp rectangular standard-cell outlines colored by

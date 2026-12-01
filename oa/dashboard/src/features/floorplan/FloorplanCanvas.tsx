@@ -82,7 +82,7 @@ import {
   metalColorHex,
 } from './ctsPack'
 import { CtsOverlayRenderer, resolveCtsSinkColorHex } from './ctsGl'
-import { computeDensityMap, DENSITY_MAP_META, sampleDensityAtUm, type DensityMapMode } from './densityMap'
+import { computeDensityMap, DENSITY_MAP_META, normalizeDensityMapMode, sampleDensityAtUm, type DensityMapMode } from './densityMap'
 import {
   buildRulerObstacles,
   chopRulersByBox,
@@ -202,7 +202,7 @@ const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
 const KIND_ORDER: MacroKind[] = ['sram', 'ip', 'macro', 'subblock']
 const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', ip: 'Hard IP', macro: 'Macro', subblock: 'Sub-block' }
 
-const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'cell_innovus', 'pin', 'macro_cell']
+const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc']
 
 const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
   { key: 'cellOutline', label: '전체 셀 윤곽' },
@@ -318,16 +318,6 @@ function DensitySwatch({ mode }: { mode: DensityMapMode }) {
         <rect x="2" y="2" width="12" height="12" rx="2" className="sw-dash" />
         <path d="M4 12 12 4" />
       </svg>
-    )
-  }
-  if (mode === 'cell_innovus') {
-    return (
-      <span className="fp-density-mini-bins" aria-hidden="true">
-        <i style={{ background: '#3b82f6' }} />
-        <i style={{ background: '#22c55e' }} />
-        <i style={{ background: '#eab308' }} />
-        <i style={{ background: '#ef4444' }} />
-      </span>
     )
   }
   return <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META[mode].gradientCss }} aria-hidden="true" />
@@ -813,8 +803,8 @@ export function FloorplanCanvas({
   const densityMapResult = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
     if (isCts || densityMap === 'off') return null
-    return computeDensityMap(densityMap, scene, sandbox.effectiveMacros, cellPackStore, allCellNodeIds)
-  }, [ctsPackStore, ctsView?.enabled, densityMap, scene, sandbox.effectiveMacros, cellPackStore, allCellNodeIds, cellPackRev])
+    return computeDensityMap(densityMap, scene, cellPackStore, allCellNodeIds)
+  }, [ctsPackStore, ctsView?.enabled, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev])
   const bistColorMap = useMemo(() => {
     const m = new Map<string, string>()
     sandbox.liveBist.forEach((b, idx) => m.set(b.bist_group, BIST_PALETTE[idx % BIST_PALETTE.length]))
@@ -2139,39 +2129,16 @@ export function FloorplanCanvas({
           ctx.fillStyle = '#0f172a'
           ctx.fillText(labelText, cx, cy)
           cx += ctx.measureText(labelText).width + 10
-          if (meta.discrete && meta.stops) {
-            for (const st of meta.stops) {
-              ctx.fillStyle = st.color
-              ctx.fillRect(cx, cy - 4, 10, 8)
-              ctx.fillStyle = '#334155'
-              ctx.fillText(st.label, cx + 13, cy)
-              cx += ctx.measureText(st.label).width + 20
-            }
-          } else {
-            const grad = ctx.createLinearGradient(cx, 0, cx + 140, 0)
-            if (densityMapResult.mode === 'pin') {
-              grad.addColorStop(0, '#4f46e5')
-              grad.addColorStop(0.3, '#0ea5e9')
-              grad.addColorStop(0.55, '#22d3ee')
-              grad.addColorStop(0.78, '#facc15')
-              grad.addColorStop(1, '#ec4899')
-            } else if (densityMapResult.mode === 'macro_cell') {
-              grad.addColorStop(0, '#16a34a')
-              grad.addColorStop(0.35, '#84cc16')
-              grad.addColorStop(0.7, '#f59e0b')
-              grad.addColorStop(1, '#dc2626')
-            } else {
-              grad.addColorStop(0, '#1d4ed8')
-              grad.addColorStop(0.25, '#06b6d4')
-              grad.addColorStop(0.5, '#10b981')
-              grad.addColorStop(0.72, '#facc15')
-              grad.addColorStop(0.86, '#f97316')
-              grad.addColorStop(1, '#dc2626')
-            }
-            ctx.fillStyle = grad
-            ctx.fillRect(cx, cy - 4, 140, 8)
-            cx += 148
-          }
+          const grad = ctx.createLinearGradient(cx, 0, cx + 140, 0)
+          grad.addColorStop(0, '#1d4ed8')
+          grad.addColorStop(0.25, '#06b6d4')
+          grad.addColorStop(0.5, '#10b981')
+          grad.addColorStop(0.72, '#facc15')
+          grad.addColorStop(0.86, '#f97316')
+          grad.addColorStop(1, '#dc2626')
+          ctx.fillStyle = grad
+          ctx.fillRect(cx, cy - 4, 140, 8)
+          cx += 148
           ctx.fillStyle = '#475569'
           ctx.fillText(`최대 ${densityMapResult.peakPct}% · 평균 ${densityMapResult.meanPct}%`, cx + 4, cy)
         }
@@ -2231,8 +2198,8 @@ export function FloorplanCanvas({
         suppressViewSyncRef.current = true
         const nextLayers = next.layers ? { ...DEFAULT_CANVAS_LAYERS, ...next.layers } : currentViewStateRef.current.layers
         const nextDensityMap: DensityMapMode = next.densityMap !== undefined
-          ? next.densityMap
-          : (next.layers ? (next.layers.density ? 'cell_fc' : 'off') : (currentViewStateRef.current.densityMap ?? 'off'))
+          ? normalizeDensityMapMode(next.densityMap)
+          : (next.layers ? (next.layers.density ? 'cell_fc' : 'off') : normalizeDensityMapMode(currentViewStateRef.current.densityMap))
         const nextZoom = next.zoom ?? currentViewStateRef.current.zoom
         const nextPanX = next.panX ?? currentViewStateRef.current.panX
         const nextPanY = next.panY ?? currentViewStateRef.current.panY
@@ -3401,8 +3368,8 @@ export function FloorplanCanvas({
                 ))}
               </DropdownMenu.RadioGroup>
               <DropdownMenu.Separator className="fp-layer-sep" />
-              <DropdownMenu.Label className="fp-layer-menu-label">Density Map (FC · Innovus)</DropdownMenu.Label>
-              <DropdownMenu.RadioGroup value={densityMap} onValueChange={value => setDensityMap(value as DensityMapMode)}>
+              <DropdownMenu.Label className="fp-layer-menu-label">Density Map</DropdownMenu.Label>
+              <DropdownMenu.RadioGroup value={densityMap} onValueChange={value => setDensityMap(normalizeDensityMapMode(value))}>
                 {DENSITY_MODE_ORDER.map(mode => {
                   const meta = DENSITY_MAP_META[mode]
                   return (
@@ -3462,7 +3429,7 @@ export function FloorplanCanvas({
                   type="button"
                   className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen && ctsDockTab === 'sinks' ? ' is-on' : ''}`}
                   aria-pressed={ctsDockOpen && ctsDockTab === 'sinks'}
-                  title="Fusion Compiler 스타일 Sink Pins 테이블 · 클럭 경로 추적 창 열기/닫기"
+                  title="Sink Pins 테이블 · 클럭 경로 추적 창 열기/닫기"
                   onClick={() => onToggleCtsDock('sinks')}
                 >
                   Sink Pins
@@ -3472,7 +3439,7 @@ export function FloorplanCanvas({
                   type="button"
                   className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen && ctsDockTab === 'tree' ? ' is-on' : ''}`}
                   aria-pressed={ctsDockOpen && ctsDockTab === 'tree'}
-                  title="Fusion Compiler 스타일 Clock Tree Analysis 표 · Latency Graph 창 열기/닫기"
+                  title="Clock Tree Analysis 표 · Latency Graph 창 열기/닫기"
                   onClick={() => onToggleCtsDock('tree')}
                 >
                   Clock Tree
@@ -3786,7 +3753,7 @@ export function FloorplanCanvas({
             )}
           </defs>
 
-          {/* Die, Fusion Compiler / Innovus Density Map and µm grid */}
+          {/* Die, Cell Density Map and µm grid */}
           <polygon points={diePoints} className="fp-die-fill" />
           {densityMapResult && (
             <image
@@ -3798,7 +3765,7 @@ export function FloorplanCanvas({
               preserveAspectRatio="none"
               clipPath={`url(#${uid}-die)`}
               pointerEvents="none"
-              style={{ imageRendering: densityMapResult.pixelated ? 'pixelated' : 'auto' }}
+              style={{ imageRendering: 'pixelated' }}
             />
           )}
           <rect x={vbX} y={vbY} width={vbW} height={vbH} fill={`url(#${uid}-grid-minor)`} pointerEvents="none" />
@@ -4944,23 +4911,12 @@ export function FloorplanCanvas({
                 <X size={12} aria-hidden="true" />
               </button>
             </div>
-            {DENSITY_MAP_META[densityMapResult.mode].discrete && DENSITY_MAP_META[densityMapResult.mode].stops ? (
-              <div className="fp-density-bins">
-                {DENSITY_MAP_META[densityMapResult.mode].stops!.map(st => (
-                  <div key={st.label} className="fp-density-bin-step">
-                    <i style={{ background: st.color }} />
-                    <span>{st.label}</span>
-                  </div>
-                ))}
+            <div className="fp-density-ramp">
+              <div className="fp-density-grad" style={{ background: DENSITY_MAP_META[densityMapResult.mode].gradientCss }} />
+              <div className="fp-density-ticks">
+                {DENSITY_MAP_META[densityMapResult.mode].ticks.map(t => <span key={t}>{t}</span>)}
               </div>
-            ) : (
-              <div className="fp-density-ramp">
-                <div className="fp-density-grad" style={{ background: DENSITY_MAP_META[densityMapResult.mode].gradientCss }} />
-                <div className="fp-density-ticks">
-                  {DENSITY_MAP_META[densityMapResult.mode].ticks.map(t => <span key={t}>{t}</span>)}
-                </div>
-              </div>
-            )}
+            </div>
             <div className="fp-density-kpis">
               <span>최대 <b>{densityMapResult.peakPct}%</b></span>
               <span>평균 <b>{densityMapResult.meanPct}%</b></span>
