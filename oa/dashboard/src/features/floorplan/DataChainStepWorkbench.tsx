@@ -30,6 +30,7 @@ import {
 } from 'lucide-react'
 import type { EffectiveMacroBox, FloorplanScene } from './floorplanApi'
 import type { CellPackStore, CellTreeNode } from './cellPack'
+import { compileSearchPattern, scoreMatch } from './checklistReuse'
 import { MODULE_PALETTE, moduleLayerFocusKey, type ModuleLayer } from './moduleContours'
 
 interface DataChainStepWorkbenchProps {
@@ -64,95 +65,6 @@ interface FlatInstanceEntry {
   path: string
   leafName: string
   cellCount: number
-}
-
-interface CompiledPattern {
-  raw: string
-  hasWildcard: boolean
-  regex: RegExp | null
-  literalLen: number
-  literalLower: string
-}
-
-function escapeRegex(s: string): string {
-  return s.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-}
-
-function compileSearchPattern(rawQuery: string): CompiledPattern | null {
-  const raw = rawQuery.trim()
-  if (!raw) return null
-  const hasWildcard = raw.includes('*') || raw.includes('?')
-  if (hasWildcard) {
-    // Convert glob (* -> .*, ? -> .) into anchored case-insensitive regex
-    const body = raw
-      .split(/([*?])/)
-      .map(tok => (tok === '*' ? '.*' : tok === '?' ? '.' : escapeRegex(tok)))
-      .join('')
-    const literalLower = raw.replace(/[*?]+/g, '').toLowerCase()
-    return {
-      raw,
-      hasWildcard: true,
-      regex: new RegExp(`^${body}$`, 'i'),
-      literalLen: Math.max(1, literalLower.length),
-      literalLower,
-    }
-  }
-  const literalLower = raw.toLowerCase()
-  return {
-    raw,
-    hasWildcard: false,
-    regex: null,
-    literalLen: literalLower.length,
-    literalLower,
-  }
-}
-
-/**
- * Returns strict relevance score (> 0) if matched, or null if NOT matched.
- * Higher score = higher match ratio / tighter match on leaf name vs full path.
- */
-function scoreMatch(fullPath: string, leafName: string, pat: CompiledPattern): number | null {
-  const pathLow = fullPath.toLowerCase()
-  const leafLow = leafName.toLowerCase()
-
-  if (pat.hasWildcard && pat.regex) {
-    if (pat.regex.test(leafName)) {
-      const ratio = Math.min(1, pat.literalLen / Math.max(1, leafName.length))
-      return 800 + ratio * 180 - fullPath.length * 0.05
-    }
-    if (pat.regex.test(fullPath)) {
-      const ratio = Math.min(1, pat.literalLen / Math.max(1, fullPath.length))
-      // Bonus if the literal core appears inside the leaf name itself
-      const leafBonus = pat.literalLower && leafLow.includes(pat.literalLower) ? 120 : 0
-      return 450 + leafBonus + ratio * 180 - fullPath.length * 0.05
-    }
-    return null
-  }
-
-  const q = pat.literalLower
-  if (leafLow === q || pathLow === q) return 1000
-  if (leafLow.startsWith(q)) {
-    const ratio = q.length / Math.max(1, leafLow.length)
-    return 820 + ratio * 150 - fullPath.length * 0.05
-  }
-  const leafIdx = leafLow.indexOf(q)
-  if (leafIdx >= 0) {
-    const ratio = q.length / Math.max(1, leafLow.length)
-    const boundary = leafIdx === 0 || leafLow[leafIdx - 1] === '_' ? 35 : 0
-    return 620 + boundary + ratio * 140 - leafIdx * 1.5 - fullPath.length * 0.05
-  }
-  if (pathLow.startsWith(q)) {
-    const ratio = q.length / Math.max(1, pathLow.length)
-    return 500 + ratio * 120 - fullPath.length * 0.05
-  }
-  const pathIdx = pathLow.indexOf(q)
-  if (pathIdx >= 0) {
-    const ratio = q.length / Math.max(1, pathLow.length)
-    const prevCh = pathIdx > 0 ? pathLow[pathIdx - 1] : '/'
-    const boundary = prevCh === '/' || prevCh === '_' ? 40 : 0
-    return 300 + boundary + ratio * 120 - pathIdx * 0.5 - fullPath.length * 0.05
-  }
-  return null
 }
 
 function cleanPatternForGroupName(rawQuery: string): string {
@@ -383,6 +295,7 @@ export function DataChainStepWorkbench({
       onModuleLayersChange(moduleLayers.filter(l => !(l.groupId === activeGroup.id && targetPaths.has(l.path))))
       return
     }
+    const rawPat = query.trim()
     const kept = moduleLayers.filter(l => !targetPaths.has(l.path))
     const added: ModuleLayer[] = activeSearchTargets.map(t => ({
       path: t.path,
@@ -390,6 +303,7 @@ export function DataChainStepWorkbench({
       groupId: activeGroup.id,
       groupName: activeGroup.name,
       ...(t.isMacro ? { isMacro: true } : {}),
+      ...(rawPat ? { matchPattern: rawPat } : {}),
     }))
     onModuleLayersChange([...kept, ...added])
     setDraftGroups(prev => prev.filter(d => d.id !== activeGroup.id))
@@ -402,6 +316,7 @@ export function DataChainStepWorkbench({
       [...groups.map(g => g.color), ...ungrouped.map(u => u.color)],
       groups.length + ungrouped.length,
     )
+    const rawPat = query.trim()
     const suggested = cleanPatternForGroupName(query)
     const name = nextGroupName(suggested || undefined)
     const targetPaths = new Set(activeSearchTargets.map(t => t.path))
@@ -412,6 +327,7 @@ export function DataChainStepWorkbench({
       groupId: id,
       groupName: name,
       ...(t.isMacro ? { isMacro: true } : {}),
+      ...(rawPat ? { matchPattern: rawPat } : {}),
     }))
     onModuleLayersChange([...kept, ...added])
     setActiveGroupId(id)
@@ -774,8 +690,16 @@ export function DataChainStepWorkbench({
                 )}
 
                 {/* Bounded scrollable member list ONLY when user expands the count pill */}
-                {isExpanded && grp.members.length > 0 && (
+                {isExpanded && grp.members.length > 0 && (() => {
+                  const savedPatterns = Array.from(new Set(grp.members.map(m => m.matchPattern).filter((p): p is string => Boolean(p))))
+                  return (
                   <div className="fp-dc-member-drawer">
+                    {savedPatterns.length > 0 && (
+                      <div className="fp-dc-pattern-strip" title="다른 프로젝트 재활용 시 이 패턴으로 자동 매칭됩니다">
+                        <span>재활용 패턴</span>
+                        {savedPatterns.map(pat => <code key={pat}>{pat}</code>)}
+                      </div>
+                    )}
                     {grp.members.slice(0, drawerRowLimit).map(m => (
                       <div key={m.path} className="fp-dc-mdrawer-row" title={m.path}>
                         <span className="fp-dc-mdrawer-name">
@@ -804,7 +728,8 @@ export function DataChainStepWorkbench({
                       </button>
                     )}
                   </div>
-                )}
+                  )
+                })()}
               </div>
             )
           })}

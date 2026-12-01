@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, GitBranch, Lock, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, Unlock, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, FolderInput, GitBranch, Lock, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { appUrl } from '@/lib/appUrl'
@@ -29,6 +29,7 @@ import {
   type ReviewPin,
 } from './floorplanApi'
 import { DataChainStepWorkbench } from './DataChainStepWorkbench'
+import type { ChecklistCopiedFrom } from './checklistReuse'
 import type { ModuleLayer } from './moduleContours'
 import type { CellPackStore, CellTreeNode } from './cellPack'
 import {
@@ -81,7 +82,9 @@ interface FloorplanInspectorProps {
   summaryNote: string
   onSummaryNoteChange: (note: string) => void
   checklistTemplate: ChecklistTemplateItem[]
+  checklistCopiedFrom?: ChecklistCopiedFrom | null
   onSaveChecklistTemplate: (items: ChecklistTemplateItem[]) => Promise<void>
+  onOpenChecklistReuse?: () => void
   checklistVerdicts: ChecklistVerdict[]
   onChecklistVerdictsChange: (items: ChecklistVerdict[]) => void
   reviewPins: ReviewPin[]
@@ -197,7 +200,9 @@ export function FloorplanInspector({
   summaryNote,
   onSummaryNoteChange,
   checklistTemplate,
+  checklistCopiedFrom = null,
   onSaveChecklistTemplate,
+  onOpenChecklistReuse,
   checklistVerdicts,
   onChecklistVerdictsChange,
   reviewPins,
@@ -1420,6 +1425,16 @@ export function FloorplanInspector({
                     <SlidersHorizontal size={12} aria-hidden="true" />설정
                   </button>
                 )}
+                {onOpenChecklistReuse && (
+                  <button
+                    type="button"
+                    className="fp-wiz-tool-btn"
+                    title="다른 프로젝트에서 불러오기 · 프리셋 저장/적용 · JSON"
+                    onClick={onOpenChecklistReuse}
+                  >
+                    <FolderInput size={12} aria-hidden="true" />재활용
+                  </button>
+                )}
                 {onOpenConfluence && (
                   <button
                     type="button"
@@ -1525,7 +1540,21 @@ export function FloorplanInspector({
                   >
                     <RotateCcw size={11} />기본 복원
                   </button>
+                  {onOpenChecklistReuse && (
+                    <button
+                      type="button"
+                      className="fp-link-btn"
+                      onClick={onOpenChecklistReuse}
+                    >
+                      <FolderInput size={11} />타 프로젝트 · 프리셋
+                    </button>
+                  )}
                 </div>
+                {checklistCopiedFrom && (
+                  <small className="fp-tpl-origin-note">
+                    출처: <strong>{checklistCopiedFrom.source_label}</strong>
+                  </small>
+                )}
               </div>
             )}
           </section>

@@ -80,6 +80,8 @@ export interface ModuleLayer {
   groupName?: string
   /** True when `path` explicitly targets a Hard Macro / Memory instance name. */
   isMacro?: boolean
+  /** Wildcard/substring search pattern that added this item to its group (for cross-project reuse). */
+  matchPattern?: string
 }
 
 export function moduleLayerFocusKey(layer: Pick<ModuleLayer, 'path' | 'groupId'>): string {
