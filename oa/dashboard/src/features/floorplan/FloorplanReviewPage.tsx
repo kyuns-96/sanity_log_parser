@@ -9,7 +9,7 @@ import { FloorplanInspector } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import { ChecklistReuseDialog, type ChecklistReuseApplyPayload } from './ChecklistReuseDialog'
 import { CtsAnalyzerDock, type CtsDockTab } from './CtsAnalyzerDock'
-import { DENSITY_MAP_META } from './densityMap'
+import { DENSITY_MAP_META, normalizeDensityMapMode } from './densityMap'
 import {
   buildTargetDesignIndex,
   createEmptyRebindReport,
@@ -813,7 +813,7 @@ export default function FloorplanReviewPage() {
     setCtsView(cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false })
     canvasHandleRef.current?.applyViewState({
       layers: cfg.layers as Record<CanvasLayerKey, boolean>,
-      densityMap: cfg.densityMap ?? (cfg.layers?.density ? 'cell_fc' : 'off'),
+      densityMap: cfg.densityMap !== undefined ? normalizeDensityMapMode(cfg.densityMap) : (cfg.layers?.density ? 'cell_fc' : 'off'),
       zoom: cfg.zoom ?? 1,
       panX: cfg.panX ?? 0,
       panY: cfg.panY ?? 0,
@@ -962,8 +962,9 @@ export default function FloorplanReviewPage() {
       const extra = moduleLayers.length > 2 ? ` 외 ${moduleLayers.length - 2}` : ''
       return `Instance 배치 · ${names}${extra}${zoomTag}`
     }
-    if (curCanvas?.densityMap && curCanvas.densityMap !== 'off') {
-      return `${DENSITY_MAP_META[curCanvas.densityMap].shortLabel}${zoomTag}`
+    const activeDensity = normalizeDensityMapMode(curCanvas?.densityMap)
+    if (activeDensity !== 'off') {
+      return `${DENSITY_MAP_META[activeDensity].shortLabel}${zoomTag}`
     }
     if (highlightAhbOnCanvas) return `AHB Access Memory 배치${zoomTag}`
     if (colorBy === 'bist') return `Memory BIST Group 배치${zoomTag}`
@@ -1260,7 +1261,7 @@ export default function FloorplanReviewPage() {
         setCtsView(cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false })
         handle.applyViewState({
           layers: cfg.layers as Record<CanvasLayerKey, boolean>,
-          densityMap: cfg.densityMap ?? (cfg.layers?.density ? 'cell_fc' : 'off'),
+          densityMap: cfg.densityMap !== undefined ? normalizeDensityMapMode(cfg.densityMap) : (cfg.layers?.density ? 'cell_fc' : 'off'),
           zoom: cfg.zoom ?? 1,
           panX: cfg.panX ?? 0,
           panY: cfg.panY ?? 0,

@@ -45,7 +45,7 @@ ALLOWED_CELL_LABEL_MODES = frozenset({"auto", "number", "focus", "off"})
 ALLOWED_CTS_COLOR_BY = frozenset({"depth", "latency", "skew", "slew", "clock", "bound"})
 ALLOWED_CTS_ROUTE_COLOR_BY = frozenset({"metal", "depth", "clock", "trunk_leaf"})
 ALLOWED_RULE_TARGETS = frozenset({"instance", "macro", "both"})
-ALLOWED_DENSITY_MAPS = frozenset({"off", "cell_fc", "cell_innovus", "pin", "macro_cell"})
+ALLOWED_DENSITY_MAPS = frozenset({"off", "cell_fc"})
 
 
 def _safe_str(val: Any, max_len: int, default: str = "") -> str:
@@ -311,6 +311,8 @@ def sanitize_view_config(raw: Any, *, strip_design_specific: bool = False, fallb
     density_map = raw.get("densityMap")
     if isinstance(density_map, str) and density_map in ALLOWED_DENSITY_MAPS:
         out["densityMap"] = density_map
+    elif isinstance(density_map, str):
+        out["densityMap"] = "off"
     if group_rules:
         out["groupRules"] = group_rules
     cts = sanitize_cts_view(raw.get("cts"), strip_design_specific=strip_design_specific)

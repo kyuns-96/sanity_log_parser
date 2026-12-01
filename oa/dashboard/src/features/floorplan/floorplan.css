@@ -109,10 +109,8 @@
 .fp-layer-swatch .sw-b2 { fill: #dc262633; stroke: #dc2626; }
 .fp-layer-swatch .sw-line { stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 
-/* Fusion Compiler & Innovus Density Map mini swatches, toolbar chip & floating colorbar HUD */
+/* Cell Density Map mini swatch, toolbar chip & floating colorbar HUD */
 .fp-density-mini-grad { flex: none; width: 16px; height: 10px; border-radius: 3px; border: 1px solid rgb(15 23 42 / 18%); }
-.fp-density-mini-bins { flex: none; display: inline-grid; grid-template-columns: repeat(4, 1fr); width: 16px; height: 10px; border-radius: 3px; overflow: hidden; border: 1px solid rgb(15 23 42 / 18%); }
-.fp-density-mini-bins i { display: block; height: 100%; }
 .fp-density-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 8px; border: 1px solid var(--accent-line); border-radius: 7px; background: var(--accent-soft); color: var(--ink); font-size: var(--text-caption); font-weight: 600; }
 .fp-density-hud { position: absolute; left: 12px; bottom: 44px; z-index: 10; display: flex; flex-direction: column; gap: 5px; min-width: 224px; max-width: 286px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--surface) 93%, transparent); backdrop-filter: blur(6px); box-shadow: 0 4px 14px rgb(15 23 42 / 10%); font-size: var(--text-micro); color: var(--ink); pointer-events: auto; }
 .fp-density-hud-head { display: flex; align-items: center; gap: 6px; }
@@ -121,10 +119,6 @@
 .fp-density-ramp { display: flex; flex-direction: column; gap: 3px; }
 .fp-density-grad { height: 9px; border-radius: 4px; border: 1px solid rgb(15 23 42 / 14%); }
 .fp-density-ticks { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 9.5px; color: var(--text-muted); }
-.fp-density-bins { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; }
-.fp-density-bin-step { display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.fp-density-bin-step i { display: block; width: 100%; height: 9px; border-radius: 2px; border: 1px solid rgb(15 23 42 / 14%); }
-.fp-density-bin-step span { font-family: var(--font-mono); font-size: 9px; color: var(--text-muted); white-space: nowrap; }
 .fp-density-kpis { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; border-top: 1px solid var(--line-soft); font-size: 10.5px; color: var(--text-muted); }
 .fp-density-kpis b { font-family: var(--font-mono); font-weight: 700; color: var(--ink); }
 .fp-density-kpis b.is-hot { color: #dc2626; }
@@ -984,7 +978,7 @@
 .fp-cts-macro-row span { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--text-muted); display: inline-flex; align-items: center; gap: 4px; }
 .fp-pill.is-danger { background: #fee2e2; color: #b91c1c; border-color: #fca5a5; }
 
-/* Fusion Compiler-style Sink Pins & Clock Tree Analysis Window */
+/* Sink Pins & Clock Tree Analysis Window */
 .fp-cts-dock-tabs button { display: inline-flex; align-items: center; gap: 4px; }
 .fp-cts-corner-pill {
   display: inline-flex;

@@ -1,5 +1,5 @@
 /**
- * Collapsible Synopsys Fusion-Compiler-style Clock Tree Analysis Dock.
+ * Collapsible Clock Tree Analysis Dock.
  *
  * Tab 1 (Default): **Sink Pins** (`Clock Tree Object List` / `Sink Pins` browser)
  *   - Compact hierarchical `<select>` clock filter + `하위 포함` family toggle (scales cleanly to 30+ clocks).
@@ -16,7 +16,7 @@
  *   - Right pane:
  *     1) `계층도` (Domain Tree): Left-to-right visual `Root Master → Generated → Generated` schematic
  *        showing `gen_rule` (`/2`, `icg`, `mux`), period, rolled-up sinks, Global Skew, and OOB status.
- *     2) `Latency Graph` / `Level Graph`: Family-aware Fusion Compiler Insertion-Delay graph with shaded
+ *     2) `Latency Graph` / `Level Graph`: Family-aware Insertion-Delay graph with shaded
  *        Global Skew Window band, per-leaf Sink spread bars, and generated-clock branch labels.
  *     3) `히스토그램`: Family-aware interactive Latency / Skew / Depth bin filter.
  */
@@ -708,7 +708,7 @@ export function CtsAnalyzerDock({
     setExpandedClocks({})
   }
 
-  // ── Fusion Compiler Clock Tree Latency / Level Graph (Family-Aware across M → G → G) ──
+  // ── Clock Tree Latency / Level Graph (Family-Aware across M → G → G) ──
   const treeGraph = useMemo(() => {
     const roots = store.rootsByClockId.get(effectiveClockId) || []
     const nd = store.nodes
@@ -1048,7 +1048,7 @@ export function CtsAnalyzerDock({
   }, [store, view.clockId, activeClock, activeClockFamily, includeDerived, hasHierarchy, masterCount, generatedCount])
 
   return (
-    <section className="fp-cts-dock" aria-label="Fusion Compiler Clock Tree 및 Sink Pins 창">
+    <section className="fp-cts-dock" aria-label="Clock Tree 및 Sink Pins 창">
       <div className="fp-cts-dock-head">
         <div className="fp-cts-dock-title">
           <div className="fp-seg is-small fp-cts-dock-tabs" role="tablist" aria-label="CTS 분석 창 탭">
@@ -1167,7 +1167,7 @@ export function CtsAnalyzerDock({
 
       {dockTab === 'sinks' ? (
         <div className="fp-cts-sinks-body">
-          {/* Left: Fusion Compiler Sink Pins Object Table */}
+          {/* Left: Sink Pins Object Table */}
           <div className="fp-cts-sinks-table-pane">
             <div className="fp-cts-sinks-toolbar">
               <div className="fp-cts-filter-chips" role="group" aria-label="Sink 상태 필터">
@@ -1872,7 +1872,7 @@ export function CtsAnalyzerDock({
                     )
                   })}
 
-                  {/* Fusion Compiler Global Skew Window Band (Min ~ Median ~ Max Sink Arrival) */}
+                  {/* Global Skew Window Band (Min ~ Median ~ Max Sink Arrival) */}
                   {treeGraph.useLatencyY && treeGraph.sinkMinLat !== null && treeGraph.sinkMaxLat !== null && (
                     <g pointerEvents="none">
                       <rect
