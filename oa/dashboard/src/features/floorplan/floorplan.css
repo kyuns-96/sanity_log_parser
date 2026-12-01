@@ -471,7 +471,21 @@ body.fp-tab-dragging * {
   color: var(--ink);
 }
 
-.fp-canvas-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.fp-canvas-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  height: 49px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.fp-canvas-toolbar > * { flex: none; }
+.fp-canvas-toolbar::-webkit-scrollbar { height: 4px; }
+.fp-canvas-toolbar::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; }
 
 .fp-seg { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: var(--surface-recessed); }
 .fp-seg button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: var(--text-secondary); font-size: var(--text-data); font-weight: 550; white-space: nowrap; cursor: pointer; }
@@ -525,9 +539,23 @@ body.fp-tab-dragging * {
 .fp-compare-note { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--text-muted); }
 .fp-compare-note i { width: 10px; height: 10px; border: 1.5px dashed var(--fp-ghost); border-radius: 1px; }
 
-/* Hard Macro placement sub-toolbar */
+/* Hard Macro placement & ruler floating overlay sub-toolbar */
+.fp-stage-subbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 16;
+  background: color-mix(in srgb, var(--surface-soft) 94%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 2px 10px rgb(15 23 42 / 8%);
+}
+:root[data-theme='dark'] .fp-stage-subbar {
+  box-shadow: 0 4px 14px rgb(0 0 0 / 34%);
+}
 .fp-sandbox { display: flex; flex-direction: column; border-bottom: 1px solid var(--line); background: var(--surface-soft); }
-.fp-sandbox-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 40px; padding: 5px 10px; }
+.fp-stage-subbar > .fp-sandbox { background: transparent; }
+.fp-sandbox-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 36px; padding: 4px 10px; }
 .fp-sandbox-row.is-foot { border-top: 1px solid var(--line-soft); gap: 8px; }
 .fp-sb-count { min-width: 64px; font-size: var(--text-data); color: var(--text-secondary); }
 .fp-sb-count b { font-family: var(--font-mono); font-weight: 600; color: var(--ink); margin-right: 1px; }
@@ -558,16 +586,19 @@ body.fp-tab-dragging * {
 /* Drawing stage */
 .fp-svg-stage { position: relative; min-height: 480px; overflow: hidden; background: var(--fp-paper); }
 .fp-svg-stage:focus { outline: none; }
+.fp-svg-stage.is-canvas-dragging .fp-stage-subbar { pointer-events: none; }
 .fp-svg-stage.is-flow-dragging { cursor: grabbing; user-select: none; }
 .fp-svg-stage.is-flow-dragging .fp-svg,
 .fp-svg-stage.is-flow-dragging .fp-cell-pill,
 .fp-svg-stage.is-flow-dragging .fp-gf-handle,
 .fp-svg-stage.is-flow-dragging .fp-mod-legend,
-.fp-svg-stage.is-flow-dragging .fp-floating-legend { pointer-events: none; }
+.fp-svg-stage.is-flow-dragging .fp-floating-legend,
+.fp-svg-stage.is-flow-dragging .fp-stage-subbar { pointer-events: none; }
 .fp-svg-stage.is-legend-interacting { user-select: none; }
 .fp-svg-stage.is-legend-interacting .fp-svg,
 .fp-svg-stage.is-legend-interacting .fp-cell-pill,
-.fp-svg-stage.is-legend-interacting .fp-gf-handle { pointer-events: none; }
+.fp-svg-stage.is-legend-interacting .fp-gf-handle,
+.fp-svg-stage.is-legend-interacting .fp-stage-subbar { pointer-events: none; }
 .fp-offscreen-capture-host { position: fixed; left: -10000px; top: 0; pointer-events: none; opacity: 0; overflow: hidden; z-index: -1; contain: layout style; }
 .fp-offscreen-panel { display: block; margin: 0; padding: 0; border: 0; }
 .fp-offscreen-stage { position: relative; overflow: hidden; background: var(--fp-paper); }
@@ -3030,7 +3061,7 @@ body.fp-tab-dragging * {
 /* EDA Ruler & Chop Tool */
 .fp-svg.mode-ruler { cursor: crosshair; }
 .fp-svg.mode-ruler.is-chop { cursor: cell; }
-.fp-ruler-bar { background: var(--surface-soft); }
+.fp-ruler-bar { background: transparent; }
 .fp-ruler-chip {
   display: inline-flex;
   align-items: center;

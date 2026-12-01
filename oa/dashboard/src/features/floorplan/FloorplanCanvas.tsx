@@ -421,7 +421,13 @@ function macroBox(m: EffectiveMacroBox): Box {
 
 function scrollOffset(el: HTMLElement) {
   let total = window.scrollY
-  for (let node = el.parentElement; node; node = node.parentElement) total += node.scrollTop
+  for (
+    let node = el.parentElement;
+    node && node !== document.documentElement && node !== document.body;
+    node = node.parentElement
+  ) {
+    total += node.scrollTop
+  }
   return total
 }
 
@@ -925,6 +931,7 @@ export function FloorplanCanvas({
   /** A plain click on a macro that is already part of a multi-selection narrows the selection on release. */
   const narrowRef = useRef<{ name: string; x: number; y: number } | null>(null)
   const stageRef = useRef<HTMLDivElement>(null)
+  const subbarRef = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const readoutRef = useRef<HTMLSpanElement>(null)
   const densityReadoutRef = useRef<HTMLSpanElement>(null)
@@ -988,6 +995,7 @@ export function FloorplanCanvas({
     ap.rafId = requestAnimationFrame(tick)
   }
   const [stageHeight, setStageHeight] = useState(560)
+  const [subbarHeight, setSubbarHeight] = useState(0)
   const [hoveredName, setHoveredName] = useState('')
   const [hoveredPinId, setHoveredPinId] = useState<number | null>(null)
   const [sinkTipPos, setSinkTipPos] = useState<{ x: number; y: number } | null>(null)
@@ -1055,6 +1063,7 @@ export function FloorplanCanvas({
   }
 
   useEffect(() => {
+    setCanvasDrag(null)
     if (tool !== 'ruler') {
       setRulerDraft(null)
       setChopBox(null)
@@ -1205,9 +1214,10 @@ export function FloorplanCanvas({
     h.prev = overrides
   }, [overrides])
 
-  // The stage fills the remaining viewport height; the viewBox always matches the stage aspect ratio
-  // so screen pixels map linearly to µm (no letterboxing) and overlays can be sized in screen pixels.
+  // The stage fills the remaining viewport height; tool sub-toolbars float over the stage top so
+  // switching tools never resizes the stage or shifts/zooms the floorplan camera.
   const hasBottomDock = Boolean(bottomDock)
+  const hasStageSubbar = !isOffscreenCapture && (tool === 'sandbox' || tool === 'ruler')
   useLayoutEffect(() => {
     if (isOffscreenCapture) return
     function measure() {
@@ -1215,12 +1225,35 @@ export function FloorplanCanvas({
       if (!el) return
       const top = el.getBoundingClientRect().top + scrollOffset(el)
       const dockReserve = hasBottomDock ? 276 : 0
-      setStageHeight(Math.max(hasBottomDock ? 340 : 480, Math.round(window.innerHeight - top - 58 - dockReserve)))
+      const nextH = Math.max(hasBottomDock ? 340 : 480, Math.round(window.innerHeight - top - 58 - dockReserve))
+      setStageHeight(prev => (prev === nextH ? prev : nextH))
+      const nextW = Math.round(el.clientWidth || el.getBoundingClientRect().width)
+      if (nextW > 0) {
+        setStageSize(prev => (prev.w === nextW && prev.h === nextH ? prev : { w: nextW, h: nextH }))
+      }
     }
     measure()
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
-  }, [isOffscreenCapture, tool, hasBottomDock])
+  }, [isOffscreenCapture, hasBottomDock])
+
+  useLayoutEffect(() => {
+    if (!hasStageSubbar) {
+      setSubbarHeight(0)
+      return
+    }
+    const el = subbarRef.current
+    if (!el) return
+    const sync = () => {
+      const nextH = Math.round(el.getBoundingClientRect().height)
+      setSubbarHeight(prev => (prev === nextH ? prev : nextH))
+    }
+    sync()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(sync)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [hasStageSubbar, tool])
 
   useEffect(() => {
     if (isOffscreenCapture) return
@@ -1228,13 +1261,22 @@ export function FloorplanCanvas({
     if (!el) return
     const ro = new ResizeObserver(entries => {
       const r = entries[0]?.contentRect
-      if (r && r.width > 0 && r.height > 0) setStageSize({ w: r.width, h: r.height })
+      if (!r) return
+      const nextW = Math.round(r.width)
+      const nextH = Math.round(r.height)
+      if (nextW > 0 && nextH > 0) {
+        setStageSize(prev => (prev.w === nextW && prev.h === nextH ? prev : { w: nextW, h: nextH }))
+      }
     })
     ro.observe(el)
     return () => ro.disconnect()
   }, [isOffscreenCapture])
 
   const dragRef = useRef<DragState | null>(null)
+  function setCanvasDrag(next: DragState | null) {
+    dragRef.current = next
+    stageRef.current?.classList.toggle('is-canvas-dragging', next !== null)
+  }
 
   const [x0, y0, x1, y1] = scene.die_bbox
   const dw = Math.max(x1 - x0, 10)
@@ -3520,7 +3562,7 @@ export function FloorplanCanvas({
     const stage = stageRef.current
     if (!stage) return
     const handler = (e: globalThis.WheelEvent) => {
-      if ((e.target as Element | null)?.closest('.fp-floating-legend, .fp-mod-legend')) return
+      if ((e.target as Element | null)?.closest('.fp-floating-legend, .fp-mod-legend, .fp-stage-subbar')) return
       wheelRef.current(e)
     }
     stage.addEventListener('wheel', handler, { passive: false })
@@ -3596,7 +3638,7 @@ export function FloorplanCanvas({
     if (tool !== 'ruler' || rulerSubMode !== 'measure' || e.button !== 0) return
     const [ux, uy] = clientToUm(e.clientX, e.clientY)
     setRulerDraft(null)
-    dragRef.current = null
+    setCanvasDrag(null)
     const axis: 'x' | 'y' = e.shiftKey ? 'y' : 'x'
     const expanded = expandChannelRuler(ux, uy, axis, scene.die_bbox, rulerObstacles, makeRulerId)
     if (expanded) {
@@ -3613,7 +3655,7 @@ export function FloorplanCanvas({
     if (e.button === 1 || (e.button === 0 && spaceRef.current)) {
       e.preventDefault()
       stopArrowPan()
-      dragRef.current = { kind: 'pan', startX: e.clientX, startY: e.clientY, umPerPx: k, origPan: { x: view.panX, y: view.panY }, moved: false, clearOnClick: false }
+      setCanvasDrag({ kind: 'pan', startX: e.clientX, startY: e.clientY, umPerPx: k, origPan: { x: view.panX, y: view.panY }, moved: false, clearOnClick: false })
       return
     }
     if (e.button !== 0) return
@@ -3621,7 +3663,7 @@ export function FloorplanCanvas({
       const [ux, uy] = clientToUm(e.clientX, e.clientY)
       const snapLimit = 10 * k
       if (rulerSubMode === 'chop') {
-        dragRef.current = { kind: 'ruler-chop', startClientX: e.clientX, startClientY: e.clientY, startUmX: ux, startUmY: uy, moved: false }
+        setCanvasDrag({ kind: 'ruler-chop', startClientX: e.clientX, startClientY: e.clientY, startUmX: ux, startUmY: uy, moved: false })
         setChopBox(null)
         return
       }
@@ -3645,7 +3687,7 @@ export function FloorplanCanvas({
       const start = snapRulerPoint(ux, uy, rulerObstacles, rulers, snapLimit, rulerSnapOn && !e.altKey)
       setRulerSnapPreview(start.snapped ? start : null)
       setRulerDraft({ x1: start.x, y1: start.y, x2: start.x, y2: start.y, clickMode: false })
-      dragRef.current = { kind: 'ruler-draw', startClientX: e.clientX, startClientY: e.clientY, x1: start.x, y1: start.y, moved: false }
+      setCanvasDrag({ kind: 'ruler-draw', startClientX: e.clientX, startClientY: e.clientY, x1: start.x, y1: start.y, moved: false })
       return
     }
     if (tool === 'pin') {
@@ -3655,11 +3697,11 @@ export function FloorplanCanvas({
       return
     }
     if (tool === 'sandbox' || e.shiftKey) {
-      dragRef.current = { kind: 'marquee', startX: e.clientX, startY: e.clientY, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false }
+      setCanvasDrag({ kind: 'marquee', startX: e.clientX, startY: e.clientY, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false })
       return
     }
     stopArrowPan()
-    dragRef.current = { kind: 'pan', startX: e.clientX, startY: e.clientY, umPerPx: k, origPan: { x: view.panX, y: view.panY }, moved: false, clearOnClick: true }
+    setCanvasDrag({ kind: 'pan', startX: e.clientX, startY: e.clientY, umPerPx: k, origPan: { x: view.panX, y: view.panY }, moved: false, clearOnClick: true })
   }
 
   function onMacroMouseDown(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
@@ -3698,7 +3740,7 @@ export function FloorplanCanvas({
         const bottom = pick((a, b) => a.y0 < b.y0), top = pick((a, b) => a.y1 > b.y1)
         const group: Box = { x0: left.x0, x1: right.x1, y0: bottom.y0, y1: top.y1, hl: left.hl, hr: right.hr, hb: bottom.hb, ht: top.ht }
         const statics = sandbox.effectiveMacros.filter(m => !origins.has(m.inst_name)).map(macroBox)
-        dragRef.current = { kind: 'macro', startUmX: ux, startUmY: uy, origins, group, statics }
+        setCanvasDrag({ kind: 'macro', startUmX: ux, startUmY: uy, origins, group, statics })
         histRef.current.inDrag = true
         histRef.current.dragPushed = false
       }
@@ -3854,7 +3896,7 @@ export function FloorplanCanvas({
   function stopDrag(clientX?: number, clientY?: number, altKey = false) {
     const drag = dragRef.current
     const narrow = narrowRef.current
-    dragRef.current = null
+    setCanvasDrag(null)
     narrowRef.current = null
     histRef.current.inDrag = false
     if (narrow && clientX !== undefined && clientY !== undefined && Math.hypot(clientX - narrow.x, clientY - narrow.y) <= 3) {
@@ -4006,12 +4048,12 @@ export function FloorplanCanvas({
     if (e.key === 'Escape') {
       if (rulerDraft) {
         setRulerDraft(null)
-        dragRef.current = null
+        setCanvasDrag(null)
         return
       }
       if (chopBox) {
         setChopBox(null)
-        dragRef.current = null
+        setCanvasDrag(null)
         return
       }
       if (tool === 'ruler' && rulerSubMode === 'chop') {
@@ -4124,7 +4166,7 @@ export function FloorplanCanvas({
       svgRef.current?.classList.remove('is-space')
       stopArrowPan()
       if (dragRef.current?.kind === 'ruler-draw') {
-        dragRef.current = null
+        setCanvasDrag(null)
         setRulerDraft(null)
       }
     }
@@ -4813,213 +4855,6 @@ export function FloorplanCanvas({
           </div>
         )}
       </div>
-
-      {tool === 'sandbox' && (
-        <div className="fp-sandbox" aria-label="Hard Macro 배치 툴바">
-          <div className="fp-sandbox-row">
-            <span className="fp-sb-count"><b>{activeTargets.length}</b>개 선택</span>
-            <div className="fp-seg is-small" role="group" aria-label="빠른 선택">
-              <button type="button" title="Ctrl+A" onClick={() => selectByFilter('all')}>전체 <span className="fp-num">{scene.macros.length}</span></button>
-              {hasSram && <button type="button" onClick={() => selectByFilter('sram')}>SRAM</button>}
-              {hasNonSram && <button type="button" onClick={() => selectByFilter('non_sram')}>SRAM 외</button>}
-              <button type="button" disabled={!primaryTarget} title="선택한 Hard Macro와 같은 Master 전체 선택" onClick={() => selectByFilter('master')}>같은 Master</button>
-              {scene.bist_summary.length > 0 && (
-                <button type="button" disabled={!primaryTarget?.bist_group} title="선택한 Hard Macro와 같은 BIST 그룹 전체 선택" onClick={() => selectByFilter('bist')}>같은 BIST</button>
-              )}
-            </div>
-            <IconButton label="선택 해제 (Esc)" disabled={!activeTargets.length} onClick={clearSelection}><X size={15} /></IconButton>
-            <i className="fp-divider" aria-hidden="true" />
-            <span className="fp-sb-label">방향</span>
-            <IconButton label="좌우 미러링 (MY)" disabled={!canWrite || !anySelectedUnlocked} onClick={() => transformSelected(m => ({ orient: flipOrientX(m.orient) }))}><FlipHorizontal2 size={15} /></IconButton>
-            <IconButton label="상하 미러링 (MX)" disabled={!canWrite || !anySelectedUnlocked} onClick={() => transformSelected(m => ({ orient: flipOrientY(m.orient) }))}><FlipVertical2 size={15} /></IconButton>
-            <IconButton label="90° 회전" disabled={!canWrite || !anySelectedUnlocked} onClick={() => transformSelected(m => ({ orient: rotateOrient90(m.orient) }))}><RotateCw size={15} /></IconButton>
-            <IconButton label={allSelectedLocked ? '잠금 해제' : '위치 잠금 (정렬·배열 기준점)'} pressed={allSelectedLocked} disabled={!canWrite || !activeTargets.length} onClick={toggleLockSelected}>
-              {allSelectedLocked ? <Unlock size={15} /> : <Lock size={15} />}
-            </IconButton>
-            <i className="fp-divider" aria-hidden="true" />
-            <span className="fp-sb-label">정렬</span>
-            <IconButton label="왼쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('left')}><AlignStartVertical size={15} /></IconButton>
-            <IconButton label="가로 가운데 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('hcenter')}><AlignCenterVertical size={15} /></IconButton>
-            <IconButton label="오른쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('right')}><AlignEndVertical size={15} /></IconButton>
-            <IconButton label="위쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('top')}><AlignStartHorizontal size={15} /></IconButton>
-            <IconButton label="세로 가운데 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('vcenter')}><AlignCenterHorizontal size={15} /></IconButton>
-            <IconButton label="아래쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('bottom')}><AlignEndHorizontal size={15} /></IconButton>
-            <IconButton label="가로 배열 (채널 간격)" disabled={!canWrite || activeTargets.length < 2} onClick={() => stackSelected('x')}><AlignHorizontalDistributeStart size={15} /></IconButton>
-            <IconButton label="세로 배열 (채널 간격)" disabled={!canWrite || activeTargets.length < 2} onClick={() => stackSelected('y')}><AlignVerticalDistributeStart size={15} /></IconButton>
-            <label className="fp-field" title="배열 시 Hard Macro 사이 채널 간격">
-              <span>채널</span>
-              <input type="number" min={0} max={500} value={channelGapUm} onChange={e => setChannelGapUm(e.target.value)} />
-              <em>µm</em>
-            </label>
-          </div>
-
-          <div className="fp-sandbox-row is-foot">
-            <IconButton label="실행 취소 (Ctrl+Z)" disabled={!canWrite || !histRef.current.undo.length} onClick={undo}><Undo2 size={15} /></IconButton>
-            <IconButton label="다시 실행 (Ctrl+Shift+Z)" disabled={!canWrite || !histRef.current.redo.length} onClick={redo}><Redo2 size={15} /></IconButton>
-            <IconButton label="전체 초기화" disabled={!overrides.size} onClick={() => onOverridesChange(new Map())}><RotateCcw size={14} /></IconButton>
-            <i className="fp-divider" aria-hidden="true" />
-            <IconButton label={`자석 스냅 ${snapEnabled ? '켜짐' : '꺼짐'} — 다른 Hard Macro의 Halo 경계·모서리·중심, Die 경계에 붙음 (드래그 중 Alt로 일시 해제)`} pressed={snapEnabled} onClick={() => setSnapEnabled(v => !v)}><Magnet size={15} /></IconButton>
-            <label className="fp-field is-tight">
-              <span>그리드</span>
-              <select value={snapUm} onChange={e => setSnapUm(Number(e.target.value))}>
-                <option value={0}>자유</option>
-                <option value={1}>1 µm</option>
-                <option value={5}>5 µm</option>
-                <option value={10}>10 µm</option>
-              </select>
-            </label>
-            <i className="fp-divider" aria-hidden="true" />
-            <span className={`fp-sb-status${hasWarnings ? ' is-warn' : ''}`}>
-              <i aria-hidden="true" />
-              {hasWarnings ? `경계 이탈 ${sandbox.outOfBounds.size} · 충돌 ${sandbox.overlapping.size}` : '충돌 없음'}
-            </span>
-            <span className="fp-sb-meta">변경 <b>{sandbox.changedCount}</b> · 잠금 <b>{sandbox.lockedCount}</b></span>
-            <span className="fp-push-right" />
-            {canWrite && (
-              <>
-                <input
-                  type="text"
-                  className="fp-proposal-input"
-                  placeholder="제안안 이름"
-                  value={proposalTitle}
-                  onChange={e => setProposalTitle(e.target.value)}
-                />
-                <Button
-                  size="sm"
-                  disabled={savingProp || !sandbox.changedCount}
-                  onClick={async () => {
-                    setSavingProp(true)
-                    try {
-                      await onSaveProposal(proposalTitle.trim() || `Hard Macro 배치안 (${new Date().toLocaleTimeString('ko-KR')})`, '')
-                      setProposalTitle('')
-                    } finally {
-                      setSavingProp(false)
-                    }
-                  }}
-                >
-                  <Save size={13} />제안안 저장
-                </Button>
-                <i className="fp-divider" aria-hidden="true" />
-              </>
-            )}
-            <span className="fp-sb-label" title="Tcl/CSV 내보내기"><Download size={14} aria-hidden="true" /></span>
-            <div className="fp-seg is-small" role="group" aria-label="내보내기 형식">
-              <button type="button" title="Innovus Tcl 내려받기" onClick={() => downloadClientExport('innovus')}>Innovus</button>
-              <button type="button" title="ICC2 Tcl 내려받기" onClick={() => downloadClientExport('icc2')}>ICC2</button>
-              <button type="button" title="CSV 내려받기" onClick={() => downloadClientExport('csv')}>CSV</button>
-            </div>
-            <label className="fp-check" title="위치·방향·Halo가 수정된 Hard Macro만 Tcl/CSV로 내보냅니다">
-              <input type="checkbox" checked={onlyChangedTcl} onChange={e => onOnlyChangedTclChange(e.target.checked)} />
-              <span>변경분만</span>
-            </label>
-          </div>
-        </div>
-      )}
-
-      {tool === 'ruler' && (
-        <div className="fp-sandbox fp-ruler-bar" aria-label="자 · Chop 측정 도구바">
-          <div className="fp-sandbox-row">
-            <div className="fp-seg is-small" role="group" aria-label="자 동작 모드">
-              <button
-                type="button"
-                aria-pressed={rulerSubMode === 'measure'}
-                title="드래그하거나 시작·끝점을 클릭해 거리를 측정합니다 (빈 공간 더블클릭: 양쪽 경계까지 자동 측정)"
-                onClick={() => { setRulerSubMode('measure'); setChopBox(null); setChopHover(null) }}
-              >
-                <Ruler size={13} aria-hidden="true" />측정
-              </button>
-              <button
-                type="button"
-                aria-pressed={rulerSubMode === 'chop'}
-                title="Chop 자르기 (단축키 C) — 자 위 클릭: 2개로 분할 / 드래그 영역: 해당 구간 잘라내기"
-                onClick={() => { setRulerSubMode('chop'); setRulerDraft(null) }}
-              >
-                <Scissors size={13} aria-hidden="true" />Chop 자르기
-              </button>
-            </div>
-
-            <i className="fp-divider" aria-hidden="true" />
-
-            <button
-              type="button"
-              className={`fp-ruler-chip${rulerAutoChop ? ' is-on' : ''}`}
-              aria-pressed={rulerAutoChop}
-              title="Hard Macro·다각형 매크로·Blockage·Die 경계를 지날 때 구간별로 자동 분할(Chop)해 각 채널 간격과 매크로 폭을 표시합니다"
-              onClick={() => setRulerAutoChop(v => !v)}
-            >
-              <Scissors size={12} aria-hidden="true" />경계 자동 Chop
-            </button>
-
-            {rulerAutoChop && (
-              <button
-                type="button"
-                className={`fp-ruler-chip${rulerChannelsOnly ? ' is-on' : ''}`}
-                aria-pressed={rulerChannelsOnly}
-                title="자동 Chop 시 매크로·Blockage 내부 구간을 잘라내고 빈 채널 간격만 표시합니다"
-                onClick={() => {
-                  const nextVal = !rulerChannelsOnly
-                  setRulerChannelsOnly(nextVal)
-                  if (rulers.some(r => r.autoChop)) {
-                    commitRulers(prev => prev.map(r => (r.autoChop ? { ...r, channelsOnly: nextVal } : r)))
-                  }
-                }}
-              >
-                채널만 표시
-              </button>
-            )}
-
-            <button
-              type="button"
-              className={`fp-ruler-chip${rulerSnapOn ? ' is-on' : ''}`}
-              aria-pressed={rulerSnapOn}
-              title="Hard Macro 모서리·변·Halo·Blockage·Die 경계에 자동 스냅합니다 (Alt 키로 일시 해제)"
-              onClick={() => setRulerSnapOn(v => !v)}
-            >
-              <Magnet size={12} aria-hidden="true" />경계 스냅
-            </button>
-
-            <button
-              type="button"
-              className={`fp-ruler-chip${rulerOrtho ? ' is-on' : ''}`}
-              aria-pressed={rulerOrtho}
-              title="가로/세로 직교 측정 고정 (꺼짐 또는 Alt 홀드 시 대각선 거리·Δx·Δy 측정)"
-              onClick={() => setRulerOrtho(v => !v)}
-            >
-              {rulerOrtho ? 'H/V 직교' : '자유 각도'}
-            </button>
-
-            <i className="fp-divider" aria-hidden="true" />
-
-            {hasAutoChoppedRuler && (
-              <button
-                type="button"
-                className="fp-ruler-action-btn"
-                title="자동 Chop된 각 구간을 개별 자(Ruler)로 분리 확정해 개별 삭제·재분할할 수 있게 합니다"
-                onClick={() => {
-                  commitRulers(prev => prev.flatMap(r => (r.autoChop ? explodeRulerSegments(r, rulerObstacles, makeRulerId) : [r])))
-                }}
-              >
-                <SplitSquareHorizontal size={13} aria-hidden="true" />구간 개별화
-              </button>
-            )}
-
-            <span className="fp-sb-count">측정 <b>{rulers.length}</b>개</span>
-            <IconButton label="자 실행 취소 (Ctrl+Z)" disabled={rulerUndoCount === 0} onClick={undoRulers}><Undo2 size={14} /></IconButton>
-            <button
-              type="button"
-              className="fp-ruler-action-btn is-danger"
-              disabled={rulers.length === 0 && !rulerDraft}
-              title="모든 자 지우기 (Shift+K)"
-              onClick={() => {
-                if (rulers.length) commitRulers(() => [])
-                setRulerDraft(null)
-              }}
-            >
-              <Trash2 size={12} aria-hidden="true" />모두 지우기
-            </button>
-          </div>
-        </div>
-      )}
         </>
       )}
 
@@ -5898,6 +5733,216 @@ export function FloorplanCanvas({
 
         {!isOffscreenCapture && (
           <>
+        {hasStageSubbar && (
+          <div ref={subbarRef} className="fp-stage-subbar">
+            {tool === 'sandbox' && (
+              <div className="fp-sandbox" aria-label="Hard Macro 배치 툴바">
+                <div className="fp-sandbox-row">
+                  <span className="fp-sb-count"><b>{activeTargets.length}</b>개 선택</span>
+                  <div className="fp-seg is-small" role="group" aria-label="빠른 선택">
+                    <button type="button" title="Ctrl+A" onClick={() => selectByFilter('all')}>전체 <span className="fp-num">{scene.macros.length}</span></button>
+                    {hasSram && <button type="button" onClick={() => selectByFilter('sram')}>SRAM</button>}
+                    {hasNonSram && <button type="button" onClick={() => selectByFilter('non_sram')}>SRAM 외</button>}
+                    <button type="button" disabled={!primaryTarget} title="선택한 Hard Macro와 같은 Master 전체 선택" onClick={() => selectByFilter('master')}>같은 Master</button>
+                    {scene.bist_summary.length > 0 && (
+                      <button type="button" disabled={!primaryTarget?.bist_group} title="선택한 Hard Macro와 같은 BIST 그룹 전체 선택" onClick={() => selectByFilter('bist')}>같은 BIST</button>
+                    )}
+                  </div>
+                  <IconButton label="선택 해제 (Esc)" disabled={!activeTargets.length} onClick={clearSelection}><X size={15} /></IconButton>
+                  <i className="fp-divider" aria-hidden="true" />
+                  <span className="fp-sb-label">방향</span>
+                  <IconButton label="좌우 미러링 (MY)" disabled={!canWrite || !anySelectedUnlocked} onClick={() => transformSelected(m => ({ orient: flipOrientX(m.orient) }))}><FlipHorizontal2 size={15} /></IconButton>
+                  <IconButton label="상하 미러링 (MX)" disabled={!canWrite || !anySelectedUnlocked} onClick={() => transformSelected(m => ({ orient: flipOrientY(m.orient) }))}><FlipVertical2 size={15} /></IconButton>
+                  <IconButton label="90° 회전" disabled={!canWrite || !anySelectedUnlocked} onClick={() => transformSelected(m => ({ orient: rotateOrient90(m.orient) }))}><RotateCw size={15} /></IconButton>
+                  <IconButton label={allSelectedLocked ? '잠금 해제' : '위치 잠금 (정렬·배열 기준점)'} pressed={allSelectedLocked} disabled={!canWrite || !activeTargets.length} onClick={toggleLockSelected}>
+                    {allSelectedLocked ? <Unlock size={15} /> : <Lock size={15} />}
+                  </IconButton>
+                  <i className="fp-divider" aria-hidden="true" />
+                  <span className="fp-sb-label">정렬</span>
+                  <IconButton label="왼쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('left')}><AlignStartVertical size={15} /></IconButton>
+                  <IconButton label="가로 가운데 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('hcenter')}><AlignCenterVertical size={15} /></IconButton>
+                  <IconButton label="오른쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('right')}><AlignEndVertical size={15} /></IconButton>
+                  <IconButton label="위쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('top')}><AlignStartHorizontal size={15} /></IconButton>
+                  <IconButton label="세로 가운데 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('vcenter')}><AlignCenterHorizontal size={15} /></IconButton>
+                  <IconButton label="아래쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('bottom')}><AlignEndHorizontal size={15} /></IconButton>
+                  <IconButton label="가로 배열 (채널 간격)" disabled={!canWrite || activeTargets.length < 2} onClick={() => stackSelected('x')}><AlignHorizontalDistributeStart size={15} /></IconButton>
+                  <IconButton label="세로 배열 (채널 간격)" disabled={!canWrite || activeTargets.length < 2} onClick={() => stackSelected('y')}><AlignVerticalDistributeStart size={15} /></IconButton>
+                  <label className="fp-field" title="배열 시 Hard Macro 사이 채널 간격">
+                    <span>채널</span>
+                    <input type="number" min={0} max={500} value={channelGapUm} onChange={e => setChannelGapUm(e.target.value)} />
+                    <em>µm</em>
+                  </label>
+                </div>
+
+                <div className="fp-sandbox-row is-foot">
+                  <IconButton label="실행 취소 (Ctrl+Z)" disabled={!canWrite || !histRef.current.undo.length} onClick={undo}><Undo2 size={15} /></IconButton>
+                  <IconButton label="다시 실행 (Ctrl+Shift+Z)" disabled={!canWrite || !histRef.current.redo.length} onClick={redo}><Redo2 size={15} /></IconButton>
+                  <IconButton label="전체 초기화" disabled={!overrides.size} onClick={() => onOverridesChange(new Map())}><RotateCcw size={14} /></IconButton>
+                  <i className="fp-divider" aria-hidden="true" />
+                  <IconButton label={`자석 스냅 ${snapEnabled ? '켜짐' : '꺼짐'} — 다른 Hard Macro의 Halo 경계·모서리·중심, Die 경계에 붙음 (드래그 중 Alt로 일시 해제)`} pressed={snapEnabled} onClick={() => setSnapEnabled(v => !v)}><Magnet size={15} /></IconButton>
+                  <label className="fp-field is-tight">
+                    <span>그리드</span>
+                    <select value={snapUm} onChange={e => setSnapUm(Number(e.target.value))}>
+                      <option value={0}>자유</option>
+                      <option value={1}>1 µm</option>
+                      <option value={5}>5 µm</option>
+                      <option value={10}>10 µm</option>
+                    </select>
+                  </label>
+                  <i className="fp-divider" aria-hidden="true" />
+                  <span className={`fp-sb-status${hasWarnings ? ' is-warn' : ''}`}>
+                    <i aria-hidden="true" />
+                    {hasWarnings ? `경계 이탈 ${sandbox.outOfBounds.size} · 충돌 ${sandbox.overlapping.size}` : '충돌 없음'}
+                  </span>
+                  <span className="fp-sb-meta">변경 <b>{sandbox.changedCount}</b> · 잠금 <b>{sandbox.lockedCount}</b></span>
+                  <span className="fp-push-right" />
+                  {canWrite && (
+                    <>
+                      <input
+                        type="text"
+                        className="fp-proposal-input"
+                        placeholder="제안안 이름"
+                        value={proposalTitle}
+                        onChange={e => setProposalTitle(e.target.value)}
+                      />
+                      <Button
+                        size="sm"
+                        disabled={savingProp || !sandbox.changedCount}
+                        onClick={async () => {
+                          setSavingProp(true)
+                          try {
+                            await onSaveProposal(proposalTitle.trim() || `Hard Macro 배치안 (${new Date().toLocaleTimeString('ko-KR')})`, '')
+                            setProposalTitle('')
+                          } finally {
+                            setSavingProp(false)
+                          }
+                        }}
+                      >
+                        <Save size={13} />제안안 저장
+                      </Button>
+                      <i className="fp-divider" aria-hidden="true" />
+                    </>
+                  )}
+                  <span className="fp-sb-label" title="Tcl/CSV 내보내기"><Download size={14} aria-hidden="true" /></span>
+                  <div className="fp-seg is-small" role="group" aria-label="내보내기 형식">
+                    <button type="button" title="Innovus Tcl 내려받기" onClick={() => downloadClientExport('innovus')}>Innovus</button>
+                    <button type="button" title="ICC2 Tcl 내려받기" onClick={() => downloadClientExport('icc2')}>ICC2</button>
+                    <button type="button" title="CSV 내려받기" onClick={() => downloadClientExport('csv')}>CSV</button>
+                  </div>
+                  <label className="fp-check" title="위치·방향·Halo가 수정된 Hard Macro만 Tcl/CSV로 내보냅니다">
+                    <input type="checkbox" checked={onlyChangedTcl} onChange={e => onOnlyChangedTclChange(e.target.checked)} />
+                    <span>변경분만</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {tool === 'ruler' && (
+              <div className="fp-sandbox fp-ruler-bar" aria-label="자 · Chop 측정 도구바">
+                <div className="fp-sandbox-row">
+                  <div className="fp-seg is-small" role="group" aria-label="자 동작 모드">
+                    <button
+                      type="button"
+                      aria-pressed={rulerSubMode === 'measure'}
+                      title="드래그하거나 시작·끝점을 클릭해 거리를 측정합니다 (빈 공간 더블클릭: 양쪽 경계까지 자동 측정)"
+                      onClick={() => { setRulerSubMode('measure'); setChopBox(null); setChopHover(null) }}
+                    >
+                      <Ruler size={13} aria-hidden="true" />측정
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={rulerSubMode === 'chop'}
+                      title="Chop 자르기 (단축키 C) — 자 위 클릭: 2개로 분할 / 드래그 영역: 해당 구간 잘라내기"
+                      onClick={() => { setRulerSubMode('chop'); setRulerDraft(null) }}
+                    >
+                      <Scissors size={13} aria-hidden="true" />Chop 자르기
+                    </button>
+                  </div>
+
+                  <i className="fp-divider" aria-hidden="true" />
+
+                  <button
+                    type="button"
+                    className={`fp-ruler-chip${rulerAutoChop ? ' is-on' : ''}`}
+                    aria-pressed={rulerAutoChop}
+                    title="Hard Macro·다각형 매크로·Blockage·Die 경계를 지날 때 구간별로 자동 분할(Chop)해 각 채널 간격과 매크로 폭을 표시합니다"
+                    onClick={() => setRulerAutoChop(v => !v)}
+                  >
+                    <Scissors size={12} aria-hidden="true" />경계 자동 Chop
+                  </button>
+
+                  {rulerAutoChop && (
+                    <button
+                      type="button"
+                      className={`fp-ruler-chip${rulerChannelsOnly ? ' is-on' : ''}`}
+                      aria-pressed={rulerChannelsOnly}
+                      title="자동 Chop 시 매크로·Blockage 내부 구간을 잘라내고 빈 채널 간격만 표시합니다"
+                      onClick={() => {
+                        const nextVal = !rulerChannelsOnly
+                        setRulerChannelsOnly(nextVal)
+                        if (rulers.some(r => r.autoChop)) {
+                          commitRulers(prev => prev.map(r => (r.autoChop ? { ...r, channelsOnly: nextVal } : r)))
+                        }
+                      }}
+                    >
+                      채널만 표시
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className={`fp-ruler-chip${rulerSnapOn ? ' is-on' : ''}`}
+                    aria-pressed={rulerSnapOn}
+                    title="Hard Macro 모서리·변·Halo·Blockage·Die 경계에 자동 스냅합니다 (Alt 키로 일시 해제)"
+                    onClick={() => setRulerSnapOn(v => !v)}
+                  >
+                    <Magnet size={12} aria-hidden="true" />경계 스냅
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`fp-ruler-chip${rulerOrtho ? ' is-on' : ''}`}
+                    aria-pressed={rulerOrtho}
+                    title="가로/세로 직교 측정 고정 (꺼짐 또는 Alt 홀드 시 대각선 거리·Δx·Δy 측정)"
+                    onClick={() => setRulerOrtho(v => !v)}
+                  >
+                    {rulerOrtho ? 'H/V 직교' : '자유 각도'}
+                  </button>
+
+                  <i className="fp-divider" aria-hidden="true" />
+
+                  {hasAutoChoppedRuler && (
+                    <button
+                      type="button"
+                      className="fp-ruler-action-btn"
+                      title="자동 Chop된 각 구간을 개별 자(Ruler)로 분리 확정해 개별 삭제·재분할할 수 있게 합니다"
+                      onClick={() => {
+                        commitRulers(prev => prev.flatMap(r => (r.autoChop ? explodeRulerSegments(r, rulerObstacles, makeRulerId) : [r])))
+                      }}
+                    >
+                      <SplitSquareHorizontal size={13} aria-hidden="true" />구간 개별화
+                    </button>
+                  )}
+
+                  <span className="fp-sb-count">측정 <b>{rulers.length}</b>개</span>
+                  <IconButton label="자 실행 취소 (Ctrl+Z)" disabled={rulerUndoCount === 0} onClick={undoRulers}><Undo2 size={14} /></IconButton>
+                  <button
+                    type="button"
+                    className="fp-ruler-action-btn is-danger"
+                    disabled={rulers.length === 0 && !rulerDraft}
+                    title="모든 자 지우기 (Shift+K)"
+                    onClick={() => {
+                      if (rulers.length) commitRulers(() => [])
+                      setRulerDraft(null)
+                    }}
+                  >
+                    <Trash2 size={12} aria-hidden="true" />모두 지우기
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {cellLabelLayout.items.length > 0 && (
           <div className={`fp-cell-pill-layer${tool !== 'inspect' ? ' is-passthrough' : ''}`}>
             {cellLabelLayout.items.map(item => {
@@ -6110,6 +6155,7 @@ export function FloorplanCanvas({
             }
             stageSize={stageSize}
             stageRef={stageRef}
+            topInset={subbarHeight}
             defaultTop={12}
             defaultRight={hasModLegend && modLegendOpen && modLegendRightSpan > 0 && stageSize.w >= modLegendRightSpan + 220 ? modLegendRightSpan + 10 : 12}
             defaultMaxWidth={310}
@@ -6191,6 +6237,7 @@ export function FloorplanCanvas({
               count={cellLegendItems.length}
               stageSize={stageSize}
               stageRef={stageRef}
+              topInset={subbarHeight}
               defaultTop={12}
               defaultRight={12}
               defaultMaxWidth={320}
@@ -6315,6 +6362,7 @@ export function FloorplanCanvas({
               count={moduleShapes.length}
               stageSize={stageSize}
               stageRef={stageRef}
+              topInset={subbarHeight}
               defaultTop={12}
               defaultRight={12}
               defaultMaxWidth={320}
@@ -6358,6 +6406,7 @@ export function FloorplanCanvas({
               count={bistVisualGroups.length}
               stageSize={stageSize}
               stageRef={stageRef}
+              topInset={subbarHeight}
               defaultTop={12}
               defaultRight={12}
               defaultMaxWidth={320}
@@ -6636,6 +6685,7 @@ export function FloorplanCanvas({
         {stageLoading && (
           <div
             className={stageLoadingMode === 'blocking' ? 'fp-stage-loading-overlay' : 'fp-stage-loading-toast'}
+            style={stageLoadingMode !== 'blocking' && subbarHeight > 0 ? { top: 12 + subbarHeight } : undefined}
             role="status"
             aria-live="polite"
           >
