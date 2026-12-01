@@ -203,6 +203,7 @@
   flex: 1 1 auto;
   min-width: 0;
   gap: 3px;
+  padding: 0 3px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
@@ -242,6 +243,33 @@
 .fp-vtab.is-pending {
   color: var(--accent);
 }
+.fp-vtab.is-editing {
+  min-width: 124px;
+  max-width: 224px;
+}
+.fp-vtab.is-dragging {
+  opacity: 0.35;
+}
+.fp-vtab-drop-line {
+  position: fixed;
+  z-index: 95;
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 999px;
+  background: var(--accent);
+  pointer-events: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.fp-vtab-drop-line::before {
+  content: '';
+  position: absolute;
+  top: -2px;
+  left: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+}
 .fp-vtab-btn {
   display: inline-flex;
   align-items: center;
@@ -258,6 +286,10 @@
   text-align: left;
   cursor: pointer;
 }
+.fp-vtab-btn.is-editing {
+  cursor: default;
+  padding-right: 4px;
+}
 .fp-vtab.is-active .fp-vtab-btn { font-weight: 650; }
 .fp-vtab-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 5px; }
 .fp-vtab-label {
@@ -265,6 +297,62 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+.fp-vtab.is-active .fp-vtab-label.is-renameable {
+  cursor: text;
+  border-radius: 3px;
+}
+.fp-vtab.is-active .fp-vtab-label.is-renameable:hover {
+  text-decoration: underline dotted var(--text-muted);
+  text-underline-offset: 2px;
+}
+.fp-vtab-rename-input {
+  flex: 1 1 auto;
+  min-width: 64px;
+  width: 100%;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--text-caption);
+  font-weight: 600;
+  line-height: 1;
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.fp-vtab-drag-ghost {
+  position: fixed;
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 0 9px;
+  border: 1px solid var(--accent-line);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  box-shadow: 0 8px 22px rgb(15 23 42 / 20%);
+  pointer-events: none;
+  opacity: 0.94;
+}
+.fp-vtab-drag-ghost.is-active {
+  box-shadow: inset 0 2px 0 var(--accent), 0 8px 22px rgb(15 23 42 / 22%);
+}
+.fp-vtab-drag-ghost.is-active.is-window {
+  box-shadow: inset 0 2px 0 var(--fp-die-line), 0 8px 22px rgb(15 23 42 / 22%);
+}
+:root[data-theme='dark'] .fp-vtab-drag-ghost {
+  box-shadow: 0 8px 24px rgb(0 0 0 / 48%);
+}
+body.fp-tab-dragging,
+body.fp-tab-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
 }
 .fp-vtab-dot {
   width: 6px;

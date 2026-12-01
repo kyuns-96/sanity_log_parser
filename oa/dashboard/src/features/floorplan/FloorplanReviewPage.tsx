@@ -1622,6 +1622,36 @@ export default function FloorplanReviewPage() {
     })
   }
 
+  function handleRenameViewerTab(tabId: string, rawTitle: string) {
+    const nextTitle = rawTitle.trim().slice(0, 60)
+    if (!nextTitle) return
+    const curTabs = viewerTabsRef.current
+    const target = curTabs.find(t => t.id === tabId)
+    if (!target || target.kind !== 'window' || target.title === nextTitle) return
+    const nextTabs = curTabs.map(t =>
+      t.id === tabId
+        ? {
+            ...t,
+            title: nextTitle,
+            ...(t.viewState ? { viewState: { ...t.viewState, caption: nextTitle } } : {}),
+          }
+        : t,
+    )
+    commitViewerTabs(nextTabs, activeViewerTabIdRef.current)
+  }
+
+  function handleReorderViewerTabs(fromTabId: string, toIndex: number) {
+    const curTabs = viewerTabsRef.current
+    const fromIdx = curTabs.findIndex(t => t.id === fromTabId)
+    if (fromIdx < 0) return
+    const clampedTo = Math.max(0, Math.min(curTabs.length - 1, toIndex))
+    if (fromIdx === clampedTo) return
+    const nextTabs = [...curTabs]
+    const [moved] = nextTabs.splice(fromIdx, 1)
+    nextTabs.splice(clampedTo, 0, moved)
+    commitViewerTabs(nextTabs, activeViewerTabIdRef.current)
+  }
+
   function handleInspectorTabChange(nextTab: InspectorTab) {
     setInspectorTab(nextTab)
     if (nextTab === 'review') return
@@ -2465,6 +2495,7 @@ export default function FloorplanReviewPage() {
           title: `${t.title}${modeHint}`,
           ctsActive: ctsOn,
           closable: viewerTabs.length > 1,
+          renameable: true,
         }
       }
       if (t.kind === 'checklist' && t.checklistItemId) {
@@ -2484,6 +2515,7 @@ export default function FloorplanReviewPage() {
           subBadge,
           title: `${badge} ${label}${subBadge ? ` (뷰 ${subBadge})` : ''} · 체크리스트 자동 반영`,
           closable: true,
+          renameable: false,
         }
       }
       const cIdx = customViews.findIndex(v => v.id === t.customViewId)
@@ -2497,6 +2529,7 @@ export default function FloorplanReviewPage() {
         label,
         title: `${badge} · ${label} · Confluence 자동 반영`,
         closable: true,
+        renameable: false,
       }
     })
   }, [viewerTabs, activeViewerTabId, activeChecklistItems, resolvedChecklistViews, customViews, ctsView.enabled])
@@ -2972,6 +3005,8 @@ export default function FloorplanReviewPage() {
             onSelectViewerTab={handleSelectViewerTab}
             onCloseViewerTab={handleCloseViewerTab}
             onAddWindowTab={handleAddWindowTab}
+            onRenameViewerTab={handleRenameViewerTab}
+            onReorderViewerTabs={handleReorderViewerTabs}
             activeChecklistBanner={activeChecklistBanner}
             onAddActiveChecklistView={
               activeChecklistView

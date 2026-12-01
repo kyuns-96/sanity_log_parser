@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type MutableRefObject, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { DropdownMenu } from 'radix-ui'
 import {
   AlignCenterHorizontal,
@@ -153,6 +153,7 @@ export interface ViewerTabItem {
   title?: string
   ctsActive?: boolean
   closable: boolean
+  renameable?: boolean
 }
 
 export type CanvasCaptureFn = (opts?: {
@@ -199,6 +200,8 @@ interface FloorplanCanvasProps {
   onSelectViewerTab?: (tabId: string) => void
   onCloseViewerTab?: (tabId: string) => void
   onAddWindowTab?: () => void
+  onRenameViewerTab?: (tabId: string, nextTitle: string) => void
+  onReorderViewerTabs?: (fromTabId: string, toIndex: number) => void
   tool: CanvasTool
   onToolChange: (tool: CanvasTool) => void
   selectedInst: string
@@ -542,6 +545,8 @@ export function FloorplanCanvas({
   onSelectViewerTab,
   onCloseViewerTab,
   onAddWindowTab,
+  onRenameViewerTab,
+  onReorderViewerTabs,
   tool,
   onToolChange,
   selectedInst,
@@ -596,12 +601,202 @@ export function FloorplanCanvas({
   const flowDragMovedRef = useRef(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const marqueeRef = useRef<HTMLDivElement>(null)
-  const activeTabElRef = useRef<HTMLDivElement>(null)
+  const activeTabElRef = useRef<HTMLDivElement | null>(null)
+  const tabTrackRef = useRef<HTMLDivElement>(null)
+  const tabElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
+  const viewerTabsRef = useRef<ViewerTabItem[]>(viewerTabs || [])
+  viewerTabsRef.current = viewerTabs || []
+  const onReorderViewerTabsRef = useRef(onReorderViewerTabs)
+  onReorderViewerTabsRef.current = onReorderViewerTabs
+  const tabDragCleanupRef = useRef<(() => void) | null>(null)
+  const suppressTabClickRef = useRef(false)
+  const [renamingTabId, setRenamingTabId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const renameDoneRef = useRef(false)
+  const [tabDragState, setTabDragState] = useState<{
+    tabId: string
+    fromIndex: number
+    insertSlot: number
+    indicatorX: number | null
+    pointerX: number
+    pointerY: number
+    startY: number
+    top: number
+    trackLeft: number
+    trackRight: number
+    offsetX: number
+    width: number
+    height: number
+  } | null>(null)
 
   useEffect(() => {
     if (isOffscreenCapture || !activeViewerTabId) return
     activeTabElRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [isOffscreenCapture, activeViewerTabId])
+
+  useEffect(() => {
+    if (!renamingTabId) return
+    const input = renameInputRef.current
+    if (input) {
+      input.focus()
+      input.select()
+    }
+  }, [renamingTabId])
+
+  useEffect(() => {
+    if (!renamingTabId) return
+    const stillValid = Boolean(viewerTabs?.some(t => t.id === renamingTabId && t.renameable))
+    if (!stillValid) setRenamingTabId(null)
+  }, [viewerTabs, renamingTabId])
+
+  useEffect(() => () => {
+    tabDragCleanupRef.current?.()
+  }, [])
+
+  function startRenamingTab(tab: ViewerTabItem) {
+    if (!tab.renameable || !onRenameViewerTab) return
+    if (renamingTabId === tab.id) return
+    renameDoneRef.current = false
+    setRenamingTabId(tab.id)
+    setRenameDraft(tab.label)
+  }
+
+  function commitRenamingTab(tabId: string) {
+    if (renameDoneRef.current) return
+    renameDoneRef.current = true
+    const trimmed = renameDraft.trim()
+    setRenamingTabId(null)
+    if (trimmed && onRenameViewerTab) {
+      onRenameViewerTab(tabId, trimmed)
+    }
+  }
+
+  function cancelRenamingTab() {
+    renameDoneRef.current = true
+    setRenamingTabId(null)
+  }
+
+  function handleTabPointerDown(e: ReactPointerEvent<HTMLDivElement>, tab: ViewerTabItem, tabIndex: number) {
+    if (e.button !== 0) return
+    if (!onReorderViewerTabsRef.current || viewerTabsRef.current.length <= 1) return
+    if (renamingTabId === tab.id) return
+    const target = e.target as HTMLElement | null
+    if (target?.closest('.fp-vtab-close, input, textarea')) return
+    const el = tabElsRef.current.get(tab.id)
+    if (!el) return
+
+    tabDragCleanupRef.current?.()
+    const rect = el.getBoundingClientRect()
+    const startX = e.clientX
+    const startY = e.clientY
+    const offsetX = startX - rect.left
+    let started = false
+    let currentSlot = tabIndex
+
+    const computeInsertSlot = (clientX: number): number => {
+      const tabs = viewerTabsRef.current
+      const fromIdx = tabs.findIndex(x => x.id === tab.id)
+      for (let i = 0; i < tabs.length; i += 1) {
+        const tabEl = tabElsRef.current.get(tabs[i].id)
+        if (!tabEl) continue
+        const r = tabEl.getBoundingClientRect()
+        const mid = r.left + r.width / 2
+        if (fromIdx >= 0 && i < fromIdx ? clientX <= mid : clientX < mid) return i
+      }
+      return tabs.length
+    }
+
+    const cleanup = (cancel: boolean) => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('blur', onCancel)
+      tabDragCleanupRef.current = null
+      document.body.classList.remove('fp-tab-dragging')
+      setTabDragState(null)
+      if (!started) return
+      window.setTimeout(() => {
+        suppressTabClickRef.current = false
+      }, 0)
+      if (cancel) return
+      const tabs = viewerTabsRef.current
+      const latestFrom = tabs.findIndex(x => x.id === tab.id)
+      if (latestFrom < 0) return
+      const clampedSlot = Math.max(0, Math.min(tabs.length, currentSlot))
+      if (clampedSlot !== latestFrom && clampedSlot !== latestFrom + 1) {
+        const destIdx = clampedSlot > latestFrom ? clampedSlot - 1 : clampedSlot
+        onReorderViewerTabsRef.current?.(tab.id, destIdx)
+      }
+    }
+
+    const onMove = (ev: PointerEvent) => {
+      if (!started) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return
+        started = true
+        suppressTabClickRef.current = true
+        window.getSelection()?.removeAllRanges()
+        document.body.classList.add('fp-tab-dragging')
+      }
+      const track = tabTrackRef.current
+      if (track) {
+        const tr = track.getBoundingClientRect()
+        if (ev.clientX < tr.left + 28 && track.scrollLeft > 0) {
+          track.scrollLeft -= 14
+        } else if (ev.clientX > tr.right - 28 && track.scrollLeft + track.clientWidth < track.scrollWidth) {
+          track.scrollLeft += 14
+        }
+      }
+      const latestFrom = viewerTabsRef.current.findIndex(x => x.id === tab.id)
+      const effectiveFrom = latestFrom >= 0 ? latestFrom : tabIndex
+      currentSlot = computeInsertSlot(ev.clientX)
+      const tabsNow = viewerTabsRef.current
+      let indicatorX: number | null = null
+      if (currentSlot !== effectiveFrom && currentSlot !== effectiveFrom + 1 && tabsNow.length > 0) {
+        if (currentSlot < tabsNow.length) {
+          const targetEl = tabElsRef.current.get(tabsNow[currentSlot].id)
+          if (targetEl) indicatorX = targetEl.getBoundingClientRect().left - 1.5
+        } else {
+          const lastEl = tabElsRef.current.get(tabsNow[tabsNow.length - 1].id)
+          if (lastEl) indicatorX = lastEl.getBoundingClientRect().right + 1.5
+        }
+      }
+      const tr = track?.getBoundingClientRect()
+      const liveRect = tabElsRef.current.get(tab.id)?.getBoundingClientRect()
+      setTabDragState({
+        tabId: tab.id,
+        fromIndex: effectiveFrom,
+        insertSlot: currentSlot,
+        indicatorX,
+        pointerX: ev.clientX,
+        pointerY: ev.clientY,
+        startY,
+        top: liveRect ? liveRect.top : (tr ? tr.top : rect.top),
+        trackLeft: tr ? tr.left : rect.left,
+        trackRight: tr ? tr.right : rect.right,
+        offsetX,
+        width: liveRect ? liveRect.width : rect.width,
+        height: liveRect ? liveRect.height : rect.height,
+      })
+    }
+
+    const onUp = () => cleanup(false)
+    const onCancel = () => cleanup(true)
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        cleanup(true)
+      }
+    }
+
+    tabDragCleanupRef.current = () => cleanup(true)
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('blur', onCancel)
+  }
   const spaceRef = useRef(false)
   const pointerInsideRef = useRef(false)
   /** A plain click on a macro that is already part of a multi-selection narrows the selection on release. */
@@ -3603,48 +3798,135 @@ export function FloorplanCanvas({
       {!isOffscreenCapture && (
         <>
       {viewerTabs && viewerTabs.length > 0 && (
-        <div className="fp-view-tabbar" role="tablist" aria-label="도면 뷰 탭">
-          <div className="fp-view-tabs-track">
-            {viewerTabs.map(t => {
+        <div className={`fp-view-tabbar${tabDragState ? ' is-dragging-tabs' : ''}`} role="tablist" aria-label="도면 뷰 탭">
+          <div ref={tabTrackRef} className="fp-view-tabs-track">
+            {viewerTabs.map((t, idx) => {
               const isActive = t.id === activeViewerTabId
               const isPending = pendingViewerTabId === t.id
+              const canRename = Boolean(t.renameable && onRenameViewerTab)
+              const isEditing = canRename && renamingTabId === t.id
+              const isDragged = tabDragState?.tabId === t.id
+              const hasEffectiveDrop = Boolean(
+                tabDragState
+                && tabDragState.insertSlot !== tabDragState.fromIndex
+                && tabDragState.insertSlot !== tabDragState.fromIndex + 1,
+              )
+              const isDropBefore = hasEffectiveDrop && tabDragState!.insertSlot === idx
+              const isDropAfter = hasEffectiveDrop && idx === viewerTabs.length - 1 && tabDragState!.insertSlot === viewerTabs.length
+              const tabTooltip = canRename
+                ? `${t.title || t.label}${isActive ? ' · 이름 클릭하여 변경' : ' · 더블클릭으로 이름 변경'}`
+                : (t.title || t.label)
               return (
                 <div
                   key={t.id}
-                  ref={isActive ? activeTabElRef : undefined}
-                  className={`fp-vtab is-${t.kind}${isActive ? ' is-active' : ''}${isPending ? ' is-pending' : ''}`}
+                  data-tab-id={t.id}
+                  ref={el => {
+                    if (el) tabElsRef.current.set(t.id, el)
+                    else tabElsRef.current.delete(t.id)
+                    if (isActive) activeTabElRef.current = el
+                  }}
+                  className={
+                    `fp-vtab is-${t.kind}`
+                    + `${isActive ? ' is-active' : ''}`
+                    + `${isPending ? ' is-pending' : ''}`
+                    + `${isEditing ? ' is-editing' : ''}`
+                    + `${isDragged ? ' is-dragging' : ''}`
+                    + `${isDropBefore ? ' is-drop-before' : ''}`
+                    + `${isDropAfter ? ' is-drop-after' : ''}`
+                  }
+                  onPointerDown={e => handleTabPointerDown(e, t, idx)}
                 >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    className="fp-vtab-btn"
-                    title={t.title || t.label}
-                    onClick={() => onSelectViewerTab?.(t.id)}
-                    onMouseDown={e => {
-                      if (e.button === 1 && t.closable && onCloseViewerTab) {
-                        e.preventDefault()
-                        onCloseViewerTab(t.id)
-                      }
-                    }}
-                  >
-                    {isPending ? (
-                      <LoaderCircle size={11} className="spin fp-vtab-spin" aria-hidden="true" />
-                    ) : t.badge ? (
-                      <span className={`fp-vtab-badge is-${t.kind}`}>{t.badge}</span>
-                    ) : (
-                      <span className={`fp-vtab-dot${t.ctsActive ? ' is-cts' : ''}`} aria-hidden="true" />
-                    )}
-                    <span className="fp-vtab-label">{t.label}</span>
-                    {t.ctsActive && t.kind === 'window' && <span className="fp-vtab-cts">CTS</span>}
-                    {t.subBadge && <span className="fp-vtab-sub">{t.subBadge}</span>}
-                  </button>
+                  {isEditing ? (
+                    <div className="fp-vtab-btn is-editing" role="tab" aria-selected={isActive}>
+                      {isPending ? (
+                        <LoaderCircle size={11} className="spin fp-vtab-spin" aria-hidden="true" />
+                      ) : (
+                        <span className={`fp-vtab-dot${t.ctsActive ? ' is-cts' : ''}`} aria-hidden="true" />
+                      )}
+                      <input
+                        ref={renameInputRef}
+                        type="text"
+                        size={14}
+                        className="fp-vtab-rename-input"
+                        value={renameDraft}
+                        maxLength={60}
+                        aria-label="Window 탭 이름 변경"
+                        onChange={e => setRenameDraft(e.target.value)}
+                        onBlur={() => commitRenamingTab(t.id)}
+                        onKeyDown={e => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            commitRenamingTab(t.id)
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            cancelRenamingTab()
+                          }
+                        }}
+                        onPointerDown={e => e.stopPropagation()}
+                        onClick={e => e.stopPropagation()}
+                      />
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      className="fp-vtab-btn"
+                      title={tabTooltip}
+                      onClick={() => {
+                        if (suppressTabClickRef.current) return
+                        onSelectViewerTab?.(t.id)
+                      }}
+                      onDoubleClick={e => {
+                        if (suppressTabClickRef.current) return
+                        if (canRename) {
+                          e.stopPropagation()
+                          startRenamingTab(t)
+                        }
+                      }}
+                      onMouseDown={e => {
+                        if (e.button === 1 && t.closable && onCloseViewerTab) {
+                          e.preventDefault()
+                          onCloseViewerTab(t.id)
+                        }
+                      }}
+                    >
+                      {isPending ? (
+                        <LoaderCircle size={11} className="spin fp-vtab-spin" aria-hidden="true" />
+                      ) : t.badge ? (
+                        <span className={`fp-vtab-badge is-${t.kind}`}>{t.badge}</span>
+                      ) : (
+                        <span className={`fp-vtab-dot${t.ctsActive ? ' is-cts' : ''}`} aria-hidden="true" />
+                      )}
+                      <span
+                        className={`fp-vtab-label${canRename && isActive ? ' is-renameable' : ''}`}
+                        title={canRename && isActive ? `${t.title || t.label} · 클릭하여 이름 변경` : undefined}
+                        onClick={e => {
+                          if (suppressTabClickRef.current) {
+                            e.stopPropagation()
+                            return
+                          }
+                          if (canRename && isActive) {
+                            e.stopPropagation()
+                            startRenamingTab(t)
+                          }
+                        }}
+                      >
+                        {t.label}
+                      </span>
+                      {t.ctsActive && t.kind === 'window' && <span className="fp-vtab-cts">CTS</span>}
+                      {t.subBadge && <span className="fp-vtab-sub">{t.subBadge}</span>}
+                    </button>
+                  )}
                   {t.closable && onCloseViewerTab && (
                     <button
                       type="button"
                       className="fp-vtab-close"
                       aria-label={`${t.badge ? `${t.badge} ` : ''}${t.label} 탭 닫기`}
                       title="탭 닫기"
+                      onPointerDown={e => e.stopPropagation()}
                       onClick={e => {
                         e.stopPropagation()
                         onCloseViewerTab(t.id)
@@ -3657,6 +3939,52 @@ export function FloorplanCanvas({
               )
             })}
           </div>
+          {tabDragState && (() => {
+            const dragTab = viewerTabs.find(t => t.id === tabDragState.tabId)
+            if (!dragTab) return null
+            const isDragActive = dragTab.id === activeViewerTabId
+            const ghostTop = Math.round(tabDragState.top + Math.max(-5, Math.min(5, tabDragState.pointerY - tabDragState.startY)))
+            const rawLeft = tabDragState.pointerX - tabDragState.offsetX
+            const maxLeft = Math.max(tabDragState.trackLeft, tabDragState.trackRight - tabDragState.width)
+            const ghostLeft = Math.round(Math.max(tabDragState.trackLeft, Math.min(maxLeft, rawLeft)))
+            const clampedIndX = tabDragState.indicatorX !== null
+              ? Math.round(Math.max(tabDragState.trackLeft + 1, Math.min(tabDragState.trackRight - 2, tabDragState.indicatorX)))
+              : null
+            return (
+              <>
+                <div
+                  className={`fp-vtab-drag-ghost is-${dragTab.kind}${isDragActive ? ' is-active' : ''}`}
+                  style={{
+                    left: `${ghostLeft}px`,
+                    top: `${ghostTop}px`,
+                    width: `${Math.round(tabDragState.width)}px`,
+                    height: `${Math.round(tabDragState.height)}px`,
+                  }}
+                  aria-hidden="true"
+                >
+                  {dragTab.badge ? (
+                    <span className={`fp-vtab-badge is-${dragTab.kind}`}>{dragTab.badge}</span>
+                  ) : (
+                    <span className={`fp-vtab-dot${dragTab.ctsActive ? ' is-cts' : ''}`} />
+                  )}
+                  <span className="fp-vtab-label">{dragTab.label}</span>
+                  {dragTab.ctsActive && dragTab.kind === 'window' && <span className="fp-vtab-cts">CTS</span>}
+                  {dragTab.subBadge && <span className="fp-vtab-sub">{dragTab.subBadge}</span>}
+                </div>
+                {clampedIndX !== null && (
+                  <div
+                    className="fp-vtab-drop-line"
+                    style={{
+                      left: `${clampedIndX}px`,
+                      top: `${Math.round(tabDragState.top + 2)}px`,
+                      height: `${Math.max(18, Math.round(tabDragState.height - 4))}px`,
+                    }}
+                    aria-hidden="true"
+                  />
+                )}
+              </>
+            )
+          })()}
           {onAddWindowTab && (
             <button
               type="button"
