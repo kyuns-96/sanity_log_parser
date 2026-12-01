@@ -57,6 +57,10 @@ def public(value):
         if not value.is_finite():
             raise ValueError("Non-finite decimal is not valid application data")
         return format(value, "f")
+    if isinstance(value, float):
+        if not isfinite(value):
+            raise ValueError("Non-finite float is not valid application data")
+        return value
     if isinstance(value, dict):
         return {str(key): public(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):
