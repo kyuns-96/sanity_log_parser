@@ -247,6 +247,7 @@ export interface ConfluencePublishOptions {
   include_memory_groups?: boolean
   include_instances: boolean
   include_cts_summary?: boolean
+  include_step_progression?: boolean
   include_pins: boolean
   screenshot_layout: 'grid' | 'stack'
   proposal_id: string | null
@@ -493,6 +494,7 @@ export interface FloorplanVersionDetail {
   fp_version: FloorplanVersionSummary
   scene: FloorplanScene | null
   compare_scene: FloorplanScene | null
+  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cts_pack?: CtsPackSummary | null }) | null
   cell_pack?: CellPackSummary | null
   cts_pack?: CtsPackSummary | null
   sibling_steps?: SiblingStepSummary[]
@@ -1919,12 +1921,14 @@ export async function floorplanRequest<T>(
     })
 
     let compareScene: FloorplanScene | null = null
+    let compareFpVer: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cts_pack?: CtsPackSummary | null }) | null = null
     if (cmpVid) {
       const cmpItem = allDemoVers.find(v => v.id === cmpVid)
       const cmpStep = (normalizeDesignStep(cmpItem?.design_stage || cmpItem?.step) || 'place') as DesignStep
       const cmpShift = cmpVid.endsWith('::-60') ? -60 : 0
+      const cmpIsTop = cmpItem?.scope_kind === 'top'
       compareScene = buildDemoScene(
-        cmpItem?.scope_kind === 'top',
+        cmpIsTop,
         cmpItem?.design_name || blkName,
         cmpItem?.fp_ver || `NET_02/rev1/POST/ECO_01@${cmpStep}`,
         cmpStep,
@@ -1936,6 +1940,23 @@ export async function floorplanRequest<T>(
           revShift: cmpShift,
         },
       )
+      if (cmpItem) {
+        compareFpVer = {
+          ...cmpItem,
+          stats: compareScene.stats,
+          cell_pack: cmpIsTop ? null : {
+            pack_id: `demo-${cmpItem.design_name}-${cmpItem.fp_ver}`,
+            format_version: 1,
+            design_stage: cmpStep,
+            index_artifact_id: `demo-idx-${cmpItem.design_name}-${cmpItem.fp_ver}`,
+            parts: [{ part_no: 0, artifact_id: `demo-part0-${cmpItem.design_name}-${cmpItem.fp_ver}`, byte_length: 0 }],
+            cell_count: compareScene.stats.std_cell_count || 0,
+            total_bytes: 0,
+            hier_depth: 2,
+          },
+          cts_pack: null,
+        }
+      }
     }
 
     const siblings = allDemoVers
@@ -1987,6 +2008,7 @@ export async function floorplanRequest<T>(
       },
       scene,
       compare_scene: compareScene,
+      compare_fp_version: compareFpVer,
       cell_pack: isTop ? null : {
         pack_id: `demo-${blkName}-${fpVer}`,
         format_version: 1,
@@ -2284,6 +2306,27 @@ export async function floorplanRequest<T>(
           lines.push(`<tr><td><code>${esc(ck.name)}</code></td><td>${ck.sink_count.toLocaleString()}</td><td>${ck.cell_count.toLocaleString()}</td><td>L${ck.min_depth} ~ L${ck.max_depth}</td><td>${latStr}</td><td><strong>${ck.global_skew_ps ?? '—'}</strong></td><td>${ck.max_slew_ps ?? '—'}</td><td>${oobHtml}</td></tr>`)
         }
         lines.push(`</tbody></table>`)
+      }
+      if (body.include_step_progression === true) {
+        const allDemoVers: FloorplanVersionSummary[] = [
+          ...buildDemoStepSummaries(proj, topBlk, true),
+          ...(subBlk && subBlk !== topBlk ? buildDemoStepSummaries(proj, subBlk, false) : []),
+        ]
+        const curDemo = allDemoVers.find(v => v.id === vid)
+        const sibs = curDemo
+          ? allDemoVers.filter(v => v.block_id === curDemo.block_id && v.area_version_id === curDemo.area_version_id)
+          : []
+        if (sibs.length) {
+          lines.push(`<h2>${secNo++}. PnR Step 추이 요약 (SYN → CHIP_FINISH)</h2>`)
+          lines.push(`<table><thead><tr><th>Step</th><th>판정</th><th>Std-cell 수</th><th>Density Peak / Mean</th><th>Hotspot (≥85%)</th><th>CTS Buffers</th><th>Worst Skew (ps)</th><th>Bound 이탈</th></tr></thead><tbody>`)
+          for (const s of sibs) {
+            const k = s.step_kpi || {}
+            const stepTag = (s.step || '').toUpperCase()
+            const curMark = s.id === vid ? ' <em>(현재)</em>' : ''
+            lines.push(`<tr><td><strong>${esc(stepTag)}</strong>${curMark}</td><td>${bOf(s.overall_verdict)}</td><td>${k.std_cell_count != null ? k.std_cell_count.toLocaleString() : '—'}</td><td>${k.density_peak_pct != null ? `${k.density_peak_pct}%` : '—'} / ${k.density_mean_pct != null ? `${k.density_mean_pct}%` : '—'}</td><td>${k.density_hotspot_bins ?? '—'}</td><td>${k.cts_node_count != null ? k.cts_node_count.toLocaleString() : '—'}</td><td>${k.cts_worst_skew_ps != null ? `${k.cts_worst_skew_ps} ps` : '—'}</td><td>${k.cts_out_of_bound_sinks ?? '—'}</td></tr>`)
+          }
+          lines.push(`</tbody></table>`)
+        }
       }
       if (body.include_metrics === true) {
         lines.push(`<h2>${secNo++}. 물리 지표 요약 (Area · LVT Ratio · Drive Strength)</h2>`)

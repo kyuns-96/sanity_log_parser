@@ -83,7 +83,17 @@ import {
   metalColorHex,
 } from './ctsPack'
 import { CtsOverlayRenderer, resolveCtsSinkColorHex } from './ctsGl'
-import { computeDensityMap, DENSITY_MAP_META, normalizeDensityMapMode, sampleDensityAtUm, type DensityMapMode } from './densityMap'
+import {
+  computeDensityDeltaMap,
+  computeDensityMap,
+  DENSITY_DELTA_GRADIENT_CSS,
+  DENSITY_DELTA_TICKS,
+  DENSITY_MAP_META,
+  normalizeDensityMapMode,
+  sampleDensityAtUm,
+  sampleDensityDeltaAtUm,
+  type DensityMapMode,
+} from './densityMap'
 import {
   buildRulerObstacles,
   chopRulersByBox,
@@ -143,6 +153,9 @@ interface FloorplanCanvasProps {
   scene: FloorplanScene
   compareScene: FloorplanScene | null
   cellPackStore?: CellPackStore | null
+  compareCellPackStore?: CellPackStore | null
+  densityDeltaOn?: boolean
+  onDensityDeltaChange?: (on: boolean) => void
   ctsPackStore?: CtsPackStore | null
   ctsView?: CtsViewState
   onCtsViewChange?: (next: CtsViewState) => void
@@ -445,6 +458,9 @@ export function FloorplanCanvas({
   scene,
   compareScene,
   cellPackStore = null,
+  compareCellPackStore = null,
+  densityDeltaOn = false,
+  onDensityDeltaChange,
   ctsPackStore = null,
   ctsView,
   onCtsViewChange,
@@ -861,18 +877,40 @@ export function FloorplanCanvas({
     () => (cellPackStore ? Array.from(cellPackStore.coverageMetaByNode.keys()) : []),
     [cellPackStore],
   )
+  const compareAllCellNodeIds = useMemo(
+    () => (compareCellPackStore ? Array.from(compareCellPackStore.coverageMetaByNode.keys()) : []),
+    [compareCellPackStore],
+  )
+  const [compareCellPackRev, setCompareCellPackRev] = useState(0)
   useEffect(() => {
     if (!cellPackStore || !allCellNodeIds.length) return
-    if (densityMap !== 'off' || layers.cellOutline) {
+    if (densityMap !== 'off' || densityDeltaOn || layers.cellOutline) {
       cellPackStore.ensureCoverage(allCellNodeIds, () => setCellPackRev(v => v + 1))
     }
-  }, [cellPackStore, allCellNodeIds, densityMap, layers.cellOutline])
+  }, [cellPackStore, allCellNodeIds, densityMap, densityDeltaOn, layers.cellOutline])
+  useEffect(() => {
+    if (!compareCellPackStore || !compareAllCellNodeIds.length || !densityDeltaOn) return
+    compareCellPackStore.ensureCoverage(compareAllCellNodeIds, () => setCompareCellPackRev(v => v + 1))
+  }, [compareCellPackStore, compareAllCellNodeIds, densityDeltaOn])
+
+  const densityDeltaResult = useMemo(() => {
+    const isCts = Boolean(ctsPackStore && ctsView?.enabled)
+    if (isCts || !densityDeltaOn || !compareScene) return null
+    return computeDensityDeltaMap(
+      scene,
+      cellPackStore,
+      allCellNodeIds,
+      compareScene,
+      compareCellPackStore,
+      compareAllCellNodeIds,
+    )
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaOn, compareScene, scene, cellPackStore, allCellNodeIds, cellPackRev, compareCellPackStore, compareAllCellNodeIds, compareCellPackRev])
 
   const densityMapResult = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
-    if (isCts || densityMap === 'off') return null
+    if (isCts || densityDeltaResult || densityMap === 'off') return null
     return computeDensityMap(densityMap, scene, cellPackStore, allCellNodeIds)
-  }, [ctsPackStore, ctsView?.enabled, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev])
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev])
   const bistColorMap = useMemo(() => {
     const m = new Map<string, string>()
     sandbox.liveBist.forEach((b, idx) => m.set(b.bist_group, BIST_PALETTE[idx % BIST_PALETTE.length]))
@@ -2819,9 +2857,14 @@ export function FloorplanCanvas({
     if (flowDragRef.current) return
     const [ux, uy] = clientToUm(e.clientX, e.clientY)
     if (readoutRef.current) readoutRef.current.textContent = `${ux.toFixed(1)}, ${uy.toFixed(1)}`
-    if (densityReadoutRef.current && densityMapResult) {
-      const d = sampleDensityAtUm(densityMapResult, scene.die_bbox, ux, uy)
-      densityReadoutRef.current.textContent = d !== null ? `${d}%` : '—'
+    if (densityReadoutRef.current) {
+      if (densityDeltaResult) {
+        const dd = sampleDensityDeltaAtUm(densityDeltaResult, scene.die_bbox, ux, uy)
+        densityReadoutRef.current.textContent = dd !== null ? `${dd > 0 ? '+' : ''}${dd}%p` : '—'
+      } else if (densityMapResult) {
+        const d = sampleDensityAtUm(densityMapResult, scene.die_bbox, ux, uy)
+        densityReadoutRef.current.textContent = d !== null ? `${d}%` : '—'
+      }
     }
     const drag = dragRef.current
     if (!drag) {
@@ -3561,7 +3604,21 @@ export function FloorplanCanvas({
         )}
 
         {compareScene && layers.diffOverlay && (
-          <span className="fp-compare-note"><i aria-hidden="true" />{compareScene.fp_ver} 윤곽 비교 중</span>
+          <span className="fp-compare-note" title={`${compareScene.fp_ver} 윤곽 비교 중`}>
+            <i aria-hidden="true" />
+            {compareScene.fp_ver.includes('@') ? compareScene.fp_ver.split('@').pop()!.toUpperCase() : compareScene.fp_ver} 윤곽 비교 중
+          </span>
+        )}
+        {compareScene && !ctsActive && onDensityDeltaChange && (
+          <button
+            type="button"
+            className={`fp-delta-btn${densityDeltaOn ? ' is-active' : ''}`}
+            aria-pressed={densityDeltaOn}
+            title="비교 대상 대비 Std-cell 밀도 증감(현재 − 비교) 히트맵을 토글합니다"
+            onClick={() => onDensityDeltaChange(!densityDeltaOn)}
+          >
+            Δ 밀도
+          </button>
         )}
       </div>
 
@@ -3837,6 +3894,19 @@ export function FloorplanCanvas({
           {densityMapResult && (
             <image
               href={densityMapResult.dataUrl}
+              x={x0}
+              y={-(y0 + dh)}
+              width={dw}
+              height={dh}
+              preserveAspectRatio="none"
+              clipPath={`url(#${uid}-die)`}
+              pointerEvents="none"
+              style={{ imageRendering: 'auto' }}
+            />
+          )}
+          {densityDeltaResult && (
+            <image
+              href={densityDeltaResult.dataUrl}
               x={x0}
               y={-(y0 + dh)}
               width={dw}
@@ -5007,6 +5077,32 @@ export function FloorplanCanvas({
           </div>
         )}
 
+        {densityDeltaResult && (
+          <div className="fp-density-hud fp-density-delta-hud" aria-label="Density Δ Map 범례">
+            <div className="fp-density-hud-head">
+              <strong>Δ 밀도 (현재 − 비교)</strong>
+              <span className="fp-density-bin-tag">{Math.round(densityDeltaResult.binUmW)}×{Math.round(densityDeltaResult.binUmH)} µm</span>
+              {onDensityDeltaChange && (
+                <button type="button" className="fp-preset-x" aria-label="Δ 밀도 맵 닫기" title="Δ 밀도 맵 끄기" onClick={() => onDensityDeltaChange(false)}>
+                  <X size={12} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            <div className="fp-density-ramp">
+              <div className="fp-density-grad" style={{ background: DENSITY_DELTA_GRADIENT_CSS }} />
+              <div className="fp-density-ticks">
+                {DENSITY_DELTA_TICKS.map(t => <span key={t}>{t}</span>)}
+              </div>
+            </div>
+            <div className="fp-density-kpis">
+              <span>최대 증가 <b className={densityDeltaResult.maxIncPct >= 8 ? 'is-hot' : ''}>+{densityDeltaResult.maxIncPct}%p</b></span>
+              <span>최대 감소 <b>{densityDeltaResult.maxDecPct}%p</b></span>
+              <span>평균 Δ <b>{densityDeltaResult.meanDeltaPct > 0 ? '+' : ''}{densityDeltaResult.meanDeltaPct}%p</b></span>
+              <span>증가(≥+8%p) <b className={densityDeltaResult.incBins > 0 ? 'is-hot' : ''}>{densityDeltaResult.incBins}</b></span>
+            </div>
+          </div>
+        )}
+
         <div className="fp-scalebar" aria-hidden="true">
           <span style={{ width: scaleUm / k }} />
           <em>{formatLength(scaleUm)}</em>
@@ -5105,9 +5201,11 @@ export function FloorplanCanvas({
         <span className="fp-status-hint">{TOOL_HINT[tool]}</span>
         <div className="fp-readout">
           <span>X, Y <b ref={readoutRef}>—</b> µm</span>
-          {densityMapResult && (
+          {densityDeltaResult ? (
+            <span className="fp-readout-density">Δ 밀도 <b ref={densityReadoutRef}>—</b></span>
+          ) : densityMapResult ? (
             <span className="fp-readout-density">밀도 <b ref={densityReadoutRef}>—</b></span>
-          )}
+          ) : null}
           <span>Die <b>{formatUm(dw)} × {formatUm(dh)}</b> µm</span>
           {cellPackStore ? (
             <span

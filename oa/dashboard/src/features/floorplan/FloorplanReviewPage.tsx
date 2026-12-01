@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
-import { FolderInput, LoaderCircle, Share2, Terminal } from 'lucide-react'
+import { FolderInput, LoaderCircle, Share2, Terminal, TrendingUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useAtlas } from '@/features/atlas/atlasContext'
@@ -9,6 +9,7 @@ import { FloorplanInspector } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import { ChecklistReuseDialog, type ChecklistReuseApplyPayload } from './ChecklistReuseDialog'
 import { CtsAnalyzerDock, type CtsDockTab } from './CtsAnalyzerDock'
+import { StepProgressionPanel } from './StepProgressionPanel'
 import { DENSITY_MAP_META, normalizeDensityMapMode } from './densityMap'
 import {
   DESIGN_STEPS,
@@ -207,6 +208,9 @@ export default function FloorplanReviewPage() {
   const [workspace, setWorkspace] = useState<FloorplanWorkspaceData | null>(null)
   const [selectedFpId, setSelectedFpId] = useState('')
   const [compareFpId, setCompareFpId] = useState('')
+  const [showStepProgression, setShowStepProgression] = useState(false)
+  const [densityDeltaOn, setDensityDeltaOn] = useState(false)
+  const [compareCellPackStore, setCompareCellPackStore] = useState<CellPackStore | null>(null)
   const [selectedUploadId, setSelectedUploadId] = useState('')
   const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
   const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
@@ -696,6 +700,71 @@ export default function FloorplanReviewPage() {
     }
     return cellPackStore.subscribePendingLoads(setCellPackStreaming)
   }, [cellPackStore])
+
+  useEffect(() => {
+    if (!compareFpId || compareFpId === selectedFpId) {
+      setDensityDeltaOn(false)
+    }
+  }, [compareFpId, selectedFpId])
+
+  useEffect(() => {
+    const cmpScene = detail?.compare_scene
+    const cmpPack = detail?.compare_fp_version?.cell_pack
+    if (!densityDeltaOn || !cmpScene) {
+      setCompareCellPackStore(prev => {
+        prev?.dispose()
+        return null
+      })
+      return
+    }
+    if (atlas.demo) {
+      const demoStore = buildDemoCellPackStore(cmpScene)
+      setCompareCellPackStore(prev => {
+        prev?.dispose()
+        return demoStore
+      })
+      return () => {
+        demoStore.dispose()
+      }
+    }
+    if (!cmpPack) {
+      setCompareCellPackStore(prev => {
+        prev?.dispose()
+        return null
+      })
+      return
+    }
+    const ctrl = new AbortController()
+    let activeStore: CellPackStore | null = null
+    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+      const blob = await auth.request<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    void loadCellPackStore(cmpPack, fetchArtifactBytes, ctrl.signal)
+      .then(store => {
+        if (ctrl.signal.aborted) {
+          store.dispose()
+          return
+        }
+        activeStore = store
+        setCompareCellPackStore(prev => {
+          prev?.dispose()
+          return store
+        })
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setCompareCellPackStore(null)
+      })
+    return () => {
+      ctrl.abort()
+      activeStore?.dispose()
+    }
+  }, [atlas.demo, auth.request, densityDeltaOn, detail?.compare_scene, detail?.compare_fp_version?.cell_pack])
 
   useEffect(() => {
     const sc = detail?.scene
@@ -1849,6 +1918,40 @@ export default function FloorplanReviewPage() {
     [activeVersionRow],
   )
 
+  const compareOptions = useMemo(() => {
+    const all = (workspace?.versions || []).filter(v => v.id !== selectedFpId)
+    const activeAreaVid = activeVersionGroup && !activeVersionGroup.isLegacy ? activeVersionGroup.areaVersionId : null
+    const sameVersion: typeof all = []
+    const otherVersions: typeof all = []
+    for (const v of all) {
+      if (activeAreaVid && v.area_version_id === activeAreaVid) sameVersion.push(v)
+      else otherVersions.push(v)
+    }
+    return { sameVersion, otherVersions }
+  }, [workspace?.versions, selectedFpId, activeVersionGroup])
+
+  const compareKpiDelta = useMemo(() => {
+    const curKpi = detail?.fp_version?.step_kpi
+    const cmpKpi = detail?.compare_fp_version?.step_kpi
+    if (!detail?.compare_fp_version || !curKpi || !cmpKpi) return null
+    const cellDiff = curKpi.std_cell_count != null && cmpKpi.std_cell_count != null
+      ? curKpi.std_cell_count - cmpKpi.std_cell_count
+      : null
+    const cellPct = cellDiff != null && cmpKpi.std_cell_count && cmpKpi.std_cell_count > 0
+      ? Math.round((cellDiff / cmpKpi.std_cell_count) * 1000) / 10
+      : null
+    const peakDiff = curKpi.density_peak_pct != null && cmpKpi.density_peak_pct != null
+      ? Math.round((curKpi.density_peak_pct - cmpKpi.density_peak_pct) * 10) / 10
+      : null
+    const skewDiff = curKpi.cts_worst_skew_ps != null && cmpKpi.cts_worst_skew_ps != null
+      ? Math.round((curKpi.cts_worst_skew_ps - cmpKpi.cts_worst_skew_ps) * 10) / 10
+      : null
+    const cmpStep = normalizeDesignStep(detail.compare_fp_version.design_stage || detail.compare_fp_version.step)
+    const cmpLabel = cmpStep ? cmpStep.toUpperCase() : detail.compare_fp_version.fp_ver
+    if (cellDiff === null && peakDiff === null && skewDiff === null) return null
+    return { cmpLabel, cellDiff, cellPct, peakDiff, skewDiff }
+  }, [detail?.fp_version?.step_kpi, detail?.compare_fp_version])
+
   const syncUrlStep = useCallback((nextStep: DesignStep | null) => {
     if (typeof window === 'undefined') return
     const url = new URL(window.location.href)
@@ -1958,13 +2061,26 @@ export default function FloorplanReviewPage() {
                 <span>비교 대상</span>
                 <select value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
                   <option value="">비교 안 함</option>
-                  {workspace?.versions.filter(v => v.id !== selectedFpId).map(v => {
-                    const vStep = normalizeDesignStep(v.design_stage || v.step)
-                    const vLabel = vStep
-                      ? `${formatCatalogVersionLabel(v)} · ${vStep.toUpperCase()}`
-                      : v.fp_ver
-                    return <option key={v.id} value={v.id}>{vLabel} 윤곽 겹침</option>
-                  })}
+                  {compareOptions.sameVersion.length > 0 && (
+                    <optgroup label="같은 버전 · 다른 Step">
+                      {compareOptions.sameVersion.map(v => {
+                        const vStep = normalizeDesignStep(v.design_stage || v.step)
+                        const vLabel = vStep ? `${vStep.toUpperCase()} (${v.fp_ver})` : v.fp_ver
+                        return <option key={v.id} value={v.id}>{vLabel}</option>
+                      })}
+                    </optgroup>
+                  )}
+                  {compareOptions.otherVersions.length > 0 && (
+                    <optgroup label="다른 버전 · Step">
+                      {compareOptions.otherVersions.map(v => {
+                        const vStep = normalizeDesignStep(v.design_stage || v.step)
+                        const vLabel = vStep
+                          ? `${formatCatalogVersionLabel(v)} · ${vStep.toUpperCase()}`
+                          : v.fp_ver
+                        return <option key={v.id} value={v.id}>{vLabel}</option>
+                      })}
+                    </optgroup>
+                  )}
                 </select>
               </label>
             )}
@@ -2039,9 +2155,56 @@ export default function FloorplanReviewPage() {
                 )
               })}
             </ol>
+
+            <div className="fp-step-bar-tools">
+              {compareKpiDelta && (
+                <div className="fp-cmp-delta-strip" aria-label="비교 대상 대비 KPI 변화">
+                  <span className="fp-cmp-delta-ref">vs {compareKpiDelta.cmpLabel}</span>
+                  {compareKpiDelta.cellDiff !== null && (
+                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.cellDiff > 0 ? 'is-up' : compareKpiDelta.cellDiff < 0 ? 'is-down' : ''}`}>
+                      Cell {compareKpiDelta.cellDiff >= 0 ? '+' : ''}{compareKpiDelta.cellDiff.toLocaleString()}
+                      {compareKpiDelta.cellPct !== null ? ` (${compareKpiDelta.cellPct >= 0 ? '+' : ''}${compareKpiDelta.cellPct}%)` : ''}
+                    </span>
+                  )}
+                  {compareKpiDelta.peakDiff !== null && (
+                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.peakDiff > 0 ? 'is-up' : compareKpiDelta.peakDiff < 0 ? 'is-down' : ''}`}>
+                      Peak {compareKpiDelta.peakDiff >= 0 ? '+' : ''}{compareKpiDelta.peakDiff}%p
+                    </span>
+                  )}
+                  {compareKpiDelta.skewDiff !== null && (
+                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.skewDiff > 0 ? 'is-up' : compareKpiDelta.skewDiff < 0 ? 'is-down' : ''}`}>
+                      Skew {compareKpiDelta.skewDiff >= 0 ? '+' : ''}{compareKpiDelta.skewDiff}ps
+                    </span>
+                  )}
+                </div>
+              )}
+              {(detail?.sibling_steps?.length || 0) > 1 && (
+                <button
+                  type="button"
+                  className={`fp-step-prog-btn${showStepProgression ? ' is-active' : ''}`}
+                  aria-expanded={showStepProgression}
+                  onClick={() => setShowStepProgression(v => !v)}
+                >
+                  <TrendingUp size={13} aria-hidden="true" />
+                  <span>Step 추이 ({detail?.sibling_steps?.length})</span>
+                </button>
+              )}
+            </div>
           </nav>
         )}
       </header>
+
+      {showStepProgression && detail && (detail.sibling_steps?.length || 0) > 0 && (
+        <StepProgressionPanel
+          versionLabel={activeVersionGroup?.label || detail.fp_version.fp_ver}
+          steps={detail.sibling_steps || []}
+          activeFpId={selectedFpId}
+          compareFpId={compareFpId}
+          onSelectStep={(fpId, step) => selectSnapshot(fpId, step, activeVersionGroup?.nativeVersionId)}
+          onToggleCompare={fpId => setCompareFpId(fpId)}
+          onClose={() => setShowStepProgression(false)}
+        />
+      )}
 
       {error && <div className="fp-error-banner" role="alert">{error}</div>}
       {notice && <div className="fp-notice-banner" role="status">{notice}</div>}
@@ -2087,6 +2250,9 @@ export default function FloorplanReviewPage() {
             scene={detail.scene}
             compareScene={detail.compare_scene}
             cellPackStore={cellPackStore}
+            compareCellPackStore={compareCellPackStore}
+            densityDeltaOn={densityDeltaOn}
+            onDensityDeltaChange={setDensityDeltaOn}
             ctsPackStore={ctsPackStore}
             ctsView={ctsView}
             onCtsViewChange={handleCtsViewChange}
@@ -2307,6 +2473,7 @@ export default function FloorplanReviewPage() {
           onCaptureAllChecklistViews={handleCaptureAllChecklistViews}
           activeInstancesSummary={activeInstancesSummary}
           ctsClocksSummary={ctsPackStore?.index.clocks || []}
+          siblingSteps={detail.sibling_steps || []}
           canWrite={canWrite}
           onSaveTargetConfig={async (scope, spaceKey, urlOrId) => {
             await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/projects/${encodeURIComponent(workspace.project_id)}/confluence-config`, {

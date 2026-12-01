@@ -374,3 +374,338 @@ export function sampleDensityAtUm(
   const by = Math.max(0, Math.min(map.rows - 1, Math.floor(((yUm - y0) / Math.max(1e-6, y1 - y0)) * map.rows)))
   return Math.round(map.grid[by * map.cols + bx] * 100)
 }
+
+export const DENSITY_DELTA_GRADIENT_CSS =
+  'linear-gradient(90deg, #1d4ed8 0%, #38bdf8 28%, #e2e8f0 50%, #fb923c 72%, #dc2626 100%)'
+export const DENSITY_DELTA_TICKS = ['-30%p', '-15%p', '0', '+15%p', '+30%p']
+
+export interface ComputedDensityDeltaMap {
+  dataUrl: string
+  cols: number
+  rows: number
+  deltaGrid: Float32Array
+  binUmW: number
+  binUmH: number
+  maxIncPct: number
+  maxDecPct: number
+  meanDeltaPct: number
+  incBins: number
+  decBins: number
+  source: 'cell_pack' | 'density_grid'
+}
+
+const DELTA_INC_STOPS: [number, number, number, number][] = [
+  [0.0, 253, 224, 71],
+  [0.45, 249, 115, 22],
+  [1.0, 220, 38, 38],
+]
+
+const DELTA_DEC_STOPS: [number, number, number, number][] = [
+  [0.0, 125, 211, 252],
+  [0.45, 14, 165, 233],
+  [1.0, 29, 78, 216],
+]
+
+function mapDeltaToRgba(deltaFrac: number): [number, number, number, number] {
+  const abs = Math.abs(deltaFrac)
+  if (abs < 0.025) return [0, 0, 0, 0]
+  const norm = Math.min(1, (abs - 0.025) / 0.275)
+  const [r, g, b] = sampleRamp(norm, deltaFrac >= 0 ? DELTA_INC_STOPS : DELTA_DEC_STOPS)
+  const a = Math.round((0.36 + Math.pow(norm, 0.65) * 0.56) * 255)
+  return [r, g, b, a]
+}
+
+function buildRasterSum(
+  store: CellPackStore | null,
+  nodeIds: number[],
+): { buf: Float32Array; rw: number; rh: number; x0: number; y0: number; w: number; h: number } | null {
+  if (!store || !nodeIds.length) return null
+  const idx = store.index
+  const [rw, rh] = idx.coverage.raster
+  const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
+  const invDbu = 1 / idx.dbu
+  const buf = new Float32Array(rw * rh)
+  let anyCov = false
+  for (const nid of nodeIds) {
+    const cov = store.getCoverage(nid)
+    if (!cov) continue
+    anyCov = true
+    for (let py = 0; py < cov.bh; py++) {
+      const gy = cov.by + py
+      if (gy < 0 || gy >= rh) continue
+      const srcRow = py * cov.bw
+      const dstRow = gy * rw
+      for (let px = 0; px < cov.bw; px++) {
+        const gx = cov.bx + px
+        if (gx < 0 || gx >= rw) continue
+        const v = cov.data[srcRow + px]
+        if (v > 0) buf[dstRow + gx] += v / 255
+      }
+    }
+  }
+  if (!anyCov) return null
+  return {
+    buf,
+    rw,
+    rh,
+    x0: dx0 * invDbu,
+    y0: dy0 * invDbu,
+    w: Math.max(1e-6, (dx1 - dx0) * invDbu),
+    h: Math.max(1e-6, (dy1 - dy0) * invDbu),
+  }
+}
+
+function buildSat(buf: Float32Array, rw: number, rh: number): Float64Array {
+  const satW = rw + 1
+  const sat = new Float64Array(satW * (rh + 1))
+  for (let ry = 0; ry < rh; ry++) {
+    let rowAcc = 0
+    const srcRow = ry * rw
+    const curRow = (ry + 1) * satW
+    const prevRow = ry * satW
+    for (let rx = 0; rx < rw; rx++) {
+      rowAcc += Math.min(1.0, buf[srcRow + rx])
+      sat[curRow + rx + 1] = sat[prevRow + rx + 1] + rowAcc
+    }
+  }
+  return sat
+}
+
+function sampleCoarseUtil(scene: FloorplanScene, cols: number, rows: number): Float32Array | null {
+  const g = scene.density_grid_size
+  if (!(g > 0 && scene.density_grid.length === g * g)) return null
+  const out = new Float32Array(cols * rows)
+  for (let by = 0; by < rows; by++) {
+    const gy = Math.max(0, Math.min(g - 1, Math.floor(((by + 0.5) / rows) * g)))
+    for (let bx = 0; bx < cols; bx++) {
+      const gx = Math.max(0, Math.min(g - 1, Math.floor(((bx + 0.5) / cols) * g)))
+      out[by * cols + bx] = Math.max(0, Math.min(1, (Number(scene.density_grid[gy * g + gx]) || 0) / 100))
+    }
+  }
+  return out
+}
+
+function rasterToBins(
+  r: { buf: Float32Array; rw: number; rh: number; x0: number; y0: number; w: number; h: number },
+  dieBbox: [number, number, number, number],
+  cols: number,
+  rows: number,
+): Float32Array {
+  const [x0, y0, x1, y1] = dieBbox
+  const dw = Math.max(1, x1 - x0)
+  const dh = Math.max(1, y1 - y0)
+  const out = new Float32Array(cols * rows)
+  const cnt = new Uint32Array(cols * rows)
+  for (let ry = 0; ry < r.rh; ry++) {
+    const wy = r.y0 + ((ry + 0.5) / r.rh) * r.h
+    const by = Math.floor(((wy - y0) / dh) * rows)
+    if (by < 0 || by >= rows) continue
+    const rRow = ry * r.rw
+    const bRow = by * cols
+    for (let rx = 0; rx < r.rw; rx++) {
+      const wx = r.x0 + ((rx + 0.5) / r.rw) * r.w
+      const bx = Math.floor(((wx - x0) / dw) * cols)
+      if (bx < 0 || bx >= cols) continue
+      const bi = bRow + bx
+      out[bi] += Math.min(1.15, r.buf[rRow + rx])
+      cnt[bi] += 1
+    }
+  }
+  for (let i = 0; i < out.length; i++) {
+    if (cnt[i] > 0) out[i] = Math.min(1.0, out[i] / cnt[i])
+  }
+  return out
+}
+
+export function computeDensityDeltaMap(
+  scene: FloorplanScene,
+  cellPackStore: CellPackStore | null,
+  allCellNodeIds: number[],
+  compareScene: FloorplanScene | null,
+  compareCellPackStore: CellPackStore | null,
+  compareAllCellNodeIds: number[],
+): ComputedDensityDeltaMap | null {
+  if (!compareScene || typeof document === 'undefined') return null
+  const [x0, y0, x1, y1] = scene.die_bbox
+  const dw = Math.max(1, x1 - x0)
+  const dh = Math.max(1, y1 - y0)
+
+  const targetLong = 60
+  const cols = dw >= dh ? targetLong : Math.max(24, Math.round((dw / dh) * targetLong))
+  const rows = dh > dw ? targetLong : Math.max(24, Math.round((dh / dw) * targetLong))
+  const binUmW = dw / cols
+  const binUmH = dh / rows
+  const totalBins = cols * rows
+
+  const curR = buildRasterSum(cellPackStore, allCellNodeIds)
+  const cmpR = buildRasterSum(compareCellPackStore, compareAllCellNodeIds)
+  const usePack = Boolean(curR && cmpR)
+
+  const curBins = usePack && curR ? rasterToBins(curR, scene.die_bbox, cols, rows) : sampleCoarseUtil(scene, cols, rows)
+  const cmpBins = usePack && cmpR ? rasterToBins(cmpR, scene.die_bbox, cols, rows) : sampleCoarseUtil(compareScene, cols, rows)
+  if (!curBins || !cmpBins) return null
+
+  const deltaGrid = new Float32Array(totalBins)
+  let maxInc = 0
+  let maxDec = 0
+  let sumDelta = 0
+  let activeBins = 0
+  let incBins = 0
+  let decBins = 0
+  for (let i = 0; i < totalBins; i++) {
+    const d = (curBins[i] - cmpBins[i]) * 100
+    deltaGrid[i] = d
+    if (curBins[i] >= 0.04 || cmpBins[i] >= 0.04) {
+      sumDelta += d
+      activeBins += 1
+      if (d > maxInc) maxInc = d
+      if (d < maxDec) maxDec = d
+      if (d >= 8) incBins += 1
+      if (d <= -8) decBins += 1
+    }
+  }
+
+  const canvas = document.createElement('canvas')
+  if (usePack && curR && cmpR) {
+    const satCur = buildSat(curR.buf, curR.rw, curR.rh)
+    const satCmp = buildSat(cmpR.buf, cmpR.rw, cmpR.rh)
+    const winWCur = Math.max(3, Math.round((binUmW / curR.w) * curR.rw))
+    const winHCur = Math.max(3, Math.round((binUmH / curR.h) * curR.rh))
+    const halfWCur = Math.floor(winWCur / 2)
+    const halfHCur = Math.floor(winHCur / 2)
+    const winWCmp = Math.max(3, Math.round((binUmW / cmpR.w) * cmpR.rw))
+    const winHCmp = Math.max(3, Math.round((binUmH / cmpR.h) * cmpR.rh))
+    const halfWCmp = Math.floor(winWCmp / 2)
+    const halfHCmp = Math.floor(winHCmp / 2)
+
+    const maxOutLong = 1024
+    const scale = Math.max(curR.rw, curR.rh) > maxOutLong ? maxOutLong / Math.max(curR.rw, curR.rh) : 1
+    const outW = Math.max(1, Math.round(curR.rw * scale))
+    const outH = Math.max(1, Math.round(curR.rh * scale))
+    canvas.width = outW
+    canvas.height = outH
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    const img = ctx.createImageData(outW, outH)
+    const data = img.data
+
+    const invOutW = dw / outW
+    const invOutH = dh / outH
+    const satWCur = curR.rw + 1
+    const satWCmp = cmpR.rw + 1
+
+    for (let oy = 0; oy < outH; oy++) {
+      const wy = y0 + (outH - 0.5 - oy) * invOutH
+      const ryA = Math.floor(((wy - curR.y0) / curR.h) * curR.rh)
+      const ryB = Math.floor(((wy - cmpR.y0) / cmpR.h) * cmpR.rh)
+      if (ryA < 0 || ryA >= curR.rh || ryB < 0 || ryB >= cmpR.rh) continue
+
+      const sy0A = Math.max(0, ryA - halfHCur), sy1A = Math.min(curR.rh - 1, ryA + halfHCur)
+      const sy0B = Math.max(0, ryB - halfHCmp), sy1B = Math.min(cmpR.rh - 1, ryB + halfHCmp)
+      const rRowA = ryA * curR.rw
+      const rRowB = ryB * cmpR.rw
+      const dstRow = oy * outW
+
+      for (let ox = 0; ox < outW; ox++) {
+        const wx = x0 + (ox + 0.5) * invOutW
+        const rxA = Math.floor(((wx - curR.x0) / curR.w) * curR.rw)
+        const rxB = Math.floor(((wx - cmpR.x0) / cmpR.w) * cmpR.rw)
+        if (rxA < 0 || rxA >= curR.rw || rxB < 0 || rxB >= cmpR.rw) continue
+        const covA = curR.buf[rRowA + rxA]
+        const covB = cmpR.buf[rRowB + rxB]
+        const maxCov = Math.max(covA, covB)
+        if (maxCov <= 0.015) continue
+
+        const sx0A = Math.max(0, rxA - halfWCur), sx1A = Math.min(curR.rw - 1, rxA + halfWCur)
+        const sumA = satCur[(sy1A + 1) * satWCur + sx1A + 1] - satCur[sy0A * satWCur + sx1A + 1] - satCur[(sy1A + 1) * satWCur + sx0A] + satCur[sy0A * satWCur + sx0A]
+        const uA = Math.min(1.0, sumA / ((sx1A - sx0A + 1) * (sy1A - sy0A + 1)))
+
+        const sx0B = Math.max(0, rxB - halfWCmp), sx1B = Math.min(cmpR.rw - 1, rxB + halfWCmp)
+        const sumB = satCmp[(sy1B + 1) * satWCmp + sx1B + 1] - satCmp[sy0B * satWCmp + sx1B + 1] - satCmp[(sy1B + 1) * satWCmp + sx0B] + satCmp[sy0B * satWCmp + sx0B]
+        const uB = Math.min(1.0, sumB / ((sx1B - sx0B + 1) * (sy1B - sy0B + 1)))
+
+        const [r, gCol, b, baseA] = mapDeltaToRgba(uA - uB)
+        if (baseA <= 0) continue
+        const alpha = Math.round(Math.min(1, Math.pow(Math.min(1, maxCov), 0.35)) * baseA)
+        const o = (dstRow + ox) * 4
+        data[o] = r
+        data[o + 1] = gCol
+        data[o + 2] = b
+        data[o + 3] = alpha
+      }
+    }
+    ctx.putImageData(img, 0, 0)
+  } else {
+    const outW = cols * 4
+    const outH = rows * 4
+    canvas.width = outW
+    canvas.height = outH
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    const img = ctx.createImageData(outW, outH)
+    const data = img.data
+
+    for (let oy = 0; oy < outH; oy++) {
+      const fy = ((outH - 0.5 - oy) / outH) * rows - 0.5
+      const nearY = Math.max(0, Math.min(rows - 1, Math.floor(((outH - 0.5 - oy) / outH) * rows)))
+      const yA = Math.max(0, Math.min(rows - 1, Math.floor(fy)))
+      const yB = Math.max(0, Math.min(rows - 1, yA + 1))
+      const ty = Math.max(0, Math.min(1, fy - yA))
+      const dstRow = oy * outW
+
+      for (let ox = 0; ox < outW; ox++) {
+        const nearX = Math.max(0, Math.min(cols - 1, Math.floor(((ox + 0.5) / outW) * cols)))
+        const nearIdx = nearY * cols + nearX
+        if (curBins[nearIdx] < 0.03 && cmpBins[nearIdx] < 0.03) continue
+
+        const fx = ((ox + 0.5) / outW) * cols - 0.5
+        const xA = Math.max(0, Math.min(cols - 1, Math.floor(fx)))
+        const xB = Math.max(0, Math.min(cols - 1, xA + 1))
+        const tx = Math.max(0, Math.min(1, fx - xA))
+
+        const d00 = curBins[yA * cols + xA] - cmpBins[yA * cols + xA]
+        const d10 = curBins[yA * cols + xB] - cmpBins[yA * cols + xB]
+        const d01 = curBins[yB * cols + xA] - cmpBins[yB * cols + xA]
+        const d11 = curBins[yB * cols + xB] - cmpBins[yB * cols + xB]
+        const delta = d00 * (1 - tx) * (1 - ty) + d10 * tx * (1 - ty) + d01 * (1 - tx) * ty + d11 * tx * ty
+        const [r, gCol, b, a] = mapDeltaToRgba(delta)
+        if (a <= 0) continue
+        const o = (dstRow + ox) * 4
+        data[o] = r
+        data[o + 1] = gCol
+        data[o + 2] = b
+        data[o + 3] = a
+      }
+    }
+    ctx.putImageData(img, 0, 0)
+  }
+
+  return {
+    dataUrl: canvas.toDataURL('image/png'),
+    cols,
+    rows,
+    deltaGrid,
+    binUmW,
+    binUmH,
+    maxIncPct: Math.round(maxInc),
+    maxDecPct: Math.round(maxDec),
+    meanDeltaPct: activeBins > 0 ? Math.round((sumDelta / activeBins) * 10) / 10 : 0,
+    incBins,
+    decBins,
+    source: usePack ? 'cell_pack' : 'density_grid',
+  }
+}
+
+export function sampleDensityDeltaAtUm(
+  map: ComputedDensityDeltaMap | null,
+  dieBbox: [number, number, number, number],
+  xUm: number,
+  yUm: number,
+): number | null {
+  if (!map) return null
+  const [x0, y0, x1, y1] = dieBbox
+  if (xUm < x0 || xUm > x1 || yUm < y0 || yUm > y1) return null
+  const bx = Math.max(0, Math.min(map.cols - 1, Math.floor(((xUm - x0) / Math.max(1e-6, x1 - x0)) * map.cols)))
+  const by = Math.max(0, Math.min(map.rows - 1, Math.floor(((yUm - y0) / Math.max(1e-6, y1 - y0)) * map.rows)))
+  return Math.round(map.deltaGrid[by * map.cols + bx])
+}

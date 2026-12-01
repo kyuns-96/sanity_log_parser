@@ -17,6 +17,7 @@ import {
   type FloorplanVersionDetail,
   type PlacementProposal,
   type ReviewPin,
+  type SiblingStepSummary,
 } from './floorplanApi'
 import type { CtsClockSummary } from './ctsPack'
 
@@ -60,6 +61,7 @@ interface ConfluencePublishDialogProps {
   ) => Promise<CapturedCanvasSnapshot[]>
   activeInstancesSummary: ConfluenceInstanceSummary[]
   ctsClocksSummary?: CtsClockSummary[]
+  siblingSteps?: SiblingStepSummary[]
   canWrite: boolean
   onSaveTargetConfig: (scope: 'project' | 'block', spaceKey: string, urlOrId: string) => Promise<void>
   onSavePat: (token: string | null) => Promise<void>
@@ -105,6 +107,7 @@ export function ConfluencePublishDialog({
   onCaptureAllChecklistViews,
   activeInstancesSummary,
   ctsClocksSummary = [],
+  siblingSteps = [],
   canWrite,
   onSaveTargetConfig,
   onSavePat,
@@ -129,6 +132,7 @@ export function ConfluencePublishDialog({
   const [includeMetrics, setIncludeMetrics] = useState(false)
   const [includeInstances, setIncludeInstances] = useState(false)
   const [includeCtsSummary, setIncludeCtsSummary] = useState(false)
+  const [includeStepProgression, setIncludeStepProgression] = useState(false)
   const [includePins, setIncludePins] = useState(false)
   const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>([])
   const [proposalId, setProposalId] = useState<string>('')
@@ -221,6 +225,8 @@ export function ConfluencePublishDialog({
     setIncludeDatapath(false)
     setIncludeMetrics(false)
     setIncludeInstances(false)
+    setIncludeCtsSummary(false)
+    setIncludeStepProgression(false)
     setIncludePins(false)
     let cancelled = false
     void runBatchCapture(() => cancelled)
@@ -266,6 +272,7 @@ export function ConfluencePublishDialog({
       include_memory_groups: false,
       include_instances: includeInstances,
       include_cts_summary: includeCtsSummary,
+      include_step_progression: includeStepProgression,
       include_pins: includePins,
       screenshot_layout: screenshotLayout,
       proposal_id: proposalId || null,
@@ -294,6 +301,7 @@ export function ConfluencePublishDialog({
     includeMetrics,
     includeInstances,
     includeCtsSummary,
+    includeStepProgression,
     includePins,
     screenshotLayout,
     proposalId,
@@ -630,7 +638,7 @@ export function ConfluencePublishDialog({
               <summary className="fp-conf-summary">
                 <span><SlidersHorizontal size={13} /> 부가 요약표 · 서버 스냅샷 추가 (선택 · 기본 미포함)</span>
                 <span className="fp-pill">
-                  {[includeOverview, includeBist, includeDatapath, includeInstances, includeCtsSummary, includeMetrics, includePins].filter(Boolean).length}개 선택
+                  {[includeOverview, includeBist, includeDatapath, includeInstances, includeCtsSummary, includeStepProgression, includeMetrics, includePins].filter(Boolean).length}개 선택
                 </span>
               </summary>
               <div className="fp-conf-details-body">
@@ -647,6 +655,9 @@ export function ConfluencePublishDialog({
                   )}
                   {ctsClocksSummary.length > 0 && (
                     <label className="fp-tpl-check"><input type="checkbox" checked={includeCtsSummary} onChange={e => setIncludeCtsSummary(e.target.checked)} /><span>CTS · Clock Tree QoR 요약표 ({ctsClocksSummary.length}개 클럭)</span></label>
+                  )}
+                  {siblingSteps.length > 1 && (
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includeStepProgression} onChange={e => setIncludeStepProgression(e.target.checked)} /><span>PnR Step 추이 요약표 ({siblingSteps.length}개 Step · SYN→CHIP_FINISH)</span></label>
                   )}
                   {hasMetrics && (
                     <label className="fp-tpl-check"><input type="checkbox" checked={includeMetrics} onChange={e => setIncludeMetrics(e.target.checked)} /><span>Area · LVT · Drive 물리 지표 요약표</span></label>

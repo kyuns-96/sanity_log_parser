@@ -194,6 +194,7 @@ class ConfluencePublishOptionsInput(BaseModel):
     include_memory_groups: bool = False
     include_instances: bool = False
     include_cts_summary: bool = False
+    include_step_progression: bool = False
     include_pins: bool = False
     screenshot_layout: Literal["grid", "stack"] = "grid"
     proposal_id: UUID | None = None
@@ -486,11 +487,36 @@ def get_version_detail(
                     "created_at": a["created_at"],
                 })
 
-        # Compare Floorplan version scene if requested
+        # Compare Floorplan version scene & summary if requested
         compare_scene: dict[str, Any] | None = None
+        compare_fp_version: dict[str, Any] | None = None
         if compare_fp_version_id:
             cmp_row = service.db.record(conn, compare_fp_version_id, kind="fp_version")
             cp = cmp_row["payload"]
+            cmp_rev_rows = service.db.records(conn, "fp_review", parent_id=compare_fp_version_id, latest=True, limit=1)
+            cmp_rev = cmp_rev_rows[0]["payload"] if cmp_rev_rows else {}
+            compare_fp_version = {
+                "id": str(cmp_row["id"]),
+                "project_id": str(cmp_row["project_id"]),
+                "block_id": str(cmp_row["block_id"]),
+                "fp_ver": cp.get("fp_ver") or "",
+                "step": cp.get("design_stage") or cp.get("step"),
+                "design_stage": cp.get("design_stage") or cp.get("step"),
+                "tool_name": cp.get("tool_name"),
+                "net_ver": cp.get("net_ver") or cp.get("linked_net_ver"),
+                "revision": cp.get("revision") or cp.get("linked_revision"),
+                "layout": cp.get("layout") or cp.get("linked_layout"),
+                "eco_num": cp.get("eco_num") or cp.get("linked_eco_num"),
+                "scope_kind": cp.get("scope_kind") or "subblock",
+                "title": cp.get("title") or cp.get("fp_ver") or "",
+                "design_name": cp.get("design_name") or "",
+                "stats": cp.get("stats") or {},
+                "step_kpi": cp.get("step_kpi"),
+                "cell_pack": cp.get("cell_pack"),
+                "cts_pack": cp.get("cts_pack"),
+                "overall_verdict": cmp_rev.get("overall_verdict") or "PENDING",
+                "open_action_pins": sum(1 for pin in (cmp_rev.get("review_pins") or []) if pin.get("severity") == "ACTION" and not pin.get("resolved")),
+            }
             if cp.get("master_artifact_id"):
                 cmp_aid = UUID(str(cp["master_artifact_id"]))
                 crow = conn.execute(sql.SQL("SELECT metadata FROM {} WHERE id=%s").format(tbl), (cmp_aid,)).fetchone() if table_ready else None
@@ -669,6 +695,7 @@ def get_version_detail(
             "fp_version": {"id": str(fp_row["id"]), "project_id": str(fp_row["project_id"]), "block_id": str(fp_row["block_id"]), **p},
             "scene": scene,
             "compare_scene": compare_scene,
+            "compare_fp_version": compare_fp_version,
             "cell_pack": p.get("cell_pack"),
             "cts_pack": p.get("cts_pack"),
             "sibling_steps": sibling_steps,
@@ -1287,6 +1314,30 @@ def _build_confluence_package(
             "note": str(entry.get("note") or ""),
         })
 
+    step_progression_rows: list[dict[str, Any]] = []
+    if opts.include_step_progression:
+        cur_avid_s = str(p.get("area_version_id") or p.get("linked_area_version_id") or (fp_row["version_id"] if fp_row.get("version_id") else "") or "")
+        if cur_avid_s:
+            blk_fps = service.all_records(conn, "fp_version", project_id=fp_row["project_id"], block_id=fp_row["block_id"])
+            rev_by_fp: dict[str, str] = {}
+            for rv in service.all_records(conn, "fp_review", project_id=fp_row["project_id"], block_id=fp_row["block_id"], latest=True):
+                if rv.get("parent_id"):
+                    rev_by_fp[str(rv["parent_id"])] = str((rv.get("payload") or {}).get("overall_verdict") or "PENDING")
+            for sr in blk_fps:
+                if sr.get("state") == "archived":
+                    continue
+                sp = sr.get("payload") or {}
+                s_avid = str(sp.get("area_version_id") or sp.get("linked_area_version_id") or (sr.get("version_id") or ""))
+                s_step = try_normalize_design_step(sp.get("design_stage") or sp.get("step"))
+                if s_avid == cur_avid_s and s_step:
+                    step_progression_rows.append({
+                        "step": s_step,
+                        "is_current": str(sr["id"]) == str(fp_row["id"]),
+                        "overall_verdict": rev_by_fp.get(str(sr["id"]), "PENDING"),
+                        "step_kpi": sp.get("step_kpi") or {},
+                    })
+            step_progression_rows.sort(key=lambda item: DESIGN_STEP_ORDER.get(item["step"], 99))
+
     dashboard_url = getattr(getattr(service.db, "settings", None), "dashboard_url", None)
     dash_link = f"{dashboard_url.rstrip('/')}/?page=floorplan" if dashboard_url else None
 
@@ -1314,6 +1365,7 @@ def _build_confluence_package(
         memory_groups=opts.memory_groups_summary if opts.include_memory_groups else [],
         active_instances=opts.active_instances_summary if opts.include_instances else [],
         cts_clocks_summary=opts.cts_clocks_summary if opts.include_cts_summary else [],
+        step_progression_rows=step_progression_rows,
         proposal_summary=prop_summary,
         attachment_specs=attachment_specs,
         screenshot_layout=opts.screenshot_layout,
