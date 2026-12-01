@@ -50,6 +50,8 @@ interface FloorplanInspectorProps {
   ctsPackStore?: CtsPackStore | null
   ctsView?: CtsViewState
   onCtsViewChange?: (next: CtsViewState) => void
+  onEnterHardMacroTab?: () => void
+  onEnterCtsTab?: () => void
   ctsDockOpen?: boolean
   onToggleCtsDock?: () => void
   onFocusCtsPoint?: (xUm: number, yUm: number) => void
@@ -169,6 +171,8 @@ export function FloorplanInspector({
   ctsPackStore = null,
   ctsView,
   onCtsViewChange,
+  onEnterHardMacroTab,
+  onEnterCtsTab,
   ctsDockOpen = false,
   onToggleCtsDock,
   onFocusCtsPoint,
@@ -504,7 +508,19 @@ export function FloorplanInspector({
   return (
     <aside className="fp-inspector" aria-label="Floorplan 검토 패널">
       <div className="fp-inspector-tabs" role="tablist">
-        <button type="button" role="tab" aria-selected={tab === 'layout'} onClick={() => setTab('layout')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'layout'}
+          onClick={() => {
+            setTab('layout')
+            if (onEnterHardMacroTab) {
+              onEnterHardMacroTab()
+            } else if (ctsView?.enabled && onCtsViewChange) {
+              onCtsViewChange({ ...ctsView, enabled: false })
+            }
+          }}
+        >
           {isTop ? 'Hard Macro' : 'Hard Macro · BIST'}
         </button>
         <button
@@ -513,7 +529,9 @@ export function FloorplanInspector({
           aria-selected={tab === 'cts'}
           onClick={() => {
             setTab('cts')
-            if (ctsPackStore && ctsView && !ctsView.enabled && onCtsViewChange) {
+            if (onEnterCtsTab) {
+              onEnterCtsTab()
+            } else if (ctsPackStore && ctsView && !ctsView.enabled && onCtsViewChange) {
               onCtsViewChange({ ...ctsView, enabled: true })
             }
           }}

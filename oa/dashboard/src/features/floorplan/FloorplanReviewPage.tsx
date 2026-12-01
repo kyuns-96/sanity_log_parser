@@ -749,6 +749,7 @@ export default function FloorplanReviewPage() {
       cellOpacity: 1.0,
       cellBlurStrength: 1.0,
       cellLabelMode: 'auto',
+      cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
     }
     if (itemId === 'chk_data_chain_mem') {
       return {
@@ -917,7 +918,11 @@ export default function FloorplanReviewPage() {
     setSelectedModule(cfg.selectedModule || '')
     setSelectedInst(cfg.selectedInst || '')
     setSelectedBistGroup(cfg.selectedBistGroup || '')
-    setCtsView(cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false })
+    const nextCts = cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false }
+    setCtsView(nextCts)
+    if (!nextCts.enabled) {
+      setCtsDockOpen(false)
+    }
     canvasHandleRef.current?.applyViewState({
       layers: cfg.layers as Record<CanvasLayerKey, boolean>,
       densityMap: cfg.densityMap !== undefined ? normalizeDensityMapMode(cfg.densityMap) : (cfg.layers?.density ? 'cell_fc' : 'off'),
@@ -1014,6 +1019,68 @@ export default function FloorplanReviewPage() {
     if (flushed.checklistViews !== checklistViews) setChecklistViews(flushed.checklistViews)
     if (flushed.customViews !== customViews) setCustomViews(flushed.customViews)
     return flushed
+  }
+
+  function handleCtsViewChange(next: CtsViewState) {
+    const turningOn = next.enabled && !ctsView.enabled
+    const turningOff = !next.enabled && ctsView.enabled
+    setCtsView(next)
+    if (turningOn) {
+      setCtsDockTab('sinks')
+      setCtsDockOpen(true)
+    } else if (turningOff) {
+      setCtsDockOpen(false)
+    }
+  }
+
+  function handleEnterHardMacroTab() {
+    if (!ctsView.enabled && !ctsDockOpen) return
+    if (activeChecklistView) {
+      const list = resolvedChecklistViews[activeChecklistView.itemId] || []
+      const curView = list.find(v => v.id === activeChecklistView.viewId) || list[0]
+      const isCtsChecklistItem = activeChecklistView.itemId.startsWith('cts_') || Boolean(curView?.cts?.enabled)
+      if (isCtsChecklistItem) {
+        flushActiveViewToState()
+        setActiveChecklistView(null)
+      }
+    }
+    if (activeCustomViewId) {
+      const curCustom = customViews.find(v => v.id === activeCustomViewId)
+      if (curCustom?.cts?.enabled) {
+        flushActiveViewToState()
+        setActiveCustomViewId(null)
+      }
+    }
+    setCtsView(prev => (prev.enabled ? { ...prev, enabled: false } : prev))
+    setCtsDockOpen(false)
+  }
+
+  function handleEnterCtsTab() {
+    if (!ctsPackStore || ctsView.enabled) return
+    if (activeChecklistView) {
+      const list = resolvedChecklistViews[activeChecklistView.itemId] || []
+      const curView = list.find(v => v.id === activeChecklistView.viewId) || list[0]
+      const isCtsChecklistItem = activeChecklistView.itemId.startsWith('cts_') || Boolean(curView?.cts?.enabled)
+      if (!isCtsChecklistItem) {
+        flushActiveViewToState()
+        setActiveChecklistView(null)
+      }
+    }
+    if (activeCustomViewId) {
+      const curCustom = customViews.find(v => v.id === activeCustomViewId)
+      if (!curCustom?.cts?.enabled) {
+        flushActiveViewToState()
+        setActiveCustomViewId(null)
+      }
+    }
+    handleCtsViewChange({ ...ctsView, enabled: true })
+  }
+
+  function handleToolChange(nextTool: CanvasTool) {
+    setTool(nextTool)
+    if (nextTool === 'sandbox' && (ctsView.enabled || ctsDockOpen)) {
+      handleEnterHardMacroTab()
+    }
   }
 
   function openPublishDialog() {
@@ -1621,14 +1688,7 @@ export default function FloorplanReviewPage() {
             cellPackStore={cellPackStore}
             ctsPackStore={ctsPackStore}
             ctsView={ctsView}
-            onCtsViewChange={next => {
-              const turningOn = next.enabled && !ctsView.enabled
-              setCtsView(next)
-              if (turningOn) {
-                setCtsDockTab('sinks')
-                setCtsDockOpen(true)
-              }
-            }}
+            onCtsViewChange={handleCtsViewChange}
             ctsDockOpen={ctsDockOpen}
             ctsDockTab={ctsDockTab}
             onToggleCtsDock={tab => {
@@ -1678,7 +1738,7 @@ export default function FloorplanReviewPage() {
             onAddCustomView={() => { handleAddCustomView() }}
             customViewCount={customViews.length}
             tool={tool}
-            onToolChange={setTool}
+            onToolChange={handleToolChange}
             selectedInst={selectedInst}
             onSelectInst={setSelectedInst}
             selectedModule={selectedModule}
@@ -1707,14 +1767,9 @@ export default function FloorplanReviewPage() {
             cellPackStore={cellPackStore}
             ctsPackStore={ctsPackStore}
             ctsView={ctsView}
-            onCtsViewChange={next => {
-              const turningOn = next.enabled && !ctsView.enabled
-              setCtsView(next)
-              if (turningOn) {
-                setCtsDockTab('sinks')
-                setCtsDockOpen(true)
-              }
-            }}
+            onCtsViewChange={handleCtsViewChange}
+            onEnterHardMacroTab={handleEnterHardMacroTab}
+            onEnterCtsTab={handleEnterCtsTab}
             ctsDockOpen={ctsDockOpen}
             onToggleCtsDock={() => {
               if (ctsDockOpen && ctsDockTab === 'sinks') setCtsDockOpen(false)
@@ -1737,10 +1792,10 @@ export default function FloorplanReviewPage() {
             selectedSet={selectedSet}
             overrides={overrides}
             onOverridesChange={setOverrides}
-            onEnsureSandboxMode={() => { if (tool !== 'sandbox') setTool('sandbox') }}
+            onEnsureSandboxMode={() => { if (tool !== 'sandbox') handleToolChange('sandbox') }}
             onLoadProposalOverrides={list => {
               setOverrides(new Map(list.map(ov => [ov.inst_name, ov])))
-              setTool('sandbox')
+              handleToolChange('sandbox')
             }}
             onlyChangedTcl={onlyChangedTcl}
             proposals={detail.proposals}
