@@ -193,17 +193,17 @@
   min-width: 0;
   height: 36px;
   padding: 4px 6px 0;
-  gap: 4px;
+  gap: 2px;
   background: var(--surface-recessed);
   border-bottom: 1px solid var(--line);
 }
 .fp-view-tabs-track {
   display: flex;
   align-items: stretch;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   gap: 3px;
-  padding: 0 3px;
+  padding: 0 4px 0 3px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
