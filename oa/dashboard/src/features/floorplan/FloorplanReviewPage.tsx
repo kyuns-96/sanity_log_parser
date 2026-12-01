@@ -39,6 +39,7 @@ import {
   type CtsViewState,
 } from './ctsPack'
 import {
+  BIST_CHECKLIST_ITEM_ID,
   floorplanRequest,
   normalizeOffsetMap,
   type AhbSramEntry,
@@ -83,6 +84,17 @@ function createInitialWindowTab(inspectorTab: InspectorTab = 'layout'): ViewerTa
     ctsDockOpen: false,
     ctsDockTab: 'sinks',
   }
+}
+
+function normalizeChecklistViewsMap(
+  views: Record<string, ChecklistViewConfig[]> | undefined,
+): Record<string, ChecklistViewConfig[]> {
+  if (!views) return {}
+  const bist = views[BIST_CHECKLIST_ITEM_ID]
+  if (bist && bist.length > 1) {
+    return { ...views, [BIST_CHECKLIST_ITEM_ID]: bist.slice(0, 1) }
+  }
+  return views
 }
 
 function allocateNextWindowTitle(tabs: ViewerTabRecord[]): string {
@@ -448,7 +460,7 @@ export default function FloorplanReviewPage() {
         setSelectedModule('')
         setModuleLayers([])
         setSelectedSet(new Set())
-        setColorBy(d.scene?.bist_summary.length ? 'bist' : 'kind')
+        setColorBy('kind')
         setSelectedBistGroup('')
         setOverallVerdict(d.review.overall_verdict || 'PENDING')
         setSummaryNote(d.review.summary_note || '')
@@ -456,7 +468,7 @@ export default function FloorplanReviewPage() {
         setReviewPins(d.review.review_pins || [])
         setDatapaths(d.review.datapaths || [])
         setAhbSramList(d.review.ahb_sram_list || [])
-        setChecklistViews(d.review.checklist_views || {})
+        setChecklistViews(normalizeChecklistViewsMap(d.review.checklist_views))
         setCustomViews(d.review.custom_views || [])
         setHighlightAhbOnCanvas(false)
         setActiveChecklistView(null)
@@ -614,11 +626,12 @@ export default function FloorplanReviewPage() {
         const mergedViews: Record<string, ChecklistViewConfig[]> = { ...checklistViews }
         for (const [itemId, list] of Object.entries(incomingViews)) {
           if (!list?.length) continue
-          mergedViews[itemId] = list.map(cfg =>
+          const bounded = itemId === BIST_CHECKLIST_ITEM_ID ? list.slice(0, 1) : list
+          mergedViews[itemId] = bounded.map(cfg =>
             rebindViewConfigForTarget(cfg, targetIndex, ctsPackStore, { preserveCamera: payload.preserveCamera }, report),
           )
           report.viewItemsApplied += 1
-          report.viewsApplied += list.length
+          report.viewsApplied += bounded.length
         }
         nextChecklistViews = mergedViews
         setChecklistViews(mergedViews)
@@ -1088,12 +1101,12 @@ export default function FloorplanReviewPage() {
         highlightAhb: false,
       }
     }
-    if (itemId === 'chk_bist_group_mem') {
+    if (itemId === BIST_CHECKLIST_ITEM_ID) {
       return {
         ...base,
         caption: 'Memory BIST Group 배치',
         colorBy: sc?.bist_summary?.length ? 'bist' : 'kind',
-        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: true, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: true, labels: true, pins: false, pinLabels: false, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
       }
     }
@@ -1230,7 +1243,8 @@ export default function FloorplanReviewPage() {
     for (const item of activeChecklistTpl) {
       if (!item.active) continue
       const saved = checklistViews[item.id]
-      out[item.id] = saved && saved.length > 0 ? saved : [buildDefaultViewForItem(item.id, item.title)]
+      const list = saved && saved.length > 0 ? saved : [buildDefaultViewForItem(item.id, item.title)]
+      out[item.id] = item.id === BIST_CHECKLIST_ITEM_ID ? list.slice(0, 1) : list
     }
     return out
   }, [activeChecklistTpl, checklistViews, buildDefaultViewForItem])
@@ -1356,7 +1370,7 @@ export default function FloorplanReviewPage() {
     return {
       id: '__hard_macro__',
       caption: 'Hard Macro',
-      colorBy: detail?.scene?.bist_summary?.length ? 'bist' : 'kind',
+      colorBy: 'kind',
       layers: {
         cellOutline: true,
         density: false,
@@ -1932,6 +1946,7 @@ export default function FloorplanReviewPage() {
   }
 
   function handleAddChecklistView(itemId: string, itemNumber: number, itemTitle: string) {
+    if (itemId === BIST_CHECKLIST_ITEM_ID) return
     const { tabs: flushedTabs, checklistViews: flushedChk } = flushActiveTabSnapshot(
       viewerTabsRef.current,
       activeViewerTabIdRef.current,
@@ -2990,7 +3005,9 @@ export default function FloorplanReviewPage() {
             activeChecklistBanner={activeChecklistBanner}
             onAddActiveChecklistView={
               activeChecklistView
-                ? () => handleAddChecklistView(activeChecklistView.itemId, activeChecklistView.itemNumber, activeChecklistView.itemTitle)
+                ? (activeChecklistView.itemId === BIST_CHECKLIST_ITEM_ID
+                    ? undefined
+                    : () => handleAddChecklistView(activeChecklistView.itemId, activeChecklistView.itemNumber, activeChecklistView.itemTitle))
                 : activeCustomViewId
                   ? () => { handleAddCustomView() }
                   : undefined
