@@ -511,7 +511,7 @@ class ChecklistPresetStore:
             "created_at": existing.get("created_at") if existing else now_iso,
             "updated_at": now_iso,
         }
-        if len(canonical_json(record).encode("utf-8")) > MAX_PRESET_JSON_BYTES:
+        if len(canonical_json(record)) > MAX_PRESET_JSON_BYTES:
             raise ReviewError("INVALID_REQUEST", "Checklist preset payload exceeds the 256 KiB safety limit.")
 
         next_presets = [record if p.get("id") == target_id else p for p in presets]
