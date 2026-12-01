@@ -4,11 +4,14 @@ Raw DEF/LEF files are parsed strictly locally on VWP in bounded chunk memory and
 Optimizations for multi-GB DEF files (1.5 GB - 10+ GB):
 1. Raw 16 MiB byte-chunk scanner skips `SPECIALNETS`, `FILLS`, `VIAS`, `SCANCHAINS`, etc. (and skips
    `NETS` completely unless Tessent MBIST controller cells + unassigned SRAMs are detected locally).
-2. `parse_lef_macros` reads `CLASS`/`SIZE`/`ORIGIN`, lightweight `PIN` directions (`OUTPUT`/sequential),
-   and candidate Hard Macro `OBS` outlines without allocating geometry objects for standard cells.
+2. `parse_lef_macros` reads `CLASS`/`SIZE`/`ORIGIN`, fast C-scanned `PIN` directions (`OUTPUT`/`INPUT`/
+   sequential, jumping past `PORT`/`RECT` geometry), and candidate Hard Macro `OBS` outlines.
 3. `COMPONENTS` uses a zero-regex `bytes` fast path with per-master area/macro memoization, flat
-   1024-entry tile arrays, integer DBU binning, and multi-core `fork` range parallelism on Linux
-   for uncompressed `.def` files >= 32 MiB (plus `pigz`/`gzip -dc` pipeline for `.def.gz`).
+   tile arrays, integer DBU binning, and multi-core `fork` range parallelism on Linux for uncompressed
+   `.def` files >= 32 MiB (plus `pigz`/`gzip -dc` pipeline for `.def.gz`).
+4. Local Tessent MBIST fanout reuses compact Pass 1 sequential/exception hashes (skipping ~85% standard
+   combinational cells), parses `NETS` in parallel across `fork` workers without regex or `+ ROUTED`
+   geometry scanning (single-pass pipelined for `.def.gz`), and prunes via 1 reverse BFS from SRAMs.
 """
 from __future__ import annotations
 
@@ -65,11 +68,21 @@ from .models import (
 CHUNK_BYTES = 16 * 1024 * 1024  # 16 MiB streaming chunks
 COMP_BLOCK_BYTES = 8 * 1024 * 1024  # 8 MiB semicolon-aligned component blocks
 PARALLEL_DEF_MIN_BYTES = 32 * 1024 * 1024  # Use fork workers for >= 32 MiB uncompressed DEF
+PARALLEL_NETS_MIN_BYTES = 8 * 1024 * 1024  # Use fork workers for >= 8 MiB NETS MBIST extraction
+MBIST_STREAM_BLOCK_BYTES = 4 * 1024 * 1024  # 4 MiB NETS chunks for .def.gz pipelined fork pool
 MODULE_TILE_GRID = 64  # 64x64 absolute area occupancy grid per std-cell hierarchy module
 MODULE_TILE_COUNT = MODULE_TILE_GRID * MODULE_TILE_GRID
 MAX_MOD_SAMPLES = 1200  # Keep 100% of cells for <= 1,200-cell modules; uniform reservoir for larger modules
 MBIST_MAX_FANOUT_DEPTH = 32  # Max combinational hop depth from Tessent MBIST controller outputs to SRAM pins
 MBIST_MAX_INTERMEDIATE_FANOUT = 512  # Guard against chip-wide global nets on non-controller intermediate cells
+
+if sys.hash_info.width >= 64:
+    _inst_hash = hash
+else:
+    import hashlib as _hashlib
+
+    def _inst_hash(b: bytes) -> int:  # type: ignore[misc]
+        return int.from_bytes(_hashlib.blake2b(b, digest_size=8).digest(), "little", signed=True)
 
 _COMMENT_B_RE = re.compile(rb"#[^\n]*")
 _COMP_PLACE_B_RE = re.compile(rb"\+\s*(FIXED|PLACED|COVER)\s*\(\s*([+-]?\d+)\s+([+-]?\d+)\s*\)\s*(\S+)", re.IGNORECASE)
@@ -598,14 +611,133 @@ def _extract_lef_macro_polygon(
     return None
 
 
+def _find_lef_pin_end(data: bytes, raw_pname: bytes, start: int, limit: int) -> tuple[int, int] | None:
+    """Locate token-bounded `END <pin>` inside a LEF MACRO body (skips huge PORT/RECT geometry in C)."""
+    end_tok = b"END " + raw_pname
+    tok_len = len(end_tok)
+    search_from = start
+    while search_from < limit:
+        ep = data.find(end_tok, search_from, limit)
+        if ep < 0:
+            break
+        lead_ok = ep == start or data[ep - 1] in (32, 9, 10, 13)
+        after_idx = ep + tok_len
+        trail_ok = after_idx >= limit or data[after_idx] in (32, 9, 10, 13, 59)
+        if lead_ok and trail_ok:
+            return ep, after_idx
+        search_from = ep + tok_len
+    return None
+
+
 def _extract_lef_pin_info(
     data: bytes,
     body_start: int,
     end_pos: int,
-) -> tuple[tuple[str, ...], bool, bool]:
-    """Extract `(output_pins, is_sequential, has_signal_pins)` from `PIN` blocks in a LEF `MACRO`."""
-    if data.find(b"PIN", body_start, end_pos) < 0 and data.find(b"pin", body_start, end_pos) < 0:
-        return (), False, False
+) -> tuple[tuple[str, ...], tuple[str, ...], bool, bool]:
+    """Extract `(output_pins, input_pins, is_sequential, has_signal_pins)` from `PIN` blocks in a LEF `MACRO`."""
+    first_pin = data.find(b"PIN ", body_start, end_pos)
+    use_regex_fallback = False
+    if first_pin < 0:
+        if (
+            data.find(b"PIN\t", body_start, end_pos) < 0
+            and data.find(b"pin ", body_start, end_pos) < 0
+            and data.find(b"pin\t", body_start, end_pos) < 0
+            and data.find(b"Pin ", body_start, end_pos) < 0
+        ):
+            return (), (), False, False
+        use_regex_fallback = True
+
+    output_pins: list[str] = []
+    seen_out: set[str] = set()
+    input_pins: list[str] = []
+    seen_in: set[str] = set()
+    has_signal_pins = False
+    has_clk = False
+    has_d = False
+    has_g = False
+    has_q_out = False
+
+    def _consume_pin(raw_pname: bytes, p_start: int, p_end: int) -> None:
+        nonlocal has_signal_pins, has_clk, has_d, has_g, has_q_out
+        probe_end = min(p_end, p_start + 1024)
+        port_pos = data.find(b"PORT", p_start, probe_end)
+        if port_pos > p_start:
+            probe_end = port_pos
+        um = (
+            _LEF_PIN_USE_B_RE.search(data, p_start, probe_end)
+            if (data.find(b"USE", p_start, probe_end) >= 0 or data.find(b"use", p_start, probe_end) >= 0)
+            else None
+        )
+        use_up = um.group(1).upper() if um else b""
+        if use_up in (b"POWER", b"GROUND"):
+            return
+
+        dm = _LEF_PIN_DIR_B_RE.search(data, p_start, probe_end)
+        if dm is None and probe_end < p_end:
+            dm = _LEF_PIN_DIR_B_RE.search(data, probe_end, p_end)
+            if um is None and (data.find(b"USE", probe_end, p_end) >= 0 or data.find(b"use", probe_end, p_end) >= 0):
+                um = _LEF_PIN_USE_B_RE.search(data, probe_end, p_end)
+                use_up = um.group(1).upper() if um else b""
+                if use_up in (b"POWER", b"GROUND"):
+                    return
+
+        dir_up = dm.group(1).upper() if dm else b""
+        if dir_up in (b"INPUT", b"OUTPUT", b"INOUT", b"FEEDTHRU"):
+            has_signal_pins = True
+
+        pname_clean = raw_pname.replace(b"\\", b"") if b"\\" in raw_pname else raw_pname
+        p_up = pname_clean.upper()
+        p_str = pname_clean.decode("utf-8", "replace")
+        if dir_up == b"OUTPUT":
+            if p_str not in seen_out:
+                seen_out.add(p_str)
+                output_pins.append(p_str)
+            if p_up in (b"Q", b"QN", b"QB", b"Q_N"):
+                has_q_out = True
+        else:
+            if dir_up in (b"INPUT", b"INOUT", b"FEEDTHRU") or not dir_up:
+                if p_str not in seen_in:
+                    seen_in.add(p_str)
+                    input_pins.append(p_str)
+            if dir_up == b"INPUT" or not dir_up:
+                if use_up == b"CLOCK" or p_up in _SEQ_CLK_PINS_B:
+                    has_clk = True
+                elif p_up in (b"D", b"D0", b"DI"):
+                    has_d = True
+                elif p_up in (b"G", b"GN", b"GATE"):
+                    has_g = True
+
+    if not use_regex_fallback:
+        p = first_pin
+        while p >= 0 and p < end_pos:
+            ls = data.rfind(b"\n", body_start, p)
+            line_start = (ls + 1) if ls >= 0 else body_start
+            if not all(ch in (32, 9) for ch in data[line_start:p]):
+                p = data.find(b"PIN ", p + 4, end_pos)
+                continue
+            ns = p + 4
+            while ns < end_pos and data[ns] in (32, 9):
+                ns += 1
+            ne = ns
+            while ne < end_pos and data[ne] not in (32, 9, 10, 13, 59):
+                ne += 1
+            if ne <= ns:
+                p = data.find(b"PIN ", ne, end_pos)
+                continue
+            raw_pname = data[ns:ne]
+            pin_end_hit = _find_lef_pin_end(data, raw_pname, ne, end_pos)
+            if pin_end_hit is not None:
+                p_end, next_from = pin_end_hit
+            else:
+                # Non-standard `END  <pin>` / `end <pin>`: bound by next `PIN ` or macro end
+                nxt = data.find(b"PIN ", ne, end_pos)
+                p_end = nxt if nxt >= 0 else end_pos
+                next_from = p_end
+            _consume_pin(raw_pname, ne, p_end)
+            p = data.find(b"PIN ", next_from, end_pos)
+
+        is_seq = has_clk or (has_d and has_g and has_q_out)
+        return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins
 
     scan_end = end_pos
     obs_m = _LEF_OBS_START_B_RE.search(data, body_start, end_pos)
@@ -618,57 +750,17 @@ def _extract_lef_pin_info(
 
     matches = list(_LEF_PIN_START_B_RE.finditer(data, body_start, scan_end))
     if not matches:
-        return (), False, False
+        return (), (), False, False
 
-    output_pins: list[str] = []
-    seen_out: set[str] = set()
-    has_signal_pins = False
-    has_clk = False
-    has_d = False
-    has_g = False
-    has_q_out = False
     n_matches = len(matches)
-
     for idx, pm in enumerate(matches):
         raw_pname = pm.group(1)
-        pname_clean = raw_pname.replace(b"\\", b"") if b"\\" in raw_pname else raw_pname
         p_start = pm.end()
         p_end = matches[idx + 1].start() if idx + 1 < n_matches else scan_end
-        probe_end = min(p_end, p_start + 1024)
-
-        dm = _LEF_PIN_DIR_B_RE.search(data, p_start, probe_end)
-        um = _LEF_PIN_USE_B_RE.search(data, p_start, probe_end)
-        if dm is None and probe_end < p_end:
-            dm = _LEF_PIN_DIR_B_RE.search(data, probe_end, p_end)
-            if um is None:
-                um = _LEF_PIN_USE_B_RE.search(data, probe_end, p_end)
-
-        use_up = um.group(1).upper() if um else b""
-        if use_up in (b"POWER", b"GROUND"):
-            continue
-
-        dir_up = dm.group(1).upper() if dm else b""
-        if dir_up in (b"INPUT", b"OUTPUT", b"INOUT", b"FEEDTHRU"):
-            has_signal_pins = True
-
-        p_up = pname_clean.upper()
-        if dir_up == b"OUTPUT":
-            p_str = pname_clean.decode("utf-8", "replace")
-            if p_str not in seen_out:
-                seen_out.add(p_str)
-                output_pins.append(p_str)
-            if p_up in (b"Q", b"QN", b"QB", b"Q_N"):
-                has_q_out = True
-        elif dir_up == b"INPUT" or not dir_up:
-            if use_up == b"CLOCK" or p_up in _SEQ_CLK_PINS_B:
-                has_clk = True
-            elif p_up in (b"D", b"D0", b"DI"):
-                has_d = True
-            elif p_up in (b"G", b"GN", b"GATE"):
-                has_g = True
+        _consume_pin(raw_pname, p_start, p_end)
 
     is_seq = has_clk or (has_d and has_g and has_q_out)
-    return tuple(output_pins), is_seq, has_signal_pins
+    return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins
 
 
 def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
@@ -737,7 +829,7 @@ def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
                             has_explicit_origin=om is not None,
                         )
 
-                    out_pins, is_seq, has_sig_pins = _extract_lef_pin_info(data, body_start, end_pos)
+                    out_pins, in_pins, is_seq, has_sig_pins = _extract_lef_pin_info(data, body_start, end_pos)
 
                     entry: dict[str, Any] = {
                         "class": mclass,
@@ -751,6 +843,7 @@ def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
                         entry["has_pins"] = True
                         if out_pins:
                             entry["output_pins"] = out_pins
+                        entry["input_pins"] = in_pins
                     if is_seq:
                         entry["is_sequential"] = True
                     macros[name_b.decode("utf-8", "replace")] = entry
@@ -1079,6 +1172,153 @@ def _classify_cell_with_fallback(
     return default_cell_classifier.classify_cell_master(master, lef_info, scope_kind=scope_kind)
 
 
+class _MbistMasterIndex:
+    """Immutable LEF pin-direction & sequential lookup shared read-only across Pass 1 and NETS fork workers.
+
+    `mcode` encoding per std-cell master:
+      0              -> standard combinational cell (matches universal output/input pin sets; zero per-cell storage)
+      1              -> standard sequential cell (store 64-bit hash in `seq_hashes` only)
+      ((pid+1)<<1)|s -> exceptional master whose pins conflict with universal sets (store hash + `pid`, plus seq if `s`)
+    """
+
+    __slots__ = (
+        "profiles",
+        "univ_out_upper",
+        "univ_in_upper",
+        "default_in_univ",
+        "clean_master_codes",
+        "clean_macro_pids",
+    )
+
+    def __init__(
+        self,
+        profiles: tuple[frozenset[bytes], ...],
+        univ_out_upper: frozenset[bytes],
+        univ_in_upper: frozenset[bytes],
+        default_in_univ: bool,
+        clean_master_codes: dict[str, int],
+        clean_macro_pids: dict[str, int],
+    ) -> None:
+        self.profiles = profiles
+        self.univ_out_upper = univ_out_upper
+        self.univ_in_upper = univ_in_upper
+        self.default_in_univ = default_in_univ
+        self.clean_master_codes = clean_master_codes
+        self.clean_macro_pids = clean_macro_pids
+
+    def classify_master_bytes(self, master_b: bytes) -> int:
+        raw_m = master_b.decode("utf-8", "replace")
+        clean_m = master_b.replace(b"\\", b"").decode("utf-8", "replace") if b"\\" in master_b else raw_m
+        hit = self.clean_master_codes.get(clean_m)
+        if hit is not None:
+            return hit
+        if raw_m != clean_m:
+            hit = self.clean_master_codes.get(raw_m)
+            if hit is not None:
+                return hit
+        is_seq = 1 if _SEQ_MASTER_RE.search(clean_m) else 0
+        if self.default_in_univ:
+            return is_seq
+        return 2 | is_seq  # pid = 0 fallback profile
+
+    def macro_pid(self, master_str: str) -> int:
+        return self.clean_macro_pids.get(master_str, 0)
+
+
+def _build_mbist_master_index(
+    lef_macros: dict[str, dict[str, Any]],
+    master_seed: dict[bytes, tuple[float, float, float, int] | MacroClassification | Literal[False]],
+) -> _MbistMasterIndex:
+    """Build universal combinational/sequential output pin sets and enrich std-cell `master_seed` entries."""
+    profiles_list: list[frozenset[bytes]] = [_DEFAULT_OUT_PINS_B]
+    profile_map: dict[frozenset[bytes], int] = {_DEFAULT_OUT_PINS_B: 0}
+
+    def _get_pid(out_pins: frozenset[bytes]) -> int:
+        pid = profile_map.get(out_pins)
+        if pid is None:
+            pid = len(profiles_list)
+            profiles_list.append(out_pins)
+            profile_map[out_pins] = pid
+        return pid
+
+    # Pass A: collect union of output and input pin names across non-macro, non-excluded LEF masters
+    all_std_outs: set[bytes] = set()
+    all_std_ins: set[bytes] = set()
+    parsed_std: list[tuple[str, bytes, frozenset[bytes] | None, frozenset[bytes] | None, bool, bool]] = []
+    clean_macro_pids: dict[str, int] = {}
+
+    for master, info in lef_macros.items():
+        mb = master.encode("utf-8")
+        seed_val = master_seed.get(mb)
+        raw_outs = info.get("output_pins")
+        has_pins = bool(info.get("has_pins"))
+        if raw_outs:
+            out_set: frozenset[bytes] | None = frozenset(str(p).upper().encode("utf-8") for p in raw_outs)
+            pid = _get_pid(out_set)
+        elif has_pins:
+            out_set = frozenset()
+            pid = _get_pid(out_set)
+        else:
+            out_set = None
+            pid = 0
+        clean_macro_pids[master] = pid
+
+        if seed_val is False or isinstance(seed_val, MacroClassification):
+            continue
+
+        is_seq = bool(info.get("is_sequential")) or bool(_SEQ_MASTER_RE.search(master))
+        has_in_field = "input_pins" in info
+        if has_pins and has_in_field:
+            in_set: frozenset[bytes] | None = frozenset(str(p).upper().encode("utf-8") for p in info["input_pins"])
+        else:
+            in_set = None
+
+        has_bracket = False
+        if out_set is not None and any(b"[" in p for p in out_set):
+            has_bracket = True
+        if in_set is not None and any(b"[" in p for p in in_set):
+            has_bracket = True
+
+        if not has_bracket:
+            if out_set is not None:
+                all_std_outs.update(out_set)
+            if in_set is not None:
+                all_std_ins.update(in_set)
+
+        parsed_std.append((master, mb, out_set, in_set, is_seq, has_bracket))
+
+    univ_out_upper = frozenset((all_std_outs | _DEFAULT_OUT_PINS_B) - all_std_ins)
+    univ_in_upper = frozenset(all_std_ins - univ_out_upper)
+    default_in_univ = _DEFAULT_OUT_PINS_B <= univ_out_upper
+
+    # Pass B: assign compact `mcode` per std-cell master and patch `master_seed` tuples in place
+    clean_master_codes: dict[str, int] = {}
+    for master, mb, out_set, in_set, is_seq, has_bracket in parsed_std:
+        seq_bit = 1 if is_seq else 0
+        pid = clean_macro_pids[master]
+        if out_set is None:
+            # No LEF PIN block -> fallback to _DEFAULT_OUT_PINS_B (pid == 0)
+            mcode = seq_bit if default_in_univ else (2 | seq_bit)
+        elif not has_bracket and in_set is not None and (out_set <= univ_out_upper) and univ_out_upper.isdisjoint(in_set):
+            # Matches universal pin sets cleanly -> zero per-instance profile storage
+            mcode = seq_bit
+        else:
+            mcode = ((pid + 1) << 1) | seq_bit
+        clean_master_codes[master] = mcode
+        seed_val = master_seed.get(mb)
+        if isinstance(seed_val, tuple):
+            master_seed[mb] = (seed_val[0], seed_val[1], seed_val[2], mcode)
+
+    return _MbistMasterIndex(
+        profiles=tuple(profiles_list),
+        univ_out_upper=univ_out_upper,
+        univ_in_upper=univ_in_upper,
+        default_in_univ=default_in_univ,
+        clean_master_codes=clean_master_codes,
+        clean_macro_pids=clean_macro_pids,
+    )
+
+
 def _build_master_seed(
     lef_macros: dict[str, dict[str, Any]],
     scope_kind: str,
@@ -1086,9 +1326,9 @@ def _build_master_seed(
     default_classifier: DefaultMacroClassifier,
     cell_classifier: FloorplanCellClassifier | None,
     default_cell_classifier: DefaultCellClassifier,
-) -> dict[bytes, tuple[float, float, float] | MacroClassification | Literal[False]]:
-    """Pre-classify all LEF masters once into (w_um, h_um, area_um2), MacroClassification, or False (ignored)."""
-    seed: dict[bytes, tuple[float, float, float] | MacroClassification | Literal[False]] = {}
+) -> dict[bytes, tuple[float, float, float, int] | MacroClassification | Literal[False]]:
+    """Pre-classify all LEF masters once into (w_um, h_um, area_um2, mbist_code), MacroClassification, or False (ignored)."""
+    seed: dict[bytes, tuple[float, float, float, int] | MacroClassification | Literal[False]] = {}
     for master, info in lef_macros.items():
         mb = master.encode("utf-8")
         res = _classify_master_with_fallback(
@@ -1126,14 +1366,14 @@ def _build_master_seed(
             else:
                 cw = float(cres.width_um or w)
                 ch = float(cres.height_um or h)
-                seed[mb] = (cw, ch, cw * ch)
+                seed[mb] = (cw, ch, cw * ch, 0)
     return seed
 
 
 def _process_components_block(
     block: bytes,
     *,
-    master_cache: dict[bytes, tuple[float, float, float] | MacroClassification | Literal[False]],
+    master_cache: dict[bytes, tuple[float, float, float, int] | MacroClassification | Literal[False]],
     lef_macros: dict[str, dict[str, Any]],
     classifier: FloorplanMacroClassifier | None,
     default_classifier: DefaultMacroClassifier,
@@ -1165,6 +1405,10 @@ def _process_components_block(
     cell_hier_depth: int = 2,
     mbist_ctrl_re: re.Pattern[bytes] | None = None,
     controller_cells_out: dict[bytes, tuple[str, str]] | None = None,
+    mbist_index: _MbistMasterIndex | None = None,
+    mbist_seq_hashes_out: array | None = None,
+    mbist_exc_hashes_out: array | None = None,
+    mbist_exc_pids_out: array | None = None,
 ) -> tuple[int, float, int]:
     """Ultra-fast zero-regex bytes parser for a semicolon-aligned COMPONENTS block.
 
@@ -1179,10 +1423,17 @@ def _process_components_block(
     std_area = 0.0
     ignored_count = 0
     grid_m1 = grid_size - 1
+    check_mbist_ctrl = (
+        mbist_ctrl_re is not None
+        and controller_cells_out is not None
+        and (b"tessent_mbist" in block or b"TESSENT_MBIST" in block)
+    )
+    collect_mbist_state = mbist_seq_hashes_out is not None
+    ihash = _inst_hash
 
     for st in block.split(b";"):
         st_s = st.lstrip()
-        if len(st_s) < 10 or st_s[0] != 45 or st_s[1] > 32:  # Must start with '- '
+        if len(st_s) < 5 or st_s[0] != 45 or st_s[1] > 32:  # Must start with '- '
             continue
         head = st_s[2:].split(None, 2)
         if len(head) < 2:
@@ -1190,19 +1441,34 @@ def _process_components_block(
         raw_inst_b = head[0]
         master_b = head[1]
         if len(head) < 3:
-            if (
-                mbist_ctrl_re is not None
-                and controller_cells_out is not None
-                and (b"tessent_mbist" in raw_inst_b or b"TESSENT_MBIST" in raw_inst_b)
-                and master_cache.get(master_b) is not False
-            ):
-                clean_inst_b = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
-                cm_bist = mbist_ctrl_re.match(clean_inst_b)
-                if cm_bist is not None:
-                    controller_cells_out[clean_inst_b] = (
-                        cm_bist.group(1).decode("utf-8", "replace"),
-                        cm_bist.group(2).decode("ascii", "replace"),
-                    )
+            if check_mbist_ctrl or collect_mbist_state:
+                u_info = master_cache.get(master_b)
+                if u_info is not False:
+                    clean_inst_b: bytes | None = None
+                    if check_mbist_ctrl and (b"tessent_mbist" in raw_inst_b or b"TESSENT_MBIST" in raw_inst_b):
+                        clean_inst_b = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
+                        cm_bist = mbist_ctrl_re.match(clean_inst_b)  # type: ignore[union-attr]
+                        if cm_bist is not None:
+                            controller_cells_out[clean_inst_b] = (  # type: ignore[index]
+                                cm_bist.group(1).decode("utf-8", "replace"),
+                                cm_bist.group(2).decode("ascii", "replace"),
+                            )
+                    if collect_mbist_state:
+                        if isinstance(u_info, tuple):
+                            u_mcode = u_info[3]
+                        elif u_info is None and mbist_index is not None:
+                            u_mcode = mbist_index.classify_master_bytes(master_b)
+                        else:
+                            u_mcode = 0
+                        if u_mcode:
+                            if clean_inst_b is None:
+                                clean_inst_b = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
+                            ih = ihash(clean_inst_b)
+                            if u_mcode & 1:
+                                mbist_seq_hashes_out.append(ih)  # type: ignore[union-attr]
+                            if u_mcode >= 2:
+                                mbist_exc_hashes_out.append(ih)  # type: ignore[union-attr]
+                                mbist_exc_pids_out.append((u_mcode >> 1) - 1)  # type: ignore[union-attr]
             continue
         rest_b = head[2]
 
@@ -1244,23 +1510,24 @@ def _process_components_block(
                 else:
                     sw = float(cres.width_um or (lef_info.get("width") if lef_info else 0.0) or 0.5)
                     sh = float(cres.height_um or (lef_info.get("height") if lef_info else 0.0) or 0.5)
-                    info = (sw, sh, sw * sh)
+                    mcode = mbist_index.classify_master_bytes(master_b) if mbist_index is not None else 0
+                    info = (sw, sh, sw * sh, mcode)
             master_cache[master_b] = info
 
         if info is False and not has_bist and not has_exact_macros:
             ignored_count += 1
             continue
 
+        clean_inst_cached: bytes | None = None
         if (
-            mbist_ctrl_re is not None
-            and controller_cells_out is not None
+            check_mbist_ctrl
             and info is not False
             and (b"tessent_mbist" in raw_inst_b or b"TESSENT_MBIST" in raw_inst_b)
         ):
-            clean_inst_b = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
-            cm_bist = mbist_ctrl_re.match(clean_inst_b)
+            clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
+            cm_bist = mbist_ctrl_re.match(clean_inst_cached)  # type: ignore[union-attr]
             if cm_bist is not None:
-                controller_cells_out[clean_inst_b] = (
+                controller_cells_out[clean_inst_cached] = (  # type: ignore[index]
                     cm_bist.group(1).decode("utf-8", "replace"),
                     cm_bist.group(2).decode("ascii", "replace"),
                 )
@@ -1270,13 +1537,17 @@ def _process_components_block(
         if has_bist:
             bist_entry = bist_b_lookup.get(raw_inst_b)
             if bist_entry is None and b"\\" in raw_inst_b:
-                bist_entry = bist_b_lookup.get(raw_inst_b.replace(b"\\", b""))
+                if clean_inst_cached is None:
+                    clean_inst_cached = raw_inst_b.replace(b"\\", b"")
+                bist_entry = bist_b_lookup.get(clean_inst_cached)
 
         exact_hit = False
         if has_exact_macros:
             exact_hit = raw_inst_b in exact_macro_b_set
             if not exact_hit and b"\\" in raw_inst_b:
-                exact_hit = raw_inst_b.replace(b"\\", b"") in exact_macro_b_set
+                if clean_inst_cached is None:
+                    clean_inst_cached = raw_inst_b.replace(b"\\", b"")
+                exact_hit = clean_inst_cached in exact_macro_b_set
 
         is_macro = isinstance(info, MacroClassification) or (bist_entry is not None) or exact_hit
 
@@ -1284,6 +1555,16 @@ def _process_components_block(
             if info is False:
                 ignored_count += 1
                 continue
+            c_w_um, c_h_um, c_area, c_mcode = info  # type: ignore[misc]
+            if c_mcode and collect_mbist_state:
+                if clean_inst_cached is None:
+                    clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
+                ih = ihash(clean_inst_cached)
+                if c_mcode & 1:
+                    mbist_seq_hashes_out.append(ih)  # type: ignore[union-attr]
+                if c_mcode >= 2:
+                    mbist_exc_hashes_out.append(ih)  # type: ignore[union-attr]
+                    mbist_exc_pids_out.append((c_mcode >> 1) - 1)  # type: ignore[union-attr]
             if has_ignored_inst_prefixes:
                 if raw_inst_b.startswith(ignored_inst_prefixes_b) or (
                     b"\\" in raw_inst_b and raw_inst_b.replace(b"\\", b"").startswith(ignored_inst_prefixes_b)
@@ -1332,7 +1613,6 @@ def _process_components_block(
                         elif c0 in (70, 102) and len(tail) >= 2 and tail[1] in (69, 87, 101, 119):
                             orient_rot = True
 
-            c_w_um, c_h_um, c_area = info  # type: ignore[misc]
             std_count += 1
             std_area += c_area
 
@@ -1528,6 +1808,9 @@ def _fork_parse_range(
     dict[bytes, _FastModAcc],
     _CellPackCollector | None,
     dict[bytes, tuple[str, str]],
+    array | None,
+    array | None,
+    array | None,
     int,
     float,
     int,
@@ -1563,12 +1846,16 @@ def _fork_parse_range(
     pos_quantum: int = ctx["pos_quantum"]
     cell_hier_depth: int = ctx["cell_hier_depth"]
     mbist_ctrl_re: re.Pattern[bytes] | None = ctx["mbist_ctrl_re"]
+    mbist_index: _MbistMasterIndex | None = ctx["mbist_index"]
 
     macros_part: list[MacroBox] = []
     density_part = [0.0] * (grid_size * grid_size)
     mod_accs_part: dict[bytes, _FastModAcc] = {}
     cp_collector = _CellPackCollector() if include_cell_pack else None
     controller_cells_part: dict[bytes, tuple[str, str]] = {}
+    seq_hashes_part: array | None = array("q") if mbist_index is not None else None
+    exc_hashes_part: array | None = array("q") if mbist_index is not None else None
+    exc_pids_part: array | None = array("I") if mbist_index is not None else None
     total_cnt = 0
     total_area = 0.0
     total_ignored = 0
@@ -1624,6 +1911,10 @@ def _fork_parse_range(
                 cell_hier_depth=cell_hier_depth,
                 mbist_ctrl_re=mbist_ctrl_re,
                 controller_cells_out=controller_cells_part,
+                mbist_index=mbist_index,
+                mbist_seq_hashes_out=seq_hashes_part,
+                mbist_exc_hashes_out=exc_hashes_part,
+                mbist_exc_pids_out=exc_pids_part,
             )
             total_cnt += c
             total_area += a
@@ -1664,6 +1955,10 @@ def _fork_parse_range(
             cell_hier_depth=cell_hier_depth,
             mbist_ctrl_re=mbist_ctrl_re,
             controller_cells_out=controller_cells_part,
+            mbist_index=mbist_index,
+            mbist_seq_hashes_out=seq_hashes_part,
+            mbist_exc_hashes_out=exc_hashes_part,
+            mbist_exc_pids_out=exc_pids_part,
         )
         total_cnt += c
         total_area += a
@@ -1675,6 +1970,9 @@ def _fork_parse_range(
         mod_accs_part,
         cp_collector,
         controller_cells_part,
+        seq_hashes_part,
+        exc_hashes_part,
+        exc_pids_part,
         total_cnt,
         total_area,
         total_ignored,
@@ -1835,20 +2133,17 @@ def _find_end_nets(buf: bytes, start: int) -> re.Match[bytes] | None:
     blen = len(buf)
     search_from = start
     while search_from < blen:
-        ep = buf.find(b"END NETS", search_from)
+        ep = buf.find(b"NETS", search_from)
         if ep < 0:
             break
-        em = _END_NETS_B_RE.search(buf, max(start, ep - 16), min(blen, ep + 32))
+        ls = buf.rfind(b"\n", start, ep)
+        line_start = (ls + 1) if ls >= 0 else start
+        em = _END_NETS_B_RE.search(buf, line_start, min(blen, ep + 8))
         if em is not None:
             return em
-        search_from = ep + 8
-    if (
-        buf.find(b"END  ", start) >= 0
-        or buf.find(b"END\t", start) >= 0
-        or buf.find(b"end ", start) >= 0
-        or buf.find(b"end\t", start) >= 0
-        or buf.find(b"End ", start) >= 0
-        or buf.find(b"End\t", start) >= 0
+        search_from = ep + 4
+    if buf.find(b"end nets", start) >= 0 or (
+        blen - start <= 131072 and (buf.find(b"nets", start) >= 0 or buf.find(b"Nets", start) >= 0)
     ):
         return _END_NETS_B_RE.search(buf, start)
     return None
@@ -1899,408 +2194,603 @@ def _resolve_mbist_group_names(
     return result
 
 
-def _extract_tessent_bist_from_def(
+_NETS_FORK_CTX: dict[str, Any] = {}
+
+
+def _skip_net_use_tail(
+    block: bytes,
+    conn_end: int,
+    semi: int,
+    has_upper_use: bool,
+    has_lower_use: bool,
+) -> bool:
+    """Return True if DEF NET property tail declares `+ USE CLOCK|POWER|GROUND|RESET|ANALOG` (O(1) fast path for `+ USE SIGNAL`)."""
+    find = block.find
+    # O(1) fast accept for the ~99% of nets whose `+ USE SIGNAL` appears at the very end or start of properties
+    tail_probe_start = semi - 32
+    if tail_probe_start < conn_end:
+        tail_probe_start = conn_end
+    if find(b"+ USE SIGNAL", tail_probe_start, semi) >= 0:
+        return False
+    head_probe_end = conn_end + 32
+    if head_probe_end > semi:
+        head_probe_end = semi
+    if find(b"+ USE SIGNAL", conn_end, head_probe_end) >= 0:
+        return False
+    if (has_upper_use and find(b"USE", conn_end, semi) >= 0) or (has_lower_use and find(b"use", conn_end, semi) >= 0):
+        return _NET_SKIP_USE_B_RE.search(block, conn_end, semi) is not None
+    return False
+
+
+def _parse_nets_block_fast(
+    block: bytes,
+    ctx: dict[str, Any],
+    edge_src: array,
+    edge_dst: array,
+    sram_edges: list[tuple[int, int, bytes]],
+) -> None:
+    """Zero-regex, routing-skipping DEF `NETS` block parser emitting compact 64-bit hash edges."""
+    if b"#" in block:
+        block = _COMMENT_B_RE.sub(b"", block)
+
+    profiles: tuple[frozenset[bytes], ...] = ctx["profiles"]
+    uout_upper: frozenset[bytes] = ctx["univ_out_upper"]
+    uin_upper: frozenset[bytes] = ctx["univ_in_upper"]
+    default_in_univ: bool = ctx["default_in_univ"]
+    ncnc: set[int] = ctx["non_comb_non_ctrl"]
+    ctrl_hashes: set[int] = ctx["ctrl_hashes"]
+    nssl: set[int] = ctx["non_sram_stop_load"]
+    sram_get = ctx["sram_hash_to_idx"].get
+    spec_get = ctx["special_profile"].get
+    max_fanout = MBIST_MAX_INTERMEDIATE_FANOUT
+    def_outs = _DEFAULT_OUT_PINS_B
+    ihash = _inst_hash
+    es_app = edge_src.append
+    ed_app = edge_dst.append
+    se_app = sram_edges.append
+
+    has_upper_use = b"USE" in block
+    has_lower_use = b"use" in block
+    has_any_use = has_upper_use or has_lower_use
+
+    def _is_out_slow(pin_b: bytes, sp_pid: int | None) -> bool:
+        pin_clean = pin_b.replace(b"\\", b"") if b"\\" in pin_b else pin_b
+        pin_up = pin_clean.upper()
+        if sp_pid is None:
+            if pin_up in uout_upper:
+                return True
+            if default_in_univ and b"[" in pin_up:
+                bkt = pin_up.find(b"[")
+                if bkt > 0:
+                    return pin_up[:bkt] in def_outs
+            return False
+        if sp_pid == 0:
+            bkt = pin_up.find(b"[")
+            base_p = pin_up[:bkt] if bkt > 0 else pin_up
+            return base_p in def_outs
+        return pin_up in profiles[sp_pid]
+
+    def _emit_general_pairs(
+        pairs: list[tuple[bytes, bytes]],
+        conn_end: int,
+        semi: int,
+    ) -> None:
+        drivers: list[int] = []
+        valid_loads: list[tuple[int, bytes]] = []
+        total_loads = 0
+        for raw_inst, raw_pin in pairs:
+            inst_b = raw_inst.replace(b"\\", b"") if b"\\" in raw_inst else raw_inst
+            if inst_b == b"PIN":
+                continue
+            ih = ihash(inst_b)
+            sp = spec_get(ih)
+            if sp is None:
+                if raw_pin in uout_upper:
+                    is_out = True
+                elif raw_pin in uin_upper:
+                    is_out = False
+                else:
+                    is_out = _is_out_slow(raw_pin, None)
+            else:
+                is_out = _is_out_slow(raw_pin, sp)
+            if is_out:
+                if ih not in ncnc:
+                    drivers.append(ih)
+            else:
+                total_loads += 1
+                if ih not in nssl:
+                    valid_loads.append((ih, raw_pin))
+        if not drivers or not valid_loads:
+            return
+        if total_loads > max_fanout:
+            drivers = [dh for dh in drivers if dh in ctrl_hashes]
+            if not drivers:
+                return
+        if has_any_use and conn_end < semi and _skip_net_use_tail(block, conn_end, semi, has_upper_use, has_lower_use):
+            return
+        s_loads: list[tuple[int, bytes]] = []
+        c_loads: list[int] = []
+        for lh, lpin in valid_loads:
+            s_idx = sram_get(lh)
+            if s_idx is not None:
+                pin_up = lpin.replace(b"\\", b"").upper() if b"\\" in lpin else lpin.upper()
+                s_loads.append((s_idx, pin_up))
+            else:
+                c_loads.append(lh)
+        for dh in drivers:
+            for s_idx, pin_up in s_loads:
+                se_app((dh, s_idx, pin_up))
+            for lh in c_loads:
+                if lh != dh:
+                    es_app(dh)
+                    ed_app(lh)
+
+    blen = len(block)
+    pos = 0
+    find = block.find
+    while pos < blen:
+        semi = find(b";", pos)
+        if semi < 0:
+            break
+        dash = find(b"-", pos, semi)
+        next_pos = semi + 1
+        if dash < 0 or dash + 4 >= semi or block[dash + 1] > 32 or (dash > pos and block[dash - 1] > 32):
+            pos = next_pos
+            continue
+
+        # Fast O(1) MUSTJOIN check (only slice if first byte after '- ' is M/m or whitespace)
+        b_after = block[dash + 2]
+        if b_after in (77, 109, 32, 9, 10, 13):
+            head = block[dash + 2 : min(semi, dash + 32)].lstrip()
+            if len(head) >= 8 and head[:8].upper() == b"MUSTJOIN" and (len(head) == 8 or head[8] <= 32):
+                pos = next_pos
+                continue
+
+        # Locate end of pin connections without scanning multi-KB `+ ROUTED` geometry
+        plus = find(b"+", dash + 2, semi)
+        if plus > 0:
+            b1 = block[plus + 1] if plus + 1 < semi else 0
+            b2 = block[plus + 2] if plus + 2 < semi else 0
+            if (
+                block[plus - 1] == 92
+                or b1 in (83, 115)
+                or (b1 in (32, 9, 10, 13) and b2 in (83, 115, 32, 9, 10, 13))
+            ):
+                if block[plus - 1] == 92 or b"SYNTHESIZED" in block[plus : min(semi, plus + 24)].upper():
+                    pm = _NET_PROP_START_B_RE.search(block, dash + 2, semi)
+                    while pm is not None and pm.start() > dash + 2 and block[pm.start() - 1] == 92:
+                        pm = _NET_PROP_START_B_RE.search(block, pm.end(), semi)
+                    conn_end = pm.start() if pm is not None else semi
+                else:
+                    conn_end = plus
+            else:
+                conn_end = plus
+        else:
+            conn_end = semi
+
+        lp = find(b"(", dash + 2, conn_end)
+        while lp > dash + 2 and block[lp - 1] == 92:
+            lp = find(b"(", lp + 1, conn_end)
+        if lp < 0:
+            pos = next_pos
+            continue
+
+        toks = block[lp:conn_end].split()
+        nt = len(toks)
+
+        # === Ultra-fast 2-pin net path (~50-65% of PnR nets; zero list allocations) ===
+        if nt == 8 and toks[0] == b"(" and toks[3] == b")" and toks[4] == b"(" and toks[7] == b")":
+            i0 = toks[1]
+            i1 = toks[5]
+            if i0 != b"PIN" and i1 != b"PIN":
+                if b"\\" in i0:
+                    i0 = i0.replace(b"\\", b"")
+                if b"\\" in i1:
+                    i1 = i1.replace(b"\\", b"")
+                if i0 != b"PIN" and i1 != b"PIN":
+                    h0 = ihash(i0)
+                    h1 = ihash(i1)
+                    p0 = toks[2]
+                    p1 = toks[6]
+                    sp0 = spec_get(h0)
+                    if sp0 is None:
+                        o0 = True if p0 in uout_upper else (False if p0 in uin_upper else _is_out_slow(p0, None))
+                    else:
+                        o0 = _is_out_slow(p0, sp0)
+                    sp1 = spec_get(h1)
+                    if sp1 is None:
+                        o1 = True if p1 in uout_upper else (False if p1 in uin_upper else _is_out_slow(p1, None))
+                    else:
+                        o1 = _is_out_slow(p1, sp1)
+                    if o0 != o1:
+                        if o1:
+                            h0, h1 = h1, h0
+                            p1 = p0
+                        if h0 not in ncnc and h1 not in nssl and h1 != h0:
+                            if not (
+                                has_any_use
+                                and conn_end < semi
+                                and _skip_net_use_tail(block, conn_end, semi, has_upper_use, has_lower_use)
+                            ):
+                                s_idx = sram_get(h1)
+                                if s_idx is not None:
+                                    pin_up = p1.replace(b"\\", b"").upper() if b"\\" in p1 else p1.upper()
+                                    se_app((h0, s_idx, pin_up))
+                                else:
+                                    es_app(h0)
+                                    ed_app(h1)
+            pos = next_pos
+            continue
+
+        # === Fast 3-pin single-driver net path (~15-25% of PnR nets; zero list allocations) ===
+        if (
+            nt == 12
+            and toks[0] == b"("
+            and toks[3] == b")"
+            and toks[4] == b"("
+            and toks[7] == b")"
+            and toks[8] == b"("
+            and toks[11] == b")"
+        ):
+            i0, p0, i1, p1, i2, p2 = toks[1], toks[2], toks[5], toks[6], toks[9], toks[10]
+            if i0 != b"PIN" and i1 != b"PIN" and i2 != b"PIN":
+                if b"\\" in i0:
+                    i0 = i0.replace(b"\\", b"")
+                if b"\\" in i1:
+                    i1 = i1.replace(b"\\", b"")
+                if b"\\" in i2:
+                    i2 = i2.replace(b"\\", b"")
+                if i0 != b"PIN" and i1 != b"PIN" and i2 != b"PIN":
+                    h0 = ihash(i0)
+                    h1 = ihash(i1)
+                    h2 = ihash(i2)
+                    sp0 = spec_get(h0)
+                    o0 = (
+                        (True if p0 in uout_upper else (False if p0 in uin_upper else _is_out_slow(p0, None)))
+                        if sp0 is None
+                        else _is_out_slow(p0, sp0)
+                    )
+                    sp1 = spec_get(h1)
+                    o1 = (
+                        (True if p1 in uout_upper else (False if p1 in uin_upper else _is_out_slow(p1, None)))
+                        if sp1 is None
+                        else _is_out_slow(p1, sp1)
+                    )
+                    sp2 = spec_get(h2)
+                    o2 = (
+                        (True if p2 in uout_upper else (False if p2 in uin_upper else _is_out_slow(p2, None)))
+                        if sp2 is None
+                        else _is_out_slow(p2, sp2)
+                    )
+                    n_out = o0 + o1 + o2
+                    if n_out == 0 or n_out == 3:
+                        pos = next_pos
+                        continue
+                    if n_out == 1:
+                        if o0:
+                            dh, lh1, lp1, lh2, lp2 = h0, h1, p1, h2, p2
+                        elif o1:
+                            dh, lh1, lp1, lh2, lp2 = h1, h0, p0, h2, p2
+                        else:
+                            dh, lh1, lp1, lh2, lp2 = h2, h0, p0, h1, p1
+                        if dh not in ncnc:
+                            ok1 = lh1 not in nssl and lh1 != dh
+                            ok2 = lh2 not in nssl and lh2 != dh
+                            if (ok1 or ok2) and not (
+                                has_any_use
+                                and conn_end < semi
+                                and _skip_net_use_tail(block, conn_end, semi, has_upper_use, has_lower_use)
+                            ):
+                                if ok1:
+                                    si1 = sram_get(lh1)
+                                    if si1 is not None:
+                                        se_app((dh, si1, lp1.replace(b"\\", b"").upper() if b"\\" in lp1 else lp1.upper()))
+                                    else:
+                                        es_app(dh)
+                                        ed_app(lh1)
+                                if ok2:
+                                    si2 = sram_get(lh2)
+                                    if si2 is not None:
+                                        se_app((dh, si2, lp2.replace(b"\\", b"").upper() if b"\\" in lp2 else lp2.upper()))
+                                    else:
+                                        es_app(dh)
+                                        ed_app(lh2)
+                        pos = next_pos
+                        continue
+
+        # === Fast space-separated N-pin net path ===
+        if (nt & 3) == 0 and nt >= 8 and toks[0] == b"(" and toks[3] == b")":
+            ok_fmt = True
+            for k in range(0, nt, 4):
+                if toks[k] != b"(" or toks[k + 3] != b")":
+                    ok_fmt = False
+                    break
+            if ok_fmt:
+                drivers: list[int] = []
+                valid_loads: list[tuple[int, bytes]] = []
+                total_loads = 0
+                for k in range(0, nt, 4):
+                    raw_i = toks[k + 1]
+                    if raw_i == b"PIN":
+                        continue
+                    inst_b = raw_i.replace(b"\\", b"") if b"\\" in raw_i else raw_i
+                    if inst_b == b"PIN":
+                        continue
+                    raw_p = toks[k + 2]
+                    ih = ihash(inst_b)
+                    sp = spec_get(ih)
+                    if sp is None:
+                        is_out = True if raw_p in uout_upper else (False if raw_p in uin_upper else _is_out_slow(raw_p, None))
+                    else:
+                        is_out = _is_out_slow(raw_p, sp)
+                    if is_out:
+                        if ih not in ncnc:
+                            drivers.append(ih)
+                    else:
+                        total_loads += 1
+                        if ih not in nssl:
+                            valid_loads.append((ih, raw_p))
+                if drivers and valid_loads:
+                    if total_loads > max_fanout:
+                        drivers = [dh for dh in drivers if dh in ctrl_hashes]
+                    if drivers and not (
+                        has_any_use
+                        and conn_end < semi
+                        and _skip_net_use_tail(block, conn_end, semi, has_upper_use, has_lower_use)
+                    ):
+                        s_loads: list[tuple[int, bytes]] = []
+                        c_loads: list[int] = []
+                        for lh, lpin in valid_loads:
+                            s_idx = sram_get(lh)
+                            if s_idx is not None:
+                                pin_up = lpin.replace(b"\\", b"").upper() if b"\\" in lpin else lpin.upper()
+                                s_loads.append((s_idx, pin_up))
+                            else:
+                                c_loads.append(lh)
+                        for dh in drivers:
+                            for s_idx, pin_up in s_loads:
+                                se_app((dh, s_idx, pin_up))
+                            for lh in c_loads:
+                                if lh != dh:
+                                    es_app(dh)
+                                    ed_app(lh)
+                pos = next_pos
+                continue
+
+        # === Exact regex fallback for non-spaced `(inst pin)` or `+ SYNTHESIZED` ===
+        conns = _NET_PIN_CONN_B_RE.findall(block[lp:conn_end])
+        if len(conns) >= 2:
+            _emit_general_pairs(conns, conn_end, semi)
+        pos = next_pos
+
+
+def _fork_parse_nets_range(args: tuple[int, int]) -> tuple[array, array, list[tuple[int, int, bytes]]]:
+    start_off, end_off = args
+    ctx = _NETS_FORK_CTX
+    def_path: Path = ctx["def_path"]
+    edge_src = array("q")
+    edge_dst = array("q")
+    sram_edges: list[tuple[int, int, bytes]] = []
+    rem = b""
+    pos = start_off
+    with def_path.open("rb") as f:
+        f.seek(start_off)
+        while pos < end_off:
+            chunk = f.read(min(COMP_BLOCK_BYTES, end_off - pos))
+            if not chunk:
+                break
+            pos += len(chunk)
+            buf = (rem + chunk) if rem else chunk
+            last_semi = buf.rfind(b";")
+            if last_semi < 0:
+                rem = buf
+                continue
+            _parse_nets_block_fast(buf[: last_semi + 1], ctx, edge_src, edge_dst, sram_edges)
+            rem = buf[last_semi + 1 :]
+    if rem.strip():
+        _parse_nets_block_fast(rem, ctx, edge_src, edge_dst, sram_edges)
+    return edge_src, edge_dst, sram_edges
+
+
+def _iter_semi_subblocks(data: bytes, target_size: int = MBIST_STREAM_BLOCK_BYTES) -> Iterable[bytes]:
+    """Yield semicolon-aligned sub-blocks of ~`target_size` bytes so streaming chunks fan out across workers."""
+    n = len(data)
+    if n <= target_size:
+        if data:
+            yield data
+        return
+    pos = 0
+    while pos < n:
+        end = pos + target_size
+        if end >= n:
+            yield data[pos:]
+            break
+        semi = data.find(b";", end)
+        if semi < 0:
+            yield data[pos:]
+            break
+        yield data[pos : semi + 1]
+        pos = semi + 1
+
+
+def _fork_parse_nets_block(block: bytes) -> tuple[array, array, list[tuple[int, int, bytes]]]:
+    ctx = _NETS_FORK_CTX
+    edge_src = array("q")
+    edge_dst = array("q")
+    sram_edges: list[tuple[int, int, bytes]] = []
+    _parse_nets_block_fast(block, ctx, edge_src, edge_dst, sram_edges)
+    return edge_src, edge_dst, sram_edges
+
+
+def _split_semicolon_ranges(
     def_path: Path,
+    ranges: list[tuple[int, int]],
+    n_workers: int,
+    min_slice_bytes: int = 4 * 1024 * 1024,
+) -> list[tuple[int, int]]:
+    """Split file byte ranges into semicolon-aligned worker slices (handles arbitrarily long routed statements)."""
+    sub_ranges: list[tuple[int, int]] = []
+    with def_path.open("rb") as f:
+        for r_start, r_end in ranges:
+            span = r_end - r_start
+            if span <= 0:
+                continue
+            actual_w = max(1, min(n_workers, span // min_slice_bytes or 1))
+            cuts = [r_start]
+            for wi in range(1, actual_w):
+                approx = r_start + (span * wi) // actual_w
+                if approx <= cuts[-1]:
+                    continue
+                f.seek(approx)
+                probe_pos = approx
+                found_cut = -1
+                while probe_pos < r_end:
+                    probe = f.read(min(262144, r_end - probe_pos))
+                    if not probe:
+                        break
+                    so = probe.find(b";")
+                    if so >= 0:
+                        found_cut = probe_pos + so + 1
+                        break
+                    probe_pos += len(probe)
+                if found_cut > cuts[-1] and found_cut < r_end:
+                    cuts.append(found_cut)
+            cuts.append(r_end)
+            for i in range(len(cuts) - 1):
+                if cuts[i + 1] > cuts[i]:
+                    sub_ranges.append((cuts[i], cuts[i + 1]))
+    return sub_ranges
+
+
+def _prepare_mbist_nets_ctx(
     *,
-    lef_macros: dict[str, dict[str, Any]],
-    master_seed: dict[bytes, tuple[float, float, float] | MacroClassification | Literal[False]],
+    def_path: Path,
     macros: list[MacroBox],
     controller_cells: dict[bytes, tuple[str, str]],
-    comp_ranges: list[tuple[int, int]],
-    net_ranges: list[tuple[int, int]],
-    hierarchy_separator: str,
-) -> dict[str, tuple[str, str]]:
-    """Locally trace directed combinational fanout from Tessent MBIST controllers to `kind == 'sram'` macros.
-
-    Runs strictly locally on VWP using DEF `COMPONENTS` + `NETS` and LEF `PIN DIRECTION`;
-    no raw netlist or leaf FF instance names are exported — only `(bist_group, controller_module_path)`.
-    """
+    seq_hashes: set[int],
+    exc_inst_profile: dict[int, int],
+    mbist_index: _MbistMasterIndex,
+) -> tuple[dict[str, Any], list[str]] | None:
+    """Build compact read-only worker context for parallel DEF `NETS` MBIST extraction."""
+    if not controller_cells or not macros:
+        return None
+    ihash = _inst_hash
     target_sram_list: list[str] = []
-    target_sram_to_idx: dict[bytes, int] = {}
-    all_macros_b: set[bytes] = set()
-    macro_master_b: dict[bytes, bytes] = {}
+    sram_hash_to_idx: dict[int, int] = {}
+    macro_hashes: set[int] = set()
+    special_profile: dict[int, int] = dict(exc_inst_profile)
+
     for m in macros:
         ib = m.inst_name.encode("utf-8")
-        all_macros_b.add(ib)
-        macro_master_b[ib] = m.master.encode("utf-8")
-        if m.kind == "sram" and not m.bist_group and ib not in target_sram_to_idx:
-            target_sram_to_idx[ib] = len(target_sram_list)
+        mh = ihash(ib)
+        macro_hashes.add(mh)
+        special_profile[mh] = mbist_index.macro_pid(m.master)
+        if m.kind == "sram" and not m.bist_group and mh not in sram_hash_to_idx:
+            sram_hash_to_idx[mh] = len(target_sram_list)
             target_sram_list.append(m.inst_name)
 
-    if not target_sram_to_idx or not controller_cells:
-        return {}
-    if comp_ranges and not net_ranges:
-        # Uncompressed DEF has no NETS section at all
-        return {}
+    if not target_sram_list:
+        return None
 
-    # Deduplicate per-master output pin sets into compact integer profile IDs (profile 0 = fallback output pin set)
-    profiles: list[frozenset[bytes]] = [_DEFAULT_OUT_PINS_B]
-    profile_map: dict[frozenset[bytes], int] = {_DEFAULT_OUT_PINS_B: 0}
+    ctrl_hashes = {ihash(c_inst_b) for c_inst_b in controller_cells}
+    non_comb_non_ctrl = (seq_hashes | macro_hashes) - ctrl_hashes
+    non_sram_stop_load = (seq_hashes | macro_hashes | ctrl_hashes) - set(sram_hash_to_idx.keys())
+    ctx: dict[str, Any] = {
+        "def_path": def_path,
+        "profiles": mbist_index.profiles,
+        "univ_out_upper": mbist_index.univ_out_upper,
+        "univ_in_upper": mbist_index.univ_in_upper,
+        "default_in_univ": mbist_index.default_in_univ,
+        "non_comb_non_ctrl": non_comb_non_ctrl,
+        "ctrl_hashes": ctrl_hashes,
+        "non_sram_stop_load": non_sram_stop_load,
+        "sram_hash_to_idx": sram_hash_to_idx,
+        "special_profile": special_profile,
+    }
+    return ctx, target_sram_list
 
-    def _get_profile_id(out_pins: frozenset[bytes]) -> int:
-        pid = profile_map.get(out_pins)
-        if pid is None:
-            pid = len(profiles)
-            profiles.append(out_pins)
-            profile_map[out_pins] = pid
-        return pid
 
-    master_code_cache: dict[bytes, int] = {}
-
-    def _master_code(master_b: bytes) -> int:
-        code = master_code_cache.get(master_b)
-        if code is not None:
-            return code
-        if master_seed.get(master_b) is False:
-            master_code_cache[master_b] = -1
-            return -1
-        raw_m = master_b.decode("utf-8", "replace")
-        clean_m = master_b.replace(b"\\", b"").decode("utf-8", "replace") if b"\\" in master_b else raw_m
-        lef_info = lef_macros.get(clean_m) or lef_macros.get(raw_m)
-        if lef_info is not None:
-            raw_outs = lef_info.get("output_pins")
-            if raw_outs:
-                pid = _get_profile_id(frozenset(str(p).upper().encode("utf-8") for p in raw_outs))
-            elif lef_info.get("has_pins"):
-                pid = _get_profile_id(frozenset())
-            else:
-                pid = 0
-            is_seq = bool(lef_info.get("is_sequential")) or bool(_SEQ_MASTER_RE.search(clean_m))
-        else:
-            pid = 0
-            is_seq = bool(_SEQ_MASTER_RE.search(clean_m))
-        code = (pid << 1) | (1 if is_seq else 0)
-        master_code_cache[master_b] = code
-        return code
-
-    # Map clean instance bytes -> (profile_id << 1) | is_sequential
-    inst_state: dict[bytes, int] = {}
-    for ib, mb in macro_master_b.items():
-        mcode = _master_code(mb)
-        inst_state[ib] = (mcode if mcode >= 0 else 0) | 1
-
-    def _index_components_block(block: bytes) -> None:
-        if b"#" in block:
-            block = _COMMENT_B_RE.sub(b"", block)
-        for st in block.split(b";"):
-            st_s = st.lstrip()
-            if len(st_s) < 6 or st_s[0] != 45 or st_s[1] > 32:
-                continue
-            head = st_s[2:].split(None, 2)
-            if len(head) < 2:
-                continue
-            code = _master_code(head[1])
-            if code < 0:
-                continue
-            raw_inst_b = head[0]
-            inst_b = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
-            if inst_b not in all_macros_b:
-                inst_state[inst_b] = code
-
-    node_to_id: dict[bytes, int] = {}
-    edge_src = array("I")
-    edge_dst = array("I")
-    sram_edge_src = array("I")
-    sram_edge_idx = array("I")
-    sram_edge_pin = array("I")
+def _solve_mbist_from_edges(
+    edge_parts: list[tuple[array, array, list[tuple[int, int, bytes]]]],
+    *,
+    target_sram_list: list[str],
+    controller_cells: dict[bytes, tuple[str, str]],
+    hierarchy_separator: str,
+) -> dict[str, tuple[str, str]]:
+    """Prune combinational graph via 1 reverse BFS from SRAMs, then run exact per-controller forward BFS."""
     pin_vocab: dict[bytes, int] = {}
+    sram_adj: dict[int, list[tuple[int, int]]] = {}
+    for _, _, s_part in edge_parts:
+        for src_h, s_idx, pin_up in s_part:
+            pid_v = pin_vocab.get(pin_up)
+            if pid_v is None:
+                pid_v = len(pin_vocab)
+                pin_vocab[pin_up] = pid_v
+            sram_adj.setdefault(src_h, []).append((s_idx, pid_v))
 
-    def _process_nets_block(block: bytes) -> None:
-        if b"#" in block:
-            block = _COMMENT_B_RE.sub(b"", block)
-        for st in block.split(b";"):
-            st_s = st.lstrip()
-            if len(st_s) < 8 or st_s[0] != 45 or st_s[1] > 32:
-                continue
-            head = st_s[2:].lstrip()
-            if len(head) >= 8 and head[:8].upper() == b"MUSTJOIN" and (len(head) == 8 or head[8] <= 32):
-                continue
-
-            if b"SYNTHESIZED" not in st_s and b"synthesized" not in st_s and b"\\+" not in st_s:
-                plus_idx = st_s.find(b"+")
-            else:
-                pm = _NET_PROP_START_B_RE.search(st_s)
-                plus_idx = pm.start() if pm is not None else -1
-
-            if plus_idx > 0:
-                tail = st_s[plus_idx:]
-                if (b"USE" in tail or b"use" in tail) and _NET_SKIP_USE_B_RE.search(tail):
-                    continue
-                conn_slice = st_s[2:plus_idx]
-            else:
-                conn_slice = st_s[2:]
-
-            if b"(" not in conn_slice:
-                continue
-            conns = _NET_PIN_CONN_B_RE.findall(conn_slice)
-            if len(conns) < 2:
-                continue
-
-            drivers: list[bytes] = []
-            loads: list[tuple[bytes, bytes]] = []
-            for raw_inst, raw_pin in conns:
-                inst_b = raw_inst.replace(b"\\", b"") if b"\\" in raw_inst else raw_inst
-                if inst_b == b"PIN":
-                    continue
-                pin_b = raw_pin.replace(b"\\", b"") if b"\\" in raw_pin else raw_pin
-                pin_up = pin_b.upper()
-                code = inst_state.get(inst_b, 0)
-                pid = code >> 1
-                if pid == 0:
-                    bkt = pin_up.find(b"[")
-                    base_pin = pin_up[:bkt] if bkt > 0 else pin_up
-                    is_out = base_pin in _DEFAULT_OUT_PINS_B
-                else:
-                    is_out = pin_up in profiles[pid]
-                if is_out:
-                    drivers.append(inst_b)
-                else:
-                    loads.append((inst_b, pin_up))
-
-            if not drivers or not loads:
-                continue
-
-            n_loads = len(loads)
-            valid_drivers: list[bytes] = []
-            for drv in drivers:
-                if drv in controller_cells:
-                    valid_drivers.append(drv)
-                elif (
-                    n_loads <= MBIST_MAX_INTERMEDIATE_FANOUT
-                    and drv not in all_macros_b
-                    and (inst_state.get(drv, 0) & 1) == 0
-                ):
-                    valid_drivers.append(drv)
-            if not valid_drivers:
-                continue
-
-            sram_loads: list[tuple[int, bytes]] = []
-            comb_loads: list[bytes] = []
-            for ld, ld_pin in loads:
-                s_idx = target_sram_to_idx.get(ld)
-                if s_idx is not None:
-                    sram_loads.append((s_idx, ld_pin))
-                elif (
-                    ld not in all_macros_b
-                    and ld not in controller_cells
-                    and (inst_state.get(ld, 0) & 1) == 0
-                ):
-                    comb_loads.append(ld)
-            if not sram_loads and not comb_loads:
-                continue
-
-            for drv in valid_drivers:
-                src_id = node_to_id.get(drv)
-                if src_id is None:
-                    src_id = len(node_to_id)
-                    node_to_id[drv] = src_id
-                for s_idx, ld_pin in sram_loads:
-                    pid_v = pin_vocab.get(ld_pin)
-                    if pid_v is None:
-                        pid_v = len(pin_vocab)
-                        pin_vocab[ld_pin] = pid_v
-                    sram_edge_src.append(src_id)
-                    sram_edge_idx.append(s_idx)
-                    sram_edge_pin.append(pid_v)
-                for ld in comb_loads:
-                    if ld == drv:
-                        continue
-                    dst_id = node_to_id.get(ld)
-                    if dst_id is None:
-                        dst_id = len(node_to_id)
-                        node_to_id[ld] = dst_id
-                    edge_src.append(src_id)
-                    edge_dst.append(dst_id)
-
-    def _read_ranges(ranges: list[tuple[int, int]], handler: Any) -> None:
-        with def_path.open("rb") as f:
-            for r_start, r_end in ranges:
-                if r_end <= r_start:
-                    continue
-                f.seek(r_start)
-                pos = r_start
-                rem = b""
-                while pos < r_end:
-                    chunk = f.read(min(COMP_BLOCK_BYTES, r_end - pos))
-                    if not chunk:
-                        break
-                    pos += len(chunk)
-                    buf = rem + chunk
-                    last_semi = buf.rfind(b";")
-                    if last_semi < 0:
-                        rem = buf
-                        continue
-                    handler(buf[: last_semi + 1])
-                    rem = buf[last_semi + 1 :]
-                if rem.strip():
-                    handler(rem)
-
-    def _stream_sections(*, read_comp: bool, read_nets: bool) -> tuple[bool, bool, bool]:
-        saw_comp = False
-        saw_nets = False
-        saw_nets_before_comp = False
-        s_mode: bytes = b"TOP"
-        s_skip_end: bytes = b""
-        s_rem = b""
-        s_buf = b""
-        for chunk in _iter_raw_chunks(def_path, CHUNK_BYTES):
-            s_buf = s_buf + chunk
-            pos = 0
-            blen = len(s_buf)
-            while pos < blen:
-                if s_mode == b"SKIP":
-                    ep = s_buf.find(s_skip_end, pos)
-                    if ep < 0:
-                        keep = min(64, blen - pos)
-                        s_buf = s_buf[blen - keep :]
-                        break
-                    nl = s_buf.find(b"\n", ep + len(s_skip_end))
-                    pos = (nl + 1) if nl >= 0 else (ep + len(s_skip_end))
-                    s_mode = b"TOP"
-                    continue
-                if s_mode == b"COMPONENTS":
-                    rem_len = len(s_rem)
-                    work = (s_rem + s_buf[pos:]) if rem_len else s_buf[pos:]
-                    em = _END_SEC_RES[b"COMPONENTS"].search(work)
-                    if em is None:
-                        ls = work.rfind(b";")
-                        if ls >= 0:
-                            _index_components_block(work[: ls + 1])
-                            s_rem = work[ls + 1 :]
-                        else:
-                            s_rem = work
-                        s_buf = b""
-                        break
-                    s_rem = b""
-                    if em.start() > 0:
-                        _index_components_block(work[: em.start()])
-                    saw_comp = True
-                    pos += max(0, em.end() - rem_len)
-                    s_mode = b"TOP"
-                    continue
-                if s_mode == b"NETS":
-                    rem_len = len(s_rem)
-                    work = (s_rem + s_buf[pos:]) if rem_len else s_buf[pos:]
-                    em = _find_end_nets(work, 0)
-                    if em is None:
-                        ls = work.rfind(b";")
-                        if ls >= 0:
-                            _process_nets_block(work[: ls + 1])
-                            s_rem = work[ls + 1 :]
-                        else:
-                            s_rem = work
-                        s_buf = b""
-                        break
-                    s_rem = b""
-                    if em.start() > 0:
-                        _process_nets_block(work[: em.start()])
-                    saw_nets = True
-                    pos += max(0, em.end() - rem_len)
-                    s_mode = b"TOP"
-                    continue
-
-                km = _TOP_KW_B_RE.search(s_buf, pos)
-                if km is None:
-                    keep = min(64, blen - pos)
-                    s_buf = s_buf[blen - keep :]
-                    break
-                kw = km.group(1).upper()
-                if kw == b"COMPONENTS" and read_comp:
-                    semi = s_buf.find(b";", km.end())
-                    if semi < 0:
-                        s_buf = s_buf[km.start() :]
-                        break
-                    pos = semi + 1
-                    s_rem = b""
-                    s_mode = b"COMPONENTS"
-                    continue
-                if kw == b"NETS" and read_nets:
-                    if not read_comp or saw_comp:
-                        semi = s_buf.find(b";", km.end())
-                        if semi < 0:
-                            s_buf = s_buf[km.start() :]
-                            break
-                        pos = semi + 1
-                        s_rem = b""
-                        s_mode = b"NETS"
-                        continue
-                    saw_nets_before_comp = True
-                if kw in _SKIP_SECTIONS:
-                    s_skip_end = _SKIP_SECTIONS[kw]
-                    pos = km.end()
-                    s_mode = b"SKIP"
-                    continue
-                if kw in _END_SEC_RES:
-                    s_skip_end = b"END " + kw
-                    pos = km.end()
-                    s_mode = b"SKIP"
-                    continue
-                pos = km.end()
-            else:
-                s_buf = b""
-            if (not read_comp or saw_comp) and (not read_nets or saw_nets):
-                break
-        return saw_comp, saw_nets, saw_nets_before_comp
-
-    if comp_ranges and net_ranges:
-        _read_ranges(comp_ranges, _index_components_block)
-        _read_ranges(net_ranges, _process_nets_block)
-    else:
-        saw_comp, saw_nets, saw_nets_before_comp = _stream_sections(read_comp=True, read_nets=True)
-        if saw_comp and not saw_nets and saw_nets_before_comp:
-            # Handle rare DEF where NETS appeared before COMPONENTS
-            _stream_sections(read_comp=False, read_nets=True)
-
-    inst_state.clear()
-    if not sram_edge_src:
+    if not sram_adj:
         return {}
 
-    # Group controller seeds by controller module path
+    # Build single reverse adjacency map (dst -> src) across all worker edge arrays
+    rev_adj: dict[int, int | list[int]] = {}
+    rev_get = rev_adj.get
+    _list = list
+    for es_part, ed_part, _ in edge_parts:
+        for s_h, d_h in zip(es_part, ed_part):
+            cur = rev_get(d_h)
+            if cur is None:
+                rev_adj[d_h] = s_h
+            elif type(cur) is _list:
+                cur.append(s_h)
+            else:
+                rev_adj[d_h] = [cur, s_h]
+
+    # Reverse BFS from SRAM direct drivers (<= MBIST_MAX_FANOUT_DEPTH) keeps ONLY SRAM-reaching subgraph
+    rdist: dict[int, int] = {u: 0 for u in sram_adj}
+    rq: deque[int] = deque(sram_adj.keys())
+    fwd_sub: dict[int, list[int]] = {}
+    while rq:
+        v = rq.popleft()
+        rd = rdist[v]
+        if rd >= MBIST_MAX_FANOUT_DEPTH:
+            continue
+        preds = rev_get(v)
+        if preds is None:
+            continue
+        nxt_rd = rd + 1
+        if type(preds) is _list:
+            for u in preds:
+                fwd_sub.setdefault(u, []).append(v)
+                if u not in rdist:
+                    rdist[u] = nxt_rd
+                    rq.append(u)
+        else:
+            u = preds  # type: ignore[assignment]
+            fwd_sub.setdefault(u, []).append(v)
+            if u not in rdist:
+                rdist[u] = nxt_rd
+                rq.append(u)
+    del rev_adj
+
+    ihash = _inst_hash
     ctrl_seeds: dict[str, list[int]] = {}
     ctrl_to_num: dict[str, str] = {}
     for c_inst_b, (c_path, num_str) in controller_cells.items():
-        cid = node_to_id.get(c_inst_b)
-        if cid is not None:
-            ctrl_seeds.setdefault(c_path, []).append(cid)
+        ch = ihash(c_inst_b)
+        if ch in rdist:
+            ctrl_seeds.setdefault(c_path, []).append(ch)
             ctrl_to_num[c_path] = num_str
-    n_nodes = len(node_to_id)
-    node_to_id.clear()
-    if not ctrl_seeds or n_nodes == 0:
+    if not ctrl_seeds:
         return {}
 
-    # Build compact CSR adjacency for combinational nodes
-    deg = array("I", [0]) * n_nodes
-    for s in edge_src:
-        deg[s] += 1
-    offsets = array("I", [0]) * (n_nodes + 1)
-    acc_off = 0
-    for i in range(n_nodes):
-        offsets[i] = acc_off
-        acc_off += deg[i]
-    offsets[n_nodes] = acc_off
-    targets = array("I", [0]) * acc_off
-    cursor = array("I", offsets[:-1])
-    for s, d in zip(edge_src, edge_dst):
-        p = cursor[s]
-        targets[p] = d
-        cursor[s] = p + 1
-    del deg, cursor, edge_src, edge_dst
-
-    sram_adj: dict[int, list[tuple[int, int]]] = {}
-    for s, s_idx, p_id in zip(sram_edge_src, sram_edge_idx, sram_edge_pin):
-        sram_adj.setdefault(s, []).append((s_idx, p_id))
-    del sram_edge_src, sram_edge_idx, sram_edge_pin
-
-    # Directed combinational BFS per controller (reusable stamp array avoids per-controller zeroing)
-    visited_stamp = array("I", [0]) * n_nodes
+    # Exact directed combinational forward BFS per controller over the pruned SRAM-reaching subgraph
     sram_candidates: dict[int, list[tuple[int, int, str]]] = {}
-
-    for c_idx, (ctrl_path, seeds) in enumerate(sorted(ctrl_seeds.items())):
-        stamp = c_idx + 1
+    for ctrl_path, seeds in sorted(ctrl_seeds.items()):
+        visited: set[int] = set()
         q: deque[tuple[int, int]] = deque()
         for sid in seeds:
-            if visited_stamp[sid] != stamp:
-                visited_stamp[sid] = stamp
+            if sid not in visited:
+                visited.add(sid)
                 q.append((sid, 0))
 
         sram_pins_hit: dict[int, set[int]] = {}
@@ -2317,12 +2807,13 @@ def _extract_tessent_bist_from_def(
                         sram_min_depth[s_idx] = hit_depth
             if depth >= MBIST_MAX_FANOUT_DEPTH:
                 continue
-            nxt_depth = depth + 1
-            for ei in range(offsets[u], offsets[u + 1]):
-                v = targets[ei]
-                if visited_stamp[v] != stamp:
-                    visited_stamp[v] = stamp
-                    q.append((v, nxt_depth))
+            nbrs = fwd_sub.get(u)
+            if nbrs:
+                nxt_depth = depth + 1
+                for v in nbrs:
+                    if v not in visited:
+                        visited.add(v)
+                        q.append((v, nxt_depth))
 
         for s_idx, pins_hit in sram_pins_hit.items():
             sram_candidates.setdefault(s_idx, []).append((len(pins_hit), sram_min_depth[s_idx], ctrl_path))
@@ -2344,6 +2835,321 @@ def _extract_tessent_bist_from_def(
     for s_idx, winner_ctrl in sram_winner.items():
         out[target_sram_list[s_idx]] = (group_names[winner_ctrl], winner_ctrl[:256])
     return out
+
+
+def _extract_tessent_bist_from_def(
+    def_path: Path,
+    *,
+    lef_macros: dict[str, dict[str, Any]],
+    master_seed: dict[bytes, tuple[float, float, float, int] | MacroClassification | Literal[False]],
+    macros: list[MacroBox],
+    controller_cells: dict[bytes, tuple[str, str]],
+    comp_ranges: list[tuple[int, int]],
+    net_ranges: list[tuple[int, int]],
+    hierarchy_separator: str,
+    workers: int | None = None,
+    mbist_index: _MbistMasterIndex | None = None,
+    seq_hashes: set[int] | None = None,
+    exc_inst_profile: dict[int, int] | None = None,
+) -> dict[str, tuple[str, str]]:
+    """Locally trace directed combinational fanout from Tessent MBIST controllers to `kind == 'sram'` macros.
+
+    Runs strictly locally on VWP using DEF `COMPONENTS` + `NETS` and LEF `PIN DIRECTION`;
+    no raw netlist or leaf FF instance names are exported — only `(bist_group, controller_module_path)`.
+    """
+    if not controller_cells or not macros:
+        return {}
+    if comp_ranges and not net_ranges:
+        # Uncompressed DEF has no NETS section at all
+        return {}
+
+    if mbist_index is None:
+        mbist_index = _build_mbist_master_index(lef_macros, dict(master_seed))
+
+    # Standalone fallback: if caller didn't supply Pass 1 sequential/exception index, scan COMPONENTS once
+    if seq_hashes is None or exc_inst_profile is None:
+        seq_hashes = set()
+        exc_inst_profile = {}
+        macro_inst_hashes = {_inst_hash(m.inst_name.encode("utf-8")) for m in macros}
+        mcode_cache: dict[bytes, int] = {}
+
+        def _index_comp_fallback(block: bytes) -> None:
+            if b"#" in block:
+                block = _COMMENT_B_RE.sub(b"", block)
+            ihash = _inst_hash
+            for st in block.split(b";"):
+                st_s = st.lstrip()
+                if len(st_s) < 5 or st_s[0] != 45 or st_s[1] > 32:
+                    continue
+                head = st_s[2:].split(None, 2)
+                if len(head) < 2:
+                    continue
+                mb = head[1]
+                mc = mcode_cache.get(mb)
+                if mc is None:
+                    sv = master_seed.get(mb)
+                    if sv is False or isinstance(sv, MacroClassification):
+                        mc = -1
+                    elif isinstance(sv, tuple):
+                        mc = sv[3]
+                    else:
+                        mc = mbist_index.classify_master_bytes(mb)
+                    mcode_cache[mb] = mc
+                if mc <= 0:
+                    continue
+                raw_ib = head[0]
+                ib = raw_ib.replace(b"\\", b"") if b"\\" in raw_ib else raw_ib
+                ih = ihash(ib)
+                if ih in macro_inst_hashes:
+                    continue
+                if mc & 1:
+                    seq_hashes.add(ih)
+                if mc >= 2:
+                    exc_inst_profile[ih] = (mc >> 1) - 1
+
+        if comp_ranges:
+            with def_path.open("rb") as f:
+                for r_start, r_end in comp_ranges:
+                    if r_end <= r_start:
+                        continue
+                    f.seek(r_start)
+                    pos = r_start
+                    rem = b""
+                    while pos < r_end:
+                        chunk = f.read(min(COMP_BLOCK_BYTES, r_end - pos))
+                        if not chunk:
+                            break
+                        pos += len(chunk)
+                        buf = (rem + chunk) if rem else chunk
+                        ls = buf.rfind(b";")
+                        if ls < 0:
+                            rem = buf
+                            continue
+                        _index_comp_fallback(buf[: ls + 1])
+                        rem = buf[ls + 1 :]
+                    if rem.strip():
+                        _index_comp_fallback(rem)
+        else:
+            s_mode: bytes = b"TOP"
+            s_skip_end: bytes = b""
+            s_rem = b""
+            s_buf = b""
+            for chunk in _iter_raw_chunks(def_path, CHUNK_BYTES):
+                s_buf = s_buf + chunk
+                pos = 0
+                blen = len(s_buf)
+                saw_comp = False
+                while pos < blen:
+                    if s_mode == b"SKIP":
+                        ep = s_buf.find(s_skip_end, pos)
+                        if ep < 0:
+                            s_buf = s_buf[blen - min(64, blen - pos) :]
+                            break
+                        nl = s_buf.find(b"\n", ep + len(s_skip_end))
+                        pos = (nl + 1) if nl >= 0 else (ep + len(s_skip_end))
+                        s_mode = b"TOP"
+                        continue
+                    if s_mode == b"COMPONENTS":
+                        rem_len = len(s_rem)
+                        work = (s_rem + s_buf[pos:]) if rem_len else s_buf[pos:]
+                        em = _END_SEC_RES[b"COMPONENTS"].search(work)
+                        if em is None:
+                            ls = work.rfind(b";")
+                            if ls >= 0:
+                                _index_comp_fallback(work[: ls + 1])
+                                s_rem = work[ls + 1 :]
+                            else:
+                                s_rem = work
+                            s_buf = b""
+                            break
+                        s_rem = b""
+                        if em.start() > 0:
+                            _index_comp_fallback(work[: em.start()])
+                        saw_comp = True
+                        s_mode = b"TOP"
+                        pos += max(0, em.end() - rem_len)
+                        continue
+                    km = _TOP_KW_B_RE.search(s_buf, pos)
+                    if km is None:
+                        s_buf = s_buf[blen - min(64, blen - pos) :]
+                        break
+                    kw = km.group(1).upper()
+                    if kw == b"COMPONENTS":
+                        semi = s_buf.find(b";", km.end())
+                        if semi < 0:
+                            s_buf = s_buf[km.start() :]
+                            break
+                        pos = semi + 1
+                        s_rem = b""
+                        s_mode = b"COMPONENTS"
+                        continue
+                    if kw in _SKIP_SECTIONS:
+                        s_skip_end = _SKIP_SECTIONS[kw]
+                        pos = km.end()
+                        s_mode = b"SKIP"
+                        continue
+                    if kw in _END_SEC_RES:
+                        s_skip_end = b"END " + kw
+                        pos = km.end()
+                        s_mode = b"SKIP"
+                        continue
+                    pos = km.end()
+                else:
+                    s_buf = b""
+                if saw_comp:
+                    break
+
+    prep = _prepare_mbist_nets_ctx(
+        def_path=def_path,
+        macros=macros,
+        controller_cells=controller_cells,
+        seq_hashes=seq_hashes,
+        exc_inst_profile=exc_inst_profile,
+        mbist_index=mbist_index,
+    )
+    if prep is None:
+        return {}
+    nets_ctx, target_sram_list = prep
+
+    n_workers = min(workers or (os.cpu_count() or 4), 16)
+    can_fork_nets = (
+        sys.platform.startswith("linux")
+        and "fork" in mp.get_all_start_methods()
+        and n_workers >= 2
+    )
+
+    edge_parts: list[tuple[array, array, list[tuple[int, int, bytes]]]] = []
+    if net_ranges:
+        total_net_bytes = sum(max(0, r_end - r_start) for r_start, r_end in net_ranges)
+        if can_fork_nets and total_net_bytes >= PARALLEL_NETS_MIN_BYTES:
+            sub_ranges = _split_semicolon_ranges(def_path, net_ranges, n_workers, min_slice_bytes=4 * 1024 * 1024)
+            _NETS_FORK_CTX.clear()
+            _NETS_FORK_CTX.update(nets_ctx)
+            try:
+                ctx_mp = mp.get_context("fork")
+                with ctx_mp.Pool(processes=min(len(sub_ranges), n_workers)) as pool:
+                    edge_parts = pool.map(_fork_parse_nets_range, sub_ranges)
+            finally:
+                _NETS_FORK_CTX.clear()
+        else:
+            _NETS_FORK_CTX.clear()
+            _NETS_FORK_CTX.update(nets_ctx)
+            try:
+                for rng in net_ranges:
+                    if rng[1] > rng[0]:
+                        edge_parts.append(_fork_parse_nets_range(rng))
+            finally:
+                _NETS_FORK_CTX.clear()
+    else:
+        # Rare `.def.gz` fallback when NETS appeared before COMPONENTS (Pass 1 already indexed COMPONENTS)
+        s_mode = b"TOP"
+        s_skip_end = b""
+        s_rem = b""
+        s_buf = b""
+        saw_nets = False
+        pool_obj: Any = None
+        in_flight: deque[Any] = deque()
+        max_inflight = n_workers * 2
+        inline_es = array("q")
+        inline_ed = array("q")
+        inline_se: list[tuple[int, int, bytes]] = []
+
+        def _dispatch_nets_chunk(chunk_b: bytes) -> None:
+            if not chunk_b:
+                return
+            if pool_obj is not None:
+                for sub_b in _iter_semi_subblocks(chunk_b, MBIST_STREAM_BLOCK_BYTES):
+                    in_flight.append(pool_obj.apply_async(_fork_parse_nets_block, (sub_b,)))
+                    while len(in_flight) >= max_inflight:
+                        edge_parts.append(in_flight.popleft().get())
+            else:
+                _parse_nets_block_fast(chunk_b, nets_ctx, inline_es, inline_ed, inline_se)
+
+        try:
+            for chunk in _iter_raw_chunks(def_path, CHUNK_BYTES):
+                s_buf = s_buf + chunk
+                pos = 0
+                blen = len(s_buf)
+                while pos < blen:
+                    if s_mode == b"SKIP":
+                        ep = s_buf.find(s_skip_end, pos)
+                        if ep < 0:
+                            s_buf = s_buf[blen - min(64, blen - pos) :]
+                            break
+                        nl = s_buf.find(b"\n", ep + len(s_skip_end))
+                        pos = (nl + 1) if nl >= 0 else (ep + len(s_skip_end))
+                        s_mode = b"TOP"
+                        continue
+                    if s_mode == b"NETS":
+                        rem_len = len(s_rem)
+                        work = (s_rem + s_buf[pos:]) if rem_len else s_buf[pos:]
+                        em = _find_end_nets(work, 0)
+                        if em is None:
+                            ls = work.rfind(b";")
+                            if ls >= 0:
+                                _dispatch_nets_chunk(work[: ls + 1])
+                                s_rem = work[ls + 1 :]
+                            else:
+                                s_rem = work
+                            s_buf = b""
+                            break
+                        s_rem = b""
+                        if em.start() > 0:
+                            _dispatch_nets_chunk(work[: em.start()])
+                        saw_nets = True
+                        pos += max(0, em.end() - rem_len)
+                        s_mode = b"TOP"
+                        continue
+
+                    km = _TOP_KW_B_RE.search(s_buf, pos)
+                    if km is None:
+                        s_buf = s_buf[blen - min(64, blen - pos) :]
+                        break
+                    kw = km.group(1).upper()
+                    if kw == b"NETS":
+                        semi = s_buf.find(b";", km.end())
+                        if semi < 0:
+                            s_buf = s_buf[km.start() :]
+                            break
+                        if can_fork_nets and pool_obj is None:
+                            _NETS_FORK_CTX.clear()
+                            _NETS_FORK_CTX.update(nets_ctx)
+                            pool_obj = mp.get_context("fork").Pool(processes=n_workers)
+                        pos = semi + 1
+                        s_rem = b""
+                        s_mode = b"NETS"
+                        continue
+                    if kw in _SKIP_SECTIONS:
+                        s_skip_end = _SKIP_SECTIONS[kw]
+                        pos = km.end()
+                        s_mode = b"SKIP"
+                        continue
+                    if kw in _END_SEC_RES:
+                        s_skip_end = b"END " + kw
+                        pos = km.end()
+                        s_mode = b"SKIP"
+                        continue
+                    pos = km.end()
+                else:
+                    s_buf = b""
+                if saw_nets:
+                    break
+            while in_flight:
+                edge_parts.append(in_flight.popleft().get())
+        finally:
+            if pool_obj is not None:
+                pool_obj.close()
+                pool_obj.join()
+            _NETS_FORK_CTX.clear()
+        if inline_es or inline_se:
+            edge_parts.append((inline_es, inline_ed, inline_se))
+
+    return _solve_mbist_from_edges(
+        edge_parts,
+        target_sram_list=target_sram_list,
+        controller_cells=controller_cells,
+        hierarchy_separator=hierarchy_separator,
+    )
 
 
 def apply_bist_map_to_scene(
@@ -2437,6 +3243,7 @@ def parse_def_with_cell_pack(
     master_seed = _build_master_seed(
         lef_macros, scope_kind, macro_classifier, default_classifier, cell_classifier, default_cell_classifier
     )
+    mbist_index: _MbistMasterIndex | None = _build_mbist_master_index(lef_macros, master_seed) if auto_detect_bist else None
     master_cache = dict(master_seed)
 
     design_name = def_path.stem.removesuffix(".def")
@@ -2452,19 +3259,21 @@ def parse_def_with_cell_pack(
     mod_accs: dict[bytes, _FastModAcc] = {}
     stream_cp_collector: _CellPackCollector | None = _CellPackCollector() if include_cell_pack else None
     fork_cp_collectors: list[_CellPackCollector] = []
+    stream_seq_hashes: array | None = array("q") if auto_detect_bist else None
+    stream_exc_hashes: array | None = array("q") if auto_detect_bist else None
+    stream_exc_pids: array | None = array("I") if auto_detect_bist else None
+    fork_seq_hashes_parts: list[array] = []
+    fork_exc_hashes_parts: list[array] = []
+    fork_exc_pids_parts: list[array] = []
     std_cell_count = 0
     std_cell_area = 0.0
     ignored_cell_count = 0
 
     is_gz = def_path.name.lower().endswith(".gz")
     file_size = def_path.stat().st_size if def_path.is_file() else 0
-    can_fork = (
-        not is_gz
-        and file_size >= PARALLEL_DEF_MIN_BYTES
-        and sys.platform.startswith("linux")
-        and "fork" in mp.get_all_start_methods()
-        and (workers or (os.cpu_count() or 1)) >= 2
-    )
+    n_workers_cfg = min(workers or (os.cpu_count() or 1), 16)
+    has_fork_support = sys.platform.startswith("linux") and "fork" in mp.get_all_start_methods() and n_workers_cfg >= 2
+    can_fork = (not is_gz) and file_size >= PARALLEL_DEF_MIN_BYTES and has_fork_support
     comp_ranges: list[tuple[int, int]] = []  # Recorded during scan for uncompressed DEF
     net_ranges: list[tuple[int, int]] = []  # Recorded during scan for uncompressed DEF (local MBIST fanout)
 
@@ -2490,7 +3299,7 @@ def parse_def_with_cell_pack(
         )
 
     # State machine over 16 MiB raw byte chunks
-    mode: bytes = b"TOP"  # TOP | SKIP | COMPONENTS | PINS | BLOCKAGES | REGIONS | HEADER_STMT
+    mode: bytes = b"TOP"  # TOP | SKIP | COMPONENTS | NETS_MBIST | PINS | BLOCKAGES | REGIONS | HEADER_STMT
     skip_kw: bytes = b""
     skip_end_tok: bytes = b""
     skip_start_abs = 0
@@ -2498,116 +3307,233 @@ def parse_def_with_cell_pack(
     sec_buf = bytearray()
     comp_rem = b""
     comp_start_abs = 0
+    saw_components_stream = False
+    nets_rem = b""
+    mbist_stream_done = False
+    mbist_stream_target_srams: list[str] = []
+    mbist_stream_edge_parts: list[tuple[array, array, list[tuple[int, int, bytes]]]] = []
+    mbist_stream_ctx: dict[str, Any] | None = None
+    mbist_pool: Any = None
+    mbist_in_flight: deque[Any] = deque()
+    mbist_max_inflight = max(2, n_workers_cfg * 2)
+    mbist_inline_es = array("q")
+    mbist_inline_ed = array("q")
+    mbist_inline_se: list[tuple[int, int, bytes]] = []
+
+    def _submit_stream_nets(chunk_b: bytes) -> None:
+        if not chunk_b or mbist_stream_ctx is None:
+            return
+        if mbist_pool is not None:
+            for sub_b in _iter_semi_subblocks(chunk_b, MBIST_STREAM_BLOCK_BYTES):
+                mbist_in_flight.append(mbist_pool.apply_async(_fork_parse_nets_block, (sub_b,)))
+                while len(mbist_in_flight) >= mbist_max_inflight:
+                    mbist_stream_edge_parts.append(mbist_in_flight.popleft().get())
+        else:
+            _parse_nets_block_fast(chunk_b, mbist_stream_ctx, mbist_inline_es, mbist_inline_ed, mbist_inline_se)
+
+    def _finish_stream_nets(*, drain: bool) -> None:
+        nonlocal mbist_pool, mbist_stream_done
+        if drain:
+            while mbist_in_flight:
+                mbist_stream_edge_parts.append(mbist_in_flight.popleft().get())
+            if mbist_inline_es or mbist_inline_se:
+                mbist_stream_edge_parts.append((mbist_inline_es, mbist_inline_ed, mbist_inline_se))
+            mbist_stream_done = True
+        if mbist_pool is not None:
+            if drain:
+                mbist_pool.close()
+                mbist_pool.join()
+            else:
+                mbist_pool.terminate()
+                mbist_pool.join()
+            mbist_pool = None
+        _NETS_FORK_CTX.clear()
+
     buf = b""
     buf_abs_start = 0  # Absolute file byte offset corresponding to buf[0]
 
-    for chunk in _iter_raw_chunks(def_path, CHUNK_BYTES):
-        buf = buf + chunk
-        pos = 0
-        blen = len(buf)
+    try:
+        for chunk in _iter_raw_chunks(def_path, CHUNK_BYTES):
+            buf = buf + chunk
+            pos = 0
+            blen = len(buf)
 
-        while pos < blen:
-            if mode == b"SKIP":
-                if skip_kw == b"NETS":
-                    end_m = _find_end_nets(buf, pos)
-                    if end_m is None:
+            while pos < blen:
+                if mode == b"SKIP":
+                    if skip_kw == b"NETS":
+                        end_m = _find_end_nets(buf, pos)
+                        if end_m is None:
+                            keep = min(64, blen - pos)
+                            drop = blen - keep
+                            buf = buf[drop:]
+                            buf_abs_start += drop
+                            pos = blen
+                            break
+                        if not is_gz:
+                            net_ranges.append((skip_start_abs, buf_abs_start + end_m.start()))
+                        pos = end_m.end()
+                        skip_kw = b""
+                        mode = b"TOP"
+                        continue
+                    # C memmem scan across multi-hundred-MB SPECIALNETS / FILLS / VIAS
+                    ep = buf.find(skip_end_tok, pos)
+                    if ep < 0:
+                        # Keep last 64 bytes in case 'END ...' straddles a 16 MiB chunk boundary
                         keep = min(64, blen - pos)
                         drop = blen - keep
                         buf = buf[drop:]
                         buf_abs_start += drop
-                        pos = blen
+                        pos = blen  # exit inner while -> read next chunk
                         break
-                    if not is_gz:
-                        net_ranges.append((skip_start_abs, buf_abs_start + end_m.start()))
-                    pos = end_m.end()
+                    nl = buf.find(b"\n", ep + len(skip_end_tok))
+                    pos = (nl + 1) if nl >= 0 else (ep + len(skip_end_tok))
                     skip_kw = b""
                     mode = b"TOP"
                     continue
-                # C memmem scan across multi-hundred-MB SPECIALNETS / FILLS / VIAS
-                ep = buf.find(skip_end_tok, pos)
-                if ep < 0:
-                    # Keep last 64 bytes in case 'END ...' straddles a 16 MiB chunk boundary
-                    keep = min(64, blen - pos)
-                    drop = blen - keep
-                    buf = buf[drop:]
-                    buf_abs_start += drop
-                    pos = blen  # exit inner while -> read next chunk
-                    break
-                nl = buf.find(b"\n", ep + len(skip_end_tok))
-                pos = (nl + 1) if nl >= 0 else (ep + len(skip_end_tok))
-                skip_kw = b""
-                mode = b"TOP"
-                continue
 
-            if mode == b"HEADER_STMT":
-                semi = buf.find(b";", pos)
-                if semi < 0:
-                    sec_buf.extend(buf[pos:])
-                    buf_abs_start += blen
-                    buf = b""
-                    break
-                sec_buf.extend(buf[pos : semi + 1])
-                pos = semi + 1
-                stmt_b = bytes(sec_buf)
-                sec_buf.clear()
-                if b"#" in stmt_b:
-                    stmt_b = _COMMENT_B_RE.sub(b"", stmt_b)
-                if header_kw == b"DESIGN":
-                    dm = re.search(rb"DESIGN\s+([^\s;]+)", stmt_b, re.IGNORECASE)
-                    if dm:
-                        design_name = dm.group(1).decode("utf-8", "replace")
-                elif header_kw == b"UNITS":
-                    um = re.search(rb"MICRONS\s+(\d+)", stmt_b, re.IGNORECASE)
-                    if um:
-                        dbu = float(int(um.group(1)))
-                        if raw_die_pts:
-                            pts = _expand_def_points_b(raw_die_pts, dbu)
-                            if len(pts) >= 3:
-                                die_polygon = pts
-                                xs = [p[0] for p in pts]
-                                ys = [p[1] for p in pts]
-                                die_bbox = (min(xs), min(ys), max(xs), max(ys))
-                elif header_kw == b"DIEAREA":
-                    raw_die_pts = _PT_B_RE.findall(stmt_b)
-                    pts = _expand_def_points_b(raw_die_pts, dbu)
-                    if len(pts) >= 3:
-                        die_polygon = pts
-                        xs = [p[0] for p in pts]
-                        ys = [p[1] for p in pts]
-                        die_bbox = (min(xs), min(ys), max(xs), max(ys))
-                mode = b"TOP"
-                continue
-
-            if mode == b"COMPONENTS":
-                if can_fork:
-                    ep = buf.find(b"END COMPONENTS", pos)
-                    if ep >= 0:
-                        end_m = _END_SEC_RES[b"COMPONENTS"].search(buf, max(pos, ep - 16), min(blen, ep + 32))
-                    elif buf.find(b"END  COMPONENTS", pos) >= 0 or buf.find(b"END\tCOMPONENTS", pos) >= 0 or buf.find(b"end components", pos) >= 0:
-                        end_m = _END_SEC_RES[b"COMPONENTS"].search(buf, pos)
-                    else:
-                        end_m = None
+                if mode == b"NETS_MBIST":
+                    rem_len = len(nets_rem)
+                    work = (nets_rem + buf[pos:]) if rem_len else buf[pos:]
+                    end_m = _find_end_nets(work, 0)
                     if end_m is None:
-                        keep = min(64, blen - pos)
-                        drop = blen - keep
-                        buf = buf[drop:]
-                        buf_abs_start += drop
+                        last_semi = work.rfind(b";")
+                        if last_semi >= 0:
+                            _submit_stream_nets(work[: last_semi + 1])
+                            nets_rem = work[last_semi + 1 :]
+                        else:
+                            nets_rem = work
+                        buf_abs_start += blen
+                        buf = b""
                         break
-                    comp_end_abs = buf_abs_start + end_m.start()
-                    comp_ranges.append((comp_start_abs, comp_end_abs))
-                    pos = end_m.end()
+                    nets_rem = b""
+                    if end_m.start() > 0:
+                        _submit_stream_nets(work[: end_m.start()])
+                    _finish_stream_nets(drain=True)
+                    pos += max(0, end_m.end() - rem_len)
                     mode = b"TOP"
                     continue
 
-                end_m = _END_SEC_RES[b"COMPONENTS"].search(buf, pos)
-                # Streaming single-process bytes fast path (for .def.gz or < 32 MiB .def)
-                die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, c_span_x, c_span_y, pos_q = _grid_factors()
-                if end_m is None:
-                    work = comp_rem + buf[pos:]
-                    last_semi = work.rfind(b";")
-                    if last_semi >= 0:
+                if mode == b"HEADER_STMT":
+                    semi = buf.find(b";", pos)
+                    if semi < 0:
+                        sec_buf.extend(buf[pos:])
+                        buf_abs_start += blen
+                        buf = b""
+                        break
+                    sec_buf.extend(buf[pos : semi + 1])
+                    pos = semi + 1
+                    stmt_b = bytes(sec_buf)
+                    sec_buf.clear()
+                    if b"#" in stmt_b:
+                        stmt_b = _COMMENT_B_RE.sub(b"", stmt_b)
+                    if header_kw == b"DESIGN":
+                        dm = re.search(rb"DESIGN\s+([^\s;]+)", stmt_b, re.IGNORECASE)
+                        if dm:
+                            design_name = dm.group(1).decode("utf-8", "replace")
+                    elif header_kw == b"UNITS":
+                        um = re.search(rb"MICRONS\s+(\d+)", stmt_b, re.IGNORECASE)
+                        if um:
+                            dbu = float(int(um.group(1)))
+                            if raw_die_pts:
+                                pts = _expand_def_points_b(raw_die_pts, dbu)
+                                if len(pts) >= 3:
+                                    die_polygon = pts
+                                    xs = [p[0] for p in pts]
+                                    ys = [p[1] for p in pts]
+                                    die_bbox = (min(xs), min(ys), max(xs), max(ys))
+                    elif header_kw == b"DIEAREA":
+                        raw_die_pts = _PT_B_RE.findall(stmt_b)
+                        pts = _expand_def_points_b(raw_die_pts, dbu)
+                        if len(pts) >= 3:
+                            die_polygon = pts
+                            xs = [p[0] for p in pts]
+                            ys = [p[1] for p in pts]
+                            die_bbox = (min(xs), min(ys), max(xs), max(ys))
+                    mode = b"TOP"
+                    continue
+
+                if mode == b"COMPONENTS":
+                    if can_fork:
+                        ep = buf.find(b"END COMPONENTS", pos)
+                        if ep >= 0:
+                            end_m = _END_SEC_RES[b"COMPONENTS"].search(buf, max(pos, ep - 16), min(blen, ep + 32))
+                        elif buf.find(b"END  COMPONENTS", pos) >= 0 or buf.find(b"END\tCOMPONENTS", pos) >= 0 or buf.find(b"end components", pos) >= 0:
+                            end_m = _END_SEC_RES[b"COMPONENTS"].search(buf, pos)
+                        else:
+                            end_m = None
+                        if end_m is None:
+                            keep = min(64, blen - pos)
+                            drop = blen - keep
+                            buf = buf[drop:]
+                            buf_abs_start += drop
+                            break
+                        comp_end_abs = buf_abs_start + end_m.start()
+                        comp_ranges.append((comp_start_abs, comp_end_abs))
+                        pos = end_m.end()
+                        mode = b"TOP"
+                        continue
+
+                    end_m = _END_SEC_RES[b"COMPONENTS"].search(buf, pos)
+                    # Streaming single-process bytes fast path (for .def.gz or < 32 MiB .def)
+                    die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, c_span_x, c_span_y, pos_q = _grid_factors()
+                    if end_m is None:
+                        work = comp_rem + buf[pos:]
+                        last_semi = work.rfind(b";")
+                        if last_semi >= 0:
+                            c, a, ign = _process_components_block(
+                                work[: last_semi + 1],
+                                master_cache=master_cache,
+                                lef_macros=lef_macros,
+                                classifier=macro_classifier,
+                                default_classifier=default_classifier,
+                                cell_classifier=cell_classifier,
+                                default_cell_classifier=default_cell_classifier,
+                                ignored_inst_prefixes_b=ignored_inst_prefixes_b,
+                                has_ignored_inst_prefixes=has_ignored_inst_prefixes,
+                                scope_kind=scope_kind,
+                                exact_macro_b_set=exact_macro_b_set,
+                                has_exact_macros=has_exact_macros,
+                                bist_b_lookup=bist_b_lookup,
+                                has_bist=has_bist,
+                                dbu=dbu,
+                                die_x0_i=die_x0_i,
+                                die_y0_i=die_y0_i,
+                                inv_span_x_grid=inv_gx,
+                                inv_span_y_grid=inv_gy,
+                                inv_span_x_tile=inv_tx,
+                                inv_span_y_tile=inv_ty,
+                                grid_size=grid_size,
+                                sep_b=sep_b,
+                                macros_out=macros,
+                                density_out=density,
+                                mod_accs=mod_accs,
+                                cell_pack_collector=stream_cp_collector,
+                                chunk_span_x=c_span_x,
+                                chunk_span_y=c_span_y,
+                                pos_quantum=pos_q,
+                                cell_hier_depth=cell_hier_depth,
+                                mbist_ctrl_re=mbist_ctrl_re,
+                                controller_cells_out=controller_cells,
+                                mbist_index=mbist_index,
+                                mbist_seq_hashes_out=stream_seq_hashes,
+                                mbist_exc_hashes_out=stream_exc_hashes,
+                                mbist_exc_pids_out=stream_exc_pids,
+                            )
+                            std_cell_count += c
+                            std_cell_area += a
+                            ignored_cell_count += ign
+                            comp_rem = work[last_semi + 1 :]
+                        else:
+                            comp_rem = work
+                        buf_abs_start += blen
+                        buf = b""
+                        break
+
+                    work = comp_rem + buf[pos : end_m.start()]
+                    comp_rem = b""
+                    if work:
                         c, a, ign = _process_components_block(
-                            work[: last_semi + 1],
+                            work,
                             master_cache=master_cache,
                             lef_macros=lef_macros,
                             classifier=macro_classifier,
@@ -2640,178 +3566,152 @@ def parse_def_with_cell_pack(
                             cell_hier_depth=cell_hier_depth,
                             mbist_ctrl_re=mbist_ctrl_re,
                             controller_cells_out=controller_cells,
+                            mbist_index=mbist_index,
+                            mbist_seq_hashes_out=stream_seq_hashes,
+                            mbist_exc_hashes_out=stream_exc_hashes,
+                            mbist_exc_pids_out=stream_exc_pids,
                         )
                         std_cell_count += c
                         std_cell_area += a
                         ignored_cell_count += ign
-                        comp_rem = work[last_semi + 1 :]
-                    else:
-                        comp_rem = work
-                    buf_abs_start += blen
-                    buf = b""
-                    break
-
-                work = comp_rem + buf[pos : end_m.start()]
-                comp_rem = b""
-                if work:
-                    c, a, ign = _process_components_block(
-                        work,
-                        master_cache=master_cache,
-                        lef_macros=lef_macros,
-                        classifier=macro_classifier,
-                        default_classifier=default_classifier,
-                        cell_classifier=cell_classifier,
-                        default_cell_classifier=default_cell_classifier,
-                        ignored_inst_prefixes_b=ignored_inst_prefixes_b,
-                        has_ignored_inst_prefixes=has_ignored_inst_prefixes,
-                        scope_kind=scope_kind,
-                        exact_macro_b_set=exact_macro_b_set,
-                        has_exact_macros=has_exact_macros,
-                        bist_b_lookup=bist_b_lookup,
-                        has_bist=has_bist,
-                        dbu=dbu,
-                        die_x0_i=die_x0_i,
-                        die_y0_i=die_y0_i,
-                        inv_span_x_grid=inv_gx,
-                        inv_span_y_grid=inv_gy,
-                        inv_span_x_tile=inv_tx,
-                        inv_span_y_tile=inv_ty,
-                        grid_size=grid_size,
-                        sep_b=sep_b,
-                        macros_out=macros,
-                        density_out=density,
-                        mod_accs=mod_accs,
-                        cell_pack_collector=stream_cp_collector,
-                        chunk_span_x=c_span_x,
-                        chunk_span_y=c_span_y,
-                        pos_quantum=pos_q,
-                        cell_hier_depth=cell_hier_depth,
-                        mbist_ctrl_re=mbist_ctrl_re,
-                        controller_cells_out=controller_cells,
-                    )
-                    std_cell_count += c
-                    std_cell_area += a
-                    ignored_cell_count += ign
-                if not is_gz:
-                    comp_ranges.append((comp_start_abs, buf_abs_start + end_m.start()))
-                pos = end_m.end()
-                mode = b"TOP"
-                continue
-
-            if mode in (b"PINS", b"BLOCKAGES", b"REGIONS", b"GROUPS"):
-                em = _END_SEC_RES[mode].search(buf, pos)
-                cap_reached = (
-                    (mode == b"PINS" and len(pins) >= 4000)
-                    or (mode in (b"BLOCKAGES", b"REGIONS") and len(regions) >= 1000)
-                    or (mode == b"GROUPS" and len(groups_to_region) >= 500)
-                )
-                if cap_reached:
-                    skip_kw = mode
-                    skip_end_tok = b"END " + mode
-                    mode = b"SKIP"
+                    if not is_gz:
+                        comp_ranges.append((comp_start_abs, buf_abs_start + end_m.start()))
+                    saw_components_stream = True
+                    pos = end_m.end()
+                    mode = b"TOP"
                     continue
-                if em is None:
-                    # Flush complete statements incrementally so memory stays bounded even on huge PINS
-                    work = bytes(sec_buf) + buf[pos:]
+
+                if mode in (b"PINS", b"BLOCKAGES", b"REGIONS", b"GROUPS"):
+                    em = _END_SEC_RES[mode].search(buf, pos)
+                    cap_reached = (
+                        (mode == b"PINS" and len(pins) >= 4000)
+                        or (mode in (b"BLOCKAGES", b"REGIONS") and len(regions) >= 1000)
+                        or (mode == b"GROUPS" and len(groups_to_region) >= 500)
+                    )
+                    if cap_reached:
+                        skip_kw = mode
+                        skip_end_tok = b"END " + mode
+                        mode = b"SKIP"
+                        continue
+                    if em is None:
+                        # Flush complete statements incrementally so memory stays bounded even on huge PINS
+                        work = bytes(sec_buf) + buf[pos:]
+                        sec_buf.clear()
+                        last_semi = work.rfind(b";")
+                        if last_semi >= 0:
+                            ready = work[: last_semi + 1]
+                            sec_buf.extend(work[last_semi + 1 :])
+                            if mode == b"PINS":
+                                _parse_pins_bytes(ready, dbu, die_bbox, pins)
+                            elif mode == b"GROUPS":
+                                _parse_groups_bytes(ready, groups_to_region)
+                            else:
+                                _parse_regions_or_blockages_bytes(ready, mode, dbu, regions)
+                        else:
+                            sec_buf.extend(work)
+                        buf_abs_start += blen
+                        buf = b""
+                        break
+
+                    ready = bytes(sec_buf) + buf[pos : em.start()]
                     sec_buf.clear()
-                    last_semi = work.rfind(b";")
-                    if last_semi >= 0:
-                        ready = work[: last_semi + 1]
-                        sec_buf.extend(work[last_semi + 1 :])
+                    if ready:
                         if mode == b"PINS":
                             _parse_pins_bytes(ready, dbu, die_bbox, pins)
                         elif mode == b"GROUPS":
                             _parse_groups_bytes(ready, groups_to_region)
                         else:
                             _parse_regions_or_blockages_bytes(ready, mode, dbu, regions)
-                    else:
-                        sec_buf.extend(work)
-                    buf_abs_start += blen
-                    buf = b""
+                    pos = em.end()
+                    mode = b"TOP"
+                    continue
+
+                # === mode == b"TOP": C regex jumps over ROW / TRACKS / GCELLGRID / comments ===
+                km = _TOP_KW_B_RE.search(buf, pos)
+                if km is None:
+                    keep = min(64, blen - pos)
+                    drop = blen - keep
+                    buf = buf[drop:]
+                    buf_abs_start += drop
                     break
 
-                ready = bytes(sec_buf) + buf[pos : em.start()]
-                sec_buf.clear()
-                if ready:
-                    if mode == b"PINS":
-                        _parse_pins_bytes(ready, dbu, die_bbox, pins)
-                    elif mode == b"GROUPS":
-                        _parse_groups_bytes(ready, groups_to_region)
-                    else:
-                        _parse_regions_or_blockages_bytes(ready, mode, dbu, regions)
-                pos = em.end()
-                mode = b"TOP"
-                continue
+                kw_upper = km.group(1).upper()
+                if kw_upper in (b"DESIGN", b"UNITS", b"DIEAREA"):
+                    header_kw = kw_upper
+                    sec_buf.clear()
+                    pos = km.start(1)
+                    mode = b"HEADER_STMT"
+                    continue
 
-            # === mode == b"TOP": C regex jumps over ROW / TRACKS / GCELLGRID / comments ===
-            km = _TOP_KW_B_RE.search(buf, pos)
-            if km is None:
-                keep = min(64, blen - pos)
-                drop = blen - keep
-                buf = buf[drop:]
-                buf_abs_start += drop
-                break
+                if kw_upper == b"NETS" and is_gz and auto_detect_bist and saw_components_stream and controller_cells and mbist_index is not None:
+                    semi = buf.find(b";", km.end())
+                    if semi < 0:
+                        drop = km.start()
+                        buf = buf[drop:]
+                        buf_abs_start += drop
+                        break
+                    seq_set = set(stream_seq_hashes) if stream_seq_hashes else set()
+                    exc_dict = (
+                        dict(zip(stream_exc_hashes, stream_exc_pids))
+                        if (stream_exc_hashes and stream_exc_pids)
+                        else {}
+                    )
+                    prep = _prepare_mbist_nets_ctx(
+                        def_path=def_path,
+                        macros=macros,
+                        controller_cells=controller_cells,
+                        seq_hashes=seq_set,
+                        exc_inst_profile=exc_dict,
+                        mbist_index=mbist_index,
+                    )
+                    if prep is not None:
+                        mbist_stream_ctx, mbist_stream_target_srams = prep
+                        if has_fork_support:
+                            _NETS_FORK_CTX.clear()
+                            _NETS_FORK_CTX.update(mbist_stream_ctx)
+                            mbist_pool = mp.get_context("fork").Pool(processes=n_workers_cfg)
+                        pos = semi + 1
+                        nets_rem = b""
+                        mode = b"NETS_MBIST"
+                        continue
 
-            kw_upper = km.group(1).upper()
-            if kw_upper in (b"DESIGN", b"UNITS", b"DIEAREA"):
-                header_kw = kw_upper
-                sec_buf.clear()
-                pos = km.start(1)
-                mode = b"HEADER_STMT"
-                continue
+                if kw_upper in _SKIP_SECTIONS:
+                    skip_kw = kw_upper
+                    skip_end_tok = _SKIP_SECTIONS[kw_upper]
+                    pos = km.end()
+                    skip_start_abs = buf_abs_start + pos
+                    mode = b"SKIP"
+                    continue
 
-            if kw_upper in _SKIP_SECTIONS:
-                skip_kw = kw_upper
-                skip_end_tok = _SKIP_SECTIONS[kw_upper]
-                pos = km.end()
-                skip_start_abs = buf_abs_start + pos
-                mode = b"SKIP"
-                continue
+                # COMPONENTS | PINS | BLOCKAGES | REGIONS -> advance past header ';'
+                semi = buf.find(b";", km.end())
+                if semi < 0:
+                    # Section header ';' is in the next chunk; keep from keyword start
+                    drop = km.start()
+                    buf = buf[drop:]
+                    buf_abs_start += drop
+                    break
+                pos = semi + 1
+                if kw_upper == b"COMPONENTS":
+                    comp_rem = b""
+                    comp_start_abs = buf_abs_start + pos
+                    mode = b"COMPONENTS"
+                else:
+                    sec_buf.clear()
+                    mode = kw_upper
 
-            # COMPONENTS | PINS | BLOCKAGES | REGIONS -> advance past header ';'
-            semi = buf.find(b";", km.end())
-            if semi < 0:
-                # Section header ';' is in the next chunk; keep from keyword start
-                drop = km.start()
-                buf = buf[drop:]
-                buf_abs_start += drop
-                break
-            pos = semi + 1
-            if kw_upper == b"COMPONENTS":
-                comp_rem = b""
-                comp_start_abs = buf_abs_start + pos
-                mode = b"COMPONENTS"
             else:
-                sec_buf.clear()
-                mode = kw_upper
-
-        else:
-            buf_abs_start += blen
-            buf = b""
+                buf_abs_start += blen
+                buf = b""
+    finally:
+        if mbist_pool is not None:
+            _finish_stream_nets(drain=False)
 
     # Execute parallel fork range workers for large uncompressed DEF COMPONENTS
     if can_fork and comp_ranges:
         die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, c_span_x, c_span_y, pos_q = _grid_factors()
         n_workers = min(workers or (os.cpu_count() or 4), 16)
-        sub_ranges: list[tuple[int, int]] = []
-        with def_path.open("rb") as f:
-            for c_start, c_end in comp_ranges:
-                span = c_end - c_start
-                if span <= 0:
-                    continue
-                actual_w = max(1, min(n_workers, span // (4 * 1024 * 1024) or 1))
-                cuts = [c_start]
-                for wi in range(1, actual_w):
-                    approx = c_start + (span * wi) // actual_w
-                    f.seek(approx)
-                    probe = f.read(min(65536, c_end - approx))
-                    semi_off = probe.find(b";")
-                    if semi_off >= 0:
-                        cuts.append(approx + semi_off + 1)
-                cuts.append(c_end)
-                for i in range(len(cuts) - 1):
-                    if cuts[i + 1] > cuts[i]:
-                        sub_ranges.append((cuts[i], cuts[i + 1]))
+        sub_ranges = _split_semicolon_ranges(def_path, comp_ranges, n_workers, min_slice_bytes=4 * 1024 * 1024)
 
         _FORK_CTX.clear()
         _FORK_CTX.update(
@@ -2844,6 +3744,7 @@ def parse_def_with_cell_pack(
             pos_quantum=pos_q,
             cell_hier_depth=cell_hier_depth,
             mbist_ctrl_re=mbist_ctrl_re,
+            mbist_index=mbist_index,
         )
         try:
             ctx_mp = mp.get_context("fork")
@@ -2852,7 +3753,19 @@ def parse_def_with_cell_pack(
         finally:
             _FORK_CTX.clear()
 
-        for m_part, d_part, mod_part, cp_part, ctrl_part, cnt_part, area_part, ign_part in results:
+        for (
+            m_part,
+            d_part,
+            mod_part,
+            cp_part,
+            ctrl_part,
+            seq_part,
+            exc_h_part,
+            exc_p_part,
+            cnt_part,
+            area_part,
+            ign_part,
+        ) in results:
             if len(macros) < 4000:
                 macros.extend(m_part[: 4000 - len(macros)])
             for idx in range(len(density)):
@@ -2867,6 +3780,11 @@ def parse_def_with_cell_pack(
                 fork_cp_collectors.append(cp_part)
             if ctrl_part:
                 controller_cells.update(ctrl_part)
+            if seq_part:
+                fork_seq_hashes_parts.append(seq_part)
+            if exc_h_part and exc_p_part:
+                fork_exc_hashes_parts.append(exc_h_part)
+                fork_exc_pids_parts.append(exc_p_part)
             std_cell_count += cnt_part
             std_cell_area += area_part
             ignored_cell_count += ign_part
@@ -2982,16 +3900,47 @@ def parse_def_with_cell_pack(
         )
 
     if auto_detect_bist and controller_cells and macros:
-        auto_bist = _extract_tessent_bist_from_def(
-            def_path,
-            lef_macros=lef_macros,
-            master_seed=master_seed,
-            macros=macros,
-            controller_cells=controller_cells,
-            comp_ranges=comp_ranges if not is_gz else [],
-            net_ranges=net_ranges if not is_gz else [],
-            hierarchy_separator=hierarchy_separator,
-        )
+        if mbist_stream_done and mbist_stream_target_srams:
+            auto_bist = _solve_mbist_from_edges(
+                mbist_stream_edge_parts,
+                target_sram_list=mbist_stream_target_srams,
+                controller_cells=controller_cells,
+                hierarchy_separator=hierarchy_separator,
+            )
+            mbist_stream_edge_parts.clear()
+        else:
+            seq_hashes_all: set[int] = set()
+            if stream_seq_hashes:
+                seq_hashes_all.update(stream_seq_hashes)
+                stream_seq_hashes = None
+            for sp in fork_seq_hashes_parts:
+                seq_hashes_all.update(sp)
+            fork_seq_hashes_parts.clear()
+
+            exc_inst_all: dict[int, int] = {}
+            if stream_exc_hashes and stream_exc_pids:
+                exc_inst_all.update(zip(stream_exc_hashes, stream_exc_pids))
+                stream_exc_hashes = None
+                stream_exc_pids = None
+            for eh, ep in zip(fork_exc_hashes_parts, fork_exc_pids_parts):
+                exc_inst_all.update(zip(eh, ep))
+            fork_exc_hashes_parts.clear()
+            fork_exc_pids_parts.clear()
+
+            auto_bist = _extract_tessent_bist_from_def(
+                def_path,
+                lef_macros=lef_macros,
+                master_seed=master_seed,
+                macros=macros,
+                controller_cells=controller_cells,
+                comp_ranges=comp_ranges if not is_gz else [],
+                net_ranges=net_ranges if not is_gz else [],
+                hierarchy_separator=hierarchy_separator,
+                workers=workers,
+                mbist_index=mbist_index,
+                seq_hashes=seq_hashes_all,
+                exc_inst_profile=exc_inst_all,
+            )
         if auto_bist:
             macros = [
                 m.model_copy(
