@@ -3811,7 +3811,7 @@ export function FloorplanCanvas({
               preserveAspectRatio="none"
               clipPath={`url(#${uid}-die)`}
               pointerEvents="none"
-              style={{ imageRendering: 'pixelated' }}
+              style={{ imageRendering: 'auto' }}
             />
           )}
           <rect x={vbX} y={vbY} width={vbW} height={vbH} fill={`url(#${uid}-grid-minor)`} pointerEvents="none" />
