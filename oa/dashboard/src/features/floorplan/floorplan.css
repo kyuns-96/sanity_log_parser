@@ -165,6 +165,11 @@
 
 /* Drawing stage */
 .fp-svg-stage { position: relative; min-height: 480px; overflow: hidden; background: var(--fp-paper); }
+.fp-svg-stage.is-flow-dragging { cursor: grabbing; user-select: none; }
+.fp-svg-stage.is-flow-dragging .fp-svg,
+.fp-svg-stage.is-flow-dragging .fp-cell-pill,
+.fp-svg-stage.is-flow-dragging .fp-gf-handle,
+.fp-svg-stage.is-flow-dragging .fp-mod-legend { pointer-events: none; }
 .fp-svg { width: 100%; height: 100%; display: block; user-select: none; cursor: grab; }
 .fp-svg:active { cursor: grabbing; }
 .fp-svg.mode-pin, .fp-svg.mode-pin .fp-macro-node { cursor: crosshair; }
@@ -301,7 +306,6 @@
 .fp-cell-anchor-dot.is-focused { width: 9px; height: 9px; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 28%, transparent), 0 1px 4px rgb(15 23 42 / 35%); z-index: 7; }
 .fp-cell-anchor-dot.is-dimmed { opacity: 0.2; }
 .fp-cell-pill { position: absolute; pointer-events: auto; cursor: grab; display: inline-flex; align-items: center; gap: 5px; height: 20px; max-width: 176px; padding: 0 7px 0 5px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 92%, transparent); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 600; line-height: 1; white-space: nowrap; box-shadow: 0 1px 4px rgb(15 23 42 / 16%); transition: opacity 100ms ease, box-shadow 100ms ease; user-select: none; }
-.fp-cell-pill.is-dragging { cursor: grabbing; z-index: 9; box-shadow: 0 4px 14px rgb(15 23 42 / 30%); }
 .fp-cell-pill.is-num-only { width: 22px; height: 22px; min-width: 22px; max-width: 22px; padding: 0; justify-content: center; border-radius: 999px; border: 2px solid #ffffff; color: #ffffff; font-size: 11px; font-weight: 700; box-shadow: 0 2px 6px rgb(15 23 42 / 28%); }
 .fp-cell-pill.is-num-only:hover, .fp-cell-pill.is-num-only.is-focused { max-width: 22px; transform: scale(1.12); box-shadow: 0 3px 10px rgb(15 23 42 / 35%), 0 0 0 2px var(--accent); }
 .fp-cell-pill-layer.is-passthrough .fp-cell-pill { pointer-events: none; }
@@ -312,6 +316,7 @@
 .fp-legend-reset-bar button:hover { border-color: var(--accent); color: var(--accent); }
 .fp-cell-pill span { overflow: hidden; text-overflow: ellipsis; }
 .fp-cell-pill:hover, .fp-cell-pill.is-focused { max-width: 260px; background: var(--surface); box-shadow: 0 3px 12px rgb(15 23 42 / 26%), 0 0 0 1px var(--fp-die); font-weight: 700; z-index: 8; }
+.fp-cell-pill.is-dragging { cursor: grabbing; z-index: 9; box-shadow: 0 4px 14px rgb(15 23 42 / 30%); }
 .fp-cell-pill.is-dimmed { opacity: 0.2; }
 .fp-label-seg { margin-left: auto; display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: var(--surface-soft); }
 .fp-label-seg button { height: 20px; padding: 0 7px; border: 0; background: transparent; color: var(--text-muted); font-size: var(--text-micro); font-weight: 600; cursor: pointer; }
