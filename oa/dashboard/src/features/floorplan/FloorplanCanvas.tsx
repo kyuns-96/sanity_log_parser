@@ -46,6 +46,7 @@ import {
   generateClientTcl,
   largestInteriorRect,
   macroWorldPolygon,
+  normalizeOffsetMap,
   offsetPolygonHalo,
   orientedSize,
   pin1Offset,
@@ -547,25 +548,6 @@ export function FloorplanCanvas({
   }
 
   useEffect(() => {
-    setView({ zoom: 1, panX: 0, panY: 0 })
-    setDensityMap('off')
-    setHoveredName('')
-    setHoveredModule('')
-    setGroupPillOffsets({})
-    setGroupFlowArcOffsets({})
-    setHoveredFlowSegId('')
-    setSelectedSet(new Set())
-    setRulerState({ items: [], undo: [] })
-    setRulerDraft(null)
-    setChopBox(null)
-    setChopHover(null)
-    setRulerSnapPreview(null)
-    histRef.current = { undo: [], redo: [], prev: overrides, applying: false, inDrag: false, dragPushed: false }
-    setHistTick(t => t + 1)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- history restarts with the scene only
-  }, [scene.design_name, scene.fp_ver])
-
-  useEffect(() => {
     if (tool !== 'ruler') {
       setRulerDraft(null)
       setChopBox(null)
@@ -575,6 +557,7 @@ export function FloorplanCanvas({
   }, [tool])
 
   const suppressViewSyncRef = useRef(false)
+  const applyGenRef = useRef(0)
   const viewSyncTimerRef = useRef<number | null>(null)
   const onViewStateChangeRef = useRef(onViewStateChange)
   onViewStateChangeRef.current = onViewStateChange
@@ -603,6 +586,65 @@ export function FloorplanCanvas({
     groupPillOffsets,
     groupFlowArcOffsets,
   }
+
+  function releaseViewSyncSuppression(gen: number) {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (applyGenRef.current === gen) {
+          suppressViewSyncRef.current = false
+        }
+      })
+    })
+  }
+
+  function emitViewStateNow(state: CanvasViewState) {
+    if (viewSyncTimerRef.current !== null) {
+      window.clearTimeout(viewSyncTimerRef.current)
+      viewSyncTimerRef.current = null
+    }
+    if (suppressViewSyncRef.current) return
+    onViewStateChangeRef.current?.({
+      ...state,
+      layers: { ...state.layers },
+      groupPillOffsets: normalizeOffsetMap(state.groupPillOffsets),
+      groupFlowArcOffsets: normalizeOffsetMap(state.groupFlowArcOffsets),
+    })
+  }
+
+  useEffect(() => {
+    if (viewSyncTimerRef.current !== null) {
+      window.clearTimeout(viewSyncTimerRef.current)
+      viewSyncTimerRef.current = null
+    }
+    const gen = ++applyGenRef.current
+    suppressViewSyncRef.current = true
+    currentViewStateRef.current = {
+      ...currentViewStateRef.current,
+      densityMap: 'off',
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      groupPillOffsets: {},
+      groupFlowArcOffsets: {},
+    }
+    setView({ zoom: 1, panX: 0, panY: 0 })
+    setDensityMap('off')
+    setHoveredName('')
+    setHoveredModule('')
+    setGroupPillOffsets({})
+    setGroupFlowArcOffsets({})
+    setHoveredFlowSegId('')
+    setSelectedSet(new Set())
+    setRulerState({ items: [], undo: [] })
+    setRulerDraft(null)
+    setChopBox(null)
+    setChopHover(null)
+    setRulerSnapPreview(null)
+    histRef.current = { undo: [], redo: [], prev: overrides, applying: false, inDrag: false, dragPushed: false }
+    setHistTick(t => t + 1)
+    releaseViewSyncSuppression(gen)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- history restarts with the scene only
+  }, [scene.design_name, scene.fp_ver])
 
   // Sync discrete layer/display edits immediately; debounce high-frequency pan/zoom/drag offsets to avoid full-page re-renders per frame
   useEffect(() => {
@@ -1489,14 +1531,23 @@ export function FloorplanCanvas({
     draggingFlowId,
   ])
 
-  const hasCustomFlowOffsets = useMemo(
-    () => Object.keys(groupPillOffsets).length > 0 || Object.keys(groupFlowArcOffsets).length > 0,
-    [groupPillOffsets, groupFlowArcOffsets],
-  )
+  const hasCustomFlowOffsets = useMemo(() => {
+    const activePillKeys = new Set(cellLegendItems.map(it => it.key))
+    if (Object.keys(groupPillOffsets).some(key => activePillKeys.has(key))) return true
+    const activeSegIds = new Set(groupFlowOverlay.segments.map(seg => seg.id))
+    return Object.keys(groupFlowArcOffsets).some(id => activeSegIds.has(id))
+  }, [cellLegendItems, groupFlowOverlay.segments, groupPillOffsets, groupFlowArcOffsets])
 
   function resetAllFlowOffsets() {
     setGroupPillOffsets({})
     setGroupFlowArcOffsets({})
+    const nextState: CanvasViewState = {
+      ...currentViewStateRef.current,
+      groupPillOffsets: {},
+      groupFlowArcOffsets: {},
+    }
+    currentViewStateRef.current = nextState
+    emitViewStateNow(nextState)
   }
 
   function startPillDrag(
@@ -1513,6 +1564,7 @@ export function FloorplanCanvas({
     const origDyUm = -(placedCy - item.rawAy) * k
     const kSnap = k
     let moved = false
+    let finalOffset: [number, number] | null = null
 
     const onMove = (ev: globalThis.MouseEvent) => {
       const dxPx = ev.clientX - startX
@@ -1523,15 +1575,28 @@ export function FloorplanCanvas({
         flowDragMovedRef.current = true
         setDraggingFlowId(item.key)
       }
+      const nextDx = round2(origDxUm + dxPx * kSnap)
+      const nextDy = round2(origDyUm - dyPx * kSnap)
+      if (!Number.isFinite(nextDx) || !Number.isFinite(nextDy)) return
+      finalOffset = [nextDx, nextDy]
+      const nextOffsets = { ...(currentViewStateRef.current.groupPillOffsets || {}), [item.key]: finalOffset }
+      currentViewStateRef.current = { ...currentViewStateRef.current, groupPillOffsets: nextOffsets }
       setGroupPillOffsets(prev => ({
         ...prev,
-        [item.key]: [origDxUm + dxPx * kSnap, origDyUm - dyPx * kSnap],
+        [item.key]: finalOffset!,
       }))
     }
     const onUp = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
       setDraggingFlowId('')
+      if (moved && finalOffset) {
+        const nextOffsets = { ...(currentViewStateRef.current.groupPillOffsets || {}), [item.key]: finalOffset }
+        const nextState: CanvasViewState = { ...currentViewStateRef.current, groupPillOffsets: nextOffsets }
+        currentViewStateRef.current = nextState
+        emitViewStateNow(nextState)
+        window.setTimeout(() => { flowDragMovedRef.current = false }, 0)
+      }
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
@@ -1550,6 +1615,7 @@ export function FloorplanCanvas({
     const origDyUm = -(seg.my - seg.baseMy) * k
     const kSnap = k
     let moved = false
+    let finalOffset: [number, number] | null = null
 
     const onMove = (ev: globalThis.MouseEvent) => {
       const dxPx = ev.clientX - startX
@@ -1559,15 +1625,27 @@ export function FloorplanCanvas({
         moved = true
         setDraggingFlowId(seg.id)
       }
+      const nextDx = round2(origDxUm + dxPx * kSnap)
+      const nextDy = round2(origDyUm - dyPx * kSnap)
+      if (!Number.isFinite(nextDx) || !Number.isFinite(nextDy)) return
+      finalOffset = [nextDx, nextDy]
+      const nextOffsets = { ...(currentViewStateRef.current.groupFlowArcOffsets || {}), [seg.id]: finalOffset }
+      currentViewStateRef.current = { ...currentViewStateRef.current, groupFlowArcOffsets: nextOffsets }
       setGroupFlowArcOffsets(prev => ({
         ...prev,
-        [seg.id]: [origDxUm + dxPx * kSnap, origDyUm - dyPx * kSnap],
+        [seg.id]: finalOffset!,
       }))
     }
     const onUp = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
       setDraggingFlowId('')
+      if (moved && finalOffset) {
+        const nextOffsets = { ...(currentViewStateRef.current.groupFlowArcOffsets || {}), [seg.id]: finalOffset }
+        const nextState: CanvasViewState = { ...currentViewStateRef.current, groupFlowArcOffsets: nextOffsets }
+        currentViewStateRef.current = nextState
+        emitViewStateNow(nextState)
+      }
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
@@ -1985,21 +2063,48 @@ export function FloorplanCanvas({
       getViewState: () => ({
         ...currentViewStateRef.current,
         layers: { ...currentViewStateRef.current.layers },
-        groupPillOffsets: { ...(currentViewStateRef.current.groupPillOffsets || {}) },
-        groupFlowArcOffsets: { ...(currentViewStateRef.current.groupFlowArcOffsets || {}) },
+        groupPillOffsets: normalizeOffsetMap(currentViewStateRef.current.groupPillOffsets),
+        groupFlowArcOffsets: normalizeOffsetMap(currentViewStateRef.current.groupFlowArcOffsets),
       }),
       applyViewState: next => {
         if (viewSyncTimerRef.current !== null) {
           window.clearTimeout(viewSyncTimerRef.current)
           viewSyncTimerRef.current = null
         }
+        const gen = ++applyGenRef.current
         suppressViewSyncRef.current = true
-        if (next.layers) setLayers({ ...DEFAULT_CANVAS_LAYERS, ...next.layers })
-        if (next.densityMap !== undefined) {
-          setDensityMap(next.densityMap)
-        } else if (next.layers) {
-          setDensityMap(next.layers.density ? 'cell_fc' : 'off')
+        const nextLayers = next.layers ? { ...DEFAULT_CANVAS_LAYERS, ...next.layers } : currentViewStateRef.current.layers
+        const nextDensityMap: DensityMapMode = next.densityMap !== undefined
+          ? next.densityMap
+          : (next.layers ? (next.layers.density ? 'cell_fc' : 'off') : (currentViewStateRef.current.densityMap ?? 'off'))
+        const nextZoom = next.zoom ?? currentViewStateRef.current.zoom
+        const nextPanX = next.panX ?? currentViewStateRef.current.panX
+        const nextPanY = next.panY ?? currentViewStateRef.current.panY
+        const nextCellOpacity = next.cellOpacity ?? currentViewStateRef.current.cellOpacity
+        const nextCellBlurStrength = next.cellBlurStrength ?? currentViewStateRef.current.cellBlurStrength
+        const nextCellLabelMode = next.cellLabelMode ?? currentViewStateRef.current.cellLabelMode
+        const nextPillOffsets = next.groupPillOffsets !== undefined
+          ? normalizeOffsetMap(next.groupPillOffsets)
+          : normalizeOffsetMap(currentViewStateRef.current.groupPillOffsets)
+        const nextArcOffsets = next.groupFlowArcOffsets !== undefined
+          ? normalizeOffsetMap(next.groupFlowArcOffsets)
+          : normalizeOffsetMap(currentViewStateRef.current.groupFlowArcOffsets)
+
+        currentViewStateRef.current = {
+          layers: { ...nextLayers },
+          densityMap: nextDensityMap,
+          zoom: nextZoom,
+          panX: nextPanX,
+          panY: nextPanY,
+          cellOpacity: nextCellOpacity,
+          cellBlurStrength: nextCellBlurStrength,
+          cellLabelMode: nextCellLabelMode,
+          groupPillOffsets: nextPillOffsets,
+          groupFlowArcOffsets: nextArcOffsets,
         }
+
+        if (next.layers) setLayers(nextLayers)
+        if (next.densityMap !== undefined || next.layers) setDensityMap(nextDensityMap)
         if (next.zoom !== undefined || next.panX !== undefined || next.panY !== undefined) {
           setView(prev => ({
             zoom: next.zoom ?? prev.zoom,
@@ -2010,14 +2115,10 @@ export function FloorplanCanvas({
         if (next.cellOpacity !== undefined) setCellOpacity(next.cellOpacity)
         if (next.cellBlurStrength !== undefined) setCellBlurStrength(next.cellBlurStrength)
         if (next.cellLabelMode !== undefined) setCellLabelMode(next.cellLabelMode)
-        if (next.groupPillOffsets !== undefined) setGroupPillOffsets({ ...next.groupPillOffsets })
-        if (next.groupFlowArcOffsets !== undefined) setGroupFlowArcOffsets({ ...next.groupFlowArcOffsets })
+        if (next.groupPillOffsets !== undefined) setGroupPillOffsets(nextPillOffsets)
+        if (next.groupFlowArcOffsets !== undefined) setGroupFlowArcOffsets(nextArcOffsets)
         setHoveredName('')
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            suppressViewSyncRef.current = false
-          })
-        })
+        releaseViewSyncSuppression(gen)
       },
       focusPoint: (xUm, yUm, minZoom = 1.6) => {
         setView(prev => ({
@@ -2669,6 +2770,8 @@ export function FloorplanCanvas({
       hideMarquee()
       if (drag.moved && clientX !== undefined && clientY !== undefined) finishMarquee(drag, clientX, clientY)
       else if (!drag.additive) clearSelection()
+    } else if (drag.kind === 'pan' && drag.moved) {
+      emitViewStateNow(currentViewStateRef.current)
     } else if (drag.kind === 'pan' && !drag.moved && drag.clearOnClick) {
       if (ctsPackStore && ctsView?.enabled && onCtsViewChange && clientX !== undefined && clientY !== undefined) {
         const [ux, uy] = clientToUm(clientX, clientY)
@@ -4284,7 +4387,12 @@ export function FloorplanCanvas({
                     className={`fp-cell-pill fp-mod-marker${isNumOnly ? ' is-num-only' : ''}${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
                     style={isNumOnly
                       ? { left: lx, top: ly, background: layer.color }
-                      : { left: lx, top: ly, borderLeftColor: layer.color, ...(focused ? { borderColor: layer.color } : {}) }}
+                      : {
+                          left: lx,
+                          top: ly,
+                          borderLeftColor: layer.color,
+                          ...(focused ? { borderTopColor: layer.color, borderRightColor: layer.color, borderBottomColor: layer.color } : {}),
+                        }}
                     title={groupName
                       ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조 · 드래그: 위치 조정${hasManualOffset ? ' · 더블클릭: 원위치' : ''})`
                       : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조 · 드래그: 위치 조정)`}
@@ -4292,11 +4400,12 @@ export function FloorplanCanvas({
                     onDoubleClick={e => {
                       e.stopPropagation()
                       if (!hasManualOffset) return
-                      setGroupPillOffsets(prev => {
-                        const next = { ...prev }
-                        delete next[key]
-                        return next
-                      })
+                      const nextOffsets = { ...(currentViewStateRef.current.groupPillOffsets || {}) }
+                      delete nextOffsets[key]
+                      const nextState: CanvasViewState = { ...currentViewStateRef.current, groupPillOffsets: nextOffsets }
+                      currentViewStateRef.current = nextState
+                      setGroupPillOffsets(nextOffsets)
+                      emitViewStateNow(nextState)
                     }}
                     onMouseEnter={() => setHoveredModule(key)}
                     onMouseLeave={() => setHoveredModule(prev => (prev === key ? '' : prev))}
@@ -4375,11 +4484,12 @@ export function FloorplanCanvas({
                     onDoubleClick={e => {
                       e.stopPropagation()
                       if (!seg.isManual) return
-                      setGroupFlowArcOffsets(prev => {
-                        const next = { ...prev }
-                        delete next[seg.id]
-                        return next
-                      })
+                      const nextOffsets = { ...(currentViewStateRef.current.groupFlowArcOffsets || {}) }
+                      delete nextOffsets[seg.id]
+                      const nextState: CanvasViewState = { ...currentViewStateRef.current, groupFlowArcOffsets: nextOffsets }
+                      currentViewStateRef.current = nextState
+                      setGroupFlowArcOffsets(nextOffsets)
+                      emitViewStateNow(nextState)
                     }}
                   >
                     <title>드래그하여 화살표 곡선 위치 조정{seg.isManual ? ' · 더블클릭으로 자동 경로 복원' : ''}</title>

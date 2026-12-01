@@ -1307,6 +1307,40 @@ function normalizeScene(raw: FloorplanScene | null | undefined): FloorplanScene 
   }
 }
 
+export function normalizeOffsetMap(raw: unknown): Record<string, [number, number]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, [number, number]> = {}
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key || !Array.isArray(val) || val.length < 2) continue
+    const dx = Number(val[0])
+    const dy = Number(val[1])
+    if (Number.isFinite(dx) && Number.isFinite(dy)) {
+      out[key] = [dx, dy]
+    }
+  }
+  return out
+}
+
+function normalizeViewConfig(raw: ChecklistViewConfig): ChecklistViewConfig {
+  const cellLabelMode = raw.cellLabelMode === 'number' || raw.cellLabelMode === 'focus' || raw.cellLabelMode === 'off'
+    ? raw.cellLabelMode
+    : 'auto'
+  return {
+    ...raw,
+    layers: raw.layers && typeof raw.layers === 'object' ? { ...raw.layers } : {},
+    moduleLayers: Array.isArray(raw.moduleLayers) ? raw.moduleLayers.map(l => ({ ...l })) : [],
+    highlightAhb: Boolean(raw.highlightAhb),
+    zoom: toNum(raw.zoom, 1),
+    panX: toNum(raw.panX, 0),
+    panY: toNum(raw.panY, 0),
+    cellOpacity: raw.cellOpacity !== undefined ? toNum(raw.cellOpacity, 1.0) : undefined,
+    cellBlurStrength: raw.cellBlurStrength !== undefined ? toNum(raw.cellBlurStrength, 1.0) : undefined,
+    cellLabelMode,
+    groupPillOffsets: normalizeOffsetMap(raw.groupPillOffsets),
+    groupFlowArcOffsets: normalizeOffsetMap(raw.groupFlowArcOffsets),
+  }
+}
+
 export async function floorplanRequest<T>(
   authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>,
   demo: boolean,
@@ -1342,6 +1376,18 @@ export async function floorplanRequest<T>(
           ...dp,
           waypoints: (dp.waypoints || []).map(wp => ({ ...wp, x: toNum(wp.x), y: toNum(wp.y) })),
         }))
+        if (det.review.checklist_views && typeof det.review.checklist_views === 'object') {
+          const normalizedViews: Record<string, ChecklistViewConfig[]> = {}
+          for (const [itemId, list] of Object.entries(det.review.checklist_views)) {
+            if (Array.isArray(list)) {
+              normalizedViews[itemId] = list.map(normalizeViewConfig)
+            }
+          }
+          det.review.checklist_views = normalizedViews
+        }
+        if (Array.isArray(det.review.custom_views)) {
+          det.review.custom_views = det.review.custom_views.map(normalizeViewConfig)
+        }
       }
       if (det.proposals) {
         det.proposals = det.proposals.map(prop => ({
