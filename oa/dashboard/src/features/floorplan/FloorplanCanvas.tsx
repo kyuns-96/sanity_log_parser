@@ -216,11 +216,15 @@ const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
 ]
 
 const TOOL_HINT: Record<CanvasTool, string> = {
-  inspect: '드래그 이동 · Shift+드래그 영역 선택 · 휠 확대/축소 · K 자 측정 · F 화면 맞춤 · Esc 포커스 해제',
-  ruler: '드래그·클릭 측정 · 더블클릭 채널 자동 측정 · C: Chop(클릭 분할 / 드래그 잘라내기) · Alt: 자유 각도 · Shift+K: 전체 삭제 · Space+드래그 이동 · Esc 취소',
-  pin: '리뷰 핀을 놓을 위치를 클릭하세요 · Esc 취소',
-  sandbox: '빈 곳 드래그 영역 선택 · Shift/Ctrl+클릭 추가 · 방향키 이동 · Alt 드래그 시 스냅 해제 · Space 드래그 화면 이동 · Esc 선택 해제',
+  inspect: '드래그·방향키 이동(Shift 가속) · Shift+드래그 영역 선택 · 휠 확대/축소 · K 자 측정 · F 화면 맞춤 · Esc 포커스 해제',
+  ruler: '드래그·클릭 측정 · 더블클릭 채널 자동 측정 · C: Chop · Alt: 자유 각도 · Shift+K: 전체 삭제 · Space+드래그·방향키 이동 · Esc 취소',
+  pin: '리뷰 핀을 놓을 위치를 클릭하세요 · 방향키·Space+드래그 이동 · Esc 취소',
+  sandbox: '빈 곳 드래그 영역 선택 · Shift/Ctrl+클릭 추가 · 방향키 매크로 이동(미선택·Space+방향키 화면 이동) · Alt 스냅 해제 · Esc 선택 해제',
 }
+
+type ArrowKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown'
+const ARROW_KEYS = new Set<string>(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
+const ARROW_PAN_HOLD_DELAY_MS = 150
 
 type AlignEdge = 'left' | 'right' | 'bottom' | 'top' | 'hcenter' | 'vcenter'
 type Box = { x0: number; y0: number; x1: number; y1: number; hl: number; hb: number; hr: number; ht: number }
@@ -489,6 +493,52 @@ export function FloorplanCanvas({
   const pointerRef = useRef({ x: 0, y: 0 })
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 })
   const [stageSize, setStageSize] = useState({ w: 1000, h: 640 })
+  const panMetricRef = useRef({ k: 1, w: 1000, h: 640 })
+  const arrowPanRef = useRef<{
+    keys: Set<ArrowKey>
+    shift: boolean
+    rafId: number | null
+    holdSince: number
+    lastFrame: number
+  }>({ keys: new Set(), shift: false, rafId: null, holdSince: 0, lastFrame: 0 })
+
+  function stopArrowPan() {
+    const ap = arrowPanRef.current
+    if (ap.rafId !== null) {
+      cancelAnimationFrame(ap.rafId)
+      ap.rafId = null
+    }
+    ap.keys.clear()
+    ap.shift = false
+  }
+
+  function startArrowPanLoop() {
+    const ap = arrowPanRef.current
+    if (ap.rafId !== null) return
+    const tick = (now: number) => {
+      const cur = arrowPanRef.current
+      if (!cur.keys.size) {
+        cur.rafId = null
+        return
+      }
+      const dtSec = Math.min(0.05, Math.max(0, (now - cur.lastFrame) / 1000))
+      cur.lastFrame = now
+      if (now - cur.holdSince >= ARROW_PAN_HOLD_DELAY_MS && dtSec > 0) {
+        const vx = (cur.keys.has('ArrowRight') ? 1 : 0) - (cur.keys.has('ArrowLeft') ? 1 : 0)
+        const vy = (cur.keys.has('ArrowDown') ? 1 : 0) - (cur.keys.has('ArrowUp') ? 1 : 0)
+        if (vx !== 0 || vy !== 0) {
+          const inv = vx !== 0 && vy !== 0 ? Math.SQRT1_2 : 1
+          const { k: curK, w, h } = panMetricRef.current
+          const speedPx = Math.max(520, Math.min(w, h) * 0.85) * (cur.shift ? 2.5 : 1)
+          const dxUm = vx * inv * speedPx * dtSec * curK
+          const dyUm = vy * inv * speedPx * dtSec * curK
+          setView(prev => ({ ...prev, panX: prev.panX + dxUm, panY: prev.panY + dyUm }))
+        }
+      }
+      cur.rafId = requestAnimationFrame(tick)
+    }
+    ap.rafId = requestAnimationFrame(tick)
+  }
   const [stageHeight, setStageHeight] = useState(560)
   const [hoveredName, setHoveredName] = useState('')
   const [sinkTipPos, setSinkTipPos] = useState<{ x: number; y: number } | null>(null)
@@ -612,6 +662,7 @@ export function FloorplanCanvas({
   }
 
   useEffect(() => {
+    stopArrowPan()
     if (viewSyncTimerRef.current !== null) {
       window.clearTimeout(viewSyncTimerRef.current)
       viewSyncTimerRef.current = null
@@ -737,6 +788,7 @@ export function FloorplanCanvas({
   const vbY = centerY - vbH / 2 + view.panY
   /** µm per screen pixel at the current zoom. */
   const k = vbW / Math.max(stageSize.w, 1)
+  panMetricRef.current = { k, w: stageSize.w, h: stageSize.h }
   const lod = getLodTier(view.zoom)
   const px = (n: number) => n * k
   const screen = (x: number, y: number) => `translate(${x} ${y}) scale(${k})`
@@ -2067,6 +2119,7 @@ export function FloorplanCanvas({
         groupFlowArcOffsets: normalizeOffsetMap(currentViewStateRef.current.groupFlowArcOffsets),
       }),
       applyViewState: next => {
+        stopArrowPan()
         if (viewSyncTimerRef.current !== null) {
           window.clearTimeout(viewSyncTimerRef.current)
           viewSyncTimerRef.current = null
@@ -2485,8 +2538,12 @@ export function FloorplanCanvas({
   }
 
   function onCanvasMouseDown(e: MouseEvent<SVGSVGElement>) {
+    if (e.button === 0 || e.button === 1) {
+      stageRef.current?.focus({ preventScroll: true })
+    }
     if (e.button === 1 || (e.button === 0 && spaceRef.current)) {
       e.preventDefault()
+      stopArrowPan()
       dragRef.current = { kind: 'pan', startX: e.clientX, startY: e.clientY, umPerPx: k, origPan: { x: view.panX, y: view.panY }, moved: false, clearOnClick: false }
       return
     }
@@ -2531,12 +2588,15 @@ export function FloorplanCanvas({
       dragRef.current = { kind: 'marquee', startX: e.clientX, startY: e.clientY, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false }
       return
     }
+    stopArrowPan()
     dragRef.current = { kind: 'pan', startX: e.clientX, startY: e.clientY, umPerPx: k, origPan: { x: view.panX, y: view.panY }, moved: false, clearOnClick: true }
   }
 
   function onMacroMouseDown(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
     if (tool === 'pin' || tool === 'ruler' || e.button !== 0 || spaceRef.current) return
     e.stopPropagation()
+    stopArrowPan()
+    stageRef.current?.focus({ preventScroll: true })
     const toggle = e.shiftKey || e.ctrlKey || e.metaKey
     const nextSel = new Set(currentSelection())
     narrowRef.current = !toggle && nextSel.has(macro.inst_name) && nextSel.size > 1 ? { name: macro.inst_name, x: e.clientX, y: e.clientY } : null
@@ -2611,6 +2671,7 @@ export function FloorplanCanvas({
   }
 
   function onMouseMove(e: MouseEvent<SVGSVGElement>) {
+    pointerInsideRef.current = true
     const [ux, uy] = clientToUm(e.clientX, e.clientY)
     if (readoutRef.current) readoutRef.current.textContent = `${ux.toFixed(1)}, ${uy.toFixed(1)}`
     if (densityReadoutRef.current && densityMapResult) {
@@ -2843,14 +2904,29 @@ export function FloorplanCanvas({
 
   const keyRef = useRef<(e: globalThis.KeyboardEvent, isDown: boolean) => void>(() => {})
   keyRef.current = (e, isDown) => {
-    if (e.key === ' ' && !isDown) {
-      spaceRef.current = false
-      svgRef.current?.classList.remove('is-space')
+    if (!isDown) {
+      if (e.key === ' ') {
+        spaceRef.current = false
+        svgRef.current?.classList.remove('is-space')
+        if (tool === 'sandbox' && canWrite && activeTargets.length > 0) stopArrowPan()
+        return
+      }
+      if (e.key === 'Shift') {
+        arrowPanRef.current.shift = false
+        return
+      }
+      if (ARROW_KEYS.has(e.key)) {
+        const ap = arrowPanRef.current
+        ap.keys.delete(e.key as ArrowKey)
+        if (ap.keys.size === 0) stopArrowPan()
+      }
       return
     }
-    if (!isDown) return
+    if (e.key === 'Shift' && arrowPanRef.current.keys.size > 0) {
+      arrowPanRef.current.shift = true
+    }
     const target = e.target as HTMLElement | null
-    if (target?.closest('input:not([type="range"]), textarea, select, [contenteditable="true"], [role="dialog"]')) return
+    if (target?.closest('input:not([type="range"]), textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"]')) return
     if (e.key === 'Escape') {
       if (rulerDraft) {
         setRulerDraft(null)
@@ -2891,8 +2967,10 @@ export function FloorplanCanvas({
       }
       return
     }
-    if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
-    const inPanel = Boolean(panelRef.current && document.activeElement && panelRef.current.contains(document.activeElement))
+    if (target?.closest('input, textarea, select, [contenteditable="true"], [role="menu"], [role="menubar"], [role="listbox"], [role="combobox"], [role="slider"], [role="tablist"], [role="tab"], [role="tree"], [role="grid"], [aria-expanded="true"]')) return
+    const activeEl = document.activeElement as HTMLElement | null
+    const inBottomDock = Boolean(activeEl?.closest('.fp-cts-dock'))
+    const inPanel = Boolean(panelRef.current && activeEl && panelRef.current.contains(activeEl) && !inBottomDock)
     if (!pointerInsideRef.current && !inPanel) return
     const mod = e.ctrlKey || e.metaKey
     const key = e.key.toLowerCase()
@@ -2924,14 +3002,34 @@ export function FloorplanCanvas({
       setRulerSubMode(m => (m === 'chop' ? 'measure' : 'chop'))
       setRulerDraft(null)
     } else if (!mod && key === 'f') {
+      stopArrowPan()
       setView({ zoom: 1, panX: 0, panY: 0 })
-    } else if (tool === 'sandbox' && canWrite && e.key.startsWith('Arrow')) {
+    } else if (!mod && !e.altKey && ARROW_KEYS.has(e.key)) {
       e.preventDefault()
-      const step = (snapUm || 1) * (e.shiftKey ? 10 : 1)
-      if (e.key === 'ArrowLeft') nudge(-step, 0)
-      else if (e.key === 'ArrowRight') nudge(step, 0)
-      else if (e.key === 'ArrowUp') nudge(0, step)
-      else if (e.key === 'ArrowDown') nudge(0, -step)
+      if (tool === 'sandbox' && canWrite && activeTargets.length > 0 && !spaceRef.current) {
+        const step = (snapUm || 1) * (e.shiftKey ? 10 : 1)
+        if (e.key === 'ArrowLeft') nudge(-step, 0)
+        else if (e.key === 'ArrowRight') nudge(step, 0)
+        else if (e.key === 'ArrowUp') nudge(0, step)
+        else if (e.key === 'ArrowDown') nudge(0, -step)
+      } else {
+        const arrowKey = e.key as ArrowKey
+        const ap = arrowPanRef.current
+        ap.shift = e.shiftKey
+        if (!ap.keys.has(arrowKey)) {
+          const stepPx = Math.max(64, Math.min(stageSize.w, stageSize.h) * 0.1) * (e.shiftKey ? 3 : 1)
+          const dx = (arrowKey === 'ArrowRight' ? 1 : arrowKey === 'ArrowLeft' ? -1 : 0) * stepPx * k
+          const dy = (arrowKey === 'ArrowDown' ? 1 : arrowKey === 'ArrowUp' ? -1 : 0) * stepPx * k
+          setView(prev => ({ ...prev, panX: prev.panX + dx, panY: prev.panY + dy }))
+          if (ap.keys.size === 0) {
+            const now = performance.now()
+            ap.holdSince = now
+            ap.lastFrame = now
+          }
+          ap.keys.add(arrowKey)
+          startArrowPanLoop()
+        }
+      }
     }
   }
   const stopDragRef = useRef(stopDrag)
@@ -2947,6 +3045,7 @@ export function FloorplanCanvas({
     const blur = () => {
       spaceRef.current = false
       svgRef.current?.classList.remove('is-space')
+      stopArrowPan()
       if (dragRef.current?.kind === 'ruler-draw') {
         dragRef.current = null
         setRulerDraft(null)
@@ -2957,6 +3056,7 @@ export function FloorplanCanvas({
     window.addEventListener('mouseup', onWindowMouseUp)
     window.addEventListener('blur', blur)
     return () => {
+      stopArrowPan()
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
       window.removeEventListener('mouseup', onWindowMouseUp)
@@ -3527,6 +3627,7 @@ export function FloorplanCanvas({
       <div
         ref={stageRef}
         className="fp-svg-stage"
+        tabIndex={-1}
         style={{ height: stageHeight }}
         onMouseEnter={() => { pointerInsideRef.current = true }}
         onMouseLeave={() => { pointerInsideRef.current = false }}
