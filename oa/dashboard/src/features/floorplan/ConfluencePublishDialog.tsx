@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Camera, Check, CheckCircle2, Copy, Download, ExternalLink, Eye, FileText, KeyRound, LayoutGrid, Plus, RefreshCw, Rows3, Send, SlidersHorizontal, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -56,6 +56,7 @@ interface ConfluencePublishDialogProps {
     includedItemIds: Set<string>,
     onProgress?: (done: number, total: number, label: string) => void,
     customViewsOverride?: ChecklistViewConfig[],
+    isCancelled?: () => boolean,
   ) => Promise<CapturedCanvasSnapshot[]>
   activeInstancesSummary: ConfluenceInstanceSummary[]
   ctsClocksSummary?: CtsClockSummary[]
@@ -120,6 +121,7 @@ export function ConfluencePublishDialog({
   const [autoCaptures, setAutoCaptures] = useState<CapturedCanvasSnapshot[]>([])
   const [capturing, setCapturing] = useState(false)
   const [captureProgress, setCaptureProgress] = useState('')
+  const captureRunIdRef = useRef(0)
   const [screenshotLayout, setScreenshotLayout] = useState<'grid' | 'stack'>('grid')
   const [includeOverview, setIncludeOverview] = useState(false)
   const [includeBist, setIncludeBist] = useState(false)
@@ -173,29 +175,31 @@ export function ConfluencePublishDialog({
     customViewsOverride?: ChecklistViewConfig[],
     includedIdsOverride?: Set<string>,
   ) {
+    const runId = ++captureRunIdRef.current
+    const isStale = () => Boolean(cancelledCheck?.()) || captureRunIdRef.current !== runId
     const includedIds = includedIdsOverride ?? new Set(mergedChecklist.filter(r => r.include_in_export !== false).map(r => r.item_id))
     setCapturing(true)
     setError('')
-    setCaptureProgress('Cell 뷰어에서 Floorplan 스크린샷 생성 준비 중…')
+    setCaptureProgress('백그라운드에서 Floorplan 스크린샷 생성 준비 중…')
     try {
       const snaps = await onCaptureAllChecklistViews(includedIds, (done, total, label) => {
-        if (!cancelledCheck?.()) {
-          setCaptureProgress(`Cell 뷰어 스크린샷 자동 생성 중 (${Math.min(done + 1, total)}/${total}) — ${label}`)
+        if (!isStale()) {
+          setCaptureProgress(`백그라운드에서 Floorplan 스크린샷 생성 중 (${Math.min(done + 1, total)}/${total}) — ${label}`)
         }
-      }, customViewsOverride)
-      if (!cancelledCheck?.()) {
+      }, customViewsOverride, isStale)
+      if (!isStale()) {
         setAutoCaptures(snaps)
         if (includedIds.size > 0 && snaps.length === 0) {
           setError('도면 스크린샷 자동 캡처에 실패했습니다. ‘다시 캡처’를 눌러 재시도해 주세요.')
         }
       }
     } catch (err) {
-      if (!cancelledCheck?.()) {
+      if (!isStale()) {
         setAutoCaptures([])
         setError(err instanceof Error ? `스크린샷 캡처 실패: ${err.message}` : '도면 스크린샷 캡처에 실패했습니다.')
       }
     } finally {
-      if (!cancelledCheck?.()) {
+      if (!isStale()) {
         setCapturing(false)
         setCaptureProgress('')
       }
@@ -204,7 +208,10 @@ export function ConfluencePublishDialog({
 
   // Auto-capture every user-added Floorplan view + included checklist view when dialog opens
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      captureRunIdRef.current += 1
+      return
+    }
     setDialogTab('compose')
     setError('')
     setNotice('')
@@ -217,7 +224,10 @@ export function ConfluencePublishDialog({
     setIncludePins(false)
     let cancelled = false
     void runBatchCapture(() => cancelled)
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      captureRunIdRef.current += 1
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- auto-capture Floorplan views each time dialog opens
   }, [open])
 

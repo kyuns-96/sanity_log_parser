@@ -493,6 +493,10 @@ export class CellPackStore {
     this.cachedBytes = 0
   }
 
+  get hasPendingLoads(): boolean {
+    return this.partInflight.size > 0 || this.covInflight.size > 0 || this.chunkInflight.size > 0
+  }
+
   descendantIdsForPath(path: string): number[] {
     const hit = this.treeByPath.get(path)
     return hit ? hit.descendantIds : []

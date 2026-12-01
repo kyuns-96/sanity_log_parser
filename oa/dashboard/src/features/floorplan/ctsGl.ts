@@ -350,6 +350,7 @@ export class CtsOverlayRenderer {
     gl.deleteVertexArray(st.boxVao)
     gl.deleteProgram(st.wireProg)
     gl.deleteProgram(st.boxProg)
+    try { gl.getExtension('WEBGL_lose_context')?.loseContext() } catch { /* ignore */ }
     this.glState = null
   }
 

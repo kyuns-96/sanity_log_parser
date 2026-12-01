@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { FolderInput, Share2, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -10,6 +10,7 @@ import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import { ChecklistReuseDialog, type ChecklistReuseApplyPayload } from './ChecklistReuseDialog'
 import { CtsAnalyzerDock, type CtsDockTab } from './CtsAnalyzerDock'
 import { DENSITY_MAP_META, normalizeDensityMapMode } from './densityMap'
+import type { RulerItem } from './rulerGeometry'
 import {
   buildTargetDesignIndex,
   createEmptyRebindReport,
@@ -40,12 +41,116 @@ import {
   type ColorBy,
   type ConfluenceInstanceSummary,
   type DatapathFlow,
+  type FloorplanScene,
   type FloorplanVersionDetail,
   type FloorplanWorkspaceData,
   type MacroOverride,
   type ReviewPin,
 } from './floorplanApi'
 import './floorplan.css'
+
+const EMPTY_SELECTED_SET = new Set<string>()
+const NOOP = () => {}
+const NOOP_ASYNC = async () => {}
+
+interface OffscreenCaptureJob {
+  stageSize: { w: number; h: number }
+  rulers: RulerItem[]
+  colorBy: ColorBy
+  highlightAhbOnCanvas: boolean
+  moduleLayers: ModuleLayer[]
+  selectedModule: string
+  selectedInst: string
+  selectedBistGroup: string
+  ctsView: CtsViewState
+  viewState: CanvasViewState
+}
+
+interface OffscreenCaptureHostHandle {
+  setJob: (job: OffscreenCaptureJob | null) => void
+  getCanvasHandle: () => CanvasHandle | null
+}
+
+function OffscreenFloorplanCaptureHost({
+  hostRef,
+  scene,
+  compareScene,
+  cellPackStore,
+  ctsPackStore,
+  ahbSramList,
+  overrides,
+  datapaths,
+  reviewPins,
+}: {
+  hostRef: MutableRefObject<OffscreenCaptureHostHandle | null>
+  scene: FloorplanScene
+  compareScene: FloorplanScene | null
+  cellPackStore: CellPackStore | null
+  ctsPackStore: CtsPackStore | null
+  ahbSramList: AhbSramEntry[]
+  overrides: Map<string, MacroOverride>
+  datapaths: DatapathFlow[]
+  reviewPins: ReviewPin[]
+}) {
+  const [job, setJob] = useState<OffscreenCaptureJob | null>(null)
+  const canvasRef = useRef<CanvasHandle | null>(null)
+
+  useEffect(() => {
+    hostRef.current = {
+      setJob,
+      getCanvasHandle: () => canvasRef.current,
+    }
+    return () => {
+      hostRef.current = null
+    }
+  }, [hostRef])
+
+  const ahbHighlightInsts = useMemo(
+    () => (job?.highlightAhbOnCanvas ? new Set(ahbSramList.map(e => e.inst_name).filter(Boolean)) : undefined),
+    [job?.highlightAhbOnCanvas, ahbSramList],
+  )
+
+  if (!job) return null
+
+  return (
+    <div className="fp-offscreen-capture-host" aria-hidden="true">
+      <FloorplanCanvas
+        scene={scene}
+        compareScene={compareScene}
+        cellPackStore={cellPackStore}
+        ctsPackStore={ctsPackStore}
+        ctsView={job.ctsView}
+        canvasHandleRef={canvasRef}
+        captureStageSize={job.stageSize}
+        captureViewState={job.viewState}
+        initialRulers={job.rulers}
+        tool="inspect"
+        onToolChange={NOOP}
+        selectedInst={job.selectedInst}
+        onSelectInst={NOOP}
+        selectedModule={job.selectedModule}
+        moduleLayers={job.moduleLayers}
+        onToggleModuleLayer={NOOP}
+        onFocusModule={NOOP}
+        selectedBistGroup={job.selectedBistGroup}
+        selectedSet={EMPTY_SELECTED_SET}
+        onSelectedSetChange={NOOP}
+        colorBy={job.colorBy}
+        onColorByChange={NOOP}
+        ahbHighlightInsts={ahbHighlightInsts}
+        overrides={overrides}
+        onOverridesChange={NOOP}
+        datapaths={datapaths}
+        reviewPins={reviewPins}
+        onAddPinAt={NOOP}
+        canWrite={false}
+        onlyChangedTcl={false}
+        onOnlyChangedTclChange={NOOP}
+        onSaveProposal={NOOP_ASYNC}
+      />
+    </div>
+  )
+}
 
 export default function FloorplanReviewPage() {
   const atlas = useAtlas()!
@@ -117,6 +222,8 @@ export default function FloorplanReviewPage() {
   const [reuseOpen, setReuseOpen] = useState(false)
   const [detailLoadSeq, setDetailLoadSeq] = useState(0)
   const canvasHandleRef = useRef<CanvasHandle | null>(null)
+  const offscreenHostRef = useRef<OffscreenCaptureHostHandle | null>(null)
+  const offscreenCaptureGenRef = useRef(0)
   const suppressViewSyncRef = useRef(false)
   const applyGenRef = useRef(0)
   const loadedFpIdRef = useRef('')
@@ -1164,14 +1271,28 @@ export default function FloorplanReviewPage() {
     }
   }, [activeChecklistView, activeCustomViewId, buildDefaultViewForItem])
 
-  // Auto-capture every custom Floorplan view + every included checklist item's Cell Viewer view(s) for Confluence
+  useEffect(() => {
+    if (!publishOpen) {
+      offscreenCaptureGenRef.current += 1
+      offscreenHostRef.current?.setJob(null)
+    }
+  }, [publishOpen])
+
+  useEffect(() => () => {
+    offscreenCaptureGenRef.current += 1
+    offscreenHostRef.current?.setJob(null)
+  }, [detail?.scene])
+
+  // Quietly auto-capture every custom Floorplan view + included checklist view on an isolated offscreen canvas
   const handleCaptureAllChecklistViews = useCallback(async (
     includedItemIds: Set<string>,
     onProgress?: (done: number, total: number, label: string) => void,
     customViewsOverride?: ChecklistViewConfig[],
+    isCancelled?: () => boolean,
   ): Promise<CapturedCanvasSnapshot[]> => {
-    const handle = canvasHandleRef.current
-    if (!handle) return []
+    const liveHandle = canvasHandleRef.current
+    const host = offscreenHostRef.current
+    if (!liveHandle || !host) return []
 
     const waitFrames = (n: number) => new Promise<void>(resolve => {
       let left = n
@@ -1183,8 +1304,14 @@ export default function FloorplanReviewPage() {
       requestAnimationFrame(step)
     })
 
-    // Save current live viewer state so we can restore seamlessly after batch capture
-    const prevCanvas = handle.getViewState()
+    // Read current live viewer state (read-only; never mutates the visible canvas or page state)
+    const prevCanvas = liveHandle.getViewState()
+    const rawStageSize = liveHandle.getStageSize()
+    const captureStageSize = {
+      w: Math.max(640, Math.round(rawStageSize.w || 1000)),
+      h: Math.max(400, Math.round(rawStageSize.h || 640)),
+    }
+    const liveRulers = liveHandle.getRulers()
     const prevPage = {
       colorBy,
       highlightAhbOnCanvas,
@@ -1243,44 +1370,73 @@ export default function FloorplanReviewPage() {
         if (jobs.length < 30) jobs.push({ itemId: item.id, viewIdx: idx, cfg: effectiveCfg })
       })
     }
+    if (jobs.length === 0) return []
 
     const captured: CapturedCanvasSnapshot[] = []
     let firstCaptureError: Error | null = null
-    const captureGen = ++applyGenRef.current
-    suppressViewSyncRef.current = true
+    const sessionGen = ++offscreenCaptureGenRef.current
+    const aborted = () => offscreenCaptureGenRef.current !== sessionGen || Boolean(isCancelled?.())
+
     try {
       for (let i = 0; i < jobs.length; i++) {
+        if (aborted()) break
         const { itemId, viewIdx, cfg } = jobs[i]
         onProgress?.(i, jobs.length, cfg.caption)
-        setColorBy(cfg.colorBy === 'bist' ? 'bist' : 'kind')
-        setHighlightAhbOnCanvas(Boolean(cfg.highlightAhb))
-        setModuleLayers(cfg.moduleLayers || [])
-        setSelectedModule(cfg.selectedModule || '')
-        setSelectedInst(cfg.selectedInst || '')
-        setSelectedBistGroup(cfg.selectedBistGroup || '')
-        setCtsView(cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false })
-        handle.applyViewState({
-          layers: cfg.layers as Record<CanvasLayerKey, boolean>,
-          densityMap: cfg.densityMap !== undefined ? normalizeDensityMapMode(cfg.densityMap) : (cfg.layers?.density ? 'cell_fc' : 'off'),
-          zoom: cfg.zoom ?? 1,
-          panX: cfg.panX ?? 0,
-          panY: cfg.panY ?? 0,
-          cellOpacity: cfg.cellOpacity ?? 1.0,
-          cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
-          cellLabelMode: cfg.cellLabelMode ?? 'auto',
-          groupPillOffsets: normalizeOffsetMap(cfg.groupPillOffsets),
-          groupFlowArcOffsets: normalizeOffsetMap(cfg.groupFlowArcOffsets),
+        host.setJob({
+          stageSize: captureStageSize,
+          rulers: liveRulers,
+          colorBy: cfg.colorBy === 'bist' ? 'bist' : 'kind',
+          highlightAhbOnCanvas: Boolean(cfg.highlightAhb),
+          moduleLayers: cfg.moduleLayers || [],
+          selectedModule: cfg.selectedModule || '',
+          selectedInst: cfg.selectedInst || '',
+          selectedBistGroup: cfg.selectedBistGroup || '',
+          ctsView: cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
+          viewState: {
+            layers: cfg.layers as Record<CanvasLayerKey, boolean>,
+            densityMap: cfg.densityMap !== undefined ? normalizeDensityMapMode(cfg.densityMap) : (cfg.layers?.density ? 'cell_fc' : 'off'),
+            zoom: cfg.zoom ?? 1,
+            panX: cfg.panX ?? 0,
+            panY: cfg.panY ?? 0,
+            cellOpacity: cfg.cellOpacity ?? 1.0,
+            cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
+            cellLabelMode: cfg.cellLabelMode ?? 'auto',
+            groupPillOffsets: normalizeOffsetMap(cfg.groupPillOffsets),
+            groupFlowArcOffsets: normalizeOffsetMap(cfg.groupFlowArcOffsets),
+          },
         })
-        await waitFrames(4)
+
+        // Wait for the offscreen canvas to mount & commit WebGL2 / SVG layers
+        let mountTries = 0
+        while (!host.getCanvasHandle() && mountTries++ < 12 && !aborted()) {
+          await waitFrames(1)
+        }
+        if (aborted()) break
+        await waitFrames(2)
+
+        // If this view triggered cold remote cell-pack chunk/coverage fetches, wait briefly for them to decode
+        if (cellPackStore?.hasPendingLoads) {
+          const deadline = performance.now() + 1500
+          while (cellPackStore.hasPendingLoads && performance.now() < deadline && !aborted()) {
+            await waitFrames(1)
+          }
+          if (!aborted()) await waitFrames(2)
+        }
+        if (aborted()) break
+
+        const offscreenHandle = host.getCanvasHandle()
+        if (!offscreenHandle) continue
+
         const fname = itemId
           ? `fp_chk_${itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)}_${String(viewIdx + 1).padStart(2, '0')}.png`
           : `fp_view_${String(viewIdx + 1).padStart(2, '0')}.png`
         try {
-          const snap = await handle.capture({
+          const snap = await offscreenHandle.capture({
             filename: fname,
             caption: cfg.caption,
             checklistItemId: itemId,
           })
+          if (aborted()) break
           if (snap && snap.content_base64) captured.push(snap)
         } catch (err) {
           if (!firstCaptureError) {
@@ -1289,24 +1445,13 @@ export default function FloorplanReviewPage() {
         }
         onProgress?.(i + 1, jobs.length, cfg.caption)
       }
-      if (jobs.length > 0 && captured.length === 0 && firstCaptureError) {
+      if (!aborted() && jobs.length > 0 && captured.length === 0 && firstCaptureError) {
         throw firstCaptureError
       }
     } finally {
-      setColorBy(prevPage.colorBy)
-      setHighlightAhbOnCanvas(prevPage.highlightAhbOnCanvas)
-      setModuleLayers(prevPage.moduleLayers)
-      setSelectedModule(prevPage.selectedModule)
-      setSelectedInst(prevPage.selectedInst)
-      setSelectedBistGroup(prevPage.selectedBistGroup)
-      setCtsView(prevPage.ctsView)
-      handle.applyViewState(prevCanvas)
-      await waitFrames(3)
-      window.setTimeout(() => {
-        if (applyGenRef.current === captureGen) {
-          suppressViewSyncRef.current = false
-        }
-      }, 220)
+      if (offscreenCaptureGenRef.current === sessionGen) {
+        host.setJob(null)
+      }
     }
     return captured
   }, [
@@ -1314,6 +1459,7 @@ export default function FloorplanReviewPage() {
     activeChecklistView,
     activeCustomViewId,
     buildDefaultViewForItem,
+    cellPackStore,
     checklistViews,
     colorBy,
     ctsView,
@@ -1640,6 +1786,20 @@ export default function FloorplanReviewPage() {
             demo={atlas.demo}
           />
         </div>
+      )}
+
+      {detail && detail.scene && (
+        <OffscreenFloorplanCaptureHost
+          hostRef={offscreenHostRef}
+          scene={detail.scene}
+          compareScene={detail.compare_scene}
+          cellPackStore={cellPackStore}
+          ctsPackStore={ctsPackStore}
+          ahbSramList={ahbSramList}
+          overrides={overrides}
+          datapaths={datapaths}
+          reviewPins={reviewPins}
+        />
       )}
 
       {detail && workspace && (
