@@ -818,19 +818,33 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
     regions: [number, number, number, number, number][]
     maxCells?: number
   }
+  const stepMatch = /@([a-z_]+)$/i.exec(scene.fp_ver || '')
+  const demoStepKey = (stepMatch?.[1] || '').toLowerCase()
+  const stepDensityShift: Record<string, [number, number]> = {
+    syn: [-0.14, 0.04],
+    place: [-0.07, 0.06],
+    cts: [0.02, -0.04],
+    psyn: [0.08, -0.06],
+    route: [0.11, -0.08],
+    route_opt: [0.16, -0.10],
+    chip_finish: [0.19, -0.11],
+  }
+  const [incShift, decShift] = stepDensityShift[demoStepKey] || [0, 0]
+  const adj = (base: number, delta: number) => Math.max(0.18, Math.min(0.95, base + delta))
+
   const specs: DemoSpec[] = [
     { id: 0, parent: -1, name: 'u_alu_cluster', path: 'u_alu_cluster', depth: 1, regions: [] },
-    { id: 1, parent: 0, name: 'u_mac', path: 'u_alu_cluster/u_mac', depth: 2, regions: [[600, 505, 160, 130, 0.72], [500, 390, 85, 65, 0.55]] },
-    { id: 2, parent: 0, name: 'u_regfile', path: 'u_alu_cluster/u_regfile', depth: 2, regions: [[745, 600, 95, 85, 0.65], [645, 395, 90, 55, 0.52]] },
+    { id: 1, parent: 0, name: 'u_mac', path: 'u_alu_cluster/u_mac', depth: 2, regions: [[600, 505, 160, 130, adj(0.72, incShift)], [500, 390, 85, 65, adj(0.55, incShift * 0.8)]] },
+    { id: 2, parent: 0, name: 'u_regfile', path: 'u_alu_cluster/u_regfile', depth: 2, regions: [[745, 600, 95, 85, adj(0.65, incShift * 0.6)], [645, 395, 90, 55, adj(0.52, decShift)]] },
     { id: 3, parent: -1, name: 'u_tex', path: 'u_tex', depth: 1, regions: [] },
-    { id: 4, parent: 3, name: 'u_filter', path: 'u_tex/u_filter', depth: 2, regions: [[855, 535, 62, 130, 0.68]] },
-    { id: 5, parent: 3, name: 'u_addr', path: 'u_tex/u_addr', depth: 2, regions: [[870, 315, 78, 52, 0.58]] },
+    { id: 4, parent: 3, name: 'u_filter', path: 'u_tex/u_filter', depth: 2, regions: [[855, 535, 62, 130, adj(0.68, incShift)]] },
+    { id: 5, parent: 3, name: 'u_addr', path: 'u_tex/u_addr', depth: 2, regions: [[870, 315, 78, 52, adj(0.58, decShift * 1.1)]] },
     { id: 6, parent: -1, name: 'u_l1', path: 'u_l1', depth: 1, regions: [] },
-    { id: 7, parent: 6, name: 'u_tag_ctrl', path: 'u_l1/u_tag_ctrl', depth: 2, regions: [[315, 530, 72, 105, 0.64]] },
-    { id: 8, parent: 6, name: 'u_miss_q', path: 'u_l1/u_miss_q', depth: 2, regions: [[415, 690, 55, 65, 0.56]] },
+    { id: 7, parent: 6, name: 'u_tag_ctrl', path: 'u_l1/u_tag_ctrl', depth: 2, regions: [[315, 530, 72, 105, adj(0.64, incShift * 0.5)]] },
+    { id: 8, parent: 6, name: 'u_miss_q', path: 'u_l1/u_miss_q', depth: 2, regions: [[415, 690, 55, 65, adj(0.56, decShift * 1.4)]] },
     { id: 9, parent: -1, name: 'u_warp', path: 'u_warp', depth: 1, regions: [] },
-    { id: 10, parent: 9, name: 'u_sched', path: 'u_warp/u_sched', depth: 2, regions: [[635, 195, 135, 48, 0.58], [805, 155, 65, 38, 0.48]] },
-    { id: 11, parent: -1, name: 'u_csr_if', path: 'u_csr_if', depth: 1, regions: [[292, 268, 22, 20, 0.52]], maxCells: 420 },
+    { id: 10, parent: 9, name: 'u_sched', path: 'u_warp/u_sched', depth: 2, regions: [[635, 195, 135, 48, adj(0.58, incShift * 0.7)], [805, 155, 65, 38, adj(0.48, decShift)]] },
+    { id: 11, parent: -1, name: 'u_csr_if', path: 'u_csr_if', depth: 1, regions: [[292, 268, 22, 20, adj(0.52, incShift * 0.4)]], maxCells: 420 },
   ]
 
   // Coverage raster dimensions (long side 1024)

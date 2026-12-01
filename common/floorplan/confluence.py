@@ -147,6 +147,7 @@ def build_confluence_storage_xhtml(
     active_instances: list[dict[str, Any]] | None = None,
     memory_groups: list[dict[str, Any]] | None = None,
     cts_clocks_summary: list[dict[str, Any]] | None = None,
+    step_progression_rows: list[dict[str, Any]] | None = None,
     screenshot_layout: str = "grid",
 ) -> str:
     """Build modern Confluence Storage Format XHTML pre-referencing exact attachment filenames.
@@ -370,6 +371,34 @@ def build_confluence_storage_xhtml(
                 f"<td><strong>{_fmt_val(ck.get('global_skew_ps'))}</strong></td>"
                 f"<td>{_fmt_val(ck.get('max_slew_ps'))}</td>"
                 f"<td>{oob_html}</td></tr>"
+            )
+        out.append("</tbody></table>")
+
+    if step_progression_rows:
+        out.append(f"<h2>{sec_no}. PnR Step 추이 요약 (SYN → CHIP_FINISH)</h2>")
+        sec_no += 1
+        out.append(
+            "<table><thead><tr>"
+            "<th>Step</th><th>판정</th><th>Std-cell 수</th><th>Density Peak / Mean</th>"
+            "<th>Hotspot (≥85%)</th><th>CTS Buffers</th><th>Worst Skew (ps)</th><th>Bound 이탈</th>"
+            "</tr></thead><tbody>"
+        )
+        for row in step_progression_rows:
+            st = str(row.get("step") or "").upper()
+            cur_tag = " <strong>(현재)</strong>" if row.get("is_current") else ""
+            kpi = row.get("step_kpi") if isinstance(row.get("step_kpi"), dict) else {}
+            peak_v = kpi.get("density_peak_pct")
+            mean_v = kpi.get("density_mean_pct")
+            dens_str = f"{_fmt_val(peak_v, '%')} / {_fmt_val(mean_v, '%')}" if peak_v is not None else "—"
+            out.append(
+                f"<tr><td><code>{escape(st)}</code>{cur_tag}</td>"
+                f"<td>{_status_macro_xhtml(str(row.get('overall_verdict') or 'PENDING'))}</td>"
+                f"<td>{_fmt_val(kpi.get('std_cell_count'))}</td>"
+                f"<td>{dens_str}</td>"
+                f"<td>{_fmt_val(kpi.get('density_hotspot_bins'))}</td>"
+                f"<td>{_fmt_val(kpi.get('cts_node_count'))}</td>"
+                f"<td>{_fmt_val(kpi.get('cts_worst_skew_ps'))}</td>"
+                f"<td>{_fmt_val(kpi.get('cts_out_of_bound_sinks'))}</td></tr>"
             )
         out.append("</tbody></table>")
 

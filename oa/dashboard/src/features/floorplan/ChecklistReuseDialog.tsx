@@ -31,6 +31,7 @@ import {
 } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 import type { CtsPackStore } from './ctsPack'
+import { formatCatalogVersionLabel, normalizeDesignStep } from './designSteps'
 import {
   buildJsonPresetBundle,
   enrichViewForExport,
@@ -664,9 +665,13 @@ export function ChecklistReuseDialog({
                           {!selectedSourceProj?.versions.length && <option value="">저장된 뷰 세팅 없음</option>}
                           {selectedSourceProj?.versions.map(v => {
                             const sameBlk = currentBlockName && v.block_name.trim().toLowerCase() === currentBlockName.trim().toLowerCase()
+                            const vStep = normalizeDesignStep(v.design_stage || v.step)
+                            const verDisp = vStep && (v.net_ver || v.revision)
+                              ? `${formatCatalogVersionLabel(v)} · ${vStep.toUpperCase()}`
+                              : v.fp_ver
                             return (
                               <option key={v.fp_version_id} value={v.fp_version_id}>
-                                {v.block_name} · {v.fp_ver} ({v.scope_kind === 'top' ? 'TOP' : 'Sub'})
+                                {v.block_name} · {verDisp} ({v.scope_kind === 'top' ? 'TOP' : 'Sub'})
                                 {sameBlk ? ' ★동일 블록명' : ''}
                                 {` — 뷰 ${v.summary.total_view_count} · 그룹 ${v.summary.data_chain_group_count}`}
                               </option>

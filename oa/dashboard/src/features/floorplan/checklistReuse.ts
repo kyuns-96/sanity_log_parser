@@ -58,6 +58,12 @@ export interface ReusableProjectVersionSummary {
   block_id: string
   block_name: string
   fp_ver: string
+  design_stage?: string
+  step?: string
+  net_ver?: string
+  revision?: string
+  layout?: string
+  eco_num?: string
   scope_kind: 'top' | 'subblock'
   summary: ChecklistReuseSummary
   updated_at?: string | null
