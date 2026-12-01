@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, FolderInput, GitBranch, Lock, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, Unlock, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, FolderInput, GitBranch, LoaderCircle, Lock, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { appUrl } from '@/lib/appUrl'
@@ -47,7 +47,9 @@ import {
 interface FloorplanInspectorProps {
   scene: FloorplanScene | null
   cellPackStore?: CellPackStore | null
+  cellPackLoading?: boolean
   ctsPackStore?: CtsPackStore | null
+  ctsPackLoading?: boolean
   ctsView?: CtsViewState
   onCtsViewChange?: (next: CtsViewState) => void
   onEnterHardMacroTab?: () => void
@@ -174,7 +176,9 @@ function fmtMetric(v: unknown, suffix = ''): string {
 export function FloorplanInspector({
   scene,
   cellPackStore = null,
+  cellPackLoading = false,
   ctsPackStore = null,
+  ctsPackLoading = false,
   ctsView,
   onCtsViewChange,
   onEnterHardMacroTab,
@@ -542,7 +546,10 @@ export function FloorplanInspector({
             }
           }}
         >
-          CTS · Clock{ctsPackStore ? ` (${ctsPackStore.index.totals.clock_count})` : ''}
+          <span className="fp-tab-label">
+            {ctsPackLoading && !ctsPackStore && <LoaderCircle size={12} className="spin" aria-hidden="true" />}
+            CTS · Clock{ctsPackStore ? ` (${ctsPackStore.index.totals.clock_count})` : ''}
+          </span>
         </button>
         <button type="button" role="tab" aria-selected={tab === 'metrics'} onClick={() => setTab('metrics')}>
           Area · LVT
@@ -854,6 +861,11 @@ export function FloorplanInspector({
                     })()}
                   </div>
                 </>
+              ) : cellPackLoading ? (
+                <div className="fp-inline-loading" role="status">
+                  <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                  <span>Std-Cell 계층 데이터를 DB에서 불러오는 중…</span>
+                </div>
               ) : (
                 <div className="fp-compact-list">
                   {(scene?.module_regions || []).map(mr => {
@@ -959,9 +971,16 @@ export function FloorplanInspector({
           {!ctsPackStore || !ctsView || !onCtsViewChange ? (
             <section className="fp-card">
               <h4><GitBranch size={14} aria-hidden="true" /> CTS · Clock Tree Analyzer</h4>
-              <small className="fp-muted-note">
-                이 버전에 적재된 CTS Clock Tree 팩(<code>DAFPCTS1</code>)이 없습니다. VWP에서 <code>--cts-dump</code>(ICC2/Fusion Compiler · Innovus) 또는 <code>+ USE CLOCK</code> 포함 DEF로 수집하면 Depth별 색칠 · Sink-Pin · Clock Routing · Floorplan Bound 이탈 분석이 자동으로 활성화됩니다.
-              </small>
+              {ctsPackLoading ? (
+                <div className="fp-inline-loading" role="status">
+                  <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                  <span>CTS Clock Tree 데이터를 DB에서 불러오는 중…</span>
+                </div>
+              ) : (
+                <small className="fp-muted-note">
+                  이 버전에 적재된 CTS Clock Tree 팩(<code>DAFPCTS1</code>)이 없습니다. VWP에서 <code>--cts-dump</code>(ICC2/Fusion Compiler · Innovus) 또는 <code>+ USE CLOCK</code> 포함 DEF로 수집하면 Depth별 색칠 · Sink-Pin · Clock Routing · Floorplan Bound 이탈 분석이 자동으로 활성화됩니다.
+                </small>
+              )}
             </section>
           ) : (
             <>

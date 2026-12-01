@@ -16,6 +16,7 @@ import {
   FlipVertical2,
   GitBranch,
   Layers,
+  LoaderCircle,
   Lock,
   Magnet,
   MapPin,
@@ -153,6 +154,9 @@ interface FloorplanCanvasProps {
   ctsHoveredSinkIdx?: number | null
   onCtsHoverSink?: (sinkIdx: number | null) => void
   bottomDock?: ReactNode
+  stageLoading?: boolean
+  stageLoadingMode?: 'blocking' | 'background'
+  stageLoadingLabel?: string
   canvasHandleRef?: MutableRefObject<CanvasHandle | null>
   /** Offscreen quiet batch-capture mode: locks stage size, uses `captureViewState`, skips interactive chrome & global listeners. */
   captureStageSize?: { w: number; h: number } | null
@@ -429,6 +433,9 @@ export function FloorplanCanvas({
   ctsHoveredSinkIdx = null,
   onCtsHoverSink,
   bottomDock = null,
+  stageLoading = false,
+  stageLoadingMode = 'background',
+  stageLoadingLabel = '',
   canvasHandleRef,
   captureStageSize = null,
   captureViewState = null,
@@ -5039,6 +5046,19 @@ export function FloorplanCanvas({
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {stageLoading && (
+          <div
+            className={stageLoadingMode === 'blocking' ? 'fp-stage-loading-overlay' : 'fp-stage-loading-toast'}
+            role="status"
+            aria-live="polite"
+          >
+            <div className="fp-stage-loading-chip">
+              <LoaderCircle size={stageLoadingMode === 'blocking' ? 18 : 14} className="spin" aria-hidden="true" />
+              <span>{stageLoadingLabel || 'Floorplan DB 불러오는 중…'}</span>
+            </div>
           </div>
         )}
           </>

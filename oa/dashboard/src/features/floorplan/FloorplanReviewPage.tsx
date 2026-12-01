@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
-import { FolderInput, Share2, Terminal } from 'lucide-react'
+import { FolderInput, LoaderCircle, Share2, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useAtlas } from '@/features/atlas/atlasContext'
@@ -194,6 +194,10 @@ export default function FloorplanReviewPage() {
   const [ctsHoveredNodeId, setCtsHoveredNodeId] = useState<number | null>(null)
   const [ctsHoveredSinkIdx, setCtsHoveredSinkIdx] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [cellPackLoading, setCellPackLoading] = useState(false)
+  const [cellPackStreaming, setCellPackStreaming] = useState(false)
+  const [ctsPackLoading, setCtsPackLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
@@ -227,12 +231,13 @@ export default function FloorplanReviewPage() {
   const suppressViewSyncRef = useRef(false)
   const applyGenRef = useRef(0)
   const hardMacroViewSnapshotRef = useRef<ChecklistViewConfig | null>(null)
+  const detailReqSeqRef = useRef(0)
   const loadedFpIdRef = useRef('')
   const autoUploadIdRef = useRef('')
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
     if (!areaProjectId && !atlas.demo) {
-      setWorkspace(null); setDetail(null)
+      setWorkspace(null); setDetail(null); setLoading(false)
       return
     }
     setLoading(true); setError('')
@@ -263,51 +268,68 @@ export default function FloorplanReviewPage() {
 
   const loadDetail = useCallback(async (fpId: string, signal?: AbortSignal, opts?: { forceReviewReset?: boolean }) => {
     if (!fpId) {
+      detailReqSeqRef.current += 1
       loadedFpIdRef.current = ''
       setDetail(null)
+      setDetailLoading(false)
       return
     }
-    const params = new URLSearchParams()
-    if (compareFpId && compareFpId !== fpId) params.set('compare_fp_version_id', compareFpId)
-    if (selectedUploadId) params.set('area_upload_id', selectedUploadId)
-    if (project?.process) params.set('process', project.process)
-    const qs = params.toString() ? `?${params.toString()}` : ''
-    const d = await floorplanRequest<FloorplanVersionDetail>(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(fpId)}${qs}`, undefined, signal)
-    if (signal?.aborted) return
-    const preserveReviewState = !opts?.forceReviewReset && loadedFpIdRef.current === fpId
-    loadedFpIdRef.current = fpId
-    setDetail(d)
-    if (!preserveReviewState) {
-      setOverrides(new Map())
-      setSelectedInst('')
-      setSelectedModule('')
-      setModuleLayers([])
-      setSelectedSet(new Set())
-      setColorBy(d.scene?.bist_summary.length ? 'bist' : 'kind')
-      setSelectedBistGroup('')
-      setOverallVerdict(d.review.overall_verdict || 'PENDING')
-      setSummaryNote(d.review.summary_note || '')
-      setChecklistVerdicts(d.review.checklist || [])
-      setReviewPins(d.review.review_pins || [])
-      setDatapaths(d.review.datapaths || [])
-      setAhbSramList(d.review.ahb_sram_list || [])
-      setChecklistViews(d.review.checklist_views || {})
-      setCustomViews(d.review.custom_views || [])
-      setHighlightAhbOnCanvas(false)
-      setActiveChecklistView(null)
-      setActiveCustomViewId(null)
-      hardMacroViewSnapshotRef.current = null
-      setDetailLoadSeq(n => n + 1)
-    }
-    if (d.metrics?.upload_id && !selectedUploadId) {
-      autoUploadIdRef.current = d.metrics.upload_id
-      setSelectedUploadId(d.metrics.upload_id)
+    const reqSeq = ++detailReqSeqRef.current
+    setDetailLoading(true)
+    setError('')
+    try {
+      const params = new URLSearchParams()
+      if (compareFpId && compareFpId !== fpId) params.set('compare_fp_version_id', compareFpId)
+      if (selectedUploadId) params.set('area_upload_id', selectedUploadId)
+      if (project?.process) params.set('process', project.process)
+      const qs = params.toString() ? `?${params.toString()}` : ''
+      const d = await floorplanRequest<FloorplanVersionDetail>(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(fpId)}${qs}`, undefined, signal)
+      if (signal?.aborted || detailReqSeqRef.current !== reqSeq) return
+      const preserveReviewState = !opts?.forceReviewReset && loadedFpIdRef.current === fpId
+      loadedFpIdRef.current = fpId
+      setDetail(d)
+      if (!atlas.demo && d.scene) {
+        if (d.cell_pack) setCellPackLoading(true)
+        if (d.cts_pack) setCtsPackLoading(true)
+      }
+      if (!preserveReviewState) {
+        setOverrides(new Map())
+        setSelectedInst('')
+        setSelectedModule('')
+        setModuleLayers([])
+        setSelectedSet(new Set())
+        setColorBy(d.scene?.bist_summary.length ? 'bist' : 'kind')
+        setSelectedBistGroup('')
+        setOverallVerdict(d.review.overall_verdict || 'PENDING')
+        setSummaryNote(d.review.summary_note || '')
+        setChecklistVerdicts(d.review.checklist || [])
+        setReviewPins(d.review.review_pins || [])
+        setDatapaths(d.review.datapaths || [])
+        setAhbSramList(d.review.ahb_sram_list || [])
+        setChecklistViews(d.review.checklist_views || {})
+        setCustomViews(d.review.custom_views || [])
+        setHighlightAhbOnCanvas(false)
+        setActiveChecklistView(null)
+        setActiveCustomViewId(null)
+        hardMacroViewSnapshotRef.current = null
+        setDetailLoadSeq(n => n + 1)
+      }
+      if (d.metrics?.upload_id && !selectedUploadId) {
+        autoUploadIdRef.current = d.metrics.upload_id
+        setSelectedUploadId(d.metrics.upload_id)
+      }
+    } finally {
+      if (!signal?.aborted && detailReqSeqRef.current === reqSeq) {
+        setDetailLoading(false)
+      }
     }
   }, [auth.request, atlas.demo, atlas.catalog, compareFpId, selectedUploadId, project?.process])
 
   useEffect(() => {
     if (!selectedFpId) {
+      detailReqSeqRef.current += 1
       loadedFpIdRef.current = ''
+      setDetailLoading(false)
       return
     }
     if (loadedFpIdRef.current === selectedFpId && selectedUploadId && autoUploadIdRef.current === selectedUploadId) {
@@ -511,6 +533,7 @@ export default function FloorplanReviewPage() {
     const cp = detail?.cell_pack
     const sc = detail?.scene
     if (!cp || !sc) {
+      setCellPackLoading(false)
       setCellPackStore(prev => {
         prev?.dispose()
         return null
@@ -518,6 +541,7 @@ export default function FloorplanReviewPage() {
       return
     }
     if (atlas.demo) {
+      setCellPackLoading(false)
       const demoStore = buildDemoCellPackStore(sc)
       setCellPackStore(prev => {
         prev?.dispose()
@@ -529,6 +553,11 @@ export default function FloorplanReviewPage() {
     }
     const ctrl = new AbortController()
     let activeStore: CellPackStore | null = null
+    setCellPackLoading(true)
+    setCellPackStore(prev => {
+      prev?.dispose()
+      return null
+    })
     const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
       const blob = await auth.request<Blob>(
         `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
@@ -553,11 +582,22 @@ export default function FloorplanReviewPage() {
       .catch(() => {
         if (!ctrl.signal.aborted) setCellPackStore(null)
       })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setCellPackLoading(false)
+      })
     return () => {
       ctrl.abort()
       activeStore?.dispose()
     }
   }, [atlas.demo, auth.request, detail?.cell_pack, detail?.scene])
+
+  useEffect(() => {
+    if (!cellPackStore) {
+      setCellPackStreaming(false)
+      return
+    }
+    return cellPackStore.subscribePendingLoads(setCellPackStreaming)
+  }, [cellPackStore])
 
   useEffect(() => {
     const sc = detail?.scene
@@ -566,18 +606,23 @@ export default function FloorplanReviewPage() {
     setCtsDockOpen(false)
     setCtsHoveredNodeId(null)
     if (!sc) {
+      setCtsPackLoading(false)
       setCtsPackStore(null)
       return
     }
     if (atlas.demo) {
+      setCtsPackLoading(false)
       setCtsPackStore(buildDemoCtsPackStore(sc))
       return
     }
     if (!ctsSummary) {
+      setCtsPackLoading(false)
       setCtsPackStore(null)
       return
     }
     const ctrl = new AbortController()
+    setCtsPackLoading(true)
+    setCtsPackStore(null)
     const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
       const blob = await auth.request<Blob>(
         `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
@@ -593,6 +638,9 @@ export default function FloorplanReviewPage() {
       })
       .catch(() => {
         if (!ctrl.signal.aborted) setCtsPackStore(null)
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setCtsPackLoading(false)
       })
     return () => {
       ctrl.abort()
@@ -1653,8 +1701,38 @@ export default function FloorplanReviewPage() {
     [highlightAhbOnCanvas, ahbSramList],
   )
 
+  const catalogLoading = Boolean(atlas.loading && !atlas.catalog)
+  const workspacePending = loading || Boolean(project && (areaProjectId || atlas.demo) && !workspace && !error)
+  const detailPending = detailLoading || Boolean(selectedFpId && !error && (!detail || detail.fp_version.id !== selectedFpId))
+  const cellBusy = cellPackLoading || cellPackStreaming || Boolean(cellPackStore?.hasPendingLoads)
+  const ctsBusy = ctsPackLoading
+  const isDbLoading = catalogLoading || workspacePending || detailPending || cellBusy || ctsBusy
+  const isStageBlockingLoading = Boolean(detail && detail.scene) && (detailPending || (loading && !selectedFpId))
+  const isStageBackgroundLoading = Boolean(detail && detail.scene) && !isStageBlockingLoading && (cellBusy || ctsBusy)
+  const dbLoadingLabel = catalogLoading
+    ? '카탈로그 불러오는 중…'
+    : detailPending
+      ? 'Floorplan DB 불러오는 중…'
+      : workspacePending
+        ? 'Floorplan 목록 불러오는 중…'
+        : cellBusy && ctsBusy
+          ? 'DB 로딩 중 (Std-Cell · CTS)…'
+          : cellBusy
+            ? 'Std-Cell DB 불러오는 중…'
+            : ctsBusy
+              ? 'CTS DB 불러오는 중…'
+              : ''
+
+  useEffect(() => {
+    if (!isDbLoading) return
+    document.documentElement.classList.add('fp-db-loading')
+    return () => {
+      document.documentElement.classList.remove('fp-db-loading')
+    }
+  }, [isDbLoading])
+
   return (
-    <main className="fp-page" aria-label="Floorplan 리뷰">
+    <main className={`fp-page${isDbLoading ? ' is-db-loading' : ''}`} aria-label="Floorplan 리뷰" aria-busy={isDbLoading || undefined}>
       <header className="fp-topbar">
         <div className="fp-topbar-selectors">
           <label className="fp-select-field">
@@ -1714,6 +1792,12 @@ export default function FloorplanReviewPage() {
         </div>
 
         <div className="fp-topbar-actions">
+          {isDbLoading && (
+            <span className="fp-loading-pill" role="status" aria-live="polite">
+              <LoaderCircle size={14} className="spin" aria-hidden="true" />
+              <span>{dbLoadingLabel}</span>
+            </span>
+          )}
           {/* [TEMP_ARTIFACT_FALLBACK] */}
           {workspace?.storage_mode === 'temp_tracking_fallback' && (
             <Badge variant="outline" title="di_design_artifact 테이블 생성 전까지 di_area_power_tracking_record 임시 저장 경로로 동작 중">
@@ -1740,7 +1824,13 @@ export default function FloorplanReviewPage() {
       {error && <div className="fp-error-banner" role="alert">{error}</div>}
       {notice && <div className="fp-notice-banner" role="status">{notice}</div>}
 
-      {!project ? (
+      {catalogLoading ? (
+        <section className="fp-loading-state" role="status" aria-live="polite">
+          <LoaderCircle size={30} className="spin" aria-hidden="true" />
+          <h2>프로젝트 카탈로그를 불러오는 중…</h2>
+          <p>접근 가능한 프로젝트와 Floorplan DB 목록을 확인하고 있습니다.</p>
+        </section>
+      ) : !project ? (
         <section className="fp-empty-state">
           <h2>프로젝트를 선택하세요</h2>
           <p>프로젝트와 블록을 선택하면 독립 Floorplan 버전(FP_VER)별 도면, Memory BIST, Data-path, Area·LVT·Drive 지표를 함께 검토할 수 있습니다.</p>
@@ -1750,10 +1840,20 @@ export default function FloorplanReviewPage() {
           <h2>Area/Power 워크스페이스 연결 필요</h2>
           <p>홈 또는 프로젝트 비교 탭에서 이 프로젝트를 Area/Power 카탈로그에 먼저 연결한 뒤 VWP에서 Floorplan을 업로드하세요.</p>
         </section>
+      ) : (!detail || !detail.scene) && (workspacePending || detailPending) ? (
+        <section className="fp-loading-state" role="status" aria-live="polite">
+          <LoaderCircle size={30} className="spin" aria-hidden="true" />
+          <h2>{detailPending ? 'Floorplan DB를 불러오는 중…' : 'Floorplan 목록을 불러오는 중…'}</h2>
+          <p>
+            {detailPending
+              ? '도면 · Hard Macro · 메타데이터를 DB에서 불러오고 있습니다. 대용량 블록은 첫 로드 시 시간이 걸릴 수 있습니다.'
+              : '선택한 블록의 Floorplan 버전(FP_VER)을 조회하고 있습니다.'}
+          </p>
+        </section>
       ) : !detail || !detail.scene ? (
         <section className="fp-empty-state">
           <Terminal size={24} />
-          <h2>{loading ? 'Floorplan 자료를 불러오는 중…' : '등록된 Floorplan 버전(FP_VER)이 없습니다'}</h2>
+          <h2>등록된 Floorplan 버전(FP_VER)이 없습니다</h2>
           <p>VWP 환경에서 로컬 DEF/LEF로부터 경량 SVG와 메타데이터만 추출해 업로드하세요 (원본 DEF/LEF는 DB로 전송되지 않습니다).</p>
           <pre className="fp-cli-hint">
             {`python -m vwp.floorplan --project ${project.name} --block ${selectedBlock?.name || 'BLOCK'} \\\n  --fp-ver FP_v1.0 --scope-kind ${isTopBlock ? 'top' : 'subblock'} --def ./block.def.gz --lef ./macros.lef`}
@@ -1786,6 +1886,9 @@ export default function FloorplanReviewPage() {
             ctsHoveredNodeId={ctsHoveredNodeId}
             ctsHoveredSinkIdx={ctsHoveredSinkIdx}
             onCtsHoverSink={setCtsHoveredSinkIdx}
+            stageLoading={isStageBlockingLoading || isStageBackgroundLoading}
+            stageLoadingMode={isStageBlockingLoading ? 'blocking' : 'background'}
+            stageLoadingLabel={dbLoadingLabel}
             bottomDock={
               ctsPackStore && ctsView.enabled && ctsDockOpen ? (
                 <CtsAnalyzerDock
@@ -1849,7 +1952,9 @@ export default function FloorplanReviewPage() {
           <FloorplanInspector
             scene={detail.scene}
             cellPackStore={cellPackStore}
+            cellPackLoading={cellBusy}
             ctsPackStore={ctsPackStore}
+            ctsPackLoading={ctsBusy}
             ctsView={ctsView}
             onCtsViewChange={handleCtsViewChange}
             onEnterHardMacroTab={handleEnterHardMacroTab}
