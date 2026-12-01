@@ -248,6 +248,8 @@ export class CellPackStore {
   private readonly covInflight = new Set<number>()
   private readonly chunkCache = new Map<string, DecodedChunkBlock>()
   private readonly chunkInflight = new Set<string>()
+  private readonly pendingListeners = new Set<(pending: boolean) => void>()
+  private lastNotifiedPending = false
   private cachedBytes = 0
   private disposed = false
 
@@ -489,12 +491,31 @@ export class CellPackStore {
     this.partCache.clear()
     this.partInflight.clear()
     this.covCache.clear()
+    this.covInflight.clear()
     this.chunkCache.clear()
+    this.chunkInflight.clear()
     this.cachedBytes = 0
+    this.notifyPendingLoads()
+    this.pendingListeners.clear()
   }
 
   get hasPendingLoads(): boolean {
     return this.partInflight.size > 0 || this.covInflight.size > 0 || this.chunkInflight.size > 0
+  }
+
+  subscribePendingLoads(listener: (pending: boolean) => void): () => void {
+    this.pendingListeners.add(listener)
+    listener(this.hasPendingLoads)
+    return () => {
+      this.pendingListeners.delete(listener)
+    }
+  }
+
+  private notifyPendingLoads(): void {
+    const pending = this.hasPendingLoads
+    if (pending === this.lastNotifiedPending) return
+    this.lastNotifiedPending = pending
+    for (const listener of this.pendingListeners) listener(pending)
   }
 
   descendantIdsForPath(path: string): number[] {
@@ -565,8 +586,10 @@ export class CellPackStore {
       })
       .finally(() => {
         this.partInflight.delete(partNo)
+        this.notifyPendingLoads()
       })
     this.partInflight.set(partNo, promise)
+    this.notifyPendingLoads()
     return promise
   }
 
@@ -588,6 +611,7 @@ export class CellPackStore {
       if (list) list.push(m)
       else byPart.set(m.partNo, [m])
     }
+    this.notifyPendingLoads()
 
     for (const [partNo, metas] of byPart) {
       void this.loadPartBody(partNo)
@@ -613,6 +637,7 @@ export class CellPackStore {
               }
             } finally {
               this.covInflight.delete(m.nodeId)
+              this.notifyPendingLoads()
             }
           }
           if (decodedAny && !this.disposed) {
@@ -622,6 +647,7 @@ export class CellPackStore {
         })
         .catch(() => {
           for (const m of metas) this.covInflight.delete(m.nodeId)
+          this.notifyPendingLoads()
         })
     }
   }
@@ -666,6 +692,7 @@ export class CellPackStore {
       }
     }
     if (!toFetch.length) return false
+    this.notifyPendingLoads()
 
     const byPart = new Map<number, ChunkBlockMeta[]>()
     for (const ch of toFetch) {
@@ -714,6 +741,7 @@ export class CellPackStore {
               }
             } finally {
               this.chunkInflight.delete(ch.key)
+              this.notifyPendingLoads()
             }
           }
           if (decodedAny && !this.disposed) {
@@ -723,6 +751,7 @@ export class CellPackStore {
         })
         .catch(() => {
           for (const ch of metas) this.chunkInflight.delete(ch.key)
+          this.notifyPendingLoads()
         })
     }
     return false
