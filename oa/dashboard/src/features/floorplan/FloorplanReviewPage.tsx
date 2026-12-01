@@ -10,6 +10,13 @@ import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import { ChecklistReuseDialog, type ChecklistReuseApplyPayload } from './ChecklistReuseDialog'
 import { CtsAnalyzerDock, type CtsDockTab } from './CtsAnalyzerDock'
 import { DENSITY_MAP_META, normalizeDensityMapMode } from './densityMap'
+import {
+  DESIGN_STEPS,
+  formatCatalogVersionLabel,
+  groupVersionsByCatalog,
+  normalizeDesignStep,
+  type DesignStep,
+} from './designSteps'
 import type { RulerItem } from './rulerGeometry'
 import {
   buildTargetDesignIndex,
@@ -170,13 +177,29 @@ export default function FloorplanReviewPage() {
   const blocks = project?.blocks || []
 
   const [selectedBlockId, setSelectedBlockId] = useState('')
+  const initialUrlStepRef = useRef<DesignStep | null>(
+    typeof window !== 'undefined'
+      ? normalizeDesignStep(new URLSearchParams(window.location.search).get('step'))
+      : null,
+  )
+  const initialScopeVersionRef = useRef<string>(atlas.scope.versionId || '')
+  useEffect(() => {
+    if (atlas.scope.versionId) initialScopeVersionRef.current = atlas.scope.versionId
+  }, [atlas.scope.versionId])
   useEffect(() => {
     if (!blocks.length) { setSelectedBlockId(''); return }
+    const scopedBlock = atlas.scope.blockId
+      ? blocks.find(b => b.id === atlas.scope.blockId || b.area_id === atlas.scope.blockId)
+      : null
+    if (scopedBlock && selectedBlockId !== (scopedBlock.area_id || scopedBlock.id)) {
+      setSelectedBlockId(scopedBlock.area_id || scopedBlock.id)
+      return
+    }
     if (!blocks.some(b => (b.area_id || b.id) === selectedBlockId)) {
       const preferred = blocks.find(b => b.area_id) || blocks[0]
       setSelectedBlockId(preferred.area_id || preferred.id)
     }
-  }, [blocks, selectedBlockId])
+  }, [atlas.scope.blockId, blocks, selectedBlockId])
 
   const selectedBlock = blocks.find(b => (b.area_id || b.id) === selectedBlockId)
   const isTopBlock = Boolean(project && selectedBlock && selectedBlock.name.trim() === project.name.trim())
@@ -248,7 +271,26 @@ export default function FloorplanReviewPage() {
       if (signal?.aborted) return
       setWorkspace(ws)
       if (ws.versions.length > 0) {
-        setSelectedFpId(prev => ws.versions.some(v => v.id === prev) ? prev : ws.versions[0].id)
+        setSelectedFpId(prev => {
+          if (ws.versions.some(v => v.id === prev)) return prev
+          const groups = groupVersionsByCatalog(ws.versions)
+          const wantedVer = initialScopeVersionRef.current
+          const wantedStep = initialUrlStepRef.current
+          const targetGroup = (wantedVer
+            ? groups.find(g => g.nativeVersionId === wantedVer || g.areaVersionId === wantedVer)
+            : null) || groups[0]
+          if (targetGroup) {
+            if (wantedStep && targetGroup.stepsByKey[wantedStep]) {
+              return targetGroup.stepsByKey[wantedStep]!.id
+            }
+            const preferredStep = targetGroup.stepsByKey.cts
+              || targetGroup.stepsByKey.route_opt
+              || targetGroup.stepsByKey.place
+              || targetGroup.items[targetGroup.items.length - 1]
+            if (preferredStep) return preferredStep.id
+          }
+          return ws.versions[0].id
+        })
       } else {
         setSelectedFpId('')
         setDetail(null)
@@ -612,7 +654,7 @@ export default function FloorplanReviewPage() {
     }
     if (atlas.demo) {
       setCtsPackLoading(false)
-      setCtsPackStore(buildDemoCtsPackStore(sc))
+      setCtsPackStore(ctsSummary ? buildDemoCtsPackStore(sc) : null)
       return
     }
     if (!ctsSummary) {
@@ -1731,94 +1773,215 @@ export default function FloorplanReviewPage() {
     }
   }, [isDbLoading])
 
+  const versionGroups = useMemo(
+    () => groupVersionsByCatalog(workspace?.versions || []),
+    [workspace?.versions],
+  )
+  const activeVersionGroup = useMemo(
+    () => versionGroups.find(g => g.items.some(v => v.id === selectedFpId)) || versionGroups[0] || null,
+    [versionGroups, selectedFpId],
+  )
+  const activeVersionRow = useMemo(
+    () => (workspace?.versions || []).find(v => v.id === selectedFpId) || detail?.fp_version || null,
+    [workspace?.versions, selectedFpId, detail?.fp_version],
+  )
+  const activeStep: DesignStep | null = useMemo(
+    () => normalizeDesignStep(activeVersionRow?.design_stage || activeVersionRow?.step),
+    [activeVersionRow],
+  )
+
+  const syncUrlStep = useCallback((nextStep: DesignStep | null) => {
+    if (typeof window === 'undefined') return
+    const url = new URL(window.location.href)
+    if (nextStep) url.searchParams.set('step', nextStep)
+    else url.searchParams.delete('step')
+    window.history.replaceState(null, '', url.pathname + url.search)
+  }, [])
+
+  const selectSnapshot = useCallback((nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => {
+    setSelectedFpId(nextId)
+    setSelectedUploadId('')
+    initialUrlStepRef.current = nextStep
+    syncUrlStep(nextStep)
+    if (nativeVerId && project && selectedBlock && atlas.scope.versionId !== nativeVerId) {
+      void atlas.selectScope({ projectId: project.id, blockId: selectedBlock.id, versionId: nativeVerId })
+    }
+  }, [atlas, project, selectedBlock, syncUrlStep])
+
+  useEffect(() => {
+    if (activeStep) syncUrlStep(activeStep)
+  }, [activeStep, syncUrlStep])
+
   return (
     <main className={`fp-page${isDbLoading ? ' is-db-loading' : ''}`} aria-label="Floorplan 리뷰" aria-busy={isDbLoading || undefined}>
       <header className="fp-topbar">
-        <div className="fp-topbar-selectors">
-          <label className="fp-select-field">
-            <span>프로젝트</span>
-            <select
-              value={projectId}
-              onChange={e => {
-                const nextPid = e.target.value
-                setProjectId(nextPid)
-                setSelectedFpId('')
-                setCompareFpId('')
-                setSelectedUploadId('')
-                if (nextPid && atlas.scope.projectId && atlas.scope.projectId !== nextPid) {
-                  void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' })
-                }
-              }}
-            >
-              <option value="">프로젝트 선택</option>
-              {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </label>
-
-          <label className="fp-select-field">
-            <span>대상 (TOP / Sub-block)</span>
-            <select value={selectedBlockId} onChange={e => { setSelectedBlockId(e.target.value); setSelectedFpId(''); setCompareFpId(''); setSelectedUploadId('') }}>
-              {blocks.map(b => {
-                const val = b.area_id || b.id
-                const fc = project && b.name.trim() === project.name.trim()
-                return <option key={b.id} value={val}>{b.name}{fc ? ' (TOP)' : ''}</option>
-              })}
-            </select>
-          </label>
-
-          <label className="fp-select-field">
-            <span>Floorplan 버전 (FP_VER)</span>
-            <select value={selectedFpId} onChange={e => setSelectedFpId(e.target.value)} disabled={!workspace?.versions.length}>
-              {!workspace?.versions.length && <option value="">업로드된 FP_VER 없음</option>}
-              {workspace?.versions.map(v => (
-                <option key={v.id} value={v.id}>
-                  {v.fp_ver}{v.linked_net_ver ? ` · ${v.linked_net_ver}` : ''} [{v.overall_verdict}]
-                </option>
-              ))}
-            </select>
-          </label>
-
-          {(workspace?.versions.length || 0) > 1 && (
+        <div className="fp-topbar-main">
+          <div className="fp-topbar-selectors">
             <label className="fp-select-field">
-              <span>비교 FP_VER</span>
-              <select value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
-                <option value="">비교 안 함</option>
-                {workspace?.versions.filter(v => v.id !== selectedFpId).map(v => (
-                  <option key={v.id} value={v.id}>{v.fp_ver} 윤곽 겹침</option>
+              <span>프로젝트</span>
+              <select
+                value={projectId}
+                onChange={e => {
+                  const nextPid = e.target.value
+                  setProjectId(nextPid)
+                  setSelectedFpId('')
+                  setCompareFpId('')
+                  setSelectedUploadId('')
+                  initialScopeVersionRef.current = ''
+                  if (nextPid && atlas.scope.projectId && atlas.scope.projectId !== nextPid) {
+                    void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' })
+                  }
+                }}
+              >
+                <option value="">프로젝트 선택</option>
+                {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+
+            <label className="fp-select-field">
+              <span>대상 (TOP / Sub-block)</span>
+              <select
+                value={selectedBlockId}
+                onChange={e => {
+                  const nextBid = e.target.value
+                  setSelectedBlockId(nextBid)
+                  setSelectedFpId('')
+                  setCompareFpId('')
+                  setSelectedUploadId('')
+                  initialScopeVersionRef.current = ''
+                  const blkObj = blocks.find(b => (b.area_id || b.id) === nextBid)
+                  if (project && blkObj) {
+                    void atlas.selectScope({ projectId: project.id, blockId: blkObj.id, versionId: '' })
+                  }
+                }}
+              >
+                {blocks.map(b => {
+                  const val = b.area_id || b.id
+                  const fc = project && b.name.trim() === project.name.trim()
+                  return <option key={b.id} value={val}>{b.name}{fc ? ' (TOP)' : ''}</option>
+                })}
+              </select>
+            </label>
+
+            <label className="fp-select-field">
+              <span>버전 (NET_VER · REV · ECO)</span>
+              <select
+                value={activeVersionGroup?.key || ''}
+                onChange={e => {
+                  const grp = versionGroups.find(g => g.key === e.target.value)
+                  if (!grp) return
+                  const nextRow = (activeStep && grp.stepsByKey[activeStep])
+                    || grp.stepsByKey.cts
+                    || grp.stepsByKey.route_opt
+                    || grp.stepsByKey.place
+                    || grp.items[grp.items.length - 1]
+                  if (nextRow) {
+                    selectSnapshot(
+                      nextRow.id,
+                      normalizeDesignStep(nextRow.design_stage || nextRow.step),
+                      grp.nativeVersionId,
+                    )
+                  }
+                }}
+                disabled={!versionGroups.length}
+              >
+                {!versionGroups.length && <option value="">수집된 버전 없음</option>}
+                {versionGroups.map(g => (
+                  <option key={g.key} value={g.key}>
+                    {g.label}{!g.isLegacy ? ` (${g.items.length}/7 steps)` : ''}
+                  </option>
                 ))}
               </select>
             </label>
-          )}
+
+            {(workspace?.versions.length || 0) > 1 && (
+              <label className="fp-select-field">
+                <span>비교 대상</span>
+                <select value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
+                  <option value="">비교 안 함</option>
+                  {workspace?.versions.filter(v => v.id !== selectedFpId).map(v => {
+                    const vStep = normalizeDesignStep(v.design_stage || v.step)
+                    const vLabel = vStep
+                      ? `${formatCatalogVersionLabel(v)} · ${vStep.toUpperCase()}`
+                      : v.fp_ver
+                    return <option key={v.id} value={v.id}>{vLabel} 윤곽 겹침</option>
+                  })}
+                </select>
+              </label>
+            )}
+          </div>
+
+          <div className="fp-topbar-actions">
+            {isDbLoading && (
+              <span className="fp-loading-pill" role="status" aria-live="polite">
+                <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                <span>{dbLoadingLabel}</span>
+              </span>
+            )}
+            {/* [TEMP_ARTIFACT_FALLBACK] */}
+            {workspace?.storage_mode === 'temp_tracking_fallback' && (
+              <Badge variant="outline" title="di_design_artifact 테이블 생성 전까지 di_area_power_tracking_record 임시 저장 경로로 동작 중">
+                임시 DB 우회 모드
+              </Badge>
+            )}
+            {workspace && (
+              <Button size="sm" variant="outline" onClick={() => setReuseOpen(true)} title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 프리셋 저장">
+                <FolderInput size={14} />체크리스트 재활용
+              </Button>
+            )}
+            {detail && (
+              <>
+                <Badge variant="outline">{activeIsTop ? 'TOP Full-chip' : 'Sub-block'}</Badge>
+                {activeStep && <Badge variant="secondary">{activeStep.toUpperCase()}</Badge>}
+                <Button size="sm" onClick={openPublishDialog}>
+                  <Share2 size={14} />Confluence 게시 · HTML 내보내기
+                </Button>
+              </>
+            )}
+          </div>
         </div>
 
-        <div className="fp-topbar-actions">
-          {isDbLoading && (
-            <span className="fp-loading-pill" role="status" aria-live="polite">
-              <LoaderCircle size={14} className="spin" aria-hidden="true" />
-              <span>{dbLoadingLabel}</span>
-            </span>
-          )}
-          {/* [TEMP_ARTIFACT_FALLBACK] */}
-          {workspace?.storage_mode === 'temp_tracking_fallback' && (
-            <Badge variant="outline" title="di_design_artifact 테이블 생성 전까지 di_area_power_tracking_record 임시 저장 경로로 동작 중">
-              임시 DB 우회 모드
-            </Badge>
-          )}
-          {workspace && (
-            <Button size="sm" variant="outline" onClick={() => setReuseOpen(true)} title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 프리셋 저장">
-              <FolderInput size={14} />체크리스트 재활용
-            </Button>
-          )}
-          {detail && (
-            <>
-              <Badge variant="outline">{activeIsTop ? 'TOP Full-chip' : 'Sub-block'}</Badge>
-              {detail.fp_version.linked_net_ver && <Badge variant="secondary">{detail.fp_version.linked_net_ver}</Badge>}
-              <Button size="sm" onClick={openPublishDialog}>
-                <Share2 size={14} />Confluence 게시 · HTML 내보내기
-              </Button>
-            </>
-          )}
-        </div>
+        {activeVersionGroup && !activeVersionGroup.isLegacy && (
+          <nav className="fp-step-bar" aria-label="물리 PnR Step 선택">
+            <span className="fp-step-bar-label">PnR Step</span>
+            <ol className="fp-step-list">
+              {DESIGN_STEPS.map((spec, idx) => {
+                const row = activeVersionGroup.stepsByKey[spec.key]
+                const isActive = Boolean(row && row.id === selectedFpId)
+                const verdict = row?.overall_verdict || 'PENDING'
+                const verdictClass = verdict === 'PASS'
+                  ? 'is-pass'
+                  : verdict === 'WARN'
+                    ? 'is-warn'
+                    : verdict === 'ACTION'
+                      ? 'is-action'
+                      : 'is-pending'
+                const tip = row
+                  ? `${spec.label} (${spec.titleKo}) · 판정 ${verdict}${row.has_cts_pack ? ' · CTS 포함' : ''}${row.tool_name ? ` · ${row.tool_name.toUpperCase()}` : ''}`
+                  : `${spec.label} (${spec.titleKo}) · 미수집`
+                return (
+                  <li key={spec.key} className="fp-step-item">
+                    {idx > 0 && <span className="fp-step-arrow" aria-hidden="true">›</span>}
+                    <button
+                      type="button"
+                      className={`fp-step-pill ${row ? 'is-ready' : 'is-missing'} ${isActive ? 'is-active' : ''}`}
+                      disabled={!row}
+                      aria-current={isActive ? 'step' : undefined}
+                      title={tip}
+                      onClick={() => {
+                        if (row) selectSnapshot(row.id, spec.key, activeVersionGroup.nativeVersionId)
+                      }}
+                    >
+                      {row && <span className={`fp-step-dot ${verdictClass}`} aria-hidden="true" />}
+                      <span className="fp-step-name">{spec.label}</span>
+                      {row?.has_cts_pack && spec.key !== 'cts' && <span className="fp-step-tag">CTS</span>}
+                    </button>
+                  </li>
+                )
+              })}
+            </ol>
+          </nav>
+        )}
       </header>
 
       {error && <div className="fp-error-banner" role="alert">{error}</div>}
@@ -1833,12 +1996,12 @@ export default function FloorplanReviewPage() {
       ) : !project ? (
         <section className="fp-empty-state">
           <h2>프로젝트를 선택하세요</h2>
-          <p>프로젝트와 블록을 선택하면 독립 Floorplan 버전(FP_VER)별 도면, Memory BIST, Data-path, Area·LVT·Drive 지표를 함께 검토할 수 있습니다.</p>
+          <p>프로젝트와 블록을 선택하면 버전(NET_VER · Revision · ECO)의 7단계 물리 PnR step별 도면, Cell Density, CTS, Memory BIST, Area·LVT 지표를 함께 검토할 수 있습니다.</p>
         </section>
       ) : !areaProjectId && !atlas.demo ? (
         <section className="fp-empty-state">
           <h2>Area/Power 워크스페이스 연결 필요</h2>
-          <p>홈 또는 프로젝트 비교 탭에서 이 프로젝트를 Area/Power 카탈로그에 먼저 연결한 뒤 VWP에서 Floorplan을 업로드하세요.</p>
+          <p>홈 또는 프로젝트 비교 탭에서 이 프로젝트를 Area/Power 카탈로그에 먼저 연결한 뒤 VWP에서 Step 데이터를 업로드하세요.</p>
         </section>
       ) : (!detail || !detail.scene) && (workspacePending || detailPending) ? (
         <section className="fp-loading-state" role="status" aria-live="polite">
@@ -1853,10 +2016,10 @@ export default function FloorplanReviewPage() {
       ) : !detail || !detail.scene ? (
         <section className="fp-empty-state">
           <Terminal size={24} />
-          <h2>등록된 Floorplan 버전(FP_VER)이 없습니다</h2>
-          <p>VWP 환경에서 로컬 DEF/LEF로부터 경량 SVG와 메타데이터만 추출해 업로드하세요 (원본 DEF/LEF는 DB로 전송되지 않습니다).</p>
+          <h2>수집된 물리 Step 데이터가 없습니다</h2>
+          <p>VWP 환경에서 로컬 DEF/LEF로부터 경량 SVG·메타데이터·익명 팩만 추출해 업로드하세요 (원본 DEF/LEF는 DB로 전송되지 않습니다).</p>
           <pre className="fp-cli-hint">
-            {`python -m vwp.floorplan --project ${project.name} --block ${selectedBlock?.name || 'BLOCK'} \\\n  --fp-ver FP_v1.0 --scope-kind ${isTopBlock ? 'top' : 'subblock'} --def ./block.def.gz --lef ./macros.lef`}
+            {`python -m vwp.floorplan --project ${project.name} --block ${selectedBlock?.name || 'BLOCK'} \\\n  --net-ver NET_01 --revision rev1 --layout POST --eco-num ECO_01 --register-version \\\n  --step place --tool fc --scope-kind ${isTopBlock ? 'top' : 'subblock'} --def ./block.def.gz --lef ./macros.lef`}
           </pre>
         </section>
       ) : (
