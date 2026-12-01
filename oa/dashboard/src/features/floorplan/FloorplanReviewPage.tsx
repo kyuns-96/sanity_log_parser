@@ -226,6 +226,7 @@ export default function FloorplanReviewPage() {
   const offscreenCaptureGenRef = useRef(0)
   const suppressViewSyncRef = useRef(false)
   const applyGenRef = useRef(0)
+  const hardMacroViewSnapshotRef = useRef<ChecklistViewConfig | null>(null)
   const loadedFpIdRef = useRef('')
   const autoUploadIdRef = useRef('')
 
@@ -295,6 +296,7 @@ export default function FloorplanReviewPage() {
       setHighlightAhbOnCanvas(false)
       setActiveChecklistView(null)
       setActiveCustomViewId(null)
+      hardMacroViewSnapshotRef.current = null
       setDetailLoadSeq(n => n + 1)
     }
     if (d.metrics?.upload_id && !selectedUploadId) {
@@ -1033,7 +1035,51 @@ export default function FloorplanReviewPage() {
     }
   }
 
-  function handleEnterHardMacroTab() {
+  function buildDefaultHardMacroView(): ChecklistViewConfig {
+    return {
+      id: '__hard_macro__',
+      caption: 'Hard Macro',
+      colorBy: detail?.scene?.bist_summary?.length ? 'bist' : 'kind',
+      layers: {
+        cellOutline: true,
+        density: false,
+        halo: true,
+        bounds: true,
+        notches: true,
+        labels: false,
+        pins: true,
+        datapaths: true,
+        reviewPins: true,
+        diffOverlay: true,
+      },
+      densityMap: 'off',
+      moduleLayers: [],
+      selectedModule: '',
+      selectedInst: '',
+      selectedBistGroup: '',
+      highlightAhb: false,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      cellOpacity: 1.0,
+      cellBlurStrength: 1.0,
+      cellLabelMode: 'auto',
+      groupPillOffsets: {},
+      groupFlowArcOffsets: {},
+      cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
+    }
+  }
+
+  function captureHardMacroSnapshotIfNeeded() {
+    if (activeChecklistView || activeCustomViewId || hardMacroViewSnapshotRef.current) return
+    const cur = buildCurrentViewConfig('__hard_macro__', 'Hard Macro')
+    hardMacroViewSnapshotRef.current = {
+      ...cur,
+      cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
+    }
+  }
+
+  function handleExitCtsOnly() {
     if (!ctsView.enabled && !ctsDockOpen) return
     if (activeChecklistView) {
       const list = resolvedChecklistViews[activeChecklistView.itemId] || []
@@ -1050,6 +1096,28 @@ export default function FloorplanReviewPage() {
         flushActiveViewToState()
         setActiveCustomViewId(null)
       }
+    }
+    setCtsView(prev => (prev.enabled ? { ...prev, enabled: false } : prev))
+    setCtsDockOpen(false)
+  }
+
+  function handleEnterHardMacroTab() {
+    const hasActiveSavedView = Boolean(activeChecklistView || activeCustomViewId)
+    const snapshot = hardMacroViewSnapshotRef.current
+    if (!hasActiveSavedView && !snapshot && !ctsView.enabled && !ctsDockOpen) return
+    if (hasActiveSavedView) {
+      flushActiveViewToState()
+      setActiveChecklistView(null)
+      setActiveCustomViewId(null)
+    }
+    if (hasActiveSavedView || snapshot) {
+      const restoreTarget = snapshot ?? buildDefaultHardMacroView()
+      hardMacroViewSnapshotRef.current = null
+      applyViewConfigToViewer({
+        ...restoreTarget,
+        cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
+      })
+      return
     }
     setCtsView(prev => (prev.enabled ? { ...prev, enabled: false } : prev))
     setCtsDockOpen(false)
@@ -1079,7 +1147,7 @@ export default function FloorplanReviewPage() {
   function handleToolChange(nextTool: CanvasTool) {
     setTool(nextTool)
     if (nextTool === 'sandbox' && (ctsView.enabled || ctsDockOpen)) {
-      handleEnterHardMacroTab()
+      handleExitCtsOnly()
     }
   }
 
@@ -1145,7 +1213,16 @@ export default function FloorplanReviewPage() {
     return `Floorplan 뷰 #${nextIdx}${zoomTag}`
   }
 
-  function handleSelectChecklistView(itemId: string, viewId: string, itemNumber: number, itemTitle: string) {
+  function handleSelectChecklistView(
+    itemId: string,
+    viewId: string,
+    itemNumber: number,
+    itemTitle: string,
+    opts?: { skipHardMacroSnapshot?: boolean },
+  ) {
+    if (!opts?.skipHardMacroSnapshot) {
+      captureHardMacroSnapshotIfNeeded()
+    }
     const flushed = flushActiveViewToState()
     let list = flushed.checklistViews[itemId]?.length
       ? flushed.checklistViews[itemId]
@@ -1226,6 +1303,7 @@ export default function FloorplanReviewPage() {
 
   function handleAddCustomView(explicitCaption?: string): ChecklistViewConfig | null {
     if (customViews.length >= 16) return null
+    captureHardMacroSnapshotIfNeeded()
     const flushed = flushActiveViewToState()
     const newId = `cv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
     const caption = (explicitCaption || '').trim() || suggestCustomViewCaption(flushed.customViews.length + 1)
@@ -1238,6 +1316,7 @@ export default function FloorplanReviewPage() {
   }
 
   function handleSelectCustomView(viewId: string) {
+    captureHardMacroSnapshotIfNeeded()
     const flushed = flushActiveViewToState()
     const target = flushed.customViews.find(v => v.id === viewId)
     if (!target) return
@@ -1734,7 +1813,12 @@ export default function FloorplanReviewPage() {
                   ? () => { handleAddCustomView() }
                   : undefined
             }
-            onClearChecklistView={() => { flushActiveViewToState(); setActiveChecklistView(null); setActiveCustomViewId(null) }}
+            onClearChecklistView={() => {
+              flushActiveViewToState()
+              setActiveChecklistView(null)
+              setActiveCustomViewId(null)
+              hardMacroViewSnapshotRef.current = null
+            }}
             onAddCustomView={() => { handleAddCustomView() }}
             customViewCount={customViews.length}
             tool={tool}
