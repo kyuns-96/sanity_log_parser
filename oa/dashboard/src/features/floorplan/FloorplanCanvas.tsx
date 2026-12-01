@@ -61,6 +61,7 @@ import {
   type FloorplanScene,
   type MacroBox,
   type MacroOverride,
+  type PinMarker,
   type ReviewPin,
 } from './floorplanApi'
 import {
@@ -328,6 +329,15 @@ function scrollOffset(el: HTMLElement) {
 
 const PIN_MARKER_HALF = 6.5
 const PIN_MARKER_SIZE = PIN_MARKER_HALF * 2
+/** Minimum zoom required before IO port name labels are shown. */
+const PIN_LABEL_MIN_ZOOM = 4
+/** Target world-space dyadic cell width (in screen px) for overlapping IO pin deduplication. */
+const PIN_DEDUP_CELL_PX = 5.5
+/** Safety cap on simultaneous port name labels (primarily for interior-pin layouts). */
+const PIN_LABEL_MAX_COUNT = 200
+
+const PIN_SIDE_ORDER: Record<string, number> = { L: 0, T: 1, R: 2, B: 3 }
+const PIN_DIR_ORDER: Record<string, number> = { I: 0, O: 1, IO: 2, F: 3 }
 
 const PIN_MARKER_GLYPHS = {
   input: { label: 'I', path: 'M-2-3.2H2M0-3.2V3.2M-2 3.2H2' },
@@ -342,6 +352,30 @@ function resolvePinMarker(direction?: string) {
   if (dir === 'OUTPUT' || dir === 'OUT') return { dirClass: 'dir-output', ...PIN_MARKER_GLYPHS.output }
   if (dir === 'FEEDTHRU') return { dirClass: 'dir-feedthru', ...PIN_MARKER_GLYPHS.feedthru }
   return { dirClass: 'dir-inout', ...PIN_MARKER_GLYPHS.inout }
+}
+
+type ResolvedPinMarker = ReturnType<typeof resolvePinMarker>
+
+interface IndexedPin {
+  id: number
+  pin: PinMarker
+  marker: ResolvedPinMarker
+}
+
+interface VisiblePinEntry {
+  id: number
+  pin: PinMarker
+  marker: ResolvedPinMarker
+  clusterCount: number
+  sampleNames: string[]
+  showLabel: boolean
+}
+
+function resolvePinMarkerScale(zoom: number): number {
+  const safeZoom = Math.max(zoom, MIN_ZOOM)
+  // Compact square markers when zoomed out (0.5x ≈ 6.5px, 1.0x ≈ 8px), ramping smoothly to full 13px at detail zoom (5.5x+).
+  const t = Math.max(0, Math.log2(safeZoom / 0.6))
+  return Math.min(1, Math.max(0.5, 0.5 + t * 0.155))
 }
 
 function LayerSwatch({ layer }: { layer: LayerKey }) {
@@ -2595,21 +2629,121 @@ export function FloorplanCanvas({
     selectedModule,
   ])
 
-  const visiblePins = useMemo(() => {
-    if (!layers.pins || !scene.pins.length) return []
-    const margin = k * 28
-    const inView = scene.pins.filter(p => (
-      p.x >= vbX - margin
-      && p.x <= vbX + vbW + margin
-      && -p.y >= vbY - margin
-      && -p.y <= vbY + vbH + margin
-    ))
-    if (lod === 'coarse' && inView.length > 300) {
-      const step = Math.ceil(inView.length / 300)
-      return inView.filter((_, idx) => idx % step === 0)
+  const indexedPins = useMemo<IndexedPin[]>(() => {
+    if (!scene.pins.length) return []
+    return scene.pins
+      .map((pin, origIdx) => ({ pin, origIdx, marker: resolvePinMarker(pin.direction) }))
+      .sort((a, b) => {
+        const sa = PIN_SIDE_ORDER[a.pin.side] ?? 4
+        const sb = PIN_SIDE_ORDER[b.pin.side] ?? 4
+        if (sa !== sb) return sa - sb
+        const vertical = a.pin.side === 'L' || a.pin.side === 'R'
+        const pa = vertical ? a.pin.y : a.pin.x
+        const pb = vertical ? b.pin.y : b.pin.x
+        if (pa !== pb) return pa - pb
+        const qa = vertical ? a.pin.x : a.pin.y
+        const qb = vertical ? b.pin.x : b.pin.y
+        if (qa !== qb) return qa - qb
+        const da = PIN_DIR_ORDER[a.marker.label] ?? 4
+        const db = PIN_DIR_ORDER[b.marker.label] ?? 4
+        if (da !== db) return da - db
+        return a.pin.name.localeCompare(b.pin.name) || (a.origIdx - b.origIdx)
+      })
+      .map((entry, sortedIdx) => ({
+        id: sortedIdx,
+        pin: entry.pin,
+        marker: entry.marker,
+      }))
+  }, [scene.pins])
+
+  const pinMarkerScale = resolvePinMarkerScale(view.zoom)
+
+  const visiblePins = useMemo<VisiblePinEntry[]>(() => {
+    if (!layers.pins || !indexedPins.length) return []
+    // World-space dyadic quadtree deduplication:
+    // cellUm = 2^floor(log2(k * PIN_DEDUP_CELL_PX)) stays invariant across pans and within each 2× zoom octave,
+    // and nests strictly across octaves (floor(x / 2c) === floor(floor(x / c) / 2)) so overlapping ports merge
+    // monotonically by (cell, direction) without index-shift flickering or dropping isolated edge clusters.
+    const rawCellUm = Math.max(k * PIN_DEDUP_CELL_PX, 1e-4)
+    const cellUm = Math.pow(2, Math.floor(Math.log2(rawCellUm)))
+    const allowLabels = view.zoom >= PIN_LABEL_MIN_ZOOM
+    const labelStepX = allowLabels ? Math.pow(2, Math.ceil(Math.log2(Math.max(k * 72, 1e-4)))) : 0
+    const labelStepY = allowLabels ? Math.pow(2, Math.ceil(Math.log2(Math.max(k * 14, 1e-4)))) : 0
+
+    const renderMargin = k * 28
+    const scanMargin = Math.max(renderMargin, cellUm * 2, allowLabels ? labelStepX : 0)
+    const scanMinX = vbX - scanMargin
+    const scanMaxX = vbX + vbW + scanMargin
+    const scanMinY = -(vbY + vbH) - scanMargin
+    const scanMaxY = -vbY + scanMargin
+
+    const renderMinX = vbX - renderMargin
+    const renderMaxX = vbX + vbW + renderMargin
+    const renderMinY = -(vbY + vbH) - renderMargin
+    const renderMaxY = -vbY + renderMargin
+
+    const cellMap = new Map<string, VisiblePinEntry>()
+    const deduped: VisiblePinEntry[] = []
+
+    for (let i = 0; i < indexedPins.length; i += 1) {
+      const entry = indexedPins[i]
+      const p = entry.pin
+      if (p.x < scanMinX || p.x > scanMaxX || p.y < scanMinY || p.y > scanMaxY) continue
+      const gx = Math.floor(p.x / cellUm)
+      const gy = Math.floor(p.y / cellUm)
+      const key = `${gx},${gy},${entry.marker.label}`
+      const existing = cellMap.get(key)
+      if (existing) {
+        existing.clusterCount += 1
+        if (existing.sampleNames.length < 3) existing.sampleNames.push(p.name)
+      } else {
+        const next: VisiblePinEntry = {
+          id: entry.id,
+          pin: p,
+          marker: entry.marker,
+          clusterCount: 1,
+          sampleNames: [p.name],
+          showLabel: false,
+        }
+        cellMap.set(key, next)
+        deduped.push(next)
+      }
     }
-    return inView
-  }, [layers.pins, scene.pins, vbX, vbY, vbW, vbH, k, lod])
+
+    if (allowLabels && deduped.length > 0) {
+      const crowdedLabelSlots = new Set<string>()
+      for (let i = 0; i < deduped.length; i += 1) {
+        const item = deduped[i]
+        if (item.clusterCount > 1) {
+          const lx = Math.floor(item.pin.x / labelStepX)
+          const ly = Math.floor(item.pin.y / labelStepY)
+          crowdedLabelSlots.add(`${lx},${ly}`)
+        }
+      }
+      const usedLabelSlots = new Set<string>()
+      let shownLabels = 0
+      for (let i = 0; i < deduped.length; i += 1) {
+        const item = deduped[i]
+        if (item.clusterCount > 1) continue
+        const p = item.pin
+        const lx = Math.floor(p.x / labelStepX)
+        const ly = Math.floor(p.y / labelStepY)
+        const lkey = `${lx},${ly}`
+        if (crowdedLabelSlots.has(lkey) || usedLabelSlots.has(lkey)) continue
+        usedLabelSlots.add(lkey)
+        const inRender = p.x >= renderMinX && p.x <= renderMaxX && p.y >= renderMinY && p.y <= renderMaxY
+        if (inRender && shownLabels < PIN_LABEL_MAX_COUNT) {
+          item.showLabel = true
+          shownLabels += 1
+        }
+      }
+    }
+
+    return deduped.filter(item => {
+      const p = item.pin
+      return p.x >= renderMinX && p.x <= renderMaxX && p.y >= renderMinY && p.y <= renderMaxY
+    })
+  }, [layers.pins, indexedPins, vbX, vbY, vbW, vbH, k, view.zoom])
 
   const activeTargets = useMemo(() => {
     const names = selectedSet.size ? [...selectedSet] : (selectedInst ? [selectedInst] : [])
@@ -4433,19 +4567,40 @@ export function FloorplanCanvas({
             <line key={gi} y1={-g.line} y2={-g.line} x1={g.span[0] - px(16)} x2={g.span[1] + px(16)} className={`fp-guide is-${g.kind}`} strokeWidth={px(1)} strokeDasharray={g.kind === 'abut' ? `${px(4)} ${px(3)}` : undefined} pointerEvents="none" />
           )))}
 
-          {/* IO pins (Fusion Compiler square [I]/[O]/[IO] markers, viewport-culled + zoom LOD labels) */}
-          {layers.pins && visiblePins.map((p, idx) => {
-            const marker = resolvePinMarker(p.direction)
-            const label = p.side === 'R' ? { x: -11, y: 3.5, a: 'end' } : p.side === 'B' ? { x: 0, y: -11, a: 'middle' } : p.side === 'T' ? { x: 0, y: 18, a: 'middle' } : { x: 11, y: 3.5, a: 'start' }
-            const showPinLabel = (layers.labels || lod === 'detail') && visiblePins.length <= 48
+          {/* IO pins (Fusion Compiler square [I]/[O]/[IO] markers, dyadic spatial LOD + zoom-scaled markers + zoom-in labels) */}
+          {layers.pins && visiblePins.map(item => {
+            const p = item.pin
+            const marker = item.marker
+            const markerHalfPx = PIN_MARKER_HALF * pinMarkerScale
+            const label = p.side === 'R'
+              ? { x: -(markerHalfPx + 4.5), y: 3.5, a: 'end' as const }
+              : p.side === 'B'
+                ? { x: 0, y: -(markerHalfPx + 4.5), a: 'middle' as const }
+                : p.side === 'T'
+                  ? { x: 0, y: markerHalfPx + 11.5, a: 'middle' as const }
+                  : { x: markerHalfPx + 4.5, y: 3.5, a: 'start' as const }
+            const markerTransform = pinMarkerScale < 0.999 ? `scale(${pinMarkerScale.toFixed(4)})` : undefined
+            const pinTitle = item.clusterCount === 1
+              ? `${p.name} (${p.direction}) @ (${p.x}, ${p.y})`
+              : item.clusterCount <= 3
+                ? `${item.sampleNames.join(', ')} (${p.direction}) @ (${p.x}, ${p.y})`
+                : `${p.name} 외 ${item.clusterCount - 1}개 (${p.direction}) @ (${p.x}, ${p.y}) — 확대하면 개별 포트 표시`
             return (
-              <g key={`${p.name}-${idx}`} transform={screen(p.x, -p.y)} className={`fp-io-pin ${marker.dirClass}`} data-pin-glyph={marker.label}>
-                <rect x={-PIN_MARKER_HALF} y={-PIN_MARKER_HALF} width={PIN_MARKER_SIZE} height={PIN_MARKER_SIZE} rx={1.25} className="fp-pin-box" />
-                <path d={marker.path} className="fp-pin-glyph" />
-                {showPinLabel && (
-                  <text x={label.x} y={label.y} textAnchor={label.a as 'start' | 'middle' | 'end'} className="fp-pin-label">{p.name}</text>
+              <g
+                key={item.id}
+                transform={screen(p.x, -p.y)}
+                className={`fp-io-pin ${marker.dirClass}`}
+                data-pin-glyph={marker.label}
+                data-pin-scale={pinMarkerScale.toFixed(3)}
+              >
+                <g transform={markerTransform}>
+                  <rect x={-PIN_MARKER_HALF} y={-PIN_MARKER_HALF} width={PIN_MARKER_SIZE} height={PIN_MARKER_SIZE} rx={1.25} className="fp-pin-box" />
+                  <path d={marker.path} className="fp-pin-glyph" />
+                </g>
+                {item.showLabel && (
+                  <text x={label.x} y={label.y} textAnchor={label.a} className="fp-pin-label">{p.name}</text>
                 )}
-                <title>{`${p.name} (${p.direction}) @ (${p.x}, ${p.y})`}</title>
+                <title>{pinTitle}</title>
               </g>
             )
           })}
