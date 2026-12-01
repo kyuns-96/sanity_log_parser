@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, GitBranch, Lock, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -107,6 +107,7 @@ interface FloorplanInspectorProps {
   onUpdateCustomViewCaption?: (viewId: string, caption: string) => void
   onSaveReview: () => Promise<void>
   onOpenConfluence?: () => void
+  detailLoadSeq?: number
   canWrite: boolean
   demo: boolean
 }
@@ -223,6 +224,7 @@ export function FloorplanInspector({
   onUpdateCustomViewCaption,
   onSaveReview,
   onOpenConfluence,
+  detailLoadSeq = 0,
   canWrite,
   demo,
 }: FloorplanInspectorProps) {
@@ -477,6 +479,16 @@ export function FloorplanInspector({
       : activeItems.length === 0
         ? 'summary'
         : Math.min(wizardStep, activeItems.length - 1)
+
+  const lastHandledDetailLoadSeqRef = useRef(detailLoadSeq)
+  useEffect(() => {
+    if (detailLoadSeq === lastHandledDetailLoadSeqRef.current) return
+    lastHandledDetailLoadSeqRef.current = detailLoadSeq
+    if (tab === 'review' && safeWizardStep !== 'summary' && activeItems[safeWizardStep]) {
+      goToChecklistStep(safeWizardStep)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-apply active checklist view when a new version detail loads
+  }, [detailLoadSeq])
 
   const vth = activeMetricSlice.slice?.vth || {}
   const slvt = num(vth.vt_slvt_pct), lvt = num(vth.vt_lvt_pct), rvt = num(vth.vt_rvt_pct), hvt = num(vth.vt_hvt_pct)

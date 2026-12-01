@@ -20,6 +20,7 @@ import {
 } from './ctsPack'
 import {
   floorplanRequest,
+  normalizeOffsetMap,
   type AhbSramEntry,
   type CapturedCanvasSnapshot,
   type ChecklistTemplateItem,
@@ -100,8 +101,12 @@ export default function FloorplanReviewPage() {
   const [activeCustomViewId, setActiveCustomViewId] = useState<string | null>(null)
   const [onlyChangedTcl, setOnlyChangedTcl] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
+  const [detailLoadSeq, setDetailLoadSeq] = useState(0)
   const canvasHandleRef = useRef<CanvasHandle | null>(null)
   const suppressViewSyncRef = useRef(false)
+  const applyGenRef = useRef(0)
+  const loadedFpIdRef = useRef('')
+  const autoUploadIdRef = useRef('')
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
     if (!areaProjectId && !atlas.demo) {
@@ -134,8 +139,12 @@ export default function FloorplanReviewPage() {
     return () => ctrl.abort()
   }, [loadWorkspace])
 
-  const loadDetail = useCallback(async (fpId: string, signal?: AbortSignal) => {
-    if (!fpId) { setDetail(null); return }
+  const loadDetail = useCallback(async (fpId: string, signal?: AbortSignal, opts?: { forceReviewReset?: boolean }) => {
+    if (!fpId) {
+      loadedFpIdRef.current = ''
+      setDetail(null)
+      return
+    }
     const params = new URLSearchParams()
     if (compareFpId && compareFpId !== fpId) params.set('compare_fp_version_id', compareFpId)
     if (selectedUploadId) params.set('area_upload_id', selectedUploadId)
@@ -143,36 +152,51 @@ export default function FloorplanReviewPage() {
     const qs = params.toString() ? `?${params.toString()}` : ''
     const d = await floorplanRequest<FloorplanVersionDetail>(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(fpId)}${qs}`, undefined, signal)
     if (signal?.aborted) return
+    const preserveReviewState = !opts?.forceReviewReset && loadedFpIdRef.current === fpId
+    loadedFpIdRef.current = fpId
     setDetail(d)
-    setOverrides(new Map())
-    setSelectedInst('')
-    setSelectedModule('')
-    setModuleLayers([])
-    setSelectedSet(new Set())
-    setColorBy(d.scene?.bist_summary.length ? 'bist' : 'kind')
-    setSelectedBistGroup('')
-    setOverallVerdict(d.review.overall_verdict || 'PENDING')
-    setSummaryNote(d.review.summary_note || '')
-    setChecklistVerdicts(d.review.checklist || [])
-    setReviewPins(d.review.review_pins || [])
-    setDatapaths(d.review.datapaths || [])
-    setAhbSramList(d.review.ahb_sram_list || [])
-    setChecklistViews(d.review.checklist_views || {})
-    setCustomViews(d.review.custom_views || [])
-    setHighlightAhbOnCanvas(false)
-    setActiveChecklistView(null)
-    setActiveCustomViewId(null)
-    if (d.metrics?.upload_id && !selectedUploadId) setSelectedUploadId(d.metrics.upload_id)
+    if (!preserveReviewState) {
+      setOverrides(new Map())
+      setSelectedInst('')
+      setSelectedModule('')
+      setModuleLayers([])
+      setSelectedSet(new Set())
+      setColorBy(d.scene?.bist_summary.length ? 'bist' : 'kind')
+      setSelectedBistGroup('')
+      setOverallVerdict(d.review.overall_verdict || 'PENDING')
+      setSummaryNote(d.review.summary_note || '')
+      setChecklistVerdicts(d.review.checklist || [])
+      setReviewPins(d.review.review_pins || [])
+      setDatapaths(d.review.datapaths || [])
+      setAhbSramList(d.review.ahb_sram_list || [])
+      setChecklistViews(d.review.checklist_views || {})
+      setCustomViews(d.review.custom_views || [])
+      setHighlightAhbOnCanvas(false)
+      setActiveChecklistView(null)
+      setActiveCustomViewId(null)
+      setDetailLoadSeq(n => n + 1)
+    }
+    if (d.metrics?.upload_id && !selectedUploadId) {
+      autoUploadIdRef.current = d.metrics.upload_id
+      setSelectedUploadId(d.metrics.upload_id)
+    }
   }, [auth.request, atlas.demo, atlas.catalog, compareFpId, selectedUploadId, project?.process])
 
   useEffect(() => {
-    if (!selectedFpId) return
+    if (!selectedFpId) {
+      loadedFpIdRef.current = ''
+      return
+    }
+    if (loadedFpIdRef.current === selectedFpId && selectedUploadId && autoUploadIdRef.current === selectedUploadId) {
+      autoUploadIdRef.current = ''
+      return
+    }
     const ctrl = new AbortController()
     void loadDetail(selectedFpId, ctrl.signal).catch(err => {
       if (!ctrl.signal.aborted) setError(err instanceof Error ? err.message : '버전 상세 조회 실패')
     })
     return () => ctrl.abort()
-  }, [selectedFpId, loadDetail])
+  }, [selectedFpId, loadDetail, selectedUploadId])
 
   const blockUploads = useMemo(
     () => (workspace?.available_area_uploads || []).filter(u => !selectedBlockId || u.block_id === selectedBlockId),
@@ -187,6 +211,9 @@ export default function FloorplanReviewPage() {
   async function handleSaveReview() {
     if (!selectedFpId) return
     setError(''); setNotice('')
+    const flushed = buildFlushedViews()
+    if (flushed.checklistViews !== checklistViews) setChecklistViews(flushed.checklistViews)
+    if (flushed.customViews !== customViews) setCustomViews(flushed.customViews)
     await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(selectedFpId)}/review`, {
       overall_verdict: overallVerdict,
       summary_note: summaryNote,
@@ -194,8 +221,8 @@ export default function FloorplanReviewPage() {
       review_pins: reviewPins,
       datapaths,
       ahb_sram_list: ahbSramList,
-      checklist_views: checklistViews,
-      custom_views: customViews,
+      checklist_views: flushed.checklistViews,
+      custom_views: flushed.customViews,
     })
     setNotice('Floorplan 리뷰 내용을 저장했습니다.')
     await loadWorkspace()
@@ -219,6 +246,7 @@ export default function FloorplanReviewPage() {
       note,
       overrides: [...overrides.values()],
     })
+    setOverrides(new Map())
     setNotice(`Designer 배치 제안안 '${title}'을 저장했습니다.`)
     await loadDetail(selectedFpId)
   }
@@ -634,6 +662,7 @@ export default function FloorplanReviewPage() {
   }, [activeChecklistTpl, checklistViews, buildDefaultViewForItem])
 
   const applyViewConfigToViewer = useCallback((cfg: ChecklistViewConfig) => {
+    const gen = ++applyGenRef.current
     suppressViewSyncRef.current = true
     setTool('inspect')
     setSelectedSet(new Set())
@@ -653,15 +682,87 @@ export default function FloorplanReviewPage() {
       cellOpacity: cfg.cellOpacity ?? 1.0,
       cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
       cellLabelMode: cfg.cellLabelMode ?? 'auto',
-      groupPillOffsets: cfg.groupPillOffsets || {},
-      groupFlowArcOffsets: cfg.groupFlowArcOffsets || {},
+      groupPillOffsets: normalizeOffsetMap(cfg.groupPillOffsets),
+      groupFlowArcOffsets: normalizeOffsetMap(cfg.groupFlowArcOffsets),
     })
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        suppressViewSyncRef.current = false
+        if (applyGenRef.current === gen) {
+          suppressViewSyncRef.current = false
+        }
       })
     })
   }, [])
+
+  function mergeLiveIntoViewConfig(cfg: ChecklistViewConfig, liveCanvas: CanvasViewState | undefined): ChecklistViewConfig {
+    return {
+      ...cfg,
+      colorBy,
+      highlightAhb: highlightAhbOnCanvas,
+      moduleLayers: moduleLayers.map(l => ({ ...l })),
+      selectedModule,
+      selectedInst,
+      selectedBistGroup,
+      cts: { ...ctsView },
+      ...(liveCanvas ? {
+        layers: { ...liveCanvas.layers },
+        densityMap: liveCanvas.densityMap ?? 'off',
+        zoom: liveCanvas.zoom,
+        panX: liveCanvas.panX,
+        panY: liveCanvas.panY,
+        cellOpacity: liveCanvas.cellOpacity,
+        cellBlurStrength: liveCanvas.cellBlurStrength,
+        cellLabelMode: liveCanvas.cellLabelMode,
+        groupPillOffsets: normalizeOffsetMap(liveCanvas.groupPillOffsets),
+        groupFlowArcOffsets: normalizeOffsetMap(liveCanvas.groupFlowArcOffsets),
+      } : {}),
+    }
+  }
+
+  function buildFlushedViews(): {
+    checklistViews: Record<string, ChecklistViewConfig[]>
+    customViews: ChecklistViewConfig[]
+  } {
+    const liveCanvas = canvasHandleRef.current?.getViewState()
+    let nextChecklistViews = checklistViews
+    let nextCustomViews = customViews
+
+    if (activeChecklistView) {
+      const { itemId, viewId, itemTitle } = activeChecklistView
+      const baseList = checklistViews[itemId]?.length
+        ? checklistViews[itemId]
+        : (resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)])
+      nextChecklistViews = {
+        ...checklistViews,
+        [itemId]: baseList.map(v => (v.id === viewId ? mergeLiveIntoViewConfig(v, liveCanvas) : v)),
+      }
+    } else if (activeCustomViewId) {
+      nextCustomViews = customViews.map(v => (v.id === activeCustomViewId ? mergeLiveIntoViewConfig(v, liveCanvas) : v))
+    } else if (!checklistViews['chk_data_chain_mem']?.length && moduleLayers.length > 0) {
+      const defItem = activeChecklistTpl.find(i => i.id === 'chk_data_chain_mem')
+      const baseList = resolvedChecklistViews['chk_data_chain_mem'] || [
+        buildDefaultViewForItem('chk_data_chain_mem', defItem?.title || 'Data chain · Memory & Instance 배치'),
+      ]
+      nextChecklistViews = {
+        ...checklistViews,
+        chk_data_chain_mem: baseList.map((v, idx) => (idx === 0 ? mergeLiveIntoViewConfig(v, liveCanvas) : v)),
+      }
+    }
+
+    return { checklistViews: nextChecklistViews, customViews: nextCustomViews }
+  }
+
+  function flushActiveViewToState() {
+    const flushed = buildFlushedViews()
+    if (flushed.checklistViews !== checklistViews) setChecklistViews(flushed.checklistViews)
+    if (flushed.customViews !== customViews) setCustomViews(flushed.customViews)
+    return flushed
+  }
+
+  function openPublishDialog() {
+    flushActiveViewToState()
+    setPublishOpen(true)
+  }
 
   function buildCurrentViewConfig(newId: string, caption: string, fallbackLayers?: ChecklistViewConfig['layers']): ChecklistViewConfig {
     const curCanvas = canvasHandleRef.current?.getViewState()
@@ -682,8 +783,8 @@ export default function FloorplanReviewPage() {
       cellOpacity: curCanvas?.cellOpacity ?? 1.0,
       cellBlurStrength: curCanvas?.cellBlurStrength ?? 1.0,
       cellLabelMode: curCanvas?.cellLabelMode ?? 'auto',
-      groupPillOffsets: curCanvas?.groupPillOffsets ? { ...curCanvas.groupPillOffsets } : {},
-      groupFlowArcOffsets: curCanvas?.groupFlowArcOffsets ? { ...curCanvas.groupFlowArcOffsets } : {},
+      groupPillOffsets: normalizeOffsetMap(curCanvas?.groupPillOffsets),
+      groupFlowArcOffsets: normalizeOffsetMap(curCanvas?.groupFlowArcOffsets),
       cts: { ...ctsView },
     }
   }
@@ -718,8 +819,11 @@ export default function FloorplanReviewPage() {
   }
 
   function handleSelectChecklistView(itemId: string, viewId: string, itemNumber: number, itemTitle: string) {
-    let list = resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)]
-    if (!checklistViews[itemId]?.length) {
+    const flushed = flushActiveViewToState()
+    let list = flushed.checklistViews[itemId]?.length
+      ? flushed.checklistViews[itemId]
+      : (resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)])
+    if (!flushed.checklistViews[itemId]?.length) {
       // Preserve any live Data Chain coloring done before first visiting Step 1 instead of blanking it
       if (itemId === 'chk_data_chain_mem' && moduleLayers.length > 0 && !activeChecklistView && !activeCustomViewId) {
         const liveCanvas = canvasHandleRef.current?.getViewState()
@@ -735,8 +839,8 @@ export default function FloorplanReviewPage() {
             cellOpacity: liveCanvas.cellOpacity,
             cellBlurStrength: liveCanvas.cellBlurStrength,
             cellLabelMode: liveCanvas.cellLabelMode,
-            groupPillOffsets: liveCanvas.groupPillOffsets ? { ...liveCanvas.groupPillOffsets } : {},
-            groupFlowArcOffsets: liveCanvas.groupFlowArcOffsets ? { ...liveCanvas.groupFlowArcOffsets } : {},
+            groupPillOffsets: normalizeOffsetMap(liveCanvas.groupPillOffsets),
+            groupFlowArcOffsets: normalizeOffsetMap(liveCanvas.groupFlowArcOffsets),
           } : {}),
         }]
       }
@@ -749,7 +853,10 @@ export default function FloorplanReviewPage() {
   }
 
   function handleAddChecklistView(itemId: string, itemNumber: number, itemTitle: string) {
-    const existing = resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)]
+    const flushed = flushActiveViewToState()
+    const existing = flushed.checklistViews[itemId]?.length
+      ? flushed.checklistViews[itemId]
+      : (resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)])
     const baseCaption = existing[0]?.caption?.replace(/\s*#\d+$/, '') || itemTitle
     const newId = `v-${Date.now().toString(36)}`
     const newView = buildCurrentViewConfig(newId, `${baseCaption} #${existing.length + 1}`, existing[existing.length - 1]?.layers)
@@ -792,10 +899,11 @@ export default function FloorplanReviewPage() {
 
   function handleAddCustomView(explicitCaption?: string): ChecklistViewConfig | null {
     if (customViews.length >= 16) return null
+    const flushed = flushActiveViewToState()
     const newId = `cv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
-    const caption = (explicitCaption || '').trim() || suggestCustomViewCaption(customViews.length + 1)
+    const caption = (explicitCaption || '').trim() || suggestCustomViewCaption(flushed.customViews.length + 1)
     const newView = buildCurrentViewConfig(newId, caption)
-    setCustomViews(prev => [...prev, newView])
+    setCustomViews([...flushed.customViews, newView])
     setActiveChecklistView(null)
     setActiveCustomViewId(newId)
     setNotice(`Confluence Floorplan 추가 뷰 '${caption}'을 추가했습니다. 도면 변경은 자동 반영됩니다.`)
@@ -803,7 +911,8 @@ export default function FloorplanReviewPage() {
   }
 
   function handleSelectCustomView(viewId: string) {
-    const target = customViews.find(v => v.id === viewId)
+    const flushed = flushActiveViewToState()
+    const target = flushed.customViews.find(v => v.id === viewId)
     if (!target) return
     setActiveChecklistView(null)
     setActiveCustomViewId(target.id)
@@ -876,8 +985,8 @@ export default function FloorplanReviewPage() {
             cellOpacity: st.cellOpacity,
             cellBlurStrength: st.cellBlurStrength,
             cellLabelMode: st.cellLabelMode,
-            groupPillOffsets: st.groupPillOffsets ? { ...st.groupPillOffsets } : {},
-            groupFlowArcOffsets: st.groupFlowArcOffsets ? { ...st.groupFlowArcOffsets } : {},
+            groupPillOffsets: normalizeOffsetMap(st.groupPillOffsets),
+            groupFlowArcOffsets: normalizeOffsetMap(st.groupFlowArcOffsets),
           } : v),
         }
       })
@@ -892,8 +1001,8 @@ export default function FloorplanReviewPage() {
         cellOpacity: st.cellOpacity,
         cellBlurStrength: st.cellBlurStrength,
         cellLabelMode: st.cellLabelMode,
-        groupPillOffsets: st.groupPillOffsets ? { ...st.groupPillOffsets } : {},
-        groupFlowArcOffsets: st.groupFlowArcOffsets ? { ...st.groupFlowArcOffsets } : {},
+        groupPillOffsets: normalizeOffsetMap(st.groupPillOffsets),
+        groupFlowArcOffsets: normalizeOffsetMap(st.groupFlowArcOffsets),
       } : v))
     }
   }, [activeChecklistView, activeCustomViewId, buildDefaultViewForItem])
@@ -947,8 +1056,8 @@ export default function FloorplanReviewPage() {
       cellOpacity: prevCanvas.cellOpacity,
       cellBlurStrength: prevCanvas.cellBlurStrength,
       cellLabelMode: prevCanvas.cellLabelMode,
-      groupPillOffsets: prevCanvas.groupPillOffsets ? { ...prevCanvas.groupPillOffsets } : {},
-      groupFlowArcOffsets: prevCanvas.groupFlowArcOffsets ? { ...prevCanvas.groupFlowArcOffsets } : {},
+      groupPillOffsets: normalizeOffsetMap(prevCanvas.groupPillOffsets),
+      groupFlowArcOffsets: normalizeOffsetMap(prevCanvas.groupFlowArcOffsets),
     })
 
     const jobs: { itemId: string | null; viewIdx: number; cfg: ChecklistViewConfig }[] = []
@@ -980,6 +1089,7 @@ export default function FloorplanReviewPage() {
 
     const captured: CapturedCanvasSnapshot[] = []
     let firstCaptureError: Error | null = null
+    const captureGen = ++applyGenRef.current
     suppressViewSyncRef.current = true
     try {
       for (let i = 0; i < jobs.length; i++) {
@@ -1001,8 +1111,8 @@ export default function FloorplanReviewPage() {
           cellOpacity: cfg.cellOpacity ?? 1.0,
           cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
           cellLabelMode: cfg.cellLabelMode ?? 'auto',
-          groupPillOffsets: cfg.groupPillOffsets || {},
-          groupFlowArcOffsets: cfg.groupFlowArcOffsets || {},
+          groupPillOffsets: normalizeOffsetMap(cfg.groupPillOffsets),
+          groupFlowArcOffsets: normalizeOffsetMap(cfg.groupFlowArcOffsets),
         })
         await waitFrames(4)
         const fname = itemId
@@ -1036,7 +1146,9 @@ export default function FloorplanReviewPage() {
       handle.applyViewState(prevCanvas)
       await waitFrames(3)
       window.setTimeout(() => {
-        suppressViewSyncRef.current = false
+        if (applyGenRef.current === captureGen) {
+          suppressViewSyncRef.current = false
+        }
       }, 220)
     }
     return captured
@@ -1151,7 +1263,7 @@ export default function FloorplanReviewPage() {
             <>
               <Badge variant="outline">{activeIsTop ? 'TOP Full-chip' : 'Sub-block'}</Badge>
               {detail.fp_version.linked_net_ver && <Badge variant="secondary">{detail.fp_version.linked_net_ver}</Badge>}
-              <Button size="sm" onClick={() => setPublishOpen(true)}>
+              <Button size="sm" onClick={openPublishDialog}>
                 <Share2 size={14} />Confluence 게시 · HTML 내보내기
               </Button>
             </>
@@ -1242,7 +1354,7 @@ export default function FloorplanReviewPage() {
                   ? () => { handleAddCustomView() }
                   : undefined
             }
-            onClearChecklistView={() => { setActiveChecklistView(null); setActiveCustomViewId(null) }}
+            onClearChecklistView={() => { flushActiveViewToState(); setActiveChecklistView(null); setActiveCustomViewId(null) }}
             onAddCustomView={() => { handleAddCustomView() }}
             customViewCount={customViews.length}
             tool={tool}
@@ -1346,7 +1458,8 @@ export default function FloorplanReviewPage() {
             onRemoveCustomView={handleRemoveCustomView}
             onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
             onSaveReview={handleSaveReview}
-            onOpenConfluence={() => setPublishOpen(true)}
+            onOpenConfluence={openPublishDialog}
+            detailLoadSeq={detailLoadSeq}
             canWrite={canWrite}
             demo={atlas.demo}
           />
@@ -1409,7 +1522,7 @@ export default function FloorplanReviewPage() {
           onPreview={opts => floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-preview`, opts as unknown as Record<string, unknown>)}
           onPublish={async opts => {
             await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-publish`, opts as unknown as Record<string, unknown>)
-            await loadDetail(detail.fp_version.id)
+            await loadDetail(detail.fp_version.id, undefined, { forceReviewReset: true })
           }}
         />
       )}
