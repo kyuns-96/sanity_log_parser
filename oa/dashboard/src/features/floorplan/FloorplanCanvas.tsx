@@ -101,14 +101,17 @@ import {
   buildRulerObstacles,
   chopRulersByBox,
   computeChopSegments,
-  constrainRulerEnd,
   expandChannelRuler,
   explodeRulerSegments,
   findClosestRulerHit,
   formatRulerDim,
+  getRulerElbow,
+  getRulerLegs,
+  resolveRulerEnd,
   snapRulerPoint,
   splitRulerAtParam,
   type ChopSegment,
+  type RulerDragGuide,
   type RulerItem,
   type RulerSnapResult,
 } from './rulerGeometry'
@@ -268,7 +271,7 @@ const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
 
 const TOOL_HINT: Record<CanvasTool, string> = {
   inspect: '드래그·방향키 이동(Shift 가속) · Shift+드래그 영역 선택 · 휠 확대/축소 · K 자 측정 · F 화면 맞춤 · Esc 포커스 해제',
-  ruler: '드래그·클릭 측정 · 더블클릭 채널 자동 측정 · C: Chop · Alt: 자유 각도 · Shift+K: 전체 삭제 · Space+드래그·방향키 이동 · Esc 취소',
+  ruler: '드래그·클릭 측정(자유/대각선) · Shift+드래그: 가로·세로 맨하탄 · 더블클릭 채널 측정 · C: Chop · Alt: 스냅 해제 · Shift+K: 전체 삭제 · Esc 취소',
   pin: '리뷰 핀을 놓을 위치를 클릭하세요 · 방향키·Space+드래그 이동 · Esc 취소',
   sandbox: '빈 곳 드래그 영역 선택 · Shift/Ctrl+클릭 추가 · 방향키 매크로 이동(미선택·Space+방향키 화면 이동) · Alt 스냅 해제 · Esc 선택 해제',
 }
@@ -1039,8 +1042,10 @@ export function FloorplanCanvas({
   const [rulerAutoChop, setRulerAutoChop] = useState(true)
   const [rulerChannelsOnly, setRulerChannelsOnly] = useState(false)
   const [rulerSnapOn, setRulerSnapOn] = useState(true)
-  const [rulerOrtho, setRulerOrtho] = useState(true)
-  const [rulerDraft, setRulerDraft] = useState<{ x1: number; y1: number; x2: number; y2: number; clickMode: boolean } | null>(null)
+  const [rulerManhattan, setRulerManhattan] = useState(false)
+  const [rulerDraft, setRulerDraft] = useState<{ x1: number; y1: number; x2: number; y2: number; manhattan?: 'hv' | 'vh'; clickMode: boolean } | null>(null)
+  const rulerGuideRef = useRef<RulerDragGuide>({ primaryAxis: null, unfolded: false })
+  const rulerLastPtrRef = useRef<{ clientX: number; clientY: number } | null>(null)
   const [rulerSnapPreview, setRulerSnapPreview] = useState<RulerSnapResult | null>(null)
   const [chopHover, setChopHover] = useState<{ rulerId: string; x: number; y: number; t: number } | null>(null)
   const [chopBox, setChopBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
@@ -1069,6 +1074,8 @@ export function FloorplanCanvas({
       setChopBox(null)
       setChopHover(null)
       setRulerSnapPreview(null)
+      rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+      rulerLastPtrRef.current = null
     } else {
       setHoveredName('')
       setHoveredPinId(null)
@@ -1163,6 +1170,8 @@ export function FloorplanCanvas({
     setChopBox(null)
     setChopHover(null)
     setRulerSnapPreview(null)
+    rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+    rulerLastPtrRef.current = null
     histRef.current = { undo: [], redo: [], prev: overrides, applying: false, inDrag: false, dragPushed: false }
     setHistTick(t => t + 1)
     releaseViewSyncSuppression(gen)
@@ -2765,6 +2774,7 @@ export function FloorplanCanvas({
       .fp-lock-badge>rect:first-child{fill:var(--fp-locked);} .fp-lock-badge path{fill:none;stroke:var(--fp-die);stroke-width:1.4;} .fp-lock-badge .fp-lock-body{fill:var(--fp-die);}
       .fp-ruler-line-channel{stroke:#d97706;stroke-linecap:butt;} .fp-ruler-line-macro{stroke:#6366f1;stroke-linecap:butt;} .fp-ruler-line-blockage{stroke:#dc2626;stroke-linecap:butt;}
       .fp-ruler-tick{stroke:#b45309;} .fp-ruler-cut-tick{stroke:#dc2626;}
+      .fp-ruler-elbow{fill:none;stroke:#b45309;} .fp-ruler-elbow-dot{fill:#d97706;}
       .fp-ruler-pill>rect{fill:#fffbeb;stroke:#d97706;stroke-width:1.25;} .fp-ruler-pill>text{font-family:monospace;font-size:10.5px;font-weight:700;fill:#92400e;}
       .fp-ruler-pill.is-macro>rect{fill:#eef2ff;stroke:#6366f1;} .fp-ruler-pill.is-macro>text{fill:#3730a3;}
       .fp-ruler-pill.is-blockage>rect{fill:#fef2f2;stroke:#dc2626;} .fp-ruler-pill.is-blockage>text{fill:#991b1b;}
@@ -3604,40 +3614,83 @@ export function FloorplanCanvas({
     [scene, sandbox.effectiveMacros, layers.halo],
   )
 
+  type ComputedRulerLeg = {
+    x1: number
+    y1: number
+    x2: number
+    y2: number
+    allSegs: ChopSegment[]
+    visibleSegs: ChopSegment[]
+  }
+
+  const computeLegsForRuler = (r: RulerItem): { legs: ComputedRulerLeg[]; totalUm: number } => {
+    const rawLegs = getRulerLegs(r)
+    const legs: ComputedRulerLeg[] = rawLegs.map(leg => {
+      const allSegs = computeChopSegments(leg, rulerObstacles)
+      const visibleSegs = leg.autoChop && leg.channelsOnly ? allSegs.filter(s => s.kind === 'channel') : allSegs
+      return { x1: leg.x1, y1: leg.y1, x2: leg.x2, y2: leg.y2, allSegs, visibleSegs }
+    })
+    const totalUm = r.manhattan && legs.length === 2
+      ? Math.abs(r.x2 - r.x1) + Math.abs(r.y2 - r.y1)
+      : Math.hypot(r.x2 - r.x1, r.y2 - r.y1)
+    return { legs, totalUm }
+  }
+
   const computedRulers = useMemo(
     () => rulers.map(r => {
-      const segs = computeChopSegments(r, rulerObstacles)
-      const visibleSegs = r.autoChop && r.channelsOnly ? segs.filter(s => s.kind === 'channel') : segs
-      const totalUm = Math.hypot(r.x2 - r.x1, r.y2 - r.y1)
-      return { ruler: r, allSegs: segs, visibleSegs, totalUm }
+      const { legs, totalUm } = computeLegsForRuler(r)
+      return { ruler: r, legs, totalUm }
     }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- computeLegsForRuler only depends on rulerObstacles
     [rulers, rulerObstacles],
   )
 
-  const draftChopSegments = useMemo<ChopSegment[]>(() => {
-    if (!rulerDraft) return []
+  const draftComputed = useMemo(() => {
+    if (!rulerDraft) return null
     const item: RulerItem = {
       id: '__draft__',
       x1: rulerDraft.x1,
       y1: rulerDraft.y1,
       x2: rulerDraft.x2,
       y2: rulerDraft.y2,
+      manhattan: rulerDraft.manhattan,
       autoChop: rulerAutoChop,
       channelsOnly: rulerChannelsOnly,
     }
-    const segs = computeChopSegments(item, rulerObstacles)
-    return item.autoChop && item.channelsOnly ? segs.filter(s => s.kind === 'channel') : segs
+    return { ruler: item, ...computeLegsForRuler(item) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- computeLegsForRuler only depends on rulerObstacles
   }, [rulerDraft, rulerAutoChop, rulerChannelsOnly, rulerObstacles])
 
   const hasAutoChoppedRuler = useMemo(
-    () => computedRulers.some(cr => cr.ruler.autoChop && cr.allSegs.length > 1),
+    () => computedRulers.some(cr => cr.legs.length > 1 || cr.legs.some(leg => cr.ruler.autoChop && leg.allSegs.length > 1)),
     [computedRulers],
   )
+
+  function resolveLiveRulerEnd(x1: number, y1: number, ux: number, uy: number, shiftKey: boolean, altKey: boolean) {
+    const useManhattan = rulerManhattan ? !shiftKey : shiftKey
+    const res = resolveRulerEnd(
+      x1,
+      y1,
+      ux,
+      uy,
+      k,
+      useManhattan,
+      rulerSnapOn && !altKey,
+      rulerObstacles,
+      rulers,
+      10 * k,
+      rulerGuideRef.current,
+    )
+    rulerGuideRef.current = res.nextGuide
+    return res
+  }
 
   function onCanvasDoubleClick(e: MouseEvent<SVGSVGElement>) {
     if (tool !== 'ruler' || rulerSubMode !== 'measure' || e.button !== 0) return
     const [ux, uy] = clientToUm(e.clientX, e.clientY)
     setRulerDraft(null)
+    rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+    rulerLastPtrRef.current = null
     setCanvasDrag(null)
     const axis: 'x' | 'y' = e.shiftKey ? 'y' : 'x'
     const expanded = expandChannelRuler(ux, uy, axis, scene.die_bbox, rulerObstacles, makeRulerId)
@@ -3668,23 +3721,30 @@ export function FloorplanCanvas({
         return
       }
       if (rulerDraft?.clickMode) {
-        const end = constrainRulerEnd(rulerDraft.x1, rulerDraft.y1, ux, uy, rulerOrtho && !e.altKey, rulerSnapOn && !e.altKey, rulerObstacles, rulers, snapLimit)
-        const dist = Math.hypot(end.x - rulerDraft.x1, end.y - rulerDraft.y1)
+        const res = resolveLiveRulerEnd(rulerDraft.x1, rulerDraft.y1, ux, uy, e.shiftKey, e.altKey)
+        const dist = res.manhattan
+          ? Math.abs(res.x - rulerDraft.x1) + Math.abs(res.y - rulerDraft.y1)
+          : Math.hypot(res.x - rulerDraft.x1, res.y - rulerDraft.y1)
         if (dist >= 0.2) {
           commitRulers(prev => [...prev, {
             id: makeRulerId(),
             x1: rulerDraft.x1,
             y1: rulerDraft.y1,
-            x2: end.x,
-            y2: end.y,
+            x2: res.x,
+            y2: res.y,
+            manhattan: res.manhattan,
             autoChop: rulerAutoChop,
             channelsOnly: rulerChannelsOnly,
           }])
         }
         setRulerDraft(null)
+        rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+        rulerLastPtrRef.current = null
         return
       }
       const start = snapRulerPoint(ux, uy, rulerObstacles, rulers, snapLimit, rulerSnapOn && !e.altKey)
+      rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+      rulerLastPtrRef.current = { clientX: e.clientX, clientY: e.clientY }
       setRulerSnapPreview(start.snapped ? start : null)
       setRulerDraft({ x1: start.x, y1: start.y, x2: start.x, y2: start.y, clickMode: false })
       setCanvasDrag({ kind: 'ruler-draw', startClientX: e.clientX, startClientY: e.clientY, x1: start.x, y1: start.y, moved: false })
@@ -3807,9 +3867,10 @@ export function FloorplanCanvas({
         } else {
           if (chopHover) setChopHover(null)
           if (rulerDraft?.clickMode) {
-            const end = constrainRulerEnd(rulerDraft.x1, rulerDraft.y1, ux, uy, rulerOrtho && !e.altKey, rulerSnapOn && !e.altKey, rulerObstacles, rulers, snapLimit)
-            setRulerDraft(prev => prev ? { ...prev, x2: end.x, y2: end.y } : null)
-            setRulerSnapPreview(end.snapped ? end : null)
+            rulerLastPtrRef.current = { clientX: e.clientX, clientY: e.clientY }
+            const res = resolveLiveRulerEnd(rulerDraft.x1, rulerDraft.y1, ux, uy, e.shiftKey, e.altKey)
+            setRulerDraft(prev => prev ? { ...prev, x2: res.x, y2: res.y, manhattan: res.manhattan } : null)
+            setRulerSnapPreview(res.snap.snapped ? res.snap : null)
           } else {
             const sp = snapRulerPoint(ux, uy, rulerObstacles, rulers, snapLimit, rulerSnapOn && !e.altKey)
             setRulerSnapPreview(sp.snapped ? sp : null)
@@ -3833,9 +3894,10 @@ export function FloorplanCanvas({
     }
     if (drag.kind === 'ruler-draw') {
       if (!drag.moved && Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 4) drag.moved = true
-      const end = constrainRulerEnd(drag.x1, drag.y1, ux, uy, rulerOrtho && !e.altKey, rulerSnapOn && !e.altKey, rulerObstacles, rulers, 10 * k)
-      setRulerDraft({ x1: drag.x1, y1: drag.y1, x2: end.x, y2: end.y, clickMode: false })
-      setRulerSnapPreview(end.snapped ? end : null)
+      rulerLastPtrRef.current = { clientX: e.clientX, clientY: e.clientY }
+      const res = resolveLiveRulerEnd(drag.x1, drag.y1, ux, uy, e.shiftKey, e.altKey)
+      setRulerDraft({ x1: drag.x1, y1: drag.y1, x2: res.x, y2: res.y, manhattan: res.manhattan, clickMode: false })
+      setRulerSnapPreview(res.snap.snapped ? res.snap : null)
       return
     }
     if (drag.kind === 'ruler-chop') {
@@ -3893,7 +3955,7 @@ export function FloorplanCanvas({
     if (nextGuides.length || guides.length) setGuides(nextGuides)
   }
 
-  function stopDrag(clientX?: number, clientY?: number, altKey = false) {
+  function stopDrag(clientX?: number, clientY?: number, altKey = false, shiftKey = false) {
     const drag = dragRef.current
     const narrow = narrowRef.current
     setCanvasDrag(null)
@@ -3908,20 +3970,25 @@ export function FloorplanCanvas({
     if (drag.kind === 'ruler-draw') {
       if (drag.moved && clientX !== undefined && clientY !== undefined) {
         const [ux, uy] = clientToUm(clientX, clientY)
-        const end = constrainRulerEnd(drag.x1, drag.y1, ux, uy, rulerOrtho && !altKey, rulerSnapOn && !altKey, rulerObstacles, rulers, 10 * k)
-        const dist = Math.hypot(end.x - drag.x1, end.y - drag.y1)
+        const res = resolveLiveRulerEnd(drag.x1, drag.y1, ux, uy, shiftKey, altKey)
+        const dist = res.manhattan
+          ? Math.abs(res.x - drag.x1) + Math.abs(res.y - drag.y1)
+          : Math.hypot(res.x - drag.x1, res.y - drag.y1)
         if (dist >= 0.2) {
           commitRulers(prev => [...prev, {
             id: makeRulerId(),
             x1: drag.x1,
             y1: drag.y1,
-            x2: end.x,
-            y2: end.y,
+            x2: res.x,
+            y2: res.y,
+            manhattan: res.manhattan,
             autoChop: rulerAutoChop,
             channelsOnly: rulerChannelsOnly,
           }])
         }
         setRulerDraft(null)
+        rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+        rulerLastPtrRef.current = null
       } else {
         setRulerDraft(prev => prev ? { ...prev, clickMode: true } : null)
       }
@@ -3937,8 +4004,8 @@ export function FloorplanCanvas({
       } else {
         const hit = findClosestRulerHit(ux, uy, rulers, Math.max(10 * k, 0.5))
         if (hit) {
-          const pieces = splitRulerAtParam(hit.ruler, hit.t, rulerObstacles, rulerSnapOn ? 10 * k : 0, makeRulerId)
-          if (pieces.length === 2) {
+          const pieces = splitRulerAtParam(hit.ruler, hit.t, rulerObstacles, rulerSnapOn ? 10 * k : 0, makeRulerId, hit.legIndex)
+          if (pieces.length >= 2) {
             commitRulers(prev => prev.flatMap(r => r.id === hit.ruler.id ? pieces : [r]))
           }
         }
@@ -4022,6 +4089,20 @@ export function FloorplanCanvas({
 
   const keyRef = useRef<(e: globalThis.KeyboardEvent, isDown: boolean) => void>(() => {})
   keyRef.current = (e, isDown) => {
+    if ((e.key === 'Shift' || e.key === 'Alt') && tool === 'ruler' && rulerSubMode === 'measure' && rulerLastPtrRef.current) {
+      const drag = dragRef.current
+      if (drag?.kind === 'ruler-draw') {
+        const [ux, uy] = clientToUm(rulerLastPtrRef.current.clientX, rulerLastPtrRef.current.clientY)
+        const res = resolveLiveRulerEnd(drag.x1, drag.y1, ux, uy, e.shiftKey, e.altKey)
+        setRulerDraft({ x1: drag.x1, y1: drag.y1, x2: res.x, y2: res.y, manhattan: res.manhattan, clickMode: false })
+        setRulerSnapPreview(res.snap.snapped ? res.snap : null)
+      } else if (rulerDraft?.clickMode) {
+        const [ux, uy] = clientToUm(rulerLastPtrRef.current.clientX, rulerLastPtrRef.current.clientY)
+        const res = resolveLiveRulerEnd(rulerDraft.x1, rulerDraft.y1, ux, uy, e.shiftKey, e.altKey)
+        setRulerDraft(prev => prev ? { ...prev, x2: res.x, y2: res.y, manhattan: res.manhattan } : null)
+        setRulerSnapPreview(res.snap.snapped ? res.snap : null)
+      }
+    }
     if (!isDown) {
       if (e.key === ' ') {
         spaceRef.current = false
@@ -4048,6 +4129,8 @@ export function FloorplanCanvas({
     if (e.key === 'Escape') {
       if (rulerDraft) {
         setRulerDraft(null)
+        rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+        rulerLastPtrRef.current = null
         setCanvasDrag(null)
         return
       }
@@ -4158,7 +4241,7 @@ export function FloorplanCanvas({
     const up = (e: globalThis.KeyboardEvent) => keyRef.current(e, false)
     const onWindowMouseUp = (e: globalThis.MouseEvent) => {
       if (dragRef.current?.kind === 'ruler-draw') {
-        stopDragRef.current(e.clientX, e.clientY, e.altKey)
+        stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey)
       }
     }
     const blur = () => {
@@ -4168,6 +4251,8 @@ export function FloorplanCanvas({
       if (dragRef.current?.kind === 'ruler-draw') {
         setCanvasDrag(null)
         setRulerDraft(null)
+        rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+        rulerLastPtrRef.current = null
       }
     }
     window.addEventListener('keydown', down)
@@ -4874,9 +4959,9 @@ export function FloorplanCanvas({
           onMouseDown={onCanvasMouseDown}
           onDoubleClick={onCanvasDoubleClick}
           onMouseMove={onMouseMove}
-          onMouseUp={e => stopDrag(e.clientX, e.clientY, e.altKey)}
+          onMouseUp={e => stopDrag(e.clientX, e.clientY, e.altKey, e.shiftKey)}
           onMouseLeave={e => {
-            if (dragRef.current?.kind !== 'ruler-draw') stopDrag(e.clientX, e.clientY, e.altKey)
+            if (dragRef.current?.kind !== 'ruler-draw') stopDrag(e.clientX, e.clientY, e.altKey, e.shiftKey)
             setHoveredName('')
             setHoveredPinId(null)
             setRulerSnapPreview(null)
@@ -5466,158 +5551,254 @@ export function FloorplanCanvas({
           )}
 
           {/* EDA Measurement Rulers + Auto-Chop / Manual Chop Overlay */}
-          {(computedRulers.length > 0 || rulerDraft || rulerSnapPreview || chopHover || chopBox) && (
+          {(computedRulers.length > 0 || draftComputed || rulerSnapPreview || chopHover || chopBox) && (
             <g className="fp-ruler-layer">
               {(() => {
                 const renderRuler = (
                   keyId: string,
-                  x1: number, y1: number, x2: number, y2: number,
-                  segs: ChopSegment[],
+                  ruler: RulerItem,
+                  legs: ComputedRulerLeg[],
                   totalUm: number,
                   isDraft: boolean,
                   onDelete?: () => void,
                 ) => {
-                  const dx = x2 - x1
-                  const dy = y2 - y1
-                  const len = Math.hypot(dx, dy)
-                  if (len < 0.05) return null
-                  const ux = dx / len
-                  const uy = dy / len
-                  // Perpendicular normal in SVG coords (x right, -y down)
-                  const nx = uy
-                  const ny = ux
+                  const dx = ruler.x2 - ruler.x1
+                  const dy = ruler.y2 - ruler.y1
+                  const absDx = Math.abs(dx)
+                  const absDy = Math.abs(dy)
+                  if (Math.hypot(dx, dy) < 0.05) return null
+                  const isManhattan = Boolean(ruler.manhattan && legs.length === 2)
+                  const elbow = isManhattan ? getRulerElbow(ruler) : null
+                  const isDiagonal = !isManhattan && absDx > 0.25 && absDy > 0.25
+                  const rulerKind = isManhattan ? 'manhattan' : isDiagonal ? 'diagonal' : 'ortho'
                   const capUm = px(6)
                   const cutUm = px(5)
                   const tickUm = px(3)
                   const tickStep = niceStep(k * 20)
-                  const isDiagonal = Math.abs(dx) > 0.25 && Math.abs(dy) > 0.25
-                  const isMulti = segs.length > 1
+                  const showTotalPill = isManhattan || legs.some(l => l.visibleSegs.length > 1)
 
                   return (
-                    <g key={keyId} className={`fp-ruler-item${isDraft ? ' is-draft' : ''}`}>
-                      {/* Guide baseline when channelsOnly hides obstacle spans */}
-                      {isMulti && (
-                        <line
-                          x1={x1}
-                          y1={-y1}
-                          x2={x2}
-                          y2={-y2}
-                          stroke="#94a3b8"
-                          strokeOpacity={0.35}
-                          strokeWidth={px(1)}
-                          strokeDasharray={`${px(3)} ${px(3)}`}
-                          pointerEvents="none"
-                        />
-                      )}
-
-                      {segs.map((seg, si) => {
-                        const sdx = seg.x2 - seg.x1
-                        const sdy = seg.y2 - seg.y1
-                        const slen = Math.hypot(sdx, sdy)
-                        if (slen < 0.05) return null
-                        const sPx = slen / k
-                        const midX = (seg.x1 + seg.x2) * 0.5
-                        const midY = (seg.y1 + seg.y2) * 0.5
-                        const cls = seg.kind === 'macro'
-                          ? 'fp-ruler-line-macro'
-                          : seg.kind === 'blockage'
-                            ? 'fp-ruler-line-blockage'
-                            : 'fp-ruler-line-channel'
-                        const pillCls = seg.kind === 'macro'
-                          ? 'fp-ruler-pill is-macro'
-                          : seg.kind === 'blockage'
-                            ? 'fp-ruler-pill is-blockage'
-                            : 'fp-ruler-pill'
-                        const showTicks = seg.kind === 'channel' && sPx >= 24
-                        const tickCount = showTicks ? Math.min(50, Math.floor(slen / tickStep)) : 0
-                        const labelText = !isMulti && isDiagonal
-                          ? `${formatRulerDim(seg.lengthUm)} (Δx ${formatUm(Math.abs(sdx))} · Δy ${formatUm(Math.abs(sdy))})`
-                          : formatRulerDim(seg.lengthUm)
-                        const pillW = Math.max(46, labelText.length * 6.8 + 12)
-                        const pillH = 18
-                        // Alternate pill side on dense chopped segments to prevent label collision
-                        const sideSign = isMulti && si % 2 === 1 ? 1 : -1
-                        const offPx = isMulti ? 15 * sideSign : -14
-                        const labelOffX = nx * offPx
-                        const labelOffY = ny * offPx
+                    <g
+                      key={keyId}
+                      data-ruler-id={keyId}
+                      data-ruler-kind={rulerKind}
+                      className={`fp-ruler-item${isDraft ? ' is-draft' : ''}${isManhattan ? ' is-manhattan' : ''}`}
+                    >
+                      {legs.map((leg, li) => {
+                        const ldx = leg.x2 - leg.x1
+                        const ldy = leg.y2 - leg.y1
+                        const llen = Math.hypot(ldx, ldy)
+                        if (llen < 0.05) return null
+                        const ux = ldx / llen
+                        const uy = ldy / llen
+                        // Perpendicular normal in SVG coords (x right, -y down)
+                        const nx = uy
+                        const ny = ux
+                        const segs = leg.visibleSegs
+                        const legIsMulti = segs.length > 1
+                        const legIsHoriz = Math.abs(ldx) >= Math.abs(ldy)
+                        const legIsPureVert = Math.abs(ldy) > Math.abs(ldx) * 4
 
                         return (
-                          <g key={`${keyId}-s-${si}`} pointerEvents="none">
-                            <line
-                              x1={seg.x1}
-                              y1={-seg.y1}
-                              x2={seg.x2}
-                              y2={-seg.y2}
-                              className={cls}
-                              strokeWidth={px(seg.kind === 'channel' ? 2 : 1.5)}
-                              strokeDasharray={seg.kind === 'channel' ? undefined : `${px(4)} ${px(3)}`}
-                            />
-                            {/* Segment end / chop boundary ticks */}
-                            <line
-                              x1={seg.x1 - nx * (si === 0 ? capUm : cutUm)}
-                              y1={-seg.y1 - ny * (si === 0 ? capUm : cutUm)}
-                              x2={seg.x1 + nx * (si === 0 ? capUm : cutUm)}
-                              y2={-seg.y1 + ny * (si === 0 ? capUm : cutUm)}
-                              className={si === 0 ? 'fp-ruler-tick' : 'fp-ruler-cut-tick'}
-                              strokeWidth={px(si === 0 ? 1.8 : 1.5)}
-                            />
-                            <line
-                              x1={seg.x2 - nx * (si === segs.length - 1 ? capUm : cutUm)}
-                              y1={-seg.y2 - ny * (si === segs.length - 1 ? capUm : cutUm)}
-                              x2={seg.x2 + nx * (si === segs.length - 1 ? capUm : cutUm)}
-                              y2={-seg.y2 + ny * (si === segs.length - 1 ? capUm : cutUm)}
-                              className={si === segs.length - 1 ? 'fp-ruler-tick' : 'fp-ruler-cut-tick'}
-                              strokeWidth={px(si === segs.length - 1 ? 1.8 : 1.5)}
-                            />
-                            {/* Ruler graduation ticks */}
-                            {tickCount > 0 && Array.from({ length: tickCount }, (_, ti) => {
-                              const d = (ti + 1) * tickStep
-                              if (d >= slen - tickStep * 0.25) return null
-                              const tx = seg.x1 + ux * d
-                              const ty = seg.y1 + uy * d
-                              const isMajor = (ti + 1) % 5 === 0
-                              const h = isMajor ? tickUm * 1.45 : tickUm
+                          <g key={`${keyId}-leg-${li}`} data-ruler-leg={li}>
+                            {/* Guide baseline when multi-chopped or channelsOnly hides obstacle spans */}
+                            {(legIsMulti || (ruler.autoChop && ruler.channelsOnly && leg.allSegs.length > segs.length)) && (
+                              <line
+                                x1={leg.x1}
+                                y1={-leg.y1}
+                                x2={leg.x2}
+                                y2={-leg.y2}
+                                stroke="#94a3b8"
+                                strokeOpacity={0.35}
+                                strokeWidth={px(1)}
+                                strokeDasharray={`${px(3)} ${px(3)}`}
+                                pointerEvents="none"
+                              />
+                            )}
+
+                            {segs.map((seg, si) => {
+                              const sdx = seg.x2 - seg.x1
+                              const sdy = seg.y2 - seg.y1
+                              const slen = Math.hypot(sdx, sdy)
+                              if (slen < 0.05) return null
+                              const sPx = slen / k
+                              const midX = (seg.x1 + seg.x2) * 0.5
+                              const midY = (seg.y1 + seg.y2) * 0.5
+                              const cls = seg.kind === 'macro'
+                                ? 'fp-ruler-line-macro'
+                                : seg.kind === 'blockage'
+                                  ? 'fp-ruler-line-blockage'
+                                  : 'fp-ruler-line-channel'
+                              const pillCls = seg.kind === 'macro'
+                                ? 'fp-ruler-pill is-macro'
+                                : seg.kind === 'blockage'
+                                  ? 'fp-ruler-pill is-blockage'
+                                  : 'fp-ruler-pill'
+                              const showTicks = seg.kind === 'channel' && sPx >= 24
+                              const tickCount = showTicks ? Math.min(50, Math.floor(slen / tickStep)) : 0
+                              const labelText = !isManhattan && !legIsMulti && isDiagonal
+                                ? `${formatRulerDim(seg.lengthUm)} (Δx ${formatUm(Math.abs(sdx))} · Δy ${formatUm(Math.abs(sdy))})`
+                                : formatRulerDim(seg.lengthUm)
+                              const pillW = Math.max(46, labelText.length * 6.8 + 12)
+                              const pillH = 18
+
+                              let labelOffX = 0
+                              let labelOffY = -14
+                              if (isManhattan && elbow) {
+                                const touchesElbow = (li === 0 && si === segs.length - 1) || (li === 1 && si === 0)
+                                if (legIsHoriz) {
+                                  const otherY = li === 0 ? ruler.y2 : ruler.y1
+                                  const outerYSign = otherY > leg.y1 ? 1 : -1
+                                  const sideSign = !touchesElbow && legIsMulti && si % 2 === 1 ? -outerYSign : outerYSign
+                                  labelOffX = 0
+                                  labelOffY = 15 * sideSign
+                                } else {
+                                  const otherX = li === 0 ? ruler.x2 : ruler.x1
+                                  const outerXSign = otherX < leg.x1 ? 1 : -1
+                                  const sideSign = !touchesElbow && legIsMulti && si % 2 === 1 ? -outerXSign : outerXSign
+                                  labelOffX = (pillW / 2 + 8) * sideSign
+                                  labelOffY = 0
+                                }
+                              } else if (legIsPureVert) {
+                                const sideSign = legIsMulti && si % 2 === 1 ? -1 : 1
+                                labelOffX = (pillW / 2 + 8) * sideSign
+                                labelOffY = 0
+                              } else {
+                                const sideSign = legIsMulti && si % 2 === 1 ? 1 : -1
+                                const offPx = legIsMulti ? 15 * sideSign : -14
+                                labelOffX = nx * offPx
+                                labelOffY = ny * offPx
+                              }
+
+                              const skipStartCap = isManhattan && li === 1 && si === 0
+                              const skipEndCap = isManhattan && li === 0 && si === segs.length - 1
+
                               return (
-                                <line
-                                  key={ti}
-                                  x1={tx}
-                                  y1={-ty}
-                                  x2={tx + nx * h}
-                                  y2={-ty + ny * h}
-                                  className="fp-ruler-tick"
-                                  strokeWidth={px(isMajor ? 1.2 : 0.9)}
-                                />
+                                <g key={`${keyId}-l${li}-s${si}`} pointerEvents="none">
+                                  <line
+                                    x1={seg.x1}
+                                    y1={-seg.y1}
+                                    x2={seg.x2}
+                                    y2={-seg.y2}
+                                    className={cls}
+                                    strokeWidth={px(seg.kind === 'channel' ? 2 : 1.5)}
+                                    strokeDasharray={seg.kind === 'channel' ? undefined : `${px(4)} ${px(3)}`}
+                                  />
+                                  {/* Segment start / chop boundary tick */}
+                                  {!skipStartCap && (
+                                    <line
+                                      x1={seg.x1 - nx * (si === 0 ? capUm : cutUm)}
+                                      y1={-seg.y1 - ny * (si === 0 ? capUm : cutUm)}
+                                      x2={seg.x1 + nx * (si === 0 ? capUm : cutUm)}
+                                      y2={-seg.y1 + ny * (si === 0 ? capUm : cutUm)}
+                                      className={si === 0 ? 'fp-ruler-tick' : 'fp-ruler-cut-tick'}
+                                      strokeWidth={px(si === 0 ? 1.8 : 1.5)}
+                                    />
+                                  )}
+                                  {/* Segment end / chop boundary tick */}
+                                  {!skipEndCap && (
+                                    <line
+                                      x1={seg.x2 - nx * (si === segs.length - 1 ? capUm : cutUm)}
+                                      y1={-seg.y2 - ny * (si === segs.length - 1 ? capUm : cutUm)}
+                                      x2={seg.x2 + nx * (si === segs.length - 1 ? capUm : cutUm)}
+                                      y2={-seg.y2 + ny * (si === segs.length - 1 ? capUm : cutUm)}
+                                      className={si === segs.length - 1 ? 'fp-ruler-tick' : 'fp-ruler-cut-tick'}
+                                      strokeWidth={px(si === segs.length - 1 ? 1.8 : 1.5)}
+                                    />
+                                  )}
+                                  {/* Ruler graduation ticks */}
+                                  {tickCount > 0 && Array.from({ length: tickCount }, (_, ti) => {
+                                    const d = (ti + 1) * tickStep
+                                    if (d >= slen - tickStep * 0.25) return null
+                                    const tx = seg.x1 + ux * d
+                                    const ty = seg.y1 + uy * d
+                                    const isMajor = (ti + 1) % 5 === 0
+                                    const h = isMajor ? tickUm * 1.45 : tickUm
+                                    return (
+                                      <line
+                                        key={ti}
+                                        x1={tx}
+                                        y1={-ty}
+                                        x2={tx + nx * h}
+                                        y2={-ty + ny * h}
+                                        className="fp-ruler-tick"
+                                        strokeWidth={px(isMajor ? 1.2 : 0.9)}
+                                      />
+                                    )
+                                  })}
+                                  {/* Dimension pill */}
+                                  {((seg.kind === 'channel' && sPx >= 8) || sPx >= 26 || !legIsMulti) && (
+                                    <g transform={screen(midX, -midY)} className={pillCls}>
+                                      <rect
+                                        x={labelOffX - pillW / 2}
+                                        y={labelOffY - pillH / 2}
+                                        width={pillW}
+                                        height={pillH}
+                                        rx={4}
+                                      />
+                                      <text x={labelOffX} y={labelOffY + 3.5} textAnchor="middle">
+                                        {labelText}
+                                      </text>
+                                    </g>
+                                  )}
+                                </g>
                               )
                             })}
-                            {/* Dimension pill */}
-                            {((seg.kind === 'channel' && sPx >= 8) || sPx >= 26 || !isMulti) && (
-                              <g transform={screen(midX, -midY)} className={pillCls}>
-                                <rect
-                                  x={labelOffX - pillW / 2}
-                                  y={labelOffY - pillH / 2}
-                                  width={pillW}
-                                  height={pillH}
-                                  rx={4}
-                                />
-                                <text x={labelOffX} y={labelOffY + 3.5} textAnchor="middle">
-                                  {labelText}
-                                </text>
-                              </g>
-                            )}
                           </g>
                         )
                       })}
 
-                      {/* Overall total span pill when auto-chopped into multiple segments */}
-                      {isMulti && (
-                        <g transform={screen(x2, -y2)} className="fp-ruler-pill is-total" pointerEvents="none">
+                      {/* Right-angle CAD elbow marker for Manhattan L-shape ruler */}
+                      {isManhattan && elbow && (() => {
+                        const [ex, ey] = elbow
+                        const ux0 = legs[0].x1 === ex ? 0 : Math.sign(legs[0].x1 - ex)
+                        const uy0 = legs[0].y1 === ey ? 0 : -Math.sign(legs[0].y1 - ey)
+                        const ux1 = legs[1].x2 === ex ? 0 : Math.sign(legs[1].x2 - ex)
+                        const uy1 = legs[1].y2 === ey ? 0 : -Math.sign(legs[1].y2 - ey)
+                        const leg0Px = Math.hypot(legs[0].x2 - legs[0].x1, legs[0].y2 - legs[0].y1) / k
+                        const leg1Px = Math.hypot(legs[1].x2 - legs[1].x1, legs[1].y2 - legs[1].y1) / k
+                        const c = 7
+                        return (
+                          <g transform={screen(ex, -ey)} pointerEvents="none">
+                            {leg0Px >= 16 && leg1Px >= 16 && (
+                              <path
+                                d={`M ${ux0 * c},${uy0 * c} L ${(ux0 + ux1) * c},${(uy0 + uy1) * c} L ${ux1 * c},${uy1 * c}`}
+                                className="fp-ruler-elbow"
+                                strokeWidth={1.3}
+                              />
+                            )}
+                            <circle cx={0} cy={0} r={2.5} className="fp-ruler-elbow-dot" />
+                          </g>
+                        )
+                      })()}
+
+                      {/* Overall total span / Manhattan distance pill */}
+                      {showTotalPill && (
+                        <g transform={screen(ruler.x2, -ruler.y2)} className="fp-ruler-pill is-total" pointerEvents="none">
                           {(() => {
-                            const txt = `총 ${formatRulerDim(totalUm)}`
+                            const txt = isManhattan
+                              ? `M ${formatRulerDim(totalUm)} (Δx ${formatUm(absDx)} + Δy ${formatUm(absDy)})`
+                              : isDiagonal
+                                ? `총 ${formatRulerDim(totalUm)} (Δx ${formatUm(absDx)} · Δy ${formatUm(absDy)})`
+                                : `총 ${formatRulerDim(totalUm)}`
                             const tw = Math.max(54, txt.length * 6.8 + 12)
+                            let bx = 10
+                            let by = -22
+                            if (isManhattan && elbow) {
+                              const leg1 = legs[1]
+                              const leg1Vert = Math.abs(leg1.y2 - leg1.y1) >= Math.abs(leg1.x2 - leg1.x1)
+                              if (leg1Vert) {
+                                bx = ruler.x2 < ruler.x1 ? -tw - 10 : 10
+                                by = ruler.y2 >= elbow[1] ? -26 : 10
+                              } else {
+                                bx = ruler.x2 >= elbow[0] ? 12 : -tw - 12
+                                by = ruler.y2 >= ruler.y1 ? -24 : 8
+                              }
+                            }
                             return (
                               <>
-                                <rect x={10} y={-22} width={tw} height={18} rx={4} />
-                                <text x={10 + tw / 2} y={-9.5} textAnchor="middle">{txt}</text>
+                                <rect x={bx} y={by} width={tw} height={18} rx={4} />
+                                <text x={bx + tw / 2} y={by + 12.5} textAnchor="middle">{txt}</text>
                               </>
                             )
                           })()}
@@ -5627,7 +5808,7 @@ export function FloorplanCanvas({
                       {/* Inline delete button on placed rulers (excluded from Confluence PNG) */}
                       {!isDraft && onDelete && tool !== 'sandbox' && (
                         <g
-                          transform={screen(x2, -y2)}
+                          transform={screen(ruler.x2, -ruler.y2)}
                           className="fp-ruler-del"
                           onMouseDown={e => e.stopPropagation()}
                           onClick={e => { e.stopPropagation(); onDelete() }}
@@ -5643,25 +5824,19 @@ export function FloorplanCanvas({
 
                 return (
                   <>
-                    {computedRulers.map(({ ruler, visibleSegs, totalUm }) => renderRuler(
+                    {computedRulers.map(({ ruler, legs, totalUm }) => renderRuler(
                       ruler.id,
-                      ruler.x1,
-                      ruler.y1,
-                      ruler.x2,
-                      ruler.y2,
-                      visibleSegs,
+                      ruler,
+                      legs,
                       totalUm,
                       false,
                       () => commitRulers(prev => prev.filter(r => r.id !== ruler.id)),
                     ))}
-                    {rulerDraft && renderRuler(
+                    {draftComputed && renderRuler(
                       '__draft__',
-                      rulerDraft.x1,
-                      rulerDraft.y1,
-                      rulerDraft.x2,
-                      rulerDraft.y2,
-                      draftChopSegments,
-                      Math.hypot(rulerDraft.x2 - rulerDraft.x1, rulerDraft.y2 - rulerDraft.y1),
+                      draftComputed.ruler,
+                      draftComputed.legs,
+                      draftComputed.totalUm,
                       true,
                     )}
                   </>
@@ -5901,12 +6076,12 @@ export function FloorplanCanvas({
 
                   <button
                     type="button"
-                    className={`fp-ruler-chip${rulerOrtho ? ' is-on' : ''}`}
-                    aria-pressed={rulerOrtho}
-                    title="가로/세로 직교 측정 고정 (꺼짐 또는 Alt 홀드 시 대각선 거리·Δx·Δy 측정)"
-                    onClick={() => setRulerOrtho(v => !v)}
+                    className={`fp-ruler-chip${rulerManhattan ? ' is-on' : ''}`}
+                    aria-pressed={rulerManhattan}
+                    title="가로·세로 L자 맨하탄 거리 측정 모드 (기본은 자유 대각선 · Shift+드래그로 즉시 전환)"
+                    onClick={() => setRulerManhattan(v => !v)}
                   >
-                    {rulerOrtho ? 'H/V 직교' : '자유 각도'}
+                    {rulerManhattan ? '맨하탄 L자' : '자유 (Shift: 맨하탄)'}
                   </button>
 
                   <i className="fp-divider" aria-hidden="true" />
@@ -5915,9 +6090,9 @@ export function FloorplanCanvas({
                     <button
                       type="button"
                       className="fp-ruler-action-btn"
-                      title="자동 Chop된 각 구간을 개별 자(Ruler)로 분리 확정해 개별 삭제·재분할할 수 있게 합니다"
+                      title="자동 Chop되거나 L자로 펼쳐진 구간을 개별 자(Ruler)로 분리 확정해 개별 삭제·재분할할 수 있게 합니다"
                       onClick={() => {
-                        commitRulers(prev => prev.flatMap(r => (r.autoChop ? explodeRulerSegments(r, rulerObstacles, makeRulerId) : [r])))
+                        commitRulers(prev => prev.flatMap(r => (r.autoChop || r.manhattan ? explodeRulerSegments(r, rulerObstacles, makeRulerId) : [r])))
                       }}
                     >
                       <SplitSquareHorizontal size={13} aria-hidden="true" />구간 개별화

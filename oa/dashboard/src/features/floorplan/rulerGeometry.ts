@@ -35,6 +35,27 @@ export interface RulerItem {
   channelsOnly: boolean
   /** Optional origin kind (set when exploded or manually chopped) */
   segmentKind?: 'channel' | 'macro' | 'blockage'
+  /**
+   * Optional L-shaped Manhattan measurement path:
+   * - 'hv': horizontal leg (x1,y1)->(x2,y1), then vertical leg (x2,y1)->(x2,y2)
+   * - 'vh': vertical leg (x1,y1)->(x1,y2), then horizontal leg (x1,y2)->(x2,y2)
+   */
+  manhattan?: 'hv' | 'vh'
+}
+
+export interface RulerDragGuide {
+  /** Initial primary axis ('x' = H-first, 'y' = V-first) for Manhattan L-shape unfolding */
+  primaryAxis: 'x' | 'y' | null
+  /** Whether the secondary perpendicular leg is currently unfolded (used for hysteresis) */
+  unfolded: boolean
+}
+
+export interface ResolvedRulerEnd {
+  x: number
+  y: number
+  manhattan?: 'hv' | 'vh'
+  snap: RulerSnapResult
+  nextGuide: RulerDragGuide
 }
 
 export interface RulerObstacle {
@@ -82,6 +103,27 @@ function polyBbox(pts: Pt[]): [number, number, number, number] {
     if (y > maxY) maxY = y
   }
   return [minX, minY, maxX, maxY]
+}
+
+/** Expand a RulerItem into 1 straight leg or 2 orthogonal legs (for an L-shaped Manhattan ruler). */
+export function getRulerLegs(ruler: RulerItem): RulerItem[] {
+  if (!ruler.manhattan || Math.abs(ruler.x2 - ruler.x1) < 0.05 || Math.abs(ruler.y2 - ruler.y1) < 0.05) {
+    return [{ ...ruler, manhattan: undefined }]
+  }
+  const ex = ruler.manhattan === 'hv' ? ruler.x2 : ruler.x1
+  const ey = ruler.manhattan === 'hv' ? ruler.y1 : ruler.y2
+  return [
+    { ...ruler, id: `${ruler.id}-leg0`, x2: ex, y2: ey, manhattan: undefined },
+    { ...ruler, id: `${ruler.id}-leg1`, x1: ex, y1: ey, manhattan: undefined },
+  ]
+}
+
+/** Return the elbow coordinate [ex, ey] for an L-shaped Manhattan ruler, or null for straight rulers. */
+export function getRulerElbow(ruler: Pick<RulerItem, 'x1' | 'y1' | 'x2' | 'y2' | 'manhattan'>): Pt | null {
+  if (!ruler.manhattan || Math.abs(ruler.x2 - ruler.x1) < 0.05 || Math.abs(ruler.y2 - ruler.y1) < 0.05) {
+    return null
+  }
+  return ruler.manhattan === 'hv' ? [ruler.x2, ruler.y1] : [ruler.x1, ruler.y2]
 }
 
 /** Build obstacle polygons (Hard Macros, optional Halos, Blockages, Die) for snapping & Auto-Chop. */
@@ -169,7 +211,10 @@ export function snapRulerPoint(
   }
 
   for (const r of rulers) {
-    for (const [rx, ry] of [[r.x1, r.y1], [r.x2, r.y2]] as Pt[]) {
+    const pts: Pt[] = [[r.x1, r.y1], [r.x2, r.y2]]
+    const elbow = getRulerElbow(r)
+    if (elbow) pts.push(elbow)
+    for (const [rx, ry] of pts) {
       const cd = Math.hypot(rawX - rx, rawY - ry)
       if (cd <= cornerLimit && (!bestCorner || cd < bestCorner.dist)) {
         bestCorner = { x: rx, y: ry, dist: cd, kind: 'ruler', label: 'Ruler 끝점' }
@@ -187,25 +232,20 @@ export function snapRulerPoint(
 }
 
 /**
- * Constrain ruler end-point relative to start-point:
- * - In orthogonal mode, locks to H or V axis and snaps the moving axis cleanly to intersecting edges.
- * - In free-angle mode, uses general 2D corner/edge snapping.
+ * Axis-locked ruler end-point snapping along an explicit H ('x') or V ('y') axis.
  */
-export function constrainRulerEnd(
+export function constrainRulerEndOnAxis(
   x1: number,
   y1: number,
   rawX: number,
   rawY: number,
-  ortho: boolean,
+  axis: 'x' | 'y',
   snapOn: boolean,
   obstacles: RulerObstacle[],
   rulers: RulerItem[],
   thresholdUm: number,
 ): RulerSnapResult {
-  if (!ortho) {
-    return snapRulerPoint(rawX, rawY, obstacles, rulers, thresholdUm, snapOn)
-  }
-  const horiz = Math.abs(rawX - x1) >= Math.abs(rawY - y1)
+  const horiz = axis === 'x'
   const candX = horiz ? rawX : x1
   const candY = horiz ? y1 : rawY
   if (!snapOn || !(thresholdUm > 0)) {
@@ -264,7 +304,10 @@ export function constrainRulerEnd(
   }
 
   for (const r of rulers) {
-    for (const [rx, ry] of [[r.x1, r.y1], [r.x2, r.y2]] as Pt[]) {
+    const pts: Pt[] = [[r.x1, r.y1], [r.x2, r.y2]]
+    const elbow = getRulerElbow(r)
+    if (elbow) pts.push(elbow)
+    for (const [rx, ry] of pts) {
       if (horiz && Math.abs(ry - y1) <= thresholdUm) consider(rx, 'ruler', 'Ruler')
       if (!horiz && Math.abs(rx - x1) <= thresholdUm) consider(ry, 'ruler', 'Ruler')
     }
@@ -277,6 +320,180 @@ export function constrainRulerEnd(
       : { x: round2(x1), y: round2(hit.val), snapped: true, kind: hit.kind, label: hit.label }
   }
   return { x: round2(candX), y: round2(candY), snapped: false, kind: 'none' }
+}
+
+/**
+ * Constrain ruler end-point relative to start-point:
+ * - In orthogonal mode, locks to H or V axis and snaps the moving axis cleanly to intersecting edges.
+ * - In free-angle mode, uses general 2D corner/edge snapping.
+ */
+export function constrainRulerEnd(
+  x1: number,
+  y1: number,
+  rawX: number,
+  rawY: number,
+  ortho: boolean,
+  snapOn: boolean,
+  obstacles: RulerObstacle[],
+  rulers: RulerItem[],
+  thresholdUm: number,
+): RulerSnapResult {
+  if (!ortho) {
+    return snapRulerPoint(rawX, rawY, obstacles, rulers, thresholdUm, snapOn)
+  }
+  const axis: 'x' | 'y' = Math.abs(rawX - x1) >= Math.abs(rawY - y1) ? 'x' : 'y'
+  return constrainRulerEndOnAxis(x1, y1, rawX, rawY, axis, snapOn, obstacles, rulers, thresholdUm)
+}
+
+/**
+ * Smart ruler end-point resolver supporting:
+ * 1) Free / Diagonal mode (default drag): allows diagonal measurements freely with subtle axis-alignment
+ *    noise cleanup when unsnapped near H/V.
+ * 2) Manhattan L-shape mode (Shift + drag or Manhattan chip ON): starts as a single H or V ruler and
+ *    suppresses perpendicular hand-jitter noise; unfolds the perpendicular leg ONLY when the user clearly
+ *    moves perpendicularly (with hysteresis) OR when the perpendicular leg chops/snaps to an obstacle boundary.
+ */
+export function resolveRulerEnd(
+  x1: number,
+  y1: number,
+  rawX: number,
+  rawY: number,
+  umPerPx: number,
+  manhattanMode: boolean,
+  snapOn: boolean,
+  obstacles: RulerObstacle[],
+  rulers: RulerItem[],
+  thresholdUm: number,
+  guide: RulerDragGuide,
+): ResolvedRulerEnd {
+  const safeK = Math.max(umPerPx, 1e-6)
+  const dxPx = Math.abs(rawX - x1) / safeK
+  const dyPx = Math.abs(rawY - y1) / safeK
+
+  if (!manhattanMode) {
+    const snap2d = snapRulerPoint(rawX, rawY, obstacles, rulers, thresholdUm, snapOn)
+    if (snap2d.snapped) {
+      return { x: snap2d.x, y: snap2d.y, snap: snap2d, nextGuide: { primaryAxis: null, unfolded: false } }
+    }
+    // Gentle axis-alignment snap when dragging nearly straight H/V in open space
+    if (dxPx >= 12 && dyPx < 6 && dyPx < dxPx * 0.04) {
+      const h = constrainRulerEndOnAxis(x1, y1, rawX, y1, 'x', snapOn, obstacles, rulers, thresholdUm)
+      return { x: h.x, y: h.y, snap: h, nextGuide: { primaryAxis: null, unfolded: false } }
+    }
+    if (dyPx >= 12 && dxPx < 6 && dxPx < dyPx * 0.04) {
+      const v = constrainRulerEndOnAxis(x1, y1, x1, rawY, 'y', snapOn, obstacles, rulers, thresholdUm)
+      return { x: v.x, y: v.y, snap: v, nextGuide: { primaryAxis: null, unfolded: false } }
+    }
+    return { x: round2(rawX), y: round2(rawY), snap: snap2d, nextGuide: { primaryAxis: null, unfolded: false } }
+  }
+
+  // Manhattan L-shape mode
+  let primaryAxis = guide.primaryAxis
+  if (Math.hypot(dxPx, dyPx) < 6) {
+    primaryAxis = null
+  } else if (!primaryAxis) {
+    primaryAxis = dxPx >= dyPx ? 'x' : 'y'
+  } else if (!guide.unfolded) {
+    const curMain = primaryAxis === 'x' ? dxPx : dyPx
+    const curPerp = primaryAxis === 'x' ? dyPx : dxPx
+    if (curMain < 24 && curPerp > Math.max(16, curMain * 1.45)) {
+      primaryAxis = primaryAxis === 'x' ? 'y' : 'x'
+    }
+  }
+  const axis: 'x' | 'y' = primaryAxis ?? (dxPx >= dyPx ? 'x' : 'y')
+
+  const snap2d = snapRulerPoint(rawX, rawY, obstacles, rulers, thresholdUm, snapOn)
+  let cand2dX: number
+  let cand2dY: number
+  let cand2dSnap: RulerSnapResult
+  let snappedPerpEdge = false
+
+  if (snap2d.snapped) {
+    cand2dX = snap2d.x
+    cand2dY = snap2d.y
+    cand2dSnap = snap2d
+    const pulledPerp = axis === 'x'
+      ? Math.abs(snap2d.y - round2(rawY)) > 0.05
+      : Math.abs(snap2d.x - round2(rawX)) > 0.05
+    snappedPerpEdge = snap2d.kind === 'corner' || snap2d.kind === 'ruler' || pulledPerp
+  } else {
+    const snapLeg1 = constrainRulerEndOnAxis(x1, y1, rawX, rawY, axis, snapOn, obstacles, rulers, thresholdUm)
+    const ex = axis === 'x' ? snapLeg1.x : x1
+    const ey = axis === 'x' ? y1 : snapLeg1.y
+    const perpAxis: 'x' | 'y' = axis === 'x' ? 'y' : 'x'
+    const snapLeg2 = constrainRulerEndOnAxis(
+      ex,
+      ey,
+      axis === 'x' ? ex : rawX,
+      axis === 'x' ? rawY : ey,
+      perpAxis,
+      snapOn,
+      obstacles,
+      rulers,
+      thresholdUm,
+    )
+    cand2dX = snapLeg2.x
+    cand2dY = snapLeg2.y
+    cand2dSnap = snapLeg2.snapped ? snapLeg2 : snapLeg1
+    snappedPerpEdge = snapLeg2.snapped
+  }
+
+  const candMainPx = (axis === 'x' ? Math.abs(cand2dX - x1) : Math.abs(cand2dY - y1)) / safeK
+  const candPerpPx = (axis === 'x' ? Math.abs(cand2dY - y1) : Math.abs(cand2dX - x1)) / safeK
+
+  // Noise-filtered intentional perpendicular motion threshold (with hysteresis)
+  const unfoldThresholdPx = Math.min(48, Math.max(24, candMainPx * 0.14))
+  const intentUnfold = guide.unfolded
+    ? (candPerpPx >= 14 && candMainPx >= 10)
+    : (candPerpPx >= unfoldThresholdPx && candMainPx >= 12)
+
+  // Secondary trigger: perpendicular leg has a real obstacle chop or snapped perpendicular boundary
+  let hasPerpChop = false
+  if (candMainPx >= 10 && candPerpPx >= 10) {
+    const ex = axis === 'x' ? cand2dX : x1
+    const ey = axis === 'x' ? y1 : cand2dY
+    const perpSegs = computeChopSegments(
+      { id: '__perp_probe__', x1: ex, y1: ey, x2: cand2dX, y2: cand2dY, autoChop: true, channelsOnly: false },
+      obstacles,
+    )
+    const meaningfulSegs = perpSegs.filter(s => s.lengthUm >= 0.2)
+    if (meaningfulSegs.length >= 2 || snappedPerpEdge) {
+      hasPerpChop = true
+    } else {
+      // Also check raw cursor leg in case snapping pulled the endpoint back onto the crossed boundary
+      const rawPerpX = axis === 'x' ? ex : rawX
+      const rawPerpY = axis === 'x' ? rawY : ey
+      const rawPerpSegs = computeChopSegments(
+        { id: '__perp_raw_probe__', x1: ex, y1: ey, x2: rawPerpX, y2: rawPerpY, autoChop: true, channelsOnly: false },
+        obstacles,
+      )
+      if (rawPerpSegs.filter(s => s.lengthUm >= 0.2).length >= 2) {
+        hasPerpChop = true
+      }
+    }
+  }
+
+  const shouldUnfold = (intentUnfold || hasPerpChop)
+    && Math.abs(cand2dX - x1) >= 0.2
+    && Math.abs(cand2dY - y1) >= 0.2
+
+  if (shouldUnfold) {
+    return {
+      x: cand2dX,
+      y: cand2dY,
+      manhattan: axis === 'x' ? 'hv' : 'vh',
+      snap: cand2dSnap,
+      nextGuide: { primaryAxis: axis, unfolded: true },
+    }
+  }
+
+  const snap1d = constrainRulerEndOnAxis(x1, y1, rawX, rawY, axis, snapOn, obstacles, rulers, thresholdUm)
+  return {
+    x: snap1d.x,
+    y: snap1d.y,
+    snap: snap1d,
+    nextGuide: { primaryAxis, unfolded: false },
+  }
 }
 
 /** Exact parameter t in [0, 1] where segment P0->P1 intersects segment A->B (including collinear overlap endpoints). */
@@ -434,28 +651,28 @@ export function computeChopSegments(ruler: RulerItem, obstacles: RulerObstacle[]
   return rawSegs
 }
 
-/** Find the closest placed ruler to a cursor point (µm) within hitRadiusUm, with projection param t. */
+/** Find the closest placed ruler (or leg of a Manhattan ruler) to a cursor point (µm) within hitRadiusUm. */
 export function findClosestRulerHit(
   px: number,
   py: number,
   rulers: RulerItem[],
   hitRadiusUm: number,
-): { ruler: RulerItem; t: number; x: number; y: number; dist: number } | null {
-  let best: { ruler: RulerItem; t: number; x: number; y: number; dist: number } | null = null
+): { ruler: RulerItem; legIndex: number; t: number; x: number; y: number; dist: number } | null {
+  let best: { ruler: RulerItem; legIndex: number; t: number; x: number; y: number; dist: number } | null = null
   for (const r of rulers) {
-    const hit = closestPointOnSegment(px, py, r.x1, r.y1, r.x2, r.y2)
-    if (hit.dist <= hitRadiusUm && (!best || hit.dist < best.dist)) {
-      best = { ruler: r, t: hit.t, x: round2(hit.x), y: round2(hit.y), dist: hit.dist }
+    const legs = getRulerLegs(r)
+    for (let li = 0; li < legs.length; li++) {
+      const leg = legs[li]
+      const hit = closestPointOnSegment(px, py, leg.x1, leg.y1, leg.x2, leg.y2)
+      if (hit.dist <= hitRadiusUm && (!best || hit.dist < best.dist)) {
+        best = { ruler: r, legIndex: li, t: hit.t, x: round2(hit.x), y: round2(hit.y), dist: hit.dist }
+      }
     }
   }
   return best
 }
 
-/**
- * Manual Click-Chop (Split): splits a ruler into 2 independent rulers at parameter t (snapping t
- * to any nearby obstacle boundary intersection along the ruler if within snapThresholdUm).
- */
-export function splitRulerAtParam(
+function splitStraightRulerAtParam(
   ruler: RulerItem,
   rawT: number,
   obstacles: RulerObstacle[],
@@ -489,9 +706,36 @@ export function splitRulerAtParam(
   const cx = round2(ruler.x1 + (ruler.x2 - ruler.x1) * t)
   const cy = round2(ruler.y1 + (ruler.y2 - ruler.y1) * t)
   return [
-    { ...ruler, id: makeId(), x2: cx, y2: cy },
-    { ...ruler, id: makeId(), x1: cx, y1: cy },
+    { ...ruler, id: makeId(), x2: cx, y2: cy, manhattan: undefined },
+    { ...ruler, id: makeId(), x1: cx, y1: cy, manhattan: undefined },
   ]
+}
+
+/**
+ * Manual Click-Chop (Split): splits a ruler (or the hit leg of a Manhattan ruler) into independent rulers
+ * at parameter t, snapping t to any nearby obstacle boundary intersection along that leg.
+ */
+export function splitRulerAtParam(
+  ruler: RulerItem,
+  rawT: number,
+  obstacles: RulerObstacle[],
+  snapThresholdUm: number,
+  makeId: () => string,
+  legIndex = 0,
+): RulerItem[] {
+  const legs = getRulerLegs(ruler)
+  if (legs.length === 1) {
+    return splitStraightRulerAtParam(ruler, rawT, obstacles, snapThresholdUm, makeId)
+  }
+  const targetIdx = Math.max(0, Math.min(legs.length - 1, legIndex))
+  const splitPieces = splitStraightRulerAtParam(legs[targetIdx], rawT, obstacles, snapThresholdUm, makeId)
+  if (splitPieces.length < 2) return [ruler]
+  const out: RulerItem[] = []
+  for (let i = 0; i < legs.length; i++) {
+    if (i === targetIdx) out.push(...splitPieces)
+    else out.push({ ...legs[i], id: makeId() })
+  }
+  return out
 }
 
 /**
@@ -529,9 +773,45 @@ function clipSegmentToBox(
   return t1 >= t0 ? [t0, t1] : null
 }
 
+function chopStraightRulerByBox(
+  r: RulerItem,
+  rx0: number, ry0: number, rx1: number, ry1: number,
+  makeId: () => string,
+): { pieces: RulerItem[]; affected: boolean } {
+  const clip = clipSegmentToBox(r.x1, r.y1, r.x2, r.y2, rx0, ry0, rx1, ry1)
+  if (!clip) return { pieces: [r], affected: false }
+  const [t0, t1] = clip
+  const totalLen = Math.hypot(r.x2 - r.x1, r.y2 - r.y1)
+  if (totalLen < 0.05 || (t1 - t0) * totalLen < 0.05) {
+    return { pieces: [r], affected: false }
+  }
+  const keepLeft = t0 * totalLen >= 0.1
+  const keepRight = (1 - t1) * totalLen >= 0.1
+  const pieces: RulerItem[] = []
+  if (keepLeft) {
+    pieces.push({
+      ...r,
+      id: keepRight ? makeId() : r.id,
+      x2: round2(r.x1 + (r.x2 - r.x1) * t0),
+      y2: round2(r.y1 + (r.y2 - r.y1) * t0),
+      manhattan: undefined,
+    })
+  }
+  if (keepRight) {
+    pieces.push({
+      ...r,
+      id: keepLeft ? makeId() : r.id,
+      x1: round2(r.x1 + (r.x2 - r.x1) * t1),
+      y1: round2(r.y1 + (r.y2 - r.y1) * t1),
+      manhattan: undefined,
+    })
+  }
+  return { pieces, affected: true }
+}
+
 /**
- * Interactive Box-Chop (Virtuoso-style Cut/Trim): removes the portion of every ruler that falls
- * inside the dragged chop rectangle [rx0..rx1] x [ry0..ry1], keeping 0, 1, or 2 remaining rulers.
+ * Interactive Box-Chop (Virtuoso-style Cut/Trim): removes the portion of every ruler (or Manhattan leg)
+ * that falls inside the dragged chop rectangle [rx0..rx1] x [ry0..ry1], keeping remaining pieces.
  */
 export function chopRulersByBox(
   rulers: RulerItem[],
@@ -546,59 +826,56 @@ export function chopRulersByBox(
   let affected = 0
 
   for (const r of rulers) {
-    const clip = clipSegmentToBox(r.x1, r.y1, r.x2, r.y2, rx0, ry0, rx1, ry1)
-    if (!clip) {
-      out.push(r)
-      continue
-    }
-    const [t0, t1] = clip
-    const totalLen = Math.hypot(r.x2 - r.x1, r.y2 - r.y1)
-    if (totalLen < 0.05 || (t1 - t0) * totalLen < 0.05) {
-      out.push(r)
-      continue
-    }
-    affected += 1
-    const keepLeft = t0 * totalLen >= 0.1
-    const keepRight = (1 - t1) * totalLen >= 0.1
-    if (keepLeft) {
-      out.push({
-        ...r,
-        id: keepRight ? makeId() : r.id,
-        x2: round2(r.x1 + (r.x2 - r.x1) * t0),
-        y2: round2(r.y1 + (r.y2 - r.y1) * t0),
-      })
-    }
-    if (keepRight) {
-      out.push({
-        ...r,
-        id: keepLeft ? makeId() : r.id,
-        x1: round2(r.x1 + (r.x2 - r.x1) * t1),
-        y1: round2(r.y1 + (r.y2 - r.y1) * t1),
-      })
+    const legs = getRulerLegs(r)
+    if (legs.length === 1) {
+      const res = chopStraightRulerByBox(r, rx0, ry0, rx1, ry1, makeId)
+      if (res.affected) affected += 1
+      out.push(...res.pieces)
+    } else {
+      let legAffected = false
+      const legPieces: RulerItem[] = []
+      for (const leg of legs) {
+        const res = chopStraightRulerByBox({ ...leg, id: makeId() }, rx0, ry0, rx1, ry1, makeId)
+        if (res.affected) legAffected = true
+        legPieces.push(...res.pieces)
+      }
+      if (!legAffected) {
+        out.push(r)
+      } else {
+        affected += 1
+        out.push(...legPieces)
+      }
     }
   }
   return { next: out, affected }
 }
 
-/** Explode auto-chopped ruler segments into independent editable/deletable RulerItems. */
+/** Explode auto-chopped (or Manhattan L-shaped) ruler segments into independent editable/deletable RulerItems. */
 export function explodeRulerSegments(
   ruler: RulerItem,
   obstacles: RulerObstacle[],
   makeId: () => string,
 ): RulerItem[] {
-  const segs = computeChopSegments(ruler, obstacles)
-  const kept = ruler.channelsOnly ? segs.filter(s => s.kind === 'channel') : segs
-  if (kept.length <= 1 && !ruler.channelsOnly) return [{ ...ruler, autoChop: false }]
-  return kept.map(s => ({
-    id: makeId(),
-    x1: s.x1,
-    y1: s.y1,
-    x2: s.x2,
-    y2: s.y2,
-    autoChop: false,
-    channelsOnly: false,
-    segmentKind: s.kind,
-  }))
+  const legs = getRulerLegs(ruler)
+  const out: RulerItem[] = []
+  for (const leg of legs) {
+    const segs = computeChopSegments(leg, obstacles)
+    const kept = leg.channelsOnly ? segs.filter(s => s.kind === 'channel') : segs
+    for (const s of kept) {
+      out.push({
+        id: makeId(),
+        x1: s.x1,
+        y1: s.y1,
+        x2: s.x2,
+        y2: s.y2,
+        autoChop: false,
+        channelsOnly: false,
+        segmentKind: s.kind,
+      })
+    }
+  }
+  if (out.length === 0 && !ruler.channelsOnly) return [{ ...ruler, autoChop: false, manhattan: undefined }]
+  return out
 }
 
 /**
