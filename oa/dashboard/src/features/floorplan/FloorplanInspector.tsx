@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, FolderInput, GitBranch, LoaderCircle, Lock, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, Unlock, X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, FolderInput, GitBranch, LoaderCircle, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { appUrl } from '@/lib/appUrl'
 import {
   AHB_CHECKLIST_ITEM_ID,
-  BIST_PALETTE,
   DEF_TO_ICC2,
   DEFAULT_CTS_CHECKLIST_ITEMS,
   DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
@@ -17,15 +15,12 @@ import {
   type ChecklistTemplateItem,
   type ChecklistVerdict,
   type ChecklistViewConfig,
-  type DatapathFlow,
   type EffectiveMacroBox,
   type FloorplanMetricsData,
   type FloorplanScene,
   type MacroBox,
   type MacroOverride,
   type MetricSlice,
-  type Orient,
-  type PlacementProposal,
   type ReviewPin,
 } from './floorplanApi'
 import { DataChainStepWorkbench } from './DataChainStepWorkbench'
@@ -77,15 +72,8 @@ interface FloorplanInspectorProps {
   onModuleLayersChange?: (next: ModuleLayer[]) => void
   onToggleModuleLayer: (path: string) => void
   onClearModuleLayers: () => void
-  selectedBistGroup: string
-  onSelectBistGroup: (grp: string) => void
   selectedSet: Set<string>
   overrides: Map<string, MacroOverride>
-  onOverridesChange: (next: Map<string, MacroOverride>) => void
-  onEnsureSandboxMode: () => void
-  onLoadProposalOverrides: (overrides: MacroOverride[]) => void
-  onlyChangedTcl: boolean
-  proposals: PlacementProposal[]
   metrics: FloorplanMetricsData | null
   availableUploads: { id: string; original_filename: string; process_label: string; design_stage?: string | null; step?: string | null }[]
   selectedUploadId: string
@@ -102,8 +90,6 @@ interface FloorplanInspectorProps {
   onChecklistVerdictsChange: (items: ChecklistVerdict[]) => void
   reviewPins: ReviewPin[]
   onReviewPinsChange: (pins: ReviewPin[]) => void
-  datapaths: DatapathFlow[]
-  onDatapathsChange: (dps: DatapathFlow[]) => void
   ahbSramList?: AhbSramEntry[]
   onAhbSramListChange?: (list: AhbSramEntry[]) => void
   highlightAhbOnCanvas?: boolean
@@ -131,10 +117,7 @@ interface FloorplanInspectorProps {
   onOpenConfluence?: () => void
   detailLoadSeq?: number
   canWrite: boolean
-  demo: boolean
 }
-
-const ALL_ORIENTS: Orient[] = ['N', 'FN', 'S', 'FS', 'W', 'E', 'FW', 'FE']
 
 function summarizeViewConfig(v: ChecklistViewConfig): string {
   const parts: string[] = []
@@ -213,15 +196,8 @@ export function FloorplanInspector({
   onModuleLayersChange,
   onToggleModuleLayer,
   onClearModuleLayers,
-  selectedBistGroup,
-  onSelectBistGroup,
   selectedSet,
   overrides,
-  onOverridesChange,
-  onEnsureSandboxMode,
-  onLoadProposalOverrides,
-  onlyChangedTcl,
-  proposals,
   metrics,
   availableUploads,
   selectedUploadId,
@@ -238,8 +214,6 @@ export function FloorplanInspector({
   onChecklistVerdictsChange,
   reviewPins,
   onReviewPinsChange,
-  datapaths,
-  onDatapathsChange,
   ahbSramList = [],
   onAhbSramListChange,
   highlightAhbOnCanvas = false,
@@ -261,7 +235,6 @@ export function FloorplanInspector({
   onOpenConfluence,
   detailLoadSeq = 0,
   canWrite,
-  demo,
 }: FloorplanInspectorProps) {
   const [localTab, setLocalTab] = useState<InspectorTab>('layout')
   const tab: InspectorTab = inspectorTab ?? localTab
@@ -280,8 +253,6 @@ export function FloorplanInspector({
   const [editingTpl, setEditingTpl] = useState(false)
   const [newItemTitle, setNewItemTitle] = useState('')
   const [newItemDesc, setNewItemDesc] = useState('')
-  const [dpName, setDpName] = useState('')
-  const [dpSequence, setDpSequence] = useState<string[]>([])
   const [savingRev, setSavingRev] = useState(false)
   const [ahbPasteOpen, setAhbPasteOpen] = useState(false)
   const [ahbPasteText, setAhbPasteText] = useState('')
@@ -342,33 +313,10 @@ export function FloorplanInspector({
     return list.filter(m => {
       if (macroKindFilter === 'changed' && !m.changed) return false
       if (macroKindFilter !== 'all' && macroKindFilter !== 'changed' && m.kind !== macroKindFilter) return false
-      if (selectedBistGroup && m.bist_group !== selectedBistGroup) return false
       if (q && !m.inst_name.toLowerCase().includes(q) && !m.master.toLowerCase().includes(q)) return false
       return true
     })
-  }, [liveSandbox?.effectiveMacros, macroKindFilter, macroQuery, selectedBistGroup])
-
-  function updateSingleMacro(m: EffectiveMacroBox, patch: Partial<MacroOverride>) {
-    onEnsureSandboxMode()
-    const next = new Map(overrides)
-    const prev = next.get(m.inst_name)
-    next.set(m.inst_name, {
-      inst_name: m.inst_name,
-      llx: m.llx,
-      lly: m.lly,
-      orient: m.orient,
-      halo_um: prev?.halo_um ?? m.halo_um,
-      locked: m.locked,
-      ...patch,
-    })
-    onOverridesChange(next)
-  }
-
-  function resetSingleMacro(instName: string) {
-    const next = new Map(overrides)
-    next.delete(instName)
-    onOverridesChange(next)
-  }
+  }, [liveSandbox?.effectiveMacros, macroKindFilter, macroQuery])
 
   const activeMetricSlice: { label: string; slice: MetricSlice | null } = useMemo(() => {
     if (!metrics) return { label: '연결된 CSV 없음', slice: null }
@@ -393,36 +341,6 @@ export function FloorplanInspector({
     const updated = { ...cur, title: item.title, description: item.description, ...patch }
     const rest = checklistVerdicts.filter(v => v.item_id !== item.id)
     onChecklistVerdictsChange([...rest, updated])
-  }
-
-  function addDatapathFlow() {
-    if (!scene || dpSequence.length < 2) return
-    const waypoints = dpSequence.map(token => {
-      const [kind, id] = token.split(':', 2)
-      if (kind === 'pin') {
-        const p = scene.pins.find(x => x.name === id)
-        return p ? { label: p.name, x: p.x, y: p.y } : null
-      }
-      if (kind === 'mod') {
-        const mr = scene.module_regions.find(x => x.hier_path === id)
-        return mr ? { label: mr.hier_path, x: mr.cx, y: mr.cy } : null
-      }
-      if (kind === 'mac') {
-        const mac = liveSandbox?.effectiveMacros.find(x => x.inst_name === id)
-        if (!mac) return null
-        const [ow, oh] = orientedSize(mac.width, mac.height, mac.orient)
-        return { label: mac.inst_name.split('/').pop() || mac.inst_name, x: Number((mac.llx + ow * 0.5).toFixed(1)), y: Number((mac.lly + oh * 0.5).toFixed(1)) }
-      }
-      const b = liveSandbox?.liveBist.find(x => x.bist_group === id)
-      return b ? { label: b.bist_group, x: Number(((b.bbox_um[0] + b.bbox_um[2]) / 2).toFixed(1)), y: Number(((b.bbox_um[1] + b.bbox_um[3]) / 2).toFixed(1)) } : null
-    }).filter((w): w is { label: string; x: number; y: number } => Boolean(w))
-    if (waypoints.length < 2) return
-    onDatapathsChange([
-      ...datapaths,
-      { id: `dp-${Date.now()}`, name: dpName.trim() || `Path #${datapaths.length + 1}`, color: '#2563eb', waypoints, note: '' },
-    ])
-    setDpName('')
-    setDpSequence([])
   }
 
   const ctsActiveClockIds = useMemo(
@@ -558,7 +476,6 @@ export function FloorplanInspector({
   const slvt = num(vth.vt_slvt_pct), lvt = num(vth.vt_lvt_pct), rvt = num(vth.vt_rvt_pct), hvt = num(vth.vt_hvt_pct)
   const drv = activeMetricSlice.slice?.drive || {}
   const drvBins = Object.entries(drv.bins || {})
-  const onlyChangedQs = onlyChangedTcl ? '&only_changed=true' : ''
 
   return (
     <aside className="fp-inspector" aria-label="Floorplan 검토 패널">
@@ -592,7 +509,7 @@ export function FloorplanInspector({
         >
           <span className="fp-tab-label">
             {pendingTab === 'layout' && <LoaderCircle size={12} className="spin" aria-hidden="true" />}
-            {isTop ? 'Hard Macro' : 'Hard Macro · BIST'}
+            Hard Macro
           </span>
         </button>
         <button
@@ -675,10 +592,11 @@ export function FloorplanInspector({
       {tab === 'layout' && (
         <div className="fp-tab-body">
           {selectedMacro && (
-            <section className="fp-card fp-selected-macro" aria-label="선택 Hard Macro 배치 편집">
+            <section className="fp-card fp-selected-macro" aria-label="선택 Hard Macro 정보">
               <div className="fp-card-head">
                 <strong>{selectedMacro.inst_name}</strong>
                 <div className="fp-row-btns">
+                  {selectedMacro.locked && <Badge variant="outline">잠금</Badge>}
                   {selectedMacro.changed && <Badge variant="secondary">수정됨 Δ</Badge>}
                   <Badge variant="outline">{KIND_LABELS[selectedMacro.kind]} · {selectedMacro.orient} ({DEF_TO_ICC2[selectedMacro.orient]})</Badge>
                 </div>
@@ -695,86 +613,7 @@ export function FloorplanInspector({
                   ))}
                 </div>
               )}
-
-              {canWrite ? (
-                <div className="fp-macro-editor">
-                  <div className="fp-macro-edit-grid">
-                    <label>
-                      <span>LLX (µm)</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        disabled={selectedMacro.locked}
-                        value={selectedMacro.llx}
-                        onChange={e => updateSingleMacro(selectedMacro, { llx: Number(e.target.value) || 0 })}
-                      />
-                    </label>
-                    <label>
-                      <span>LLY (µm)</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        disabled={selectedMacro.locked}
-                        value={selectedMacro.lly}
-                        onChange={e => updateSingleMacro(selectedMacro, { lly: Number(e.target.value) || 0 })}
-                      />
-                    </label>
-                    <label>
-                      <span>방향 (Orient)</span>
-                      <select
-                        disabled={selectedMacro.locked}
-                        value={selectedMacro.orient}
-                        onChange={e => updateSingleMacro(selectedMacro, { orient: e.target.value as Orient })}
-                      >
-                        {ALL_ORIENTS.map(o => <option key={o} value={o}>{o} ({DEF_TO_ICC2[o]})</option>)}
-                      </select>
-                    </label>
-                  </div>
-
-                  <div className="fp-halo-edit-row">
-                    <span>Halo L/B/R/T (µm)</span>
-                    <div className="fp-halo-inputs">
-                      {(['L', 'B', 'R', 'T'] as const).map((side, idx) => (
-                        <input
-                          key={side}
-                          type="number"
-                          min={0}
-                          step="1"
-                          disabled={selectedMacro.locked}
-                          aria-label={`Halo ${side}`}
-                          title={`Halo ${side} (µm)`}
-                          value={selectedMacro.halo_um[idx]}
-                          onChange={e => {
-                            const nextHalo = [...selectedMacro.halo_um] as [number, number, number, number]
-                            nextHalo[idx] = Math.max(0, Number(e.target.value) || 0)
-                            updateSingleMacro(selectedMacro, { halo_um: nextHalo })
-                          }}
-                        />
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="fp-macro-edit-actions">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => updateSingleMacro(selectedMacro, { locked: !selectedMacro.locked })}
-                    >
-                      {selectedMacro.locked ? <><Unlock size={12} />잠금 해제</> : <><Lock size={12} />위치 잠금</>}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={!overrides.has(selectedMacro.inst_name)}
-                      onClick={() => resetSingleMacro(selectedMacro.inst_name)}
-                    >
-                      <RotateCcw size={12} />원위치 복원
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <small>좌표: <code>({selectedMacro.llx}, {selectedMacro.lly}) µm</code> · Halo: <code>{selectedMacro.halo_um.join('/')} µm</code></small>
-              )}
+              <small>좌표: <code>({selectedMacro.llx}, {selectedMacro.lly}) µm</code> · Halo: <code>{selectedMacro.halo_um.join('/')} µm</code></small>
             </section>
           )}
 
@@ -845,44 +684,6 @@ export function FloorplanInspector({
               {!filteredMacros.length && <small className="text-muted">조건에 맞는 Hard Macro가 없습니다.</small>}
             </div>
           </section>
-
-          {!isTop && liveSandbox && liveSandbox.liveBist.length > 0 && (
-            <section className="fp-card">
-              <div className="fp-card-head">
-                <h4>Memory BIST Group 검토</h4>
-                {selectedBistGroup && (
-                  <button type="button" className="fp-link-btn" onClick={() => onSelectBistGroup('')}>필터 해제</button>
-                )}
-              </div>
-              <div className="fp-bist-list">
-                {liveSandbox.liveBist.map((b, idx) => {
-                  const active = selectedBistGroup === b.bist_group
-                  return (
-                    <button
-                      key={b.bist_group}
-                      type="button"
-                      className={`fp-bist-item${active ? ' is-selected' : ''}`}
-                      onClick={() => onSelectBistGroup(active ? '' : b.bist_group)}
-                    >
-                      <span className="fp-color-dot" style={{ background: BIST_PALETTE[idx % BIST_PALETTE.length] }} />
-                      <div className="fp-bist-meta">
-                        <strong>{b.bist_group}</strong>
-                        <small>
-                          {b.member_count}개 SRAM · 최대 이격 {b.max_manhattan_span_um} µm
-                          {b.controller ? ` · Ctrl: ${b.controller.split('/').pop() || b.controller}` : ''}
-                        </small>
-                      </div>
-                      {b.dispersed_warning ? (
-                        <span className="fp-pill is-warn"><AlertTriangle size={12} />분산 주의</span>
-                      ) : (
-                        <span className="fp-pill is-ok"><CheckCircle2 size={12} />응집 양호</span>
-                      )}
-                    </button>
-                  )
-                })}
-              </div>
-            </section>
-          )}
 
           {!isTop && (
             <section className="fp-card">
@@ -995,75 +796,6 @@ export function FloorplanInspector({
                   {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
                 </div>
               )}
-            </section>
-          )}
-
-          {scene && (
-            <section className="fp-card">
-              <div className="fp-card-head">
-                <h4>Data-path 경로선 검토 ({datapaths.length})</h4>
-              </div>
-              {datapaths.map(dp => (
-                <div key={dp.id} className="fp-dp-row">
-                  <span><strong>{dp.name}</strong>: {dp.waypoints.map(w => w.label).join(' → ')}</span>
-                  {canWrite && (
-                    <button type="button" className="fp-icon-btn" onClick={() => onDatapathsChange(datapaths.filter(x => x.id !== dp.id))} aria-label="경로 삭제">
-                      <Trash2 size={13} />
-                    </button>
-                  )}
-                </div>
-              ))}
-              {canWrite && (
-                <div className="fp-dp-builder">
-                  <div className="fp-dp-row">
-                    <input type="text" placeholder="경로 이름 (예: Main Pipe)" value={dpName} onChange={e => setDpName(e.target.value)} />
-                    <select
-                      value=""
-                      onChange={e => { if (e.target.value) setDpSequence(prev => [...prev, e.target.value]) }}
-                    >
-                      <option value="">+ 경유 지점 추가</option>
-                      {scene.pins.slice(0, 30).map(p => <option key={`pin:${p.name}`} value={`pin:${p.name}`}>Pin: {p.name}</option>)}
-                      {(liveSandbox?.effectiveMacros || []).map(m => <option key={`mac:${m.inst_name}`} value={`mac:${m.inst_name}`}>Macro: {m.inst_name}</option>)}
-                      {scene.module_regions.map(m => <option key={`mod:${m.hier_path}`} value={`mod:${m.hier_path}`}>Inst: {m.hier_path}</option>)}
-                      {scene.bist_summary.map(b => <option key={`bist:${b.bist_group}`} value={`bist:${b.bist_group}`}>BIST: {b.bist_group}</option>)}
-                    </select>
-                    <Button variant="outline" size="sm" disabled={dpSequence.length < 2} onClick={addDatapathFlow}>추가</Button>
-                  </div>
-                  {dpSequence.length > 0 && (
-                    <small className="fp-dp-draft">
-                      선택 순서: {dpSequence.map(s => s.split(':')[1]).join(' → ')}{' '}
-                      <button type="button" className="fp-link-btn" onClick={() => setDpSequence([])}>비우기</button>
-                    </small>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
-
-          {proposals.length > 0 && (
-            <section className="fp-card">
-              <div className="fp-card-head">
-                <h4>저장된 Hard Macro 배치 제안안 ({proposals.length})</h4>
-              </div>
-              <div className="fp-compact-list">
-                {proposals.map(prop => (
-                  <div key={prop.id} className="fp-proposal-row">
-                    <div>
-                      <strong>{prop.title}</strong>
-                      <small>변경 {prop.changed_count}개 · 충돌 {prop.overlap_count}건</small>
-                    </div>
-                    <div className="fp-row-btns">
-                      <Button variant="outline" size="sm" onClick={() => onLoadProposalOverrides(prop.overrides)}>캔버스 적용</Button>
-                      {!demo && (
-                        <>
-                          <a className="fp-dl-link" href={appUrl(`/api/floorplan/proposals/${prop.id}/export?fmt=innovus${onlyChangedQs}`)}>Innovus</a>
-                          <a className="fp-dl-link" href={appUrl(`/api/floorplan/proposals/${prop.id}/export?fmt=icc2${onlyChangedQs}`)}>ICC2</a>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
             </section>
           )}
         </div>

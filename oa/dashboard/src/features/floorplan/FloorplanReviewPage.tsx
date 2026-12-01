@@ -716,7 +716,13 @@ export default function FloorplanReviewPage() {
     await loadDetail(selectedFpId)
   }
 
+  function isCurrentTabWindow(): boolean {
+    const tab = viewerTabsRef.current.find(t => t.id === activeViewerTabIdRef.current)
+    return tab ? tab.kind === 'window' : (!activeChecklistView && !activeCustomViewId)
+  }
+
   function handleAddPinAt(xUm: number, yUm: number) {
+    if (isCurrentTabWindow()) return
     const nextNum = reviewPins.length + 1
     setReviewPins(prev => [
       ...prev,
@@ -978,13 +984,19 @@ export default function FloorplanReviewPage() {
     setPendingViewerTabId(null)
   }, [selectedFpId, commitViewerTabs])
 
+  const summaryModuleLayers = useMemo(() => {
+    if (activeChecklistView || activeCustomViewId) return moduleLayers
+    const savedDc = checklistViews['chk_data_chain_mem']?.[0]?.moduleLayers
+    return savedDc && savedDc.length > 0 ? savedDc : []
+  }, [activeChecklistView, activeCustomViewId, moduleLayers, checklistViews])
+
   const activeInstancesSummary = useMemo<ConfluenceInstanceSummary[]>(() => {
-    if (!moduleLayers.length) return []
+    if (!summaryModuleLayers.length) return []
     const sep = cellPackStore?.index.hier_separator || '/'
     const macros = detail?.scene?.macros || []
     const grouped = new Map<string, { label: string; color: string; members: number; cellCount: number; areaUm2: number; macroSet: Set<string> }>()
     const order: string[] = []
-    for (const layer of moduleLayers) {
+    for (const layer of summaryModuleLayers) {
       const key = layer.groupId ? `grp:${layer.groupId}` : layer.path
       let entry = grouped.get(key)
       if (!entry) {
@@ -1022,7 +1034,7 @@ export default function FloorplanReviewPage() {
         macro_count: e.macroSet.size,
       }
     })
-  }, [moduleLayers, cellPackStore, detail?.scene])
+  }, [summaryModuleLayers, cellPackStore, detail?.scene])
 
   const findMatchingInstancePaths = useCallback((pattern: RegExp): string[] => {
     const out: string[] = []
@@ -1316,15 +1328,6 @@ export default function FloorplanReviewPage() {
       }
     } else if (activeCustomViewId) {
       nextCustomViews = customViews.map(v => (v.id === activeCustomViewId ? mergeLiveIntoViewConfig(v, liveCanvas) : v))
-    } else if (!checklistViews['chk_data_chain_mem']?.length && moduleLayers.length > 0) {
-      const defItem = activeChecklistTpl.find(i => i.id === 'chk_data_chain_mem')
-      const baseList = resolvedChecklistViews['chk_data_chain_mem'] || [
-        buildDefaultViewForItem('chk_data_chain_mem', defItem?.title || 'Data chain · Memory & Instance 배치'),
-      ]
-      nextChecklistViews = {
-        ...checklistViews,
-        chk_data_chain_mem: baseList.map((v, idx) => (idx === 0 ? mergeLiveIntoViewConfig(v, liveCanvas) : v)),
-      }
     }
 
     return { checklistViews: nextChecklistViews, customViews: nextCustomViews }
@@ -1363,8 +1366,8 @@ export default function FloorplanReviewPage() {
         labels: false,
         pins: true,
         pinLabels: false,
-        datapaths: true,
-        reviewPins: true,
+        datapaths: false,
+        reviewPins: false,
         diffOverlay: true,
       },
       densityMap: 'off',
@@ -1786,6 +1789,7 @@ export default function FloorplanReviewPage() {
   }
 
   function handleToolChange(nextTool: CanvasTool) {
+    if (nextTool === 'pin' && isCurrentTabWindow()) return
     setTool(nextTool)
     if (nextTool === 'sandbox' && (ctsView.enabled || ctsDockOpen)) {
       handleExitCtsOnly()
@@ -1866,30 +1870,10 @@ export default function FloorplanReviewPage() {
       activeViewerTabIdRef.current,
       { skipWindowSnapshot: Boolean(opts?.skipHardMacroSnapshot) },
     )
-    let list = flushedChk[itemId]?.length
+    const list = flushedChk[itemId]?.length
       ? flushedChk[itemId]
       : (resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)])
     if (!flushedChk[itemId]?.length) {
-      // Preserve any live Data Chain coloring done before first visiting Step 1 instead of blanking it
-      if (itemId === 'chk_data_chain_mem' && moduleLayers.length > 0 && !activeChecklistView && !activeCustomViewId) {
-        const liveCanvas = canvasHandleRef.current?.getViewState()
-        list = [{
-          ...list[0],
-          moduleLayers: moduleLayers.map(l => ({ ...l })),
-          selectedModule,
-          ...(liveCanvas ? {
-            densityMap: liveCanvas.densityMap ?? 'off',
-            zoom: liveCanvas.zoom,
-            panX: liveCanvas.panX,
-            panY: liveCanvas.panY,
-            cellOpacity: liveCanvas.cellOpacity,
-            cellBlurStrength: liveCanvas.cellBlurStrength,
-            cellLabelMode: liveCanvas.cellLabelMode,
-            groupPillOffsets: normalizeOffsetMap(liveCanvas.groupPillOffsets),
-            groupFlowArcOffsets: normalizeOffsetMap(liveCanvas.groupFlowArcOffsets),
-          } : {}),
-        }]
-      }
       setChecklistViews(prev => ({ ...prev, [itemId]: list }))
     }
 
@@ -2337,19 +2321,9 @@ export default function FloorplanReviewPage() {
       if (!item.active || !includedItemIds.has(item.id)) continue
       const views = resolvedChecklistViews[item.id] || [buildDefaultViewForItem(item.id, item.title)]
       views.forEach((cfg, idx) => {
-        let effectiveCfg = cfg
-        if (activeChecklistView?.itemId === item.id && activeChecklistView.viewId === cfg.id) {
-          effectiveCfg = mergeLiveIntoView(cfg)
-        } else if (
-          !activeChecklistView &&
-          !activeCustomViewId &&
-          item.id === 'chk_data_chain_mem' &&
-          idx === 0 &&
-          !checklistViews[item.id]?.length &&
-          prevPage.moduleLayers.length > 0
-        ) {
-          effectiveCfg = mergeLiveIntoView(cfg)
-        }
+        const effectiveCfg = activeChecklistView?.itemId === item.id && activeChecklistView.viewId === cfg.id
+          ? mergeLiveIntoView(cfg)
+          : cfg
         if (jobs.length < 30) jobs.push({ itemId: item.id, viewIdx: idx, cfg: effectiveCfg })
       })
     }
@@ -2493,7 +2467,7 @@ export default function FloorplanReviewPage() {
           id: t.id,
           kind: 'window',
           label: t.title,
-          title: `${t.title}${modeHint}`,
+          title: `${t.title}${modeHint} · 조회 전용`,
           ctsActive: ctsOn,
           closable: viewerTabs.length > 1,
           renameable: true,
@@ -2564,6 +2538,11 @@ export default function FloorplanReviewPage() {
     }
     return null
   }, [activeChecklistView, activeChecklistItems, activeCustomViewId, customViews, resolvedChecklistViews])
+
+  const isWindowTabActive = useMemo(() => {
+    const activeTab = viewerTabs.find(t => t.id === activeViewerTabId)
+    return activeTab ? activeTab.kind === 'window' : (!activeChecklistView && !activeCustomViewId)
+  }, [viewerTabs, activeViewerTabId, activeChecklistView, activeCustomViewId])
 
   const canWrite = Boolean(project?.can_write ?? true)
 
@@ -3019,7 +2998,7 @@ export default function FloorplanReviewPage() {
             onClearChecklistView={() => {
               handleCloseViewerTab(activeViewerTabIdRef.current)
             }}
-            onAddCustomView={() => { handleAddCustomView() }}
+            onAddCustomView={isWindowTabActive ? undefined : () => { handleAddCustomView() }}
             customViewCount={customViews.length}
             tool={tool}
             onToolChange={handleToolChange}
@@ -3041,6 +3020,7 @@ export default function FloorplanReviewPage() {
             datapaths={datapaths}
             reviewPins={reviewPins}
             onAddPinAt={handleAddPinAt}
+            allowReviewTools={!isWindowTabActive}
             canWrite={canWrite}
             onlyChangedTcl={onlyChangedTcl}
             onOnlyChangedTclChange={setOnlyChangedTcl}
@@ -3080,18 +3060,8 @@ export default function FloorplanReviewPage() {
             onModuleLayersChange={setModuleLayers}
             onToggleModuleLayer={toggleModuleLayer}
             onClearModuleLayers={() => { setModuleLayers([]); setSelectedModule('') }}
-            selectedBistGroup={selectedBistGroup}
-            onSelectBistGroup={handleSelectBistGroup}
             selectedSet={selectedSet}
             overrides={overrides}
-            onOverridesChange={setOverrides}
-            onEnsureSandboxMode={() => { if (tool !== 'sandbox') handleToolChange('sandbox') }}
-            onLoadProposalOverrides={list => {
-              setOverrides(new Map(list.map(ov => [ov.inst_name, ov])))
-              handleToolChange('sandbox')
-            }}
-            onlyChangedTcl={onlyChangedTcl}
-            proposals={detail.proposals}
             metrics={detail.metrics}
             availableUploads={blockUploads}
             selectedUploadId={selectedUploadId}
@@ -3108,8 +3078,6 @@ export default function FloorplanReviewPage() {
             onChecklistVerdictsChange={setChecklistVerdicts}
             reviewPins={reviewPins}
             onReviewPinsChange={setReviewPins}
-            datapaths={datapaths}
-            onDatapathsChange={setDatapaths}
             ahbSramList={ahbSramList}
             onAhbSramListChange={setAhbSramList}
             highlightAhbOnCanvas={highlightAhbOnCanvas}
@@ -3131,7 +3099,6 @@ export default function FloorplanReviewPage() {
             onOpenConfluence={openPublishDialog}
             detailLoadSeq={detailLoadSeq}
             canWrite={canWrite}
-            demo={atlas.demo}
           />
         </div>
       )}
