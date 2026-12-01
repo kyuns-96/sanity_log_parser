@@ -99,7 +99,13 @@ interface FloorplanInspectorProps {
   onHighlightAhbOnCanvasChange?: (on: boolean) => void
   checklistViews?: Record<string, ChecklistViewConfig[]>
   activeChecklistView?: { itemId: string; viewId: string; itemNumber: number; itemTitle: string } | null
-  onSelectChecklistView?: (itemId: string, viewId: string, itemNumber: number, itemTitle: string) => void
+  onSelectChecklistView?: (
+    itemId: string,
+    viewId: string,
+    itemNumber: number,
+    itemTitle: string,
+    opts?: { skipHardMacroSnapshot?: boolean },
+  ) => void
   onAddChecklistView?: (itemId: string, itemNumber: number, itemTitle: string) => void
   onRemoveChecklistView?: (itemId: string, viewId: string) => void
   onUpdateChecklistViewCaption?: (itemId: string, viewId: string, caption: string) => void
@@ -471,14 +477,14 @@ export function FloorplanInspector({
     return Boolean(c && (c.verdict !== 'PENDING' || c.comment.trim()))
   }).length
 
-  function goToChecklistStep(target: number | 'summary') {
+  function goToChecklistStep(target: number | 'summary', opts?: { skipHardMacroSnapshot?: boolean }) {
     setWizardStep(target)
     if (target === 'summary') return
     const item = activeItems[target]
     if (!item || !onSelectChecklistView) return
     const views = checklistViews[item.id] || []
     const viewId = (activeChecklistView?.itemId === item.id ? activeChecklistView.viewId : views[0]?.id) || 'v1'
-    onSelectChecklistView(item.id, viewId, target + 1, item.title)
+    onSelectChecklistView(item.id, viewId, target + 1, item.title, opts)
   }
 
   // Keep wizard step index valid if template changes
@@ -494,7 +500,7 @@ export function FloorplanInspector({
     if (detailLoadSeq === lastHandledDetailLoadSeqRef.current) return
     lastHandledDetailLoadSeqRef.current = detailLoadSeq
     if (tab === 'review' && safeWizardStep !== 'summary' && activeItems[safeWizardStep]) {
-      goToChecklistStep(safeWizardStep)
+      goToChecklistStep(safeWizardStep, { skipHardMacroSnapshot: true })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-apply active checklist view when a new version detail loads
   }, [detailLoadSeq])
