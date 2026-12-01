@@ -3074,6 +3074,10 @@ body.fp-tab-dragging * {
 .fp-ruler-line-blockage { stroke: #dc2626; stroke-linecap: butt; }
 .fp-ruler-tick { stroke: #b45309; }
 .fp-ruler-cut-tick { stroke: #dc2626; }
+.fp-ruler-elbow { fill: none; stroke: #b45309; }
+.fp-ruler-elbow-dot { fill: #d97706; }
+:root[data-theme='dark'] .fp-ruler-elbow { stroke: #f59e0b; }
+:root[data-theme='dark'] .fp-ruler-elbow-dot { fill: #fbbf24; }
 .fp-ruler-pill > rect { fill: #fffbeb; stroke: #d97706; stroke-width: 1.25; }
 .fp-ruler-pill > text { font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; fill: #92400e; }
 .fp-ruler-pill.is-macro > rect { fill: #eef2ff; stroke: #6366f1; }
@@ -3088,6 +3092,7 @@ body.fp-tab-dragging * {
 :root[data-theme='dark'] .fp-ruler-pill.is-macro > text { fill: #c7d2fe; }
 :root[data-theme='dark'] .fp-ruler-pill.is-blockage > rect { fill: #450a0a; stroke: #f87171; }
 :root[data-theme='dark'] .fp-ruler-pill.is-blockage > text { fill: #fecaca; }
+:root[data-theme='dark'] .fp-ruler-pill.is-total > rect { fill: #1e293b; stroke: #f59e0b; }
 
 .fp-ruler-del { cursor: pointer; opacity: 0.72; transition: opacity 0.12s; }
 .fp-ruler-del:hover { opacity: 1; }
