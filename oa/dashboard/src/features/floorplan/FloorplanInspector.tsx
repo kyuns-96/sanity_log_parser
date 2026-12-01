@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
   AHB_CHECKLIST_ITEM_ID,
+  BIST_CHECKLIST_ITEM_ID,
   DEF_TO_ICC2,
   DEFAULT_CTS_CHECKLIST_ITEMS,
   DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
@@ -1460,8 +1461,11 @@ export function FloorplanInspector({
             const v = cur?.verdict || 'PENDING'
             const included = cur?.include_in_export !== false
             const isDataChainItem = item.id === 'chk_data_chain_mem'
+            const isBistItem = item.id === BIST_CHECKLIST_ITEM_ID
             const isAhbItem = item.id === AHB_CHECKLIST_ITEM_ID
-            const itemViews = checklistViews[item.id] || []
+            const maxViewsForItem = isBistItem ? 1 : 6
+            const rawItemViews = checklistViews[item.id] || []
+            const itemViews = isBistItem ? rawItemViews.slice(0, 1) : rawItemViews
             const isActiveCard = activeChecklistView?.itemId === item.id
             const activeViewObj = (isActiveCard ? itemViews.find(vw => vw.id === activeChecklistView?.viewId) : null) || itemViews[0]
             const allMacros = liveSandbox?.effectiveMacros || []
@@ -1675,7 +1679,7 @@ export function FloorplanInspector({
                           </span>
                         )
                       })}
-                      {canWrite && onAddChecklistView && itemViews.length < 6 && (
+                      {canWrite && onAddChecklistView && itemViews.length < maxViewsForItem && (
                         <button
                           type="button"
                           className="fp-view-add-btn"
