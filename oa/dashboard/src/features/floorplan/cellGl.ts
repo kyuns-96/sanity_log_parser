@@ -504,6 +504,7 @@ export class CellPlacementRenderer {
       if (this.progBlur) gl.deleteProgram(this.progBlur)
       if (this.progComposite) gl.deleteProgram(this.progComposite)
       if (this.progCellBorder) gl.deleteProgram(this.progCellBorder)
+      try { gl.getExtension('WEBGL_lose_context')?.loseContext() } catch { /* ignore */ }
     }
     this.gl = null
     this.ctx2d = null

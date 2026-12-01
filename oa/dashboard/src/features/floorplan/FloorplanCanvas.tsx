@@ -119,6 +119,8 @@ export interface CanvasHandle {
   capture: CanvasCaptureFn
   applyViewState: (next: Partial<CanvasViewState>) => void
   getViewState: () => CanvasViewState
+  getStageSize: () => { w: number; h: number }
+  getRulers: () => RulerItem[]
   focusPoint: (xUm: number, yUm: number, minZoom?: number) => void
 }
 
@@ -152,6 +154,10 @@ interface FloorplanCanvasProps {
   onCtsHoverSink?: (sinkIdx: number | null) => void
   bottomDock?: ReactNode
   canvasHandleRef?: MutableRefObject<CanvasHandle | null>
+  /** Offscreen quiet batch-capture mode: locks stage size, uses `captureViewState`, skips interactive chrome & global listeners. */
+  captureStageSize?: { w: number; h: number } | null
+  captureViewState?: CanvasViewState | null
+  initialRulers?: RulerItem[]
   onViewStateChange?: (state: CanvasViewState) => void
   activeChecklistBanner?: ActiveChecklistBanner | null
   onAddActiveChecklistView?: () => void
@@ -415,6 +421,9 @@ function computeShortLabels(paths: string[], sep = '/'): Map<string, string> {
   return out
 }
 
+const EMPTY_OFFSET_MAP: Record<string, [number, number]> = {}
+const EMPTY_RULERS: RulerItem[] = []
+
 export function FloorplanCanvas({
   scene,
   compareScene,
@@ -431,6 +440,9 @@ export function FloorplanCanvas({
   onCtsHoverSink,
   bottomDock = null,
   canvasHandleRef,
+  captureStageSize = null,
+  captureViewState = null,
+  initialRulers,
   onViewStateChange,
   activeChecklistBanner = null,
   onAddActiveChecklistView,
@@ -469,14 +481,20 @@ export function FloorplanCanvas({
   const cellRendererRef = useRef<CellPlacementRenderer | null>(null)
   const ctsGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const ctsRendererRef = useRef<CtsOverlayRenderer | null>(null)
+  const isOffscreenCapture = Boolean(captureStageSize)
   const [cellPackRev, setCellPackRev] = useState(0)
   const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
-  const [cellOpacity, setCellOpacity] = useState(1.0)
-  const [cellBlurStrength, setCellBlurStrength] = useState(1.0)
-  const [cellLabelMode, setCellLabelMode] = useState<CellLabelMode>('auto')
+  const [cellOpacityState, setCellOpacity] = useState(1.0)
+  const [cellBlurStrengthState, setCellBlurStrength] = useState(1.0)
+  const [cellLabelModeState, setCellLabelMode] = useState<CellLabelMode>('auto')
   const [hoveredModule, setHoveredModule] = useState('')
-  const [groupPillOffsets, setGroupPillOffsets] = useState<Record<string, [number, number]>>({})
-  const [groupFlowArcOffsets, setGroupFlowArcOffsets] = useState<Record<string, [number, number]>>({})
+  const [groupPillOffsetsState, setGroupPillOffsets] = useState<Record<string, [number, number]>>({})
+  const [groupFlowArcOffsetsState, setGroupFlowArcOffsets] = useState<Record<string, [number, number]>>({})
+  const cellOpacity = captureViewState ? captureViewState.cellOpacity : cellOpacityState
+  const cellBlurStrength = captureViewState ? captureViewState.cellBlurStrength : cellBlurStrengthState
+  const cellLabelMode = captureViewState ? captureViewState.cellLabelMode : cellLabelModeState
+  const groupPillOffsets = captureViewState ? (captureViewState.groupPillOffsets ?? EMPTY_OFFSET_MAP) : groupPillOffsetsState
+  const groupFlowArcOffsets = captureViewState ? (captureViewState.groupFlowArcOffsets ?? EMPTY_OFFSET_MAP) : groupFlowArcOffsetsState
   const [hoveredFlowSegId, setHoveredFlowSegId] = useState('')
   const [draggingFlowId, setDraggingFlowId] = useState('')
   const flowDragMovedRef = useRef(false)
@@ -491,8 +509,18 @@ export function FloorplanCanvas({
   const readoutRef = useRef<HTMLSpanElement>(null)
   const densityReadoutRef = useRef<HTMLSpanElement>(null)
   const pointerRef = useRef({ x: 0, y: 0 })
-  const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 })
-  const [stageSize, setStageSize] = useState({ w: 1000, h: 640 })
+  const [viewState, setView] = useState({ zoom: 1, panX: 0, panY: 0 })
+  const [stageSizeState, setStageSize] = useState({ w: 1000, h: 640 })
+  const view = useMemo(
+    () => (captureViewState ? { zoom: captureViewState.zoom, panX: captureViewState.panX, panY: captureViewState.panY } : viewState),
+    [captureViewState, viewState],
+  )
+  const stageSize = useMemo(
+    () => (captureStageSize ? { w: Math.max(1, Math.round(captureStageSize.w)), h: Math.max(1, Math.round(captureStageSize.h)) } : stageSizeState),
+    [captureStageSize, stageSizeState],
+  )
+  const stageSizeRef = useRef(stageSize)
+  stageSizeRef.current = stageSize
   const panMetricRef = useRef({ k: 1, w: 1000, h: 640 })
   const arrowPanRef = useRef<{
     keys: Set<ArrowKey>
@@ -542,8 +570,8 @@ export function FloorplanCanvas({
   const [stageHeight, setStageHeight] = useState(560)
   const [hoveredName, setHoveredName] = useState('')
   const [sinkTipPos, setSinkTipPos] = useState<{ x: number; y: number } | null>(null)
-  const [densityMap, setDensityMap] = useState<DensityMapMode>('off')
-  const [layers, setLayers] = useState<Record<LayerKey, boolean>>({
+  const [densityMapState, setDensityMap] = useState<DensityMapMode>('off')
+  const [layersState, setLayers] = useState<Record<LayerKey, boolean>>({
     cellOutline: true,
     density: false,
     halo: true,
@@ -555,6 +583,11 @@ export function FloorplanCanvas({
     reviewPins: true,
     diffOverlay: true,
   })
+  const densityMap: DensityMapMode = captureViewState ? (captureViewState.densityMap ?? 'off') : densityMapState
+  const layers = useMemo(
+    () => (captureViewState ? { ...DEFAULT_CANVAS_LAYERS, ...captureViewState.layers } : layersState),
+    [captureViewState, layersState],
+  )
   const [snapUm, setSnapUm] = useState(5)
   const [channelGapUm, setChannelGapUm] = useState('15')
   const setSelectedSet = onSelectedSetChange
@@ -567,7 +600,9 @@ export function FloorplanCanvas({
 
   // EDA Ruler & Chop state
   const [rulerState, setRulerState] = useState<{ items: RulerItem[]; undo: RulerItem[][] }>({ items: [], undo: [] })
-  const rulers = rulerState.items
+  const rulers = isOffscreenCapture ? (initialRulers ?? EMPTY_RULERS) : rulerState.items
+  const rulersRef = useRef(rulers)
+  rulersRef.current = rulers
   const rulerUndoCount = rulerState.undo.length
   const rulerSeqRef = useRef(1)
   const [rulerSubMode, setRulerSubMode] = useState<'measure' | 'chop'>('measure')
@@ -662,6 +697,7 @@ export function FloorplanCanvas({
   }
 
   useEffect(() => {
+    if (isOffscreenCapture) return
     stopArrowPan()
     if (viewSyncTimerRef.current !== null) {
       window.clearTimeout(viewSyncTimerRef.current)
@@ -699,12 +735,12 @@ export function FloorplanCanvas({
 
   // Sync discrete layer/display edits immediately; debounce high-frequency pan/zoom/drag offsets to avoid full-page re-renders per frame
   useEffect(() => {
-    if (suppressViewSyncRef.current) return
+    if (isOffscreenCapture || suppressViewSyncRef.current) return
     onViewStateChangeRef.current?.(currentViewStateRef.current)
-  }, [layers, densityMap, cellOpacity, cellBlurStrength, cellLabelMode])
+  }, [isOffscreenCapture, layers, densityMap, cellOpacity, cellBlurStrength, cellLabelMode])
 
   useEffect(() => {
-    if (suppressViewSyncRef.current) return
+    if (isOffscreenCapture || suppressViewSyncRef.current) return
     if (viewSyncTimerRef.current !== null) window.clearTimeout(viewSyncTimerRef.current)
     viewSyncTimerRef.current = window.setTimeout(() => {
       viewSyncTimerRef.current = null
@@ -718,7 +754,7 @@ export function FloorplanCanvas({
         viewSyncTimerRef.current = null
       }
     }
-  }, [view.zoom, view.panX, view.panY, groupPillOffsets, groupFlowArcOffsets])
+  }, [isOffscreenCapture, view.zoom, view.panX, view.panY, groupPillOffsets, groupFlowArcOffsets])
 
   useEffect(() => {
     if (hoveredModule && !moduleLayers.some(l => moduleLayerFocusKey(l) === hoveredModule || l.path === hoveredModule)) {
@@ -746,6 +782,7 @@ export function FloorplanCanvas({
   // so screen pixels map linearly to µm (no letterboxing) and overlays can be sized in screen pixels.
   const hasBottomDock = Boolean(bottomDock)
   useLayoutEffect(() => {
+    if (isOffscreenCapture) return
     function measure() {
       const el = stageRef.current
       if (!el) return
@@ -756,9 +793,10 @@ export function FloorplanCanvas({
     measure()
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
-  }, [tool, hasBottomDock])
+  }, [isOffscreenCapture, tool, hasBottomDock])
 
   useEffect(() => {
+    if (isOffscreenCapture) return
     const el = stageRef.current
     if (!el) return
     const ro = new ResizeObserver(entries => {
@@ -767,7 +805,7 @@ export function FloorplanCanvas({
     })
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [isOffscreenCapture])
 
   const dragRef = useRef<DragState | null>(null)
 
@@ -2118,6 +2156,8 @@ export function FloorplanCanvas({
         groupPillOffsets: normalizeOffsetMap(currentViewStateRef.current.groupPillOffsets),
         groupFlowArcOffsets: normalizeOffsetMap(currentViewStateRef.current.groupFlowArcOffsets),
       }),
+      getStageSize: () => ({ w: stageSizeRef.current.w, h: stageSizeRef.current.h }),
+      getRulers: () => rulersRef.current.map(r => ({ ...r })),
       applyViewState: next => {
         stopArrowPan()
         if (viewSyncTimerRef.current !== null) {
@@ -2450,6 +2490,7 @@ export function FloorplanCanvas({
     zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, (e.clientX - rect.left) / Math.max(rect.width, 1), (e.clientY - rect.top) / Math.max(rect.height, 1))
   }
   useEffect(() => {
+    if (isOffscreenCapture) return
     const stage = stageRef.current
     if (!stage) return
     const handler = (e: globalThis.WheelEvent) => {
@@ -2458,7 +2499,7 @@ export function FloorplanCanvas({
     }
     stage.addEventListener('wheel', handler, { passive: false })
     return () => stage.removeEventListener('wheel', handler)
-  }, [])
+  }, [isOffscreenCapture])
 
   function currentSelection(): Set<string> {
     return selectedSet.size ? selectedSet : new Set(selectedInst ? [selectedInst] : [])
@@ -3035,6 +3076,7 @@ export function FloorplanCanvas({
   const stopDragRef = useRef(stopDrag)
   stopDragRef.current = stopDrag
   useEffect(() => {
+    if (isOffscreenCapture) return
     const down = (e: globalThis.KeyboardEvent) => keyRef.current(e, true)
     const up = (e: globalThis.KeyboardEvent) => keyRef.current(e, false)
     const onWindowMouseUp = (e: globalThis.MouseEvent) => {
@@ -3062,7 +3104,7 @@ export function FloorplanCanvas({
       window.removeEventListener('mouseup', onWindowMouseUp)
       window.removeEventListener('blur', blur)
     }
-  }, [])
+  }, [isOffscreenCapture])
 
   function transformSelected(fn: (m: EffectiveMacroBox) => Partial<MacroOverride>) {
     if (!activeTargets.length) return
@@ -3246,7 +3288,9 @@ export function FloorplanCanvas({
   const diePoints = scene.die_polygon.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
 
   return (
-    <div ref={panelRef} className="fp-canvas-panel">
+    <div ref={panelRef} className={isOffscreenCapture ? 'fp-offscreen-panel' : 'fp-canvas-panel'}>
+      {!isOffscreenCapture && (
+        <>
       <div className="fp-canvas-toolbar" role="toolbar" aria-label="도면 도구">
         <div className="fp-seg" role="group" aria-label="도구">
           <button type="button" aria-pressed={tool === 'inspect'} onClick={() => onToolChange('inspect')}>
@@ -3623,14 +3667,16 @@ export function FloorplanCanvas({
           </div>
         </div>
       )}
+        </>
+      )}
 
       <div
         ref={stageRef}
-        className="fp-svg-stage"
-        tabIndex={-1}
-        style={{ height: stageHeight }}
-        onMouseEnter={() => { pointerInsideRef.current = true }}
-        onMouseLeave={() => { pointerInsideRef.current = false }}
+        className={isOffscreenCapture ? 'fp-offscreen-stage' : 'fp-svg-stage'}
+        tabIndex={isOffscreenCapture ? undefined : -1}
+        style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : { height: stageHeight }}
+        onMouseEnter={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = true }}
+        onMouseLeave={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = false }}
       >
         <svg
           ref={svgRef}
@@ -4468,6 +4514,15 @@ export function FloorplanCanvas({
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
         )}
 
+        <canvas
+          ref={ctsGlCanvasRef}
+          className="fp-detail-canvas fp-cts-gl-canvas"
+          style={{ display: ctsPackStore && ctsView?.enabled ? 'block' : 'none' }}
+          aria-hidden="true"
+        />
+
+        {!isOffscreenCapture && (
+          <>
         {cellLabelLayout.items.length > 0 && (
           <div className={`fp-cell-pill-layer${tool !== 'inspect' ? ' is-passthrough' : ''}`}>
             {cellLabelLayout.items.map(item => {
@@ -4619,13 +4674,6 @@ export function FloorplanCanvas({
             ))}
           </svg>
         )}
-
-        <canvas
-          ref={ctsGlCanvasRef}
-          className="fp-detail-canvas fp-cts-gl-canvas"
-          style={{ display: ctsPackStore && ctsView?.enabled ? 'block' : 'none' }}
-          aria-hidden="true"
-        />
 
         {ctsPackStore && ctsView?.enabled && (
           <div className="fp-cts-hud" aria-label="CTS 컬러 범례">
@@ -4918,8 +4966,12 @@ export function FloorplanCanvas({
             )}
           </div>
         )}
+          </>
+        )}
       </div>
 
+      {!isOffscreenCapture && (
+        <>
       {bottomDock}
 
       <div className="fp-statusbar">
@@ -4954,6 +5006,8 @@ export function FloorplanCanvas({
           <span><b>{Math.round(view.zoom * 100)}</b>%</span>
         </div>
       </div>
+        </>
+      )}
     </div>
   )
 }
