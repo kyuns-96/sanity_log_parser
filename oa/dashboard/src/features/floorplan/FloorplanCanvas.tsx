@@ -225,6 +225,8 @@ interface FloorplanCanvasProps {
   datapaths: DatapathFlow[]
   reviewPins: ReviewPin[]
   onAddPinAt: (xUm: number, yUm: number) => void
+  /** False on pure-viewing Window tabs (hides Review Pin & Confluence add-view actions). */
+  allowReviewTools?: boolean
   canWrite: boolean
   onlyChangedTcl: boolean
   onOnlyChangedTclChange: (val: boolean) => void
@@ -680,6 +682,7 @@ export function FloorplanCanvas({
   datapaths,
   reviewPins,
   onAddPinAt,
+  allowReviewTools = true,
   canWrite,
   onlyChangedTcl,
   onOnlyChangedTclChange,
@@ -998,8 +1001,8 @@ export function FloorplanCanvas({
     labels: false,
     pins: true,
     pinLabels: false,
-    datapaths: true,
-    reviewPins: true,
+    datapaths: false,
+    reviewPins: false,
     diffOverlay: true,
   })
   const densityMap: DensityMapMode = captureViewState ? normalizeDensityMapMode(captureViewState.densityMap) : densityMapState
@@ -3646,6 +3649,7 @@ export function FloorplanCanvas({
       return
     }
     if (tool === 'pin') {
+      if (!allowReviewTools || !canWrite) return
       const [ux, uy] = clientToUm(e.clientX, e.clientY)
       onAddPinAt(Number(ux.toFixed(1)), Number(uy.toFixed(1)))
       return
@@ -4329,7 +4333,10 @@ export function FloorplanCanvas({
     hovered && ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
     (ahbHighlightInsts.has(hovered.inst_name) || ahbHighlightInsts.has(hovered.inst_name.split('/').pop() || hovered.inst_name)),
   )
-  const layerItems = compareScene ? [...LAYER_ITEMS, { key: 'diffOverlay' as const, label: `이전 버전 윤곽 (${compareScene.fp_ver})` }] : LAYER_ITEMS
+  const baseLayerItems = allowReviewTools
+    ? LAYER_ITEMS
+    : LAYER_ITEMS.filter(item => item.key !== 'reviewPins' && item.key !== 'datapaths')
+  const layerItems = compareScene ? [...baseLayerItems, { key: 'diffOverlay' as const, label: `이전 버전 윤곽 (${compareScene.fp_ver})` }] : baseLayerItems
   const layersOn = layerItems.filter(item => layers[item.key]).length
   const hasWarnings = sandbox.outOfBounds.size > 0 || sandbox.overlapping.size > 0
   const modLegendKind: 'instance' | 'bist' | null =
@@ -4574,7 +4581,7 @@ export function FloorplanCanvas({
             <Ruler size={14} aria-hidden="true" />자
             {rulers.length > 0 && <span className="fp-menu-count">{rulers.length}</span>}
           </button>
-          {canWrite && (
+          {canWrite && allowReviewTools && (
             <button type="button" aria-pressed={tool === 'pin'} onClick={() => onToolChange('pin')}>
               <MapPin size={14} aria-hidden="true" />리뷰 핀
             </button>
@@ -4730,7 +4737,7 @@ export function FloorplanCanvas({
             )}
           </div>
         ) : (
-          canWrite && onAddCustomView && (
+          canWrite && allowReviewTools && onAddCustomView && (
             <button
               type="button"
               className="fp-toolbar-add-view-btn"
@@ -5538,7 +5545,7 @@ export function FloorplanCanvas({
           })}
 
           {/* Data-path flows (dimmed subtly when live Group Data Chain arrows are active) */}
-          {!ctsActive && layers.datapaths && datapaths.map(dp => {
+          {!ctsActive && allowReviewTools && layers.datapaths && datapaths.map(dp => {
             const color = dp.color || 'var(--fp-changed)'
             const pts = dp.waypoints
             const last = pts[pts.length - 1]
@@ -5569,8 +5576,8 @@ export function FloorplanCanvas({
             )
           })}
 
-          {/* Review pins (hidden in clean CTS mode) */}
-          {!ctsActive && layers.reviewPins && reviewPins.map(pin => (
+          {/* Review pins (hidden in clean CTS mode and pure-viewing Window tabs) */}
+          {!ctsActive && allowReviewTools && layers.reviewPins && reviewPins.map(pin => (
             <g key={pin.id} pointerEvents="none" transform={screen(pin.x, -pin.y)} className={`fp-review-pin sev-${pin.resolved ? 'resolved' : pin.severity.toLowerCase()}`}>
               <path d="M0 0C-1.6-4.2-9-8.6-9-16.5A9 9 0 1 1 9-16.5C9-8.6 1.6-4.2 0 0Z" />
               <text x={0} y={-12.8} textAnchor="middle">{pin.number}</text>
