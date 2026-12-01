@@ -108,6 +108,10 @@
 .fp-layer-swatch .sw-b1 { fill: #2563eb33; stroke: #2563eb; }
 .fp-layer-swatch .sw-b2 { fill: #dc262633; stroke: #dc2626; }
 .fp-layer-swatch .sw-line { stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.fp-layer-swatch .sw-pin-box { fill: var(--fp-die, var(--surface)); stroke: var(--fp-pin-in, #2f8a5f); stroke-width: 1.3; }
+.fp-layer-swatch .sw-pin-glyph { fill: none; stroke: var(--fp-pin-in, #2f8a5f); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+:root[data-theme='dark'] .fp-layer-swatch .sw-pin-box,
+:root[data-theme='dark'] .fp-layer-swatch .sw-pin-glyph { stroke: var(--fp-pin-in, #6fcf9f); }
 
 /* Cell Density Map mini swatch, toolbar chip & floating colorbar HUD */
 .fp-density-mini-grad { flex: none; width: 16px; height: 10px; border-radius: 3px; border: 1px solid rgb(15 23 42 / 18%); }
@@ -226,9 +230,12 @@
 .fp-preset-x { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; }
 .fp-preset-x:hover { background: var(--surface); color: var(--ink); }
 
-.fp-io-pin polygon { fill: var(--fp-pin-io); }
-.fp-io-pin.dir-input polygon { fill: var(--fp-pin-in); }
-.fp-io-pin.dir-output polygon { fill: var(--fp-pin-out); }
+.fp-io-pin { color: var(--fp-pin-io); }
+.fp-io-pin.dir-input { color: var(--fp-pin-in); }
+.fp-io-pin.dir-output { color: var(--fp-pin-out); }
+.fp-io-pin .fp-pin-box { fill: var(--fp-die); stroke: currentColor; stroke-width: 1.3; }
+.fp-io-pin .fp-pin-glyph { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.fp-io-pin.dir-inout .fp-pin-glyph { stroke-width: 1.15; }
 .fp-pin-label { font-family: var(--font-mono); font-size: var(--text-micro); fill: var(--text-secondary); }
 .fp-waypoint { fill: var(--fp-die); stroke-width: 1.75; }
 .fp-waypoint-label { font-family: var(--font-mono); font-size: var(--text-micro); fill: var(--text-secondary); }

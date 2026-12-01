@@ -207,13 +207,34 @@ def render_scene_svg(
         b_parts.append("</g>")
         parts.append("".join(b_parts))
 
-    # IO Pins
+    # IO Pins (Fusion Compiler square [I]/[O]/[IO]/[F] markers)
     if scene.pins:
-        pr = max(w, h) * 0.0045
+        pin_scale = max(vb_w, vb_h) / 1600.0
         p_parts = ['<g data-layer="pins">']
         for p in scene.pins[:1200]:
-            pcol = "#16a34a" if p.direction == "INPUT" else ("#ea580c" if p.direction == "OUTPUT" else "#64748b")
-            p_parts.append(f'<circle cx="{p.x:.2f}" cy="{sy(p.y):.2f}" r="{pr:.2f}" fill="{pcol}"/>')
+            d_up = str(p.direction or "").strip().upper()
+            if d_up in ("INPUT", "IN"):
+                pcol = "#16a34a"
+                glyph_d = "M-2-3.2H2M0-3.2V3.2M-2 3.2H2"
+                glyph_sw = "1.4"
+            elif d_up in ("OUTPUT", "OUT"):
+                pcol = "#ea580c"
+                glyph_d = "M-2.35-1.2A2.35 2 0 0 1 2.35-1.2V1.2A2.35 2 0 0 1-2.35 1.2Z"
+                glyph_sw = "1.4"
+            elif d_up == "FEEDTHRU":
+                pcol = "#64748b"
+                glyph_d = "M2.1-3.2H-2V3.2M-2 0H1.4"
+                glyph_sw = "1.4"
+            else:
+                pcol = "#64748b"
+                glyph_d = "M-4.05-2.9H-2.25M-3.15-2.9V2.9M-4.05 2.9H-2.25M-0.15-1A2.05 1.9 0 0 1 3.95-1V1A2.05 1.9 0 0 1-0.15 1Z"
+                glyph_sw = "1.15"
+            p_parts.append(
+                f'<g transform="translate({p.x:.2f} {sy(p.y):.2f}) scale({pin_scale:.4f})">'
+                f'<rect x="-6.5" y="-6.5" width="13" height="13" rx="1.25" fill="#ffffff" stroke="{pcol}" stroke-width="1.3"/>'
+                f'<path d="{glyph_d}" fill="none" stroke="{pcol}" stroke-width="{glyph_sw}" stroke-linecap="round" stroke-linejoin="round"/>'
+                f'</g>'
+            )
         p_parts.append("</g>")
         parts.append("".join(p_parts))
 
