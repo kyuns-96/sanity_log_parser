@@ -234,7 +234,7 @@ class CtsPackIndex(BaseModel):
     format_version: Literal[1] = CTS_PACK_FORMAT_VERSION
     pack_id: str = Field(min_length=1, max_length=80)
     fp_ver: str = Field(min_length=1, max_length=120)
-    design_stage: str | None = Field(default=None, max_length=32)
+    design_stage: str | None = Field(default=None, max_length=100)
     design_name: str = Field(min_length=1, max_length=256)
     source_tool: Literal["icc2", "fc", "innovus", "def", "mixed"] = "def"
     routing_mode: Literal["full", "trunk", "none"] = "full"

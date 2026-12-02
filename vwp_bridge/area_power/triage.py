@@ -17,7 +17,7 @@ from common.area_power.jsonutil import digest
 from common.area_power.tracking import match_approved_expectations
 from common.area_power.triage import (BATCH_SIZE, PROMPT_VERSION, Thresholds, batch_request, build_card, select_items,
                                       side_context, validate_batch)
-from common.design_steps import DESIGN_STEP_ORDER, try_normalize_design_step
+from common.design_steps import catalog_series_key, design_stages_match, design_step_order, normalize_eco_stage
 from common.sanity_common import ReviewError
 from .ai_runtime import (
     ACTOR,
@@ -73,27 +73,59 @@ def _side_physical_steps(db, conn, upload: dict | None) -> dict | None:
         latest=True,
         limit=200,
     )
+    active_rows = [r for r in rows if r.get('state') == 'active']
     target_vid = str(upload['version_id'])
+    direct_rows = [r for r in active_rows if str(r.get('version_id') or '') == target_vid]
+    meta = ((upload.get('input_contract') or {}).get('metadata') or {})
+    raw_stage = meta.get('design_stage')
+    raw_eco = meta.get('eco_num')
+
+    series = None
+    if direct_rows:
+        dp = direct_rows[0].get('payload') or {}
+        series = catalog_series_key(
+            net_ver=dp.get('net_ver') or dp.get('linked_net_ver'),
+            revision=dp.get('revision') or dp.get('linked_revision'),
+            layout=dp.get('layout') or dp.get('linked_layout'),
+        )
+
+    # Prefer legacy multi-step isolation if target_vid has multiple fp_version rows; else gather full (net_ver, revision, layout) eco_num series.
+    if len(direct_rows) > 1 or series is None:
+        candidate_rows = direct_rows
+    else:
+        candidate_rows = [
+            r for r in active_rows
+            if catalog_series_key(
+                net_ver=(r.get('payload') or {}).get('net_ver') or (r.get('payload') or {}).get('linked_net_ver'),
+                revision=(r.get('payload') or {}).get('revision') or (r.get('payload') or {}).get('linked_revision'),
+                layout=(r.get('payload') or {}).get('layout') or (r.get('payload') or {}).get('linked_layout'),
+            ) == series
+        ]
+
     by_step: dict[str, dict] = {}
-    for row in rows:
-        if row.get('state') != 'active':
-            continue
-        if str(row.get('version_id') or '') != target_vid:
-            continue
+    matched_entry: dict | None = None
+    for row in candidate_rows:
         payload = row.get('payload') or {}
-        step = try_normalize_design_step(payload.get('design_stage') or payload.get('step'))
-        if not step or step in by_step:
+        stage = normalize_eco_stage(
+            payload.get('design_stage') or payload.get('step') or payload.get('eco_num') or payload.get('linked_eco_num')
+        )
+        if not stage:
             continue
         raw_kpi = payload.get('step_kpi')
         if not isinstance(raw_kpi, dict) or not raw_kpi:
             continue
-        by_step[step] = _compact_step_kpi(step, raw_kpi)
+        compact = _compact_step_kpi(stage, raw_kpi)
+        if stage not in by_step:
+            by_step[stage] = compact
+        if str(row.get('version_id') or '') == target_vid:
+            if matched_entry is None or (raw_stage and design_stages_match(raw_stage, stage)):
+                matched_entry = compact
+
     if not by_step:
         return None
-    ordered = [by_step[st] for st in sorted(by_step, key=lambda s: DESIGN_STEP_ORDER.get(s, 99))]
-    raw_stage = ((upload.get('input_contract') or {}).get('metadata') or {}).get('design_stage')
-    upload_step = try_normalize_design_step(raw_stage)
-    matched = by_step.get(upload_step) if upload_step else None
+    ordered = [by_step[st] for st in sorted(by_step, key=design_step_order)]
+    upload_step = normalize_eco_stage(raw_eco or raw_stage)
+    matched = matched_entry or (by_step.get(upload_step) if upload_step else None)
     out: dict = {'steps': ordered}
     if upload_step:
         out['upload_step'] = upload_step
@@ -103,7 +135,7 @@ def _side_physical_steps(db, conn, upload: dict | None) -> dict | None:
 
 
 def _load_physical_step_context(db, view) -> dict | None:
-    """Attach compact per-step physical PnR KPIs (syn..chip_finish) for current/baseline when present."""
+    """Attach compact per-stage physical PnR/ECO KPIs (syn..chip_finish, eco00..eco99) for current/baseline when present."""
     try:
         with db.connect() as conn:
             cur = _side_physical_steps(db, conn, getattr(view, 'cu', None))

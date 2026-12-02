@@ -70,18 +70,31 @@ Synopsys **ICC2 / Fusion Compiler** 및 Cadence **Innovus (CCOpt)** 런 디렉�
   }
   ```
 
-## 4. CLI 실행 예시 (통합 `NET_VER + Revision + layout + eco_num` + 7단계 물리 PnR `--step`)
+## 4. CLI 실행 예시 (통합 `NET_VER + Revision + layout + eco_num` 단일 축)
 
-별도의 `--fp-ver` 체계를 사용하지 않고, Area/Power · Sanity와 동일한 Design Atlas 카탈로그 버전(`--net-ver`, `--revision`, `--layout`, `--eco-num`) 및 표준 7개 물리 PnR `--step`(`syn`, `place`, `cts`, `psyn`, `route`, `route_opt`, `chip_finish`)으로 수집합니다.
-사내 어댑터(`FloorplanMacroClassifier.prepare`, `FloorplanCellClassifier.prepare`, `FloorplanCtsExtractor.prepare/extract`, `extract_bist_groups`)에는 기존 `fp_ver`(자동 생성된 `<version>@<step>` 라벨)과 함께 선택적 키워드 인자 `design_stage`, `net_ver`, `revision`, `layout`, `eco_num`가 하위 호환 방식으로 전달됩니다.
+별도의 `--fp-ver` · `--step` 체계를 사용하지 않고, Area/Power · Sanity와 완전히 동일한 Design Atlas 카탈로그 버전(`--net-ver`, `--revision`, `--layout`, `--eco-num`)으로 수집합니다.
+`--eco-num`에 물리 PnR 단계(`syn`, `place`, `cts`, `psyn`, `route`, `route_opt`, `chip_finish`)와 `chip_finish` 이후 ECO(`eco00`~`eco99` 및 기타 사내 `eco_num`)를 그대로 지정하면, Floorplan Review 화면에서 같은 `NET_VER · Revision · layout` 아래에 `SYN → … → CHIP_FINISH → ECO01 → …` 순으로 자동 정렬·연결됩니다.
+사내 어댑터(`FloorplanMacroClassifier.prepare`, `FloorplanCellClassifier.prepare`, `FloorplanCtsExtractor.prepare/extract`, `extract_bist_groups`)에는 기존 `fp_ver`(`<net_ver>/<revision>/<layout>/<eco_num>`)과 함께 선택적 키워드 인자 `design_stage`(`eco_num` 정규화 값), `net_ver`, `revision`, `layout`, `eco_num`가 하위 호환 방식으로 전달됩니다.
 
 ```bash
+# 예 1) PnR 단계 (cts)
 python -m vwp.floorplan \
   --project ProjA --block GPU_SHADER \
-  --net-ver NET_04 --revision rev2 --layout POST --eco-num ECO_01 --register-version \
-  --step cts --tool fc \
+  --net-ver NET_04 --revision rev2 --layout POST --eco-num cts --register-version \
+  --tool fc \
   --scope-kind subblock \
   --def ./pnr/cts/GPU_SHADER.def.gz \
+  --lef ./lef/tech.lef ./lef/sram_macros.lef \
+  --use-corporate-classifier --use-corporate-cell-classifier --use-corporate-cts-extractor --use-corporate-bist \
+  --url https://vwp-bridge.internal:8081
+
+# 예 2) chip_finish 이후 ECO (eco01)
+python -m vwp.floorplan \
+  --project ProjA --block GPU_SHADER \
+  --net-ver NET_04 --revision rev2 --layout POST --eco-num eco01 --previous-eco-num chip_finish --register-version \
+  --tool fc \
+  --scope-kind subblock \
+  --def ./pnr/eco01/GPU_SHADER.def.gz \
   --lef ./lef/tech.lef ./lef/sram_macros.lef \
   --use-corporate-classifier --use-corporate-cell-classifier --use-corporate-cts-extractor --use-corporate-bist \
   --url https://vwp-bridge.internal:8081

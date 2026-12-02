@@ -1,10 +1,12 @@
-"""VWP-bridge physical design step ingestion into di_design_artifact + di_area_power_tracking_record.
+"""VWP-bridge Floorplan ingestion into di_design_artifact + di_area_power_tracking_record.
 
 Unified version identity:
-- Uses the exact same Design Atlas catalog identity (`NET_VER + Revision + layout + eco_num`) as Sanity & Area/Power.
-- Stores each canonical physical PnR step (`syn`, `place`, `cts`, `psyn`, `route`, `route_opt`, `chip_finish`)
-  under `di_design_artifact.version_id = <WS_VERSION key>` and `di_design_artifact.design_stage = <step>`,
-  with an independent tracking record per `(project, block, version, step)` for per-step reviews/proposals.
+- Uses the exact same Design Atlas catalog identity (`NET_VER + Revision + layout + eco_num`) as Sanity & Area/Power,
+  with NO separate `step` axis: `eco_num` directly identifies both PnR stages (`syn`, `place`, `cts`, `psyn`, `route`,
+  `route_opt`, `chip_finish`) and post-`chip_finish` ECOs (`eco00`..`eco99` or any company `eco_num`).
+- Stores each catalog version's Floorplan snapshot under `di_design_artifact.version_id = <WS_VERSION key>`,
+  `eco_num = <eco_num>`, `design_stage = normalize_eco_stage(eco_num)` with an independent tracking record per
+  `(project, block, version)`.
 - Strictly blocks raw DEF/LEF files and persists only validated SVG/image/anonymized-pack artifacts + Scene metadata.
 """
 from __future__ import annotations
@@ -22,12 +24,11 @@ from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest, dumps
 from common.design_steps import (
     compute_scene_step_kpi,
+    design_stages_match,
+    format_catalog_fp_ver,
     format_version_label,
-    format_version_step_label,
     is_vector_master_view_name,
-    normalize_design_step,
-    scoped_view_name,
-    try_normalize_design_step,
+    normalize_eco_stage,
 )
 from common.floorplan import (
     ARTIFACT_TYPE_INDEX,
@@ -62,7 +63,7 @@ ALLOWED_MIMES = ("image/svg+xml", "image/png", "image/webp", "image/jpeg", "appl
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 
 
-class _VersionStepBase(BaseModel):
+class _VersionScopeBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project: str = Field(min_length=1, max_length=200)
     block: str = Field(min_length=1, max_length=200)
@@ -72,13 +73,7 @@ class _VersionStepBase(BaseModel):
     layout: Literal["PRE", "POST"] | None = None
     eco_num: str | None = Field(default=None, max_length=100)
     source_namespace: str | None = Field(default=None, max_length=1000)
-    step: str = Field(min_length=1, max_length=64)
     tool_name: str | None = Field(default=None, max_length=64)
-
-    @field_validator("step")
-    @classmethod
-    def _clean_step(cls, value: str) -> str:
-        return normalize_design_step(value)
 
     @field_validator("tool_name")
     @classmethod
@@ -93,13 +88,13 @@ class _VersionStepBase(BaseModel):
         return cleaned
 
     @model_validator(mode="after")
-    def _validate_version_selector(self) -> "_VersionStepBase":
+    def _validate_version_selector(self) -> "_VersionScopeBase":
         if not (self.version and self.version.strip()) and not (self.net_ver and self.net_ver.strip()):
-            raise ValueError("Provide --net-ver (with --revision) or --version to identify the target catalog version.")
+            raise ValueError("Provide --net-ver (with --revision and --eco-num) or --version to identify the target catalog version.")
         return self
 
 
-class FloorplanIngestInput(_VersionStepBase):
+class FloorplanIngestInput(_VersionScopeBase):
     scope_kind: Literal["top", "subblock"] = "subblock"
     title: str = Field(default="", max_length=240)
     register_version: bool = False
@@ -134,7 +129,7 @@ class FloorplanIngestInput(_VersionStepBase):
         return self
 
 
-class FloorplanAttachmentInput(_VersionStepBase):
+class FloorplanAttachmentInput(_VersionScopeBase):
     artifact_kind: str = Field(default="screenshot")
     view_name: str = Field(min_length=1, max_length=120)
     mime_type: str = Field(default="image/png")
@@ -142,7 +137,7 @@ class FloorplanAttachmentInput(_VersionStepBase):
     caption: str = Field(default="", max_length=1000)
 
 
-class FloorplanCellPackInput(_VersionStepBase):
+class FloorplanCellPackInput(_VersionScopeBase):
     pack_id: str = Field(min_length=1, max_length=80)
     artifact_type: Literal["part", "index"]
     part_no: int | None = Field(default=None, ge=0, le=65_535)
@@ -156,7 +151,7 @@ def is_cell_pack_enabled() -> bool:
     return raw not in ("0", "false", "off", "no", "disabled")
 
 
-class FloorplanCtsPackInput(_VersionStepBase):
+class FloorplanCtsPackInput(_VersionScopeBase):
     pack_id: str = Field(min_length=1, max_length=80)
     artifact_type: Literal["part", "index"]
     part_no: int | None = Field(default=None, ge=0, le=65_535)
@@ -170,16 +165,17 @@ def is_cts_pack_enabled() -> bool:
     return raw not in ("0", "false", "off", "no", "disabled")
 
 
-def _match_step_area_upload(uploads: list[dict[str, Any]], step: str) -> UUID | None:
-    """Prefer the newest ready Area/Power upload whose design_stage normalizes to `step`, else newest upload."""
+def _match_stage_area_upload(uploads: list[dict[str, Any]], stage: str | None) -> UUID | None:
+    """Prefer the newest ready Area/Power upload whose design_stage matches `stage` (eco_num), else newest upload."""
     if not uploads:
         return None
-    for row in uploads:
-        contract = row.get("input_contract") or {}
-        meta = contract.get("metadata") if isinstance(contract, dict) else None
-        raw_stage = meta.get("design_stage") if isinstance(meta, dict) else None
-        if try_normalize_design_step(raw_stage) == step:
-            return row["id"]
+    if stage:
+        for row in uploads:
+            contract = row.get("input_contract") or {}
+            meta = contract.get("metadata") if isinstance(contract, dict) else None
+            raw_stage = meta.get("design_stage") if isinstance(meta, dict) else None
+            if raw_stage and design_stages_match(raw_stage, stage):
+                return row["id"]
     return uploads[0]["id"]
 
 
@@ -188,7 +184,6 @@ def resolve_floorplan_scope(
     *,
     project: str,
     block: str,
-    step: str,
     version: str | None = None,
     net_ver: str | None = None,
     revision: str | None = None,
@@ -204,8 +199,7 @@ def resolve_floorplan_scope(
     previous_source_namespace: str | None = None,
     host_db_factory: Any = None,
 ) -> dict[str, Any]:
-    """Resolve (or register) the Design Atlas catalog version and match the best Area/Power upload for `step`."""
-    canon_step = normalize_design_step(step)
+    """Resolve (or register) the Design Atlas catalog version and match the best Area/Power upload."""
     if register:
         cat = register_version(
             db,
@@ -248,6 +242,8 @@ def resolve_floorplan_scope(
     native_project_id = str(proj_meta.get("native_id") or area_project_id)
     native_block_id = str(blk_meta.get("native_id") or area_block_id)
     native_version_id = str(ver_meta.get("native_id") or area_version_id)
+    resolved_eco_num = ver_meta.get("eco_num") or eco_num
+    stage_key = normalize_eco_stage(resolved_eco_num)
 
     area_upload_id: UUID | None = None
     with db.connect() as conn:
@@ -259,7 +255,7 @@ def resolve_floorplan_scope(
             state="ready",
             limit=50,
         )
-        area_upload_id = _match_step_area_upload(ups, canon_step)
+        area_upload_id = _match_stage_area_upload(ups, stage_key)
 
     return {
         "native_project_id": native_project_id,
@@ -272,15 +268,15 @@ def resolve_floorplan_scope(
         "net_ver": ver_meta.get("net_ver") or net_ver,
         "revision": ver_meta.get("revision") or revision,
         "layout": ver_meta.get("layout") or layout,
-        "eco_num": ver_meta.get("eco_num") or eco_num,
+        "eco_num": resolved_eco_num,
         "source_namespace": ver_meta.get("source_namespace") or source_namespace,
         "previous_area_version_id": ver_meta.get("previous_version_id"),
-        "step": canon_step,
+        "stage": stage_key,
     }
 
 
-def _step_record_dedupe_key(area_project_id: UUID, area_block_id: UUID, area_version_id: UUID, step: str) -> str:
-    return digest(["fp_step", str(area_project_id), str(area_block_id), str(area_version_id), normalize_design_step(step)])
+def _version_record_dedupe_key(area_project_id: UUID, area_block_id: UUID, area_version_id: UUID) -> bytes:
+    return digest(["fp_ver_scope", str(area_project_id), str(area_block_id), str(area_version_id)])
 
 
 def insert_design_artifact_row(
@@ -426,7 +422,6 @@ def ingest_floorplan(
         db,
         project=body.project,
         block=body.block,
-        step=body.step,
         version=body.version,
         net_ver=body.net_ver,
         revision=body.revision,
@@ -441,32 +436,31 @@ def ingest_floorplan(
         previous_eco_num=body.previous_eco_num,
         previous_source_namespace=body.previous_source_namespace,
     )
-    step = scope["step"]
+    stage = scope["stage"]
     version_label = format_version_label(
         net_ver=scope["net_ver"],
         revision=scope["revision"],
         layout=scope["layout"],
         eco_num=scope["eco_num"],
     )
-    version_step_label = format_version_step_label(
+    fp_ver_tag = format_catalog_fp_ver(
         net_ver=scope["net_ver"],
         revision=scope["revision"],
         layout=scope["layout"],
         eco_num=scope["eco_num"],
-        step=step,
     )
-    master_view_name = scoped_view_name(step, "vector_master")
+    master_view_name = "vector_master"
 
     thumb_png = render_scene_png(body.scene, mode="overview", max_dim=360)
     if len(thumb_png) > 262144:
         thumb_png = None  # type: ignore[assignment]
 
     artifact_id = uuid4()
-    fp_key = _step_record_dedupe_key(scope["area_project_id"], scope["area_block_id"], scope["area_version_id"], step)
+    fp_key = _version_record_dedupe_key(scope["area_project_id"], scope["area_block_id"], scope["area_version_id"])
     scene_payload = body.scene.model_dump(mode="python")
     scene_payload.update(
-        fp_ver=version_step_label,
-        design_stage=step,
+        fp_ver=fp_ver_tag,
+        design_stage=stage,
         tool_name=body.tool_name,
         net_ver=scope["net_ver"],
         revision=scope["revision"],
@@ -482,9 +476,9 @@ def ingest_floorplan(
             artifact_id=artifact_id,
             project_id=scope["native_project_id"],
             block_id=scope["native_block_id"],
-            fp_ver=version_step_label,
+            fp_ver=fp_ver_tag,
             version_id=scope["native_version_id"],
-            design_stage=step,
+            design_stage=stage,
             tool_name=body.tool_name,
             net_ver=scope["net_ver"],
             revision=scope["revision"],
@@ -496,7 +490,7 @@ def ingest_floorplan(
             area_upload_id=scope["area_upload_id"],
             artifact_kind="floorplan",
             view_name=master_view_name,
-            title=body.title or f"{body.scene.design_name} ({version_label} · {step.upper()})",
+            title=body.title or f"{body.scene.design_name} ({version_label or fp_ver_tag})",
             caption="",
             metadata=scene_payload,
             original_filename=filename,
@@ -512,13 +506,13 @@ def ingest_floorplan(
         existing_cts = (existing_fp["payload"] or {}).get("cts_pack") if (existing_fp and art["deduplicated"]) else None
         step_kpi = compute_scene_step_kpi(scene_payload, cell_pack=existing_cp, cts_pack=existing_cts)
         rec_payload = {
-            "fp_ver": version_step_label,
+            "fp_ver": fp_ver_tag,
             "prev_fp_ver": None,
-            "step": step,
-            "design_stage": step,
+            "step": stage,
+            "design_stage": stage,
             "tool_name": body.tool_name,
             "scope_kind": body.scope_kind,
-            "title": body.title or f"{body.scene.design_name} · {version_label} · {step.upper()}",
+            "title": body.title or f"{body.scene.design_name} · {version_label or fp_ver_tag}",
             "design_name": body.scene.design_name,
             "native_project_id": scope["native_project_id"],
             "native_block_id": scope["native_block_id"],
@@ -571,8 +565,8 @@ def ingest_floorplan(
         "revision": scope["revision"],
         "layout": scope["layout"],
         "eco_num": scope["eco_num"],
-        "step": step,
-        "fp_ver": version_step_label,
+        "stage": stage,
+        "fp_ver": fp_ver_tag,
         "artifact_id": art["id"],
         "deduplicated": art["deduplicated"],
         "linked_area_upload_id": scope["area_upload_id"],
@@ -600,7 +594,6 @@ def ingest_floorplan_attachment(
         db,
         project=body.project,
         block=body.block,
-        step=body.step,
         version=body.version,
         net_ver=body.net_ver,
         revision=body.revision,
@@ -608,15 +601,14 @@ def ingest_floorplan_attachment(
         eco_num=body.eco_num,
         source_namespace=body.source_namespace,
     )
-    step = scope["step"]
-    version_step_label = format_version_step_label(
+    stage = scope["stage"]
+    fp_ver_tag = format_catalog_fp_ver(
         net_ver=scope["net_ver"],
         revision=scope["revision"],
         layout=scope["layout"],
         eco_num=scope["eco_num"],
-        step=step,
     )
-    stored_view_name = scoped_view_name(step, body.view_name)
+    stored_view_name = body.view_name.strip()
     artifact_id = uuid4()
     with db.connect() as conn:
         art = insert_design_artifact_row(
@@ -625,9 +617,9 @@ def ingest_floorplan_attachment(
             artifact_id=artifact_id,
             project_id=scope["native_project_id"],
             block_id=scope["native_block_id"],
-            fp_ver=version_step_label,
+            fp_ver=fp_ver_tag,
             version_id=scope["native_version_id"],
-            design_stage=step,
+            design_stage=stage,
             tool_name=body.tool_name,
             net_ver=scope["net_ver"],
             revision=scope["revision"],
@@ -642,8 +634,8 @@ def ingest_floorplan_attachment(
             title=body.title or body.view_name,
             caption=body.caption,
             metadata={
-                "fp_ver": version_step_label,
-                "design_stage": step,
+                "fp_ver": fp_ver_tag,
+                "design_stage": stage,
                 "logical_view_name": body.view_name,
             },
             original_filename=filename,
@@ -657,8 +649,9 @@ def ingest_floorplan_attachment(
     return {
         "artifact_id": art["id"],
         "version_id": scope["area_version_id"],
-        "step": step,
-        "fp_ver": version_step_label,
+        "eco_num": scope["eco_num"],
+        "stage": stage,
+        "fp_ver": fp_ver_tag,
         "view_name": body.view_name,
         "deduplicated": art["deduplicated"],
     }
@@ -689,7 +682,6 @@ def ingest_floorplan_cell_pack(
         db,
         project=body.project,
         block=body.block,
-        step=body.step,
         version=body.version,
         net_ver=body.net_ver,
         revision=body.revision,
@@ -697,37 +689,37 @@ def ingest_floorplan_cell_pack(
         eco_num=body.eco_num,
         source_namespace=body.source_namespace,
     )
-    step = scope["step"]
-    version_step_label = format_version_step_label(
+    stage = scope["stage"]
+    stage_db = stage or ""
+    fp_ver_tag = format_catalog_fp_ver(
         net_ver=scope["net_ver"],
         revision=scope["revision"],
         layout=scope["layout"],
         eco_num=scope["eco_num"],
-        step=step,
     )
 
     parsed_index = None
     if body.artifact_type == "part":
         if body.part_no is None or body.part_no >= body.part_count:
             raise DomainError("Valid part_no (< part_count) is required for cell pack part uploads.", code="invalid_metadata", status_code=422)
-        view_name = scoped_view_name(step, f"cell_pack:{body.pack_id}:part:{body.part_no:04d}")
+        view_name = f"cell_pack:{body.pack_id}:part:{body.part_no:04d}"
     else:
         parsed_index = decode_index_artifact(raw_bytes)
         if parsed_index.pack_id != body.pack_id:
             raise DomainError("Cell pack index pack_id does not match metadata.", code="invalid_cell_pack", status_code=422)
-        if parsed_index.fp_ver != version_step_label:
-            raise DomainError("Cell pack index version/step label does not match resolved catalog version.", code="invalid_cell_pack", status_code=422)
-        if parsed_index.design_stage != step:
-            raise DomainError("Cell pack index design_stage does not match metadata step.", code="invalid_cell_pack", status_code=422)
+        if parsed_index.fp_ver != fp_ver_tag:
+            raise DomainError("Cell pack index version label does not match resolved catalog version.", code="invalid_cell_pack", status_code=422)
+        if (parsed_index.design_stage or "") != stage_db:
+            raise DomainError("Cell pack index design_stage does not match resolved eco_num stage.", code="invalid_cell_pack", status_code=422)
         if len(parsed_index.parts) != body.part_count:
             raise DomainError("Cell pack index part count does not match metadata.", code="invalid_cell_pack", status_code=422)
-        view_name = scoped_view_name(step, f"cell_pack:{body.pack_id}:index")
+        view_name = f"cell_pack:{body.pack_id}:index"
 
-    fp_key = _step_record_dedupe_key(scope["area_project_id"], scope["area_block_id"], scope["area_version_id"], step)
+    fp_key = _version_record_dedupe_key(scope["area_project_id"], scope["area_block_id"], scope["area_version_id"])
     version_tag = scope["native_version_id"]
     art_meta = {
-        "fp_ver": version_step_label,
-        "design_stage": step,
+        "fp_ver": fp_ver_tag,
+        "design_stage": stage,
         "pack_id": body.pack_id,
         "artifact_type": body.artifact_type,
         "part_no": body.part_no,
@@ -741,7 +733,7 @@ def ingest_floorplan_cell_pack(
         existing_fp = existing_dedupe(db, conn, "fp_version", fp_key, lock=True)
         if existing_fp is None:
             raise DomainError(
-                "Master scene for this version and step must be uploaded before cell pack artifacts.",
+                "Master scene for this catalog version must be uploaded before cell pack artifacts.",
                 code="fp_version_not_found",
                 status_code=409,
             )
@@ -762,7 +754,7 @@ def ingest_floorplan_cell_pack(
                         "AND COALESCE(design_stage,'')=%s AND artifact_kind='placement' AND state='active' "
                         "AND metadata->>'pack_id'=%s AND metadata->>'artifact_type'='part'"
                     ).format(tbl),
-                    (scope["native_project_id"], scope["native_block_id"], version_tag, step, body.pack_id),
+                    (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
                 ).fetchall()
                 for pr in prows:
                     pm = pr["metadata"] or {}
@@ -781,7 +773,7 @@ def ingest_floorplan_cell_pack(
                     native_block_id=scope["native_block_id"],
                     version_tag=version_tag,
                     pack_id=body.pack_id,
-                    design_stage=step,
+                    design_stage=stage_db,
                 ):
                     part_by_no[pr["part_no"]] = pr
 
@@ -800,9 +792,9 @@ def ingest_floorplan_cell_pack(
             artifact_id=uuid4(),
             project_id=scope["native_project_id"],
             block_id=scope["native_block_id"],
-            fp_ver=version_step_label,
+            fp_ver=fp_ver_tag,
             version_id=version_tag,
-            design_stage=step,
+            design_stage=stage,
             tool_name=body.tool_name,
             net_ver=scope["net_ver"],
             revision=scope["revision"],
@@ -814,7 +806,7 @@ def ingest_floorplan_cell_pack(
             area_upload_id=scope["area_upload_id"],
             artifact_kind="placement",
             view_name=view_name,
-            title=f"Cell pack {body.artifact_type} ({version_step_label})",
+            title=f"Cell pack {body.artifact_type} ({fp_ver_tag})",
             caption="",
             metadata=art_meta,
             original_filename=filename,
@@ -830,15 +822,15 @@ def ingest_floorplan_cell_pack(
             return {
                 "artifact_id": art["id"],
                 "pack_id": body.pack_id,
-                "step": step,
+                "eco_num": scope["eco_num"],
+                "stage": stage,
                 "artifact_type": "part",
                 "part_no": body.part_no,
                 "deduplicated": art["deduplicated"],
                 "byte_length": art["byte_length"],
             }
 
-        # Activate index: archive superseded cell_pack artifacts for THIS version + step only
-        view_like = f"{step}:cell_pack:%"
+        # Activate index: archive superseded cell_pack artifacts for THIS catalog version only
         if table_exists and not use_temp:
             tbl = sql.Identifier(schema, "di_design_artifact")
             conn.execute(
@@ -846,10 +838,10 @@ def ingest_floorplan_cell_pack(
                     "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
                     "WHERE project_id=%s AND block_id=%s AND version_id=%s "
                     "AND COALESCE(design_stage,'')=%s AND artifact_kind='placement' AND state='active' "
-                    "AND view_name LIKE %s "
+                    "AND (view_name LIKE 'cell_pack:%%' OR view_name LIKE '%%:cell_pack:%%') "
                     "AND COALESCE(metadata->>'pack_id', '') <> %s"
                 ).format(tbl),
-                (scope["native_project_id"], scope["native_block_id"], version_tag, step, view_like, body.pack_id),
+                (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
             )
         temp_archive_previous_cell_packs(
             conn,
@@ -859,13 +851,13 @@ def ingest_floorplan_cell_pack(
             version_tag=version_tag,
             keep_pack_id=body.pack_id,
             actor=actor,
-            design_stage=step,
+            design_stage=stage_db,
         )
 
         cell_pack_summary = {
             "pack_id": body.pack_id,
             "format_version": parsed_index.format_version,
-            "design_stage": step,
+            "design_stage": stage,
             "index_artifact_id": str(art["id"]),
             "parts": [
                 {
@@ -899,8 +891,9 @@ def ingest_floorplan_cell_pack(
         return {
             "fp_version_id": existing_fp["id"],
             "version_id": scope["area_version_id"],
-            "step": step,
-            "fp_ver": version_step_label,
+            "eco_num": scope["eco_num"],
+            "stage": stage,
+            "fp_ver": fp_ver_tag,
             "artifact_id": art["id"],
             "pack_id": body.pack_id,
             "artifact_type": "index",
@@ -935,7 +928,6 @@ def ingest_floorplan_cts_pack(
         db,
         project=body.project,
         block=body.block,
-        step=body.step,
         version=body.version,
         net_ver=body.net_ver,
         revision=body.revision,
@@ -943,37 +935,37 @@ def ingest_floorplan_cts_pack(
         eco_num=body.eco_num,
         source_namespace=body.source_namespace,
     )
-    step = scope["step"]
-    version_step_label = format_version_step_label(
+    stage = scope["stage"]
+    stage_db = stage or ""
+    fp_ver_tag = format_catalog_fp_ver(
         net_ver=scope["net_ver"],
         revision=scope["revision"],
         layout=scope["layout"],
         eco_num=scope["eco_num"],
-        step=step,
     )
 
     parsed_index = None
     if body.artifact_type == "part":
         if body.part_no is None or body.part_no >= body.part_count:
             raise DomainError("Valid part_no (< part_count) is required for CTS pack part uploads.", code="invalid_metadata", status_code=422)
-        view_name = scoped_view_name(step, f"cts_pack:{body.pack_id}:part:{body.part_no:04d}")
+        view_name = f"cts_pack:{body.pack_id}:part:{body.part_no:04d}"
     else:
         parsed_index = decode_cts_index_artifact(raw_bytes)
         if parsed_index.pack_id != body.pack_id:
             raise DomainError("CTS pack index pack_id does not match metadata.", code="invalid_cts_pack", status_code=422)
-        if parsed_index.fp_ver != version_step_label:
-            raise DomainError("CTS pack index version/step label does not match resolved catalog version.", code="invalid_cts_pack", status_code=422)
-        if parsed_index.design_stage != step:
-            raise DomainError("CTS pack index design_stage does not match metadata step.", code="invalid_cts_pack", status_code=422)
+        if parsed_index.fp_ver != fp_ver_tag:
+            raise DomainError("CTS pack index version label does not match resolved catalog version.", code="invalid_cts_pack", status_code=422)
+        if (parsed_index.design_stage or "") != stage_db:
+            raise DomainError("CTS pack index design_stage does not match resolved eco_num stage.", code="invalid_cts_pack", status_code=422)
         if len(parsed_index.parts) != body.part_count:
             raise DomainError("CTS pack index part count does not match metadata.", code="invalid_cts_pack", status_code=422)
-        view_name = scoped_view_name(step, f"cts_pack:{body.pack_id}:index")
+        view_name = f"cts_pack:{body.pack_id}:index"
 
-    fp_key = _step_record_dedupe_key(scope["area_project_id"], scope["area_block_id"], scope["area_version_id"], step)
+    fp_key = _version_record_dedupe_key(scope["area_project_id"], scope["area_block_id"], scope["area_version_id"])
     version_tag = scope["native_version_id"]
     art_meta = {
-        "fp_ver": version_step_label,
-        "design_stage": step,
+        "fp_ver": fp_ver_tag,
+        "design_stage": stage,
         "pack_id": body.pack_id,
         "artifact_type": body.artifact_type,
         "part_no": body.part_no,
@@ -987,7 +979,7 @@ def ingest_floorplan_cts_pack(
         existing_fp = existing_dedupe(db, conn, "fp_version", fp_key, lock=True)
         if existing_fp is None:
             raise DomainError(
-                "Master scene for this version and step must be uploaded before CTS pack artifacts.",
+                "Master scene for this catalog version must be uploaded before CTS pack artifacts.",
                 code="fp_version_not_found",
                 status_code=409,
             )
@@ -1008,7 +1000,7 @@ def ingest_floorplan_cts_pack(
                         "AND COALESCE(design_stage,'')=%s AND artifact_kind='clock_tree' AND state='active' "
                         "AND metadata->>'pack_id'=%s AND metadata->>'artifact_type'='part'"
                     ).format(tbl),
-                    (scope["native_project_id"], scope["native_block_id"], version_tag, step, body.pack_id),
+                    (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
                 ).fetchall()
                 for pr in prows:
                     pm = pr["metadata"] or {}
@@ -1027,7 +1019,7 @@ def ingest_floorplan_cts_pack(
                     native_block_id=scope["native_block_id"],
                     version_tag=version_tag,
                     pack_id=body.pack_id,
-                    design_stage=step,
+                    design_stage=stage_db,
                 ):
                     part_by_no[pr["part_no"]] = pr
 
@@ -1046,9 +1038,9 @@ def ingest_floorplan_cts_pack(
             artifact_id=uuid4(),
             project_id=scope["native_project_id"],
             block_id=scope["native_block_id"],
-            fp_ver=version_step_label,
+            fp_ver=fp_ver_tag,
             version_id=version_tag,
-            design_stage=step,
+            design_stage=stage,
             tool_name=body.tool_name,
             net_ver=scope["net_ver"],
             revision=scope["revision"],
@@ -1060,7 +1052,7 @@ def ingest_floorplan_cts_pack(
             area_upload_id=scope["area_upload_id"],
             artifact_kind="clock_tree",
             view_name=view_name,
-            title=f"CTS pack {body.artifact_type} ({version_step_label})",
+            title=f"CTS pack {body.artifact_type} ({fp_ver_tag})",
             caption="",
             metadata=art_meta,
             original_filename=filename,
@@ -1076,14 +1068,14 @@ def ingest_floorplan_cts_pack(
             return {
                 "artifact_id": art["id"],
                 "pack_id": body.pack_id,
-                "step": step,
+                "eco_num": scope["eco_num"],
+                "stage": stage,
                 "artifact_type": "part",
                 "part_no": body.part_no,
                 "deduplicated": art["deduplicated"],
                 "byte_length": art["byte_length"],
             }
 
-        view_like = f"{step}:cts_pack:%"
         if table_exists and not use_temp:
             tbl = sql.Identifier(schema, "di_design_artifact")
             conn.execute(
@@ -1091,10 +1083,10 @@ def ingest_floorplan_cts_pack(
                     "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
                     "WHERE project_id=%s AND block_id=%s AND version_id=%s "
                     "AND COALESCE(design_stage,'')=%s AND artifact_kind='clock_tree' AND state='active' "
-                    "AND view_name LIKE %s "
+                    "AND (view_name LIKE 'cts_pack:%%' OR view_name LIKE '%%:cts_pack:%%') "
                     "AND COALESCE(metadata->>'pack_id', '') <> %s"
                 ).format(tbl),
-                (scope["native_project_id"], scope["native_block_id"], version_tag, step, view_like, body.pack_id),
+                (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
             )
         temp_archive_previous_cts_packs(
             conn,
@@ -1104,13 +1096,13 @@ def ingest_floorplan_cts_pack(
             version_tag=version_tag,
             keep_pack_id=body.pack_id,
             actor=actor,
-            design_stage=step,
+            design_stage=stage_db,
         )
 
         cts_pack_summary = {
             "pack_id": body.pack_id,
             "format_version": parsed_index.format_version,
-            "design_stage": step,
+            "design_stage": stage,
             "index_artifact_id": str(art["id"]),
             "parts": [
                 {
@@ -1158,8 +1150,9 @@ def ingest_floorplan_cts_pack(
         return {
             "fp_version_id": existing_fp["id"],
             "version_id": scope["area_version_id"],
-            "step": step,
-            "fp_ver": version_step_label,
+            "eco_num": scope["eco_num"],
+            "stage": stage,
+            "fp_ver": fp_ver_tag,
             "artifact_id": art["id"],
             "pack_id": body.pack_id,
             "artifact_type": "index",

@@ -1,45 +1,49 @@
 /**
- * Canonical 7-step physical PnR flow definitions shared across Floorplan Review,
- * Version Inventory, and Atlas navigation.
+ * Unified physical PnR & post-chip_finish ECO progression helpers shared across
+ * Floorplan Review, Version Inventory, and Atlas navigation.
  *
- * Mirrors `common/design_steps.py` verbatim.
+ * Mirrors `common/design_steps.py`:
+ *   syn -> place -> cts -> psyn -> route -> route_opt -> chip_finish -> eco00..eco99 (+ custom eco_num)
  */
 
-export type DesignStep = 'syn' | 'place' | 'cts' | 'psyn' | 'route' | 'route_opt' | 'chip_finish'
+export type CoreDesignStep = 'syn' | 'place' | 'cts' | 'psyn' | 'route' | 'route_opt' | 'chip_finish'
+export type DesignStep = string
 
 export interface DesignStepSpec {
-  key: DesignStep
+  key: string
   order: number
   label: string
   shortLabel: string
   titleKo: string
   expectsCts: boolean
+  isEco?: boolean
 }
 
 export const DESIGN_STEPS: readonly DesignStepSpec[] = [
-  { key: 'syn', order: 0, label: 'SYN', shortLabel: 'SYN', titleKo: '물리 합성', expectsCts: false },
-  { key: 'place', order: 1, label: 'PLACE', shortLabel: 'PLC', titleKo: '배치 (Place)', expectsCts: false },
-  { key: 'cts', order: 2, label: 'CTS', shortLabel: 'CTS', titleKo: '클럭 트리 (CTS)', expectsCts: true },
-  { key: 'psyn', order: 3, label: 'PSYN', shortLabel: 'PSYN', titleKo: 'Post-CTS 최적화', expectsCts: true },
-  { key: 'route', order: 4, label: 'ROUTE', shortLabel: 'RTE', titleKo: '라우팅 (Route)', expectsCts: true },
-  { key: 'route_opt', order: 5, label: 'ROUTE_OPT', shortLabel: 'ROPT', titleKo: 'Post-Route 최적화', expectsCts: true },
-  { key: 'chip_finish', order: 6, label: 'CHIP_FINISH', shortLabel: 'CF', titleKo: 'Chip Finish', expectsCts: true },
+  { key: 'syn', order: 0, label: 'SYN', shortLabel: 'SYN', titleKo: '물리 합성', expectsCts: false, isEco: false },
+  { key: 'place', order: 1, label: 'PLACE', shortLabel: 'PLC', titleKo: '배치 (Place)', expectsCts: false, isEco: false },
+  { key: 'cts', order: 2, label: 'CTS', shortLabel: 'CTS', titleKo: '클럭 트리 (CTS)', expectsCts: true, isEco: false },
+  { key: 'psyn', order: 3, label: 'PSYN', shortLabel: 'PSYN', titleKo: 'Post-CTS 최적화', expectsCts: true, isEco: false },
+  { key: 'route', order: 4, label: 'ROUTE', shortLabel: 'RTE', titleKo: '라우팅 (Route)', expectsCts: true, isEco: false },
+  { key: 'route_opt', order: 5, label: 'ROUTE_OPT', shortLabel: 'ROPT', titleKo: 'Post-Route 최적화', expectsCts: true, isEco: false },
+  { key: 'chip_finish', order: 6, label: 'CHIP_FINISH', shortLabel: 'CF', titleKo: 'Chip Finish', expectsCts: true, isEco: false },
 ] as const
 
-export const DESIGN_STEP_BY_KEY: Record<DesignStep, DesignStepSpec> = Object.fromEntries(
+export const DESIGN_STEP_BY_KEY: Record<string, DesignStepSpec> = Object.fromEntries(
   DESIGN_STEPS.map(s => [s.key, s]),
-) as Record<DesignStep, DesignStepSpec>
+)
 
 export const DESIGN_STEP_ORDER: Record<string, number> = Object.fromEntries(
   DESIGN_STEPS.map(s => [s.key, s.order]),
 )
 
-const STEP_ALIASES: Record<string, DesignStep> = {
+const STEP_ALIASES: Record<string, CoreDesignStep> = {
   syn: 'syn',
   synth: 'syn',
   synthesis: 'syn',
   phys_syn: 'syn',
   physical_syn: 'syn',
+  physical_synthesis: 'syn',
   compile: 'syn',
   compile_fusion: 'syn',
   dc: 'syn',
@@ -79,15 +83,98 @@ const STEP_ALIASES: Record<string, DesignStep> = {
   final: 'chip_finish',
 }
 
-export function normalizeDesignStep(raw?: string | null): DesignStep | null {
+const ECO_STAGE_RE = /^eco[_\-]?(\d{1,3})$/i
+
+export function parseEcoStageNumber(raw?: string | null): number | null {
+  if (!raw || typeof raw !== 'string') return null
+  const cleaned = raw.trim().replace(/[\s\-/]+/g, '_').replace(/^_+|_+$/g, '')
+  const m = ECO_STAGE_RE.exec(cleaned)
+  return m ? Number.parseInt(m[1], 10) : null
+}
+
+/** Normalize a known PnR step/alias or `eco00..eco99` into canonical key, else null. */
+export function normalizeKnownStage(raw?: string | null): string | null {
   if (!raw || typeof raw !== 'string') return null
   const cleaned = raw.trim().toLowerCase().replace(/[\s\-/]+/g, '_').replace(/^_+|_+$/g, '')
-  return STEP_ALIASES[cleaned] ?? null
+  if (STEP_ALIASES[cleaned]) return STEP_ALIASES[cleaned]
+  const ecoIdx = parseEcoStageNumber(cleaned)
+  if (ecoIdx !== null) return `eco${String(ecoIdx).padStart(2, '0')}`
+  return null
+}
+
+/** Normalize `eco_num` / stage into canonical PnR/ECO key while preserving arbitrary company `eco_num` strings. */
+export function normalizeDesignStep(raw?: string | null): DesignStep | null {
+  if (!raw || typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  return normalizeKnownStage(trimmed) ?? trimmed
+}
+
+export function isCorePnrStep(step?: string | null): boolean {
+  const canon = normalizeKnownStage(step)
+  return Boolean(canon && canon in DESIGN_STEP_BY_KEY)
 }
 
 export function designStepOrder(step?: string | null): number {
-  const canon = normalizeDesignStep(step)
-  return canon ? DESIGN_STEP_ORDER[canon] : 99
+  if (!step || typeof step !== 'string' || !step.trim()) return 999
+  const canon = normalizeKnownStage(step)
+  if (canon) {
+    if (canon in DESIGN_STEP_ORDER) return DESIGN_STEP_ORDER[canon]
+    const ecoIdx = parseEcoStageNumber(canon)
+    if (ecoIdx !== null) return 100 + ecoIdx
+  }
+  return 500
+}
+
+export function compareStageKeys(a?: string | null, b?: string | null): number {
+  const oa = designStepOrder(a)
+  const ob = designStepOrder(b)
+  if (oa !== ob) return oa - ob
+  return String(a || '').toLowerCase().localeCompare(String(b || '').toLowerCase())
+}
+
+export function getStageSpec(raw?: string | null): DesignStepSpec {
+  const key = normalizeDesignStep(raw) || 'unknown'
+  if (key in DESIGN_STEP_BY_KEY) return DESIGN_STEP_BY_KEY[key]
+  const ecoIdx = parseEcoStageNumber(key)
+  if (ecoIdx !== null) {
+    const code = String(ecoIdx).padStart(2, '0')
+    return {
+      key: `eco${code}`,
+      order: 100 + ecoIdx,
+      label: `ECO${code}`,
+      shortLabel: `ECO${code}`,
+      titleKo: `ECO ${code}`,
+      expectsCts: true,
+      isEco: true,
+    }
+  }
+  return {
+    key,
+    order: 500,
+    label: key.toUpperCase(),
+    shortLabel: key.length > 8 ? key.slice(0, 8).toUpperCase() : key.toUpperCase(),
+    titleKo: `ECO (${key})`,
+    expectsCts: true,
+    isEco: true,
+  }
+}
+
+export function formatSeriesVersionLabel(v: {
+  net_ver?: string | null
+  revision?: string | null
+  layout?: string | null
+  linked_net_ver?: string | null
+  linked_revision?: string | null
+  linked_layout?: string | null
+  fp_ver?: string | null
+}): string {
+  const netVer = v.net_ver || v.linked_net_ver
+  const rev = v.revision || v.linked_revision
+  const layout = v.layout || v.linked_layout
+  const parts = [netVer, rev, layout].filter((p): p is string => Boolean(p && p.trim()))
+  if (parts.length > 0) return parts.join(' · ')
+  return v.fp_ver || '버전 미지정'
 }
 
 export function formatCatalogVersionLabel(v: {
@@ -110,7 +197,7 @@ export function formatCatalogVersionLabel(v: {
   return v.fp_ver || '버전 미지정'
 }
 
-export interface CatalogVersionGroup<T extends {
+export interface CatalogVersionRowLike {
   id: string
   fp_ver: string
   step?: string | null
@@ -125,7 +212,14 @@ export interface CatalogVersionGroup<T extends {
   linked_revision?: string | null
   linked_layout?: string | null
   linked_eco_num?: string | null
-}> {
+}
+
+export function resolveVersionStage(v?: Partial<CatalogVersionRowLike> | null): string | null {
+  if (!v) return null
+  return normalizeDesignStep(v.design_stage || v.step || v.eco_num || v.linked_eco_num)
+}
+
+export interface CatalogVersionGroup<T extends CatalogVersionRowLike> {
   key: string
   label: string
   areaVersionId: string | null
@@ -135,62 +229,83 @@ export interface CatalogVersionGroup<T extends {
   layout: string | null
   ecoNum: string | null
   isLegacy: boolean
-  stepsByKey: Partial<Record<DesignStep, T>>
+  stepsByKey: Record<string, T | undefined>
+  extraStages: DesignStepSpec[]
+  barStages: DesignStepSpec[]
   items: T[]
 }
 
-export function groupVersionsByCatalog<T extends {
-  id: string
-  fp_ver: string
-  step?: string | null
-  design_stage?: string | null
-  area_version_id?: string | null
-  native_version_id?: string | null
-  net_ver?: string | null
-  revision?: string | null
-  layout?: string | null
-  eco_num?: string | null
-  linked_net_ver?: string | null
-  linked_revision?: string | null
-  linked_layout?: string | null
-  linked_eco_num?: string | null
-}>(versions: T[]): CatalogVersionGroup<T>[] {
+export function groupVersionsByCatalog<T extends CatalogVersionRowLike>(versions: T[]): CatalogVersionGroup<T>[] {
+  // Detect legacy Phase 1-4 multi-step rows sharing the same area_version_id
+  const areaVidCounts = new Map<string, number>()
+  for (const v of versions) {
+    if (v.area_version_id) {
+      areaVidCounts.set(v.area_version_id, (areaVidCounts.get(v.area_version_id) || 0) + 1)
+    }
+  }
+
   const map = new Map<string, CatalogVersionGroup<T>>()
   for (const v of versions) {
-    const step = normalizeDesignStep(v.design_stage || v.step)
-    const netVer = v.net_ver || v.linked_net_ver || null
-    const revision = v.revision || v.linked_revision || null
-    const layout = v.layout || v.linked_layout || null
-    const ecoNum = v.eco_num || v.linked_eco_num || null
+    const netVer = (v.net_ver || v.linked_net_ver || '').trim() || null
+    const revision = (v.revision || v.linked_revision || '').trim() || null
+    const layout = (v.layout || v.linked_layout || '').trim().toUpperCase() || null
+    const ecoNum = (v.eco_num || v.linked_eco_num || '').trim() || null
     const areaVid = v.area_version_id || null
     const nativeVid = v.native_version_id || null
-    const isLegacy = !step
-    const key = isLegacy
-      ? `legacy:${v.id}`
-      : (areaVid || nativeVid || `biz:${netVer || ''}|${revision || ''}|${layout || ''}|${ecoNum || ''}`)
+    const stageKey = resolveVersionStage(v)
+    const isLegacyMultiStep = Boolean(areaVid && (areaVidCounts.get(areaVid) || 0) > 1)
+    const hasSeries = Boolean(netVer || revision)
+    const isLegacy = !hasSeries && !stageKey
+
+    let key: string
+    let label: string
+    if (isLegacy) {
+      key = `legacy:${v.id}`
+      label = v.fp_ver || formatCatalogVersionLabel(v)
+    } else if (isLegacyMultiStep) {
+      key = `area:${areaVid}`
+      label = formatCatalogVersionLabel(v)
+    } else if (hasSeries) {
+      key = `series:${netVer || ''}|${revision || ''}|${layout || ''}`
+      label = formatSeriesVersionLabel(v)
+    } else {
+      key = areaVid ? `area:${areaVid}` : `legacy:${v.id}`
+      label = formatCatalogVersionLabel(v)
+    }
+
     let grp = map.get(key)
     if (!grp) {
       grp = {
         key,
-        label: isLegacy ? (v.fp_ver || formatCatalogVersionLabel(v)) : formatCatalogVersionLabel(v),
+        label,
         areaVersionId: areaVid,
         nativeVersionId: nativeVid,
         netVer,
         revision,
         layout,
-        ecoNum,
+        ecoNum: isLegacyMultiStep ? ecoNum : null,
         isLegacy,
         stepsByKey: {},
+        extraStages: [],
+        barStages: [...DESIGN_STEPS],
         items: [],
       }
       map.set(key, grp)
     }
     grp.items.push(v)
-    if (step) grp.stepsByKey[step] = v
+    if (stageKey) {
+      grp.stepsByKey[stageKey] = v
+    }
   }
+
   const out = Array.from(map.values())
   for (const grp of out) {
-    grp.items.sort((a, b) => designStepOrder(a.design_stage || a.step) - designStepOrder(b.design_stage || b.step))
+    grp.items.sort((a, b) => compareStageKeys(resolveVersionStage(a), resolveVersionStage(b)))
+    const extraKeys = Object.keys(grp.stepsByKey)
+      .filter(k => !(k in DESIGN_STEP_BY_KEY))
+      .sort(compareStageKeys)
+    grp.extraStages = extraKeys.map(k => getStageSpec(k))
+    grp.barStages = [...DESIGN_STEPS, ...grp.extraStages]
   }
   return out
 }

@@ -7,7 +7,7 @@ from typing import Any
 
 from psycopg import sql
 
-from common.design_steps import DESIGN_STEP_ORDER, try_normalize_design_step
+from common.design_steps import design_step_order, normalize_eco_stage
 from oa.atlas_area_sync import AreaAdapters
 from oa.project_lifecycle import effective_project_info
 from oa.sanity_workspace_sources import CURRENT_SOURCES_SQL
@@ -127,7 +127,7 @@ def _load_area_uploads_by_version(
             "has_power": contract.get("has_power", not is_area_only),
             "eco_num": meta.get("eco_num"),
             "design_stage": raw_stage,
-            "step": try_normalize_design_step(raw_stage),
+            "step": normalize_eco_stage(meta.get("eco_num") or raw_stage),
             "row_count": row.get("row_count"),
             "original_byte_length": row.get("original_byte_length"),
             "compressed_byte_length": row.get("compressed_byte_length"),
@@ -144,14 +144,17 @@ def _load_area_uploads_by_version(
     for fr in fp_rows:
         p = fr.get("payload") or {}
         avid_val = fr.get("version_id") or p.get("area_version_id") or p.get("linked_area_version_id")
-        step = try_normalize_design_step(p.get("design_stage") or p.get("step"))
-        if not avid_val or not step:
+        if not avid_val:
             continue
+        stage = normalize_eco_stage(
+            p.get("design_stage") or p.get("step") or p.get("eco_num") or p.get("linked_eco_num")
+        ) or str(p.get("fp_ver") or "floorplan")
         avid = str(avid_val)
         fid = str(fr["id"])
         physical_by_area_ver.setdefault(avid, []).append({
             "fp_version_id": fid,
-            "step": step,
+            "step": stage,
+            "eco_num": p.get("eco_num") or p.get("linked_eco_num"),
             "overall_verdict": verdict_by_fp.get(fid, "PENDING"),
             "has_cell_pack": bool(p.get("cell_pack")),
             "has_cts_pack": bool(p.get("cts_pack")),
@@ -160,7 +163,7 @@ def _load_area_uploads_by_version(
             "step_kpi": p.get("step_kpi"),
         })
     for avid, step_list in physical_by_area_ver.items():
-        step_list.sort(key=lambda s: DESIGN_STEP_ORDER.get(s["step"], 99))
+        step_list.sort(key=lambda s: design_step_order(s["step"]))
 
     return str(area_pid), area_block_by_native, area_version_by_native, by_area_ver, physical_by_area_ver
 
@@ -343,7 +346,10 @@ def build_version_inventory(store, project_id: str, *, block_id: str | None = No
             "latest_activity_at": latest_activity,
         })
 
-    items.sort(key=lambda x: (x["block_name"], x["net_ver"], x["revision"], x["eco_num"] or ""), reverse=True)
+    items.sort(
+        key=lambda x: (x["block_name"], x["net_ver"], x["revision"], design_step_order(x["eco_num"])),
+        reverse=True,
+    )
     return {
         "project": {
             "id": project_id,

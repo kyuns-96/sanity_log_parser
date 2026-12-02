@@ -657,7 +657,12 @@ export function ConfluencePublishDialog({
                     <label className="fp-tpl-check"><input type="checkbox" checked={includeCtsSummary} onChange={e => setIncludeCtsSummary(e.target.checked)} /><span>CTS · Clock Tree QoR 요약표 ({ctsClocksSummary.length}개 클럭)</span></label>
                   )}
                   {siblingSteps.length > 1 && (
-                    <label className="fp-tpl-check"><input type="checkbox" checked={includeStepProgression} onChange={e => setIncludeStepProgression(e.target.checked)} /><span>PnR Step 추이 요약표 ({siblingSteps.length}개 Step · SYN→CHIP_FINISH)</span></label>
+                    <label className="fp-tpl-check">
+                      <input type="checkbox" checked={includeStepProgression} onChange={e => setIncludeStepProgression(e.target.checked)} />
+                      <span>
+                        물리 단계 · ECO 추이 요약표 ({siblingSteps.length}개 단계 · {(siblingSteps[0].eco_num || siblingSteps[0].step).toUpperCase()}→{(siblingSteps[siblingSteps.length - 1].eco_num || siblingSteps[siblingSteps.length - 1].step).toUpperCase()})
+                      </span>
+                    </label>
                   )}
                   {hasMetrics && (
                     <label className="fp-tpl-check"><input type="checkbox" checked={includeMetrics} onChange={e => setIncludeMetrics(e.target.checked)} /><span>Area · LVT · Drive 물리 지표 요약표</span></label>

@@ -17,7 +17,7 @@ import {
 import { useAtlas } from './atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
-import { DESIGN_STEPS, type DesignStep } from '@/features/floorplan/designSteps'
+import { getStageSpec, type DesignStep } from '@/features/floorplan/designSteps'
 import WorkspaceRemoval from '@/features/workspace/WorkspaceRemoval'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -56,6 +56,7 @@ type InventoryCorner = {
 type InventoryPhysicalStep = {
   fp_version_id: string
   step: DesignStep
+  eco_num?: string | null
   overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
   has_cell_pack: boolean
   has_cts_pack: boolean
@@ -307,7 +308,7 @@ export default function VersionInventoryPage() {
             ['sanity', 'Sanity'],
             ['area', 'Area'],
             ['power', 'Power'],
-            ['physical', '물리 Step'],
+            ['physical', 'Floorplan'],
             ['empty', '빈 버전'],
           ] as [StatusFilter, string][]).map(([key, label]) => (
             <Button key={key} size="sm" variant={statusFilter === key ? 'default' : 'outline'} onClick={() => setStatusFilter(key)}>
@@ -335,7 +336,7 @@ export default function VersionInventoryPage() {
                 <th className="px-3 py-2.5">Sanity 보고서</th>
                 <th className="px-3 py-2.5">Area 기준</th>
                 <th className="px-3 py-2.5">Power 코너</th>
-                <th className="px-3 py-2.5">물리 Step (SYN→CF)</th>
+                <th className="px-3 py-2.5">Floorplan (물리)</th>
                 <th className="px-3 py-2.5">최근 갱신</th>
                 <th className="px-3 py-2.5 text-right">빠른 이동</th>
               </tr>
@@ -349,8 +350,8 @@ export default function VersionInventoryPage() {
                 const powerLayerUploads = item.area_power.uploads.filter(u => u.is_power_layer)
                 const powerCorners = item.area_power.corners.filter(c => !c.is_area_only)
                 const latestAreaBase = areaBaseUploads.find(u => u.state === 'ready') || areaBaseUploads[0]
-                const stepByKey = new Map((item.physical?.steps || []).map(s => [s.step, s]))
-                const latestPhysStep = item.physical?.steps?.length ? item.physical.steps[item.physical.steps.length - 1].step : undefined
+                const physSteps = item.physical?.steps || []
+                const latestPhysStep = physSteps.length > 1 ? physSteps[physSteps.length - 1].step : undefined
                 return (
                   <Fragment key={key}>
                     <tr
@@ -409,21 +410,10 @@ export default function VersionInventoryPage() {
                         )}
                       </td>
                       <td className="px-3 py-2" onClick={e => e.stopPropagation()}>
-                        {stepByKey.size > 0 ? (
+                        {physSteps.length > 0 ? (
                           <div className="flex flex-wrap items-center gap-1">
-                            {DESIGN_STEPS.map(spec => {
-                              const st = stepByKey.get(spec.key)
-                              if (!st) {
-                                return (
-                                  <span
-                                    key={spec.key}
-                                    className="rounded border border-dashed border-border/60 px-1 py-0.5 font-mono text-[10px] text-muted-foreground/45"
-                                    title={`${spec.label} (${spec.titleKo}) · 미수집`}
-                                  >
-                                    {spec.shortLabel}
-                                  </span>
-                                )
-                              }
+                            {physSteps.map(st => {
+                              const spec = getStageSpec(st.eco_num || st.step)
                               const verdictColor = st.overall_verdict === 'PASS'
                                 ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                                 : st.overall_verdict === 'WARN'
@@ -431,15 +421,18 @@ export default function VersionInventoryPage() {
                                   : st.overall_verdict === 'ACTION'
                                     ? 'border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300'
                                     : 'border-primary/40 bg-primary/10 text-foreground'
+                              const badgeText = physSteps.length === 1
+                                ? `${st.overall_verdict}${st.has_cts_pack ? ' · CTS' : ''}${st.tool_name ? ` · ${st.tool_name.toUpperCase()}` : ''}`
+                                : spec.shortLabel
                               return (
                                 <button
-                                  key={spec.key}
+                                  key={st.fp_version_id}
                                   type="button"
                                   className={`cursor-pointer rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition hover:brightness-95 ${verdictColor}`}
                                   title={`${spec.label} (${spec.titleKo}) · 판정 ${st.overall_verdict}${st.has_cts_pack ? ' · CTS' : ''}${st.tool_name ? ` · ${st.tool_name.toUpperCase()}` : ''} — 클릭해 리뷰 열기`}
-                                  onClick={() => void openScoped('floorplan', item, spec.key)}
+                                  onClick={() => void openScoped('floorplan', item, physSteps.length > 1 ? st.step : undefined)}
                                 >
-                                  {spec.shortLabel}
+                                  {badgeText}
                                 </button>
                               )
                             })}

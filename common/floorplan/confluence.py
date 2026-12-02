@@ -377,16 +377,19 @@ def build_confluence_storage_xhtml(
         out.append("</tbody></table>")
 
     if step_progression_rows:
-        out.append(f"<h2>{sec_no}. PnR Step 추이 요약 (SYN → CHIP_FINISH)</h2>")
+        first_st = str(step_progression_rows[0].get("eco_num") or step_progression_rows[0].get("step") or "").upper()
+        last_st = str(step_progression_rows[-1].get("eco_num") or step_progression_rows[-1].get("step") or "").upper()
+        range_tag = f" ({first_st} → {last_st})" if first_st and last_st and first_st != last_st else ""
+        out.append(f"<h2>{sec_no}. 물리 단계 · ECO 추이 요약{escape(range_tag)}</h2>")
         sec_no += 1
         out.append(
             "<table><thead><tr>"
-            "<th>Step</th><th>판정</th><th>Std-cell 수</th><th>Density Peak / Mean</th>"
+            "<th>ECO / 단계</th><th>판정</th><th>Std-cell 수</th><th>Density Peak / Mean</th>"
             "<th>Hotspot (≥85%)</th><th>CTS Buffers</th><th>Worst Skew (ps)</th><th>Bound 이탈</th>"
             "</tr></thead><tbody>"
         )
         for row in step_progression_rows:
-            st = str(row.get("step") or "").upper()
+            st = str(row.get("eco_num") or row.get("step") or "").upper()
             cur_tag = " <strong>(현재)</strong>" if row.get("is_current") else ""
             kpi = row.get("step_kpi") if isinstance(row.get("step_kpi"), dict) else {}
             peak_v = kpi.get("density_peak_pct")
