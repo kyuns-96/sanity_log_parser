@@ -281,6 +281,10 @@ export class CtsOverlayRenderer {
   private boxRectData = new Float32Array(0)
   private boxRgbaData = new Float32Array(0)
   private boxStyleData = new Float32Array(0)
+  private seenSinkStamp = new Int32Array(0)
+  private pidToBoxSlot = new Int32Array(0)
+  private pidBoxPrio = new Uint8Array(0)
+  private sinkStamp = 0
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
@@ -470,7 +474,9 @@ export class CtsOverlayRenderer {
     // ── 2. Crisp Rectangular Cell Outlines (Sinks + optional Clock Cells) ────
     const s = store.sinks
     const nd = store.nodes
-    const maxBoxes = (view.showSinks ? s.count + 4 : 4) + (view.showClockCells ? nd.count + 4 : 4)
+    const dedupeSinks = view.showSinks && store.duplicateSinkCount > 0 && (activeClockIds === null || activeClockIds.size > 1)
+    const sinkBoxCap = dedupeSinks ? Math.min(s.count, store.uniqueSinkCount) : s.count
+    const maxBoxes = (view.showSinks ? sinkBoxCap + 4 : 4) + (view.showClockCells ? nd.count + 4 : 4)
     if (this.boxRectData.length < maxBoxes * 4) {
       this.boxRectData = new Float32Array(Math.max(maxBoxes * 4, 4096))
       this.boxRgbaData = new Float32Array(Math.max(maxBoxes * 4, 4096))
@@ -478,7 +484,8 @@ export class CtsOverlayRenderer {
     }
 
     let boxCount = 0
-    const pushBox = (
+    const writeBox = (
+      slot: number,
       x: number,
       y: number,
       wPx: number,
@@ -490,7 +497,7 @@ export class CtsOverlayRenderer {
       borderPx: number,
       fillAlpha: number,
     ) => {
-      const o4 = boxCount * 4
+      const o4 = slot * 4
       this.boxRectData[o4] = x
       this.boxRectData[o4 + 1] = y
       this.boxRectData[o4 + 2] = wPx
@@ -503,6 +510,20 @@ export class CtsOverlayRenderer {
       this.boxStyleData[o4 + 1] = fillAlpha
       this.boxStyleData[o4 + 2] = 0
       this.boxStyleData[o4 + 3] = 0
+    }
+    const pushBox = (
+      x: number,
+      y: number,
+      wPx: number,
+      hPx: number,
+      rC: number,
+      gC: number,
+      bC: number,
+      aC: number,
+      borderPx: number,
+      fillAlpha: number,
+    ) => {
+      writeBox(boxCount, x, y, wPx, hPx, rC, gC, bC, aC, borderPx, fillAlpha)
       boxCount++
     }
 
@@ -511,6 +532,23 @@ export class CtsOverlayRenderer {
       const baseW = Math.min(26, Math.max(3.8, 3.2 * pxPerUm))
       const baseH = Math.min(16, Math.max(2.6, 1.8 * pxPerUm))
       const baseBorder = Math.min(1.6, Math.max(1.0, 0.95 + (zoom - 1) * 0.08))
+
+      let curSinkStamp = 0
+      if (dedupeSinks) {
+        if (this.seenSinkStamp.length < store.uniqueSinkCount) {
+          const cap = Math.max(store.uniqueSinkCount, 1024)
+          this.seenSinkStamp = new Int32Array(cap)
+          this.pidToBoxSlot = new Int32Array(cap)
+          this.pidBoxPrio = new Uint8Array(cap)
+          this.sinkStamp = 0
+        }
+        this.sinkStamp++
+        if (this.sinkStamp >= 0x7fffffff) {
+          this.seenSinkStamp.fill(0)
+          this.sinkStamp = 1
+        }
+        curSinkStamp = this.sinkStamp
+      }
 
       for (let i = 0; i < s.count; i++) {
         const cid = s.clockId[i]
@@ -542,6 +580,28 @@ export class CtsOverlayRenderer {
         const isSel = i === selSinkIdx
         const isHov = i === hoveredSinkIdx
         const isSibling = selSinkParent !== null && s.parentNodeId[i] === selSinkParent
+        const isEmph = active && (
+          isSel || isHov ||
+          (isOob && view.colorBy === 'bound') ||
+          ((flg & CTS_SINK_FLAG_SKEW_OUTLIER) !== 0 && view.colorBy === 'skew') ||
+          ((flg & CTS_SINK_FLAG_SLEW_VIOL) !== 0 && view.colorBy === 'slew')
+        )
+        const dimmedBySel = selSinkIdx !== null && !isSel && !isHov && !isSibling
+
+        let overwriteSlot = -1
+        if (dedupeSinks) {
+          const pid = store.sinkPhysicalId[i]
+          const prio = isSel ? 4 : isHov ? 3 : isEmph ? 2 : (active && !dimmedBySel) ? 1 : 0
+          if (this.seenSinkStamp[pid] === curSinkStamp) {
+            if (prio <= this.pidBoxPrio[pid]) continue
+            overwriteSlot = this.pidToBoxSlot[pid]
+            this.pidBoxPrio[pid] = prio
+          } else {
+            this.seenSinkStamp[pid] = curSinkStamp
+            this.pidToBoxSlot[pid] = boxCount
+            this.pidBoxPrio[pid] = prio
+          }
+        }
 
         let rgb: [number, number, number]
         if (view.colorBy === 'latency' && Number.isFinite(arr)) {
@@ -560,20 +620,17 @@ export class CtsOverlayRenderer {
           rgb = depthRgb[Math.min(dep, depthRgb.length - 1)]
         }
 
-        const isEmph = active && (
-          isSel || isHov ||
-          (isOob && view.colorBy === 'bound') ||
-          ((flg & CTS_SINK_FLAG_SKEW_OUTLIER) !== 0 && view.colorBy === 'skew') ||
-          ((flg & CTS_SINK_FLAG_SLEW_VIOL) !== 0 && view.colorBy === 'slew')
-        )
-        const dimmedBySel = selSinkIdx !== null && !isSel && !isHov && !isSibling
         const wPx = (isSel || isHov) ? Math.max(baseW * 1.6, 8) : (isEmph ? baseW * 1.2 : baseW)
         const hPx = (isSel || isHov) ? Math.max(baseH * 1.6, 6) : (isEmph ? baseH * 1.2 : baseH)
         const borderPx = (isSel || isHov) ? 2.0 : (isEmph ? Math.max(1.5, baseBorder * 1.3) : baseBorder)
         const strokeAlpha = !active ? 0.10 : dimmedBySel ? 0.22 : (isEmph ? 0.98 : 0.88)
         const fillAlpha = !active || dimmedBySel ? 0.0 : (isSel ? 0.26 : isEmph ? 0.14 : 0.07)
 
-        pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], strokeAlpha, borderPx, fillAlpha)
+        if (overwriteSlot >= 0) {
+          writeBox(overwriteSlot, x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], strokeAlpha, borderPx, fillAlpha)
+        } else {
+          pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], strokeAlpha, borderPx, fillAlpha)
+        }
       }
     }
 

@@ -70,6 +70,7 @@ _CLK_MUX_RE = re.compile(r"(?:clkmux|ckmux|muxc|clk_mux)", re.IGNORECASE)
 _CLK_DIV_RE = re.compile(r"(?:clkdiv|ckdiv|divc|clk_div)", re.IGNORECASE)
 _CLK_BUF_RE = re.compile(r"(?:clkbuf|ckbuf|ckb_|bufc|clk_buf|cts_buf|cts_inv|ckbd|cknd)", re.IGNORECASE)
 _FF_MASTER_RE = re.compile(r"(?:dff|sdff|ff_|flop|latch|dlh|dll|dfq|sdfq|msff)", re.IGNORECASE)
+_LATCH_MASTER_RE = re.compile(r"(?:latch|dlh|dll)", re.IGNORECASE)
 
 _PIN_CONN_B_RE = re.compile(rb"\(\s*(\S+)\s+(\S+)\s*\)")
 _COMP_POS_B_RE = re.compile(
@@ -80,7 +81,7 @@ _ROUTED_B_RE = re.compile(rb"\+\s*ROUTED\b(.*?)(?=\+\s*(?:USE|NONDEFAULTRULE|SHI
 _PT_NUM_RE = re.compile(rb"\(\s*([+-]?\d+|\*)\s+([+-]?\d+|\*)(?:\s+\d+)?\s*\)")
 
 
-@dataclass
+@dataclass(slots=True)
 class RawCtsBound:
     name: str
     bound_type: Literal["fence", "guide", "soft", "exclusive", "movebound", "region"] = "region"
@@ -88,7 +89,7 @@ class RawCtsBound:
     member_patterns: list[str] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(slots=True)
 class RawCtsNode:
     node_id: int
     parent_id: int  # -1 for root
@@ -108,7 +109,7 @@ class RawCtsNode:
     slew_violation: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
 class RawCtsSink:
     parent_node_id: int
     clock: str
@@ -130,7 +131,7 @@ class RawCtsSink:
     slew_violation: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
 class RawCtsRoute:
     clock: str
     layer: str
@@ -146,7 +147,7 @@ class RawCtsRoute:
     is_shield: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
 class RawCtsClockMeta:
     parent_clock: str = ""
     is_generated: bool = False
@@ -154,7 +155,7 @@ class RawCtsClockMeta:
     period_ns: float | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class RawCtsData:
     source_tool: CtsToolKind = "def"
     corner: str = ""
@@ -757,106 +758,135 @@ def extract_cts_from_def(
             if drv_name and drv_name not in all_load_insts:
                 root_nets.append((clock_nets[idx][0], idx))
 
+    root_groups: dict[str, list[int]] = {}
+    for clk_name, r_net_idx in root_nets:
+        root_groups.setdefault(clk_name, []).append(r_net_idx)
+
     data = RawCtsData(source_tool="def")
     next_node_id = 1
     visited_nets: dict[str, set[int]] = {}
-    inst_to_node_id: dict[tuple[str, str], int] = {}
-    seen_clk_sink_pins: set[tuple[str, str, str]] = set()
+    master_meta_cache: dict[str, tuple[bool, bool, str]] = {}
+    nodes_append = data.nodes.append
+    sinks_append = data.sinks.append
+    routes_append = data.routes.append
 
-    for clk_name, r_net_idx in root_nets:
-        drv_name, is_port = net_driver[r_net_idx]
-        rx, ry = pin_map.get(drv_name, inst_info.get(drv_name, (0.0, 0.0, ""))[:2])
-        root_nid = next_node_id
-        next_node_id += 1
-        data.clock_roots[clk_name] = (drv_name, rx, ry)
-        data.nodes.append(RawCtsNode(
-            node_id=root_nid,
-            parent_id=-1,
-            clock=clk_name,
-            x=rx,
-            y=ry,
-            depth=0,
-            role="root",
-            fanout=len(net_loads[r_net_idx]),
-        ))
-
+    for clk_name, clk_root_net_idxs in root_groups.items():
         clk_visited_nets = visited_nets.setdefault(clk_name, set())
-        queue: deque[tuple[int, int, int]] = deque([(r_net_idx, root_nid, 0)])
-        while queue:
-            n_idx, parent_nid, cur_depth = queue.popleft()
-            if n_idx in clk_visited_nets:
-                continue
-            clk_visited_nets.add(n_idx)
-            _nname, _conns, segs, is_ndr, is_shield = clock_nets[n_idx]
-            loads = net_loads[n_idx]
-            child_nets_found = False
+        clk_inst_to_node_id: dict[str, int] = {}
+        clk_seen_sink_pins: set[tuple[str, str]] = set()
 
-            for inst, pin in loads:
-                if inst == "PIN":
+        for r_net_idx in clk_root_net_idxs:
+            drv_name, is_port = net_driver[r_net_idx]
+            rx, ry = pin_map.get(drv_name, inst_info.get(drv_name, (0.0, 0.0, ""))[:2])
+            root_nid = next_node_id
+            next_node_id += 1
+            data.clock_roots[clk_name] = (drv_name, rx, ry)
+            nodes_append(RawCtsNode(
+                node_id=root_nid,
+                parent_id=-1,
+                clock=clk_name,
+                x=rx,
+                y=ry,
+                depth=0,
+                role="root",
+                fanout=len(net_loads[r_net_idx]),
+            ))
+
+            queue: deque[tuple[int, int, int]] = deque([(r_net_idx, root_nid, 0)])
+            while queue:
+                n_idx, parent_nid, cur_depth = queue.popleft()
+                if n_idx in clk_visited_nets:
                     continue
-                ix, iy, master = inst_info.get(inst, (rx, ry, ""))
-                downstream = driver_to_nets.get(inst, [])
-                is_macro = inst in macro_map
-                if downstream and not is_macro and not _FF_MASTER_RE.search(master):
-                    child_nets_found = True
-                    key = (clk_name, inst)
-                    if key in inst_to_node_id:
-                        continue
-                    nid = next_node_id
-                    next_node_id += 1
-                    inst_to_node_id[key] = nid
-                    role = _infer_role_from_master(master)
-                    fo = sum(len(net_loads[dn]) for dn in downstream)
-                    data.nodes.append(RawCtsNode(
-                        node_id=nid,
-                        parent_id=parent_nid,
-                        clock=clk_name,
-                        x=ix,
-                        y=iy,
-                        depth=min(255, cur_depth + 1),
-                        role=role,
-                        fanout=fo,
-                        inst_hint=inst,
-                    ))
-                    for dn in downstream:
-                        if dn not in clk_visited_nets:
-                            queue.append((dn, nid, min(255, cur_depth + 1)))
-                else:
-                    resolved_pin = pin if pin.upper() in _CLK_IN_PINS or is_macro else "CLK"
-                    sink_dedup_key = (clk_name, inst, resolved_pin.upper())
-                    if sink_dedup_key in seen_clk_sink_pins:
-                        continue
-                    seen_clk_sink_pins.add(sink_dedup_key)
-                    data.sinks.append(RawCtsSink(
-                        parent_node_id=parent_nid,
-                        clock=clk_name,
-                        x=ix,
-                        y=iy,
-                        depth=min(255, cur_depth + 1),
-                        is_macro=is_macro,
-                        is_latch=bool(re.search(r"latch|dlh|dll", master, re.IGNORECASE)),
-                        macro_inst=inst if is_macro else "",
-                        pin_name=resolved_pin,
-                        inst_hint=inst,
-                    ))
+                clk_visited_nets.add(n_idx)
+                _nname, _conns, segs, is_ndr, is_shield = clock_nets[n_idx]
+                loads = net_loads[n_idx]
+                child_nets_found = False
+                next_depth = 255 if cur_depth >= 255 else cur_depth + 1
 
-            is_leaf_net = not child_nets_found
-            is_trunk_net = not is_leaf_net
-            if routing_mode == "full" or (routing_mode == "trunk" and is_trunk_net):
-                for layer, x0, y0, x1, y1 in segs:
-                    data.routes.append(RawCtsRoute(
-                        clock=clk_name,
-                        layer=layer,
-                        x0=x0,
-                        y0=y0,
-                        x1=x1,
-                        y1=y1,
-                        depth=min(255, cur_depth),
-                        is_trunk=is_trunk_net,
-                        is_leaf=is_leaf_net,
-                        is_ndr=is_ndr,
-                        is_shield=is_shield,
-                    ))
+                for inst, pin in loads:
+                    if inst == "PIN":
+                        continue
+                    info = inst_info.get(inst)
+                    if info is not None:
+                        ix, iy, master = info
+                    else:
+                        ix, iy, master = rx, ry, ""
+                    meta = master_meta_cache.get(master)
+                    if meta is None:
+                        is_ff_m = bool(_FF_MASTER_RE.search(master)) if master else False
+                        is_latch_m = bool(_LATCH_MASTER_RE.search(master)) if is_ff_m else False
+                        role_m = _infer_role_from_master(master) if (master and not is_ff_m) else "logic"
+                        meta = (is_ff_m, is_latch_m, role_m)
+                        master_meta_cache[master] = meta
+                    is_ff_m, is_latch_m, role_m = meta
+
+                    downstream = driver_to_nets.get(inst)
+                    is_macro = inst in macro_map
+                    if downstream and not is_macro and not is_ff_m:
+                        child_nets_found = True
+                        if inst in clk_inst_to_node_id:
+                            continue
+                        nid = next_node_id
+                        next_node_id += 1
+                        clk_inst_to_node_id[inst] = nid
+                        fo = sum(len(net_loads[dn]) for dn in downstream)
+                        nodes_append(RawCtsNode(
+                            node_id=nid,
+                            parent_id=parent_nid,
+                            clock=clk_name,
+                            x=ix,
+                            y=iy,
+                            depth=next_depth,
+                            role=role_m,
+                            fanout=fo,
+                            inst_hint=inst,
+                        ))
+                        for dn in downstream:
+                            if dn not in clk_visited_nets:
+                                queue.append((dn, nid, next_depth))
+                    else:
+                        pin_up = pin.upper()
+                        if is_macro or pin_up in _CLK_IN_PINS:
+                            resolved_pin = pin
+                            resolved_pin_up = pin_up
+                        else:
+                            resolved_pin = "CLK"
+                            resolved_pin_up = "CLK"
+                        sink_dedup_key = (inst, resolved_pin_up)
+                        if sink_dedup_key in clk_seen_sink_pins:
+                            continue
+                        clk_seen_sink_pins.add(sink_dedup_key)
+                        sinks_append(RawCtsSink(
+                            parent_node_id=parent_nid,
+                            clock=clk_name,
+                            x=ix,
+                            y=iy,
+                            depth=next_depth,
+                            is_macro=is_macro,
+                            is_latch=is_latch_m,
+                            macro_inst=inst if is_macro else "",
+                            pin_name=resolved_pin,
+                            inst_hint=inst,
+                        ))
+
+                is_leaf_net = not child_nets_found
+                is_trunk_net = not is_leaf_net
+                if segs and (routing_mode == "full" or (routing_mode == "trunk" and is_trunk_net)):
+                    r_depth = 255 if cur_depth >= 255 else cur_depth
+                    for layer, x0, y0, x1, y1 in segs:
+                        routes_append(RawCtsRoute(
+                            clock=clk_name,
+                            layer=layer,
+                            x0=x0,
+                            y0=y0,
+                            x1=x1,
+                            y1=y1,
+                            depth=r_depth,
+                            is_trunk=is_trunk_net,
+                            is_leaf=is_leaf_net,
+                            is_ndr=is_ndr,
+                            is_shield=is_shield,
+                        ))
 
     if not data.nodes and not data.sinks and not data.routes:
         return None
@@ -958,30 +988,68 @@ def build_cts_pack_from_raw(
         )
         for b in bound_list
     ]
+    bound_is_rect: list[bool] = []
+    for bid, b in enumerate(bound_list):
+        bx0, by0, bx1, by1 = bound_bboxes[bid]
+        is_rect = False
+        if len(b.polygons) == 1 and len(b.polygons[0]) == 4 and bx1 > bx0 and by1 > by0:
+            poly = b.polygons[0]
+            if (
+                {(pt[0], pt[1]) for pt in poly} == {(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)}
+                and all((poly[i][0] == poly[(i + 1) % 4][0]) != (poly[i][1] == poly[(i + 1) % 4][1]) for i in range(4))
+            ):
+                is_rect = True
+        bound_is_rect.append(is_rect)
+
+    bound_pattern_matchers: list[tuple[int, Any]] = []
+    for bid, b in enumerate(bound_list):
+        if b.member_patterns:
+            combined = "|".join(f"(?:{fnmatch.translate(pat)})" for pat in b.member_patterns)
+            bound_pattern_matchers.append((bid, re.compile(combined).match))
+
+    resolve_bound_cache: dict[tuple[Any, ...], tuple[int, bool]] = {}
+    has_bounds = bool(bound_list)
 
     def _point_in_bound(bid: int, px: float, py: float) -> bool:
         bx0, by0, bx1, by1 = bound_bboxes[bid]
         if px < bx0 or px > bx1 or py < by0 or py > by1:
             return False
+        if bound_is_rect[bid]:
+            return True
         return any(point_in_polygon(px, py, poly) for poly in bound_list[bid].polygons)
 
     def _resolve_bound(px: float, py: float, explicit_name: str, expected_name: str, inst_hint: str) -> tuple[int, bool]:
+        if not has_bounds:
+            return CTS_NO_BOUND, False
+        cache_key: tuple[Any, ...] = (
+            (px, py, inst_hint)
+            if not explicit_name and not expected_name
+            else (px, py, explicit_name, expected_name, inst_hint)
+        )
+        cached = resolve_bound_cache.get(cache_key)
+        if cached is not None:
+            return cached
         exp_id = bound_name_to_id.get(expected_name, CTS_NO_BOUND) if expected_name else CTS_NO_BOUND
         if exp_id == CTS_NO_BOUND and explicit_name and explicit_name in bound_name_to_id:
             exp_id = bound_name_to_id[explicit_name]
-        if exp_id == CTS_NO_BOUND and inst_hint:
-            for bid, b in enumerate(bound_list):
-                if b.member_patterns and any(fnmatch.fnmatch(inst_hint, pat) for pat in b.member_patterns):
+        if exp_id == CTS_NO_BOUND and inst_hint and bound_pattern_matchers:
+            for bid, matcher in bound_pattern_matchers:
+                if matcher(inst_hint) is not None:
                     exp_id = bid
                     break
         if exp_id != CTS_NO_BOUND:
             inside = _point_in_bound(exp_id, px, py)
-            return exp_id, (not inside)
-        # Spatial containment lookup when no explicit expected bound
-        for bid in range(len(bound_list)):
-            if _point_in_bound(bid, px, py):
-                return bid, False
-        return CTS_NO_BOUND, False
+            res = (exp_id, not inside)
+        else:
+            # Spatial containment lookup when no explicit expected bound
+            res = (CTS_NO_BOUND, False)
+            for bid, (bx0, by0, bx1, by1) in enumerate(bound_bboxes):
+                if bx0 <= px <= bx1 and by0 <= py <= by1:
+                    if bound_is_rect[bid] or any(point_in_polygon(px, py, poly) for poly in bound_list[bid].polygons):
+                        res = (bid, False)
+                        break
+        resolve_bound_cache[cache_key] = res
+        return res
 
     # 2. Index clocks, skew groups, metal layers, widths
     clock_names: list[str] = []
@@ -1302,7 +1370,8 @@ def build_cts_pack_from_raw(
         ))
 
     sink_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int]] = []
-    macro_sinks: list[CtsMacroSink] = []
+    macro_sinks_by_clk: dict[int, list[CtsMacroSink]] = {}
+    total_macro_sink_rows = 0
     unique_pids: set[int] = set()
     unique_macro_pids: set[int] = set()
     unique_oob_pids: set[int] = set()
@@ -1368,8 +1437,9 @@ def build_cts_pack_from_raw(
         if sk.is_macro and sk.macro_inst:
             clk_macro_cnt[cid] += 1
             unique_macro_pids.add(pid)
-            if len(macro_sinks) < 4000:
-                macro_sinks.append(CtsMacroSink(
+            clk_ms_list = macro_sinks_by_clk.setdefault(cid, [])
+            if len(clk_ms_list) < 4000:
+                clk_ms_list.append(CtsMacroSink(
                     macro_inst=sk.macro_inst[:512],
                     pin_name=(sk.pin_name or "CLK")[:128],
                     clock_id=cid,
@@ -1383,6 +1453,29 @@ def build_cts_pack_from_raw(
                     bound_id=bid,
                     out_of_bound=oob,
                 ))
+                total_macro_sink_rows += 1
+
+    macro_sinks: list[CtsMacroSink] = []
+    if total_macro_sink_rows <= 4000:
+        for cid in range(len(clock_names)):
+            clk_ms = macro_sinks_by_clk.get(cid)
+            if clk_ms:
+                macro_sinks.extend(clk_ms)
+    else:
+        # Round-robin across clocks so multi-clock shared macros never starve later clocks at the 4,000 schema cap
+        clk_lists = [macro_sinks_by_clk[cid] for cid in range(len(clock_names)) if cid in macro_sinks_by_clk]
+        pos = 0
+        while len(macro_sinks) < 4000:
+            progressed = False
+            for lst in clk_lists:
+                if pos < len(lst):
+                    macro_sinks.append(lst[pos])
+                    progressed = True
+                    if len(macro_sinks) >= 4000:
+                        break
+            if not progressed:
+                break
+            pos += 1
 
     route_rows: list[tuple[int, int, int, int, int, int, int, int, int]] = []
     if routing_mode != "none":
