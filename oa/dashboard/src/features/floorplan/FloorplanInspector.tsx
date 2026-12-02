@@ -30,6 +30,7 @@ import { DataChainStepWorkbench } from './DataChainStepWorkbench'
 import type { ChecklistCopiedFrom } from './checklistReuse'
 import type { ModuleLayer } from './moduleContours'
 import type { CellPackStore, CellTreeNode } from './cellPack'
+import { hasVtHeatmapData, type DensityMapMode } from './densityMap'
 import {
   CTS_DEPTH_PALETTE,
   CTS_SINK_FLAG_OUT_OF_BOUND,
@@ -84,6 +85,8 @@ interface FloorplanInspectorProps {
   selectedSet: Set<string>
   overrides: Map<string, MacroOverride>
   metrics: FloorplanMetricsData | null
+  activeDensityMap?: DensityMapMode
+  onToggleDensityMap?: (mode: DensityMapMode) => void
   availableUploads: { id: string; original_filename: string; process_label: string; design_stage?: string | null; step?: string | null }[]
   selectedUploadId: string
   onSelectUploadId: (id: string) => void
@@ -256,6 +259,8 @@ export function FloorplanInspector({
   selectedSet,
   overrides,
   metrics,
+  activeDensityMap = 'off',
+  onToggleDensityMap,
   availableUploads,
   selectedUploadId,
   onSelectUploadId,
@@ -573,7 +578,10 @@ export function FloorplanInspector({
   }, [detailLoadSeq])
 
   const vth = activeMetricSlice.slice?.vth || {}
-  const slvt = num(vth.vt_slvt_pct), lvt = num(vth.vt_lvt_pct), rvt = num(vth.vt_rvt_pct), hvt = num(vth.vt_hvt_pct)
+  const lvt = num(vth.vt_lvt_pct), rvt = num(vth.vt_rvt_pct), hvt = num(vth.vt_hvt_pct)
+  const vthBarTotal = lvt + rvt + hvt
+  const vthBarScale = vthBarTotal > 100 ? 100 / vthBarTotal : 1
+  const canShowVtHeatmap = useMemo(() => hasVtHeatmapData(scene, metrics), [scene, metrics])
   const drv = activeMetricSlice.slice?.drive || {}
   const drvBins = Object.entries(drv.bins || {})
 
@@ -1429,20 +1437,50 @@ export function FloorplanInspector({
               <section className="fp-card">
                 <div className="fp-card-head">
                   <h4>Vth (LVT Ratio) 분포</h4>
-                  <strong>SLVT+LVT {(slvt + lvt).toFixed(1)}%</strong>
+                  <strong>LVT {fmtMetric(vth.vt_lvt_pct, '%')}</strong>
                 </div>
                 <div className="fp-vth-bar" aria-label="Vth 비율 바">
-                  {slvt > 0 && <span style={{ width: `${slvt}%`, background: '#dc2626' }} title={`SLVT ${slvt}%`} />}
-                  {lvt > 0 && <span style={{ width: `${lvt}%`, background: '#f59e0b' }} title={`LVT ${lvt}%`} />}
-                  {rvt > 0 && <span style={{ width: `${rvt}%`, background: '#2563eb' }} title={`RVT ${rvt}%`} />}
-                  {hvt > 0 && <span style={{ width: `${hvt}%`, background: '#16a34a' }} title={`HVT ${hvt}%`} />}
+                  {lvt > 0 && <span style={{ width: `${lvt * vthBarScale}%`, background: '#f59e0b' }} title={`LVT ${lvt}%`} />}
+                  {rvt > 0 && <span style={{ width: `${rvt * vthBarScale}%`, background: '#2563eb' }} title={`RVT ${rvt}%`} />}
+                  {hvt > 0 && <span style={{ width: `${hvt * vthBarScale}%`, background: '#16a34a' }} title={`HVT ${hvt}%`} />}
                 </div>
                 <div className="fp-vth-legend">
-                  <span><i style={{ background: '#dc2626' }} />SLVT {fmtMetric(vth.vt_slvt_pct, '%')}</span>
                   <span><i style={{ background: '#f59e0b' }} />LVT {fmtMetric(vth.vt_lvt_pct, '%')}</span>
                   <span><i style={{ background: '#2563eb' }} />RVT {fmtMetric(vth.vt_rvt_pct, '%')}</span>
                   <span><i style={{ background: '#16a34a' }} />HVT {fmtMetric(vth.vt_hvt_pct, '%')}</span>
                 </div>
+                {onToggleDensityMap && (
+                  <div className="fp-vth-heatmap-row" role="group" aria-label="Vth Std-cell 히트맵">
+                    <span className="fp-vth-heatmap-lbl">Std-cell 히트맵</span>
+                    <div className="fp-vth-heatmap-btns">
+                      {([
+                        ['vt_lvt', 'LVT', '#f59e0b'],
+                        ['vt_rvt', 'RVT', '#2563eb'],
+                        ['vt_hvt', 'HVT', '#16a34a'],
+                      ] as const).map(([mode, label, dotColor]) => {
+                        const isOn = activeDensityMap === mode
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            className={`fp-vth-hm-btn${isOn ? ' is-active' : ''}`}
+                            aria-pressed={isOn}
+                            disabled={!canShowVtHeatmap}
+                            title={
+                              canShowVtHeatmap
+                                ? `${label} 공간 히트맵 ${isOn ? '끄기' : '보기'}`
+                                : 'DEF VT 그리드 또는 Area CSV Vth 데이터가 필요합니다'
+                            }
+                            onClick={() => onToggleDensityMap(mode)}
+                          >
+                            <i style={{ background: dotColor }} aria-hidden="true" />
+                            {label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
               </section>
 
               <section className="fp-card">

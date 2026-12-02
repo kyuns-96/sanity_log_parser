@@ -411,6 +411,23 @@ def build_confluence_storage_xhtml(
         area_m = metrics.get("area") or {}
         vth_m = metrics.get("vth") or {}
         drv_m = metrics.get("drive") or {}
+        try:
+            root_slvt = float(vth_m.get("vt_slvt_pct") or 0)
+        except (ValueError, TypeError):
+            root_slvt = 0.0
+        has_slvt = root_slvt > 0
+        if has_slvt:
+            vth_label = "SLVT / LVT / RVT / HVT"
+            vth_val_html = (
+                f"SLVT {_fmt_val(vth_m.get('vt_slvt_pct'), '%')} · <strong>LVT {_fmt_val(vth_m.get('vt_lvt_pct'), '%')}</strong> · "
+                f"RVT {_fmt_val(vth_m.get('vt_rvt_pct'), '%')} · HVT {_fmt_val(vth_m.get('vt_hvt_pct'), '%')}"
+            )
+        else:
+            vth_label = "LVT / RVT / HVT"
+            vth_val_html = (
+                f"<strong>LVT {_fmt_val(vth_m.get('vt_lvt_pct'), '%')}</strong> · "
+                f"RVT {_fmt_val(vth_m.get('vt_rvt_pct'), '%')} · HVT {_fmt_val(vth_m.get('vt_hvt_pct'), '%')}"
+            )
         out.extend([
             f"<h2>{sec_no}. 물리 지표 요약 (Area · LVT Ratio · Drive Strength)</h2>",
             "<table><thead><tr><th>분류</th><th>주요 지표</th><th>수치</th></tr></thead><tbody>",
@@ -419,9 +436,7 @@ def build_confluence_storage_xhtml(
             f"SRAM {_fmt_val(area_m.get('sram_area'))} · CTS {_fmt_val(area_m.get('cts_area_pct'), '%')}"
             + (f" · Gate Count {_fmt_val(area_m.get('gate_count'))}" if area_m.get("gate_count") else "")
             + "</td></tr>",
-            "<tr><td><strong>Vth (LVT 비율)</strong></td><td>SLVT / LVT / RVT / HVT</td><td>"
-            f"SLVT {_fmt_val(vth_m.get('vt_slvt_pct'), '%')} · <strong>LVT {_fmt_val(vth_m.get('vt_lvt_pct'), '%')}</strong> · "
-            f"RVT {_fmt_val(vth_m.get('vt_rvt_pct'), '%')} · HVT {_fmt_val(vth_m.get('vt_hvt_pct'), '%')}</td></tr>",
+            f"<tr><td><strong>Vth (LVT 비율)</strong></td><td>{vth_label}</td><td>{vth_val_html}</td></tr>",
             "<tr><td><strong>Drive 분포</strong></td><td>sub-1x (&lt;D1) / D1–D3 / D4+</td><td>"
             f"sub-1x {_fmt_val(drv_m.get('drv_sub1x_pct'), '%')} · D1–D3 {_fmt_val(drv_m.get('drv_d1_d3_pct'), '%')} · "
             f"D4+ {_fmt_val(drv_m.get('drv_d4_plus_pct'), '%')}</td></tr>",
@@ -431,14 +446,20 @@ def build_confluence_storage_xhtml(
         if metrics_instances:
             top_insts = [it for it in metrics_instances if it.get("depth", 1) == 1][:10] or metrics_instances[:10]
             if top_insts:
+                lvt_col_hdr = "SLVT+LVT (%)" if has_slvt else "LVT (%)"
                 out.append("<h3>주요 Sub-instance별 Area · LVT · Drive</h3>")
-                out.append("<table><thead><tr><th>Instance</th><th>Total Area</th><th>Logic Area</th><th>SRAM Area</th><th>SLVT+LVT (%)</th><th>D4+ (%)</th></tr></thead><tbody>")
+                out.append(f"<table><thead><tr><th>Instance</th><th>Total Area</th><th>Logic Area</th><th>SRAM Area</th><th>{lvt_col_hdr}</th><th>D4+ (%)</th></tr></thead><tbody>")
                 for it in top_insts:
                     ia = it.get("area") or {}
                     iv = it.get("vth") or {}
                     idrv = it.get("drive") or {}
                     try:
-                        lvt_sum = round(float(iv.get("vt_slvt_pct") or 0) + float(iv.get("vt_lvt_pct") or 0), 1)
+                        if has_slvt:
+                            lvt_sum = round(float(iv.get("vt_slvt_pct") or 0) + float(iv.get("vt_lvt_pct") or 0), 1)
+                        elif iv.get("vt_lvt_pct") is not None:
+                            lvt_sum = round(float(iv.get("vt_lvt_pct")), 1)
+                        else:
+                            lvt_sum = None
                     except (ValueError, TypeError):
                         lvt_sum = None
                     out.append(

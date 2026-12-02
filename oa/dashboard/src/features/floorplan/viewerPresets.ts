@@ -109,7 +109,7 @@ export function summarizeViewerPresetViews(views: ViewerPresetViewEntry[]): View
     if (!cfg) continue
     const cm = cfg.colorBy || 'kind'
     if (!colorModes.includes(cm)) colorModes.push(cm)
-    if (normalizeDensityMapMode(cfg.densityMap) === 'cell_fc' || Boolean(cfg.layers?.density)) {
+    if (normalizeDensityMapMode(cfg.densityMap) !== 'off' || Boolean(cfg.layers?.density)) {
       hasDensity = true
     }
     if (cfg.cts?.enabled) {

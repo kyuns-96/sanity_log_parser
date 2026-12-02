@@ -114,6 +114,7 @@ export interface FloorplanScene {
   regions: RegionBox[]
   density_grid_size: number
   density_grid: number[]
+  vt_density_grids?: Partial<Record<'lvt' | 'rvt' | 'hvt', number[]>>
   module_regions: ModuleRegionSummary[]
   bist_summary: BistGroupSummary[]
   stats: Record<string, number>
@@ -1600,6 +1601,40 @@ function getDemoStageProfile(stage: string) {
   return DEMO_STEP_PROFILE[stage] || DEMO_STEP_PROFILE.chip_finish
 }
 
+function buildDemoVtDensityGrids(
+  gridSize: number,
+  lvtDelta: number,
+  isTop: boolean,
+): Record<'lvt' | 'rvt' | 'hvt', number[]> {
+  const n = gridSize * gridSize
+  const lvt = new Array<number>(n)
+  const rvt = new Array<number>(n)
+  const hvt = new Array<number>(n)
+  for (let i = 0; i < n; i++) {
+    const gx = i % gridSize
+    const gy = Math.floor(i / gridSize)
+    const nx = (gx + 0.5) / gridSize
+    const ny = (gy + 0.5) / gridSize
+    // Realistic spatial Vth pockets: higher LVT in ALU/critical center, higher RVT mid-die, higher HVT outer/lower corners
+    const aluDist = Math.hypot((nx - 0.52) / 0.24, (ny - 0.56) / 0.24)
+    const aluHot = Math.exp(-aluDist * aluDist)
+    const l1Dist = Math.hypot((nx - 0.26) / 0.22, (ny - 0.62) / 0.22)
+    const l1Warm = Math.exp(-l1Dist * l1Dist)
+    const edgeDist = Math.min(nx, 1 - nx, ny, 1 - ny)
+    const rawLvt = isTop
+      ? 22 + 34 * aluHot + 12 * l1Warm + lvtDelta
+      : 16 + 52 * aluHot + 14 * l1Warm + lvtDelta
+    const lvtVal = Math.max(4, Math.min(86, Math.round(rawLvt)))
+    const rawHvt = Math.max(5, Math.min(55, Math.round(12 + (1 - Math.min(1, edgeDist * 3.2)) * 22 + (1 - aluHot) * 14 - Math.max(0, lvtDelta) * 0.4)))
+    const hvtVal = Math.min(100 - lvtVal - 8, rawHvt)
+    const rvtVal = Math.max(0, 100 - lvtVal - hvtVal)
+    lvt[i] = lvtVal
+    rvt[i] = rvtVal
+    hvt[i] = hvtVal
+  }
+  return { lvt, rvt, hvt }
+}
+
 function buildDemoScene(
   isTop: boolean,
   blockName: string,
@@ -1646,6 +1681,7 @@ function buildDemoScene(
       regions: [{ name: 'TOP_CHANNEL_SPINE', kind: 'region', points: [[1050, 100], [1110, 100], [1110, 1700], [1050, 1700]] }],
       density_grid_size: 16,
       density_grid: Array.from({ length: 256 }, (_, i) => Math.max(8, Math.min(95, ((i * 17) % 45) + 15 + prof.densityBoost))),
+      vt_density_grids: buildDemoVtDensityGrids(16, prof.lvtDelta, true),
       module_regions: [],
       bist_summary: [],
       stats: { die_width_um: 2400, die_height_um: 1800, macro_count: 6, sram_count: 0, bist_group_count: 0, pin_count: 4, std_cell_count: Math.round(48000 * prof.cellScale) },
@@ -1702,6 +1738,7 @@ function buildDemoScene(
       const base = gx >= 5 && gx <= 11 && gy >= 4 && gy <= 12 ? 68 : 24
       return Math.max(8, Math.min(96, base + prof.densityBoost))
     }),
+    vt_density_grids: buildDemoVtDensityGrids(16, prof.lvtDelta, false),
     module_regions: [
       { hier_path: 'u_alu_cluster', cell_count: Math.round(118400 * scale), area_um2: Math.round(164200 * scale), cx: 610, cy: 500, p10_x: 450, p10_y: 310, p90_x: 790, p90_y: 710, bins: [] },
       { hier_path: 'u_tex', cell_count: Math.round(64300 * scale), area_um2: Math.round(89200 * scale), cx: 830, cy: 510, p10_x: 720, p10_y: 340, p90_x: 930, p90_y: 730, bins: [] },
@@ -1892,6 +1929,18 @@ function normalizeScene(raw: FloorplanScene | null | undefined): FloorplanScene 
     })),
     density_grid_size: toNum(raw.density_grid_size, 64),
     density_grid: (raw.density_grid || []).map(v => toNum(v)),
+    vt_density_grids: (() => {
+      const src = raw.vt_density_grids
+      if (!src || typeof src !== 'object') return undefined
+      const out: Partial<Record<'lvt' | 'rvt' | 'hvt', number[]>> = {}
+      for (const k of ['lvt', 'rvt', 'hvt'] as const) {
+        const arr = (src as Record<string, unknown>)[k]
+        if (Array.isArray(arr) && arr.length > 0) {
+          out[k] = arr.map(v => Math.max(0, Math.min(100, toNum(v))))
+        }
+      }
+      return Object.keys(out).length > 0 ? out : undefined
+    })(),
     module_regions: (raw.module_regions || []).map(mr => ({
       ...mr,
       cell_count: toNum(mr.cell_count),
@@ -2601,10 +2650,10 @@ export async function floorplanRequest<T>(
     const totalArea = Math.round(482600 * scale)
     const logicArea = Math.round(362800 * scale)
     const ctsArea = Math.round(totalArea * (prof.ctsAreaPct / 100))
-    const slvtPct = Math.max(2, +(8.4 + prof.slvtDelta).toFixed(1))
-    const lvtPct = Math.max(10, +(29.6 + prof.lvtDelta).toFixed(1))
-    const rvtPct = Math.max(20, +(48.2 - prof.lvtDelta * 0.7).toFixed(1))
-    const hvtPct = Math.max(4, +(100 - slvtPct - lvtPct - rvtPct).toFixed(1))
+    const slvtPct = 0.0
+    const lvtPct = Math.max(10, +(34.2 + prof.lvtDelta).toFixed(1))
+    const rvtPct = Math.max(20, +(49.6 - prof.lvtDelta * 0.7).toFixed(1))
+    const hvtPct = Math.max(4, +(100 - lvtPct - rvtPct).toFixed(1))
 
     return {
       fp_version: {
@@ -2667,10 +2716,10 @@ export async function floorplanRequest<T>(
           drive: { drv_sub1x_pct: '11.2', drv_d1_d3_pct: '72.5', drv_d4_plus_pct: '16.3', bins: { D0P5: '3.2', D0P7: '8.0', D1: '34.5', D2: '24.0', D3: '14.0', D4: '9.1', D6: '4.4', D8: '2.1', D12: '0.7' } },
         },
         instances: [
-          { path: 'u_l1', name: 'u_l1', depth: 1, area: { total_area: String(Math.round(112000 * scale)), logic_area: String(Math.round(58400 * scale)), sram_area: '53600', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(2780952 * scale) }, vth: { vt_slvt_pct: '6.0', vt_lvt_pct: String(Math.max(12, +(24.0 + prof.lvtDelta).toFixed(1))), vt_rvt_pct: '55.0', vt_hvt_pct: '15.0' }, drive: { drv_sub1x_pct: '14.0', drv_d1_d3_pct: '74.0', drv_d4_plus_pct: '12.0', bins: { D1: '38.0', D2: '24.0', D4: '8.0' } } },
-          { path: 'u_alu_cluster', name: 'u_alu_cluster', depth: 1, area: { total_area: String(Math.round(164200 * scale)), logic_area: String(Math.round(164200 * scale)), sram_area: '0', cts_area_pct: (prof.ctsAreaPct * 1.15).toFixed(1), gate_count: Math.round(7819047 * scale) }, vth: { vt_slvt_pct: String(Math.max(4, +(12.8 + prof.slvtDelta).toFixed(1))), vt_lvt_pct: String(Math.max(15, +(36.4 + prof.lvtDelta).toFixed(1))), vt_rvt_pct: '41.8', vt_hvt_pct: '9.0' }, drive: { drv_sub1x_pct: '7.5', drv_d1_d3_pct: '69.0', drv_d4_plus_pct: '23.5', bins: { D1: '30.0', D2: '25.0', D4: '13.5', D8: '6.2' } } },
-          { path: 'u_tex', name: 'u_tex', depth: 1, area: { total_area: String(Math.round(131000 * scale)), logic_area: String(Math.round(89200 * scale)), sram_area: '41800', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(4247619 * scale) }, vth: { vt_slvt_pct: '5.2', vt_lvt_pct: '26.8', vt_rvt_pct: '51.0', vt_hvt_pct: '17.0' }, drive: { drv_sub1x_pct: '13.2', drv_d1_d3_pct: '74.8', drv_d4_plus_pct: '12.0', bins: { D1: '36.0', D2: '25.8', D4: '8.0' } } },
-          { path: 'u_warp', name: 'u_warp', depth: 1, area: { total_area: String(Math.round(75400 * scale)), logic_area: String(Math.round(51000 * scale)), sram_area: '24400', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(2428571 * scale) }, vth: { vt_slvt_pct: '7.0', vt_lvt_pct: '25.0', vt_rvt_pct: '50.0', vt_hvt_pct: '18.0' }, drive: { drv_sub1x_pct: '12.0', drv_d1_d3_pct: '75.0', drv_d4_plus_pct: '13.0', bins: { D1: '35.0', D2: '26.0', D4: '9.0' } } },
+          { path: 'u_l1', name: 'u_l1', depth: 1, area: { total_area: String(Math.round(112000 * scale)), logic_area: String(Math.round(58400 * scale)), sram_area: '53600', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(2780952 * scale) }, vth: { vt_slvt_pct: '0.0', vt_lvt_pct: String(Math.max(12, +(28.0 + prof.lvtDelta).toFixed(1))), vt_rvt_pct: '56.0', vt_hvt_pct: String(Math.max(4, +(16.0 - prof.lvtDelta).toFixed(1))) }, drive: { drv_sub1x_pct: '14.0', drv_d1_d3_pct: '74.0', drv_d4_plus_pct: '12.0', bins: { D1: '38.0', D2: '24.0', D4: '8.0' } } },
+          { path: 'u_alu_cluster', name: 'u_alu_cluster', depth: 1, area: { total_area: String(Math.round(164200 * scale)), logic_area: String(Math.round(164200 * scale)), sram_area: '0', cts_area_pct: (prof.ctsAreaPct * 1.15).toFixed(1), gate_count: Math.round(7819047 * scale) }, vth: { vt_slvt_pct: '0.0', vt_lvt_pct: String(Math.max(15, +(46.2 + prof.lvtDelta).toFixed(1))), vt_rvt_pct: '43.8', vt_hvt_pct: String(Math.max(4, +(10.0 - prof.lvtDelta).toFixed(1))) }, drive: { drv_sub1x_pct: '7.5', drv_d1_d3_pct: '69.0', drv_d4_plus_pct: '23.5', bins: { D1: '30.0', D2: '25.0', D4: '13.5', D8: '6.2' } } },
+          { path: 'u_tex', name: 'u_tex', depth: 1, area: { total_area: String(Math.round(131000 * scale)), logic_area: String(Math.round(89200 * scale)), sram_area: '41800', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(4247619 * scale) }, vth: { vt_slvt_pct: '0.0', vt_lvt_pct: '29.0', vt_rvt_pct: '53.0', vt_hvt_pct: '18.0' }, drive: { drv_sub1x_pct: '13.2', drv_d1_d3_pct: '74.8', drv_d4_plus_pct: '12.0', bins: { D1: '36.0', D2: '25.8', D4: '8.0' } } },
+          { path: 'u_warp', name: 'u_warp', depth: 1, area: { total_area: String(Math.round(75400 * scale)), logic_area: String(Math.round(51000 * scale)), sram_area: '24400', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(2428571 * scale) }, vth: { vt_slvt_pct: '0.0', vt_lvt_pct: '24.0', vt_rvt_pct: '52.0', vt_hvt_pct: '24.0' }, drive: { drv_sub1x_pct: '12.0', drv_d1_d3_pct: '75.0', drv_d4_plus_pct: '13.0', bins: { D1: '35.0', D2: '26.0', D4: '9.0' } } },
         ],
       },
       publishes: demoState.publishes[vid] || [],
@@ -2941,7 +2990,7 @@ export async function floorplanRequest<T>(
       }
       if (body.include_metrics === true) {
         lines.push(`<h2>${secNo++}. 물리 지표 요약 (Area · LVT Ratio · Drive Strength)</h2>`)
-        lines.push(`<table><thead><tr><th>분류</th><th>주요 지표</th><th>수치</th></tr></thead><tbody><tr><td><strong>Area</strong></td><td>Total / Logic / SRAM / CTS</td><td>Total 482,600 · Logic 362,800 · SRAM 98,400 · CTS 4.43%</td></tr><tr><td><strong>Vth</strong></td><td>SLVT / LVT / RVT / HVT</td><td>SLVT 8.4% · <strong>LVT 29.6%</strong> · RVT 48.2% · HVT 13.8%</td></tr><tr><td><strong>Drive</strong></td><td>sub-1x / D1–D3 / D4+</td><td>sub-1x 11.2% · D1–D3 72.5% · D4+ 16.3%</td></tr></tbody></table>`)
+        lines.push(`<table><thead><tr><th>분류</th><th>주요 지표</th><th>수치</th></tr></thead><tbody><tr><td><strong>Area</strong></td><td>Total / Logic / SRAM / CTS</td><td>Total 482,600 · Logic 362,800 · SRAM 98,400 · CTS 4.43%</td></tr><tr><td><strong>Vth</strong></td><td>LVT / RVT / HVT</td><td><strong>LVT 34.2%</strong> · RVT 49.6% · HVT 16.2%</td></tr><tr><td><strong>Drive</strong></td><td>sub-1x / D1–D3 / D4+</td><td>sub-1x 11.2% · D1–D3 72.5% · D4+ 16.3%</td></tr></tbody></table>`)
       }
       if (body.include_pins === true && liveRev.review_pins?.length) {
         lines.push(`<h2>${secNo++}. 도면 위치별 코멘트 (Review Pins)</h2>`)

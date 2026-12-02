@@ -5,7 +5,7 @@ import gzip
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from common.area_power.errors import DomainError
 
@@ -556,9 +556,26 @@ class FloorplanScene(BaseModel):
     regions: list[RegionBox] = Field(default_factory=list, max_length=1000)
     density_grid_size: int = Field(default=64, ge=8, le=128)
     density_grid: list[int] = Field(default_factory=list, max_length=16384)
+    vt_density_grids: dict[str, list[int]] = Field(default_factory=dict)
     module_regions: list[ModuleRegionSummary] = Field(default_factory=list, max_length=500)
     bist_summary: list[BistGroupSummary] = Field(default_factory=list, max_length=500)
     stats: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("vt_density_grids")
+    @classmethod
+    def _validate_vt_density_grids(cls, value: dict[str, list[int]]) -> dict[str, list[int]]:
+        if not value:
+            return {}
+        allowed = {"lvt", "rvt", "hvt"}
+        cleaned: dict[str, list[int]] = {}
+        for raw_k, raw_grid in value.items():
+            key = str(raw_k).strip().lower()
+            if key not in allowed or not isinstance(raw_grid, list):
+                continue
+            if len(raw_grid) > 16384:
+                raise ValueError(f"vt_density_grids[{key!r}] exceeds maximum length 16384.")
+            cleaned[key] = [max(0, min(100, int(v))) for v in raw_grid]
+        return cleaned
 
 
 class MacroOverride(BaseModel):

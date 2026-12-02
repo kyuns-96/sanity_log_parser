@@ -67,6 +67,7 @@ import {
   type ColorBy,
   type DatapathFlow,
   type EffectiveMacroBox,
+  type FloorplanMetricsData,
   type FloorplanScene,
   type MacroBox,
   type MacroOverride,
@@ -99,6 +100,8 @@ import {
   DENSITY_DELTA_GRADIENT_CSS,
   DENSITY_DELTA_TICKS,
   DENSITY_MAP_META,
+  hasVtHeatmapData,
+  isVtDensityMapMode,
   normalizeDensityMapMode,
   sampleDensityAtUm,
   sampleDensityDeltaAtUm,
@@ -187,10 +190,12 @@ export type CanvasCaptureFn = (opts?: {
 interface FloorplanCanvasProps {
   scene: FloorplanScene
   compareScene: FloorplanScene | null
+  metrics?: FloorplanMetricsData | null
   cellPackStore?: CellPackStore | null
   compareCellPackStore?: CellPackStore | null
   densityDeltaOn?: boolean
   onDensityDeltaChange?: (on: boolean) => void
+  onDensityMapChange?: (mode: DensityMapMode) => void
   ctsPackStore?: CtsPackStore | null
   ctsView?: CtsViewState
   onCtsViewChange?: (next: CtsViewState) => void
@@ -278,7 +283,13 @@ const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
 const KIND_ORDER: MacroKind[] = ['sram', 'ip', 'macro', 'subblock']
 const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', ip: 'Hard IP', macro: 'Macro', subblock: 'Sub-block' }
 
-const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc']
+const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'vt_lvt', 'vt_rvt', 'vt_hvt']
+const HUD_HEATMAP_MODES: readonly { mode: DensityMapMode; label: string }[] = [
+  { mode: 'cell_fc', label: 'Density' },
+  { mode: 'vt_lvt', label: 'LVT' },
+  { mode: 'vt_rvt', label: 'RVT' },
+  { mode: 'vt_hvt', label: 'HVT' },
+]
 
 const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
   { key: 'cellOutline', label: '전체 셀 윤곽' },
@@ -659,10 +670,12 @@ const EMPTY_RULERS: RulerItem[] = []
 export function FloorplanCanvas({
   scene,
   compareScene,
+  metrics = null,
   cellPackStore = null,
   compareCellPackStore = null,
   densityDeltaOn = false,
   onDensityDeltaChange,
+  onDensityMapChange,
   ctsPackStore = null,
   ctsView,
   onCtsViewChange,
@@ -1059,6 +1072,15 @@ export function FloorplanCanvas({
     diffOverlay: true,
   })
   const densityMap: DensityMapMode = captureViewState ? normalizeDensityMapMode(captureViewState.densityMap) : densityMapState
+  const hasVtData = useMemo(() => hasVtHeatmapData(scene, metrics), [scene, metrics])
+  const selectDensityMap = (next: DensityMapMode) => {
+    const mode = normalizeDensityMapMode(next)
+    if (mode !== 'off' && densityDeltaOn) onDensityDeltaChange?.(false)
+    setDensityMap(mode)
+  }
+  useEffect(() => {
+    if (!captureViewState) onDensityMapChange?.(densityMap)
+  }, [captureViewState, densityMap, onDensityMapChange])
   const layers = useMemo(
     () => (captureViewState ? { ...DEFAULT_CANVAS_LAYERS, ...captureViewState.layers } : layersState),
     [captureViewState, layersState],
@@ -1515,8 +1537,8 @@ export function FloorplanCanvas({
   const densityMapResult = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
     if (isCts || densityDeltaResult || densityMap === 'off') return null
-    return computeDensityMap(densityMap, scene, cellPackStore, allCellNodeIds)
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev])
+    return computeDensityMap(densityMap, scene, cellPackStore, allCellNodeIds, metrics)
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics])
   const isCtsEnabled = Boolean(ctsPackStore && ctsView?.enabled)
   const activeFocusBist = !isCtsEnabled && colorBy === 'bist' ? (hoveredBistGroup || selectedBistGroup) : ''
 
@@ -3242,17 +3264,15 @@ export function FloorplanCanvas({
           }
         } else if (densityMapResult) {
           const meta = DENSITY_MAP_META[densityMapResult.mode]
-          const labelText = `${meta.shortLabel} (${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)}µm):`
+          const srcTag = densityMapResult.source === 'csv_hierarchy' ? ' · CSV 계층' : ''
+          const labelText = `${meta.shortLabel} (${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)}µm${srcTag}):`
           ctx.fillStyle = footerInk
           ctx.fillText(labelText, cx, cy)
           cx += ctx.measureText(labelText).width + 10
           const grad = ctx.createLinearGradient(cx, 0, cx + 140, 0)
-          grad.addColorStop(0, '#1d4ed8')
-          grad.addColorStop(0.25, '#06b6d4')
-          grad.addColorStop(0.5, '#10b981')
-          grad.addColorStop(0.72, '#facc15')
-          grad.addColorStop(0.86, '#f97316')
-          grad.addColorStop(1, '#dc2626')
+          for (const [stop, r, gCol, b] of meta.stops) {
+            grad.addColorStop(stop, `rgb(${r},${gCol},${b})`)
+          }
           ctx.fillStyle = grad
           ctx.fillRect(cx, cy - 4, 140, 8)
           cx += 148
@@ -5147,14 +5167,22 @@ export function FloorplanCanvas({
                 ))}
               </DropdownMenu.RadioGroup>
               <DropdownMenu.Separator className="fp-layer-sep" />
-              <DropdownMenu.Label className="fp-layer-menu-label">Density Map</DropdownMenu.Label>
-              <DropdownMenu.RadioGroup value={densityMap} onValueChange={value => setDensityMap(normalizeDensityMapMode(value))}>
+              <DropdownMenu.Label className="fp-layer-menu-label">Std-Cell Heatmap</DropdownMenu.Label>
+              <DropdownMenu.RadioGroup value={densityMap} onValueChange={value => selectDensityMap(normalizeDensityMapMode(value))}>
                 {DENSITY_MODE_ORDER.map(mode => {
                   const meta = DENSITY_MAP_META[mode]
+                  const vtMissing = isVtDensityMapMode(mode) && !hasVtData
                   return (
-                    <DropdownMenu.RadioItem key={mode} value={mode} className="fp-layer-option" onSelect={e => e.preventDefault()}>
+                    <DropdownMenu.RadioItem
+                      key={mode}
+                      value={mode}
+                      disabled={vtMissing}
+                      title={vtMissing ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다' : undefined}
+                      className="fp-layer-option"
+                      onSelect={e => e.preventDefault()}
+                    >
                       <DensitySwatch mode={mode} />
-                      <span>{meta.label}</span>
+                      <span>{meta.label}{vtMissing ? ' (없음)' : ''}</span>
                       <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
                     </DropdownMenu.RadioItem>
                   )
@@ -5195,8 +5223,11 @@ export function FloorplanCanvas({
         {densityMap !== 'off' && !ctsActive && (
           <div className="fp-density-chip" title={`${DENSITY_MAP_META[densityMap].label} 활성 중 — 클릭하여 끄기`}>
             <DensitySwatch mode={densityMap} />
-            <span>{DENSITY_MAP_META[densityMap].shortLabel}</span>
-            <button type="button" className="fp-preset-x" aria-label="Density Map 끄기" onClick={() => setDensityMap('off')}>
+            <span>
+              {DENSITY_MAP_META[densityMap].shortLabel}
+              {isVtDensityMapMode(densityMap) && !densityMapResult && !densityDeltaOn ? ' (데이터 없음)' : ''}
+            </span>
+            <button type="button" className="fp-preset-x" aria-label="Heatmap 끄기" onClick={() => selectDensityMap('off')}>
               <X size={12} aria-hidden="true" />
             </button>
           </div>
@@ -7662,13 +7693,40 @@ export function FloorplanCanvas({
         ) : null)}
 
         {densityMapResult && (
-          <div className="fp-density-hud" aria-label="Density Map 범례">
+          <div className="fp-density-hud" aria-label="Std-Cell Heatmap 범례">
             <div className="fp-density-hud-head">
               <strong>{DENSITY_MAP_META[densityMapResult.mode].shortLabel}</strong>
+              {densityMapResult.source === 'csv_hierarchy' && (
+                <span
+                  className="fp-density-src-tag"
+                  title="DEF VT 그리드가 없어 Area CSV 계층 Vth 비율을 셀 위치에 투영해 표시합니다"
+                >
+                  CSV 계층
+                </span>
+              )}
               <span className="fp-density-bin-tag">{Math.round(densityMapResult.binUmW)}×{Math.round(densityMapResult.binUmH)} µm</span>
-              <button type="button" className="fp-preset-x" aria-label="Density Map 닫기" title="Density Map 끄기" onClick={() => setDensityMap('off')}>
+              <button type="button" className="fp-preset-x" aria-label="Heatmap 닫기" title="Heatmap 끄기" onClick={() => selectDensityMap('off')}>
                 <X size={12} aria-hidden="true" />
               </button>
+            </div>
+            <div className="fp-density-switch" role="group" aria-label="Std-Cell Heatmap 빠른 전환">
+              {HUD_HEATMAP_MODES.map(item => {
+                const disabled = isVtDensityMapMode(item.mode) && !hasVtData
+                const isActive = densityMap === item.mode
+                return (
+                  <button
+                    key={item.mode}
+                    type="button"
+                    className={`fp-density-sw-btn${isActive ? ' is-active' : ''}`}
+                    aria-pressed={isActive}
+                    disabled={disabled}
+                    title={disabled ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다' : DENSITY_MAP_META[item.mode].label}
+                    onClick={() => selectDensityMap(item.mode)}
+                  >
+                    {item.label}
+                  </button>
+                )
+              })}
             </div>
             <div className="fp-density-ramp">
               <div className="fp-density-grad" style={{ background: DENSITY_MAP_META[densityMapResult.mode].gradientCss }} />
@@ -7679,7 +7737,7 @@ export function FloorplanCanvas({
             <div className="fp-density-kpis">
               <span>최대 <b>{densityMapResult.peakPct}%</b></span>
               <span>평균 <b>{densityMapResult.meanPct}%</b></span>
-              <span>고밀도(&gt;85%) <b className={densityMapResult.hotspotBins > 0 ? 'is-hot' : ''}>{densityMapResult.hotspotBins}</b></span>
+              <span>{DENSITY_MAP_META[densityMapResult.mode].hotspotLabel} <b className={densityMapResult.hotspotBins > 0 ? 'is-hot' : ''}>{densityMapResult.hotspotBins}</b></span>
             </div>
           </div>
         )}
@@ -7919,7 +7977,7 @@ export function FloorplanCanvas({
           {densityDeltaResult ? (
             <span className="fp-readout-density">Δ 밀도 <b ref={densityReadoutRef}>—</b></span>
           ) : densityMapResult ? (
-            <span className="fp-readout-density">밀도 <b ref={densityReadoutRef}>—</b></span>
+            <span className="fp-readout-density">{DENSITY_MAP_META[densityMapResult.mode].readoutLabel} <b ref={densityReadoutRef}>—</b></span>
           ) : null}
           <span>Die <b>{formatUm(dw)} × {formatUm(dh)}</b> µm</span>
           {cellPackStore ? (

@@ -40,7 +40,7 @@ import {
 } from './viewerPresets'
 import type { CtsPanelTab } from './CtsAnalyzerDock'
 import { StepProgressionPanel } from './StepProgressionPanel'
-import { DENSITY_MAP_META, normalizeDensityMapMode } from './densityMap'
+import { DENSITY_MAP_META, normalizeDensityMapMode, type DensityMapMode } from './densityMap'
 import {
   DESIGN_STEPS,
   formatCatalogVersionLabel,
@@ -84,6 +84,7 @@ import {
   type ColorBy,
   type ConfluenceInstanceSummary,
   type DatapathFlow,
+  type FloorplanMetricsData,
   type FloorplanScene,
   type FloorplanVersionDetail,
   type FloorplanWorkspaceData,
@@ -199,6 +200,7 @@ function OffscreenFloorplanCaptureHost({
   hostRef,
   scene,
   compareScene,
+  metrics,
   cellPackStore,
   ctsPackStore,
   ahbSramList,
@@ -209,6 +211,7 @@ function OffscreenFloorplanCaptureHost({
   hostRef: MutableRefObject<OffscreenCaptureHostHandle | null>
   scene: FloorplanScene
   compareScene: FloorplanScene | null
+  metrics: FloorplanMetricsData | null
   cellPackStore: CellPackStore | null
   ctsPackStore: CtsPackStore | null
   ahbSramList: AhbSramEntry[]
@@ -241,6 +244,7 @@ function OffscreenFloorplanCaptureHost({
       <FloorplanCanvas
         scene={scene}
         compareScene={compareScene}
+        metrics={metrics}
         cellPackStore={cellPackStore}
         ctsPackStore={ctsPackStore}
         ctsView={job.ctsView}
@@ -329,6 +333,7 @@ export default function FloorplanReviewPage() {
   const [compareFpId, setCompareFpId] = useState('')
   const [showStepProgression, setShowStepProgression] = useState(false)
   const [densityDeltaOn, setDensityDeltaOn] = useState(false)
+  const [activeDensityMap, setActiveDensityMap] = useState<DensityMapMode>('off')
   const [compareCellPackStore, setCompareCellPackStore] = useState<CellPackStore | null>(null)
   const [selectedUploadId, setSelectedUploadId] = useState('')
   const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
@@ -1755,6 +1760,16 @@ export default function FloorplanReviewPage() {
     } else if (turningOff) {
       setInspectorWidthOverride('auto')
     }
+  }
+
+  function handleToggleDensityMap(mode: DensityMapMode) {
+    const next: DensityMapMode = activeDensityMap === mode ? 'off' : mode
+    if (next !== 'off') {
+      if (densityDeltaOn) setDensityDeltaOn(false)
+      if (ctsView.enabled) handleCtsViewChange({ ...ctsView, enabled: false })
+    }
+    canvasHandleRef.current?.applyViewState({ densityMap: next })
+    setActiveDensityMap(next)
   }
 
   function handleCtsPanelTabChange(next: CtsPanelTab) {
@@ -3657,10 +3672,12 @@ export default function FloorplanReviewPage() {
           <FloorplanCanvas
             scene={detail.scene}
             compareScene={detail.compare_scene}
+            metrics={detail.metrics}
             cellPackStore={cellPackStore}
             compareCellPackStore={compareCellPackStore}
             densityDeltaOn={densityDeltaOn}
             onDensityDeltaChange={setDensityDeltaOn}
+            onDensityMapChange={setActiveDensityMap}
             ctsPackStore={ctsPackStore}
             ctsView={ctsView}
             onCtsViewChange={handleCtsViewChange}
@@ -3849,6 +3866,8 @@ export default function FloorplanReviewPage() {
               selectedSet={selectedSet}
               overrides={overrides}
               metrics={detail.metrics}
+              activeDensityMap={activeDensityMap}
+              onToggleDensityMap={handleToggleDensityMap}
               availableUploads={blockUploads}
               selectedUploadId={selectedUploadId}
               onSelectUploadId={setSelectedUploadId}
@@ -3895,6 +3914,7 @@ export default function FloorplanReviewPage() {
           hostRef={offscreenHostRef}
           scene={detail.scene}
           compareScene={detail.compare_scene}
+          metrics={detail.metrics}
           cellPackStore={cellPackStore}
           ctsPackStore={ctsPackStore}
           ahbSramList={ahbSramList}
