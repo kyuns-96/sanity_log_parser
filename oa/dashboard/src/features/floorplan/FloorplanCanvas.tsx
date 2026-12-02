@@ -284,10 +284,10 @@ const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
 ]
 
 const TOOL_HINT: Record<CanvasTool, string> = {
-  inspect: '드래그·방향키 이동(Shift 가속) · Shift+드래그 영역 선택 · 휠 확대/축소 · K 자 측정 · F 화면 맞춤 · Esc 포커스 해제',
-  ruler: '드래그·클릭 측정(자유/대각선) · Shift+드래그: 가로·세로 맨하탄 · 더블클릭 채널 측정 · C: Chop · Alt: 스냅 해제 · Shift+K: 전체 삭제 · Esc 취소',
-  pin: '리뷰 핀을 놓을 위치를 클릭하세요 · 방향키·Space+드래그 이동 · Esc 취소',
-  sandbox: '빈 곳 드래그 영역 선택 · Shift/Ctrl+클릭 추가 · 방향키 매크로 이동(미선택·Space+방향키 화면 이동) · Alt 스냅 해제 · Esc 선택 해제',
+  inspect: '드래그·방향키 이동(Shift 가속) · 우클릭 드래그 영역 확대 · Shift+드래그 영역 선택 · 휠 확대/축소 · K 자 측정 · F 화면 맞춤 · Esc 포커스 해제',
+  ruler: '드래그·클릭 측정(자유/대각선) · Shift+드래그: 가로·세로 맨하탄 · 우클릭 드래그 확대 · 더블클릭 채널 측정 · C: Chop · Alt: 스냅 해제 · Shift+K: 전체 삭제 · Esc 취소',
+  pin: '리뷰 핀을 놓을 위치를 클릭하세요 · 우클릭 드래그 영역 확대 · 방향키·Space+드래그 이동 · Esc 취소',
+  sandbox: '빈 곳 드래그 영역 선택 · 우클릭 드래그 영역 확대 · Shift/Ctrl+클릭 추가 · 방향키 매크로 이동(미선택·Space+방향키 화면 이동) · Alt 스냅 해제 · Esc 선택 해제',
 }
 
 type ArrowKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown'
@@ -302,6 +302,7 @@ type MacroOrigin = { llx: number; lly: number; orient: MacroBox['orient']; halo_
 type DragState =
   | { kind: 'pan'; startX: number; startY: number; umPerPx: number; origPan: { x: number; y: number }; moved: boolean; clearOnClick: boolean }
   | { kind: 'marquee'; startX: number; startY: number; additive: boolean; moved: boolean }
+  | { kind: 'zoom-box'; startX: number; startY: number; moved: boolean }
   | { kind: 'macro'; startUmX: number; startUmY: number; origins: Map<string, MacroOrigin>; group: Box; statics: Box[] }
   | { kind: 'ruler-draw'; startClientX: number; startClientY: number; x1: number; y1: number; moved: boolean }
   | { kind: 'ruler-chop'; startClientX: number; startClientY: number; startUmX: number; startUmY: number; moved: boolean }
@@ -1306,9 +1307,11 @@ export function FloorplanCanvas({
   }, [isOffscreenCapture])
 
   const dragRef = useRef<DragState | null>(null)
+  const suppressContextMenuUntilRef = useRef(0)
   function setCanvasDrag(next: DragState | null) {
     dragRef.current = next
     stageRef.current?.classList.toggle('is-canvas-dragging', next !== null)
+    stageRef.current?.classList.toggle('is-zoom-boxing', next?.kind === 'zoom-box')
   }
 
   const [x0, y0, x1, y1] = scene.die_bbox
@@ -3738,7 +3741,86 @@ export function FloorplanCanvas({
   }
 
   function hideMarquee() {
-    if (marqueeRef.current) marqueeRef.current.style.display = 'none'
+    const box = marqueeRef.current
+    if (!box) return
+    box.style.display = 'none'
+    delete box.dataset.label
+    delete box.dataset.labelPos
+  }
+
+  function clampClientToStage(clientX: number, clientY: number): [number, number] {
+    const rect = svgRef.current?.getBoundingClientRect()
+    if (!rect) return [clientX, clientY]
+    return [
+      Math.max(rect.left, Math.min(rect.right, clientX)),
+      Math.max(rect.top, Math.min(rect.bottom, clientY)),
+    ]
+  }
+
+  function computeZoomBoxResult(startX: number, startY: number, endX: number, endY: number) {
+    const [cx1, cy1] = clampClientToStage(startX, startY)
+    const [cx2, cy2] = clampClientToStage(endX, endY)
+    const [ax, ay] = clientToUm(cx1, cy1)
+    const [bx, by] = clientToUm(cx2, cy2)
+    const boxW = Math.abs(bx - ax)
+    const boxH = Math.abs(by - ay)
+    const midX = (ax + bx) / 2
+    const midY = (ay + by) / 2
+    const padFactor = 1.04
+    const rawZoom = Math.min(
+      baseW / Math.max(boxW * padFactor, 1e-6),
+      baseH / Math.max(boxH * padFactor, 1e-6),
+    )
+    const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(rawZoom.toFixed(4))))
+    return {
+      cx1,
+      cy1,
+      cx2,
+      cy2,
+      boxW,
+      boxH,
+      zoom,
+      panX: midX - centerX,
+      panY: -midY - centerY,
+    }
+  }
+
+  function updateZoomBox(drag: Extract<DragState, { kind: 'zoom-box' }>, clientX: number, clientY: number) {
+    const stage = stageRef.current
+    const box = marqueeRef.current
+    if (!stage || !box) return
+    const [cx1, cy1] = clampClientToStage(drag.startX, drag.startY)
+    const [cx2, cy2] = clampClientToStage(clientX, clientY)
+    if (!drag.moved && Math.hypot(cx2 - cx1, cy2 - cy1) <= 5) return
+    drag.moved = true
+    const r = stage.getBoundingClientRect()
+    const left = Math.min(cx1, cx2) - r.left
+    const top = Math.min(cy1, cy2) - r.top
+    const w = Math.abs(cx2 - cx1)
+    const h = Math.abs(cy2 - cy1)
+    const res = computeZoomBoxResult(cx1, cy1, cx2, cy2)
+    box.style.display = 'block'
+    box.style.transform = `translate(${left}px, ${top}px)`
+    box.style.width = `${w}px`
+    box.style.height = `${h}px`
+    box.dataset.mode = 'zoom'
+    box.dataset.label = `${formatUm(res.boxW)} × ${formatUm(res.boxH)} µm · ${Math.round(res.zoom * 100)}%`
+    box.dataset.labelPos = top < 26 ? 'inside' : 'above'
+  }
+
+  function finishZoomBox(drag: Extract<DragState, { kind: 'zoom-box' }>, clientX: number, clientY: number) {
+    const [cx1, cy1] = clampClientToStage(drag.startX, drag.startY)
+    const [cx2, cy2] = clampClientToStage(clientX, clientY)
+    if (Math.abs(cx2 - cx1) < 8 && Math.abs(cy2 - cy1) < 8) return
+    const res = computeZoomBoxResult(cx1, cy1, cx2, cy2)
+    stopArrowPan()
+    setView({ zoom: res.zoom, panX: res.panX, panY: res.panY })
+    emitViewStateNow({
+      ...currentViewStateRef.current,
+      zoom: res.zoom,
+      panX: res.panX,
+      panY: res.panY,
+    })
   }
 
   function finishMarquee(drag: Extract<DragState, { kind: 'marquee' }>, clientX: number, clientY: number) {
@@ -3851,8 +3933,15 @@ export function FloorplanCanvas({
   function onCanvasMouseDown(e: MouseEvent<SVGSVGElement>) {
     if (hoveredPinId !== null) setHoveredPinId(null)
     if (hoveredName) setHoveredName('')
-    if (e.button === 0 || e.button === 1) {
+    if (e.button === 0 || e.button === 1 || e.button === 2) {
       stageRef.current?.focus({ preventScroll: true })
+    }
+    if (e.button === 2) {
+      e.preventDefault()
+      suppressContextMenuUntilRef.current = performance.now() + 400
+      stopArrowPan()
+      setCanvasDrag({ kind: 'zoom-box', startX: e.clientX, startY: e.clientY, moved: false })
+      return
     }
     if (e.button === 1 || (e.button === 0 && spaceRef.current)) {
       e.preventDefault()
@@ -4066,6 +4155,10 @@ export function FloorplanCanvas({
       }))
       return
     }
+    if (drag.kind === 'zoom-box') {
+      updateZoomBox(drag, e.clientX, e.clientY)
+      return
+    }
     if (drag.kind === 'marquee') {
       const stage = stageRef.current
       const box = marqueeRef.current
@@ -4078,6 +4171,8 @@ export function FloorplanCanvas({
       box.style.width = `${Math.abs(e.clientX - drag.startX)}px`
       box.style.height = `${Math.abs(e.clientY - drag.startY)}px`
       box.dataset.mode = e.clientX >= drag.startX ? 'enclose' : 'touch'
+      delete box.dataset.label
+      delete box.dataset.labelPos
       return
     }
     const dx = ux - drag.startUmX
@@ -4104,8 +4199,9 @@ export function FloorplanCanvas({
     if (nextGuides.length || guides.length) setGuides(nextGuides)
   }
 
-  function stopDrag(clientX?: number, clientY?: number, altKey = false, shiftKey = false) {
+  function stopDrag(clientX?: number, clientY?: number, altKey = false, shiftKey = false, button?: number) {
     const drag = dragRef.current
+    if (drag?.kind === 'zoom-box' && button !== undefined && button !== 2) return
     const narrow = narrowRef.current
     setCanvasDrag(null)
     narrowRef.current = null
@@ -4116,6 +4212,14 @@ export function FloorplanCanvas({
     }
     if (guides.length) setGuides([])
     if (!drag) return
+    if (drag.kind === 'zoom-box') {
+      hideMarquee()
+      suppressContextMenuUntilRef.current = performance.now() + 300
+      if (drag.moved && clientX !== undefined && clientY !== undefined) {
+        finishZoomBox(drag, clientX, clientY)
+      }
+      return
+    }
     if (drag.kind === 'ruler-draw') {
       if (drag.moved && clientX !== undefined && clientY !== undefined) {
         const [ux, uy] = clientToUm(clientX, clientY)
@@ -4276,6 +4380,11 @@ export function FloorplanCanvas({
     const target = e.target as HTMLElement | null
     if (target?.closest('input:not([type="range"]), textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"]')) return
     if (e.key === 'Escape') {
+      if (dragRef.current?.kind === 'zoom-box') {
+        hideMarquee()
+        setCanvasDrag(null)
+        return
+      }
       if (rulerDraft) {
         setRulerDraft(null)
         rulerGuideRef.current = { primaryAxis: null, unfolded: false }
@@ -4385,20 +4494,39 @@ export function FloorplanCanvas({
   }
   const stopDragRef = useRef(stopDrag)
   stopDragRef.current = stopDrag
+  const updateZoomBoxRef = useRef(updateZoomBox)
+  updateZoomBoxRef.current = updateZoomBox
   useEffect(() => {
     if (isOffscreenCapture) return
     const down = (e: globalThis.KeyboardEvent) => keyRef.current(e, true)
     const up = (e: globalThis.KeyboardEvent) => keyRef.current(e, false)
+    const onWindowMouseMove = (e: globalThis.MouseEvent) => {
+      const drag = dragRef.current
+      if (drag?.kind === 'zoom-box' && !svgRef.current?.contains(e.target as Node | null)) {
+        updateZoomBoxRef.current(drag, e.clientX, e.clientY)
+      }
+    }
     const onWindowMouseUp = (e: globalThis.MouseEvent) => {
-      if (dragRef.current?.kind === 'ruler-draw') {
-        stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey)
+      const drag = dragRef.current
+      if (drag?.kind === 'ruler-draw') {
+        stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
+      } else if (drag?.kind === 'zoom-box' && e.button === 2) {
+        stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
+      }
+    }
+    const onWindowContextMenu = (e: globalThis.MouseEvent) => {
+      if (dragRef.current?.kind === 'zoom-box' || performance.now() < suppressContextMenuUntilRef.current) {
+        e.preventDefault()
       }
     }
     const blur = () => {
       spaceRef.current = false
       svgRef.current?.classList.remove('is-space')
       stopArrowPan()
-      if (dragRef.current?.kind === 'ruler-draw') {
+      if (dragRef.current?.kind === 'zoom-box') {
+        hideMarquee()
+        setCanvasDrag(null)
+      } else if (dragRef.current?.kind === 'ruler-draw') {
         setCanvasDrag(null)
         setRulerDraft(null)
         rulerGuideRef.current = { primaryAxis: null, unfolded: false }
@@ -4407,13 +4535,17 @@ export function FloorplanCanvas({
     }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
+    window.addEventListener('mousemove', onWindowMouseMove)
     window.addEventListener('mouseup', onWindowMouseUp)
+    window.addEventListener('contextmenu', onWindowContextMenu)
     window.addEventListener('blur', blur)
     return () => {
       stopArrowPan()
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
+      window.removeEventListener('mousemove', onWindowMouseMove)
       window.removeEventListener('mouseup', onWindowMouseUp)
+      window.removeEventListener('contextmenu', onWindowContextMenu)
       window.removeEventListener('blur', blur)
     }
   }, [isOffscreenCapture])
@@ -5150,11 +5282,14 @@ export function FloorplanCanvas({
           preserveAspectRatio="none"
           className={`fp-svg mode-${tool}${tool === 'ruler' && rulerSubMode === 'chop' ? ' is-chop' : ''}`}
           onMouseDown={onCanvasMouseDown}
+          onContextMenu={e => e.preventDefault()}
           onDoubleClick={onCanvasDoubleClick}
           onMouseMove={onMouseMove}
-          onMouseUp={e => stopDrag(e.clientX, e.clientY, e.altKey, e.shiftKey)}
+          onMouseUp={e => stopDrag(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)}
           onMouseLeave={e => {
-            if (dragRef.current?.kind !== 'ruler-draw') stopDrag(e.clientX, e.clientY, e.altKey, e.shiftKey)
+            if (dragRef.current?.kind !== 'ruler-draw' && dragRef.current?.kind !== 'zoom-box') {
+              stopDrag(e.clientX, e.clientY, e.altKey, e.shiftKey)
+            }
             setHoveredName('')
             setHoveredPinId(null)
             setHoveredPtPathId('')
@@ -6287,7 +6422,7 @@ export function FloorplanCanvas({
                         <g
                           transform={screen(ruler.x2, -ruler.y2)}
                           className="fp-ruler-del"
-                          onMouseDown={e => e.stopPropagation()}
+                          onMouseDown={e => { if (e.button === 0) e.stopPropagation() }}
                           onClick={e => { e.stopPropagation(); onDelete() }}
                         >
                           <circle cx={0} cy={0} r={7.5} />
