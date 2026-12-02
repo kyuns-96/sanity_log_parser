@@ -611,8 +611,9 @@ def extract_cts_from_def(
 
             lef_macros = parse_lef_macros([p for p in lef_paths if p and p.is_file()])
             for mname, info in lef_macros.items():
-                if info.output_pins:
-                    lef_out_pins_by_master[mname] = {p.upper() for p in info.output_pins}
+                raw_outs = info.get("output_pins") if isinstance(info, dict) else getattr(info, "output_pins", None)
+                if raw_outs:
+                    lef_out_pins_by_master[mname] = {str(p).upper() for p in raw_outs}
         except Exception:
             lef_out_pins_by_master = {}
 
@@ -960,8 +961,11 @@ def extract_cts_from_def(
     missing_srams = [m for m in scene.macros if m.kind == "sram" and m.inst_name not in seen_macro_insts]
     if missing_srams and (clk_nodes_by_inst or leaf_clk_cells_by_inst or root_port_nodes) and len(missing_srams) <= 4000:
         missing_norm_to_macro = {_norm_inst_key(m.inst_name): m for m in missing_srams}
-        leaf_tokens = {m.inst_name.rsplit("/", 1)[-1].encode("utf-8", "ignore") for m in missing_srams}
-        leaf_tokens = {tok for tok in leaf_tokens if len(tok) >= 2}
+        leaf_tokens_list = [
+            m.inst_name.rsplit("/", 1)[-1].split("[", 1)[0].encode("utf-8", "ignore")
+            for m in missing_srams
+        ]
+        leaf_tokens = set(leaf_tokens_list) if all(len(tok) >= 2 for tok in leaf_tokens_list) else set()
         promoted_leaf_insts: set[tuple[str, str]] = set()
         in_nets_s2 = False
         buf2 = bytearray()
@@ -1389,7 +1393,7 @@ def build_cts_pack_from_raw(
         if "/" in norm:
             parent_p, tail_p = norm.rsplit("/", 1)
             m = scene_macro_by_norm.get(parent_p)
-            if m is not None:
+            if m is not None and (allow_short or m.kind != "subblock"):
                 return m, tail_p
         if allow_short:
             short = norm.rsplit("/", 1)[-1]
