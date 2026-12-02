@@ -7,7 +7,25 @@ import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { FloorplanCanvas, type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type ViewerTabItem } from './FloorplanCanvas'
 import { FloorplanInspector, type InspectorTab } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
-import { ChecklistReuseDialog, type ChecklistReuseApplyPayload } from './ChecklistReuseDialog'
+import {
+  ChecklistReuseDialog,
+  type ChecklistReuseApplyPayload,
+  type ReuseDialogTab,
+  type SaveViewerPresetDialogInput,
+} from './ChecklistReuseDialog'
+import { ViewerPresetMenu } from './ViewerPresetMenu'
+import {
+  formatViewerPresetApplyNotice,
+  normalizeViewerCtsPanelTab,
+  normalizeViewerInspectorTab,
+  prepareViewerPresetViewsForExport,
+  rebindViewerPresetViews,
+  type ViewerPreset,
+  type ViewerPresetApplyMode,
+  type ViewerPresetKind,
+  type ViewerPresetViewEntry,
+  type ViewerPresetsResponse,
+} from './viewerPresets'
 import type { CtsPanelTab } from './CtsAnalyzerDock'
 import { StepProgressionPanel } from './StepProgressionPanel'
 import { DENSITY_MAP_META, normalizeDensityMapMode } from './densityMap'
@@ -304,6 +322,11 @@ export default function FloorplanReviewPage() {
   const [onlyChangedTcl, setOnlyChangedTcl] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
   const [reuseOpen, setReuseOpen] = useState(false)
+  const [reuseInitialTab, setReuseInitialTab] = useState<ReuseDialogTab>('project')
+  const [personalViewerPresets, setPersonalViewerPresets] = useState<ViewerPreset[]>([])
+  const [sharedViewerPresets, setSharedViewerPresets] = useState<ViewerPreset[]>([])
+  const [canManageSharedViewerPresets, setCanManageSharedViewerPresets] = useState(false)
+  const [viewerPresetsLoading, setViewerPresetsLoading] = useState(false)
   const [detailLoadSeq, setDetailLoadSeq] = useState(0)
   const canvasHandleRef = useRef<CanvasHandle | null>(null)
   const offscreenHostRef = useRef<OffscreenCaptureHostHandle | null>(null)
@@ -424,6 +447,30 @@ export default function FloorplanReviewPage() {
     void loadWorkspace(ctrl.signal)
     return () => ctrl.abort()
   }, [loadWorkspace])
+
+  const loadViewerPresets = useCallback(async (signal?: AbortSignal) => {
+    setViewerPresetsLoading(true)
+    try {
+      const res = await floorplanRequest<ViewerPresetsResponse>(
+        auth.request, atlas.demo, atlas.catalog, '/viewer-presets', undefined, signal,
+      )
+      if (signal?.aborted) return
+      setPersonalViewerPresets(res.personal || [])
+      setSharedViewerPresets(res.shared || [])
+      setCanManageSharedViewerPresets(Boolean(res.can_manage_shared))
+    } catch {
+      // Non-fatal background fetch; user sees feedback if they explicitly save/refresh
+    } finally {
+      if (!signal?.aborted) setViewerPresetsLoading(false)
+    }
+  }, [auth.request, atlas.demo, atlas.catalog])
+
+  useEffect(() => {
+    if (!atlas.demo && !atlas.catalog) return
+    const ctrl = new AbortController()
+    void loadViewerPresets(ctrl.signal)
+    return () => ctrl.abort()
+  }, [atlas.demo, atlas.catalog, loadViewerPresets])
 
   const loadDetail = useCallback(async (fpId: string, signal?: AbortSignal, opts?: { forceReviewReset?: boolean }) => {
     if (!fpId) {
@@ -712,6 +759,219 @@ export default function FloorplanReviewPage() {
     }
 
     setNotice(`설정 재활용 완료 (${payload.sourceLabel}): ${formatRebindSummary(report)}`)
+    return report
+  }
+
+  function openReuseDialog(initial: ReuseDialogTab = 'project') {
+    setReuseInitialTab(initial)
+    setReuseOpen(true)
+  }
+
+  function captureViewerPresetDraft(kind: ViewerPresetKind): {
+    views: ViewerPresetViewEntry[]
+    activeViewIndex: number
+  } {
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const curTab = curTabs.find(t => t.id === curActiveId)
+
+    const buildSingleEntry = (): ViewerPresetViewEntry => {
+      const title = curTab?.kind === 'window'
+        ? curTab.title
+        : (activeChecklistBanner?.viewCaption || suggestCustomViewCaption(1))
+      const cfg = buildCurrentViewConfig('vp-1', title)
+      return {
+        title: title.trim().slice(0, 60) || 'Window 1',
+        inspector_tab: normalizeViewerInspectorTab(inspectorTabRef.current),
+        cts_panel_tab: normalizeViewerCtsPanelTab(ctsPanelTab),
+        config: {
+          ...cfg,
+          layers: { ...cfg.layers, datapaths: false, reviewPins: false },
+        },
+      }
+    }
+
+    if (kind === 'single') {
+      return { views: [buildSingleEntry()], activeViewIndex: 0 }
+    }
+
+    const winTabs = curTabs.filter(t => t.kind === 'window').slice(0, 12)
+    if (winTabs.length === 0) {
+      return { views: [buildSingleEntry()], activeViewIndex: 0 }
+    }
+
+    const entries: ViewerPresetViewEntry[] = winTabs.map((t, idx) => {
+      const isLive = t.id === curActiveId
+      const rawCfg = isLive
+        ? buildCurrentViewConfig(t.id, t.title)
+        : (t.viewState ?? buildDefaultHardMacroView())
+      const title = t.title.trim().slice(0, 60) || `Window ${idx + 1}`
+      return {
+        title,
+        inspector_tab: normalizeViewerInspectorTab(isLive ? inspectorTabRef.current : t.inspectorTab),
+        cts_panel_tab: normalizeViewerCtsPanelTab(isLive ? ctsPanelTab : t.ctsPanelTab),
+        config: {
+          ...rawCfg,
+          caption: title,
+          layers: { ...(rawCfg.layers || {}), datapaths: false, reviewPins: false },
+        },
+      }
+    })
+
+    let activeIdx = winTabs.findIndex(t => t.id === curActiveId)
+    if (activeIdx < 0) {
+      activeIdx = winTabs.findIndex(t => t.id === lastWindowTabIdRef.current)
+    }
+    return { views: entries, activeViewIndex: Math.max(0, activeIdx) }
+  }
+
+  async function handleSaveViewerPreset(input: SaveViewerPresetDialogInput): Promise<ViewerPreset> {
+    const trimmedName = input.name.trim()
+    if (!trimmedName) throw new Error('프리셋 이름을 입력해 주세요.')
+    const strip = input.scope === 'shared'
+    const draft = input.views && input.views.length > 0
+      ? { views: input.views, activeViewIndex: input.activeViewIndex ?? 0 }
+      : captureViewerPresetDraft(input.presetKind)
+    const effectiveKind: ViewerPresetKind = input.presetKind === 'tabset' ? 'tabset' : 'single'
+    const rawViews = effectiveKind === 'single' ? draft.views.slice(0, 1) : draft.views.slice(0, 12)
+    const preparedViews = prepareViewerPresetViewsForExport(rawViews, {
+      ctsPackStore,
+      stripDesignSpecific: strip,
+    })
+    const activeIdx = Math.max(0, Math.min(Math.max(0, preparedViews.length - 1), draft.activeViewIndex))
+
+    const res = await floorplanRequest<{ preset: ViewerPreset; revision: number }>(
+      auth.request,
+      atlas.demo,
+      atlas.catalog,
+      '/viewer-presets',
+      {
+        scope: input.scope,
+        name: trimmedName,
+        description: (input.description || '').trim(),
+        preset_kind: effectiveKind,
+        views: preparedViews,
+        active_view_index: activeIdx,
+        source_project_name: strip ? '' : (project?.name || workspace?.project_name || ''),
+        source_block_name: strip ? '' : (selectedBlock?.name || ''),
+      },
+    )
+    const saved = res.preset
+    if (saved.scope === 'shared') {
+      setSharedViewerPresets(prev => [saved, ...prev.filter(p => p.id !== saved.id)])
+    } else {
+      setPersonalViewerPresets(prev => [saved, ...prev.filter(p => p.id !== saved.id)])
+    }
+    setNotice(
+      saved.scope === 'shared'
+        ? `팀 표준 뷰어 프리셋 '${saved.name}'을 저장했습니다 (프로젝트별 경로·카메라 제거됨).`
+        : `뷰어 프리셋 '${saved.name}'을 저장했습니다.`,
+    )
+    void loadViewerPresets()
+    return saved
+  }
+
+  async function handleDeleteViewerPreset(preset: ViewerPreset): Promise<void> {
+    await floorplanRequest(
+      auth.request,
+      atlas.demo,
+      atlas.catalog,
+      `/viewer-presets/${encodeURIComponent(preset.id)}/delete`,
+      { scope: preset.scope },
+    )
+    if (preset.scope === 'shared') {
+      setSharedViewerPresets(prev => prev.filter(p => p.id !== preset.id))
+    } else {
+      setPersonalViewerPresets(prev => prev.filter(p => p.id !== preset.id))
+    }
+    setNotice(`뷰어 프리셋 '${preset.name}'을 삭제했습니다.`)
+    void loadViewerPresets()
+  }
+
+  function handleApplyViewerPreset(
+    source: { name: string; preset_kind: ViewerPresetKind; views: ViewerPresetViewEntry[]; active_view_index: number },
+    mode: ViewerPresetApplyMode,
+    preserveCamera: boolean,
+  ): RebindReport | null {
+    if (!detail?.scene || !source.views?.length) return null
+    const targetIndex = buildTargetDesignIndex(detail.scene, cellPackStore)
+    const { views: rebound, report, fallbackNotes } = rebindViewerPresetViews(
+      source.preset_kind === 'single' ? source.views.slice(0, 1) : source.views.slice(0, 12),
+      targetIndex,
+      ctsPackStore,
+      { preserveCamera },
+    )
+    if (rebound.length === 0) return null
+
+    cancelPendingViewTransition()
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const curTab = curTabs.find(t => t.id === curActiveId)
+    const nowTag = Date.now().toString(36)
+    let protectedChecklistTab = false
+
+    const makeWindowTab = (entry: ViewerPresetViewEntry, idx: number, overrideTitle?: string): ViewerTabRecord => {
+      const title = (overrideTitle || entry.title || `Window ${idx + 1}`).trim().slice(0, 60) || `Window ${idx + 1}`
+      return {
+        id: `win-${nowTag}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        kind: 'window',
+        title,
+        viewState: { ...entry.config, caption: title },
+        inspectorTab: entry.inspector_tab,
+        ctsPanelTab: entry.cts_panel_tab,
+      }
+    }
+
+    if (source.preset_kind === 'single') {
+      const entry = rebound[0]
+      if (mode === 'current' && curTab?.kind === 'window') {
+        const updatedWin: ViewerTabRecord = {
+          ...curTab,
+          viewState: { ...entry.config, caption: curTab.title },
+          inspectorTab: entry.inspector_tab,
+          ctsPanelTab: entry.cts_panel_tab,
+        }
+        const nextTabs = curTabs.map(t => (t.id === curTab.id ? updatedWin : t))
+        commitViewerTabs(nextTabs, updatedWin.id)
+        activateWindowTab(updatedWin)
+      } else {
+        if (mode === 'current' && curTab?.kind !== 'window') {
+          protectedChecklistTab = true
+        }
+        const { tabs: flushedTabs } = flushActiveTabSnapshot(curTabs, curActiveId)
+        const newWin = makeWindowTab(entry, 0, source.name)
+        const nextTabs = [...flushedTabs, newWin]
+        commitViewerTabs(nextTabs, newWin.id)
+        activateWindowTab(newWin)
+      }
+    } else {
+      const { tabs: flushedTabs } = flushActiveTabSnapshot(curTabs, curActiveId)
+      const newWindows = rebound.map((entry, idx) => makeWindowTab(entry, idx))
+      const clampedActiveIdx = Math.max(0, Math.min(newWindows.length - 1, source.active_view_index || 0))
+      const targetWin = newWindows[clampedActiveIdx] || newWindows[0]
+      if (mode === 'append-tabs') {
+        const nextTabs = [...flushedTabs, ...newWindows]
+        commitViewerTabs(nextTabs, targetWin.id)
+        activateWindowTab(targetWin)
+      } else {
+        const preservedNonWindows = flushedTabs.filter(t => t.kind !== 'window')
+        const nextTabs = [...newWindows, ...preservedNonWindows]
+        commitViewerTabs(nextTabs, targetWin.id)
+        activateWindowTab(targetWin)
+      }
+    }
+
+    setNotice(
+      formatViewerPresetApplyNotice(
+        source.name,
+        source.preset_kind,
+        mode,
+        rebound.length,
+        report,
+        fallbackNotes,
+        protectedChecklistTab,
+      ),
+    )
     return report
   }
 
@@ -2575,6 +2835,11 @@ export default function FloorplanReviewPage() {
     return activeTab ? activeTab.kind === 'window' : (!activeChecklistView && !activeCustomViewId)
   }, [viewerTabs, activeViewerTabId, activeChecklistView, activeCustomViewId])
 
+  const openWindowTabCount = useMemo(
+    () => viewerTabs.filter(t => t.kind === 'window').length,
+    [viewerTabs],
+  )
+
   const isCtsPanelActive = inspectorTab === 'cts' && Boolean(ctsPackStore)
   const isAutoWideInspector = isCtsPanelActive && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree')
   const isInspectorWide = isCtsPanelActive && (
@@ -2824,8 +3089,8 @@ export default function FloorplanReviewPage() {
               </Badge>
             )}
             {workspace && (
-              <Button size="sm" variant="outline" onClick={() => setReuseOpen(true)} title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 프리셋 저장">
-                <FolderInput size={14} />체크리스트 재활용
+              <Button size="sm" variant="outline" onClick={() => openReuseDialog('project')} title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 체크리스트·뷰어 프리셋 관리">
+                <FolderInput size={14} />프리셋 · 재활용
               </Button>
             )}
             {detail && (
@@ -2992,6 +3257,22 @@ export default function FloorplanReviewPage() {
             ctsHoveredNodeId={ctsHoveredNodeId}
             ctsHoveredSinkIdx={ctsHoveredSinkIdx}
             onCtsHoverSink={setCtsHoveredSinkIdx}
+            viewerPresetSlot={
+              <ViewerPresetMenu
+                personalPresets={personalViewerPresets}
+                sharedPresets={sharedViewerPresets}
+                loading={viewerPresetsLoading}
+                canManageShared={canManageSharedViewerPresets}
+                openWindowTabCount={openWindowTabCount}
+                isWindowTabActive={isWindowTabActive}
+                onSavePreset={handleSaveViewerPreset}
+                onApplyPreset={(preset, mode, preserveCamera) => {
+                  handleApplyViewerPreset(preset, mode, preserveCamera)
+                }}
+                onDeletePreset={handleDeleteViewerPreset}
+                onOpenManager={() => openReuseDialog('viewer-presets')}
+              />
+            }
             stageLoading={isStageBlockingLoading || isStageBackgroundLoading}
             stageLoadingMode={isStageBlockingLoading ? 'blocking' : 'background'}
             stageLoadingLabel={dbLoadingLabel}
@@ -3096,7 +3377,7 @@ export default function FloorplanReviewPage() {
             checklistTemplate={activeChecklistTpl}
             checklistCopiedFrom={workspace?.checklist_template.copied_from}
             onSaveChecklistTemplate={handleSaveChecklistTemplate}
-            onOpenChecklistReuse={() => setReuseOpen(true)}
+            onOpenChecklistReuse={() => openReuseDialog('project')}
             checklistVerdicts={checklistVerdicts}
             onChecklistVerdictsChange={setChecklistVerdicts}
             reviewPins={reviewPins}
@@ -3206,6 +3487,7 @@ export default function FloorplanReviewPage() {
         <ChecklistReuseDialog
           open={reuseOpen}
           onOpenChange={setReuseOpen}
+          initialTab={reuseInitialTab}
           authRequest={auth.request}
           demo={atlas.demo}
           catalog={atlas.catalog}
@@ -3224,6 +3506,16 @@ export default function FloorplanReviewPage() {
           cellPackStore={cellPackStore}
           ctsPackStore={ctsPackStore}
           onApplySettings={handleApplyReusedSettings}
+          personalViewerPresets={personalViewerPresets}
+          sharedViewerPresets={sharedViewerPresets}
+          viewerPresetsLoading={viewerPresetsLoading}
+          canManageSharedViewerPresets={canManageSharedViewerPresets}
+          openWindowTabCount={openWindowTabCount}
+          onRefreshViewerPresets={loadViewerPresets}
+          onSaveViewerPreset={handleSaveViewerPreset}
+          onDeleteViewerPreset={handleDeleteViewerPreset}
+          onApplyViewerPreset={handleApplyViewerPreset}
+          onCaptureViewerPresetDraft={captureViewerPresetDraft}
         />
       )}
     </main>

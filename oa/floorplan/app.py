@@ -24,7 +24,7 @@ from oa.area_power.service import Service
 from oa.confluence_pat_store import ConfluencePatStore
 from oa.sanity_access import require_mutation_request
 from oa.sanity_workspace import WorkspaceStore
-from .preset_store import ChecklistPresetStore
+from .preset_store import ChecklistPresetStore, ViewerPresetStore
 from .service import (
     ConfluencePublishOptionsInput,
     SaveChecklistTemplateInput,
@@ -79,6 +79,19 @@ class DeleteChecklistPresetInput(BaseModel):
     scope: Literal["personal", "shared"] = "personal"
 
 
+class SaveViewerPresetInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["personal", "shared"] = "personal"
+    preset_id: str | None = Field(default=None, max_length=80)
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    preset_kind: Literal["single", "tabset"] = "single"
+    views: list[dict[str, Any]] = Field(min_length=1, max_length=12)
+    active_view_index: int = Field(default=0, ge=0, le=11)
+    source_project_name: str = Field(default="", max_length=160)
+    source_block_name: str = Field(default="", max_length=160)
+
+
 def _host_unit_area(identity: object, process_name: str | None) -> float | None:
     if not process_name:
         return None
@@ -125,6 +138,17 @@ def _preset_store_context(identity: object):
     with HostDatabase("oa") as host:
         with host.transaction():
             yield ChecklistPresetStore(host)
+
+
+@contextmanager
+def _viewer_preset_store_context(identity: object):
+    store = getattr(identity, "access", None)
+    if store is not None:
+        yield ViewerPresetStore(store.db)
+        return
+    with HostDatabase("oa") as host:
+        with host.transaction():
+            yield ViewerPresetStore(host)
 
 
 def _can_manage_shared_presets(identity: object) -> bool:
@@ -307,6 +331,48 @@ def create_floorplan_router(authorized_dependency):
         is_admin = _can_manage_shared_presets(identity)
         with _preset_store_context(identity) as pstore:
             res = pstore.delete_preset(
+                identity.user_id,
+                scope=body.scope,
+                is_admin=is_admin,
+                preset_id=preset_id,
+            )
+        return json_resp(res)
+
+    @router.get("/viewer-presets")
+    def list_viewer_presets_route(ctx=Depends(context)):
+        _, identity = ctx
+        with _viewer_preset_store_context(identity) as vstore:
+            data = vstore.list_presets(identity.user_id)
+        return json_resp({**data, "can_manage_shared": _can_manage_shared_presets(identity)})
+
+    @router.post("/viewer-presets")
+    def save_viewer_preset_route(body: SaveViewerPresetInput, ctx=Depends(context)):
+        _, identity = ctx
+        is_admin = _can_manage_shared_presets(identity)
+        actor_label = getattr(identity, "reviewer", None) or identity.user_id
+        with _viewer_preset_store_context(identity) as vstore:
+            res = vstore.save_preset(
+                identity.user_id,
+                actor_label,
+                scope=body.scope,
+                is_admin=is_admin,
+                name=body.name,
+                description=body.description,
+                preset_id=body.preset_id,
+                preset_kind=body.preset_kind,
+                views=body.views,
+                active_view_index=body.active_view_index,
+                source_project_name=body.source_project_name,
+                source_block_name=body.source_block_name,
+            )
+        return json_resp(res)
+
+    @router.post("/viewer-presets/{preset_id}/delete")
+    def delete_viewer_preset_route(preset_id: str, body: DeleteChecklistPresetInput, ctx=Depends(context)):
+        _, identity = ctx
+        is_admin = _can_manage_shared_presets(identity)
+        with _viewer_preset_store_context(identity) as vstore:
+            res = vstore.delete_preset(
                 identity.user_id,
                 scope=body.scope,
                 is_admin=is_admin,
