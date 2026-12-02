@@ -59,7 +59,7 @@ from .cts_pack import (
     build_cts_pack_artifacts,
     quantize_coord_u16,
 )
-from .models import FloorplanScene, point_in_polygon
+from .models import FloorplanScene, oriented_size, point_in_polygon
 
 CtsToolKind = Literal["icc2", "fc", "innovus", "def", "mixed"]
 CtsRoutingMode = Literal["full", "trunk", "none"]
@@ -70,8 +70,16 @@ _CLK_MUX_RE = re.compile(r"(?:clkmux|ckmux|muxc|clk_mux)", re.IGNORECASE)
 _CLK_DIV_RE = re.compile(r"(?:clkdiv|ckdiv|divc|clk_div)", re.IGNORECASE)
 _CLK_BUF_RE = re.compile(r"(?:clkbuf|ckbuf|ckb_|bufc|clk_buf|cts_buf|cts_inv|ckbd|cknd)", re.IGNORECASE)
 _FF_MASTER_RE = re.compile(r"(?:dff|sdff|ff_|flop|latch|dlh|dll|dfq|sdfq|msff)", re.IGNORECASE)
+_MACRO_CLK_PIN_RE = re.compile(
+    r"^(?:[ABRW]?CLK\w*|CLK\w*|CK[0-9A-Z_]*|CP[0-9A-Z_]*|GCLK\w*|MECLK\w*|MCLK\w*)$",
+    re.IGNORECASE,
+)
 
-_PIN_CONN_B_RE = re.compile(rb"\(\s*(\S+)\s+(\S+)\s*\)")
+_PIN_CONN_B_RE = re.compile(rb"\(\s*(\S+)\s+(\S+)(?:\s+\+\s*SYNTHESIZED)?\s*\)", re.IGNORECASE)
+_NET_CLAUSE_B_RE = re.compile(
+    rb"\+\s*(?:USE|ROUTED|FIXED|COVER|NOSHIELD|SHIELDNET|NONDEFAULTRULE|SOURCE|WEIGHT|PROPERTY|FIXEDBUMP|ORIGINAL|PATTERN|ESTCAP|XTALK|VPIN|SUBNET)\b",
+    re.IGNORECASE,
+)
 _COMP_POS_B_RE = re.compile(
     rb"-\s+(\S+)\s+(\S+).*?\+\s*(?:FIXED|PLACED|COVER)\s*\(\s*([+-]?\d+)\s+([+-]?\d+)\s*\)",
     re.IGNORECASE | re.DOTALL,
@@ -491,6 +499,8 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
             ))
         elif tag == "SINK" and len(cols) >= 9:
             is_mac = _bool_val(cols[8])
+            col_mac = cols[9].strip() if len(cols) > 9 else ""
+            col_hint = cols[13].strip() if len(cols) > 13 else ""
             data.sinks.append(RawCtsSink(
                 parent_node_id=int(cols[1]),
                 clock=cols[2],
@@ -500,11 +510,11 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
                 arrival_ps=_float_or_none(cols[6]),
                 slew_ps=_float_or_none(cols[7]),
                 is_macro=is_mac,
-                macro_inst=cols[9] if is_mac and len(cols) > 9 else "",
+                macro_inst=col_mac if is_mac else "",
                 pin_name=cols[10] if len(cols) > 10 and cols[10] else "CLK",
                 skew_group=cols[11] if len(cols) > 11 else "",
                 bound=cols[12] if len(cols) > 12 else "",
-                inst_hint=cols[13] if len(cols) > 13 else "",
+                inst_hint=col_hint or (col_mac if col_mac not in ("-", "NA") else ""),
             ))
         elif tag == "ROUTE" and len(cols) >= 11:
             data.routes.append(RawCtsRoute(
@@ -572,17 +582,40 @@ def _parse_def_routed_segments(stmt: bytes, dbu: float) -> list[tuple[str, float
     return segs
 
 
+def _norm_inst_key(name: str) -> str:
+    return name.replace("\\", "").strip().lstrip("/")
+
+
+def _extract_def_conn_slice(st_s: bytes) -> bytes:
+    """Slice a DEF NET statement to only its `( inst pin )` connection list before net-level `+` clauses."""
+    m = _NET_CLAUSE_B_RE.search(st_s)
+    return st_s[1 : m.start()] if m else st_s[1:]
+
+
 def extract_cts_from_def(
     def_path: Path,
     scene: FloorplanScene,
     *,
     routing_mode: CtsRoutingMode = "full",
+    lef_paths: list[Path] | None = None,
 ) -> RawCtsData | None:
     """Fast local DEF extractor for `+ USE CLOCK` nets (routing geometry + BFS topological clock tree depth)."""
     if not def_path.is_file():
         return None
 
     dbu = float(scene.stats.get("dbu") or 1000.0)
+    lef_out_pins_by_master: dict[str, set[str]] = {}
+    if lef_paths:
+        try:
+            from .def_lef_parser import parse_lef_macros
+
+            lef_macros = parse_lef_macros([p for p in lef_paths if p and p.is_file()])
+            for mname, info in lef_macros.items():
+                if info.output_pins:
+                    lef_out_pins_by_master[mname] = {p.upper() for p in info.output_pins}
+        except Exception:
+            lef_out_pins_by_master = {}
+
     # Pass 1: stream DEF NETS section, keeping ONLY statements containing `USE CLOCK`
     clock_nets: list[tuple[str, list[tuple[str, str]], list[tuple[str, float, float, float, float]], bool, bool]] = []
     referenced_insts: set[bytes] = set()
@@ -637,15 +670,14 @@ def extract_cts_from_def(
                 if not parts:
                     continue
                 net_name = parts[0].decode("utf-8", "replace").replace("\\/", "/")
-                # Connections appear before first `+`
-                plus_idx = st_s.find(b"+")
-                conn_slice = st_s[1:plus_idx] if plus_idx > 0 else st_s[1:]
+                conn_slice = _extract_def_conn_slice(st_s)
                 conns: list[tuple[str, str]] = []
                 for inst_b, pin_b in _PIN_CONN_B_RE.findall(conn_slice):
                     inst_clean = inst_b.replace(b"\\", b"")
+                    pin_clean = pin_b.replace(b"\\", b"")
                     if inst_clean != b"PIN":
                         referenced_insts.add(inst_clean)
-                    conns.append((inst_clean.decode("utf-8", "replace"), pin_b.decode("utf-8", "replace")))
+                    conns.append((inst_clean.decode("utf-8", "replace"), pin_clean.decode("utf-8", "replace")))
                 is_ndr = b"NONDEFAULTRULE" in stmt.upper()
                 is_shield = b"SHIELDNET" in stmt.upper()
                 segs = _parse_def_routed_segments(stmt, dbu) if routing_mode != "none" else []
@@ -660,10 +692,10 @@ def extract_cts_from_def(
     # Pass 2: lightweight lookup of (x, y, master) ONLY for `referenced_insts` in COMPONENTS
     inst_info: dict[str, tuple[float, float, str]] = {}
     macro_map = {m.inst_name: m for m in scene.macros}
+    macro_norm_map = {_norm_inst_key(m.inst_name): m for m in scene.macros}
     pin_map = {p.name: (p.x, p.y) for p in scene.pins}
     for m in scene.macros:
-        ow = m.height if m.orient in ("E", "W", "FE", "FW") else m.width
-        oh = m.width if m.orient in ("E", "W", "FE", "FW") else m.height
+        ow, oh = oriented_size(m.width, m.height, m.orient)
         inst_info[m.inst_name] = (round(m.llx + ow * 0.5, 4), round(m.lly + oh * 0.5, 4), m.master)
 
     need_std = {ib for ib in referenced_insts if ib.decode("utf-8", "replace") not in inst_info}
@@ -720,8 +752,29 @@ def extract_cts_from_def(
                     break
 
     # Build directed clock graph from DEF clock nets (output pins drive input pins)
-    _OUT_PINS = {"Y", "Z", "ZN", "Q", "ZN", "GCLK", "ECK", "OUT", "O", "CLKOUT", "CO"}
-    _CLK_IN_PINS = {"CP", "CK", "CLK", "CLKA", "CLKB", "GCLK", "A", "I", "IN"}
+    _OUT_PINS = {
+        "Y", "Y1", "Z", "Z1", "ZN", "ZN1", "X", "X1", "Q", "QN",
+        "GCLK", "GCK", "ECK", "OUT", "O", "O1", "CLKOUT", "CKOUT",
+        "CLK_OUT", "CGOUT", "GOUT", "CLK_O", "CO",
+    }
+    _MACRO_OUT_PINS = {"CLKOUT", "CKOUT", "CLK_OUT", "GCLK_OUT", "OUT", "CLK_O"}
+    _CLK_IN_PINS = {"CP", "CK", "CLK", "CLKA", "CLKB", "CLKW", "CLKR", "GCLK", "A", "I", "IN"}
+
+    def _resolve_macro(inst_name: str):
+        m = macro_map.get(inst_name)
+        if m is not None:
+            return m
+        return macro_norm_map.get(_norm_inst_key(inst_name))
+
+    def _is_driver_pin(inst: str, pin: str) -> bool:
+        p_up = pin.upper()
+        master = inst_info.get(inst, (0.0, 0.0, ""))[2]
+        lef_outs = lef_out_pins_by_master.get(master)
+        if lef_outs is not None:
+            return p_up in lef_outs
+        if _resolve_macro(inst) is not None:
+            return p_up in _MACRO_OUT_PINS
+        return p_up in _OUT_PINS
 
     driver_to_nets: dict[str, list[int]] = {}
     net_driver: list[tuple[str, bool]] = []  # (driver_name, is_port)
@@ -734,36 +787,43 @@ def extract_cts_from_def(
         loads: list[tuple[str, str]] = []
         for inst, pin in conns:
             if inst == "PIN":
-                drv_name = pin
-                drv_is_port = True
-            elif pin.upper() in _OUT_PINS and not drv_name:
+                if not drv_name:
+                    drv_name = pin
+                    drv_is_port = True
+                else:
+                    loads.append((inst, pin))
+            elif not drv_name and _is_driver_pin(inst, pin):
                 drv_name = inst
             else:
                 loads.append((inst, pin))
         if not drv_name and conns:
-            drv_name = conns[0][0]
-            loads = conns[1:]
+            # Prefer a non-macro cell whose pin is not a clock input pin over a macro/SRAM sink
+            pick_i = 0
+            for ci, (c_inst, c_pin) in enumerate(conns):
+                if c_inst != "PIN" and _resolve_macro(c_inst) is None and not _MACRO_CLK_PIN_RE.match(c_pin):
+                    pick_i = ci
+                    break
+            drv_name = conns[pick_i][0]
+            loads = [c for ci, c in enumerate(conns) if ci != pick_i]
         net_driver.append((drv_name, drv_is_port))
         net_loads.append(loads)
         if drv_is_port:
             root_nets.append((drv_name, idx))
-        else:
+        elif drv_name:
             driver_to_nets.setdefault(drv_name, []).append(idx)
-
-    # Fallback if clock starts from an internal macro/PLL pin rather than top IO PIN
-    all_load_insts = {inst for loads in net_loads for inst, _ in loads}
-    if not root_nets:
-        for idx, (drv_name, _is_port) in enumerate(net_driver):
-            if drv_name and drv_name not in all_load_insts:
-                root_nets.append((clock_nets[idx][0], idx))
 
     data = RawCtsData(source_tool="def")
     next_node_id = 1
     visited_nets: dict[str, set[int]] = {}
+    all_visited_nets: set[int] = set()
     inst_to_node_id: dict[tuple[str, str], int] = {}
+    clk_nodes_by_inst: dict[str, list[tuple[str, int, int]]] = {}
+    leaf_clk_cells_by_inst: dict[str, list[tuple[str, int, int, float, float, str]]] = {}
+    root_port_nodes: dict[str, tuple[str, int]] = {}
     seen_clk_sink_pins: set[tuple[str, str, str]] = set()
 
-    for clk_name, r_net_idx in root_nets:
+    def _run_clock_bfs(clk_name: str, r_net_idx: int) -> None:
+        nonlocal next_node_id
         drv_name, is_port = net_driver[r_net_idx]
         rx, ry = pin_map.get(drv_name, inst_info.get(drv_name, (0.0, 0.0, ""))[:2])
         root_nid = next_node_id
@@ -779,6 +839,10 @@ def extract_cts_from_def(
             role="root",
             fanout=len(net_loads[r_net_idx]),
         ))
+        if is_port:
+            root_port_nodes[drv_name] = (clk_name, root_nid)
+        elif drv_name:
+            clk_nodes_by_inst.setdefault(drv_name, []).append((clk_name, root_nid, 0))
 
         clk_visited_nets = visited_nets.setdefault(clk_name, set())
         queue: deque[tuple[int, int, int]] = deque([(r_net_idx, root_nid, 0)])
@@ -787,6 +851,7 @@ def extract_cts_from_def(
             if n_idx in clk_visited_nets:
                 continue
             clk_visited_nets.add(n_idx)
+            all_visited_nets.add(n_idx)
             _nname, _conns, segs, is_ndr, is_shield = clock_nets[n_idx]
             loads = net_loads[n_idx]
             child_nets_found = False
@@ -794,10 +859,19 @@ def extract_cts_from_def(
             for inst, pin in loads:
                 if inst == "PIN":
                     continue
-                ix, iy, master = inst_info.get(inst, (rx, ry, ""))
+                mac_obj = _resolve_macro(inst)
+                resolved_inst = mac_obj.inst_name if mac_obj is not None else inst
+                ix, iy, master = inst_info.get(resolved_inst, inst_info.get(inst, (rx, ry, "")))
                 downstream = driver_to_nets.get(inst, [])
-                is_macro = inst in macro_map
-                if downstream and not is_macro and not _FF_MASTER_RE.search(master):
+                is_macro = mac_obj is not None
+                is_clk_cell = bool(
+                    _CLK_ICG_RE.search(master)
+                    or _CLK_BUF_RE.search(master)
+                    or _CLK_INV_RE.search(master)
+                    or _CLK_MUX_RE.search(master)
+                    or _CLK_DIV_RE.search(master)
+                )
+                if downstream and not is_macro and (is_clk_cell or not _FF_MASTER_RE.search(master)):
                     child_nets_found = True
                     key = (clk_name, inst)
                     if key in inst_to_node_id:
@@ -805,6 +879,8 @@ def extract_cts_from_def(
                     nid = next_node_id
                     next_node_id += 1
                     inst_to_node_id[key] = nid
+                    next_d = min(255, cur_depth + 1)
+                    clk_nodes_by_inst.setdefault(inst, []).append((clk_name, nid, next_d))
                     role = _infer_role_from_master(master)
                     fo = sum(len(net_loads[dn]) for dn in downstream)
                     data.nodes.append(RawCtsNode(
@@ -813,20 +889,24 @@ def extract_cts_from_def(
                         clock=clk_name,
                         x=ix,
                         y=iy,
-                        depth=min(255, cur_depth + 1),
+                        depth=next_d,
                         role=role,
                         fanout=fo,
                         inst_hint=inst,
                     ))
                     for dn in downstream:
                         if dn not in clk_visited_nets:
-                            queue.append((dn, nid, min(255, cur_depth + 1)))
+                            queue.append((dn, nid, next_d))
                 else:
-                    resolved_pin = pin if pin.upper() in _CLK_IN_PINS or is_macro else "CLK"
-                    sink_dedup_key = (clk_name, inst, resolved_pin.upper())
+                    resolved_pin = pin if (is_macro or pin.upper() in _CLK_IN_PINS or _MACRO_CLK_PIN_RE.match(pin)) else "CLK"
+                    sink_dedup_key = (clk_name, resolved_inst, resolved_pin.upper())
                     if sink_dedup_key in seen_clk_sink_pins:
                         continue
                     seen_clk_sink_pins.add(sink_dedup_key)
+                    if not is_macro and (is_clk_cell or not _FF_MASTER_RE.search(master)):
+                        leaf_clk_cells_by_inst.setdefault(inst, []).append(
+                            (clk_name, parent_nid, min(255, cur_depth + 1), ix, iy, master),
+                        )
                     data.sinks.append(RawCtsSink(
                         parent_node_id=parent_nid,
                         clock=clk_name,
@@ -834,10 +914,10 @@ def extract_cts_from_def(
                         y=iy,
                         depth=min(255, cur_depth + 1),
                         is_macro=is_macro,
-                        is_latch=bool(re.search(r"latch|dlh|dll", master, re.IGNORECASE)),
-                        macro_inst=inst if is_macro else "",
+                        is_latch=bool(not is_macro and re.search(r"latch|dlh|dll", master, re.IGNORECASE)),
+                        macro_inst=resolved_inst if is_macro else "",
                         pin_name=resolved_pin,
-                        inst_hint=inst,
+                        inst_hint=resolved_inst,
                     ))
 
             is_leaf_net = not child_nets_found
@@ -857,6 +937,145 @@ def extract_cts_from_def(
                         is_ndr=is_ndr,
                         is_shield=is_shield,
                     ))
+
+    # 1) Traverse top-level IO PIN clock roots first
+    for clk_name, r_net_idx in root_nets:
+        _run_clock_bfs(clk_name, r_net_idx)
+
+    # 2) Also traverse any unvisited internal `+ USE CLOCK` roots (e.g., PLL / Divider FF / Macro outputs)
+    all_load_insts = {inst for loads in net_loads for inst, _ in loads}
+    unvisited_roots: list[tuple[str, int]] = []
+    for idx, (drv_name, _is_port) in enumerate(net_driver):
+        if idx in all_visited_nets or not drv_name:
+            continue
+        drv_master = inst_info.get(drv_name, (0.0, 0.0, ""))[2]
+        if drv_name not in all_load_insts or _resolve_macro(drv_name) is not None or _FF_MASTER_RE.search(drv_master):
+            unvisited_roots.append((clock_nets[idx][0], idx))
+    for clk_name, r_net_idx in unvisited_roots:
+        if r_net_idx not in all_visited_nets:
+            _run_clock_bfs(clk_name, r_net_idx)
+
+    # 3) Recover SRAM CLK sinks driven by a clock-tree cell over a leaf net missing `+ USE CLOCK` (e.g. post-MBIST mux)
+    seen_macro_insts = {sk.macro_inst for sk in data.sinks if sk.is_macro and sk.macro_inst}
+    missing_srams = [m for m in scene.macros if m.kind == "sram" and m.inst_name not in seen_macro_insts]
+    if missing_srams and (clk_nodes_by_inst or leaf_clk_cells_by_inst or root_port_nodes) and len(missing_srams) <= 4000:
+        missing_norm_to_macro = {_norm_inst_key(m.inst_name): m for m in missing_srams}
+        leaf_tokens = {m.inst_name.rsplit("/", 1)[-1].encode("utf-8", "ignore") for m in missing_srams}
+        leaf_tokens = {tok for tok in leaf_tokens if len(tok) >= 2}
+        promoted_leaf_insts: set[tuple[str, str]] = set()
+        in_nets_s2 = False
+        buf2 = bytearray()
+        with _open_bin_maybe_gz(def_path) as f:
+            while True:
+                chunk = f.read(8 * 1024 * 1024)
+                if not chunk:
+                    break
+                if not in_nets_s2:
+                    scan = bytes(buf2[-64:]) + chunk
+                    m_start = re.search(rb"(?im)^[ \t]*NETS\b[^;]*;", scan)
+                    if m_start:
+                        in_nets_s2 = True
+                        buf2 = bytearray(scan[m_start.end() :])
+                    else:
+                        buf2 = bytearray(scan[-64:])
+                        continue
+                else:
+                    buf2.extend(chunk)
+                m_end = re.search(rb"(?im)^[ \t]*END[ \t]+NETS\b", buf2)
+                if m_end:
+                    work = bytes(buf2[: m_end.start()])
+                    in_nets_s2 = False
+                else:
+                    ls = buf2.rfind(b";")
+                    if ls < 0:
+                        continue
+                    work = bytes(buf2[: ls + 1])
+                    del buf2[: ls + 1]
+                if leaf_tokens and not any(tok in work for tok in leaf_tokens):
+                    if not in_nets_s2:
+                        break
+                    continue
+                for stmt in work.split(b";"):
+                    if re.search(rb"\+\s*USE\s+CLOCK\b", stmt, re.IGNORECASE):
+                        continue
+                    st_s = stmt.lstrip()
+                    if not st_s.startswith(b"-"):
+                        continue
+                    conn_slice = _extract_def_conn_slice(st_s)
+                    raw_pairs = _PIN_CONN_B_RE.findall(conn_slice)
+                    if len(raw_pairs) < 2:
+                        continue
+                    sram_hits: list[tuple[Any, str]] = []
+                    clk_parents: list[tuple[str, int, int]] = []
+                    leaf_candidates: list[str] = []
+                    for inst_b, pin_b in raw_pairs:
+                        inst_s = inst_b.replace(b"\\", b"").decode("utf-8", "replace")
+                        pin_s = pin_b.replace(b"\\", b"").decode("utf-8", "replace")
+                        if inst_s == "PIN":
+                            rp = root_port_nodes.get(pin_s)
+                            if rp is not None:
+                                clk_parents.append((rp[0], rp[1], 0))
+                            continue
+                        sm = missing_norm_to_macro.get(_norm_inst_key(inst_s))
+                        if sm is not None and _MACRO_CLK_PIN_RE.match(pin_s):
+                            sram_hits.append((sm, pin_s))
+                        elif inst_s in clk_nodes_by_inst and _is_driver_pin(inst_s, pin_s):
+                            clk_parents.extend(clk_nodes_by_inst[inst_s])
+                        elif inst_s in leaf_clk_cells_by_inst and _is_driver_pin(inst_s, pin_s):
+                            leaf_candidates.append(inst_s)
+                    if not sram_hits:
+                        continue
+                    for inst_s in leaf_candidates:
+                        # Promote clock-tree leaf cell (e.g. DFT/MBIST clock mux) into a tree node driving SRAM
+                        for c_name, p_nid, c_dep, c_x, c_y, c_master in leaf_clk_cells_by_inst[inst_s]:
+                            k_node = (c_name, inst_s)
+                            nid = inst_to_node_id.get(k_node)
+                            if nid is None:
+                                nid = next_node_id
+                                next_node_id += 1
+                                inst_to_node_id[k_node] = nid
+                                clk_nodes_by_inst.setdefault(inst_s, []).append((c_name, nid, c_dep))
+                                data.nodes.append(RawCtsNode(
+                                    node_id=nid,
+                                    parent_id=p_nid,
+                                    clock=c_name,
+                                    x=c_x,
+                                    y=c_y,
+                                    depth=c_dep,
+                                    role=_infer_role_from_master(c_master),
+                                    fanout=len(sram_hits),
+                                    inst_hint=inst_s,
+                                ))
+                                promoted_leaf_insts.add(k_node)
+                            clk_parents.append((c_name, nid, c_dep))
+                    if not clk_parents:
+                        continue
+                    for clk_name, parent_nid, p_depth in clk_parents:
+                        for sm, pin_s in sram_hits:
+                            dedup_k = (clk_name, sm.inst_name, pin_s.upper())
+                            if dedup_k in seen_clk_sink_pins:
+                                continue
+                            seen_clk_sink_pins.add(dedup_k)
+                            mx, my, _ = inst_info[sm.inst_name]
+                            data.sinks.append(RawCtsSink(
+                                parent_node_id=parent_nid,
+                                clock=clk_name,
+                                x=mx,
+                                y=my,
+                                depth=min(255, p_depth + 1),
+                                is_macro=True,
+                                is_latch=False,
+                                macro_inst=sm.inst_name,
+                                pin_name=pin_s,
+                                inst_hint=sm.inst_name,
+                            ))
+                if not in_nets_s2:
+                    break
+        if promoted_leaf_insts:
+            data.sinks = [
+                sk for sk in data.sinks
+                if sk.is_macro or (sk.clock, sk.inst_hint) not in promoted_leaf_insts
+            ]
 
     if not data.nodes and not data.sinks and not data.routes:
         return None
@@ -1103,6 +1322,173 @@ def build_cts_pack_from_raw(
             cur = parent_cid_by_cid.get(cur)
         return top
 
+    # 2b-bis. Normalize & resolve SRAM / Hard Macro sinks against `scene.macros`
+    # so corporate dumps / DEF extracts with unflagged SRAMs, `inst/pin` paths, or
+    # empty `macro_inst` still map cleanly into `CTS_SINK_FLAG_MACRO_CLK` and `macro_sinks`.
+    scene_macro_by_exact = {m.inst_name: m for m in scene.macros}
+    scene_macro_by_norm = {_norm_inst_key(m.inst_name): m for m in scene.macros}
+    scene_macro_short_counts: dict[str, int] = {}
+    scene_macro_by_short: dict[str, Any] = {}
+    for m in scene.macros:
+        short = _norm_inst_key(m.inst_name).rsplit("/", 1)[-1]
+        scene_macro_short_counts[short] = scene_macro_short_counts.get(short, 0) + 1
+        scene_macro_by_short[short] = m
+
+    # Build fast 32x32 spatial grid over physical Hard Macros (`kind != "subblock"`; subblocks contain std-cell FFs)
+    hard_macro_geoms: list[tuple[str, str, float, float, float, float, list[tuple[float, float]] | None]] = []
+    hm_min_x = float("inf")
+    hm_min_y = float("inf")
+    hm_max_x = float("-inf")
+    hm_max_y = float("-inf")
+    for m in scene.macros:
+        if m.kind == "subblock":
+            continue
+        ow, oh = oriented_size(m.width, m.height, m.orient)
+        mx0, my0, mx1, my1 = m.llx, m.lly, m.llx + ow, m.lly + oh
+        wpoly = m.world_polygon() if (m.polygon and len(m.polygon) >= 3) else None
+        if wpoly:
+            mx0 = min(pt[0] for pt in wpoly)
+            my0 = min(pt[1] for pt in wpoly)
+            mx1 = max(pt[0] for pt in wpoly)
+            my1 = max(pt[1] for pt in wpoly)
+        hard_macro_geoms.append((m.inst_name, m.kind, mx0, my0, mx1, my1, wpoly))
+        if mx0 < hm_min_x:
+            hm_min_x = mx0
+        if my0 < hm_min_y:
+            hm_min_y = my0
+        if mx1 > hm_max_x:
+            hm_max_x = mx1
+        if my1 > hm_max_y:
+            hm_max_y = my1
+
+    _HM_GRID = 32
+    _hm_buckets: dict[tuple[int, int], list[int]] = {}
+    _hm_span_x = max(1.0, hm_max_x - hm_min_x) if hard_macro_geoms else 1.0
+    _hm_span_y = max(1.0, hm_max_y - hm_min_y) if hard_macro_geoms else 1.0
+    for gi, (_iname, _mkind, gx0, gy0, gx1, gy1, _wp) in enumerate(hard_macro_geoms):
+        pad = 2.0
+        bx0 = max(0, min(_HM_GRID - 1, int(((gx0 - pad) - hm_min_x) / _hm_span_x * _HM_GRID)))
+        bx1 = max(0, min(_HM_GRID - 1, int(((gx1 + pad) - hm_min_x) / _hm_span_x * _HM_GRID)))
+        by0 = max(0, min(_HM_GRID - 1, int(((gy0 - pad) - hm_min_y) / _hm_span_y * _HM_GRID)))
+        by1 = max(0, min(_HM_GRID - 1, int(((gy1 + pad) - hm_min_y) / _hm_span_y * _HM_GRID)))
+        for bx in range(bx0, bx1 + 1):
+            for by in range(by0, by1 + 1):
+                _hm_buckets.setdefault((bx, by), []).append(gi)
+
+    def _match_macro_by_name(raw_name: str, allow_short: bool) -> tuple[Any | None, str]:
+        s = raw_name.strip()
+        if not s or s in ("-", "NA"):
+            return None, ""
+        m = scene_macro_by_exact.get(s)
+        if m is not None:
+            return m, ""
+        norm = _norm_inst_key(s)
+        m = scene_macro_by_norm.get(norm)
+        if m is not None:
+            return m, ""
+        if "/" in norm:
+            parent_p, tail_p = norm.rsplit("/", 1)
+            m = scene_macro_by_norm.get(parent_p)
+            if m is not None:
+                return m, tail_p
+        if allow_short:
+            short = norm.rsplit("/", 1)[-1]
+            if scene_macro_short_counts.get(short) == 1:
+                return scene_macro_by_short[short], ""
+            if "/" in norm:
+                p_short = norm.rsplit("/", 1)[0].rsplit("/", 1)[-1]
+                if scene_macro_short_counts.get(p_short) == 1:
+                    return scene_macro_by_short[p_short], norm.rsplit("/", 1)[-1]
+        return None, ""
+
+    def _match_hard_macro_by_coord(px: float, py: float, margin: float) -> str:
+        if not hard_macro_geoms:
+            return ""
+        if px < hm_min_x - margin or px > hm_max_x + margin or py < hm_min_y - margin or py > hm_max_y + margin:
+            return ""
+        bx = max(0, min(_HM_GRID - 1, int((px - hm_min_x) / _hm_span_x * _HM_GRID)))
+        by = max(0, min(_HM_GRID - 1, int((py - hm_min_y) / _hm_span_y * _HM_GRID)))
+        cands = _hm_buckets.get((bx, by))
+        if not cands:
+            return ""
+        best_inst = ""
+        best_dist = float("inf")
+        for gi in cands:
+            iname, _mkind, gx0, gy0, gx1, gy1, wpoly = hard_macro_geoms[gi]
+            if margin <= 0.0:
+                eps = min(0.05, (gx1 - gx0) * 0.01, (gy1 - gy0) * 0.01)
+                if px <= gx0 + eps or px >= gx1 - eps or py <= gy0 + eps or py >= gy1 - eps:
+                    continue
+                if wpoly is not None and not point_in_polygon(px, py, wpoly, include_boundary=False):
+                    continue
+                return iname
+            if px < gx0 - margin or px > gx1 + margin or py < gy0 - margin or py > gy1 + margin:
+                continue
+            dx = 0.0 if gx0 <= px <= gx1 else min(abs(px - gx0), abs(px - gx1))
+            dy = 0.0 if gy0 <= py <= gy1 else min(abs(py - gy0), abs(py - gy1))
+            if dx == 0.0 and dy == 0.0 and wpoly is not None:
+                if point_in_polygon(px, py, wpoly, include_boundary=True):
+                    return iname
+            dist = dx * dx + dy * dy
+            if dist <= margin * margin and dist < best_dist:
+                best_dist = dist
+                best_inst = iname
+        return best_inst
+
+    def _normalize_raw_sink(sk: RawCtsSink) -> RawCtsSink:
+        matched_macro = None
+        extracted_pin = ""
+        for cand in (sk.macro_inst, sk.inst_hint):
+            if cand:
+                matched_macro, extracted_pin = _match_macro_by_name(cand, allow_short=sk.is_macro)
+                if matched_macro is not None:
+                    break
+        resolved_is_macro = sk.is_macro
+        resolved_macro_inst = sk.macro_inst
+        resolved_pin = sk.pin_name
+        if matched_macro is not None:
+            resolved_is_macro = True
+            resolved_macro_inst = matched_macro.inst_name
+            if extracted_pin and (not resolved_pin or resolved_pin.upper() == "CLK"):
+                resolved_pin = extracted_pin
+        elif resolved_is_macro:
+            if not resolved_macro_inst or resolved_macro_inst not in scene_macro_by_exact:
+                by_xy = _match_hard_macro_by_coord(sk.x, sk.y, margin=2.0)
+                if by_xy:
+                    resolved_macro_inst = by_xy
+        else:
+            # Physical Hard Macros (SRAM/IP/Macro, never subblocks) cannot host std-cell FFs inside their interior
+            by_xy = _match_hard_macro_by_coord(sk.x, sk.y, margin=0.0)
+            if by_xy:
+                resolved_is_macro = True
+                resolved_macro_inst = by_xy
+        if (
+            resolved_is_macro == sk.is_macro
+            and resolved_macro_inst == sk.macro_inst
+            and resolved_pin == sk.pin_name
+        ):
+            return sk
+        return RawCtsSink(
+            parent_node_id=sk.parent_node_id,
+            clock=sk.clock,
+            x=sk.x,
+            y=sk.y,
+            depth=sk.depth,
+            skew_group=sk.skew_group,
+            arrival_ps=sk.arrival_ps,
+            skew_ps=sk.skew_ps,
+            slew_ps=sk.slew_ps,
+            is_macro=resolved_is_macro,
+            is_latch=False if resolved_is_macro else sk.is_latch,
+            macro_inst=resolved_macro_inst if resolved_is_macro else "",
+            pin_name=resolved_pin or "CLK",
+            bound=sk.bound,
+            expected_bound=sk.expected_bound,
+            inst_hint=sk.inst_hint,
+            out_of_bound=sk.out_of_bound,
+            slew_violation=sk.slew_violation,
+        )
+
     # 2c. Deduplicate physical sink pins:
     #   (a) Within the same clock: merge duplicate rows of the exact same physical pin.
     #   (b) Across ancestor -> descendant clocks: drop redundant ancestor rows when a descendant
@@ -1148,7 +1534,8 @@ def build_cts_pack_from_raw(
 
     per_clk_sink_map: dict[tuple[int, tuple[Any, ...]], tuple[int, int, RawCtsSink]] = {}
     pkeys_clocks: dict[tuple[Any, ...], set[int]] = {}
-    for sk in raw.sinks:
+    for raw_sk in raw.sinks:
+        sk = _normalize_raw_sink(raw_sk)
         cid = _get_clock_id(sk.clock)
         qx = quantize_coord_u16(sk.x, x0_die, x1_die)
         qy = quantize_coord_u16(sk.y, y0_die, y1_die)
@@ -1368,21 +1755,25 @@ def build_cts_pack_from_raw(
         if sk.is_macro and sk.macro_inst:
             clk_macro_cnt[cid] += 1
             unique_macro_pids.add(pid)
-            if len(macro_sinks) < 4000:
-                macro_sinks.append(CtsMacroSink(
-                    macro_inst=sk.macro_inst[:512],
-                    pin_name=(sk.pin_name or "CLK")[:128],
-                    clock_id=cid,
-                    parent_node_id=sk.parent_node_id,
-                    depth=depth,
-                    x=round(sk.x, 4),
-                    y=round(sk.y, 4),
-                    arrival_ps=round(arr_ps, 2) if arr_ps is not None else None,
-                    skew_ps=round(skew_ps, 2) if skew_ps is not None else None,
-                    slew_ps=round(sk.slew_ps, 2) if sk.slew_ps is not None else None,
-                    bound_id=bid,
-                    out_of_bound=oob,
-                ))
+            macro_sinks.append(CtsMacroSink(
+                macro_inst=sk.macro_inst[:512],
+                pin_name=(sk.pin_name or "CLK")[:128],
+                clock_id=cid,
+                parent_node_id=sk.parent_node_id,
+                depth=depth,
+                x=round(sk.x, 4),
+                y=round(sk.y, 4),
+                arrival_ps=round(arr_ps, 2) if arr_ps is not None else None,
+                skew_ps=round(skew_ps, 2) if skew_ps is not None else None,
+                slew_ps=round(sk.slew_ps, 2) if sk.slew_ps is not None else None,
+                bound_id=bid,
+                out_of_bound=oob,
+            ))
+
+    if len(macro_sinks) > 4000:
+        sram_inst_set = {m.inst_name for m in scene.macros if m.kind == "sram"}
+        macro_sinks.sort(key=lambda ms: (0 if ms.macro_inst in sram_inst_set else 1, 0 if ms.out_of_bound else 1))
+        macro_sinks = macro_sinks[:4000]
 
     route_rows: list[tuple[int, int, int, int, int, int, int, int, int]] = []
     if routing_mode != "none":
@@ -1557,7 +1948,7 @@ def extract_and_build_cts_pack(
     def_raw: RawCtsData | None = None
     if def_path is not None and def_path.is_file():
         if primary is None or (routing_mode != "none" and not primary.routes):
-            def_raw = extract_cts_from_def(def_path, scene, routing_mode=routing_mode)
+            def_raw = extract_cts_from_def(def_path, scene, routing_mode=routing_mode, lef_paths=lef_paths)
 
     fused = _merge_raw_cts(primary, def_raw)
     if fused is None:
