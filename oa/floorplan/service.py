@@ -425,6 +425,7 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
                 "step_kpi": p.get("step_kpi"),
                 "has_cell_pack": bool(p.get("cell_pack")),
                 "has_cts_pack": bool(p.get("cts_pack")),
+                "has_routing_pack": bool(p.get("routing_pack")),
                 "overall_verdict": rev.get("overall_verdict") or "PENDING",
                 "open_action_pins": action_open,
                 "created_at": row.get("created_at"),
@@ -568,6 +569,7 @@ def get_version_detail(
                 "step_kpi": cp.get("step_kpi"),
                 "cell_pack": cp.get("cell_pack"),
                 "cts_pack": cp.get("cts_pack"),
+                "routing_pack": cp.get("routing_pack"),
                 "overall_verdict": cmp_rev.get("overall_verdict") or "PENDING",
                 "open_action_pins": sum(1 for pin in (cmp_rev.get("review_pins") or []) if pin.get("severity") == "ACTION" and not pin.get("resolved")),
             }
@@ -688,6 +690,7 @@ def get_version_detail(
                     "open_action_pins": sum(1 for pin in spins if pin.get("severity") == "ACTION" and not pin.get("resolved")),
                     "has_cell_pack": bool(sp.get("cell_pack")),
                     "has_cts_pack": bool(sp.get("cts_pack")),
+                    "has_routing_pack": bool(sp.get("routing_pack")),
                     "linked_area_upload_id": sp.get("linked_area_upload_id"),
                     "step_kpi": sp.get("step_kpi"),
                     "updated_at": sr.get("updated_at") or sr.get("created_at"),
@@ -748,6 +751,7 @@ def get_version_detail(
             "compare_fp_version": compare_fp_version,
             "cell_pack": p.get("cell_pack"),
             "cts_pack": p.get("cts_pack"),
+            "routing_pack": p.get("routing_pack"),
             "sibling_steps": sibling_steps,
             "attachments": attachments,
             "review": review or {

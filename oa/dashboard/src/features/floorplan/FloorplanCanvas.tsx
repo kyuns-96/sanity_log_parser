@@ -94,6 +94,11 @@ import {
 } from './ctsPack'
 import { CtsOverlayRenderer, resolveCtsSinkColorHex } from './ctsGl'
 import {
+  ROUTING_DENSITY_GRADIENT_CSS,
+  ROUTING_DENSITY_TICKS,
+  type RoutingPackStore,
+} from './routingPack'
+import {
   computeDensityDeltaMap,
   computeDensityMap,
   DENSITY_DELTA_GRADIENT_CSS,
@@ -192,6 +197,7 @@ interface FloorplanCanvasProps {
   densityDeltaOn?: boolean
   onDensityDeltaChange?: (on: boolean) => void
   ctsPackStore?: CtsPackStore | null
+  routingPackStore?: RoutingPackStore | null
   ctsView?: CtsViewState
   onCtsViewChange?: (next: CtsViewState) => void
   ctsDockOpen?: boolean
@@ -278,7 +284,7 @@ const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
 const KIND_ORDER: MacroKind[] = ['sram', 'ip', 'macro', 'subblock']
 const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', ip: 'Hard IP', macro: 'Macro', subblock: 'Sub-block' }
 
-const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc']
+const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'routing_density']
 
 const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
   { key: 'cellOutline', label: '전체 셀 윤곽' },
@@ -664,6 +670,7 @@ export function FloorplanCanvas({
   densityDeltaOn = false,
   onDensityDeltaChange,
   ctsPackStore = null,
+  routingPackStore = null,
   ctsView,
   onCtsViewChange,
   ctsDockOpen = false,
@@ -1045,6 +1052,17 @@ export function FloorplanCanvas({
   const [hoveredPinId, setHoveredPinId] = useState<number | null>(null)
   const [sinkTipPos, setSinkTipPos] = useState<{ x: number; y: number } | null>(null)
   const [densityMapState, setDensityMap] = useState<DensityMapMode>('off')
+  const [routingLayerId, setRoutingLayerId] = useState<number>(0)
+  const [routingMinPct, setRoutingMinPct] = useState<number>(0)
+  useEffect(() => {
+    if (!routingPackStore) {
+      setRoutingLayerId(0)
+      setRoutingMinPct(0)
+      return
+    }
+    setRoutingLayerId(routingPackStore.getDefaultLayerId())
+    setRoutingMinPct(0)
+  }, [routingPackStore])
   const [layersState, setLayers] = useState<Record<LayerKey, boolean>>({
     cellOutline: true,
     density: false,
@@ -1514,9 +1532,15 @@ export function FloorplanCanvas({
 
   const densityMapResult = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
-    if (isCts || densityDeltaResult || densityMap === 'off') return null
+    if (isCts || densityDeltaResult || densityMap !== 'cell_fc') return null
     return computeDensityMap(densityMap, scene, cellPackStore, allCellNodeIds)
   }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev])
+
+  const routingHeatmapResult = useMemo(() => {
+    const isCts = Boolean(ctsPackStore && ctsView?.enabled)
+    if (isCts || densityDeltaResult || densityMap !== 'routing_density' || !routingPackStore) return null
+    return routingPackStore.renderLayerHeatmap(routingLayerId, routingMinPct)
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, routingPackStore, routingLayerId, routingMinPct])
   const isCtsEnabled = Boolean(ctsPackStore && ctsView?.enabled)
   const activeFocusBist = !isCtsEnabled && colorBy === 'bist' ? (hoveredBistGroup || selectedBistGroup) : ''
 
@@ -2890,7 +2914,7 @@ export function FloorplanCanvas({
     const scale = Math.min(2, maxOutW / srcW)
     const outW = Math.max(1, Math.round(srcW * scale))
     const hasCtsFooter = Boolean(ctsPackStore && ctsView?.enabled)
-    const hasDensityFooter = Boolean(densityMapResult)
+    const hasDensityFooter = Boolean(densityMapResult || routingHeatmapResult)
     const hasBistFooter = !hasCtsFooter && moduleLayers.length === 0 && colorBy === 'bist' && bistVisualGroups.length > 0
     const legendRows = moduleLayers.length > 0
       ? Math.min(2, Math.ceil(moduleLayers.length / 6))
@@ -3240,6 +3264,25 @@ export function FloorplanCanvas({
             ctx.fillStyle = footerMuted
             ctx.fillText(`| Route: ${ctsView.routeColorBy === 'metal' ? ctsPackStore.index.metal_layers.join('/') : ctsView.routeColorBy}`, cx + 4, cy)
           }
+        } else if (routingHeatmapResult) {
+          const lay = routingHeatmapResult.layer
+          const labelText = `Routing Density [${lay.name}] (${routingHeatmapResult.cols}×${routingHeatmapResult.rows} · ${routingHeatmapResult.binUmW.toFixed(1)}×${routingHeatmapResult.binUmH.toFixed(1)}µm):`
+          ctx.fillStyle = footerInk
+          ctx.fillText(labelText, cx, cy)
+          cx += ctx.measureText(labelText).width + 10
+          const grad = ctx.createLinearGradient(cx, 0, cx + 140, 0)
+          grad.addColorStop(0, '#1d4ed8')
+          grad.addColorStop(0.25, '#06b6d4')
+          grad.addColorStop(0.5, '#10b981')
+          grad.addColorStop(0.72, '#facc15')
+          grad.addColorStop(0.88, '#f97316')
+          grad.addColorStop(0.96, '#dc2626')
+          grad.addColorStop(1, '#c026d3')
+          ctx.fillStyle = grad
+          ctx.fillRect(cx, cy - 4, 140, 8)
+          cx += 148
+          ctx.fillStyle = footerMuted
+          ctx.fillText(`최대 ${lay.peak_pct}% · 평균 ${lay.mean_pct}% · P95 ${lay.p95_pct}%`, cx + 4, cy)
         } else if (densityMapResult) {
           const meta = DENSITY_MAP_META[densityMapResult.mode]
           const labelText = `${meta.shortLabel} (${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)}µm):`
@@ -4116,6 +4159,9 @@ export function FloorplanCanvas({
       if (densityDeltaResult) {
         const dd = sampleDensityDeltaAtUm(densityDeltaResult, scene.die_bbox, ux, uy)
         densityReadoutRef.current.textContent = dd !== null ? `${dd > 0 ? '+' : ''}${dd}%p` : '—'
+      } else if (routingHeatmapResult && routingPackStore) {
+        const rd = routingPackStore.sampleAtUm(routingHeatmapResult.layer.id, ux, uy)
+        densityReadoutRef.current.textContent = rd !== null ? `${rd}%` : '—'
       } else if (densityMapResult) {
         const d = sampleDensityAtUm(densityMapResult, scene.die_bbox, ux, uy)
         densityReadoutRef.current.textContent = d !== null ? `${d}%` : '—'
@@ -5151,10 +5197,14 @@ export function FloorplanCanvas({
               <DropdownMenu.RadioGroup value={densityMap} onValueChange={value => setDensityMap(normalizeDensityMapMode(value))}>
                 {DENSITY_MODE_ORDER.map(mode => {
                   const meta = DENSITY_MAP_META[mode]
+                  const disabled = mode === 'routing_density' && !routingPackStore
+                  const label = mode === 'routing_density' && routingPackStore
+                    ? `Routing Density (${routingPackStore.index.grid_cols}×${routingPackStore.index.grid_rows})`
+                    : meta.label
                   return (
-                    <DropdownMenu.RadioItem key={mode} value={mode} className="fp-layer-option" onSelect={e => e.preventDefault()}>
+                    <DropdownMenu.RadioItem key={mode} value={mode} disabled={disabled} className="fp-layer-option" onSelect={e => e.preventDefault()}>
                       <DensitySwatch mode={mode} />
-                      <span>{meta.label}</span>
+                      <span>{label}</span>
                       <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
                     </DropdownMenu.RadioItem>
                   )
@@ -5192,7 +5242,7 @@ export function FloorplanCanvas({
 
         {viewerPresetSlot}
 
-        {densityMap !== 'off' && !ctsActive && (
+        {densityMap === 'cell_fc' && !ctsActive && (
           <div className="fp-density-chip" title={`${DENSITY_MAP_META[densityMap].label} 활성 중 — 클릭하여 끄기`}>
             <DensitySwatch mode={densityMap} />
             <span>{DENSITY_MAP_META[densityMap].shortLabel}</span>
@@ -5200,6 +5250,29 @@ export function FloorplanCanvas({
               <X size={12} aria-hidden="true" />
             </button>
           </div>
+        )}
+
+        {routingPackStore && (
+          <button
+            type="button"
+            className={`fp-menu-trigger fp-cts-tb-btn${densityMap === 'routing_density' && !ctsActive ? ' is-on' : ''}`}
+            aria-pressed={densityMap === 'routing_density' && !ctsActive}
+            title={`고해상도 Routing Density (${routingPackStore.index.grid_cols}×${routingPackStore.index.grid_rows} · ${routingPackStore.index.totals.metal_layer_count} 메탈 레이어) 켜기/끄기`}
+            onClick={() => {
+              const turningOn = !(densityMap === 'routing_density' && !ctsActive)
+              if (turningOn) {
+                if (ctsView?.enabled && onCtsViewChange) onCtsViewChange({ ...ctsView, enabled: false })
+                if (densityDeltaOn && onDensityDeltaChange) onDensityDeltaChange(false)
+                setDensityMap('routing_density')
+              } else {
+                setDensityMap('off')
+              }
+            }}
+          >
+            <Route size={14} aria-hidden="true" />
+            Routing {routingPackStore.index.grid_cols}²
+            <span className="fp-menu-count">{routingPackStore.index.totals.metal_layer_count}L</span>
+          </button>
         )}
 
         {ctsPackStore && ctsView && onCtsViewChange && (
@@ -5418,6 +5491,19 @@ export function FloorplanCanvas({
               clipPath={`url(#${uid}-die)`}
               pointerEvents="none"
               style={{ imageRendering: 'auto' }}
+            />
+          )}
+          {routingHeatmapResult && (
+            <image
+              href={routingHeatmapResult.dataUrl}
+              x={x0}
+              y={-(y0 + dh)}
+              width={dw}
+              height={dh}
+              preserveAspectRatio="none"
+              clipPath={`url(#${uid}-die)`}
+              pointerEvents="none"
+              style={{ imageRendering: view.zoom >= 4 ? 'pixelated' : 'auto' }}
             />
           )}
           {densityDeltaResult && (
@@ -7661,6 +7747,68 @@ export function FloorplanCanvas({
             </FloatingLegendPanel>
         ) : null)}
 
+        {routingHeatmapResult && routingPackStore && (
+          <div className="fp-density-hud is-routing" aria-label="Routing Density 범례">
+            <div className="fp-density-hud-head">
+              <strong>Routing Density · {routingHeatmapResult.layer.name}</strong>
+              <span className="fp-density-bin-tag">
+                {routingHeatmapResult.cols}×{routingHeatmapResult.rows} · {routingHeatmapResult.binUmW.toFixed(1)}×{routingHeatmapResult.binUmH.toFixed(1)} µm
+              </span>
+              <button type="button" className="fp-preset-x" aria-label="Routing Density 닫기" title="Routing Density 끄기" onClick={() => setDensityMap('off')}>
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="fp-routing-layer-pills" role="group" aria-label="Routing 레이어 선택">
+              {routingPackStore.index.layers.map(lay => (
+                <button
+                  key={lay.id}
+                  type="button"
+                  className={`fp-routing-pill${lay.id === routingHeatmapResult.layer.id ? ' is-active' : ''}`}
+                  aria-pressed={lay.id === routingHeatmapResult.layer.id}
+                  title={`${lay.name} (${lay.direction}${lay.pitch_um ? ` · pitch ${lay.pitch_um}µm` : ''}) — 최대 ${lay.peak_pct}% · 평균 ${lay.mean_pct}% · P95 ${lay.p95_pct}%`}
+                  onClick={() => setRoutingLayerId(lay.id)}
+                >
+                  {lay.name}
+                  {lay.overflow_bins > 0 && <span className="is-hot-dot" aria-hidden="true" />}
+                </button>
+              ))}
+            </div>
+            <div className="fp-routing-filter-row">
+              <span>
+                {routingHeatmapResult.layer.direction}
+                {routingHeatmapResult.layer.pitch_um ? ` · pitch ${routingHeatmapResult.layer.pitch_um}µm` : ''}
+                {routingHeatmapResult.layer.segment_count > 0 ? ` · ${(routingHeatmapResult.layer.segment_count / 1000).toFixed(0)}k segs` : ''}
+              </span>
+              <div className="fp-routing-filter-btns" role="group" aria-label="임계치 필터">
+                {([0, 70, 85, 101] as const).map(th => (
+                  <button
+                    key={th}
+                    type="button"
+                    className={`fp-routing-filter-btn${routingMinPct === th ? ' is-active' : ''}`}
+                    aria-pressed={routingMinPct === th}
+                    onClick={() => setRoutingMinPct(th)}
+                  >
+                    {th === 0 ? '전체' : th === 101 ? '>100%' : `≥${th}%`}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="fp-density-ramp">
+              <div className="fp-density-grad" style={{ background: ROUTING_DENSITY_GRADIENT_CSS }} />
+              <div className="fp-density-ticks">
+                {ROUTING_DENSITY_TICKS.map(t => <span key={t}>{t}</span>)}
+              </div>
+            </div>
+            <div className="fp-density-kpis">
+              <span>최대 <b className={routingHeatmapResult.layer.peak_pct > 100 ? 'is-hot' : ''}>{routingHeatmapResult.layer.peak_pct}%</b></span>
+              <span>평균 <b>{routingHeatmapResult.layer.mean_pct}%</b></span>
+              <span>P95 <b>{routingHeatmapResult.layer.p95_pct}%</b></span>
+              <span>≥85% <b className={routingHeatmapResult.layer.hotspot_bins > 0 ? 'is-hot' : ''}>{routingHeatmapResult.layer.hotspot_bins.toLocaleString()}</b></span>
+              <span>&gt;100% <b className={routingHeatmapResult.layer.overflow_bins > 0 ? 'is-hot' : ''}>{routingHeatmapResult.layer.overflow_bins.toLocaleString()}</b></span>
+            </div>
+          </div>
+        )}
+
         {densityMapResult && (
           <div className="fp-density-hud" aria-label="Density Map 범례">
             <div className="fp-density-hud-head">
@@ -7918,6 +8066,8 @@ export function FloorplanCanvas({
           <span>X, Y <b ref={readoutRef}>—</b> µm</span>
           {densityDeltaResult ? (
             <span className="fp-readout-density">Δ 밀도 <b ref={densityReadoutRef}>—</b></span>
+          ) : routingHeatmapResult ? (
+            <span className="fp-readout-density">배선({routingHeatmapResult.layer.name}) <b ref={densityReadoutRef}>—</b></span>
           ) : densityMapResult ? (
             <span className="fp-readout-density">밀도 <b ref={densityReadoutRef}>—</b></span>
           ) : null}

@@ -1,5 +1,6 @@
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from './ctsPack'
+import type { RoutingPackSummary } from './routingPack'
 import { normalizeDensityMapMode, type DensityMapMode } from './densityMap'
 import { compareStageKeys, type DesignStep, getStageSpec, normalizeDesignStep } from './designSteps'
 import {
@@ -695,6 +696,7 @@ export interface StepKpiSummary {
   density_hotspot_bins?: number
   has_cell_pack?: boolean
   has_cts_pack?: boolean
+  has_routing_pack?: boolean
   cell_pack_cell_count?: number
   cell_pack_total_bytes?: number
   cts_clock_count?: number
@@ -718,6 +720,7 @@ export interface SiblingStepSummary {
   open_action_pins: number
   has_cell_pack: boolean
   has_cts_pack: boolean
+  has_routing_pack?: boolean
   linked_area_upload_id?: string | null
   step_kpi?: StepKpiSummary | null
   updated_at?: string | null
@@ -751,6 +754,7 @@ export interface FloorplanVersionSummary {
   step_kpi?: StepKpiSummary | null
   has_cell_pack?: boolean
   has_cts_pack?: boolean
+  has_routing_pack?: boolean
   overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
   open_action_pins: number
   created_at?: string
@@ -810,9 +814,10 @@ export interface FloorplanVersionDetail {
   fp_version: FloorplanVersionSummary
   scene: FloorplanScene | null
   compare_scene: FloorplanScene | null
-  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cts_pack?: CtsPackSummary | null }) | null
+  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null }) | null
   cell_pack?: CellPackSummary | null
   cts_pack?: CtsPackSummary | null
+  routing_pack?: RoutingPackSummary | null
   sibling_steps?: SiblingStepSummary[]
   attachments: { id: string; artifact_kind: string; view_name: string; title: string; caption: string; mime_type: string; byte_length: number; created_at?: string }[]
   review: {
@@ -2438,6 +2443,7 @@ export async function floorplanRequest<T>(
           },
           has_cell_pack: !isTop,
           has_cts_pack: hasCts,
+          has_routing_pack: !isTop && hasCts,
           overall_verdict: defaultVerdict,
           open_action_pins: saved ? saved.review_pins.filter(p => !p.resolved && p.severity === 'ACTION').length : (!isTop && st === 'cts' ? 1 : 0),
         })
@@ -2643,6 +2649,28 @@ export async function floorplanRequest<T>(
         global_worst_skew_ps: prof.ctsSkewPs,
         out_of_bound_sinks: prof.ctsOob,
         total_bytes: 0,
+      } : null,
+      routing_pack: matched.has_routing_pack ? {
+        pack_id: `demo-rtg-${blkName}-${fpVer}`,
+        format_version: 1,
+        design_stage: step,
+        index_artifact_id: `demo-rtg-idx-${blkName}-${fpVer}`,
+        parts: [{ part_no: 0, artifact_id: `demo-rtg-part0-${blkName}-${fpVer}`, byte_length: 0 }],
+        source_tool: 'def',
+        metric_kind: 'track_util_pct',
+        grid_cols: 512,
+        grid_rows: 512,
+        bin_um_w: Math.round(((scene.die_bbox[2] - scene.die_bbox[0]) / 512) * 1000) / 1000,
+        bin_um_h: Math.round(((scene.die_bbox[3] - scene.die_bbox[1]) / 512) * 1000) / 1000,
+        layer_count: 11,
+        metal_layer_count: 8,
+        total_segments: 2_480_000,
+        peak_pct: 118,
+        mean_pct: 51.4,
+        p95_pct: 86,
+        hotspot_bins: 14200,
+        overflow_bins: 1850,
+        total_bytes: 1_850_000,
       } : null,
       sibling_steps: siblings,
       attachments: [],

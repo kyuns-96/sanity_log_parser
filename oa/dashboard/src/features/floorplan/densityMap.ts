@@ -11,10 +11,12 @@
 import type { FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 
-export type DensityMapMode = 'off' | 'cell_fc'
+export type DensityMapMode = 'off' | 'cell_fc' | 'routing_density'
 
 export function normalizeDensityMapMode(raw: unknown): DensityMapMode {
-  return raw === 'cell_fc' ? 'cell_fc' : 'off'
+  if (raw === 'cell_fc') return 'cell_fc'
+  if (raw === 'routing_density') return 'routing_density'
+  return 'off'
 }
 
 export interface DensityMapMeta {
@@ -39,6 +41,13 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
     shortLabel: 'Cell Density',
     ticks: ['0%', '25%', '50%', '70%', '85%', '100%'],
     gradientCss: 'linear-gradient(90deg, #1d4ed8 0%, #06b6d4 25%, #10b981 50%, #facc15 70%, #f97316 85%, #dc2626 100%)',
+  },
+  routing_density: {
+    mode: 'routing_density',
+    label: 'Routing Density (512×512)',
+    shortLabel: 'Routing Density',
+    ticks: ['0%', '25%', '50%', '75%', '90%', '100%+'],
+    gradientCss: 'linear-gradient(90deg, #1d4ed8 0%, #06b6d4 25%, #10b981 50%, #facc15 72%, #f97316 88%, #dc2626 96%, #c026d3 100%)',
   },
 }
 

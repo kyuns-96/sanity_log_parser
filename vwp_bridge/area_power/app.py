@@ -29,10 +29,12 @@ from vwp_bridge.area_power.floorplan_ingest import (
     FloorplanCellPackInput,
     FloorplanCtsPackInput,
     FloorplanIngestInput,
+    FloorplanRoutingPackInput,
     ingest_floorplan,
     ingest_floorplan_attachment,
     ingest_floorplan_cell_pack,
     ingest_floorplan_cts_pack,
+    ingest_floorplan_routing_pack,
 )
 from vwp_bridge.area_power.ingest import ingest_upload
 from vwp_bridge.area_power.worker import ProcessingWorker
@@ -332,6 +334,16 @@ def create_app(settings=None, db=None) -> FastAPI:
         except (ValueError, TypeError, ValidationError) as exc:
             raise DomainError("CTS pack metadata is invalid.", code="invalid_metadata") from exc
         result = await run_in_threadpool(ingest_floorplan_cts_pack, db, settings, raw_bytes, filename, body, "vwp_server")
+        return JSONResponse(public(result), status_code=201)
+
+    @app.post("/api/area-power/floorplans/routing-pack", status_code=201)
+    async def upload_floorplan_routing_pack(request: Request):
+        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
+        try:
+            body = FloorplanRoutingPackInput.model_validate(loads(metadata_json))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Routing pack metadata is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(ingest_floorplan_routing_pack, db, settings, raw_bytes, filename, body, "vwp_server")
         return JSONResponse(public(result), status_code=201)
 
     return app

@@ -35,9 +35,14 @@ from common.design_steps import (
 from common.floorplan import (
     CELL_PACK_FORMAT_VERSION,
     CTS_PACK_FORMAT_VERSION,
+    DEFAULT_ROUTING_GRID_SIZE,
     MAX_HIER_DEPTH,
+    MAX_ROUTING_GRID_SIZE,
+    MIN_ROUTING_GRID_SIZE,
+    ROUTING_PACK_FORMAT_VERSION,
     apply_bist_map_to_scene,
     extract_and_build_cts_pack,
+    extract_and_build_routing_pack,
     parse_def_with_cell_pack,
     parse_lef_macros,
     reject_raw_def_or_lef,
@@ -131,6 +136,14 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Require vwp.integration.corporate_floorplan.create_cts_extractor()")
     p.add_argument("--dry-run-cts-pack", dest="dry_run_cts_pack", type=Path,
                    help="Write extracted CTS pack index/parts locally into DIR and exit without HTTP upload")
+    p.add_argument("--routing-pack", dest="routing_pack", action=argparse.BooleanOptionalAction, default=True,
+                   help="Extract and upload anonymized 512x512 routing density pack (default: enabled when routed nets or --routing-dump exist)")
+    p.add_argument("--routing-grid", dest="routing_grid", type=int, default=DEFAULT_ROUTING_GRID_SIZE,
+                   help=f"Routing density raster resolution ({MIN_ROUTING_GRID_SIZE}..{MAX_ROUTING_GRID_SIZE}, default: {DEFAULT_ROUTING_GRID_SIZE})")
+    p.add_argument("--routing-dump", dest="routing_dump", type=Path,
+                   help="Optional local EDA congestion dump (JSON/TSV/.gz from ICC2/FC or Innovus)")
+    p.add_argument("--dry-run-routing-pack", dest="dry_run_routing_pack", type=Path,
+                   help="Write extracted routing density pack index/parts locally into DIR and exit without HTTP upload")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker processes for large uncompressed DEF parsing (default: auto)")
     p.add_argument("--url", default=os.environ.get("AREA_POWER_SERVER_URL"), help="VWP-bridge base URL (or AREA_POWER_SERVER_URL)")
     p.add_argument("--timeout", type=float, default=180.0, help="HTTP timeout seconds")
@@ -215,8 +228,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cell_hier_depth < 1 or args.cell_hier_depth > MAX_HIER_DEPTH:
         print(f"--cell-hier-depth must be between 1 and {MAX_HIER_DEPTH}.", file=sys.stderr)
         return 2
+    if args.routing_grid < MIN_ROUTING_GRID_SIZE or args.routing_grid > MAX_ROUTING_GRID_SIZE:
+        print(f"--routing-grid must be between {MIN_ROUTING_GRID_SIZE} and {MAX_ROUTING_GRID_SIZE}.", file=sys.stderr)
+        return 2
 
-    is_dry_run = bool(args.dry_run_svg or args.dry_run_cell_pack or args.dry_run_cts_pack)
+    is_dry_run = bool(args.dry_run_svg or args.dry_run_cell_pack or args.dry_run_cts_pack or args.dry_run_routing_pack)
     if is_dry_run and not args.def_path:
         print("--dry-run-* options require --def.", file=sys.stderr)
         return 2
@@ -266,6 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     svg_bytes: bytes | None = None
     built_cell_pack = None
     built_cts_pack = None
+    built_routing_pack = None
 
     if args.def_path:
         if not args.def_path.is_file():
@@ -389,6 +406,18 @@ def main(argv: list[str] | None = None) -> int:
                 extractor=cts_extractor,
             )
 
+        want_routing_pack = bool(args.routing_pack or args.dry_run_routing_pack or args.routing_dump)
+        if want_routing_pack:
+            built_routing_pack = extract_and_build_routing_pack(
+                def_path=args.def_path,
+                scene=prelim,
+                fp_ver=version_label_tag,
+                design_stage=stage_key,
+                routing_dump_path=args.routing_dump,
+                grid_size=args.routing_grid,
+                workers=args.workers,
+            )
+
         if is_dry_run:
             dry_summary: dict[str, Any] = {
                 "status": "dry_run_ok",
@@ -437,6 +466,39 @@ def main(argv: list[str] | None = None) -> int:
                     }
                 else:
                     dry_summary["cts_pack"] = None
+            if args.dry_run_routing_pack:
+                args.dry_run_routing_pack.mkdir(parents=True, exist_ok=True)
+                if built_routing_pack is not None:
+                    (args.dry_run_routing_pack / "index.fprtg").write_bytes(built_routing_pack.index_bytes)
+                    for part_no, pbytes, _ in built_routing_pack.parts:
+                        (args.dry_run_routing_pack / f"part_{part_no:04d}.fprtg").write_bytes(pbytes)
+                    dry_summary["routing_pack"] = {
+                        "dir": str(args.dry_run_routing_pack),
+                        "pack_id": built_routing_pack.index.pack_id,
+                        "design_stage": built_routing_pack.index.design_stage,
+                        "grid": f"{built_routing_pack.index.grid_cols}x{built_routing_pack.index.grid_rows}",
+                        "bin_um": [built_routing_pack.index.bin_um_w, built_routing_pack.index.bin_um_h],
+                        "part_count": len(built_routing_pack.parts),
+                        "index_bytes": len(built_routing_pack.index_bytes),
+                        "total_bytes": built_routing_pack.total_bytes,
+                        "layers": [
+                            {
+                                "name": l.name,
+                                "direction": l.direction,
+                                "pitch_um": l.pitch_um,
+                                "peak_pct": l.peak_pct,
+                                "mean_pct": l.mean_pct,
+                                "p95_pct": l.p95_pct,
+                                "hotspot_bins": l.hotspot_bins,
+                                "overflow_bins": l.overflow_bins,
+                                "compressed_bytes": l.length,
+                            }
+                            for l in built_routing_pack.index.layers
+                        ],
+                        "totals": built_routing_pack.index.totals.model_dump(mode="python"),
+                    }
+                else:
+                    dry_summary["routing_pack"] = None
             print(dumps(dry_summary))
             return 0
 
@@ -544,6 +606,46 @@ def main(argv: list[str] | None = None) -> int:
                     f"{base}/api/area-power/floorplans/cts-pack",
                     data={"metadata": dumps(idx_meta)},
                     files={"file": (f"{safe_file_stem}_cts_index.fpcts", built_cts_pack.index_bytes, "application/octet-stream")},
+                )
+                if iresp.status_code not in (200, 201):
+                    print(iresp.text, file=sys.stderr)
+                    return 1
+                print(iresp.text)
+
+            if built_routing_pack is not None:
+                rtg_part_count = len(built_routing_pack.parts)
+                rtg_pack_id = built_routing_pack.index.pack_id
+                common_rtg = {
+                    **common_identity,
+                    "pack_id": rtg_pack_id,
+                    "part_count": rtg_part_count,
+                    "format_version": ROUTING_PACK_FORMAT_VERSION,
+                }
+                for part_no, part_bytes, part_sha in built_routing_pack.parts:
+                    p_meta = {
+                        **common_rtg,
+                        "artifact_type": "part",
+                        "part_no": part_no,
+                        "sha256": part_sha,
+                    }
+                    presp = client.post(
+                        f"{base}/api/area-power/floorplans/routing-pack",
+                        data={"metadata": dumps(p_meta)},
+                        files={"file": (f"{safe_file_stem}_routing_part_{part_no:04d}.fprtg", part_bytes, "application/octet-stream")},
+                    )
+                    if presp.status_code not in (200, 201):
+                        print(presp.text, file=sys.stderr)
+                        return 1
+                idx_meta = {
+                    **common_rtg,
+                    "artifact_type": "index",
+                    "part_no": None,
+                    "sha256": built_routing_pack.index_sha256,
+                }
+                iresp = client.post(
+                    f"{base}/api/area-power/floorplans/routing-pack",
+                    data={"metadata": dumps(idx_meta)},
+                    files={"file": (f"{safe_file_stem}_routing_index.fprtg", built_routing_pack.index_bytes, "application/octet-stream")},
                 )
                 if iresp.status_code not in (200, 201):
                     print(iresp.text, file=sys.stderr)
