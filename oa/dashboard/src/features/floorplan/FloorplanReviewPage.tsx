@@ -70,6 +70,8 @@ import {
 } from './ctsPack'
 import {
   BIST_CHECKLIST_ITEM_ID,
+  CMU_CHECKLIST_ITEM_ID,
+  detectTopCmuTargets,
   floorplanRequest,
   normalizeOffsetMap,
   type AhbSramEntry,
@@ -402,6 +404,7 @@ export default function FloorplanReviewPage() {
   const viewTransitionRafsRef = useRef<number[]>([])
   const loadedFpIdRef = useRef('')
   const autoUploadIdRef = useRef('')
+  const pendingCellPackDefaultRef = useRef<{ itemId: string; viewId: string; itemTitle: string } | null>(null)
 
   const commitViewerTabs = useCallback((nextTabs: ViewerTabRecord[], nextActiveId: string) => {
     viewerTabsRef.current = nextTabs
@@ -577,6 +580,7 @@ export default function FloorplanReviewPage() {
         setHighlightAhbOnCanvas(false)
         setActiveChecklistView(null)
         setActiveCustomViewId(null)
+        pendingCellPackDefaultRef.current = null
         const initialWin = createInitialWindowTab(inspectorTabRef.current)
         commitViewerTabs([initialWin], initialWin.id)
         lastWindowTabIdRef.current = initialWin.id
@@ -1246,6 +1250,7 @@ export default function FloorplanReviewPage() {
   }, [atlas.demo, auth.request, detail?.cts_pack, detail?.scene])
 
   function addModuleLayer(path: string) {
+    pendingCellPackDefaultRef.current = null
     setModuleLayers(prev => {
       if (prev.some(l => l.path === path)) return prev
       const used = new Set(prev.map(l => l.color))
@@ -1255,6 +1260,7 @@ export default function FloorplanReviewPage() {
   }
 
   function toggleModuleLayer(path: string) {
+    pendingCellPackDefaultRef.current = null
     if (path.startsWith('grp:')) {
       const gid = path.slice(4)
       setModuleLayers(prev => prev.filter(l => l.groupId !== gid))
@@ -1287,6 +1293,7 @@ export default function FloorplanReviewPage() {
 
   function handleToggleAllInstances() {
     if (!cellPackStore) return
+    pendingCellPackDefaultRef.current = null
     const depth1 = cellPackStore.treeRoots.filter(r => r.node.depth === 1)
     const targets = depth1.length ? depth1 : cellPackStore.treeRoots
     if (!targets.length) return
@@ -1428,17 +1435,38 @@ export default function FloorplanReviewPage() {
         highlightAhb: false,
       }
     }
-    if (itemId === 'chk_cmu_clock_skew') {
-      const cmuPaths = findMatchingInstancePaths(/(?:^|\/|_)(?:cmu|clk|clock|pll|cgm|rcc)(?:$|\/|_|\d)/i)
-      const clkMacro = !cmuPaths.length
-        ? sc?.macros.find(m => /(?:cmu|clk|clock|pll|osc)/i.test(m.inst_name) || /(?:cmu|clk|clock|pll|osc)/i.test(m.master))
-        : undefined
+    if (itemId === CMU_CHECKLIST_ITEM_ID) {
+      const cmuTargets = detectTopCmuTargets({
+        treeRoots: cellPackStore?.treeRoots,
+        hierSeparator: cellPackStore?.index.hier_separator,
+        scene: sc,
+        blockName: selectedBlock?.name,
+        designName: cellPackStore?.index.design_name,
+      })
+      const groupColorMap = new Map<string, string>()
+      let colorIdx = 0
+      const cmuLayers: ModuleLayer[] = cmuTargets.map(t => {
+        const key = t.groupId || t.path
+        let color = groupColorMap.get(key)
+        if (!color) {
+          color = MODULE_PALETTE[colorIdx % MODULE_PALETTE.length]
+          groupColorMap.set(key, color)
+          colorIdx += 1
+        }
+        return {
+          path: t.path,
+          color,
+          ...(t.isMacro ? { isMacro: true } : {}),
+          ...(t.groupId ? { groupId: t.groupId } : {}),
+          ...(t.groupName ? { groupName: t.groupName } : {}),
+        }
+      })
       return {
         ...base,
         caption: 'CMU · Clock 배치',
         colorBy: 'kind',
-        moduleLayers: cmuPaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })),
-        selectedInst: clkMacro?.inst_name || '',
+        moduleLayers: cmuLayers,
+        selectedInst: '',
         layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
       }
@@ -1554,7 +1582,7 @@ export default function FloorplanReviewPage() {
       highlightAhb: false,
       cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
     }
-  }, [detail?.scene, findMatchingInstancePaths])
+  }, [cellPackStore, detail?.scene, selectedBlock?.name, findMatchingInstancePaths])
 
   const resolvedChecklistViews = useMemo(() => {
     const out: Record<string, ChecklistViewConfig[]> = {}
@@ -1566,6 +1594,27 @@ export default function FloorplanReviewPage() {
     }
     return out
   }, [activeChecklistTpl, checklistViews, buildDefaultViewForItem])
+
+  useEffect(() => {
+    const pending = pendingCellPackDefaultRef.current
+    if (!cellPackStore || !pending) return
+    if (!activeChecklistView || activeChecklistView.itemId !== pending.itemId || activeChecklistView.viewId !== pending.viewId) {
+      pendingCellPackDefaultRef.current = null
+      return
+    }
+    pendingCellPackDefaultRef.current = null
+    const def = buildDefaultViewForItem(pending.itemId, pending.itemTitle, pending.viewId)
+    if (!def.moduleLayers.length) return
+    setModuleLayers(def.moduleLayers)
+    setChecklistViews(prev => {
+      const list = prev[pending.itemId]
+      if (!list?.length) return { ...prev, [pending.itemId]: [def] }
+      return {
+        ...prev,
+        [pending.itemId]: list.map(v => (v.id === pending.viewId ? { ...v, moduleLayers: def.moduleLayers } : v)),
+      }
+    })
+  }, [cellPackStore, activeChecklistView, buildDefaultViewForItem])
 
   const applyViewConfigToViewer = useCallback((cfg: ChecklistViewConfig) => {
     const gen = ++applyGenRef.current
@@ -2236,10 +2285,11 @@ export default function FloorplanReviewPage() {
       activeViewerTabIdRef.current,
       { skipWindowSnapshot: Boolean(opts?.skipHardMacroSnapshot) },
     )
-    const list = flushedChk[itemId]?.length
+    const hadSavedView = Boolean(flushedChk[itemId]?.length)
+    const list = hadSavedView
       ? flushedChk[itemId]
       : (resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)])
-    if (!flushedChk[itemId]?.length) {
+    if (!hadSavedView) {
       setChecklistViews(prev => ({ ...prev, [itemId]: list }))
     }
 
@@ -2249,6 +2299,10 @@ export default function FloorplanReviewPage() {
     }
     const targetViewId = existingTab?.checklistViewId || viewId
     const target = list.find(v => v.id === targetViewId) || list[0]
+
+    pendingCellPackDefaultRef.current = !hadSavedView && !cellPackStore && Boolean(detail?.cell_pack) && itemId === CMU_CHECKLIST_ITEM_ID
+      ? { itemId, viewId: target.id, itemTitle }
+      : null
 
     let nextTabs = flushedTabs
     let targetTabId: string
@@ -3751,9 +3805,9 @@ export default function FloorplanReviewPage() {
               onSelectModule={handleSelectModule}
               onFocusModule={setSelectedModule}
               moduleLayers={moduleLayers}
-              onModuleLayersChange={setModuleLayers}
+              onModuleLayersChange={next => { pendingCellPackDefaultRef.current = null; setModuleLayers(next) }}
               onToggleModuleLayer={toggleModuleLayer}
-              onClearModuleLayers={() => { setModuleLayers([]); setSelectedModule('') }}
+              onClearModuleLayers={() => { pendingCellPackDefaultRef.current = null; setModuleLayers([]); setSelectedModule('') }}
               selectedSet={selectedSet}
               overrides={overrides}
               metrics={detail.metrics}
