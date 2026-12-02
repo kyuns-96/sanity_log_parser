@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { ChevronDown, ChevronUp, GripVertical, RotateCcw } from 'lucide-react'
+import { Eye, EyeOff, GripVertical, RotateCcw } from 'lucide-react'
 
 export interface FloatingLegendLayout {
   left: number | null
@@ -148,9 +148,9 @@ export function FloatingLegendPanel({
   onToggleCollapse,
   onHide,
   hideLabel = '범례 숨기기 (한 줄로 접기)',
-  hideTitle = '한 줄로 접기 (숨기기)',
-  expandLabel = '범례 펼치기',
-  expandTitle = '펼치기 (드래그로 위치 이동 가능)',
+  hideTitle = '숨기기 (한 줄로 접기)',
+  expandLabel = '범례 다시 보기',
+  expandTitle = '다시 보기 (클릭하여 펼치기 · 드래그로 이동)',
   resetLabel = '위치·크기 초기화',
   onInteractingChange,
   onAnchoredRightSpanChange,
@@ -611,13 +611,14 @@ export function FloatingLegendPanel({
             {handleCollapseToggle && (
               <button
                 type="button"
-                className="fp-fl-icon-btn"
+                className={`fp-fl-icon-btn fp-fl-eye-btn${collapsed ? ' is-hidden' : ''}`}
                 aria-label={collapsed ? expandLabel : hideLabel}
                 aria-expanded={!collapsed}
+                aria-pressed={!collapsed}
                 title={collapsed ? expandTitle : hideTitle}
                 onClick={handleCollapseToggle}
               >
-                {collapsed ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronUp size={13} aria-hidden="true" />}
+                {collapsed ? <EyeOff size={13} aria-hidden="true" /> : <Eye size={13} aria-hidden="true" />}
               </button>
             )}
           </div>
