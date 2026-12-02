@@ -271,6 +271,7 @@ export function CtsAnalyzerDock({
       const family = store.clockFamilyTotalsById.get(cid) || {
         clockId: cid,
         directSinks: ck.sink_count,
+        directOob: ck.out_of_bound_sinks,
         familySinks: ck.sink_count,
         directCells: ck.cell_count,
         familyCells: ck.cell_count,
@@ -304,8 +305,8 @@ export function CtsAnalyzerDock({
     }
     store.rootClockIds.forEach((rid, idx) => walk(rid, 0, [], idx === store.rootClockIds.length - 1))
     // Defensive fallback if any clock wasn't reached
-    for (const ck of store.index.clocks) {
-      if (!visited.has(ck.id)) walk(ck.id, 0, [], true)
+    for (const cid of store.orderedClockIds) {
+      if (!visited.has(cid)) walk(cid, 0, [], true)
     }
     return out
   }, [store])
@@ -313,9 +314,21 @@ export function CtsAnalyzerDock({
   const masterCount = store.rootClockIds.length
   const generatedCount = Math.max(0, store.index.clocks.length - masterCount)
 
-  // ── Per-clock Skew Group breakdown ──
+  // ── Per-clock Skew Group breakdown (deduplicated by physical sink pin per clock) ──
   const skewGroupsByClockId = useMemo(() => {
     const s = store.sinks
+    const bestIdxByClockPhys = new Map<number, Map<number, number>>()
+    for (let i = 0; i < s.count; i++) {
+      const cid = s.clockId[i]
+      const pid = store.sinkPhysicalId[i]
+      let pmap = bestIdxByClockPhys.get(cid)
+      if (!pmap) { pmap = new Map(); bestIdxByClockPhys.set(cid, pmap) }
+      const prev = pmap.get(pid)
+      if (prev === undefined || store.isBetterSinkRepresentative(i, prev)) {
+        pmap.set(pid, i)
+      }
+    }
+
     const byClockSg = new Map<number, Map<number, {
       count: number
       minD: number
@@ -326,27 +339,36 @@ export function CtsAnalyzerDock({
       oob: number
     }>>()
 
-    for (let i = 0; i < s.count; i++) {
-      const cid = s.clockId[i]
-      const sgId = s.skewGroupId[i]
-      let sgMap = byClockSg.get(cid)
-      if (!sgMap) { sgMap = new Map(); byClockSg.set(cid, sgMap) }
-      let st = sgMap.get(sgId)
-      if (!st) {
-        st = { count: 0, minD: 255, maxD: 0, minL: Infinity, maxL: -Infinity, maxSlew: 0, oob: 0 }
-        sgMap.set(sgId, st)
+    for (const [cid, pmap] of bestIdxByClockPhys.entries()) {
+      const sgMap = new Map<number, {
+        count: number
+        minD: number
+        maxD: number
+        minL: number
+        maxL: number
+        maxSlew: number
+        oob: number
+      }>()
+      byClockSg.set(cid, sgMap)
+      for (const i of pmap.values()) {
+        const sgId = s.skewGroupId[i]
+        let st = sgMap.get(sgId)
+        if (!st) {
+          st = { count: 0, minD: 255, maxD: 0, minL: Infinity, maxL: -Infinity, maxSlew: 0, oob: 0 }
+          sgMap.set(sgId, st)
+        }
+        st.count++
+        const dep = s.depth[i]
+        if (dep < st.minD) st.minD = dep
+        if (dep > st.maxD) st.maxD = dep
+        const arr = s.arrivalPs[i]
+        if (Number.isFinite(arr)) {
+          if (arr < st.minL) st.minL = arr
+          if (arr > st.maxL) st.maxL = arr
+        }
+        if (s.slewPs[i] > st.maxSlew) st.maxSlew = s.slewPs[i]
+        if ((s.flags[i] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0) st.oob++
       }
-      st.count++
-      const dep = s.depth[i]
-      if (dep < st.minD) st.minD = dep
-      if (dep > st.maxD) st.maxD = dep
-      const arr = s.arrivalPs[i]
-      if (Number.isFinite(arr)) {
-        if (arr < st.minL) st.minL = arr
-        if (arr > st.maxL) st.maxL = arr
-      }
-      if (s.slewPs[i] > st.maxSlew) st.maxSlew = s.slewPs[i]
-      if ((s.flags[i] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0) st.oob++
     }
 
     const out = new Map<number, SkewGroupRowStat[]>()
@@ -525,7 +547,8 @@ export function CtsAnalyzerDock({
     let worstSkewAbs = -1
     let firstOobIdx: number | null = null
 
-    const matched: number[] = []
+    // Deduplicate physical sink pins within the active view scope (never double-count shared/ancestor pins)
+    const bestByPhys = new Map<number, number>()
     for (let i = 0; i < s.count; i++) {
       const cid = s.clockId[i]
       if (activeClockIds !== null && !activeClockIds.has(cid)) continue
@@ -540,6 +563,20 @@ export function CtsAnalyzerDock({
       if (view.skewRangePs && Number.isFinite(skw) && (skw < view.skewRangePs[0] || skw > view.skewRangePs[1])) continue
       if (sgTarget >= 0 && s.skewGroupId[i] !== sgTarget) continue
 
+      const pid = store.sinkPhysicalId[i]
+      const prev = bestByPhys.get(pid)
+      if (prev === undefined || store.isBetterSinkRepresentative(i, prev)) {
+        bestByPhys.set(pid, i)
+      }
+    }
+
+    const matched: number[] = []
+    for (const i of bestByPhys.values()) {
+      const cid = s.clockId[i]
+      const dep = s.depth[i]
+      const bid = s.boundId[i]
+      const arr = s.arrivalPs[i]
+      const skw = s.skewPs[i]
       const flg = s.flags[i]
       const isMacro = (flg & CTS_SINK_FLAG_MACRO_CLK) !== 0
       const isOob = (flg & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0
@@ -746,14 +783,23 @@ export function CtsAnalyzerDock({
     }
 
     const sgTarget = skewGroupFilter === 'all' ? -1 : store.index.skew_groups.indexOf(skewGroupFilter)
+    const bestSinkByPhys = new Map<number, number>()
+    for (let i = 0; i < s.count; i++) {
+      if (!graphClockIds.has(s.clockId[i])) continue
+      if (sgTarget >= 0 && s.skewGroupId[i] !== sgTarget) continue
+      const pid = store.sinkPhysicalId[i]
+      const prev = bestSinkByPhys.get(pid)
+      if (prev === undefined || store.isBetterSinkRepresentative(i, prev)) {
+        bestSinkByPhys.set(pid, i)
+      }
+    }
+
     const sinkArrsByParent = new Map<number, { vals: number[]; oob: number; worstIdx: number; worstLat: number }>()
     let gMinSink = Infinity
     let gMaxSink = -Infinity
     const allSinkLats: number[] = []
 
-    for (let i = 0; i < s.count; i++) {
-      if (!graphClockIds.has(s.clockId[i])) continue
-      if (sgTarget >= 0 && s.skewGroupId[i] !== sgTarget) continue
+    for (const i of bestSinkByPhys.values()) {
       const pNid = s.parentNodeId[i]
       const arr = s.arrivalPs[i]
       if (!Number.isFinite(arr)) continue
@@ -921,10 +967,11 @@ export function CtsAnalyzerDock({
     return depthColorHex(n.depth)
   }
 
-  // ── Family-aware Histogram (dynamically aggregates across M → G → G when family > 1 clock) ──
+  // ── Family-aware Histogram (dynamically aggregates unique physical sinks across M → G → G) ──
   const histData = useMemo(() => {
     if (!activeClock) return [] as { label: string; count: number; color: string; lo: number; hi: number; active: boolean }[]
-    if (graphClockIds.size <= 1) {
+    const s = store.sinks
+    if (graphClockIds.size <= 1 && (store.duplicateSinkCount === 0 || s.count === 0)) {
       if (histMetric === 'depth') {
         return activeClock.depth_hist.map((cnt, dep) => ({
           label: `L${dep}`,
@@ -952,12 +999,20 @@ export function CtsAnalyzerDock({
       })
     }
 
-    // Multi-clock family dynamic histogram directly over SoA sinks
-    const s = store.sinks
+    // Deduplicated dynamic histogram directly over SoA sinks
+    const bestByPhys = new Map<number, number>()
+    for (let i = 0; i < s.count; i++) {
+      if (!graphClockIds.has(s.clockId[i])) continue
+      const pid = store.sinkPhysicalId[i]
+      const prev = bestByPhys.get(pid)
+      if (prev === undefined || store.isBetterSinkRepresentative(i, prev)) {
+        bestByPhys.set(pid, i)
+      }
+    }
+
     if (histMetric === 'depth') {
       const counts: number[] = []
-      for (let i = 0; i < s.count; i++) {
-        if (!graphClockIds.has(s.clockId[i])) continue
+      for (const i of bestByPhys.values()) {
         const dep = s.depth[i]
         while (counts.length <= dep) counts.push(0)
         counts[dep]++
@@ -975,8 +1030,7 @@ export function CtsAnalyzerDock({
     const vals: number[] = []
     let loV = Infinity
     let hiV = -Infinity
-    for (let i = 0; i < s.count; i++) {
-      if (!graphClockIds.has(s.clockId[i])) continue
+    for (const i of bestByPhys.values()) {
       const v = histMetric === 'skew' ? s.skewPs[i] : s.arrivalPs[i]
       if (!Number.isFinite(v)) continue
       vals.push(v)
@@ -1027,7 +1081,7 @@ export function CtsAnalyzerDock({
         minLat: null as number | null,
         maxLat: null as number | null,
         skew: store.index.totals.global_worst_skew_ps,
-        oob: store.index.totals.out_of_bound_sinks,
+        oob: store.uniqueOobSinkCount,
       }
     }
     if (!activeClock) return null
@@ -1040,7 +1094,7 @@ export function CtsAnalyzerDock({
       minLat: useFam ? activeClockFamily!.minLat : activeClock.min_latency_ps,
       maxLat: useFam ? activeClockFamily!.maxLat : activeClock.max_latency_ps,
       skew: useFam ? activeClockFamily!.globalSkew : activeClock.global_skew_ps,
-      oob: useFam ? activeClockFamily!.familyOob : activeClock.out_of_bound_sinks,
+      oob: useFam ? activeClockFamily!.familyOob : (activeClockFamily ? activeClockFamily.directOob : activeClock.out_of_bound_sinks),
     }
   }, [store, view.clockId, activeClock, activeClockFamily, includeDerived, hasHierarchy, masterCount, generatedCount])
 
@@ -1058,7 +1112,7 @@ export function CtsAnalyzerDock({
             onChange={e => selectClockId(e.target.value === 'all' ? null : Number(e.target.value))}
           >
             <option value="all">
-              전체 Clock ({store.index.clocks.length}개 · {store.index.totals.sink_count.toLocaleString()} sinks)
+              전체 Clock ({store.index.clocks.length}개 · {store.uniqueSinkCount.toLocaleString()} sinks)
             </option>
             {orderedClocks.map(item => {
               const tag = item.isGenerated
@@ -1066,7 +1120,7 @@ export function CtsAnalyzerDock({
                 : '[M]'
               const countText = item.family.descendantCount > 0
                 ? `${item.family.familySinks.toLocaleString()} · 하위 ${item.family.descendantCount}`
-                : `${item.clock.sink_count.toLocaleString()}`
+                : `${item.family.directSinks.toLocaleString()}`
               return (
                 <option key={item.clock.id} value={String(item.clock.id)}>
                   {`${item.selectPrefix}${tag} ${item.clock.name} (${countText})`}
@@ -1530,9 +1584,9 @@ export function CtsAnalyzerDock({
                     const isSel = view.clockId === ck.id
                     const inFam = activeClockIds === null || activeClockIds.has(ck.id)
                     const hasKids = card.family.descendantCount > 0
-                    const sinksNum = hasKids ? card.family.familySinks : ck.sink_count
+                    const sinksNum = hasKids ? card.family.familySinks : card.family.directSinks
                     const skewVal = hasKids ? card.family.globalSkew : ck.global_skew_ps
-                    const oobVal = hasKids ? card.family.familyOob : ck.out_of_bound_sinks
+                    const oobVal = hasKids ? card.family.familyOob : card.family.directOob
                     return (
                       <g
                         key={`dc-${ck.id}`}
@@ -1641,7 +1695,7 @@ export function CtsAnalyzerDock({
                           ? `필터: ${Math.round(view.skewRangePs[0])}~${Math.round(view.skewRangePs[1])} ps`
                           : view.selectedDepth !== null
                             ? `필터: Depth L${view.selectedDepth}`
-                            : `총 ${(graphClockIds.size > 1 ? (activeClockFamily?.familySinks || 0) : (activeClock?.sink_count || 0)).toLocaleString()} sinks (${graphClockIds.size} clocks)`}
+                            : `총 ${(graphClockIds.size > 1 ? (activeClockFamily?.familySinks || 0) : (activeClockFamily?.directSinks ?? activeClock?.sink_count ?? 0)).toLocaleString()} sinks (${graphClockIds.size} clocks)`}
                     </span>
                     <span>{histData[histData.length - 1]?.label}</span>
                   </div>
@@ -1862,14 +1916,15 @@ export function CtsAnalyzerDock({
                   <tr
                     className={`is-all-clk-row${view.clockId === null ? ' is-selected' : ''}`}
                     onClick={() => selectClockId(null)}
+                    title={store.duplicateSinkCount > 0 ? `전체 고유 Sink Pin (중복 ${store.duplicateSinkCount.toLocaleString()}건 제외)` : '전체 고유 Sink Pin'}
                   >
                     <td className="is-mono"><b>전체 Clock ({store.index.clocks.length})</b></td>
-                    <td className="is-num is-mono"><b>{store.index.totals.sink_count.toLocaleString()}</b></td>
+                    <td className="is-num is-mono"><b>{store.uniqueSinkCount.toLocaleString()}</b></td>
                     <td className="is-num is-mono is-muted">L0~{store.index.totals.max_depth}</td>
                     <td className="is-num is-mono is-muted">—</td>
                     <td className="is-num is-mono">{store.index.totals.global_worst_skew_ps !== null ? store.index.totals.global_worst_skew_ps.toFixed(1) : '—'}</td>
-                    <td className={`is-num is-mono ${store.index.totals.out_of_bound_sinks > 0 ? 'is-danger' : 'is-muted'}`}>
-                      {store.index.totals.out_of_bound_sinks}
+                    <td className={`is-num is-mono ${store.uniqueOobSinkCount > 0 ? 'is-danger' : 'is-muted'}`}>
+                      {store.uniqueOobSinkCount}
                     </td>
                   </tr>
                   {visibleClockTreeRows.length === 0 ? (
@@ -1884,13 +1939,13 @@ export function CtsAnalyzerDock({
                     const isExp = Boolean(expandedClocks[ck.id])
                     const isClkActive = view.clockId === ck.id && skewGroupFilter === 'all'
                     const inActiveFam = activeClockIds !== null && activeClockIds.has(ck.id) && view.clockId !== ck.id
-                    const displaySinks = hasKids ? family.familySinks : ck.sink_count
+                    const displaySinks = hasKids ? family.familySinks : family.directSinks
                     const displayMinD = hasKids ? family.minDepth : ck.min_depth
                     const displayMaxD = hasKids ? family.maxDepth : ck.max_depth
                     const displayMinL = hasKids ? family.minLat : ck.min_latency_ps
                     const displayMaxL = hasKids ? family.maxLat : ck.max_latency_ps
                     const displaySkew = hasKids ? family.globalSkew : ck.global_skew_ps
-                    const displayOob = hasKids ? family.familyOob : ck.out_of_bound_sinks
+                    const displayOob = hasKids ? family.familyOob : family.directOob
 
                     return (
                       <Fragment key={`clk-node-${ck.id}`}>
@@ -1898,8 +1953,8 @@ export function CtsAnalyzerDock({
                           className={`${isClkActive ? 'is-selected' : inActiveFam ? 'is-in-family' : ''}`}
                           onClick={() => selectClockId(ck.id)}
                           title={hasKids
-                            ? `${ck.name} · 직접 ${ck.sink_count.toLocaleString()} / 하위 ${family.descendantCount}개 포함 ${family.familySinks.toLocaleString()} sinks`
-                            : `${ck.name} · ${ck.sink_count.toLocaleString()} sinks`}
+                            ? `${ck.name} · 직접 ${family.directSinks.toLocaleString()} / 하위 ${family.descendantCount}개 포함 고유 ${family.familySinks.toLocaleString()} sinks`
+                            : `${ck.name} · 고유 ${family.directSinks.toLocaleString()} sinks`}
                         >
                           <td className="is-mono is-cta-name" style={{ paddingLeft: `${5 + depth * 12}px` }}>
                             {canExpand ? (

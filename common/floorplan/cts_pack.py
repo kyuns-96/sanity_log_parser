@@ -568,6 +568,9 @@ def build_cts_pack_artifacts(
     route_rows: list[tuple[int, int, int, int, int, int, int, int, int]],
     design_stage: str | None = None,
     pack_id: str | None = None,
+    unique_sink_count: int | None = None,
+    unique_macro_sink_count: int | None = None,
+    unique_oob_sinks: int | None = None,
 ) -> BuiltCtsPack:
     """Assemble validated `DAFPCTS1` v1 index + data part artifacts (each <= 3.5 MiB)."""
     pid = pack_id or str(uuid4())
@@ -629,7 +632,9 @@ def build_cts_pack_artifacts(
     skews = [c.global_skew_ps for c in clocks if c.global_skew_ps is not None]
     worst_skew = round(max(skews), 2) if skews else None
     trunk_segs = sum(1 for r in route_rows if r[8] & CTS_ROUTE_FLAG_TRUNK)
-    oob_sinks = sum(c.out_of_bound_sinks for c in clocks)
+    oob_sinks = unique_oob_sinks if unique_oob_sinks is not None else sum(c.out_of_bound_sinks for c in clocks)
+    total_sinks = unique_sink_count if unique_sink_count is not None else len(sink_rows)
+    total_macro_sinks = unique_macro_sink_count if unique_macro_sink_count is not None else len(macro_sinks)
 
     index = CtsPackIndex(
         pack_id=pid,
@@ -652,8 +657,8 @@ def build_cts_pack_artifacts(
             clock_count=len(clocks),
             bound_count=len(bounds),
             node_count=len(node_rows),
-            sink_count=len(sink_rows),
-            macro_sink_count=len(macro_sinks),
+            sink_count=total_sinks,
+            macro_sink_count=total_macro_sinks,
             route_seg_count=len(route_rows),
             trunk_seg_count=trunk_segs,
             max_depth=max_depth,
