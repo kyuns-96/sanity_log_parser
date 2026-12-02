@@ -25,8 +25,17 @@ SHARED_NAMESPACE = "oa-fp-checklist-presets-shared-v1"
 PERSONAL_PREFIX = "fpchk_u1."
 SHARED_PREFIX = "fpchk_org1.catalog."
 
+VIEWER_PERSONAL_NAMESPACE = "oa-fp-viewer-presets-personal-v1"
+VIEWER_SHARED_NAMESPACE = "oa-fp-viewer-presets-shared-v1"
+VIEWER_PERSONAL_PREFIX = "fpview_u1."
+VIEWER_SHARED_PREFIX = "fpview_org1.catalog."
+
 MAX_PRESETS_PER_SCOPE = 40
+MAX_VIEWER_PRESET_VIEWS = 12
 MAX_PRESET_JSON_BYTES = 256 * 1024
+
+ALLOWED_VIEWER_INSPECTOR_TABS = frozenset({"layout", "cts", "metrics"})
+ALLOWED_VIEWER_CTS_PANEL_TABS = frozenset({"overview", "sinks", "tree"})
 
 ALLOWED_LAYER_KEYS = frozenset({
     "density",
@@ -552,6 +561,229 @@ class ChecklistPresetStore:
         next_presets = [p for p in presets if p.get("id") != target_id]
         if len(next_presets) == len(presets):
             raise ReviewError("NOT_FOUND", "Checklist preset not found.")
+
+        next_rev = cur_rev + 1
+        catalog_payload: dict[str, Any] = {
+            "namespace": namespace,
+            "schema_version": 1,
+            "revision": next_rev,
+            "presets": next_presets,
+        }
+        if scope == "personal":
+            catalog_payload["user_id"] = user_id
+        write_revisioned_ws_config(self.db, prefix, next_rev, catalog_payload)
+        return {"deleted_id": target_id, "revision": next_rev}
+
+
+def sanitize_viewer_preset_views(
+    raw: Any,
+    *,
+    strip_design_specific: bool = False,
+    max_views: int = MAX_VIEWER_PRESET_VIEWS,
+) -> list[dict[str, Any]]:
+    """Sanitize a list of pure-viewer Window tab configurations (single view or tabset)."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    limit = max(1, min(MAX_VIEWER_PRESET_VIEWS, int(max_views)))
+    for idx, entry in enumerate(raw[:limit], start=1):
+        if not isinstance(entry, dict):
+            continue
+        raw_cfg = entry.get("config") if isinstance(entry.get("config"), dict) else entry
+        clean_cfg = sanitize_view_config(
+            raw_cfg,
+            strip_design_specific=strip_design_specific,
+            fallback_idx=idx,
+        )
+        if clean_cfg is None:
+            continue
+        # Window viewer tabs are strictly view-only (never enable review-only overlay layers)
+        clean_cfg["layers"]["datapaths"] = False
+        clean_cfg["layers"]["reviewPins"] = False
+        title = _safe_str(entry.get("title"), 60) or _safe_str(clean_cfg.get("caption"), 60) or f"Window {idx}"
+        clean_cfg["caption"] = title
+        insp_raw = entry.get("inspector_tab")
+        inspector_tab = insp_raw if insp_raw in ALLOWED_VIEWER_INSPECTOR_TABS else "layout"
+        cts_panel_raw = entry.get("cts_panel_tab")
+        cts_panel_tab = cts_panel_raw if cts_panel_raw in ALLOWED_VIEWER_CTS_PANEL_TABS else "overview"
+        out.append({
+            "title": title,
+            "inspector_tab": inspector_tab,
+            "cts_panel_tab": cts_panel_tab,
+            "config": clean_cfg,
+        })
+    return out
+
+
+def summarize_viewer_preset_views(views: list[dict[str, Any]]) -> dict[str, Any]:
+    color_modes: list[str] = []
+    has_density = False
+    has_cts = False
+    module_layer_count = 0
+    pattern_rule_count = 0
+    for entry in views:
+        cfg = entry.get("config") if isinstance(entry, dict) else None
+        if not isinstance(cfg, dict):
+            continue
+        cm = str(cfg.get("colorBy") or "kind")
+        if cm not in color_modes:
+            color_modes.append(cm)
+        layers = cfg.get("layers") if isinstance(cfg.get("layers"), dict) else {}
+        if cfg.get("densityMap") == "cell_fc" or bool(layers.get("density")):
+            has_density = True
+        cts = cfg.get("cts") if isinstance(cfg.get("cts"), dict) else None
+        if cts and bool(cts.get("enabled")):
+            has_cts = True
+        module_layer_count += len(cfg.get("moduleLayers") or [])
+        for r in cfg.get("groupRules") or []:
+            if isinstance(r, dict):
+                pattern_rule_count += len(r.get("patterns") or [])
+    return {
+        "view_count": len(views),
+        "color_modes": color_modes,
+        "has_density": has_density,
+        "has_cts": has_cts,
+        "module_layer_count": module_layer_count,
+        "pattern_rule_count": pattern_rule_count,
+    }
+
+
+class ViewerPresetStore:
+    """Revisioned WS_CONFIG store for personal and admin-shared Floorplan viewer presets."""
+
+    def __init__(self, db):
+        self.db = db
+
+    @staticmethod
+    def _personal_prefix(user_id: str) -> str:
+        check(isinstance(user_id, str) and 1 <= len(user_id) <= 200, "UNAUTHORIZED")
+        return VIEWER_PERSONAL_PREFIX + hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:40] + "."
+
+    def _read_catalog(self, prefix: str, namespace: str, expected_user_id: str | None) -> tuple[int, list[dict[str, Any]]]:
+        row, value = read_latest_revisioned_ws_config(self.db, prefix, error_code="INVALID_REQUEST")
+        if row is None or value is None:
+            return 0, []
+        check(
+            isinstance(value, dict)
+            and value.get("namespace") == namespace
+            and isinstance(value.get("revision"), int)
+            and isinstance(value.get("presets"), list)
+            and (expected_user_id is None or value.get("user_id") == expected_user_id),
+            "INVALID_REQUEST",
+        )
+        return int(value["revision"]), list(value["presets"])
+
+    def list_presets(self, user_id: str) -> dict[str, Any]:
+        p_rev, personal = self._read_catalog(self._personal_prefix(user_id), VIEWER_PERSONAL_NAMESPACE, user_id)
+        s_rev, shared = self._read_catalog(VIEWER_SHARED_PREFIX, VIEWER_SHARED_NAMESPACE, None)
+        personal.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+        shared.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+        return {
+            "personal": personal,
+            "shared": shared,
+            "personal_revision": p_rev,
+            "shared_revision": s_rev,
+        }
+
+    def save_preset(
+        self,
+        user_id: str,
+        actor_label: str,
+        *,
+        scope: Literal["personal", "shared"],
+        is_admin: bool,
+        name: str,
+        description: str = "",
+        preset_id: str | None = None,
+        preset_kind: Literal["single", "tabset"] = "single",
+        views: list[Any] | None = None,
+        active_view_index: int = 0,
+        source_project_name: str = "",
+        source_block_name: str = "",
+    ) -> dict[str, Any]:
+        if scope == "shared" and not is_admin:
+            raise ReviewError("FORBIDDEN", "Administrator access is required to publish shared viewer presets.")
+        cleaned_name = _safe_str(name, 120)
+        check(len(cleaned_name) >= 1, "INVALID_REQUEST", "Preset name is required.")
+        cleaned_desc = _safe_str(description, 500)
+        strip = scope == "shared"
+        kind: Literal["single", "tabset"] = "tabset" if preset_kind == "tabset" else "single"
+        max_views = 1 if kind == "single" else MAX_VIEWER_PRESET_VIEWS
+        sanitized_views = sanitize_viewer_preset_views(views, strip_design_specific=strip, max_views=max_views)
+        if not sanitized_views:
+            raise ReviewError("INVALID_REQUEST", "At least one viewer view configuration is required.")
+
+        active_idx = max(0, min(len(sanitized_views) - 1, int(active_view_index or 0)))
+        prefix = VIEWER_SHARED_PREFIX if scope == "shared" else self._personal_prefix(user_id)
+        namespace = VIEWER_SHARED_NAMESPACE if scope == "shared" else VIEWER_PERSONAL_NAMESPACE
+        lock_name = f"fp-viewer-presets:{scope}:{'' if scope == 'shared' else user_id}"
+        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key(lock_name),))
+
+        cur_rev, presets = self._read_catalog(prefix, namespace, None if scope == "shared" else user_id)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        target_id = _safe_str(preset_id, 80) or str(uuid4())
+        existing = next((p for p in presets if p.get("id") == target_id), None)
+        if existing is None and len(presets) >= MAX_PRESETS_PER_SCOPE:
+            raise ReviewError("INVALID_REQUEST", f"Up to {MAX_PRESETS_PER_SCOPE} viewer presets are allowed per scope.")
+
+        summary = summarize_viewer_preset_views(sanitized_views)
+        record: dict[str, Any] = {
+            "id": target_id,
+            "scope": scope,
+            "preset_kind": kind,
+            "name": cleaned_name,
+            "description": cleaned_desc,
+            "views": sanitized_views,
+            "active_view_index": active_idx,
+            "summary": summary,
+            "design_stripped": strip,
+            "source_project_name": "" if strip else _safe_str(source_project_name, 160),
+            "source_block_name": "" if strip else _safe_str(source_block_name, 160),
+            "created_by": existing.get("created_by") if existing else (actor_label or user_id),
+            "updated_by": actor_label or user_id,
+            "created_at": existing.get("created_at") if existing else now_iso,
+            "updated_at": now_iso,
+        }
+        if len(canonical_json(record)) > MAX_PRESET_JSON_BYTES:
+            raise ReviewError("INVALID_REQUEST", "Viewer preset payload exceeds the 256 KiB safety limit.")
+
+        next_presets = [record if p.get("id") == target_id else p for p in presets]
+        if existing is None:
+            next_presets.insert(0, record)
+
+        next_rev = cur_rev + 1
+        catalog_payload: dict[str, Any] = {
+            "namespace": namespace,
+            "schema_version": 1,
+            "revision": next_rev,
+            "presets": next_presets,
+        }
+        if scope == "personal":
+            catalog_payload["user_id"] = user_id
+        write_revisioned_ws_config(self.db, prefix, next_rev, catalog_payload)
+        return {"preset": record, "revision": next_rev}
+
+    def delete_preset(
+        self,
+        user_id: str,
+        *,
+        scope: Literal["personal", "shared"],
+        is_admin: bool,
+        preset_id: str,
+    ) -> dict[str, Any]:
+        if scope == "shared" and not is_admin:
+            raise ReviewError("FORBIDDEN", "Administrator access is required to delete shared viewer presets.")
+        target_id = _safe_str(preset_id, 80)
+        check(len(target_id) >= 1, "INVALID_REQUEST", "Preset ID is required.")
+        prefix = VIEWER_SHARED_PREFIX if scope == "shared" else self._personal_prefix(user_id)
+        namespace = VIEWER_SHARED_NAMESPACE if scope == "shared" else VIEWER_PERSONAL_NAMESPACE
+        lock_name = f"fp-viewer-presets:{scope}:{'' if scope == 'shared' else user_id}"
+        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key(lock_name),))
+
+        cur_rev, presets = self._read_catalog(prefix, namespace, None if scope == "shared" else user_id)
+        next_presets = [p for p in presets if p.get("id") != target_id]
+        if len(next_presets) == len(presets):
+            raise ReviewError("NOT_FOUND", "Viewer preset not found.")
 
         next_rev = cur_rev + 1
         catalog_payload: dict[str, Any] = {

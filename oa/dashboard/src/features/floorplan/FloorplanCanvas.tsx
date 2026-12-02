@@ -186,6 +186,7 @@ interface FloorplanCanvasProps {
   ctsHoveredSinkIdx?: number | null
   onCtsHoverSink?: (sinkIdx: number | null) => void
   bottomDock?: ReactNode
+  viewerPresetSlot?: ReactNode
   stageLoading?: boolean
   stageLoadingMode?: 'blocking' | 'background'
   stageLoadingLabel?: string
@@ -650,6 +651,7 @@ export function FloorplanCanvas({
   ctsHoveredSinkIdx = null,
   onCtsHoverSink,
   bottomDock = null,
+  viewerPresetSlot = null,
   stageLoading = false,
   stageLoadingMode = 'background',
   stageLoadingLabel = '',
@@ -4786,6 +4788,8 @@ export function FloorplanCanvas({
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
+
+        {viewerPresetSlot}
 
         {densityMap !== 'off' && !ctsActive && (
           <div className="fp-density-chip" title={`${DENSITY_MAP_META[densityMap].label} 활성 중 — 클릭하여 끄기`}>

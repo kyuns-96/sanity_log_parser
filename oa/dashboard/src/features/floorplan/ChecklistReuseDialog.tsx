@@ -6,9 +6,12 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  Eye,
   FileJson,
   FolderInput,
   Globe2,
+  LayoutGrid,
+  Plus,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -49,6 +52,29 @@ import {
   type ReusableReviewSettingsResponse,
   type ReusableSourcesResponse,
 } from './checklistReuse'
+import {
+  VIEWER_PRESET_JSON_BUNDLE_SCHEMA,
+  buildViewerPresetJsonBundle,
+  formatViewerPresetTags,
+  parseViewerPresetJsonBundle,
+  summarizeViewerPresetViews,
+  type ViewerPreset,
+  type ViewerPresetApplyMode,
+  type ViewerPresetJsonBundle,
+  type ViewerPresetKind,
+  type ViewerPresetViewEntry,
+} from './viewerPresets'
+
+export type ReuseDialogTab = 'project' | 'presets' | 'viewer-presets' | 'json'
+
+export interface SaveViewerPresetDialogInput {
+  name: string
+  description?: string
+  scope: ChecklistPresetScope
+  presetKind: ViewerPresetKind
+  views?: ViewerPresetViewEntry[]
+  activeViewIndex?: number
+}
 
 export interface ChecklistReuseApplyPayload {
   sourceKind: 'project' | 'preset' | 'json'
@@ -73,6 +99,7 @@ export interface ChecklistReuseApplyPayload {
 interface ChecklistReuseDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  initialTab?: ReuseDialogTab
   authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
   demo: boolean
   catalog: AtlasCatalog | null
@@ -91,6 +118,20 @@ interface ChecklistReuseDialogProps {
   cellPackStore: CellPackStore | null
   ctsPackStore: CtsPackStore | null
   onApplySettings: (payload: ChecklistReuseApplyPayload) => Promise<RebindReport>
+  personalViewerPresets: ViewerPreset[]
+  sharedViewerPresets: ViewerPreset[]
+  viewerPresetsLoading: boolean
+  canManageSharedViewerPresets: boolean
+  openWindowTabCount: number
+  onRefreshViewerPresets: () => Promise<void>
+  onSaveViewerPreset: (input: SaveViewerPresetDialogInput) => Promise<ViewerPreset>
+  onDeleteViewerPreset: (preset: ViewerPreset) => Promise<void>
+  onApplyViewerPreset: (
+    preset: { name: string; preset_kind: ViewerPresetKind; views: ViewerPresetViewEntry[]; active_view_index: number },
+    mode: ViewerPresetApplyMode,
+    preserveCamera: boolean,
+  ) => RebindReport | null
+  onCaptureViewerPresetDraft: (kind: ViewerPresetKind) => { views: ViewerPresetViewEntry[]; activeViewIndex: number }
 }
 
 function fmtDate(iso?: string | null): string {
@@ -115,6 +156,7 @@ function summarizeTpl(tpl?: { top_items: ChecklistTemplateItem[]; subblock_items
 export function ChecklistReuseDialog({
   open,
   onOpenChange,
+  initialTab = 'project',
   authRequest,
   demo,
   catalog,
@@ -131,8 +173,18 @@ export function ChecklistReuseDialog({
   ahbSramList,
   ctsPackStore,
   onApplySettings,
+  personalViewerPresets,
+  sharedViewerPresets,
+  viewerPresetsLoading,
+  canManageSharedViewerPresets,
+  openWindowTabCount,
+  onRefreshViewerPresets,
+  onSaveViewerPreset,
+  onDeleteViewerPreset,
+  onApplyViewerPreset,
+  onCaptureViewerPresetDraft,
 }: ChecklistReuseDialogProps) {
-  const [tab, setTab] = useState<'project' | 'presets' | 'json'>('project')
+  const [tab, setTab] = useState<ReuseDialogTab>(initialTab)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [lastReport, setLastReport] = useState<RebindReport | null>(null)
@@ -169,7 +221,17 @@ export function ChecklistReuseDialog({
   const [savingPreset, setSavingPreset] = useState(false)
   const [presetNotice, setPresetNotice] = useState('')
 
-  // Tab 3: JSON Export/Import state
+  // Tab 3: Viewer Presets state
+  const [vpFilter, setVpFilter] = useState<'all' | 'personal' | 'shared'>('all')
+  const [vpSaveName, setVpSaveName] = useState('')
+  const [vpSaveDesc, setVpSaveDesc] = useState('')
+  const [vpSaveScope, setVpSaveScope] = useState<ChecklistPresetScope>('personal')
+  const [vpSaveKind, setVpSaveKind] = useState<ViewerPresetKind>('single')
+  const [vpSaving, setVpSaving] = useState(false)
+  const [vpPreserveCamera, setVpPreserveCamera] = useState(false)
+
+  // Tab 4: JSON Export/Import state
+  const [jsonExportMode, setJsonExportMode] = useState<'checklist' | 'viewer-single' | 'viewer-tabset'>('checklist')
   const [jsonExpTpl, setJsonExpTpl] = useState(true)
   const [jsonExpViews, setJsonExpViews] = useState(true)
   const [jsonExpAhb, setJsonExpAhb] = useState(false)
@@ -177,6 +239,7 @@ export function ChecklistReuseDialog({
   const [jsonCopied, setJsonCopied] = useState(false)
   const [jsonPasteText, setJsonPasteText] = useState('')
   const [jsonParsed, setJsonParsed] = useState<ChecklistJsonBundle | null>(null)
+  const [jsonViewerParsed, setJsonViewerParsed] = useState<ViewerPresetJsonBundle | null>(null)
   const [jsonParseErr, setJsonParseErr] = useState('')
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -223,13 +286,15 @@ export function ChecklistReuseDialog({
 
   useEffect(() => {
     if (!open) return
+    setTab(initialTab)
     setLastReport(null)
     setLastReportLabel('')
     setPresetNotice('')
     setError('')
     void loadSources()
     void loadPresets()
-  }, [open, loadSources, loadPresets])
+    void onRefreshViewerPresets()
+  }, [open, initialTab, loadSources, loadPresets, onRefreshViewerPresets])
 
   const selectedSourceProj = useMemo(
     () => sources.find(p => p.project_id === selectedSourceProjId) || null,
@@ -430,7 +495,95 @@ export function ChecklistReuseDialog({
     })
   }
 
+  async function handleSaveViewerPresetInDialog() {
+    const trimmedName = vpSaveName.trim()
+    if (!trimmedName || vpSaving) return
+    setVpSaving(true)
+    setError('')
+    setPresetNotice('')
+    try {
+      await onSaveViewerPreset({
+        name: trimmedName,
+        description: vpSaveDesc.trim(),
+        scope: canManageSharedViewerPresets ? vpSaveScope : 'personal',
+        presetKind: vpSaveKind,
+      })
+      setVpSaveName('')
+      setVpSaveDesc('')
+      setPresetNotice(
+        vpSaveScope === 'shared'
+          ? `팀 표준 뷰어 프리셋 '${trimmedName}'을 저장했습니다 (프로젝트별 경로·카메라 자동 제거됨).`
+          : `내 뷰어 프리셋 '${trimmedName}'을 저장했습니다.`,
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '뷰어 프리셋을 저장하지 못했습니다.')
+    } finally {
+      setVpSaving(false)
+    }
+  }
+
+  async function handleDeleteViewerPresetInDialog(preset: ViewerPreset) {
+    setError('')
+    setPresetNotice('')
+    try {
+      await onDeleteViewerPreset(preset)
+      setPresetNotice(`뷰어 프리셋 '${preset.name}'을 삭제했습니다.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '뷰어 프리셋을 삭제하지 못했습니다.')
+    }
+  }
+
+  function handleApplyViewerPresetInDialog(
+    source: { name: string; preset_kind: ViewerPresetKind; views: ViewerPresetViewEntry[]; active_view_index: number },
+    mode: ViewerPresetApplyMode,
+    labelPrefix = '',
+  ) {
+    setError('')
+    const report = onApplyViewerPreset(source, mode, vpPreserveCamera)
+    if (report) {
+      setLastReport(report)
+      setLastReportLabel(`${labelPrefix}${source.name}`)
+    }
+  }
+
+  function handleDownloadViewerPresetJson(preset: ViewerPreset) {
+    const bundle = buildViewerPresetJsonBundle({
+      sourceLabel: preset.source_project_name
+        ? `${preset.source_project_name}${preset.source_block_name ? ` / ${preset.source_block_name}` : ''}`
+        : `${currentProjectName}${currentBlockName ? ` / ${currentBlockName}` : ''}`,
+      name: preset.name,
+      description: preset.description,
+      presetKind: preset.preset_kind,
+      views: preset.views,
+      activeViewIndex: preset.active_view_index,
+      stripDesignSpecific: preset.design_stripped,
+      ctsPackStore,
+    })
+    const text = JSON.stringify(bundle, null, 2)
+    const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    const safeName = (preset.name || 'viewer_preset').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48)
+    a.href = url
+    a.download = `fp_viewer_preset_${safeName}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
   function makeExportJsonString(): string {
+    if (jsonExportMode === 'viewer-single' || jsonExportMode === 'viewer-tabset') {
+      const kind: ViewerPresetKind = jsonExportMode === 'viewer-tabset' ? 'tabset' : 'single'
+      const draft = onCaptureViewerPresetDraft(kind)
+      const bundle = buildViewerPresetJsonBundle({
+        sourceLabel: `${currentProjectName}${currentBlockName ? ` / ${currentBlockName}` : ''}`,
+        presetKind: kind,
+        views: draft.views,
+        activeViewIndex: draft.activeViewIndex,
+        stripDesignSpecific: jsonExpStrip,
+        ctsPackStore,
+      })
+      return JSON.stringify(bundle, null, 2)
+    }
     const bundle = buildJsonPresetBundle({
       sourceLabel: `${currentProjectName}${currentBlockName ? ` / ${currentBlockName}` : ''}`,
       scopeKind: 'both',
@@ -452,11 +605,12 @@ export function ChecklistReuseDialog({
     const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
-    const safeName = `${currentProjectName || 'floorplan'}_${currentBlockName || 'checklist'}`
+    const isViewer = jsonExportMode !== 'checklist'
+    const safeName = `${currentProjectName || 'floorplan'}_${currentBlockName || (isViewer ? 'viewer' : 'checklist')}`
       .replace(/[^a-zA-Z0-9_-]+/g, '_')
       .slice(0, 48)
     a.href = url
-    a.download = `fp_checklist_preset_${safeName}.json`
+    a.download = isViewer ? `fp_viewer_preset_${safeName}.json` : `fp_checklist_preset_${safeName}.json`
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -475,16 +629,50 @@ export function ChecklistReuseDialog({
     setJsonPasteText(text)
     if (!text.trim()) {
       setJsonParsed(null)
+      setJsonViewerParsed(null)
       setJsonParseErr('')
       return
     }
     try {
+      const probe = JSON.parse(text) as Record<string, unknown> | null
+      if (probe && typeof probe === 'object' && !Array.isArray(probe) && probe.schema === VIEWER_PRESET_JSON_BUNDLE_SCHEMA) {
+        const vp = parseViewerPresetJsonBundle(text)
+        setJsonViewerParsed(vp)
+        setJsonParsed(null)
+        setJsonParseErr('')
+        return
+      }
       const parsed = parseJsonPresetBundle(text)
       setJsonParsed(parsed)
+      setJsonViewerParsed(null)
       setJsonParseErr('')
     } catch (err) {
       setJsonParsed(null)
+      setJsonViewerParsed(null)
       setJsonParseErr(err instanceof Error ? err.message : 'JSON 해석 실패')
+    }
+  }
+
+  async function handleSaveViewerJsonToLibrary() {
+    if (!jsonViewerParsed || vpSaving) return
+    setVpSaving(true)
+    setError('')
+    setPresetNotice('')
+    try {
+      const saveLabel = jsonViewerParsed.name || `${jsonViewerParsed.source_label} (JSON)`
+      await onSaveViewerPreset({
+        name: saveLabel.slice(0, 120),
+        description: jsonViewerParsed.description || `JSON 가져오기 (${jsonViewerParsed.source_label})`,
+        scope: 'personal',
+        presetKind: jsonViewerParsed.preset_kind,
+        views: jsonViewerParsed.views,
+        activeViewIndex: jsonViewerParsed.active_view_index,
+      })
+      setPresetNotice(`JSON 뷰어 프리셋 '${saveLabel}'을 내 프리셋에 저장했습니다.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'JSON 뷰어 프리셋을 저장하지 못했습니다.')
+    } finally {
+      setVpSaving(false)
     }
   }
 
@@ -527,6 +715,12 @@ export function ChecklistReuseDialog({
     return [...sharedPresets, ...personalPresets]
   }, [presetFilter, personalPresets, sharedPresets])
 
+  const visibleViewerPresets = useMemo(() => {
+    if (vpFilter === 'personal') return personalViewerPresets
+    if (vpFilter === 'shared') return sharedViewerPresets
+    return [...sharedViewerPresets, ...personalViewerPresets]
+  }, [vpFilter, personalViewerPresets, sharedViewerPresets])
+
   const selectedSourceTplItems = useMemo(() => {
     if (!selectedSourceProj) return []
     const t = selectedSourceProj.checklist_template
@@ -539,15 +733,15 @@ export function ChecklistReuseDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="fp-dialog fp-reuse-dialog">
         <DialogHeader>
-          <DialogTitle>체크리스트 · 뷰 설정 재활용</DialogTitle>
+          <DialogTitle>프리셋 · 설정 재활용</DialogTitle>
           <DialogDescription>
             현재 대상: <strong>{currentProjectName || '프로젝트'}</strong>
             {currentBlockName ? ` · ${currentBlockName}` : ''} ({isTop ? 'TOP' : 'Sub-block'})
-            {' — '}다른 프로젝트에서 불러오거나 프리셋·JSON으로 저장해 재활용합니다. 판정·메모·핀은 복사되지 않습니다.
+            {' — '}체크리스트 설정과 일반 뷰어 프리셋(단일 뷰 · Window 탭 세트)을 저장·공유·재활용합니다.
           </DialogDescription>
         </DialogHeader>
 
-        {copiedFrom && (
+        {copiedFrom && tab !== 'viewer-presets' && (
           <div className="fp-reuse-origin-bar">
             <span>현재 프로젝트 템플릿 출처: <strong>{copiedFrom.source_label}</strong></span>
             {copiedFrom.copied_at && <small>{fmtDate(copiedFrom.copied_at)}</small>}
@@ -563,7 +757,7 @@ export function ChecklistReuseDialog({
             onClick={() => setTab('project')}
           >
             <FolderInput size={13} aria-hidden="true" />
-            다른 프로젝트에서 불러오기 ({sources.length})
+            타 프로젝트 ({sources.length})
           </button>
           <button
             type="button"
@@ -573,7 +767,17 @@ export function ChecklistReuseDialog({
             onClick={() => setTab('presets')}
           >
             <Bookmark size={13} aria-hidden="true" />
-            프리셋 라이브러리 ({sharedPresets.length + personalPresets.length})
+            체크리스트 프리셋 ({sharedPresets.length + personalPresets.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'viewer-presets'}
+            className={tab === 'viewer-presets' ? 'is-active' : undefined}
+            onClick={() => setTab('viewer-presets')}
+          >
+            <Eye size={13} aria-hidden="true" />
+            뷰어 프리셋 ({sharedViewerPresets.length + personalViewerPresets.length})
           </button>
           <button
             type="button"
@@ -583,7 +787,7 @@ export function ChecklistReuseDialog({
             onClick={() => setTab('json')}
           >
             <FileJson size={13} aria-hidden="true" />
-            JSON 내보내기 · 가져오기
+            JSON
           </button>
         </div>
 
@@ -606,10 +810,10 @@ export function ChecklistReuseDialog({
           </div>
         )}
 
-        {!canWrite && (
+        {!canWrite && tab !== 'viewer-presets' && (
           <div className="fp-reuse-warn-box">
             <AlertTriangle size={13} aria-hidden="true" />
-            <span>현재 프로젝트는 읽기 전용입니다. 프리셋 저장과 JSON 내보내기는 가능하지만, 이 프로젝트에 설정 적용은 불가합니다.</span>
+            <span>현재 프로젝트는 읽기 전용입니다. 뷰어 프리셋 저장·적용과 JSON 내보내기는 가능하지만, 체크리스트 설정 적용은 불가합니다.</span>
           </div>
         )}
 
@@ -1008,29 +1212,285 @@ export function ChecklistReuseDialog({
             </div>
           )}
 
-          {/* ── TAB 3: JSON Export / Import ────────────────────────────── */}
-          {tab === 'json' && (
+          {/* ── TAB 3: Viewer Preset Library (Single View & Window Tabsets) ── */}
+          {tab === 'viewer-presets' && (
             <div className="fp-reuse-section-stack">
               <section className="fp-reuse-card">
-                <h4>현재 설정 JSON 내보내기</h4>
+                <div className="fp-reuse-card-head">
+                  <h4>현재 뷰어 상태를 프리셋으로 저장</h4>
+                  <small className="text-muted">열린 Window 탭 {openWindowTabCount}개 · 체크리스트와 독립 적용</small>
+                </div>
+
                 <div className="fp-reuse-inline-checks">
                   <label className="fp-tpl-check">
-                    <input type="checkbox" checked={jsonExpTpl} onChange={e => setJsonExpTpl(e.target.checked)} />
-                    <span>체크리스트 항목 템플릿</span>
-                  </label>
-                  <label className="fp-tpl-check">
-                    <input type="checkbox" checked={jsonExpViews} onChange={e => setJsonExpViews(e.target.checked)} />
-                    <span>항목별 뷰 · Data Chain · CTS 설정</span>
+                    <input
+                      type="radio"
+                      name="vp-save-kind"
+                      checked={vpSaveKind === 'single'}
+                      onChange={() => setVpSaveKind('single')}
+                    />
+                    <span><strong>현재 뷰 (단일)</strong> — 지금 화면의 레이어·색상·Density·Instance 색칠·CTS 설정</span>
                   </label>
                   <label className="fp-tpl-check">
                     <input
-                      type="checkbox"
-                      disabled={jsonExpStrip || ahbSramList.length === 0}
-                      checked={!jsonExpStrip && jsonExpAhb && ahbSramList.length > 0}
-                      onChange={e => setJsonExpAhb(e.target.checked)}
+                      type="radio"
+                      name="vp-save-kind"
+                      disabled={openWindowTabCount < 1}
+                      checked={vpSaveKind === 'tabset'}
+                      onChange={() => setVpSaveKind('tabset')}
                     />
-                    <span>AHB SRAM 목록 ({ahbSramList.length})</span>
+                    <span><strong>열린 Window 탭 세트 ({openWindowTabCount}개)</strong> — 탭 이름·순서·각 뷰 구성을 한 번에 저장</span>
                   </label>
+                </div>
+
+                <div className="fp-reuse-grid-2">
+                  <label className="fp-reuse-field">
+                    <span>뷰어 프리셋 이름</span>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      placeholder={vpSaveKind === 'tabset' ? '예: 기본 · BIST · Density 3탭 세트' : '예: BIST 그룹 + Halo 점검'}
+                      value={vpSaveName}
+                      onChange={e => setVpSaveName(e.target.value)}
+                    />
+                  </label>
+                  <label className="fp-reuse-field">
+                    <span>저장 범위</span>
+                    <select
+                      aria-label="뷰어 프리셋 저장 범위"
+                      value={canManageSharedViewerPresets ? vpSaveScope : 'personal'}
+                      onChange={e => setVpSaveScope(e.target.value as ChecklistPresetScope)}
+                    >
+                      <option value="personal">내 프리셋 (본인 전용 · 모든 프로젝트 공용)</option>
+                      {canManageSharedViewerPresets && <option value="shared">팀 표준 프리셋 (전체 공유 · 관리자)</option>}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="fp-reuse-field">
+                  <span>설명 (선택)</span>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    placeholder="용도·추천 PnR Step 등 간단한 메모"
+                    value={vpSaveDesc}
+                    onChange={e => setVpSaveDesc(e.target.value)}
+                  />
+                </label>
+
+                {canManageSharedViewerPresets && vpSaveScope === 'shared' && (
+                  <div className="fp-reuse-sec-note">
+                    <ShieldCheck size={13} aria-hidden="true" />
+                    <span>보안 보호: 팀 표준 뷰어 프리셋은 프로젝트별 인스턴스 경로·선택 상태·카메라 좌표·CTS Clock/Bound 이름을 자동 제거하고 레이어·색상·Density·CTS 표시 모드·와일드카드 패턴만 공유합니다.</span>
+                  </div>
+                )}
+
+                <div className="fp-reuse-actions">
+                  <Button
+                    size="sm"
+                    disabled={vpSaving || !hasActiveVersion || !vpSaveName.trim()}
+                    onClick={() => void handleSaveViewerPresetInDialog()}
+                  >
+                    <Bookmark size={13} />{vpSaving ? '저장 중…' : '뷰어 프리셋으로 저장'}
+                  </Button>
+                </div>
+              </section>
+
+              <section className="fp-reuse-card">
+                <div className="fp-reuse-card-head">
+                  <h4>저장된 뷰어 프리셋</h4>
+                  <div className="fp-row-btns">
+                    <div className="fp-reuse-filter-pills">
+                      <button type="button" className={vpFilter === 'all' ? 'is-active' : undefined} onClick={() => setVpFilter('all')}>
+                        전체 ({sharedViewerPresets.length + personalViewerPresets.length})
+                      </button>
+                      <button type="button" className={vpFilter === 'shared' ? 'is-active' : undefined} onClick={() => setVpFilter('shared')}>
+                        팀 표준 ({sharedViewerPresets.length})
+                      </button>
+                      <button type="button" className={vpFilter === 'personal' ? 'is-active' : undefined} onClick={() => setVpFilter('personal')}>
+                        내 프리셋 ({personalViewerPresets.length})
+                      </button>
+                    </div>
+                    <button type="button" className="fp-link-btn" onClick={() => void onRefreshViewerPresets()} disabled={viewerPresetsLoading}>
+                      <RefreshCw size={11} aria-hidden="true" />새로고침
+                    </button>
+                  </div>
+                </div>
+
+                <div className="fp-reuse-subopts fp-reuse-preset-opts">
+                  <label className="fp-tpl-check">
+                    <input
+                      type="checkbox"
+                      checked={vpPreserveCamera}
+                      onChange={e => setVpPreserveCamera(e.target.checked)}
+                    />
+                    <span>카메라(확대·이동 위치) 유지 (동일 Die 크기 버전 간 비교 시 권장)</span>
+                  </label>
+                </div>
+
+                {viewerPresetsLoading && visibleViewerPresets.length === 0 ? (
+                  <small className="text-muted">뷰어 프리셋을 불러오는 중…</small>
+                ) : visibleViewerPresets.length === 0 ? (
+                  <small className="text-muted">저장된 뷰어 프리셋이 없습니다. 위에서 현재 뷰나 열린 Window 탭 세트를 저장해 보세요.</small>
+                ) : (
+                  <div className="fp-reuse-preset-list">
+                    {visibleViewerPresets.map(preset => {
+                      const canDel = preset.scope === 'personal' || canManageSharedViewerPresets
+                      const isTabset = preset.preset_kind === 'tabset'
+                      const tags = formatViewerPresetTags(preset.summary, preset.preset_kind)
+                      return (
+                        <div key={`${preset.scope}:${preset.id}`} className="fp-reuse-preset-row">
+                          <div className="fp-reuse-preset-main">
+                            <div className="fp-reuse-preset-title">
+                              <Badge variant={preset.scope === 'shared' ? 'secondary' : 'outline'}>
+                                {preset.scope === 'shared'
+                                  ? <><Globe2 size={10} />팀 표준</>
+                                  : <><User size={10} />내 프리셋</>}
+                              </Badge>
+                              <Badge variant="outline">
+                                {isTabset ? <><LayoutGrid size={10} />탭 세트 ({preset.views.length})</> : '단일 뷰'}
+                              </Badge>
+                              <strong>{preset.name}</strong>
+                              <small>{preset.updated_by} · {fmtDate(preset.updated_at)}</small>
+                            </div>
+                            {preset.description && <p className="fp-reuse-preset-desc">{preset.description}</p>}
+                            <div className="fp-reuse-chips">
+                              {tags.map(tag => (
+                                <Badge key={tag} variant="outline">{tag}</Badge>
+                              ))}
+                              {isTabset && (
+                                <small className="text-muted">탭: {preset.views.map(v => v.title).join(' · ')}</small>
+                              )}
+                              {preset.source_project_name && (
+                                <small className="text-muted">출처: {preset.source_project_name}{preset.source_block_name ? `/${preset.source_block_name}` : ''}</small>
+                              )}
+                            </div>
+                          </div>
+                          <div className="fp-reuse-preset-btns">
+                            {isTabset ? (
+                              <>
+                                <Button
+                                  size="sm"
+                                  disabled={!hasActiveVersion}
+                                  title="기존 Window 탭을 이 세트로 교체 (체크리스트 탭은 유지)"
+                                  onClick={() => handleApplyViewerPresetInDialog(preset, 'replace-windows', preset.scope === 'shared' ? '[팀 표준] ' : '[내 프리셋] ')}
+                                >
+                                  세트 적용
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={!hasActiveVersion}
+                                  title="현재 탭을 유지하고 뒤에 추가"
+                                  onClick={() => handleApplyViewerPresetInDialog(preset, 'append-tabs', preset.scope === 'shared' ? '[팀 표준] ' : '[내 프리셋] ')}
+                                >
+                                  <Plus size={12} />추가
+                                </Button>
+                              </>
+                            ) : (
+                              <>
+                                <Button
+                                  size="sm"
+                                  disabled={!hasActiveVersion}
+                                  onClick={() => handleApplyViewerPresetInDialog(preset, 'current', preset.scope === 'shared' ? '[팀 표준] ' : '[내 프리셋] ')}
+                                >
+                                  적용
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={!hasActiveVersion}
+                                  title="새 Window 탭으로 열기"
+                                  onClick={() => handleApplyViewerPresetInDialog(preset, 'new-tab', preset.scope === 'shared' ? '[팀 표준] ' : '[내 프리셋] ')}
+                                >
+                                  <Plus size={12} />새 탭
+                                </Button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              className="fp-icon-btn"
+                              title="이 프리셋을 JSON 파일로 내보내기"
+                              aria-label={`${preset.name} JSON 내보내기`}
+                              onClick={() => handleDownloadViewerPresetJson(preset)}
+                            >
+                              <Download size={13} />
+                            </button>
+                            {canDel && (
+                              <button
+                                type="button"
+                                className="fp-icon-btn"
+                                title="뷰어 프리셋 삭제"
+                                aria-label={`${preset.name} 삭제`}
+                                onClick={() => void handleDeleteViewerPresetInDialog(preset)}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* ── TAB 4: JSON Export / Import ────────────────────────────── */}
+          {tab === 'json' && (
+            <div className="fp-reuse-section-stack">
+              <section className="fp-reuse-card">
+                <div className="fp-reuse-card-head">
+                  <h4>현재 설정 JSON 내보내기</h4>
+                  <div className="fp-reuse-filter-pills">
+                    <button
+                      type="button"
+                      className={jsonExportMode === 'checklist' ? 'is-active' : undefined}
+                      onClick={() => setJsonExportMode('checklist')}
+                    >
+                      체크리스트 설정
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!hasActiveVersion}
+                      className={jsonExportMode === 'viewer-single' ? 'is-active' : undefined}
+                      onClick={() => setJsonExportMode('viewer-single')}
+                    >
+                      뷰어 (현재 뷰)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!hasActiveVersion || openWindowTabCount < 1}
+                      className={jsonExportMode === 'viewer-tabset' ? 'is-active' : undefined}
+                      onClick={() => setJsonExportMode('viewer-tabset')}
+                    >
+                      뷰어 (Window {openWindowTabCount}탭)
+                    </button>
+                  </div>
+                </div>
+                <div className="fp-reuse-inline-checks">
+                  {jsonExportMode === 'checklist' && (
+                    <>
+                      <label className="fp-tpl-check">
+                        <input type="checkbox" checked={jsonExpTpl} onChange={e => setJsonExpTpl(e.target.checked)} />
+                        <span>체크리스트 항목 템플릿</span>
+                      </label>
+                      <label className="fp-tpl-check">
+                        <input type="checkbox" checked={jsonExpViews} onChange={e => setJsonExpViews(e.target.checked)} />
+                        <span>항목별 뷰 · Data Chain · CTS 설정</span>
+                      </label>
+                      <label className="fp-tpl-check">
+                        <input
+                          type="checkbox"
+                          disabled={jsonExpStrip || ahbSramList.length === 0}
+                          checked={!jsonExpStrip && jsonExpAhb && ahbSramList.length > 0}
+                          onChange={e => setJsonExpAhb(e.target.checked)}
+                        />
+                        <span>AHB SRAM 목록 ({ahbSramList.length})</span>
+                      </label>
+                    </>
+                  )}
                   <label className="fp-tpl-check">
                     <input type="checkbox" checked={jsonExpStrip} onChange={e => setJsonExpStrip(e.target.checked)} />
                     <span>프로젝트별 경로 제외 (외부/타팀 공유용)</span>
@@ -1040,7 +1500,7 @@ export function ChecklistReuseDialog({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={!jsonExpTpl && !jsonExpViews && !jsonExpAhb}
+                    disabled={jsonExportMode === 'checklist' ? (!jsonExpTpl && !jsonExpViews && !jsonExpAhb) : !hasActiveVersion}
                     onClick={handleDownloadJson}
                   >
                     <Download size={13} />JSON 파일 다운로드
@@ -1048,7 +1508,7 @@ export function ChecklistReuseDialog({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={!jsonExpTpl && !jsonExpViews && !jsonExpAhb}
+                    disabled={jsonExportMode === 'checklist' ? (!jsonExpTpl && !jsonExpViews && !jsonExpAhb) : !hasActiveVersion}
                     onClick={() => void handleCopyJson()}
                   >
                     {jsonCopied ? <><Check size={13} />복사됨</> : <><Copy size={13} />클립보드 복사</>}
@@ -1079,11 +1539,104 @@ export function ChecklistReuseDialog({
                 <textarea
                   rows={5}
                   className="fp-reuse-json-area"
-                  placeholder='내보낸 JSON 내용을 붙여넣거나 위 "파일 선택"으로 불러오세요.'
+                  placeholder='체크리스트 설정 JSON 또는 뷰어 프리셋 JSON을 붙여넣거나 위 "파일 선택"으로 불러오세요.'
                   value={jsonPasteText}
                   onChange={e => handleJsonTextChange(e.target.value)}
                 />
                 {jsonParseErr && <small className="fp-reuse-err-inline">{jsonParseErr}</small>}
+                {jsonViewerParsed && (() => {
+                  const sum = summarizeViewerPresetViews(jsonViewerParsed.views)
+                  const tags = formatViewerPresetTags(sum, jsonViewerParsed.preset_kind)
+                  const isTabset = jsonViewerParsed.preset_kind === 'tabset'
+                  const label = jsonViewerParsed.name || jsonViewerParsed.source_label
+                  return (
+                    <div className="fp-reuse-preview">
+                      <div className="fp-reuse-preview-head">
+                        <span><strong>{label}</strong> 뷰어 프리셋 검증 완료</span>
+                        <div className="fp-reuse-chips">
+                          <Badge variant="secondary">{isTabset ? `Window 탭 세트 (${jsonViewerParsed.views.length})` : '단일 뷰'}</Badge>
+                          {tags.map(tag => <Badge key={tag} variant="outline">{tag}</Badge>)}
+                        </div>
+                      </div>
+                      {isTabset && (
+                        <small className="text-muted">탭 구성: {jsonViewerParsed.views.map(v => v.title).join(' · ')}</small>
+                      )}
+                      <div className="fp-reuse-subopts">
+                        <label className="fp-tpl-check">
+                          <input type="checkbox" checked={vpPreserveCamera} onChange={e => setVpPreserveCamera(e.target.checked)} />
+                          <span>카메라(확대·이동 위치) 유지</span>
+                        </label>
+                      </div>
+                      <div className="fp-reuse-actions">
+                        {isTabset ? (
+                          <>
+                            <Button
+                              size="sm"
+                              disabled={!hasActiveVersion}
+                              onClick={() => handleApplyViewerPresetInDialog({
+                                name: label,
+                                preset_kind: 'tabset',
+                                views: jsonViewerParsed.views,
+                                active_view_index: jsonViewerParsed.active_view_index,
+                              }, 'replace-windows', '[JSON] ')}
+                            >
+                              Window 탭 세트 적용
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={!hasActiveVersion}
+                              onClick={() => handleApplyViewerPresetInDialog({
+                                name: label,
+                                preset_kind: 'tabset',
+                                views: jsonViewerParsed.views,
+                                active_view_index: jsonViewerParsed.active_view_index,
+                              }, 'append-tabs', '[JSON] ')}
+                            >
+                              <Plus size={12} />기존 탭에 추가
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button
+                              size="sm"
+                              disabled={!hasActiveVersion}
+                              onClick={() => handleApplyViewerPresetInDialog({
+                                name: label,
+                                preset_kind: 'single',
+                                views: jsonViewerParsed.views,
+                                active_view_index: 0,
+                              }, 'current', '[JSON] ')}
+                            >
+                              현재 탭에 적용
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={!hasActiveVersion}
+                              onClick={() => handleApplyViewerPresetInDialog({
+                                name: label,
+                                preset_kind: 'single',
+                                views: jsonViewerParsed.views,
+                                active_view_index: 0,
+                              }, 'new-tab', '[JSON] ')}
+                            >
+                              <Plus size={12} />새 Window 탭 열기
+                            </Button>
+                          </>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={vpSaving}
+                          onClick={() => void handleSaveViewerJsonToLibrary()}
+                        >
+                          <Bookmark size={12} />{vpSaving ? '저장 중…' : '내 프리셋에 저장'}
+                        </Button>
+                      </div>
+                    </div>
+                  )
+                })()}
                 {jsonParsed && (() => {
                   const sum = summarizeChecklistViewsClient(
                     jsonParsed.checklist_views || {},

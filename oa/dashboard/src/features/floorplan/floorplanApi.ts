@@ -13,6 +13,15 @@ import {
   type ReusableReviewSettingsResponse,
   type ReusableSourcesResponse,
 } from './checklistReuse'
+import {
+  normalizeViewerCtsPanelTab,
+  normalizeViewerInspectorTab,
+  summarizeViewerPresetViews,
+  type ViewerPreset,
+  type ViewerPresetKind,
+  type ViewerPresetViewEntry,
+  type ViewerPresetsResponse,
+} from './viewerPresets'
 
 export type Orient = 'N' | 'S' | 'E' | 'W' | 'FN' | 'FS' | 'FE' | 'FW'
 
@@ -1008,6 +1017,11 @@ const demoState: {
   sharedPresets: ChecklistPreset[]
   personalPresetRev: number
   sharedPresetRev: number
+  viewerPresetsInitialized: boolean
+  personalViewerPresets: ViewerPreset[]
+  sharedViewerPresets: ViewerPreset[]
+  personalViewerPresetRev: number
+  sharedViewerPresetRev: number
 } = {
   patRegistered: true,
   patRevision: 1,
@@ -1021,6 +1035,11 @@ const demoState: {
   sharedPresets: [],
   personalPresetRev: 1,
   sharedPresetRev: 1,
+  viewerPresetsInitialized: false,
+  personalViewerPresets: [],
+  sharedViewerPresets: [],
+  personalViewerPresetRev: 1,
+  sharedViewerPresetRev: 1,
 }
 
 function ensureDemoPresets() {
@@ -1083,6 +1102,170 @@ function ensureDemoPresets() {
     },
   ]
   demoState.personalPresets = []
+}
+
+function ensureDemoViewerPresets() {
+  if (demoState.viewerPresetsInitialized) return
+  demoState.viewerPresetsInitialized = true
+  const now = new Date().toISOString()
+
+  const bistView: ViewerPresetViewEntry = {
+    title: 'BIST 그룹 점검',
+    inspector_tab: 'layout',
+    cts_panel_tab: 'overview',
+    config: {
+      id: 'vp-bist-1',
+      caption: 'BIST 그룹 점검',
+      colorBy: 'bist',
+      layers: {
+        cellOutline: true,
+        density: false,
+        halo: true,
+        bounds: true,
+        notches: true,
+        labels: true,
+        pins: true,
+        pinLabels: false,
+        datapaths: false,
+        reviewPins: false,
+        diffOverlay: false,
+      },
+      densityMap: 'off',
+      moduleLayers: [],
+      selectedModule: '',
+      selectedInst: '',
+      selectedBistGroup: '',
+      highlightAhb: false,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      cellOpacity: 1,
+      cellBlurStrength: 1,
+      cellLabelMode: 'auto',
+    },
+  }
+
+  const densityView: ViewerPresetViewEntry = {
+    title: 'Cell Density · Halo',
+    inspector_tab: 'layout',
+    cts_panel_tab: 'overview',
+    config: {
+      id: 'vp-density-1',
+      caption: 'Cell Density · Halo',
+      colorBy: 'kind',
+      layers: {
+        cellOutline: true,
+        density: true,
+        halo: true,
+        bounds: true,
+        notches: true,
+        labels: false,
+        pins: true,
+        pinLabels: false,
+        datapaths: false,
+        reviewPins: false,
+        diffOverlay: false,
+      },
+      densityMap: 'cell_fc',
+      moduleLayers: [],
+      selectedModule: '',
+      selectedInst: '',
+      selectedBistGroup: '',
+      highlightAhb: false,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      cellOpacity: 1,
+      cellBlurStrength: 1,
+      cellLabelMode: 'auto',
+    },
+  }
+
+  const normalView: ViewerPresetViewEntry = {
+    title: '기본 Floorplan',
+    inspector_tab: 'layout',
+    cts_panel_tab: 'overview',
+    config: {
+      id: 'vp-normal-1',
+      caption: '기본 Floorplan',
+      colorBy: 'kind',
+      layers: {
+        cellOutline: true,
+        density: false,
+        halo: true,
+        bounds: true,
+        notches: true,
+        labels: false,
+        pins: true,
+        pinLabels: false,
+        datapaths: false,
+        reviewPins: false,
+        diffOverlay: true,
+      },
+      densityMap: 'off',
+      moduleLayers: [],
+      selectedModule: '',
+      selectedInst: '',
+      selectedBistGroup: '',
+      highlightAhb: false,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      cellOpacity: 1,
+      cellBlurStrength: 1,
+      cellLabelMode: 'auto',
+    },
+  }
+
+  const multiViews = [normalView, bistView, densityView]
+  demoState.sharedViewerPresets = [
+    {
+      id: 'demo-vp-bist',
+      scope: 'shared',
+      preset_kind: 'single',
+      name: 'BIST 그룹 + Macro 레이블',
+      description: 'Memory BIST 그룹 색상과 매크로 이름·Halo를 함께 확인하는 기본 뷰입니다.',
+      views: [bistView],
+      active_view_index: 0,
+      summary: summarizeViewerPresetViews([bistView]),
+      design_stripped: true,
+      created_by: 'SoC 방법론팀',
+      updated_by: 'SoC 방법론팀',
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: 'demo-vp-density',
+      scope: 'shared',
+      preset_kind: 'single',
+      name: 'Cell Density 집중 점검',
+      description: 'Std-cell 밀도 맵과 Halo/Bounds를 켜고 혼잡 채널을 확인합니다.',
+      views: [densityView],
+      active_view_index: 0,
+      summary: summarizeViewerPresetViews([densityView]),
+      design_stripped: true,
+      created_by: 'SoC 방법론팀',
+      updated_by: 'SoC 방법론팀',
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: 'demo-vp-3tab-workspace',
+      scope: 'shared',
+      preset_kind: 'tabset',
+      name: '3탭 기본 분석 세트 (기본 · BIST · 밀도)',
+      description: '기본 도면, BIST 그룹, Cell Density 3개 Window 탭을 한 번에 열어 비교합니다.',
+      views: multiViews,
+      active_view_index: 0,
+      summary: summarizeViewerPresetViews(multiViews),
+      design_stripped: true,
+      created_by: 'SoC 방법론팀',
+      updated_by: 'SoC 방법론팀',
+      created_at: now,
+      updated_at: now,
+    },
+  ]
+  demoState.personalViewerPresets = []
 }
 
 const DEMO_STEP_PROFILE: Record<DesignStep, {
@@ -1523,6 +1706,7 @@ export async function floorplanRequest<T>(
 
   // Synthetic memory demo handler
   ensureDemoPresets()
+  ensureDemoViewerPresets()
   const allCatalogProjs = catalog?.projects || []
   const resolveDemoProject = (rawId?: string | null) => {
     if (rawId) {
@@ -1728,6 +1912,86 @@ export async function floorplanRequest<T>(
     demoState.personalPresets = demoState.personalPresets.filter(p => p.id !== pid)
     demoState.personalPresetRev += 1
     return { deleted_id: pid, revision: demoState.personalPresetRev } as T
+  }
+
+  if (path === '/viewer-presets' && !body) {
+    const resp: ViewerPresetsResponse = {
+      personal: demoState.personalViewerPresets,
+      shared: demoState.sharedViewerPresets,
+      can_manage_shared: true,
+      personal_revision: demoState.personalViewerPresetRev,
+      shared_revision: demoState.sharedViewerPresetRev,
+    }
+    return resp as T
+  }
+
+  if (path === '/viewer-presets' && body) {
+    const scope: ChecklistPresetScope = body.scope === 'shared' ? 'shared' : 'personal'
+    const strip = scope === 'shared'
+    const now = new Date().toISOString()
+    const id = typeof body.preset_id === 'string' && body.preset_id ? body.preset_id : `vpreset-${Date.now().toString(36)}`
+    const presetKind: ViewerPresetKind = body.preset_kind === 'tabset' ? 'tabset' : 'single'
+    const rawViews = Array.isArray(body.views) ? (body.views as ViewerPresetViewEntry[]) : []
+    const bounded = (presetKind === 'single' ? rawViews.slice(0, 1) : rawViews.slice(0, 12)).map((entry, idx) => ({
+      title: String(entry?.title || entry?.config?.caption || `Window ${idx + 1}`).trim().slice(0, 60) || `Window ${idx + 1}`,
+      inspector_tab: normalizeViewerInspectorTab(entry?.inspector_tab),
+      cts_panel_tab: normalizeViewerCtsPanelTab(entry?.cts_panel_tab),
+      config: {
+        ...(entry?.config || {}),
+        layers: {
+          ...(entry?.config?.layers || {}),
+          datapaths: false,
+          reviewPins: false,
+        },
+        moduleLayers: strip ? [] : (entry?.config?.moduleLayers || []),
+        selectedModule: strip ? '' : (entry?.config?.selectedModule || ''),
+        selectedInst: strip ? '' : (entry?.config?.selectedInst || ''),
+        selectedBistGroup: strip ? '' : (entry?.config?.selectedBistGroup || ''),
+        zoom: strip ? 1 : (entry?.config?.zoom ?? 1),
+        panX: strip ? 0 : (entry?.config?.panX ?? 0),
+        panY: strip ? 0 : (entry?.config?.panY ?? 0),
+      } as ChecklistViewConfig,
+    }))
+    const rawIdx = typeof body.active_view_index === 'number' ? Math.trunc(body.active_view_index) : 0
+    const activeIdx = Math.max(0, Math.min(Math.max(0, bounded.length - 1), rawIdx))
+    const rec: ViewerPreset = {
+      id,
+      scope,
+      preset_kind: presetKind,
+      name: String(body.name || '새 뷰 프리셋').trim().slice(0, 120),
+      description: String(body.description || '').trim().slice(0, 500),
+      views: bounded,
+      active_view_index: activeIdx,
+      summary: summarizeViewerPresetViews(bounded),
+      design_stripped: strip,
+      source_project_name: strip ? '' : String(body.source_project_name || ''),
+      source_block_name: strip ? '' : String(body.source_block_name || ''),
+      created_by: 'demo_user',
+      updated_by: 'demo_user',
+      created_at: now,
+      updated_at: now,
+    }
+    if (scope === 'shared') {
+      demoState.sharedViewerPresets = [rec, ...demoState.sharedViewerPresets.filter(p => p.id !== id)]
+      demoState.sharedViewerPresetRev += 1
+      return { preset: rec, revision: demoState.sharedViewerPresetRev } as T
+    }
+    demoState.personalViewerPresets = [rec, ...demoState.personalViewerPresets.filter(p => p.id !== id)]
+    demoState.personalViewerPresetRev += 1
+    return { preset: rec, revision: demoState.personalViewerPresetRev } as T
+  }
+
+  const delViewerPresetMatch = /^\/viewer-presets\/([^/]+)\/delete$/.exec(path)
+  if (delViewerPresetMatch && body) {
+    const pid = decodeURIComponent(delViewerPresetMatch[1])
+    if (body.scope === 'shared') {
+      demoState.sharedViewerPresets = demoState.sharedViewerPresets.filter(p => p.id !== pid)
+      demoState.sharedViewerPresetRev += 1
+      return { deleted_id: pid, revision: demoState.sharedViewerPresetRev } as T
+    }
+    demoState.personalViewerPresets = demoState.personalViewerPresets.filter(p => p.id !== pid)
+    demoState.personalViewerPresetRev += 1
+    return { deleted_id: pid, revision: demoState.personalViewerPresetRev } as T
   }
 
   const wsMatch = /^\/projects\/([^/]+)\/workspace/.exec(path)
