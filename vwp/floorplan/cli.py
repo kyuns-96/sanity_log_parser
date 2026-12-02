@@ -1,16 +1,17 @@
-"""Extract physical step Floorplan SVG + Scene + Cell/CTS packs locally from DEF/LEF on VWP and upload via VWP-bridge.
+"""Extract Floorplan SVG + Scene + Cell/CTS packs locally from DEF/LEF on VWP and upload via VWP-bridge.
 
 SECURITY & DB BOUNDARY:
 - Raw DEF/LEF files are parsed strictly locally on VWP and NEVER transmitted over HTTP or stored in PostgreSQL.
-- Uses the same Design Atlas catalog identity (`--project`, `--block`, `--net-ver`, `--revision`, `--layout`, `--eco-num`)
-  as Area/Power & Sanity, scoped by canonical physical PnR `--step`
-  (`syn`, `place`, `cts`, `psyn`, `route`, `route_opt`, `chip_finish`).
+- Uses the exact same Design Atlas catalog identity (`--project`, `--block`, `--net-ver`, `--revision`,
+  `--layout`, `--eco-num`) as Area/Power & Sanity, with no separate `--step` axis.
+  Pass PnR stages (`syn`, `place`, `cts`, `psyn`, `route`, `route_opt`, `chip_finish`) and
+  post-`chip_finish` ECOs (`eco00`..`eco99` or any company `eco_num`) directly in `--eco-num`.
 
 Example:
   python -m vwp.floorplan \\
     --project PROJ --block BLK \\
-    --net-ver NET_04 --revision rev2 --layout POST --eco-num ECO_01 --register-version \\
-    --step cts --tool fc \\
+    --net-ver NET_04 --revision rev2 --layout POST --eco-num cts --register-version \\
+    --tool fc \\
     --def block.def.gz --lef macros.lef
 """
 from __future__ import annotations
@@ -19,6 +20,7 @@ import argparse
 import csv
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
@@ -26,10 +28,9 @@ import httpx
 
 from common.area_power.jsonutil import dumps, loads
 from common.design_steps import (
-    CANONICAL_DESIGN_STEPS,
     call_with_supported_kwargs,
-    format_version_step_label,
-    normalize_design_step,
+    format_catalog_fp_ver,
+    normalize_eco_stage,
 )
 from common.floorplan import (
     CELL_PACK_FORMAT_VERSION,
@@ -75,16 +76,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="vwp-floorplan", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--project", required=True, help="Registered project name or native project ID")
     p.add_argument("--block", required=True, help="Registered block name or native block ID")
-    p.add_argument(
-        "--step",
-        required=True,
-        help=f"Physical PnR step ({', '.join(CANONICAL_DESIGN_STEPS)}; common EDA aliases normalized automatically)",
-    )
     p.add_argument("--tool", dest="tool_name", help="Optional EDA tool label (e.g. fc, icc2, innovus, dc)")
     p.add_argument("--net-ver", dest="net_ver", help="NET_VER for catalog lookup or version registration")
     p.add_argument("--revision", help="Revision for catalog lookup or version registration")
     p.add_argument("--layout", choices=("PRE", "POST"), help="PRE or POST layout stage (required when creating a new version)")
-    p.add_argument("--eco-num", "--eco", dest="eco_num", help="ECO_NUM for catalog lookup or version registration")
+    p.add_argument(
+        "--eco-num",
+        "--eco",
+        dest="eco_num",
+        help="Stage/ECO_NUM (e.g. syn, place, cts, psyn, route, route_opt, chip_finish, eco00..eco99, or any company eco_num)",
+    )
     p.add_argument("--source-namespace", dest="source_namespace", help="Optional source_namespace to narrow lookup or register")
     p.add_argument("--version", help="Optional registered native version ID or Area version name for read-only lookup")
     p.add_argument(
@@ -206,12 +207,6 @@ def main(argv: list[str] | None = None) -> int:
         print("Provide --def (for vector extraction) and/or --extra-image.", file=sys.stderr)
         return 2
 
-    try:
-        step = normalize_design_step(args.step)
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
-
     catalog_err = _validate_catalog_args(args)
     if catalog_err:
         print(catalog_err, file=sys.stderr)
@@ -257,14 +252,15 @@ def main(argv: list[str] | None = None) -> int:
         eco_num_s = ver_meta.get("eco_num") or eco_num_s
         source_ns_s = ver_meta.get("source_namespace") or source_ns_s
 
-    version_step_label = format_version_step_label(
+    stage_key = normalize_eco_stage(eco_num_s)
+    version_label_tag = format_catalog_fp_ver(
         net_ver=net_ver_s or version_s,
         revision=revision_s,
         layout=layout_s,
         eco_num=eco_num_s,
-        step=step,
     )
-    safe_file_stem = f"{block_s}_{step}"
+    stem_suffix = re.sub(r"[^A-Za-z0-9._-]+", "_", (stage_key or eco_num_s or "floorplan").strip()).strip("_") or "floorplan"
+    safe_file_stem = f"{block_s}_{stem_suffix}"
 
     scene_dict: dict[str, Any] | None = None
     svg_bytes: bytes | None = None
@@ -291,10 +287,10 @@ def main(argv: list[str] | None = None) -> int:
                 work_dir=args.def_path.resolve().parent,
                 project=project_s,
                 block=block_s,
-                fp_ver=version_step_label,
+                fp_ver=version_label_tag,
                 scope_kind=args.scope_kind,
                 lef_macros=lef_macros,
-                design_stage=step,
+                design_stage=stage_key,
                 net_ver=net_ver_s,
                 revision=revision_s,
                 layout=layout_s,
@@ -311,10 +307,10 @@ def main(argv: list[str] | None = None) -> int:
                 work_dir=args.def_path.resolve().parent,
                 project=project_s,
                 block=block_s,
-                fp_ver=version_step_label,
+                fp_ver=version_label_tag,
                 scope_kind=args.scope_kind,
                 lef_macros=lef_macros,
-                design_stage=step,
+                design_stage=stage_key,
                 net_ver=net_ver_s,
                 revision=revision_s,
                 layout=layout_s,
@@ -327,8 +323,8 @@ def main(argv: list[str] | None = None) -> int:
         prelim, built_cell_pack = parse_def_with_cell_pack(
             args.def_path,
             lef_macros,
-            fp_ver=version_step_label,
-            design_stage=step,
+            fp_ver=version_label_tag,
+            design_stage=stage_key,
             tool_name=tool_s,
             net_ver=net_ver_s,
             revision=revision_s,
@@ -355,8 +351,8 @@ def main(argv: list[str] | None = None) -> int:
                 work_dir=args.def_path.resolve().parent,
                 project=project_s,
                 block=block_s,
-                fp_ver=version_step_label,
-                design_stage=step,
+                fp_ver=version_label_tag,
+                design_stage=stage_key,
                 net_ver=net_ver_s,
                 revision=revision_s,
                 layout=layout_s,
@@ -381,8 +377,8 @@ def main(argv: list[str] | None = None) -> int:
                 scene=prelim,
                 project=project_s,
                 block=block_s,
-                fp_ver=version_step_label,
-                design_stage=step,
+                fp_ver=version_label_tag,
+                design_stage=stage_key,
                 net_ver=net_ver_s,
                 revision=revision_s,
                 layout=layout_s,
@@ -396,8 +392,9 @@ def main(argv: list[str] | None = None) -> int:
         if is_dry_run:
             dry_summary: dict[str, Any] = {
                 "status": "dry_run_ok",
-                "step": step,
-                "fp_ver": version_step_label,
+                "eco_num": eco_num_s,
+                "stage": stage_key,
+                "fp_ver": version_label_tag,
                 "stats": prelim.stats,
             }
             if args.dry_run_svg:
@@ -452,7 +449,6 @@ def main(argv: list[str] | None = None) -> int:
         "layout": layout_s,
         "eco_num": eco_num_s,
         "source_namespace": source_ns_s,
-        "step": step,
         "tool_name": tool_s,
     }
 

@@ -1,6 +1,6 @@
 import { ArrowLeftRight, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
-import { DESIGN_STEP_BY_KEY, type DesignStep } from './designSteps'
+import { getStageSpec, type DesignStep } from './designSteps'
 import type { SiblingStepSummary } from './floorplanApi'
 
 interface Props {
@@ -8,7 +8,7 @@ interface Props {
   steps: SiblingStepSummary[]
   activeFpId: string
   compareFpId: string
-  onSelectStep: (fpId: string, step: DesignStep) => void
+  onSelectStep: (fpId: string, step: DesignStep, nativeVersionId?: string | null) => void
   onToggleCompare: (fpId: string) => void
   onClose: () => void
 }
@@ -39,15 +39,18 @@ export function StepProgressionPanel({
   onClose,
 }: Props) {
   if (!steps.length) return null
+  const firstSpec = getStageSpec(steps[0].eco_num || steps[0].step)
+  const lastSpec = getStageSpec(steps[steps.length - 1].eco_num || steps[steps.length - 1].step)
+  const rangeText = firstSpec.label !== lastSpec.label ? `${firstSpec.label} → ${lastSpec.label}` : firstSpec.label
 
   return (
-    <section className="fp-prog-panel" aria-label="PnR Step 추이 요약">
+    <section className="fp-prog-panel" aria-label="물리 단계 · ECO 추이 요약">
       <div className="fp-prog-head">
         <div className="fp-prog-title">
-          <strong>PnR Step 추이 요약 (SYN → CHIP_FINISH)</strong>
-          <span>{versionLabel} · {steps.length}개 Step 수집됨</span>
+          <strong>물리 단계 · ECO 추이 요약 ({rangeText})</strong>
+          <span>{versionLabel} · {steps.length}개 단계 수집됨</span>
         </div>
-        <button type="button" className="fp-prog-close" aria-label="Step 추이 패널 닫기" onClick={onClose}>
+        <button type="button" className="fp-prog-close" aria-label="단계 추이 패널 닫기" onClick={onClose}>
           <X size={14} aria-hidden="true" />
         </button>
       </div>
@@ -55,7 +58,7 @@ export function StepProgressionPanel({
         <table className="fp-prog-table">
           <thead>
             <tr>
-              <th>Step</th>
+              <th>ECO / 단계</th>
               <th>판정</th>
               <th>Std-cell 수 (이전 대비)</th>
               <th>Density Peak / Mean</th>
@@ -71,7 +74,7 @@ export function StepProgressionPanel({
               const prev = idx > 0 ? steps[idx - 1] : null
               const kpi = row.step_kpi || {}
               const pkpi = prev?.step_kpi || null
-              const spec = DESIGN_STEP_BY_KEY[row.step]
+              const spec = getStageSpec(row.eco_num || row.step)
               const isActive = row.id === activeFpId
               const isCompare = row.id === compareFpId
               const cellDelta = fmtDeltaInt(kpi.std_cell_count, pkpi?.std_cell_count)
@@ -90,10 +93,10 @@ export function StepProgressionPanel({
                     <button
                       type="button"
                       className="fp-prog-step-link"
-                      onClick={() => onSelectStep(row.id, row.step)}
-                      title={`${spec?.titleKo || row.step} 단계로 이동`}
+                      onClick={() => onSelectStep(row.id, spec.key, row.native_version_id)}
+                      title={`${spec.titleKo} 단계로 이동`}
                     >
-                      <span>{spec?.label || row.step.toUpperCase()}</span>
+                      <span>{spec.label}</span>
                       {isActive && <em className="fp-prog-cur">현재</em>}
                     </button>
                   </td>

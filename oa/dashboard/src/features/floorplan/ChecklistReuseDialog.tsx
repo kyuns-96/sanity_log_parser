@@ -870,9 +870,11 @@ export function ChecklistReuseDialog({
                           {selectedSourceProj?.versions.map(v => {
                             const sameBlk = currentBlockName && v.block_name.trim().toLowerCase() === currentBlockName.trim().toLowerCase()
                             const vStep = normalizeDesignStep(v.design_stage || v.step)
-                            const verDisp = vStep && (v.net_ver || v.revision)
-                              ? `${formatCatalogVersionLabel(v)} · ${vStep.toUpperCase()}`
-                              : v.fp_ver
+                            const vEcoStage = normalizeDesignStep(v.eco_num)
+                            const baseLabel = (v.net_ver || v.revision) ? formatCatalogVersionLabel(v) : v.fp_ver
+                            const verDisp = vStep && vStep !== vEcoStage && (v.net_ver || v.revision)
+                              ? `${baseLabel} · ${vStep.toUpperCase()}`
+                              : baseLabel
                             return (
                               <option key={v.fp_version_id} value={v.fp_version_id}>
                                 {v.block_name} · {verDisp} ({v.scope_kind === 'top' ? 'TOP' : 'Sub'})

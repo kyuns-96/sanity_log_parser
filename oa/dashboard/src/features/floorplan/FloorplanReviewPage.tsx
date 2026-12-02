@@ -44,8 +44,10 @@ import { DENSITY_MAP_META, normalizeDensityMapMode } from './densityMap'
 import {
   DESIGN_STEPS,
   formatCatalogVersionLabel,
+  getStageSpec,
   groupVersionsByCatalog,
   normalizeDesignStep,
+  resolveVersionStage,
   type DesignStep,
 } from './designSteps'
 import type { RulerItem } from './rulerGeometry'
@@ -294,7 +296,10 @@ export default function FloorplanReviewPage() {
   const [selectedBlockId, setSelectedBlockId] = useState('')
   const initialUrlStepRef = useRef<DesignStep | null>(
     typeof window !== 'undefined'
-      ? normalizeDesignStep(new URLSearchParams(window.location.search).get('step'))
+      ? normalizeDesignStep(
+          new URLSearchParams(window.location.search).get('eco')
+          || new URLSearchParams(window.location.search).get('step'),
+        )
       : null,
   )
   const initialScopeVersionRef = useRef<string>(atlas.scope.versionId || '')
@@ -478,14 +483,26 @@ export default function FloorplanReviewPage() {
           const groups = groupVersionsByCatalog(ws.versions)
           const wantedVer = initialScopeVersionRef.current
           const wantedStep = initialUrlStepRef.current
+          if (wantedVer) {
+            const exactVerMatches = ws.versions.filter(
+              v => v.native_version_id === wantedVer || v.area_version_id === wantedVer,
+            )
+            if (exactVerMatches.length === 1) return exactVerMatches[0].id
+            if (exactVerMatches.length > 1 && wantedStep) {
+              const stepHit = exactVerMatches.find(v => resolveVersionStage(v) === wantedStep)
+              if (stepHit) return stepHit.id
+            }
+            if (exactVerMatches.length > 1) return exactVerMatches[exactVerMatches.length - 1].id
+          }
           const targetGroup = (wantedVer
-            ? groups.find(g => g.nativeVersionId === wantedVer || g.areaVersionId === wantedVer)
+            ? groups.find(g => g.items.some(v => v.native_version_id === wantedVer || v.area_version_id === wantedVer))
             : null) || groups[0]
           if (targetGroup) {
             if (wantedStep && targetGroup.stepsByKey[wantedStep]) {
               return targetGroup.stepsByKey[wantedStep]!.id
             }
             const preferredStep = targetGroup.stepsByKey.cts
+              || targetGroup.stepsByKey.chip_finish
               || targetGroup.stepsByKey.route_opt
               || targetGroup.stepsByKey.place
               || targetGroup.items[targetGroup.items.length - 1]
@@ -3161,17 +3178,25 @@ export default function FloorplanReviewPage() {
     [workspace?.versions, selectedFpId, detail?.fp_version],
   )
   const activeStep: DesignStep | null = useMemo(
-    () => normalizeDesignStep(activeVersionRow?.design_stage || activeVersionRow?.step),
+    () => resolveVersionStage(activeVersionRow),
     [activeVersionRow],
+  )
+  const activeStageSpec = useMemo(
+    () => (activeStep ? getStageSpec(activeVersionRow?.eco_num || activeStep) : null),
+    [activeStep, activeVersionRow?.eco_num],
   )
 
   const compareOptions = useMemo(() => {
     const all = (workspace?.versions || []).filter(v => v.id !== selectedFpId)
-    const activeAreaVid = activeVersionGroup && !activeVersionGroup.isLegacy ? activeVersionGroup.areaVersionId : null
+    const sameGroupIds = new Set(
+      activeVersionGroup && !activeVersionGroup.isLegacy
+        ? activeVersionGroup.items.map(v => v.id)
+        : [],
+    )
     const sameVersion: typeof all = []
     const otherVersions: typeof all = []
     for (const v of all) {
-      if (activeAreaVid && v.area_version_id === activeAreaVid) sameVersion.push(v)
+      if (sameGroupIds.has(v.id)) sameVersion.push(v)
       else otherVersions.push(v)
     }
     return { sameVersion, otherVersions }
@@ -3193,8 +3218,10 @@ export default function FloorplanReviewPage() {
     const skewDiff = curKpi.cts_worst_skew_ps != null && cmpKpi.cts_worst_skew_ps != null
       ? Math.round((curKpi.cts_worst_skew_ps - cmpKpi.cts_worst_skew_ps) * 10) / 10
       : null
-    const cmpStep = normalizeDesignStep(detail.compare_fp_version.design_stage || detail.compare_fp_version.step)
-    const cmpLabel = cmpStep ? cmpStep.toUpperCase() : detail.compare_fp_version.fp_ver
+    const cmpStage = resolveVersionStage(detail.compare_fp_version)
+    const cmpLabel = cmpStage
+      ? getStageSpec(detail.compare_fp_version.eco_num || cmpStage).label
+      : detail.compare_fp_version.fp_ver
     if (cellDiff === null && peakDiff === null && skewDiff === null) return null
     return { cmpLabel, cellDiff, cellPct, peakDiff, skewDiff }
   }, [detail?.fp_version?.step_kpi, detail?.compare_fp_version])
@@ -3202,8 +3229,9 @@ export default function FloorplanReviewPage() {
   const syncUrlStep = useCallback((nextStep: DesignStep | null) => {
     if (typeof window === 'undefined') return
     const url = new URL(window.location.href)
-    if (nextStep) url.searchParams.set('step', nextStep)
-    else url.searchParams.delete('step')
+    url.searchParams.delete('step')
+    if (nextStep) url.searchParams.set('eco', nextStep)
+    else url.searchParams.delete('eco')
     window.history.replaceState(null, '', url.pathname + url.search)
   }, [])
 
@@ -3387,7 +3415,7 @@ export default function FloorplanReviewPage() {
             </label>
 
             <label className="fp-select-field">
-              <span>버전 (NET_VER · REV · ECO)</span>
+              <span>버전 (NET_VER · REV · LAYOUT)</span>
               <select
                 value={activeVersionGroup?.key || ''}
                 onChange={e => {
@@ -3395,25 +3423,35 @@ export default function FloorplanReviewPage() {
                   if (!grp) return
                   const nextRow = (activeStep && grp.stepsByKey[activeStep])
                     || grp.stepsByKey.cts
+                    || grp.stepsByKey.chip_finish
                     || grp.stepsByKey.route_opt
                     || grp.stepsByKey.place
                     || grp.items[grp.items.length - 1]
                   if (nextRow) {
                     selectSnapshot(
                       nextRow.id,
-                      normalizeDesignStep(nextRow.design_stage || nextRow.step),
-                      grp.nativeVersionId,
+                      resolveVersionStage(nextRow),
+                      nextRow.native_version_id || grp.nativeVersionId,
                     )
                   }
                 }}
                 disabled={!versionGroups.length}
               >
                 {!versionGroups.length && <option value="">수집된 버전 없음</option>}
-                {versionGroups.map(g => (
-                  <option key={g.key} value={g.key}>
-                    {g.label}{!g.isLegacy ? ` (${g.items.length}/7 steps)` : ''}
-                  </option>
-                ))}
+                {versionGroups.map(g => {
+                  const pnrCount = DESIGN_STEPS.filter(s => Boolean(g.stepsByKey[s.key])).length
+                  const ecoCount = g.extraStages.length
+                  const countText = g.isLegacy
+                    ? ''
+                    : ecoCount > 0
+                      ? (pnrCount > 0 ? ` (${pnrCount}/7 PnR · +${ecoCount} ECO)` : ` (${ecoCount} ECO)`)
+                      : ` (${pnrCount}/7)`
+                  return (
+                    <option key={g.key} value={g.key}>
+                      {g.label}{countText}
+                    </option>
+                  )
+                })}
               </select>
             </label>
 
@@ -3423,21 +3461,23 @@ export default function FloorplanReviewPage() {
                 <select value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
                   <option value="">비교 안 함</option>
                   {compareOptions.sameVersion.length > 0 && (
-                    <optgroup label="같은 버전 · 다른 Step">
+                    <optgroup label="같은 버전 · 다른 ECO / 단계">
                       {compareOptions.sameVersion.map(v => {
-                        const vStep = normalizeDesignStep(v.design_stage || v.step)
-                        const vLabel = vStep ? `${vStep.toUpperCase()} (${v.fp_ver})` : v.fp_ver
+                        const vStage = resolveVersionStage(v)
+                        const vLabel = vStage ? `${getStageSpec(v.eco_num || vStage).label} (${v.fp_ver})` : v.fp_ver
                         return <option key={v.id} value={v.id}>{vLabel}</option>
                       })}
                     </optgroup>
                   )}
                   {compareOptions.otherVersions.length > 0 && (
-                    <optgroup label="다른 버전 · Step">
+                    <optgroup label="다른 버전 · ECO">
                       {compareOptions.otherVersions.map(v => {
-                        const vStep = normalizeDesignStep(v.design_stage || v.step)
-                        const vLabel = vStep
-                          ? `${formatCatalogVersionLabel(v)} · ${vStep.toUpperCase()}`
-                          : v.fp_ver
+                        const vStage = resolveVersionStage(v)
+                        const vEcoStage = normalizeDesignStep(v.eco_num)
+                        const baseLabel = formatCatalogVersionLabel(v)
+                        const vLabel = vStage && vStage !== vEcoStage
+                          ? `${baseLabel} · ${getStageSpec(vStage).label}`
+                          : baseLabel
                         return <option key={v.id} value={v.id}>{vLabel}</option>
                       })}
                     </optgroup>
@@ -3468,7 +3508,7 @@ export default function FloorplanReviewPage() {
             {detail && (
               <>
                 <Badge variant="outline">{activeIsTop ? 'TOP Full-chip' : 'Sub-block'}</Badge>
-                {activeStep && <Badge variant="secondary">{activeStep.toUpperCase()}</Badge>}
+                {activeStageSpec && <Badge variant="secondary">{activeStageSpec.label}</Badge>}
                 <Button size="sm" onClick={openPublishDialog}>
                   <Share2 size={14} />Confluence 게시 · HTML 내보내기
                 </Button>
@@ -3478,10 +3518,10 @@ export default function FloorplanReviewPage() {
         </div>
 
         {activeVersionGroup && !activeVersionGroup.isLegacy && (
-          <nav className="fp-step-bar" aria-label="물리 PnR Step 선택">
-            <span className="fp-step-bar-label">PnR Step</span>
+          <nav className="fp-step-bar" aria-label="ECO 및 PnR 단계 선택">
+            <span className="fp-step-bar-label">ECO / PnR</span>
             <ol className="fp-step-list">
-              {DESIGN_STEPS.map((spec, idx) => {
+              {activeVersionGroup.barStages.map((spec, idx) => {
                 const row = activeVersionGroup.stepsByKey[spec.key]
                 const isActive = Boolean(row && row.id === selectedFpId)
                 const verdict = row?.overall_verdict || 'PENDING'
@@ -3500,12 +3540,12 @@ export default function FloorplanReviewPage() {
                     {idx > 0 && <span className="fp-step-arrow" aria-hidden="true">›</span>}
                     <button
                       type="button"
-                      className={`fp-step-pill ${row ? 'is-ready' : 'is-missing'} ${isActive ? 'is-active' : ''}`}
+                      className={`fp-step-pill ${spec.isEco ? 'is-eco ' : ''}${row ? 'is-ready' : 'is-missing'} ${isActive ? 'is-active' : ''}`}
                       disabled={!row}
                       aria-current={isActive ? 'step' : undefined}
                       title={tip}
                       onClick={() => {
-                        if (row) selectSnapshot(row.id, spec.key, activeVersionGroup.nativeVersionId)
+                        if (row) selectSnapshot(row.id, spec.key, row.native_version_id || activeVersionGroup.nativeVersionId)
                       }}
                     >
                       {row && <span className={`fp-step-dot ${verdictClass}`} aria-hidden="true" />}
@@ -3547,7 +3587,7 @@ export default function FloorplanReviewPage() {
                   onClick={() => setShowStepProgression(v => !v)}
                 >
                   <TrendingUp size={13} aria-hidden="true" />
-                  <span>Step 추이 ({detail?.sibling_steps?.length})</span>
+                  <span>단계 추이 ({detail?.sibling_steps?.length})</span>
                 </button>
               )}
             </div>
@@ -3561,7 +3601,7 @@ export default function FloorplanReviewPage() {
           steps={detail.sibling_steps || []}
           activeFpId={selectedFpId}
           compareFpId={compareFpId}
-          onSelectStep={(fpId, step) => selectSnapshot(fpId, step, activeVersionGroup?.nativeVersionId)}
+          onSelectStep={(fpId, step, nativeVerId) => selectSnapshot(fpId, step, nativeVerId || activeVersionGroup?.nativeVersionId)}
           onToggleCompare={fpId => setCompareFpId(fpId)}
           onClose={() => setShowStepProgression(false)}
         />
@@ -3579,12 +3619,12 @@ export default function FloorplanReviewPage() {
       ) : !project ? (
         <section className="fp-empty-state">
           <h2>프로젝트를 선택하세요</h2>
-          <p>프로젝트와 블록을 선택하면 버전(NET_VER · Revision · ECO)의 7단계 물리 PnR step별 도면, Cell Density, CTS, Memory BIST, Area·LVT 지표를 함께 검토할 수 있습니다.</p>
+          <p>프로젝트와 블록을 선택하면 버전(NET_VER · Revision · ECO_NUM)별 도면, Cell Density, CTS, Memory BIST, Area·LVT 지표를 함께 검토할 수 있습니다.</p>
         </section>
       ) : !areaProjectId && !atlas.demo ? (
         <section className="fp-empty-state">
           <h2>Area/Power 워크스페이스 연결 필요</h2>
-          <p>홈 또는 프로젝트 비교 탭에서 이 프로젝트를 Area/Power 카탈로그에 먼저 연결한 뒤 VWP에서 Step 데이터를 업로드하세요.</p>
+          <p>홈 또는 프로젝트 비교 탭에서 이 프로젝트를 Area/Power 카탈로그에 먼저 연결한 뒤 VWP에서 Floorplan 데이터를 업로드하세요.</p>
         </section>
       ) : (!detail || !detail.scene) && (workspacePending || detailPending) ? (
         <section className="fp-loading-state" role="status" aria-live="polite">
@@ -3593,16 +3633,16 @@ export default function FloorplanReviewPage() {
           <p>
             {detailPending
               ? '도면 · Hard Macro · 메타데이터를 DB에서 불러오고 있습니다. 대용량 블록은 첫 로드 시 시간이 걸릴 수 있습니다.'
-              : '선택한 블록의 Floorplan 버전(FP_VER)을 조회하고 있습니다.'}
+              : '선택한 블록의 Floorplan 버전(ECO_NUM)을 조회하고 있습니다.'}
           </p>
         </section>
       ) : !detail || !detail.scene ? (
         <section className="fp-empty-state">
           <Terminal size={24} />
-          <h2>수집된 물리 Step 데이터가 없습니다</h2>
-          <p>VWP 환경에서 로컬 DEF/LEF로부터 경량 SVG·메타데이터·익명 팩만 추출해 업로드하세요 (원본 DEF/LEF는 DB로 전송되지 않습니다).</p>
+          <h2>수집된 Floorplan 데이터가 없습니다</h2>
+          <p>VWP 환경에서 로컬 DEF/LEF로부터 경량 SVG·메타데이터·익명 팩만 추출해 업로드하세요 (원본 DEF/LEF는 DB로 전송되지 않습니다). <code>--eco-num</code>에 <code>syn</code>~<code>chip_finish</code> 또는 <code>eco00</code>~<code>eco99</code>를 지정합니다.</p>
           <pre className="fp-cli-hint">
-            {`python -m vwp.floorplan --project ${project.name} --block ${selectedBlock?.name || 'BLOCK'} \\\n  --net-ver NET_01 --revision rev1 --layout POST --eco-num ECO_01 --register-version \\\n  --step place --tool fc --scope-kind ${isTopBlock ? 'top' : 'subblock'} --def ./block.def.gz --lef ./macros.lef`}
+            {`python -m vwp.floorplan --project ${project.name} --block ${selectedBlock?.name || 'BLOCK'} \\\n  --net-ver NET_01 --revision rev1 --layout POST --eco-num place --register-version \\\n  --tool fc --scope-kind ${isTopBlock ? 'top' : 'subblock'} --def ./block.def.gz --lef ./macros.lef`}
           </pre>
         </section>
       ) : (

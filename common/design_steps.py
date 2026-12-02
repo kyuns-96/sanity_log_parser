@@ -1,7 +1,9 @@
-"""Canonical physical design PnR step catalog, normalization, and view-name scoping.
+"""Canonical physical PnR & post-chip_finish ECO stage ordering, normalization, and naming helpers.
 
 Shared neutral module with zero server-role imports (`vwp`, `vwp_bridge`, `oa`) so
-VWP CLI, VWP-bridge ingest, Area/Power stage matching, and OA APIs share one step contract.
+VWP CLI, VWP-bridge ingest, Area/Power stage matching, and OA APIs share one unified
+`eco_num` progression contract:
+  syn -> place -> cts -> psyn -> route -> route_opt -> chip_finish -> eco00..eco99 (+ custom eco_num)
 """
 from __future__ import annotations
 
@@ -26,24 +28,25 @@ CANONICAL_DESIGN_STEPS: tuple[DesignStep, ...] = (
 
 @dataclass(frozen=True)
 class DesignStepSpec:
-    key: DesignStep
+    key: str
     order: int
     label: str
     title_ko: str
     expects_cts: bool
+    is_eco: bool = False
 
 
 DESIGN_STEP_SPECS: tuple[DesignStepSpec, ...] = (
-    DesignStepSpec("syn", 0, "SYN", "물리 합성", False),
-    DesignStepSpec("place", 1, "PLACE", "배치 (Place)", False),
-    DesignStepSpec("cts", 2, "CTS", "클럭 트리 (CTS)", True),
-    DesignStepSpec("psyn", 3, "PSYN", "Post-CTS 최적화 (PSYN)", True),
-    DesignStepSpec("route", 4, "ROUTE", "라우팅 (Route)", True),
-    DesignStepSpec("route_opt", 5, "ROUTE_OPT", "Post-Route 최적화", True),
-    DesignStepSpec("chip_finish", 6, "CHIP_FINISH", "Chip Finish", True),
+    DesignStepSpec("syn", 0, "SYN", "물리 합성", False, False),
+    DesignStepSpec("place", 1, "PLACE", "배치 (Place)", False, False),
+    DesignStepSpec("cts", 2, "CTS", "클럭 트리 (CTS)", True, False),
+    DesignStepSpec("psyn", 3, "PSYN", "Post-CTS 최적화 (PSYN)", True, False),
+    DesignStepSpec("route", 4, "ROUTE", "라우팅 (Route)", True, False),
+    DesignStepSpec("route_opt", 5, "ROUTE_OPT", "Post-Route 최적화", True, False),
+    DesignStepSpec("chip_finish", 6, "CHIP_FINISH", "Chip Finish", True, False),
 )
 
-DESIGN_STEP_BY_KEY: dict[DesignStep, DesignStepSpec] = {spec.key: spec for spec in DESIGN_STEP_SPECS}
+DESIGN_STEP_BY_KEY: dict[str, DesignStepSpec] = {spec.key: spec for spec in DESIGN_STEP_SPECS}
 DESIGN_STEP_ORDER: dict[str, int] = {spec.key: spec.order for spec in DESIGN_STEP_SPECS}
 
 _STEP_ALIASES: dict[str, DesignStep] = {
@@ -93,35 +96,120 @@ _STEP_ALIASES: dict[str, DesignStep] = {
 }
 
 _STEP_SEP_RE = re.compile(r"[\s\-/]+")
+_ECO_NUM_RE = re.compile(r"^eco[_\-]?(\d{1,3})$", re.IGNORECASE)
 
 
-def normalize_design_step(raw: str) -> DesignStep:
-    """Normalize a PnR step name or common EDA alias into one of the 7 canonical steps."""
+def parse_eco_stage_number(raw: str | None) -> int | None:
+    """Return numeric ECO index (e.g. `eco01` / `ECO_1` -> 1) when `raw` matches `ecoNN`."""
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = _STEP_SEP_RE.sub("_", raw.strip()).strip("_")
+    m = _ECO_NUM_RE.match(cleaned)
+    return int(m.group(1)) if m else None
+
+
+def normalize_design_step(raw: str) -> str:
+    """Normalize a PnR stage (`syn`..`chip_finish`) or ECO stage (`eco00`..`eco99`) into canonical form."""
     if not isinstance(raw, str):
-        raise ValueError(f"Unsupported design step: {raw!r}. Expected one of {', '.join(CANONICAL_DESIGN_STEPS)}.")
-    cleaned = _STEP_SEP_RE.sub("_", raw.strip().lower()).strip("_")
-    resolved = _STEP_ALIASES.get(cleaned)
+        raise ValueError(
+            f"Unsupported stage/eco_num: {raw!r}. Expected one of {', '.join(CANONICAL_DESIGN_STEPS)} or eco00..eco99."
+        )
+    resolved = try_normalize_design_step(raw)
     if resolved is None:
         raise ValueError(
-            f"Unsupported design step {raw!r}. Expected one of: {', '.join(CANONICAL_DESIGN_STEPS)}."
+            f"Unsupported stage/eco_num {raw!r}. Expected one of: {', '.join(CANONICAL_DESIGN_STEPS)} or eco00..eco99."
         )
     return resolved
 
 
-def try_normalize_design_step(raw: str | None) -> DesignStep | None:
-    """Return canonical DesignStep if `raw` matches a known step/alias, else None."""
+def try_normalize_design_step(raw: str | None) -> str | None:
+    """Return canonical stage key if `raw` matches a known PnR step/alias or `eco00..eco99`, else None."""
     if not raw or not isinstance(raw, str):
         return None
     cleaned = _STEP_SEP_RE.sub("_", raw.strip().lower()).strip("_")
-    return _STEP_ALIASES.get(cleaned)
+    if cleaned in _STEP_ALIASES:
+        return _STEP_ALIASES[cleaned]
+    eco_idx = parse_eco_stage_number(cleaned)
+    if eco_idx is not None:
+        return f"eco{eco_idx:02d}"
+    return None
+
+
+def normalize_eco_stage(raw: str | None) -> str | None:
+    """Normalize `eco_num` for ordering/display while preserving arbitrary company `eco_num` strings."""
+    if not raw or not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    if not trimmed:
+        return None
+    canon = try_normalize_design_step(trimmed)
+    return canon if canon is not None else trimmed
+
+
+def design_step_order(raw: str | None) -> tuple[int, str]:
+    """Deterministic progression sort key: syn(0)..chip_finish(6) < eco00(100)..eco99(199) < custom(500) < none(999)."""
+    if not raw or not isinstance(raw, str) or not raw.strip():
+        return (999, "")
+    canon = try_normalize_design_step(raw)
+    if canon is not None:
+        if canon in DESIGN_STEP_ORDER:
+            return (DESIGN_STEP_ORDER[canon], canon)
+        eco_idx = parse_eco_stage_number(canon)
+        if eco_idx is not None:
+            return (100 + eco_idx, canon)
+    cleaned = raw.strip()
+    return (500, cleaned.lower())
+
+
+def design_step_spec(raw: str | None) -> DesignStepSpec | None:
+    """Return display metadata for a canonical PnR step, `eco00..eco99`, or custom `eco_num`."""
+    stage = normalize_eco_stage(raw)
+    if not stage:
+        return None
+    if stage in DESIGN_STEP_BY_KEY:
+        return DESIGN_STEP_BY_KEY[stage]
+    eco_idx = parse_eco_stage_number(stage)
+    if eco_idx is not None:
+        code = f"{eco_idx:02d}"
+        return DesignStepSpec(
+            key=f"eco{code}",
+            order=100 + eco_idx,
+            label=f"ECO{code}",
+            title_ko=f"ECO {code}",
+            expects_cts=True,
+            is_eco=True,
+        )
+    return DesignStepSpec(
+        key=stage,
+        order=500,
+        label=stage.upper(),
+        title_ko=f"ECO ({stage})",
+        expects_cts=True,
+        is_eco=True,
+    )
+
+
+def catalog_series_key(
+    *,
+    net_ver: str | None = None,
+    revision: str | None = None,
+    layout: str | None = None,
+) -> tuple[str, str, str] | None:
+    """Group key for snapshots belonging to the same `(net_ver, revision, layout)` progression series."""
+    nv = (net_ver or "").strip()
+    rv = (revision or "").strip()
+    ly = (layout or "").strip().upper()
+    if not nv and not rv:
+        return None
+    return (nv, rv, ly)
 
 
 def design_stages_match(a: str | None, b: str | None) -> bool:
-    """Compare two EDA design_stage labels using canonical 7-step equivalence when both resolve.
+    """Compare two EDA design_stage/eco labels using canonical PnR/ECO equivalence when both resolve.
 
-    When both labels normalize to one of the 7 canonical PnR steps (for example `clock_opt`
-    and `cts`, or `post_route` and `route_opt`), equality is checked on the canonical step.
-    Otherwise falls back to exact string equality so non-standard stages stay strictly distinct.
+    When both labels normalize to a canonical PnR step (`clock_opt` == `cts`) or ECO stage
+    (`ECO_01` == `eco01`), equality is checked on the canonical key. Otherwise falls back to
+    exact string equality so non-standard stages stay strictly distinct.
     """
     if a == b:
         return True
@@ -134,18 +222,34 @@ def design_stages_match(a: str | None, b: str | None) -> bool:
     return False
 
 
-def previous_design_step(step: str) -> DesignStep | None:
-    """Return the immediately preceding canonical step, or None for `syn`."""
-    canon = normalize_design_step(step)
-    idx = DESIGN_STEP_ORDER[canon]
-    return CANONICAL_DESIGN_STEPS[idx - 1] if idx > 0 else None
+def previous_design_step(step: str) -> str | None:
+    """Return the immediately preceding canonical stage (`eco01` -> `eco00` -> `chip_finish` -> ... -> `syn`)."""
+    canon = try_normalize_design_step(step)
+    if canon is None:
+        return None
+    if canon in DESIGN_STEP_ORDER:
+        idx = DESIGN_STEP_ORDER[canon]
+        return CANONICAL_DESIGN_STEPS[idx - 1] if idx > 0 else None
+    eco_idx = parse_eco_stage_number(canon)
+    if eco_idx is not None:
+        if eco_idx == 0:
+            return "chip_finish"
+        return f"eco{eco_idx - 1:02d}"
+    return None
 
 
-def next_design_step(step: str) -> DesignStep | None:
-    """Return the immediately following canonical step, or None for `chip_finish`."""
-    canon = normalize_design_step(step)
-    idx = DESIGN_STEP_ORDER[canon]
-    return CANONICAL_DESIGN_STEPS[idx + 1] if idx + 1 < len(CANONICAL_DESIGN_STEPS) else None
+def next_design_step(step: str) -> str | None:
+    """Return the immediately following canonical stage (`chip_finish` -> `eco00`, `eco00` -> `eco01`)."""
+    canon = try_normalize_design_step(step)
+    if canon is None:
+        return None
+    if canon in DESIGN_STEP_ORDER:
+        idx = DESIGN_STEP_ORDER[canon]
+        return CANONICAL_DESIGN_STEPS[idx + 1] if idx + 1 < len(CANONICAL_DESIGN_STEPS) else "eco00"
+    eco_idx = parse_eco_stage_number(canon)
+    if eco_idx is not None and eco_idx < 99:
+        return f"eco{eco_idx + 1:02d}"
+    return None
 
 
 def format_version_label(
@@ -160,45 +264,74 @@ def format_version_label(
     return " · ".join(parts)
 
 
+def format_catalog_fp_ver(
+    *,
+    net_ver: str | None = None,
+    revision: str | None = None,
+    layout: str | None = None,
+    eco_num: str | None = None,
+    max_len: int = 120,
+) -> str:
+    """Build a deterministic, printable <=120-char tag for a unified catalog version (`NET_VER/REV/LAYOUT/ECO`)."""
+    parts = [p.strip() for p in (net_ver, revision, layout, eco_num) if isinstance(p, str) and p.strip()]
+    label = "/".join(parts) if parts else "version"
+    if len(label) <= max_len:
+        return label
+    suffix = f"~{sha256(label.encode('utf-8')).hexdigest()[:8]}"
+    keep = max(1, max_len - len(suffix))
+    return label[:keep] + suffix
+
+
 def format_version_step_label(
     *,
     net_ver: str | None = None,
     revision: str | None = None,
     layout: str | None = None,
     eco_num: str | None = None,
-    step: str,
+    step: str | None = None,
     max_len: int = 120,
 ) -> str:
-    """Build a deterministic, printable <=120-char tag binding version identity and canonical step."""
-    canon_step = normalize_design_step(step)
+    """Build a deterministic <=120-char tag; omits `@step` when `step` is absent or matches `eco_num`."""
+    if not step or not step.strip():
+        return format_catalog_fp_ver(
+            net_ver=net_ver, revision=revision, layout=layout, eco_num=eco_num, max_len=max_len,
+        )
+    stage = normalize_eco_stage(step)
+    eco_stage = normalize_eco_stage(eco_num)
+    if not stage or (eco_stage and design_stages_match(stage, eco_stage)):
+        return format_catalog_fp_ver(
+            net_ver=net_ver, revision=revision, layout=layout, eco_num=eco_num, max_len=max_len,
+        )
     parts = [p.strip() for p in (net_ver, revision, layout, eco_num) if isinstance(p, str) and p.strip()]
     base = "/".join(parts) if parts else "version"
-    label = f"{base}@{canon_step}"
+    label = f"{base}@{stage}"
     if len(label) <= max_len:
         return label
-    suffix = f"~{sha256(label.encode('utf-8')).hexdigest()[:8]}@{canon_step}"
+    suffix = f"~{sha256(label.encode('utf-8')).hexdigest()[:8]}@{stage}"
     keep = max(1, max_len - len(suffix))
     return base[:keep] + suffix
 
 
 def scoped_view_name(step: str | None, view_name: str) -> str:
-    """Prefix `view_name` with `<step>:` so step artifacts never collide on legacy unique indexes."""
+    """Prefix `view_name` with `<step>:` when a legacy step namespace is explicitly requested."""
     raw = (view_name or "").strip()
     if not step:
         return raw
-    canon = normalize_design_step(step)
-    prefix = f"{canon}:"
+    stage = normalize_eco_stage(step)
+    if not stage:
+        return raw
+    prefix = f"{stage}:"
     return raw if raw.startswith(prefix) else f"{prefix}{raw}"
 
 
 def strip_step_view_prefix(step: str | None, view_name: str) -> str:
-    """Strip the `<step>:` namespace prefix for clean UI display."""
+    """Strip any legacy `<step>:` namespace prefix for clean UI display."""
     raw = (view_name or "").strip()
     if not step:
         return raw
-    canon = try_normalize_design_step(step)
-    if canon and raw.startswith(f"{canon}:"):
-        return raw[len(canon) + 1:]
+    for candidate in (step.strip(), normalize_eco_stage(step)):
+        if candidate and raw.startswith(f"{candidate}:"):
+            return raw[len(candidate) + 1:]
     return raw
 
 
@@ -208,19 +341,21 @@ def is_internal_pack_view_name(view_name: str) -> bool:
     if raw.startswith(("cell_pack:", "cts_pack:")):
         return True
     head, sep, rest = raw.partition(":")
-    if sep and head in DESIGN_STEP_ORDER and rest.startswith(("cell_pack:", "cts_pack:")):
+    if sep and head and rest.startswith(("cell_pack:", "cts_pack:")):
         return True
     return False
 
 
 def is_vector_master_view_name(view_name: str, step: str | None = None) -> bool:
-    """Return True if `view_name` is the vector master scene for the given step (or legacy)."""
+    """Return True if `view_name` is the vector master scene (plain or legacy `<step>:vector_master`)."""
     raw = (view_name or "").strip()
+    if raw == "vector_master":
+        return True
     if step:
-        canon = try_normalize_design_step(step)
-        if canon and raw == f"{canon}:vector_master":
-            return True
-    return raw == "vector_master"
+        for candidate in (step.strip(), normalize_eco_stage(step)):
+            if candidate and raw == f"{candidate}:vector_master":
+                return True
+    return raw.endswith(":vector_master")
 
 
 def compute_scene_step_kpi(
@@ -229,7 +364,7 @@ def compute_scene_step_kpi(
     cell_pack: dict[str, Any] | None = None,
     cts_pack: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute lightweight per-step KPI summary stored on tracking records for fast progression views."""
+    """Compute lightweight per-stage KPI summary stored on tracking records for fast progression views."""
     sc = scene if isinstance(scene, dict) else {}
     stats = sc.get("stats") if isinstance(sc.get("stats"), dict) else {}
     grid = sc.get("density_grid") if isinstance(sc.get("density_grid"), list) else []
@@ -282,13 +417,20 @@ __all__ = [
     "DesignStep",
     "DesignStepSpec",
     "call_with_supported_kwargs",
+    "catalog_series_key",
     "compute_scene_step_kpi",
+    "design_stages_match",
+    "design_step_order",
+    "design_step_spec",
+    "format_catalog_fp_ver",
     "format_version_label",
     "format_version_step_label",
     "is_internal_pack_view_name",
     "is_vector_master_view_name",
     "next_design_step",
     "normalize_design_step",
+    "normalize_eco_stage",
+    "parse_eco_stage_number",
     "previous_design_step",
     "scoped_view_name",
     "strip_step_view_prefix",

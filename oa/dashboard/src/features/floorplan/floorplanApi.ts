@@ -1,7 +1,7 @@
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from './ctsPack'
 import { normalizeDensityMapMode, type DensityMapMode } from './densityMap'
-import { DESIGN_STEPS, type DesignStep, normalizeDesignStep } from './designSteps'
+import { compareStageKeys, type DesignStep, getStageSpec, normalizeDesignStep } from './designSteps'
 import {
   summarizeChecklistViewsClient,
   type ChecklistCopiedFrom,
@@ -709,6 +709,9 @@ export interface StepKpiSummary {
 export interface SiblingStepSummary {
   id: string
   step: DesignStep
+  eco_num?: string | null
+  native_version_id?: string | null
+  area_version_id?: string | null
   fp_ver: string
   tool_name?: string | null
   overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
@@ -1571,7 +1574,7 @@ function ensureDemoViewerPresets() {
   demoState.personalViewerPresets = []
 }
 
-const DEMO_STEP_PROFILE: Record<DesignStep, {
+const DEMO_STEP_PROFILE: Record<string, {
   cellScale: number
   densityBoost: number
   ctsAreaPct: number
@@ -1588,6 +1591,13 @@ const DEMO_STEP_PROFILE: Record<DesignStep, {
   route: { cellScale: 1.12, densityBoost: 9, ctsAreaPct: 4.4, lvtDelta: 3.4, slvtDelta: 1.6, ctsBuffers: 1945, ctsSkewPs: 31.5, ctsOob: 9 },
   route_opt: { cellScale: 1.15, densityBoost: 11, ctsAreaPct: 4.52, lvtDelta: 5.2, slvtDelta: 2.3, ctsBuffers: 2010, ctsSkewPs: 24.6, ctsOob: 4 },
   chip_finish: { cellScale: 1.16, densityBoost: 12, ctsAreaPct: 4.55, lvtDelta: 5.4, slvtDelta: 2.4, ctsBuffers: 2018, ctsSkewPs: 24.1, ctsOob: 4 },
+  eco00: { cellScale: 1.165, densityBoost: 12, ctsAreaPct: 4.56, lvtDelta: 5.5, slvtDelta: 2.4, ctsBuffers: 2022, ctsSkewPs: 23.8, ctsOob: 3 },
+  eco01: { cellScale: 1.17, densityBoost: 13, ctsAreaPct: 4.58, lvtDelta: 5.6, slvtDelta: 2.5, ctsBuffers: 2028, ctsSkewPs: 22.9, ctsOob: 2 },
+  eco02: { cellScale: 1.175, densityBoost: 13, ctsAreaPct: 4.6, lvtDelta: 5.8, slvtDelta: 2.6, ctsBuffers: 2034, ctsSkewPs: 22.1, ctsOob: 1 },
+}
+
+function getDemoStageProfile(stage: string) {
+  return DEMO_STEP_PROFILE[stage] || DEMO_STEP_PROFILE.chip_finish
 }
 
 function buildDemoScene(
@@ -1597,7 +1607,7 @@ function buildDemoScene(
   step: DesignStep = 'cts',
   meta?: { net_ver?: string; revision?: string; layout?: 'PRE' | 'POST'; eco_num?: string; revShift?: number },
 ): FloorplanScene {
-  const prof = DEMO_STEP_PROFILE[step] || DEMO_STEP_PROFILE.cts
+  const prof = getDemoStageProfile(step)
   if (isTop) {
     return {
       schema_version: 1,
@@ -1610,7 +1620,7 @@ function buildDemoScene(
       net_ver: meta?.net_ver || 'NET_02',
       revision: meta?.revision || 'rev2',
       layout: meta?.layout || 'POST',
-      eco_num: meta?.eco_num || 'ECO_01',
+      eco_num: meta?.eco_num || step,
       die_bbox: [0, 0, 2400, 1800],
       die_polygon: [[0, 0], [2400, 0], [2400, 1800], [0, 1800]],
       macros: [
@@ -1654,7 +1664,7 @@ function buildDemoScene(
     net_ver: meta?.net_ver || 'NET_02',
     revision: meta?.revision || 'rev2',
     layout: meta?.layout || 'POST',
-    eco_num: meta?.eco_num || 'ECO_01',
+    eco_num: meta?.eco_num || step,
     die_bbox: [0, 0, 1200, 900],
     die_polygon: [[0, 0], [1200, 0], [1200, 900], [0, 900]],
     macros: [
@@ -2317,46 +2327,61 @@ export async function floorplanRequest<T>(
     const tProjId = targetProj?.area_id || targetProj?.id || 'demo-proj'
     const tBlkId = targetBlk.area_id || targetBlk.id
     const blkVers = targetBlk.versions || []
-    const versionSpecs = blkVers.length
-      ? blkVers.slice(0, 2).map((av, idx) => ({
-          areaVid: av.area_id || av.id,
-          nativeVid: av.id,
-          netVer: av.net_ver || 'NET_02',
-          revision: av.revision || (idx === 0 ? 'rev2' : 'rev1'),
-          layout: (av.layout === 'PRE' ? 'PRE' : 'POST') as 'PRE' | 'POST',
-          ecoNum: av.eco_num || 'ECO_01',
-          steps: (isTop
-            ? ['syn', 'place', 'cts', 'route_opt']
-            : idx === 0
-              ? ['syn', 'place', 'cts', 'psyn', 'route', 'route_opt', 'chip_finish']
-              : ['syn', 'place', 'cts', 'route_opt']) as DesignStep[],
-          revShift: idx === 0 ? 0 : -60,
-        }))
-      : [
-          {
-            areaVid: `demo-ver-${tBlkId}-r2`,
-            nativeVid: `demo-ver-${tBlkId}-r2`,
-            netVer: 'NET_02',
-            revision: 'rev2',
-            layout: 'POST' as const,
-            ecoNum: 'ECO_01',
-            steps: (isTop
-              ? ['syn', 'place', 'cts', 'route_opt']
-              : ['syn', 'place', 'cts', 'psyn', 'route', 'route_opt', 'chip_finish']) as DesignStep[],
-            revShift: 0,
-          },
-        ]
+    const seenSeries = new Set<string>()
+    const seriesSpecs: {
+      baseVid: string
+      netVer: string
+      revision: string
+      layout: 'PRE' | 'POST'
+      stages: string[]
+      revShift: number
+    }[] = []
+    for (const av of blkVers) {
+      const nv = av.net_ver || 'NET_02'
+      const rv = av.revision || 'rev2'
+      const ly: 'PRE' | 'POST' = av.layout === 'PRE' ? 'PRE' : 'POST'
+      const sk = `${nv}|${rv}|${ly}`
+      if (seenSeries.has(sk)) continue
+      seenSeries.add(sk)
+      const idx = seriesSpecs.length
+      seriesSpecs.push({
+        baseVid: av.area_id || av.id,
+        netVer: nv,
+        revision: rv,
+        layout: ly,
+        stages: isTop
+          ? ['syn', 'place', 'cts', 'route_opt', 'chip_finish', 'eco01']
+          : idx === 0
+            ? ['syn', 'place', 'cts', 'psyn', 'route', 'route_opt', 'chip_finish', 'eco01', 'eco02']
+            : ['syn', 'place', 'cts', 'route_opt', 'chip_finish'],
+        revShift: idx === 0 ? 0 : -60,
+      })
+      if (seriesSpecs.length >= 2) break
+    }
+    if (!seriesSpecs.length) {
+      seriesSpecs.push({
+        baseVid: `demo-ver-${tBlkId}-r2`,
+        netVer: 'NET_02',
+        revision: 'rev2',
+        layout: 'POST',
+        stages: isTop
+          ? ['syn', 'place', 'cts', 'route_opt', 'chip_finish', 'eco01']
+          : ['syn', 'place', 'cts', 'psyn', 'route', 'route_opt', 'chip_finish', 'eco01', 'eco02'],
+        revShift: 0,
+      })
+    }
 
     const list: FloorplanVersionSummary[] = []
-    for (const vs of versionSpecs) {
-      for (const st of vs.steps) {
-        const prof = DEMO_STEP_PROFILE[st]
-        const id = `demo-fp::${tProjId}::${tBlkId}::${vs.areaVid}::${st}::${isTop ? 'top' : 'sub'}::${vs.revShift}`
-        const fpVer = `${vs.netVer}/${vs.revision}/${vs.layout}/${vs.ecoNum}@${st}`
+    for (const vs of seriesSpecs) {
+      for (const st of vs.stages) {
+        const prof = getDemoStageProfile(st)
+        const stageVid = `${vs.baseVid}-${st}`
+        const id = `demo-fp::${tProjId}::${tBlkId}::${stageVid}::${st}::${isTop ? 'top' : 'sub'}::${vs.revShift}`
+        const fpVer = `${vs.netVer}/${vs.revision}/${vs.layout}/${st}`
         const hasCts = st !== 'syn' && st !== 'place'
         const saved = demoState.reviews[id]
         const defaultVerdict: FloorplanVersionSummary['overall_verdict'] =
-          saved?.overall_verdict || (isTop ? 'PASS' : (st === 'syn' || st === 'place' ? 'PASS' : st === 'cts' || st === 'psyn' ? 'WARN' : 'PENDING'))
+          saved?.overall_verdict || (isTop ? 'PASS' : (st === 'syn' || st === 'place' || st === 'eco02' ? 'PASS' : st === 'cts' || st === 'psyn' ? 'WARN' : 'PENDING'))
         const cellCount = Math.round((isTop ? 48000 : 263700) * prof.cellScale)
         const peakPct = Math.min(96, (isTop ? 60 : 68) + prof.densityBoost)
         const meanPct = Math.round(((isTop ? 36 : 44) + prof.densityBoost * 0.65) * 10) / 10
@@ -2370,20 +2395,20 @@ export async function floorplanRequest<T>(
           step: st,
           design_stage: st,
           tool_name: 'fc',
-          area_version_id: vs.areaVid,
-          native_version_id: vs.nativeVid,
+          area_version_id: stageVid,
+          native_version_id: stageVid,
           net_ver: vs.netVer,
           revision: vs.revision,
           layout: vs.layout,
-          eco_num: vs.ecoNum,
+          eco_num: st,
           scope_kind: isTop ? 'top' : 'subblock',
           title: `${isTop ? (targetProj?.name || 'SOC_TOP') : targetBlk.name} · ${vs.netVer} · ${vs.revision} · ${st.toUpperCase()}`,
           design_name: isTop ? (targetProj?.name || 'SOC_TOP') : targetBlk.name,
           linked_net_ver: vs.netVer,
           linked_revision: vs.revision,
           linked_layout: vs.layout,
-          linked_eco_num: vs.ecoNum,
-          linked_area_upload_id: `demo-up-${tBlkId}-${vs.areaVid}-${st}`,
+          linked_eco_num: st,
+          linked_area_upload_id: `demo-up-${tBlkId}-${stageVid}`,
           stats: {
             die_width_um: isTop ? 2400 : 1200,
             die_height_um: isTop ? 1800 : 900,
@@ -2395,7 +2420,7 @@ export async function floorplanRequest<T>(
             std_cell_count: cellCount,
             macro_count: isTop ? 6 : 10,
             sram_count: isTop ? 0 : 7,
-            ignored_cell_count: st === 'chip_finish' ? 42800 : 3200,
+            ignored_cell_count: st === 'chip_finish' || st.startsWith('eco') ? 42800 : 3200,
             die_area_um2: isTop ? 4320000 : 1080000,
             density_peak_pct: peakPct,
             density_mean_pct: meanPct,
@@ -2479,16 +2504,16 @@ export async function floorplanRequest<T>(
       if (cSub && cSub !== cTop) allDemoVers.push(...buildDemoStepSummaries(cp, cSub, false))
     }
     const matched = allDemoVers.find(v => v.id === vid) || buildDemoStepSummaries(proj, subBlk, false)[0]
-    const step = (normalizeDesignStep(matched?.design_stage || matched?.step) || 'cts') as DesignStep
+    const step = (normalizeDesignStep(matched?.eco_num || matched?.design_stage || matched?.step) || 'cts') as DesignStep
     const isTop = matched?.scope_kind === 'top'
     const blkName = matched?.design_name || (isTop ? (proj?.name || 'SOC_TOP') : (subBlk?.name || 'SUB_BLK'))
-    const fpVer = matched?.fp_ver || `NET_02/rev2/POST/ECO_01@${step}`
+    const fpVer = matched?.fp_ver || `NET_02/rev2/POST/${step}`
     const revShift = vid.endsWith('::-60') ? -60 : 0
     const scene = buildDemoScene(isTop, blkName, fpVer, step, {
       net_ver: matched?.net_ver || 'NET_02',
       revision: matched?.revision || 'rev2',
       layout: matched?.layout === 'PRE' ? 'PRE' : 'POST',
-      eco_num: matched?.eco_num || 'ECO_01',
+      eco_num: matched?.eco_num || step,
       revShift,
     })
 
@@ -2496,19 +2521,19 @@ export async function floorplanRequest<T>(
     let compareFpVer: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cts_pack?: CtsPackSummary | null }) | null = null
     if (cmpVid) {
       const cmpItem = allDemoVers.find(v => v.id === cmpVid)
-      const cmpStep = (normalizeDesignStep(cmpItem?.design_stage || cmpItem?.step) || 'place') as DesignStep
+      const cmpStep = (normalizeDesignStep(cmpItem?.eco_num || cmpItem?.design_stage || cmpItem?.step) || 'place') as DesignStep
       const cmpShift = cmpVid.endsWith('::-60') ? -60 : 0
       const cmpIsTop = cmpItem?.scope_kind === 'top'
       compareScene = buildDemoScene(
         cmpIsTop,
         cmpItem?.design_name || blkName,
-        cmpItem?.fp_ver || `NET_02/rev1/POST/ECO_01@${cmpStep}`,
+        cmpItem?.fp_ver || `NET_02/rev1/POST/${cmpStep}`,
         cmpStep,
         {
           net_ver: cmpItem?.net_ver || 'NET_02',
           revision: cmpItem?.revision || 'rev1',
           layout: cmpItem?.layout === 'PRE' ? 'PRE' : 'POST',
-          eco_num: cmpItem?.eco_num || 'ECO_01',
+          eco_num: cmpItem?.eco_num || cmpStep,
           revShift: cmpShift,
         },
       )
@@ -2532,11 +2557,21 @@ export async function floorplanRequest<T>(
     }
 
     const siblings = allDemoVers
-      .filter(v => v.project_id === matched.project_id && v.block_id === matched.block_id && v.area_version_id === matched.area_version_id && v.step)
-      .sort((a, b) => DESIGN_STEPS.findIndex(s => s.key === a.step) - DESIGN_STEPS.findIndex(s => s.key === b.step))
+      .filter(v => (
+        v.project_id === matched.project_id
+        && v.block_id === matched.block_id
+        && v.net_ver === matched.net_ver
+        && v.revision === matched.revision
+        && v.layout === matched.layout
+        && (v.eco_num || v.step)
+      ))
+      .sort((a, b) => compareStageKeys(a.eco_num || a.step, b.eco_num || b.step))
       .map(s => ({
         id: s.id,
-        step: normalizeDesignStep(s.step)!,
+        step: normalizeDesignStep(s.eco_num || s.step) || s.step || 'cts',
+        eco_num: s.eco_num || s.step || null,
+        native_version_id: s.native_version_id || null,
+        area_version_id: s.area_version_id || null,
         fp_ver: s.fp_ver,
         tool_name: s.tool_name,
         overall_verdict: s.overall_verdict,
@@ -2549,7 +2584,7 @@ export async function floorplanRequest<T>(
 
     const savedRev = demoState.reviews[vid] || {
       overall_verdict: matched.overall_verdict,
-      summary_note: isTop ? 'Sub-block 채널 간격 양호' : `${step.toUpperCase()} 단계 물리 리뷰 메모 — MBIST_G2 rf_bank_1 이격 및 밀집 구간 확인`,
+      summary_note: isTop ? 'Sub-block 채널 간격 양호' : `${getStageSpec(step).label} 단계 물리 리뷰 메모 — MBIST_G2 rf_bank_1 이격 및 밀집 구간 확인`,
       checklist: [],
       review_pins: !isTop && step === 'cts'
         ? [{ id: 'p1', number: 1, x: 1020, y: 160, severity: 'ACTION' as const, title: 'MBIST_G2 rf_bank_1 이격 과다', comment: 'rf_bank_0 옆으로 이동 검토 (Designer 배치 툴 확인)', resolved: false }]
@@ -2561,7 +2596,7 @@ export async function floorplanRequest<T>(
       ],
     }
 
-    const prof = DEMO_STEP_PROFILE[step]
+    const prof = getDemoStageProfile(step)
     const scale = prof.cellScale
     const totalArea = Math.round(482600 * scale)
     const logicArea = Math.round(362800 * scale)
@@ -2886,14 +2921,18 @@ export async function floorplanRequest<T>(
         ]
         const curDemo = allDemoVers.find(v => v.id === vid)
         const sibs = curDemo
-          ? allDemoVers.filter(v => v.block_id === curDemo.block_id && v.area_version_id === curDemo.area_version_id)
+          ? allDemoVers
+              .filter(v => v.block_id === curDemo.block_id && v.net_ver === curDemo.net_ver && v.revision === curDemo.revision && v.layout === curDemo.layout)
+              .sort((a, b) => compareStageKeys(a.eco_num || a.step, b.eco_num || b.step))
           : []
         if (sibs.length) {
-          lines.push(`<h2>${secNo++}. PnR Step 추이 요약 (SYN → CHIP_FINISH)</h2>`)
-          lines.push(`<table><thead><tr><th>Step</th><th>판정</th><th>Std-cell 수</th><th>Density Peak / Mean</th><th>Hotspot (≥85%)</th><th>CTS Buffers</th><th>Worst Skew (ps)</th><th>Bound 이탈</th></tr></thead><tbody>`)
+          const firstLbl = getStageSpec(sibs[0].eco_num || sibs[0].step).label
+          const lastLbl = getStageSpec(sibs[sibs.length - 1].eco_num || sibs[sibs.length - 1].step).label
+          lines.push(`<h2>${secNo++}. 물리 단계 · ECO 추이 요약 (${esc(firstLbl)} → ${esc(lastLbl)})</h2>`)
+          lines.push(`<table><thead><tr><th>ECO / 단계</th><th>판정</th><th>Std-cell 수</th><th>Density Peak / Mean</th><th>Hotspot (≥85%)</th><th>CTS Buffers</th><th>Worst Skew (ps)</th><th>Bound 이탈</th></tr></thead><tbody>`)
           for (const s of sibs) {
             const k = s.step_kpi || {}
-            const stepTag = (s.step || '').toUpperCase()
+            const stepTag = getStageSpec(s.eco_num || s.step).label
             const curMark = s.id === vid ? ' <em>(현재)</em>' : ''
             lines.push(`<tr><td><strong>${esc(stepTag)}</strong>${curMark}</td><td>${bOf(s.overall_verdict)}</td><td>${k.std_cell_count != null ? k.std_cell_count.toLocaleString() : '—'}</td><td>${k.density_peak_pct != null ? `${k.density_peak_pct}%` : '—'} / ${k.density_mean_pct != null ? `${k.density_mean_pct}%` : '—'}</td><td>${k.density_hotspot_bins ?? '—'}</td><td>${k.cts_node_count != null ? k.cts_node_count.toLocaleString() : '—'}</td><td>${k.cts_worst_skew_ps != null ? `${k.cts_worst_skew_ps} ps` : '—'}</td><td>${k.cts_out_of_bound_sinks ?? '—'}</td></tr>`)
           }

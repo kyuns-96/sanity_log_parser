@@ -543,7 +543,7 @@ class FloorplanScene(BaseModel):
     design_name: str = Field(min_length=1, max_length=256)
     fp_ver: str = Field(min_length=1, max_length=120)
     prev_fp_ver: str | None = Field(default=None, max_length=120)
-    design_stage: str | None = Field(default=None, max_length=32)
+    design_stage: str | None = Field(default=None, max_length=100)
     tool_name: str | None = Field(default=None, max_length=64)
     net_ver: str | None = Field(default=None, max_length=120)
     revision: str | None = Field(default=None, max_length=200)

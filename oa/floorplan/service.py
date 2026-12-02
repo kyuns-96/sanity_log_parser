@@ -16,13 +16,14 @@ from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest, dumps
 from common.area_power.layered_csv import load_base_upload, read_layered_hierarchy
 from common.design_steps import (
-    DESIGN_STEP_ORDER,
+    catalog_series_key,
+    design_stages_match,
+    design_step_order,
     is_internal_pack_view_name,
     is_vector_master_view_name,
-    previous_design_step,
+    normalize_eco_stage,
     scoped_view_name,
     strip_step_view_prefix,
-    try_normalize_design_step,
 )
 from common.floorplan import (
     ConfluenceAttachment,
@@ -313,6 +314,55 @@ def is_layered_needed(upload_row: dict[str, Any]) -> bool:
     return contract.get("storage_mode") == "power_layer"
 
 
+def _row_stage_key(payload: dict[str, Any]) -> str | None:
+    """Resolve effective stage/ECO key (`syn`..`chip_finish`, `eco00`..`eco99`, or custom `eco_num`)."""
+    return normalize_eco_stage(
+        payload.get("design_stage")
+        or payload.get("step")
+        or payload.get("eco_num")
+        or payload.get("linked_eco_num")
+    )
+
+
+def _row_area_vid(row: dict[str, Any]) -> str:
+    p = row.get("payload") or {}
+    return str(p.get("area_version_id") or p.get("linked_area_version_id") or (row.get("version_id") or "")).strip()
+
+
+def _select_sibling_fp_rows(fp_row: dict[str, Any], block_fp_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return active `fp_version` rows belonging to the same progression series, ordered syn..chip_finish..ecoNN.
+
+    - Legacy multi-step DBs (multiple active rows sharing the exact same `area_version_id`): stay scoped to that `area_version_id`.
+    - Unified `eco_num` model (1 snapshot per catalog version): group across the same `(net_ver, revision, layout)` series.
+    """
+    active_rows = [r for r in block_fp_rows if r.get("state") != "archived"]
+    p = fp_row.get("payload") or {}
+    cur_avid = _row_area_vid(fp_row)
+    same_avid = [r for r in active_rows if cur_avid and _row_area_vid(r) == cur_avid]
+    if len(same_avid) > 1:
+        candidates = same_avid
+    else:
+        cur_series = catalog_series_key(
+            net_ver=p.get("net_ver") or p.get("linked_net_ver"),
+            revision=p.get("revision") or p.get("linked_revision"),
+            layout=p.get("layout") or p.get("linked_layout"),
+        )
+        if cur_series is not None:
+            candidates = [
+                r for r in active_rows
+                if catalog_series_key(
+                    net_ver=(r.get("payload") or {}).get("net_ver") or (r.get("payload") or {}).get("linked_net_ver"),
+                    revision=(r.get("payload") or {}).get("revision") or (r.get("payload") or {}).get("linked_revision"),
+                    layout=(r.get("payload") or {}).get("layout") or (r.get("payload") or {}).get("linked_layout"),
+                ) == cur_series
+            ]
+        else:
+            candidates = same_avid
+    candidates = [r for r in candidates if _row_stage_key(r.get("payload") or {})]
+    candidates.sort(key=lambda r: design_step_order(_row_stage_key(r.get("payload") or {})))
+    return candidates
+
+
 def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None = None, pat_status: dict | None = None) -> dict[str, Any]:
     with service.db.connect() as conn:
         project = service.db.record(conn, project_id, kind="project")
@@ -353,8 +403,8 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
                 "block_id": str(row["block_id"]),
                 "fp_ver": p.get("fp_ver") or "",
                 "prev_fp_ver": p.get("prev_fp_ver"),
-                "step": p.get("design_stage") or p.get("step"),
-                "design_stage": p.get("design_stage") or p.get("step"),
+                "step": _row_stage_key(p),
+                "design_stage": p.get("design_stage") or _row_stage_key(p),
                 "tool_name": p.get("tool_name"),
                 "area_version_id": p.get("area_version_id") or p.get("linked_area_version_id") or (str(row["version_id"]) if row.get("version_id") else None),
                 "native_version_id": p.get("native_version_id"),
@@ -398,7 +448,11 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
                     "original_filename": u.get("original_filename") or "",
                     "process_label": u.get("process_label") or "",
                     "design_stage": ((u.get("input_contract") or {}).get("metadata") or {}).get("design_stage") if isinstance(u.get("input_contract"), dict) else None,
-                    "step": try_normalize_design_step(((u.get("input_contract") or {}).get("metadata") or {}).get("design_stage") if isinstance(u.get("input_contract"), dict) else None),
+                    "step": normalize_eco_stage(
+                        (((u.get("input_contract") or {}).get("metadata") or {}).get("eco_num")
+                         or ((u.get("input_contract") or {}).get("metadata") or {}).get("design_stage"))
+                        if isinstance(u.get("input_contract"), dict) else None
+                    ),
                     "created_at": u.get("created_at"),
                 }
                 for u in block_uploads
@@ -500,8 +554,8 @@ def get_version_detail(
                 "project_id": str(cmp_row["project_id"]),
                 "block_id": str(cmp_row["block_id"]),
                 "fp_ver": cp.get("fp_ver") or "",
-                "step": cp.get("design_stage") or cp.get("step"),
-                "design_stage": cp.get("design_stage") or cp.get("step"),
+                "step": _row_stage_key(cp),
+                "design_stage": cp.get("design_stage") or _row_stage_key(cp),
                 "tool_name": cp.get("tool_name"),
                 "net_ver": cp.get("net_ver") or cp.get("linked_net_ver"),
                 "revision": cp.get("revision") or cp.get("linked_revision"),
@@ -528,7 +582,7 @@ def get_version_detail(
                     if t_cmp:
                         compare_scene = t_cmp["metadata"]
 
-        # Review + carried-over unresolved ACTION items from previous step / previous version / legacy prev_fp_ver
+        # Review + carried-over unresolved ACTION items from previous version / previous stage in series / legacy prev_fp_ver
         rev_rows = service.db.records(conn, "fp_review", parent_id=fp_version_id, latest=True, limit=1)
         review = rev_rows[0]["payload"] if rev_rows else None
         carried_pins: list[dict[str, Any]] = []
@@ -539,38 +593,39 @@ def get_version_detail(
         prev_ver_label = p.get("prev_fp_ver")
         prev_row: dict[str, Any] | None = None
         block_fp_rows = service.all_records(conn, "fp_version", project_id=fp_row["project_id"], block_id=fp_row["block_id"])
+        cur_stage = _row_stage_key(p)
+        sib_rows = _select_sibling_fp_rows(fp_row, block_fp_rows)
         if prev_ver_label:
             prev_row = next(
                 (r for r in block_fp_rows if r.get("state") != "archived" and (r.get("payload") or {}).get("fp_ver") == prev_ver_label),
                 None,
             )
-        elif step:
-            cur_area_vid = p.get("area_version_id") or p.get("linked_area_version_id")
+        else:
             prev_area_vid = p.get("previous_area_version_id")
-            # 1) Same step in previous_version_id; 2) Previous step in same version
+            # 1) Explicit previous_area_version_id lineage (e.g. --previous-eco-num / --previous-revision)
             if prev_area_vid:
-                prev_row = next(
-                    (
-                        r for r in block_fp_rows
-                        if r.get("state") != "archived"
-                        and (r.get("payload") or {}).get("area_version_id") == prev_area_vid
-                        and ((r.get("payload") or {}).get("design_stage") or (r.get("payload") or {}).get("step")) == step
-                    ),
-                    None,
-                )
-            if prev_row is None and cur_area_vid:
-                prev_step = previous_design_step(step)
-                while prev_step is not None and prev_row is None:
+                prev_vid_rows = [
+                    r for r in block_fp_rows
+                    if r.get("state") != "archived"
+                    and _row_area_vid(r) == str(prev_area_vid)
+                ]
+                if len(prev_vid_rows) == 1:
+                    prev_row = prev_vid_rows[0]
+                elif len(prev_vid_rows) > 1:
                     prev_row = next(
-                        (
-                            r for r in block_fp_rows
-                            if r.get("state") != "archived"
-                            and (r.get("payload") or {}).get("area_version_id") == cur_area_vid
-                            and ((r.get("payload") or {}).get("design_stage") or (r.get("payload") or {}).get("step")) == prev_step
-                        ),
-                        None,
+                        (r for r in prev_vid_rows if cur_stage and _row_stage_key(r.get("payload") or {}) == cur_stage),
+                        prev_vid_rows[-1],
                     )
-                    prev_step = previous_design_step(prev_step)
+            # 2) Immediately preceding collected stage/ECO in the same (net_ver, revision, layout) series
+            if prev_row is None and cur_stage and sib_rows:
+                cur_ord = design_step_order(cur_stage)
+                earlier = [
+                    r for r in sib_rows
+                    if str(r["id"]) != str(fp_row["id"])
+                    and design_step_order(_row_stage_key(r.get("payload") or {})) < cur_ord
+                ]
+                if earlier:
+                    prev_row = earlier[-1]
             if prev_row is not None:
                 prev_ver_label = (prev_row.get("payload") or {}).get("fp_ver")
         if prev_row is not None:
@@ -606,30 +661,27 @@ def get_version_detail(
             if r.get("state") != "archived"
         ]
 
-        # Sibling steps belonging to the same catalog version (ordered syn -> chip_finish)
-        cur_area_vid_str = str(p.get("area_version_id") or p.get("linked_area_version_id") or (fp_row["version_id"] if fp_row.get("version_id") else "") or "")
+        # Sibling stages/ECOs belonging to the same (net_ver, revision, layout) series (ordered syn -> chip_finish -> eco00..eco99)
+        cur_area_vid_str = _row_area_vid(fp_row)
         sibling_steps: list[dict[str, Any]] = []
-        if cur_area_vid_str:
-            sib_rows = [
-                r for r in block_fp_rows
-                if r.get("state") != "archived"
-                and str((r.get("payload") or {}).get("area_version_id") or (r.get("payload") or {}).get("linked_area_version_id") or (r.get("version_id") or "")) == cur_area_vid_str
-                and try_normalize_design_step((r.get("payload") or {}).get("design_stage") or (r.get("payload") or {}).get("step"))
-            ]
+        if sib_rows:
             sib_reviews: dict[str, dict[str, Any]] = {}
             for rv in service.all_records(conn, "fp_review", project_id=fp_row["project_id"], block_id=fp_row["block_id"], latest=True):
                 if rv.get("parent_id"):
                     sib_reviews[str(rv["parent_id"])] = rv.get("payload") or {}
             for sr in sib_rows:
                 sp = sr.get("payload") or {}
-                s_step = try_normalize_design_step(sp.get("design_stage") or sp.get("step"))
-                if not s_step:
+                s_stage = _row_stage_key(sp)
+                if not s_stage:
                     continue
                 srev = sib_reviews.get(str(sr["id"])) or {}
                 spins = srev.get("review_pins") or []
                 sibling_steps.append({
                     "id": str(sr["id"]),
-                    "step": s_step,
+                    "step": s_stage,
+                    "eco_num": sp.get("eco_num") or sp.get("linked_eco_num"),
+                    "native_version_id": sp.get("native_version_id"),
+                    "area_version_id": _row_area_vid(sr) or None,
                     "fp_ver": sp.get("fp_ver") or "",
                     "tool_name": sp.get("tool_name"),
                     "overall_verdict": srev.get("overall_verdict") or "PENDING",
@@ -640,9 +692,8 @@ def get_version_detail(
                     "step_kpi": sp.get("step_kpi"),
                     "updated_at": sr.get("updated_at") or sr.get("created_at"),
                 })
-            sibling_steps.sort(key=lambda item: DESIGN_STEP_ORDER.get(item["step"], 99))
 
-        # Linked Area/Power metrics (explicit -> step-matched in same version -> linked -> latest in version -> latest in block)
+        # Linked Area/Power metrics (explicit -> stage-matched in same version -> linked -> latest in version -> latest in block)
         upload_row = None
         if area_upload_id:
             try:
@@ -661,12 +712,11 @@ def get_version_detail(
                 )
             except Exception:
                 ver_ups = []
-            if ver_ups and step:
-                canon_step = try_normalize_design_step(step)
+            if ver_ups and cur_stage:
                 for u in ver_ups:
                     u_meta = (u.get("input_contract") or {}).get("metadata") if isinstance(u.get("input_contract"), dict) else None
                     u_stage = u_meta.get("design_stage") if isinstance(u_meta, dict) else None
-                    if canon_step and try_normalize_design_step(u_stage) == canon_step:
+                    if u_stage and design_stages_match(u_stage, cur_stage):
                         upload_row = u
                         break
             if upload_row is None and p.get("linked_area_upload_id"):
@@ -818,7 +868,7 @@ def list_reusable_checklist_sources(
                 "block_id": bid,
                 "block_name": block_name_by_id.get(bid) or vp.get("design_name") or "",
                 "fp_ver": vp.get("fp_ver") or "",
-                "step": vp.get("design_stage") or vp.get("step"),
+                "step": _row_stage_key(vp),
                 "net_ver": vp.get("net_ver") or vp.get("linked_net_ver"),
                 "revision": vp.get("revision") or vp.get("linked_revision"),
                 "layout": vp.get("layout") or vp.get("linked_layout"),
@@ -894,7 +944,7 @@ def get_reusable_review_settings(service: Any, fp_version_id: UUID) -> dict[str,
                 "block_name": (blk.get("payload") or {}).get("name") or vp.get("design_name") or "",
                 "fp_version_id": str(fp_row["id"]),
                 "fp_ver": vp.get("fp_ver") or "",
-                "step": vp.get("design_stage") or vp.get("step"),
+                "step": _row_stage_key(vp),
                 "net_ver": vp.get("net_ver") or vp.get("linked_net_ver"),
                 "revision": vp.get("revision") or vp.get("linked_revision"),
                 "layout": vp.get("layout") or vp.get("linked_layout"),
@@ -1030,8 +1080,10 @@ def upload_web_attachment(service: Any, fp_version_id: UUID, body: UploadWebAtta
         if not _artifact_table_exists(conn, schema) and not is_temp_fallback_enabled():  # [TEMP_ARTIFACT_FALLBACK]
             raise DomainError("di_design_artifact table is not provisioned in PostgreSQL yet.", code="table_not_provisioned", status_code=503)
         p = fp_row["payload"]
-        step = p.get("design_stage") or p.get("step")
+        stage = p.get("design_stage") or _row_stage_key(p)
         raw_view_name = body.view_name.strip()
+        is_legacy_scoped = str(p.get("master_view_name") or "").endswith(":vector_master")
+        stored_view = scoped_view_name(stage, raw_view_name) if (is_legacy_scoped and stage) else raw_view_name
         from vwp_bridge.area_power.floorplan_ingest import insert_design_artifact_row
         art = insert_design_artifact_row(
             conn,
@@ -1041,7 +1093,7 @@ def upload_web_attachment(service: Any, fp_version_id: UUID, body: UploadWebAtta
             block_id=p["native_block_id"],
             fp_ver=p.get("fp_ver"),
             version_id=p.get("artifact_version_id"),
-            design_stage=step,
+            design_stage=stage,
             tool_name=p.get("tool_name"),
             net_ver=p.get("net_ver") or p.get("linked_net_ver"),
             revision=p.get("revision") or p.get("linked_revision"),
@@ -1052,10 +1104,10 @@ def upload_web_attachment(service: Any, fp_version_id: UUID, body: UploadWebAtta
             area_version_id=UUID(str(p.get("area_version_id") or p["linked_area_version_id"])) if (p.get("area_version_id") or p.get("linked_area_version_id")) else None,
             area_upload_id=UUID(str(p["linked_area_upload_id"])) if p.get("linked_area_upload_id") else None,
             artifact_kind=body.artifact_kind,
-            view_name=scoped_view_name(step, raw_view_name),
+            view_name=stored_view,
             title=body.title.strip() or raw_view_name,
             caption=body.caption.strip(),
-            metadata={"fp_ver": p.get("fp_ver") or "", "design_stage": step, "logical_view_name": raw_view_name},
+            metadata={"fp_ver": p.get("fp_ver") or "", "design_stage": stage, "logical_view_name": raw_view_name},
             original_filename=body.filename.strip(),
             mime_type=body.mime_type,
             width_px=None,
@@ -1316,27 +1368,25 @@ def _build_confluence_package(
 
     step_progression_rows: list[dict[str, Any]] = []
     if opts.include_step_progression:
-        cur_avid_s = str(p.get("area_version_id") or p.get("linked_area_version_id") or (fp_row["version_id"] if fp_row.get("version_id") else "") or "")
-        if cur_avid_s:
-            blk_fps = service.all_records(conn, "fp_version", project_id=fp_row["project_id"], block_id=fp_row["block_id"])
+        blk_fps = service.all_records(conn, "fp_version", project_id=fp_row["project_id"], block_id=fp_row["block_id"])
+        sib_fps = _select_sibling_fp_rows(fp_row, blk_fps)
+        if sib_fps:
             rev_by_fp: dict[str, str] = {}
             for rv in service.all_records(conn, "fp_review", project_id=fp_row["project_id"], block_id=fp_row["block_id"], latest=True):
                 if rv.get("parent_id"):
                     rev_by_fp[str(rv["parent_id"])] = str((rv.get("payload") or {}).get("overall_verdict") or "PENDING")
-            for sr in blk_fps:
-                if sr.get("state") == "archived":
-                    continue
+            for sr in sib_fps:
                 sp = sr.get("payload") or {}
-                s_avid = str(sp.get("area_version_id") or sp.get("linked_area_version_id") or (sr.get("version_id") or ""))
-                s_step = try_normalize_design_step(sp.get("design_stage") or sp.get("step"))
-                if s_avid == cur_avid_s and s_step:
-                    step_progression_rows.append({
-                        "step": s_step,
-                        "is_current": str(sr["id"]) == str(fp_row["id"]),
-                        "overall_verdict": rev_by_fp.get(str(sr["id"]), "PENDING"),
-                        "step_kpi": sp.get("step_kpi") or {},
-                    })
-            step_progression_rows.sort(key=lambda item: DESIGN_STEP_ORDER.get(item["step"], 99))
+                s_stage = _row_stage_key(sp)
+                if not s_stage:
+                    continue
+                step_progression_rows.append({
+                    "step": s_stage,
+                    "eco_num": sp.get("eco_num") or sp.get("linked_eco_num"),
+                    "is_current": str(sr["id"]) == str(fp_row["id"]),
+                    "overall_verdict": rev_by_fp.get(str(sr["id"]), "PENDING"),
+                    "step_kpi": sp.get("step_kpi") or {},
+                })
 
     dashboard_url = getattr(getattr(service.db, "settings", None), "dashboard_url", None)
     dash_link = f"{dashboard_url.rstrip('/')}/?page=floorplan" if dashboard_url else None

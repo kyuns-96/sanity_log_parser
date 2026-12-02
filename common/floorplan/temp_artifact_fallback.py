@@ -361,7 +361,6 @@ def temp_archive_previous_cell_packs(
     if not is_temp_fallback_enabled():
         return
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-    view_like = f"{design_stage}:cell_pack:%" if design_stage else "cell_pack:%"
     stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
     params: list[Any] = [
         (actor or "").strip() or "system",
@@ -369,7 +368,6 @@ def temp_archive_previous_cell_packs(
         native_project_id,
         native_block_id,
         version_tag,
-        view_like,
         keep_pack_id,
     ]
     if design_stage is not None:
@@ -380,7 +378,7 @@ def temp_archive_previous_cell_packs(
             "WHERE record_type=%s AND state='active' "
             "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
             "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='placement' "
-            "AND payload->>'view_name' LIKE %s "
+            "AND (payload->>'view_name' LIKE 'cell_pack:%%' OR payload->>'view_name' LIKE '%%:cell_pack:%%') "
             "AND COALESCE(payload->'metadata'->>'pack_id', '') <> %s"
             + stage_clause
         ).format(tr_tbl),
@@ -445,7 +443,6 @@ def temp_archive_previous_cts_packs(
     if not is_temp_fallback_enabled():
         return
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-    view_like = f"{design_stage}:cts_pack:%" if design_stage else "cts_pack:%"
     stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
     params: list[Any] = [
         (actor or "").strip() or "system",
@@ -453,7 +450,6 @@ def temp_archive_previous_cts_packs(
         native_project_id,
         native_block_id,
         version_tag,
-        view_like,
         keep_pack_id,
     ]
     if design_stage is not None:
@@ -464,7 +460,7 @@ def temp_archive_previous_cts_packs(
             "WHERE record_type=%s AND state='active' "
             "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
             "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='clock_tree' "
-            "AND payload->>'view_name' LIKE %s "
+            "AND (payload->>'view_name' LIKE 'cts_pack:%%' OR payload->>'view_name' LIKE '%%:cts_pack:%%') "
             "AND COALESCE(payload->'metadata'->>'pack_id', '') <> %s"
             + stage_clause
         ).format(tr_tbl),

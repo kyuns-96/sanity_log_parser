@@ -91,6 +91,8 @@
 .fp-step-arrow { color: var(--muted-foreground); opacity: 0.45; font-size: var(--text-caption); user-select: none; }
 .fp-step-pill { display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--background); color: var(--foreground); font-family: var(--font-mono); font-size: var(--text-caption); font-weight: 600; cursor: pointer; transition: background 0.12s, border-color 0.12s, color 0.12s; }
 .fp-step-pill.is-ready:not(.is-active):hover { border-color: var(--primary); background: var(--surface-soft); }
+.fp-step-pill.is-eco.is-ready:not(.is-active) { border-color: color-mix(in srgb, #7c3aed 42%, var(--border)); background: color-mix(in srgb, #7c3aed 6%, var(--background)); }
+.fp-step-pill.is-eco.is-ready:not(.is-active):hover { border-color: #7c3aed; background: color-mix(in srgb, #7c3aed 12%, var(--background)); }
 .fp-step-pill.is-active { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); box-shadow: 0 1px 4px rgb(37 99 235 / 24%); }
 .fp-step-pill.is-active .fp-step-tag { background: rgb(255 255 255 / 22%); color: var(--primary-foreground); }
 .fp-step-pill.is-missing { opacity: 0.42; border-style: dashed; cursor: not-allowed; color: var(--muted-foreground); background: transparent; }

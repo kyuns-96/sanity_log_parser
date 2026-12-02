@@ -818,8 +818,8 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
     regions: [number, number, number, number, number][]
     maxCells?: number
   }
-  const stepMatch = /@([a-z_]+)$/i.exec(scene.fp_ver || '')
-  const demoStepKey = (stepMatch?.[1] || '').toLowerCase()
+  const stepMatch = /@([a-z0-9_]+)$/i.exec(scene.fp_ver || '')
+  const demoStepKey = (scene.design_stage || scene.eco_num || stepMatch?.[1] || '').toLowerCase()
   const stepDensityShift: Record<string, [number, number]> = {
     syn: [-0.14, 0.04],
     place: [-0.07, 0.06],
@@ -828,6 +828,9 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
     route: [0.11, -0.08],
     route_opt: [0.16, -0.10],
     chip_finish: [0.19, -0.11],
+    eco00: [0.20, -0.10],
+    eco01: [0.21, -0.09],
+    eco02: [0.22, -0.08],
   }
   const [incShift, decShift] = stepDensityShift[demoStepKey] || [0, 0]
   const adj = (base: number, delta: number) => Math.max(0.18, Math.min(0.95, base + delta))
