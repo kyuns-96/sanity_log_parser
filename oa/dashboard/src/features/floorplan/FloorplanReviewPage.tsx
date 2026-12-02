@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MutableRefObject,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
 import { FolderInput, LoaderCircle, Share2, Terminal, TrendingUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -79,6 +90,42 @@ import './floorplan.css'
 const EMPTY_SELECTED_SET = new Set<string>()
 const NOOP = () => {}
 const NOOP_ASYNC = async () => {}
+
+const INSPECTOR_WIDTH_STORAGE_KEY = 'da-fp-inspector-width'
+const INSPECTOR_MIN_WIDTH = 340
+const INSPECTOR_MAX_WIDTH = 1200
+const INSPECTOR_MIN_CANVAS_WIDTH = 440
+const INSPECTOR_RESIZER_TRACK_WIDTH = 14
+
+type InspectorResizeDrag = {
+  id: number
+  startX: number
+  startWidth: number
+  previousCustomWidth: number | null
+  nextWidth: number
+  target: HTMLDivElement
+}
+
+function readStoredInspectorWidth(): number | null {
+  try {
+    const raw = localStorage.getItem(INSPECTOR_WIDTH_STORAGE_KEY)
+    if (raw === null || raw.trim() === '') return null
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) return null
+    return Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(INSPECTOR_MAX_WIDTH, parsed)))
+  } catch {
+    return null
+  }
+}
+
+function writeStoredInspectorWidth(width: number | null) {
+  try {
+    if (width === null) localStorage.removeItem(INSPECTOR_WIDTH_STORAGE_KEY)
+    else localStorage.setItem(INSPECTOR_WIDTH_STORAGE_KEY, String(Math.round(width)))
+  } catch {
+    // Storage can be disabled.
+  }
+}
 
 interface ViewerTabRecord {
   id: string
@@ -282,6 +329,17 @@ export default function FloorplanReviewPage() {
   const [ctsView, setCtsView] = useState<CtsViewState>(() => ({ ...DEFAULT_CTS_VIEW_STATE }))
   const [ctsPanelTab, setCtsPanelTab] = useState<CtsPanelTab>('overview')
   const [inspectorWidthOverride, setInspectorWidthOverride] = useState<'auto' | 'narrow' | 'wide'>('auto')
+  const [customInspectorWidth, setCustomInspectorWidth] = useState<number | null>(readStoredInspectorWidth)
+  const [inspectorResizing, setInspectorResizing] = useState(false)
+  const [workspaceGridEl, setWorkspaceGridEl] = useState<HTMLDivElement | null>(null)
+  const [gridContainerWidth, setGridContainerWidth] = useState<number | null>(null)
+  const [isUltraWideViewport, setIsUltraWideViewport] = useState<boolean>(() => (
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 2560px)').matches
+      : false
+  ))
+  const inspectorDragRef = useRef<InspectorResizeDrag | null>(null)
+  const inspectorDragFrameRef = useRef<number>(0)
   const [ctsHoveredNodeId, setCtsHoveredNodeId] = useState<number | null>(null)
   const [ctsHoveredSinkIdx, setCtsHoveredSinkIdx] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
@@ -2842,13 +2900,154 @@ export default function FloorplanReviewPage() {
 
   const isCtsPanelActive = inspectorTab === 'cts' && Boolean(ctsPackStore)
   const isAutoWideInspector = isCtsPanelActive && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree')
-  const isInspectorWide = isCtsPanelActive && (
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(min-width: 2560px)')
+    const onChange = () => setIsUltraWideViewport(mq.matches)
+    onChange()
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  useEffect(() => {
+    if (!workspaceGridEl) return
+    const sync = () => {
+      const w = workspaceGridEl.clientWidth
+      if (w > 0) setGridContainerWidth(prev => (prev === w ? prev : w))
+    }
+    sync()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', sync)
+      return () => window.removeEventListener('resize', sync)
+    }
+    const ro = new ResizeObserver(sync)
+    ro.observe(workspaceGridEl)
+    return () => ro.disconnect()
+  }, [workspaceGridEl])
+
+  const computeMaxInspectorWidth = useCallback((containerWidth: number | null) => {
+    const fallbackContainer = typeof window !== 'undefined' ? window.innerWidth - 104 : 1600
+    const width = containerWidth && containerWidth > 0 ? containerWidth : fallbackContainer
+    const available = Math.floor(width - INSPECTOR_RESIZER_TRACK_WIDTH - INSPECTOR_MIN_CANVAS_WIDTH)
+    return Math.max(INSPECTOR_MIN_WIDTH, Math.min(INSPECTOR_MAX_WIDTH, available))
+  }, [])
+
+  const maxInspectorWidth = computeMaxInspectorWidth(gridContainerWidth)
+  const presetBaseWidth = isUltraWideViewport ? 540 : 430
+  const presetWideWidth = isUltraWideViewport ? 660 : 540
+  const autoWideActive = isCtsPanelActive && (
     inspectorWidthOverride === 'wide'
       ? true
       : inspectorWidthOverride === 'narrow'
         ? false
         : isAutoWideInspector
   )
+  const autoTargetInspectorWidth = autoWideActive ? presetWideWidth : presetBaseWidth
+  const desiredInspectorWidth = customInspectorWidth ?? autoTargetInspectorWidth
+  const effectiveInspectorWidth = Math.round(
+    Math.max(INSPECTOR_MIN_WIDTH, Math.min(maxInspectorWidth, desiredInspectorWidth)),
+  )
+  const isInspectorWide = customInspectorWidth !== null
+    ? effectiveInspectorWidth > presetBaseWidth + 20
+    : autoWideActive
+
+  const stopInspectorResize = useCallback((cancel: boolean) => {
+    const current = inspectorDragRef.current
+    if (!current) return
+    inspectorDragRef.current = null
+    if (inspectorDragFrameRef.current) {
+      cancelAnimationFrame(inspectorDragFrameRef.current)
+      inspectorDragFrameRef.current = 0
+    }
+    document.documentElement.classList.remove('fp-inspector-pointer-resizing')
+    setInspectorResizing(false)
+    if (cancel) {
+      setCustomInspectorWidth(current.previousCustomWidth)
+    } else {
+      setCustomInspectorWidth(current.nextWidth)
+      writeStoredInspectorWidth(current.nextWidth)
+    }
+    if (current.target.hasPointerCapture(current.id)) {
+      current.target.releasePointerCapture(current.id)
+    }
+  }, [])
+
+  useEffect(() => () => stopInspectorResize(true), [stopInspectorResize])
+
+  const handleInspectorResizePointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !event.isPrimary || inspectorDragRef.current) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    event.currentTarget.focus({ preventScroll: true })
+    inspectorDragRef.current = {
+      id: event.pointerId,
+      startX: event.clientX,
+      startWidth: effectiveInspectorWidth,
+      previousCustomWidth: customInspectorWidth,
+      nextWidth: effectiveInspectorWidth,
+      target: event.currentTarget,
+    }
+    document.documentElement.classList.add('fp-inspector-pointer-resizing')
+    setInspectorResizing(true)
+  }, [customInspectorWidth, effectiveInspectorWidth])
+
+  const handleInspectorResizePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = inspectorDragRef.current
+    if (!current || current.id !== event.pointerId) return
+    const liveMax = computeMaxInspectorWidth(workspaceGridEl?.clientWidth ?? gridContainerWidth)
+    const rawNext = current.startWidth + (current.startX - event.clientX)
+    current.nextWidth = Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(liveMax, rawNext)))
+    if (!inspectorDragFrameRef.current) {
+      inspectorDragFrameRef.current = requestAnimationFrame(() => {
+        inspectorDragFrameRef.current = 0
+        if (inspectorDragRef.current) {
+          setCustomInspectorWidth(inspectorDragRef.current.nextWidth)
+        }
+      })
+    }
+  }, [computeMaxInspectorWidth, gridContainerWidth, workspaceGridEl])
+
+  const handleInspectorResizePointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (inspectorDragRef.current?.id === event.pointerId) stopInspectorResize(false)
+  }, [stopInspectorResize])
+
+  const handleInspectorResizePointerCancel = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (inspectorDragRef.current?.id === event.pointerId) stopInspectorResize(true)
+  }, [stopInspectorResize])
+
+  const handleInspectorResizeLostCapture = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (inspectorDragRef.current?.id === event.pointerId) stopInspectorResize(true)
+  }, [stopInspectorResize])
+
+  const handleInspectorResizeKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape' && inspectorDragRef.current) {
+      event.preventDefault()
+      stopInspectorResize(true)
+      return
+    }
+    const step = event.shiftKey ? 32 : 12
+    const next = event.key === 'Home'
+      ? INSPECTOR_MIN_WIDTH
+      : event.key === 'End'
+        ? maxInspectorWidth
+        : event.key === 'ArrowLeft'
+          ? effectiveInspectorWidth + step
+          : event.key === 'ArrowRight'
+            ? effectiveInspectorWidth - step
+            : null
+    if (next === null) return
+    event.preventDefault()
+    const clamped = Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(maxInspectorWidth, next)))
+    setCustomInspectorWidth(clamped)
+    writeStoredInspectorWidth(clamped)
+  }, [effectiveInspectorWidth, maxInspectorWidth, stopInspectorResize])
+
+  const handleInspectorResizeDoubleClick = useCallback(() => {
+    setCustomInspectorWidth(null)
+    writeStoredInspectorWidth(null)
+    setInspectorWidthOverride('auto')
+  }, [])
 
   const canWrite = Boolean(project?.can_write ?? true)
 
@@ -3234,7 +3433,11 @@ export default function FloorplanReviewPage() {
           </pre>
         </section>
       ) : (
-        <div className={`fp-workspace-grid${isInspectorWide ? ' is-wide-inspector' : ''}${isCtsPanelActive ? ' is-cts-active' : ''}`}>
+        <div
+          ref={setWorkspaceGridEl}
+          className={`fp-workspace-grid${isInspectorWide ? ' is-wide-inspector' : ''}${isCtsPanelActive ? ' is-cts-active' : ''}${inspectorResizing ? ' is-resizing-inspector' : ''}`}
+          style={{ '--fp-inspector-width': `${effectiveInspectorWidth}px` } as CSSProperties}
+        >
           <FloorplanCanvas
             scene={detail.scene}
             compareScene={detail.compare_scene}
@@ -3327,6 +3530,25 @@ export default function FloorplanReviewPage() {
             onOnlyChangedTclChange={setOnlyChangedTcl}
             onSaveProposal={handleSaveProposal}
           />
+          <div
+            className="fp-inspector-resizer"
+            role="separator"
+            tabIndex={0}
+            aria-label="오른쪽 패널 너비 조절"
+            aria-orientation="vertical"
+            aria-valuemin={INSPECTOR_MIN_WIDTH}
+            aria-valuemax={maxInspectorWidth}
+            aria-valuenow={effectiveInspectorWidth}
+            aria-valuetext={`${effectiveInspectorWidth}픽셀`}
+            title="드래그로 오른쪽 패널 크기 조절 · 더블클릭하면 기본 너비로 복원"
+            onPointerDown={handleInspectorResizePointerDown}
+            onPointerMove={handleInspectorResizePointerMove}
+            onPointerUp={handleInspectorResizePointerUp}
+            onPointerCancel={handleInspectorResizePointerCancel}
+            onLostPointerCapture={handleInspectorResizeLostCapture}
+            onKeyDown={handleInspectorResizeKeyDown}
+            onDoubleClick={handleInspectorResizeDoubleClick}
+          />
           <FloorplanInspector
             scene={detail.scene}
             cellPackStore={cellPackStore}
@@ -3351,7 +3573,11 @@ export default function FloorplanReviewPage() {
             ctsHoveredSinkIdx={ctsHoveredSinkIdx}
             onCtsHoverSink={setCtsHoveredSinkIdx}
             inspectorWide={isInspectorWide}
-            onToggleInspectorWide={() => setInspectorWidthOverride(isInspectorWide ? 'narrow' : 'wide')}
+            onToggleInspectorWide={() => {
+              setCustomInspectorWidth(null)
+              writeStoredInspectorWidth(null)
+              setInspectorWidthOverride(isInspectorWide ? 'narrow' : 'wide')
+            }}
             onFocusCtsPoint={(xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)}
             onToggleAllInstances={handleToggleAllInstances}
             isTop={activeIsTop}

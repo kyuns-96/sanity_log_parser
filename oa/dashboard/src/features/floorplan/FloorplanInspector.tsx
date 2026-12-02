@@ -911,7 +911,7 @@ export function FloorplanInspector({
                   type="button"
                   className={`fp-cts-wide-toggle${inspectorWide ? ' is-wide' : ''}`}
                   aria-pressed={inspectorWide}
-                  title={inspectorWide ? '패널 기본 폭(430px)으로 축소' : '패널 넓은 폭(540px)으로 확장'}
+                  title={inspectorWide ? '패널 기본 폭으로 복원 (경계선 드래그로 자유 조절 가능)' : '패널 넓은 폭으로 확장 (경계선 드래그로 자유 조절 가능)'}
                   onClick={onToggleInspectorWide}
                 >
                   {inspectorWide ? <Minimize2 size={12} aria-hidden="true" /> : <Maximize2 size={12} aria-hidden="true" />}

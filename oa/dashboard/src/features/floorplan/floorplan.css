@@ -179,13 +179,72 @@
 .fp-inline-loading svg { flex: none; }
 .fp-tab-label { display: inline-flex; align-items: center; justify-content: center; gap: 4px; max-width: 100%; }
 
-.fp-workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr) 430px; gap: 14px; align-items: start; min-width: 0; }
-.fp-workspace-grid.is-wide-inspector { grid-template-columns: minmax(0, 1fr) 540px; }
+.fp-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 14px var(--fp-inspector-width, 430px);
+  column-gap: 0;
+  row-gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+.fp-workspace-grid.is-wide-inspector { --fp-inspector-width: 540px; }
 .fp-workspace-grid.is-cts-active { align-items: stretch; }
 .fp-workspace-grid.is-cts-active .fp-inspector { height: 0; min-height: 100%; max-height: none; }
 @media (min-width: 2560px) {
-  .fp-workspace-grid { grid-template-columns: minmax(0, 1fr) 540px; }
-  .fp-workspace-grid.is-wide-inspector { grid-template-columns: minmax(0, 1fr) 660px; }
+  .fp-workspace-grid { --fp-inspector-width: 540px; }
+  .fp-workspace-grid.is-wide-inspector { --fp-inspector-width: 660px; }
+}
+
+.fp-inspector-resizer {
+  position: relative;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+  user-select: none;
+}
+.fp-inspector-resizer::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+.fp-inspector-resizer::after {
+  content: '';
+  width: 4px;
+  height: 40px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background-color 140ms ease, height 140ms ease;
+}
+.fp-inspector-resizer:hover::before,
+.fp-inspector-resizer:focus-visible::before,
+.fp-workspace-grid.is-resizing-inspector .fp-inspector-resizer::before {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.fp-inspector-resizer:focus-visible::before {
+  background: var(--accent);
+}
+.fp-inspector-resizer:hover::after,
+.fp-inspector-resizer:focus-visible::after,
+.fp-workspace-grid.is-resizing-inspector .fp-inspector-resizer::after {
+  background: var(--accent);
+  height: 56px;
+}
+html.fp-inspector-pointer-resizing,
+html.fp-inspector-pointer-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 /* ── Viewer panel ─────────────────────────────────────────── */
@@ -797,7 +856,7 @@ body.fp-tab-dragging * {
 .fp-kind-tag.kind-macro { background: var(--fp-macro-fill); color: var(--fp-macro-line); }
 .fp-delta-mark { padding: 0 5px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: var(--text-micro); font-weight: 800; }
 
-.fp-inspector { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; background: var(--card); overflow: hidden; max-height: calc(100vh - 140px); }
+.fp-inspector { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--card); overflow: hidden; max-height: calc(100vh - 140px); }
 .fp-inspector-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--border); background: var(--muted); }
 .fp-inspector-tabs button { padding: 8px 4px; border: 0; border-bottom: 2px solid transparent; background: transparent; font-size: 11.5px; font-weight: 650; color: var(--muted-foreground); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fp-inspector-tabs button[aria-selected="true"] { background: var(--card); color: var(--foreground); border-bottom-color: var(--accent); }
@@ -3821,6 +3880,7 @@ body.fp-tab-dragging * {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--border);
@@ -3830,6 +3890,7 @@ body.fp-tab-dragging * {
 .fp-cts-subtabs {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 3px;
   min-width: 0;
 }
