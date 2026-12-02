@@ -759,7 +759,7 @@ def extract_cts_from_def(
 
     data = RawCtsData(source_tool="def")
     next_node_id = 1
-    visited_nets: set[int] = set()
+    visited_nets: dict[str, set[int]] = {}
     inst_to_node_id: dict[tuple[str, str], int] = {}
     seen_clk_sink_pins: set[tuple[str, str, str]] = set()
 
@@ -780,12 +780,13 @@ def extract_cts_from_def(
             fanout=len(net_loads[r_net_idx]),
         ))
 
+        clk_visited_nets = visited_nets.setdefault(clk_name, set())
         queue: deque[tuple[int, int, int]] = deque([(r_net_idx, root_nid, 0)])
         while queue:
             n_idx, parent_nid, cur_depth = queue.popleft()
-            if n_idx in visited_nets:
+            if n_idx in clk_visited_nets:
                 continue
-            visited_nets.add(n_idx)
+            clk_visited_nets.add(n_idx)
             _nname, _conns, segs, is_ndr, is_shield = clock_nets[n_idx]
             loads = net_loads[n_idx]
             child_nets_found = False
@@ -818,7 +819,8 @@ def extract_cts_from_def(
                         inst_hint=inst,
                     ))
                     for dn in downstream:
-                        queue.append((dn, nid, min(255, cur_depth + 1)))
+                        if dn not in clk_visited_nets:
+                            queue.append((dn, nid, min(255, cur_depth + 1)))
                 else:
                     resolved_pin = pin if pin.upper() in _CLK_IN_PINS or is_macro else "CLK"
                     sink_dedup_key = (clk_name, inst, resolved_pin.upper())
@@ -1186,9 +1188,13 @@ def build_cts_pack_from_raw(
             children_map.setdefault(nd.parent_id, []).append(nd.node_id)
 
     has_cross_clock_shared_sinks = len(deduped_sinks) > len(phys_key_to_id)
+    has_cross_clock_tree_edges = bool(inferred_parent_cid) or any(
+        sk.parent_node_id in node_clk_by_id and node_clk_by_id[sk.parent_node_id] != cid
+        for cid, _pid, _qx, _qy, sk in deduped_sinks
+    )
     subtree_sinks_cache: dict[int, int] = {}
 
-    if not has_cross_clock_shared_sinks:
+    if not (has_cross_clock_shared_sinks and has_cross_clock_tree_edges):
         direct_sinks_per_node: dict[int, int] = {}
         for _cid, _pid, _qx, _qy, sk in deduped_sinks:
             if sk.parent_node_id >= 0:
@@ -1237,7 +1243,7 @@ def build_cts_pack_from_raw(
     # 4. Quantize & pack nodes, sinks, routes + collect per-clock & per-bound aggregates
     bound_seen_pids: list[set[int]] = [set() for _ in bound_list]
     bound_seen_viol_pids: list[set[int]] = [set() for _ in bound_list]
-    bound_cell_cnt = [0] * len(bound_list)
+    bound_seen_cells: list[set[tuple[str, Any]]] = [set() for _ in bound_list]
 
     clk_cell_cnt = [0] * len(clock_names)
     clk_sink_cnt = [0] * len(clock_names)
@@ -1262,7 +1268,8 @@ def build_cts_pack_from_raw(
             clk_sgs[cid].add(nd.skew_group)
         bid, oob = _resolve_bound(nd.x, nd.y, nd.bound, nd.expected_bound, nd.inst_hint)
         if bid != CTS_NO_BOUND:
-            bound_cell_cnt[bid] += 1
+            inst_key = nd.inst_hint.strip()
+            bound_seen_cells[bid].add(("I", inst_key) if inst_key else ("N", nd.node_id))
         role_id = CTS_ROLE_NAME_TO_ID.get(nd.role.lower(), CTS_ROLE_BUF)
         if role_id == CTS_ROLE_ROOT and clk_root_xy[cid][0] == "":
             clk_root_xy[cid] = (nd.clock, nd.x, nd.y)
@@ -1462,7 +1469,7 @@ def build_cts_pack_from_raw(
             member_patterns=b.member_patterns[:64],
             sink_count=len(bound_seen_pids[bid]),
             violation_sink_count=len(bound_seen_viol_pids[bid]),
-            clock_cell_count=bound_cell_cnt[bid],
+            clock_cell_count=len(bound_seen_cells[bid]),
         )
         for bid, b in enumerate(bound_list)
     ]
