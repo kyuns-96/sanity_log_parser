@@ -16,6 +16,7 @@ RUN npm --prefix oa/dashboard run build
 COPY common/ ./common/
 COPY oa/*.py ./oa/
 COPY oa/area_power/ ./oa/area_power/
+COPY oa/floorplan/ ./oa/floorplan/
 COPY oa/integration/ ./oa/integration/
 
 USER 10001:10001
