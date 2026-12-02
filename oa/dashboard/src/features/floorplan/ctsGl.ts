@@ -44,6 +44,7 @@ export interface CtsRenderParams {
   subtreeNodeIds: Set<number> | null
   hoveredNodeId: number | null
   hoveredSinkIdx: number | null
+  darkMode?: boolean
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -99,26 +100,27 @@ export function resolveCtsSinkColorHex(
     boundId: number
     outOfBound: boolean
   },
+  darkMode = false,
 ): string {
   const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, store.resolveActiveClockIds(view))
   if (view.colorBy === 'latency' && opts.arrivalPs !== null && Number.isFinite(opts.arrivalPs)) {
-    return rgbToHex(spectrumRgb((opts.arrivalPs - minLat) / latSpan))
+    return rgbToHex(spectrumRgb((opts.arrivalPs - minLat) / latSpan, darkMode))
   }
   if (view.colorBy === 'skew' && opts.skewPs !== null && Number.isFinite(opts.skewPs)) {
-    return rgbToHex(divergingSkewRgb(opts.skewPs / maxAbsSkew))
+    return rgbToHex(divergingSkewRgb(opts.skewPs / maxAbsSkew, darkMode))
   }
   if (view.colorBy === 'slew' && opts.slewPs !== null && opts.slewPs > 0) {
-    return rgbToHex(spectrumRgb(opts.slewPs / Math.max(1, maxSlew)))
+    return rgbToHex(spectrumRgb(opts.slewPs / Math.max(1, maxSlew), darkMode))
   }
   if (view.colorBy === 'clock') {
-    return clockColorHex(opts.clockId)
+    return clockColorHex(opts.clockId, darkMode)
   }
   if (view.colorBy === 'bound') {
-    if (opts.outOfBound) return '#dc2626'
+    if (opts.outOfBound) return darkMode ? '#f87171' : '#dc2626'
     if (opts.boundId === CTS_NO_BOUND) return '#94a3b8'
-    return clockColorHex(opts.boundId)
+    return clockColorHex(opts.boundId, darkMode)
   }
-  return depthColorHex(opts.depth)
+  return depthColorHex(opts.depth, darkMode)
 }
 
 // ── WebGL2 Shaders ───────────────────────────────────────────────────────────
@@ -204,6 +206,7 @@ void main() {
 
 const BOX_FS = `#version 300 es
 precision highp float;
+uniform vec3 u_cellFillRgb;
 in vec4 v_rgba;
 in vec2 v_localPx;
 in vec2 v_sizePx;
@@ -218,7 +221,7 @@ void main() {
   if (edge <= v_borderPx) {
     o_color = v_rgba;
   } else if (v_fillAlpha < 0.0) {
-    o_color = vec4(1.0, 1.0, 1.0, min(0.92, v_rgba.a));
+    o_color = vec4(u_cellFillRgb, min(0.92, v_rgba.a));
   } else if (v_fillAlpha > 0.004) {
     o_color = vec4(v_rgba.rgb, v_fillAlpha * v_rgba.a);
   } else {
@@ -366,7 +369,7 @@ export class CtsOverlayRenderer {
   }
 
   render(store: CtsPackStore, params: CtsRenderParams): void {
-    const { width, height, vbX, vbY, vbW, vbH, zoom, view, subtreeNodeIds, hoveredNodeId, hoveredSinkIdx } = params
+    const { width, height, vbX, vbY, vbW, vbH, zoom, view, subtreeNodeIds, hoveredNodeId, hoveredSinkIdx, darkMode = false } = params
     if (width <= 0 || height <= 0) return
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -384,9 +387,11 @@ export class CtsOverlayRenderer {
 
     const activeClockIds = store.resolveActiveClockIds(view)
     const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, activeClockIds)
-    const depthRgb = Array.from({ length: 16 }, (_, i) => hexToRgb(depthColorHex(i)))
-    const metalRgb = store.index.metal_layers.map((m, i) => hexToRgb(metalColorHex(m, i)))
-    const clkRgb = Array.from({ length: 16 }, (_, i) => hexToRgb(clockColorHex(i)))
+    const depthRgb = Array.from({ length: 16 }, (_, i) => hexToRgb(depthColorHex(i, darkMode)))
+    const metalRgb = store.index.metal_layers.map((m, i) => hexToRgb(metalColorHex(m, i, darkMode)))
+    const clkRgb = Array.from({ length: 16 }, (_, i) => hexToRgb(clockColorHex(i, darkMode)))
+    const focusRgb: [number, number, number] = darkMode ? [0.95, 0.97, 1.0] : [0.06, 0.09, 0.16]
+    const cellFillRgb: [number, number, number] = darkMode ? [0.078, 0.125, 0.192] : [1.0, 1.0, 1.0]
 
     const padX = vbW * 0.05
     const padY = vbH * 0.05
@@ -432,13 +437,15 @@ export class CtsOverlayRenderer {
 
         let rgb: [number, number, number]
         if (view.highlightNdrShield && isNdr) {
-          rgb = [0.92, 0.22, 0.60]
+          rgb = darkMode ? [0.96, 0.45, 0.71] : [0.92, 0.22, 0.60]
         } else if (view.routeColorBy === 'metal') {
-          rgb = metalRgb[r.layerIdx[i]] || [0.2, 0.5, 0.85]
+          rgb = metalRgb[r.layerIdx[i]] || (darkMode ? [0.38, 0.65, 0.98] : [0.2, 0.5, 0.85])
         } else if (view.routeColorBy === 'clock') {
           rgb = clkRgb[cid % clkRgb.length]
         } else if (view.routeColorBy === 'trunk_leaf') {
-          rgb = isTrunk ? [0.11, 0.35, 0.88] : [0.05, 0.62, 0.55]
+          rgb = isTrunk
+            ? (darkMode ? [0.38, 0.65, 0.98] : [0.11, 0.35, 0.88])
+            : (darkMode ? [0.18, 0.83, 0.75] : [0.05, 0.62, 0.55])
         } else {
           rgb = depthRgb[Math.min(dep, depthRgb.length - 1)]
         }
@@ -545,15 +552,15 @@ export class CtsOverlayRenderer {
 
         let rgb: [number, number, number]
         if (view.colorBy === 'latency' && Number.isFinite(arr)) {
-          rgb = spectrumRgb((arr - minLat) / latSpan)
+          rgb = spectrumRgb((arr - minLat) / latSpan, darkMode)
         } else if (view.colorBy === 'skew' && Number.isFinite(skw)) {
-          rgb = divergingSkewRgb(skw / maxAbsSkew)
+          rgb = divergingSkewRgb(skw / maxAbsSkew, darkMode)
         } else if (view.colorBy === 'slew' && slw > 0) {
-          rgb = spectrumRgb(slw / Math.max(1, maxSlew))
+          rgb = spectrumRgb(slw / Math.max(1, maxSlew), darkMode)
         } else if (view.colorBy === 'clock') {
           rgb = clkRgb[cid % clkRgb.length]
         } else if (view.colorBy === 'bound') {
-          if (isOob) rgb = [0.86, 0.15, 0.15]
+          if (isOob) rgb = darkMode ? [0.97, 0.44, 0.44] : [0.86, 0.15, 0.15]
           else if (bid === CTS_NO_BOUND) rgb = [0.58, 0.64, 0.72]
           else rgb = clkRgb[bid % clkRgb.length]
         } else {
@@ -598,7 +605,7 @@ export class CtsOverlayRenderer {
 
         let rgb: [number, number, number]
         if (view.colorBy === 'latency' && Number.isFinite(arr)) {
-          rgb = spectrumRgb((arr - minLat) / latSpan)
+          rgb = spectrumRgb((arr - minLat) / latSpan, darkMode)
         } else if (view.colorBy === 'clock') {
           rgb = clkRgb[cid % clkRgb.length]
         } else {
@@ -612,7 +619,7 @@ export class CtsOverlayRenderer {
         const alpha = active || isFocus ? 0.95 : 0.16
         pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], alpha, isRoot ? 2.0 : 1.5, -1.0)
         if (isFocus) {
-          pushBox(x, y, wPx + 5, hPx + 5, 0.06, 0.09, 0.16, 0.98, 1.8, 0.0)
+          pushBox(x, y, wPx + 5, hPx + 5, focusRgb[0], focusRgb[1], focusRgb[2], 0.98, 1.8, 0.0)
         }
       }
     } else if (view.selectedNodeId !== null || hoveredNodeId !== null) {
@@ -621,7 +628,7 @@ export class CtsOverlayRenderer {
         if (nid !== view.selectedNodeId && nid !== hoveredNodeId) continue
         const x = nd.xUm[i], y = nd.yUm[i]
         if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
-        pushBox(x, y, 12, 9, 0.06, 0.09, 0.16, 0.98, 2.0, -1.0)
+        pushBox(x, y, 12, 9, focusRgb[0], focusRgb[1], focusRgb[2], 0.98, 2.0, -1.0)
       }
     }
 
@@ -655,6 +662,7 @@ export class CtsOverlayRenderer {
         gl.uniform4f(gl.getUniformLocation(st.boxProg, 'u_vb'), vbX, vbY, vbW, vbH)
         gl.uniform2f(gl.getUniformLocation(st.boxProg, 'u_viewportPx'), fbW, fbH)
         gl.uniform1f(gl.getUniformLocation(st.boxProg, 'u_dpr'), dpr)
+        gl.uniform3f(gl.getUniformLocation(st.boxProg, 'u_cellFillRgb'), cellFillRgb[0], cellFillRgb[1], cellFillRgb[2])
         gl.bindVertexArray(st.boxVao)
         gl.bindBuffer(gl.ARRAY_BUFFER, st.boxRectBuf)
         gl.bufferData(gl.ARRAY_BUFFER, this.boxRectData.subarray(0, boxCount * 4), gl.DYNAMIC_DRAW)
@@ -698,7 +706,7 @@ export class CtsOverlayRenderer {
       const bPx = this.boxStyleData[o4] * dpr
       const fA = this.boxStyleData[o4 + 1]
       if (fA < 0) {
-        ctx.fillStyle = `rgba(255,255,255,${Math.min(0.92, aC)})`
+        ctx.fillStyle = `rgba(${Math.round(cellFillRgb[0] * 255)},${Math.round(cellFillRgb[1] * 255)},${Math.round(cellFillRgb[2] * 255)},${Math.min(0.92, aC)})`
         ctx.fillRect(cx - bw * 0.5, cy - bh * 0.5, bw, bh)
       } else if (fA > 0.004) {
         ctx.fillStyle = `rgba(${rC},${gC},${bC},${fA * aC})`

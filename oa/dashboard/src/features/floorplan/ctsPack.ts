@@ -56,6 +56,22 @@ export const CTS_DEPTH_PALETTE: readonly string[] = [
   '#be123c', // L11+ - rose
 ]
 
+/** Luminous discrete EDA depth palette tuned for dark canvas & UI surfaces. */
+export const CTS_DEPTH_PALETTE_DARK: readonly string[] = [
+  '#60a5fa', // L0 Root - bright blue
+  '#38bdf8', // L1 - sky
+  '#2dd4bf', // L2 - teal
+  '#4ade80', // L3 - emerald
+  '#a3e635', // L4 - lime
+  '#fbbf24', // L5 - amber
+  '#fb923c', // L6 - orange
+  '#f87171', // L7 - coral red
+  '#e879f9', // L8 - fuchsia
+  '#a78bfa', // L9 - violet
+  '#818cf8', // L10 - indigo
+  '#fb7185', // L11+ - rose
+]
+
 /** Classic EDA metal-layer palette (M2..M9). */
 export const CTS_METAL_PALETTE: readonly string[] = [
   '#2563eb', // M2
@@ -68,6 +84,17 @@ export const CTS_METAL_PALETTE: readonly string[] = [
   '#4f46e5', // M9
 ]
 
+export const CTS_METAL_PALETTE_DARK: readonly string[] = [
+  '#60a5fa', // M2
+  '#f87171', // M3
+  '#4ade80', // M4
+  '#fbbf24', // M5
+  '#a78bfa', // M6
+  '#22d3ee', // M7
+  '#f472b6', // M8
+  '#818cf8', // M9
+]
+
 export const CTS_CLOCK_PALETTE: readonly string[] = [
   '#2563eb',
   '#9333ea',
@@ -77,6 +104,17 @@ export const CTS_CLOCK_PALETTE: readonly string[] = [
   '#dc2626',
   '#ca8a04',
   '#db2777',
+]
+
+export const CTS_CLOCK_PALETTE_DARK: readonly string[] = [
+  '#60a5fa',
+  '#c084fc',
+  '#34d399',
+  '#fb923c',
+  '#38bdf8',
+  '#f87171',
+  '#facc15',
+  '#f472b6',
 ]
 
 export type CtsColorMode = 'depth' | 'latency' | 'skew' | 'slew' | 'clock' | 'bound'
@@ -915,33 +953,44 @@ export class CtsPackStore {
   }
 }
 
-export function depthColorHex(depth: number): string {
-  return CTS_DEPTH_PALETTE[Math.max(0, Math.min(CTS_DEPTH_PALETTE.length - 1, depth))]
+export function depthColorHex(depth: number, darkMode = false): string {
+  const pal = darkMode ? CTS_DEPTH_PALETTE_DARK : CTS_DEPTH_PALETTE
+  return pal[Math.max(0, Math.min(pal.length - 1, depth))]
 }
 
-export function metalColorHex(layerName: string, layerIdx: number): string {
+export function metalColorHex(layerName: string, layerIdx: number, darkMode = false): string {
+  const pal = darkMode ? CTS_METAL_PALETTE_DARK : CTS_METAL_PALETTE
   const m = /(\d+)/.exec(layerName)
   if (m) {
     const num = Math.max(0, parseInt(m[1], 10) - 2)
-    return CTS_METAL_PALETTE[num % CTS_METAL_PALETTE.length]
+    return pal[num % pal.length]
   }
-  return CTS_METAL_PALETTE[Math.abs(layerIdx) % CTS_METAL_PALETTE.length]
+  return pal[Math.abs(layerIdx) % pal.length]
 }
 
-export function clockColorHex(clockId: number): string {
-  return CTS_CLOCK_PALETTE[Math.abs(clockId) % CTS_CLOCK_PALETTE.length]
+export function clockColorHex(clockId: number, darkMode = false): string {
+  const pal = darkMode ? CTS_CLOCK_PALETTE_DARK : CTS_CLOCK_PALETTE
+  return pal[Math.abs(clockId) % pal.length]
 }
 
-/** Continuous EDA latency/slew spectrum (0 = deep blue, 0.25 = cyan, 0.5 = green, 0.75 = amber, 1 = red). */
-export function spectrumRgb(tRaw: number): [number, number, number] {
+/** Continuous EDA latency/slew spectrum (0 = blue, 0.25 = cyan, 0.5 = green, 0.75 = amber, 1 = red). */
+export function spectrumRgb(tRaw: number, darkMode = false): [number, number, number] {
   const t = Math.max(0, Math.min(1, tRaw))
-  const stops: [number, number, number][] = [
-    [0.11, 0.31, 0.85], // blue
-    [0.03, 0.57, 0.70], // cyan
-    [0.09, 0.64, 0.29], // green
-    [0.92, 0.70, 0.03], // yellow/amber
-    [0.86, 0.15, 0.15], // red
-  ]
+  const stops: [number, number, number][] = darkMode
+    ? [
+        [0.38, 0.65, 0.98], // bright blue (#60a5fa)
+        [0.22, 0.74, 0.97], // sky/cyan (#38bdf8)
+        [0.29, 0.87, 0.50], // bright emerald (#4ade80)
+        [0.98, 0.80, 0.08], // bright amber (#facc15)
+        [0.97, 0.44, 0.44], // coral red (#f87171)
+      ]
+    : [
+        [0.11, 0.31, 0.85], // blue
+        [0.03, 0.57, 0.70], // cyan
+        [0.09, 0.64, 0.29], // green
+        [0.92, 0.70, 0.03], // yellow/amber
+        [0.86, 0.15, 0.15], // red
+      ]
   const pos = t * (stops.length - 1)
   const i = Math.min(stops.length - 2, Math.floor(pos))
   const f = pos - i
@@ -951,8 +1000,16 @@ export function spectrumRgb(tRaw: number): [number, number, number] {
 }
 
 /** Diverging EDA skew colormap (-1 = early cool blue, 0 = balanced teal/emerald, +1 = late vivid red). */
-export function divergingSkewRgb(normRaw: number): [number, number, number] {
+export function divergingSkewRgb(normRaw: number, darkMode = false): [number, number, number] {
   const n = Math.max(-1, Math.min(1, normRaw))
+  if (darkMode) {
+    if (n < 0) {
+      const f = 1 + n // 0 at -1 (early), 1 at 0
+      return [0.38 + (0.20 - 0.38) * f, 0.65 + (0.83 - 0.65) * f, 0.98 + (0.60 - 0.98) * f]
+    }
+    const f = n
+    return [0.20 + (0.97 - 0.20) * f, 0.83 + (0.44 - 0.83) * f, 0.60 + (0.44 - 0.60) * f]
+  }
   if (n < 0) {
     const f = 1 + n // 0 at -1 (early), 1 at 0
     return [0.11 + (0.09 - 0.11) * f, 0.31 + (0.64 - 0.31) * f, 0.85 + (0.45 - 0.85) * f]
