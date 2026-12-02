@@ -286,13 +286,14 @@ export function FloorplanInspector({
   }
   const activeCtsSinkBadgeCount = useMemo(() => {
     if (!ctsPackStore) return 0
-    if (!ctsView || ctsView.clockId === null) return ctsPackStore.index.totals.sink_count
+    if (!ctsView || ctsView.clockId === null) return ctsPackStore.uniqueSinkCount
     const ck = ctsPackStore.clockById.get(ctsView.clockId)
-    if (!ck) return ctsPackStore.index.totals.sink_count
+    if (!ck) return ctsPackStore.uniqueSinkCount
+    const fam = ctsPackStore.clockFamilyTotalsById.get(ck.id)
     if (ctsView.includeDerivedClocks !== false) {
-      return ctsPackStore.clockFamilyTotalsById.get(ck.id)?.familySinks ?? ck.sink_count
+      return fam ? fam.familySinks : ck.sink_count
     }
-    return ck.sink_count
+    return fam ? fam.directSinks : ck.sink_count
   }, [ctsPackStore, ctsView])
 
   useEffect(() => {
@@ -395,8 +396,8 @@ export function FloorplanInspector({
       for (const ch of kids) walk(ch, dep + 1)
     }
     for (const rid of ctsPackStore.rootClockIds) walk(rid, 0)
-    for (const ck of ctsPackStore.index.clocks) {
-      if (!seen.has(ck.id)) walk(ck.id, 0)
+    for (const cid of ctsPackStore.orderedClockIds) {
+      if (!seen.has(cid)) walk(cid, 0)
     }
 
     const q = ctsClockQuery.trim().toLowerCase()
@@ -425,18 +426,42 @@ export function FloorplanInspector({
 
   const filteredCtsMacroSinks = useMemo(() => {
     if (!ctsPackStore) return []
-    if (ctsActiveClockIds === null) return ctsPackStore.index.macro_sinks
-    return ctsPackStore.index.macro_sinks.filter(ms => ctsActiveClockIds.has(ms.clock_id))
+    const src = ctsActiveClockIds === null
+      ? ctsPackStore.index.macro_sinks
+      : ctsPackStore.index.macro_sinks.filter(ms => ctsActiveClockIds.has(ms.clock_id))
+    const byKey = new Map<string, (typeof src)[number]>()
+    for (const ms of src) {
+      const k = `${ms.macro_inst}\0${(ms.pin_name || 'CLK').toUpperCase()}`
+      const prev = byKey.get(k)
+      if (!prev) {
+        byKey.set(k, ms)
+        continue
+      }
+      const dCand = ctsPackStore.clockDepthById.get(ms.clock_id) ?? 0
+      const dPrev = ctsPackStore.clockDepthById.get(prev.clock_id) ?? 0
+      const better = dCand !== dPrev
+        ? dCand > dPrev
+        : (ms.out_of_bound !== prev.out_of_bound
+            ? ms.out_of_bound
+            : (ms.arrival_ps ?? -1e9) > (prev.arrival_ps ?? -1e9))
+      if (better) byKey.set(k, ms)
+    }
+    return Array.from(byKey.values())
   }, [ctsPackStore, ctsActiveClockIds])
 
   const topCriticalSinks = useMemo<CtsSinkRecord[]>(() => {
     if (!ctsPackStore) return []
     const s = ctsPackStore.sinks
-    const idxs: number[] = []
+    const bestByPhys = new Map<number, number>()
     for (let i = 0; i < s.count; i++) {
       if (ctsActiveClockIds !== null && !ctsActiveClockIds.has(s.clockId[i])) continue
-      idxs.push(i)
+      const pid = ctsPackStore.sinkPhysicalId[i]
+      const prev = bestByPhys.get(pid)
+      if (prev === undefined || ctsPackStore.isBetterSinkRepresentative(i, prev)) {
+        bestByPhys.set(pid, i)
+      }
     }
+    const idxs = Array.from(bestByPhys.values())
     idxs.sort((a, b) => {
       const oa = (s.flags[a] & CTS_SINK_FLAG_OUT_OF_BOUND) ? 1 : 0
       const ob = (s.flags[b] & CTS_SINK_FLAG_OUT_OF_BOUND) ? 1 : 0
@@ -921,14 +946,17 @@ export function FloorplanInspector({
 
                 <div className="fp-cts-stat-grid">
                   <div><span>Clocks</span><strong>{ctsPackStore.index.totals.clock_count}</strong></div>
-                  <div><span>Sinks</span><strong>{ctsPackStore.index.totals.sink_count.toLocaleString()}</strong></div>
+                  <div title={ctsPackStore.duplicateSinkCount > 0 ? `고유 Sink Pin 수 (중복 ${ctsPackStore.duplicateSinkCount.toLocaleString()}건 제외)` : '고유 Sink Pin 수'}>
+                    <span>Sinks</span>
+                    <strong>{ctsPackStore.uniqueSinkCount.toLocaleString()}</strong>
+                  </div>
                   <div><span>Clock Cells</span><strong>{ctsPackStore.index.totals.node_count.toLocaleString()}</strong></div>
                   <div><span>배선 선분</span><strong>{ctsPackStore.index.totals.route_seg_count.toLocaleString()}</strong></div>
                   <div><span>Max Depth</span><strong>L{ctsPackStore.index.totals.max_depth}</strong></div>
                   <div>
                     <span>Bound 이탈</span>
-                    <strong className={ctsPackStore.index.totals.out_of_bound_sinks > 0 ? 'is-danger' : ''}>
-                      {ctsPackStore.index.totals.out_of_bound_sinks}
+                    <strong className={ctsPackStore.uniqueOobSinkCount > 0 ? 'is-danger' : ''}>
+                      {ctsPackStore.uniqueOobSinkCount}
                     </strong>
                   </div>
                 </div>
@@ -996,12 +1024,13 @@ export function FloorplanInspector({
                     type="button"
                     className={`fp-cts-tree-row is-all${ctsView.clockId === null ? ' is-active' : ''}`}
                     onClick={() => onCtsViewChange({ ...ctsView, enabled: true, clockId: null, selectedNodeId: null, selectedSinkIdx: null, latencyRangePs: null, skewRangePs: null })}
+                    title={ctsPackStore.duplicateSinkCount > 0 ? `전체 고유 Sink Pin (중복 ${ctsPackStore.duplicateSinkCount.toLocaleString()}건 제외)` : '전체 고유 Sink Pin'}
                   >
                     <span className="fp-cts-tree-row-left">
                       <strong>전체 Clock ({ctsPackStore.index.clocks.length})</strong>
                     </span>
                     <span className="fp-cts-tree-metrics">
-                      {ctsPackStore.index.totals.sink_count.toLocaleString()} sinks
+                      {ctsPackStore.uniqueSinkCount.toLocaleString()} sinks
                     </span>
                   </button>
                   {ctsVisibleClockTree.map(row => {
@@ -1012,9 +1041,10 @@ export function FloorplanInspector({
                     const isSel = ctsView.clockId === ck.id
                     const inFam = ctsActiveClockIds !== null && ctsActiveClockIds.has(ck.id) && !isSel
                     const isExp = Boolean(ctsExpandedClocks[ck.id])
-                    const sinksNum = row.hasKids && fam ? fam.familySinks : ck.sink_count
+                    const directNum = fam ? fam.directSinks : ck.sink_count
+                    const sinksNum = row.hasKids && fam ? fam.familySinks : directNum
                     const skewVal = row.hasKids && fam ? fam.globalSkew : ck.global_skew_ps
-                    const oobVal = row.hasKids && fam ? fam.familyOob : ck.out_of_bound_sinks
+                    const oobVal = row.hasKids && fam ? fam.familyOob : (fam ? fam.directOob : ck.out_of_bound_sinks)
                     return (
                       <div
                         key={ck.id}
@@ -1032,8 +1062,8 @@ export function FloorplanInspector({
                           skewRangePs: null,
                         })}
                         title={row.hasKids && fam
-                          ? `${ck.name} · 직접 ${ck.sink_count} / 하위 ${fam.descendantCount}개 포함 ${fam.familySinks.toLocaleString()} sinks · L${fam.minDepth}~L${fam.maxDepth}`
-                          : `${ck.name} · ${ck.sink_count.toLocaleString()} sinks · L${ck.min_depth}~L${ck.max_depth}`}
+                          ? `${ck.name} · 직접 ${directNum.toLocaleString()} / 하위 ${fam.descendantCount}개 포함 고유 ${fam.familySinks.toLocaleString()} sinks · L${fam.minDepth}~L${fam.maxDepth}`
+                          : `${ck.name} · 고유 ${directNum.toLocaleString()} sinks · L${ck.min_depth}~L${ck.max_depth}`}
                       >
                         <span className="fp-cts-tree-row-left">
                           {row.hasKids ? (

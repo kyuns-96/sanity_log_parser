@@ -4820,7 +4820,7 @@ export function FloorplanCanvas({
                   onClick={() => onToggleCtsDock('sinks')}
                 >
                   Sink Pins
-                  <span className="fp-menu-count">{ctsPackStore.index.totals.sink_count.toLocaleString()}</span>
+                  <span className="fp-menu-count">{ctsPackStore.uniqueSinkCount.toLocaleString()}</span>
                 </button>
                 <button
                   type="button"

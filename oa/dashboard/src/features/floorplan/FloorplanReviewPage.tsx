@@ -3175,7 +3175,7 @@ export default function FloorplanReviewPage() {
           onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
           onCaptureAllChecklistViews={handleCaptureAllChecklistViews}
           activeInstancesSummary={activeInstancesSummary}
-          ctsClocksSummary={ctsPackStore?.index.clocks || []}
+          ctsClocksSummary={ctsPackStore ? ctsPackStore.getOrderedClockSummaries() : []}
           siblingSteps={detail.sibling_steps || []}
           canWrite={canWrite}
           onSaveTargetConfig={async (scope, spaceKey, urlOrId) => {

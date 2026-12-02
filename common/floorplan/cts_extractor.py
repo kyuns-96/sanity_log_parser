@@ -761,6 +761,7 @@ def extract_cts_from_def(
     next_node_id = 1
     visited_nets: set[int] = set()
     inst_to_node_id: dict[tuple[str, str], int] = {}
+    seen_clk_sink_pins: set[tuple[str, str, str]] = set()
 
     for clk_name, r_net_idx in root_nets:
         drv_name, is_port = net_driver[r_net_idx]
@@ -819,6 +820,11 @@ def extract_cts_from_def(
                     for dn in downstream:
                         queue.append((dn, nid, min(255, cur_depth + 1)))
                 else:
+                    resolved_pin = pin if pin.upper() in _CLK_IN_PINS or is_macro else "CLK"
+                    sink_dedup_key = (clk_name, inst, resolved_pin.upper())
+                    if sink_dedup_key in seen_clk_sink_pins:
+                        continue
+                    seen_clk_sink_pins.add(sink_dedup_key)
                     data.sinks.append(RawCtsSink(
                         parent_node_id=parent_nid,
                         clock=clk_name,
@@ -828,7 +834,7 @@ def extract_cts_from_def(
                         is_macro=is_macro,
                         is_latch=bool(re.search(r"latch|dlh|dll", master, re.IGNORECASE)),
                         macro_inst=inst if is_macro else "",
-                        pin_name=pin if pin.upper() in _CLK_IN_PINS or is_macro else "CLK",
+                        pin_name=resolved_pin,
                         inst_hint=inst,
                     ))
 
@@ -1032,46 +1038,205 @@ def build_cts_pack_from_raw(
             wire_widths.append(rw)
         return width_map[rw]
 
-    # 3. Compute per-clock latency medians so sink skew_ps is populated even if dump only gave arrival_ps
-    clk_arrivals: dict[int, list[float]] = {}
+    # 2b. Resolve cycle-safe Root Master -> Generated -> Generated clock hierarchy BEFORE sink deduplication
+    node_clk_by_id: dict[int, int] = {}
+    for nd in raw.nodes:
+        node_clk_by_id[nd.node_id] = clock_id_map[nd.clock]
+
+    inferred_parent_cid: dict[int, int] = {}
+    for nd in raw.nodes:
+        cid = clock_id_map[nd.clock]
+        if cid in inferred_parent_cid:
+            continue
+        if nd.parent_id >= 0 and nd.parent_id in node_clk_by_id:
+            p_cid = node_clk_by_id[nd.parent_id]
+            if p_cid != cid:
+                inferred_parent_cid[cid] = p_cid
+
+    parent_cid_by_cid: dict[int, int | None] = {}
+    is_gen_by_cid: dict[int, bool] = {}
+    gen_rule_by_cid: dict[int, str] = {}
+    period_by_cid: dict[int, float | None] = {}
+    for cid, cname in enumerate(clock_names):
+        meta = raw.clock_meta.get(cname)
+        p_cid: int | None = None
+        if meta and meta.parent_clock and meta.parent_clock in clock_id_map and clock_id_map[meta.parent_clock] != cid:
+            p_cid = clock_id_map[meta.parent_clock]
+        elif cid in inferred_parent_cid:
+            p_cid = inferred_parent_cid[cid]
+        parent_cid_by_cid[cid] = p_cid
+        is_gen_by_cid[cid] = bool((meta and meta.is_generated) or p_cid is not None)
+        gen_rule_by_cid[cid] = meta.gen_rule if meta else ""
+        period_by_cid[cid] = meta.period_ns if meta else None
+
+    # Break any defensive cycle in parent_cid_by_cid and precompute strict ancestor sets
+    for cid in range(len(clock_names)):
+        seen_c: set[int] = {cid}
+        cur_c = parent_cid_by_cid.get(cid)
+        while cur_c is not None:
+            if cur_c in seen_c:
+                parent_cid_by_cid[cid] = None
+                break
+            seen_c.add(cur_c)
+            cur_c = parent_cid_by_cid.get(cur_c)
+
+    ancestors_by_cid: dict[int, set[int]] = {}
+    for cid in range(len(clock_names)):
+        anc: set[int] = set()
+        cur_c = parent_cid_by_cid.get(cid)
+        while cur_c is not None and cur_c not in anc and cur_c != cid:
+            anc.add(cur_c)
+            cur_c = parent_cid_by_cid.get(cur_c)
+        ancestors_by_cid[cid] = anc
+
+    def _resolve_master_cid(cid: int) -> int | None:
+        cur = parent_cid_by_cid.get(cid)
+        if cur is None:
+            return None
+        seen = {cid}
+        top = cur
+        while cur is not None and cur not in seen:
+            seen.add(cur)
+            top = cur
+            cur = parent_cid_by_cid.get(cur)
+        return top
+
+    # 2c. Deduplicate physical sink pins:
+    #   (a) Within the same clock: merge duplicate rows of the exact same physical pin.
+    #   (b) Across ancestor -> descendant clocks: drop redundant ancestor rows when a descendant
+    #       clock in the same hierarchy owns that physical sink pin.
+    def _sink_physical_key(sk: RawCtsSink, qx: int, qy: int) -> tuple[Any, ...]:
+        pin_up = (sk.pin_name or "CLK").strip().upper() or "CLK"
+        if sk.is_macro and sk.macro_inst.strip():
+            return ("M", sk.macro_inst.strip(), pin_up)
+        if sk.inst_hint.strip():
+            return ("I", sk.inst_hint.strip(), pin_up)
+        return ("XY", qx, qy, int(bool(sk.is_macro)), int(bool(sk.is_latch)), pin_up)
+
+    def _merge_duplicate_sink(prev: RawCtsSink, cand: RawCtsSink) -> RawCtsSink:
+        arr = prev.arrival_ps
+        if cand.arrival_ps is not None and (arr is None or cand.arrival_ps > arr):
+            arr = cand.arrival_ps
+        skew = prev.skew_ps
+        if cand.skew_ps is not None and (skew is None or abs(cand.skew_ps) > abs(skew)):
+            skew = cand.skew_ps
+        slew = prev.slew_ps
+        if cand.slew_ps is not None and (slew is None or cand.slew_ps > slew):
+            slew = cand.slew_ps
+        return RawCtsSink(
+            parent_node_id=prev.parent_node_id if prev.parent_node_id >= 0 else cand.parent_node_id,
+            clock=prev.clock,
+            x=prev.x,
+            y=prev.y,
+            depth=max(prev.depth, cand.depth),
+            skew_group=prev.skew_group or cand.skew_group,
+            arrival_ps=arr,
+            skew_ps=skew,
+            slew_ps=slew,
+            is_macro=bool(prev.is_macro or cand.is_macro),
+            is_latch=bool(prev.is_latch or cand.is_latch),
+            macro_inst=prev.macro_inst or cand.macro_inst,
+            pin_name=prev.pin_name if prev.pin_name and prev.pin_name != "CLK" else (cand.pin_name or prev.pin_name or "CLK"),
+            bound=prev.bound or cand.bound,
+            expected_bound=prev.expected_bound or cand.expected_bound,
+            inst_hint=prev.inst_hint or cand.inst_hint,
+            out_of_bound=bool(prev.out_of_bound or cand.out_of_bound),
+            slew_violation=bool(prev.slew_violation or cand.slew_violation),
+        )
+
+    per_clk_sink_map: dict[tuple[int, tuple[Any, ...]], tuple[int, int, RawCtsSink]] = {}
+    pkeys_clocks: dict[tuple[Any, ...], set[int]] = {}
     for sk in raw.sinks:
         cid = _get_clock_id(sk.clock)
+        qx = quantize_coord_u16(sk.x, x0_die, x1_die)
+        qy = quantize_coord_u16(sk.y, y0_die, y1_die)
+        pkey = _sink_physical_key(sk, qx, qy)
+        ck_key = (cid, pkey)
+        prev_entry = per_clk_sink_map.get(ck_key)
+        if prev_entry is None:
+            per_clk_sink_map[ck_key] = (qx, qy, sk)
+            pkeys_clocks.setdefault(pkey, set()).add(cid)
+        else:
+            per_clk_sink_map[ck_key] = (prev_entry[0], prev_entry[1], _merge_duplicate_sink(prev_entry[2], sk))
+
+    phys_key_to_id: dict[tuple[Any, ...], int] = {}
+    deduped_sinks: list[tuple[int, int, int, int, RawCtsSink]] = []  # (cid, pid, qx, qy, sk)
+    for (cid, pkey), (qx, qy, sk) in per_clk_sink_map.items():
+        owners = pkeys_clocks[pkey]
+        if len(owners) > 1 and any(cid in ancestors_by_cid[other_cid] for other_cid in owners if other_cid != cid):
+            continue
+        pid = phys_key_to_id.get(pkey)
+        if pid is None:
+            pid = len(phys_key_to_id)
+            phys_key_to_id[pkey] = pid
+        deduped_sinks.append((cid, pid, qx, qy, sk))
+
+    # 3. Compute per-clock latency medians so sink skew_ps is populated even if dump only gave arrival_ps
+    clk_arrivals: dict[int, list[float]] = {}
+    for cid, _pid, _qx, _qy, sk in deduped_sinks:
         if sk.arrival_ps is not None:
             clk_arrivals.setdefault(cid, []).append(sk.arrival_ps)
     clk_median: dict[int, float] = {cid: statistics.median(vals) for cid, vals in clk_arrivals.items() if vals}
     clk_gskew: dict[int, float] = {cid: (max(vals) - min(vals)) for cid, vals in clk_arrivals.items() if vals}
 
-    # Count downstream sinks per clock node (bottom-up accumulation)
-    direct_sinks_per_node: dict[int, int] = {}
-    for sk in raw.sinks:
-        if sk.parent_node_id >= 0:
-            direct_sinks_per_node[sk.parent_node_id] = direct_sinks_per_node.get(sk.parent_node_id, 0) + 1
+    # Count downstream unique physical sinks per clock node (bottom-up accumulation)
     children_map: dict[int, list[int]] = {}
     for nd in raw.nodes:
         if nd.parent_id >= 0:
             children_map.setdefault(nd.parent_id, []).append(nd.node_id)
 
+    has_cross_clock_shared_sinks = len(deduped_sinks) > len(phys_key_to_id)
     subtree_sinks_cache: dict[int, int] = {}
 
-    def _count_subtree_sinks(nid: int, visiting: set[int]) -> int:
-        if nid in subtree_sinks_cache:
-            return subtree_sinks_cache[nid]
-        if nid in visiting:
-            return 0
-        visiting.add(nid)
-        tot = direct_sinks_per_node.get(nid, 0)
-        for ch in children_map.get(nid, []):
-            tot += _count_subtree_sinks(ch, visiting)
-        visiting.remove(nid)
-        subtree_sinks_cache[nid] = tot
-        return tot
+    if not has_cross_clock_shared_sinks:
+        direct_sinks_per_node: dict[int, int] = {}
+        for _cid, _pid, _qx, _qy, sk in deduped_sinks:
+            if sk.parent_node_id >= 0:
+                direct_sinks_per_node[sk.parent_node_id] = direct_sinks_per_node.get(sk.parent_node_id, 0) + 1
 
-    for nd in raw.nodes:
-        _count_subtree_sinks(nd.node_id, set())
+        def _count_subtree_sinks(nid: int, visiting: set[int]) -> int:
+            if nid in subtree_sinks_cache:
+                return subtree_sinks_cache[nid]
+            if nid in visiting:
+                return 0
+            visiting.add(nid)
+            tot = direct_sinks_per_node.get(nid, 0)
+            for ch in children_map.get(nid, []):
+                tot += _count_subtree_sinks(ch, visiting)
+            visiting.remove(nid)
+            subtree_sinks_cache[nid] = tot
+            return tot
+
+        for nd in raw.nodes:
+            _count_subtree_sinks(nd.node_id, set())
+    else:
+        direct_pids_per_node: dict[int, set[int]] = {}
+        for _cid, pid, _qx, _qy, sk in deduped_sinks:
+            if sk.parent_node_id >= 0:
+                direct_pids_per_node.setdefault(sk.parent_node_id, set()).add(pid)
+        subtree_pids_cache: dict[int, set[int]] = {}
+
+        def _collect_subtree_pids(nid: int, visiting: set[int]) -> set[int]:
+            cached = subtree_pids_cache.get(nid)
+            if cached is not None:
+                return cached
+            if nid in visiting:
+                return set()
+            visiting.add(nid)
+            acc = set(direct_pids_per_node.get(nid, ()))
+            for ch in children_map.get(nid, []):
+                acc.update(_collect_subtree_pids(ch, visiting))
+            visiting.remove(nid)
+            subtree_pids_cache[nid] = acc
+            subtree_sinks_cache[nid] = len(acc)
+            return acc
+
+        for nd in raw.nodes:
+            _collect_subtree_pids(nd.node_id, set())
 
     # 4. Quantize & pack nodes, sinks, routes + collect per-clock & per-bound aggregates
-    bound_sink_cnt = [0] * len(bound_list)
-    bound_viol_cnt = [0] * len(bound_list)
+    bound_seen_pids: list[set[int]] = [set() for _ in bound_list]
+    bound_seen_viol_pids: list[set[int]] = [set() for _ in bound_list]
     bound_cell_cnt = [0] * len(bound_list)
 
     clk_cell_cnt = [0] * len(clock_names)
@@ -1131,19 +1296,23 @@ def build_cts_pack_from_raw(
 
     sink_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int]] = []
     macro_sinks: list[CtsMacroSink] = []
-    for sk in raw.sinks:
-        cid = _get_clock_id(sk.clock)
+    unique_pids: set[int] = set()
+    unique_macro_pids: set[int] = set()
+    unique_oob_pids: set[int] = set()
+    for cid, pid, qx, qy, sk in deduped_sinks:
+        unique_pids.add(pid)
         sgid = _get_sg_id(sk.skew_group)
         if sk.skew_group:
             clk_sgs[cid].add(sk.skew_group)
         bid, oob_calc = _resolve_bound(sk.x, sk.y, sk.bound, sk.expected_bound, sk.inst_hint)
         oob = bool(sk.out_of_bound or oob_calc)
         if bid != CTS_NO_BOUND:
-            bound_sink_cnt[bid] += 1
+            bound_seen_pids[bid].add(pid)
             if oob:
-                bound_viol_cnt[bid] += 1
+                bound_seen_viol_pids[bid].add(pid)
         if oob:
             clk_oob_cnt[cid] += 1
+            unique_oob_pids.add(pid)
 
         arr_ps = sk.arrival_ps
         skew_ps = sk.skew_ps
@@ -1181,8 +1350,8 @@ def build_cts_pack_from_raw(
             arr_q,
             cid,
             sgid,
-            quantize_coord_u16(sk.x, x0_die, x1_die),
-            quantize_coord_u16(sk.y, y0_die, y1_die),
+            qx,
+            qy,
             skew_q,
             slew_q,
             bid,
@@ -1191,6 +1360,7 @@ def build_cts_pack_from_raw(
         ))
         if sk.is_macro and sk.macro_inst:
             clk_macro_cnt[cid] += 1
+            unique_macro_pids.add(pid)
             if len(macro_sinks) < 4000:
                 macro_sinks.append(CtsMacroSink(
                     macro_inst=sk.macro_inst[:512],
@@ -1238,49 +1408,7 @@ def build_cts_pack_from_raw(
                 flags,
             ))
 
-    # 5. Resolve Root Master -> Generated -> Generated clock hierarchy (explicit metadata + node-parent fallback)
-    node_clk_by_id: dict[int, int] = {}
-    for nd in raw.nodes:
-        node_clk_by_id[nd.node_id] = clock_id_map[nd.clock]
-
-    inferred_parent_cid: dict[int, int] = {}
-    for nd in raw.nodes:
-        cid = clock_id_map[nd.clock]
-        if cid in inferred_parent_cid:
-            continue
-        if nd.parent_id >= 0 and nd.parent_id in node_clk_by_id:
-            p_cid = node_clk_by_id[nd.parent_id]
-            if p_cid != cid:
-                inferred_parent_cid[cid] = p_cid
-
-    parent_cid_by_cid: dict[int, int | None] = {}
-    is_gen_by_cid: dict[int, bool] = {}
-    gen_rule_by_cid: dict[int, str] = {}
-    period_by_cid: dict[int, float | None] = {}
-    for cid, cname in enumerate(clock_names):
-        meta = raw.clock_meta.get(cname)
-        p_cid: int | None = None
-        if meta and meta.parent_clock and meta.parent_clock in clock_id_map and clock_id_map[meta.parent_clock] != cid:
-            p_cid = clock_id_map[meta.parent_clock]
-        elif cid in inferred_parent_cid:
-            p_cid = inferred_parent_cid[cid]
-        parent_cid_by_cid[cid] = p_cid
-        is_gen_by_cid[cid] = bool((meta and meta.is_generated) or p_cid is not None)
-        gen_rule_by_cid[cid] = meta.gen_rule if meta else ""
-        period_by_cid[cid] = meta.period_ns if meta else None
-
-    def _resolve_master_cid(cid: int) -> int | None:
-        cur = parent_cid_by_cid.get(cid)
-        if cur is None:
-            return None
-        seen = {cid}
-        top = cur
-        while cur is not None and cur not in seen:
-            seen.add(cur)
-            top = cur
-            cur = parent_cid_by_cid.get(cur)
-        return top
-
+    # 5. Build clock & bound summaries (using deduplicated unique sink counts)
     clocks_summary: list[CtsClockSummary] = []
     for cid, cname in enumerate(clock_names):
         rpin, rx, ry = clk_root_xy[cid]
@@ -1332,8 +1460,8 @@ def build_cts_pack_from_raw(
             bound_type=b.bound_type,
             polygons=b.polygons,
             member_patterns=b.member_patterns[:64],
-            sink_count=bound_sink_cnt[bid],
-            violation_sink_count=bound_viol_cnt[bid],
+            sink_count=len(bound_seen_pids[bid]),
+            violation_sink_count=len(bound_seen_viol_pids[bid]),
             clock_cell_count=bound_cell_cnt[bid],
         )
         for bid, b in enumerate(bound_list)
@@ -1356,6 +1484,9 @@ def build_cts_pack_from_raw(
         node_rows=node_rows,
         sink_rows=sink_rows,
         route_rows=route_rows,
+        unique_sink_count=len(unique_pids),
+        unique_macro_sink_count=len(unique_macro_pids),
+        unique_oob_sinks=len(unique_oob_pids),
     )
 
 

@@ -339,6 +339,7 @@ export interface CtsPathStage {
 export interface CtsClockFamilyTotals {
   clockId: number
   directSinks: number
+  directOob: number
   familySinks: number
   directCells: number
   familyCells: number
@@ -369,6 +370,11 @@ export class CtsPackStore {
   readonly rootClockIds: number[]
   readonly clockDepthById: Map<number, number>
   readonly clockFamilyTotalsById: Map<number, CtsClockFamilyTotals>
+  readonly sinkPhysicalId: Int32Array
+  readonly uniqueSinkCount: number
+  readonly duplicateSinkCount: number
+  readonly uniqueOobSinkCount: number
+  readonly orderedClockIds: number[]
 
   constructor(index: CtsPackIndex, nodes: DecodedCtsNodes, sinks: DecodedCtsSinks, routes: DecodedCtsRoutes) {
     this.index = index
@@ -458,51 +464,7 @@ export class CtsPackStore {
     }
     for (const rid of this.rootClockIds) assignDepth(rid, 0)
 
-    // Precompute rolled-up family totals per clock (for clean collapsed Master/Generated rows)
-    for (const ck of index.clocks) {
-      const fam = this.collectClockFamilyIds(ck.id)
-      let famSinks = 0
-      let famCells = 0
-      let famOob = 0
-      let minD = 255
-      let maxD = 0
-      let minL = Infinity
-      let maxL = -Infinity
-      let maxSl = 0
-      for (const id of fam) {
-        const c = this.clockById.get(id)
-        if (!c) continue
-        famSinks += c.sink_count
-        famCells += c.cell_count
-        famOob += c.out_of_bound_sinks
-        if (c.sink_count > 0) {
-          if (c.min_depth < minD) minD = c.min_depth
-          if (c.max_depth > maxD) maxD = c.max_depth
-        }
-        if (c.min_latency_ps !== null && c.min_latency_ps < minL) minL = c.min_latency_ps
-        if (c.max_latency_ps !== null && c.max_latency_ps > maxL) maxL = c.max_latency_ps
-        if (c.max_slew_ps !== null && c.max_slew_ps > maxSl) maxSl = c.max_slew_ps
-      }
-      const finMinL = Number.isFinite(minL) ? Number(minL.toFixed(1)) : null
-      const finMaxL = Number.isFinite(maxL) ? Number(maxL.toFixed(1)) : null
-      this.clockFamilyTotalsById.set(ck.id, {
-        clockId: ck.id,
-        directSinks: ck.sink_count,
-        familySinks: famSinks,
-        directCells: ck.cell_count,
-        familyCells: famCells,
-        familyOob: famOob,
-        descendantCount: Math.max(0, fam.size - 1),
-        minDepth: minD === 255 ? ck.min_depth : minD,
-        maxDepth: maxD,
-        minLat: finMinL,
-        maxLat: finMaxL,
-        globalSkew: finMinL !== null && finMaxL !== null ? Number((finMaxL - finMinL).toFixed(1)) : ck.global_skew_ps,
-        maxSlew: maxSl > 0 ? Number(maxSl.toFixed(1)) : ck.max_slew_ps,
-      })
-    }
-
-    // Match indexed Hard Macro CLK pin entries to their corresponding SoA sink indices
+    // Match indexed Hard Macro CLK pin entries to their corresponding SoA sink indices BEFORE physical dedupe
     if (index.macro_sinks.length > 0 && sinks.count > 0) {
       const usedMacro = new Uint8Array(index.macro_sinks.length)
       for (let i = 0; i < sinks.count; i++) {
@@ -528,6 +490,233 @@ export class CtsPackStore {
         }
       }
     }
+
+    // Assign dense physical sink pin IDs so duplicate sink pins (same-clock, ancestor/descendant,
+    // or muxed multi-clock) are NEVER double-counted in totals, hierarchy roll-ups, or tables.
+    this.sinkPhysicalId = new Int32Array(sinks.count)
+    const [dx0, dy0, dx1, dy1] = index.die_bbox_um
+    const spanX = Math.max(1e-6, dx1 - dx0)
+    const spanY = Math.max(1e-6, dy1 - dy0)
+    const macroKeyToPid = new Map<string, number>()
+    const coordKeyToPid = new Map<number, number>()
+    const sinkIndicesByClockId = new Map<number, number[]>()
+    let nextPhysId = 0
+
+    for (let i = 0; i < sinks.count; i++) {
+      const cid = sinks.clockId[i]
+      let clist = sinkIndicesByClockId.get(cid)
+      if (!clist) {
+        clist = []
+        sinkIndicesByClockId.set(cid, clist)
+      }
+      clist.push(i)
+
+      const ms = this.macroSinkBySinkIdx.get(i)
+      let pid: number | undefined
+      if (ms) {
+        const mkey = `${ms.macro_inst}\0${(ms.pin_name || 'CLK').toUpperCase()}`
+        pid = macroKeyToPid.get(mkey)
+        if (pid === undefined) {
+          pid = nextPhysId++
+          macroKeyToPid.set(mkey, pid)
+        }
+      } else {
+        const qx = Math.max(0, Math.min(65535, Math.round(((sinks.xUm[i] - dx0) / spanX) * 65535)))
+        const qy = Math.max(0, Math.min(65535, Math.round(((sinks.yUm[i] - dy0) / spanY) * 65535)))
+        const kindBits = (sinks.flags[i] & CTS_SINK_FLAG_MACRO_CLK ? 2 : 0) | (sinks.flags[i] & CTS_SINK_FLAG_LATCH ? 1 : 0)
+        // 34-bit safe integer key (<= 2^53 - 1): zero string allocations for 500K+ std-cell sinks
+        const ckey = ((kindBits * 65536) + qx) * 65536 + qy
+        pid = coordKeyToPid.get(ckey)
+        if (pid === undefined) {
+          pid = nextPhysId++
+          coordKeyToPid.set(ckey, pid)
+        }
+      }
+      this.sinkPhysicalId[i] = pid
+    }
+
+    if (sinks.count > 0) {
+      this.uniqueSinkCount = nextPhysId
+      this.duplicateSinkCount = Math.max(0, sinks.count - nextPhysId)
+      const oobSeen = new Uint8Array(nextPhysId)
+      let oobTotal = 0
+      for (let i = 0; i < sinks.count; i++) {
+        if ((sinks.flags[i] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0) {
+          const pid = this.sinkPhysicalId[i]
+          if (!oobSeen[pid]) {
+            oobSeen[pid] = 1
+            oobTotal++
+          }
+        }
+      }
+      this.uniqueOobSinkCount = oobTotal
+    } else {
+      this.uniqueSinkCount = index.totals.sink_count
+      this.duplicateSinkCount = 0
+      this.uniqueOobSinkCount = index.totals.out_of_bound_sinks
+    }
+
+    // Precompute deduplicated per-clock & rolled-up family totals (zero double-counting across M -> G -> G)
+    const seenStamp = new Int32Array(Math.max(1, nextPhysId))
+    const seenOobStamp = new Int32Array(Math.max(1, nextPhysId))
+    let stamp = 0
+
+    for (const ck of index.clocks) {
+      const fam = this.collectClockFamilyIds(ck.id)
+      let directSinks = ck.sink_count
+      let directOob = ck.out_of_bound_sinks
+      let famSinks = 0
+      let famCells = 0
+      let famOob = 0
+      let minD = 255
+      let maxD = 0
+      let minL = Infinity
+      let maxL = -Infinity
+      let maxSl = 0
+
+      if (sinks.count > 0) {
+        const directList = sinkIndicesByClockId.get(ck.id)
+        if (directList && directList.length > 0) {
+          stamp++
+          let dCnt = 0
+          let dOob = 0
+          for (let k = 0; k < directList.length; k++) {
+            const si = directList[k]
+            const pid = this.sinkPhysicalId[si]
+            if (seenStamp[pid] !== stamp) {
+              seenStamp[pid] = stamp
+              dCnt++
+            }
+            if ((sinks.flags[si] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0 && seenOobStamp[pid] !== stamp) {
+              seenOobStamp[pid] = stamp
+              dOob++
+            }
+          }
+          directSinks = dCnt
+          directOob = dOob
+        } else {
+          directSinks = 0
+          directOob = 0
+        }
+
+        stamp++
+        for (const id of fam) {
+          const list = sinkIndicesByClockId.get(id)
+          if (!list) continue
+          for (let k = 0; k < list.length; k++) {
+            const si = list[k]
+            const pid = this.sinkPhysicalId[si]
+            if (seenStamp[pid] !== stamp) {
+              seenStamp[pid] = stamp
+              famSinks++
+            }
+            if ((sinks.flags[si] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0 && seenOobStamp[pid] !== stamp) {
+              seenOobStamp[pid] = stamp
+              famOob++
+            }
+          }
+        }
+      }
+
+      for (const id of fam) {
+        const c = this.clockById.get(id)
+        if (!c) continue
+        if (sinks.count === 0) {
+          famSinks += c.sink_count
+          famOob += c.out_of_bound_sinks
+        }
+        famCells += c.cell_count
+        if (c.sink_count > 0) {
+          if (c.min_depth < minD) minD = c.min_depth
+          if (c.max_depth > maxD) maxD = c.max_depth
+        }
+        if (c.min_latency_ps !== null && c.min_latency_ps < minL) minL = c.min_latency_ps
+        if (c.max_latency_ps !== null && c.max_latency_ps > maxL) maxL = c.max_latency_ps
+        if (c.max_slew_ps !== null && c.max_slew_ps > maxSl) maxSl = c.max_slew_ps
+      }
+      const finMinL = Number.isFinite(minL) ? Number(minL.toFixed(1)) : null
+      const finMaxL = Number.isFinite(maxL) ? Number(maxL.toFixed(1)) : null
+      this.clockFamilyTotalsById.set(ck.id, {
+        clockId: ck.id,
+        directSinks,
+        directOob,
+        familySinks: famSinks,
+        directCells: ck.cell_count,
+        familyCells: famCells,
+        familyOob: famOob,
+        descendantCount: Math.max(0, fam.size - 1),
+        minDepth: minD === 255 ? ck.min_depth : minD,
+        maxDepth: maxD,
+        minLat: finMinL,
+        maxLat: finMaxL,
+        globalSkew: finMinL !== null && finMaxL !== null ? Number((finMaxL - finMinL).toFixed(1)) : ck.global_skew_ps,
+        maxSlew: maxSl > 0 ? Number(maxSl.toFixed(1)) : ck.max_slew_ps,
+      })
+    }
+
+    // Sort clock hierarchy siblings (roots and each parent's children) descending by unique sink count
+    const compareClocksBySinksDesc = (aId: number, bId: number): number => {
+      const fa = this.clockFamilyTotalsById.get(aId)
+      const fb = this.clockFamilyTotalsById.get(bId)
+      const sa = fa ? fa.familySinks : (this.clockById.get(aId)?.sink_count ?? 0)
+      const sb = fb ? fb.familySinks : (this.clockById.get(bId)?.sink_count ?? 0)
+      if (sb !== sa) return sb - sa
+      const da = fa ? fa.directSinks : (this.clockById.get(aId)?.sink_count ?? 0)
+      const db = fb ? fb.directSinks : (this.clockById.get(bId)?.sink_count ?? 0)
+      if (db !== da) return db - da
+      return (this.clockNameById.get(aId) || '').localeCompare(this.clockNameById.get(bId) || '')
+    }
+    this.rootClockIds.sort(compareClocksBySinksDesc)
+    for (const kids of this.childClockIdsById.values()) {
+      kids.sort(compareClocksBySinksDesc)
+    }
+
+    const ordered: number[] = []
+    const visitedOrder = new Set<number>()
+    const walkOrder = (cid: number) => {
+      if (visitedOrder.has(cid)) return
+      visitedOrder.add(cid)
+      ordered.push(cid)
+      for (const ch of this.childClockIdsById.get(cid) || []) walkOrder(ch)
+    }
+    for (const rid of this.rootClockIds) walkOrder(rid)
+    const remainingIds = index.clocks.map(c => c.id).filter(id => !visitedOrder.has(id)).sort(compareClocksBySinksDesc)
+    for (const id of remainingIds) walkOrder(id)
+    this.orderedClockIds = ordered
+  }
+
+  isBetterSinkRepresentative(candIdx: number, prevIdx: number): boolean {
+    const s = this.sinks
+    const dCand = this.clockDepthById.get(s.clockId[candIdx]) ?? 0
+    const dPrev = this.clockDepthById.get(s.clockId[prevIdx]) ?? 0
+    if (dCand !== dPrev) return dCand > dPrev
+    const oobCand = (s.flags[candIdx] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0 ? 1 : 0
+    const oobPrev = (s.flags[prevIdx] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0 ? 1 : 0
+    if (oobCand !== oobPrev) return oobCand > oobPrev
+    const aCand = s.arrivalPs[candIdx]
+    const aPrev = s.arrivalPs[prevIdx]
+    if (Number.isFinite(aCand) !== Number.isFinite(aPrev)) return Number.isFinite(aCand)
+    if (Number.isFinite(aCand) && aCand !== aPrev) return aCand > aPrev
+    return s.slewPs[candIdx] > s.slewPs[prevIdx]
+  }
+
+  getOrderedClockSummaries(): CtsClockSummary[] {
+    const out: CtsClockSummary[] = []
+    for (const cid of this.orderedClockIds) {
+      const ck = this.clockById.get(cid)
+      if (!ck) continue
+      const fam = this.clockFamilyTotalsById.get(cid)
+      out.push(
+        fam
+          ? {
+              ...ck,
+              sink_count: fam.descendantCount > 0 ? fam.familySinks : fam.directSinks,
+              out_of_bound_sinks: fam.descendantCount > 0 ? fam.familyOob : fam.directOob,
+            }
+          : ck,
+      )
+    }
+    return out
   }
 
   collectClockFamilyIds(clockId: number): Set<number> {
