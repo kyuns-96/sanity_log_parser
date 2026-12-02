@@ -8,7 +8,7 @@ import { FloorplanCanvas, type CanvasHandle, type CanvasLayerKey, type CanvasToo
 import { FloorplanInspector, type InspectorTab } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import { ChecklistReuseDialog, type ChecklistReuseApplyPayload } from './ChecklistReuseDialog'
-import { CtsAnalyzerDock, type CtsDockTab } from './CtsAnalyzerDock'
+import type { CtsPanelTab } from './CtsAnalyzerDock'
 import { StepProgressionPanel } from './StepProgressionPanel'
 import { DENSITY_MAP_META, normalizeDensityMapMode } from './densityMap'
 import {
@@ -71,8 +71,7 @@ interface ViewerTabRecord {
   customViewId?: string
   viewState?: ChecklistViewConfig
   inspectorTab: InspectorTab
-  ctsDockOpen: boolean
-  ctsDockTab: CtsDockTab
+  ctsPanelTab: CtsPanelTab
 }
 
 function createInitialWindowTab(inspectorTab: InspectorTab = 'layout'): ViewerTabRecord {
@@ -81,8 +80,7 @@ function createInitialWindowTab(inspectorTab: InspectorTab = 'layout'): ViewerTa
     kind: 'window',
     title: 'Window 1',
     inspectorTab: inspectorTab === 'review' ? 'layout' : inspectorTab,
-    ctsDockOpen: false,
-    ctsDockTab: 'sinks',
+    ctsPanelTab: 'overview',
   }
 }
 
@@ -264,8 +262,8 @@ export default function FloorplanReviewPage() {
   const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
   const [ctsView, setCtsView] = useState<CtsViewState>(() => ({ ...DEFAULT_CTS_VIEW_STATE }))
-  const [ctsDockOpen, setCtsDockOpen] = useState(false)
-  const [ctsDockTab, setCtsDockTab] = useState<CtsDockTab>('sinks')
+  const [ctsPanelTab, setCtsPanelTab] = useState<CtsPanelTab>('overview')
+  const [inspectorWidthOverride, setInspectorWidthOverride] = useState<'auto' | 'narrow' | 'wide'>('auto')
   const [ctsHoveredNodeId, setCtsHoveredNodeId] = useState<number | null>(null)
   const [ctsHoveredSinkIdx, setCtsHoveredSinkIdx] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
@@ -883,7 +881,8 @@ export default function FloorplanReviewPage() {
     const sc = detail?.scene
     const ctsSummary = detail?.cts_pack
     setCtsView({ ...DEFAULT_CTS_VIEW_STATE })
-    setCtsDockOpen(false)
+    setCtsPanelTab('overview')
+    setInspectorWidthOverride('auto')
     setCtsHoveredNodeId(null)
     if (!sc) {
       setCtsPackLoading(false)
@@ -1263,7 +1262,7 @@ export default function FloorplanReviewPage() {
     const nextCts = cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false }
     setCtsView(nextCts)
     if (!nextCts.enabled) {
-      setCtsDockOpen(false)
+      setInspectorWidthOverride('auto')
     }
     canvasHandleRef.current?.applyViewState({
       layers: cfg.layers as Record<CanvasLayerKey, boolean>,
@@ -1359,10 +1358,54 @@ export default function FloorplanReviewPage() {
     const turningOff = !next.enabled && ctsView.enabled
     setCtsView(next)
     if (turningOn) {
-      setCtsDockTab('sinks')
-      setCtsDockOpen(true)
+      const curTabs = viewerTabsRef.current
+      const curActiveId = activeViewerTabIdRef.current
+      const curTab = curTabs.find(t => t.id === curActiveId)
+      if (curTab?.kind === 'window' && inspectorTab !== 'cts') {
+        const nextTabs = curTabs.map(t => (t.id === curTab.id ? { ...t, inspectorTab: 'cts' as InspectorTab } : t))
+        commitViewerTabs(nextTabs, curTab.id)
+        setInspectorTab('cts')
+        setInspectorWidthOverride('auto')
+      }
     } else if (turningOff) {
-      setCtsDockOpen(false)
+      setInspectorWidthOverride('auto')
+    }
+  }
+
+  function handleCtsPanelTabChange(next: CtsPanelTab) {
+    setCtsPanelTab(next)
+    setInspectorWidthOverride('auto')
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const curTab = curTabs.find(t => t.id === curActiveId)
+    if (curTab && curTab.ctsPanelTab !== next) {
+      const nextTabs = curTabs.map(t => (t.id === curTab.id ? { ...t, ctsPanelTab: next } : t))
+      commitViewerTabs(nextTabs, curActiveId)
+    }
+  }
+
+  function openCtsPanelSubTab(target: 'sinks' | 'tree', opts?: { toggleToOverview?: boolean }) {
+    if (opts?.toggleToOverview && inspectorTab === 'cts' && ctsPanelTab === target) {
+      handleCtsPanelTabChange('overview')
+      return
+    }
+    setCtsPanelTab(target)
+    setInspectorWidthOverride('auto')
+    setInspectorTab('cts')
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const curTab = curTabs.find(t => t.id === curActiveId)
+    if (curTab) {
+      const nextTabs = curTabs.map(t =>
+        t.id === curTab.id
+          ? {
+              ...t,
+              ...(t.kind === 'window' ? { inspectorTab: 'cts' as InspectorTab } : {}),
+              ctsPanelTab: target,
+            }
+          : t,
+      )
+      commitViewerTabs(nextTabs, curActiveId)
     }
   }
 
@@ -1418,11 +1461,10 @@ export default function FloorplanReviewPage() {
         return {
           ...t,
           ...(opts?.skipWindowSnapshot ? {} : { viewState: buildCurrentViewConfig(t.id, t.title) }),
-          ctsDockOpen,
-          ctsDockTab,
+          ctsPanelTab,
         }
       }
-      return { ...t, ctsDockOpen, ctsDockTab }
+      return { ...t, ctsPanelTab }
     })
     return {
       tabs: nextTabs,
@@ -1433,13 +1475,14 @@ export default function FloorplanReviewPage() {
 
   function activateWindowTab(
     targetWin: ViewerTabRecord,
-    opts?: { overrideInspectorTab?: InspectorTab; overrideCtsEnabled?: boolean; overrideCtsDockOpen?: boolean },
+    opts?: { overrideInspectorTab?: InspectorTab; overrideCtsEnabled?: boolean; overrideCtsPanelTab?: CtsPanelTab },
   ) {
     lastWindowTabIdRef.current = targetWin.id
     setActiveChecklistView(null)
     setActiveCustomViewId(null)
     const nextInspTab: InspectorTab = opts?.overrideInspectorTab ?? (targetWin.inspectorTab === 'review' ? 'layout' : targetWin.inspectorTab)
     setInspectorTab(nextInspTab)
+    setInspectorWidthOverride('auto')
     const baseCfg = targetWin.viewState ?? buildDefaultHardMacroView()
     const effectiveCfg = opts?.overrideCtsEnabled !== undefined
       ? {
@@ -1448,12 +1491,7 @@ export default function FloorplanReviewPage() {
         }
       : baseCfg
     applyViewConfigToViewer(effectiveCfg)
-    if (effectiveCfg.cts?.enabled) {
-      setCtsDockTab(targetWin.ctsDockTab || 'sinks')
-      setCtsDockOpen(opts?.overrideCtsDockOpen !== undefined ? opts.overrideCtsDockOpen : Boolean(targetWin.ctsDockOpen))
-    } else {
-      setCtsDockOpen(false)
-    }
+    setCtsPanelTab(opts?.overrideCtsPanelTab ?? targetWin.ctsPanelTab ?? 'overview')
   }
 
   function activateViewerTabRecord(
@@ -1477,14 +1515,10 @@ export default function FloorplanReviewPage() {
         setActiveCustomViewId(null)
         setActiveChecklistView({ itemId: item.id, viewId: viewObj.id, itemNumber: itemIdx + 1, itemTitle: item.title })
         setInspectorTab('review')
+        setInspectorWidthOverride('auto')
         setWizardStep(itemIdx)
         applyViewConfigToViewer(viewObj)
-        if (viewObj.cts?.enabled) {
-          setCtsDockTab(targetTab.ctsDockTab || 'sinks')
-          setCtsDockOpen(Boolean(targetTab.ctsDockOpen))
-        } else {
-          setCtsDockOpen(false)
-        }
+        setCtsPanelTab(targetTab.ctsPanelTab || 'overview')
         return
       }
     }
@@ -1494,14 +1528,10 @@ export default function FloorplanReviewPage() {
         setActiveChecklistView(null)
         setActiveCustomViewId(viewObj.id)
         setInspectorTab('review')
+        setInspectorWidthOverride('auto')
         setWizardStep('summary')
         applyViewConfigToViewer(viewObj)
-        if (viewObj.cts?.enabled) {
-          setCtsDockTab(targetTab.ctsDockTab || 'sinks')
-          setCtsDockOpen(Boolean(targetTab.ctsDockOpen))
-        } else {
-          setCtsDockOpen(false)
-        }
+        setCtsPanelTab(targetTab.ctsPanelTab || 'overview')
         return
       }
     }
@@ -1578,8 +1608,7 @@ export default function FloorplanReviewPage() {
       title,
       viewState: buildDefaultHardMacroView(),
       inspectorTab: 'layout',
-      ctsDockOpen: false,
-      ctsDockTab: 'sinks',
+      ctsPanelTab: 'overview',
     }
     const nextTabs = [...flushedTabs, newWin]
     commitViewerTabs(nextTabs, newWin.id)
@@ -1672,6 +1701,7 @@ export default function FloorplanReviewPage() {
 
   function handleInspectorTabChange(nextTab: InspectorTab) {
     setInspectorTab(nextTab)
+    setInspectorWidthOverride('auto')
     if (nextTab === 'review') return
     const curTabs = viewerTabsRef.current
     const curActiveId = activeViewerTabIdRef.current
@@ -1683,7 +1713,7 @@ export default function FloorplanReviewPage() {
   }
 
   function handleExitCtsOnly() {
-    if (!ctsView.enabled && !ctsDockOpen) return
+    if (!ctsView.enabled) return
     const curTabs = viewerTabsRef.current
     const curActiveId = activeViewerTabIdRef.current
     const curTab = curTabs.find(t => t.id === curActiveId)
@@ -1696,9 +1726,9 @@ export default function FloorplanReviewPage() {
       return
     }
     setCtsView(prev => (prev.enabled ? { ...prev, enabled: false } : prev))
-    setCtsDockOpen(false)
+    setInspectorWidthOverride('auto')
     if (curTab?.kind === 'window' && curTab.inspectorTab === 'cts') {
-      const nextTabs = curTabs.map(t => (t.id === curTab.id ? { ...t, inspectorTab: 'layout' as InspectorTab, ctsDockOpen: false } : t))
+      const nextTabs = curTabs.map(t => (t.id === curTab.id ? { ...t, inspectorTab: 'layout' as InspectorTab } : t))
       commitViewerTabs(nextTabs, curTab.id)
       setInspectorTab('layout')
     }
@@ -1708,12 +1738,12 @@ export default function FloorplanReviewPage() {
     const curTabs = viewerTabsRef.current
     const curActiveId = activeViewerTabIdRef.current
     const curTab = curTabs.find(t => t.id === curActiveId)
+    setInspectorWidthOverride('auto')
     if (curTab && curTab.kind === 'window') {
-      const nextTabs = curTabs.map(t => (t.id === curTab.id ? { ...t, inspectorTab: 'layout' as InspectorTab, ctsDockOpen: false } : t))
+      const nextTabs = curTabs.map(t => (t.id === curTab.id ? { ...t, inspectorTab: 'layout' as InspectorTab } : t))
       commitViewerTabs(nextTabs, curTab.id)
       setInspectorTab('layout')
       if (ctsView.enabled) setCtsView(prev => ({ ...prev, enabled: false }))
-      if (ctsDockOpen) setCtsDockOpen(false)
       return
     }
     const { tabs: flushedTabs } = flushActiveTabSnapshot(curTabs, curActiveId)
@@ -1724,9 +1754,9 @@ export default function FloorplanReviewPage() {
       || flushedTabs.find(t => t.kind === 'window')
 
     if (targetWin) {
-      const nextTabs = flushedTabs.map(t => (t.id === targetWin.id ? { ...t, inspectorTab: 'layout' as InspectorTab, ctsDockOpen: false } : t))
+      const nextTabs = flushedTabs.map(t => (t.id === targetWin.id ? { ...t, inspectorTab: 'layout' as InspectorTab } : t))
       commitViewerTabs(nextTabs, targetWin.id)
-      activateWindowTab(targetWin, { overrideInspectorTab: 'layout', overrideCtsEnabled: false, overrideCtsDockOpen: false })
+      activateWindowTab(targetWin, { overrideInspectorTab: 'layout', overrideCtsEnabled: false })
     } else {
       const newWin: ViewerTabRecord = {
         id: `win-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
@@ -1734,12 +1764,11 @@ export default function FloorplanReviewPage() {
         title: allocateNextWindowTitle(flushedTabs),
         viewState: buildDefaultHardMacroView(),
         inspectorTab: 'layout',
-        ctsDockOpen: false,
-        ctsDockTab: 'sinks',
+        ctsPanelTab: 'overview',
       }
       const nextTabs = [newWin, ...flushedTabs]
       commitViewerTabs(nextTabs, newWin.id)
-      activateWindowTab(newWin, { overrideInspectorTab: 'layout', overrideCtsEnabled: false, overrideCtsDockOpen: false })
+      activateWindowTab(newWin, { overrideInspectorTab: 'layout', overrideCtsEnabled: false })
     }
   }
 
@@ -1747,6 +1776,7 @@ export default function FloorplanReviewPage() {
     const curTabs = viewerTabsRef.current
     const curActiveId = activeViewerTabIdRef.current
     const curTab = curTabs.find(t => t.id === curActiveId)
+    setInspectorWidthOverride('auto')
 
     if (curTab && curTab.kind === 'checklist' && curTab.checklistItemId) {
       const list = resolvedChecklistViews[curTab.checklistItemId] || []
@@ -1783,9 +1813,9 @@ export default function FloorplanReviewPage() {
     const enableCts = Boolean(ctsPackStore)
 
     if (targetWin) {
-      const nextTabs = flushedTabs.map(t => (t.id === targetWin.id ? { ...t, inspectorTab: 'cts' as InspectorTab, ctsDockOpen: enableCts } : t))
+      const nextTabs = flushedTabs.map(t => (t.id === targetWin.id ? { ...t, inspectorTab: 'cts' as InspectorTab } : t))
       commitViewerTabs(nextTabs, targetWin.id)
-      activateWindowTab(targetWin, { overrideInspectorTab: 'cts', overrideCtsEnabled: enableCts, overrideCtsDockOpen: enableCts })
+      activateWindowTab(targetWin, { overrideInspectorTab: 'cts', overrideCtsEnabled: enableCts })
     } else {
       const newWin: ViewerTabRecord = {
         id: `win-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
@@ -1793,19 +1823,18 @@ export default function FloorplanReviewPage() {
         title: allocateNextWindowTitle(flushedTabs),
         viewState: buildDefaultHardMacroView(),
         inspectorTab: 'cts',
-        ctsDockOpen: enableCts,
-        ctsDockTab: 'sinks',
+        ctsPanelTab: 'overview',
       }
       const nextTabs = [newWin, ...flushedTabs]
       commitViewerTabs(nextTabs, newWin.id)
-      activateWindowTab(newWin, { overrideInspectorTab: 'cts', overrideCtsEnabled: enableCts, overrideCtsDockOpen: enableCts })
+      activateWindowTab(newWin, { overrideInspectorTab: 'cts', overrideCtsEnabled: enableCts })
     }
   }
 
   function handleToolChange(nextTool: CanvasTool) {
     if (nextTool === 'pin' && isCurrentTabWindow()) return
     setTool(nextTool)
-    if (nextTool === 'sandbox' && (ctsView.enabled || ctsDockOpen)) {
+    if (nextTool === 'sandbox' && ctsView.enabled) {
       handleExitCtsOnly()
     }
   }
@@ -1914,8 +1943,7 @@ export default function FloorplanReviewPage() {
         checklistItemId: itemId,
         checklistViewId: target.id,
         inspectorTab: 'review',
-        ctsDockOpen: false,
-        ctsDockTab: 'sinks',
+        ctsPanelTab: 'overview',
       }
       let insertIdx = -1
       for (let i = flushedTabs.length - 1; i >= 0; i--) {
@@ -1933,16 +1961,12 @@ export default function FloorplanReviewPage() {
     setActiveCustomViewId(null)
     setActiveChecklistView({ itemId, viewId: target.id, itemNumber, itemTitle })
     setInspectorTab('review')
+    setInspectorWidthOverride('auto')
     const itemIdx = activeChecklistItems.findIndex(i => i.id === itemId)
     if (itemIdx >= 0) setWizardStep(itemIdx)
     applyViewConfigToViewer(target)
-    if (target.cts?.enabled) {
-      const tabObj = nextTabs.find(t => t.id === targetTabId)
-      setCtsDockTab(tabObj?.ctsDockTab || 'sinks')
-      setCtsDockOpen(Boolean(tabObj?.ctsDockOpen))
-    } else {
-      setCtsDockOpen(false)
-    }
+    const tabObj = nextTabs.find(t => t.id === targetTabId)
+    setCtsPanelTab(tabObj?.ctsPanelTab || 'overview')
   }
 
   function handleAddChecklistView(itemId: string, itemNumber: number, itemTitle: string) {
@@ -1968,8 +1992,7 @@ export default function FloorplanReviewPage() {
       checklistItemId: itemId,
       checklistViewId: newId,
       inspectorTab: 'review',
-      ctsDockOpen,
-      ctsDockTab,
+      ctsPanelTab,
     }
     let insertIdx = -1
     for (let i = flushedTabs.length - 1; i >= 0; i--) {
@@ -2019,8 +2042,7 @@ export default function FloorplanReviewPage() {
           checklistItemId: itemId,
           checklistViewId: fallback.id,
           inspectorTab: 'review',
-          ctsDockOpen: false,
-          ctsDockTab: 'sinks',
+          ctsPanelTab: 'overview',
         }
         nextTabs = removedIdx >= 0
           ? [...remaining.slice(0, removedIdx), fbTab, ...remaining.slice(removedIdx)]
@@ -2060,8 +2082,7 @@ export default function FloorplanReviewPage() {
         checklistItemId: itemId,
         checklistViewId: viewId,
         inspectorTab: 'review',
-        ctsDockOpen: false,
-        ctsDockTab: 'sinks',
+        ctsPanelTab: 'overview',
       }], tabId)
     }
     setActiveCustomViewId(null)
@@ -2089,13 +2110,13 @@ export default function FloorplanReviewPage() {
       title: caption,
       customViewId: newId,
       inspectorTab: 'review',
-      ctsDockOpen,
-      ctsDockTab,
+      ctsPanelTab,
     }
     commitViewerTabs([...flushedTabs, newTab], newTabId)
     setActiveChecklistView(null)
     setActiveCustomViewId(newId)
     setInspectorTab('review')
+    setInspectorWidthOverride('auto')
     setWizardStep('summary')
     setNotice(`Confluence Floorplan 추가 뷰 '${caption}'을 추가했습니다. 도면 변경은 자동 반영됩니다.`)
     return newView
@@ -2121,23 +2142,18 @@ export default function FloorplanReviewPage() {
         title: target.caption,
         customViewId: target.id,
         inspectorTab: 'review',
-        ctsDockOpen: false,
-        ctsDockTab: 'sinks',
+        ctsPanelTab: 'overview',
       }]
     }
     commitViewerTabs(nextTabs, targetTabId)
     setActiveChecklistView(null)
     setActiveCustomViewId(target.id)
     setInspectorTab('review')
+    setInspectorWidthOverride('auto')
     setWizardStep('summary')
     applyViewConfigToViewer(target)
-    if (target.cts?.enabled) {
-      const tabObj = nextTabs.find(t => t.id === targetTabId)
-      setCtsDockTab(tabObj?.ctsDockTab || 'sinks')
-      setCtsDockOpen(Boolean(tabObj?.ctsDockOpen))
-    } else {
-      setCtsDockOpen(false)
-    }
+    const tabObj = nextTabs.find(t => t.id === targetTabId)
+    setCtsPanelTab(tabObj?.ctsPanelTab || 'overview')
   }
 
   function handleRemoveCustomView(viewId: string) {
@@ -2559,6 +2575,16 @@ export default function FloorplanReviewPage() {
     return activeTab ? activeTab.kind === 'window' : (!activeChecklistView && !activeCustomViewId)
   }, [viewerTabs, activeViewerTabId, activeChecklistView, activeCustomViewId])
 
+  const isCtsPanelActive = inspectorTab === 'cts' && Boolean(ctsPackStore)
+  const isAutoWideInspector = isCtsPanelActive && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree')
+  const isInspectorWide = isCtsPanelActive && (
+    inspectorWidthOverride === 'wide'
+      ? true
+      : inspectorWidthOverride === 'narrow'
+        ? false
+        : isAutoWideInspector
+  )
+
   const canWrite = Boolean(project?.can_write ?? true)
 
   const ahbHighlightInsts = useMemo(
@@ -2943,7 +2969,7 @@ export default function FloorplanReviewPage() {
           </pre>
         </section>
       ) : (
-        <div className="fp-workspace-grid">
+        <div className={`fp-workspace-grid${isInspectorWide ? ' is-wide-inspector' : ''}${isCtsPanelActive ? ' is-cts-active' : ''}`}>
           <FloorplanCanvas
             scene={detail.scene}
             compareScene={detail.compare_scene}
@@ -2954,20 +2980,14 @@ export default function FloorplanReviewPage() {
             ctsPackStore={ctsPackStore}
             ctsView={ctsView}
             onCtsViewChange={handleCtsViewChange}
-            ctsDockOpen={ctsDockOpen}
-            ctsDockTab={ctsDockTab}
+            ctsDockOpen={isCtsPanelActive && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree')}
+            ctsDockTab={ctsPanelTab === 'tree' ? 'tree' : 'sinks'}
             onToggleCtsDock={tab => {
-              const target = tab || ctsDockTab
-              if (ctsDockOpen && ctsDockTab === target) {
-                setCtsDockOpen(false)
-              } else {
-                setCtsDockTab(target)
-                setCtsDockOpen(true)
-              }
+              const target = tab || (ctsPanelTab === 'tree' ? 'tree' : 'sinks')
+              openCtsPanelSubTab(target, { toggleToOverview: true })
             }}
             onOpenCtsDockTab={tab => {
-              setCtsDockTab(tab)
-              setCtsDockOpen(true)
+              openCtsPanelSubTab(tab)
             }}
             ctsHoveredNodeId={ctsHoveredNodeId}
             ctsHoveredSinkIdx={ctsHoveredSinkIdx}
@@ -2975,23 +2995,6 @@ export default function FloorplanReviewPage() {
             stageLoading={isStageBlockingLoading || isStageBackgroundLoading}
             stageLoadingMode={isStageBlockingLoading ? 'blocking' : 'background'}
             stageLoadingLabel={dbLoadingLabel}
-            bottomDock={
-              ctsPackStore && ctsView.enabled && ctsDockOpen ? (
-                <CtsAnalyzerDock
-                  store={ctsPackStore}
-                  view={ctsView}
-                  onViewChange={setCtsView}
-                  dockTab={ctsDockTab}
-                  onDockTabChange={setCtsDockTab}
-                  hoveredNodeId={ctsHoveredNodeId}
-                  onHoverNode={setCtsHoveredNodeId}
-                  hoveredSinkIdx={ctsHoveredSinkIdx}
-                  onHoverSink={setCtsHoveredSinkIdx}
-                  onFocusNodeInLayout={(xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)}
-                  onClose={() => setCtsDockOpen(false)}
-                />
-              ) : null
-            }
             canvasHandleRef={canvasHandleRef}
             onViewStateChange={handleCanvasViewStateChange}
             viewerTabs={viewerTabItems}
@@ -3060,11 +3063,14 @@ export default function FloorplanReviewPage() {
             viewTransitionActive={viewTransitionBusy}
             onScheduleViewTransition={scheduleViewTransition}
             onCancelViewTransition={cancelPendingViewTransition}
-            ctsDockOpen={ctsDockOpen}
-            onToggleCtsDock={() => {
-              if (ctsDockOpen && ctsDockTab === 'sinks') setCtsDockOpen(false)
-              else { setCtsDockTab('sinks'); setCtsDockOpen(true) }
-            }}
+            ctsPanelTab={ctsPanelTab}
+            onCtsPanelTabChange={handleCtsPanelTabChange}
+            ctsHoveredNodeId={ctsHoveredNodeId}
+            onCtsHoverNode={setCtsHoveredNodeId}
+            ctsHoveredSinkIdx={ctsHoveredSinkIdx}
+            onCtsHoverSink={setCtsHoveredSinkIdx}
+            inspectorWide={isInspectorWide}
+            onToggleInspectorWide={() => setInspectorWidthOverride(isInspectorWide ? 'narrow' : 'wide')}
             onFocusCtsPoint={(xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)}
             onToggleAllInstances={handleToggleAllInstances}
             isTop={activeIsTop}

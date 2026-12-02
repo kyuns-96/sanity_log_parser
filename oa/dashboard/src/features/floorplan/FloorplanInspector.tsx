@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, FolderInput, GitBranch, LoaderCircle, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, FolderInput, GitBranch, ListFilter, LoaderCircle, Maximize2, Minimize2, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { CtsAnalyzerDock, type CtsPanelTab } from './CtsAnalyzerDock'
 import {
   AHB_CHECKLIST_ITEM_ID,
   BIST_CHECKLIST_ITEM_ID,
@@ -59,8 +60,14 @@ interface FloorplanInspectorProps {
   viewTransitionActive?: boolean
   onScheduleViewTransition?: (label: string, apply: () => void) => void
   onCancelViewTransition?: () => void
-  ctsDockOpen?: boolean
-  onToggleCtsDock?: () => void
+  ctsPanelTab?: CtsPanelTab
+  onCtsPanelTabChange?: (next: CtsPanelTab) => void
+  ctsHoveredNodeId?: number | null
+  onCtsHoverNode?: (nodeId: number | null) => void
+  ctsHoveredSinkIdx?: number | null
+  onCtsHoverSink?: (sinkIdx: number | null) => void
+  inspectorWide?: boolean
+  onToggleInspectorWide?: () => void
   onFocusCtsPoint?: (xUm: number, yUm: number) => void
   onToggleAllInstances?: () => void
   isTop: boolean
@@ -183,8 +190,14 @@ export function FloorplanInspector({
   viewTransitionActive = false,
   onScheduleViewTransition,
   onCancelViewTransition,
-  ctsDockOpen = false,
-  onToggleCtsDock,
+  ctsPanelTab: ctsPanelTabProp,
+  onCtsPanelTabChange,
+  ctsHoveredNodeId = null,
+  onCtsHoverNode,
+  ctsHoveredSinkIdx = null,
+  onCtsHoverSink,
+  inspectorWide = false,
+  onToggleInspectorWide,
   onFocusCtsPoint,
   onToggleAllInstances,
   isTop,
@@ -265,6 +278,22 @@ export function FloorplanInspector({
   }
   const [ctsClockQuery, setCtsClockQuery] = useState('')
   const [ctsExpandedClocks, setCtsExpandedClocks] = useState<Record<number, boolean>>({})
+  const [localCtsSubTab, setLocalCtsSubTab] = useState<CtsPanelTab>('overview')
+  const activeCtsSubTab: CtsPanelTab = ctsPanelTabProp ?? localCtsSubTab
+  const setCtsSubTab = (next: CtsPanelTab) => {
+    setLocalCtsSubTab(next)
+    onCtsPanelTabChange?.(next)
+  }
+  const activeCtsSinkBadgeCount = useMemo(() => {
+    if (!ctsPackStore) return 0
+    if (!ctsView || ctsView.clockId === null) return ctsPackStore.index.totals.sink_count
+    const ck = ctsPackStore.clockById.get(ctsView.clockId)
+    if (!ck) return ctsPackStore.index.totals.sink_count
+    if (ctsView.includeDerivedClocks !== false) {
+      return ctsPackStore.clockFamilyTotalsById.get(ck.id)?.familySinks ?? ck.sink_count
+    }
+    return ck.sink_count
+  }, [ctsPackStore, ctsView])
 
   useEffect(() => {
     if (!ctsPackStore) return
@@ -803,8 +832,8 @@ export function FloorplanInspector({
       )}
 
       {tab === 'cts' && (
-        <div className="fp-tab-body">
-          {!ctsPackStore || !ctsView || !onCtsViewChange ? (
+        !ctsPackStore || !ctsView || !onCtsViewChange ? (
+          <div className="fp-tab-body">
             <section className="fp-card">
               <h4><GitBranch size={14} aria-hidden="true" /> CTS · Clock Tree Analyzer</h4>
               {ctsPackLoading ? (
@@ -818,8 +847,56 @@ export function FloorplanInspector({
                 </small>
               )}
             </section>
-          ) : (
-            <>
+          </div>
+        ) : (
+          <div className="fp-cts-tab-shell">
+            <div className="fp-cts-subbar">
+              <div className="fp-cts-subtabs" role="tablist" aria-label="CTS 분석 보기">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeCtsSubTab === 'overview'}
+                  onClick={() => setCtsSubTab('overview')}
+                >
+                  <SlidersHorizontal size={12} aria-hidden="true" />
+                  <span>개요·설정</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeCtsSubTab === 'sinks'}
+                  onClick={() => setCtsSubTab('sinks')}
+                >
+                  <ListFilter size={12} aria-hidden="true" />
+                  <span>Sink Pins</span>
+                  <span className="fp-cts-subtab-cnt">{activeCtsSinkBadgeCount.toLocaleString()}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeCtsSubTab === 'tree'}
+                  onClick={() => setCtsSubTab('tree')}
+                >
+                  <GitBranch size={12} aria-hidden="true" />
+                  <span>Clock Tree</span>
+                </button>
+              </div>
+              {onToggleInspectorWide && (
+                <button
+                  type="button"
+                  className={`fp-cts-wide-toggle${inspectorWide ? ' is-wide' : ''}`}
+                  aria-pressed={inspectorWide}
+                  title={inspectorWide ? '패널 기본 폭(430px)으로 축소' : '패널 넓은 폭(540px)으로 확장'}
+                  onClick={onToggleInspectorWide}
+                >
+                  {inspectorWide ? <Minimize2 size={12} aria-hidden="true" /> : <Maximize2 size={12} aria-hidden="true" />}
+                  <span>{inspectorWide ? '기본' : '넓게'}</span>
+                </button>
+              )}
+            </div>
+
+            {activeCtsSubTab === 'overview' ? (
+              <div className="fp-tab-body">
               <section className="fp-card">
                 <div className="fp-card-head">
                   <div>
@@ -837,13 +914,8 @@ export function FloorplanInspector({
                       aria-pressed={ctsView.enabled}
                       onClick={() => onCtsViewChange({ ...ctsView, enabled: !ctsView.enabled })}
                     >
-                      {ctsView.enabled ? '오버레이 켜짐' : '오버레이 끄기'}
+                      {ctsView.enabled ? '오버레이 켜짐' : '오버레이 꺼짐'}
                     </button>
-                    {onToggleCtsDock && (
-                      <Button size="sm" variant="outline" onClick={onToggleCtsDock}>
-                        {ctsDockOpen ? 'Sink Pins 닫기' : 'Sink Pins 창'}
-                      </Button>
-                    )}
                   </div>
                 </div>
 
@@ -1089,11 +1161,9 @@ export function FloorplanInspector({
                 <section className="fp-card">
                   <div className="fp-card-head">
                     <h4>주요 Sink Pins (이탈 · 최대 지연)</h4>
-                    {onToggleCtsDock && (
-                      <button type="button" className="fp-link-btn" onClick={onToggleCtsDock}>
-                        전체 {ctsPackStore.index.totals.sink_count.toLocaleString()}개 창 열기
-                      </button>
-                    )}
+                    <button type="button" className="fp-link-btn" onClick={() => setCtsSubTab('sinks')}>
+                      전체 {activeCtsSinkBadgeCount.toLocaleString()}개 보기 →
+                    </button>
                   </div>
                   <div className="fp-cts-macro-list">
                     {topCriticalSinks.map(sk => {
@@ -1106,6 +1176,7 @@ export function FloorplanInspector({
                           onClick={() => {
                             onCtsViewChange({ ...ctsView, enabled: true, showSinks: true, selectedSinkIdx: sk.sinkIdx })
                             onFocusCtsPoint?.(sk.xUm, sk.yUm)
+                            setCtsSubTab('sinks')
                           }}
                         >
                           <span>
@@ -1193,9 +1264,23 @@ export function FloorplanInspector({
                   </div>
                 </section>
               )}
-            </>
-          )}
-        </div>
+              </div>
+            ) : (
+              <CtsAnalyzerDock
+                store={ctsPackStore}
+                view={ctsView}
+                onViewChange={onCtsViewChange}
+                dockTab={activeCtsSubTab}
+                onDockTabChange={next => setCtsSubTab(next)}
+                hoveredNodeId={ctsHoveredNodeId}
+                onHoverNode={onCtsHoverNode || (() => {})}
+                hoveredSinkIdx={ctsHoveredSinkIdx}
+                onHoverSink={onCtsHoverSink || (() => {})}
+                onFocusNodeInLayout={onFocusCtsPoint}
+              />
+            )}
+          </div>
+        )
       )}
 
       {tab === 'metrics' && (
