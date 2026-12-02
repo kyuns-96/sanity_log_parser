@@ -21,6 +21,7 @@ import re
 from typing import Any, Literal
 
 MacroKind = Literal["sram", "ip", "subblock", "macro"]
+VtClass = Literal["lvt", "rvt", "hvt", "slvt", "other"]
 CellCategory = Literal[
     "std_cell",
     "filler",
@@ -45,6 +46,58 @@ _DECAP_MASTER_RE = re.compile(r"(?:^(?:dcap|decap|gdcap|gdecap)|_(?:dcap|decap)(
 _TAP_MASTER_RE = re.compile(r"(?:^(?:tapcell|welltap|tap_|wtap)|_(?:welltap|tapcell)(?:[_0-9]|$))", re.IGNORECASE)
 _ENDCAP_MASTER_RE = re.compile(r"(?:^(?:endcap|ecap|bound|boundary|bndry)|_(?:endcap|boundary)(?:[_0-9]|$))", re.IGNORECASE)
 _ANTENNA_MASTER_RE = re.compile(r"(?:^(?:ant_|antenna|diode_ant)|_ant(?:enna)?(?:[_0-9]|$))", re.IGNORECASE)
+
+# Standard foundry/EDA master-name VT patterns (ONLY matched on unique master names, NEVER on inst_name paths!)
+_VT_SLVT_RE = re.compile(
+    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))(?:SS?LVT|S?ULVT|ELVT)(?:$|[^A-Za-z]|(?:LL|LP)(?:$|[^A-Za-z]))",
+    re.IGNORECASE,
+)
+_VT_LVT_RE = re.compile(
+    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))LVT(?:$|[^A-Za-z]|(?:LL|LP)(?:$|[^A-Za-z]))",
+    re.IGNORECASE,
+)
+_VT_RVT_RE = re.compile(
+    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))(?:RVT|SVT|NVT)(?:$|[^A-Za-z]|(?:LL|LP)(?:$|[^A-Za-z]))",
+    re.IGNORECASE,
+)
+_VT_HVT_RE = re.compile(
+    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))(?:U?S?HVT)(?:$|[^A-Za-z]|(?:LL|LP)(?:$|[^A-Za-z]))",
+    re.IGNORECASE,
+)
+# Compact ARM Artisan / Samsung / ASAP7 trailing VT tokens (e.g. _A9TL, _A9TR, _A9TH, _CSC28L, _C30R, _75t_L)
+_VT_COMPACT_SUFFIX_RE = re.compile(
+    r"(?:_A\d+(?:P\d+)?T|_C(?:SC)?\d+|_\d+T_)(SL|UL|L|R|H)(?:$|[_0-9])",
+    re.IGNORECASE,
+)
+
+
+def infer_vt_class_from_master(master: str) -> VtClass | None:
+    """Infer std-cell threshold-voltage family (`lvt`/`rvt`/`hvt`/`slvt`) from a unique master name.
+
+    Overridable per-master via `FloorplanCellClassifier.classify_cell_master(..., vt_class=...)`.
+    """
+    if not master:
+        return None
+    if _VT_SLVT_RE.search(master):
+        return "slvt"
+    if _VT_LVT_RE.search(master):
+        return "lvt"
+    if _VT_RVT_RE.search(master):
+        return "rvt"
+    if _VT_HVT_RE.search(master):
+        return "hvt"
+    m = _VT_COMPACT_SUFFIX_RE.search(master)
+    if m:
+        tok = m.group(1).upper()
+        if tok in ("SL", "UL"):
+            return "slvt"
+        if tok == "L":
+            return "lvt"
+        if tok == "R":
+            return "rvt"
+        if tok == "H":
+            return "hvt"
+    return None
 
 
 def sanitize_macro_attributes(raw: dict[str, Any] | None) -> dict[str, str | int | float | bool]:
@@ -89,12 +142,16 @@ class CellClassification:
     - `include=True`  -> included in std-cell density, module regions, stats, and `DAFPCELL` cell pack.
     - `include=False` -> excluded completely (e.g. filler, decap, welltap, endcap, antenna, spare, dummy);
                          counted only in `scene.stats["ignored_cell_count"]`.
+    - `vt_class`      -> optional Vth family (`"lvt"`, `"rvt"`, `"hvt"`, `"slvt"`, `"other"`) used ONLY for
+                         coarse anonymized 2D VT heatmap grids (`scene.vt_density_grids`); never stored per-cell.
+                         When `None`, parser falls back to `infer_vt_class_from_master(master)`.
     """
 
     include: bool
     category: CellCategory = "std_cell"
     width_um: float | None = None
     height_um: float | None = None
+    vt_class: VtClass | None = None
 
 
 class FloorplanMacroClassifier(ABC):
@@ -283,8 +340,9 @@ class DefaultCellClassifier(FloorplanCellClassifier):
         if _ANTENNA_MASTER_RE.search(master):
             return CellClassification(include=False, category="antenna")
 
+        vt = infer_vt_class_from_master(master)
         if lef_info:
             w = float(lef_info.get("width") or 0.0) or None
             h = float(lef_info.get("height") or 0.0) or None
-            return CellClassification(include=True, category="std_cell", width_um=w, height_um=h)
-        return CellClassification(include=True, category="std_cell")
+            return CellClassification(include=True, category="std_cell", width_um=w, height_um=h, vt_class=vt)
+        return CellClassification(include=True, category="std_cell", vt_class=vt)

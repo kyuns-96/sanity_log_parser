@@ -36,7 +36,7 @@ Filler, Decap, Welltap, Endcap, Boundary, Antenna, Tie, Spare, Dummy 등 **의�
   1. `prepare(*, work_dir, project, block, fp_ver, scope_kind, lef_macros)`: `fork` 병렬 워커 분기 전에 **1회** 실행됩니다. 사내 로컬 셀 라이브러리/속성 파일만 읽기 전용으로 로드합니다.
   2. `classify_cell_master(master, lef_info, *, scope_kind) -> CellClassification | None`: Hard Macro가 아닌 고유 `master`당 **1회만 호출**(파서가 메모이즈)됩니다.
      - Filler/Decap/Tap/Endcap/Spare 등 제외 대상이면 `CellClassification(include=False, category="filler"|"decap"|"tap"|"endcap"|"antenna"|"tie"|"spare"|"physical_only"|"other")` 반환 → 파서 hot loop에서 즉시 건너뛰어 density·DB·cell pack에 포함하지 않고 `scene.stats["ignored_cell_count"]`에만 집계합니다.
-     - 기능 표준셀로 강제 포함하려면 `CellClassification(include=True, category="std_cell", width_um=..., height_um=...)` 반환 (기본 내장 필터보다 우선하며 필요 시 회사 라이브러리 폭·높이도 주입 가능).
+     - 기능 표준셀로 강제 포함하려면 `CellClassification(include=True, category="std_cell", width_um=..., height_um=..., vt_class="lvt"|"rvt"|"hvt"|"slvt"|"other"|None)` 반환 (기본 내장 필터보다 우선하며 필요 시 회사 라이브러리 폭·높이 및 Vth 분류도 주입 가능). `vt_class`는 `scene.vt_density_grids`(64×64 익명 2D 공간 히트맵) 집계에만 쓰이며 개별 셀 팩(`DAFPCELL`)에는 저장되지 않습니다. `vt_class=None`이면 파서가 내장 마스터명 규칙(`infer_vt_class_from_master`)으로 자동 추론합니다.
      - 기본 내장 필터(`DefaultCellClassifier`: LEF `ENDCAP`/`SPACER`/`WELLTAP`/`ANTENNACELL`/`TIEHIGH`/`TIELOW` 및 보수적 `FILL`/`DCAP`/`TAPCELL`/`ENDCAP`/`ANTENNA` 패턴)에 위임하려면 `None` 반환.
   3. `ignored_instance_prefixes() -> tuple[str, ...] | set[str]`: (선택) 마스터 기준만으로 거르기 어려운 특정 인스턴스 접두사(예: `("FILLER_", "ENDCAP_", "u_spare/")`)를 반환하면 파서가 O(1) 바이트 접두사 검사로 제외합니다.
 - 참고: 기존 `FloorplanMacroClassifier.classify_master`에서도 `MacroClassification(is_hard_macro=False, exclude_from_std_cells=True)`를 반환해 동일하게 제외할 수 있습니다.

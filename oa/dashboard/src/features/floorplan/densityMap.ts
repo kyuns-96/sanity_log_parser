@@ -8,13 +8,28 @@
  * cleanly to `scene.density_grid` when no cell pack is present.
  */
 
-import type { FloorplanScene } from './floorplanApi'
+import type { FloorplanMetricsData, FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 
-export type DensityMapMode = 'off' | 'cell_fc'
+export type VtDensityKey = 'lvt' | 'rvt' | 'hvt'
+export type DensityMapMode = 'off' | 'cell_fc' | 'vt_lvt' | 'vt_rvt' | 'vt_hvt'
 
 export function normalizeDensityMapMode(raw: unknown): DensityMapMode {
-  return raw === 'cell_fc' ? 'cell_fc' : 'off'
+  if (raw === 'cell_fc' || raw === 'vt_lvt' || raw === 'vt_rvt' || raw === 'vt_hvt') {
+    return raw
+  }
+  return 'off'
+}
+
+export function isVtDensityMapMode(mode: DensityMapMode): mode is 'vt_lvt' | 'vt_rvt' | 'vt_hvt' {
+  return mode === 'vt_lvt' || mode === 'vt_rvt' || mode === 'vt_hvt'
+}
+
+export function vtKeyForDensityMode(mode: DensityMapMode): VtDensityKey | null {
+  if (mode === 'vt_lvt') return 'lvt'
+  if (mode === 'vt_rvt') return 'rvt'
+  if (mode === 'vt_hvt') return 'hvt'
+  return null
 }
 
 export interface DensityMapMeta {
@@ -23,7 +38,44 @@ export interface DensityMapMeta {
   shortLabel: string
   ticks: string[]
   gradientCss: string
+  stops: [number, number, number, number][]
+  hotspotThresholdPct: number
+  hotspotLabel: string
+  readoutLabel: string
 }
+
+const CELL_DENSITY_STOPS: [number, number, number, number][] = [
+  [0.0, 29, 78, 216],   // deep blue
+  [0.25, 6, 182, 212],  // cyan
+  [0.50, 16, 185, 129], // green
+  [0.70, 250, 204, 21], // yellow
+  [0.85, 249, 115, 22], // orange
+  [1.0, 220, 38, 38],   // red
+]
+
+const VT_LVT_STOPS: [number, number, number, number][] = [
+  [0.0, 254, 243, 199], // warm amber-100
+  [0.25, 251, 191, 36], // amber-400
+  [0.50, 249, 115, 22], // orange-500
+  [0.75, 239, 68, 68],  // red-500
+  [1.0, 185, 28, 28],   // red-700
+]
+
+const VT_RVT_STOPS: [number, number, number, number][] = [
+  [0.0, 224, 242, 254], // sky-100
+  [0.25, 56, 189, 248], // sky-400
+  [0.50, 37, 99, 235],  // blue-600
+  [0.75, 29, 78, 216],  // blue-700
+  [1.0, 55, 48, 163],   // indigo-800
+]
+
+const VT_HVT_STOPS: [number, number, number, number][] = [
+  [0.0, 220, 252, 231], // green-100
+  [0.25, 74, 222, 128], // green-400
+  [0.50, 22, 163, 74],  // green-600
+  [0.75, 15, 118, 110], // teal-700
+  [1.0, 6, 95, 70],     // emerald-800
+]
 
 export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
   off: {
@@ -32,6 +84,10 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
     shortLabel: '끔',
     ticks: [],
     gradientCss: '',
+    stops: [],
+    hotspotThresholdPct: 85,
+    hotspotLabel: '고밀도(>85%)',
+    readoutLabel: '밀도',
   },
   cell_fc: {
     mode: 'cell_fc',
@@ -39,6 +95,43 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
     shortLabel: 'Cell Density',
     ticks: ['0%', '25%', '50%', '70%', '85%', '100%'],
     gradientCss: 'linear-gradient(90deg, #1d4ed8 0%, #06b6d4 25%, #10b981 50%, #facc15 70%, #f97316 85%, #dc2626 100%)',
+    stops: CELL_DENSITY_STOPS,
+    hotspotThresholdPct: 85,
+    hotspotLabel: '고밀도(>85%)',
+    readoutLabel: '밀도',
+  },
+  vt_lvt: {
+    mode: 'vt_lvt',
+    label: 'LVT Heatmap',
+    shortLabel: 'LVT',
+    ticks: ['0%', '25%', '50%', '75%', '100%'],
+    gradientCss: 'linear-gradient(90deg, #fef3c7 0%, #fbbf24 25%, #f97316 50%, #ef4444 75%, #b91c1c 100%)',
+    stops: VT_LVT_STOPS,
+    hotspotThresholdPct: 50,
+    hotspotLabel: '고비율(>50%)',
+    readoutLabel: 'LVT',
+  },
+  vt_rvt: {
+    mode: 'vt_rvt',
+    label: 'RVT Heatmap',
+    shortLabel: 'RVT',
+    ticks: ['0%', '25%', '50%', '75%', '100%'],
+    gradientCss: 'linear-gradient(90deg, #e0f2fe 0%, #38bdf8 25%, #2563eb 50%, #1d4ed8 75%, #3730a3 100%)',
+    stops: VT_RVT_STOPS,
+    hotspotThresholdPct: 50,
+    hotspotLabel: '고비율(>50%)',
+    readoutLabel: 'RVT',
+  },
+  vt_hvt: {
+    mode: 'vt_hvt',
+    label: 'HVT Heatmap',
+    shortLabel: 'HVT',
+    ticks: ['0%', '25%', '50%', '75%', '100%'],
+    gradientCss: 'linear-gradient(90deg, #dcfce7 0%, #4ade80 25%, #16a34a 50%, #0f766e 75%, #065f46 100%)',
+    stops: VT_HVT_STOPS,
+    hotspotThresholdPct: 50,
+    hotspotLabel: '고비율(>50%)',
+    readoutLabel: 'HVT',
   },
 }
 
@@ -54,7 +147,54 @@ export interface ComputedDensityMap {
   peakPct: number
   meanPct: number
   hotspotBins: number
-  source: 'cell_pack' | 'density_grid'
+  source: 'cell_pack' | 'density_grid' | 'def_vt_grid' | 'csv_hierarchy'
+}
+
+function parseFinitePct(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return null
+  return Math.max(0, Math.min(100, n))
+}
+
+function pickVthMetricPct(
+  vth: Record<string, string | number | null | undefined> | null | undefined,
+  vtKey: VtDensityKey,
+): number | null {
+  if (!vth) return null
+  if (vtKey === 'lvt') return parseFinitePct(vth.vt_lvt_pct)
+  if (vtKey === 'rvt') return parseFinitePct(vth.vt_rvt_pct)
+  return parseFinitePct(vth.vt_hvt_pct)
+}
+
+export function hasVtHeatmapData(
+  scene: FloorplanScene | null | undefined,
+  metrics?: FloorplanMetricsData | null,
+): boolean {
+  if (scene) {
+    const g = scene.density_grid_size
+    const grids = scene.vt_density_grids
+    if (g > 0 && grids) {
+      const expected = g * g
+      for (const k of ['lvt', 'rvt', 'hvt'] as const) {
+        const arr = grids[k]
+        if (Array.isArray(arr) && arr.length === expected) {
+          for (let i = 0; i < expected; i++) {
+            if (arr[i] > 0) return true
+          }
+        }
+      }
+    }
+  }
+  if (metrics) {
+    for (const k of ['lvt', 'rvt', 'hvt'] as const) {
+      if (pickVthMetricPct(metrics.root?.vth, k) !== null) return true
+      for (const inst of metrics.instances || []) {
+        if (pickVthMetricPct(inst.vth, k) !== null) return true
+      }
+    }
+  }
+  return false
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -75,15 +215,6 @@ function sampleRamp(t: number, stops: [number, number, number, number][]): [numb
   return [last[1], last[2], last[3]]
 }
 
-const CELL_DENSITY_STOPS: [number, number, number, number][] = [
-  [0.0, 29, 78, 216],   // deep blue
-  [0.25, 6, 182, 212],  // cyan
-  [0.50, 16, 185, 129], // green
-  [0.70, 250, 204, 21], // yellow
-  [0.85, 249, 115, 22], // orange
-  [1.0, 220, 38, 38],   // red
-]
-
 function mapGridValueToRgba(v: number): [number, number, number, number] {
   if (v < 0.03) return [0, 0, 0, 0]
   const [r, g, b] = sampleRamp(v, CELL_DENSITY_STOPS)
@@ -91,13 +222,479 @@ function mapGridValueToRgba(v: number): [number, number, number, number] {
   return [r, g, b, a]
 }
 
+function buildCsvVtLookup(
+  metrics: FloorplanMetricsData | null | undefined,
+  vtKey: VtDensityKey,
+): { lookup: (rawPath: string) => number | null; rootFrac: number | null; hasAny: boolean } {
+  const map = new Map<string, number>()
+  const rootPct = pickVthMetricPct(metrics?.root?.vth, vtKey)
+  const rootFrac = rootPct !== null ? rootPct / 100 : null
+  for (const inst of metrics?.instances || []) {
+    const pct = pickVthMetricPct(inst.vth, vtKey)
+    if (pct === null) continue
+    const clean = String(inst.path || '').replace(/^\/+|\/+$/g, '')
+    if (clean) map.set(clean, pct / 100)
+  }
+  const hasAny = rootFrac !== null || map.size > 0
+  const lookup = (rawPath: string): number | null => {
+    const clean = rawPath.replace(/^\/+|\/+$/g, '')
+    if (clean) {
+      const exact = map.get(clean)
+      if (exact !== undefined) return exact
+      let cur = clean
+      while (cur.includes('/')) {
+        cur = cur.slice(0, cur.lastIndexOf('/'))
+        const hit = map.get(cur)
+        if (hit !== undefined) return hit
+      }
+    }
+    return rootFrac
+  }
+  return { lookup, rootFrac, hasAny }
+}
+
+function computeVtDensityMap(
+  mode: 'vt_lvt' | 'vt_rvt' | 'vt_hvt',
+  scene: FloorplanScene,
+  cellPackStore: CellPackStore | null,
+  allCellNodeIds: number[],
+  metrics?: FloorplanMetricsData | null,
+): ComputedDensityMap | null {
+  const vtKey = vtKeyForDensityMode(mode)
+  if (!vtKey || typeof document === 'undefined') return null
+  const meta = DENSITY_MAP_META[mode]
+  const stops = meta.stops
+  const hotspotCut = meta.hotspotThresholdPct / 100
+
+  const [x0, y0, x1, y1] = scene.die_bbox
+  const dw = Math.max(1, x1 - x0)
+  const dh = Math.max(1, y1 - y0)
+
+  const targetLong = 60
+  const cols = dw >= dh ? targetLong : Math.max(24, Math.round((dw / dh) * targetLong))
+  const rows = dh > dw ? targetLong : Math.max(24, Math.round((dh / dw) * targetLong))
+  const binUmW = dw / cols
+  const binUmH = dh / rows
+  const totalBins = cols * rows
+
+  const g = scene.density_grid_size
+  const rawVtGrid = scene.vt_density_grids?.[vtKey]
+  const hasDefVtGrid = g > 0 && Array.isArray(rawVtGrid) && rawVtGrid.length === g * g
+  const hasCoarseDensity = g > 0 && scene.density_grid.length === g * g
+
+  const cellPackRaster = buildRasterSum(cellPackStore, allCellNodeIds)
+
+  // Path A: Exact spatial VT grid extracted from DEF/LEF cells, masked to high-res cell_pack footprint when present
+  if (hasDefVtGrid && rawVtGrid) {
+    const sampleVtAtNorm = (nx: number, ny: number): number => {
+      const fx = nx * g - 0.5
+      const fy = ny * g - 0.5
+      const xA = Math.max(0, Math.min(g - 1, Math.floor(fx)))
+      const xB = Math.max(0, Math.min(g - 1, xA + 1))
+      const yA = Math.max(0, Math.min(g - 1, Math.floor(fy)))
+      const yB = Math.max(0, Math.min(g - 1, yA + 1))
+      const tx = Math.max(0, Math.min(1, fx - xA))
+      const ty = Math.max(0, Math.min(1, fy - yA))
+      const corners: [number, number, number][] = [
+        [yA * g + xA, (1 - tx) * (1 - ty), 0],
+        [yA * g + xB, tx * (1 - ty), 0],
+        [yB * g + xA, (1 - tx) * ty, 0],
+        [yB * g + xB, tx * ty, 0],
+      ]
+      let wSum = 0
+      let vSum = 0
+      for (const [ti, bw] of corners) {
+        const val = Math.max(0, Math.min(1, (Number(rawVtGrid[ti]) || 0) / 100))
+        const dens = hasCoarseDensity ? Math.max(0, Math.min(1, (Number(scene.density_grid[ti]) || 0) / 100)) : (val > 0 ? 1 : 0)
+        if (dens <= 0 && val <= 0) continue
+        const w = bw * Math.max(0.05, dens)
+        vSum += val * w
+        wSum += w
+      }
+      return wSum > 0 ? Math.max(0, Math.min(1, vSum / wSum)) : 0
+    }
+
+    const binUtil = cellPackRaster
+      ? rasterToBins(cellPackRaster, scene.die_bbox, cols, rows)
+      : sampleCoarseUtil(scene, cols, rows)
+    const vtBins = new Float32Array(totalBins)
+    let peak = 0
+    let weightedSum = 0
+    let weightTotal = 0
+    let hotspotBins = 0
+
+    for (let by = 0; by < rows; by++) {
+      const ny = (by + 0.5) / rows
+      const rowOff = by * cols
+      for (let bx = 0; bx < cols; bx++) {
+        const nx = (bx + 0.5) / cols
+        const bi = rowOff + bx
+        const util = binUtil ? binUtil[bi] : 1
+        const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
+        const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
+        const nearVt = (Number(rawVtGrid[nearY * g + nearX]) || 0) / 100
+        if (binUtil && util < 0.03 && nearVt <= 0) continue
+        const v = sampleVtAtNorm(nx, ny)
+        vtBins[bi] = v
+        if (util >= 0.04 || (!binUtil && v >= 0.01)) {
+          if (v > peak) peak = v
+          const w = Math.max(0.04, util)
+          weightedSum += v * w
+          weightTotal += w
+          if (v >= hotspotCut) hotspotBins += 1
+        }
+      }
+    }
+
+    const canvas = document.createElement('canvas')
+    if (cellPackRaster) {
+      const { buf, rw, rh, x0: pDieX0, y0: pDieY0, w: pDieW, h: pDieH } = cellPackRaster
+      const maxOutLong = 1024
+      const scale = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
+      const outW = Math.max(1, Math.round(rw * scale))
+      const outH = Math.max(1, Math.round(rh * scale))
+      canvas.width = outW
+      canvas.height = outH
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return null
+      const img = ctx.createImageData(outW, outH)
+      const data = img.data
+      const invOutW = dw / outW
+      const invOutH = dh / outH
+      const invPDieW = rw / pDieW
+      const invPDieH = rh / pDieH
+
+      for (let oy = 0; oy < outH; oy++) {
+        const wy = y0 + (outH - 0.5 - oy) * invOutH
+        const ry = Math.floor((wy - pDieY0) * invPDieH)
+        if (ry < 0 || ry >= rh) continue
+        const ny = (wy - y0) / dh
+        const rRow = ry * rw
+        const dstRow = oy * outW
+        for (let ox = 0; ox < outW; ox++) {
+          const wx = x0 + (ox + 0.5) * invOutW
+          const rx = Math.floor((wx - pDieX0) * invPDieW)
+          if (rx < 0 || rx >= rw) continue
+          const cov = buf[rRow + rx]
+          if (cov <= 0.015) continue
+          const v = sampleVtAtNorm((wx - x0) / dw, ny)
+          if (v < 0.01) continue
+          const [r, gCol, b] = sampleRamp(v, stops)
+          const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
+          const alpha = Math.round(cellCov * (0.34 + 0.62 * Math.pow(v, 0.52)) * 255)
+          const o = (dstRow + ox) * 4
+          data[o] = r
+          data[o + 1] = gCol
+          data[o + 2] = b
+          data[o + 3] = alpha
+        }
+      }
+      ctx.putImageData(img, 0, 0)
+    } else {
+      const outW = cols * 4
+      const outH = rows * 4
+      canvas.width = outW
+      canvas.height = outH
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return null
+      const img = ctx.createImageData(outW, outH)
+      const data = img.data
+      for (let oy = 0; oy < outH; oy++) {
+        const ny = (outH - 0.5 - oy) / outH
+        const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
+        const dstRow = oy * outW
+        for (let ox = 0; ox < outW; ox++) {
+          const nx = (ox + 0.5) / outW
+          const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
+          const ti = nearY * g + nearX
+          const nearDens = hasCoarseDensity ? (Number(scene.density_grid[ti]) || 0) / 100 : 1
+          const nearVt = (Number(rawVtGrid[ti]) || 0) / 100
+          if (nearDens < 0.03 && nearVt < 0.01) continue
+          const v = sampleVtAtNorm(nx, ny)
+          if (v < 0.01) continue
+          const [r, gCol, b] = sampleRamp(v, stops)
+          const alpha = Math.round((0.30 + 0.58 * Math.pow(v, 0.55)) * 255)
+          const o = (dstRow + ox) * 4
+          data[o] = r
+          data[o + 1] = gCol
+          data[o + 2] = b
+          data[o + 3] = alpha
+        }
+      }
+      ctx.putImageData(img, 0, 0)
+    }
+
+    return {
+      mode,
+      dataUrl: canvas.toDataURL('image/png'),
+      cols,
+      rows,
+      grid: vtBins,
+      binUmW,
+      binUmH,
+      peakPct: Math.round(peak * 100),
+      meanPct: weightTotal > 0 ? Math.round((weightedSum / weightTotal) * 100) : 0,
+      hotspotBins,
+      source: 'def_vt_grid',
+    }
+  }
+
+  // Path B: Fallback using linked Area/Power CSV hierarchy Vth projected onto cell_pack / module footprints
+  const csv = buildCsvVtLookup(metrics, vtKey)
+  if (!csv.hasAny) return null
+
+  const vtBins = new Float32Array(totalBins)
+  let peak = 0
+  let weightedSum = 0
+  let weightTotal = 0
+  let hotspotBins = 0
+
+  if (cellPackStore && allCellNodeIds.length > 0) {
+    const idx = cellPackStore.index
+    const [rw, rh] = idx.coverage.raster
+    const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
+    const invDbu = 1 / idx.dbu
+    const pDieX0 = dx0 * invDbu
+    const pDieY0 = dy0 * invDbu
+    const pDieW = Math.max(1e-6, (dx1 - dx0) * invDbu)
+    const pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
+
+    const totBuf = new Float32Array(rw * rh)
+    const vtBuf = new Float32Array(rw * rh)
+    let anyCov = false
+    for (const nid of allCellNodeIds) {
+      const cov = cellPackStore.getCoverage(nid)
+      if (!cov) continue
+      const nodePath = cellPackStore.treeById.get(nid)?.node.path || ''
+      const vtFrac = csv.lookup(nodePath)
+      if (vtFrac === null) continue
+      anyCov = true
+      for (let py = 0; py < cov.bh; py++) {
+        const gy = cov.by + py
+        if (gy < 0 || gy >= rh) continue
+        const srcRow = py * cov.bw
+        const dstRow = gy * rw
+        for (let px = 0; px < cov.bw; px++) {
+          const gx = cov.bx + px
+          if (gx < 0 || gx >= rw) continue
+          const v = cov.data[srcRow + px]
+          if (v > 0) {
+            const c = v / 255
+            totBuf[dstRow + gx] += c
+            vtBuf[dstRow + gx] += c * vtFrac
+          }
+        }
+      }
+    }
+
+    if (anyCov) {
+      const binTot = new Float32Array(totalBins)
+      const binVt = new Float32Array(totalBins)
+      const binPx = new Uint32Array(totalBins)
+      for (let ry = 0; ry < rh; ry++) {
+        const wy = pDieY0 + ((ry + 0.5) / rh) * pDieH
+        const by = Math.floor(((wy - y0) / dh) * rows)
+        if (by < 0 || by >= rows) continue
+        const rRow = ry * rw
+        const bRow = by * cols
+        for (let rx = 0; rx < rw; rx++) {
+          const wx = pDieX0 + ((rx + 0.5) / rw) * pDieW
+          const bx = Math.floor(((wx - x0) / dw) * cols)
+          if (bx < 0 || bx >= cols) continue
+          const bi = bRow + bx
+          binTot[bi] += totBuf[rRow + rx]
+          binVt[bi] += vtBuf[rRow + rx]
+          binPx[bi] += 1
+        }
+      }
+      for (let i = 0; i < totalBins; i++) {
+        if (binTot[i] <= 0 || binPx[i] === 0) continue
+        const util = Math.min(1, binTot[i] / binPx[i])
+        const v = Math.max(0, Math.min(1, binVt[i] / binTot[i]))
+        vtBins[i] = v
+        if (util >= 0.04) {
+          if (v > peak) peak = v
+          weightedSum += v * util
+          weightTotal += util
+          if (v >= hotspotCut) hotspotBins += 1
+        }
+      }
+
+      const satW = rw + 1
+      const satTot = new Float64Array(satW * (rh + 1))
+      const satVt = new Float64Array(satW * (rh + 1))
+      for (let ry = 0; ry < rh; ry++) {
+        let accT = 0
+        let accV = 0
+        const srcRow = ry * rw
+        const curRow = (ry + 1) * satW
+        const prevRow = ry * satW
+        for (let rx = 0; rx < rw; rx++) {
+          accT += totBuf[srcRow + rx]
+          accV += vtBuf[srcRow + rx]
+          satTot[curRow + rx + 1] = satTot[prevRow + rx + 1] + accT
+          satVt[curRow + rx + 1] = satVt[prevRow + rx + 1] + accV
+        }
+      }
+
+      const halfW = Math.max(1, Math.floor(((binUmW / pDieW) * rw) / 4))
+      const halfH = Math.max(1, Math.floor(((binUmH / pDieH) * rh) / 4))
+      const maxOutLong = 1024
+      const scale = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
+      const outW = Math.max(1, Math.round(rw * scale))
+      const outH = Math.max(1, Math.round(rh * scale))
+      const canvas = document.createElement('canvas')
+      canvas.width = outW
+      canvas.height = outH
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return null
+      const img = ctx.createImageData(outW, outH)
+      const data = img.data
+      const invOutW = dw / outW
+      const invOutH = dh / outH
+      const invPDieW = rw / pDieW
+      const invPDieH = rh / pDieH
+
+      for (let oy = 0; oy < outH; oy++) {
+        const wy = y0 + (outH - 0.5 - oy) * invOutH
+        const ry = Math.floor((wy - pDieY0) * invPDieH)
+        if (ry < 0 || ry >= rh) continue
+        const rRow = ry * rw
+        const sy0 = Math.max(0, ry - halfH)
+        const sy1 = Math.min(rh - 1, ry + halfH)
+        const satRow0 = sy0 * satW
+        const satRow1 = (sy1 + 1) * satW
+        const dstRow = oy * outW
+        for (let ox = 0; ox < outW; ox++) {
+          const wx = x0 + (ox + 0.5) * invOutW
+          const rx = Math.floor((wx - pDieX0) * invPDieW)
+          if (rx < 0 || rx >= rw) continue
+          const cov = totBuf[rRow + rx]
+          if (cov <= 0.015) continue
+          const sx0 = Math.max(0, rx - halfW)
+          const sx1 = Math.min(rw - 1, rx + halfW)
+          const sumT = satTot[satRow1 + sx1 + 1] - satTot[satRow0 + sx1 + 1] - satTot[satRow1 + sx0] + satTot[satRow0 + sx0]
+          if (sumT <= 1e-6) continue
+          const sumV = satVt[satRow1 + sx1 + 1] - satVt[satRow0 + sx1 + 1] - satVt[satRow1 + sx0] + satVt[satRow0 + sx0]
+          const v = Math.max(0, Math.min(1, sumV / sumT))
+          if (v < 0.01) continue
+          const [r, gCol, b] = sampleRamp(v, stops)
+          const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
+          const alpha = Math.round(cellCov * (0.34 + 0.62 * Math.pow(v, 0.52)) * 255)
+          const o = (dstRow + ox) * 4
+          data[o] = r
+          data[o + 1] = gCol
+          data[o + 2] = b
+          data[o + 3] = alpha
+        }
+      }
+      ctx.putImageData(img, 0, 0)
+      return {
+        mode,
+        dataUrl: canvas.toDataURL('image/png'),
+        cols,
+        rows,
+        grid: vtBins,
+        binUmW,
+        binUmH,
+        peakPct: Math.round(peak * 100),
+        meanPct: weightTotal > 0 ? Math.round((weightedSum / weightTotal) * 100) : 0,
+        hotspotBins,
+        source: 'csv_hierarchy',
+      }
+    }
+  }
+
+  // Fallback without cell pack: project module_regions bins (or root CSV Vth) onto occupied coarse density tiles
+  const coarseUtil = sampleCoarseUtil(scene, cols, rows)
+  const modVtSum = new Float32Array(totalBins)
+  const modWSum = new Float32Array(totalBins)
+  for (const mr of scene.module_regions || []) {
+    const vtFrac = csv.lookup(mr.hier_path)
+    if (vtFrac === null || !mr.bins?.length) continue
+    const mg = Math.max(8, mr.bins_grid_size || 32)
+    for (const [mx, my, occ] of mr.bins) {
+      if (occ <= 0) continue
+      const bx = Math.max(0, Math.min(cols - 1, Math.floor(((mx + 0.5) / mg) * cols)))
+      const by = Math.max(0, Math.min(rows - 1, Math.floor(((my + 0.5) / mg) * rows)))
+      const bi = by * cols + bx
+      modVtSum[bi] += vtFrac * occ
+      modWSum[bi] += occ
+    }
+  }
+
+  let anyBin = false
+  for (let i = 0; i < totalBins; i++) {
+    const util = coarseUtil ? coarseUtil[i] : (modWSum[i] > 0 ? 0.5 : 0)
+    if (util < 0.03 && modWSum[i] <= 0) continue
+    const v = modWSum[i] > 0 ? Math.max(0, Math.min(1, modVtSum[i] / modWSum[i])) : (csv.rootFrac ?? 0)
+    vtBins[i] = v
+    anyBin = true
+    if (util >= 0.04 || modWSum[i] > 0) {
+      if (v > peak) peak = v
+      const w = Math.max(0.04, util)
+      weightedSum += v * w
+      weightTotal += w
+      if (v >= hotspotCut) hotspotBins += 1
+    }
+  }
+  if (!anyBin) return null
+
+  const outW = cols * 4
+  const outH = rows * 4
+  const canvas = document.createElement('canvas')
+  canvas.width = outW
+  canvas.height = outH
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  const img = ctx.createImageData(outW, outH)
+  const data = img.data
+  for (let oy = 0; oy < outH; oy++) {
+    const ny = (outH - 0.5 - oy) / outH
+    const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
+    const dstRow = oy * outW
+    for (let ox = 0; ox < outW; ox++) {
+      const nx = (ox + 0.5) / outW
+      const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
+      const v = vtBins[by * cols + bx]
+      if (v < 0.01) continue
+      const [r, gCol, b] = sampleRamp(v, stops)
+      const alpha = Math.round((0.30 + 0.58 * Math.pow(v, 0.55)) * 255)
+      const o = (dstRow + ox) * 4
+      data[o] = r
+      data[o + 1] = gCol
+      data[o + 2] = b
+      data[o + 3] = alpha
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  return {
+    mode,
+    dataUrl: canvas.toDataURL('image/png'),
+    cols,
+    rows,
+    grid: vtBins,
+    binUmW,
+    binUmH,
+    peakPct: Math.round(peak * 100),
+    meanPct: weightTotal > 0 ? Math.round((weightedSum / weightTotal) * 100) : 0,
+    hotspotBins,
+    source: 'csv_hierarchy',
+  }
+}
+
 export function computeDensityMap(
   mode: DensityMapMode,
   scene: FloorplanScene,
   cellPackStore: CellPackStore | null,
   allCellNodeIds: number[],
+  metrics?: FloorplanMetricsData | null,
 ): ComputedDensityMap | null {
-  if (mode !== 'cell_fc' || typeof document === 'undefined') return null
+  if (mode === 'off' || typeof document === 'undefined') return null
+  if (isVtDensityMapMode(mode)) {
+    return computeVtDensityMap(mode, scene, cellPackStore, allCellNodeIds, metrics)
+  }
+  if (mode !== 'cell_fc') return null
   const [x0, y0, x1, y1] = scene.die_bbox
   const dw = Math.max(1, x1 - x0)
   const dh = Math.max(1, y1 - y0)
