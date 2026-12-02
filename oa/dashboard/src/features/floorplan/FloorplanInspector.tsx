@@ -1204,7 +1204,7 @@ export function FloorplanInspector({
                 <div className="fp-cts-toggle-grid">
                   {([
                     ['showSinks', 'Sink 셀 윤곽선'],
-                    ['showMacroSinks', 'Hard Macro CLK 윤곽선'],
+                    ['showMacroSinks', 'SRAM · Hard Macro CLK'],
                     ['showBounds', 'Floorplan Bounds'],
                     ['showClockCells', 'Clock Cells (BUF/ICG)'],
                     ['showTrunkRoutes', 'Trunk/Branch 배선'],

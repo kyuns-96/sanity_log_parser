@@ -2,10 +2,10 @@
  * Clean WebGL2 Clock Tree Overlay Renderer (with Canvas2D fallback).
  *
  * Renders crisp, uncluttered rectangular Sink Cell outlines directly on the physical Floorplan:
- *   1. Sink Cells (`showSinks`, default ON): crisp rectangular standard-cell outlines colored by
- *      Depth, Latency, Skew, Slew, Clock, or Bound — zero cartoon dots, triangles, hexagons,
- *      concentric rings, or amoeba blobs.
- *      Hard Macro CLK sinks highlight the Hard Macro's own polygon/rectangle outline directly.
+ *   1. Sink Cells (`showSinks`, default ON): crisp rectangular outlines for both standard-cell FFs and
+ *      SRAM / Hard Macro CLK pins (`showMacroSinks`, default ON) colored by Depth, Latency, Skew, Slew,
+ *      Clock, or Bound — zero cartoon dots, triangles, hexagons, concentric rings, or amoeba blobs.
+ *      Hard Macro / SRAM CLK sinks also highlight the macro's own polygon/rectangle directly in FloorplanCanvas.
  *      When a specific Sink Pin is selected in the Sink Pins window or on canvas, sibling sinks
  *      under the same leaf driver stay bright while unrelated sinks softly dim.
  *   2. Optional Clock Cells (`showClockCells`, default OFF): crisp white-interior outlined cell boxes.
@@ -525,8 +525,8 @@ export class CtsOverlayRenderer {
         const x = s.xUm[i], y = s.yUm[i]
         if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
         const flg = s.flags[i]
-        // Hard Macro CLK sinks are highlighted directly on the macro's own outline in FloorplanCanvas
-        if ((flg & CTS_SINK_FLAG_MACRO_CLK) !== 0) continue
+        const isMacroSink = (flg & CTS_SINK_FLAG_MACRO_CLK) !== 0
+        if (isMacroSink && !view.showMacroSinks) continue
 
         const dep = s.depth[i]
         const arr = s.arrivalPs[i]
@@ -574,11 +574,17 @@ export class CtsOverlayRenderer {
           ((flg & CTS_SINK_FLAG_SLEW_VIOL) !== 0 && view.colorBy === 'slew')
         )
         const dimmedBySel = selSinkIdx !== null && !isSel && !isHov && !isSibling
-        const wPx = (isSel || isHov) ? Math.max(baseW * 1.6, 8) : (isEmph ? baseW * 1.2 : baseW)
-        const hPx = (isSel || isHov) ? Math.max(baseH * 1.6, 6) : (isEmph ? baseH * 1.2 : baseH)
-        const borderPx = (isSel || isHov) ? 2.0 : (isEmph ? Math.max(1.5, baseBorder * 1.3) : baseBorder)
-        const strokeAlpha = !active ? 0.10 : dimmedBySel ? 0.22 : (isEmph ? 0.98 : 0.88)
-        const fillAlpha = !active || dimmedBySel ? 0.0 : (isSel ? 0.26 : isEmph ? 0.14 : 0.07)
+        const macroBaseW = isMacroSink ? Math.max(baseW * 1.45, 7.0) : baseW
+        const macroBaseH = isMacroSink ? Math.max(baseH * 1.45, 5.5) : baseH
+        const wPx = (isSel || isHov) ? Math.max(macroBaseW * 1.5, 9) : (isEmph ? macroBaseW * 1.2 : macroBaseW)
+        const hPx = (isSel || isHov) ? Math.max(macroBaseH * 1.5, 7) : (isEmph ? macroBaseH * 1.2 : macroBaseH)
+        const borderPx = (isSel || isHov)
+          ? 2.1
+          : isMacroSink
+            ? Math.max(1.6, baseBorder * 1.35)
+            : (isEmph ? Math.max(1.5, baseBorder * 1.3) : baseBorder)
+        const strokeAlpha = !active ? 0.10 : dimmedBySel ? 0.22 : (isEmph || isMacroSink ? 0.98 : 0.88)
+        const fillAlpha = !active || dimmedBySel ? 0.0 : (isSel ? 0.34 : isMacroSink ? 0.26 : isEmph ? 0.14 : 0.07)
 
         pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], strokeAlpha, borderPx, fillAlpha)
       }
