@@ -1305,8 +1305,8 @@ export function CtsAnalyzerDock({
           {selectedSink ? (
             <div className="fp-cts-sink-detail-pane is-sidebar">
               <div className="fp-cts-detail-head">
-                <div>
-                  <strong>{selectedSink.label}</strong>
+                <div className="fp-cts-detail-title">
+                  <strong title={selectedSink.label}>{selectedSink.label}</strong>
                   <div className="fp-cts-detail-tags">
                     <span className="fp-cts-kind-tag">{selectedSink.kind} · {selectedSink.sinkRole}</span>
                     {selectedSink.outOfBound && <span className="fp-cts-oob-tag">Bound 이탈</span>}
@@ -1364,7 +1364,7 @@ export function CtsAnalyzerDock({
                 <div><span>Skew</span><strong>{selectedSink.skewPs !== null ? `${selectedSink.skewPs >= 0 ? '+' : ''}${selectedSink.skewPs} ps` : '—'}</strong></div>
                 <div><span>Slew</span><strong>{selectedSink.slewPs !== null ? `${selectedSink.slewPs} ps` : '—'}</strong></div>
                 <div title={selectedSink.boundName}><span>Bound</span><strong className={selectedSink.outOfBound ? 'is-danger' : ''}>{selectedSink.boundName}{selectedSink.outOfBound ? ' (이탈)' : ''}</strong></div>
-                <div><span>좌표</span><strong>({selectedSink.xUm}, {selectedSink.yUm})</strong></div>
+                <div className="fp-cts-coord-cell" title={`(${selectedSink.xUm}, ${selectedSink.yUm}) µm`}><span>좌표</span><strong>({selectedSink.xUm}, {selectedSink.yUm})</strong></div>
               </div>
 
               <div className="fp-cts-path-head">
