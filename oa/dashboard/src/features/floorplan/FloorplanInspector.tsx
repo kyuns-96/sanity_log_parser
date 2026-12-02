@@ -173,6 +173,48 @@ function fmtMetric(v: unknown, suffix = ''): string {
   return `${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}${suffix}`
 }
 
+/**
+ * Renders a hierarchical instance path in a bounded single line:
+ * when space is tight, the shared parent prefix truncates first so the leaf segment(s) stay readable.
+ */
+function HierPathText({
+  path,
+  className,
+  tailSegments = 1,
+}: {
+  path: string
+  className?: string
+  tailSegments?: number
+}) {
+  let splitIdx = -1
+  let cursor = path.length
+  for (let i = 0; i < tailSegments; i++) {
+    const idx = path.lastIndexOf('/', cursor - 1)
+    if (idx <= 0) {
+      splitIdx = -1
+      break
+    }
+    splitIdx = idx
+    cursor = idx
+  }
+  if (splitIdx <= 0 || splitIdx >= path.length - 1) {
+    return (
+      <span className={`fp-inst-path${className ? ` ${className}` : ''}`}>
+        <strong className="fp-inst-leaf is-only">{path}</strong>
+      </span>
+    )
+  }
+  const prefix = path.slice(0, splitIdx)
+  const leaf = path.slice(splitIdx + 1)
+  return (
+    <span className={`fp-inst-path${className ? ` ${className}` : ''}`}>
+      <span className="fp-inst-prefix">{prefix}</span>
+      <span className="fp-inst-sep" aria-hidden="true">/</span>
+      <strong className="fp-inst-leaf">{leaf}</strong>
+    </span>
+  )
+}
+
 export function FloorplanInspector({
   scene,
   cellPackStore = null,
@@ -648,19 +690,36 @@ export function FloorplanInspector({
         <div className="fp-tab-body">
           {selectedMacro && (
             <section className="fp-card fp-selected-macro" aria-label="선택 Hard Macro 정보">
-              <div className="fp-card-head">
-                <strong>{selectedMacro.inst_name}</strong>
-                <div className="fp-row-btns">
+              <div className="fp-selected-macro-head">
+                <div className="fp-row-btns fp-selected-macro-badges">
+                  <Badge variant="outline">{KIND_LABELS[selectedMacro.kind]} · {selectedMacro.orient} ({DEF_TO_ICC2[selectedMacro.orient]})</Badge>
                   {selectedMacro.locked && <Badge variant="outline">잠금</Badge>}
                   {selectedMacro.changed && <Badge variant="secondary">수정됨 Δ</Badge>}
-                  <Badge variant="outline">{KIND_LABELS[selectedMacro.kind]} · {selectedMacro.orient} ({DEF_TO_ICC2[selectedMacro.orient]})</Badge>
+                  {selectedMacro.polygon && selectedMacro.polygon.length >= 3 && (
+                    <Badge variant="outline">다각형 {selectedMacro.polygon.length}꼭짓점</Badge>
+                  )}
+                  {selectedMacro.bist_group && <Badge variant="outline">BIST {selectedMacro.bist_group}</Badge>}
                 </div>
+                <strong className="fp-selected-macro-name" title={selectedMacro.inst_name}>{selectedMacro.inst_name}</strong>
               </div>
-              <small>
-                Master: <code>{selectedMacro.master}</code> · 크기 <code>{orientedSize(selectedMacro.width, selectedMacro.height, selectedMacro.orient).join(' × ')} µm</code>
-                {selectedMacro.polygon && selectedMacro.polygon.length >= 3 && <> · <strong>다각형 ({selectedMacro.polygon.length}꼭짓점)</strong></>}
-                {selectedMacro.bist_group && <> · BIST <strong>{selectedMacro.bist_group}</strong></>}
-              </small>
+              <div className="fp-selected-macro-master">
+                <span>Master</span>
+                <code title={selectedMacro.master}>{selectedMacro.master}</code>
+              </div>
+              <div className="fp-selected-macro-kv">
+                <span>
+                  <em>좌표</em>
+                  <code className="fp-coord-val">({selectedMacro.llx}, {selectedMacro.lly}) µm</code>
+                </span>
+                <span>
+                  <em>크기</em>
+                  <code className="fp-coord-val">{orientedSize(selectedMacro.width, selectedMacro.height, selectedMacro.orient).join(' × ')} µm</code>
+                </span>
+                <span>
+                  <em>Halo</em>
+                  <code className="fp-coord-val">{selectedMacro.halo_um.join('/')} µm</code>
+                </span>
+              </div>
               {selectedMacro.attributes && Object.keys(selectedMacro.attributes).length > 0 && (
                 <div className="fp-layer-chips">
                   {Object.entries(selectedMacro.attributes).map(([k, v]) => (
@@ -668,7 +727,6 @@ export function FloorplanInspector({
                   ))}
                 </div>
               )}
-              <small>좌표: <code>({selectedMacro.llx}, {selectedMacro.lly}) µm</code> · Halo: <code>{selectedMacro.halo_um.join('/')} µm</code></small>
             </section>
           )}
 
@@ -723,17 +781,24 @@ export function FloorplanInspector({
                 <button
                   key={m.inst_name}
                   type="button"
-                  className={`fp-list-row${selectedInst === m.inst_name ? ' is-selected' : ''}`}
+                  className={`fp-list-row fp-macro-list-row${selectedInst === m.inst_name ? ' is-selected' : ''}`}
+                  title={`${m.inst_name}\nMaster: ${m.master}\n좌표: (${m.llx}, ${m.lly}) µm · ${m.orient}`}
                   onClick={() => onSelectInst(m.inst_name)}
                 >
-                  <span className="fp-macro-row-title">
+                  <span className="fp-macro-row-top">
                     <span className={`fp-kind-tag kind-${m.kind}`}>{KIND_LABELS[m.kind]}</span>
-                    <strong>{m.inst_name}</strong>
-                    <small>({m.master})</small>
-                    {m.locked && <small title="잠금">🔒</small>}
-                    {m.changed && <span className="fp-delta-mark">Δ</span>}
+                    <HierPathText path={m.inst_name} />
+                    {(m.locked || m.changed) && (
+                      <span className="fp-macro-row-flags">
+                        {m.locked && <small title="잠금">🔒</small>}
+                        {m.changed && <span className="fp-delta-mark">Δ</span>}
+                      </span>
+                    )}
                   </span>
-                  <code>({m.llx}, {m.lly}) · {m.orient}</code>
+                  <span className="fp-macro-row-sub">
+                    <small className="fp-macro-row-master">{m.master}</small>
+                    <code className="fp-coord-val">({m.llx}, {m.lly}) · {m.orient}</code>
+                  </span>
                 </button>
               ))}
               {!filteredMacros.length && <small className="text-muted">조건에 맞는 Hard Macro가 없습니다.</small>}
@@ -775,10 +840,10 @@ export function FloorplanInspector({
                         const layer = moduleLayers.find(l => l.path === t.node.path)
                         const focused = Boolean(layer && selectedModule === t.node.path)
                         return (
-                          <div key={t.node.path}>
+                          <div key={t.node.path} className="fp-tree-node">
                             <div
                               className={`fp-tree-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
-                              style={{ paddingLeft: `${Math.max(0, t.node.depth - 1) * 14 + 4}px`, ...(layer ? { borderColor: layer.color } : {}) }}
+                              style={{ paddingLeft: `${Math.min(4, Math.max(0, t.node.depth - 1)) * 12 + 4}px`, ...(layer ? { borderColor: layer.color } : {}) }}
                             >
                               {hasChildren ? (
                                 <button
@@ -830,21 +895,25 @@ export function FloorplanInspector({
                   {(scene?.module_regions || []).map(mr => {
                     const layer = moduleLayers.find(l => l.path === mr.hier_path)
                     const focused = Boolean(layer && selectedModule === mr.hier_path)
+                    const areaText = mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : `${Math.round(mr.area_um2)}`
                     return (
                       <button
                         key={mr.hier_path}
                         type="button"
                         aria-pressed={Boolean(layer)}
-                        className={`fp-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
+                        className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
                         style={layer ? { borderColor: layer.color } : undefined}
                         onClick={() => onToggleModuleLayer(mr.hier_path)}
-                        title={layer ? '도면에서 숨기기' : '도면에 표시 (여러 개 동시 표시 가능)'}
+                        title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — ${layer ? '도면에서 숨기기' : '도면에 표시'}`}
                       >
-                        <span className="fp-mod-name">
+                        <span className="fp-macro-row-top">
                           <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
-                          <strong>{mr.hier_path}</strong> <small>{mr.cell_count.toLocaleString()} cells · {mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : Math.round(mr.area_um2)} µm²</small>
+                          <HierPathText path={mr.hier_path} />
                         </span>
-                        <code>중심 ({mr.cx}, {mr.cy})</code>
+                        <span className="fp-macro-row-sub">
+                          <small className="fp-macro-row-master">{mr.cell_count.toLocaleString()} cells · {areaText} µm²</small>
+                          <code className="fp-coord-val">({mr.cx}, {mr.cy})</code>
+                        </span>
                       </button>
                     )
                   })}
@@ -1198,26 +1267,24 @@ export function FloorplanInspector({
                   <div className="fp-cts-macro-list">
                     {topCriticalSinks.map(sk => {
                       const isSel = ctsView.selectedSinkIdx === sk.sinkIdx
+                      const metricText = `L${sk.depth}${sk.arrivalPs !== null ? ` · ${sk.arrivalPs}ps` : ''}${sk.skewPs !== null ? ` (${sk.skewPs >= 0 ? '+' : ''}${sk.skewPs})` : ''}`
                       return (
                         <button
                           key={sk.sinkIdx}
                           type="button"
                           className={`fp-cts-macro-row${isSel ? ' is-active' : ''}`}
+                          title={`${sk.label} · ${metricText}${sk.outOfBound ? ' · Bound 이탈' : ''}`}
                           onClick={() => {
                             onCtsViewChange({ ...ctsView, enabled: true, showSinks: true, selectedSinkIdx: sk.sinkIdx })
                             onFocusCtsPoint?.(sk.xUm, sk.yUm)
                             setCtsSubTab('sinks')
                           }}
                         >
-                          <span>
-                            <code>{sk.label}</code>
+                          <span className="fp-cts-macro-left">
+                            <HierPathText path={sk.label} className="is-compact" tailSegments={2} />
                             {sk.outOfBound && <span className="fp-cts-oob-tag">이탈</span>}
                           </span>
-                          <span>
-                            L{sk.depth}
-                            {sk.arrivalPs !== null ? ` · ${sk.arrivalPs}ps` : ''}
-                            {sk.skewPs !== null ? ` (${sk.skewPs >= 0 ? '+' : ''}${sk.skewPs})` : ''}
-                          </span>
+                          <span className="fp-cts-macro-metrics">{metricText}</span>
                         </button>
                       )
                     })}
@@ -1245,6 +1312,7 @@ export function FloorplanInspector({
                           key={b.id}
                           type="button"
                           className={`fp-cts-bound-row${active ? ' is-active' : ''}`}
+                          title={`${b.name} [${b.bound_type.toUpperCase()}] · Sink ${b.sink_count.toLocaleString()} · Clock Cell ${b.clock_cell_count}${b.member_patterns.length > 0 ? ` · ${b.member_patterns.join(', ')}` : ''}`}
                           onClick={() => onCtsViewChange({
                             ...ctsView,
                             enabled: true,
@@ -1254,7 +1322,7 @@ export function FloorplanInspector({
                           })}
                         >
                           <div className="fp-cts-clk-row-top">
-                            <span><strong>{b.name}</strong> <Badge variant="outline">{b.bound_type.toUpperCase()}</Badge></span>
+                            <span><strong className="fp-cts-bound-name">{b.name}</strong> <Badge variant="outline">{b.bound_type.toUpperCase()}</Badge></span>
                             {b.violation_sink_count > 0 ? (
                               <span className="fp-pill is-danger">이탈 {b.violation_sink_count}</span>
                             ) : (
@@ -1276,21 +1344,24 @@ export function FloorplanInspector({
                 <section className="fp-card">
                   <h4>Hard Macro CLK Pins ({filteredCtsMacroSinks.length})</h4>
                   <div className="fp-cts-macro-list">
-                    {filteredCtsMacroSinks.slice(0, 40).map((ms, idx) => (
-                      <button
-                        key={`${ms.macro_inst}-${ms.pin_name}-${idx}`}
-                        type="button"
-                        className="fp-cts-macro-row"
-                        onClick={() => onSelectInst(ms.macro_inst)}
-                      >
-                        <code>{ms.macro_inst}/{ms.pin_name}</code>
-                        <span>
-                          L{ms.depth}
-                          {ms.arrival_ps !== null ? ` · ${ms.arrival_ps}ps` : ''}
-                          {ms.skew_ps !== null ? ` (${ms.skew_ps >= 0 ? '+' : ''}${ms.skew_ps})` : ''}
-                        </span>
-                      </button>
-                    ))}
+                    {filteredCtsMacroSinks.slice(0, 40).map((ms, idx) => {
+                      const fullPin = `${ms.macro_inst}/${ms.pin_name}`
+                      const metricText = `L${ms.depth}${ms.arrival_ps !== null ? ` · ${ms.arrival_ps}ps` : ''}${ms.skew_ps !== null ? ` (${ms.skew_ps >= 0 ? '+' : ''}${ms.skew_ps})` : ''}`
+                      return (
+                        <button
+                          key={`${ms.macro_inst}-${ms.pin_name}-${idx}`}
+                          type="button"
+                          className="fp-cts-macro-row"
+                          title={`${fullPin} · ${metricText}`}
+                          onClick={() => onSelectInst(ms.macro_inst)}
+                        >
+                          <span className="fp-cts-macro-left">
+                            <HierPathText path={fullPin} className="is-compact" tailSegments={2} />
+                          </span>
+                          <span className="fp-cts-macro-metrics">{metricText}</span>
+                        </button>
+                      )
+                    })}
                   </div>
                 </section>
               )}
@@ -1316,8 +1387,8 @@ export function FloorplanInspector({
       {tab === 'metrics' && (
         <div className="fp-tab-body">
           <section className="fp-card">
-            <div className="fp-card-head">
-              <strong>{activeMetricSlice.label}</strong>
+            <div className="fp-card-head fp-metric-head">
+              <strong className="fp-metric-slice-label" title={activeMetricSlice.label}>{activeMetricSlice.label}</strong>
               {availableUploads.length > 0 && (
                 <select className="fp-upload-select" value={selectedUploadId} onChange={e => onSelectUploadId(e.target.value)}>
                   {availableUploads.map(u => {
@@ -1735,6 +1806,7 @@ export function FloorplanInspector({
                                   type="button"
                                   className="fp-ahb-inst-btn"
                                   disabled={!hit}
+                                  title={entry.inst_name}
                                   onClick={() => hit && onSelectInst(hit.inst_name)}
                                 >
                                   <code>{entry.inst_name}</code>
@@ -2008,8 +2080,8 @@ export function FloorplanInspector({
                     {reviewPins.map(pin => (
                       <div key={pin.id} className={`fp-pin-item${pin.resolved ? ' is-resolved' : ''}`}>
                         <div className="fp-check-top">
-                          <span>
-                            <strong>#{pin.number}</strong> <Badge variant="outline">{pin.severity}</Badge> <code>({pin.x}, {pin.y})</code>
+                          <span className="fp-pin-meta">
+                            <strong>#{pin.number}</strong> <Badge variant="outline">{pin.severity}</Badge> <code className="fp-coord-val">({pin.x}, {pin.y})</code>
                           </span>
                           {canWrite && (
                             <div className="fp-row-btns">
