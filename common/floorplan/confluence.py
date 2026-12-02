@@ -76,14 +76,16 @@ def parse_confluence_parent_config(raw_url_or_id: str, explicit_space_key: str =
 
 def _status_macro_xhtml(verdict: str) -> str:
     v = (verdict or "PENDING").upper()
-    mapping = {
-        "PASS": ("Green", "PASS"),
-        "WARN": ("Yellow", "WARN"),
-        "ACTION": ("Red", "ACTION"),
-        "N/A": ("Grey", "N/A"),
-        "PENDING": ("Grey", "미검토"),
-    }
-    colour, title = mapping.get(v, ("Grey", v))
+    colour = "Grey"
+    title = v
+    if v == "PASS":
+        colour = "Green"
+    elif v == "WARN":
+        colour = "Yellow"
+    elif v == "ACTION":
+        colour = "Red"
+    elif v == "PENDING":
+        title = "미검토"
     return (
         '<ac:structured-macro ac:name="status">'
         f'<ac:parameter ac:name="colour">{colour}</ac:parameter>'

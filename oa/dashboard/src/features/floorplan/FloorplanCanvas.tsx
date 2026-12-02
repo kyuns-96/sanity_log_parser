@@ -2766,7 +2766,7 @@ export function FloorplanCanvas({
       .fp-pin-label,.fp-waypoint-label{fill:var(--text-secondary);}
       .fp-waypoint{fill:var(--fp-die);stroke-width:1.75;}
       .fp-review-pin path{stroke:var(--fp-die);stroke-width:1.5;} .fp-review-pin text{font-family:sans-serif;font-size:11px;font-weight:700;fill:var(--fp-die);}
-      .fp-review-pin.sev-action path{fill:var(--fp-danger);} .fp-review-pin.sev-warn path{fill:var(--fp-warn);} .fp-review-pin.sev-pass path{fill:var(--success);} .fp-review-pin.sev-resolved path{fill:var(--fp-ghost);}
+      .fp-review-pin.sev-action path{fill:var(--fp-danger);} .fp-review-pin.sev-warn path{fill:var(--fp-warn);} .fp-review-pin.sev-ok path{fill:var(--success);} .fp-review-pin.sev-resolved path{fill:var(--fp-ghost);}
       .fp-mod-marker circle{fill:currentColor;stroke:var(--fp-die);stroke-width:1.5;}
       .fp-mod-marker text{font-family:monospace;font-size:11.5px;font-weight:600;fill:currentColor;paint-order:stroke;stroke:var(--fp-die);stroke-width:3px;stroke-linejoin:round;}
       .fp-selection>rect,.fp-selection>polygon{fill:none;stroke:var(--fp-select);} .fp-handle{fill:var(--fp-die);stroke:var(--fp-select);stroke-width:1.25;}
@@ -5498,7 +5498,7 @@ export function FloorplanCanvas({
 
           {/* Review pins (hidden in clean CTS mode and pure-viewing Window tabs) */}
           {!ctsActive && allowReviewTools && layers.reviewPins && reviewPins.map(pin => (
-            <g key={pin.id} pointerEvents="none" transform={screen(pin.x, -pin.y)} className={`fp-review-pin sev-${pin.resolved ? 'resolved' : pin.severity.toLowerCase()}`}>
+            <g key={pin.id} pointerEvents="none" transform={screen(pin.x, -pin.y)} className={`fp-review-pin sev-${pin.resolved ? 'resolved' : (pin.severity === 'PASS' ? 'ok' : pin.severity.toLowerCase())}`}>
               <path d="M0 0C-1.6-4.2-9-8.6-9-16.5A9 9 0 1 1 9-16.5C9-8.6 1.6-4.2 0 0Z" />
               <text x={0} y={-12.8} textAnchor="middle">{pin.number}</text>
             </g>
