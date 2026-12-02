@@ -11,6 +11,9 @@ import {
   AlignVerticalDistributeStart,
   Check,
   ChevronDown,
+  ChevronRight,
+  ClipboardPaste,
+  Crosshair,
   Download,
   Eye,
   EyeOff,
@@ -29,6 +32,7 @@ import {
   Redo2,
   RotateCcw,
   RotateCw,
+  Route,
   Ruler,
   Save,
   Scan,
@@ -116,6 +120,15 @@ import {
   type RulerSnapResult,
 } from './rulerGeometry'
 import { FloatingLegendPanel } from './FloatingLegendPanel'
+import { PtTimingImportDialog } from './PtTimingImportDialog'
+import {
+  PT_RESOLUTION_LABEL,
+  formatPtTime,
+  resolvePtTimingPaths,
+  shortPtName,
+  type PtTimingPath,
+  type ResolvedPtTimingPath,
+} from './ptTiming'
 
 export type CanvasTool = 'inspect' | 'ruler' | 'pin' | 'sandbox'
 export type CanvasLayerKey = 'cellOutline' | 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'pinLabels' | 'datapaths' | 'reviewPins' | 'diffOverlay'
@@ -723,7 +736,16 @@ export function FloorplanCanvas({
   const [draggingFlowId, setDraggingFlowId] = useState('')
   const [modLegendOpen, setModLegendOpen] = useState(true)
   const [ctsLegendOpen, setCtsLegendOpen] = useState(true)
-  const [frontLegend, setFrontLegend] = useState<'mod' | 'cts'>('mod')
+  const [frontLegend, setFrontLegend] = useState<'mod' | 'cts' | 'pt'>('mod')
+  const [ptPaths, setPtPaths] = useState<PtTimingPath[]>([])
+  const [hiddenPtPathIds, setHiddenPtPathIds] = useState<Set<string>>(() => new Set())
+  const [selectedPtPathId, setSelectedPtPathId] = useState('')
+  const [hoveredPtPathId, setHoveredPtPathId] = useState('')
+  const [hoveredPtOnCanvas, setHoveredPtOnCanvas] = useState(false)
+  const [ptShowWaypoints, setPtShowWaypoints] = useState(false)
+  const [ptPanelOpen, setPtPanelOpen] = useState(false)
+  const [ptImportOpen, setPtImportOpen] = useState(false)
+  const [expandedPtStagesId, setExpandedPtStagesId] = useState('')
   const [modLegendRightSpan, setModLegendRightSpan] = useState(0)
   const [legendInteracting, setLegendInteracting] = useState(false)
   const legendInteractingRef = useRef(false)
@@ -1310,6 +1332,131 @@ export function FloorplanCanvas({
   const screen = (x: number, y: number) => `translate(${x} ${y}) scale(${k})`
 
   const sandbox = useMemo(() => evaluateSandboxState(scene, overrides), [scene, overrides])
+
+  // Clear imported PrimeTime paths when switching to a different design block; keep them across
+  // PnR steps of the same block so paths re-resolve automatically onto each step's placement.
+  useEffect(() => {
+    setPtPaths([])
+    setHiddenPtPathIds(new Set())
+    setSelectedPtPathId('')
+    setHoveredPtPathId('')
+    setExpandedPtStagesId('')
+    setPtPanelOpen(false)
+  }, [scene.design_name])
+
+  const resolvedPtPaths = useMemo(
+    () => (
+      isOffscreenCapture || ptPaths.length === 0
+        ? []
+        : resolvePtTimingPaths(ptPaths, scene, sandbox.effectiveMacros, cellPackStore, ctsPackStore)
+    ),
+    [isOffscreenCapture, ptPaths, scene, sandbox.effectiveMacros, cellPackStore, ctsPackStore],
+  )
+  const visiblePtPaths = useMemo(
+    () => resolvedPtPaths.filter(rp => rp.resolved && !hiddenPtPathIds.has(rp.path.id)),
+    [resolvedPtPaths, hiddenPtPathIds],
+  )
+  const ptResolvedCount = useMemo(
+    () => resolvedPtPaths.filter(rp => rp.resolved).length,
+    [resolvedPtPaths],
+  )
+  const ptViolatedCount = useMemo(
+    () => resolvedPtPaths.filter(rp => rp.path.status === 'VIOLATED').length,
+    [resolvedPtPaths],
+  )
+
+  function handleApplyPtPaths(incoming: PtTimingPath[], mode: 'replace' | 'append') {
+    if (!incoming.length) return
+    setPtPaths(prev => {
+      if (mode === 'append' && prev.length > 0) {
+        const merged = [...prev, ...incoming]
+        return merged.map((p, idx) => ({ ...p, index: idx }))
+      }
+      return incoming.map((p, idx) => ({ ...p, index: idx }))
+    })
+    if (mode === 'replace') {
+      setHiddenPtPathIds(new Set())
+      setSelectedPtPathId('')
+      setExpandedPtStagesId('')
+    }
+    setPtPanelOpen(true)
+    setFrontLegend('pt')
+  }
+
+  function clearAllPtPaths() {
+    setPtPaths([])
+    setHiddenPtPathIds(new Set())
+    setSelectedPtPathId('')
+    setHoveredPtPathId('')
+    setExpandedPtStagesId('')
+    setPtPanelOpen(false)
+  }
+
+  function removePtPath(id: string) {
+    setPtPaths(prev => prev.filter(p => p.id !== id).map((p, idx) => ({ ...p, index: idx })))
+    setHiddenPtPathIds(prev => {
+      if (!prev.has(id)) return prev
+      const next = new Set(prev)
+      next.delete(id)
+      return next
+    })
+    if (selectedPtPathId === id) setSelectedPtPathId('')
+    if (hoveredPtPathId === id) setHoveredPtPathId('')
+    if (expandedPtStagesId === id) setExpandedPtStagesId('')
+  }
+
+  function togglePtPathVisibility(id: string) {
+    setHiddenPtPathIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function fitPtPaths(targets: ResolvedPtTimingPath[]) {
+    const xs: number[] = []
+    const ys: number[] = []
+    for (const rp of targets) {
+      if (!rp.resolved || rp.start.x === null || rp.start.y === null || rp.end.x === null || rp.end.y === null) continue
+      if (ptShowWaypoints && rp.waypoints.length >= 2) {
+        for (const wp of rp.waypoints) {
+          xs.push(wp.x)
+          ys.push(wp.y)
+        }
+      } else {
+        xs.push(rp.start.x, rp.end.x)
+        ys.push(rp.start.y, rp.end.y)
+      }
+    }
+    if (!xs.length) return
+    const minX = Math.min(...xs)
+    const maxX = Math.max(...xs)
+    const minY = Math.min(...ys)
+    const maxY = Math.max(...ys)
+    const spanX = Math.max(maxX - minX, Math.min(dw, dh) * 0.08)
+    const spanY = Math.max(maxY - minY, Math.min(dw, dh) * 0.08)
+    const padX = Math.max(24, spanX * 0.3)
+    const padY = Math.max(24, spanY * 0.3)
+    const targetW = spanX + padX * 2
+    const targetH = spanY + padY * 2
+    const nextZoom = Math.min(Math.min(MAX_ZOOM, 12), Math.max(1, Math.min(baseW / targetW, baseH / targetH)))
+    const midX = (minX + maxX) * 0.5
+    const midY = (minY + maxY) * 0.5
+    setView({
+      zoom: Number(nextZoom.toFixed(4)),
+      panX: midX - centerX,
+      panY: -midY - centerY,
+    })
+  }
+
+  function focusPtCoord(xUm: number, yUm: number) {
+    setView(prev => ({
+      zoom: Math.max(prev.zoom, 2.2),
+      panX: xUm - centerX,
+      panY: -yUm - centerY,
+    }))
+  }
   const allCellNodeIds = useMemo(
     () => (cellPackStore ? Array.from(cellPackStore.coverageMetaByNode.keys()) : []),
     [cellPackStore],
@@ -4148,6 +4295,7 @@ export function FloorplanCanvas({
       if (selectedModule) onFocusModule('')
       if (hoveredModule) setHoveredModule('')
       if (selectedBistGroup) onSelectBistGroup?.('')
+      if (selectedPtPathId) setSelectedPtPathId('')
       if (ctsView?.enabled && onCtsViewChange && (
         ctsView.selectedNodeId !== null ||
         ctsView.selectedSinkIdx !== null ||
@@ -4427,11 +4575,26 @@ export function FloorplanCanvas({
     else placePopover()
   }
 
+  function onPtPathHover(e: MouseEvent<SVGElement>, pathId: string) {
+    pointerRef.current = { x: e.clientX, y: e.clientY }
+    if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler') {
+      if (hoveredPtPathId) setHoveredPtPathId('')
+      if (hoveredPtOnCanvas) setHoveredPtOnCanvas(false)
+      return
+    }
+    if (hoveredName) setHoveredName('')
+    if (hoveredPinId !== null) setHoveredPinId(null)
+    if (!hoveredPtOnCanvas) setHoveredPtOnCanvas(true)
+    if (hoveredPtPathId !== pathId) setHoveredPtPathId(pathId)
+    else placePopover()
+  }
+
   const hoveredPin = hoveredPinId !== null ? visiblePins.find(item => item.id === hoveredPinId) : undefined
+  const hoveredPtPath = hoveredPtOnCanvas && hoveredPtPathId ? visiblePtPaths.find(item => item.path.id === hoveredPtPathId) : undefined
 
   useLayoutEffect(() => {
-    if (hoveredName || hoveredPin) placePopover()
-  }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount])
+    if (hoveredName || hoveredPin || hoveredPtPath) placePopover()
+  }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount, hoveredPtPath?.path.id])
 
   function downloadClientExport(format: 'innovus' | 'icc2' | 'csv') {
     const content = generateClientTcl(scene, overrides, format, proposalTitle || 'Designer_Draft', onlyChangedTcl)
@@ -4836,6 +4999,32 @@ export function FloorplanCanvas({
           </div>
         )}
 
+        <button
+          type="button"
+          className={`fp-menu-trigger fp-timing-tb-btn${ptPanelOpen || visiblePtPaths.length > 0 ? ' is-on' : ''}`}
+          aria-pressed={ptPanelOpen}
+          title={ptPaths.length > 0
+            ? 'PrimeTime Timing 경로 패널 열기/닫기'
+            : 'PrimeTime Timing Report를 붙여넣어 도면에 Start → End 경로를 표시합니다'}
+          onClick={() => {
+            if (ptPaths.length === 0) {
+              setPtImportOpen(true)
+            } else {
+              setPtPanelOpen(v => {
+                const next = !v
+                if (next) setFrontLegend('pt')
+                return next
+              })
+            }
+          }}
+        >
+          <Route size={14} aria-hidden="true" />
+          <span>PT Timing</span>
+          {ptPaths.length > 0 && (
+            <span className="fp-menu-count">{visiblePtPaths.length}/{ptPaths.length}</span>
+          )}
+        </button>
+
         {activeChecklistBanner ? (
           <div className="fp-preset-chip" title={`${activeChecklistBanner.badgeLabel} (${activeChecklistBanner.itemTitle}) Cell 뷰어 화면 편집 중 — 도면 변경이 Confluence 스크린샷에 자동 반영됩니다`}>
             <span className="fp-preset-dot" aria-hidden="true" />
@@ -4964,6 +5153,8 @@ export function FloorplanCanvas({
             if (dragRef.current?.kind !== 'ruler-draw') stopDrag(e.clientX, e.clientY, e.altKey, e.shiftKey)
             setHoveredName('')
             setHoveredPinId(null)
+            setHoveredPtPathId('')
+            setHoveredPtOnCanvas(false)
             setRulerSnapPreview(null)
             setChopHover(null)
             setSinkTipPos(null)
@@ -5503,6 +5694,288 @@ export function FloorplanCanvas({
               <text x={0} y={-12.8} textAnchor="middle">{pin.number}</text>
             </g>
           ))}
+
+          {/* Imported PrimeTime Timing Paths (Start → End / optional intermediate waypoints) */}
+          {visiblePtPaths.length > 0 && (() => {
+            const activePtId = hoveredPtPathId || selectedPtPathId
+            // Count overlapping Start-End pairs so duplicate pairs fan out gently with Bezier bow
+            const pairTotals = new Map<string, number>()
+            const pairIndex = new Map<string, number>()
+            for (const rp of visiblePtPaths) {
+              const key = `${Math.round(rp.start.x!)},${Math.round(rp.start.y!)}:${Math.round(rp.end.x!)},${Math.round(rp.end.y!)}`
+              pairTotals.set(key, (pairTotals.get(key) || 0) + 1)
+            }
+            // Render unfocused paths first, focused/hovered path last so it sits crisply on top
+            const ordered = [...visiblePtPaths].sort((a, b) => {
+              const aFocus = a.path.id === activePtId ? 1 : 0
+              const bFocus = b.path.id === activePtId ? 1 : 0
+              return aFocus - bFocus
+            })
+            const multiVisible = visiblePtPaths.length > 1
+            const interactive = tool === 'inspect'
+
+            return (
+              <g className="fp-pt-paths-layer">
+                {ordered.map(rp => {
+                  const sx = rp.start.x!
+                  const sy = rp.start.y!
+                  const ex = rp.end.x!
+                  const ey = rp.end.y!
+                  const isSelected = rp.path.id === selectedPtPathId
+                  const isHovered = rp.path.id === hoveredPtPathId
+                  const isFocused = isSelected || isHovered
+                  const isDimmed = Boolean(activePtId && !isFocused)
+                  const pathOpacity = isDimmed ? 0.24 : 1
+
+                  const pairKey = `${Math.round(sx)},${Math.round(sy)}:${Math.round(ex)},${Math.round(ey)}`
+                  const slot = pairIndex.get(pairKey) || 0
+                  pairIndex.set(pairKey, slot + 1)
+                  const totalOnPair = pairTotals.get(pairKey) || 1
+                  const bowSign = totalOnPair > 1 ? slot - (totalOnPair - 1) * 0.5 : 0
+
+                  const useHops = ptShowWaypoints && rp.waypoints.length > 2
+                  const numTag = `#${rp.path.index + 1}`
+                  const slackShort = rp.path.slack !== null ? formatPtTime(rp.path.slack, rp.path.timeUnit, true) : ''
+                  const distUm = useHops ? rp.hopManhattanUm : rp.manhattanUm
+                  const distShort = distUm !== null
+                    ? `${distUm >= 10 ? Math.round(distUm).toLocaleString() : Number(distUm.toFixed(1))} µm`
+                    : ''
+                  const pillText = [numTag, slackShort, distShort].filter(Boolean).join(' · ')
+                  const pillW = Math.max(54, pillText.length * 6.5 + 14)
+                  const segSpanPx = Math.hypot(ex - sx, ey - sy) / Math.max(k, 1e-6)
+                  const pillTopY = segSpanPx < pillW + 28 ? -29 : -22
+
+                  const handleMouseMove = (e: MouseEvent<SVGElement>) => {
+                    if (!interactive) return
+                    onPtPathHover(e, rp.path.id)
+                  }
+                  const handleMouseLeave = () => {
+                    setHoveredPtOnCanvas(false)
+                    setHoveredPtPathId(prev => (prev === rp.path.id ? '' : prev))
+                  }
+                  const handleClick = (e: MouseEvent<SVGElement>) => {
+                    if (!interactive) return
+                    e.stopPropagation()
+                    setSelectedPtPathId(prev => (prev === rp.path.id ? '' : rp.path.id))
+                    if (!ptPanelOpen) {
+                      setPtPanelOpen(true)
+                      setFrontLegend('pt')
+                    }
+                  }
+
+                  // Compute geometry for direct Start->End (straight or gentle bow for overlapping pairs) vs waypoints
+                  let pathD = ''
+                  let midX = (sx + ex) * 0.5
+                  let midY = (sy + ey) * 0.5
+                  let endAngleDeg = 0
+
+                  if (!rp.sameLocation) {
+                    if (useHops) {
+                      pathD = rp.waypoints.map((wp, wi) => `${wi === 0 ? 'M' : 'L'} ${wp.x} ${-wp.y}`).join(' ')
+                      const midIdx = Math.floor(rp.waypoints.length / 2)
+                      const pA = rp.waypoints[Math.max(0, midIdx - 1)]
+                      const pB = rp.waypoints[midIdx]
+                      midX = (pA.x + pB.x) * 0.5
+                      midY = (pA.y + pB.y) * 0.5
+                      const prevWp = rp.waypoints[rp.waypoints.length - 2]
+                      endAngleDeg = (Math.atan2(-(ey - prevWp.y), ex - prevWp.x) * 180) / Math.PI
+                    } else {
+                      const vx = ex - sx
+                      const vy = -(ey - sy)
+                      const len = Math.max(Math.hypot(vx, vy), 1e-6)
+                      const nx = -vy / len
+                      const ny = vx / len
+                      const bowUm = bowSign * Math.min(len * 0.18, Math.max(len * 0.08, px(26)))
+                      if (Math.abs(bowUm) > 1e-3) {
+                        const cx = (sx + ex) * 0.5 + nx * bowUm
+                        const cySvg = -((sy + ey) * 0.5) + ny * bowUm
+                        pathD = `M ${sx} ${-sy} Q ${cx} ${cySvg} ${ex} ${-ey}`
+                        // Point at t = 0.5 on quadratic Bezier
+                        midX = 0.25 * sx + 0.5 * cx + 0.25 * ex
+                        midY = -(0.25 * (-sy) + 0.5 * cySvg + 0.25 * (-ey))
+                        endAngleDeg = (Math.atan2(-ey - cySvg, ex - cx) * 180) / Math.PI
+                      } else {
+                        pathD = `M ${sx} ${-sy} L ${ex} ${-ey}`
+                        endAngleDeg = (Math.atan2(vy, vx) * 180) / Math.PI
+                      }
+                    }
+                  }
+
+                  const sBadge = multiVisible ? `S${rp.path.index + 1}` : 'S'
+                  const eBadge = multiVisible ? `E${rp.path.index + 1}` : 'E'
+                  const sPillW = Math.max(20, sBadge.length * 7 + 8)
+                  const ePillW = Math.max(20, eBadge.length * 7 + 8)
+                  const showMidPill = isFocused || visiblePtPaths.length <= 6
+
+                  return (
+                    <g key={rp.path.id} opacity={pathOpacity} className={`fp-pt-path${isFocused ? ' is-focused' : ''}`}>
+                      {/* Focused Start / End physical footprint highlight */}
+                      {isFocused && rp.start.bbox && (
+                        <rect
+                          x={rp.start.bbox[0]}
+                          y={-rp.start.bbox[3]}
+                          width={Math.max(1, rp.start.bbox[2] - rp.start.bbox[0])}
+                          height={Math.max(1, rp.start.bbox[3] - rp.start.bbox[1])}
+                          className="fp-pt-bbox is-start"
+                          stroke={rp.color}
+                          strokeWidth={px(1.75)}
+                          strokeDasharray={`${px(5)} ${px(3)}`}
+                          pointerEvents="none"
+                        />
+                      )}
+                      {isFocused && rp.end.bbox && (
+                        <rect
+                          x={rp.end.bbox[0]}
+                          y={-rp.end.bbox[3]}
+                          width={Math.max(1, rp.end.bbox[2] - rp.end.bbox[0])}
+                          height={Math.max(1, rp.end.bbox[3] - rp.end.bbox[1])}
+                          className="fp-pt-bbox is-end"
+                          stroke={rp.color}
+                          strokeWidth={px(1.75)}
+                          strokeDasharray={`${px(5)} ${px(3)}`}
+                          pointerEvents="none"
+                        />
+                      )}
+
+                      {rp.sameLocation ? (
+                        <g
+                          transform={screen(sx, -sy)}
+                          style={{ cursor: interactive ? 'pointer' : undefined }}
+                          pointerEvents={interactive ? 'all' : 'none'}
+                          onMouseMove={handleMouseMove}
+                          onMouseLeave={handleMouseLeave}
+                          onClick={handleClick}
+                        >
+                          <circle r={isFocused ? 18 : 14} fill="none" stroke="var(--fp-die)" strokeWidth={4} opacity={0.9} />
+                          <circle r={isFocused ? 18 : 14} fill={rp.color} fillOpacity={0.14} stroke={rp.color} strokeWidth={2} strokeDasharray="4 3" />
+                          <rect x={-24} y={-9} width={48} height={18} rx={9} fill={rp.color} stroke="var(--fp-die)" strokeWidth={1.6} />
+                          <text x={0} y={3.5} textAnchor="middle" className="fp-pt-badge-txt">
+                            {multiVisible ? `S→E ${numTag}` : 'S → E'}
+                          </text>
+                        </g>
+                      ) : (
+                        <>
+                          {/* Wide transparent hit area for easy hover & click */}
+                          {interactive && (
+                            <path
+                              d={pathD}
+                              fill="none"
+                              stroke="transparent"
+                              strokeWidth={px(13)}
+                              pointerEvents="stroke"
+                              style={{ cursor: 'pointer' }}
+                              onMouseMove={handleMouseMove}
+                              onMouseLeave={handleMouseLeave}
+                              onClick={handleClick}
+                            />
+                          )}
+                          {/* Contrast halo */}
+                          <path
+                            d={pathD}
+                            fill="none"
+                            stroke="var(--fp-die)"
+                            strokeWidth={px(isFocused ? 5.2 : 3.8)}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            opacity={0.9}
+                            pointerEvents="none"
+                          />
+                          {/* Primary Start -> End vector */}
+                          <path
+                            d={pathD}
+                            fill="none"
+                            stroke={rp.color}
+                            strokeWidth={px(isFocused ? 2.8 : 2.1)}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            pointerEvents="none"
+                          />
+                          {/* Intermediate waypoint dots when waypoint mode is active */}
+                          {useHops && rp.waypoints.slice(1, -1).map((wp, wi) => (
+                            <g key={wi} transform={screen(wp.x, -wp.y)} pointerEvents="none">
+                              <circle r={isFocused ? 4.2 : 3.2} fill="var(--fp-die)" stroke={rp.color} strokeWidth={1.8} />
+                            </g>
+                          ))}
+                          {/* Directional arrowhead at End */}
+                          <g transform={`${screen(ex, -ey)} rotate(${endAngleDeg})`} pointerEvents="none">
+                            <path d="M-21 -5.5 L-10 0 L-21 5.5 Z" fill="var(--fp-die)" stroke="var(--fp-die)" strokeWidth={2} strokeLinejoin="round" />
+                            <path d="M-20 -4.8 L-10 0 L-20 4.8 Z" fill={rp.color} />
+                          </g>
+                          {/* Start marker (S) */}
+                          <g
+                            transform={screen(sx, -sy)}
+                            pointerEvents={interactive ? 'all' : 'none'}
+                            style={{ cursor: interactive ? 'pointer' : undefined }}
+                            onMouseMove={handleMouseMove}
+                            onMouseLeave={handleMouseLeave}
+                            onClick={handleClick}
+                          >
+                            <rect
+                              x={-sPillW / 2}
+                              y={-9.5}
+                              width={sPillW}
+                              height={19}
+                              rx={9.5}
+                              fill="var(--fp-die)"
+                              stroke="#16a34a"
+                              strokeWidth={isFocused ? 2.4 : 1.9}
+                            />
+                            <text x={0} y={3.5} textAnchor="middle" className="fp-pt-node-txt is-start">{sBadge}</text>
+                          </g>
+                          {/* End marker (E) */}
+                          <g
+                            transform={screen(ex, -ey)}
+                            pointerEvents={interactive ? 'all' : 'none'}
+                            style={{ cursor: interactive ? 'pointer' : undefined }}
+                            onMouseMove={handleMouseMove}
+                            onMouseLeave={handleMouseLeave}
+                            onClick={handleClick}
+                          >
+                            <rect
+                              x={-ePillW / 2}
+                              y={-9.5}
+                              width={ePillW}
+                              height={19}
+                              rx={4}
+                              fill={rp.color}
+                              stroke="var(--fp-die)"
+                              strokeWidth={isFocused ? 2.2 : 1.7}
+                            />
+                            <text x={0} y={3.5} textAnchor="middle" className="fp-pt-badge-txt">{eBadge}</text>
+                          </g>
+                          {/* Midpoint slack & distance pill */}
+                          {showMidPill && pillText && (
+                            <g
+                              transform={screen(midX, -midY)}
+                              pointerEvents={interactive ? 'all' : 'none'}
+                              style={{ cursor: interactive ? 'pointer' : undefined }}
+                              onMouseMove={handleMouseMove}
+                              onMouseLeave={handleMouseLeave}
+                              onClick={handleClick}
+                            >
+                              <rect
+                                x={-pillW / 2}
+                                y={pillTopY}
+                                width={pillW}
+                                height={18}
+                                rx={9}
+                                fill="var(--fp-die)"
+                                stroke={rp.color}
+                                strokeWidth={isFocused ? 1.8 : 1.2}
+                              />
+                              <text x={0} y={pillTopY + 12.5} textAnchor="middle" className="fp-pt-mid-txt" fill={rp.color}>
+                                {pillText}
+                              </text>
+                            </g>
+                          )}
+                        </>
+                      )}
+                    </g>
+                  )
+                })}
+              </g>
+            )
+          })()}
 
           {/* Selected Sink Pin Root → Sink Clock Path Trace & Hovered Sink Cross-Probe Frame */}
           {ctsActive && selectedSinkPath.length > 0 && (
@@ -6401,6 +6874,283 @@ export function FloorplanCanvas({
           </FloatingLegendPanel>
         )}
 
+        {ptPanelOpen && resolvedPtPaths.length > 0 && (
+          <FloatingLegendPanel
+            storageKey="design_atlas.fp.pt_timing.v1"
+            className="fp-pt-panel"
+            ariaLabel="PrimeTime Timing 경로 목록"
+            title={
+              <span className="fp-pt-panel-title">
+                <Route size={13} aria-hidden="true" />
+                PT Timing
+              </span>
+            }
+            count={`${visiblePtPaths.length}/${resolvedPtPaths.length}`}
+            stageSize={stageSize}
+            stageRef={stageRef}
+            topInset={subbarHeight}
+            defaultTop={12}
+            defaultRight={
+              hasModLegend && modLegendOpen && modLegendRightSpan > 0 && stageSize.w >= modLegendRightSpan + 360
+                ? modLegendRightSpan + 10
+                : 12
+            }
+            defaultMaxWidth={368}
+            defaultMaxHeightRatio={0.62}
+            minWidth={268}
+            minHeight={150}
+            zIndex={frontLegend === 'pt' ? 12 : 10}
+            onFocus={() => setFrontLegend('pt')}
+            onHide={() => setPtPanelOpen(false)}
+            hideLabel="PT Timing 패널 숨기기"
+            hideTitle="PT Timing 패널 숨기기 (상단 툴바 'PT Timing' 버튼으로 다시 표시 · 도면 경로는 유지됩니다)"
+            onInteractingChange={handleLegendInteracting}
+          >
+            <div className="fp-pt-panel-controls">
+              <button
+                type="button"
+                className="fp-pt-ctrl-btn is-primary"
+                title="PrimeTime Timing Report를 붙여넣어 경로를 추가하거나 교체합니다"
+                onClick={() => setPtImportOpen(true)}
+              >
+                <ClipboardPaste size={12} aria-hidden="true" />리포트 붙여넣기
+              </button>
+              <div className="fp-label-seg" role="group" aria-label="경로 표시 방식">
+                <button
+                  type="button"
+                  className={!ptShowWaypoints ? 'is-on' : undefined}
+                  aria-pressed={!ptShowWaypoints}
+                  title="Startpoint → Endpoint 직선 경로만 깔끔하게 표시"
+                  onClick={() => setPtShowWaypoints(false)}
+                >
+                  Start–End
+                </button>
+                <button
+                  type="button"
+                  className={ptShowWaypoints ? 'is-on' : undefined}
+                  aria-pressed={ptShowWaypoints}
+                  title="리포트의 중간 경유 계층/매크로/좌표를 거쳐 연결"
+                  onClick={() => setPtShowWaypoints(true)}
+                >
+                  경유 포함
+                </button>
+              </div>
+              <button
+                type="button"
+                className="fp-pt-icon-btn"
+                disabled={visiblePtPaths.length === 0}
+                aria-label="표시 중인 모든 경로에 화면 맞춤"
+                title="표시 중인 모든 경로에 화면 맞춤"
+                onClick={() => fitPtPaths(visiblePtPaths)}
+              >
+                <Scan size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="fp-pt-icon-btn is-danger"
+                aria-label="모든 Timing 경로 지우기"
+                title="모든 Timing 경로 지우기"
+                onClick={clearAllPtPaths}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="fp-pt-panel-summary">
+              <span>도면 매칭 <b>{ptResolvedCount}/{resolvedPtPaths.length}</b></span>
+              {ptViolatedCount > 0 && <span className="is-viol">위반 <b>{ptViolatedCount}</b></span>}
+              {selectedPtPathId && (
+                <button
+                  type="button"
+                  className="fp-pt-clear-sel"
+                  onClick={() => setSelectedPtPathId('')}
+                >
+                  전체 보기
+                </button>
+              )}
+            </div>
+
+            <div className="fp-pt-path-list">
+              {resolvedPtPaths.map(rp => {
+                const isHidden = hiddenPtPathIds.has(rp.path.id)
+                const isSelected = selectedPtPathId === rp.path.id
+                const isExpanded = expandedPtStagesId === rp.path.id
+                const distUm = ptShowWaypoints && rp.waypoints.length > 2 ? rp.hopManhattanUm : rp.manhattanUm
+                const startHier = rp.start.hierPath
+                const endHier = rp.end.hierPath
+                const uniqueHiers = Array.from(new Set([startHier, endHier].filter((h): h is string => Boolean(h))))
+                const allHiersColored = uniqueHiers.length > 0 && uniqueHiers.every(h => moduleLayers.some(l => l.path === h))
+
+                return (
+                  <div
+                    key={rp.path.id}
+                    className={`fp-pt-card${isSelected ? ' is-selected' : ''}${isHidden ? ' is-hidden' : ''}${!rp.resolved ? ' is-unmatched' : ''}`}
+                    onMouseEnter={() => {
+                      if (rp.resolved && !isHidden) {
+                        setHoveredPtOnCanvas(false)
+                        setHoveredPtPathId(rp.path.id)
+                      }
+                    }}
+                    onMouseLeave={() => setHoveredPtPathId(prev => (prev === rp.path.id ? '' : prev))}
+                  >
+                    <div className="fp-pt-card-head">
+                      <button
+                        type="button"
+                        className="fp-pt-vis-btn"
+                        disabled={!rp.resolved}
+                        aria-label={isHidden ? `경로 #${rp.path.index + 1} 표시` : `경로 #${rp.path.index + 1} 숨기기`}
+                        title={!rp.resolved ? '좌표 미매칭 경로' : isHidden ? '도면에 표시' : '도면에서 숨기기'}
+                        onClick={() => togglePtPathVisibility(rp.path.id)}
+                      >
+                        {isHidden || !rp.resolved ? <EyeOff size={12} aria-hidden="true" /> : <Eye size={12} aria-hidden="true" />}
+                      </button>
+                      <button
+                        type="button"
+                        className="fp-pt-card-select"
+                        onClick={() => {
+                          if (!rp.resolved) return
+                          if (isHidden) togglePtPathVisibility(rp.path.id)
+                          setSelectedPtPathId(prev => (prev === rp.path.id ? '' : rp.path.id))
+                        }}
+                      >
+                        <i className="fp-pt-swatch" style={{ background: rp.color }} aria-hidden="true" />
+                        <strong className="fp-pt-card-num">#{rp.path.index + 1}</strong>
+                        <span className={`fp-pt-slack is-${rp.path.status.toLowerCase()}`}>
+                          {rp.path.slack !== null
+                            ? `${formatPtTime(rp.path.slack, rp.path.timeUnit, true)}${rp.path.status === 'VIOLATED' ? ' VIOL' : rp.path.status === 'MET' ? ' MET' : ''}`
+                            : rp.path.status !== 'UNKNOWN' ? rp.path.status : 'slack —'}
+                        </span>
+                        {rp.path.pathGroup && <span className="fp-pt-grp">{rp.path.pathGroup}</span>}
+                        {rp.path.pathType && <span className="fp-pt-type">{rp.path.pathType}</span>}
+                      </button>
+                      <div className="fp-pt-card-acts">
+                        {rp.resolved && (
+                          <button
+                            type="button"
+                            className="fp-pt-mini-btn"
+                            title="이 경로에 맞게 확대/이동"
+                            aria-label={`경로 #${rp.path.index + 1}로 이동`}
+                            onClick={() => {
+                              if (isHidden) togglePtPathVisibility(rp.path.id)
+                              setSelectedPtPathId(rp.path.id)
+                              fitPtPaths([rp])
+                            }}
+                          >
+                            <Crosshair size={12} aria-hidden="true" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="fp-pt-mini-btn"
+                          title="경로 삭제"
+                          aria-label={`경로 #${rp.path.index + 1} 삭제`}
+                          onClick={() => removePtPath(rp.path.id)}
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      className="fp-pt-endpoints"
+                      onClick={() => {
+                        if (!rp.resolved) return
+                        if (isHidden) togglePtPathVisibility(rp.path.id)
+                        setSelectedPtPathId(prev => (prev === rp.path.id ? '' : rp.path.id))
+                      }}
+                    >
+                      <div className="fp-pt-ep-row">
+                        <span className="fp-pt-tag is-s">S</span>
+                        <code title={rp.start.rawName}>{shortPtName(rp.start.rawName, 34)}</code>
+                        <em className={`fp-pt-res-chip is-${rp.start.kind}`} title={rp.start.matchedLabel || '매칭 실패'}>
+                          {PT_RESOLUTION_LABEL[rp.start.kind]}
+                        </em>
+                      </div>
+                      <div className="fp-pt-ep-row">
+                        <span className="fp-pt-tag is-e">E</span>
+                        <code title={rp.end.rawName}>{shortPtName(rp.end.rawName, 34)}</code>
+                        <em className={`fp-pt-res-chip is-${rp.end.kind}`} title={rp.end.matchedLabel || '매칭 실패'}>
+                          {PT_RESOLUTION_LABEL[rp.end.kind]}
+                        </em>
+                      </div>
+                    </div>
+
+                    <div className="fp-pt-card-foot">
+                      {distUm !== null ? (
+                        <span>
+                          거리 <b>{formatUm(distUm)} µm</b>
+                          {rp.sameLocation && ' (동일 계층)'}
+                        </span>
+                      ) : (
+                        <span className="is-warn">현재 블록에서 좌표를 찾지 못함</span>
+                      )}
+                      {rp.path.arrivalTime !== null && (
+                        <span>Arr <b>{formatPtTime(rp.path.arrivalTime, rp.path.timeUnit)}</b></span>
+                      )}
+                      {uniqueHiers.length > 0 && (
+                        <button
+                          type="button"
+                          className={`fp-pt-foot-btn${allHiersColored ? ' is-on' : ''}`}
+                          title={`Start/End 매칭 계층(${uniqueHiers.join(', ')})을 도면에 색칠합니다`}
+                          onClick={() => {
+                            for (const h of uniqueHiers) {
+                              const already = moduleLayers.some(l => l.path === h)
+                              if (allHiersColored ? already : !already) {
+                                onToggleModuleLayer(h)
+                              }
+                            }
+                          }}
+                        >
+                          계층 색칠
+                        </button>
+                      )}
+                      {rp.stages.length > 0 && (
+                        <button
+                          type="button"
+                          className={`fp-pt-foot-btn${isExpanded ? ' is-on' : ''}`}
+                          onClick={() => setExpandedPtStagesId(prev => (prev === rp.path.id ? '' : rp.path.id))}
+                        >
+                          {isExpanded ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+                          {rp.stages.length}단계
+                        </button>
+                      )}
+                    </div>
+
+                    {isExpanded && rp.stages.length > 0 && (
+                      <div className="fp-pt-stages">
+                        {rp.stages.map((rs, si) => {
+                          const hasCoord = rs.resolved.x !== null && rs.resolved.y !== null
+                          return (
+                            <button
+                              key={`${rp.path.id}-st-${si}`}
+                              type="button"
+                              className={`fp-pt-stage-row${hasCoord ? ' is-clickable' : ''}`}
+                              disabled={!hasCoord}
+                              title={`${rs.stage.point}${rs.stage.cellType ? ` (${rs.stage.cellType})` : ''}${hasCoord ? ` · (${formatUm(rs.resolved.x!)}, ${formatUm(rs.resolved.y!)}) µm — 클릭하여 이동` : ''}`}
+                              onClick={() => {
+                                if (rs.resolved.x !== null && rs.resolved.y !== null) {
+                                  focusPtCoord(rs.resolved.x, rs.resolved.y)
+                                }
+                              }}
+                            >
+                              <span className="fp-pt-stage-pt">{shortPtName(rs.stage.point, 26)}</span>
+                              <span className="fp-pt-stage-num">{rs.stage.incr !== null ? rs.stage.incr.toFixed(3) : '—'}</span>
+                              <span className="fp-pt-stage-num is-arr">
+                                {rs.stage.arrival !== null ? rs.stage.arrival.toFixed(3) : '—'}
+                                {rs.stage.edge ? ` ${rs.stage.edge}` : ''}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </FloatingLegendPanel>
+        )}
+
         <div ref={marqueeRef} className="fp-marquee" aria-hidden="true" />
 
         {modLegendOpen && (cellPackStore && cellLegendItems.length > 0 ? (
@@ -6857,6 +7607,62 @@ export function FloorplanCanvas({
           </div>
         )}
 
+        {!hovered && !hoveredPin && hoveredPtPath && (
+          <div ref={popoverRef} className="fp-macro-popover fp-pt-popover" role="tooltip">
+            <div className="fp-pop-head">
+              <span className="fp-pt-pop-badge" style={{ background: hoveredPtPath.color }}>
+                PT #{hoveredPtPath.path.index + 1}
+              </span>
+              <span className={`fp-pt-slack is-${hoveredPtPath.path.status.toLowerCase()}`}>
+                {hoveredPtPath.path.slack !== null
+                  ? `slack ${formatPtTime(hoveredPtPath.path.slack, hoveredPtPath.path.timeUnit, true)} (${hoveredPtPath.path.status})`
+                  : hoveredPtPath.path.status}
+              </span>
+              {hoveredPtPath.path.pathGroup && (
+                <span className="fp-pop-dim">{hoveredPtPath.path.pathGroup}</span>
+              )}
+            </div>
+            <dl className="fp-pop-grid">
+              <dt>Start (S)</dt>
+              <dd>
+                {hoveredPtPath.start.rawName}
+                <span className="fp-pop-dim"> · {PT_RESOLUTION_LABEL[hoveredPtPath.start.kind]}{hoveredPtPath.start.matchedLabel && hoveredPtPath.start.matchedLabel !== hoveredPtPath.start.rawName ? ` (${hoveredPtPath.start.matchedLabel})` : ''}</span>
+              </dd>
+              <dt>End (E)</dt>
+              <dd>
+                {hoveredPtPath.end.rawName}
+                <span className="fp-pop-dim"> · {PT_RESOLUTION_LABEL[hoveredPtPath.end.kind]}{hoveredPtPath.end.matchedLabel && hoveredPtPath.end.matchedLabel !== hoveredPtPath.end.rawName ? ` (${hoveredPtPath.end.matchedLabel})` : ''}</span>
+              </dd>
+              {hoveredPtPath.manhattanUm !== null && (
+                <>
+                  <dt>거리</dt>
+                  <dd>
+                    Manhattan {formatUm(hoveredPtPath.manhattanUm)} µm
+                    {hoveredPtPath.euclideanUm !== null && (
+                      <span className="fp-pop-dim"> · 직선 {formatUm(hoveredPtPath.euclideanUm)} µm</span>
+                    )}
+                  </dd>
+                </>
+              )}
+              {(hoveredPtPath.path.arrivalTime !== null || hoveredPtPath.path.requiredTime !== null) && (
+                <>
+                  <dt>타이밍</dt>
+                  <dd>
+                    Arr {formatPtTime(hoveredPtPath.path.arrivalTime, hoveredPtPath.path.timeUnit)}
+                    {' · '}Req {formatPtTime(hoveredPtPath.path.requiredTime, hoveredPtPath.path.timeUnit)}
+                  </dd>
+                </>
+              )}
+              {hoveredPtPath.path.stages.length > 0 && (
+                <>
+                  <dt>경로 단계</dt>
+                  <dd>{hoveredPtPath.path.stages.length} stages (매칭 {hoveredPtPath.resolvedStageCount})</dd>
+                </>
+              )}
+            </dl>
+          </div>
+        )}
+
         {stageLoading && (
           <div
             className={stageLoadingMode === 'blocking' ? 'fp-stage-loading-overlay' : 'fp-stage-loading-toast'}
@@ -6912,6 +7718,16 @@ export function FloorplanCanvas({
           <span><b>{Math.round(view.zoom * 100)}</b>%</span>
         </div>
       </div>
+      <PtTimingImportDialog
+        open={ptImportOpen}
+        onOpenChange={setPtImportOpen}
+        scene={scene}
+        effectiveMacros={sandbox.effectiveMacros}
+        cellPackStore={cellPackStore}
+        ctsPackStore={ctsPackStore}
+        existingPathCount={ptPaths.length}
+        onApplyPaths={handleApplyPtPaths}
+      />
         </>
       )}
     </div>
