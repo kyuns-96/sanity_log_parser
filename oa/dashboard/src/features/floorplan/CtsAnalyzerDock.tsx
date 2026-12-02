@@ -20,7 +20,8 @@
  *     expand/collapse all, and rolled-up family Sink/Skew/OOB totals.
  */
 
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import {
   ArrowDown,
   ArrowUp,
@@ -182,6 +183,8 @@ export function CtsAnalyzerDock({
   onHoverSink,
   onFocusNodeInLayout,
 }: CtsAnalyzerDockProps) {
+  const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
+  const isDarkTheme = colorTheme === 'dark'
   const hasHierarchy = useMemo(
     () => store.index.clocks.some(c => (store.parentClockIdById.get(c.id) ?? null) !== null),
     [store],
@@ -961,10 +964,10 @@ export function CtsAnalyzerDock({
 
   const nodeColor = (n: TreeNodeLayout): string => {
     if (view.colorBy === 'latency' && Number.isFinite(n.arrivalPs)) {
-      return rgbCss(spectrumRgb(n.arrivalPs / Math.max(1, treeGraph.maxLat)))
+      return rgbCss(spectrumRgb(n.arrivalPs / Math.max(1, treeGraph.maxLat), isDarkTheme))
     }
-    if (view.colorBy === 'clock') return clockColorHex(n.clockId)
-    return depthColorHex(n.depth)
+    if (view.colorBy === 'clock') return clockColorHex(n.clockId, isDarkTheme)
+    return depthColorHex(n.depth, isDarkTheme)
   }
 
   // ── Family-aware Histogram (dynamically aggregates unique physical sinks across M → G → G) ──
@@ -976,7 +979,7 @@ export function CtsAnalyzerDock({
         return activeClock.depth_hist.map((cnt, dep) => ({
           label: `L${dep}`,
           count: cnt,
-          color: depthColorHex(dep),
+          color: depthColorHex(dep, isDarkTheme),
           lo: dep,
           hi: dep,
           active: view.selectedDepth === dep,
@@ -991,8 +994,8 @@ export function CtsAnalyzerDock({
         const hi = lo + h.bin_width
         const mid = (lo + hi) * 0.5
         const color = histMetric === 'skew'
-          ? rgbCss(divergingSkewRgb(mid / maxAbsSkew))
-          : rgbCss(spectrumRgb(i / Math.max(1, totalBins - 1)))
+          ? rgbCss(divergingSkewRgb(mid / maxAbsSkew, isDarkTheme))
+          : rgbCss(spectrumRgb(i / Math.max(1, totalBins - 1), isDarkTheme))
         const rng = histMetric === 'skew' ? view.skewRangePs : view.latencyRangePs
         const active = Boolean(rng && Math.abs(rng[0] - lo) < 0.25 && Math.abs(rng[1] - hi) < 0.25)
         return { label: `${Math.round(lo)}~${Math.round(hi)} ps`, count: cnt, color, lo, hi, active }
@@ -1020,7 +1023,7 @@ export function CtsAnalyzerDock({
       return counts.map((cnt, dep) => ({
         label: `L${dep}`,
         count: cnt,
-        color: depthColorHex(dep),
+        color: depthColorHex(dep, isDarkTheme),
         lo: dep,
         hi: dep,
         active: view.selectedDepth === dep,
@@ -1052,13 +1055,13 @@ export function CtsAnalyzerDock({
       const hi = lo + bw
       const mid = (lo + hi) * 0.5
       const color = histMetric === 'skew'
-        ? rgbCss(divergingSkewRgb(mid / maxAbsSkew))
-        : rgbCss(spectrumRgb(i / Math.max(1, bins - 1)))
+        ? rgbCss(divergingSkewRgb(mid / maxAbsSkew, isDarkTheme))
+        : rgbCss(spectrumRgb(i / Math.max(1, bins - 1), isDarkTheme))
       const rng = histMetric === 'skew' ? view.skewRangePs : view.latencyRangePs
       const active = Boolean(rng && Math.abs(rng[0] - lo) < 0.35 && Math.abs(rng[1] - hi) < 0.35)
       return { label: `${Math.round(lo)}~${Math.round(hi)} ps`, count: cnt, color, lo, hi, active }
     })
-  }, [store, activeClock, graphClockIds, histMetric, view.selectedDepth, view.latencyRangePs, view.skewRangePs])
+  }, [store, activeClock, graphClockIds, histMetric, view.selectedDepth, view.latencyRangePs, view.skewRangePs, isDarkTheme])
 
   const maxHistCount = Math.max(1, ...histData.map(b => b.count))
 
@@ -1270,14 +1273,14 @@ export function CtsAnalyzerDock({
                           {row.outOfBound && <span className="fp-cts-oob-tag">이탈</span>}
                         </div>
                         <div className="fp-cts-pin-sub">
-                          <i className="fp-cts-dot" style={{ background: clockColorHex(row.clockId) }} aria-hidden="true" />
+                          <i className="fp-cts-dot" style={{ background: clockColorHex(row.clockId, isDarkTheme) }} aria-hidden="true" />
                           <span>{row.clockName}</span>
                           {row.skewGroupName && row.skewGroupName !== 'default' && <span className="is-sep">· {row.skewGroupName}</span>}
                           {row.boundName && row.boundName !== '—' && <span className="is-sep">· {row.boundName}</span>}
                         </div>
                       </td>
                       <td className="is-num is-mono">
-                        <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(row.depth), color: depthColorHex(row.depth) }}>
+                        <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(row.depth, isDarkTheme), color: depthColorHex(row.depth, isDarkTheme) }}>
                           L{row.depth}
                         </span>
                       </td>
@@ -1357,7 +1360,7 @@ export function CtsAnalyzerDock({
               )}
 
               <div className="fp-cts-detail-grid">
-                <div title={selectedSink.clockName}><span>Clock</span><strong><i className="fp-cts-dot" style={{ background: clockColorHex(selectedSink.clockId) }} />{selectedSink.clockName}</strong></div>
+                <div title={selectedSink.clockName}><span>Clock</span><strong><i className="fp-cts-dot" style={{ background: clockColorHex(selectedSink.clockId, isDarkTheme) }} />{selectedSink.clockName}</strong></div>
                 <div title={selectedSink.skewGroupName}><span>Skew Group</span><strong>{selectedSink.skewGroupName}</strong></div>
                 <div><span>Level</span><strong>L{selectedSink.depth}</strong></div>
                 <div><span>Arrival</span><strong>{selectedSink.arrivalPs !== null ? `${selectedSink.arrivalPs} ps` : '—'}</strong></div>
@@ -1397,12 +1400,12 @@ export function CtsAnalyzerDock({
                           title={`클릭 시 (${st.xUm.toFixed(1)}, ${st.yUm.toFixed(1)}) µm 로 이동`}
                         >
                           <td className="is-mono">
-                            <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(st.depth), color: depthColorHex(st.depth) }}>L{st.depth}</span>{' '}
+                            <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(st.depth, isDarkTheme), color: depthColorHex(st.depth, isDarkTheme) }}>L{st.depth}</span>{' '}
                             {st.idLabel}
                             {clkChanged && (
                               <span
                                 className="fp-cts-gen-tag"
-                                style={{ borderColor: clockColorHex(stageClkId), color: clockColorHex(stageClkId) }}
+                                style={{ borderColor: clockColorHex(stageClkId, isDarkTheme), color: clockColorHex(stageClkId, isDarkTheme) }}
                               >
                                 {store.clockNameById.get(stageClkId)}
                               </span>
@@ -1555,7 +1558,7 @@ export function CtsAnalyzerDock({
                     const y2 = c.y + c.h * 0.5
                     const mx = (x1 + x2) * 0.5
                     const inFocus = activeClockIds === null || (activeClockIds.has(c.clock.id) && (activeClockIds.has(p.clock.id) || view.clockId === c.clock.id))
-                    const col = clockColorHex(c.clock.id)
+                    const col = clockColorHex(c.clock.id, isDarkTheme)
                     return (
                       <g key={`de-${p.clock.id}-${c.clock.id}`} opacity={inFocus ? 0.9 : 0.2}>
                         <path
@@ -1580,7 +1583,7 @@ export function CtsAnalyzerDock({
                   {/* Clock Domain Cards */}
                   {domainTreeGraph.cards.map(card => {
                     const ck = card.clock
-                    const col = clockColorHex(ck.id)
+                    const col = clockColorHex(ck.id, isDarkTheme)
                     const isSel = view.clockId === ck.id
                     const inFam = activeClockIds === null || activeClockIds.has(ck.id)
                     const hasKids = card.family.descendantCount > 0
@@ -1619,14 +1622,13 @@ export function CtsAnalyzerDock({
                           width={15}
                           height={12}
                           rx={3}
-                          fill={card.isGenerated ? '#f3e8ff' : '#dbeafe'}
+                          className={`fp-cts-dom-badge-bg ${card.isGenerated ? 'is-g' : 'is-m'}`}
                         />
                         <text
                           x={16.5}
                           y={15}
                           textAnchor="middle"
-                          className="fp-cts-dom-badge"
-                          fill={card.isGenerated ? '#7c3aed' : '#1d4ed8'}
+                          className={`fp-cts-dom-badge ${card.isGenerated ? 'is-g' : 'is-m'}`}
                         >
                           {card.isGenerated ? 'G' : 'M'}
                         </text>
@@ -1643,7 +1645,7 @@ export function CtsAnalyzerDock({
                         </text>
                         {oobVal > 0 && (
                           <g transform={`translate(${card.w - 42}, 21)`}>
-                            <rect x={0} y={0} width={36} height={13} rx={3} fill="#fee2e2" />
+                            <rect x={0} y={0} width={36} height={13} rx={3} className="fp-cts-dom-oob-bg" />
                             <text x={18} y={9.5} textAnchor="middle" className="fp-cts-dom-oob">
                               이탈 {oobVal}
                             </text>
@@ -1727,18 +1729,18 @@ export function CtsAnalyzerDock({
                         y={latToY(treeGraph.sinkMinLat)}
                         width={Math.max(20, treeGraph.width - 106)}
                         height={Math.max(2, latToY(treeGraph.sinkMaxLat) - latToY(treeGraph.sinkMinLat))}
-                        fill="#2563eb"
-                        fillOpacity={0.07}
+                        fill={isDarkTheme ? '#60a5fa' : '#2563eb'}
+                        fillOpacity={isDarkTheme ? 0.11 : 0.07}
                       />
                       <line
                         x1={48}
                         y1={latToY(treeGraph.sinkMinLat)}
                         x2={treeGraph.width - 58}
                         y2={latToY(treeGraph.sinkMinLat)}
-                        stroke="#2563eb"
+                        stroke={isDarkTheme ? '#60a5fa' : '#2563eb'}
                         strokeWidth={1}
                         strokeDasharray="3 3"
-                        opacity={0.65}
+                        opacity={0.75}
                       />
                       {treeGraph.sinkMedLat !== null && (
                         <line
@@ -1746,10 +1748,10 @@ export function CtsAnalyzerDock({
                           y1={latToY(treeGraph.sinkMedLat)}
                           x2={treeGraph.width - 58}
                           y2={latToY(treeGraph.sinkMedLat)}
-                          stroke="#16a34a"
+                          stroke={isDarkTheme ? '#4ade80' : '#16a34a'}
                           strokeWidth={1.1}
                           strokeDasharray="2 2"
-                          opacity={0.75}
+                          opacity={0.8}
                         />
                       )}
                       <line
@@ -1757,10 +1759,10 @@ export function CtsAnalyzerDock({
                         y1={latToY(treeGraph.sinkMaxLat)}
                         x2={treeGraph.width - 58}
                         y2={latToY(treeGraph.sinkMaxLat)}
-                        stroke="#dc2626"
+                        stroke={isDarkTheme ? '#f87171' : '#dc2626'}
                         strokeWidth={1}
                         strokeDasharray="3 3"
-                        opacity={0.7}
+                        opacity={0.78}
                       />
                       <text x={treeGraph.width - 54} y={latToY(treeGraph.sinkMinLat) + 3} className="fp-cts-skew-lbl is-early">
                         Min {Math.round(treeGraph.sinkMinLat)}
@@ -1781,7 +1783,7 @@ export function CtsAnalyzerDock({
                         key={`${p.nodeId}-${c.nodeId}`}
                         d={`M ${p.sx} ${p.sy} C ${p.sx} ${midY}, ${c.sx} ${midY}, ${c.sx} ${c.sy}`}
                         fill="none"
-                        stroke={crossClk ? clockColorHex(c.clockId) : nodeColor(c)}
+                        stroke={crossClk ? clockColorHex(c.clockId, isDarkTheme) : nodeColor(c)}
                         strokeWidth={inSel ? (crossClk ? 2 : 1.5) : 1}
                         strokeDasharray={crossClk ? '4 2' : undefined}
                         opacity={inSel ? 0.88 : 0.16}
@@ -1797,7 +1799,7 @@ export function CtsAnalyzerDock({
                     const yMin = treeGraph.useLatencyY ? latToY(sb.minLat) : treeGraph.padT + treeGraph.usableH - 8
                     const yMed = treeGraph.useLatencyY ? latToY(sb.medLat) : treeGraph.padT + treeGraph.usableH - 4
                     const yMax = treeGraph.useLatencyY ? latToY(sb.maxLat) : treeGraph.padT + treeGraph.usableH
-                    const barCol = sb.oobCount > 0 ? '#dc2626' : nodeColor(n)
+                    const barCol = sb.oobCount > 0 ? (isDarkTheme ? '#f87171' : '#dc2626') : nodeColor(n)
                     return (
                       <g
                         key={`sb-${n.nodeId}`}
@@ -1852,22 +1854,22 @@ export function CtsAnalyzerDock({
                       >
                         {(isSelected || isHovered) && <circle r={r + 4} fill="none" stroke="currentColor" strokeWidth={1.8} className="fp-cts-node-ring" />}
                         {n.role === CTS_ROLE_ROOT ? (
-                          <polygon points={`0,${-r} ${r},0 0,${r} ${-r},0`} fill={col} stroke="#0f172a" strokeWidth={1.1} />
+                          <polygon points={`0,${-r} ${r},0 0,${r} ${-r},0`} fill={col} stroke="var(--fp-cts-node-stroke)" strokeWidth={1.1} />
                         ) : n.role === CTS_ROLE_ICG ? (
-                          <polygon points={`${-r},0 ${-r * 0.5},${-r * 0.86} ${r * 0.5},${-r * 0.86} ${r},0 ${r * 0.5},${r * 0.86} ${-r * 0.5},${r * 0.86}`} fill={col} stroke="#0f172a" strokeWidth={0.9} />
+                          <polygon points={`${-r},0 ${-r * 0.5},${-r * 0.86} ${r * 0.5},${-r * 0.86} ${r},0 ${r * 0.5},${r * 0.86} ${-r * 0.5},${r * 0.86}`} fill={col} stroke="var(--fp-cts-node-stroke)" strokeWidth={0.9} />
                         ) : (n.role === CTS_ROLE_MUX || n.role === CTS_ROLE_DIV) ? (
-                          <rect x={-r * 0.85} y={-r * 0.85} width={r * 1.7} height={r * 1.7} rx={1.5} fill={col} stroke="#0f172a" strokeWidth={0.9} />
+                          <rect x={-r * 0.85} y={-r * 0.85} width={r * 1.7} height={r * 1.7} rx={1.5} fill={col} stroke="var(--fp-cts-node-stroke)" strokeWidth={0.9} />
                         ) : (n.role === CTS_ROLE_BUF || n.role === CTS_ROLE_INV) ? (
-                          <polygon points={`${-r * 0.85},${-r * 0.85} ${r},0 ${-r * 0.85},${r * 0.85}`} fill={col} stroke="#0f172a" strokeWidth={0.8} />
+                          <polygon points={`${-r * 0.85},${-r * 0.85} ${r},0 ${-r * 0.85},${r * 0.85}`} fill={col} stroke="var(--fp-cts-node-stroke)" strokeWidth={0.8} />
                         ) : (
-                          <circle r={r} fill={col} stroke="#0f172a" strokeWidth={0.8} />
+                          <circle r={r} fill={col} stroke="var(--fp-cts-node-stroke)" strokeWidth={0.8} />
                         )}
                         {genName && (
                           <text
                             x={r + 4}
                             y={3}
                             className="fp-cts-gen-node-lbl"
-                            fill={clockColorHex(n.clockId)}
+                            fill={clockColorHex(n.clockId, isDarkTheme)}
                           >
                             {truncateText(genName, 14)}
                           </text>
@@ -1973,7 +1975,7 @@ export function CtsAnalyzerDock({
                               <span className="fp-cts-exp-spacer" aria-hidden="true" />
                             )}
                             <em className={`fp-cts-mg-badge ${isGenerated ? 'is-g' : 'is-m'}`}>{isGenerated ? 'G' : 'M'}</em>
-                            <i className="fp-cts-dot" style={{ background: clockColorHex(ck.id) }} aria-hidden="true" />
+                            <i className="fp-cts-dot" style={{ background: clockColorHex(ck.id, isDarkTheme) }} aria-hidden="true" />
                             <b className="fp-cts-clk-lbl">{ck.name}</b>
                             {ck.gen_rule && <span className="fp-cts-rule-tag">{ck.gen_rule}</span>}
                             {hasKids && !isExp && <span className="fp-cts-sub-cnt">+{family.descendantCount}</span>}

@@ -1,5 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { DropdownMenu } from 'radix-ui'
+import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import {
   AlignCenterHorizontal,
   AlignCenterVertical,
@@ -728,6 +729,8 @@ export function FloorplanCanvas({
   onFocusFloatingPanel,
 }: FloorplanCanvasProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
+  const isDarkTheme = colorTheme === 'dark'
   const svgRef = useRef<SVGSVGElement>(null)
   const detailCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellGlCanvasRef = useRef<HTMLCanvasElement>(null)
@@ -2904,6 +2907,8 @@ export function FloorplanCanvas({
       '--fp-changed', '--fp-select', '--fp-sram-fill', '--fp-sram-line', '--fp-ip-fill',
       '--fp-ip-line', '--fp-macro-fill', '--fp-macro-line', '--fp-subblock-fill',
       '--fp-subblock-line', '--fp-pin-io', '--fp-pin-in', '--fp-pin-out',
+      '--fp-cts-macro-fill', '--fp-cts-macro-line', '--fp-cts-trace-ink',
+      '--fp-cts-trace-halo', '--fp-cts-stage-ink', '--fp-cts-stage-fill',
       '--ink', '--text-secondary', '--text-muted', '--success', '--surface', '--line',
     ]
     const varDecls = cssVarNames
@@ -2924,6 +2929,8 @@ export function FloorplanCanvas({
       .fp-region-label{fill:var(--fp-region);} .fp-region-label.is-danger{fill:var(--fp-danger);} .fp-region-label.is-warn{fill:var(--fp-warn);}
       .fp-macro-name{font-family:monospace;font-size:11.5px;font-weight:600;fill:var(--ink);}
       .fp-macro-master{font-family:monospace;font-size:10.5px;fill:var(--text-muted);}
+      .fp-cts-trace-lbl{font-family:monospace;font-size:11px;font-weight:700;fill:var(--fp-cts-trace-ink);paint-order:stroke;stroke:var(--fp-cts-trace-halo);stroke-width:3.5px;stroke-linejoin:round;}
+      .fp-cts-stage-lbl{font-family:monospace;font-size:9.5px;font-weight:600;fill:var(--fp-cts-stage-ink);paint-order:stroke;stroke:var(--fp-cts-trace-halo);stroke-width:3px;stroke-linejoin:round;}
       .fp-io-pin{color:var(--fp-pin-io);} .fp-io-pin.dir-input{color:var(--fp-pin-in);} .fp-io-pin.dir-output{color:var(--fp-pin-out);}
       .fp-io-pin .fp-pin-hit{fill:transparent;stroke:none;}
       .fp-io-pin .fp-pin-box{fill:var(--fp-die);stroke:currentColor;stroke-width:1.3;}
@@ -3133,9 +3140,14 @@ export function FloorplanCanvas({
       // Draw clean color legend strip at bottom when Instance coloring or CTS overlay is active
       if (footerH > 0) {
         ctx.save()
-        ctx.fillStyle = '#ffffff'
+        const footerBg = cs.getPropertyValue('--surface').trim() || (isDarkTheme ? '#172437' : '#ffffff')
+        const footerLine = cs.getPropertyValue('--line').trim() || (isDarkTheme ? '#334861' : '#e2e8f0')
+        const footerInk = cs.getPropertyValue('--ink').trim() || (isDarkTheme ? '#e7effb' : '#0f172a')
+        const footerText = cs.getPropertyValue('--text-secondary').trim() || (isDarkTheme ? '#bdcce2' : '#334155')
+        const footerMuted = cs.getPropertyValue('--text-muted').trim() || (isDarkTheme ? '#a3b6d0' : '#64748b')
+        ctx.fillStyle = footerBg
         ctx.fillRect(0, stageOutH, outW, footerH)
-        ctx.fillStyle = '#e2e8f0'
+        ctx.fillStyle = footerLine
         ctx.fillRect(0, stageOutH, outW, 1)
         ctx.scale(scale, scale)
         ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
@@ -3165,7 +3177,7 @@ export function FloorplanCanvas({
             }
             ctx.fillStyle = color
             ctx.fillRect(cx, cy - 4, 8, 8)
-            ctx.fillStyle = '#334155'
+            ctx.fillStyle = footerText
             ctx.fillText(label, cx + 12, cy)
             cx += itemW + 8
           }
@@ -3183,7 +3195,7 @@ export function FloorplanCanvas({
             }
             ctx.fillStyle = bg.color
             ctx.fillRect(cx, cy - 4, 8, 8)
-            ctx.fillStyle = '#334155'
+            ctx.fillStyle = footerText
             ctx.fillText(label, cx + 12, cy)
             cx += itemW + 8
           }
@@ -3195,43 +3207,43 @@ export function FloorplanCanvas({
             : ctsView.colorBy === 'bound' ? 'CTS Bound:'
             : ctsView.colorBy === 'clock' ? 'CTS Clock:'
             : 'CTS Slew:'
-          ctx.fillStyle = '#0f172a'
+          ctx.fillStyle = footerInk
           ctx.fillText(modeLabel, cx, cy)
           cx += ctx.measureText(modeLabel).width + 10
           if (ctsView.colorBy === 'depth') {
             for (let d = 0; d <= maxD; d++) {
-              ctx.fillStyle = depthColorHex(d)
+              ctx.fillStyle = depthColorHex(d, isDarkTheme)
               ctx.fillRect(cx, cy - 4, 9, 9)
-              ctx.fillStyle = '#334155'
+              ctx.fillStyle = footerText
               const t = `L${d}`
               ctx.fillText(t, cx + 12, cy)
               cx += ctx.measureText(t).width + 20
             }
           } else if (ctsView.colorBy === 'bound') {
-            ctx.fillStyle = '#2563eb'; ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = '#334155'; ctx.fillText('Bound 정상', cx + 12, cy); cx += 88
-            ctx.fillStyle = '#dc2626'; ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = '#334155'; ctx.fillText('Bound 이탈', cx + 12, cy); cx += 88
+            ctx.fillStyle = isDarkTheme ? '#60a5fa' : '#2563eb'; ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = footerText; ctx.fillText('Bound 정상', cx + 12, cy); cx += 88
+            ctx.fillStyle = isDarkTheme ? '#f87171' : '#dc2626'; ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = footerText; ctx.fillText('Bound 이탈', cx + 12, cy); cx += 88
           } else if (ctsView.colorBy === 'clock') {
             for (const ck of ctsPackStore.index.clocks.slice(0, 6)) {
-              ctx.fillStyle = clockColorHex(ck.id); ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = '#334155'; ctx.fillText(ck.name, cx + 12, cy)
+              ctx.fillStyle = clockColorHex(ck.id, isDarkTheme); ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = footerText; ctx.fillText(ck.name, cx + 12, cy)
               cx += ctx.measureText(ck.name).width + 22
             }
           } else {
             const grad = ctx.createLinearGradient(cx, 0, cx + 130, 0)
-            grad.addColorStop(0, '#1d4ed8')
-            grad.addColorStop(0.5, '#16a34a')
-            grad.addColorStop(1, '#dc2626')
+            grad.addColorStop(0, isDarkTheme ? '#60a5fa' : '#1d4ed8')
+            grad.addColorStop(0.5, isDarkTheme ? '#4ade80' : '#16a34a')
+            grad.addColorStop(1, isDarkTheme ? '#f87171' : '#dc2626')
             ctx.fillStyle = grad
             ctx.fillRect(cx, cy - 4, 130, 8)
             cx += 140
           }
           if (ctsView.showTrunkRoutes || ctsView.showLeafRoutes) {
-            ctx.fillStyle = '#64748b'
+            ctx.fillStyle = footerMuted
             ctx.fillText(`| Route: ${ctsView.routeColorBy === 'metal' ? ctsPackStore.index.metal_layers.join('/') : ctsView.routeColorBy}`, cx + 4, cy)
           }
         } else if (densityMapResult) {
           const meta = DENSITY_MAP_META[densityMapResult.mode]
           const labelText = `${meta.shortLabel} (${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)}µm):`
-          ctx.fillStyle = '#0f172a'
+          ctx.fillStyle = footerInk
           ctx.fillText(labelText, cx, cy)
           cx += ctx.measureText(labelText).width + 10
           const grad = ctx.createLinearGradient(cx, 0, cx + 140, 0)
@@ -3244,7 +3256,7 @@ export function FloorplanCanvas({
           ctx.fillStyle = grad
           ctx.fillRect(cx, cy - 4, 140, 8)
           cx += 148
-          ctx.fillStyle = '#475569'
+          ctx.fillStyle = footerMuted
           ctx.fillText(`최대 ${densityMapResult.peakPct}% · 평균 ${densityMapResult.meanPct}%`, cx + 4, cy)
         }
         ctx.restore()
@@ -3424,11 +3436,11 @@ export function FloorplanCanvas({
           slewPs: ms.slew_ps,
           boundId: ms.bound_id,
           outOfBound: ms.out_of_bound,
-        }))
+        }, isDarkTheme))
       }
     }
     return out
-  }, [ctsPackStore, ctsView, ctsSubtreeNodeIds])
+  }, [ctsPackStore, ctsView, ctsSubtreeNodeIds, isDarkTheme])
 
   const selectedSinkPath = useMemo(() => {
     if (!ctsPackStore || !ctsView?.enabled || ctsView.selectedSinkIdx === null || ctsView.selectedSinkIdx === undefined) return []
@@ -3462,8 +3474,9 @@ export function FloorplanCanvas({
       subtreeNodeIds: ctsSubtreeNodeIds,
       hoveredNodeId: ctsHoveredNodeId,
       hoveredSinkIdx: ctsHoveredSinkIdx,
+      darkMode: isDarkTheme,
     })
-  }, [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsHoveredNodeId, ctsHoveredSinkIdx, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom])
+  }, [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsHoveredNodeId, ctsHoveredSinkIdx, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom, isDarkTheme])
 
   // WebGL2 EDA std-cell renderer when `cellPackStore` is active
   useLayoutEffect(() => {
@@ -5511,11 +5524,11 @@ export function FloorplanCanvas({
             const isBoundDimmed = Boolean(ctsView?.enabled && ctsView.selectedBoundId !== null && (!ctsBound || ctsBound.id !== ctsView.selectedBoundId))
             const isFocusDimmed = Boolean((activeFocusModule && moduleLayers.length > 0) || activeFocusBist)
             const isRegionDimmed = isBoundDimmed || isFocusDimmed
-            const boundColor = bType === 'fence' ? '#7c3aed'
-              : bType === 'exclusive' ? '#db2777'
-              : bType === 'guide' ? '#0284c7'
-              : bType === 'soft' || bType === 'movebound' ? '#0d9488'
-              : '#4f46e5'
+            const boundColor = bType === 'fence' ? (isDarkTheme ? '#a78bfa' : '#7c3aed')
+              : bType === 'exclusive' ? (isDarkTheme ? '#f472b6' : '#db2777')
+              : bType === 'guide' ? (isDarkTheme ? '#38bdf8' : '#0284c7')
+              : bType === 'soft' || bType === 'movebound' ? (isDarkTheme ? '#2dd4bf' : '#0d9488')
+              : (isDarkTheme ? '#818cf8' : '#4f46e5')
             const dash = isHard ? undefined
               : isSoftBlk ? `${px(4)} ${px(3)}`
               : bType === 'fence' || bType === 'exclusive' ? undefined
@@ -5530,7 +5543,7 @@ export function FloorplanCanvas({
                   points={pointsStr}
                   className={isHard ? 'fp-blockage' : isSoftBlk ? 'fp-soft-blockage' : 'fp-region fp-bound-poly'}
                   fill={isHard ? `url(#${uid}-hatch-danger)` : isSoftBlk ? `url(#${uid}-hatch-warn)` : boundColor}
-                  fillOpacity={isBlockage ? undefined : (isBoundSelected ? 0.08 : (ctsActive ? 0.02 : 0.05))}
+                  fillOpacity={isBlockage ? undefined : (isBoundSelected ? (isDarkTheme ? 0.14 : 0.08) : (ctsActive ? (isDarkTheme ? 0.05 : 0.02) : (isDarkTheme ? 0.08 : 0.05)))}
                   stroke={isBlockage ? undefined : boundColor}
                   strokeDasharray={dash}
                   strokeWidth={px(isBoundSelected ? 2.0 : (ctsActive ? 1.15 : (bType === 'fence' || bType === 'exclusive' ? 1.8 : 1.2)))}
@@ -5616,14 +5629,14 @@ export function FloorplanCanvas({
             const line = hasCollision
               ? 'var(--fp-danger)'
               : ctsActive
-                ? (ctsMacroCol || '#cbd5e1')
+                ? (ctsMacroCol || 'var(--fp-cts-macro-line)')
                 : isAhbHighlighted
                   ? '#7c3aed'
                   : m.locked
                     ? 'var(--fp-locked)'
                     : accentCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
             const fill = ctsActive
-              ? (ctsMacroCol ? hexWithAlpha(ctsMacroCol, 0.08) : '#f1f5f9')
+              ? (ctsMacroCol ? hexWithAlpha(ctsMacroCol, isDarkTheme ? 0.2 : 0.08) : 'var(--fp-cts-macro-fill)')
               : modLayer
                 ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
                 : bCol
@@ -5759,7 +5772,7 @@ export function FloorplanCanvas({
                   )
                 )}
                 {showName && (
-                  <g transform={screen(labX0, -labY1)} pointerEvents="none" opacity={ctsActive ? (ctsMacroCol ? 0.72 : 0.36) : 1}>
+                  <g transform={screen(labX0, -labY1)} pointerEvents="none" opacity={ctsActive ? (ctsMacroCol ? 0.84 : 0.48) : 1}>
                     <text x={7} y={17} className="fp-macro-name">
                       {truncate(`${shortName}${m.changed ? ' Δ' : ''}`, Math.floor((labWPx - 14 - (m.locked ? 18 : 0)) / 7.3))}
                     </text>
@@ -6183,30 +6196,30 @@ export function FloorplanCanvas({
                 <polyline
                   points={selectedSinkPath.map(st => `${st.xUm},${-st.yUm}`).join(' ')}
                   fill="none"
-                  stroke="#0f172a"
+                  stroke="var(--fp-cts-trace-ink)"
                   strokeWidth={px(2.4)}
                   strokeDasharray={`${px(6)} ${px(3)}`}
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  opacity={0.9}
+                  opacity={0.92}
                 />
               )}
               {selectedSinkPath.map((st, idx) => (
                 <g key={`stp-${idx}`} transform={screen(st.xUm, -st.yUm)}>
                   {st.kind === 'sink' ? (
                     <>
-                      <rect x={-9} y={-7} width={18} height={14} rx={2} fill="none" stroke="#0f172a" strokeWidth={2.2} />
-                      <line x1={-13} y1={0} x2={-9} y2={0} stroke="#0f172a" strokeWidth={1.6} />
-                      <line x1={9} y1={0} x2={13} y2={0} stroke="#0f172a" strokeWidth={1.6} />
-                      <line x1={0} y1={-11} x2={0} y2={-7} stroke="#0f172a" strokeWidth={1.6} />
-                      <line x1={0} y1={7} x2={0} y2={11} stroke="#0f172a" strokeWidth={1.6} />
+                      <rect x={-9} y={-7} width={18} height={14} rx={2} fill="none" stroke="var(--fp-cts-trace-ink)" strokeWidth={2.2} />
+                      <line x1={-13} y1={0} x2={-9} y2={0} stroke="var(--fp-cts-trace-ink)" strokeWidth={1.6} />
+                      <line x1={9} y1={0} x2={13} y2={0} stroke="var(--fp-cts-trace-ink)" strokeWidth={1.6} />
+                      <line x1={0} y1={-11} x2={0} y2={-7} stroke="var(--fp-cts-trace-ink)" strokeWidth={1.6} />
+                      <line x1={0} y1={7} x2={0} y2={11} stroke="var(--fp-cts-trace-ink)" strokeWidth={1.6} />
                       <text x={13} y={-6} className="fp-cts-trace-lbl">
                         {st.idLabel}{st.arrivalPs !== null ? ` · ${st.arrivalPs}ps` : ''}
                       </text>
                     </>
                   ) : (
                     <>
-                      <rect x={-5} y={-4} width={10} height={8} rx={1.5} fill="#ffffff" stroke={depthColorHex(st.depth)} strokeWidth={2} />
+                      <rect x={-5} y={-4} width={10} height={8} rx={1.5} fill="var(--fp-cts-stage-fill)" stroke={depthColorHex(st.depth, isDarkTheme)} strokeWidth={2} />
                       <text x={8} y={3.5} className="fp-cts-stage-lbl">
                         L{st.depth} {st.roleLabel}
                       </text>
@@ -6218,7 +6231,7 @@ export function FloorplanCanvas({
           )}
           {ctsActive && hoveredSinkRec && hoveredSinkRec.sinkIdx !== ctsView?.selectedSinkIdx && (
             <g pointerEvents="none" transform={screen(hoveredSinkRec.xUm, -hoveredSinkRec.yUm)}>
-              <rect x={-7} y={-5.5} width={14} height={11} rx={1.5} fill="none" stroke="#0f172a" strokeWidth={1.8} />
+              <rect x={-7} y={-5.5} width={14} height={11} rx={1.5} fill="none" stroke="var(--fp-cts-trace-ink)" strokeWidth={1.8} />
             </g>
           )}
 
@@ -7029,14 +7042,14 @@ export function FloorplanCanvas({
                     className={`fp-cts-sw-btn${ctsView.selectedDepth === d ? ' is-active' : ''}`}
                     onClick={() => onCtsViewChange?.({ ...ctsView, selectedDepth: ctsView.selectedDepth === d ? null : d })}
                   >
-                    <i style={{ background: depthColorHex(d) }} aria-hidden="true" />L{d}
+                    <i style={{ background: depthColorHex(d, isDarkTheme) }} aria-hidden="true" />L{d}
                   </button>
                 ))}
               </div>
             ) : ctsView.colorBy === 'bound' ? (
               <div className="fp-cts-swatches">
-                <span><i style={{ background: '#2563eb' }} aria-hidden="true" />Bound 정상</span>
-                <span><i style={{ background: '#dc2626' }} aria-hidden="true" />Bound 이탈 ({ctsPackStore.index.totals.out_of_bound_sinks})</span>
+                <span><i style={{ background: isDarkTheme ? '#60a5fa' : '#2563eb' }} aria-hidden="true" />Bound 정상</span>
+                <span><i style={{ background: isDarkTheme ? '#f87171' : '#dc2626' }} aria-hidden="true" />Bound 이탈 ({ctsPackStore.index.totals.out_of_bound_sinks})</span>
                 <span><i style={{ background: '#94a3b8' }} aria-hidden="true" />미지정</span>
               </div>
             ) : ctsView.colorBy === 'clock' ? (
@@ -7050,7 +7063,7 @@ export function FloorplanCanvas({
                 return (
                   <div className="fp-cts-swatches">
                     {visible.map(ck => (
-                      <span key={ck.id}><i style={{ background: clockColorHex(ck.id) }} aria-hidden="true" />{ck.name}</span>
+                      <span key={ck.id}><i style={{ background: clockColorHex(ck.id, isDarkTheme) }} aria-hidden="true" />{ck.name}</span>
                     ))}
                     {hiddenCount > 0 && <span className="fp-cts-hud-more">+ 외 {hiddenCount}개</span>}
                   </div>
@@ -7069,7 +7082,7 @@ export function FloorplanCanvas({
             {(ctsView.showTrunkRoutes || ctsView.showLeafRoutes) && ctsView.routeColorBy === 'metal' && (
               <div className="fp-cts-swatches is-metal">
                 {ctsPackStore.index.metal_layers.map((m, i) => (
-                  <span key={m}><i style={{ background: metalColorHex(m, i) }} aria-hidden="true" />{m}</span>
+                  <span key={m}><i style={{ background: metalColorHex(m, i, isDarkTheme) }} aria-hidden="true" />{m}</span>
                 ))}
               </div>
             )}
@@ -7718,7 +7731,7 @@ export function FloorplanCanvas({
           >
             <div className="fp-pop-head">
               <span className="fp-cts-kind-tag">{hoveredSinkRec.kind}</span>
-              <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(hoveredSinkRec.depth), color: depthColorHex(hoveredSinkRec.depth) }}>
+              <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(hoveredSinkRec.depth, isDarkTheme), color: depthColorHex(hoveredSinkRec.depth, isDarkTheme) }}>
                 L{hoveredSinkRec.depth}
               </span>
               {hoveredSinkRec.outOfBound && <span className="fp-cts-oob-tag">Bound 이탈</span>}

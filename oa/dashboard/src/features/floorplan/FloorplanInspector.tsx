@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, FolderInput, GitBranch, ListFilter, LoaderCircle, Maximize2, Minimize2, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import { CtsAnalyzerDock, type CtsPanelTab } from './CtsAnalyzerDock'
 import {
   AHB_CHECKLIST_ITEM_ID,
@@ -292,6 +293,8 @@ export function FloorplanInspector({
   detailLoadSeq = 0,
   canWrite,
 }: FloorplanInspectorProps) {
+  const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
+  const isDarkTheme = colorTheme === 'dark'
   const [localTab, setLocalTab] = useState<InspectorTab>('layout')
   const tab: InspectorTab = inspectorTab ?? localTab
   const setTab = (next: InspectorTab) => {
@@ -1151,7 +1154,7 @@ export function FloorplanInspector({
                             <span className="fp-cts-exp-spacer" aria-hidden="true" />
                           )}
                           <em className={`fp-cts-mg-badge ${isGen ? 'is-g' : 'is-m'}`}>{isGen ? 'G' : 'M'}</em>
-                          <i className="fp-cts-dot" style={{ background: clockColorHex(ck.id) }} aria-hidden="true" />
+                          <i className="fp-cts-dot" style={{ background: clockColorHex(ck.id, isDarkTheme) }} aria-hidden="true" />
                           <strong className="fp-cts-tree-name">{ck.name}</strong>
                           {ck.gen_rule && <span className="fp-cts-rule-tag">{ck.gen_rule}</span>}
                           {row.hasKids && !isExp && fam && <span className="fp-cts-sub-cnt">+{fam.descendantCount}</span>}
@@ -1250,7 +1253,7 @@ export function FloorplanInspector({
                       className={ctsView.selectedDepth === d ? 'is-active' : undefined}
                       onClick={() => onCtsViewChange({ ...ctsView, enabled: true, selectedDepth: ctsView.selectedDepth === d ? null : d })}
                     >
-                      <i style={{ background: depthColorHex(d) }} aria-hidden="true" />L{d}
+                      <i style={{ background: depthColorHex(d, isDarkTheme) }} aria-hidden="true" />L{d}
                     </button>
                   ))}
                 </div>
