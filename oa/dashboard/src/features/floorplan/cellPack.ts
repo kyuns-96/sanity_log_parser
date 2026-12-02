@@ -832,6 +832,7 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
   const [incShift, decShift] = stepDensityShift[demoStepKey] || [0, 0]
   const adj = (base: number, delta: number) => Math.max(0.18, Math.min(0.95, base + delta))
 
+  const demoCmuName = `CMU_${(scene.design_name || 'GPU').trim().replace(/^BLK_/i, '').toUpperCase().replace(/[^A-Z0-9_]/g, '_') || 'GPU'}`
   const specs: DemoSpec[] = [
     { id: 0, parent: -1, name: 'u_alu_cluster', path: 'u_alu_cluster', depth: 1, regions: [] },
     { id: 1, parent: 0, name: 'u_mac', path: 'u_alu_cluster/u_mac', depth: 2, regions: [[600, 505, 160, 130, adj(0.72, incShift)], [500, 390, 85, 65, adj(0.55, incShift * 0.8)]] },
@@ -848,6 +849,11 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
     { id: 12, parent: -1, name: 'u_mbist_0', path: 'u_mbist_0', depth: 1, regions: [[318, 492, 42, 56, adj(0.76, incShift * 0.4)]], maxCells: 1850 },
     { id: 13, parent: -1, name: 'u_mbist_1', path: 'u_mbist_1', depth: 1, regions: [[868, 588, 38, 60, adj(0.76, incShift * 0.4)]], maxCells: 1620 },
     { id: 14, parent: -1, name: 'u_mbist_2', path: 'u_mbist_2', depth: 1, regions: [[720, 142, 62, 36, adj(0.74, incShift * 0.4)]], maxCells: 1480 },
+    { id: 15, parent: -1, name: demoCmuName, path: demoCmuName, depth: 1, regions: [] },
+    { id: 16, parent: 15, name: 'u_clk_mux', path: `${demoCmuName}/u_clk_mux`, depth: 2, regions: [[432, 452, 34, 28, adj(0.76, incShift * 0.4)]], maxCells: 1250 },
+    { id: 17, parent: 15, name: 'u_clk_div', path: `${demoCmuName}/u_clk_div`, depth: 2, regions: [[470, 442, 26, 26, adj(0.72, incShift * 0.4)]], maxCells: 900 },
+    { id: 18, parent: 0, name: 'u_clk_gate', path: 'u_alu_cluster/u_clk_gate', depth: 2, regions: [[585, 480, 24, 22, adj(0.56, incShift * 0.3)]], maxCells: 580 },
+    { id: 19, parent: 9, name: 'u_clk_ctrl', path: 'u_warp/u_clk_ctrl', depth: 2, regions: [[605, 200, 22, 18, adj(0.52, incShift * 0.3)]], maxCells: 440 },
   ]
 
   // Coverage raster dimensions (long side 1024)
