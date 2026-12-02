@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { EyeOff, GripVertical, RotateCcw } from 'lucide-react'
+import { ChevronDown, ChevronUp, GripVertical, RotateCcw } from 'lucide-react'
 
 export interface FloatingLegendLayout {
   left: number | null
@@ -84,50 +84,74 @@ function saveLayout(storageKey: string, layout: FloatingLegendLayout): void {
 }
 
 export interface FloatingLegendPanelProps {
+  floating?: boolean
   storageKey: string
   className?: string
   ariaLabel: string
   title: ReactNode
+  collapsedTitle?: ReactNode
   count?: ReactNode
+  headerExtra?: ReactNode
   stageSize: { w: number; h: number }
   stageRef: RefObject<HTMLDivElement | null>
   topInset?: number
+  bottomInset?: number
   defaultTop?: number
   defaultRight?: number
+  defaultWidth?: number
+  defaultHeight?: number
   defaultMaxWidth?: number
   defaultMaxHeightRatio?: number
+  collapsedMaxWidth?: number
   minWidth?: number
   minHeight?: number
   zIndex?: number
   onFocus?: () => void
-  onHide: () => void
+  collapsed?: boolean
+  onToggleCollapse?: () => void
+  onHide?: () => void
   hideLabel?: string
   hideTitle?: string
+  expandLabel?: string
+  expandTitle?: string
+  resetLabel?: string
   onInteractingChange?: (interacting: boolean) => void
   onAnchoredRightSpanChange?: (spanPx: number) => void
   children: ReactNode
 }
 
 export function FloatingLegendPanel({
+  floating = true,
   storageKey,
   className,
   ariaLabel,
   title,
+  collapsedTitle,
   count,
+  headerExtra,
   stageSize,
   stageRef,
   topInset = 0,
+  bottomInset = 0,
   defaultTop = 12,
   defaultRight = 12,
+  defaultWidth,
+  defaultHeight,
   defaultMaxWidth = 320,
   defaultMaxHeightRatio = 0.45,
+  collapsedMaxWidth = 280,
   minWidth = 220,
   minHeight = 110,
   zIndex = 10,
   onFocus,
+  collapsed = false,
+  onToggleCollapse,
   onHide,
-  hideLabel = '범례 숨기기',
-  hideTitle = '범례 숨기기 (상단 툴바에서 다시 켜기)',
+  hideLabel = '범례 숨기기 (한 줄로 접기)',
+  hideTitle = '한 줄로 접기 (숨기기)',
+  expandLabel = '범례 펼치기',
+  expandTitle = '펼치기 (드래그로 위치 이동 가능)',
+  resetLabel = '위치·크기 초기화',
   onInteractingChange,
   onAnchoredRightSpanChange,
   children,
@@ -144,43 +168,62 @@ export function FloatingLegendPanel({
   onInteractingChangeRef.current = onInteractingChange
   const onAnchoredRightSpanChangeRef = useRef(onAnchoredRightSpanChange)
   onAnchoredRightSpanChangeRef.current = onAnchoredRightSpanChange
+  const collapsedRef = useRef(collapsed)
+  collapsedRef.current = collapsed
+  const handleCollapseToggle = onToggleCollapse ?? onHide
+  const handleCollapseToggleRef = useRef(handleCollapseToggle)
+  handleCollapseToggleRef.current = handleCollapseToggle
 
   useEffect(() => {
     setLayout(loadLayout(storageKey))
   }, [storageKey])
+
+  useEffect(() => {
+    if (!floating) {
+      cleanupRef.current?.()
+      setInteraction('idle')
+    }
+  }, [floating])
 
   useEffect(() => () => {
     cleanupRef.current?.()
   }, [])
 
   useEffect(() => {
+    if (!floating) return
     const el = panelRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(entries => {
-      const box = entries[0]?.borderBoxSize?.[0]
-      const nextW = Math.round(box ? box.inlineSize : el.offsetWidth)
-      const nextH = Math.round(box ? box.blockSize : el.offsetHeight)
+    const syncSize = (nextW: number, nextH: number) => {
       if (nextW <= 0 || nextH <= 0) return
       setMeasuredSize(prev => (
         Math.abs(prev.w - nextW) <= 1 && Math.abs(prev.h - nextH) <= 1
           ? prev
           : { w: nextW, h: nextH }
       ))
+    }
+    syncSize(Math.round(el.offsetWidth), Math.round(el.offsetHeight))
+    const ro = new ResizeObserver(entries => {
+      const box = entries[0]?.borderBoxSize?.[0]
+      const nextW = Math.round(box ? box.inlineSize : el.offsetWidth)
+      const nextH = Math.round(box ? box.blockSize : el.offsetHeight)
+      syncSize(nextW, nextH)
     })
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [floating, collapsed])
 
   useEffect(() => {
     const cb = onAnchoredRightSpanChangeRef.current
     if (!cb) return
-    if (layout.left !== null && layout.top !== null) {
+    if (!floating || (layout.left !== null && layout.top !== null)) {
       cb(0)
       return
     }
-    const width = layout.width ?? (measuredSize.w > 0 ? measuredSize.w : defaultMaxWidth)
+    const width = collapsed
+      ? (measuredSize.w > 0 && measuredSize.w <= collapsedMaxWidth + 4 ? measuredSize.w : Math.min(200, collapsedMaxWidth))
+      : (layout.width ?? defaultWidth ?? (measuredSize.w > 0 ? measuredSize.w : defaultMaxWidth))
     cb(defaultRight + width)
-  }, [layout.left, layout.top, layout.width, measuredSize.w, defaultMaxWidth, defaultRight])
+  }, [floating, collapsed, layout.left, layout.top, layout.width, measuredSize.w, defaultWidth, defaultMaxWidth, collapsedMaxWidth, defaultRight])
 
   useEffect(() => () => {
     onAnchoredRightSpanChangeRef.current?.(0)
@@ -193,26 +236,65 @@ export function FloatingLegendPanel({
     layout.height !== null
 
   const safeTopInset = Math.max(0, Math.round(topInset))
+  const safeBottomInset = Math.max(0, Math.round(bottomInset))
   const minTop = STAGE_MARGIN + safeTopInset
 
   const panelStyle = useMemo<CSSProperties>(() => {
+    if (!floating) return {}
     const stageW = Math.max(stageSize.w, 1)
     const stageH = Math.max(stageSize.h, 1)
+    const maxBottomLimit = Math.max(minTop + 34, stageH - safeBottomInset - STAGE_MARGIN)
+    const usableH = Math.max(34, maxBottomLimit - minTop)
+
+    if (collapsed) {
+      const maxBarW = Math.min(collapsedMaxWidth, Math.max(120, stageW - STAGE_MARGIN * 2))
+      const estBarW = measuredSize.w > 0 && measuredSize.w <= maxBarW + 4 ? measuredSize.w : Math.min(200, maxBarW)
+      const estBarH = measuredSize.h > 0 && measuredSize.h <= 56 ? measuredSize.h : 34
+
+      if (layout.left !== null && layout.top !== null) {
+        const clampedLeft = Math.round(clamp(layout.left, STAGE_MARGIN, Math.max(STAGE_MARGIN, stageW - estBarW - STAGE_MARGIN)))
+        const clampedTop = Math.round(clamp(layout.top, minTop, Math.max(minTop, maxBottomLimit - estBarH)))
+        const availW = Math.max(120, stageW - clampedLeft - STAGE_MARGIN)
+        return {
+          left: clampedLeft,
+          top: clampedTop,
+          right: 'auto',
+          maxWidth: Math.min(maxBarW, availW),
+          zIndex,
+        }
+      }
+
+      const effRight = Math.round(clamp(defaultRight, STAGE_MARGIN, Math.max(STAGE_MARGIN, stageW - Math.min(140, maxBarW) - STAGE_MARGIN)))
+      const effTop = Math.round(clamp(defaultTop + safeTopInset, minTop, Math.max(minTop, maxBottomLimit - estBarH)))
+      const availW = Math.max(120, stageW - effRight - STAGE_MARGIN)
+      return {
+        top: effTop,
+        right: effRight,
+        left: 'auto',
+        maxWidth: Math.min(maxBarW, availW),
+        zIndex,
+      }
+    }
+
     const effMinW = Math.min(minWidth, Math.max(120, stageW - STAGE_MARGIN * 2))
-    const effMinH = Math.min(minHeight, Math.max(72, stageH - minTop - STAGE_MARGIN))
+    const effMinH = Math.min(minHeight, Math.max(72, usableH))
     const maxAllowedW = Math.max(effMinW, stageW - STAGE_MARGIN * 2)
-    const maxAllowedH = Math.max(effMinH, stageH - minTop - STAGE_MARGIN)
-    const appliedW = layout.width !== null ? clamp(layout.width, effMinW, maxAllowedW) : null
-    const appliedH = layout.height !== null ? clamp(layout.height, effMinH, maxAllowedH) : null
-    const defaultMaxH = Math.max(effMinH, Math.round((stageH - safeTopInset) * defaultMaxHeightRatio))
+    const maxAllowedH = Math.max(effMinH, usableH)
+    const appliedW = layout.width !== null
+      ? clamp(layout.width, effMinW, maxAllowedW)
+      : (defaultWidth !== undefined ? clamp(defaultWidth, effMinW, maxAllowedW) : null)
+    const appliedH = layout.height !== null
+      ? clamp(layout.height, effMinH, maxAllowedH)
+      : (defaultHeight !== undefined ? clamp(defaultHeight, effMinH, maxAllowedH) : null)
+    const defaultMaxH = Math.max(effMinH, Math.round(usableH * defaultMaxHeightRatio))
 
     if (layout.left !== null && layout.top !== null) {
-      const estW = appliedW ?? Math.min(measuredSize.w > 0 ? measuredSize.w : defaultMaxWidth, maxAllowedW)
-      const estH = appliedH ?? Math.min(measuredSize.h > 0 ? measuredSize.h : defaultMaxH, maxAllowedH)
+      const estW = appliedW ?? Math.min(measuredSize.w >= effMinW ? measuredSize.w : defaultMaxWidth, maxAllowedW)
+      const estH = appliedH ?? Math.min(measuredSize.h >= effMinH ? measuredSize.h : defaultMaxH, maxAllowedH)
       const clampedLeft = Math.round(clamp(layout.left, STAGE_MARGIN, Math.max(STAGE_MARGIN, stageW - estW - STAGE_MARGIN)))
-      const clampedTop = Math.round(clamp(layout.top, minTop, Math.max(minTop, stageH - estH - STAGE_MARGIN)))
+      const clampedTop = Math.round(clamp(layout.top, minTop, Math.max(minTop, maxBottomLimit - estH)))
       const availW = Math.max(effMinW, stageW - clampedLeft - STAGE_MARGIN)
-      const availH = Math.max(effMinH, stageH - clampedTop - STAGE_MARGIN)
+      const availH = Math.max(effMinH, maxBottomLimit - clampedTop)
       return {
         left: clampedLeft,
         top: clampedTop,
@@ -227,9 +309,9 @@ export function FloatingLegendPanel({
     }
 
     const effRight = Math.round(clamp(defaultRight, STAGE_MARGIN, Math.max(STAGE_MARGIN, stageW - effMinW - STAGE_MARGIN)))
-    const effTop = Math.round(clamp(defaultTop + safeTopInset, minTop, Math.max(minTop, stageH - effMinH - STAGE_MARGIN)))
+    const effTop = Math.round(clamp(defaultTop + safeTopInset, minTop, Math.max(minTop, maxBottomLimit - effMinH)))
     const availW = Math.max(effMinW, stageW - effRight - STAGE_MARGIN)
-    const availH = Math.max(effMinH, stageH - effTop - STAGE_MARGIN)
+    const availH = Math.max(effMinH, maxBottomLimit - effTop)
     return {
       top: effTop,
       right: effRight,
@@ -242,6 +324,8 @@ export function FloatingLegendPanel({
       zIndex,
     }
   }, [
+    floating,
+    collapsed,
     layout,
     stageSize.w,
     stageSize.h,
@@ -250,11 +334,15 @@ export function FloatingLegendPanel({
     minWidth,
     minHeight,
     safeTopInset,
+    safeBottomInset,
     minTop,
     defaultTop,
     defaultRight,
+    defaultWidth,
+    defaultHeight,
     defaultMaxWidth,
     defaultMaxHeightRatio,
+    collapsedMaxWidth,
     zIndex,
   ])
 
@@ -266,7 +354,7 @@ export function FloatingLegendPanel({
   }
 
   function startMove(e: ReactMouseEvent<HTMLDivElement>) {
-    if (e.button !== 0) return
+    if (!floating || e.button !== 0) return
     const target = e.target as Element | null
     if (target?.closest('button, input, select, textarea, a, label, [data-no-drag]')) return
     const panel = panelRef.current
@@ -288,6 +376,7 @@ export function FloatingLegendPanel({
     const panelH = panelRect.height
     const stageW = Math.max(stageRect.width, 1)
     const stageH = Math.max(stageRect.height, 1)
+    const maxTop = Math.max(minTop, stageH - safeBottomInset - panelH - STAGE_MARGIN)
 
     const prevBodyCursor = document.body.style.cursor
     const prevBodySelect = document.body.style.userSelect
@@ -297,7 +386,7 @@ export function FloatingLegendPanel({
     const onMove = (ev: globalThis.MouseEvent) => {
       const dx = ev.clientX - startX
       const dy = ev.clientY - startY
-      if (!moved && Math.hypot(dx, dy) < 2) return
+      if (!moved && Math.hypot(dx, dy) < 3) return
       if (!moved) {
         moved = true
         setInteraction('drag')
@@ -306,7 +395,7 @@ export function FloatingLegendPanel({
         document.body.style.userSelect = 'none'
       }
       const nextLeft = Math.round(clamp(startLeft + dx, STAGE_MARGIN, Math.max(STAGE_MARGIN, stageW - panelW - STAGE_MARGIN)))
-      const nextTop = Math.round(clamp(startTop + dy, minTop, Math.max(minTop, stageH - panelH - STAGE_MARGIN)))
+      const nextTop = Math.round(clamp(startTop + dy, minTop, maxTop))
       latest = {
         ...layoutRef.current,
         left: nextLeft,
@@ -319,7 +408,7 @@ export function FloatingLegendPanel({
     const detach = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onEnd)
-      window.removeEventListener('blur', onEnd)
+      window.removeEventListener('blur', onBlur)
       document.body.style.cursor = prevBodyCursor
       document.body.style.userSelect = prevBodySelect
       if (cleanupRef.current === cleanup) cleanupRef.current = null
@@ -335,17 +424,26 @@ export function FloatingLegendPanel({
 
     const onEnd = () => {
       detach()
+      if (moved) {
+        saveLayout(storageKey, latest)
+      } else if (collapsedRef.current) {
+        handleCollapseToggleRef.current?.()
+      }
+    }
+
+    const onBlur = () => {
+      detach()
       if (moved) saveLayout(storageKey, latest)
     }
 
     cleanupRef.current = cleanup
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onEnd)
-    window.addEventListener('blur', onEnd)
+    window.addEventListener('blur', onBlur)
   }
 
   function startResize(e: ReactMouseEvent<HTMLDivElement>, dir: ResizeDir) {
-    if (e.button !== 0) return
+    if (!floating || collapsed || e.button !== 0) return
     const panel = panelRef.current
     const stage = stageRef.current
     if (!panel || !stage) return
@@ -365,8 +463,9 @@ export function FloatingLegendPanel({
     const startH = panelRect.height
     const stageW = Math.max(stageRect.width, 1)
     const stageH = Math.max(stageRect.height, 1)
+    const maxBottomY = Math.max(minTop + 72, stageH - safeBottomInset - STAGE_MARGIN)
     const effMinW = Math.min(minWidth, Math.max(120, stageW - STAGE_MARGIN * 2))
-    const effMinH = Math.min(minHeight, Math.max(72, stageH - minTop - STAGE_MARGIN))
+    const effMinH = Math.min(minHeight, Math.max(72, maxBottomY - minTop))
 
     const hasW = dir.includes('w')
     const hasE = dir.includes('e')
@@ -400,7 +499,7 @@ export function FloatingLegendPanel({
           ? Math.round(clamp(startW - dx, effMinW, Math.max(effMinW, startLeft + startW - STAGE_MARGIN)))
           : startLayout.width
         const nextH = hasS
-          ? Math.round(clamp(startH + dy, effMinH, Math.max(effMinH, stageH - startTop - STAGE_MARGIN)))
+          ? Math.round(clamp(startH + dy, effMinH, Math.max(effMinH, maxBottomY - startTop)))
           : startLayout.height
         latest = {
           left: null,
@@ -423,7 +522,7 @@ export function FloatingLegendPanel({
         }
 
         if (hasS) {
-          nextH = Math.round(clamp(startH + dy, effMinH, Math.max(effMinH, stageH - startTop - STAGE_MARGIN)))
+          nextH = Math.round(clamp(startH + dy, effMinH, Math.max(effMinH, maxBottomY - startTop)))
         } else if (hasN) {
           const bottomEdge = startTop + startH
           nextTop = Math.round(clamp(startTop + dy, minTop, Math.max(minTop, bottomEdge - effMinH)))
@@ -471,54 +570,65 @@ export function FloatingLegendPanel({
   return (
     <div
       ref={panelRef}
-      className={`fp-floating-legend${className ? ` ${className}` : ''}${interaction === 'drag' ? ' is-dragging' : ''}${interaction === 'resize' ? ' is-resizing' : ''}`}
-      style={panelStyle}
-      aria-label={ariaLabel}
-      onMouseDownCapture={() => onFocus?.()}
+      className={floating
+        ? `fp-floating-legend${className ? ` ${className}` : ''}${collapsed ? ' is-collapsed' : ''}${interaction === 'drag' ? ' is-dragging' : ''}${interaction === 'resize' ? ' is-resizing' : ''}`
+        : 'fp-inspector-dock-slot'}
+      style={floating ? panelStyle : undefined}
+      aria-label={floating ? ariaLabel : undefined}
+      data-collapsed={floating && collapsed ? 'true' : undefined}
+      onMouseDownCapture={floating ? () => onFocus?.() : undefined}
     >
-      <div
-        className="fp-fl-head"
-        title="드래그하여 이동 · 더블클릭으로 기본 위치·크기 복원"
-        onMouseDown={startMove}
-        onDoubleClick={e => {
-          if ((e.target as Element | null)?.closest('button, input, select, textarea, a, label, [data-no-drag]')) return
-          if (isCustomized) resetLayout()
-        }}
-      >
-        <GripVertical size={13} className="fp-fl-grip" aria-hidden="true" />
-        <div className="fp-fl-title">
-          {title}
-          {count !== undefined && count !== null && <span className="fp-fl-count">{count}</span>}
-        </div>
-        <div className="fp-fl-actions" data-no-drag>
-          {isCustomized && (
-            <button
-              type="button"
-              className="fp-fl-icon-btn"
-              aria-label="범례 위치·크기 초기화"
-              title="기본 위치·크기로 복원"
-              onClick={resetLayout}
-            >
-              <RotateCcw size={12} aria-hidden="true" />
-            </button>
-          )}
-          <button
-            type="button"
-            className="fp-fl-icon-btn"
-            aria-label={hideLabel}
-            title={hideTitle}
-            onClick={onHide}
-          >
-            <EyeOff size={12} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <div className="fp-fl-body">{children}</div>
-
-      {RESIZE_DIRS.map(dir => (
+      {floating && (
         <div
-          key={dir}
+          key="head"
+          className="fp-fl-head"
+          title={collapsed ? expandTitle : '드래그하여 이동 · 더블클릭으로 기본 위치·크기 복원'}
+          onMouseDown={startMove}
+          onDoubleClick={e => {
+            if (collapsed) return
+            if ((e.target as Element | null)?.closest('button, input, select, textarea, a, label, [data-no-drag]')) return
+            if (isCustomized) resetLayout()
+          }}
+        >
+          <GripVertical size={13} className="fp-fl-grip" aria-hidden="true" />
+          <div className="fp-fl-title">
+            {collapsed && collapsedTitle ? collapsedTitle : title}
+            {count !== undefined && count !== null && <span className="fp-fl-count">{count}</span>}
+            {headerExtra}
+          </div>
+          <div className="fp-fl-actions" data-no-drag>
+            {!collapsed && isCustomized && (
+              <button
+                type="button"
+                className="fp-fl-icon-btn"
+                aria-label={resetLabel}
+                title="기본 위치·크기로 복원"
+                onClick={resetLayout}
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+              </button>
+            )}
+            {handleCollapseToggle && (
+              <button
+                type="button"
+                className="fp-fl-icon-btn"
+                aria-label={collapsed ? expandLabel : hideLabel}
+                aria-expanded={!collapsed}
+                title={collapsed ? expandTitle : hideTitle}
+                onClick={handleCollapseToggle}
+              >
+                {collapsed ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronUp size={13} aria-hidden="true" />}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div key="body" className={floating ? 'fp-fl-body' : 'fp-inspector-dock-body'}>{children}</div>
+
+      {floating && !collapsed && RESIZE_DIRS.map(dir => (
+        <div
+          key={`r-${dir}`}
           className={`fp-fl-resize is-${dir}`}
           aria-hidden="true"
           onMouseDown={e => startResize(e, dir)}

@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/badge'
 import { useAtlas } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { FloorplanCanvas, type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type ViewerTabItem } from './FloorplanCanvas'
+import { FloatingLegendPanel } from './FloatingLegendPanel'
 import { FloorplanInspector, type InspectorTab } from './FloorplanInspector'
 import { ConfluencePublishDialog } from './ConfluencePublishDialog'
 import {
@@ -1703,9 +1704,13 @@ export default function FloorplanReviewPage() {
   }
 
   function openCtsPanelSubTab(target: 'sinks' | 'tree', opts?: { toggleToOverview?: boolean }) {
-    if (opts?.toggleToOverview && inspectorTab === 'cts' && ctsPanelTab === target) {
+    if (opts?.toggleToOverview && inspectorTab === 'cts' && ctsPanelTab === target && !(isFullscreen && floatingNavCollapsed)) {
       handleCtsPanelTabChange('overview')
       return
+    }
+    if (isFullscreen) {
+      setFloatingNavCollapsed(false)
+      bringFloatingPanelToFront('nav')
     }
     setCtsPanelTab(target)
     setInspectorWidthOverride('auto')
@@ -3158,6 +3163,120 @@ export default function FloorplanReviewPage() {
     }
   }, [atlas, project, selectedBlock, syncUrlStep])
 
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [floatingNavCollapsed, setFloatingNavCollapsed] = useState(false)
+  const [floatingNavRightSpan, setFloatingNavRightSpan] = useState(0)
+  const [floatingNavInteracting, setFloatingNavInteracting] = useState(false)
+  const [floatingZOrder, setFloatingZOrder] = useState<readonly ('cts' | 'pt' | 'mod' | 'nav')[]>(['cts', 'pt', 'mod', 'nav'])
+  const workspaceGridRef = useRef<HTMLDivElement>(null)
+  const [fullscreenBounds, setFullscreenBounds] = useState({ w: 1280, h: 800, topInset: 85, bottomInset: 32 })
+
+  const bringFloatingPanelToFront = useCallback((panel: 'cts' | 'pt' | 'mod' | 'nav') => {
+    setFloatingZOrder(prev => (prev[prev.length - 1] === panel ? prev : [...prev.filter(p => p !== panel), panel]))
+  }, [])
+
+  const handleToggleFullscreen = useCallback(() => {
+    setIsFullscreen(v => {
+      const next = !v
+      if (next) bringFloatingPanelToFront('nav')
+      return next
+    })
+  }, [bringFloatingPanelToFront])
+
+  const handleToggleFloatingNav = useCallback(() => {
+    setFloatingNavCollapsed(v => {
+      const next = !v
+      if (!next) bringFloatingPanelToFront('nav')
+      return next
+    })
+  }, [bringFloatingPanelToFront])
+
+  useLayoutEffect(() => {
+    if (!isFullscreen) return
+    document.documentElement.classList.add('fp-fullscreen-open')
+    return () => {
+      document.documentElement.classList.remove('fp-fullscreen-open')
+    }
+  }, [isFullscreen])
+
+  useEffect(() => {
+    if (isFullscreen && (!detail || !detail.scene)) {
+      setIsFullscreen(false)
+    }
+  }, [isFullscreen, detail])
+
+  useLayoutEffect(() => {
+    if (!isFullscreen) {
+      setFloatingNavRightSpan(0)
+      setFloatingNavInteracting(false)
+      return
+    }
+    const ws = workspaceGridRef.current
+    if (!ws) return
+    const sync = () => {
+      const wsRect = ws.getBoundingClientRect()
+      const w = Math.max(1, Math.round(wsRect.width))
+      const h = Math.max(1, Math.round(wsRect.height))
+      const stageEl = ws.querySelector<HTMLElement>('.fp-svg-stage')
+      let topInset = 85
+      let bottomInset = 32
+      if (stageEl) {
+        const stRect = stageEl.getBoundingClientRect()
+        if (stRect.height > 0) {
+          topInset = Math.max(0, Math.round(stRect.top - wsRect.top))
+          bottomInset = Math.max(0, Math.round(wsRect.bottom - stRect.bottom))
+        }
+      }
+      setFullscreenBounds(prev => (
+        prev.w === w && prev.h === h && prev.topInset === topInset && prev.bottomInset === bottomInset
+          ? prev
+          : { w, h, topInset, bottomInset }
+      ))
+    }
+    sync()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
+    ro?.observe(ws)
+    const stageEl = ws.querySelector<HTMLElement>('.fp-svg-stage')
+    if (stageEl) ro?.observe(stageEl)
+    window.addEventListener('resize', sync)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', sync)
+    }
+  }, [isFullscreen, detail?.scene])
+
+  const fullscreenContextLabel = useMemo(() => {
+    const parts: string[] = []
+    if (selectedBlock?.name) parts.push(selectedBlock.name)
+    const verLabel = activeVersionGroup?.label || detail?.fp_version?.fp_ver
+    if (verLabel) parts.push(verLabel)
+    if (activeStep) parts.push(activeStep.toUpperCase())
+    return parts.join(' · ')
+  }, [selectedBlock?.name, activeVersionGroup?.label, detail?.fp_version?.fp_ver, activeStep])
+
+  const activeInspectorTabLabel =
+    inspectorTab === 'cts'
+      ? 'CTS · Clock'
+      : inspectorTab === 'metrics'
+        ? 'Area · LVT'
+        : inspectorTab === 'review'
+          ? '체크리스트'
+          : 'Hard Macro'
+
+  const floatingPanelZIndex = useMemo(() => ({
+    mod: 13 + floatingZOrder.indexOf('mod'),
+    cts: 13 + floatingZOrder.indexOf('cts'),
+    pt: 13 + floatingZOrder.indexOf('pt'),
+    nav: 13 + floatingZOrder.indexOf('nav'),
+  }), [floatingZOrder])
+
+  const fsStageH = Math.max(360, fullscreenBounds.h - fullscreenBounds.topInset - fullscreenBounds.bottomInset)
+  const floatingNavDefaultWidth = Math.min(680, Math.max(360, effectiveInspectorWidth || (fullscreenBounds.w >= 2560 ? 520 : 430)))
+  const floatingNavDefaultHeight = Math.max(
+    340,
+    Math.min(Math.max(340, fsStageH - 124), Math.max(840, Math.round(fsStageH * 0.68))),
+  )
+
   useEffect(() => {
     if (activeStep) syncUrlStep(activeStep)
   }, [activeStep, syncUrlStep])
@@ -3434,9 +3553,12 @@ export default function FloorplanReviewPage() {
         </section>
       ) : (
         <div
-          ref={setWorkspaceGridEl}
-          className={`fp-workspace-grid${isInspectorWide ? ' is-wide-inspector' : ''}${isCtsPanelActive ? ' is-cts-active' : ''}${inspectorResizing ? ' is-resizing-inspector' : ''}`}
-          style={{ '--fp-inspector-width': `${effectiveInspectorWidth}px` } as CSSProperties}
+          ref={el => {
+            workspaceGridRef.current = el
+            setWorkspaceGridEl(el)
+          }}
+          className={`fp-workspace-grid${isInspectorWide ? ' is-wide-inspector' : ''}${isCtsPanelActive ? ' is-cts-active' : ''}${inspectorResizing ? ' is-resizing-inspector' : ''}${isFullscreen ? ' is-fullscreen' : ''}${floatingNavInteracting ? ' is-floating-nav-interacting' : ''}`}
+          style={isFullscreen ? undefined : ({ '--fp-inspector-width': `${effectiveInspectorWidth}px` } as CSSProperties)}
         >
           <FloorplanCanvas
             scene={detail.scene}
@@ -3448,7 +3570,7 @@ export default function FloorplanReviewPage() {
             ctsPackStore={ctsPackStore}
             ctsView={ctsView}
             onCtsViewChange={handleCtsViewChange}
-            ctsDockOpen={isCtsPanelActive && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree')}
+            ctsDockOpen={isCtsPanelActive && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree') && !(isFullscreen && floatingNavCollapsed)}
             ctsDockTab={ctsPanelTab === 'tree' ? 'tree' : 'sinks'}
             onToggleCtsDock={tab => {
               const target = tab || (ctsPanelTab === 'tree' ? 'tree' : 'sinks')
@@ -3529,107 +3651,150 @@ export default function FloorplanReviewPage() {
             onlyChangedTcl={onlyChangedTcl}
             onOnlyChangedTclChange={setOnlyChangedTcl}
             onSaveProposal={handleSaveProposal}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={handleToggleFullscreen}
+            fullscreenContextLabel={fullscreenContextLabel}
+            floatingNavOpen={!floatingNavCollapsed}
+            onToggleFloatingNav={handleToggleFloatingNav}
+            floatingNavRightSpan={isFullscreen ? floatingNavRightSpan : 0}
+            floatingPanelZIndex={{ mod: floatingPanelZIndex.mod, cts: floatingPanelZIndex.cts, pt: floatingPanelZIndex.pt }}
+            onFocusFloatingPanel={bringFloatingPanelToFront}
           />
-          <div
-            className="fp-inspector-resizer"
-            role="separator"
-            tabIndex={0}
-            aria-label="오른쪽 패널 너비 조절"
-            aria-orientation="vertical"
-            aria-valuemin={INSPECTOR_MIN_WIDTH}
-            aria-valuemax={maxInspectorWidth}
-            aria-valuenow={effectiveInspectorWidth}
-            aria-valuetext={`${effectiveInspectorWidth}픽셀`}
-            title="드래그로 오른쪽 패널 크기 조절 · 더블클릭하면 기본 너비로 복원"
-            onPointerDown={handleInspectorResizePointerDown}
-            onPointerMove={handleInspectorResizePointerMove}
-            onPointerUp={handleInspectorResizePointerUp}
-            onPointerCancel={handleInspectorResizePointerCancel}
-            onLostPointerCapture={handleInspectorResizeLostCapture}
-            onKeyDown={handleInspectorResizeKeyDown}
-            onDoubleClick={handleInspectorResizeDoubleClick}
-          />
-          <FloorplanInspector
-            scene={detail.scene}
-            cellPackStore={cellPackStore}
-            cellPackLoading={cellBusy}
-            ctsPackStore={ctsPackStore}
-            ctsPackLoading={ctsBusy}
-            ctsView={ctsView}
-            onCtsViewChange={handleCtsViewChange}
-            inspectorTab={inspectorTab}
-            onInspectorTabChange={handleInspectorTabChange}
-            wizardStep={wizardStep}
-            onWizardStepChange={setWizardStep}
-            onEnterHardMacroTab={handleEnterHardMacroTab}
-            onEnterCtsTab={handleEnterCtsTab}
-            viewTransitionActive={viewTransitionBusy}
-            onScheduleViewTransition={scheduleViewTransition}
-            onCancelViewTransition={cancelPendingViewTransition}
-            ctsPanelTab={ctsPanelTab}
-            onCtsPanelTabChange={handleCtsPanelTabChange}
-            ctsHoveredNodeId={ctsHoveredNodeId}
-            onCtsHoverNode={setCtsHoveredNodeId}
-            ctsHoveredSinkIdx={ctsHoveredSinkIdx}
-            onCtsHoverSink={setCtsHoveredSinkIdx}
-            inspectorWide={isInspectorWide}
-            onToggleInspectorWide={() => {
-              setCustomInspectorWidth(null)
-              writeStoredInspectorWidth(null)
-              setInspectorWidthOverride(isInspectorWide ? 'narrow' : 'wide')
-            }}
-            onFocusCtsPoint={(xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)}
-            onToggleAllInstances={handleToggleAllInstances}
-            isTop={activeIsTop}
-            selectedInst={selectedInst}
-            onSelectInst={setSelectedInst}
-            selectedModule={selectedModule}
-            onSelectModule={handleSelectModule}
-            onFocusModule={setSelectedModule}
-            moduleLayers={moduleLayers}
-            onModuleLayersChange={setModuleLayers}
-            onToggleModuleLayer={toggleModuleLayer}
-            onClearModuleLayers={() => { setModuleLayers([]); setSelectedModule('') }}
-            selectedSet={selectedSet}
-            overrides={overrides}
-            metrics={detail.metrics}
-            availableUploads={blockUploads}
-            selectedUploadId={selectedUploadId}
-            onSelectUploadId={setSelectedUploadId}
-            overallVerdict={overallVerdict}
-            onOverallVerdictChange={setOverallVerdict}
-            summaryNote={summaryNote}
-            onSummaryNoteChange={setSummaryNote}
-            checklistTemplate={activeChecklistTpl}
-            checklistCopiedFrom={workspace?.checklist_template.copied_from}
-            onSaveChecklistTemplate={handleSaveChecklistTemplate}
-            onOpenChecklistReuse={() => openReuseDialog('project')}
-            checklistVerdicts={checklistVerdicts}
-            onChecklistVerdictsChange={setChecklistVerdicts}
-            reviewPins={reviewPins}
-            onReviewPinsChange={setReviewPins}
-            ahbSramList={ahbSramList}
-            onAhbSramListChange={setAhbSramList}
-            highlightAhbOnCanvas={highlightAhbOnCanvas}
-            onHighlightAhbOnCanvasChange={setHighlightAhbOnCanvas}
-            checklistViews={resolvedChecklistViews}
-            activeChecklistView={activeChecklistView}
-            onSelectChecklistView={handleSelectChecklistView}
-            onAddChecklistView={handleAddChecklistView}
-            onRemoveChecklistView={handleRemoveChecklistView}
-            onUpdateChecklistViewCaption={handleUpdateChecklistViewCaption}
-            onResetChecklistView={handleResetChecklistView}
-            customViews={customViews}
-            activeCustomViewId={activeCustomViewId}
-            onSelectCustomView={handleSelectCustomView}
-            onAddCustomView={() => { handleAddCustomView() }}
-            onRemoveCustomView={handleRemoveCustomView}
-            onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
-            onSaveReview={handleSaveReview}
-            onOpenConfluence={openPublishDialog}
-            detailLoadSeq={detailLoadSeq}
-            canWrite={canWrite}
-          />
+          {!isFullscreen && (
+            <div
+              className="fp-inspector-resizer"
+              role="separator"
+              tabIndex={0}
+              aria-label="오른쪽 패널 너비 조절"
+              aria-orientation="vertical"
+              aria-valuemin={INSPECTOR_MIN_WIDTH}
+              aria-valuemax={maxInspectorWidth}
+              aria-valuenow={effectiveInspectorWidth}
+              aria-valuetext={`${effectiveInspectorWidth}픽셀`}
+              title="드래그로 오른쪽 패널 크기 조절 · 더블클릭하면 기본 너비로 복원"
+              onPointerDown={handleInspectorResizePointerDown}
+              onPointerMove={handleInspectorResizePointerMove}
+              onPointerUp={handleInspectorResizePointerUp}
+              onPointerCancel={handleInspectorResizePointerCancel}
+              onLostPointerCapture={handleInspectorResizeLostCapture}
+              onKeyDown={handleInspectorResizeKeyDown}
+              onDoubleClick={handleInspectorResizeDoubleClick}
+            />
+          )}
+          <FloatingLegendPanel
+            floating={isFullscreen}
+            storageKey="design_atlas.fp.floating_nav.v1"
+            className="fp-floating-nav"
+            ariaLabel="Floorplan 플로팅 검토 패널"
+            title={<span>검토 패널</span>}
+            headerExtra={<span className="fp-fl-nav-tab-badge">{activeInspectorTabLabel}</span>}
+            stageSize={{ w: fullscreenBounds.w, h: fullscreenBounds.h }}
+            stageRef={workspaceGridRef}
+            topInset={fullscreenBounds.topInset}
+            bottomInset={fullscreenBounds.bottomInset}
+            defaultTop={12}
+            defaultRight={12}
+            defaultWidth={floatingNavDefaultWidth}
+            defaultHeight={floatingNavDefaultHeight}
+            defaultMaxWidth={760}
+            defaultMaxHeightRatio={0.85}
+            collapsedMaxWidth={320}
+            minWidth={320}
+            minHeight={220}
+            zIndex={floatingPanelZIndex.nav}
+            onFocus={() => bringFloatingPanelToFront('nav')}
+            collapsed={floatingNavCollapsed}
+            onToggleCollapse={handleToggleFloatingNav}
+            hideLabel="오른쪽 네비게이션바 한 줄로 접기"
+            hideTitle="한 줄로 접기 (클릭 또는 상단 '검토 패널' 버튼으로 다시 펼치기)"
+            expandLabel="오른쪽 네비게이션바 펼치기"
+            expandTitle="클릭하여 검토 패널 펼치기 · 드래그로 이동"
+            resetLabel="검토 패널 위치·크기 초기화"
+            onInteractingChange={setFloatingNavInteracting}
+            onAnchoredRightSpanChange={setFloatingNavRightSpan}
+          >
+            <FloorplanInspector
+              scene={detail.scene}
+              cellPackStore={cellPackStore}
+              cellPackLoading={cellBusy}
+              ctsPackStore={ctsPackStore}
+              ctsPackLoading={ctsBusy}
+              ctsView={ctsView}
+              onCtsViewChange={handleCtsViewChange}
+              inspectorTab={inspectorTab}
+              onInspectorTabChange={handleInspectorTabChange}
+              wizardStep={wizardStep}
+              onWizardStepChange={setWizardStep}
+              onEnterHardMacroTab={handleEnterHardMacroTab}
+              onEnterCtsTab={handleEnterCtsTab}
+              viewTransitionActive={viewTransitionBusy}
+              onScheduleViewTransition={scheduleViewTransition}
+              onCancelViewTransition={cancelPendingViewTransition}
+              ctsPanelTab={ctsPanelTab}
+              onCtsPanelTabChange={handleCtsPanelTabChange}
+              ctsHoveredNodeId={ctsHoveredNodeId}
+              onCtsHoverNode={setCtsHoveredNodeId}
+              ctsHoveredSinkIdx={ctsHoveredSinkIdx}
+              onCtsHoverSink={setCtsHoveredSinkIdx}
+              inspectorWide={isInspectorWide}
+              onToggleInspectorWide={isFullscreen ? undefined : () => {
+                setCustomInspectorWidth(null)
+                writeStoredInspectorWidth(null)
+                setInspectorWidthOverride(isInspectorWide ? 'narrow' : 'wide')
+              }}
+              onFocusCtsPoint={(xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)}
+              onToggleAllInstances={handleToggleAllInstances}
+              isTop={activeIsTop}
+              selectedInst={selectedInst}
+              onSelectInst={setSelectedInst}
+              selectedModule={selectedModule}
+              onSelectModule={handleSelectModule}
+              onFocusModule={setSelectedModule}
+              moduleLayers={moduleLayers}
+              onModuleLayersChange={setModuleLayers}
+              onToggleModuleLayer={toggleModuleLayer}
+              onClearModuleLayers={() => { setModuleLayers([]); setSelectedModule('') }}
+              selectedSet={selectedSet}
+              overrides={overrides}
+              metrics={detail.metrics}
+              availableUploads={blockUploads}
+              selectedUploadId={selectedUploadId}
+              onSelectUploadId={setSelectedUploadId}
+              overallVerdict={overallVerdict}
+              onOverallVerdictChange={setOverallVerdict}
+              summaryNote={summaryNote}
+              onSummaryNoteChange={setSummaryNote}
+              checklistTemplate={activeChecklistTpl}
+              checklistCopiedFrom={workspace?.checklist_template.copied_from}
+              onSaveChecklistTemplate={handleSaveChecklistTemplate}
+              onOpenChecklistReuse={() => openReuseDialog('project')}
+              checklistVerdicts={checklistVerdicts}
+              onChecklistVerdictsChange={setChecklistVerdicts}
+              reviewPins={reviewPins}
+              onReviewPinsChange={setReviewPins}
+              ahbSramList={ahbSramList}
+              onAhbSramListChange={setAhbSramList}
+              highlightAhbOnCanvas={highlightAhbOnCanvas}
+              onHighlightAhbOnCanvasChange={setHighlightAhbOnCanvas}
+              checklistViews={resolvedChecklistViews}
+              activeChecklistView={activeChecklistView}
+              onSelectChecklistView={handleSelectChecklistView}
+              onAddChecklistView={handleAddChecklistView}
+              onRemoveChecklistView={handleRemoveChecklistView}
+              onUpdateChecklistViewCaption={handleUpdateChecklistViewCaption}
+              onResetChecklistView={handleResetChecklistView}
+              customViews={customViews}
+              activeCustomViewId={activeCustomViewId}
+              onSelectCustomView={handleSelectCustomView}
+              onAddCustomView={() => { handleAddCustomView() }}
+              onRemoveCustomView={handleRemoveCustomView}
+              onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
+              onSaveReview={handleSaveReview}
+              onOpenConfluence={openPublishDialog}
+              detailLoadSeq={detailLoadSeq}
+              canWrite={canWrite}
+            />
+          </FloatingLegendPanel>
         </div>
       )}
 

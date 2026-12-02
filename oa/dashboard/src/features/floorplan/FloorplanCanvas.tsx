@@ -25,9 +25,13 @@ import {
   Lock,
   Magnet,
   MapPin,
+  Maximize2,
+  Minimize2,
   Minus,
   MousePointer2,
   Move,
+  PanelRight,
+  PanelRightClose,
   Plus,
   Redo2,
   RotateCcw,
@@ -248,6 +252,14 @@ interface FloorplanCanvasProps {
   onlyChangedTcl: boolean
   onOnlyChangedTclChange: (val: boolean) => void
   onSaveProposal: (title: string, note: string) => Promise<void>
+  isFullscreen?: boolean
+  onToggleFullscreen?: () => void
+  fullscreenContextLabel?: string
+  floatingNavOpen?: boolean
+  onToggleFloatingNav?: () => void
+  floatingNavRightSpan?: number
+  floatingPanelZIndex?: { mod: number; cts: number; pt: number }
+  onFocusFloatingPanel?: (panel: 'mod' | 'cts' | 'pt') => void
 }
 
 type MacroKind = MacroBox['kind']
@@ -712,6 +724,14 @@ export function FloorplanCanvas({
   onlyChangedTcl,
   onOnlyChangedTclChange,
   onSaveProposal,
+  isFullscreen = false,
+  onToggleFullscreen,
+  fullscreenContextLabel,
+  floatingNavOpen = true,
+  onToggleFloatingNav,
+  floatingNavRightSpan = 0,
+  floatingPanelZIndex,
+  onFocusFloatingPanel,
 }: FloorplanCanvasProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const svgRef = useRef<SVGSVGElement>(null)
@@ -1253,7 +1273,7 @@ export function FloorplanCanvas({
   const hasBottomDock = Boolean(bottomDock)
   const hasStageSubbar = !isOffscreenCapture && (tool === 'sandbox' || tool === 'ruler')
   useLayoutEffect(() => {
-    if (isOffscreenCapture) return
+    if (isOffscreenCapture || isFullscreen) return
     function measure() {
       const el = stageRef.current
       if (!el) return
@@ -1269,7 +1289,7 @@ export function FloorplanCanvas({
     measure()
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
-  }, [isOffscreenCapture, hasBottomDock])
+  }, [isOffscreenCapture, isFullscreen, hasBottomDock])
 
   useLayoutEffect(() => {
     if (!hasStageSubbar) {
@@ -4401,12 +4421,31 @@ export function FloorplanCanvas({
         setRulerSubMode('measure')
         return
       }
-      if (tool === 'pin' || tool === 'ruler') onToolChange('inspect')
-      clearSelection()
-      if (selectedModule) onFocusModule('')
-      if (hoveredModule) setHoveredModule('')
-      if (selectedBistGroup) onSelectBistGroup?.('')
-      if (selectedPtPathId) setSelectedPtPathId('')
+      let didCancel = false
+      if (tool === 'pin' || tool === 'ruler') {
+        onToolChange('inspect')
+        didCancel = true
+      }
+      if (selectedInst || selectedSet.size > 0) {
+        clearSelection()
+        didCancel = true
+      }
+      if (selectedModule) {
+        onFocusModule('')
+        didCancel = true
+      }
+      if (hoveredModule) {
+        setHoveredModule('')
+        didCancel = true
+      }
+      if (selectedBistGroup) {
+        onSelectBistGroup?.('')
+        didCancel = true
+      }
+      if (selectedPtPathId) {
+        setSelectedPtPathId('')
+        didCancel = true
+      }
       if (ctsView?.enabled && onCtsViewChange && (
         ctsView.selectedNodeId !== null ||
         ctsView.selectedSinkIdx !== null ||
@@ -4424,6 +4463,18 @@ export function FloorplanCanvas({
           latencyRangePs: null,
           skewRangePs: null,
         })
+        didCancel = true
+      }
+      if (
+        !didCancel &&
+        !e.defaultPrevented &&
+        isFullscreen &&
+        onToggleFullscreen &&
+        (!target || target.isConnected) &&
+        !target?.closest('[role="menu"], [role="menubar"], [role="listbox"], [data-radix-popper-content-wrapper], [aria-expanded="true"]') &&
+        !document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper]')
+      ) {
+        onToggleFullscreen()
       }
       return
     }
@@ -4780,6 +4831,47 @@ export function FloorplanCanvas({
   const hasModLegend = modLegendKind !== null
   const modLegendLabel = modLegendKind === 'bist' ? 'BIST 범례' : '범례'
   const hasCtsLegend = Boolean(ctsPackStore && ctsView?.enabled)
+  const focusLegend = (panel: 'mod' | 'cts' | 'pt') => {
+    setFrontLegend(panel)
+    onFocusFloatingPanel?.(panel)
+  }
+  const toggleModLegend = () => {
+    setModLegendOpen(v => {
+      const next = !v
+      if (next) focusLegend('mod')
+      return next
+    })
+  }
+  const toggleCtsLegend = () => {
+    setCtsLegendOpen(v => {
+      const next = !v
+      if (next) focusLegend('cts')
+      return next
+    })
+  }
+  const togglePtPanel = () => {
+    setPtPanelOpen(v => {
+      const next = !v
+      if (next) focusLegend('pt')
+      return next
+    })
+  }
+  const modLegendZIndex = floatingPanelZIndex?.mod ?? (frontLegend === 'mod' ? 14 : 13)
+  const ctsLegendZIndex = floatingPanelZIndex?.cts ?? (frontLegend === 'cts' ? 14 : 13)
+  const ptLegendZIndex = floatingPanelZIndex?.pt ?? (frontLegend === 'pt' ? 15 : 13)
+  const baseRightEdge =
+    isFullscreen && floatingNavRightSpan > 0 && stageSize.w >= floatingNavRightSpan + 300
+      ? floatingNavRightSpan + 10
+      : 12
+  const ctsDefaultRight =
+    hasModLegend && modLegendRightSpan > 0 && stageSize.w >= modLegendRightSpan + 220
+      ? modLegendRightSpan + 10
+      : baseRightEdge
+  const ptDefaultRight =
+    hasModLegend && modLegendRightSpan > 0 && stageSize.w >= modLegendRightSpan + 360
+      ? modLegendRightSpan + 10
+      : baseRightEdge
+  const hasViewerTabbar = Boolean(viewerTabs && viewerTabs.length > 0)
 
   const gridMinor = niceStep(k * 22)
   const gridMajor = gridMinor * 5
@@ -4989,6 +5081,37 @@ export function FloorplanCanvas({
               <Plus size={13} aria-hidden="true" />
             </button>
           )}
+          {(onToggleFullscreen || (isFullscreen && (fullscreenContextLabel || onToggleFloatingNav))) && (
+            <div className="fp-view-tabbar-actions">
+              {isFullscreen && fullscreenContextLabel && (
+                <span className="fp-fs-context-pill" title={fullscreenContextLabel}>{fullscreenContextLabel}</span>
+              )}
+              {isFullscreen && onToggleFloatingNav && (
+                <button
+                  type="button"
+                  className={`fp-vtab-action-btn${floatingNavOpen ? ' is-on' : ''}`}
+                  aria-pressed={floatingNavOpen}
+                  title={floatingNavOpen ? '오른쪽 네비게이션바 한 줄로 접기 (숨기기)' : '오른쪽 네비게이션바 펼치기'}
+                  onClick={onToggleFloatingNav}
+                >
+                  {floatingNavOpen ? <PanelRight size={13} aria-hidden="true" /> : <PanelRightClose size={13} aria-hidden="true" />}
+                  <span>검토 패널</span>
+                </button>
+              )}
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  className={`fp-vtab-action-btn fp-fs-toggle-btn${isFullscreen ? ' is-on' : ''}`}
+                  aria-pressed={isFullscreen}
+                  title={isFullscreen ? '전체화면 모드 종료 (Esc)' : '전체화면 모드 켜기 (우측 네비게이션 플로팅)'}
+                  onClick={onToggleFullscreen}
+                >
+                  {isFullscreen ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
+                  <span>{isFullscreen ? '전체화면 종료' : '전체화면'}</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
       <div className="fp-canvas-toolbar" role="toolbar" aria-label="도면 도구">
@@ -5146,11 +5269,7 @@ export function FloorplanCanvas({
             if (ptPaths.length === 0) {
               setPtImportOpen(true)
             } else {
-              setPtPanelOpen(v => {
-                const next = !v
-                if (next) setFrontLegend('pt')
-                return next
-              })
+              togglePtPanel()
             }
           }}
         >
@@ -5221,23 +5340,17 @@ export function FloorplanCanvas({
           </button>
         )}
 
-        {(hasModLegend || hasCtsLegend) && (
-          <div className="fp-toolbar-legend-toggles" role="group" aria-label="범례 표시">
+        {(hasModLegend || hasCtsLegend || (!hasViewerTabbar && (onToggleFullscreen || (isFullscreen && onToggleFloatingNav)))) && (
+          <div className="fp-toolbar-legend-toggles" role="group" aria-label="범례 및 화면 표시">
             {hasModLegend && (
               <button
                 type="button"
                 className={`fp-menu-trigger fp-legend-tb-btn${modLegendOpen ? ' is-on' : ''}`}
                 aria-pressed={modLegendOpen}
                 title={modLegendOpen
-                  ? `${modLegendKind === 'bist' ? 'BIST' : 'Instance'} 범례 숨기기 (선택 항목은 유지됩니다)`
-                  : `${modLegendKind === 'bist' ? 'BIST' : 'Instance'} 범례 표시`}
-                onClick={() => {
-                  setModLegendOpen(v => {
-                    const next = !v
-                    if (next) setFrontLegend('mod')
-                    return next
-                  })
-                }}
+                  ? `${modLegendKind === 'bist' ? 'BIST' : 'Instance'} 범례 한 줄로 접기 (숨기기)`
+                  : `${modLegendKind === 'bist' ? 'BIST' : 'Instance'} 범례 펼치기`}
+                onClick={toggleModLegend}
               >
                 {modLegendOpen ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
                 <span>{modLegendLabel}</span>
@@ -5249,17 +5362,35 @@ export function FloorplanCanvas({
                 type="button"
                 className={`fp-menu-trigger fp-legend-tb-btn${ctsLegendOpen ? ' is-on' : ''}`}
                 aria-pressed={ctsLegendOpen}
-                title={ctsLegendOpen ? 'CTS 컬러 범례 숨기기' : 'CTS 컬러 범례 표시'}
-                onClick={() => {
-                  setCtsLegendOpen(v => {
-                    const next = !v
-                    if (next) setFrontLegend('cts')
-                    return next
-                  })
-                }}
+                title={ctsLegendOpen ? 'CTS 컬러 범례 한 줄로 접기 (숨기기)' : 'CTS 컬러 범례 펼치기'}
+                onClick={toggleCtsLegend}
               >
                 {ctsLegendOpen ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
                 <span>CTS 범례</span>
+              </button>
+            )}
+            {!hasViewerTabbar && isFullscreen && onToggleFloatingNav && (
+              <button
+                type="button"
+                className={`fp-menu-trigger fp-legend-tb-btn${floatingNavOpen ? ' is-on' : ''}`}
+                aria-pressed={floatingNavOpen}
+                title={floatingNavOpen ? '오른쪽 네비게이션바 한 줄로 접기 (숨기기)' : '오른쪽 네비게이션바 펼치기'}
+                onClick={onToggleFloatingNav}
+              >
+                {floatingNavOpen ? <PanelRight size={14} aria-hidden="true" /> : <PanelRightClose size={14} aria-hidden="true" />}
+                <span>검토 패널</span>
+              </button>
+            )}
+            {!hasViewerTabbar && onToggleFullscreen && (
+              <button
+                type="button"
+                className={`fp-menu-trigger fp-legend-tb-btn${isFullscreen ? ' is-on' : ''}`}
+                aria-pressed={isFullscreen}
+                title={isFullscreen ? '전체화면 모드 종료 (Esc)' : '전체화면 모드 켜기 (우측 네비게이션 플로팅)'}
+                onClick={onToggleFullscreen}
+              >
+                {isFullscreen ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+                <span>{isFullscreen ? '전체화면 종료' : '전체화면'}</span>
               </button>
             )}
           </div>
@@ -5272,7 +5403,7 @@ export function FloorplanCanvas({
         ref={stageRef}
         className={isOffscreenCapture ? 'fp-offscreen-stage' : `fp-svg-stage${draggingFlowId ? ' is-flow-dragging' : ''}${legendInteracting ? ' is-legend-interacting' : ''}`}
         tabIndex={isOffscreenCapture ? undefined : -1}
-        style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : { height: stageHeight }}
+        style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : isFullscreen ? undefined : { height: stageHeight }}
         onMouseEnter={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = true }}
         onMouseLeave={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = false }}
       >
@@ -6930,7 +7061,7 @@ export function FloorplanCanvas({
           </svg>
         )}
 
-        {hasCtsLegend && ctsPackStore && ctsView && ctsLegendOpen && (
+        {hasCtsLegend && ctsPackStore && ctsView && (
           <FloatingLegendPanel
             storageKey="design_atlas.fp.cts_legend.v1"
             className="fp-cts-hud"
@@ -6944,16 +7075,19 @@ export function FloorplanCanvas({
             stageRef={stageRef}
             topInset={subbarHeight}
             defaultTop={12}
-            defaultRight={hasModLegend && modLegendOpen && modLegendRightSpan > 0 && stageSize.w >= modLegendRightSpan + 220 ? modLegendRightSpan + 10 : 12}
+            defaultRight={ctsDefaultRight}
             defaultMaxWidth={310}
             defaultMaxHeightRatio={0.45}
             minWidth={196}
             minHeight={82}
-            zIndex={frontLegend === 'cts' ? 11 : 10}
-            onFocus={() => setFrontLegend('cts')}
-            onHide={() => setCtsLegendOpen(false)}
-            hideLabel="CTS 범례 숨기기"
-            hideTitle="CTS 범례 숨기기 (상단 툴바 'CTS 범례' 버튼으로 다시 표시)"
+            zIndex={ctsLegendZIndex}
+            onFocus={() => focusLegend('cts')}
+            collapsed={!ctsLegendOpen}
+            onToggleCollapse={toggleCtsLegend}
+            hideLabel="CTS 범례 한 줄로 접기"
+            hideTitle="한 줄로 접기 (클릭 또는 상단 'CTS 범례' 버튼으로 다시 펼치기)"
+            expandLabel="CTS 범례 펼치기"
+            expandTitle="클릭하여 CTS 범례 펼치기 · 드래그로 이동"
             onInteractingChange={handleLegendInteracting}
           >
             <div className="fp-cts-hud-hint">□ Sink 셀 클릭 → 상세</div>
@@ -7013,7 +7147,7 @@ export function FloorplanCanvas({
           </FloatingLegendPanel>
         )}
 
-        {ptPanelOpen && resolvedPtPaths.length > 0 && (
+        {resolvedPtPaths.length > 0 && (
           <FloatingLegendPanel
             storageKey="design_atlas.fp.pt_timing.v1"
             className="fp-pt-panel"
@@ -7029,20 +7163,19 @@ export function FloorplanCanvas({
             stageRef={stageRef}
             topInset={subbarHeight}
             defaultTop={12}
-            defaultRight={
-              hasModLegend && modLegendOpen && modLegendRightSpan > 0 && stageSize.w >= modLegendRightSpan + 360
-                ? modLegendRightSpan + 10
-                : 12
-            }
+            defaultRight={ptDefaultRight}
             defaultMaxWidth={368}
             defaultMaxHeightRatio={0.62}
             minWidth={268}
             minHeight={150}
-            zIndex={frontLegend === 'pt' ? 12 : 10}
-            onFocus={() => setFrontLegend('pt')}
-            onHide={() => setPtPanelOpen(false)}
-            hideLabel="PT Timing 패널 숨기기"
-            hideTitle="PT Timing 패널 숨기기 (상단 툴바 'PT Timing' 버튼으로 다시 표시 · 도면 경로는 유지됩니다)"
+            zIndex={ptLegendZIndex}
+            onFocus={() => focusLegend('pt')}
+            collapsed={!ptPanelOpen}
+            onToggleCollapse={togglePtPanel}
+            hideLabel="PT Timing 패널 한 줄로 접기"
+            hideTitle="한 줄로 접기 (클릭 또는 상단 'PT Timing' 버튼으로 다시 펼치기 · 도면 경로는 유지됩니다)"
+            expandLabel="PT Timing 패널 펼치기"
+            expandTitle="클릭하여 PT Timing 패널 펼치기 · 드래그로 이동"
             onInteractingChange={handleLegendInteracting}
           >
             <div className="fp-pt-panel-controls">
@@ -7292,7 +7425,7 @@ export function FloorplanCanvas({
 
         <div ref={marqueeRef} className="fp-marquee" aria-hidden="true" />
 
-        {modLegendOpen && (cellPackStore && cellLegendItems.length > 0 ? (
+        {(cellPackStore && cellLegendItems.length > 0 ? (
             <FloatingLegendPanel
               storageKey="design_atlas.fp.mod_legend.v1"
               className="fp-mod-legend"
@@ -7303,16 +7436,19 @@ export function FloorplanCanvas({
               stageRef={stageRef}
               topInset={subbarHeight}
               defaultTop={12}
-              defaultRight={12}
+              defaultRight={baseRightEdge}
               defaultMaxWidth={320}
               defaultMaxHeightRatio={0.45}
               minWidth={220}
               minHeight={116}
-              zIndex={frontLegend === 'mod' ? 11 : 10}
-              onFocus={() => setFrontLegend('mod')}
-              onHide={() => setModLegendOpen(false)}
-              hideLabel="Instance 범례 숨기기"
-              hideTitle="Instance 범례 숨기기 (상단 툴바 '범례' 버튼으로 다시 표시)"
+              zIndex={modLegendZIndex}
+              onFocus={() => focusLegend('mod')}
+              collapsed={!modLegendOpen}
+              onToggleCollapse={toggleModLegend}
+              hideLabel="Instance 범례 한 줄로 접기"
+              hideTitle="한 줄로 접기 (클릭 또는 상단 '범례' 버튼으로 다시 펼치기)"
+              expandLabel="Instance 범례 펼치기"
+              expandTitle="클릭하여 Instance 범례 펼치기 · 드래그로 이동"
               onInteractingChange={handleLegendInteracting}
               onAnchoredRightSpanChange={setModLegendRightSpan}
             >
@@ -7428,16 +7564,19 @@ export function FloorplanCanvas({
               stageRef={stageRef}
               topInset={subbarHeight}
               defaultTop={12}
-              defaultRight={12}
+              defaultRight={baseRightEdge}
               defaultMaxWidth={320}
               defaultMaxHeightRatio={0.45}
               minWidth={220}
               minHeight={96}
-              zIndex={frontLegend === 'mod' ? 11 : 10}
-              onFocus={() => setFrontLegend('mod')}
-              onHide={() => setModLegendOpen(false)}
-              hideLabel="Instance 범례 숨기기"
-              hideTitle="Instance 범례 숨기기 (상단 툴바 '범례' 버튼으로 다시 표시)"
+              zIndex={modLegendZIndex}
+              onFocus={() => focusLegend('mod')}
+              collapsed={!modLegendOpen}
+              onToggleCollapse={toggleModLegend}
+              hideLabel="Instance 범례 한 줄로 접기"
+              hideTitle="한 줄로 접기 (클릭 또는 상단 '범례' 버튼으로 다시 펼치기)"
+              expandLabel="Instance 범례 펼치기"
+              expandTitle="클릭하여 Instance 범례 펼치기 · 드래그로 이동"
               onInteractingChange={handleLegendInteracting}
               onAnchoredRightSpanChange={setModLegendRightSpan}
             >
@@ -7472,16 +7611,19 @@ export function FloorplanCanvas({
               stageRef={stageRef}
               topInset={subbarHeight}
               defaultTop={12}
-              defaultRight={12}
+              defaultRight={baseRightEdge}
               defaultMaxWidth={320}
               defaultMaxHeightRatio={0.45}
               minWidth={220}
               minHeight={116}
-              zIndex={frontLegend === 'mod' ? 11 : 10}
-              onFocus={() => setFrontLegend('mod')}
-              onHide={() => setModLegendOpen(false)}
-              hideLabel="BIST 범례 숨기기"
-              hideTitle="BIST 범례 숨기기 (상단 툴바 'BIST 범례' 버튼으로 다시 표시)"
+              zIndex={modLegendZIndex}
+              onFocus={() => focusLegend('mod')}
+              collapsed={!modLegendOpen}
+              onToggleCollapse={toggleModLegend}
+              hideLabel="BIST 범례 한 줄로 접기"
+              hideTitle="한 줄로 접기 (클릭 또는 상단 'BIST 범례' 버튼으로 다시 펼치기)"
+              expandLabel="BIST 범례 펼치기"
+              expandTitle="클릭하여 BIST 범례 펼치기 · 드래그로 이동"
               onInteractingChange={handleLegendInteracting}
               onAnchoredRightSpanChange={setModLegendRightSpan}
             >
