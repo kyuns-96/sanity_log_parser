@@ -717,9 +717,20 @@ body.fp-tab-dragging * {
 .fp-density-ramp { display: flex; flex-direction: column; gap: 3px; }
 .fp-density-grad { height: 9px; border-radius: 4px; border: 1px solid rgb(15 23 42 / 14%); }
 .fp-density-ticks { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 9.5px; color: var(--text-muted); }
-.fp-density-kpis { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; border-top: 1px solid var(--line-soft); font-size: 10.5px; color: var(--text-muted); }
+.fp-density-kpis { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; border-top: 1px solid var(--line-soft); font-size: 10.5px; color: var(--text-muted); flex-wrap: wrap; }
 .fp-density-kpis b { font-family: var(--font-mono); font-weight: 700; color: var(--ink); }
 .fp-density-kpis b.is-hot { color: #dc2626; }
+.fp-density-hud.is-routing { min-width: 288px; max-width: 356px; gap: 6px; }
+.fp-routing-layer-pills { display: flex; flex-wrap: wrap; gap: 3px; }
+.fp-routing-pill { height: 21px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-soft); color: var(--ink-soft); font-family: var(--font-mono); font-size: 10px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+.fp-routing-pill:hover { border-color: var(--accent-line); color: var(--ink); }
+.fp-routing-pill.is-active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.fp-routing-pill .is-hot-dot { width: 5px; height: 5px; border-radius: 50%; background: #dc2626; flex: none; }
+.fp-routing-pill.is-active .is-hot-dot { background: #fde047; }
+.fp-routing-filter-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; color: var(--text-muted); }
+.fp-routing-filter-btns { display: inline-flex; gap: 3px; }
+.fp-routing-filter-btn { height: 20px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text-muted); font-family: var(--font-mono); font-size: 10px; cursor: pointer; }
+.fp-routing-filter-btn.is-active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 700; }
 .fp-readout-density b { min-width: 4ch; display: inline-block; text-align: right; color: var(--accent); }
 
 .fp-compare-note { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--text-muted); }

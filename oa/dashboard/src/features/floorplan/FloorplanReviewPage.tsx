@@ -63,6 +63,7 @@ import {
 } from './checklistReuse'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
+import { buildDemoRoutingPackStore, loadRoutingPackStore, type RoutingPackStore } from './routingPack'
 import {
   DEFAULT_CTS_VIEW_STATE,
   buildDemoCtsPackStore,
@@ -203,6 +204,7 @@ function OffscreenFloorplanCaptureHost({
   metrics,
   cellPackStore,
   ctsPackStore,
+  routingPackStore,
   ahbSramList,
   overrides,
   datapaths,
@@ -214,6 +216,7 @@ function OffscreenFloorplanCaptureHost({
   metrics: FloorplanMetricsData | null
   cellPackStore: CellPackStore | null
   ctsPackStore: CtsPackStore | null
+  routingPackStore: RoutingPackStore | null
   ahbSramList: AhbSramEntry[]
   overrides: Map<string, MacroOverride>
   datapaths: DatapathFlow[]
@@ -247,6 +250,7 @@ function OffscreenFloorplanCaptureHost({
         metrics={metrics}
         cellPackStore={cellPackStore}
         ctsPackStore={ctsPackStore}
+        routingPackStore={routingPackStore}
         ctsView={job.ctsView}
         canvasHandleRef={canvasRef}
         captureStageSize={job.stageSize}
@@ -339,6 +343,7 @@ export default function FloorplanReviewPage() {
   const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
   const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
+  const [routingPackStore, setRoutingPackStore] = useState<RoutingPackStore | null>(null)
   const [ctsView, setCtsView] = useState<CtsViewState>(() => ({ ...DEFAULT_CTS_VIEW_STATE }))
   const [ctsPanelTab, setCtsPanelTab] = useState<CtsPanelTab>('overview')
   const [inspectorWidthOverride, setInspectorWidthOverride] = useState<'auto' | 'narrow' | 'wide'>('auto')
@@ -1270,6 +1275,44 @@ export default function FloorplanReviewPage() {
       ctrl.abort()
     }
   }, [atlas.demo, auth.request, detail?.cts_pack, detail?.scene])
+
+  useEffect(() => {
+    const sc = detail?.scene
+    const rtgSummary = detail?.routing_pack
+    if (!sc) {
+      setRoutingPackStore(null)
+      return
+    }
+    if (atlas.demo) {
+      setRoutingPackStore(rtgSummary ? buildDemoRoutingPackStore(sc, rtgSummary.grid_cols || 512) : null)
+      return
+    }
+    if (!rtgSummary) {
+      setRoutingPackStore(null)
+      return
+    }
+    const ctrl = new AbortController()
+    setRoutingPackStore(null)
+    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+      const blob = await auth.request<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    void loadRoutingPackStore(rtgSummary, fetchArtifactBytes, ctrl.signal)
+      .then(store => {
+        if (!ctrl.signal.aborted) setRoutingPackStore(store)
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setRoutingPackStore(null)
+      })
+    return () => {
+      ctrl.abort()
+    }
+  }, [atlas.demo, auth.request, detail?.routing_pack, detail?.scene])
 
   function addModuleLayer(path: string) {
     pendingCellPackDefaultRef.current = null
@@ -3679,6 +3722,7 @@ export default function FloorplanReviewPage() {
             onDensityDeltaChange={setDensityDeltaOn}
             onDensityMapChange={setActiveDensityMap}
             ctsPackStore={ctsPackStore}
+            routingPackStore={routingPackStore}
             ctsView={ctsView}
             onCtsViewChange={handleCtsViewChange}
             ctsDockOpen={isCtsPanelActive && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree') && !(isFullscreen && floatingNavCollapsed)}
@@ -3917,6 +3961,7 @@ export default function FloorplanReviewPage() {
           metrics={detail.metrics}
           cellPackStore={cellPackStore}
           ctsPackStore={ctsPackStore}
+          routingPackStore={routingPackStore}
           ahbSramList={ahbSramList}
           overrides={overrides}
           datapaths={datapaths}

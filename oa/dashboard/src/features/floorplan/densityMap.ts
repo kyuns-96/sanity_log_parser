@@ -12,10 +12,16 @@ import type { FloorplanMetricsData, FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 
 export type VtDensityKey = 'lvt' | 'rvt' | 'hvt'
-export type DensityMapMode = 'off' | 'cell_fc' | 'vt_lvt' | 'vt_rvt' | 'vt_hvt'
+export type DensityMapMode = 'off' | 'cell_fc' | 'vt_lvt' | 'vt_rvt' | 'vt_hvt' | 'routing_density'
 
 export function normalizeDensityMapMode(raw: unknown): DensityMapMode {
-  if (raw === 'cell_fc' || raw === 'vt_lvt' || raw === 'vt_rvt' || raw === 'vt_hvt') {
+  if (
+    raw === 'cell_fc'
+    || raw === 'vt_lvt'
+    || raw === 'vt_rvt'
+    || raw === 'vt_hvt'
+    || raw === 'routing_density'
+  ) {
     return raw
   }
   return 'off'
@@ -77,6 +83,16 @@ const VT_HVT_STOPS: [number, number, number, number][] = [
   [1.0, 6, 95, 70],     // emerald-800
 ]
 
+const ROUTING_DENSITY_STOPS: [number, number, number, number][] = [
+  [0.0, 29, 78, 216],   // deep blue
+  [0.25, 6, 182, 212],  // cyan
+  [0.50, 16, 185, 129], // green
+  [0.72, 250, 204, 21], // yellow
+  [0.88, 249, 115, 22], // orange
+  [0.96, 220, 38, 38],  // red
+  [1.0, 192, 38, 211],  // magenta (>100% overflow)
+]
+
 export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
   off: {
     mode: 'off',
@@ -132,6 +148,17 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
     hotspotThresholdPct: 50,
     hotspotLabel: '고비율(>50%)',
     readoutLabel: 'HVT',
+  },
+  routing_density: {
+    mode: 'routing_density',
+    label: 'Routing Density (512×512)',
+    shortLabel: 'Routing Density',
+    ticks: ['0%', '25%', '50%', '75%', '90%', '100%+'],
+    gradientCss: 'linear-gradient(90deg, #1d4ed8 0%, #06b6d4 25%, #10b981 50%, #facc15 72%, #f97316 88%, #dc2626 96%, #c026d3 100%)',
+    stops: ROUTING_DENSITY_STOPS,
+    hotspotThresholdPct: 85,
+    hotspotLabel: '혼잡(≥85%)',
+    readoutLabel: '배선',
   },
 }
 
