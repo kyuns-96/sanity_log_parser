@@ -1212,6 +1212,13 @@ body.fp-tab-dragging * {
   cursor: pointer;
 }
 .fp-fl-icon-btn:hover { background: var(--surface-recessed); color: var(--ink); }
+.fp-fl-eye-btn { color: var(--text-secondary); }
+.fp-fl-eye-btn.is-hidden { color: var(--text-muted); }
+.fp-floating-legend.is-collapsed:hover .fp-fl-eye-btn.is-hidden,
+.fp-fl-eye-btn.is-hidden:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 .fp-floating-legend.is-collapsed {
   border-radius: 8px;
   box-shadow: 0 3px 12px rgb(15 23 42 / 12%);

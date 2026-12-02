@@ -3748,8 +3748,6 @@ export default function FloorplanReviewPage() {
             isFullscreen={isFullscreen}
             onToggleFullscreen={handleToggleFullscreen}
             fullscreenContextLabel={fullscreenContextLabel}
-            floatingNavOpen={!floatingNavCollapsed}
-            onToggleFloatingNav={handleToggleFloatingNav}
             floatingNavRightSpan={isFullscreen ? floatingNavRightSpan : 0}
             floatingPanelZIndex={{ mod: floatingPanelZIndex.mod, cts: floatingPanelZIndex.cts, pt: floatingPanelZIndex.pt }}
             onFocusFloatingPanel={bringFloatingPanelToFront}
@@ -3799,10 +3797,10 @@ export default function FloorplanReviewPage() {
             onFocus={() => bringFloatingPanelToFront('nav')}
             collapsed={floatingNavCollapsed}
             onToggleCollapse={handleToggleFloatingNav}
-            hideLabel="오른쪽 네비게이션바 한 줄로 접기"
-            hideTitle="한 줄로 접기 (클릭 또는 상단 '검토 패널' 버튼으로 다시 펼치기)"
-            expandLabel="오른쪽 네비게이션바 펼치기"
-            expandTitle="클릭하여 검토 패널 펼치기 · 드래그로 이동"
+            hideLabel="오른쪽 네비게이션바 숨기기 (한 줄로 접기)"
+            hideTitle="숨기기 (한 줄로 접기)"
+            expandLabel="오른쪽 네비게이션바 다시 보기"
+            expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
             resetLabel="검토 패널 위치·크기 초기화"
             onInteractingChange={setFloatingNavInteracting}
             onAnchoredRightSpanChange={setFloatingNavRightSpan}

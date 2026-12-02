@@ -30,8 +30,6 @@ import {
   Minus,
   MousePointer2,
   Move,
-  PanelRight,
-  PanelRightClose,
   Plus,
   Redo2,
   RotateCcw,
@@ -255,8 +253,6 @@ interface FloorplanCanvasProps {
   isFullscreen?: boolean
   onToggleFullscreen?: () => void
   fullscreenContextLabel?: string
-  floatingNavOpen?: boolean
-  onToggleFloatingNav?: () => void
   floatingNavRightSpan?: number
   floatingPanelZIndex?: { mod: number; cts: number; pt: number }
   onFocusFloatingPanel?: (panel: 'mod' | 'cts' | 'pt') => void
@@ -727,8 +723,6 @@ export function FloorplanCanvas({
   isFullscreen = false,
   onToggleFullscreen,
   fullscreenContextLabel,
-  floatingNavOpen = true,
-  onToggleFloatingNav,
   floatingNavRightSpan = 0,
   floatingPanelZIndex,
   onFocusFloatingPanel,
@@ -4814,22 +4808,10 @@ export function FloorplanCanvas({
   const layerItems = compareScene ? [...baseLayerItems, { key: 'diffOverlay' as const, label: `이전 버전 윤곽 (${compareScene.fp_ver})` }] : baseLayerItems
   const layersOn = layerItems.filter(item => layers[item.key]).length
   const hasWarnings = sandbox.outOfBounds.size > 0 || sandbox.overlapping.size > 0
-  const modLegendKind: 'instance' | 'bist' | null =
-    cellPackStore && cellLegendItems.length > 0
-      ? 'instance'
-      : !cellPackStore && moduleShapes.length > 0
-        ? 'instance'
-        : !ctsActive && colorBy === 'bist' && bistVisualGroups.length > 0
-          ? 'bist'
-          : null
-  const modLegendCount =
-    modLegendKind === 'bist'
-      ? bistVisualGroups.length
-      : cellPackStore
-        ? cellLegendItems.length
-        : moduleShapes.length
-  const hasModLegend = modLegendKind !== null
-  const modLegendLabel = modLegendKind === 'bist' ? 'BIST 범례' : '범례'
+  const hasModLegend =
+    Boolean(cellPackStore && cellLegendItems.length > 0)
+    || Boolean(!cellPackStore && moduleShapes.length > 0)
+    || Boolean(!ctsActive && colorBy === 'bist' && bistVisualGroups.length > 0)
   const hasCtsLegend = Boolean(ctsPackStore && ctsView?.enabled)
   const focusLegend = (panel: 'mod' | 'cts' | 'pt') => {
     setFrontLegend(panel)
@@ -5081,22 +5063,10 @@ export function FloorplanCanvas({
               <Plus size={13} aria-hidden="true" />
             </button>
           )}
-          {(onToggleFullscreen || (isFullscreen && (fullscreenContextLabel || onToggleFloatingNav))) && (
+          {(onToggleFullscreen || (isFullscreen && fullscreenContextLabel)) && (
             <div className="fp-view-tabbar-actions">
               {isFullscreen && fullscreenContextLabel && (
                 <span className="fp-fs-context-pill" title={fullscreenContextLabel}>{fullscreenContextLabel}</span>
-              )}
-              {isFullscreen && onToggleFloatingNav && (
-                <button
-                  type="button"
-                  className={`fp-vtab-action-btn${floatingNavOpen ? ' is-on' : ''}`}
-                  aria-pressed={floatingNavOpen}
-                  title={floatingNavOpen ? '오른쪽 네비게이션바 한 줄로 접기 (숨기기)' : '오른쪽 네비게이션바 펼치기'}
-                  onClick={onToggleFloatingNav}
-                >
-                  {floatingNavOpen ? <PanelRight size={13} aria-hidden="true" /> : <PanelRightClose size={13} aria-hidden="true" />}
-                  <span>검토 패널</span>
-                </button>
               )}
               {onToggleFullscreen && (
                 <button
@@ -5340,59 +5310,18 @@ export function FloorplanCanvas({
           </button>
         )}
 
-        {(hasModLegend || hasCtsLegend || (!hasViewerTabbar && (onToggleFullscreen || (isFullscreen && onToggleFloatingNav)))) && (
-          <div className="fp-toolbar-legend-toggles" role="group" aria-label="범례 및 화면 표시">
-            {hasModLegend && (
-              <button
-                type="button"
-                className={`fp-menu-trigger fp-legend-tb-btn${modLegendOpen ? ' is-on' : ''}`}
-                aria-pressed={modLegendOpen}
-                title={modLegendOpen
-                  ? `${modLegendKind === 'bist' ? 'BIST' : 'Instance'} 범례 한 줄로 접기 (숨기기)`
-                  : `${modLegendKind === 'bist' ? 'BIST' : 'Instance'} 범례 펼치기`}
-                onClick={toggleModLegend}
-              >
-                {modLegendOpen ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
-                <span>{modLegendLabel}</span>
-                <span className="fp-menu-count">{modLegendCount}</span>
-              </button>
-            )}
-            {hasCtsLegend && (
-              <button
-                type="button"
-                className={`fp-menu-trigger fp-legend-tb-btn${ctsLegendOpen ? ' is-on' : ''}`}
-                aria-pressed={ctsLegendOpen}
-                title={ctsLegendOpen ? 'CTS 컬러 범례 한 줄로 접기 (숨기기)' : 'CTS 컬러 범례 펼치기'}
-                onClick={toggleCtsLegend}
-              >
-                {ctsLegendOpen ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
-                <span>CTS 범례</span>
-              </button>
-            )}
-            {!hasViewerTabbar && isFullscreen && onToggleFloatingNav && (
-              <button
-                type="button"
-                className={`fp-menu-trigger fp-legend-tb-btn${floatingNavOpen ? ' is-on' : ''}`}
-                aria-pressed={floatingNavOpen}
-                title={floatingNavOpen ? '오른쪽 네비게이션바 한 줄로 접기 (숨기기)' : '오른쪽 네비게이션바 펼치기'}
-                onClick={onToggleFloatingNav}
-              >
-                {floatingNavOpen ? <PanelRight size={14} aria-hidden="true" /> : <PanelRightClose size={14} aria-hidden="true" />}
-                <span>검토 패널</span>
-              </button>
-            )}
-            {!hasViewerTabbar && onToggleFullscreen && (
-              <button
-                type="button"
-                className={`fp-menu-trigger fp-legend-tb-btn${isFullscreen ? ' is-on' : ''}`}
-                aria-pressed={isFullscreen}
-                title={isFullscreen ? '전체화면 모드 종료 (Esc)' : '전체화면 모드 켜기 (우측 네비게이션 플로팅)'}
-                onClick={onToggleFullscreen}
-              >
-                {isFullscreen ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
-                <span>{isFullscreen ? '전체화면 종료' : '전체화면'}</span>
-              </button>
-            )}
+        {!hasViewerTabbar && onToggleFullscreen && (
+          <div className="fp-toolbar-legend-toggles" role="group" aria-label="화면 표시">
+            <button
+              type="button"
+              className={`fp-menu-trigger fp-legend-tb-btn fp-fs-toggle-btn${isFullscreen ? ' is-on' : ''}`}
+              aria-pressed={isFullscreen}
+              title={isFullscreen ? '전체화면 모드 종료 (Esc)' : '전체화면 모드 켜기 (우측 네비게이션 플로팅)'}
+              onClick={onToggleFullscreen}
+            >
+              {isFullscreen ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+              <span>{isFullscreen ? '전체화면 종료' : '전체화면'}</span>
+            </button>
           </div>
         )}
       </div>
@@ -7084,10 +7013,10 @@ export function FloorplanCanvas({
             onFocus={() => focusLegend('cts')}
             collapsed={!ctsLegendOpen}
             onToggleCollapse={toggleCtsLegend}
-            hideLabel="CTS 범례 한 줄로 접기"
-            hideTitle="한 줄로 접기 (클릭 또는 상단 'CTS 범례' 버튼으로 다시 펼치기)"
-            expandLabel="CTS 범례 펼치기"
-            expandTitle="클릭하여 CTS 범례 펼치기 · 드래그로 이동"
+            hideLabel="CTS 범례 숨기기 (한 줄로 접기)"
+            hideTitle="숨기기 (한 줄로 접기)"
+            expandLabel="CTS 범례 다시 보기"
+            expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
             onInteractingChange={handleLegendInteracting}
           >
             <div className="fp-cts-hud-hint">□ Sink 셀 클릭 → 상세</div>
@@ -7172,10 +7101,10 @@ export function FloorplanCanvas({
             onFocus={() => focusLegend('pt')}
             collapsed={!ptPanelOpen}
             onToggleCollapse={togglePtPanel}
-            hideLabel="PT Timing 패널 한 줄로 접기"
-            hideTitle="한 줄로 접기 (클릭 또는 상단 'PT Timing' 버튼으로 다시 펼치기 · 도면 경로는 유지됩니다)"
-            expandLabel="PT Timing 패널 펼치기"
-            expandTitle="클릭하여 PT Timing 패널 펼치기 · 드래그로 이동"
+            hideLabel="PT Timing 패널 숨기기 (한 줄로 접기)"
+            hideTitle="숨기기 (한 줄로 접기 · 도면 경로는 유지됩니다)"
+            expandLabel="PT Timing 패널 다시 보기"
+            expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
             onInteractingChange={handleLegendInteracting}
           >
             <div className="fp-pt-panel-controls">
@@ -7445,10 +7374,10 @@ export function FloorplanCanvas({
               onFocus={() => focusLegend('mod')}
               collapsed={!modLegendOpen}
               onToggleCollapse={toggleModLegend}
-              hideLabel="Instance 범례 한 줄로 접기"
-              hideTitle="한 줄로 접기 (클릭 또는 상단 '범례' 버튼으로 다시 펼치기)"
-              expandLabel="Instance 범례 펼치기"
-              expandTitle="클릭하여 Instance 범례 펼치기 · 드래그로 이동"
+              hideLabel="Instance 범례 숨기기 (한 줄로 접기)"
+              hideTitle="숨기기 (한 줄로 접기)"
+              expandLabel="Instance 범례 다시 보기"
+              expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
               onInteractingChange={handleLegendInteracting}
               onAnchoredRightSpanChange={setModLegendRightSpan}
             >
@@ -7573,10 +7502,10 @@ export function FloorplanCanvas({
               onFocus={() => focusLegend('mod')}
               collapsed={!modLegendOpen}
               onToggleCollapse={toggleModLegend}
-              hideLabel="Instance 범례 한 줄로 접기"
-              hideTitle="한 줄로 접기 (클릭 또는 상단 '범례' 버튼으로 다시 펼치기)"
-              expandLabel="Instance 범례 펼치기"
-              expandTitle="클릭하여 Instance 범례 펼치기 · 드래그로 이동"
+              hideLabel="Instance 범례 숨기기 (한 줄로 접기)"
+              hideTitle="숨기기 (한 줄로 접기)"
+              expandLabel="Instance 범례 다시 보기"
+              expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
               onInteractingChange={handleLegendInteracting}
               onAnchoredRightSpanChange={setModLegendRightSpan}
             >
@@ -7620,10 +7549,10 @@ export function FloorplanCanvas({
               onFocus={() => focusLegend('mod')}
               collapsed={!modLegendOpen}
               onToggleCollapse={toggleModLegend}
-              hideLabel="BIST 범례 한 줄로 접기"
-              hideTitle="한 줄로 접기 (클릭 또는 상단 'BIST 범례' 버튼으로 다시 펼치기)"
-              expandLabel="BIST 범례 펼치기"
-              expandTitle="클릭하여 BIST 범례 펼치기 · 드래그로 이동"
+              hideLabel="BIST 범례 숨기기 (한 줄로 접기)"
+              hideTitle="숨기기 (한 줄로 접기)"
+              expandLabel="BIST 범례 다시 보기"
+              expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
               onInteractingChange={handleLegendInteracting}
               onAnchoredRightSpanChange={setModLegendRightSpan}
             >
