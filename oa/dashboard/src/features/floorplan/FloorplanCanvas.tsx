@@ -4816,7 +4816,7 @@ export function FloorplanCanvas({
                   type="button"
                   className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen && ctsDockTab === 'sinks' ? ' is-on' : ''}`}
                   aria-pressed={ctsDockOpen && ctsDockTab === 'sinks'}
-                  title="Sink Pins 테이블 · 클럭 경로 추적 창 열기/닫기"
+                  title="오른쪽 패널에서 Sink Pins 테이블 · 클럭 경로 추적 보기"
                   onClick={() => onToggleCtsDock('sinks')}
                 >
                   Sink Pins
@@ -4826,7 +4826,7 @@ export function FloorplanCanvas({
                   type="button"
                   className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen && ctsDockTab === 'tree' ? ' is-on' : ''}`}
                   aria-pressed={ctsDockOpen && ctsDockTab === 'tree'}
-                  title="Clock Tree Analysis 표 · Latency Graph 창 열기/닫기"
+                  title="오른쪽 패널에서 Clock Tree 계층도 · Latency Graph 보기"
                   onClick={() => onToggleCtsDock('tree')}
                 >
                   Clock Tree
