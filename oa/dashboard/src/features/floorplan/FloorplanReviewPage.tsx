@@ -3445,14 +3445,27 @@ export default function FloorplanReviewPage() {
       const wsRect = ws.getBoundingClientRect()
       const w = Math.max(1, Math.round(wsRect.width))
       const h = Math.max(1, Math.round(wsRect.height))
-      const stageEl = ws.querySelector<HTMLElement>('.fp-svg-stage')
-      let topInset = 85
-      let bottomInset = 32
-      if (stageEl) {
-        const stRect = stageEl.getBoundingClientRect()
-        if (stRect.height > 0) {
-          topInset = Math.max(0, Math.round(stRect.top - wsRect.top))
-          bottomInset = Math.max(0, Math.round(wsRect.bottom - stRect.bottom))
+      let topInset = isSplit ? 42 : 85
+      let bottomInset = isSplit ? 0 : 32
+      if (isSplit) {
+        // In split mode, span all panes inside fp-split-host (below fp-split-bar)
+        // instead of clamping to only the first pane's .fp-svg-stage.
+        const hostEl = splitHostRef.current
+        if (hostEl) {
+          const hostRect = hostEl.getBoundingClientRect()
+          if (hostRect.height > 0) {
+            topInset = Math.max(0, Math.round(hostRect.top - wsRect.top))
+            bottomInset = Math.max(0, Math.round(wsRect.bottom - hostRect.bottom))
+          }
+        }
+      } else {
+        const stageEl = ws.querySelector<HTMLElement>('.fp-svg-stage')
+        if (stageEl) {
+          const stRect = stageEl.getBoundingClientRect()
+          if (stRect.height > 0) {
+            topInset = Math.max(0, Math.round(stRect.top - wsRect.top))
+            bottomInset = Math.max(0, Math.round(wsRect.bottom - stRect.bottom))
+          }
         }
       }
       setFullscreenBounds(prev => (
@@ -3464,14 +3477,14 @@ export default function FloorplanReviewPage() {
     sync()
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
     ro?.observe(ws)
-    const stageEl = ws.querySelector<HTMLElement>('.fp-svg-stage')
-    if (stageEl) ro?.observe(stageEl)
+    const boundEl = isSplit ? splitHostRef.current : ws.querySelector<HTMLElement>('.fp-svg-stage')
+    if (boundEl) ro?.observe(boundEl)
     window.addEventListener('resize', sync)
     return () => {
       ro?.disconnect()
       window.removeEventListener('resize', sync)
     }
-  }, [isFullscreen, detail?.scene])
+  }, [isFullscreen, isSplit, detail?.scene])
 
   const primaryContextText = useMemo(() => {
     const parts: string[] = []
@@ -4422,7 +4435,7 @@ export default function FloorplanReviewPage() {
             stageRef={workspaceGridRef}
             topInset={fullscreenBounds.topInset}
             bottomInset={fullscreenBounds.bottomInset}
-            defaultTop={12}
+            defaultTop={isSplit ? 82 : 12}
             defaultRight={12}
             defaultWidth={floatingNavDefaultWidth}
             defaultHeight={floatingNavDefaultHeight}
@@ -4431,7 +4444,7 @@ export default function FloorplanReviewPage() {
             collapsedMaxWidth={320}
             minWidth={320}
             minHeight={220}
-            zIndex={floatingPanelZIndex.nav}
+            zIndex={isSplit ? 28 : floatingPanelZIndex.nav}
             onFocus={() => bringFloatingPanelToFront('nav')}
             collapsed={floatingNavCollapsed}
             onToggleCollapse={handleToggleFloatingNav}
