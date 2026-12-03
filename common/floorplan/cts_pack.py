@@ -19,7 +19,7 @@ import json
 import struct
 import sys
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID
 import zlib
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -573,7 +573,7 @@ def build_cts_pack_artifacts(
     unique_oob_sinks: int | None = None,
 ) -> BuiltCtsPack:
     """Assemble validated `DAFPCTS1` v1 index + data part artifacts (each <= 3.5 MiB)."""
-    pid = pack_id or str(uuid4())
+    explicit_pid = (pack_id or "").strip() or None
     blocks_meta: list[CtsPackBlockRef] = []
     part_bodies: list[bytearray] = [bytearray()]
     uncompressed_total = 0
@@ -637,7 +637,7 @@ def build_cts_pack_artifacts(
     total_macro_sinks = unique_macro_sink_count if unique_macro_sink_count is not None else len(macro_sinks)
 
     index = CtsPackIndex(
-        pack_id=pid,
+        pack_id=explicit_pid or "00000000-0000-0000-0000-000000000000",
         fp_ver=fp_ver,
         design_stage=design_stage,
         design_name=design_name,
@@ -667,6 +667,15 @@ def build_cts_pack_artifacts(
             uncompressed_bytes=uncompressed_total,
         ),
     )
+    if explicit_pid is None:
+        canonical = json.dumps(
+            index.model_dump(mode="python"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        pid = str(UUID(bytes=sha256(b"design-atlas.cts-pack.v1:" + canonical).digest()[:16], version=5))
+        index = index.model_copy(update={"pack_id": pid})
     idx_json = json.dumps(index.model_dump(mode="python"), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     idx_comp = zlib.compress(idx_json, level=6)
     idx_framed = pack_cts_frame(CTS_ARTIFACT_TYPE_INDEX, idx_comp)
