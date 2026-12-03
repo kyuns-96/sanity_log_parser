@@ -2,7 +2,7 @@
 
 Uses the existing ``ConnectionStore`` / ``UserTokenStore`` / ``OAAdvisor.infer_json``
 pipeline (strict UTF-8 JSON over ``chat_completions`` or ``responses``, no reliance on
-unverified native ``tool_calls``), enforces an explicit 62-action / 11-query allowlist,
+unverified native ``tool_calls``), enforces an explicit 71-action / 12-query allowlist,
 supports first-class ``clarify`` (follow-up questions) and ``unsupported`` (honest
 capability/data/permission refusals), and never holds a DB transaction during HTTP I/O.
 """
@@ -104,6 +104,15 @@ ALLOWED_ACTION_TYPES = frozenset({
     "sandbox.reset",
     # B3. Review & Checklist
     "review.select_step",
+    "checklist.open_view",
+    "checklist.add_view",
+    "checklist.rename_view",
+    "checklist.remove_view",
+    "checklist.reset_view",
+    "checklist.add_custom_view",
+    "checklist.open_custom_view",
+    "checklist.rename_custom_view",
+    "checklist.remove_custom_view",
     "review.add_pin",
     "review.set_verdict",
     "review.set_summary",
@@ -123,6 +132,7 @@ ALLOWED_QUERY_TYPES = frozenset({
     "query.metrics",
     "query.steps",
     "query.versions",
+    "query.checklist_views",
     "query.sandbox_drc",
 })
 
@@ -233,8 +243,14 @@ FLOORPLAN_PLANNER_PROMPT = """당신은 Design Atlas Floorplan Review 뷰어를 
   - sandbox.pack_grid {targets?:[패턴,...], kind?:"all"|"sram"|"non_sram", corner?:"bottom_left"|"top_left"|"bottom_right"|"top_right"|"left"|"right"|"top"|"bottom", flow?:"column_first"|"row_first", gapUm?:0..500, gapXUm?, gapYUm?, obstacleGapUm?:0..500, marginUm?:0..500, tiers?:1..12, maxTiers?:1..12, sortBy?:"width_desc"|"height_desc"|"area_desc"|"name", respectHalo?:bool}
   - sandbox.orient {op:"flip_x"|"flip_y"|"rotate_90"|"set", orient?:"N"|"S"|"E"|"W"|"FN"|"FS"|"FE"|"FW", targets?:[...]}
   - sandbox.toggle_lock {locked?, targets?:[...]}, sandbox.reset {targets?:[...]}
-- 리뷰/체크리스트:
-  - review.select_step {stepIndex?, itemId?, summary?}
+- 리뷰/체크리스트 및 체크리스트 뷰:
+  - review.select_step {stepIndex?, itemId?, itemQuery?, summary?, openView?:bool}
+  - checklist.open_view {stepIndex?, itemId?, itemQuery?, viewIndex?, viewId?, viewCaption?}
+  - checklist.add_view {stepIndex?, itemId?, itemQuery?, caption?}
+  - checklist.rename_view {caption, stepIndex?, itemId?, itemQuery?, viewIndex?, viewId?}
+  - checklist.remove_view {stepIndex?, itemId?, itemQuery?, viewIndex?, viewId?, viewCaption?}
+  - checklist.reset_view {stepIndex?, itemId?, itemQuery?, viewIndex?, viewId?}
+  - checklist.add_custom_view {caption?}, checklist.open_custom_view {viewIndex?, viewId?, caption?}, checklist.rename_custom_view {caption, viewIndex?, viewId?, targetCaption?}, checklist.remove_custom_view {viewIndex?, viewId?, caption?}
   - review.add_pin {x, y, title, comment?, severity?:"PASS"|"WARN"|"ACTION"}
   - review.set_verdict {itemId?, stepIndex?, verdict:"PENDING"|"PASS"|"WARN"|"ACTION"|"N/A", comment?}
   - review.set_summary {overallVerdict?:"PENDING"|"PASS"|"WARN"|"ACTION", summaryNote?}
@@ -250,12 +266,14 @@ FLOORPLAN_PLANNER_PROMPT = """당신은 Design Atlas Floorplan Review 뷰어를 
 - query.metrics {pattern?, limit?:1..30, pane?}
 - query.steps {}
 - query.versions {pattern?, limit?:1..30}
+- query.checklist_views {itemQuery?}
 - query.sandbox_drc {}
 
-## 다중 DB 비교 및 다단 매크로 배치 규칙
+## 다중 DB 비교, 다단 매크로 배치 및 체크리스트 뷰 규칙
 - 2~4개의 DB/스텝/ECO를 분할 창으로 나란히 비교할 때(예: "좌우로 스플릿해서 eco12번과 eco17의 cell 밀도를 비교해줘")는 `split.split` + `heatmap.set`을 따로 나누지 말고 반드시 단일 `split.compare` 액션을 사용하세요. 요청한 ECO/버전이 `workspace.all_versions`에 없으면 임의로 고르지 말고 `mode="clarify"`로 실제 존재하는 버전을 제시해 역질문하세요.
 - 패턴/종류로 필터링한 매크로를 구석/벽에 간격·다단으로 자동 배치할 때(예: "*ELG* memory들을 왼쪽 구석에 40um간격으로 2단으로 쌓아줘 부족하면 3단까지 가능")는 `sandbox.pack_grid`를 사용하세요.
-- 존재하지 않는 모듈·매크로·클럭·버전 이름을 추정해 지어내지 마세요. 확실하지 않으면 먼저 mode="query"로 찾고, 후보가 여러 개면 mode="clarify"로 역질문하세요.
+- 체크리스트 뷰 조작 시 `entities.checklist`(항목별 `views` 목록), `entities.active_checklist_view`, `entities.custom_views`를 참고하세요. 특정 화면을 구성한 뒤 체크리스트/요약 뷰로 등록할 때는 `[뷰 조작 액션들..., checklist.add_view 또는 checklist.add_custom_view]` 순서로 한 배치에 이어서 반환하세요.
+- 존재하지 않는 모듈·매크로·클럭·버전·체크리스트 뷰 이름을 추정해 지어내지 마세요. 확실하지 않으면 먼저 mode="query"로 찾고, 후보가 여러 개면 mode="clarify"로 역질문하세요.
 """
 
 
@@ -657,6 +675,75 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
                 out["targets"] = ts
         return out
 
+    if action_type == "review.select_step":
+        if _is_finite_num(raw.get("stepIndex")):
+            out["stepIndex"] = max(1, int(raw["stepIndex"]))
+        if _clean_str(raw.get("itemId"), 80):
+            out["itemId"] = _clean_str(raw.get("itemId"), 80)
+        if _clean_str(raw.get("itemQuery"), 160):
+            out["itemQuery"] = _clean_str(raw.get("itemQuery"), 160)
+        if isinstance(raw.get("summary"), bool):
+            out["summary"] = raw["summary"]
+        if isinstance(raw.get("openView"), bool):
+            out["openView"] = raw["openView"]
+        return out if any(k in out for k in ("stepIndex", "itemId", "itemQuery", "summary")) else None
+
+    if action_type in {
+        "checklist.open_view",
+        "checklist.add_view",
+        "checklist.rename_view",
+        "checklist.remove_view",
+        "checklist.reset_view",
+    }:
+        if action_type == "checklist.rename_view":
+            cap = _clean_str(raw.get("caption"), 120)
+            if not cap:
+                return None
+            out["caption"] = cap
+        elif action_type == "checklist.add_view" and _clean_str(raw.get("caption"), 120):
+            out["caption"] = _clean_str(raw.get("caption"), 120)
+        if _is_finite_num(raw.get("stepIndex")):
+            out["stepIndex"] = max(1, int(raw["stepIndex"]))
+        if _clean_str(raw.get("itemId"), 80):
+            out["itemId"] = _clean_str(raw.get("itemId"), 80)
+        if _clean_str(raw.get("itemQuery"), 160):
+            out["itemQuery"] = _clean_str(raw.get("itemQuery"), 160)
+        if action_type != "checklist.add_view":
+            if _is_finite_num(raw.get("viewIndex")):
+                out["viewIndex"] = max(1, int(raw["viewIndex"]))
+            if _clean_str(raw.get("viewId"), 80):
+                out["viewId"] = _clean_str(raw.get("viewId"), 80)
+        if action_type in {"checklist.open_view", "checklist.remove_view"} and _clean_str(raw.get("viewCaption"), 160):
+            out["viewCaption"] = _clean_str(raw.get("viewCaption"), 160)
+        return out
+
+    if action_type == "checklist.add_custom_view":
+        if _clean_str(raw.get("caption"), 120):
+            out["caption"] = _clean_str(raw.get("caption"), 120)
+        return out
+
+    if action_type in {"checklist.open_custom_view", "checklist.remove_custom_view"}:
+        if _is_finite_num(raw.get("viewIndex")):
+            out["viewIndex"] = max(1, int(raw["viewIndex"]))
+        if _clean_str(raw.get("viewId"), 80):
+            out["viewId"] = _clean_str(raw.get("viewId"), 80)
+        if _clean_str(raw.get("caption"), 160):
+            out["caption"] = _clean_str(raw.get("caption"), 160)
+        return out
+
+    if action_type == "checklist.rename_custom_view":
+        cap = _clean_str(raw.get("caption"), 120)
+        if not cap:
+            return None
+        out["caption"] = cap
+        if _is_finite_num(raw.get("viewIndex")):
+            out["viewIndex"] = max(1, int(raw["viewIndex"]))
+        if _clean_str(raw.get("viewId"), 80):
+            out["viewId"] = _clean_str(raw.get("viewId"), 80)
+        if _clean_str(raw.get("targetCaption"), 160):
+            out["targetCaption"] = _clean_str(raw.get("targetCaption"), 160)
+        return out
+
     if action_type == "review.set_verdict":
         if raw.get("verdict") not in ALLOWED_VERDICTS:
             return None
@@ -740,7 +827,7 @@ def _sanitize_query(raw: Any) -> dict[str, Any] | None:
         elif isinstance(rl, str) and rl.strip():
             out["routingLayer"] = rl.strip()[:48]
         return out
-    for sk in ("pattern", "master", "kind", "bistGroup", "parentPath", "clock", "status", "sortBy"):
+    for sk in ("pattern", "master", "kind", "bistGroup", "parentPath", "clock", "status", "sortBy", "itemQuery"):
         sv = _clean_str(raw.get(sk), 200)
         if sv:
             out[sk] = sv

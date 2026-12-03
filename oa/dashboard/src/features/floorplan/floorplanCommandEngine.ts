@@ -30,6 +30,7 @@ import {
   type DensityMapMode,
 } from './densityMap'
 import {
+  BIST_CHECKLIST_ITEM_ID,
   evaluateSandboxState,
   flipOrientX,
   flipOrientY,
@@ -40,6 +41,7 @@ import {
   polygonsOverlap,
   rotateOrient90,
   type ChecklistVerdict,
+  type ChecklistViewConfig,
   type ColorBy,
   type EffectiveMacroBox,
   type FloorplanMetricsData,
@@ -133,6 +135,28 @@ export interface CatalogProjectSummary {
   blocks: { id: string; name: string }[]
 }
 
+export interface ChecklistItemViewSummary {
+  id: string
+  caption: string
+  densityMap: DensityMapMode
+  ctsEnabled: boolean
+  moduleCount: number
+}
+
+export interface ChecklistItemSummary {
+  id: string
+  number: number
+  title: string
+  views: ChecklistItemViewSummary[]
+}
+
+export interface ActiveChecklistViewRef {
+  itemId: string
+  viewId: string
+  itemNumber: number
+  itemTitle: string
+}
+
 export interface FloorplanCommandHost {
   projectId: string
   selectedBlockId: string
@@ -164,6 +188,11 @@ export interface FloorplanCommandHost {
   selectedUserBoundId: string | null
   reviewPins: ReviewPin[]
   checklistVerdicts: ChecklistVerdict[]
+  checklistItems: ChecklistItemSummary[]
+  checklistViews: Record<string, ChecklistViewConfig[]>
+  activeChecklistView: ActiveChecklistViewRef | null
+  customViews: ChecklistViewConfig[]
+  activeCustomViewId: string | null
   overallVerdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
   summaryNote: string
   wizardStep: number | 'summary'
@@ -190,6 +219,19 @@ export interface FloorplanCommandHost {
   setOverallVerdict: (verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION') => void
   setSummaryNote: (note: string) => void
   setWizardStep: (step: number | 'summary') => void
+  selectChecklistView: (itemId: string, viewId: string, itemNumber: number, itemTitle: string) => void
+  addChecklistView: (itemId: string, itemNumber: number, itemTitle: string, caption?: string) => ChecklistViewConfig | null
+  removeChecklistView: (itemId: string, viewId: string) => void
+  updateChecklistViewCaption: (itemId: string, viewId: string, caption: string) => void
+  resetChecklistView: (itemId: string, viewId: string, itemNumber: number, itemTitle: string) => void
+  addCustomView: (caption?: string) => ChecklistViewConfig | null
+  selectCustomView: (viewId: string) => void
+  removeCustomView: (viewId: string) => void
+  updateCustomViewCaption: (viewId: string, caption: string) => void
+  restoreChecklistViewsState: (
+    prevChecklistViews: Record<string, ChecklistViewConfig[]>,
+    prevCustomViews: ChecklistViewConfig[],
+  ) => void
   createWindowTab: (title?: string) => void
   selectViewerTab: (tabId: string) => void
   renameViewerTab: (tabId: string, title: string) => void
@@ -270,6 +312,8 @@ export interface FloorplanUndoSnapshot {
   showUserBoundViolations: boolean
   reviewPins: ReviewPin[]
   checklistVerdicts: ChecklistVerdict[]
+  checklistViews: Record<string, ChecklistViewConfig[]>
+  customViews: ChecklistViewConfig[]
   overallVerdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
   summaryNote: string
   wizardStep: number | 'summary'
@@ -1547,11 +1591,51 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
           outside_cells: an?.estimatedOutsideCells ?? 0,
         }
       }),
-      checklist: host.checklistVerdicts.map((v, idx) => ({
-        step: idx + 1,
-        item_id: v.item_id,
-        title: v.title,
-        verdict: v.verdict,
+      checklist: (host.checklistItems.length
+        ? host.checklistItems.map(item => {
+            const vRow = host.checklistVerdicts.find(v => v.item_id === item.id)
+            return {
+              step: item.number,
+              item_id: item.id,
+              title: item.title,
+              verdict: vRow?.verdict || 'PENDING',
+              views: item.views.map((vw, vi) => ({
+                index: vi + 1,
+                id: vw.id,
+                caption: vw.caption,
+                density_map: vw.densityMap,
+                cts_enabled: vw.ctsEnabled,
+                module_count: vw.moduleCount,
+              })),
+            }
+          })
+        : host.checklistVerdicts.map((v, idx) => ({
+            step: idx + 1,
+            item_id: v.item_id,
+            title: v.title,
+            verdict: v.verdict,
+            views: [],
+          }))),
+      active_checklist_view: host.activeChecklistView
+        ? {
+            item_id: host.activeChecklistView.itemId,
+            item_number: host.activeChecklistView.itemNumber,
+            item_title: host.activeChecklistView.itemTitle,
+            view_id: host.activeChecklistView.viewId,
+            caption: host.checklistItems
+              .find(i => i.id === host.activeChecklistView?.itemId)
+              ?.views.find(v => v.id === host.activeChecklistView?.viewId)?.caption
+              || host.activeChecklistView.itemTitle,
+          }
+        : null,
+      custom_views: host.customViews.slice(0, 16).map((cv, idx) => ({
+        index: idx + 1,
+        id: cv.id,
+        caption: cv.caption,
+        active: cv.id === host.activeCustomViewId,
+        density_map: normalizeDensityMapMode(cv.densityMap),
+        cts_enabled: Boolean(cv.cts?.enabled),
+        module_count: cv.moduleLayers?.length || 0,
       })),
       override_count: primaryPane?.isPrimary ? host.overrides.size : 0,
       review_pin_count: host.reviewPins.length,
@@ -2034,6 +2118,62 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }
     }
 
+    case 'query.checklist_views': {
+      const matcher = query.itemQuery ? compileWildcardMatcher(query.itemQuery) : null
+      const items = host.checklistItems.filter(it => !matcher || matcher(it.title) || matcher(it.id))
+      const rows: Record<string, unknown>[] = []
+      for (const it of items) {
+        const verdict = host.checklistVerdicts.find(v => v.item_id === it.id)?.verdict || 'PENDING'
+        for (let vi = 0; vi < it.views.length; vi++) {
+          const vw = it.views[vi]
+          rows.push({
+            kind: 'checklist',
+            step: it.number,
+            item_id: it.id,
+            item_title: it.title,
+            verdict,
+            view_index: vi + 1,
+            view_id: vw.id,
+            caption: vw.caption,
+            active: host.activeChecklistView?.itemId === it.id && host.activeChecklistView?.viewId === vw.id,
+            density_map: vw.densityMap,
+            cts_enabled: vw.ctsEnabled,
+            modules: vw.moduleCount,
+          })
+        }
+      }
+      if (!matcher || matcher('custom') || matcher('추가') || matcher('요약')) {
+        for (let ci = 0; ci < host.customViews.length; ci++) {
+          const cv = host.customViews[ci]
+          rows.push({
+            kind: 'custom',
+            step: 'summary',
+            item_id: 'custom',
+            item_title: 'Confluence 추가 뷰',
+            verdict: '-',
+            view_index: ci + 1,
+            view_id: cv.id,
+            caption: cv.caption,
+            active: host.activeCustomViewId === cv.id,
+            density_map: normalizeDensityMapMode(cv.densityMap),
+            cts_enabled: Boolean(cv.cts?.enabled),
+            modules: cv.moduleLayers?.length || 0,
+          })
+        }
+      }
+      const totalChkViews = items.reduce((acc, it) => acc + it.views.length, 0)
+      return {
+        queryType: query.type,
+        title: `체크리스트 뷰 현황 (항목 ${items.length}개 · 뷰 ${totalChkViews}개 · 추가 뷰 ${host.customViews.length}개)`,
+        summary: host.activeChecklistView
+          ? `현재 활성: 체크리스트 #${host.activeChecklistView.itemNumber} (${host.activeChecklistView.itemTitle})`
+          : host.activeCustomViewId
+            ? `현재 활성: 추가 뷰 '${host.customViews.find(v => v.id === host.activeCustomViewId)?.caption || host.activeCustomViewId}'`
+            : `체크리스트 항목 ${items.length}개 · 요약 추가 뷰 ${host.customViews.length}개`,
+        rows,
+      }
+    }
+
     case 'query.sandbox_drc': {
       const primary = host.panes.find(p => p.isPrimary)
       if (!primary?.scene) {
@@ -2101,6 +2241,8 @@ export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): 
     showUserBoundViolations: host.showUserBoundViolations,
     reviewPins: host.reviewPins.map(p => ({ ...p })),
     checklistVerdicts: host.checklistVerdicts.map(v => ({ ...v })),
+    checklistViews: JSON.parse(JSON.stringify(host.checklistViews)) as Record<string, ChecklistViewConfig[]>,
+    customViews: JSON.parse(JSON.stringify(host.customViews)) as ChecklistViewConfig[],
     overallVerdict: host.overallVerdict,
     summaryNote: host.summaryNote,
     wizardStep: host.wizardStep,
@@ -2151,6 +2293,10 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
   host.setShowUserBoundViolations(snap.showUserBoundViolations)
   host.setReviewPins(snap.reviewPins)
   host.setChecklistVerdicts(snap.checklistVerdicts)
+  host.restoreChecklistViewsState(
+    JSON.parse(JSON.stringify(snap.checklistViews)) as Record<string, ChecklistViewConfig[]>,
+    JSON.parse(JSON.stringify(snap.customViews)) as ChecklistViewConfig[],
+  )
   host.setOverallVerdict(snap.overallVerdict)
   host.setSummaryNote(snap.summaryNote)
   host.setWizardStep(snap.wizardStep)
@@ -2182,6 +2328,106 @@ function resolveSandboxTargetMacros(
     return hit ? [hit] : []
   }
   return []
+}
+
+function resolveChecklistItemForCommand(
+  host: FloorplanCommandHost,
+  spec: { stepIndex?: number; itemId?: string; itemQuery?: string },
+): ChecklistItemSummary | null {
+  const items = host.checklistItems
+  if (!items.length) return null
+  if (spec.itemId) {
+    const exact = items.find(it => it.id === spec.itemId)
+    if (exact) return exact
+  }
+  if (spec.stepIndex !== undefined) {
+    const byNum = items.find(it => it.number === spec.stepIndex)
+    if (byNum) return byNum
+  }
+  if (spec.itemQuery) {
+    const q = spec.itemQuery.trim().toLowerCase()
+    const m = compileWildcardMatcher(spec.itemQuery)
+    const hit = items.find(it => it.id.toLowerCase() === q || it.title.toLowerCase() === q)
+      || items.find(it => m(it.title) || m(it.id))
+    if (hit) return hit
+  }
+  if (host.activeChecklistView) {
+    const active = items.find(it => it.id === host.activeChecklistView?.itemId)
+    if (active) return active
+  }
+  if (typeof host.wizardStep === 'number' && items[host.wizardStep]) {
+    return items[host.wizardStep]
+  }
+  return null
+}
+
+function resolveViewInChecklistItem(
+  host: FloorplanCommandHost,
+  item: ChecklistItemSummary,
+  spec: { viewId?: string; viewIndex?: number; viewCaption?: string },
+  preferActive = false,
+): { id: string; caption: string; index: number } | null {
+  const views = item.views
+  if (!views.length) return { id: 'v1', caption: item.title, index: 1 }
+  if (spec.viewId) {
+    const idx = views.findIndex(v => v.id === spec.viewId)
+    if (idx >= 0) return { id: views[idx].id, caption: views[idx].caption, index: idx + 1 }
+  }
+  if (spec.viewIndex !== undefined) {
+    const idx = spec.viewIndex - 1
+    if (idx >= 0 && idx < views.length) return { id: views[idx].id, caption: views[idx].caption, index: idx + 1 }
+    return null
+  }
+  if (spec.viewCaption) {
+    const m = compileWildcardMatcher(spec.viewCaption)
+    const idx = views.findIndex(v => m(v.caption))
+    if (idx >= 0) return { id: views[idx].id, caption: views[idx].caption, index: idx + 1 }
+    return null
+  }
+  if (preferActive && host.activeChecklistView?.itemId === item.id) {
+    const idx = views.findIndex(v => v.id === host.activeChecklistView?.viewId)
+    if (idx >= 0) return { id: views[idx].id, caption: views[idx].caption, index: idx + 1 }
+  }
+  return { id: views[0].id, caption: views[0].caption, index: 1 }
+}
+
+function resolveCustomViewForCommand(
+  host: FloorplanCommandHost,
+  spec: { viewId?: string; viewIndex?: number; caption?: string },
+  preferActive = false,
+): { view: ChecklistViewConfig; index: number } | null {
+  const list = host.customViews
+  if (!list.length) return null
+  if (spec.viewId) {
+    const idx = list.findIndex(v => v.id === spec.viewId)
+    if (idx >= 0) return { view: list[idx], index: idx + 1 }
+  }
+  if (spec.viewIndex !== undefined) {
+    const idx = spec.viewIndex - 1
+    if (idx >= 0 && idx < list.length) return { view: list[idx], index: idx + 1 }
+    return null
+  }
+  if (spec.caption) {
+    const m = compileWildcardMatcher(spec.caption)
+    const idx = list.findIndex(v => m(v.caption))
+    if (idx >= 0) return { view: list[idx], index: idx + 1 }
+    return null
+  }
+  if (preferActive && host.activeCustomViewId) {
+    const idx = list.findIndex(v => v.id === host.activeCustomViewId)
+    if (idx >= 0) return { view: list[idx], index: idx + 1 }
+  }
+  return { view: list[0], index: 1 }
+}
+
+function waitForPostRenderFlush(): Promise<void> {
+  return new Promise(resolve => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    } else {
+      setTimeout(resolve, 16)
+    }
+  })
 }
 
 export async function executeFloorplanActions(
@@ -3470,6 +3716,22 @@ export async function executeFloorplanActions(
             record(true, '체크리스트 요약 화면으로 이동')
             break
           }
+          const resolvedItem = resolveChecklistItemForCommand(host, {
+            stepIndex: action.stepIndex,
+            itemId: action.itemId,
+            itemQuery: action.itemQuery,
+          })
+          if (resolvedItem) {
+            const targetView = resolveViewInChecklistItem(host, resolvedItem, {}, true)
+            if (action.openView !== false && targetView) {
+              host.selectChecklistView(resolvedItem.id, targetView.id, resolvedItem.number, resolvedItem.title)
+              record(true, `체크리스트 #${resolvedItem.number} '${resolvedItem.title}' 뷰 열기`)
+            } else {
+              host.setWizardStep(resolvedItem.number - 1)
+              record(true, `체크리스트 #${resolvedItem.number} (${resolvedItem.title}) 이동`)
+            }
+            break
+          }
           let idx = action.stepIndex !== undefined ? action.stepIndex - 1 : -1
           if (idx < 0 && action.itemId) {
             idx = workingChecklistVerdicts.findIndex(v => v.item_id === action.itemId)
@@ -3480,6 +3742,209 @@ export async function executeFloorplanActions(
           }
           host.setWizardStep(idx)
           record(true, `체크리스트 #${idx + 1} (${workingChecklistVerdicts[idx].title}) 이동`)
+          break
+        }
+
+        case 'checklist.open_view': {
+          const item = resolveChecklistItemForCommand(host, {
+            stepIndex: action.stepIndex,
+            itemId: action.itemId,
+            itemQuery: action.itemQuery,
+          })
+          if (!item) {
+            record(false, '열려는 체크리스트 항목을 찾지 못했습니다.')
+            break
+          }
+          const vw = resolveViewInChecklistItem(
+            host,
+            item,
+            { viewId: action.viewId, viewIndex: action.viewIndex, viewCaption: action.viewCaption },
+            false,
+          )
+          if (!vw) {
+            record(false, `체크리스트 #${item.number}에서 요청한 뷰를 찾지 못했습니다. (현재 ${item.views.length}개)`)
+            break
+          }
+          if (host.isFullscreen && host.floatingNavCollapsed) host.setFloatingNavCollapsed(false)
+          host.selectChecklistView(item.id, vw.id, item.number, item.title)
+          record(
+            true,
+            `체크리스트 #${item.number} 뷰 #${vw.index} '${vw.caption}' 열기`,
+          )
+          break
+        }
+
+        case 'checklist.add_view': {
+          const item = resolveChecklistItemForCommand(host, {
+            stepIndex: action.stepIndex,
+            itemId: action.itemId,
+            itemQuery: action.itemQuery,
+          })
+          if (!item) {
+            record(false, '뷰를 추가할 체크리스트 항목을 찾지 못했습니다. (항목 번호나 이름을 함께 지정해 주세요.)')
+            break
+          }
+          if (item.id === BIST_CHECKLIST_ITEM_ID) {
+            record(false, 'BIST Group 체크리스트 항목은 단일 뷰만 유지하므로 추가 뷰를 생성할 수 없습니다.')
+            break
+          }
+          // If earlier actions in the same batch mutated heatmap/modules/CTS, wait for React commit so the new view captures them cleanly!
+          if (applied.length > 0) {
+            await waitForPostRenderFlush()
+          }
+          if (host.isFullscreen && host.floatingNavCollapsed) host.setFloatingNavCollapsed(false)
+          const created = host.addChecklistView(item.id, item.number, item.title, action.caption)
+          if (!created) {
+            record(false, `체크리스트 #${item.number}에 새 뷰를 추가하지 못했습니다.`)
+            break
+          }
+          record(
+            true,
+            `체크리스트 #${item.number} (${item.title}) 새 뷰 '${created.caption}' 추가 (Undo 가능)`,
+          )
+          break
+        }
+
+        case 'checklist.rename_view': {
+          const item = resolveChecklistItemForCommand(host, {
+            stepIndex: action.stepIndex,
+            itemId: action.itemId,
+            itemQuery: action.itemQuery,
+          })
+          if (!item) {
+            record(false, '이름을 변경할 체크리스트 항목을 찾지 못했습니다.')
+            break
+          }
+          const vw = resolveViewInChecklistItem(
+            host,
+            item,
+            { viewId: action.viewId, viewIndex: action.viewIndex },
+            true,
+          )
+          if (!vw) {
+            record(false, `체크리스트 #${item.number}에서 이름을 변경할 뷰를 찾지 못했습니다.`)
+            break
+          }
+          host.updateChecklistViewCaption(item.id, vw.id, action.caption)
+          record(true, `체크리스트 #${item.number} 뷰 #${vw.index} 이름 → '${action.caption}'`)
+          break
+        }
+
+        case 'checklist.remove_view': {
+          const item = resolveChecklistItemForCommand(host, {
+            stepIndex: action.stepIndex,
+            itemId: action.itemId,
+            itemQuery: action.itemQuery,
+          })
+          if (!item) {
+            record(false, '뷰를 삭제할 체크리스트 항목을 찾지 못했습니다.')
+            break
+          }
+          if (item.views.length <= 1) {
+            record(false, `체크리스트 #${item.number}의 마지막 기본 뷰는 삭제할 수 없습니다.`)
+            break
+          }
+          const vw = resolveViewInChecklistItem(
+            host,
+            item,
+            { viewId: action.viewId, viewIndex: action.viewIndex, viewCaption: action.viewCaption },
+            true,
+          )
+          if (!vw) {
+            record(false, `체크리스트 #${item.number}에서 삭제할 뷰를 찾지 못했습니다.`)
+            break
+          }
+          host.removeChecklistView(item.id, vw.id)
+          record(true, `체크리스트 #${item.number} 뷰 #${vw.index} '${vw.caption}' 삭제 (Undo 가능)`)
+          break
+        }
+
+        case 'checklist.reset_view': {
+          const item = resolveChecklistItemForCommand(host, {
+            stepIndex: action.stepIndex,
+            itemId: action.itemId,
+            itemQuery: action.itemQuery,
+          })
+          if (!item) {
+            record(false, '초기화할 체크리스트 항목을 찾지 못했습니다.')
+            break
+          }
+          const vw = resolveViewInChecklistItem(
+            host,
+            item,
+            { viewId: action.viewId, viewIndex: action.viewIndex },
+            true,
+          )
+          if (!vw) {
+            record(false, `체크리스트 #${item.number}에서 초기화할 뷰를 찾지 못했습니다.`)
+            break
+          }
+          host.resetChecklistView(item.id, vw.id, item.number, item.title)
+          record(true, `체크리스트 #${item.number} 뷰 #${vw.index} 기본값으로 초기화`)
+          break
+        }
+
+        case 'checklist.add_custom_view': {
+          if (host.customViews.length >= 16) {
+            record(false, '요약 추가 뷰는 최대 16개까지 등록할 수 있습니다.')
+            break
+          }
+          if (applied.length > 0) {
+            await waitForPostRenderFlush()
+          }
+          if (host.isFullscreen && host.floatingNavCollapsed) host.setFloatingNavCollapsed(false)
+          const created = host.addCustomView(action.caption)
+          if (!created) {
+            record(false, '요약 추가 뷰를 등록하지 못했습니다.')
+            break
+          }
+          record(true, `Confluence 요약 추가 뷰 '${created.caption}' 등록 (Undo 가능)`)
+          break
+        }
+
+        case 'checklist.open_custom_view': {
+          const hit = resolveCustomViewForCommand(
+            host,
+            { viewId: action.viewId, viewIndex: action.viewIndex, caption: action.caption },
+            false,
+          )
+          if (!hit) {
+            record(false, '열려는 요약 추가 뷰를 찾지 못했습니다.')
+            break
+          }
+          if (host.isFullscreen && host.floatingNavCollapsed) host.setFloatingNavCollapsed(false)
+          host.selectCustomView(hit.view.id)
+          record(true, `요약 추가 뷰 #${hit.index} '${hit.view.caption}' 열기`)
+          break
+        }
+
+        case 'checklist.rename_custom_view': {
+          const hit = resolveCustomViewForCommand(
+            host,
+            { viewId: action.viewId, viewIndex: action.viewIndex, caption: action.targetCaption },
+            true,
+          )
+          if (!hit) {
+            record(false, '이름을 변경할 요약 추가 뷰를 찾지 못했습니다.')
+            break
+          }
+          host.updateCustomViewCaption(hit.view.id, action.caption)
+          record(true, `요약 추가 뷰 #${hit.index} 이름 → '${action.caption}'`)
+          break
+        }
+
+        case 'checklist.remove_custom_view': {
+          const hit = resolveCustomViewForCommand(
+            host,
+            { viewId: action.viewId, viewIndex: action.viewIndex, caption: action.caption },
+            true,
+          )
+          if (!hit) {
+            record(false, '삭제할 요약 추가 뷰를 찾지 못했습니다.')
+            break
+          }
+          host.removeCustomView(hit.view.id)
+          record(true, `요약 추가 뷰 #${hit.index} '${hit.view.caption}' 삭제 (Undo 가능)`)
           break
         }
 
@@ -3631,6 +4096,131 @@ function parseClauseToPlan(
 ): boolean {
   const t = clause.trim()
   if (!t) return false
+
+  // 0. Checklist Views & Confluence Summary Custom Views (run before CTS/BIST/Confluence so "BIST 체크리스트 뷰" / "요약 추가 뷰" match cleanly)
+  if (/(추가\s*뷰|요약\s*(?:추가\s*)?뷰|custom\s*view)/i.test(t)) {
+    const quotedCaption = t.match(/['"`]([^'"`]{1,120})['"`]/)?.[1]?.trim()
+    const idxMatch = t.match(/(?:추가\s*뷰|custom\s*view)\s*#?(\d+)\s*(?:번|번째)?|(\d+)\s*(?:번|번째)\s*(?:추가\s*뷰|custom\s*view)/i)
+    const viewIndex = idxMatch ? Number(idxMatch[1] || idxMatch[2]) : undefined
+    if (/(삭제|지워|제거|remove|delete)/i.test(t)) {
+      actions.push({
+        type: 'checklist.remove_custom_view',
+        ...(viewIndex !== undefined ? { viewIndex } : {}),
+        ...(quotedCaption ? { caption: quotedCaption } : {}),
+      })
+      return true
+    }
+    if (quotedCaption && /(이름|캡션|제목|바꿔|변경|수정|rename)/i.test(t)) {
+      actions.push({
+        type: 'checklist.rename_custom_view',
+        caption: quotedCaption,
+        ...(viewIndex !== undefined ? { viewIndex } : {}),
+      })
+      return true
+    }
+    if (/(열어|열기|전환|보기|보여|이동|open|select)/i.test(t) && !/(추가|등록|생성|만들|add|create)/i.test(t)) {
+      actions.push({
+        type: 'checklist.open_custom_view',
+        ...(viewIndex !== undefined ? { viewIndex } : {}),
+        ...(quotedCaption ? { caption: quotedCaption } : {}),
+      })
+      return true
+    }
+    actions.push({
+      type: 'checklist.add_custom_view',
+      ...(quotedCaption ? { caption: quotedCaption } : {}),
+    })
+    return true
+  }
+
+  if (/(체크리스트|checklist)/i.test(t) && !/(리뷰|체크리스트).*(저장|save)/i.test(t)) {
+    const quotedCaption = t.match(/['"`]([^'"`]{1,120})['"`]/)?.[1]?.trim()
+    if (/(뷰\s*목록|목록|리스트|조회|현황|list|몇\s*개)/i.test(t) && !/(추가|삭제|열어|초기화|리셋|바꿔|변경)/i.test(t)) {
+      queries.push({ type: 'query.checklist_views' })
+      return true
+    }
+    const stepMatch = t.match(/(?:체크리스트|checklist)\s*#?(\d+)\s*(?:번|번째)?|(\d+)\s*(?:번|번째)\s*(?:체크리스트|checklist)/i)
+    const stepIndex = stepMatch ? Number(stepMatch[1] || stepMatch[2]) : undefined
+    const restForView = stepMatch ? t.replace(stepMatch[0], ' ') : t
+    const viewMatch = restForView.match(/(?:뷰|view)\s*#?(\d+)\s*(?:번|번째)?|(\d+)\s*(?:번|번째)\s*(?:뷰|view)/i)
+    const viewIndex = viewMatch ? Number(viewMatch[1] || viewMatch[2]) : undefined
+
+    let itemQuery: string | undefined
+    if (stepIndex === undefined) {
+      if (/\bbist\b/i.test(t)) itemQuery = 'bist'
+      else if (/\bahb\b/i.test(t)) itemQuery = 'ahb'
+      else if (/(data\s*chain|데이터\s*체인)/i.test(t)) itemQuery = 'data chain'
+      else if (/\bcmu\b/i.test(t)) itemQuery = 'cmu'
+      else if (/(hard\s*macro|하드\s*매크로|매크로\s*위치)/i.test(t)) itemQuery = 'hard macro'
+      else if (/(cts|클럭)/i.test(t) && /(bound|바운드|이탈)/i.test(t)) itemQuery = 'cts_bound_compliance'
+      else if (/(cts|클럭)/i.test(t) && /(depth|깊이|레벨)/i.test(t)) itemQuery = 'cts_depth_balance'
+      else if (/(cts|클럭)/i.test(t) && /(rout|배선|metal|ndr)/i.test(t)) itemQuery = 'cts_routing_layout'
+      else if (/(cts|클럭)/i.test(t) && /(skew|스큐|latency|레이턴시)/i.test(t)) itemQuery = 'cts_skew_latency'
+      else if (/(cts|클럭)/i.test(t)) itemQuery = 'cts'
+    }
+
+    const baseTarget = {
+      ...(stepIndex !== undefined ? { stepIndex } : {}),
+      ...(itemQuery ? { itemQuery } : {}),
+    }
+
+    if (/(뷰|view)/i.test(t)) {
+      if (/(추가|생성|등록|만들|add|new)/i.test(t)) {
+        actions.push({
+          type: 'checklist.add_view',
+          ...baseTarget,
+          ...(quotedCaption ? { caption: quotedCaption } : {}),
+        })
+        return true
+      }
+      if (quotedCaption && /(이름|캡션|제목|바꿔|변경|수정|rename)/i.test(t)) {
+        actions.push({
+          type: 'checklist.rename_view',
+          caption: quotedCaption,
+          ...baseTarget,
+          ...(viewIndex !== undefined ? { viewIndex } : {}),
+        })
+        return true
+      }
+      if (/(삭제|지워|제거|remove|delete)/i.test(t)) {
+        actions.push({
+          type: 'checklist.remove_view',
+          ...baseTarget,
+          ...(viewIndex !== undefined ? { viewIndex } : {}),
+          ...(quotedCaption ? { viewCaption: quotedCaption } : {}),
+        })
+        return true
+      }
+      if (/(초기화|리셋|기본값|reset)/i.test(t)) {
+        actions.push({
+          type: 'checklist.reset_view',
+          ...baseTarget,
+          ...(viewIndex !== undefined ? { viewIndex } : {}),
+        })
+        return true
+      }
+      if (stepIndex !== undefined || itemQuery || viewIndex !== undefined || quotedCaption) {
+        actions.push({
+          type: 'checklist.open_view',
+          ...baseTarget,
+          ...(viewIndex !== undefined ? { viewIndex } : {}),
+          ...(quotedCaption ? { viewCaption: quotedCaption } : {}),
+        })
+        return true
+      }
+    }
+
+    if (/(요약|summary)/i.test(t)) {
+      actions.push({ type: 'review.select_step', summary: true })
+      return true
+    }
+    if (stepIndex !== undefined || itemQuery) {
+      actions.push({ type: 'review.select_step', ...baseTarget, openView: true })
+      return true
+    }
+    actions.push({ type: 'ui.set_inspector_tab', tab: 'review' })
+    return true
+  }
 
   // 1. Hotspot search + zoom ("M4 congestion 제일 심한 곳 확대", "LVT 핫스팟 확대", "밀도 제일 높은 곳 줌인")
   if (/(핫스팟|hotspot|제일\s*(?:심한|높은|밀집|혼잡)|최대\s*(?:혼잡|밀도|lvt)|worst\s*(?:congestion|density))/i.test(t)) {
@@ -4686,6 +5276,7 @@ export function interpretLocalCommand(
           '• CTS: "CTS 최악 skew sink 줌인", "CTS latency 컬러", "CTS tree 탭 열어", "CTS 꺼"',
           '• 모듈/매크로: "모듈 전체 색칠", "모듈 색칠 초기화", "SRAM 매크로 조회", "화면 맞춤"',
           '• 창 분할/전체화면: "좌우 분할하고 카메라 동기화 켜줘", "분할 해제", "전체화면 켜"',
+          '• 체크리스트 뷰: "체크리스트 2번 뷰 열어줘", "BIST 체크리스트 뷰 열어줘", "LVT 40% 켜고 1번 체크리스트에 \'LVT 확인\' 뷰 추가해줘", "현재 화면 추가 뷰로 등록해줘"',
           '• 편집 초안(B): "SRAM 매크로 선택해서 왼쪽 정렬", "바운드 이탈 확인", "create_bound ..." Tcl 붙여넣기, "리뷰 저장해줘"(확인 카드)',
           '• 역질문/불가능 안내: 없는 버전이나 모호한 명령은 선택지 역질문, 뷰어 밖 요청("실제 PnR 라우팅 돌려줘")은 불가 사유+대안 안내',
           '• 개발/검증: `/context`, `/schema`, `/undo`, JSON `{"actions":[...]}` 직접 붙여넣기',
@@ -4792,7 +5383,7 @@ export function interpretLocalCommand(
   // Multi-clause natural language split (supports Korean verb suffixes like "분할하고 ...")
   const clauses = trimmed
     .split(
-      /(?:\n+|;|,|(?:\s+(?:그리고|하고|한\s*다음|한\s*뒤|및|then|and)\s+)|(?<=(?:하고|하고서|한\s*다음|한\s*뒤|한\s*후))\s+|(?<=(?:켜고|끄고|열고|닫고))\s+(?=(?:좌우|상하|분할|카메라|전체\s*화면|cts|모듈|룰러|새\s*탭|리뷰|바운드|히트맵|스텝)))/i,
+      /(?:\n+|;|,|(?:\s+(?:그리고|하고|한\s*다음|한\s*뒤|및|then|and)\s+)|(?<=(?:하고|하고서|한\s*다음|한\s*뒤|한\s*후))\s+|(?<=(?:켜고|끄고|열고|닫고))\s+(?=(?:좌우|상하|분할|카메라|전체\s*화면|cts|모듈|룰러|새\s*탭|리뷰|바운드|히트맵|스텝|체크리스트|추가\s*뷰|요약|\d+\s*번)))/i,
     )
     .map(c => c.trim())
     .filter(Boolean)

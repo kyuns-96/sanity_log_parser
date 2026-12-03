@@ -2209,8 +2209,13 @@ export default function FloorplanReviewPage() {
     setCtsPanelTab(tabObj?.ctsPanelTab || 'overview')
   }
 
-  function handleAddChecklistView(itemId: string, itemNumber: number, itemTitle: string) {
-    if (itemId === BIST_CHECKLIST_ITEM_ID) return
+  function handleAddChecklistView(
+    itemId: string,
+    itemNumber: number,
+    itemTitle: string,
+    explicitCaption?: string,
+  ): ChecklistViewConfig | null {
+    if (itemId === BIST_CHECKLIST_ITEM_ID) return null
     const { tabs: flushedTabs, checklistViews: flushedChk } = flushActiveTabSnapshot(
       viewerTabsRef.current,
       activeViewerTabIdRef.current,
@@ -2220,7 +2225,8 @@ export default function FloorplanReviewPage() {
       : (resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)])
     const baseCaption = existing[0]?.caption?.replace(/\s*#\d+$/, '') || itemTitle
     const newId = `v-${Date.now().toString(36)}`
-    const newView = buildCurrentViewConfig(newId, `${baseCaption} #${existing.length + 1}`, existing[existing.length - 1]?.layers)
+    const caption = (explicitCaption || '').trim() || `${baseCaption} #${existing.length + 1}`
+    const newView = buildCurrentViewConfig(newId, caption, existing[existing.length - 1]?.layers)
     const nextList = [...existing, newView]
     setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
 
@@ -2251,7 +2257,8 @@ export default function FloorplanReviewPage() {
     setInspectorTab('review')
     const itemIdx = activeChecklistItems.findIndex(i => i.id === itemId)
     if (itemIdx >= 0) setWizardStep(itemIdx)
-    setNotice(`'${itemTitle}' 항목에 Cell 뷰어 뷰 #${nextList.length}을 추가했습니다. 도면을 원하는 위치로 맞추면 자동 저장됩니다.`)
+    setNotice(`'${itemTitle}' 항목에 Cell 뷰어 뷰 '${newView.caption}'을 추가했습니다. 도면을 원하는 위치로 맞추면 자동 저장됩니다.`)
+    return newView
   }
 
   function handleRemoveChecklistView(itemId: string, viewId: string) {
@@ -2424,6 +2431,60 @@ export default function FloorplanReviewPage() {
 
   function handleUpdateCustomViewCaption(viewId: string, caption: string) {
     setCustomViews(prev => prev.map(v => v.id === viewId ? { ...v, caption } : v))
+  }
+
+  function handleRestoreChecklistViewsState(
+    prevChecklistViews: Record<string, ChecklistViewConfig[]>,
+    prevCustomViews: ChecklistViewConfig[],
+  ) {
+    setChecklistViews(prevChecklistViews)
+    setCustomViews(prevCustomViews)
+    const validCustomIds = new Set(prevCustomViews.map(v => v.id))
+    const curTabs = viewerTabsRef.current
+    const curActiveId = activeViewerTabIdRef.current
+    const keptTabs = curTabs.filter(t => {
+      if (t.kind === 'custom' && t.customViewId) return validCustomIds.has(t.customViewId)
+      if (t.kind === 'checklist' && t.checklistItemId && t.checklistViewId) {
+        const saved = prevChecklistViews[t.checklistItemId]
+        if (!saved?.length) return t.checklistViewId === 'v1'
+        return saved.some(v => v.id === t.checklistViewId)
+      }
+      return true
+    })
+    if (keptTabs.length !== curTabs.length) {
+      const nextTabs = keptTabs.length ? keptTabs : [createInitialWindowTab('layout')]
+      const nextActive = nextTabs.some(t => t.id === curActiveId) ? curActiveId : nextTabs[0].id
+      commitViewerTabs(nextTabs, nextActive)
+      const nextTabObj = nextTabs.find(t => t.id === nextActive)
+      if (nextTabObj && nextActive !== curActiveId) {
+        activateViewerTabRecord(nextTabObj, nextTabs, prevChecklistViews, prevCustomViews)
+      }
+    }
+  }
+
+  const checklistActionsRef = useRef({
+    selectChecklistView: handleSelectChecklistView,
+    addChecklistView: handleAddChecklistView,
+    removeChecklistView: handleRemoveChecklistView,
+    updateChecklistViewCaption: handleUpdateChecklistViewCaption,
+    resetChecklistView: handleResetChecklistView,
+    addCustomView: handleAddCustomView,
+    selectCustomView: handleSelectCustomView,
+    removeCustomView: handleRemoveCustomView,
+    updateCustomViewCaption: handleUpdateCustomViewCaption,
+    restoreChecklistViewsState: handleRestoreChecklistViewsState,
+  })
+  checklistActionsRef.current = {
+    selectChecklistView: handleSelectChecklistView,
+    addChecklistView: handleAddChecklistView,
+    removeChecklistView: handleRemoveChecklistView,
+    updateChecklistViewCaption: handleUpdateChecklistViewCaption,
+    resetChecklistView: handleResetChecklistView,
+    addCustomView: handleAddCustomView,
+    selectCustomView: handleSelectCustomView,
+    removeCustomView: handleRemoveCustomView,
+    updateCustomViewCaption: handleUpdateCustomViewCaption,
+    restoreChecklistViewsState: handleRestoreChecklistViewsState,
   }
 
   // Live two-way sync: page-level Cell Viewer edits automatically update active checklist view or custom view
@@ -3711,6 +3772,22 @@ export default function FloorplanReviewPage() {
     selectedUserBoundId,
     reviewPins,
     checklistVerdicts,
+    checklistItems: activeChecklistItems.map((it, idx) => ({
+      id: it.id,
+      number: idx + 1,
+      title: it.title,
+      views: (resolvedChecklistViews[it.id] || []).map(v => ({
+        id: v.id,
+        caption: v.caption || it.title,
+        densityMap: normalizeDensityMapMode(v.densityMap),
+        ctsEnabled: Boolean(v.cts?.enabled),
+        moduleCount: v.moduleLayers?.length || 0,
+      })),
+    })),
+    checklistViews,
+    activeChecklistView,
+    customViews,
+    activeCustomViewId,
     overallVerdict,
     summaryNote,
     wizardStep,
@@ -3741,6 +3818,26 @@ export default function FloorplanReviewPage() {
     setOverallVerdict,
     setSummaryNote,
     setWizardStep,
+    selectChecklistView: (itemId, viewId, itemNumber, itemTitle) =>
+      checklistActionsRef.current.selectChecklistView(itemId, viewId, itemNumber, itemTitle, { matchAnyItemTab: false }),
+    addChecklistView: (itemId, itemNumber, itemTitle, caption) =>
+      checklistActionsRef.current.addChecklistView(itemId, itemNumber, itemTitle, caption),
+    removeChecklistView: (itemId, viewId) =>
+      checklistActionsRef.current.removeChecklistView(itemId, viewId),
+    updateChecklistViewCaption: (itemId, viewId, caption) =>
+      checklistActionsRef.current.updateChecklistViewCaption(itemId, viewId, caption),
+    resetChecklistView: (itemId, viewId, itemNumber, itemTitle) =>
+      checklistActionsRef.current.resetChecklistView(itemId, viewId, itemNumber, itemTitle),
+    addCustomView: caption =>
+      checklistActionsRef.current.addCustomView(caption),
+    selectCustomView: viewId =>
+      checklistActionsRef.current.selectCustomView(viewId),
+    removeCustomView: viewId =>
+      checklistActionsRef.current.removeCustomView(viewId),
+    updateCustomViewCaption: (viewId, caption) =>
+      checklistActionsRef.current.updateCustomViewCaption(viewId, caption),
+    restoreChecklistViewsState: (prevChk, prevCustom) =>
+      checklistActionsRef.current.restoreChecklistViewsState(prevChk, prevCustom),
     createWindowTab: title => handleAddWindowTab(title),
     selectViewerTab: handleSelectViewerTab,
     renameViewerTab: handleRenameViewerTab,

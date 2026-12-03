@@ -1053,7 +1053,10 @@ export function FloorplanAiCommandBar({
                             ? <ShieldAlert size={11} aria-hidden="true" />
                             : <Check size={11} aria-hidden="true" />}
                           <span>
-                            {item.actionType === 'sandbox.pack_grid' || item.actionType === 'split.compare'
+                            {item.actionType === 'sandbox.pack_grid'
+                              || item.actionType === 'split.compare'
+                              || item.actionType.startsWith('checklist.')
+                              || item.actionType === 'review.select_step'
                               ? item.detail
                               : item.label}
                           </span>
