@@ -650,6 +650,13 @@ def ingest_floorplan(
         existing_cts = (existing_fp["payload"] or {}).get("cts_pack") if (existing_fp and art["deduplicated"]) else None
         existing_rtg = (existing_fp["payload"] or {}).get("routing_pack") if (existing_fp and art["deduplicated"]) else None
         step_kpi = compute_scene_step_kpi(scene_payload, cell_pack=existing_cp, cts_pack=existing_cts)
+        if isinstance(existing_cnp, dict):
+            step_kpi.update(
+                has_cell_name_pack=True,
+                cell_ff_count=int(existing_cnp.get("ff_count") or 0),
+                cell_lat_count=int(existing_cnp.get("lat_count") or 0),
+                cell_name_pack_total_bytes=int(existing_cnp.get("total_bytes") or 0),
+            )
         if isinstance(existing_rtg, dict):
             step_kpi.update(
                 has_routing_pack=True,
@@ -979,6 +986,7 @@ def _resolve_pack_parts_for_index(
     """Resolve every part referenced by `index_parts` from active rows (preferring `pack_id`, else SHA-matched reuse)."""
     temp_listers = {
         "cell_pack": temp_list_cell_pack_parts,
+        "cell_name_pack": temp_list_cell_name_pack_parts,
         "cts_pack": temp_list_cts_pack_parts,
         "routing_pack": temp_list_routing_pack_parts,
     }
@@ -1155,6 +1163,7 @@ def _archive_and_prune_superseded_packs(
 
     temp_archivers = {
         "cell_pack": temp_archive_previous_cell_packs,
+        "cell_name_pack": temp_archive_previous_cell_name_packs,
         "cts_pack": temp_archive_previous_cts_packs,
         "routing_pack": temp_archive_previous_routing_packs,
     }
@@ -1472,7 +1481,8 @@ def ingest_floorplan_cell_name_pack(
     if frame_type != expected_frame_type:
         raise DomainError("Cell name pack binary artifact_type does not match metadata.", code="invalid_cell_name_pack", status_code=422)
 
-    actual_sha = sha256(raw_bytes).hexdigest()
+    digest_bytes = sha256(raw_bytes).digest()
+    actual_sha = digest_bytes.hex()
     if actual_sha != body.sha256:
         raise DomainError("Cell name pack SHA-256 checksum mismatch.", code="sha256_mismatch", status_code=422)
 
@@ -1541,83 +1551,29 @@ def ingest_floorplan_cell_name_pack(
         table_exists = bool(tbl_exists_row and tbl_exists_row["ok"])
         use_temp = should_write_temp_fallback(table_exists)  # [TEMP_ARTIFACT_FALLBACK]
 
-        part_by_no: dict[int, dict[str, Any]] = {}
-        if parsed_index is not None:
-            if not use_temp:
-                tbl = sql.Identifier(schema, "di_design_artifact")
-                prows = conn.execute(
-                    sql.SQL(
-                        "SELECT id, sha256, byte_length, metadata FROM {} "
-                        "WHERE project_id=%s AND block_id=%s AND version_id=%s "
-                        "AND COALESCE(design_stage,'')=%s AND artifact_kind='placement' AND state='active' "
-                        "AND (view_name LIKE 'cell_name_pack:%%' OR view_name LIKE '%%:cell_name_pack:%%') "
-                        "AND metadata->>'pack_id'=%s AND metadata->>'artifact_type'='part'"
-                    ).format(tbl),
-                    (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
-                ).fetchall()
-                for pr in prows:
-                    pm = pr["metadata"] or {}
-                    pno = int(pm.get("part_no", -1))
-                    part_by_no[pno] = {
-                        "id": pr["id"],
-                        "part_no": pno,
-                        "sha256_hex": bytes(pr["sha256"]).hex(),
-                        "byte_length": int(pr["byte_length"]),
-                    }
-            else:
-                for pr in temp_list_cell_name_pack_parts(
-                    conn,
-                    schema,
-                    native_project_id=scope["native_project_id"],
-                    native_block_id=scope["native_block_id"],
-                    version_tag=version_tag,
-                    pack_id=body.pack_id,
-                    design_stage=stage_db,
-                ):
-                    part_by_no[pr["part_no"]] = pr
-
-            for pref in parsed_index.parts:
-                stored = part_by_no.get(pref.part_no)
-                if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
-                    raise DomainError(
-                        f"Cell name pack part {pref.part_no} is missing or does not match index checksum.",
-                        code="cell_name_pack_incomplete",
-                        status_code=409,
-                    )
-
-        art = insert_design_artifact_row(
-            conn,
-            schema,
-            artifact_id=uuid4(),
-            project_id=scope["native_project_id"],
-            block_id=scope["native_block_id"],
-            fp_ver=fp_ver_tag,
-            version_id=version_tag,
-            design_stage=stage,
-            tool_name=body.tool_name,
-            net_ver=scope["net_ver"],
-            revision=scope["revision"],
-            eco_num=scope["eco_num"],
-            layout=scope["layout"],
-            area_project_id=scope["area_project_id"],
-            area_block_id=scope["area_block_id"],
-            area_version_id=scope["area_version_id"],
-            area_upload_id=scope["area_upload_id"],
-            artifact_kind="placement",
-            view_name=view_name,
-            title=f"Cell name pack {body.artifact_type} ({fp_ver_tag})",
-            caption="",
-            metadata=art_meta,
-            original_filename=filename,
-            mime_type="application/octet-stream",
-            width_px=None,
-            height_px=None,
-            artifact_bytes=raw_bytes,
-            thumbnail_bytes=None,
-            uploaded_by=actor,
-        )
-
         if parsed_index is None:
+            reused = _find_reusable_pack_part(
+                conn,
+                schema,
+                use_temp=use_temp,
+                native_project_id=scope["native_project_id"],
+                native_block_id=scope["native_block_id"],
+                version_tag=version_tag,
+                stage_db=stage_db,
+                artifact_kind="placement",
+                pack_prefix="cell_name_pack",
+                digest_bytes=digest_bytes,
+                sha256_hex=actual_sha,
+                byte_length=len(raw_bytes),
+                preferred_pack_id=body.pack_id,
+                actor=actor,
+            )
+            art = reused if reused is not None else _insert_pack_artifact_row(
+                conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+                tool_name=body.tool_name, artifact_kind="placement", view_name=view_name,
+                title=f"Cell name pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+                filename=filename, raw_bytes=raw_bytes, actor=actor,
+            )
             return {
                 "artifact_id": art["id"],
                 "pack_id": body.pack_id,
@@ -1629,27 +1585,55 @@ def ingest_floorplan_cell_name_pack(
                 "byte_length": art["byte_length"],
             }
 
-        if table_exists and not use_temp:
-            tbl = sql.Identifier(schema, "di_design_artifact")
-            conn.execute(
-                sql.SQL(
-                    "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
-                    "WHERE project_id=%s AND block_id=%s AND version_id=%s "
-                    "AND COALESCE(design_stage,'')=%s AND artifact_kind='placement' AND state='active' "
-                    "AND (view_name LIKE 'cell_name_pack:%%' OR view_name LIKE '%%:cell_name_pack:%%') "
-                    "AND COALESCE(metadata->>'pack_id', '') <> %s"
-                ).format(tbl),
-                (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
-            )
-        temp_archive_previous_cell_name_packs(
+        part_by_no = _resolve_pack_parts_for_index(
             conn,
             schema,
+            use_temp=use_temp,
             native_project_id=scope["native_project_id"],
             native_block_id=scope["native_block_id"],
             version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            pack_prefix="cell_name_pack",
+            pack_id=body.pack_id,
+            index_parts=parsed_index.parts,
+            incomplete_code="cell_name_pack_incomplete",
+            label="Cell name pack",
+        )
+        reused_idx = _find_or_reactivate_pack_index(
+            conn,
+            schema,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            view_name=view_name,
+            digest_bytes=digest_bytes,
+        )
+        art = reused_idx if reused_idx is not None else _insert_pack_artifact_row(
+            conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+            tool_name=body.tool_name, artifact_kind="placement", view_name=view_name,
+            title=f"Cell name pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+            filename=filename, raw_bytes=raw_bytes, actor=actor,
+        )
+
+        keep_ids = [art["id"], *(part_by_no[pref.part_no]["id"] for pref in parsed_index.parts)]
+        prune_res = _archive_and_prune_superseded_packs(
+            conn,
+            schema,
+            table_exists=table_exists,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            pack_prefix="cell_name_pack",
             keep_pack_id=body.pack_id,
+            keep_ids=keep_ids,
             actor=actor,
-            design_stage=stage_db,
         )
 
         cell_name_pack_summary = {
@@ -1701,6 +1685,9 @@ def ingest_floorplan_cell_name_pack(
             "pack_id": body.pack_id,
             "artifact_type": "index",
             "activated": True,
+            "deduplicated": art["deduplicated"],
+            "pruned_count": prune_res["pruned_count"],
+            "pruned_bytes": prune_res["pruned_bytes"],
             "cell_name_pack": cell_name_pack_summary,
         }
 
@@ -2212,7 +2199,7 @@ def _collect_referenced_fp_artifact_ids(conn: Any, schema: str) -> list[UUID]:
         if not isinstance(payload, dict):
             continue
         _add(payload.get("master_artifact_id"))
-        for pack_key in ("cell_pack", "cts_pack", "routing_pack"):
+        for pack_key in ("cell_pack", "cell_name_pack", "cts_pack", "routing_pack"):
             pk = payload.get(pack_key)
             if not isinstance(pk, dict):
                 continue
@@ -2250,6 +2237,7 @@ def prune_archived_floorplan_artifacts(
     def _family_case(view_expr: str, kind_expr: str) -> str:
         cases = [
             f"WHEN {view_expr} LIKE 'cell_pack:%%' OR {view_expr} LIKE '%%:cell_pack:%%' THEN 'cell_pack'",
+            f"WHEN {view_expr} LIKE 'cell_name_pack:%%' OR {view_expr} LIKE '%%:cell_name_pack:%%' THEN 'cell_name_pack'",
             f"WHEN {view_expr} LIKE 'cts_pack:%%' OR {view_expr} LIKE '%%:cts_pack:%%' THEN 'cts_pack'",
             f"WHEN {view_expr} LIKE 'routing_pack:%%' OR {view_expr} LIKE '%%:routing_pack:%%' THEN 'routing_pack'",
         ]

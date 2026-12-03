@@ -674,40 +674,21 @@ def temp_list_cell_name_pack_parts(
     native_project_id: str,
     native_block_id: str,
     version_tag: str,
-    pack_id: str,
+    pack_id: str | None = None,
     design_stage: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return active cell_name_pack part rows stored in `fp_artifact_tmp` for activation validation."""
-    if not is_temp_fallback_enabled():
-        return []
-    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
-    params: list[Any] = [TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag, pack_id]
-    if design_stage is not None:
-        params.append(design_stage)
-    rows = conn.execute(
-        sql.SQL(
-            "SELECT id, payload FROM {} "
-            "WHERE record_type=%s AND state='active' "
-            "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='placement' "
-            "AND (payload->>'view_name' LIKE 'cell_name_pack:%%' OR payload->>'view_name' LIKE '%%:cell_name_pack:%%') "
-            "AND payload->'metadata'->>'pack_id'=%s AND payload->'metadata'->>'artifact_type'='part'"
-            + stage_clause
-        ).format(tr_tbl),
-        tuple(params),
-    ).fetchall()
-    out: list[dict[str, Any]] = []
-    for r in rows:
-        p = r["payload"] or {}
-        meta = p.get("metadata") or {}
-        out.append({
-            "id": r["id"],
-            "part_no": int(meta.get("part_no", -1)),
-            "sha256_hex": str(p.get("sha256_hex") or ""),
-            "byte_length": int(p.get("byte_length") or 0),
-        })
-    return out
+    return _temp_list_pack_parts(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="placement",
+        pack_prefix="cell_name_pack",
+        pack_id=pack_id,
+        design_stage=design_stage,
+    )
 
 
 def temp_archive_previous_cell_name_packs(
@@ -720,33 +701,23 @@ def temp_archive_previous_cell_name_packs(
     keep_pack_id: str,
     actor: str,
     design_stage: str | None = None,
-) -> None:
-    """Archive superseded `cell_name_pack:*` artifacts in `fp_artifact_tmp` for the same version & step."""
-    if not is_temp_fallback_enabled():
-        return
-    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
-    params: list[Any] = [
-        (actor or "").strip() or "system",
-        TEMP_RECORD_TYPE,
-        native_project_id,
-        native_block_id,
-        version_tag,
-        keep_pack_id,
-    ]
-    if design_stage is not None:
-        params.append(design_stage)
-    conn.execute(
-        sql.SQL(
-            "UPDATE {} SET state='archived', row_version=row_version+1, updated_at=CURRENT_TIMESTAMP, updated_by=%s "
-            "WHERE record_type=%s AND state='active' "
-            "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='placement' "
-            "AND (payload->>'view_name' LIKE 'cell_name_pack:%%' OR payload->>'view_name' LIKE '%%:cell_name_pack:%%') "
-            "AND COALESCE(payload->'metadata'->>'pack_id', '') <> %s"
-            + stage_clause
-        ).format(tr_tbl),
-        tuple(params),
+    keep_artifact_ids: Sequence[UUID] | None = None,
+    keep_archived: int | None = None,
+) -> dict[str, int]:
+    """Archive (and optionally prune) superseded `cell_name_pack:*` artifacts in `fp_artifact_tmp`."""
+    return _temp_archive_previous_packs(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="placement",
+        pack_prefix="cell_name_pack",
+        keep_pack_id=keep_pack_id,
+        actor=actor,
+        design_stage=design_stage,
+        keep_artifact_ids=keep_artifact_ids,
+        keep_archived=keep_archived,
     )
 
 
