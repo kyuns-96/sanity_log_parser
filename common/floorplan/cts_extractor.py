@@ -2470,11 +2470,12 @@ def build_cts_pack_from_raw(
             cur = parent_cid_by_cid.get(cur)
         return top
 
-    # 2b-ter. Multi-clock ownership set allocator (`CtsClockSet` for shared MUX subtrees — zero row duplication)
+    # 2b-ter. Multi-clock ownership set allocator (`CtsClockSet` with per-clock depth_offsets — zero row duplication)
     clock_sets: list[CtsClockSet] = []
-    clock_set_id_by_key: dict[tuple[int, ...], int] = {}
+    clock_set_id_by_key: dict[tuple[tuple[int, ...], tuple[int, ...]], int] = {}
     clock_set_members_by_id: dict[int, tuple[int, ...]] = {}
     clock_set_primary_by_id: dict[int, int] = {}
+    clock_set_depth_offsets_by_id: dict[int, dict[int, int]] = {}
     next_clock_set_id = len(clock_names)
 
     def _is_scan_cid(cid: int) -> bool:
@@ -2502,24 +2503,41 @@ def build_cts_pack_from_raw(
         pruned.sort(key=lambda c: (1 if _is_scan_cid(c) else 0, c))
         return tuple(pruned)
 
-    def _assign_clock_owner(raw_cids: set[int]) -> int:
+    def _assign_clock_owner(raw_cids: set[int], depths_by_cid: dict[int, int] | None = None) -> int:
         nonlocal next_clock_set_id
         eff = _effective_owner_cids(raw_cids)
         if len(eff) == 1:
             return eff[0]
-        key = tuple(sorted(eff))
+        primary_cid = eff[0]
+        offsets: tuple[int, ...] = ()
+        if depths_by_cid:
+            p_dep = depths_by_cid.get(primary_cid, 0)
+            cand_offs = tuple(max(-255, min(255, depths_by_cid.get(c, p_dep) - p_dep)) for c in eff)
+            if any(o != 0 for o in cand_offs):
+                offsets = cand_offs
+        key = (eff, offsets)
         existing = clock_set_id_by_key.get(key)
         if existing is not None:
             return existing
         if len(clock_sets) >= 2048 or next_clock_set_id > 65_534:
-            return eff[0]
+            # Fallback to same clock_ids with zero offsets if set table is saturated
+            fallback_existing = clock_set_id_by_key.get((eff, ()))
+            return fallback_existing if fallback_existing is not None else eff[0]
         sid = next_clock_set_id
         next_clock_set_id += 1
-        primary_cid = eff[0]
-        clock_sets.append(CtsClockSet(id=sid, clock_ids=list(eff), primary_clock_id=primary_cid))
+        clock_sets.append(
+            CtsClockSet(
+                id=sid,
+                clock_ids=list(eff),
+                primary_clock_id=primary_cid,
+                depth_offsets=list(offsets),
+            )
+        )
         clock_set_id_by_key[key] = sid
         clock_set_members_by_id[sid] = eff
         clock_set_primary_by_id[sid] = primary_cid
+        if offsets:
+            clock_set_depth_offsets_by_id[sid] = {c: o for c, o in zip(eff, offsets)}
         return sid
 
     def _expand_cids(assigned_cid: int) -> tuple[int, ...]:
@@ -2527,6 +2545,12 @@ def build_cts_pack_from_raw(
 
     def _primary_cid_of(assigned_cid: int) -> int:
         return clock_set_primary_by_id.get(assigned_cid, assigned_cid)
+
+    def _effective_depth_for(assigned_cid: int, base_depth: int, member_cid: int) -> int:
+        offs = clock_set_depth_offsets_by_id.get(assigned_cid)
+        if not offs:
+            return base_depth
+        return max(0, min(255, base_depth + offs.get(member_cid, 0)))
 
     # 2b-bis. Normalize & resolve SRAM / Hard Macro sinks against `scene.macros`
     # so corporate dumps / DEF extracts with unflagged SRAMs, `inst/pin` paths, or
@@ -2720,9 +2744,15 @@ def build_cts_pack_from_raw(
             merged_node_entries.append((cid, nd))
             continue
         owners = {c for c, _ in grp}
-        assigned_cid = _assign_clock_owner(owners)
+        node_depths_by_cid: dict[int, int] = {}
+        for c, nd in grp:
+            d = max(0, min(255, nd.depth))
+            if c not in node_depths_by_cid or d < node_depths_by_cid[c]:
+                node_depths_by_cid[c] = d
+        assigned_cid = _assign_clock_owner(owners, node_depths_by_cid)
         primary_cid = _primary_cid_of(assigned_cid)
         rep_nd = next((nd for c, nd in grp if c == primary_cid), grp[0][1])
+        base_nd_depth = node_depths_by_cid.get(primary_cid, rep_nd.depth)
         canon_nid = rep_nd.node_id
         for _c, nd in grp:
             node_id_remap[nd.node_id] = canon_nid
@@ -2756,7 +2786,7 @@ def build_cts_pack_from_raw(
             clock=clock_names[primary_cid],
             x=rep_nd.x,
             y=rep_nd.y,
-            depth=rep_nd.depth,
+            depth=base_nd_depth,
             role=rep_nd.role,
             skew_group=sg_best,
             arrival_ps=arr_best,
@@ -2843,11 +2873,34 @@ def build_cts_pack_from_raw(
         qx, qy, by_clk = phys_sink_by_key[pkey]
         owners = set(by_clk.keys())
         eff = _effective_owner_cids(owners)
-        assigned_cid = _assign_clock_owner(owners)
+        sink_depths_by_cid = {c: max(0, min(255, by_clk[c].depth)) for c in eff}
+        assigned_cid = _assign_clock_owner(owners, sink_depths_by_cid)
         primary_cid = eff[0]
         merged_sk = by_clk[primary_cid]
+        base_sk_depth = sink_depths_by_cid[primary_cid]
         for other_cid in eff[1:]:
             merged_sk = _merge_duplicate_sink(merged_sk, by_clk[other_cid])
+        if merged_sk.depth != base_sk_depth:
+            merged_sk = RawCtsSink(
+                parent_node_id=merged_sk.parent_node_id,
+                clock=merged_sk.clock,
+                x=merged_sk.x,
+                y=merged_sk.y,
+                depth=base_sk_depth,
+                skew_group=merged_sk.skew_group,
+                arrival_ps=merged_sk.arrival_ps,
+                skew_ps=merged_sk.skew_ps,
+                slew_ps=merged_sk.slew_ps,
+                is_macro=merged_sk.is_macro,
+                is_latch=merged_sk.is_latch,
+                macro_inst=merged_sk.macro_inst,
+                pin_name=merged_sk.pin_name,
+                bound=merged_sk.bound,
+                expected_bound=merged_sk.expected_bound,
+                inst_hint=merged_sk.inst_hint,
+                out_of_bound=merged_sk.out_of_bound,
+                slew_violation=merged_sk.slew_violation,
+            )
         mapped_pnid = node_id_remap.get(merged_sk.parent_node_id, merged_sk.parent_node_id) if merged_sk.parent_node_id >= 0 else -1
         deduped_sinks.append((assigned_cid, pid, qx, qy, mapped_pnid, merged_sk))
 
@@ -3011,7 +3064,7 @@ def build_cts_pack_from_raw(
         depth = max(0, min(255, sk.depth))
         for m_cid in member_cids:
             clk_sink_cnt[m_cid] += 1
-            clk_depths[m_cid].append(depth)
+            clk_depths[m_cid].append(_effective_depth_for(assigned_cid, depth, m_cid))
         sink_rows.append((
             mapped_pnid,
             arr_q,
@@ -3081,18 +3134,20 @@ def build_cts_pack_from_raw(
             rkey = (lidx, p0x, p0y, p1x, p1y, widx)
             ent = route_groups.get(rkey)
             if ent is None:
-                route_groups[rkey] = [{cid}, rdep, rflags]
+                route_groups[rkey] = [{cid: rdep}, rflags]
                 route_order.append(rkey)
             else:
-                ent[0].add(cid)
-                if rdep < ent[1]:
-                    ent[1] = rdep
-                ent[2] |= rflags
+                dmap = ent[0]
+                if cid not in dmap or rdep < dmap[cid]:
+                    dmap[cid] = rdep
+                ent[1] |= rflags
 
         for rkey in route_order:
             lidx, p0x, p0y, p1x, p1y, widx = rkey
-            r_owners, rdep, rflags = route_groups[rkey]
-            assigned_cid = _assign_clock_owner(r_owners)
+            r_depths_by_cid, rflags = route_groups[rkey]
+            assigned_cid = _assign_clock_owner(set(r_depths_by_cid.keys()), r_depths_by_cid)
+            primary_cid = _primary_cid_of(assigned_cid)
+            rdep = r_depths_by_cid.get(primary_cid, min(r_depths_by_cid.values()))
             member_cids = _expand_cids(assigned_cid)
             is_trunk = bool(rflags & CTS_ROUTE_FLAG_TRUNK)
             for m_cid in member_cids:

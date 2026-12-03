@@ -829,6 +829,36 @@ def temp_archive_previous_routing_packs(
     )
 
 
+def temp_archive_previous_net_route_packs(
+    conn: Any,
+    schema: str,
+    *,
+    native_project_id: str,
+    native_block_id: str,
+    version_tag: str,
+    keep_pack_id: str,
+    actor: str,
+    design_stage: str | None = None,
+    keep_artifact_ids: Sequence[UUID] | None = None,
+    keep_archived: int | None = None,
+) -> dict[str, int]:
+    """Archive (and optionally prune) superseded `net_route_pack:*` index artifacts in `fp_artifact_tmp`."""
+    return _temp_archive_previous_packs(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="routing",
+        pack_prefix="net_route_pack",
+        keep_pack_id=keep_pack_id,
+        actor=actor,
+        design_stage=design_stage,
+        keep_artifact_ids=keep_artifact_ids,
+        keep_archived=keep_archived,
+    )
+
+
 def migrate_temp_artifacts_to_table(conn: Any, schema: str, *, purge_after_migrate: bool = False) -> int:
     """One-shot helper to copy `fp_artifact_tmp` rows into `di_design_artifact` with identical UUIDs."""
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")

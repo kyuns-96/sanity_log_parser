@@ -26,16 +26,22 @@ from common.area_power.models import UploadMetadata
 from vwp_bridge.area_power.catalog import register_version, resolve_catalog
 from vwp_bridge.area_power.floorplan_ingest import (
     FloorplanAttachmentInput,
+    FloorplanCasBatchInput,
+    FloorplanCasMissingInput,
     FloorplanCellNamePackInput,
     FloorplanCellPackInput,
     FloorplanCtsPackInput,
     FloorplanIngestInput,
+    FloorplanNetRoutePackInput,
     FloorplanRoutingPackInput,
+    check_missing_floorplan_cas_chunks,
     ingest_floorplan,
     ingest_floorplan_attachment,
+    ingest_floorplan_cas_chunks_batch,
     ingest_floorplan_cell_name_pack,
     ingest_floorplan_cell_pack,
     ingest_floorplan_cts_pack,
+    ingest_floorplan_net_route_pack,
     ingest_floorplan_routing_pack,
 )
 from vwp_bridge.area_power.ingest import ingest_upload
@@ -356,6 +362,40 @@ def create_app(settings=None, db=None) -> FastAPI:
         except (ValueError, TypeError, ValidationError) as exc:
             raise DomainError("Routing pack metadata is invalid.", code="invalid_metadata") from exc
         result = await run_in_threadpool(ingest_floorplan_routing_pack, db, settings, raw_bytes, filename, body, "vwp_server")
+        return JSONResponse(public(result), status_code=201)
+
+    @app.post("/api/area-power/floorplans/chunks/missing", status_code=200)
+    async def check_floorplan_cas_chunks_missing(request: Request):
+        raw = await request.body()
+        if len(raw) > _FLOORPLAN_METADATA_LIMIT:
+            raise DomainError("CAS missing-chunks request exceeds 4 MiB limit.", code="payload_too_large", status_code=413)
+        try:
+            body = FloorplanCasMissingInput.model_validate(loads(raw.decode("utf-8")))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("CAS missing-chunks metadata is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(check_missing_floorplan_cas_chunks, db, settings, body)
+        return JSONResponse(public(result), status_code=200)
+
+    @app.post("/api/area-power/floorplans/chunks/batch", status_code=201)
+    async def upload_floorplan_cas_chunks_batch(request: Request):
+        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
+        try:
+            body = FloorplanCasBatchInput.model_validate(loads(metadata_json))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("CAS chunk batch metadata is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(
+            ingest_floorplan_cas_chunks_batch, db, settings, raw_bytes, filename, body, "vwp_server"
+        )
+        return JSONResponse(public(result), status_code=201)
+
+    @app.post("/api/area-power/floorplans/net-route-pack", status_code=201)
+    async def upload_floorplan_net_route_pack(request: Request):
+        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
+        try:
+            body = FloorplanNetRoutePackInput.model_validate(loads(metadata_json))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Net-route pack metadata is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(ingest_floorplan_net_route_pack, db, settings, raw_bytes, filename, body, "vwp_server")
         return JSONResponse(public(result), status_code=201)
 
     return app

@@ -45,14 +45,22 @@ from common.floorplan import (
     build_confluence_storage_xhtml,
     build_standalone_review_html,
     check_placement_collisions,
+    decode_net_route_chunk,
+    decode_net_route_index_artifact,
+    diff_net_route_indices,
+    diff_net_routes_from_chunks,
     export_delta_csv,
     export_icc2_tcl,
     export_innovus_tcl,
     is_macro_modified,
     parse_confluence_parent_config,
+    read_cas_chunk_bytes,
     reject_raw_def_or_lef,
     render_scene_png,
     render_scene_svg,
+    select_chunks_for_bbox,
+    select_chunks_for_nets,
+    select_chunks_for_prefix,
 )
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
     is_temp_fallback_enabled,
@@ -672,6 +680,7 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
                 "has_cell_name_pack": bool(p.get("cell_name_pack")),
                 "has_cts_pack": bool(p.get("cts_pack")),
                 "has_routing_pack": bool(p.get("routing_pack")),
+                "has_net_route_pack": bool(p.get("net_route_pack")),
                 "overall_verdict": rev.get("overall_verdict") or "PENDING",
                 "open_action_pins": action_open,
                 "created_at": row.get("created_at"),
@@ -818,6 +827,7 @@ def get_version_detail(
                 "cell_name_pack": cp.get("cell_name_pack"),
                 "cts_pack": cp.get("cts_pack"),
                 "routing_pack": cp.get("routing_pack"),
+                "net_route_pack": cp.get("net_route_pack"),
                 "overall_verdict": cmp_rev.get("overall_verdict") or "PENDING",
                 "open_action_pins": sum(1 for pin in (cmp_rev.get("review_pins") or []) if pin.get("severity") == "ACTION" and not pin.get("resolved")),
             }
@@ -942,6 +952,7 @@ def get_version_detail(
                     "has_cell_name_pack": bool(sp.get("cell_name_pack")),
                     "has_cts_pack": bool(sp.get("cts_pack")),
                     "has_routing_pack": bool(sp.get("routing_pack")),
+                    "has_net_route_pack": bool(sp.get("net_route_pack")),
                     "linked_area_upload_id": sp.get("linked_area_upload_id"),
                     "step_kpi": sp.get("step_kpi"),
                     "updated_at": sr.get("updated_at") or sr.get("created_at"),
@@ -1004,6 +1015,7 @@ def get_version_detail(
             "cell_name_pack": p.get("cell_name_pack"),
             "cts_pack": p.get("cts_pack"),
             "routing_pack": p.get("routing_pack"),
+            "net_route_pack": p.get("net_route_pack"),
             "sibling_steps": sibling_steps,
             "attachments": attachments,
             "review": review or {
@@ -1110,6 +1122,223 @@ def read_artifact_binary(
             "etag": sha_hex,
             "total_length": len(full_bytes),
         }
+
+
+class QueryNetRoutesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    net_names: list[str] | None = Field(default=None, max_length=2000)
+    net_prefix: str | None = Field(default=None, max_length=512)
+    bbox_um: tuple[float, float, float, float] | None = None
+    layers: list[str] | None = Field(default=None, max_length=64)
+    include_vias: bool = True
+    max_nets: int = Field(default=200, ge=1, le=2000)
+    max_segments: int = Field(default=50_000, ge=1, le=200_000)
+
+
+def _load_net_route_index_for_fp(conn: Any, schema: str, fp_row: dict[str, Any]) -> tuple[Any, str, str]:
+    p = fp_row["payload"] or {}
+    nrp = p.get("net_route_pack")
+    if not isinstance(nrp, dict) or not nrp.get("index_artifact_id"):
+        raise DomainError("No DAFPNET1 net-route pack is attached to this floorplan version.", code="net_route_pack_not_found", status_code=404)
+    idx_uid = UUID(str(nrp["index_artifact_id"]))
+    idx_bytes: bytes | None = None
+    if _artifact_table_exists(conn, schema):
+        tbl = sql.Identifier(schema, "di_design_artifact")
+        arow = conn.execute(
+            sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
+            (idx_uid,),
+        ).fetchone()
+        if arow and arow.get("artifact_bytes"):
+            idx_bytes = bytes(arow["artifact_bytes"])
+    if idx_bytes is None:
+        trow = temp_get_artifact(conn, schema, idx_uid, include_bytes=True)
+        if trow and trow.get("state") == "active" and trow.get("artifact_bytes"):
+            idx_bytes = bytes(trow["artifact_bytes"])
+    if idx_bytes is None:
+        raise DomainError("Net-route pack index artifact not found.", code="net_route_pack_not_found", status_code=404)
+    return (
+        decode_net_route_index_artifact(idx_bytes),
+        str(p.get("native_project_id") or fp_row["project_id"]),
+        str(p.get("native_block_id") or fp_row["block_id"]),
+    )
+
+
+def query_version_net_routes(
+    service: Any,
+    fp_version_id: UUID,
+    body: QueryNetRoutesInput,
+) -> dict[str, Any]:
+    """Server-side on-demand `DAFPNET1` chunk selector & LZMA decoder (exact nets, prefix, or spatial bbox)."""
+    schema = service.db.raw.settings.db_schema
+    with service.db.connect() as conn:
+        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
+        proj = service.db.record(conn, fp_row["project_id"], kind="project")
+        service.authorize(conn, proj, write=False)
+        index, native_pid, native_bid = _load_net_route_index_for_fp(conn, schema, fp_row)
+
+        layer_idx_filter: set[int] | None = None
+        if body.layers:
+            want_up = {ln.strip().upper() for ln in body.layers if ln and ln.strip()}
+            layer_idx_filter = {i for i, ln in enumerate(index.metal_layers) if ln.upper() in want_up}
+
+        target_set: set[str] | None = None
+        if body.net_names:
+            target_set = {n.strip() for n in body.net_names if n and n.strip()}
+            cand_chunks = select_chunks_for_nets(index, target_set)
+        elif body.net_prefix:
+            cand_chunks = select_chunks_for_prefix(index, body.net_prefix.strip())
+        elif body.bbox_um is not None:
+            cand_chunks = select_chunks_for_bbox(index, body.bbox_um, layer_indices=layer_idx_filter)
+        else:
+            cand_chunks = index.chunks[:4]
+
+        if body.bbox_um is not None and (target_set is not None or body.net_prefix):
+            bx0, by0, bx1, by1 = body.bbox_um
+            cand_chunks = [
+                c for c in cand_chunks
+                if not (c.bbox_um[2] < bx0 or c.bbox_um[0] > bx1 or c.bbox_um[3] < by0 or c.bbox_um[1] > by1)
+            ]
+
+        want_shas = [c.sha256 for c in cand_chunks]
+        chunk_bytes_map = read_cas_chunk_bytes(
+            conn,
+            schema,
+            project_id=native_pid,
+            block_id=native_bid,
+            pack_family="net_route",
+            sha256_hexes=want_shas,
+        )
+
+    nets_out: list[dict[str, Any]] = []
+    seg_total = 0
+    via_total = 0
+    truncated = False
+    for cref in cand_chunks:
+        raw = chunk_bytes_map.get(cref.sha256)
+        if raw is None:
+            continue
+        rem_nets = body.max_nets - len(nets_out)
+        if rem_nets <= 0:
+            truncated = True
+            break
+        decoded = decode_net_route_chunk(
+            raw,
+            index,
+            target_nets=target_set,
+            net_prefix=body.net_prefix.strip() if (body.net_prefix and target_set is None) else None,
+            bbox_um=body.bbox_um,
+            layer_indices=layer_idx_filter,
+            include_vias=body.include_vias,
+            max_nets=rem_nets,
+        )
+        for nr in decoded:
+            if seg_total + len(nr.segments) > body.max_segments and nets_out:
+                truncated = True
+                break
+            seg_total += len(nr.segments)
+            via_total += len(nr.vias)
+            nets_out.append({
+                "name": nr.name,
+                "ndr_name": nr.ndr_name,
+                "segments": [
+                    {
+                        "layer": s.layer,
+                        "layer_idx": s.layer_idx,
+                        "x0": s.x0_um,
+                        "y0": s.y0_um,
+                        "x1": s.x1_um,
+                        "y1": s.y1_um,
+                        "width": s.width_um,
+                        "o": s.orientation,
+                    }
+                    for s in nr.segments
+                ],
+                "vias": [
+                    {
+                        "master": v.via_master,
+                        "from_layer": v.from_layer,
+                        "to_layer": v.to_layer,
+                        "x": v.x_um,
+                        "y": v.y_um,
+                        "implicit": v.implicit,
+                    }
+                    for v in nr.vias
+                ],
+            })
+        if truncated:
+            break
+
+    return {
+        "fp_version_id": str(fp_version_id),
+        "pack_id": index.pack_id,
+        "fp_ver": index.fp_ver,
+        "metal_layers": index.metal_layers,
+        "chunks_total": len(index.chunks),
+        "chunks_read": len(chunk_bytes_map),
+        "net_count": len(nets_out),
+        "segment_count": seg_total,
+        "via_count": via_total,
+        "truncated": truncated,
+        "nets": nets_out,
+    }
+
+
+def diff_version_net_routes(
+    service: Any,
+    fp_version_id: UUID,
+    compare_fp_version_id: UUID,
+    *,
+    max_changed_nets: int = 500,
+    include_geometry: bool = False,
+) -> dict[str, Any]:
+    """Compute exact ECO routing diff between two versions by skipping all SHA-256-identical CAS chunks."""
+    schema = service.db.raw.settings.db_schema
+    with service.db.connect() as conn:
+        row_b = service.db.record(conn, fp_version_id, kind="fp_version")
+        row_a = service.db.record(conn, compare_fp_version_id, kind="fp_version")
+        proj_b = service.db.record(conn, row_b["project_id"], kind="project")
+        service.authorize(conn, proj_b, write=False)
+        if row_a["project_id"] != row_b["project_id"]:
+            proj_a = service.db.record(conn, row_a["project_id"], kind="project")
+            service.authorize(conn, proj_a, write=False)
+
+        idx_a, pid_a, bid_a = _load_net_route_index_for_fp(conn, schema, row_a)
+        idx_b, pid_b, bid_b = _load_net_route_index_for_fp(conn, schema, row_b)
+        _, only_a, only_b = diff_net_route_indices(idx_a, idx_b)
+
+        bytes_a = (
+            read_cas_chunk_bytes(
+                conn,
+                schema,
+                project_id=pid_a,
+                block_id=bid_a,
+                pack_family="net_route",
+                sha256_hexes=[c.sha256 for c in only_a],
+            )
+            if only_a
+            else {}
+        )
+        bytes_b = (
+            read_cas_chunk_bytes(
+                conn,
+                schema,
+                project_id=pid_b,
+                block_id=bid_b,
+                pack_family="net_route",
+                sha256_hexes=[c.sha256 for c in only_b],
+            )
+            if only_b
+            else {}
+        )
+
+    return diff_net_routes_from_chunks(
+        idx_a,
+        bytes_a,
+        idx_b,
+        bytes_b,
+        max_changed_nets=max(1, min(5000, int(max_changed_nets))),
+        include_geometry=bool(include_geometry),
+    )
 
 
 def save_checklist_template(service: Any, project_id: UUID, body: SaveChecklistTemplateInput, actor: str) -> dict[str, Any]:

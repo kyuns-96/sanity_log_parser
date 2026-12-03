@@ -227,6 +227,7 @@ export interface CtsClockSet {
   id: number
   clock_ids: number[]
   primary_clock_id: number
+  depth_offsets?: number[]
 }
 
 export interface CtsBoundSummary {
@@ -410,6 +411,7 @@ export class CtsPackStore {
   readonly rootsByClockId: Map<number, number[]>
   readonly clockById: Map<number, CtsClockSummary>
   readonly clockSetById: Map<number, CtsClockSet>
+  readonly clockSetDepthOffsetById: Map<number, Map<number, number>>
   readonly clockNameById: Map<number, string>
   readonly boundNameById: Map<number, string>
   readonly macroSinkBySinkIdx: Map<number, CtsMacroSink>
@@ -436,10 +438,19 @@ export class CtsPackStore {
     this.rootsByClockId = new Map()
     this.clockById = new Map(index.clocks.map(c => [c.id, c]))
     this.clockSetById = new Map((index.clock_sets || []).map(cs => [cs.id, cs]))
+    this.clockSetDepthOffsetById = new Map()
     this.clockNameById = new Map(index.clocks.map(c => [c.id, c.name]))
     for (const cs of index.clock_sets || []) {
       const names = cs.clock_ids.map(id => this.clockNameById.get(id) || `clk_${id}`)
       this.clockNameById.set(cs.id, names.join(' + '))
+      if (cs.depth_offsets && cs.depth_offsets.length === cs.clock_ids.length) {
+        const om = new Map<number, number>()
+        for (let i = 0; i < cs.clock_ids.length; i++) {
+          const off = cs.depth_offsets[i]
+          if (off) om.set(cs.clock_ids[i], off)
+        }
+        if (om.size > 0) this.clockSetDepthOffsetById.set(cs.id, om)
+      }
     }
     this.boundNameById = new Map(index.bounds.map(b => [b.id, b.name]))
     this.macroSinkBySinkIdx = new Map()
@@ -832,6 +843,28 @@ export class CtsPackStore {
   getPrimaryClockId(rawClockId: number): number {
     const cs = this.clockSetById.get(rawClockId)
     return cs ? cs.primary_clock_id : rawClockId
+  }
+
+  /** Resolve effective per-clock depth for shared MUX clock_sets with zero binary SoA bloat. */
+  getEffectiveDepth(rawClockId: number, baseDepth: number, targetClockId?: number | null): number {
+    if (targetClockId === null || targetClockId === undefined) return baseDepth
+    const om = this.clockSetDepthOffsetById.get(rawClockId)
+    if (!om) return baseDepth
+    const direct = om.get(targetClockId)
+    if (direct !== undefined) return Math.max(0, Math.min(255, baseDepth + direct))
+    // If a parent/ancestor clock is selected with includeDerivedClocks, check if one of its descendants is in the set
+    const cs = this.clockSetById.get(rawClockId)
+    if (cs) {
+      const fam = this.collectClockFamilyIds(targetClockId)
+      for (let i = 0; i < cs.clock_ids.length; i++) {
+        const mid = cs.clock_ids[i]
+        if (fam.has(mid)) {
+          const off = om.get(mid) ?? 0
+          return Math.max(0, Math.min(255, baseDepth + off))
+        }
+      }
+    }
+    return baseDepth
   }
 
   expandWithSharedClockSets(realClockIds: Set<number>): Set<number> {
