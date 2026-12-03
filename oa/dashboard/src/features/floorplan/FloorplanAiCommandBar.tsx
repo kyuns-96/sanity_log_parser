@@ -1052,7 +1052,11 @@ export function FloorplanAiCommandBar({
                           {item.status === 'confirm'
                             ? <ShieldAlert size={11} aria-hidden="true" />
                             : <Check size={11} aria-hidden="true" />}
-                          <span>{item.label}</span>
+                          <span>
+                            {item.actionType === 'sandbox.pack_grid' || item.actionType === 'split.compare'
+                              ? item.detail
+                              : item.label}
+                          </span>
                         </span>
                       ))}
                       {entry.skipped.map((item, idx) => (

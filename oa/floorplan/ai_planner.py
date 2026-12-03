@@ -2,7 +2,7 @@
 
 Uses the existing ``ConnectionStore`` / ``UserTokenStore`` / ``OAAdvisor.infer_json``
 pipeline (strict UTF-8 JSON over ``chat_completions`` or ``responses``, no reliance on
-unverified native ``tool_calls``), enforces an explicit 60-action / 10-query allowlist,
+unverified native ``tool_calls``), enforces an explicit 62-action / 11-query allowlist,
 supports first-class ``clarify`` (follow-up questions) and ``unsupported`` (honest
 capability/data/permission refusals), and never holds a DB transaction during HTTP I/O.
 """
@@ -70,6 +70,7 @@ ALLOWED_ACTION_TYPES = frozenset({
     "tabs.rename",
     "tabs.close",
     "split.split",
+    "split.compare",
     "split.focus",
     "split.close",
     "split.unsplit_all",
@@ -97,6 +98,7 @@ ALLOWED_ACTION_TYPES = frozenset({
     "sandbox.move",
     "sandbox.align",
     "sandbox.stack",
+    "sandbox.pack_grid",
     "sandbox.orient",
     "sandbox.toggle_lock",
     "sandbox.reset",
@@ -120,6 +122,7 @@ ALLOWED_QUERY_TYPES = frozenset({
     "query.bounds_oob",
     "query.metrics",
     "query.steps",
+    "query.versions",
     "query.sandbox_drc",
 })
 
@@ -137,6 +140,10 @@ ALLOWED_ALIGN_EDGES = frozenset({"left", "right", "hcenter", "top", "bottom", "v
 ALLOWED_ORIENTS = frozenset({"N", "S", "E", "W", "FN", "FS", "FE", "FW"})
 ALLOWED_VERDICTS = frozenset({"PENDING", "PASS", "WARN", "ACTION", "N/A"})
 ALLOWED_OVERALL_VERDICTS = frozenset({"PENDING", "PASS", "WARN", "ACTION"})
+ALLOWED_COMPARE_LAYOUTS = frozenset({"row", "col", "grid"})
+ALLOWED_PACK_CORNERS = frozenset({"bottom_left", "top_left", "bottom_right", "top_right", "left", "right", "top", "bottom"})
+ALLOWED_PACK_FLOWS = frozenset({"column_first", "row_first"})
+ALLOWED_PACK_SORTS = frozenset({"width_desc", "height_desc", "area_desc", "name"})
 
 FLOORPLAN_PLANNER_PROMPT = """당신은 Design Atlas Floorplan Review 뷰어를 제어하는 반도체 물리설계(PnR) 전문 AI 어시스턴트입니다.
 사용자 요청, 대화 이력(conversation_history), 현재 뷰어 상태(context_digest), 브라우저 로컬 조회 결과(query_results)를 바탕으로 JSON 객체 하나만 반환하세요.
@@ -207,7 +214,7 @@ FLOORPLAN_PLANNER_PROMPT = """당신은 Design Atlas Floorplan Review 뷰어를 
   - cts.open_tab {tab:"overview"|"sinks"|"tree", pane?}
 - 탭/분할/스텝/UI/프리셋/측정:
   - tabs.create {title?}, tabs.select {tabId?,index?,title?}, tabs.rename {title,tabId?}, tabs.close {tabId?}
-  - split.split {axis:"row"|"col", sourcePane?, targetStep?}, split.focus {pane:1..4}, split.close {pane?}, split.unsplit_all {}, split.swap {}, split.set_camera_sync {enabled}
+  - split.split {axis:"row"|"col", sourcePane?, targetStep?}, split.compare {layout?:"row"|"col"|"grid", cameraSync?:bool(기본 true), panes:[{project?,block?,version?,step?,fpId?,densityMap?:"off"|"cell_fc"|"vt_ratio"|"routing_density",vtMinLvtPct?,routingLayer?,routingMinPct?,ctsEnabled?,ctsColorBy?,colorBy?},...] (2~4개)}, split.focus {pane:1..4}, split.close {pane?}, split.unsplit_all {}, split.swap {}, split.set_camera_sync {enabled}
   - scope.switch_step {step?, fpId?, pane?}, scope.set_compare {step?:string|null, fpId?:string|null}
   - ui.set_inspector_tab {tab:"layout"|"cts"|"metrics"|"review", pane?}, ui.set_floating_panel {panel:"mod"|"cts"|"pt"|"nav", open, pane?}
   - preset.apply {name, mode?:"current"|"new-tab"|"replace-windows"|"append-tabs", preserveCamera?}
@@ -223,6 +230,7 @@ FLOORPLAN_PLANNER_PROMPT = """당신은 Design Atlas Floorplan Review 뷰어를 
   - sandbox.move {targets?:[...], dx?, dy?, llx?, lly?}
   - sandbox.align {edge:"left"|"right"|"hcenter"|"top"|"bottom"|"vcenter", targets?:[...]}
   - sandbox.stack {axis:"x"|"y", gapUm?, targets?:[...]}
+  - sandbox.pack_grid {targets?:[패턴,...], kind?:"all"|"sram"|"non_sram", corner?:"bottom_left"|"top_left"|"bottom_right"|"top_right"|"left"|"right"|"top"|"bottom", flow?:"column_first"|"row_first", gapUm?:0..500, gapXUm?, gapYUm?, marginUm?:0..500, tiers?:1..12, maxTiers?:1..12, sortBy?:"width_desc"|"height_desc"|"area_desc"|"name", respectHalo?:bool}
   - sandbox.orient {op:"flip_x"|"flip_y"|"rotate_90"|"set", orient?:"N"|"S"|"E"|"W"|"FN"|"FS"|"FE"|"FW", targets?:[...]}
   - sandbox.toggle_lock {locked?, targets?:[...]}, sandbox.reset {targets?:[...]}
 - 리뷰/체크리스트:
@@ -241,9 +249,13 @@ FLOORPLAN_PLANNER_PROMPT = """당신은 Design Atlas Floorplan Review 뷰어를 
 - query.bounds_oob {limit?:1..30}
 - query.metrics {pattern?, limit?:1..30, pane?}
 - query.steps {}
+- query.versions {pattern?, limit?:1..30}
 - query.sandbox_drc {}
 
-존재하지 않는 모듈·매크로·클럭 이름을 추정해 지어내지 마세요. 확실하지 않으면 먼저 mode="query"로 찾고, 후보가 여러 개면 mode="clarify"로 역질문하세요.
+## 다중 DB 비교 및 다단 매크로 배치 규칙
+- 2~4개의 DB/스텝/ECO를 분할 창으로 나란히 비교할 때(예: "좌우로 스플릿해서 eco12번과 eco17의 cell 밀도를 비교해줘")는 `split.split` + `heatmap.set`을 따로 나누지 말고 반드시 단일 `split.compare` 액션을 사용하세요. 요청한 ECO/버전이 `workspace.all_versions`에 없으면 임의로 고르지 말고 `mode="clarify"`로 실제 존재하는 버전을 제시해 역질문하세요.
+- 패턴/종류로 필터링한 매크로를 구석/벽에 간격·다단으로 자동 배치할 때(예: "*ELG* memory들을 왼쪽 구석에 40um간격으로 2단으로 쌓아줘 부족하면 3단까지 가능")는 `sandbox.pack_grid`를 사용하세요.
+- 존재하지 않는 모듈·매크로·클럭·버전 이름을 추정해 지어내지 마세요. 확실하지 않으면 먼저 mode="query"로 찾고, 후보가 여러 개면 mode="clarify"로 역질문하세요.
 """
 
 
@@ -509,6 +521,46 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["targetStep"] = _clean_str(raw.get("targetStep"), 48)
         return out
 
+    if action_type == "split.compare":
+        raw_panes = raw.get("panes")
+        if not isinstance(raw_panes, list) or not (2 <= len(raw_panes) <= 4):
+            return None
+        cleaned_panes: list[dict[str, Any]] = []
+        for item in raw_panes[:4]:
+            if not isinstance(item, dict):
+                return None
+            p_out: dict[str, Any] = {}
+            for sk, max_l in (("project", 120), ("block", 120), ("version", 120), ("step", 80), ("fpId", 120)):
+                sv = _clean_str(item.get(sk), max_l)
+                if sv:
+                    p_out[sk] = sv
+            if item.get("densityMap") in ALLOWED_DENSITY_MODES:
+                p_out["densityMap"] = item["densityMap"]
+            if _is_finite_num(item.get("vtMinLvtPct")):
+                p_out["vtMinLvtPct"] = max(0, min(100, round(float(item["vtMinLvtPct"]))))
+            if _is_finite_num(item.get("routingMinPct")):
+                p_out["routingMinPct"] = max(0, min(150, round(float(item["routingMinPct"]))))
+            rl = item.get("routingLayer")
+            if isinstance(rl, int) and not isinstance(rl, bool):
+                p_out["routingLayer"] = rl
+            elif isinstance(rl, str) and rl.strip():
+                p_out["routingLayer"] = rl.strip()[:48]
+            if isinstance(item.get("ctsEnabled"), bool):
+                p_out["ctsEnabled"] = item["ctsEnabled"]
+            if item.get("ctsColorBy") in ALLOWED_CTS_COLORS:
+                p_out["ctsColorBy"] = item["ctsColorBy"]
+            if item.get("colorBy") in ("kind", "bist"):
+                p_out["colorBy"] = item["colorBy"]
+            cleaned_panes.append(p_out)
+        if len(cleaned_panes) < 2:
+            return None
+        out["panes"] = cleaned_panes
+        if raw.get("layout") in ALLOWED_COMPARE_LAYOUTS:
+            out["layout"] = raw["layout"]
+        if isinstance(raw.get("cameraSync"), bool):
+            out["cameraSync"] = raw["cameraSync"]
+        return out
+
     if action_type == "split.focus":
         p = _clean_pane(raw.get("pane"))
         if p is None or p in ("all", "focused"):
@@ -562,6 +614,33 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             ts = [s for s in (_clean_str(t, 240) for t in raw["targets"][:60]) if s]
             if ts:
                 out["targets"] = ts
+        return out
+
+    if action_type == "sandbox.pack_grid":
+        if isinstance(raw.get("targets"), list):
+            ts = [s for s in (_clean_str(t, 240) for t in raw["targets"][:60]) if s]
+            if ts:
+                out["targets"] = ts
+        if raw.get("kind") in ("all", "sram", "non_sram"):
+            out["kind"] = raw["kind"]
+        if raw.get("corner") in ALLOWED_PACK_CORNERS:
+            out["corner"] = raw["corner"]
+        if raw.get("flow") in ALLOWED_PACK_FLOWS:
+            out["flow"] = raw["flow"]
+        for nk in ("gapUm", "gapXUm", "gapYUm", "marginUm"):
+            if _is_finite_num(raw.get(nk)):
+                out[nk] = max(0.0, min(500.0, float(raw[nk])))
+        tiers_val: int | None = None
+        if _is_finite_num(raw.get("tiers")):
+            tiers_val = max(1, min(12, int(raw["tiers"])))
+            out["tiers"] = tiers_val
+        if _is_finite_num(raw.get("maxTiers")):
+            mt = max(1, min(12, int(raw["maxTiers"])))
+            out["maxTiers"] = max(tiers_val, mt) if tiers_val is not None else mt
+        if raw.get("sortBy") in ALLOWED_PACK_SORTS:
+            out["sortBy"] = raw["sortBy"]
+        if isinstance(raw.get("respectHalo"), bool):
+            out["respectHalo"] = raw["respectHalo"]
         return out
 
     if action_type == "sandbox.orient":

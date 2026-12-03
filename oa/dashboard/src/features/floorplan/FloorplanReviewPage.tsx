@@ -50,6 +50,7 @@ import {
   SplitDividerHandle,
   SplitPaneHeader,
   type PaneDbSource,
+  type PaneInitialViewConfig,
   type SecondaryPaneController,
   type SplitPaneInspectorBinding,
 } from './FloorplanSplitPane'
@@ -325,6 +326,9 @@ export default function FloorplanReviewPage() {
   const autoUploadIdRef = useRef('')
   const pendingCellPackDefaultRef = useRef<{ itemId: string; viewId: string; itemTitle: string } | null>(null)
   const promotedPrimaryFpIdRef = useRef('')
+  const pendingPrimaryViewRef = useRef<{ fpId: string; view: PaneInitialViewConfig } | null>(null)
+  const compareApplyNonceRef = useRef(0)
+  const [primaryViewApplyTick, setPrimaryViewApplyTick] = useState(0)
 
   // Split-window state (nested binary tree up to 4 panes, focus-linked inspector, camera sync, right-click menu)
   const [splitRoot, setSplitRoot] = useState<SplitNode>(() => createSinglePaneTree())
@@ -3392,6 +3396,117 @@ export default function FloorplanReviewPage() {
     setFocusedPaneId(newPaneId)
   }, [projectId, selectedBlockId, selectedFpId, secondaryPaneConfigs])
 
+  // Apply queued initial view (densityMap / CTS / colorBy) on Primary pane right after DB detail loads
+  useEffect(() => {
+    const pending = pendingPrimaryViewRef.current
+    if (!pending || !detail?.scene || !canvasHandleRef.current) return
+    if (pending.fpId && detail.fp_version.id !== pending.fpId) return
+    const v = pending.view
+    if (v.densityMap === 'routing_density' && detail.routing_pack && !routingPackStore) return
+    if (v.ctsEnabled && detail.cts_pack && !ctsPackStore) return
+
+    pendingPrimaryViewRef.current = null
+    if (v.colorBy) setColorBy(v.colorBy)
+    if (v.ctsEnabled && ctsPackStore) {
+      setActiveDensityMap('off')
+      canvasHandleRef.current.applyViewState({ densityMap: 'off' })
+      handleCtsViewChange({
+        ...ctsView,
+        enabled: true,
+        ...(v.ctsColorBy ? { colorBy: v.ctsColorBy } : {}),
+      })
+    } else if (v.densityMap !== undefined) {
+      const dm = v.densityMap
+      if (dm !== 'off') {
+        if (densityDeltaOn) setDensityDeltaOn(false)
+        if (ctsView.enabled) handleCtsViewChange({ ...ctsView, enabled: false })
+      }
+      setActiveDensityMap(dm)
+      canvasHandleRef.current.applyViewState({ densityMap: dm })
+      let rLayerId: number | undefined
+      if (dm === 'routing_density' && routingPackStore && v.routingLayer !== undefined) {
+        if (typeof v.routingLayer === 'number') {
+          rLayerId = v.routingLayer
+        } else {
+          const s = v.routingLayer.trim().toLowerCase()
+          const hit = routingPackStore.index.layers.find(l => l.name.toLowerCase() === s || l.kind === s)
+            || routingPackStore.index.layers.find(l => l.name.toLowerCase().includes(s))
+          if (hit) rLayerId = hit.id
+        }
+      }
+      canvasHandleRef.current.setHeatmapOptions({
+        ...(v.vtMinLvtPct !== undefined ? { vtMinLvtPct: v.vtMinLvtPct } : {}),
+        ...(rLayerId !== undefined ? { routingLayerId: rLayerId } : {}),
+        ...(v.routingMinPct !== undefined ? { routingMinPct: v.routingMinPct } : {}),
+      })
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.fp_version?.id, detail?.scene, detail?.routing_pack, detail?.cts_pack, routingPackStore, ctsPackStore, detailLoadSeq, primaryViewApplyTick])
+
+  const handleApplyCompareLayout = useCallback((cfg: {
+    layout: 'row' | 'col' | 'grid'
+    cameraSync: boolean
+    panes: PaneDbSource[]
+  }) => {
+    const specs = cfg.panes.slice(0, MAX_SPLIT_PANES)
+    if (specs.length < 2) return
+    const nonce = ++compareApplyNonceRef.current
+    const primarySpec = specs[0]
+
+    // Configure Primary pane DB + pending view
+    if (primarySpec.initialView) {
+      pendingPrimaryViewRef.current = { fpId: primarySpec.fpId || '', view: primarySpec.initialView }
+    }
+    const switchingProjOrBlock =
+      (primarySpec.projectId && primarySpec.projectId !== projectId) ||
+      (primarySpec.blockId && primarySpec.blockId !== selectedBlockId)
+    if (switchingProjOrBlock) {
+      if (primarySpec.fpId) promotedPrimaryFpIdRef.current = primarySpec.fpId
+      if (primarySpec.projectId) setProjectId(primarySpec.projectId)
+      if (primarySpec.blockId) setSelectedBlockId(primarySpec.blockId)
+      if (primarySpec.fpId) setSelectedFpId(primarySpec.fpId)
+      setCompareFpId('')
+      setSelectedUploadId('')
+      initialScopeVersionRef.current = ''
+    } else if (primarySpec.fpId && primarySpec.fpId !== selectedFpId) {
+      const row = (workspace?.versions || []).find(v => v.id === primarySpec.fpId)
+      selectSnapshot(primarySpec.fpId, resolveVersionStage(row), row?.native_version_id || null)
+    } else if (primarySpec.initialView) {
+      setPrimaryViewApplyTick(t => t + 1)
+    }
+
+    // Build clean 2, 3, or 4-pane split tree
+    const nextConfigs: Record<string, PaneDbSource> = {}
+    let nextRoot: SplitNode
+    if (specs.length === 2) {
+      const axis: SplitAxis = cfg.layout === 'col' ? 'col' : 'row'
+      nextRoot = splitLeaf(createSinglePaneTree(), PRIMARY_PANE_ID, 'pane-2', axis, 0.5)
+      nextConfigs['pane-2'] = { ...specs[1], applyNonce: nonce }
+    } else if (specs.length === 3) {
+      const axis: SplitAxis = cfg.layout === 'col' ? 'col' : 'row'
+      let root = splitLeaf(createSinglePaneTree(), PRIMARY_PANE_ID, 'pane-2', axis, 0.333)
+      root = splitLeaf(root, 'pane-2', 'pane-3', axis, 0.5)
+      nextRoot = root
+      nextConfigs['pane-2'] = { ...specs[1], applyNonce: nonce }
+      nextConfigs['pane-3'] = { ...specs[2], applyNonce: nonce }
+    } else {
+      // 4 panes -> 2x2 grid (top: pane-1 | pane-2, bottom: pane-3 | pane-4)
+      let root = splitLeaf(createSinglePaneTree(), PRIMARY_PANE_ID, 'pane-3', 'col', 0.5)
+      root = splitLeaf(root, PRIMARY_PANE_ID, 'pane-2', 'row', 0.5)
+      root = splitLeaf(root, 'pane-3', 'pane-4', 'row', 0.5)
+      nextRoot = root
+      nextConfigs['pane-2'] = { ...specs[1], applyNonce: nonce }
+      nextConfigs['pane-3'] = { ...specs[2], applyNonce: nonce }
+      nextConfigs['pane-4'] = { ...specs[3], applyNonce: nonce }
+    }
+
+    setSecondaryPaneConfigs(nextConfigs)
+    setSplitRoot(nextRoot)
+    setFocusedPaneId(PRIMARY_PANE_ID)
+    setFocusedSecondaryBinding(null)
+    setCameraSync(cfg.cameraSync)
+  }, [projectId, selectedBlockId, selectedFpId, workspace?.versions, selectSnapshot])
+
   const handleCloseSplitPane = useCallback((targetPaneId: string) => {
     const curRoot = splitRootRef.current
     const res = removeLeaf(curRoot, targetPaneId)
@@ -3557,6 +3672,13 @@ export default function FloorplanReviewPage() {
   allPaneAccessors.sort((a, b) => a.paneNumber - b.paneNumber)
 
   aiCommandHostRef.current = {
+    projectId,
+    selectedBlockId,
+    projects: projects.map(p => ({
+      id: p.id,
+      name: p.name,
+      blocks: (p.blocks || []).map(b => ({ id: b.area_id || b.id, name: b.name })),
+    })),
     projectName: project?.name || '',
     blockName: selectedBlock?.name || '',
     isTop: activeIsTop,
@@ -3624,6 +3746,7 @@ export default function FloorplanReviewPage() {
     renameViewerTab: handleRenameViewerTab,
     closeViewerTab: handleCloseViewerTab,
     splitPane: (srcId, axis, targetFpId) => handleSplitPane(srcId, axis, targetFpId),
+    applyCompareLayout: handleApplyCompareLayout,
     focusPane,
     closeSplitPane: handleCloseSplitPane,
     unsplitAll: handleUnsplitAll,

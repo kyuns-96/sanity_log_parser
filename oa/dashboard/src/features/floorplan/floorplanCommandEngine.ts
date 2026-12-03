@@ -34,6 +34,7 @@ import {
   flipOrientX,
   flipOrientY,
   orientedSize,
+  pointInPolygon,
   rotateOrient90,
   type ChecklistVerdict,
   type ColorBy,
@@ -58,6 +59,7 @@ import {
 } from './boundCommands'
 import type { RulerItem } from './rulerGeometry'
 import { PRIMARY_PANE_ID, type SplitAxis } from './splitLayout'
+import type { PaneDbSource, PaneInitialViewConfig } from './FloorplanSplitPane'
 import type { ViewerPreset, ViewerPresetApplyMode } from './viewerPresets'
 import { resolveVersionStage } from './designSteps'
 import {
@@ -68,6 +70,8 @@ import {
   classifyActionRisk,
   describeActionShort,
   validatePlanEnvelope,
+  type CompareLayoutMode,
+  type ComparePaneSpec,
   type FloorplanAction,
   type FloorplanAiPlanEnvelope,
   type FloorplanClarification,
@@ -75,6 +79,8 @@ import {
   type FloorplanQuery,
   type PaneTarget,
   type RulerEndpointSpec,
+  type SandboxPackCorner,
+  type SandboxPackFlow,
 } from './floorplanCommandSchema'
 
 /* -------------------------------------------------------------------------- */
@@ -118,7 +124,16 @@ export interface ViewerTabSummary {
   active: boolean
 }
 
+export interface CatalogProjectSummary {
+  id: string
+  name: string
+  blocks: { id: string; name: string }[]
+}
+
 export interface FloorplanCommandHost {
+  projectId: string
+  selectedBlockId: string
+  projects: CatalogProjectSummary[]
   projectName: string
   blockName: string
   isTop: boolean
@@ -177,6 +192,7 @@ export interface FloorplanCommandHost {
   renameViewerTab: (tabId: string, title: string) => void
   closeViewerTab: (tabId: string) => void
   splitPane: (sourcePaneId: string, axis: SplitAxis, targetFpId?: string) => void
+  applyCompareLayout: (cfg: { layout: CompareLayoutMode; cameraSync: boolean; panes: PaneDbSource[] }) => void
   focusPane: (paneId: string) => void
   closeSplitPane: (paneId: string) => void
   unsplitAll: () => void
@@ -412,20 +428,92 @@ function resolveClockId(store: CtsPackStore | null, query?: string | null): numb
   return hit ? hit.id : null
 }
 
+function parseEcoNumber(raw?: string | null): number | null {
+  if (!raw) return null
+  const s = raw.trim().toLowerCase().replace(/번$/, '').replace(/[\s_-]+/g, '')
+  const m = s.match(/^eco0*(\d+)$/)
+  if (m) return Number(m[1])
+  if (/^\d+$/.test(s)) return Number(s)
+  return null
+}
+
+function normalizeStepQuery(raw: string): { norm: string; ecoNum: number | null; alias: string } {
+  const cleaned = raw.trim().toLowerCase().replace(/번$/, '').replace(/\s+/g, '')
+  const ecoMatch = cleaned.match(/eco[_-]?0*(\d+)/)
+  const ecoNum = ecoMatch ? Number(ecoMatch[1]) : null
+  const compact = cleaned.replace(/[-_]/g, '')
+  let alias = cleaned
+  if (compact === 'fp' || compact === 'floorplan') alias = 'floorplan'
+  else if (compact === 'init' || compact === 'initfp' || compact === 'initfloorplan') alias = 'init_floorplan'
+  else if (compact === 'routeopt' || compact === 'postroute') alias = 'route_opt'
+  else if (compact === 'finish' || compact === 'chipfinish') alias = 'chip_finish'
+  else if (ecoNum !== null && /^eco[_-]?0*\d+$/.test(cleaned)) alias = `eco${String(ecoNum).padStart(2, '0')}`
+  return { norm: cleaned, ecoNum, alias }
+}
+
+function formatVersionLabel(v: FloorplanVersionSummary): string {
+  const stage = (resolveVersionStage(v) || v.design_stage || v.step || '').trim()
+  const eco = (v.eco_num || v.linked_eco_num || '').trim()
+  if (stage) return stage.toUpperCase()
+  if (eco) return /^eco/i.test(eco) ? eco.toUpperCase() : `ECO${eco}`
+  return v.fp_ver || v.id
+}
+
+function scoreVersionMatch(v: FloorplanVersionSummary, rawQuery: string): number {
+  const { norm, ecoNum, alias } = normalizeStepQuery(rawQuery)
+  if (!norm) return 0
+  const stage = (resolveVersionStage(v) || '').toLowerCase()
+  const fpVer = (v.fp_ver || '').toLowerCase()
+  const designStage = (v.design_stage || v.step || '').toLowerCase()
+  const ecoField = (v.eco_num || v.linked_eco_num || '').toLowerCase()
+  const rev = (v.revision || v.linked_revision || '').toLowerCase()
+  const title = (v.title || '').toLowerCase()
+
+  if (fpVer === norm || stage === norm || designStage === norm) return 100
+  if (stage === alias || designStage === alias || fpVer === alias) return 95
+
+  if (ecoNum !== null) {
+    const stageEco = parseEcoNumber(stage)
+    const dsEco = parseEcoNumber(designStage)
+    const fieldEco = parseEcoNumber(ecoField)
+    const fpVerEcoMatch = fpVer.match(/(?:^|[^0-9])eco[_-]?0*(\d+)(?:$|[^0-9])/i)
+    const fpVerEco = fpVerEcoMatch ? Number(fpVerEcoMatch[1]) : null
+    if (stageEco === ecoNum || dsEco === ecoNum || fieldEco === ecoNum || fpVerEco === ecoNum) {
+      return 90
+    }
+    const boundaryRe = new RegExp(`(?:^|[^0-9])eco[_-]?0*${ecoNum}(?:$|[^0-9])`, 'i')
+    if (boundaryRe.test(title) || boundaryRe.test(rev)) return 80
+    return 0
+  }
+
+  if (fpVer.includes(norm) || stage.includes(norm) || designStage.includes(norm)) return 70
+  if (rev && rev.includes(norm)) return 60
+  if (title && title.includes(norm)) return 50
+  return 0
+}
+
 function resolveVersionByStepOrId(
   host: FloorplanCommandHost,
   step?: string | null,
   fpId?: string | null,
+  versionFilter?: string | null,
 ): { id: string; label: string } | null {
   if (fpId) {
     const row = host.versions.find(v => v.id === fpId)
-    if (row) return { id: row.id, label: (resolveVersionStage(row) || row.fp_ver).toUpperCase() }
+    if (row) return { id: row.id, label: formatVersionLabel(row) }
     const sib = host.detail?.sibling_steps?.find(s => s.id === fpId)
     if (sib) return { id: sib.id, label: (sib.step || sib.fp_ver).toUpperCase() }
     return null
   }
-  if (!step) return null
-  const s = step.trim().toLowerCase()
+  const queryText = (step || versionFilter || '').trim()
+  if (!queryText) return null
+  const s = queryText.toLowerCase().replace(/번$/, '').trim()
+
+  if (s === 'current' || s === '현재' || s === '지금') {
+    if (!host.selectedFpId) return null
+    const cur = host.versions.find(v => v.id === host.selectedFpId)
+    return { id: host.selectedFpId, label: cur ? formatVersionLabel(cur) : (host.detail?.fp_version?.fp_ver || host.selectedFpId) }
+  }
 
   // Handle relative "prev" / "이전" step
   if (s === 'prev' || s === 'previous' || s === '이전' || s === '직전') {
@@ -436,25 +524,547 @@ function resolveVersionByStepOrId(
       return { id: prev.id, label: (prev.step || prev.fp_ver).toUpperCase() }
     }
     const other = host.versions.find(v => v.id !== host.selectedFpId)
-    return other ? { id: other.id, label: (resolveVersionStage(other) || other.fp_ver).toUpperCase() } : null
+    return other ? { id: other.id, label: formatVersionLabel(other) } : null
   }
 
-  // Prefer sibling step in current version group
+  const siblingIds = new Set((host.detail?.sibling_steps || []).map(st => st.id))
+  const { norm, ecoNum, alias } = normalizeStepQuery(queryText)
+
+  // Score all workspace versions (prefer sibling steps via small tie-break bonus)
+  let best: { id: string; label: string; score: number } | null = null
+  const pool = versionFilter && step
+    ? host.versions.filter(v => scoreVersionMatch(v, versionFilter) > 0)
+    : host.versions
+  const effectivePool = pool.length ? pool : host.versions
+
+  for (const v of effectivePool) {
+    let sc = scoreVersionMatch(v, queryText)
+    if (sc <= 0) continue
+    if (siblingIds.has(v.id)) sc += 5
+    if (!best || sc > best.score) {
+      best = { id: v.id, label: formatVersionLabel(v), score: sc }
+    }
+  }
+  if (best) return { id: best.id, label: best.label }
+
+  // Fallback: sibling_steps that might not be in host.versions (e.g. demo or synthetic payloads)
   const siblings = host.detail?.sibling_steps || []
-  const sibHit = siblings.find(st => {
+  for (const st of siblings) {
     const stage = (st.step || '').toLowerCase()
     const ver = (st.fp_ver || '').toLowerCase()
-    return stage === s || ver === s || stage.includes(s) || ver.includes(s)
-  })
-  if (sibHit) return { id: sibHit.id, label: (sibHit.step || sibHit.fp_ver).toUpperCase() }
-
-  // Fallback to all versions in workspace
-  const verHit = host.versions.find(v => {
-    const stage = (resolveVersionStage(v) || '').toLowerCase()
-    return stage === s || v.fp_ver.toLowerCase() === s || v.fp_ver.toLowerCase().includes(s)
-  })
-  if (verHit) return { id: verHit.id, label: (resolveVersionStage(verHit) || verHit.fp_ver).toUpperCase() }
+    if (ecoNum !== null) {
+      const boundaryRe = new RegExp(`(?:^|[^0-9])eco[_-]?0*${ecoNum}(?:$|[^0-9])`, 'i')
+      if (parseEcoNumber(stage) === ecoNum || boundaryRe.test(stage) || boundaryRe.test(ver)) {
+        return { id: st.id, label: (st.step || st.fp_ver).toUpperCase() }
+      }
+      continue
+    }
+    if (stage === norm || stage === alias || ver === norm || stage.includes(norm) || ver.includes(norm)) {
+      return { id: st.id, label: (st.step || st.fp_ver).toUpperCase() }
+    }
+  }
   return null
+}
+
+function buildInitialViewFromCompareSpec(spec: ComparePaneSpec): PaneInitialViewConfig | undefined {
+  const out: PaneInitialViewConfig = {}
+  let hasAny = false
+  if (spec.densityMap !== undefined) {
+    out.densityMap = normalizeDensityMapMode(spec.densityMap)
+    hasAny = true
+  }
+  if (spec.vtMinLvtPct !== undefined) {
+    out.vtMinLvtPct = spec.vtMinLvtPct
+    hasAny = true
+  }
+  if (spec.routingLayer !== undefined) {
+    out.routingLayer = spec.routingLayer
+    hasAny = true
+  }
+  if (spec.routingMinPct !== undefined) {
+    out.routingMinPct = spec.routingMinPct
+    hasAny = true
+  }
+  if (spec.ctsEnabled !== undefined) {
+    out.ctsEnabled = spec.ctsEnabled
+    hasAny = true
+  }
+  if (spec.ctsColorBy !== undefined) {
+    out.ctsColorBy = spec.ctsColorBy
+    hasAny = true
+  }
+  if (spec.colorBy !== undefined) {
+    out.colorBy = spec.colorBy
+    hasAny = true
+  }
+  return hasAny ? out : undefined
+}
+
+function resolveComparePaneDbSource(
+  host: FloorplanCommandHost,
+  spec: ComparePaneSpec,
+): { ok: true; source: PaneDbSource; label: string } | { ok: false; error: string } {
+  let targetProjectId = host.projectId
+  let targetProject = host.projects.find(p => p.id === host.projectId) || null
+  if (spec.project) {
+    const pq = spec.project.trim().toLowerCase()
+    const pm = compileWildcardMatcher(spec.project)
+    const foundProj = host.projects.find(p => p.id.toLowerCase() === pq || p.name.toLowerCase() === pq)
+      || host.projects.find(p => pm(p.name))
+    if (!foundProj) {
+      return { ok: false, error: `프로젝트 '${spec.project}'을 찾지 못했습니다.` }
+    }
+    targetProject = foundProj
+    targetProjectId = foundProj.id
+  }
+
+  let targetBlockId = targetProjectId === host.projectId ? host.selectedBlockId : (targetProject?.blocks[0]?.id || '')
+  let targetBlockName = targetProjectId === host.projectId ? host.blockName : (targetProject?.blocks[0]?.name || '')
+  if (spec.block) {
+    const bq = spec.block.trim().toLowerCase()
+    const bm = compileWildcardMatcher(spec.block)
+    const blocks = targetProject?.blocks || []
+    const foundBlock = blocks.find(b => b.id.toLowerCase() === bq || b.name.toLowerCase() === bq)
+      || blocks.find(b => bm(b.name))
+    if (!foundBlock) {
+      return { ok: false, error: `블록 '${spec.block}'을 찾지 못했습니다.` }
+    }
+    targetBlockId = foundBlock.id
+    targetBlockName = foundBlock.name
+  }
+
+  const initialView = buildInitialViewFromCompareSpec(spec)
+  const sameScope = targetProjectId === host.projectId && targetBlockId === host.selectedBlockId
+  if (sameScope) {
+    if (spec.fpId || spec.step || spec.version) {
+      const hit = resolveVersionByStepOrId(host, spec.step, spec.fpId, spec.version)
+      if (!hit) {
+        const reqName = spec.step || spec.version || spec.fpId || ''
+        return { ok: false, error: `현재 블록에서 '${reqName}' 버전을 찾지 못했습니다.` }
+      }
+      return {
+        ok: true,
+        source: {
+          projectId: targetProjectId,
+          blockId: targetBlockId,
+          fpId: hit.id,
+          ...(initialView ? { initialView } : {}),
+        },
+        label: hit.label,
+      }
+    }
+    const curHit = resolveVersionByStepOrId(host, 'current')
+    return {
+      ok: true,
+      source: {
+        projectId: targetProjectId,
+        blockId: targetBlockId,
+        fpId: host.selectedFpId,
+        ...(initialView ? { initialView } : {}),
+      },
+      label: curHit?.label || host.detail?.fp_version?.fp_ver || '현재 DB',
+    }
+  }
+
+  // Cross-project or cross-block pane: SecondarySplitPane / page fetches its workspace and resolves preferredStep
+  const preferredStep = (spec.step || spec.version || '').trim() || undefined
+  const scopeLabel = [targetProject?.name, targetBlockName, preferredStep?.toUpperCase()].filter(Boolean).join('/')
+  return {
+    ok: true,
+    source: {
+      projectId: targetProjectId,
+      blockId: targetBlockId,
+      fpId: spec.fpId || '',
+      ...(preferredStep ? { preferredStep } : {}),
+      ...(initialView ? { initialView } : {}),
+    },
+    label: scopeLabel || '다른 DB',
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Multi-Tier Corner Macro Packing Solver (`sandbox.pack_grid`)               */
+/* -------------------------------------------------------------------------- */
+
+interface PackPlacement {
+  inst_name: string
+  llx: number
+  lly: number
+  ow: number
+  oh: number
+  orient: Orient
+  halo_um: [number, number, number, number]
+  tierIndex: number
+}
+
+interface PackGridResult {
+  placements: PackPlacement[]
+  tiersUsed: number
+  preferredTiers: number
+  maxTiers: number
+  expandedFromPreferred: boolean
+  fitsInDie: boolean
+  overflowCount: number
+  bbox: [number, number, number, number]
+}
+
+function computeMultiTierPacking(
+  macros: EffectiveMacroBox[],
+  scene: FloorplanScene,
+  obstacles: EffectiveMacroBox[],
+  opts: {
+    corner: SandboxPackCorner
+    flow?: SandboxPackFlow
+    gapXUm: number
+    gapYUm: number
+    marginUm: number
+    explicitMargin: boolean
+    tiers: number
+    maxTiers: number
+    sortBy: 'width_desc' | 'height_desc' | 'area_desc' | 'name'
+    respectHalo: boolean
+  },
+): PackGridResult {
+  const [dx0, dy0, dx1, dy1] = scene.die_bbox
+  const dieW = Math.max(1, dx1 - dx0)
+  const dieH = Math.max(1, dy1 - dy0)
+  const hasPolyDie = scene.die_polygon.length > 4
+
+  const flow: SandboxPackFlow = opts.flow
+    ?? (opts.corner === 'top' || opts.corner === 'bottom' ? 'row_first' : 'column_first')
+
+  const xGrowDir: 1 | -1 =
+    opts.corner === 'bottom_right' || opts.corner === 'top_right' || opts.corner === 'right' ? -1 : 1
+  const yGrowDir: 1 | -1 =
+    opts.corner === 'top_left' || opts.corner === 'top_right' || opts.corner === 'top' ? -1 : 1
+
+  const items = macros.map(m => {
+    const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+    const [hl, hb, hr, ht] = opts.respectHalo ? m.halo_um : [0, 0, 0, 0]
+    return { m, ow, oh, hl, hb, hr, ht }
+  })
+
+  items.sort((a, b) => {
+    if (opts.sortBy === 'name') {
+      return a.m.inst_name.localeCompare(b.m.inst_name, undefined, { numeric: true })
+    }
+    if (opts.sortBy === 'width_desc') {
+      const diff = b.ow - a.ow
+      if (Math.abs(diff) > 0.01) return diff
+    } else if (opts.sortBy === 'height_desc') {
+      const diff = b.oh - a.oh
+      if (Math.abs(diff) > 0.01) return diff
+    } else {
+      const diff = b.ow * b.oh - a.ow * a.oh
+      if (Math.abs(diff) > 0.01) return diff
+    }
+    return a.m.inst_name.localeCompare(b.m.inst_name, undefined, { numeric: true })
+  })
+
+  const maxItemW = Math.max(...items.map(i => i.ow))
+  const maxItemH = Math.max(...items.map(i => i.oh))
+  const marginX = opts.explicitMargin
+    ? opts.marginUm
+    : Math.min(opts.marginUm, Math.max(0, (dieW - maxItemW) * 0.45))
+  const marginY = opts.explicitMargin
+    ? opts.marginUm
+    : Math.min(opts.marginUm, Math.max(0, (dieH - maxItemH) * 0.45))
+
+  const usableMinX = dx0 + marginX
+  const usableMaxX = dx1 - marginX
+  const usableMinY = dy0 + marginY
+  const usableMaxY = dy1 - marginY
+
+  const obsBoxes = obstacles.map(o => {
+    const [ow, oh] = orientedSize(o.width, o.height, o.orient)
+    const [hl, hb, hr, ht] = opts.respectHalo ? o.halo_um : [0, 0, 0, 0]
+    return { x0: o.llx - hl, y0: o.lly - hb, x1: o.llx + ow + hr, y1: o.lly + oh + ht }
+  })
+
+  const isInsideDie = (llx: number, lly: number, ow: number, oh: number): boolean => {
+    if (llx < usableMinX - 0.01 || llx + ow > usableMaxX + 0.01) return false
+    if (lly < usableMinY - 0.01 || lly + oh > usableMaxY + 0.01) return false
+    if (!hasPolyDie) return true
+    const corners: [number, number][] = [
+      [llx, lly],
+      [llx + ow, lly],
+      [llx + ow, lly + oh],
+      [llx, lly + oh],
+    ]
+    return corners.every(([px, py]) => pointInPolygon(px, py, scene.die_polygon, true, 0.02))
+  }
+
+  const findOverlappingObstacle = (
+    llx: number,
+    lly: number,
+    it: (typeof items)[number],
+  ): (typeof obsBoxes)[number] | null => {
+    const ax0 = llx - it.hl
+    const ay0 = lly - it.hb
+    const ax1 = llx + it.ow + it.hr
+    const ay1 = lly + it.oh + it.ht
+    for (const ob of obsBoxes) {
+      if (ax0 < ob.x1 - 0.01 && ax1 > ob.x0 + 0.01 && ay0 < ob.y1 - 0.01 && ay1 > ob.y0 + 0.01) {
+        return ob
+      }
+    }
+    return null
+  }
+
+  const preferredTiers = Math.max(1, Math.min(opts.tiers, items.length))
+  const maxTiers = Math.max(preferredTiers, Math.min(opts.maxTiers, items.length))
+
+  interface AttemptOutcome {
+    placements: PackPlacement[]
+    placedCount: number
+    tiersUsed: number
+    allFit: boolean
+  }
+
+  const runAttempt = (targetTiers: number, balanced: boolean): AttemptOutcome => {
+    const placements: PackPlacement[] = []
+    let idx = 0
+    let tierEdge = flow === 'column_first'
+      ? (xGrowDir === 1 ? usableMinX : usableMaxX)
+      : (yGrowDir === 1 ? usableMinY : usableMaxY)
+    let tiersUsed = 0
+
+    for (let t = 0; t < targetTiers && idx < items.length; t++) {
+      const remainingItems = items.length - idx
+      const remainingTiers = targetTiers - t
+      const maxInThisTier = balanced ? Math.ceil(remainingItems / remainingTiers) : remainingItems
+
+      let primaryCursor = flow === 'column_first'
+        ? (yGrowDir === 1 ? usableMinY : usableMaxY)
+        : (xGrowDir === 1 ? usableMinX : usableMaxX)
+      let prevPrimaryHaloTail = 0
+      let hasPlacedInTier = false
+      let tierMaxBodyPos = -Infinity
+      let tierMinBodyPos = Infinity
+      let tierMaxHaloPos = -Infinity
+      let tierMinHaloPos = Infinity
+      let placedInTier = 0
+
+      while (idx < items.length && placedInTier < maxInThisTier) {
+        const it = items[idx]
+        let placed = false
+
+        // Advance primaryCursor past prior halo + gap when placing subsequent items in same tier
+        let candidatePrimary = primaryCursor
+        if (hasPlacedInTier) {
+          if (flow === 'column_first') {
+            if (yGrowDir === 1) {
+              const haloStep = prevPrimaryHaloTail + it.hb
+              candidatePrimary = primaryCursor + Math.max(opts.gapYUm, haloStep)
+            } else {
+              const haloStep = prevPrimaryHaloTail + it.ht
+              candidatePrimary = primaryCursor - Math.max(opts.gapYUm, haloStep)
+            }
+          } else {
+            if (xGrowDir === 1) {
+              const haloStep = prevPrimaryHaloTail + it.hl
+              candidatePrimary = primaryCursor + Math.max(opts.gapXUm, haloStep)
+            } else {
+              const haloStep = prevPrimaryHaloTail + it.hr
+              candidatePrimary = primaryCursor - Math.max(opts.gapXUm, haloStep)
+            }
+          }
+        }
+
+        // Try up to 24 obstacle / polygon notch skips along primary axis
+        for (let guard = 0; guard < 24; guard++) {
+          const llx = flow === 'column_first'
+            ? (xGrowDir === 1 ? tierEdge : tierEdge - it.ow)
+            : (xGrowDir === 1 ? candidatePrimary : candidatePrimary - it.ow)
+          const lly = flow === 'column_first'
+            ? (yGrowDir === 1 ? candidatePrimary : candidatePrimary - it.oh)
+            : (yGrowDir === 1 ? tierEdge : tierEdge - it.oh)
+
+          // Primary bound overflow -> move to next tier
+          if (flow === 'column_first') {
+            if (yGrowDir === 1 && lly + it.oh > usableMaxY + 0.01) break
+            if (yGrowDir === -1 && lly < usableMinY - 0.01) break
+            if (xGrowDir === 1 && llx + it.ow > usableMaxX + 0.01) break
+            if (xGrowDir === -1 && llx < usableMinX - 0.01) break
+          } else {
+            if (xGrowDir === 1 && llx + it.ow > usableMaxX + 0.01) break
+            if (xGrowDir === -1 && llx < usableMinX - 0.01) break
+            if (yGrowDir === 1 && lly + it.oh > usableMaxY + 0.01) break
+            if (yGrowDir === -1 && lly < usableMinY - 0.01) break
+          }
+
+          const ob = findOverlappingObstacle(llx, lly, it)
+          if (ob) {
+            if (flow === 'column_first') {
+              candidatePrimary = yGrowDir === 1
+                ? ob.y1 + Math.max(it.hb, 0.5)
+                : ob.y0 - Math.max(it.ht, 0.5)
+            } else {
+              candidatePrimary = xGrowDir === 1
+                ? ob.x1 + Math.max(it.hl, 0.5)
+                : ob.x0 - Math.max(it.hr, 0.5)
+            }
+            continue
+          }
+
+          if (!isInsideDie(llx, lly, it.ow, it.oh)) {
+            const stepAmt = Math.max(10, Math.min(it.ow, it.oh) * 0.25)
+            candidatePrimary += (flow === 'column_first' ? yGrowDir : xGrowDir) * stepAmt
+            continue
+          }
+
+          placements.push({
+            inst_name: it.m.inst_name,
+            llx,
+            lly,
+            ow: it.ow,
+            oh: it.oh,
+            orient: it.m.orient,
+            halo_um: it.m.halo_um,
+            tierIndex: t,
+          })
+
+          if (flow === 'column_first') {
+            primaryCursor = yGrowDir === 1 ? lly + it.oh : lly
+            prevPrimaryHaloTail = yGrowDir === 1 ? it.ht : it.hb
+            tierMaxBodyPos = Math.max(tierMaxBodyPos, llx + it.ow)
+            tierMinBodyPos = Math.min(tierMinBodyPos, llx)
+            tierMaxHaloPos = Math.max(tierMaxHaloPos, llx + it.ow + it.hr)
+            tierMinHaloPos = Math.min(tierMinHaloPos, llx - it.hl)
+          } else {
+            primaryCursor = xGrowDir === 1 ? llx + it.ow : llx
+            prevPrimaryHaloTail = xGrowDir === 1 ? it.hr : it.hl
+            tierMaxBodyPos = Math.max(tierMaxBodyPos, lly + it.oh)
+            tierMinBodyPos = Math.min(tierMinBodyPos, lly)
+            tierMaxHaloPos = Math.max(tierMaxHaloPos, lly + it.oh + it.ht)
+            tierMinHaloPos = Math.min(tierMinHaloPos, lly - it.hb)
+          }
+
+          hasPlacedInTier = true
+          placedInTier++
+          idx++
+          placed = true
+          break
+        }
+
+        if (!placed) break
+      }
+
+      if (hasPlacedInTier) {
+        tiersUsed = t + 1
+        // Advance secondary tier edge for next tier
+        const nextRemaining = items.slice(idx)
+        if (flow === 'column_first') {
+          if (xGrowDir === 1) {
+            const maxNextHl = nextRemaining.length ? Math.max(...nextRemaining.map(r => r.hl)) : 0
+            tierEdge = Math.max(tierMaxBodyPos + opts.gapXUm, tierMaxHaloPos + maxNextHl)
+          } else {
+            const maxNextHr = nextRemaining.length ? Math.max(...nextRemaining.map(r => r.hr)) : 0
+            tierEdge = Math.min(tierMinBodyPos - opts.gapXUm, tierMinHaloPos - maxNextHr)
+          }
+        } else {
+          if (yGrowDir === 1) {
+            const maxNextHb = nextRemaining.length ? Math.max(...nextRemaining.map(r => r.hb)) : 0
+            tierEdge = Math.max(tierMaxBodyPos + opts.gapYUm, tierMaxHaloPos + maxNextHb)
+          } else {
+            const maxNextHt = nextRemaining.length ? Math.max(...nextRemaining.map(r => r.ht)) : 0
+            tierEdge = Math.min(tierMinBodyPos - opts.gapYUm, tierMinHaloPos - maxNextHt)
+          }
+        }
+      } else {
+        // Nothing fit in this tier; stop attempting further tiers
+        break
+      }
+    }
+
+    return {
+      placements,
+      placedCount: placements.length,
+      tiersUsed,
+      allFit: placements.length === items.length,
+    }
+  }
+
+  // Try preferredTiers first (balanced -> greedy), then expand up to maxTiers if overflow
+  let chosen: AttemptOutcome | null = null
+  for (let t = preferredTiers; t <= maxTiers; t++) {
+    const bal = runAttempt(t, true)
+    if (bal.allFit) {
+      chosen = bal
+      break
+    }
+    const greedy = runAttempt(t, false)
+    if (greedy.allFit) {
+      chosen = greedy
+      break
+    }
+    if (!chosen || greedy.placedCount > chosen.placedCount) {
+      chosen = greedy
+    }
+  }
+
+  const finalPlacements = chosen ? [...chosen.placements] : []
+  const placedNames = new Set(finalPlacements.map(p => p.inst_name))
+  const unplaced = items.filter(it => !placedNames.has(it.m.inst_name))
+  const overflowCount = unplaced.length
+
+  // Place any overflow macros cleanly beyond the last tier (no overlap, clearly flagged as out-of-die)
+  if (unplaced.length > 0) {
+    const baseSecondary = flow === 'column_first'
+      ? (xGrowDir === 1
+        ? (finalPlacements.length ? Math.max(...finalPlacements.map(p => p.llx + p.ow)) + opts.gapXUm : usableMinX)
+        : (finalPlacements.length ? Math.min(...finalPlacements.map(p => p.llx)) - opts.gapXUm : usableMaxX))
+      : (yGrowDir === 1
+        ? (finalPlacements.length ? Math.max(...finalPlacements.map(p => p.lly + p.oh)) + opts.gapYUm : usableMinY)
+        : (finalPlacements.length ? Math.min(...finalPlacements.map(p => p.lly)) - opts.gapYUm : usableMaxY))
+    let primCursor = flow === 'column_first'
+      ? (yGrowDir === 1 ? usableMinY : usableMaxY)
+      : (xGrowDir === 1 ? usableMinX : usableMaxX)
+    for (const it of unplaced) {
+      const llx = flow === 'column_first'
+        ? (xGrowDir === 1 ? baseSecondary : baseSecondary - it.ow)
+        : (xGrowDir === 1 ? primCursor : primCursor - it.ow)
+      const lly = flow === 'column_first'
+        ? (yGrowDir === 1 ? primCursor : primCursor - it.oh)
+        : (yGrowDir === 1 ? baseSecondary : baseSecondary - it.oh)
+      finalPlacements.push({
+        inst_name: it.m.inst_name,
+        llx,
+        lly,
+        ow: it.ow,
+        oh: it.oh,
+        orient: it.m.orient,
+        halo_um: it.m.halo_um,
+        tierIndex: Math.max(0, maxTiers - 1),
+      })
+      if (flow === 'column_first') {
+        primCursor += yGrowDir * (it.oh + Math.max(opts.gapYUm, it.ht + it.hb))
+      } else {
+        primCursor += xGrowDir * (it.ow + Math.max(opts.gapXUm, it.hr + it.hl))
+      }
+    }
+  }
+
+  let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity
+  for (const p of finalPlacements) {
+    if (p.llx < bx0) bx0 = p.llx
+    if (p.lly < by0) by0 = p.lly
+    if (p.llx + p.ow > bx1) bx1 = p.llx + p.ow
+    if (p.lly + p.oh > by1) by1 = p.lly + p.oh
+  }
+  const bbox: [number, number, number, number] = Number.isFinite(bx0) ? [bx0, by0, bx1, by1] : scene.die_bbox
+  const tiersUsed = chosen ? Math.max(1, chosen.tiersUsed) : 1
+
+  return {
+    placements: finalPlacements,
+    tiersUsed,
+    preferredTiers,
+    maxTiers,
+    expandedFromPreferred: tiersUsed > preferredTiers,
+    fitsInDie: overflowCount === 0 && Boolean(chosen?.allFit),
+    overflowCount,
+    bbox,
+  }
 }
 
 function resolveRulerPoint(
@@ -679,6 +1289,20 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         step: s.step || s.fp_ver,
         peak_density: s.step_kpi?.density_peak_pct ?? null,
         worst_skew_ps: s.step_kpi?.cts_worst_skew_ps ?? null,
+      })),
+      all_versions: host.versions.slice(0, 30).map(v => ({
+        fp_id: v.id,
+        fp_ver: v.fp_ver,
+        step: resolveVersionStage(v) || v.design_stage || v.step || null,
+        eco_num: v.eco_num || v.linked_eco_num || null,
+        net_ver: v.net_ver || v.linked_net_ver || null,
+        revision: v.revision || v.linked_revision || null,
+        active: v.id === host.selectedFpId,
+      })),
+      catalog_projects: host.projects.slice(0, 20).map(p => ({
+        id: p.id,
+        name: p.name,
+        blocks: p.blocks.slice(0, 20).map(b => ({ id: b.id, name: b.name })),
       })),
       viewer_presets: host.viewerPresets.slice(0, 20).map(p => ({ id: p.id, name: p.name, kind: p.preset_kind })),
     },
@@ -1171,6 +1795,36 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           std_cells: s.step_kpi?.std_cell_count ?? null,
           peak_density_pct: s.step_kpi?.density_peak_pct ?? null,
           worst_skew_ps: s.step_kpi?.cts_worst_skew_ps ?? null,
+        })),
+      }
+    }
+
+    case 'query.versions': {
+      const limit = query.limit ?? 20
+      const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
+      const matched = host.versions.filter(v => {
+        if (!matcher) return true
+        const stage = resolveVersionStage(v) || v.design_stage || v.step || ''
+        const eco = v.eco_num || v.linked_eco_num || ''
+        return matcher(v.fp_ver) || matcher(stage) || matcher(eco) || matcher(v.title || '') || matcher(v.revision || '')
+      })
+      const sliced = matched.slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `Floorplan DB 버전 목록 (${matched.length}건 중 ${sliced.length}건)`,
+        summary: sliced.length
+          ? sliced.map(v => `${formatVersionLabel(v)}(${v.fp_ver})`).slice(0, 8).join(', ')
+          : '일치하는 Floorplan DB 버전이 없습니다.',
+        rows: sliced.map(v => ({
+          fp_id: v.id,
+          fp_ver: v.fp_ver,
+          step: formatVersionLabel(v),
+          eco_num: v.eco_num || v.linked_eco_num || '-',
+          net_ver: v.net_ver || v.linked_net_ver || '-',
+          revision: v.revision || v.linked_revision || '-',
+          active: v.id === host.selectedFpId,
+          has_cts: Boolean(v.has_cts_pack),
+          has_routing: Boolean(v.has_routing_pack),
         })),
       }
     }
@@ -1910,6 +2564,38 @@ export async function executeFloorplanActions(
           break
         }
 
+        case 'split.compare': {
+          const paneSources: PaneDbSource[] = []
+          const labels: string[] = []
+          let failed = false
+          for (let i = 0; i < action.panes.length; i++) {
+            const resolved = resolveComparePaneDbSource(host, action.panes[i])
+            if (!resolved.ok) {
+              record(false, `창 ${i + 1}: ${resolved.error}`)
+              failed = true
+              break
+            }
+            paneSources.push(resolved.source)
+            labels.push(resolved.label)
+          }
+          if (failed) break
+          const layout: CompareLayoutMode = action.layout || (paneSources.length >= 4 ? 'grid' : 'row')
+          const cameraSync = action.cameraSync !== false
+          host.applyCompareLayout({ layout, cameraSync, panes: paneSources })
+          const layoutLabel = layout === 'col' ? '상하' : layout === 'grid' ? '2×2 그리드' : '좌우'
+          const viewHints: string[] = action.panes
+            .map((p): string | null => (p.ctsEnabled ? 'CTS' : p.densityMap && p.densityMap !== 'off' ? p.densityMap : null))
+            .filter((v): v is string => v !== null)
+          const uniqueViews = Array.from(new Set(viewHints))
+          record(
+            true,
+            `${layoutLabel} ${paneSources.length}분할 비교 (${labels.join(' vs ')})`
+              + `${uniqueViews.length ? ` · 오버레이 ${uniqueViews.join('/')}` : ''}`
+              + `${cameraSync ? ' · 카메라 동기화' : ''}`,
+          )
+          break
+        }
+
         case 'split.focus': {
           const hit = resolveTargetPanes(host, action.pane)[0]
           if (!hit) {
@@ -2380,6 +3066,114 @@ export async function executeFloorplanActions(
           host.setTool('sandbox')
           host.setOverrides(new Map(workingOverrides))
           record(moved > 0, `매크로 ${moved}개 ${action.axis.toUpperCase()}축 ${gap}µm 간격 배치`)
+          break
+        }
+
+        case 'sandbox.pack_grid': {
+          const primary = host.panes.find(p => p.isPrimary)
+          if (!primary?.scene) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const allEffective = evaluateSandboxState(primary.scene, workingOverrides).effectiveMacros
+          let matched: EffectiveMacroBox[]
+          if (action.targets?.length) {
+            const seen = new Map<string, EffectiveMacroBox>()
+            for (const pat of action.targets) {
+              for (const m of findMatchingMacros(allEffective, pat)) seen.set(m.inst_name, m)
+            }
+            matched = Array.from(seen.values())
+          } else if (workingSelectedSet.size > 0) {
+            matched = allEffective.filter(m => workingSelectedSet.has(m.inst_name))
+          } else {
+            matched = [...allEffective]
+          }
+
+          let fallbackKindNote = ''
+          if (action.kind === 'sram') {
+            const sramOnly = matched.filter(m => m.kind === 'sram')
+            if (sramOnly.length > 0) {
+              matched = sramOnly
+            } else if (action.targets?.length && matched.length > 0) {
+              const nonSub = matched.filter(m => m.kind !== 'subblock')
+              if (nonSub.length > 0) {
+                matched = nonSub
+                fallbackKindNote = ' (kind=sram 미분류 매크로 포함)'
+              } else {
+                matched = []
+              }
+            } else {
+              matched = []
+            }
+          } else if (action.kind === 'non_sram') {
+            matched = matched.filter(m => m.kind !== 'sram')
+          }
+
+          if (!matched.length) {
+            const desc = action.targets?.length ? `패턴(${action.targets.join(', ')})` : (action.kind || '선택')
+            record(false, `${desc} 조건에 일치하는 배치 대상 매크로가 없습니다.`)
+            break
+          }
+
+          const movable = matched.filter(m => !m.locked)
+          if (!movable.length) {
+            record(false, `일치하는 매크로 ${matched.length}개가 모두 잠금(Lock) 상태여서 이동하지 않았습니다.`)
+            break
+          }
+
+          const movableNames = new Set(movable.map(m => m.inst_name))
+          const obstacles = allEffective.filter(m => !movableNames.has(m.inst_name))
+          const gapXUm = action.gapXUm ?? action.gapUm ?? 15
+          const gapYUm = action.gapYUm ?? action.gapUm ?? 15
+          const corner: SandboxPackCorner = action.corner || 'bottom_left'
+          const tiers = action.tiers ?? 2
+          const maxTiers = Math.max(tiers, action.maxTiers ?? tiers)
+          const defaultFlow: SandboxPackFlow = action.flow || (corner === 'top' || corner === 'bottom' ? 'row_first' : 'column_first')
+          const defaultSortBy = action.sortBy || (defaultFlow === 'column_first' ? 'width_desc' : 'height_desc')
+
+          const packRes = computeMultiTierPacking(movable, primary.scene, obstacles, {
+            corner,
+            flow: action.flow,
+            gapXUm,
+            gapYUm,
+            marginUm: action.marginUm ?? 10,
+            explicitMargin: action.marginUm !== undefined,
+            tiers,
+            maxTiers,
+            sortBy: defaultSortBy,
+            respectHalo: action.respectHalo !== false,
+          })
+
+          for (const p of packRes.placements) {
+            const prevOv = workingOverrides.get(p.inst_name)
+            workingOverrides.set(p.inst_name, {
+              inst_name: p.inst_name,
+              llx: Number(p.llx.toFixed(2)),
+              lly: Number(p.lly.toFixed(2)),
+              orient: p.orient,
+              halo_um: prevOv?.halo_um ?? p.halo_um,
+              locked: false,
+            })
+          }
+
+          workingSelectedSet = new Set(movable.map(m => m.inst_name))
+          host.setSelectedSet(new Set(workingSelectedSet))
+          primary.setSelectedInst(movable[0].inst_name)
+          host.setTool('sandbox')
+          host.setOverrides(new Map(workingOverrides))
+          primary.canvasHandle?.focusBbox(packRes.bbox, 0.28)
+
+          const drc = evaluateSandboxState(primary.scene, workingOverrides)
+          const gapLabel = gapXUm === gapYUm ? `${gapXUm}µm` : `${gapXUm}/${gapYUm}µm`
+          const tierNote = packRes.expandedFromPreferred
+            ? `${packRes.preferredTiers}단 공간 부족 → ${packRes.tiersUsed}단 자동 확장`
+            : `${packRes.tiersUsed}단`
+          const overflowNote = packRes.overflowCount > 0 ? ` · 주의: 최대 ${packRes.maxTiers}단 초과 ${packRes.overflowCount}개` : ''
+          const lockedNote = matched.length > movable.length ? ` · 잠금 제외 ${matched.length - movable.length}개` : ''
+          record(
+            true,
+            `매크로 ${movable.length}개 ${corner} ${tierNote} 배치 (간격 ${gapLabel} · DRC 겹침 ${drc.overlapping.size} / 이탈 ${drc.outOfBounds.size})${overflowNote}${lockedNote}${fallbackKindNote}`,
+          )
           break
         }
 
@@ -3323,6 +4117,316 @@ function detectLocalClarification(text: string, host: FloorplanCommandHost): Flo
   return null
 }
 
+function extractSharedCompareOverlay(t: string): Partial<ComparePaneSpec> {
+  const out: Partial<ComparePaneSpec> = {}
+  const pctMatch = t.match(/(\d{1,3})\s*%/)
+  const pct = pctMatch ? Number(pctMatch[1]) : undefined
+
+  if (/(routing|라우팅|배선|congestion|혼잡|(?<![a-zA-Z0-9_])m\d+(?![a-zA-Z0-9_]))/i.test(t)) {
+    out.densityMap = 'routing_density'
+    const layer = extractRoutingLayerToken(t)
+    if (layer) out.routingLayer = layer
+    if (pct !== undefined) out.routingMinPct = pct
+  } else if (/(lvt|vth|(?<![a-zA-Z])vt(?![a-zA-Z]))/i.test(t)) {
+    out.densityMap = 'vt_ratio'
+    if (pct !== undefined) out.vtMinLvtPct = pct
+  } else if (/(cell\s*밀도|셀\s*밀도|cell\s*density|밀도|density|cell_fc|히트맵|heatmap)/i.test(t)) {
+    out.densityMap = 'cell_fc'
+  } else if (/(cts\s*(?:오버레이|뷰|스큐|레이턴시|컬러|비교)|스큐|skew|레이턴시|latency|클럭\s*트리)/i.test(t)) {
+    out.ctsEnabled = true
+    if (/(skew|스큐)/i.test(t)) out.ctsColorBy = 'skew'
+    else if (/(latency|레이턴시)/i.test(t)) out.ctsColorBy = 'latency'
+    else if (/(depth|레벨|깊이)/i.test(t)) out.ctsColorBy = 'depth'
+  }
+
+  if (/\bbist\b/i.test(t)) {
+    out.colorBy = 'bist'
+  }
+  return out
+}
+
+function detectLocalSplitCompare(text: string, host: FloorplanCommandHost): FloorplanAiPlanEnvelope | null {
+  const t = text.trim()
+  const hasSplitKeyword = /(스플릿|분할|나눠|나누어|나란히|split|side\s*by\s*side|4분할|3분할|2분할|그리드|grid)/i.test(t)
+  const hasCompareKeyword = /(비교|compare|같이\s*보|함께\s*보|띄워|열어)/i.test(t)
+  if (!hasSplitKeyword && !hasCompareKeyword) return null
+  if (/(분할\s*해제|스플릿\s*해제|unsplit|단일\s*창)/i.test(t)) return null
+
+  const stepRe = /(?<![a-zA-Z0-9_])(init_floorplan|chip_finish|route_opt|floorplan|place|cts|route|syn|eco[\s_-]?\d{1,3}번?)(?![a-zA-Z0-9_])/gi
+  const rawTokens: string[] = []
+  const seenKeys = new Set<string>()
+  for (const m of t.matchAll(stepRe)) {
+    const raw = m[1].trim()
+    const key = normalizeStepQuery(raw).alias
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key)
+      rawTokens.push(raw)
+    }
+  }
+
+  // Support "현재와 eco17 좌우 스플릿 비교" (1 explicit token + current)
+  if (rawTokens.length === 1 && hasSplitKeyword && /(현재|지금|current)/i.test(t)) {
+    rawTokens.unshift('current')
+  }
+
+  if (rawTokens.length < 2) return null
+
+  const pickedTokens = rawTokens.slice(0, 4)
+  const layout: CompareLayoutMode =
+    pickedTokens.length >= 4 || /(4분할|2x2|2×2|그리드|grid)/i.test(t)
+      ? 'grid'
+      : /(상하|위아래|수직\s*분할|가로\s*선|\bcol\b)/i.test(t)
+        ? 'col'
+        : 'row'
+  const sharedView = extractSharedCompareOverlay(t)
+
+  const resolvedList = pickedTokens.map(tok => ({
+    raw: tok,
+    hit: resolveVersionByStepOrId(host, tok),
+  }))
+  const missing = resolvedList.filter(r => !r.hit)
+
+  if (missing.length > 0) {
+    // Collect actual available DB versions in this workspace for a helpful clarify card
+    const availMap = new Map<string, { id: string; label: string; fpVer: string }>()
+    for (const v of host.versions) {
+      availMap.set(v.id, { id: v.id, label: formatVersionLabel(v), fpVer: v.fp_ver })
+    }
+    for (const s of host.detail?.sibling_steps || []) {
+      if (!availMap.has(s.id)) {
+        availMap.set(s.id, { id: s.id, label: (s.step || s.fp_ver).toUpperCase(), fpVer: s.fp_ver })
+      }
+    }
+    const avail = Array.from(availMap.values())
+    const foundFirst = resolvedList.find(r => r.hit)?.hit || null
+    const options: FloorplanClarificationOption[] = []
+
+    if (foundFirst && avail.length >= 2) {
+      for (const cand of avail) {
+        if (cand.id === foundFirst.id) continue
+        if (options.length >= 6) break
+        const pairSpecs: ComparePaneSpec[] = [
+          { fpId: foundFirst.id, ...sharedView },
+          { fpId: cand.id, ...sharedView },
+        ]
+        options.push({
+          label: `${foundFirst.label} vs ${cand.label} (${cand.fpVer}) 비교`,
+          value: `좌우 분할해서 ${foundFirst.label}과 ${cand.label} 비교해줘`,
+          action: { type: 'split.compare', layout: layout === 'grid' ? 'row' : layout, cameraSync: true, panes: pairSpecs },
+        })
+      }
+    } else if (avail.length >= 2) {
+      // Offer adjacent pairs of real versions
+      for (let i = 0; i < avail.length - 1 && options.length < 6; i++) {
+        const a = avail[i]
+        const b = avail[i + 1]
+        options.push({
+          label: `${a.label} vs ${b.label} 비교`,
+          value: `좌우 분할해서 ${a.label}과 ${b.label} 비교해줘`,
+          action: {
+            type: 'split.compare',
+            layout: 'row',
+            cameraSync: true,
+            panes: [
+              { fpId: a.id, ...sharedView },
+              { fpId: b.id, ...sharedView },
+            ],
+          },
+        })
+      }
+    }
+
+    const availSummary = avail.length
+      ? `현재 블록 DB 버전: ${avail.slice(0, 10).map(a => `${a.label}(${a.fpVer})`).join(', ')}`
+      : '현재 블록에 비교 가능한 다른 DB 버전이 없습니다.'
+
+    return {
+      mode: 'clarify',
+      reply: `요청하신 '${missing.map(m => m.raw).join(', ')}' 버전을 현재 블록 DB에서 찾지 못했습니다. ${availSummary}`,
+      clarification: {
+        question: '실제 등록된 버전 중 비교할 대상을 선택해 주세요.',
+        reason: 'ambiguous_target',
+        options,
+        allowFreeText: true,
+      },
+    }
+  }
+
+  const panes: ComparePaneSpec[] = resolvedList.map(r => ({
+    fpId: r.hit!.id,
+    ...sharedView,
+  }))
+  const layoutText = layout === 'col' ? '상하' : layout === 'grid' ? '2×2 그리드' : '좌우'
+  const viewText = sharedView.ctsEnabled
+    ? 'CTS 오버레이'
+    : sharedView.densityMap === 'cell_fc'
+      ? 'Cell Density 히트맵'
+      : sharedView.densityMap === 'vt_ratio'
+        ? 'LVT/Vth 히트맵'
+        : sharedView.densityMap === 'routing_density'
+          ? `Routing(${sharedView.routingLayer || 'All'}) 히트맵`
+          : ''
+
+  return {
+    mode: 'execute',
+    reply: `${resolvedList.map(r => r.hit!.label).join(' vs ')}를 ${layoutText} ${panes.length}분할로 열고`
+      + `${viewText ? ` 양쪽 창에 ${viewText}를 적용해` : ''} 카메라 동기화로 비교합니다.`,
+    actions: [
+      {
+        type: 'split.compare',
+        layout,
+        cameraSync: true,
+        panes,
+      },
+    ],
+  }
+}
+
+function detectLocalPackGrid(text: string, host: FloorplanCommandHost): FloorplanAiPlanEnvelope | null {
+  const t = text.trim()
+  const hasPackVerb = /(쌓아|쌓기|쌓고|배치|정렬|몰아|모아|pack|grid|배열|줄세워)/i.test(t)
+  if (!hasPackVerb) return null
+
+  const hasTierSpec = /(\d+)\s*(?:단|열|행|줄|층|tiers?|cols?|rows?)/i.test(t)
+  const hasCornerSpec = /(구석|코너|모서리|좌하단?|좌상단?|우하단?|우상단?|corner|(?:왼쪽|왼쪾|오른쪽|오른쪾)\s*(?:아래|위|끝|벽|가장자리|구석))/i.test(t)
+  if (!hasTierSpec && !hasCornerSpec) return null
+
+  // Extract target wildcard or identifier
+  let targetPattern: string | undefined
+  const wildMatch = t.match(/['"`]?([a-zA-Z0-9_/-]*[*?][a-zA-Z0-9_*?/-]*)['"`]?/)
+  if (wildMatch && wildMatch[1].replace(/[*?]/g, '').length > 0) {
+    targetPattern = wildMatch[1]
+  } else {
+    const quoted = t.match(/['"`]([a-zA-Z0-9_*/-]{2,80})['"`]/)
+    if (quoted) {
+      targetPattern = quoted[1]
+    } else {
+      const prefixMatch = t.match(/(?<![a-zA-Z0-9_])([a-zA-Z][a-zA-Z0-9_-]{1,32})\s*(?:memory|메모리|sram|스램|매크로|macro)/i)
+      const cand = prefixMatch?.[1]
+      if (cand && !/^(all|sram|ram|hard|macro|memory|non|std|cell|subblock)$/i.test(cand)) {
+        targetPattern = `*${cand}*`
+      }
+    }
+  }
+
+  const kind: 'all' | 'sram' | 'non_sram' | undefined =
+    /(non[-_\s]?sram|일반\s*매크로|ip\s*매크로)/i.test(t)
+      ? 'non_sram'
+      : /(memory|메모리|sram|스램|\bram\b)/i.test(t)
+        ? 'sram'
+        : undefined
+
+  // Corner (with typo tolerance like "왼쪾", "오른쪾")
+  const leftHit = /(왼쪽|왼쪾|좌측|좌변|좌하단?|좌상단?|\bleft\b)/i.test(t)
+  const rightHit = /(오른쪽|오른쪾|우측|우변|우하단?|우상단?|\bright\b)/i.test(t)
+  const topHit = /(위쪽|위측|상단|윗|좌상단?|우상단?|\btop\b|(?:왼쪽|왼쪾|오른쪽|오른쪾)\s*위)/i.test(t)
+  const bottomHit = /(아래쪽|아래|하단|밑|좌하단?|우하단?|\bbottom\b|(?:왼쪽|왼쪾|오른쪽|오른쪾)\s*아래)/i.test(t)
+
+  let corner: SandboxPackCorner = 'bottom_left'
+  if (leftHit && topHit) corner = 'top_left'
+  else if (leftHit && bottomHit) corner = 'bottom_left'
+  else if (rightHit && topHit) corner = 'top_right'
+  else if (rightHit && bottomHit) corner = 'bottom_right'
+  else if (leftHit) corner = 'bottom_left'
+  else if (rightHit) corner = 'bottom_right'
+  else if (topHit) corner = 'top'
+  else if (bottomHit) corner = 'bottom'
+
+  let flow: SandboxPackFlow | undefined
+  if (/(행\s*우선|가로\s*로\s*쌓|가로\s*배열|row_first)/i.test(t)) flow = 'row_first'
+  else if (/(열\s*우선|세로\s*로\s*쌓|세로\s*배열|column_first)/i.test(t)) flow = 'column_first'
+
+  const gapMatch =
+    t.match(/(\d+(?:\.\d+)?)\s*(?:um|µm|마이크론)?\s*(?:간격|띄워|띄우|spacing|gap)/i)
+    || t.match(/(?:간격|spacing|gap)\s*(\d+(?:\.\d+)?)\s*(?:um|µm)?/i)
+  const gapUm = gapMatch ? Math.max(0, Math.min(500, Number(gapMatch[1]))) : undefined
+
+  const tierNums = Array.from(t.matchAll(/(\d+)\s*(?:단|열|행|줄|층|tiers?|cols?|rows?)/gi))
+    .map(m => Number(m[1]))
+    .filter(n => n >= 1 && n <= 12)
+  const maxTierMatch =
+    t.match(/(?:최대|부족하면|안\s*되면|넘치면|넘으면|필요하면|최고|up\s*to|max)\s*(?:최대\s*)?(\d+)\s*(?:단|열|행|줄|층|tiers?|cols?|rows?)/i)
+    || t.match(/(\d+)\s*(?:단|열|행|줄|층|tiers?)\s*(?:까지|가능|허용|이내)/i)
+
+  const tiers = tierNums[0] ?? 1
+  const maxTiers = maxTierMatch
+    ? Math.max(tiers, Math.min(12, Number(maxTierMatch[1])))
+    : tierNums.length >= 2
+      ? Math.max(tiers, Math.min(12, tierNums[1]))
+      : tierNums.length === 1
+        ? tiers
+        : 4
+
+  // If an explicit pattern was given and the loaded scene has ZERO matching macros, clarify with actual SRAM prefixes
+  const primary = host.panes.find(p => p.isPrimary)
+  if (targetPattern && primary?.scene) {
+    const eff = getEffectiveMacrosForPane(host, primary)
+    const directHits = findMatchingMacros(eff, targetPattern)
+    if (directHits.length === 0) {
+      const srams = eff.filter(m => m.kind === 'sram')
+      const sampleMasters = Array.from(new Set(srams.map(m => m.master).filter(Boolean))).slice(0, 4)
+      const options: FloorplanClarificationOption[] = sampleMasters.map(master => ({
+        label: `${master} (${srams.filter(m => m.master === master).length}개) ${tiers}단 배치`,
+        value: `*${master}* memory들을 ${corner}에 ${gapUm ?? 15}um 간격 ${tiers}단 배치`,
+        action: {
+          type: 'sandbox.pack_grid',
+          targets: [`*${master}*`],
+          kind: 'sram',
+          corner,
+          ...(flow ? { flow } : {}),
+          ...(gapUm !== undefined ? { gapUm } : {}),
+          tiers,
+          maxTiers,
+        },
+      }))
+      if (srams.length > 0) {
+        options.push({
+          label: `전체 SRAM (${srams.length}개) ${tiers}단 배치`,
+          value: `전체 SRAM ${corner}에 ${gapUm ?? 15}um 간격 ${tiers}단 배치`,
+          action: {
+            type: 'sandbox.pack_grid',
+            kind: 'sram',
+            corner,
+            ...(flow ? { flow } : {}),
+            ...(gapUm !== undefined ? { gapUm } : {}),
+            tiers,
+            maxTiers,
+          },
+        })
+      }
+      return {
+        mode: 'clarify',
+        reply: `현재 도면에서 '${targetPattern}' 패턴과 일치하는 매크로를 찾지 못했습니다. (전체 SRAM ${srams.length}개)`,
+        clarification: {
+          question: '현재 도면에 존재하는 매크로 대상으로 배치할까요?',
+          reason: 'ambiguous_target',
+          options: options.slice(0, 6),
+          allowFreeText: true,
+        },
+      }
+    }
+  }
+
+  const action: FloorplanAction = {
+    type: 'sandbox.pack_grid',
+    ...(targetPattern ? { targets: [targetPattern] } : {}),
+    ...(kind ? { kind } : {}),
+    corner,
+    ...(flow ? { flow } : {}),
+    ...(gapUm !== undefined ? { gapUm } : {}),
+    tiers,
+    maxTiers,
+  }
+
+  const targetDesc = targetPattern || (kind === 'sram' ? 'SRAM 메모리' : '선택 매크로')
+  const tierDesc = maxTiers > tiers ? `${tiers}단(부족 시 최대 ${maxTiers}단)` : `${tiers}단`
+  return {
+    mode: 'execute',
+    reply: `${targetDesc}를 ${corner} 구석에 ${gapUm ?? 15}µm 간격 · ${tierDesc}으로 자동 배치합니다 (Sandbox 초안 · Undo 가능).`,
+    actions: [action],
+  }
+}
+
 export function interpretLocalCommand(
   rawText: string,
   host: FloorplanCommandHost,
@@ -3364,12 +4468,14 @@ export function interpretLocalCommand(
         mode: 'reply',
         reply: [
           'Floorplan AI 커맨드 (OA AI 연결 시 자유 자연어 · 미연결 시 로컬 엔진/JSON/Tcl 지원):',
+          '• 다중 DB 분할 비교: "좌우로 스플릿해서 eco12번과 eco17의 cell 밀도를 비교해줘", "place, cts, route, eco12 4분할"',
+          '• 다단 매크로 배치(B): "*ELG* memory들을 왼쪽 구석에 40um간격으로 2단으로 쌓아줘 부족하면 3단까지 가능"',
           '• 핫스팟/히트맵: "M4 congestion 제일 심한 곳 확대", "LVT 40% 이상 히트맵", "이전 스텝 밀도 비교", "히트맵 꺼"',
           '• CTS: "CTS 최악 skew sink 줌인", "CTS latency 컬러", "CTS tree 탭 열어", "CTS 꺼"',
           '• 모듈/매크로: "모듈 전체 색칠", "모듈 색칠 초기화", "SRAM 매크로 조회", "화면 맞춤"',
           '• 창 분할/전체화면: "좌우 분할하고 카메라 동기화 켜줘", "분할 해제", "전체화면 켜"',
           '• 편집 초안(B): "SRAM 매크로 선택해서 왼쪽 정렬", "바운드 이탈 확인", "create_bound ..." Tcl 붙여넣기, "리뷰 저장해줘"(확인 카드)',
-          '• 역질문/불가능 안내: 모호한 명령("매크로 이동해줘")은 선택지 역질문, 뷰어 밖 요청("실제 PnR 라우팅 돌려줘")은 불가 사유+대안 안내',
+          '• 역질문/불가능 안내: 없는 버전이나 모호한 명령은 선택지 역질문, 뷰어 밖 요청("실제 PnR 라우팅 돌려줘")은 불가 사유+대안 안내',
           '• 개발/검증: `/context`, `/schema`, `/undo`, JSON `{"actions":[...]}` 직접 붙여넣기',
         ].join('\n'),
       },
@@ -3452,6 +4558,17 @@ export function interpretLocalCommand(
   const unsupported = detectLocalUnsupportedRequest(trimmed)
   if (unsupported) {
     return { envelope: unsupported }
+  }
+
+  // Whole-sentence composite intents (must run BEFORE comma/clause split and generic clarification)
+  const splitCompare = detectLocalSplitCompare(trimmed, host)
+  if (splitCompare) {
+    return { envelope: guardPlanCapabilities(splitCompare, host) }
+  }
+
+  const packGrid = detectLocalPackGrid(trimmed, host)
+  if (packGrid) {
+    return { envelope: guardPlanCapabilities(packGrid, host) }
   }
 
   // Explicitly detect ambiguous / missing-parameter requests and ask clarifying question

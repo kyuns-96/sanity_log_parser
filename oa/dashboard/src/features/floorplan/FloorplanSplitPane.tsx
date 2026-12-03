@@ -42,6 +42,7 @@ import {
   DEFAULT_CTS_VIEW_STATE,
   buildDemoCtsPackStore,
   loadCtsPackStore,
+  type CtsColorMode,
   type CtsPackStore,
   type CtsViewState,
 } from './ctsPack'
@@ -70,10 +71,23 @@ const EMPTY_REVIEW_PINS: never[] = []
 const NOOP = () => {}
 const NOOP_ASYNC = async () => {}
 
+export interface PaneInitialViewConfig {
+  densityMap?: DensityMapMode
+  vtMinLvtPct?: number
+  routingLayer?: string | number
+  routingMinPct?: number
+  ctsEnabled?: boolean
+  ctsColorBy?: CtsColorMode
+  colorBy?: ColorBy
+}
+
 export interface PaneDbSource {
   projectId: string
   blockId: string
   fpId: string
+  preferredStep?: string
+  initialView?: PaneInitialViewConfig
+  applyNonce?: number
 }
 
 export interface SecondaryPaneSummary {
@@ -531,6 +545,9 @@ export function SecondarySplitPane({
   const [selectedFpId, setSelectedFpId] = useState(initialSource.fpId || '')
   const [selectedUploadId, setSelectedUploadId] = useState('')
   const pendingFpIdRef = useRef(initialSource.fpId || '')
+  const pendingStepRef = useRef(initialSource.preferredStep || '')
+  const pendingViewRef = useRef<PaneInitialViewConfig | null>(initialSource.initialView || null)
+  const lastApplyNonceRef = useRef<number>(initialSource.applyNonce ?? 0)
   const autoUploadIdRef = useRef('')
   const loadedFpIdRef = useRef('')
   const detailReqSeqRef = useRef(0)
@@ -633,7 +650,28 @@ export function SecondarySplitPane({
             const pending = pendingFpIdRef.current
             if (pending && ws.versions.some(v => v.id === pending)) {
               pendingFpIdRef.current = ''
+              pendingStepRef.current = ''
               return pending
+            }
+            const pStep = pendingStepRef.current.trim().toLowerCase()
+            if (pStep) {
+              const norm = pStep.replace(/번$/, '').replace(/\s+/g, '')
+              const ecoMatch = norm.match(/eco[_-]?0*(\d+)/)
+              const targetEcoNum = ecoMatch ? Number(ecoMatch[1]) : null
+              const hit = ws.versions.find(v => {
+                const st = (resolveVersionStage(v) || v.design_stage || v.step || '').toLowerCase()
+                const ver = (v.fp_ver || '').toLowerCase()
+                const eco = (v.eco_num || v.linked_eco_num || '').toLowerCase()
+                if (targetEcoNum !== null) {
+                  const re = new RegExp(`(?:^|[^0-9])eco[_-]?0*${targetEcoNum}(?:$|[^0-9])`, 'i')
+                  const ecoDigits = eco.replace(/^eco[_-]?/i, '').replace(/^0+/, '') || (eco === '0' ? '0' : '')
+                  return re.test(st) || re.test(ver) || ecoDigits === String(targetEcoNum)
+                }
+                return st === norm || ver === norm || eco === norm || st.includes(norm) || ver.includes(norm)
+              })
+              pendingFpIdRef.current = ''
+              pendingStepRef.current = ''
+              if (hit) return hit.id
             }
             pendingFpIdRef.current = ''
             if (ws.versions.some(v => v.id === prev)) return prev
@@ -1059,6 +1097,83 @@ export function SecondarySplitPane({
     setCtsPanelTab(target)
     setInspectorTab('cts')
   }, [ctsPanelTab, floatingNavCollapsed, inspectorTab, isFullscreen, onFocus, onOpenFloatingNav])
+
+  // React to programmatic `split.compare` updates targeting this pane
+  useEffect(() => {
+    const nonce = initialSource.applyNonce ?? 0
+    if (!nonce || nonce === lastApplyNonceRef.current) return
+    lastApplyNonceRef.current = nonce
+    pendingFpIdRef.current = initialSource.fpId || ''
+    pendingStepRef.current = initialSource.preferredStep || ''
+    pendingViewRef.current = initialSource.initialView || null
+    if (initialSource.projectId && initialSource.projectId !== projectId) {
+      setProjectId(initialSource.projectId)
+    }
+    if (initialSource.blockId && initialSource.blockId !== selectedBlockId) {
+      setSelectedBlockId(initialSource.blockId)
+    }
+    if (initialSource.fpId && initialSource.fpId !== selectedFpId) {
+      setSelectedFpId(initialSource.fpId)
+    } else if (initialSource.initialView && detail?.scene && canvasHandleRef.current) {
+      // Same DB already loaded: force pending view effect to re-run
+      setDetailLoadSeq(n => n + 1)
+    }
+  }, [
+    initialSource.applyNonce,
+    initialSource.projectId,
+    initialSource.blockId,
+    initialSource.fpId,
+    initialSource.preferredStep,
+    initialSource.initialView,
+    projectId,
+    selectedBlockId,
+    selectedFpId,
+    detail?.scene,
+  ])
+
+  // Apply queued initial view (densityMap / CTS / colorBy) right after DB detail + required pack load
+  useEffect(() => {
+    const pending = pendingViewRef.current
+    if (!pending || !detail?.scene || !canvasHandleRef.current) return
+    if (pendingFpIdRef.current && detail.fp_version.id !== pendingFpIdRef.current) return
+    if (pending.densityMap === 'routing_density' && detail.routing_pack && !routingPackStore) return
+    if (pending.ctsEnabled && detail.cts_pack && !ctsPackStore) return
+
+    pendingViewRef.current = null
+    pendingFpIdRef.current = ''
+    if (pending.colorBy) setColorBy(pending.colorBy)
+    if (pending.ctsEnabled && ctsPackStore) {
+      setActiveDensityMap('off')
+      canvasHandleRef.current.applyViewState({ densityMap: 'off' })
+      setCtsView(prev => ({
+        ...prev,
+        enabled: true,
+        ...(pending.ctsColorBy ? { colorBy: pending.ctsColorBy } : {}),
+      }))
+      setInspectorTab('cts')
+    } else if (pending.densityMap !== undefined) {
+      const dm = pending.densityMap
+      if (dm !== 'off') setCtsView(prev => (prev.enabled ? { ...prev, enabled: false } : prev))
+      setActiveDensityMap(dm)
+      canvasHandleRef.current.applyViewState({ densityMap: dm })
+      let rLayerId: number | undefined
+      if (dm === 'routing_density' && routingPackStore && pending.routingLayer !== undefined) {
+        if (typeof pending.routingLayer === 'number') {
+          rLayerId = pending.routingLayer
+        } else {
+          const s = pending.routingLayer.trim().toLowerCase()
+          const hit = routingPackStore.index.layers.find(l => l.name.toLowerCase() === s || l.kind === s)
+            || routingPackStore.index.layers.find(l => l.name.toLowerCase().includes(s))
+          if (hit) rLayerId = hit.id
+        }
+      }
+      canvasHandleRef.current.setHeatmapOptions({
+        ...(pending.vtMinLvtPct !== undefined ? { vtMinLvtPct: pending.vtMinLvtPct } : {}),
+        ...(rLayerId !== undefined ? { routingLayerId: rLayerId } : {}),
+        ...(pending.routingMinPct !== undefined ? { routingMinPct: pending.routingMinPct } : {}),
+      })
+    }
+  }, [detail?.fp_version?.id, detail?.scene, detail?.routing_pack, detail?.cts_pack, routingPackStore, ctsPackStore, detailLoadSeq])
 
   // Register lightweight controller ref in parent
   const stateRef = useRef({
