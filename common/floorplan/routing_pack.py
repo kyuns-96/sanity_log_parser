@@ -16,7 +16,7 @@ from hashlib import sha256
 import json
 import struct
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID
 import zlib
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -299,7 +299,7 @@ def build_routing_pack_artifacts(
     pack_id: str | None = None,
 ) -> BuiltRoutingPack:
     """Assemble validated `DAFPRTG1` v1 index + data part artifacts (each <= 3.5 MiB)."""
-    pid = pack_id or str(uuid4())
+    explicit_pid = (pack_id or "").strip() or None
     x0, y0, x1, y1 = die_bbox_um
     bin_um_w = round(max(1e-6, (x1 - x0) / max(1, grid_cols)), 4)
     bin_um_h = round(max(1e-6, (y1 - y0) / max(1, grid_rows)), 4)
@@ -373,7 +373,7 @@ def build_routing_pack_artifacts(
     tot_wl = round(sum(l.wirelength_um for l in metal_layers) if metal_layers else sum(l.wirelength_um for l in layer_summaries), 2)
 
     index = RoutingPackIndex(
-        pack_id=pid,
+        pack_id=explicit_pid or "00000000-0000-0000-0000-000000000000",
         fp_ver=fp_ver,
         design_stage=design_stage,
         design_name=design_name,
@@ -399,6 +399,15 @@ def build_routing_pack_artifacts(
             uncompressed_bytes=uncompressed_total,
         ),
     )
+    if explicit_pid is None:
+        canonical = json.dumps(
+            index.model_dump(mode="python"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        pid = str(UUID(bytes=sha256(b"design-atlas.routing-pack.v1:" + canonical).digest()[:16], version=5))
+        index = index.model_copy(update={"pack_id": pid})
     idx_json = json.dumps(index.model_dump(mode="python"), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     idx_comp = zlib.compress(idx_json, level=6)
     idx_framed = pack_routing_frame(ROUTING_ARTIFACT_TYPE_INDEX, idx_comp)

@@ -18,7 +18,7 @@ import math
 import struct
 import sys
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID
 import zlib
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -422,7 +422,7 @@ def build_cell_pack_artifacts(
     Blocks inside data parts are strictly ordered by `(node_id, kind: coverage -> chunk, cy, cx)`
     so selecting a single instance downloads the minimum number of data parts.
     """
-    pid = pack_id or str(uuid4())
+    explicit_pid = (pack_id or "").strip() or None
     chunk_span_dbu, pos_quantum_dbu = compute_chunk_quantization(die_bbox_dbu, chunk_grid)
 
     x0, y0, x1, y1 = die_bbox_dbu
@@ -526,7 +526,7 @@ def build_cell_pack_artifacts(
     index = CellPackIndex(
         format=CELL_PACK_FORMAT,
         format_version=CELL_PACK_FORMAT_VERSION,
-        pack_id=pid,
+        pack_id=explicit_pid or "00000000-0000-0000-0000-000000000000",
         fp_ver=fp_ver,
         design_stage=design_stage,
         design_name=design_name,
@@ -548,6 +548,15 @@ def build_cell_pack_artifacts(
             uncompressed_bytes=total_cells * 6,
         ),
     )
+    if explicit_pid is None:
+        canonical = json.dumps(
+            index.model_dump(mode="python"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        pid = str(UUID(bytes=sha256(b"design-atlas.cell-pack.v1:" + canonical).digest()[:16], version=5))
+        index = index.model_copy(update={"pack_id": pid})
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     index_body = zlib.compress(index_json, level=compress_level)
     index_frame = pack_frame(ARTIFACT_TYPE_INDEX, index_body)
