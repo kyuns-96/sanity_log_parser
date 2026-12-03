@@ -160,7 +160,7 @@ function buildInitialClockExpansion(store: CtsPackStore): Record<number, boolean
   const maxAutoDepth = store.index.clocks.length <= 12 ? 2 : 0
   for (const ck of store.index.clocks) {
     const dep = store.clockDepthById.get(ck.id) ?? 0
-    const hasKids = (store.childClockIdsById.get(ck.id)?.length ?? 0) > 0
+    const hasKids = (store.primaryChildClockIdsById.get(ck.id)?.length ?? 0) > 0
     if (hasKids && dep <= maxAutoDepth) {
       init[ck.id] = true
     }
@@ -248,8 +248,7 @@ export function CtsAnalyzerDock({
 
   const graphClockIds = useMemo(() => {
     if (activeClockIds !== null) return activeClockIds
-    if (includeDerived) return store.collectClockFamilyIds(effectiveClockId)
-    return new Set([effectiveClockId])
+    return store.collectActiveRawClockIds(effectiveClockId, includeDerived)
   }, [store, activeClockIds, includeDerived, effectiveClockId])
 
   const ancestorSet = useMemo(
@@ -270,7 +269,7 @@ export function CtsAnalyzerDock({
       visited.add(cid)
       const ck = store.clockById.get(cid)
       if (!ck) return
-      const childIds = store.childClockIdsById.get(cid) || []
+      const childIds = store.primaryChildClockIdsById.get(cid) || []
       const family = store.clockFamilyTotalsById.get(cid) || {
         clockId: cid,
         directSinks: ck.sink_count,
@@ -322,13 +321,16 @@ export function CtsAnalyzerDock({
     const s = store.sinks
     const bestIdxByClockPhys = new Map<number, Map<number, number>>()
     for (let i = 0; i < s.count; i++) {
-      const cid = s.clockId[i]
+      const memberCids = store.getMemberClockIds(s.clockId[i])
       const pid = store.sinkPhysicalId[i]
-      let pmap = bestIdxByClockPhys.get(cid)
-      if (!pmap) { pmap = new Map(); bestIdxByClockPhys.set(cid, pmap) }
-      const prev = pmap.get(pid)
-      if (prev === undefined || store.isBetterSinkRepresentative(i, prev)) {
-        pmap.set(pid, i)
+      for (let m = 0; m < memberCids.length; m++) {
+        const cid = memberCids[m]
+        let pmap = bestIdxByClockPhys.get(cid)
+        if (!pmap) { pmap = new Map(); bestIdxByClockPhys.set(cid, pmap) }
+        const prev = pmap.get(pid)
+        if (prev === undefined || store.isBetterSinkRepresentative(i, prev)) {
+          pmap.set(pid, i)
+        }
       }
     }
 
@@ -456,7 +458,7 @@ export function CtsAnalyzerDock({
     const placeY = (cid: number): number => {
       if (visited.has(cid)) return ySlotById.get(cid) ?? 0
       visited.add(cid)
-      const kids = store.childClockIdsById.get(cid) || []
+      const kids = store.primaryChildClockIdsById.get(cid) || []
       if (kids.length === 0) {
         const slot = leafCursor++
         ySlotById.set(cid, slot)
@@ -487,7 +489,7 @@ export function CtsAnalyzerDock({
     const cardById = new Map<number, DomainCardLayout>()
 
     for (const item of orderedClocks) {
-      const dep = item.depth
+      const dep = store.clockDepthById.get(item.clock.id) ?? item.depth
       if (dep > maxDepth) maxDepth = dep
       const slot = ySlotById.get(item.clock.id) ?? 0
       const x = padX + dep * (cardW + colGap)
@@ -509,8 +511,9 @@ export function CtsAnalyzerDock({
 
     const edges: [DomainCardLayout, DomainCardLayout][] = []
     for (const c of cards) {
-      if (c.parentClockId !== null) {
-        const p = cardById.get(c.parentClockId)
+      const parents = store.parentClockIdsById.get(c.clock.id) || (c.parentClockId !== null ? [c.parentClockId] : [])
+      for (const pCid of parents) {
+        const p = cardById.get(pCid)
         if (p) edges.push([p, c])
       }
     }
@@ -736,7 +739,7 @@ export function CtsAnalyzerDock({
   function expandAllClocks() {
     const next: Record<number, boolean> = {}
     for (const ck of store.index.clocks) {
-      if ((store.childClockIdsById.get(ck.id)?.length ?? 0) > 0) next[ck.id] = true
+      if ((store.primaryChildClockIdsById.get(ck.id)?.length ?? 0) > 0) next[ck.id] = true
     }
     setExpandedClocks(next)
   }
@@ -966,7 +969,7 @@ export function CtsAnalyzerDock({
     if (view.colorBy === 'latency' && Number.isFinite(n.arrivalPs)) {
       return rgbCss(spectrumRgb(n.arrivalPs / Math.max(1, treeGraph.maxLat), isDarkTheme))
     }
-    if (view.colorBy === 'clock') return clockColorHex(n.clockId, isDarkTheme)
+    if (view.colorBy === 'clock') return clockColorHex(store.getPrimaryClockId(n.clockId), isDarkTheme)
     return depthColorHex(n.depth, isDarkTheme)
   }
 
@@ -1405,7 +1408,10 @@ export function CtsAnalyzerDock({
                             {clkChanged && (
                               <span
                                 className="fp-cts-gen-tag"
-                                style={{ borderColor: clockColorHex(stageClkId, isDarkTheme), color: clockColorHex(stageClkId, isDarkTheme) }}
+                                style={{
+                                  borderColor: clockColorHex(store.getPrimaryClockId(stageClkId), isDarkTheme),
+                                  color: clockColorHex(store.getPrimaryClockId(stageClkId), isDarkTheme),
+                                }}
                               >
                                 {store.clockNameById.get(stageClkId)}
                               </span>
@@ -1783,7 +1789,7 @@ export function CtsAnalyzerDock({
                         key={`${p.nodeId}-${c.nodeId}`}
                         d={`M ${p.sx} ${p.sy} C ${p.sx} ${midY}, ${c.sx} ${midY}, ${c.sx} ${c.sy}`}
                         fill="none"
-                        stroke={crossClk ? clockColorHex(c.clockId, isDarkTheme) : nodeColor(c)}
+                        stroke={crossClk ? clockColorHex(store.getPrimaryClockId(c.clockId), isDarkTheme) : nodeColor(c)}
                         strokeWidth={inSel ? (crossClk ? 2 : 1.5) : 1}
                         strokeDasharray={crossClk ? '4 2' : undefined}
                         opacity={inSel ? 0.88 : 0.16}
@@ -1869,7 +1875,7 @@ export function CtsAnalyzerDock({
                             x={r + 4}
                             y={3}
                             className="fp-cts-gen-node-lbl"
-                            fill={clockColorHex(n.clockId, isDarkTheme)}
+                            fill={clockColorHex(store.getPrimaryClockId(n.clockId), isDarkTheme)}
                           >
                             {truncateText(genName, 14)}
                           </text>
@@ -1937,26 +1943,31 @@ export function CtsAnalyzerDock({
                     const { clock: ck, depth, isGenerated, childIds, family } = item
                     const skewGroups = skewGroupsByClockId.get(ck.id) || []
                     const hasKids = childIds.length > 0
+                    const hasDagKids = family.descendantCount > 0
                     const canExpand = hasKids || skewGroups.length > 1
                     const isExp = Boolean(expandedClocks[ck.id])
                     const isClkActive = view.clockId === ck.id && skewGroupFilter === 'all'
                     const inActiveFam = activeClockIds !== null && activeClockIds.has(ck.id) && view.clockId !== ck.id
-                    const displaySinks = hasKids ? family.familySinks : family.directSinks
-                    const displayMinD = hasKids ? family.minDepth : ck.min_depth
-                    const displayMaxD = hasKids ? family.maxDepth : ck.max_depth
-                    const displayMinL = hasKids ? family.minLat : ck.min_latency_ps
-                    const displayMaxL = hasKids ? family.maxLat : ck.max_latency_ps
-                    const displaySkew = hasKids ? family.globalSkew : ck.global_skew_ps
-                    const displayOob = hasKids ? family.familyOob : family.directOob
+                    const displaySinks = hasDagKids ? family.familySinks : family.directSinks
+                    const displayMinD = hasDagKids ? family.minDepth : ck.min_depth
+                    const displayMaxD = hasDagKids ? family.maxDepth : ck.max_depth
+                    const displayMinL = hasDagKids ? family.minLat : ck.min_latency_ps
+                    const displayMaxL = hasDagKids ? family.maxLat : ck.max_latency_ps
+                    const displaySkew = hasDagKids ? family.globalSkew : ck.global_skew_ps
+                    const displayOob = hasDagKids ? family.familyOob : family.directOob
+                    const parentIds = store.parentClockIdsById.get(ck.id) || []
+                    const multiParentLabel = parentIds.length > 1
+                      ? ` · MUX 공유 부모(${parentIds.map(pid => store.clockNameById.get(pid) || `clk_${pid}`).join(', ')})`
+                      : ''
 
                     return (
                       <Fragment key={`clk-node-${ck.id}`}>
                         <tr
                           className={`${isClkActive ? 'is-selected' : inActiveFam ? 'is-in-family' : ''}`}
                           onClick={() => selectClockId(ck.id)}
-                          title={hasKids
-                            ? `${ck.name} · 직접 ${family.directSinks.toLocaleString()} / 하위 ${family.descendantCount}개 포함 고유 ${family.familySinks.toLocaleString()} sinks`
-                            : `${ck.name} · 고유 ${family.directSinks.toLocaleString()} sinks`}
+                          title={hasDagKids
+                            ? `${ck.name}${multiParentLabel} · 직접 ${family.directSinks.toLocaleString()} / 하위 ${family.descendantCount}개 포함 고유 ${family.familySinks.toLocaleString()} sinks`
+                            : `${ck.name}${multiParentLabel} · 고유 ${family.directSinks.toLocaleString()} sinks`}
                         >
                           <td className="is-mono is-cta-name" style={{ paddingLeft: `${5 + depth * 12}px` }}>
                             {canExpand ? (
@@ -1978,6 +1989,7 @@ export function CtsAnalyzerDock({
                             <i className="fp-cts-dot" style={{ background: clockColorHex(ck.id, isDarkTheme) }} aria-hidden="true" />
                             <b className="fp-cts-clk-lbl">{ck.name}</b>
                             {ck.gen_rule && <span className="fp-cts-rule-tag">{ck.gen_rule}</span>}
+                            {parentIds.length > 1 && <span className="fp-cts-rule-tag" title={multiParentLabel.slice(3)}>MUX×{parentIds.length}</span>}
                             {hasKids && !isExp && <span className="fp-cts-sub-cnt">+{family.descendantCount}</span>}
                           </td>
                           <td className="is-num is-mono">{displaySinks.toLocaleString()}</td>

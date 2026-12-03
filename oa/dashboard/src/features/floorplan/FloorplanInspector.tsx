@@ -637,7 +637,7 @@ export function FloorplanInspector({
     const walk = (cid: number, dep: number) => {
       if (seen.has(cid)) return
       seen.add(cid)
-      const kids = ctsPackStore.childClockIdsById.get(cid) || []
+      const kids = ctsPackStore.primaryChildClockIdsById.get(cid) || []
       ordered.push({ id: cid, depth: dep, hasKids: kids.length > 0 })
       for (const ch of kids) walk(ch, dep + 1)
     }
@@ -683,8 +683,8 @@ export function FloorplanInspector({
         byKey.set(k, ms)
         continue
       }
-      const dCand = ctsPackStore.clockDepthById.get(ms.clock_id) ?? 0
-      const dPrev = ctsPackStore.clockDepthById.get(prev.clock_id) ?? 0
+      const dCand = ctsPackStore.clockDepthById.get(ctsPackStore.getPrimaryClockId(ms.clock_id)) ?? 0
+      const dPrev = ctsPackStore.clockDepthById.get(ctsPackStore.getPrimaryClockId(prev.clock_id)) ?? 0
       const better = dCand !== dPrev
         ? dCand > dPrev
         : (ms.out_of_bound !== prev.out_of_bound
@@ -1474,7 +1474,7 @@ export function FloorplanInspector({
                         }}
                       >
                         {ctsPackStore.index.clocks.some(
-                          c => (ctsPackStore.childClockIdsById.get(c.id)?.length ?? 0) > 0 && !ctsExpandedClocks[c.id],
+                          c => (ctsPackStore.primaryChildClockIdsById.get(c.id)?.length ?? 0) > 0 && !ctsExpandedClocks[c.id],
                         ) ? '모두 펼침' : '모두 접기'}
                       </button>
                     </div>
@@ -1527,9 +1527,14 @@ export function FloorplanInspector({
                     const inFam = ctsActiveClockIds !== null && ctsActiveClockIds.has(ck.id) && !isSel
                     const isExp = Boolean(ctsExpandedClocks[ck.id])
                     const directNum = fam ? fam.directSinks : ck.sink_count
-                    const sinksNum = row.hasKids && fam ? fam.familySinks : directNum
-                    const skewVal = row.hasKids && fam ? fam.globalSkew : ck.global_skew_ps
-                    const oobVal = row.hasKids && fam ? fam.familyOob : (fam ? fam.directOob : ck.out_of_bound_sinks)
+                    const hasDagKids = fam ? fam.descendantCount > 0 : row.hasKids
+                    const sinksNum = hasDagKids && fam ? fam.familySinks : directNum
+                    const skewVal = hasDagKids && fam ? fam.globalSkew : ck.global_skew_ps
+                    const oobVal = hasDagKids && fam ? fam.familyOob : (fam ? fam.directOob : ck.out_of_bound_sinks)
+                    const parentIds = ctsPackStore.parentClockIdsById.get(ck.id) || []
+                    const multiParentLabel = parentIds.length > 1
+                      ? ` · MUX 공유 부모(${parentIds.map(pid => ctsPackStore.clockNameById.get(pid) || `clk_${pid}`).join(', ')})`
+                      : ''
                     return (
                       <div
                         key={ck.id}
@@ -1546,9 +1551,9 @@ export function FloorplanInspector({
                           latencyRangePs: null,
                           skewRangePs: null,
                         })}
-                        title={row.hasKids && fam
-                          ? `${ck.name} · 직접 ${directNum.toLocaleString()} / 하위 ${fam.descendantCount}개 포함 고유 ${fam.familySinks.toLocaleString()} sinks · L${fam.minDepth}~L${fam.maxDepth}`
-                          : `${ck.name} · 고유 ${directNum.toLocaleString()} sinks · L${ck.min_depth}~L${ck.max_depth}`}
+                        title={hasDagKids && fam
+                          ? `${ck.name}${multiParentLabel} · 직접 ${directNum.toLocaleString()} / 하위 ${fam.descendantCount}개 포함 고유 ${fam.familySinks.toLocaleString()} sinks · L${fam.minDepth}~L${fam.maxDepth}`
+                          : `${ck.name}${multiParentLabel} · 고유 ${directNum.toLocaleString()} sinks · L${ck.min_depth}~L${ck.max_depth}`}
                       >
                         <span className="fp-cts-tree-row-left">
                           {row.hasKids ? (
@@ -1570,6 +1575,7 @@ export function FloorplanInspector({
                           <i className="fp-cts-dot" style={{ background: clockColorHex(ck.id, isDarkTheme) }} aria-hidden="true" />
                           <strong className="fp-cts-tree-name">{ck.name}</strong>
                           {ck.gen_rule && <span className="fp-cts-rule-tag">{ck.gen_rule}</span>}
+                          {parentIds.length > 1 && <span className="fp-cts-rule-tag" title={multiParentLabel.slice(3)}>MUX×{parentIds.length}</span>}
                           {row.hasKids && !isExp && fam && <span className="fp-cts-sub-cnt">+{fam.descendantCount}</span>}
                         </span>
                         <span className="fp-cts-tree-metrics">
