@@ -573,13 +573,35 @@ export function FloorplanInspector({
     })
   }, [liveSandbox?.effectiveMacros, macroKindFilter, macroQuery])
 
-  const activeMetricSlice: { label: string; slice: MetricSlice | null } = useMemo(() => {
-    if (!metrics) return { label: '연결된 CSV 없음', slice: null }
+  const activeMetricSlice: { label: string; slice: MetricSlice | null; matchedPath: string } = useMemo(() => {
+    if (!metrics) return { label: '연결된 CSV 없음', slice: null, matchedPath: '' }
     if (selectedModule) {
-      const hit = metrics.instances.find(i => i.path === selectedModule || i.name === selectedModule)
-      if (hit) return { label: `Instance: ${hit.path}`, slice: hit }
+      const cleanPath = (raw: string | null | undefined) => String(raw || '').replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
+      const cleanSel = cleanPath(selectedModule)
+      const rootPrefix = cleanPath(metrics.root_path)
+      const stripRoot = (p: string) => (rootPrefix && p.startsWith(`${rootPrefix}/`) ? p.slice(rootPrefix.length + 1) : p)
+      const byPath = new Map<string, (typeof metrics.instances)[number]>()
+      for (const inst of metrics.instances) {
+        const cp = cleanPath(inst.path)
+        if (!cp) continue
+        if (!byPath.has(cp)) byPath.set(cp, inst)
+        const sp = stripRoot(cp)
+        if (sp && !byPath.has(sp)) byPath.set(sp, inst)
+      }
+      const exact = byPath.get(cleanSel)
+      if (exact) return { label: `Instance: ${exact.path}`, slice: exact, matchedPath: exact.path }
+      let cur = cleanSel
+      while (cur.includes('/')) {
+        cur = cur.slice(0, cur.lastIndexOf('/'))
+        const anc = byPath.get(cur)
+        if (anc) return { label: `Instance: ${anc.path} (상위)`, slice: anc, matchedPath: anc.path }
+      }
+      if (cleanSel && !cleanSel.includes('/')) {
+        const byName = metrics.instances.find(i => i.name === cleanSel)
+        if (byName) return { label: `Instance: ${byName.path}`, slice: byName, matchedPath: byName.path }
+      }
     }
-    return { label: '블록 전체 (Root)', slice: metrics.root }
+    return { label: '블록 전체 (Root)', slice: metrics.root, matchedPath: '' }
   }, [metrics, selectedModule])
 
   const verdictMap = useMemo(() => new Map(checklistVerdicts.map(v => [v.item_id, v])), [checklistVerdicts])
@@ -776,9 +798,28 @@ export function FloorplanInspector({
   const canShowVtHeatmap = useMemo(() => hasVtHeatmapData(scene, metrics), [scene, metrics])
   const canShowDriveHeatmap = useMemo(() => hasDriveHeatmapData(scene, metrics), [scene, metrics])
   const drv = activeMetricSlice.slice?.drive || {}
-  const drvSub1x = num(drv.drv_sub1x_pct)
-  const drvD1d3 = num(drv.drv_d1_d3_pct)
-  const drvD4Plus = num(drv.drv_d4_plus_pct)
+  const sumDrvBins = (keys: readonly string[]): number | null => {
+    const bins = drv.bins
+    if (!bins) return null
+    let total = 0
+    let found = false
+    for (const k of keys) {
+      const raw = bins[k]
+      if (raw == null || raw === '') continue
+      const n = Number(raw)
+      if (Number.isFinite(n)) {
+        total += n
+        found = true
+      }
+    }
+    return found ? Math.round(Math.max(0, Math.min(100, total)) * 10) / 10 : null
+  }
+  const drvSub1xVal = drv.drv_sub1x_pct ?? sumDrvBins(['D0P5', 'D0P7'])
+  const drvD1d3Val = drv.drv_d1_d3_pct ?? sumDrvBins(['D1', 'D2', 'D3'])
+  const drvD4PlusVal = drv.drv_d4_plus_pct ?? sumDrvBins(['D4', 'D5', 'D6', 'D7', 'D8', 'D10', 'D12', 'D14', 'D16'])
+  const drvSub1x = num(drvSub1xVal)
+  const drvD1d3 = num(drvD1d3Val)
+  const drvD4Plus = num(drvD4PlusVal)
   const drvBarTotal = drvSub1x + drvD1d3 + drvD4Plus
   const drvBarScale = drvBarTotal > 100 ? 100 / drvBarTotal : 1
   const drvBins = Object.entries(drv.bins || {})
@@ -1774,7 +1815,7 @@ export function FloorplanInspector({
               )}
             </div>
             {metrics && metrics.instances.length > 0 && (
-              <select className="fp-inst-select" value={selectedModule} onChange={e => onSelectModule(e.target.value)}>
+              <select className="fp-inst-select" value={activeMetricSlice.matchedPath} onChange={e => onSelectModule(e.target.value)}>
                 <option value="">블록 전체 (Root 요약)</option>
                 {metrics.instances.map(inst => (
                   <option key={inst.path} value={inst.path}>{'  '.repeat(Math.max(0, inst.depth - 1))}{inst.path}</option>
@@ -2015,7 +2056,7 @@ export function FloorplanInspector({
                     <h4>Drive Strength 분포</h4>
                     <small className="fp-card-sub">Std-cell 전용 면적 기준</small>
                   </div>
-                  <strong>D4+ {fmtMetric(drv.drv_d4_plus_pct, '%')}</strong>
+                  <strong>D4+ {fmtMetric(drvD4PlusVal, '%')}</strong>
                 </div>
                 {drvBarTotal > 0 && (
                   <div className="fp-vth-bar" aria-label="Drive Strength 비율 바">
@@ -2025,9 +2066,9 @@ export function FloorplanInspector({
                   </div>
                 )}
                 <div className="fp-vth-legend">
-                  <span><i style={{ background: '#10b981' }} />Sub-1x {fmtMetric(drv.drv_sub1x_pct, '%')}</span>
-                  <span><i style={{ background: '#2563eb' }} />D1~D3 {fmtMetric(drv.drv_d1_d3_pct, '%')}</span>
-                  <span><i style={{ background: '#f97316' }} />D4+ {fmtMetric(drv.drv_d4_plus_pct, '%')}</span>
+                  <span><i style={{ background: '#10b981' }} />Sub-1x {fmtMetric(drvSub1xVal, '%')}</span>
+                  <span><i style={{ background: '#2563eb' }} />D1~D3 {fmtMetric(drvD1d3Val, '%')}</span>
+                  <span><i style={{ background: '#f97316' }} />D4+ {fmtMetric(drvD4PlusVal, '%')}</span>
                 </div>
                 {onToggleDensityMap && (
                   <div className="fp-vth-heatmap-row" role="group" aria-label="Drive Strength Std-cell 히트맵">

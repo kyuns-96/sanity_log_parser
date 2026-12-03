@@ -1414,6 +1414,7 @@ export function FloorplanCanvas({
             densityMapResult.vtBreakdown.targetLvtPct,
             densityMapResult.vtBreakdown.splitLlp,
             densityMapResult.vtBreakdown.focusClass,
+            densityMapResult.vtBreakdown.hiLvtPct,
           )
         : null
     ),
@@ -1421,6 +1422,7 @@ export function FloorplanCanvas({
       densityMapResult?.vtBreakdown?.targetLvtPct,
       densityMapResult?.vtBreakdown?.splitLlp,
       densityMapResult?.vtBreakdown?.focusClass,
+      densityMapResult?.vtBreakdown?.hiLvtPct,
     ],
   )
 

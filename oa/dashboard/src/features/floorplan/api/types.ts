@@ -353,6 +353,7 @@ export interface FloorplanMetricsData {
   version_id: string
   original_filename?: string
   process_label?: string
+  root_path?: string | null
   root: MetricSlice
   instances: (MetricSlice & { path: string; name: string; depth: number })[]
 }

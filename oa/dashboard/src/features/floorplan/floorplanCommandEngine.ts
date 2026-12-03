@@ -1967,8 +1967,16 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const matched = (metrics.instances || [])
         .filter(inst => !matcher || matcher(inst.path))
         .slice(0, limit)
+      const sumVt = (vth: Record<string, string | number | null | undefined> | undefined, base: 'lvt' | 'rvt' | 'hvt'): number | null => {
+        if (!vth) return null
+        const reg = vth[`vt_${base}_pct`] ?? vth[`${base}_pct`]
+        const llp = vth[`vt_${base}_llp_pct`]
+        if (reg == null && llp == null) return null
+        const v = (Number(reg ?? 0) || 0) + (Number(llp ?? 0) || 0)
+        return Math.round(v * 10) / 10
+      }
       const rootArea = Number(metrics.root.area.total_area ?? 0)
-      const rootLvt = Number(metrics.root.vth.lvt_pct ?? 0)
+      const rootLvt = sumVt(metrics.root.vth, 'lvt') ?? 0
       return {
         queryType: query.type,
         title: `Area · LVT 지표 (${matched.length}건)`,
@@ -1977,9 +1985,9 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           path: m.path,
           total_area: Math.round(Number(m.area.total_area ?? 0)),
           logic_area: Math.round(Number(m.area.logic_area ?? 0)),
-          lvt_pct: m.vth.lvt_pct ?? null,
-          rvt_pct: m.vth.rvt_pct ?? null,
-          hvt_pct: m.vth.hvt_pct ?? null,
+          lvt_pct: sumVt(m.vth, 'lvt'),
+          rvt_pct: sumVt(m.vth, 'rvt'),
+          hvt_pct: sumVt(m.vth, 'hvt'),
         })),
       }
     }
