@@ -33,8 +33,11 @@ import {
   evaluateSandboxState,
   flipOrientX,
   flipOrientY,
+  macroWorldPolygon,
+  offsetPolygonHalo,
   orientedSize,
   pointInPolygon,
+  polygonsOverlap,
   rotateOrient90,
   type ChecklistVerdict,
   type ColorBy,
@@ -706,6 +709,26 @@ interface PackGridResult {
   fitsInDie: boolean
   overflowCount: number
   bbox: [number, number, number, number]
+  avoidedObstacles: {
+    macros: number
+    blockages: number
+    dieNotch: boolean
+  }
+}
+
+interface PackObstacle {
+  source: 'macro' | 'blockage'
+  key: string
+  bx0: number
+  by0: number
+  bx1: number
+  by1: number
+  hx0: number
+  hy0: number
+  hx1: number
+  hy1: number
+  isPoly: boolean
+  poly?: [number, number][]
 }
 
 function computeMultiTierPacking(
@@ -717,6 +740,8 @@ function computeMultiTierPacking(
     flow?: SandboxPackFlow
     gapXUm: number
     gapYUm: number
+    obstacleGapXUm: number
+    obstacleGapYUm: number
     marginUm: number
     explicitMargin: boolean
     tiers: number
@@ -775,11 +800,62 @@ function computeMultiTierPacking(
   const usableMinY = dy0 + marginY
   const usableMaxY = dy1 - marginY
 
-  const obsBoxes = obstacles.map(o => {
+  // Build unified obstacle list: (1) non-moving / locked macros + halos/polygons, (2) hard placement blockages
+  const obsList: PackObstacle[] = []
+  for (const o of obstacles) {
     const [ow, oh] = orientedSize(o.width, o.height, o.orient)
     const [hl, hb, hr, ht] = opts.respectHalo ? o.halo_um : [0, 0, 0, 0]
-    return { x0: o.llx - hl, y0: o.lly - hb, x1: o.llx + ow + hr, y1: o.lly + oh + ht }
-  })
+    const isPoly = Boolean(o.polygon && o.polygon.length >= 3)
+    const worldPoly = isPoly ? macroWorldPolygon(o) : undefined
+    const haloPoly = isPoly && worldPoly
+      ? (opts.respectHalo && (hl > 0 || hb > 0 || hr > 0 || ht > 0) ? offsetPolygonHalo(worldPoly, o.halo_um) : worldPoly)
+      : undefined
+    obsList.push({
+      source: 'macro',
+      key: `m:${o.inst_name}`,
+      bx0: o.llx,
+      by0: o.lly,
+      bx1: o.llx + ow,
+      by1: o.lly + oh,
+      hx0: o.llx - hl,
+      hy0: o.lly - hb,
+      hx1: o.llx + ow + hr,
+      hy1: o.lly + oh + ht,
+      isPoly,
+      poly: haloPoly,
+    })
+  }
+  for (let rIdx = 0; rIdx < (scene.regions || []).length; rIdx++) {
+    const reg = scene.regions[rIdx]
+    if (reg.kind !== 'blockage' && reg.bound_type !== 'blockage') continue
+    if (!reg.points || reg.points.length < 3) continue
+    let rx0 = Infinity, ry0 = Infinity, rx1 = -Infinity, ry1 = -Infinity
+    for (const [px, py] of reg.points) {
+      if (px < rx0) rx0 = px
+      if (py < ry0) ry0 = py
+      if (px > rx1) rx1 = px
+      if (py > ry1) ry1 = py
+    }
+    if (rx1 - rx0 < 0.05 || ry1 - ry0 < 0.05) continue
+    const isPoly = reg.points.length > 4
+    obsList.push({
+      source: 'blockage',
+      key: `b:${reg.name || rIdx}`,
+      bx0: rx0,
+      by0: ry0,
+      bx1: rx1,
+      by1: ry1,
+      hx0: rx0,
+      hy0: ry0,
+      hx1: rx1,
+      hy1: ry1,
+      isPoly,
+      poly: isPoly ? reg.points : undefined,
+    })
+  }
+
+  const diePolyXs = hasPolyDie ? Array.from(new Set(scene.die_polygon.map(p => p[0]))).sort((a, b) => a - b) : []
+  const diePolyYs = hasPolyDie ? Array.from(new Set(scene.die_polygon.map(p => p[1]))).sort((a, b) => a - b) : []
 
   const isInsideDie = (llx: number, lly: number, ow: number, oh: number): boolean => {
     if (llx < usableMinX - 0.01 || llx + ow > usableMaxX + 0.01) return false
@@ -794,21 +870,68 @@ function computeMultiTierPacking(
     return corners.every(([px, py]) => pointInPolygon(px, py, scene.die_polygon, true, 0.02))
   }
 
+  interface ObstacleHit {
+    ob: PackObstacle
+    leftWall: number
+    bottomWall: number
+    rightWall: number
+    topWall: number
+  }
+
   const findOverlappingObstacle = (
     llx: number,
     lly: number,
     it: (typeof items)[number],
-  ): (typeof obsBoxes)[number] | null => {
-    const ax0 = llx - it.hl
-    const ay0 = lly - it.hb
-    const ax1 = llx + it.ow + it.hr
-    const ay1 = lly + it.oh + it.ht
-    for (const ob of obsBoxes) {
-      if (ax0 < ob.x1 - 0.01 && ax1 > ob.x0 + 0.01 && ay0 < ob.y1 - 0.01 && ay1 > ob.y0 + 0.01) {
-        return ob
+  ): ObstacleHit | null => {
+    const cx0 = llx
+    const cy0 = lly
+    const cx1 = llx + it.ow
+    const cy1 = lly + it.oh
+    for (const ob of obsList) {
+      // Combined clearance: satisfies BOTH halo non-overlap (DRC) AND obstacleGap channel spacing
+      const leftWall = Math.min(ob.bx0 - opts.obstacleGapXUm, ob.hx0 - it.hr)
+      const rightWall = Math.max(ob.bx1 + opts.obstacleGapXUm, ob.hx1 + it.hl)
+      const bottomWall = Math.min(ob.by0 - opts.obstacleGapYUm, ob.hy0 - it.ht)
+      const topWall = Math.max(ob.by1 + opts.obstacleGapYUm, ob.hy1 + it.hb)
+
+      if (cx0 < rightWall - 0.01 && cx1 > leftWall + 0.01 && cy0 < topWall - 0.01 && cy1 > bottomWall + 0.01) {
+        if (ob.isPoly && ob.poly) {
+          const padL = Math.max(opts.obstacleGapXUm, it.hl)
+          const padB = Math.max(opts.obstacleGapYUm, it.hb)
+          const padR = Math.max(opts.obstacleGapXUm, it.hr)
+          const padT = Math.max(opts.obstacleGapYUm, it.ht)
+          const candPoly: [number, number][] = [
+            [cx0 - padL, cy0 - padB],
+            [cx1 + padR, cy0 - padB],
+            [cx1 + padR, cy1 + padT],
+            [cx0 - padL, cy1 + padT],
+          ]
+          if (!polygonsOverlap(candPoly, ob.poly, 0.01)) continue
+        }
+        return { ob, leftWall, bottomWall, rightWall, topWall }
       }
     }
     return null
+  }
+
+  const nextDiePolyCoord = (coords: number[], cur: number, dir: 1 | -1, pad: number): number | null => {
+    if (!coords.length) return null
+    if (dir === 1) {
+      let best: number | null = null
+      for (const v of coords) {
+        for (const cand of [v, v + pad]) {
+          if (cand > cur + 0.5 && (best === null || cand < best)) best = cand
+        }
+      }
+      return best
+    }
+    let best: number | null = null
+    for (const v of coords) {
+      for (const cand of [v, v - pad]) {
+        if (cand < cur - 0.5 && (best === null || cand > best)) best = cand
+      }
+    }
+    return best
   }
 
   const preferredTiers = Math.max(1, Math.min(opts.tiers, items.length))
@@ -819,19 +942,26 @@ function computeMultiTierPacking(
     placedCount: number
     tiersUsed: number
     allFit: boolean
+    avoidedMacroKeys: Set<string>
+    avoidedBlockageKeys: Set<string>
+    avoidedDieNotch: boolean
   }
 
   const runAttempt = (targetTiers: number, balanced: boolean): AttemptOutcome => {
     const placements: PackPlacement[] = []
+    const avoidedMacroKeys = new Set<string>()
+    const avoidedBlockageKeys = new Set<string>()
+    let avoidedDieNotch = false
     let idx = 0
     let tierEdge = flow === 'column_first'
       ? (xGrowDir === 1 ? usableMinX : usableMaxX)
       : (yGrowDir === 1 ? usableMinY : usableMaxY)
     let tiersUsed = 0
+    let emptyShifts = 0
 
-    for (let t = 0; t < targetTiers && idx < items.length; t++) {
+    while (tiersUsed < targetTiers && idx < items.length && emptyShifts < 24) {
       const remainingItems = items.length - idx
-      const remainingTiers = targetTiers - t
+      const remainingTiers = targetTiers - tiersUsed
       const maxInThisTier = balanced ? Math.ceil(remainingItems / remainingTiers) : remainingItems
 
       let primaryCursor = flow === 'column_first'
@@ -844,6 +974,9 @@ function computeMultiTierPacking(
       let tierMaxHaloPos = -Infinity
       let tierMinHaloPos = Infinity
       let placedInTier = 0
+
+      const blockingHitsInStrip: ObstacleHit[] = []
+      let hadNotchInStrip = false
 
       while (idx < items.length && placedInTier < maxInThisTier) {
         const it = items[idx]
@@ -871,8 +1004,8 @@ function computeMultiTierPacking(
           }
         }
 
-        // Try up to 24 obstacle / polygon notch skips along primary axis
-        for (let guard = 0; guard < 24; guard++) {
+        // Try up to 64 obstacle / polygon notch skips along primary axis
+        for (let guard = 0; guard < 64; guard++) {
           const llx = flow === 'column_first'
             ? (xGrowDir === 1 ? tierEdge : tierEdge - it.ow)
             : (xGrowDir === 1 ? candidatePrimary : candidatePrimary - it.ow)
@@ -880,7 +1013,7 @@ function computeMultiTierPacking(
             ? (yGrowDir === 1 ? candidatePrimary : candidatePrimary - it.oh)
             : (yGrowDir === 1 ? tierEdge : tierEdge - it.oh)
 
-          // Primary bound overflow -> move to next tier
+          // Primary or secondary outer die-bbox overflow -> end this strip
           if (flow === 'column_first') {
             if (yGrowDir === 1 && lly + it.oh > usableMaxY + 0.01) break
             if (yGrowDir === -1 && lly < usableMinY - 0.01) break
@@ -893,23 +1026,53 @@ function computeMultiTierPacking(
             if (yGrowDir === -1 && lly < usableMinY - 0.01) break
           }
 
-          const ob = findOverlappingObstacle(llx, lly, it)
-          if (ob) {
+          const hit = findOverlappingObstacle(llx, lly, it)
+          if (hit) {
+            blockingHitsInStrip.push(hit)
+            if (hit.ob.source === 'blockage') avoidedBlockageKeys.add(hit.ob.key)
+            else avoidedMacroKeys.add(hit.ob.key)
+
             if (flow === 'column_first') {
-              candidatePrimary = yGrowDir === 1
-                ? ob.y1 + Math.max(it.hb, 0.5)
-                : ob.y0 - Math.max(it.ht, 0.5)
+              const stepFallback = Math.max(10, Math.min(it.ow, it.oh) * 0.2)
+              if (yGrowDir === 1) {
+                const targetY = hit.ob.isPoly
+                  ? Math.min(hit.topWall, candidatePrimary + stepFallback)
+                  : hit.topWall
+                candidatePrimary = Math.max(candidatePrimary + 0.5, targetY)
+              } else {
+                const targetY = hit.ob.isPoly
+                  ? Math.max(hit.bottomWall, candidatePrimary - stepFallback)
+                  : hit.bottomWall
+                candidatePrimary = Math.min(candidatePrimary - 0.5, targetY)
+              }
             } else {
-              candidatePrimary = xGrowDir === 1
-                ? ob.x1 + Math.max(it.hl, 0.5)
-                : ob.x0 - Math.max(it.hr, 0.5)
+              const stepFallback = Math.max(10, Math.min(it.ow, it.oh) * 0.2)
+              if (xGrowDir === 1) {
+                const targetX = hit.ob.isPoly
+                  ? Math.min(hit.rightWall, candidatePrimary + stepFallback)
+                  : hit.rightWall
+                candidatePrimary = Math.max(candidatePrimary + 0.5, targetX)
+              } else {
+                const targetX = hit.ob.isPoly
+                  ? Math.max(hit.leftWall, candidatePrimary - stepFallback)
+                  : hit.leftWall
+                candidatePrimary = Math.min(candidatePrimary - 0.5, targetX)
+              }
             }
             continue
           }
 
           if (!isInsideDie(llx, lly, it.ow, it.oh)) {
-            const stepAmt = Math.max(10, Math.min(it.ow, it.oh) * 0.25)
-            candidatePrimary += (flow === 'column_first' ? yGrowDir : xGrowDir) * stepAmt
+            avoidedDieNotch = true
+            hadNotchInStrip = true
+            const stepFallback = Math.max(10, Math.min(it.ow, it.oh) * 0.25)
+            if (flow === 'column_first') {
+              const polyNext = nextDiePolyCoord(diePolyYs, candidatePrimary, yGrowDir, marginY)
+              candidatePrimary = polyNext !== null ? polyNext : (candidatePrimary + yGrowDir * stepFallback)
+            } else {
+              const polyNext = nextDiePolyCoord(diePolyXs, candidatePrimary, xGrowDir, marginX)
+              candidatePrimary = polyNext !== null ? polyNext : (candidatePrimary + xGrowDir * stepFallback)
+            }
             continue
           }
 
@@ -921,7 +1084,7 @@ function computeMultiTierPacking(
             oh: it.oh,
             orient: it.m.orient,
             halo_um: it.m.halo_um,
-            tierIndex: t,
+            tierIndex: tiersUsed,
           })
 
           if (flow === 'column_first') {
@@ -951,7 +1114,8 @@ function computeMultiTierPacking(
       }
 
       if (hasPlacedInTier) {
-        tiersUsed = t + 1
+        tiersUsed++
+        emptyShifts = 0
         // Advance secondary tier edge for next tier
         const nextRemaining = items.slice(idx)
         if (flow === 'column_first') {
@@ -972,8 +1136,41 @@ function computeMultiTierPacking(
           }
         }
       } else {
-        // Nothing fit in this tier; stop attempting further tiers
-        break
+        // Entire strip was blocked by obstacle(s) or die polygon notch: auto-shift tierEdge inward without burning a tier!
+        emptyShifts++
+        const nextIt = items[idx]
+        const secDir = flow === 'column_first' ? xGrowDir : yGrowDir
+        const candidates: number[] = []
+
+        for (const h of blockingHitsInStrip) {
+          const jump = flow === 'column_first'
+            ? (xGrowDir === 1 ? h.rightWall : h.leftWall)
+            : (yGrowDir === 1 ? h.topWall : h.bottomWall)
+          if (secDir === 1 ? jump > tierEdge + 0.5 : jump < tierEdge - 0.5) {
+            candidates.push(jump)
+          }
+        }
+        if (hadNotchInStrip && hasPolyDie) {
+          const polyJump = flow === 'column_first'
+            ? nextDiePolyCoord(diePolyXs, tierEdge, xGrowDir, marginX)
+            : nextDiePolyCoord(diePolyYs, tierEdge, yGrowDir, marginY)
+          if (polyJump !== null) candidates.push(polyJump)
+        }
+
+        if (candidates.length > 0) {
+          tierEdge = secDir === 1 ? Math.min(...candidates) : Math.max(...candidates)
+        } else {
+          const fallbackStep = Math.max(15, (flow === 'column_first' ? nextIt.ow : nextIt.oh) * 0.5)
+          tierEdge += secDir * fallbackStep
+        }
+
+        if (flow === 'column_first') {
+          if (xGrowDir === 1 && tierEdge + nextIt.ow > usableMaxX + 0.01) break
+          if (xGrowDir === -1 && tierEdge - nextIt.ow < usableMinX - 0.01) break
+        } else {
+          if (yGrowDir === 1 && tierEdge + nextIt.oh > usableMaxY + 0.01) break
+          if (yGrowDir === -1 && tierEdge - nextIt.oh < usableMinY - 0.01) break
+        }
       }
     }
 
@@ -982,6 +1179,9 @@ function computeMultiTierPacking(
       placedCount: placements.length,
       tiersUsed,
       allFit: placements.length === items.length,
+      avoidedMacroKeys,
+      avoidedBlockageKeys,
+      avoidedDieNotch,
     }
   }
 
@@ -1064,6 +1264,11 @@ function computeMultiTierPacking(
     fitsInDie: overflowCount === 0 && Boolean(chosen?.allFit),
     overflowCount,
     bbox,
+    avoidedObstacles: {
+      macros: chosen ? chosen.avoidedMacroKeys.size : 0,
+      blockages: chosen ? chosen.avoidedBlockageKeys.size : 0,
+      dieNotch: Boolean(chosen?.avoidedDieNotch),
+    },
   }
 }
 
@@ -3136,6 +3341,8 @@ export async function executeFloorplanActions(
             flow: action.flow,
             gapXUm,
             gapYUm,
+            obstacleGapXUm: action.obstacleGapUm ?? gapXUm,
+            obstacleGapYUm: action.obstacleGapUm ?? gapYUm,
             marginUm: action.marginUm ?? 10,
             explicitMargin: action.marginUm !== undefined,
             tiers,
@@ -3168,11 +3375,16 @@ export async function executeFloorplanActions(
           const tierNote = packRes.expandedFromPreferred
             ? `${packRes.preferredTiers}단 공간 부족 → ${packRes.tiersUsed}단 자동 확장`
             : `${packRes.tiersUsed}단`
+          const avoidedParts: string[] = []
+          if (packRes.avoidedObstacles.macros > 0) avoidedParts.push(`매크로 ${packRes.avoidedObstacles.macros}`)
+          if (packRes.avoidedObstacles.blockages > 0) avoidedParts.push(`블로키지 ${packRes.avoidedObstacles.blockages}`)
+          if (packRes.avoidedObstacles.dieNotch) avoidedParts.push('Die 노치')
+          const avoidedNote = avoidedParts.length ? ` · 장애물 회피(${avoidedParts.join('/')})` : ''
           const overflowNote = packRes.overflowCount > 0 ? ` · 주의: 최대 ${packRes.maxTiers}단 초과 ${packRes.overflowCount}개` : ''
           const lockedNote = matched.length > movable.length ? ` · 잠금 제외 ${matched.length - movable.length}개` : ''
           record(
             true,
-            `매크로 ${movable.length}개 ${corner} ${tierNote} 배치 (간격 ${gapLabel} · DRC 겹침 ${drc.overlapping.size} / 이탈 ${drc.outOfBounds.size})${overflowNote}${lockedNote}${fallbackKindNote}`,
+            `매크로 ${movable.length}개 ${corner} ${tierNote} 배치 (간격 ${gapLabel}${avoidedNote} · DRC 겹침 ${drc.overlapping.size} / 이탈 ${drc.outOfBounds.size})${overflowNote}${lockedNote}${fallbackKindNote}`,
           )
           break
         }

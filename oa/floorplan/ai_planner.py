@@ -230,7 +230,7 @@ FLOORPLAN_PLANNER_PROMPT = """당신은 Design Atlas Floorplan Review 뷰어를 
   - sandbox.move {targets?:[...], dx?, dy?, llx?, lly?}
   - sandbox.align {edge:"left"|"right"|"hcenter"|"top"|"bottom"|"vcenter", targets?:[...]}
   - sandbox.stack {axis:"x"|"y", gapUm?, targets?:[...]}
-  - sandbox.pack_grid {targets?:[패턴,...], kind?:"all"|"sram"|"non_sram", corner?:"bottom_left"|"top_left"|"bottom_right"|"top_right"|"left"|"right"|"top"|"bottom", flow?:"column_first"|"row_first", gapUm?:0..500, gapXUm?, gapYUm?, marginUm?:0..500, tiers?:1..12, maxTiers?:1..12, sortBy?:"width_desc"|"height_desc"|"area_desc"|"name", respectHalo?:bool}
+  - sandbox.pack_grid {targets?:[패턴,...], kind?:"all"|"sram"|"non_sram", corner?:"bottom_left"|"top_left"|"bottom_right"|"top_right"|"left"|"right"|"top"|"bottom", flow?:"column_first"|"row_first", gapUm?:0..500, gapXUm?, gapYUm?, obstacleGapUm?:0..500, marginUm?:0..500, tiers?:1..12, maxTiers?:1..12, sortBy?:"width_desc"|"height_desc"|"area_desc"|"name", respectHalo?:bool}
   - sandbox.orient {op:"flip_x"|"flip_y"|"rotate_90"|"set", orient?:"N"|"S"|"E"|"W"|"FN"|"FS"|"FE"|"FW", targets?:[...]}
   - sandbox.toggle_lock {locked?, targets?:[...]}, sandbox.reset {targets?:[...]}
 - 리뷰/체크리스트:
@@ -627,7 +627,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["corner"] = raw["corner"]
         if raw.get("flow") in ALLOWED_PACK_FLOWS:
             out["flow"] = raw["flow"]
-        for nk in ("gapUm", "gapXUm", "gapYUm", "marginUm"):
+        for nk in ("gapUm", "gapXUm", "gapYUm", "obstacleGapUm", "marginUm"):
             if _is_finite_num(raw.get(nk)):
                 out[nk] = max(0.0, min(500.0, float(raw[nk])))
         tiers_val: int | None = None

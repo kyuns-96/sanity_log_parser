@@ -201,6 +201,7 @@ export type FloorplanAction =
       gapUm?: number
       gapXUm?: number
       gapYUm?: number
+      obstacleGapUm?: number
       marginUm?: number
       tiers?: number
       maxTiers?: number
@@ -1241,6 +1242,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const gapUm = asFiniteNumber(raw.gapUm)
       const gapXUm = asFiniteNumber(raw.gapXUm)
       const gapYUm = asFiniteNumber(raw.gapYUm)
+      const obstacleGapUm = asFiniteNumber(raw.obstacleGapUm)
       const marginUm = asFiniteNumber(raw.marginUm)
       const tiers = asFiniteNumber(raw.tiers)
       const maxTiers = asFiniteNumber(raw.maxTiers)
@@ -1263,6 +1265,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(gapUm !== undefined ? { gapUm: Math.max(0, Math.min(2000, gapUm)) } : {}),
           ...(gapXUm !== undefined ? { gapXUm: Math.max(0, Math.min(2000, gapXUm)) } : {}),
           ...(gapYUm !== undefined ? { gapYUm: Math.max(0, Math.min(2000, gapYUm)) } : {}),
+          ...(obstacleGapUm !== undefined ? { obstacleGapUm: Math.max(0, Math.min(2000, obstacleGapUm)) } : {}),
           ...(marginUm !== undefined ? { marginUm: Math.max(0, Math.min(2000, marginUm)) } : {}),
           ...(clampedTiers !== undefined ? { tiers: clampedTiers } : {}),
           ...(clampedMaxTiers !== undefined ? { maxTiers: clampedMaxTiers } : {}),
