@@ -1,6 +1,7 @@
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from './ctsPack'
 import type { RoutingPackSummary } from './routingPack'
+import type { CellNamePackSummary } from './cellNamePack'
 import { normalizeDensityMapMode, type DensityMapMode } from './densityMap'
 import { compareStageKeys, type DesignStep, getStageSpec, normalizeDesignStep } from './designSteps'
 import {
@@ -696,6 +697,7 @@ export interface StepKpiSummary {
   density_mean_pct?: number
   density_hotspot_bins?: number
   has_cell_pack?: boolean
+  has_cell_name_pack?: boolean
   has_cts_pack?: boolean
   has_routing_pack?: boolean
   cell_pack_cell_count?: number
@@ -720,6 +722,7 @@ export interface SiblingStepSummary {
   overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
   open_action_pins: number
   has_cell_pack: boolean
+  has_cell_name_pack?: boolean
   has_cts_pack: boolean
   has_routing_pack?: boolean
   linked_area_upload_id?: string | null
@@ -754,6 +757,7 @@ export interface FloorplanVersionSummary {
   stats: Record<string, number>
   step_kpi?: StepKpiSummary | null
   has_cell_pack?: boolean
+  has_cell_name_pack?: boolean
   has_cts_pack?: boolean
   has_routing_pack?: boolean
   overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
@@ -807,16 +811,21 @@ export interface CellPackSummary {
   index_artifact_id: string
   parts: CellPackPartSummary[]
   cell_count: number
+  ff_count?: number
+  lat_count?: number
   total_bytes: number
   hier_depth: number
 }
+
+export type { CellNamePackSummary }
 
 export interface FloorplanVersionDetail {
   fp_version: FloorplanVersionSummary
   scene: FloorplanScene | null
   compare_scene: FloorplanScene | null
-  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null }) | null
+  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cell_name_pack?: CellNamePackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null }) | null
   cell_pack?: CellPackSummary | null
+  cell_name_pack?: CellNamePackSummary | null
   cts_pack?: CtsPackSummary | null
   routing_pack?: RoutingPackSummary | null
   sibling_steps?: SiblingStepSummary[]
@@ -2032,9 +2041,29 @@ export async function floorplanRequest<T>(
           ...det.cell_pack,
           format_version: toNum(det.cell_pack.format_version, 1),
           cell_count: toNum(det.cell_pack.cell_count, 0),
+          ff_count: toNum(det.cell_pack.ff_count, 0),
+          lat_count: toNum(det.cell_pack.lat_count, 0),
           total_bytes: toNum(det.cell_pack.total_bytes, 0),
           hier_depth: toNum(det.cell_pack.hier_depth, 2),
           parts: (det.cell_pack.parts || []).map(p => ({
+            ...p,
+            part_no: toNum(p.part_no, 0),
+            byte_length: toNum(p.byte_length, 0),
+          })),
+        }
+      }
+      if (det.cell_name_pack) {
+        det.cell_name_pack = {
+          ...det.cell_name_pack,
+          format_version: toNum(det.cell_name_pack.format_version, 1),
+          cell_count: toNum(det.cell_name_pack.cell_count, 0),
+          ff_count: toNum(det.cell_name_pack.ff_count, 0),
+          lat_count: toNum(det.cell_name_pack.lat_count, 0),
+          std_count: toNum(det.cell_name_pack.std_count, 0),
+          parent_count: toNum(det.cell_name_pack.parent_count, 0),
+          block_count: toNum(det.cell_name_pack.block_count, 0),
+          total_bytes: toNum(det.cell_name_pack.total_bytes, 0),
+          parts: (det.cell_name_pack.parts || []).map(p => ({
             ...p,
             part_no: toNum(p.part_no, 0),
             byte_length: toNum(p.byte_length, 0),
@@ -2679,13 +2708,27 @@ export async function floorplanRequest<T>(
       compare_fp_version: compareFpVer,
       cell_pack: isTop ? null : {
         pack_id: `demo-${blkName}-${fpVer}`,
-        format_version: 1,
+        format_version: 2,
         design_stage: step,
         index_artifact_id: `demo-idx-${blkName}-${fpVer}`,
         parts: [{ part_no: 0, artifact_id: `demo-part0-${blkName}-${fpVer}`, byte_length: 0 }],
         cell_count: scene.stats.std_cell_count || 0,
         total_bytes: 0,
         hier_depth: 2,
+      },
+      cell_name_pack: isTop ? null : {
+        pack_id: `demo-names-${blkName}-${fpVer}`,
+        format_version: 1,
+        design_stage: step,
+        index_artifact_id: `demo-names-idx-${blkName}-${fpVer}`,
+        parts: [{ part_no: 0, artifact_id: `demo-names-part0-${blkName}-${fpVer}`, byte_length: 0 }],
+        cell_count: scene.stats.std_cell_count || 0,
+        ff_count: Math.round((scene.stats.std_cell_count || 0) * 0.16),
+        lat_count: Math.round((scene.stats.std_cell_count || 0) * 0.035),
+        std_count: Math.round((scene.stats.std_cell_count || 0) * 0.805),
+        parent_count: 16,
+        block_count: 1,
+        total_bytes: 0,
       },
       cts_pack: matched.has_cts_pack ? {
         pack_id: `demo-cts-${blkName}-${fpVer}`,

@@ -5358,6 +5358,18 @@ body.fp-tab-dragging * {
   background: rgba(37, 99, 235, 0.12);
   color: #1d4ed8;
 }
+.fp-pt-res-chip.is-cell_ff {
+  background: rgba(37, 99, 235, 0.15);
+  color: #1d4ed8;
+}
+.fp-pt-res-chip.is-cell_lat {
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+}
+.fp-pt-res-chip.is-cell_std {
+  background: rgba(13, 148, 136, 0.14);
+  color: #0f766e;
+}
 .fp-pt-res-chip.is-macro {
   background: rgba(13, 148, 136, 0.12);
   color: #0f766e;
@@ -5368,10 +5380,16 @@ body.fp-tab-dragging * {
 }
 :root[data-theme='dark'] .fp-pt-res-chip.is-port,
 :root[data-theme='dark'] .fp-pt-res-chip.is-macro_pin,
-:root[data-theme='dark'] .fp-pt-res-chip.is-report_coord {
+:root[data-theme='dark'] .fp-pt-res-chip.is-report_coord,
+:root[data-theme='dark'] .fp-pt-res-chip.is-cell_ff {
   background: rgba(96, 165, 250, 0.2);
   color: #93c5fd;
 }
+:root[data-theme='dark'] .fp-pt-res-chip.is-cell_lat {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+}
+:root[data-theme='dark'] .fp-pt-res-chip.is-cell_std,
 :root[data-theme='dark'] .fp-pt-res-chip.is-macro {
   background: rgba(45, 212, 191, 0.18);
   color: #5eead4;
@@ -6256,4 +6274,205 @@ body.fp-tab-dragging * {
   border-top: 1px solid var(--line-soft);
   font-size: 10px;
   color: var(--text-muted);
+}
+
+/* ── Std-cell Kind Filter (FF / LAT / 일반) & On-demand Cell Name Search ── */
+.fp-cell-kind-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.fp-cell-kind-chip {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--surface-recessed);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.fp-cell-kind-chip b {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+}
+.fp-cell-kind-chip:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.fp-cell-kind-chip.is-active {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+.fp-cell-kind-chip.is-lat.is-active {
+  background: rgba(217, 119, 6, 0.14);
+  border-color: #d97706;
+  color: #b45309;
+}
+.fp-cell-kind-chip.is-std.is-active {
+  background: rgba(13, 148, 136, 0.13);
+  border-color: #0d9488;
+  color: #0f766e;
+}
+:root[data-theme='dark'] .fp-cell-kind-chip.is-active {
+  background: rgba(96, 165, 250, 0.2);
+  border-color: #60a5fa;
+  color: #93c5fd;
+}
+:root[data-theme='dark'] .fp-cell-kind-chip.is-lat.is-active {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: #f59e0b;
+  color: #fcd34d;
+}
+:root[data-theme='dark'] .fp-cell-kind-chip.is-std.is-active {
+  background: rgba(45, 212, 191, 0.18);
+  border-color: #2dd4bf;
+  color: #5eead4;
+}
+
+.fp-cell-kind-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  height: 17px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.fp-cell-kind-tag.is-ff {
+  background: rgba(37, 99, 235, 0.14);
+  color: #1d4ed8;
+}
+.fp-cell-kind-tag.is-lat {
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+}
+.fp-cell-kind-tag.is-std {
+  background: rgba(13, 148, 136, 0.13);
+  color: #0f766e;
+}
+:root[data-theme='dark'] .fp-cell-kind-tag.is-ff {
+  background: rgba(96, 165, 250, 0.22);
+  color: #93c5fd;
+}
+:root[data-theme='dark'] .fp-cell-kind-tag.is-lat {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fcd34d;
+}
+:root[data-theme='dark'] .fp-cell-kind-tag.is-std {
+  background: rgba(45, 212, 191, 0.2);
+  color: #5eead4;
+}
+
+.fp-cell-search-row {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+.fp-selected-cell-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-recessed);
+  min-width: 0;
+}
+.fp-selected-cell-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.fp-selected-cell-close {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.fp-selected-cell-close:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+.fp-selected-cell-name {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.fp-cell-pin-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 6;
+  overflow: visible;
+}
+.fp-cell-pin-marker {
+  --pin-accent: #0f766e;
+  filter: drop-shadow(0 2px 5px rgb(15 23 42 / 26%));
+}
+.fp-cell-pin-marker.is-ff { --pin-accent: #1d4ed8; }
+.fp-cell-pin-marker.is-lat { --pin-accent: #b45309; }
+.fp-cell-pin-marker.is-std { --pin-accent: #0f766e; }
+:root[data-theme='dark'] .fp-cell-pin-marker.is-ff { --pin-accent: #60a5fa; }
+:root[data-theme='dark'] .fp-cell-pin-marker.is-lat { --pin-accent: #fbbf24; }
+:root[data-theme='dark'] .fp-cell-pin-marker.is-std { --pin-accent: #2dd4bf; }
+.fp-cell-pin-halo {
+  fill: var(--pin-accent);
+  fill-opacity: 0.16;
+  stroke: var(--surface, var(--fp-die));
+  stroke-width: 3.5;
+}
+.fp-cell-pin-ring {
+  fill: none;
+  stroke: var(--pin-accent);
+  stroke-width: 2.2;
+}
+.fp-cell-pin-cross {
+  stroke: var(--pin-accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.fp-cell-pin-dot {
+  fill: var(--pin-accent);
+  stroke: var(--surface, var(--fp-die));
+  stroke-width: 1.4;
+}
+.fp-cell-pin-pill {
+  fill: var(--surface, var(--fp-die));
+  stroke: var(--pin-accent);
+  stroke-width: 1.6;
+}
+.fp-cell-pin-lbl {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  fill: var(--pin-accent);
 }

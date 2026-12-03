@@ -424,6 +424,7 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
                 "stats": p.get("stats") or {},
                 "step_kpi": p.get("step_kpi"),
                 "has_cell_pack": bool(p.get("cell_pack")),
+                "has_cell_name_pack": bool(p.get("cell_name_pack")),
                 "has_cts_pack": bool(p.get("cts_pack")),
                 "has_routing_pack": bool(p.get("routing_pack")),
                 "overall_verdict": rev.get("overall_verdict") or "PENDING",
@@ -568,6 +569,7 @@ def get_version_detail(
                 "stats": cp.get("stats") or {},
                 "step_kpi": cp.get("step_kpi"),
                 "cell_pack": cp.get("cell_pack"),
+                "cell_name_pack": cp.get("cell_name_pack"),
                 "cts_pack": cp.get("cts_pack"),
                 "routing_pack": cp.get("routing_pack"),
                 "overall_verdict": cmp_rev.get("overall_verdict") or "PENDING",
@@ -689,6 +691,7 @@ def get_version_detail(
                     "overall_verdict": srev.get("overall_verdict") or "PENDING",
                     "open_action_pins": sum(1 for pin in spins if pin.get("severity") == "ACTION" and not pin.get("resolved")),
                     "has_cell_pack": bool(sp.get("cell_pack")),
+                    "has_cell_name_pack": bool(sp.get("cell_name_pack")),
                     "has_cts_pack": bool(sp.get("cts_pack")),
                     "has_routing_pack": bool(sp.get("routing_pack")),
                     "linked_area_upload_id": sp.get("linked_area_upload_id"),
@@ -750,6 +753,7 @@ def get_version_detail(
             "compare_scene": compare_scene,
             "compare_fp_version": compare_fp_version,
             "cell_pack": p.get("cell_pack"),
+            "cell_name_pack": p.get("cell_name_pack"),
             "cts_pack": p.get("cts_pack"),
             "routing_pack": p.get("routing_pack"),
             "sibling_steps": sibling_steps,
@@ -771,19 +775,44 @@ def get_version_detail(
         }
 
 
-def read_artifact_binary(service: Any, artifact_id: UUID, *, thumbnail: bool = False) -> dict[str, Any]:
+def read_artifact_binary(
+    service: Any,
+    artifact_id: UUID,
+    *,
+    thumbnail: bool = False,
+    byte_offset: int | None = None,
+    byte_length: int | None = None,
+) -> dict[str, Any]:
     schema = service.db.raw.settings.db_schema
     tbl = sql.Identifier(schema, "di_design_artifact")
+    want_slice = (not thumbnail) and (byte_offset is not None or byte_length is not None)
+    if want_slice:
+        if byte_offset is None or byte_offset < 0 or byte_length is None or byte_length <= 0:
+            raise DomainError("Invalid byte slice offset/length.", code="invalid_range", status_code=416)
     with service.db.connect() as conn:
         row = None
+        from_table = False
         if _artifact_table_exists(conn, schema):
-            row = conn.execute(
-                sql.SQL(
-                    "SELECT area_project_id, mime_type, sha256, artifact_bytes, thumbnail_bytes "
-                    "FROM {} WHERE id=%s AND state='active'"
-                ).format(tbl),
-                (artifact_id,),
-            ).fetchone()
+            if want_slice:
+                # `artifact_bytes` uses STORAGE EXTERNAL: PG `substring()` reads ONLY the requested slice from TOAST.
+                row = conn.execute(
+                    sql.SQL(
+                        "SELECT area_project_id, mime_type, sha256, octet_length(artifact_bytes) AS total_length, "
+                        "substring(artifact_bytes FROM %s FOR %s) AS artifact_bytes "
+                        "FROM {} WHERE id=%s AND state='active'"
+                    ).format(tbl),
+                    (byte_offset + 1, byte_length, artifact_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    sql.SQL(
+                        "SELECT area_project_id, mime_type, sha256, octet_length(artifact_bytes) AS total_length, "
+                        "artifact_bytes, thumbnail_bytes "
+                        "FROM {} WHERE id=%s AND state='active'"
+                    ).format(tbl),
+                    (artifact_id,),
+                ).fetchone()
+            from_table = row is not None
         if not row:
             # [TEMP_ARTIFACT_FALLBACK]
             t_row = temp_get_artifact(conn, schema, artifact_id, include_bytes=True)
@@ -794,9 +823,44 @@ def read_artifact_binary(service: Any, artifact_id: UUID, *, thumbnail: bool = F
         if row["area_project_id"]:
             proj = service.db.record(conn, row["area_project_id"], kind="project")
             service.authorize(conn, proj, write=False)
-        if thumbnail and row["thumbnail_bytes"]:
-            return {"bytes": bytes(row["thumbnail_bytes"]), "mime_type": "image/png", "etag": bytes(row["sha256"]).hex() + "-thumb"}
-        return {"bytes": bytes(row["artifact_bytes"]), "mime_type": row["mime_type"], "etag": bytes(row["sha256"]).hex()}
+        sha_hex = bytes(row["sha256"]).hex()
+        if thumbnail and row.get("thumbnail_bytes"):
+            raw_thumb = bytes(row["thumbnail_bytes"])
+            return {
+                "bytes": raw_thumb,
+                "mime_type": "image/png",
+                "etag": sha_hex + "-thumb",
+                "total_length": len(raw_thumb),
+            }
+        if want_slice:
+            assert byte_offset is not None and byte_length is not None
+            if from_table:
+                total_len = int(row["total_length"] or 0)
+                if byte_offset >= total_len:
+                    raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
+                slice_bytes = bytes(row["artifact_bytes"])
+            else:
+                full_bytes = bytes(row["artifact_bytes"])
+                total_len = len(full_bytes)
+                if byte_offset >= total_len:
+                    raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
+                slice_bytes = full_bytes[byte_offset : byte_offset + byte_length]
+            end_inclusive = byte_offset + len(slice_bytes) - 1
+            return {
+                "bytes": slice_bytes,
+                "mime_type": row["mime_type"],
+                "etag": f"{sha_hex}-r{byte_offset}-{end_inclusive}",
+                "total_length": total_len,
+                "start": byte_offset,
+                "end": end_inclusive,
+            }
+        full_bytes = bytes(row["artifact_bytes"])
+        return {
+            "bytes": full_bytes,
+            "mime_type": row["mime_type"],
+            "etag": sha_hex,
+            "total_length": len(full_bytes),
+        }
 
 
 def save_checklist_template(service: Any, project_id: UUID, body: SaveChecklistTemplateInput, actor: str) -> dict[str, Any]:

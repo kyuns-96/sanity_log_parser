@@ -30,6 +30,12 @@ import { DataChainStepWorkbench } from './DataChainStepWorkbench'
 import type { ChecklistCopiedFrom } from './checklistReuse'
 import type { ModuleLayer } from './moduleContours'
 import type { CellPackStore, CellTreeNode } from './cellPack'
+import type {
+  CellNameKind,
+  CellNamePackStore,
+  CellNameSearchResult,
+  ResolvedCellNameEntry,
+} from './cellNamePack'
 import { DENSITY_MAP_META, hasVtHeatmapData, type DensityMapMode } from './densityMap'
 import {
   CTS_DEPTH_PALETTE,
@@ -49,6 +55,11 @@ interface FloorplanInspectorProps {
   scene: FloorplanScene | null
   cellPackStore?: CellPackStore | null
   cellPackLoading?: boolean
+  cellNamePackStore?: CellNamePackStore | null
+  cellKindFilter?: 'all' | CellNameKind
+  onCellKindFilterChange?: (next: 'all' | CellNameKind) => void
+  highlightedCell?: ResolvedCellNameEntry | null
+  onFocusCell?: (cell: ResolvedCellNameEntry | null) => void
   ctsPackStore?: CtsPackStore | null
   ctsPackLoading?: boolean
   ctsView?: CtsViewState
@@ -230,6 +241,11 @@ export function FloorplanInspector({
   scene,
   cellPackStore = null,
   cellPackLoading = false,
+  cellNamePackStore = null,
+  cellKindFilter = 'all',
+  onCellKindFilterChange,
+  highlightedCell = null,
+  onFocusCell,
   ctsPackStore = null,
   ctsPackLoading = false,
   ctsView,
@@ -324,6 +340,57 @@ export function FloorplanInspector({
   const [macroQuery, setMacroQuery] = useState('')
   const [treeQuery, setTreeQuery] = useState('')
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => new Set())
+  const [cellNameQuery, setCellNameQuery] = useState('')
+  const [cellSearchBusy, setCellSearchBusy] = useState(false)
+  const [cellSearchResult, setCellSearchResult] = useState<CellNameSearchResult | null>(null)
+  const [cellSearchNonce, setCellSearchNonce] = useState(0)
+
+  useEffect(() => {
+    if (!cellNamePackStore) {
+      setCellSearchResult(null)
+      setCellSearchBusy(false)
+      return
+    }
+    const q = cellNameQuery.trim()
+    if (!q && cellKindFilter === 'all') {
+      setCellSearchResult(null)
+      setCellSearchBusy(false)
+      return
+    }
+    if (!q && cellKindFilter !== 'all' && !selectedModule) {
+      setCellSearchResult(null)
+      setCellSearchBusy(false)
+      return
+    }
+    const ctrl = new AbortController()
+    const timer = window.setTimeout(() => {
+      setCellSearchBusy(true)
+      void cellNamePackStore
+        .searchCells(
+          q,
+          {
+            kindFilter: cellKindFilter,
+            scopePrefix: !q && selectedModule ? selectedModule : undefined,
+            limit: 60,
+            maxBlocks: 16,
+          },
+          ctrl.signal,
+        )
+        .then(res => {
+          if (!ctrl.signal.aborted) setCellSearchResult(res)
+        })
+        .catch(() => {
+          if (!ctrl.signal.aborted) setCellSearchResult(null)
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setCellSearchBusy(false)
+        })
+    }, 180)
+    return () => {
+      window.clearTimeout(timer)
+      ctrl.abort()
+    }
+  }, [cellNamePackStore, cellNameQuery, cellKindFilter, selectedModule, cellSearchNonce])
   const [editingTpl, setEditingTpl] = useState(false)
   const [newItemTitle, setNewItemTitle] = useState('')
   const [newItemDesc, setNewItemDesc] = useState('')
@@ -866,6 +933,49 @@ export function FloorplanInspector({
               </div>
               {cellPackStore ? (
                 <>
+                  {(cellPackStore.hasCellKinds || cellNamePackStore) && onCellKindFilterChange && (() => {
+                    const totals = cellNamePackStore?.index.totals
+                    const totalCnt = totals?.cell_count ?? cellPackStore.index.totals.cell_count
+                    const ffCnt = totals?.ff_count ?? (cellPackStore.index.totals.ff_count ?? 0)
+                    const latCnt = totals?.lat_count ?? (cellPackStore.index.totals.lat_count ?? 0)
+                    const stdCnt = totals?.std_count ?? Math.max(0, totalCnt - ffCnt - latCnt)
+                    return (
+                      <div className="fp-cell-kind-bar" role="group" aria-label="Cell 종류 필터">
+                        <button
+                          type="button"
+                          className={`fp-cell-kind-chip${cellKindFilter === 'all' ? ' is-active' : ''}`}
+                          aria-pressed={cellKindFilter === 'all'}
+                          onClick={() => onCellKindFilterChange('all')}
+                        >
+                          전체 <b>{totalCnt.toLocaleString()}</b>
+                        </button>
+                        <button
+                          type="button"
+                          className={`fp-cell-kind-chip is-ff${cellKindFilter === 'ff' ? ' is-active' : ''}`}
+                          aria-pressed={cellKindFilter === 'ff'}
+                          onClick={() => onCellKindFilterChange('ff')}
+                        >
+                          FF <b>{ffCnt.toLocaleString()}</b>
+                        </button>
+                        <button
+                          type="button"
+                          className={`fp-cell-kind-chip is-lat${cellKindFilter === 'lat' ? ' is-active' : ''}`}
+                          aria-pressed={cellKindFilter === 'lat'}
+                          onClick={() => onCellKindFilterChange('lat')}
+                        >
+                          LAT <b>{latCnt.toLocaleString()}</b>
+                        </button>
+                        <button
+                          type="button"
+                          className={`fp-cell-kind-chip is-std${cellKindFilter === 'std' ? ' is-active' : ''}`}
+                          aria-pressed={cellKindFilter === 'std'}
+                          onClick={() => onCellKindFilterChange('std')}
+                        >
+                          일반 <b>{stdCnt.toLocaleString()}</b>
+                        </button>
+                      </div>
+                    )
+                  })()}
                   <input
                     type="search"
                     className="fp-macro-search"
@@ -965,6 +1075,104 @@ export function FloorplanInspector({
                   })}
                   {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
                 </div>
+              )}
+            </section>
+          )}
+
+          {!isTop && cellNamePackStore && (
+            <section className="fp-card">
+              <div className="fp-card-head">
+                <h4>
+                  <Search size={13} aria-hidden="true" /> 개별 Cell 이름 검색
+                  <span className="fp-mod-count">{cellNamePackStore.index.totals.cell_count.toLocaleString()}</span>
+                </h4>
+                {highlightedCell && onFocusCell && (
+                  <button type="button" className="fp-link-btn" onClick={() => onFocusCell(null)}>선택 해제</button>
+                )}
+              </div>
+
+              {highlightedCell && (
+                <div className="fp-selected-cell-card">
+                  <div className="fp-selected-cell-head">
+                    <span className={`fp-cell-kind-tag is-${highlightedCell.kind}`}>
+                      {highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : '일반'}
+                    </span>
+                    <code className="fp-coord-val">({highlightedCell.x}, {highlightedCell.y}) µm</code>
+                    {onFocusCell && (
+                      <button
+                        type="button"
+                        className="fp-selected-cell-close"
+                        aria-label="선택된 Cell 닫기"
+                        onClick={() => onFocusCell(null)}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="fp-selected-cell-name" title={highlightedCell.fullPath}>
+                    {highlightedCell.fullPath}
+                  </div>
+                </div>
+              )}
+
+              <div className="fp-cell-search-row">
+                <input
+                  type="search"
+                  className="fp-macro-search"
+                  placeholder="셀 이름 또는 계층 경로 (예: u_alu/u_pipe/data_q_reg)…"
+                  value={cellNameQuery}
+                  onChange={e => setCellNameQuery(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') setCellSearchNonce(n => n + 1)
+                  }}
+                />
+              </div>
+
+              {cellSearchBusy ? (
+                <div className="fp-inline-loading" role="status">
+                  <LoaderCircle size={13} className="spin" aria-hidden="true" />
+                  <span>브라우저에서 Cell 이름 블록을 조회하는 중…</span>
+                </div>
+              ) : cellSearchResult ? (
+                <>
+                  <div className="fp-compact-list">
+                    {cellSearchResult.items.map(cell => {
+                      const active = highlightedCell?.fullPath === cell.fullPath
+                      return (
+                        <button
+                          key={cell.fullPath}
+                          type="button"
+                          className={`fp-list-row fp-macro-list-row${active ? ' is-selected' : ''}`}
+                          onClick={() => onFocusCell?.(cell)}
+                          title={`${cell.fullPath}\n${cell.kind.toUpperCase()} · (${cell.x}, ${cell.y}) µm`}
+                        >
+                          <span className="fp-macro-row-top">
+                            <span className={`fp-cell-kind-tag is-${cell.kind}`}>
+                              {cell.kind === 'ff' ? 'FF' : cell.kind === 'lat' ? 'LAT' : '일반'}
+                            </span>
+                            <HierPathText path={cell.fullPath} />
+                          </span>
+                          <span className="fp-macro-row-sub">
+                            <small className="fp-macro-row-master">{cell.parentPath || '(top)'}</small>
+                            <code className="fp-coord-val">({cell.x}, {cell.y})</code>
+                          </span>
+                        </button>
+                      )
+                    })}
+                    {!cellSearchResult.items.length && (
+                      <small className="text-muted">일치하는 Cell이 없습니다.</small>
+                    )}
+                  </div>
+                  {cellSearchResult.truncated && (
+                    <small className="fp-muted-note">
+                      블록 {cellSearchResult.scannedBlocks}/{cellSearchResult.totalBlocks} 범위 조회됨 — 계층 접두사(<code>u_blk/...</code>)를 함께 입력하면 정확하게 찾습니다.
+                    </small>
+                  )}
+                </>
+              ) : (
+                <small className="fp-muted-note">
+                  셀 이름이나 계층 경로를 입력하면 브라우저가 필요한 블록만 온디맨드로 조회합니다. 도면을 확대해 셀을 클릭해도 이름과 FF/LAT 구분을 확인할 수 있습니다.
+                </small>
               )}
             </section>
           )}

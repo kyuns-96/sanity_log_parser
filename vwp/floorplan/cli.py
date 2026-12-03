@@ -38,7 +38,9 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import sys
+import time
 from typing import Any
 import zlib
 
@@ -53,9 +55,13 @@ from common.design_steps import (
 from common.floorplan import (
     ARTIFACT_TYPE_INDEX,
     ARTIFACT_TYPE_PART,
+    BuiltCellNamePack,
     BuiltCellPack,
     BuiltCtsPack,
     BuiltRoutingPack,
+    CELL_NAME_ARTIFACT_TYPE_INDEX,
+    CELL_NAME_ARTIFACT_TYPE_PART,
+    CELL_NAME_PACK_FORMAT_VERSION,
     CELL_PACK_FORMAT_VERSION,
     CTS_ARTIFACT_TYPE_INDEX,
     CTS_ARTIFACT_TYPE_PART,
@@ -69,18 +75,21 @@ from common.floorplan import (
     ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
     apply_bist_map_to_scene,
+    decode_cell_name_index_artifact,
     decode_cts_index_artifact,
     decode_index_artifact,
     decode_routing_index_artifact,
     extract_and_build_cts_pack,
     extract_and_build_routing_pack,
+    pack_cell_name_frame,
     pack_cts_frame,
     pack_frame,
     pack_routing_frame,
-    parse_def_with_cell_pack,
+    parse_def_with_packs,
     parse_lef_macros,
     reject_raw_def_or_lef,
     render_scene_svg,
+    unpack_cell_name_frame,
     unpack_cts_frame,
     unpack_frame,
     unpack_routing_frame,
@@ -158,16 +167,44 @@ def _write_pack_dir(target_dir: Path, ext: str, index_bytes: bytes, parts: list[
 
 
 def _cell_pack_summary(pack_dir: Path, pack: BuiltCellPack) -> dict[str, Any]:
+    total_bytes = len(pack.index_bytes) + sum(len(pb) for _, pb, _ in pack.parts)
+    cc = pack.index.totals.cell_count
     return {
         "dir": str(pack_dir),
         "pack_id": pack.index.pack_id,
+        "format_version": pack.index.format_version,
         "design_stage": pack.index.design_stage,
         "part_count": len(pack.parts),
         "index_bytes": len(pack.index_bytes),
-        "total_bytes": len(pack.index_bytes) + sum(len(pb) for _, pb, _ in pack.parts),
-        "cell_count": pack.index.totals.cell_count,
+        "total_bytes": total_bytes,
+        "bytes_per_cell": round(total_bytes / cc, 2) if cc > 0 else 0.0,
+        "cell_count": cc,
+        "ff_count": pack.index.totals.ff_count,
+        "lat_count": pack.index.totals.lat_count,
         "node_count": len(pack.index.nodes),
         "chunk_count": len(pack.index.chunks),
+    }
+
+
+def _cell_name_pack_summary(pack_dir: Path, pack: BuiltCellNamePack) -> dict[str, Any]:
+    total_bytes = pack.total_bytes
+    cc = pack.index.totals.cell_count
+    return {
+        "dir": str(pack_dir),
+        "pack_id": pack.index.pack_id,
+        "format_version": pack.index.format_version,
+        "design_stage": pack.index.design_stage,
+        "part_count": len(pack.parts),
+        "block_count": pack.index.totals.block_count,
+        "parent_count": pack.index.totals.parent_count,
+        "index_bytes": len(pack.index_bytes),
+        "total_bytes": total_bytes,
+        "bytes_per_cell": round(total_bytes / cc, 2) if cc > 0 else 0.0,
+        "cell_count": cc,
+        "ff_count": pack.index.totals.ff_count,
+        "lat_count": pack.index.totals.lat_count,
+        "std_count": pack.index.totals.std_count,
+        "uncompressed_bytes": pack.index.totals.uncompressed_bytes,
     }
 
 
@@ -238,6 +275,33 @@ def _load_cell_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None
     return BuiltCellPack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
 
 
+def _load_cell_name_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCellNamePack:
+    idx_path = pack_dir / "index.fpname"
+    if not idx_path.is_file():
+        raise ValueError(f"Cell name pack index not found: {idx_path}")
+    idx_bytes = idx_path.read_bytes()
+    reject_raw_def_or_lef(idx_bytes, idx_path.name)
+    idx_sha = sha256(idx_bytes).hexdigest()
+    if expected_index_sha and idx_sha != expected_index_sha:
+        raise ValueError(f"Cell name pack index SHA-256 mismatch: {idx_path}")
+    index = decode_cell_name_index_artifact(idx_bytes)
+    parts: list[tuple[int, bytes, str]] = []
+    for pref in index.parts:
+        p_path = pack_dir / f"part_{pref.part_no:04d}.fpname"
+        if not p_path.is_file():
+            raise ValueError(f"Cell name pack part {pref.part_no} not found: {p_path}")
+        pbytes = p_path.read_bytes()
+        reject_raw_def_or_lef(pbytes, p_path.name)
+        _, atype, _ = unpack_cell_name_frame(pbytes)
+        if atype != CELL_NAME_ARTIFACT_TYPE_PART:
+            raise ValueError(f"Cell name pack part {pref.part_no} has invalid frame type: {p_path}")
+        psha = sha256(pbytes).hexdigest()
+        if len(pbytes) != pref.byte_length or psha != pref.sha256:
+            raise ValueError(f"Cell name pack part {pref.part_no} checksum/size mismatch: {p_path}")
+        parts.append((pref.part_no, pbytes, psha))
+    return BuiltCellNamePack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
+
+
 def _load_cts_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCtsPack:
     idx_path = pack_dir / "index.fpcts"
     if not idx_path.is_file():
@@ -297,8 +361,22 @@ def _align_cell_pack_identity(pack: BuiltCellPack, *, fp_ver: str, design_stage:
         return pack
     new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
     idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    idx_frame = pack_frame(ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6))
+    idx_frame = pack_frame(ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6), format_version=new_index.format_version)
     return BuiltCellPack(
+        index=new_index,
+        index_bytes=idx_frame,
+        index_sha256=sha256(idx_frame).hexdigest(),
+        parts=pack.parts,
+    )
+
+
+def _align_cell_name_pack_identity(pack: BuiltCellNamePack, *, fp_ver: str, design_stage: str | None) -> BuiltCellNamePack:
+    if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
+        return pack
+    new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
+    idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    idx_frame = pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6))
+    return BuiltCellNamePack(
         index=new_index,
         index_bytes=idx_frame,
         index_sha256=sha256(idx_frame).hexdigest(),
@@ -338,6 +416,7 @@ def _load_bundle_dir(
     bundle_dir: Path,
     *,
     want_cell_pack: bool,
+    want_cell_name_pack: bool,
     want_cts_pack: bool,
     want_routing_pack: bool,
 ) -> tuple[
@@ -345,6 +424,7 @@ def _load_bundle_dir(
     bytes | None,
     dict[str, Any] | None,
     BuiltCellPack | None,
+    BuiltCellNamePack | None,
     BuiltCtsPack | None,
     BuiltRoutingPack | None,
     list[tuple[str, str, str, str, bytes]],
@@ -357,6 +437,7 @@ def _load_bundle_dir(
     svg_bytes: bytes | None = None
     scene_dict: dict[str, Any] | None = None
     cell_pack: BuiltCellPack | None = None
+    cell_name_pack: BuiltCellNamePack | None = None
     cts_pack: BuiltCtsPack | None = None
     routing_pack: BuiltRoutingPack | None = None
     attachments: list[tuple[str, str, str, str, bytes]] = []
@@ -399,6 +480,12 @@ def _load_bundle_dir(
                 _safe_bundle_path(bundle_dir, cp_meta["dir"]),
                 expected_index_sha=cp_meta.get("index_sha256"),
             )
+        cnp_meta = manifest.get("cell_name_pack")
+        if want_cell_name_pack and isinstance(cnp_meta, dict) and isinstance(cnp_meta.get("dir"), str):
+            cell_name_pack = _load_cell_name_pack_dir(
+                _safe_bundle_path(bundle_dir, cnp_meta["dir"]),
+                expected_index_sha=cnp_meta.get("index_sha256"),
+            )
         cts_meta = manifest.get("cts_pack")
         if want_cts_pack and isinstance(cts_meta, dict) and isinstance(cts_meta.get("dir"), str):
             cts_pack = _load_cts_pack_dir(
@@ -430,7 +517,7 @@ def _load_bundle_dir(
                     str(att.get("original_filename") or att_p.name),
                     att_bytes,
                 ))
-        return identity, svg_bytes, scene_dict, cell_pack, cts_pack, routing_pack, attachments
+        return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, cts_pack, routing_pack, attachments
 
     # No manifest.json: auto-detect raw `--dry-run-*` artifacts directly in `bundle_dir` or standard subdirs
     svg_p = bundle_dir / "overview.svg"
@@ -447,6 +534,11 @@ def _load_bundle_dir(
             cell_pack = _load_cell_pack_dir(bundle_dir)
         elif (bundle_dir / "cell_pack" / "index.fpcell").is_file():
             cell_pack = _load_cell_pack_dir(bundle_dir / "cell_pack")
+    if want_cell_name_pack:
+        if (bundle_dir / "index.fpname").is_file():
+            cell_name_pack = _load_cell_name_pack_dir(bundle_dir)
+        elif (bundle_dir / "cell_name_pack" / "index.fpname").is_file():
+            cell_name_pack = _load_cell_name_pack_dir(bundle_dir / "cell_name_pack")
     if want_cts_pack:
         if (bundle_dir / "index.fpcts").is_file():
             cts_pack = _load_cts_pack_dir(bundle_dir)
@@ -458,7 +550,7 @@ def _load_bundle_dir(
         elif (bundle_dir / "routing_pack" / "index.fprtg").is_file():
             routing_pack = _load_routing_pack_dir(bundle_dir / "routing_pack")
 
-    return identity, svg_bytes, scene_dict, cell_pack, cts_pack, routing_pack, attachments
+    return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, cts_pack, routing_pack, attachments
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -508,17 +600,23 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Upload pre-built anonymized bundle or --dry-run-* directory to VWP-bridge without DEF/LEF parsing (for login nodes)")
     p.add_argument("--upload-cell-pack", dest="upload_cell_pack", type=Path,
                    help="Upload pre-built cell pack directory (index.fpcell + part_*.fpcell) without DEF/LEF parsing")
+    p.add_argument("--upload-cell-name-pack", dest="upload_cell_name_pack", type=Path,
+                   help="Upload pre-built cell name pack directory (index.fpname + part_*.fpname) without DEF/LEF parsing")
     p.add_argument("--upload-cts-pack", dest="upload_cts_pack", type=Path,
                    help="Upload pre-built CTS pack directory (index.fpcts + part_*.fpcts) without DEF/LEF parsing")
     p.add_argument("--upload-routing-pack", dest="upload_routing_pack", type=Path,
                    help="Upload pre-built routing pack directory (index.fprtg + part_*.fprtg) without DEF/LEF parsing")
     p.add_argument("--dry-run-svg", dest="dry_run_svg", type=Path, help="Write extracted SVG locally and exit without HTTP upload")
     p.add_argument("--cell-pack", dest="cell_pack", action=argparse.BooleanOptionalAction, default=True,
-                   help="Extract and upload anonymized std-cell placement pack (default: enabled)")
+                   help="Extract and upload std-cell placement pack (default: enabled)")
+    p.add_argument("--cell-name-pack", dest="cell_name_pack", action=argparse.BooleanOptionalAction, default=True,
+                   help="Extract and upload std-cell name/coord/FF-LAT-STD lookup pack (default: enabled)")
     p.add_argument("--cell-hier-depth", dest="cell_hier_depth", type=int, default=2,
                    help=f"Std-cell hierarchy node depth for cell pack (1..{MAX_HIER_DEPTH}, default: 2)")
     p.add_argument("--dry-run-cell-pack", dest="dry_run_cell_pack", type=Path,
                    help="Write extracted cell pack index/parts locally into DIR and exit without HTTP upload")
+    p.add_argument("--dry-run-cell-name-pack", dest="dry_run_cell_name_pack", type=Path,
+                   help="Write extracted cell name pack index/parts locally into DIR and exit without HTTP upload")
     p.add_argument("--cts-pack", dest="cts_pack", action=argparse.BooleanOptionalAction, default=True,
                    help="Extract and upload anonymized CTS clock tree pack (default: enabled when CTS data/USE CLOCK exists)")
     p.add_argument("--cts-dump", dest="cts_dump", type=Path,
@@ -660,12 +758,17 @@ def _resolve_or_register_remote_version(client: httpx.Client, base: str, args: a
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     is_upload_mode = bool(
-        args.upload_dir or args.upload_cell_pack or args.upload_cts_pack or args.upload_routing_pack
+        args.upload_dir
+        or args.upload_cell_pack
+        or args.upload_cell_name_pack
+        or args.upload_cts_pack
+        or args.upload_routing_pack
     )
     is_dry_run = bool(
         args.dry_run_dir
         or args.dry_run_svg
         or args.dry_run_cell_pack
+        or args.dry_run_cell_name_pack
         or args.dry_run_cts_pack
         or args.dry_run_routing_pack
     )
@@ -684,7 +787,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"--routing-grid must be between {MIN_ROUTING_GRID_SIZE} and {MAX_ROUTING_GRID_SIZE}.", file=sys.stderr)
         return 2
 
-    if (args.dry_run_svg or args.dry_run_cell_pack or args.dry_run_cts_pack or args.dry_run_routing_pack) and not args.def_path:
+    if (
+        args.dry_run_svg
+        or args.dry_run_cell_pack
+        or args.dry_run_cell_name_pack
+        or args.dry_run_cts_pack
+        or args.dry_run_routing_pack
+    ) and not args.def_path:
         print("--dry-run-svg / --dry-run-*-pack options require --def.", file=sys.stderr)
         return 2
     if not is_dry_run and not args.url:
@@ -694,6 +803,7 @@ def main(argv: list[str] | None = None) -> int:
     scene_dict: dict[str, Any] | None = None
     svg_bytes: bytes | None = None
     built_cell_pack: BuiltCellPack | None = None
+    built_cell_name_pack: BuiltCellNamePack | None = None
     built_cts_pack: BuiltCtsPack | None = None
     built_routing_pack: BuiltRoutingPack | None = None
     attachments_to_upload: list[tuple[str, str, str, str, bytes]] = []
@@ -707,18 +817,22 @@ def main(argv: list[str] | None = None) -> int:
                     svg_bytes,
                     scene_dict,
                     built_cell_pack,
+                    built_cell_name_pack,
                     built_cts_pack,
                     built_routing_pack,
                     bundle_atts,
                 ) = _load_bundle_dir(
                     args.upload_dir,
                     want_cell_pack=bool(args.cell_pack and not args.upload_cell_pack),
+                    want_cell_name_pack=bool(args.cell_name_pack and not args.upload_cell_name_pack),
                     want_cts_pack=bool(args.cts_pack and not args.upload_cts_pack),
                     want_routing_pack=bool(args.routing_pack and not args.upload_routing_pack),
                 )
                 attachments_to_upload.extend(bundle_atts)
             if args.upload_cell_pack:
                 built_cell_pack = _load_cell_pack_dir(args.upload_cell_pack)
+            if args.upload_cell_name_pack:
+                built_cell_name_pack = _load_cell_name_pack_dir(args.upload_cell_name_pack)
             if args.upload_cts_pack:
                 built_cts_pack = _load_cts_pack_dir(args.upload_cts_pack)
             if args.upload_routing_pack:
@@ -732,6 +846,7 @@ def main(argv: list[str] | None = None) -> int:
         if (
             svg_bytes is None
             and built_cell_pack is None
+            and built_cell_name_pack is None
             and built_cts_pack is None
             and built_routing_pack is None
             and not attachments_to_upload
@@ -806,12 +921,15 @@ def main(argv: list[str] | None = None) -> int:
                 scene_dict["eco_num"] = eco_num_s
         if built_cell_pack is not None:
             built_cell_pack = _align_cell_pack_identity(built_cell_pack, fp_ver=version_label_tag, design_stage=stage_key)
+        if built_cell_name_pack is not None:
+            built_cell_name_pack = _align_cell_name_pack_identity(built_cell_name_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_cts_pack is not None:
             built_cts_pack = _align_cts_pack_identity(built_cts_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_routing_pack is not None:
             built_routing_pack = _align_routing_pack_identity(built_routing_pack, fp_ver=version_label_tag, design_stage=stage_key)
 
     prelim_stats: dict[str, Any] = {}
+    bench_metrics: dict[str, Any] = {}
     if not is_upload_mode and args.extra_images:
         try:
             for spec in args.extra_images:
@@ -873,7 +991,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.bist_map:
             bist_map.update(_load_bist_map_file(args.bist_map))
         want_cell_pack = bool(args.cell_pack or args.dry_run_cell_pack)
-        prelim, built_cell_pack = parse_def_with_cell_pack(
+        want_cell_name_pack = bool(args.cell_name_pack or args.dry_run_cell_name_pack)
+        t_parse0 = time.perf_counter()
+        prelim, built_cell_pack, built_cell_name_pack = parse_def_with_packs(
             args.def_path,
             lef_macros,
             fp_ver=version_label_tag,
@@ -889,9 +1009,21 @@ def main(argv: list[str] | None = None) -> int:
             cell_classifier=cell_classifier,
             workers=args.workers,
             include_cell_pack=want_cell_pack,
+            include_cell_name_pack=want_cell_name_pack,
             cell_hier_depth=args.cell_hier_depth,
             auto_detect_bist=args.auto_bist,
         )
+        t_parse_sec = round(time.perf_counter() - t_parse0, 3)
+        rss_self_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        rss_child_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        # Linux ru_maxrss is KiB; macOS is bytes
+        rss_div = 1024.0 * 1024.0 if sys.platform == "darwin" else 1024.0
+        bench_metrics = {
+            "def_file_bytes": args.def_path.stat().st_size,
+            "def_parse_and_packs_sec": t_parse_sec,
+            "peak_rss_self_mib": round(rss_self_kb / rss_div, 1),
+            "peak_rss_child_mib": round(rss_child_kb / rss_div, 1),
+        }
         if args.use_corporate_bist:
             sram_list = [
                 {"inst_path": m.inst_name, "master": m.master, "bbox_um": list(m.bbox())}
@@ -962,6 +1094,7 @@ def main(argv: list[str] | None = None) -> int:
             "stage": stage_key,
             "fp_ver": version_label_tag,
             "stats": prelim_stats,
+            **({"benchmark": bench_metrics} if bench_metrics else {}),
         }
         if args.dry_run_dir:
             bundle_dir: Path = args.dry_run_dir
@@ -994,6 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
                 "safe_file_stem": safe_file_stem,
                 "master": None,
                 "cell_pack": None,
+                "cell_name_pack": None,
                 "cts_pack": None,
                 "routing_pack": None,
                 "attachments": [],
@@ -1025,6 +1159,17 @@ def main(argv: list[str] | None = None) -> int:
                     "index_sha256": built_cell_pack.index_sha256,
                 }
                 dry_summary["cell_pack"] = _cell_pack_summary(cp_dir, built_cell_pack)
+            if built_cell_name_pack is not None:
+                cnp_dir = bundle_dir / "cell_name_pack"
+                _write_pack_dir(cnp_dir, "fpname", built_cell_name_pack.index_bytes, built_cell_name_pack.parts)
+                manifest["cell_name_pack"] = {
+                    "dir": "cell_name_pack",
+                    "pack_id": built_cell_name_pack.index.pack_id,
+                    "part_count": len(built_cell_name_pack.parts),
+                    "index": "index.fpname",
+                    "index_sha256": built_cell_name_pack.index_sha256,
+                }
+                dry_summary["cell_name_pack"] = _cell_name_pack_summary(cnp_dir, built_cell_name_pack)
             if built_cts_pack is not None:
                 cts_dir = bundle_dir / "cts_pack"
                 _write_pack_dir(cts_dir, "fpcts", built_cts_pack.index_bytes, built_cts_pack.parts)
@@ -1079,6 +1224,13 @@ def main(argv: list[str] | None = None) -> int:
                 dry_summary["cell_pack"] = _cell_pack_summary(args.dry_run_cell_pack, built_cell_pack)
             else:
                 dry_summary["cell_pack"] = None
+        if args.dry_run_cell_name_pack:
+            args.dry_run_cell_name_pack.mkdir(parents=True, exist_ok=True)
+            if built_cell_name_pack is not None:
+                _write_pack_dir(args.dry_run_cell_name_pack, "fpname", built_cell_name_pack.index_bytes, built_cell_name_pack.parts)
+                dry_summary["cell_name_pack"] = _cell_name_pack_summary(args.dry_run_cell_name_pack, built_cell_name_pack)
+            else:
+                dry_summary["cell_name_pack"] = None
         if args.dry_run_cts_pack:
             args.dry_run_cts_pack.mkdir(parents=True, exist_ok=True)
             if built_cts_pack is not None:
@@ -1133,7 +1285,7 @@ def main(argv: list[str] | None = None) -> int:
                 **common_identity,
                 "pack_id": pack_id,
                 "part_count": part_count,
-                "format_version": CELL_PACK_FORMAT_VERSION,
+                "format_version": built_cell_pack.index.format_version,
             }
             for part_no, part_bytes, part_sha in built_cell_pack.parts:
                 p_meta = {
@@ -1160,6 +1312,46 @@ def main(argv: list[str] | None = None) -> int:
                 f"{base}/api/area-power/floorplans/cell-pack",
                 data={"metadata": dumps(idx_meta)},
                 files={"file": (f"{safe_file_stem}_index.fpcell", built_cell_pack.index_bytes, "application/octet-stream")},
+            )
+            if iresp.status_code not in (200, 201):
+                print(iresp.text, file=sys.stderr)
+                return 1
+            print(iresp.text)
+
+        if built_cell_name_pack is not None:
+            cnp_part_count = len(built_cell_name_pack.parts)
+            cnp_pack_id = built_cell_name_pack.index.pack_id
+            common_cnp = {
+                **common_identity,
+                "pack_id": cnp_pack_id,
+                "part_count": cnp_part_count,
+                "format_version": CELL_NAME_PACK_FORMAT_VERSION,
+            }
+            for part_no, part_bytes, part_sha in built_cell_name_pack.parts:
+                p_meta = {
+                    **common_cnp,
+                    "artifact_type": "part",
+                    "part_no": part_no,
+                    "sha256": part_sha,
+                }
+                presp = client.post(
+                    f"{base}/api/area-power/floorplans/cell-name-pack",
+                    data={"metadata": dumps(p_meta)},
+                    files={"file": (f"{safe_file_stem}_names_part_{part_no:04d}.fpname", part_bytes, "application/octet-stream")},
+                )
+                if presp.status_code not in (200, 201):
+                    print(presp.text, file=sys.stderr)
+                    return 1
+            idx_meta = {
+                **common_cnp,
+                "artifact_type": "index",
+                "part_no": None,
+                "sha256": built_cell_name_pack.index_sha256,
+            }
+            iresp = client.post(
+                f"{base}/api/area-power/floorplans/cell-name-pack",
+                data={"metadata": dumps(idx_meta)},
+                files={"file": (f"{safe_file_stem}_names_index.fpname", built_cell_name_pack.index_bytes, "application/octet-stream")},
             )
             if iresp.status_code not in (200, 201):
                 print(iresp.text, file=sys.stderr)

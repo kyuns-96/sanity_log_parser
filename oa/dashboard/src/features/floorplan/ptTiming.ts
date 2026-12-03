@@ -19,6 +19,7 @@ import {
   type FloorplanScene,
 } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
+import type { ResolvedCellNameEntry } from './cellNamePack'
 import type { CtsPackStore } from './ctsPack'
 
 export type PtSlackStatus = 'VIOLATED' | 'MET' | 'UNKNOWN'
@@ -61,6 +62,9 @@ export interface PtParseResult {
 
 export type PtResolutionKind =
   | 'report_coord'
+  | 'cell_ff'
+  | 'cell_lat'
+  | 'cell_std'
   | 'port'
   | 'macro_pin'
   | 'macro'
@@ -119,6 +123,9 @@ const UNKNOWN_PALETTE = ['#4f46e5', '#7c3aed', '#0891b2', '#2563eb', '#db2777', 
 
 export const PT_RESOLUTION_LABEL: Record<PtResolutionKind, string> = {
   report_coord: 'PT 좌표',
+  cell_ff: 'FF',
+  cell_lat: 'LAT',
+  cell_std: 'Cell',
   port: 'IO Port',
   macro_pin: 'Macro Pin',
   macro: 'Macro',
@@ -702,6 +709,7 @@ interface ResolverContext {
   macroUniqueLeaf: Map<string, { macro: EffectiveMacroBox; cx: number; cy: number; bbox: [number, number, number, number] } | null>
   cellPackStore: CellPackStore | null
   cellPathLower: Map<string, string>
+  exactCellHits: Map<string, ResolvedCellNameEntry> | null
   moduleRegionExact: Map<string, { path: string; cx: number; cy: number; bbox: [number, number, number, number] }>
   moduleRegionLower: Map<string, { path: string; cx: number; cy: number; bbox: [number, number, number, number] }>
 }
@@ -711,6 +719,7 @@ function buildResolverContext(
   effectiveMacros: EffectiveMacroBox[],
   cellPackStore: CellPackStore | null,
   ctsPackStore: CtsPackStore | null,
+  exactCellHits: Map<string, ResolvedCellNameEntry> | null = null,
 ): ResolverContext {
   const pinExact = new Map<string, { name: string; x: number; y: number }>()
   const pinLower = new Map<string, { name: string; x: number; y: number }>()
@@ -806,9 +815,45 @@ function buildResolverContext(
     macroUniqueLeaf,
     cellPackStore,
     cellPathLower,
+    exactCellHits,
     moduleRegionExact,
     moduleRegionLower,
   }
+}
+
+/**
+ * Extract all unique candidate cell instance paths (direct, pin-stripped, and cross-hierarchy suffix-stripped)
+ * needed to resolve `paths` in a single parallel batch against `CellNamePackStore`.
+ */
+export function extractPtLookupCandidates(paths: PtTimingPath[]): string[] {
+  const out = new Set<string>()
+  const addPoint = (raw: string) => {
+    const norm = normalizeIdentifier(raw)
+    if (!norm) return
+    out.add(norm)
+    const segs = norm.split('/').filter(Boolean)
+    // Strip trailing pin name (e.g. `u_a/u_b/reg_q_0_/CK` -> `u_a/u_b/reg_q_0_`)
+    if (segs.length >= 2) {
+      out.add(segs.slice(0, -1).join('/'))
+    }
+    // Cross-hierarchy strip (up to 3 leading segments for TOP report pasted into Sub-block)
+    const maxStrip = Math.min(3, segs.length - 1)
+    for (let drop = 1; drop <= maxStrip; drop++) {
+      const sub = segs.slice(drop)
+      out.add(sub.join('/'))
+      if (sub.length >= 2) {
+        out.add(sub.slice(0, -1).join('/'))
+      }
+    }
+  }
+  for (const p of paths) {
+    if (p.startpoint) addPoint(p.startpoint)
+    if (p.endpoint) addPoint(p.endpoint)
+    for (const st of p.stages) {
+      if (!st.isPort && st.point) addPoint(st.point)
+    }
+  }
+  return Array.from(out)
 }
 
 function validateReportCoord(coord: [number, number] | null, ctx: ResolverContext): [number, number] | null {
@@ -901,6 +946,45 @@ function tryResolveCandidate(candidate: string, ctx: ResolverContext, allowPort:
         hierPath: null,
         macroInst: mHit.macro.inst_name,
         pinName: null,
+      }
+    }
+  }
+
+  // 3.5) Exact std-cell instance match from `CellNamePackStore` (direct cell name or `inst/pin`)
+  if (ctx.exactCellHits && ctx.exactCellHits.size > 0) {
+    const directCell = ctx.exactCellHits.get(candidate)
+    if (directCell) {
+      const kind: PtResolutionKind =
+        directCell.kind === 'ff' ? 'cell_ff' : directCell.kind === 'lat' ? 'cell_lat' : 'cell_std'
+      return {
+        rawName: candidate,
+        kind,
+        x: directCell.x,
+        y: directCell.y,
+        bbox: null,
+        matchedLabel: directCell.fullPath,
+        hierPath: directCell.parentPath || null,
+        macroInst: null,
+        pinName: null,
+      }
+    }
+    if (segs.length >= 2) {
+      const instOnly = segs.slice(0, -1).join('/')
+      const pinHit = ctx.exactCellHits.get(instOnly)
+      if (pinHit) {
+        const kind: PtResolutionKind =
+          pinHit.kind === 'ff' ? 'cell_ff' : pinHit.kind === 'lat' ? 'cell_lat' : 'cell_std'
+        return {
+          rawName: candidate,
+          kind,
+          x: pinHit.x,
+          y: pinHit.y,
+          bbox: null,
+          matchedLabel: pinHit.fullPath,
+          hierPath: pinHit.parentPath || null,
+          macroInst: null,
+          pinName: segs[segs.length - 1] || null,
+        }
       }
     }
   }
@@ -1030,7 +1114,10 @@ function resolvePointName(
 }
 
 const PRECISION_RANK: Record<PtResolutionKind, number> = {
-  report_coord: 6,
+  report_coord: 7,
+  cell_ff: 6,
+  cell_lat: 6,
+  cell_std: 6,
   port: 5,
   macro_pin: 5,
   macro: 4,
@@ -1051,9 +1138,10 @@ export function resolvePtTimingPaths(
   effectiveMacros: EffectiveMacroBox[],
   cellPackStore: CellPackStore | null,
   ctsPackStore: CtsPackStore | null,
+  exactCellHits: Map<string, ResolvedCellNameEntry> | null = null,
 ): ResolvedPtTimingPath[] {
   if (!paths.length) return []
-  const ctx = buildResolverContext(scene, effectiveMacros, cellPackStore, ctsPackStore)
+  const ctx = buildResolverContext(scene, effectiveMacros, cellPackStore, ctsPackStore, exactCellHits)
 
   let violIdx = 0
   let metIdx = 0
@@ -1225,8 +1313,9 @@ export function buildSamplePrimeTimeReport(
   ${sp1}/CK (DFFRPQ_X2)                                   0.000      0.382 r
   ${sp1}/Q (DFFRPQ_X2)                                    0.114      0.496 f
   ${h1}/u_mux/U42/Y (MUX2_X4)                             0.078      0.574 f
-  ${h2}/u_arb/U108/ZN (NAND2_X2)                          0.095      0.669 r
-  ${h2}/u_arb/U109/Y (BUF_X8)                             0.118      0.787 r
+  ${h1}/u_lat/hold_lat_3_/Q (DLH_X2)                      0.062      0.636 r
+  ${h2}/u_arb/U108/ZN (NAND2_X2)                          0.075      0.711 r
+  ${h2}/u_arb/U109/Y (BUF_X8)                             0.076      0.787 r
   ${ep1}/D[7] (${m1Master})                               0.000      0.787 r
   data arrival time                                                  0.787
 

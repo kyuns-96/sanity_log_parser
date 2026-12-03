@@ -11,10 +11,12 @@ import {
 } from '@/components/ui/dialog'
 import type { EffectiveMacroBox, FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
+import type { CellNamePackStore, ResolvedCellNameEntry } from './cellNamePack'
 import type { CtsPackStore } from './ctsPack'
 import {
   PT_RESOLUTION_LABEL,
   buildSamplePrimeTimeReport,
+  extractPtLookupCandidates,
   formatPtTime,
   parsePrimeTimeTimingReport,
   resolvePtTimingPaths,
@@ -28,6 +30,7 @@ interface PtTimingImportDialogProps {
   scene: FloorplanScene
   effectiveMacros: EffectiveMacroBox[]
   cellPackStore: CellPackStore | null
+  cellNamePackStore?: CellNamePackStore | null
   ctsPackStore: CtsPackStore | null
   existingPathCount: number
   onApplyPaths: (paths: PtTimingPath[], mode: 'replace' | 'append') => void
@@ -54,6 +57,7 @@ export function PtTimingImportDialog({
   scene,
   effectiveMacros,
   cellPackStore,
+  cellNamePackStore = null,
   ctsPackStore,
   existingPathCount,
   onApplyPaths,
@@ -61,6 +65,7 @@ export function PtTimingImportDialog({
   const [rawText, setRawText] = useState('')
   const [importMode, setImportMode] = useState<'replace' | 'append'>('replace')
   const [fileError, setFileError] = useState('')
+  const [exactCellHits, setExactCellHits] = useState<Map<string, ResolvedCellNameEntry> | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -75,9 +80,28 @@ export function PtTimingImportDialog({
   }, [open, existingPathCount])
 
   const parsed = useMemo(() => parsePrimeTimeTimingReport(rawText), [rawText])
+
+  useEffect(() => {
+    if (!open || !cellNamePackStore || !parsed.paths.length) {
+      setExactCellHits(null)
+      return
+    }
+    const ctrl = new AbortController()
+    const candidates = extractPtLookupCandidates(parsed.paths)
+    void cellNamePackStore
+      .lookupExactBatch(candidates, ctrl.signal)
+      .then(hits => {
+        if (!ctrl.signal.aborted) setExactCellHits(hits)
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setExactCellHits(null)
+      })
+    return () => ctrl.abort()
+  }, [open, cellNamePackStore, parsed.paths])
+
   const resolvedPreview = useMemo(
-    () => resolvePtTimingPaths(parsed.paths, scene, effectiveMacros, cellPackStore, ctsPackStore),
-    [parsed.paths, scene, effectiveMacros, cellPackStore, ctsPackStore],
+    () => resolvePtTimingPaths(parsed.paths, scene, effectiveMacros, cellPackStore, ctsPackStore, exactCellHits),
+    [parsed.paths, scene, effectiveMacros, cellPackStore, ctsPackStore, exactCellHits],
   )
 
   const summary = useMemo(() => {

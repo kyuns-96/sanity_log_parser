@@ -33,6 +33,9 @@ from common.design_steps import (
 from common.floorplan import (
     ARTIFACT_TYPE_INDEX,
     ARTIFACT_TYPE_PART,
+    CELL_NAME_ARTIFACT_TYPE_INDEX,
+    CELL_NAME_ARTIFACT_TYPE_PART,
+    CELL_NAME_PACK_FORMAT_VERSION,
     CELL_PACK_FORMAT_VERSION,
     CTS_ARTIFACT_TYPE_INDEX,
     CTS_ARTIFACT_TYPE_PART,
@@ -41,21 +44,25 @@ from common.floorplan import (
     ROUTING_ARTIFACT_TYPE_INDEX,
     ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
+    decode_cell_name_index_artifact,
     decode_cts_index_artifact,
     decode_index_artifact,
     decode_routing_index_artifact,
     reject_raw_def_or_lef,
     render_scene_png,
+    unpack_cell_name_frame,
     unpack_cts_frame,
-    unpack_frame,
+    unpack_frame_ex,
     unpack_routing_frame,
 )
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
     should_write_temp_fallback,
+    temp_archive_previous_cell_name_packs,
     temp_archive_previous_cell_packs,
     temp_archive_previous_cts_packs,
     temp_archive_previous_routing_packs,
     temp_insert_artifact,
+    temp_list_cell_name_pack_parts,
     temp_list_cell_pack_parts,
     temp_list_cts_pack_parts,
     temp_list_routing_pack_parts,
@@ -150,11 +157,25 @@ class FloorplanCellPackInput(_VersionScopeBase):
     part_no: int | None = Field(default=None, ge=0, le=65_535)
     part_count: int = Field(ge=0, le=65_535)
     sha256: str = Field(pattern="^[0-9a-f]{64}$")
-    format_version: Literal[1] = CELL_PACK_FORMAT_VERSION
+    format_version: Literal[1, 2] = CELL_PACK_FORMAT_VERSION
 
 
 def is_cell_pack_enabled() -> bool:
     raw = os.environ.get("FLOORPLAN_CELL_PACK", "1").strip().lower()
+    return raw not in ("0", "false", "off", "no", "disabled")
+
+
+class FloorplanCellNamePackInput(_VersionScopeBase):
+    pack_id: str = Field(min_length=1, max_length=80)
+    artifact_type: Literal["part", "index"]
+    part_no: int | None = Field(default=None, ge=0, le=65_535)
+    part_count: int = Field(ge=0, le=65_535)
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    format_version: Literal[1] = CELL_NAME_PACK_FORMAT_VERSION
+
+
+def is_cell_name_pack_enabled() -> bool:
+    raw = os.environ.get("FLOORPLAN_CELL_NAME_PACK", "1").strip().lower()
     return raw not in ("0", "false", "off", "no", "disabled")
 
 
@@ -524,7 +545,9 @@ def ingest_floorplan(
         )
         existing_fp = existing_dedupe(db, conn, "fp_version", fp_key, lock=True)
         existing_cp = (existing_fp["payload"] or {}).get("cell_pack") if (existing_fp and art["deduplicated"]) else None
+        existing_cnp = (existing_fp["payload"] or {}).get("cell_name_pack") if (existing_fp and art["deduplicated"]) else None
         existing_cts = (existing_fp["payload"] or {}).get("cts_pack") if (existing_fp and art["deduplicated"]) else None
+        existing_rtg = (existing_fp["payload"] or {}).get("routing_pack") if (existing_fp and art["deduplicated"]) else None
         step_kpi = compute_scene_step_kpi(scene_payload, cell_pack=existing_cp, cts_pack=existing_cts)
         rec_payload = {
             "fp_ver": fp_ver_tag,
@@ -557,7 +580,9 @@ def ingest_floorplan(
             "stats": body.scene.stats,
             "bist_summary": [b.model_dump(mode="python") for b in body.scene.bist_summary],
             "cell_pack": existing_cp,
+            "cell_name_pack": existing_cnp,
             "cts_pack": existing_cts,
+            "routing_pack": existing_rtg,
             "step_kpi": step_kpi,
         }
         if existing_fp is not None:
@@ -690,7 +715,9 @@ def ingest_floorplan_cell_pack(
         raise DomainError("Floorplan cell pack ingestion is disabled.", code="cell_pack_disabled", status_code=503)
 
     reject_raw_def_or_lef(raw_bytes, filename)
-    frame_type, _ = unpack_frame(raw_bytes)
+    frame_ver, frame_type, _ = unpack_frame_ex(raw_bytes)
+    if frame_ver != body.format_version:
+        raise DomainError("Cell pack binary format_version does not match metadata.", code="invalid_cell_pack", status_code=422)
     expected_frame_type = ARTIFACT_TYPE_PART if body.artifact_type == "part" else ARTIFACT_TYPE_INDEX
     if frame_type != expected_frame_type:
         raise DomainError("Cell pack binary artifact_type does not match metadata.", code="invalid_cell_pack", status_code=422)
@@ -889,6 +916,8 @@ def ingest_floorplan_cell_pack(
                 for pref in parsed_index.parts
             ],
             "cell_count": parsed_index.totals.cell_count,
+            "ff_count": parsed_index.totals.ff_count,
+            "lat_count": parsed_index.totals.lat_count,
             "total_bytes": len(raw_bytes) + sum(pref.byte_length for pref in parsed_index.parts),
             "hier_depth": parsed_index.hier_depth,
         }
@@ -920,6 +949,257 @@ def ingest_floorplan_cell_pack(
             "artifact_type": "index",
             "activated": True,
             "cell_pack": cell_pack_summary,
+        }
+
+
+def ingest_floorplan_cell_name_pack(
+    db: Any,
+    settings: Any,
+    raw_bytes: bytes,
+    filename: str,
+    body: FloorplanCellNamePackInput,
+    actor: str,
+) -> dict[str, Any]:
+    """Validate and persist one `DAFPNAME` v1 part or index artifact, activating atomically on index arrival."""
+    if not is_cell_name_pack_enabled():
+        raise DomainError("Floorplan cell name pack ingestion is disabled.", code="cell_name_pack_disabled", status_code=503)
+
+    reject_raw_def_or_lef(raw_bytes, filename)
+    _, frame_type, _ = unpack_cell_name_frame(raw_bytes)
+    expected_frame_type = CELL_NAME_ARTIFACT_TYPE_PART if body.artifact_type == "part" else CELL_NAME_ARTIFACT_TYPE_INDEX
+    if frame_type != expected_frame_type:
+        raise DomainError("Cell name pack binary artifact_type does not match metadata.", code="invalid_cell_name_pack", status_code=422)
+
+    actual_sha = sha256(raw_bytes).hexdigest()
+    if actual_sha != body.sha256:
+        raise DomainError("Cell name pack SHA-256 checksum mismatch.", code="sha256_mismatch", status_code=422)
+
+    scope = resolve_floorplan_scope(
+        db,
+        project=body.project,
+        block=body.block,
+        version=body.version,
+        net_ver=body.net_ver,
+        revision=body.revision,
+        layout=body.layout,
+        eco_num=body.eco_num,
+        source_namespace=body.source_namespace,
+    )
+    stage = scope["stage"]
+    stage_db = stage or ""
+    fp_ver_tag = format_catalog_fp_ver(
+        net_ver=scope["net_ver"],
+        revision=scope["revision"],
+        layout=scope["layout"],
+        eco_num=scope["eco_num"],
+    )
+
+    parsed_index = None
+    if body.artifact_type == "part":
+        if body.part_no is None or body.part_no >= body.part_count:
+            raise DomainError("Valid part_no (< part_count) is required for cell name pack part uploads.", code="invalid_metadata", status_code=422)
+        view_name = f"cell_name_pack:{body.pack_id}:part:{body.part_no:04d}"
+    else:
+        parsed_index = decode_cell_name_index_artifact(raw_bytes)
+        if parsed_index.pack_id != body.pack_id:
+            raise DomainError("Cell name pack index pack_id does not match metadata.", code="invalid_cell_name_pack", status_code=422)
+        if parsed_index.fp_ver != fp_ver_tag:
+            raise DomainError("Cell name pack index version label does not match resolved catalog version.", code="invalid_cell_name_pack", status_code=422)
+        if (parsed_index.design_stage or "") != stage_db:
+            raise DomainError("Cell name pack index design_stage does not match resolved eco_num stage.", code="invalid_cell_name_pack", status_code=422)
+        if len(parsed_index.parts) != body.part_count:
+            raise DomainError("Cell name pack index part count does not match metadata.", code="invalid_cell_name_pack", status_code=422)
+        view_name = f"cell_name_pack:{body.pack_id}:index"
+
+    fp_key = _version_record_dedupe_key(scope["area_project_id"], scope["area_block_id"], scope["area_version_id"])
+    version_tag = scope["native_version_id"]
+    art_meta = {
+        "fp_ver": fp_ver_tag,
+        "design_stage": stage,
+        "pack_id": body.pack_id,
+        "artifact_type": body.artifact_type,
+        "part_no": body.part_no,
+        "part_count": body.part_count,
+        "format_version": body.format_version,
+        "sha256": actual_sha,
+    }
+
+    with db.connect() as conn:
+        advisory_lock(conn, fp_key)
+        existing_fp = existing_dedupe(db, conn, "fp_version", fp_key, lock=True)
+        if existing_fp is None:
+            raise DomainError(
+                "Master scene for this catalog version must be uploaded before cell name pack artifacts.",
+                code="fp_version_not_found",
+                status_code=409,
+            )
+
+        schema = settings.db_schema
+        tbl_exists_row = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
+        table_exists = bool(tbl_exists_row and tbl_exists_row["ok"])
+        use_temp = should_write_temp_fallback(table_exists)  # [TEMP_ARTIFACT_FALLBACK]
+
+        part_by_no: dict[int, dict[str, Any]] = {}
+        if parsed_index is not None:
+            if not use_temp:
+                tbl = sql.Identifier(schema, "di_design_artifact")
+                prows = conn.execute(
+                    sql.SQL(
+                        "SELECT id, sha256, byte_length, metadata FROM {} "
+                        "WHERE project_id=%s AND block_id=%s AND version_id=%s "
+                        "AND COALESCE(design_stage,'')=%s AND artifact_kind='placement' AND state='active' "
+                        "AND (view_name LIKE 'cell_name_pack:%%' OR view_name LIKE '%%:cell_name_pack:%%') "
+                        "AND metadata->>'pack_id'=%s AND metadata->>'artifact_type'='part'"
+                    ).format(tbl),
+                    (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
+                ).fetchall()
+                for pr in prows:
+                    pm = pr["metadata"] or {}
+                    pno = int(pm.get("part_no", -1))
+                    part_by_no[pno] = {
+                        "id": pr["id"],
+                        "part_no": pno,
+                        "sha256_hex": bytes(pr["sha256"]).hex(),
+                        "byte_length": int(pr["byte_length"]),
+                    }
+            else:
+                for pr in temp_list_cell_name_pack_parts(
+                    conn,
+                    schema,
+                    native_project_id=scope["native_project_id"],
+                    native_block_id=scope["native_block_id"],
+                    version_tag=version_tag,
+                    pack_id=body.pack_id,
+                    design_stage=stage_db,
+                ):
+                    part_by_no[pr["part_no"]] = pr
+
+            for pref in parsed_index.parts:
+                stored = part_by_no.get(pref.part_no)
+                if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
+                    raise DomainError(
+                        f"Cell name pack part {pref.part_no} is missing or does not match index checksum.",
+                        code="cell_name_pack_incomplete",
+                        status_code=409,
+                    )
+
+        art = insert_design_artifact_row(
+            conn,
+            schema,
+            artifact_id=uuid4(),
+            project_id=scope["native_project_id"],
+            block_id=scope["native_block_id"],
+            fp_ver=fp_ver_tag,
+            version_id=version_tag,
+            design_stage=stage,
+            tool_name=body.tool_name,
+            net_ver=scope["net_ver"],
+            revision=scope["revision"],
+            eco_num=scope["eco_num"],
+            layout=scope["layout"],
+            area_project_id=scope["area_project_id"],
+            area_block_id=scope["area_block_id"],
+            area_version_id=scope["area_version_id"],
+            area_upload_id=scope["area_upload_id"],
+            artifact_kind="placement",
+            view_name=view_name,
+            title=f"Cell name pack {body.artifact_type} ({fp_ver_tag})",
+            caption="",
+            metadata=art_meta,
+            original_filename=filename,
+            mime_type="application/octet-stream",
+            width_px=None,
+            height_px=None,
+            artifact_bytes=raw_bytes,
+            thumbnail_bytes=None,
+            uploaded_by=actor,
+        )
+
+        if parsed_index is None:
+            return {
+                "artifact_id": art["id"],
+                "pack_id": body.pack_id,
+                "eco_num": scope["eco_num"],
+                "stage": stage,
+                "artifact_type": "part",
+                "part_no": body.part_no,
+                "deduplicated": art["deduplicated"],
+                "byte_length": art["byte_length"],
+            }
+
+        if table_exists and not use_temp:
+            tbl = sql.Identifier(schema, "di_design_artifact")
+            conn.execute(
+                sql.SQL(
+                    "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
+                    "WHERE project_id=%s AND block_id=%s AND version_id=%s "
+                    "AND COALESCE(design_stage,'')=%s AND artifact_kind='placement' AND state='active' "
+                    "AND (view_name LIKE 'cell_name_pack:%%' OR view_name LIKE '%%:cell_name_pack:%%') "
+                    "AND COALESCE(metadata->>'pack_id', '') <> %s"
+                ).format(tbl),
+                (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
+            )
+        temp_archive_previous_cell_name_packs(
+            conn,
+            schema,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            keep_pack_id=body.pack_id,
+            actor=actor,
+            design_stage=stage_db,
+        )
+
+        cell_name_pack_summary = {
+            "pack_id": body.pack_id,
+            "format_version": parsed_index.format_version,
+            "design_stage": stage,
+            "index_artifact_id": str(art["id"]),
+            "parts": [
+                {
+                    "part_no": pref.part_no,
+                    "artifact_id": str(part_by_no[pref.part_no]["id"]),
+                    "byte_length": pref.byte_length,
+                }
+                for pref in parsed_index.parts
+            ],
+            "cell_count": parsed_index.totals.cell_count,
+            "ff_count": parsed_index.totals.ff_count,
+            "lat_count": parsed_index.totals.lat_count,
+            "std_count": parsed_index.totals.std_count,
+            "parent_count": parsed_index.totals.parent_count,
+            "block_count": parsed_index.totals.block_count,
+            "total_bytes": len(raw_bytes) + sum(pref.byte_length for pref in parsed_index.parts),
+        }
+        updated_payload = dict(existing_fp["payload"] or {})
+        updated_payload["cell_name_pack"] = cell_name_pack_summary
+        prev_kpi = dict(updated_payload.get("step_kpi") or {})
+        prev_kpi.update(
+            has_cell_name_pack=True,
+            cell_ff_count=int(cell_name_pack_summary["ff_count"]),
+            cell_lat_count=int(cell_name_pack_summary["lat_count"]),
+            cell_name_pack_total_bytes=int(cell_name_pack_summary["total_bytes"]),
+        )
+        updated_payload["step_kpi"] = prev_kpi
+        db.update_record(
+            conn,
+            existing_fp["id"],
+            actor,
+            version_id=existing_fp["version_id"],
+            upload_id=existing_fp["upload_id"],
+            payload=updated_payload,
+        )
+        return {
+            "fp_version_id": existing_fp["id"],
+            "version_id": scope["area_version_id"],
+            "eco_num": scope["eco_num"],
+            "stage": stage,
+            "fp_ver": fp_ver_tag,
+            "artifact_id": art["id"],
+            "pack_id": body.pack_id,
+            "artifact_type": "index",
+            "activated": True,
+            "cell_name_pack": cell_name_pack_summary,
         }
 
 

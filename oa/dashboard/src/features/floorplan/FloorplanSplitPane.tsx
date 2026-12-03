@@ -30,6 +30,13 @@ import {
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import type { DensityMapMode } from './densityMap'
 import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
+import {
+  buildDemoCellNamePackStore,
+  loadCellNamePackStore,
+  type CellNameKind,
+  type CellNamePackStore,
+  type ResolvedCellNameEntry,
+} from './cellNamePack'
 import { buildDemoRoutingPackStore, loadRoutingPackStore, type RoutingPackStore } from './routingPack'
 import {
   DEFAULT_CTS_VIEW_STATE,
@@ -90,6 +97,11 @@ export interface SplitPaneInspectorBinding {
   metrics: FloorplanMetricsData | null
   cellPackStore: CellPackStore | null
   cellPackLoading: boolean
+  cellNamePackStore: CellNamePackStore | null
+  cellKindFilter: 'all' | CellNameKind
+  onCellKindFilterChange: (next: 'all' | CellNameKind) => void
+  highlightedCell: ResolvedCellNameEntry | null
+  onFocusCell: (cell: ResolvedCellNameEntry | null) => void
   ctsPackStore: CtsPackStore | null
   ctsPackLoading: boolean
   ctsView: CtsViewState
@@ -519,6 +531,9 @@ export function SecondarySplitPane({
   const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
   const [cellPackLoading, setCellPackLoading] = useState(false)
   const [cellPackStreaming, setCellPackStreaming] = useState(false)
+  const [cellNamePackStore, setCellNamePackStore] = useState<CellNamePackStore | null>(null)
+  const [cellKindFilter, setCellKindFilter] = useState<'all' | CellNameKind>('all')
+  const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
   const [ctsPackLoading, setCtsPackLoading] = useState(false)
   const [routingPackStore, setRoutingPackStore] = useState<RoutingPackStore | null>(null)
@@ -746,6 +761,78 @@ export function SecondarySplitPane({
     }
     return cellPackStore.subscribePendingLoads(setCellPackStreaming)
   }, [cellPackStore])
+
+  // Load CellNamePackStore (index only upfront; blocks fetched on-demand via slice)
+  useEffect(() => {
+    const sc = detail?.scene
+    const cnp = detail?.cell_name_pack
+    setHighlightedCell(null)
+    setCellKindFilter('all')
+    if (!sc || (!demo && !cnp)) {
+      setCellNamePackStore(prev => {
+        prev?.dispose()
+        return null
+      })
+      return
+    }
+    if (demo) {
+      const demoNames = buildDemoCellNamePackStore(sc, cellPackStore)
+      setCellNamePackStore(prev => {
+        prev?.dispose()
+        return demoNames
+      })
+      return () => demoNames.dispose()
+    }
+    if (!cnp) return
+    const ctrl = new AbortController()
+    let activeStore: CellNamePackStore | null = null
+    setCellNamePackStore(prev => {
+      prev?.dispose()
+      return null
+    })
+    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+      const blob = await authRequest<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    const fetchArtifactSlice = async (
+      artifactId: string,
+      byteOffset: number,
+      byteLength: number,
+      sig?: AbortSignal,
+    ): Promise<ArrayBuffer> => {
+      const blob = await authRequest<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content?offset=${byteOffset}&length=${byteLength}`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    void loadCellNamePackStore(cnp, fetchArtifactBytes, fetchArtifactSlice, ctrl.signal)
+      .then(store => {
+        if (ctrl.signal.aborted) {
+          store.dispose()
+          return
+        }
+        activeStore = store
+        setCellNamePackStore(prev => {
+          prev?.dispose()
+          return store
+        })
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setCellNamePackStore(null)
+      })
+    return () => {
+      ctrl.abort()
+      activeStore?.dispose()
+    }
+  }, [authRequest, demo, detail?.cell_name_pack, detail?.scene, cellPackStore])
 
   // Load CtsPackStore
   useEffect(() => {
@@ -996,6 +1083,14 @@ export function SecondarySplitPane({
       metrics: detail?.metrics || null,
       cellPackStore,
       cellPackLoading: cellPackLoading || cellPackStreaming,
+      cellNamePackStore,
+      cellKindFilter,
+      onCellKindFilterChange: setCellKindFilter,
+      highlightedCell,
+      onFocusCell: cell => {
+        setHighlightedCell(cell)
+        if (cell) canvasHandleRef.current?.focusPoint(cell.x, cell.y, 6)
+      },
       ctsPackStore,
       ctsPackLoading,
       ctsView,
@@ -1043,6 +1138,9 @@ export function SecondarySplitPane({
     cellPackStore,
     cellPackLoading,
     cellPackStreaming,
+    cellNamePackStore,
+    cellKindFilter,
+    highlightedCell,
     ctsPackStore,
     ctsPackLoading,
     ctsView,
@@ -1142,6 +1240,10 @@ export function SecondarySplitPane({
           compareScene={null}
           metrics={detail.metrics}
           cellPackStore={cellPackStore}
+          cellNamePackStore={cellNamePackStore}
+          cellKindFilter={cellKindFilter}
+          highlightedCell={highlightedCell}
+          onSelectCell={setHighlightedCell}
           ctsPackStore={ctsPackStore}
           routingPackStore={routingPackStore}
           ctsView={ctsView}

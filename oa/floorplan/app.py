@@ -256,17 +256,51 @@ def create_floorplan_router(authorized_dependency):
         )
 
     @router.get("/artifacts/{artifact_id}/content")
-    def artifact_content_route(request: Request, artifact_id: UUID, ctx=Depends(context)):
+    def artifact_content_route(
+        request: Request,
+        artifact_id: UUID,
+        offset: int | None = Query(default=None, ge=0),
+        length: int | None = Query(default=None, ge=1, le=16_777_216),
+        ctx=Depends(context),
+    ):
         svc, _ = ctx
-        art = read_artifact_binary(svc, artifact_id, thumbnail=False)
+        range_header = (request.headers.get("range") or "").strip()
+        is_http_range = False
+        req_offset = offset
+        req_length = length
+        if req_offset is None and req_length is None and range_header.lower().startswith("bytes="):
+            spec = range_header[6:].split(",", 1)[0].strip()
+            lo_s, sep, hi_s = spec.partition("-")
+            if sep and lo_s.isdigit() and hi_s.isdigit():
+                lo_i = int(lo_s)
+                hi_i = int(hi_s)
+                if hi_i < lo_i:
+                    return Response(status_code=416, headers={"Accept-Ranges": "bytes"})
+                req_offset = lo_i
+                req_length = hi_i - lo_i + 1
+                is_http_range = True
+            else:
+                return Response(status_code=416, headers={"Accept-Ranges": "bytes"})
+
+        art = read_artifact_binary(
+            svc,
+            artifact_id,
+            thumbnail=False,
+            byte_offset=req_offset,
+            byte_length=req_length,
+        )
         inm = request.headers.get("if-none-match", "").strip('"')
         headers = {
             "ETag": f'"{art["etag"]}"',
+            "Accept-Ranges": "bytes",
             "Cache-Control": "private, max-age=31536000, immutable",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
         }
         if inm and inm == art["etag"]:
             return Response(status_code=304, headers=headers)
+        if is_http_range and "start" in art and "end" in art:
+            headers["Content-Range"] = f'bytes {art["start"]}-{art["end"]}/{art["total_length"]}'
+            return Response(content=art["bytes"], status_code=206, media_type=art["mime_type"], headers=headers)
         return Response(content=art["bytes"], media_type=art["mime_type"], headers=headers)
 
     @router.get("/artifacts/{artifact_id}/thumbnail")
