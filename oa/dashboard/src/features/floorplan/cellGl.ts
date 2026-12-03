@@ -375,6 +375,24 @@ function computeZoomBlur(
   return { blurT: t, sigmaCssPx, blurMix, softEdge }
 }
 
+/**
+ * Returns true once zoomed in far enough that individual standard cells are rendered crisply
+ * with 1px borders (no blur merge and average cell row height >= 4 CSS px).
+ */
+export function areCellsDistinguishable(
+  avgCellHeightUm: number,
+  k: number,
+  zoom: number,
+  stageMinPx: number,
+  blurStrength: number,
+): boolean {
+  if (!(k > 0) || !(avgCellHeightUm > 0)) return false
+  const avgCellHeightCssPx = avgCellHeightUm / k
+  if (avgCellHeightCssPx < 4.0) return false
+  const { blurT } = computeZoomBlur(avgCellHeightCssPx, zoom, stageMinPx, blurStrength)
+  return blurT === 0
+}
+
 export class CellPlacementRenderer {
   private readonly canvas: HTMLCanvasElement
   private gl: WebGL2RenderingContext | null = null

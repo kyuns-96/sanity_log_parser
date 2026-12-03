@@ -84,7 +84,7 @@ import {
   type PreparedModuleRegion,
 } from './moduleContours'
 import type { CellPackStore } from './cellPack'
-import { CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } from './cellGl'
+import { areCellsDistinguishable, CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } from './cellGl'
 import {
   CTS_DEPTH_PALETTE,
   CTS_SINK_FLAG_MACRO_CLK,
@@ -214,6 +214,7 @@ import {
   type CellLegendItem,
   type DragState,
   type Guide,
+  type HoveredCellInfo,
   type IndexedPin,
   type LayerKey,
   type MacroKind,
@@ -794,6 +795,13 @@ export function FloorplanCanvas({
   const [subbarHeight, setSubbarHeight] = useState(0)
   const [hoveredName, setHoveredName] = useState('')
   const [hoveredPinId, setHoveredPinId] = useState<number | null>(null)
+  const [hoveredCell, setHoveredCell] = useState<HoveredCellInfo | null>(null)
+  const hoveredCellRef = useRef<HoveredCellInfo | null>(null)
+  hoveredCellRef.current = hoveredCell
+  const cellHoverReqRef = useRef(0)
+  const cellHoverTimerRef = useRef<number | null>(null)
+  const cellHoverAbortRef = useRef<AbortController | null>(null)
+  const mouseDownCellRef = useRef<HoveredCellInfo | null>(null)
   const [sinkTipPos, setSinkTipPos] = useState<{ x: number; y: number } | null>(null)
   const [densityMapState, setDensityMap] = useState<DensityMapMode>('off')
   const [vtFilterMode, setVtFilterMode] = useState<VtFilterMode>('all')
@@ -1758,6 +1766,7 @@ export function FloorplanCanvas({
     pendingFlowHoverSyncRef.current = null
     flowDragRef.current = { kind: 'pill', id: item.key }
     if (hoveredName) setHoveredName('')
+    clearHoveredCell()
     if (hoveredFlowSegId) setHoveredFlowSegId('')
     if (item.key.startsWith(BIST_PILL_PREFIX)) {
       const bName = item.key.slice(BIST_PILL_PREFIX.length)
@@ -1858,6 +1867,7 @@ export function FloorplanCanvas({
     pendingFlowHoverSyncRef.current = null
     flowDragRef.current = { kind: 'arc', id: seg.id }
     if (hoveredName) setHoveredName('')
+    clearHoveredCell()
     if (hoveredModule) setHoveredModule('')
     if (hoveredFlowSegId !== seg.id) setHoveredFlowSegId(seg.id)
 
@@ -2343,6 +2353,85 @@ export function FloorplanCanvas({
     })
   }, [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsHoveredNodeId, ctsHoveredSinkIdx, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom, isDarkTheme])
 
+  const cellKindMask =
+    cellKindFilter === 'ff' ? 2
+    : cellKindFilter === 'lat' ? 4
+    : cellKindFilter === 'std' ? 1
+    : 7
+
+  const cellHoverZoomReady = useMemo(() => {
+    if (isOffscreenCapture || !cellPackStore) return false
+    if (cellRenderMode !== 'cells') return false
+    return areCellsDistinguishable(
+      cellPackStore.avgCellHeightUm,
+      k,
+      view.zoom,
+      Math.min(stageSize.w, stageSize.h),
+      cellBlurStrength,
+    )
+  }, [isOffscreenCapture, cellPackStore, cellRenderMode, k, view.zoom, stageSize.w, stageSize.h, cellBlurStrength])
+
+  const cellHoverPasses = useMemo(() => {
+    const emptyBistMap = new Map<number, string>()
+    if (!cellPackStore) {
+      return {
+        passes: [] as {
+          nodeIds: Set<number>
+          color: string | null
+          label: string | null
+          groupName: string | null
+          bistGroup: string | null
+          isHighlightedLayer: boolean
+        }[],
+        nodeIdSets: [] as Set<number>[],
+        bistNodeToGroup: emptyBistMap,
+      }
+    }
+    const legendByKey = new Map(cellLegendItems.map(it => [it.key, it]))
+    const bistByKey = new Map(bistVisualGroups.map(bg => [bg.key, bg]))
+    const bistNodeToGroup = new Map<number, string>()
+    for (const bg of bistVisualGroups) {
+      for (const nid of bg.ctrlNodeIds) bistNodeToGroup.set(nid, bg.bist.bist_group)
+    }
+    const hasFocused = (cellHighlightLayers.length > 1 && cellHighlightLayers.some(l => l.focused)) || cellHighlightLayers.some(l => l.dimmed)
+    const orderedLayers = hasFocused
+      ? [...cellHighlightLayers.filter(l => !l.focused), ...cellHighlightLayers.filter(l => l.focused)]
+      : cellHighlightLayers
+    const passes: {
+      nodeIds: Set<number>
+      color: string | null
+      label: string | null
+      groupName: string | null
+      bistGroup: string | null
+      isHighlightedLayer: boolean
+    }[] = []
+    for (let i = orderedLayers.length - 1; i >= 0; i--) {
+      const layer = orderedLayers[i]
+      if (!layer.nodeIds.length) continue
+      const bg = bistByKey.get(layer.path)
+      const leg = legendByKey.get(layer.path)
+      passes.push({
+        nodeIds: new Set(layer.nodeIds),
+        color: layer.color,
+        label: bg ? bg.bist.bist_group : (leg?.groupName || leg?.layer.path || layer.path),
+        groupName: leg?.groupName || null,
+        bistGroup: bg ? bg.bist.bist_group : null,
+        isHighlightedLayer: true,
+      })
+    }
+    if (!ctsActive && layers.cellOutline && allCellNodeIds.length > 0) {
+      passes.push({
+        nodeIds: new Set(allCellNodeIds),
+        color: null,
+        label: null,
+        groupName: null,
+        bistGroup: null,
+        isHighlightedLayer: false,
+      })
+    }
+    return { passes, nodeIdSets: passes.map(p => p.nodeIds), bistNodeToGroup }
+  }, [cellPackStore, cellHighlightLayers, cellLegendItems, bistVisualGroups, ctsActive, layers.cellOutline, allCellNodeIds])
+
   // WebGL2 EDA std-cell renderer when `cellPackStore` is active
   useLayoutEffect(() => {
     if (!cellPackStore) {
@@ -2356,11 +2445,6 @@ export function FloorplanCanvas({
     if (!cellRendererRef.current) {
       cellRendererRef.current = new CellPlacementRenderer(canvas)
     }
-    const cellKindMask =
-      cellKindFilter === 'ff' ? 2
-      : cellKindFilter === 'lat' ? 4
-      : cellKindFilter === 'std' ? 1
-      : 7
     const mode = cellRendererRef.current.render(cellPackStore, {
       width: stageSize.w,
       height: stageSize.h,
@@ -2830,8 +2914,10 @@ export function FloorplanCanvas({
   }
 
   function onCanvasMouseDown(e: MouseEvent<SVGSVGElement>) {
+    mouseDownCellRef.current = e.button === 0 ? hoveredCellRef.current : null
     if (hoveredPinId !== null) setHoveredPinId(null)
     if (hoveredName) setHoveredName('')
+    clearHoveredCell()
     if (e.button === 0 || e.button === 1 || e.button === 2) {
       stageRef.current?.focus({ preventScroll: true })
     }
@@ -3107,6 +3193,7 @@ export function FloorplanCanvas({
         return
       }
       if (ctsActive && ctsPackStore && ctsView?.showSinks && tool === 'inspect' && hoveredPinId === null) {
+        clearHoveredCell()
         const hit = ctsPackStore.findNearestSink(ux, uy, Math.max(8, 12 * k), ctsView, ctsSubtreeNodeIds)
         if (hit !== ctsHoveredSinkIdx) onCtsHoverSink?.(hit)
         if (hit !== null && stageRef.current) {
@@ -3115,9 +3202,18 @@ export function FloorplanCanvas({
         } else if (sinkTipPos) {
           setSinkTipPos(null)
         }
-      } else if (sinkTipPos) {
+        return
+      }
+      if (sinkTipPos) {
         setSinkTipPos(null)
       }
+      const targetEl = e.target as Element | null
+      if (targetEl?.closest('.fp-macro-node, .fp-io-pin, .fp-pt-paths-layer')) {
+        clearHoveredCell()
+        return
+      }
+      pointerRef.current = { x: e.clientX, y: e.clientY }
+      probeHoveredCellAt(ux, uy)
       return
     }
     if (drag.kind === 'ruler-draw') {
@@ -3331,25 +3427,42 @@ export function FloorplanCanvas({
         && onSelectCell
         && clientX !== undefined
         && clientY !== undefined
-        && (cellRenderMode === 'cells' || k <= 1.2)
+        && (mouseDownCellRef.current || cellRenderMode === 'cells' || k <= 1.2)
       ) {
-        const [ux, uy] = clientToUm(clientX, clientY)
-        const reqId = ++cellPickReqRef.current
-        const radiusUm = Math.max(3.0, 12 * k)
-        void cellNamePackStore
-          .findNearestCellAt(ux, uy, radiusUm, {
-            preferredPrefixes: moduleLayers.map(l => l.path),
-            kindFilter: cellKindFilter,
-          })
-          .then(hit => {
-            if (cellPickReqRef.current === reqId) onSelectCell(hit)
-          })
-          .catch(() => {
-            if (cellPickReqRef.current === reqId) onSelectCell(null)
-          })
+        const downCell = mouseDownCellRef.current
+        mouseDownCellRef.current = null
+        if (downCell?.resolvedName) {
+          cellPickReqRef.current++
+          const isSame = highlightedCell?.fullPath === downCell.resolvedName.fullPath
+          onSelectCell(isSame ? null : downCell.resolvedName)
+        } else {
+          const [ux, uy] = downCell ? [downCell.hit.llx, downCell.hit.lly] : clientToUm(clientX, clientY)
+          const reqId = ++cellPickReqRef.current
+          const [x0, y0, x1, y1] = cellNamePackStore.index.die_bbox_um
+          const radiusUm = downCell
+            ? Math.max(0.35, Math.hypot(x1 - x0, y1 - y0) / 65535 * 3.0, Math.min(downCell.hit.width, downCell.hit.height) * 0.6)
+            : Math.max(3.0, 12 * k)
+          const prefPrefixes = downCell && downCell.hit.nodePath !== '(top)'
+            ? [downCell.hit.nodePath]
+            : moduleLayers.map(l => l.path)
+          const kindHint = downCell?.hit.hasCellKinds ? downCell.hit.kind : cellKindFilter
+          void cellNamePackStore
+            .findNearestCellAt(ux, uy, radiusUm, {
+              preferredPrefixes: prefPrefixes,
+              kindFilter: kindHint,
+            })
+            .then(hit => {
+              if (cellPickReqRef.current === reqId) onSelectCell(hit)
+            })
+            .catch(() => {
+              if (cellPickReqRef.current === reqId) onSelectCell(null)
+            })
+        }
       } else if (highlightedCell && onSelectCell) {
+        mouseDownCellRef.current = null
         onSelectCell(null)
       }
+      mouseDownCellRef.current = null
       clearSelection()
     }
   }
@@ -3781,14 +3894,196 @@ export function FloorplanCanvas({
     pop.style.transform = `translate(${Math.round(Math.max(8, left))}px, ${Math.round(Math.max(8, top))}px)`
   }
 
+  function cancelCellHoverLookup() {
+    cellHoverReqRef.current++
+    if (cellHoverTimerRef.current !== null) {
+      window.clearTimeout(cellHoverTimerRef.current)
+      cellHoverTimerRef.current = null
+    }
+    if (cellHoverAbortRef.current) {
+      cellHoverAbortRef.current.abort()
+      cellHoverAbortRef.current = null
+    }
+  }
+
+  function clearHoveredCell() {
+    cancelCellHoverLookup()
+    if (hoveredCellRef.current !== null) {
+      hoveredCellRef.current = null
+      setHoveredCell(null)
+    }
+  }
+
+  useEffect(() => () => {
+    if (cellHoverTimerRef.current !== null) {
+      window.clearTimeout(cellHoverTimerRef.current)
+      cellHoverTimerRef.current = null
+    }
+    cellHoverAbortRef.current?.abort()
+    cellHoverAbortRef.current = null
+  }, [])
+
+  function probeHoveredCellAt(ux: number, uy: number) {
+    if (
+      !cellHoverZoomReady
+      || !cellPackStore
+      || !cellHoverPasses.nodeIdSets.length
+      || tool !== 'inspect'
+      || boundDrawMode
+      || Boolean(boundTransformDraftRef.current)
+      || legendInteractingRef.current
+      || ctsActive
+    ) {
+      clearHoveredCell()
+      return
+    }
+    const found = cellPackStore.findCellAt(ux, uy, {
+      nodeIdPasses: cellHoverPasses.nodeIdSets,
+      kindMask: cellKindMask,
+      padUm: Math.min(k * 1.5, cellPackStore.avgCellHeightUm * 0.45),
+    })
+    if (!found) {
+      clearHoveredCell()
+      return
+    }
+    const { hit, passIndex } = found
+    const prev = hoveredCellRef.current
+    if (prev && prev.hit.key === hit.key) {
+      placePopover()
+      return
+    }
+    cancelCellHoverLookup()
+    const pass = cellHoverPasses.passes[passIndex]
+    const bistGroup = pass?.bistGroup || cellHoverPasses.bistNodeToGroup.get(hit.nodeId) || null
+    const hasNamePack = Boolean(cellNamePackStore)
+
+    let resolvedName: ResolvedCellNameEntry | null = null
+    let needsFetch = false
+    if (cellNamePackStore) {
+      const [x0, y0, x1, y1] = cellNamePackStore.index.die_bbox_um
+      const qTol = (Math.hypot(x1 - x0, y1 - y0) / 65535) * 3.0
+      const matchTolUm = Math.max(0.25, qTol, Math.min(hit.width, hit.height) * 0.55)
+      const prefPrefixes = hit.nodePath && hit.nodePath !== '(top)' ? [hit.nodePath] : []
+      const kindHint = hit.hasCellKinds ? hit.kind : (cellKindFilter === 'all' ? 'all' : cellKindFilter)
+      const cached = cellNamePackStore.findNearestCachedCellAt(hit.llx, hit.lly, matchTolUm, {
+        preferredPrefixes: prefPrefixes,
+        kindFilter: kindHint,
+        maxBlocks: 6,
+      })
+      if (cached.entry) {
+        resolvedName = cached.entry
+      } else if (cached.needsFetch) {
+        needsFetch = true
+      }
+    }
+
+    const nextInfo: HoveredCellInfo = {
+      hit,
+      layerColor: pass?.color ?? null,
+      layerLabel: pass?.label ?? null,
+      groupName: pass?.groupName ?? null,
+      bistGroup,
+      isHighlightedLayer: Boolean(pass?.isHighlightedLayer),
+      resolvedName,
+      nameLoading: needsFetch,
+      hasNamePack,
+    }
+    hoveredCellRef.current = nextInfo
+    setHoveredCell(nextInfo)
+
+    if (needsFetch && cellNamePackStore) {
+      const reqId = ++cellHoverReqRef.current
+      const store = cellNamePackStore
+      const [x0, y0, x1, y1] = store.index.die_bbox_um
+      const qTol = (Math.hypot(x1 - x0, y1 - y0) / 65535) * 3.0
+      const matchTolUm = Math.max(0.25, qTol, Math.min(hit.width, hit.height) * 0.55)
+      const prefPrefixes = hit.nodePath && hit.nodePath !== '(top)' ? [hit.nodePath] : []
+      const kindHint = hit.hasCellKinds ? hit.kind : (cellKindFilter === 'all' ? 'all' : cellKindFilter)
+      cellHoverTimerRef.current = window.setTimeout(() => {
+        cellHoverTimerRef.current = null
+        if (cellHoverReqRef.current !== reqId) return
+        const ctrl = new AbortController()
+        cellHoverAbortRef.current = ctrl
+        void store
+          .findNearestCellAt(
+            hit.llx,
+            hit.lly,
+            matchTolUm,
+            {
+              preferredPrefixes: prefPrefixes,
+              kindFilter: kindHint,
+              maxBlocks: 6,
+            },
+            ctrl.signal,
+          )
+          .then(entry => {
+            if (cellHoverReqRef.current !== reqId) return
+            setHoveredCell(cur => {
+              if (!cur || cur.hit.key !== hit.key) return cur
+              const updated: HoveredCellInfo = { ...cur, resolvedName: entry, nameLoading: false }
+              hoveredCellRef.current = updated
+              return updated
+            })
+          })
+          .catch(() => {
+            if (cellHoverReqRef.current !== reqId) return
+            setHoveredCell(cur => {
+              if (!cur || cur.hit.key !== hit.key) return cur
+              const updated: HoveredCellInfo = { ...cur, nameLoading: false }
+              hoveredCellRef.current = updated
+              return updated
+            })
+          })
+      }, 110)
+    }
+  }
+
+  useEffect(() => {
+    if (!cellHoverZoomReady || tool !== 'inspect' || boundDrawMode || ctsActive || dragRef.current || flowDragRef.current) {
+      clearHoveredCell()
+      return
+    }
+    if (!pointerInsideRef.current || hoveredName || hoveredPinId !== null || hoveredPtOnCanvas || legendInteractingRef.current) {
+      clearHoveredCell()
+      return
+    }
+    const elUnderPtr = typeof document !== 'undefined'
+      ? document.elementFromPoint(pointerRef.current.x, pointerRef.current.y)
+      : null
+    if (!elUnderPtr || elUnderPtr.closest('.fp-macro-node, .fp-io-pin, .fp-pt-paths-layer, .fp-cell-pill, .fp-floating-legend, .fp-stage-subbar, .fp-zoom-stack')) {
+      clearHoveredCell()
+      return
+    }
+    const [ux, uy] = clientToUm(pointerRef.current.x, pointerRef.current.y)
+    probeHoveredCellAt(ux, uy)
+  }, [
+    cellHoverZoomReady,
+    cellPackStore,
+    cellNamePackStore,
+    cellPackRev,
+    cellKindFilter,
+    tool,
+    boundDrawMode,
+    ctsActive,
+    view.zoom,
+    view.panX,
+    view.panY,
+    layers.cellOutline,
+    cellHighlightLayers,
+  ])
+
   function handleLegendInteracting(active: boolean) {
     legendInteractingRef.current = active
     setLegendInteracting(active)
-    if (active) setHoveredName('')
+    if (active) {
+      setHoveredName('')
+      clearHoveredCell()
+    }
   }
 
   function onMacroHover(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
+    clearHoveredCell()
     if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler') {
       if (hoveredName) setHoveredName('')
       return
@@ -3800,6 +4095,7 @@ export function FloorplanCanvas({
 
   function onPinHover(e: MouseEvent<SVGGElement>, pinEntry: VisiblePinEntry) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
+    clearHoveredCell()
     if (dragRef.current || flowDragRef.current || tool === 'ruler') {
       if (hoveredPinId !== null) setHoveredPinId(null)
       return
@@ -3811,6 +4107,7 @@ export function FloorplanCanvas({
 
   function onPtPathHover(e: MouseEvent<SVGElement>, pathId: string) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
+    clearHoveredCell()
     if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler') {
       if (hoveredPtPathId) setHoveredPtPathId('')
       if (hoveredPtOnCanvas) setHoveredPtOnCanvas(false)
@@ -3827,8 +4124,8 @@ export function FloorplanCanvas({
   const hoveredPtPath = hoveredPtOnCanvas && hoveredPtPathId ? visiblePtPaths.find(item => item.path.id === hoveredPtPathId) : undefined
 
   useLayoutEffect(() => {
-    if (hoveredName || hoveredPin || hoveredPtPath) placePopover()
-  }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount, hoveredPtPath?.path.id])
+    if (hoveredName || hoveredPin || hoveredPtPath || hoveredCell) placePopover()
+  }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount, hoveredPtPath?.path.id, hoveredCell?.hit.key, hoveredCell?.resolvedName?.fullPath, hoveredCell?.nameLoading])
 
   function downloadClientExport(format: 'innovus' | 'icc2' | 'csv') {
     const content = generateClientTcl(scene, overrides, format, proposalTitle || 'Designer_Draft', onlyChangedTcl)
@@ -4465,8 +4762,8 @@ export function FloorplanCanvas({
         className={isOffscreenCapture ? 'fp-offscreen-stage' : `fp-svg-stage${draggingFlowId ? ' is-flow-dragging' : ''}${legendInteracting ? ' is-legend-interacting' : ''}`}
         tabIndex={isOffscreenCapture ? undefined : -1}
         style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : (isFullscreen || fillContainer) ? undefined : { height: stageHeight }}
-        onMouseEnter={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = true }}
-        onMouseLeave={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = false }}
+        onMouseEnter={isOffscreenCapture ? undefined : e => { pointerInsideRef.current = true; pointerRef.current = { x: e.clientX, y: e.clientY } }}
+        onMouseLeave={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = false; clearHoveredCell() }}
       >
         <svg
           ref={svgRef}
@@ -4493,6 +4790,7 @@ export function FloorplanCanvas({
             setHoveredPinId(null)
             setHoveredPtPathId('')
             setHoveredPtOnCanvas(false)
+            clearHoveredCell()
             setRulerSnapPreview(null)
             setChopHover(null)
             setSinkTipPos(null)
@@ -5440,6 +5738,7 @@ export function FloorplanCanvas({
           stageSize={stageSize}
           isOffscreenCapture={isOffscreenCapture}
           highlightedCell={highlightedCell}
+          hoveredCell={hoveredCell}
           k={k}
           vbX={vbX}
           vbY={vbY}
@@ -5592,6 +5891,9 @@ export function FloorplanCanvas({
           bistControllerMacroMap={bistControllerMacroMap}
           hoveredPin={hoveredPin}
           hoveredPtPath={hoveredPtPath}
+          hoveredCell={hoveredCell}
+          highlightedCell={highlightedCell}
+          canSelectCell={Boolean(onSelectCell)}
         />
 
         {stageLoading && (

@@ -628,24 +628,21 @@ export class CellNamePackStore {
     }
   }
 
-  /**
-   * Spatial lookup for zoomed-in canvas click: finds the nearest cell within `maxDistUm`.
-   * Uses per-block `bbox_q` pruning (and prefers blocks overlapping `preferredPrefixes`) to fetch
-   * only a few candidate blocks on demand.
-   */
-  async findNearestCellAt(
+  private collectSpatialCandidates(
     xUm: number,
     yUm: number,
     maxDistUm: number,
     opts?: {
       preferredPrefixes?: string[]
       kindFilter?: 'all' | CellNameKind
-      maxBlocks?: number
     },
-    signal?: AbortSignal,
-  ): Promise<ResolvedCellNameEntry | null> {
+  ): {
+    preferredIdx: number[]
+    otherIdx: number[]
+    prefs: string[]
+    wantCode: number
+  } {
     const blocks = this.index.blocks
-    if (!blocks.length) return null
     const [x0, y0, x1, y1] = this.index.die_bbox_um
     const qMinX = quantizeCoord(xUm - maxDistUm, x0, x1)
     const qMaxX = quantizeCoord(xUm + maxDistUm, x0, x1)
@@ -673,20 +670,31 @@ export class CellNamePackStore {
       if (isPref) preferredIdx.push(i)
       else otherIdx.push(i)
     }
+    return { preferredIdx, otherIdx, prefs, wantCode }
+  }
 
-    const maxBlocks = Math.max(1, opts?.maxBlocks ?? 8)
-    const targetIndices = [...preferredIdx, ...otherIdx].slice(0, maxBlocks)
-    if (!targetIndices.length) return null
+  private scanBlocksForNearest(
+    blocks: Iterable<DecodedCellNameBlock>,
+    xUm: number,
+    yUm: number,
+    maxDistUm: number,
+    wantCode: number,
+    prefs: string[],
+    requirePreferredPrefix: boolean,
+  ): { entry: ResolvedCellNameEntry; distUm: number; matchedPrefix: boolean } | null {
+    const [x0, y0, x1, y1] = this.index.die_bbox_um
+    const sep = this.sep
+    const maxD2 = maxDistUm * maxDistUm
+    let bestPrefD2 = maxD2
+    let bestPrefHit: ResolvedCellNameEntry | null = null
+    let bestAnyD2 = maxD2
+    let bestAnyHit: ResolvedCellNameEntry | null = null
 
-    const loaded = await this.loadBlocksParallel(targetIndices, signal)
-    let bestDist2 = maxDistUm * maxDistUm
-    let bestHit: ResolvedCellNameEntry | null = null
-
-    for (const bi of targetIndices) {
-      const blk = loaded.get(bi)
-      if (!blk) continue
+    for (const blk of blocks) {
       for (let pi = 0; pi < blk.parents.length; pi++) {
         const pStr = blk.parents[pi]
+        const matchesPref = prefs.length > 0 && prefs.some(pref => pStr === pref || pStr.startsWith(`${pref}${sep}`))
+        if (requirePreferredPrefix && prefs.length > 0 && !matchesPref) continue
         const start = blk.parentOffsets[pi]
         const end = start + blk.parentCounts[pi]
         for (let ci = start; ci < end; ci++) {
@@ -696,14 +704,156 @@ export class CellNamePackStore {
           const dx = cx - xUm
           const dy = cy - yUm
           const d2 = dx * dx + dy * dy
-          if (d2 <= bestDist2) {
-            bestDist2 = d2
-            bestHit = this.makeEntry(pStr, blk.leaves[ci], blk.xq[ci], blk.yq[ci], blk.kinds[ci])
+          if (matchesPref) {
+            if (d2 <= bestPrefD2) {
+              bestPrefD2 = d2
+              bestPrefHit = this.makeEntry(pStr, blk.leaves[ci], blk.xq[ci], blk.yq[ci], blk.kinds[ci])
+            }
+          } else if (d2 <= bestAnyD2) {
+            bestAnyD2 = d2
+            bestAnyHit = this.makeEntry(pStr, blk.leaves[ci], blk.xq[ci], blk.yq[ci], blk.kinds[ci])
           }
         }
       }
     }
-    return bestHit
+    if (bestPrefHit) {
+      return { entry: bestPrefHit, distUm: Math.sqrt(bestPrefD2), matchedPrefix: true }
+    }
+    if (!requirePreferredPrefix && bestAnyHit) {
+      return { entry: bestAnyHit, distUm: Math.sqrt(bestAnyD2), matchedPrefix: false }
+    }
+    return null
+  }
+
+  /**
+   * Synchronous cache-only spatial lookup for zero-latency cell hover popover.
+   * Never triggers network fetches; reports whether all candidate blocks are already cached.
+   */
+  findNearestCachedCellAt(
+    xUm: number,
+    yUm: number,
+    maxDistUm: number,
+    opts?: {
+      preferredPrefixes?: string[]
+      kindFilter?: 'all' | CellNameKind
+      requirePreferredPrefix?: boolean
+      maxBlocks?: number
+    },
+  ): { entry: ResolvedCellNameEntry | null; distUm: number; matchedPrefix: boolean; needsFetch: boolean } {
+    if (!this.index.blocks.length) {
+      return { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: false }
+    }
+    const { preferredIdx, otherIdx, prefs, wantCode } = this.collectSpatialCandidates(xUm, yUm, maxDistUm, opts)
+    const maxBlocks = Math.max(1, opts?.maxBlocks ?? 6)
+    const requirePref = Boolean(opts?.requirePreferredPrefix && prefs.length > 0)
+    const primaryIndices = preferredIdx.length > 0
+      ? preferredIdx.slice(0, maxBlocks)
+      : (requirePref ? [] : otherIdx.slice(0, maxBlocks))
+
+    const cachedPrimary: DecodedCellNameBlock[] = []
+    let missingPrimary = false
+    for (const bi of primaryIndices) {
+      const blk = this.blockCache.get(bi)
+      if (blk) cachedPrimary.push(blk)
+      else missingPrimary = true
+    }
+
+    if (cachedPrimary.length > 0) {
+      const hit = this.scanBlocksForNearest(cachedPrimary, xUm, yUm, maxDistUm, wantCode, prefs, requirePref)
+      if (hit) {
+        return { ...hit, needsFetch: false }
+      }
+    }
+    if (missingPrimary) {
+      return { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: true }
+    }
+    if (!requirePref && preferredIdx.length > 0 && otherIdx.length > 0) {
+      const fallbackIndices = otherIdx.slice(0, Math.max(1, maxBlocks - primaryIndices.length))
+      const cachedFallback: DecodedCellNameBlock[] = []
+      let missingFallback = false
+      for (const bi of fallbackIndices) {
+        const blk = this.blockCache.get(bi)
+        if (blk) cachedFallback.push(blk)
+        else missingFallback = true
+      }
+      if (cachedFallback.length > 0) {
+        const hit = this.scanBlocksForNearest(cachedFallback, xUm, yUm, maxDistUm, wantCode, prefs, false)
+        if (hit) return { ...hit, needsFetch: false }
+      }
+      return { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: missingFallback }
+    }
+    return { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: false }
+  }
+
+  /**
+   * Spatial lookup for zoomed-in canvas hover/click: finds the nearest cell within `maxDistUm`.
+   * Uses per-block `bbox_q` pruning and fetches `preferredPrefixes` blocks first before falling
+   * back to other overlapping blocks to keep slice traffic minimal on large designs.
+   */
+  async findNearestCellAt(
+    xUm: number,
+    yUm: number,
+    maxDistUm: number,
+    opts?: {
+      preferredPrefixes?: string[]
+      kindFilter?: 'all' | CellNameKind
+      requirePreferredPrefix?: boolean
+      maxBlocks?: number
+    },
+    signal?: AbortSignal,
+  ): Promise<ResolvedCellNameEntry | null> {
+    if (!this.index.blocks.length) return null
+    const { preferredIdx, otherIdx, prefs, wantCode } = this.collectSpatialCandidates(xUm, yUm, maxDistUm, opts)
+    const maxBlocks = Math.max(1, opts?.maxBlocks ?? 8)
+    const requirePref = Boolean(opts?.requirePreferredPrefix && prefs.length > 0)
+
+    if (preferredIdx.length > 0) {
+      const prefTargets = preferredIdx.slice(0, maxBlocks)
+      const loadedPref = await this.loadBlocksParallel(prefTargets, signal)
+      if (signal?.aborted) return null
+      const prefHit = this.scanBlocksForNearest(
+        prefTargets.map(bi => loadedPref.get(bi)).filter((b): b is DecodedCellNameBlock => Boolean(b)),
+        xUm,
+        yUm,
+        maxDistUm,
+        wantCode,
+        prefs,
+        requirePref,
+      )
+      if (prefHit) return prefHit.entry
+      if (requirePref) return null
+      const remain = maxBlocks - prefTargets.length
+      if (remain <= 0 || !otherIdx.length) return null
+      const fallbackTargets = otherIdx.slice(0, remain)
+      const loadedFallback = await this.loadBlocksParallel(fallbackTargets, signal)
+      if (signal?.aborted) return null
+      const fallbackHit = this.scanBlocksForNearest(
+        fallbackTargets.map(bi => loadedFallback.get(bi)).filter((b): b is DecodedCellNameBlock => Boolean(b)),
+        xUm,
+        yUm,
+        maxDistUm,
+        wantCode,
+        prefs,
+        false,
+      )
+      return fallbackHit ? fallbackHit.entry : null
+    }
+
+    if (requirePref) return null
+    const targetIndices = otherIdx.slice(0, maxBlocks)
+    if (!targetIndices.length) return null
+    const loaded = await this.loadBlocksParallel(targetIndices, signal)
+    if (signal?.aborted) return null
+    const hit = this.scanBlocksForNearest(
+      targetIndices.map(bi => loaded.get(bi)).filter((b): b is DecodedCellNameBlock => Boolean(b)),
+      xUm,
+      yUm,
+      maxDistUm,
+      wantCode,
+      prefs,
+      false,
+    )
+    return hit ? hit.entry : null
   }
 }
 

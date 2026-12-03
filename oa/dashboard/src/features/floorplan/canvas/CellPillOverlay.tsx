@@ -1,6 +1,6 @@
 import type { Dispatch, MouseEvent, MutableRefObject, SetStateAction } from 'react'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
-import type { CanvasTool, CanvasViewState, CellLegendItem } from './types'
+import type { CanvasTool, CanvasViewState, CellLegendItem, HoveredCellInfo } from './types'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
 import type { BoundTransformDraft } from './UserBoundsOverlay'
 import { formatArea } from './helpers'
@@ -19,6 +19,7 @@ export interface CellPillOverlayProps {
   stageSize: { w: number; h: number }
   isOffscreenCapture: boolean
   highlightedCell?: ResolvedCellNameEntry | null
+  hoveredCell?: HoveredCellInfo | null
   k: number
   vbX: number
   vbY: number
@@ -57,6 +58,7 @@ export function CellPillOverlay({
   stageSize,
   isOffscreenCapture,
   highlightedCell,
+  hoveredCell,
   k,
   vbX,
   vbY,
@@ -275,6 +277,30 @@ export function CellPillOverlay({
             ))}
           </svg>
         )}
+
+        {!isOffscreenCapture && hoveredCell && k > 0 && (() => {
+          const { llx, lly, width, height, kind } = hoveredCell.hit
+          const sx = (llx - vbX) / k
+          const sy = (-(lly + height) - vbY) / k
+          const sw = Math.max(2, width / k)
+          const sh = Math.max(2, height / k)
+          if (sx + sw < -20 || sx > stageSize.w + 20 || sy + sh < -20 || sy > stageSize.h + 20) return null
+          const displayKind = hoveredCell.resolvedName?.kind ?? kind
+          return (
+            <svg
+              className="fp-cell-hover-overlay"
+              width={stageSize.w}
+              height={stageSize.h}
+              viewBox={`0 0 ${Math.max(1, stageSize.w)} ${Math.max(1, stageSize.h)}`}
+              aria-hidden="true"
+            >
+              <g className={`fp-cell-hover-box is-${displayKind}`}>
+                <rect x={sx} y={sy} width={sw} height={sh} rx={1} className="fp-cell-hover-halo" />
+                <rect x={sx} y={sy} width={sw} height={sh} rx={1} className="fp-cell-hover-stroke" />
+              </g>
+            </svg>
+          )
+        })()}
 
         {!isOffscreenCapture && highlightedCell && k > 0 && (() => {
           const sx = (highlightedCell.x - vbX) / k

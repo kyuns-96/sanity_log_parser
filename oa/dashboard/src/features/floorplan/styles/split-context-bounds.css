@@ -531,6 +531,35 @@
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.fp-cell-hover-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 6;
+  overflow: visible;
+}
+.fp-cell-hover-box {
+  --cell-hover-accent: #0f766e;
+}
+.fp-cell-hover-box.is-ff { --cell-hover-accent: #2563eb; }
+.fp-cell-hover-box.is-lat { --cell-hover-accent: #d97706; }
+.fp-cell-hover-box.is-std { --cell-hover-accent: #0d9488; }
+:root[data-theme='dark'] .fp-cell-hover-box.is-ff { --cell-hover-accent: #60a5fa; }
+:root[data-theme='dark'] .fp-cell-hover-box.is-lat { --cell-hover-accent: #fbbf24; }
+:root[data-theme='dark'] .fp-cell-hover-box.is-std { --cell-hover-accent: #2dd4bf; }
+.fp-cell-hover-halo {
+  fill: var(--cell-hover-accent);
+  fill-opacity: 0.18;
+  stroke: var(--surface, var(--fp-die));
+  stroke-width: 3.4;
+}
+.fp-cell-hover-stroke {
+  fill: none;
+  stroke: var(--cell-hover-accent);
+  stroke-width: 1.8;
+}
 .fp-cell-pin-overlay {
   position: absolute;
   inset: 0;

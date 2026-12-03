@@ -106,10 +106,23 @@ export function formatUm(v: number) {
   return Number.isInteger(v) ? String(v) : v.toFixed(2)
 }
 
+export function formatCellUm(v: number) {
+  if (!Number.isFinite(v)) return '—'
+  if (Math.abs(v) < 10) return Number(v.toFixed(3)).toString()
+  return Number(v.toFixed(2)).toString()
+}
+
 export function formatArea(um2: number) {
   if (um2 >= 1_000_000) return `${(um2 / 1_000_000).toFixed(2)} mm²`
   if (um2 >= 1000) return `${(um2 / 1000).toFixed(1)}k µm²`
   return `${Math.round(um2)} µm²`
+}
+
+export function formatCellArea(um2: number) {
+  if (!Number.isFinite(um2)) return '—'
+  if (um2 < 1) return `${um2.toFixed(3)} µm²`
+  if (um2 < 100) return `${um2.toFixed(2)} µm²`
+  return formatArea(um2)
 }
 
 export function truncate(text: string, maxChars: number) {

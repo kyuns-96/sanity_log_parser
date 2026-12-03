@@ -942,6 +942,11 @@ body.fp-tab-dragging * {
 .fp-pop-flag { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 4px; font-size: var(--text-micro); font-weight: 600; }
 .fp-pop-flag.is-locked { background: var(--warning-soft); color: var(--warning); }
 .fp-pop-flag.is-changed { background: var(--accent-soft); color: var(--accent); }
+.fp-pop-flag.is-cell-layer { gap: 5px; max-width: 170px; background: var(--surface-soft); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-pop-flag.is-cell-layer i { flex: none; width: 7px; height: 7px; border-radius: 2px; }
+.fp-pop-flag.is-cell-bist { background: var(--warning-soft); color: var(--warning); }
+.fp-cell-popover { min-width: 240px; max-width: 360px; }
+.fp-cell-popover .fp-pop-head { flex-wrap: wrap; }
 .fp-pop-attrs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
 .fp-pop-attrs span { padding: 1px 5px; border-radius: 4px; background: var(--surface-soft); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--text-micro); }
 .fp-pop-attrs b { font-weight: 500; color: var(--ink); }

@@ -8,13 +8,15 @@ import {
 } from '../floorplanApi'
 import { depthColorHex, type CtsPackStore } from '../ctsPack'
 import { PT_RESOLUTION_LABEL, formatPtTime, type ResolvedPtTimingPath } from '../ptTiming'
+import type { ResolvedCellNameEntry } from '../cellNamePack'
 import {
   KIND_LABEL,
   PIN_DIRECTION_KR,
   PIN_SIDE_LABEL,
+  type HoveredCellInfo,
   type VisiblePinEntry,
 } from './types'
-import { formatArea, formatUm } from './helpers'
+import { formatArea, formatCellArea, formatCellUm, formatUm } from './helpers'
 
 export type HoveredSinkRecord = NonNullable<ReturnType<CtsPackStore['getSinkRecord']>>
 
@@ -31,6 +33,15 @@ export interface CanvasHoverPopoverProps {
   bistControllerMacroMap: Map<string, { bistGroup: string; color: string; controller: string }>
   hoveredPin: VisiblePinEntry | undefined
   hoveredPtPath: ResolvedPtTimingPath | undefined
+  hoveredCell?: HoveredCellInfo | null
+  highlightedCell?: ResolvedCellNameEntry | null
+  canSelectCell?: boolean
+}
+
+const CELL_KIND_POPOVER_LABEL: Record<'std' | 'ff' | 'lat', string> = {
+  ff: 'FF · 플립플롭',
+  lat: 'LAT · 래치',
+  std: 'STD · 표준 셀',
 }
 
 export function CanvasHoverPopover({
@@ -46,6 +57,9 @@ export function CanvasHoverPopover({
   bistControllerMacroMap,
   hoveredPin,
   hoveredPtPath,
+  hoveredCell,
+  highlightedCell,
+  canSelectCell = false,
 }: CanvasHoverPopoverProps) {
   return (
     <>
@@ -213,6 +227,92 @@ export function CanvasHoverPopover({
             </dl>
           </div>
         )}
+
+        {!hovered && !hoveredPin && !hoveredPtPath && !(ctsActive && hoveredSinkRec && sinkTipPos) && hoveredCell && (() => {
+          const { hit, layerColor, layerLabel, groupName, bistGroup, isHighlightedLayer, resolvedName, nameLoading, hasNamePack } = hoveredCell
+          const displayKind = resolvedName?.kind ?? hit.kind
+          const isPinned = Boolean(resolvedName && highlightedCell && highlightedCell.fullPath === resolvedName.fullPath)
+          const hierDisplay = resolvedName?.parentPath || hit.nodePath
+          return (
+            <div
+              ref={popoverRef}
+              className="fp-macro-popover fp-cell-popover"
+              data-cell-kind={displayKind}
+              data-cell-key={hit.key}
+              role="tooltip"
+            >
+              <div className="fp-pop-head">
+                <span className={`fp-cell-kind-tag is-${displayKind}`}>
+                  {CELL_KIND_POPOVER_LABEL[displayKind]}
+                </span>
+                {isHighlightedLayer && layerColor && layerLabel && (
+                  <span className="fp-pop-flag is-cell-layer">
+                    <i style={{ background: layerColor }} aria-hidden="true" />
+                    {groupName || layerLabel}
+                  </span>
+                )}
+                {bistGroup && (
+                  <span className="fp-pop-flag is-cell-bist">BIST Ctrl</span>
+                )}
+                {isPinned && (
+                  <span className="fp-pop-flag is-changed">고정됨</span>
+                )}
+              </div>
+              <div className="fp-pop-name">
+                {resolvedName ? (
+                  resolvedName.fullPath
+                ) : nameLoading ? (
+                  <>
+                    {hit.nodePath}
+                    <span className="fp-pop-dim"> / 인스턴스명 조회 중…</span>
+                  </>
+                ) : (
+                  <>
+                    {hit.nodePath}
+                    <span className="fp-pop-dim">{hasNamePack ? ' (인스턴스명 미매칭)' : ' (익명 셀)'}</span>
+                  </>
+                )}
+              </div>
+              <dl className="fp-pop-grid">
+                <dt>소속 계층</dt>
+                <dd>{hierDisplay}</dd>
+                {groupName && (
+                  <>
+                    <dt>그룹</dt>
+                    <dd>{groupName}</dd>
+                  </>
+                )}
+                <dt>원점</dt>
+                <dd>{formatCellUm(hit.llx)}, {formatCellUm(hit.lly)} µm</dd>
+                <dt>크기</dt>
+                <dd>
+                  {formatCellUm(hit.width)} × {formatCellUm(hit.height)} µm
+                  <span className="fp-pop-dim"> ({formatCellArea(hit.areaUm2)})</span>
+                </dd>
+                {bistGroup && (
+                  <>
+                    <dt>BIST</dt>
+                    <dd>{bistGroup}</dd>
+                  </>
+                )}
+                {hit.moduleCellCount > 0 && (
+                  <>
+                    <dt>모듈 규모</dt>
+                    <dd>
+                      {hit.moduleCellCount.toLocaleString()} cells
+                      {hit.moduleAreaUm2 > 0 ? <span className="fp-pop-dim"> · {formatArea(hit.moduleAreaUm2)}</span> : null}
+                    </dd>
+                  </>
+                )}
+              </dl>
+              {canSelectCell && hasNamePack && (
+                <small className="fp-sink-pop-hint">
+                  {isPinned ? '클릭하여 셀 위치 고정 해제' : '클릭하여 셀 위치 고정'}
+                </small>
+              )}
+            </div>
+          )
+        })()}
     </>
   )
 }
