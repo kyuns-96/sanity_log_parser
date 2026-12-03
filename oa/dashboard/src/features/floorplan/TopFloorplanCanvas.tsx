@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react'
@@ -18,10 +19,15 @@ import {
   Lock,
   Maximize2,
   MousePointer2,
+  Pentagon,
+  Plus,
   Redo2,
   RotateCcw,
   RotateCw,
   Scan,
+  Scissors,
+  Square,
+  Trash2,
   Undo2,
   Unlock,
 } from 'lucide-react'
@@ -41,10 +47,10 @@ import {
   computeTopPlanSummary,
   evaluateTopPlanCollisions,
   resizeBusLinksForSubblock,
-  resizeSubblockEntry,
   subblockWorldBbox,
   subblockWorldPolygon,
   transformLocalToWorld,
+  transformWorldToLocal,
   utilSeverityColor,
   type ResolvedTopBusGeometry,
   type SubblockMacroLayoutResult,
@@ -53,6 +59,22 @@ import {
   type TopSubblockBundle,
   type TopSubblockEntry,
 } from './topFloorplan'
+import {
+  carveCornerNotchWithMacroClamp,
+  countCornerVertices,
+  getSubblockLocalPolygon,
+  insertPolygonEdgeVertex,
+  isCollinearVertex,
+  isReflexVertex,
+  localCornerToWorldCorner,
+  movePolygonEdgeWithMacroClamp,
+  movePolygonVertexWithMacroClamp,
+  removePolygonVertex,
+  resetSubblockToRectangle,
+  resizeSubblockWithMacroGuard,
+  type CornerKey,
+  type ResizeHandleKey,
+} from './topFloorplanPolygon'
 
 export type TopCanvasLayers = {
   internalMacros: boolean
@@ -64,10 +86,8 @@ export type TopCanvasLayers = {
   labels: boolean
 }
 
-type ResizeHandleKey = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
-
 interface DragState {
-  kind: 'pan' | 'move' | 'resize'
+  kind: 'pan' | 'move' | 'resize' | 'poly-edge' | 'poly-vertex'
   pointerId: number
   startClientX: number
   startClientY: number
@@ -75,9 +95,26 @@ interface DragState {
   startPanY: number
   instName?: string
   handle?: ResizeHandleKey
+  edgeIndex?: number
+  vertexIndex?: number
   origSb?: TopSubblockEntry
   origWorldBbox?: [number, number, number, number]
   moved: boolean
+}
+
+interface PolygonContextMenuState {
+  x: number
+  y: number
+  instName: string
+  kind: 'edge' | 'vertex'
+  edgeIndex?: number
+  vertexIndex?: number
+  clickLocalU?: number
+  clickLocalV?: number
+  isCollinear?: boolean
+  canRemoveVertex?: boolean
+  suggestedCorner?: CornerKey | null
+  isPolygon: boolean
 }
 
 interface TopFloorplanCanvasProps {
@@ -101,6 +138,7 @@ interface TopFloorplanCanvasProps {
   onUndo: () => void
   onRedo: () => void
   focusTarget?: { x: number; y: number; seq: number } | null
+  onNotify?: (msg: string) => void
 }
 
 function pointsAttr(pts: [number, number][], dieH: number): string {
@@ -178,6 +216,7 @@ export function TopFloorplanCanvas({
   onUndo,
   onRedo,
   focusTarget,
+  onNotify,
 }: TopFloorplanCanvasProps) {
   const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
   const isDark = colorTheme === 'dark'
@@ -188,7 +227,8 @@ export function TopFloorplanCanvas({
   const [panX, setPanX] = useState(0)
   const [panY, setPanY] = useState(0)
   const [snapGrid, setSnapGrid] = useState<number>(10)
-  const [canvasMode, setCanvasMode] = useState<'edit' | 'bus'>('edit')
+  const [canvasMode, setCanvasMode] = useState<'edit' | 'polygon' | 'bus'>('edit')
+  const [autoCarveL, setAutoCarveL] = useState(true)
   const [layers, setLayers] = useState<TopCanvasLayers>({
     internalMacros: true,
     ports: true,
@@ -199,7 +239,16 @@ export function TopFloorplanCanvas({
     labels: true,
   })
   const [showLayerMenu, setShowLayerMenu] = useState(false)
-  const [liveHud, setLiveHud] = useState<{ inst: string; x: number; y: number } | null>(null)
+  const [contextMenu, setContextMenu] = useState<PolygonContextMenuState | null>(null)
+  const [hoveredEdgeIdx, setHoveredEdgeIdx] = useState<number | null>(null)
+  const [liveHud, setLiveHud] = useState<{
+    inst: string
+    x: number
+    y: number
+    note?: string
+    isClamped?: boolean
+    isAutoL?: boolean
+  } | null>(null)
   const [alignGuides, setAlignGuides] = useState<{ xs: number[]; ys: number[] }>({ xs: [], ys: [] })
 
   const dragRef = useRef<DragState | null>(null)
@@ -304,8 +353,20 @@ export function TopFloorplanCanvas({
     }
   }
 
+  const clientToWorld = (clientX: number, clientY: number): [number, number] => {
+    const rect = stageRef.current?.getBoundingClientRect()
+    if (!rect) return [0, 0]
+    const mx = clientX - rect.left
+    const my = clientY - rect.top
+    const wx = (mx - originScreenX) / effScale
+    const wy = dieH - (my - originScreenY) / effScale
+    return [wx, wy]
+  }
+
   const startMoveSubblock = (e: ReactPointerEvent, sb: TopSubblockEntry) => {
+    if (e.button === 2) return
     e.stopPropagation()
+    setContextMenu(null)
     onSelectInst(sb.inst_name)
     if (canvasMode === 'bus' || sb.locked) return
     ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
@@ -325,7 +386,9 @@ export function TopFloorplanCanvas({
   }
 
   const startResizeSubblock = (e: ReactPointerEvent, sb: TopSubblockEntry, handle: ResizeHandleKey) => {
+    if (e.button !== 0) return
     e.stopPropagation()
+    setContextMenu(null)
     if (sb.locked || sb.kind !== 'subblock') return
     ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
     basePlanBeforeDragRef.current = planRef.current
@@ -342,6 +405,169 @@ export function TopFloorplanCanvas({
       origWorldBbox: subblockWorldBbox(sb),
       moved: false,
     }
+  }
+
+  const startDragPolyEdge = (e: ReactPointerEvent, sb: TopSubblockEntry, edgeIndex: number) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    setContextMenu(null)
+    if (sb.locked || sb.kind !== 'subblock') return
+    ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
+    basePlanBeforeDragRef.current = planRef.current
+    dragRef.current = {
+      kind: 'poly-edge',
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startPanX: panX,
+      startPanY: panY,
+      instName: sb.inst_name,
+      edgeIndex,
+      origSb: sb,
+      origWorldBbox: subblockWorldBbox(sb),
+      moved: false,
+    }
+  }
+
+  const startDragPolyVertex = (e: ReactPointerEvent, sb: TopSubblockEntry, vertexIndex: number) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    setContextMenu(null)
+    if (sb.locked || sb.kind !== 'subblock') return
+    ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
+    basePlanBeforeDragRef.current = planRef.current
+    dragRef.current = {
+      kind: 'poly-vertex',
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startPanX: panX,
+      startPanY: panY,
+      instName: sb.inst_name,
+      vertexIndex,
+      origSb: sb,
+      origWorldBbox: subblockWorldBbox(sb),
+      moved: false,
+    }
+  }
+
+  const openEdgeContextMenu = (e: ReactMouseEvent, sb: TopSubblockEntry, edgeIndex: number) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (sb.locked || sb.kind !== 'subblock') return
+    onSelectInst(sb.inst_name)
+    const rect = stageRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const [wx, wy] = clientToWorld(e.clientX, e.clientY)
+    const [lu, lv] = transformWorldToLocal(wx, wy, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+    const localPoly = getSubblockLocalPolygon(sb)
+    const corners: { key: CornerKey; pt: [number, number] }[] = [
+      { key: 'sw', pt: [0, 0] },
+      { key: 'se', pt: [sb.width, 0] },
+      { key: 'ne', pt: [sb.width, sb.height] },
+      { key: 'nw', pt: [0, sb.height] },
+    ]
+    let suggestedCorner: CornerKey | null = null
+    let bestD = Infinity
+    for (const c of corners) {
+      const intact = localPoly.some(([px, py]) => Math.hypot(px - c.pt[0], py - c.pt[1]) <= 0.5)
+      if (!intact) continue
+      const d = Math.hypot(lu - c.pt[0], lv - c.pt[1])
+      if (d < bestD) {
+        bestD = d
+        suggestedCorner = c.key
+      }
+    }
+    const menuW = 228
+    const menuH = 148
+    const x = Math.max(8, Math.min(rect.width - menuW - 8, e.clientX - rect.left))
+    const y = Math.max(8, Math.min(rect.height - menuH - 8, e.clientY - rect.top))
+    setContextMenu({
+      x,
+      y,
+      instName: sb.inst_name,
+      kind: 'edge',
+      edgeIndex,
+      clickLocalU: lu,
+      clickLocalV: lv,
+      suggestedCorner,
+      isPolygon: localPoly.length > 4 || Boolean(sb.polygon && sb.polygon.length > 4),
+    })
+  }
+
+  const openVertexContextMenu = (e: ReactMouseEvent, sb: TopSubblockEntry, vertexIndex: number) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (sb.locked || sb.kind !== 'subblock') return
+    onSelectInst(sb.inst_name)
+    const rect = stageRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const localPoly = getSubblockLocalPolygon(sb)
+    const collinear = isCollinearVertex(localPoly, vertexIndex)
+    const canRemove = collinear || countCornerVertices(localPoly) > 4
+    const menuW = 216
+    const menuH = 112
+    const x = Math.max(8, Math.min(rect.width - menuW - 8, e.clientX - rect.left))
+    const y = Math.max(8, Math.min(rect.height - menuH - 8, e.clientY - rect.top))
+    setContextMenu({
+      x,
+      y,
+      instName: sb.inst_name,
+      kind: 'vertex',
+      vertexIndex,
+      isCollinear: collinear,
+      canRemoveVertex: canRemove,
+      isPolygon: localPoly.length > 4 || Boolean(sb.polygon && sb.polygon.length > 4),
+    })
+  }
+
+  const commitSubblockGeometry = (prevSb: TopSubblockEntry, nextSb: TopSubblockEntry) => {
+    let nextLinks = planRef.current.bus_links
+    if (Math.abs(nextSb.width - prevSb.width) > 1e-4 || Math.abs(nextSb.height - prevSb.height) > 1e-4) {
+      nextLinks = resizeBusLinksForSubblock(nextLinks, nextSb.inst_name, prevSb.width, prevSb.height, nextSb.width, nextSb.height)
+    }
+    const nextSubblocks = planRef.current.subblocks.map(s => (s.inst_name === prevSb.inst_name ? nextSb : s))
+    onCommitPlanChange({ ...planRef.current, subblocks: nextSubblocks, bus_links: nextLinks })
+  }
+
+  const handleInsertVertexAction = (sb: TopSubblockEntry, edgeIndex: number, clickU: number, clickV: number) => {
+    const res = insertPolygonEdgeVertex(sb, edgeIndex, clickU, clickV, snapGrid)
+    if (!res) {
+      onNotify?.('변이 너무 짧아 꼭짓점을 추가할 수 없습니다.')
+      return
+    }
+    commitSubblockGeometry(sb, res.subblock)
+    setCanvasMode('polygon')
+    onNotify?.(`${sb.inst_name} 변에 꼭짓점을 추가했습니다. 분할된 변을 안팎으로 드래그해 L자/계단형으로 조정하세요.`)
+  }
+
+  const handleRemoveVertexAction = (sb: TopSubblockEntry, vertexIndex: number) => {
+    const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
+    const res = removePolygonVertex(sb, vertexIndex, bundle)
+    if (!res.subblock) {
+      onNotify?.(res.reason || '이 꼭짓점을 제거할 수 없습니다.')
+      return
+    }
+    commitSubblockGeometry(sb, res.subblock)
+    onNotify?.(`${sb.inst_name} 꼭짓점을 제거했습니다.`)
+  }
+
+  const handleCarveCornerAction = (sb: TopSubblockEntry, corner: CornerKey) => {
+    const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
+    const res = carveCornerNotchWithMacroClamp(sb, corner, bundle, snapGrid)
+    if (!res.subblock) {
+      onNotify?.(res.reason || '이 코너를 L자로 깎을 수 없습니다.')
+      return
+    }
+    commitSubblockGeometry(sb, res.subblock)
+    setCanvasMode('polygon')
+    onNotify?.(`${sb.inst_name} 코너를 L자로 깎았습니다. 변·코너 핸들을 드래그해 세밀하게 조정하세요.`)
+  }
+
+  const handleResetRectAction = (sb: TopSubblockEntry) => {
+    const nextSb = resetSubblockToRectangle(sb)
+    commitSubblockGeometry(sb, nextSb)
+    onNotify?.(`${sb.inst_name} 외곽을 직사각형으로 복원했습니다.`)
   }
 
   const handlePointerMove = (e: ReactPointerEvent) => {
@@ -424,18 +650,69 @@ export function TopFloorplanCanvas({
       if (h.includes('s')) y0 = Math.min(y1 - minSpan, snapValue(y0 + dyUm, snapGrid))
       if (h.includes('n')) y1 = Math.max(y0 + minSpan, snapValue(y1 + dyUm, snapGrid))
 
-      const newWorldW = Math.max(minSpan, x1 - x0)
-      const newWorldH = Math.max(minSpan, y1 - y0)
-      const swapped = orig.orient === 'E' || orig.orient === 'W' || orig.orient === 'FE' || orig.orient === 'FW'
-      const nextLocalW = swapped ? newWorldH : newWorldW
-      const nextLocalH = swapped ? newWorldW : newWorldH
-
-      const resized = resizeSubblockEntry(orig, nextLocalW, nextLocalH, x0, y0)
+      const bundle = orig.mode === 'real_db' && orig.bound_fp_version_id ? bundlesByFpId[orig.bound_fp_version_id] : undefined
+      const guarded = resizeSubblockWithMacroGuard(orig, h, x0, y0, x1, y1, bundle, { autoCarveL, snapGrid })
+      const resized = guarded.subblock
       const baseLinks = basePlanBeforeDragRef.current?.bus_links ?? curPlan.bus_links
       const nextLinks = resizeBusLinksForSubblock(baseLinks, orig.inst_name, orig.width, orig.height, resized.width, resized.height)
       const nextSubblocks = curPlan.subblocks.map(s => (s.inst_name === orig.inst_name ? resized : s))
       onPreviewPlanChange({ ...curPlan, subblocks: nextSubblocks, bus_links: nextLinks })
-      setLiveHud({ inst: orig.inst_name, x: x0 + newWorldW * 0.5, y: y1 })
+      const [rx0, , rx1, ry1] = subblockWorldBbox(resized)
+      setLiveHud({
+        inst: orig.inst_name,
+        x: (rx0 + rx1) * 0.5,
+        y: ry1,
+        note: guarded.clampReason,
+        isClamped: guarded.clamped,
+        isAutoL: guarded.autoCarvedL,
+      })
+      return
+    }
+
+    if (drag.kind === 'poly-edge' && drag.edgeIndex !== undefined) {
+      const [wx, wy] = clientToWorld(e.clientX, e.clientY)
+      const [lu, lv] = transformWorldToLocal(wx, wy, orig.width, orig.height, orig.orient, orig.llx, orig.lly)
+      const localPoly = getSubblockLocalPolygon(orig)
+      const a = localPoly[drag.edgeIndex]
+      const b = localPoly[(drag.edgeIndex + 1) % localPoly.length]
+      const isVert = Math.abs(a[0] - b[0]) <= Math.abs(a[1] - b[1])
+      const targetCoord = snapValue(isVert ? lu : lv, snapGrid)
+      const bundle = orig.mode === 'real_db' && orig.bound_fp_version_id ? bundlesByFpId[orig.bound_fp_version_id] : undefined
+      const moved = movePolygonEdgeWithMacroClamp(orig, drag.edgeIndex, targetCoord, bundle, snapGrid)
+      const nextSb = moved.subblock
+      const baseLinks = basePlanBeforeDragRef.current?.bus_links ?? curPlan.bus_links
+      const nextLinks = resizeBusLinksForSubblock(baseLinks, orig.inst_name, orig.width, orig.height, nextSb.width, nextSb.height)
+      const nextSubblocks = curPlan.subblocks.map(s => (s.inst_name === orig.inst_name ? nextSb : s))
+      onPreviewPlanChange({ ...curPlan, subblocks: nextSubblocks, bus_links: nextLinks })
+      const [rx0, , rx1, ry1] = subblockWorldBbox(nextSb)
+      setLiveHud({
+        inst: orig.inst_name,
+        x: (rx0 + rx1) * 0.5,
+        y: ry1,
+        note: moved.clampReason,
+        isClamped: moved.clamped,
+      })
+      return
+    }
+
+    if (drag.kind === 'poly-vertex' && drag.vertexIndex !== undefined) {
+      const [wx, wy] = clientToWorld(e.clientX, e.clientY)
+      const [lu, lv] = transformWorldToLocal(wx, wy, orig.width, orig.height, orig.orient, orig.llx, orig.lly)
+      const bundle = orig.mode === 'real_db' && orig.bound_fp_version_id ? bundlesByFpId[orig.bound_fp_version_id] : undefined
+      const moved = movePolygonVertexWithMacroClamp(orig, drag.vertexIndex, snapValue(lu, snapGrid), snapValue(lv, snapGrid), bundle)
+      const nextSb = moved.subblock
+      const baseLinks = basePlanBeforeDragRef.current?.bus_links ?? curPlan.bus_links
+      const nextLinks = resizeBusLinksForSubblock(baseLinks, orig.inst_name, orig.width, orig.height, nextSb.width, nextSb.height)
+      const nextSubblocks = curPlan.subblocks.map(s => (s.inst_name === orig.inst_name ? nextSb : s))
+      onPreviewPlanChange({ ...curPlan, subblocks: nextSubblocks, bus_links: nextLinks })
+      const [rx0, , rx1, ry1] = subblockWorldBbox(nextSb)
+      setLiveHud({
+        inst: orig.inst_name,
+        x: (rx0 + rx1) * 0.5,
+        y: ry1,
+        note: moved.clampReason,
+        isClamped: moved.clamped,
+      })
     }
   }
 
@@ -445,7 +722,10 @@ export function TopFloorplanCanvas({
     dragRef.current = null
     setAlignGuides({ xs: [], ys: [] })
     setLiveHud(null)
-    if ((drag.kind === 'move' || drag.kind === 'resize') && drag.moved) {
+    if (
+      (drag.kind === 'move' || drag.kind === 'resize' || drag.kind === 'poly-edge' || drag.kind === 'poly-vertex') &&
+      drag.moved
+    ) {
       onCommitPlanChange(planRef.current)
     }
     basePlanBeforeDragRef.current = null
@@ -484,6 +764,10 @@ export function TopFloorplanCanvas({
         e.preventDefault()
         if (e.shiftKey) onRedo()
         else onUndo()
+        return
+      }
+      if (e.key === 'Escape' && contextMenu) {
+        setContextMenu(null)
         return
       }
       if (e.key === 'f' || e.key === 'F') {
@@ -566,16 +850,36 @@ export function TopFloorplanCanvas({
           <button
             type="button"
             className={`fp-top-tbtn${canvasMode === 'edit' ? ' is-active' : ''}`}
-            onClick={() => setCanvasMode('edit')}
-            title="Sub-block 선택 · 이동 · 핸들 리사이즈"
+            onClick={() => { setCanvasMode('edit'); setContextMenu(null) }}
+            title="Sub-block 선택 · 이동 · 핸들 리사이즈 (변 우클릭으로 꼭짓점 추가 가능)"
           >
             <MousePointer2 size={13} /><span>이동 · 리사이즈</span>
+          </button>
+          <button
+            type="button"
+            className={`fp-top-tbtn${canvasMode === 'polygon' ? ' is-active' : ''}`}
+            onClick={() => { setCanvasMode(m => (m === 'polygon' ? 'edit' : 'polygon')); setContextMenu(null) }}
+            title="직교 폴리곤 편집: 변·꼭짓점 직접 드래그, 변 우클릭 꼭짓점 추가, 꼭짓점 우클릭 제거"
+            data-testid="top-polygon-mode-btn"
+          >
+            <Pentagon size={13} /><span>폴리곤 편집</span>
+          </button>
+          <button
+            type="button"
+            className={`fp-top-tbtn${autoCarveL ? ' is-active' : ''}`}
+            onClick={() => setAutoCarveL(v => !v)}
+            title="리사이즈 시 매크로 때문에 더 못 줄이면 빈 영역을 자동으로 L자로 깎습니다"
+            aria-pressed={autoCarveL}
+            data-testid="top-auto-carve-l-btn"
+          >
+            <Scissors size={13} /><span>L자 자동 깎기</span>
           </button>
           <button
             type="button"
             className={`fp-top-tbtn${canvasMode === 'bus' ? ' is-active' : ''}`}
             onClick={() => {
               setCanvasMode('bus')
+              setContextMenu(null)
               setLayers(prev => ({ ...prev, buses: true, ports: true }))
             }}
             title="블록 클릭 시 연결된 AHB/AXI/APB 버스만 강조해 포트 위치 검토"
@@ -712,6 +1016,7 @@ export function TopFloorplanCanvas({
         onPointerCancel={handlePointerUp}
         onClick={() => {
           if (showLayerMenu) setShowLayerMenu(false)
+          if (contextMenu) setContextMenu(null)
         }}
       >
         <svg
@@ -720,6 +1025,7 @@ export function TopFloorplanCanvas({
           className="fp-top-svg"
           onWheel={handleWheel}
           onPointerDown={e => {
+            if (contextMenu) setContextMenu(null)
             if (e.button === 1 || e.button === 2 || e.altKey || e.target === e.currentTarget) {
               if (e.target === e.currentTarget && e.button === 0) {
                 onSelectInst('')
@@ -1269,13 +1575,21 @@ export function TopFloorplanCanvas({
               )
             })}
 
-            {/* Selection Frame + 8-Point Interactive Resize Handles (Sub-blocks only; Hard IP / Macro stay fixed-size) */}
-            {canvasMode === 'edit' && selectedSb && !selectedSb.locked && (() => {
+            {/* Selection Frame + Outer Resize Handles + Interactive Rectilinear Polygon Edge/Vertex Handles */}
+            {(canvasMode === 'edit' || canvasMode === 'polygon') && selectedSb && !selectedSb.locked && (() => {
               const [wx0, wy0, wx1, wy1] = subblockWorldBbox(selectedSb)
               const canResizeSelected = selectedSb.kind === 'subblock'
+              const localPoly = getSubblockLocalPolygon(selectedSb)
+              const worldPolyPts = localPoly.map(([u, v]) =>
+                transformLocalToWorld(u, v, selectedSb.width, selectedSb.height, selectedSb.orient, selectedSb.llx, selectedSb.lly),
+              )
+              const isPolygonShape = localPoly.length > 4
+              const showOuterHandles = canResizeSelected && canvasMode === 'edit'
+              const showPolyHandles = canResizeSelected && (canvasMode === 'polygon' || isPolygonShape)
+
               const mx = 0.5 * (wx0 + wx1)
               const my = 0.5 * (wy0 + wy1)
-              const handles: { key: ResizeHandleKey; x: number; y: number; cursor: string }[] = canResizeSelected
+              const rawOuterHandles: { key: ResizeHandleKey; x: number; y: number; cursor: string }[] = showOuterHandles
                 ? [
                     { key: 'nw', x: wx0, y: wy1, cursor: 'nwse-resize' },
                     { key: 'n', x: mx, y: wy1, cursor: 'ns-resize' },
@@ -1287,20 +1601,120 @@ export function TopFloorplanCanvas({
                     { key: 'w', x: wx0, y: my, cursor: 'ew-resize' },
                   ]
                 : []
+
+              // Avoid placing an outer midpoint handle right on top of a polygon vertex
+              const outerHandles = showPolyHandles
+                ? rawOuterHandles.filter(h =>
+                    h.key.length === 2 ||
+                    !worldPolyPts.some(([px, py]) => Math.hypot(px - h.x, py - h.y) < 12 * invS),
+                  )
+                : rawOuterHandles
+
+              const isOuterBboxCorner = (px: number, py: number) =>
+                (Math.abs(px - wx0) < 0.5 || Math.abs(px - wx1) < 0.5) &&
+                (Math.abs(py - wy0) < 0.5 || Math.abs(py - wy1) < 0.5)
+
+              const vRadius = 5.4 * invS
+              const barLenHalf = 10 * invS
+              const barThick = 4.6 * invS
+
               return (
                 <g>
-                  <rect
-                    x={wx0}
-                    y={dieH - wy1}
-                    width={wx1 - wx0}
-                    height={wy1 - wy0}
-                    fill="none"
-                    stroke="#2563eb"
-                    strokeWidth={1.8 * invS}
-                    strokeDasharray={canResizeSelected ? undefined : `${5 * invS} ${3 * invS}`}
-                    pointerEvents="none"
-                  />
-                  {handles.map(h => (
+                  {/* Selection outline */}
+                  {canvasMode === 'polygon' && canResizeSelected ? (
+                    <polygon
+                      points={pointsAttr(worldPolyPts, dieH)}
+                      fill="none"
+                      stroke="#0ea5e9"
+                      strokeWidth={2.2 * invS}
+                      pointerEvents="none"
+                    />
+                  ) : (
+                    <rect
+                      x={wx0}
+                      y={dieH - wy1}
+                      width={wx1 - wx0}
+                      height={wy1 - wy0}
+                      fill="none"
+                      stroke="#2563eb"
+                      strokeWidth={1.8 * invS}
+                      strokeDasharray={canResizeSelected && !isPolygonShape ? undefined : `${5 * invS} ${3 * invS}`}
+                      pointerEvents="none"
+                    />
+                  )}
+
+                  {/* Interactive Edge Hit-Targets (Right-click to add vertex/L-carve on ANY sub-block edge; drag in polygon mode) */}
+                  {canResizeSelected && worldPolyPts.map((wA, ei) => {
+                    const wB = worldPolyPts[(ei + 1) % worldPolyPts.length]
+                    const isWorldVert = Math.abs(wA[0] - wB[0]) <= Math.abs(wA[1] - wB[1])
+                    const edgeLenPx = Math.hypot(wB[0] - wA[0], wB[1] - wA[1]) * effScale
+                    const midWx = 0.5 * (wA[0] + wB[0])
+                    const midWy = 0.5 * (wA[1] + wB[1])
+                    const isHov = hoveredEdgeIdx === ei
+                    const collidesOuter = showOuterHandles && outerHandles.some(h => Math.hypot(h.x - midWx, h.y - midWy) < 14 * invS)
+                    return (
+                      <g key={`poly-edge-${ei}`}>
+                        {/* Wide transparent hit target along full edge for right-click & drag */}
+                        <line
+                          data-poly-edge={ei}
+                          x1={wA[0]}
+                          y1={dieH - wA[1]}
+                          x2={wB[0]}
+                          y2={dieH - wB[1]}
+                          stroke={isHov ? 'rgba(14,165,233,0.45)' : 'transparent'}
+                          strokeWidth={11 * invS}
+                          strokeLinecap="butt"
+                          style={{ cursor: showPolyHandles ? (isWorldVert ? 'ew-resize' : 'ns-resize') : 'context-menu' }}
+                          onPointerEnter={() => setHoveredEdgeIdx(ei)}
+                          onPointerLeave={() => setHoveredEdgeIdx(prev => (prev === ei ? null : prev))}
+                          onPointerDown={e => {
+                            if (e.button === 2) {
+                              e.stopPropagation()
+                              return
+                            }
+                            if (showPolyHandles && e.button === 0) {
+                              startDragPolyEdge(e, selectedSb, ei)
+                            }
+                          }}
+                          onDoubleClick={e => {
+                            e.stopPropagation()
+                            const [wx, wy] = clientToWorld(e.clientX, e.clientY)
+                            const [lu, lv] = transformWorldToLocal(wx, wy, selectedSb.width, selectedSb.height, selectedSb.orient, selectedSb.llx, selectedSb.lly)
+                            handleInsertVertexAction(selectedSb, ei, lu, lv)
+                          }}
+                          onContextMenu={e => openEdgeContextMenu(e, selectedSb, ei)}
+                        />
+                        {/* Visible edge-push bar at midpoint when polygon handles active */}
+                        {showPolyHandles && edgeLenPx >= 24 && !collidesOuter && (
+                          <rect
+                            data-poly-edge-handle={ei}
+                            x={isWorldVert ? midWx - barThick * 0.5 : midWx - barLenHalf}
+                            y={isWorldVert ? dieH - midWy - barLenHalf : dieH - midWy - barThick * 0.5}
+                            width={isWorldVert ? barThick : barLenHalf * 2}
+                            height={isWorldVert ? barLenHalf * 2 : barThick}
+                            rx={2.2 * invS}
+                            fill={isHov ? '#0284c7' : '#0ea5e9'}
+                            stroke="#ffffff"
+                            strokeWidth={1.3 * invS}
+                            style={{ cursor: isWorldVert ? 'ew-resize' : 'ns-resize' }}
+                            onPointerEnter={() => setHoveredEdgeIdx(ei)}
+                            onPointerLeave={() => setHoveredEdgeIdx(prev => (prev === ei ? null : prev))}
+                            onPointerDown={e => {
+                              if (e.button === 2) {
+                                e.stopPropagation()
+                                return
+                              }
+                              startDragPolyEdge(e, selectedSb, ei)
+                            }}
+                            onContextMenu={e => openEdgeContextMenu(e, selectedSb, ei)}
+                          />
+                        )}
+                      </g>
+                    )
+                  })}
+
+                  {/* Outer 8-point bbox resize handles (in edit mode) */}
+                  {outerHandles.map(h => (
                     <rect
                       key={h.key}
                       data-resize-handle={h.key}
@@ -1316,6 +1730,56 @@ export function TopFloorplanCanvas({
                       onPointerDown={e => startResizeSubblock(e, selectedSb, h.key)}
                     />
                   ))}
+
+                  {/* Polygon Vertex Handles (draggable 2D corners & right-clickable to remove) */}
+                  {showPolyHandles && worldPolyPts.map(([px, py], vi) => {
+                    const isSplit = isCollinearVertex(localPoly, vi)
+                    // In edit mode, skip the 4 outer bbox corners (already have outer corner resize handles)
+                    if (canvasMode === 'edit' && !isSplit && isOuterBboxCorner(px, py)) return null
+                    const isReflexNotch = !isSplit && isReflexVertex(localPoly, vi)
+                    if (isSplit) {
+                      const d = vRadius * 1.15
+                      const diamondPts = `${px},${dieH - py - d} ${px + d},${dieH - py} ${px},${dieH - py + d} ${px - d},${dieH - py}`
+                      return (
+                        <polygon
+                          key={`poly-v-${vi}`}
+                          data-poly-vertex={vi}
+                          data-poly-vertex-split="1"
+                          points={diamondPts}
+                          fill="#f59e0b"
+                          stroke="#ffffff"
+                          strokeWidth={1.6 * invS}
+                          style={{ cursor: 'context-menu' }}
+                          onPointerDown={e => {
+                            if (e.button === 2) e.stopPropagation()
+                          }}
+                          onContextMenu={e => openVertexContextMenu(e, selectedSb, vi)}
+                        />
+                      )
+                    }
+                    return (
+                      <circle
+                        key={`poly-v-${vi}`}
+                        data-poly-vertex={vi}
+                        data-poly-vertex-notch={isReflexNotch ? '1' : '0'}
+                        cx={px}
+                        cy={dieH - py}
+                        r={isReflexNotch ? vRadius * 1.08 : vRadius * 0.92}
+                        fill={isReflexNotch ? '#f59e0b' : '#ffffff'}
+                        stroke={isReflexNotch ? '#ffffff' : '#0284c7'}
+                        strokeWidth={1.8 * invS}
+                        style={{ cursor: 'move' }}
+                        onPointerDown={e => {
+                          if (e.button === 2) {
+                            e.stopPropagation()
+                            return
+                          }
+                          startDragPolyVertex(e, selectedSb, vi)
+                        }}
+                        onContextMenu={e => openVertexContextMenu(e, selectedSb, vi)}
+                      />
+                    )
+                  })}
                 </g>
               )
             })()}
@@ -1328,23 +1792,32 @@ export function TopFloorplanCanvas({
                 : liveHudUtil.stdUtilPct !== null && liveHudUtil.stdUtilPct < 999
                   ? `Std ${liveHudUtil.stdUtilPct.toFixed(1)}% · Tot ${liveHudUtil.totalUtilPct?.toFixed(1) ?? '—'}%`
                   : 'Macro 면적 초과!'
-              const macroNote = !hasOverflow && liveHudMacroLayout && !liveHudMacroLayout.isExactDb && liveHudMacroLayout.relocatedCount > 0
-                ? ` · 매크로 ${liveHudMacroLayout.totalCount}개 자동배치`
-                : ''
-              const txt = `${liveHudSb.width.toFixed(0)} × ${liveHudSb.height.toFixed(0)} µm | ${uStr}${macroNote}`
-              const w = Math.max(165 * invS, (txt.length * 6.2 + 20) * invS)
+              const statusNote = liveHud.note
+                ? ` · ${liveHud.note}`
+                : !hasOverflow && liveHudMacroLayout && !liveHudMacroLayout.isExactDb && liveHudMacroLayout.relocatedCount > 0
+                  ? ` · 매크로 ${liveHudMacroLayout.totalCount}개 자동배치`
+                  : ''
+              const txt = `${liveHudSb.width.toFixed(0)} × ${liveHudSb.height.toFixed(0)} µm | ${uStr}${statusNote}`
+              const w = Math.max(175 * invS, (txt.length * 6.4 + 22) * invS)
               const h = 24 * invS
               const cx = liveHud.x
               const topY = dieH - liveHud.y - h - 10 * invS
+              const hudFill = hasOverflow
+                ? '#dc2626'
+                : liveHud.isAutoL
+                  ? '#0284c7'
+                  : liveHud.isClamped
+                    ? '#d97706'
+                    : utilSeverityColor(liveHudUtil.severity)
               return (
-                <g pointerEvents="none">
+                <g pointerEvents="none" data-testid="top-live-hud">
                   <rect
                     x={cx - w * 0.5}
                     y={topY}
                     width={w}
                     height={h}
                     rx={5 * invS}
-                    fill={hasOverflow ? '#dc2626' : utilSeverityColor(liveHudUtil.severity)}
+                    fill={hudFill}
                     stroke="#ffffff"
                     strokeWidth={1.4 * invS}
                   />
@@ -1364,6 +1837,102 @@ export function TopFloorplanCanvas({
           </g>
         </svg>
 
+        {/* Right-click CAD Context Menu for Polygon Edge / Vertex Editing */}
+        {contextMenu && (() => {
+          const targetSb = plan.subblocks.find(s => s.inst_name === contextMenu.instName)
+          if (!targetSb) return null
+          const cornerLabel: Record<CornerKey, string> = {
+            nw: '좌상(NW)',
+            ne: '우상(NE)',
+            se: '우하(SE)',
+            sw: '좌하(SW)',
+          }
+          return (
+            <div
+              className="fp-top-context-menu"
+              role="menu"
+              aria-label="폴리곤 편집 메뉴"
+              data-testid="top-polygon-context-menu"
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              onClick={e => e.stopPropagation()}
+              onContextMenu={e => e.preventDefault()}
+            >
+              <div className="fp-top-ctx-header">
+                <strong>{targetSb.inst_name}</strong>
+                <span>{contextMenu.kind === 'edge' ? '변 편집' : contextMenu.isCollinear ? '분할 꼭짓점' : '코너 꼭짓점'}</span>
+              </div>
+              {contextMenu.kind === 'edge' && contextMenu.edgeIndex !== undefined && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="fp-top-ctx-item"
+                    onClick={() => {
+                      handleInsertVertexAction(
+                        targetSb,
+                        contextMenu.edgeIndex!,
+                        contextMenu.clickLocalU ?? 0,
+                        contextMenu.clickLocalV ?? 0,
+                      )
+                      setContextMenu(null)
+                    }}
+                  >
+                    <Plus size={13} />
+                    <span>여기에 꼭짓점 추가 (변 분할)</span>
+                  </button>
+                  {contextMenu.suggestedCorner && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="fp-top-ctx-item"
+                      onClick={() => {
+                        handleCarveCornerAction(targetSb, contextMenu.suggestedCorner!)
+                        setContextMenu(null)
+                      }}
+                    >
+                      <Scissors size={13} />
+                      <span>{cornerLabel[localCornerToWorldCorner(contextMenu.suggestedCorner, targetSb.orient)]} 코너 L자 깎기</span>
+                    </button>
+                  )}
+                </>
+              )}
+              {contextMenu.kind === 'vertex' && contextMenu.vertexIndex !== undefined && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="fp-top-ctx-item is-danger"
+                  disabled={!contextMenu.canRemoveVertex}
+                  title={contextMenu.canRemoveVertex ? '선택한 꼭짓점을 제거하고 인접 변을 합칩니다' : '사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다'}
+                  onClick={() => {
+                    handleRemoveVertexAction(targetSb, contextMenu.vertexIndex!)
+                    setContextMenu(null)
+                  }}
+                >
+                  <Trash2 size={13} />
+                  <span>{contextMenu.isCollinear ? '분할 꼭짓점 제거' : '꼭짓점 제거 (계단 합치기)'}</span>
+                </button>
+              )}
+              {contextMenu.isPolygon && (
+                <>
+                  <div className="fp-top-ctx-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="fp-top-ctx-item"
+                    onClick={() => {
+                      handleResetRectAction(targetSb)
+                      setContextMenu(null)
+                    }}
+                  >
+                    <Square size={13} />
+                    <span>직사각형으로 복원</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )
+        })()}
+
         {/* Bottom-left Legend */}
         <div className="fp-top-legend-pill">
           <span className="fp-top-leg-item"><i style={{ background: '#16a34a' }} /> 적정</span>
@@ -1375,7 +1944,7 @@ export function TopFloorplanCanvas({
           <span className="fp-top-leg-item"><i style={{ background: TOP_BUS_PROTOCOL_COLORS.APB }} /> APB</span>
           <span className="fp-top-leg-item"><i style={{ background: TOP_BUS_PROTOCOL_COLORS.CLK }} /> CLK</span>
           <span className="fp-top-leg-sep">|</span>
-          <span className="fp-top-leg-hint"><Maximize2 size={11} /> 핸들 드래그 = Sub-block 리사이즈 (매크로 크기·방향 고정) · 휠 = 줌</span>
+          <span className="fp-top-leg-hint"><Maximize2 size={11} /> 변 우클릭 = 꼭짓점 추가 · 꼭짓점 우클릭 = 제거 · 드래그 = L자/리사이즈</span>
         </div>
       </div>
     </div>

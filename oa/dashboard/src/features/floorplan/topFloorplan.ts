@@ -956,10 +956,21 @@ export function layoutInternalMacrosForSubblock(
   })
 
   const coreMargin = Math.max(0, sb.core_margin_um || 0)
+  const origPolyPts: [number, number][] = bundle.die_polygon && bundle.die_polygon.length >= 3
+    ? bundle.die_polygon.map(([px, py]) => [px - ox, py - oy] as [number, number])
+    : [[0, 0], [origDbW, 0], [origDbW, origDbH], [0, origDbH]]
+  const curPolyPts: [number, number][] = sb.polygon && sb.polygon.length >= 3
+    ? sb.polygon
+    : [[0, 0], [sb.width, 0], [sb.width, sb.height], [0, sb.height]]
+  const polyMatchesOrig =
+    Math.abs(polygonArea(curPolyPts) - polygonArea(origPolyPts)) <= 1.0 &&
+    origPolyPts.every(([ux, uy]) => pointInPolygon(ux, uy, curPolyPts, true, 0.5)) &&
+    curPolyPts.every(([cx, cy]) => pointInPolygon(cx, cy, origPolyPts, true, 0.5))
   const isExactDb =
     Math.abs(sb.width - origDbW) <= 0.5 &&
     Math.abs(sb.height - origDbH) <= 0.5 &&
-    coreMargin <= 0.01
+    coreMargin <= 0.01 &&
+    polyMatchesOrig
 
   if (isExactDb) {
     return {
