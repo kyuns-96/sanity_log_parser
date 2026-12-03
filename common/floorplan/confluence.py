@@ -273,7 +273,8 @@ def build_confluence_storage_xhtml(
             btype = str(br.get("bound_type") or "fence").upper()
             bbox = br.get("bbox")
             if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
-                coord_s = f"<code>({bbox[0]}, {bbox[1]}) ~ ({bbox[2]}, {bbox[3]})</code>"
+                b0, b1, b2, b3 = (escape(str(c)) for c in bbox)
+                coord_s = f"<code>({b0}, {b1}) ~ ({b2}, {b3})</code>"
             else:
                 coord_s = "—"
             pats = [str(x) for x in (br.get("member_patterns") or []) if str(x).strip()]
@@ -281,12 +282,22 @@ def build_confluence_storage_xhtml(
             inside_pct = br.get("inside_pct")
             out_cells = br.get("outside_cells")
             out_macros = br.get("outside_macros") or []
+            pct_val: float | None = None
             if inside_pct is not None:
-                pct_val = float(inside_pct)
+                try:
+                    pct_val = float(inside_pct)
+                except (TypeError, ValueError):
+                    pct_val = None
+            if pct_val is not None:
                 col = "#166534" if (pct_val >= 99.5 and not out_macros) else ("#b45309" if (pct_val >= 80 and not out_macros) else "#dc2626")
                 extra_parts: list[str] = []
-                if out_cells is not None and int(out_cells) > 0:
-                    extra_parts.append(f"이탈 ~{int(out_cells):,} cells")
+                if out_cells is not None:
+                    try:
+                        out_cells_i = int(out_cells)
+                    except (TypeError, ValueError):
+                        out_cells_i = 0
+                    if out_cells_i > 0:
+                        extra_parts.append(f"이탈 ~{out_cells_i:,} cells")
                 if out_macros:
                     extra_parts.append(f"Macro 이탈 {len(out_macros)}개")
                 extra_s = f" ({', '.join(extra_parts)})" if extra_parts else ""
