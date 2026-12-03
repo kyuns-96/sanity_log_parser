@@ -106,6 +106,21 @@ class AhbSramEntryInput(BaseModel):
     note: str = Field(default="", max_length=400)
 
 
+class UserFloorplanBoundInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=256)
+    source_tool: Literal["fusion_compiler", "innovus"] = "fusion_compiler"
+    bound_type: Literal["fence", "guide", "soft", "exclusive", "movebound", "region"] = "fence"
+    points: list[tuple[float, float]] = Field(min_length=3, max_length=256)
+    extra_polygons: list[list[tuple[float, float]]] = Field(default_factory=list, max_length=32)
+    member_patterns: list[str] = Field(default_factory=list, max_length=64)
+    command: str = Field(default="", max_length=4000)
+    color: str = Field(default="", max_length=32)
+    visible: bool = True
+    note: str = Field(default="", max_length=400)
+
+
 class ChecklistTemplateItemInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(min_length=1, max_length=80)
@@ -147,6 +162,7 @@ class SaveFloorplanReviewInput(BaseModel):
     review_pins: list[ReviewPin] = Field(default_factory=list, max_length=200)
     datapaths: list[DatapathFlow] = Field(default_factory=list, max_length=30)
     ahb_sram_list: list[AhbSramEntryInput] = Field(default_factory=list, max_length=400)
+    user_bounds: list[UserFloorplanBoundInput] = Field(default_factory=list, max_length=100)
     checklist_views: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     custom_views: list[dict[str, Any]] = Field(default_factory=list, max_length=16)
 
@@ -206,6 +222,7 @@ class ConfluencePublishOptionsInput(BaseModel):
     memory_groups_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
     active_instances_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=60)
     cts_clocks_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
+    user_bounds_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
 
 
 def _artifact_table_exists(conn: Any, schema: str) -> bool:
@@ -590,6 +607,7 @@ def get_version_detail(
         carried_pins: list[dict[str, Any]] = []
         carried_actions: list[dict[str, Any]] = []
         carried_ahb_srams: list[dict[str, Any]] = []
+        carried_user_bounds: list[dict[str, Any]] = []
         carried_views: dict[str, list[dict[str, Any]]] = {}
         carried_custom_views: list[dict[str, Any]] = []
         prev_ver_label = p.get("prev_fp_ver")
@@ -641,6 +659,7 @@ def get_version_detail(
                     if ci.get("verdict") in ("ACTION", "WARN"):
                         carried_actions.append({**ci, "carried_from_fp_ver": prev_ver_label})
                 carried_ahb_srams = list(prp.get("ahb_sram_list") or [])
+                carried_user_bounds = list(prp.get("user_bounds") or [])
                 if isinstance(prp.get("checklist_views"), dict):
                     carried_views = dict(prp["checklist_views"])
                 if isinstance(prp.get("custom_views"), list):
@@ -761,6 +780,7 @@ def get_version_detail(
                 "review_pins": carried_pins,
                 "datapaths": [],
                 "ahb_sram_list": carried_ahb_srams,
+                "user_bounds": carried_user_bounds,
                 "checklist_views": carried_views,
                 "custom_views": carried_custom_views,
             },
@@ -1370,6 +1390,47 @@ def _build_confluence_package(
             "note": str(entry.get("note") or ""),
         })
 
+    # Enrich CMU User Command Bounds with optional live containment summary from frontend
+    ub_summary_by_id = {
+        str(s.get("id") or ""): s for s in (opts.user_bounds_summary or []) if isinstance(s, dict) and s.get("id")
+    }
+    ub_summary_by_name = {
+        str(s.get("name") or ""): s for s in (opts.user_bounds_summary or []) if isinstance(s, dict) and s.get("name")
+    }
+    user_bound_rows: list[dict[str, Any]] = []
+    for ub in (rev_payload.get("user_bounds") or []):
+        if not isinstance(ub, dict):
+            continue
+        bname = str(ub.get("name") or "").strip()
+        if not bname:
+            continue
+        pts = list(ub.get("points") or [])
+        all_pts = list(pts)
+        for ep in (ub.get("extra_polygons") or []):
+            if isinstance(ep, list):
+                all_pts.extend(ep)
+        bbox: list[float] | None = None
+        if all_pts:
+            xs = [float(p[0]) for p in all_pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+            ys = [float(p[1]) for p in all_pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+            if xs and ys:
+                bbox = [round(min(xs), 2), round(min(ys), 2), round(max(xs), 2), round(max(ys), 2)]
+        live_s = ub_summary_by_id.get(str(ub.get("id") or "")) or ub_summary_by_name.get(bname) or {}
+        user_bound_rows.append({
+            "id": str(ub.get("id") or ""),
+            "name": bname,
+            "source_tool": str(ub.get("source_tool") or "fusion_compiler"),
+            "bound_type": str(ub.get("bound_type") or "fence"),
+            "bbox": bbox,
+            "member_patterns": [str(mp) for mp in (ub.get("member_patterns") or []) if str(mp).strip()],
+            "command": str(ub.get("command") or "").strip(),
+            "inside_pct": live_s.get("inside_pct"),
+            "total_cells": live_s.get("total_cells"),
+            "outside_cells": live_s.get("outside_cells"),
+            "outside_macros": live_s.get("outside_macros") or [],
+            "note": str(ub.get("note") or ""),
+        })
+
     step_progression_rows: list[dict[str, Any]] = []
     if opts.include_step_progression:
         blk_fps = service.all_records(conn, "fp_version", project_id=fp_row["project_id"], block_id=fp_row["block_id"])
@@ -1414,6 +1475,7 @@ def _build_confluence_package(
         checklist_rows=merged_checklist,
         checklist_attachments=checklist_attachments,
         ahb_sram_rows=ahb_sram_rows,
+        user_bound_rows=user_bound_rows,
         review_pins=(rev_payload.get("review_pins") or []) if opts.include_pins else [],
         bist_summary=scene_bist if opts.include_bist else [],
         memory_groups=opts.memory_groups_summary if opts.include_memory_groups else [],
