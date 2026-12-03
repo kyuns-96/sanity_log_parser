@@ -1,4 +1,4 @@
-"""Extract Floorplan SVG + Scene + Cell/CTS packs locally from DEF/LEF on VWP and upload via VWP-bridge.
+"""Extract Floorplan SVG + Scene + Cell/CTS/Routing packs locally from DEF/LEF on VWP and upload via VWP-bridge.
 
 SECURITY & DB BOUNDARY:
 - Raw DEF/LEF files are parsed strictly locally on VWP and NEVER transmitted over HTTP or stored in PostgreSQL.
@@ -7,22 +7,40 @@ SECURITY & DB BOUNDARY:
   Pass PnR stages (`syn`, `place`, `cts`, `psyn`, `route`, `route_opt`, `chip_finish`) and
   post-`chip_finish` ECOs (`eco00`..`eco99` or any company `eco_num`) directly in `--eco-num`.
 
-Example:
+Single-step example:
   python -m vwp.floorplan \\
     --project PROJ --block BLK \\
     --net-ver NET_04 --revision rev2 --layout POST --eco-num cts --register-version \\
     --tool fc \\
-    --def block.def.gz --lef macros.lef
+    --def block.def.gz --lef macros.lef \\
+    --url https://vwp-bridge.internal:8081
+
+Split LSF (parse/build) -> Login node (upload) example:
+  # 1) On LSF compute node (no bridge network required):
+  python -m vwp.floorplan \\
+    --project PROJ --block BLK \\
+    --net-ver NET_04 --revision rev2 --layout POST --eco-num route --register-version \\
+    --tool fc \\
+    --def block.def.gz --lef macros.lef \\
+    --dry-run-dir ./fp_bundle
+
+  # 2) On Login node (low CPU/RAM, bridge accessible):
+  python -m vwp.floorplan \\
+    --upload-dir ./fp_bundle \\
+    --url https://vwp-bridge.internal:8081
 """
 from __future__ import annotations
 
 import argparse
 import csv
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
 import sys
 from typing import Any
+import zlib
 
 import httpx
 
@@ -33,20 +51,39 @@ from common.design_steps import (
     normalize_eco_stage,
 )
 from common.floorplan import (
+    ARTIFACT_TYPE_INDEX,
+    ARTIFACT_TYPE_PART,
+    BuiltCellPack,
+    BuiltCtsPack,
+    BuiltRoutingPack,
     CELL_PACK_FORMAT_VERSION,
+    CTS_ARTIFACT_TYPE_INDEX,
+    CTS_ARTIFACT_TYPE_PART,
     CTS_PACK_FORMAT_VERSION,
     DEFAULT_ROUTING_GRID_SIZE,
+    FloorplanScene,
     MAX_HIER_DEPTH,
     MAX_ROUTING_GRID_SIZE,
     MIN_ROUTING_GRID_SIZE,
+    ROUTING_ARTIFACT_TYPE_INDEX,
+    ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
     apply_bist_map_to_scene,
+    decode_cts_index_artifact,
+    decode_index_artifact,
+    decode_routing_index_artifact,
     extract_and_build_cts_pack,
     extract_and_build_routing_pack,
+    pack_cts_frame,
+    pack_frame,
+    pack_routing_frame,
     parse_def_with_cell_pack,
     parse_lef_macros,
     reject_raw_def_or_lef,
     render_scene_svg,
+    unpack_cts_frame,
+    unpack_frame,
+    unpack_routing_frame,
 )
 from vwp.integration.corporate_floorplan import (
     CorporateCellClassifierNotConfigured,
@@ -57,6 +94,17 @@ from vwp.integration.corporate_floorplan import (
     create_macro_classifier,
     extract_bist_groups,
 )
+
+BUNDLE_MANIFEST_FORMAT = "design-atlas.fp-bundle"
+BUNDLE_MANIFEST_VERSION = 1
+BUNDLE_MANIFEST_FILENAME = "manifest.json"
+_EXTRA_IMAGE_MIMES = {
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".svg": "image/svg+xml",
+}
 
 
 def _load_bist_map_file(path: Path) -> dict[str, dict[str, str | None] | str]:
@@ -77,10 +125,346 @@ def _load_bist_map_file(path: Path) -> dict[str, dict[str, str | None] | str]:
     return mapping
 
 
+def _parse_extra_image_spec(spec: str) -> tuple[str, str, str, str, bytes]:
+    parts = spec.split(":", 2)
+    if len(parts) != 3:
+        raise ValueError(f"Invalid --extra-image format (expected KIND:VIEW:PATH): {spec}")
+    kind, view_name, raw_path = parts[0].strip(), parts[1].strip(), Path(parts[2].strip())
+    if not kind or not view_name:
+        raise ValueError(f"Invalid --extra-image KIND or VIEW: {spec}")
+    if not raw_path.is_file():
+        raise ValueError(f"--extra-image file not found: {raw_path}")
+    img_bytes = raw_path.read_bytes()
+    reject_raw_def_or_lef(img_bytes, raw_path.name)
+    mime = _EXTRA_IMAGE_MIMES.get(raw_path.suffix.lower(), "image/png")
+    return kind, view_name, mime, raw_path.name, img_bytes
+
+
+def _safe_bundle_path(bundle_dir: Path, rel_path: str) -> Path:
+    base = bundle_dir.resolve()
+    target = (base / rel_path).resolve()
+    if not target.is_relative_to(base):
+        raise ValueError(f"Bundle path escapes bundle directory: {rel_path}")
+    return target
+
+
+def _write_pack_dir(target_dir: Path, ext: str, index_bytes: bytes, parts: list[tuple[int, bytes, str]]) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for stale in target_dir.glob(f"part_*.{ext}"):
+        stale.unlink(missing_ok=True)
+    (target_dir / f"index.{ext}").write_bytes(index_bytes)
+    for part_no, pbytes, _ in parts:
+        (target_dir / f"part_{part_no:04d}.{ext}").write_bytes(pbytes)
+
+
+def _cell_pack_summary(pack_dir: Path, pack: BuiltCellPack) -> dict[str, Any]:
+    return {
+        "dir": str(pack_dir),
+        "pack_id": pack.index.pack_id,
+        "design_stage": pack.index.design_stage,
+        "part_count": len(pack.parts),
+        "index_bytes": len(pack.index_bytes),
+        "total_bytes": len(pack.index_bytes) + sum(len(pb) for _, pb, _ in pack.parts),
+        "cell_count": pack.index.totals.cell_count,
+        "node_count": len(pack.index.nodes),
+        "chunk_count": len(pack.index.chunks),
+    }
+
+
+def _cts_pack_summary(pack_dir: Path, pack: BuiltCtsPack) -> dict[str, Any]:
+    return {
+        "dir": str(pack_dir),
+        "pack_id": pack.index.pack_id,
+        "design_stage": pack.index.design_stage,
+        "part_count": len(pack.parts),
+        "index_bytes": len(pack.index_bytes),
+        "total_bytes": pack.total_bytes,
+        "totals": pack.index.totals.model_dump(mode="python"),
+    }
+
+
+def _routing_pack_summary(pack_dir: Path, pack: BuiltRoutingPack) -> dict[str, Any]:
+    return {
+        "dir": str(pack_dir),
+        "pack_id": pack.index.pack_id,
+        "design_stage": pack.index.design_stage,
+        "grid": f"{pack.index.grid_cols}x{pack.index.grid_rows}",
+        "bin_um": [pack.index.bin_um_w, pack.index.bin_um_h],
+        "part_count": len(pack.parts),
+        "index_bytes": len(pack.index_bytes),
+        "total_bytes": pack.total_bytes,
+        "layers": [
+            {
+                "name": l.name,
+                "direction": l.direction,
+                "pitch_um": l.pitch_um,
+                "peak_pct": l.peak_pct,
+                "mean_pct": l.mean_pct,
+                "p95_pct": l.p95_pct,
+                "hotspot_bins": l.hotspot_bins,
+                "overflow_bins": l.overflow_bins,
+                "compressed_bytes": l.length,
+            }
+            for l in pack.index.layers
+        ],
+        "totals": pack.index.totals.model_dump(mode="python"),
+    }
+
+
+def _load_cell_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCellPack:
+    idx_path = pack_dir / "index.fpcell"
+    if not idx_path.is_file():
+        raise ValueError(f"Cell pack index not found: {idx_path}")
+    idx_bytes = idx_path.read_bytes()
+    reject_raw_def_or_lef(idx_bytes, idx_path.name)
+    idx_sha = sha256(idx_bytes).hexdigest()
+    if expected_index_sha and idx_sha != expected_index_sha:
+        raise ValueError(f"Cell pack index SHA-256 mismatch: {idx_path}")
+    index = decode_index_artifact(idx_bytes)
+    parts: list[tuple[int, bytes, str]] = []
+    for pref in index.parts:
+        p_path = pack_dir / f"part_{pref.part_no:04d}.fpcell"
+        if not p_path.is_file():
+            raise ValueError(f"Cell pack part {pref.part_no} not found: {p_path}")
+        pbytes = p_path.read_bytes()
+        reject_raw_def_or_lef(pbytes, p_path.name)
+        atype, _ = unpack_frame(pbytes)
+        if atype != ARTIFACT_TYPE_PART:
+            raise ValueError(f"Cell pack part {pref.part_no} has invalid frame type: {p_path}")
+        psha = sha256(pbytes).hexdigest()
+        if len(pbytes) != pref.byte_length or psha != pref.sha256:
+            raise ValueError(f"Cell pack part {pref.part_no} checksum/size mismatch: {p_path}")
+        parts.append((pref.part_no, pbytes, psha))
+    return BuiltCellPack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
+
+
+def _load_cts_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCtsPack:
+    idx_path = pack_dir / "index.fpcts"
+    if not idx_path.is_file():
+        raise ValueError(f"CTS pack index not found: {idx_path}")
+    idx_bytes = idx_path.read_bytes()
+    reject_raw_def_or_lef(idx_bytes, idx_path.name)
+    idx_sha = sha256(idx_bytes).hexdigest()
+    if expected_index_sha and idx_sha != expected_index_sha:
+        raise ValueError(f"CTS pack index SHA-256 mismatch: {idx_path}")
+    index = decode_cts_index_artifact(idx_bytes)
+    parts: list[tuple[int, bytes, str]] = []
+    for pref in index.parts:
+        p_path = pack_dir / f"part_{pref.part_no:04d}.fpcts"
+        if not p_path.is_file():
+            raise ValueError(f"CTS pack part {pref.part_no} not found: {p_path}")
+        pbytes = p_path.read_bytes()
+        reject_raw_def_or_lef(pbytes, p_path.name)
+        _, atype, _ = unpack_cts_frame(pbytes)
+        if atype != CTS_ARTIFACT_TYPE_PART:
+            raise ValueError(f"CTS pack part {pref.part_no} has invalid frame type: {p_path}")
+        psha = sha256(pbytes).hexdigest()
+        if len(pbytes) != pref.byte_length or psha != pref.sha256:
+            raise ValueError(f"CTS pack part {pref.part_no} checksum/size mismatch: {p_path}")
+        parts.append((pref.part_no, pbytes, psha))
+    return BuiltCtsPack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
+
+
+def _load_routing_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltRoutingPack:
+    idx_path = pack_dir / "index.fprtg"
+    if not idx_path.is_file():
+        raise ValueError(f"Routing pack index not found: {idx_path}")
+    idx_bytes = idx_path.read_bytes()
+    reject_raw_def_or_lef(idx_bytes, idx_path.name)
+    idx_sha = sha256(idx_bytes).hexdigest()
+    if expected_index_sha and idx_sha != expected_index_sha:
+        raise ValueError(f"Routing pack index SHA-256 mismatch: {idx_path}")
+    index = decode_routing_index_artifact(idx_bytes)
+    parts: list[tuple[int, bytes, str]] = []
+    for pref in index.parts:
+        p_path = pack_dir / f"part_{pref.part_no:04d}.fprtg"
+        if not p_path.is_file():
+            raise ValueError(f"Routing pack part {pref.part_no} not found: {p_path}")
+        pbytes = p_path.read_bytes()
+        reject_raw_def_or_lef(pbytes, p_path.name)
+        _, atype, _ = unpack_routing_frame(pbytes)
+        if atype != ROUTING_ARTIFACT_TYPE_PART:
+            raise ValueError(f"Routing pack part {pref.part_no} has invalid frame type: {p_path}")
+        psha = sha256(pbytes).hexdigest()
+        if len(pbytes) != pref.byte_length or psha != pref.sha256:
+            raise ValueError(f"Routing pack part {pref.part_no} checksum/size mismatch: {p_path}")
+        parts.append((pref.part_no, pbytes, psha))
+    return BuiltRoutingPack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
+
+
+def _align_cell_pack_identity(pack: BuiltCellPack, *, fp_ver: str, design_stage: str | None) -> BuiltCellPack:
+    if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
+        return pack
+    new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
+    idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    idx_frame = pack_frame(ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6))
+    return BuiltCellPack(
+        index=new_index,
+        index_bytes=idx_frame,
+        index_sha256=sha256(idx_frame).hexdigest(),
+        parts=pack.parts,
+    )
+
+
+def _align_cts_pack_identity(pack: BuiltCtsPack, *, fp_ver: str, design_stage: str | None) -> BuiltCtsPack:
+    if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
+        return pack
+    new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
+    idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    idx_frame = pack_cts_frame(CTS_ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6))
+    return BuiltCtsPack(
+        index=new_index,
+        index_bytes=idx_frame,
+        index_sha256=sha256(idx_frame).hexdigest(),
+        parts=pack.parts,
+    )
+
+
+def _align_routing_pack_identity(pack: BuiltRoutingPack, *, fp_ver: str, design_stage: str | None) -> BuiltRoutingPack:
+    if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
+        return pack
+    new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
+    idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    idx_frame = pack_routing_frame(ROUTING_ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6))
+    return BuiltRoutingPack(
+        index=new_index,
+        index_bytes=idx_frame,
+        index_sha256=sha256(idx_frame).hexdigest(),
+        parts=pack.parts,
+    )
+
+
+def _load_bundle_dir(
+    bundle_dir: Path,
+    *,
+    want_cell_pack: bool,
+    want_cts_pack: bool,
+    want_routing_pack: bool,
+) -> tuple[
+    dict[str, Any],
+    bytes | None,
+    dict[str, Any] | None,
+    BuiltCellPack | None,
+    BuiltCtsPack | None,
+    BuiltRoutingPack | None,
+    list[tuple[str, str, str, str, bytes]],
+]:
+    """Load either a `--dry-run-dir` bundle (`manifest.json`) or raw `--dry-run-*` pack/SVG artifacts from `bundle_dir`."""
+    if not bundle_dir.is_dir():
+        raise ValueError(f"--upload-dir directory not found: {bundle_dir}")
+
+    identity: dict[str, Any] = {}
+    svg_bytes: bytes | None = None
+    scene_dict: dict[str, Any] | None = None
+    cell_pack: BuiltCellPack | None = None
+    cts_pack: BuiltCtsPack | None = None
+    routing_pack: BuiltRoutingPack | None = None
+    attachments: list[tuple[str, str, str, str, bytes]] = []
+
+    manifest_path = bundle_dir / BUNDLE_MANIFEST_FILENAME
+    if manifest_path.is_file():
+        manifest = loads(manifest_path.read_text(encoding="utf-8-sig"))
+        if not isinstance(manifest, dict) or manifest.get("format") != BUNDLE_MANIFEST_FORMAT:
+            raise ValueError(f"Invalid bundle manifest format: {manifest_path}")
+        if manifest.get("format_version") != BUNDLE_MANIFEST_VERSION:
+            raise ValueError(f"Unsupported bundle manifest format_version: {manifest.get('format_version')}")
+        raw_id = manifest.get("identity")
+        if isinstance(raw_id, dict):
+            identity = dict(raw_id)
+
+        master = manifest.get("master")
+        if isinstance(master, dict):
+            svg_rel = master.get("svg")
+            scene_rel = master.get("scene")
+            if isinstance(svg_rel, str) and isinstance(scene_rel, str):
+                svg_p = _safe_bundle_path(bundle_dir, svg_rel)
+                scene_p = _safe_bundle_path(bundle_dir, scene_rel)
+                if not svg_p.is_file():
+                    raise ValueError(f"Bundle SVG not found: {svg_p}")
+                if not scene_p.is_file():
+                    raise ValueError(f"Bundle scene JSON not found: {scene_p}")
+                svg_bytes = svg_p.read_bytes()
+                reject_raw_def_or_lef(svg_bytes, svg_p.name)
+                if master.get("svg_sha256") and sha256(svg_bytes).hexdigest() != master["svg_sha256"]:
+                    raise ValueError(f"Bundle SVG SHA-256 mismatch: {svg_p}")
+                scene_raw = scene_p.read_bytes()
+                reject_raw_def_or_lef(scene_raw, scene_p.name)
+                if master.get("scene_sha256") and sha256(scene_raw).hexdigest() != master["scene_sha256"]:
+                    raise ValueError(f"Bundle scene JSON SHA-256 mismatch: {scene_p}")
+                scene_dict = FloorplanScene.model_validate(loads(scene_raw.decode("utf-8"))).model_dump(mode="python")
+
+        cp_meta = manifest.get("cell_pack")
+        if want_cell_pack and isinstance(cp_meta, dict) and isinstance(cp_meta.get("dir"), str):
+            cell_pack = _load_cell_pack_dir(
+                _safe_bundle_path(bundle_dir, cp_meta["dir"]),
+                expected_index_sha=cp_meta.get("index_sha256"),
+            )
+        cts_meta = manifest.get("cts_pack")
+        if want_cts_pack and isinstance(cts_meta, dict) and isinstance(cts_meta.get("dir"), str):
+            cts_pack = _load_cts_pack_dir(
+                _safe_bundle_path(bundle_dir, cts_meta["dir"]),
+                expected_index_sha=cts_meta.get("index_sha256"),
+            )
+        rtg_meta = manifest.get("routing_pack")
+        if want_routing_pack and isinstance(rtg_meta, dict) and isinstance(rtg_meta.get("dir"), str):
+            routing_pack = _load_routing_pack_dir(
+                _safe_bundle_path(bundle_dir, rtg_meta["dir"]),
+                expected_index_sha=rtg_meta.get("index_sha256"),
+            )
+        raw_atts = manifest.get("attachments")
+        if isinstance(raw_atts, list):
+            for att in raw_atts:
+                if not isinstance(att, dict) or not isinstance(att.get("file"), str):
+                    continue
+                att_p = _safe_bundle_path(bundle_dir, att["file"])
+                if not att_p.is_file():
+                    raise ValueError(f"Bundle attachment not found: {att_p}")
+                att_bytes = att_p.read_bytes()
+                reject_raw_def_or_lef(att_bytes, att_p.name)
+                if att.get("sha256") and sha256(att_bytes).hexdigest() != att["sha256"]:
+                    raise ValueError(f"Bundle attachment SHA-256 mismatch: {att_p}")
+                attachments.append((
+                    str(att["artifact_kind"]),
+                    str(att["view_name"]),
+                    str(att.get("mime_type") or "image/png"),
+                    str(att.get("original_filename") or att_p.name),
+                    att_bytes,
+                ))
+        return identity, svg_bytes, scene_dict, cell_pack, cts_pack, routing_pack, attachments
+
+    # No manifest.json: auto-detect raw `--dry-run-*` artifacts directly in `bundle_dir` or standard subdirs
+    svg_p = bundle_dir / "overview.svg"
+    scene_p = bundle_dir / "scene.json"
+    if svg_p.is_file() and scene_p.is_file():
+        svg_bytes = svg_p.read_bytes()
+        reject_raw_def_or_lef(svg_bytes, svg_p.name)
+        scene_raw = scene_p.read_bytes()
+        reject_raw_def_or_lef(scene_raw, scene_p.name)
+        scene_dict = FloorplanScene.model_validate(loads(scene_raw.decode("utf-8"))).model_dump(mode="python")
+
+    if want_cell_pack:
+        if (bundle_dir / "index.fpcell").is_file():
+            cell_pack = _load_cell_pack_dir(bundle_dir)
+        elif (bundle_dir / "cell_pack" / "index.fpcell").is_file():
+            cell_pack = _load_cell_pack_dir(bundle_dir / "cell_pack")
+    if want_cts_pack:
+        if (bundle_dir / "index.fpcts").is_file():
+            cts_pack = _load_cts_pack_dir(bundle_dir)
+        elif (bundle_dir / "cts_pack" / "index.fpcts").is_file():
+            cts_pack = _load_cts_pack_dir(bundle_dir / "cts_pack")
+    if want_routing_pack:
+        if (bundle_dir / "index.fprtg").is_file():
+            routing_pack = _load_routing_pack_dir(bundle_dir)
+        elif (bundle_dir / "routing_pack" / "index.fprtg").is_file():
+            routing_pack = _load_routing_pack_dir(bundle_dir / "routing_pack")
+
+    return identity, svg_bytes, scene_dict, cell_pack, cts_pack, routing_pack, attachments
+
+
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="vwp-floorplan", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--project", required=True, help="Registered project name or native project ID")
-    p.add_argument("--block", required=True, help="Registered block name or native block ID")
+    p.add_argument("--project", help="Registered project name or native project ID (optional if loaded from --upload-dir manifest)")
+    p.add_argument("--block", help="Registered block name or native block ID (optional if loaded from --upload-dir manifest)")
     p.add_argument("--tool", dest="tool_name", help="Optional EDA tool label (e.g. fc, icc2, innovus, dc)")
     p.add_argument("--net-ver", dest="net_ver", help="NET_VER for catalog lookup or version registration")
     p.add_argument("--revision", help="Revision for catalog lookup or version registration")
@@ -96,7 +480,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--register-version",
         dest="register_version",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="Register (or reuse) net_ver + revision + eco_num under an already OA-registered & Area-bound project/block",
     )
     p.add_argument("--previous-version", dest="previous_version", help="Optional previous version ID lineage (with --register-version)")
@@ -105,8 +490,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--previous-layout", dest="previous_layout", choices=("PRE", "POST"), help="Optional previous layout lineage (with --register-version)")
     p.add_argument("--previous-eco-num", "--previous-eco", dest="previous_eco_num", help="Optional previous ECO_NUM lineage (with --register-version)")
     p.add_argument("--previous-source-namespace", dest="previous_source_namespace", help="Optional previous source_namespace lineage (with --register-version)")
-    p.add_argument("--scope-kind", choices=("top", "subblock"), default="subblock", help="top (Full-chip) or subblock")
-    p.add_argument("--title", default="", help="Optional snapshot title")
+    p.add_argument("--scope-kind", choices=("top", "subblock"), default=None, help="top (Full-chip) or subblock (default: subblock)")
+    p.add_argument("--title", default=None, help="Optional snapshot title")
     p.add_argument("--def", dest="def_path", type=Path, help="Local DEF or .def.gz path (parsed locally, NEVER uploaded)")
     p.add_argument("--lef", dest="lef_paths", nargs="*", type=Path, default=[], help="Local LEF or .lef.gz paths for macro sizes (parsed locally, NEVER uploaded)")
     p.add_argument("--bist-map", dest="bist_map", type=Path, help="Optional JSON or CSV mapping SRAM instances to BIST groups")
@@ -117,6 +502,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--use-corporate-cell-classifier", action="store_true", help="Require vwp.integration.corporate_floorplan.create_cell_classifier()")
     p.add_argument("--extra-image", dest="extra_images", action="append", default=[], metavar="KIND:VIEW:PATH",
                    help="Optional auxiliary PNG/WebP/JPEG screenshot (e.g. congestion:routing_cong:./cong.png)")
+    p.add_argument("--dry-run-dir", dest="dry_run_dir", type=Path,
+                   help="Write complete anonymized upload bundle (manifest.json, overview.svg, scene.json, packs) into DIR and exit without HTTP upload (for LSF compute nodes)")
+    p.add_argument("--upload-dir", dest="upload_dir", type=Path,
+                   help="Upload pre-built anonymized bundle or --dry-run-* directory to VWP-bridge without DEF/LEF parsing (for login nodes)")
+    p.add_argument("--upload-cell-pack", dest="upload_cell_pack", type=Path,
+                   help="Upload pre-built cell pack directory (index.fpcell + part_*.fpcell) without DEF/LEF parsing")
+    p.add_argument("--upload-cts-pack", dest="upload_cts_pack", type=Path,
+                   help="Upload pre-built CTS pack directory (index.fpcts + part_*.fpcts) without DEF/LEF parsing")
+    p.add_argument("--upload-routing-pack", dest="upload_routing_pack", type=Path,
+                   help="Upload pre-built routing pack directory (index.fprtg + part_*.fprtg) without DEF/LEF parsing")
     p.add_argument("--dry-run-svg", dest="dry_run_svg", type=Path, help="Write extracted SVG locally and exit without HTTP upload")
     p.add_argument("--cell-pack", dest="cell_pack", action=argparse.BooleanOptionalAction, default=True,
                    help="Extract and upload anonymized std-cell placement pack (default: enabled)")
@@ -150,9 +545,57 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _clean_opt_str(value: Any) -> str | None:
+    if isinstance(value, str):
+        s = value.strip()
+        return s or None
+    return None
+
+
+def _merge_bundle_identity(args: argparse.Namespace, bundle_identity: dict[str, Any]) -> None:
+    """Fill unset CLI catalog/metadata args from a bundle `manifest.json` while allowing explicit CLI overrides."""
+    cli_has_version = bool(_clean_opt_str(args.version))
+    cli_has_net_ver = bool(_clean_opt_str(args.net_ver))
+
+    if args.register_version is None and "register_version" in bundle_identity:
+        args.register_version = bool(bundle_identity.get("register_version"))
+
+    for attr in (
+        "project",
+        "block",
+        "tool_name",
+        "source_namespace",
+        "scope_kind",
+        "title",
+    ):
+        if getattr(args, attr, None) is None and attr in bundle_identity:
+            setattr(args, attr, bundle_identity.get(attr))
+
+    if args.register_version:
+        for attr in (
+            "previous_version",
+            "previous_net_ver",
+            "previous_revision",
+            "previous_layout",
+            "previous_eco_num",
+            "previous_source_namespace",
+        ):
+            if getattr(args, attr, None) is None and attr in bundle_identity:
+                setattr(args, attr, bundle_identity.get(attr))
+
+    if not cli_has_version:
+        for attr in ("net_ver", "revision", "layout", "eco_num"):
+            if getattr(args, attr, None) is None and attr in bundle_identity:
+                setattr(args, attr, bundle_identity.get(attr))
+    if not cli_has_net_ver and args.version is None and "version" in bundle_identity:
+        args.version = bundle_identity.get("version")
+
+
 def _validate_catalog_args(args: argparse.Namespace) -> str | None:
+    if not _clean_opt_str(args.project) or not _clean_opt_str(args.block):
+        return "--project and --block are required (pass on CLI or load via --upload-dir with manifest.json)."
     has_prev = any(
-        getattr(args, attr, None)
+        _clean_opt_str(getattr(args, attr, None))
         for attr in (
             "previous_version",
             "previous_net_ver",
@@ -163,14 +606,14 @@ def _validate_catalog_args(args: argparse.Namespace) -> str | None:
         )
     )
     if args.register_version:
-        if args.version:
+        if _clean_opt_str(args.version):
             return "--register-version uses --net-ver, --revision, and --eco-num, not --version."
-        if not (args.net_ver and args.net_ver.strip()) or not (args.revision and args.revision.strip()) or not (args.eco_num and args.eco_num.strip()):
+        if not _clean_opt_str(args.net_ver) or not _clean_opt_str(args.revision) or not _clean_opt_str(args.eco_num):
             return "--register-version requires --net-ver, --revision, and --eco-num."
     else:
         if has_prev:
             return "Previous version lineage flags (--previous-*) require --register-version."
-        if not (args.net_ver and args.net_ver.strip()) and not (args.version and args.version.strip()):
+        if not _clean_opt_str(args.net_ver) and not _clean_opt_str(args.version):
             return "Provide --net-ver (with --revision) or --version to identify the target catalog version."
     return None
 
@@ -216,13 +659,22 @@ def _resolve_or_register_remote_version(client: httpx.Client, base: str, args: a
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    if not args.def_path and not args.extra_images:
-        print("Provide --def (for vector extraction) and/or --extra-image.", file=sys.stderr)
-        return 2
+    is_upload_mode = bool(
+        args.upload_dir or args.upload_cell_pack or args.upload_cts_pack or args.upload_routing_pack
+    )
+    is_dry_run = bool(
+        args.dry_run_dir
+        or args.dry_run_svg
+        or args.dry_run_cell_pack
+        or args.dry_run_cts_pack
+        or args.dry_run_routing_pack
+    )
 
-    catalog_err = _validate_catalog_args(args)
-    if catalog_err:
-        print(catalog_err, file=sys.stderr)
+    if is_upload_mode and (args.def_path or is_dry_run):
+        print("--upload-* options cannot be combined with --def or --dry-run-*.", file=sys.stderr)
+        return 2
+    if not is_upload_mode and not args.def_path and not args.extra_images:
+        print("Provide --def (for vector extraction), --extra-image, or --upload-dir/--upload-*-pack.", file=sys.stderr)
         return 2
 
     if args.cell_hier_depth < 1 or args.cell_hier_depth > MAX_HIER_DEPTH:
@@ -232,24 +684,81 @@ def main(argv: list[str] | None = None) -> int:
         print(f"--routing-grid must be between {MIN_ROUTING_GRID_SIZE} and {MAX_ROUTING_GRID_SIZE}.", file=sys.stderr)
         return 2
 
-    is_dry_run = bool(args.dry_run_svg or args.dry_run_cell_pack or args.dry_run_cts_pack or args.dry_run_routing_pack)
-    if is_dry_run and not args.def_path:
-        print("--dry-run-* options require --def.", file=sys.stderr)
+    if (args.dry_run_svg or args.dry_run_cell_pack or args.dry_run_cts_pack or args.dry_run_routing_pack) and not args.def_path:
+        print("--dry-run-svg / --dry-run-*-pack options require --def.", file=sys.stderr)
         return 2
     if not is_dry_run and not args.url:
         print("VWP-bridge URL required (--url or AREA_POWER_SERVER_URL).", file=sys.stderr)
         return 2
 
+    scene_dict: dict[str, Any] | None = None
+    svg_bytes: bytes | None = None
+    built_cell_pack: BuiltCellPack | None = None
+    built_cts_pack: BuiltCtsPack | None = None
+    built_routing_pack: BuiltRoutingPack | None = None
+    attachments_to_upload: list[tuple[str, str, str, str, bytes]] = []
+
+    if is_upload_mode:
+        bundle_identity: dict[str, Any] = {}
+        try:
+            if args.upload_dir:
+                (
+                    bundle_identity,
+                    svg_bytes,
+                    scene_dict,
+                    built_cell_pack,
+                    built_cts_pack,
+                    built_routing_pack,
+                    bundle_atts,
+                ) = _load_bundle_dir(
+                    args.upload_dir,
+                    want_cell_pack=bool(args.cell_pack and not args.upload_cell_pack),
+                    want_cts_pack=bool(args.cts_pack and not args.upload_cts_pack),
+                    want_routing_pack=bool(args.routing_pack and not args.upload_routing_pack),
+                )
+                attachments_to_upload.extend(bundle_atts)
+            if args.upload_cell_pack:
+                built_cell_pack = _load_cell_pack_dir(args.upload_cell_pack)
+            if args.upload_cts_pack:
+                built_cts_pack = _load_cts_pack_dir(args.upload_cts_pack)
+            if args.upload_routing_pack:
+                built_routing_pack = _load_routing_pack_dir(args.upload_routing_pack)
+            for spec in args.extra_images:
+                attachments_to_upload.append(_parse_extra_image_spec(spec))
+        except Exception as exc:
+            print(f"Failed to load upload artifact: {exc}", file=sys.stderr)
+            return 2
+
+        if (
+            svg_bytes is None
+            and built_cell_pack is None
+            and built_cts_pack is None
+            and built_routing_pack is None
+            and not attachments_to_upload
+        ):
+            print("No uploadable floorplan artifacts found in the specified --upload-* path(s).", file=sys.stderr)
+            return 2
+        _merge_bundle_identity(args, bundle_identity)
+
+    args.register_version = bool(args.register_version)
+    scope_kind_s = args.scope_kind or "subblock"
+    title_s = (args.title or "").strip()
+
+    catalog_err = _validate_catalog_args(args)
+    if catalog_err:
+        print(catalog_err, file=sys.stderr)
+        return 2
+
     project_s = args.project.strip()
     block_s = args.block.strip()
-    tool_s = args.tool_name.strip() if args.tool_name and args.tool_name.strip() else None
+    tool_s = _clean_opt_str(args.tool_name)
 
-    net_ver_s = args.net_ver.strip() if args.net_ver and args.net_ver.strip() else None
-    revision_s = args.revision.strip() if args.revision and args.revision.strip() else None
+    net_ver_s = _clean_opt_str(args.net_ver)
+    revision_s = _clean_opt_str(args.revision)
     layout_s = args.layout
-    eco_num_s = args.eco_num.strip() if args.eco_num and args.eco_num.strip() else None
-    source_ns_s = args.source_namespace.strip() if args.source_namespace and args.source_namespace.strip() else None
-    version_s = args.version.strip() if args.version and args.version.strip() else None
+    eco_num_s = _clean_opt_str(args.eco_num)
+    source_ns_s = _clean_opt_str(args.source_namespace)
+    version_s = _clean_opt_str(args.version)
 
     # Resolve/register catalog version up front on live uploads so pack labels match canonical server metadata
     resolved_catalog: dict[str, Any] | None = None
@@ -278,11 +787,38 @@ def main(argv: list[str] | None = None) -> int:
     stem_suffix = re.sub(r"[^A-Za-z0-9._-]+", "_", (stage_key or eco_num_s or "floorplan").strip()).strip("_") or "floorplan"
     safe_file_stem = f"{block_s}_{stem_suffix}"
 
-    scene_dict: dict[str, Any] | None = None
-    svg_bytes: bytes | None = None
-    built_cell_pack = None
-    built_cts_pack = None
-    built_routing_pack = None
+    if is_upload_mode:
+        # Align offline-generated scene & pack index headers to the canonical server-resolved catalog identity
+        if scene_dict is not None:
+            scene_dict = dict(scene_dict)
+            scene_dict["fp_ver"] = version_label_tag
+            scene_dict["design_stage"] = stage_key
+            scene_dict["scope_kind"] = scope_kind_s
+            if tool_s is not None:
+                scene_dict["tool_name"] = tool_s
+            if net_ver_s is not None:
+                scene_dict["net_ver"] = net_ver_s
+            if revision_s is not None:
+                scene_dict["revision"] = revision_s
+            if layout_s is not None:
+                scene_dict["layout"] = layout_s
+            if eco_num_s is not None:
+                scene_dict["eco_num"] = eco_num_s
+        if built_cell_pack is not None:
+            built_cell_pack = _align_cell_pack_identity(built_cell_pack, fp_ver=version_label_tag, design_stage=stage_key)
+        if built_cts_pack is not None:
+            built_cts_pack = _align_cts_pack_identity(built_cts_pack, fp_ver=version_label_tag, design_stage=stage_key)
+        if built_routing_pack is not None:
+            built_routing_pack = _align_routing_pack_identity(built_routing_pack, fp_ver=version_label_tag, design_stage=stage_key)
+
+    prelim_stats: dict[str, Any] = {}
+    if not is_upload_mode and args.extra_images:
+        try:
+            for spec in args.extra_images:
+                attachments_to_upload.append(_parse_extra_image_spec(spec))
+        except Exception as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
 
     if args.def_path:
         if not args.def_path.is_file():
@@ -305,7 +841,7 @@ def main(argv: list[str] | None = None) -> int:
                 project=project_s,
                 block=block_s,
                 fp_ver=version_label_tag,
-                scope_kind=args.scope_kind,
+                scope_kind=scope_kind_s,
                 lef_macros=lef_macros,
                 design_stage=stage_key,
                 net_ver=net_ver_s,
@@ -325,7 +861,7 @@ def main(argv: list[str] | None = None) -> int:
                 project=project_s,
                 block=block_s,
                 fp_ver=version_label_tag,
-                scope_kind=args.scope_kind,
+                scope_kind=scope_kind_s,
                 lef_macros=lef_macros,
                 design_stage=stage_key,
                 net_ver=net_ver_s,
@@ -347,7 +883,7 @@ def main(argv: list[str] | None = None) -> int:
             revision=revision_s,
             layout=layout_s,
             eco_num=eco_num_s,
-            scope_kind=args.scope_kind,
+            scope_kind=scope_kind_s,
             bist_map=bist_map,
             macro_classifier=classifier,
             cell_classifier=cell_classifier,
@@ -380,6 +916,7 @@ def main(argv: list[str] | None = None) -> int:
         svg_bytes = render_scene_svg(prelim, mode="overview")
         reject_raw_def_or_lef(svg_bytes, f"{prelim.design_name}.svg")
         scene_dict = prelim.model_dump(mode="python")
+        prelim_stats = prelim.stats
 
         want_cts_pack = bool(args.cts_pack or args.dry_run_cts_pack or args.cts_dump or args.use_corporate_cts_extractor)
         if want_cts_pack:
@@ -418,89 +955,146 @@ def main(argv: list[str] | None = None) -> int:
                 workers=args.workers,
             )
 
-        if is_dry_run:
-            dry_summary: dict[str, Any] = {
-                "status": "dry_run_ok",
-                "eco_num": eco_num_s,
-                "stage": stage_key,
+    if is_dry_run:
+        dry_summary: dict[str, Any] = {
+            "status": "dry_run_ok",
+            "eco_num": eco_num_s,
+            "stage": stage_key,
+            "fp_ver": version_label_tag,
+            "stats": prelim_stats,
+        }
+        if args.dry_run_dir:
+            bundle_dir: Path = args.dry_run_dir
+            bundle_dir.mkdir(parents=True, exist_ok=True)
+            manifest: dict[str, Any] = {
+                "format": BUNDLE_MANIFEST_FORMAT,
+                "format_version": BUNDLE_MANIFEST_VERSION,
+                "identity": {
+                    "project": project_s,
+                    "block": block_s,
+                    "version": version_s if not net_ver_s else None,
+                    "net_ver": net_ver_s,
+                    "revision": revision_s,
+                    "layout": layout_s,
+                    "eco_num": eco_num_s,
+                    "source_namespace": source_ns_s,
+                    "tool_name": tool_s,
+                    "scope_kind": scope_kind_s,
+                    "title": title_s,
+                    "register_version": bool(args.register_version),
+                    "previous_version": _clean_opt_str(args.previous_version),
+                    "previous_net_ver": _clean_opt_str(args.previous_net_ver),
+                    "previous_revision": _clean_opt_str(args.previous_revision),
+                    "previous_layout": args.previous_layout,
+                    "previous_eco_num": _clean_opt_str(args.previous_eco_num),
+                    "previous_source_namespace": _clean_opt_str(args.previous_source_namespace),
+                },
                 "fp_ver": version_label_tag,
-                "stats": prelim.stats,
+                "stage": stage_key,
+                "safe_file_stem": safe_file_stem,
+                "master": None,
+                "cell_pack": None,
+                "cts_pack": None,
+                "routing_pack": None,
+                "attachments": [],
             }
-            if args.dry_run_svg:
-                args.dry_run_svg.write_bytes(svg_bytes)
-                dry_summary["svg_path"] = str(args.dry_run_svg)
-            if args.dry_run_cell_pack:
-                args.dry_run_cell_pack.mkdir(parents=True, exist_ok=True)
-                if built_cell_pack is not None:
-                    idx_file = args.dry_run_cell_pack / "index.fpcell"
-                    idx_file.write_bytes(built_cell_pack.index_bytes)
-                    for part_no, pbytes, _ in built_cell_pack.parts:
-                        (args.dry_run_cell_pack / f"part_{part_no:04d}.fpcell").write_bytes(pbytes)
-                    dry_summary["cell_pack"] = {
-                        "dir": str(args.dry_run_cell_pack),
-                        "pack_id": built_cell_pack.index.pack_id,
-                        "design_stage": built_cell_pack.index.design_stage,
-                        "part_count": len(built_cell_pack.parts),
-                        "index_bytes": len(built_cell_pack.index_bytes),
-                        "total_bytes": len(built_cell_pack.index_bytes) + sum(len(pb) for _, pb, _ in built_cell_pack.parts),
-                        "cell_count": built_cell_pack.index.totals.cell_count,
-                        "node_count": len(built_cell_pack.index.nodes),
-                        "chunk_count": len(built_cell_pack.index.chunks),
-                    }
-                else:
-                    dry_summary["cell_pack"] = None
-            if args.dry_run_cts_pack:
-                args.dry_run_cts_pack.mkdir(parents=True, exist_ok=True)
-                if built_cts_pack is not None:
-                    (args.dry_run_cts_pack / "index.fpcts").write_bytes(built_cts_pack.index_bytes)
-                    for part_no, pbytes, _ in built_cts_pack.parts:
-                        (args.dry_run_cts_pack / f"part_{part_no:04d}.fpcts").write_bytes(pbytes)
-                    dry_summary["cts_pack"] = {
-                        "dir": str(args.dry_run_cts_pack),
-                        "pack_id": built_cts_pack.index.pack_id,
-                        "design_stage": built_cts_pack.index.design_stage,
-                        "part_count": len(built_cts_pack.parts),
-                        "index_bytes": len(built_cts_pack.index_bytes),
-                        "total_bytes": built_cts_pack.total_bytes,
-                        "totals": built_cts_pack.index.totals.model_dump(mode="python"),
-                    }
-                else:
-                    dry_summary["cts_pack"] = None
-            if args.dry_run_routing_pack:
-                args.dry_run_routing_pack.mkdir(parents=True, exist_ok=True)
-                if built_routing_pack is not None:
-                    (args.dry_run_routing_pack / "index.fprtg").write_bytes(built_routing_pack.index_bytes)
-                    for part_no, pbytes, _ in built_routing_pack.parts:
-                        (args.dry_run_routing_pack / f"part_{part_no:04d}.fprtg").write_bytes(pbytes)
-                    dry_summary["routing_pack"] = {
-                        "dir": str(args.dry_run_routing_pack),
-                        "pack_id": built_routing_pack.index.pack_id,
-                        "design_stage": built_routing_pack.index.design_stage,
-                        "grid": f"{built_routing_pack.index.grid_cols}x{built_routing_pack.index.grid_rows}",
-                        "bin_um": [built_routing_pack.index.bin_um_w, built_routing_pack.index.bin_um_h],
-                        "part_count": len(built_routing_pack.parts),
-                        "index_bytes": len(built_routing_pack.index_bytes),
-                        "total_bytes": built_routing_pack.total_bytes,
-                        "layers": [
-                            {
-                                "name": l.name,
-                                "direction": l.direction,
-                                "pitch_um": l.pitch_um,
-                                "peak_pct": l.peak_pct,
-                                "mean_pct": l.mean_pct,
-                                "p95_pct": l.p95_pct,
-                                "hotspot_bins": l.hotspot_bins,
-                                "overflow_bins": l.overflow_bins,
-                                "compressed_bytes": l.length,
-                            }
-                            for l in built_routing_pack.index.layers
-                        ],
-                        "totals": built_routing_pack.index.totals.model_dump(mode="python"),
-                    }
-                else:
-                    dry_summary["routing_pack"] = None
-            print(dumps(dry_summary))
-            return 0
+            if svg_bytes is not None and scene_dict is not None:
+                svg_file = bundle_dir / "overview.svg"
+                scene_file = bundle_dir / "scene.json"
+                scene_bytes = dumps(scene_dict).encode("utf-8")
+                svg_file.write_bytes(svg_bytes)
+                scene_file.write_bytes(scene_bytes)
+                manifest["master"] = {
+                    "svg": "overview.svg",
+                    "svg_sha256": sha256(svg_bytes).hexdigest(),
+                    "svg_bytes": len(svg_bytes),
+                    "scene": "scene.json",
+                    "scene_sha256": sha256(scene_bytes).hexdigest(),
+                    "scene_bytes": len(scene_bytes),
+                }
+                dry_summary["svg_path"] = str(svg_file)
+                dry_summary["scene_path"] = str(scene_file)
+            if built_cell_pack is not None:
+                cp_dir = bundle_dir / "cell_pack"
+                _write_pack_dir(cp_dir, "fpcell", built_cell_pack.index_bytes, built_cell_pack.parts)
+                manifest["cell_pack"] = {
+                    "dir": "cell_pack",
+                    "pack_id": built_cell_pack.index.pack_id,
+                    "part_count": len(built_cell_pack.parts),
+                    "index": "index.fpcell",
+                    "index_sha256": built_cell_pack.index_sha256,
+                }
+                dry_summary["cell_pack"] = _cell_pack_summary(cp_dir, built_cell_pack)
+            if built_cts_pack is not None:
+                cts_dir = bundle_dir / "cts_pack"
+                _write_pack_dir(cts_dir, "fpcts", built_cts_pack.index_bytes, built_cts_pack.parts)
+                manifest["cts_pack"] = {
+                    "dir": "cts_pack",
+                    "pack_id": built_cts_pack.index.pack_id,
+                    "part_count": len(built_cts_pack.parts),
+                    "index": "index.fpcts",
+                    "index_sha256": built_cts_pack.index_sha256,
+                }
+                dry_summary["cts_pack"] = _cts_pack_summary(cts_dir, built_cts_pack)
+            if built_routing_pack is not None:
+                rtg_dir = bundle_dir / "routing_pack"
+                _write_pack_dir(rtg_dir, "fprtg", built_routing_pack.index_bytes, built_routing_pack.parts)
+                manifest["routing_pack"] = {
+                    "dir": "routing_pack",
+                    "pack_id": built_routing_pack.index.pack_id,
+                    "part_count": len(built_routing_pack.parts),
+                    "index": "index.fprtg",
+                    "index_sha256": built_routing_pack.index_sha256,
+                }
+                dry_summary["routing_pack"] = _routing_pack_summary(rtg_dir, built_routing_pack)
+            if attachments_to_upload:
+                att_dir = bundle_dir / "attachments"
+                att_dir.mkdir(parents=True, exist_ok=True)
+                for idx, (kind, view_name, mime, orig_name, img_bytes) in enumerate(attachments_to_upload):
+                    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", orig_name).strip("_") or f"attachment_{idx}.png"
+                    rel_file = f"attachments/{idx:03d}_{safe_name}"
+                    (bundle_dir / rel_file).write_bytes(img_bytes)
+                    manifest["attachments"].append({
+                        "artifact_kind": kind,
+                        "view_name": view_name,
+                        "mime_type": mime,
+                        "original_filename": orig_name,
+                        "file": rel_file,
+                        "sha256": sha256(img_bytes).hexdigest(),
+                    })
+                dry_summary["attachment_count"] = len(attachments_to_upload)
+            manifest_file = bundle_dir / BUNDLE_MANIFEST_FILENAME
+            manifest_file.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            dry_summary["bundle_dir"] = str(bundle_dir)
+            dry_summary["manifest_path"] = str(manifest_file)
+
+        if args.dry_run_svg and svg_bytes is not None:
+            args.dry_run_svg.parent.mkdir(parents=True, exist_ok=True)
+            args.dry_run_svg.write_bytes(svg_bytes)
+            dry_summary["svg_path"] = str(args.dry_run_svg)
+        if args.dry_run_cell_pack:
+            args.dry_run_cell_pack.mkdir(parents=True, exist_ok=True)
+            if built_cell_pack is not None:
+                _write_pack_dir(args.dry_run_cell_pack, "fpcell", built_cell_pack.index_bytes, built_cell_pack.parts)
+                dry_summary["cell_pack"] = _cell_pack_summary(args.dry_run_cell_pack, built_cell_pack)
+            else:
+                dry_summary["cell_pack"] = None
+        if args.dry_run_cts_pack:
+            args.dry_run_cts_pack.mkdir(parents=True, exist_ok=True)
+            if built_cts_pack is not None:
+                _write_pack_dir(args.dry_run_cts_pack, "fpcts", built_cts_pack.index_bytes, built_cts_pack.parts)
+                dry_summary["cts_pack"] = _cts_pack_summary(args.dry_run_cts_pack, built_cts_pack)
+            else:
+                dry_summary["cts_pack"] = None
+        if args.dry_run_routing_pack:
+            args.dry_run_routing_pack.mkdir(parents=True, exist_ok=True)
+            if built_routing_pack is not None:
+                _write_pack_dir(args.dry_run_routing_pack, "fprtg", built_routing_pack.index_bytes, built_routing_pack.parts)
+                dry_summary["routing_pack"] = _routing_pack_summary(args.dry_run_routing_pack, built_routing_pack)
+            else:
+                dry_summary["routing_pack"] = None
+        print(dumps(dry_summary))
+        return 0
 
     common_identity: dict[str, Any] = {
         "project": project_s,
@@ -518,8 +1112,8 @@ def main(argv: list[str] | None = None) -> int:
         if svg_bytes is not None and scene_dict is not None:
             meta = {
                 **common_identity,
-                "scope_kind": args.scope_kind,
-                "title": args.title.strip(),
+                "scope_kind": scope_kind_s,
+                "title": title_s,
                 "scene": scene_dict,
             }
             resp = client.post(
@@ -532,136 +1126,127 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             print(resp.text)
 
-            if built_cell_pack is not None:
-                part_count = len(built_cell_pack.parts)
-                pack_id = built_cell_pack.index.pack_id
-                common_cp = {
-                    **common_identity,
-                    "pack_id": pack_id,
-                    "part_count": part_count,
-                    "format_version": CELL_PACK_FORMAT_VERSION,
-                }
-                for part_no, part_bytes, part_sha in built_cell_pack.parts:
-                    p_meta = {
-                        **common_cp,
-                        "artifact_type": "part",
-                        "part_no": part_no,
-                        "sha256": part_sha,
-                    }
-                    presp = client.post(
-                        f"{base}/api/area-power/floorplans/cell-pack",
-                        data={"metadata": dumps(p_meta)},
-                        files={"file": (f"{safe_file_stem}_part_{part_no:04d}.fpcell", part_bytes, "application/octet-stream")},
-                    )
-                    if presp.status_code not in (200, 201):
-                        print(presp.text, file=sys.stderr)
-                        return 1
-                idx_meta = {
+        if built_cell_pack is not None:
+            part_count = len(built_cell_pack.parts)
+            pack_id = built_cell_pack.index.pack_id
+            common_cp = {
+                **common_identity,
+                "pack_id": pack_id,
+                "part_count": part_count,
+                "format_version": CELL_PACK_FORMAT_VERSION,
+            }
+            for part_no, part_bytes, part_sha in built_cell_pack.parts:
+                p_meta = {
                     **common_cp,
-                    "artifact_type": "index",
-                    "part_no": None,
-                    "sha256": built_cell_pack.index_sha256,
+                    "artifact_type": "part",
+                    "part_no": part_no,
+                    "sha256": part_sha,
                 }
-                iresp = client.post(
+                presp = client.post(
                     f"{base}/api/area-power/floorplans/cell-pack",
-                    data={"metadata": dumps(idx_meta)},
-                    files={"file": (f"{safe_file_stem}_index.fpcell", built_cell_pack.index_bytes, "application/octet-stream")},
+                    data={"metadata": dumps(p_meta)},
+                    files={"file": (f"{safe_file_stem}_part_{part_no:04d}.fpcell", part_bytes, "application/octet-stream")},
                 )
-                if iresp.status_code not in (200, 201):
-                    print(iresp.text, file=sys.stderr)
+                if presp.status_code not in (200, 201):
+                    print(presp.text, file=sys.stderr)
                     return 1
-                print(iresp.text)
+            idx_meta = {
+                **common_cp,
+                "artifact_type": "index",
+                "part_no": None,
+                "sha256": built_cell_pack.index_sha256,
+            }
+            iresp = client.post(
+                f"{base}/api/area-power/floorplans/cell-pack",
+                data={"metadata": dumps(idx_meta)},
+                files={"file": (f"{safe_file_stem}_index.fpcell", built_cell_pack.index_bytes, "application/octet-stream")},
+            )
+            if iresp.status_code not in (200, 201):
+                print(iresp.text, file=sys.stderr)
+                return 1
+            print(iresp.text)
 
-            if built_cts_pack is not None:
-                cts_part_count = len(built_cts_pack.parts)
-                cts_pack_id = built_cts_pack.index.pack_id
-                common_cts = {
-                    **common_identity,
-                    "pack_id": cts_pack_id,
-                    "part_count": cts_part_count,
-                    "format_version": CTS_PACK_FORMAT_VERSION,
-                }
-                for part_no, part_bytes, part_sha in built_cts_pack.parts:
-                    p_meta = {
-                        **common_cts,
-                        "artifact_type": "part",
-                        "part_no": part_no,
-                        "sha256": part_sha,
-                    }
-                    presp = client.post(
-                        f"{base}/api/area-power/floorplans/cts-pack",
-                        data={"metadata": dumps(p_meta)},
-                        files={"file": (f"{safe_file_stem}_cts_part_{part_no:04d}.fpcts", part_bytes, "application/octet-stream")},
-                    )
-                    if presp.status_code not in (200, 201):
-                        print(presp.text, file=sys.stderr)
-                        return 1
-                idx_meta = {
+        if built_cts_pack is not None:
+            cts_part_count = len(built_cts_pack.parts)
+            cts_pack_id = built_cts_pack.index.pack_id
+            common_cts = {
+                **common_identity,
+                "pack_id": cts_pack_id,
+                "part_count": cts_part_count,
+                "format_version": CTS_PACK_FORMAT_VERSION,
+            }
+            for part_no, part_bytes, part_sha in built_cts_pack.parts:
+                p_meta = {
                     **common_cts,
-                    "artifact_type": "index",
-                    "part_no": None,
-                    "sha256": built_cts_pack.index_sha256,
+                    "artifact_type": "part",
+                    "part_no": part_no,
+                    "sha256": part_sha,
                 }
-                iresp = client.post(
+                presp = client.post(
                     f"{base}/api/area-power/floorplans/cts-pack",
-                    data={"metadata": dumps(idx_meta)},
-                    files={"file": (f"{safe_file_stem}_cts_index.fpcts", built_cts_pack.index_bytes, "application/octet-stream")},
+                    data={"metadata": dumps(p_meta)},
+                    files={"file": (f"{safe_file_stem}_cts_part_{part_no:04d}.fpcts", part_bytes, "application/octet-stream")},
                 )
-                if iresp.status_code not in (200, 201):
-                    print(iresp.text, file=sys.stderr)
+                if presp.status_code not in (200, 201):
+                    print(presp.text, file=sys.stderr)
                     return 1
-                print(iresp.text)
+            idx_meta = {
+                **common_cts,
+                "artifact_type": "index",
+                "part_no": None,
+                "sha256": built_cts_pack.index_sha256,
+            }
+            iresp = client.post(
+                f"{base}/api/area-power/floorplans/cts-pack",
+                data={"metadata": dumps(idx_meta)},
+                files={"file": (f"{safe_file_stem}_cts_index.fpcts", built_cts_pack.index_bytes, "application/octet-stream")},
+            )
+            if iresp.status_code not in (200, 201):
+                print(iresp.text, file=sys.stderr)
+                return 1
+            print(iresp.text)
 
-            if built_routing_pack is not None:
-                rtg_part_count = len(built_routing_pack.parts)
-                rtg_pack_id = built_routing_pack.index.pack_id
-                common_rtg = {
-                    **common_identity,
-                    "pack_id": rtg_pack_id,
-                    "part_count": rtg_part_count,
-                    "format_version": ROUTING_PACK_FORMAT_VERSION,
-                }
-                for part_no, part_bytes, part_sha in built_routing_pack.parts:
-                    p_meta = {
-                        **common_rtg,
-                        "artifact_type": "part",
-                        "part_no": part_no,
-                        "sha256": part_sha,
-                    }
-                    presp = client.post(
-                        f"{base}/api/area-power/floorplans/routing-pack",
-                        data={"metadata": dumps(p_meta)},
-                        files={"file": (f"{safe_file_stem}_routing_part_{part_no:04d}.fprtg", part_bytes, "application/octet-stream")},
-                    )
-                    if presp.status_code not in (200, 201):
-                        print(presp.text, file=sys.stderr)
-                        return 1
-                idx_meta = {
+        if built_routing_pack is not None:
+            rtg_part_count = len(built_routing_pack.parts)
+            rtg_pack_id = built_routing_pack.index.pack_id
+            common_rtg = {
+                **common_identity,
+                "pack_id": rtg_pack_id,
+                "part_count": rtg_part_count,
+                "format_version": ROUTING_PACK_FORMAT_VERSION,
+            }
+            for part_no, part_bytes, part_sha in built_routing_pack.parts:
+                p_meta = {
                     **common_rtg,
-                    "artifact_type": "index",
-                    "part_no": None,
-                    "sha256": built_routing_pack.index_sha256,
+                    "artifact_type": "part",
+                    "part_no": part_no,
+                    "sha256": part_sha,
                 }
-                iresp = client.post(
+                presp = client.post(
                     f"{base}/api/area-power/floorplans/routing-pack",
-                    data={"metadata": dumps(idx_meta)},
-                    files={"file": (f"{safe_file_stem}_routing_index.fprtg", built_routing_pack.index_bytes, "application/octet-stream")},
+                    data={"metadata": dumps(p_meta)},
+                    files={"file": (f"{safe_file_stem}_routing_part_{part_no:04d}.fprtg", part_bytes, "application/octet-stream")},
                 )
-                if iresp.status_code not in (200, 201):
-                    print(iresp.text, file=sys.stderr)
+                if presp.status_code not in (200, 201):
+                    print(presp.text, file=sys.stderr)
                     return 1
-                print(iresp.text)
+            idx_meta = {
+                **common_rtg,
+                "artifact_type": "index",
+                "part_no": None,
+                "sha256": built_routing_pack.index_sha256,
+            }
+            iresp = client.post(
+                f"{base}/api/area-power/floorplans/routing-pack",
+                data={"metadata": dumps(idx_meta)},
+                files={"file": (f"{safe_file_stem}_routing_index.fprtg", built_routing_pack.index_bytes, "application/octet-stream")},
+            )
+            if iresp.status_code not in (200, 201):
+                print(iresp.text, file=sys.stderr)
+                return 1
+            print(iresp.text)
 
-        for spec in args.extra_images:
-            parts = spec.split(":", 2)
-            if len(parts) != 3:
-                print(f"Invalid --extra-image format (expected KIND:VIEW:PATH): {spec}", file=sys.stderr)
-                return 2
-            kind, view_name, raw_path = parts[0].strip(), parts[1].strip(), Path(parts[2].strip())
-            img_bytes = raw_path.read_bytes()
-            reject_raw_def_or_lef(img_bytes, raw_path.name)
-            ext = raw_path.suffix.lower()
-            mime = {".png": "image/png", ".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".svg": "image/svg+xml"}.get(ext, "image/png")
+        for kind, view_name, mime, orig_name, img_bytes in attachments_to_upload:
             att_meta = {
                 **common_identity,
                 "artifact_kind": kind,
@@ -671,7 +1256,7 @@ def main(argv: list[str] | None = None) -> int:
             aresp = client.post(
                 f"{base}/api/area-power/floorplans/attachments",
                 data={"metadata": dumps(att_meta)},
-                files={"file": (raw_path.name, img_bytes, mime)},
+                files={"file": (orig_name, img_bytes, mime)},
             )
             if aresp.status_code not in (200, 201):
                 print(aresp.text, file=sys.stderr)

@@ -98,4 +98,26 @@ python -m vwp.floorplan \
   --lef ./lef/tech.lef ./lef/sram_macros.lef \
   --use-corporate-classifier --use-corporate-cell-classifier --use-corporate-cts-extractor --use-corporate-bist \
   --url https://vwp-bridge.internal:8081
+
+# 예 3) LSF 계산 노드(파싱·팩 생성, bridge 차단) -> 로그인 노드(경량 업로드) 분리 실행
+# (A) LSF 계산 노드: --url 없이 전체 익명 번들 생성 (manifest.json + overview.svg + scene.json + cell/cts/routing pack)
+python -m vwp.floorplan \
+  --project ProjA --block GPU_SHADER \
+  --net-ver NET_04 --revision rev2 --layout POST --eco-num route --register-version \
+  --tool fc --scope-kind subblock \
+  --def ./pnr/route/GPU_SHADER.def.gz \
+  --lef ./lef/tech.lef ./lef/sram_macros.lef \
+  --dry-run-dir ./fp_bundle/GPU_SHADER_route
+
+# (B) 로그인 노드: DEF/LEF 파싱 없이 생성된 번들을 그대로 업로드 (필요 시 --register-version 등 옵션 덮어쓰기 가능)
+python -m vwp.floorplan \
+  --upload-dir ./fp_bundle/GPU_SHADER_route \
+  --url https://vwp-bridge.internal:8081
+
+# (C) 개별 --dry-run-*-pack 산출물(예: routing pack만 재업로드) 단독 업로드도 가능
+python -m vwp.floorplan \
+  --project ProjA --block GPU_SHADER \
+  --net-ver NET_04 --revision rev2 --layout POST --eco-num route \
+  --upload-routing-pack ./rtg_out \
+  --url https://vwp-bridge.internal:8081
 ```
