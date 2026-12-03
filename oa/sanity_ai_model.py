@@ -460,10 +460,25 @@ class OAAdvisor:
         observer=getattr(self,"observer",None)
         if observer is not None:observer(phase)
 
-    def infer_json(self, packet, instruction, prompt_version, *, decoder=None):
+    def infer_json(
+        self,
+        packet,
+        instruction,
+        prompt_version,
+        *,
+        decoder=None,
+        lenient_content=False,
+        max_output_tokens=None,
+    ):
         """Use the same bounded provider with a caller-owned domain schema."""
         advisor = copy(self)
         advisor._json_decoder = decoder
+        advisor._lenient_content = bool(lenient_content and decoder is not None)
+        advisor._max_output_tokens = (
+            int(max_output_tokens)
+            if isinstance(max_output_tokens, int) and not isinstance(max_output_tokens, bool) and max_output_tokens > 0
+            else None
+        )
         budget = TokenBudget(self.settings.batch) if self.settings.batch.enabled else None
         attempt = {"model_called": False}
         try:
@@ -552,6 +567,14 @@ class OAAdvisor:
         if budget is not None:
             input_tokens = budget.check_serialized(encoded, instruction)
             body[budget.settings.output_parameter] = budget.settings.output_tokens
+        else:
+            max_out = getattr(self, "_max_output_tokens", None)
+            reasoning_active = settings.reasoning is not None and settings.reasoning.mode == "on"
+            if max_out is not None and not reasoning_active:
+                if settings.api == "chat_completions":
+                    body["max_tokens"] = max_out
+                else:
+                    body["max_output_tokens"] = max_out
         if settings.api == "chat_completions":
             body["messages"] = messages
             if settings.json_mode:
@@ -605,10 +628,17 @@ class OAAdvisor:
         settings = self.settings
         envelope = _strict_json(raw)
         content = _content(envelope, settings.api)
-        try:
-            value = _strict_json(content.encode("utf-8"))
-        except UnicodeError:
-            raise ReviewError("INVALID_AI_RESPONSE", "OA AI must return strict UTF-8 JSON") from None
+        decoder = getattr(self, "_json_decoder", None)
+        lenient = bool(getattr(self, "_lenient_content", False)) and decoder is not None
+        if lenient:
+            value = decoder(content)
+            if not isinstance(value, (dict, list)):
+                raise ReviewError("INVALID_AI_RESPONSE", "OA AI must return a JSON object or array")
+        else:
+            try:
+                value = _strict_json(content.encode("utf-8"))
+            except UnicodeError:
+                raise ReviewError("INVALID_AI_RESPONSE", "OA AI must return strict UTF-8 JSON") from None
         actual_model = envelope.get("model", settings.model)
         check(isinstance(actual_model, str) and 1 <= len(actual_model) <= 200
               and not any(ch.isspace() or ord(ch) < 32 for ch in actual_model),
@@ -626,5 +656,4 @@ class OAAdvisor:
                 'tokenizer_sha256': budget.settings.tokenizer_sha256}
         self._guard.ensure_public(value)
         self._guard.ensure_public(metadata)
-        decoder = getattr(self, "_json_decoder", None)
-        return (decoder(content) if decoder is not None else value), metadata
+        return (value if lenient else (decoder(content) if decoder is not None else value)), metadata
