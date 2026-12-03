@@ -39,7 +39,14 @@ import type {
   CellNameSearchResult,
   ResolvedCellNameEntry,
 } from './cellNamePack'
-import { DENSITY_MAP_META, hasVtHeatmapData, type DensityMapMode } from './densityMap'
+import {
+  computeVtTargetThresholds,
+  DEFAULT_VT_TARGET_LVT_PCT,
+  DENSITY_MAP_META,
+  formatVtPct,
+  hasVtHeatmapData,
+  type DensityMapMode,
+} from './densityMap'
 import {
   CTS_DEPTH_PALETTE,
   CTS_SINK_FLAG_OUT_OF_BOUND,
@@ -101,6 +108,9 @@ interface FloorplanInspectorProps {
   metrics: FloorplanMetricsData | null
   activeDensityMap?: DensityMapMode
   onToggleDensityMap?: (mode: DensityMapMode) => void
+  targetLvtPct?: number | null
+  canEditTargetLvt?: boolean
+  onSaveTargetLvtPct?: (next: number | null) => Promise<void> | void
   availableUploads: { id: string; original_filename: string; process_label: string; design_stage?: string | null; step?: string | null }[]
   selectedUploadId: string
   onSelectUploadId: (id: string) => void
@@ -302,6 +312,9 @@ export function FloorplanInspector({
   metrics,
   activeDensityMap = 'off',
   onToggleDensityMap,
+  targetLvtPct = null,
+  canEditTargetLvt,
+  onSaveTargetLvtPct,
   availableUploads,
   selectedUploadId,
   onSelectUploadId,
@@ -430,6 +443,51 @@ export function FloorplanInspector({
   const [savingRev, setSavingRev] = useState(false)
   const [ahbPasteOpen, setAhbPasteOpen] = useState(false)
   const [ahbPasteText, setAhbPasteText] = useState('')
+  const [vtTargetDraft, setVtTargetDraft] = useState<string>(() => (targetLvtPct != null ? formatVtPct(targetLvtPct) : ''))
+  const [vtTargetSaving, setVtTargetSaving] = useState(false)
+  const [vtTargetSavedFlash, setVtTargetSavedFlash] = useState(false)
+  const vtTargetFlashRef = useRef<number | null>(null)
+  useEffect(() => {
+    setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
+  }, [targetLvtPct, blockName, scene?.design_name])
+  useEffect(() => () => {
+    if (vtTargetFlashRef.current !== null) window.clearTimeout(vtTargetFlashRef.current)
+  }, [])
+  const canPersistTargetLvt = Boolean((canEditTargetLvt ?? canWrite) && onSaveTargetLvtPct)
+  const parsedVtTargetDraft = useMemo(() => {
+    const trimmed = vtTargetDraft.trim()
+    if (!trimmed) return null
+    const n = Number(trimmed)
+    if (!Number.isFinite(n) || n < 0.1 || n > 100) return undefined
+    return Math.round(n * 10) / 10
+  }, [vtTargetDraft])
+  const vtTargetThresholds = useMemo(
+    () => computeVtTargetThresholds(parsedVtTargetDraft === undefined ? targetLvtPct : parsedVtTargetDraft),
+    [parsedVtTargetDraft, targetLvtPct],
+  )
+  const vtTargetDirty =
+    parsedVtTargetDraft !== undefined
+    && parsedVtTargetDraft !== null
+    && parsedVtTargetDraft !== (targetLvtPct ?? null)
+  const commitVtTarget = async (nextVal: number | null) => {
+    if (!canPersistTargetLvt || !onSaveTargetLvtPct || vtTargetSaving) return
+    if (nextVal === (targetLvtPct ?? null)) {
+      setVtTargetDraft(nextVal != null ? formatVtPct(nextVal) : '')
+      return
+    }
+    setVtTargetSaving(true)
+    try {
+      await onSaveTargetLvtPct(nextVal)
+      setVtTargetDraft(nextVal != null ? formatVtPct(nextVal) : '')
+      setVtTargetSavedFlash(true)
+      if (vtTargetFlashRef.current !== null) window.clearTimeout(vtTargetFlashRef.current)
+      vtTargetFlashRef.current = window.setTimeout(() => setVtTargetSavedFlash(false), 1600)
+    } catch {
+      setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
+    } finally {
+      setVtTargetSaving(false)
+    }
+  }
   const [localWizardStep, setLocalWizardStep] = useState<number | 'summary'>(0)
   const wizardStep: number | 'summary' = wizardStepProp ?? localWizardStep
   const setWizardStep = (next: number | 'summary') => {
@@ -1716,17 +1774,138 @@ export function FloorplanInspector({
                     <h4>Vth (LVT Ratio) 분포</h4>
                     <small className="fp-card-sub">Std-cell 전용 면적 기준</small>
                   </div>
-                  <strong>LVT {fmtMetric(vth.vt_lvt_pct, '%')}</strong>
+                  <div className="fp-vth-head-right">
+                    <strong>LVT {fmtMetric(vth.vt_lvt_pct, '%')}</strong>
+                    {vth.vt_lvt_pct != null && (() => {
+                      const delta = Math.round((lvt - vtTargetThresholds.targetPct) * 10) / 10
+                      if (lvt >= vtTargetThresholds.targetPct) {
+                        return (
+                          <span
+                            className="fp-vth-status-badge is-over"
+                            title={`블록 목표 LVT(${formatVtPct(vtTargetThresholds.targetPct)}%) 대비 +${formatVtPct(delta)}%p 초과`}
+                          >
+                            초과 +{formatVtPct(delta)}%p
+                          </span>
+                        )
+                      }
+                      if (lvt >= vtTargetThresholds.nearPct) {
+                        return (
+                          <span
+                            className="fp-vth-status-badge is-near"
+                            title={`블록 목표 LVT(${formatVtPct(vtTargetThresholds.targetPct)}%) 근접 구간 (≥${formatVtPct(vtTargetThresholds.nearPct)}%)`}
+                          >
+                            목표 근접
+                          </span>
+                        )
+                      }
+                      return (
+                        <span
+                          className="fp-vth-status-badge is-safe"
+                          title={`블록 목표 LVT(${formatVtPct(vtTargetThresholds.targetPct)}%) 이내`}
+                        >
+                          목표 이내
+                        </span>
+                      )
+                    })()}
+                  </div>
                 </div>
-                <div className="fp-vth-bar" aria-label="Vth 비율 바">
-                  {lvt > 0 && <span style={{ width: `${lvt * vthBarScale}%`, background: '#f59e0b' }} title={`LVT ${lvt}%`} />}
-                  {rvt > 0 && <span style={{ width: `${rvt * vthBarScale}%`, background: '#2563eb' }} title={`RVT ${rvt}%`} />}
-                  {hvt > 0 && <span style={{ width: `${hvt * vthBarScale}%`, background: '#16a34a' }} title={`HVT ${hvt}%`} />}
+                <div className="fp-vth-bar-wrap">
+                  <div className="fp-vth-bar" aria-label="Vth 비율 바">
+                    {lvt > 0 && <span style={{ width: `${lvt * vthBarScale}%`, background: '#f59e0b' }} title={`LVT ${lvt}%`} />}
+                    {rvt > 0 && <span style={{ width: `${rvt * vthBarScale}%`, background: '#2563eb' }} title={`RVT ${rvt}%`} />}
+                    {hvt > 0 && <span style={{ width: `${hvt * vthBarScale}%`, background: '#16a34a' }} title={`HVT ${hvt}%`} />}
+                  </div>
+                  <span
+                    className="fp-vth-target-mark"
+                    style={{ left: `${Math.min(100, vtTargetThresholds.targetPct * vthBarScale)}%` }}
+                    title={`블록 목표 LVT ${formatVtPct(vtTargetThresholds.targetPct)}%${vtTargetThresholds.isCustomTarget ? '' : ' (기본값)'}`}
+                    aria-hidden="true"
+                  />
                 </div>
                 <div className="fp-vth-legend">
                   <span><i style={{ background: '#f59e0b' }} />LVT {fmtMetric(vth.vt_lvt_pct, '%')}</span>
                   <span><i style={{ background: '#2563eb' }} />RVT {fmtMetric(vth.vt_rvt_pct, '%')}</span>
                   <span><i style={{ background: '#16a34a' }} />HVT {fmtMetric(vth.vt_hvt_pct, '%')}</span>
+                </div>
+                <div className="fp-vth-target-block">
+                  <div className="fp-vth-target-row">
+                    <span className="fp-vth-heatmap-lbl">
+                      블록 목표 LVT
+                      {!vtTargetThresholds.isCustomTarget && <em className="fp-vt-target-default-tag">기본</em>}
+                    </span>
+                    <div className="fp-vt-target-ctrl">
+                      <label className="fp-vt-target-input-wrap">
+                        <input
+                          type="number"
+                          min={0.1}
+                          max={100}
+                          step={1}
+                          inputMode="decimal"
+                          className="fp-vt-target-input"
+                          placeholder={String(DEFAULT_VT_TARGET_LVT_PCT)}
+                          aria-label="블록 목표 LVT 비율 (%)"
+                          value={vtTargetDraft}
+                          disabled={!canPersistTargetLvt || vtTargetSaving}
+                          onChange={e => {
+                            setVtTargetSavedFlash(false)
+                            setVtTargetDraft(e.target.value)
+                          }}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              if (canPersistTargetLvt && parsedVtTargetDraft !== undefined) {
+                                void commitVtTarget(parsedVtTargetDraft)
+                              }
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault()
+                              setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
+                              e.currentTarget.blur()
+                            }
+                          }}
+                          onBlur={() => {
+                            if (!canPersistTargetLvt) return
+                            if (vtTargetDirty && parsedVtTargetDraft !== undefined && parsedVtTargetDraft !== null) {
+                              void commitVtTarget(parsedVtTargetDraft)
+                            } else if (parsedVtTargetDraft === undefined || (vtTargetDraft.trim() === '' && targetLvtPct != null)) {
+                              setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
+                            }
+                          }}
+                        />
+                        <span className="fp-vt-target-unit">%</span>
+                      </label>
+                      {canPersistTargetLvt && targetLvtPct != null && (
+                        <button
+                          type="button"
+                          className="fp-vt-target-clear"
+                          aria-label="블록 목표 LVT 초기화"
+                          title={`저장된 블록 목표 해제 (기본 ${DEFAULT_VT_TARGET_LVT_PCT}%로 복귀)`}
+                          disabled={vtTargetSaving}
+                          onMouseDown={e => e.preventDefault()}
+                          onClick={() => void commitVtTarget(null)}
+                        >
+                          <X size={11} aria-hidden="true" />
+                        </button>
+                      )}
+                      {canPersistTargetLvt && (
+                        <button
+                          type="button"
+                          className={`fp-vt-target-save${vtTargetDirty ? ' is-dirty' : ''}${vtTargetSavedFlash && !vtTargetDirty ? ' is-saved' : ''}`}
+                          disabled={!vtTargetDirty || vtTargetSaving}
+                          onMouseDown={e => e.preventDefault()}
+                          onClick={() => {
+                            if (parsedVtTargetDraft !== undefined && parsedVtTargetDraft !== null) {
+                              void commitVtTarget(parsedVtTargetDraft)
+                            }
+                          }}
+                        >
+                          {vtTargetSaving ? '…' : vtTargetSavedFlash && !vtTargetDirty ? '저장됨' : '저장'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <small className="fp-vth-target-hint">
+                    히트맵 강조 기준: 근접 ≥{formatVtPct(vtTargetThresholds.nearPct)}% · 초과 ≥{formatVtPct(vtTargetThresholds.targetPct)}%
+                  </small>
                 </div>
                 {onToggleDensityMap && (
                   <div className="fp-vth-heatmap-row" role="group" aria-label="Vth Std-cell 히트맵">
@@ -1738,7 +1917,7 @@ export function FloorplanInspector({
                       disabled={!canShowVtHeatmap}
                       title={
                         canShowVtHeatmap
-                          ? `LVT·RVT·HVT 통합 히트맵 (LVT 고비율 강조 · Std-cell 면적 기준) ${activeDensityMap === 'vt_ratio' ? '끄기' : '보기'}`
+                          ? `LVT·RVT·HVT 통합 히트맵 (목표 ${formatVtPct(vtTargetThresholds.targetPct)}% 기준 근접·초과 강조) ${activeDensityMap === 'vt_ratio' ? '끄기' : '보기'}`
                           : 'DEF VT 그리드 또는 Area CSV Vth 데이터가 필요합니다'
                       }
                       onClick={() => onToggleDensityMap('vt_ratio')}
@@ -1774,7 +1953,120 @@ export function FloorplanInspector({
               </section>
             </>
           ) : (
-            <p className="text-muted">이 블록에 연결된 Area/Power CSV가 있으면 Area · LVT · Drive 분포가 자동 표시됩니다.</p>
+            <>
+              {(canShowVtHeatmap || canPersistTargetLvt) && (
+                <section className="fp-card">
+                  <div className="fp-card-head">
+                    <div>
+                      <h4>Vth 목표 · Std-cell 히트맵</h4>
+                      <small className="fp-card-sub">Std-cell 전용 면적 기준</small>
+                    </div>
+                    <strong>목표 {formatVtPct(vtTargetThresholds.targetPct)}%</strong>
+                  </div>
+                  <div className="fp-vth-target-block">
+                    <div className="fp-vth-target-row">
+                      <span className="fp-vth-heatmap-lbl">
+                        블록 목표 LVT
+                        {!vtTargetThresholds.isCustomTarget && <em className="fp-vt-target-default-tag">기본</em>}
+                      </span>
+                      <div className="fp-vt-target-ctrl">
+                        <label className="fp-vt-target-input-wrap">
+                          <input
+                            type="number"
+                            min={0.1}
+                            max={100}
+                            step={1}
+                            inputMode="decimal"
+                            className="fp-vt-target-input"
+                            placeholder={String(DEFAULT_VT_TARGET_LVT_PCT)}
+                            aria-label="블록 목표 LVT 비율 (%)"
+                            value={vtTargetDraft}
+                            disabled={!canPersistTargetLvt || vtTargetSaving}
+                            onChange={e => {
+                              setVtTargetSavedFlash(false)
+                              setVtTargetDraft(e.target.value)
+                            }}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                if (canPersistTargetLvt && parsedVtTargetDraft !== undefined) {
+                                  void commitVtTarget(parsedVtTargetDraft)
+                                }
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault()
+                                setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
+                                e.currentTarget.blur()
+                              }
+                            }}
+                            onBlur={() => {
+                              if (!canPersistTargetLvt) return
+                              if (vtTargetDirty && parsedVtTargetDraft !== undefined && parsedVtTargetDraft !== null) {
+                                void commitVtTarget(parsedVtTargetDraft)
+                              } else if (parsedVtTargetDraft === undefined || (vtTargetDraft.trim() === '' && targetLvtPct != null)) {
+                                setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
+                              }
+                            }}
+                          />
+                          <span className="fp-vt-target-unit">%</span>
+                        </label>
+                        {canPersistTargetLvt && targetLvtPct != null && (
+                          <button
+                            type="button"
+                            className="fp-vt-target-clear"
+                            aria-label="블록 목표 LVT 초기화"
+                            title={`저장된 블록 목표 해제 (기본 ${DEFAULT_VT_TARGET_LVT_PCT}%로 복귀)`}
+                            disabled={vtTargetSaving}
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={() => void commitVtTarget(null)}
+                          >
+                            <X size={11} aria-hidden="true" />
+                          </button>
+                        )}
+                        {canPersistTargetLvt && (
+                          <button
+                            type="button"
+                            className={`fp-vt-target-save${vtTargetDirty ? ' is-dirty' : ''}${vtTargetSavedFlash && !vtTargetDirty ? ' is-saved' : ''}`}
+                            disabled={!vtTargetDirty || vtTargetSaving}
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={() => {
+                              if (parsedVtTargetDraft !== undefined && parsedVtTargetDraft !== null) {
+                                void commitVtTarget(parsedVtTargetDraft)
+                              }
+                            }}
+                          >
+                            {vtTargetSaving ? '…' : vtTargetSavedFlash && !vtTargetDirty ? '저장됨' : '저장'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <small className="fp-vth-target-hint">
+                      히트맵 강조 기준: 근접 ≥{formatVtPct(vtTargetThresholds.nearPct)}% · 초과 ≥{formatVtPct(vtTargetThresholds.targetPct)}%
+                    </small>
+                  </div>
+                  {onToggleDensityMap && (
+                    <div className="fp-vth-heatmap-row" role="group" aria-label="Vth Std-cell 히트맵">
+                      <span className="fp-vth-heatmap-lbl">Std-cell 히트맵</span>
+                      <button
+                        type="button"
+                        className={`fp-vth-hm-btn${activeDensityMap === 'vt_ratio' ? ' is-active' : ''}`}
+                        aria-pressed={activeDensityMap === 'vt_ratio'}
+                        disabled={!canShowVtHeatmap}
+                        title={
+                          canShowVtHeatmap
+                            ? `LVT·RVT·HVT 통합 히트맵 (목표 ${formatVtPct(vtTargetThresholds.targetPct)}% 기준 근접·초과 강조) ${activeDensityMap === 'vt_ratio' ? '끄기' : '보기'}`
+                            : 'DEF VT 그리드 또는 Area CSV Vth 데이터가 필요합니다'
+                        }
+                        onClick={() => onToggleDensityMap('vt_ratio')}
+                      >
+                        <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META.vt_ratio.gradientCss }} aria-hidden="true" />
+                        {activeDensityMap === 'vt_ratio' ? 'Vth 히트맵 켜짐' : 'Vth 히트맵 보기'}
+                      </button>
+                    </div>
+                  )}
+                </section>
+              )}
+              <p className="text-muted">이 블록에 연결된 Area/Power CSV가 있으면 Area · LVT · Drive 분포가 자동 표시됩니다.</p>
+            </>
           )}
         </div>
       )}

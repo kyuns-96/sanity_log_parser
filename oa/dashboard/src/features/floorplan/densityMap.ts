@@ -13,6 +13,57 @@ import type { CellPackStore } from './cellPack'
 
 export type VtDensityKey = 'lvt' | 'rvt' | 'hvt'
 export type DensityMapMode = 'off' | 'cell_fc' | 'vt_ratio' | 'routing_density'
+export type VtFilterMode = 'all' | 'near' | 'over'
+
+export const DEFAULT_VT_TARGET_LVT_PCT = 25
+export const VT_NEAR_TARGET_RATIO = 0.8
+
+export interface VtTargetThresholds {
+  targetPct: number
+  nearPct: number
+  hiPct: number
+  isCustomTarget: boolean
+}
+
+export function formatVtPct(pct: number): string {
+  const rounded = Math.round(pct * 10) / 10
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
+}
+
+export function computeVtTargetThresholds(rawTargetPct?: number | null): VtTargetThresholds {
+  const isCustom =
+    typeof rawTargetPct === 'number'
+    && Number.isFinite(rawTargetPct)
+    && rawTargetPct >= 0.1
+    && rawTargetPct <= 100
+  const targetPct = isCustom ? Math.round(rawTargetPct * 10) / 10 : DEFAULT_VT_TARGET_LVT_PCT
+  const nearPct = Math.round(targetPct * VT_NEAR_TARGET_RATIO * 10) / 10
+  const hiPct = Math.min(100, Math.round(targetPct * 1.6 * 10) / 10)
+  return { targetPct, nearPct, hiPct, isCustomTarget: isCustom }
+}
+
+export interface VtLegendSpec {
+  gradientCss: string
+  targetStopPct: number
+  ticks: { label: string; isTarget?: boolean }[]
+}
+
+export function buildVtLegendSpec(rawTargetPct?: number | null): VtLegendSpec {
+  const { targetPct, nearPct, hiPct } = computeVtTargetThresholds(rawTargetPct)
+  const hiLabel = hiPct <= targetPct ? `${formatVtPct(targetPct)}%` : `${formatVtPct(hiPct)}%+`
+  return {
+    gradientCss:
+      'linear-gradient(90deg, #16a34a 0%, #0891b2 14%, #2563eb 28%, #fde047 42%, #f59e0b 58%, #f97316 64%, #ef4444 82%, #b91c1c 100%)',
+    targetStopPct: 64,
+    ticks: [
+      { label: 'HVT' },
+      { label: 'RVT' },
+      { label: `근접 ${formatVtPct(nearPct)}%` },
+      { label: `목표 ${formatVtPct(targetPct)}%`, isTarget: true },
+      { label: hiLabel },
+    ],
+  }
+}
 
 export function normalizeDensityMapMode(raw: unknown): DensityMapMode {
   if (raw === 'cell_fc' || raw === 'routing_density' || raw === 'vt_ratio') {
@@ -49,33 +100,37 @@ const CELL_DENSITY_STOPS: [number, number, number, number][] = [
   [1.0, 220, 38, 38],   // red
 ]
 
-/** Cool HVT (green) -> RVT (blue) spectrum for low-LVT std-cell regions. */
+/** Cool HVT (green) -> RVT (blue) spectrum for safe below-target std-cell regions. */
 const VT_COOL_STOPS: [number, number, number, number][] = [
   [0.0, 22, 163, 74],   // HVT green (#16a34a)
   [0.5, 8, 145, 178],   // HVT+RVT teal (#0891b2)
   [1.0, 37, 99, 235],   // RVT blue (#2563eb)
 ]
 
-/** Hot LVT ramp (yellow -> amber -> orange -> crimson) highlighting elevated LVT ratio zones. */
-const VT_LVT_HOT_STOPS: [number, number, number, number][] = [
+/** Near-target LVT ramp (yellow -> amber) emphasizing regions approaching the block's Target LVT. */
+const VT_LVT_NEAR_STOPS: [number, number, number, number][] = [
   [0.0, 253, 224, 71],  // yellow-300 (#fde047)
-  [0.14, 250, 204, 21], // yellow-400 (#facc15)
-  [0.34, 245, 158, 11], // amber-500 (#f59e0b)
-  [0.55, 249, 115, 22], // orange-500 (#f97316)
-  [0.78, 239, 68, 68],  // red-500 (#ef4444)
+  [0.5, 250, 204, 21],  // yellow-400 (#facc15)
+  [1.0, 245, 158, 11],  // amber-500 (#f59e0b)
+]
+
+/** Over-target LVT ramp (vivid orange -> red -> crimson) emphasizing regions meeting/exceeding Target LVT. */
+const VT_LVT_OVER_STOPS: [number, number, number, number][] = [
+  [0.0, 249, 115, 22],  // orange-500 (#f97316)
+  [0.45, 239, 68, 68],  // red-500 (#ef4444)
   [1.0, 185, 28, 28],   // red-700 (#b91c1c)
 ]
 
-/** Unified Vth legend ramp (cool HVT/RVT context -> hot LVT emphasis). */
+/** Unified Vth legend ramp (cool HVT/RVT context -> near-target yellow/amber -> over-target orange/red/crimson). */
 const VT_UNIFIED_LEGEND_STOPS: [number, number, number, number][] = [
   [0.0, 22, 163, 74],   // HVT green
   [0.14, 8, 145, 178],  // teal
   [0.28, 37, 99, 235],  // RVT blue
-  [0.44, 250, 204, 21], // LVT yellow
-  [0.58, 245, 158, 11], // LVT amber
-  [0.74, 249, 115, 22], // LVT orange
-  [0.88, 239, 68, 68],  // LVT red
-  [1.0, 185, 28, 28],   // LVT deep crimson
+  [0.42, 253, 224, 71], // Near-target yellow
+  [0.58, 245, 158, 11], // Near-target amber
+  [0.64, 249, 115, 22], // Target orange
+  [0.82, 239, 68, 68],  // Over-target red
+  [1.0, 185, 28, 28],   // High over-target deep crimson
 ]
 
 const ROUTING_DENSITY_STOPS: [number, number, number, number][] = [
@@ -115,11 +170,11 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
     mode: 'vt_ratio',
     label: 'Vth Heatmap (LVT · RVT · HVT)',
     shortLabel: 'Vth (LVT)',
-    ticks: ['HVT', 'RVT', 'LVT 25%', '50%', '80%+'],
-    gradientCss: 'linear-gradient(90deg, #16a34a 0%, #0891b2 14%, #2563eb 28%, #facc15 44%, #f59e0b 58%, #f97316 74%, #ef4444 88%, #b91c1c 100%)',
+    ticks: ['HVT', 'RVT', '근접 20%', '목표 25%', '40%+'],
+    gradientCss: 'linear-gradient(90deg, #16a34a 0%, #0891b2 14%, #2563eb 28%, #fde047 42%, #f59e0b 58%, #f97316 64%, #ef4444 82%, #b91c1c 100%)',
     stops: VT_UNIFIED_LEGEND_STOPS,
-    hotspotThresholdPct: 50,
-    hotspotLabel: 'LVT ≥50%',
+    hotspotThresholdPct: DEFAULT_VT_TARGET_LVT_PCT,
+    hotspotLabel: '목표 초과',
     readoutLabel: 'Vth',
   },
   routing_density: {
@@ -143,7 +198,13 @@ export interface VtBreakdownSummary {
   meanLvtPct: number
   meanRvtPct: number
   meanHvtPct: number
-  minLvtPct: number
+  targetLvtPct: number
+  nearLvtPct: number
+  hiLvtPct: number
+  isCustomTarget: boolean
+  filterMode: VtFilterMode
+  nearBins: number
+  overBins: number
 }
 
 export interface ComputedDensityMap {
@@ -277,40 +338,55 @@ function buildCsvVtTripletLookup(
 }
 
 /**
- * Unified LVT / RVT / HVT pixel shader (std-cell-only area basis):
- * - Default (`minLvtFrac <= 0`): renders HVT (green) / RVT (blue) cool context at calm translucency
- *   in low-LVT zones (<15% LVT) while painting elevated/high-LVT zones (>=15% LVT) in vivid
- *   yellow -> amber -> orange -> crimson red with strongly rising opacity so LVT hotspots stand out immediately.
- * - Threshold filter (`minLvtFrac > 0`): hides low-LVT regions and paints only cells with LVT >= threshold.
+ * Unified LVT / RVT / HVT pixel shader anchored to the block's Target LVT ratio (std-cell-only area basis):
+ * - Below near-target (< 0.8 * target): calm cool HVT (green) <-> RVT (blue) context when filterMode === 'all'.
+ * - Near target (0.8 * target <= LVT < target): elevated warm yellow -> amber emphasis.
+ * - At/over target (LVT >= target): strong vivid orange -> red -> deep crimson emphasis.
+ * - Filter modes: 'near' isolates near+over zones; 'over' isolates over-target zones only.
  */
 function mapUnifiedVtToRgba(
   lvt: number,
   rvt: number,
   hvt: number,
   cellCov: number,
-  minLvtFrac: number,
+  targetFrac: number,
+  nearFrac: number,
+  hiFrac: number,
+  filterMode: VtFilterMode,
 ): [number, number, number, number] {
   const total = lvt + rvt + hvt
   if (total < 0.01) return [0, 0, 0, 0]
-  if (minLvtFrac > 0) {
-    if (lvt + 1e-6 < minLvtFrac) return [0, 0, 0, 0]
-    const hotT = Math.max(0, Math.min(1, (lvt - 0.15) / 0.70))
-    const [r, g, b] = sampleRamp(hotT, VT_LVT_HOT_STOPS)
-    const alpha = Math.round(cellCov * (0.62 + 0.34 * Math.pow(Math.max(0, Math.min(1, lvt)), 0.52)) * 255)
+  const eps = 1e-6
+
+  if (lvt + eps >= targetFrac) {
+    const overSpan = Math.max(0.01, hiFrac - targetFrac)
+    const overT = hiFrac > targetFrac + eps ? Math.max(0, Math.min(1, (lvt - targetFrac) / overSpan)) : 1
+    const [r, g, b] = sampleRamp(overT, VT_LVT_OVER_STOPS)
+    const alpha = Math.round(cellCov * (0.78 + 0.18 * Math.pow(overT, 0.55)) * 255)
     return [r, g, b, alpha]
   }
-  if (lvt < 0.15) {
-    const nonLvt = rvt + hvt
-    const rvtShare = nonLvt > 1e-4 ? Math.max(0, Math.min(1, rvt / nonLvt)) : 0.5
-    const [r, g, b] = sampleRamp(rvtShare, VT_COOL_STOPS)
-    // Gentle taper at 12-15% avoids muddy blue+yellow crossover before warm LVT tones take over
-    const coolFade = lvt <= 0.12 ? 1 : Math.max(0.65, 1 - ((lvt - 0.12) / 0.03) * 0.35)
-    const alpha = Math.round(cellCov * 0.34 * coolFade * 255)
+
+  if (filterMode === 'over') return [0, 0, 0, 0]
+
+  if (lvt + eps >= nearFrac) {
+    const nearSpan = Math.max(1e-4, targetFrac - nearFrac)
+    const nearT = Math.max(0, Math.min(1, (lvt - nearFrac) / nearSpan))
+    const [r, g, b] = sampleRamp(nearT, VT_LVT_NEAR_STOPS)
+    const baseAlpha = filterMode === 'near' ? 0.60 : 0.52
+    const alpha = Math.round(cellCov * (baseAlpha + 0.22 * nearT) * 255)
     return [r, g, b, alpha]
   }
-  const hotT = Math.max(0, Math.min(1, (lvt - 0.15) / 0.70))
-  const [r, g, b] = sampleRamp(hotT, VT_LVT_HOT_STOPS)
-  const alpha = Math.round(cellCov * (0.44 + 0.52 * Math.pow(hotT, 0.58)) * 255)
+
+  if (filterMode === 'near') return [0, 0, 0, 0]
+
+  const nonLvt = rvt + hvt
+  const rvtShare = nonLvt > 1e-4 ? Math.max(0, Math.min(1, rvt / nonLvt)) : 0.5
+  const [r, g, b] = sampleRamp(rvtShare, VT_COOL_STOPS)
+  const taperStart = nearFrac * 0.85
+  const coolFade = lvt <= taperStart || nearFrac <= taperStart
+    ? 1
+    : Math.max(0.62, 1 - ((lvt - taperStart) / (nearFrac - taperStart)) * 0.38)
+  const alpha = Math.round(cellCov * 0.32 * coolFade * 255)
   return [r, g, b, alpha]
 }
 
@@ -319,12 +395,15 @@ function computeUnifiedVtMap(
   cellPackStore: CellPackStore | null,
   allCellNodeIds: number[],
   metrics?: FloorplanMetricsData | null,
-  vtMinLvtPct = 0,
+  vtFilterMode: VtFilterMode = 'all',
+  vtTargetLvtPct?: number | null,
 ): ComputedDensityMap | null {
   if (typeof document === 'undefined') return null
-  const minLvtPct = Math.max(0, Math.min(100, Math.round(vtMinLvtPct || 0)))
-  const minLvtFrac = minLvtPct / 100
-  const hotspotCut = (minLvtPct > 0 ? minLvtPct : DENSITY_MAP_META.vt_ratio.hotspotThresholdPct) / 100
+  const { targetPct, nearPct, hiPct, isCustomTarget } = computeVtTargetThresholds(vtTargetLvtPct)
+  const targetFrac = targetPct / 100
+  const nearFrac = nearPct / 100
+  const hiFrac = hiPct / 100
+  const filterMode: VtFilterMode = vtFilterMode === 'near' || vtFilterMode === 'over' ? vtFilterMode : 'all'
 
   const [x0, y0, x1, y1] = scene.die_bbox
   const dw = Math.max(1, x1 - x0)
@@ -411,7 +490,8 @@ function computeUnifiedVtMap(
     let sumRvt = 0
     let sumHvt = 0
     let weightTotal = 0
-    let hotspotBins = 0
+    let nearBins = 0
+    let overBins = 0
 
     for (let by = 0; by < rows; by++) {
       const ny = (by + 0.5) / rows
@@ -436,7 +516,8 @@ function computeUnifiedVtMap(
           sumRvt += rv * w
           sumHvt += hv * w
           weightTotal += w
-          if (lv + 1e-6 >= hotspotCut) hotspotBins += 1
+          if (lv + 1e-6 >= targetFrac) overBins += 1
+          else if (lv + 1e-6 >= nearFrac) nearBins += 1
         }
       }
     }
@@ -474,7 +555,7 @@ function computeUnifiedVtMap(
           if (cov <= 0.015) continue
           const [lv, rv, hv] = sampleVtTripletAtNorm((wx - x0) / dw, ny)
           const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
-          const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lv, rv, hv, cellCov, minLvtFrac)
+          const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lv, rv, hv, cellCov, targetFrac, nearFrac, hiFrac, filterMode)
           if (alpha <= 0) continue
           const o = (dstRow + ox) * 4
           data[o] = r
@@ -505,7 +586,7 @@ function computeUnifiedVtMap(
           const nearVtSum = ((Number(rawLvt?.[ti]) || 0) + (Number(rawRvt?.[ti]) || 0) + (Number(rawHvt?.[ti]) || 0)) / 100
           if (nearDens < 0.03 && nearVtSum < 0.01) continue
           const [lv, rv, hv] = sampleVtTripletAtNorm(nx, ny)
-          const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lv, rv, hv, 1.0, minLvtFrac)
+          const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lv, rv, hv, 1.0, targetFrac, nearFrac, hiFrac, filterMode)
           if (alpha <= 0) continue
           const o = (dstRow + ox) * 4
           data[o] = r
@@ -530,7 +611,7 @@ function computeUnifiedVtMap(
       binUmH,
       peakPct: Math.round(peakLvt * 100),
       meanPct: meanLvtPct,
-      hotspotBins,
+      hotspotBins: overBins,
       source: 'def_vt_grid',
       vtBreakdown: {
         lvtGrid: lvtBins,
@@ -539,7 +620,13 @@ function computeUnifiedVtMap(
         meanLvtPct,
         meanRvtPct,
         meanHvtPct,
-        minLvtPct,
+        targetLvtPct: targetPct,
+        nearLvtPct: nearPct,
+        hiLvtPct: hiPct,
+        isCustomTarget,
+        filterMode,
+        nearBins,
+        overBins,
       },
     }
   }
@@ -556,7 +643,8 @@ function computeUnifiedVtMap(
   let sumRvt = 0
   let sumHvt = 0
   let weightTotal = 0
-  let hotspotBins = 0
+  let nearBins = 0
+  let overBins = 0
 
   if (cellPackStore && allCellNodeIds.length > 0) {
     const idx = cellPackStore.index
@@ -642,7 +730,8 @@ function computeUnifiedVtMap(
           sumRvt += rv * util
           sumHvt += hv * util
           weightTotal += util
-          if (lv + 1e-6 >= hotspotCut) hotspotBins += 1
+          if (lv + 1e-6 >= targetFrac) overBins += 1
+          else if (lv + 1e-6 >= nearFrac) nearBins += 1
         }
       }
 
@@ -715,7 +804,7 @@ function computeUnifiedVtMap(
           const rv = Math.max(0, Math.min(1, (satR[satRow1 + sx1 + 1] - satR[satRow0 + sx1 + 1] - satR[satRow1 + sx0] + satR[satRow0 + sx0]) * invSumT))
           const hv = Math.max(0, Math.min(1, (satH[satRow1 + sx1 + 1] - satH[satRow0 + sx1 + 1] - satH[satRow1 + sx0] + satH[satRow0 + sx0]) * invSumT))
           const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
-          const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lv, rv, hv, cellCov, minLvtFrac)
+          const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lv, rv, hv, cellCov, targetFrac, nearFrac, hiFrac, filterMode)
           if (alpha <= 0) continue
           const o = (dstRow + ox) * 4
           data[o] = r
@@ -738,7 +827,7 @@ function computeUnifiedVtMap(
         binUmH,
         peakPct: Math.round(peakLvt * 100),
         meanPct: meanLvtPct,
-        hotspotBins,
+        hotspotBins: overBins,
         source: 'csv_hierarchy',
         vtBreakdown: {
           lvtGrid: lvtBins,
@@ -747,7 +836,13 @@ function computeUnifiedVtMap(
           meanLvtPct,
           meanRvtPct,
           meanHvtPct,
-          minLvtPct,
+          targetLvtPct: targetPct,
+          nearLvtPct: nearPct,
+          hiLvtPct: hiPct,
+          isCustomTarget,
+          filterMode,
+          nearBins,
+          overBins,
         },
       }
     }
@@ -794,7 +889,8 @@ function computeUnifiedVtMap(
       sumRvt += rv * w
       sumHvt += hv * w
       weightTotal += w
-      if (lv + 1e-6 >= hotspotCut) hotspotBins += 1
+      if (lv + 1e-6 >= targetFrac) overBins += 1
+      else if (lv + 1e-6 >= nearFrac) nearBins += 1
     }
   }
   if (!anyBin) return null
@@ -816,7 +912,7 @@ function computeUnifiedVtMap(
       const nx = (ox + 0.5) / outW
       const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
       const bi = by * cols + bx
-      const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lvtBins[bi], rvtBins[bi], hvtBins[bi], 1.0, minLvtFrac)
+      const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lvtBins[bi], rvtBins[bi], hvtBins[bi], 1.0, targetFrac, nearFrac, hiFrac, filterMode)
       if (alpha <= 0) continue
       const o = (dstRow + ox) * 4
       data[o] = r
@@ -839,7 +935,7 @@ function computeUnifiedVtMap(
     binUmH,
     peakPct: Math.round(peakLvt * 100),
     meanPct: meanLvtPct,
-    hotspotBins,
+    hotspotBins: overBins,
     source: 'csv_hierarchy',
     vtBreakdown: {
       lvtGrid: lvtBins,
@@ -848,7 +944,13 @@ function computeUnifiedVtMap(
       meanLvtPct,
       meanRvtPct,
       meanHvtPct,
-      minLvtPct,
+      targetLvtPct: targetPct,
+      nearLvtPct: nearPct,
+      hiLvtPct: hiPct,
+      isCustomTarget,
+      filterMode,
+      nearBins,
+      overBins,
     },
   }
 }
@@ -859,11 +961,12 @@ export function computeDensityMap(
   cellPackStore: CellPackStore | null,
   allCellNodeIds: number[],
   metrics?: FloorplanMetricsData | null,
-  vtMinLvtPct = 0,
+  vtFilterMode: VtFilterMode = 'all',
+  vtTargetLvtPct?: number | null,
 ): ComputedDensityMap | null {
   if (mode === 'off' || typeof document === 'undefined') return null
   if (isVtDensityMapMode(mode)) {
-    return computeUnifiedVtMap(scene, cellPackStore, allCellNodeIds, metrics, vtMinLvtPct)
+    return computeUnifiedVtMap(scene, cellPackStore, allCellNodeIds, metrics, vtFilterMode, vtTargetLvtPct)
   }
   if (mode !== 'cell_fc') return null
   const [x0, y0, x1, y1] = scene.die_bbox
@@ -1148,7 +1251,7 @@ export function sampleVtAtUm(
   dieBbox: [number, number, number, number],
   xUm: number,
   yUm: number,
-): { lvt: number; rvt: number; hvt: number } | null {
+): { lvt: number; rvt: number; hvt: number; status: 'safe' | 'near' | 'over'; deltaPct: number } | null {
   if (!map?.vtBreakdown) return null
   const [x0, y0, x1, y1] = dieBbox
   if (xUm < x0 || xUm > x1 || yUm < y0 || yUm > y1) return null
@@ -1159,10 +1262,18 @@ export function sampleVtAtUm(
   const rv = map.vtBreakdown.rvtGrid[bi]
   const hv = map.vtBreakdown.hvtGrid[bi]
   if (lv + rv + hv <= 0.005) return null
+  const targetFrac = map.vtBreakdown.targetLvtPct / 100
+  const nearFrac = map.vtBreakdown.nearLvtPct / 100
+  const status: 'safe' | 'near' | 'over' =
+    lv + 1e-6 >= targetFrac ? 'over' : lv + 1e-6 >= nearFrac ? 'near' : 'safe'
+  const lvtPct = Math.round(lv * 100)
+  const deltaPct = Math.round((lvtPct - map.vtBreakdown.targetLvtPct) * 10) / 10
   return {
-    lvt: Math.round(lv * 100),
+    lvt: lvtPct,
     rvt: Math.round(rv * 100),
     hvt: Math.round(hv * 100),
+    status,
+    deltaPct,
   }
 }
 

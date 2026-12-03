@@ -131,6 +131,9 @@ export interface SplitPaneInspectorBinding {
   selectedSet: Set<string>
   activeDensityMap: DensityMapMode
   onToggleDensityMap: (mode: DensityMapMode) => void
+  targetLvtPct: number | null
+  canEditTargetLvt: boolean
+  onSaveTargetLvtPct: (next: number | null) => Promise<void>
   availableUploads: { id: string; original_filename: string; process_label: string; design_stage?: string | null; step?: string | null }[]
   selectedUploadId: string
   onSelectUploadId: (id: string) => void
@@ -492,6 +495,8 @@ interface SecondarySplitPaneProps {
   onRegisterController: (paneId: string, ctrl: SecondaryPaneController | null) => void
   onInspectorBindingChange: (paneId: string, binding: SplitPaneInspectorBinding | null) => void
   onOpenFloatingNav?: () => void
+  blockTargetOverrides?: Record<string, number | null>
+  onSaveBlockTargetLvt?: (projectAreaId: string, blockId: string, next: number | null) => Promise<void>
 }
 
 export function SecondarySplitPane({
@@ -514,6 +519,8 @@ export function SecondarySplitPane({
   onRegisterController,
   onInspectorBindingChange,
   onOpenFloatingNav,
+  blockTargetOverrides,
+  onSaveBlockTargetLvt,
 }: SecondarySplitPaneProps) {
   const [projectId, setProjectId] = useState(initialSource.projectId || projects[0]?.id || '')
   const [selectedBlockId, setSelectedBlockId] = useState(initialSource.blockId || '')
@@ -573,6 +580,24 @@ export function SecondarySplitPane({
 
   const selectedBlock = blocks.find(b => (b.area_id || b.id) === selectedBlockId)
   const isTopBlock = Boolean(project && selectedBlock && selectedBlock.name.trim() === project.name.trim())
+  const paneProjectKey = workspace?.project_id || areaProjectId || project?.id || 'demo'
+  const paneTargetOverrideKey = selectedBlockId ? `${paneProjectKey}::${selectedBlockId}` : ''
+  const paneTargetLvtPct: number | null =
+    paneTargetOverrideKey && blockTargetOverrides && Object.prototype.hasOwnProperty.call(blockTargetOverrides, paneTargetOverrideKey)
+      ? (blockTargetOverrides[paneTargetOverrideKey] ?? null)
+      : (workspace?.block_settings?.[selectedBlockId]?.target_lvt_pct ?? null)
+  const paneCanEditTargetLvt = Boolean(selectedBlockId && (project?.can_write ?? true) && onSaveBlockTargetLvt)
+  const handleSavePaneTargetLvt = useCallback(async (next: number | null) => {
+    if (!selectedBlockId || !onSaveBlockTargetLvt) return
+    await onSaveBlockTargetLvt(paneProjectKey, selectedBlockId, next)
+    setWorkspace(prev => prev ? {
+      ...prev,
+      block_settings: {
+        ...(prev.block_settings || {}),
+        [selectedBlockId]: { target_lvt_pct: next },
+      },
+    } : prev)
+  }, [onSaveBlockTargetLvt, paneProjectKey, selectedBlockId])
 
   // Load workspace for this pane's (projectId, selectedBlockId)
   useEffect(() => {
@@ -1123,6 +1148,9 @@ export function SecondarySplitPane({
       selectedSet,
       activeDensityMap,
       onToggleDensityMap: handleToggleDensityMap,
+      targetLvtPct: paneTargetLvtPct,
+      canEditTargetLvt: paneCanEditTargetLvt,
+      onSaveTargetLvtPct: handleSavePaneTargetLvt,
       availableUploads: blockUploads,
       selectedUploadId,
       onSelectUploadId: setSelectedUploadId,
@@ -1162,6 +1190,9 @@ export function SecondarySplitPane({
     selectedSet,
     activeDensityMap,
     handleToggleDensityMap,
+    paneTargetLvtPct,
+    paneCanEditTargetLvt,
+    handleSavePaneTargetLvt,
     blockUploads,
     selectedUploadId,
     detailLoadSeq,
@@ -1260,6 +1291,9 @@ export function SecondarySplitPane({
           ctsHoveredSinkIdx={ctsHoveredSinkIdx}
           onCtsHoverSink={setCtsHoveredSinkIdx}
           onDensityMapChange={setActiveDensityMap}
+          targetLvtPct={paneTargetLvtPct}
+          canEditTargetLvt={paneCanEditTargetLvt}
+          onSaveTargetLvtPct={handleSavePaneTargetLvt}
           stageLoading={isBusy}
           stageLoadingMode={detailLoading || wsLoading ? 'blocking' : 'background'}
           stageLoadingLabel={stageLoadingLabel}

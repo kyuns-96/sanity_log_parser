@@ -784,6 +784,10 @@ export interface ConfluenceTargetConfig {
   raw_url: string
 }
 
+export interface BlockFloorplanSettings {
+  target_lvt_pct: number | null
+}
+
 export interface FloorplanWorkspaceData {
   project_id: string
   project_name: string
@@ -797,6 +801,7 @@ export interface FloorplanWorkspaceData {
   }
   project_confluence: ConfluenceTargetConfig
   block_confluence: Record<string, ConfluenceTargetConfig>
+  block_settings?: Record<string, BlockFloorplanSettings>
   available_area_uploads: {
     id: string
     block_id: string
@@ -1345,6 +1350,7 @@ const demoState: {
   proposals: Record<string, PlacementProposal[]>
   publishes: Record<string, FloorplanVersionDetail['publishes']>
   confluenceCfg: Record<string, ConfluenceTargetConfig>
+  blockSettings: Record<string, BlockFloorplanSettings>
   templates: Record<string, FloorplanWorkspaceData['checklist_template']>
   presetsInitialized: boolean
   personalPresets: ChecklistPreset[]
@@ -1363,6 +1369,7 @@ const demoState: {
   proposals: {},
   publishes: {},
   confluenceCfg: {},
+  blockSettings: {},
   templates: {},
   presetsInitialized: false,
   personalPresets: [],
@@ -2413,7 +2420,8 @@ export async function floorplanRequest<T>(
   const wsMatch = /^\/projects\/([^/]+)\/workspace/.exec(path)
   const tplMatch = /^\/projects\/([^/]+)\/checklist-template$/.exec(path)
   const cfgMatch = /^\/projects\/([^/]+)\/confluence-config$/.exec(path)
-  const proj = resolveDemoProject(wsMatch?.[1] || tplMatch?.[1] || cfgMatch?.[1])
+  const blkSettingsMatch = /^\/projects\/([^/]+)\/block-settings$/.exec(path)
+  const proj = resolveDemoProject(wsMatch?.[1] || tplMatch?.[1] || cfgMatch?.[1] || blkSettingsMatch?.[1])
   const areaProjId = proj?.area_id || proj?.id || 'demo-proj'
   const blocks = proj?.blocks || []
   const topBlk = blocks[0]
@@ -2575,6 +2583,7 @@ export async function floorplanRequest<T>(
       checklist_template: defaultTpl,
       project_confluence: demoState.confluenceCfg['project'] || { space_key: 'SOCFP', parent_page_id: '102030', raw_url: 'https://confluence.example/pages/viewpage.action?pageId=102030' },
       block_confluence: demoState.confluenceCfg,
+      block_settings: { ...demoState.blockSettings },
       available_area_uploads: areaUploads,
       confluence_pat: { registered: demoState.patRegistered, revision: demoState.patRevision },
     } as T
@@ -2592,6 +2601,22 @@ export async function floorplanRequest<T>(
     const key = body.block_id ? String(body.block_id) : 'project'
     demoState.confluenceCfg[key] = { space_key: String(body.space_key || 'SOCFP'), parent_page_id: pid, raw_url: raw }
     return demoState.confluenceCfg[key] as T
+  }
+
+  if (blkSettingsMatch && body) {
+    const key = String(body.block_id || '')
+    const rawTarget = body.target_lvt_pct
+    let targetLvt: number | null = null
+    if (rawTarget !== null && rawTarget !== undefined && rawTarget !== '') {
+      const n = Number(rawTarget)
+      if (Number.isFinite(n) && n >= 0.1 && n <= 100) {
+        targetLvt = Math.round(n * 10) / 10
+      }
+    }
+    if (key) {
+      demoState.blockSettings[key] = { target_lvt_pct: targetLvt }
+    }
+    return { block_id: key, target_lvt_pct: targetLvt } as T
   }
 
   const verMatch = /^\/versions\/([^/?]+)$/.exec(path.split('?')[0])
