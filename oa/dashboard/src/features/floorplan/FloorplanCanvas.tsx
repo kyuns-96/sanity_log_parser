@@ -161,9 +161,18 @@ export interface CanvasViewState {
   groupFlowArcOffsets?: Record<string, [number, number]>
 }
 
+export interface CanvasCameraSnapshot {
+  zoom: number
+  panX: number
+  panY: number
+  dieW: number
+  dieH: number
+}
+
 export interface CanvasHandle {
   capture: CanvasCaptureFn
   applyViewState: (next: Partial<CanvasViewState>) => void
+  setCamera: (next: { zoom: number; panX: number; panY: number }) => void
   getViewState: () => CanvasViewState
   getStageSize: () => { w: number; h: number }
   getRulers: () => RulerItem[]
@@ -269,6 +278,12 @@ interface FloorplanCanvasProps {
   isFullscreen?: boolean
   onToggleFullscreen?: () => void
   fullscreenContextLabel?: string
+  fillContainer?: boolean
+  isPaneActive?: boolean
+  onCameraChange?: (camera: CanvasCameraSnapshot) => void
+  onStageContextMenu?: (pos: { clientX: number; clientY: number }) => void
+  onViewerTabContextMenu?: (tabId: string, pos: { clientX: number; clientY: number }) => void
+  tabbarExtraActions?: ReactNode
   floatingNavRightSpan?: number
   floatingPanelZIndex?: { mod: number; cts: number; pt: number }
   onFocusFloatingPanel?: (panel: 'mod' | 'cts' | 'pt') => void
@@ -747,6 +762,12 @@ export function FloorplanCanvas({
   isFullscreen = false,
   onToggleFullscreen,
   fullscreenContextLabel,
+  fillContainer = false,
+  isPaneActive = true,
+  onCameraChange,
+  onStageContextMenu,
+  onViewerTabContextMenu,
+  tabbarExtraActions,
   floatingNavRightSpan = 0,
   floatingPanelZIndex,
   onFocusFloatingPanel,
@@ -1176,6 +1197,9 @@ export function FloorplanCanvas({
   const viewSyncTimerRef = useRef<number | null>(null)
   const onViewStateChangeRef = useRef(onViewStateChange)
   onViewStateChangeRef.current = onViewStateChange
+  const onCameraChangeRef = useRef(onCameraChange)
+  onCameraChangeRef.current = onCameraChange
+  const suppressCameraBroadcastRef = useRef(false)
 
   const currentViewStateRef = useRef<CanvasViewState>({
     layers,
@@ -1245,6 +1269,7 @@ export function FloorplanCanvas({
       groupFlowArcOffsets: {},
     }
     flowDragCleanupRef.current?.()
+    suppressCameraBroadcastRef.current = true
     setView({ zoom: 1, panX: 0, panY: 0 })
     setDensityMap('off')
     setHoveredName('')
@@ -1317,7 +1342,7 @@ export function FloorplanCanvas({
   const hasBottomDock = Boolean(bottomDock)
   const hasStageSubbar = !isOffscreenCapture && (tool === 'sandbox' || tool === 'ruler')
   useLayoutEffect(() => {
-    if (isOffscreenCapture || isFullscreen) return
+    if (isOffscreenCapture || isFullscreen || fillContainer) return
     function measure() {
       const el = stageRef.current
       if (!el) return
@@ -1333,7 +1358,7 @@ export function FloorplanCanvas({
     measure()
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
-  }, [isOffscreenCapture, isFullscreen, hasBottomDock])
+  }, [isOffscreenCapture, isFullscreen, fillContainer, hasBottomDock])
 
   useLayoutEffect(() => {
     if (!hasStageSubbar) {
@@ -1381,6 +1406,21 @@ export function FloorplanCanvas({
   const [x0, y0, x1, y1] = scene.die_bbox
   const dw = Math.max(x1 - x0, 10)
   const dh = Math.max(y1 - y0, 10)
+
+  useEffect(() => {
+    if (isOffscreenCapture) return
+    if (suppressCameraBroadcastRef.current) {
+      suppressCameraBroadcastRef.current = false
+      return
+    }
+    onCameraChangeRef.current?.({
+      zoom: view.zoom,
+      panX: view.panX,
+      panY: view.panY,
+      dieW: dw,
+      dieH: dh,
+    })
+  }, [isOffscreenCapture, view.zoom, view.panX, view.panY, dw, dh])
   const pad = Math.max(dw, dh) * 0.07
   const fitW = dw + pad * 2
   const fitH = dh + pad * 2
@@ -3439,6 +3479,24 @@ export function FloorplanCanvas({
         setHoveredModule('')
         releaseViewSyncSuppression(gen)
       },
+      setCamera: next => {
+        const cur = currentViewStateRef.current
+        if (
+          Math.abs(cur.zoom - next.zoom) < 1e-4 &&
+          Math.abs(cur.panX - next.panX) < 1e-3 &&
+          Math.abs(cur.panY - next.panY) < 1e-3
+        ) {
+          return
+        }
+        suppressCameraBroadcastRef.current = true
+        currentViewStateRef.current = {
+          ...cur,
+          zoom: next.zoom,
+          panX: next.panX,
+          panY: next.panY,
+        }
+        setView({ zoom: next.zoom, panX: next.panX, panY: next.panY })
+      },
       focusPoint: (xUm, yUm, minZoom = 1.6) => {
         setView(prev => ({
           zoom: Math.max(prev.zoom, minZoom),
@@ -4555,6 +4613,8 @@ export function FloorplanCanvas({
       suppressContextMenuUntilRef.current = performance.now() + 300
       if (drag.moved && clientX !== undefined && clientY !== undefined) {
         finishZoomBox(drag, clientX, clientY)
+      } else if (!drag.moved && clientX !== undefined && clientY !== undefined) {
+        onStageContextMenu?.({ clientX, clientY })
       }
       return
     }
@@ -4717,7 +4777,11 @@ export function FloorplanCanvas({
     }
     const target = e.target as HTMLElement | null
     if (target?.closest('input:not([type="range"]), textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"]')) return
+    const activeEl = document.activeElement as HTMLElement | null
+    const inBottomDock = Boolean(activeEl?.closest('.fp-cts-dock'))
+    const inPanel = Boolean(panelRef.current && activeEl && panelRef.current.contains(activeEl) && !inBottomDock)
     if (e.key === 'Escape') {
+      if (!isPaneActive && !pointerInsideRef.current && !inPanel) return
       if (dragRef.current?.kind === 'zoom-box') {
         hideMarquee()
         setCanvasDrag(null)
@@ -4797,9 +4861,6 @@ export function FloorplanCanvas({
       return
     }
     if (target?.closest('input, textarea, select, [contenteditable="true"], [role="menu"], [role="menubar"], [role="listbox"], [role="combobox"], [role="slider"], [role="tablist"], [role="tab"], [role="tree"], [role="grid"], [aria-expanded="true"]')) return
-    const activeEl = document.activeElement as HTMLElement | null
-    const inBottomDock = Boolean(activeEl?.closest('.fp-cts-dock'))
-    const inPanel = Boolean(panelRef.current && activeEl && panelRef.current.contains(activeEl) && !inBottomDock)
     if (!pointerInsideRef.current && !inPanel) return
     const mod = e.ctrlKey || e.metaKey
     const key = e.key.toLowerCase()
@@ -5189,7 +5250,16 @@ export function FloorplanCanvas({
       {!isOffscreenCapture && (
         <>
       {viewerTabs && viewerTabs.length > 0 && (
-        <div className={`fp-view-tabbar${tabDragState ? ' is-dragging-tabs' : ''}`} role="tablist" aria-label="도면 뷰 탭">
+        <div
+          className={`fp-view-tabbar${tabDragState ? ' is-dragging-tabs' : ''}`}
+          role="tablist"
+          aria-label="도면 뷰 탭"
+          onContextMenu={e => {
+            if (!onViewerTabContextMenu) return
+            e.preventDefault()
+            onViewerTabContextMenu(activeViewerTabId || viewerTabs[0]?.id || '', { clientX: e.clientX, clientY: e.clientY })
+          }}
+        >
           <div ref={tabTrackRef} className="fp-view-tabs-track">
             {viewerTabs.map((t, idx) => {
               const isActive = t.id === activeViewerTabId
@@ -5226,6 +5296,12 @@ export function FloorplanCanvas({
                     + `${isDropAfter ? ' is-drop-after' : ''}`
                   }
                   onPointerDown={e => handleTabPointerDown(e, t, idx)}
+                  onContextMenu={e => {
+                    if (!onViewerTabContextMenu) return
+                    e.preventDefault()
+                    e.stopPropagation()
+                    onViewerTabContextMenu(t.id, { clientX: e.clientX, clientY: e.clientY })
+                  }}
                 >
                   {isEditing ? (
                     <div className="fp-vtab-btn is-editing" role="tab" aria-selected={isActive}>
@@ -5387,11 +5463,12 @@ export function FloorplanCanvas({
               <Plus size={13} aria-hidden="true" />
             </button>
           )}
-          {(onToggleFullscreen || (isFullscreen && fullscreenContextLabel)) && (
+          {(tabbarExtraActions || onToggleFullscreen || (isFullscreen && fullscreenContextLabel)) && (
             <div className="fp-view-tabbar-actions">
               {isFullscreen && fullscreenContextLabel && (
                 <span className="fp-fs-context-pill" title={fullscreenContextLabel}>{fullscreenContextLabel}</span>
               )}
+              {tabbarExtraActions}
               {onToggleFullscreen && (
                 <button
                   type="button"
@@ -5695,7 +5772,7 @@ export function FloorplanCanvas({
         ref={stageRef}
         className={isOffscreenCapture ? 'fp-offscreen-stage' : `fp-svg-stage${draggingFlowId ? ' is-flow-dragging' : ''}${legendInteracting ? ' is-legend-interacting' : ''}`}
         tabIndex={isOffscreenCapture ? undefined : -1}
-        style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : isFullscreen ? undefined : { height: stageHeight }}
+        style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : (isFullscreen || fillContainer) ? undefined : { height: stageHeight }}
         onMouseEnter={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = true }}
         onMouseLeave={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = false }}
       >
