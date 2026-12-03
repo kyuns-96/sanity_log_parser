@@ -1620,19 +1620,25 @@ function buildDemoVtDensityGrids(
     const gy = Math.floor(i / gridSize)
     const nx = (gx + 0.5) / gridSize
     const ny = (gy + 0.5) / gridSize
-    // Realistic spatial Vth pockets: higher LVT in ALU/critical center, higher RVT mid-die, higher HVT outer/lower corners
-    const aluDist = Math.hypot((nx - 0.52) / 0.24, (ny - 0.56) / 0.24)
+    // Realistic std-cell-only Vth distribution:
+    // - High-LVT hotspot pocket around ALU critical core (55..82% LVT)
+    // - Secondary warm LVT pocket near L1/datapath (25..42% LVT)
+    // - Low-LVT outer/lower regions split clearly into HVT-heavy corners vs RVT-heavy mid-bands
+    const aluDist = Math.hypot((nx - 0.52) / 0.21, (ny - 0.56) / 0.21)
     const aluHot = Math.exp(-aluDist * aluDist)
-    const l1Dist = Math.hypot((nx - 0.26) / 0.22, (ny - 0.62) / 0.22)
+    const l1Dist = Math.hypot((nx - 0.26) / 0.20, (ny - 0.64) / 0.20)
     const l1Warm = Math.exp(-l1Dist * l1Dist)
+    const hvtCornerDist = Math.hypot((nx - 0.84) / 0.34, (ny - 0.18) / 0.34)
+    const hvtPocket = Math.exp(-hvtCornerDist * hvtCornerDist)
     const edgeDist = Math.min(nx, 1 - nx, ny, 1 - ny)
     const rawLvt = isTop
-      ? 22 + 34 * aluHot + 12 * l1Warm + lvtDelta
-      : 16 + 52 * aluHot + 14 * l1Warm + lvtDelta
+      ? 10 + 48 * aluHot + 18 * l1Warm + lvtDelta * 0.7
+      : 8 + 64 * aluHot + 20 * l1Warm + lvtDelta * 0.7
     const lvtVal = Math.max(4, Math.min(86, Math.round(rawLvt)))
-    const rawHvt = Math.max(5, Math.min(55, Math.round(12 + (1 - Math.min(1, edgeDist * 3.2)) * 22 + (1 - aluHot) * 14 - Math.max(0, lvtDelta) * 0.4)))
-    const hvtVal = Math.min(100 - lvtVal - 8, rawHvt)
-    const rvtVal = Math.max(0, 100 - lvtVal - hvtVal)
+    const rem = 100 - lvtVal
+    const hvtShare = Math.max(0.08, Math.min(0.84, 0.16 + 0.58 * hvtPocket + (1 - Math.min(1, edgeDist * 3.4)) * 0.22 - aluHot * 0.18))
+    const hvtVal = Math.min(rem, Math.round(rem * hvtShare))
+    const rvtVal = Math.max(0, rem - hvtVal)
     lvt[i] = lvtVal
     rvt[i] = rvtVal
     hvt[i] = hvtVal

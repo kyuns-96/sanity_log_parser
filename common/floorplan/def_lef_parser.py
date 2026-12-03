@@ -3932,12 +3932,13 @@ def parse_def_with_cell_pack(
         rvt_grid = [0] * grid_len
         hvt_grid = [0] * grid_len
         for idx in range(grid_len):
-            tv = vt_lvt[idx] + vt_rvt[idx] + vt_hvt[idx] + vt_slvt[idx]
-            if tv > 0.0:
-                inv_tv = 100.0 / tv
-                lvt_grid[idx] = min(100, int(round(vt_lvt[idx] * inv_tv)))
-                rvt_grid[idx] = min(100, int(round(vt_rvt[idx] * inv_tv)))
-                hvt_grid[idx] = min(100, int(round(vt_hvt[idx] * inv_tv)))
+            # Strict std-cell-only area basis: macros, SRAMs, fillers, and empty die area are excluded.
+            tile_std_area = density[idx]
+            if tile_std_area > 0.0:
+                inv_std = 100.0 / tile_std_area
+                lvt_grid[idx] = min(100, int(round(vt_lvt[idx] * inv_std)))
+                rvt_grid[idx] = min(100, int(round(vt_rvt[idx] * inv_std)))
+                hvt_grid[idx] = min(100, int(round(vt_hvt[idx] * inv_std)))
         vt_density_grids = {
             "lvt": lvt_grid,
             "rvt": rvt_grid,
@@ -4146,10 +4147,11 @@ def parse_def_with_cell_pack(
             "macro_area_um2": round(macro_area, 2),
             **(
                 {
+                    "vt_area_basis": "std_cell_only",
                     "vt_classified_pct": round(min(100.0, (total_vt_classified_area / std_cell_area) * 100.0), 1),
-                    "vt_lvt_area_pct": round((total_vt_lvt_area / total_vt_classified_area) * 100.0, 1),
-                    "vt_rvt_area_pct": round((total_vt_rvt_area / total_vt_classified_area) * 100.0, 1),
-                    "vt_hvt_area_pct": round((total_vt_hvt_area / total_vt_classified_area) * 100.0, 1),
+                    "vt_lvt_area_pct": round((total_vt_lvt_area / std_cell_area) * 100.0, 1),
+                    "vt_rvt_area_pct": round((total_vt_rvt_area / std_cell_area) * 100.0, 1),
+                    "vt_hvt_area_pct": round((total_vt_hvt_area / std_cell_area) * 100.0, 1),
                 }
                 if vt_density_grids and total_vt_classified_area > 0.0 and std_cell_area > 0.0
                 else {}

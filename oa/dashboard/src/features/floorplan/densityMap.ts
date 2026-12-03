@@ -12,30 +12,20 @@ import type { FloorplanMetricsData, FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 
 export type VtDensityKey = 'lvt' | 'rvt' | 'hvt'
-export type DensityMapMode = 'off' | 'cell_fc' | 'vt_lvt' | 'vt_rvt' | 'vt_hvt' | 'routing_density'
+export type DensityMapMode = 'off' | 'cell_fc' | 'vt_ratio' | 'routing_density'
 
 export function normalizeDensityMapMode(raw: unknown): DensityMapMode {
-  if (
-    raw === 'cell_fc'
-    || raw === 'vt_lvt'
-    || raw === 'vt_rvt'
-    || raw === 'vt_hvt'
-    || raw === 'routing_density'
-  ) {
+  if (raw === 'cell_fc' || raw === 'routing_density' || raw === 'vt_ratio') {
     return raw
+  }
+  if (raw === 'vt_lvt' || raw === 'vt_rvt' || raw === 'vt_hvt') {
+    return 'vt_ratio'
   }
   return 'off'
 }
 
-export function isVtDensityMapMode(mode: DensityMapMode): mode is 'vt_lvt' | 'vt_rvt' | 'vt_hvt' {
-  return mode === 'vt_lvt' || mode === 'vt_rvt' || mode === 'vt_hvt'
-}
-
-export function vtKeyForDensityMode(mode: DensityMapMode): VtDensityKey | null {
-  if (mode === 'vt_lvt') return 'lvt'
-  if (mode === 'vt_rvt') return 'rvt'
-  if (mode === 'vt_hvt') return 'hvt'
-  return null
+export function isVtDensityMapMode(mode: DensityMapMode): mode is 'vt_ratio' {
+  return mode === 'vt_ratio'
 }
 
 export interface DensityMapMeta {
@@ -59,28 +49,33 @@ const CELL_DENSITY_STOPS: [number, number, number, number][] = [
   [1.0, 220, 38, 38],   // red
 ]
 
-const VT_LVT_STOPS: [number, number, number, number][] = [
-  [0.0, 254, 243, 199], // warm amber-100
-  [0.25, 251, 191, 36], // amber-400
-  [0.50, 249, 115, 22], // orange-500
-  [0.75, 239, 68, 68],  // red-500
-  [1.0, 185, 28, 28],   // red-700
+/** Cool HVT (green) -> RVT (blue) spectrum for low-LVT std-cell regions. */
+const VT_COOL_STOPS: [number, number, number, number][] = [
+  [0.0, 22, 163, 74],   // HVT green (#16a34a)
+  [0.5, 8, 145, 178],   // HVT+RVT teal (#0891b2)
+  [1.0, 37, 99, 235],   // RVT blue (#2563eb)
 ]
 
-const VT_RVT_STOPS: [number, number, number, number][] = [
-  [0.0, 224, 242, 254], // sky-100
-  [0.25, 56, 189, 248], // sky-400
-  [0.50, 37, 99, 235],  // blue-600
-  [0.75, 29, 78, 216],  // blue-700
-  [1.0, 55, 48, 163],   // indigo-800
+/** Hot LVT ramp (yellow -> amber -> orange -> crimson) highlighting elevated LVT ratio zones. */
+const VT_LVT_HOT_STOPS: [number, number, number, number][] = [
+  [0.0, 253, 224, 71],  // yellow-300 (#fde047)
+  [0.14, 250, 204, 21], // yellow-400 (#facc15)
+  [0.34, 245, 158, 11], // amber-500 (#f59e0b)
+  [0.55, 249, 115, 22], // orange-500 (#f97316)
+  [0.78, 239, 68, 68],  // red-500 (#ef4444)
+  [1.0, 185, 28, 28],   // red-700 (#b91c1c)
 ]
 
-const VT_HVT_STOPS: [number, number, number, number][] = [
-  [0.0, 220, 252, 231], // green-100
-  [0.25, 74, 222, 128], // green-400
-  [0.50, 22, 163, 74],  // green-600
-  [0.75, 15, 118, 110], // teal-700
-  [1.0, 6, 95, 70],     // emerald-800
+/** Unified Vth legend ramp (cool HVT/RVT context -> hot LVT emphasis). */
+const VT_UNIFIED_LEGEND_STOPS: [number, number, number, number][] = [
+  [0.0, 22, 163, 74],   // HVT green
+  [0.14, 8, 145, 178],  // teal
+  [0.28, 37, 99, 235],  // RVT blue
+  [0.44, 250, 204, 21], // LVT yellow
+  [0.58, 245, 158, 11], // LVT amber
+  [0.74, 249, 115, 22], // LVT orange
+  [0.88, 239, 68, 68],  // LVT red
+  [1.0, 185, 28, 28],   // LVT deep crimson
 ]
 
 const ROUTING_DENSITY_STOPS: [number, number, number, number][] = [
@@ -116,38 +111,16 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
     hotspotLabel: '고밀도(>85%)',
     readoutLabel: '밀도',
   },
-  vt_lvt: {
-    mode: 'vt_lvt',
-    label: 'LVT Heatmap',
-    shortLabel: 'LVT',
-    ticks: ['0%', '25%', '50%', '75%', '100%'],
-    gradientCss: 'linear-gradient(90deg, #fef3c7 0%, #fbbf24 25%, #f97316 50%, #ef4444 75%, #b91c1c 100%)',
-    stops: VT_LVT_STOPS,
+  vt_ratio: {
+    mode: 'vt_ratio',
+    label: 'Vth Heatmap (LVT · RVT · HVT)',
+    shortLabel: 'Vth (LVT)',
+    ticks: ['HVT', 'RVT', 'LVT 25%', '50%', '80%+'],
+    gradientCss: 'linear-gradient(90deg, #16a34a 0%, #0891b2 14%, #2563eb 28%, #facc15 44%, #f59e0b 58%, #f97316 74%, #ef4444 88%, #b91c1c 100%)',
+    stops: VT_UNIFIED_LEGEND_STOPS,
     hotspotThresholdPct: 50,
-    hotspotLabel: '고비율(>50%)',
-    readoutLabel: 'LVT',
-  },
-  vt_rvt: {
-    mode: 'vt_rvt',
-    label: 'RVT Heatmap',
-    shortLabel: 'RVT',
-    ticks: ['0%', '25%', '50%', '75%', '100%'],
-    gradientCss: 'linear-gradient(90deg, #e0f2fe 0%, #38bdf8 25%, #2563eb 50%, #1d4ed8 75%, #3730a3 100%)',
-    stops: VT_RVT_STOPS,
-    hotspotThresholdPct: 50,
-    hotspotLabel: '고비율(>50%)',
-    readoutLabel: 'RVT',
-  },
-  vt_hvt: {
-    mode: 'vt_hvt',
-    label: 'HVT Heatmap',
-    shortLabel: 'HVT',
-    ticks: ['0%', '25%', '50%', '75%', '100%'],
-    gradientCss: 'linear-gradient(90deg, #dcfce7 0%, #4ade80 25%, #16a34a 50%, #0f766e 75%, #065f46 100%)',
-    stops: VT_HVT_STOPS,
-    hotspotThresholdPct: 50,
-    hotspotLabel: '고비율(>50%)',
-    readoutLabel: 'HVT',
+    hotspotLabel: 'LVT ≥50%',
+    readoutLabel: 'Vth',
   },
   routing_density: {
     mode: 'routing_density',
@@ -160,6 +133,17 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
     hotspotLabel: '혼잡(≥85%)',
     readoutLabel: '배선',
   },
+}
+
+export interface VtBreakdownSummary {
+  /** Per-bin LVT/RVT/HVT area fractions [0, 1] on a strict std-cell-only area basis. */
+  lvtGrid: Float32Array
+  rvtGrid: Float32Array
+  hvtGrid: Float32Array
+  meanLvtPct: number
+  meanRvtPct: number
+  meanHvtPct: number
+  minLvtPct: number
 }
 
 export interface ComputedDensityMap {
@@ -175,6 +159,7 @@ export interface ComputedDensityMap {
   meanPct: number
   hotspotBins: number
   source: 'cell_pack' | 'density_grid' | 'def_vt_grid' | 'csv_hierarchy'
+  vtBreakdown?: VtBreakdownSummary
 }
 
 function parseFinitePct(raw: unknown): number | null {
@@ -249,21 +234,32 @@ function mapGridValueToRgba(v: number): [number, number, number, number] {
   return [r, g, b, a]
 }
 
-function buildCsvVtLookup(
+type VtTriplet = readonly [number, number, number] // [lvt, rvt, hvt] fractions in [0, 1] (std-cell only area basis)
+
+function pickVthTriplet(
+  vth: Record<string, string | number | null | undefined> | null | undefined,
+): VtTriplet | null {
+  if (!vth) return null
+  const l = pickVthMetricPct(vth, 'lvt')
+  const r = pickVthMetricPct(vth, 'rvt')
+  const h = pickVthMetricPct(vth, 'hvt')
+  if (l === null && r === null && h === null) return null
+  return [(l ?? 0) / 100, (r ?? 0) / 100, (h ?? 0) / 100]
+}
+
+function buildCsvVtTripletLookup(
   metrics: FloorplanMetricsData | null | undefined,
-  vtKey: VtDensityKey,
-): { lookup: (rawPath: string) => number | null; rootFrac: number | null; hasAny: boolean } {
-  const map = new Map<string, number>()
-  const rootPct = pickVthMetricPct(metrics?.root?.vth, vtKey)
-  const rootFrac = rootPct !== null ? rootPct / 100 : null
+): { lookup: (rawPath: string) => VtTriplet | null; rootTriplet: VtTriplet | null; hasAny: boolean } {
+  const map = new Map<string, VtTriplet>()
+  const rootTriplet = pickVthTriplet(metrics?.root?.vth)
   for (const inst of metrics?.instances || []) {
-    const pct = pickVthMetricPct(inst.vth, vtKey)
-    if (pct === null) continue
+    const tri = pickVthTriplet(inst.vth)
+    if (!tri) continue
     const clean = String(inst.path || '').replace(/^\/+|\/+$/g, '')
-    if (clean) map.set(clean, pct / 100)
+    if (clean) map.set(clean, tri)
   }
-  const hasAny = rootFrac !== null || map.size > 0
-  const lookup = (rawPath: string): number | null => {
+  const hasAny = rootTriplet !== null || map.size > 0
+  const lookup = (rawPath: string): VtTriplet | null => {
     const clean = rawPath.replace(/^\/+|\/+$/g, '')
     if (clean) {
       const exact = map.get(clean)
@@ -275,23 +271,60 @@ function buildCsvVtLookup(
         if (hit !== undefined) return hit
       }
     }
-    return rootFrac
+    return rootTriplet
   }
-  return { lookup, rootFrac, hasAny }
+  return { lookup, rootTriplet, hasAny }
 }
 
-function computeVtDensityMap(
-  mode: 'vt_lvt' | 'vt_rvt' | 'vt_hvt',
+/**
+ * Unified LVT / RVT / HVT pixel shader (std-cell-only area basis):
+ * - Default (`minLvtFrac <= 0`): renders HVT (green) / RVT (blue) cool context at calm translucency
+ *   in low-LVT zones (<15% LVT) while painting elevated/high-LVT zones (>=15% LVT) in vivid
+ *   yellow -> amber -> orange -> crimson red with strongly rising opacity so LVT hotspots stand out immediately.
+ * - Threshold filter (`minLvtFrac > 0`): hides low-LVT regions and paints only cells with LVT >= threshold.
+ */
+function mapUnifiedVtToRgba(
+  lvt: number,
+  rvt: number,
+  hvt: number,
+  cellCov: number,
+  minLvtFrac: number,
+): [number, number, number, number] {
+  const total = lvt + rvt + hvt
+  if (total < 0.01) return [0, 0, 0, 0]
+  if (minLvtFrac > 0) {
+    if (lvt + 1e-6 < minLvtFrac) return [0, 0, 0, 0]
+    const hotT = Math.max(0, Math.min(1, (lvt - 0.15) / 0.70))
+    const [r, g, b] = sampleRamp(hotT, VT_LVT_HOT_STOPS)
+    const alpha = Math.round(cellCov * (0.62 + 0.34 * Math.pow(Math.max(0, Math.min(1, lvt)), 0.52)) * 255)
+    return [r, g, b, alpha]
+  }
+  if (lvt < 0.15) {
+    const nonLvt = rvt + hvt
+    const rvtShare = nonLvt > 1e-4 ? Math.max(0, Math.min(1, rvt / nonLvt)) : 0.5
+    const [r, g, b] = sampleRamp(rvtShare, VT_COOL_STOPS)
+    // Gentle taper at 12-15% avoids muddy blue+yellow crossover before warm LVT tones take over
+    const coolFade = lvt <= 0.12 ? 1 : Math.max(0.65, 1 - ((lvt - 0.12) / 0.03) * 0.35)
+    const alpha = Math.round(cellCov * 0.34 * coolFade * 255)
+    return [r, g, b, alpha]
+  }
+  const hotT = Math.max(0, Math.min(1, (lvt - 0.15) / 0.70))
+  const [r, g, b] = sampleRamp(hotT, VT_LVT_HOT_STOPS)
+  const alpha = Math.round(cellCov * (0.44 + 0.52 * Math.pow(hotT, 0.58)) * 255)
+  return [r, g, b, alpha]
+}
+
+function computeUnifiedVtMap(
   scene: FloorplanScene,
   cellPackStore: CellPackStore | null,
   allCellNodeIds: number[],
   metrics?: FloorplanMetricsData | null,
+  vtMinLvtPct = 0,
 ): ComputedDensityMap | null {
-  const vtKey = vtKeyForDensityMode(mode)
-  if (!vtKey || typeof document === 'undefined') return null
-  const meta = DENSITY_MAP_META[mode]
-  const stops = meta.stops
-  const hotspotCut = meta.hotspotThresholdPct / 100
+  if (typeof document === 'undefined') return null
+  const minLvtPct = Math.max(0, Math.min(100, Math.round(vtMinLvtPct || 0)))
+  const minLvtFrac = minLvtPct / 100
+  const hotspotCut = (minLvtPct > 0 ? minLvtPct : DENSITY_MAP_META.vt_ratio.hotspotThresholdPct) / 100
 
   const [x0, y0, x1, y1] = scene.die_bbox
   const dw = Math.max(1, x1 - x0)
@@ -305,15 +338,28 @@ function computeVtDensityMap(
   const totalBins = cols * rows
 
   const g = scene.density_grid_size
-  const rawVtGrid = scene.vt_density_grids?.[vtKey]
-  const hasDefVtGrid = g > 0 && Array.isArray(rawVtGrid) && rawVtGrid.length === g * g
-  const hasCoarseDensity = g > 0 && scene.density_grid.length === g * g
+  const expected = g > 0 ? g * g : 0
+  const rawLvt = g > 0 && Array.isArray(scene.vt_density_grids?.lvt) && scene.vt_density_grids!.lvt!.length === expected
+    ? scene.vt_density_grids!.lvt!
+    : null
+  const rawRvt = g > 0 && Array.isArray(scene.vt_density_grids?.rvt) && scene.vt_density_grids!.rvt!.length === expected
+    ? scene.vt_density_grids!.rvt!
+    : null
+  const rawHvt = g > 0 && Array.isArray(scene.vt_density_grids?.hvt) && scene.vt_density_grids!.hvt!.length === expected
+    ? scene.vt_density_grids!.hvt!
+    : null
+  const hasDefVtGrid = Boolean(
+    expected > 0
+    && (rawLvt || rawRvt || rawHvt)
+    && Array.from({ length: expected }, (_, i) => (rawLvt?.[i] || 0) + (rawRvt?.[i] || 0) + (rawHvt?.[i] || 0)).some(v => v > 0),
+  )
+  const hasCoarseDensity = expected > 0 && scene.density_grid.length === expected
 
   const cellPackRaster = buildRasterSum(cellPackStore, allCellNodeIds)
 
-  // Path A: Exact spatial VT grid extracted from DEF/LEF cells, masked to high-res cell_pack footprint when present
-  if (hasDefVtGrid && rawVtGrid) {
-    const sampleVtAtNorm = (nx: number, ny: number): number => {
+  // Path A: Exact spatial std-cell-only VT grids extracted from DEF/LEF, masked to high-res cell_pack footprint
+  if (hasDefVtGrid) {
+    const sampleVtTripletAtNorm = (nx: number, ny: number): [number, number, number] => {
       const fx = nx * g - 0.5
       const fy = ny * g - 0.5
       const xA = Math.max(0, Math.min(g - 1, Math.floor(fx)))
@@ -322,31 +368,48 @@ function computeVtDensityMap(
       const yB = Math.max(0, Math.min(g - 1, yA + 1))
       const tx = Math.max(0, Math.min(1, fx - xA))
       const ty = Math.max(0, Math.min(1, fy - yA))
-      const corners: [number, number, number][] = [
-        [yA * g + xA, (1 - tx) * (1 - ty), 0],
-        [yA * g + xB, tx * (1 - ty), 0],
-        [yB * g + xA, (1 - tx) * ty, 0],
-        [yB * g + xB, tx * ty, 0],
+      const corners: [number, number][] = [
+        [yA * g + xA, (1 - tx) * (1 - ty)],
+        [yA * g + xB, tx * (1 - ty)],
+        [yB * g + xA, (1 - tx) * ty],
+        [yB * g + xB, tx * ty],
       ]
       let wSum = 0
-      let vSum = 0
+      let lSum = 0
+      let rSum = 0
+      let hSum = 0
       for (const [ti, bw] of corners) {
-        const val = Math.max(0, Math.min(1, (Number(rawVtGrid[ti]) || 0) / 100))
-        const dens = hasCoarseDensity ? Math.max(0, Math.min(1, (Number(scene.density_grid[ti]) || 0) / 100)) : (val > 0 ? 1 : 0)
-        if (dens <= 0 && val <= 0) continue
-        const w = bw * Math.max(0.05, dens)
-        vSum += val * w
+        const lv = rawLvt ? Math.max(0, Math.min(1, (Number(rawLvt[ti]) || 0) / 100)) : 0
+        const rv = rawRvt ? Math.max(0, Math.min(1, (Number(rawRvt[ti]) || 0) / 100)) : 0
+        const hv = rawHvt ? Math.max(0, Math.min(1, (Number(rawHvt[ti]) || 0) / 100)) : 0
+        const vtSum = lv + rv + hv
+        const dens = hasCoarseDensity ? Math.max(0, Math.min(1, (Number(scene.density_grid[ti]) || 0) / 100)) : (vtSum > 0 ? 1 : 0)
+        // Skip empty / macro-only tiles so they never dilute neighboring std-cell ratios
+        if (dens <= 0 && vtSum <= 0) continue
+        const w = bw * Math.max(0.02, dens)
+        lSum += lv * w
+        rSum += rv * w
+        hSum += hv * w
         wSum += w
       }
-      return wSum > 0 ? Math.max(0, Math.min(1, vSum / wSum)) : 0
+      if (wSum <= 0) return [0, 0, 0]
+      return [
+        Math.max(0, Math.min(1, lSum / wSum)),
+        Math.max(0, Math.min(1, rSum / wSum)),
+        Math.max(0, Math.min(1, hSum / wSum)),
+      ]
     }
 
     const binUtil = cellPackRaster
       ? rasterToBins(cellPackRaster, scene.die_bbox, cols, rows)
       : sampleCoarseUtil(scene, cols, rows)
-    const vtBins = new Float32Array(totalBins)
-    let peak = 0
-    let weightedSum = 0
+    const lvtBins = new Float32Array(totalBins)
+    const rvtBins = new Float32Array(totalBins)
+    const hvtBins = new Float32Array(totalBins)
+    let peakLvt = 0
+    let sumLvt = 0
+    let sumRvt = 0
+    let sumHvt = 0
     let weightTotal = 0
     let hotspotBins = 0
 
@@ -359,16 +422,21 @@ function computeVtDensityMap(
         const util = binUtil ? binUtil[bi] : 1
         const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
         const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
-        const nearVt = (Number(rawVtGrid[nearY * g + nearX]) || 0) / 100
-        if (binUtil && util < 0.03 && nearVt <= 0) continue
-        const v = sampleVtAtNorm(nx, ny)
-        vtBins[bi] = v
-        if (util >= 0.04 || (!binUtil && v >= 0.01)) {
-          if (v > peak) peak = v
+        const nti = nearY * g + nearX
+        const nearVtSum = ((Number(rawLvt?.[nti]) || 0) + (Number(rawRvt?.[nti]) || 0) + (Number(rawHvt?.[nti]) || 0)) / 100
+        if (binUtil && util < 0.03 && nearVtSum <= 0) continue
+        const [lv, rv, hv] = sampleVtTripletAtNorm(nx, ny)
+        lvtBins[bi] = lv
+        rvtBins[bi] = rv
+        hvtBins[bi] = hv
+        if (util >= 0.04 || (!binUtil && (lv + rv + hv) >= 0.01)) {
+          if (lv > peakLvt) peakLvt = lv
           const w = Math.max(0.04, util)
-          weightedSum += v * w
+          sumLvt += lv * w
+          sumRvt += rv * w
+          sumHvt += hv * w
           weightTotal += w
-          if (v >= hotspotCut) hotspotBins += 1
+          if (lv + 1e-6 >= hotspotCut) hotspotBins += 1
         }
       }
     }
@@ -404,11 +472,10 @@ function computeVtDensityMap(
           if (rx < 0 || rx >= rw) continue
           const cov = buf[rRow + rx]
           if (cov <= 0.015) continue
-          const v = sampleVtAtNorm((wx - x0) / dw, ny)
-          if (v < 0.01) continue
-          const [r, gCol, b] = sampleRamp(v, stops)
+          const [lv, rv, hv] = sampleVtTripletAtNorm((wx - x0) / dw, ny)
           const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
-          const alpha = Math.round(cellCov * (0.34 + 0.62 * Math.pow(v, 0.52)) * 255)
+          const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lv, rv, hv, cellCov, minLvtFrac)
+          if (alpha <= 0) continue
           const o = (dstRow + ox) * 4
           data[o] = r
           data[o + 1] = gCol
@@ -435,12 +502,11 @@ function computeVtDensityMap(
           const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
           const ti = nearY * g + nearX
           const nearDens = hasCoarseDensity ? (Number(scene.density_grid[ti]) || 0) / 100 : 1
-          const nearVt = (Number(rawVtGrid[ti]) || 0) / 100
-          if (nearDens < 0.03 && nearVt < 0.01) continue
-          const v = sampleVtAtNorm(nx, ny)
-          if (v < 0.01) continue
-          const [r, gCol, b] = sampleRamp(v, stops)
-          const alpha = Math.round((0.30 + 0.58 * Math.pow(v, 0.55)) * 255)
+          const nearVtSum = ((Number(rawLvt?.[ti]) || 0) + (Number(rawRvt?.[ti]) || 0) + (Number(rawHvt?.[ti]) || 0)) / 100
+          if (nearDens < 0.03 && nearVtSum < 0.01) continue
+          const [lv, rv, hv] = sampleVtTripletAtNorm(nx, ny)
+          const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lv, rv, hv, 1.0, minLvtFrac)
+          if (alpha <= 0) continue
           const o = (dstRow + ox) * 4
           data[o] = r
           data[o + 1] = gCol
@@ -451,28 +517,44 @@ function computeVtDensityMap(
       ctx.putImageData(img, 0, 0)
     }
 
+    const meanLvtPct = weightTotal > 0 ? Math.round((sumLvt / weightTotal) * 100) : 0
+    const meanRvtPct = weightTotal > 0 ? Math.round((sumRvt / weightTotal) * 100) : 0
+    const meanHvtPct = weightTotal > 0 ? Math.round((sumHvt / weightTotal) * 100) : 0
     return {
-      mode,
+      mode: 'vt_ratio',
       dataUrl: canvas.toDataURL('image/png'),
       cols,
       rows,
-      grid: vtBins,
+      grid: lvtBins,
       binUmW,
       binUmH,
-      peakPct: Math.round(peak * 100),
-      meanPct: weightTotal > 0 ? Math.round((weightedSum / weightTotal) * 100) : 0,
+      peakPct: Math.round(peakLvt * 100),
+      meanPct: meanLvtPct,
       hotspotBins,
       source: 'def_vt_grid',
+      vtBreakdown: {
+        lvtGrid: lvtBins,
+        rvtGrid: rvtBins,
+        hvtGrid: hvtBins,
+        meanLvtPct,
+        meanRvtPct,
+        meanHvtPct,
+        minLvtPct,
+      },
     }
   }
 
-  // Path B: Fallback using linked Area/Power CSV hierarchy Vth projected onto cell_pack / module footprints
-  const csv = buildCsvVtLookup(metrics, vtKey)
+  // Path B: Fallback using linked Area/Power CSV hierarchy Vth (logic_area / std-cell-only basis)
+  const csv = buildCsvVtTripletLookup(metrics)
   if (!csv.hasAny) return null
 
-  const vtBins = new Float32Array(totalBins)
-  let peak = 0
-  let weightedSum = 0
+  const lvtBins = new Float32Array(totalBins)
+  const rvtBins = new Float32Array(totalBins)
+  const hvtBins = new Float32Array(totalBins)
+  let peakLvt = 0
+  let sumLvt = 0
+  let sumRvt = 0
+  let sumHvt = 0
   let weightTotal = 0
   let hotspotBins = 0
 
@@ -487,15 +569,18 @@ function computeVtDensityMap(
     const pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
 
     const totBuf = new Float32Array(rw * rh)
-    const vtBuf = new Float32Array(rw * rh)
+    const lvtBuf = new Float32Array(rw * rh)
+    const rvtBuf = new Float32Array(rw * rh)
+    const hvtBuf = new Float32Array(rw * rh)
     let anyCov = false
     for (const nid of allCellNodeIds) {
       const cov = cellPackStore.getCoverage(nid)
       if (!cov) continue
       const nodePath = cellPackStore.treeById.get(nid)?.node.path || ''
-      const vtFrac = csv.lookup(nodePath)
-      if (vtFrac === null) continue
+      const tri = csv.lookup(nodePath)
+      if (!tri) continue
       anyCov = true
+      const [lvF, rvF, hvF] = tri
       for (let py = 0; py < cov.bh; py++) {
         const gy = cov.by + py
         if (gy < 0 || gy >= rh) continue
@@ -507,8 +592,11 @@ function computeVtDensityMap(
           const v = cov.data[srcRow + px]
           if (v > 0) {
             const c = v / 255
-            totBuf[dstRow + gx] += c
-            vtBuf[dstRow + gx] += c * vtFrac
+            const di = dstRow + gx
+            totBuf[di] += c
+            lvtBuf[di] += c * lvF
+            rvtBuf[di] += c * rvF
+            hvtBuf[di] += c * hvF
           }
         }
       }
@@ -516,7 +604,9 @@ function computeVtDensityMap(
 
     if (anyCov) {
       const binTot = new Float32Array(totalBins)
-      const binVt = new Float32Array(totalBins)
+      const binL = new Float32Array(totalBins)
+      const binR = new Float32Array(totalBins)
+      const binH = new Float32Array(totalBins)
       const binPx = new Uint32Array(totalBins)
       for (let ry = 0; ry < rh; ry++) {
         const wy = pDieY0 + ((ry + 0.5) / rh) * pDieH
@@ -529,38 +619,56 @@ function computeVtDensityMap(
           const bx = Math.floor(((wx - x0) / dw) * cols)
           if (bx < 0 || bx >= cols) continue
           const bi = bRow + bx
-          binTot[bi] += totBuf[rRow + rx]
-          binVt[bi] += vtBuf[rRow + rx]
+          const ri = rRow + rx
+          binTot[bi] += totBuf[ri]
+          binL[bi] += lvtBuf[ri]
+          binR[bi] += rvtBuf[ri]
+          binH[bi] += hvtBuf[ri]
           binPx[bi] += 1
         }
       }
       for (let i = 0; i < totalBins; i++) {
         if (binTot[i] <= 0 || binPx[i] === 0) continue
         const util = Math.min(1, binTot[i] / binPx[i])
-        const v = Math.max(0, Math.min(1, binVt[i] / binTot[i]))
-        vtBins[i] = v
+        const lv = Math.max(0, Math.min(1, binL[i] / binTot[i]))
+        const rv = Math.max(0, Math.min(1, binR[i] / binTot[i]))
+        const hv = Math.max(0, Math.min(1, binH[i] / binTot[i]))
+        lvtBins[i] = lv
+        rvtBins[i] = rv
+        hvtBins[i] = hv
         if (util >= 0.04) {
-          if (v > peak) peak = v
-          weightedSum += v * util
+          if (lv > peakLvt) peakLvt = lv
+          sumLvt += lv * util
+          sumRvt += rv * util
+          sumHvt += hv * util
           weightTotal += util
-          if (v >= hotspotCut) hotspotBins += 1
+          if (lv + 1e-6 >= hotspotCut) hotspotBins += 1
         }
       }
 
       const satW = rw + 1
       const satTot = new Float64Array(satW * (rh + 1))
-      const satVt = new Float64Array(satW * (rh + 1))
+      const satL = new Float64Array(satW * (rh + 1))
+      const satR = new Float64Array(satW * (rh + 1))
+      const satH = new Float64Array(satW * (rh + 1))
       for (let ry = 0; ry < rh; ry++) {
         let accT = 0
-        let accV = 0
+        let accL = 0
+        let accR = 0
+        let accH = 0
         const srcRow = ry * rw
         const curRow = (ry + 1) * satW
         const prevRow = ry * satW
         for (let rx = 0; rx < rw; rx++) {
-          accT += totBuf[srcRow + rx]
-          accV += vtBuf[srcRow + rx]
+          const ri = srcRow + rx
+          accT += totBuf[ri]
+          accL += lvtBuf[ri]
+          accR += rvtBuf[ri]
+          accH += hvtBuf[ri]
           satTot[curRow + rx + 1] = satTot[prevRow + rx + 1] + accT
-          satVt[curRow + rx + 1] = satVt[prevRow + rx + 1] + accV
+          satL[curRow + rx + 1] = satL[prevRow + rx + 1] + accL
+          satR[curRow + rx + 1] = satR[prevRow + rx + 1] + accR
+          satH[curRow + rx + 1] = satH[prevRow + rx + 1] + accH
         }
       }
 
@@ -602,12 +710,13 @@ function computeVtDensityMap(
           const sx1 = Math.min(rw - 1, rx + halfW)
           const sumT = satTot[satRow1 + sx1 + 1] - satTot[satRow0 + sx1 + 1] - satTot[satRow1 + sx0] + satTot[satRow0 + sx0]
           if (sumT <= 1e-6) continue
-          const sumV = satVt[satRow1 + sx1 + 1] - satVt[satRow0 + sx1 + 1] - satVt[satRow1 + sx0] + satVt[satRow0 + sx0]
-          const v = Math.max(0, Math.min(1, sumV / sumT))
-          if (v < 0.01) continue
-          const [r, gCol, b] = sampleRamp(v, stops)
+          const invSumT = 1 / sumT
+          const lv = Math.max(0, Math.min(1, (satL[satRow1 + sx1 + 1] - satL[satRow0 + sx1 + 1] - satL[satRow1 + sx0] + satL[satRow0 + sx0]) * invSumT))
+          const rv = Math.max(0, Math.min(1, (satR[satRow1 + sx1 + 1] - satR[satRow0 + sx1 + 1] - satR[satRow1 + sx0] + satR[satRow0 + sx0]) * invSumT))
+          const hv = Math.max(0, Math.min(1, (satH[satRow1 + sx1 + 1] - satH[satRow0 + sx1 + 1] - satH[satRow1 + sx0] + satH[satRow0 + sx0]) * invSumT))
           const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
-          const alpha = Math.round(cellCov * (0.34 + 0.62 * Math.pow(v, 0.52)) * 255)
+          const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lv, rv, hv, cellCov, minLvtFrac)
+          if (alpha <= 0) continue
           const o = (dstRow + ox) * 4
           data[o] = r
           data[o + 1] = gCol
@@ -616,36 +725,53 @@ function computeVtDensityMap(
         }
       }
       ctx.putImageData(img, 0, 0)
+      const meanLvtPct = weightTotal > 0 ? Math.round((sumLvt / weightTotal) * 100) : 0
+      const meanRvtPct = weightTotal > 0 ? Math.round((sumRvt / weightTotal) * 100) : 0
+      const meanHvtPct = weightTotal > 0 ? Math.round((sumHvt / weightTotal) * 100) : 0
       return {
-        mode,
+        mode: 'vt_ratio',
         dataUrl: canvas.toDataURL('image/png'),
         cols,
         rows,
-        grid: vtBins,
+        grid: lvtBins,
         binUmW,
         binUmH,
-        peakPct: Math.round(peak * 100),
-        meanPct: weightTotal > 0 ? Math.round((weightedSum / weightTotal) * 100) : 0,
+        peakPct: Math.round(peakLvt * 100),
+        meanPct: meanLvtPct,
         hotspotBins,
         source: 'csv_hierarchy',
+        vtBreakdown: {
+          lvtGrid: lvtBins,
+          rvtGrid: rvtBins,
+          hvtGrid: hvtBins,
+          meanLvtPct,
+          meanRvtPct,
+          meanHvtPct,
+          minLvtPct,
+        },
       }
     }
   }
 
-  // Fallback without cell pack: project module_regions bins (or root CSV Vth) onto occupied coarse density tiles
+  // Fallback without cell pack: project module_regions bins (or root CSV Vth) onto occupied coarse std-cell tiles
   const coarseUtil = sampleCoarseUtil(scene, cols, rows)
-  const modVtSum = new Float32Array(totalBins)
+  const modLSum = new Float32Array(totalBins)
+  const modRSum = new Float32Array(totalBins)
+  const modHSum = new Float32Array(totalBins)
   const modWSum = new Float32Array(totalBins)
   for (const mr of scene.module_regions || []) {
-    const vtFrac = csv.lookup(mr.hier_path)
-    if (vtFrac === null || !mr.bins?.length) continue
+    const tri = csv.lookup(mr.hier_path)
+    if (!tri || !mr.bins?.length) continue
+    const [lvF, rvF, hvF] = tri
     const mg = Math.max(8, mr.bins_grid_size || 32)
     for (const [mx, my, occ] of mr.bins) {
       if (occ <= 0) continue
       const bx = Math.max(0, Math.min(cols - 1, Math.floor(((mx + 0.5) / mg) * cols)))
       const by = Math.max(0, Math.min(rows - 1, Math.floor(((my + 0.5) / mg) * rows)))
       const bi = by * cols + bx
-      modVtSum[bi] += vtFrac * occ
+      modLSum[bi] += lvF * occ
+      modRSum[bi] += rvF * occ
+      modHSum[bi] += hvF * occ
       modWSum[bi] += occ
     }
   }
@@ -654,15 +780,21 @@ function computeVtDensityMap(
   for (let i = 0; i < totalBins; i++) {
     const util = coarseUtil ? coarseUtil[i] : (modWSum[i] > 0 ? 0.5 : 0)
     if (util < 0.03 && modWSum[i] <= 0) continue
-    const v = modWSum[i] > 0 ? Math.max(0, Math.min(1, modVtSum[i] / modWSum[i])) : (csv.rootFrac ?? 0)
-    vtBins[i] = v
+    const lv = modWSum[i] > 0 ? Math.max(0, Math.min(1, modLSum[i] / modWSum[i])) : (csv.rootTriplet?.[0] ?? 0)
+    const rv = modWSum[i] > 0 ? Math.max(0, Math.min(1, modRSum[i] / modWSum[i])) : (csv.rootTriplet?.[1] ?? 0)
+    const hv = modWSum[i] > 0 ? Math.max(0, Math.min(1, modHSum[i] / modWSum[i])) : (csv.rootTriplet?.[2] ?? 0)
+    lvtBins[i] = lv
+    rvtBins[i] = rv
+    hvtBins[i] = hv
     anyBin = true
     if (util >= 0.04 || modWSum[i] > 0) {
-      if (v > peak) peak = v
+      if (lv > peakLvt) peakLvt = lv
       const w = Math.max(0.04, util)
-      weightedSum += v * w
+      sumLvt += lv * w
+      sumRvt += rv * w
+      sumHvt += hv * w
       weightTotal += w
-      if (v >= hotspotCut) hotspotBins += 1
+      if (lv + 1e-6 >= hotspotCut) hotspotBins += 1
     }
   }
   if (!anyBin) return null
@@ -683,10 +815,9 @@ function computeVtDensityMap(
     for (let ox = 0; ox < outW; ox++) {
       const nx = (ox + 0.5) / outW
       const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
-      const v = vtBins[by * cols + bx]
-      if (v < 0.01) continue
-      const [r, gCol, b] = sampleRamp(v, stops)
-      const alpha = Math.round((0.30 + 0.58 * Math.pow(v, 0.55)) * 255)
+      const bi = by * cols + bx
+      const [r, gCol, b, alpha] = mapUnifiedVtToRgba(lvtBins[bi], rvtBins[bi], hvtBins[bi], 1.0, minLvtFrac)
+      if (alpha <= 0) continue
       const o = (dstRow + ox) * 4
       data[o] = r
       data[o + 1] = gCol
@@ -695,18 +826,30 @@ function computeVtDensityMap(
     }
   }
   ctx.putImageData(img, 0, 0)
+  const meanLvtPct = weightTotal > 0 ? Math.round((sumLvt / weightTotal) * 100) : 0
+  const meanRvtPct = weightTotal > 0 ? Math.round((sumRvt / weightTotal) * 100) : 0
+  const meanHvtPct = weightTotal > 0 ? Math.round((sumHvt / weightTotal) * 100) : 0
   return {
-    mode,
+    mode: 'vt_ratio',
     dataUrl: canvas.toDataURL('image/png'),
     cols,
     rows,
-    grid: vtBins,
+    grid: lvtBins,
     binUmW,
     binUmH,
-    peakPct: Math.round(peak * 100),
-    meanPct: weightTotal > 0 ? Math.round((weightedSum / weightTotal) * 100) : 0,
+    peakPct: Math.round(peakLvt * 100),
+    meanPct: meanLvtPct,
     hotspotBins,
     source: 'csv_hierarchy',
+    vtBreakdown: {
+      lvtGrid: lvtBins,
+      rvtGrid: rvtBins,
+      hvtGrid: hvtBins,
+      meanLvtPct,
+      meanRvtPct,
+      meanHvtPct,
+      minLvtPct,
+    },
   }
 }
 
@@ -716,10 +859,11 @@ export function computeDensityMap(
   cellPackStore: CellPackStore | null,
   allCellNodeIds: number[],
   metrics?: FloorplanMetricsData | null,
+  vtMinLvtPct = 0,
 ): ComputedDensityMap | null {
   if (mode === 'off' || typeof document === 'undefined') return null
   if (isVtDensityMapMode(mode)) {
-    return computeVtDensityMap(mode, scene, cellPackStore, allCellNodeIds, metrics)
+    return computeUnifiedVtMap(scene, cellPackStore, allCellNodeIds, metrics, vtMinLvtPct)
   }
   if (mode !== 'cell_fc') return null
   const [x0, y0, x1, y1] = scene.die_bbox
@@ -997,6 +1141,29 @@ export function sampleDensityAtUm(
   const bx = Math.max(0, Math.min(map.cols - 1, Math.floor(((xUm - x0) / Math.max(1e-6, x1 - x0)) * map.cols)))
   const by = Math.max(0, Math.min(map.rows - 1, Math.floor(((yUm - y0) / Math.max(1e-6, y1 - y0)) * map.rows)))
   return Math.round(map.grid[by * map.cols + bx] * 100)
+}
+
+export function sampleVtAtUm(
+  map: ComputedDensityMap | null,
+  dieBbox: [number, number, number, number],
+  xUm: number,
+  yUm: number,
+): { lvt: number; rvt: number; hvt: number } | null {
+  if (!map?.vtBreakdown) return null
+  const [x0, y0, x1, y1] = dieBbox
+  if (xUm < x0 || xUm > x1 || yUm < y0 || yUm > y1) return null
+  const bx = Math.max(0, Math.min(map.cols - 1, Math.floor(((xUm - x0) / Math.max(1e-6, x1 - x0)) * map.cols)))
+  const by = Math.max(0, Math.min(map.rows - 1, Math.floor(((yUm - y0) / Math.max(1e-6, y1 - y0)) * map.rows)))
+  const bi = by * map.cols + bx
+  const lv = map.vtBreakdown.lvtGrid[bi]
+  const rv = map.vtBreakdown.rvtGrid[bi]
+  const hv = map.vtBreakdown.hvtGrid[bi]
+  if (lv + rv + hv <= 0.005) return null
+  return {
+    lvt: Math.round(lv * 100),
+    rvt: Math.round(rv * 100),
+    hvt: Math.round(hv * 100),
+  }
 }
 
 export const DENSITY_DELTA_GRADIENT_CSS =

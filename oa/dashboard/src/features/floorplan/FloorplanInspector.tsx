@@ -30,7 +30,7 @@ import { DataChainStepWorkbench } from './DataChainStepWorkbench'
 import type { ChecklistCopiedFrom } from './checklistReuse'
 import type { ModuleLayer } from './moduleContours'
 import type { CellPackStore, CellTreeNode } from './cellPack'
-import { hasVtHeatmapData, type DensityMapMode } from './densityMap'
+import { DENSITY_MAP_META, hasVtHeatmapData, type DensityMapMode } from './densityMap'
 import {
   CTS_DEPTH_PALETTE,
   CTS_SINK_FLAG_OUT_OF_BOUND,
@@ -1436,7 +1436,10 @@ export function FloorplanInspector({
 
               <section className="fp-card">
                 <div className="fp-card-head">
-                  <h4>Vth (LVT Ratio) 분포</h4>
+                  <div>
+                    <h4>Vth (LVT Ratio) 분포</h4>
+                    <small className="fp-card-sub">Std-cell 전용 면적 기준</small>
+                  </div>
                   <strong>LVT {fmtMetric(vth.vt_lvt_pct, '%')}</strong>
                 </div>
                 <div className="fp-vth-bar" aria-label="Vth 비율 바">
@@ -1452,33 +1455,21 @@ export function FloorplanInspector({
                 {onToggleDensityMap && (
                   <div className="fp-vth-heatmap-row" role="group" aria-label="Vth Std-cell 히트맵">
                     <span className="fp-vth-heatmap-lbl">Std-cell 히트맵</span>
-                    <div className="fp-vth-heatmap-btns">
-                      {([
-                        ['vt_lvt', 'LVT', '#f59e0b'],
-                        ['vt_rvt', 'RVT', '#2563eb'],
-                        ['vt_hvt', 'HVT', '#16a34a'],
-                      ] as const).map(([mode, label, dotColor]) => {
-                        const isOn = activeDensityMap === mode
-                        return (
-                          <button
-                            key={mode}
-                            type="button"
-                            className={`fp-vth-hm-btn${isOn ? ' is-active' : ''}`}
-                            aria-pressed={isOn}
-                            disabled={!canShowVtHeatmap}
-                            title={
-                              canShowVtHeatmap
-                                ? `${label} 공간 히트맵 ${isOn ? '끄기' : '보기'}`
-                                : 'DEF VT 그리드 또는 Area CSV Vth 데이터가 필요합니다'
-                            }
-                            onClick={() => onToggleDensityMap(mode)}
-                          >
-                            <i style={{ background: dotColor }} aria-hidden="true" />
-                            {label}
-                          </button>
-                        )
-                      })}
-                    </div>
+                    <button
+                      type="button"
+                      className={`fp-vth-hm-btn${activeDensityMap === 'vt_ratio' ? ' is-active' : ''}`}
+                      aria-pressed={activeDensityMap === 'vt_ratio'}
+                      disabled={!canShowVtHeatmap}
+                      title={
+                        canShowVtHeatmap
+                          ? `LVT·RVT·HVT 통합 히트맵 (LVT 고비율 강조 · Std-cell 면적 기준) ${activeDensityMap === 'vt_ratio' ? '끄기' : '보기'}`
+                          : 'DEF VT 그리드 또는 Area CSV Vth 데이터가 필요합니다'
+                      }
+                      onClick={() => onToggleDensityMap('vt_ratio')}
+                    >
+                      <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META.vt_ratio.gradientCss }} aria-hidden="true" />
+                      {activeDensityMap === 'vt_ratio' ? 'Vth 히트맵 켜짐' : 'Vth 히트맵 보기'}
+                    </button>
                   </div>
                 )}
               </section>
