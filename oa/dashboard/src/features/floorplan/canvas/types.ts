@@ -1,0 +1,253 @@
+import type {
+  BistGroupSummary,
+  CapturedCanvasSnapshot,
+  ColorBy,
+  MacroBox,
+  MacroOverride,
+  ModuleRegionSummary,
+  PinMarker,
+} from '../floorplanApi'
+import type { DensityMapMode, DriveFocusBucket, VtFilterMode } from '../densityMap'
+import type { ModuleLayer } from '../moduleContours'
+import type { RulerItem } from '../rulerGeometry'
+import type { BoundResizeHandle } from '../boundCommands'
+import type { ResolvedPinMarker } from './helpers'
+
+export type CanvasTool = 'inspect' | 'ruler' | 'pin' | 'sandbox'
+export type CanvasLayerKey = 'cellOutline' | 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'pinLabels' | 'datapaths' | 'reviewPins' | 'diffOverlay'
+
+export interface CanvasViewState {
+  layers: Record<CanvasLayerKey, boolean>
+  densityMap?: DensityMapMode
+  zoom: number
+  panX: number
+  panY: number
+  cellOpacity: number
+  cellBlurStrength: number
+  cellLabelMode: 'auto' | 'number' | 'focus' | 'off'
+  groupPillOffsets?: Record<string, [number, number]>
+  groupFlowArcOffsets?: Record<string, [number, number]>
+}
+
+export interface CanvasCameraSnapshot {
+  zoom: number
+  panX: number
+  panY: number
+  dieW: number
+  dieH: number
+}
+
+export interface CanvasAuxStateSnapshot {
+  vtMinLvtPct: number
+  routingLayerId: number
+  routingMinPct: number
+  modLegendOpen: boolean
+  ctsLegendOpen: boolean
+  ptPanelOpen: boolean
+  ptShowWaypoints: boolean
+  ptPathCount: number
+  rulerCount: number
+}
+
+export interface CanvasHandle {
+  capture: CanvasCaptureFn
+  applyViewState: (next: Partial<CanvasViewState>) => void
+  setCamera: (next: { zoom: number; panX: number; panY: number }) => void
+  getViewState: () => CanvasViewState
+  getStageSize: () => { w: number; h: number }
+  getRulers: () => RulerItem[]
+  focusPoint: (xUm: number, yUm: number, minZoom?: number) => void
+  focusBbox: (bbox: [number, number, number, number], paddingRatio?: number) => void
+  fitToDie: () => void
+  setHeatmapOptions: (opts: { vtMinLvtPct?: number; routingLayerId?: number; routingMinPct?: number }) => void
+  setFloatingPanels: (opts: { modLegendOpen?: boolean; ctsLegendOpen?: boolean; ptPanelOpen?: boolean }) => void
+  addRuler: (x1: number, y1: number, x2: number, y2: number, opts?: { manhattan?: boolean }) => void
+  setRulers: (items: RulerItem[]) => void
+  clearRulers: () => void
+  controlPtTiming: (cmd: {
+    action: 'fit_all' | 'select' | 'toggle_waypoints' | 'color_hierarchies' | 'open_panel' | 'close_panel'
+    pathId?: string
+    showWaypoints?: boolean
+  }) => { ok: boolean; detail: string }
+  getCanvasAuxState: () => CanvasAuxStateSnapshot
+}
+
+export interface ActiveChecklistBanner {
+  badgeLabel: string
+  itemTitle: string
+  viewIndex: number
+  viewCount: number
+  viewCaption: string
+}
+
+export interface ViewerTabItem {
+  id: string
+  kind: 'window' | 'checklist' | 'custom'
+  label: string
+  badge?: string
+  subBadge?: string
+  title?: string
+  ctsActive?: boolean
+  closable: boolean
+  renameable?: boolean
+}
+
+export type CanvasCaptureFn = (opts?: {
+  filename?: string
+  caption?: string
+  checklistItemId?: string | null
+}) => Promise<CapturedCanvasSnapshot | null>
+
+
+export type MacroKind = MacroBox['kind']
+export type LayerKey = CanvasLayerKey
+export const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
+  cellOutline: true,
+  density: false,
+  halo: false,
+  bounds: false,
+  notches: true,
+  labels: true,
+  pins: true,
+  pinLabels: false,
+  datapaths: false,
+  reviewPins: false,
+  diffOverlay: false,
+}
+
+export const KIND_ORDER: MacroKind[] = ['sram', 'ip', 'macro', 'subblock']
+export const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', ip: 'Hard IP', macro: 'Macro', subblock: 'Sub-block' }
+
+export const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'vt_ratio', 'drive_strength', 'routing_density']
+export const HUD_HEATMAP_MODES: readonly { mode: DensityMapMode; label: string }[] = [
+  { mode: 'cell_fc', label: 'Cell Density' },
+  { mode: 'vt_ratio', label: 'Vth (LVT)' },
+  { mode: 'drive_strength', label: 'Drive (D4+)' },
+]
+
+export const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
+  { key: 'cellOutline', label: '전체 셀 윤곽' },
+  { key: 'labels', label: '이름 라벨' },
+  { key: 'notches', label: 'Pin-1 방향' },
+  { key: 'halo', label: 'Halo · Blockage' },
+  { key: 'bounds', label: 'Floorplan Bounds' },
+  { key: 'pins', label: 'IO Pin' },
+  { key: 'pinLabels', label: 'IO Pin 이름 라벨' },
+  { key: 'datapaths', label: 'Data-path' },
+  { key: 'reviewPins', label: '리뷰 핀' },
+]
+
+export const TOOL_HINT: Record<CanvasTool, string> = {
+  inspect: '드래그·방향키 이동(Shift 가속) · 우클릭 드래그 영역 확대 · Shift+드래그 영역 선택 · 휠 확대/축소 · K 자 측정 · F 화면 맞춤 · Esc 포커스 해제',
+  ruler: '드래그·클릭 측정(자유/대각선) · Shift+드래그: 가로·세로 맨하탄 · 우클릭 드래그 확대 · 더블클릭 채널 측정 · C: Chop · Alt: 스냅 해제 · Shift+K: 전체 삭제 · Esc 취소',
+  pin: '리뷰 핀을 놓을 위치를 클릭하세요 · 우클릭 드래그 영역 확대 · 방향키·Space+드래그 이동 · Esc 취소',
+  sandbox: '빈 곳 드래그 영역 선택 · 우클릭 드래그 영역 확대 · Shift/Ctrl+클릭 추가 · 방향키 매크로 이동(미선택·Space+방향키 화면 이동) · Alt 스냅 해제 · Esc 선택 해제',
+}
+
+export type ArrowKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown'
+export const ARROW_KEYS = new Set<string>(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
+export const ARROW_PAN_HOLD_DELAY_MS = 150
+
+export type AlignEdge = 'left' | 'right' | 'bottom' | 'top' | 'hcenter' | 'vcenter'
+export type Box = { x0: number; y0: number; x1: number; y1: number; hl: number; hb: number; hr: number; ht: number }
+export type SnapHit = { offset: number; dist: number; line: number; kind: 'align' | 'abut' | 'die'; span: [number, number] }
+export type Guide = { axis: 'x' | 'y'; line: number; kind: SnapHit['kind']; span: [number, number] }
+export type MacroOrigin = { llx: number; lly: number; orient: MacroBox['orient']; halo_um: MacroBox['halo_um'] }
+export type DragState =
+  | { kind: 'pan'; startX: number; startY: number; umPerPx: number; origPan: { x: number; y: number }; moved: boolean; clearOnClick: boolean }
+  | { kind: 'marquee'; startX: number; startY: number; additive: boolean; moved: boolean }
+  | { kind: 'zoom-box'; startX: number; startY: number; moved: boolean }
+  | { kind: 'macro'; startUmX: number; startUmY: number; origins: Map<string, MacroOrigin>; group: Box; statics: Box[] }
+  | { kind: 'ruler-draw'; startClientX: number; startClientY: number; x1: number; y1: number; moved: boolean }
+  | { kind: 'ruler-chop'; startClientX: number; startClientY: number; startUmX: number; startUmY: number; moved: boolean }
+  | { kind: 'bound-draw'; startUmX: number; startUmY: number; curUmX: number; curUmY: number; moved: boolean }
+  | { kind: 'bound-move'; boundId: string; startUmX: number; startUmY: number; origPoints: [number, number][]; origExtra?: [number, number][][]; moved: boolean }
+  | { kind: 'bound-resize'; boundId: string; handle: BoundResizeHandle; origBbox: [number, number, number, number]; moved: boolean }
+
+export const BIST_PILL_PREFIX = 'bist:'
+
+export const SNAP_PX = 8
+export const MIN_ZOOM = 0.5
+export const MAX_ZOOM = 64
+
+
+export const PIN_MARKER_HALF = 6.5
+export const PIN_MARKER_SIZE = PIN_MARKER_HALF * 2
+/** Target world-space dyadic cell width (in screen px) for overlapping IO pin deduplication. */
+export const PIN_DEDUP_CELL_PX = 5.5
+/** Safety cap on simultaneous port name labels when the IO Pin label layer is enabled. */
+export const PIN_LABEL_MAX_COUNT = 200
+/** Maximum representative port names stored per zoomed-out IO pin cluster for hover inspection. */
+export const PIN_CLUSTER_SAMPLE_LIMIT = 6
+
+export const PIN_SIDE_ORDER: Record<string, number> = { L: 0, T: 1, R: 2, B: 3 }
+export const PIN_DIR_ORDER: Record<string, number> = { I: 0, O: 1, IO: 2, F: 3 }
+export const PIN_SIDE_LABEL: Record<PinMarker['side'], string> = {
+  L: '왼쪽 (L)',
+  R: '오른쪽 (R)',
+  T: '상단 (T)',
+  B: '하단 (B)',
+}
+export const PIN_DIRECTION_KR: Record<PinMarker['direction'], string> = {
+  INPUT: '입력',
+  OUTPUT: '출력',
+  INOUT: '양방향',
+  FEEDTHRU: '관통',
+}
+
+export const PIN_MARKER_GLYPHS = {
+  input: { label: 'I', path: 'M-2-3.2H2M0-3.2V3.2M-2 3.2H2' },
+  output: { label: 'O', path: 'M-2.35-1.2A2.35 2 0 0 1 2.35-1.2V1.2A2.35 2 0 0 1-2.35 1.2Z' },
+  inout: { label: 'IO', path: 'M-4.05-2.9H-2.25M-3.15-2.9V2.9M-4.05 2.9H-2.25M-0.15-1A2.05 1.9 0 0 1 3.95-1V1A2.05 1.9 0 0 1-0.15 1Z' },
+  feedthru: { label: 'F', path: 'M2.1-3.2H-2V3.2M-2 0H1.4' },
+} as const
+
+
+export interface IndexedPin {
+  id: number
+  pin: PinMarker
+  marker: ResolvedPinMarker
+}
+
+export interface VisiblePinEntry {
+  id: number
+  pin: PinMarker
+  marker: ResolvedPinMarker
+  clusterCount: number
+  sampleNames: string[]
+  clusterLayers: string[]
+  showLabel: boolean
+}
+
+
+export type CellLabelMode = 'auto' | 'number' | 'focus' | 'off'
+
+export const EMPTY_OFFSET_MAP: Record<string, [number, number]> = {}
+export const EMPTY_RULERS: RulerItem[] = []
+
+
+export interface BistVisualGroup {
+  key: string
+  bist: BistGroupSummary
+  color: string
+  ctrlPaths: string[]
+  ctrlNodeIds: number[]
+  ctrlCellCount: number
+  ctrlMacroCount: number
+  ctrlRegions: ModuleRegionSummary[]
+  areaUm2: number
+  anchor: { x: number; y: number; bbox: [number, number, number, number] } | null
+}
+
+export interface CellLegendItem {
+  key: string
+  layer: ModuleLayer
+  groupName: string | null
+  memberPaths: string[]
+  cellCount: number
+  macroCount: number
+  areaUm2: number
+  anchor: { x: number; y: number; bbox: [number, number, number, number] } | null
+}
+
+export type { ColorBy, DriveFocusBucket, MacroOverride, VtFilterMode, CapturedCanvasSnapshot }

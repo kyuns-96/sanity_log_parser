@@ -1,0 +1,427 @@
+import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
+import { FolderInput, LoaderCircle, Share2, Sparkles, TrendingUp } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import type { AtlasCatalog } from '@/features/atlas/atlasContext'
+import {
+  DESIGN_STEPS,
+  formatCatalogVersionLabel,
+  getStageSpec,
+  groupVersionsByCatalog,
+  normalizeDesignStep,
+  resolveVersionStage,
+  type DesignStep,
+} from '../designSteps'
+import type {
+  FloorplanVersionDetail,
+  FloorplanVersionSummary,
+  FloorplanWorkspaceData,
+} from '../floorplanApi'
+import type { ReuseDialogTab } from '../ChecklistReuseDialog'
+
+type AtlasProject = AtlasCatalog['projects'][number]
+type AtlasBlock = AtlasProject['blocks'][number]
+type VersionGroup = ReturnType<typeof groupVersionsByCatalog<FloorplanVersionSummary>>[number]
+
+export interface CompareKpiDelta {
+  cmpLabel: string
+  cellDiff: number | null
+  cellPct: number | null
+  peakDiff: number | null
+  skewDiff: number | null
+}
+
+export interface FloorplanTopbarProps {
+  atlas: {
+    demo: boolean
+    scope: { projectId: string; blockId: string; versionId: string }
+    selectScope: (next: { projectId: string; blockId: string; versionId: string }) => Promise<void> | void
+  }
+  projects: AtlasProject[]
+  project: AtlasProject | undefined
+  projectId: string
+  setProjectId: Dispatch<SetStateAction<string>>
+  areaProjectId: string
+  blocks: AtlasBlock[]
+  selectedBlockId: string
+  setSelectedBlockId: Dispatch<SetStateAction<string>>
+  setSelectedFpId: Dispatch<SetStateAction<string>>
+  selectedFpId: string
+  compareFpId: string
+  setCompareFpId: Dispatch<SetStateAction<string>>
+  setSelectedUploadId: Dispatch<SetStateAction<string>>
+  initialScopeVersionRef: MutableRefObject<string>
+  versionGroups: VersionGroup[]
+  activeVersionGroup: VersionGroup | undefined
+  activeStep: DesignStep | null
+  selectSnapshot: (nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => void
+  workspace: FloorplanWorkspaceData | null
+  compareOptions: { sameVersion: FloorplanVersionSummary[]; otherVersions: FloorplanVersionSummary[] }
+  isDbLoading: boolean
+  dbLoadingLabel: string
+  showTopPlannerWorkspace: boolean
+  openReuseDialog: (initial?: ReuseDialogTab) => void
+  activeIsTop: boolean
+  blankTopSpec: { dieW: number; dieH: number; populate: boolean } | null
+  setBlankTopSpec: Dispatch<SetStateAction<{ dieW: number; dieH: number; populate: boolean } | null>>
+  blankTopDieWInput: string
+  blankTopDieHInput: string
+  blankTopPopulateInput: boolean
+  isSplit: boolean
+  handleUnsplitAll: () => void
+  setTopReviewMode: Dispatch<SetStateAction<'planner' | 'viewer'>>
+  detail: FloorplanVersionDetail | null
+  aiCommandCollapsed: boolean
+  handleToggleAiCommandBar: () => void
+  activeStageSpec: ReturnType<typeof getStageSpec> | null
+  openPublishDialog: () => void
+  compareKpiDelta: CompareKpiDelta | null
+  showStepProgression: boolean
+  setShowStepProgression: Dispatch<SetStateAction<boolean>>
+}
+
+export function FloorplanTopbar({
+  atlas,
+  projects,
+  project,
+  projectId,
+  setProjectId,
+  areaProjectId,
+  blocks,
+  selectedBlockId,
+  setSelectedBlockId,
+  setSelectedFpId,
+  selectedFpId,
+  compareFpId,
+  setCompareFpId,
+  setSelectedUploadId,
+  initialScopeVersionRef,
+  versionGroups,
+  activeVersionGroup,
+  activeStep,
+  selectSnapshot,
+  workspace,
+  compareOptions,
+  isDbLoading,
+  dbLoadingLabel,
+  showTopPlannerWorkspace,
+  openReuseDialog,
+  activeIsTop,
+  blankTopSpec,
+  setBlankTopSpec,
+  blankTopDieWInput,
+  blankTopDieHInput,
+  blankTopPopulateInput,
+  isSplit,
+  handleUnsplitAll,
+  setTopReviewMode,
+  detail,
+  aiCommandCollapsed,
+  handleToggleAiCommandBar,
+  activeStageSpec,
+  openPublishDialog,
+  compareKpiDelta,
+  showStepProgression,
+  setShowStepProgression,
+}: FloorplanTopbarProps) {
+  return (
+      <header className="fp-topbar">
+        <div className="fp-topbar-main">
+          <div className="fp-topbar-selectors">
+            <label className="fp-select-field">
+              <span>프로젝트</span>
+              <select
+                value={projectId}
+                onChange={e => {
+                  const nextPid = e.target.value
+                  setProjectId(nextPid)
+                  setSelectedFpId('')
+                  setCompareFpId('')
+                  setSelectedUploadId('')
+                  initialScopeVersionRef.current = ''
+                  if (nextPid && atlas.scope.projectId && atlas.scope.projectId !== nextPid) {
+                    void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' })
+                  }
+                }}
+              >
+                <option value="">프로젝트 선택</option>
+                {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+
+            <label className="fp-select-field">
+              <span>대상 (TOP / Sub-block)</span>
+              <select
+                value={selectedBlockId}
+                onChange={e => {
+                  const nextBid = e.target.value
+                  setSelectedBlockId(nextBid)
+                  setSelectedFpId('')
+                  setCompareFpId('')
+                  setSelectedUploadId('')
+                  initialScopeVersionRef.current = ''
+                  const blkObj = blocks.find(b => (b.area_id || b.id) === nextBid)
+                  if (project && blkObj) {
+                    void atlas.selectScope({ projectId: project.id, blockId: blkObj.id, versionId: '' })
+                  }
+                }}
+              >
+                {blocks.map(b => {
+                  const val = b.area_id || b.id
+                  const fc = project && b.name.trim() === project.name.trim()
+                  return <option key={b.id} value={val}>{b.name}{fc ? ' (TOP)' : ''}</option>
+                })}
+              </select>
+            </label>
+
+            <label className="fp-select-field">
+              <span>버전 (NET_VER · REV · LAYOUT)</span>
+              <select
+                value={activeVersionGroup?.key || ''}
+                onChange={e => {
+                  const grp = versionGroups.find(g => g.key === e.target.value)
+                  if (!grp) return
+                  const nextRow = (activeStep && grp.stepsByKey[activeStep])
+                    || grp.stepsByKey.cts
+                    || grp.stepsByKey.chip_finish
+                    || grp.stepsByKey.route_opt
+                    || grp.stepsByKey.place
+                    || grp.items[grp.items.length - 1]
+                  if (nextRow) {
+                    selectSnapshot(
+                      nextRow.id,
+                      resolveVersionStage(nextRow),
+                      nextRow.native_version_id || grp.nativeVersionId,
+                    )
+                  }
+                }}
+                disabled={!versionGroups.length}
+              >
+                {!versionGroups.length && <option value="">수집된 버전 없음</option>}
+                {versionGroups.map(g => {
+                  const pnrCount = DESIGN_STEPS.filter(s => Boolean(g.stepsByKey[s.key])).length
+                  const ecoCount = g.extraStages.length
+                  const countText = g.isLegacy
+                    ? ''
+                    : ecoCount > 0
+                      ? (pnrCount > 0 ? ` (${pnrCount}/7 PnR · +${ecoCount} ECO)` : ` (${ecoCount} ECO)`)
+                      : ` (${pnrCount}/7)`
+                  return (
+                    <option key={g.key} value={g.key}>
+                      {g.label}{countText}
+                    </option>
+                  )
+                })}
+              </select>
+            </label>
+
+            {(workspace?.versions.length || 0) > 1 && (
+              <label className="fp-select-field">
+                <span>비교 대상</span>
+                <select value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
+                  <option value="">비교 안 함</option>
+                  {compareOptions.sameVersion.length > 0 && (
+                    <optgroup label="같은 버전 · 다른 ECO / 단계">
+                      {compareOptions.sameVersion.map(v => {
+                        const vStage = resolveVersionStage(v)
+                        const vLabel = vStage ? `${getStageSpec(v.eco_num || vStage).label} (${v.fp_ver})` : v.fp_ver
+                        return <option key={v.id} value={v.id}>{vLabel}</option>
+                      })}
+                    </optgroup>
+                  )}
+                  {compareOptions.otherVersions.length > 0 && (
+                    <optgroup label="다른 버전 · ECO">
+                      {compareOptions.otherVersions.map(v => {
+                        const vStage = resolveVersionStage(v)
+                        const vEcoStage = normalizeDesignStep(v.eco_num)
+                        const baseLabel = formatCatalogVersionLabel(v)
+                        const vLabel = vStage && vStage !== vEcoStage
+                          ? `${baseLabel} · ${getStageSpec(vStage).label}`
+                          : baseLabel
+                        return <option key={v.id} value={v.id}>{vLabel}</option>
+                      })}
+                    </optgroup>
+                  )}
+                </select>
+              </label>
+            )}
+          </div>
+
+          <div className="fp-topbar-actions">
+            {isDbLoading && (
+              <span className="fp-loading-pill" role="status" aria-live="polite">
+                <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                <span>{dbLoadingLabel}</span>
+              </span>
+            )}
+            {/* [TEMP_ARTIFACT_FALLBACK] */}
+            {workspace?.storage_mode === 'temp_tracking_fallback' && (
+              <Badge variant="outline" title="di_design_artifact 테이블 생성 전까지 di_area_power_tracking_record 임시 저장 경로로 동작 중">
+                임시 DB 우회 모드
+              </Badge>
+            )}
+            {workspace && !showTopPlannerWorkspace && (
+              <Button size="sm" variant="outline" onClick={() => openReuseDialog('project')} title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 체크리스트·뷰어 프리셋 관리">
+                <FolderInput size={14} />프리셋 · 재활용
+              </Button>
+            )}
+            {(activeIsTop || blankTopSpec !== null) && project && (areaProjectId || atlas.demo) && (
+              <div className="fp-top-mode-toggle" role="group" aria-label="TOP 뷰 모드 전환">
+                <button
+                  type="button"
+                  className={`fp-top-mode-toggle-btn${showTopPlannerWorkspace ? ' is-active' : ''}`}
+                  onClick={() => {
+                    if (isSplit) handleUnsplitAll()
+                    setTopReviewMode('planner')
+                    if (!detail?.scene && !blankTopSpec) {
+                      setBlankTopSpec({
+                        dieW: Math.max(200, Number(blankTopDieWInput) || 3000),
+                        dieH: Math.max(200, Number(blankTopDieHInput) || 2400),
+                        populate: blankTopPopulateInput,
+                      })
+                    }
+                  }}
+                >
+                  TOP 플래닝 · Bus/Util
+                </button>
+                <button
+                  type="button"
+                  className={`fp-top-mode-toggle-btn${!showTopPlannerWorkspace ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setBlankTopSpec(null)
+                    setTopReviewMode('viewer')
+                  }}
+                >
+                  도면 · CTS · 체크리스트
+                </button>
+              </div>
+            )}
+            {!activeIsTop && blankTopSpec === null && project && (areaProjectId || atlas.demo) && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const topBlkObj = blocks.find(b => b.name.trim() === project.name.trim())
+                  if (topBlkObj) {
+                    const nextBid = topBlkObj.area_id || topBlkObj.id
+                    setSelectedBlockId(nextBid)
+                    setSelectedFpId('')
+                    setCompareFpId('')
+                    setSelectedUploadId('')
+                    setTopReviewMode('planner')
+                    void atlas.selectScope({ projectId: project.id, blockId: topBlkObj.id, versionId: '' })
+                  } else {
+                    if (isSplit) handleUnsplitAll()
+                    setTopReviewMode('planner')
+                    setBlankTopSpec({ dieW: 3000, dieH: 2400, populate: true })
+                  }
+                }}
+                title="TOP 전용 Floorplan 플래닝 · 버스 연결 · Sub-block 리사이즈 검토 화면 열기"
+              >
+                TOP 전용 검토
+              </Button>
+            )}
+            {detail && (
+              <>
+                {!showTopPlannerWorkspace && (
+                  <Button
+                    size="sm"
+                    variant={aiCommandCollapsed ? 'outline' : 'secondary'}
+                    onClick={handleToggleAiCommandBar}
+                    title="Floorplan AI 자연어 커맨드 바 열기/접기 (Ctrl+K)"
+                    aria-pressed={!aiCommandCollapsed}
+                  >
+                    <Sparkles size={14} />AI 커맨드
+                  </Button>
+                )}
+                <Badge variant="outline">{activeIsTop ? 'TOP Full-chip' : 'Sub-block'}</Badge>
+                {activeStageSpec && <Badge variant="secondary">{activeStageSpec.label}</Badge>}
+                {!showTopPlannerWorkspace && (
+                  <Button size="sm" onClick={openPublishDialog}>
+                    <Share2 size={14} />Confluence 게시 · HTML 내보내기
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {activeVersionGroup && !activeVersionGroup.isLegacy && (
+          <nav className="fp-step-bar" aria-label="ECO 및 PnR 단계 선택">
+            <span className="fp-step-bar-label">ECO / PnR</span>
+            <ol className="fp-step-list">
+              {activeVersionGroup.barStages.map((spec, idx) => {
+                const row = activeVersionGroup.stepsByKey[spec.key]
+                const isActive = Boolean(row && row.id === selectedFpId)
+                const verdict = row?.overall_verdict || 'PENDING'
+                const verdictClass = verdict === 'PASS'
+                  ? 'is-pass'
+                  : verdict === 'WARN'
+                    ? 'is-warn'
+                    : verdict === 'ACTION'
+                      ? 'is-action'
+                      : 'is-pending'
+                const tip = row
+                  ? `${spec.label} (${spec.titleKo}) · 판정 ${verdict}${row.has_cts_pack ? ' · CTS 포함' : ''}${row.tool_name ? ` · ${row.tool_name.toUpperCase()}` : ''}`
+                  : `${spec.label} (${spec.titleKo}) · 미수집`
+                return (
+                  <li key={spec.key} className="fp-step-item">
+                    {idx > 0 && <span className="fp-step-arrow" aria-hidden="true">›</span>}
+                    <button
+                      type="button"
+                      className={`fp-step-pill ${spec.isEco ? 'is-eco ' : ''}${row ? 'is-ready' : 'is-missing'} ${isActive ? 'is-active' : ''}`}
+                      disabled={!row}
+                      aria-current={isActive ? 'step' : undefined}
+                      title={tip}
+                      onClick={() => {
+                        if (row) selectSnapshot(row.id, spec.key, row.native_version_id || activeVersionGroup.nativeVersionId)
+                      }}
+                    >
+                      {row && <span className={`fp-step-dot ${verdictClass}`} aria-hidden="true" />}
+                      <span className="fp-step-name">{spec.label}</span>
+                      {row?.has_cts_pack && spec.key !== 'cts' && <span className="fp-step-tag">CTS</span>}
+                    </button>
+                  </li>
+                )
+              })}
+            </ol>
+
+            <div className="fp-step-bar-tools">
+              {compareKpiDelta && (
+                <div className="fp-cmp-delta-strip" aria-label="비교 대상 대비 KPI 변화">
+                  <span className="fp-cmp-delta-ref">vs {compareKpiDelta.cmpLabel}</span>
+                  {compareKpiDelta.cellDiff !== null && (
+                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.cellDiff > 0 ? 'is-up' : compareKpiDelta.cellDiff < 0 ? 'is-down' : ''}`}>
+                      Cell {compareKpiDelta.cellDiff >= 0 ? '+' : ''}{compareKpiDelta.cellDiff.toLocaleString()}
+                      {compareKpiDelta.cellPct !== null ? ` (${compareKpiDelta.cellPct >= 0 ? '+' : ''}${compareKpiDelta.cellPct}%)` : ''}
+                    </span>
+                  )}
+                  {compareKpiDelta.peakDiff !== null && (
+                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.peakDiff > 0 ? 'is-up' : compareKpiDelta.peakDiff < 0 ? 'is-down' : ''}`}>
+                      Peak {compareKpiDelta.peakDiff >= 0 ? '+' : ''}{compareKpiDelta.peakDiff}%p
+                    </span>
+                  )}
+                  {compareKpiDelta.skewDiff !== null && (
+                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.skewDiff > 0 ? 'is-up' : compareKpiDelta.skewDiff < 0 ? 'is-down' : ''}`}>
+                      Skew {compareKpiDelta.skewDiff >= 0 ? '+' : ''}{compareKpiDelta.skewDiff}ps
+                    </span>
+                  )}
+                </div>
+              )}
+              {(detail?.sibling_steps?.length || 0) > 1 && (
+                <button
+                  type="button"
+                  className={`fp-step-prog-btn${showStepProgression ? ' is-active' : ''}`}
+                  aria-expanded={showStepProgression}
+                  onClick={() => setShowStepProgression(v => !v)}
+                >
+                  <TrendingUp size={13} aria-hidden="true" />
+                  <span>단계 추이 ({detail?.sibling_steps?.length})</span>
+                </button>
+              )}
+            </div>
+          </nav>
+        )}
+      </header>
+  )
+}

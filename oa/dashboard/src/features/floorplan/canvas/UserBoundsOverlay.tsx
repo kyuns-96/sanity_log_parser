@@ -1,0 +1,361 @@
+import type { MouseEvent, MutableRefObject } from 'react'
+import { macroWorldPolygon, type EffectiveMacroBox } from '../floorplanApi'
+import type { CtsViewState } from '../ctsPack'
+import {
+  USER_BOUND_PALETTE,
+  USER_BOUND_TYPE_LABELS,
+  allBoundPolygons,
+  boundBbox,
+  isAxisAlignedRect,
+  userBoundToolLabel,
+  type BoundContainmentSummary,
+  type BoundResizeHandle,
+  type UserFloorplanBound,
+} from '../boundCommands'
+import type { CanvasTool, DragState, LayerKey } from './types'
+import { formatUm } from './helpers'
+
+export interface BoundTransformDraft {
+  boundId: string
+  points: [number, number][]
+  extra_polygons?: [number, number][][]
+}
+
+export interface UserBoundsOverlayProps {
+  layers: Record<LayerKey, boolean>
+  ctsView?: CtsViewState | null
+  userBounds?: UserFloorplanBound[]
+  boundDrawDraft: [number, number, number, number] | null
+  boundTransformDraft: BoundTransformDraft | null
+  showUserBoundViolations?: boolean
+  effectiveMacros: EffectiveMacroBox[]
+  isOffscreenCapture: boolean
+  canWrite: boolean
+  tool: CanvasTool
+  boundDrawMode?: boolean
+  vbX: number
+  vbY: number
+  vbW: number
+  vbH: number
+  k: number
+  px: (n: number) => number
+  screen: (x: number, y: number) => string
+  selectedUserBoundId?: string | null
+  boundAnalyses?: Map<string, BoundContainmentSummary>
+  isDarkTheme: boolean
+  spaceRef: MutableRefObject<boolean>
+  onSelectUserBound?: (boundId: string) => void
+  clientToUm: (clientX: number, clientY: number) => [number, number]
+  stopArrowPan: () => void
+  setCanvasDrag: (next: DragState | null) => void
+}
+
+export function UserBoundsOverlay({
+  layers,
+  ctsView,
+  userBounds,
+  boundDrawDraft,
+  boundTransformDraft,
+  showUserBoundViolations,
+  effectiveMacros,
+  isOffscreenCapture,
+  canWrite,
+  tool,
+  boundDrawMode,
+  vbX,
+  vbY,
+  vbW,
+  vbH,
+  k,
+  px,
+  screen,
+  selectedUserBoundId,
+  boundAnalyses,
+  isDarkTheme,
+  spaceRef,
+  onSelectUserBound,
+  clientToUm,
+  stopArrowPan,
+  setCanvasDrag,
+}: UserBoundsOverlayProps) {
+  const sandbox = { effectiveMacros }
+  return (
+    <>
+        {/* User Command Bounds Overlay SVG (sits above std-cell WebGL canvas; root is pointer-events:none so macros/pan stay unobstructed) */}
+        {(() => {
+          const showLayer = (layers.bounds || Boolean(ctsView?.enabled && ctsView.showBounds)) && Boolean(userBounds?.length)
+          if (!showLayer && !boundDrawDraft) return null
+          const visibleBounds = showLayer && userBounds ? userBounds.filter(b => b.visible !== false) : []
+          if (!visibleBounds.length && !boundDrawDraft) return null
+          const macroByName = showUserBoundViolations
+            ? new Map(sandbox.effectiveMacros.map(m => [m.inst_name, m]))
+            : null
+          const HANDLE_CURSORS: Record<BoundResizeHandle, string> = {
+            nw: 'nwse-resize',
+            se: 'nwse-resize',
+            ne: 'nesw-resize',
+            sw: 'nesw-resize',
+            n: 'ns-resize',
+            s: 'ns-resize',
+            e: 'ew-resize',
+            w: 'ew-resize',
+          }
+          const allowEdit = !isOffscreenCapture && canWrite && tool === 'inspect' && !boundDrawMode
+          const allowSelect = !isOffscreenCapture && tool === 'inspect' && !boundDrawMode
+
+          return (
+            <svg
+              viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
+              preserveAspectRatio="none"
+              className="fp-ubound-overlay-svg"
+              aria-hidden="true"
+            >
+              {visibleBounds.map((ub, bi) => {
+                const isTransforming = boundTransformDraft?.boundId === ub.id
+                const effBound: UserFloorplanBound = isTransforming && boundTransformDraft
+                  ? { ...ub, points: boundTransformDraft.points, extra_polygons: boundTransformDraft.extra_polygons }
+                  : ub
+                const color = ub.color || USER_BOUND_PALETTE[bi % USER_BOUND_PALETTE.length]
+                const isSelected = selectedUserBoundId === ub.id
+                const analysis = boundAnalyses?.get(ub.id)
+                const polys = allBoundPolygons(effBound)
+                const [bx0, by0, bx1, by1] = boundBbox(effBound)
+                const rect = polys.length === 1 ? isAxisAlignedRect(polys[0]) : null
+                const dash =
+                  ub.bound_type === 'guide' || ub.bound_type === 'region'
+                    ? `${px(7)} ${px(4)}`
+                    : ub.bound_type === 'soft'
+                      ? `${px(3)} ${px(3)}`
+                      : undefined
+                const pctPart =
+                  !isTransforming && analysis && analysis.insidePct !== null
+                    ? ` · ${analysis.insidePct.toFixed(1)}%${analysis.outsideMacros.length > 0 ? ` (M-${analysis.outsideMacros.length})` : ''}`
+                    : isTransforming
+                      ? ` · ${formatUm(bx1 - bx0)}×${formatUm(by1 - by0)}µm`
+                      : ''
+                const badgeText = `${ub.name} [${userBoundToolLabel(ub.source_tool)}·${USER_BOUND_TYPE_LABELS[ub.bound_type]}]${pctPart}`
+                const badgeW = Math.max(76, badgeText.length * 6.5 + 14)
+                const hasFail = !isTransforming && analysis?.status === 'fail'
+                const showHandles = isSelected && allowEdit && rect !== null && !(effBound.extra_polygons?.length)
+
+                const startMove = (e: MouseEvent<SVGElement>) => {
+                  if (!allowSelect || e.button !== 0 || spaceRef.current) return
+                  e.stopPropagation()
+                  onSelectUserBound?.(ub.id)
+                  if (!allowEdit) return
+                  const [ux, uy] = clientToUm(e.clientX, e.clientY)
+                  stopArrowPan()
+                  setCanvasDrag({
+                    kind: 'bound-move',
+                    boundId: ub.id,
+                    startUmX: ux,
+                    startUmY: uy,
+                    origPoints: ub.points.map(([x, y]) => [x, y] as [number, number]),
+                    origExtra: ub.extra_polygons?.map(ep => ep.map(([x, y]) => [x, y] as [number, number])),
+                    moved: false,
+                  })
+                }
+
+                return (
+                  <g key={ub.id} data-user-bound-id={ub.id} data-user-bound-name={ub.name}>
+                    {/* Out-of-bound std-cell warning zones */}
+                    {showUserBoundViolations && !isTransforming && analysis && analysis.outsideZones.length > 0 && (
+                      <g pointerEvents="none" className="fp-ubound-oob-layer">
+                        {analysis.outsideZones.map((z, zi) => (
+                          <rect
+                            key={`oz-${zi}`}
+                            x={z.x0}
+                            y={-z.y1}
+                            width={Math.max(px(2), z.x1 - z.x0)}
+                            height={Math.max(px(2), z.y1 - z.y0)}
+                            fill="#ef4444"
+                            fillOpacity={0.18 + 0.24 * z.intensity}
+                            stroke="#dc2626"
+                            strokeOpacity={0.78}
+                            strokeWidth={px(1.1)}
+                          />
+                        ))}
+                      </g>
+                    )}
+
+                    {/* Out-of-bound Hard Macro warning outlines */}
+                    {showUserBoundViolations && !isTransforming && analysis && macroByName && analysis.outsideMacros.map(mName => {
+                      const m = macroByName.get(mName)
+                      if (!m) return null
+                      const mPts = macroWorldPolygon(m).map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
+                      return (
+                        <polygon
+                          key={`om-${mName}`}
+                          points={mPts}
+                          fill="#ef4444"
+                          fillOpacity={0.18}
+                          stroke="#dc2626"
+                          strokeWidth={px(2.2)}
+                          strokeDasharray={`${px(4)} ${px(3)}`}
+                          pointerEvents="none"
+                        />
+                      )
+                    })}
+
+                    {/* Bound polygons */}
+                    {polys.map((poly, pi) => {
+                      const ptsStr = poly.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
+                      return (
+                        <g key={`p-${pi}`}>
+                          <polygon
+                            points={ptsStr}
+                            fill={color}
+                            fillOpacity={isSelected ? (isDarkTheme ? 0.17 : 0.12) : (isDarkTheme ? 0.11 : 0.08)}
+                            stroke={color}
+                            strokeWidth={px(isSelected ? 2.6 : (ub.bound_type === 'fence' || ub.bound_type === 'exclusive' ? 2.2 : 1.8))}
+                            strokeDasharray={dash}
+                            pointerEvents="none"
+                          />
+                          {allowSelect && (
+                            <polygon
+                              points={ptsStr}
+                              fill="none"
+                              stroke="transparent"
+                              strokeWidth={px(11)}
+                              pointerEvents="stroke"
+                              style={{ cursor: allowEdit ? 'move' : 'pointer' }}
+                              onMouseDown={startMove}
+                            />
+                          )}
+                        </g>
+                      )
+                    })}
+
+                    {/* Crisp screen-space header pill placed above top-left corner so box interior & handles stay unobstructed */}
+                    {(bx1 - bx0) / k >= 34 && (() => {
+                      const topScreenPx = (-by1 - vbY) / k
+                      const pillY = topScreenPx >= 26 ? -23 : 4
+                      return (
+                        <g
+                          transform={screen(bx0, -by1)}
+                          pointerEvents={allowSelect ? 'all' : 'none'}
+                          style={{ cursor: allowEdit ? 'move' : (allowSelect ? 'pointer' : undefined) }}
+                          onMouseDown={startMove}
+                        >
+                          <rect
+                            x={0}
+                            y={pillY}
+                            width={badgeW}
+                            height={19}
+                            rx={4}
+                            className="fp-ubound-badge-rect"
+                            stroke={hasFail ? '#dc2626' : color}
+                            strokeWidth={isSelected ? 1.8 : 1.3}
+                          />
+                          <text
+                            x={6}
+                            y={pillY + 12.5}
+                            className={`fp-ubound-badge-txt${hasFail ? ' is-fail' : ''}`}
+                          >
+                            {badgeText}
+                          </text>
+                        </g>
+                      )
+                    })()}
+
+                    {/* 8 interactive resize handles for selected rectangular bound */}
+                    {showHandles && rect && (() => {
+                      const [rx0, ry0, rx1, ry1] = rect
+                      const rmx = (rx0 + rx1) * 0.5
+                      const rmy = (ry0 + ry1) * 0.5
+                      const handles: { key: BoundResizeHandle; hx: number; hy: number }[] = [
+                        { key: 'nw', hx: rx0, hy: ry1 },
+                        { key: 'n', hx: rmx, hy: ry1 },
+                        { key: 'ne', hx: rx1, hy: ry1 },
+                        { key: 'e', hx: rx1, hy: rmy },
+                        { key: 'se', hx: rx1, hy: ry0 },
+                        { key: 's', hx: rmx, hy: ry0 },
+                        { key: 'sw', hx: rx0, hy: ry0 },
+                        { key: 'w', hx: rx0, hy: rmy },
+                      ]
+                      return (
+                        <g className="fp-ubound-interactive-only">
+                          {handles.map(h => (
+                            <g
+                              key={h.key}
+                              transform={screen(h.hx, -h.hy)}
+                              pointerEvents="all"
+                              style={{ cursor: HANDLE_CURSORS[h.key] }}
+                              data-bound-handle={h.key}
+                              onMouseDown={e => {
+                                if (e.button !== 0 || spaceRef.current) return
+                                e.stopPropagation()
+                                stopArrowPan()
+                                setCanvasDrag({
+                                  kind: 'bound-resize',
+                                  boundId: ub.id,
+                                  handle: h.key,
+                                  origBbox: rect,
+                                  moved: false,
+                                })
+                              }}
+                            >
+                              <rect x={-6} y={-6} width={12} height={12} fill="transparent" />
+                              <rect
+                                x={-4}
+                                y={-4}
+                                width={8}
+                                height={8}
+                                rx={1.5}
+                                fill={isDarkTheme ? '#0f172a' : '#ffffff'}
+                                stroke={color}
+                                strokeWidth={2}
+                              />
+                            </g>
+                          ))}
+                        </g>
+                      )
+                    })()}
+                  </g>
+                )
+              })}
+
+              {/* Live drag-create preview box */}
+              {boundDrawDraft && (() => {
+                const [dx0, dy0, dx1, dy1] = boundDrawDraft
+                const dwBox = dx1 - dx0
+                const dhBox = dy1 - dy0
+                const dimLbl = `(${formatUm(dx0)}, ${formatUm(dy0)}) ~ (${formatUm(dx1)}, ${formatUm(dy1)}) · ${formatUm(dwBox)}×${formatUm(dhBox)} µm`
+                const lblW = Math.max(120, dimLbl.length * 6.4 + 14)
+                return (
+                  <g pointerEvents="none" className="fp-ubound-interactive-only">
+                    <rect
+                      x={dx0}
+                      y={-dy1}
+                      width={Math.max(px(1), dwBox)}
+                      height={Math.max(px(1), dhBox)}
+                      fill="#f59e0b"
+                      fillOpacity={0.14}
+                      stroke="#f59e0b"
+                      strokeWidth={px(2.2)}
+                      strokeDasharray={`${px(6)} ${px(4)}`}
+                    />
+                    <g transform={screen(dx0, -dy1)}>
+                      <rect
+                        x={0}
+                        y={-23}
+                        width={lblW}
+                        height={19}
+                        rx={4}
+                        fill="#0f172a"
+                        stroke="#f59e0b"
+                        strokeWidth={1.2}
+                      />
+                      <text x={7} y={-10} className="fp-ubound-badge-txt" fill="#fef3c7">
+                        {dimLbl}
+                      </text>
+                    </g>
+                  </g>
+                )
+              })()}
+            </svg>
+          )
+        })()}
+    </>
+  )
+}
