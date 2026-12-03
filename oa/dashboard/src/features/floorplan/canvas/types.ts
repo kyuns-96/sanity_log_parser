@@ -11,6 +11,8 @@ import type { DensityMapMode, DriveFocusBucket, VtFilterMode } from '../densityM
 import type { ModuleLayer } from '../moduleContours'
 import type { RulerItem } from '../rulerGeometry'
 import type { BoundResizeHandle } from '../boundCommands'
+import type { CellPackCellHit } from '../cellPack'
+import type { ResolvedCellNameEntry } from '../cellNamePack'
 import type { ResolvedPinMarker } from './helpers'
 
 export type CanvasTool = 'inspect' | 'ruler' | 'pin' | 'sandbox'
@@ -248,6 +250,18 @@ export interface CellLegendItem {
   macroCount: number
   areaUm2: number
   anchor: { x: number; y: number; bbox: [number, number, number, number] } | null
+}
+
+export interface HoveredCellInfo {
+  hit: CellPackCellHit
+  layerColor: string | null
+  layerLabel: string | null
+  groupName: string | null
+  bistGroup: string | null
+  isHighlightedLayer: boolean
+  resolvedName: ResolvedCellNameEntry | null
+  nameLoading: boolean
+  hasNamePack: boolean
 }
 
 export type { ColorBy, DriveFocusBucket, MacroOverride, VtFilterMode, CapturedCanvasSnapshot }
