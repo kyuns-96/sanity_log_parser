@@ -11,11 +11,14 @@ Unified version identity:
 """
 from __future__ import annotations
 
+import argparse
 from hashlib import sha256
+import logging
 import os
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 from uuid import UUID, uuid4
 
+import psycopg
 from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -56,11 +59,14 @@ from common.floorplan import (
     unpack_routing_frame,
 )
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
+    TEMP_RECORD_TYPE,
+    is_temp_fallback_enabled,
     should_write_temp_fallback,
     temp_archive_previous_cell_name_packs,
     temp_archive_previous_cell_packs,
     temp_archive_previous_cts_packs,
     temp_archive_previous_routing_packs,
+    temp_find_reusable_pack_part,
     temp_insert_artifact,
     temp_list_cell_name_pack_parts,
     temp_list_cell_pack_parts,
@@ -68,6 +74,8 @@ from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK
     temp_list_routing_pack_parts,
 )
 from .catalog import register_version, resolve_catalog
+
+LOG = logging.getLogger("vwp_bridge.area_power.floorplan_ingest")
 
 ALLOWED_ARTIFACT_KINDS = (
     "floorplan", "placement", "congestion", "clock_tree", "routing",
@@ -207,6 +215,21 @@ def is_routing_pack_enabled() -> bool:
     return raw not in ("0", "false", "off", "no", "disabled")
 
 
+def get_pack_keep_archived() -> int | None:
+    """Return how many superseded archived generations to keep (`0` = prune immediately; `None` = disable physical DELETE)."""
+    raw = os.environ.get("FLOORPLAN_PACK_KEEP_ARCHIVED", "0").strip().lower()
+    if not raw:
+        return 0
+    if raw in ("off", "all", "keep", "none", "false", "disabled"):
+        return None
+    try:
+        val = int(raw)
+    except ValueError:
+        LOG.warning("Invalid FLOORPLAN_PACK_KEEP_ARCHIVED=%r; defaulting to 0.", raw)
+        return 0
+    return None if val < 0 else val
+
+
 def _match_stage_area_upload(uploads: list[dict[str, Any]], stage: str | None) -> UUID | None:
     """Prefer the newest ready Area/Power upload whose design_stage matches `stage` (eco_num), else newest upload."""
     if not uploads:
@@ -321,6 +344,61 @@ def _version_record_dedupe_key(area_project_id: UUID, area_block_id: UUID, area_
     return digest(["fp_ver_scope", str(area_project_id), str(area_block_id), str(area_version_id)])
 
 
+def _prune_archived_vector_masters(
+    conn: Any,
+    schema: str,
+    *,
+    project_id: str,
+    block_id: str,
+    version_tag: str,
+    stage_db: str,
+    view_name: str,
+    keep_id: UUID,
+    keep_archived: int | None = None,
+) -> dict[str, int]:
+    """Physically delete superseded archived `vector_master` rows beyond `keep_archived`."""
+    effective_keep = get_pack_keep_archived() if keep_archived is None else keep_archived
+    if effective_keep is None or effective_keep < 0:
+        return {"pruned_count": 0, "pruned_bytes": 0}
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    try:
+        with conn.transaction():
+            if effective_keep == 0:
+                rows = conn.execute(
+                    sql.SQL(
+                        "DELETE FROM {} "
+                        "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
+                        "AND COALESCE(design_stage,'')=%s AND artifact_kind='floorplan' "
+                        "AND view_name=%s AND state='archived' AND id <> %s "
+                        "RETURNING byte_length"
+                    ).format(tbl),
+                    (project_id, block_id, version_tag, stage_db, view_name, keep_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    sql.SQL(
+                        "WITH doomed AS ("
+                        "  SELECT id FROM {} "
+                        "  WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
+                        "  AND COALESCE(design_stage,'')=%s AND artifact_kind='floorplan' "
+                        "  AND view_name=%s AND state='archived' AND id <> %s "
+                        "  ORDER BY updated_at DESC, created_at DESC, id DESC "
+                        "  OFFSET %s"
+                        ") "
+                        "DELETE FROM {} a USING doomed d WHERE a.id = d.id "
+                        "RETURNING a.byte_length"
+                    ).format(tbl, tbl),
+                    (project_id, block_id, version_tag, stage_db, view_name, keep_id, effective_keep),
+                ).fetchall()
+            return {
+                "pruned_count": len(rows),
+                "pruned_bytes": sum(int(r["byte_length"] or 0) for r in rows),
+            }
+    except psycopg.errors.InsufficientPrivilege as exc:
+        LOG.warning("Skipped pruning archived vector_master rows: %s", type(exc).__name__)
+        return {"pruned_count": 0, "pruned_bytes": 0}
+
+
 def insert_design_artifact_row(
     conn: Any,
     schema: str,
@@ -393,6 +471,7 @@ def insert_design_artifact_row(
     stage_val = (design_stage or "").strip() or None
     tool_val = (tool_name or "").strip() or None
     tbl = sql.Identifier(schema, "di_design_artifact")
+    is_master = is_vector_master_view_name(view_name, stage_val) and artifact_kind == "floorplan"
 
     # Check existing active duplicate scoped by (project_id, block_id, version_id, design_stage, artifact_kind, view_name, sha256)
     existing = conn.execute(
@@ -405,14 +484,25 @@ def insert_design_artifact_row(
         (project_id, block_id, version_tag, stage_val or "", artifact_kind, view_name, digest_bytes),
     ).fetchone()
     if existing:
+        if is_master:
+            _prune_archived_vector_masters(
+                conn,
+                schema,
+                project_id=project_id,
+                block_id=block_id,
+                version_tag=version_tag,
+                stage_db=stage_val or "",
+                view_name=view_name,
+                keep_id=existing["id"],
+            )
         return {"id": existing["id"], "deduplicated": True, "byte_length": existing["byte_length"]}
 
     # Archive superseded vector_master for the same version + step + view_name when re-uploading an updated scene
-    if is_vector_master_view_name(view_name, stage_val) and artifact_kind == "floorplan":
+    if is_master:
         conn.execute(
             sql.SQL(
-                "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
-                "WHERE project_id=%s AND block_id=%s AND version_id=%s "
+                "UPDATE {} SET state='archived', updated_at=GREATEST(CURRENT_TIMESTAMP, created_at) "
+                "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
                 "AND COALESCE(design_stage,'')=%s AND artifact_kind='floorplan' "
                 "AND view_name=%s AND state='active'"
             ).format(tbl),
@@ -443,6 +533,17 @@ def insert_design_artifact_row(
             artifact_bytes, thumbnail_bytes, uploaded_by,
         ),
     )
+    if is_master:
+        _prune_archived_vector_masters(
+            conn,
+            schema,
+            project_id=project_id,
+            block_id=block_id,
+            version_tag=version_tag,
+            stage_db=stage_val or "",
+            view_name=view_name,
+            keep_id=artifact_id,
+        )
     return {"id": artifact_id, "deduplicated": False, "byte_length": len(artifact_bytes)}
 
 
@@ -549,6 +650,14 @@ def ingest_floorplan(
         existing_cts = (existing_fp["payload"] or {}).get("cts_pack") if (existing_fp and art["deduplicated"]) else None
         existing_rtg = (existing_fp["payload"] or {}).get("routing_pack") if (existing_fp and art["deduplicated"]) else None
         step_kpi = compute_scene_step_kpi(scene_payload, cell_pack=existing_cp, cts_pack=existing_cts)
+        if isinstance(existing_rtg, dict):
+            step_kpi.update(
+                has_routing_pack=True,
+                routing_peak_pct=int(existing_rtg.get("peak_pct") or 0),
+                routing_mean_pct=float(existing_rtg.get("mean_pct") or 0.0),
+                routing_hotspot_bins=int(existing_rtg.get("hotspot_bins") or 0),
+                routing_overflow_bins=int(existing_rtg.get("overflow_bins") or 0),
+            )
         rec_payload = {
             "fp_ver": fp_ver_tag,
             "prev_fp_ver": None,
@@ -703,6 +812,422 @@ def ingest_floorplan_attachment(
     }
 
 
+def _find_reusable_pack_part(
+    conn: Any,
+    schema: str,
+    *,
+    use_temp: bool,
+    native_project_id: str,
+    native_block_id: str,
+    version_tag: str,
+    stage_db: str,
+    artifact_kind: str,
+    pack_prefix: str,
+    digest_bytes: bytes,
+    sha256_hex: str,
+    byte_length: int,
+    preferred_pack_id: str,
+    actor: str,
+) -> dict[str, Any] | None:
+    """Reuse an existing part with identical `(sha256, byte_length)` in the same version/stage/kind."""
+    if use_temp:
+        return temp_find_reusable_pack_part(
+            conn,
+            schema,
+            native_project_id=native_project_id,
+            native_block_id=native_block_id,
+            version_tag=version_tag,
+            artifact_kind=artifact_kind,
+            pack_prefix=pack_prefix,
+            sha256_hex=sha256_hex,
+            byte_length=byte_length,
+            preferred_pack_id=preferred_pack_id,
+            actor=actor,
+            design_stage=stage_db,
+        )
+
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    like1 = f"{pack_prefix}:%"
+    like2 = f"%:{pack_prefix}:%"
+    row = conn.execute(
+        sql.SQL(
+            "SELECT id, byte_length FROM {} "
+            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
+            "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s AND state='active' "
+            "AND sha256=%s AND byte_length=%s "
+            "AND metadata->>'artifact_type'='part' "
+            "AND (view_name LIKE %s OR view_name LIKE %s) "
+            "ORDER BY CASE WHEN COALESCE(metadata->>'pack_id','')=%s THEN 0 ELSE 1 END, created_at ASC "
+            "LIMIT 1"
+        ).format(tbl),
+        (
+            native_project_id,
+            native_block_id,
+            version_tag,
+            stage_db,
+            artifact_kind,
+            digest_bytes,
+            int(byte_length),
+            like1,
+            like2,
+            preferred_pack_id,
+        ),
+    ).fetchone()
+    if row:
+        return {"id": row["id"], "deduplicated": True, "byte_length": int(row["byte_length"])}
+
+    archived = conn.execute(
+        sql.SQL(
+            "SELECT id, byte_length FROM {} "
+            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
+            "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s AND state='archived' "
+            "AND sha256=%s AND byte_length=%s "
+            "AND metadata->>'artifact_type'='part' "
+            "AND (view_name LIKE %s OR view_name LIKE %s) "
+            "ORDER BY updated_at DESC, created_at DESC LIMIT 1 FOR UPDATE"
+        ).format(tbl),
+        (
+            native_project_id,
+            native_block_id,
+            version_tag,
+            stage_db,
+            artifact_kind,
+            digest_bytes,
+            int(byte_length),
+            like1,
+            like2,
+        ),
+    ).fetchone()
+    if not archived:
+        return None
+    conn.execute(
+        sql.SQL(
+            "UPDATE {} SET state='active', updated_at=GREATEST(CURRENT_TIMESTAMP, created_at) WHERE id=%s"
+        ).format(tbl),
+        (archived["id"],),
+    )
+    return {"id": archived["id"], "deduplicated": True, "byte_length": int(archived["byte_length"])}
+
+
+def _find_or_reactivate_pack_index(
+    conn: Any,
+    schema: str,
+    *,
+    use_temp: bool,
+    native_project_id: str,
+    native_block_id: str,
+    version_tag: str,
+    stage_db: str,
+    artifact_kind: str,
+    view_name: str,
+    digest_bytes: bytes,
+) -> dict[str, Any] | None:
+    """Reactivate an archived pack index if its exact `(view_name, sha256)` already exists and no active copy exists."""
+    if use_temp:
+        # `temp_insert_artifact` already reactivates archived rows matching `dedupe_key`.
+        return None
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    active = conn.execute(
+        sql.SQL(
+            "SELECT id, byte_length FROM {} "
+            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
+            "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s "
+            "AND COALESCE(view_name,'')=%s AND sha256=%s AND state='active' LIMIT 1"
+        ).format(tbl),
+        (native_project_id, native_block_id, version_tag, stage_db, artifact_kind, view_name, digest_bytes),
+    ).fetchone()
+    if active:
+        return {"id": active["id"], "deduplicated": True, "byte_length": int(active["byte_length"])}
+
+    archived = conn.execute(
+        sql.SQL(
+            "SELECT id, byte_length FROM {} "
+            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
+            "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s "
+            "AND COALESCE(view_name,'')=%s AND sha256=%s AND state='archived' "
+            "ORDER BY updated_at DESC, created_at DESC LIMIT 1 FOR UPDATE"
+        ).format(tbl),
+        (native_project_id, native_block_id, version_tag, stage_db, artifact_kind, view_name, digest_bytes),
+    ).fetchone()
+    if not archived:
+        return None
+    conn.execute(
+        sql.SQL(
+            "UPDATE {} SET state='active', updated_at=GREATEST(CURRENT_TIMESTAMP, created_at) WHERE id=%s"
+        ).format(tbl),
+        (archived["id"],),
+    )
+    return {"id": archived["id"], "deduplicated": True, "byte_length": int(archived["byte_length"])}
+
+
+def _resolve_pack_parts_for_index(
+    conn: Any,
+    schema: str,
+    *,
+    use_temp: bool,
+    native_project_id: str,
+    native_block_id: str,
+    version_tag: str,
+    stage_db: str,
+    artifact_kind: str,
+    pack_prefix: str,
+    pack_id: str,
+    index_parts: Sequence[Any],
+    incomplete_code: str,
+    label: str,
+) -> dict[int, dict[str, Any]]:
+    """Resolve every part referenced by `index_parts` from active rows (preferring `pack_id`, else SHA-matched reuse)."""
+    temp_listers = {
+        "cell_pack": temp_list_cell_pack_parts,
+        "cell_name_pack": temp_list_cell_name_pack_parts,
+        "cts_pack": temp_list_cts_pack_parts,
+        "routing_pack": temp_list_routing_pack_parts,
+    }
+    raw_rows: list[dict[str, Any]] = []
+    if not use_temp:
+        tbl = sql.Identifier(schema, "di_design_artifact")
+        like1 = f"{pack_prefix}:%"
+        like2 = f"%:{pack_prefix}:%"
+        prows = conn.execute(
+            sql.SQL(
+                "SELECT id, sha256, byte_length, metadata FROM {} "
+                "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
+                "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s AND state='active' "
+                "AND metadata->>'artifact_type'='part' "
+                "AND (view_name LIKE %s OR view_name LIKE %s) "
+                "ORDER BY created_at ASC"
+            ).format(tbl),
+            (native_project_id, native_block_id, version_tag, stage_db, artifact_kind, like1, like2),
+        ).fetchall()
+        for pr in prows:
+            pm = pr["metadata"] or {}
+            raw_rows.append({
+                "id": pr["id"],
+                "pack_id": str(pm.get("pack_id") or ""),
+                "part_no": int(pm.get("part_no", -1)),
+                "sha256_hex": bytes(pr["sha256"]).hex(),
+                "byte_length": int(pr["byte_length"]),
+            })
+    else:
+        raw_rows = temp_listers[pack_prefix](
+            conn,
+            schema,
+            native_project_id=native_project_id,
+            native_block_id=native_block_id,
+            version_tag=version_tag,
+            pack_id=None,
+            design_stage=stage_db,
+        )
+
+    by_pack_and_no: dict[int, dict[str, Any]] = {}
+    by_sha_and_len: dict[tuple[str, int], dict[str, Any]] = {}
+    for item in raw_rows:
+        key = (item["sha256_hex"], item["byte_length"])
+        if item["pack_id"] == pack_id:
+            by_pack_and_no[item["part_no"]] = item
+            by_sha_and_len[key] = item
+        elif key not in by_sha_and_len:
+            by_sha_and_len[key] = item
+
+    resolved: dict[int, dict[str, Any]] = {}
+    for pref in index_parts:
+        stored = by_pack_and_no.get(pref.part_no)
+        if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
+            stored = by_sha_and_len.get((pref.sha256, pref.byte_length))
+        if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
+            raise DomainError(
+                f"{label} part {pref.part_no} is missing or does not match index checksum.",
+                code=incomplete_code,
+                status_code=409,
+            )
+        resolved[pref.part_no] = stored
+    return resolved
+
+
+def _archive_and_prune_superseded_packs(
+    conn: Any,
+    schema: str,
+    *,
+    table_exists: bool,
+    use_temp: bool,
+    native_project_id: str,
+    native_block_id: str,
+    version_tag: str,
+    stage_db: str,
+    artifact_kind: str,
+    pack_prefix: str,
+    keep_pack_id: str,
+    keep_ids: Sequence[UUID],
+    actor: str,
+    keep_archived: int | None = None,
+) -> dict[str, int]:
+    """Archive superseded pack rows (protecting `keep_ids`) and physically prune archived rows beyond `keep_archived`."""
+    effective_keep = get_pack_keep_archived() if keep_archived is None else keep_archived
+    unique_keep_ids = list(dict.fromkeys(keep_ids))
+    like1 = f"{pack_prefix}:%"
+    like2 = f"%:{pack_prefix}:%"
+    pruned_count = 0
+    pruned_bytes = 0
+
+    if table_exists and not use_temp:
+        tbl = sql.Identifier(schema, "di_design_artifact")
+        if unique_keep_ids:
+            # Transfer reused part ownership to the newly activated pack_id so archived generations stay atomic.
+            conn.execute(
+                sql.SQL(
+                    "UPDATE {} SET metadata = jsonb_set(metadata, '{{pack_id}}', to_jsonb(%s::text), true), "
+                    "updated_at = GREATEST(CURRENT_TIMESTAMP, created_at) "
+                    "WHERE id = ANY(%s) AND state='active' "
+                    "AND metadata->>'artifact_type'='part' "
+                    "AND COALESCE(metadata->>'pack_id', '') <> %s"
+                ).format(tbl),
+                (keep_pack_id, unique_keep_ids, keep_pack_id),
+            )
+        upd_params: list[Any] = [native_project_id, native_block_id, version_tag, stage_db, artifact_kind, like1, like2]
+        if unique_keep_ids:
+            keep_clause = "AND NOT (id = ANY(%s))"
+            upd_params.append(unique_keep_ids)
+        else:
+            keep_clause = "AND COALESCE(metadata->>'pack_id', '') <> %s"
+            upd_params.append(keep_pack_id)
+        conn.execute(
+            sql.SQL(
+                "UPDATE {} SET state='archived', updated_at=GREATEST(CURRENT_TIMESTAMP, created_at) "
+                "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
+                "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s AND state='active' "
+                "AND (view_name LIKE %s OR view_name LIKE %s) "
+                + keep_clause
+            ).format(tbl),
+            tuple(upd_params),
+        )
+
+        if effective_keep is not None and effective_keep >= 0:
+            try:
+                with conn.transaction():
+                    def _arch_where(prefix: str = "") -> str:
+                        return (
+                            f"{prefix}project_id=%s AND {prefix}block_id=%s AND COALESCE({prefix}version_id,'')=%s "
+                            f"AND COALESCE({prefix}design_stage,'')=%s AND {prefix}artifact_kind=%s AND {prefix}state='archived' "
+                            f"AND ({prefix}view_name LIKE %s OR {prefix}view_name LIKE %s)"
+                            + (f" AND NOT ({prefix}id = ANY(%s))" if unique_keep_ids else "")
+                        )
+
+                    base_params: list[Any] = [
+                        native_project_id,
+                        native_block_id,
+                        version_tag,
+                        stage_db,
+                        artifact_kind,
+                        like1,
+                        like2,
+                    ]
+                    if unique_keep_ids:
+                        base_params.append(unique_keep_ids)
+
+                    if effective_keep == 0:
+                        rows = conn.execute(
+                            sql.SQL("DELETE FROM {} WHERE " + _arch_where() + " RETURNING byte_length").format(tbl),
+                            tuple(base_params),
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            sql.SQL(
+                                "WITH archived_packs AS ("
+                                "  SELECT COALESCE(NULLIF(metadata->>'pack_id', ''), id::text) AS pack_key, "
+                                "         MAX(CASE WHEN metadata->>'artifact_type'='index' THEN updated_at END) AS idx_updated, "
+                                "         MAX(updated_at) AS last_updated, "
+                                "         MAX(created_at) AS last_created "
+                                "  FROM {} WHERE " + _arch_where() + " "
+                                "  GROUP BY 1 "
+                                "  ORDER BY idx_updated DESC NULLS LAST, last_updated DESC, last_created DESC, pack_key DESC "
+                                "  OFFSET %s"
+                                ") "
+                                "DELETE FROM {} a USING archived_packs p "
+                                "WHERE " + _arch_where("a.") + " "
+                                "AND COALESCE(NULLIF(a.metadata->>'pack_id', ''), a.id::text) = p.pack_key "
+                                "RETURNING a.byte_length"
+                            ).format(tbl, tbl),
+                            tuple(base_params) + (effective_keep,) + tuple(base_params),
+                        ).fetchall()
+                    pruned_count += len(rows)
+                    pruned_bytes += sum(int(r["byte_length"] or 0) for r in rows)
+            except psycopg.errors.InsufficientPrivilege as exc:
+                LOG.warning("Skipped pruning archived %s rows in di_design_artifact: %s", pack_prefix, type(exc).__name__)
+
+    temp_archivers = {
+        "cell_pack": temp_archive_previous_cell_packs,
+        "cell_name_pack": temp_archive_previous_cell_name_packs,
+        "cts_pack": temp_archive_previous_cts_packs,
+        "routing_pack": temp_archive_previous_routing_packs,
+    }
+    temp_res = temp_archivers[pack_prefix](
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        keep_pack_id=keep_pack_id,
+        actor=actor,
+        design_stage=stage_db,
+        keep_artifact_ids=unique_keep_ids,
+        keep_archived=effective_keep,
+    )
+    if isinstance(temp_res, dict):
+        pruned_count += int(temp_res.get("pruned_count") or 0)
+        pruned_bytes += int(temp_res.get("pruned_bytes") or 0)
+    return {"pruned_count": pruned_count, "pruned_bytes": pruned_bytes}
+
+
+def _insert_pack_artifact_row(
+    conn: Any,
+    schema: str,
+    *,
+    scope: dict[str, Any],
+    fp_ver_tag: str,
+    version_tag: str,
+    stage: str | None,
+    tool_name: str | None,
+    artifact_kind: str,
+    view_name: str,
+    title: str,
+    metadata: dict[str, Any],
+    filename: str,
+    raw_bytes: bytes,
+    actor: str,
+) -> dict[str, Any]:
+    return insert_design_artifact_row(
+        conn,
+        schema,
+        artifact_id=uuid4(),
+        project_id=scope["native_project_id"],
+        block_id=scope["native_block_id"],
+        fp_ver=fp_ver_tag,
+        version_id=version_tag,
+        design_stage=stage,
+        tool_name=tool_name,
+        net_ver=scope["net_ver"],
+        revision=scope["revision"],
+        eco_num=scope["eco_num"],
+        layout=scope["layout"],
+        area_project_id=scope["area_project_id"],
+        area_block_id=scope["area_block_id"],
+        area_version_id=scope["area_version_id"],
+        area_upload_id=scope["area_upload_id"],
+        artifact_kind=artifact_kind,
+        view_name=view_name,
+        title=title,
+        caption="",
+        metadata=metadata,
+        original_filename=filename,
+        mime_type="application/octet-stream",
+        width_px=None,
+        height_px=None,
+        artifact_bytes=raw_bytes,
+        thumbnail_bytes=None,
+        uploaded_by=actor,
+    )
+
+
 def ingest_floorplan_cell_pack(
     db: Any,
     settings: Any,
@@ -722,7 +1247,8 @@ def ingest_floorplan_cell_pack(
     if frame_type != expected_frame_type:
         raise DomainError("Cell pack binary artifact_type does not match metadata.", code="invalid_cell_pack", status_code=422)
 
-    actual_sha = sha256(raw_bytes).hexdigest()
+    digest_bytes = sha256(raw_bytes).digest()
+    actual_sha = digest_bytes.hex()
     if actual_sha != body.sha256:
         raise DomainError("Cell pack SHA-256 checksum mismatch.", code="sha256_mismatch", status_code=422)
 
@@ -791,82 +1317,29 @@ def ingest_floorplan_cell_pack(
         table_exists = bool(tbl_exists_row and tbl_exists_row["ok"])
         use_temp = should_write_temp_fallback(table_exists)  # [TEMP_ARTIFACT_FALLBACK]
 
-        part_by_no: dict[int, dict[str, Any]] = {}
-        if parsed_index is not None:
-            if not use_temp:
-                tbl = sql.Identifier(schema, "di_design_artifact")
-                prows = conn.execute(
-                    sql.SQL(
-                        "SELECT id, sha256, byte_length, metadata FROM {} "
-                        "WHERE project_id=%s AND block_id=%s AND version_id=%s "
-                        "AND COALESCE(design_stage,'')=%s AND artifact_kind='placement' AND state='active' "
-                        "AND metadata->>'pack_id'=%s AND metadata->>'artifact_type'='part'"
-                    ).format(tbl),
-                    (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
-                ).fetchall()
-                for pr in prows:
-                    pm = pr["metadata"] or {}
-                    pno = int(pm.get("part_no", -1))
-                    part_by_no[pno] = {
-                        "id": pr["id"],
-                        "part_no": pno,
-                        "sha256_hex": bytes(pr["sha256"]).hex(),
-                        "byte_length": int(pr["byte_length"]),
-                    }
-            else:
-                for pr in temp_list_cell_pack_parts(
-                    conn,
-                    schema,
-                    native_project_id=scope["native_project_id"],
-                    native_block_id=scope["native_block_id"],
-                    version_tag=version_tag,
-                    pack_id=body.pack_id,
-                    design_stage=stage_db,
-                ):
-                    part_by_no[pr["part_no"]] = pr
-
-            for pref in parsed_index.parts:
-                stored = part_by_no.get(pref.part_no)
-                if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
-                    raise DomainError(
-                        f"Cell pack part {pref.part_no} is missing or does not match index checksum.",
-                        code="cell_pack_incomplete",
-                        status_code=409,
-                    )
-
-        art = insert_design_artifact_row(
-            conn,
-            schema,
-            artifact_id=uuid4(),
-            project_id=scope["native_project_id"],
-            block_id=scope["native_block_id"],
-            fp_ver=fp_ver_tag,
-            version_id=version_tag,
-            design_stage=stage,
-            tool_name=body.tool_name,
-            net_ver=scope["net_ver"],
-            revision=scope["revision"],
-            eco_num=scope["eco_num"],
-            layout=scope["layout"],
-            area_project_id=scope["area_project_id"],
-            area_block_id=scope["area_block_id"],
-            area_version_id=scope["area_version_id"],
-            area_upload_id=scope["area_upload_id"],
-            artifact_kind="placement",
-            view_name=view_name,
-            title=f"Cell pack {body.artifact_type} ({fp_ver_tag})",
-            caption="",
-            metadata=art_meta,
-            original_filename=filename,
-            mime_type="application/octet-stream",
-            width_px=None,
-            height_px=None,
-            artifact_bytes=raw_bytes,
-            thumbnail_bytes=None,
-            uploaded_by=actor,
-        )
-
         if parsed_index is None:
+            reused = _find_reusable_pack_part(
+                conn,
+                schema,
+                use_temp=use_temp,
+                native_project_id=scope["native_project_id"],
+                native_block_id=scope["native_block_id"],
+                version_tag=version_tag,
+                stage_db=stage_db,
+                artifact_kind="placement",
+                pack_prefix="cell_pack",
+                digest_bytes=digest_bytes,
+                sha256_hex=actual_sha,
+                byte_length=len(raw_bytes),
+                preferred_pack_id=body.pack_id,
+                actor=actor,
+            )
+            art = reused if reused is not None else _insert_pack_artifact_row(
+                conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+                tool_name=body.tool_name, artifact_kind="placement", view_name=view_name,
+                title=f"Cell pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+                filename=filename, raw_bytes=raw_bytes, actor=actor,
+            )
             return {
                 "artifact_id": art["id"],
                 "pack_id": body.pack_id,
@@ -878,28 +1351,56 @@ def ingest_floorplan_cell_pack(
                 "byte_length": art["byte_length"],
             }
 
-        # Activate index: archive superseded cell_pack artifacts for THIS catalog version only
-        if table_exists and not use_temp:
-            tbl = sql.Identifier(schema, "di_design_artifact")
-            conn.execute(
-                sql.SQL(
-                    "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
-                    "WHERE project_id=%s AND block_id=%s AND version_id=%s "
-                    "AND COALESCE(design_stage,'')=%s AND artifact_kind='placement' AND state='active' "
-                    "AND (view_name LIKE 'cell_pack:%%' OR view_name LIKE '%%:cell_pack:%%') "
-                    "AND COALESCE(metadata->>'pack_id', '') <> %s"
-                ).format(tbl),
-                (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
-            )
-        temp_archive_previous_cell_packs(
+        part_by_no = _resolve_pack_parts_for_index(
             conn,
             schema,
+            use_temp=use_temp,
             native_project_id=scope["native_project_id"],
             native_block_id=scope["native_block_id"],
             version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            pack_prefix="cell_pack",
+            pack_id=body.pack_id,
+            index_parts=parsed_index.parts,
+            incomplete_code="cell_pack_incomplete",
+            label="Cell pack",
+        )
+        reused_idx = _find_or_reactivate_pack_index(
+            conn,
+            schema,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            view_name=view_name,
+            digest_bytes=digest_bytes,
+        )
+        art = reused_idx if reused_idx is not None else _insert_pack_artifact_row(
+            conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+            tool_name=body.tool_name, artifact_kind="placement", view_name=view_name,
+            title=f"Cell pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+            filename=filename, raw_bytes=raw_bytes, actor=actor,
+        )
+
+        # Activate index: archive superseded cell_pack artifacts (protecting reused parts) and prune archived rows
+        keep_ids = [art["id"], *(part_by_no[pref.part_no]["id"] for pref in parsed_index.parts)]
+        prune_res = _archive_and_prune_superseded_packs(
+            conn,
+            schema,
+            table_exists=table_exists,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            pack_prefix="cell_pack",
             keep_pack_id=body.pack_id,
+            keep_ids=keep_ids,
             actor=actor,
-            design_stage=stage_db,
         )
 
         cell_pack_summary = {
@@ -948,6 +1449,9 @@ def ingest_floorplan_cell_pack(
             "pack_id": body.pack_id,
             "artifact_type": "index",
             "activated": True,
+            "deduplicated": art["deduplicated"],
+            "pruned_count": prune_res["pruned_count"],
+            "pruned_bytes": prune_res["pruned_bytes"],
             "cell_pack": cell_pack_summary,
         }
 
@@ -970,7 +1474,8 @@ def ingest_floorplan_cell_name_pack(
     if frame_type != expected_frame_type:
         raise DomainError("Cell name pack binary artifact_type does not match metadata.", code="invalid_cell_name_pack", status_code=422)
 
-    actual_sha = sha256(raw_bytes).hexdigest()
+    digest_bytes = sha256(raw_bytes).digest()
+    actual_sha = digest_bytes.hex()
     if actual_sha != body.sha256:
         raise DomainError("Cell name pack SHA-256 checksum mismatch.", code="sha256_mismatch", status_code=422)
 
@@ -1039,83 +1544,29 @@ def ingest_floorplan_cell_name_pack(
         table_exists = bool(tbl_exists_row and tbl_exists_row["ok"])
         use_temp = should_write_temp_fallback(table_exists)  # [TEMP_ARTIFACT_FALLBACK]
 
-        part_by_no: dict[int, dict[str, Any]] = {}
-        if parsed_index is not None:
-            if not use_temp:
-                tbl = sql.Identifier(schema, "di_design_artifact")
-                prows = conn.execute(
-                    sql.SQL(
-                        "SELECT id, sha256, byte_length, metadata FROM {} "
-                        "WHERE project_id=%s AND block_id=%s AND version_id=%s "
-                        "AND COALESCE(design_stage,'')=%s AND artifact_kind='placement' AND state='active' "
-                        "AND (view_name LIKE 'cell_name_pack:%%' OR view_name LIKE '%%:cell_name_pack:%%') "
-                        "AND metadata->>'pack_id'=%s AND metadata->>'artifact_type'='part'"
-                    ).format(tbl),
-                    (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
-                ).fetchall()
-                for pr in prows:
-                    pm = pr["metadata"] or {}
-                    pno = int(pm.get("part_no", -1))
-                    part_by_no[pno] = {
-                        "id": pr["id"],
-                        "part_no": pno,
-                        "sha256_hex": bytes(pr["sha256"]).hex(),
-                        "byte_length": int(pr["byte_length"]),
-                    }
-            else:
-                for pr in temp_list_cell_name_pack_parts(
-                    conn,
-                    schema,
-                    native_project_id=scope["native_project_id"],
-                    native_block_id=scope["native_block_id"],
-                    version_tag=version_tag,
-                    pack_id=body.pack_id,
-                    design_stage=stage_db,
-                ):
-                    part_by_no[pr["part_no"]] = pr
-
-            for pref in parsed_index.parts:
-                stored = part_by_no.get(pref.part_no)
-                if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
-                    raise DomainError(
-                        f"Cell name pack part {pref.part_no} is missing or does not match index checksum.",
-                        code="cell_name_pack_incomplete",
-                        status_code=409,
-                    )
-
-        art = insert_design_artifact_row(
-            conn,
-            schema,
-            artifact_id=uuid4(),
-            project_id=scope["native_project_id"],
-            block_id=scope["native_block_id"],
-            fp_ver=fp_ver_tag,
-            version_id=version_tag,
-            design_stage=stage,
-            tool_name=body.tool_name,
-            net_ver=scope["net_ver"],
-            revision=scope["revision"],
-            eco_num=scope["eco_num"],
-            layout=scope["layout"],
-            area_project_id=scope["area_project_id"],
-            area_block_id=scope["area_block_id"],
-            area_version_id=scope["area_version_id"],
-            area_upload_id=scope["area_upload_id"],
-            artifact_kind="placement",
-            view_name=view_name,
-            title=f"Cell name pack {body.artifact_type} ({fp_ver_tag})",
-            caption="",
-            metadata=art_meta,
-            original_filename=filename,
-            mime_type="application/octet-stream",
-            width_px=None,
-            height_px=None,
-            artifact_bytes=raw_bytes,
-            thumbnail_bytes=None,
-            uploaded_by=actor,
-        )
-
         if parsed_index is None:
+            reused = _find_reusable_pack_part(
+                conn,
+                schema,
+                use_temp=use_temp,
+                native_project_id=scope["native_project_id"],
+                native_block_id=scope["native_block_id"],
+                version_tag=version_tag,
+                stage_db=stage_db,
+                artifact_kind="placement",
+                pack_prefix="cell_name_pack",
+                digest_bytes=digest_bytes,
+                sha256_hex=actual_sha,
+                byte_length=len(raw_bytes),
+                preferred_pack_id=body.pack_id,
+                actor=actor,
+            )
+            art = reused if reused is not None else _insert_pack_artifact_row(
+                conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+                tool_name=body.tool_name, artifact_kind="placement", view_name=view_name,
+                title=f"Cell name pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+                filename=filename, raw_bytes=raw_bytes, actor=actor,
+            )
             return {
                 "artifact_id": art["id"],
                 "pack_id": body.pack_id,
@@ -1127,27 +1578,56 @@ def ingest_floorplan_cell_name_pack(
                 "byte_length": art["byte_length"],
             }
 
-        if table_exists and not use_temp:
-            tbl = sql.Identifier(schema, "di_design_artifact")
-            conn.execute(
-                sql.SQL(
-                    "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
-                    "WHERE project_id=%s AND block_id=%s AND version_id=%s "
-                    "AND COALESCE(design_stage,'')=%s AND artifact_kind='placement' AND state='active' "
-                    "AND (view_name LIKE 'cell_name_pack:%%' OR view_name LIKE '%%:cell_name_pack:%%') "
-                    "AND COALESCE(metadata->>'pack_id', '') <> %s"
-                ).format(tbl),
-                (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
-            )
-        temp_archive_previous_cell_name_packs(
+        part_by_no = _resolve_pack_parts_for_index(
             conn,
             schema,
+            use_temp=use_temp,
             native_project_id=scope["native_project_id"],
             native_block_id=scope["native_block_id"],
             version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            pack_prefix="cell_name_pack",
+            pack_id=body.pack_id,
+            index_parts=parsed_index.parts,
+            incomplete_code="cell_name_pack_incomplete",
+            label="Cell name pack",
+        )
+        reused_idx = _find_or_reactivate_pack_index(
+            conn,
+            schema,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            view_name=view_name,
+            digest_bytes=digest_bytes,
+        )
+        art = reused_idx if reused_idx is not None else _insert_pack_artifact_row(
+            conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+            tool_name=body.tool_name, artifact_kind="placement", view_name=view_name,
+            title=f"Cell name pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+            filename=filename, raw_bytes=raw_bytes, actor=actor,
+        )
+
+        # Activate index: archive superseded cell_name_pack artifacts (protecting reused parts) and prune archived rows
+        keep_ids = [art["id"], *(part_by_no[pref.part_no]["id"] for pref in parsed_index.parts)]
+        prune_res = _archive_and_prune_superseded_packs(
+            conn,
+            schema,
+            table_exists=table_exists,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            pack_prefix="cell_name_pack",
             keep_pack_id=body.pack_id,
+            keep_ids=keep_ids,
             actor=actor,
-            design_stage=stage_db,
         )
 
         cell_name_pack_summary = {
@@ -1199,6 +1679,9 @@ def ingest_floorplan_cell_name_pack(
             "pack_id": body.pack_id,
             "artifact_type": "index",
             "activated": True,
+            "deduplicated": art["deduplicated"],
+            "pruned_count": prune_res["pruned_count"],
+            "pruned_bytes": prune_res["pruned_bytes"],
             "cell_name_pack": cell_name_pack_summary,
         }
 
@@ -1221,7 +1704,8 @@ def ingest_floorplan_cts_pack(
     if frame_type != expected_frame_type:
         raise DomainError("CTS pack binary artifact_type does not match metadata.", code="invalid_cts_pack", status_code=422)
 
-    actual_sha = sha256(raw_bytes).hexdigest()
+    digest_bytes = sha256(raw_bytes).digest()
+    actual_sha = digest_bytes.hex()
     if actual_sha != body.sha256:
         raise DomainError("CTS pack SHA-256 checksum mismatch.", code="sha256_mismatch", status_code=422)
 
@@ -1290,82 +1774,29 @@ def ingest_floorplan_cts_pack(
         table_exists = bool(tbl_exists_row and tbl_exists_row["ok"])
         use_temp = should_write_temp_fallback(table_exists)  # [TEMP_ARTIFACT_FALLBACK]
 
-        part_by_no: dict[int, dict[str, Any]] = {}
-        if parsed_index is not None:
-            if not use_temp:
-                tbl = sql.Identifier(schema, "di_design_artifact")
-                prows = conn.execute(
-                    sql.SQL(
-                        "SELECT id, sha256, byte_length, metadata FROM {} "
-                        "WHERE project_id=%s AND block_id=%s AND version_id=%s "
-                        "AND COALESCE(design_stage,'')=%s AND artifact_kind='clock_tree' AND state='active' "
-                        "AND metadata->>'pack_id'=%s AND metadata->>'artifact_type'='part'"
-                    ).format(tbl),
-                    (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
-                ).fetchall()
-                for pr in prows:
-                    pm = pr["metadata"] or {}
-                    pno = int(pm.get("part_no", -1))
-                    part_by_no[pno] = {
-                        "id": pr["id"],
-                        "part_no": pno,
-                        "sha256_hex": bytes(pr["sha256"]).hex(),
-                        "byte_length": int(pr["byte_length"]),
-                    }
-            else:
-                for pr in temp_list_cts_pack_parts(
-                    conn,
-                    schema,
-                    native_project_id=scope["native_project_id"],
-                    native_block_id=scope["native_block_id"],
-                    version_tag=version_tag,
-                    pack_id=body.pack_id,
-                    design_stage=stage_db,
-                ):
-                    part_by_no[pr["part_no"]] = pr
-
-            for pref in parsed_index.parts:
-                stored = part_by_no.get(pref.part_no)
-                if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
-                    raise DomainError(
-                        f"CTS pack part {pref.part_no} is missing or does not match index checksum.",
-                        code="cts_pack_incomplete",
-                        status_code=409,
-                    )
-
-        art = insert_design_artifact_row(
-            conn,
-            schema,
-            artifact_id=uuid4(),
-            project_id=scope["native_project_id"],
-            block_id=scope["native_block_id"],
-            fp_ver=fp_ver_tag,
-            version_id=version_tag,
-            design_stage=stage,
-            tool_name=body.tool_name,
-            net_ver=scope["net_ver"],
-            revision=scope["revision"],
-            eco_num=scope["eco_num"],
-            layout=scope["layout"],
-            area_project_id=scope["area_project_id"],
-            area_block_id=scope["area_block_id"],
-            area_version_id=scope["area_version_id"],
-            area_upload_id=scope["area_upload_id"],
-            artifact_kind="clock_tree",
-            view_name=view_name,
-            title=f"CTS pack {body.artifact_type} ({fp_ver_tag})",
-            caption="",
-            metadata=art_meta,
-            original_filename=filename,
-            mime_type="application/octet-stream",
-            width_px=None,
-            height_px=None,
-            artifact_bytes=raw_bytes,
-            thumbnail_bytes=None,
-            uploaded_by=actor,
-        )
-
         if parsed_index is None:
+            reused = _find_reusable_pack_part(
+                conn,
+                schema,
+                use_temp=use_temp,
+                native_project_id=scope["native_project_id"],
+                native_block_id=scope["native_block_id"],
+                version_tag=version_tag,
+                stage_db=stage_db,
+                artifact_kind="clock_tree",
+                pack_prefix="cts_pack",
+                digest_bytes=digest_bytes,
+                sha256_hex=actual_sha,
+                byte_length=len(raw_bytes),
+                preferred_pack_id=body.pack_id,
+                actor=actor,
+            )
+            art = reused if reused is not None else _insert_pack_artifact_row(
+                conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+                tool_name=body.tool_name, artifact_kind="clock_tree", view_name=view_name,
+                title=f"CTS pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+                filename=filename, raw_bytes=raw_bytes, actor=actor,
+            )
             return {
                 "artifact_id": art["id"],
                 "pack_id": body.pack_id,
@@ -1377,27 +1808,55 @@ def ingest_floorplan_cts_pack(
                 "byte_length": art["byte_length"],
             }
 
-        if table_exists and not use_temp:
-            tbl = sql.Identifier(schema, "di_design_artifact")
-            conn.execute(
-                sql.SQL(
-                    "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
-                    "WHERE project_id=%s AND block_id=%s AND version_id=%s "
-                    "AND COALESCE(design_stage,'')=%s AND artifact_kind='clock_tree' AND state='active' "
-                    "AND (view_name LIKE 'cts_pack:%%' OR view_name LIKE '%%:cts_pack:%%') "
-                    "AND COALESCE(metadata->>'pack_id', '') <> %s"
-                ).format(tbl),
-                (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
-            )
-        temp_archive_previous_cts_packs(
+        part_by_no = _resolve_pack_parts_for_index(
             conn,
             schema,
+            use_temp=use_temp,
             native_project_id=scope["native_project_id"],
             native_block_id=scope["native_block_id"],
             version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="clock_tree",
+            pack_prefix="cts_pack",
+            pack_id=body.pack_id,
+            index_parts=parsed_index.parts,
+            incomplete_code="cts_pack_incomplete",
+            label="CTS pack",
+        )
+        reused_idx = _find_or_reactivate_pack_index(
+            conn,
+            schema,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="clock_tree",
+            view_name=view_name,
+            digest_bytes=digest_bytes,
+        )
+        art = reused_idx if reused_idx is not None else _insert_pack_artifact_row(
+            conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+            tool_name=body.tool_name, artifact_kind="clock_tree", view_name=view_name,
+            title=f"CTS pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+            filename=filename, raw_bytes=raw_bytes, actor=actor,
+        )
+
+        keep_ids = [art["id"], *(part_by_no[pref.part_no]["id"] for pref in parsed_index.parts)]
+        prune_res = _archive_and_prune_superseded_packs(
+            conn,
+            schema,
+            table_exists=table_exists,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="clock_tree",
+            pack_prefix="cts_pack",
             keep_pack_id=body.pack_id,
+            keep_ids=keep_ids,
             actor=actor,
-            design_stage=stage_db,
         )
 
         cts_pack_summary = {
@@ -1458,6 +1917,9 @@ def ingest_floorplan_cts_pack(
             "pack_id": body.pack_id,
             "artifact_type": "index",
             "activated": True,
+            "deduplicated": art["deduplicated"],
+            "pruned_count": prune_res["pruned_count"],
+            "pruned_bytes": prune_res["pruned_bytes"],
             "cts_pack": cts_pack_summary,
         }
 
@@ -1480,7 +1942,8 @@ def ingest_floorplan_routing_pack(
     if frame_type != expected_frame_type:
         raise DomainError("Routing pack binary artifact_type does not match metadata.", code="invalid_routing_pack", status_code=422)
 
-    actual_sha = sha256(raw_bytes).hexdigest()
+    digest_bytes = sha256(raw_bytes).digest()
+    actual_sha = digest_bytes.hex()
     if actual_sha != body.sha256:
         raise DomainError("Routing pack SHA-256 checksum mismatch.", code="sha256_mismatch", status_code=422)
 
@@ -1549,82 +2012,29 @@ def ingest_floorplan_routing_pack(
         table_exists = bool(tbl_exists_row and tbl_exists_row["ok"])
         use_temp = should_write_temp_fallback(table_exists)  # [TEMP_ARTIFACT_FALLBACK]
 
-        part_by_no: dict[int, dict[str, Any]] = {}
-        if parsed_index is not None:
-            if not use_temp:
-                tbl = sql.Identifier(schema, "di_design_artifact")
-                prows = conn.execute(
-                    sql.SQL(
-                        "SELECT id, sha256, byte_length, metadata FROM {} "
-                        "WHERE project_id=%s AND block_id=%s AND version_id=%s "
-                        "AND COALESCE(design_stage,'')=%s AND artifact_kind='routing' AND state='active' "
-                        "AND metadata->>'pack_id'=%s AND metadata->>'artifact_type'='part'"
-                    ).format(tbl),
-                    (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
-                ).fetchall()
-                for pr in prows:
-                    pm = pr["metadata"] or {}
-                    pno = int(pm.get("part_no", -1))
-                    part_by_no[pno] = {
-                        "id": pr["id"],
-                        "part_no": pno,
-                        "sha256_hex": bytes(pr["sha256"]).hex(),
-                        "byte_length": int(pr["byte_length"]),
-                    }
-            else:
-                for pr in temp_list_routing_pack_parts(
-                    conn,
-                    schema,
-                    native_project_id=scope["native_project_id"],
-                    native_block_id=scope["native_block_id"],
-                    version_tag=version_tag,
-                    pack_id=body.pack_id,
-                    design_stage=stage_db,
-                ):
-                    part_by_no[pr["part_no"]] = pr
-
-            for pref in parsed_index.parts:
-                stored = part_by_no.get(pref.part_no)
-                if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
-                    raise DomainError(
-                        f"Routing pack part {pref.part_no} is missing or does not match index checksum.",
-                        code="routing_pack_incomplete",
-                        status_code=409,
-                    )
-
-        art = insert_design_artifact_row(
-            conn,
-            schema,
-            artifact_id=uuid4(),
-            project_id=scope["native_project_id"],
-            block_id=scope["native_block_id"],
-            fp_ver=fp_ver_tag,
-            version_id=version_tag,
-            design_stage=stage,
-            tool_name=body.tool_name,
-            net_ver=scope["net_ver"],
-            revision=scope["revision"],
-            eco_num=scope["eco_num"],
-            layout=scope["layout"],
-            area_project_id=scope["area_project_id"],
-            area_block_id=scope["area_block_id"],
-            area_version_id=scope["area_version_id"],
-            area_upload_id=scope["area_upload_id"],
-            artifact_kind="routing",
-            view_name=view_name,
-            title=f"Routing density pack {body.artifact_type} ({fp_ver_tag})",
-            caption="",
-            metadata=art_meta,
-            original_filename=filename,
-            mime_type="application/octet-stream",
-            width_px=None,
-            height_px=None,
-            artifact_bytes=raw_bytes,
-            thumbnail_bytes=None,
-            uploaded_by=actor,
-        )
-
         if parsed_index is None:
+            reused = _find_reusable_pack_part(
+                conn,
+                schema,
+                use_temp=use_temp,
+                native_project_id=scope["native_project_id"],
+                native_block_id=scope["native_block_id"],
+                version_tag=version_tag,
+                stage_db=stage_db,
+                artifact_kind="routing",
+                pack_prefix="routing_pack",
+                digest_bytes=digest_bytes,
+                sha256_hex=actual_sha,
+                byte_length=len(raw_bytes),
+                preferred_pack_id=body.pack_id,
+                actor=actor,
+            )
+            art = reused if reused is not None else _insert_pack_artifact_row(
+                conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+                tool_name=body.tool_name, artifact_kind="routing", view_name=view_name,
+                title=f"Routing density pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+                filename=filename, raw_bytes=raw_bytes, actor=actor,
+            )
             return {
                 "artifact_id": art["id"],
                 "pack_id": body.pack_id,
@@ -1636,27 +2046,55 @@ def ingest_floorplan_routing_pack(
                 "byte_length": art["byte_length"],
             }
 
-        if table_exists and not use_temp:
-            tbl = sql.Identifier(schema, "di_design_artifact")
-            conn.execute(
-                sql.SQL(
-                    "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
-                    "WHERE project_id=%s AND block_id=%s AND version_id=%s "
-                    "AND COALESCE(design_stage,'')=%s AND artifact_kind='routing' AND state='active' "
-                    "AND (view_name LIKE 'routing_pack:%%' OR view_name LIKE '%%:routing_pack:%%') "
-                    "AND COALESCE(metadata->>'pack_id', '') <> %s"
-                ).format(tbl),
-                (scope["native_project_id"], scope["native_block_id"], version_tag, stage_db, body.pack_id),
-            )
-        temp_archive_previous_routing_packs(
+        part_by_no = _resolve_pack_parts_for_index(
             conn,
             schema,
+            use_temp=use_temp,
             native_project_id=scope["native_project_id"],
             native_block_id=scope["native_block_id"],
             version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="routing",
+            pack_prefix="routing_pack",
+            pack_id=body.pack_id,
+            index_parts=parsed_index.parts,
+            incomplete_code="routing_pack_incomplete",
+            label="Routing pack",
+        )
+        reused_idx = _find_or_reactivate_pack_index(
+            conn,
+            schema,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="routing",
+            view_name=view_name,
+            digest_bytes=digest_bytes,
+        )
+        art = reused_idx if reused_idx is not None else _insert_pack_artifact_row(
+            conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+            tool_name=body.tool_name, artifact_kind="routing", view_name=view_name,
+            title=f"Routing density pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+            filename=filename, raw_bytes=raw_bytes, actor=actor,
+        )
+
+        keep_ids = [art["id"], *(part_by_no[pref.part_no]["id"] for pref in parsed_index.parts)]
+        prune_res = _archive_and_prune_superseded_packs(
+            conn,
+            schema,
+            table_exists=table_exists,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="routing",
+            pack_prefix="routing_pack",
             keep_pack_id=body.pack_id,
+            keep_ids=keep_ids,
             actor=actor,
-            design_stage=stage_db,
         )
 
         routing_pack_summary = {
@@ -1717,5 +2155,287 @@ def ingest_floorplan_routing_pack(
             "pack_id": body.pack_id,
             "artifact_type": "index",
             "activated": True,
+            "deduplicated": art["deduplicated"],
+            "pruned_count": prune_res["pruned_count"],
+            "pruned_bytes": prune_res["pruned_bytes"],
             "routing_pack": routing_pack_summary,
         }
+
+
+def _collect_referenced_fp_artifact_ids(conn: Any, schema: str) -> list[UUID]:
+    """Collect every artifact UUID currently referenced by any non-archived `fp_version` record."""
+    tr_exists = conn.execute(
+        "SELECT to_regclass(%s) IS NOT NULL AS ok",
+        (f"{schema}.di_area_power_tracking_record",),
+    ).fetchone()
+    if not (tr_exists and tr_exists["ok"]):
+        return []
+    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    rows = conn.execute(
+        sql.SQL("SELECT payload FROM {} WHERE record_type='fp_version' AND state <> 'archived'").format(tr_tbl)
+    ).fetchall()
+    seen: set[UUID] = set()
+    out: list[UUID] = []
+
+    def _add(raw_id: Any) -> None:
+        if not raw_id:
+            return
+        try:
+            uid = UUID(str(raw_id))
+        except (ValueError, TypeError):
+            return
+        if uid not in seen:
+            seen.add(uid)
+            out.append(uid)
+
+    for row in rows:
+        payload = row.get("payload") or {}
+        if not isinstance(payload, dict):
+            continue
+        _add(payload.get("master_artifact_id"))
+        for pack_key in ("cell_pack", "cts_pack", "routing_pack"):
+            pk = payload.get(pack_key)
+            if not isinstance(pk, dict):
+                continue
+            _add(pk.get("index_artifact_id"))
+            for part in pk.get("parts") or ():
+                if isinstance(part, dict):
+                    _add(part.get("artifact_id"))
+    return out
+
+
+def prune_archived_floorplan_artifacts(
+    conn: Any,
+    schema: str,
+    *,
+    keep_archived: int = 0,
+    include_vector_master: bool = True,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Prune unreferenced `state='archived'` floorplan pack (and optionally `vector_master`) rows across the schema."""
+    if keep_archived < 0:
+        raise ValueError("keep_archived must be >= 0")
+
+    referenced_ids = _collect_referenced_fp_artifact_ids(conn, schema)
+    summary: dict[str, Any] = {
+        "dry_run": bool(dry_run),
+        "keep_archived": int(keep_archived),
+        "include_vector_master": bool(include_vector_master),
+        "referenced_protected": len(referenced_ids),
+        "di_design_artifact": {"rows": 0, "bytes": 0},
+        "fp_artifact_tmp": {"rows": 0, "bytes": 0},
+        "total_rows": 0,
+        "total_bytes": 0,
+    }
+
+    def _family_case(view_expr: str, kind_expr: str) -> str:
+        cases = [
+            f"WHEN {view_expr} LIKE 'cell_pack:%%' OR {view_expr} LIKE '%%:cell_pack:%%' THEN 'cell_pack'",
+            f"WHEN {view_expr} LIKE 'cts_pack:%%' OR {view_expr} LIKE '%%:cts_pack:%%' THEN 'cts_pack'",
+            f"WHEN {view_expr} LIKE 'routing_pack:%%' OR {view_expr} LIKE '%%:routing_pack:%%' THEN 'routing_pack'",
+        ]
+        if include_vector_master:
+            cases.append(
+                f"WHEN {kind_expr} = 'floorplan' AND ({view_expr} = 'vector_master' OR {view_expr} LIKE '%%:vector_master') THEN 'vector_master'"
+            )
+        return "CASE " + " ".join(cases) + " ELSE NULL END"
+
+    # 1. di_design_artifact
+    art_exists = conn.execute(
+        "SELECT to_regclass(%s) IS NOT NULL AS ok",
+        (f"{schema}.di_design_artifact",),
+    ).fetchone()
+    if art_exists and art_exists["ok"]:
+        art_tbl = sql.Identifier(schema, "di_design_artifact")
+        family_sql = _family_case("view_name", "artifact_kind")
+        ref_clause = "AND NOT (id = ANY(%s))" if referenced_ids else ""
+        ref_params: tuple[Any, ...] = (referenced_ids,) if referenced_ids else ()
+        if keep_archived == 0:
+            cte = (
+                "WITH doomed AS ("
+                f"  SELECT id, byte_length FROM {{}} "
+                f"  WHERE state='archived' AND ({family_sql}) IS NOT NULL {ref_clause}"
+                ") "
+            )
+            params = ref_params
+        else:
+            cte = (
+                "WITH eligible AS ("
+                f"  SELECT id, project_id, block_id, COALESCE(version_id,'') AS ver_key, "
+                f"         COALESCE(design_stage,'') AS stage_key, artifact_kind, "
+                f"         ({family_sql}) AS family, "
+                f"         COALESCE(NULLIF(metadata->>'pack_id', ''), id::text) AS pack_key, "
+                f"         (metadata->>'artifact_type') AS artifact_type, "
+                f"         byte_length, created_at, updated_at "
+                f"  FROM {{}} "
+                f"  WHERE state='archived' AND ({family_sql}) IS NOT NULL {ref_clause}"
+                "), grouped AS ("
+                "  SELECT project_id, block_id, ver_key, stage_key, artifact_kind, family, pack_key, "
+                "         ROW_NUMBER() OVER ("
+                "           PARTITION BY project_id, block_id, ver_key, stage_key, artifact_kind, family "
+                "           ORDER BY MAX(CASE WHEN artifact_type='index' THEN updated_at END) DESC NULLS LAST, "
+                "                    MAX(updated_at) DESC, MAX(created_at) DESC, pack_key DESC"
+                "         ) AS rn "
+                "  FROM eligible "
+                "  GROUP BY 1, 2, 3, 4, 5, 6, 7"
+                "), doomed AS ("
+                "  SELECT e.id, e.byte_length "
+                "  FROM eligible e JOIN grouped g "
+                "    ON e.project_id=g.project_id AND e.block_id=g.block_id AND e.ver_key=g.ver_key "
+                "   AND e.stage_key=g.stage_key AND e.artifact_kind=g.artifact_kind "
+                "   AND e.family=g.family AND e.pack_key=g.pack_key "
+                "  WHERE g.rn > %s"
+                ") "
+            )
+            params = ref_params + (keep_archived,)
+
+        if dry_run:
+            row = conn.execute(
+                sql.SQL(cte + "SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_length), 0) AS bytes FROM doomed").format(art_tbl),
+                params,
+            ).fetchone()
+            summary["di_design_artifact"] = {"rows": int(row["cnt"] or 0), "bytes": int(row["bytes"] or 0)}
+        else:
+            rows = conn.execute(
+                sql.SQL(cte + "DELETE FROM {} a USING doomed d WHERE a.id = d.id RETURNING a.byte_length").format(art_tbl, art_tbl),
+                params,
+            ).fetchall()
+            summary["di_design_artifact"] = {
+                "rows": len(rows),
+                "bytes": sum(int(r["byte_length"] or 0) for r in rows),
+            }
+
+    # 2. fp_artifact_tmp (legacy/fallback rows if any exist)
+    tr_exists = conn.execute(
+        "SELECT to_regclass(%s) IS NOT NULL AS ok",
+        (f"{schema}.di_area_power_tracking_record",),
+    ).fetchone()
+    if tr_exists and tr_exists["ok"] and is_temp_fallback_enabled():
+        tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+        family_sql = _family_case("COALESCE(payload->>'view_name','')", "COALESCE(payload->>'artifact_kind','')")
+        ref_clause = "AND NOT (id = ANY(%s))" if referenced_ids else ""
+        base_tmp_params: tuple[Any, ...] = (TEMP_RECORD_TYPE,) + ((referenced_ids,) if referenced_ids else ())
+        if keep_archived == 0:
+            cte = (
+                "WITH doomed AS ("
+                f"  SELECT id, COALESCE((payload->>'byte_length')::bigint, 0) AS byte_length FROM {{}} "
+                f"  WHERE record_type=%s AND state='archived' AND ({family_sql}) IS NOT NULL {ref_clause}"
+                ") "
+            )
+            params = base_tmp_params
+        else:
+            cte = (
+                "WITH eligible AS ("
+                f"  SELECT id, COALESCE(payload->>'native_project_id','') AS project_id, "
+                f"         COALESCE(payload->>'native_block_id','') AS block_id, "
+                f"         COALESCE(payload->>'version_id','') AS ver_key, "
+                f"         COALESCE(payload->>'design_stage','') AS stage_key, "
+                f"         COALESCE(payload->>'artifact_kind','') AS artifact_kind, "
+                f"         ({family_sql}) AS family, "
+                f"         COALESCE(NULLIF(payload->'metadata'->>'pack_id', ''), id::text) AS pack_key, "
+                f"         (payload->'metadata'->>'artifact_type') AS artifact_type, "
+                f"         COALESCE((payload->>'byte_length')::bigint, 0) AS byte_length, "
+                f"         created_at, updated_at "
+                f"  FROM {{}} "
+                f"  WHERE record_type=%s AND state='archived' AND ({family_sql}) IS NOT NULL {ref_clause}"
+                "), grouped AS ("
+                "  SELECT project_id, block_id, ver_key, stage_key, artifact_kind, family, pack_key, "
+                "         ROW_NUMBER() OVER ("
+                "           PARTITION BY project_id, block_id, ver_key, stage_key, artifact_kind, family "
+                "           ORDER BY MAX(CASE WHEN artifact_type='index' THEN updated_at END) DESC NULLS LAST, "
+                "                    MAX(updated_at) DESC, MAX(created_at) DESC, pack_key DESC"
+                "         ) AS rn "
+                "  FROM eligible "
+                "  GROUP BY 1, 2, 3, 4, 5, 6, 7"
+                "), doomed AS ("
+                "  SELECT e.id, e.byte_length "
+                "  FROM eligible e JOIN grouped g "
+                "    ON e.project_id=g.project_id AND e.block_id=g.block_id AND e.ver_key=g.ver_key "
+                "   AND e.stage_key=g.stage_key AND e.artifact_kind=g.artifact_kind "
+                "   AND e.family=g.family AND e.pack_key=g.pack_key "
+                "  WHERE g.rn > %s"
+                ") "
+            )
+            params = base_tmp_params + (keep_archived,)
+
+        if dry_run:
+            row = conn.execute(
+                sql.SQL(cte + "SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_length), 0) AS bytes FROM doomed").format(tr_tbl),
+                params,
+            ).fetchone()
+            summary["fp_artifact_tmp"] = {"rows": int(row["cnt"] or 0), "bytes": int(row["bytes"] or 0)}
+        else:
+            try:
+                with conn.transaction():
+                    rows = conn.execute(
+                        sql.SQL(
+                            cte
+                            + "DELETE FROM {} a USING doomed d WHERE a.id = d.id "
+                            + "RETURNING COALESCE((a.payload->>'byte_length')::bigint, 0) AS byte_length"
+                        ).format(tr_tbl, tr_tbl),
+                        params,
+                    ).fetchall()
+                summary["fp_artifact_tmp"] = {
+                    "rows": len(rows),
+                    "bytes": sum(int(r["byte_length"] or 0) for r in rows),
+                }
+            except (psycopg.errors.InsufficientPrivilege, psycopg.errors.ForeignKeyViolation) as exc:
+                LOG.warning("Skipped pruning fp_artifact_tmp during global prune: %s", type(exc).__name__)
+
+    summary["total_rows"] = summary["di_design_artifact"]["rows"] + summary["fp_artifact_tmp"]["rows"]
+    summary["total_bytes"] = summary["di_design_artifact"]["bytes"] + summary["fp_artifact_tmp"]["bytes"]
+    return summary
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Floorplan artifact storage maintenance.")
+    parser.add_argument(
+        "--prune-archived",
+        action="store_true",
+        help="Inspect (or with --apply, physically delete) unreferenced archived floorplan packs.",
+    )
+    parser.add_argument(
+        "--keep-archived",
+        type=int,
+        default=None,
+        help="Archived generations to keep per version/stage/pack kind (default: FLOORPLAN_PACK_KEEP_ARCHIVED or 0).",
+    )
+    parser.add_argument(
+        "--no-vector-master",
+        action="store_true",
+        help="Do not include archived vector_master SVGs; prune only cell/cts/routing packs.",
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Execute physical DELETE (without this flag, runs read-only dry-run).",
+    )
+    args = parser.parse_args(argv)
+    if not args.prune_archived:
+        parser.error("Specify --prune-archived.")
+    keep = args.keep_archived
+    if keep is None:
+        env_keep = get_pack_keep_archived()
+        keep = 0 if env_keep is None else env_keep
+    if keep < 0:
+        parser.error("--keep-archived must be >= 0.")
+
+    from common.area_power.config import Settings
+    from common.area_power.db import Database
+
+    settings = Settings.from_env()
+    db = Database(settings)
+    with db.connect() as conn:
+        result = prune_archived_floorplan_artifacts(
+            conn,
+            settings.db_schema,
+            keep_archived=keep,
+            include_vector_master=not args.no_vector_master,
+            dry_run=not args.apply,
+        )
+    print(dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -19,7 +19,7 @@ import json
 import struct
 import sys
 from typing import Iterable, Literal
-from uuid import uuid4
+from uuid import UUID
 import zlib
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -421,7 +421,7 @@ def build_cell_name_pack_from_parent_stream(
 
     Memory-bounded: flushes & zlib-compresses blocks as soon as cell count, parent count, or raw byte target is hit.
     """
-    pid = pack_id or str(uuid4())
+    explicit_pid = (pack_id or "").strip() or None
     part_buffers: list[bytearray] = []
     cur_part = bytearray()
     block_refs: list[CellNameBlockRef] = []
@@ -545,7 +545,7 @@ def build_cell_name_pack_from_parent_stream(
     index = CellNamePackIndex(
         format=CELL_NAME_PACK_FORMAT,
         format_version=CELL_NAME_PACK_FORMAT_VERSION,
-        pack_id=pid,
+        pack_id=explicit_pid or "00000000-0000-0000-0000-000000000000",
         fp_ver=fp_ver,
         design_stage=design_stage,
         design_name=design_name,
@@ -563,6 +563,15 @@ def build_cell_name_pack_from_parent_stream(
             uncompressed_bytes=total_uncompressed,
         ),
     )
+    if explicit_pid is None:
+        canonical = json.dumps(
+            index.model_dump(mode="python"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        pid = str(UUID(bytes=sha256(b"design-atlas.cell-name-pack.v1:" + canonical).digest()[:16], version=5))
+        index = index.model_copy(update={"pack_id": pid})
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     index_body = zlib.compress(index_json, level=compress_level)
     index_frame = pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_INDEX, index_body)

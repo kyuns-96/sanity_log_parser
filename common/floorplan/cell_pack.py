@@ -19,7 +19,7 @@ import math
 import struct
 import sys
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID
 import zlib
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -454,7 +454,7 @@ def build_cell_pack_artifacts(
     When `has_cell_kinds=True` and `len(size_table_dbu) <= 16_383`, emits `format_version=2` with
     2-bit `cell_kind` (`0=std`, `1=ff`, `2=lat`) packed in the top 2 bits of `u16 size_idx`.
     """
-    pid = pack_id or str(uuid4())
+    explicit_pid = (pack_id or "").strip() or None
     effective_has_kinds = bool(has_cell_kinds and len(size_table_dbu) <= MAX_SIZE_TABLE_V2)
     fmt_version: Literal[1, 2] = 2 if effective_has_kinds else 1
     chunk_span_dbu, pos_quantum_dbu = compute_chunk_quantization(die_bbox_dbu, chunk_grid)
@@ -565,7 +565,7 @@ def build_cell_pack_artifacts(
     index = CellPackIndex(
         format=CELL_PACK_FORMAT,
         format_version=fmt_version,
-        pack_id=pid,
+        pack_id=explicit_pid or "00000000-0000-0000-0000-000000000000",
         fp_ver=fp_ver,
         design_stage=design_stage,
         design_name=design_name,
@@ -589,6 +589,15 @@ def build_cell_pack_artifacts(
             lat_count=total_lat,
         ),
     )
+    if explicit_pid is None:
+        canonical = json.dumps(
+            index.model_dump(mode="python"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        pid = str(UUID(bytes=sha256(b"design-atlas.cell-pack.v1:" + canonical).digest()[:16], version=5))
+        index = index.model_copy(update={"pack_id": pid})
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     index_body = zlib.compress(index_json, level=compress_level)
     index_frame = pack_frame(ARTIFACT_TYPE_INDEX, index_body, format_version=fmt_version)

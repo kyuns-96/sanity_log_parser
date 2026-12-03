@@ -23,16 +23,20 @@ from __future__ import annotations
 
 import base64
 from hashlib import sha256
+import logging
 import os
-from typing import Any
+from typing import Any, Sequence
 from uuid import UUID
 import zlib
 
+import psycopg
 from psycopg import sql
 
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest, dumps
 from common.design_steps import is_vector_master_view_name
+
+LOG = logging.getLogger("common.floorplan.temp_artifact_fallback")
 
 TEMP_RECORD_TYPE = "fp_artifact_tmp"
 MAX_TEMP_ARTIFACT_BYTES = 4 * 1024 * 1024  # 4 MiB uncompressed cap while riding JSONB
@@ -304,33 +308,157 @@ def temp_get_artifact(
     return res
 
 
-def temp_list_cell_pack_parts(
+def temp_find_reusable_pack_part(
     conn: Any,
     schema: str,
     *,
     native_project_id: str,
     native_block_id: str,
     version_tag: str,
-    pack_id: str,
+    artifact_kind: str,
+    pack_prefix: str,
+    sha256_hex: str,
+    byte_length: int,
+    preferred_pack_id: str = "",
+    actor: str = "system",
     design_stage: str | None = None,
-) -> list[dict[str, Any]]:
-    """Return active cell_pack part rows stored in `fp_artifact_tmp` for activation validation."""
+) -> dict[str, Any] | None:
+    """Reuse an active (or reactivate an archived) `fp_artifact_tmp` pack part with matching SHA-256."""
     if not is_temp_fallback_enabled():
-        return []
+        return None
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    like1 = f"{pack_prefix}:%"
+    like2 = f"%:{pack_prefix}:%"
     stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
-    params: list[Any] = [TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag, pack_id]
+
+    active_params: list[Any] = [
+        TEMP_RECORD_TYPE,
+        native_project_id,
+        native_block_id,
+        version_tag,
+        artifact_kind,
+        sha256_hex,
+        int(byte_length),
+        like1,
+        like2,
+    ]
     if design_stage is not None:
-        params.append(design_stage)
-    rows = conn.execute(
+        active_params.append(design_stage)
+    active_params.append(preferred_pack_id)
+
+    row = conn.execute(
         sql.SQL(
             "SELECT id, payload FROM {} "
             "WHERE record_type=%s AND state='active' "
             "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='placement' "
-            "AND payload->'metadata'->>'pack_id'=%s AND payload->'metadata'->>'artifact_type'='part'"
+            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'=%s "
+            "AND payload->>'sha256_hex'=%s AND (payload->>'byte_length')::bigint=%s "
+            "AND payload->'metadata'->>'artifact_type'='part' "
+            "AND (payload->>'view_name' LIKE %s OR payload->>'view_name' LIKE %s)"
             + stage_clause
+            + " ORDER BY CASE WHEN COALESCE(payload->'metadata'->>'pack_id', '')=%s THEN 0 ELSE 1 END, created_at ASC "
+            "LIMIT 1"
         ).format(tr_tbl),
+        tuple(active_params),
+    ).fetchone()
+    if row:
+        return {
+            "id": row["id"],
+            "deduplicated": True,
+            "byte_length": int((row["payload"] or {}).get("byte_length") or byte_length),
+            "storage_mode": "temp_tracking_fallback",
+        }
+
+    arch_params: list[Any] = [
+        TEMP_RECORD_TYPE,
+        native_project_id,
+        native_block_id,
+        version_tag,
+        artifact_kind,
+        sha256_hex,
+        int(byte_length),
+        like1,
+        like2,
+    ]
+    if design_stage is not None:
+        arch_params.append(design_stage)
+
+    archived = conn.execute(
+        sql.SQL(
+            "SELECT id, payload FROM {} "
+            "WHERE record_type=%s AND state='archived' "
+            "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
+            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'=%s "
+            "AND payload->>'sha256_hex'=%s AND (payload->>'byte_length')::bigint=%s "
+            "AND payload->'metadata'->>'artifact_type'='part' "
+            "AND (payload->>'view_name' LIKE %s OR payload->>'view_name' LIKE %s)"
+            + stage_clause
+            + " ORDER BY updated_at DESC, created_at DESC LIMIT 1 FOR UPDATE"
+        ).format(tr_tbl),
+        tuple(arch_params),
+    ).fetchone()
+    if not archived:
+        return None
+    clean_actor = (actor or "").strip() or "system"
+    conn.execute(
+        sql.SQL(
+            "UPDATE {} SET state='active', row_version=row_version+1, "
+            "updated_at=GREATEST(CURRENT_TIMESTAMP, created_at), updated_by=%s WHERE id=%s"
+        ).format(tr_tbl),
+        (clean_actor, archived["id"]),
+    )
+    return {
+        "id": archived["id"],
+        "deduplicated": True,
+        "byte_length": int((archived["payload"] or {}).get("byte_length") or byte_length),
+        "storage_mode": "temp_tracking_fallback",
+    }
+
+
+def _temp_list_pack_parts(
+    conn: Any,
+    schema: str,
+    *,
+    native_project_id: str,
+    native_block_id: str,
+    version_tag: str,
+    artifact_kind: str,
+    pack_prefix: str,
+    pack_id: str | None = None,
+    design_stage: str | None = None,
+) -> list[dict[str, Any]]:
+    if not is_temp_fallback_enabled():
+        return []
+    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    like1 = f"{pack_prefix}:%"
+    like2 = f"%:{pack_prefix}:%"
+    clauses = [
+        "record_type=%s",
+        "state='active'",
+        "payload->>'native_project_id'=%s",
+        "payload->>'native_block_id'=%s",
+        "payload->>'version_id'=%s",
+        "payload->>'artifact_kind'=%s",
+        "payload->'metadata'->>'artifact_type'='part'",
+        "(payload->>'view_name' LIKE %s OR payload->>'view_name' LIKE %s)",
+    ]
+    params: list[Any] = [
+        TEMP_RECORD_TYPE,
+        native_project_id,
+        native_block_id,
+        version_tag,
+        artifact_kind,
+        like1,
+        like2,
+    ]
+    if pack_id is not None:
+        clauses.append("payload->'metadata'->>'pack_id'=%s")
+        params.append(pack_id)
+    if design_stage is not None:
+        clauses.append("COALESCE(payload->>'design_stage', '')=%s")
+        params.append(design_stage)
+    rows = conn.execute(
+        sql.SQL("SELECT id, payload FROM {} WHERE " + " AND ".join(clauses) + " ORDER BY created_at ASC").format(tr_tbl),
         tuple(params),
     ).fetchall()
     out: list[dict[str, Any]] = []
@@ -339,11 +467,174 @@ def temp_list_cell_pack_parts(
         meta = p.get("metadata") or {}
         out.append({
             "id": r["id"],
+            "pack_id": str(meta.get("pack_id") or ""),
             "part_no": int(meta.get("part_no", -1)),
             "sha256_hex": str(p.get("sha256_hex") or ""),
             "byte_length": int(p.get("byte_length") or 0),
         })
     return out
+
+
+def _temp_archive_previous_packs(
+    conn: Any,
+    schema: str,
+    *,
+    native_project_id: str,
+    native_block_id: str,
+    version_tag: str,
+    artifact_kind: str,
+    pack_prefix: str,
+    keep_pack_id: str,
+    actor: str,
+    design_stage: str | None = None,
+    keep_artifact_ids: Sequence[UUID] | None = None,
+    keep_archived: int | None = None,
+) -> dict[str, int]:
+    """Archive superseded pack rows in `fp_artifact_tmp` and optionally prune archived rows beyond `keep_archived`."""
+    if not is_temp_fallback_enabled():
+        return {"pruned_count": 0, "pruned_bytes": 0}
+    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    like1 = f"{pack_prefix}:%"
+    like2 = f"%:{pack_prefix}:%"
+    keep_ids = list(dict.fromkeys(keep_artifact_ids or ()))
+    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
+    clean_actor = (actor or "").strip() or "system"
+
+    if keep_ids:
+        conn.execute(
+            sql.SQL(
+                "UPDATE {} SET payload = jsonb_set(payload, '{{metadata,pack_id}}', to_jsonb(%s::text), true), "
+                "row_version = row_version + 1, updated_at = GREATEST(CURRENT_TIMESTAMP, created_at), updated_by = %s "
+                "WHERE record_type=%s AND id = ANY(%s) AND state='active' "
+                "AND payload->'metadata'->>'artifact_type'='part' "
+                "AND COALESCE(payload->'metadata'->>'pack_id', '') <> %s"
+            ).format(tr_tbl),
+            (keep_pack_id, clean_actor, TEMP_RECORD_TYPE, keep_ids, keep_pack_id),
+        )
+
+    upd_params: list[Any] = [
+        clean_actor,
+        TEMP_RECORD_TYPE,
+        native_project_id,
+        native_block_id,
+        version_tag,
+        artifact_kind,
+        like1,
+        like2,
+    ]
+    if keep_ids:
+        keep_clause = " AND NOT (id = ANY(%s))"
+        upd_params.append(keep_ids)
+    else:
+        keep_clause = " AND COALESCE(payload->'metadata'->>'pack_id', '') <> %s"
+        upd_params.append(keep_pack_id)
+    if design_stage is not None:
+        upd_params.append(design_stage)
+
+    conn.execute(
+        sql.SQL(
+            "UPDATE {} SET state='archived', row_version=row_version+1, "
+            "updated_at=GREATEST(CURRENT_TIMESTAMP, created_at), updated_by=%s "
+            "WHERE record_type=%s AND state='active' "
+            "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
+            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'=%s "
+            "AND (payload->>'view_name' LIKE %s OR payload->>'view_name' LIKE %s)"
+            + keep_clause
+            + stage_clause
+        ).format(tr_tbl),
+        tuple(upd_params),
+    )
+
+    if keep_archived is None or keep_archived < 0:
+        return {"pruned_count": 0, "pruned_bytes": 0}
+
+    pruned_count = 0
+    pruned_bytes = 0
+    try:
+        with conn.transaction():
+            def _archived_where(prefix: str = "") -> str:
+                return (
+                    f"{prefix}record_type=%s AND {prefix}state='archived' "
+                    f"AND {prefix}payload->>'native_project_id'=%s AND {prefix}payload->>'native_block_id'=%s "
+                    f"AND {prefix}payload->>'version_id'=%s AND {prefix}payload->>'artifact_kind'=%s "
+                    f"AND ({prefix}payload->>'view_name' LIKE %s OR {prefix}payload->>'view_name' LIKE %s)"
+                    + (f" AND NOT ({prefix}id = ANY(%s))" if keep_ids else "")
+                    + (f" AND COALESCE({prefix}payload->>'design_stage', '')=%s" if design_stage is not None else "")
+                )
+
+            base_params: list[Any] = [
+                TEMP_RECORD_TYPE,
+                native_project_id,
+                native_block_id,
+                version_tag,
+                artifact_kind,
+                like1,
+                like2,
+            ]
+            if keep_ids:
+                base_params.append(keep_ids)
+            if design_stage is not None:
+                base_params.append(design_stage)
+
+            if keep_archived == 0:
+                rows = conn.execute(
+                    sql.SQL(
+                        "DELETE FROM {} WHERE "
+                        + _archived_where()
+                        + " RETURNING COALESCE((payload->>'byte_length')::bigint, 0) AS byte_length"
+                    ).format(tr_tbl),
+                    tuple(base_params),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    sql.SQL(
+                        "WITH archived_packs AS ("
+                        "  SELECT COALESCE(NULLIF(payload->'metadata'->>'pack_id', ''), id::text) AS pack_key, "
+                        "         MAX(CASE WHEN payload->'metadata'->>'artifact_type'='index' THEN updated_at END) AS idx_updated, "
+                        "         MAX(updated_at) AS last_updated, "
+                        "         MAX(created_at) AS last_created "
+                        "  FROM {} WHERE " + _archived_where() + " "
+                        "  GROUP BY 1 "
+                        "  ORDER BY idx_updated DESC NULLS LAST, last_updated DESC, last_created DESC, pack_key DESC "
+                        "  OFFSET %s"
+                        ") "
+                        "DELETE FROM {} a USING archived_packs p "
+                        "WHERE " + _archived_where("a.") + " "
+                        "AND COALESCE(NULLIF(a.payload->'metadata'->>'pack_id', ''), a.id::text) = p.pack_key "
+                        "RETURNING COALESCE((a.payload->>'byte_length')::bigint, 0) AS byte_length"
+                    ).format(tr_tbl, tr_tbl),
+                    tuple(base_params) + (keep_archived,) + tuple(base_params),
+                ).fetchall()
+            pruned_count = len(rows)
+            pruned_bytes = sum(int(r["byte_length"] or 0) for r in rows)
+    except (psycopg.errors.InsufficientPrivilege, psycopg.errors.ForeignKeyViolation) as exc:
+        LOG.warning("Skipped pruning archived fp_artifact_tmp rows: %s", type(exc).__name__)
+        return {"pruned_count": 0, "pruned_bytes": 0}
+    return {"pruned_count": pruned_count, "pruned_bytes": pruned_bytes}
+
+
+def temp_list_cell_pack_parts(
+    conn: Any,
+    schema: str,
+    *,
+    native_project_id: str,
+    native_block_id: str,
+    version_tag: str,
+    pack_id: str | None = None,
+    design_stage: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return active cell_pack part rows stored in `fp_artifact_tmp` for activation validation."""
+    return _temp_list_pack_parts(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="placement",
+        pack_prefix="cell_pack",
+        pack_id=pack_id,
+        design_stage=design_stage,
+    )
 
 
 def temp_archive_previous_cell_packs(
@@ -356,33 +647,23 @@ def temp_archive_previous_cell_packs(
     keep_pack_id: str,
     actor: str,
     design_stage: str | None = None,
-) -> None:
-    """Archive superseded `cell_pack:*` artifacts in `fp_artifact_tmp` for the same version & step."""
-    if not is_temp_fallback_enabled():
-        return
-    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
-    params: list[Any] = [
-        (actor or "").strip() or "system",
-        TEMP_RECORD_TYPE,
-        native_project_id,
-        native_block_id,
-        version_tag,
-        keep_pack_id,
-    ]
-    if design_stage is not None:
-        params.append(design_stage)
-    conn.execute(
-        sql.SQL(
-            "UPDATE {} SET state='archived', row_version=row_version+1, updated_at=CURRENT_TIMESTAMP, updated_by=%s "
-            "WHERE record_type=%s AND state='active' "
-            "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='placement' "
-            "AND (payload->>'view_name' LIKE 'cell_pack:%%' OR payload->>'view_name' LIKE '%%:cell_pack:%%') "
-            "AND COALESCE(payload->'metadata'->>'pack_id', '') <> %s"
-            + stage_clause
-        ).format(tr_tbl),
-        tuple(params),
+    keep_artifact_ids: Sequence[UUID] | None = None,
+    keep_archived: int | None = None,
+) -> dict[str, int]:
+    """Archive (and optionally prune) superseded `cell_pack:*` artifacts in `fp_artifact_tmp`."""
+    return _temp_archive_previous_packs(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="placement",
+        pack_prefix="cell_pack",
+        keep_pack_id=keep_pack_id,
+        actor=actor,
+        design_stage=design_stage,
+        keep_artifact_ids=keep_artifact_ids,
+        keep_archived=keep_archived,
     )
 
 
@@ -393,40 +674,21 @@ def temp_list_cell_name_pack_parts(
     native_project_id: str,
     native_block_id: str,
     version_tag: str,
-    pack_id: str,
+    pack_id: str | None = None,
     design_stage: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return active cell_name_pack part rows stored in `fp_artifact_tmp` for activation validation."""
-    if not is_temp_fallback_enabled():
-        return []
-    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
-    params: list[Any] = [TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag, pack_id]
-    if design_stage is not None:
-        params.append(design_stage)
-    rows = conn.execute(
-        sql.SQL(
-            "SELECT id, payload FROM {} "
-            "WHERE record_type=%s AND state='active' "
-            "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='placement' "
-            "AND (payload->>'view_name' LIKE 'cell_name_pack:%%' OR payload->>'view_name' LIKE '%%:cell_name_pack:%%') "
-            "AND payload->'metadata'->>'pack_id'=%s AND payload->'metadata'->>'artifact_type'='part'"
-            + stage_clause
-        ).format(tr_tbl),
-        tuple(params),
-    ).fetchall()
-    out: list[dict[str, Any]] = []
-    for r in rows:
-        p = r["payload"] or {}
-        meta = p.get("metadata") or {}
-        out.append({
-            "id": r["id"],
-            "part_no": int(meta.get("part_no", -1)),
-            "sha256_hex": str(p.get("sha256_hex") or ""),
-            "byte_length": int(p.get("byte_length") or 0),
-        })
-    return out
+    return _temp_list_pack_parts(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="placement",
+        pack_prefix="cell_name_pack",
+        pack_id=pack_id,
+        design_stage=design_stage,
+    )
 
 
 def temp_archive_previous_cell_name_packs(
@@ -439,33 +701,23 @@ def temp_archive_previous_cell_name_packs(
     keep_pack_id: str,
     actor: str,
     design_stage: str | None = None,
-) -> None:
-    """Archive superseded `cell_name_pack:*` artifacts in `fp_artifact_tmp` for the same version & step."""
-    if not is_temp_fallback_enabled():
-        return
-    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
-    params: list[Any] = [
-        (actor or "").strip() or "system",
-        TEMP_RECORD_TYPE,
-        native_project_id,
-        native_block_id,
-        version_tag,
-        keep_pack_id,
-    ]
-    if design_stage is not None:
-        params.append(design_stage)
-    conn.execute(
-        sql.SQL(
-            "UPDATE {} SET state='archived', row_version=row_version+1, updated_at=CURRENT_TIMESTAMP, updated_by=%s "
-            "WHERE record_type=%s AND state='active' "
-            "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='placement' "
-            "AND (payload->>'view_name' LIKE 'cell_name_pack:%%' OR payload->>'view_name' LIKE '%%:cell_name_pack:%%') "
-            "AND COALESCE(payload->'metadata'->>'pack_id', '') <> %s"
-            + stage_clause
-        ).format(tr_tbl),
-        tuple(params),
+    keep_artifact_ids: Sequence[UUID] | None = None,
+    keep_archived: int | None = None,
+) -> dict[str, int]:
+    """Archive (and optionally prune) superseded `cell_name_pack:*` artifacts in `fp_artifact_tmp`."""
+    return _temp_archive_previous_packs(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="placement",
+        pack_prefix="cell_name_pack",
+        keep_pack_id=keep_pack_id,
+        actor=actor,
+        design_stage=design_stage,
+        keep_artifact_ids=keep_artifact_ids,
+        keep_archived=keep_archived,
     )
 
 
@@ -476,39 +728,21 @@ def temp_list_cts_pack_parts(
     native_project_id: str,
     native_block_id: str,
     version_tag: str,
-    pack_id: str,
+    pack_id: str | None = None,
     design_stage: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return active cts_pack part rows stored in `fp_artifact_tmp` for activation validation."""
-    if not is_temp_fallback_enabled():
-        return []
-    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
-    params: list[Any] = [TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag, pack_id]
-    if design_stage is not None:
-        params.append(design_stage)
-    rows = conn.execute(
-        sql.SQL(
-            "SELECT id, payload FROM {} "
-            "WHERE record_type=%s AND state='active' "
-            "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='clock_tree' "
-            "AND payload->'metadata'->>'pack_id'=%s AND payload->'metadata'->>'artifact_type'='part'"
-            + stage_clause
-        ).format(tr_tbl),
-        tuple(params),
-    ).fetchall()
-    out: list[dict[str, Any]] = []
-    for r in rows:
-        p = r["payload"] or {}
-        meta = p.get("metadata") or {}
-        out.append({
-            "id": r["id"],
-            "part_no": int(meta.get("part_no", -1)),
-            "sha256_hex": str(p.get("sha256_hex") or ""),
-            "byte_length": int(p.get("byte_length") or 0),
-        })
-    return out
+    return _temp_list_pack_parts(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="clock_tree",
+        pack_prefix="cts_pack",
+        pack_id=pack_id,
+        design_stage=design_stage,
+    )
 
 
 def temp_archive_previous_cts_packs(
@@ -521,33 +755,23 @@ def temp_archive_previous_cts_packs(
     keep_pack_id: str,
     actor: str,
     design_stage: str | None = None,
-) -> None:
-    """Archive superseded `cts_pack:*` artifacts in `fp_artifact_tmp` for the same version & step."""
-    if not is_temp_fallback_enabled():
-        return
-    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
-    params: list[Any] = [
-        (actor or "").strip() or "system",
-        TEMP_RECORD_TYPE,
-        native_project_id,
-        native_block_id,
-        version_tag,
-        keep_pack_id,
-    ]
-    if design_stage is not None:
-        params.append(design_stage)
-    conn.execute(
-        sql.SQL(
-            "UPDATE {} SET state='archived', row_version=row_version+1, updated_at=CURRENT_TIMESTAMP, updated_by=%s "
-            "WHERE record_type=%s AND state='active' "
-            "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='clock_tree' "
-            "AND (payload->>'view_name' LIKE 'cts_pack:%%' OR payload->>'view_name' LIKE '%%:cts_pack:%%') "
-            "AND COALESCE(payload->'metadata'->>'pack_id', '') <> %s"
-            + stage_clause
-        ).format(tr_tbl),
-        tuple(params),
+    keep_artifact_ids: Sequence[UUID] | None = None,
+    keep_archived: int | None = None,
+) -> dict[str, int]:
+    """Archive (and optionally prune) superseded `cts_pack:*` artifacts in `fp_artifact_tmp`."""
+    return _temp_archive_previous_packs(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="clock_tree",
+        pack_prefix="cts_pack",
+        keep_pack_id=keep_pack_id,
+        actor=actor,
+        design_stage=design_stage,
+        keep_artifact_ids=keep_artifact_ids,
+        keep_archived=keep_archived,
     )
 
 
@@ -558,39 +782,21 @@ def temp_list_routing_pack_parts(
     native_project_id: str,
     native_block_id: str,
     version_tag: str,
-    pack_id: str,
+    pack_id: str | None = None,
     design_stage: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return active routing_pack part rows stored in `fp_artifact_tmp` for activation validation."""
-    if not is_temp_fallback_enabled():
-        return []
-    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
-    params: list[Any] = [TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag, pack_id]
-    if design_stage is not None:
-        params.append(design_stage)
-    rows = conn.execute(
-        sql.SQL(
-            "SELECT id, payload FROM {} "
-            "WHERE record_type=%s AND state='active' "
-            "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='routing' "
-            "AND payload->'metadata'->>'pack_id'=%s AND payload->'metadata'->>'artifact_type'='part'"
-            + stage_clause
-        ).format(tr_tbl),
-        tuple(params),
-    ).fetchall()
-    out: list[dict[str, Any]] = []
-    for r in rows:
-        p = r["payload"] or {}
-        meta = p.get("metadata") or {}
-        out.append({
-            "id": r["id"],
-            "part_no": int(meta.get("part_no", -1)),
-            "sha256_hex": str(p.get("sha256_hex") or ""),
-            "byte_length": int(p.get("byte_length") or 0),
-        })
-    return out
+    return _temp_list_pack_parts(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="routing",
+        pack_prefix="routing_pack",
+        pack_id=pack_id,
+        design_stage=design_stage,
+    )
 
 
 def temp_archive_previous_routing_packs(
@@ -603,33 +809,23 @@ def temp_archive_previous_routing_packs(
     keep_pack_id: str,
     actor: str,
     design_stage: str | None = None,
-) -> None:
-    """Archive superseded `routing_pack:*` artifacts in `fp_artifact_tmp` for the same version & step."""
-    if not is_temp_fallback_enabled():
-        return
-    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-    stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
-    params: list[Any] = [
-        (actor or "").strip() or "system",
-        TEMP_RECORD_TYPE,
-        native_project_id,
-        native_block_id,
-        version_tag,
-        keep_pack_id,
-    ]
-    if design_stage is not None:
-        params.append(design_stage)
-    conn.execute(
-        sql.SQL(
-            "UPDATE {} SET state='archived', row_version=row_version+1, updated_at=CURRENT_TIMESTAMP, updated_by=%s "
-            "WHERE record_type=%s AND state='active' "
-            "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='routing' "
-            "AND (payload->>'view_name' LIKE 'routing_pack:%%' OR payload->>'view_name' LIKE '%%:routing_pack:%%') "
-            "AND COALESCE(payload->'metadata'->>'pack_id', '') <> %s"
-            + stage_clause
-        ).format(tr_tbl),
-        tuple(params),
+    keep_artifact_ids: Sequence[UUID] | None = None,
+    keep_archived: int | None = None,
+) -> dict[str, int]:
+    """Archive (and optionally prune) superseded `routing_pack:*` artifacts in `fp_artifact_tmp`."""
+    return _temp_archive_previous_packs(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="routing",
+        pack_prefix="routing_pack",
+        keep_pack_id=keep_pack_id,
+        actor=actor,
+        design_stage=design_stage,
+        keep_artifact_ids=keep_artifact_ids,
+        keep_archived=keep_archived,
     )
 
 
