@@ -135,9 +135,14 @@ export function buildVtLegendSpec(
   rawTargetPct?: number | null,
   splitLlp = false,
   focusClass: VtFocusClass = 'all',
+  hiPctOverride?: number | null,
 ): VtLegendSpec {
   const { targetPct, nearPct, hiPct } = computeVtTargetThresholds(rawTargetPct)
-  const hiLabel = hiPct <= targetPct ? `${formatVtPct(targetPct)}%` : `${formatVtPct(hiPct)}%+`
+  const effectiveHiPct =
+    typeof hiPctOverride === 'number' && Number.isFinite(hiPctOverride) && hiPctOverride > targetPct
+      ? Math.min(100, Math.round(hiPctOverride * 10) / 10)
+      : hiPct
+  const hiLabel = effectiveHiPct <= targetPct ? `${formatVtPct(targetPct)}%` : `${formatVtPct(effectiveHiPct)}%+`
   if (splitLlp && focusClass !== 'all') {
     if (focusClass === 'lvt') {
       return {
@@ -679,33 +684,151 @@ export function hasDriveHeatmapData(
   return false
 }
 
-function buildCsvDriveTripletLookup(
+function normalizeHierPath(raw: string | null | undefined): string {
+  return String(raw || '').replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
+}
+
+function buildCsvHierarchyIndex<T>(
   metrics: FloorplanMetricsData | null | undefined,
-): { lookup: (rawPath: string) => DriveTriplet | null; rootTriplet: DriveTriplet | null; hasAny: boolean } {
-  const map = new Map<string, DriveTriplet>()
-  const rootTriplet = pickDriveTriplet(metrics?.root?.drive)
-  for (const inst of metrics?.instances || []) {
-    const tri = pickDriveTriplet(inst.drive)
-    if (!tri) continue
-    const clean = String(inst.path || '').replace(/^\/+|\/+$/g, '')
-    if (clean) map.set(clean, tri)
+  extractValue: (inst: FloorplanMetricsData['instances'][number]) => T | null,
+  rootValue: T | null,
+  samplePaths?: readonly string[],
+  designName?: string,
+): { lookup: (rawPath: string) => T | null; hasAny: boolean; mapSize: number } {
+  const exactMap = new Map<string, T>()
+  const lowerMap = new Map<string, T>()
+  const instances = metrics?.instances || []
+
+  let rootPrefix = normalizeHierPath(metrics?.root_path)
+  if (!rootPrefix) {
+    const rootInst = instances.find(inst => inst.depth === 0 && normalizeHierPath(inst.path))
+    if (rootInst) rootPrefix = normalizeHierPath(rootInst.path)
   }
-  const hasAny = rootTriplet !== null || map.size > 0
-  const lookup = (rawPath: string): DriveTriplet | null => {
-    const clean = rawPath.replace(/^\/+|\/+$/g, '')
-    if (clean) {
-      const exact = map.get(clean)
-      if (exact !== undefined) return exact
-      let cur = clean
-      while (cur.includes('/')) {
-        cur = cur.slice(0, cur.lastIndexOf('/'))
-        const hit = map.get(cur)
-        if (hit !== undefined) return hit
+
+  const register = (key: string, val: T) => {
+    if (!key) return
+    if (!exactMap.has(key)) exactMap.set(key, val)
+    const lower = key.toLowerCase()
+    if (!lowerMap.has(lower)) lowerMap.set(lower, val)
+  }
+
+  for (const inst of instances) {
+    const val = extractValue(inst)
+    if (!val) continue
+    const clean = normalizeHierPath(inst.path)
+    if (!clean) continue
+    if (inst.depth === 0 && clean === rootPrefix) continue
+    if (rootPrefix && clean.startsWith(`${rootPrefix}/`)) {
+      const stripped = clean.slice(rootPrefix.length + 1)
+      if (stripped) register(stripped, val)
+    }
+    register(clean, val)
+  }
+
+  const lookupInMaps = (rawPath: string, prefix = ''): T | null => {
+    const clean = normalizeHierPath(rawPath)
+    if (!clean || clean === '(top)') return null
+    const target = prefix ? `${prefix}/${clean}` : clean
+    const minLen = prefix ? prefix.length + 1 : 0
+
+    const exact = exactMap.get(target)
+    if (exact !== undefined) return exact
+    let cur = target
+    while (cur.includes('/')) {
+      const idx = cur.lastIndexOf('/')
+      if (idx <= minLen) break
+      cur = cur.slice(0, idx)
+      const hit = exactMap.get(cur)
+      if (hit !== undefined) return hit
+    }
+
+    const lowerTarget = target.toLowerCase()
+    const lowerExact = lowerMap.get(lowerTarget)
+    if (lowerExact !== undefined) return lowerExact
+    let lowerCur = lowerTarget
+    while (lowerCur.includes('/')) {
+      const idx = lowerCur.lastIndexOf('/')
+      if (idx <= minLen) break
+      lowerCur = lowerCur.slice(0, idx)
+      const hit = lowerMap.get(lowerCur)
+      if (hit !== undefined) return hit
+    }
+    return null
+  }
+
+  let activePrefix = ''
+  if (exactMap.size > 0 && samplePaths && samplePaths.length > 0) {
+    const validSamples: string[] = []
+    const seenSamples = new Set<string>()
+    for (const raw of samplePaths) {
+      const clean = normalizeHierPath(raw)
+      if (!clean || clean === '(top)' || seenSamples.has(clean)) continue
+      seenSamples.add(clean)
+      validSamples.push(clean)
+      if (validSamples.length >= 256) break
+    }
+    if (validSamples.length > 0) {
+      let directHits = 0
+      for (const s of validSamples) {
+        if (lookupInMaps(s) !== null) directHits += 1
+      }
+      if (directHits === 0) {
+        // Reconcile parent-scope CSV or legacy root-prefixed paths (e.g. `top/u_blk/u_core` vs DEF `u_core`)
+        const candidatePrefixes = new Set<string>()
+        for (const k of exactMap.keys()) {
+          const s1 = k.indexOf('/')
+          if (s1 > 0) {
+            candidatePrefixes.add(k.slice(0, s1))
+            const s2 = k.indexOf('/', s1 + 1)
+            if (s2 > s1 + 1) candidatePrefixes.add(k.slice(0, s2))
+          }
+        }
+        const designLower = normalizeHierPath(designName).toLowerCase()
+        let bestPrefix = ''
+        let bestHits = 0
+        let bestMatchesDesign = false
+        let tieCount = 0
+        for (const pref of candidatePrefixes) {
+          let hits = 0
+          for (const s of validSamples) {
+            if (lookupInMaps(s, pref) !== null) hits += 1
+          }
+          if (hits === 0) continue
+          const leafLower = (pref.includes('/') ? pref.slice(pref.lastIndexOf('/') + 1) : pref).toLowerCase()
+          const matchesDesign = Boolean(designLower && leafLower === designLower)
+          if (
+            hits > bestHits
+            || (hits === bestHits && matchesDesign && !bestMatchesDesign)
+          ) {
+            bestPrefix = pref
+            bestHits = hits
+            bestMatchesDesign = matchesDesign
+            tieCount = 1
+          } else if (hits === bestHits && matchesDesign === bestMatchesDesign) {
+            tieCount += 1
+          }
+        }
+        const minNeeded = bestMatchesDesign ? 1 : Math.min(2, validSamples.length)
+        if (bestPrefix && bestHits >= minNeeded && (bestMatchesDesign || tieCount === 1)) {
+          activePrefix = bestPrefix
+        }
       }
     }
-    return rootTriplet
   }
-  return { lookup, rootTriplet, hasAny }
+
+  const hasAny = rootValue !== null || exactMap.size > 0
+  const lookup = (rawPath: string): T | null => lookupInMaps(rawPath, activePrefix) ?? rootValue
+  return { lookup, hasAny, mapSize: exactMap.size }
+}
+
+function buildCsvDriveTripletLookup(
+  metrics: FloorplanMetricsData | null | undefined,
+  samplePaths?: readonly string[],
+  designName?: string,
+): { lookup: (rawPath: string) => DriveTriplet | null; rootTriplet: DriveTriplet | null; hasAny: boolean } {
+  const rootTriplet = pickDriveTriplet(metrics?.root?.drive)
+  const idx = buildCsvHierarchyIndex(metrics, inst => pickDriveTriplet(inst.drive), rootTriplet, samplePaths, designName)
+  return { lookup: idx.lookup, rootTriplet, hasAny: idx.hasAny }
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -752,33 +875,23 @@ function pickVthSix(
 
 function buildCsvVtSixLookup(
   metrics: FloorplanMetricsData | null | undefined,
+  samplePaths?: readonly string[],
+  designName?: string,
 ): { lookup: (rawPath: string) => VtSixTuple | null; rootSix: VtSixTuple | null; hasAny: boolean; hasLlp: boolean } {
-  const map = new Map<string, VtSixTuple>()
   const rootSix = pickVthSix(metrics?.root?.vth)
   let hasLlp = Boolean(rootSix && (rootSix[3] > 0 || rootSix[4] > 0 || rootSix[5] > 0))
-  for (const inst of metrics?.instances || []) {
-    const six = pickVthSix(inst.vth)
-    if (!six) continue
-    if (six[3] > 0 || six[4] > 0 || six[5] > 0) hasLlp = true
-    const clean = String(inst.path || '').replace(/^\/+|\/+$/g, '')
-    if (clean) map.set(clean, six)
-  }
-  const hasAny = rootSix !== null || map.size > 0
-  const lookup = (rawPath: string): VtSixTuple | null => {
-    const clean = rawPath.replace(/^\/+|\/+$/g, '')
-    if (clean) {
-      const exact = map.get(clean)
-      if (exact !== undefined) return exact
-      let cur = clean
-      while (cur.includes('/')) {
-        cur = cur.slice(0, cur.lastIndexOf('/'))
-        const hit = map.get(cur)
-        if (hit !== undefined) return hit
-      }
-    }
-    return rootSix
-  }
-  return { lookup, rootSix, hasAny, hasLlp }
+  const idx = buildCsvHierarchyIndex(
+    metrics,
+    inst => {
+      const six = pickVthSix(inst.vth)
+      if (six && (six[3] > 0 || six[4] > 0 || six[5] > 0)) hasLlp = true
+      return six
+    },
+    rootSix,
+    samplePaths,
+    designName,
+  )
+  return { lookup: idx.lookup, rootSix, hasAny: idx.hasAny, hasLlp }
 }
 
 /**
@@ -877,14 +990,15 @@ function mapVtSixToRgba(
     const coolSum = rvtReg + rvtLlp + hvtReg + hvtLlp
     if (coolSum <= 1e-4) return [0, 0, 0, 0]
     const inv = 1 / coolSum
-    const r = Math.round((rvtReg * 37 + rvtLlp * 6 + hvtReg * 21 + hvtLlp * 132) * inv)
-    const g = Math.round((rvtReg * 99 + rvtLlp * 182 + hvtReg * 128 + hvtLlp * 204) * inv)
-    const b = Math.round((rvtReg * 235 + rvtLlp * 212 + hvtReg * 61 + hvtLlp * 22) * inv)
-    const taperStart = nearFrac * 0.85
-    const coolFade = totLvt <= taperStart || nearFrac <= taperStart
-      ? 1
-      : Math.max(0.62, 1 - ((totLvt - taperStart) / (nearFrac - taperStart)) * 0.38)
-    const alpha = Math.round(cellCov * 0.36 * coolFade * 255)
+    const baseR = (rvtReg * 37 + rvtLlp * 6 + hvtReg * 21 + hvtLlp * 132) * inv
+    const baseG = (rvtReg * 99 + rvtLlp * 182 + hvtReg * 128 + hvtLlp * 204) * inv
+    const baseB = (rvtReg * 235 + rvtLlp * 212 + hvtReg * 61 + hvtLlp * 22) * inv
+    const lvtRatio = nearFrac > 1e-4 ? Math.max(0, Math.min(1, totLvt / nearFrac)) : 0
+    const warmMix = lvtRatio > 0.25 ? ((lvtRatio - 0.25) / 0.75) * 0.34 : 0
+    const r = Math.round(lerp(baseR, 253, warmMix))
+    const g = Math.round(lerp(baseG, 234, warmMix))
+    const b = Math.round(lerp(baseB, 138, warmMix))
+    const alpha = Math.round(cellCov * (0.28 + 0.20 * lvtRatio) * 255)
     return [r, g, b, alpha]
   }
 
@@ -912,12 +1026,13 @@ function mapVtSixToRgba(
 
   const nonLvt = totRvt + totHvt
   const rvtShare = nonLvt > 1e-4 ? Math.max(0, Math.min(1, totRvt / nonLvt)) : 0.5
-  const [r, g, b] = sampleRamp(rvtShare, VT_COOL_STOPS)
-  const taperStart = nearFrac * 0.85
-  const coolFade = totLvt <= taperStart || nearFrac <= taperStart
-    ? 1
-    : Math.max(0.62, 1 - ((totLvt - taperStart) / (nearFrac - taperStart)) * 0.38)
-  const alpha = Math.round(cellCov * 0.32 * coolFade * 255)
+  const [baseR, baseG, baseB] = sampleRamp(rvtShare, VT_COOL_STOPS)
+  const lvtRatio = nearFrac > 1e-4 ? Math.max(0, Math.min(1, totLvt / nearFrac)) : 0
+  const warmMix = lvtRatio > 0.25 ? ((lvtRatio - 0.25) / 0.75) * 0.34 : 0
+  const r = Math.round(lerp(baseR, 253, warmMix))
+  const g = Math.round(lerp(baseG, 234, warmMix))
+  const b = Math.round(lerp(baseB, 138, warmMix))
+  const alpha = Math.round(cellCov * (0.26 + 0.22 * lvtRatio) * 255)
   return [r, g, b, alpha]
 }
 
@@ -982,11 +1097,38 @@ function computeUnifiedVtMap(
     && (rawLvtLlp || rawRvtLlp || rawHvtLlp)
     && Array.from({ length: expected }, (_, i) => (rawLvtLlp?.[i] || 0) + (rawRvtLlp?.[i] || 0) + (rawHvtLlp?.[i] || 0)).some(v => v > 0),
   )
-  const csv = buildCsvVtSixLookup(metrics)
+  const collectDefSamplePaths = (): string[] => {
+    const out: string[] = []
+    if (cellPackStore && allCellNodeIds.length > 0) {
+      for (const nid of allCellNodeIds) {
+        const p = cellPackStore.treeById.get(nid)?.node.path
+        if (p) out.push(p)
+      }
+    }
+    if (out.length === 0) {
+      for (const mr of scene.module_regions || []) {
+        if (mr.hier_path) out.push(mr.hier_path)
+      }
+    }
+    return out
+  }
+  const csv = buildCsvVtSixLookup(metrics, collectDefSamplePaths(), scene.design_name)
   const useDefPath = hasDefVtGrid && !(splitLlp && !hasDefLlpGrid && csv.hasLlp)
   const hasCoarseDensity = expected > 0 && scene.density_grid.length === expected
 
   const cellPackRaster = buildRasterSum(cellPackStore, allCellNodeIds)
+
+  const resolveEffectiveHiPct = (sumLvtRegVal: number, sumLvtLlpVal: number, weightVal: number, peakVal: number): number => {
+    if (weightVal <= 0) return hiPct
+    const meanEval =
+      focusClass === 'lvt' ? sumLvtRegVal / weightVal
+        : focusClass === 'lvt_llp' ? sumLvtLlpVal / weightVal
+          : (sumLvtRegVal + sumLvtLlpVal) / weightVal
+    if (meanEval >= hiFrac * 0.85 && peakVal > hiFrac + 0.05) {
+      return Math.min(100, Math.max(hiPct, Math.ceil((peakVal * 100) / 5) * 5))
+    }
+    return hiPct
+  }
 
   const finalizeResult = (
     dataUrl: string,
@@ -1013,6 +1155,7 @@ function computeUnifiedVtMap(
       nearBins: number
       overBins: number
       hasLlp: boolean
+      effectiveHiPct?: number
     },
   ): ComputedDensityMap => {
     const invW = stats.weightTotal > 0 ? 100 / stats.weightTotal : 0
@@ -1075,7 +1218,7 @@ function computeUnifiedVtMap(
         meanHvtLlpPct,
         targetLvtPct: targetPct,
         nearLvtPct: nearPct,
-        hiLvtPct: hiPct,
+        hiLvtPct: stats.effectiveHiPct ?? hiPct,
         isCustomTarget,
         filterMode,
         splitLlp,
@@ -1236,6 +1379,8 @@ function computeUnifiedVtMap(
       }
     }
 
+    const effectiveHiPct = resolveEffectiveHiPct(sumLvtReg, sumLvtLlp, weightTotal, peakLvt)
+    const effectiveHiFrac = effectiveHiPct / 100
     const canvas = document.createElement('canvas')
     if (cellPackRaster) {
       const { buf, rw, rh, x0: pDieX0, y0: pDieY0, w: pDieW, h: pDieH } = cellPackRaster
@@ -1270,7 +1415,7 @@ function computeUnifiedVtMap(
           const [lvR, rvR, hvR, lvL, rvL, hvL] = sampleVtSixAtNorm((wx - x0) / dw, ny)
           const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
           const [r, gCol, b, alpha] = mapVtSixToRgba(
-            lvR, rvR, hvR, lvL, rvL, hvL, cellCov, targetFrac, nearFrac, hiFrac, filterMode, splitLlp, focusClass,
+            lvR, rvR, hvR, lvL, rvL, hvL, cellCov, targetFrac, nearFrac, effectiveHiFrac, filterMode, splitLlp, focusClass,
           )
           if (alpha <= 0) continue
           const o = (dstRow + ox) * 4
@@ -1310,7 +1455,7 @@ function computeUnifiedVtMap(
           if (nearDens < 0.03 && nearVtSum < 0.01) continue
           const [lvR, rvR, hvR, lvL, rvL, hvL] = sampleVtSixAtNorm(nx, ny)
           const [r, gCol, b, alpha] = mapVtSixToRgba(
-            lvR, rvR, hvR, lvL, rvL, hvL, 1.0, targetFrac, nearFrac, hiFrac, filterMode, splitLlp, focusClass,
+            lvR, rvR, hvR, lvL, rvL, hvL, 1.0, targetFrac, nearFrac, effectiveHiFrac, filterMode, splitLlp, focusClass,
           )
           if (alpha <= 0) continue
           const o = (dstRow + ox) * 4
@@ -1331,7 +1476,7 @@ function computeUnifiedVtMap(
       {
         peakLvt, focusPeak,
         sumLvtReg, sumRvtReg, sumHvtReg, sumLvtLlp, sumRvtLlp, sumHvtLlp,
-        weightTotal, nearBins, overBins, hasLlp: hasDefLlpGrid,
+        weightTotal, nearBins, overBins, hasLlp: hasDefLlpGrid, effectiveHiPct,
       },
     )
   }
@@ -1530,6 +1675,8 @@ function computeUnifiedVtMap(
       const invPDieW = rw / pDieW
       const invPDieH = rh / pDieH
 
+      const effectiveHiPct = resolveEffectiveHiPct(sumLvtReg, sumLvtLlp, weightTotal, peakLvt)
+      const effectiveHiFrac = effectiveHiPct / 100
       for (let oy = 0; oy < outH; oy++) {
         const wy = y0 + (outH - 0.5 - oy) * invOutH
         const ry = Math.floor((wy - pDieY0) * invPDieH)
@@ -1563,7 +1710,7 @@ function computeUnifiedVtMap(
           const hvL = Math.max(0, Math.min(1, (satHL[c11] - satHL[c01] - satHL[c10] + satHL[c00]) * invSumT))
           const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
           const [r, gCol, b, alpha] = mapVtSixToRgba(
-            lvR, rvR, hvR, lvL, rvL, hvL, cellCov, targetFrac, nearFrac, hiFrac, filterMode, splitLlp, focusClass,
+            lvR, rvR, hvR, lvL, rvL, hvL, cellCov, targetFrac, nearFrac, effectiveHiFrac, filterMode, splitLlp, focusClass,
           )
           if (alpha <= 0) continue
           const o = (dstRow + ox) * 4
@@ -1582,7 +1729,7 @@ function computeUnifiedVtMap(
         {
           peakLvt, focusPeak,
           sumLvtReg, sumRvtReg, sumHvtReg, sumLvtLlp, sumRvtLlp, sumHvtLlp,
-          weightTotal, nearBins, overBins, hasLlp: csv.hasLlp,
+          weightTotal, nearBins, overBins, hasLlp: csv.hasLlp, effectiveHiPct,
         },
       )
     }
@@ -1604,16 +1751,23 @@ function computeUnifiedVtMap(
     const mg = Math.max(8, mr.bins_grid_size || 32)
     for (const [mx, my, occ] of mr.bins) {
       if (occ <= 0) continue
-      const bx = Math.max(0, Math.min(cols - 1, Math.floor(((mx + 0.5) / mg) * cols)))
-      const by = Math.max(0, Math.min(rows - 1, Math.floor(((my + 0.5) / mg) * rows)))
-      const bi = by * cols + bx
-      modLSum[bi] += lvF * occ
-      modRSum[bi] += rvF * occ
-      modHSum[bi] += hvF * occ
-      modLLSum[bi] += llF * occ
-      modRLSum[bi] += rlF * occ
-      modHLSum[bi] += hlF * occ
-      modWSum[bi] += occ
+      const bx0 = Math.max(0, Math.min(cols - 1, Math.floor((mx / mg) * cols)))
+      const bx1 = Math.max(bx0, Math.min(cols - 1, Math.ceil(((mx + 1) / mg) * cols) - 1))
+      const by0 = Math.max(0, Math.min(rows - 1, Math.floor((my / mg) * rows)))
+      const by1 = Math.max(by0, Math.min(rows - 1, Math.ceil(((my + 1) / mg) * rows) - 1))
+      for (let by = by0; by <= by1; by++) {
+        const rowOff = by * cols
+        for (let bx = bx0; bx <= bx1; bx++) {
+          const bi = rowOff + bx
+          modLSum[bi] += lvF * occ
+          modRSum[bi] += rvF * occ
+          modHSum[bi] += hvF * occ
+          modLLSum[bi] += llF * occ
+          modRLSum[bi] += rlF * occ
+          modHLSum[bi] += hlF * occ
+          modWSum[bi] += occ
+        }
+      }
     }
   }
 
@@ -1660,6 +1814,8 @@ function computeUnifiedVtMap(
   }
   if (!anyBin) return null
 
+  const effectiveHiPct = resolveEffectiveHiPct(sumLvtReg, sumLvtLlp, weightTotal, peakLvt)
+  const effectiveHiFrac = effectiveHiPct / 100
   const outW = cols * 4
   const outH = rows * 4
   const canvas = document.createElement('canvas')
@@ -1680,7 +1836,7 @@ function computeUnifiedVtMap(
       const [r, gCol, b, alpha] = mapVtSixToRgba(
         lvtRegBins[bi], rvtRegBins[bi], hvtRegBins[bi],
         lvtLlpBins[bi], rvtLlpBins[bi], hvtLlpBins[bi],
-        1.0, targetFrac, nearFrac, hiFrac, filterMode, splitLlp, focusClass,
+        1.0, targetFrac, nearFrac, effectiveHiFrac, filterMode, splitLlp, focusClass,
       )
       if (alpha <= 0) continue
       const o = (dstRow + ox) * 4
@@ -1699,7 +1855,7 @@ function computeUnifiedVtMap(
     {
       peakLvt, focusPeak,
       sumLvtReg, sumRvtReg, sumHvtReg, sumLvtLlp, sumRvtLlp, sumHvtLlp,
-      weightTotal, nearBins, overBins, hasLlp: csv.hasLlp,
+      weightTotal, nearBins, overBins, hasLlp: csv.hasLlp, effectiveHiPct,
     },
   )
 }
@@ -2053,7 +2209,19 @@ function computeDriveStrengthMap(
   }
 
   // Path B: Fallback using linked Area/Power CSV hierarchy Drive Strength (std-cell logic_area basis)
-  const csv = buildCsvDriveTripletLookup(metrics)
+  const driveSamplePaths: string[] = []
+  if (cellPackStore && allCellNodeIds.length > 0) {
+    for (const nid of allCellNodeIds) {
+      const p = cellPackStore.treeById.get(nid)?.node.path
+      if (p) driveSamplePaths.push(p)
+    }
+  }
+  if (driveSamplePaths.length === 0) {
+    for (const mr of scene.module_regions || []) {
+      if (mr.hier_path) driveSamplePaths.push(mr.hier_path)
+    }
+  }
+  const csv = buildCsvDriveTripletLookup(metrics, driveSamplePaths, scene.design_name)
   if (!csv.hasAny) return null
 
   const sub1xBins = new Float32Array(totalBins)
@@ -2268,13 +2436,20 @@ function computeDriveStrengthMap(
     const mg = Math.max(8, mr.bins_grid_size || 32)
     for (const [mx, my, occ] of mr.bins) {
       if (occ <= 0) continue
-      const bx = Math.max(0, Math.min(cols - 1, Math.floor(((mx + 0.5) / mg) * cols)))
-      const by = Math.max(0, Math.min(rows - 1, Math.floor(((my + 0.5) / mg) * rows)))
-      const bi = by * cols + bx
-      modSSum[bi] += sF * occ
-      modMSum[bi] += mF * occ
-      modHSum[bi] += hF * occ
-      modWSum[bi] += occ
+      const bx0 = Math.max(0, Math.min(cols - 1, Math.floor((mx / mg) * cols)))
+      const bx1 = Math.max(bx0, Math.min(cols - 1, Math.ceil(((mx + 1) / mg) * cols) - 1))
+      const by0 = Math.max(0, Math.min(rows - 1, Math.floor((my / mg) * rows)))
+      const by1 = Math.max(by0, Math.min(rows - 1, Math.ceil(((my + 1) / mg) * rows) - 1))
+      for (let by = by0; by <= by1; by++) {
+        const rowOff = by * cols
+        for (let bx = bx0; bx <= bx1; bx++) {
+          const bi = rowOff + bx
+          modSSum[bi] += sF * occ
+          modMSum[bi] += mF * occ
+          modHSum[bi] += hF * occ
+          modWSum[bi] += occ
+        }
+      }
     }
   }
 

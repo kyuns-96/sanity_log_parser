@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import base64
+import csv
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+import io
 from math import isfinite
 import re
 from typing import Any, Literal
@@ -13,9 +16,10 @@ from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field
 
 from common.area_power.analysis import advisory_lock, existing_dedupe
+from common.area_power.csv_input import _unpack as unpack_area_csv_bytes
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest, dumps
-from common.area_power.layered_csv import load_base_upload, read_layered_hierarchy
+from common.area_power.layered_csv import load_base_upload
 from common.design_steps import (
     catalog_series_key,
     design_stages_match,
@@ -257,6 +261,184 @@ def _load_checklist_template(service: Any, conn: Any, project_id: UUID) -> dict[
     }
 
 
+_MAX_FLOORPLAN_METRICS_DEPTH = 4
+_MAX_FLOORPLAN_METRICS_INSTANCES = 1000
+_DRIVE_BIN_KEYS = (
+    "D0P5",
+    "D0P7",
+    "D1",
+    "D2",
+    "D3",
+    "D4",
+    "D5",
+    "D6",
+    "D7",
+    "D8",
+    "D10",
+    "D12",
+    "D14",
+    "D16",
+    "other",
+)
+_DRIVE_SUB1X_KEYS = ("D0P5", "D0P7")
+_DRIVE_D1_D3_KEYS = ("D1", "D2", "D3")
+_DRIVE_D4_PLUS_KEYS = ("D4", "D5", "D6", "D7", "D8", "D10", "D12", "D14", "D16")
+_FLOORPLAN_CSV_AREA_KEYS = (
+    "total_area",
+    "logic_area",
+    "sram_area",
+    "cts_area",
+    "cts_area_pct",
+    "io_area",
+    "others_area",
+    "total_cells",
+    "sram_cells",
+)
+_FLOORPLAN_CSV_VTH_KEYS = (
+    "vt_slvt_pct",
+    "vt_lvt_pct",
+    "vt_rvt_pct",
+    "vt_hvt_pct",
+    "vt_slvt_llp_pct",
+    "vt_lvt_llp_pct",
+    "vt_rvt_llp_pct",
+    "vt_hvt_llp_pct",
+)
+_FLOORPLAN_CSV_DRIVE_KEYS = tuple(f"drv_{k}_pct" for k in _DRIVE_BIN_KEYS) + (
+    "drv_sub1x_pct",
+    "drv_d1_d3_pct",
+    "drv_d4_plus_pct",
+)
+_FLOORPLAN_CSV_PCT_KEYS = frozenset(("cts_area_pct",) + _FLOORPLAN_CSV_VTH_KEYS + _FLOORPLAN_CSV_DRIVE_KEYS)
+_FLOORPLAN_CSV_METRIC_KEYS = _FLOORPLAN_CSV_AREA_KEYS + _FLOORPLAN_CSV_VTH_KEYS + _FLOORPLAN_CSV_DRIVE_KEYS
+
+
+def _sum_drive_group_pct(src: dict[str, Any], keys: tuple[str, ...]) -> str | None:
+    total = Decimal(0)
+    found = False
+    for k in keys:
+        raw = src.get(f"drv_{k}_pct")
+        if raw is None:
+            continue
+        s = str(raw).strip()
+        if not s:
+            continue
+        try:
+            val = Decimal(s)
+        except InvalidOperation:
+            continue
+        if val.is_finite():
+            total += val
+            found = True
+    if not found:
+        return None
+    if total < 0:
+        total = Decimal(0)
+    elif total > 100:
+        total = Decimal(100)
+    return "0" if total == 0 else format(total.normalize(), "f")
+
+
+def _read_area_csv_hierarchy_metrics(
+    area_row: dict[str, Any],
+    max_uncompressed_bytes: int,
+    fallback_root_path: str,
+) -> tuple[str | None, list[tuple[str, str, int, dict[str, Any]]]]:
+    """Stream-extract Area/Vth/Drive metrics per hierarchy node (depth 1..4) from stored Area CSV."""
+    csv_gzip = area_row.get("csv_gzip")
+    if not csv_gzip:
+        return (fallback_root_path or None), []
+    original, _ = unpack_area_csv_bytes(bytes(csv_gzip), max_uncompressed_bytes)
+    orig_len = area_row.get("original_byte_length")
+    orig_sha = area_row.get("original_sha256")
+    if orig_len is not None and len(original) != int(orig_len):
+        raise DomainError("Stored upload no longer matches validated snapshot", code="stored_upload_mismatch")
+    if orig_sha is not None and sha256(original).digest() != bytes(orig_sha):
+        raise DomainError("Stored upload no longer matches validated snapshot", code="stored_upload_mismatch")
+
+    reader = csv.reader(io.StringIO(original.decode("utf-8-sig"), newline=""), strict=True)
+    header = next(reader, None)
+    if not header:
+        return (fallback_root_path or None), []
+    col_idx = {name: i for i, name in enumerate(header)}
+    hier_idx = col_idx.get("hier_name")
+    level_idx = col_idx.get("level")
+    if hier_idx is None or level_idx is None:
+        return (fallback_root_path or None), []
+
+    contract_meta = (area_row.get("input_contract") or {}).get("metadata")
+    sep = str((contract_meta or {}).get("hierarchy_separator") or "/") if isinstance(contract_meta, dict) else "/"
+    if not sep:
+        sep = "/"
+
+    metric_cols = [(k, col_idx[k]) for k in _FLOORPLAN_CSV_METRIC_KEYS if k in col_idx]
+    csv_root_path = ""
+    collected: list[tuple[int, int, float, str, dict[str, Any]]] = []
+    for row_idx, row in enumerate(reader):
+        if len(row) <= max(hier_idx, level_idx):
+            continue
+        raw_path = row[hier_idx].strip()
+        if not raw_path:
+            continue
+        try:
+            depth = int(row[level_idx].strip())
+        except (ValueError, TypeError):
+            continue
+        if depth == 0:
+            if not csv_root_path:
+                csv_root_path = raw_path
+            continue
+        if depth < 1 or depth > _MAX_FLOORPLAN_METRICS_DEPTH:
+            continue
+        src: dict[str, Any] = {}
+        row_len = len(row)
+        for key, idx in metric_cols:
+            if idx < row_len:
+                val = row[idx].strip()
+                if val != "":
+                    src[key] = val
+        logic_val: float | None = None
+        if "logic_area" in src:
+            try:
+                logic_val = float(src["logic_area"])
+            except (ValueError, TypeError):
+                logic_val = None
+        if logic_val is not None and logic_val <= 0.0:
+            for pk in _FLOORPLAN_CSV_PCT_KEYS:
+                src.pop(pk, None)
+        sort_area = 0.0
+        if logic_val is not None and isfinite(logic_val) and logic_val > 0.0:
+            sort_area = logic_val
+        elif "total_area" in src:
+            try:
+                tv = float(src["total_area"])
+                if isfinite(tv) and tv > 0.0:
+                    sort_area = tv
+            except (ValueError, TypeError):
+                pass
+        collected.append((row_idx, depth, sort_area, raw_path, src))
+
+    if len(collected) > _MAX_FLOORPLAN_METRICS_INSTANCES:
+        # Keep all shallow modules first (depth 1, then depth 2, ...), breaking ties by largest area,
+        # then restore original CSV hierarchy order for dropdown readability.
+        collected.sort(key=lambda item: (item[1], -item[2], item[0]))
+        collected = collected[:_MAX_FLOORPLAN_METRICS_INSTANCES]
+        collected.sort(key=lambda item: item[0])
+
+    root_prefix = csv_root_path or fallback_root_path
+    root_prefix_sep = (root_prefix + sep) if root_prefix else ""
+    out: list[tuple[str, str, int, dict[str, Any]]] = []
+    for _row_idx, depth, _sort_area, raw_path, src in collected:
+        rel_raw = raw_path[len(root_prefix_sep):] if (root_prefix_sep and raw_path.startswith(root_prefix_sep)) else raw_path
+        rel_path = "/".join(rel_raw.split(sep)) if sep != "/" else rel_raw
+        rel_path = rel_path.strip("/")
+        if not rel_path:
+            continue
+        leaf_name = rel_path.rsplit("/", 1)[-1]
+        out.append((rel_path, leaf_name, depth, src))
+    return (root_prefix or None), out
+
+
 def _extract_upload_metrics(
     service: Any,
     conn: Any,
@@ -265,24 +447,45 @@ def _extract_upload_metrics(
 ) -> dict[str, Any] | None:
     if not upload_row:
         return None
-    root_metrics = ((upload_row.get("root_summary") or {}).get("metrics") or {})
+    root_summary = upload_row.get("root_summary") or {}
+    root_metrics = root_summary.get("metrics") or {}
+    fallback_root_path = str(root_summary.get("hier_name") or "").strip()
 
     def _pick(src: dict[str, Any]) -> dict[str, Any]:
         tot_area = src.get("total_area")
         logic_area = src.get("logic_area")
+        cts_area = src.get("cts_area")
+        cts_area_pct = src.get("cts_area_pct")
+        if cts_area_pct is None and cts_area is not None and logic_area is not None:
+            try:
+                la = float(logic_area)
+                ca = float(cts_area)
+                if la > 0.0 and isfinite(la) and isfinite(ca):
+                    cts_area_pct = round(100.0 * ca / la, 2)
+            except (ValueError, TypeError):
+                cts_area_pct = None
         gc = None
         if unit_area and unit_area > 0 and logic_area is not None:
             try:
                 gc = round(float(logic_area) / unit_area)
             except (ValueError, TypeError):
                 gc = None
+        drv_sub1x = src.get("drv_sub1x_pct")
+        if drv_sub1x is None:
+            drv_sub1x = _sum_drive_group_pct(src, _DRIVE_SUB1X_KEYS)
+        drv_d1_d3 = src.get("drv_d1_d3_pct")
+        if drv_d1_d3 is None:
+            drv_d1_d3 = _sum_drive_group_pct(src, _DRIVE_D1_D3_KEYS)
+        drv_d4_plus = src.get("drv_d4_plus_pct")
+        if drv_d4_plus is None:
+            drv_d4_plus = _sum_drive_group_pct(src, _DRIVE_D4_PLUS_KEYS)
         return {
             "area": {
                 "total_area": tot_area,
                 "logic_area": logic_area,
                 "sram_area": src.get("sram_area"),
-                "cts_area": src.get("cts_area"),
-                "cts_area_pct": src.get("cts_area_pct"),
+                "cts_area": cts_area,
+                "cts_area_pct": cts_area_pct,
                 "io_area": src.get("io_area"),
                 "others_area": src.get("others_area"),
                 "total_cells": src.get("total_cells"),
@@ -300,29 +503,33 @@ def _extract_upload_metrics(
                 "vt_hvt_llp_pct": src.get("vt_hvt_llp_pct"),
             },
             "drive": {
-                "drv_sub1x_pct": src.get("drv_sub1x_pct"),
-                "drv_d1_d3_pct": src.get("drv_d1_d3_pct"),
-                "drv_d4_plus_pct": src.get("drv_d4_plus_pct"),
+                "drv_sub1x_pct": drv_sub1x,
+                "drv_d1_d3_pct": drv_d1_d3,
+                "drv_d4_plus_pct": drv_d4_plus,
                 "bins": {
                     k: src.get(f"drv_{k}_pct")
-                    for k in ("D0P5", "D0P7", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D10", "D12", "D14", "D16", "other")
+                    for k in _DRIVE_BIN_KEYS
                     if src.get(f"drv_{k}_pct") is not None
                 },
             },
         }
 
+    resolved_root_path: str | None = fallback_root_path or None
     hierarchy_items: list[dict[str, Any]] = []
     try:
         blob_row = service.db.upload(conn, upload_row["id"], include_blob=True)
-        base_row = load_base_upload(service.db, conn, blob_row) if is_layered_needed(blob_row) else None
-        _, items = read_layered_hierarchy(blob_row, service.db.raw.settings.max_uncompressed_bytes, base_upload=base_row)
-        for item in items:
-            if item.get("depth", 0) <= 3:
-                m = item.get("metrics") or {}
+        area_row = load_base_upload(service.db, conn, blob_row) if is_layered_needed(blob_row) else blob_row
+        if area_row is not None:
+            resolved_root_path, parsed_rows = _read_area_csv_hierarchy_metrics(
+                area_row,
+                service.db.raw.settings.max_uncompressed_bytes,
+                fallback_root_path,
+            )
+            for rel_path, leaf_name, depth, m in parsed_rows:
                 hierarchy_items.append({
-                    "path": item.get("path") or "",
-                    "name": item.get("name") or "",
-                    "depth": item.get("depth") or 0,
+                    "path": rel_path,
+                    "name": leaf_name,
+                    "depth": depth,
                     **_pick(m),
                 })
     except Exception:
@@ -333,8 +540,9 @@ def _extract_upload_metrics(
         "version_id": str(upload_row["version_id"]),
         "original_filename": upload_row.get("original_filename"),
         "process_label": upload_row.get("process_label"),
+        "root_path": resolved_root_path,
         "root": _pick(root_metrics),
-        "instances": hierarchy_items[:300],
+        "instances": hierarchy_items,
     }
 
 
