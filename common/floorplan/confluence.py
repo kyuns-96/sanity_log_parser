@@ -489,23 +489,49 @@ def build_confluence_storage_xhtml(
         area_m = metrics.get("area") or {}
         vth_m = metrics.get("vth") or {}
         drv_m = metrics.get("drive") or {}
-        try:
-            root_slvt = float(vth_m.get("vt_slvt_pct") or 0)
-        except (ValueError, TypeError):
-            root_slvt = 0.0
+        def _num_pct(src_d: dict[str, Any], key: str) -> float:
+            try:
+                return max(0.0, float(src_d.get(key) or 0))
+            except (ValueError, TypeError):
+                return 0.0
+
+        root_slvt = _num_pct(vth_m, "vt_slvt_pct") + _num_pct(vth_m, "vt_slvt_llp_pct")
+        root_lvt_llp = _num_pct(vth_m, "vt_lvt_llp_pct")
+        root_rvt_llp = _num_pct(vth_m, "vt_rvt_llp_pct")
+        root_hvt_llp = _num_pct(vth_m, "vt_hvt_llp_pct")
         has_slvt = root_slvt > 0
+        has_llp = (root_lvt_llp + root_rvt_llp + root_hvt_llp) > 0
+
+        def _fmt_vt_fam(label_txt: str, reg_key: str, llp_key: str, strong: bool = False) -> str:
+            reg_raw = vth_m.get(reg_key)
+            llp_raw = vth_m.get(llp_key)
+            if reg_raw is None and llp_raw is None:
+                body = f"{label_txt} -"
+            else:
+                reg_v = _num_pct(vth_m, reg_key)
+                llp_v = _num_pct(vth_m, llp_key)
+                tot_v = round(reg_v + llp_v, 1)
+                if has_llp:
+                    body = f"{label_txt} {_fmt_val(tot_v, '%')} (일반 {_fmt_val(round(reg_v, 1), '%')} / LLP {_fmt_val(round(llp_v, 1), '%')})"
+                else:
+                    body = f"{label_txt} {_fmt_val(reg_raw if llp_v == 0 else tot_v, '%')}"
+            return f"<strong>{body}</strong>" if strong else body
+
         if has_slvt:
-            vth_label = "SLVT / LVT / RVT / HVT"
-            vth_val_html = (
-                f"SLVT {_fmt_val(vth_m.get('vt_slvt_pct'), '%')} · <strong>LVT {_fmt_val(vth_m.get('vt_lvt_pct'), '%')}</strong> · "
-                f"RVT {_fmt_val(vth_m.get('vt_rvt_pct'), '%')} · HVT {_fmt_val(vth_m.get('vt_hvt_pct'), '%')}"
-            )
+            vth_label = "SLVT / LVT / RVT / HVT" + (" (LLP 구분)" if has_llp else "")
+            vth_val_html = " · ".join([
+                _fmt_vt_fam("SLVT", "vt_slvt_pct", "vt_slvt_llp_pct"),
+                _fmt_vt_fam("LVT", "vt_lvt_pct", "vt_lvt_llp_pct", strong=True),
+                _fmt_vt_fam("RVT", "vt_rvt_pct", "vt_rvt_llp_pct"),
+                _fmt_vt_fam("HVT", "vt_hvt_pct", "vt_hvt_llp_pct"),
+            ])
         else:
-            vth_label = "LVT / RVT / HVT"
-            vth_val_html = (
-                f"<strong>LVT {_fmt_val(vth_m.get('vt_lvt_pct'), '%')}</strong> · "
-                f"RVT {_fmt_val(vth_m.get('vt_rvt_pct'), '%')} · HVT {_fmt_val(vth_m.get('vt_hvt_pct'), '%')}"
-            )
+            vth_label = "LVT / RVT / HVT" + (" (LLP 구분)" if has_llp else "")
+            vth_val_html = " · ".join([
+                _fmt_vt_fam("LVT", "vt_lvt_pct", "vt_lvt_llp_pct", strong=True),
+                _fmt_vt_fam("RVT", "vt_rvt_pct", "vt_rvt_llp_pct"),
+                _fmt_vt_fam("HVT", "vt_hvt_pct", "vt_hvt_llp_pct"),
+            ])
         out.extend([
             f"<h2>{sec_no}. 물리 지표 요약 (Area · LVT Ratio · Drive Strength)</h2>",
             "<table><thead><tr><th>분류</th><th>주요 지표</th><th>수치</th></tr></thead><tbody>",
@@ -533,9 +559,15 @@ def build_confluence_storage_xhtml(
                     idrv = it.get("drive") or {}
                     try:
                         if has_slvt:
-                            lvt_sum = round(float(iv.get("vt_slvt_pct") or 0) + float(iv.get("vt_lvt_pct") or 0), 1)
-                        elif iv.get("vt_lvt_pct") is not None:
-                            lvt_sum = round(float(iv.get("vt_lvt_pct")), 1)
+                            lvt_sum = round(
+                                _num_pct(iv, "vt_slvt_pct")
+                                + _num_pct(iv, "vt_slvt_llp_pct")
+                                + _num_pct(iv, "vt_lvt_pct")
+                                + _num_pct(iv, "vt_lvt_llp_pct"),
+                                1,
+                            )
+                        elif iv.get("vt_lvt_pct") is not None or iv.get("vt_lvt_llp_pct") is not None:
+                            lvt_sum = round(_num_pct(iv, "vt_lvt_pct") + _num_pct(iv, "vt_lvt_llp_pct"), 1)
                         else:
                             lvt_sum = None
                     except (ValueError, TypeError):

@@ -117,14 +117,18 @@ import {
   hasVtHeatmapData,
   isDriveDensityMapMode,
   isVtDensityMapMode,
+  isVtLvtFocus,
   normalizeDensityMapMode,
   sampleDensityAtUm,
   sampleDensityDeltaAtUm,
   sampleDriveAtUm,
   sampleVtAtUm,
+  VT_DETAIL_CLASS_MAP,
+  VT_DETAIL_CLASSES,
   type DensityMapMode,
   type DriveFocusBucket,
   type VtFilterMode,
+  type VtFocusClass,
 } from './densityMap'
 import {
   buildRulerObstacles,
@@ -271,6 +275,8 @@ interface FloorplanCanvasProps {
   targetLvtPct?: number | null
   canEditTargetLvt?: boolean
   onSaveTargetLvtPct?: (next: number | null) => Promise<void> | void
+  vtSplitLlp?: boolean
+  onVtSplitLlpChange?: (split: boolean) => void
   ctsPackStore?: CtsPackStore | null
   routingPackStore?: RoutingPackStore | null
   ctsView?: CtsViewState
@@ -780,6 +786,8 @@ export function FloorplanCanvas({
   targetLvtPct = null,
   canEditTargetLvt,
   onSaveTargetLvtPct,
+  vtSplitLlp: vtSplitLlpProp,
+  onVtSplitLlpChange,
   ctsPackStore = null,
   routingPackStore = null,
   ctsView,
@@ -1187,6 +1195,14 @@ export function FloorplanCanvas({
   const [sinkTipPos, setSinkTipPos] = useState<{ x: number; y: number } | null>(null)
   const [densityMapState, setDensityMap] = useState<DensityMapMode>('off')
   const [vtFilterMode, setVtFilterMode] = useState<VtFilterMode>('all')
+  const [vtSplitLlpLocal, setVtSplitLlpLocal] = useState<boolean>(false)
+  const [vtFocusClass, setVtFocusClass] = useState<VtFocusClass>('all')
+  const vtSplitLlp = vtSplitLlpProp ?? vtSplitLlpLocal
+  const setVtSplitLlp = (next: boolean) => {
+    setVtSplitLlpLocal(next)
+    onVtSplitLlpChange?.(next)
+    if (!next) setVtFocusClass('all')
+  }
   const [vtTargetDraft, setVtTargetDraft] = useState<string>(() => (targetLvtPct != null ? formatVtPct(targetLvtPct) : ''))
   const [vtTargetSaving, setVtTargetSaving] = useState(false)
   const [vtTargetSavedFlash, setVtTargetSavedFlash] = useState(false)
@@ -1197,9 +1213,13 @@ export function FloorplanCanvas({
   const [routingMinPct, setRoutingMinPct] = useState<number>(0)
   useEffect(() => {
     setVtFilterMode('all')
+    setVtFocusClass('all')
     setDriveFocusBucket('all')
     setDriveMinPct(0)
   }, [scene])
+  useEffect(() => {
+    if (!vtSplitLlp) setVtFocusClass('all')
+  }, [vtSplitLlp])
   useEffect(() => {
     setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
   }, [targetLvtPct, scene.design_name])
@@ -1779,13 +1799,27 @@ export function FloorplanCanvas({
       metrics,
       vtFilterMode,
       effectiveTargetLvtPct,
+      vtSplitLlp,
+      vtFocusClass,
       driveFocusBucket,
       driveMinPct,
     )
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics, vtFilterMode, effectiveTargetLvtPct, driveFocusBucket, driveMinPct])
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct])
   const vtLegendSpec = useMemo(
-    () => (densityMapResult?.vtBreakdown ? buildVtLegendSpec(densityMapResult.vtBreakdown.targetLvtPct) : null),
-    [densityMapResult?.vtBreakdown?.targetLvtPct],
+    () => (
+      densityMapResult?.vtBreakdown
+        ? buildVtLegendSpec(
+            densityMapResult.vtBreakdown.targetLvtPct,
+            densityMapResult.vtBreakdown.splitLlp,
+            densityMapResult.vtBreakdown.focusClass,
+          )
+        : null
+    ),
+    [
+      densityMapResult?.vtBreakdown?.targetLvtPct,
+      densityMapResult?.vtBreakdown?.splitLlp,
+      densityMapResult?.vtBreakdown?.focusClass,
+    ],
   )
 
   const routingHeatmapResult = useMemo(() => {
@@ -3654,23 +3688,32 @@ export function FloorplanCanvas({
           const drv = densityMapResult.driveBreakdown
           const drvMeta = drv ? DRIVE_FOCUS_META[drv.focusBucket] : null
           const srcTag = densityMapResult.source === 'csv_hierarchy' ? ' · CSV 계층' : ''
-          const basisTag = (densityMapResult.vtBreakdown || drv) ? ' · Std-cell 기준' : ''
+          const vt = densityMapResult.vtBreakdown
+          const basisTag = vt
+            ? (vt.splitLlp ? (vt.focusClass !== 'all' ? ` · ${VT_DETAIL_CLASS_MAP[vt.focusClass].label} · Std-cell` : ' · LLP 구분 · Std-cell') : ' · Std-cell 기준')
+            : drv
+              ? ' · Std-cell 기준'
+              : ''
           const titleShort = drvMeta ? drvMeta.shortLabel : meta.shortLabel
           const labelText = `${titleShort} (${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)}µm${basisTag}${srcTag}):`
           ctx.fillStyle = footerInk
           ctx.fillText(labelText, cx, cy)
           cx += ctx.measureText(labelText).width + 10
           const grad = ctx.createLinearGradient(cx, 0, cx + 140, 0)
-          for (const [stop, r, gCol, b] of (drvMeta ? drvMeta.stops : meta.stops)) {
+          const gradStops = vtLegendSpec ? vtLegendSpec.stops : (drvMeta ? drvMeta.stops : meta.stops)
+          for (const [stop, r, gCol, b] of gradStops) {
             grad.addColorStop(stop, `rgb(${r},${gCol},${b})`)
           }
           ctx.fillStyle = grad
           ctx.fillRect(cx, cy - 4, 140, 8)
           cx += 148
           ctx.fillStyle = footerMuted
-          const vt = densityMapResult.vtBreakdown
           const summaryText = vt
-            ? `목표 ${formatVtPct(vt.targetLvtPct)}% · 초과 ${vt.overBins} · 근접 ${vt.nearBins} · LVT 최대 ${densityMapResult.peakPct}% · 평균 L${vt.meanLvtPct}%/R${vt.meanRvtPct}%/H${vt.meanHvtPct}%`
+            ? (vt.splitLlp && vt.focusClass !== 'all' && !isVtLvtFocus(vt.focusClass)
+                ? `${VT_DETAIL_CLASS_MAP[vt.focusClass].label} 최대 ${vt.focusPeakPct}% · 평균 ${vt.focusMeanPct}%`
+                : vt.splitLlp
+                  ? `목표 ${formatVtPct(vt.targetLvtPct)}% · 초과 ${vt.overBins} · 근접 ${vt.nearBins} · L ${vt.meanLvtRegPct}+${vt.meanLvtLlpPct}% · R ${vt.meanRvtRegPct}+${vt.meanRvtLlpPct}% · H ${vt.meanHvtRegPct}+${vt.meanHvtLlpPct}%`
+                  : `목표 ${formatVtPct(vt.targetLvtPct)}% · 초과 ${vt.overBins} · 근접 ${vt.nearBins} · LVT 최대 ${densityMapResult.peakPct}% · 평균 L${vt.meanLvtPct}%/R${vt.meanRvtPct}%/H${vt.meanHvtPct}%`)
             : drv && drvMeta
               ? `${drvMeta.peakLabel} ${densityMapResult.peakPct}% · 평균 Sub1x ${drv.meanSub1xPct}% / D1~3 ${drv.meanD1d3Pct}% / D4+ ${drv.meanD4PlusPct}%`
               : `최대 ${densityMapResult.peakPct}% · 평균 ${densityMapResult.meanPct}%`
@@ -5022,6 +5065,7 @@ export function FloorplanCanvas({
         const rd = routingPackStore.sampleAtUm(routingHeatmapResult.layer.id, ux, uy)
         densityReadoutRef.current.textContent = rd !== null ? `${rd}%` : '—'
       } else if (densityMapResult?.vtBreakdown) {
+        const vb = densityMapResult.vtBreakdown
         const vt = sampleVtAtUm(densityMapResult, scene.die_bbox, ux, uy)
         if (vt !== null) {
           const tag = vt.status === 'over'
@@ -5029,7 +5073,17 @@ export function FloorplanCanvas({
             : vt.status === 'near'
               ? ' (목표 근접)'
               : ''
-          densityReadoutRef.current.textContent = `L ${vt.lvt}%${tag} · R ${vt.rvt}% · H ${vt.hvt}%`
+          if (vb.splitLlp) {
+            if (vb.focusClass !== 'all') {
+              const clsLabel = VT_DETAIL_CLASS_MAP[vb.focusClass].label
+              const focusTag = isVtLvtFocus(vb.focusClass) ? tag : ''
+              densityReadoutRef.current.textContent = `${clsLabel} ${vt.focusValPct}%${focusTag} · L ${vt.lvtReg}+${vt.lvtLlp}% · R ${vt.rvtReg}+${vt.rvtLlp}% · H ${vt.hvtReg}+${vt.hvtLlp}%`
+            } else {
+              densityReadoutRef.current.textContent = `L ${vt.lvtReg}+${vt.lvtLlp}%${tag} · R ${vt.rvtReg}+${vt.rvtLlp}% · H ${vt.hvtReg}+${vt.hvtLlp}%`
+            }
+          } else {
+            densityReadoutRef.current.textContent = `L ${vt.lvt}%${tag} · R ${vt.rvt}% · H ${vt.hvt}%`
+          }
         } else {
           densityReadoutRef.current.textContent = '—'
         }
@@ -6232,7 +6286,18 @@ export function FloorplanCanvas({
             <DensitySwatch mode={densityMap} />
             <span>
               {densityMapResult?.vtBreakdown
-                ? `Vth · 목표 ${formatVtPct(densityMapResult.vtBreakdown.targetLvtPct)}%`
+                ? (() => {
+                    const vb = densityMapResult.vtBreakdown
+                    if (vb.splitLlp && vb.focusClass !== 'all') {
+                      const cls = VT_DETAIL_CLASS_MAP[vb.focusClass].label
+                      return isVtLvtFocus(vb.focusClass)
+                        ? `Vth(${cls}) · 목표 ${formatVtPct(vb.targetLvtPct)}%`
+                        : `Vth · ${cls}`
+                    }
+                    return vb.splitLlp
+                      ? `Vth(LLP) · 목표 ${formatVtPct(vb.targetLvtPct)}%`
+                      : `Vth · 목표 ${formatVtPct(vb.targetLvtPct)}%`
+                  })()
                 : densityMap === 'drive_strength'
                   ? DRIVE_FOCUS_META[driveFocusBucket].shortLabel
                   : DENSITY_MAP_META[densityMap].shortLabel}
@@ -9197,7 +9262,7 @@ export function FloorplanCanvas({
             : 0
           return (
           <div
-            className={`fp-density-hud${densityMapResult.vtBreakdown ? ' is-vt' : ''}${drv ? ' is-drive' : ''}`}
+            className={`fp-density-hud${densityMapResult.vtBreakdown ? ' is-vt' : ''}${densityMapResult.vtBreakdown?.splitLlp ? ' is-llp' : ''}${drv ? ' is-drive' : ''}`}
             aria-label="Std-Cell Heatmap 범례"
           >
             <div className="fp-density-hud-head">
@@ -9253,125 +9318,174 @@ export function FloorplanCanvas({
               const vt = densityMapResult.vtBreakdown
               const targetLabel = formatVtPct(vt.targetLvtPct)
               const nearLabel = formatVtPct(vt.nearLvtPct)
+              const showTargetControls = isVtLvtFocus(vt.focusClass)
               return (
                 <>
-                  <div className="fp-vt-target-row">
-                    <span
-                      className="fp-vt-target-lbl"
-                      title={
-                        vt.isCustomTarget
-                          ? `이 블록의 목표 LVT 비율 ${targetLabel}% (근접 ≥${nearLabel}%, 초과 ≥${targetLabel}%)`
-                          : `블록 목표 LVT 미설정 상태 — 기본 ${DEFAULT_VT_TARGET_LVT_PCT}% 기준으로 표시 중입니다. 값을 입력해 블록별로 저장하세요.`
-                      }
-                    >
-                      목표 LVT
-                      {!vt.isCustomTarget && <em className="fp-vt-target-default-tag">기본</em>}
+                  <div className="fp-vt-llp-row">
+                    <span title="일반 Vth(LVT·RVT·HVT)와 LLP(LVT_LLP·RVT_LLP·HVT_LLP)를 구분해 상세히 봅니다">
+                      Vth 세부 구분
+                      {vt.splitLlp && !vt.hasLlpData && <em className="fp-vt-target-default-tag">LLP 0%</em>}
                     </span>
-                    <div className="fp-vt-target-ctrl">
-                      <label className="fp-vt-target-input-wrap">
-                        <input
-                          type="number"
-                          min={0.1}
-                          max={100}
-                          step={1}
-                          inputMode="decimal"
-                          className="fp-vt-target-input"
-                          placeholder={String(DEFAULT_VT_TARGET_LVT_PCT)}
-                          aria-label="블록 목표 LVT 비율 (%)"
-                          title={canPersistTargetLvt ? '블록별 목표 LVT 비율 입력 (Enter 또는 저장)' : '읽기 전용 — 임시 미리보기만 적용됩니다'}
-                          value={vtTargetDraft}
-                          disabled={vtTargetSaving}
-                          onChange={e => {
-                            setVtTargetSavedFlash(false)
-                            setVtTargetDraft(e.target.value)
-                          }}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault()
-                              e.stopPropagation()
-                              if (canPersistTargetLvt && parsedVtTargetDraft !== undefined) {
-                                void commitVtTarget(parsedVtTargetDraft)
-                              }
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault()
-                              e.stopPropagation()
-                              setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
-                              e.currentTarget.blur()
-                            }
-                          }}
-                          onBlur={() => {
-                            if (!canPersistTargetLvt) return
-                            if (vtTargetDirty && parsedVtTargetDraft !== undefined && parsedVtTargetDraft !== null) {
-                              void commitVtTarget(parsedVtTargetDraft)
-                            } else if (parsedVtTargetDraft === undefined || (vtTargetDraft.trim() === '' && targetLvtPct != null)) {
-                              setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
-                            }
-                          }}
-                        />
-                        <span className="fp-vt-target-unit">%</span>
-                      </label>
-                      {canPersistTargetLvt && targetLvtPct != null && (
-                        <button
-                          type="button"
-                          className="fp-vt-target-clear"
-                          aria-label="블록 목표 LVT 초기화"
-                          title={`저장된 블록 목표 해제 (기본 ${DEFAULT_VT_TARGET_LVT_PCT}%로 복귀)`}
-                          disabled={vtTargetSaving}
-                          onMouseDown={e => e.preventDefault()}
-                          onClick={() => void commitVtTarget(null)}
-                        >
-                          <X size={11} aria-hidden="true" />
-                        </button>
-                      )}
-                      {canPersistTargetLvt && (
-                        <button
-                          type="button"
-                          className={`fp-vt-target-save${vtTargetDirty ? ' is-dirty' : ''}${vtTargetSavedFlash && !vtTargetDirty ? ' is-saved' : ''}`}
-                          disabled={!vtTargetDirty || vtTargetSaving}
-                          onMouseDown={e => e.preventDefault()}
-                          onClick={() => {
-                            if (parsedVtTargetDraft !== undefined && parsedVtTargetDraft !== null) {
-                              void commitVtTarget(parsedVtTargetDraft)
-                            }
-                          }}
-                        >
-                          {vtTargetSaving ? '…' : vtTargetSavedFlash && !vtTargetDirty ? '저장됨' : '저장'}
-                        </button>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      className={`fp-vt-llp-toggle${vtSplitLlp ? ' is-active' : ''}`}
+                      aria-pressed={vtSplitLlp}
+                      title="LVT_LLP · RVT_LLP · HVT_LLP 구분 보기 켜기/끄기"
+                      onClick={() => setVtSplitLlp(!vtSplitLlp)}
+                    >
+                      {vtSplitLlp ? 'LLP 구분 켜짐' : 'LLP 구분'}
+                    </button>
                   </div>
-                  <div className="fp-routing-filter-row">
-                    <span title={`목표(${targetLabel}%) 대비 근접(≥${nearLabel}%)·초과(≥${targetLabel}%) 구간 강조 필터`}>강조 필터</span>
-                    <div className="fp-routing-filter-btns" role="group" aria-label="목표 LVT 강조 필터">
+                  {vtSplitLlp && (
+                    <div className="fp-vt-class-strip" role="group" aria-label="Vth 세부 클래스 선택">
                       <button
                         type="button"
-                        className={`fp-routing-filter-btn${vtFilterMode === 'all' ? ' is-active' : ''}`}
-                        aria-pressed={vtFilterMode === 'all'}
-                        title="HVT·RVT 배경 + 목표 근접(노랑/호박) + 목표 초과(주황/빨강)"
-                        onClick={() => setVtFilterMode('all')}
+                        className={`fp-vt-cls-btn${vtFocusClass === 'all' ? ' is-active' : ''}`}
+                        aria-pressed={vtFocusClass === 'all'}
+                        title="6개 클래스(LVT·LVT_LLP·RVT·RVT_LLP·HVT·HVT_LLP) 통합 히트맵"
+                        onClick={() => setVtFocusClass('all')}
                       >
                         전체
                       </button>
-                      <button
-                        type="button"
-                        className={`fp-routing-filter-btn${vtFilterMode === 'near' ? ' is-active' : ''}`}
-                        aria-pressed={vtFilterMode === 'near'}
-                        title={`목표 근접 및 초과 구간만 표시 (LVT ≥${nearLabel}%)`}
-                        onClick={() => setVtFilterMode('near')}
-                      >
-                        근접 ≥{nearLabel}%
-                      </button>
-                      <button
-                        type="button"
-                        className={`fp-routing-filter-btn${vtFilterMode === 'over' ? ' is-active' : ''}`}
-                        aria-pressed={vtFilterMode === 'over'}
-                        title={`목표 초과 구간만 표시 (LVT ≥${targetLabel}%)`}
-                        onClick={() => setVtFilterMode('over')}
-                      >
-                        초과 ≥{targetLabel}%
-                      </button>
+                      {VT_DETAIL_CLASSES.map(cls => {
+                        const active = vtFocusClass === cls.key
+                        return (
+                          <button
+                            key={cls.key}
+                            type="button"
+                            className={`fp-vt-cls-btn${active ? ' is-active' : ''}`}
+                            aria-pressed={active}
+                            title={`${cls.label} 단독 히트맵 (Std-cell 면적 기준)`}
+                            onClick={() => setVtFocusClass(active ? 'all' : cls.key)}
+                          >
+                            <i style={{ background: cls.color }} aria-hidden="true" />
+                            {cls.shortLabel}
+                          </button>
+                        )
+                      })}
                     </div>
-                  </div>
+                  )}
+                  {showTargetControls && (
+                    <>
+                      <div className="fp-vt-target-row">
+                        <span
+                          className="fp-vt-target-lbl"
+                          title={
+                            vt.isCustomTarget
+                              ? `이 블록의 목표 LVT 비율 ${targetLabel}% (근접 ≥${nearLabel}%, 초과 ≥${targetLabel}%)`
+                              : `블록 목표 LVT 미설정 상태 — 기본 ${DEFAULT_VT_TARGET_LVT_PCT}% 기준으로 표시 중입니다. 값을 입력해 블록별로 저장하세요.`
+                          }
+                        >
+                          목표 {vt.focusClass === 'lvt_llp' ? 'LVT_LLP' : 'LVT'}
+                          {!vt.isCustomTarget && <em className="fp-vt-target-default-tag">기본</em>}
+                        </span>
+                        <div className="fp-vt-target-ctrl">
+                          <label className="fp-vt-target-input-wrap">
+                            <input
+                              type="number"
+                              min={0.1}
+                              max={100}
+                              step={1}
+                              inputMode="decimal"
+                              className="fp-vt-target-input"
+                              placeholder={String(DEFAULT_VT_TARGET_LVT_PCT)}
+                              aria-label="블록 목표 LVT 비율 (%)"
+                              title={canPersistTargetLvt ? '블록별 목표 LVT 비율 입력 (Enter 또는 저장)' : '읽기 전용 — 임시 미리보기만 적용됩니다'}
+                              value={vtTargetDraft}
+                              disabled={vtTargetSaving}
+                              onChange={e => {
+                                setVtTargetSavedFlash(false)
+                                setVtTargetDraft(e.target.value)
+                              }}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  if (canPersistTargetLvt && parsedVtTargetDraft !== undefined) {
+                                    void commitVtTarget(parsedVtTargetDraft)
+                                  }
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
+                                  e.currentTarget.blur()
+                                }
+                              }}
+                              onBlur={() => {
+                                if (!canPersistTargetLvt) return
+                                if (vtTargetDirty && parsedVtTargetDraft !== undefined && parsedVtTargetDraft !== null) {
+                                  void commitVtTarget(parsedVtTargetDraft)
+                                } else if (parsedVtTargetDraft === undefined || (vtTargetDraft.trim() === '' && targetLvtPct != null)) {
+                                  setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
+                                }
+                              }}
+                            />
+                            <span className="fp-vt-target-unit">%</span>
+                          </label>
+                          {canPersistTargetLvt && targetLvtPct != null && (
+                            <button
+                              type="button"
+                              className="fp-vt-target-clear"
+                              aria-label="블록 목표 LVT 초기화"
+                              title={`저장된 블록 목표 해제 (기본 ${DEFAULT_VT_TARGET_LVT_PCT}%로 복귀)`}
+                              disabled={vtTargetSaving}
+                              onMouseDown={e => e.preventDefault()}
+                              onClick={() => void commitVtTarget(null)}
+                            >
+                              <X size={11} aria-hidden="true" />
+                            </button>
+                          )}
+                          {canPersistTargetLvt && (
+                            <button
+                              type="button"
+                              className={`fp-vt-target-save${vtTargetDirty ? ' is-dirty' : ''}${vtTargetSavedFlash && !vtTargetDirty ? ' is-saved' : ''}`}
+                              disabled={!vtTargetDirty || vtTargetSaving}
+                              onMouseDown={e => e.preventDefault()}
+                              onClick={() => {
+                                if (parsedVtTargetDraft !== undefined && parsedVtTargetDraft !== null) {
+                                  void commitVtTarget(parsedVtTargetDraft)
+                                }
+                              }}
+                            >
+                              {vtTargetSaving ? '…' : vtTargetSavedFlash && !vtTargetDirty ? '저장됨' : '저장'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="fp-routing-filter-row">
+                        <span title={`목표(${targetLabel}%) 대비 근접(≥${nearLabel}%)·초과(≥${targetLabel}%) 구간 강조 필터`}>강조 필터</span>
+                        <div className="fp-routing-filter-btns" role="group" aria-label="목표 LVT 강조 필터">
+                          <button
+                            type="button"
+                            className={`fp-routing-filter-btn${vtFilterMode === 'all' ? ' is-active' : ''}`}
+                            aria-pressed={vtFilterMode === 'all'}
+                            title="전체 배경 + 목표 근접(노랑/호박) + 목표 초과(주황/빨강)"
+                            onClick={() => setVtFilterMode('all')}
+                          >
+                            전체
+                          </button>
+                          <button
+                            type="button"
+                            className={`fp-routing-filter-btn${vtFilterMode === 'near' ? ' is-active' : ''}`}
+                            aria-pressed={vtFilterMode === 'near'}
+                            title={`목표 근접 및 초과 구간만 표시 (≥${nearLabel}%)`}
+                            onClick={() => setVtFilterMode('near')}
+                          >
+                            근접 ≥{nearLabel}%
+                          </button>
+                          <button
+                            type="button"
+                            className={`fp-routing-filter-btn${vtFilterMode === 'over' ? ' is-active' : ''}`}
+                            aria-pressed={vtFilterMode === 'over'}
+                            title={`목표 초과 구간만 표시 (≥${targetLabel}%)`}
+                            onClick={() => setVtFilterMode('over')}
+                          >
+                            초과 ≥{targetLabel}%
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </>
               )
             })()}
@@ -9433,7 +9547,7 @@ export function FloorplanCanvas({
                   className="fp-density-grad"
                   style={{ background: vtLegendSpec ? vtLegendSpec.gradientCss : activeGradientCss }}
                 />
-                {vtLegendSpec && (
+                {vtLegendSpec && vtLegendSpec.targetStopPct !== null && (
                   <span
                     className="fp-density-target-mark"
                     style={{ left: `${vtLegendSpec.targetStopPct}%` }}
@@ -9452,6 +9566,15 @@ export function FloorplanCanvas({
             </div>
             {densityMapResult.vtBreakdown ? (() => {
               const vt = densityMapResult.vtBreakdown
+              if (vt.splitLlp && vt.focusClass !== 'all' && !isVtLvtFocus(vt.focusClass)) {
+                const cls = VT_DETAIL_CLASS_MAP[vt.focusClass]
+                return (
+                  <div className="fp-density-kpis">
+                    <span><i className="fp-vt-kpi-dot" style={{ background: cls.color }} />{cls.label} 최대 <b>{vt.focusPeakPct}%</b></span>
+                    <span>평균 <b>{vt.focusMeanPct}%</b></span>
+                  </div>
+                )
+              }
               const peakCls = densityMapResult.peakPct >= vt.targetLvtPct
                 ? 'is-hot'
                 : densityMapResult.peakPct >= vt.nearLvtPct
@@ -9462,6 +9585,24 @@ export function FloorplanCanvas({
                 : vt.meanLvtPct >= vt.nearLvtPct
                   ? 'is-warn'
                   : ''
+              if (vt.splitLlp) {
+                const activeLbl = vt.focusClass === 'all' ? 'LVT' : VT_DETAIL_CLASS_MAP[vt.focusClass].label
+                return (
+                  <div className="fp-density-kpis is-llp-stack">
+                    <div className="fp-density-kpi-row">
+                      <span>{activeLbl} 최대 <b className={peakCls}>{densityMapResult.peakPct}%</b></span>
+                      <span title={`목표(${formatVtPct(vt.targetLvtPct)}%) 초과 bin 수 / 근접(≥${formatVtPct(vt.nearLvtPct)}%) bin 수`}>
+                        초과 <b className={vt.overBins > 0 ? 'is-hot' : ''}>{vt.overBins}</b> · 근접 <b className={vt.nearBins > 0 ? 'is-warn' : ''}>{vt.nearBins}</b>
+                      </span>
+                    </div>
+                    <div className="fp-density-kpi-row is-llp-means" title="Std-cell 면적 가중 평균 (일반+LLP %)">
+                      <span>L <b className={meanCls}>{vt.meanLvtRegPct}+{vt.meanLvtLlpPct}%</b></span>
+                      <span>R <b>{vt.meanRvtRegPct}+{vt.meanRvtLlpPct}%</b></span>
+                      <span>H <b>{vt.meanHvtRegPct}+{vt.meanHvtLlpPct}%</b></span>
+                    </div>
+                  </div>
+                )
+              }
               return (
                 <div className="fp-density-kpis">
                   <span>최대 <b className={peakCls}>{densityMapResult.peakPct}%</b></span>

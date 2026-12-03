@@ -118,7 +118,7 @@ export interface FloorplanScene {
   regions: RegionBox[]
   density_grid_size: number
   density_grid: number[]
-  vt_density_grids?: Partial<Record<'lvt' | 'rvt' | 'hvt', number[]>>
+  vt_density_grids?: Partial<Record<'lvt' | 'rvt' | 'hvt' | 'lvt_llp' | 'rvt_llp' | 'hvt_llp', number[]>>
   drive_density_grids?: Partial<Record<'sub1x' | 'd1_d3' | 'd4_plus', number[]>>
   module_regions: ModuleRegionSummary[]
   bist_summary: BistGroupSummary[]
@@ -1644,40 +1644,62 @@ function buildDemoVtDensityGrids(
   gridSize: number,
   lvtDelta: number,
   isTop: boolean,
-): Record<'lvt' | 'rvt' | 'hvt', number[]> {
+): Record<'lvt' | 'rvt' | 'hvt' | 'lvt_llp' | 'rvt_llp' | 'hvt_llp', number[]> {
   const n = gridSize * gridSize
   const lvt = new Array<number>(n)
   const rvt = new Array<number>(n)
   const hvt = new Array<number>(n)
+  const lvt_llp = new Array<number>(n)
+  const rvt_llp = new Array<number>(n)
+  const hvt_llp = new Array<number>(n)
   for (let i = 0; i < n; i++) {
     const gx = i % gridSize
     const gy = Math.floor(i / gridSize)
     const nx = (gx + 0.5) / gridSize
     const ny = (gy + 0.5) / gridSize
-    // Realistic std-cell-only Vth distribution:
-    // - High-LVT hotspot pocket around ALU critical core (55..82% LVT)
-    // - Secondary warm LVT pocket near L1/datapath (25..42% LVT)
-    // - Low-LVT outer/lower regions split clearly into HVT-heavy corners vs RVT-heavy mid-bands
+    // Realistic std-cell-only 6-class Vth distribution (regular + LLP, mutually exclusive summing to 100%):
+    // - High regular-LVT hotspot around ALU critical core
+    // - Warm LVT_LLP-heavy pocket near L1/datapath
+    // - Distinct RVT / RVT_LLP mid-bands and HVT / HVT_LLP quiet outer corners
     const aluDist = Math.hypot((nx - 0.52) / 0.21, (ny - 0.56) / 0.21)
     const aluHot = Math.exp(-aluDist * aluDist)
     const l1Dist = Math.hypot((nx - 0.26) / 0.20, (ny - 0.64) / 0.20)
     const l1Warm = Math.exp(-l1Dist * l1Dist)
     const hvtCornerDist = Math.hypot((nx - 0.84) / 0.34, (ny - 0.18) / 0.34)
     const hvtPocket = Math.exp(-hvtCornerDist * hvtCornerDist)
+    const rvtLlpDist = Math.hypot((nx - 0.72) / 0.28, (ny - 0.72) / 0.28)
+    const rvtLlpPocket = Math.exp(-rvtLlpDist * rvtLlpDist)
     const edgeDist = Math.min(nx, 1 - nx, ny, 1 - ny)
     const rawLvt = isTop
       ? 10 + 48 * aluHot + 18 * l1Warm + lvtDelta * 0.7
       : 8 + 64 * aluHot + 20 * l1Warm + lvtDelta * 0.7
-    const lvtVal = Math.max(4, Math.min(86, Math.round(rawLvt)))
-    const rem = 100 - lvtVal
+    const lvtTotal = Math.max(4, Math.min(86, Math.round(rawLvt)))
+    const rem = 100 - lvtTotal
     const hvtShare = Math.max(0.08, Math.min(0.84, 0.16 + 0.58 * hvtPocket + (1 - Math.min(1, edgeDist * 3.4)) * 0.22 - aluHot * 0.18))
-    const hvtVal = Math.min(rem, Math.round(rem * hvtShare))
-    const rvtVal = Math.max(0, rem - hvtVal)
-    lvt[i] = lvtVal
-    rvt[i] = rvtVal
-    hvt[i] = hvtVal
+    const hvtTotal = Math.min(rem, Math.round(rem * hvtShare))
+    const rvtTotal = Math.max(0, rem - hvtTotal)
+
+    // Split each family into regular vs LLP while keeping total family ratio exact
+    const lvtLlpShare = Math.max(0.14, Math.min(0.72, 0.34 + 0.34 * l1Warm - 0.20 * aluHot))
+    const lvtLlpVal = Math.min(lvtTotal, Math.round(lvtTotal * lvtLlpShare))
+    const lvtRegVal = Math.max(0, lvtTotal - lvtLlpVal)
+
+    const rvtLlpShare = Math.max(0.16, Math.min(0.68, 0.26 + 0.38 * rvtLlpPocket))
+    const rvtLlpVal = Math.min(rvtTotal, Math.round(rvtTotal * rvtLlpShare))
+    const rvtRegVal = Math.max(0, rvtTotal - rvtLlpVal)
+
+    const hvtLlpShare = Math.max(0.18, Math.min(0.66, 0.28 + 0.32 * hvtPocket))
+    const hvtLlpVal = Math.min(hvtTotal, Math.round(hvtTotal * hvtLlpShare))
+    const hvtRegVal = Math.max(0, hvtTotal - hvtLlpVal)
+
+    lvt[i] = lvtRegVal
+    lvt_llp[i] = lvtLlpVal
+    rvt[i] = rvtRegVal
+    rvt_llp[i] = rvtLlpVal
+    hvt[i] = hvtRegVal
+    hvt_llp[i] = hvtLlpVal
   }
-  return { lvt, rvt, hvt }
+  return { lvt, rvt, hvt, lvt_llp, rvt_llp, hvt_llp }
 }
 
 function buildDemoDriveDensityGrids(
@@ -2140,8 +2162,8 @@ function normalizeScene(raw: FloorplanScene | null | undefined): FloorplanScene 
     vt_density_grids: (() => {
       const src = raw.vt_density_grids
       if (!src || typeof src !== 'object') return undefined
-      const out: Partial<Record<'lvt' | 'rvt' | 'hvt', number[]>> = {}
-      for (const k of ['lvt', 'rvt', 'hvt'] as const) {
+      const out: Partial<Record<'lvt' | 'rvt' | 'hvt' | 'lvt_llp' | 'rvt_llp' | 'hvt_llp', number[]>> = {}
+      for (const k of ['lvt', 'rvt', 'hvt', 'lvt_llp', 'rvt_llp', 'hvt_llp'] as const) {
         const arr = (src as Record<string, unknown>)[k]
         if (Array.isArray(arr) && arr.length > 0) {
           out[k] = arr.map(v => Math.max(0, Math.min(100, toNum(v))))
@@ -2910,9 +2932,15 @@ export async function floorplanRequest<T>(
     const logicArea = Math.round(362800 * scale)
     const ctsArea = Math.round(totalArea * (prof.ctsAreaPct / 100))
     const slvtPct = 0.0
-    const lvtPct = Math.max(10, +(34.2 + prof.lvtDelta).toFixed(1))
-    const rvtPct = Math.max(20, +(49.6 - prof.lvtDelta * 0.7).toFixed(1))
-    const hvtPct = Math.max(4, +(100 - lvtPct - rvtPct).toFixed(1))
+    const lvtTotalPct = Math.max(10, +(34.2 + prof.lvtDelta).toFixed(1))
+    const rvtTotalPct = Math.max(20, +(49.6 - prof.lvtDelta * 0.7).toFixed(1))
+    const hvtTotalPct = Math.max(4, +(100 - lvtTotalPct - rvtTotalPct).toFixed(1))
+    const lvtLlpPct = +(lvtTotalPct * 0.34).toFixed(1)
+    const lvtRegPct = +(lvtTotalPct - lvtLlpPct).toFixed(1)
+    const rvtLlpPct = +(rvtTotalPct * 0.29).toFixed(1)
+    const rvtRegPct = +(rvtTotalPct - rvtLlpPct).toFixed(1)
+    const hvtLlpPct = +(hvtTotalPct * 0.33).toFixed(1)
+    const hvtRegPct = +(hvtTotalPct - hvtLlpPct).toFixed(1)
 
     return {
       fp_version: {
@@ -3007,14 +3035,23 @@ export async function floorplanRequest<T>(
             cts_area_pct: prof.ctsAreaPct.toFixed(2),
             gate_count: Math.round(17276190 * scale),
           },
-          vth: { vt_slvt_pct: String(slvtPct), vt_lvt_pct: String(lvtPct), vt_rvt_pct: String(rvtPct), vt_hvt_pct: String(hvtPct) },
+          vth: {
+            vt_slvt_pct: String(slvtPct),
+            vt_slvt_llp_pct: '0.0',
+            vt_lvt_pct: String(lvtRegPct),
+            vt_lvt_llp_pct: String(lvtLlpPct),
+            vt_rvt_pct: String(rvtRegPct),
+            vt_rvt_llp_pct: String(rvtLlpPct),
+            vt_hvt_pct: String(hvtRegPct),
+            vt_hvt_llp_pct: String(hvtLlpPct),
+          },
           drive: { drv_sub1x_pct: '11.2', drv_d1_d3_pct: '72.5', drv_d4_plus_pct: '16.3', bins: { D0P5: '3.2', D0P7: '8.0', D1: '34.5', D2: '24.0', D3: '14.0', D4: '9.1', D6: '4.4', D8: '2.1', D12: '0.7' } },
         },
         instances: [
-          { path: 'u_l1', name: 'u_l1', depth: 1, area: { total_area: String(Math.round(112000 * scale)), logic_area: String(Math.round(58400 * scale)), sram_area: '53600', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(2780952 * scale) }, vth: { vt_slvt_pct: '0.0', vt_lvt_pct: String(Math.max(12, +(28.0 + prof.lvtDelta).toFixed(1))), vt_rvt_pct: '56.0', vt_hvt_pct: String(Math.max(4, +(16.0 - prof.lvtDelta).toFixed(1))) }, drive: { drv_sub1x_pct: '14.0', drv_d1_d3_pct: '74.0', drv_d4_plus_pct: '12.0', bins: { D1: '38.0', D2: '24.0', D4: '8.0' } } },
-          { path: 'u_alu_cluster', name: 'u_alu_cluster', depth: 1, area: { total_area: String(Math.round(164200 * scale)), logic_area: String(Math.round(164200 * scale)), sram_area: '0', cts_area_pct: (prof.ctsAreaPct * 1.15).toFixed(1), gate_count: Math.round(7819047 * scale) }, vth: { vt_slvt_pct: '0.0', vt_lvt_pct: String(Math.max(15, +(46.2 + prof.lvtDelta).toFixed(1))), vt_rvt_pct: '43.8', vt_hvt_pct: String(Math.max(4, +(10.0 - prof.lvtDelta).toFixed(1))) }, drive: { drv_sub1x_pct: '7.5', drv_d1_d3_pct: '69.0', drv_d4_plus_pct: '23.5', bins: { D1: '30.0', D2: '25.0', D4: '13.5', D8: '6.2' } } },
-          { path: 'u_tex', name: 'u_tex', depth: 1, area: { total_area: String(Math.round(131000 * scale)), logic_area: String(Math.round(89200 * scale)), sram_area: '41800', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(4247619 * scale) }, vth: { vt_slvt_pct: '0.0', vt_lvt_pct: '29.0', vt_rvt_pct: '53.0', vt_hvt_pct: '18.0' }, drive: { drv_sub1x_pct: '13.2', drv_d1_d3_pct: '74.8', drv_d4_plus_pct: '12.0', bins: { D1: '36.0', D2: '25.8', D4: '8.0' } } },
-          { path: 'u_warp', name: 'u_warp', depth: 1, area: { total_area: String(Math.round(75400 * scale)), logic_area: String(Math.round(51000 * scale)), sram_area: '24400', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(2428571 * scale) }, vth: { vt_slvt_pct: '0.0', vt_lvt_pct: '24.0', vt_rvt_pct: '52.0', vt_hvt_pct: '24.0' }, drive: { drv_sub1x_pct: '12.0', drv_d1_d3_pct: '75.0', drv_d4_plus_pct: '13.0', bins: { D1: '35.0', D2: '26.0', D4: '9.0' } } },
+          { path: 'u_l1', name: 'u_l1', depth: 1, area: { total_area: String(Math.round(112000 * scale)), logic_area: String(Math.round(58400 * scale)), sram_area: '53600', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(2780952 * scale) }, vth: { vt_slvt_pct: '0.0', vt_slvt_llp_pct: '0.0', vt_lvt_pct: String(Math.max(6, +(13.5 + prof.lvtDelta * 0.5).toFixed(1))), vt_lvt_llp_pct: String(Math.max(5, +(14.5 + prof.lvtDelta * 0.5).toFixed(1))), vt_rvt_pct: '39.0', vt_rvt_llp_pct: '17.0', vt_hvt_pct: String(Math.max(2, +(10.5 - prof.lvtDelta * 0.6).toFixed(1))), vt_hvt_llp_pct: String(Math.max(2, +(5.5 - prof.lvtDelta * 0.4).toFixed(1))) }, drive: { drv_sub1x_pct: '14.0', drv_d1_d3_pct: '74.0', drv_d4_plus_pct: '12.0', bins: { D1: '38.0', D2: '24.0', D4: '8.0' } } },
+          { path: 'u_alu_cluster', name: 'u_alu_cluster', depth: 1, area: { total_area: String(Math.round(164200 * scale)), logic_area: String(Math.round(164200 * scale)), sram_area: '0', cts_area_pct: (prof.ctsAreaPct * 1.15).toFixed(1), gate_count: Math.round(7819047 * scale) }, vth: { vt_slvt_pct: '0.0', vt_slvt_llp_pct: '0.0', vt_lvt_pct: String(Math.max(10, +(34.2 + prof.lvtDelta * 0.7).toFixed(1))), vt_lvt_llp_pct: String(Math.max(4, +(12.0 + prof.lvtDelta * 0.3).toFixed(1))), vt_rvt_pct: '31.8', vt_rvt_llp_pct: '12.0', vt_hvt_pct: String(Math.max(2, +(6.8 - prof.lvtDelta * 0.6).toFixed(1))), vt_hvt_llp_pct: String(Math.max(2, +(3.2 - prof.lvtDelta * 0.4).toFixed(1))) }, drive: { drv_sub1x_pct: '7.5', drv_d1_d3_pct: '69.0', drv_d4_plus_pct: '23.5', bins: { D1: '30.0', D2: '25.0', D4: '13.5', D8: '6.2' } } },
+          { path: 'u_tex', name: 'u_tex', depth: 1, area: { total_area: String(Math.round(131000 * scale)), logic_area: String(Math.round(89200 * scale)), sram_area: '41800', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(4247619 * scale) }, vth: { vt_slvt_pct: '0.0', vt_slvt_llp_pct: '0.0', vt_lvt_pct: '18.5', vt_lvt_llp_pct: '10.5', vt_rvt_pct: '36.0', vt_rvt_llp_pct: '17.0', vt_hvt_pct: '11.5', vt_hvt_llp_pct: '6.5' }, drive: { drv_sub1x_pct: '13.2', drv_d1_d3_pct: '74.8', drv_d4_plus_pct: '12.0', bins: { D1: '36.0', D2: '25.8', D4: '8.0' } } },
+          { path: 'u_warp', name: 'u_warp', depth: 1, area: { total_area: String(Math.round(75400 * scale)), logic_area: String(Math.round(51000 * scale)), sram_area: '24400', cts_area_pct: prof.ctsAreaPct.toFixed(1), gate_count: Math.round(2428571 * scale) }, vth: { vt_slvt_pct: '0.0', vt_slvt_llp_pct: '0.0', vt_lvt_pct: '15.0', vt_lvt_llp_pct: '9.0', vt_rvt_pct: '35.0', vt_rvt_llp_pct: '17.0', vt_hvt_pct: '15.0', vt_hvt_llp_pct: '9.0' }, drive: { drv_sub1x_pct: '12.0', drv_d1_d3_pct: '75.0', drv_d4_plus_pct: '13.0', bins: { D1: '35.0', D2: '26.0', D4: '9.0' } } },
         ],
       },
       publishes: demoState.publishes[vid] || [],

@@ -21,7 +21,7 @@ import re
 from typing import Any, Literal
 
 MacroKind = Literal["sram", "ip", "subblock", "macro"]
-VtClass = Literal["lvt", "rvt", "hvt", "slvt", "other"]
+VtClass = Literal["lvt", "rvt", "hvt", "slvt", "lvt_llp", "rvt_llp", "hvt_llp", "slvt_llp", "other"]
 CellKind = Literal["std", "ff", "lat"]
 CELL_KIND_STD = 0
 CELL_KIND_FF = 1
@@ -56,24 +56,29 @@ _ANTENNA_MASTER_RE = re.compile(r"(?:^(?:ant_|antenna|diode_ant)|_ant(?:enna)?(?
 
 # Standard foundry/EDA master-name VT patterns (ONLY matched on unique master names, NEVER on inst_name paths!)
 _VT_SLVT_RE = re.compile(
-    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))(?:SS?LVT|S?ULVT|ELVT)(?:$|[^A-Za-z]|(?:LL|LP)(?:$|[^A-Za-z]))",
+    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))(?:SS?LVT|S?ULVT|ELVT)(?:$|[^A-Za-z]|(?:LLP?|LP)(?:$|[^A-Za-z]))",
     re.IGNORECASE,
 )
 _VT_LVT_RE = re.compile(
-    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))LVT(?:$|[^A-Za-z]|(?:LL|LP)(?:$|[^A-Za-z]))",
+    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))LVT(?:$|[^A-Za-z]|(?:LLP?|LP)(?:$|[^A-Za-z]))",
     re.IGNORECASE,
 )
 _VT_RVT_RE = re.compile(
-    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))(?:RVT|SVT|NVT)(?:$|[^A-Za-z]|(?:LL|LP)(?:$|[^A-Za-z]))",
+    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))(?:RVT|SVT|NVT)(?:$|[^A-Za-z]|(?:LLP?|LP)(?:$|[^A-Za-z]))",
     re.IGNORECASE,
 )
 _VT_HVT_RE = re.compile(
-    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))(?:U?S?HVT)(?:$|[^A-Za-z]|(?:LL|LP)(?:$|[^A-Za-z]))",
+    r"(?:^|[^A-Za-z]|(?:PD|OD|BWP|CNOD|LP|LL|HD|HS|HP|SC|LN|SF))(?:U?S?HVT)(?:$|[^A-Za-z]|(?:LLP?|LP)(?:$|[^A-Za-z]))",
     re.IGNORECASE,
 )
 # Compact ARM Artisan / Samsung / ASAP7 trailing VT tokens (e.g. _A9TL, _A9TR, _A9TH, _CSC28L, _C30R, _75t_L)
 _VT_COMPACT_SUFFIX_RE = re.compile(
     r"(?:_A\d+(?:P\d+)?T|_C(?:SC)?\d+|_\d+T_)(SL|UL|L|R|H)(?:$|[_0-9])",
+    re.IGNORECASE,
+)
+# Low-Leakage-Power / long-channel LLP variant markers (avoids matching process prefixes like LN04LPP_ or LP_)
+_VT_LLP_RE = re.compile(
+    r"(?:(?:^|[^A-Za-z])LLP(?:$|[^A-Za-z])|(?:SS?LVT|S?ULVT|ELVT|LVT|RVT|SVT|NVT|U?S?HVT)[_-]?LLP?(?:$|[^A-Za-z]))",
     re.IGNORECASE,
 )
 
@@ -125,32 +130,38 @@ def infer_cell_kind_from_master(master: str, lef_info: dict[str, Any] | None = N
 
 
 def infer_vt_class_from_master(master: str) -> VtClass | None:
-    """Infer std-cell threshold-voltage family (`lvt`/`rvt`/`hvt`/`slvt`) from a unique master name.
+    """Infer std-cell threshold-voltage family (incl. `_llp` variants) from a unique master name.
 
     Overridable per-master via `FloorplanCellClassifier.classify_cell_master(..., vt_class=...)`.
     """
     if not master:
         return None
+    base: Literal["slvt", "lvt", "rvt", "hvt"] | None = None
     if _VT_SLVT_RE.search(master):
-        return "slvt"
-    if _VT_LVT_RE.search(master):
-        return "lvt"
-    if _VT_RVT_RE.search(master):
-        return "rvt"
-    if _VT_HVT_RE.search(master):
-        return "hvt"
-    m = _VT_COMPACT_SUFFIX_RE.search(master)
-    if m:
-        tok = m.group(1).upper()
-        if tok in ("SL", "UL"):
-            return "slvt"
-        if tok == "L":
-            return "lvt"
-        if tok == "R":
-            return "rvt"
-        if tok == "H":
-            return "hvt"
-    return None
+        base = "slvt"
+    elif _VT_LVT_RE.search(master):
+        base = "lvt"
+    elif _VT_RVT_RE.search(master):
+        base = "rvt"
+    elif _VT_HVT_RE.search(master):
+        base = "hvt"
+    else:
+        m = _VT_COMPACT_SUFFIX_RE.search(master)
+        if m:
+            tok = m.group(1).upper()
+            if tok in ("SL", "UL"):
+                base = "slvt"
+            elif tok == "L":
+                base = "lvt"
+            elif tok == "R":
+                base = "rvt"
+            elif tok == "H":
+                base = "hvt"
+    if base is None:
+        return None
+    if _VT_LLP_RE.search(master):
+        return f"{base}_llp"  # type: ignore[return-value]
+    return base
 
 
 # Standard foundry/EDA master-name Drive Strength patterns (ONLY matched on unique master names, NEVER on inst_name!)
@@ -292,8 +303,9 @@ class CellClassification:
     - `include=True`  -> included in std-cell density, module regions, stats, and `DAFPCELL` cell pack.
     - `include=False` -> excluded completely (e.g. filler, decap, welltap, endcap, antenna, spare, dummy);
                          counted only in `scene.stats["ignored_cell_count"]`.
-    - `vt_class`      -> optional Vth family (`"lvt"`, `"rvt"`, `"hvt"`, `"slvt"`, `"other"`) used ONLY for
-                         coarse anonymized 2D VT heatmap grids (`scene.vt_density_grids`); never stored per-cell.
+    - `vt_class`      -> optional Vth family (`"lvt"`, `"rvt"`, `"hvt"`, `"slvt"`, `"lvt_llp"`, `"rvt_llp"`,
+                         `"hvt_llp"`, `"slvt_llp"`, `"other"`) used ONLY for coarse anonymized 2D VT heatmap
+                         grids (`scene.vt_density_grids`); never stored per-cell.
                          When `None`, parser falls back to `infer_vt_class_from_master(master)`.
     - `cell_kind`     -> optional 3-way functional classification (`"std"`, `"ff"`, `"lat"`) stored as a 2-bit
                          tag in `DAFPCELL` v2 and `DAFPNAME` v1 (never stores master names, Vth, or drive).

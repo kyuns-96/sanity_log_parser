@@ -46,6 +46,7 @@ import {
   formatVtPct,
   hasDriveHeatmapData,
   hasVtHeatmapData,
+  VT_DETAIL_CLASS_MAP,
   type DensityMapMode,
 } from './densityMap'
 import {
@@ -112,6 +113,8 @@ interface FloorplanInspectorProps {
   targetLvtPct?: number | null
   canEditTargetLvt?: boolean
   onSaveTargetLvtPct?: (next: number | null) => Promise<void> | void
+  vtSplitLlp?: boolean
+  onVtSplitLlpChange?: (split: boolean) => void
   availableUploads: { id: string; original_filename: string; process_label: string; design_stage?: string | null; step?: string | null }[]
   selectedUploadId: string
   onSelectUploadId: (id: string) => void
@@ -316,6 +319,8 @@ export function FloorplanInspector({
   targetLvtPct = null,
   canEditTargetLvt,
   onSaveTargetLvtPct,
+  vtSplitLlp: vtSplitLlpProp,
+  onVtSplitLlpChange,
   availableUploads,
   selectedUploadId,
   onSelectUploadId,
@@ -746,8 +751,26 @@ export function FloorplanInspector({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-apply active checklist view when a new version detail loads
   }, [detailLoadSeq])
 
+  const [vtSplitLlpLocal, setVtSplitLlpLocal] = useState(false)
+  const vtSplitLlp = vtSplitLlpProp ?? vtSplitLlpLocal
+  const setVtSplitLlp = (next: boolean) => {
+    setVtSplitLlpLocal(next)
+    onVtSplitLlpChange?.(next)
+  }
   const vth = activeMetricSlice.slice?.vth || {}
-  const lvt = num(vth.vt_lvt_pct), rvt = num(vth.vt_rvt_pct), hvt = num(vth.vt_hvt_pct)
+  const lvtReg = num(vth.vt_lvt_pct)
+  const lvtLlp = num(vth.vt_lvt_llp_pct)
+  const rvtReg = num(vth.vt_rvt_pct)
+  const rvtLlp = num(vth.vt_rvt_llp_pct)
+  const hvtReg = num(vth.vt_hvt_pct)
+  const hvtLlp = num(vth.vt_hvt_llp_pct)
+  const lvt = Math.round((lvtReg + lvtLlp) * 10) / 10
+  const rvt = Math.round((rvtReg + rvtLlp) * 10) / 10
+  const hvt = Math.round((hvtReg + hvtLlp) * 10) / 10
+  const hasLvtValue = vth.vt_lvt_pct != null || vth.vt_lvt_llp_pct != null
+  const hasRvtValue = vth.vt_rvt_pct != null || vth.vt_rvt_llp_pct != null
+  const hasHvtValue = vth.vt_hvt_pct != null || vth.vt_hvt_llp_pct != null
+  const hasSliceLlp = lvtLlp > 0 || rvtLlp > 0 || hvtLlp > 0
   const vthBarTotal = lvt + rvt + hvt
   const vthBarScale = vthBarTotal > 100 ? 100 / vthBarTotal : 1
   const canShowVtHeatmap = useMemo(() => hasVtHeatmapData(scene, metrics), [scene, metrics])
@@ -1782,8 +1805,8 @@ export function FloorplanInspector({
                     <small className="fp-card-sub">Std-cell 전용 면적 기준</small>
                   </div>
                   <div className="fp-vth-head-right">
-                    <strong>LVT {fmtMetric(vth.vt_lvt_pct, '%')}</strong>
-                    {vth.vt_lvt_pct != null && (() => {
+                    <strong>LVT {hasLvtValue ? `${formatVtPct(lvt)}%` : '-'}</strong>
+                    {hasLvtValue && (() => {
                       const delta = Math.round((lvt - vtTargetThresholds.targetPct) * 10) / 10
                       if (lvt >= vtTargetThresholds.targetPct) {
                         return (
@@ -1817,10 +1840,23 @@ export function FloorplanInspector({
                   </div>
                 </div>
                 <div className="fp-vth-bar-wrap">
-                  <div className="fp-vth-bar" aria-label="Vth 비율 바">
-                    {lvt > 0 && <span style={{ width: `${lvt * vthBarScale}%`, background: '#f59e0b' }} title={`LVT ${lvt}%`} />}
-                    {rvt > 0 && <span style={{ width: `${rvt * vthBarScale}%`, background: '#2563eb' }} title={`RVT ${rvt}%`} />}
-                    {hvt > 0 && <span style={{ width: `${hvt * vthBarScale}%`, background: '#16a34a' }} title={`HVT ${hvt}%`} />}
+                  <div className="fp-vth-bar" aria-label={vtSplitLlp ? 'Vth 세부 비율 바 (LLP 구분)' : 'Vth 비율 바'}>
+                    {vtSplitLlp ? (
+                      <>
+                        {lvtReg > 0 && <span style={{ width: `${lvtReg * vthBarScale}%`, background: VT_DETAIL_CLASS_MAP.lvt.color }} title={`LVT ${formatVtPct(lvtReg)}%`} />}
+                        {lvtLlp > 0 && <span style={{ width: `${lvtLlp * vthBarScale}%`, background: VT_DETAIL_CLASS_MAP.lvt_llp.color }} title={`LVT_LLP ${formatVtPct(lvtLlp)}%`} />}
+                        {rvtReg > 0 && <span style={{ width: `${rvtReg * vthBarScale}%`, background: VT_DETAIL_CLASS_MAP.rvt.color }} title={`RVT ${formatVtPct(rvtReg)}%`} />}
+                        {rvtLlp > 0 && <span style={{ width: `${rvtLlp * vthBarScale}%`, background: VT_DETAIL_CLASS_MAP.rvt_llp.color }} title={`RVT_LLP ${formatVtPct(rvtLlp)}%`} />}
+                        {hvtReg > 0 && <span style={{ width: `${hvtReg * vthBarScale}%`, background: VT_DETAIL_CLASS_MAP.hvt.color }} title={`HVT ${formatVtPct(hvtReg)}%`} />}
+                        {hvtLlp > 0 && <span style={{ width: `${hvtLlp * vthBarScale}%`, background: VT_DETAIL_CLASS_MAP.hvt_llp.color }} title={`HVT_LLP ${formatVtPct(hvtLlp)}%`} />}
+                      </>
+                    ) : (
+                      <>
+                        {lvt > 0 && <span style={{ width: `${lvt * vthBarScale}%`, background: '#f59e0b' }} title={`LVT ${formatVtPct(lvt)}%`} />}
+                        {rvt > 0 && <span style={{ width: `${rvt * vthBarScale}%`, background: '#2563eb' }} title={`RVT ${formatVtPct(rvt)}%`} />}
+                        {hvt > 0 && <span style={{ width: `${hvt * vthBarScale}%`, background: '#16a34a' }} title={`HVT ${formatVtPct(hvt)}%`} />}
+                      </>
+                    )}
                   </div>
                   <span
                     className="fp-vth-target-mark"
@@ -1829,11 +1865,48 @@ export function FloorplanInspector({
                     aria-hidden="true"
                   />
                 </div>
-                <div className="fp-vth-legend">
-                  <span><i style={{ background: '#f59e0b' }} />LVT {fmtMetric(vth.vt_lvt_pct, '%')}</span>
-                  <span><i style={{ background: '#2563eb' }} />RVT {fmtMetric(vth.vt_rvt_pct, '%')}</span>
-                  <span><i style={{ background: '#16a34a' }} />HVT {fmtMetric(vth.vt_hvt_pct, '%')}</span>
+                <div className="fp-vth-legend-bar">
+                  {!vtSplitLlp ? (
+                    <div className="fp-vth-legend">
+                      <span><i style={{ background: '#f59e0b' }} />LVT {hasLvtValue ? `${formatVtPct(lvt)}%` : '-'}</span>
+                      <span><i style={{ background: '#2563eb' }} />RVT {hasRvtValue ? `${formatVtPct(rvt)}%` : '-'}</span>
+                      <span><i style={{ background: '#16a34a' }} />HVT {hasHvtValue ? `${formatVtPct(hvt)}%` : '-'}</span>
+                    </div>
+                  ) : (
+                    <span className="fp-vth-heatmap-lbl">세부 분포 (일반 · LLP)</span>
+                  )}
+                  <button
+                    type="button"
+                    className={`fp-vt-llp-toggle${vtSplitLlp ? ' is-active' : ''}`}
+                    aria-pressed={vtSplitLlp}
+                    title="LVT_LLP · RVT_LLP · HVT_LLP를 일반 Vth와 구분해 상세히 봅니다 (히트맵 연동)"
+                    onClick={() => setVtSplitLlp(!vtSplitLlp)}
+                  >
+                    {vtSplitLlp ? 'LLP 구분 켜짐' : 'LLP 구분'}
+                  </button>
                 </div>
+                {vtSplitLlp && (
+                  <div className="fp-vth-llp-table" aria-label="Vth 세부 분포 (LLP 구분)">
+                    <div className="fp-vth-llp-row">
+                      <span><i style={{ background: VT_DETAIL_CLASS_MAP.lvt.color }} />LVT <b>{fmtMetric(vth.vt_lvt_pct, '%')}</b></span>
+                      <span><i style={{ background: VT_DETAIL_CLASS_MAP.lvt_llp.color }} />LVT_LLP <b>{vth.vt_lvt_llp_pct != null ? fmtMetric(vth.vt_lvt_llp_pct, '%') : '0%'}</b></span>
+                      <em className="fp-vth-llp-sum">합 {hasLvtValue ? `${formatVtPct(lvt)}%` : '-'}</em>
+                    </div>
+                    <div className="fp-vth-llp-row">
+                      <span><i style={{ background: VT_DETAIL_CLASS_MAP.rvt.color }} />RVT <b>{fmtMetric(vth.vt_rvt_pct, '%')}</b></span>
+                      <span><i style={{ background: VT_DETAIL_CLASS_MAP.rvt_llp.color }} />RVT_LLP <b>{vth.vt_rvt_llp_pct != null ? fmtMetric(vth.vt_rvt_llp_pct, '%') : '0%'}</b></span>
+                      <em className="fp-vth-llp-sum">합 {hasRvtValue ? `${formatVtPct(rvt)}%` : '-'}</em>
+                    </div>
+                    <div className="fp-vth-llp-row">
+                      <span><i style={{ background: VT_DETAIL_CLASS_MAP.hvt.color }} />HVT <b>{fmtMetric(vth.vt_hvt_pct, '%')}</b></span>
+                      <span><i style={{ background: VT_DETAIL_CLASS_MAP.hvt_llp.color }} />HVT_LLP <b>{vth.vt_hvt_llp_pct != null ? fmtMetric(vth.vt_hvt_llp_pct, '%') : '0%'}</b></span>
+                      <em className="fp-vth-llp-sum">합 {hasHvtValue ? `${formatVtPct(hvt)}%` : '-'}</em>
+                    </div>
+                    {!hasSliceLlp && (
+                      <small className="fp-vth-target-hint">이 CSV에는 LLP 항목이 0%이거나 별도 기록되지 않았습니다.</small>
+                    )}
+                  </div>
+                )}
                 <div className="fp-vth-target-block">
                   <div className="fp-vth-target-row">
                     <span className="fp-vth-heatmap-lbl">
@@ -2010,7 +2083,15 @@ export function FloorplanInspector({
                       <h4>Vth 목표 · Std-cell 히트맵</h4>
                       <small className="fp-card-sub">Std-cell 전용 면적 기준</small>
                     </div>
-                    <strong>목표 {formatVtPct(vtTargetThresholds.targetPct)}%</strong>
+                    <button
+                      type="button"
+                      className={`fp-vt-llp-toggle${vtSplitLlp ? ' is-active' : ''}`}
+                      aria-pressed={vtSplitLlp}
+                      title="LVT_LLP · RVT_LLP · HVT_LLP 구분 보기 켜기/끄기"
+                      onClick={() => setVtSplitLlp(!vtSplitLlp)}
+                    >
+                      {vtSplitLlp ? 'LLP 구분 켜짐' : 'LLP 구분'}
+                    </button>
                   </div>
                   <div className="fp-vth-target-block">
                     <div className="fp-vth-target-row">
