@@ -213,7 +213,66 @@ export type FloorplanAction =
   | { type: 'sandbox.reset'; targets?: string[] }
 
   // ── B3. Review & Checklist Assistance (Tier 0 / Tier 1 Draft / Tier 2 Persist) ──
-  | { type: 'review.select_step'; stepIndex?: number; itemId?: string; summary?: boolean }
+  | {
+      type: 'review.select_step'
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      summary?: boolean
+      openView?: boolean
+    }
+  | {
+      type: 'checklist.open_view'
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      viewIndex?: number
+      viewId?: string
+      viewCaption?: string
+    }
+  | {
+      type: 'checklist.add_view'
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      caption?: string
+    }
+  | {
+      type: 'checklist.rename_view'
+      caption: string
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      viewIndex?: number
+      viewId?: string
+    }
+  | {
+      type: 'checklist.remove_view'
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      viewIndex?: number
+      viewId?: string
+      viewCaption?: string
+    }
+  | {
+      type: 'checklist.reset_view'
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      viewIndex?: number
+      viewId?: string
+    }
+  | { type: 'checklist.add_custom_view'; caption?: string }
+  | { type: 'checklist.open_custom_view'; viewIndex?: number; viewId?: string; caption?: string }
+  | {
+      type: 'checklist.rename_custom_view'
+      caption: string
+      viewIndex?: number
+      viewId?: string
+      targetCaption?: string
+    }
+  | { type: 'checklist.remove_custom_view'; viewIndex?: number; viewId?: string; caption?: string }
   | { type: 'review.add_pin'; x: number; y: number; title: string; comment?: string; severity?: 'PASS' | 'WARN' | 'ACTION' }
   | {
       type: 'review.set_verdict'
@@ -273,6 +332,7 @@ export type FloorplanQuery =
   | { type: 'query.metrics'; pattern?: string; limit?: number; pane?: PaneTarget }
   | { type: 'query.steps' }
   | { type: 'query.versions'; pattern?: string; limit?: number }
+  | { type: 'query.checklist_views'; itemQuery?: string }
   | { type: 'query.sandbox_drc' }
 
 export type FloorplanClarificationReason = 'ambiguous_target' | 'missing_parameter' | 'confirm_scope'
@@ -338,6 +398,13 @@ const TIER_1_TYPES = new Set<FloorplanAction['type']>([
   'review.add_pin',
   'review.set_verdict',
   'review.set_summary',
+  'checklist.add_view',
+  'checklist.rename_view',
+  'checklist.remove_view',
+  'checklist.reset_view',
+  'checklist.add_custom_view',
+  'checklist.rename_custom_view',
+  'checklist.remove_custom_view',
 ])
 
 export function classifyActionRisk(action: FloorplanAction): ActionRiskTier {
@@ -403,6 +470,15 @@ export const ALL_ACTION_TYPES: readonly FloorplanAction['type'][] = [
   'sandbox.toggle_lock',
   'sandbox.reset',
   'review.select_step',
+  'checklist.open_view',
+  'checklist.add_view',
+  'checklist.rename_view',
+  'checklist.remove_view',
+  'checklist.reset_view',
+  'checklist.add_custom_view',
+  'checklist.open_custom_view',
+  'checklist.rename_custom_view',
+  'checklist.remove_custom_view',
   'review.add_pin',
   'review.set_verdict',
   'review.set_summary',
@@ -422,6 +498,7 @@ export const ALL_QUERY_TYPES: readonly FloorplanQuery['type'][] = [
   'query.metrics',
   'query.steps',
   'query.versions',
+  'query.checklist_views',
   'query.sandbox_drc',
 ] as const
 
@@ -1312,17 +1389,167 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
     case 'review.select_step': {
       const stepIndex = asFiniteNumber(raw.stepIndex)
       const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
       const summary = asBoolean(raw.summary)
-      if (stepIndex === undefined && !itemId && summary === undefined) {
-        return { ok: false, errors: ['review.select_step requires stepIndex, itemId, or summary.'] }
+      const openView = asBoolean(raw.openView)
+      if (stepIndex === undefined && !itemId && !itemQuery && summary === undefined) {
+        return { ok: false, errors: ['review.select_step requires stepIndex, itemId, itemQuery, or summary.'] }
       }
       return {
         ok: true,
         value: {
           type,
-          ...(stepIndex !== undefined ? { stepIndex: Math.max(0, Math.trunc(stepIndex)) } : {}),
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
           ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
           ...(summary !== undefined ? { summary } : {}),
+          ...(openView !== undefined ? { openView } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.open_view': {
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      const viewCaption = asNonEmptyString(raw.viewCaption, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+          ...(viewCaption ? { viewCaption } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.add_view': {
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      const caption = asNonEmptyString(raw.caption, 120)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
+          ...(caption ? { caption } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.rename_view': {
+      const caption = asNonEmptyString(raw.caption, 120)
+      if (!caption) return { ok: false, errors: ['checklist.rename_view requires non-empty caption.'] }
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      return {
+        ok: true,
+        value: {
+          type,
+          caption,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.remove_view': {
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      const viewCaption = asNonEmptyString(raw.viewCaption, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+          ...(viewCaption ? { viewCaption } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.reset_view': {
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.add_custom_view': {
+      const caption = asNonEmptyString(raw.caption, 120)
+      return { ok: true, value: { type, ...(caption ? { caption } : {}) }, errors: [] }
+    }
+
+    case 'checklist.open_custom_view':
+    case 'checklist.remove_custom_view': {
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      const caption = asNonEmptyString(raw.caption, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+          ...(caption ? { caption } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.rename_custom_view': {
+      const caption = asNonEmptyString(raw.caption, 120)
+      if (!caption) return { ok: false, errors: ['checklist.rename_custom_view requires non-empty caption.'] }
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      const targetCaption = asNonEmptyString(raw.targetCaption, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          caption,
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+          ...(targetCaption ? { targetCaption } : {}),
         },
         errors: [],
       }
@@ -1417,6 +1644,11 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
     case 'query.versions': {
       const pattern = asNonEmptyString(raw.pattern, 160)
       return { ok: true, value: { type, ...(pattern ? { pattern } : {}), ...(limit !== undefined ? { limit } : {}) }, errors: [] }
+    }
+
+    case 'query.checklist_views': {
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      return { ok: true, value: { type, ...(itemQuery ? { itemQuery } : {}) }, errors: [] }
     }
 
     case 'query.bounds_oob':
@@ -1747,6 +1979,15 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'sandbox.toggle_lock': return action.locked === false ? '매크로 잠금 해제' : '매크로 잠금'
     case 'sandbox.reset': return 'Sandbox 배치 초기화'
     case 'review.select_step': return action.summary ? '체크리스트 요약' : `체크리스트 이동`
+    case 'checklist.open_view': return `체크리스트 뷰 열기`
+    case 'checklist.add_view': return `체크리스트 뷰 추가${action.caption ? ` '${action.caption}'` : ''}`
+    case 'checklist.rename_view': return `체크리스트 뷰 이름 '${action.caption}'`
+    case 'checklist.remove_view': return '체크리스트 뷰 삭제'
+    case 'checklist.reset_view': return '체크리스트 뷰 기본값 초기화'
+    case 'checklist.add_custom_view': return `요약 추가 뷰 등록${action.caption ? ` '${action.caption}'` : ''}`
+    case 'checklist.open_custom_view': return '요약 추가 뷰 열기'
+    case 'checklist.rename_custom_view': return `요약 추가 뷰 이름 '${action.caption}'`
+    case 'checklist.remove_custom_view': return '요약 추가 뷰 삭제'
     case 'review.add_pin': return `리뷰 핀 '${action.title}'`
     case 'review.set_verdict': return `체크리스트 판정 ${action.verdict}`
     case 'review.set_summary': return '리뷰 종합 의견 수정'
