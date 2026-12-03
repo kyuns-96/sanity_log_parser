@@ -1,0 +1,1482 @@
+import {
+  DEF_TO_ICC2,
+  offsetPolygonHalo,
+  orientedSize,
+  pointInPolygon,
+  polygonArea,
+  polygonsOverlap,
+  type FloorplanScene,
+  type MacroBox,
+  type Orient,
+  type PinMarker,
+} from './floorplanApi'
+
+export const TOP_IO_INST = '__TOP_IO__'
+
+export type TopBusProtocol = 'AHB' | 'AXI' | 'APB' | 'CLK' | 'IRQ' | 'DATA' | 'CTRL' | 'OTHER'
+
+export const TOP_BUS_PROTOCOLS: TopBusProtocol[] = ['AHB', 'AXI', 'APB', 'DATA', 'CLK', 'IRQ', 'CTRL', 'OTHER']
+
+export const TOP_BUS_PROTOCOL_COLORS: Record<TopBusProtocol, string> = {
+  AHB: '#2563eb',
+  AXI: '#9333ea',
+  APB: '#0891b2',
+  DATA: '#16a34a',
+  CLK: '#d97706',
+  IRQ: '#dc2626',
+  CTRL: '#4f46e5',
+  OTHER: '#64748b',
+}
+
+export const TOP_SUBBLOCK_PALETTE = [
+  '#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899',
+  '#06b6d4', '#6366f1', '#84cc16', '#f97316', '#14b8a6',
+]
+
+export interface TopBusLink {
+  id: string
+  bus_name: string
+  protocol: TopBusProtocol
+  src_inst: string
+  dst_inst: string
+  bit_width: number
+  src_local_xy?: [number, number] | null
+  dst_local_xy?: [number, number] | null
+  src_span?: [number, number, number, number] | null
+  dst_span?: [number, number, number, number] | null
+  src_side?: 'L' | 'R' | 'B' | 'T' | null
+  dst_side?: 'L' | 'R' | 'B' | 'T' | null
+  src_pins?: string[]
+  dst_pins?: string[]
+  source: 'def_net' | 'auto_match' | 'manual' | 'csv'
+  color?: string | null
+  note?: string
+}
+
+export interface TopSubblockEntry {
+  id: string
+  inst_name: string
+  master: string
+  kind: 'subblock' | 'ip' | 'macro'
+  mode: 'blackbox' | 'real_db'
+  llx: number
+  lly: number
+  width: number
+  height: number
+  orient: Orient
+  halo_um: [number, number, number, number]
+  core_margin_um: number
+  polygon?: [number, number][] | null
+  color: string
+  locked: boolean
+  bound_block_id?: string | null
+  bound_block_name?: string | null
+  bound_fp_version_id?: string | null
+  bound_fp_ver?: string | null
+  bound_area_upload_id?: string | null
+  orig_db_width?: number | null
+  orig_db_height?: number | null
+  est_std_area_um2: number
+  est_macro_area_um2: number
+  area_source: 'manual' | 'fp_db' | 'area_db'
+  target_util_pct?: number | null
+  custom_pins: PinMarker[]
+  note?: string
+}
+
+export interface TopFloorplanPlan {
+  id?: string
+  entity_id?: string
+  row_version?: number
+  created_by?: string
+  created_at?: string
+  updated_at?: string
+  base_fp_version_id?: string | null
+  title: string
+  note: string
+  die_width_um: number
+  die_height_um: number
+  die_polygon?: [number, number][] | null
+  target_util_pct: number
+  subblocks: TopSubblockEntry[]
+  bus_links: TopBusLink[]
+  top_pins: PinMarker[]
+}
+
+export interface TopCatalogFpVersion {
+  id: string
+  block_id: string
+  fp_ver: string
+  step?: string | null
+  design_stage?: string | null
+  net_ver?: string | null
+  revision?: string | null
+  layout?: string | null
+  eco_num?: string | null
+  scope_kind: 'top' | 'subblock'
+  design_name: string
+  title: string
+  stats: Record<string, number>
+  updated_at?: string
+}
+
+export interface TopCatalogAreaUpload {
+  id: string
+  block_id: string
+  version_id: string
+  original_filename: string
+  process_label: string
+  design_stage?: string | null
+  step?: string | null
+  total_area?: number | null
+  logic_area?: number | null
+  sram_area?: number | null
+  io_area?: number | null
+  others_area?: number | null
+  total_cells?: number | null
+  sram_cells?: number | null
+  gate_count?: number | null
+  created_at?: string
+}
+
+export interface TopCatalogBlock {
+  block_id: string
+  block_name: string
+  is_top: boolean
+  fp_versions: TopCatalogFpVersion[]
+  area_uploads: TopCatalogAreaUpload[]
+}
+
+export interface TopCatalogData {
+  project_id: string
+  project_name: string
+  unit_area?: number | null
+  blocks: TopCatalogBlock[]
+  top_plans: TopFloorplanPlan[]
+}
+
+export interface TopSubblockBundle {
+  fp_version_id: string
+  block_id: string
+  block_name: string
+  fp_ver: string
+  step?: string | null
+  design_name: string
+  die_bbox: [number, number, number, number]
+  die_polygon: [number, number][]
+  macros: MacroBox[]
+  pins: PinMarker[]
+  stats: Record<string, number>
+  area_summary?: TopCatalogAreaUpload | null
+}
+
+export type UtilSeverity = 'empty' | 'low' | 'ok' | 'warn' | 'critical' | 'overflow'
+
+export interface SubblockUtilMetrics {
+  grossAreaUm2: number
+  coreAreaUm2: number
+  macroAreaUm2: number
+  availStdAreaUm2: number
+  stdAreaUm2: number
+  stdUtilPct: number | null
+  totalUtilPct: number | null
+  origStdUtilPct: number | null
+  deltaStdUtilPct: number | null
+  areaRatioVsOrig: number | null
+  severity: UtilSeverity
+  statusLabel: string
+}
+
+export interface TopPlanCollisionReport {
+  outOfBounds: string[]
+  overlaps: { a: string; b: string }[]
+  oobSet: Set<string>
+  overlapSet: Set<string>
+}
+
+export type BusFacingStatus = 'aligned' | 'orthogonal' | 'detour' | 'unknown'
+
+export interface ResolvedTopBusGeometry {
+  link: TopBusLink
+  srcWorld: [number, number]
+  dstWorld: [number, number]
+  srcSpanWorld: [[number, number], [number, number]] | null
+  dstSpanWorld: [[number, number], [number, number]] | null
+  srcWorldSide: 'L' | 'R' | 'B' | 'T' | null
+  dstWorldSide: 'L' | 'R' | 'B' | 'T' | null
+  manhattanUm: number
+  euclideanUm: number
+  facing: BusFacingStatus
+  facingLabel: string
+  color: string
+}
+
+export interface TopPlanSummaryMetrics {
+  dieAreaUm2: number
+  subblockGrossAreaUm2: number
+  packingRatioPct: number
+  freeChannelAreaUm2: number
+  freeChannelPct: number
+  totalStdAreaUm2: number
+  totalMacroAreaUm2: number
+  weightedStdUtilPct: number | null
+  weightedTotalUtilPct: number | null
+  totalBusCount: number
+  totalBusBits: number
+  totalBusManhattanUm: number
+  detourBusCount: number
+  overUtilBlockCount: number
+}
+
+// ---------------------------------------------------------------------------
+// Coordinate & Polygon Geometry Helpers (Orientation + Proportional Resize)
+// ---------------------------------------------------------------------------
+
+export function transformLocalToWorld(
+  u: number,
+  v: number,
+  width: number,
+  height: number,
+  orient: Orient,
+  llx: number,
+  lly: number,
+): [number, number] {
+  switch (orient) {
+    case 'N': return [llx + u, lly + v]
+    case 'S': return [llx + width - u, lly + height - v]
+    case 'FN': return [llx + width - u, lly + v]
+    case 'FS': return [llx + u, lly + height - v]
+    case 'W': return [llx + height - v, lly + u]
+    case 'E': return [llx + v, lly + width - u]
+    case 'FW': return [llx + v, lly + u]
+    case 'FE': return [llx + height - v, lly + width - u]
+    default: return [llx + u, lly + v]
+  }
+}
+
+export function transformWorldToLocal(
+  wx: number,
+  wy: number,
+  width: number,
+  height: number,
+  orient: Orient,
+  llx: number,
+  lly: number,
+): [number, number] {
+  const dx = wx - llx
+  const dy = wy - lly
+  switch (orient) {
+    case 'N': return [dx, dy]
+    case 'S': return [width - dx, height - dy]
+    case 'FN': return [width - dx, dy]
+    case 'FS': return [dx, height - dy]
+    case 'W': return [dy, height - dx]
+    case 'E': return [width - dy, dx]
+    case 'FW': return [dy, dx]
+    case 'FE': return [width - dy, height - dx]
+    default: return [dx, dy]
+  }
+}
+
+export function mapLocalSideToWorld(side: 'L' | 'R' | 'B' | 'T', orient: Orient): 'L' | 'R' | 'B' | 'T' {
+  const map: Record<Orient, Record<'L' | 'R' | 'B' | 'T', 'L' | 'R' | 'B' | 'T'>> = {
+    N: { L: 'L', R: 'R', B: 'B', T: 'T' },
+    S: { L: 'R', R: 'L', B: 'T', T: 'B' },
+    FN: { L: 'R', R: 'L', B: 'B', T: 'T' },
+    FS: { L: 'L', R: 'R', B: 'T', T: 'B' },
+    W: { L: 'B', R: 'T', B: 'R', T: 'L' },
+    E: { L: 'T', R: 'B', B: 'L', T: 'R' },
+    FW: { L: 'B', R: 'T', B: 'L', T: 'R' },
+    FE: { L: 'T', R: 'B', B: 'R', T: 'L' },
+  }
+  return map[orient]?.[side] ?? side
+}
+
+export function inferLocalSide(u: number, v: number, width: number, height: number): 'L' | 'R' | 'B' | 'T' {
+  const dl = Math.abs(u)
+  const dr = Math.abs(width - u)
+  const db = Math.abs(v)
+  const dt = Math.abs(height - v)
+  const m = Math.min(dl, dr, db, dt)
+  if (m === dl) return 'L'
+  if (m === dr) return 'R'
+  if (m === db) return 'B'
+  return 'T'
+}
+
+export function scaleLocalPolygon(
+  polygon: [number, number][] | null | undefined,
+  fromW: number,
+  fromH: number,
+  toW: number,
+  toH: number,
+): [number, number][] | null {
+  if (!polygon || polygon.length < 3 || fromW <= 0 || fromH <= 0) return null
+  const sx = toW / fromW
+  const sy = toH / fromH
+  return polygon.map(([u, v]) => [Math.round(u * sx * 100) / 100, Math.round(v * sy * 100) / 100])
+}
+
+export function subblockWorldBbox(sb: TopSubblockEntry): [number, number, number, number] {
+  const [ow, oh] = orientedSize(sb.width, sb.height, sb.orient)
+  return [sb.llx, sb.lly, sb.llx + ow, sb.lly + oh]
+}
+
+export function subblockWorldPolygon(sb: TopSubblockEntry): [number, number][] {
+  if (sb.polygon && sb.polygon.length >= 3) {
+    return sb.polygon.map(([u, v]) => transformLocalToWorld(u, v, sb.width, sb.height, sb.orient, sb.llx, sb.lly))
+  }
+  const [ow, oh] = orientedSize(sb.width, sb.height, sb.orient)
+  return [
+    [sb.llx, sb.lly],
+    [sb.llx + ow, sb.lly],
+    [sb.llx + ow, sb.lly + oh],
+    [sb.llx, sb.lly + oh],
+  ]
+}
+
+export function subblockAreaFactor(sb: TopSubblockEntry): number {
+  const boxArea = sb.width * sb.height
+  if (boxArea <= 0) return 1
+  if (sb.polygon && sb.polygon.length >= 3) {
+    const pArea = polygonArea(sb.polygon)
+    if (pArea > 0) return Math.min(1, Math.max(0.05, pArea / boxArea))
+  }
+  return 1
+}
+
+export function subblockGrossArea(sb: TopSubblockEntry): number {
+  if (sb.polygon && sb.polygon.length >= 3) {
+    const pArea = polygonArea(sb.polygon)
+    if (pArea > 0) return pArea
+  }
+  return Math.max(0, sb.width * sb.height)
+}
+
+export function resizeSubblockEntry(
+  sb: TopSubblockEntry,
+  nextW: number,
+  nextH: number,
+  nextLlx?: number,
+  nextLly?: number,
+): TopSubblockEntry {
+  const clampedW = Math.max(20, Math.round(nextW * 10) / 10)
+  const clampedH = Math.max(20, Math.round(nextH * 10) / 10)
+  const sx = sb.width > 0 ? clampedW / sb.width : 1
+  const sy = sb.height > 0 ? clampedH / sb.height : 1
+  const scaledPoly = scaleLocalPolygon(sb.polygon, sb.width, sb.height, clampedW, clampedH)
+  const scaledPins = (sb.custom_pins || []).map(p => ({
+    ...p,
+    x: Math.round(p.x * sx * 100) / 100,
+    y: Math.round(p.y * sy * 100) / 100,
+  }))
+  return {
+    ...sb,
+    llx: nextLlx !== undefined ? Math.round(nextLlx * 10) / 10 : sb.llx,
+    lly: nextLly !== undefined ? Math.round(nextLly * 10) / 10 : sb.lly,
+    width: clampedW,
+    height: clampedH,
+    polygon: scaledPoly,
+    custom_pins: scaledPins,
+  }
+}
+
+export function resizeBusLinksForSubblock(
+  links: TopBusLink[],
+  instName: string,
+  oldW: number,
+  oldH: number,
+  newW: number,
+  newH: number,
+): TopBusLink[] {
+  if (oldW <= 0 || oldH <= 0 || (Math.abs(oldW - newW) < 1e-4 && Math.abs(oldH - newH) < 1e-4)) {
+    return links
+  }
+  const sx = newW / oldW
+  const sy = newH / oldH
+  return links.map(link => {
+    let next = link
+    if (link.src_inst === instName) {
+      next = {
+        ...next,
+        src_local_xy: link.src_local_xy
+          ? [Math.round(link.src_local_xy[0] * sx * 100) / 100, Math.round(link.src_local_xy[1] * sy * 100) / 100]
+          : link.src_local_xy,
+        src_span: link.src_span
+          ? [
+              Math.round(link.src_span[0] * sx * 100) / 100,
+              Math.round(link.src_span[1] * sy * 100) / 100,
+              Math.round(link.src_span[2] * sx * 100) / 100,
+              Math.round(link.src_span[3] * sy * 100) / 100,
+            ]
+          : link.src_span,
+      }
+    }
+    if (link.dst_inst === instName) {
+      next = {
+        ...next,
+        dst_local_xy: link.dst_local_xy
+          ? [Math.round(link.dst_local_xy[0] * sx * 100) / 100, Math.round(link.dst_local_xy[1] * sy * 100) / 100]
+          : link.dst_local_xy,
+        dst_span: link.dst_span
+          ? [
+              Math.round(link.dst_span[0] * sx * 100) / 100,
+              Math.round(link.dst_span[1] * sy * 100) / 100,
+              Math.round(link.dst_span[2] * sx * 100) / 100,
+              Math.round(link.dst_span[3] * sy * 100) / 100,
+            ]
+          : link.dst_span,
+      }
+    }
+    return next
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Utilization Calculator (Std Util + Total Util + Auto-Fit Size)
+// ---------------------------------------------------------------------------
+
+export function computeSubblockUtil(
+  sb: TopSubblockEntry,
+  planTargetUtilPct = 70,
+): SubblockUtilMetrics {
+  const grossAreaUm2 = subblockGrossArea(sb)
+  const m = Math.max(0, sb.core_margin_um || 0)
+  const effW = Math.max(0, sb.width - 2 * m)
+  const effH = Math.max(0, sb.height - 2 * m)
+  const areaFactor = subblockAreaFactor(sb)
+  const coreAreaUm2 = m > 0 ? effW * effH * areaFactor : grossAreaUm2
+
+  const stdAreaUm2 = Math.max(0, sb.est_std_area_um2 || 0)
+  const macroAreaUm2 = Math.max(0, sb.est_macro_area_um2 || 0)
+  const availStdAreaUm2 = coreAreaUm2 - macroAreaUm2
+
+  let stdUtilPct: number | null = null
+  let totalUtilPct: number | null = null
+
+  if (coreAreaUm2 > 0) {
+    totalUtilPct = ((stdAreaUm2 + macroAreaUm2) / coreAreaUm2) * 100
+  }
+  if (stdAreaUm2 === 0 && macroAreaUm2 === 0) {
+    stdUtilPct = coreAreaUm2 > 0 ? 0 : null
+  } else if (availStdAreaUm2 > 1e-3) {
+    stdUtilPct = (stdAreaUm2 / availStdAreaUm2) * 100
+  } else if (stdAreaUm2 > 0 || macroAreaUm2 > coreAreaUm2) {
+    stdUtilPct = 999
+  } else {
+    stdUtilPct = 0
+  }
+
+  // Baseline original DB util (if bound to a real DB)
+  let origStdUtilPct: number | null = null
+  let deltaStdUtilPct: number | null = null
+  let areaRatioVsOrig: number | null = null
+  if (sb.orig_db_width && sb.orig_db_height && sb.orig_db_width > 0 && sb.orig_db_height > 0) {
+    const origGross = sb.orig_db_width * sb.orig_db_height * areaFactor
+    const origEffW = Math.max(0, sb.orig_db_width - 2 * m)
+    const origEffH = Math.max(0, sb.orig_db_height - 2 * m)
+    const origCore = m > 0 ? origEffW * origEffH * areaFactor : origGross
+    const origAvail = origCore - macroAreaUm2
+    if (origGross > 0) areaRatioVsOrig = grossAreaUm2 / origGross
+    if (origAvail > 1e-3) {
+      origStdUtilPct = (stdAreaUm2 / origAvail) * 100
+      if (stdUtilPct !== null && stdUtilPct < 999) {
+        deltaStdUtilPct = stdUtilPct - origStdUtilPct
+      }
+    }
+  }
+
+  const target = sb.target_util_pct ?? planTargetUtilPct
+  let severity: UtilSeverity = 'empty'
+  let statusLabel = '면적 미입력'
+  if (stdAreaUm2 === 0 && macroAreaUm2 === 0) {
+    severity = 'empty'
+    statusLabel = '면적 미입력'
+  } else if (availStdAreaUm2 <= 0 || (stdUtilPct !== null && stdUtilPct > 100)) {
+    severity = 'overflow'
+    statusLabel = availStdAreaUm2 <= 0 ? 'Macro 면적 초과' : '100% 초과'
+  } else if (stdUtilPct !== null && stdUtilPct > Math.max(85, target + 12)) {
+    severity = 'critical'
+    statusLabel = '과밀 위험'
+  } else if (stdUtilPct !== null && stdUtilPct > Math.max(75, target + 5)) {
+    severity = 'warn'
+    statusLabel = '주의'
+  } else if (stdUtilPct !== null && stdUtilPct < Math.max(40, target - 20)) {
+    severity = 'low'
+    statusLabel = '여유 과다'
+  } else {
+    severity = 'ok'
+    statusLabel = '적정'
+  }
+
+  return {
+    grossAreaUm2,
+    coreAreaUm2,
+    macroAreaUm2,
+    availStdAreaUm2,
+    stdAreaUm2,
+    stdUtilPct,
+    totalUtilPct,
+    origStdUtilPct,
+    deltaStdUtilPct,
+    areaRatioVsOrig,
+    severity,
+    statusLabel,
+  }
+}
+
+export function utilSeverityColor(severity: UtilSeverity): string {
+  switch (severity) {
+    case 'overflow': return '#b91c1c'
+    case 'critical': return '#dc2626'
+    case 'warn': return '#d97706'
+    case 'ok': return '#16a34a'
+    case 'low': return '#0284c7'
+    default: return '#64748b'
+  }
+}
+
+export function computeAutoFitSize(
+  sb: TopSubblockEntry,
+  targetUtilPct: number,
+  axis: 'both' | 'width' | 'height' = 'both',
+): { width: number; height: number } | null {
+  const target = Math.max(10, Math.min(98, targetUtilPct))
+  const stdArea = Math.max(0, sb.est_std_area_um2 || 0)
+  const macroArea = Math.max(0, sb.est_macro_area_um2 || 0)
+  if (stdArea <= 0 && macroArea <= 0) return null
+  const reqCoreArea = macroArea + (stdArea / (target / 100))
+  const areaFactor = subblockAreaFactor(sb)
+  const m = Math.max(0, sb.core_margin_um || 0)
+  const reqEffRectArea = reqCoreArea / areaFactor
+  const curEffW = Math.max(10, sb.width - 2 * m)
+  const curEffH = Math.max(10, sb.height - 2 * m)
+
+  if (axis === 'width') {
+    const nextW = Math.max(40, Math.ceil((reqEffRectArea / curEffH + 2 * m) * 10) / 10)
+    return { width: nextW, height: sb.height }
+  }
+  if (axis === 'height') {
+    const nextH = Math.max(40, Math.ceil((reqEffRectArea / curEffW + 2 * m) * 10) / 10)
+    return { width: sb.width, height: nextH }
+  }
+  const aspect = curEffW / curEffH
+  const nextEffW = Math.sqrt(reqEffRectArea * aspect)
+  const nextEffH = reqEffRectArea / nextEffW
+  return {
+    width: Math.max(40, Math.ceil((nextEffW + 2 * m) * 10) / 10),
+    height: Math.max(40, Math.ceil((nextEffH + 2 * m) * 10) / 10),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Collision & Die Containment Checker
+// ---------------------------------------------------------------------------
+
+export function evaluateTopPlanCollisions(plan: TopFloorplanPlan): TopPlanCollisionReport {
+  const outOfBounds: string[] = []
+  const overlaps: { a: string; b: string }[] = []
+  const oobSet = new Set<string>()
+  const overlapSet = new Set<string>()
+  const diePoly = plan.die_polygon && plan.die_polygon.length >= 3 ? plan.die_polygon : null
+  const hasNonRectDie = Boolean(diePoly && diePoly.length > 4)
+
+  const boxes = plan.subblocks.map(sb => {
+    const [x0, y0, x1, y1] = subblockWorldBbox(sb)
+    const poly = subblockWorldPolygon(sb)
+    const isPoly = Boolean(sb.polygon && sb.polygon.length >= 3)
+    const oob = hasNonRectDie && diePoly
+      ? poly.some(([px, py]) => !pointInPolygon(px, py, diePoly))
+      : (x0 < -0.05 || y0 < -0.05 || x1 > plan.die_width_um + 0.05 || y1 > plan.die_height_um + 0.05)
+    if (oob) {
+      outOfBounds.push(sb.inst_name)
+      oobSet.add(sb.inst_name)
+    }
+    const halo = sb.halo_um || [0, 0, 0, 0]
+    const [hl, hb, hr, ht] = halo
+    const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
+    const haloPoly: [number, number][] = isPoly
+      ? (hasHalo ? offsetPolygonHalo(poly, halo) : poly)
+      : [
+          [x0 - hl, y0 - hb],
+          [x1 + hr, y0 - hb],
+          [x1 + hr, y1 + ht],
+          [x0 - hl, y1 + ht],
+        ]
+    return {
+      inst: sb.inst_name,
+      isPoly,
+      haloPoly,
+      hx0: x0 - hl,
+      hy0: y0 - hb,
+      hx1: x1 + hr,
+      hy1: y1 + ht,
+    }
+  })
+
+  for (let i = 0; i < boxes.length; i++) {
+    const a = boxes[i]
+    for (let j = i + 1; j < boxes.length; j++) {
+      const b = boxes[j]
+      if (a.hx0 < b.hx1 - 0.05 && a.hx1 > b.hx0 + 0.05 && a.hy0 < b.hy1 - 0.05 && a.hy1 > b.hy0 + 0.05) {
+        if ((a.isPoly || b.isPoly) && !polygonsOverlap(a.haloPoly, b.haloPoly, 0.05)) {
+          continue
+        }
+        overlaps.push({ a: a.inst, b: b.inst })
+        overlapSet.add(a.inst)
+        overlapSet.add(b.inst)
+      }
+    }
+  }
+
+  return { outOfBounds, overlaps, oobSet, overlapSet }
+}
+
+// ---------------------------------------------------------------------------
+// Port / Bus Coordinate Resolution, Facing Analysis & Auto-Matching
+// ---------------------------------------------------------------------------
+
+function sideToEdgePointLocal(
+  side: 'L' | 'R' | 'B' | 'T',
+  width: number,
+  height: number,
+  frac = 0.5,
+): [number, number] {
+  const f = Math.max(0.08, Math.min(0.92, frac))
+  if (side === 'L') return [0, height * f]
+  if (side === 'R') return [width, height * f]
+  if (side === 'B') return [width * f, 0]
+  return [width * f, height]
+}
+
+function getEffectiveSubblockPins(
+  sb: TopSubblockEntry,
+  bundle: TopSubblockBundle | undefined,
+): PinMarker[] {
+  if (sb.mode === 'real_db' && bundle && bundle.pins.length > 0) {
+    const origW = Math.max(1e-6, bundle.die_bbox[2] - bundle.die_bbox[0])
+    const origH = Math.max(1e-6, bundle.die_bbox[3] - bundle.die_bbox[1])
+    const sx = sb.width / origW
+    const sy = sb.height / origH
+    const ox = bundle.die_bbox[0]
+    const oy = bundle.die_bbox[1]
+    return bundle.pins.map(p => ({
+      ...p,
+      x: (p.x - ox) * sx,
+      y: (p.y - oy) * sy,
+    }))
+  }
+  return sb.custom_pins || []
+}
+
+function resolveEndpointOnSubblock(
+  sb: TopSubblockEntry,
+  bundle: TopSubblockBundle | undefined,
+  localXY: [number, number] | null | undefined,
+  localSpan: [number, number, number, number] | null | undefined,
+  localSide: 'L' | 'R' | 'B' | 'T' | null | undefined,
+  pinNames: string[] | undefined,
+  targetWorldCenter: [number, number] | null,
+): {
+  world: [number, number]
+  spanWorld: [[number, number], [number, number]] | null
+  worldSide: 'L' | 'R' | 'B' | 'T'
+} {
+  // 1) If real DB is bound and pin names match actual DB pins, use real DB pin geometry!
+  if (pinNames && pinNames.length > 0) {
+    const effPins = getEffectiveSubblockPins(sb, bundle)
+    if (effPins.length > 0) {
+      const pinSet = new Set(pinNames.map(n => n.toLowerCase()))
+      const matched = effPins.filter(p => pinSet.has(p.name.toLowerCase()))
+      if (matched.length > 0) {
+        const avgU = matched.reduce((s, p) => s + p.x, 0) / matched.length
+        const avgV = matched.reduce((s, p) => s + p.y, 0) / matched.length
+        const minU = Math.min(...matched.map(p => p.x))
+        const maxU = Math.max(...matched.map(p => p.x))
+        const minV = Math.min(...matched.map(p => p.y))
+        const maxV = Math.max(...matched.map(p => p.y))
+        const wPt = transformLocalToWorld(avgU, avgV, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+        const s0 = transformLocalToWorld(minU, minV, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+        const s1 = transformLocalToWorld(maxU, maxV, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+        const lSide = inferLocalSide(avgU, avgV, sb.width, sb.height)
+        return {
+          world: wPt,
+          spanWorld: matched.length >= 2 ? [s0, s1] : null,
+          worldSide: mapLocalSideToWorld(lSide, sb.orient),
+        }
+      }
+    }
+  }
+
+  // 2) Explicit local XY stored on bus link (from TOP DEF LEF PINs or user drag)
+  if (localXY) {
+    const [u, v] = localXY
+    const wPt = transformLocalToWorld(u, v, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+    const spanWorld: [[number, number], [number, number]] | null = localSpan
+      ? [
+          transformLocalToWorld(localSpan[0], localSpan[1], sb.width, sb.height, sb.orient, sb.llx, sb.lly),
+          transformLocalToWorld(localSpan[2], localSpan[3], sb.width, sb.height, sb.orient, sb.llx, sb.lly),
+        ]
+      : null
+    const lSide = localSide || inferLocalSide(u, v, sb.width, sb.height)
+    return {
+      world: wPt,
+      spanWorld,
+      worldSide: mapLocalSideToWorld(lSide, sb.orient),
+    }
+  }
+
+  // 3) Explicit local side (e.g. manual/CSV bus link specifying L/R/T/B edge)
+  if (localSide) {
+    const [u, v] = sideToEdgePointLocal(localSide, sb.width, sb.height, 0.5)
+    const wPt = transformLocalToWorld(u, v, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+    const bandHalf = (localSide === 'L' || localSide === 'R' ? sb.height : sb.width) * 0.12
+    const s0 = localSide === 'L' || localSide === 'R'
+      ? transformLocalToWorld(u, Math.max(0, v - bandHalf), sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+      : transformLocalToWorld(Math.max(0, u - bandHalf), v, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+    const s1 = localSide === 'L' || localSide === 'R'
+      ? transformLocalToWorld(u, Math.min(sb.height, v + bandHalf), sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+      : transformLocalToWorld(Math.min(sb.width, u + bandHalf), v, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+    return {
+      world: wPt,
+      spanWorld: [s0, s1],
+      worldSide: mapLocalSideToWorld(localSide, sb.orient),
+    }
+  }
+
+  // 4) Fallback: pick closest edge toward destination center
+  const [x0, y0, x1, y1] = subblockWorldBbox(sb)
+  const cx = 0.5 * (x0 + x1)
+  const cy = 0.5 * (y0 + y1)
+  if (!targetWorldCenter) {
+    return { world: [cx, cy], spanWorld: null, worldSide: 'R' }
+  }
+  const dx = targetWorldCenter[0] - cx
+  const dy = targetWorldCenter[1] - cy
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const wSide: 'L' | 'R' = dx >= 0 ? 'R' : 'L'
+    return { world: [wSide === 'R' ? x1 : x0, cy], spanWorld: null, worldSide: wSide }
+  }
+  const wSide: 'T' | 'B' = dy >= 0 ? 'T' : 'B'
+  return { world: [cx, wSide === 'T' ? y1 : y0], spanWorld: null, worldSide: wSide }
+}
+
+function sideNormal(side: 'L' | 'R' | 'B' | 'T'): [number, number] {
+  if (side === 'L') return [-1, 0]
+  if (side === 'R') return [1, 0]
+  if (side === 'B') return [0, -1]
+  return [0, 1]
+}
+
+export function evaluateBusFacing(
+  srcWorld: [number, number],
+  dstWorld: [number, number],
+  srcSide: 'L' | 'R' | 'B' | 'T' | null,
+  dstSide: 'L' | 'R' | 'B' | 'T' | null,
+): { facing: BusFacingStatus; label: string } {
+  if (!srcSide || !dstSide) return { facing: 'unknown', label: '포트 위치 미지정' }
+  const vx = dstWorld[0] - srcWorld[0]
+  const vy = dstWorld[1] - srcWorld[1]
+  const len = Math.hypot(vx, vy)
+  if (len < 1e-3) return { facing: 'aligned', label: '인접 대향' }
+  const ux = vx / len
+  const uy = vy / len
+  const [snx, sny] = sideNormal(srcSide)
+  const [dnx, dny] = sideNormal(dstSide)
+  const srcDot = snx * ux + sny * uy
+  const dstDot = dnx * (-ux) + dny * (-uy)
+  if (srcDot >= 0.35 && dstDot >= 0.35) {
+    return { facing: 'aligned', label: '정면 대향' }
+  }
+  if (srcDot < -0.25 || dstDot < -0.25) {
+    return { facing: 'detour', label: '반대편 포트 (우회)' }
+  }
+  return { facing: 'orthogonal', label: '직교 방향' }
+}
+
+export function resolveAllTopBuses(
+  plan: TopFloorplanPlan,
+  bundlesByFpId: Record<string, TopSubblockBundle>,
+): ResolvedTopBusGeometry[] {
+  const sbByInst = new Map<string, TopSubblockEntry>()
+  for (const sb of plan.subblocks) sbByInst.set(sb.inst_name, sb)
+  const topPinByName = new Map<string, PinMarker>()
+  for (const p of plan.top_pins) topPinByName.set(p.name, p)
+
+  const sbCenter = (inst: string): [number, number] | null => {
+    if (inst === TOP_IO_INST) return [plan.die_width_um * 0.5, plan.die_height_um * 0.5]
+    const sb = sbByInst.get(inst)
+    if (!sb) return null
+    const [x0, y0, x1, y1] = subblockWorldBbox(sb)
+    return [0.5 * (x0 + x1), 0.5 * (y0 + y1)]
+  }
+
+  const resolveTopIo = (
+    localXY: [number, number] | null | undefined,
+    side: 'L' | 'R' | 'B' | 'T' | null | undefined,
+    pinNames: string[] | undefined,
+  ): { world: [number, number]; spanWorld: [[number, number], [number, number]] | null; worldSide: 'L' | 'R' | 'B' | 'T' } => {
+    if (pinNames && pinNames.length > 0) {
+      const hits = pinNames.map(n => topPinByName.get(n)).filter((x): x is PinMarker => Boolean(x))
+      if (hits.length > 0) {
+        const ax = hits.reduce((s, p) => s + p.x, 0) / hits.length
+        const ay = hits.reduce((s, p) => s + p.y, 0) / hits.length
+        return {
+          world: [ax, ay],
+          spanWorld: hits.length >= 2
+            ? [
+                [Math.min(...hits.map(p => p.x)), Math.min(...hits.map(p => p.y))],
+                [Math.max(...hits.map(p => p.x)), Math.max(...hits.map(p => p.y))],
+              ]
+            : null,
+          worldSide: hits[0].side,
+        }
+      }
+    }
+    if (localXY) {
+      const s = side || inferLocalSide(localXY[0], localXY[1], plan.die_width_um, plan.die_height_um)
+      return { world: localXY, spanWorld: null, worldSide: s }
+    }
+    const s = side || 'L'
+    return {
+      world: sideToEdgePointLocal(s, plan.die_width_um, plan.die_height_um, 0.5),
+      spanWorld: null,
+      worldSide: s,
+    }
+  }
+
+  const out: ResolvedTopBusGeometry[] = []
+  for (const link of plan.bus_links) {
+    const srcSb = link.src_inst !== TOP_IO_INST ? sbByInst.get(link.src_inst) : undefined
+    const dstSb = link.dst_inst !== TOP_IO_INST ? sbByInst.get(link.dst_inst) : undefined
+    if (link.src_inst !== TOP_IO_INST && !srcSb) continue
+    if (link.dst_inst !== TOP_IO_INST && !dstSb) continue
+
+    const srcRes = link.src_inst === TOP_IO_INST
+      ? resolveTopIo(link.src_local_xy, link.src_side, link.src_pins)
+      : resolveEndpointOnSubblock(
+          srcSb!,
+          srcSb!.bound_fp_version_id ? bundlesByFpId[srcSb!.bound_fp_version_id] : undefined,
+          link.src_local_xy,
+          link.src_span,
+          link.src_side,
+          link.src_pins,
+          sbCenter(link.dst_inst),
+        )
+    const dstRes = link.dst_inst === TOP_IO_INST
+      ? resolveTopIo(link.dst_local_xy, link.dst_side, link.dst_pins)
+      : resolveEndpointOnSubblock(
+          dstSb!,
+          dstSb!.bound_fp_version_id ? bundlesByFpId[dstSb!.bound_fp_version_id] : undefined,
+          link.dst_local_xy,
+          link.dst_span,
+          link.dst_side,
+          link.dst_pins,
+          sbCenter(link.src_inst),
+        )
+
+    const dx = Math.abs(dstRes.world[0] - srcRes.world[0])
+    const dy = Math.abs(dstRes.world[1] - srcRes.world[1])
+    const manhattanUm = Math.round((dx + dy) * 10) / 10
+    const euclideanUm = Math.round(Math.hypot(dx, dy) * 10) / 10
+    // For TOP_IO_INST, the pin faces inward (opposite of die edge outward normal)
+    const flipEdge = (s: 'L' | 'R' | 'B' | 'T'): 'L' | 'R' | 'B' | 'T' =>
+      s === 'L' ? 'R' : s === 'R' ? 'L' : s === 'B' ? 'T' : 'B'
+    const effSrcSide = link.src_inst === TOP_IO_INST ? flipEdge(srcRes.worldSide) : srcRes.worldSide
+    const effDstSide = link.dst_inst === TOP_IO_INST ? flipEdge(dstRes.worldSide) : dstRes.worldSide
+    const { facing, label } = evaluateBusFacing(srcRes.world, dstRes.world, effSrcSide, effDstSide)
+
+    out.push({
+      link,
+      srcWorld: srcRes.world,
+      dstWorld: dstRes.world,
+      srcSpanWorld: srcRes.spanWorld,
+      dstSpanWorld: dstRes.spanWorld,
+      srcWorldSide: srcRes.worldSide,
+      dstWorldSide: dstRes.worldSide,
+      manhattanUm,
+      euclideanUm,
+      facing,
+      facingLabel: label,
+      color: link.color || TOP_BUS_PROTOCOL_COLORS[link.protocol] || TOP_BUS_PROTOCOL_COLORS.OTHER,
+    })
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Automatic Port-Name Bus Matching across Sub-block DBs & Custom Pins
+// ---------------------------------------------------------------------------
+
+const AHB_CHAN_RE = /(?:^|_)(?:hreadyout|hmastlock|hready_in|hready_out|haddr|hwdata|hrdata|htrans|hwrite|hsize|hburst|hprot|hready|hresp|hsel|hlock)(?:_i|_o|_n|_b)?$/i
+const AXI_CHAN_RE = /(?:^|_)(?:awvalid|awready|awaddr|awburst|awcache|awlock|awprot|awsize|awlen|awid|arvalid|arready|araddr|arburst|arcache|arlock|arprot|arsize|arlen|arid|wvalid|wready|wdata|wstrb|wlast|wid|bvalid|bready|bresp|bid|rvalid|rready|rdata|rresp|rlast|rid)(?:_i|_o|_n|_b)?$/i
+const APB_CHAN_RE = /(?:^|_)(?:penable|pslverr|paddr|pwrite|pwdata|prdata|pready|pprot|pstrb|psel\d*)(?:_i|_o|_n|_b)?$/i
+
+export function inferProtocolFromName(name: string): TopBusProtocol {
+  const s = name.replace(/\[\d+(?::\d+)?\]$/g, '')
+  const low = s.toLowerCase()
+  if (low.includes('ahb') || AHB_CHAN_RE.test(s)) return 'AHB'
+  if (low.includes('axi') || AXI_CHAN_RE.test(s)) return 'AXI'
+  if (low.includes('apb') || APB_CHAN_RE.test(s)) return 'APB'
+  if (/(?:^|_)(?:hclk|aclk|pclk|clk|clock|pll)(?:_|\d|$)/i.test(s)) return 'CLK'
+  if (/(?:^|_)(?:irq|intr|interrupt|fiq)(?:_|\d|$)/i.test(s)) return 'IRQ'
+  if (/(?:^|_)(?:data|dq|tx|rx|pix|dma|ddr|pcie|serdes|noc|pkt)(?:_|\d|$)/i.test(s)) return 'DATA'
+  if (/(?:^|_)(?:ctrl|cfg|csr|rst|reset|req|ack|valid|ready|dbg|dft|bist)(?:_|\d|$)/i.test(s)) return 'CTRL'
+  return 'OTHER'
+}
+
+function normalizePortMatchStem(pinName: string): { stem: string; busKey: string; protocol: TopBusProtocol; width: number } {
+  const rangeM = /\[(\d+):(\d+)\]$/.exec(pinName)
+  const width = rangeM ? Math.abs(Number(rangeM[1]) - Number(rangeM[2])) + 1 : 1
+  const noBit = pinName.replace(/(?:\[\d+(?::\d+)?\]|<\d+(?::\d+)?>|_\d+)$/g, '')
+  // Strip directional prefixes/suffixes so `o_ahb_gpu_haddr` matches `i_ahb_gpu_haddr`
+  // and `m0_ahb_gpu_haddr` matches `s0_ahb_gpu_haddr`
+  const noDir = noBit
+    .replace(/^(?:i|o|io|in|out|tx|rx)_+/i, '')
+    .replace(/_+(?:i|o|io|in|out)$/i, '')
+    .replace(/^(?:m\d*|s\d*|mst\d*|slv\d*)_+(?=(?:ahb|axi|apb)_)/i, '')
+  const proto = inferProtocolFromName(noDir)
+  let busKey = noDir
+  if (proto === 'AHB') busKey = noDir.replace(AHB_CHAN_RE, '').replace(/_+$/g, '') || 'ahb_bus'
+  else if (proto === 'AXI') busKey = noDir.replace(AXI_CHAN_RE, '').replace(/_+$/g, '') || 'axi_bus'
+  else if (proto === 'APB') busKey = noDir.replace(APB_CHAN_RE, '').replace(/_+$/g, '') || 'apb_bus'
+  return { stem: noDir.toLowerCase(), busKey: busKey.toLowerCase(), protocol: proto, width }
+}
+
+export function autoMatchSubblockBuses(
+  plan: TopFloorplanPlan,
+  bundlesByFpId: Record<string, TopSubblockBundle>,
+): TopBusLink[] {
+  interface PinEntry {
+    inst: string
+    pin: PinMarker
+    stem: string
+    busKey: string
+    protocol: TopBusProtocol
+    width: number
+  }
+  const byStem = new Map<string, PinEntry[]>()
+  const pushPin = (inst: string, pin: PinMarker) => {
+    const norm = normalizePortMatchStem(pin.name)
+    if (!norm.stem || norm.stem.length < 3) return
+    const list = byStem.get(norm.stem) || []
+    list.push({ inst, pin, ...norm })
+    byStem.set(norm.stem, list)
+  }
+
+  for (const sb of plan.subblocks) {
+    const bundle = sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
+    for (const p of getEffectiveSubblockPins(sb, bundle)) {
+      pushPin(sb.inst_name, p)
+    }
+  }
+  for (const tp of plan.top_pins) {
+    pushPin(TOP_IO_INST, tp)
+  }
+
+  interface Acc {
+    busName: string
+    protocol: TopBusProtocol
+    srcInst: string
+    dstInst: string
+    bits: number
+    srcPins: PinMarker[]
+    dstPins: PinMarker[]
+    seenPairs: Set<string>
+  }
+  const accMap = new Map<string, Acc>()
+
+  for (const entries of byStem.values()) {
+    const distinctInsts = new Set(entries.map(e => e.inst))
+    if (distinctInsts.size < 2 || distinctInsts.size > 8) continue
+    // Pair OUTPUT drivers with INPUT/INOUT receivers (or Top IO INPUT with block INPUT)
+    const drivers = entries.filter(e =>
+      e.inst === TOP_IO_INST ? e.pin.direction === 'INPUT' : e.pin.direction === 'OUTPUT',
+    )
+    const receivers = entries.filter(e =>
+      e.inst === TOP_IO_INST ? e.pin.direction === 'OUTPUT' : e.pin.direction !== 'OUTPUT',
+    )
+    const pairs: [PinEntry, PinEntry][] = []
+    if (drivers.length > 0 && receivers.length > 0) {
+      for (const d of drivers) {
+        for (const r of receivers) {
+          if (d.inst !== r.inst) pairs.push([d, r])
+        }
+      }
+    } else {
+      for (let i = 0; i < entries.length; i++) {
+        for (let j = i + 1; j < entries.length; j++) {
+          if (entries[i].inst !== entries[j].inst) pairs.push([entries[i], entries[j]])
+        }
+      }
+    }
+    for (const [a, b] of pairs) {
+      // Canonical unordered pair key so bidirectional AHB/AXI signals merge into one bus
+      const [i0, i1] = a.inst <= b.inst ? [a.inst, b.inst] : [b.inst, a.inst]
+      const gKey = `${i0}::${i1}::${a.busKey}`
+      let acc = accMap.get(gKey)
+      if (!acc) {
+        acc = {
+          busName: a.busKey.toUpperCase(),
+          protocol: a.protocol,
+          srcInst: a.inst,
+          dstInst: b.inst,
+          bits: 0,
+          srcPins: [],
+          dstPins: [],
+          seenPairs: new Set(),
+        }
+        accMap.set(gKey, acc)
+      }
+      const pKey = `${a.inst}:${a.pin.name}->${b.inst}:${b.pin.name}`
+      if (acc.seenPairs.has(pKey)) continue
+      acc.seenPairs.add(pKey)
+      acc.bits += Math.max(a.width, b.width)
+      if (a.inst === acc.srcInst) {
+        acc.srcPins.push(a.pin)
+        acc.dstPins.push(b.pin)
+      } else {
+        acc.srcPins.push(b.pin)
+        acc.dstPins.push(a.pin)
+      }
+    }
+  }
+
+  const sbByInst = new Map(plan.subblocks.map(s => [s.inst_name, s]))
+  const summarizePins = (inst: string, pins: PinMarker[]) => {
+    if (!pins.length) return { xy: null as [number, number] | null, span: null as [number, number, number, number] | null, side: null as 'L' | 'R' | 'B' | 'T' | null }
+    const cx = Math.round((pins.reduce((s, p) => s + p.x, 0) / pins.length) * 100) / 100
+    const cy = Math.round((pins.reduce((s, p) => s + p.y, 0) / pins.length) * 100) / 100
+    const span: [number, number, number, number] = [
+      Math.round(Math.min(...pins.map(p => p.x)) * 100) / 100,
+      Math.round(Math.min(...pins.map(p => p.y)) * 100) / 100,
+      Math.round(Math.max(...pins.map(p => p.x)) * 100) / 100,
+      Math.round(Math.max(...pins.map(p => p.y)) * 100) / 100,
+    ]
+    const sb = sbByInst.get(inst)
+    const side = sb ? inferLocalSide(cx, cy, sb.width, sb.height) : pins[0].side
+    return { xy: [cx, cy] as [number, number], span, side }
+  }
+
+  const out: TopBusLink[] = []
+  let seq = 1
+  for (const acc of accMap.values()) {
+    const sInfo = summarizePins(acc.srcInst, acc.srcPins)
+    const dInfo = summarizePins(acc.dstInst, acc.dstPins)
+    out.push({
+      id: `auto_bus_${seq++}_${acc.busName.replace(/[^A-Za-z0-9_]/g, '_')}`,
+      bus_name: acc.busName,
+      protocol: acc.protocol,
+      src_inst: acc.srcInst,
+      dst_inst: acc.dstInst,
+      bit_width: Math.max(1, acc.bits),
+      src_local_xy: sInfo.xy,
+      dst_local_xy: dInfo.xy,
+      src_span: sInfo.span,
+      dst_span: dInfo.span,
+      src_side: sInfo.side,
+      dst_side: dInfo.side,
+      src_pins: Array.from(new Set(acc.srcPins.map(p => p.name))).slice(0, 16),
+      dst_pins: Array.from(new Set(acc.dstPins.map(p => p.name))).slice(0, 16),
+      source: 'auto_match',
+    })
+  }
+  return out
+}
+
+export function parseTopBusCsv(
+  rawText: string,
+  subblocks: TopSubblockEntry[],
+): { links: TopBusLink[]; errors: string[] } {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => l && !l.startsWith('#'))
+  const links: TopBusLink[] = []
+  const errors: string[] = []
+  const validInsts = new Map<string, string>()
+  for (const sb of subblocks) {
+    validInsts.set(sb.inst_name.toLowerCase(), sb.inst_name)
+    if (sb.master) validInsts.set(sb.master.toLowerCase(), sb.inst_name)
+    if (sb.bound_block_name) validInsts.set(sb.bound_block_name.toLowerCase(), sb.inst_name)
+  }
+  validInsts.set('top_io', TOP_IO_INST)
+  validInsts.set('__top_io__', TOP_IO_INST)
+  validInsts.set('io', TOP_IO_INST)
+
+  const parseSide = (v?: string): 'L' | 'R' | 'B' | 'T' | null => {
+    const u = (v || '').trim().toUpperCase()
+    if (u === 'L' || u === 'LEFT') return 'L'
+    if (u === 'R' || u === 'RIGHT') return 'R'
+    if (u === 'T' || u === 'TOP') return 'T'
+    if (u === 'B' || u === 'BOTTOM') return 'B'
+    return null
+  }
+
+  lines.forEach((line, idx) => {
+    const cols = line.split(/[,\t]+/).map(c => c.trim())
+    if (idx === 0 && /bus/i.test(cols[0]) && /src|from/i.test(cols.join(' '))) return
+    if (cols.length < 3) {
+      errors.push(`줄 ${idx + 1}: 최소 3열(bus_name, src, dst) 필요`)
+      return
+    }
+    // Support both (bus_name, protocol, src, dst, bits, src_side, dst_side) and (bus_name, src, dst, bits)
+    let busName = cols[0]
+    let proto: TopBusProtocol
+    let rawSrc: string
+    let rawDst: string
+    let rawBits: string | undefined
+    let rawSrcSide: string | undefined
+    let rawDstSide: string | undefined
+
+    const maybeProto = cols[1].toUpperCase() as TopBusProtocol
+    if (TOP_BUS_PROTOCOLS.includes(maybeProto) && cols.length >= 4) {
+      proto = maybeProto
+      rawSrc = cols[2]
+      rawDst = cols[3]
+      rawBits = cols[4]
+      rawSrcSide = cols[5]
+      rawDstSide = cols[6]
+    } else {
+      proto = inferProtocolFromName(busName)
+      rawSrc = cols[1]
+      rawDst = cols[2]
+      rawBits = cols[3]
+      rawSrcSide = cols[4]
+      rawDstSide = cols[5]
+    }
+    const src = validInsts.get(rawSrc.toLowerCase())
+    const dst = validInsts.get(rawDst.toLowerCase())
+    if (!src || !dst) {
+      errors.push(`줄 ${idx + 1}: 블록을 찾을 수 없음 (${!src ? rawSrc : ''}${!src && !dst ? ', ' : ''}${!dst ? rawDst : ''})`)
+      return
+    }
+    if (src === dst) {
+      errors.push(`줄 ${idx + 1}: 출발/도착 블록이 동일함 (${src})`)
+      return
+    }
+    const bits = Math.max(1, Math.min(200000, Number(rawBits) || 32))
+    links.push({
+      id: `csv_bus_${Date.now()}_${idx}`,
+      bus_name: busName || `${proto}_${src}_${dst}`,
+      protocol: proto,
+      src_inst: src,
+      dst_inst: dst,
+      bit_width: bits,
+      src_side: parseSide(rawSrcSide),
+      dst_side: parseSide(rawDstSide),
+      source: 'csv',
+    })
+  })
+  return { links, errors }
+}
+
+// ---------------------------------------------------------------------------
+// TOP Summary Metrics & Initial Plan Builders
+// ---------------------------------------------------------------------------
+
+export function computeTopPlanSummary(
+  plan: TopFloorplanPlan,
+  resolvedBuses: ResolvedTopBusGeometry[],
+): TopPlanSummaryMetrics {
+  const dieAreaUm2 = plan.die_polygon && plan.die_polygon.length >= 3
+    ? polygonArea(plan.die_polygon)
+    : plan.die_width_um * plan.die_height_um
+  let subblockGrossAreaUm2 = 0
+  let totalCoreArea = 0
+  let totalStdAreaUm2 = 0
+  let totalMacroAreaUm2 = 0
+  let overUtilBlockCount = 0
+
+  for (const sb of plan.subblocks) {
+    const u = computeSubblockUtil(sb, plan.target_util_pct)
+    subblockGrossAreaUm2 += u.grossAreaUm2
+    if (sb.kind === 'subblock') {
+      totalCoreArea += u.coreAreaUm2
+      totalStdAreaUm2 += u.stdAreaUm2
+      totalMacroAreaUm2 += u.macroAreaUm2
+      if (u.severity === 'critical' || u.severity === 'overflow') overUtilBlockCount += 1
+    }
+  }
+
+  const packingRatioPct = dieAreaUm2 > 0 ? (subblockGrossAreaUm2 / dieAreaUm2) * 100 : 0
+  const freeChannelAreaUm2 = Math.max(0, dieAreaUm2 - subblockGrossAreaUm2)
+  const freeChannelPct = dieAreaUm2 > 0 ? (freeChannelAreaUm2 / dieAreaUm2) * 100 : 0
+  const availStd = totalCoreArea - totalMacroAreaUm2
+  const weightedStdUtilPct = availStd > 0 && totalStdAreaUm2 > 0 ? (totalStdAreaUm2 / availStd) * 100 : null
+  const weightedTotalUtilPct = totalCoreArea > 0 && (totalStdAreaUm2 + totalMacroAreaUm2) > 0
+    ? ((totalStdAreaUm2 + totalMacroAreaUm2) / totalCoreArea) * 100
+    : null
+
+  return {
+    dieAreaUm2,
+    subblockGrossAreaUm2,
+    packingRatioPct,
+    freeChannelAreaUm2,
+    freeChannelPct,
+    totalStdAreaUm2,
+    totalMacroAreaUm2,
+    weightedStdUtilPct,
+    weightedTotalUtilPct,
+    totalBusCount: resolvedBuses.length,
+    totalBusBits: resolvedBuses.reduce((s, b) => s + b.link.bit_width, 0),
+    totalBusManhattanUm: Math.round(resolvedBuses.reduce((s, b) => s + b.manhattanUm, 0) * 10) / 10,
+    detourBusCount: resolvedBuses.filter(b => b.facing === 'detour').length,
+    overUtilBlockCount,
+  }
+}
+
+export function buildTopPlanFromScene(
+  scene: FloorplanScene,
+  baseFpVersionId: string | null,
+  catalog: TopCatalogData | null,
+): TopFloorplanPlan {
+  const [x0, y0, x1, y1] = scene.die_bbox
+  const dieW = Math.max(100, Math.round((x1 - x0) * 10) / 10)
+  const dieH = Math.max(100, Math.round((y1 - y0) * 10) / 10)
+  const blocks = catalog?.blocks || []
+
+  const matchCatalogBlock = (m: MacroBox): TopCatalogBlock | undefined => {
+    const cleanInst = m.inst_name.replace(/^u_/i, '').toLowerCase()
+    const cleanMaster = m.master.toLowerCase()
+    return blocks.find(b => {
+      if (b.is_top) return false
+      const bn = b.block_name.toLowerCase()
+      return bn === cleanMaster || bn === cleanInst || cleanMaster.includes(bn) || bn.includes(cleanMaster)
+    })
+  }
+
+  const subblocks: TopSubblockEntry[] = scene.macros.map((m, idx) => {
+    const matchedBlk = m.kind === 'subblock' ? matchCatalogBlock(m) : undefined
+    const latestFp = matchedBlk?.fp_versions?.[0]
+    const latestArea = matchedBlk?.area_uploads?.[0]
+    const estStd = Number(latestFp?.stats?.std_cell_area_um2 || latestArea?.logic_area || 0)
+    const estMac = Number(latestFp?.stats?.macro_area_um2 || latestArea?.sram_area || 0)
+    const boxArea = m.polygon && m.polygon.length >= 3 ? polygonArea(m.polygon) : m.width * m.height
+    // Default sensible black-box area estimate (~62% std, 12% macro) only if subblock has zero DB area yet
+    const fallbackStd = m.kind === 'subblock' && estStd === 0 ? Math.round(boxArea * 0.56) : estStd
+    const fallbackMac = m.kind === 'subblock' && estMac === 0 ? Math.round(boxArea * 0.14) : estMac
+    return {
+      id: m.inst_name,
+      inst_name: m.inst_name,
+      master: m.master,
+      kind: m.kind === 'sram' ? 'macro' : m.kind,
+      mode: 'blackbox',
+      llx: Math.round((m.llx - x0) * 10) / 10,
+      lly: Math.round((m.lly - y0) * 10) / 10,
+      width: Math.round(m.width * 10) / 10,
+      height: Math.round(m.height * 10) / 10,
+      orient: m.orient,
+      halo_um: [...m.halo_um] as [number, number, number, number],
+      core_margin_um: 0,
+      polygon: m.polygon ? m.polygon.map(([u, v]) => [u, v] as [number, number]) : null,
+      color: TOP_SUBBLOCK_PALETTE[idx % TOP_SUBBLOCK_PALETTE.length],
+      locked: false,
+      bound_block_id: matchedBlk?.block_id ?? null,
+      bound_block_name: matchedBlk?.block_name ?? null,
+      bound_fp_version_id: null,
+      bound_fp_ver: null,
+      bound_area_upload_id: latestArea?.id ?? null,
+      orig_db_width: null,
+      orig_db_height: null,
+      est_std_area_um2: fallbackStd,
+      est_macro_area_um2: fallbackMac,
+      area_source: estStd > 0 ? (latestFp?.stats?.std_cell_area_um2 ? 'fp_db' : 'area_db') : 'manual',
+      target_util_pct: null,
+      custom_pins: [],
+    }
+  })
+
+  const shiftedDiePoly = scene.die_polygon && scene.die_polygon.length >= 3
+    ? scene.die_polygon.map(([px, py]) => [Math.round((px - x0) * 10) / 10, Math.round((py - y0) * 10) / 10] as [number, number])
+    : null
+
+  const shiftedPins = (scene.pins || []).map(p => ({
+    ...p,
+    x: Math.round((p.x - x0) * 10) / 10,
+    y: Math.round((p.y - y0) * 10) / 10,
+  }))
+
+  const defLinks: TopBusLink[] = Array.isArray((scene as FloorplanScene & { top_bus_links?: TopBusLink[] }).top_bus_links)
+    ? ((scene as FloorplanScene & { top_bus_links?: TopBusLink[] }).top_bus_links || []).map(l => ({ ...l }))
+    : []
+
+  return {
+    base_fp_version_id: baseFpVersionId,
+    title: `${scene.design_name} TOP Plan (${scene.fp_ver})`,
+    note: '',
+    die_width_um: dieW,
+    die_height_um: dieH,
+    die_polygon: shiftedDiePoly,
+    target_util_pct: 70,
+    subblocks,
+    bus_links: defLinks,
+    top_pins: shiftedPins,
+  }
+}
+
+export function buildBlankTopPlan(
+  projectName: string,
+  dieWidthUm: number,
+  dieHeightUm: number,
+  catalog: TopCatalogData | null,
+  autoPopulateFromCatalog = true,
+): TopFloorplanPlan {
+  const dieW = Math.max(200, Math.round(dieWidthUm))
+  const dieH = Math.max(200, Math.round(dieHeightUm))
+  const subblocks: TopSubblockEntry[] = []
+
+  if (autoPopulateFromCatalog && catalog) {
+    const nonTopBlocks = catalog.blocks.filter(b => !b.is_top)
+    const cols = Math.max(1, Math.ceil(Math.sqrt(nonTopBlocks.length || 1)))
+    const rows = Math.max(1, Math.ceil((nonTopBlocks.length || 1) / cols))
+    const pad = Math.min(80, Math.round(Math.min(dieW, dieH) * 0.04))
+    const gap = Math.min(60, Math.round(Math.min(dieW, dieH) * 0.03))
+    const cellW = Math.max(120, Math.floor((dieW - 2 * pad - (cols - 1) * gap) / cols))
+    const cellH = Math.max(120, Math.floor((dieH - 2 * pad - (rows - 1) * gap) / rows))
+
+    nonTopBlocks.forEach((blk, idx) => {
+      const col = idx % cols
+      const row = Math.floor(idx / cols)
+      const latestFp = blk.fp_versions[0]
+      const latestArea = blk.area_uploads[0]
+      const w = latestFp?.stats?.die_width_um ? Math.min(dieW - 2 * pad, Math.round(latestFp.stats.die_width_um)) : cellW
+      const h = latestFp?.stats?.die_height_um ? Math.min(dieH - 2 * pad, Math.round(latestFp.stats.die_height_um)) : cellH
+      const estStd = Number(latestFp?.stats?.std_cell_area_um2 || latestArea?.logic_area || Math.round(w * h * 0.52))
+      const estMac = Number(latestFp?.stats?.macro_area_um2 || latestArea?.sram_area || Math.round(w * h * 0.14))
+      subblocks.push({
+        id: `u_${blk.block_name.toLowerCase()}`,
+        inst_name: `u_${blk.block_name.toLowerCase()}`,
+        master: blk.block_name,
+        kind: 'subblock',
+        mode: 'blackbox',
+        llx: pad + col * (cellW + gap),
+        lly: Math.max(pad, dieH - pad - (row + 1) * cellH - row * gap),
+        width: w,
+        height: h,
+        orient: 'N',
+        halo_um: [15, 15, 15, 15],
+        core_margin_um: 0,
+        polygon: null,
+        color: TOP_SUBBLOCK_PALETTE[idx % TOP_SUBBLOCK_PALETTE.length],
+        locked: false,
+        bound_block_id: blk.block_id,
+        bound_block_name: blk.block_name,
+        bound_fp_version_id: null,
+        bound_fp_ver: null,
+        bound_area_upload_id: latestArea?.id ?? null,
+        orig_db_width: null,
+        orig_db_height: null,
+        est_std_area_um2: estStd,
+        est_macro_area_um2: estMac,
+        area_source: latestFp?.stats?.std_cell_area_um2 ? 'fp_db' : latestArea?.logic_area ? 'area_db' : 'manual',
+        target_util_pct: null,
+        custom_pins: [],
+      })
+    })
+  }
+
+  return {
+    base_fp_version_id: null,
+    title: `${projectName || 'SOC_TOP'} 초기 TOP What-if`,
+    note: 'DEF 업로드 전 백지 TOP Floorplan 계획',
+    die_width_um: dieW,
+    die_height_um: dieH,
+    die_polygon: [[0, 0], [dieW, 0], [dieW, dieH], [0, dieH]],
+    target_util_pct: 70,
+    subblocks,
+    bus_links: [],
+    top_pins: [],
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Export Helpers (Summary CSV & Placement/Resize Guide Tcl)
+// ---------------------------------------------------------------------------
+
+export function exportTopPlanCsv(plan: TopFloorplanPlan): string {
+  const header = [
+    'inst_name', 'master', 'kind', 'mode', 'bound_fp_ver',
+    'llx_um', 'lly_um', 'width_um', 'height_um', 'orient',
+    'orig_db_w_um', 'orig_db_h_um', 'gross_area_um2', 'std_area_um2', 'macro_area_um2',
+    'std_util_pct', 'total_util_pct', 'status',
+  ]
+  const rows = plan.subblocks.map(sb => {
+    const u = computeSubblockUtil(sb, plan.target_util_pct)
+    return [
+      sb.inst_name,
+      sb.master,
+      sb.kind,
+      sb.mode,
+      sb.bound_fp_ver || '',
+      sb.llx.toFixed(2),
+      sb.lly.toFixed(2),
+      sb.width.toFixed(2),
+      sb.height.toFixed(2),
+      sb.orient,
+      sb.orig_db_width ? sb.orig_db_width.toFixed(2) : '',
+      sb.orig_db_height ? sb.orig_db_height.toFixed(2) : '',
+      u.grossAreaUm2.toFixed(1),
+      u.stdAreaUm2.toFixed(1),
+      u.macroAreaUm2.toFixed(1),
+      u.stdUtilPct !== null && u.stdUtilPct < 999 ? u.stdUtilPct.toFixed(1) : 'OVERFLOW',
+      u.totalUtilPct !== null ? u.totalUtilPct.toFixed(1) : '',
+      u.statusLabel,
+    ].map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')
+  })
+  return [header.join(','), ...rows].join('\n') + '\n'
+}
+
+export function exportTopPlanTcl(
+  plan: TopFloorplanPlan,
+  fmt: 'innovus' | 'icc2',
+): string {
+  const collisions = evaluateTopPlanCollisions(plan)
+  const lines: string[] = [
+    `# Design Atlas — TOP Floorplan Review & Resize Guide (${fmt === 'innovus' ? 'Cadence Innovus' : 'Synopsys ICC2 / Fusion Compiler'})`,
+    `# Plan: ${plan.title}`,
+    `# Die: ${plan.die_width_um.toFixed(2)} x ${plan.die_height_um.toFixed(2)} um | Target Util: ${plan.target_util_pct}%`,
+    `# Sub-blocks: ${plan.subblocks.length} | OOB: ${collisions.outOfBounds.length} | Overlaps: ${collisions.overlaps.length}`,
+    '',
+  ]
+
+  for (const sb of plan.subblocks) {
+    const u = computeSubblockUtil(sb, plan.target_util_pct)
+    const utilStr = u.stdUtilPct !== null && u.stdUtilPct < 999 ? `${u.stdUtilPct.toFixed(1)}%` : 'OVERFLOW'
+    const resized = Boolean(
+      sb.orig_db_width && sb.orig_db_height &&
+      (Math.abs(sb.width - sb.orig_db_width) > 0.2 || Math.abs(sb.height - sb.orig_db_height) > 0.2),
+    )
+    lines.push(
+      `# [${sb.mode.toUpperCase()}] ${sb.inst_name} (${sb.master}) | W=${sb.width.toFixed(2)} H=${sb.height.toFixed(2)} | StdUtil=${utilStr}${resized ? ` (RESIZED from ${sb.orig_db_width?.toFixed(1)}x${sb.orig_db_height?.toFixed(1)})` : ''}`,
+    )
+    if (fmt === 'innovus') {
+      lines.push(`placeInstance {${sb.inst_name}} ${sb.llx.toFixed(3)} ${sb.lly.toFixed(3)} ${sb.orient} -fixed`)
+      const [hl, hb, hr, ht] = sb.halo_um
+      if (hl > 0 || hb > 0 || hr > 0 || ht > 0) {
+        lines.push(`addHaloToBlock ${hl.toFixed(2)} ${hb.toFixed(2)} ${hr.toFixed(2)} ${ht.toFixed(2)} {${sb.inst_name}}`)
+      }
+      if (sb.mode === 'blackbox' || resized) {
+        lines.push(`# Block floorplan target size: floorPlan -s ${sb.width.toFixed(2)} ${sb.height.toFixed(2)} 0 0 0 0  ;# inside ${sb.master}`)
+      }
+    } else {
+      const iccOri = DEF_TO_ICC2[sb.orient] || 'R0'
+      lines.push(`set _blk [get_cells -quiet {${sb.inst_name}}]`)
+      lines.push('if {[sizeof_collection $_blk] > 0} {')
+      lines.push(`  set_attribute $_blk orientation ${iccOri}`)
+      lines.push(`  set_attribute $_blk origin {${sb.llx.toFixed(3)} ${sb.lly.toFixed(3)}}`)
+      lines.push('  set_attribute $_blk physical_status fixed')
+      const [hl, hb, hr, ht] = sb.halo_um
+      if (hl > 0 || hb > 0 || hr > 0 || ht > 0) {
+        lines.push(`  create_keepout_margin -type hard -outer {${hl.toFixed(2)} ${hb.toFixed(2)} ${hr.toFixed(2)} ${ht.toFixed(2)}} $_blk`)
+      }
+      lines.push('}')
+      if (sb.mode === 'blackbox' || resized) {
+        lines.push(`# Block boundary resize target: initialize_floorplan -side_length {${sb.width.toFixed(2)} ${sb.height.toFixed(2)}}  ;# inside ${sb.master}`)
+      }
+    }
+    lines.push('')
+  }
+  if (fmt === 'icc2') lines.push('unset -nocomplain _blk\n')
+  return lines.join('\n')
+}

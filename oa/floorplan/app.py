@@ -32,10 +32,14 @@ from .service import (
     SaveConfluenceConfigInput,
     SaveFloorplanReviewInput,
     SavePlacementProposalInput,
+    SaveTopFloorplanPlanInput,
     UploadWebAttachmentInput,
+    delete_top_plan,
     execute_confluence_publish,
     export_proposal_script,
     get_reusable_review_settings,
+    get_top_catalog,
+    get_top_subblock_bundle,
     get_version_detail,
     get_workspace_overview,
     list_reusable_checklist_sources,
@@ -46,6 +50,7 @@ from .service import (
     save_confluence_config,
     save_proposal,
     save_review,
+    save_top_plan,
     upload_web_attachment,
 )
 
@@ -440,6 +445,28 @@ def create_floorplan_router(authorized_dependency):
     def save_proposal_route(fp_version_id: UUID, body: SavePlacementProposalInput, ctx=Depends(context)):
         svc, identity = ctx
         return json_resp(save_proposal(svc, fp_version_id, body, identity.user_id))
+
+    @router.get("/projects/{project_id}/top-catalog")
+    def top_catalog_route(project_id: UUID, process: str | None = None, ctx=Depends(context)):
+        svc, identity = ctx
+        u_area = _host_unit_area(identity, process)
+        return json_resp(get_top_catalog(svc, project_id, unit_area=u_area))
+
+    @router.get("/versions/{fp_version_id}/top-subblock-bundle")
+    def top_subblock_bundle_route(fp_version_id: UUID, process: str | None = None, ctx=Depends(context)):
+        svc, identity = ctx
+        u_area = _host_unit_area(identity, process)
+        return json_resp(get_top_subblock_bundle(svc, fp_version_id, unit_area=u_area))
+
+    @router.post("/projects/{project_id}/top-plans")
+    def save_top_plan_route(project_id: UUID, body: SaveTopFloorplanPlanInput, ctx=Depends(context)):
+        svc, identity = ctx
+        return json_resp(save_top_plan(svc, project_id, body, identity.user_id))
+
+    @router.post("/top-plans/{plan_id}/delete")
+    def delete_top_plan_route(plan_id: UUID, ctx=Depends(context)):
+        svc, identity = ctx
+        return json_resp(delete_top_plan(svc, plan_id, identity.user_id))
 
     @router.get("/proposals/{proposal_id}/export")
     def export_proposal_route(

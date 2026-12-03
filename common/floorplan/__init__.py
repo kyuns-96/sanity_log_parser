@@ -145,6 +145,8 @@ from .models import (
     PinMarker,
     RegionBox,
     ReviewPin,
+    TopBusLink,
+    TopBusProtocol,
     VALID_ORIENTS,
     ensure_ccw,
     is_rect_polygon,
@@ -191,6 +193,12 @@ from .routing_pack import (
 )
 from .svg_render import BIST_PALETTE, apply_overrides, render_scene_png, render_scene_svg
 from .tcl_export import check_placement_collisions, export_delta_csv, export_icc2_tcl, export_innovus_tcl, is_macro_modified
+from .top_bus_extractor import (
+    TOP_IO_INST,
+    classify_bus_protocol,
+    extract_top_bus_links_from_def,
+    normalize_bus_group,
+)
 
 __all__ = [
     "ARTIFACT_TYPE_INDEX", "ARTIFACT_TYPE_PART", "BIST_PALETTE", "BistGroupSummary", "BuiltCellNamePack", "BuiltCellPack",
@@ -215,19 +223,20 @@ __all__ = [
     "ModuleRegionSummary", "Orient", "PinMarker", "RawCtsBound", "RawCtsClockMeta", "RawCtsClockSpec", "RawCtsData", "RawCtsNode", "RawCtsRoute", "RawCtsSink",
     "RawRoutingLayerGrid", "ROUTING_ARTIFACT_TYPE_INDEX", "ROUTING_ARTIFACT_TYPE_PART", "ROUTING_PACK_FORMAT",
     "ROUTING_PACK_FORMAT_VERSION", "ROUTING_PACK_HEADER_SIZE", "ROUTING_PACK_MAGIC",
-    "RegionBox", "ReviewPin", "RoutingLayerSummary", "RoutingPackIndex", "RoutingPackPartRef", "RoutingPackTotals", "VALID_ORIENTS", "VtClass",
+    "RegionBox", "ReviewPin", "RoutingLayerSummary", "RoutingPackIndex", "RoutingPackPartRef", "RoutingPackTotals",
+    "TOP_IO_INST", "TopBusLink", "TopBusProtocol", "VALID_ORIENTS", "VtClass",
     "apply_bist_map_to_scene", "apply_overrides", "build_cell_name_pack_from_parent_stream", "build_cell_pack_artifacts",
     "build_confluence_storage_xhtml", "build_cts_pack_artifacts", "build_cts_pack_from_raw", "build_routing_pack_artifacts",
     "build_standalone_review_html",
-    "check_placement_collisions", "compute_chunk_quantization", "compute_u8_grid_stats", "decode_cell_name_block",
+    "check_placement_collisions", "classify_bus_protocol", "compute_chunk_quantization", "compute_u8_grid_stats", "decode_cell_name_block",
     "decode_cell_name_index_artifact", "decode_chunk_block",
     "decode_cts_index_artifact", "decode_cts_nodes_block", "decode_cts_routes_block", "decode_cts_sinks_block",
     "decode_index_artifact", "decode_routing_index_artifact", "decode_routing_layer_u8",
     "encode_cell_name_block", "encode_chunk_block", "encode_cts_nodes_block", "encode_cts_routes_block", "encode_cts_sinks_block", "encode_routing_layer_u8",
     "ensure_ccw", "export_delta_csv", "export_icc2_tcl",
     "export_innovus_tcl", "extract_and_build_cts_pack", "extract_and_build_routing_pack", "extract_cts_from_def",
-    "extract_routing_density_from_def", "extract_routing_density_from_dump", "infer_cell_kind_from_master", "infer_drive_class_from_master", "infer_vt_class_from_master",
-    "is_macro_modified", "is_rect_polygon", "largest_interior_rect",
+    "extract_routing_density_from_def", "extract_routing_density_from_dump", "extract_top_bus_links_from_def", "infer_cell_kind_from_master", "infer_drive_class_from_master", "infer_vt_class_from_master",
+    "is_macro_modified", "is_rect_polygon", "largest_interior_rect", "normalize_bus_group",
     "offset_polygon_halo", "oriented_size", "pack_cell_name_frame", "pack_cts_frame", "pack_frame", "pack_routing_frame",
     "parse_confluence_parent_config", "parse_cts_bounds_file", "parse_cts_dump_file", "parse_def_to_scene", "parse_def_with_cell_pack",
     "parse_def_with_packs",

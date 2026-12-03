@@ -72,6 +72,7 @@ from .models import (
     Orient,
     PinMarker,
     RegionBox,
+    TopBusLink,
     VALID_ORIENTS,
     ensure_ccw,
     is_rect_polygon,
@@ -79,6 +80,7 @@ from .models import (
     polygon_area,
     simplify_polygon,
 )
+from .top_bus_extractor import extract_top_bus_links_from_def
 
 CHUNK_BYTES = 16 * 1024 * 1024  # 16 MiB streaming chunks
 COMP_BLOCK_BYTES = 8 * 1024 * 1024  # 8 MiB semicolon-aligned component blocks
@@ -666,12 +668,66 @@ def _is_ff_q_pin_upper(p_up: bytes) -> bool:
     return False
 
 
+_LEF_PORT_RECT_B_RE = re.compile(
+    rb"\bRECT(?:\s+MASK\s+\d+)?\s+([0-9.eE+-]+)\s+([0-9.eE+-]+)\s+([0-9.eE+-]+)\s+([0-9.eE+-]+)",
+    re.IGNORECASE,
+)
+_LEF_PORT_POLY_B_RE = re.compile(
+    rb"\bPOLYGON(?:\s+MASK\s+\d+)?\s+([^;]+);",
+    re.IGNORECASE,
+)
+
+
+def _extract_lef_pin_center(
+    data: bytes,
+    p_start: int,
+    p_end: int,
+    ox: float,
+    oy: float,
+) -> tuple[float, float] | None:
+    """Compute centroid (u, v) in local macro microns from a LEF PIN's first PORT geometry."""
+    port_pos = data.find(b"PORT", p_start, p_end)
+    if port_pos < 0:
+        port_pos = data.find(b"port", p_start, p_end)
+    if port_pos < 0:
+        return None
+    scan_end = min(p_end, port_pos + 16384)
+    rm = _LEF_PORT_RECT_B_RE.search(data, port_pos, scan_end)
+    if rm is not None:
+        try:
+            x1 = float(rm.group(1)) + ox
+            y1 = float(rm.group(2)) + oy
+            x2 = float(rm.group(3)) + ox
+            y2 = float(rm.group(4)) + oy
+            return (round(0.5 * (x1 + x2), 3), round(0.5 * (y1 + y2), 3))
+        except ValueError:
+            pass
+    pm = _LEF_PORT_POLY_B_RE.search(data, port_pos, scan_end)
+    if pm is not None:
+        toks = pm.group(1).split()
+        nums: list[float] = []
+        for t in toks:
+            try:
+                nums.append(float(t))
+            except ValueError:
+                break
+        if len(nums) >= 4:
+            xs = [nums[i] + ox for i in range(0, len(nums) - 1, 2)]
+            ys = [nums[i + 1] + oy for i in range(0, len(nums) - 1, 2)]
+            return (round(sum(xs) / len(xs), 3), round(sum(ys) / len(ys), 3))
+    return None
+
+
 def _extract_lef_pin_info(
     data: bytes,
     body_start: int,
     end_pos: int,
-) -> tuple[tuple[str, ...], tuple[str, ...], bool, bool, str]:
-    """Extract `(output_pins, input_pins, is_sequential, has_signal_pins, cell_kind)` from `PIN` blocks in a LEF `MACRO`."""
+    *,
+    extract_centers: bool = False,
+    origin_x: float = 0.0,
+    origin_y: float = 0.0,
+) -> tuple[tuple[str, ...], tuple[str, ...], bool, bool, str, dict[str, tuple[float, float, str]]]:
+    """Extract `(output_pins, input_pins, is_sequential, has_signal_pins, cell_kind, pin_centers)` from `PIN` blocks."""
     first_pin = data.find(b"PIN ", body_start, end_pos)
     use_regex_fallback = False
     if first_pin < 0:
@@ -681,13 +737,14 @@ def _extract_lef_pin_info(
             and data.find(b"pin\t", body_start, end_pos) < 0
             and data.find(b"Pin ", body_start, end_pos) < 0
         ):
-            return (), (), False, False, "std"
+            return (), (), False, False, "std", {}
         use_regex_fallback = True
 
     output_pins: list[str] = []
     seen_out: set[str] = set()
     input_pins: list[str] = []
     seen_in: set[str] = set()
+    pin_centers: dict[str, tuple[float, float, str]] = {}
     has_signal_pins = False
     has_clk = False
     has_true_clk_pin = False
@@ -728,6 +785,11 @@ def _extract_lef_pin_info(
         pname_clean = raw_pname.replace(b"\\", b"") if b"\\" in raw_pname else raw_pname
         p_up = pname_clean.upper()
         p_str = pname_clean.decode("utf-8", "replace")
+        dir_str = dir_up.decode("ascii", "replace") if dir_up else "INOUT"
+        if extract_centers and p_str not in pin_centers and len(pin_centers) < 20000:
+            center = _extract_lef_pin_center(data, p_start, p_end, origin_x, origin_y)
+            if center is not None:
+                pin_centers[p_str] = (center[0], center[1], dir_str)
         if dir_up == b"OUTPUT":
             if p_str not in seen_out:
                 seen_out.add(p_str)
@@ -797,7 +859,7 @@ def _extract_lef_pin_info(
             p = data.find(b"PIN ", next_from, end_pos)
 
         is_seq, ckind = _classify_pin_kind()
-        return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins, ckind
+        return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins, ckind, pin_centers
 
     scan_end = end_pos
     obs_m = _LEF_OBS_START_B_RE.search(data, body_start, end_pos)
@@ -810,7 +872,7 @@ def _extract_lef_pin_info(
 
     matches = list(_LEF_PIN_START_B_RE.finditer(data, body_start, scan_end))
     if not matches:
-        return (), (), False, False, "std"
+        return (), (), False, False, "std", {}
 
     n_matches = len(matches)
     for idx, pm in enumerate(matches):
@@ -820,7 +882,7 @@ def _extract_lef_pin_info(
         _consume_pin(raw_pname, p_start, p_end)
 
     is_seq, ckind = _classify_pin_kind()
-    return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins, ckind
+    return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins, ckind, pin_centers
 
 
 def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
@@ -889,7 +951,14 @@ def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
                             has_explicit_origin=om is not None,
                         )
 
-                    out_pins, in_pins, is_seq, has_sig_pins, lef_cell_kind = _extract_lef_pin_info(data, body_start, end_pos)
+                    out_pins, in_pins, is_seq, has_sig_pins, lef_cell_kind, pin_centers = _extract_lef_pin_info(
+                        data,
+                        body_start,
+                        end_pos,
+                        extract_centers=is_candidate_macro,
+                        origin_x=ox,
+                        origin_y=oy,
+                    )
 
                     entry: dict[str, Any] = {
                         "class": mclass,
@@ -905,6 +974,8 @@ def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
                             entry["output_pins"] = out_pins
                         entry["input_pins"] = in_pins
                         entry["cell_kind"] = lef_cell_kind
+                    if pin_centers:
+                        entry["pin_centers"] = pin_centers
                     if is_seq:
                         entry["is_sequential"] = True
                     macros[name_b.decode("utf-8", "replace")] = entry
@@ -4506,6 +4577,18 @@ def parse_def_with_packs(
                 for m in macros
             ]
 
+    top_bus_links: list[TopBusLink] = []
+    top_bus_net_count = 0
+    if scope_kind == "top" and macros:
+        top_bus_links, top_bus_net_count = extract_top_bus_links_from_def(
+            def_path,
+            macros=macros,
+            pins=pins,
+            lef_macros=lef_macros,
+            net_ranges=net_ranges if not is_gz else None,
+            iter_chunks_fn=_iter_raw_chunks,
+        )
+
     bist_summary = _compute_bist_summary(macros, die_bbox)
     macro_area = sum(
         polygon_area(m.polygon) if (m.polygon and len(m.polygon) >= 3) else (m.width * m.height)
@@ -4534,6 +4617,7 @@ def parse_def_with_packs(
         drive_density_grids=drive_density_grids,
         module_regions=module_regions,
         bist_summary=bist_summary,
+        top_bus_links=top_bus_links,
         stats={
             "die_width_um": round(x1 - x0, 2),
             "die_height_um": round(y1 - y0, 2),
@@ -4553,6 +4637,14 @@ def parse_def_with_packs(
             "std_cell_area_um2": round(std_cell_area, 2),
             "ignored_cell_count": ignored_cell_count,
             "macro_area_um2": round(macro_area, 2),
+            **(
+                {
+                    "top_bus_link_count": len(top_bus_links),
+                    "top_bus_net_count": top_bus_net_count,
+                }
+                if top_bus_links
+                else {}
+            ),
             **(
                 {
                     "vt_area_basis": "std_cell_only",

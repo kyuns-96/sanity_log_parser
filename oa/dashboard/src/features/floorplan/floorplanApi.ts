@@ -3,6 +3,7 @@ import type { UserFloorplanBound } from './boundCommands'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from './ctsPack'
 import type { RoutingPackSummary } from './routingPack'
 import type { CellNamePackSummary } from './cellNamePack'
+import type { TopBusLink, TopCatalogData, TopFloorplanPlan, TopSubblockBundle } from './topFloorplan'
 import { normalizeDensityMapMode, type DensityMapMode } from './densityMap'
 import { compareStageKeys, type DesignStep, getStageSpec, normalizeDesignStep } from './designSteps'
 import {
@@ -121,6 +122,7 @@ export interface FloorplanScene {
   drive_density_grids?: Partial<Record<'sub1x' | 'd1_d3' | 'd4_plus', number[]>>
   module_regions: ModuleRegionSummary[]
   bist_summary: BistGroupSummary[]
+  top_bus_links?: TopBusLink[]
   stats: Record<string, number>
 }
 
@@ -1363,6 +1365,7 @@ const demoState: {
   sharedViewerPresets: ViewerPreset[]
   personalViewerPresetRev: number
   sharedViewerPresetRev: number
+  topPlans: Record<string, TopFloorplanPlan[]>
 } = {
   patRegistered: true,
   patRevision: 1,
@@ -1382,6 +1385,7 @@ const demoState: {
   sharedViewerPresets: [],
   personalViewerPresetRev: 1,
   sharedViewerPresetRev: 1,
+  topPlans: {},
 }
 
 function ensureDemoPresets() {
@@ -1768,7 +1772,126 @@ function buildDemoScene(
       drive_density_grids: buildDemoDriveDensityGrids(16, prof.densityBoost, true),
       module_regions: [],
       bist_summary: [],
-      stats: { die_width_um: 2400, die_height_um: 1800, macro_count: 6, sram_count: 0, bist_group_count: 0, pin_count: 4, std_cell_count: Math.round(48000 * prof.cellScale) },
+      top_bus_links: [
+        {
+          id: 'def_bus_1',
+          bus_name: 'AHB_CPU_GPU',
+          protocol: 'AHB',
+          src_inst: 'u_cpu_core',
+          dst_inst: 'u_gpu_shader',
+          bit_width: 128,
+          src_local_xy: [920, 340],
+          dst_local_xy: [0, 880],
+          src_span: [920, 260, 920, 420],
+          dst_span: [0, 800, 0, 960],
+          src_side: 'R',
+          dst_side: 'L',
+          src_pins: ['ahb_cpu_gpu_haddr[31:0]', 'ahb_cpu_gpu_hwdata[31:0]', 'ahb_cpu_gpu_hrdata[31:0]', 'ahb_cpu_gpu_htrans[1:0]', 'ahb_cpu_gpu_hready'],
+          dst_pins: ['ahb_cpu_gpu_haddr[31:0]', 'ahb_cpu_gpu_hwdata[31:0]', 'ahb_cpu_gpu_hrdata[31:0]', 'ahb_cpu_gpu_htrans[1:0]', 'ahb_cpu_gpu_hready'],
+          source: 'def_net',
+        },
+        {
+          id: 'def_bus_2',
+          bus_name: 'AHB_CPU_NPU',
+          protocol: 'AHB',
+          src_inst: 'u_cpu_core',
+          dst_inst: 'u_npu_tile',
+          bit_width: 96,
+          src_local_xy: [460, 0],
+          dst_local_xy: [460, 700],
+          src_span: [380, 0, 540, 0],
+          dst_span: [380, 700, 540, 700],
+          src_side: 'B',
+          dst_side: 'T',
+          src_pins: ['ahb_cpu_npu_haddr[31:0]', 'ahb_cpu_npu_hwdata[31:0]', 'ahb_cpu_npu_hrdata[31:0]', 'ahb_cpu_npu_hsel'],
+          dst_pins: ['ahb_cpu_npu_haddr[31:0]', 'ahb_cpu_npu_hwdata[31:0]', 'ahb_cpu_npu_hrdata[31:0]', 'ahb_cpu_npu_hsel'],
+          source: 'def_net',
+        },
+        {
+          id: 'def_bus_3',
+          bus_name: 'AXI_GPU_DDR0',
+          protocol: 'AXI',
+          src_inst: 'u_gpu_shader',
+          dst_inst: 'u_ddr_phy_0',
+          bit_width: 256,
+          src_local_xy: [520, 0],
+          dst_local_xy: [260, 220],
+          src_span: [420, 0, 620, 0],
+          dst_span: [180, 220, 340, 220],
+          src_side: 'B',
+          dst_side: 'T',
+          src_pins: ['axi_ddr0_awaddr[39:0]', 'axi_ddr0_wdata[127:0]', 'axi_ddr0_rdata[127:0]'],
+          dst_pins: ['axi_ddr0_awaddr[39:0]', 'axi_ddr0_wdata[127:0]', 'axi_ddr0_rdata[127:0]'],
+          source: 'def_net',
+        },
+        {
+          id: 'def_bus_4',
+          bus_name: 'AXI_GPU_DDR1',
+          protocol: 'AXI',
+          src_inst: 'u_gpu_shader',
+          dst_inst: 'u_ddr_phy_1',
+          bit_width: 256,
+          src_local_xy: [920, 0],
+          dst_local_xy: [260, 220],
+          src_span: [820, 0, 1020, 0],
+          dst_span: [180, 220, 340, 220],
+          src_side: 'B',
+          dst_side: 'T',
+          src_pins: ['axi_ddr1_awaddr[39:0]', 'axi_ddr1_wdata[127:0]', 'axi_ddr1_rdata[127:0]'],
+          dst_pins: ['axi_ddr1_awaddr[39:0]', 'axi_ddr1_wdata[127:0]', 'axi_ddr1_rdata[127:0]'],
+          source: 'def_net',
+        },
+        {
+          id: 'def_bus_5',
+          bus_name: 'AXI_NPU_GPU_DMA',
+          protocol: 'AXI',
+          src_inst: 'u_npu_tile',
+          dst_inst: 'u_gpu_shader',
+          bit_width: 192,
+          src_local_xy: [0, 420],
+          dst_local_xy: [0, 520],
+          src_span: [0, 350, 0, 490],
+          dst_span: [0, 450, 0, 590],
+          src_side: 'L',
+          dst_side: 'L',
+          src_pins: ['axi_npu_gpu_awaddr[31:0]', 'axi_npu_gpu_wdata[127:0]', 'axi_npu_gpu_rdata[127:0]'],
+          dst_pins: ['axi_npu_gpu_awaddr[31:0]', 'axi_npu_gpu_wdata[127:0]', 'axi_npu_gpu_rdata[127:0]'],
+          source: 'def_net',
+        },
+        {
+          id: 'def_bus_6',
+          bus_name: 'APB_CPU_PLL_CFG',
+          protocol: 'APB',
+          src_inst: 'u_cpu_core',
+          dst_inst: 'u_sys_pll',
+          bit_width: 48,
+          src_local_xy: [920, 110],
+          dst_local_xy: [0, 120],
+          src_span: [920, 80, 920, 140],
+          dst_span: [0, 90, 0, 150],
+          src_side: 'R',
+          dst_side: 'L',
+          src_pins: ['apb_pll_paddr[15:0]', 'apb_pll_pwdata[31:0]', 'apb_pll_psel'],
+          dst_pins: ['apb_pll_paddr[15:0]', 'apb_pll_pwdata[31:0]', 'apb_pll_psel'],
+          source: 'def_net',
+        },
+        {
+          id: 'def_bus_7',
+          bus_name: 'CLK_SYS_DIST',
+          protocol: 'CLK',
+          src_inst: 'u_sys_pll',
+          dst_inst: 'u_cpu_core',
+          bit_width: 4,
+          src_local_xy: [130, 240],
+          dst_local_xy: [820, 0],
+          src_side: 'T',
+          dst_side: 'B',
+          src_pins: ['clk_cpu_out', 'clk_bus_out'],
+          dst_pins: ['clk_cpu_in', 'clk_bus_in'],
+          source: 'def_net',
+        },
+      ],
+      stats: { die_width_um: 2400, die_height_um: 1800, macro_count: 6, sram_count: 0, bist_group_count: 0, pin_count: 4, std_cell_count: Math.round(48000 * prof.cellScale), top_bus_link_count: 7, top_bus_net_count: 980 },
     }
   }
   const shift = meta?.revShift ?? 0
@@ -3247,6 +3370,321 @@ export async function floorplanRequest<T>(
     }
     demoState.publishes[vid] = [entry, ...list]
     return entry as T
+  }
+
+  // --- TOP Floorplan Review Demo APIs ---
+  const topCatMatch = /^\/projects\/([^/?]+)\/top-catalog/.exec(path)
+  if (topCatMatch && !body) {
+    const pid = decodeURIComponent(topCatMatch[1])
+    const demoSubBlocks = [
+      {
+        block_id: 'demo-blk-cpu',
+        block_name: 'CPU_CORE',
+        is_top: false,
+        fp_versions: [
+          {
+            id: 'demo-top-sub::cpu::cts',
+            block_id: 'demo-blk-cpu',
+            fp_ver: 'NET_02/rev2/POST/cts',
+            step: 'cts',
+            design_stage: 'cts',
+            net_ver: 'NET_02',
+            revision: 'rev2',
+            layout: 'POST',
+            eco_num: 'cts',
+            scope_kind: 'subblock' as const,
+            design_name: 'CPU_CORE',
+            title: 'CPU_CORE · NET_02 · rev2 · CTS',
+            stats: { die_width_um: 920, die_height_um: 760, die_area_um2: 646400, std_cell_area_um2: 332000, macro_area_um2: 148000, sram_count: 6, macro_count: 7, pin_count: 14 },
+          },
+          {
+            id: 'demo-top-sub::cpu::place',
+            block_id: 'demo-blk-cpu',
+            fp_ver: 'NET_02/rev1/POST/place',
+            step: 'place',
+            design_stage: 'place',
+            net_ver: 'NET_02',
+            revision: 'rev1',
+            layout: 'POST',
+            eco_num: 'place',
+            scope_kind: 'subblock' as const,
+            design_name: 'CPU_CORE',
+            title: 'CPU_CORE · NET_02 · rev1 · PLACE',
+            stats: { die_width_um: 920, die_height_um: 760, die_area_um2: 646400, std_cell_area_um2: 318000, macro_area_um2: 148000, sram_count: 6, macro_count: 7, pin_count: 14 },
+          },
+        ],
+        area_uploads: [
+          {
+            id: 'demo-area-cpu-cts',
+            block_id: 'demo-blk-cpu',
+            version_id: 'demo-ver-cpu',
+            original_filename: 'cpu_core_cts_area.csv',
+            process_label: 'TT',
+            design_stage: 'cts',
+            step: 'cts',
+            total_area: 480000,
+            logic_area: 332000,
+            sram_area: 148000,
+            total_cells: 245000,
+            sram_cells: 6,
+            gate_count: 1660000,
+          },
+        ],
+      },
+      {
+        block_id: 'demo-blk-gpu',
+        block_name: 'GPU_SHADER',
+        is_top: false,
+        fp_versions: [
+          {
+            id: 'demo-top-sub::gpu::cts',
+            block_id: 'demo-blk-gpu',
+            fp_ver: 'NET_02/rev2/POST/cts',
+            step: 'cts',
+            design_stage: 'cts',
+            net_ver: 'NET_02',
+            revision: 'rev2',
+            layout: 'POST',
+            eco_num: 'cts',
+            scope_kind: 'subblock' as const,
+            design_name: 'GPU_SHADER',
+            title: 'GPU_SHADER · NET_02 · rev2 · CTS',
+            stats: { die_width_um: 1140, die_height_um: 1320, die_area_um2: 1382400, std_cell_area_um2: 718000, macro_area_um2: 335000, sram_count: 8, macro_count: 10, pin_count: 16 },
+          },
+        ],
+        area_uploads: [
+          {
+            id: 'demo-area-gpu-cts',
+            block_id: 'demo-blk-gpu',
+            version_id: 'demo-ver-gpu',
+            original_filename: 'gpu_shader_cts_area.csv',
+            process_label: 'TT',
+            design_stage: 'cts',
+            step: 'cts',
+            total_area: 1053000,
+            logic_area: 718000,
+            sram_area: 335000,
+            total_cells: 512000,
+            sram_cells: 8,
+            gate_count: 3590000,
+          },
+        ],
+      },
+      {
+        block_id: 'demo-blk-npu',
+        block_name: 'NPU_TILE',
+        is_top: false,
+        fp_versions: [
+          {
+            id: 'demo-top-sub::npu::cts',
+            block_id: 'demo-blk-npu',
+            fp_ver: 'NET_02/rev2/POST/cts',
+            step: 'cts',
+            design_stage: 'cts',
+            net_ver: 'NET_02',
+            revision: 'rev2',
+            layout: 'POST',
+            eco_num: 'cts',
+            scope_kind: 'subblock' as const,
+            design_name: 'NPU_TILE',
+            title: 'NPU_TILE · NET_02 · rev2 · CTS',
+            stats: { die_width_um: 920, die_height_um: 700, die_area_um2: 644000, std_cell_area_um2: 356000, macro_area_um2: 142000, sram_count: 6, macro_count: 6, pin_count: 12 },
+          },
+        ],
+        area_uploads: [
+          {
+            id: 'demo-area-npu-cts',
+            block_id: 'demo-blk-npu',
+            version_id: 'demo-ver-npu',
+            original_filename: 'npu_tile_cts_area.csv',
+            process_label: 'TT',
+            design_stage: 'cts',
+            step: 'cts',
+            total_area: 498000,
+            logic_area: 356000,
+            sram_area: 142000,
+            total_cells: 268000,
+            sram_cells: 6,
+            gate_count: 1780000,
+          },
+        ],
+      },
+      {
+        block_id: 'demo-blk-isp',
+        block_name: 'ISP_DMA',
+        is_top: false,
+        fp_versions: [],
+        area_uploads: [
+          {
+            id: 'demo-area-isp-syn',
+            block_id: 'demo-blk-isp',
+            version_id: 'demo-ver-isp',
+            original_filename: 'isp_dma_syn_area.csv',
+            process_label: 'TT',
+            design_stage: 'syn',
+            step: 'syn',
+            total_area: 218000,
+            logic_area: 168000,
+            sram_area: 50000,
+            total_cells: 124000,
+            sram_cells: 4,
+            gate_count: 840000,
+          },
+        ],
+      },
+    ]
+    const out: TopCatalogData = {
+      project_id: pid,
+      project_name: proj?.name || 'SOC_TOP',
+      unit_area: 0.2,
+      blocks: demoSubBlocks,
+      top_plans: demoState.topPlans[pid] || [],
+    }
+    return out as T
+  }
+
+  const topBundleMatch = /^\/versions\/([^/?]+)\/top-subblock-bundle/.exec(path)
+  if (topBundleMatch && !body) {
+    const fvid = decodeURIComponent(topBundleMatch[1])
+    if (fvid.includes('::cpu::')) {
+      const bundle: TopSubblockBundle = {
+        fp_version_id: fvid,
+        block_id: 'demo-blk-cpu',
+        block_name: 'CPU_CORE',
+        fp_ver: fvid.endsWith('place') ? 'NET_02/rev1/POST/place' : 'NET_02/rev2/POST/cts',
+        step: fvid.endsWith('place') ? 'place' : 'cts',
+        design_name: 'CPU_CORE',
+        die_bbox: [0, 0, 920, 760],
+        die_polygon: [[0, 0], [920, 0], [920, 520], [700, 520], [700, 760], [0, 760]],
+        macros: [
+          { inst_name: 'u_l1i/sram_0', master: 'SRAM_256x64', kind: 'sram', llx: 40, lly: 540, width: 150, height: 170, orient: 'N', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+          { inst_name: 'u_l1i/sram_1', master: 'SRAM_256x64', kind: 'sram', llx: 210, lly: 540, width: 150, height: 170, orient: 'FN', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+          { inst_name: 'u_l1d/sram_0', master: 'SRAM_256x64', kind: 'sram', llx: 380, lly: 540, width: 150, height: 170, orient: 'N', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+          { inst_name: 'u_l2/sram_0', master: 'SRAM_512x128', kind: 'sram', llx: 40, lly: 280, width: 180, height: 210, orient: 'N', status: 'FIXED', halo_um: [8, 8, 8, 8] },
+          { inst_name: 'u_l2/sram_1', master: 'SRAM_512x128', kind: 'sram', llx: 40, lly: 40, width: 180, height: 210, orient: 'N', status: 'FIXED', halo_um: [8, 8, 8, 8] },
+          { inst_name: 'u_btb/rf_0', master: 'RF_128x64', kind: 'sram', llx: 720, lly: 290, width: 140, height: 180, orient: 'FN', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+          { inst_name: 'u_dbg/rom_0', master: 'BOOT_ROM', kind: 'macro', llx: 720, lly: 60, width: 140, height: 140, orient: 'N', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+        ],
+        pins: [
+          { name: 'ahb_cpu_gpu_haddr[31:0]', direction: 'OUTPUT', x: 920, y: 390, side: 'R' },
+          { name: 'ahb_cpu_gpu_hwdata[31:0]', direction: 'OUTPUT', x: 920, y: 350, side: 'R' },
+          { name: 'ahb_cpu_gpu_hrdata[31:0]', direction: 'INPUT', x: 920, y: 310, side: 'R' },
+          { name: 'ahb_cpu_gpu_htrans[1:0]', direction: 'OUTPUT', x: 920, y: 280, side: 'R' },
+          { name: 'ahb_cpu_gpu_hready', direction: 'INPUT', x: 920, y: 260, side: 'R' },
+          { name: 'apb_pll_paddr[15:0]', direction: 'OUTPUT', x: 920, y: 130, side: 'R' },
+          { name: 'apb_pll_pwdata[31:0]', direction: 'OUTPUT', x: 920, y: 95, side: 'R' },
+          { name: 'ahb_cpu_npu_haddr[31:0]', direction: 'OUTPUT', x: 420, y: 0, side: 'B' },
+          { name: 'ahb_cpu_npu_hwdata[31:0]', direction: 'OUTPUT', x: 465, y: 0, side: 'B' },
+          { name: 'ahb_cpu_npu_hrdata[31:0]', direction: 'INPUT', x: 510, y: 0, side: 'B' },
+          { name: 'ahb_cpu_npu_hsel', direction: 'OUTPUT', x: 550, y: 0, side: 'B' },
+          { name: 'irq_gpu_done', direction: 'INPUT', x: 920, y: 450, side: 'R' },
+          { name: 'irq_npu_done', direction: 'INPUT', x: 320, y: 0, side: 'B' },
+          { name: 'clk_cpu_in', direction: 'INPUT', x: 820, y: 0, side: 'B' },
+        ],
+        stats: { die_width_um: 920, die_height_um: 760, die_area_um2: 646400, std_cell_area_um2: fvid.endsWith('place') ? 318000 : 332000, macro_area_um2: 148000, sram_count: 6, macro_count: 7 },
+      }
+      return bundle as T
+    }
+    if (fvid.includes('::gpu::')) {
+      const bundle: TopSubblockBundle = {
+        fp_version_id: fvid,
+        block_id: 'demo-blk-gpu',
+        block_name: 'GPU_SHADER',
+        fp_ver: 'NET_02/rev2/POST/cts',
+        step: 'cts',
+        design_name: 'GPU_SHADER',
+        die_bbox: [0, 0, 1140, 1320],
+        die_polygon: [[340, 0], [1140, 0], [1140, 1320], [0, 1320], [0, 360], [340, 360]],
+        macros: [
+          { inst_name: 'u_tex/sram_0', master: 'SRAM_512x128', kind: 'sram', llx: 60, lly: 1020, width: 200, height: 240, orient: 'N', status: 'FIXED', halo_um: [8, 8, 8, 8] },
+          { inst_name: 'u_tex/sram_1', master: 'SRAM_512x128', kind: 'sram', llx: 290, lly: 1020, width: 200, height: 240, orient: 'FN', status: 'FIXED', halo_um: [8, 8, 8, 8] },
+          { inst_name: 'u_l2/sram_0', master: 'SRAM_512x128', kind: 'sram', llx: 860, lly: 1020, width: 220, height: 240, orient: 'FN', status: 'FIXED', halo_um: [8, 8, 8, 8] },
+          { inst_name: 'u_l2/sram_1', master: 'SRAM_512x128', kind: 'sram', llx: 860, lly: 740, width: 220, height: 240, orient: 'FN', status: 'FIXED', halo_um: [8, 8, 8, 8] },
+          { inst_name: 'u_l2/sram_2', master: 'SRAM_512x128', kind: 'sram', llx: 860, lly: 460, width: 220, height: 240, orient: 'FN', status: 'FIXED', halo_um: [8, 8, 8, 8] },
+          { inst_name: 'u_l2/sram_3', master: 'SRAM_512x128', kind: 'sram', llx: 860, lly: 180, width: 220, height: 240, orient: 'FN', status: 'FIXED', halo_um: [8, 8, 8, 8] },
+          { inst_name: 'u_rf/bank_0', master: 'RF_256x64', kind: 'sram', llx: 400, lly: 80, width: 180, height: 220, orient: 'N', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+          { inst_name: 'u_rf/bank_1', master: 'RF_256x64', kind: 'sram', llx: 610, lly: 80, width: 180, height: 220, orient: 'FN', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+          { inst_name: 'u_disp/phy_tx', master: 'DP_TX_PHY', kind: 'ip', llx: 900, lly: 40, width: 190, height: 110, orient: 'N', status: 'FIXED', halo_um: [10, 10, 10, 10] },
+        ],
+        pins: [
+          { name: 'ahb_cpu_gpu_haddr[31:0]', direction: 'INPUT', x: 0, y: 940, side: 'L' },
+          { name: 'ahb_cpu_gpu_hwdata[31:0]', direction: 'INPUT', x: 0, y: 900, side: 'L' },
+          { name: 'ahb_cpu_gpu_hrdata[31:0]', direction: 'OUTPUT', x: 0, y: 860, side: 'L' },
+          { name: 'ahb_cpu_gpu_htrans[1:0]', direction: 'INPUT', x: 0, y: 830, side: 'L' },
+          { name: 'ahb_cpu_gpu_hready', direction: 'OUTPUT', x: 0, y: 805, side: 'L' },
+          { name: 'irq_gpu_done', direction: 'OUTPUT', x: 0, y: 1010, side: 'L' },
+          { name: 'axi_npu_gpu_awaddr[31:0]', direction: 'INPUT', x: 0, y: 560, side: 'L' },
+          { name: 'axi_npu_gpu_wdata[127:0]', direction: 'INPUT', x: 0, y: 515, side: 'L' },
+          { name: 'axi_npu_gpu_rdata[127:0]', direction: 'OUTPUT', x: 0, y: 470, side: 'L' },
+          { name: 'axi_ddr0_awaddr[39:0]', direction: 'OUTPUT', x: 460, y: 0, side: 'B' },
+          { name: 'axi_ddr0_wdata[127:0]', direction: 'OUTPUT', x: 520, y: 0, side: 'B' },
+          { name: 'axi_ddr0_rdata[127:0]', direction: 'INPUT', x: 580, y: 0, side: 'B' },
+          { name: 'axi_ddr1_awaddr[39:0]', direction: 'OUTPUT', x: 860, y: 0, side: 'B' },
+          { name: 'axi_ddr1_wdata[127:0]', direction: 'OUTPUT', x: 920, y: 0, side: 'B' },
+          { name: 'axi_ddr1_rdata[127:0]', direction: 'INPUT', x: 980, y: 0, side: 'B' },
+          { name: 'dp_tx[0]', direction: 'OUTPUT', x: 1140, y: 840, side: 'R' },
+        ],
+        stats: { die_width_um: 1140, die_height_um: 1320, die_area_um2: 1382400, std_cell_area_um2: 718000, macro_area_um2: 335000, sram_count: 8, macro_count: 9 },
+      }
+      return bundle as T
+    }
+    const bundle: TopSubblockBundle = {
+      fp_version_id: fvid,
+      block_id: 'demo-blk-npu',
+      block_name: 'NPU_TILE',
+      fp_ver: 'NET_02/rev2/POST/cts',
+      step: 'cts',
+      design_name: 'NPU_TILE',
+      die_bbox: [0, 0, 920, 700],
+      die_polygon: [[0, 0], [920, 0], [920, 700], [0, 700]],
+      macros: [
+        { inst_name: 'u_wbuf/sram_0', master: 'SRAM_512x128', kind: 'sram', llx: 60, lly: 440, width: 190, height: 210, orient: 'N', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+        { inst_name: 'u_wbuf/sram_1', master: 'SRAM_512x128', kind: 'sram', llx: 280, lly: 440, width: 190, height: 210, orient: 'FN', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+        { inst_name: 'u_abuf/sram_0', master: 'SRAM_512x128', kind: 'sram', llx: 60, lly: 60, width: 190, height: 210, orient: 'N', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+        { inst_name: 'u_abuf/sram_1', master: 'SRAM_512x128', kind: 'sram', llx: 280, lly: 60, width: 190, height: 210, orient: 'FN', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+        { inst_name: 'u_obuf/sram_0', master: 'SRAM_256x64', kind: 'sram', llx: 700, lly: 440, width: 160, height: 200, orient: 'FN', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+        { inst_name: 'u_obuf/sram_1', master: 'SRAM_256x64', kind: 'sram', llx: 700, lly: 80, width: 160, height: 200, orient: 'FN', status: 'FIXED', halo_um: [6, 6, 6, 6] },
+      ],
+      pins: [
+        { name: 'ahb_cpu_npu_haddr[31:0]', direction: 'INPUT', x: 420, y: 700, side: 'T' },
+        { name: 'ahb_cpu_npu_hwdata[31:0]', direction: 'INPUT', x: 465, y: 700, side: 'T' },
+        { name: 'ahb_cpu_npu_hrdata[31:0]', direction: 'OUTPUT', x: 510, y: 700, side: 'T' },
+        { name: 'ahb_cpu_npu_hsel', direction: 'INPUT', x: 550, y: 700, side: 'T' },
+        { name: 'irq_npu_done', direction: 'OUTPUT', x: 600, y: 700, side: 'T' },
+        { name: 'axi_npu_gpu_awaddr[31:0]', direction: 'OUTPUT', x: 0, y: 470, side: 'L' },
+        { name: 'axi_npu_gpu_wdata[127:0]', direction: 'OUTPUT', x: 0, y: 420, side: 'L' },
+        { name: 'axi_npu_gpu_rdata[127:0]', direction: 'INPUT', x: 0, y: 370, side: 'L' },
+      ],
+      stats: { die_width_um: 920, die_height_um: 700, die_area_um2: 644000, std_cell_area_um2: 356000, macro_area_um2: 142000, sram_count: 6, macro_count: 6 },
+    }
+    return bundle as T
+  }
+
+  const topSaveMatch = /^\/projects\/([^/]+)\/top-plans$/.exec(path)
+  if (topSaveMatch && body) {
+    const pid = decodeURIComponent(topSaveMatch[1])
+    const list = demoState.topPlans[pid] || []
+    const existingId = typeof body.plan_id === 'string' && body.plan_id ? body.plan_id : null
+    const now = new Date().toISOString()
+    const saved: TopFloorplanPlan = {
+      ...(body as unknown as TopFloorplanPlan),
+      id: existingId || `demo-top-plan-${Date.now()}`,
+      entity_id: existingId || `demo-top-plan-ent-${Date.now()}`,
+      row_version: existingId ? ((list.find(x => x.id === existingId)?.row_version || 1) + 1) : 1,
+      created_by: 'Demo Engineer',
+      updated_at: now,
+    }
+    demoState.topPlans[pid] = [saved, ...list.filter(x => x.id !== saved.id)]
+    return saved as T
+  }
+
+  const topDelMatch = /^\/top-plans\/([^/]+)\/delete$/.exec(path)
+  if (topDelMatch && body) {
+    const planId = decodeURIComponent(topDelMatch[1])
+    for (const key of Object.keys(demoState.topPlans)) {
+      demoState.topPlans[key] = demoState.topPlans[key].filter(x => x.id !== planId)
+    }
+    return { id: planId, deleted: true } as T
   }
 
   return {} as T
