@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { BookOpen, FolderKanban, GitCompareArrows, Home, Layers3, LayoutGrid, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings2, ShieldCheck, X } from 'lucide-react'
+import { BookOpen, FolderKanban, GitCompareArrows, Home, Layers3, LayoutGrid, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings2, X } from 'lucide-react'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ColorModeControl } from '@/components/layout/ColorModeControl'
 import PersonalAiToken from '@/features/ai/PersonalAiToken'
@@ -35,9 +35,6 @@ const navigationGroups: { id: string; title: string; links: NavigationLink[] }[]
   ] },
   { id: 'floorplan', title: 'Floorplan', links: [
     { title: 'Floorplan 리뷰', path: '/?page=floorplan', page: 'floorplan', icon: LayoutGrid },
-  ] },
-  { id: 'account', title: '', links: [
-    { title: '내 계정 · 권한', path: '/?page=welcome', page: 'welcome', icon: ShieldCheck },
   ] },
 ]
 const links = navigationGroups.flatMap(group => group.links)
@@ -100,11 +97,13 @@ export default function AtlasShell({ children, demoToolbar }: { children: ReactN
         onBlur={hideRailTooltip}
         onClick={event => { if (event.target instanceof Element && event.target.closest('a') && !event.button && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) { event.preventDefault(); go('/') } }}
       ><WorkspaceBrand href={atlas.href('/')} /><button className="atlas-mobile" onClick={close} aria-label="메뉴 닫기"><X size={20} /></button></div>
-      <nav aria-label="업무 메뉴" onScroll={hideRailTooltip}>{navigationGroups.map(group => <section className="atlas-nav-group" key={group.id} aria-label={group.title ? `${group.title} 메뉴` : group.id === 'home' ? '공통 홈' : '계정 및 관리'}>
+      <nav aria-label="업무 메뉴" onScroll={hideRailTooltip}>{navigationGroups.map(group => <section className="atlas-nav-group" key={group.id} aria-label={group.title ? `${group.title} 메뉴` : '공통 홈'}>
         {group.title && <h2 className="atlas-nav-heading">{group.title}</h2>}
         {group.links.map(link => <a key={link.path} href={atlas.href(link.path)} aria-current={page === link.page ? 'page' : undefined} onMouseEnter={event => showRailTooltip(link.title, event.currentTarget)} onMouseLeave={hideRailTooltip} onFocus={event => showRailTooltip(link.title, event.currentTarget)} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go(link.path) }}><link.icon size={18} aria-hidden="true" /><span className="atlas-nav-label">{link.title}</span></a>)}
-        {group.id === 'account' && isAdmin && <a href={atlas.href('/?page=admin')} aria-current={page === 'admin' ? 'page' : undefined} onMouseEnter={event => showRailTooltip('서비스 · 권한 관리', event.currentTarget)} onMouseLeave={hideRailTooltip} onFocus={event => showRailTooltip('서비스 · 권한 관리', event.currentTarget)} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go('/?page=admin') }}><Settings2 size={18} aria-hidden="true" /><span className="atlas-nav-label">서비스 · 권한 관리</span></a>}
-      </section>)}</nav>
+      </section>)}
+      {isAdmin && <section className="atlas-nav-group" aria-label="관리 메뉴">
+        <a href={atlas.href('/?page=admin')} aria-current={page === 'admin' ? 'page' : undefined} onMouseEnter={event => showRailTooltip('서비스 · 권한 관리', event.currentTarget)} onMouseLeave={hideRailTooltip} onFocus={event => showRailTooltip('서비스 · 권한 관리', event.currentTarget)} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go('/?page=admin') }}><Settings2 size={18} aria-hidden="true" /><span className="atlas-nav-label">서비스 · 권한 관리</span></a>
+      </section>}</nav>
       <div className="atlas-profile">
         <span
           className="atlas-avatar"
@@ -128,7 +127,7 @@ export default function AtlasShell({ children, demoToolbar }: { children: ReactN
         {hoveredRailItem.label}
       </div>
     )}
-    <div className="atlas-body" inert={isMobile && mobile}><header className="atlas-header"><div><button className="atlas-mobile" ref={triggerRef} onClick={() => setMobile(true)} aria-label="메뉴 열기" aria-expanded={mobile} aria-controls="atlas-menu"><Menu size={21} /></button><button type="button" className="atlas-sidebar-toggle" onClick={toggleSidebar} aria-expanded={!isSidebarCollapsed} aria-controls="atlas-menu" aria-label={isSidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'} title={isSidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'}>{isSidebarCollapsed ? <PanelLeftOpen size={18} aria-hidden="true" /> : <PanelLeftClose size={18} aria-hidden="true" />}</button><span>Design Atlas</span><b>/</b><strong>{current?.title || '서비스 관리'}</strong></div><div>{auth.session.auth_method === 'sso' && <PersonalAiToken key={auth.session.user_id} />}<ColorModeControl /></div></header>
+    <div className="atlas-body" inert={isMobile && mobile}><header className="atlas-header"><div><button className="atlas-mobile" ref={triggerRef} onClick={() => setMobile(true)} aria-label="메뉴 열기" aria-expanded={mobile} aria-controls="atlas-menu"><Menu size={21} /></button><button type="button" className="atlas-sidebar-toggle" onClick={toggleSidebar} aria-expanded={!isSidebarCollapsed} aria-controls="atlas-menu" aria-label={isSidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'} title={isSidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'}>{isSidebarCollapsed ? <PanelLeftOpen size={18} aria-hidden="true" /> : <PanelLeftClose size={18} aria-hidden="true" />}</button><span>Design Atlas</span><b>/</b><strong>{current?.title || (page === 'admin' ? '서비스 · 권한 관리' : '홈 · 프로젝트')}</strong></div><div>{auth.session.auth_method === 'sso' && <PersonalAiToken key={auth.session.user_id} />}<ColorModeControl /></div></header>
       {demoToolbar}
       {(error || atlas.error) && <div className="atlas-message error" role="alert">{error || atlas.error}</div>}
       {atlas.scope.projectId && atlas.catalog && !atlas.project && <div className="atlas-message error" role="alert">이 프로젝트는 현재 카탈로그에 없거나 접근 권한이 없습니다. 다른 범위를 선택하세요.</div>}

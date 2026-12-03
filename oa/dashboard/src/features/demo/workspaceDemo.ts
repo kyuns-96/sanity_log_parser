@@ -65,7 +65,7 @@ export function makeWorkspaceDemo() {
   const catalog = makeWorkspaceDemoCatalog({ projects, blocks, user: () => user,
     reports: (block, version) => version.ecos.flatMap(eco => versionReports(block, version, eco)).map(state => reportView(state)) })
   const canWrite = (block: DemoBlock) => catalog.canAccess(block.project_id)
-  const canRead = canWrite
+  const canRead = (_block: DemoBlock) => true
   const session = (): WorkspaceSession => ({ user, csrf: 'memory-demo', expires_at: '2099-01-01T00:00:00Z', environment: 'MEMORY_DEMO' })
 
   function scopedBlock(id: string) {

@@ -13,17 +13,17 @@ export function useDashboardSidebarState() {
 }
 
 const returnKey = 'user_view'
-const userPages: Record<string, true> = { versions: true, workbench: true, welcome: true, review: true, 'area-power': true }
+const userPages: Record<string, true> = { home: true, versions: true, workbench: true, welcome: true, review: true, 'area-power': true, floorplan: true }
 
 export function userModeUrl(canRead: boolean, current = new URL(location.href)): string {
-  const fallback = appUrl(canRead ? '/?page=workbench' : '/?page=welcome')
+  const fallback = appUrl(canRead ? '/?page=workbench' : '/')
   const value = current.searchParams.get(returnKey)
   if (!value || !value.startsWith('/?') || /[\\\u0000-\u001f\u007f]/u.test(value)) return fallback
   try {
     const url = new URL(value, current.origin)
     if (url.origin !== current.origin || appPathname(url.pathname) !== '/' || !Object.hasOwn(userPages, url.searchParams.get('page') || 'review')
       || url.searchParams.has('demo') || url.searchParams.has('flow') || url.searchParams.has('dataset')) return fallback
-    if (!canRead && url.searchParams.get('page') !== 'welcome') return appUrl('/?page=welcome')
+    if (!canRead && url.searchParams.get('page') !== 'home' && url.searchParams.get('page') !== 'welcome') return appUrl('/')
     url.searchParams.delete(returnKey)
     return appUrl(url.pathname + url.search)
   } catch { return fallback }

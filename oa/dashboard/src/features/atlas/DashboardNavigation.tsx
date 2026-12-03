@@ -15,21 +15,23 @@ import VersionInventoryPage from './VersionInventoryPage'
 import FloorplanReviewPage from '@/features/floorplan/FloorplanReviewPage'
 import { AtlasRouteSurface } from './AtlasRouteSurface'
 
-type DashboardPage = 'home' | 'versions' | 'review' | 'welcome' | 'admin' | 'workbench' | 'area-power' | 'floorplan'
+type DashboardPage = 'home' | 'versions' | 'review' | 'admin' | 'workbench' | 'area-power' | 'floorplan'
 type Destination = { page: DashboardPage; href: string }
 type ScrollPositions = RefObject<Map<DashboardPage, { x: number; y: number }>>
 type NavigationState = { route: Destination; visited: DashboardPage[]; epoch: number; initialWorkspace?: WorkspaceSession }
-const pages: Record<DashboardPage, true> = { home: true, versions: true, review: true, welcome: true, admin: true, workbench: true, 'area-power': true, floorplan: true }
+const pages: Record<DashboardPage, true> = { home: true, versions: true, review: true, admin: true, workbench: true, 'area-power': true, floorplan: true }
 
 function destination(href: string, demo = false): Destination {
   const url = new URL(appUrl(href), location.origin)
-  const requested = url.searchParams.get('page') as DashboardPage
+  const rawRequested = url.searchParams.get('page')
+  const requested = (rawRequested === 'welcome' ? 'home' : rawRequested) as DashboardPage
   const page = Object.hasOwn(pages, requested) ? requested : 'home'
   if (url.origin !== location.origin || appPathname(url.pathname) !== '/'
     || ['flow', 'dataset'].some(key => url.searchParams.has(key))
     || !demo && url.searchParams.has('demo')
     || demo && url.searchParams.has('demo') && url.searchParams.get('demo') !== '1') throw new Error('이동할 화면을 확인해 주세요.')
   if (demo) url.searchParams.set('demo', '1')
+  if (rawRequested === 'welcome') url.searchParams.delete('page')
   if (page === 'area-power') url.searchParams.delete('view')
   return { page, href: url.pathname + url.search }
 }
@@ -94,7 +96,7 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
         try { session = await auth.refreshSession(controller.signal) }
         catch (cause) {
           if (!(cause instanceof DashboardRequestError) || cause.status !== 401 && cause.status !== 403) throw cause
-          next = destination('/?page=welcome', demo); discard = true; verified.current = null
+          next = destination('/', demo); discard = true; verified.current = null
         }
         if (session) {
           if (demo ? session.access_mode !== 'memory_demo' : session.auth_method !== auth.config?.mode) throw new Error('현재 로그인 방식을 다시 확인해 주세요.')
@@ -106,7 +108,7 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
           verified.current = signature
           if ((!ready && !local && !memory) || next.page === 'admin' && (!ready || session.is_admin !== true)
             || next.page === 'workbench' && !local && !memory && (!ready || session.can_read_business !== true)) {
-            next = destination('/?page=welcome', demo); discard = true
+            next = destination('/', demo); discard = true
           }
           if (current.current.page === 'admin' && session.is_admin !== true) discard = true
           if (ready && ['versions', 'review', 'workbench', 'area-power', 'floorplan'].includes(current.current.page) && session.can_read_business !== true) discard = true
@@ -126,7 +128,7 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
       current.current = next
       setError('')
       setState(previous => ({ route: next, visited: discard ? [next.page] : Array.from(new Set([...previous.visited, next.page])), epoch: previous.epoch + (discard ? 1 : 0), initialWorkspace: initialWorkspace ?? (discard ? undefined : previous.initialWorkspace) }))
-      document.title = `${demo ? '합성 데모 · ' : ''}${next.page === 'home' ? '홈 · 프로젝트' : next.page === 'versions' ? '버전 · 자료 현황' : next.page === 'area-power' ? '프로젝트 비교' : next.page === 'floorplan' ? 'Floorplan 리뷰' : next.page === 'admin' ? '서비스 · 권한 관리' : next.page === 'workbench' ? '로그 워크스페이스' : next.page === 'welcome' ? '내 계정 · 권한' : '수신 로그 대장'} | Design Atlas`
+      document.title = `${demo ? '합성 데모 · ' : ''}${next.page === 'home' ? '홈 · 프로젝트' : next.page === 'versions' ? '버전 · 자료 현황' : next.page === 'area-power' ? '프로젝트 비교' : next.page === 'floorplan' ? 'Floorplan 리뷰' : next.page === 'admin' ? '서비스 · 권한 관리' : next.page === 'workbench' ? '로그 워크스페이스' : '수신 로그 대장'} | Design Atlas`
     } catch (cause) {
       if (!controller.signal.aborted) throw cause
     } finally {
@@ -145,7 +147,8 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
   }, [demo])
 
   useEffect(() => {
-    if (new URL(location.href).searchParams.get('page') === 'area-power') {
+    const initialPage = new URL(location.href).searchParams.get('page')
+    if (initialPage === 'area-power' || initialPage === 'welcome') {
       const canonical = destination(location.href, demo)
       history.replaceState(null, '', canonical.href)
     }
@@ -163,7 +166,7 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
   return <DashboardAuthContext value={auth}><DashboardNavigationContext value={navigate}><DashboardSidebarContext value={sidebar}>
     <AtlasProvider demo={demo} routeSearch={new URL(state.route.href, location.origin).search} replaceRoute={replaceRoute}><AtlasShell demoToolbar={demoToolbar}>
       {state.visited.map(page => <Activity key={`${state.epoch}:${page}`} mode={state.route.page === page ? 'visible' : 'hidden'}>
-        <DashboardSurface page={page} positions={positions}>{page === 'home' ? <AtlasHome /> : page === 'versions' ? <VersionInventoryPage /> : page === 'workbench' ? auth.session?.auth_method === 'local_token' ? <main className="atlas-home"><h1>회사 SSO 전용 로그 워크스페이스</h1><p>현재는 실제 로컬 모드입니다. 회사 계정·권한이 필요한 검토 워크스페이스를 사용할 수 없습니다. 실제 수신 보고서는 수신 로그 대장에서 확인하세요.</p><button className="atlas-button" onClick={() => { const url = new URL(location.href); url.searchParams.set('page', 'review'); void navigate(url.pathname + url.search).catch(cause => setError(String(cause))) }}>수신 로그 대장 열기</button></main> : <Workspace routeSearch={workbenchSearch.current} initialSession={state.initialWorkspace} /> : page === 'area-power' ? <AreaPower /> : page === 'floorplan' ? <FloorplanReviewPage /> : demo && (page === 'welcome' || page === 'admin') ? demoAccount : <AtlasRouteSurface page={page} />}</DashboardSurface>
+        <DashboardSurface page={page} positions={positions}>{page === 'home' ? <AtlasHome /> : page === 'versions' ? <VersionInventoryPage /> : page === 'workbench' ? auth.session?.auth_method === 'local_token' ? <main className="atlas-home"><h1>회사 SSO 전용 로그 워크스페이스</h1><p>현재는 실제 로컬 모드입니다. 회사 계정·권한이 필요한 검토 워크스페이스를 사용할 수 없습니다. 실제 수신 보고서는 수신 로그 대장에서 확인하세요.</p><button className="atlas-button" onClick={() => { const url = new URL(location.href); url.searchParams.set('page', 'review'); void navigate(url.pathname + url.search).catch(cause => setError(String(cause))) }}>수신 로그 대장 열기</button></main> : <Workspace routeSearch={workbenchSearch.current} initialSession={state.initialWorkspace} /> : page === 'area-power' ? <AreaPower /> : page === 'floorplan' ? <FloorplanReviewPage /> : demo && page === 'admin' ? demoAccount : <AtlasRouteSurface page={page} />}</DashboardSurface>
       </Activity>)}
     </AtlasShell></AtlasProvider>
     {error && <p className="dashboard-navigation-error" role="alert">{error}<button type="button" onClick={() => setError('')}>닫기</button></p>}
