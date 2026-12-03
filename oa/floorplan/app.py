@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
 from math import isfinite
+import time
 from typing import Any, Literal
 from uuid import UUID
 
@@ -533,6 +534,7 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         ):
             require_mutation_request(request)
             try:
+                t0 = time.monotonic()
                 # Resolve authorization and OAAdvisor inside a short DB transaction,
                 # then release the DB connection/access_lock BEFORE outbound LLM HTTP I/O.
                 with authorization_scope(request, actor) as identity:
@@ -547,7 +549,9 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
                         connection_id=body.connection_id,
                         model_id=body.model_id,
                     )
-                return json_resp(plan_floorplan_command(advisor, body))
+                auth_ms = int(round((time.monotonic() - t0) * 1000))
+                result = plan_floorplan_command(advisor, body, auth_ms=auth_ms)
+                return json_resp(result)
             except ReviewError as exc:
                 raise review_error_to_domain(exc) from None
     else:
@@ -555,6 +559,7 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         def ai_plan_route_fallback(body: FloorplanAiPlanInput, ctx=Depends(context)):
             svc, identity = ctx
             try:
+                t0 = time.monotonic()
                 if body.project_id is not None:
                     with svc.db.connect() as conn:
                         proj = svc.db.record(conn, body.project_id, kind="project")
@@ -564,7 +569,8 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
                     connection_id=body.connection_id,
                     model_id=body.model_id,
                 )
-                return json_resp(plan_floorplan_command(advisor, body))
+                auth_ms = int(round((time.monotonic() - t0) * 1000))
+                return json_resp(plan_floorplan_command(advisor, body, auth_ms=auth_ms))
             except ReviewError as exc:
                 raise review_error_to_domain(exc) from None
 

@@ -27,8 +27,10 @@ import {
   Trash2,
   Undo2,
   X,
+  Zap,
 } from 'lucide-react'
 import { FloatingLegendPanel } from './FloatingLegendPanel'
+import { formatTelemetryBadge } from './TopAiCommandBar'
 import {
   describeActionShort,
   validatePlanEnvelope,
@@ -80,6 +82,10 @@ interface OaFloorplanPlanResponse {
     connection_label?: string | null
     prompt_version?: string | null
     usage?: Record<string, number>
+    timing_ms?: { auth_ms?: number; llm_ms?: number; total_ms?: number }
+    prompt_bytes?: number
+    reasoning_adjusted?: string | null
+    repaired?: boolean
   }
 }
 
@@ -93,6 +99,10 @@ export interface AiCommandLogEntry {
   source: AiEngineSource
   modelLabel?: string
   hopCount?: number
+  timingMs?: { auth_ms?: number; llm_ms?: number; total_ms?: number }
+  usage?: Record<string, number>
+  repaired?: boolean
+  reasoningAdjusted?: string | null
   envelope: FloorplanAiPlanEnvelope
   applied: ActionTraceItem[]
   skipped: ActionTraceItem[]
@@ -200,6 +210,7 @@ export function FloorplanAiCommandBar({
   const [engineSource, setEngineSource] = useState<AiEngineSource>('local')
   const [selectedConnectionId, setSelectedConnectionId] = useState<string>('')
   const [selectedModelId, setSelectedModelId] = useState<string>('')
+  const [localFirstFastPath, setLocalFirstFastPath] = useState(false)
 
   const promptHistoryRef = useRef<string[]>([])
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -352,6 +363,10 @@ export function FloorplanAiCommandBar({
       source: AiEngineSource
       modelLabel?: string
       hopCount?: number
+      timingMs?: { auth_ms?: number; llm_ms?: number; total_ms?: number }
+      usage?: Record<string, number>
+      repaired?: boolean
+      reasoningAdjusted?: string | null
       preExecutedQueries?: QueryResultEntry[]
     },
   ) => {
@@ -397,6 +412,10 @@ export function FloorplanAiCommandBar({
       source: opts.source,
       modelLabel: opts.modelLabel,
       hopCount: opts.hopCount,
+      timingMs: opts.timingMs,
+      usage: opts.usage,
+      repaired: opts.repaired,
+      reasoningAdjusted: opts.reasoningAdjusted,
       envelope,
       applied,
       skipped,
@@ -438,6 +457,11 @@ export function FloorplanAiCommandBar({
     const serializedQueryResults: Record<string, unknown>[] = []
     const history = buildConversationHistory()
     let modelLabel = selectedModelId || activeConnection?.model || 'OA AI'
+    let totalAuthMs = 0
+    let totalLlmMs = 0
+    let lastUsage: Record<string, number> | undefined
+    let anyRepaired = false
+    let reasoningAdjusted: string | null = null
 
     try {
       for (let hop = 0; hop < MAX_AI_HOPS; hop++) {
@@ -445,6 +469,7 @@ export function FloorplanAiCommandBar({
         const contextDigest = buildFloorplanContextDigest(host)
         const payload: Record<string, unknown> = {
           message: text,
+          workspace_mode: 'review',
           context_digest: contextDigest,
           conversation_history: history,
           query_results: serializedQueryResults,
@@ -463,6 +488,13 @@ export function FloorplanAiCommandBar({
         if (resp.model_meta?.model) {
           modelLabel = resp.model_meta.model
         }
+        if (resp.model_meta?.timing_ms) {
+          totalAuthMs += resp.model_meta.timing_ms.auth_ms ?? 0
+          totalLlmMs += resp.model_meta.timing_ms.llm_ms ?? 0
+        }
+        if (resp.model_meta?.usage) lastUsage = resp.model_meta.usage
+        if (resp.model_meta?.repaired) anyRepaired = true
+        if (resp.model_meta?.reasoning_adjusted) reasoningAdjusted = resp.model_meta.reasoning_adjusted
         const validated = validatePlanEnvelope(resp.plan)
         if (!validated.value) {
           throw new Error(`AI 응답 형식 오류: ${validated.errors.join('; ')}`)
@@ -488,6 +520,14 @@ export function FloorplanAiCommandBar({
           source: 'oa_ai',
           modelLabel,
           hopCount: hop + 1,
+          timingMs: {
+            auth_ms: totalAuthMs,
+            llm_ms: totalLlmMs,
+            total_ms: totalAuthMs + totalLlmMs,
+          },
+          usage: lastUsage,
+          repaired: anyRepaired,
+          reasoningAdjusted,
           preExecutedQueries: accumulatedQueries,
         })
         return
@@ -565,6 +605,30 @@ export function FloorplanAiCommandBar({
 
     const useLocal = Boolean(opts?.forceLocal) || engineSource === 'local' || !oaAiReady || isDeterministicLocalInput(text)
     if (!useLocal) {
+      if (localFirstFastPath) {
+        const fast = interpretLocalCommand(text, host, latestClarification)
+        if (
+          fast.isUndoRequest
+          || fast.envelope.mode === 'execute'
+          || fast.envelope.mode === 'query'
+          || fast.envelope.mode === 'unsupported'
+        ) {
+          setBusy(true)
+          try {
+            if (fast.isUndoRequest) {
+              handleUndoLatest()
+            } else {
+              await applyResolvedEnvelope(text, fast.envelope, {
+                source: 'local',
+                preExecutedQueries: fast.preExecutedQueries,
+              })
+            }
+          } finally {
+            setBusy(false)
+          }
+          return
+        }
+      }
       await runViaOaAi(text)
       return
     }
@@ -605,6 +669,7 @@ export function FloorplanAiCommandBar({
     hostRef,
     input,
     latestClarification,
+    localFirstFastPath,
     oaAiReady,
     onFocus,
     runViaOaAi,
@@ -889,6 +954,17 @@ export function FloorplanAiCommandBar({
                     ))}
                   </select>
                 )}
+                <button
+                  type="button"
+                  className={`fp-ai-mini-btn${localFirstFastPath ? ' is-active' : ''}`}
+                  disabled={busy}
+                  title="단순 뷰어 명령은 로컬에서 0ms 즉시 실행하고, 복합/애매한 요청만 OA AI로 보냅니다"
+                  aria-pressed={localFirstFastPath}
+                  onClick={() => setLocalFirstFastPath(v => !v)}
+                >
+                  <Zap size={11} aria-hidden="true" />
+                  <span>로컬 우선</span>
+                </button>
               </>
             )}
 
@@ -969,9 +1045,18 @@ export function FloorplanAiCommandBar({
                   <div className="fp-ai-entry-user">
                     <span className="fp-ai-entry-time">{entry.timestamp}</span>
                     <span className="fp-ai-entry-prompt">{entry.input}</span>
-                    <span className={`fp-ai-src-tag is-${entry.source}`}>
+                    <span
+                      className={`fp-ai-src-tag is-${entry.source}`}
+                      title={[
+                        entry.reasoningAdjusted ? `속도 최적화: ${entry.reasoningAdjusted}` : null,
+                        entry.repaired ? '저성능 모델 출력 JSON 자동 보정됨' : null,
+                      ].filter(Boolean).join(' · ') || undefined}
+                    >
                       {entry.source === 'oa_ai'
-                        ? `${entry.modelLabel || 'OA AI'}${entry.hopCount && entry.hopCount > 1 ? ` · ${entry.hopCount}hop` : ''}`
+                        ? (() => {
+                            const tel = formatTelemetryBadge(entry.timingMs, entry.usage)
+                            return `${entry.modelLabel || 'OA AI'}${entry.hopCount && entry.hopCount > 1 ? ` · ${entry.hopCount}hop` : ''}${tel ? ` · ${tel}` : ''}`
+                          })()
                         : '로컬'}
                     </span>
                   </div>

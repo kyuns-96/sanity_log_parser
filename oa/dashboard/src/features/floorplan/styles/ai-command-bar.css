@@ -95,6 +95,11 @@
   border-color: var(--accent);
   color: var(--ink);
 }
+.fp-ai-mini-btn.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--card));
+  color: var(--accent);
+}
 .fp-ai-mini-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;

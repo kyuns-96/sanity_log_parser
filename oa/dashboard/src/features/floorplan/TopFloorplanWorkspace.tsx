@@ -4,6 +4,8 @@ import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import { floorplanRequest, type FloorplanScene } from './floorplanApi'
 import { TopFloorplanCanvas } from './TopFloorplanCanvas'
 import { TopFloorplanInspector, type TopInspectorTab } from './TopFloorplanInspector'
+import { TopAiCommandBar } from './TopAiCommandBar'
+import type { TopCommandHost } from './topCommandEngine'
 import {
   autoMatchSubblockBuses,
   buildBlankTopPlan,
@@ -70,6 +72,27 @@ export function TopFloorplanWorkspace({
   const [focusTarget, setFocusTarget] = useState<{ x: number; y: number; seq: number } | null>(null)
 
   const initializedKeyRef = useRef('')
+  const workspaceRef = useRef<HTMLDivElement | null>(null)
+  const [workspaceSize, setWorkspaceSize] = useState({ w: 1280, h: 720 })
+  const topCommandHostRef = useRef<TopCommandHost | null>(null)
+
+  useEffect(() => {
+    const el = workspaceRef.current
+    if (!el) return
+    const update = () => {
+      const rect = el.getBoundingClientRect()
+      const w = Math.round(rect.width)
+      const h = Math.round(rect.height)
+      if (w > 0 && h > 0) {
+        setWorkspaceSize(prev => (prev.w === w && prev.h === h ? prev : { w, h }))
+      }
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const obs = new ResizeObserver(update)
+    obs.observe(el)
+    return () => obs.disconnect()
+  }, [plan !== null])
 
   const fetchSubblockBundle = useCallback(
     async (fpVersionId: string): Promise<TopSubblockBundle> => {
@@ -297,7 +320,7 @@ export function TopFloorplanWorkspace({
     onNotify?.(`포트명 자동 매칭 완료: 신규 ${fresh.length}개 버스 연결을 추가했습니다 (총 ${fresh.length + kept.length}개).`)
   }, [plan, bundlesByFpId, commitPlanChange, onNotify])
 
-  const handleSavePlan = useCallback(async () => {
+  const handleSavePlan = useCallback(async (override?: { title?: string; note?: string }) => {
     if (!plan) return
     setSavingPlan(true)
     try {
@@ -305,8 +328,8 @@ export function TopFloorplanWorkspace({
       const body = {
         plan_id: plan.id || null,
         base_fp_version_id: plan.base_fp_version_id || null,
-        title: plan.title.trim() || `${projectName || 'SOC_TOP'} TOP Plan`,
-        note: plan.note || '',
+        title: (override?.title ?? plan.title).trim() || `${projectName || 'SOC_TOP'} TOP Plan`,
+        note: override?.note ?? plan.note ?? '',
         die_width_um: plan.die_width_um,
         die_height_um: plan.die_height_um,
         die_polygon: plan.die_polygon || null,
@@ -427,6 +450,46 @@ export function TopFloorplanWorkspace({
     return out
   }, [plan, bundlesByFpId])
 
+  topCommandHostRef.current = {
+    getPlan: () => plan,
+    getCatalog: () => topCatalog,
+    getBundlesByFpId: () => bundlesByFpId,
+    getMacroLayoutsByInst: () => macroLayoutsByInst,
+    getResolvedBuses: () => resolvedBuses,
+    getUiState: () => ({
+      selectedInst,
+      selectedBusId,
+      protocolFilter,
+      focusConnectedOnly,
+      inspectorTab,
+      isDirty,
+      canUndo: historyPast.length > 0,
+      canRedo: historyFuture.length > 0,
+      canWrite,
+      hasBaseDef: Boolean(baseScene),
+      projectName,
+      areaProjectId,
+    }),
+    setSelectedInst,
+    setFocusPoint: (x, y) => setFocusTarget({ x, y, seq: Date.now() }),
+    setProtocolFilter,
+    setFocusConnectedOnly,
+    setInspectorTab,
+    commitPlanChange,
+    undo: handleUndo,
+    redo: handleRedo,
+    swapSubblockToRealDb: handleSwapSubblockToRealDb,
+    switchSubblockToBlackbox: handleSwitchSubblockToBlackbox,
+    autoMatchBuses: handleAutoMatchBuses,
+    savePlan: handleSavePlan,
+    deletePlan: handleDeletePlan,
+    selectSavedPlan: handleSelectSavedPlan,
+    createBlankPlan: handleCreateBlankPlan,
+    resetFromBaseDef: handleResetFromBaseDef,
+    notify: msg => onNotify?.(msg),
+    error: msg => onError?.(msg),
+  }
+
   if (catalogLoading && !plan) {
     return (
       <section className="fp-loading-state" role="status" aria-live="polite">
@@ -440,7 +503,7 @@ export function TopFloorplanWorkspace({
   if (!plan) return null
 
   return (
-    <div className="fp-top-workspace">
+    <div ref={workspaceRef} className="fp-top-workspace">
       <TopFloorplanCanvas
         plan={plan}
         bundlesByFpId={bundlesByFpId}
@@ -490,7 +553,7 @@ export function TopFloorplanWorkspace({
         onSwapSubblockToRealDb={handleSwapSubblockToRealDb}
         onSwitchSubblockToBlackbox={handleSwitchSubblockToBlackbox}
         onAutoMatchBuses={handleAutoMatchBuses}
-        onSavePlan={handleSavePlan}
+        onSavePlan={() => handleSavePlan()}
         onDeletePlan={handleDeletePlan}
         onSelectSavedPlan={handleSelectSavedPlan}
         onCreateBlankPlan={handleCreateBlankPlan}
@@ -501,6 +564,20 @@ export function TopFloorplanWorkspace({
         canWrite={canWrite}
         onFocusPoint={(x, y) => setFocusTarget({ x, y, seq: Date.now() })}
         onNotify={onNotify}
+      />
+      <TopAiCommandBar
+        hostRef={topCommandHostRef}
+        workspaceRef={workspaceRef}
+        workspaceSize={workspaceSize}
+        authRequest={authRequest}
+        demo={demo}
+        areaProjectId={areaProjectId}
+        canUndo={historyPast.length > 0}
+        canRedo={historyFuture.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        selectedInst={selectedInst}
+        subblockCount={plan.subblocks.length}
       />
     </div>
   )
