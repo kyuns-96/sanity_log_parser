@@ -1188,6 +1188,7 @@ export function SecondarySplitPane({
           onSelectedSetChange={setSelectedSet}
           colorBy={colorBy}
           onColorByChange={setColorBy}
+          userBounds={detail.review?.user_bounds || []}
           overrides={EMPTY_OVERRIDES}
           onOverridesChange={NOOP}
           datapaths={EMPTY_DATAPATHS}

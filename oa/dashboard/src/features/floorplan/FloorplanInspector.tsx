@@ -7,6 +7,7 @@ import { CtsAnalyzerDock, type CtsPanelTab } from './CtsAnalyzerDock'
 import {
   AHB_CHECKLIST_ITEM_ID,
   BIST_CHECKLIST_ITEM_ID,
+  CMU_CHECKLIST_ITEM_ID,
   DEF_TO_ICC2,
   DEFAULT_CTS_CHECKLIST_ITEMS,
   DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
@@ -27,6 +28,8 @@ import {
   type ReviewPin,
 } from './floorplanApi'
 import { DataChainStepWorkbench } from './DataChainStepWorkbench'
+import { CmuBoundWorkbench } from './CmuBoundWorkbench'
+import type { BoundContainmentSummary, BoundSourceTool, UserFloorplanBound } from './boundCommands'
 import type { ChecklistCopiedFrom } from './checklistReuse'
 import type { ModuleLayer } from './moduleContours'
 import type { CellPackStore, CellTreeNode } from './cellPack'
@@ -106,6 +109,21 @@ interface FloorplanInspectorProps {
   onAhbSramListChange?: (list: AhbSramEntry[]) => void
   highlightAhbOnCanvas?: boolean
   onHighlightAhbOnCanvasChange?: (on: boolean) => void
+  blockName?: string
+  userBounds?: UserFloorplanBound[]
+  onUserBoundsChange?: (next: UserFloorplanBound[]) => void
+  boundAnalyses?: Map<string, BoundContainmentSummary>
+  selectedUserBoundId?: string | null
+  onSelectUserBound?: (id: string | null) => void
+  onFocusUserBound?: (bound: UserFloorplanBound) => void
+  showUserBoundViolations?: boolean
+  onShowUserBoundViolationsChange?: (show: boolean) => void
+  boundDrawMode?: boolean
+  onBoundDrawModeChange?: (active: boolean) => void
+  boundPreferredTool?: BoundSourceTool
+  onBoundPreferredToolChange?: (tool: BoundSourceTool) => void
+  onEnsureBoundsLayerOn?: () => void
+  onHighlightBoundTargets?: (nodePaths: string[], boundName: string, color?: string) => void
   checklistViews?: Record<string, ChecklistViewConfig[]>
   activeChecklistView?: { itemId: string; viewId: string; itemNumber: number; itemTitle: string } | null
   onSelectChecklistView?: (
@@ -287,6 +305,21 @@ export function FloorplanInspector({
   onAhbSramListChange,
   highlightAhbOnCanvas = false,
   onHighlightAhbOnCanvasChange,
+  blockName,
+  userBounds = [],
+  onUserBoundsChange,
+  boundAnalyses,
+  selectedUserBoundId = null,
+  onSelectUserBound,
+  onFocusUserBound,
+  showUserBoundViolations = true,
+  onShowUserBoundViolationsChange,
+  boundDrawMode = false,
+  onBoundDrawModeChange,
+  boundPreferredTool = 'fusion_compiler',
+  onBoundPreferredToolChange,
+  onEnsureBoundsLayerOn,
+  onHighlightBoundTargets,
   checklistViews = {},
   activeChecklistView = null,
   onSelectChecklistView,
@@ -1715,6 +1748,7 @@ export function FloorplanInspector({
             const included = cur?.include_in_export !== false
             const isDataChainItem = item.id === 'chk_data_chain_mem'
             const isBistItem = item.id === BIST_CHECKLIST_ITEM_ID
+            const isCmuItem = item.id === CMU_CHECKLIST_ITEM_ID
             const isAhbItem = item.id === AHB_CHECKLIST_ITEM_ID
             const maxViewsForItem = isBistItem ? 1 : 6
             const rawItemViews = checklistViews[item.id] || []
@@ -1767,6 +1801,30 @@ export function FloorplanInspector({
                     onFocusModule={key => (onFocusModule ? onFocusModule(key) : onSelectModule(key))}
                     selectedInst={selectedInst}
                     selectedSet={selectedSet}
+                    canWrite={canWrite}
+                  />
+                )}
+
+                {/* Step 3 Dedicated Workbench: CMU Bound Command Input & Containment */}
+                {isCmuItem && onUserBoundsChange && (
+                  <CmuBoundWorkbench
+                    scene={scene}
+                    cellPackStore={cellPackStore}
+                    blockName={blockName}
+                    userBounds={userBounds}
+                    onUserBoundsChange={onUserBoundsChange}
+                    boundAnalyses={boundAnalyses || new Map()}
+                    selectedBoundId={selectedUserBoundId}
+                    onSelectBound={id => onSelectUserBound?.(id)}
+                    onFocusBound={b => onFocusUserBound?.(b)}
+                    showViolations={showUserBoundViolations}
+                    onShowViolationsChange={v => onShowUserBoundViolationsChange?.(v)}
+                    drawMode={boundDrawMode}
+                    onDrawModeChange={v => onBoundDrawModeChange?.(v)}
+                    preferredTool={boundPreferredTool}
+                    onPreferredToolChange={t => onBoundPreferredToolChange?.(t)}
+                    onEnsureBoundsLayerOn={onEnsureBoundsLayerOn}
+                    onHighlightBoundTargets={onHighlightBoundTargets}
                     canWrite={canWrite}
                   />
                 )}

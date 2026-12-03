@@ -146,6 +146,7 @@ def build_confluence_storage_xhtml(
     metrics_instances: list[dict[str, Any]] | None = None,
     checklist_attachments: dict[str, list[tuple[str, str]]] | None = None,
     ahb_sram_rows: list[dict[str, Any]] | None = None,
+    user_bound_rows: list[dict[str, Any]] | None = None,
     active_instances: list[dict[str, Any]] | None = None,
     memory_groups: list[dict[str, Any]] | None = None,
     cts_clocks_summary: list[dict[str, Any]] | None = None,
@@ -163,6 +164,7 @@ def build_confluence_storage_xhtml(
     included_checklist = [row for row in checklist_rows if row.get("include_in_export", True) is not False]
     chk_att_map = checklist_attachments or {}
     ahb_rows = list(ahb_sram_rows or [])
+    bound_rows = list(user_bound_rows or [])
     total_shots = len(attachment_specs) + sum(
         len(chk_att_map.get(str(row.get("item_id") or row.get("id") or "")) or [])
         for row in included_checklist
@@ -257,6 +259,60 @@ def build_confluence_storage_xhtml(
         tbl.append("</tbody></table>")
         return tbl
 
+    def _user_bounds_table_xhtml(rows: list[dict[str, Any]]) -> list[str]:
+        if not rows:
+            return []
+        tbl = [
+            f"<p><strong>CMU Floorplan Bound 설정 ({len(rows)}개)</strong></p>",
+            "<table><thead><tr><th>#</th><th>Bound 이름</th><th>Tool</th><th>유형</th><th>좌표 (µm)</th><th>대상 패턴</th><th>포함률 / 이탈</th></tr></thead><tbody>",
+        ]
+        cmd_lines: list[str] = []
+        for r_idx, br in enumerate(rows, start=1):
+            tool_raw = str(br.get("source_tool") or "fusion_compiler")
+            tool_lbl = "Fusion Compiler" if tool_raw == "fusion_compiler" else "Innovus"
+            btype = str(br.get("bound_type") or "fence").upper()
+            bbox = br.get("bbox")
+            if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+                coord_s = f"<code>({bbox[0]}, {bbox[1]}) ~ ({bbox[2]}, {bbox[3]})</code>"
+            else:
+                coord_s = "—"
+            pats = [str(x) for x in (br.get("member_patterns") or []) if str(x).strip()]
+            pat_s = ", ".join(f"<code>{escape(p)}</code>" for p in pats[:4]) + (f" 외 {len(pats) - 4}" if len(pats) > 4 else "") if pats else "—"
+            inside_pct = br.get("inside_pct")
+            out_cells = br.get("outside_cells")
+            out_macros = br.get("outside_macros") or []
+            if inside_pct is not None:
+                pct_val = float(inside_pct)
+                col = "#166534" if (pct_val >= 99.5 and not out_macros) else ("#b45309" if (pct_val >= 80 and not out_macros) else "#dc2626")
+                extra_parts: list[str] = []
+                if out_cells is not None and int(out_cells) > 0:
+                    extra_parts.append(f"이탈 ~{int(out_cells):,} cells")
+                if out_macros:
+                    extra_parts.append(f"Macro 이탈 {len(out_macros)}개")
+                extra_s = f" ({', '.join(extra_parts)})" if extra_parts else ""
+                contain_s = f'<span style="color:{col};font-weight:700;">{pct_val:.1f}% 포함</span>{escape(extra_s)}'
+            else:
+                contain_s = "—"
+            tbl.append(
+                f"<tr><td>{r_idx}</td>"
+                f"<td><code>{escape(str(br.get('name') or ''))}</code></td>"
+                f"<td>{escape(tool_lbl)}</td>"
+                f"<td><code>{escape(btype)}</code></td>"
+                f"<td>{coord_s}</td>"
+                f"<td>{pat_s}</td>"
+                f"<td>{contain_s}</td></tr>"
+            )
+            cmd_txt = str(br.get("command") or "").strip()
+            if cmd_txt:
+                cmd_lines.append(f"# [{tool_lbl}] {br.get('name')}\n{cmd_txt}")
+        tbl.append("</tbody></table>")
+        if cmd_lines:
+            tbl.append(
+                f'<pre class="fp-cmd-pre" style="margin:6px 0 12px;padding:9px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#0f172a;color:#e2e8f0;overflow:auto;font-size:11.5px;line-height:1.45;">'
+                f'<code style="background:transparent;color:inherit;padding:0;font-size:inherit;">{escape(chr(10).join(cmd_lines))}</code></pre>'
+            )
+        return tbl
+
     sec_no = 1
 
     # 1. User-added Floorplan View Screenshots (FRONT AND CENTER, immediately visible above the fold)
@@ -267,6 +323,7 @@ def build_confluence_storage_xhtml(
 
     # 2. Checklist Floorplan Screenshots (directly visual, no redundant text-only pre-table hiding images)
     ahb_rendered_in_item = False
+    bounds_rendered_in_item = False
     if included_checklist:
         out.append(f"<h2>{sec_no}. 체크리스트별 Floorplan 스크린샷</h2>")
         sec_no += 1
@@ -314,7 +371,12 @@ def build_confluence_storage_xhtml(
             verdict = str(row.get("verdict") or "PENDING")
             comment_txt = str(row.get("comment") or "").strip()
             item_atts = chk_att_map.get(item_id) or []
-            is_wide = (item_id == "chk_async_ahb_sram") or (len(item_atts) >= 2) or (not use_grid)
+            is_wide = (
+                (item_id == "chk_async_ahb_sram")
+                or (item_id == "chk_cmu_clock_skew" and bool(bound_rows))
+                or (len(item_atts) >= 2)
+                or (not use_grid)
+            )
 
             if not is_wide:
                 pending_grid_cards.append((idx, row))
@@ -324,6 +386,9 @@ def build_confluence_storage_xhtml(
             out.append(f"<h3>{idx}. {escape(str(row.get('title') or ''))} {_status_macro_xhtml(verdict)}</h3>")
             if comment_txt:
                 out.append(f"<p>{_multiline_html(comment_txt)}</p>")
+            if item_id == "chk_cmu_clock_skew" and bound_rows:
+                out.extend(_user_bounds_table_xhtml(bound_rows))
+                bounds_rendered_in_item = True
             if item_id == "chk_async_ahb_sram":
                 out.extend(_ahb_table_xhtml(ahb_rows))
                 ahb_rendered_in_item = True
@@ -332,6 +397,8 @@ def build_confluence_storage_xhtml(
 
         _flush_grid_cards()
 
+    if bound_rows and not bounds_rendered_in_item:
+        out.extend(_user_bounds_table_xhtml(bound_rows))
     if ahb_rows and not ahb_rendered_in_item:
         out.extend(_ahb_table_xhtml(ahb_rows))
 
@@ -635,6 +702,8 @@ table.fp-shot-grid td:empty {{ border:none; background:transparent; }}
 .fp-chk-comment {{ margin:0 0 6px; font-size:12.5px; color:#334155; }}
 .fp-shot-cap {{ margin:0 0 6px; font-size:12.5px; color:#1e293b; }}
 code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background:#f1f5f9; padding:1px 5px; border-radius:4px; font-size:12px; }}
+pre.fp-cmd-pre {{ margin:6px 0 12px; padding:9px 12px; border:1px solid #cbd5e1; border-radius:6px; background:#0f172a; color:#e2e8f0; overflow:auto; font-size:11.5px; line-height:1.45; }}
+pre.fp-cmd-pre code {{ background:transparent; color:inherit; padding:0; font-size:11.5px; }}
 .badge {{ display:inline-block; padding:2px 8px; border-radius:4px; font-weight:700; font-size:11px; white-space:nowrap; }}
 .info-box {{ margin:10px 0 14px; padding:10px 13px; border:1px solid #bfdbfe; border-left:4px solid #2563eb; border-radius:6px; background:#eff6ff; }}
 .info-box strong {{ display:block; margin-bottom:3px; color:#1e3a8a; font-size:13px; }}
