@@ -904,6 +904,13 @@ function tryAutoCarveLShapeOnEdge(
     const hi = isHorizPush ? pm.ly + pm.height : pm.lx + pm.width
     rawCuts.add(round1(Math.max(30, lo - 4)))
     rawCuts.add(round1(Math.min(parallelSpan - 30, hi + 4)))
+    if (pm.localPolygon.length > 4) {
+      for (const [pu, pv] of pm.localPolygon) {
+        const c = isHorizPush ? pv : pu
+        rawCuts.add(round1(Math.max(30, Math.min(parallelSpan - 30, c - 4))))
+        rawCuts.add(round1(Math.max(30, Math.min(parallelSpan - 30, c + 4))))
+      }
+    }
   }
 
   const cutCandidates = [...rawCuts]
