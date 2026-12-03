@@ -1,0 +1,312 @@
+import {
+  BIST_PALETTE,
+  orientedSize,
+  type BistGroupSummary,
+  type ColorBy,
+  type EffectiveMacroBox,
+  type MacroBox,
+  type ModuleRegionSummary,
+} from '../floorplanApi'
+import { moduleLayerFocusKey, type ModuleLayer } from '../moduleContours'
+import type { CellPackStore } from '../cellPack'
+import {
+  BIST_PILL_PREFIX,
+  type BistVisualGroup,
+  type CellLegendItem,
+} from './types'
+import {
+  matchControllerPath,
+  normalizeHierPath,
+  resolveControllerCellNodes,
+} from './helpers'
+
+export function computeBistVisualGroups(params: {
+  isCtsEnabled: boolean
+  colorBy: ColorBy
+  liveBist: BistGroupSummary[]
+  effectiveMacros: EffectiveMacroBox[]
+  bistColorMap: Map<string, string>
+  cellPackStore?: CellPackStore | null
+  moduleRegions: ModuleRegionSummary[]
+}): {
+  bistVisualGroups: BistVisualGroup[]
+  bistControllerMacroMap: Map<string, { bistGroup: string; color: string; controller: string }>
+} {
+  const { isCtsEnabled, colorBy, liveBist, effectiveMacros, bistColorMap, cellPackStore, moduleRegions } = params
+  const sandbox = { liveBist, effectiveMacros }
+  const scene = { module_regions: moduleRegions }
+    const ctrlMacroMap = new Map<string, { bistGroup: string; color: string; controller: string }>()
+    if (isCtsEnabled || colorBy !== 'bist' || !sandbox.liveBist.length) {
+      return {
+        bistVisualGroups: [] as Array<{
+          key: string
+          bist: (typeof sandbox.liveBist)[number]
+          color: string
+          ctrlPaths: string[]
+          ctrlNodeIds: number[]
+          ctrlCellCount: number
+          ctrlMacroCount: number
+          ctrlRegions: (typeof scene.module_regions)[number][]
+          areaUm2: number
+          anchor: { x: number; y: number; bbox: [number, number, number, number] } | null
+        }>,
+        bistControllerMacroMap: ctrlMacroMap,
+      }
+    }
+    const sep = cellPackStore?.index.hier_separator || '/'
+    const membersByGroup = new Map<string, MacroBox[]>()
+    for (const m of sandbox.effectiveMacros) {
+      if (!m.bist_group) continue
+      const arr = membersByGroup.get(m.bist_group) || []
+      arr.push(m)
+      membersByGroup.set(m.bist_group, arr)
+    }
+
+    const groups = sandbox.liveBist.map(b => {
+      const color = bistColorMap.get(b.bist_group) || BIST_PALETTE[0]
+      const memMacros = membersByGroup.get(b.bist_group) || []
+      const ctrlSet = new Set<string>()
+      const addCtrl = (raw?: string | null) => {
+        if (!raw) return
+        const norm = normalizeHierPath(raw, sep)
+        if (norm) ctrlSet.add(norm)
+      }
+      addCtrl(b.controller)
+      for (const m of memMacros) addCtrl(m.bist_controller)
+      const ctrlPaths = Array.from(ctrlSet)
+
+      let sumWX = 0
+      let sumWY = 0
+      let sumW = 0
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      let areaUm2 = 0
+
+      const addMacroExtent = (m: MacroBox) => {
+        const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+        const mArea = Math.max(1, ow * oh)
+        areaUm2 += mArea
+        sumWX += (m.llx + ow * 0.5) * mArea
+        sumWY += (m.lly + oh * 0.5) * mArea
+        sumW += mArea
+        if (m.llx < minX) minX = m.llx
+        if (m.lly < minY) minY = m.lly
+        if (m.llx + ow > maxX) maxX = m.llx + ow
+        if (m.lly + oh > maxY) maxY = m.lly + oh
+      }
+
+      for (const m of memMacros) addMacroExtent(m)
+
+      let ctrlMacroCount = 0
+      if (ctrlPaths.length > 0) {
+        for (const m of sandbox.effectiveMacros) {
+          if (m.bist_group) continue
+          if (ctrlMacroMap.has(m.inst_name)) continue
+          if (matchControllerPath(m.inst_name, ctrlPaths, sep)) {
+            ctrlMacroMap.set(m.inst_name, {
+              bistGroup: b.bist_group,
+              color,
+              controller: b.controller || ctrlPaths[0],
+            })
+            ctrlMacroCount += 1
+            addMacroExtent(m)
+          }
+        }
+      }
+
+      let ctrlNodeIds: number[] = []
+      let ctrlCellCount = 0
+      const ctrlRegions: (typeof scene.module_regions)[number][] = []
+
+      if (cellPackStore && ctrlPaths.length > 0) {
+        const resolved = resolveControllerCellNodes(cellPackStore, ctrlPaths)
+        ctrlNodeIds = resolved.nodeIds
+        ctrlCellCount = resolved.cellCount
+        areaUm2 += resolved.areaUm2
+        for (const mp of resolved.matchedPaths) {
+          const anc = cellPackStore.anchorForPath(mp)
+          if (!anc) continue
+          const entry = cellPackStore.treeByPath.get(mp)
+          const w = Math.max(1, entry?.subtreeAreaUm2 || entry?.subtreeCellCount || 1)
+          sumWX += anc.x * w
+          sumWY += anc.y * w
+          sumW += w
+          if (anc.bbox[0] < minX) minX = anc.bbox[0]
+          if (anc.bbox[1] < minY) minY = anc.bbox[1]
+          if (anc.bbox[2] > maxX) maxX = anc.bbox[2]
+          if (anc.bbox[3] > maxY) maxY = anc.bbox[3]
+        }
+      } else if (!cellPackStore && ctrlPaths.length > 0) {
+        for (const mr of scene.module_regions) {
+          if (!matchControllerPath(mr.hier_path, ctrlPaths, sep)) continue
+          ctrlRegions.push(mr)
+          ctrlCellCount += mr.cell_count
+          areaUm2 += mr.area_um2
+          const w = Math.max(1, mr.area_um2 || mr.cell_count || 1)
+          sumWX += mr.cx * w
+          sumWY += mr.cy * w
+          sumW += w
+          if (mr.p10_x < minX) minX = mr.p10_x
+          if (mr.p10_y < minY) minY = mr.p10_y
+          if (mr.p90_x > maxX) maxX = mr.p90_x
+          if (mr.p90_y > maxY) maxY = mr.p90_y
+        }
+      }
+
+      const anchor = sumW > 0 && Number.isFinite(minX)
+        ? {
+            x: sumWX / sumW,
+            y: sumWY / sumW,
+            bbox: [minX, minY, maxX, maxY] as [number, number, number, number],
+          }
+        : null
+
+      return {
+        key: `${BIST_PILL_PREFIX}${b.bist_group}`,
+        bist: b,
+        color,
+        ctrlPaths,
+        ctrlNodeIds,
+        ctrlCellCount,
+        ctrlMacroCount,
+        ctrlRegions,
+        areaUm2,
+        anchor,
+      }
+    })
+
+    return { bistVisualGroups: groups, bistControllerMacroMap: ctrlMacroMap }
+}
+
+export function computeCellLegendItems(params: {
+  cellPackStore?: CellPackStore | null
+  moduleLayers: ModuleLayer[]
+  effectiveMacros: EffectiveMacroBox[]
+  regionByPath: Map<string, ModuleRegionSummary>
+}): CellLegendItem[] {
+  const { cellPackStore, moduleLayers, effectiveMacros, regionByPath } = params
+  const sandbox = { effectiveMacros }
+    if (!moduleLayers.length) return []
+    const macroByInst = new Map(sandbox.effectiveMacros.map(m => [m.inst_name, m]))
+    type Acc = {
+      key: string
+      layer: ModuleLayer
+      groupName: string | null
+      memberPaths: string[]
+      cellCount: number
+      areaUm2: number
+      macroCount: number
+      sumWX: number
+      sumWY: number
+      sumW: number
+      minX: number
+      minY: number
+      maxX: number
+      maxY: number
+    }
+    const order: string[] = []
+    const byKey = new Map<string, Acc>()
+
+    for (const layer of moduleLayers) {
+      const key = moduleLayerFocusKey(layer)
+      let acc = byKey.get(key)
+      if (!acc) {
+        acc = {
+          key,
+          layer,
+          groupName: layer.groupId ? (layer.groupName || '그룹') : null,
+          memberPaths: [],
+          cellCount: 0,
+          areaUm2: 0,
+          macroCount: 0,
+          sumWX: 0,
+          sumWY: 0,
+          sumW: 0,
+          minX: Infinity,
+          minY: Infinity,
+          maxX: -Infinity,
+          maxY: -Infinity,
+        }
+        byKey.set(key, acc)
+        order.push(key)
+      }
+      acc.memberPaths.push(layer.path)
+      if (layer.groupId && layer.groupName) acc.groupName = layer.groupName
+
+      const mac = macroByInst.get(layer.path)
+      if (mac) {
+        const [ow, oh] = orientedSize(mac.width, mac.height, mac.orient)
+        const mArea = Math.max(1, ow * oh)
+        const cx = mac.llx + ow * 0.5
+        const cy = mac.lly + oh * 0.5
+        acc.macroCount += 1
+        acc.areaUm2 += mArea
+        acc.sumWX += cx * mArea
+        acc.sumWY += cy * mArea
+        acc.sumW += mArea
+        if (mac.llx < acc.minX) acc.minX = mac.llx
+        if (mac.lly < acc.minY) acc.minY = mac.lly
+        if (mac.llx + ow > acc.maxX) acc.maxX = mac.llx + ow
+        if (mac.lly + oh > acc.maxY) acc.maxY = mac.lly + oh
+        continue
+      }
+
+      if (cellPackStore) {
+        const entry = cellPackStore.treeByPath.get(layer.path)
+        const anc = cellPackStore.anchorForPath(layer.path)
+        if (entry) {
+          acc.cellCount += entry.subtreeCellCount
+          acc.areaUm2 += entry.subtreeAreaUm2
+        }
+        if (anc) {
+          const w = Math.max(1, entry?.subtreeAreaUm2 || entry?.subtreeCellCount || 1)
+          acc.sumWX += anc.x * w
+          acc.sumWY += anc.y * w
+          acc.sumW += w
+          if (anc.bbox[0] < acc.minX) acc.minX = anc.bbox[0]
+          if (anc.bbox[1] < acc.minY) acc.minY = anc.bbox[1]
+          if (anc.bbox[2] > acc.maxX) acc.maxX = anc.bbox[2]
+          if (anc.bbox[3] > acc.maxY) acc.maxY = anc.bbox[3]
+        }
+      } else {
+        const mr = regionByPath.get(layer.path)
+        if (mr) {
+          const w = Math.max(1, mr.area_um2 || mr.cell_count || 1)
+          acc.cellCount += mr.cell_count
+          acc.areaUm2 += mr.area_um2
+          acc.sumWX += mr.cx * w
+          acc.sumWY += mr.cy * w
+          acc.sumW += w
+          if (mr.p10_x < acc.minX) acc.minX = mr.p10_x
+          if (mr.p10_y < acc.minY) acc.minY = mr.p10_y
+          if (mr.p90_x > acc.maxX) acc.maxX = mr.p90_x
+          if (mr.p90_y > acc.maxY) acc.maxY = mr.p90_y
+        }
+      }
+    }
+
+    return order.flatMap(key => {
+      const acc = byKey.get(key)!
+      const hasAnchor = acc.sumW > 0 && Number.isFinite(acc.minX)
+      const anchor = hasAnchor
+        ? {
+            x: acc.sumWX / acc.sumW,
+            y: acc.sumWY / acc.sumW,
+            bbox: [acc.minX, acc.minY, acc.maxX, acc.maxY] as [number, number, number, number],
+          }
+        : null
+      if (!anchor && acc.cellCount === 0 && acc.macroCount === 0) return []
+      return [{
+        key: acc.key,
+        layer: acc.layer,
+        groupName: acc.groupName,
+        memberPaths: acc.memberPaths,
+        cellCount: acc.cellCount,
+        macroCount: acc.macroCount,
+        areaUm2: acc.areaUm2,
+        anchor,
+      }]
+    })
+}

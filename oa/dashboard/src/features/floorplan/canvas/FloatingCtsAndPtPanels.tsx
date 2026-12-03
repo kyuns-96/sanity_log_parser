@@ -1,0 +1,849 @@
+import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react'
+import {
+  ChevronDown,
+  ChevronRight,
+  ClipboardPaste,
+  Crosshair,
+  Eye,
+  EyeOff,
+  Route,
+  Scan,
+  Trash2,
+  X,
+} from 'lucide-react'
+import { FloatingLegendPanel } from '../FloatingLegendPanel'
+import type { ColorBy, ModuleRegionSummary } from '../floorplanApi'
+import type { ModuleContour, ModuleLayer, PreparedModuleRegion } from '../moduleContours'
+import type { CellPackStore } from '../cellPack'
+import {
+  CTS_DEPTH_PALETTE,
+  type CtsPackStore,
+  type CtsViewState,
+  clockColorHex,
+  depthColorHex,
+  metalColorHex,
+} from '../ctsPack'
+import {
+  PT_RESOLUTION_LABEL,
+  formatPtTime,
+  shortPtName,
+  type ResolvedPtTimingPath,
+} from '../ptTiming'
+import type { BistVisualGroup, CellLabelMode, CellLegendItem } from './types'
+import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
+import { formatArea, formatUm } from './helpers'
+
+export interface LegacyModuleShapeEntry {
+  layer: ModuleLayer
+  mr: ModuleRegionSummary
+  prepared: PreparedModuleRegion
+  contour: ModuleContour
+}
+
+export interface FloatingCtsAndPtPanelsProps {
+  stageSize: { w: number; h: number }
+  stageRef: RefObject<HTMLDivElement | null>
+  marqueeRef: RefObject<HTMLDivElement | null>
+  subbarHeight: number
+  isDarkTheme: boolean
+  hasCtsLegend: boolean
+  ctsActive: boolean
+  ctsPackStore?: CtsPackStore | null
+  ctsView?: CtsViewState | null
+  onCtsViewChange?: (next: CtsViewState) => void
+  ctsDefaultRight: number
+  ctsLegendZIndex: number
+  ctsLegendOpen: boolean
+  toggleCtsLegend: () => void
+  resolvedPtPaths: ResolvedPtTimingPath[]
+  visiblePtPaths: ResolvedPtTimingPath[]
+  ptResolvedCount: number
+  ptViolatedCount: number
+  ptDefaultRight: number
+  ptLegendZIndex: number
+  ptPanelOpen: boolean
+  togglePtPanel: () => void
+  setPtImportOpen: Dispatch<SetStateAction<boolean>>
+  ptShowWaypoints: boolean
+  setPtShowWaypoints: Dispatch<SetStateAction<boolean>>
+  fitPtPaths: (targets: ResolvedPtTimingPath[]) => void
+  clearAllPtPaths: () => void
+  selectedPtPathId: string
+  setSelectedPtPathId: Dispatch<SetStateAction<string>>
+  hiddenPtPathIds: Set<string>
+  expandedPtStagesId: string
+  setExpandedPtStagesId: Dispatch<SetStateAction<string>>
+  setHoveredPtOnCanvas: Dispatch<SetStateAction<boolean>>
+  setHoveredPtPathId: Dispatch<SetStateAction<string>>
+  togglePtPathVisibility: (id: string) => void
+  removePtPath: (id: string) => void
+  focusPtCoord: (xUm: number, yUm: number) => void
+  moduleLayers: ModuleLayer[]
+  onToggleModuleLayer: (path: string) => void
+  cellPackStore?: CellPackStore | null
+  cellLegendItems: CellLegendItem[]
+  moduleShapes: LegacyModuleShapeEntry[]
+  colorBy: ColorBy
+  bistVisualGroups: BistVisualGroup[]
+  baseRightEdge: number
+  modLegendZIndex: number
+  modLegendOpen: boolean
+  toggleModLegend: () => void
+  setModLegendRightSpan: Dispatch<SetStateAction<number>>
+  cellLabelMode: CellLabelMode
+  setCellLabelMode: Dispatch<SetStateAction<CellLabelMode>>
+  cellOpacity: number
+  setCellOpacity: Dispatch<SetStateAction<number>>
+  cellBlurStrength: number
+  setCellBlurStrength: Dispatch<SetStateAction<number>>
+  hasCustomFlowOffsets: boolean
+  resetAllFlowOffsets: () => void
+  cellLabelLayout: CellLabelLayoutResult
+  groupFlowOverlay: GroupFlowOverlayResult
+  selectedModule: string
+  hoveredModule: string
+  setHoveredModule: Dispatch<SetStateAction<string>>
+  onFocusModule: (path: string) => void
+  selectedBistGroup: string
+  hoveredBistGroup: string
+  setHoveredBistGroup: Dispatch<SetStateAction<string>>
+  onSelectBistGroup?: (group: string) => void
+  flowDragRef: MutableRefObject<{ kind: 'pill' | 'arc'; id: string } | null>
+  focusLegend: (panel: 'mod' | 'cts' | 'pt') => void
+  handleLegendInteracting: (active: boolean) => void
+}
+
+export function FloatingCtsAndPtPanels({
+  stageSize,
+  stageRef,
+  marqueeRef,
+  subbarHeight,
+  isDarkTheme,
+  hasCtsLegend,
+  ctsActive,
+  ctsPackStore,
+  ctsView,
+  onCtsViewChange,
+  ctsDefaultRight,
+  ctsLegendZIndex,
+  ctsLegendOpen,
+  toggleCtsLegend,
+  resolvedPtPaths,
+  visiblePtPaths,
+  ptResolvedCount,
+  ptViolatedCount,
+  ptDefaultRight,
+  ptLegendZIndex,
+  ptPanelOpen,
+  togglePtPanel,
+  setPtImportOpen,
+  ptShowWaypoints,
+  setPtShowWaypoints,
+  fitPtPaths,
+  clearAllPtPaths,
+  selectedPtPathId,
+  setSelectedPtPathId,
+  hiddenPtPathIds,
+  expandedPtStagesId,
+  setExpandedPtStagesId,
+  setHoveredPtOnCanvas,
+  setHoveredPtPathId,
+  togglePtPathVisibility,
+  removePtPath,
+  focusPtCoord,
+  moduleLayers,
+  onToggleModuleLayer,
+  cellPackStore,
+  cellLegendItems,
+  moduleShapes,
+  colorBy,
+  bistVisualGroups,
+  baseRightEdge,
+  modLegendZIndex,
+  modLegendOpen,
+  toggleModLegend,
+  setModLegendRightSpan,
+  cellLabelMode,
+  setCellLabelMode,
+  cellOpacity,
+  setCellOpacity,
+  cellBlurStrength,
+  setCellBlurStrength,
+  hasCustomFlowOffsets,
+  resetAllFlowOffsets,
+  cellLabelLayout,
+  groupFlowOverlay,
+  selectedModule,
+  hoveredModule,
+  setHoveredModule,
+  onFocusModule,
+  selectedBistGroup,
+  hoveredBistGroup,
+  setHoveredBistGroup,
+  onSelectBistGroup,
+  flowDragRef,
+  focusLegend,
+  handleLegendInteracting,
+}: FloatingCtsAndPtPanelsProps) {
+  return (
+    <>
+        {hasCtsLegend && ctsPackStore && ctsView && (
+          <FloatingLegendPanel
+            storageKey="design_atlas.fp.cts_legend.v1"
+            className="fp-cts-hud"
+            ariaLabel="CTS 컬러 범례"
+            title={
+              <strong>
+                CTS · {ctsView.colorBy === 'depth' ? 'Depth(Level)' : ctsView.colorBy === 'latency' ? 'Latency (ps)' : ctsView.colorBy === 'skew' ? 'Skew (ps)' : ctsView.colorBy === 'slew' ? 'Slew (ps)' : ctsView.colorBy === 'bound' ? 'Bound 소속·이탈' : 'Clock 도메인'}
+              </strong>
+            }
+            stageSize={stageSize}
+            stageRef={stageRef}
+            topInset={subbarHeight}
+            defaultTop={12}
+            defaultRight={ctsDefaultRight}
+            defaultMaxWidth={310}
+            defaultMaxHeightRatio={0.45}
+            minWidth={196}
+            minHeight={82}
+            zIndex={ctsLegendZIndex}
+            onFocus={() => focusLegend('cts')}
+            collapsed={!ctsLegendOpen}
+            onToggleCollapse={toggleCtsLegend}
+            hideLabel="CTS 범례 숨기기 (한 줄로 접기)"
+            hideTitle="숨기기 (한 줄로 접기)"
+            expandLabel="CTS 범례 다시 보기"
+            expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
+            onInteractingChange={handleLegendInteracting}
+          >
+            <div className="fp-cts-hud-hint">□ Sink 셀 클릭 → 상세</div>
+            {ctsView.colorBy === 'depth' ? (
+              <div className="fp-cts-swatches">
+                {Array.from({ length: Math.min(CTS_DEPTH_PALETTE.length, ctsPackStore.index.totals.max_depth + 1) }, (_, d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`fp-cts-sw-btn${ctsView.selectedDepth === d ? ' is-active' : ''}`}
+                    onClick={() => onCtsViewChange?.({ ...ctsView, selectedDepth: ctsView.selectedDepth === d ? null : d })}
+                  >
+                    <i style={{ background: depthColorHex(d, isDarkTheme) }} aria-hidden="true" />L{d}
+                  </button>
+                ))}
+              </div>
+            ) : ctsView.colorBy === 'bound' ? (
+              <div className="fp-cts-swatches">
+                <span><i style={{ background: isDarkTheme ? '#60a5fa' : '#2563eb' }} aria-hidden="true" />Bound 정상</span>
+                <span><i style={{ background: isDarkTheme ? '#f87171' : '#dc2626' }} aria-hidden="true" />Bound 이탈 ({ctsPackStore.index.totals.out_of_bound_sinks})</span>
+                <span><i style={{ background: '#94a3b8' }} aria-hidden="true" />미지정</span>
+              </div>
+            ) : ctsView.colorBy === 'clock' ? (
+              (() => {
+                const activeSet = ctsPackStore.resolveActiveClockIds(ctsView)
+                const pool = activeSet !== null
+                  ? ctsPackStore.index.clocks.filter(c => activeSet.has(c.id))
+                  : ctsPackStore.index.clocks
+                const visible = pool.slice(0, 8)
+                const hiddenCount = Math.max(0, pool.length - visible.length)
+                return (
+                  <div className="fp-cts-swatches">
+                    {visible.map(ck => (
+                      <span key={ck.id}><i style={{ background: clockColorHex(ck.id, isDarkTheme) }} aria-hidden="true" />{ck.name}</span>
+                    ))}
+                    {hiddenCount > 0 && <span className="fp-cts-hud-more">+ 외 {hiddenCount}개</span>}
+                  </div>
+                )
+              })()
+            ) : (
+              <div className="fp-cts-grad-wrap">
+                <div className={`fp-cts-grad-bar${ctsView.colorBy === 'skew' ? ' is-skew' : ''}`} />
+                <div className="fp-cts-grad-ticks">
+                  <span>{ctsView.colorBy === 'skew' ? 'Early (-)' : 'Min'}</span>
+                  <span>{ctsView.colorBy === 'skew' ? '0 ps' : 'Mid'}</span>
+                  <span>{ctsView.colorBy === 'skew' ? 'Late (+)' : 'Max'}</span>
+                </div>
+              </div>
+            )}
+            {(ctsView.showTrunkRoutes || ctsView.showLeafRoutes) && ctsView.routeColorBy === 'metal' && (
+              <div className="fp-cts-swatches is-metal">
+                {ctsPackStore.index.metal_layers.map((m, i) => (
+                  <span key={m}><i style={{ background: metalColorHex(m, i, isDarkTheme) }} aria-hidden="true" />{m}</span>
+                ))}
+              </div>
+            )}
+          </FloatingLegendPanel>
+        )}
+
+        {resolvedPtPaths.length > 0 && (
+          <FloatingLegendPanel
+            storageKey="design_atlas.fp.pt_timing.v1"
+            className="fp-pt-panel"
+            ariaLabel="PrimeTime Timing 경로 목록"
+            title={
+              <span className="fp-pt-panel-title">
+                <Route size={13} aria-hidden="true" />
+                PT Timing
+              </span>
+            }
+            count={`${visiblePtPaths.length}/${resolvedPtPaths.length}`}
+            stageSize={stageSize}
+            stageRef={stageRef}
+            topInset={subbarHeight}
+            defaultTop={12}
+            defaultRight={ptDefaultRight}
+            defaultMaxWidth={368}
+            defaultMaxHeightRatio={0.62}
+            minWidth={268}
+            minHeight={150}
+            zIndex={ptLegendZIndex}
+            onFocus={() => focusLegend('pt')}
+            collapsed={!ptPanelOpen}
+            onToggleCollapse={togglePtPanel}
+            hideLabel="PT Timing 패널 숨기기 (한 줄로 접기)"
+            hideTitle="숨기기 (한 줄로 접기 · 도면 경로는 유지됩니다)"
+            expandLabel="PT Timing 패널 다시 보기"
+            expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
+            onInteractingChange={handleLegendInteracting}
+          >
+            <div className="fp-pt-panel-controls">
+              <button
+                type="button"
+                className="fp-pt-ctrl-btn is-primary"
+                title="PrimeTime Timing Report를 붙여넣어 경로를 추가하거나 교체합니다"
+                onClick={() => setPtImportOpen(true)}
+              >
+                <ClipboardPaste size={12} aria-hidden="true" />리포트 붙여넣기
+              </button>
+              <div className="fp-label-seg" role="group" aria-label="경로 표시 방식">
+                <button
+                  type="button"
+                  className={!ptShowWaypoints ? 'is-on' : undefined}
+                  aria-pressed={!ptShowWaypoints}
+                  title="Startpoint → Endpoint 직선 경로만 깔끔하게 표시"
+                  onClick={() => setPtShowWaypoints(false)}
+                >
+                  Start–End
+                </button>
+                <button
+                  type="button"
+                  className={ptShowWaypoints ? 'is-on' : undefined}
+                  aria-pressed={ptShowWaypoints}
+                  title="리포트의 중간 경유 계층/매크로/좌표를 거쳐 연결"
+                  onClick={() => setPtShowWaypoints(true)}
+                >
+                  경유 포함
+                </button>
+              </div>
+              <button
+                type="button"
+                className="fp-pt-icon-btn"
+                disabled={visiblePtPaths.length === 0}
+                aria-label="표시 중인 모든 경로에 화면 맞춤"
+                title="표시 중인 모든 경로에 화면 맞춤"
+                onClick={() => fitPtPaths(visiblePtPaths)}
+              >
+                <Scan size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="fp-pt-icon-btn is-danger"
+                aria-label="모든 Timing 경로 지우기"
+                title="모든 Timing 경로 지우기"
+                onClick={clearAllPtPaths}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="fp-pt-panel-summary">
+              <span>도면 매칭 <b>{ptResolvedCount}/{resolvedPtPaths.length}</b></span>
+              {ptViolatedCount > 0 && <span className="is-viol">위반 <b>{ptViolatedCount}</b></span>}
+              {selectedPtPathId && (
+                <button
+                  type="button"
+                  className="fp-pt-clear-sel"
+                  onClick={() => setSelectedPtPathId('')}
+                >
+                  전체 보기
+                </button>
+              )}
+            </div>
+
+            <div className="fp-pt-path-list">
+              {resolvedPtPaths.map(rp => {
+                const isHidden = hiddenPtPathIds.has(rp.path.id)
+                const isSelected = selectedPtPathId === rp.path.id
+                const isExpanded = expandedPtStagesId === rp.path.id
+                const distUm = ptShowWaypoints && rp.waypoints.length > 2 ? rp.hopManhattanUm : rp.manhattanUm
+                const startHier = rp.start.hierPath
+                const endHier = rp.end.hierPath
+                const uniqueHiers = Array.from(new Set([startHier, endHier].filter((h): h is string => Boolean(h))))
+                const allHiersColored = uniqueHiers.length > 0 && uniqueHiers.every(h => moduleLayers.some(l => l.path === h))
+
+                return (
+                  <div
+                    key={rp.path.id}
+                    className={`fp-pt-card${isSelected ? ' is-selected' : ''}${isHidden ? ' is-hidden' : ''}${!rp.resolved ? ' is-unmatched' : ''}`}
+                    onMouseEnter={() => {
+                      if (rp.resolved && !isHidden) {
+                        setHoveredPtOnCanvas(false)
+                        setHoveredPtPathId(rp.path.id)
+                      }
+                    }}
+                    onMouseLeave={() => setHoveredPtPathId(prev => (prev === rp.path.id ? '' : prev))}
+                  >
+                    <div className="fp-pt-card-head">
+                      <button
+                        type="button"
+                        className="fp-pt-vis-btn"
+                        disabled={!rp.resolved}
+                        aria-label={isHidden ? `경로 #${rp.path.index + 1} 표시` : `경로 #${rp.path.index + 1} 숨기기`}
+                        title={!rp.resolved ? '좌표 미매칭 경로' : isHidden ? '도면에 표시' : '도면에서 숨기기'}
+                        onClick={() => togglePtPathVisibility(rp.path.id)}
+                      >
+                        {isHidden || !rp.resolved ? <EyeOff size={12} aria-hidden="true" /> : <Eye size={12} aria-hidden="true" />}
+                      </button>
+                      <button
+                        type="button"
+                        className="fp-pt-card-select"
+                        onClick={() => {
+                          if (!rp.resolved) return
+                          if (isHidden) togglePtPathVisibility(rp.path.id)
+                          setSelectedPtPathId(prev => (prev === rp.path.id ? '' : rp.path.id))
+                        }}
+                      >
+                        <i className="fp-pt-swatch" style={{ background: rp.color }} aria-hidden="true" />
+                        <strong className="fp-pt-card-num">#{rp.path.index + 1}</strong>
+                        <span className={`fp-pt-slack is-${rp.path.status.toLowerCase()}`}>
+                          {rp.path.slack !== null
+                            ? `${formatPtTime(rp.path.slack, rp.path.timeUnit, true)}${rp.path.status === 'VIOLATED' ? ' VIOL' : rp.path.status === 'MET' ? ' MET' : ''}`
+                            : rp.path.status !== 'UNKNOWN' ? rp.path.status : 'slack —'}
+                        </span>
+                        {rp.path.pathGroup && <span className="fp-pt-grp">{rp.path.pathGroup}</span>}
+                        {rp.path.pathType && <span className="fp-pt-type">{rp.path.pathType}</span>}
+                      </button>
+                      <div className="fp-pt-card-acts">
+                        {rp.resolved && (
+                          <button
+                            type="button"
+                            className="fp-pt-mini-btn"
+                            title="이 경로에 맞게 확대/이동"
+                            aria-label={`경로 #${rp.path.index + 1}로 이동`}
+                            onClick={() => {
+                              if (isHidden) togglePtPathVisibility(rp.path.id)
+                              setSelectedPtPathId(rp.path.id)
+                              fitPtPaths([rp])
+                            }}
+                          >
+                            <Crosshair size={12} aria-hidden="true" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="fp-pt-mini-btn"
+                          title="경로 삭제"
+                          aria-label={`경로 #${rp.path.index + 1} 삭제`}
+                          onClick={() => removePtPath(rp.path.id)}
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      className="fp-pt-endpoints"
+                      onClick={() => {
+                        if (!rp.resolved) return
+                        if (isHidden) togglePtPathVisibility(rp.path.id)
+                        setSelectedPtPathId(prev => (prev === rp.path.id ? '' : rp.path.id))
+                      }}
+                    >
+                      <div className="fp-pt-ep-row">
+                        <span className="fp-pt-tag is-s">S</span>
+                        <code title={rp.start.rawName}>{shortPtName(rp.start.rawName, 34)}</code>
+                        <em className={`fp-pt-res-chip is-${rp.start.kind}`} title={rp.start.matchedLabel || '매칭 실패'}>
+                          {PT_RESOLUTION_LABEL[rp.start.kind]}
+                        </em>
+                      </div>
+                      <div className="fp-pt-ep-row">
+                        <span className="fp-pt-tag is-e">E</span>
+                        <code title={rp.end.rawName}>{shortPtName(rp.end.rawName, 34)}</code>
+                        <em className={`fp-pt-res-chip is-${rp.end.kind}`} title={rp.end.matchedLabel || '매칭 실패'}>
+                          {PT_RESOLUTION_LABEL[rp.end.kind]}
+                        </em>
+                      </div>
+                    </div>
+
+                    <div className="fp-pt-card-foot">
+                      {distUm !== null ? (
+                        <span>
+                          거리 <b>{formatUm(distUm)} µm</b>
+                          {rp.sameLocation && ' (동일 계층)'}
+                        </span>
+                      ) : (
+                        <span className="is-warn">현재 블록에서 좌표를 찾지 못함</span>
+                      )}
+                      {rp.path.arrivalTime !== null && (
+                        <span>Arr <b>{formatPtTime(rp.path.arrivalTime, rp.path.timeUnit)}</b></span>
+                      )}
+                      {uniqueHiers.length > 0 && (
+                        <button
+                          type="button"
+                          className={`fp-pt-foot-btn${allHiersColored ? ' is-on' : ''}`}
+                          title={`Start/End 매칭 계층(${uniqueHiers.join(', ')})을 도면에 색칠합니다`}
+                          onClick={() => {
+                            for (const h of uniqueHiers) {
+                              const already = moduleLayers.some(l => l.path === h)
+                              if (allHiersColored ? already : !already) {
+                                onToggleModuleLayer(h)
+                              }
+                            }
+                          }}
+                        >
+                          계층 색칠
+                        </button>
+                      )}
+                      {rp.stages.length > 0 && (
+                        <button
+                          type="button"
+                          className={`fp-pt-foot-btn${isExpanded ? ' is-on' : ''}`}
+                          onClick={() => setExpandedPtStagesId(prev => (prev === rp.path.id ? '' : rp.path.id))}
+                        >
+                          {isExpanded ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+                          {rp.stages.length}단계
+                        </button>
+                      )}
+                    </div>
+
+                    {isExpanded && rp.stages.length > 0 && (
+                      <div className="fp-pt-stages">
+                        {rp.stages.map((rs, si) => {
+                          const hasCoord = rs.resolved.x !== null && rs.resolved.y !== null
+                          return (
+                            <button
+                              key={`${rp.path.id}-st-${si}`}
+                              type="button"
+                              className={`fp-pt-stage-row${hasCoord ? ' is-clickable' : ''}`}
+                              disabled={!hasCoord}
+                              title={`${rs.stage.point}${rs.stage.cellType ? ` (${rs.stage.cellType})` : ''}${hasCoord ? ` · (${formatUm(rs.resolved.x!)}, ${formatUm(rs.resolved.y!)}) µm — 클릭하여 이동` : ''}`}
+                              onClick={() => {
+                                if (rs.resolved.x !== null && rs.resolved.y !== null) {
+                                  focusPtCoord(rs.resolved.x, rs.resolved.y)
+                                }
+                              }}
+                            >
+                              <span className="fp-pt-stage-pt">{shortPtName(rs.stage.point, 26)}</span>
+                              <span className="fp-pt-stage-num">{rs.stage.incr !== null ? rs.stage.incr.toFixed(3) : '—'}</span>
+                              <span className="fp-pt-stage-num is-arr">
+                                {rs.stage.arrival !== null ? rs.stage.arrival.toFixed(3) : '—'}
+                                {rs.stage.edge ? ` ${rs.stage.edge}` : ''}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </FloatingLegendPanel>
+        )}
+
+        <div ref={marqueeRef} className="fp-marquee" aria-hidden="true" />
+
+        {(cellPackStore && cellLegendItems.length > 0 ? (
+            <FloatingLegendPanel
+              storageKey="design_atlas.fp.mod_legend.v1"
+              className="fp-mod-legend"
+              ariaLabel="표시 중인 Instance 위치"
+              title={<span>Instance</span>}
+              count={cellLegendItems.length}
+              stageSize={stageSize}
+              stageRef={stageRef}
+              topInset={subbarHeight}
+              defaultTop={12}
+              defaultRight={baseRightEdge}
+              defaultMaxWidth={320}
+              defaultMaxHeightRatio={0.45}
+              minWidth={220}
+              minHeight={116}
+              zIndex={modLegendZIndex}
+              onFocus={() => focusLegend('mod')}
+              collapsed={!modLegendOpen}
+              onToggleCollapse={toggleModLegend}
+              hideLabel="Instance 범례 숨기기 (한 줄로 접기)"
+              hideTitle="숨기기 (한 줄로 접기)"
+              expandLabel="Instance 범례 다시 보기"
+              expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
+              onInteractingChange={handleLegendInteracting}
+              onAnchoredRightSpanChange={setModLegendRightSpan}
+            >
+              <div className="fp-legend-label-row">
+                <span>라벨</span>
+                <div className="fp-label-seg" role="group" aria-label="도면 라벨 표시 모드">
+                  {([
+                    ['auto', '자동', '겹치지 않는 라벨을 실제 셀 중심에 표시 (드래그로 위치 미세 조정)'],
+                    ['number', '번호', '그룹을 컴팩트 원형 번호(①②③)로만 표시해 근접 화살표 시야 확보'],
+                    ['focus', '선택', '선택하거나 마우스를 올린 항목 라벨만 표시'],
+                    ['off', '끔', '도면 라벨 숨김'],
+                  ] as const).map(([mode, text, tip]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={cellLabelMode === mode ? 'is-on' : undefined}
+                      aria-pressed={cellLabelMode === mode}
+                      title={tip}
+                      onClick={() => setCellLabelMode(mode)}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="fp-legend-sliders">
+                <label className="fp-legend-slider" title="셀·매크로 하이라이트 투명도 조절">
+                  <span>투명도</span>
+                  <input
+                    type="range"
+                    min={20}
+                    max={100}
+                    step={5}
+                    value={Math.round(cellOpacity * 100)}
+                    onChange={e => setCellOpacity(Number(e.target.value) / 100)}
+                  />
+                  <b>{Math.round(cellOpacity * 100)}%</b>
+                </label>
+                <label className="fp-legend-slider" title="줌아웃 시 셀 연결 블러 강도 조절 (0% 끔 · 줌인 시 자동 0%)">
+                  <span>블러</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={200}
+                    step={10}
+                    value={Math.round(cellBlurStrength * 100)}
+                    onChange={e => setCellBlurStrength(Number(e.target.value) / 100)}
+                  />
+                  <b>{cellBlurStrength <= 0.01 ? '끔' : `${Math.round(cellBlurStrength * 100)}%`}</b>
+                </label>
+              </div>
+              {hasCustomFlowOffsets && (
+                <div className="fp-legend-reset-bar">
+                  <span>라벨·화살표 수동 조정됨</span>
+                  <button type="button" onClick={resetAllFlowOffsets}>위치 초기화</button>
+                </div>
+              )}
+              {cellLabelMode === 'auto' && cellLabelLayout.hiddenCount > 0 && (
+                <div className="fp-legend-cull-note">겹치는 라벨 {cellLabelLayout.hiddenCount}개 생략 · 줌인 또는 항목 hover 시 표시</div>
+              )}
+              <div className="fp-mod-legend-list">
+                {cellLegendItems.map(({ key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2 }) => {
+                  const isFocused = key === selectedModule
+                  const isHovered = key === hoveredModule
+                  const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(key) : undefined
+                  const titleName = groupName || layer.path
+                  const metaText = groupName
+                    ? `${memberPaths.length}개${cellCount > 0 ? ` · ${cellCount.toLocaleString()}` : ''}${macroCount > 0 ? ` · M${macroCount}` : ''}`
+                    : `${cellCount > 0 ? cellCount.toLocaleString() : `M${macroCount}`} · ${formatArea(areaUm2)}`
+                  const tip = groupName
+                    ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.join(', ')}) — 클릭: 단독 강조/해제`
+                    : `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)} (hover: 위치 강조 · 클릭: 단독 고정/해제)`
+                  return (
+                    <div
+                      key={key}
+                      data-pill-key={key}
+                      className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}`}
+                      onMouseEnter={() => {
+                        if (!flowDragRef.current) setHoveredModule(key)
+                      }}
+                      onMouseLeave={() => {
+                        if (!flowDragRef.current) setHoveredModule(prev => (prev === key ? '' : prev))
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="fp-mod-legend-name"
+                        title={tip}
+                        onClick={() => onFocusModule(isFocused && cellLegendItems.length > 1 ? '' : key)}
+                      >
+                        {grpOrder ? (
+                          <em className="fp-cell-pill-order" style={{ background: layer.color }}>{grpOrder}</em>
+                        ) : (
+                          <i style={{ background: layer.color }} aria-hidden="true" />
+                        )}
+                        <span>{titleName}</span>
+                        <small>{metaText}</small>
+                      </button>
+                      <button type="button" className="fp-mod-legend-x" aria-label={`${titleName} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(key)}><X size={12} /></button>
+                    </div>
+                  )
+                })}
+              </div>
+            </FloatingLegendPanel>
+        ) : !cellPackStore && moduleShapes.length > 0 ? (
+            <FloatingLegendPanel
+              storageKey="design_atlas.fp.mod_legend.v1"
+              className="fp-mod-legend"
+              ariaLabel="표시 중인 Instance 위치"
+              title={<span>Instance 위치</span>}
+              count={moduleShapes.length}
+              stageSize={stageSize}
+              stageRef={stageRef}
+              topInset={subbarHeight}
+              defaultTop={12}
+              defaultRight={baseRightEdge}
+              defaultMaxWidth={320}
+              defaultMaxHeightRatio={0.45}
+              minWidth={220}
+              minHeight={96}
+              zIndex={modLegendZIndex}
+              onFocus={() => focusLegend('mod')}
+              collapsed={!modLegendOpen}
+              onToggleCollapse={toggleModLegend}
+              hideLabel="Instance 범례 숨기기 (한 줄로 접기)"
+              hideTitle="숨기기 (한 줄로 접기)"
+              expandLabel="Instance 범례 다시 보기"
+              expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
+              onInteractingChange={handleLegendInteracting}
+              onAnchoredRightSpanChange={setModLegendRightSpan}
+            >
+              <div className="fp-mod-legend-list">
+                {moduleShapes.map(({ layer, mr, prepared, contour }) => {
+                  const peakPct = Math.round(prepared.peakOcc * 100)
+                  const ptNote = prepared.pointsUm
+                    ? (prepared.isExactPoints ? ` · 실제 셀 100% (${prepared.pointsUm.length / 2}점)` : ` · 균등 샘플 ${prepared.pointsUm.length / 2}점`)
+                    : ' · 구버전 32×32 추정'
+                  const tip = `${layer.path} — ${mr.cell_count.toLocaleString()} cells · 셀 면적 ${formatArea(mr.area_um2)}${contour.outerAreaUm2 > 0 ? ` · 윤곽 ${formatArea(contour.outerAreaUm2)}` : ''} · 최대 타일 점유 ${peakPct}%${ptNote}`
+                  return (
+                    <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}`}>
+                      <button type="button" className="fp-mod-legend-name" title={tip} onClick={() => onFocusModule(layer.path)}>
+                        <i style={{ background: layer.color }} aria-hidden="true" />
+                        <span>{layer.path}</span>
+                        <small>{mr.cell_count.toLocaleString()} · {formatArea(mr.area_um2)}</small>
+                      </button>
+                      <button type="button" className="fp-mod-legend-x" aria-label={`${layer.path} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(layer.path)}><X size={12} /></button>
+                    </div>
+                  )
+                })}
+              </div>
+            </FloatingLegendPanel>
+        ) : !ctsActive && colorBy === 'bist' && bistVisualGroups.length > 0 ? (
+            <FloatingLegendPanel
+              storageKey="design_atlas.fp.mod_legend.v1"
+              className="fp-mod-legend"
+              ariaLabel="표시 중인 BIST 그룹"
+              title={<span>BIST</span>}
+              count={bistVisualGroups.length}
+              stageSize={stageSize}
+              stageRef={stageRef}
+              topInset={subbarHeight}
+              defaultTop={12}
+              defaultRight={baseRightEdge}
+              defaultMaxWidth={320}
+              defaultMaxHeightRatio={0.45}
+              minWidth={220}
+              minHeight={116}
+              zIndex={modLegendZIndex}
+              onFocus={() => focusLegend('mod')}
+              collapsed={!modLegendOpen}
+              onToggleCollapse={toggleModLegend}
+              hideLabel="BIST 범례 숨기기 (한 줄로 접기)"
+              hideTitle="숨기기 (한 줄로 접기)"
+              expandLabel="BIST 범례 다시 보기"
+              expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
+              onInteractingChange={handleLegendInteracting}
+              onAnchoredRightSpanChange={setModLegendRightSpan}
+            >
+              <div className="fp-legend-label-row">
+                <span>라벨</span>
+                <div className="fp-label-seg" role="group" aria-label="BIST 라벨 표시 모드">
+                  {([
+                    ['auto', '자동', '모든 BIST 그룹 라벨을 중심에 표시 (드래그로 위치 미세 조정)'],
+                    ['focus', '선택', '선택하거나 마우스를 올린 BIST 그룹 라벨만 표시'],
+                    ['off', '끔', '도면 라벨 숨김'],
+                  ] as const).map(([mode, text, tip]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={(cellLabelMode === 'number' ? 'auto' : cellLabelMode) === mode ? 'is-on' : undefined}
+                      aria-pressed={(cellLabelMode === 'number' ? 'auto' : cellLabelMode) === mode}
+                      title={tip}
+                      onClick={() => setCellLabelMode(mode)}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {cellPackStore && bistVisualGroups.some(bg => bg.ctrlNodeIds.length > 0) && (
+                <div className="fp-legend-sliders">
+                  <label className="fp-legend-slider" title="BIST 메모리·컨트롤러 하이라이트 투명도 조절">
+                    <span>투명도</span>
+                    <input
+                      type="range"
+                      min={20}
+                      max={100}
+                      step={5}
+                      value={Math.round(cellOpacity * 100)}
+                      onChange={e => setCellOpacity(Number(e.target.value) / 100)}
+                    />
+                    <b>{Math.round(cellOpacity * 100)}%</b>
+                  </label>
+                  <label className="fp-legend-slider" title="줌아웃 시 컨트롤러 셀 연결 블러 강도 조절">
+                    <span>블러</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={200}
+                      step={10}
+                      value={Math.round(cellBlurStrength * 100)}
+                      onChange={e => setCellBlurStrength(Number(e.target.value) / 100)}
+                    />
+                    <b>{cellBlurStrength <= 0.01 ? '끔' : `${Math.round(cellBlurStrength * 100)}%`}</b>
+                  </label>
+                </div>
+              )}
+              {hasCustomFlowOffsets && (
+                <div className="fp-legend-reset-bar">
+                  <span>라벨 위치 수동 조정됨</span>
+                  <button type="button" onClick={resetAllFlowOffsets}>위치 초기화</button>
+                </div>
+              )}
+              <div className="fp-mod-legend-list">
+                {bistVisualGroups.map(bg => {
+                  const isFocused = bg.bist.bist_group === selectedBistGroup
+                  const isHovered = bg.bist.bist_group === hoveredBistGroup
+                  const ctrlNote = bg.ctrlCellCount > 0
+                    ? ` · ${bg.ctrlCellCount.toLocaleString()}c`
+                    : (bg.ctrlMacroCount > 0 ? ` · +Ctrl` : '')
+                  const tip = `${bg.bist.bist_group} · ${bg.bist.member_count}개 SRAM${bg.bist.controller ? ` · Ctrl: ${bg.bist.controller}${bg.ctrlCellCount > 0 ? ` (${bg.ctrlCellCount.toLocaleString()} cells)` : ''}` : ''} · 최대 이격 ${bg.bist.max_manhattan_span_um} µm (hover: 강조 · 클릭: 단독 고정/해제)`
+                  return (
+                    <div
+                      key={bg.key}
+                      data-pill-key={bg.key}
+                      className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}`}
+                      onMouseEnter={() => {
+                        if (!flowDragRef.current) setHoveredBistGroup(bg.bist.bist_group)
+                      }}
+                      onMouseLeave={() => {
+                        if (!flowDragRef.current) setHoveredBistGroup(prev => (prev === bg.bist.bist_group ? '' : prev))
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="fp-mod-legend-name"
+                        title={tip}
+                        onClick={() => onSelectBistGroup?.(isFocused ? '' : bg.bist.bist_group)}
+                      >
+                        <i style={{ background: bg.color }} aria-hidden="true" />
+                        <span>{bg.bist.bist_group}</span>
+                        <small>{bg.bist.member_count}M{ctrlNote}</small>
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            </FloatingLegendPanel>
+        ) : null)}
+    </>
+  )
+}

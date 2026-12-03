@@ -1,0 +1,755 @@
+import type { ModuleLayer } from '../moduleContours'
+import type { ColorBy } from '../floorplanApi'
+import type { CellPackStore } from '../cellPack'
+import type { CtsPackStore, CtsViewState } from '../ctsPack'
+import {
+  BIST_PILL_PREFIX,
+  type BistVisualGroup,
+  type CellLabelMode,
+  type CellLegendItem,
+} from './types'
+import {
+  clipRayToNodeBoundary,
+  computeShortLabels,
+  distPointToBox,
+} from './helpers'
+
+export interface ComputeCellLabelLayoutParams {
+  cellLegendItems: CellLegendItem[]
+  bistVisualGroups: BistVisualGroup[]
+  isCtsEnabled: boolean
+  colorBy: ColorBy
+  cellLabelMode: CellLabelMode
+  k: number
+  vbX: number
+  vbY: number
+  stageSize: { w: number; h: number }
+  cellPackStore?: CellPackStore | null
+  groupOrderByKey: Map<string, number>
+  groupPillOffsets: Record<string, [number, number]>
+  activeFocusModule: string
+  hoveredModule: string
+  selectedModule: string
+  activeFocusBist: string
+  hoveredBistGroup: string
+  selectedBistGroup: string
+}
+
+export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
+  const {
+    cellLegendItems,
+    bistVisualGroups,
+    isCtsEnabled,
+    colorBy,
+    cellLabelMode,
+    k,
+    vbX,
+    vbY,
+    stageSize,
+    cellPackStore,
+    groupOrderByKey,
+    groupPillOffsets,
+    activeFocusModule,
+    hoveredModule,
+    selectedModule,
+    activeFocusBist,
+    hoveredBistGroup,
+    selectedBistGroup,
+  } = params
+    const hasModules = cellLegendItems.length > 0
+    const hasBist = !isCtsEnabled && colorBy === 'bist' && bistVisualGroups.length > 0
+    if (cellLabelMode === 'off' || (!hasModules && !hasBist) || !(k > 0)) {
+      return { items: [], hiddenCount: 0 }
+    }
+    const invK = 1 / k
+    const W = stageSize.w
+    const H = stageSize.h
+    const pad = 8
+    const sep = cellPackStore?.index.hier_separator || '/'
+    const ungroupedPaths = cellLegendItems.filter(it => !it.groupName).map(it => it.layer.path)
+    const shortLabels = computeShortLabels(ungroupedPaths, sep)
+    const hasActiveFocus = cellLegendItems.length > 1 && cellLegendItems.some(it => it.key === activeFocusModule)
+    const hasBistFocus = Boolean(activeFocusBist)
+    const onlyFocus = cellLabelMode === 'focus'
+    const numMode = cellLabelMode === 'number'
+    const showGroupOrder = groupOrderByKey.size >= 2
+
+    type Candidate = {
+      kind: 'module' | 'bist'
+      key: string
+      layer: ModuleLayer
+      groupName: string | null
+      bistGroup: string | null
+      bistMemberCount: number
+      bistMaxSpanUm: number
+      bistController: string | null
+      bistCtrlMacroCount: number
+      isGroup: boolean
+      grpOrder: number | undefined
+      isNumOnly: boolean
+      hasManualOffset: boolean
+      memberPaths: string[]
+      label: string
+      cellCount: number
+      macroCount: number
+      areaUm2: number
+      selected: boolean
+      focused: boolean
+      hovered: boolean
+      dimmed: boolean
+      rawAx: number
+      rawAy: number
+      ax: number
+      ay: number
+      sbx0: number
+      sby0: number
+      sbx1: number
+      sby1: number
+      compact: boolean
+      pillW: number
+      pillH: number
+    }
+
+    const makeCandidate = (
+      entry: (typeof cellLegendItems)[number],
+      useFullPath: boolean,
+    ): Candidate | null => {
+      const { key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2, anchor } = entry
+      if (!anchor) return null
+      const isGroup = Boolean(layer.groupId || groupName)
+      const grpOrder = groupOrderByKey.get(key)
+      const manualOff = groupPillOffsets[key]
+      const rawAx = (anchor.x - vbX) * invK
+      const rawAy = (-anchor.y - vbY) * invK
+      const ax = manualOff ? (anchor.x + manualOff[0] - vbX) * invK : rawAx
+      const ay = manualOff ? (-(anchor.y + manualOff[1]) - vbY) * invK : rawAy
+      if (ax < -40 || ax > W + 40 || ay < -40 || ay > H + 40) return null
+      const [bx0, by0, bx1, by1] = anchor.bbox
+      const sbx0 = (bx0 - vbX) * invK
+      const sbx1 = (bx1 - vbX) * invK
+      const sby0 = (-by1 - vbY) * invK
+      const sby1 = (-by0 - vbY) * invK
+      const bwPx = Math.max(0, sbx1 - sbx0)
+      const bhPx = Math.max(0, sby1 - sby0)
+      const compact = bwPx < 36 && bhPx < 24
+      const label = groupName
+        ? groupName
+        : (useFullPath ? layer.path : (shortLabels.get(layer.path) || layer.path))
+      const isNumOnly = numMode && Boolean(grpOrder)
+      const pillH = isNumOnly ? 22 : 20
+      const maxW = useFullPath ? 260 : 176
+      const extraLeft = isGroup && showGroupOrder ? 30 : 22
+      const pillW = isNumOnly ? 22 : Math.min(maxW, Math.max(46, label.length * 6.8 + extraLeft))
+      return {
+        kind: 'module',
+        key,
+        layer,
+        groupName,
+        bistGroup: null,
+        bistMemberCount: 0,
+        bistMaxSpanUm: 0,
+        bistController: null,
+        bistCtrlMacroCount: 0,
+        isGroup,
+        grpOrder,
+        isNumOnly,
+        hasManualOffset: Boolean(manualOff),
+        memberPaths,
+        label,
+        cellCount,
+        macroCount,
+        areaUm2,
+        selected: key === selectedModule,
+        focused: key === activeFocusModule,
+        hovered: key === hoveredModule,
+        dimmed: (hasActiveFocus && key !== activeFocusModule) || hasBistFocus,
+        rawAx,
+        rawAy,
+        ax,
+        ay,
+        sbx0,
+        sby0,
+        sbx1,
+        sby1,
+        compact,
+        pillW,
+        pillH,
+      }
+    }
+
+    const makeBistCandidate = (bg: (typeof bistVisualGroups)[number]): Candidate | null => {
+      if (!bg.anchor) return null
+      const { key, bist, color, ctrlPaths, ctrlCellCount, ctrlMacroCount, areaUm2, anchor } = bg
+      const manualOff = groupPillOffsets[key]
+      const rawAx = (anchor.x - vbX) * invK
+      const rawAy = (-anchor.y - vbY) * invK
+      const ax = manualOff ? (anchor.x + manualOff[0] - vbX) * invK : rawAx
+      const ay = manualOff ? (-(anchor.y + manualOff[1]) - vbY) * invK : rawAy
+      if (ax < -40 || ax > W + 40 || ay < -40 || ay > H + 40) return null
+      const [bx0, by0, bx1, by1] = anchor.bbox
+      const sbx0 = (bx0 - vbX) * invK
+      const sbx1 = (bx1 - vbX) * invK
+      const sby0 = (-by1 - vbY) * invK
+      const sby1 = (-by0 - vbY) * invK
+      const bwPx = Math.max(0, sbx1 - sbx0)
+      const bhPx = Math.max(0, sby1 - sby0)
+      const compact = bwPx < 36 && bhPx < 24
+      const label = bist.bist_group
+      const isFocused = bist.bist_group === activeFocusBist
+      const pillH = 20
+      const maxW = isFocused ? 260 : 176
+      const pillW = Math.min(maxW, Math.max(46, label.length * 6.8 + 22))
+      return {
+        kind: 'bist',
+        key,
+        layer: { path: bist.bist_group, color, groupId: key, groupName: bist.bist_group },
+        groupName: bist.bist_group,
+        bistGroup: bist.bist_group,
+        bistMemberCount: bist.member_count,
+        bistMaxSpanUm: bist.max_manhattan_span_um,
+        bistController: bist.controller || ctrlPaths[0] || null,
+        bistCtrlMacroCount: ctrlMacroCount,
+        isGroup: true,
+        grpOrder: undefined,
+        isNumOnly: false,
+        hasManualOffset: Boolean(manualOff),
+        memberPaths: ctrlPaths,
+        label,
+        cellCount: ctrlCellCount,
+        macroCount: bist.member_count + ctrlMacroCount,
+        areaUm2,
+        selected: bist.bist_group === selectedBistGroup,
+        focused: isFocused,
+        hovered: bist.bist_group === hoveredBistGroup,
+        dimmed: Boolean(activeFocusBist && activeFocusBist !== bist.bist_group) || (hasActiveFocus && !activeFocusBist),
+        rawAx,
+        rawAy,
+        ax,
+        ay,
+        sbx0,
+        sby0,
+        sbx1,
+        sby1,
+        compact,
+        pillW,
+        pillH,
+      }
+    }
+
+    const candidates: Candidate[] = cellLegendItems.flatMap(entry => {
+      if (onlyFocus && entry.key !== activeFocusModule) return []
+      // In 'number' mode, keep non-group single instances hidden unless focused/hovered so the floorplan stays ultra-clean
+      if (numMode && !groupOrderByKey.has(entry.key) && entry.key !== activeFocusModule && entry.key !== hoveredModule) return []
+      const useFullPath = entry.key === selectedModule || (onlyFocus && entry.key === hoveredModule)
+      const cand = makeCandidate(entry, useFullPath)
+      return cand ? [cand] : []
+    })
+
+    if (hasBist) {
+      for (const bg of bistVisualGroups) {
+        if (onlyFocus && bg.bist.bist_group !== activeFocusBist) continue
+        const cand = makeBistCandidate(bg)
+        if (cand) candidates.push(cand)
+      }
+    }
+
+    // Stable priority: manually positioned first, then locked selection, then groups in Data Chain order, then area descending
+    candidates.sort((a, b) => {
+      if (a.hasManualOffset !== b.hasManualOffset) return a.hasManualOffset ? -1 : 1
+      if (a.selected !== b.selected) return a.selected ? -1 : 1
+      if (a.isGroup !== b.isGroup) return a.isGroup ? -1 : 1
+      if (a.grpOrder !== undefined && b.grpOrder !== undefined) return a.grpOrder - b.grpOrder
+      return (b.areaUm2 || b.cellCount) - (a.areaUm2 || a.cellCount)
+    })
+
+    const placedBoxes: { x0: number; y0: number; x1: number; y1: number }[] = []
+    const overlaps = (x0: number, y0: number, x1: number, y1: number) =>
+      placedBoxes.some(b => x0 < b.x1 && x1 > b.x0 && y0 < b.y1 && y1 > b.y0)
+
+    const items: Array<{
+      kind: 'module' | 'bist'
+      key: string
+      layer: ModuleLayer
+      groupName: string | null
+      bistGroup: string | null
+      bistMemberCount: number
+      bistMaxSpanUm: number
+      bistController: string | null
+      bistCtrlMacroCount: number
+      isNumOnly: boolean
+      hasManualOffset: boolean
+      memberPaths: string[]
+      label: string
+      cellCount: number
+      macroCount: number
+      areaUm2: number
+      focused: boolean
+      hovered: boolean
+      dimmed: boolean
+      rawAx: number
+      rawAy: number
+      ax: number
+      ay: number
+      px: number
+      py: number
+      pillW: number
+      pillH: number
+      compact: boolean
+    }> = []
+    const placedKeys = new Set<string>()
+    let hiddenCount = 0
+
+    const slotsFor = (
+      ax: number,
+      ay: number,
+      pillW: number,
+      pillH: number,
+      compact: boolean,
+      isGroup: boolean,
+    ): [number, number][] => {
+      const clampX = (x: number) => Math.max(pad, Math.min(W - pillW - pad, x))
+      const clampY = (y: number) => Math.max(pad, Math.min(H - pillH - pad, y))
+      if (compact && !isGroup) {
+        return [
+          [clampX(ax - pillW / 2), clampY(ay - pillH - 6)],
+          [clampX(ax - pillW / 2), clampY(ay + 6)],
+          [clampX(ax + 7), clampY(ay - pillH / 2)],
+          [clampX(ax - pillW - 7), clampY(ay - pillH / 2)],
+        ]
+      }
+      const list: [number, number][] = [
+        [clampX(ax - pillW / 2), clampY(ay - pillH / 2)],
+        [clampX(ax - pillW / 2), clampY(ay - pillH - 6)],
+        [clampX(ax - pillW / 2), clampY(ay + 6)],
+        [clampX(ax + pillW * 0.5 + 8), clampY(ay - pillH / 2)],
+        [clampX(ax - pillW * 1.5 - 8), clampY(ay - pillH / 2)],
+      ]
+      if (isGroup) {
+        list.push(
+          [clampX(ax - pillW / 2), clampY(ay - pillH * 2 - 12)],
+          [clampX(ax - pillW / 2), clampY(ay + pillH + 12)],
+          [clampX(ax + 12), clampY(ay - pillH - 8)],
+          [clampX(ax - pillW - 12), clampY(ay + 8)],
+        )
+      }
+      return list
+    }
+
+    let fallbackIdx = 0
+    for (const item of candidates) {
+      const { ax, ay, rawAx, rawAy, pillW, pillH, compact, isGroup, isNumOnly, hasManualOffset, selected, sbx0, sby0, sbx1, sby1 } = item
+      const clampX = (x: number) => Math.max(pad, Math.min(W - pillW - pad, x))
+      const clampY = (y: number) => Math.max(pad, Math.min(H - pillH - pad, y))
+
+      let chosen: [number, number] | null = null
+      if (hasManualOffset) {
+        // Respect exact user-dragged position without snapping away
+        chosen = [clampX(ax - pillW / 2), clampY(ay - pillH / 2)]
+      } else {
+        const slots = slotsFor(ax, ay, pillW, pillH, compact, isGroup)
+        for (let si = 0; si < slots.length; si++) {
+          const [cx, cy] = slots[si]
+          if (!compact && !isGroup && si > 0 && (cx + pillW < sbx0 || cx > sbx1 || cy + pillH < sby0 || cy > sby1)) {
+            continue
+          }
+          if (!overlaps(cx - 3, cy - 3, cx + pillW + 3, cy + pillH + 3)) {
+            chosen = [cx, cy]
+            break
+          }
+        }
+        if (!chosen) {
+          if (isGroup || selected || onlyFocus || numMode) {
+            // Keep colored groups visible even if many share an identical centroid
+            const shiftY = isGroup ? ((fallbackIdx++ % 4) + 1) * (pillH + 6) : 0
+            chosen = [clampX(ax - pillW / 2), clampY(ay - pillH / 2 - shiftY)]
+          } else {
+            hiddenCount += 1
+            continue
+          }
+        }
+      }
+
+      const [px, py] = chosen
+      placedBoxes.push({ x0: px - 3, y0: py - 3, x1: px + pillW + 3, y1: py + pillH + 3 })
+      placedKeys.add(item.key)
+      items.push({
+        kind: item.kind,
+        key: item.key,
+        layer: item.layer,
+        groupName: item.groupName,
+        bistGroup: item.bistGroup,
+        bistMemberCount: item.bistMemberCount,
+        bistMaxSpanUm: item.bistMaxSpanUm,
+        bistController: item.bistController,
+        bistCtrlMacroCount: item.bistCtrlMacroCount,
+        isNumOnly,
+        hasManualOffset,
+        memberPaths: item.memberPaths,
+        label: item.label,
+        cellCount: item.cellCount,
+        macroCount: item.macroCount,
+        areaUm2: item.areaUm2,
+        focused: item.focused,
+        hovered: item.hovered,
+        dimmed: item.dimmed,
+        rawAx,
+        rawAy,
+        ax,
+        ay,
+        px,
+        py,
+        pillW,
+        pillH,
+        compact,
+      })
+    }
+
+    // If a legend-hovered item was culled in crowded auto mode, reveal it on top at its real core
+    if (hoveredModule && !placedKeys.has(hoveredModule)) {
+      const entry = cellLegendItems.find(it => it.key === hoveredModule)
+      const hovCand = entry ? makeCandidate(entry, true) : null
+      if (hovCand) {
+        const [px, py] = slotsFor(hovCand.ax, hovCand.ay, hovCand.pillW, hovCand.pillH, hovCand.compact, hovCand.isGroup)[0]
+        items.push({
+          kind: 'module',
+          key: hovCand.key,
+          layer: hovCand.layer,
+          groupName: hovCand.groupName,
+          bistGroup: null,
+          bistMemberCount: 0,
+          bistMaxSpanUm: 0,
+          bistController: null,
+          bistCtrlMacroCount: 0,
+          isNumOnly: hovCand.isNumOnly,
+          hasManualOffset: hovCand.hasManualOffset,
+          memberPaths: hovCand.memberPaths,
+          label: hovCand.label,
+          cellCount: hovCand.cellCount,
+          macroCount: hovCand.macroCount,
+          areaUm2: hovCand.areaUm2,
+          focused: true,
+          hovered: true,
+          dimmed: false,
+          rawAx: hovCand.rawAx,
+          rawAy: hovCand.rawAy,
+          ax: hovCand.ax,
+          ay: hovCand.ay,
+          px,
+          py,
+          pillW: hovCand.pillW,
+          pillH: hovCand.pillH,
+          compact: hovCand.compact,
+        })
+      }
+    }
+
+    return { items, hiddenCount }
+}
+
+export type CellLabelLayoutResult = ReturnType<typeof computeCellLabelLayout>
+
+export interface ComputeGroupFlowOverlayParams {
+  cellLegendItems: CellLegendItem[]
+  groupOrderByKey: Map<string, number>
+  ctsPackStore?: CtsPackStore | null
+  ctsView?: CtsViewState | null
+  layersDatapaths: boolean
+  cellLabelLayout: CellLabelLayoutResult
+  groupPillOffsets: Record<string, [number, number]>
+  groupFlowArcOffsets: Record<string, [number, number]>
+  k: number
+  vbX: number
+  vbY: number
+  stageSize: { w: number; h: number }
+  activeFocusModule: string
+  hoveredModule: string
+  hoveredFlowSegId: string | null
+  draggingFlowId: string | null
+}
+
+export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
+  const {
+    cellLegendItems,
+    groupOrderByKey,
+    ctsPackStore,
+    ctsView,
+    layersDatapaths,
+    cellLabelLayout,
+    groupPillOffsets,
+    groupFlowArcOffsets,
+    k,
+    vbX,
+    vbY,
+    stageSize,
+    activeFocusModule,
+    hoveredModule,
+    hoveredFlowSegId,
+    draggingFlowId,
+  } = params
+  const layers = { datapaths: layersDatapaths }
+    const orderedGroups = cellLegendItems.filter(it => Boolean(it.layer.groupId || it.groupName) && Boolean(it.anchor))
+    const orderByKey = groupOrderByKey
+    const isCtsOn = Boolean(ctsPackStore && ctsView?.enabled)
+    type FlowNode = {
+      key: string
+      order: number
+      sx: number
+      sy: number
+      rawSx: number
+      rawSy: number
+      hasPill: boolean
+      hasManualOffset: boolean
+      shape: 'rect' | 'circle'
+      hw: number
+      hh: number
+      color: string
+      dimmed: boolean
+    }
+    type FlowSeg = {
+      id: string
+      fromKey: string
+      toKey: string
+      x1: number
+      y1: number
+      qx: number
+      qy: number
+      x2: number
+      y2: number
+      baseMx: number
+      baseMy: number
+      mx: number
+      my: number
+      angleDeg: number
+      color: string
+      dimmed: boolean
+      highlighted: boolean
+      isManual: boolean
+      ux: number
+      uy: number
+    }
+    if (isCtsOn || !layers.datapaths || orderedGroups.length < 2 || !(k > 0)) {
+      return { orderByKey, nodes: [] as FlowNode[], segments: [] as FlowSeg[] }
+    }
+    const invK = 1 / k
+    const W = Math.max(1, stageSize.w)
+    const H = Math.max(1, stageSize.h)
+    const hasFocus = Boolean(activeFocusModule && orderedGroups.some(g => g.key === activeFocusModule))
+    const placedByKey = new Map(cellLabelLayout.items.map(it => [it.key, it]))
+    const allPillBoxes = cellLabelLayout.items.map(it => ({
+      key: it.key,
+      x0: it.px,
+      y0: it.py,
+      x1: it.px + it.pillW,
+      y1: it.py + it.pillH,
+    }))
+
+    const nodes: FlowNode[] = orderedGroups.map((g, idx) => {
+      const rawSx = (g.anchor!.x - vbX) * invK
+      const rawSy = (-g.anchor!.y - vbY) * invK
+      const placed = placedByKey.get(g.key)
+      const manualOff = groupPillOffsets[g.key]
+      if (placed) {
+        return {
+          key: g.key,
+          order: idx + 1,
+          sx: placed.px + placed.pillW * 0.5,
+          sy: placed.py + placed.pillH * 0.5,
+          rawSx,
+          rawSy,
+          hasPill: true,
+          hasManualOffset: placed.hasManualOffset,
+          shape: placed.isNumOnly ? 'circle' : 'rect',
+          hw: placed.pillW * 0.5 + 4,
+          hh: placed.pillH * 0.5 + 4,
+          color: g.layer.color,
+          dimmed: hasFocus && g.key !== activeFocusModule,
+        }
+      }
+      const sx = manualOff ? (g.anchor!.x + manualOff[0] - vbX) * invK : rawSx
+      const sy = manualOff ? (-(g.anchor!.y + manualOff[1]) - vbY) * invK : rawSy
+      return {
+        key: g.key,
+        order: idx + 1,
+        sx,
+        sy,
+        rawSx,
+        rawSy,
+        hasPill: false,
+        hasManualOffset: Boolean(manualOff),
+        shape: 'circle',
+        hw: 7,
+        hh: 7,
+        color: g.layer.color,
+        dimmed: hasFocus && g.key !== activeFocusModule,
+      }
+    })
+
+    const minClearanceToBoxes = (px: number, py: number) => {
+      if (!allPillBoxes.length) return 999
+      let best = Infinity
+      for (const b of allPillBoxes) {
+        const d = distPointToBox(px, py, b)
+        if (d < best) best = d
+      }
+      return best
+    }
+
+    const segments: FlowSeg[] = []
+    for (let i = 0; i < nodes.length - 1; i++) {
+      const a = nodes[i]
+      const b = nodes[i + 1]
+      const segId = `${a.key}->${b.key}`
+      const dx = b.sx - a.sx
+      const dy = b.sy - a.sy
+      const dist = Math.hypot(dx, dy)
+      const baseMx = (a.sx + b.sx) * 0.5
+      const baseMy = (a.sy + b.sy) * 0.5
+      const segDimmed = hasFocus && a.key !== activeFocusModule && b.key !== activeFocusModule
+      const highlighted = Boolean(
+        draggingFlowId === segId ||
+        hoveredFlowSegId === segId ||
+        (hoveredModule && (a.key === hoveredModule || b.key === hoveredModule)),
+      )
+      const arcOff = groupFlowArcOffsets[segId]
+
+      // Identical-coordinate fallback (e.g., labels OFF + exact same centroid) -> crisp mini loop arc
+      if (dist < 4 && !arcOff) {
+        const sx1 = a.sx + 5
+        const sy1 = a.sy - 2
+        const sx2 = a.sx + 2
+        const sy2 = a.sy - 5
+        const qx = a.sx + 40
+        const qy = a.sy - 40
+        const mx = 0.25 * sx1 + 0.5 * qx + 0.25 * sx2
+        const my = 0.25 * sy1 + 0.5 * qy + 0.25 * sy2
+        segments.push({
+          id: segId,
+          fromKey: a.key,
+          toKey: b.key,
+          x1: sx1,
+          y1: sy1,
+          qx,
+          qy,
+          x2: sx2,
+          y2: sy2,
+          baseMx,
+          baseMy,
+          mx,
+          my,
+          angleDeg: 135,
+          color: a.color,
+          dimmed: segDimmed,
+          highlighted,
+          isManual: false,
+          ux: 0.707,
+          uy: -0.707,
+        })
+        continue
+      }
+
+      const ux = dist >= 1 ? dx / dist : 1
+      const uy = dist >= 1 ? dy / dist : 0
+      const nx = -uy
+      const ny = ux
+
+      let targetMx = baseMx
+      let targetMy = baseMy
+      if (arcOff) {
+        targetMx = baseMx + arcOff[0] * invK
+        targetMy = baseMy - arcOff[1] * invK
+      } else {
+        const [s0x, s0y] = clipRayToNodeBoundary(a.sx, a.sy, b.sx, b.sy, a.shape, a.hw, a.hh)
+        const [e0x, e0y] = clipRayToNodeBoundary(b.sx, b.sy, a.sx, a.sy, b.shape, b.hw, b.hh)
+        const edgeGap = Math.hypot(e0x - s0x, e0y - s0y)
+        const straightClear = minClearanceToBoxes(baseMx, baseMy)
+
+        // Check if straight segment passes through a third pill
+        let blockedByOther = false
+        for (const box of allPillBoxes) {
+          if (box.key === a.key || box.key === b.key) continue
+          for (const t of [0.3, 0.5, 0.7]) {
+            const px = a.sx + dx * t
+            const py = a.sy + dy * t
+            if (distPointToBox(px, py, box) < 10) {
+              blockedByOther = true
+              break
+            }
+          }
+          if (blockedByOther) break
+        }
+
+        // Check if an earlier segment runs near/antiparallel to this segment
+        const overlapsPrev = segments.find(prev => {
+          const midDist = Math.hypot(prev.baseMx - baseMx, prev.baseMy - baseMy)
+          const align = Math.abs(prev.ux * ux + prev.uy * uy)
+          return midDist < 48 && align > 0.8
+        })
+
+        if (straightClear < 18 || edgeGap < 44 || blockedByOther || overlapsPrev) {
+          const projA = Math.abs(nx) * a.hw + Math.abs(ny) * a.hh
+          const projB = Math.abs(nx) * b.hw + Math.abs(ny) * b.hh
+          const neededBow = Math.max(
+            28,
+            Math.max(projA, projB) + 18,
+            blockedByOther ? Math.min(72, Math.max(38, dist * 0.16)) : 0,
+          )
+          const bow = Math.min(115, neededBow)
+
+          const scoreSide = (sign: number) => {
+            const cx = baseMx + sign * nx * bow
+            const cy = baseMy + sign * ny * bow
+            let sc = Math.min(60, minClearanceToBoxes(cx, cy))
+            if (cx < 24 || cx > W - 24 || cy < 24 || cy > H - 24) sc -= 80
+            if (overlapsPrev) {
+              const prevSide = (overlapsPrev.mx - overlapsPrev.baseMx) * nx + (overlapsPrev.my - overlapsPrev.baseMy) * ny
+              if (prevSide * sign > 0) sc -= 60
+            }
+            // Gentle visual preference for arching upward (smaller screen Y)
+            if (sign * ny < -0.1) sc += 3
+            return sc
+          }
+          const bestSign = scoreSide(1) >= scoreSide(-1) ? 1 : -1
+          targetMx = baseMx + bestSign * nx * bow
+          targetMy = baseMy + bestSign * ny * bow
+        }
+      }
+
+      // Quadratic Bezier control point Q such that curve midpoint passes cleanly through (targetMx, targetMy)
+      const qx = 2 * targetMx - 0.5 * (a.sx + b.sx)
+      const qy = 2 * targetMy - 0.5 * (a.sy + b.sy)
+      const [sx1, sy1] = clipRayToNodeBoundary(a.sx, a.sy, qx, qy, a.shape, a.hw, a.hh)
+      const [sx2, sy2] = clipRayToNodeBoundary(b.sx, b.sy, qx, qy, b.shape, b.hw, b.hh)
+      const mx = 0.25 * sx1 + 0.5 * qx + 0.25 * sx2
+      const my = 0.25 * sy1 + 0.5 * qy + 0.25 * sy2
+      const tx = sx2 - sx1
+      const ty = sy2 - sy1
+      const angleDeg = (Math.atan2(Math.hypot(tx, ty) > 1 ? ty : dy, Math.hypot(tx, ty) > 1 ? tx : dx) * 180) / Math.PI
+
+      segments.push({
+        id: segId,
+        fromKey: a.key,
+        toKey: b.key,
+        x1: sx1,
+        y1: sy1,
+        qx,
+        qy,
+        x2: sx2,
+        y2: sy2,
+        baseMx,
+        baseMy,
+        mx,
+        my,
+        angleDeg,
+        color: a.color,
+        dimmed: segDimmed,
+        highlighted,
+        isManual: Boolean(arcOff),
+        ux,
+        uy,
+      })
+    }
+
+    return { orderByKey, nodes, segments }
+}
+
+export type GroupFlowOverlayResult = ReturnType<typeof computeGroupFlowOverlay>

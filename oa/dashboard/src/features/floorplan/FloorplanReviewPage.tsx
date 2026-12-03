@@ -166,212 +166,29 @@ import {
   type UserFloorplanBound,
 } from './boundCommands'
 import './floorplan.css'
-
-const EMPTY_SELECTED_SET = new Set<string>()
-const EMPTY_OVERRIDES_MAP = new Map<string, MacroOverride>()
-const NOOP = () => {}
-const NOOP_ASYNC = async () => {}
-
-const INSPECTOR_WIDTH_STORAGE_KEY = 'da-fp-inspector-width'
-const INSPECTOR_MIN_WIDTH = 340
-const INSPECTOR_MAX_WIDTH = 1200
-const INSPECTOR_MIN_CANVAS_WIDTH = 440
-const INSPECTOR_RESIZER_TRACK_WIDTH = 14
-
-type InspectorResizeDrag = {
-  id: number
-  startX: number
-  startWidth: number
-  previousCustomWidth: number | null
-  nextWidth: number
-  target: HTMLDivElement
-}
-
-function readStoredInspectorWidth(): number | null {
-  try {
-    const raw = localStorage.getItem(INSPECTOR_WIDTH_STORAGE_KEY)
-    if (raw === null || raw.trim() === '') return null
-    const parsed = Number(raw)
-    if (!Number.isFinite(parsed)) return null
-    return Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(INSPECTOR_MAX_WIDTH, parsed)))
-  } catch {
-    return null
-  }
-}
-
-function writeStoredInspectorWidth(width: number | null) {
-  try {
-    if (width === null) localStorage.removeItem(INSPECTOR_WIDTH_STORAGE_KEY)
-    else localStorage.setItem(INSPECTOR_WIDTH_STORAGE_KEY, String(Math.round(width)))
-  } catch {
-    // Storage can be disabled.
-  }
-}
-
-interface ViewerTabRecord {
-  id: string
-  kind: 'window' | 'checklist' | 'custom'
-  title: string
-  checklistItemId?: string
-  checklistViewId?: string
-  customViewId?: string
-  viewState?: ChecklistViewConfig
-  inspectorTab: InspectorTab
-  ctsPanelTab: CtsPanelTab
-}
-
-function createInitialWindowTab(inspectorTab: InspectorTab = 'layout'): ViewerTabRecord {
-  return {
-    id: 'win-1',
-    kind: 'window',
-    title: 'Window 1',
-    inspectorTab: inspectorTab === 'review' ? 'layout' : inspectorTab,
-    ctsPanelTab: 'overview',
-  }
-}
-
-function normalizeChecklistViewsMap(
-  views: Record<string, ChecklistViewConfig[]> | undefined,
-): Record<string, ChecklistViewConfig[]> {
-  if (!views) return {}
-  const bist = views[BIST_CHECKLIST_ITEM_ID]
-  if (bist && bist.length > 1) {
-    return { ...views, [BIST_CHECKLIST_ITEM_ID]: bist.slice(0, 1) }
-  }
-  return views
-}
-
-function allocateNextWindowTitle(tabs: ViewerTabRecord[]): string {
-  const used = new Set<number>()
-  for (const t of tabs) {
-    if (t.kind !== 'window') continue
-    const m = /^Window\s+(\d+)$/i.exec(t.title.trim())
-    if (m) used.add(Number(m[1]))
-  }
-  let n = 1
-  while (used.has(n)) n += 1
-  return `Window ${n}`
-}
-
-interface OffscreenCaptureJob {
-  stageSize: { w: number; h: number }
-  rulers: RulerItem[]
-  colorBy: ColorBy
-  highlightAhbOnCanvas: boolean
-  moduleLayers: ModuleLayer[]
-  selectedModule: string
-  selectedInst: string
-  selectedBistGroup: string
-  ctsView: CtsViewState
-  viewState: CanvasViewState
-}
-
-interface OffscreenCaptureHostHandle {
-  setJob: (job: OffscreenCaptureJob | null) => void
-  getCanvasHandle: () => CanvasHandle | null
-}
-
-function OffscreenFloorplanCaptureHost({
-  hostRef,
-  scene,
-  compareScene,
-  metrics,
-  cellPackStore,
-  ctsPackStore,
-  routingPackStore,
-  targetLvtPct,
-  vtSplitLlp,
-  ahbSramList,
-  userBounds,
-  boundAnalyses,
-  showUserBoundViolations,
-  overrides,
-  datapaths,
-  reviewPins,
-}: {
-  hostRef: MutableRefObject<OffscreenCaptureHostHandle | null>
-  scene: FloorplanScene
-  compareScene: FloorplanScene | null
-  metrics: FloorplanMetricsData | null
-  cellPackStore: CellPackStore | null
-  ctsPackStore: CtsPackStore | null
-  routingPackStore: RoutingPackStore | null
-  targetLvtPct: number | null
-  vtSplitLlp: boolean
-  ahbSramList: AhbSramEntry[]
-  userBounds: UserFloorplanBound[]
-  boundAnalyses: Map<string, BoundContainmentSummary>
-  showUserBoundViolations: boolean
-  overrides: Map<string, MacroOverride>
-  datapaths: DatapathFlow[]
-  reviewPins: ReviewPin[]
-}) {
-  const [job, setJob] = useState<OffscreenCaptureJob | null>(null)
-  const canvasRef = useRef<CanvasHandle | null>(null)
-
-  useEffect(() => {
-    hostRef.current = {
-      setJob,
-      getCanvasHandle: () => canvasRef.current,
-    }
-    return () => {
-      hostRef.current = null
-    }
-  }, [hostRef])
-
-  const ahbHighlightInsts = useMemo(
-    () => (job?.highlightAhbOnCanvas ? new Set(ahbSramList.map(e => e.inst_name).filter(Boolean)) : undefined),
-    [job?.highlightAhbOnCanvas, ahbSramList],
-  )
-
-  if (!job) return null
-
-  return (
-    <div className="fp-offscreen-capture-host" aria-hidden="true">
-      <FloorplanCanvas
-        scene={scene}
-        compareScene={compareScene}
-        metrics={metrics}
-        cellPackStore={cellPackStore}
-        ctsPackStore={ctsPackStore}
-        routingPackStore={routingPackStore}
-        targetLvtPct={targetLvtPct}
-        vtSplitLlp={vtSplitLlp}
-        ctsView={job.ctsView}
-        canvasHandleRef={canvasRef}
-        captureStageSize={job.stageSize}
-        captureViewState={job.viewState}
-        initialRulers={job.rulers}
-        tool="inspect"
-        onToolChange={NOOP}
-        selectedInst={job.selectedInst}
-        onSelectInst={NOOP}
-        selectedModule={job.selectedModule}
-        moduleLayers={job.moduleLayers}
-        onToggleModuleLayer={NOOP}
-        onFocusModule={NOOP}
-        selectedBistGroup={job.selectedBistGroup}
-        selectedSet={EMPTY_SELECTED_SET}
-        onSelectedSetChange={NOOP}
-        colorBy={job.colorBy}
-        onColorByChange={NOOP}
-        ahbHighlightInsts={ahbHighlightInsts}
-        userBounds={userBounds}
-        boundAnalyses={boundAnalyses}
-        showUserBoundViolations={showUserBoundViolations}
-        overrides={overrides}
-        onOverridesChange={NOOP}
-        datapaths={datapaths}
-        reviewPins={reviewPins}
-        onAddPinAt={NOOP}
-        canWrite={false}
-        onlyChangedTcl={false}
-        onOnlyChangedTclChange={NOOP}
-        onSaveProposal={NOOP_ASYNC}
-      />
-    </div>
-  )
-}
+import {
+  EMPTY_OVERRIDES_MAP,
+  EMPTY_SELECTED_SET,
+  INSPECTOR_MIN_WIDTH,
+  NOOP,
+  NOOP_ASYNC,
+  allocateNextWindowTitle,
+  createInitialWindowTab,
+  normalizeChecklistViewsMap,
+  writeStoredInspectorWidth,
+  type ViewerTabRecord,
+} from './page/pageHelpers'
+import {
+  OffscreenFloorplanCaptureHost,
+  type OffscreenCaptureHostHandle,
+} from './page/OffscreenCaptureHost'
+import {
+  buildDefaultChecklistViewForItem,
+  buildDefaultHardMacroView,
+} from './page/checklistViewDefaults'
+import { captureAllChecklistViewsOffscreen } from './page/checklistCapture'
+import { useInspectorResize } from './page/useInspectorResize'
+import { FloorplanTopbar } from './page/FloorplanTopbar'
 
 export default function FloorplanReviewPage() {
   const atlas = useAtlas()!
@@ -439,17 +256,6 @@ export default function FloorplanReviewPage() {
   const [ctsView, setCtsView] = useState<CtsViewState>(() => ({ ...DEFAULT_CTS_VIEW_STATE }))
   const [ctsPanelTab, setCtsPanelTab] = useState<CtsPanelTab>('overview')
   const [inspectorWidthOverride, setInspectorWidthOverride] = useState<'auto' | 'narrow' | 'wide'>('auto')
-  const [customInspectorWidth, setCustomInspectorWidth] = useState<number | null>(readStoredInspectorWidth)
-  const [inspectorResizing, setInspectorResizing] = useState(false)
-  const [workspaceGridEl, setWorkspaceGridEl] = useState<HTMLDivElement | null>(null)
-  const [gridContainerWidth, setGridContainerWidth] = useState<number | null>(null)
-  const [isUltraWideViewport, setIsUltraWideViewport] = useState<boolean>(() => (
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(min-width: 2560px)').matches
-      : false
-  ))
-  const inspectorDragRef = useRef<InspectorResizeDrag | null>(null)
-  const inspectorDragFrameRef = useRef<number>(0)
   const [ctsHoveredNodeId, setCtsHoveredNodeId] = useState<number | null>(null)
   const [ctsHoveredSinkIdx, setCtsHoveredSinkIdx] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
@@ -1649,215 +1455,18 @@ export default function FloorplanReviewPage() {
     })
   }, [summaryModuleLayers, cellPackStore, detail?.scene])
 
-  const findMatchingInstancePaths = useCallback((pattern: RegExp): string[] => {
-    const out: string[] = []
-    if (cellPackStore) {
-      const visit = (nodes: typeof cellPackStore.treeRoots) => {
-        for (const n of nodes) {
-          if (pattern.test(n.node.path) || pattern.test(n.node.name)) {
-            out.push(n.node.path)
-            if (out.length >= 4) return
-          } else if (n.children.length) {
-            visit(n.children)
-          }
-        }
-      }
-      visit(cellPackStore.treeRoots)
-    }
-    if (!out.length && detail?.scene?.module_regions?.length) {
-      for (const mr of detail.scene.module_regions) {
-        if (pattern.test(mr.hier_path)) {
-          out.push(mr.hier_path)
-          if (out.length >= 4) break
-        }
-      }
-    }
-    return out
-  }, [cellPackStore, detail?.scene])
-
-  const buildDefaultViewForItem = useCallback((itemId: string, itemTitle: string, viewId = 'v1'): ChecklistViewConfig => {
-    const sc = detail?.scene
-    const base: Omit<ChecklistViewConfig, 'caption' | 'colorBy' | 'layers' | 'highlightAhb'> = {
-      id: viewId,
-      densityMap: 'off',
-      moduleLayers: [],
-      selectedModule: '',
-      selectedInst: '',
-      selectedBistGroup: '',
-      zoom: 1,
-      panX: 0,
-      panY: 0,
-      cellOpacity: 1.0,
-      cellBlurStrength: 1.0,
-      cellLabelMode: 'auto',
-      cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
-    }
-    if (itemId === 'chk_data_chain_mem') {
-      return {
-        ...base,
-        caption: 'Data chain · Memory & Instance 배치',
-        colorBy: 'kind',
-        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
-        highlightAhb: false,
-      }
-    }
-    if (itemId === BIST_CHECKLIST_ITEM_ID) {
-      return {
-        ...base,
-        caption: 'Memory BIST Group 배치',
-        colorBy: sc?.bist_summary?.length ? 'bist' : 'kind',
-        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: true, labels: true, pins: false, pinLabels: false, datapaths: false, reviewPins: false, diffOverlay: false },
-        highlightAhb: false,
-      }
-    }
-    if (itemId === CMU_CHECKLIST_ITEM_ID) {
-      const cmuTargets = detectTopCmuTargets({
-        treeRoots: cellPackStore?.treeRoots,
-        hierSeparator: cellPackStore?.index.hier_separator,
-        scene: sc,
+  const buildDefaultViewForItem = useCallback(
+    (itemId: string, itemTitle: string, viewId = 'v1'): ChecklistViewConfig =>
+      buildDefaultChecklistViewForItem({
+        itemId,
+        itemTitle,
+        viewId,
+        cellPackStore,
+        scene: detail?.scene,
         blockName: selectedBlock?.name,
-        designName: cellPackStore?.index.design_name,
-      })
-      const groupColorMap = new Map<string, string>()
-      let colorIdx = 0
-      const cmuLayers: ModuleLayer[] = cmuTargets.map(t => {
-        const key = t.groupId || t.path
-        let color = groupColorMap.get(key)
-        if (!color) {
-          color = MODULE_PALETTE[colorIdx % MODULE_PALETTE.length]
-          groupColorMap.set(key, color)
-          colorIdx += 1
-        }
-        return {
-          path: t.path,
-          color,
-          ...(t.isMacro ? { isMacro: true } : {}),
-          ...(t.groupId ? { groupId: t.groupId } : {}),
-          ...(t.groupName ? { groupName: t.groupName } : {}),
-        }
-      })
-      return {
-        ...base,
-        caption: 'CMU · Clock 배치',
-        colorBy: 'kind',
-        moduleLayers: cmuLayers,
-        selectedInst: '',
-        layers: { cellOutline: true, density: false, halo: false, bounds: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
-        highlightAhb: false,
-      }
-    }
-    if (itemId === 'chk_async_ahb_sram') {
-      const bridgePaths = findMatchingInstancePaths(/(?:^|\/|_)(?:async|bridge|ahb|apb|bus|csr|xbar)(?:$|\/|_|\d)/i)
-      return {
-        ...base,
-        caption: 'Async Bridge · AHB Access Memory',
-        colorBy: 'kind',
-        moduleLayers: bridgePaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })),
-        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
-        highlightAhb: true,
-      }
-    }
-    if (itemId === 'chk_macro_screenshots') {
-      return {
-        ...base,
-        caption: '전체 Hard Macro 위치',
-        colorBy: 'kind',
-        layers: { cellOutline: true, density: false, halo: true, bounds: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
-        highlightAhb: false,
-        cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
-      }
-    }
-    if (itemId === 'cts_bound_compliance') {
-      return {
-        ...base,
-        caption: 'CTS Floorplan Bound · Sink 이탈 확인',
-        colorBy: 'kind',
-        layers: { cellOutline: true, density: false, halo: false, bounds: true, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
-        highlightAhb: false,
-        cts: {
-          ...DEFAULT_CTS_VIEW_STATE,
-          enabled: true,
-          colorBy: 'bound',
-          routeColorBy: 'depth',
-          showBounds: true,
-          showClockCells: false,
-          showSinks: true,
-          showTrunkRoutes: false,
-          showLeafRoutes: false,
-        },
-      }
-    }
-    if (itemId === 'cts_depth_balance') {
-      return {
-        ...base,
-        caption: 'CTS Sink Cell Depth(Level) 분포',
-        colorBy: 'kind',
-        layers: { cellOutline: true, density: false, halo: false, bounds: true, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
-        highlightAhb: false,
-        cts: {
-          ...DEFAULT_CTS_VIEW_STATE,
-          enabled: true,
-          colorBy: 'depth',
-          routeColorBy: 'depth',
-          showBounds: true,
-          showClockCells: false,
-          showSinks: true,
-          showTrunkRoutes: false,
-          showLeafRoutes: false,
-        },
-      }
-    }
-    if (itemId === 'cts_routing_layout') {
-      return {
-        ...base,
-        caption: 'CTS Clock Routing (Metal Layer · NDR/Shield)',
-        colorBy: 'kind',
-        layers: { cellOutline: true, density: false, halo: false, bounds: true, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
-        highlightAhb: false,
-        cts: {
-          ...DEFAULT_CTS_VIEW_STATE,
-          enabled: true,
-          colorBy: 'depth',
-          routeColorBy: 'metal',
-          showBounds: true,
-          showClockCells: false,
-          showSinks: false,
-          showTrunkRoutes: true,
-          showLeafRoutes: false,
-          highlightNdrShield: true,
-        },
-      }
-    }
-    if (itemId === 'cts_skew_latency') {
-      return {
-        ...base,
-        caption: 'CTS Sink Latency · Skew · Macro CLK 분포',
-        colorBy: 'kind',
-        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: false, labels: true, pins: false, datapaths: false, reviewPins: false, diffOverlay: false },
-        highlightAhb: false,
-        cts: {
-          ...DEFAULT_CTS_VIEW_STATE,
-          enabled: true,
-          colorBy: 'skew',
-          routeColorBy: 'trunk_leaf',
-          showBounds: false,
-          showClockCells: false,
-          showSinks: true,
-          showTrunkRoutes: false,
-          showLeafRoutes: false,
-          showMacroSinks: true,
-        },
-      }
-    }
-    return {
-      ...base,
-      caption: itemTitle,
-      colorBy: 'kind',
-      layers: { cellOutline: true, density: false, halo: true, bounds: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
-      highlightAhb: false,
-      cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
-    }
-  }, [cellPackStore, detail?.scene, selectedBlock?.name, findMatchingInstancePaths])
+      }),
+    [cellPackStore, detail?.scene, selectedBlock?.name],
+  )
 
   const resolvedChecklistViews = useMemo(() => {
     const out: Record<string, ChecklistViewConfig[]> = {}
@@ -2066,41 +1675,6 @@ export default function FloorplanReviewPage() {
     }
   }
 
-  function buildDefaultHardMacroView(): ChecklistViewConfig {
-    return {
-      id: '__hard_macro__',
-      caption: 'Hard Macro',
-      colorBy: 'kind',
-      layers: {
-        cellOutline: true,
-        density: false,
-        halo: true,
-        bounds: true,
-        notches: true,
-        labels: false,
-        pins: true,
-        pinLabels: false,
-        datapaths: false,
-        reviewPins: false,
-        diffOverlay: true,
-      },
-      densityMap: 'off',
-      moduleLayers: [],
-      selectedModule: '',
-      selectedInst: '',
-      selectedBistGroup: '',
-      highlightAhb: false,
-      zoom: 1,
-      panX: 0,
-      panY: 0,
-      cellOpacity: 1.0,
-      cellBlurStrength: 1.0,
-      cellLabelMode: 'auto',
-      groupPillOffsets: {},
-      groupFlowArcOffsets: {},
-      cts: { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
-    }
-  }
 
   function flushActiveTabSnapshot(
     tabs: ViewerTabRecord[],
@@ -2949,168 +2523,34 @@ export default function FloorplanReviewPage() {
     onProgress?: (done: number, total: number, label: string) => void,
     customViewsOverride?: ChecklistViewConfig[],
     isCancelled?: () => boolean,
-  ): Promise<CapturedCanvasSnapshot[]> => {
-    const liveHandle = canvasHandleRef.current
-    const host = offscreenHostRef.current
-    if (!liveHandle || !host) return []
-
-    const waitFrames = (n: number) => new Promise<void>(resolve => {
-      let left = n
-      const step = () => {
-        left -= 1
-        if (left <= 0) resolve()
-        else requestAnimationFrame(step)
-      }
-      requestAnimationFrame(step)
-    })
-
-    // Read current live viewer state (read-only; never mutates the visible canvas or page state)
-    const prevCanvas = liveHandle.getViewState()
-    const rawStageSize = liveHandle.getStageSize()
-    const captureStageSize = {
-      w: Math.max(640, Math.round(rawStageSize.w || 1000)),
-      h: Math.max(400, Math.round(rawStageSize.h || 640)),
-    }
-    const liveRulers = liveHandle.getRulers()
-    const prevPage = {
-      colorBy,
-      highlightAhbOnCanvas,
-      moduleLayers: moduleLayers.map(l => ({ ...l })),
-      selectedModule,
-      selectedInst,
-      selectedBistGroup,
-      ctsView: { ...ctsView },
-    }
-
-    // Flush any pending (debounced) live edits into the active view before building capture jobs
-    const mergeLiveIntoView = (cfg: ChecklistViewConfig): ChecklistViewConfig => ({
-      ...cfg,
-      colorBy: prevPage.colorBy,
-      highlightAhb: prevPage.highlightAhbOnCanvas,
-      moduleLayers: prevPage.moduleLayers.map(l => ({ ...l })),
-      selectedModule: prevPage.selectedModule,
-      selectedInst: prevPage.selectedInst,
-      selectedBistGroup: prevPage.selectedBistGroup,
-      cts: { ...prevPage.ctsView },
-      layers: { ...prevCanvas.layers },
-      densityMap: prevCanvas.densityMap ?? 'off',
-      zoom: prevCanvas.zoom,
-      panX: prevCanvas.panX,
-      panY: prevCanvas.panY,
-      cellOpacity: prevCanvas.cellOpacity,
-      cellBlurStrength: prevCanvas.cellBlurStrength,
-      cellLabelMode: prevCanvas.cellLabelMode,
-      groupPillOffsets: normalizeOffsetMap(prevCanvas.groupPillOffsets),
-      groupFlowArcOffsets: normalizeOffsetMap(prevCanvas.groupFlowArcOffsets),
-    })
-
-    const jobs: { itemId: string | null; viewIdx: number; cfg: ChecklistViewConfig }[] = []
-    const activeCustoms = customViewsOverride ?? customViews
-    activeCustoms.forEach((cfg, idx) => {
-      const effectiveCfg = activeCustomViewId === cfg.id ? mergeLiveIntoView(cfg) : cfg
-      if (jobs.length < 30) jobs.push({ itemId: null, viewIdx: idx, cfg: effectiveCfg })
-    })
-    for (const item of activeChecklistTpl) {
-      if (!item.active || !includedItemIds.has(item.id)) continue
-      const views = resolvedChecklistViews[item.id] || [buildDefaultViewForItem(item.id, item.title)]
-      views.forEach((cfg, idx) => {
-        const effectiveCfg = activeChecklistView?.itemId === item.id && activeChecklistView.viewId === cfg.id
-          ? mergeLiveIntoView(cfg)
-          : cfg
-        if (jobs.length < 30) jobs.push({ itemId: item.id, viewIdx: idx, cfg: effectiveCfg })
-      })
-    }
-    if (jobs.length === 0) return []
-
-    const captured: CapturedCanvasSnapshot[] = []
-    let firstCaptureError: Error | null = null
-    const sessionGen = ++offscreenCaptureGenRef.current
-    const aborted = () => offscreenCaptureGenRef.current !== sessionGen || Boolean(isCancelled?.())
-
-    try {
-      for (let i = 0; i < jobs.length; i++) {
-        if (aborted()) break
-        const { itemId, viewIdx, cfg } = jobs[i]
-        onProgress?.(i, jobs.length, cfg.caption)
-        host.setJob({
-          stageSize: captureStageSize,
-          rulers: liveRulers,
-          colorBy: cfg.colorBy === 'bist' ? 'bist' : 'kind',
-          highlightAhbOnCanvas: Boolean(cfg.highlightAhb),
-          moduleLayers: cfg.moduleLayers || [],
-          selectedModule: cfg.selectedModule || '',
-          selectedInst: cfg.selectedInst || '',
-          selectedBistGroup: cfg.selectedBistGroup || '',
-          ctsView: cfg.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...cfg.cts } : { ...DEFAULT_CTS_VIEW_STATE, enabled: false },
-          viewState: {
-            layers: cfg.layers as Record<CanvasLayerKey, boolean>,
-            densityMap: cfg.densityMap !== undefined ? normalizeDensityMapMode(cfg.densityMap) : (cfg.layers?.density ? 'cell_fc' : 'off'),
-            zoom: cfg.zoom ?? 1,
-            panX: cfg.panX ?? 0,
-            panY: cfg.panY ?? 0,
-            cellOpacity: cfg.cellOpacity ?? 1.0,
-            cellBlurStrength: cfg.cellBlurStrength ?? 1.0,
-            cellLabelMode: cfg.cellLabelMode ?? 'auto',
-            groupPillOffsets: normalizeOffsetMap(cfg.groupPillOffsets),
-            groupFlowArcOffsets: normalizeOffsetMap(cfg.groupFlowArcOffsets),
-          },
-        })
-
-        // Wait for the offscreen canvas to mount & commit WebGL2 / SVG layers
-        let mountTries = 0
-        while (!host.getCanvasHandle() && mountTries++ < 12 && !aborted()) {
-          await waitFrames(1)
-        }
-        if (aborted()) break
-        await waitFrames(2)
-
-        // If this view triggered cold remote cell-pack chunk/coverage fetches, wait briefly for them to decode
-        if (cellPackStore?.hasPendingLoads) {
-          const deadline = performance.now() + 1500
-          while (cellPackStore.hasPendingLoads && performance.now() < deadline && !aborted()) {
-            await waitFrames(1)
-          }
-          if (!aborted()) await waitFrames(2)
-        }
-        if (aborted()) break
-
-        const offscreenHandle = host.getCanvasHandle()
-        if (!offscreenHandle) continue
-
-        const fname = itemId
-          ? `fp_chk_${itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)}_${String(viewIdx + 1).padStart(2, '0')}.png`
-          : `fp_view_${String(viewIdx + 1).padStart(2, '0')}.png`
-        try {
-          const snap = await offscreenHandle.capture({
-            filename: fname,
-            caption: cfg.caption,
-            checklistItemId: itemId,
-          })
-          if (aborted()) break
-          if (snap && snap.content_base64) captured.push(snap)
-        } catch (err) {
-          if (!firstCaptureError) {
-            firstCaptureError = err instanceof Error ? err : new Error(String(err))
-          }
-        }
-        onProgress?.(i + 1, jobs.length, cfg.caption)
-      }
-      if (!aborted() && jobs.length > 0 && captured.length === 0 && firstCaptureError) {
-        throw firstCaptureError
-      }
-    } finally {
-      if (offscreenCaptureGenRef.current === sessionGen) {
-        host.setJob(null)
-      }
-    }
-    return captured
-  }, [
+  ): Promise<CapturedCanvasSnapshot[]> => captureAllChecklistViewsOffscreen({
+    canvasHandleRef,
+    offscreenHostRef,
+    offscreenCaptureGenRef,
+    colorBy,
+    highlightAhbOnCanvas,
+    moduleLayers,
+    selectedModule,
+    selectedInst,
+    selectedBistGroup,
+    ctsView,
+    customViews,
+    activeCustomViewId,
+    activeChecklistTpl,
+    resolvedChecklistViews,
+    activeChecklistView,
+    cellPackStore,
+    buildDefaultViewForItem,
+    includedItemIds,
+    onProgress,
+    customViewsOverride,
+    isCancelled,
+  }), [
     activeChecklistTpl,
     activeChecklistView,
     activeCustomViewId,
     buildDefaultViewForItem,
     cellPackStore,
-    checklistViews,
     colorBy,
     ctsView,
     customViews,
@@ -3267,153 +2707,29 @@ export default function FloorplanReviewPage() {
   const isCtsPanelActive = activeFocusedInspectorTab === 'cts' && Boolean(activeFocusedCtsPackStore)
   const isAutoWideInspector = isCtsPanelActive && (activeFocusedCtsPanelTab === 'sinks' || activeFocusedCtsPanelTab === 'tree')
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const mq = window.matchMedia('(min-width: 2560px)')
-    const onChange = () => setIsUltraWideViewport(mq.matches)
-    onChange()
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  }, [])
-
-  useEffect(() => {
-    if (!workspaceGridEl) return
-    const sync = () => {
-      const w = workspaceGridEl.clientWidth
-      if (w > 0) setGridContainerWidth(prev => (prev === w ? prev : w))
-    }
-    sync()
-    if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', sync)
-      return () => window.removeEventListener('resize', sync)
-    }
-    const ro = new ResizeObserver(sync)
-    ro.observe(workspaceGridEl)
-    return () => ro.disconnect()
-  }, [workspaceGridEl])
-
-  const computeMaxInspectorWidth = useCallback((containerWidth: number | null) => {
-    const fallbackContainer = typeof window !== 'undefined' ? window.innerWidth - 104 : 1600
-    const width = containerWidth && containerWidth > 0 ? containerWidth : fallbackContainer
-    const available = Math.floor(width - INSPECTOR_RESIZER_TRACK_WIDTH - INSPECTOR_MIN_CANVAS_WIDTH)
-    return Math.max(INSPECTOR_MIN_WIDTH, Math.min(INSPECTOR_MAX_WIDTH, available))
-  }, [])
-
-  const maxInspectorWidth = computeMaxInspectorWidth(gridContainerWidth)
-  const presetBaseWidth = isUltraWideViewport ? 540 : 430
-  const presetWideWidth = isUltraWideViewport ? 660 : 540
-  const autoWideActive = isCtsPanelActive && (
-    inspectorWidthOverride === 'wide'
-      ? true
-      : inspectorWidthOverride === 'narrow'
-        ? false
-        : isAutoWideInspector
-  )
-  const autoTargetInspectorWidth = autoWideActive ? presetWideWidth : presetBaseWidth
-  const desiredInspectorWidth = customInspectorWidth ?? autoTargetInspectorWidth
-  const effectiveInspectorWidth = Math.round(
-    Math.max(INSPECTOR_MIN_WIDTH, Math.min(maxInspectorWidth, desiredInspectorWidth)),
-  )
-  const isInspectorWide = customInspectorWidth !== null
-    ? effectiveInspectorWidth > presetBaseWidth + 20
-    : autoWideActive
-
-  const stopInspectorResize = useCallback((cancel: boolean) => {
-    const current = inspectorDragRef.current
-    if (!current) return
-    inspectorDragRef.current = null
-    if (inspectorDragFrameRef.current) {
-      cancelAnimationFrame(inspectorDragFrameRef.current)
-      inspectorDragFrameRef.current = 0
-    }
-    document.documentElement.classList.remove('fp-inspector-pointer-resizing')
-    setInspectorResizing(false)
-    if (cancel) {
-      setCustomInspectorWidth(current.previousCustomWidth)
-    } else {
-      setCustomInspectorWidth(current.nextWidth)
-      writeStoredInspectorWidth(current.nextWidth)
-    }
-    if (current.target.hasPointerCapture(current.id)) {
-      current.target.releasePointerCapture(current.id)
-    }
-  }, [])
-
-  useEffect(() => () => stopInspectorResize(true), [stopInspectorResize])
-
-  const handleInspectorResizePointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !event.isPrimary || inspectorDragRef.current) return
-    event.preventDefault()
-    event.currentTarget.setPointerCapture(event.pointerId)
-    event.currentTarget.focus({ preventScroll: true })
-    inspectorDragRef.current = {
-      id: event.pointerId,
-      startX: event.clientX,
-      startWidth: effectiveInspectorWidth,
-      previousCustomWidth: customInspectorWidth,
-      nextWidth: effectiveInspectorWidth,
-      target: event.currentTarget,
-    }
-    document.documentElement.classList.add('fp-inspector-pointer-resizing')
-    setInspectorResizing(true)
-  }, [customInspectorWidth, effectiveInspectorWidth])
-
-  const handleInspectorResizePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    const current = inspectorDragRef.current
-    if (!current || current.id !== event.pointerId) return
-    const liveMax = computeMaxInspectorWidth(workspaceGridEl?.clientWidth ?? gridContainerWidth)
-    const rawNext = current.startWidth + (current.startX - event.clientX)
-    current.nextWidth = Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(liveMax, rawNext)))
-    if (!inspectorDragFrameRef.current) {
-      inspectorDragFrameRef.current = requestAnimationFrame(() => {
-        inspectorDragFrameRef.current = 0
-        if (inspectorDragRef.current) {
-          setCustomInspectorWidth(inspectorDragRef.current.nextWidth)
-        }
-      })
-    }
-  }, [computeMaxInspectorWidth, gridContainerWidth, workspaceGridEl])
-
-  const handleInspectorResizePointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (inspectorDragRef.current?.id === event.pointerId) stopInspectorResize(false)
-  }, [stopInspectorResize])
-
-  const handleInspectorResizePointerCancel = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (inspectorDragRef.current?.id === event.pointerId) stopInspectorResize(true)
-  }, [stopInspectorResize])
-
-  const handleInspectorResizeLostCapture = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (inspectorDragRef.current?.id === event.pointerId) stopInspectorResize(true)
-  }, [stopInspectorResize])
-
-  const handleInspectorResizeKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape' && inspectorDragRef.current) {
-      event.preventDefault()
-      stopInspectorResize(true)
-      return
-    }
-    const step = event.shiftKey ? 32 : 12
-    const next = event.key === 'Home'
-      ? INSPECTOR_MIN_WIDTH
-      : event.key === 'End'
-        ? maxInspectorWidth
-        : event.key === 'ArrowLeft'
-          ? effectiveInspectorWidth + step
-          : event.key === 'ArrowRight'
-            ? effectiveInspectorWidth - step
-            : null
-    if (next === null) return
-    event.preventDefault()
-    const clamped = Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(maxInspectorWidth, next)))
-    setCustomInspectorWidth(clamped)
-    writeStoredInspectorWidth(clamped)
-  }, [effectiveInspectorWidth, maxInspectorWidth, stopInspectorResize])
-
-  const handleInspectorResizeDoubleClick = useCallback(() => {
-    setCustomInspectorWidth(null)
-    writeStoredInspectorWidth(null)
-    setInspectorWidthOverride('auto')
-  }, [])
+  const {
+    customInspectorWidth,
+    setCustomInspectorWidth,
+    inspectorResizing,
+    workspaceGridEl,
+    setWorkspaceGridEl,
+    isUltraWideViewport,
+    maxInspectorWidth,
+    effectiveInspectorWidth,
+    isInspectorWide,
+    handleInspectorResizePointerDown,
+    handleInspectorResizePointerMove,
+    handleInspectorResizePointerUp,
+    handleInspectorResizePointerCancel,
+    handleInspectorResizeLostCapture,
+    handleInspectorResizeKeyDown,
+    handleInspectorResizeDoubleClick,
+  } = useInspectorResize({
+    isCtsPanelActive,
+    isAutoWideInspector,
+    inspectorWidthOverride,
+    setInspectorWidthOverride,
+  })
 
   const canWrite = Boolean(project?.can_write ?? true)
   const [vtSplitLlp, setVtSplitLlp] = useState<boolean>(false)
@@ -4333,304 +3649,50 @@ export default function FloorplanReviewPage() {
 
   return (
     <main className={`fp-page${isDbLoading ? ' is-db-loading' : ''}`} aria-label="Floorplan 리뷰" aria-busy={isDbLoading || undefined}>
-      <header className="fp-topbar">
-        <div className="fp-topbar-main">
-          <div className="fp-topbar-selectors">
-            <label className="fp-select-field">
-              <span>프로젝트</span>
-              <select
-                value={projectId}
-                onChange={e => {
-                  const nextPid = e.target.value
-                  setProjectId(nextPid)
-                  setSelectedFpId('')
-                  setCompareFpId('')
-                  setSelectedUploadId('')
-                  initialScopeVersionRef.current = ''
-                  if (nextPid && atlas.scope.projectId && atlas.scope.projectId !== nextPid) {
-                    void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' })
-                  }
-                }}
-              >
-                <option value="">프로젝트 선택</option>
-                {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </label>
-
-            <label className="fp-select-field">
-              <span>대상 (TOP / Sub-block)</span>
-              <select
-                value={selectedBlockId}
-                onChange={e => {
-                  const nextBid = e.target.value
-                  setSelectedBlockId(nextBid)
-                  setSelectedFpId('')
-                  setCompareFpId('')
-                  setSelectedUploadId('')
-                  initialScopeVersionRef.current = ''
-                  const blkObj = blocks.find(b => (b.area_id || b.id) === nextBid)
-                  if (project && blkObj) {
-                    void atlas.selectScope({ projectId: project.id, blockId: blkObj.id, versionId: '' })
-                  }
-                }}
-              >
-                {blocks.map(b => {
-                  const val = b.area_id || b.id
-                  const fc = project && b.name.trim() === project.name.trim()
-                  return <option key={b.id} value={val}>{b.name}{fc ? ' (TOP)' : ''}</option>
-                })}
-              </select>
-            </label>
-
-            <label className="fp-select-field">
-              <span>버전 (NET_VER · REV · LAYOUT)</span>
-              <select
-                value={activeVersionGroup?.key || ''}
-                onChange={e => {
-                  const grp = versionGroups.find(g => g.key === e.target.value)
-                  if (!grp) return
-                  const nextRow = (activeStep && grp.stepsByKey[activeStep])
-                    || grp.stepsByKey.cts
-                    || grp.stepsByKey.chip_finish
-                    || grp.stepsByKey.route_opt
-                    || grp.stepsByKey.place
-                    || grp.items[grp.items.length - 1]
-                  if (nextRow) {
-                    selectSnapshot(
-                      nextRow.id,
-                      resolveVersionStage(nextRow),
-                      nextRow.native_version_id || grp.nativeVersionId,
-                    )
-                  }
-                }}
-                disabled={!versionGroups.length}
-              >
-                {!versionGroups.length && <option value="">수집된 버전 없음</option>}
-                {versionGroups.map(g => {
-                  const pnrCount = DESIGN_STEPS.filter(s => Boolean(g.stepsByKey[s.key])).length
-                  const ecoCount = g.extraStages.length
-                  const countText = g.isLegacy
-                    ? ''
-                    : ecoCount > 0
-                      ? (pnrCount > 0 ? ` (${pnrCount}/7 PnR · +${ecoCount} ECO)` : ` (${ecoCount} ECO)`)
-                      : ` (${pnrCount}/7)`
-                  return (
-                    <option key={g.key} value={g.key}>
-                      {g.label}{countText}
-                    </option>
-                  )
-                })}
-              </select>
-            </label>
-
-            {(workspace?.versions.length || 0) > 1 && (
-              <label className="fp-select-field">
-                <span>비교 대상</span>
-                <select value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
-                  <option value="">비교 안 함</option>
-                  {compareOptions.sameVersion.length > 0 && (
-                    <optgroup label="같은 버전 · 다른 ECO / 단계">
-                      {compareOptions.sameVersion.map(v => {
-                        const vStage = resolveVersionStage(v)
-                        const vLabel = vStage ? `${getStageSpec(v.eco_num || vStage).label} (${v.fp_ver})` : v.fp_ver
-                        return <option key={v.id} value={v.id}>{vLabel}</option>
-                      })}
-                    </optgroup>
-                  )}
-                  {compareOptions.otherVersions.length > 0 && (
-                    <optgroup label="다른 버전 · ECO">
-                      {compareOptions.otherVersions.map(v => {
-                        const vStage = resolveVersionStage(v)
-                        const vEcoStage = normalizeDesignStep(v.eco_num)
-                        const baseLabel = formatCatalogVersionLabel(v)
-                        const vLabel = vStage && vStage !== vEcoStage
-                          ? `${baseLabel} · ${getStageSpec(vStage).label}`
-                          : baseLabel
-                        return <option key={v.id} value={v.id}>{vLabel}</option>
-                      })}
-                    </optgroup>
-                  )}
-                </select>
-              </label>
-            )}
-          </div>
-
-          <div className="fp-topbar-actions">
-            {isDbLoading && (
-              <span className="fp-loading-pill" role="status" aria-live="polite">
-                <LoaderCircle size={14} className="spin" aria-hidden="true" />
-                <span>{dbLoadingLabel}</span>
-              </span>
-            )}
-            {/* [TEMP_ARTIFACT_FALLBACK] */}
-            {workspace?.storage_mode === 'temp_tracking_fallback' && (
-              <Badge variant="outline" title="di_design_artifact 테이블 생성 전까지 di_area_power_tracking_record 임시 저장 경로로 동작 중">
-                임시 DB 우회 모드
-              </Badge>
-            )}
-            {workspace && !showTopPlannerWorkspace && (
-              <Button size="sm" variant="outline" onClick={() => openReuseDialog('project')} title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 체크리스트·뷰어 프리셋 관리">
-                <FolderInput size={14} />프리셋 · 재활용
-              </Button>
-            )}
-            {(activeIsTop || blankTopSpec !== null) && project && (areaProjectId || atlas.demo) && (
-              <div className="fp-top-mode-toggle" role="group" aria-label="TOP 뷰 모드 전환">
-                <button
-                  type="button"
-                  className={`fp-top-mode-toggle-btn${showTopPlannerWorkspace ? ' is-active' : ''}`}
-                  onClick={() => {
-                    if (isSplit) handleUnsplitAll()
-                    setTopReviewMode('planner')
-                    if (!detail?.scene && !blankTopSpec) {
-                      setBlankTopSpec({
-                        dieW: Math.max(200, Number(blankTopDieWInput) || 3000),
-                        dieH: Math.max(200, Number(blankTopDieHInput) || 2400),
-                        populate: blankTopPopulateInput,
-                      })
-                    }
-                  }}
-                >
-                  TOP 플래닝 · Bus/Util
-                </button>
-                <button
-                  type="button"
-                  className={`fp-top-mode-toggle-btn${!showTopPlannerWorkspace ? ' is-active' : ''}`}
-                  onClick={() => {
-                    setBlankTopSpec(null)
-                    setTopReviewMode('viewer')
-                  }}
-                >
-                  도면 · CTS · 체크리스트
-                </button>
-              </div>
-            )}
-            {!activeIsTop && blankTopSpec === null && project && (areaProjectId || atlas.demo) && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  const topBlkObj = blocks.find(b => b.name.trim() === project.name.trim())
-                  if (topBlkObj) {
-                    const nextBid = topBlkObj.area_id || topBlkObj.id
-                    setSelectedBlockId(nextBid)
-                    setSelectedFpId('')
-                    setCompareFpId('')
-                    setSelectedUploadId('')
-                    setTopReviewMode('planner')
-                    void atlas.selectScope({ projectId: project.id, blockId: topBlkObj.id, versionId: '' })
-                  } else {
-                    if (isSplit) handleUnsplitAll()
-                    setTopReviewMode('planner')
-                    setBlankTopSpec({ dieW: 3000, dieH: 2400, populate: true })
-                  }
-                }}
-                title="TOP 전용 Floorplan 플래닝 · 버스 연결 · Sub-block 리사이즈 검토 화면 열기"
-              >
-                TOP 전용 검토
-              </Button>
-            )}
-            {detail && (
-              <>
-                {!showTopPlannerWorkspace && (
-                  <Button
-                    size="sm"
-                    variant={aiCommandCollapsed ? 'outline' : 'secondary'}
-                    onClick={handleToggleAiCommandBar}
-                    title="Floorplan AI 자연어 커맨드 바 열기/접기 (Ctrl+K)"
-                    aria-pressed={!aiCommandCollapsed}
-                  >
-                    <Sparkles size={14} />AI 커맨드
-                  </Button>
-                )}
-                <Badge variant="outline">{activeIsTop ? 'TOP Full-chip' : 'Sub-block'}</Badge>
-                {activeStageSpec && <Badge variant="secondary">{activeStageSpec.label}</Badge>}
-                {!showTopPlannerWorkspace && (
-                  <Button size="sm" onClick={openPublishDialog}>
-                    <Share2 size={14} />Confluence 게시 · HTML 내보내기
-                  </Button>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-
-        {activeVersionGroup && !activeVersionGroup.isLegacy && (
-          <nav className="fp-step-bar" aria-label="ECO 및 PnR 단계 선택">
-            <span className="fp-step-bar-label">ECO / PnR</span>
-            <ol className="fp-step-list">
-              {activeVersionGroup.barStages.map((spec, idx) => {
-                const row = activeVersionGroup.stepsByKey[spec.key]
-                const isActive = Boolean(row && row.id === selectedFpId)
-                const verdict = row?.overall_verdict || 'PENDING'
-                const verdictClass = verdict === 'PASS'
-                  ? 'is-pass'
-                  : verdict === 'WARN'
-                    ? 'is-warn'
-                    : verdict === 'ACTION'
-                      ? 'is-action'
-                      : 'is-pending'
-                const tip = row
-                  ? `${spec.label} (${spec.titleKo}) · 판정 ${verdict}${row.has_cts_pack ? ' · CTS 포함' : ''}${row.tool_name ? ` · ${row.tool_name.toUpperCase()}` : ''}`
-                  : `${spec.label} (${spec.titleKo}) · 미수집`
-                return (
-                  <li key={spec.key} className="fp-step-item">
-                    {idx > 0 && <span className="fp-step-arrow" aria-hidden="true">›</span>}
-                    <button
-                      type="button"
-                      className={`fp-step-pill ${spec.isEco ? 'is-eco ' : ''}${row ? 'is-ready' : 'is-missing'} ${isActive ? 'is-active' : ''}`}
-                      disabled={!row}
-                      aria-current={isActive ? 'step' : undefined}
-                      title={tip}
-                      onClick={() => {
-                        if (row) selectSnapshot(row.id, spec.key, row.native_version_id || activeVersionGroup.nativeVersionId)
-                      }}
-                    >
-                      {row && <span className={`fp-step-dot ${verdictClass}`} aria-hidden="true" />}
-                      <span className="fp-step-name">{spec.label}</span>
-                      {row?.has_cts_pack && spec.key !== 'cts' && <span className="fp-step-tag">CTS</span>}
-                    </button>
-                  </li>
-                )
-              })}
-            </ol>
-
-            <div className="fp-step-bar-tools">
-              {compareKpiDelta && (
-                <div className="fp-cmp-delta-strip" aria-label="비교 대상 대비 KPI 변화">
-                  <span className="fp-cmp-delta-ref">vs {compareKpiDelta.cmpLabel}</span>
-                  {compareKpiDelta.cellDiff !== null && (
-                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.cellDiff > 0 ? 'is-up' : compareKpiDelta.cellDiff < 0 ? 'is-down' : ''}`}>
-                      Cell {compareKpiDelta.cellDiff >= 0 ? '+' : ''}{compareKpiDelta.cellDiff.toLocaleString()}
-                      {compareKpiDelta.cellPct !== null ? ` (${compareKpiDelta.cellPct >= 0 ? '+' : ''}${compareKpiDelta.cellPct}%)` : ''}
-                    </span>
-                  )}
-                  {compareKpiDelta.peakDiff !== null && (
-                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.peakDiff > 0 ? 'is-up' : compareKpiDelta.peakDiff < 0 ? 'is-down' : ''}`}>
-                      Peak {compareKpiDelta.peakDiff >= 0 ? '+' : ''}{compareKpiDelta.peakDiff}%p
-                    </span>
-                  )}
-                  {compareKpiDelta.skewDiff !== null && (
-                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.skewDiff > 0 ? 'is-up' : compareKpiDelta.skewDiff < 0 ? 'is-down' : ''}`}>
-                      Skew {compareKpiDelta.skewDiff >= 0 ? '+' : ''}{compareKpiDelta.skewDiff}ps
-                    </span>
-                  )}
-                </div>
-              )}
-              {(detail?.sibling_steps?.length || 0) > 1 && (
-                <button
-                  type="button"
-                  className={`fp-step-prog-btn${showStepProgression ? ' is-active' : ''}`}
-                  aria-expanded={showStepProgression}
-                  onClick={() => setShowStepProgression(v => !v)}
-                >
-                  <TrendingUp size={13} aria-hidden="true" />
-                  <span>단계 추이 ({detail?.sibling_steps?.length})</span>
-                </button>
-              )}
-            </div>
-          </nav>
-        )}
-      </header>
+      <FloorplanTopbar
+        atlas={atlas}
+        projects={projects}
+        project={project}
+        projectId={projectId}
+        setProjectId={setProjectId}
+        areaProjectId={areaProjectId}
+        blocks={blocks}
+        selectedBlockId={selectedBlockId}
+        setSelectedBlockId={setSelectedBlockId}
+        setSelectedFpId={setSelectedFpId}
+        selectedFpId={selectedFpId}
+        compareFpId={compareFpId}
+        setCompareFpId={setCompareFpId}
+        setSelectedUploadId={setSelectedUploadId}
+        initialScopeVersionRef={initialScopeVersionRef}
+        versionGroups={versionGroups}
+        activeVersionGroup={activeVersionGroup}
+        activeStep={activeStep}
+        selectSnapshot={selectSnapshot}
+        workspace={workspace}
+        compareOptions={compareOptions}
+        isDbLoading={isDbLoading}
+        dbLoadingLabel={dbLoadingLabel}
+        showTopPlannerWorkspace={showTopPlannerWorkspace}
+        openReuseDialog={openReuseDialog}
+        activeIsTop={activeIsTop}
+        blankTopSpec={blankTopSpec}
+        setBlankTopSpec={setBlankTopSpec}
+        blankTopDieWInput={blankTopDieWInput}
+        blankTopDieHInput={blankTopDieHInput}
+        blankTopPopulateInput={blankTopPopulateInput}
+        isSplit={isSplit}
+        handleUnsplitAll={handleUnsplitAll}
+        setTopReviewMode={setTopReviewMode}
+        detail={detail}
+        aiCommandCollapsed={aiCommandCollapsed}
+        handleToggleAiCommandBar={handleToggleAiCommandBar}
+        activeStageSpec={activeStageSpec}
+        openPublishDialog={openPublishDialog}
+        compareKpiDelta={compareKpiDelta}
+        showStepProgression={showStepProgression}
+        setShowStepProgression={setShowStepProgression}
+      />
 
       {showStepProgression && detail && (detail.sibling_steps?.length || 0) > 0 && (
         <StepProgressionPanel
