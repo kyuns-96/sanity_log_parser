@@ -12,6 +12,7 @@ from __future__ import annotations
 from copy import copy
 from dataclasses import replace
 import json
+import logging
 from math import isfinite
 import re
 import time
@@ -39,6 +40,14 @@ MAX_QUERY_LIMIT = 30
 MAX_CONTEXT_BYTES = 64 * 1024
 MAX_QUERY_RESULTS_BYTES = 64 * 1024
 INTERACTIVE_MAX_OUTPUT_TOKENS = 1024
+TRANSIENT_RETRY_CODES = frozenset({
+    "AI_CONNECT_FAILED",
+    "AI_CALL_FAILED",
+    "AI_OUTCOME_UNKNOWN",
+    "INVALID_AI_RESPONSE",
+})
+TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (0.35, 0.85)
+_LOG = logging.getLogger(__name__)
 
 ALLOWED_MODES = frozenset({"execute", "query", "clarify", "unsupported", "reply"})
 ALLOWED_UNSUPPORTED_REASONS = frozenset({
@@ -520,6 +529,45 @@ def _extract_balanced_json_fragment(text: str) -> str | None:
     return None
 
 
+def _repair_truncated_json(text: str) -> Any | None:
+    """Attempt to close truncated JSON objects/arrays caused by token limits or dropped streams."""
+    start = text.find("{")
+    if start < 0:
+        return None
+    frag = text[start:].strip()
+    if not frag:
+        return None
+    stack: list[str] = []
+    in_str = False
+    escaped = False
+    for ch in frag:
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            stack.append("}")
+        elif ch == "[":
+            stack.append("]")
+        elif ch in ("}", "]") and stack and stack[-1] == ch:
+            stack.pop()
+    if not stack and not in_str:
+        return None
+    candidate = frag
+    if in_str:
+        candidate = candidate.rstrip("\\") + '"'
+    # Trim trailing dangling colon or comma before closing
+    candidate = re.sub(r"[,:\s]+$", "", candidate)
+    candidate += "".join(reversed(stack))
+    return _try_parse_json_relaxed(candidate)
+
+
 def _try_parse_json_relaxed(candidate: str) -> Any | None:
     try:
         return json.loads(candidate)
@@ -535,13 +583,14 @@ def _try_parse_json_relaxed(candidate: str) -> Any | None:
 
 
 def parse_lenient_floorplan_json(content: str) -> dict[str, Any]:
-    """Leniently extract a JSON object from noisy/weak LLM responses without 502 crashes.
+    """Leniently extract a JSON object from noisy/weak/truncated LLM responses without 502 crashes.
 
     Handles:
     - ``<think>...</think>`` / ``<reasoning>...</reasoning>`` leaks
     - Markdown code fences (```` ```json ... ``` ````)
     - Leading/trailing natural-language prose around JSON
-    - Trailing commas and smart quotes
+    - Trailing commas, line comments, and smart quotes
+    - Truncated JSON cut off mid-response (auto-closes open brackets/braces or rescues ``reply``)
     - Bare JSON array of actions ``[{"type": ...}]``
     - Pure plain-text fallback wrapped safely into ``{"mode": "reply", "reply": ...}``
     """
@@ -581,6 +630,24 @@ def parse_lenient_floorplan_json(content: str) -> dict[str, Any]:
                 "mode": "execute",
                 "reply": f"요청한 작업 {len(parsed)}건을 실행합니다.",
                 "actions": parsed,
+                "_weak_repaired": True,
+            }
+
+    # Try repairing truncated JSON (e.g., finish_reason="length" or mid-stream server drop)
+    for cand in candidates:
+        repaired_trunc = _repair_truncated_json(cand)
+        if isinstance(repaired_trunc, dict):
+            return {**repaired_trunc, "_weak_repaired": True}
+
+    # Rescue partial `"reply": "..."` field if JSON was severely truncated
+    reply_m = re.search(r'"reply"\s*:\s*"((?:[^"\\]|\\.)+)', cleaned)
+    if reply_m:
+        rescued = reply_m.group(1).replace('\\n', '\n').replace('\\"', '"').strip()
+        if rescued:
+            return {
+                "mode": "reply",
+                "reply": rescued[:1800],
+                "warnings": ["AI 서버 응답이 중간에 잘려 안내 문구만 복구했습니다."],
                 "_weak_repaired": True,
             }
 
@@ -839,6 +906,17 @@ def _normalize_weak_model_envelope(raw: dict[str, Any], workspace_mode: str) -> 
     repaired = bool(raw.get("_weak_repaired"))
     obj = {k: v for k, v in raw.items() if k != "_weak_repaired"}
 
+    # Unwrap common weak-model nested wrapper objects: {"plan": {...}}, {"response": {...}}, {"result": {...}}
+    if "mode" not in obj and "actions" not in obj and "queries" not in obj and "type" not in obj:
+        for wrap_key in ("plan", "response", "result", "output", "data"):
+            inner = obj.get(wrap_key)
+            if isinstance(inner, dict) and any(
+                k in inner for k in ("mode", "actions", "action", "queries", "query", "reply", "clarification", "unsupported", "type")
+            ):
+                obj = dict(inner)
+                repaired = True
+                break
+
     # Bare action or bare query returned at top level (no envelope wrapper)
     if "mode" not in obj and isinstance(obj.get("type"), str):
         t = obj["type"].strip()
@@ -921,7 +999,27 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
         return None
     atype = raw_type.strip().lower()
     if workspace_mode == "top_planner":
-        atype = _TOP_ACTION_ALIASES.get(atype, atype)
+        if "." not in atype and f"top.{atype}" in ALLOWED_TOP_ACTION_TYPES:
+            atype = f"top.{atype}"
+        elif "." not in atype and f"top.{atype}" in _TOP_ACTION_ALIASES:
+            atype = _TOP_ACTION_ALIASES[f"top.{atype}"]
+        else:
+            atype = _TOP_ACTION_ALIASES.get(atype, atype)
+    else:
+        review_aliases = {
+            "heatmap": "heatmap.set",
+            "set_heatmap": "heatmap.set",
+            "fit": "camera.fit",
+            "focus_macro": "camera.focus_macro",
+            "focus_module": "camera.focus_module",
+            "focus_point": "camera.focus_point",
+            "focus_bbox": "camera.focus_bbox",
+            "compare": "split.compare",
+            "pack_grid": "sandbox.pack_grid",
+            "set_layers": "view.set_layers",
+            "highlight_modules": "modules.highlight",
+        }
+        atype = review_aliases.get(atype, atype)
     norm["type"] = atype
 
     # Normalize common weak-model string/enum variants
@@ -1015,10 +1113,15 @@ def _normalize_weak_query_dict(raw: Any, workspace_mode: str) -> dict[str, Any] 
         q_alias = {
             "query.diagnose": "query.top_diagnose",
             "top.diagnose": "query.top_diagnose",
+            "diagnose": "query.top_diagnose",
+            "top_diagnose": "query.top_diagnose",
             "query.blocks": "query.top_blocks",
             "query.subblocks": "query.top_blocks",
+            "top_blocks": "query.top_blocks",
             "query.buses": "query.top_buses",
+            "top_buses": "query.top_buses",
             "query.catalog": "query.top_catalog",
+            "top_catalog": "query.top_catalog",
         }
         qtype = q_alias.get(qtype, qtype)
     norm["type"] = qtype
@@ -2038,21 +2141,44 @@ def _apply_top_capability_guard(plan: dict[str, Any], context_digest: dict[str, 
     return plan
 
 
+def _extract_fallback_reply_text(obj: dict[str, Any]) -> str:
+    for v in obj.values():
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:1200]
+    try:
+        return json.dumps(obj, ensure_ascii=False)[:1200]
+    except Exception:
+        return "AI 응답 형식이 표준과 달라 텍스트 안내로 표시합니다."
+
+
 def validate_and_guard_plan(
     raw_value: Any,
     context_digest: dict[str, Any],
     *,
     hop: int = 0,
     workspace_mode: str = "review",
+    graceful: bool = False,
 ) -> dict[str, Any]:
     """Validate and normalize model JSON reply into a safe plan envelope."""
     if not isinstance(raw_value, dict):
+        if graceful:
+            return {
+                "mode": "reply",
+                "reply": str(raw_value)[:1200] if raw_value is not None else "AI 응답을 해석할 수 없었습니다.",
+                "warnings": ["AI 모델이 표준 JSON 객체 대신 비정형 값을 반환해 텍스트로 표시했습니다."],
+            }
         raise ReviewError("INVALID_AI_RESPONSE", "Floorplan AI must return a JSON object")
 
     raw_value, _repaired = _normalize_weak_model_envelope(raw_value, workspace_mode)
 
     mode = raw_value.get("mode")
     if mode not in ALLOWED_MODES:
+        if graceful:
+            return {
+                "mode": "reply",
+                "reply": _clean_str(raw_value.get("reply"), 2000) or _extract_fallback_reply_text(raw_value),
+                "warnings": ["AI 응답에 유효한 mode 필드가 없어 안내 문구로 전환했습니다."],
+            }
         raise ReviewError("INVALID_AI_RESPONSE", "Floorplan AI returned an unsupported mode")
 
     reply = _clean_str(raw_value.get("reply"), 2000) or ""
@@ -2075,6 +2201,18 @@ def validate_and_guard_plan(
             }
         raw_queries = raw_value.get("queries")
         if not isinstance(raw_queries, list) or not raw_queries:
+            if graceful:
+                return {
+                    "mode": "clarify",
+                    "reply": reply or "AI가 조회 대상을 지정하지 못했습니다. 대상 이름을 포함해 다시 요청해 주세요.",
+                    "clarification": {
+                        "question": "조회하거나 조작할 대상을 조금 더 구체적으로 알려주세요.",
+                        "reason": "ambiguous_target",
+                        "options": [],
+                        "allow_free_text": True,
+                    },
+                    "warnings": [*warnings, "AI 모델이 빈 조회 목록을 반환해 역질문으로 전환했습니다."],
+                }
             raise ReviewError("INVALID_AI_RESPONSE", "query mode requires at least one query")
         queries = [
             q
@@ -2082,6 +2220,18 @@ def validate_and_guard_plan(
             if q is not None
         ]
         if not queries:
+            if graceful:
+                return {
+                    "mode": "clarify",
+                    "reply": reply or "AI가 지원되지 않는 조회 형식을 반환했습니다. 원하시는 작업을 조금 더 구체적으로 알려주세요.",
+                    "clarification": {
+                        "question": "어떤 항목을 확인하거나 실행할까요?",
+                        "reason": "ambiguous_target",
+                        "options": [],
+                        "allow_free_text": True,
+                    },
+                    "warnings": [*warnings, "지원되지 않는 로컬 조회 요청을 안전상 제외했습니다."],
+                }
             raise ReviewError("INVALID_AI_RESPONSE", "No valid floorplan queries in AI response")
         return {
             "mode": "query",
@@ -2093,9 +2243,16 @@ def validate_and_guard_plan(
     if mode == "execute":
         raw_actions = raw_value.get("actions")
         if not isinstance(raw_actions, list) or not raw_actions:
+            if graceful:
+                return {
+                    "mode": "reply",
+                    "reply": reply or "실행할 뷰어 액션이 지정되지 않았습니다. 원하는 작업을 구체적으로 입력해 주세요.",
+                    "warnings": [*warnings, "AI 모델이 빈 actions 배열을 반환해 안내 모드로 전환했습니다."],
+                }
             raise ReviewError("INVALID_AI_RESPONSE", "execute mode requires at least one action")
         actions: list[dict[str, Any]] = []
         dropped = 0
+        dropped_names: list[str] = []
         sanitizer = _sanitize_top_action if workspace_mode == "top_planner" else _sanitize_action
         for item in raw_actions[:MAX_ACTIONS_PER_PLAN]:
             sanitized = sanitizer(item)
@@ -2103,7 +2260,24 @@ def validate_and_guard_plan(
                 actions.append(sanitized)
             else:
                 dropped += 1
+                if isinstance(item, dict):
+                    raw_t = _clean_str(item.get("type") or item.get("action") or item.get("name"), 64)
+                    if raw_t and len(dropped_names) < 4:
+                        dropped_names.append(raw_t)
         if not actions:
+            if graceful:
+                hint = f" ({', '.join(dropped_names)})" if dropped_names else ""
+                return {
+                    "mode": "clarify",
+                    "reply": reply or f"AI 모델이 현재 뷰어에서 지원하지 않는 액션 형식{hint}을 반환해 실행을 중단했습니다.",
+                    "clarification": {
+                        "question": "원하시는 명령을 구체적으로 다시 입력하시거나 로컬 모드로 실행해 주세요.",
+                        "reason": "ambiguous_target",
+                        "options": [],
+                        "allow_free_text": True,
+                    },
+                    "warnings": [*warnings, f"지원되지 않는 액션 {dropped}건{hint}을 안전상 차단했습니다."],
+                }
             raise ReviewError("INVALID_AI_RESPONSE", "No valid floorplan actions in AI response")
         if dropped > 0:
             warnings.append(f"지원되지 않거나 형식이 잘못된 액션 {dropped}건은 안전상 제외했습니다.")
@@ -2303,13 +2477,28 @@ def resolve_oa_floorplan_advisor(
         _close_host_db(handle)
 
 
+def _relax_advisor_for_retry(advisor: OAAdvisor) -> OAAdvisor:
+    """On retry after gateway/format errors, drop json_mode which breaks some corporate proxies."""
+    settings = getattr(advisor, "settings", None)
+    if not isinstance(settings, OASettings) or not settings.json_mode:
+        return advisor
+    cloned = copy(advisor)
+    cloned.settings = replace(settings, json_mode=False)
+    return cloned
+
+
 def plan_floorplan_command(
     advisor: OAAdvisor,
     body: FloorplanAiPlanInput,
     *,
     auth_ms: int = 0,
 ) -> dict[str, Any]:
-    """Execute one bounded ``OAAdvisor.infer_json`` turn with zero DB handles held."""
+    """Execute one bounded ``OAAdvisor.infer_json`` turn with zero DB handles held.
+
+    Automatically retries transient upstream instability (5xx/429/disconnects/timeouts/
+    empty-gateway-bodies) within a tight wall-clock budget, relaxing ``json_mode`` on
+    retry and degrading weak-model schema slips gracefully instead of returning HTTP 502.
+    """
     if len(canonical_json(body.context_digest)) > MAX_CONTEXT_BYTES:
         raise ReviewError("AI_INPUT_LIMIT", "Floorplan context digest exceeds the configured bound")
     if len(canonical_json(body.query_results)) > MAX_QUERY_RESULTS_BYTES:
@@ -2339,20 +2528,64 @@ def plan_floorplan_command(
         packet["query_results"] = body.query_results
 
     fast_advisor, reasoning_adjusted = _prepare_interactive_advisor(advisor)
+    settings_timeout = getattr(getattr(fast_advisor, "settings", None), "timeout", 60)
+    retry_budget_s = max(10.0, min(float(settings_timeout or 60), 50.0))
 
     t0 = time.perf_counter()
-    try:
-        raw_value, metadata = fast_advisor.infer_json(
-            packet,
-            prompt,
-            prompt_version,
-            decoder=parse_lenient_floorplan_json,
-            lenient_content=True,
-            max_output_tokens=INTERACTIVE_MAX_OUTPUT_TOKENS,
-        )
-    except TypeError:
-        # Backwards-compatible fallback for minimal test doubles implementing infer_json(packet, prompt, version)
-        raw_value, metadata = fast_advisor.infer_json(packet, prompt, prompt_version)
+    retry_reasons: list[str] = []
+    attempts = 0
+    raw_value: Any = None
+    metadata: dict[str, Any] = {}
+    current_advisor = fast_advisor
+
+    max_attempts = 1 + len(TRANSIENT_RETRY_DELAYS)
+    for attempt_idx in range(max_attempts):
+        attempts = attempt_idx + 1
+        try:
+            try:
+                raw_value, metadata = current_advisor.infer_json(
+                    packet,
+                    prompt,
+                    prompt_version,
+                    decoder=parse_lenient_floorplan_json,
+                    lenient_content=True,
+                    max_output_tokens=INTERACTIVE_MAX_OUTPUT_TOKENS,
+                )
+            except TypeError:
+                # Backwards-compatible fallback for minimal test doubles implementing infer_json(packet, prompt, version)
+                raw_value, metadata = current_advisor.infer_json(packet, prompt, prompt_version)
+            break
+        except ReviewError as exc:
+            err_code = str(getattr(exc, "code", "") or "")
+            elapsed = time.perf_counter() - t0
+            can_retry = (
+                err_code in TRANSIENT_RETRY_CODES
+                and attempt_idx < len(TRANSIENT_RETRY_DELAYS)
+                and elapsed + TRANSIENT_RETRY_DELAYS[attempt_idx] + 4.0 < retry_budget_s
+            )
+            if not can_retry:
+                _LOG.warning(
+                    "Floorplan AI failed after %d attempt(s): code=%s workspace=%s elapsed_ms=%d",
+                    attempts,
+                    err_code,
+                    ws_mode,
+                    int(elapsed * 1000),
+                )
+                raise
+            retry_reasons.append(err_code)
+            _LOG.warning(
+                "Floorplan AI transient failure (attempt %d/%d, code=%s); retrying after %.2fs",
+                attempts,
+                max_attempts,
+                err_code,
+                TRANSIENT_RETRY_DELAYS[attempt_idx],
+            )
+            if err_code in {"AI_CALL_FAILED", "INVALID_AI_RESPONSE"}:
+                current_advisor = _relax_advisor_for_retry(current_advisor)
+            delay = TRANSIENT_RETRY_DELAYS[attempt_idx]
+            if delay > 0:
+                time.sleep(delay)
+
     llm_ms = int((time.perf_counter() - t0) * 1000)
 
     repaired = isinstance(raw_value, dict) and bool(raw_value.get("_weak_repaired"))
@@ -2365,6 +2598,7 @@ def plan_floorplan_command(
         body.context_digest,
         hop=body.hop,
         workspace_mode=ws_mode,
+        graceful=True,
     )
     public_meta = {
         "model": metadata.get("model"),
@@ -2383,5 +2617,10 @@ def plan_floorplan_command(
         "output_bytes": metadata.get("output_bytes"),
         "reasoning_adjusted": reasoning_adjusted,
         "repaired": repaired,
+        "attempts": attempts,
+        "retries": len(retry_reasons),
+        **({"retry_reasons": retry_reasons} if retry_reasons else {}),
+        **({"finish_reason": metadata["finish_reason"]} if metadata.get("finish_reason") else {}),
+        **({"truncated": True} if metadata.get("truncated") else {}),
     }
     return {"plan": plan, "model_meta": public_meta}

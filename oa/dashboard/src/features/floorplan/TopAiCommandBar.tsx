@@ -73,6 +73,8 @@ interface OaTopPlanResponse {
     prompt_bytes?: number
     reasoning_adjusted?: string | null
     repaired?: boolean
+    attempts?: number
+    retries?: number
   }
 }
 
@@ -88,6 +90,7 @@ export interface TopAiCommandLogEntry {
   usage?: Record<string, number>
   repaired?: boolean
   reasoningAdjusted?: string | null
+  retries?: number
   envelope: TopAiPlanEnvelope
   applied: TopActionTraceItem[]
   skipped: TopActionTraceItem[]
@@ -144,9 +147,32 @@ function formatAiNoticeLabel(notice?: string | null): string {
   return 'OA AI 미설정'
 }
 
+const NON_TRANSIENT_AI_CODES = new Set([
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'AI_USER_TOKEN_REQUIRED',
+  'AI_USER_TOKEN_EXPIRED',
+  'AI_AUTH_FAILED',
+  'AI_CREDENTIAL_SCOPE_CHANGED',
+  'AI_OA_CONNECTION_REQUIRED',
+  'AI_NOT_CONFIGURED',
+  'AI_AUTHENTICATED_REQUEST_REQUIRED',
+])
+
+export function isTransientOaAiError(err: unknown): boolean {
+  const code = typeof (err as { code?: unknown })?.code === 'string'
+    ? ((err as { code: string }).code).toUpperCase()
+    : ''
+  if (code && NON_TRANSIENT_AI_CODES.has(code)) return false
+  return true
+}
+
+const CLIENT_REQUEST_TIMEOUT_MS = 65_000
+
 export function formatTelemetryBadge(
   timingMs?: OaPlanTimingMeta,
   usage?: Record<string, number>,
+  retries?: number,
 ): string | null {
   const parts: string[] = []
   const total = timingMs?.total_ms ?? timingMs?.llm_ms
@@ -157,6 +183,9 @@ export function formatTelemetryBadge(
   const outTok = usage?.completion_tokens ?? usage?.output_tokens
   if (typeof inTok === 'number' && typeof outTok === 'number') {
     parts.push(`${inTok}→${outTok} tok`)
+  }
+  if (typeof retries === 'number' && retries > 0) {
+    parts.push(`재시도 ${retries}회`)
   }
   return parts.length > 0 ? parts.join(' · ') : null
 }
@@ -333,7 +362,9 @@ export function TopAiCommandBar({
       usage?: Record<string, number>
       repaired?: boolean
       reasoningAdjusted?: string | null
+      retries?: number
       preExecutedQueries?: TopQueryResultEntry[]
+      extraWarnings?: string[]
     },
   ) => {
     const host = hostRef.current
@@ -372,12 +403,13 @@ export function TopAiCommandBar({
       usage: opts.usage,
       repaired: opts.repaired,
       reasoningAdjusted: opts.reasoningAdjusted,
+      retries: opts.retries,
       envelope,
       applied,
       skipped,
       queries,
       pendingConfirmations,
-      warnings: envelope.warnings,
+      warnings: [...(opts.extraWarnings || []), ...(envelope.warnings || [])],
     }
     setEntries(prev => [
       ...prev.slice(-(MAX_LOG_ENTRIES - 1)).map(e => (
@@ -416,6 +448,12 @@ export function TopAiCommandBar({
     let lastUsage: Record<string, number> | undefined
     let anyRepaired = false
     let reasoningAdjusted: string | null = null
+    let totalRetries = 0
+    let timedOut = false
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true
+      ctrl.abort()
+    }, CLIENT_REQUEST_TIMEOUT_MS)
 
     try {
       for (let hop = 0; hop < MAX_AI_HOPS; hop++) {
@@ -447,6 +485,7 @@ export function TopAiCommandBar({
         if (resp.model_meta?.usage) lastUsage = resp.model_meta.usage
         if (resp.model_meta?.repaired) anyRepaired = true
         if (resp.model_meta?.reasoning_adjusted) reasoningAdjusted = resp.model_meta.reasoning_adjusted
+        if (typeof resp.model_meta?.retries === 'number') totalRetries += resp.model_meta.retries
 
         const validated = validateTopPlanEnvelope(resp.plan)
         if (!validated.ok) {
@@ -480,12 +519,13 @@ export function TopAiCommandBar({
           usage: lastUsage,
           repaired: anyRepaired,
           reasoningAdjusted,
+          retries: totalRetries,
           preExecutedQueries: accumulatedQueries,
         })
         return
       }
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      if (err instanceof DOMException && err.name === 'AbortError' && !timedOut) {
         setEntries(prev => [
           ...prev.slice(-(MAX_LOG_ENTRIES - 1)),
           {
@@ -504,7 +544,23 @@ export function TopAiCommandBar({
         ])
         return
       }
-      const errMsg = err instanceof Error ? err.message : 'OA AI 호출 실패'
+      const errMsg = timedOut
+        ? 'OA AI 서버 응답 대기 시간(65초)을 초과했습니다.'
+        : (err instanceof Error ? err.message : 'OA AI 호출 실패')
+
+      // Unstable AI server resilience: auto-fallback to local TOP engine when the request can be confidently executed locally
+      if (timedOut || isTransientOaAiError(err)) {
+        const localFallback = interpretLocalTopCommand(host, text)
+        if (localFallback.mode === 'execute' || localFallback.mode === 'query' || localFallback.mode === 'unsupported') {
+          await applyResolvedEnvelope(text, localFallback, {
+            source: 'local',
+            preExecutedQueries: accumulatedQueries,
+            extraWarnings: [`OA AI 서버 불안정(${errMsg})으로 로컬 TOP 엔진으로 자동 전환해 실행했습니다.`],
+          })
+          return
+        }
+      }
+
       setEntries(prev => [
         ...prev.slice(-(MAX_LOG_ENTRIES - 1)),
         {
@@ -520,7 +576,10 @@ export function TopAiCommandBar({
             unsupported: {
               reason_code: 'capability_not_supported',
               missing_requirement: errMsg,
-              alternatives: [{ label: '로컬 엔진으로 진단 (/diagnose)', prompt: '/diagnose' }],
+              alternatives: [
+                { label: 'OA AI 다시 시도', prompt: text },
+                { label: '로컬 엔진으로 진단 (/diagnose)', prompt: '/diagnose' },
+              ],
             },
           },
           applied: [],
@@ -530,6 +589,7 @@ export function TopAiCommandBar({
         },
       ])
     } finally {
+      window.clearTimeout(timeoutId)
       if (abortCtrlRef.current === ctrl) abortCtrlRef.current = null
       setBusy(false)
       setBusyStatus('')
@@ -901,7 +961,7 @@ export function TopAiCommandBar({
               const clar = entry.envelope.mode === 'clarify' ? entry.envelope.clarification : undefined
               const unsup = entry.envelope.mode === 'unsupported' ? entry.envelope.unsupported : undefined
               const telemetry = entry.source === 'oa_ai'
-                ? formatTelemetryBadge(entry.timingMs, entry.usage)
+                ? formatTelemetryBadge(entry.timingMs, entry.usage, entry.retries)
                 : null
 
               return (
@@ -1052,7 +1112,7 @@ export function TopAiCommandBar({
                   {entry.warnings && entry.warnings.length > 0 && (
                     <div className="fp-ai-warnings">
                       {entry.warnings.map((w, idx) => (
-                        <div key={`w-${idx}`} className="fp-ai-warning-line">
+                        <div key={`w-${idx}`} className="fp-ai-warn-line">
                           <AlertTriangle size={11} aria-hidden="true" />
                           <span>{w}</span>
                         </div>

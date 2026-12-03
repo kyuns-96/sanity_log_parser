@@ -10,6 +10,7 @@ from copy import copy
 from dataclasses import dataclass, field, replace
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Mapping
@@ -47,6 +48,7 @@ CLUSTER_PROMPT_VERSION = "oa-semantic-clustering-v3"
 REVIEW_PROMPT_VERSION = "oa-direct-evidence-review-v5"
 PROVIDER = "OA_OPENAI_COMPATIBLE"
 MAX_BYTES = 64 * 1024 * 1024
+_LOG = logging.getLogger(__name__)
 
 
 def valid_model_id(value):
@@ -336,6 +338,248 @@ def _usage(value):
     return result
 
 
+def _usage_lenient(value):
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for key in ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens", "total_tokens"):
+        raw_v = value.get(key)
+        if type(raw_v) is int and 0 <= raw_v <= 10**12:
+            result[key] = raw_v
+        elif isinstance(raw_v, float) and raw_v.is_integer() and 0 <= raw_v <= 10**12:
+            result[key] = int(raw_v)
+    return result
+
+
+def _parse_envelope_lenient(raw, api):
+    """Parse an OpenAI-compatible HTTP response body, tolerating UTF-8 BOM and SSE streams."""
+    cleaned = raw.lstrip(b"\xef\xbb\xbf").strip()
+    if not cleaned:
+        raise ReviewError("INVALID_AI_RESPONSE", "OA AI returned an empty HTTP body")
+    try:
+        parsed = json.loads(cleaned.decode("utf-8", errors="replace"))
+        if isinstance(parsed, dict):
+            return parsed
+    except (ValueError, UnicodeError, RecursionError):
+        pass
+
+    # Some unstable gateways ignore stream=False and reply with SSE `data: {...}` chunks.
+    text = cleaned.decode("utf-8", errors="replace")
+    if "data:" in text:
+        content_parts = []
+        reasoning_parts = []
+        model_name = None
+        finish_reason = None
+        usage = None
+        for line in text.splitlines():
+            s = line.strip()
+            if not s.startswith("data:"):
+                continue
+            payload = s[5:].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                chunk = json.loads(payload)
+            except ValueError:
+                continue
+            if not isinstance(chunk, dict):
+                continue
+            if isinstance(chunk.get("model"), str) and chunk["model"].strip():
+                model_name = chunk["model"].strip()
+            if isinstance(chunk.get("usage"), dict):
+                usage = chunk["usage"]
+            if api == "chat_completions":
+                for ch in chunk.get("choices") or []:
+                    if not isinstance(ch, dict):
+                        continue
+                    if ch.get("finish_reason"):
+                        finish_reason = ch["finish_reason"]
+                    delta = ch.get("delta") or ch.get("message") or {}
+                    if isinstance(delta, dict):
+                        if isinstance(delta.get("content"), str):
+                            content_parts.append(delta["content"])
+                        if isinstance(delta.get("reasoning_content"), str):
+                            reasoning_parts.append(delta["reasoning_content"])
+            else:
+                if chunk.get("type") == "response.output_text.delta" and isinstance(chunk.get("delta"), str):
+                    content_parts.append(chunk["delta"])
+                elif isinstance(chunk.get("response"), dict):
+                    return chunk["response"]
+        if content_parts or reasoning_parts:
+            if api == "chat_completions":
+                msg = {"role": "assistant", "content": "".join(content_parts)}
+                if reasoning_parts:
+                    msg["reasoning_content"] = "".join(reasoning_parts)
+                return {
+                    "model": model_name or "",
+                    "choices": [{"finish_reason": finish_reason or "stop", "message": msg}],
+                    "usage": usage or {},
+                }
+            return {
+                "model": model_name or "",
+                "status": "completed",
+                "output": [{
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "".join(content_parts or reasoning_parts)}],
+                }],
+                "usage": usage or {},
+            }
+
+    _LOG.warning("OA AI lenient envelope parse failed: raw_bytes=%d head_is_html=%s", len(raw), text[:32].lstrip().startswith("<"))
+    raise ReviewError("INVALID_AI_RESPONSE", "OA AI returned non-JSON HTTP response")
+
+
+def _extract_text_field(val):
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        parts = []
+        for item in val:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                t = item.get("text")
+                if isinstance(t, str):
+                    parts.append(t)
+                elif isinstance(item.get("content"), str):
+                    parts.append(item["content"])
+        return "".join(parts)
+    return ""
+
+
+def _tool_calls_to_json(tool_calls):
+    """Synthesize a planner JSON envelope when a weak model emits OpenAI tool_calls."""
+    actions = []
+    queries = []
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+        name = fn.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {}
+        if not isinstance(args, dict):
+            args = {}
+        item = {"type": name.strip(), **args}
+        if item["type"].startswith("query."):
+            queries.append(item)
+        else:
+            actions.append(item)
+    if queries and not actions:
+        return json.dumps({"mode": "query", "reply": "로컬 데이터를 조회합니다.", "queries": queries}, ensure_ascii=False)
+    if actions:
+        return json.dumps({"mode": "execute", "reply": "요청한 작업을 실행합니다.", "actions": actions}, ensure_ascii=False)
+    return ""
+
+
+def _content_lenient(envelope, api):
+    """Extract text from noisy/unstable corporate OpenAI-compatible envelopes (interactive only)."""
+    if not isinstance(envelope, dict):
+        raise ReviewError("INVALID_AI_RESPONSE", "OA AI envelope is not a JSON object")
+    if envelope.get("error") is not None:
+        raise ReviewError("AI_CALL_FAILED", "OA AI returned an upstream error payload")
+
+    diag = {"finish_reason": None, "from_reasoning": False, "from_tool_calls": False, "truncated": False}
+
+    if api == "chat_completions":
+        choices = envelope.get("choices")
+        if isinstance(choices, list) and choices:
+            first = choices[0] if isinstance(choices[0], dict) else {}
+            finish = first.get("finish_reason")
+            diag["finish_reason"] = str(finish) if finish is not None else None
+            diag["truncated"] = finish == "length"
+            message = first.get("message")
+            if isinstance(message, dict):
+                if message.get("refusal") and not message.get("content"):
+                    return json.dumps({
+                        "mode": "unsupported",
+                        "reply": str(message["refusal"])[:800],
+                        "unsupported": {"reason_code": "out_of_scope", "missing_requirement": str(message["refusal"])[:400]},
+                    }, ensure_ascii=False), diag
+                text = _extract_text_field(message.get("content"))
+                if text.strip():
+                    return text, diag
+                tcs = message.get("tool_calls")
+                if isinstance(tcs, list) and tcs:
+                    synth = _tool_calls_to_json(tcs)
+                    if synth:
+                        diag["from_tool_calls"] = True
+                        return synth, diag
+                fc = message.get("function_call")
+                if isinstance(fc, dict):
+                    synth = _tool_calls_to_json([{"function": fc}])
+                    if synth:
+                        diag["from_tool_calls"] = True
+                        return synth, diag
+                reasoning = _extract_text_field(message.get("reasoning_content") or message.get("reasoning"))
+                if reasoning.strip():
+                    diag["from_reasoning"] = True
+                    return reasoning, diag
+            legacy_text = _extract_text_field(first.get("text"))
+            if legacy_text.strip():
+                return legacy_text, diag
+        # Some gateways return `output_text` or `content` at top-level even on chat_completions
+        top_text = _extract_text_field(envelope.get("output_text") or envelope.get("content"))
+        if top_text.strip():
+            return top_text, diag
+        _LOG.warning(
+            "OA AI lenient chat_completions empty: keys=%s finish_reason=%s",
+            sorted(envelope.keys())[:10],
+            diag["finish_reason"],
+        )
+        raise ReviewError("INVALID_AI_RESPONSE", f"OA AI returned empty content (finish_reason={diag['finish_reason']})")
+
+    # responses API (lenient)
+    status = envelope.get("status")
+    diag["finish_reason"] = str(status) if status is not None else None
+    diag["truncated"] = status == "incomplete" or bool(envelope.get("incomplete_details"))
+    if isinstance(envelope.get("output_text"), str) and envelope["output_text"].strip():
+        return envelope["output_text"], diag
+
+    output = envelope.get("output")
+    text_parts = []
+    reasoning_parts = []
+    tool_calls = []
+    if isinstance(output, list):
+        for item in output:
+            if not isinstance(item, dict):
+                continue
+            itype = item.get("type")
+            if itype == "function_call":
+                tool_calls.append({"function": {"name": item.get("name"), "arguments": item.get("arguments")}})
+                continue
+            if itype == "reasoning":
+                for s in item.get("summary") or []:
+                    if isinstance(s, dict) and isinstance(s.get("text"), str):
+                        reasoning_parts.append(s["text"])
+                continue
+            if itype == "message" or "content" in item:
+                extracted = _extract_text_field(item.get("content"))
+                if extracted:
+                    text_parts.append(extracted)
+    if "".join(text_parts).strip():
+        return "".join(text_parts), diag
+    if tool_calls:
+        synth = _tool_calls_to_json(tool_calls)
+        if synth:
+            diag["from_tool_calls"] = True
+            return synth, diag
+    if "".join(reasoning_parts).strip():
+        diag["from_reasoning"] = True
+        return "".join(reasoning_parts), diag
+
+    _LOG.warning("OA AI lenient responses empty: keys=%s status=%s", sorted(envelope.keys())[:10], status)
+    raise ReviewError("INVALID_AI_RESPONSE", f"OA AI responses payload had no output text (status={status})")
+
+
 def _content(envelope, api):
     """Accept only a completed, non-refused, single assistant answer."""
     try:
@@ -569,8 +813,11 @@ class OAAdvisor:
             body[budget.settings.output_parameter] = budget.settings.output_tokens
         else:
             max_out = getattr(self, "_max_output_tokens", None)
-            reasoning_active = settings.reasoning is not None and settings.reasoning.mode == "on"
-            if max_out is not None and not reasoning_active:
+            # Only apply a tight output token cap when reasoning/thinking is explicitly OFF.
+            # When reasoning is None/"default", corporate thinking models (Qwen3/DeepSeek/gpt-oss/o-series)
+            # may burn >1024 tokens in hidden thinking and truncate with finish_reason="length".
+            reasoning_explicitly_off = settings.reasoning is not None and settings.reasoning.mode == "off"
+            if max_out is not None and reasoning_explicitly_off:
                 if settings.api == "chat_completions":
                     body["max_tokens"] = max_out
                 else:
@@ -626,28 +873,48 @@ class OAAdvisor:
     def _decode_reply(self, data, raw, prompt_version, *, budget=None, input_tokens=None, routing=None):
         self._observe("VALIDATING")
         settings = self.settings
-        envelope = _strict_json(raw)
-        content = _content(envelope, settings.api)
         decoder = getattr(self, "_json_decoder", None)
         lenient = bool(getattr(self, "_lenient_content", False)) and decoder is not None
+        diag = None
         if lenient:
+            envelope = _parse_envelope_lenient(raw, settings.api)
+            content, diag = _content_lenient(envelope, settings.api)
             value = decoder(content)
             if not isinstance(value, (dict, list)):
                 raise ReviewError("INVALID_AI_RESPONSE", "OA AI must return a JSON object or array")
+            raw_model = envelope.get("model")
+            if (isinstance(raw_model, str) and 1 <= len(raw_model) <= 200
+                    and not any(ch.isspace() or ord(ch) < 32 for ch in raw_model)):
+                actual_model = raw_model
+            else:
+                actual_model = settings.model
+            usage = _usage_lenient(envelope.get("usage"))
         else:
+            envelope = _strict_json(raw)
+            content = _content(envelope, settings.api)
             try:
                 value = _strict_json(content.encode("utf-8"))
             except UnicodeError:
                 raise ReviewError("INVALID_AI_RESPONSE", "OA AI must return strict UTF-8 JSON") from None
-        actual_model = envelope.get("model", settings.model)
-        check(isinstance(actual_model, str) and 1 <= len(actual_model) <= 200
-              and not any(ch.isspace() or ord(ch) < 32 for ch in actual_model),
-              "INVALID_AI_RESPONSE", "Invalid OA AI model provenance")
+            actual_model = envelope.get("model", settings.model)
+            check(isinstance(actual_model, str) and 1 <= len(actual_model) <= 200
+                  and not any(ch.isspace() or ord(ch) < 32 for ch in actual_model),
+                  "INVALID_AI_RESPONSE", "Invalid OA AI model provenance")
+            usage = _usage(envelope.get("usage"))
         metadata = {**self.describe(), "requested_model": settings.model, "model": actual_model,
                     "prompt_version": prompt_version, "input_sha256": hashlib.sha256(data).hexdigest(),
                     "response_sha256": hashlib.sha256(raw).hexdigest(),
                     "output_sha256": digest(value), "input_bytes": len(data), "output_bytes": len(raw),
-                    "usage": _usage(envelope.get("usage")), "model_called": True}
+                    "usage": usage, "model_called": True}
+        if diag is not None:
+            if diag.get("finish_reason"):
+                metadata["finish_reason"] = diag["finish_reason"]
+            if diag.get("truncated"):
+                metadata["truncated"] = True
+            if diag.get("from_reasoning"):
+                metadata["from_reasoning"] = True
+            if diag.get("from_tool_calls"):
+                metadata["from_tool_calls"] = True
         if routing is not None:
             metadata["routing"] = routing
         if budget is not None:
