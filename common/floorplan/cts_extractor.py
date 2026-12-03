@@ -161,12 +161,56 @@ class RawCtsRoute:
     is_shield: bool = False
 
 
+_PLACEHOLDER_PIN_TOKENS = frozenset({"", "-", "NA", "N/A", "NONE", "NULL"})
+
+
+def _parse_source_pins(*raw_values: Any, source_inst: str = "") -> tuple[str, ...]:
+    """Normalize single/multi clock source pin entries into a deduplicated tuple of `inst/pin` or port tokens.
+
+    Empty values and placeholder tokens (`-`, `NA`, `NONE`, `NULL`) are dropped so virtual clocks
+    with empty `sources` (e.g. `IO_*_VCLK`) yield an empty tuple `()`.
+    """
+    inst_clean = source_inst.strip().rstrip("/")
+    if inst_clean.upper() in _PLACEHOLDER_PIN_TOKENS:
+        inst_clean = ""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _push(raw_tok: str) -> None:
+        tok = raw_tok.strip().strip("{}")
+        if not tok or tok.upper() in _PLACEHOLDER_PIN_TOKENS:
+            return
+        if inst_clean and "/" not in tok.lstrip("/"):
+            tok = f"{inst_clean}/{tok.lstrip('/')}"
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+
+    for val in raw_values:
+        if val is None:
+            continue
+        if isinstance(val, (list, tuple, set)):
+            for elem in val:
+                if elem is None:
+                    continue
+                for part in re.split(r"[\s,;]+", str(elem)):
+                    _push(part)
+        else:
+            for part in re.split(r"[\s,;]+", str(val)):
+                _push(part)
+
+    if not out and inst_clean:
+        out.append(inst_clean)
+    return tuple(out)
+
+
 @dataclass
 class RawCtsClockMeta:
     parent_clock: str = ""
     is_generated: bool = False
     gen_rule: str = ""
     period_ns: float | None = None
+    source_pins: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -179,8 +223,10 @@ class RawCtsClockSpec:
     source pin (`GEN_*`) to distribute downstream nodes, sinks, and routes with
     `parent_clock`, `gen_rule`, and `period_ns`.
 
-    `source_inst` / `source_pin` are matched locally against DEF `+ USE CLOCK` driver
-    pins so internal generated clocks link cleanly to their upstream parent tree.
+    `source_inst` / `source_pin` / `source_pins` (`sources`) are matched locally
+    against DEF `+ USE CLOCK` `inst/pin` connections (independent of cell class)
+    so nested generated-clock chains hand off ownership at their exact source pins.
+    Virtual clocks with empty sources (e.g. `IO_*_VCLK`) are skipped automatically.
     """
     name: str
     source_pin: str = ""
@@ -189,6 +235,7 @@ class RawCtsClockSpec:
     is_generated: bool = False
     gen_rule: str = ""
     period_ns: float | None = None
+    source_pins: tuple[str, ...] = ()
 
 
 def _coerce_clock_spec(item: RawCtsClockSpec | dict[str, Any]) -> RawCtsClockSpec | None:
@@ -196,34 +243,100 @@ def _coerce_clock_spec(item: RawCtsClockSpec | dict[str, Any]) -> RawCtsClockSpe
         name = item.name.strip()[:256]
         if not name:
             return None
+        pins = _parse_source_pins(
+            item.source_pins,
+            item.source_pin,
+            source_inst=item.source_inst,
+        )
+        if not pins:
+            return None
         p_ns = item.period_ns if (item.period_ns is not None and item.period_ns > 0) else None
         p_clk = item.parent_clock.strip()[:256]
+        if p_clk.upper() in _PLACEHOLDER_PIN_TOKENS:
+            p_clk = ""
         return RawCtsClockSpec(
             name=name,
-            source_pin=item.source_pin.strip(),
+            source_pin=item.source_pin.strip() if item.source_pin.strip().upper() not in _PLACEHOLDER_PIN_TOKENS else pins[0],
             source_inst=item.source_inst.strip(),
             parent_clock=p_clk,
             is_generated=bool(item.is_generated or p_clk),
             gen_rule=item.gen_rule.strip()[:32],
             period_ns=p_ns,
+            source_pins=pins,
         )
     if isinstance(item, dict):
         name = str(item.get("name") or "").strip()[:256]
         if not name:
             return None
-        raw_p = item.get("period_ns")
-        p_ns = float(raw_p) if isinstance(raw_p, (int, float)) and float(raw_p) > 0 else None
-        p_clk = str(item.get("parent_clock") or "").strip()[:256]
+        src_inst = str(item.get("source_inst") or "").strip()
+        if "sources" in item:
+            # Explicit `sources: []` indicates a virtual clock (e.g. IO_*_VCLK) — do not fall back to root_pin.
+            pins = _parse_source_pins(item.get("sources"), source_inst=src_inst)
+        elif "source_pins" in item:
+            pins = _parse_source_pins(item.get("source_pins"), source_inst=src_inst)
+        else:
+            pins = _parse_source_pins(item.get("source_pin"), item.get("root_pin"), source_inst=src_inst)
+        if not pins:
+            return None
+        raw_p = item.get("period_ns") if item.get("period_ns") is not None else item.get("period")
+        p_ns = _float_or_none(raw_p)
+        if p_ns is not None and p_ns <= 0:
+            p_ns = None
+        p_clk = str(item.get("parent_clock") or item.get("master_clock") or "").strip()[:256]
+        if p_clk.upper() in _PLACEHOLDER_PIN_TOKENS:
+            p_clk = ""
+        raw_spin = str(item.get("source_pin") or "").strip()
+        if raw_spin.upper() in _PLACEHOLDER_PIN_TOKENS:
+            raw_spin = ""
         return RawCtsClockSpec(
             name=name,
-            source_pin=str(item.get("source_pin") or item.get("root_pin") or "").strip(),
-            source_inst=str(item.get("source_inst") or "").strip(),
+            source_pin=raw_spin or pins[0],
+            source_inst=src_inst,
             parent_clock=p_clk,
-            is_generated=bool(item.get("is_generated") or p_clk),
+            is_generated=bool(_bool_val(item.get("is_generated")) or p_clk),
             gen_rule=str(item.get("gen_rule") or "").strip()[:32],
             period_ns=p_ns,
+            source_pins=pins,
         )
     return None
+
+
+def _clock_specs_from_raw(raw: RawCtsData) -> list[RawCtsClockSpec]:
+    """Derive DEF subtree-splitting `RawCtsClockSpec` entries from a CTS dump / corporate `RawCtsData`.
+
+    Skips virtual clocks with empty sources (e.g. `IO_*_VCLK`).
+    """
+    specs: list[RawCtsClockSpec] = []
+    seen_names: list[str] = list(raw.clock_roots.keys())
+    seen_set = set(seen_names)
+    for cname in raw.clock_meta:
+        if cname not in seen_set:
+            seen_names.append(cname)
+            seen_set.add(cname)
+
+    for cname in seen_names:
+        meta = raw.clock_meta.get(cname)
+        root_entry = raw.clock_roots.get(cname)
+        rpin = (root_entry[0] if root_entry else "").strip()
+        if meta is not None and meta.source_pins:
+            pins = meta.source_pins
+        else:
+            pins = _parse_source_pins(rpin)
+        if not pins:
+            continue
+        p_clk = (meta.parent_clock if meta is not None else "").strip()
+        if p_clk.upper() in _PLACEHOLDER_PIN_TOKENS:
+            p_clk = ""
+        specs.append(RawCtsClockSpec(
+            name=cname,
+            source_pin=pins[0],
+            parent_clock=p_clk,
+            is_generated=bool((meta.is_generated if meta is not None else False) or p_clk),
+            gen_rule=meta.gen_rule if meta is not None else "",
+            period_ns=meta.period_ns if meta is not None else None,
+            source_pins=pins,
+        ))
+    return specs
 
 
 @dataclass
@@ -394,20 +507,39 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
         data.corner = str(raw.get("corner") or "").strip()[:120]
         for ck in raw.get("clocks") or []:
             if isinstance(ck, dict) and ck.get("name"):
-                cname = str(ck["name"])
+                cname = str(ck["name"]).strip()
+                if not cname:
+                    continue
+                src_inst = str(ck.get("source_inst") or "").strip()
+                if "sources" in ck:
+                    src_pins = _parse_source_pins(ck.get("sources"), source_inst=src_inst)
+                elif "source_pins" in ck:
+                    src_pins = _parse_source_pins(ck.get("source_pins"), source_inst=src_inst)
+                else:
+                    src_pins = _parse_source_pins(ck.get("source_pin"), ck.get("root_pin"), source_inst=src_inst)
+                raw_rpin = str(ck.get("root_pin") or "").strip()
+                if raw_rpin.upper() in _PLACEHOLDER_PIN_TOKENS:
+                    raw_rpin = ""
+                if ("sources" in ck or "source_pins" in ck) and not src_pins:
+                    # Explicit empty `sources` (e.g. IO_*_VCLK): clear placeholder root_pin so virtual clock is skipped
+                    resolved_rpin = ""
+                else:
+                    resolved_rpin = raw_rpin or (src_pins[0] if src_pins else "")
                 data.clock_roots[cname] = (
-                    str(ck.get("root_pin") or ""),
+                    resolved_rpin,
                     float(ck.get("root_x") or 0.0),
                     float(ck.get("root_y") or 0.0),
                 )
                 parent_clk = str(ck.get("parent_clock") or ck.get("master_clock") or "").strip()
+                if parent_clk.upper() in _PLACEHOLDER_PIN_TOKENS:
+                    parent_clk = ""
                 is_gen = _bool_val(ck.get("is_generated")) or bool(parent_clk)
                 gen_rule = str(ck.get("gen_rule") or "").strip()
                 if not gen_rule and ck.get("divide_by"):
                     gen_rule = f"/{ck['divide_by']}"
                 elif not gen_rule and ck.get("multiply_by"):
                     gen_rule = f"*{ck['multiply_by']}"
-                p_ns = _float_or_none(ck.get("period_ns") or ck.get("period"))
+                p_ns = _float_or_none(ck.get("period_ns") if ck.get("period_ns") is not None else ck.get("period"))
                 if p_ns is not None and p_ns <= 0:
                     p_ns = None
                 data.clock_meta[cname] = RawCtsClockMeta(
@@ -415,6 +547,7 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
                     is_generated=is_gen,
                     gen_rule=gen_rule[:32],
                     period_ns=p_ns,
+                    source_pins=src_pins,
                 )
         for b in raw.get("bounds") or []:
             if not isinstance(b, dict) or not b.get("name"):
@@ -518,10 +651,18 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
         tag = cols[0].upper()
         if tag == "CLOCK" and len(cols) >= 5:
             cname = cols[1].strip()
-            data.clock_roots[cname] = (cols[2], float(cols[3]), float(cols[4]))
-            parent_clk = cols[5].strip() if len(cols) > 5 and cols[5].strip() not in ("-", "NA", "NONE") else ""
+            if not cname:
+                continue
+            raw_rpin = cols[2].strip()
+            if raw_rpin.upper() in _PLACEHOLDER_PIN_TOKENS:
+                raw_rpin = ""
+            extra_sources = cols[9].strip() if len(cols) > 9 else ""
+            src_pins = _parse_source_pins(extra_sources, raw_rpin)
+            resolved_rpin = src_pins[0] if src_pins else raw_rpin
+            data.clock_roots[cname] = (resolved_rpin, float(cols[3]), float(cols[4]))
+            parent_clk = cols[5].strip() if len(cols) > 5 and cols[5].strip().upper() not in _PLACEHOLDER_PIN_TOKENS else ""
             is_gen = (_bool_val(cols[6]) if len(cols) > 6 else False) or bool(parent_clk)
-            gen_rule = cols[7].strip()[:32] if len(cols) > 7 and cols[7].strip() not in ("-", "NA") else ""
+            gen_rule = cols[7].strip()[:32] if len(cols) > 7 and cols[7].strip().upper() not in _PLACEHOLDER_PIN_TOKENS else ""
             p_ns = _float_or_none(cols[8]) if len(cols) > 8 else None
             if p_ns is not None and p_ns <= 0:
                 p_ns = None
@@ -530,6 +671,7 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
                 is_generated=is_gen,
                 gen_rule=gen_rule,
                 period_ns=p_ns,
+                source_pins=src_pins,
             )
         elif tag == "BOUND" and len(cols) >= 4:
             btype = cols[2].lower()
@@ -846,6 +988,13 @@ def extract_cts_from_def(
     }
     _MACRO_OUT_PINS = {"CLKOUT", "CKOUT", "CLK_OUT", "GCLK_OUT", "OUT", "CLK_O"}
     _CLK_IN_PINS = {"CP", "CK", "CLK", "CLKA", "CLKB", "CLKW", "CLKR", "GCLK", "A", "I", "IN"}
+    _LIKELY_IN_PINS = {
+        "CP", "CK", "CLK", "CLKA", "CLKB", "CLKW", "CLKR",
+        "A", "A0", "A1", "A2", "B", "B0", "B1", "B2",
+        "I", "I0", "I1", "I2", "IN", "IN0", "IN1",
+        "D", "D0", "D1", "E", "EN", "SE", "TE", "S", "S0", "S1",
+        "CLKIN", "CKIN", "CLK_IN", "REFCLK", "REF_CLK",
+    }
 
     def _resolve_macro(inst_name: str):
         m = macro_map.get(inst_name)
@@ -855,23 +1004,24 @@ def extract_cts_from_def(
 
     parsed_specs: list[RawCtsClockSpec] = []
     spec_source_pin_pairs: set[tuple[str, str]] = set()
+    spec_source_pin_pairs_ci: set[tuple[str, str]] = set()
     if clock_specs:
         for raw_sp in clock_specs:
             sp = _coerce_clock_spec(raw_sp)
             if sp is None:
                 continue
             parsed_specs.append(sp)
-            if sp.source_inst and sp.source_pin:
-                spec_source_pin_pairs.add((_norm_inst_key(sp.source_inst), sp.source_pin.lstrip("/").upper()))
-            elif "/" in sp.source_pin.lstrip("/"):
-                s_inst, s_pin = _norm_inst_key(sp.source_pin).rsplit("/", 1)
-                if s_inst and s_pin:
-                    spec_source_pin_pairs.add((s_inst, s_pin.upper()))
+            for raw_tok in sp.source_pins:
+                norm_tok = _norm_inst_key(raw_tok)
+                if "/" in norm_tok:
+                    s_inst, s_pin = norm_tok.rsplit("/", 1)
+                    if s_inst and s_pin:
+                        p_up = s_pin.upper()
+                        spec_source_pin_pairs.add((s_inst, p_up))
+                        spec_source_pin_pairs_ci.add((s_inst.lower(), p_up))
 
-    def _is_driver_pin(inst: str, pin: str) -> bool:
+    def _is_intrinsic_driver_pin(inst: str, pin: str) -> bool:
         p_up = pin.upper()
-        if spec_source_pin_pairs and (_norm_inst_key(inst), p_up) in spec_source_pin_pairs:
-            return True
         master = inst_info.get(inst, (0.0, 0.0, ""))[2]
         lef_outs = lef_out_pins_by_master.get(master)
         if lef_outs is not None:
@@ -879,6 +1029,28 @@ def extract_cts_from_def(
         if _resolve_macro(inst) is not None:
             return p_up in _MACRO_OUT_PINS
         return p_up in _OUT_PINS
+
+    def _is_spec_driver_candidate(inst: str, pin: str, has_other_intrinsic_drv: bool) -> bool:
+        p_up = pin.upper()
+        norm_i = _norm_inst_key(inst)
+        if (norm_i, p_up) not in spec_source_pin_pairs and (norm_i.lower(), p_up) not in spec_source_pin_pairs_ci:
+            return False
+        master = inst_info.get(inst, (0.0, 0.0, ""))[2]
+        lef_outs = lef_out_pins_by_master.get(master)
+        if lef_outs is not None:
+            return p_up in lef_outs
+        if has_other_intrinsic_drv and not _is_intrinsic_driver_pin(inst, pin):
+            # Do not invert net direction when an SDC source points to a load/input pin on an already-driven net
+            if p_up in _LIKELY_IN_PINS or _MACRO_CLK_PIN_RE.match(pin):
+                return False
+        return True
+
+    def _is_driver_pin(inst: str, pin: str) -> bool:
+        if _is_intrinsic_driver_pin(inst, pin):
+            return True
+        if spec_source_pin_pairs:
+            return _is_spec_driver_candidate(inst, pin, has_other_intrinsic_drv=False)
+        return False
 
     driver_to_nets: dict[str, list[int]] = {}
     net_driver: list[tuple[str, bool]] = []  # (driver_name, is_port)
@@ -891,11 +1063,18 @@ def extract_cts_from_def(
         drv_pin = ""
         drv_is_port = False
         loads: list[tuple[str, str]] = []
-        # First honor explicit SDC clock_specs source pin if present on this net
+        # First honor explicit SDC clock_specs output/driver pin if present on this net
         spec_drv_idx: int | None = None
         if spec_source_pin_pairs:
+            intrinsic_indices = [
+                ci for ci, (c_inst, c_pin) in enumerate(conns)
+                if c_inst == "PIN" or _is_intrinsic_driver_pin(c_inst, c_pin)
+            ]
             for ci, (inst, pin) in enumerate(conns):
-                if inst != "PIN" and (_norm_inst_key(inst), pin.upper()) in spec_source_pin_pairs:
+                if inst == "PIN":
+                    continue
+                has_other = any(other_i != ci for other_i in intrinsic_indices)
+                if _is_spec_driver_candidate(inst, pin, has_other_intrinsic_drv=has_other):
                     spec_drv_idx = ci
                     break
         if spec_drv_idx is not None:
@@ -931,71 +1110,119 @@ def extract_cts_from_def(
         elif drv_name:
             driver_to_nets.setdefault(drv_name, []).append(idx)
 
-    # Match optional SDC `clock_specs` (master + generated clocks) onto DEF `+ USE CLOCK` net indices
+    # Match optional SDC / CTS-dump `clock_specs` (master + generated clocks) onto DEF `+ USE CLOCK` nets
+    # by exact `inst/pin` (independent of cell class), supporting multi-source clocks and input-pin handoffs.
     master_spec_by_net: dict[int, RawCtsClockSpec] = {}
     gen_spec_by_net: dict[int, RawCtsClockSpec] = {}
     if parsed_specs:
         port_to_nets: dict[str, list[int]] = {}
+        port_ci_to_exact: dict[str, dict[str, list[int]]] = {}
         drv_pin_to_nets: dict[tuple[str, str], list[int]] = {}
+        drv_pin_ci_to_exact: dict[tuple[str, str], dict[str, list[int]]] = {}
         drv_inst_to_nets: dict[str, list[int]] = {}
+        drv_inst_ci_to_exact: dict[str, dict[str, list[int]]] = {}
+        load_pin_set: set[tuple[str, str]] = set()
+        load_pin_ci_to_insts: dict[tuple[str, str], set[str]] = {}
         net_name_to_idx: dict[str, int] = {}
         for idx, (nname, _conns, _segs, _ndr, _sh) in enumerate(clock_nets):
             net_name_to_idx[_norm_inst_key(nname)] = idx
             dname, dis_port = net_driver[idx]
             dpin = net_driver_pin[idx]
             if dis_port and dname:
-                port_to_nets.setdefault(_norm_inst_key(dname), []).append(idx)
+                p_norm = _norm_inst_key(dname)
+                port_to_nets.setdefault(p_norm, []).append(idx)
+                port_ci_to_exact.setdefault(p_norm.lower(), {}).setdefault(p_norm, []).append(idx)
             elif dname:
                 d_norm = _norm_inst_key(dname)
                 drv_inst_to_nets.setdefault(d_norm, []).append(idx)
+                drv_inst_ci_to_exact.setdefault(d_norm.lower(), {}).setdefault(d_norm, []).append(idx)
                 if dpin:
-                    drv_pin_to_nets.setdefault((d_norm, dpin.upper()), []).append(idx)
+                    p_up = dpin.upper()
+                    drv_pin_to_nets.setdefault((d_norm, p_up), []).append(idx)
+                    drv_pin_ci_to_exact.setdefault((d_norm.lower(), p_up), {}).setdefault(d_norm, []).append(idx)
+            for l_inst, l_pin in net_loads[idx]:
+                if l_inst == "PIN":
+                    continue
+                l_norm = _norm_inst_key(l_inst)
+                lp_up = l_pin.upper()
+                load_pin_set.add((l_norm, lp_up))
+                load_pin_ci_to_insts.setdefault((l_norm.lower(), lp_up), set()).add(l_norm)
 
-        def _match_spec_net(sp: RawCtsClockSpec) -> int | None:
-            raw_inst = _norm_inst_key(sp.source_inst) if sp.source_inst else ""
-            raw_pin = sp.source_pin.strip().lstrip("/")
-            if raw_inst:
-                pin_up = raw_pin.upper()
-                if pin_up:
-                    hits = drv_pin_to_nets.get((raw_inst, pin_up))
-                    if hits:
-                        return hits[0]
-                hits = drv_inst_to_nets.get(raw_inst)
-                if hits and (not pin_up or len(hits) == 1):
-                    return hits[0]
-                return None
-            if not raw_pin:
-                return None
-            norm_full = _norm_inst_key(raw_pin)
+        def _ci_unique_nets(bucket: dict[str, list[int]] | None) -> list[int]:
+            if not bucket or len(bucket) != 1:
+                return []
+            return next(iter(bucket.values()))
+
+        def _match_single_source_pin(raw_tok: str) -> list[int]:
+            norm_full = _norm_inst_key(raw_tok)
+            if not norm_full:
+                return []
             if "/" in norm_full:
                 s_inst, s_pin = norm_full.rsplit("/", 1)
-                hits = drv_pin_to_nets.get((s_inst, s_pin.upper()))
+                p_up = s_pin.upper()
+                # 1) Exact (inst, output_pin) match — cell-class agnostic
+                hits = drv_pin_to_nets.get((s_inst, p_up))
                 if hits:
-                    return hits[0]
-                hits = drv_inst_to_nets.get(s_inst)
-                if hits and len(hits) == 1:
-                    return hits[0]
+                    return list(hits)
+                # 2) Unique case-insensitive (inst, output_pin) fallback
+                ci_hits = _ci_unique_nets(drv_pin_ci_to_exact.get((s_inst.lower(), p_up)))
+                if ci_hits:
+                    return list(ci_hits)
+                # 3) Input/load pin match: hand off at the instance's driven clock net(s)
+                if (s_inst, p_up) in load_pin_set:
+                    out_hits = drv_inst_to_nets.get(s_inst)
+                    if out_hits:
+                        return list(out_hits)
+                ci_load_insts = load_pin_ci_to_insts.get((s_inst.lower(), p_up))
+                if ci_load_insts and len(ci_load_insts) == 1:
+                    only_inst = next(iter(ci_load_insts))
+                    out_hits = drv_inst_to_nets.get(only_inst)
+                    if out_hits:
+                        return list(out_hits)
+                # 4) Single-output instance fallback (handles pin-name aliases when cell has 1 clock output)
+                inst_hits = drv_inst_to_nets.get(s_inst) or _ci_unique_nets(drv_inst_ci_to_exact.get(s_inst.lower()))
+                if inst_hits and len(inst_hits) == 1:
+                    return list(inst_hits)
+                # 5) Exact DEF net name match
                 if norm_full in net_name_to_idx:
-                    return net_name_to_idx[norm_full]
-                return None
-            # Single token: try IO port first, then top-level driver inst, then DEF net name
-            p_hits = port_to_nets.get(norm_full)
+                    return [net_name_to_idx[norm_full]]
+                return []
+            # Single token: try IO port first, then top-level single-output driver inst, then DEF net name
+            p_hits = port_to_nets.get(norm_full) or _ci_unique_nets(port_ci_to_exact.get(norm_full.lower()))
             if p_hits:
-                return p_hits[0]
-            i_hits = drv_inst_to_nets.get(norm_full)
+                return list(p_hits)
+            i_hits = drv_inst_to_nets.get(norm_full) or _ci_unique_nets(drv_inst_ci_to_exact.get(norm_full.lower()))
             if i_hits and len(i_hits) == 1:
-                return i_hits[0]
-            return net_name_to_idx.get(norm_full)
+                return list(i_hits)
+            if norm_full in net_name_to_idx:
+                return [net_name_to_idx[norm_full]]
+            return []
 
-        for sp in parsed_specs:
-            matched_idx = _match_spec_net(sp)
-            if matched_idx is None:
+        def _match_spec_nets(sp: RawCtsClockSpec) -> list[int]:
+            matched: list[int] = []
+            seen_m: set[int] = set()
+            for tok in sp.source_pins:
+                for m_idx in _match_single_source_pin(tok):
+                    if m_idx not in seen_m:
+                        seen_m.add(m_idx)
+                        matched.append(m_idx)
+            return matched
+
+        # Prioritize functional specs over scan/DFT specs when multi-mode `-add` clocks share the same source pin
+        ordered_specs = sorted(
+            parsed_specs,
+            key=lambda sp: (1 if _SCAN_CLK_RE.search(sp.name.rsplit("/", 1)[-1]) else 0),
+        )
+        for sp in ordered_specs:
+            matched_indices = _match_spec_nets(sp)
+            if not matched_indices:
                 continue
-            if sp.is_generated:
-                # First generated spec owns a net (avoids N-way route duplication for `-add` multi-mode clocks)
-                gen_spec_by_net.setdefault(matched_idx, sp)
-            else:
-                master_spec_by_net.setdefault(matched_idx, sp)
+            for matched_idx in matched_indices:
+                if sp.is_generated:
+                    # First (functional-priority) generated spec owns a net to avoid N-way route duplication
+                    gen_spec_by_net.setdefault(matched_idx, sp)
+                else:
+                    master_spec_by_net.setdefault(matched_idx, sp)
 
     data = RawCtsData(source_tool="def")
     next_node_id = 1
@@ -1239,17 +1466,28 @@ def extract_cts_from_def(
                     clk_visited_nets.discard(n_idx)
             return False
 
-        data.clock_roots[clk_name] = (root_pin_label[:256], rx, ry)
+        data.clock_roots.setdefault(clk_name, (root_pin_label[:256], rx, ry))
         is_gen_flag = is_generated_override if is_generated_override is not None else bool(parent_clk)
         if parent_clk or is_gen_flag or gen_rule or period_ns is not None:
-            if parent_clk:
+            if parent_clk and clk_name not in parent_clock_of:
                 parent_clock_of[clk_name] = parent_clk
-            data.clock_meta[clk_name] = RawCtsClockMeta(
-                parent_clock=parent_clk or "",
-                is_generated=is_gen_flag,
-                gen_rule=gen_rule,
-                period_ns=period_ns,
-            )
+            prev_meta = data.clock_meta.get(clk_name)
+            if prev_meta is None:
+                data.clock_meta[clk_name] = RawCtsClockMeta(
+                    parent_clock=parent_clk or "",
+                    is_generated=is_gen_flag,
+                    gen_rule=gen_rule,
+                    period_ns=period_ns,
+                )
+            else:
+                if parent_clk and not prev_meta.parent_clock:
+                    prev_meta.parent_clock = parent_clk
+                if is_gen_flag:
+                    prev_meta.is_generated = True
+                if gen_rule and not prev_meta.gen_rule:
+                    prev_meta.gen_rule = gen_rule
+                if period_ns is not None and prev_meta.period_ns is None:
+                    prev_meta.period_ns = period_ns
         return True
 
     # 1) Traverse top-level IO PIN & SDC master clock roots first (per-clock visited_nets preserves DFT shared muxes)
@@ -1345,6 +1583,10 @@ def extract_cts_from_def(
             if mac is not None and mac.inst_name != drv_name and mac.inst_name in inst_input_clocks:
                 cands.extend(inst_input_clocks[mac.inst_name])
 
+        if gspec is not None:
+            self_low = gspec.name.lower()
+            cands = [c for c in cands if c[0].lower() != self_low]
+
         if gspec is not None and gspec.parent_clock:
             want_low = gspec.parent_clock.lower()
             # 1) Exact / case-insensitive physical edge match to SDC parent_clock
@@ -1398,21 +1640,20 @@ def extract_cts_from_def(
                 if mac is not None and mac.inst_name != c_drv:
                     cand_nets_by_drv.setdefault(mac.inst_name, []).append(c_net)
 
-    pending_gen_net_by_name_ci: dict[str, int] = {
-        item[5].name.lower(): item[0]
-        for item in pending_internal
-        if item[5] is not None
-    }
+    pending_gen_nets_by_name_ci: dict[str, list[int]] = {}
+    for item in pending_internal:
+        if item[5] is not None:
+            pending_gen_nets_by_name_ci.setdefault(item[5].name.lower(), []).append(item[0])
 
     dep_children: dict[int, set[int]] = {u: set() for u in cand_by_net}
     dep_parents: dict[int, set[int]] = {u: set() for u in cand_by_net}
 
     for c_net, _drv, _im, _id, _it, gspec in pending_internal:
         if gspec is not None and gspec.parent_clock:
-            p_net = pending_gen_net_by_name_ci.get(gspec.parent_clock.lower())
-            if p_net is not None and p_net != c_net:
-                dep_children[p_net].add(c_net)
-                dep_parents[c_net].add(p_net)
+            for p_net in pending_gen_nets_by_name_ci.get(gspec.parent_clock.lower(), ()):
+                if p_net != c_net:
+                    dep_children[p_net].add(c_net)
+                    dep_parents[c_net].add(p_net)
 
     for src_net in cand_by_net:
         seen_probe: set[int] = set()
@@ -1484,7 +1725,7 @@ def extract_cts_from_def(
                     and (
                         not gsp.parent_clock
                         or _find_existing_clock_ci(gsp.parent_clock) is not None
-                        or gsp.parent_clock.lower() not in pending_gen_net_by_name_ci
+                        or gsp.parent_clock.lower() not in pending_gen_nets_by_name_ci
                     )
                 )
                 return (
@@ -1784,24 +2025,79 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
     else:
         merged_routes = list(secondary.routes)
 
-    # Keep all primary clocks plus only secondary clocks actually referenced by merged nodes/sinks/routes
-    referenced_clocks: set[str] = set(primary.clock_roots)
+    # Collect active clocks referenced by merged nodes/sinks/routes plus their ancestor chain
+    active_clocks: set[str] = set()
     for nd in merged_nodes:
-        referenced_clocks.add(nd.clock)
+        active_clocks.add(nd.clock)
     for sk in merged_sinks:
-        referenced_clocks.add(sk.clock)
+        active_clocks.add(sk.clock)
     for rt in merged_routes:
-        referenced_clocks.add(rt.clock)
+        active_clocks.add(rt.clock)
 
-    merged_clock_roots = {
-        k: v for k, v in secondary.clock_roots.items() if k in referenced_clocks and k not in primary.clock_roots
-    }
-    merged_clock_roots.update(primary.clock_roots)
+    # Preserve ancestor clocks of any active clock so parent_clock_id chains stay intact
+    anc_queue = list(active_clocks)
+    while anc_queue:
+        cur_c = anc_queue.pop()
+        p_meta = primary.clock_meta.get(cur_c)
+        s_meta = secondary.clock_meta.get(cur_c)
+        for cand_p in (
+            p_meta.parent_clock if p_meta is not None else "",
+            s_meta.parent_clock if s_meta is not None else "",
+        ):
+            if cand_p and cand_p not in active_clocks and (cand_p in primary.clock_roots or cand_p in secondary.clock_roots):
+                active_clocks.add(cand_p)
+                anc_queue.append(cand_p)
 
-    merged_clock_meta = {
-        k: v for k, v in secondary.clock_meta.items() if k in referenced_clocks and k not in primary.clock_meta
-    }
-    merged_clock_meta.update(primary.clock_meta)
+    # Keep physical primary clocks + all active clocks, while skipping source-less virtual clocks
+    # (e.g. IO_*_VCLK with empty `sources` and 0 nodes/sinks/routes)
+    referenced_clocks: set[str] = set(active_clocks)
+    for cname, (rpin, _rx, _ry) in primary.clock_roots.items():
+        if cname in referenced_clocks:
+            continue
+        p_meta = primary.clock_meta.get(cname)
+        rpin_clean = (rpin or "").strip()
+        has_sources = bool(rpin_clean and rpin_clean.upper() not in _PLACEHOLDER_PIN_TOKENS) or bool(
+            p_meta is not None and p_meta.source_pins
+        )
+        if has_sources:
+            referenced_clocks.add(cname)
+
+    merged_clock_roots: dict[str, tuple[str, float, float]] = {}
+    for k, v in secondary.clock_roots.items():
+        if k in referenced_clocks:
+            merged_clock_roots[k] = v
+    for k, (p_rpin, p_rx, p_ry) in primary.clock_roots.items():
+        if k not in referenced_clocks:
+            continue
+        sec_v = secondary.clock_roots.get(k)
+        if sec_v is not None:
+            s_rpin, s_rx, s_ry = sec_v
+            use_rpin = p_rpin if (p_rpin and p_rpin.strip().upper() not in _PLACEHOLDER_PIN_TOKENS) else s_rpin
+            if p_rx == 0.0 and p_ry == 0.0 and (s_rx != 0.0 or s_ry != 0.0):
+                merged_clock_roots[k] = (use_rpin, s_rx, s_ry)
+            else:
+                merged_clock_roots[k] = (use_rpin, p_rx, p_ry)
+        else:
+            merged_clock_roots[k] = (p_rpin, p_rx, p_ry)
+
+    merged_clock_meta: dict[str, RawCtsClockMeta] = {}
+    for k, v in secondary.clock_meta.items():
+        if k in referenced_clocks:
+            merged_clock_meta[k] = v
+    for k, pm in primary.clock_meta.items():
+        if k not in referenced_clocks:
+            continue
+        sm = secondary.clock_meta.get(k)
+        if sm is not None:
+            merged_clock_meta[k] = RawCtsClockMeta(
+                parent_clock=pm.parent_clock or sm.parent_clock,
+                is_generated=bool(pm.is_generated or sm.is_generated),
+                gen_rule=pm.gen_rule or sm.gen_rule,
+                period_ns=pm.period_ns if pm.period_ns is not None else sm.period_ns,
+                source_pins=pm.source_pins or sm.source_pins,
+            )
+        else:
+            merged_clock_meta[k] = pm
 
     merged = RawCtsData(
         source_tool=primary.source_tool if primary.source_tool != "def" else secondary.source_tool,
@@ -2639,11 +2935,22 @@ def extract_and_build_cts_pack(
     if primary is None and cts_dump_path is not None and cts_dump_path.is_file():
         primary = parse_cts_dump_file(cts_dump_path)
 
-    # Supplement with DEF `+ USE CLOCK` routes/topology whenever DEF is present and routes are missing (or pure DEF mode)
+    # Supplement with DEF `+ USE CLOCK` topology/routes whenever DEF is present and topology or routes are missing.
+    # Pass clock source pins from `primary` (CTS dump / corporate extractor) into `clock_specs` so DEF BFS
+    # hands off subtree & route ownership at each generated clock's exact `inst/pin` (skipping virtual clocks).
     def_raw: RawCtsData | None = None
     if def_path is not None and def_path.is_file():
-        if primary is None or (routing_mode != "none" and not primary.routes):
-            def_raw = extract_cts_from_def(def_path, scene, routing_mode=routing_mode, lef_paths=lef_paths)
+        need_def_topo = primary is None or (not primary.nodes and not primary.sinks)
+        need_def_routes = routing_mode != "none" and (primary is None or not primary.routes)
+        if need_def_topo or need_def_routes:
+            derived_specs = _clock_specs_from_raw(primary) if primary is not None else None
+            def_raw = extract_cts_from_def(
+                def_path,
+                scene,
+                routing_mode=routing_mode,
+                lef_paths=lef_paths,
+                clock_specs=derived_specs or None,
+            )
 
     fused = _merge_raw_cts(primary, def_raw)
     if fused is None:
