@@ -89,6 +89,7 @@ import {
 } from './viewerPresets'
 import type { CtsPanelTab } from './CtsAnalyzerDock'
 import { StepProgressionPanel } from './StepProgressionPanel'
+import { TopFloorplanWorkspace } from './TopFloorplanWorkspace'
 import { DENSITY_MAP_META, normalizeDensityMapMode, type DensityMapMode } from './densityMap'
 import {
   DESIGN_STEPS,
@@ -756,6 +757,17 @@ export default function FloorplanReviewPage() {
   )
 
   const activeIsTop = detail ? detail.fp_version.scope_kind === 'top' : isTopBlock
+  const [topReviewMode, setTopReviewMode] = useState<'planner' | 'viewer'>('planner')
+  const [blankTopSpec, setBlankTopSpec] = useState<{ dieW: number; dieH: number; populate: boolean } | null>(null)
+  const [blankTopDieWInput, setBlankTopDieWInput] = useState('3000')
+  const [blankTopDieHInput, setBlankTopDieHInput] = useState('2400')
+  const [blankTopPopulateInput, setBlankTopPopulateInput] = useState(true)
+
+  useEffect(() => {
+    setBlankTopSpec(null)
+    if (isTopBlock) setTopReviewMode('planner')
+  }, [projectId, selectedBlockId, isTopBlock])
+
   const activeChecklistTpl = activeIsTop
     ? (workspace?.checklist_template.top_items || [])
     : (workspace?.checklist_template.subblock_items || [])
@@ -3143,6 +3155,12 @@ export default function FloorplanReviewPage() {
   const splitLayout = useMemo(() => computeSplitLayout(splitRoot), [splitRoot])
   const paneCount = splitLayout.leaves.length
   const isSplit = paneCount > 1
+  const showTopPlannerWorkspace = Boolean(
+    !isSplit &&
+    project &&
+    (areaProjectId || atlas.demo) &&
+    (blankTopSpec !== null || (activeIsTop && topReviewMode === 'planner' && Boolean(detail?.scene))),
+  )
   const paneOrderById = useMemo(
     () => new Map(splitLayout.leaves.map(l => [l.paneId, l.orderIndex + 1])),
     [splitLayout.leaves],
@@ -4124,18 +4142,76 @@ export default function FloorplanReviewPage() {
                 임시 DB 우회 모드
               </Badge>
             )}
-            {workspace && (
+            {workspace && !showTopPlannerWorkspace && (
               <Button size="sm" variant="outline" onClick={() => openReuseDialog('project')} title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 체크리스트·뷰어 프리셋 관리">
                 <FolderInput size={14} />프리셋 · 재활용
+              </Button>
+            )}
+            {(activeIsTop || blankTopSpec !== null) && project && (areaProjectId || atlas.demo) && (
+              <div className="fp-top-mode-toggle" role="group" aria-label="TOP 뷰 모드 전환">
+                <button
+                  type="button"
+                  className={`fp-top-mode-toggle-btn${showTopPlannerWorkspace ? ' is-active' : ''}`}
+                  onClick={() => {
+                    if (isSplit) handleUnsplitAll()
+                    setTopReviewMode('planner')
+                    if (!detail?.scene && !blankTopSpec) {
+                      setBlankTopSpec({
+                        dieW: Math.max(200, Number(blankTopDieWInput) || 3000),
+                        dieH: Math.max(200, Number(blankTopDieHInput) || 2400),
+                        populate: blankTopPopulateInput,
+                      })
+                    }
+                  }}
+                >
+                  TOP 플래닝 · Bus/Util
+                </button>
+                <button
+                  type="button"
+                  className={`fp-top-mode-toggle-btn${!showTopPlannerWorkspace ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setBlankTopSpec(null)
+                    setTopReviewMode('viewer')
+                  }}
+                >
+                  도면 · CTS · 체크리스트
+                </button>
+              </div>
+            )}
+            {!activeIsTop && blankTopSpec === null && project && (areaProjectId || atlas.demo) && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const topBlkObj = blocks.find(b => b.name.trim() === project.name.trim())
+                  if (topBlkObj) {
+                    const nextBid = topBlkObj.area_id || topBlkObj.id
+                    setSelectedBlockId(nextBid)
+                    setSelectedFpId('')
+                    setCompareFpId('')
+                    setSelectedUploadId('')
+                    setTopReviewMode('planner')
+                    void atlas.selectScope({ projectId: project.id, blockId: topBlkObj.id, versionId: '' })
+                  } else {
+                    if (isSplit) handleUnsplitAll()
+                    setTopReviewMode('planner')
+                    setBlankTopSpec({ dieW: 3000, dieH: 2400, populate: true })
+                  }
+                }}
+                title="TOP 전용 Floorplan 플래닝 · 버스 연결 · Sub-block 리사이즈 검토 화면 열기"
+              >
+                TOP 전용 검토
               </Button>
             )}
             {detail && (
               <>
                 <Badge variant="outline">{activeIsTop ? 'TOP Full-chip' : 'Sub-block'}</Badge>
                 {activeStageSpec && <Badge variant="secondary">{activeStageSpec.label}</Badge>}
-                <Button size="sm" onClick={openPublishDialog}>
-                  <Share2 size={14} />Confluence 게시 · HTML 내보내기
-                </Button>
+                {!showTopPlannerWorkspace && (
+                  <Button size="sm" onClick={openPublishDialog}>
+                    <Share2 size={14} />Confluence 게시 · HTML 내보내기
+                  </Button>
+                )}
               </>
             )}
           </div>
@@ -4250,6 +4326,21 @@ export default function FloorplanReviewPage() {
           <h2>Area/Power 워크스페이스 연결 필요</h2>
           <p>홈 또는 프로젝트 비교 탭에서 이 프로젝트를 Area/Power 카탈로그에 먼저 연결한 뒤 VWP에서 Floorplan 데이터를 업로드하세요.</p>
         </section>
+      ) : showTopPlannerWorkspace ? (
+        <TopFloorplanWorkspace
+          areaProjectId={areaProjectId}
+          projectName={project.name}
+          processName={project.process}
+          baseScene={activeIsTop ? (detail?.scene || null) : null}
+          baseFpVersionId={activeIsTop ? (selectedFpId || null) : null}
+          demo={atlas.demo}
+          catalog={atlas.catalog}
+          authRequest={auth.request}
+          canWrite={canWrite}
+          initialBlankSpec={blankTopSpec}
+          onNotify={msg => { setError(''); setNotice(msg) }}
+          onError={msg => setError(msg)}
+        />
       ) : !isSplit && (!detail || !detail.scene) && (workspacePending || detailPending) ? (
         <section className="fp-loading-state" role="status" aria-live="polite">
           <LoaderCircle size={30} className="spin" aria-hidden="true" />
@@ -4262,6 +4353,41 @@ export default function FloorplanReviewPage() {
         </section>
       ) : !isSplit && (!detail || !detail.scene) ? (
         <section className="fp-empty-state">
+          {isTopBlock && (
+            <div className="fp-top-blank-launch">
+              <div className="fp-top-blank-launch-head">
+                <h2>TOP DEF 없이 바로 TOP Floorplan 계획 시작하기 (What-if)</h2>
+                <p>초기 칩 기획 단계에서 Die 크기를 정하고, Black-box 또는 이미 수집된 Sub-block DB를 갈아끼우며 AHB/AXI 포트 배치와 Utilization 변화를 즉시 검토할 수 있습니다.</p>
+              </div>
+              <div className="fp-top-blank-launch-controls">
+                <label>
+                  <span>Die W (µm)</span>
+                  <input type="number" min={200} step={100} value={blankTopDieWInput} onChange={e => setBlankTopDieWInput(e.target.value)} />
+                </label>
+                <label>
+                  <span>Die H (µm)</span>
+                  <input type="number" min={200} step={100} value={blankTopDieHInput} onChange={e => setBlankTopDieHInput(e.target.value)} />
+                </label>
+                <label className="fp-top-check-row">
+                  <input type="checkbox" checked={blankTopPopulateInput} onChange={e => setBlankTopPopulateInput(e.target.checked)} />
+                  <span>프로젝트 Sub-block 자동 배치</span>
+                </label>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setTopReviewMode('planner')
+                    setBlankTopSpec({
+                      dieW: Math.max(200, Number(blankTopDieWInput) || 3000),
+                      dieH: Math.max(200, Number(blankTopDieHInput) || 2400),
+                      populate: blankTopPopulateInput,
+                    })
+                  }}
+                >
+                  TOP 플래닝 시작
+                </Button>
+              </div>
+            </div>
+          )}
           <Terminal size={24} />
           <h2>수집된 Floorplan 데이터가 없습니다</h2>
           <p>VWP 환경에서 로컬 DEF/LEF로부터 경량 SVG·메타데이터·익명 팩만 추출해 업로드하세요 (원본 DEF/LEF는 DB로 전송되지 않습니다). <code>--eco-num</code>에 <code>syn</code>~<code>chip_finish</code> 또는 <code>eco00</code>~<code>eco99</code>를 지정합니다.</p>

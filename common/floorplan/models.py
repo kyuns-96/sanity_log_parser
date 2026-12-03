@@ -536,6 +536,30 @@ class BistGroupSummary(BaseModel):
     dispersed_warning: bool = False
 
 
+TopBusProtocol = Literal["AHB", "AXI", "APB", "CLK", "IRQ", "DATA", "CTRL", "OTHER"]
+
+
+class TopBusLink(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(min_length=1, max_length=120)
+    bus_name: str = Field(min_length=1, max_length=200)
+    protocol: TopBusProtocol = "OTHER"
+    src_inst: str = Field(min_length=1, max_length=512)
+    dst_inst: str = Field(min_length=1, max_length=512)
+    bit_width: int = Field(default=1, ge=1, le=200_000)
+    src_local_xy: tuple[float, float] | None = None
+    dst_local_xy: tuple[float, float] | None = None
+    src_span: tuple[float, float, float, float] | None = None
+    dst_span: tuple[float, float, float, float] | None = None
+    src_side: Literal["L", "R", "B", "T"] | None = None
+    dst_side: Literal["L", "R", "B", "T"] | None = None
+    src_pins: list[str] = Field(default_factory=list, max_length=24)
+    dst_pins: list[str] = Field(default_factory=list, max_length=24)
+    source: Literal["def_net", "auto_match", "manual", "csv"] = "def_net"
+    color: str | None = Field(default=None, max_length=24)
+    note: str = Field(default="", max_length=400)
+
+
 class FloorplanScene(BaseModel):
     model_config = ConfigDict(extra="ignore")
     schema_version: int = 1
@@ -559,6 +583,7 @@ class FloorplanScene(BaseModel):
     vt_density_grids: dict[str, list[int]] = Field(default_factory=dict)
     module_regions: list[ModuleRegionSummary] = Field(default_factory=list, max_length=500)
     bist_summary: list[BistGroupSummary] = Field(default_factory=list, max_length=500)
+    top_bus_links: list[TopBusLink] = Field(default_factory=list, max_length=2000)
     stats: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("vt_density_grids")
