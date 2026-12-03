@@ -30,24 +30,36 @@ import sys
 from typing import Any, BinaryIO, Iterable, Literal
 import zlib
 
+from .cell_name_pack import (
+    BuiltCellNamePack,
+    build_cell_name_pack_from_parent_stream,
+)
 from .cell_pack import (
     BuiltCellPack,
+    CELL_PACK_KIND_SHIFT,
+    CELL_PACK_SIZE_MASK,
     CHUNK_GRID_SIZE,
     CellPackNode,
     MAX_HIER_DEPTH,
     MAX_HIER_NODES,
     MAX_NODE_DEPTH,
     MAX_SIZE_TABLE,
+    MAX_SIZE_TABLE_V2,
     build_cell_pack_artifacts,
     compute_chunk_quantization,
 )
 from .classifier import (
+    CELL_KIND_FF,
+    CELL_KIND_LAT,
+    CELL_KIND_STD,
+    CELL_KIND_TO_CODE,
     CellClassification,
     DefaultCellClassifier,
     DefaultMacroClassifier,
     FloorplanCellClassifier,
     FloorplanMacroClassifier,
     MacroClassification,
+    infer_cell_kind_from_master,
     infer_vt_class_from_master,
     sanitize_macro_attributes,
 )
@@ -631,12 +643,34 @@ def _find_lef_pin_end(data: bytes, raw_pname: bytes, start: int, limit: int) -> 
     return None
 
 
+def _is_ff_data_pin_upper(p_up: bytes) -> bool:
+    if p_up in (b"D", b"DI", b"DIN", b"DA", b"DB", b"D0", b"D1", b"D0_0"):
+        return True
+    if len(p_up) >= 2 and p_up[0] == 68:  # 'D'
+        c1 = p_up[1]
+        if 48 <= c1 <= 57 or c1 == 91:  # 'D0'..'D9', 'D['
+            return True
+    return False
+
+
+def _is_ff_q_pin_upper(p_up: bytes) -> bool:
+    if p_up in (b"Q", b"QN", b"QB", b"Q_N", b"QA", b"Q0", b"Q1", b"QN0", b"QN1"):
+        return True
+    if len(p_up) >= 2 and p_up[0] == 81:  # 'Q'
+        c1 = p_up[1]
+        if 48 <= c1 <= 57 or c1 == 91:  # 'Q0'..'Q9', 'Q['
+            return True
+    if p_up.startswith((b"QN[", b"QB[")):
+        return True
+    return False
+
+
 def _extract_lef_pin_info(
     data: bytes,
     body_start: int,
     end_pos: int,
-) -> tuple[tuple[str, ...], tuple[str, ...], bool, bool]:
-    """Extract `(output_pins, input_pins, is_sequential, has_signal_pins)` from `PIN` blocks in a LEF `MACRO`."""
+) -> tuple[tuple[str, ...], tuple[str, ...], bool, bool, str]:
+    """Extract `(output_pins, input_pins, is_sequential, has_signal_pins, cell_kind)` from `PIN` blocks in a LEF `MACRO`."""
     first_pin = data.find(b"PIN ", body_start, end_pos)
     use_regex_fallback = False
     if first_pin < 0:
@@ -646,7 +680,7 @@ def _extract_lef_pin_info(
             and data.find(b"pin\t", body_start, end_pos) < 0
             and data.find(b"Pin ", body_start, end_pos) < 0
         ):
-            return (), (), False, False
+            return (), (), False, False, "std"
         use_regex_fallback = True
 
     output_pins: list[str] = []
@@ -655,12 +689,15 @@ def _extract_lef_pin_info(
     seen_in: set[str] = set()
     has_signal_pins = False
     has_clk = False
+    has_true_clk_pin = False
     has_d = False
     has_g = False
+    has_te = False
     has_q_out = False
+    has_gclk_out = False
 
     def _consume_pin(raw_pname: bytes, p_start: int, p_end: int) -> None:
-        nonlocal has_signal_pins, has_clk, has_d, has_g, has_q_out
+        nonlocal has_signal_pins, has_clk, has_true_clk_pin, has_d, has_g, has_te, has_q_out, has_gclk_out
         probe_end = min(p_end, p_start + 1024)
         port_pos = data.find(b"PORT", p_start, probe_end)
         if port_pos > p_start:
@@ -694,20 +731,40 @@ def _extract_lef_pin_info(
             if p_str not in seen_out:
                 seen_out.add(p_str)
                 output_pins.append(p_str)
-            if p_up in (b"Q", b"QN", b"QB", b"Q_N"):
+            if _is_ff_q_pin_upper(p_up):
                 has_q_out = True
+            elif p_up in (b"GCLK", b"ECK", b"QCK", b"CLKO", b"CLKOUT"):
+                has_gclk_out = True
         else:
             if dir_up in (b"INPUT", b"INOUT", b"FEEDTHRU") or not dir_up:
                 if p_str not in seen_in:
                     seen_in.add(p_str)
                     input_pins.append(p_str)
             if dir_up == b"INPUT" or not dir_up:
-                if use_up == b"CLOCK" or p_up in _SEQ_CLK_PINS_B:
+                if p_up in _SEQ_CLK_PINS_B:
                     has_clk = True
-                elif p_up in (b"D", b"D0", b"DI"):
-                    has_d = True
-                elif p_up in (b"G", b"GN", b"GATE"):
+                    has_true_clk_pin = True
+                elif p_up in (b"G", b"GN", b"GATE", b"LE", b"EN", b"E", b"ENA"):
                     has_g = True
+                    if use_up == b"CLOCK":
+                        has_clk = True
+                elif use_up == b"CLOCK":
+                    has_clk = True
+                    has_true_clk_pin = True
+                elif _is_ff_data_pin_upper(p_up):
+                    has_d = True
+                elif p_up in (b"TE", b"SE", b"TEST_EN"):
+                    has_te = True
+
+    def _classify_pin_kind() -> tuple[bool, str]:
+        is_icg_pins = has_true_clk_pin and (not has_d) and (
+            has_gclk_out or (has_g and has_te) or (has_g and has_q_out)
+        )
+        is_ff_pins = (not is_icg_pins) and has_true_clk_pin and (has_d or has_q_out)
+        is_lat_pins = (not is_icg_pins) and (not has_true_clk_pin) and has_d and has_g and has_q_out
+        is_seq = has_clk or is_ff_pins or is_lat_pins
+        ckind = "ff" if is_ff_pins else ("lat" if is_lat_pins else "std")
+        return is_seq, ckind
 
     if not use_regex_fallback:
         p = first_pin
@@ -738,8 +795,8 @@ def _extract_lef_pin_info(
             _consume_pin(raw_pname, ne, p_end)
             p = data.find(b"PIN ", next_from, end_pos)
 
-        is_seq = has_clk or (has_d and has_g and has_q_out)
-        return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins
+        is_seq, ckind = _classify_pin_kind()
+        return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins, ckind
 
     scan_end = end_pos
     obs_m = _LEF_OBS_START_B_RE.search(data, body_start, end_pos)
@@ -752,7 +809,7 @@ def _extract_lef_pin_info(
 
     matches = list(_LEF_PIN_START_B_RE.finditer(data, body_start, scan_end))
     if not matches:
-        return (), (), False, False
+        return (), (), False, False, "std"
 
     n_matches = len(matches)
     for idx, pm in enumerate(matches):
@@ -761,8 +818,8 @@ def _extract_lef_pin_info(
         p_end = matches[idx + 1].start() if idx + 1 < n_matches else scan_end
         _consume_pin(raw_pname, p_start, p_end)
 
-    is_seq = has_clk or (has_d and has_g and has_q_out)
-    return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins
+    is_seq, ckind = _classify_pin_kind()
+    return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins, ckind
 
 
 def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
@@ -831,7 +888,7 @@ def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
                             has_explicit_origin=om is not None,
                         )
 
-                    out_pins, in_pins, is_seq, has_sig_pins = _extract_lef_pin_info(data, body_start, end_pos)
+                    out_pins, in_pins, is_seq, has_sig_pins, lef_cell_kind = _extract_lef_pin_info(data, body_start, end_pos)
 
                     entry: dict[str, Any] = {
                         "class": mclass,
@@ -846,6 +903,7 @@ def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
                         if out_pins:
                             entry["output_pins"] = out_pins
                         entry["input_pins"] = in_pins
+                        entry["cell_kind"] = lef_cell_kind
                     if is_seq:
                         entry["is_sequential"] = True
                     macros[name_b.decode("utf-8", "replace")] = entry
@@ -922,9 +980,20 @@ class _FastModAcc:
 
 
 class _CellPackCollector:
-    """Per-worker anonymized std-cell bbox collector (`array('H')` SoA per `(local_nid, cx, cy)`)."""
+    """Per-worker std-cell bbox + 2-bit cell-kind collector (`array('H')` SoA per `(local_nid, cx, cy)`)."""
 
-    __slots__ = ("size_map", "size_list", "master_size_cache", "node_map", "node_keys", "node_counts", "node_areas", "chunks")
+    __slots__ = (
+        "size_map",
+        "size_list",
+        "master_size_cache",
+        "node_map",
+        "node_keys",
+        "node_counts",
+        "node_areas",
+        "node_ff_counts",
+        "node_lat_counts",
+        "chunks",
+    )
 
     def __init__(self) -> None:
         self.size_map: dict[tuple[int, int], int] = {}
@@ -934,6 +1003,8 @@ class _CellPackCollector:
         self.node_keys: list[bytes] = []
         self.node_counts: list[int] = []
         self.node_areas: list[float] = []
+        self.node_ff_counts: list[int] = []
+        self.node_lat_counts: list[int] = []
         self.chunks: dict[tuple[int, int, int], tuple[array, array, array]] = {}
 
     def get_size_idx(self, master_b: bytes, rotated: bool, w_um: float, h_um: float, dbu: float) -> int:
@@ -946,7 +1017,7 @@ class _CellPackCollector:
         dim = (w_dbu, h_dbu)
         sid = self.size_map.get(dim)
         if sid is None:
-            if len(self.size_list) < MAX_SIZE_TABLE:
+            if len(self.size_list) < MAX_SIZE_TABLE_V2:
                 sid = len(self.size_list)
                 self.size_list.append(dim)
                 self.size_map[dim] = sid
@@ -955,7 +1026,17 @@ class _CellPackCollector:
         self.master_size_cache[key] = sid
         return sid
 
-    def add_cell(self, node_key_b: bytes, cx: int, cy: int, x_q: int, y_q: int, sid: int, c_area: float) -> None:
+    def add_cell(
+        self,
+        node_key_b: bytes,
+        cx: int,
+        cy: int,
+        x_q: int,
+        y_q: int,
+        sid: int,
+        c_area: float,
+        kind_code: int = CELL_KIND_STD,
+    ) -> None:
         nid = self.node_map.get(node_key_b)
         if nid is None:
             nid = len(self.node_keys)
@@ -963,20 +1044,148 @@ class _CellPackCollector:
             self.node_keys.append(node_key_b)
             self.node_counts.append(1)
             self.node_areas.append(c_area)
+            self.node_ff_counts.append(1 if kind_code == CELL_KIND_FF else 0)
+            self.node_lat_counts.append(1 if kind_code == CELL_KIND_LAT else 0)
         else:
             self.node_counts[nid] += 1
             self.node_areas[nid] += c_area
+            if kind_code == CELL_KIND_FF:
+                self.node_ff_counts[nid] += 1
+            elif kind_code == CELL_KIND_LAT:
+                self.node_lat_counts[nid] += 1
+        packed_sid = ((kind_code & 3) << CELL_PACK_KIND_SHIFT) | (sid & CELL_PACK_SIZE_MASK)
         ckey = (nid, cx, cy)
         buf = self.chunks.get(ckey)
         if buf is None:
             xs = array("H", (x_q,))
             ys = array("H", (y_q,))
-            ss = array("H", (sid,))
+            ss = array("H", (packed_sid,))
             self.chunks[ckey] = (xs, ys, ss)
         else:
             buf[0].append(x_q)
             buf[1].append(y_q)
-            buf[2].append(sid)
+            buf[2].append(packed_sid)
+
+
+class _CellNameCollector:
+    """Memory-compact per-worker std-cell name + quantized coord + kind collector (zero per-cell Python str objects)."""
+
+    __slots__ = ("parent_map", "parent_keys", "parent_leaf_blobs", "parent_xs", "parent_ys", "parent_kinds")
+
+    def __init__(self) -> None:
+        self.parent_map: dict[bytes, int] = {}
+        self.parent_keys: list[bytes] = []
+        self.parent_leaf_blobs: list[bytearray] = []
+        self.parent_xs: list[array] = []
+        self.parent_ys: list[array] = []
+        self.parent_kinds: list[bytearray] = []
+
+    def add_cell(self, raw_inst_b: bytes, sep_b: bytes, nx_q: int, ny_q: int, kind_code: int) -> None:
+        last_sep = raw_inst_b.rfind(sep_b)
+        if last_sep > 0:
+            p_b = raw_inst_b[:last_sep]
+            l_b = raw_inst_b[last_sep + len(sep_b) :]
+            if not l_b:
+                p_b = b""
+                l_b = raw_inst_b
+        else:
+            p_b = b""
+            l_b = raw_inst_b
+        pid = self.parent_map.get(p_b)
+        if pid is None:
+            pid = len(self.parent_keys)
+            self.parent_map[p_b] = pid
+            self.parent_keys.append(p_b)
+            lb = bytearray(l_b)
+            lb.append(10)
+            self.parent_leaf_blobs.append(lb)
+            self.parent_xs.append(array("H", (nx_q,)))
+            self.parent_ys.append(array("H", (ny_q,)))
+            self.parent_kinds.append(bytearray((kind_code,)))
+        else:
+            lb = self.parent_leaf_blobs[pid]
+            lb.extend(l_b)
+            lb.append(10)
+            self.parent_xs[pid].append(nx_q)
+            self.parent_ys[pid].append(ny_q)
+            self.parent_kinds[pid].append(kind_code)
+
+
+def _finalize_cell_name_pack(
+    collectors: list[_CellNameCollector],
+    *,
+    fp_ver: str,
+    design_name: str,
+    hier_separator: str,
+    die_bbox_um: tuple[float, float, float, float],
+    design_stage: str | None = None,
+) -> BuiltCellNamePack | None:
+    """Merge per-worker name collectors deterministically (`workers=1 == workers=N`) into `DAFPNAME` v1."""
+    if not collectors:
+        return None
+
+    parent_sources: dict[str, list[tuple[int, int]]] = {}
+    for w_idx, col in enumerate(collectors):
+        for l_pid, raw_pb in enumerate(col.parent_keys):
+            if not raw_pb:
+                clean_p = ""
+            else:
+                pb = raw_pb.replace(b"\\", b"") if b"\\" in raw_pb else raw_pb
+                clean_p = pb.decode("utf-8", "replace").strip(hier_separator)
+            parent_sources.setdefault(clean_p, []).append((w_idx, l_pid))
+
+    if not parent_sources:
+        return None
+
+    sorted_parents = sorted(parent_sources.keys())
+
+    def _iter_runs() -> Iterable[tuple[str, list[bytes], array, array, bytearray]]:
+        for p_str in sorted_parents:
+            srcs = parent_sources[p_str]
+            leaves_raw: list[bytes] = []
+            xs_all = array("H")
+            ys_all = array("H")
+            ks_all = bytearray()
+            for w_idx, l_pid in srcs:
+                col = collectors[w_idx]
+                blob = col.parent_leaf_blobs[l_pid]
+                if not blob:
+                    continue
+                if b"\\" in blob:
+                    part_leaves = [lb.replace(b"\\", b"") for lb in bytes(blob[:-1]).split(b"\n")]
+                else:
+                    part_leaves = bytes(blob[:-1]).split(b"\n")
+                leaves_raw.extend(part_leaves)
+                xs_all.extend(col.parent_xs[l_pid])
+                ys_all.extend(col.parent_ys[l_pid])
+                ks_all.extend(col.parent_kinds[l_pid])
+                # Free per-parent buffers immediately as we stream to keep peak RAM bounded
+                col.parent_leaf_blobs[l_pid] = bytearray()
+                col.parent_xs[l_pid] = array("H")
+                col.parent_ys[l_pid] = array("H")
+                col.parent_kinds[l_pid] = bytearray()
+
+            n = len(leaves_raw)
+            if n == 0:
+                continue
+            if n == 1:
+                yield (p_str, leaves_raw, xs_all, ys_all, ks_all)
+                continue
+            order = sorted(range(n), key=lambda i: (leaves_raw[i], xs_all[i], ys_all[i], ks_all[i]))
+            s_leaves = [leaves_raw[i] for i in order]
+            s_xs = array("H", (xs_all[i] for i in order))
+            s_ys = array("H", (ys_all[i] for i in order))
+            s_ks = bytearray(ks_all[i] for i in order)
+            yield (p_str, s_leaves, s_xs, s_ys, s_ks)
+
+    return build_cell_name_pack_from_parent_stream(
+        fp_ver=fp_ver,
+        design_name=design_name,
+        hier_separator=hier_separator,
+        die_bbox_um=die_bbox_um,
+        sorted_parent_runs=_iter_runs(),
+        design_stage=design_stage,
+    )
 
 
 def _finalize_cell_pack(
@@ -995,18 +1204,20 @@ def _finalize_cell_pack(
     if not collectors:
         return None
 
-    # 1. Global deterministic size table
+    # 1. Global deterministic size table (capped at MAX_SIZE_TABLE_V2 so top 2 bits carry cell_kind)
     all_dims: set[tuple[int, int]] = set()
     for col in collectors:
         all_dims.update(col.size_list)
     if not all_dims:
         return None
-    size_table_dbu = sorted(all_dims)[:MAX_SIZE_TABLE]
+    size_table_dbu = sorted(all_dims)[:MAX_SIZE_TABLE_V2]
     global_size_idx = {dim: idx for idx, dim in enumerate(size_table_dbu)}
 
-    # 2. Clean node paths & aggregate direct stats
+    # 2. Clean node paths & aggregate direct stats (including FF / LAT counts)
     direct_counts: dict[str, int] = {}
     direct_areas: dict[str, float] = {}
+    direct_ff_counts: dict[str, int] = {}
+    direct_lat_counts: dict[str, int] = {}
     worker_clean_paths: list[list[str]] = []
     for col in collectors:
         clean_list: list[str] = []
@@ -1019,6 +1230,8 @@ def _finalize_cell_pack(
             clean_list.append(path)
             direct_counts[path] = direct_counts.get(path, 0) + col.node_counts[idx]
             direct_areas[path] = direct_areas.get(path, 0.0) + col.node_areas[idx]
+            direct_ff_counts[path] = direct_ff_counts.get(path, 0) + col.node_ff_counts[idx]
+            direct_lat_counts[path] = direct_lat_counts.get(path, 0) + col.node_lat_counts[idx]
         worker_clean_paths.append(clean_list)
 
     if not direct_counts:
@@ -1090,10 +1303,14 @@ def _finalize_cell_pack(
     # Recompute direct stats after optional overflow folding
     folded_counts: dict[str, int] = {p: 0 for p in kept_set}
     folded_areas: dict[str, float] = {p: 0.0 for p in kept_set}
+    folded_ff_counts: dict[str, int] = {p: 0 for p in kept_set}
+    folded_lat_counts: dict[str, int] = {p: 0 for p in kept_set}
     for p, cnt in direct_counts.items():
         target = _resolve_kept(p)
         folded_counts[target] = folded_counts.get(target, 0) + cnt
         folded_areas[target] = folded_areas.get(target, 0.0) + direct_areas.get(p, 0.0)
+        folded_ff_counts[target] = folded_ff_counts.get(target, 0) + direct_ff_counts.get(p, 0)
+        folded_lat_counts[target] = folded_lat_counts.get(target, 0) + direct_lat_counts.get(p, 0)
 
     ordered_paths = sorted(kept_set, key=lambda p: (_path_depth(p), p))
     path_to_gid = {p: idx for idx, p in enumerate(ordered_paths)}
@@ -1122,11 +1339,14 @@ def _finalize_cell_pack(
                 depth=depth,
                 cell_count=folded_counts.get(p, 0),
                 cell_area_um2=round(folded_areas.get(p, 0.0), 2),
+                ff_count=folded_ff_counts.get(p, 0),
+                lat_count=folded_lat_counts.get(p, 0),
             )
         )
 
-    # 4. Merge chunks into global `(global_nid, cx, cy)` with global `size_idx`
+    # 4. Merge chunks into global `(global_nid, cx, cy)` preserving top 2-bit `cell_kind` in `size_idx`
     merged_chunks: dict[tuple[int, int, int], tuple[array, array, array]] = {}
+    kind_mask = ~CELL_PACK_SIZE_MASK & 0xFFFF
     for col, clean_paths in zip(collectors, worker_clean_paths):
         size_remap = [global_size_idx.get(dim, 0) for dim in col.size_list]
         identity_sizes = all(size_remap[i] == i for i in range(len(size_remap)))
@@ -1134,7 +1354,11 @@ def _finalize_cell_pack(
         for (lnid, cx, cy), (xs, ys, ss) in col.chunks.items():
             gnid = node_remap[lnid]
             gkey = (gnid, cx, cy)
-            remapped_ss = ss if identity_sizes else array("H", (size_remap[s] for s in ss))
+            remapped_ss = (
+                ss
+                if identity_sizes
+                else array("H", ((s & kind_mask) | size_remap[s & CELL_PACK_SIZE_MASK] for s in ss))
+            )
             dst = merged_chunks.get(gkey)
             if dst is None:
                 if identity_sizes:
@@ -1157,6 +1381,7 @@ def _finalize_cell_pack(
         nodes=nodes,
         chunks_by_key=merged_chunks,
         design_stage=design_stage,
+        has_cell_kinds=True,
     )
 
 
@@ -1258,9 +1483,14 @@ def _resolve_vt_code(cres: CellClassification, master: str) -> int:
     return _VT_CLASS_TO_CODE.get(vt, 0)
 
 
+def _resolve_cell_kind_code(cres: CellClassification, master: str, lef_info: dict[str, Any] | None) -> int:
+    ck = cres.cell_kind if cres.cell_kind is not None else infer_cell_kind_from_master(master, lef_info)
+    return CELL_KIND_TO_CODE.get(ck, CELL_KIND_STD)
+
+
 def _build_mbist_master_index(
     lef_macros: dict[str, dict[str, Any]],
-    master_seed: dict[bytes, tuple[float, float, float, int, int] | MacroClassification | Literal[False]],
+    master_seed: dict[bytes, tuple[float, float, float, int, int, int] | MacroClassification | Literal[False]],
 ) -> _MbistMasterIndex:
     """Build universal combinational/sequential output pin sets and enrich std-cell `master_seed` entries."""
     profiles_list: list[frozenset[bytes]] = [_DEFAULT_OUT_PINS_B]
@@ -1340,7 +1570,7 @@ def _build_mbist_master_index(
         clean_master_codes[master] = mcode
         seed_val = master_seed.get(mb)
         if isinstance(seed_val, tuple):
-            master_seed[mb] = (seed_val[0], seed_val[1], seed_val[2], mcode, seed_val[4])
+            master_seed[mb] = (seed_val[0], seed_val[1], seed_val[2], mcode, seed_val[4], seed_val[5])
 
     return _MbistMasterIndex(
         profiles=tuple(profiles_list),
@@ -1359,9 +1589,9 @@ def _build_master_seed(
     default_classifier: DefaultMacroClassifier,
     cell_classifier: FloorplanCellClassifier | None,
     default_cell_classifier: DefaultCellClassifier,
-) -> dict[bytes, tuple[float, float, float, int, int] | MacroClassification | Literal[False]]:
-    """Pre-classify all LEF masters once into (w_um, h_um, area_um2, mbist_code, vt_code), MacroClassification, or False (ignored)."""
-    seed: dict[bytes, tuple[float, float, float, int, int] | MacroClassification | Literal[False]] = {}
+) -> dict[bytes, tuple[float, float, float, int, int, int] | MacroClassification | Literal[False]]:
+    """Pre-classify all LEF masters once into (w_um, h_um, area_um2, mbist_code, vt_code, kind_code), MacroClassification, or False (ignored)."""
+    seed: dict[bytes, tuple[float, float, float, int, int, int] | MacroClassification | Literal[False]] = {}
     for master, info in lef_macros.items():
         mb = master.encode("utf-8")
         res = _classify_master_with_fallback(
@@ -1399,14 +1629,14 @@ def _build_master_seed(
             else:
                 cw = float(cres.width_um or w)
                 ch = float(cres.height_um or h)
-                seed[mb] = (cw, ch, cw * ch, 0, _resolve_vt_code(cres, master))
+                seed[mb] = (cw, ch, cw * ch, 0, _resolve_vt_code(cres, master), _resolve_cell_kind_code(cres, master, info))
     return seed
 
 
 def _process_components_block(
     block: bytes,
     *,
-    master_cache: dict[bytes, tuple[float, float, float, int, int] | MacroClassification | Literal[False]],
+    master_cache: dict[bytes, tuple[float, float, float, int, int, int] | MacroClassification | Literal[False]],
     lef_macros: dict[str, dict[str, Any]],
     classifier: FloorplanMacroClassifier | None,
     default_classifier: DefaultMacroClassifier,
@@ -1436,6 +1666,9 @@ def _process_components_block(
     vt_hvt_out: list[float] | None = None,
     vt_slvt_out: list[float] | None = None,
     cell_pack_collector: _CellPackCollector | None = None,
+    cell_name_collector: _CellNameCollector | None = None,
+    inv_span_x_name: float = 0.0,
+    inv_span_y_name: float = 0.0,
     chunk_span_x: int = 1,
     chunk_span_y: int = 1,
     pos_quantum: int = 1,
@@ -1447,7 +1680,7 @@ def _process_components_block(
     mbist_exc_hashes_out: array | None = None,
     mbist_exc_pids_out: array | None = None,
     bist_ctrl_prefixes_b: tuple[tuple[bytes, bytes], ...] = (),
-) -> tuple[int, float, int]:
+) -> tuple[int, float, int, int, int]:
     """Ultra-fast zero-regex bytes parser for a semicolon-aligned COMPONENTS block.
 
     NEVER runs regexes against `inst_name` hierarchy paths (avoids false positives on std cells inside
@@ -1460,6 +1693,8 @@ def _process_components_block(
     std_count = 0
     std_area = 0.0
     ignored_count = 0
+    ff_count = 0
+    lat_count = 0
     grid_m1 = grid_size - 1
     check_mbist_ctrl = (
         mbist_ctrl_re is not None
@@ -1549,7 +1784,14 @@ def _process_components_block(
                     sw = float(cres.width_um or (lef_info.get("width") if lef_info else 0.0) or 0.5)
                     sh = float(cres.height_um or (lef_info.get("height") if lef_info else 0.0) or 0.5)
                     mcode = mbist_index.classify_master_bytes(master_b) if mbist_index is not None else 0
-                    info = (sw, sh, sw * sh, mcode, _resolve_vt_code(cres, clean_master_str))
+                    info = (
+                        sw,
+                        sh,
+                        sw * sh,
+                        mcode,
+                        _resolve_vt_code(cres, clean_master_str),
+                        _resolve_cell_kind_code(cres, clean_master_str, lef_info),
+                    )
             master_cache[master_b] = info
 
         if info is False and not has_bist and not has_exact_macros:
@@ -1604,7 +1846,7 @@ def _process_components_block(
             if info is False:
                 ignored_count += 1
                 continue
-            c_w_um, c_h_um, c_area, c_mcode, c_vt = info  # type: ignore[misc]
+            c_w_um, c_h_um, c_area, c_mcode, c_vt, c_kind = info  # type: ignore[misc]
             if c_mcode and collect_mbist_state:
                 if clean_inst_cached is None:
                     clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
@@ -1664,6 +1906,10 @@ def _process_components_block(
 
             std_count += 1
             std_area += c_area
+            if c_kind == CELL_KIND_FF:
+                ff_count += 1
+            elif c_kind == CELL_KIND_LAT:
+                lat_count += 1
 
             gx = int((ix - die_x0_i) * inv_span_x_grid)
             if gx < 0:
@@ -1729,7 +1975,20 @@ def _process_components_block(
                         if y_q > 65535:
                             y_q = 65535
                 sid = cell_pack_collector.get_size_idx(master_b, orient_rot, c_w_um, c_h_um, dbu)
-                cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area)
+                cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area, c_kind)
+
+            if cell_name_collector is not None:
+                nx_q = int((ix - die_x0_i) * inv_span_x_name + 0.5)
+                if nx_q < 0:
+                    nx_q = 0
+                elif nx_q > 65535:
+                    nx_q = 65535
+                ny_q = int((iy - die_y0_i) * inv_span_y_name + 0.5)
+                if ny_q < 0:
+                    ny_q = 0
+                elif ny_q > 65535:
+                    ny_q = 65535
+                cell_name_collector.add_cell(raw_inst_b, sep_b, nx_q, ny_q, c_kind)
 
             if bist_ctrl_node_b is not None or s1 > 0:
                 if bist_ctrl_node_b is not None:
@@ -1856,7 +2115,7 @@ def _process_components_block(
             )
         )
 
-    return std_count, std_area, ignored_count
+    return std_count, std_area, ignored_count, ff_count, lat_count
 
 
 # Globals populated right before `fork` so child processes inherit read-only state with zero IPC pickling
@@ -1871,12 +2130,15 @@ def _fork_parse_range(
     tuple[list[float], list[float], list[float], list[float]],
     dict[bytes, _FastModAcc],
     _CellPackCollector | None,
+    _CellNameCollector | None,
     dict[bytes, tuple[str, str]],
     array | None,
     array | None,
     array | None,
     int,
     float,
+    int,
+    int,
     int,
 ]:
     start_off, end_off = args
@@ -1905,6 +2167,9 @@ def _fork_parse_range(
     inv_span_y_tile: float = ctx["inv_span_y_tile"]
     sep_b: bytes = ctx["sep_b"]
     include_cell_pack: bool = ctx["include_cell_pack"]
+    include_cell_name_pack: bool = ctx["include_cell_name_pack"]
+    inv_span_x_name: float = ctx["inv_span_x_name"]
+    inv_span_y_name: float = ctx["inv_span_y_name"]
     chunk_span_x: int = ctx["chunk_span_x"]
     chunk_span_y: int = ctx["chunk_span_y"]
     pos_quantum: int = ctx["pos_quantum"]
@@ -1922,6 +2187,7 @@ def _fork_parse_range(
     vt_slvt_part = [0.0] * grid_len
     mod_accs_part: dict[bytes, _FastModAcc] = {}
     cp_collector = _CellPackCollector() if include_cell_pack else None
+    cn_collector = _CellNameCollector() if include_cell_name_pack else None
     controller_cells_part: dict[bytes, tuple[str, str]] = {}
     seq_hashes_part: array | None = array("q") if mbist_index is not None else None
     exc_hashes_part: array | None = array("q") if mbist_index is not None else None
@@ -1929,6 +2195,8 @@ def _fork_parse_range(
     total_cnt = 0
     total_area = 0.0
     total_ignored = 0
+    total_ff = 0
+    total_lat = 0
 
     rem = b""
     pos = start_off
@@ -1947,7 +2215,7 @@ def _fork_parse_range(
                 continue
             block = buf[: last_semi + 1]
             rem = buf[last_semi + 1 :]
-            c, a, ign = _process_components_block(
+            c, a, ign, ffc, latc = _process_components_block(
                 block,
                 master_cache=master_cache,
                 lef_macros=lef_macros,
@@ -1979,6 +2247,9 @@ def _fork_parse_range(
                 vt_hvt_out=vt_hvt_part,
                 vt_slvt_out=vt_slvt_part,
                 cell_pack_collector=cp_collector,
+                cell_name_collector=cn_collector,
+                inv_span_x_name=inv_span_x_name,
+                inv_span_y_name=inv_span_y_name,
                 chunk_span_x=chunk_span_x,
                 chunk_span_y=chunk_span_y,
                 pos_quantum=pos_quantum,
@@ -1994,9 +2265,11 @@ def _fork_parse_range(
             total_cnt += c
             total_area += a
             total_ignored += ign
+            total_ff += ffc
+            total_lat += latc
 
     if rem.strip():
-        c, a, ign = _process_components_block(
+        c, a, ign, ffc, latc = _process_components_block(
             rem,
             master_cache=master_cache,
             lef_macros=lef_macros,
@@ -2028,6 +2301,9 @@ def _fork_parse_range(
             vt_hvt_out=vt_hvt_part,
             vt_slvt_out=vt_slvt_part,
             cell_pack_collector=cp_collector,
+            cell_name_collector=cn_collector,
+            inv_span_x_name=inv_span_x_name,
+            inv_span_y_name=inv_span_y_name,
             chunk_span_x=chunk_span_x,
             chunk_span_y=chunk_span_y,
             pos_quantum=pos_quantum,
@@ -2043,6 +2319,8 @@ def _fork_parse_range(
         total_cnt += c
         total_area += a
         total_ignored += ign
+        total_ff += ffc
+        total_lat += latc
 
     return (
         macros_part,
@@ -2050,6 +2328,7 @@ def _fork_parse_range(
         (vt_lvt_part, vt_rvt_part, vt_hvt_part, vt_slvt_part),
         mod_accs_part,
         cp_collector,
+        cn_collector,
         controller_cells_part,
         seq_hashes_part,
         exc_hashes_part,
@@ -2057,6 +2336,8 @@ def _fork_parse_range(
         total_cnt,
         total_area,
         total_ignored,
+        total_ff,
+        total_lat,
     )
 
 
@@ -2922,7 +3203,7 @@ def _extract_tessent_bist_from_def(
     def_path: Path,
     *,
     lef_macros: dict[str, dict[str, Any]],
-    master_seed: dict[bytes, tuple[float, float, float, int, int] | MacroClassification | Literal[False]],
+    master_seed: dict[bytes, tuple[float, float, float, int, int, int] | MacroClassification | Literal[False]],
     macros: list[MacroBox],
     controller_cells: dict[bytes, tuple[str, str]],
     comp_ranges: list[tuple[int, int]],
@@ -3264,7 +3545,7 @@ def apply_bist_map_to_scene(
     return scene.model_copy(update={"macros": updated_macros, "bist_summary": bist_summary, "stats": new_stats})
 
 
-def parse_def_with_cell_pack(
+def parse_def_with_packs(
     def_path: Path,
     lef_macros: dict[str, dict[str, Any]],
     *,
@@ -3284,10 +3565,11 @@ def parse_def_with_cell_pack(
     grid_size: int = 64,
     workers: int | None = None,
     include_cell_pack: bool = True,
+    include_cell_name_pack: bool = True,
     cell_hier_depth: int = 2,
     auto_detect_bist: bool = True,
-) -> tuple[FloorplanScene, BuiltCellPack | None]:
-    """High-speed DEF(.gz) + LEF extractor returning `(FloorplanScene, BuiltCellPack | None)`."""
+) -> tuple[FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None]:
+    """High-speed DEF(.gz) + LEF extractor returning `(FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None)`."""
     if not (1 <= cell_hier_depth <= MAX_HIER_DEPTH):
         raise ValueError(f"cell_hier_depth must be between 1 and {MAX_HIER_DEPTH}.")
     bist_b_lookup: dict[bytes, tuple[str, str | None]] = {}
@@ -3356,6 +3638,8 @@ def parse_def_with_cell_pack(
     mod_accs: dict[bytes, _FastModAcc] = {}
     stream_cp_collector: _CellPackCollector | None = _CellPackCollector() if include_cell_pack else None
     fork_cp_collectors: list[_CellPackCollector] = []
+    stream_cn_collector: _CellNameCollector | None = _CellNameCollector() if include_cell_name_pack else None
+    fork_cn_collectors: list[_CellNameCollector] = []
     stream_seq_hashes: array | None = array("q") if auto_detect_bist else None
     stream_exc_hashes: array | None = array("q") if auto_detect_bist else None
     stream_exc_pids: array | None = array("I") if auto_detect_bist else None
@@ -3365,6 +3649,8 @@ def parse_def_with_cell_pack(
     std_cell_count = 0
     std_cell_area = 0.0
     ignored_cell_count = 0
+    ff_cell_count = 0
+    lat_cell_count = 0
 
     is_gz = def_path.name.lower().endswith(".gz")
     file_size = def_path.stat().st_size if def_path.is_file() else 0
@@ -3374,7 +3660,7 @@ def parse_def_with_cell_pack(
     comp_ranges: list[tuple[int, int]] = []  # Recorded during scan for uncompressed DEF
     net_ranges: list[tuple[int, int]] = []  # Recorded during scan for uncompressed DEF (local MBIST fanout)
 
-    def _grid_factors() -> tuple[int, int, float, float, float, float, int, int, int]:
+    def _grid_factors() -> tuple[int, int, float, float, float, float, float, float, int, int, int]:
         x0, y0, x1, y1 = die_bbox
         x0_i = int(round(x0 * dbu))
         y0_i = int(round(y0 * dbu))
@@ -3390,6 +3676,8 @@ def parse_def_with_cell_pack(
             grid_size / dy_i,
             float(MODULE_TILE_GRID) / dx_i,
             float(MODULE_TILE_GRID) / dy_i,
+            65535.0 / dx_i,
+            65535.0 / dy_i,
             c_span_x,
             c_span_y,
             pos_q,
@@ -3572,12 +3860,12 @@ def parse_def_with_cell_pack(
 
                     end_m = _END_SEC_RES[b"COMPONENTS"].search(buf, pos)
                     # Streaming single-process bytes fast path (for .def.gz or < 32 MiB .def)
-                    die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, c_span_x, c_span_y, pos_q = _grid_factors()
+                    die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, inv_nx, inv_ny, c_span_x, c_span_y, pos_q = _grid_factors()
                     if end_m is None:
                         work = comp_rem + buf[pos:]
                         last_semi = work.rfind(b";")
                         if last_semi >= 0:
-                            c, a, ign = _process_components_block(
+                            c, a, ign, ffc, latc = _process_components_block(
                                 work[: last_semi + 1],
                                 master_cache=master_cache,
                                 lef_macros=lef_macros,
@@ -3609,6 +3897,9 @@ def parse_def_with_cell_pack(
                                 vt_hvt_out=vt_hvt,
                                 vt_slvt_out=vt_slvt,
                                 cell_pack_collector=stream_cp_collector,
+                                cell_name_collector=stream_cn_collector,
+                                inv_span_x_name=inv_nx,
+                                inv_span_y_name=inv_ny,
                                 chunk_span_x=c_span_x,
                                 chunk_span_y=c_span_y,
                                 pos_quantum=pos_q,
@@ -3624,6 +3915,8 @@ def parse_def_with_cell_pack(
                             std_cell_count += c
                             std_cell_area += a
                             ignored_cell_count += ign
+                            ff_cell_count += ffc
+                            lat_cell_count += latc
                             comp_rem = work[last_semi + 1 :]
                         else:
                             comp_rem = work
@@ -3634,7 +3927,7 @@ def parse_def_with_cell_pack(
                     work = comp_rem + buf[pos : end_m.start()]
                     comp_rem = b""
                     if work:
-                        c, a, ign = _process_components_block(
+                        c, a, ign, ffc, latc = _process_components_block(
                             work,
                             master_cache=master_cache,
                             lef_macros=lef_macros,
@@ -3666,6 +3959,9 @@ def parse_def_with_cell_pack(
                             vt_hvt_out=vt_hvt,
                             vt_slvt_out=vt_slvt,
                             cell_pack_collector=stream_cp_collector,
+                            cell_name_collector=stream_cn_collector,
+                            inv_span_x_name=inv_nx,
+                            inv_span_y_name=inv_ny,
                             chunk_span_x=c_span_x,
                             chunk_span_y=c_span_y,
                             pos_quantum=pos_q,
@@ -3681,6 +3977,8 @@ def parse_def_with_cell_pack(
                         std_cell_count += c
                         std_cell_area += a
                         ignored_cell_count += ign
+                        ff_cell_count += ffc
+                        lat_cell_count += latc
                     if not is_gz:
                         comp_ranges.append((comp_start_abs, buf_abs_start + end_m.start()))
                     saw_components_stream = True
@@ -3816,7 +4114,7 @@ def parse_def_with_cell_pack(
 
     # Execute parallel fork range workers for large uncompressed DEF COMPONENTS
     if can_fork and comp_ranges:
-        die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, c_span_x, c_span_y, pos_q = _grid_factors()
+        die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, inv_nx, inv_ny, c_span_x, c_span_y, pos_q = _grid_factors()
         n_workers = min(workers or (os.cpu_count() or 4), 16)
         sub_ranges = _split_semicolon_ranges(def_path, comp_ranges, n_workers, min_slice_bytes=4 * 1024 * 1024)
 
@@ -3846,6 +4144,9 @@ def parse_def_with_cell_pack(
             inv_span_y_tile=inv_ty,
             sep_b=sep_b,
             include_cell_pack=include_cell_pack,
+            include_cell_name_pack=include_cell_name_pack,
+            inv_span_x_name=inv_nx,
+            inv_span_y_name=inv_ny,
             chunk_span_x=c_span_x,
             chunk_span_y=c_span_y,
             pos_quantum=pos_q,
@@ -3867,6 +4168,7 @@ def parse_def_with_cell_pack(
             vt_parts,
             mod_part,
             cp_part,
+            cn_part,
             ctrl_part,
             seq_part,
             exc_h_part,
@@ -3874,6 +4176,8 @@ def parse_def_with_cell_pack(
             cnt_part,
             area_part,
             ign_part,
+            ff_part,
+            lat_part,
         ) in results:
             if len(macros) < 4000:
                 macros.extend(m_part[: 4000 - len(macros)])
@@ -3892,6 +4196,8 @@ def parse_def_with_cell_pack(
                     mod_accs[pk] = pacc
             if cp_part is not None and cp_part.node_keys:
                 fork_cp_collectors.append(cp_part)
+            if cn_part is not None and cn_part.parent_keys:
+                fork_cn_collectors.append(cn_part)
             if ctrl_part:
                 controller_cells.update(ctrl_part)
             if seq_part:
@@ -3902,6 +4208,8 @@ def parse_def_with_cell_pack(
             std_cell_count += cnt_part
             std_cell_area += area_part
             ignored_cell_count += ign_part
+            ff_cell_count += ff_part
+            lat_cell_count += lat_part
 
     if not die_polygon:
         if macros:
@@ -3971,6 +4279,22 @@ def parse_def_with_cell_pack(
             design_stage=design_stage,
             preserved_paths=preserved_ctrl_paths or None,
         )
+
+    built_cell_name_pack: BuiltCellNamePack | None = None
+    if include_cell_name_pack and std_cell_count > 0:
+        cn_collectors = list(fork_cn_collectors)
+        if stream_cn_collector is not None and stream_cn_collector.parent_keys:
+            cn_collectors.append(stream_cn_collector)
+        built_cell_name_pack = _finalize_cell_name_pack(
+            cn_collectors,
+            fp_ver=fp_ver,
+            design_name=design_name,
+            hier_separator=hierarchy_separator,
+            die_bbox_um=die_bbox,
+            design_stage=design_stage,
+        )
+        fork_cn_collectors.clear()
+        stream_cn_collector = None
 
     # Clean escaped backslashes on the <= 600 module keys once (instead of 10M times per cell)
     cleaned_mods: dict[str, _FastModAcc] = {}
@@ -4142,6 +4466,9 @@ def parse_def_with_cell_pack(
             "bist_group_count": len(bist_summary),
             "pin_count": len(pins),
             "std_cell_count": std_cell_count,
+            "ff_cell_count": ff_cell_count,
+            "lat_cell_count": lat_cell_count,
+            "std_logic_cell_count": max(0, std_cell_count - ff_cell_count - lat_cell_count),
             "std_cell_area_um2": round(std_cell_area, 2),
             "ignored_cell_count": ignored_cell_count,
             "macro_area_um2": round(macro_area, 2),
@@ -4157,6 +4484,56 @@ def parse_def_with_cell_pack(
                 else {}
             ),
         },
+    )
+    return scene, built_cell_pack, built_cell_name_pack
+
+
+def parse_def_with_cell_pack(
+    def_path: Path,
+    lef_macros: dict[str, dict[str, Any]],
+    *,
+    fp_ver: str,
+    prev_fp_ver: str | None = None,
+    design_stage: str | None = None,
+    tool_name: str | None = None,
+    net_ver: str | None = None,
+    revision: str | None = None,
+    layout: str | None = None,
+    eco_num: str | None = None,
+    scope_kind: str = "subblock",
+    bist_map: dict[str, dict[str, str | None] | str] | None = None,
+    macro_classifier: FloorplanMacroClassifier | None = None,
+    cell_classifier: FloorplanCellClassifier | None = None,
+    hierarchy_separator: str = "/",
+    grid_size: int = 64,
+    workers: int | None = None,
+    include_cell_pack: bool = True,
+    cell_hier_depth: int = 2,
+    auto_detect_bist: bool = True,
+) -> tuple[FloorplanScene, BuiltCellPack | None]:
+    """Backward-compatible DEF(.gz) + LEF extractor returning `(FloorplanScene, BuiltCellPack | None)`."""
+    scene, built_cell_pack, _ = parse_def_with_packs(
+        def_path,
+        lef_macros,
+        fp_ver=fp_ver,
+        prev_fp_ver=prev_fp_ver,
+        design_stage=design_stage,
+        tool_name=tool_name,
+        net_ver=net_ver,
+        revision=revision,
+        layout=layout,
+        eco_num=eco_num,
+        scope_kind=scope_kind,
+        bist_map=bist_map,
+        macro_classifier=macro_classifier,
+        cell_classifier=cell_classifier,
+        hierarchy_separator=hierarchy_separator,
+        grid_size=grid_size,
+        workers=workers,
+        include_cell_pack=include_cell_pack,
+        include_cell_name_pack=False,
+        cell_hier_depth=cell_hier_depth,
+        auto_detect_bist=auto_detect_bist,
     )
     return scene, built_cell_pack
 

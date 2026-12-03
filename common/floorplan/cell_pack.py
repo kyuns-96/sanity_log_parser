@@ -1,9 +1,10 @@
-"""Anonymized EDA-style Std-cell placement pack (`DAFPCELL` v1) codec & validator.
+"""Std-cell placement pack (`DAFPCELL` v1/v2) codec & validator.
 
 SECURITY CONTRACT (see docs/floorplan/STD_CELL_PLACEMENT_VIEW.md):
 - Per std-cell stores ONLY quantized bbox position inside spatial chunk, exact DBU size index,
-  and hierarchy node id (upper hierarchy instance path up to `hier_depth`).
-- NEVER stores std-cell instance names, master names, Vth/drive, nets, routing, vias, PG, or pins.
+  hierarchy node id (upper hierarchy instance path up to `hier_depth`), and in v2 a 2-bit functional
+  kind tag (`0=std`, `1=ff`, `2=lat`) packed into the top 2 bits of `u16 size_idx` (`size_idx & 0x3FFF`).
+- NEVER stores std-cell master names, Vth/drive, nets, routing, vias, PG, or pins.
 - Index JSON is strictly validated with Pydantic `extra="forbid"`.
 - Every artifact (index or data part) is strictly <= 3.5 MiB so both `di_design_artifact` and the
   temporary JSONB fallback (`MAX_TEMP_ARTIFACT_BYTES = 4 MiB`) accept it without schema changes.
@@ -30,9 +31,13 @@ CELL_PACK_HEADER = struct.Struct("<8sHHI")  # magic(8), format_version(u16), art
 CELL_PACK_HEADER_SIZE = CELL_PACK_HEADER.size  # 16 bytes
 
 CELL_PACK_FORMAT = "design-atlas.fp-cells"
-CELL_PACK_FORMAT_VERSION = 1
+CELL_PACK_FORMAT_VERSION = 2
+CELL_PACK_SUPPORTED_VERSIONS: tuple[int, ...] = (1, 2)
 ARTIFACT_TYPE_INDEX = 1
 ARTIFACT_TYPE_PART = 2
+
+CELL_PACK_SIZE_MASK = 0x3FFF  # 14-bit size_idx in v2 (max 16,383 unique cell sizes)
+CELL_PACK_KIND_SHIFT = 14  # top 2 bits in v2 u16 size_idx: 0=std, 1=ff, 2=lat
 
 MAX_CELL_PACK_ARTIFACT_BYTES = 3_670_016  # 3.5 MiB
 MAX_CELL_PACK_BODY_BYTES = MAX_CELL_PACK_ARTIFACT_BYTES - CELL_PACK_HEADER_SIZE
@@ -42,6 +47,7 @@ MAX_CHUNK_CELLS_PER_BLOCK = 250_000  # Ensures every single chunk block stays we
 CHUNK_GRID_SIZE = 64
 MAX_HIER_NODES = 65_534
 MAX_SIZE_TABLE = 65_535
+MAX_SIZE_TABLE_V2 = CELL_PACK_SIZE_MASK
 MAX_HIER_DEPTH = 8
 MAX_NODE_DEPTH = 16
 COVERAGE_LONG_SIDE = 1024
@@ -60,6 +66,8 @@ class CellPackNode(BaseModel):
     depth: int = Field(ge=0, le=MAX_NODE_DEPTH)
     cell_count: int = Field(ge=0)
     cell_area_um2: float = Field(ge=0)
+    ff_count: int = Field(default=0, ge=0)
+    lat_count: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def _check_printable(self) -> "CellPackNode":
@@ -88,12 +96,14 @@ class CellPackTotals(BaseModel):
     cell_count: int = Field(ge=0)
     cell_area_um2: float = Field(ge=0)
     uncompressed_bytes: int = Field(ge=0)
+    ff_count: int = Field(default=0, ge=0)
+    lat_count: int = Field(default=0, ge=0)
 
 
 class CellPackIndex(BaseModel):
     model_config = ConfigDict(extra="forbid")
     format: Literal["design-atlas.fp-cells"] = CELL_PACK_FORMAT
-    format_version: Literal[1] = CELL_PACK_FORMAT_VERSION
+    format_version: Literal[1, 2] = 1
     pack_id: str = Field(min_length=1, max_length=80)
     fp_ver: str = Field(min_length=1, max_length=120)
     design_stage: str | None = Field(default=None, max_length=100)
@@ -130,6 +140,8 @@ class CellPackIndex(BaseModel):
         for w_dbu, h_dbu in self.size_table_dbu:
             if w_dbu <= 0 or h_dbu <= 0:
                 raise ValueError("size_table_dbu dimensions must be positive.")
+        if self.format_version == 2 and len(self.size_table_dbu) > MAX_SIZE_TABLE_V2:
+            raise ValueError(f"v2 cell pack size_table_dbu exceeds {MAX_SIZE_TABLE_V2} entries.")
 
         node_ids: set[int] = set()
         for nd in self.nodes:
@@ -197,10 +209,12 @@ def compute_chunk_quantization(
     return (span_x, span_y), pos_quantum
 
 
-def pack_frame(artifact_type: int, body: bytes) -> bytes:
+def pack_frame(artifact_type: int, body: bytes, *, format_version: int = 1) -> bytes:
     if artifact_type not in (ARTIFACT_TYPE_INDEX, ARTIFACT_TYPE_PART):
         raise ValueError(f"Unsupported artifact_type: {artifact_type}")
-    frame = CELL_PACK_HEADER.pack(CELL_PACK_MAGIC, CELL_PACK_FORMAT_VERSION, artifact_type, len(body)) + body
+    if format_version not in CELL_PACK_SUPPORTED_VERSIONS:
+        raise ValueError(f"Unsupported cell pack format_version: {format_version}")
+    frame = CELL_PACK_HEADER.pack(CELL_PACK_MAGIC, format_version, artifact_type, len(body)) + body
     if len(frame) > MAX_CELL_PACK_ARTIFACT_BYTES:
         raise DomainError(
             f"Cell pack artifact exceeds 3.5 MiB limit ({len(frame)} bytes).",
@@ -210,7 +224,7 @@ def pack_frame(artifact_type: int, body: bytes) -> bytes:
     return frame
 
 
-def unpack_frame(data: bytes) -> tuple[int, bytes]:
+def unpack_frame_ex(data: bytes) -> tuple[int, int, bytes]:
     if not data or len(data) < CELL_PACK_HEADER_SIZE:
         raise DomainError("Cell pack artifact is truncated.", code="invalid_cell_pack", status_code=422)
     if len(data) > MAX_CELL_PACK_ARTIFACT_BYTES:
@@ -218,13 +232,18 @@ def unpack_frame(data: bytes) -> tuple[int, bytes]:
     magic, version, artifact_type, body_len = CELL_PACK_HEADER.unpack_from(data, 0)
     if magic != CELL_PACK_MAGIC:
         raise DomainError("Invalid cell pack magic header.", code="invalid_cell_pack", status_code=422)
-    if version != CELL_PACK_FORMAT_VERSION:
+    if version not in CELL_PACK_SUPPORTED_VERSIONS:
         raise DomainError(f"Unsupported cell pack format_version={version}.", code="invalid_cell_pack", status_code=422)
     if artifact_type not in (ARTIFACT_TYPE_INDEX, ARTIFACT_TYPE_PART):
         raise DomainError(f"Invalid cell pack artifact_type={artifact_type}.", code="invalid_cell_pack", status_code=422)
     if body_len != len(data) - CELL_PACK_HEADER_SIZE:
         raise DomainError("Cell pack body_length header mismatch.", code="invalid_cell_pack", status_code=422)
-    return artifact_type, data[CELL_PACK_HEADER_SIZE:]
+    return version, artifact_type, data[CELL_PACK_HEADER_SIZE:]
+
+
+def unpack_frame(data: bytes) -> tuple[int, bytes]:
+    _, artifact_type, body = unpack_frame_ex(data)
+    return artifact_type, body
 
 
 def _bounded_inflate(compressed: bytes, max_bytes: int) -> bytes:
@@ -242,15 +261,22 @@ def _bounded_inflate(compressed: bytes, max_bytes: int) -> bytes:
 
 
 def decode_index_artifact(data: bytes) -> CellPackIndex:
-    artifact_type, body = unpack_frame(data)
+    frame_ver, artifact_type, body = unpack_frame_ex(data)
     if artifact_type != ARTIFACT_TYPE_INDEX:
         raise DomainError("Expected cell pack index artifact (artifact_type=1).", code="invalid_cell_pack", status_code=422)
     raw_json = _bounded_inflate(body, MAX_INDEX_UNCOMPRESSED_BYTES)
     try:
         parsed = json.loads(raw_json.decode("utf-8"))
-        return CellPackIndex.model_validate(parsed)
+        idx = CellPackIndex.model_validate(parsed)
     except Exception as exc:
         raise DomainError(f"Cell pack index schema validation failed: {exc}", code="invalid_cell_pack", status_code=422) from exc
+    if idx.format_version != frame_ver:
+        raise DomainError(
+            f"Cell pack header format_version={frame_ver} does not match index format_version={idx.format_version}.",
+            code="invalid_cell_pack",
+            status_code=422,
+        )
+    return idx
 
 
 def encode_chunk_block(xs: array, ys: array, sids: array, *, compress_level: int = 6) -> bytes:
@@ -307,6 +333,7 @@ def _compute_node_coverage_block(
     raster: tuple[int, int],
     cov_buf: array,
     compress_level: int = 6,
+    has_cell_kinds: bool = False,
 ) -> tuple[int, int, int, int, bytes] | None:
     """Compute cropped L0 coverage u8 raster block `(bx, by, bw, bh, zlib_bytes)` for one node."""
     rw, rh = raster
@@ -326,10 +353,12 @@ def _compute_node_coverage_block(
     min_py = rh
     max_py = -1
 
+    sid_mask = CELL_PACK_SIZE_MASK if has_cell_kinds else 0xFFFF
     for cx, cy, xs, ys, sids in node_chunks:
         base_x = cx * span_x
         base_y = cy * span_y
-        for xq, yq, sid in zip(xs, ys, sids):
+        for xq, yq, sid_raw in zip(xs, ys, sids):
+            sid = sid_raw & sid_mask
             w_dbu, h_dbu = size_table_dbu[sid]
             lx = base_x + xq * q
             ly = base_y + yq * q
@@ -416,13 +445,18 @@ def build_cell_pack_artifacts(
     pack_id: str | None = None,
     chunk_grid: tuple[int, int] = (CHUNK_GRID_SIZE, CHUNK_GRID_SIZE),
     compress_level: int = 6,
+    has_cell_kinds: bool = False,
 ) -> BuiltCellPack:
-    """Assemble validated `DAFPCELL` v1 index + data part artifacts (each <= 3.5 MiB).
+    """Assemble validated `DAFPCELL` v1/v2 index + data part artifacts (each <= 3.5 MiB).
 
     Blocks inside data parts are strictly ordered by `(node_id, kind: coverage -> chunk, cy, cx)`
     so selecting a single instance downloads the minimum number of data parts.
+    When `has_cell_kinds=True` and `len(size_table_dbu) <= 16_383`, emits `format_version=2` with
+    2-bit `cell_kind` (`0=std`, `1=ff`, `2=lat`) packed in the top 2 bits of `u16 size_idx`.
     """
     explicit_pid = (pack_id or "").strip() or None
+    effective_has_kinds = bool(has_cell_kinds and len(size_table_dbu) <= MAX_SIZE_TABLE_V2)
+    fmt_version: Literal[1, 2] = 2 if effective_has_kinds else 1
     chunk_span_dbu, pos_quantum_dbu = compute_chunk_quantization(die_bbox_dbu, chunk_grid)
 
     x0, y0, x1, y1 = die_bbox_dbu
@@ -474,10 +508,14 @@ def build_cell_pack_artifacts(
     chunk_entries: list[tuple[int, int, int, int, int, int, int]] = []
     total_cells = 0
     total_area_um2 = 0.0
+    total_ff = 0
+    total_lat = 0
 
     for nd in sorted(nodes, key=lambda item: item.id):
         total_cells += nd.cell_count
         total_area_um2 += nd.cell_area_um2
+        total_ff += nd.ff_count
+        total_lat += nd.lat_count
         n_chunks = by_node.get(nd.id)
         if not n_chunks:
             continue
@@ -492,6 +530,7 @@ def build_cell_pack_artifacts(
             raster=raster,
             cov_buf=cov_buf,
             compress_level=compress_level,
+            has_cell_kinds=effective_has_kinds,
         )
         if cov_res is not None:
             bx, by, bw, bh, cbytes = cov_res
@@ -518,14 +557,14 @@ def build_cell_pack_artifacts(
     built_parts: list[tuple[int, bytes, str]] = []
     part_refs: list[CellPackPartRef] = []
     for pno, pbuf in enumerate(part_buffers):
-        frame = pack_frame(ARTIFACT_TYPE_PART, bytes(pbuf))
+        frame = pack_frame(ARTIFACT_TYPE_PART, bytes(pbuf), format_version=fmt_version)
         digest_hex = sha256(frame).hexdigest()
         built_parts.append((pno, frame, digest_hex))
         part_refs.append(CellPackPartRef(part_no=pno, sha256=digest_hex, byte_length=len(frame)))
 
     index = CellPackIndex(
         format=CELL_PACK_FORMAT,
-        format_version=CELL_PACK_FORMAT_VERSION,
+        format_version=fmt_version,
         pack_id=explicit_pid or "00000000-0000-0000-0000-000000000000",
         fp_ver=fp_ver,
         design_stage=design_stage,
@@ -546,6 +585,8 @@ def build_cell_pack_artifacts(
             cell_count=total_cells,
             cell_area_um2=round(total_area_um2, 2),
             uncompressed_bytes=total_cells * 6,
+            ff_count=total_ff,
+            lat_count=total_lat,
         ),
     )
     if explicit_pid is None:
@@ -559,7 +600,7 @@ def build_cell_pack_artifacts(
         index = index.model_copy(update={"pack_id": pid})
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     index_body = zlib.compress(index_json, level=compress_level)
-    index_frame = pack_frame(ARTIFACT_TYPE_INDEX, index_body)
+    index_frame = pack_frame(ARTIFACT_TYPE_INDEX, index_body, format_version=fmt_version)
     return BuiltCellPack(
         index=index,
         index_bytes=index_frame,

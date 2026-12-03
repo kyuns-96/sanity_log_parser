@@ -22,6 +22,12 @@ from typing import Any, Literal
 
 MacroKind = Literal["sram", "ip", "subblock", "macro"]
 VtClass = Literal["lvt", "rvt", "hvt", "slvt", "other"]
+CellKind = Literal["std", "ff", "lat"]
+CELL_KIND_STD = 0
+CELL_KIND_FF = 1
+CELL_KIND_LAT = 2
+CELL_KIND_TO_CODE: dict[str, int] = {"std": CELL_KIND_STD, "ff": CELL_KIND_FF, "lat": CELL_KIND_LAT}
+CELL_KIND_FROM_CODE: tuple[CellKind, ...] = ("std", "ff", "lat")
 CellCategory = Literal[
     "std_cell",
     "filler",
@@ -69,6 +75,52 @@ _VT_COMPACT_SUFFIX_RE = re.compile(
     r"(?:_A\d+(?:P\d+)?T|_C(?:SC)?\d+|_\d+T_)(SL|UL|L|R|H)(?:$|[_0-9])",
     re.IGNORECASE,
 )
+
+# Master-name-only FF / Latch / ICG fallback patterns (NEVER applied to `inst_name` hierarchy paths!)
+_ICG_MASTER_RE = re.compile(
+    r"(?:^|[_\W])(?:(?:pre)?icg|clkgate|clk_?gate|cklnq|cklh|ckg|lcb|cglp|cgln|tlatntsca|tlatsca|latch_?cg)(?:$|[_0-9A-Za-z])",
+    re.IGNORECASE,
+)
+_LAT_MASTER_RE = re.compile(
+    r"(?:^|[_\W])(?:s?e?dl[hlns](?:[a-z0-9_]|$)|dlatch|tlat|latch|lat[a-z0-9]*q|lh[a-z0-9]*q|ln[a-z0-9]*q|ld[a-z0-9]*q|mb\d*[a-z0-9]*lat)",
+    re.IGNORECASE,
+)
+_FF_MASTER_RE = re.compile(
+    r"(?:^|[_\W])(?:s?e?dff|s?e?df[a-z0-9]*q|s?df[rsxb][a-z0-9]*p|fdf[a-z0-9]*q|fdf[rsnp]|fsd[npq][a-z0-9]*|mb\d*[a-z0-9]*s?dff|mb\d*[a-z0-9]*df[a-z0-9]*q|d?flop|msff|sdfr|dfr|dfs|sdfs|ff_)",
+    re.IGNORECASE,
+)
+
+
+def infer_cell_kind_from_master(master: str, lef_info: dict[str, Any] | None = None) -> CellKind:
+    """Classify a unique std-cell master into `'ff'` (Flip-Flop), `'lat'` (Latch), or `'std'` (regular cell).
+
+    Priority:
+    1. Explicit `cell_kind` already derived from LEF PIN structure (`parse_lef_macros`).
+       - Edge-triggered FF (incl. multi-bit FF): clock pin + data/Q pins, excluding ICG clock-gating cells.
+       - Level-sensitive Latch (`lat`): gate/enable pin + data + Q pins without edge clock pin, or latch master.
+       - Regular std-cell (`std`): combinational, buffer, inverter, clock buffer/inv, ICG, mux, etc.
+    2. Master-name-only regex fallback (NEVER run against `inst_name` hierarchy paths).
+    """
+    m_str = master or ""
+    if _ICG_MASTER_RE.search(m_str):
+        return "std"
+    if lef_info:
+        lef_kind = lef_info.get("cell_kind")
+        if lef_kind in ("ff", "lat"):
+            # Guard against latch-like master whose gate pin was tagged USE CLOCK in LEF
+            if lef_kind == "ff" and _LAT_MASTER_RE.search(m_str) and not _FF_MASTER_RE.search(m_str):
+                return "lat"
+            return lef_kind
+        if lef_info.get("has_pins"):
+            # LEF had full signal PIN definitions and neither FF nor Latch signature matched
+            return "std"
+    if not m_str:
+        return "std"
+    if _LAT_MASTER_RE.search(m_str) and not _FF_MASTER_RE.search(m_str):
+        return "lat"
+    if _FF_MASTER_RE.search(m_str):
+        return "ff"
+    return "std"
 
 
 def infer_vt_class_from_master(master: str) -> VtClass | None:
@@ -145,6 +197,9 @@ class CellClassification:
     - `vt_class`      -> optional Vth family (`"lvt"`, `"rvt"`, `"hvt"`, `"slvt"`, `"other"`) used ONLY for
                          coarse anonymized 2D VT heatmap grids (`scene.vt_density_grids`); never stored per-cell.
                          When `None`, parser falls back to `infer_vt_class_from_master(master)`.
+    - `cell_kind`     -> optional 3-way functional classification (`"std"`, `"ff"`, `"lat"`) stored as a 2-bit
+                         tag in `DAFPCELL` v2 and `DAFPNAME` v1 (never stores master names, Vth, or drive).
+                         When `None`, parser falls back to `infer_cell_kind_from_master(master, lef_info)`.
     """
 
     include: bool
@@ -152,6 +207,7 @@ class CellClassification:
     width_um: float | None = None
     height_um: float | None = None
     vt_class: VtClass | None = None
+    cell_kind: CellKind | None = None
 
 
 class FloorplanMacroClassifier(ABC):
@@ -341,8 +397,9 @@ class DefaultCellClassifier(FloorplanCellClassifier):
             return CellClassification(include=False, category="antenna")
 
         vt = infer_vt_class_from_master(master)
+        ckind = infer_cell_kind_from_master(master, lef_info)
         if lef_info:
             w = float(lef_info.get("width") or 0.0) or None
             h = float(lef_info.get("height") or 0.0) or None
-            return CellClassification(include=True, category="std_cell", width_um=w, height_um=h, vt_class=vt)
-        return CellClassification(include=True, category="std_cell", vt_class=vt)
+            return CellClassification(include=True, category="std_cell", width_um=w, height_um=h, vt_class=vt, cell_kind=ckind)
+        return CellClassification(include=True, category="std_cell", vt_class=vt, cell_kind=ckind)

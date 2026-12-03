@@ -138,12 +138,14 @@ import { FloatingLegendPanel } from './FloatingLegendPanel'
 import { PtTimingImportDialog } from './PtTimingImportDialog'
 import {
   PT_RESOLUTION_LABEL,
+  extractPtLookupCandidates,
   formatPtTime,
   resolvePtTimingPaths,
   shortPtName,
   type PtTimingPath,
   type ResolvedPtTimingPath,
 } from './ptTiming'
+import type { CellNameKind, CellNamePackStore, ResolvedCellNameEntry } from './cellNamePack'
 import {
   USER_BOUND_PALETTE,
   USER_BOUND_TYPE_LABELS,
@@ -223,6 +225,10 @@ interface FloorplanCanvasProps {
   compareScene: FloorplanScene | null
   metrics?: FloorplanMetricsData | null
   cellPackStore?: CellPackStore | null
+  cellNamePackStore?: CellNamePackStore | null
+  cellKindFilter?: 'all' | CellNameKind
+  highlightedCell?: ResolvedCellNameEntry | null
+  onSelectCell?: (cell: ResolvedCellNameEntry | null) => void
   compareCellPackStore?: CellPackStore | null
   densityDeltaOn?: boolean
   onDensityDeltaChange?: (on: boolean) => void
@@ -725,6 +731,10 @@ export function FloorplanCanvas({
   compareScene,
   metrics = null,
   cellPackStore = null,
+  cellNamePackStore = null,
+  cellKindFilter = 'all',
+  highlightedCell = null,
+  onSelectCell,
   compareCellPackStore = null,
   densityDeltaOn = false,
   onDensityDeltaChange,
@@ -1488,6 +1498,9 @@ export function FloorplanCanvas({
 
   const sandbox = useMemo(() => evaluateSandboxState(scene, overrides), [scene, overrides])
 
+  const [ptExactCellHits, setPtExactCellHits] = useState<Map<string, ResolvedCellNameEntry> | null>(null)
+  const cellPickReqRef = useRef(0)
+
   // Clear imported PrimeTime paths when switching to a different design block; keep them across
   // PnR steps of the same block so paths re-resolve automatically onto each step's placement.
   useEffect(() => {
@@ -1497,15 +1510,35 @@ export function FloorplanCanvas({
     setHoveredPtPathId('')
     setExpandedPtStagesId('')
     setPtPanelOpen(false)
+    setPtExactCellHits(null)
   }, [scene.design_name])
+
+  // On-demand browser lookup for exact std-cell / FF / LAT coordinates of imported PrimeTime paths
+  useEffect(() => {
+    if (isOffscreenCapture || !cellNamePackStore || ptPaths.length === 0) {
+      setPtExactCellHits(null)
+      return
+    }
+    const ctrl = new AbortController()
+    const candidates = extractPtLookupCandidates(ptPaths)
+    void cellNamePackStore
+      .lookupExactBatch(candidates, ctrl.signal)
+      .then(hits => {
+        if (!ctrl.signal.aborted) setPtExactCellHits(hits)
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setPtExactCellHits(null)
+      })
+    return () => ctrl.abort()
+  }, [isOffscreenCapture, cellNamePackStore, ptPaths])
 
   const resolvedPtPaths = useMemo(
     () => (
       isOffscreenCapture || ptPaths.length === 0
         ? []
-        : resolvePtTimingPaths(ptPaths, scene, sandbox.effectiveMacros, cellPackStore, ctsPackStore)
+        : resolvePtTimingPaths(ptPaths, scene, sandbox.effectiveMacros, cellPackStore, ctsPackStore, ptExactCellHits)
     ),
-    [isOffscreenCapture, ptPaths, scene, sandbox.effectiveMacros, cellPackStore, ctsPackStore],
+    [isOffscreenCapture, ptPaths, scene, sandbox.effectiveMacros, cellPackStore, ctsPackStore, ptExactCellHits],
   )
   const visiblePtPaths = useMemo(
     () => resolvedPtPaths.filter(rp => rp.resolved && !hiddenPtPathIds.has(rp.path.id)),
@@ -4001,6 +4034,11 @@ export function FloorplanCanvas({
     if (!cellRendererRef.current) {
       cellRendererRef.current = new CellPlacementRenderer(canvas)
     }
+    const cellKindMask =
+      cellKindFilter === 'ff' ? 2
+      : cellKindFilter === 'lat' ? 4
+      : cellKindFilter === 'std' ? 1
+      : 7
     const mode = cellRendererRef.current.render(cellPackStore, {
       width: stageSize.w,
       height: stageSize.h,
@@ -4012,6 +4050,7 @@ export function FloorplanCanvas({
       zoom: view.zoom,
       baseOpacity: cellOpacity,
       blurStrength: cellBlurStrength,
+      kindMask: cellKindMask,
       layers: cellHighlightLayers,
       backgroundOutline: !ctsActive && layers.cellOutline && allCellNodeIds.length > 0
         ? {
@@ -4028,6 +4067,7 @@ export function FloorplanCanvas({
   }, [
     cellPackStore,
     cellPackRev,
+    cellKindFilter,
     stageSize.w,
     stageSize.h,
     vbX,
@@ -4941,6 +4981,29 @@ export function FloorplanCanvas({
         if (ctsView.selectedSinkIdx !== null) {
           onCtsViewChange({ ...ctsView, selectedSinkIdx: null })
         }
+      } else if (
+        cellNamePackStore
+        && onSelectCell
+        && clientX !== undefined
+        && clientY !== undefined
+        && (cellRenderMode === 'cells' || k <= 1.2)
+      ) {
+        const [ux, uy] = clientToUm(clientX, clientY)
+        const reqId = ++cellPickReqRef.current
+        const radiusUm = Math.max(3.0, 12 * k)
+        void cellNamePackStore
+          .findNearestCellAt(ux, uy, radiusUm, {
+            preferredPrefixes: moduleLayers.map(l => l.path),
+            kindFilter: cellKindFilter,
+          })
+          .then(hit => {
+            if (cellPickReqRef.current === reqId) onSelectCell(hit)
+          })
+          .catch(() => {
+            if (cellPickReqRef.current === reqId) onSelectCell(null)
+          })
+      } else if (highlightedCell && onSelectCell) {
+        onSelectCell(null)
       }
       clearSelection()
     }
@@ -6822,10 +6885,30 @@ export function FloorplanCanvas({
                             strokeLinejoin="round"
                             pointerEvents="none"
                           />
-                          {/* Intermediate waypoint dots when waypoint mode is active */}
+                          {/* Intermediate waypoint markers when waypoint mode is active (FF=square, LAT=diamond, STD=dot) */}
                           {useHops && rp.waypoints.slice(1, -1).map((wp, wi) => (
                             <g key={wi} transform={screen(wp.x, -wp.y)} pointerEvents="none">
-                              <circle r={isFocused ? 4.2 : 3.2} fill="var(--fp-die)" stroke={rp.color} strokeWidth={1.8} />
+                              {wp.kind === 'cell_ff' ? (
+                                <rect
+                                  x={isFocused ? -4.5 : -3.5}
+                                  y={isFocused ? -4.5 : -3.5}
+                                  width={isFocused ? 9 : 7}
+                                  height={isFocused ? 9 : 7}
+                                  rx={1.5}
+                                  fill="#2563eb"
+                                  stroke="var(--fp-die)"
+                                  strokeWidth={1.6}
+                                />
+                              ) : wp.kind === 'cell_lat' ? (
+                                <polygon
+                                  points={isFocused ? '0,-5.5 5.5,0 0,5.5 -5.5,0' : '0,-4.5 4.5,0 0,4.5 -4.5,0'}
+                                  fill="#d97706"
+                                  stroke="var(--fp-die)"
+                                  strokeWidth={1.6}
+                                />
+                              ) : (
+                                <circle r={isFocused ? 4.2 : 3.2} fill="var(--fp-die)" stroke={rp.color} strokeWidth={1.8} />
+                              )}
                             </g>
                           ))}
                           {/* Directional arrowhead at End */}
@@ -6905,6 +6988,33 @@ export function FloorplanCanvas({
                     </g>
                   )
                 })}
+              </g>
+            )
+          })()}
+
+          {/* Selected / Searched Std-Cell Target Crosshair (offscreen capture fallback; live overlay renders above WebGL canvas) */}
+          {isOffscreenCapture && highlightedCell && (() => {
+            const cColor =
+              highlightedCell.kind === 'ff' ? '#2563eb'
+              : highlightedCell.kind === 'lat' ? '#d97706'
+              : '#0d9488'
+            const cKindTag = highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : 'CELL'
+            const shortLeaf = highlightedCell.leafName.length > 26
+              ? `${highlightedCell.leafName.slice(0, 25)}…`
+              : highlightedCell.leafName
+            const tagText = `${cKindTag} · ${shortLeaf}`
+            const tagW = Math.max(68, tagText.length * 6.4 + 16)
+            return (
+              <g transform={screen(highlightedCell.x, -highlightedCell.y)} pointerEvents="none" className="fp-cell-pin-marker">
+                <circle r={11} fill={cColor} fillOpacity={0.16} stroke="var(--fp-die)" strokeWidth={3.5} />
+                <circle r={11} fill="none" stroke={cColor} strokeWidth={2} />
+                <line x1={-16} y1={0} x2={-6} y2={0} stroke={cColor} strokeWidth={1.8} />
+                <line x1={6} y1={0} x2={16} y2={0} stroke={cColor} strokeWidth={1.8} />
+                <line x1={0} y1={-16} x2={0} y2={-6} stroke={cColor} strokeWidth={1.8} />
+                <line x1={0} y1={6} x2={0} y2={16} stroke={cColor} strokeWidth={1.8} />
+                <circle r={2.6} fill={cColor} stroke="var(--fp-die)" strokeWidth={1.2} />
+                <rect x={14} y={-22} width={tagW} height={20} rx={5} fill="var(--fp-die)" stroke={cColor} strokeWidth={1.6} />
+                <text x={22} y={-8.5} className="fp-cell-pin-lbl" fill={cColor}>{tagText}</text>
               </g>
             )
           })()}
@@ -8008,6 +8118,41 @@ export function FloorplanCanvas({
           </svg>
         )}
 
+        {!isOffscreenCapture && highlightedCell && k > 0 && (() => {
+          const sx = (highlightedCell.x - vbX) / k
+          const sy = (-highlightedCell.y - vbY) / k
+          if (sx < -60 || sx > stageSize.w + 60 || sy < -60 || sy > stageSize.h + 60) return null
+          const cKindTag = highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : 'CELL'
+          const shortLeaf = highlightedCell.leafName.length > 26
+            ? `${highlightedCell.leafName.slice(0, 25)}…`
+            : highlightedCell.leafName
+          const tagText = `${cKindTag} · ${shortLeaf}`
+          const tagW = Math.max(76, Math.round(tagText.length * 6.8 + 18))
+          const flipLeft = sx + 16 + tagW > stageSize.w - 12
+          const rectX = flipLeft ? -(14 + tagW) : 14
+          return (
+            <svg
+              className="fp-cell-pin-overlay"
+              width={stageSize.w}
+              height={stageSize.h}
+              viewBox={`0 0 ${Math.max(1, stageSize.w)} ${Math.max(1, stageSize.h)}`}
+              aria-hidden="true"
+            >
+              <g transform={`translate(${sx}, ${sy})`} className={`fp-cell-pin-marker is-${highlightedCell.kind}`}>
+                <circle r={12} className="fp-cell-pin-halo" />
+                <circle r={12} className="fp-cell-pin-ring" />
+                <line x1={-18} y1={0} x2={-6} y2={0} className="fp-cell-pin-cross" />
+                <line x1={6} y1={0} x2={18} y2={0} className="fp-cell-pin-cross" />
+                <line x1={0} y1={-18} x2={0} y2={-6} className="fp-cell-pin-cross" />
+                <line x1={0} y1={6} x2={0} y2={18} className="fp-cell-pin-cross" />
+                <circle r={3} className="fp-cell-pin-dot" />
+                <rect x={rectX} y={-23} width={tagW} height={22} rx={6} className="fp-cell-pin-pill" />
+                <text x={rectX + 9} y={-8.5} className="fp-cell-pin-lbl">{tagText}</text>
+              </g>
+            </svg>
+          )
+        })()}
+
         {hasCtsLegend && ctsPackStore && ctsView && (
           <FloatingLegendPanel
             storageKey="design_atlas.fp.cts_legend.v1"
@@ -9087,6 +9232,7 @@ export function FloorplanCanvas({
         scene={scene}
         effectiveMacros={sandbox.effectiveMacros}
         cellPackStore={cellPackStore}
+        cellNamePackStore={cellNamePackStore}
         ctsPackStore={ctsPackStore}
         existingPathCount={ptPaths.length}
         onApplyPaths={handleApplyPtPaths}

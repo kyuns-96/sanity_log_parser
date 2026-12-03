@@ -112,6 +112,13 @@ import {
 } from './checklistReuse'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
+import {
+  buildDemoCellNamePackStore,
+  loadCellNamePackStore,
+  type CellNameKind,
+  type CellNamePackStore,
+  type ResolvedCellNameEntry,
+} from './cellNamePack'
 import { buildDemoRoutingPackStore, loadRoutingPackStore, type RoutingPackStore } from './routingPack'
 import {
   DEFAULT_CTS_VIEW_STATE,
@@ -414,6 +421,9 @@ export default function FloorplanReviewPage() {
   const [selectedUploadId, setSelectedUploadId] = useState('')
   const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
   const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
+  const [cellNamePackStore, setCellNamePackStore] = useState<CellNamePackStore | null>(null)
+  const [cellKindFilter, setCellKindFilter] = useState<'all' | CellNameKind>('all')
+  const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
   const [routingPackStore, setRoutingPackStore] = useState<RoutingPackStore | null>(null)
   const [ctsView, setCtsView] = useState<CtsViewState>(() => ({ ...DEFAULT_CTS_VIEW_STATE }))
@@ -1269,6 +1279,77 @@ export default function FloorplanReviewPage() {
     }
     return cellPackStore.subscribePendingLoads(setCellPackStreaming)
   }, [cellPackStore])
+
+  useEffect(() => {
+    const cnp = detail?.cell_name_pack
+    const sc = detail?.scene
+    setHighlightedCell(null)
+    setCellKindFilter('all')
+    if (!sc || (!atlas.demo && !cnp)) {
+      setCellNamePackStore(prev => {
+        prev?.dispose()
+        return null
+      })
+      return
+    }
+    if (atlas.demo) {
+      const demoNames = buildDemoCellNamePackStore(sc, cellPackStore)
+      setCellNamePackStore(prev => {
+        prev?.dispose()
+        return demoNames
+      })
+      return () => demoNames.dispose()
+    }
+    if (!cnp) return
+    const ctrl = new AbortController()
+    let activeStore: CellNamePackStore | null = null
+    setCellNamePackStore(prev => {
+      prev?.dispose()
+      return null
+    })
+    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+      const blob = await auth.request<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    const fetchArtifactSlice = async (
+      artifactId: string,
+      byteOffset: number,
+      byteLength: number,
+      sig?: AbortSignal,
+    ): Promise<ArrayBuffer> => {
+      const blob = await auth.request<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content?offset=${byteOffset}&length=${byteLength}`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    void loadCellNamePackStore(cnp, fetchArtifactBytes, fetchArtifactSlice, ctrl.signal)
+      .then(store => {
+        if (ctrl.signal.aborted) {
+          store.dispose()
+          return
+        }
+        activeStore = store
+        setCellNamePackStore(prev => {
+          prev?.dispose()
+          return store
+        })
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setCellNamePackStore(null)
+      })
+    return () => {
+      ctrl.abort()
+      activeStore?.dispose()
+    }
+  }, [atlas.demo, auth.request, detail?.cell_name_pack, detail?.scene, cellPackStore])
 
   useEffect(() => {
     if (!compareFpId || compareFpId === selectedFpId) {
@@ -4424,6 +4505,10 @@ export default function FloorplanReviewPage() {
                     compareScene={detail.compare_scene}
                     metrics={detail.metrics}
                     cellPackStore={cellPackStore}
+                    cellNamePackStore={cellNamePackStore}
+                    cellKindFilter={cellKindFilter}
+                    highlightedCell={highlightedCell}
+                    onSelectCell={setHighlightedCell}
                     compareCellPackStore={compareCellPackStore}
                     densityDeltaOn={densityDeltaOn}
                     onDensityDeltaChange={setDensityDeltaOn}
@@ -4677,6 +4762,18 @@ export default function FloorplanReviewPage() {
               scene={isSecondaryFocused ? focusedSecondaryBinding.scene : (detail?.scene || null)}
               cellPackStore={isSecondaryFocused ? focusedSecondaryBinding.cellPackStore : cellPackStore}
               cellPackLoading={isSecondaryFocused ? focusedSecondaryBinding.cellPackLoading : cellBusy}
+              cellNamePackStore={isSecondaryFocused ? focusedSecondaryBinding.cellNamePackStore : cellNamePackStore}
+              cellKindFilter={isSecondaryFocused ? focusedSecondaryBinding.cellKindFilter : cellKindFilter}
+              onCellKindFilterChange={isSecondaryFocused ? focusedSecondaryBinding.onCellKindFilterChange : setCellKindFilter}
+              highlightedCell={isSecondaryFocused ? focusedSecondaryBinding.highlightedCell : highlightedCell}
+              onFocusCell={
+                isSecondaryFocused
+                  ? focusedSecondaryBinding.onFocusCell
+                  : cell => {
+                      setHighlightedCell(cell)
+                      if (cell) canvasHandleRef.current?.focusPoint(cell.x, cell.y, 6)
+                    }
+              }
               ctsPackStore={isSecondaryFocused ? focusedSecondaryBinding.ctsPackStore : ctsPackStore}
               ctsPackLoading={isSecondaryFocused ? focusedSecondaryBinding.ctsPackLoading : ctsBusy}
               ctsView={isSecondaryFocused ? focusedSecondaryBinding.ctsView : ctsView}

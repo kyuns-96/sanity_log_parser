@@ -47,6 +47,8 @@ export interface CellRenderParams {
   blurStrength?: number
   /** Subtle global std-cell footprint/outline painted lightly across the whole die underneath highlights. */
   backgroundOutline?: CellOutlineBackground | null
+  /** Optional functional cell-kind bitmask (v2 packs): 1=STD, 2=FF, 4=LAT, 7=ALL. */
+  kindMask?: number
   layers: CellHighlightLayer[]
   onDataReady: () => void
 }
@@ -84,11 +86,22 @@ uniform vec2 u_chunkOriginUm;
 uniform float u_qUm;
 uniform vec4 u_vb;         // (vbX, vbY, vbW, vbH) where SVG y = -CAD y
 uniform vec2 u_viewportPx; // (fbW, fbH)
+uniform int u_hasCellKinds;
+uniform int u_kindMask;
 
 out float v_weight;
 
 void main() {
-  vec2 sz = texelFetch(u_sizeTex, ivec2(int(a_sid & 255u), int(a_sid >> 8u)), 0).rg;
+  uint sid = (u_hasCellKinds != 0) ? (a_sid & 16383u) : a_sid;
+  if (u_hasCellKinds != 0) {
+    uint kind = (a_sid >> 14u) & 3u;
+    if (((u_kindMask >> int(kind)) & 1) == 0) {
+      v_weight = 0.0;
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+  }
+  vec2 sz = texelFetch(u_sizeTex, ivec2(int(sid & 255u), int(sid >> 8u)), 0).rg;
   vec2 p0 = u_chunkOriginUm + vec2(float(a_xq), float(a_yq)) * u_qUm;
   float sx0 = (p0.x - u_vb.x) / u_vb.z * u_viewportPx.x;
   float sx1 = (p0.x + sz.x - u_vb.x) / u_vb.z * u_viewportPx.x;
@@ -246,12 +259,24 @@ uniform vec2 u_chunkOriginUm;
 uniform float u_qUm;
 uniform vec4 u_vb;
 uniform vec2 u_viewportPx;
+uniform int u_hasCellKinds;
+uniform int u_kindMask;
 
 out vec2 v_localPx;
 out vec2 v_sizePx;
 
 void main() {
-  vec2 sz = texelFetch(u_sizeTex, ivec2(int(a_sid & 255u), int(a_sid >> 8u)), 0).rg;
+  uint sid = (u_hasCellKinds != 0) ? (a_sid & 16383u) : a_sid;
+  if (u_hasCellKinds != 0) {
+    uint kind = (a_sid >> 14u) & 3u;
+    if (((u_kindMask >> int(kind)) & 1) == 0) {
+      v_localPx = vec2(0.0);
+      v_sizePx = vec2(0.0);
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+  }
+  vec2 sz = texelFetch(u_sizeTex, ivec2(int(sid & 255u), int(sid >> 8u)), 0).rg;
   vec2 p0 = u_chunkOriginUm + vec2(float(a_xq), float(a_yq)) * u_qUm;
   float sx0 = (p0.x - u_vb.x) / u_vb.z * u_viewportPx.x;
   float sx1 = (p0.x + sz.x - u_vb.x) / u_vb.z * u_viewportPx.x;
@@ -436,6 +461,8 @@ export class CellPlacementRenderer {
       qUm: gl.getUniformLocation(this.progCellAccum, 'u_qUm'),
       vb: gl.getUniformLocation(this.progCellAccum, 'u_vb'),
       viewportPx: gl.getUniformLocation(this.progCellAccum, 'u_viewportPx'),
+      hasCellKinds: gl.getUniformLocation(this.progCellAccum, 'u_hasCellKinds'),
+      kindMask: gl.getUniformLocation(this.progCellAccum, 'u_kindMask'),
     }
     this.uCovAccum = {
       rectUm: gl.getUniformLocation(this.progCovAccum, 'u_rectUm'),
@@ -465,6 +492,8 @@ export class CellPlacementRenderer {
       qUm: gl.getUniformLocation(this.progCellBorder, 'u_qUm'),
       vb: gl.getUniformLocation(this.progCellBorder, 'u_vb'),
       viewportPx: gl.getUniformLocation(this.progCellBorder, 'u_viewportPx'),
+      hasCellKinds: gl.getUniformLocation(this.progCellBorder, 'u_hasCellKinds'),
+      kindMask: gl.getUniformLocation(this.progCellBorder, 'u_kindMask'),
       color: gl.getUniformLocation(this.progCellBorder, 'u_color'),
       alpha: gl.getUniformLocation(this.progCellBorder, 'u_alpha'),
       borderPx: gl.getUniformLocation(this.progCellBorder, 'u_borderPx'),
@@ -748,13 +777,20 @@ export class CellPlacementRenderer {
       const [cr, cg, cb] = hexToRgb(pass.color)
       const opacity = pass.opacity
 
+      const hasCellKinds = store.hasCellKinds
+      const kindMask = params.kindMask ?? 7
+      const isKindFiltered = hasCellKinds && (kindMask & 7) !== 7
+
       let useCellChunks = false
       let decodedChunks: DecodedChunkBlock[] = []
-      // Keep full-chip outline on ultra-fast L0 coverage until genuinely zoomed into local rows
-      const allowChunksForPass = pass.isOutline ? (wantCells && avgCellHeightCssPx >= 2.2) : wantCells
+      // Keep full-chip outline on ultra-fast L0 coverage until genuinely zoomed into local rows,
+      // unless the user explicitly filtered by FF / LAT / STD cell kind.
+      const allowChunksForPass = pass.isOutline
+        ? (isKindFiltered || (wantCells && avgCellHeightCssPx >= 2.2))
+        : (isKindFiltered || wantCells)
       if (allowChunksForPass) {
         const visMetas = store.visibleChunksForNodes(pass.nodeIds, vx0, vy0, vx1, vy1)
-        const withinBudget = !pass.isOutline || visMetas.reduce((acc, m) => acc + m.cellCount, 0) <= 120_000
+        const withinBudget = !pass.isOutline || visMetas.reduce((acc, m) => acc + m.cellCount, 0) <= (isKindFiltered ? 600_000 : 120_000)
         if (withinBudget && store.ensureVisibleChunks(visMetas, onDataReady)) {
           useCellChunks = true
           decodedChunks = visMetas
@@ -781,6 +817,8 @@ export class CellPlacementRenderer {
           gl.uniform1f(this.uCellAccum.qUm, qUm)
           gl.uniform4f(this.uCellAccum.vb, vbX, vbY, vbW, vbH)
           gl.uniform2f(this.uCellAccum.viewportPx, fbW, fbH)
+          gl.uniform1i(this.uCellAccum.hasCellKinds, hasCellKinds ? 1 : 0)
+          gl.uniform1i(this.uCellAccum.kindMask, kindMask)
 
           for (const ch of decodedChunks) {
             const gpu = this.getOrUploadChunk(gl, ch)
@@ -877,6 +915,8 @@ export class CellPlacementRenderer {
         gl.uniform1f(this.uCellBorder.qUm, qUm)
         gl.uniform4f(this.uCellBorder.vb, vbX, vbY, vbW, vbH)
         gl.uniform2f(this.uCellBorder.viewportPx, fbW, fbH)
+        gl.uniform1i(this.uCellBorder.hasCellKinds, hasCellKinds ? 1 : 0)
+        gl.uniform1i(this.uCellBorder.kindMask, kindMask)
         gl.uniform3f(this.uCellBorder.color, cr, cg, cb)
         gl.uniform1f(
           this.uCellBorder.alpha,
@@ -982,11 +1022,18 @@ export class CellPlacementRenderer {
         ctx.fillStyle = `rgba(${r8},${g8},${b8},${layerOpacity})`
         ctx.strokeStyle = `rgba(${Math.round(r8 * 0.56)},${Math.round(g8 * 0.56)},${Math.round(b8 * 0.56)},${pass.isOutline ? Math.min(0.42, layerOpacity * 1.4) : Math.min(0.9, layerOpacity + 0.16)})`
         ctx.lineWidth = 1
+        const hasCellKinds = store.hasCellKinds
+        const kindMask = params.kindMask ?? 7
         for (const ch of decodedChunks) {
           const origX = (dx0 + ch.cx * spanX) * invDbu
           const origY = (dy0 + ch.cy * spanY) * invDbu
           for (let i = 0; i < ch.cellCount; i++) {
-            const sz = index.size_table_dbu[ch.sizeIdx[i]]
+            const rawSid = ch.sizeIdx[i]
+            if (hasCellKinds) {
+              const kind = (rawSid >> 14) & 3
+              if (((kindMask >> kind) & 1) === 0) continue
+            }
+            const sz = index.size_table_dbu[hasCellKinds ? (rawSid & 0x3fff) : rawSid]
             if (!sz) continue
             const ux = origX + ch.xs[i] * qUm
             const uy = origY + ch.ys[i] * qUm

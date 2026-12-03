@@ -12,6 +12,8 @@ export const CELL_PACK_MAGIC = 'DAFPCELL'
 export const CELL_PACK_HEADER_SIZE = 16
 export const ARTIFACT_TYPE_INDEX = 1
 export const ARTIFACT_TYPE_PART = 2
+export const CELL_PACK_SIZE_MASK = 0x3fff
+export const CELL_PACK_KIND_SHIFT = 14
 
 export interface CellPackNode {
   id: number
@@ -21,6 +23,8 @@ export interface CellPackNode {
   depth: number
   cell_count: number
   cell_area_um2: number
+  ff_count?: number
+  lat_count?: number
 }
 
 export interface CellPackPartRef {
@@ -31,7 +35,7 @@ export interface CellPackPartRef {
 
 export interface CellPackIndex {
   format: 'design-atlas.fp-cells'
-  format_version: 1
+  format_version: 1 | 2
   pack_id: string
   fp_ver: string
   design_name: string
@@ -57,6 +61,8 @@ export interface CellPackIndex {
     cell_count: number
     cell_area_um2: number
     uncompressed_bytes: number
+    ff_count?: number
+    lat_count?: number
   }
 }
 
@@ -65,6 +71,8 @@ export interface CellTreeNode {
   children: CellTreeNode[]
   subtreeCellCount: number
   subtreeAreaUm2: number
+  subtreeFfCount: number
+  subtreeLatCount: number
   descendantIds: number[]
 }
 
@@ -134,7 +142,7 @@ export function unpackCellPackFrame(buf: ArrayBuffer): { artifactType: number; b
     throw new Error(`Invalid cell pack magic: ${magic}`)
   }
   const version = view.getUint16(8, true)
-  if (version !== 1) {
+  if (version !== 1 && version !== 2) {
     throw new Error(`Unsupported cell pack version: ${version}`)
   }
   const artifactType = view.getUint16(10, true)
@@ -199,6 +207,8 @@ export function buildCellTree(nodes: CellPackNode[]): {
       children: [],
       subtreeCellCount: node.cell_count,
       subtreeAreaUm2: node.cell_area_um2,
+      subtreeFfCount: node.ff_count ?? 0,
+      subtreeLatCount: node.lat_count ?? 0,
       descendantIds: [node.id],
     }
     byId.set(node.id, entry)
@@ -214,16 +224,22 @@ export function buildCellTree(nodes: CellPackNode[]): {
   const rollup = (t: CellTreeNode): void => {
     let cells = t.node.cell_count
     let area = t.node.cell_area_um2
+    let ffs = t.node.ff_count ?? 0
+    let lats = t.node.lat_count ?? 0
     const desc: number[] = [t.node.id]
     for (const ch of t.children) {
       rollup(ch)
       cells += ch.subtreeCellCount
       area += ch.subtreeAreaUm2
+      ffs += ch.subtreeFfCount
+      lats += ch.subtreeLatCount
       for (const id of ch.descendantIds) desc.push(id)
     }
     t.children.sort((a, b) => b.subtreeAreaUm2 - a.subtreeAreaUm2 || a.node.name.localeCompare(b.node.name))
     t.subtreeCellCount = cells
     t.subtreeAreaUm2 = area
+    t.subtreeFfCount = ffs
+    t.subtreeLatCount = lats
     t.descendantIds = desc
   }
   for (const r of roots) rollup(r)
@@ -233,6 +249,7 @@ export function buildCellTree(nodes: CellPackNode[]): {
 
 export class CellPackStore {
   readonly index: CellPackIndex
+  readonly hasCellKinds: boolean
   readonly treeRoots: CellTreeNode[]
   readonly treeById: Map<number, CellTreeNode>
   readonly treeByPath: Map<string, CellTreeNode>
@@ -263,6 +280,7 @@ export class CellPackStore {
     },
   ) {
     this.index = index
+    this.hasCellKinds = index.format_version >= 2
     this.fetchBytes = fetchBytes
     const built = buildCellTree(index.nodes)
     this.treeRoots = built.roots
@@ -874,6 +892,8 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
   const nodes: CellPackNode[] = []
   let totalCells = 0
   let totalAreaUm2 = 0
+  let totalFf = 0
+  let totalLat = 0
 
   const rowH = 1.8
   let seed = 0x51a7c3d1
@@ -895,6 +915,8 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
     let maxPy = -1
     let nodeCells = 0
     let nodeArea = 0
+    let nodeFf = 0
+    let nodeLat = 0
 
     // Bounding box of all regions for this node
     let minX = x1
@@ -940,9 +962,13 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
             bucket = { cx, cy, xs: [], ys: [], ss: [] }
             perChunk.set(ckey, bucket)
           }
+          const kindRand = nextRand()
+          const cellKindCode = kindRand < 0.16 ? 1 : kindRand < 0.195 ? 2 : 0
+          if (cellKindCode === 1) nodeFf++
+          else if (cellKindCode === 2) nodeLat++
           bucket.xs.push(xq)
           bucket.ys.push(yq)
-          bucket.ss.push(sid)
+          bucket.ss.push((cellKindCode << CELL_PACK_KIND_SHIFT) | (sid & CELL_PACK_SIZE_MASK))
 
           // Accumulate exact overlap into L0 coverage raster
           const lx = ix - dieX0
@@ -984,9 +1010,13 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
       depth: sp.depth,
       cell_count: nodeCells,
       cell_area_um2: Number(nodeArea.toFixed(2)),
+      ff_count: nodeFf,
+      lat_count: nodeLat,
     })
     totalCells += nodeCells
     totalAreaUm2 += nodeArea
+    totalFf += nodeFf
+    totalLat += nodeLat
 
     if (maxPx >= minPx && maxPy >= minPy) {
       const bw = maxPx - minPx + 1
@@ -1027,7 +1057,7 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
 
   const index: CellPackIndex = {
     format: 'design-atlas.fp-cells',
-    format_version: 1,
+    format_version: 2,
     pack_id: `demo-${scene.design_name}-${scene.fp_ver}`,
     fp_ver: scene.fp_ver,
     design_name: scene.design_name,
@@ -1051,6 +1081,8 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
       cell_count: totalCells,
       cell_area_um2: Number(totalAreaUm2.toFixed(2)),
       uncompressed_bytes: totalCells * 6,
+      ff_count: totalFf,
+      lat_count: totalLat,
     },
   }
   return new CellPackStore(index, null, null, { coverage: covMap, chunks: chunkMap })
