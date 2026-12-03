@@ -30,7 +30,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { FloatingLegendPanel } from './FloatingLegendPanel'
-import { formatTelemetryBadge } from './TopAiCommandBar'
+import { formatTelemetryBadge, isTransientOaAiError } from './TopAiCommandBar'
 import {
   describeActionShort,
   validatePlanEnvelope,
@@ -86,6 +86,8 @@ interface OaFloorplanPlanResponse {
     prompt_bytes?: number
     reasoning_adjusted?: string | null
     repaired?: boolean
+    attempts?: number
+    retries?: number
   }
 }
 
@@ -103,6 +105,7 @@ export interface AiCommandLogEntry {
   usage?: Record<string, number>
   repaired?: boolean
   reasoningAdjusted?: string | null
+  retries?: number
   envelope: FloorplanAiPlanEnvelope
   applied: ActionTraceItem[]
   skipped: ActionTraceItem[]
@@ -367,7 +370,9 @@ export function FloorplanAiCommandBar({
       usage?: Record<string, number>
       repaired?: boolean
       reasoningAdjusted?: string | null
+      retries?: number
       preExecutedQueries?: QueryResultEntry[]
+      extraWarnings?: string[]
     },
   ) => {
     const host = hostRef.current
@@ -416,12 +421,13 @@ export function FloorplanAiCommandBar({
       usage: opts.usage,
       repaired: opts.repaired,
       reasoningAdjusted: opts.reasoningAdjusted,
+      retries: opts.retries,
       envelope,
       applied,
       skipped,
       queries,
       pendingConfirmations,
-      warnings: envelope.warnings,
+      warnings: [...(opts.extraWarnings || []), ...(envelope.warnings || [])],
       undoSnapshotId,
       capturedSnapshotDataUrl,
     }
@@ -462,6 +468,12 @@ export function FloorplanAiCommandBar({
     let lastUsage: Record<string, number> | undefined
     let anyRepaired = false
     let reasoningAdjusted: string | null = null
+    let totalRetries = 0
+    let timedOut = false
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true
+      ctrl.abort()
+    }, 65_000)
 
     try {
       for (let hop = 0; hop < MAX_AI_HOPS; hop++) {
@@ -495,6 +507,7 @@ export function FloorplanAiCommandBar({
         if (resp.model_meta?.usage) lastUsage = resp.model_meta.usage
         if (resp.model_meta?.repaired) anyRepaired = true
         if (resp.model_meta?.reasoning_adjusted) reasoningAdjusted = resp.model_meta.reasoning_adjusted
+        if (typeof resp.model_meta?.retries === 'number') totalRetries += resp.model_meta.retries
         const validated = validatePlanEnvelope(resp.plan)
         if (!validated.value) {
           throw new Error(`AI 응답 형식 오류: ${validated.errors.join('; ')}`)
@@ -528,12 +541,13 @@ export function FloorplanAiCommandBar({
           usage: lastUsage,
           repaired: anyRepaired,
           reasoningAdjusted,
+          retries: totalRetries,
           preExecutedQueries: accumulatedQueries,
         })
         return
       }
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      if (err instanceof DOMException && err.name === 'AbortError' && !timedOut) {
         const entry: AiCommandLogEntry = {
           id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
           timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
@@ -550,7 +564,28 @@ export function FloorplanAiCommandBar({
         setEntries(prev => [...prev.slice(-(MAX_LOG_ENTRIES - 1)), entry])
         return
       }
-      const errMsg = err instanceof Error ? err.message : 'OA AI 호출에 실패했습니다.'
+      const errMsg = timedOut
+        ? 'OA AI 서버 응답 대기 시간(65초)을 초과했습니다.'
+        : (err instanceof Error ? err.message : 'OA AI 호출에 실패했습니다.')
+
+      // Unstable AI server resilience: auto-fallback to local Review engine when executable locally
+      if (timedOut || isTransientOaAiError(err)) {
+        const localFallback = interpretLocalCommand(text, host, latestClarification)
+        if (
+          !localFallback.isUndoRequest
+          && (localFallback.envelope.mode === 'execute'
+            || localFallback.envelope.mode === 'query'
+            || localFallback.envelope.mode === 'unsupported')
+        ) {
+          await applyResolvedEnvelope(text, localFallback.envelope, {
+            source: 'local',
+            preExecutedQueries: [...accumulatedQueries, ...(localFallback.preExecutedQueries || [])],
+            extraWarnings: [`OA AI 서버 불안정(${errMsg})으로 로컬 엔진으로 자동 전환해 실행했습니다.`],
+          })
+          return
+        }
+      }
+
       const fallbackEntry: AiCommandLogEntry = {
         id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
         timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
@@ -565,6 +600,7 @@ export function FloorplanAiCommandBar({
             reasonCode: 'capability_not_supported',
             missingRequirement: errMsg,
             alternatives: [
+              { label: 'OA AI 다시 시도', prompt: text },
               { label: '로컬 엔진 도움말 (/help)', prompt: '/help' },
             ],
           },
@@ -576,6 +612,7 @@ export function FloorplanAiCommandBar({
       }
       setEntries(prev => [...prev.slice(-(MAX_LOG_ENTRIES - 1)), fallbackEntry])
     } finally {
+      window.clearTimeout(timeoutId)
       if (abortCtrlRef.current === ctrl) abortCtrlRef.current = null
       setBusy(false)
       setBusyStatus('')
@@ -587,6 +624,7 @@ export function FloorplanAiCommandBar({
     authRequest,
     buildConversationHistory,
     hostRef,
+    latestClarification,
     selectedConnectionId,
     selectedModelId,
   ])
@@ -1054,7 +1092,7 @@ export function FloorplanAiCommandBar({
                     >
                       {entry.source === 'oa_ai'
                         ? (() => {
-                            const tel = formatTelemetryBadge(entry.timingMs, entry.usage)
+                            const tel = formatTelemetryBadge(entry.timingMs, entry.usage, entry.retries)
                             return `${entry.modelLabel || 'OA AI'}${entry.hopCount && entry.hopCount > 1 ? ` · ${entry.hopCount}hop` : ''}${tel ? ` · ${tel}` : ''}`
                           })()
                         : '로컬'}
