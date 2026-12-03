@@ -143,6 +143,40 @@ export async function floorplanRequest<T>(
   if (!demo) {
     const res = await authRequest<T>(`/api/floorplan${path}`, body, false, signal)
     // Defensively coerce all numeric CAD coordinates so stringified numbers never concatenate in SVG math
+    if (res && typeof res === 'object' && 'die_bbox' in (res as Record<string, unknown>) && 'macros' in (res as Record<string, unknown>) && !('scene' in (res as Record<string, unknown>))) {
+      const b = res as unknown as {
+        die_bbox?: unknown[]
+        die_polygon?: unknown[][]
+        macros?: Array<Record<string, unknown>>
+        pins?: Array<Record<string, unknown>>
+      }
+      if (Array.isArray(b.die_bbox) && b.die_bbox.length >= 4) {
+        b.die_bbox = [toNum(b.die_bbox[0]), toNum(b.die_bbox[1]), toNum(b.die_bbox[2]), toNum(b.die_bbox[3])]
+      }
+      if (Array.isArray(b.die_polygon)) {
+        b.die_polygon = b.die_polygon.map(pt => [toNum(pt[0]), toNum(pt[1])])
+      }
+      if (Array.isArray(b.macros)) {
+        b.macros = b.macros.map(m => {
+          const h = Array.isArray(m.halo_um) && m.halo_um.length >= 4 ? m.halo_um : [0, 0, 0, 0]
+          const poly = Array.isArray(m.polygon) && m.polygon.length >= 3
+            ? m.polygon.map((pt: unknown) => [toNum((pt as unknown[])[0]), toNum((pt as unknown[])[1])])
+            : null
+          return {
+            ...m,
+            llx: toNum(m.llx),
+            lly: toNum(m.lly),
+            width: toNum(m.width, 40),
+            height: toNum(m.height, 40),
+            halo_um: [toNum(h[0]), toNum(h[1]), toNum(h[2]), toNum(h[3])],
+            polygon: poly,
+          }
+        })
+      }
+      if (Array.isArray(b.pins)) {
+        b.pins = b.pins.map(p => ({ ...p, x: toNum(p.x), y: toNum(p.y) }))
+      }
+    }
     if (res && typeof res === 'object' && 'scene' in (res as Record<string, unknown>)) {
       const det = res as unknown as FloorplanVersionDetail
       det.scene = normalizeScene(det.scene)

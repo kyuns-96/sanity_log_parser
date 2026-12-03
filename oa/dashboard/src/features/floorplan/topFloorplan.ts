@@ -1,5 +1,6 @@
 import {
   DEF_TO_ICC2,
+  macroWorldPolygon,
   offsetPolygonHalo,
   orientedSize,
   pointInPolygon,
@@ -180,6 +181,8 @@ export interface PlacedInternalMacro {
   width: number
   /** Strictly fixed physical oriented height (µm) — never scaled or rotated */
   height: number
+  /** Exact oriented macro outline polygon in sub-block local coords (preserves L/T/non-rect LEF polygons) */
+  localPolygon: [number, number][]
   /** True when shifted away from original DB local coordinates */
   relocated: boolean
   /** True when the macro could not legally fit inside the resized boundary without overlap */
@@ -769,10 +772,24 @@ interface InternalMacroLayoutItem {
   macro: MacroBox
   w: number
   h: number
+  /** Origin-relative oriented polygon of this macro in sub-block local space (fixed 1:1 size & orient) */
+  relPoly: [number, number][]
+  /** Axis-aligned rectilinear parts covering `relPoly` (length 1 for rect, >=2 for L/T/U polygons) */
+  parts: LocalRect[]
+  /** True physical polygon area (µm²) */
+  polyArea: number
   origLx: number
   origLy: number
   tx: number
   ty: number
+}
+
+interface PlacedFootprint {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+  parts: LocalRect[]
 }
 
 interface LayoutAttemptResult {
@@ -785,12 +802,127 @@ function roundCoord(v: number): number {
   return Math.round(v * 100) / 100
 }
 
+function shiftLocalPoly(relPoly: [number, number][], lx: number, ly: number): [number, number][] {
+  return relPoly.map(([u, v]) => [roundCoord(u + lx), roundCoord(v + ly)] as [number, number])
+}
+
+/**
+ * Decomposes an origin-relative oriented macro polygon into axis-aligned covering rectangles.
+ * Exact for all rectilinear (L/T/U/stepped) polygons and conservatively covering for slanted edges,
+ * leaving concave cutout pockets open for interlocking placement.
+ */
+function extractMacroFootprintParts(relPoly: [number, number][], w: number, h: number): LocalRect[] {
+  if (relPoly.length < 3) return [[0, 0, w, h]]
+  const polyA = polygonArea(relPoly)
+  if (relPoly.length <= 4 && polyA >= w * h * 0.995) {
+    return [[0, 0, w, h]]
+  }
+  const ys = [...new Set(relPoly.map(p => Number(p[1].toFixed(4))))].sort((a, b) => a - b)
+  if (ys.length < 2) return [[0, 0, w, h]]
+
+  const slabParts: LocalRect[] = []
+  for (let si = 0; si < ys.length - 1; si++) {
+    const y0 = ys[si]
+    const y1 = ys[si + 1]
+    const span = y1 - y0
+    if (span <= 1e-4) continue
+    const d = Math.min(1e-3, span * 0.05)
+    const rawRuns = [
+      ...scanlineRunsAt(relPoly, y0 + d),
+      ...scanlineRunsAt(relPoly, 0.5 * (y0 + y1)),
+      ...scanlineRunsAt(relPoly, y1 - d),
+    ].sort((a, b) => a[0] - b[0])
+    const mergedRuns: [number, number][] = []
+    for (const [rx0, rx1] of rawRuns) {
+      if (mergedRuns.length === 0 || rx0 > mergedRuns[mergedRuns.length - 1][1] + 1e-3) {
+        mergedRuns.push([rx0, rx1])
+      } else {
+        mergedRuns[mergedRuns.length - 1][1] = Math.max(mergedRuns[mergedRuns.length - 1][1], rx1)
+      }
+    }
+    for (const [rx0, rx1] of mergedRuns) {
+      if (rx1 - rx0 > 1e-3) slabParts.push([rx0, y0, rx1, y1])
+    }
+  }
+  if (slabParts.length === 0) return [[0, 0, w, h]]
+
+  const coalesced: LocalRect[] = []
+  for (const r of slabParts) {
+    const prev = coalesced.find(
+      c => Math.abs(c[0] - r[0]) <= 1e-2 && Math.abs(c[2] - r[2]) <= 1e-2 && Math.abs(c[3] - r[1]) <= 1e-2,
+    )
+    if (prev) {
+      prev[3] = r[3]
+    } else {
+      coalesced.push([...r] as LocalRect)
+    }
+  }
+  return coalesced
+}
+
 function rectFitsInsideAny(x0: number, y0: number, x1: number, y1: number, rects: LocalRect[]): boolean {
   const eps = 1e-2
   for (const [rx0, ry0, rx1, ry1] of rects) {
     if (x0 >= rx0 - eps && y0 >= ry0 - eps && x1 <= rx1 + eps && y1 <= ry1 + eps) return true
   }
   return false
+}
+
+function macroPartsFitInsideSubblock(
+  lx: number,
+  ly: number,
+  parts: LocalRect[],
+  initialFreeRects: LocalRect[],
+): boolean {
+  for (const [px0, py0, px1, py1] of parts) {
+    if (!rectFitsInsideAny(lx + px0, ly + py0, lx + px1, ly + py1, initialFreeRects)) {
+      return false
+    }
+  }
+  return true
+}
+
+function macroPartsOverlapPlaced(
+  lx: number,
+  ly: number,
+  w: number,
+  h: number,
+  parts: LocalRect[],
+  placedFootprints: PlacedFootprint[],
+  gap: number,
+): boolean {
+  const eps = 0.05
+  const ax0 = lx
+  const ay0 = ly
+  const ax1 = lx + w
+  const ay1 = ly + h
+  for (const fp of placedFootprints) {
+    if (ax0 >= fp.x1 + gap - eps || ax1 + gap <= fp.x0 + eps || ay0 >= fp.y1 + gap - eps || ay1 + gap <= fp.y0 + eps) {
+      continue
+    }
+    for (const [px0, py0, px1, py1] of parts) {
+      const sx0 = lx + px0
+      const sy0 = ly + py0
+      const sx1 = lx + px1
+      const sy1 = ly + py1
+      for (const [qx0, qy0, qx1, qy1] of fp.parts) {
+        if (sx0 < qx1 + gap - eps && sx1 + gap > qx0 + eps && sy0 < qy1 + gap - eps && sy1 + gap > qy0 + eps) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+function dedupeSortedNearest(vals: number[], target: number, limit = 28): number[] {
+  const sorted = vals.filter(Number.isFinite).sort((a, b) => a - b)
+  const uniq: number[] = []
+  for (const v of sorted) {
+    if (uniq.length === 0 || v - uniq[uniq.length - 1] > 0.25) uniq.push(v)
+  }
+  if (uniq.length <= limit) return uniq
+  return uniq.sort((a, b) => Math.abs(a - target) - Math.abs(b - target)).slice(0, limit)
 }
 
 function runMaxRectsAttempt(
@@ -804,6 +936,7 @@ function runMaxRectsAttempt(
 ): LayoutAttemptResult {
   const eps = 1e-2
   let freeRects: LocalRect[] = initialFreeRects.map(r => [...r] as LocalRect)
+  const placedFootprints: PlacedFootprint[] = []
   const placedByIdx: PlacedInternalMacro[] = new Array(items.length)
   let overflowCount = 0
   let totalDisp = 0
@@ -860,30 +993,85 @@ function runMaxRectsAttempt(
       }
     }
 
+    // Polygon interlocking search for non-rectangular macros (allows L/T/U macros to interlock
+    // with concave sub-block notches and other macros even when their full bbox doesn't fit 1 free rect)
+    if (it.parts.length > 1 && initialFreeRects.length > 0) {
+      const rawXs: number[] = [it.tx]
+      const rawYs: number[] = [it.ty]
+      for (const [rx0, ry0, rx1, ry1] of initialFreeRects) {
+        for (const [px0, py0, px1, py1] of it.parts) {
+          rawXs.push(rx0 - px0, rx1 - px1)
+          rawYs.push(ry0 - py0, ry1 - py1)
+        }
+      }
+      for (const fp of placedFootprints) {
+        for (const [qx0, qy0, qx1, qy1] of fp.parts) {
+          for (const [px0, py0, px1, py1] of it.parts) {
+            rawXs.push(qx1 + gap - px0, qx0 - gap - px1, qx0 - px0, qx1 - px1)
+            rawYs.push(qy1 + gap - py0, qy0 - gap - py1, qy0 - py0, qy1 - py1)
+          }
+        }
+      }
+      const candXs = dedupeSortedNearest(rawXs, it.tx, 26)
+      const candYs = dedupeSortedNearest(rawYs, it.ty, 26)
+
+      for (const cx of candXs) {
+        for (const cy of candYs) {
+          const dist = Math.hypot(cx - it.tx, cy - it.ty)
+          const score = strategy === 'anchored' ? dist : dist * 0.48
+          if (found && score >= bestScore - 1e-6) continue
+          if (!macroPartsFitInsideSubblock(cx, cy, it.parts, initialFreeRects)) continue
+          if (macroPartsOverlapPlaced(cx, cy, it.w, it.h, it.parts, placedFootprints, gap)) continue
+          bestScore = score
+          bestDist = dist
+          bestX = cx
+          bestY = cy
+          found = true
+        }
+      }
+    }
+
     if (found) {
       const lx = roundCoord(bestX)
       const ly = roundCoord(bestY)
       const disp = Math.hypot(lx - it.tx, ly - it.ty)
       totalDisp += disp
+      const shiftedParts: LocalRect[] = it.parts.map(([px0, py0, px1, py1]) => [
+        bestX + px0,
+        bestY + py0,
+        bestX + px1,
+        bestY + py1,
+      ])
+      placedFootprints.push({
+        x0: bestX,
+        y0: bestY,
+        x1: bestX + it.w,
+        y1: bestY + it.h,
+        parts: shiftedParts,
+      })
       placedByIdx[idx] = {
         macro: it.macro,
         lx,
         ly,
         width: it.w,
         height: it.h,
+        localPolygon: shiftLocalPoly(it.relPoly, lx, ly),
         relocated: Math.hypot(lx - it.origLx, ly - it.origLy) > 0.5,
         overflow: false,
       }
-      freeRects = splitFreeRectsByOccupied(
-        freeRects,
-        bestX - gap,
-        bestY - gap,
-        bestX + it.w + gap,
-        bestY + it.h + gap,
-      )
+      // Subtract each polygon part separately so concave macro cutout pockets stay open in freeRects!
+      for (const [sx0, sy0, sx1, sy1] of shiftedParts) {
+        freeRects = splitFreeRectsByOccupied(
+          freeRects,
+          sx0 - gap,
+          sy0 - gap,
+          sx1 + gap,
+          sy1 + gap,
+        )
+      }
     } else {
       overflowCount += 1
-      // Keep exact 1:1 physical dimensions even on overflow; anchor visibly around target
+      // Keep exact 1:1 physical dimensions & polygon shape even on overflow; anchor visibly around target
       const clampedX = sbWidth >= it.w ? Math.max(0, Math.min(sbWidth - it.w, it.tx)) : (sbWidth - it.w) * 0.5
       const clampedY = sbHeight >= it.h ? Math.max(0, Math.min(sbHeight - it.h, it.ty)) : (sbHeight - it.h) * 0.5
       const lx = roundCoord(clampedX)
@@ -895,6 +1083,7 @@ function runMaxRectsAttempt(
         ly,
         width: it.w,
         height: it.h,
+        localPolygon: shiftLocalPoly(it.relPoly, lx, ly),
         relocated: Math.hypot(lx - it.origLx, ly - it.origLy) > 0.5,
         overflow: true,
       }
@@ -908,12 +1097,11 @@ function runMaxRectsAttempt(
  * Computes deterministic, strictly fixed-size & fixed-orientation placements for all
  * internal hard macros (SRAM / IP / Macro) inside a resized `real_db` sub-block.
  *
- * - Macros NEVER shrink, stretch, or change orientation.
- * - At 1:1 original DB size (with zero core margin), exact original DB coordinates are preserved.
- * - During resize, macros smoothly track their relative anchor position and automatically
- *   re-layout inside the resized sub-block (including L/T-shaped polygons) to avoid overlap
- *   and boundary violations.
- * - Macros that physically cannot fit are returned with `overflow: true` at exact 1:1 size.
+ * - Macros NEVER shrink, stretch, or change orientation, and preserve non-rectangular LEF polygons.
+ * - At 1:1 original DB size & polygon (with zero core margin), exact original DB coordinates are preserved.
+ * - During resize/polygon editing, macros track their relative anchor position and automatically
+ *   re-layout inside the sub-block (including L/T/U sub-block and macro polygon interlocking).
+ * - Macros that physically cannot fit are returned with `overflow: true` at exact 1:1 size & shape.
  */
 export function layoutInternalMacrosForSubblock(
   sb: TopSubblockEntry,
@@ -944,6 +1132,9 @@ export function layoutInternalMacrosForSubblock(
     const [w, h] = orientedSize(macro.width, macro.height, macro.orient)
     if (w > minRequiredWidth) minRequiredWidth = w
     if (h > minRequiredHeight) minRequiredHeight = h
+    const relPoly = macroWorldPolygon({ ...macro, llx: 0, lly: 0 })
+    const parts = extractMacroFootprintParts(relPoly, w, h)
+    const polyArea = parts.reduce((acc, [x0, y0, x1, y1]) => acc + (x1 - x0) * (y1 - y0), 0)
     const origLx = roundCoord(macro.llx - ox)
     const origLy = roundCoord(macro.lly - oy)
     const origSpanX = origDbW - w
@@ -952,7 +1143,7 @@ export function layoutInternalMacrosForSubblock(
     const fy = origSpanY > 1e-3 ? Math.max(0, Math.min(1, origLy / origSpanY)) : 0.5
     const tx = sb.width >= w ? fx * (sb.width - w) : (sb.width - w) * 0.5
     const ty = sb.height >= h ? fy * (sb.height - h) : (sb.height - h) * 0.5
-    return { origIdx, macro, w, h, origLx, origLy, tx, ty }
+    return { origIdx, macro, w, h, relPoly, parts, polyArea, origLx, origLy, tx, ty }
   })
 
   const coreMargin = Math.max(0, sb.core_margin_um || 0)
@@ -980,6 +1171,7 @@ export function layoutInternalMacrosForSubblock(
         ly: it.origLy,
         width: it.w,
         height: it.h,
+        localPolygon: shiftLocalPoly(it.relPoly, it.origLx, it.origLy),
         relocated: false,
         overflow: false,
       })),
@@ -1002,30 +1194,29 @@ export function layoutInternalMacrosForSubblock(
     ? Math.max(4, Math.min(10, Math.round(haloVals.reduce((s, v) => s + v, 0) / haloVals.length)))
     : 4
 
-  // Fast smooth path: when all macros at their proportional anchor targets already fit inside
-  // the sub-block polygon with zero pairwise collision (e.g. expanding or mild resize), preserve
+  // Fast smooth path: when all macros (with their true polygon parts) at their proportional anchor
+  // targets already fit inside the sub-block polygon with zero pairwise part collision, preserve
   // exact continuous anchor coordinates with zero order-dependent jumps.
   let directAnchoredValid = initialFreeRects.length > 0
   if (directAnchoredValid) {
+    const anchoredFootprints: PlacedFootprint[] = []
     for (let i = 0; i < items.length; i++) {
       const a = items[i]
-      if (!rectFitsInsideAny(a.tx, a.ty, a.tx + a.w, a.ty + a.h, initialFreeRects)) {
+      if (!macroPartsFitInsideSubblock(a.tx, a.ty, a.parts, initialFreeRects)) {
         directAnchoredValid = false
         break
       }
-      for (let j = i + 1; j < items.length; j++) {
-        const b = items[j]
-        if (
-          a.tx < b.tx + b.w + preferredGap - 0.05 &&
-          a.tx + a.w + preferredGap > b.tx + 0.05 &&
-          a.ty < b.ty + b.h + preferredGap - 0.05 &&
-          a.ty + a.h + preferredGap > b.ty + 0.05
-        ) {
-          directAnchoredValid = false
-          break
-        }
+      if (macroPartsOverlapPlaced(a.tx, a.ty, a.w, a.h, a.parts, anchoredFootprints, preferredGap)) {
+        directAnchoredValid = false
+        break
       }
-      if (!directAnchoredValid) break
+      anchoredFootprints.push({
+        x0: a.tx,
+        y0: a.ty,
+        x1: a.tx + a.w,
+        y1: a.ty + a.h,
+        parts: a.parts.map(([px0, py0, px1, py1]) => [a.tx + px0, a.ty + py0, a.tx + px1, a.ty + py1]),
+      })
     }
   }
 
@@ -1039,6 +1230,7 @@ export function layoutInternalMacrosForSubblock(
         ly,
         width: it.w,
         height: it.h,
+        localPolygon: shiftLocalPoly(it.relPoly, lx, ly),
         relocated: Math.hypot(lx - it.origLx, ly - it.origLy) > 0.5,
         overflow: false,
       }
@@ -1058,8 +1250,12 @@ export function layoutInternalMacrosForSubblock(
   const areaOrder = items
     .map((_, i) => i)
     .sort((a, b) => {
-      const da = items[b].w * items[b].h - items[a].w * items[a].h
+      // Place multi-part polygon macros slightly ahead of equal-area rectangles so smaller
+      // rectangular SRAMs can naturally tuck into their concave cutout pockets
+      const da = items[b].polyArea - items[a].polyArea
       if (Math.abs(da) > 1e-3) return da
+      const dp = items[b].parts.length - items[a].parts.length
+      if (dp !== 0) return dp
       const dm = Math.max(items[b].w, items[b].h) - Math.max(items[a].w, items[a].h)
       if (Math.abs(dm) > 1e-3) return dm
       return a - b
@@ -1070,7 +1266,9 @@ export function layoutInternalMacrosForSubblock(
     .sort((a, b) => {
       const dm = Math.max(items[b].w, items[b].h) - Math.max(items[a].w, items[a].h)
       if (Math.abs(dm) > 1e-3) return dm
-      const da = items[b].w * items[b].h - items[a].w * items[a].h
+      const dp = items[b].parts.length - items[a].parts.length
+      if (dp !== 0) return dp
+      const da = items[b].polyArea - items[a].polyArea
       if (Math.abs(da) > 1e-3) return da
       return a - b
     })

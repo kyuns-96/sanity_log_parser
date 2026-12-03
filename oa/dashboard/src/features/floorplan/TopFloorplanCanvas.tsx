@@ -1227,8 +1227,34 @@ export function TopFloorplanCanvas({
                     )
                   )}
 
-                  {/* Original DB outline ghost when resized */}
+                  {/* Original DB outline ghost when resized (uses original die_polygon if L/T-shaped) */}
                   {layers.origOutline && isResizedFromDb && sb.orig_db_width && sb.orig_db_height && (() => {
+                    const origStroke = isDark ? 'rgba(148,163,184,0.65)' : 'rgba(71,85,105,0.55)'
+                    if (bundle && bundle.die_polygon && bundle.die_polygon.length >= 3) {
+                      const ox0 = bundle.die_bbox[0]
+                      const oy0 = bundle.die_bbox[1]
+                      const origPts = bundle.die_polygon.map(([px, py]) =>
+                        transformLocalToWorld(
+                          px - ox0,
+                          py - oy0,
+                          sb.orig_db_width!,
+                          sb.orig_db_height!,
+                          sb.orient,
+                          sb.llx,
+                          sb.lly,
+                        ),
+                      )
+                      return (
+                        <polygon
+                          points={pointsAttr(origPts, dieH)}
+                          fill="none"
+                          stroke={origStroke}
+                          strokeWidth={1.4 * invS}
+                          strokeDasharray={`${6 * invS} ${4 * invS}`}
+                          pointerEvents="none"
+                        />
+                      )
+                    }
                     const [oow, ooh] = orientedSize(sb.orig_db_width, sb.orig_db_height, sb.orient)
                     return (
                       <rect
@@ -1237,7 +1263,7 @@ export function TopFloorplanCanvas({
                         width={oow}
                         height={ooh}
                         fill="none"
-                        stroke={isDark ? 'rgba(148,163,184,0.65)' : 'rgba(71,85,105,0.55)'}
+                        stroke={origStroke}
                         strokeWidth={1.4 * invS}
                         strokeDasharray={`${6 * invS} ${4 * invS}`}
                         pointerEvents="none"
@@ -1273,16 +1299,9 @@ export function TopFloorplanCanvas({
                     return (
                       <g pointerEvents="none">
                         {orderedMacros.map((pm, mi) => {
-                          const lx0 = pm.lx
-                          const ly0 = pm.ly
-                          const lx1 = pm.lx + pm.width
-                          const ly1 = pm.ly + pm.height
-                          const corners: [number, number][] = [
-                            transformLocalToWorld(lx0, ly0, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
-                            transformLocalToWorld(lx1, ly0, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
-                            transformLocalToWorld(lx1, ly1, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
-                            transformLocalToWorld(lx0, ly1, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
-                          ]
+                          const corners: [number, number][] = pm.localPolygon.map(([u, v]) =>
+                            transformLocalToWorld(u, v, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
+                          )
                           const pts = pointsAttr(corners, dieH)
                           if (pm.overflow) {
                             return (
@@ -1291,6 +1310,7 @@ export function TopFloorplanCanvas({
                                 data-internal-macro={pm.macro.inst_name}
                                 data-macro-overflow="1"
                                 data-macro-size={`${pm.width}x${pm.height}`}
+                                data-macro-vertices={String(pm.localPolygon.length)}
                               >
                                 <polygon
                                   points={pts}
@@ -1321,6 +1341,7 @@ export function TopFloorplanCanvas({
                               data-macro-overflow="0"
                               data-macro-relocated={pm.relocated ? '1' : '0'}
                               data-macro-size={`${pm.width}x${pm.height}`}
+                              data-macro-vertices={String(pm.localPolygon.length)}
                               points={pts}
                               fill={mFill}
                               stroke={mStroke}
