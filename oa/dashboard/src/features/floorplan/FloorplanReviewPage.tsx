@@ -131,6 +131,7 @@ import {
   BIST_CHECKLIST_ITEM_ID,
   CMU_CHECKLIST_ITEM_ID,
   detectTopCmuTargets,
+  evaluateSandboxState,
   floorplanRequest,
   normalizeOffsetMap,
   type AhbSramEntry,
@@ -140,6 +141,7 @@ import {
   type ChecklistViewConfig,
   type ColorBy,
   type ConfluenceInstanceSummary,
+  type ConfluenceUserBoundSummary,
   type DatapathFlow,
   type FloorplanMetricsData,
   type FloorplanScene,
@@ -148,6 +150,17 @@ import {
   type MacroOverride,
   type ReviewPin,
 } from './floorplanApi'
+import {
+  boundBbox,
+  evaluateBoundContainment,
+  formatBoundCommand,
+  pickUserBoundColor,
+  rectToPolygon,
+  syncBoundCommandGeometry,
+  type BoundContainmentSummary,
+  type BoundSourceTool,
+  type UserFloorplanBound,
+} from './boundCommands'
 import './floorplan.css'
 
 const EMPTY_SELECTED_SET = new Set<string>()
@@ -263,6 +276,9 @@ function OffscreenFloorplanCaptureHost({
   ctsPackStore,
   routingPackStore,
   ahbSramList,
+  userBounds,
+  boundAnalyses,
+  showUserBoundViolations,
   overrides,
   datapaths,
   reviewPins,
@@ -275,6 +291,9 @@ function OffscreenFloorplanCaptureHost({
   ctsPackStore: CtsPackStore | null
   routingPackStore: RoutingPackStore | null
   ahbSramList: AhbSramEntry[]
+  userBounds: UserFloorplanBound[]
+  boundAnalyses: Map<string, BoundContainmentSummary>
+  showUserBoundViolations: boolean
   overrides: Map<string, MacroOverride>
   datapaths: DatapathFlow[]
   reviewPins: ReviewPin[]
@@ -327,6 +346,9 @@ function OffscreenFloorplanCaptureHost({
         colorBy={job.colorBy}
         onColorByChange={NOOP}
         ahbHighlightInsts={ahbHighlightInsts}
+        userBounds={userBounds}
+        boundAnalyses={boundAnalyses}
+        showUserBoundViolations={showUserBoundViolations}
         overrides={overrides}
         onOverridesChange={NOOP}
         datapaths={datapaths}
@@ -446,6 +468,12 @@ export default function FloorplanReviewPage() {
   const [datapaths, setDatapaths] = useState<DatapathFlow[]>([])
   const [ahbSramList, setAhbSramList] = useState<AhbSramEntry[]>([])
   const [highlightAhbOnCanvas, setHighlightAhbOnCanvas] = useState(false)
+  const [userBounds, setUserBounds] = useState<UserFloorplanBound[]>([])
+  const [selectedUserBoundId, setSelectedUserBoundId] = useState<string | null>(null)
+  const [showUserBoundViolations, setShowUserBoundViolations] = useState(true)
+  const [boundDrawMode, setBoundDrawMode] = useState(false)
+  const [boundPreferredTool, setBoundPreferredTool] = useState<BoundSourceTool>('fusion_compiler')
+  const [boundCovRev, setBoundCovRev] = useState(0)
   const [checklistViews, setChecklistViews] = useState<Record<string, ChecklistViewConfig[]>>({})
   const [activeChecklistView, setActiveChecklistView] = useState<{ itemId: string; viewId: string; itemNumber: number; itemTitle: string } | null>(null)
   const [customViews, setCustomViews] = useState<ChecklistViewConfig[]>([])
@@ -684,6 +712,12 @@ export default function FloorplanReviewPage() {
         setReviewPins(d.review.review_pins || [])
         setDatapaths(d.review.datapaths || [])
         setAhbSramList(d.review.ahb_sram_list || [])
+        setUserBounds(d.review.user_bounds || [])
+        setSelectedUserBoundId(null)
+        setBoundDrawMode(false)
+        const detectedSceneTool = String(d.scene?.tool_name || d.fp_version?.tool_name || '').toLowerCase()
+        if (detectedSceneTool.includes('innovus')) setBoundPreferredTool('innovus')
+        else if (detectedSceneTool.includes('fc') || detectedSceneTool.includes('fusion') || detectedSceneTool.includes('icc')) setBoundPreferredTool('fusion_compiler')
         setChecklistViews(normalizeChecklistViewsMap(d.review.checklist_views))
         setCustomViews(d.review.custom_views || [])
         setHighlightAhbOnCanvas(false)
@@ -755,6 +789,7 @@ export default function FloorplanReviewPage() {
         review_pins: reviewPins,
         datapaths,
         ahb_sram_list: ahbSramList,
+        user_bounds: userBounds,
         checklist_views: flushed.checklistViews,
         custom_views: flushed.customViews,
       })
@@ -924,6 +959,7 @@ export default function FloorplanReviewPage() {
         review_pins: reviewPins,
         datapaths,
         ahb_sram_list: nextAhbList,
+        user_bounds: userBounds,
         checklist_views: nextChecklistViews,
         custom_views: nextCustomViews,
       })
@@ -1685,7 +1721,7 @@ export default function FloorplanReviewPage() {
         colorBy: 'kind',
         moduleLayers: cmuLayers,
         selectedInst: '',
-        layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        layers: { cellOutline: true, density: false, halo: false, bounds: true, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
       }
     }
@@ -3359,6 +3395,175 @@ export default function FloorplanReviewPage() {
     [highlightAhbOnCanvas, ahbSramList],
   )
 
+  const boundEffectiveMacros = useMemo(
+    () => (detail?.scene ? evaluateSandboxState(detail.scene, overrides).effectiveMacros : []),
+    [detail?.scene, overrides],
+  )
+
+  const boundAnalyses = useMemo(() => {
+    const map = new Map<string, BoundContainmentSummary>()
+    if (!detail?.scene || !userBounds.length) return map
+    // touch boundCovRev so decoded coverage rasters trigger exact recalculation
+    void boundCovRev
+    for (const ub of userBounds) {
+      map.set(
+        ub.id,
+        evaluateBoundContainment(ub, {
+          scene: detail.scene,
+          cellPackStore,
+          effectiveMacros: boundEffectiveMacros,
+        }),
+      )
+    }
+    return map
+  }, [detail?.scene, userBounds, cellPackStore, boundEffectiveMacros, boundCovRev])
+
+  useEffect(() => {
+    if (!cellPackStore || !boundAnalyses.size) return
+    const missing = new Set<number>()
+    for (const an of boundAnalyses.values()) {
+      for (const nid of an.needsCoverageNodeIds) missing.add(nid)
+    }
+    if (!missing.size) return
+    cellPackStore.ensureCoverage(Array.from(missing), () => setBoundCovRev(n => n + 1))
+  }, [cellPackStore, boundAnalyses])
+
+  const userBoundsSummary = useMemo<ConfluenceUserBoundSummary[]>(
+    () =>
+      userBounds.map(ub => {
+        const an = boundAnalyses.get(ub.id)
+        return {
+          id: ub.id,
+          name: ub.name,
+          inside_pct: an ? an.insidePct : null,
+          total_cells: an ? an.totalCells : 0,
+          outside_cells: an ? an.estimatedOutsideCells : 0,
+          outside_macros: an ? an.outsideMacros : [],
+        }
+      }),
+    [userBounds, boundAnalyses],
+  )
+
+  const handleEnsureBoundsLayerOn = useCallback(() => {
+    const h = canvasHandleRef.current
+    if (!h) return
+    const cur = h.getViewState()
+    if (!cur.layers.bounds) {
+      h.applyViewState({ layers: { ...cur.layers, bounds: true } })
+    }
+  }, [])
+
+  const handleFocusUserBound = useCallback((bound: UserFloorplanBound) => {
+    const h = canvasHandleRef.current
+    if (!h) return
+    const [bx0, by0, bx1, by1] = boundBbox(bound)
+    const cx = (bx0 + bx1) * 0.5
+    const cy = (by0 + by1) * 0.5
+    const curZoom = h.getViewState().zoom
+    h.focusPoint(cx, cy, Math.max(1.15, curZoom))
+  }, [])
+
+  const handleBoundDrawModeChange = useCallback((active: boolean) => {
+    setBoundDrawMode(active)
+    if (active) {
+      setTool('inspect')
+      handleEnsureBoundsLayerOn()
+    }
+  }, [handleEnsureBoundsLayerOn])
+
+  const handleFinishDrawBound = useCallback((bbox: [number, number, number, number]) => {
+    setBoundDrawMode(false)
+    const [bx0, by0, bx1, by1] = bbox
+    const existingNames = new Set(userBounds.map(b => b.name))
+    const cmuTargets = detail?.scene
+      ? detectTopCmuTargets({
+          treeRoots: cellPackStore?.treeRoots,
+          hierSeparator: cellPackStore?.index.hier_separator,
+          scene: detail.scene,
+          blockName: selectedBlock?.name,
+          designName: cellPackStore?.index.design_name || detail.scene.design_name,
+        })
+      : []
+    const primaryCmu = cmuTargets[0]
+    const baseRoot = primaryCmu
+      ? (primaryCmu.groupName || primaryCmu.path).split('/')[0].replace(/[^A-Za-z0-9_]/g, '_')
+      : 'CMU'
+    let idx = 1
+    let name = `BND_${baseRoot || 'CMU'}`
+    while (existingNames.has(name)) {
+      idx++
+      name = `BND_${baseRoot || 'CMU'}_${idx}`
+    }
+    const memberPatterns = primaryCmu
+      ? [primaryCmu.isMacro ? primaryCmu.path : `${primaryCmu.groupName || primaryCmu.path}/*`]
+      : []
+    const points = rectToPolygon(bx0, by0, bx1, by1)
+    const color = pickUserBoundColor(userBounds.map(b => b.color || '').filter(Boolean), userBounds.length)
+    const newBound: UserFloorplanBound = {
+      id: `ubnd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      source_tool: boundPreferredTool,
+      bound_type: 'fence',
+      points,
+      member_patterns: memberPatterns,
+      command: formatBoundCommand({
+        name,
+        source_tool: boundPreferredTool,
+        bound_type: 'fence',
+        points,
+        member_patterns: memberPatterns,
+      }),
+      color,
+      visible: true,
+      note: '',
+    }
+    setUserBounds(prev => [...prev, newBound])
+    setSelectedUserBoundId(newBound.id)
+    handleEnsureBoundsLayerOn()
+  }, [userBounds, detail?.scene, cellPackStore, selectedBlock?.name, boundPreferredTool, handleEnsureBoundsLayerOn])
+
+  const handleUpdateUserBoundGeometry = useCallback((
+    id: string,
+    nextPoints: [number, number][],
+    nextExtraPolygons?: [number, number][][],
+  ) => {
+    setUserBounds(prev =>
+      prev.map(b => {
+        if (b.id !== id) return b
+        const updated: UserFloorplanBound = {
+          ...b,
+          points: nextPoints,
+          ...(nextExtraPolygons?.length ? { extra_polygons: nextExtraPolygons } : { extra_polygons: undefined }),
+        }
+        return {
+          ...updated,
+          command: syncBoundCommandGeometry(updated),
+        }
+      }),
+    )
+  }, [])
+
+  const handleHighlightBoundTargets = useCallback((nodePaths: string[], _boundName: string, color?: string) => {
+    if (!nodePaths.length) return
+    pendingCellPackDefaultRef.current = null
+    setModuleLayers(prev => {
+      const existing = new Set(prev.map(l => l.path))
+      const added: ModuleLayer[] = []
+      let ci = prev.length
+      for (const p of nodePaths) {
+        if (existing.has(p)) continue
+        existing.add(p)
+        added.push({
+          path: p,
+          color: color || MODULE_PALETTE[ci % MODULE_PALETTE.length],
+        })
+        ci++
+      }
+      return added.length ? [...prev, ...added] : prev
+    })
+    setSelectedModule(nodePaths[0])
+  }, [])
+
   const catalogLoading = Boolean(atlas.loading && !atlas.catalog)
   const workspacePending = loading || Boolean(project && (areaProjectId || atlas.demo) && !workspace && !error)
   const detailPending = detailLoading || Boolean(selectedFpId && !error && (!detail || detail.fp_version.id !== selectedFpId))
@@ -3526,14 +3731,27 @@ export default function FloorplanReviewPage() {
       const wsRect = ws.getBoundingClientRect()
       const w = Math.max(1, Math.round(wsRect.width))
       const h = Math.max(1, Math.round(wsRect.height))
-      const stageEl = ws.querySelector<HTMLElement>('.fp-svg-stage')
-      let topInset = 85
-      let bottomInset = 32
-      if (stageEl) {
-        const stRect = stageEl.getBoundingClientRect()
-        if (stRect.height > 0) {
-          topInset = Math.max(0, Math.round(stRect.top - wsRect.top))
-          bottomInset = Math.max(0, Math.round(wsRect.bottom - stRect.bottom))
+      let topInset = isSplit ? 42 : 85
+      let bottomInset = isSplit ? 0 : 32
+      if (isSplit) {
+        // In split mode, span all panes inside fp-split-host (below fp-split-bar)
+        // instead of clamping to only the first pane's .fp-svg-stage.
+        const hostEl = splitHostRef.current
+        if (hostEl) {
+          const hostRect = hostEl.getBoundingClientRect()
+          if (hostRect.height > 0) {
+            topInset = Math.max(0, Math.round(hostRect.top - wsRect.top))
+            bottomInset = Math.max(0, Math.round(wsRect.bottom - hostRect.bottom))
+          }
+        }
+      } else {
+        const stageEl = ws.querySelector<HTMLElement>('.fp-svg-stage')
+        if (stageEl) {
+          const stRect = stageEl.getBoundingClientRect()
+          if (stRect.height > 0) {
+            topInset = Math.max(0, Math.round(stRect.top - wsRect.top))
+            bottomInset = Math.max(0, Math.round(wsRect.bottom - stRect.bottom))
+          }
         }
       }
       setFullscreenBounds(prev => (
@@ -3545,14 +3763,14 @@ export default function FloorplanReviewPage() {
     sync()
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
     ro?.observe(ws)
-    const stageEl = ws.querySelector<HTMLElement>('.fp-svg-stage')
-    if (stageEl) ro?.observe(stageEl)
+    const boundEl = isSplit ? splitHostRef.current : ws.querySelector<HTMLElement>('.fp-svg-stage')
+    if (boundEl) ro?.observe(boundEl)
     window.addEventListener('resize', sync)
     return () => {
       ro?.disconnect()
       window.removeEventListener('resize', sync)
     }
-  }, [isFullscreen, detail?.scene])
+  }, [isFullscreen, isSplit, detail?.scene])
 
   const primaryContextText = useMemo(() => {
     const parts: string[] = []
@@ -4387,7 +4605,10 @@ export default function FloorplanReviewPage() {
                     onAddCustomView={isWindowTabActive ? undefined : () => { handleAddCustomView() }}
                     customViewCount={customViews.length}
                     tool={tool}
-                    onToolChange={handleToolChange}
+                    onToolChange={nextTool => {
+                      if (nextTool !== 'inspect' && boundDrawMode) setBoundDrawMode(false)
+                      handleToolChange(nextTool)
+                    }}
                     selectedInst={selectedInst}
                     onSelectInst={setSelectedInst}
                     selectedModule={selectedModule}
@@ -4401,6 +4622,15 @@ export default function FloorplanReviewPage() {
                     colorBy={colorBy}
                     onColorByChange={setColorBy}
                     ahbHighlightInsts={ahbHighlightInsts}
+                    userBounds={userBounds}
+                    boundAnalyses={boundAnalyses}
+                    selectedUserBoundId={selectedUserBoundId}
+                    onSelectUserBound={setSelectedUserBoundId}
+                    showUserBoundViolations={showUserBoundViolations}
+                    boundDrawMode={boundDrawMode}
+                    onCancelBoundDrawMode={() => setBoundDrawMode(false)}
+                    onFinishDrawBound={handleFinishDrawBound}
+                    onUpdateUserBoundGeometry={handleUpdateUserBoundGeometry}
                     overrides={overrides}
                     onOverridesChange={setOverrides}
                     datapaths={datapaths}
@@ -4507,7 +4737,7 @@ export default function FloorplanReviewPage() {
             stageRef={workspaceGridRef}
             topInset={fullscreenBounds.topInset}
             bottomInset={fullscreenBounds.bottomInset}
-            defaultTop={12}
+            defaultTop={isSplit ? 82 : 12}
             defaultRight={12}
             defaultWidth={floatingNavDefaultWidth}
             defaultHeight={floatingNavDefaultHeight}
@@ -4516,7 +4746,7 @@ export default function FloorplanReviewPage() {
             collapsedMaxWidth={320}
             minWidth={320}
             minHeight={220}
-            zIndex={floatingPanelZIndex.nav}
+            zIndex={isSplit ? 28 : floatingPanelZIndex.nav}
             onFocus={() => bringFloatingPanelToFront('nav')}
             collapsed={floatingNavCollapsed}
             onToggleCollapse={handleToggleFloatingNav}
@@ -4617,6 +4847,21 @@ export default function FloorplanReviewPage() {
               onAhbSramListChange={setAhbSramList}
               highlightAhbOnCanvas={highlightAhbOnCanvas}
               onHighlightAhbOnCanvasChange={setHighlightAhbOnCanvas}
+              blockName={selectedBlock?.name}
+              userBounds={userBounds}
+              onUserBoundsChange={setUserBounds}
+              boundAnalyses={boundAnalyses}
+              selectedUserBoundId={selectedUserBoundId}
+              onSelectUserBound={setSelectedUserBoundId}
+              onFocusUserBound={handleFocusUserBound}
+              showUserBoundViolations={showUserBoundViolations}
+              onShowUserBoundViolationsChange={setShowUserBoundViolations}
+              boundDrawMode={boundDrawMode}
+              onBoundDrawModeChange={handleBoundDrawModeChange}
+              boundPreferredTool={boundPreferredTool}
+              onBoundPreferredToolChange={setBoundPreferredTool}
+              onEnsureBoundsLayerOn={handleEnsureBoundsLayerOn}
+              onHighlightBoundTargets={handleHighlightBoundTargets}
               checklistViews={resolvedChecklistViews}
               activeChecklistView={activeChecklistView}
               onSelectChecklistView={handleSelectChecklistView}
@@ -4673,6 +4918,9 @@ export default function FloorplanReviewPage() {
           ctsPackStore={ctsPackStore}
           routingPackStore={routingPackStore}
           ahbSramList={ahbSramList}
+          userBounds={userBounds}
+          boundAnalyses={boundAnalyses}
+          showUserBoundViolations={showUserBoundViolations}
           overrides={overrides}
           datapaths={datapaths}
           reviewPins={reviewPins}
@@ -4707,6 +4955,8 @@ export default function FloorplanReviewPage() {
           reviewPins={reviewPins}
           datapaths={datapaths}
           ahbSramList={ahbSramList}
+          userBounds={userBounds}
+          userBoundsSummary={userBoundsSummary}
           checklistViews={resolvedChecklistViews}
           customViews={customViews}
           onAddCustomView={handleAddCustomView}

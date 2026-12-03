@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   AHB_CHECKLIST_ITEM_ID,
+  CMU_CHECKLIST_ITEM_ID,
   type AhbSramEntry,
   type CapturedCanvasSnapshot,
   type ChecklistTemplateItem,
@@ -13,12 +14,14 @@ import {
   type ConfluencePreviewData,
   type ConfluencePublishOptions,
   type ConfluenceTargetConfig,
+  type ConfluenceUserBoundSummary,
   type DatapathFlow,
   type FloorplanVersionDetail,
   type PlacementProposal,
   type ReviewPin,
   type SiblingStepSummary,
 } from './floorplanApi'
+import type { UserFloorplanBound } from './boundCommands'
 import type { CtsClockSummary } from './ctsPack'
 
 interface ConfluencePublishDialogProps {
@@ -48,6 +51,8 @@ interface ConfluencePublishDialogProps {
   reviewPins: ReviewPin[]
   datapaths: DatapathFlow[]
   ahbSramList?: AhbSramEntry[]
+  userBounds?: UserFloorplanBound[]
+  userBoundsSummary?: ConfluenceUserBoundSummary[]
   checklistViews: Record<string, ChecklistViewConfig[]>
   customViews: ChecklistViewConfig[]
   onAddCustomView: (caption?: string) => ChecklistViewConfig | null
@@ -99,6 +104,8 @@ export function ConfluencePublishDialog({
   reviewPins,
   datapaths,
   ahbSramList = [],
+  userBounds = [],
+  userBoundsSummary = [],
   checklistViews,
   customViews,
   onAddCustomView,
@@ -286,11 +293,13 @@ export function ConfluencePublishDialog({
         review_pins: reviewPins,
         datapaths,
         ahb_sram_list: ahbSramList,
+        user_bounds: userBounds,
         checklist_views: checklistViews,
         custom_views: customViews,
       },
       active_instances_summary: activeInstancesSummary,
       cts_clocks_summary: includeCtsSummary ? ctsClocksSummary : [],
+      user_bounds_summary: userBoundsSummary,
     }
   }, [
     autoCaptures,
@@ -312,6 +321,8 @@ export function ConfluencePublishDialog({
     reviewPins,
     datapaths,
     ahbSramList,
+    userBounds,
+    userBoundsSummary,
     checklistViews,
     customViews,
     activeInstancesSummary,
@@ -594,6 +605,11 @@ export function ConfluencePublishDialog({
                       </div>
                       {included && (
                         <>
+                          {item.id === CMU_CHECKLIST_ITEM_ID && userBounds.length > 0 && (
+                            <small className="fp-muted-note">
+                              CMU Command Bound: <strong>{userBounds.length}개</strong> ({userBounds.slice(0, 4).map(b => b.name).join(', ')}{userBounds.length > 4 ? ` 외 ${userBounds.length - 4}개` : ''}) — 요약 표 및 Tcl Command 자동 포함
+                            </small>
+                          )}
                           {item.id === AHB_CHECKLIST_ITEM_ID && (
                             <small className="fp-muted-note">
                               AHB Access 필요 SRAM Memory List: <strong>{ahbSramList.length}개</strong>

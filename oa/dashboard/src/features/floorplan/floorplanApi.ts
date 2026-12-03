@@ -1,4 +1,5 @@
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
+import type { UserFloorplanBound } from './boundCommands'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from './ctsPack'
 import type { RoutingPackSummary } from './routingPack'
 import type { CellNamePackSummary } from './cellNamePack'
@@ -194,6 +195,15 @@ export interface ConfluenceInstanceSummary {
   cell_count: number
   area_um2: number
   macro_count: number
+}
+
+export interface ConfluenceUserBoundSummary {
+  id: string
+  name: string
+  inside_pct: number | null
+  total_cells: number
+  outside_cells: number
+  outside_macros: string[]
 }
 
 export interface AhbSramEntry {
@@ -583,11 +593,13 @@ export interface ConfluencePublishOptions {
     review_pins: ReviewPin[]
     datapaths: DatapathFlow[]
     ahb_sram_list: AhbSramEntry[]
+    user_bounds?: UserFloorplanBound[]
     checklist_views?: Record<string, ChecklistViewConfig[]>
     custom_views?: ChecklistViewConfig[]
   } | null
   active_instances_summary: ConfluenceInstanceSummary[]
   cts_clocks_summary?: CtsClockSummary[]
+  user_bounds_summary?: ConfluenceUserBoundSummary[]
 }
 
 const DEFAULT_CORPORATE_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
@@ -837,6 +849,7 @@ export interface FloorplanVersionDetail {
     review_pins: ReviewPin[]
     datapaths: DatapathFlow[]
     ahb_sram_list?: AhbSramEntry[]
+    user_bounds?: UserFloorplanBound[]
     checklist_views?: Record<string, ChecklistViewConfig[]>
     custom_views?: ChecklistViewConfig[]
   }
@@ -2951,6 +2964,32 @@ export async function floorplanRequest<T>(
         return `<p><strong>AHB Bus Access 필요 SRAM Memory List (${ahbRows.length}개)</strong></p><table><thead><tr><th>#</th><th>SRAM Instance</th><th>Master</th><th>배치 좌표 (µm)</th><th>방향</th><th>BIST Group</th><th>Async Bridge / 포트 근접 메모</th></tr></thead><tbody>${ahbRows.map((sr, i) => `<tr><td>${i + 1}</td><td><code>${esc(sr.inst_name)}</code></td><td><code>${esc(sr.master)}</code></td><td>${sr.llx !== null && sr.lly !== null ? `<code>(${sr.llx}, ${sr.lly})</code>` : '<span style="color:#92400e;">도면 미매칭</span>'}</td><td><code>${esc(sr.orient)}</code></td><td>${esc(sr.bist_group)}</td><td>${sr.note ? esc(sr.note) : '—'}</td></tr>`).join('')}</tbody></table>`
       }
 
+      const rawBounds = (liveRev.user_bounds || []) as UserFloorplanBound[]
+      const ubSummaryArr = (Array.isArray(body.user_bounds_summary) ? body.user_bounds_summary : []) as ConfluenceUserBoundSummary[]
+      const ubSummaryMap = new Map(ubSummaryArr.map(s => [s.id || s.name, s]))
+      const renderUserBoundsTable = () => {
+        if (!rawBounds.length) return ''
+        const cmdLines: string[] = []
+        const rowsHtml = rawBounds.map((ub, i) => {
+          const toolLbl = ub.source_tool === 'fusion_compiler' ? 'Fusion Compiler' : 'Innovus'
+          const allPts = [...(ub.points || []), ...((ub.extra_polygons || []).flat())]
+          const xs = allPts.map(p => p[0])
+          const ys = allPts.map(p => p[1])
+          const coordStr = xs.length ? `<code>(${Math.min(...xs).toFixed(1)}, ${Math.min(...ys).toFixed(1)}) ~ (${Math.max(...xs).toFixed(1)}, ${Math.max(...ys).toFixed(1)})</code>` : '—'
+          const patStr = ub.member_patterns?.length ? ub.member_patterns.slice(0, 4).map(p => `<code>${esc(p)}</code>`).join(', ') : '—'
+          const sum = ubSummaryMap.get(ub.id) || ubSummaryMap.get(ub.name)
+          const containStr = sum && sum.inside_pct !== null
+            ? `<span style="color:${sum.inside_pct >= 99.5 && !sum.outside_macros.length ? '#166534' : sum.inside_pct >= 80 && !sum.outside_macros.length ? '#b45309' : '#dc2626'};font-weight:700;">${sum.inside_pct.toFixed(1)}% 포함</span>${sum.outside_cells > 0 ? ` (이탈 ~${sum.outside_cells.toLocaleString()} cells)` : ''}`
+            : '—'
+          if (ub.command?.trim()) cmdLines.push(`# [${toolLbl}] ${ub.name}\n${ub.command.trim()}`)
+          return `<tr><td>${i + 1}</td><td><code>${esc(ub.name)}</code></td><td>${esc(toolLbl)}</td><td><code>${esc(ub.bound_type.toUpperCase())}</code></td><td>${coordStr}</td><td>${patStr}</td><td>${containStr}</td></tr>`
+        }).join('')
+        const cmdBlock = cmdLines.length
+          ? `<pre style="margin:6px 0 12px;padding:9px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#0f172a;color:#e2e8f0;overflow:auto;font-size:11.5px;line-height:1.45;"><code style="background:transparent;color:inherit;padding:0;font-size:inherit;">${esc(cmdLines.join('\n'))}</code></pre>`
+          : ''
+        return `<p><strong>CMU Floorplan Bound 설정 (${rawBounds.length}개)</strong></p><table><thead><tr><th>#</th><th>Bound 이름</th><th>Tool</th><th>유형</th><th>좌표 (µm)</th><th>대상 패턴</th><th>포함률 / 이탈</th></tr></thead><tbody>${rowsHtml}</tbody></table>${cmdBlock}`
+      }
+
       const lines: string[] = [
         `<p><strong>Design Atlas Floorplan Review</strong> · <code>Rev.${revNo}</code></p>`,
         `<table class="fp-meta-tbl"><tbody>`,
@@ -2972,6 +3011,7 @@ export async function floorplanRequest<T>(
       }
 
       let ahbRendered = false
+      let boundsRendered = false
       if (mergedChecklist.length) {
         lines.push(`<h2>${secNo++}. 체크리스트별 Floorplan 스크린샷</h2>`)
         const pendingCards: { idx: number; r: ChecklistVerdict; snaps: { filename: string; caption: string; mime: string; b64: string }[] }[] = []
@@ -3003,7 +3043,7 @@ export async function floorplanRequest<T>(
         mergedChecklist.forEach((r, i) => {
           const idx = i + 1
           const itemSnaps = chkSnapMap.get(r.item_id) || []
-          const isWide = r.item_id === AHB_CHECKLIST_ITEM_ID || itemSnaps.length >= 2 || !useGrid
+          const isWide = r.item_id === AHB_CHECKLIST_ITEM_ID || (r.item_id === CMU_CHECKLIST_ITEM_ID && rawBounds.length > 0) || itemSnaps.length >= 2 || !useGrid
           if (!isWide) {
             pendingCards.push({ idx, r, snaps: itemSnaps })
             return
@@ -3011,6 +3051,10 @@ export async function floorplanRequest<T>(
           flushCards()
           lines.push(`<h3>${idx}. ${esc(r.title)} ${bOf(r.verdict)}</h3>`)
           if (r.comment.trim()) lines.push(`<p>${esc(r.comment.trim()).replace(/\n/g, '<br/>')}</p>`)
+          if (r.item_id === CMU_CHECKLIST_ITEM_ID && rawBounds.length > 0) {
+            lines.push(renderUserBoundsTable())
+            boundsRendered = true
+          }
           if (r.item_id === AHB_CHECKLIST_ITEM_ID) {
             lines.push(renderAhbTable())
             ahbRendered = true
@@ -3019,6 +3063,7 @@ export async function floorplanRequest<T>(
         })
         flushCards()
       }
+      if (rawBounds.length && !boundsRendered) lines.push(renderUserBoundsTable())
       if (ahbRows.length && !ahbRendered) lines.push(renderAhbTable())
 
       if (body.include_instances === true && activeInsts.length) {
