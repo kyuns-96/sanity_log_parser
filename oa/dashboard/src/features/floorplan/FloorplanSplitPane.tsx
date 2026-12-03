@@ -1,0 +1,1205 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
+import { Columns2, LoaderCircle, Rows2, Terminal, X } from 'lucide-react'
+import type { AtlasCatalog, AtlasProject } from '@/features/atlas/atlasContext'
+import {
+  FloorplanCanvas,
+  type CanvasCameraSnapshot,
+  type CanvasHandle,
+  type CanvasTool,
+} from './FloorplanCanvas'
+import type { InspectorTab } from './FloorplanInspector'
+import type { CtsPanelTab } from './CtsAnalyzerDock'
+import {
+  DESIGN_STEPS,
+  getStageSpec,
+  groupVersionsByCatalog,
+  resolveVersionStage,
+  type CatalogVersionGroup,
+  type CatalogVersionRowLike,
+  type DesignStep,
+} from './designSteps'
+import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
+import type { DensityMapMode } from './densityMap'
+import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
+import { buildDemoRoutingPackStore, loadRoutingPackStore, type RoutingPackStore } from './routingPack'
+import {
+  DEFAULT_CTS_VIEW_STATE,
+  buildDemoCtsPackStore,
+  loadCtsPackStore,
+  type CtsPackStore,
+  type CtsViewState,
+} from './ctsPack'
+import {
+  floorplanRequest,
+  type ColorBy,
+  type FloorplanMetricsData,
+  type FloorplanScene,
+  type FloorplanVersionDetail,
+  type FloorplanWorkspaceData,
+  type MacroOverride,
+} from './floorplanApi'
+import {
+  MAX_SPLIT_PANES,
+  MIN_SPLIT_RATIO,
+  MAX_SPLIT_RATIO,
+  dividerRectToStyle,
+  type SplitAxis,
+  type SplitDividerRect,
+} from './splitLayout'
+
+const EMPTY_OVERRIDES = new Map<string, MacroOverride>()
+const EMPTY_DATAPATHS: never[] = []
+const EMPTY_REVIEW_PINS: never[] = []
+const NOOP = () => {}
+const NOOP_ASYNC = async () => {}
+
+export interface PaneDbSource {
+  projectId: string
+  blockId: string
+  fpId: string
+}
+
+export interface SecondaryPaneSummary {
+  paneNumber: number
+  label: string
+  contextText: string
+  dieW: number
+  dieH: number
+}
+
+export interface SecondaryPaneController {
+  getSource: () => PaneDbSource
+  getSummary: () => SecondaryPaneSummary
+  getCanvasHandle: () => CanvasHandle | null
+}
+
+export interface SplitPaneInspectorBinding {
+  paneId: string
+  paneNumber: number
+  contextText: string
+  scene: FloorplanScene | null
+  metrics: FloorplanMetricsData | null
+  cellPackStore: CellPackStore | null
+  cellPackLoading: boolean
+  ctsPackStore: CtsPackStore | null
+  ctsPackLoading: boolean
+  ctsView: CtsViewState
+  onCtsViewChange: (next: CtsViewState) => void
+  inspectorTab: Exclude<InspectorTab, 'review'>
+  onInspectorTabChange: (next: InspectorTab) => void
+  onEnterHardMacroTab: () => void
+  onEnterCtsTab: () => void
+  ctsPanelTab: CtsPanelTab
+  onCtsPanelTabChange: (next: CtsPanelTab) => void
+  ctsHoveredNodeId: number | null
+  onCtsHoverNode: (nodeId: number | null) => void
+  ctsHoveredSinkIdx: number | null
+  onCtsHoverSink: (sinkIdx: number | null) => void
+  onFocusCtsPoint: (xUm: number, yUm: number) => void
+  onToggleAllInstances: () => void
+  isTop: boolean
+  selectedInst: string
+  onSelectInst: (inst: string) => void
+  selectedModule: string
+  onSelectModule: (mod: string) => void
+  onFocusModule: (mod: string) => void
+  moduleLayers: ModuleLayer[]
+  onModuleLayersChange: (next: ModuleLayer[]) => void
+  onToggleModuleLayer: (path: string) => void
+  onClearModuleLayers: () => void
+  selectedSet: Set<string>
+  activeDensityMap: DensityMapMode
+  onToggleDensityMap: (mode: DensityMapMode) => void
+  availableUploads: { id: string; original_filename: string; process_label: string; design_stage?: string | null; step?: string | null }[]
+  selectedUploadId: string
+  onSelectUploadId: (id: string) => void
+  detailLoadSeq: number
+}
+
+export function pickPreferredFpId<T extends CatalogVersionRowLike>(groups: CatalogVersionGroup<T>[], preferredStep?: DesignStep | null): string {
+  const grp = groups[0]
+  if (!grp) return ''
+  if (preferredStep && grp.stepsByKey[preferredStep]) return grp.stepsByKey[preferredStep]!.id
+  const chosen =
+    grp.stepsByKey.cts
+    || grp.stepsByKey.chip_finish
+    || grp.stepsByKey.route_opt
+    || grp.stepsByKey.place
+    || grp.items[grp.items.length - 1]
+  return chosen?.id || ''
+}
+
+interface SplitPaneHeaderProps {
+  paneNumber: number
+  isPrimary?: boolean
+  isFocused: boolean
+  paneCount: number
+  projects: AtlasProject[]
+  projectId: string
+  selectedBlockId: string
+  workspace: FloorplanWorkspaceData | null
+  selectedFpId: string
+  loading?: boolean
+  onFocus: () => void
+  onChangeProject: (projectId: string) => void
+  onChangeBlock: (blockId: string) => void
+  onChangeFpId: (fpId: string) => void
+  onSplit: (axis: SplitAxis) => void
+  onClose: () => void
+  onContextMenu: (pos: { clientX: number; clientY: number }) => void
+}
+
+export function SplitPaneHeader({
+  paneNumber,
+  isPrimary = false,
+  isFocused,
+  paneCount,
+  projects,
+  projectId,
+  selectedBlockId,
+  workspace,
+  selectedFpId,
+  loading = false,
+  onFocus,
+  onChangeProject,
+  onChangeBlock,
+  onChangeFpId,
+  onSplit,
+  onClose,
+  onContextMenu,
+}: SplitPaneHeaderProps) {
+  const project = projects.find(p => p.id === projectId)
+  const blocks = project?.blocks || []
+  const versionGroups = useMemo(
+    () => groupVersionsByCatalog(workspace?.versions || []),
+    [workspace?.versions],
+  )
+  const activeVersionGroup = useMemo(() => {
+    if (!versionGroups.length) return null
+    return versionGroups.find(g => g.items.some(v => v.id === selectedFpId)) || versionGroups[0]
+  }, [versionGroups, selectedFpId])
+
+  const activeRow = useMemo(
+    () => (workspace?.versions || []).find(v => v.id === selectedFpId) || null,
+    [workspace?.versions, selectedFpId],
+  )
+  const activeStep = activeRow ? resolveVersionStage(activeRow) : null
+
+  const availableStages = useMemo(() => {
+    if (!activeVersionGroup || activeVersionGroup.isLegacy) return []
+    return activeVersionGroup.barStages
+      .map(spec => ({ spec, row: activeVersionGroup.stepsByKey[spec.key] }))
+      .filter((entry): entry is { spec: (typeof activeVersionGroup.barStages)[number]; row: NonNullable<(typeof activeVersionGroup.stepsByKey)[string]> } => Boolean(entry.row))
+  }, [activeVersionGroup])
+
+  const atMaxPanes = paneCount >= MAX_SPLIT_PANES
+
+  return (
+    <div
+      className={`fp-pane-header${isFocused ? ' is-focused' : ''}${isPrimary ? ' is-primary' : ''}`}
+      onPointerDown={onFocus}
+      onContextMenu={e => {
+        e.preventDefault()
+        e.stopPropagation()
+        onFocus()
+        onContextMenu({ clientX: e.clientX, clientY: e.clientY })
+      }}
+    >
+      <span
+        className={`fp-pane-badge${isFocused ? ' is-focused' : ''}`}
+        title={isPrimary ? `기준 창 ${paneNumber} (상단 바·체크리스트 연동)` : `분할 창 ${paneNumber} (클릭 시 우측 패널 연동)`}
+      >
+        <i className="fp-pane-badge-dot" aria-hidden="true" />
+        창 {paneNumber}
+      </span>
+
+      <div className="fp-pane-selectors">
+        <select
+          className="fp-pane-select is-proj"
+          aria-label={`창 ${paneNumber} 프로젝트 선택`}
+          title="프로젝트"
+          value={projectId}
+          onChange={e => onChangeProject(e.target.value)}
+        >
+          <option value="">프로젝트</option>
+          {projects.map(p => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+        </select>
+
+        <span className="fp-pane-sep" aria-hidden="true">/</span>
+
+        <select
+          className="fp-pane-select is-block"
+          aria-label={`창 ${paneNumber} 블록 선택`}
+          title="대상 블록 (TOP / Sub-block)"
+          value={selectedBlockId}
+          disabled={!blocks.length}
+          onChange={e => onChangeBlock(e.target.value)}
+        >
+          {!blocks.length && <option value="">블록 없음</option>}
+          {blocks.map(b => {
+            const val = b.area_id || b.id
+            const isTop = Boolean(project && b.name.trim() === project.name.trim())
+            return <option key={b.id} value={val}>{b.name}{isTop ? ' (TOP)' : ''}</option>
+          })}
+        </select>
+
+        <span className="fp-pane-sep" aria-hidden="true">/</span>
+
+        <select
+          className="fp-pane-select is-ver"
+          aria-label={`창 ${paneNumber} 버전 선택`}
+          title="버전 (NET_VER · REV · LAYOUT)"
+          value={activeVersionGroup?.key || ''}
+          disabled={!versionGroups.length}
+          onChange={e => {
+            const grp = versionGroups.find(g => g.key === e.target.value)
+            if (!grp) return
+            const nextRow = (activeStep && grp.stepsByKey[activeStep])
+              || grp.stepsByKey.cts
+              || grp.stepsByKey.chip_finish
+              || grp.stepsByKey.route_opt
+              || grp.stepsByKey.place
+              || grp.items[grp.items.length - 1]
+            if (nextRow) onChangeFpId(nextRow.id)
+          }}
+        >
+          {!versionGroups.length && <option value="">버전 없음</option>}
+          {versionGroups.map(g => {
+            const pnrCount = DESIGN_STEPS.filter(s => Boolean(g.stepsByKey[s.key])).length
+            const ecoCount = g.extraStages.length
+            const suffix = g.isLegacy
+              ? ''
+              : ecoCount > 0
+                ? ` (${pnrCount}/7·+${ecoCount}E)`
+                : ` (${pnrCount}/7)`
+            return <option key={g.key} value={g.key}>{g.label}{suffix}</option>
+          })}
+        </select>
+
+        {availableStages.length > 0 && (
+          <select
+            className="fp-pane-select is-eco"
+            aria-label={`창 ${paneNumber} ECO / PnR 단계 선택`}
+            title="ECO / PnR 단계"
+            value={selectedFpId}
+            onChange={e => onChangeFpId(e.target.value)}
+          >
+            {availableStages.map(({ spec, row }) => (
+              <option key={row.id} value={row.id}>
+                {spec.label}{row.has_cts_pack && spec.key !== 'cts' ? ' · CTS' : ''}
+              </option>
+            ))}
+          </select>
+        )}
+
+        {loading && (
+          <LoaderCircle size={13} className="spin fp-pane-loading-spin" aria-label="DB 불러오는 중" />
+        )}
+      </div>
+
+      <div className="fp-pane-actions">
+        <button
+          type="button"
+          className="fp-pane-icon-btn"
+          title={atMaxPanes ? `최대 ${MAX_SPLIT_PANES}분할까지 가능합니다` : '이 창 좌우 분할'}
+          aria-label={`창 ${paneNumber} 좌우 분할`}
+          disabled={atMaxPanes}
+          onClick={e => {
+            e.stopPropagation()
+            onSplit('row')
+          }}
+        >
+          <Columns2 size={13} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="fp-pane-icon-btn"
+          title={atMaxPanes ? `최대 ${MAX_SPLIT_PANES}분할까지 가능합니다` : '이 창 상하 분할'}
+          aria-label={`창 ${paneNumber} 상하 분할`}
+          disabled={atMaxPanes}
+          onClick={e => {
+            e.stopPropagation()
+            onSplit('col')
+          }}
+        >
+          <Rows2 size={13} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="fp-pane-icon-btn is-close"
+          title="이 분할 창 닫기"
+          aria-label={`창 ${paneNumber} 닫기`}
+          onClick={e => {
+            e.stopPropagation()
+            onClose()
+          }}
+        >
+          <X size={13} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+interface SplitDividerHandleProps {
+  divider: SplitDividerRect
+  hostRef: React.RefObject<HTMLDivElement | null>
+  onRatioChange: (branchId: string, nextRatio: number) => void
+  onDraggingChange?: (dragging: boolean) => void
+}
+
+export function SplitDividerHandle({
+  divider,
+  hostRef,
+  onRatioChange,
+  onDraggingChange,
+}: SplitDividerHandleProps) {
+  const [dragging, setDragging] = useState(false)
+  const dragRef = useRef<{ pointerId: number } | null>(null)
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    dragRef.current = { pointerId: e.pointerId }
+    e.currentTarget.setPointerCapture(e.pointerId)
+    setDragging(true)
+    onDraggingChange?.(true)
+  }
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current || dragRef.current.pointerId !== e.pointerId) return
+    const host = hostRef.current
+    if (!host) return
+    const rect = host.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const { parentRect } = divider
+    if (divider.axis === 'row') {
+      const parentLeft = rect.left + parentRect.x0 * rect.width
+      const parentWidth = Math.max(1, (parentRect.x1 - parentRect.x0) * rect.width)
+      const nextRatio = (e.clientX - parentLeft) / parentWidth
+      onRatioChange(divider.branchId, Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, nextRatio)))
+    } else {
+      const parentTop = rect.top + parentRect.y0 * rect.height
+      const parentHeight = Math.max(1, (parentRect.y1 - parentRect.y0) * rect.height)
+      const nextRatio = (e.clientY - parentTop) / parentHeight
+      onRatioChange(divider.branchId, Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, nextRatio)))
+    }
+  }
+
+  const finishDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current || dragRef.current.pointerId !== e.pointerId) return
+    dragRef.current = null
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    }
+    setDragging(false)
+    onDraggingChange?.(false)
+  }
+
+  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 0.1 : 0.04
+    if (divider.axis === 'row') {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        onRatioChange(divider.branchId, divider.ratio - step)
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        onRatioChange(divider.branchId, divider.ratio + step)
+      }
+    } else {
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        onRatioChange(divider.branchId, divider.ratio - step)
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        onRatioChange(divider.branchId, divider.ratio + step)
+      }
+    }
+    if (e.key === 'Home') {
+      e.preventDefault()
+      onRatioChange(divider.branchId, 0.5)
+    }
+  }
+
+  return (
+    <div
+      className={`fp-split-divider is-${divider.axis}${dragging ? ' is-dragging' : ''}`}
+      style={dividerRectToStyle(divider)}
+      role="separator"
+      tabIndex={0}
+      aria-orientation={divider.axis === 'row' ? 'vertical' : 'horizontal'}
+      aria-label={divider.axis === 'row' ? '좌우 분할 크기 조절' : '상하 분할 크기 조절'}
+      aria-valuemin={Math.round(MIN_SPLIT_RATIO * 100)}
+      aria-valuemax={Math.round(MAX_SPLIT_RATIO * 100)}
+      aria-valuenow={Math.round(divider.ratio * 100)}
+      title="드래그로 분할 크기 조절 · 더블클릭하면 50:50으로 복원"
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      onLostPointerCapture={finishDrag}
+      onKeyDown={handleKeyDown}
+      onDoubleClick={e => {
+        e.preventDefault()
+        e.stopPropagation()
+        onRatioChange(divider.branchId, 0.5)
+      }}
+    />
+  )
+}
+
+interface SecondarySplitPaneProps {
+  paneId: string
+  paneNumber: number
+  paneCount: number
+  isFocused: boolean
+  isFullscreen: boolean
+  floatingNavCollapsed: boolean
+  projects: AtlasProject[]
+  demo: boolean
+  catalog: AtlasCatalog | null
+  authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
+  initialSource: PaneDbSource
+  onFocus: () => void
+  onSplit: (axis: SplitAxis) => void
+  onClose: () => void
+  onOpenContextMenu: (pos: { clientX: number; clientY: number }, source: 'canvas' | 'header') => void
+  onCameraChange: (cam: CanvasCameraSnapshot) => void
+  onRegisterController: (paneId: string, ctrl: SecondaryPaneController | null) => void
+  onInspectorBindingChange: (paneId: string, binding: SplitPaneInspectorBinding | null) => void
+  onOpenFloatingNav?: () => void
+}
+
+export function SecondarySplitPane({
+  paneId,
+  paneNumber,
+  paneCount,
+  isFocused,
+  isFullscreen,
+  floatingNavCollapsed,
+  projects,
+  demo,
+  catalog,
+  authRequest,
+  initialSource,
+  onFocus,
+  onSplit,
+  onClose,
+  onOpenContextMenu,
+  onCameraChange,
+  onRegisterController,
+  onInspectorBindingChange,
+  onOpenFloatingNav,
+}: SecondarySplitPaneProps) {
+  const [projectId, setProjectId] = useState(initialSource.projectId || projects[0]?.id || '')
+  const [selectedBlockId, setSelectedBlockId] = useState(initialSource.blockId || '')
+  const [selectedFpId, setSelectedFpId] = useState(initialSource.fpId || '')
+  const [selectedUploadId, setSelectedUploadId] = useState('')
+  const pendingFpIdRef = useRef(initialSource.fpId || '')
+  const autoUploadIdRef = useRef('')
+  const loadedFpIdRef = useRef('')
+  const detailReqSeqRef = useRef(0)
+
+  const [workspace, setWorkspace] = useState<FloorplanWorkspaceData | null>(null)
+  const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
+  const [wsLoading, setWsLoading] = useState(false)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
+  const [cellPackLoading, setCellPackLoading] = useState(false)
+  const [cellPackStreaming, setCellPackStreaming] = useState(false)
+  const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
+  const [ctsPackLoading, setCtsPackLoading] = useState(false)
+  const [routingPackStore, setRoutingPackStore] = useState<RoutingPackStore | null>(null)
+  const [error, setError] = useState('')
+  const [detailLoadSeq, setDetailLoadSeq] = useState(0)
+
+  // Interactive viewer state for this pane
+  const [tool, setTool] = useState<CanvasTool>('inspect')
+  const [selectedInst, setSelectedInst] = useState('')
+  const [selectedModule, setSelectedModule] = useState('')
+  const [moduleLayers, setModuleLayers] = useState<ModuleLayer[]>([])
+  const [selectedSet, setSelectedSet] = useState<Set<string>>(() => new Set())
+  const [colorBy, setColorBy] = useState<ColorBy>('kind')
+  const [selectedBistGroup, setSelectedBistGroup] = useState('')
+  const [ctsView, setCtsView] = useState<CtsViewState>(() => ({ ...DEFAULT_CTS_VIEW_STATE }))
+  const [ctsPanelTab, setCtsPanelTab] = useState<CtsPanelTab>('overview')
+  const [ctsHoveredNodeId, setCtsHoveredNodeId] = useState<number | null>(null)
+  const [ctsHoveredSinkIdx, setCtsHoveredSinkIdx] = useState<number | null>(null)
+  const [activeDensityMap, setActiveDensityMap] = useState<DensityMapMode>('off')
+  const [inspectorTab, setInspectorTab] = useState<Exclude<InspectorTab, 'review'>>('layout')
+  const canvasHandleRef = useRef<CanvasHandle | null>(null)
+
+  const project = projects.find(p => p.id === projectId)
+  const areaProjectId = project?.area_id || ''
+  const blocks = project?.blocks || []
+
+  useEffect(() => {
+    if (!blocks.length) {
+      if (selectedBlockId) setSelectedBlockId('')
+      return
+    }
+    if (!blocks.some(b => (b.area_id || b.id) === selectedBlockId)) {
+      const preferred = blocks.find(b => b.area_id) || blocks[0]
+      setSelectedBlockId(preferred.area_id || preferred.id)
+    }
+  }, [blocks, selectedBlockId])
+
+  const selectedBlock = blocks.find(b => (b.area_id || b.id) === selectedBlockId)
+  const isTopBlock = Boolean(project && selectedBlock && selectedBlock.name.trim() === project.name.trim())
+
+  // Load workspace for this pane's (projectId, selectedBlockId)
+  useEffect(() => {
+    if (!areaProjectId && !demo) {
+      setWorkspace(null)
+      setDetail(null)
+      setWsLoading(false)
+      return
+    }
+    const ctrl = new AbortController()
+    setWsLoading(true)
+    setError('')
+    const targetProj = areaProjectId || project?.id || 'demo'
+    const qs = selectedBlockId ? `?block_id=${encodeURIComponent(selectedBlockId)}` : ''
+    void floorplanRequest<FloorplanWorkspaceData>(
+      authRequest,
+      demo,
+      catalog,
+      `/projects/${encodeURIComponent(targetProj)}/workspace${qs}`,
+      undefined,
+      ctrl.signal,
+    )
+      .then(ws => {
+        if (ctrl.signal.aborted) return
+        setWorkspace(ws)
+        if (ws.versions.length > 0) {
+          setSelectedFpId(prev => {
+            const pending = pendingFpIdRef.current
+            if (pending && ws.versions.some(v => v.id === pending)) {
+              pendingFpIdRef.current = ''
+              return pending
+            }
+            pendingFpIdRef.current = ''
+            if (ws.versions.some(v => v.id === prev)) return prev
+            const groups = groupVersionsByCatalog(ws.versions)
+            return pickPreferredFpId(groups) || ws.versions[0].id
+          })
+        } else {
+          pendingFpIdRef.current = ''
+          setSelectedFpId('')
+          setDetail(null)
+        }
+      })
+      .catch(err => {
+        if (!ctrl.signal.aborted) {
+          setError(err instanceof Error ? err.message : 'Floorplan 현황을 불러오지 못했습니다.')
+        }
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setWsLoading(false)
+      })
+    return () => ctrl.abort()
+  }, [areaProjectId, authRequest, catalog, demo, project?.id, selectedBlockId])
+
+  // Load version detail for selectedFpId
+  useEffect(() => {
+    if (!selectedFpId) {
+      detailReqSeqRef.current += 1
+      loadedFpIdRef.current = ''
+      setDetail(null)
+      setDetailLoading(false)
+      return
+    }
+    if (loadedFpIdRef.current === selectedFpId && selectedUploadId && autoUploadIdRef.current === selectedUploadId) {
+      autoUploadIdRef.current = ''
+      return
+    }
+    const reqSeq = ++detailReqSeqRef.current
+    const ctrl = new AbortController()
+    setDetailLoading(true)
+    setError('')
+    const params = new URLSearchParams()
+    if (selectedUploadId) params.set('area_upload_id', selectedUploadId)
+    if (project?.process) params.set('process', project.process)
+    const qs = params.toString() ? `?${params.toString()}` : ''
+    void floorplanRequest<FloorplanVersionDetail>(
+      authRequest,
+      demo,
+      catalog,
+      `/versions/${encodeURIComponent(selectedFpId)}${qs}`,
+      undefined,
+      ctrl.signal,
+    )
+      .then(d => {
+        if (ctrl.signal.aborted || detailReqSeqRef.current !== reqSeq) return
+        const sameFp = loadedFpIdRef.current === selectedFpId
+        loadedFpIdRef.current = selectedFpId
+        setDetail(d)
+        if (!demo && d.scene) {
+          if (d.cell_pack) setCellPackLoading(true)
+          if (d.cts_pack) setCtsPackLoading(true)
+        }
+        if (!sameFp) {
+          setSelectedInst('')
+          setSelectedModule('')
+          setModuleLayers([])
+          setSelectedSet(new Set())
+          setColorBy('kind')
+          setSelectedBistGroup('')
+          setDetailLoadSeq(n => n + 1)
+        }
+        if (d.metrics?.upload_id && !selectedUploadId) {
+          autoUploadIdRef.current = d.metrics.upload_id
+          setSelectedUploadId(d.metrics.upload_id)
+        }
+      })
+      .catch(err => {
+        if (!ctrl.signal.aborted && detailReqSeqRef.current === reqSeq) {
+          setError(err instanceof Error ? err.message : '버전 상세 조회 실패')
+        }
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted && detailReqSeqRef.current === reqSeq) {
+          setDetailLoading(false)
+        }
+      })
+    return () => ctrl.abort()
+  }, [authRequest, catalog, demo, project?.process, selectedFpId, selectedUploadId])
+
+  // Load CellPackStore
+  useEffect(() => {
+    const sc = detail?.scene
+    const cp = detail?.cell_pack
+    if (!sc || (!demo && !cp)) {
+      setCellPackLoading(false)
+      setCellPackStore(prev => {
+        prev?.dispose()
+        return null
+      })
+      return
+    }
+    if (demo) {
+      setCellPackLoading(false)
+      const demoStore = buildDemoCellPackStore(sc)
+      setCellPackStore(prev => {
+        prev?.dispose()
+        return demoStore
+      })
+      return () => demoStore.dispose()
+    }
+    if (!cp) return
+    const ctrl = new AbortController()
+    let activeStore: CellPackStore | null = null
+    setCellPackLoading(true)
+    setCellPackStore(prev => {
+      prev?.dispose()
+      return null
+    })
+    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+      const blob = await authRequest<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    void loadCellPackStore(cp, fetchArtifactBytes, ctrl.signal)
+      .then(store => {
+        if (ctrl.signal.aborted) {
+          store.dispose()
+          return
+        }
+        activeStore = store
+        setCellPackStore(prev => {
+          prev?.dispose()
+          return store
+        })
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setCellPackStore(null)
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setCellPackLoading(false)
+      })
+    return () => {
+      ctrl.abort()
+      activeStore?.dispose()
+    }
+  }, [authRequest, demo, detail?.cell_pack, detail?.scene])
+
+  useEffect(() => {
+    if (!cellPackStore) {
+      setCellPackStreaming(false)
+      return
+    }
+    return cellPackStore.subscribePendingLoads(setCellPackStreaming)
+  }, [cellPackStore])
+
+  // Load CtsPackStore
+  useEffect(() => {
+    const sc = detail?.scene
+    const ctsSummary = detail?.cts_pack
+    setCtsView({ ...DEFAULT_CTS_VIEW_STATE })
+    setCtsPanelTab('overview')
+    setCtsHoveredNodeId(null)
+    setCtsHoveredSinkIdx(null)
+    if (!sc || !ctsSummary) {
+      setCtsPackLoading(false)
+      setCtsPackStore(null)
+      return
+    }
+    if (demo) {
+      setCtsPackLoading(false)
+      setCtsPackStore(buildDemoCtsPackStore(sc))
+      return
+    }
+    const ctrl = new AbortController()
+    setCtsPackLoading(true)
+    setCtsPackStore(null)
+    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+      const blob = await authRequest<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    void loadCtsPackStore(ctsSummary, fetchArtifactBytes, ctrl.signal)
+      .then(store => {
+        if (!ctrl.signal.aborted) setCtsPackStore(store)
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setCtsPackStore(null)
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setCtsPackLoading(false)
+      })
+    return () => ctrl.abort()
+  }, [authRequest, demo, detail?.cts_pack, detail?.scene])
+
+  // Load RoutingPackStore
+  useEffect(() => {
+    const sc = detail?.scene
+    const rtgSummary = detail?.routing_pack
+    if (!sc || !rtgSummary) {
+      setRoutingPackStore(null)
+      return
+    }
+    if (demo) {
+      setRoutingPackStore(buildDemoRoutingPackStore(sc, rtgSummary.grid_cols || 512))
+      return
+    }
+    const ctrl = new AbortController()
+    setRoutingPackStore(null)
+    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+      const blob = await authRequest<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    void loadRoutingPackStore(rtgSummary, fetchArtifactBytes, ctrl.signal)
+      .then(store => {
+        if (!ctrl.signal.aborted) setRoutingPackStore(store)
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setRoutingPackStore(null)
+      })
+    return () => ctrl.abort()
+  }, [authRequest, demo, detail?.routing_pack, detail?.scene])
+
+  const activeIsTop = detail ? detail.fp_version.scope_kind === 'top' : isTopBlock
+  const blockUploads = useMemo(
+    () => (workspace?.available_area_uploads || []).filter(u => !selectedBlockId || u.block_id === selectedBlockId),
+    [workspace?.available_area_uploads, selectedBlockId],
+  )
+
+  const contextText = useMemo(() => {
+    const parts: string[] = []
+    if (project?.name) parts.push(project.name)
+    if (selectedBlock?.name && selectedBlock.name.trim() !== project?.name?.trim()) {
+      parts.push(selectedBlock.name)
+    } else if (selectedBlock?.name) {
+      parts.push(`${selectedBlock.name} (TOP)`)
+    }
+    const row = (workspace?.versions || []).find(v => v.id === selectedFpId)
+    if (row) {
+      const st = resolveVersionStage(row)
+      if (st) parts.push(getStageSpec(row.eco_num || st).label)
+      else if (row.fp_ver) parts.push(row.fp_ver)
+    }
+    return parts.join(' · ')
+  }, [project?.name, selectedBlock?.name, workspace?.versions, selectedFpId])
+
+  // Viewer callbacks
+  const toggleModuleLayer = useCallback((path: string) => {
+    if (path.startsWith('grp:')) {
+      const gid = path.slice(4)
+      setModuleLayers(prev => prev.filter(l => l.groupId !== gid))
+      setSelectedModule(cur => (cur === path ? '' : cur))
+      return
+    }
+    setModuleLayers(prev => {
+      if (prev.some(l => l.path === path)) {
+        setSelectedModule(cur => (cur === path ? '' : cur))
+        return prev.filter(l => l.path !== path)
+      }
+      const used = new Set(prev.map(l => l.color))
+      const color = MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[prev.length % MODULE_PALETTE.length]
+      setSelectedModule('')
+      return [...prev, { path, color }]
+    })
+  }, [])
+
+  const handleSelectModule = useCallback((path: string) => {
+    setSelectedModule(path)
+    if (cellPackStore) {
+      const hit = cellPackStore.treeByPath.get(path)
+      if (hit) {
+        setModuleLayers(prev => {
+          if (prev.some(l => l.path === path)) return prev
+          const used = new Set(prev.map(l => l.color))
+          const color = MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[prev.length % MODULE_PALETTE.length]
+          return [...prev, { path, color }]
+        })
+      }
+    }
+  }, [cellPackStore])
+
+  const handleToggleAllInstances = useCallback(() => {
+    if (!cellPackStore) return
+    const depth1 = cellPackStore.treeRoots.filter(r => r.node.depth === 1)
+    const targets = depth1.length ? depth1 : cellPackStore.treeRoots
+    if (!targets.length) return
+    setModuleLayers(prev => {
+      const activeSet = new Set(prev.map(l => l.path))
+      const allActive = targets.every(t => activeSet.has(t.node.path))
+      if (allActive) return []
+      return targets.map((t, idx) => ({ path: t.node.path, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] }))
+    })
+    setSelectedModule('')
+  }, [cellPackStore])
+
+  const handleCtsViewChange = useCallback((next: CtsViewState) => {
+    setCtsView(prev => {
+      if (next.enabled && !prev.enabled) {
+        setInspectorTab('cts')
+      }
+      return next
+    })
+  }, [])
+
+  const handleToggleDensityMap = useCallback((mode: DensityMapMode) => {
+    setActiveDensityMap(prev => {
+      const next: DensityMapMode = prev === mode ? 'off' : mode
+      if (next !== 'off') {
+        setCtsView(cv => (cv.enabled ? { ...cv, enabled: false } : cv))
+      }
+      canvasHandleRef.current?.applyViewState({ densityMap: next })
+      return next
+    })
+  }, [])
+
+  const handleInspectorTabChange = useCallback((nextTab: InspectorTab) => {
+    if (nextTab === 'review') return
+    setInspectorTab(nextTab)
+  }, [])
+
+  const handleEnterHardMacroTab = useCallback(() => {
+    setInspectorTab('layout')
+    setCtsView(prev => (prev.enabled ? { ...prev, enabled: false } : prev))
+  }, [])
+
+  const handleEnterCtsTab = useCallback(() => {
+    setInspectorTab('cts')
+    if (ctsPackStore) {
+      setCtsView(prev => (prev.enabled ? prev : { ...prev, enabled: true }))
+    }
+  }, [ctsPackStore])
+
+  const handleOpenCtsSubTab = useCallback((target: 'sinks' | 'tree', toggleToOverview = false) => {
+    onFocus()
+    if (isFullscreen && floatingNavCollapsed) onOpenFloatingNav?.()
+    if (toggleToOverview && inspectorTab === 'cts' && ctsPanelTab === target && !(isFullscreen && floatingNavCollapsed)) {
+      setCtsPanelTab('overview')
+      return
+    }
+    setCtsPanelTab(target)
+    setInspectorTab('cts')
+  }, [ctsPanelTab, floatingNavCollapsed, inspectorTab, isFullscreen, onFocus, onOpenFloatingNav])
+
+  // Register lightweight controller ref in parent
+  const stateRef = useRef({
+    projectId,
+    selectedBlockId,
+    selectedFpId,
+    paneNumber,
+    contextText,
+    scene: detail?.scene || null,
+  })
+  stateRef.current = {
+    projectId,
+    selectedBlockId,
+    selectedFpId,
+    paneNumber,
+    contextText,
+    scene: detail?.scene || null,
+  }
+
+  useEffect(() => {
+    onRegisterController(paneId, {
+      getSource: () => ({
+        projectId: stateRef.current.projectId,
+        blockId: stateRef.current.selectedBlockId,
+        fpId: stateRef.current.selectedFpId,
+      }),
+      getSummary: () => {
+        const sc = stateRef.current.scene
+        const [x0, y0, x1, y1] = sc?.die_bbox || [0, 0, 1000, 1000]
+        return {
+          paneNumber: stateRef.current.paneNumber,
+          label: `창 ${stateRef.current.paneNumber}`,
+          contextText: stateRef.current.contextText,
+          dieW: Math.max(x1 - x0, 10),
+          dieH: Math.max(y1 - y0, 10),
+        }
+      },
+      getCanvasHandle: () => canvasHandleRef.current,
+    })
+    return () => onRegisterController(paneId, null)
+  }, [paneId, onRegisterController])
+
+  // Sync live inspector binding to parent ONLY while this pane is focused
+  const isBusy = wsLoading || detailLoading || cellPackLoading || cellPackStreaming || ctsPackLoading
+  useLayoutEffect(() => {
+    if (!isFocused) return
+    onInspectorBindingChange(paneId, {
+      paneId,
+      paneNumber,
+      contextText,
+      scene: detail?.scene || null,
+      metrics: detail?.metrics || null,
+      cellPackStore,
+      cellPackLoading: cellPackLoading || cellPackStreaming,
+      ctsPackStore,
+      ctsPackLoading,
+      ctsView,
+      onCtsViewChange: handleCtsViewChange,
+      inspectorTab,
+      onInspectorTabChange: handleInspectorTabChange,
+      onEnterHardMacroTab: handleEnterHardMacroTab,
+      onEnterCtsTab: handleEnterCtsTab,
+      ctsPanelTab,
+      onCtsPanelTabChange: setCtsPanelTab,
+      ctsHoveredNodeId,
+      onCtsHoverNode: setCtsHoveredNodeId,
+      ctsHoveredSinkIdx,
+      onCtsHoverSink: setCtsHoveredSinkIdx,
+      onFocusCtsPoint: (xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8),
+      onToggleAllInstances: handleToggleAllInstances,
+      isTop: activeIsTop,
+      selectedInst,
+      onSelectInst: setSelectedInst,
+      selectedModule,
+      onSelectModule: handleSelectModule,
+      onFocusModule: setSelectedModule,
+      moduleLayers,
+      onModuleLayersChange: setModuleLayers,
+      onToggleModuleLayer: toggleModuleLayer,
+      onClearModuleLayers: () => {
+        setModuleLayers([])
+        setSelectedModule('')
+      },
+      selectedSet,
+      activeDensityMap,
+      onToggleDensityMap: handleToggleDensityMap,
+      availableUploads: blockUploads,
+      selectedUploadId,
+      onSelectUploadId: setSelectedUploadId,
+      detailLoadSeq,
+    })
+  }, [
+    isFocused,
+    paneId,
+    paneNumber,
+    contextText,
+    detail?.scene,
+    detail?.metrics,
+    cellPackStore,
+    cellPackLoading,
+    cellPackStreaming,
+    ctsPackStore,
+    ctsPackLoading,
+    ctsView,
+    handleCtsViewChange,
+    inspectorTab,
+    handleInspectorTabChange,
+    handleEnterHardMacroTab,
+    handleEnterCtsTab,
+    ctsPanelTab,
+    ctsHoveredNodeId,
+    ctsHoveredSinkIdx,
+    handleToggleAllInstances,
+    activeIsTop,
+    selectedInst,
+    selectedModule,
+    handleSelectModule,
+    moduleLayers,
+    toggleModuleLayer,
+    selectedSet,
+    activeDensityMap,
+    handleToggleDensityMap,
+    blockUploads,
+    selectedUploadId,
+    detailLoadSeq,
+    onInspectorBindingChange,
+  ])
+
+  useEffect(() => () => {
+    onInspectorBindingChange(paneId, null)
+  }, [paneId, onInspectorBindingChange])
+
+  const stageLoadingLabel = detailLoading
+    ? '도면 DB 불러오는 중…'
+    : wsLoading
+      ? '목록 불러오는 중…'
+      : ctsPackLoading
+        ? 'CTS 데이터 불러오는 중…'
+        : (cellPackLoading || cellPackStreaming)
+          ? 'Cell 배치 불러오는 중…'
+          : ''
+
+  return (
+    <div className="fp-split-pane-inner" onPointerDown={onFocus}>
+      <SplitPaneHeader
+        paneNumber={paneNumber}
+        isFocused={isFocused}
+        paneCount={paneCount}
+        projects={projects}
+        projectId={projectId}
+        selectedBlockId={selectedBlockId}
+        workspace={workspace}
+        selectedFpId={selectedFpId}
+        loading={isBusy}
+        onFocus={onFocus}
+        onChangeProject={nextPid => {
+          pendingFpIdRef.current = ''
+          setProjectId(nextPid)
+          setSelectedBlockId('')
+          setSelectedFpId('')
+          setSelectedUploadId('')
+        }}
+        onChangeBlock={nextBid => {
+          pendingFpIdRef.current = ''
+          setSelectedBlockId(nextBid)
+          setSelectedFpId('')
+          setSelectedUploadId('')
+        }}
+        onChangeFpId={nextFpId => {
+          setSelectedUploadId('')
+          setSelectedFpId(nextFpId)
+        }}
+        onSplit={onSplit}
+        onClose={onClose}
+        onContextMenu={pos => onOpenContextMenu(pos, 'header')}
+      />
+
+      {error ? (
+        <div className="fp-pane-empty" role="alert">
+          <strong>불러오기 오류</strong>
+          <p>{error}</p>
+        </div>
+      ) : !detail?.scene && (wsLoading || detailLoading) ? (
+        <div className="fp-pane-empty" role="status" aria-live="polite">
+          <LoaderCircle size={22} className="spin" aria-hidden="true" />
+          <strong>{detailLoading ? 'Floorplan DB를 불러오는 중…' : '버전 목록을 불러오는 중…'}</strong>
+          <p>{contextText || '선택한 DB를 준비하고 있습니다.'}</p>
+        </div>
+      ) : !detail?.scene ? (
+        <div className="fp-pane-empty">
+          <Terminal size={20} aria-hidden="true" />
+          <strong>수집된 Floorplan 데이터가 없습니다</strong>
+          <p>상단 선택바에서 다른 프로젝트 · 블록 · 버전을 선택해 비교하세요.</p>
+        </div>
+      ) : (
+        <FloorplanCanvas
+          scene={detail.scene}
+          compareScene={null}
+          metrics={detail.metrics}
+          cellPackStore={cellPackStore}
+          ctsPackStore={ctsPackStore}
+          routingPackStore={routingPackStore}
+          ctsView={ctsView}
+          onCtsViewChange={handleCtsViewChange}
+          ctsDockOpen={isFocused && inspectorTab === 'cts' && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree') && !(isFullscreen && floatingNavCollapsed)}
+          ctsDockTab={ctsPanelTab === 'tree' ? 'tree' : 'sinks'}
+          onToggleCtsDock={tab => {
+            handleOpenCtsSubTab(tab || (ctsPanelTab === 'tree' ? 'tree' : 'sinks'), true)
+          }}
+          onOpenCtsDockTab={tab => {
+            handleOpenCtsSubTab(tab, false)
+          }}
+          ctsHoveredNodeId={ctsHoveredNodeId}
+          ctsHoveredSinkIdx={ctsHoveredSinkIdx}
+          onCtsHoverSink={setCtsHoveredSinkIdx}
+          onDensityMapChange={setActiveDensityMap}
+          stageLoading={isBusy}
+          stageLoadingMode={detailLoading || wsLoading ? 'blocking' : 'background'}
+          stageLoadingLabel={stageLoadingLabel}
+          canvasHandleRef={canvasHandleRef}
+          fillContainer
+          isPaneActive={isFocused}
+          onCameraChange={onCameraChange}
+          onStageContextMenu={pos => {
+            onFocus()
+            onOpenContextMenu(pos, 'canvas')
+          }}
+          tool={tool}
+          onToolChange={nextTool => {
+            setTool(nextTool === 'pin' ? 'inspect' : nextTool)
+          }}
+          selectedInst={selectedInst}
+          onSelectInst={setSelectedInst}
+          selectedModule={selectedModule}
+          moduleLayers={moduleLayers}
+          onToggleModuleLayer={toggleModuleLayer}
+          onFocusModule={setSelectedModule}
+          selectedBistGroup={selectedBistGroup}
+          onSelectBistGroup={g => {
+            setSelectedBistGroup(g)
+            if (g) setColorBy('bist')
+          }}
+          selectedSet={selectedSet}
+          onSelectedSetChange={setSelectedSet}
+          colorBy={colorBy}
+          onColorByChange={setColorBy}
+          overrides={EMPTY_OVERRIDES}
+          onOverridesChange={NOOP}
+          datapaths={EMPTY_DATAPATHS}
+          reviewPins={EMPTY_REVIEW_PINS}
+          onAddPinAt={NOOP}
+          allowReviewTools={false}
+          canWrite={false}
+          onlyChangedTcl={false}
+          onOnlyChangedTclChange={NOOP}
+          onSaveProposal={NOOP_ASYNC}
+        />
+      )}
+    </div>
+  )
+}

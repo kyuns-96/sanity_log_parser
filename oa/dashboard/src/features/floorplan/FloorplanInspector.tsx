@@ -129,6 +129,13 @@ interface FloorplanInspectorProps {
   onOpenConfluence?: () => void
   detailLoadSeq?: number
   canWrite: boolean
+  linkedPaneBanner?: {
+    paneNumber: number
+    contextText: string
+    isSecondary: boolean
+    onFocusPrimary?: () => void
+  } | null
+  hideReviewTab?: boolean
 }
 
 function summarizeViewConfig(v: ChecklistViewConfig): string {
@@ -297,11 +304,14 @@ export function FloorplanInspector({
   onOpenConfluence,
   detailLoadSeq = 0,
   canWrite,
+  linkedPaneBanner = null,
+  hideReviewTab = false,
 }: FloorplanInspectorProps) {
   const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
   const isDarkTheme = colorTheme === 'dark'
   const [localTab, setLocalTab] = useState<InspectorTab>('layout')
-  const tab: InspectorTab = inspectorTab ?? localTab
+  const rawTab: InspectorTab = inspectorTab ?? localTab
+  const tab: InspectorTab = hideReviewTab && rawTab === 'review' ? 'layout' : rawTab
   const setTab = (next: InspectorTab) => {
     setLocalTab(next)
     onInspectorTabChange?.(next)
@@ -587,6 +597,29 @@ export function FloorplanInspector({
 
   return (
     <aside className="fp-inspector" aria-label="Floorplan 검토 패널">
+      {linkedPaneBanner && (
+        <div className={`fp-inspector-pane-banner${linkedPaneBanner.isSecondary ? ' is-secondary' : ''}`}>
+          <span className="fp-inspector-pane-pill">
+            <i className="fp-pane-badge-dot" aria-hidden="true" />
+            창 {linkedPaneBanner.paneNumber} 연동
+          </span>
+          {linkedPaneBanner.contextText && (
+            <span className="fp-inspector-pane-ctx" title={linkedPaneBanner.contextText}>
+              {linkedPaneBanner.contextText}
+            </span>
+          )}
+          {linkedPaneBanner.isSecondary && linkedPaneBanner.onFocusPrimary && (
+            <button
+              type="button"
+              className="fp-inspector-pane-jump"
+              onClick={linkedPaneBanner.onFocusPrimary}
+              title="체크리스트·리뷰 편집을 위해 기준 창으로 이동"
+            >
+              기준 창
+            </button>
+          )}
+        </div>
+      )}
       <div className="fp-inspector-tabs" role="tablist">
         <button
           type="button"
@@ -664,37 +697,39 @@ export function FloorplanInspector({
         >
           Area · LVT
         </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'review'}
-          onClick={() => {
-            const targetItem = safeWizardStep !== 'summary' ? activeItems[safeWizardStep] : null
-            const needsViewSwitch = Boolean(targetItem && activeChecklistView?.itemId !== targetItem.id)
-            const enterReview = () => {
-              setPendingTab(null)
-              setTab('review')
-              if (safeWizardStep !== 'summary' && activeItems[safeWizardStep]) {
-                const it = activeItems[safeWizardStep]
-                if (activeChecklistView?.itemId !== it.id) {
-                  goToChecklistStep(safeWizardStep, { immediate: true })
+        {!hideReviewTab && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'review'}
+            onClick={() => {
+              const targetItem = safeWizardStep !== 'summary' ? activeItems[safeWizardStep] : null
+              const needsViewSwitch = Boolean(targetItem && activeChecklistView?.itemId !== targetItem.id)
+              const enterReview = () => {
+                setPendingTab(null)
+                setTab('review')
+                if (safeWizardStep !== 'summary' && activeItems[safeWizardStep]) {
+                  const it = activeItems[safeWizardStep]
+                  if (activeChecklistView?.itemId !== it.id) {
+                    goToChecklistStep(safeWizardStep, { immediate: true })
+                  }
                 }
               }
-            }
-            if (tab !== 'review' && needsViewSwitch && onScheduleViewTransition) {
-              setPendingTab('review')
-              onScheduleViewTransition('체크리스트 불러오는 중…', enterReview)
-            } else {
-              onCancelViewTransition?.()
-              enterReview()
-            }
-          }}
-        >
-          <span className="fp-tab-label">
-            {pendingTab === 'review' && <LoaderCircle size={12} className="spin" aria-hidden="true" />}
-            체크리스트 ({completedCount}/{activeItems.length})
-          </span>
-        </button>
+              if (tab !== 'review' && needsViewSwitch && onScheduleViewTransition) {
+                setPendingTab('review')
+                onScheduleViewTransition('체크리스트 불러오는 중…', enterReview)
+              } else {
+                onCancelViewTransition?.()
+                enterReview()
+              }
+            }}
+          >
+            <span className="fp-tab-label">
+              {pendingTab === 'review' && <LoaderCircle size={12} className="spin" aria-hidden="true" />}
+              체크리스트 ({completedCount}/{activeItems.length})
+            </span>
+          </button>
+        )}
       </div>
 
       {tab === 'layout' && (
