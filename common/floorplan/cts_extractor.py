@@ -72,7 +72,10 @@ _CLK_BUF_RE = re.compile(r"(?:clkbuf|ckbuf|ckb_|bufc|clk_buf|cts_buf|cts_inv|ckb
 _LATCH_MASTER_RE = re.compile(r"(?:latch|dlh|dll)", re.IGNORECASE)
 _DIVIDER_FF_RE = re.compile(r"(?:dff|sdff|ff_|flop|dfq|sdfq|msff)", re.IGNORECASE)
 _FF_MASTER_RE = re.compile(r"(?:dff|sdff|ff_|flop|latch|dlh|dll|dfq|sdfq|msff)", re.IGNORECASE)
-_SCAN_CLK_RE = re.compile(r"(?:^|[_/-])(?:scan|test|dft|atpg|bist|mbist|jtag|tck)(?:$|[_/-]|\d)", re.IGNORECASE)
+_SCAN_CLK_RE = re.compile(
+    r"(?:^|[_/-])(?:scan|test|dft|atpg|bist|mbist|jtag|tck|occ|edt|ate)(?:$|[_/-]|\d|clk|clock|mode)",
+    re.IGNORECASE,
+)
 _PLL_MACRO_RE = re.compile(r"(?:pll|dll|cmu|clkgen|osc)", re.IGNORECASE)
 _MACRO_CLK_PIN_RE = re.compile(
     r"^(?:[ABRW]?CLK\w*|CLK\w*|CK[0-9A-Z_]*|CP[0-9A-Z_]*|GCLK\w*|MECLK\w*|MCLK\w*)$",
@@ -176,8 +179,8 @@ class RawCtsClockSpec:
     source pin (`GEN_*`) to distribute downstream nodes, sinks, and routes with
     `parent_clock`, `gen_rule`, and `period_ns`.
 
-    SECURITY: `source_inst` / `source_pin` are used strictly locally during DEF graph
-    matching and are NEVER serialized into `DAFPCTS1` for std-cells.
+    `source_inst` / `source_pin` are matched locally against DEF `+ USE CLOCK` driver
+    pins so internal generated clocks link cleanly to their upstream parent tree.
     """
     name: str
     source_pin: str = ""
@@ -997,7 +1000,6 @@ def extract_cts_from_def(
     data = RawCtsData(source_tool="def")
     next_node_id = 1
     visited_nets: dict[str, set[int]] = {}
-    all_visited_nets: set[int] = set()
     parent_clock_of: dict[str, str] = {}
     inst_to_node_id: dict[tuple[str, str], int] = {}
     clk_nodes_by_inst: dict[str, list[tuple[str, int, int]]] = {}
@@ -1006,6 +1008,17 @@ def extract_cts_from_def(
     cut_parent_by_net: dict[int, list[tuple[str, int, int]]] = {}
     root_port_nodes: dict[str, tuple[str, int]] = {}
     seen_clk_sink_pins: set[tuple[str, str, str]] = set()
+
+    def _format_root_pin_label(r_net_idx: int) -> str:
+        d_name, d_is_port = net_driver[r_net_idx]
+        if not d_name:
+            return ""
+        if d_is_port:
+            return d_name[:256]
+        d_pin = net_driver_pin[r_net_idx]
+        if d_pin:
+            return f"{d_name}/{d_pin}"[:256]
+        return d_name[:256]
 
     def _run_clock_bfs(
         clk_name: str,
@@ -1019,12 +1032,9 @@ def extract_cts_from_def(
         gen_rule: str = "",
         period_ns: float | None = None,
         is_generated_override: bool | None = None,
-        blocked_nets: set[int] | None = None,
         drop_if_empty: bool = False,
     ) -> bool:
         nonlocal next_node_id
-        if blocked_nets is not None and r_net_idx in blocked_nets:
-            return False
 
         drv_name, is_port = net_driver[r_net_idx]
         rx, ry = pin_map.get(drv_name, inst_info.get(drv_name, (0.0, 0.0, ""))[:2])
@@ -1067,7 +1077,7 @@ def extract_cts_from_def(
         queue: deque[tuple[int, int, int]] = deque([(r_net_idx, root_nid, init_depth)])
         while queue:
             n_idx, parent_nid, cur_depth = queue.popleft()
-            if n_idx in clk_visited_nets or (blocked_nets is not None and n_idx in blocked_nets):
+            if n_idx in clk_visited_nets:
                 continue
             clk_visited_nets.add(n_idx)
             newly_visited.append(n_idx)
@@ -1093,15 +1103,7 @@ def extract_cts_from_def(
                 # current clock tree; stop at Hard Macros, sequential flip-flop dividers, and explicit
                 # SDC `create_generated_clock` cut points (`gen_spec_by_net`).
                 if cont_downstream and not is_macro and (is_clk_cell or not is_div_ff):
-                    open_downstream = [
-                        dn for dn in cont_downstream
-                        if dn not in clk_visited_nets and (blocked_nets is None or dn not in blocked_nets)
-                    ]
-                    if blocked_nets is not None and not open_downstream and all(dn in blocked_nets for dn in cont_downstream):
-                        for dn in cut_downstream:
-                            cut_parent_by_net.setdefault(dn, []).append((clk_name, parent_nid, next_d))
-                            added_cut_parents.append(dn)
-                        continue
+                    open_downstream = [dn for dn in cont_downstream if dn not in clk_visited_nets]
                     child_nets_found = True
                     key = (clk_name, inst)
                     if key in inst_to_node_id:
@@ -1237,8 +1239,7 @@ def extract_cts_from_def(
                     clk_visited_nets.discard(n_idx)
             return False
 
-        all_visited_nets.update(newly_visited)
-        data.clock_roots[clk_name] = (root_pin_label, rx, ry)
+        data.clock_roots[clk_name] = (root_pin_label[:256], rx, ry)
         is_gen_flag = is_generated_override if is_generated_override is not None else bool(parent_clk)
         if parent_clk or is_gen_flag or gen_rule or period_ns is not None:
             if parent_clk:
@@ -1253,11 +1254,13 @@ def extract_cts_from_def(
 
     # 1) Traverse top-level IO PIN & SDC master clock roots first (per-clock visited_nets preserves DFT shared muxes)
     port_root_indices: set[int] = set()
+    started_root_nets: set[int] = set()
     for port_name, r_net_idx in root_nets:
         port_root_indices.add(r_net_idx)
         if r_net_idx in gen_spec_by_net:
             continue
         mspec = master_spec_by_net.get(r_net_idx)
+        started_root_nets.add(r_net_idx)
         _run_clock_bfs(
             mspec.name if mspec is not None else port_name,
             r_net_idx,
@@ -1269,30 +1272,31 @@ def extract_cts_from_def(
 
     # Also traverse explicit SDC master clocks rooted on internal pins (e.g. PLL CLKOUT `create_clock`)
     for r_net_idx, mspec in master_spec_by_net.items():
-        if r_net_idx in port_root_indices or r_net_idx in all_visited_nets:
+        if r_net_idx in port_root_indices:
             continue
-        drv_name, _is_port = net_driver[r_net_idx]
-        mac_obj = _resolve_macro(drv_name) if drv_name else None
-        rpin_lbl = mac_obj.inst_name if (mac_obj is not None and mac_obj.kind != "subblock") else ""
+        started_root_nets.add(r_net_idx)
         _run_clock_bfs(
             mspec.name,
             r_net_idx,
-            root_pin_label=rpin_lbl,
+            root_pin_label=_format_root_pin_label(r_net_idx),
             gen_rule=mspec.gen_rule,
             period_ns=mspec.period_ns,
             is_generated_override=False,
         )
 
-    # 2) Traverse SDC `create_generated_clock` cut subtrees (`gen_spec_by_net`) + genuinely unvisited internal roots
-    #    (PLL / Hard Macro outputs / sequential Divider FFs):
-    #    - Intermediate ICG (`latch_cg`/`gICG`) / BUF / INV / MUX cells NOT in `gen_spec_by_net` are NEVER promoted.
-    #    - Internal generated roots use SDC clock names (when supplied via `clock_specs`) or anonymized IDs
-    #      (NEVER DEF std-cell instance paths or raw hierarchical net names) and link `parent_clock_id`.
-    #    - Ancestor-visited (or globally visited for orphans) nets are blocked to prevent duplicate `route_seg` inflation.
+    # 2) Traverse SDC `create_generated_clock` cut subtrees (`gen_spec_by_net`) + internal clock roots
+    #    (PLL / Hard Macro outputs / sequential Divider FFs / topological internal sources):
+    #    - Intermediate ICG (`latch_cg`/`gICG`) / BUF / INV / MUX cells NOT in `gen_spec_by_net` stay inside
+    #      their parent clock tree and are NOT promoted.
+    #    - Never use global/ancestor `visited_nets` as a barrier: every internal clock traverses with its own
+    #      per-clock `clk_visited_nets` so shared DFT/bypass MUX subtrees remain attributed to functional clocks.
+    #    - Schedule internal candidates in topological order of the static candidate dependency DAG so upstream
+    #      internal clocks (e.g. PLL / DIV_1) always run before downstream candidates even when a scan root clock
+    #      already reached the downstream candidate via a DFT MUX in Pass 1.
     all_load_insts = {inst for loads in net_loads for inst, _ in loads}
     pending_internal: list[tuple[int, str, bool, bool, bool, RawCtsClockSpec | None]] = []
     for idx, (drv_name, is_port) in enumerate(net_driver):
-        if idx in all_visited_nets:
+        if idx in started_root_nets:
             continue
         gspec = gen_spec_by_net.get(idx)
         if gspec is None and (is_port or not drv_name):
@@ -1315,6 +1319,17 @@ def extract_cts_from_def(
                 return existing
         return None
 
+    def _is_scan_clock(clk_name: str) -> bool:
+        cur: str | None = clk_name
+        seen_c: set[str] = set()
+        while cur and cur not in seen_c:
+            seen_c.add(cur)
+            leaf = cur.rsplit("/", 1)[-1]
+            if _SCAN_CLK_RE.search(leaf):
+                return True
+            cur = parent_clock_of.get(cur)
+        return False
+
     def _pick_parent_for_candidate(
         net_idx: int,
         drv_name: str,
@@ -1326,10 +1341,9 @@ def extract_cts_from_def(
         if drv_name:
             if drv_name in inst_input_clocks:
                 cands.extend(inst_input_clocks[drv_name])
-            else:
-                mac = _resolve_macro(drv_name)
-                if mac is not None and mac.inst_name in inst_input_clocks:
-                    cands.extend(inst_input_clocks[mac.inst_name])
+            mac = _resolve_macro(drv_name)
+            if mac is not None and mac.inst_name != drv_name and mac.inst_name in inst_input_clocks:
+                cands.extend(inst_input_clocks[mac.inst_name])
 
         if gspec is not None and gspec.parent_clock:
             want_low = gspec.parent_clock.lower()
@@ -1337,7 +1351,7 @@ def extract_cts_from_def(
             exact_hits = [c for c in cands if c[0].lower() == want_low]
             if exact_hits:
                 return min(exact_hits, key=lambda c: c[2])
-            # 2) Wait if SDC parent_clock is another GEN_* clock that has not run yet in this wave
+            # 2) Wait if SDC parent_clock is another GEN_* clock that has not run yet
             if want_low in pending_gen_names_ci and _find_existing_clock_ci(gspec.parent_clock) is None:
                 return None
             # 3) Logical SDC parent already exists in `data.clock_roots` (e.g. across a non-USE-CLOCK net)
@@ -1347,163 +1361,209 @@ def extract_cts_from_def(
 
         if not cands:
             return None
-        # Prefer functional (non-scan/DFT) clock over scan clock, then shallower depth
+        # Prefer functional (non-scan/DFT) clock over scan/DFT clock (including descendants of scan), then shallower depth
         best_i = min(
             range(len(cands)),
-            key=lambda i: (1 if _SCAN_CLK_RE.search(cands[i][0]) else 0, cands[i][2], i),
+            key=lambda i: (1 if _is_scan_clock(cands[i][0]) else 0, cands[i][2], i),
         )
         return cands[best_i]
 
-    def _ancestor_visited_nets(start_clk: str) -> set[int]:
-        acc: set[int] = set()
-        seen_c: set[str] = set()
-        cur: str | None = start_clk
-        while cur and cur not in seen_c:
-            seen_c.add(cur)
-            acc.update(visited_nets.get(cur, ()))
-            cur = parent_clock_of.get(cur)
-        return acc
-
-    gen_seq_by_key: dict[tuple[str, str], int] = {}
-    orphan_seq_by_tag: dict[str, int] = {}
-
-    def _alloc_anon_clock_name(parent_clk: str | None, tag: str) -> str:
-        if parent_clk:
-            key = (parent_clk, tag)
-            seq = gen_seq_by_key.get(key, 0) + 1
-            cand = f"{parent_clk}/{tag}_{seq}"
-            while cand in data.clock_roots:
-                seq += 1
-                cand = f"{parent_clk}/{tag}_{seq}"
-            return cand
-        seq = orphan_seq_by_tag.get(tag, 0) + 1
-        cand = f"int_{tag}_{seq}"
-        while cand in data.clock_roots:
+    def _alloc_internal_clock_name(r_net_idx: int, drv_name: str, fallback_tag: str) -> str:
+        raw = clock_nets[r_net_idx][0].replace("\\", "").strip()
+        if not raw:
+            raw = drv_name.replace("\\", "").strip()
+        if not raw:
+            raw = f"int_{fallback_tag}_{r_net_idx + 1}"
+        base = raw[:256]
+        if base not in data.clock_roots:
+            return base
+        seq = 2
+        while True:
+            suffix = f"_{seq}"
+            cand = f"{base[: 256 - len(suffix)]}{suffix}"
+            if cand not in data.clock_roots:
+                return cand
             seq += 1
-            cand = f"int_{tag}_{seq}"
-        return cand
 
-    def _commit_anon_seq(parent_clk: str | None, tag: str) -> None:
-        if parent_clk:
-            key = (parent_clk, tag)
-            gen_seq_by_key[key] = gen_seq_by_key.get(key, 0) + 1
-        else:
-            orphan_seq_by_tag[tag] = orphan_seq_by_tag.get(tag, 0) + 1
+    # Build static dependency DAG among internal candidates (physical reachability + SDC parent_clock)
+    cand_by_net: dict[int, tuple[int, str, bool, bool, bool, RawCtsClockSpec | None]] = {
+        item[0]: item for item in pending_internal
+    }
+    cand_nets_by_drv: dict[str, list[int]] = {}
+    for c_net, c_drv, c_is_mac, _c_div, _c_topo, _c_gspec in pending_internal:
+        if c_drv:
+            cand_nets_by_drv.setdefault(c_drv, []).append(c_net)
+            if c_is_mac:
+                mac = _resolve_macro(c_drv)
+                if mac is not None and mac.inst_name != c_drv:
+                    cand_nets_by_drv.setdefault(mac.inst_name, []).append(c_net)
 
-    # Iterative topological wave scheduling so cascaded dividers / GEN_* (`M -> G1 -> G2`) run upstream-first
-    remaining = list(pending_internal)
-    while remaining:
-        # Wave A: candidates whose upstream parent clock is already resolved & visited
-        parented = [
-            item for item in remaining
-            if item[0] not in all_visited_nets and _pick_parent_for_candidate(item[0], item[1], item[5]) is not None
-        ]
-        if parented:
-            parented.sort(key=lambda it: (
-                0 if it[5] is not None else 1,
-                0 if it[2] else 1,
-                (_pick_parent_for_candidate(it[0], it[1], it[5]) or ("", -1, 255))[2],
-                it[0],
-            ))
-            batch = parented
-        else:
-            # Wave B: unfed topological sources / Hard Macros / explicit GEN_* specs without an upstream edge
-            sources = [
-                item for item in remaining
-                if item[0] not in all_visited_nets and (item[5] is not None or item[4] or item[2])
-            ]
-            if sources:
-                sources.sort(key=lambda it: (0 if it[5] is not None else 1, 0 if it[2] else 1, it[0]))
-                batch = sources
-            else:
-                batch = [item for item in remaining if item[0] not in all_visited_nets]
-        if not batch:
-            break
+    pending_gen_net_by_name_ci: dict[str, int] = {
+        item[5].name.lower(): item[0]
+        for item in pending_internal
+        if item[5] is not None
+    }
 
-        batch_ids = {item[0] for item in batch}
-        remaining = [item for item in remaining if item[0] not in batch_ids and item[0] not in all_visited_nets]
+    dep_children: dict[int, set[int]] = {u: set() for u in cand_by_net}
+    dep_parents: dict[int, set[int]] = {u: set() for u in cand_by_net}
 
-        for r_net_idx, drv_name, is_macro_drv, is_div_ff, _is_topo_src, gspec in batch:
-            if r_net_idx in all_visited_nets:
+    for c_net, _drv, _im, _id, _it, gspec in pending_internal:
+        if gspec is not None and gspec.parent_clock:
+            p_net = pending_gen_net_by_name_ci.get(gspec.parent_clock.lower())
+            if p_net is not None and p_net != c_net:
+                dep_children[p_net].add(c_net)
+                dep_parents[c_net].add(p_net)
+
+    for src_net in cand_by_net:
+        seen_probe: set[int] = set()
+        q_probe: deque[int] = deque([src_net])
+        while q_probe:
+            n_idx = q_probe.popleft()
+            if n_idx in seen_probe:
                 continue
-            _, is_port_drv = net_driver[r_net_idx]
-            mac_obj = _resolve_macro(drv_name) if is_macro_drv else None
-            drv_master = inst_info.get(drv_name, (0.0, 0.0, ""))[2] if drv_name else ""
-            is_pll = bool(is_macro_drv and _PLL_MACRO_RE.search(f"{drv_name} {drv_master}"))
-            # Top-level IO ports and non-subblock Hard Macros are safe; std-cell instance paths are NEVER exposed
-            if is_port_drv:
-                root_pin_label = drv_name
-            elif mac_obj is not None and mac_obj.kind != "subblock":
-                root_pin_label = mac_obj.inst_name
-            else:
-                root_pin_label = ""
+            seen_probe.add(n_idx)
+            for inst, _pin in net_loads[n_idx]:
+                if inst == "PIN":
+                    continue
+                mac_obj = _resolve_macro(inst)
+                resolved_inst = mac_obj.inst_name if mac_obj is not None else inst
+                master = inst_info.get(resolved_inst, inst_info.get(inst, (0.0, 0.0, "")))[2]
+                downstream = driver_to_nets.get(inst, [])
+                cut_downstream = [dn for dn in downstream if dn in gen_spec_by_net and dn != src_net]
+                cont_downstream = [dn for dn in downstream if dn not in gen_spec_by_net or dn == src_net]
+                is_macro = mac_obj is not None
+                is_clk_cell = _is_clk_cell_master(master)
+                is_div_ff = _is_divider_ff_master(master)
 
-            parent_info = _pick_parent_for_candidate(r_net_idx, drv_name, gspec)
-            if gspec is not None:
-                p_clk = parent_info[0] if parent_info is not None else (_find_existing_clock_ci(gspec.parent_clock) if gspec.parent_clock else None)
-                p_nid = parent_info[1] if parent_info is not None else -1
-                p_depth = parent_info[2] if parent_info is not None else 0
-                gen_rule = gspec.gen_rule or ("pll" if is_pll else ("macro" if is_macro_drv else "div"))
-                if is_macro_drv or p_nid < 0:
-                    root_role = "root"
-                elif is_div_ff:
-                    root_role = "div"
-                else:
-                    inferred = _infer_role_from_master(drv_master)
-                    root_role = inferred if inferred != "logic" else "div"
-                blocked = _ancestor_visited_nets(p_clk) if p_clk else all_visited_nets
-                _run_clock_bfs(
-                    gspec.name,
-                    r_net_idx,
-                    root_pin_label=root_pin_label,
-                    parent_clk=p_clk,
-                    parent_node_id=p_nid,
-                    base_depth=p_depth,
-                    root_role=root_role,
-                    gen_rule=gen_rule,
-                    period_ns=gspec.period_ns,
-                    is_generated_override=True,
-                    blocked_nets=blocked,
-                    drop_if_empty=True,
+                for dn in cut_downstream:
+                    if dn in cand_by_net and dn != src_net:
+                        dep_children[src_net].add(dn)
+                        dep_parents[dn].add(src_net)
+
+                if cont_downstream and not is_macro and (is_clk_cell or not is_div_ff):
+                    for dn in cont_downstream:
+                        if dn not in seen_probe:
+                            q_probe.append(dn)
+                elif not (cut_downstream and not is_macro and not is_div_ff):
+                    if downstream or is_macro:
+                        targets = (inst, resolved_inst) if resolved_inst != inst else (inst,)
+                        for target_inst in targets:
+                            for dst_net in cand_nets_by_drv.get(target_inst, ()):
+                                if dst_net != src_net:
+                                    dep_children[src_net].add(dst_net)
+                                    dep_parents[dst_net].add(src_net)
+
+    # Topological execution (Kahn + deterministic cycle-breaker) so upstream internal clocks always populate
+    # `inst_input_clocks` / `cut_parent_by_net` before downstream candidates pick their parent.
+    unprocessed: set[int] = set(cand_by_net)
+    in_deg: dict[int, int] = {u: len(dep_parents[u]) for u in cand_by_net}
+
+    while unprocessed:
+        ready = [u for u in unprocessed if in_deg[u] == 0]
+        if ready:
+            def _ready_sort_key(u: int) -> tuple[int, int, int, int]:
+                _rn, drv, is_mac, _id, _it, gsp = cand_by_net[u]
+                p_info = _pick_parent_for_candidate(u, drv, gsp)
+                return (
+                    0 if gsp is not None else 1,
+                    0 if is_mac else 1,
+                    p_info[2] if p_info is not None else 255,
+                    u,
                 )
-            elif parent_info is not None:
-                p_clk, p_nid, p_depth = parent_info
-                gen_rule = "pll" if is_pll else ("macro" if is_macro_drv else "div")
-                tag = gen_rule
-                anon_name = _alloc_anon_clock_name(p_clk, tag)
-                anc_blocked = _ancestor_visited_nets(p_clk)
-                kept = _run_clock_bfs(
-                    anon_name,
-                    r_net_idx,
-                    root_pin_label=root_pin_label,
-                    parent_clk=p_clk,
-                    parent_node_id=p_nid,
-                    base_depth=p_depth,
-                    root_role="root" if is_macro_drv else "div",
-                    gen_rule=gen_rule,
-                    blocked_nets=anc_blocked,
-                    drop_if_empty=True,
+
+            pick_net = min(ready, key=_ready_sort_key)
+        else:
+            # Break defensive cycle among internal candidates: prefer one already fed by a non-scan parent,
+            # then resolved SDC specs, then macros/topological sources, then lowest in-degree.
+            def _cycle_sort_key(u: int) -> tuple[int, int, int, int, int, int]:
+                _rn, drv, is_mac, _id, is_topo, gsp = cand_by_net[u]
+                p_info = _pick_parent_for_candidate(u, drv, gsp)
+                has_func_parent = p_info is not None and not _is_scan_clock(p_info[0])
+                sdc_ready = (
+                    gsp is not None
+                    and (
+                        not gsp.parent_clock
+                        or _find_existing_clock_ci(gsp.parent_clock) is not None
+                        or gsp.parent_clock.lower() not in pending_gen_net_by_name_ci
+                    )
                 )
-                if kept:
-                    _commit_anon_seq(p_clk, tag)
+                return (
+                    0 if has_func_parent else 1,
+                    0 if sdc_ready else 1,
+                    0 if (is_mac or is_topo) else 1,
+                    in_deg[u],
+                    p_info[2] if p_info is not None else 255,
+                    u,
+                )
+
+            pick_net = min(unprocessed, key=_cycle_sort_key)
+
+        unprocessed.remove(pick_net)
+        r_net_idx, drv_name, is_macro_drv, is_div_ff, _is_topo_src, gspec = cand_by_net[pick_net]
+        drv_master = inst_info.get(drv_name, (0.0, 0.0, ""))[2] if drv_name else ""
+        is_pll = bool(is_macro_drv and _PLL_MACRO_RE.search(f"{drv_name} {drv_master}"))
+        root_pin_label = _format_root_pin_label(r_net_idx)
+
+        parent_info = _pick_parent_for_candidate(r_net_idx, drv_name, gspec)
+        if gspec is not None:
+            p_clk = parent_info[0] if parent_info is not None else (_find_existing_clock_ci(gspec.parent_clock) if gspec.parent_clock else None)
+            p_nid = parent_info[1] if parent_info is not None else -1
+            p_depth = parent_info[2] if parent_info is not None else 0
+            gen_rule = gspec.gen_rule or ("pll" if is_pll else ("macro" if is_macro_drv else "div"))
+            if is_macro_drv or p_nid < 0:
+                root_role = "root"
+            elif is_div_ff:
+                root_role = "div"
             else:
-                tag = "pll" if is_pll else ("macro" if is_macro_drv else "clk")
-                gen_rule = "pll" if is_pll else ("macro" if is_macro_drv else "")
-                anon_name = _alloc_anon_clock_name(None, tag)
-                kept = _run_clock_bfs(
-                    anon_name,
-                    r_net_idx,
-                    root_pin_label=root_pin_label,
-                    parent_clk=None,
-                    parent_node_id=-1,
-                    base_depth=0,
-                    root_role="root",
-                    gen_rule=gen_rule,
-                    blocked_nets=all_visited_nets,
-                    drop_if_empty=True,
-                )
-                if kept:
-                    _commit_anon_seq(None, tag)
+                inferred = _infer_role_from_master(drv_master)
+                root_role = inferred if inferred != "logic" else "div"
+            _run_clock_bfs(
+                gspec.name,
+                r_net_idx,
+                root_pin_label=root_pin_label,
+                parent_clk=p_clk,
+                parent_node_id=p_nid,
+                base_depth=p_depth,
+                root_role=root_role,
+                gen_rule=gen_rule,
+                period_ns=gspec.period_ns,
+                is_generated_override=True,
+                drop_if_empty=True,
+            )
+        elif parent_info is not None:
+            p_clk, p_nid, p_depth = parent_info
+            gen_rule = "pll" if is_pll else ("macro" if is_macro_drv else "div")
+            clk_name = _alloc_internal_clock_name(r_net_idx, drv_name, gen_rule)
+            _run_clock_bfs(
+                clk_name,
+                r_net_idx,
+                root_pin_label=root_pin_label,
+                parent_clk=p_clk,
+                parent_node_id=p_nid,
+                base_depth=p_depth,
+                root_role="root" if is_macro_drv else "div",
+                gen_rule=gen_rule,
+                drop_if_empty=True,
+            )
+        else:
+            tag = "pll" if is_pll else ("macro" if is_macro_drv else "clk")
+            gen_rule = "pll" if is_pll else ("macro" if is_macro_drv else "")
+            clk_name = _alloc_internal_clock_name(r_net_idx, drv_name, tag)
+            _run_clock_bfs(
+                clk_name,
+                r_net_idx,
+                root_pin_label=root_pin_label,
+                parent_clk=None,
+                parent_node_id=-1,
+                base_depth=0,
+                root_role="root",
+                gen_rule=gen_rule,
+                drop_if_empty=True,
+            )
+
+        for ch in dep_children[pick_net]:
+            if ch in unprocessed:
+                in_deg[ch] = max(0, in_deg[ch] - 1)
 
     # 3) Recover SRAM CLK sinks driven by a clock-tree cell over a leaf net missing `+ USE CLOCK` (e.g. post-MBIST mux)
     seen_macro_insts = {sk.macro_inst for sk in data.sinks if sk.is_macro and sk.macro_inst}
@@ -1696,6 +1756,8 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
             srp = (srpin or "").strip()
             if srp:
                 rp_hits = pri_by_rpin.get(srp)
+                if not rp_hits and "/" in srp:
+                    rp_hits = pri_by_rpin.get(srp.rsplit("/", 1)[0])
                 if rp_hits and len(rp_hits) == 1:
                     sec_to_pri_clk[sc] = rp_hits[0]
 
@@ -2454,7 +2516,7 @@ def build_cts_pack_from_raw(
         clocks_summary.append(CtsClockSummary(
             id=cid,
             name=cname,
-            root_pin=rpin,
+            root_pin=rpin[:256],
             root_x=round(rx, 4),
             root_y=round(ry, 4),
             is_generated=is_gen_by_cid[cid],
