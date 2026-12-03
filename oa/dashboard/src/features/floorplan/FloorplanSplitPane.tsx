@@ -136,6 +136,8 @@ export interface SplitPaneInspectorBinding {
   targetLvtPct: number | null
   canEditTargetLvt: boolean
   onSaveTargetLvtPct: (next: number | null) => Promise<void>
+  vtSplitLlp: boolean
+  onVtSplitLlpChange: (split: boolean) => void
   availableUploads: { id: string; original_filename: string; process_label: string; design_stage?: string | null; step?: string | null }[]
   selectedUploadId: string
   onSelectUploadId: (id: string) => void
@@ -562,6 +564,7 @@ export function SecondarySplitPane({
   const [ctsHoveredNodeId, setCtsHoveredNodeId] = useState<number | null>(null)
   const [ctsHoveredSinkIdx, setCtsHoveredSinkIdx] = useState<number | null>(null)
   const [activeDensityMap, setActiveDensityMap] = useState<DensityMapMode>('off')
+  const [vtSplitLlp, setVtSplitLlp] = useState<boolean>(false)
   const [inspectorTab, setInspectorTab] = useState<Exclude<InspectorTab, 'review'>>('layout')
   const canvasHandleRef = useRef<CanvasHandle | null>(null)
 
@@ -1213,6 +1216,8 @@ export function SecondarySplitPane({
       targetLvtPct: paneTargetLvtPct,
       canEditTargetLvt: paneCanEditTargetLvt,
       onSaveTargetLvtPct: handleSavePaneTargetLvt,
+      vtSplitLlp,
+      onVtSplitLlpChange: setVtSplitLlp,
       availableUploads: blockUploads,
       selectedUploadId,
       onSelectUploadId: setSelectedUploadId,
@@ -1255,6 +1260,7 @@ export function SecondarySplitPane({
     paneTargetLvtPct,
     paneCanEditTargetLvt,
     handleSavePaneTargetLvt,
+    vtSplitLlp,
     blockUploads,
     selectedUploadId,
     detailLoadSeq,
@@ -1356,6 +1362,8 @@ export function SecondarySplitPane({
           targetLvtPct={paneTargetLvtPct}
           canEditTargetLvt={paneCanEditTargetLvt}
           onSaveTargetLvtPct={handleSavePaneTargetLvt}
+          vtSplitLlp={vtSplitLlp}
+          onVtSplitLlpChange={setVtSplitLlp}
           stageLoading={isBusy}
           stageLoadingMode={detailLoading || wsLoading ? 'blocking' : 'background'}
           stageLoadingLabel={stageLoadingLabel}

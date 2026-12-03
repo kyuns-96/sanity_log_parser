@@ -592,7 +592,7 @@ class FloorplanScene(BaseModel):
     def _validate_vt_density_grids(cls, value: dict[str, list[int]]) -> dict[str, list[int]]:
         if not value:
             return {}
-        allowed = {"lvt", "rvt", "hvt"}
+        allowed = {"lvt", "rvt", "hvt", "lvt_llp", "rvt_llp", "hvt_llp"}
         cleaned: dict[str, list[int]] = {}
         for raw_k, raw_grid in value.items():
             key = str(raw_k).strip().lower()

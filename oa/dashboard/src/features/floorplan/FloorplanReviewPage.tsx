@@ -280,6 +280,7 @@ function OffscreenFloorplanCaptureHost({
   ctsPackStore,
   routingPackStore,
   targetLvtPct,
+  vtSplitLlp,
   ahbSramList,
   userBounds,
   boundAnalyses,
@@ -296,6 +297,7 @@ function OffscreenFloorplanCaptureHost({
   ctsPackStore: CtsPackStore | null
   routingPackStore: RoutingPackStore | null
   targetLvtPct: number | null
+  vtSplitLlp: boolean
   ahbSramList: AhbSramEntry[]
   userBounds: UserFloorplanBound[]
   boundAnalyses: Map<string, BoundContainmentSummary>
@@ -334,6 +336,7 @@ function OffscreenFloorplanCaptureHost({
         ctsPackStore={ctsPackStore}
         routingPackStore={routingPackStore}
         targetLvtPct={targetLvtPct}
+        vtSplitLlp={vtSplitLlp}
         ctsView={job.ctsView}
         canvasHandleRef={canvasRef}
         captureStageSize={job.stageSize}
@@ -3413,6 +3416,7 @@ export default function FloorplanReviewPage() {
   }, [])
 
   const canWrite = Boolean(project?.can_write ?? true)
+  const [vtSplitLlp, setVtSplitLlp] = useState<boolean>(false)
   const [blockTargetOverrides, setBlockTargetOverrides] = useState<Record<string, number | null>>({})
   const primaryProjectKey = workspace?.project_id || areaProjectId || project?.id || 'demo'
   const primaryTargetOverrideKey = selectedBlockId ? `${primaryProjectKey}::${selectedBlockId}` : ''
@@ -4894,6 +4898,8 @@ export default function FloorplanReviewPage() {
                     targetLvtPct={primaryTargetLvtPct}
                     canEditTargetLvt={Boolean(canWrite && selectedBlockId)}
                     onSaveTargetLvtPct={handleSavePrimaryTargetLvt}
+                    vtSplitLlp={vtSplitLlp}
+                    onVtSplitLlpChange={setVtSplitLlp}
                     ctsPackStore={ctsPackStore}
                     routingPackStore={routingPackStore}
                     ctsView={ctsView}
@@ -5237,6 +5243,8 @@ export default function FloorplanReviewPage() {
               targetLvtPct={isSecondaryFocused ? focusedSecondaryBinding.targetLvtPct : primaryTargetLvtPct}
               canEditTargetLvt={isSecondaryFocused ? focusedSecondaryBinding.canEditTargetLvt : Boolean(canWrite && selectedBlockId)}
               onSaveTargetLvtPct={isSecondaryFocused ? focusedSecondaryBinding.onSaveTargetLvtPct : handleSavePrimaryTargetLvt}
+              vtSplitLlp={isSecondaryFocused ? focusedSecondaryBinding.vtSplitLlp : vtSplitLlp}
+              onVtSplitLlpChange={isSecondaryFocused ? focusedSecondaryBinding.onVtSplitLlpChange : setVtSplitLlp}
               availableUploads={isSecondaryFocused ? focusedSecondaryBinding.availableUploads : blockUploads}
               selectedUploadId={isSecondaryFocused ? focusedSecondaryBinding.selectedUploadId : selectedUploadId}
               onSelectUploadId={isSecondaryFocused ? focusedSecondaryBinding.onSelectUploadId : setSelectedUploadId}
@@ -5327,6 +5335,7 @@ export default function FloorplanReviewPage() {
           ctsPackStore={ctsPackStore}
           routingPackStore={routingPackStore}
           targetLvtPct={primaryTargetLvtPct}
+          vtSplitLlp={vtSplitLlp}
           ahbSramList={ahbSramList}
           userBounds={userBounds}
           boundAnalyses={boundAnalyses}

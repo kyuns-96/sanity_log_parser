@@ -296,6 +296,8 @@ def _extract_upload_metrics(
                 "vt_hvt_pct": src.get("vt_hvt_pct"),
                 "vt_slvt_llp_pct": src.get("vt_slvt_llp_pct"),
                 "vt_lvt_llp_pct": src.get("vt_lvt_llp_pct"),
+                "vt_rvt_llp_pct": src.get("vt_rvt_llp_pct"),
+                "vt_hvt_llp_pct": src.get("vt_hvt_llp_pct"),
             },
             "drive": {
                 "drv_sub1x_pct": src.get("drv_sub1x_pct"),

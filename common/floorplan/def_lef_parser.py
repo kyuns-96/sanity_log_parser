@@ -1545,6 +1545,10 @@ _VT_CLASS_TO_CODE: dict[str, int] = {
     "rvt": 2,
     "hvt": 3,
     "slvt": 4,
+    "lvt_llp": 5,
+    "rvt_llp": 6,
+    "hvt_llp": 7,
+    "slvt_llp": 8,
 }
 
 _DRIVE_CLASS_TO_CODE: dict[str, int] = {
@@ -1754,10 +1758,7 @@ def _process_components_block(
     macros_out: list[MacroBox],
     density_out: list[float],
     mod_accs: dict[bytes, _FastModAcc],
-    vt_lvt_out: list[float] | None = None,
-    vt_rvt_out: list[float] | None = None,
-    vt_hvt_out: list[float] | None = None,
-    vt_slvt_out: list[float] | None = None,
+    vt_outs: tuple[list[float] | None, ...] | None = None,
     drv_sub1x_out: list[float] | None = None,
     drv_d1_d3_out: list[float] | None = None,
     drv_d4_plus_out: list[float] | None = None,
@@ -2020,14 +2021,10 @@ def _process_components_block(
                 gy = grid_m1
             t_idx = gy * grid_size + gx
             density_out[t_idx] += c_area
-            if c_vt == 1 and vt_lvt_out is not None:
-                vt_lvt_out[t_idx] += c_area
-            elif c_vt == 2 and vt_rvt_out is not None:
-                vt_rvt_out[t_idx] += c_area
-            elif c_vt == 3 and vt_hvt_out is not None:
-                vt_hvt_out[t_idx] += c_area
-            elif c_vt == 4 and vt_slvt_out is not None:
-                vt_slvt_out[t_idx] += c_area
+            if c_vt and vt_outs is not None:
+                vt_buf = vt_outs[c_vt]
+                if vt_buf is not None:
+                    vt_buf[t_idx] += c_area
             if c_drv == 1 and drv_sub1x_out is not None:
                 drv_sub1x_out[t_idx] += c_area
             elif c_drv == 2 and drv_d1_d3_out is not None:
@@ -2230,7 +2227,7 @@ def _fork_parse_range(
 ) -> tuple[
     list[MacroBox],
     list[float],
-    tuple[list[float], list[float], list[float], list[float]],
+    tuple[list[float], ...],
     tuple[list[float], list[float], list[float]],
     dict[bytes, _FastModAcc],
     _CellPackCollector | None,
@@ -2289,6 +2286,21 @@ def _fork_parse_range(
     vt_rvt_part = [0.0] * grid_len
     vt_hvt_part = [0.0] * grid_len
     vt_slvt_part = [0.0] * grid_len
+    vt_lvt_llp_part = [0.0] * grid_len
+    vt_rvt_llp_part = [0.0] * grid_len
+    vt_hvt_llp_part = [0.0] * grid_len
+    vt_slvt_llp_part = [0.0] * grid_len
+    vt_outs_part: tuple[list[float] | None, ...] = (
+        None,
+        vt_lvt_part,
+        vt_rvt_part,
+        vt_hvt_part,
+        vt_slvt_part,
+        vt_lvt_llp_part,
+        vt_rvt_llp_part,
+        vt_hvt_llp_part,
+        vt_slvt_llp_part,
+    )
     drv_sub1x_part = [0.0] * grid_len
     drv_d1_d3_part = [0.0] * grid_len
     drv_d4_plus_part = [0.0] * grid_len
@@ -2349,10 +2361,7 @@ def _fork_parse_range(
                 macros_out=macros_part,
                 density_out=density_part,
                 mod_accs=mod_accs_part,
-                vt_lvt_out=vt_lvt_part,
-                vt_rvt_out=vt_rvt_part,
-                vt_hvt_out=vt_hvt_part,
-                vt_slvt_out=vt_slvt_part,
+                vt_outs=vt_outs_part,
                 drv_sub1x_out=drv_sub1x_part,
                 drv_d1_d3_out=drv_d1_d3_part,
                 drv_d4_plus_out=drv_d4_plus_part,
@@ -2406,10 +2415,7 @@ def _fork_parse_range(
             macros_out=macros_part,
             density_out=density_part,
             mod_accs=mod_accs_part,
-            vt_lvt_out=vt_lvt_part,
-            vt_rvt_out=vt_rvt_part,
-            vt_hvt_out=vt_hvt_part,
-            vt_slvt_out=vt_slvt_part,
+            vt_outs=vt_outs_part,
             drv_sub1x_out=drv_sub1x_part,
             drv_d1_d3_out=drv_d1_d3_part,
             drv_d4_plus_out=drv_d4_plus_part,
@@ -2438,7 +2444,16 @@ def _fork_parse_range(
     return (
         macros_part,
         density_part,
-        (vt_lvt_part, vt_rvt_part, vt_hvt_part, vt_slvt_part),
+        (
+            vt_lvt_part,
+            vt_rvt_part,
+            vt_hvt_part,
+            vt_slvt_part,
+            vt_lvt_llp_part,
+            vt_rvt_llp_part,
+            vt_hvt_llp_part,
+            vt_slvt_llp_part,
+        ),
         (drv_sub1x_part, drv_d1_d3_part, drv_d4_plus_part),
         mod_accs_part,
         cp_collector,
@@ -3749,6 +3764,21 @@ def parse_def_with_packs(
     vt_rvt = [0.0] * grid_len
     vt_hvt = [0.0] * grid_len
     vt_slvt = [0.0] * grid_len
+    vt_lvt_llp = [0.0] * grid_len
+    vt_rvt_llp = [0.0] * grid_len
+    vt_hvt_llp = [0.0] * grid_len
+    vt_slvt_llp = [0.0] * grid_len
+    vt_outs_stream: tuple[list[float] | None, ...] = (
+        None,
+        vt_lvt,
+        vt_rvt,
+        vt_hvt,
+        vt_slvt,
+        vt_lvt_llp,
+        vt_rvt_llp,
+        vt_hvt_llp,
+        vt_slvt_llp,
+    )
     drv_sub1x = [0.0] * grid_len
     drv_d1_d3 = [0.0] * grid_len
     drv_d4_plus = [0.0] * grid_len
@@ -4009,10 +4039,7 @@ def parse_def_with_packs(
                                 macros_out=macros,
                                 density_out=density,
                                 mod_accs=mod_accs,
-                                vt_lvt_out=vt_lvt,
-                                vt_rvt_out=vt_rvt,
-                                vt_hvt_out=vt_hvt,
-                                vt_slvt_out=vt_slvt,
+                                vt_outs=vt_outs_stream,
                                 drv_sub1x_out=drv_sub1x,
                                 drv_d1_d3_out=drv_d1_d3,
                                 drv_d4_plus_out=drv_d4_plus,
@@ -4074,10 +4101,7 @@ def parse_def_with_packs(
                             macros_out=macros,
                             density_out=density,
                             mod_accs=mod_accs,
-                            vt_lvt_out=vt_lvt,
-                            vt_rvt_out=vt_rvt,
-                            vt_hvt_out=vt_hvt,
-                            vt_slvt_out=vt_slvt,
+                            vt_outs=vt_outs_stream,
                             drv_sub1x_out=drv_sub1x,
                             drv_d1_d3_out=drv_d1_d3,
                             drv_d4_plus_out=drv_d4_plus,
@@ -4305,7 +4329,16 @@ def parse_def_with_packs(
         ) in results:
             if len(macros) < 4000:
                 macros.extend(m_part[: 4000 - len(macros)])
-            vt_lvt_p, vt_rvt_p, vt_hvt_p, vt_slvt_p = vt_parts
+            (
+                vt_lvt_p,
+                vt_rvt_p,
+                vt_hvt_p,
+                vt_slvt_p,
+                vt_lvt_llp_p,
+                vt_rvt_llp_p,
+                vt_hvt_llp_p,
+                vt_slvt_llp_p,
+            ) = vt_parts
             drv_sub1x_p, drv_d1_d3_p, drv_d4_plus_p = drv_parts
             for idx in range(len(density)):
                 density[idx] += d_part[idx]
@@ -4313,6 +4346,10 @@ def parse_def_with_packs(
                 vt_rvt[idx] += vt_rvt_p[idx]
                 vt_hvt[idx] += vt_hvt_p[idx]
                 vt_slvt[idx] += vt_slvt_p[idx]
+                vt_lvt_llp[idx] += vt_lvt_llp_p[idx]
+                vt_rvt_llp[idx] += vt_rvt_llp_p[idx]
+                vt_hvt_llp[idx] += vt_hvt_llp_p[idx]
+                vt_slvt_llp[idx] += vt_slvt_llp_p[idx]
                 drv_sub1x[idx] += drv_sub1x_p[idx]
                 drv_d1_d3[idx] += drv_d1_d3_p[idx]
                 drv_d4_plus[idx] += drv_d4_plus_p[idx]
@@ -4361,12 +4398,28 @@ def parse_def_with_packs(
     total_vt_rvt_area = sum(vt_rvt)
     total_vt_hvt_area = sum(vt_hvt)
     total_vt_slvt_area = sum(vt_slvt)
-    total_vt_classified_area = total_vt_lvt_area + total_vt_rvt_area + total_vt_hvt_area + total_vt_slvt_area
+    total_vt_lvt_llp_area = sum(vt_lvt_llp)
+    total_vt_rvt_llp_area = sum(vt_rvt_llp)
+    total_vt_hvt_llp_area = sum(vt_hvt_llp)
+    total_vt_slvt_llp_area = sum(vt_slvt_llp)
+    total_vt_llp_area = total_vt_lvt_llp_area + total_vt_rvt_llp_area + total_vt_hvt_llp_area
+    total_vt_classified_area = (
+        total_vt_lvt_area
+        + total_vt_rvt_area
+        + total_vt_hvt_area
+        + total_vt_slvt_area
+        + total_vt_llp_area
+        + total_vt_slvt_llp_area
+    )
     vt_density_grids: dict[str, list[int]] = {}
     if std_cell_area > 0.0 and total_vt_classified_area >= std_cell_area * 0.05:
         lvt_grid = [0] * grid_len
         rvt_grid = [0] * grid_len
         hvt_grid = [0] * grid_len
+        has_llp = total_vt_llp_area > 0.0
+        lvt_llp_grid = [0] * grid_len if has_llp else None
+        rvt_llp_grid = [0] * grid_len if has_llp else None
+        hvt_llp_grid = [0] * grid_len if has_llp else None
         for idx in range(grid_len):
             # Strict std-cell-only area basis: macros, SRAMs, fillers, and empty die area are excluded.
             tile_std_area = density[idx]
@@ -4375,11 +4428,19 @@ def parse_def_with_packs(
                 lvt_grid[idx] = min(100, int(round(vt_lvt[idx] * inv_std)))
                 rvt_grid[idx] = min(100, int(round(vt_rvt[idx] * inv_std)))
                 hvt_grid[idx] = min(100, int(round(vt_hvt[idx] * inv_std)))
+                if has_llp and lvt_llp_grid is not None and rvt_llp_grid is not None and hvt_llp_grid is not None:
+                    lvt_llp_grid[idx] = min(100, int(round(vt_lvt_llp[idx] * inv_std)))
+                    rvt_llp_grid[idx] = min(100, int(round(vt_rvt_llp[idx] * inv_std)))
+                    hvt_llp_grid[idx] = min(100, int(round(vt_hvt_llp[idx] * inv_std)))
         vt_density_grids = {
             "lvt": lvt_grid,
             "rvt": rvt_grid,
             "hvt": hvt_grid,
         }
+        if has_llp and lvt_llp_grid is not None and rvt_llp_grid is not None and hvt_llp_grid is not None:
+            vt_density_grids["lvt_llp"] = lvt_llp_grid
+            vt_density_grids["rvt_llp"] = rvt_llp_grid
+            vt_density_grids["hvt_llp"] = hvt_llp_grid
 
     total_drv_sub1x_area = sum(drv_sub1x)
     total_drv_d1_d3_area = sum(drv_d1_d3)
@@ -4652,6 +4713,15 @@ def parse_def_with_packs(
                     "vt_lvt_area_pct": round((total_vt_lvt_area / std_cell_area) * 100.0, 1),
                     "vt_rvt_area_pct": round((total_vt_rvt_area / std_cell_area) * 100.0, 1),
                     "vt_hvt_area_pct": round((total_vt_hvt_area / std_cell_area) * 100.0, 1),
+                    **(
+                        {
+                            "vt_lvt_llp_area_pct": round((total_vt_lvt_llp_area / std_cell_area) * 100.0, 1),
+                            "vt_rvt_llp_area_pct": round((total_vt_rvt_llp_area / std_cell_area) * 100.0, 1),
+                            "vt_hvt_llp_area_pct": round((total_vt_hvt_llp_area / std_cell_area) * 100.0, 1),
+                        }
+                        if total_vt_llp_area > 0.0
+                        else {}
+                    ),
                 }
                 if vt_density_grids and total_vt_classified_area > 0.0 and std_cell_area > 0.0
                 else {}
