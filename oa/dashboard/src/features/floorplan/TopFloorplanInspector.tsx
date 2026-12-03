@@ -37,6 +37,7 @@ import {
   resizeSubblockEntry,
   utilSeverityColor,
   type ResolvedTopBusGeometry,
+  type SubblockMacroLayoutResult,
   type TopBusLink,
   type TopBusProtocol,
   type TopCatalogData,
@@ -51,6 +52,7 @@ interface TopFloorplanInspectorProps {
   plan: TopFloorplanPlan
   catalog: TopCatalogData | null
   bundlesByFpId: Record<string, TopSubblockBundle>
+  macroLayoutsByInst: Record<string, SubblockMacroLayoutResult>
   loadingBundleFpId: string
   resolvedBuses: ResolvedTopBusGeometry[]
   selectedInst: string
@@ -104,6 +106,7 @@ export function TopFloorplanInspector({
   plan,
   catalog,
   bundlesByFpId,
+  macroLayoutsByInst,
   loadingBundleFpId,
   resolvedBuses,
   selectedInst,
@@ -182,9 +185,14 @@ export function TopFloorplanInspector({
     [selectedSb, plan.target_util_pct],
   )
   const selectedBundle = selectedSb?.bound_fp_version_id ? bundlesByFpId[selectedSb.bound_fp_version_id] : undefined
+  const selectedMacroLayout = selectedSb ? macroLayoutsByInst[selectedSb.inst_name] : undefined
 
   const collisions = useMemo(() => evaluateTopPlanCollisions(plan), [plan])
   const summary = useMemo(() => computeTopPlanSummary(plan, resolvedBuses), [plan, resolvedBuses])
+  const macroOverflowBlocks = useMemo(
+    () => plan.subblocks.filter(sb => (macroLayoutsByInst[sb.inst_name]?.overflowCount || 0) > 0),
+    [plan.subblocks, macroLayoutsByInst],
+  )
 
   const updateSubblock = (instName: string, updater: (sb: TopSubblockEntry) => TopSubblockEntry) => {
     const prev = plan.subblocks.find(s => s.inst_name === instName)
@@ -209,18 +217,28 @@ export function TopFloorplanInspector({
   }
 
   const handleResizeNumeric = (sb: TopSubblockEntry, nextW: number, nextH: number) => {
-    if (!Number.isFinite(nextW) || !Number.isFinite(nextH) || nextW < 20 || nextH < 20) return
+    if (sb.kind !== 'subblock' || !Number.isFinite(nextW) || !Number.isFinite(nextH) || nextW < 20 || nextH < 20) return
     updateSubblock(sb.inst_name, cur => resizeSubblockEntry(cur, nextW, nextH))
   }
 
   const handleScaleNudge = (sb: TopSubblockEntry, areaFactor: number) => {
+    if (sb.kind !== 'subblock') return
     const dimScale = Math.sqrt(areaFactor)
     handleResizeNumeric(sb, Math.round(sb.width * dimScale * 10) / 10, Math.round(sb.height * dimScale * 10) / 10)
   }
 
   const handleAutoFitUtil = (sb: TopSubblockEntry, axis: 'both' | 'width' | 'height') => {
+    if (sb.kind !== 'subblock') return
     const target = sb.target_util_pct ?? plan.target_util_pct
-    const fitted = computeAutoFitSize(sb, target, axis)
+    const layout = macroLayoutsByInst[sb.inst_name]
+    const fitted = computeAutoFitSize(
+      sb,
+      target,
+      axis,
+      layout && layout.totalCount > 0
+        ? { minWidth: layout.minRequiredWidth, minHeight: layout.minRequiredHeight }
+        : undefined,
+    )
     if (!fitted) return
     handleResizeNumeric(sb, fitted.width, fitted.height)
   }
@@ -625,7 +643,8 @@ export function TopFloorplanInspector({
                 const isSel = sb.inst_name === selectedInst
                 const uCol = utilSeverityColor(u.severity)
                 const barPct = u.stdUtilPct !== null ? Math.min(100, Math.max(0, u.stdUtilPct)) : 0
-                const hasWarn = collisions.oobSet.has(sb.inst_name) || collisions.overlapSet.has(sb.inst_name)
+                const sbMacroOverflow = macroLayoutsByInst[sb.inst_name]?.overflowCount || 0
+                const hasWarn = collisions.oobSet.has(sb.inst_name) || collisions.overlapSet.has(sb.inst_name) || sbMacroOverflow > 0
                 return (
                   <button
                     key={sb.id}
@@ -639,8 +658,13 @@ export function TopFloorplanInspector({
                       <span className="fp-top-sb-dot" style={{ background: sb.color }} />
                       <strong className="fp-top-sb-name">{sb.inst_name}</strong>
                       <span className={`fp-top-mode-pill ${sb.mode === 'real_db' ? 'is-db' : 'is-bb'}`}>
-                        {sb.mode === 'real_db' ? '실제 DB' : sb.kind === 'ip' ? 'IP' : 'Black-box'}
+                        {sb.mode === 'real_db' ? '실제 DB' : sb.kind === 'ip' ? 'Hard IP' : sb.kind === 'macro' ? 'Macro' : 'Black-box'}
                       </span>
+                      {sbMacroOverflow > 0 && (
+                        <span className="fp-top-util-pill" style={{ background: '#dc2626' }}>
+                          매크로 초과 {sbMacroOverflow}
+                        </span>
+                      )}
                       {sb.kind === 'subblock' && (
                         <span className="fp-top-util-pill" style={{ background: uCol }}>
                           {u.severity === 'empty'
@@ -762,21 +786,51 @@ export function TopFloorplanInspector({
                       </div>
                     )}
                     {selectedBundle && (
-                      <div className="fp-top-db-meta-strip">
-                        <span>내부 매크로 <strong>{selectedBundle.macros.length}</strong></span>
-                        <span>경계 포트 <strong>{selectedBundle.pins.length}</strong></span>
-                        <span>원본 <strong>{Math.round(selectedSb.orig_db_width || 0)}×{Math.round(selectedSb.orig_db_height || 0)}µm</strong></span>
-                        {selectedSb.orig_db_width && selectedSb.orig_db_height &&
-                          (Math.abs(selectedSb.width - selectedSb.orig_db_width) > 0.5 || Math.abs(selectedSb.height - selectedSb.orig_db_height) > 0.5) && (
-                          <button
-                            type="button"
-                            className="fp-top-mini-btn"
-                            onClick={() => handleResizeNumeric(selectedSb, selectedSb.orig_db_width!, selectedSb.orig_db_height!)}
+                      <>
+                        <div className="fp-top-db-meta-strip">
+                          <span>내부 매크로 <strong>{selectedBundle.macros.length}</strong></span>
+                          <span>경계 포트 <strong>{selectedBundle.pins.length}</strong></span>
+                          <span>원본 <strong>{Math.round(selectedSb.orig_db_width || 0)}×{Math.round(selectedSb.orig_db_height || 0)}µm</strong></span>
+                          {selectedSb.orig_db_width && selectedSb.orig_db_height &&
+                            (Math.abs(selectedSb.width - selectedSb.orig_db_width) > 0.5 || Math.abs(selectedSb.height - selectedSb.orig_db_height) > 0.5) && (
+                            <button
+                              type="button"
+                              className="fp-top-mini-btn"
+                              onClick={() => handleResizeNumeric(selectedSb, selectedSb.orig_db_width!, selectedSb.orig_db_height!)}
+                            >
+                              원본 1:1 복원
+                            </button>
+                          )}
+                        </div>
+                        {selectedMacroLayout && selectedMacroLayout.totalCount > 0 && (
+                          <div
+                            className={`fp-top-macro-status${
+                              selectedMacroLayout.overflowCount > 0
+                                ? ' is-overflow'
+                                : selectedMacroLayout.relocatedCount > 0
+                                  ? ' is-relocated'
+                                  : ''
+                            }`}
+                            data-testid="top-macro-layout-status"
                           >
-                            원본 1:1 복원
-                          </button>
+                            {selectedMacroLayout.overflowCount > 0 ? (
+                              <>
+                                <AlertTriangle size={12} aria-hidden="true" />
+                                <span>
+                                  내부 매크로 <strong>{selectedMacroLayout.overflowCount}/{selectedMacroLayout.totalCount}개</strong> 배치 불가
+                                  {' '}(크기·방향 고정 · 단일 최대 {Math.ceil(selectedMacroLayout.minRequiredWidth)}×{Math.ceil(selectedMacroLayout.minRequiredHeight)}µm)
+                                </span>
+                              </>
+                            ) : selectedMacroLayout.relocatedCount > 0 ? (
+                              <span>
+                                내부 매크로 {selectedMacroLayout.totalCount}개 크기·방향 고정 자동 배치 ({selectedMacroLayout.relocatedCount}개 위치 조정됨)
+                              </span>
+                            ) : (
+                              <span>내부 매크로 {selectedMacroLayout.totalCount}개 크기·방향 고정 유지</span>
+                            )}
+                          </div>
                         )}
-                      </div>
+                      </>
                     )}
                   </div>
                 ) : (
@@ -964,28 +1018,33 @@ export function TopFloorplanInspector({
                       />
                     </label>
                     <label>
-                      <span>Width (µm)</span>
+                      <span>Width (µm){selectedSb.kind !== 'subblock' ? ' · 고정' : ''}</span>
                       <input
                         type="number"
                         min={20}
                         step={10}
                         value={Math.round(selectedSb.width * 10) / 10}
-                        disabled={selectedSb.locked}
+                        disabled={selectedSb.locked || selectedSb.kind !== 'subblock'}
                         onChange={e => handleResizeNumeric(selectedSb, Number(e.target.value) || selectedSb.width, selectedSb.height)}
                       />
                     </label>
                     <label>
-                      <span>Height (µm)</span>
+                      <span>Height (µm){selectedSb.kind !== 'subblock' ? ' · 고정' : ''}</span>
                       <input
                         type="number"
                         min={20}
                         step={10}
                         value={Math.round(selectedSb.height * 10) / 10}
-                        disabled={selectedSb.locked}
+                        disabled={selectedSb.locked || selectedSb.kind !== 'subblock'}
                         onChange={e => handleResizeNumeric(selectedSb, selectedSb.width, Number(e.target.value) || selectedSb.height)}
                       />
                     </label>
                   </div>
+                  {selectedSb.kind !== 'subblock' && (
+                    <div className="fp-top-fixed-size-note" data-testid="top-fixed-size-note">
+                      Hard IP · Macro는 물리 크기가 고정되어 이동·회전만 가능합니다.
+                    </div>
+                  )}
 
                   <div className="fp-top-grid-2" style={{ marginTop: 6 }}>
                     <label>
@@ -1411,11 +1470,13 @@ export function TopFloorplanInspector({
               </div>
             </div>
 
-            {/* Collision & OOB Diagnostics */}
-            {(collisions.overlaps.length > 0 || collisions.outOfBounds.length > 0) && (
+            {/* Collision, OOB & Fixed-Macro Overflow Diagnostics */}
+            {(collisions.overlaps.length > 0 || collisions.outOfBounds.length > 0 || macroOverflowBlocks.length > 0) && (
               <div className="fp-top-card is-danger-card">
                 <div className="fp-top-card-head">
-                  <strong><AlertTriangle size={13} /> 배치 충돌 · Die 이탈 ({collisions.overlaps.length + collisions.outOfBounds.length})</strong>
+                  <strong>
+                    <AlertTriangle size={13} /> 배치 충돌 · Die 이탈 · 매크로 초과 ({collisions.overlaps.length + collisions.outOfBounds.length + macroOverflowBlocks.length})
+                  </strong>
                 </div>
                 <ul className="fp-top-diag-list">
                   {collisions.outOfBounds.map(inst => (
@@ -1432,6 +1493,22 @@ export function TopFloorplanInspector({
                       </button>
                     </li>
                   ))}
+                  {macroOverflowBlocks.map(sb => {
+                    const lay = macroLayoutsByInst[sb.inst_name]
+                    return (
+                      <li key={`mac-ov-${sb.inst_name}`}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectInst(sb.inst_name)
+                            onInspectorTabChange('subblocks')
+                          }}
+                        >
+                          내부 매크로 배치 불가: <strong>{sb.inst_name}</strong> ({lay.overflowCount}/{lay.totalCount}개)
+                        </button>
+                      </li>
+                    )
+                  })}
                 </ul>
               </div>
             )}
