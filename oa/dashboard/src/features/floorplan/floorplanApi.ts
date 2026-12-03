@@ -118,6 +118,7 @@ export interface FloorplanScene {
   density_grid_size: number
   density_grid: number[]
   vt_density_grids?: Partial<Record<'lvt' | 'rvt' | 'hvt', number[]>>
+  drive_density_grids?: Partial<Record<'sub1x' | 'd1_d3' | 'd4_plus', number[]>>
   module_regions: ModuleRegionSummary[]
   bist_summary: BistGroupSummary[]
   stats: Record<string, number>
@@ -1668,6 +1669,48 @@ function buildDemoVtDensityGrids(
   return { lvt, rvt, hvt }
 }
 
+function buildDemoDriveDensityGrids(
+  gridSize: number,
+  densityBoost: number,
+  isTop: boolean,
+): Record<'sub1x' | 'd1_d3' | 'd4_plus', number[]> {
+  const n = gridSize * gridSize
+  const sub1x = new Array<number>(n)
+  const d1_d3 = new Array<number>(n)
+  const d4_plus = new Array<number>(n)
+  const stageShift = Math.max(-4, Math.min(8, Math.round(densityBoost * 0.35)))
+  for (let i = 0; i < n; i++) {
+    const gx = i % gridSize
+    const gy = Math.floor(i / gridSize)
+    const nx = (gx + 0.5) / gridSize
+    const ny = (gy + 0.5) / gridSize
+    // Realistic std-cell-only Drive Strength distribution (Sub-1x <D1 / D1~D3 / D4+ >=D4):
+    // - High-drive (D4+) hotspot around ALU critical datapath & clock-spine corridor (26..56% D4+)
+    // - Secondary warm D4+ pocket along L1/interface bus drivers (16..28% D4+)
+    // - Sub-1x (<D1) low-power pocket in non-critical control & lower/outer regions (16..38% Sub-1x)
+    const aluDist = Math.hypot((nx - 0.54) / 0.20, (ny - 0.55) / 0.19)
+    const aluHot = Math.exp(-aluDist * aluDist)
+    const busDist = Math.hypot((nx - 0.30) / 0.18, (ny - 0.62) / 0.22)
+    const busWarm = Math.exp(-busDist * busDist)
+    const sub1xDist = Math.hypot((nx - 0.80) / 0.30, (ny - 0.22) / 0.28)
+    const sub1xPocket = Math.exp(-sub1xDist * sub1xDist)
+    const warpDist = Math.hypot((nx - 0.25) / 0.24, (ny - 0.25) / 0.22)
+    const warpLow = Math.exp(-warpDist * warpDist)
+    const rawD4 = isTop
+      ? 6 + 34 * aluHot + 14 * busWarm + stageShift
+      : 5 + 45 * aluHot + 15 * busWarm + stageShift
+    const d4Val = Math.max(2, Math.min(62, Math.round(rawD4)))
+    const rem = 100 - d4Val
+    const rawSub1x = 6 + 26 * sub1xPocket + 14 * warpLow - 8 * aluHot
+    const sub1xVal = Math.max(2, Math.min(rem - 12, Math.round(rawSub1x)))
+    const d1d3Val = Math.max(0, rem - sub1xVal)
+    sub1x[i] = sub1xVal
+    d1_d3[i] = d1d3Val
+    d4_plus[i] = d4Val
+  }
+  return { sub1x, d1_d3, d4_plus }
+}
+
 function buildDemoScene(
   isTop: boolean,
   blockName: string,
@@ -1715,6 +1758,7 @@ function buildDemoScene(
       density_grid_size: 16,
       density_grid: Array.from({ length: 256 }, (_, i) => Math.max(8, Math.min(95, ((i * 17) % 45) + 15 + prof.densityBoost))),
       vt_density_grids: buildDemoVtDensityGrids(16, prof.lvtDelta, true),
+      drive_density_grids: buildDemoDriveDensityGrids(16, prof.densityBoost, true),
       module_regions: [],
       bist_summary: [],
       stats: { die_width_um: 2400, die_height_um: 1800, macro_count: 6, sram_count: 0, bist_group_count: 0, pin_count: 4, std_cell_count: Math.round(48000 * prof.cellScale) },
@@ -1772,6 +1816,7 @@ function buildDemoScene(
       return Math.max(8, Math.min(96, base + prof.densityBoost))
     }),
     vt_density_grids: buildDemoVtDensityGrids(16, prof.lvtDelta, false),
+    drive_density_grids: buildDemoDriveDensityGrids(16, prof.densityBoost, false),
     module_regions: [
       { hier_path: 'u_alu_cluster', cell_count: Math.round(118400 * scale), area_um2: Math.round(164200 * scale), cx: 610, cy: 500, p10_x: 450, p10_y: 310, p90_x: 790, p90_y: 710, bins: [] },
       { hier_path: 'u_tex', cell_count: Math.round(64300 * scale), area_um2: Math.round(89200 * scale), cx: 830, cy: 510, p10_x: 720, p10_y: 340, p90_x: 930, p90_y: 730, bins: [] },
@@ -1967,6 +2012,18 @@ function normalizeScene(raw: FloorplanScene | null | undefined): FloorplanScene 
       if (!src || typeof src !== 'object') return undefined
       const out: Partial<Record<'lvt' | 'rvt' | 'hvt', number[]>> = {}
       for (const k of ['lvt', 'rvt', 'hvt'] as const) {
+        const arr = (src as Record<string, unknown>)[k]
+        if (Array.isArray(arr) && arr.length > 0) {
+          out[k] = arr.map(v => Math.max(0, Math.min(100, toNum(v))))
+        }
+      }
+      return Object.keys(out).length > 0 ? out : undefined
+    })(),
+    drive_density_grids: (() => {
+      const src = raw.drive_density_grids
+      if (!src || typeof src !== 'object') return undefined
+      const out: Partial<Record<'sub1x' | 'd1_d3' | 'd4_plus', number[]>> = {}
+      for (const k of ['sub1x', 'd1_d3', 'd4_plus'] as const) {
         const arr = (src as Record<string, unknown>)[k]
         if (Array.isArray(arr) && arr.length > 0) {
           out[k] = arr.map(v => Math.max(0, Math.min(100, toNum(v))))

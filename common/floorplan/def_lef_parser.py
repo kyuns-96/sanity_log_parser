@@ -60,6 +60,7 @@ from .classifier import (
     FloorplanMacroClassifier,
     MacroClassification,
     infer_cell_kind_from_master,
+    infer_drive_class_from_master,
     infer_vt_class_from_master,
     sanitize_macro_attributes,
 )
@@ -1475,6 +1476,12 @@ _VT_CLASS_TO_CODE: dict[str, int] = {
     "slvt": 4,
 }
 
+_DRIVE_CLASS_TO_CODE: dict[str, int] = {
+    "sub1x": 1,
+    "d1_d3": 2,
+    "d4_plus": 3,
+}
+
 
 def _resolve_vt_code(cres: CellClassification, master: str) -> int:
     vt = cres.vt_class if cres.vt_class is not None else infer_vt_class_from_master(master)
@@ -1488,9 +1495,16 @@ def _resolve_cell_kind_code(cres: CellClassification, master: str, lef_info: dic
     return CELL_KIND_TO_CODE.get(ck, CELL_KIND_STD)
 
 
+def _resolve_drive_code(cres: CellClassification, master: str) -> int:
+    drv = cres.drive_class if cres.drive_class is not None else infer_drive_class_from_master(master)
+    if not drv:
+        return 0
+    return _DRIVE_CLASS_TO_CODE.get(drv, 0)
+
+
 def _build_mbist_master_index(
     lef_macros: dict[str, dict[str, Any]],
-    master_seed: dict[bytes, tuple[float, float, float, int, int, int] | MacroClassification | Literal[False]],
+    master_seed: dict[bytes, tuple[float, float, float, int, int, int, int] | MacroClassification | Literal[False]],
 ) -> _MbistMasterIndex:
     """Build universal combinational/sequential output pin sets and enrich std-cell `master_seed` entries."""
     profiles_list: list[frozenset[bytes]] = [_DEFAULT_OUT_PINS_B]
@@ -1570,7 +1584,7 @@ def _build_mbist_master_index(
         clean_master_codes[master] = mcode
         seed_val = master_seed.get(mb)
         if isinstance(seed_val, tuple):
-            master_seed[mb] = (seed_val[0], seed_val[1], seed_val[2], mcode, seed_val[4], seed_val[5])
+            master_seed[mb] = (seed_val[0], seed_val[1], seed_val[2], mcode, seed_val[4], seed_val[5], seed_val[6])
 
     return _MbistMasterIndex(
         profiles=tuple(profiles_list),
@@ -1589,9 +1603,9 @@ def _build_master_seed(
     default_classifier: DefaultMacroClassifier,
     cell_classifier: FloorplanCellClassifier | None,
     default_cell_classifier: DefaultCellClassifier,
-) -> dict[bytes, tuple[float, float, float, int, int, int] | MacroClassification | Literal[False]]:
-    """Pre-classify all LEF masters once into (w_um, h_um, area_um2, mbist_code, vt_code, kind_code), MacroClassification, or False (ignored)."""
-    seed: dict[bytes, tuple[float, float, float, int, int, int] | MacroClassification | Literal[False]] = {}
+) -> dict[bytes, tuple[float, float, float, int, int, int, int] | MacroClassification | Literal[False]]:
+    """Pre-classify all LEF masters once into (w_um, h_um, area_um2, mbist_code, vt_code, kind_code, drv_code), MacroClassification, or False (ignored)."""
+    seed: dict[bytes, tuple[float, float, float, int, int, int, int] | MacroClassification | Literal[False]] = {}
     for master, info in lef_macros.items():
         mb = master.encode("utf-8")
         res = _classify_master_with_fallback(
@@ -1629,14 +1643,22 @@ def _build_master_seed(
             else:
                 cw = float(cres.width_um or w)
                 ch = float(cres.height_um or h)
-                seed[mb] = (cw, ch, cw * ch, 0, _resolve_vt_code(cres, master), _resolve_cell_kind_code(cres, master, info))
+                seed[mb] = (
+                    cw,
+                    ch,
+                    cw * ch,
+                    0,
+                    _resolve_vt_code(cres, master),
+                    _resolve_cell_kind_code(cres, master, info),
+                    _resolve_drive_code(cres, master),
+                )
     return seed
 
 
 def _process_components_block(
     block: bytes,
     *,
-    master_cache: dict[bytes, tuple[float, float, float, int, int, int] | MacroClassification | Literal[False]],
+    master_cache: dict[bytes, tuple[float, float, float, int, int, int, int] | MacroClassification | Literal[False]],
     lef_macros: dict[str, dict[str, Any]],
     classifier: FloorplanMacroClassifier | None,
     default_classifier: DefaultMacroClassifier,
@@ -1665,6 +1687,9 @@ def _process_components_block(
     vt_rvt_out: list[float] | None = None,
     vt_hvt_out: list[float] | None = None,
     vt_slvt_out: list[float] | None = None,
+    drv_sub1x_out: list[float] | None = None,
+    drv_d1_d3_out: list[float] | None = None,
+    drv_d4_plus_out: list[float] | None = None,
     cell_pack_collector: _CellPackCollector | None = None,
     cell_name_collector: _CellNameCollector | None = None,
     inv_span_x_name: float = 0.0,
@@ -1791,6 +1816,7 @@ def _process_components_block(
                         mcode,
                         _resolve_vt_code(cres, clean_master_str),
                         _resolve_cell_kind_code(cres, clean_master_str, lef_info),
+                        _resolve_drive_code(cres, clean_master_str),
                     )
             master_cache[master_b] = info
 
@@ -1846,7 +1872,7 @@ def _process_components_block(
             if info is False:
                 ignored_count += 1
                 continue
-            c_w_um, c_h_um, c_area, c_mcode, c_vt, c_kind = info  # type: ignore[misc]
+            c_w_um, c_h_um, c_area, c_mcode, c_vt, c_kind, c_drv = info  # type: ignore[misc]
             if c_mcode and collect_mbist_state:
                 if clean_inst_cached is None:
                     clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
@@ -1931,6 +1957,12 @@ def _process_components_block(
                 vt_hvt_out[t_idx] += c_area
             elif c_vt == 4 and vt_slvt_out is not None:
                 vt_slvt_out[t_idx] += c_area
+            if c_drv == 1 and drv_sub1x_out is not None:
+                drv_sub1x_out[t_idx] += c_area
+            elif c_drv == 2 and drv_d1_d3_out is not None:
+                drv_d1_d3_out[t_idx] += c_area
+            elif c_drv == 3 and drv_d4_plus_out is not None:
+                drv_d4_plus_out[t_idx] += c_area
 
             s1 = raw_inst_b.find(sep_b)
             if cell_pack_collector is not None:
@@ -2128,6 +2160,7 @@ def _fork_parse_range(
     list[MacroBox],
     list[float],
     tuple[list[float], list[float], list[float], list[float]],
+    tuple[list[float], list[float], list[float]],
     dict[bytes, _FastModAcc],
     _CellPackCollector | None,
     _CellNameCollector | None,
@@ -2185,6 +2218,9 @@ def _fork_parse_range(
     vt_rvt_part = [0.0] * grid_len
     vt_hvt_part = [0.0] * grid_len
     vt_slvt_part = [0.0] * grid_len
+    drv_sub1x_part = [0.0] * grid_len
+    drv_d1_d3_part = [0.0] * grid_len
+    drv_d4_plus_part = [0.0] * grid_len
     mod_accs_part: dict[bytes, _FastModAcc] = {}
     cp_collector = _CellPackCollector() if include_cell_pack else None
     cn_collector = _CellNameCollector() if include_cell_name_pack else None
@@ -2246,6 +2282,9 @@ def _fork_parse_range(
                 vt_rvt_out=vt_rvt_part,
                 vt_hvt_out=vt_hvt_part,
                 vt_slvt_out=vt_slvt_part,
+                drv_sub1x_out=drv_sub1x_part,
+                drv_d1_d3_out=drv_d1_d3_part,
+                drv_d4_plus_out=drv_d4_plus_part,
                 cell_pack_collector=cp_collector,
                 cell_name_collector=cn_collector,
                 inv_span_x_name=inv_span_x_name,
@@ -2300,6 +2339,9 @@ def _fork_parse_range(
             vt_rvt_out=vt_rvt_part,
             vt_hvt_out=vt_hvt_part,
             vt_slvt_out=vt_slvt_part,
+            drv_sub1x_out=drv_sub1x_part,
+            drv_d1_d3_out=drv_d1_d3_part,
+            drv_d4_plus_out=drv_d4_plus_part,
             cell_pack_collector=cp_collector,
             cell_name_collector=cn_collector,
             inv_span_x_name=inv_span_x_name,
@@ -2326,6 +2368,7 @@ def _fork_parse_range(
         macros_part,
         density_part,
         (vt_lvt_part, vt_rvt_part, vt_hvt_part, vt_slvt_part),
+        (drv_sub1x_part, drv_d1_d3_part, drv_d4_plus_part),
         mod_accs_part,
         cp_collector,
         cn_collector,
@@ -3203,7 +3246,7 @@ def _extract_tessent_bist_from_def(
     def_path: Path,
     *,
     lef_macros: dict[str, dict[str, Any]],
-    master_seed: dict[bytes, tuple[float, float, float, int, int, int] | MacroClassification | Literal[False]],
+    master_seed: dict[bytes, tuple[float, float, float, int, int, int, int] | MacroClassification | Literal[False]],
     macros: list[MacroBox],
     controller_cells: dict[bytes, tuple[str, str]],
     comp_ranges: list[tuple[int, int]],
@@ -3635,6 +3678,9 @@ def parse_def_with_packs(
     vt_rvt = [0.0] * grid_len
     vt_hvt = [0.0] * grid_len
     vt_slvt = [0.0] * grid_len
+    drv_sub1x = [0.0] * grid_len
+    drv_d1_d3 = [0.0] * grid_len
+    drv_d4_plus = [0.0] * grid_len
     mod_accs: dict[bytes, _FastModAcc] = {}
     stream_cp_collector: _CellPackCollector | None = _CellPackCollector() if include_cell_pack else None
     fork_cp_collectors: list[_CellPackCollector] = []
@@ -3896,6 +3942,9 @@ def parse_def_with_packs(
                                 vt_rvt_out=vt_rvt,
                                 vt_hvt_out=vt_hvt,
                                 vt_slvt_out=vt_slvt,
+                                drv_sub1x_out=drv_sub1x,
+                                drv_d1_d3_out=drv_d1_d3,
+                                drv_d4_plus_out=drv_d4_plus,
                                 cell_pack_collector=stream_cp_collector,
                                 cell_name_collector=stream_cn_collector,
                                 inv_span_x_name=inv_nx,
@@ -3958,6 +4007,9 @@ def parse_def_with_packs(
                             vt_rvt_out=vt_rvt,
                             vt_hvt_out=vt_hvt,
                             vt_slvt_out=vt_slvt,
+                            drv_sub1x_out=drv_sub1x,
+                            drv_d1_d3_out=drv_d1_d3,
+                            drv_d4_plus_out=drv_d4_plus,
                             cell_pack_collector=stream_cp_collector,
                             cell_name_collector=stream_cn_collector,
                             inv_span_x_name=inv_nx,
@@ -4166,6 +4218,7 @@ def parse_def_with_packs(
             m_part,
             d_part,
             vt_parts,
+            drv_parts,
             mod_part,
             cp_part,
             cn_part,
@@ -4182,12 +4235,16 @@ def parse_def_with_packs(
             if len(macros) < 4000:
                 macros.extend(m_part[: 4000 - len(macros)])
             vt_lvt_p, vt_rvt_p, vt_hvt_p, vt_slvt_p = vt_parts
+            drv_sub1x_p, drv_d1_d3_p, drv_d4_plus_p = drv_parts
             for idx in range(len(density)):
                 density[idx] += d_part[idx]
                 vt_lvt[idx] += vt_lvt_p[idx]
                 vt_rvt[idx] += vt_rvt_p[idx]
                 vt_hvt[idx] += vt_hvt_p[idx]
                 vt_slvt[idx] += vt_slvt_p[idx]
+                drv_sub1x[idx] += drv_sub1x_p[idx]
+                drv_d1_d3[idx] += drv_d1_d3_p[idx]
+                drv_d4_plus[idx] += drv_d4_plus_p[idx]
             for pk, pacc in mod_part.items():
                 existing_acc = mod_accs.get(pk)
                 if existing_acc is not None:
@@ -4251,6 +4308,29 @@ def parse_def_with_packs(
             "lvt": lvt_grid,
             "rvt": rvt_grid,
             "hvt": hvt_grid,
+        }
+
+    total_drv_sub1x_area = sum(drv_sub1x)
+    total_drv_d1_d3_area = sum(drv_d1_d3)
+    total_drv_d4_plus_area = sum(drv_d4_plus)
+    total_drv_classified_area = total_drv_sub1x_area + total_drv_d1_d3_area + total_drv_d4_plus_area
+    drive_density_grids: dict[str, list[int]] = {}
+    if std_cell_area > 0.0 and total_drv_classified_area >= std_cell_area * 0.05:
+        sub1x_grid = [0] * grid_len
+        d1_d3_grid = [0] * grid_len
+        d4_plus_grid = [0] * grid_len
+        for idx in range(grid_len):
+            # Strict std-cell-only area basis: macros, SRAMs, fillers, and empty die area are excluded.
+            tile_std_area = density[idx]
+            if tile_std_area > 0.0:
+                inv_std = 100.0 / tile_std_area
+                sub1x_grid[idx] = min(100, int(round(drv_sub1x[idx] * inv_std)))
+                d1_d3_grid[idx] = min(100, int(round(drv_d1_d3[idx] * inv_std)))
+                d4_plus_grid[idx] = min(100, int(round(drv_d4_plus[idx] * inv_std)))
+        drive_density_grids = {
+            "sub1x": sub1x_grid,
+            "d1_d3": d1_d3_grid,
+            "d4_plus": d4_plus_grid,
         }
 
     preserved_ctrl_paths: set[str] = set(bist_ctrl_set_s)
@@ -4451,6 +4531,7 @@ def parse_def_with_packs(
         density_grid_size=grid_size,
         density_grid=density_pct,
         vt_density_grids=vt_density_grids,
+        drive_density_grids=drive_density_grids,
         module_regions=module_regions,
         bist_summary=bist_summary,
         stats={
@@ -4481,6 +4562,17 @@ def parse_def_with_packs(
                     "vt_hvt_area_pct": round((total_vt_hvt_area / std_cell_area) * 100.0, 1),
                 }
                 if vt_density_grids and total_vt_classified_area > 0.0 and std_cell_area > 0.0
+                else {}
+            ),
+            **(
+                {
+                    "drive_area_basis": "std_cell_only",
+                    "drive_classified_pct": round(min(100.0, (total_drv_classified_area / std_cell_area) * 100.0), 1),
+                    "drive_sub1x_area_pct": round((total_drv_sub1x_area / std_cell_area) * 100.0, 1),
+                    "drive_d1_d3_area_pct": round((total_drv_d1_d3_area / std_cell_area) * 100.0, 1),
+                    "drive_d4_plus_area_pct": round((total_drv_d4_plus_area / std_cell_area) * 100.0, 1),
+                }
+                if drive_density_grids and total_drv_classified_area > 0.0 and std_cell_area > 0.0
                 else {}
             ),
         },

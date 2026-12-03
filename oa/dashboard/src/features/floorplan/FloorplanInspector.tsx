@@ -39,7 +39,7 @@ import type {
   CellNameSearchResult,
   ResolvedCellNameEntry,
 } from './cellNamePack'
-import { DENSITY_MAP_META, hasVtHeatmapData, type DensityMapMode } from './densityMap'
+import { DENSITY_MAP_META, hasDriveHeatmapData, hasVtHeatmapData, type DensityMapMode } from './densityMap'
 import {
   CTS_DEPTH_PALETTE,
   CTS_SINK_FLAG_OUT_OF_BOUND,
@@ -692,7 +692,13 @@ export function FloorplanInspector({
   const vthBarTotal = lvt + rvt + hvt
   const vthBarScale = vthBarTotal > 100 ? 100 / vthBarTotal : 1
   const canShowVtHeatmap = useMemo(() => hasVtHeatmapData(scene, metrics), [scene, metrics])
+  const canShowDriveHeatmap = useMemo(() => hasDriveHeatmapData(scene, metrics), [scene, metrics])
   const drv = activeMetricSlice.slice?.drive || {}
+  const drvSub1x = num(drv.drv_sub1x_pct)
+  const drvD1d3 = num(drv.drv_d1_d3_pct)
+  const drvD4Plus = num(drv.drv_d4_plus_pct)
+  const drvBarTotal = drvSub1x + drvD1d3 + drvD4Plus
+  const drvBarScale = drvBarTotal > 100 ? 100 / drvBarTotal : 1
   const drvBins = Object.entries(drv.bins || {})
 
   return (
@@ -1751,20 +1757,62 @@ export function FloorplanInspector({
               </section>
 
               <section className="fp-card">
-                <h4>Drive Strength 분포</h4>
-                <div className="fp-metric-grid cols-3">
-                  <div><span>sub-1x (&lt;D1)</span><strong>{fmtMetric(drv.drv_sub1x_pct, '%')}</strong></div>
-                  <div><span>D1 – D3</span><strong>{fmtMetric(drv.drv_d1_d3_pct, '%')}</strong></div>
-                  <div><span>D4+ 고구동</span><strong>{fmtMetric(drv.drv_d4_plus_pct, '%')}</strong></div>
+                <div className="fp-card-head">
+                  <div>
+                    <h4>Drive Strength 분포</h4>
+                    <small className="fp-card-sub">Std-cell 전용 면적 기준</small>
+                  </div>
+                  <strong>D4+ {fmtMetric(drv.drv_d4_plus_pct, '%')}</strong>
                 </div>
+                {drvBarTotal > 0 && (
+                  <div className="fp-vth-bar" aria-label="Drive Strength 비율 바">
+                    {drvSub1x > 0 && <span style={{ width: `${drvSub1x * drvBarScale}%`, background: '#10b981' }} title={`Sub-1x (<D1) ${drvSub1x}%`} />}
+                    {drvD1d3 > 0 && <span style={{ width: `${drvD1d3 * drvBarScale}%`, background: '#2563eb' }} title={`D1~D3 ${drvD1d3}%`} />}
+                    {drvD4Plus > 0 && <span style={{ width: `${drvD4Plus * drvBarScale}%`, background: '#f97316' }} title={`D4+ (≥D4) ${drvD4Plus}%`} />}
+                  </div>
+                )}
+                <div className="fp-vth-legend">
+                  <span><i style={{ background: '#10b981' }} />Sub-1x {fmtMetric(drv.drv_sub1x_pct, '%')}</span>
+                  <span><i style={{ background: '#2563eb' }} />D1~D3 {fmtMetric(drv.drv_d1_d3_pct, '%')}</span>
+                  <span><i style={{ background: '#f97316' }} />D4+ {fmtMetric(drv.drv_d4_plus_pct, '%')}</span>
+                </div>
+                {onToggleDensityMap && (
+                  <div className="fp-vth-heatmap-row" role="group" aria-label="Drive Strength Std-cell 히트맵">
+                    <span className="fp-vth-heatmap-lbl">Std-cell 히트맵</span>
+                    <button
+                      type="button"
+                      className={`fp-vth-hm-btn${activeDensityMap === 'drive_strength' ? ' is-active' : ''}`}
+                      aria-pressed={activeDensityMap === 'drive_strength'}
+                      disabled={!canShowDriveHeatmap}
+                      title={
+                        canShowDriveHeatmap
+                          ? `Drive Strength 통합 히트맵 (Sub-1x · D1~D3 · D4+ 고구동 강조 · Std-cell 면적 기준) ${activeDensityMap === 'drive_strength' ? '끄기' : '보기'}`
+                          : 'DEF Drive 그리드 또는 Area CSV Drive 데이터가 필요합니다'
+                      }
+                      onClick={() => onToggleDensityMap('drive_strength')}
+                    >
+                      <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META.drive_strength.gradientCss }} aria-hidden="true" />
+                      {activeDensityMap === 'drive_strength' ? 'Drive 히트맵 켜짐' : 'Drive 히트맵 보기'}
+                    </button>
+                  </div>
+                )}
                 {drvBins.length > 0 && (
                   <div className="fp-drive-bars">
                     {drvBins.map(([bin, pct]) => {
                       const val = num(pct)
+                      const binKey = bin.toUpperCase()
+                      const barColor =
+                        binKey === 'D0P5' || binKey === 'D0P7'
+                          ? '#10b981'
+                          : binKey === 'D1' || binKey === 'D2' || binKey === 'D3'
+                            ? '#2563eb'
+                            : binKey === 'OTHER'
+                              ? 'var(--text-muted)'
+                              : '#f97316'
                       return (
                         <div key={bin} className="fp-drive-row">
                           <code>{bin}</code>
-                          <div className="fp-drive-track"><span style={{ width: `${Math.min(100, val * 2)}%` }} /></div>
+                          <div className="fp-drive-track"><span style={{ width: `${Math.min(100, val * 2)}%`, background: barColor }} /></div>
                           <span>{fmtMetric(pct, '%')}</span>
                         </div>
                       )

@@ -12,10 +12,12 @@ import type { FloorplanMetricsData, FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 
 export type VtDensityKey = 'lvt' | 'rvt' | 'hvt'
-export type DensityMapMode = 'off' | 'cell_fc' | 'vt_ratio' | 'routing_density'
+export type DriveBucketKey = 'sub1x' | 'd1_d3' | 'd4_plus'
+export type DriveFocusBucket = 'all' | DriveBucketKey
+export type DensityMapMode = 'off' | 'cell_fc' | 'vt_ratio' | 'drive_strength' | 'routing_density'
 
 export function normalizeDensityMapMode(raw: unknown): DensityMapMode {
-  if (raw === 'cell_fc' || raw === 'routing_density' || raw === 'vt_ratio') {
+  if (raw === 'cell_fc' || raw === 'routing_density' || raw === 'vt_ratio' || raw === 'drive_strength') {
     return raw
   }
   if (raw === 'vt_lvt' || raw === 'vt_rvt' || raw === 'vt_hvt') {
@@ -26,6 +28,24 @@ export function normalizeDensityMapMode(raw: unknown): DensityMapMode {
 
 export function isVtDensityMapMode(mode: DensityMapMode): mode is 'vt_ratio' {
   return mode === 'vt_ratio'
+}
+
+export function isDriveDensityMapMode(mode: DensityMapMode): mode is 'drive_strength' {
+  return mode === 'drive_strength'
+}
+
+export interface DriveFocusMeta {
+  bucket: DriveFocusBucket
+  label: string
+  shortLabel: string
+  filterLabel: string
+  ticks: string[]
+  gradientCss: string
+  stops: [number, number, number, number][]
+  thresholds: readonly number[]
+  defaultHotspotPct: number
+  hotspotPrefix: string
+  peakLabel: string
 }
 
 export interface DensityMapMeta {
@@ -78,6 +98,110 @@ const VT_UNIFIED_LEGEND_STOPS: [number, number, number, number][] = [
   [1.0, 185, 28, 28],   // LVT deep crimson
 ]
 
+/** Cool Sub-1x (emerald) -> D1~D3 (blue) spectrum for low-D4+ regions in unified Drive view. */
+const DRIVE_COOL_STOPS: [number, number, number, number][] = [
+  [0.0, 16, 185, 129],  // Sub-1x emerald (#10b981)
+  [0.5, 6, 182, 212],   // cyan (#06b6d4)
+  [1.0, 37, 99, 235],   // D1~D3 blue (#2563eb)
+]
+
+/** Hot D4+ high-drive ramp (yellow -> amber -> orange -> red -> crimson). */
+const DRIVE_HIGH_STOPS: [number, number, number, number][] = [
+  [0.0, 253, 224, 71],  // yellow-300 (#fde047)
+  [0.20, 250, 204, 21], // yellow-400 (#facc15)
+  [0.44, 245, 158, 11], // amber-500 (#f59e0b)
+  [0.66, 249, 115, 22], // orange-500 (#f97316)
+  [0.85, 239, 68, 68],  // red-500 (#ef4444)
+  [1.0, 185, 28, 28],   // red-700 (#b91c1c)
+]
+
+/** Unified Drive legend ramp (cool Sub-1x/D1~D3 context -> hot D4+ emphasis). */
+const DRIVE_UNIFIED_LEGEND_STOPS: [number, number, number, number][] = [
+  [0.0, 16, 185, 129],  // Sub-1x emerald
+  [0.14, 6, 182, 212],  // cyan
+  [0.28, 37, 99, 235],  // D1~D3 blue
+  [0.44, 250, 204, 21], // D4+ yellow
+  [0.60, 245, 158, 11], // D4+ amber
+  [0.74, 249, 115, 22], // D4+ orange
+  [0.88, 239, 68, 68],  // D4+ red
+  [1.0, 185, 28, 28],   // D4+ deep crimson
+]
+
+/** Focused Sub-1x (<D1) emerald-teal ramp. */
+const DRIVE_SUB1X_FOCUS_STOPS: [number, number, number, number][] = [
+  [0.0, 167, 243, 208], // emerald-200 (#a7f3d0)
+  [0.28, 52, 211, 153], // emerald-400 (#34d399)
+  [0.55, 16, 185, 129], // emerald-500 (#10b981)
+  [0.80, 5, 150, 105],  // emerald-600 (#059669)
+  [1.0, 4, 120, 87],    // emerald-700 (#047857)
+]
+
+/** Focused D1~D3 standard-drive sky-blue-indigo ramp. */
+const DRIVE_D1_D3_FOCUS_STOPS: [number, number, number, number][] = [
+  [0.0, 186, 230, 253], // sky-200 (#bae6fd)
+  [0.28, 56, 189, 248], // sky-400 (#38bdf8)
+  [0.58, 59, 130, 246], // blue-500 (#3b82f6)
+  [0.80, 37, 99, 235],  // blue-600 (#2563eb)
+  [1.0, 29, 78, 216],   // blue-700 (#1d4ed8)
+]
+
+export const DRIVE_FOCUS_ORDER: readonly DriveFocusBucket[] = ['all', 'sub1x', 'd1_d3', 'd4_plus']
+
+export const DRIVE_FOCUS_META: Record<DriveFocusBucket, DriveFocusMeta> = {
+  all: {
+    bucket: 'all',
+    label: '통합',
+    shortLabel: 'Drive Strength',
+    filterLabel: 'D4+ 강조',
+    ticks: ['Sub-1x', 'D1~D3', 'D4+ 15%', '30%', '55%+'],
+    gradientCss: 'linear-gradient(90deg, #10b981 0%, #06b6d4 14%, #2563eb 28%, #facc15 44%, #f59e0b 60%, #f97316 74%, #ef4444 88%, #b91c1c 100%)',
+    stops: DRIVE_UNIFIED_LEGEND_STOPS,
+    thresholds: [0, 15, 25, 40],
+    defaultHotspotPct: 25,
+    hotspotPrefix: 'D4+',
+    peakLabel: 'D4+ 최대',
+  },
+  sub1x: {
+    bucket: 'sub1x',
+    label: 'Sub-1x',
+    shortLabel: 'Drive · Sub-1x',
+    filterLabel: 'Sub-1x 필터',
+    ticks: ['0%', '10%', '20%', '30%', '45%+'],
+    gradientCss: 'linear-gradient(90deg, #a7f3d0 0%, #34d399 28%, #10b981 55%, #059669 80%, #047857 100%)',
+    stops: DRIVE_SUB1X_FOCUS_STOPS,
+    thresholds: [0, 10, 20, 35],
+    defaultHotspotPct: 20,
+    hotspotPrefix: 'Sub-1x',
+    peakLabel: 'Sub-1x 최대',
+  },
+  d1_d3: {
+    bucket: 'd1_d3',
+    label: 'D1~D3',
+    shortLabel: 'Drive · D1~D3',
+    filterLabel: 'D1~D3 필터',
+    ticks: ['20%', '40%', '60%', '80%', '95%+'],
+    gradientCss: 'linear-gradient(90deg, #bae6fd 0%, #38bdf8 28%, #3b82f6 58%, #2563eb 80%, #1d4ed8 100%)',
+    stops: DRIVE_D1_D3_FOCUS_STOPS,
+    thresholds: [0, 50, 70, 85],
+    defaultHotspotPct: 70,
+    hotspotPrefix: 'D1~D3',
+    peakLabel: 'D1~D3 최대',
+  },
+  d4_plus: {
+    bucket: 'd4_plus',
+    label: 'D4+',
+    shortLabel: 'Drive · D4+',
+    filterLabel: 'D4+ 필터',
+    ticks: ['0%', '15%', '25%', '40%', '55%+'],
+    gradientCss: 'linear-gradient(90deg, #fde047 0%, #facc15 20%, #f59e0b 44%, #f97316 66%, #ef4444 85%, #b91c1c 100%)',
+    stops: DRIVE_HIGH_STOPS,
+    thresholds: [0, 15, 25, 40],
+    defaultHotspotPct: 25,
+    hotspotPrefix: 'D4+',
+    peakLabel: 'D4+ 최대',
+  },
+}
+
 const ROUTING_DENSITY_STOPS: [number, number, number, number][] = [
   [0.0, 29, 78, 216],   // deep blue
   [0.25, 6, 182, 212],  // cyan
@@ -122,6 +246,17 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
     hotspotLabel: 'LVT ≥50%',
     readoutLabel: 'Vth',
   },
+  drive_strength: {
+    mode: 'drive_strength',
+    label: 'Drive Strength (Sub-1x · D1~D3 · D4+)',
+    shortLabel: 'Drive Strength',
+    ticks: DRIVE_FOCUS_META.all.ticks,
+    gradientCss: DRIVE_FOCUS_META.all.gradientCss,
+    stops: DRIVE_FOCUS_META.all.stops,
+    hotspotThresholdPct: DRIVE_FOCUS_META.all.defaultHotspotPct,
+    hotspotLabel: 'D4+ ≥25%',
+    readoutLabel: 'Drive',
+  },
   routing_density: {
     mode: 'routing_density',
     label: 'Routing Density (512×512)',
@@ -146,6 +281,21 @@ export interface VtBreakdownSummary {
   minLvtPct: number
 }
 
+export interface DriveBreakdownSummary {
+  /** Per-bin Sub-1x (<D1) / D1~D3 / D4+ (>=D4) area fractions [0, 1] on a strict std-cell-only area basis. */
+  sub1xGrid: Float32Array
+  d1d3Grid: Float32Array
+  d4PlusGrid: Float32Array
+  meanSub1xPct: number
+  meanD1d3Pct: number
+  meanD4PlusPct: number
+  peakSub1xPct: number
+  peakD1d3Pct: number
+  peakD4PlusPct: number
+  focusBucket: DriveFocusBucket
+  minPct: number
+}
+
 export interface ComputedDensityMap {
   mode: DensityMapMode
   dataUrl: string
@@ -158,8 +308,9 @@ export interface ComputedDensityMap {
   peakPct: number
   meanPct: number
   hotspotBins: number
-  source: 'cell_pack' | 'density_grid' | 'def_vt_grid' | 'csv_hierarchy'
+  source: 'cell_pack' | 'density_grid' | 'def_vt_grid' | 'def_drive_grid' | 'csv_hierarchy'
   vtBreakdown?: VtBreakdownSummary
+  driveBreakdown?: DriveBreakdownSummary
 }
 
 function parseFinitePct(raw: unknown): number | null {
@@ -207,6 +358,97 @@ export function hasVtHeatmapData(
     }
   }
   return false
+}
+
+type DriveTriplet = readonly [number, number, number] // [sub1x, d1_d3, d4_plus] fractions in [0, 1]
+
+const DRIVE_SUB1X_BIN_KEYS = ['D0P5', 'D0P7'] as const
+const DRIVE_D1_D3_BIN_KEYS = ['D1', 'D2', 'D3'] as const
+const DRIVE_D4_PLUS_BIN_KEYS = ['D4', 'D5', 'D6', 'D7', 'D8', 'D10', 'D12', 'D14', 'D16'] as const
+
+function sumDriveBinsPct(
+  bins: Record<string, string | number> | null | undefined,
+  keys: readonly string[],
+): number | null {
+  if (!bins) return null
+  let total = 0
+  let found = false
+  for (const k of keys) {
+    const v = parseFinitePct(bins[k])
+    if (v !== null) {
+      total += v
+      found = true
+    }
+  }
+  return found ? Math.max(0, Math.min(100, total)) : null
+}
+
+function pickDriveTriplet(
+  drive: FloorplanMetricsData['root']['drive'] | null | undefined,
+): DriveTriplet | null {
+  if (!drive) return null
+  const s = parseFinitePct(drive.drv_sub1x_pct) ?? sumDriveBinsPct(drive.bins, DRIVE_SUB1X_BIN_KEYS)
+  const m = parseFinitePct(drive.drv_d1_d3_pct) ?? sumDriveBinsPct(drive.bins, DRIVE_D1_D3_BIN_KEYS)
+  const h = parseFinitePct(drive.drv_d4_plus_pct) ?? sumDriveBinsPct(drive.bins, DRIVE_D4_PLUS_BIN_KEYS)
+  if (s === null && m === null && h === null) return null
+  return [(s ?? 0) / 100, (m ?? 0) / 100, (h ?? 0) / 100]
+}
+
+export function hasDriveHeatmapData(
+  scene: FloorplanScene | null | undefined,
+  metrics?: FloorplanMetricsData | null,
+): boolean {
+  if (scene) {
+    const g = scene.density_grid_size
+    const grids = scene.drive_density_grids
+    if (g > 0 && grids) {
+      const expected = g * g
+      for (const k of ['sub1x', 'd1_d3', 'd4_plus'] as const) {
+        const arr = grids[k]
+        if (Array.isArray(arr) && arr.length === expected) {
+          for (let i = 0; i < expected; i++) {
+            if (arr[i] > 0) return true
+          }
+        }
+      }
+    }
+  }
+  if (metrics) {
+    if (pickDriveTriplet(metrics.root?.drive) !== null) return true
+    for (const inst of metrics.instances || []) {
+      if (pickDriveTriplet(inst.drive) !== null) return true
+    }
+  }
+  return false
+}
+
+function buildCsvDriveTripletLookup(
+  metrics: FloorplanMetricsData | null | undefined,
+): { lookup: (rawPath: string) => DriveTriplet | null; rootTriplet: DriveTriplet | null; hasAny: boolean } {
+  const map = new Map<string, DriveTriplet>()
+  const rootTriplet = pickDriveTriplet(metrics?.root?.drive)
+  for (const inst of metrics?.instances || []) {
+    const tri = pickDriveTriplet(inst.drive)
+    if (!tri) continue
+    const clean = String(inst.path || '').replace(/^\/+|\/+$/g, '')
+    if (clean) map.set(clean, tri)
+  }
+  const hasAny = rootTriplet !== null || map.size > 0
+  const lookup = (rawPath: string): DriveTriplet | null => {
+    const clean = rawPath.replace(/^\/+|\/+$/g, '')
+    if (clean) {
+      const exact = map.get(clean)
+      if (exact !== undefined) return exact
+      let cur = clean
+      while (cur.includes('/')) {
+        cur = cur.slice(0, cur.lastIndexOf('/'))
+        const hit = map.get(cur)
+        if (hit !== undefined) return hit
+      }
+    }
+    return rootTriplet
+  }
+  return { lookup, rootTriplet, hasAny }
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -853,6 +1095,649 @@ function computeUnifiedVtMap(
   }
 }
 
+/**
+ * Drive Strength pixel shader (Sub-1x <D1 / D1~D3 / D4+ >=D4, std-cell-only area basis):
+ * - `all`: renders Sub-1x (emerald) <-> D1~D3 (blue) calm context in low-D4+ zones (<12% D4+)
+ *   while highlighting elevated D4+ high-drive zones (>=12% D4+) in vivid yellow -> orange -> crimson.
+ *   When `minFrac > 0`, hides regions below `minFrac` D4+ to isolate high-drive hotspots.
+ * - `sub1x` / `d1_d3` / `d4_plus`: isolates a single drive bucket with a dedicated perceptual ramp
+ *   and optional minimum-percentage threshold filter.
+ */
+function mapDriveToRgba(
+  sub1x: number,
+  d1d3: number,
+  d4Plus: number,
+  cellCov: number,
+  focusBucket: DriveFocusBucket,
+  minFrac: number,
+): [number, number, number, number] {
+  const total = sub1x + d1d3 + d4Plus
+  if (total < 0.01) return [0, 0, 0, 0]
+
+  if (focusBucket === 'sub1x') {
+    if (sub1x <= 0.005 || (minFrac > 0 && sub1x + 1e-6 < minFrac)) return [0, 0, 0, 0]
+    const t = Math.max(0, Math.min(1, sub1x / 0.45))
+    const [r, g, b] = sampleRamp(t, DRIVE_SUB1X_FOCUS_STOPS)
+    const alpha = Math.round(cellCov * (0.38 + 0.56 * Math.pow(t, 0.55)) * 255)
+    return [r, g, b, alpha]
+  }
+  if (focusBucket === 'd1_d3') {
+    if (d1d3 <= 0.005 || (minFrac > 0 && d1d3 + 1e-6 < minFrac)) return [0, 0, 0, 0]
+    const t = Math.max(0, Math.min(1, (d1d3 - 0.20) / 0.75))
+    const [r, g, b] = sampleRamp(t, DRIVE_D1_D3_FOCUS_STOPS)
+    const alpha = Math.round(cellCov * (0.36 + 0.58 * Math.pow(t, 0.55)) * 255)
+    return [r, g, b, alpha]
+  }
+  if (focusBucket === 'd4_plus') {
+    if (d4Plus <= 0.005 || (minFrac > 0 && d4Plus + 1e-6 < minFrac)) return [0, 0, 0, 0]
+    const t = Math.max(0, Math.min(1, (d4Plus - 0.04) / 0.51))
+    const [r, g, b] = sampleRamp(t, DRIVE_HIGH_STOPS)
+    const alpha = Math.round(cellCov * (0.44 + 0.52 * Math.pow(t, 0.55)) * 255)
+    return [r, g, b, alpha]
+  }
+
+  // Unified mode (`all`): Sub-1x / D1~D3 context + D4+ high-drive hotspot emphasis
+  if (minFrac > 0) {
+    if (d4Plus + 1e-6 < minFrac) return [0, 0, 0, 0]
+    const hotT = Math.max(0, Math.min(1, (d4Plus - 0.10) / 0.45))
+    const [r, g, b] = sampleRamp(hotT, DRIVE_HIGH_STOPS)
+    const alpha = Math.round(cellCov * (0.62 + 0.34 * Math.pow(Math.max(0, Math.min(1, d4Plus / 0.55)), 0.52)) * 255)
+    return [r, g, b, alpha]
+  }
+  if (d4Plus < 0.12) {
+    const nonHigh = sub1x + d1d3
+    // Map Sub-1x share directly against D1~D3 so Sub-1x heavy zones read vividly emerald while D1~D3 reads blue
+    const subShare = nonHigh > 1e-4 ? Math.max(0, Math.min(1, sub1x / nonHigh)) : 0
+    // Boost visual separation of Sub-1x (typical SoC Sub-1x share is 0..45%)
+    const coolPos = 1 - Math.max(0, Math.min(1, subShare / 0.42))
+    const [r, g, b] = sampleRamp(coolPos, DRIVE_COOL_STOPS)
+    const coolFade = d4Plus <= 0.09 ? 1 : Math.max(0.65, 1 - ((d4Plus - 0.09) / 0.03) * 0.35)
+    const alpha = Math.round(cellCov * 0.36 * coolFade * 255)
+    return [r, g, b, alpha]
+  }
+  const hotT = Math.max(0, Math.min(1, (d4Plus - 0.12) / 0.43))
+  const [r, g, b] = sampleRamp(hotT, DRIVE_HIGH_STOPS)
+  const alpha = Math.round(cellCov * (0.46 + 0.50 * Math.pow(hotT, 0.56)) * 255)
+  return [r, g, b, alpha]
+}
+
+function selectDriveMetricValue(sub1x: number, d1d3: number, d4Plus: number, focusBucket: DriveFocusBucket): number {
+  if (focusBucket === 'sub1x') return sub1x
+  if (focusBucket === 'd1_d3') return d1d3
+  return d4Plus
+}
+
+function computeDriveStrengthMap(
+  scene: FloorplanScene,
+  cellPackStore: CellPackStore | null,
+  allCellNodeIds: number[],
+  metrics?: FloorplanMetricsData | null,
+  focusBucket: DriveFocusBucket = 'all',
+  driveMinPct = 0,
+): ComputedDensityMap | null {
+  if (typeof document === 'undefined') return null
+  const minPct = Math.max(0, Math.min(100, Math.round(driveMinPct || 0)))
+  const minFrac = minPct / 100
+  const focusMeta = DRIVE_FOCUS_META[focusBucket]
+  const hotspotCut = (minPct > 0 ? minPct : focusMeta.defaultHotspotPct) / 100
+
+  const [x0, y0, x1, y1] = scene.die_bbox
+  const dw = Math.max(1, x1 - x0)
+  const dh = Math.max(1, y1 - y0)
+
+  const targetLong = 60
+  const cols = dw >= dh ? targetLong : Math.max(24, Math.round((dw / dh) * targetLong))
+  const rows = dh > dw ? targetLong : Math.max(24, Math.round((dh / dw) * targetLong))
+  const binUmW = dw / cols
+  const binUmH = dh / rows
+  const totalBins = cols * rows
+
+  const g = scene.density_grid_size
+  const expected = g > 0 ? g * g : 0
+  const rawSub1x = g > 0 && Array.isArray(scene.drive_density_grids?.sub1x) && scene.drive_density_grids!.sub1x!.length === expected
+    ? scene.drive_density_grids!.sub1x!
+    : null
+  const rawD1d3 = g > 0 && Array.isArray(scene.drive_density_grids?.d1_d3) && scene.drive_density_grids!.d1_d3!.length === expected
+    ? scene.drive_density_grids!.d1_d3!
+    : null
+  const rawD4Plus = g > 0 && Array.isArray(scene.drive_density_grids?.d4_plus) && scene.drive_density_grids!.d4_plus!.length === expected
+    ? scene.drive_density_grids!.d4_plus!
+    : null
+  const hasDefDriveGrid = Boolean(
+    expected > 0
+    && (rawSub1x || rawD1d3 || rawD4Plus)
+    && Array.from({ length: expected }, (_, i) => (rawSub1x?.[i] || 0) + (rawD1d3?.[i] || 0) + (rawD4Plus?.[i] || 0)).some(v => v > 0),
+  )
+  const hasCoarseDensity = expected > 0 && scene.density_grid.length === expected
+  const cellPackRaster = buildRasterSum(cellPackStore, allCellNodeIds)
+
+  const buildResult = (
+    dataUrl: string,
+    sub1xBins: Float32Array,
+    d1d3Bins: Float32Array,
+    d4PlusBins: Float32Array,
+    peakSub1x: number,
+    peakD1d3: number,
+    peakD4Plus: number,
+    sumSub1x: number,
+    sumD1d3: number,
+    sumD4Plus: number,
+    weightTotal: number,
+    hotspotBins: number,
+    source: 'def_drive_grid' | 'csv_hierarchy',
+  ): ComputedDensityMap => {
+    const meanSub1xPct = weightTotal > 0 ? Math.round((sumSub1x / weightTotal) * 100) : 0
+    const meanD1d3Pct = weightTotal > 0 ? Math.round((sumD1d3 / weightTotal) * 100) : 0
+    const meanD4PlusPct = weightTotal > 0 ? Math.round((sumD4Plus / weightTotal) * 100) : 0
+    const peakSub1xPct = Math.round(peakSub1x * 100)
+    const peakD1d3Pct = Math.round(peakD1d3 * 100)
+    const peakD4PlusPct = Math.round(peakD4Plus * 100)
+    const activeGrid = focusBucket === 'sub1x' ? sub1xBins : focusBucket === 'd1_d3' ? d1d3Bins : d4PlusBins
+    const activePeakPct = focusBucket === 'sub1x' ? peakSub1xPct : focusBucket === 'd1_d3' ? peakD1d3Pct : peakD4PlusPct
+    const activeMeanPct = focusBucket === 'sub1x' ? meanSub1xPct : focusBucket === 'd1_d3' ? meanD1d3Pct : meanD4PlusPct
+    return {
+      mode: 'drive_strength',
+      dataUrl,
+      cols,
+      rows,
+      grid: activeGrid,
+      binUmW,
+      binUmH,
+      peakPct: activePeakPct,
+      meanPct: activeMeanPct,
+      hotspotBins,
+      source,
+      driveBreakdown: {
+        sub1xGrid: sub1xBins,
+        d1d3Grid: d1d3Bins,
+        d4PlusGrid: d4PlusBins,
+        meanSub1xPct,
+        meanD1d3Pct,
+        meanD4PlusPct,
+        peakSub1xPct,
+        peakD1d3Pct,
+        peakD4PlusPct,
+        focusBucket,
+        minPct,
+      },
+    }
+  }
+
+  // Path A: Exact spatial std-cell-only Drive grids extracted from DEF/LEF, masked to high-res cell_pack footprint
+  if (hasDefDriveGrid) {
+    const sampleDriveTripletAtNorm = (nx: number, ny: number): [number, number, number] => {
+      const fx = nx * g - 0.5
+      const fy = ny * g - 0.5
+      const xA = Math.max(0, Math.min(g - 1, Math.floor(fx)))
+      const xB = Math.max(0, Math.min(g - 1, xA + 1))
+      const yA = Math.max(0, Math.min(g - 1, Math.floor(fy)))
+      const yB = Math.max(0, Math.min(g - 1, yA + 1))
+      const tx = Math.max(0, Math.min(1, fx - xA))
+      const ty = Math.max(0, Math.min(1, fy - yA))
+      const corners: [number, number][] = [
+        [yA * g + xA, (1 - tx) * (1 - ty)],
+        [yA * g + xB, tx * (1 - ty)],
+        [yB * g + xA, (1 - tx) * ty],
+        [yB * g + xB, tx * ty],
+      ]
+      let wSum = 0
+      let sSum = 0
+      let mSum = 0
+      let hSum = 0
+      for (const [ti, bw] of corners) {
+        const sv = rawSub1x ? Math.max(0, Math.min(1, (Number(rawSub1x[ti]) || 0) / 100)) : 0
+        const mv = rawD1d3 ? Math.max(0, Math.min(1, (Number(rawD1d3[ti]) || 0) / 100)) : 0
+        const hv = rawD4Plus ? Math.max(0, Math.min(1, (Number(rawD4Plus[ti]) || 0) / 100)) : 0
+        const drvSum = sv + mv + hv
+        const dens = hasCoarseDensity ? Math.max(0, Math.min(1, (Number(scene.density_grid[ti]) || 0) / 100)) : (drvSum > 0 ? 1 : 0)
+        if (dens <= 0 && drvSum <= 0) continue
+        const w = bw * Math.max(0.02, dens)
+        sSum += sv * w
+        mSum += mv * w
+        hSum += hv * w
+        wSum += w
+      }
+      if (wSum <= 0) return [0, 0, 0]
+      return [
+        Math.max(0, Math.min(1, sSum / wSum)),
+        Math.max(0, Math.min(1, mSum / wSum)),
+        Math.max(0, Math.min(1, hSum / wSum)),
+      ]
+    }
+
+    const binUtil = cellPackRaster
+      ? rasterToBins(cellPackRaster, scene.die_bbox, cols, rows)
+      : sampleCoarseUtil(scene, cols, rows)
+    const sub1xBins = new Float32Array(totalBins)
+    const d1d3Bins = new Float32Array(totalBins)
+    const d4PlusBins = new Float32Array(totalBins)
+    let peakSub1x = 0
+    let peakD1d3 = 0
+    let peakD4Plus = 0
+    let sumSub1x = 0
+    let sumD1d3 = 0
+    let sumD4Plus = 0
+    let weightTotal = 0
+    let hotspotBins = 0
+
+    for (let by = 0; by < rows; by++) {
+      const ny = (by + 0.5) / rows
+      const rowOff = by * cols
+      for (let bx = 0; bx < cols; bx++) {
+        const nx = (bx + 0.5) / cols
+        const bi = rowOff + bx
+        const util = binUtil ? binUtil[bi] : 1
+        const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
+        const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
+        const nti = nearY * g + nearX
+        const nearDrvSum = ((Number(rawSub1x?.[nti]) || 0) + (Number(rawD1d3?.[nti]) || 0) + (Number(rawD4Plus?.[nti]) || 0)) / 100
+        if (binUtil && util < 0.03 && nearDrvSum <= 0) continue
+        const [sv, mv, hv] = sampleDriveTripletAtNorm(nx, ny)
+        sub1xBins[bi] = sv
+        d1d3Bins[bi] = mv
+        d4PlusBins[bi] = hv
+        if (util >= 0.04 || (!binUtil && (sv + mv + hv) >= 0.01)) {
+          if (sv > peakSub1x) peakSub1x = sv
+          if (mv > peakD1d3) peakD1d3 = mv
+          if (hv > peakD4Plus) peakD4Plus = hv
+          const w = Math.max(0.04, util)
+          sumSub1x += sv * w
+          sumD1d3 += mv * w
+          sumD4Plus += hv * w
+          weightTotal += w
+          if (selectDriveMetricValue(sv, mv, hv, focusBucket) + 1e-6 >= hotspotCut) hotspotBins += 1
+        }
+      }
+    }
+
+    const canvas = document.createElement('canvas')
+    if (cellPackRaster) {
+      const { buf, rw, rh, x0: pDieX0, y0: pDieY0, w: pDieW, h: pDieH } = cellPackRaster
+      const maxOutLong = 1024
+      const scale = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
+      const outW = Math.max(1, Math.round(rw * scale))
+      const outH = Math.max(1, Math.round(rh * scale))
+      canvas.width = outW
+      canvas.height = outH
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return null
+      const img = ctx.createImageData(outW, outH)
+      const data = img.data
+      const invOutW = dw / outW
+      const invOutH = dh / outH
+      const invPDieW = rw / pDieW
+      const invPDieH = rh / pDieH
+
+      for (let oy = 0; oy < outH; oy++) {
+        const wy = y0 + (outH - 0.5 - oy) * invOutH
+        const ry = Math.floor((wy - pDieY0) * invPDieH)
+        if (ry < 0 || ry >= rh) continue
+        const ny = (wy - y0) / dh
+        const rRow = ry * rw
+        const dstRow = oy * outW
+        for (let ox = 0; ox < outW; ox++) {
+          const wx = x0 + (ox + 0.5) * invOutW
+          const rx = Math.floor((wx - pDieX0) * invPDieW)
+          if (rx < 0 || rx >= rw) continue
+          const cov = buf[rRow + rx]
+          if (cov <= 0.015) continue
+          const [sv, mv, hv] = sampleDriveTripletAtNorm((wx - x0) / dw, ny)
+          const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
+          const [r, gCol, b, alpha] = mapDriveToRgba(sv, mv, hv, cellCov, focusBucket, minFrac)
+          if (alpha <= 0) continue
+          const o = (dstRow + ox) * 4
+          data[o] = r
+          data[o + 1] = gCol
+          data[o + 2] = b
+          data[o + 3] = alpha
+        }
+      }
+      ctx.putImageData(img, 0, 0)
+    } else {
+      const outW = cols * 4
+      const outH = rows * 4
+      canvas.width = outW
+      canvas.height = outH
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return null
+      const img = ctx.createImageData(outW, outH)
+      const data = img.data
+      for (let oy = 0; oy < outH; oy++) {
+        const ny = (outH - 0.5 - oy) / outH
+        const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
+        const dstRow = oy * outW
+        for (let ox = 0; ox < outW; ox++) {
+          const nx = (ox + 0.5) / outW
+          const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
+          const ti = nearY * g + nearX
+          const nearDens = hasCoarseDensity ? (Number(scene.density_grid[ti]) || 0) / 100 : 1
+          const nearDrvSum = ((Number(rawSub1x?.[ti]) || 0) + (Number(rawD1d3?.[ti]) || 0) + (Number(rawD4Plus?.[ti]) || 0)) / 100
+          if (nearDens < 0.03 && nearDrvSum < 0.01) continue
+          const [sv, mv, hv] = sampleDriveTripletAtNorm(nx, ny)
+          const [r, gCol, b, alpha] = mapDriveToRgba(sv, mv, hv, 1.0, focusBucket, minFrac)
+          if (alpha <= 0) continue
+          const o = (dstRow + ox) * 4
+          data[o] = r
+          data[o + 1] = gCol
+          data[o + 2] = b
+          data[o + 3] = alpha
+        }
+      }
+      ctx.putImageData(img, 0, 0)
+    }
+
+    return buildResult(
+      canvas.toDataURL('image/png'),
+      sub1xBins,
+      d1d3Bins,
+      d4PlusBins,
+      peakSub1x,
+      peakD1d3,
+      peakD4Plus,
+      sumSub1x,
+      sumD1d3,
+      sumD4Plus,
+      weightTotal,
+      hotspotBins,
+      'def_drive_grid',
+    )
+  }
+
+  // Path B: Fallback using linked Area/Power CSV hierarchy Drive Strength (std-cell logic_area basis)
+  const csv = buildCsvDriveTripletLookup(metrics)
+  if (!csv.hasAny) return null
+
+  const sub1xBins = new Float32Array(totalBins)
+  const d1d3Bins = new Float32Array(totalBins)
+  const d4PlusBins = new Float32Array(totalBins)
+  let peakSub1x = 0
+  let peakD1d3 = 0
+  let peakD4Plus = 0
+  let sumSub1x = 0
+  let sumD1d3 = 0
+  let sumD4Plus = 0
+  let weightTotal = 0
+  let hotspotBins = 0
+
+  if (cellPackStore && allCellNodeIds.length > 0) {
+    const idx = cellPackStore.index
+    const [rw, rh] = idx.coverage.raster
+    const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
+    const invDbu = 1 / idx.dbu
+    const pDieX0 = dx0 * invDbu
+    const pDieY0 = dy0 * invDbu
+    const pDieW = Math.max(1e-6, (dx1 - dx0) * invDbu)
+    const pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
+
+    const totBuf = new Float32Array(rw * rh)
+    const subBuf = new Float32Array(rw * rh)
+    const midBuf = new Float32Array(rw * rh)
+    const hiBuf = new Float32Array(rw * rh)
+    let anyCov = false
+    for (const nid of allCellNodeIds) {
+      const cov = cellPackStore.getCoverage(nid)
+      if (!cov) continue
+      const nodePath = cellPackStore.treeById.get(nid)?.node.path || ''
+      const tri = csv.lookup(nodePath)
+      if (!tri) continue
+      anyCov = true
+      const [sF, mF, hF] = tri
+      for (let py = 0; py < cov.bh; py++) {
+        const gy = cov.by + py
+        if (gy < 0 || gy >= rh) continue
+        const srcRow = py * cov.bw
+        const dstRow = gy * rw
+        for (let px = 0; px < cov.bw; px++) {
+          const gx = cov.bx + px
+          if (gx < 0 || gx >= rw) continue
+          const v = cov.data[srcRow + px]
+          if (v > 0) {
+            const c = v / 255
+            const di = dstRow + gx
+            totBuf[di] += c
+            subBuf[di] += c * sF
+            midBuf[di] += c * mF
+            hiBuf[di] += c * hF
+          }
+        }
+      }
+    }
+
+    if (anyCov) {
+      const binTot = new Float32Array(totalBins)
+      const binS = new Float32Array(totalBins)
+      const binM = new Float32Array(totalBins)
+      const binH = new Float32Array(totalBins)
+      const binPx = new Uint32Array(totalBins)
+      for (let ry = 0; ry < rh; ry++) {
+        const wy = pDieY0 + ((ry + 0.5) / rh) * pDieH
+        const by = Math.floor(((wy - y0) / dh) * rows)
+        if (by < 0 || by >= rows) continue
+        const rRow = ry * rw
+        const bRow = by * cols
+        for (let rx = 0; rx < rw; rx++) {
+          const wx = pDieX0 + ((rx + 0.5) / rw) * pDieW
+          const bx = Math.floor(((wx - x0) / dw) * cols)
+          if (bx < 0 || bx >= cols) continue
+          const bi = bRow + bx
+          const ri = rRow + rx
+          binTot[bi] += totBuf[ri]
+          binS[bi] += subBuf[ri]
+          binM[bi] += midBuf[ri]
+          binH[bi] += hiBuf[ri]
+          binPx[bi] += 1
+        }
+      }
+      for (let i = 0; i < totalBins; i++) {
+        if (binTot[i] <= 0 || binPx[i] === 0) continue
+        const util = Math.min(1, binTot[i] / binPx[i])
+        const sv = Math.max(0, Math.min(1, binS[i] / binTot[i]))
+        const mv = Math.max(0, Math.min(1, binM[i] / binTot[i]))
+        const hv = Math.max(0, Math.min(1, binH[i] / binTot[i]))
+        sub1xBins[i] = sv
+        d1d3Bins[i] = mv
+        d4PlusBins[i] = hv
+        if (util >= 0.04) {
+          if (sv > peakSub1x) peakSub1x = sv
+          if (mv > peakD1d3) peakD1d3 = mv
+          if (hv > peakD4Plus) peakD4Plus = hv
+          sumSub1x += sv * util
+          sumD1d3 += mv * util
+          sumD4Plus += hv * util
+          weightTotal += util
+          if (selectDriveMetricValue(sv, mv, hv, focusBucket) + 1e-6 >= hotspotCut) hotspotBins += 1
+        }
+      }
+
+      const satW = rw + 1
+      const satTot = new Float64Array(satW * (rh + 1))
+      const satS = new Float64Array(satW * (rh + 1))
+      const satM = new Float64Array(satW * (rh + 1))
+      const satH = new Float64Array(satW * (rh + 1))
+      for (let ry = 0; ry < rh; ry++) {
+        let accT = 0
+        let accS = 0
+        let accM = 0
+        let accH = 0
+        const srcRow = ry * rw
+        const curRow = (ry + 1) * satW
+        const prevRow = ry * satW
+        for (let rx = 0; rx < rw; rx++) {
+          const ri = srcRow + rx
+          accT += totBuf[ri]
+          accS += subBuf[ri]
+          accM += midBuf[ri]
+          accH += hiBuf[ri]
+          satTot[curRow + rx + 1] = satTot[prevRow + rx + 1] + accT
+          satS[curRow + rx + 1] = satS[prevRow + rx + 1] + accS
+          satM[curRow + rx + 1] = satM[prevRow + rx + 1] + accM
+          satH[curRow + rx + 1] = satH[prevRow + rx + 1] + accH
+        }
+      }
+
+      const halfW = Math.max(1, Math.floor(((binUmW / pDieW) * rw) / 4))
+      const halfH = Math.max(1, Math.floor(((binUmH / pDieH) * rh) / 4))
+      const maxOutLong = 1024
+      const scale = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
+      const outW = Math.max(1, Math.round(rw * scale))
+      const outH = Math.max(1, Math.round(rh * scale))
+      const canvas = document.createElement('canvas')
+      canvas.width = outW
+      canvas.height = outH
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return null
+      const img = ctx.createImageData(outW, outH)
+      const data = img.data
+      const invOutW = dw / outW
+      const invOutH = dh / outH
+      const invPDieW = rw / pDieW
+      const invPDieH = rh / pDieH
+
+      for (let oy = 0; oy < outH; oy++) {
+        const wy = y0 + (outH - 0.5 - oy) * invOutH
+        const ry = Math.floor((wy - pDieY0) * invPDieH)
+        if (ry < 0 || ry >= rh) continue
+        const rRow = ry * rw
+        const sy0 = Math.max(0, ry - halfH)
+        const sy1 = Math.min(rh - 1, ry + halfH)
+        const satRow0 = sy0 * satW
+        const satRow1 = (sy1 + 1) * satW
+        const dstRow = oy * outW
+        for (let ox = 0; ox < outW; ox++) {
+          const wx = x0 + (ox + 0.5) * invOutW
+          const rx = Math.floor((wx - pDieX0) * invPDieW)
+          if (rx < 0 || rx >= rw) continue
+          const cov = totBuf[rRow + rx]
+          if (cov <= 0.015) continue
+          const sx0 = Math.max(0, rx - halfW)
+          const sx1 = Math.min(rw - 1, rx + halfW)
+          const sumT = satTot[satRow1 + sx1 + 1] - satTot[satRow0 + sx1 + 1] - satTot[satRow1 + sx0] + satTot[satRow0 + sx0]
+          if (sumT <= 1e-6) continue
+          const invSumT = 1 / sumT
+          const sv = Math.max(0, Math.min(1, (satS[satRow1 + sx1 + 1] - satS[satRow0 + sx1 + 1] - satS[satRow1 + sx0] + satS[satRow0 + sx0]) * invSumT))
+          const mv = Math.max(0, Math.min(1, (satM[satRow1 + sx1 + 1] - satM[satRow0 + sx1 + 1] - satM[satRow1 + sx0] + satM[satRow0 + sx0]) * invSumT))
+          const hv = Math.max(0, Math.min(1, (satH[satRow1 + sx1 + 1] - satH[satRow0 + sx1 + 1] - satH[satRow1 + sx0] + satH[satRow0 + sx0]) * invSumT))
+          const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
+          const [r, gCol, b, alpha] = mapDriveToRgba(sv, mv, hv, cellCov, focusBucket, minFrac)
+          if (alpha <= 0) continue
+          const o = (dstRow + ox) * 4
+          data[o] = r
+          data[o + 1] = gCol
+          data[o + 2] = b
+          data[o + 3] = alpha
+        }
+      }
+      ctx.putImageData(img, 0, 0)
+      return buildResult(
+        canvas.toDataURL('image/png'),
+        sub1xBins,
+        d1d3Bins,
+        d4PlusBins,
+        peakSub1x,
+        peakD1d3,
+        peakD4Plus,
+        sumSub1x,
+        sumD1d3,
+        sumD4Plus,
+        weightTotal,
+        hotspotBins,
+        'csv_hierarchy',
+      )
+    }
+  }
+
+  // Fallback without cell pack: project module_regions bins (or root CSV Drive) onto occupied coarse std-cell tiles
+  const coarseUtil = sampleCoarseUtil(scene, cols, rows)
+  const modSSum = new Float32Array(totalBins)
+  const modMSum = new Float32Array(totalBins)
+  const modHSum = new Float32Array(totalBins)
+  const modWSum = new Float32Array(totalBins)
+  for (const mr of scene.module_regions || []) {
+    const tri = csv.lookup(mr.hier_path)
+    if (!tri || !mr.bins?.length) continue
+    const [sF, mF, hF] = tri
+    const mg = Math.max(8, mr.bins_grid_size || 32)
+    for (const [mx, my, occ] of mr.bins) {
+      if (occ <= 0) continue
+      const bx = Math.max(0, Math.min(cols - 1, Math.floor(((mx + 0.5) / mg) * cols)))
+      const by = Math.max(0, Math.min(rows - 1, Math.floor(((my + 0.5) / mg) * rows)))
+      const bi = by * cols + bx
+      modSSum[bi] += sF * occ
+      modMSum[bi] += mF * occ
+      modHSum[bi] += hF * occ
+      modWSum[bi] += occ
+    }
+  }
+
+  let anyBin = false
+  for (let i = 0; i < totalBins; i++) {
+    const util = coarseUtil ? coarseUtil[i] : (modWSum[i] > 0 ? 0.5 : 0)
+    if (util < 0.03 && modWSum[i] <= 0) continue
+    const sv = modWSum[i] > 0 ? Math.max(0, Math.min(1, modSSum[i] / modWSum[i])) : (csv.rootTriplet?.[0] ?? 0)
+    const mv = modWSum[i] > 0 ? Math.max(0, Math.min(1, modMSum[i] / modWSum[i])) : (csv.rootTriplet?.[1] ?? 0)
+    const hv = modWSum[i] > 0 ? Math.max(0, Math.min(1, modHSum[i] / modWSum[i])) : (csv.rootTriplet?.[2] ?? 0)
+    sub1xBins[i] = sv
+    d1d3Bins[i] = mv
+    d4PlusBins[i] = hv
+    anyBin = true
+    if (util >= 0.04 || modWSum[i] > 0) {
+      if (sv > peakSub1x) peakSub1x = sv
+      if (mv > peakD1d3) peakD1d3 = mv
+      if (hv > peakD4Plus) peakD4Plus = hv
+      const w = Math.max(0.04, util)
+      sumSub1x += sv * w
+      sumD1d3 += mv * w
+      sumD4Plus += hv * w
+      weightTotal += w
+      if (selectDriveMetricValue(sv, mv, hv, focusBucket) + 1e-6 >= hotspotCut) hotspotBins += 1
+    }
+  }
+  if (!anyBin) return null
+
+  const outW = cols * 4
+  const outH = rows * 4
+  const canvas = document.createElement('canvas')
+  canvas.width = outW
+  canvas.height = outH
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  const img = ctx.createImageData(outW, outH)
+  const data = img.data
+  for (let oy = 0; oy < outH; oy++) {
+    const ny = (outH - 0.5 - oy) / outH
+    const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
+    const dstRow = oy * outW
+    for (let ox = 0; ox < outW; ox++) {
+      const nx = (ox + 0.5) / outW
+      const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
+      const bi = by * cols + bx
+      const [r, gCol, b, alpha] = mapDriveToRgba(sub1xBins[bi], d1d3Bins[bi], d4PlusBins[bi], 1.0, focusBucket, minFrac)
+      if (alpha <= 0) continue
+      const o = (dstRow + ox) * 4
+      data[o] = r
+      data[o + 1] = gCol
+      data[o + 2] = b
+      data[o + 3] = alpha
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  return buildResult(
+    canvas.toDataURL('image/png'),
+    sub1xBins,
+    d1d3Bins,
+    d4PlusBins,
+    peakSub1x,
+    peakD1d3,
+    peakD4Plus,
+    sumSub1x,
+    sumD1d3,
+    sumD4Plus,
+    weightTotal,
+    hotspotBins,
+    'csv_hierarchy',
+  )
+}
+
 export function computeDensityMap(
   mode: DensityMapMode,
   scene: FloorplanScene,
@@ -860,10 +1745,15 @@ export function computeDensityMap(
   allCellNodeIds: number[],
   metrics?: FloorplanMetricsData | null,
   vtMinLvtPct = 0,
+  driveFocusBucket: DriveFocusBucket = 'all',
+  driveMinPct = 0,
 ): ComputedDensityMap | null {
   if (mode === 'off' || typeof document === 'undefined') return null
   if (isVtDensityMapMode(mode)) {
     return computeUnifiedVtMap(scene, cellPackStore, allCellNodeIds, metrics, vtMinLvtPct)
+  }
+  if (isDriveDensityMapMode(mode)) {
+    return computeDriveStrengthMap(scene, cellPackStore, allCellNodeIds, metrics, driveFocusBucket, driveMinPct)
   }
   if (mode !== 'cell_fc') return null
   const [x0, y0, x1, y1] = scene.die_bbox
@@ -1163,6 +2053,29 @@ export function sampleVtAtUm(
     lvt: Math.round(lv * 100),
     rvt: Math.round(rv * 100),
     hvt: Math.round(hv * 100),
+  }
+}
+
+export function sampleDriveAtUm(
+  map: ComputedDensityMap | null,
+  dieBbox: [number, number, number, number],
+  xUm: number,
+  yUm: number,
+): { sub1x: number; d1d3: number; d4Plus: number } | null {
+  if (!map?.driveBreakdown) return null
+  const [x0, y0, x1, y1] = dieBbox
+  if (xUm < x0 || xUm > x1 || yUm < y0 || yUm > y1) return null
+  const bx = Math.max(0, Math.min(map.cols - 1, Math.floor(((xUm - x0) / Math.max(1e-6, x1 - x0)) * map.cols)))
+  const by = Math.max(0, Math.min(map.rows - 1, Math.floor(((yUm - y0) / Math.max(1e-6, y1 - y0)) * map.rows)))
+  const bi = by * map.cols + bx
+  const sv = map.driveBreakdown.sub1xGrid[bi]
+  const mv = map.driveBreakdown.d1d3Grid[bi]
+  const hv = map.driveBreakdown.d4PlusGrid[bi]
+  if (sv + mv + hv <= 0.005) return null
+  return {
+    sub1x: Math.round(sv * 100),
+    d1d3: Math.round(mv * 100),
+    d4Plus: Math.round(hv * 100),
   }
 }
 

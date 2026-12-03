@@ -705,14 +705,15 @@ body.fp-tab-dragging * {
 /* Cell Density Map mini swatch, toolbar chip & floating colorbar HUD */
 .fp-density-mini-grad { flex: none; width: 16px; height: 10px; border-radius: 3px; border: 1px solid rgb(15 23 42 / 18%); }
 .fp-density-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 8px; border: 1px solid var(--accent-line); border-radius: 7px; background: var(--accent-soft); color: var(--ink); font-size: var(--text-caption); font-weight: 600; }
-.fp-density-hud { position: absolute; left: 12px; bottom: 44px; z-index: 10; display: flex; flex-direction: column; gap: 5px; min-width: 224px; max-width: 286px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--surface) 93%, transparent); backdrop-filter: blur(6px); box-shadow: 0 4px 14px rgb(15 23 42 / 10%); font-size: var(--text-micro); color: var(--ink); pointer-events: auto; }
-.fp-density-hud.is-vt { min-width: 268px; max-width: 326px; }
+.fp-density-hud { position: absolute; left: 12px; bottom: 44px; z-index: 10; display: flex; flex-direction: column; gap: 5px; min-width: 256px; max-width: 312px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--surface) 93%, transparent); backdrop-filter: blur(6px); box-shadow: 0 4px 14px rgb(15 23 42 / 10%); font-size: var(--text-micro); color: var(--ink); pointer-events: auto; }
+.fp-density-hud.is-vt,
+.fp-density-hud.is-drive { min-width: 292px; max-width: 356px; }
 .fp-density-hud-head { display: flex; align-items: center; gap: 5px; }
 .fp-density-hud-head strong { font-size: var(--text-caption); font-weight: 700; color: var(--ink); white-space: nowrap; }
 .fp-density-basis-tag { padding: 1px 5px; border-radius: 4px; background: var(--surface-soft); border: 1px solid var(--line); font-size: 9.5px; font-weight: 600; color: var(--text-secondary); white-space: nowrap; }
 .fp-density-src-tag { padding: 1px 5px; border-radius: 4px; background: var(--accent-soft); border: 1px solid var(--accent-line); font-size: 9.5px; font-weight: 600; color: var(--accent); white-space: nowrap; }
 .fp-density-bin-tag { margin-left: auto; padding: 1px 5px; border-radius: 4px; background: var(--surface-soft); font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); white-space: nowrap; }
-.fp-density-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.fp-density-switch { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .fp-density-sw-btn { height: 22px; padding: 0 4px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-soft); color: var(--text-secondary); font-size: 10.5px; font-weight: 600; cursor: pointer; transition: background .12s ease, border-color .12s ease, color .12s ease; }
 .fp-density-sw-btn:hover:not(:disabled) { border-color: var(--accent-line); color: var(--ink); }
 .fp-density-sw-btn.is-active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 700; }
@@ -723,6 +724,12 @@ body.fp-tab-dragging * {
 .fp-density-kpis { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; border-top: 1px solid var(--line-soft); font-size: 10.5px; color: var(--text-muted); flex-wrap: wrap; }
 .fp-density-kpis b { font-family: var(--font-mono); font-weight: 700; color: var(--ink); }
 .fp-density-kpis b.is-hot { color: #dc2626; }
+.fp-density-kpis-sub { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; color: var(--text-muted); white-space: nowrap; }
+.fp-density-kpis-sub > span { display: inline-flex; align-items: center; gap: 3px; }
+.fp-density-kpis-sub i { display: inline-block; width: 6px; height: 6px; border-radius: 2px; flex: none; }
+.fp-density-kpis-sub b { font-family: var(--font-mono); font-weight: 600; color: var(--text-secondary); }
+.fp-density-kpis-sub > span.is-focus { color: var(--ink); }
+.fp-density-kpis-sub > span.is-focus b { font-weight: 700; color: var(--ink); }
 .fp-density-hud.is-routing { min-width: 288px; max-width: 356px; gap: 6px; }
 .fp-routing-layer-pills { display: flex; flex-wrap: wrap; gap: 3px; }
 .fp-routing-pill { height: 21px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-soft); color: var(--ink-soft); font-family: var(--font-mono); font-size: 10px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease; }

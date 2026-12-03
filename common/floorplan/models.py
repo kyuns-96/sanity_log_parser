@@ -557,6 +557,7 @@ class FloorplanScene(BaseModel):
     density_grid_size: int = Field(default=64, ge=8, le=128)
     density_grid: list[int] = Field(default_factory=list, max_length=16384)
     vt_density_grids: dict[str, list[int]] = Field(default_factory=dict)
+    drive_density_grids: dict[str, list[int]] = Field(default_factory=dict)
     module_regions: list[ModuleRegionSummary] = Field(default_factory=list, max_length=500)
     bist_summary: list[BistGroupSummary] = Field(default_factory=list, max_length=500)
     stats: dict[str, Any] = Field(default_factory=dict)
@@ -574,6 +575,22 @@ class FloorplanScene(BaseModel):
                 continue
             if len(raw_grid) > 16384:
                 raise ValueError(f"vt_density_grids[{key!r}] exceeds maximum length 16384.")
+            cleaned[key] = [max(0, min(100, int(v))) for v in raw_grid]
+        return cleaned
+
+    @field_validator("drive_density_grids")
+    @classmethod
+    def _validate_drive_density_grids(cls, value: dict[str, list[int]]) -> dict[str, list[int]]:
+        if not value:
+            return {}
+        allowed = {"sub1x", "d1_d3", "d4_plus"}
+        cleaned: dict[str, list[int]] = {}
+        for raw_k, raw_grid in value.items():
+            key = str(raw_k).strip().lower()
+            if key not in allowed or not isinstance(raw_grid, list):
+                continue
+            if len(raw_grid) > 16384:
+                raise ValueError(f"drive_density_grids[{key!r}] exceeds maximum length 16384.")
             cleaned[key] = [max(0, min(100, int(v))) for v in raw_grid]
         return cleaned
 
