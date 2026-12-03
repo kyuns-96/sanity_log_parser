@@ -308,7 +308,8 @@ html.fp-inspector-pointer-resizing * {
 .fp-workspace-grid.is-floating-nav-interacting .fp-svg,
 .fp-workspace-grid.is-floating-nav-interacting .fp-cell-pill,
 .fp-workspace-grid.is-floating-nav-interacting .fp-gf-handle,
-.fp-workspace-grid.is-floating-nav-interacting .fp-stage-subbar {
+.fp-workspace-grid.is-floating-nav-interacting .fp-stage-subbar,
+.fp-workspace-grid.is-floating-nav-interacting .fp-split-divider {
   pointer-events: none;
 }
 
@@ -5677,6 +5678,15 @@ body.fp-tab-dragging * {
   pointer-events: none;
 }
 .fp-workspace-grid.is-fullscreen .fp-split-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+.fp-workspace-grid.is-fullscreen .fp-split-host:not(.is-split),
+.fp-workspace-grid.is-fullscreen .fp-split-pane:not(.is-split) {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
