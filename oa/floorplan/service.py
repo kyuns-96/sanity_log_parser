@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from math import isfinite
 import re
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -180,6 +181,12 @@ class SaveConfluenceConfigInput(BaseModel):
     block_id: UUID | None = None
     space_key: str = Field(default="", max_length=120)
     parent_url_or_id: str = Field(default="", max_length=1000)
+
+
+class SaveBlockSettingsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    block_id: UUID
+    target_lvt_pct: float | None = Field(default=None, ge=0.1, le=100.0)
 
 
 class UploadWebAttachmentInput(BaseModel):
@@ -402,6 +409,14 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
             for r in proj_conf_rows
             if r.get("block_id") is not None
         }
+        block_settings_rows = service.all_records(conn, "fp_block_settings", project_id=project_id, latest=True)
+        block_settings = {
+            str(r["block_id"]): {
+                "target_lvt_pct": _normalize_target_lvt_pct((r.get("payload") or {}).get("target_lvt_pct")),
+            }
+            for r in block_settings_rows
+            if r.get("block_id") is not None
+        }
 
         checklist_tpl = _load_checklist_template(service, conn, project_id)
         block_uploads = service.db.uploads(conn, project_id=project_id, **({"block_id": block_id} if block_id else {}), state="ready", limit=100)
@@ -459,6 +474,7 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
             "checklist_template": checklist_tpl,
             "project_confluence": proj_conf or {"space_key": "", "parent_page_id": "", "raw_url": ""},
             "block_confluence": block_confs,
+            "block_settings": block_settings,
             "available_area_uploads": [
                 {
                     "id": str(u["id"]),
@@ -1238,6 +1254,48 @@ def save_confluence_config(service: Any, project_id: UUID, body: SaveConfluenceC
                 state="active", project_id=project_id, block_id=body.block_id, dedupe_key=ckey,
             )
         return saved["payload"]
+
+
+def _normalize_target_lvt_pct(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isfinite(val) or val < 0.1 or val > 100.0:
+        return None
+    return round(val, 1)
+
+
+def save_block_settings(service: Any, project_id: UUID, body: SaveBlockSettingsInput, actor: str) -> dict[str, Any]:
+    target_lvt: float | None = None
+    if body.target_lvt_pct is not None:
+        if not isfinite(body.target_lvt_pct):
+            raise DomainError("target_lvt_pct must be a finite percentage between 0.1 and 100.", code="invalid_target_lvt_pct", status_code=422)
+        target_lvt = round(float(body.target_lvt_pct), 1)
+    with service.db.connect() as conn:
+        proj = service.db.record(conn, project_id, kind="project")
+        service.authorize(conn, proj, write=True)
+        blk = service.db.record(conn, body.block_id, kind="block")
+        if blk["project_id"] != project_id:
+            raise DomainError("Block does not belong to project.", code="scope_mismatch", status_code=422)
+        ckey = digest(["fp_block_settings", str(project_id), str(body.block_id)])
+        advisory_lock(conn, ckey)
+        existing = existing_dedupe(service.db.raw, conn, "fp_block_settings", ckey, lock=True)
+        payload = dict(existing.get("payload") or {}) if existing else {}
+        payload["target_lvt_pct"] = target_lvt
+        if existing:
+            saved = service.db.update_record(conn, existing["id"], actor, payload=payload)
+        else:
+            saved = service.db.insert_record(
+                conn, "fp_block_settings", payload, actor,
+                state="active", project_id=project_id, block_id=body.block_id, dedupe_key=ckey,
+            )
+        return {
+            "block_id": str(body.block_id),
+            "target_lvt_pct": _normalize_target_lvt_pct((saved.get("payload") or {}).get("target_lvt_pct")),
+        }
 
 
 def _build_confluence_package(

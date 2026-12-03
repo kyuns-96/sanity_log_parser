@@ -27,6 +27,7 @@ from oa.sanity_workspace import WorkspaceStore
 from .preset_store import ChecklistPresetStore, ViewerPresetStore
 from .service import (
     ConfluencePublishOptionsInput,
+    SaveBlockSettingsInput,
     SaveChecklistTemplateInput,
     SaveConfluenceConfigInput,
     SaveFloorplanReviewInput,
@@ -40,6 +41,7 @@ from .service import (
     list_reusable_checklist_sources,
     preview_confluence_publish,
     read_artifact_binary,
+    save_block_settings,
     save_checklist_template,
     save_confluence_config,
     save_proposal,
@@ -418,6 +420,11 @@ def create_floorplan_router(authorized_dependency):
     def save_conf_cfg_route(project_id: UUID, body: SaveConfluenceConfigInput, ctx=Depends(context)):
         svc, identity = ctx
         return json_resp(save_confluence_config(svc, project_id, body, identity.user_id))
+
+    @router.post("/projects/{project_id}/block-settings")
+    def save_block_settings_route(project_id: UUID, body: SaveBlockSettingsInput, ctx=Depends(context)):
+        svc, identity = ctx
+        return json_resp(save_block_settings(svc, project_id, body, identity.user_id))
 
     @router.post("/versions/{fp_version_id}/review")
     def save_review_route(fp_version_id: UUID, body: SaveFloorplanReviewInput, ctx=Depends(context)):

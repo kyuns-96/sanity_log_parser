@@ -275,6 +275,7 @@ function OffscreenFloorplanCaptureHost({
   cellPackStore,
   ctsPackStore,
   routingPackStore,
+  targetLvtPct,
   ahbSramList,
   userBounds,
   boundAnalyses,
@@ -290,6 +291,7 @@ function OffscreenFloorplanCaptureHost({
   cellPackStore: CellPackStore | null
   ctsPackStore: CtsPackStore | null
   routingPackStore: RoutingPackStore | null
+  targetLvtPct: number | null
   ahbSramList: AhbSramEntry[]
   userBounds: UserFloorplanBound[]
   boundAnalyses: Map<string, BoundContainmentSummary>
@@ -327,6 +329,7 @@ function OffscreenFloorplanCaptureHost({
         cellPackStore={cellPackStore}
         ctsPackStore={ctsPackStore}
         routingPackStore={routingPackStore}
+        targetLvtPct={targetLvtPct}
         ctsView={job.ctsView}
         canvasHandleRef={canvasRef}
         captureStageSize={job.stageSize}
@@ -3389,6 +3392,43 @@ export default function FloorplanReviewPage() {
   }, [])
 
   const canWrite = Boolean(project?.can_write ?? true)
+  const [blockTargetOverrides, setBlockTargetOverrides] = useState<Record<string, number | null>>({})
+  const primaryProjectKey = workspace?.project_id || areaProjectId || project?.id || 'demo'
+  const primaryTargetOverrideKey = selectedBlockId ? `${primaryProjectKey}::${selectedBlockId}` : ''
+  const primaryTargetLvtPct: number | null =
+    primaryTargetOverrideKey && Object.prototype.hasOwnProperty.call(blockTargetOverrides, primaryTargetOverrideKey)
+      ? (blockTargetOverrides[primaryTargetOverrideKey] ?? null)
+      : (workspace?.block_settings?.[selectedBlockId]?.target_lvt_pct ?? null)
+
+  const handleSaveBlockTargetLvt = useCallback(async (targetProjId: string, targetBlkId: string, nextVal: number | null) => {
+    if (!targetProjId || !targetBlkId) return
+    const saved = await floorplanRequest<{ block_id: string; target_lvt_pct: number | null }>(
+      auth.request,
+      atlas.demo,
+      atlas.catalog,
+      `/projects/${encodeURIComponent(targetProjId)}/block-settings`,
+      { block_id: targetBlkId, target_lvt_pct: nextVal },
+    )
+    const normalized = saved?.target_lvt_pct ?? null
+    const key = `${targetProjId}::${targetBlkId}`
+    setBlockTargetOverrides(prev => ({ ...prev, [key]: normalized }))
+    setWorkspace(prev => (
+      prev && prev.project_id === targetProjId
+        ? {
+            ...prev,
+            block_settings: {
+              ...(prev.block_settings || {}),
+              [targetBlkId]: { target_lvt_pct: normalized },
+            },
+          }
+        : prev
+    ))
+  }, [auth.request, atlas.demo, atlas.catalog])
+
+  const handleSavePrimaryTargetLvt = useCallback(async (nextVal: number | null) => {
+    if (!selectedBlockId || !canWrite) return
+    await handleSaveBlockTargetLvt(primaryProjectKey, selectedBlockId, nextVal)
+  }, [canWrite, handleSaveBlockTargetLvt, primaryProjectKey, selectedBlockId])
 
   const ahbHighlightInsts = useMemo(
     () => (highlightAhbOnCanvas ? new Set(ahbSramList.map(e => e.inst_name).filter(Boolean)) : undefined),
@@ -4513,6 +4553,9 @@ export default function FloorplanReviewPage() {
                     densityDeltaOn={densityDeltaOn}
                     onDensityDeltaChange={setDensityDeltaOn}
                     onDensityMapChange={setActiveDensityMap}
+                    targetLvtPct={primaryTargetLvtPct}
+                    canEditTargetLvt={Boolean(canWrite && selectedBlockId)}
+                    onSaveTargetLvtPct={handleSavePrimaryTargetLvt}
                     ctsPackStore={ctsPackStore}
                     routingPackStore={routingPackStore}
                     ctsView={ctsView}
@@ -4689,6 +4732,8 @@ export default function FloorplanReviewPage() {
                         setFloatingNavCollapsed(false)
                         bringFloatingPanelToFront('nav')
                       }}
+                      blockTargetOverrides={blockTargetOverrides}
+                      onSaveBlockTargetLvt={handleSaveBlockTargetLvt}
                     />
                   </div>
                 )
@@ -4828,6 +4873,9 @@ export default function FloorplanReviewPage() {
               metrics={isSecondaryFocused ? focusedSecondaryBinding.metrics : (detail?.metrics || null)}
               activeDensityMap={isSecondaryFocused ? focusedSecondaryBinding.activeDensityMap : activeDensityMap}
               onToggleDensityMap={isSecondaryFocused ? focusedSecondaryBinding.onToggleDensityMap : handleToggleDensityMap}
+              targetLvtPct={isSecondaryFocused ? focusedSecondaryBinding.targetLvtPct : primaryTargetLvtPct}
+              canEditTargetLvt={isSecondaryFocused ? focusedSecondaryBinding.canEditTargetLvt : Boolean(canWrite && selectedBlockId)}
+              onSaveTargetLvtPct={isSecondaryFocused ? focusedSecondaryBinding.onSaveTargetLvtPct : handleSavePrimaryTargetLvt}
               availableUploads={isSecondaryFocused ? focusedSecondaryBinding.availableUploads : blockUploads}
               selectedUploadId={isSecondaryFocused ? focusedSecondaryBinding.selectedUploadId : selectedUploadId}
               onSelectUploadId={isSecondaryFocused ? focusedSecondaryBinding.onSelectUploadId : setSelectedUploadId}
@@ -4917,6 +4965,7 @@ export default function FloorplanReviewPage() {
           cellPackStore={cellPackStore}
           ctsPackStore={ctsPackStore}
           routingPackStore={routingPackStore}
+          targetLvtPct={primaryTargetLvtPct}
           ahbSramList={ahbSramList}
           userBounds={userBounds}
           boundAnalyses={boundAnalyses}
