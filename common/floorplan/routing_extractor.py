@@ -35,8 +35,12 @@ PARALLEL_ROUTING_NETS_MIN_BYTES = 8 * 1024 * 1024  # 8 MiB NETS section triggers
 ROUTING_CHUNK_BYTES = 8 * 1024 * 1024
 
 _UNITS_B_RE = re.compile(rb"(?im)^[ \t]*UNITS\s+DISTANCE\s+MICRONS\s+(\d+(?:\.\d+)?)\s*;")
+# DEF 5.8 TRACKS syntax:
+#   TRACKS {X | Y} start DO numtracks STEP space [MASK maskNum [SAMEMASK]] [LAYER layerName ...] ;
 _TRACKS_B_RE = re.compile(
-    rb"(?im)^[ \t]*TRACKS\s+([XY])\s+[+-]?\d+\s+DO\s+\d+\s+STEP\s+(\d+(?:\.\d+)?)\s+LAYER\s+([^;]+);"
+    rb"(?im)(?:(?<=[\r\n;])|^)[ \t]*TRACKS\s+([XY])\s+([+-]?\d+(?:\.\d+)?)\s+DO\s+(\d+)\s+STEP\s+(\d+(?:\.\d+)?)"
+    rb"(?:\s+MASK\s+\d+(?:\s+SAMEMASK)?)?"
+    rb"\s+LAYER\s+([^;]+);"
 )
 _NETS_START_B_RE = re.compile(rb"(?im)^[ \t]*NETS\b[^;]*;")
 _END_NETS_B_RE = re.compile(rb"(?im)^[ \t]*END[ \t]+NETS\b")
@@ -79,32 +83,127 @@ def _natural_metal_sort_key(name: str) -> tuple[int, int, str]:
     return (2, 0, up)
 
 
+def _compute_effective_pitch_dbu(entries: list[tuple[float, int, float]]) -> float | None:
+    """Compute effective routing track pitch (in DBU) from all DEF `TRACKS` lines on one `(axis, layer)`.
+
+    Handles:
+    - Single uniform `TRACKS` line (O(1) fast path -> `step_dbu`).
+    - Multi-patterning `MASK <n> SAMEMASK` interleaved series (e.g. 2x or 3x `STEP`).
+    - Non-uniform repeating track patterns (e.g. 14–16 interleaved lines with cell-row period `STEP 1344`).
+    - Disjoint spatial regions / macro cutouts and coincident duplicate track definitions.
+    """
+    dedup = list(dict.fromkeys(entries))
+    series = [(s, n, p) for s, n, p in dedup if n >= 2 and p > 0]
+    if not series:
+        singles = sorted({round(s * 100.0) for s, n, _ in dedup if n >= 1})
+        if len(singles) >= 2:
+            diffs = [(singles[i + 1] - singles[i]) / 100.0 for i in range(len(singles) - 1) if singles[i + 1] > singles[i]]
+            return (sum(diffs) / len(diffs)) if diffs else None
+        return None
+    if len(series) == 1:
+        return series[0][2]
+
+    # Merge covered intervals `[start, start + count * step]` to find the dominant contiguous span
+    intervals = sorted((s, s + n * p) for s, n, p in series)
+    merged: list[tuple[float, float]] = []
+    cur_lo, cur_hi = intervals[0]
+    for lo, hi in intervals[1:]:
+        if lo <= cur_hi:
+            if hi > cur_hi:
+                cur_hi = hi
+        else:
+            merged.append((cur_lo, cur_hi))
+            cur_lo, cur_hi = lo, hi
+    merged.append((cur_lo, cur_hi))
+
+    u_lo, u_hi = max(merged, key=lambda iv: iv[1] - iv[0])
+    span = u_hi - u_lo
+    if span <= 0:
+        return min(p for _, _, p in series)
+
+    active = [(s, n, p) for s, n, p in series if s <= u_hi and s + n * p >= u_lo]
+    est_total = sum(n for _, n, _ in active)
+    if est_total <= 25_000:
+        w_lo, w_hi = u_lo, u_hi
+    else:
+        mid = 0.5 * (u_lo + u_hi)
+        covering = [e for e in active if e[0] <= mid <= e[0] + e[1] * e[2]] or active
+        rho = sum(1.0 / p for _, _, p in covering)
+        p_max_cov = max(p for _, _, p in covering)
+        target_w = max(20.0 * p_max_cov, 8_000.0 / max(rho, 1e-12))
+        w = min(span, target_w, 25_000.0 / max(rho, 1e-12))
+        w_lo = max(u_lo, mid - 0.5 * w)
+        w_hi = min(u_hi, mid + 0.5 * w)
+
+    coords: set[int] = set()
+    used_max_step = 0.0
+    for s, n, p in active:
+        if s > w_hi or s + (n - 1) * p < w_lo:
+            continue
+        k0 = max(0, math.ceil((w_lo - s) / p - 1e-12))
+        k1 = min(n - 1, math.floor((w_hi - s) / p + 1e-12))
+        if k1 < k0:
+            continue
+        if p > used_max_step:
+            used_max_step = p
+        for k in range(k0, k1 + 1):
+            coords.add(int(round((s + k * p) * 100.0)))
+
+    if len(coords) < 2:
+        return min(p for _, _, p in active)
+
+    pts = sorted(coords)
+    max_gap = (used_max_step if used_max_step > 0 else max(p for _, _, p in active)) * 1.001
+    valid_gaps = [
+        (pts[i + 1] - pts[i]) / 100.0
+        for i in range(len(pts) - 1)
+        if 0 < (pts[i + 1] - pts[i]) / 100.0 <= max_gap
+    ]
+    if valid_gaps:
+        return sum(valid_gaps) / len(valid_gaps)
+    return min(p for _, _, p in active)
+
+
 def _parse_def_header_tracks_and_nets_span(
     def_path: Path,
     default_dbu: float,
 ) -> tuple[float, dict[str, float], dict[str, float], tuple[int, int] | None]:
     """Read DEF header up to `NETS` for DBU and `TRACKS` pitches, and locate uncompressed `NETS` byte span."""
     dbu = default_dbu
-    tracks_h: dict[str, float] = {}  # from TRACKS Y -> horizontal tracks
-    tracks_v: dict[str, float] = {}  # from TRACKS X -> vertical tracks
+    # Raw TRACKS series in DBU: (start_dbu, count, step_dbu) per layer
+    raw_tracks_h: dict[str, list[tuple[float, int, float]]] = {}  # from TRACKS Y -> horizontal tracks
+    raw_tracks_v: dict[str, list[tuple[float, int, float]]] = {}  # from TRACKS X -> vertical tracks
 
-    def _consume_tracks(chunk_bytes: bytes, cur_dbu: float) -> None:
-        inv = 1.0 / max(cur_dbu, 1.0)
+    def _consume_tracks(chunk_bytes: bytes) -> None:
         for tm in _TRACKS_B_RE.finditer(chunk_bytes):
             axis = tm.group(1).upper()
-            step_dbu = float(tm.group(2))
-            if step_dbu <= 0:
+            start_dbu = float(tm.group(2))
+            count = int(tm.group(3))
+            step_dbu = float(tm.group(4))
+            if count <= 0 or (count >= 2 and step_dbu <= 0):
                 continue
-            pitch_um = step_dbu * inv
-            raw_layers = tm.group(3).split()
-            target = tracks_v if axis == b"X" else tracks_h
+            raw_layers = tm.group(5).split()
+            target = raw_tracks_v if axis == b"X" else raw_tracks_h
+            entry = (start_dbu, count, step_dbu)
             for lb in raw_layers:
-                lname = lb.decode("utf-8", "replace").strip()
+                lname = lb.replace(b"\\", b"").decode("utf-8", "replace").strip()
                 if not lname:
                     continue
-                prev = target.get(lname)
-                if prev is None or pitch_um < prev:
-                    target[lname] = pitch_um
+                target.setdefault(lname, []).append(entry)
+
+    def _finalize_tracks(cur_dbu: float) -> tuple[dict[str, float], dict[str, float]]:
+        inv = 1.0 / max(cur_dbu, 1.0)
+        out_h: dict[str, float] = {}
+        out_v: dict[str, float] = {}
+        for lname, entries in raw_tracks_h.items():
+            eff = _compute_effective_pitch_dbu(entries)
+            if eff is not None and eff > 0:
+                out_h[lname] = eff * inv
+        for lname, entries in raw_tracks_v.items():
+            eff = _compute_effective_pitch_dbu(entries)
+            if eff is not None and eff > 0:
+                out_v[lname] = eff * inv
+        return out_h, out_v
 
     is_gz = def_path.name.lower().endswith(".gz")
     if is_gz:
@@ -123,7 +222,8 @@ def _parse_def_header_tracks_and_nets_span(
         if um:
             dbu = float(um.group(1))
         m_ns = _NETS_START_B_RE.search(hb)
-        _consume_tracks(hb[: m_ns.start()] if m_ns else hb, dbu)
+        _consume_tracks(hb[: m_ns.start()] if m_ns else hb)
+        tracks_h, tracks_v = _finalize_tracks(dbu)
         return dbu, tracks_h, tracks_v, None
 
     # Uncompressed DEF: scan for header TRACKS + exact [nets_start, nets_end] byte offsets
@@ -146,7 +246,7 @@ def _parse_def_header_tracks_and_nets_span(
                     dbu = float(um.group(1))
                 m_ns = _NETS_START_B_RE.search(scan)
                 if m_ns:
-                    _consume_tracks(scan[: m_ns.start()], dbu)
+                    _consume_tracks(scan[: m_ns.start()])
                     nets_start = base_off + m_ns.end()
                     in_header = False
                     # Check if END NETS is in the same chunk
@@ -156,19 +256,20 @@ def _parse_def_header_tracks_and_nets_span(
                         break
                 else:
                     # Only parse TRACKS before COMPONENTS/NETS (TRACKS always appear in header)
-                    if b"TRACKS" in scan or b"tracks" in scan:
-                        _consume_tracks(scan, dbu)
+                    if b"TRACKS" in scan or b"tracks" in scan or b"Tracks" in scan:
+                        _consume_tracks(scan)
             else:
                 m_ne = _END_NETS_B_RE.search(scan)
                 if m_ne:
                     nets_end = base_off + m_ne.start()
                     break
             offset += len(chunk)
-            overlap = scan[-128:] if len(scan) > 128 else scan
+            overlap = scan[-1024:] if len(scan) > 1024 else scan
 
     if nets_start is not None and nets_end is None:
         nets_end = file_size
     span = (nets_start, nets_end) if (nets_start is not None and nets_end is not None and nets_end > nets_start) else None
+    tracks_h, tracks_v = _finalize_tracks(dbu)
     return dbu, tracks_h, tracks_v, span
 
 
@@ -660,11 +761,20 @@ def extract_routing_density_from_def(
         ph = tracks_h.get(lname)
         pv = tracks_v.get(lname)
         if ph is not None and pv is None:
-            direction: Literal["H", "V"] = "H"
-            pitch_um: float | None = ph
+            # Guard against DEFs that only emitted coarse non-preferred tracks on one axis
+            if segs >= 100 and v_len > 4 * h_len:
+                direction: Literal["H", "V"] = "V"
+                pitch_um: float | None = None
+            else:
+                direction = "H"
+                pitch_um = ph
         elif pv is not None and ph is None:
-            direction = "V"
-            pitch_um = pv
+            if segs >= 100 and h_len > 4 * v_len:
+                direction = "H"
+                pitch_um = None
+            else:
+                direction = "V"
+                pitch_um = pv
         elif ph is not None and pv is not None:
             if h_len >= v_len:
                 direction = "H"
