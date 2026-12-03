@@ -170,6 +170,37 @@ export interface TopSubblockBundle {
   area_summary?: TopCatalogAreaUpload | null
 }
 
+export interface PlacedInternalMacro {
+  macro: MacroBox
+  /** Placed local LLX inside the sub-block [0..sb.width] */
+  lx: number
+  /** Placed local LLY inside the sub-block [0..sb.height] */
+  ly: number
+  /** Strictly fixed physical oriented width (µm) — never scaled or rotated */
+  width: number
+  /** Strictly fixed physical oriented height (µm) — never scaled or rotated */
+  height: number
+  /** True when shifted away from original DB local coordinates */
+  relocated: boolean
+  /** True when the macro could not legally fit inside the resized boundary without overlap */
+  overflow: boolean
+}
+
+export type InternalMacroLayoutMode = 'exact_db' | 'anchored' | 'packed' | 'tight_packed' | 'overflow'
+
+export interface SubblockMacroLayoutResult {
+  macros: PlacedInternalMacro[]
+  totalCount: number
+  relocatedCount: number
+  overflowCount: number
+  isExactDb: boolean
+  mode: InternalMacroLayoutMode
+  /** Largest single fixed-orientation macro width (µm) */
+  minRequiredWidth: number
+  /** Largest single fixed-orientation macro height (µm) */
+  minRequiredHeight: number
+}
+
 export type UtilSeverity = 'empty' | 'low' | 'ok' | 'warn' | 'critical' | 'overflow'
 
 export interface SubblockUtilMetrics {
@@ -540,6 +571,7 @@ export function computeAutoFitSize(
   sb: TopSubblockEntry,
   targetUtilPct: number,
   axis: 'both' | 'width' | 'height' = 'both',
+  minSize?: { minWidth?: number; minHeight?: number },
 ): { width: number; height: number } | null {
   const target = Math.max(10, Math.min(98, targetUtilPct))
   const stdArea = Math.max(0, sb.est_std_area_um2 || 0)
@@ -551,22 +583,535 @@ export function computeAutoFitSize(
   const reqEffRectArea = reqCoreArea / areaFactor
   const curEffW = Math.max(10, sb.width - 2 * m)
   const curEffH = Math.max(10, sb.height - 2 * m)
+  const floorW = Math.max(40, Math.ceil(((minSize?.minWidth || 0) + 2 * m) * 10) / 10)
+  const floorH = Math.max(40, Math.ceil(((minSize?.minHeight || 0) + 2 * m) * 10) / 10)
 
   if (axis === 'width') {
-    const nextW = Math.max(40, Math.ceil((reqEffRectArea / curEffH + 2 * m) * 10) / 10)
+    const nextW = Math.max(floorW, Math.ceil((reqEffRectArea / curEffH + 2 * m) * 10) / 10)
     return { width: nextW, height: sb.height }
   }
   if (axis === 'height') {
-    const nextH = Math.max(40, Math.ceil((reqEffRectArea / curEffW + 2 * m) * 10) / 10)
+    const nextH = Math.max(floorH, Math.ceil((reqEffRectArea / curEffW + 2 * m) * 10) / 10)
     return { width: sb.width, height: nextH }
   }
   const aspect = curEffW / curEffH
   const nextEffW = Math.sqrt(reqEffRectArea * aspect)
   const nextEffH = reqEffRectArea / nextEffW
   return {
-    width: Math.max(40, Math.ceil((nextEffW + 2 * m) * 10) / 10),
-    height: Math.max(40, Math.ceil((nextEffH + 2 * m) * 10) / 10),
+    width: Math.max(floorW, Math.ceil((nextEffW + 2 * m) * 10) / 10),
+    height: Math.max(floorH, Math.ceil((nextEffH + 2 * m) * 10) / 10),
   }
+}
+
+// ---------------------------------------------------------------------------
+// Fixed-Size Internal Macro Auto-Layout (No Macro Scaling / No Auto-Rotation)
+// ---------------------------------------------------------------------------
+
+type LocalRect = [number, number, number, number]
+
+const MAX_TOP_INTERNAL_MACROS = 320
+
+function scanlineRunsAt(poly: [number, number][], ySample: number): [number, number][] {
+  const hits: number[] = []
+  const n = poly.length
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = poly[i]
+    const [bx, by] = poly[(i + 1) % n]
+    if ((ay <= ySample && ySample < by) || (by <= ySample && ySample < ay)) {
+      hits.push(ax + ((ySample - ay) * (bx - ax)) / (by - ay))
+    }
+  }
+  hits.sort((a, b) => a - b)
+  const runs: [number, number][] = []
+  for (let k = 0; k + 1 < hits.length; k += 2) {
+    if (hits[k + 1] - hits[k] > 1e-4) runs.push([hits[k], hits[k + 1]])
+  }
+  return runs
+}
+
+function intersectRunLists(a: [number, number][], b: [number, number][]): [number, number][] {
+  const out: [number, number][] = []
+  for (const [a0, a1] of a) {
+    for (const [b0, b1] of b) {
+      const l = Math.max(a0, b0)
+      const r = Math.min(a1, b1)
+      if (r - l > 1e-4) out.push([l, r])
+    }
+  }
+  return out
+}
+
+function pruneContainedRects(rects: LocalRect[], maxKeep = 220): LocalRect[] {
+  const eps = 1e-3
+  const n = rects.length
+  if (n <= 1) return rects
+  const removed = new Uint8Array(n)
+  for (let i = 0; i < n; i++) {
+    if (removed[i]) continue
+    const a = rects[i]
+    for (let j = i + 1; j < n; j++) {
+      if (removed[j]) continue
+      const b = rects[j]
+      if (a[0] >= b[0] - eps && a[1] >= b[1] - eps && a[2] <= b[2] + eps && a[3] <= b[3] + eps) {
+        removed[i] = 1
+        break
+      }
+      if (b[0] >= a[0] - eps && b[1] >= a[1] - eps && b[2] <= a[2] + eps && b[3] <= a[3] + eps) {
+        removed[j] = 1
+      }
+    }
+  }
+  const kept: LocalRect[] = []
+  for (let i = 0; i < n; i++) {
+    if (!removed[i]) kept.push(rects[i])
+  }
+  if (kept.length > maxKeep) {
+    kept.sort((a, b) => (b[2] - b[0]) * (b[3] - b[1]) - (a[2] - a[0]) * (a[3] - a[1]))
+    kept.length = maxKeep
+  }
+  return kept
+}
+
+/**
+ * Decomposes a sub-block's local boundary (rectangle or L/T/concave polygon) into
+ * its maximal axis-aligned interior rectangles, eroded inward by `coreMargin`.
+ */
+export function extractMaximalInteriorRects(
+  width: number,
+  height: number,
+  polygon: [number, number][] | null | undefined,
+  coreMargin = 0,
+): LocalRect[] {
+  const m = Math.max(0, coreMargin || 0)
+  const eps = 1e-3
+  if (width <= 2 * m + eps || height <= 2 * m + eps) return []
+  if (!polygon || polygon.length < 3) {
+    return [[m, m, width - m, height - m]]
+  }
+
+  const ys = [...new Set(polygon.map(p => Number(Math.max(0, Math.min(height, p[1])).toFixed(4))))].sort((a, b) => a - b)
+  if (ys.length < 2) return [[m, m, width - m, height - m]]
+
+  const slabs: { y0: number; y1: number; runs: [number, number][] }[] = []
+  for (let si = 0; si < ys.length - 1; si++) {
+    const y0 = ys[si]
+    const y1 = ys[si + 1]
+    const span = y1 - y0
+    if (span <= 1e-4) continue
+    const d = Math.min(1e-3, span * 0.05)
+    const rLow = scanlineRunsAt(polygon, y0 + d)
+    const rMid = scanlineRunsAt(polygon, 0.5 * (y0 + y1))
+    const rHi = scanlineRunsAt(polygon, y1 - d)
+    const runs = intersectRunLists(intersectRunLists(rLow, rMid), rHi)
+      .map(([x0, x1]) => [Math.max(0, x0), Math.min(width, x1)] as [number, number])
+      .filter(([x0, x1]) => x1 - x0 > 1e-4)
+    if (runs.length > 0) slabs.push({ y0, y1, runs })
+  }
+  if (slabs.length === 0) return [[m, m, width - m, height - m]]
+
+  const rawRects: LocalRect[] = []
+  for (let i = 0; i < slabs.length; i++) {
+    const yLo = slabs[i].y0
+    for (const run of slabs[i].runs) {
+      let active: [number, number][] = [run]
+      for (let j = i; j < slabs.length; j++) {
+        const nextActive = intersectRunLists(active, slabs[j].runs)
+        if (nextActive.length === 0) break
+        const yHi = slabs[j].y1
+        for (const [rx0, rx1] of nextActive) {
+          rawRects.push([rx0, yLo, rx1, yHi])
+        }
+        active = nextActive
+      }
+    }
+  }
+
+  const maximal = pruneContainedRects(rawRects, 220)
+  if (m <= 1e-4) return maximal
+  const eroded: LocalRect[] = []
+  for (const [x0, y0, x1, y1] of maximal) {
+    const nx0 = x0 + m
+    const ny0 = y0 + m
+    const nx1 = x1 - m
+    const ny1 = y1 - m
+    if (nx1 - nx0 > eps && ny1 - ny0 > eps) {
+      eroded.push([nx0, ny0, nx1, ny1])
+    }
+  }
+  return pruneContainedRects(eroded, 220)
+}
+
+function splitFreeRectsByOccupied(
+  freeRects: LocalRect[],
+  occX0: number,
+  occY0: number,
+  occX1: number,
+  occY1: number,
+): LocalRect[] {
+  const eps = 1e-3
+  const next: LocalRect[] = []
+  for (const r of freeRects) {
+    const [rx0, ry0, rx1, ry1] = r
+    if (occX0 >= rx1 - eps || occX1 <= rx0 + eps || occY0 >= ry1 - eps || occY1 <= ry0 + eps) {
+      next.push(r)
+      continue
+    }
+    if (occX0 > rx0 + eps) next.push([rx0, ry0, occX0, ry1])
+    if (occX1 < rx1 - eps) next.push([occX1, ry0, rx1, ry1])
+    if (occY0 > ry0 + eps) next.push([rx0, ry0, rx1, occY0])
+    if (occY1 < ry1 - eps) next.push([rx0, occY1, rx1, ry1])
+  }
+  return pruneContainedRects(next, 220)
+}
+
+interface InternalMacroLayoutItem {
+  origIdx: number
+  macro: MacroBox
+  w: number
+  h: number
+  origLx: number
+  origLy: number
+  tx: number
+  ty: number
+}
+
+interface LayoutAttemptResult {
+  placed: PlacedInternalMacro[]
+  overflowCount: number
+  totalDisp: number
+}
+
+function roundCoord(v: number): number {
+  return Math.round(v * 100) / 100
+}
+
+function rectFitsInsideAny(x0: number, y0: number, x1: number, y1: number, rects: LocalRect[]): boolean {
+  const eps = 1e-2
+  for (const [rx0, ry0, rx1, ry1] of rects) {
+    if (x0 >= rx0 - eps && y0 >= ry0 - eps && x1 <= rx1 + eps && y1 <= ry1 + eps) return true
+  }
+  return false
+}
+
+function runMaxRectsAttempt(
+  items: InternalMacroLayoutItem[],
+  order: number[],
+  initialFreeRects: LocalRect[],
+  gap: number,
+  strategy: 'anchored' | 'packed',
+  sbWidth: number,
+  sbHeight: number,
+): LayoutAttemptResult {
+  const eps = 1e-2
+  let freeRects: LocalRect[] = initialFreeRects.map(r => [...r] as LocalRect)
+  const placedByIdx: PlacedInternalMacro[] = new Array(items.length)
+  let overflowCount = 0
+  let totalDisp = 0
+
+  for (const idx of order) {
+    const it = items[idx]
+    let bestScore = Infinity
+    let bestDist = Infinity
+    let bestX = 0
+    let bestY = 0
+    let found = false
+
+    for (const [rx0, ry0, rx1, ry1] of freeRects) {
+      const rw = rx1 - rx0
+      const rh = ry1 - ry0
+      if (rw + eps < it.w || rh + eps < it.h) continue
+
+      const maxX = Math.max(rx0, rx1 - it.w)
+      const maxY = Math.max(ry0, ry1 - it.h)
+
+      if (strategy === 'anchored') {
+        const cx = Math.max(rx0, Math.min(maxX, it.tx))
+        const cy = Math.max(ry0, Math.min(maxY, it.ty))
+        const dist = Math.hypot(cx - it.tx, cy - it.ty)
+        const ssf = Math.min(Math.max(0, rw - it.w), Math.max(0, rh - it.h))
+        const score = dist + ssf * 0.002
+        if (score < bestScore - 1e-6 || (Math.abs(score - bestScore) <= 1e-6 && dist < bestDist)) {
+          bestScore = score
+          bestDist = dist
+          bestX = cx
+          bestY = cy
+          found = true
+        }
+      } else {
+        const ssf = Math.min(Math.max(0, rw - it.w), Math.max(0, rh - it.h))
+        const lsf = Math.max(Math.max(0, rw - it.w), Math.max(0, rh - it.h))
+        const corners: [number, number][] = [
+          [rx0, ry0],
+          [maxX, ry0],
+          [rx0, maxY],
+          [maxX, maxY],
+        ]
+        for (const [cx, cy] of corners) {
+          const dist = Math.hypot(cx - it.tx, cy - it.ty)
+          const score = ssf * 1.45 + lsf * 0.06 + dist * 0.42
+          if (score < bestScore - 1e-6 || (Math.abs(score - bestScore) <= 1e-6 && dist < bestDist)) {
+            bestScore = score
+            bestDist = dist
+            bestX = cx
+            bestY = cy
+            found = true
+          }
+        }
+      }
+    }
+
+    if (found) {
+      const lx = roundCoord(bestX)
+      const ly = roundCoord(bestY)
+      const disp = Math.hypot(lx - it.tx, ly - it.ty)
+      totalDisp += disp
+      placedByIdx[idx] = {
+        macro: it.macro,
+        lx,
+        ly,
+        width: it.w,
+        height: it.h,
+        relocated: Math.hypot(lx - it.origLx, ly - it.origLy) > 0.5,
+        overflow: false,
+      }
+      freeRects = splitFreeRectsByOccupied(
+        freeRects,
+        bestX - gap,
+        bestY - gap,
+        bestX + it.w + gap,
+        bestY + it.h + gap,
+      )
+    } else {
+      overflowCount += 1
+      // Keep exact 1:1 physical dimensions even on overflow; anchor visibly around target
+      const clampedX = sbWidth >= it.w ? Math.max(0, Math.min(sbWidth - it.w, it.tx)) : (sbWidth - it.w) * 0.5
+      const clampedY = sbHeight >= it.h ? Math.max(0, Math.min(sbHeight - it.h, it.ty)) : (sbHeight - it.h) * 0.5
+      const lx = roundCoord(clampedX)
+      const ly = roundCoord(clampedY)
+      totalDisp += Math.hypot(lx - it.tx, ly - it.ty) + 1e5
+      placedByIdx[idx] = {
+        macro: it.macro,
+        lx,
+        ly,
+        width: it.w,
+        height: it.h,
+        relocated: Math.hypot(lx - it.origLx, ly - it.origLy) > 0.5,
+        overflow: true,
+      }
+    }
+  }
+
+  return { placed: placedByIdx, overflowCount, totalDisp }
+}
+
+/**
+ * Computes deterministic, strictly fixed-size & fixed-orientation placements for all
+ * internal hard macros (SRAM / IP / Macro) inside a resized `real_db` sub-block.
+ *
+ * - Macros NEVER shrink, stretch, or change orientation.
+ * - At 1:1 original DB size (with zero core margin), exact original DB coordinates are preserved.
+ * - During resize, macros smoothly track their relative anchor position and automatically
+ *   re-layout inside the resized sub-block (including L/T-shaped polygons) to avoid overlap
+ *   and boundary violations.
+ * - Macros that physically cannot fit are returned with `overflow: true` at exact 1:1 size.
+ */
+export function layoutInternalMacrosForSubblock(
+  sb: TopSubblockEntry,
+  bundle: TopSubblockBundle | undefined,
+): SubblockMacroLayoutResult {
+  if (sb.mode !== 'real_db' || !bundle || bundle.macros.length === 0) {
+    return {
+      macros: [],
+      totalCount: 0,
+      relocatedCount: 0,
+      overflowCount: 0,
+      isExactDb: true,
+      mode: 'exact_db',
+      minRequiredWidth: 0,
+      minRequiredHeight: 0,
+    }
+  }
+
+  const ox = bundle.die_bbox[0]
+  const oy = bundle.die_bbox[1]
+  const origDbW = Math.max(1e-6, bundle.die_bbox[2] - bundle.die_bbox[0])
+  const origDbH = Math.max(1e-6, bundle.die_bbox[3] - bundle.die_bbox[1])
+  const rawMacros = bundle.macros.slice(0, MAX_TOP_INTERNAL_MACROS)
+
+  let minRequiredWidth = 0
+  let minRequiredHeight = 0
+  const items: InternalMacroLayoutItem[] = rawMacros.map((macro, origIdx) => {
+    const [w, h] = orientedSize(macro.width, macro.height, macro.orient)
+    if (w > minRequiredWidth) minRequiredWidth = w
+    if (h > minRequiredHeight) minRequiredHeight = h
+    const origLx = roundCoord(macro.llx - ox)
+    const origLy = roundCoord(macro.lly - oy)
+    const origSpanX = origDbW - w
+    const origSpanY = origDbH - h
+    const fx = origSpanX > 1e-3 ? Math.max(0, Math.min(1, origLx / origSpanX)) : 0.5
+    const fy = origSpanY > 1e-3 ? Math.max(0, Math.min(1, origLy / origSpanY)) : 0.5
+    const tx = sb.width >= w ? fx * (sb.width - w) : (sb.width - w) * 0.5
+    const ty = sb.height >= h ? fy * (sb.height - h) : (sb.height - h) * 0.5
+    return { origIdx, macro, w, h, origLx, origLy, tx, ty }
+  })
+
+  const coreMargin = Math.max(0, sb.core_margin_um || 0)
+  const isExactDb =
+    Math.abs(sb.width - origDbW) <= 0.5 &&
+    Math.abs(sb.height - origDbH) <= 0.5 &&
+    coreMargin <= 0.01
+
+  if (isExactDb) {
+    return {
+      macros: items.map(it => ({
+        macro: it.macro,
+        lx: it.origLx,
+        ly: it.origLy,
+        width: it.w,
+        height: it.h,
+        relocated: false,
+        overflow: false,
+      })),
+      totalCount: items.length,
+      relocatedCount: 0,
+      overflowCount: 0,
+      isExactDb: true,
+      mode: 'exact_db',
+      minRequiredWidth,
+      minRequiredHeight,
+    }
+  }
+
+  const initialFreeRects = extractMaximalInteriorRects(sb.width, sb.height, sb.polygon, coreMargin)
+
+  const haloVals = items
+    .map(it => Math.max(it.macro.halo_um[0], it.macro.halo_um[1], it.macro.halo_um[2], it.macro.halo_um[3]))
+    .filter(v => v > 0)
+  const preferredGap = haloVals.length > 0
+    ? Math.max(4, Math.min(10, Math.round(haloVals.reduce((s, v) => s + v, 0) / haloVals.length)))
+    : 4
+
+  // Fast smooth path: when all macros at their proportional anchor targets already fit inside
+  // the sub-block polygon with zero pairwise collision (e.g. expanding or mild resize), preserve
+  // exact continuous anchor coordinates with zero order-dependent jumps.
+  let directAnchoredValid = initialFreeRects.length > 0
+  if (directAnchoredValid) {
+    for (let i = 0; i < items.length; i++) {
+      const a = items[i]
+      if (!rectFitsInsideAny(a.tx, a.ty, a.tx + a.w, a.ty + a.h, initialFreeRects)) {
+        directAnchoredValid = false
+        break
+      }
+      for (let j = i + 1; j < items.length; j++) {
+        const b = items[j]
+        if (
+          a.tx < b.tx + b.w + preferredGap - 0.05 &&
+          a.tx + a.w + preferredGap > b.tx + 0.05 &&
+          a.ty < b.ty + b.h + preferredGap - 0.05 &&
+          a.ty + a.h + preferredGap > b.ty + 0.05
+        ) {
+          directAnchoredValid = false
+          break
+        }
+      }
+      if (!directAnchoredValid) break
+    }
+  }
+
+  if (directAnchoredValid) {
+    const placed: PlacedInternalMacro[] = items.map(it => {
+      const lx = roundCoord(it.tx)
+      const ly = roundCoord(it.ty)
+      return {
+        macro: it.macro,
+        lx,
+        ly,
+        width: it.w,
+        height: it.h,
+        relocated: Math.hypot(lx - it.origLx, ly - it.origLy) > 0.5,
+        overflow: false,
+      }
+    })
+    return {
+      macros: placed,
+      totalCount: items.length,
+      relocatedCount: placed.filter(p => p.relocated).length,
+      overflowCount: 0,
+      isExactDb: false,
+      mode: 'anchored',
+      minRequiredWidth,
+      minRequiredHeight,
+    }
+  }
+
+  const areaOrder = items
+    .map((_, i) => i)
+    .sort((a, b) => {
+      const da = items[b].w * items[b].h - items[a].w * items[a].h
+      if (Math.abs(da) > 1e-3) return da
+      const dm = Math.max(items[b].w, items[b].h) - Math.max(items[a].w, items[a].h)
+      if (Math.abs(dm) > 1e-3) return dm
+      return a - b
+    })
+
+  const maxSideOrder = items
+    .map((_, i) => i)
+    .sort((a, b) => {
+      const dm = Math.max(items[b].w, items[b].h) - Math.max(items[a].w, items[a].h)
+      if (Math.abs(dm) > 1e-3) return dm
+      const da = items[b].w * items[b].h - items[a].w * items[a].h
+      if (Math.abs(da) > 1e-3) return da
+      return a - b
+    })
+
+  const finalize = (res: LayoutAttemptResult, mode: InternalMacroLayoutMode): SubblockMacroLayoutResult => ({
+    macros: res.placed,
+    totalCount: items.length,
+    relocatedCount: res.placed.filter(p => p.relocated).length,
+    overflowCount: res.overflowCount,
+    isExactDb: false,
+    mode: res.overflowCount > 0 ? 'overflow' : mode,
+    minRequiredWidth,
+    minRequiredHeight,
+  })
+
+  // Stage 1: Anchored nearest-free-slot MaxRects with preferred macro channel gap
+  const anchoredRes = runMaxRectsAttempt(items, areaOrder, initialFreeRects, preferredGap, 'anchored', sb.width, sb.height)
+  if (anchoredRes.overflowCount === 0) {
+    return finalize(anchoredRes, 'anchored')
+  }
+
+  // Stage 2a: Tight corner MaxRects packing with preferred channel gap (handles aspect-ratio reflow)
+  const packedGapA = runMaxRectsAttempt(items, areaOrder, initialFreeRects, preferredGap, 'packed', sb.width, sb.height)
+  const packedGapB = runMaxRectsAttempt(items, maxSideOrder, initialFreeRects, preferredGap, 'packed', sb.width, sb.height)
+  const bestPackedGap =
+    packedGapB.overflowCount < packedGapA.overflowCount ||
+    (packedGapB.overflowCount === packedGapA.overflowCount && packedGapB.totalDisp < packedGapA.totalDisp)
+      ? packedGapB
+      : packedGapA
+  if (bestPackedGap.overflowCount === 0) {
+    return finalize(bestPackedGap, 'packed')
+  }
+
+  // Stage 2b: Tight zero-gap packing (bare physical macro footprint, touching allowed)
+  const packedTightA = runMaxRectsAttempt(items, areaOrder, initialFreeRects, 0, 'packed', sb.width, sb.height)
+  const packedTightB = runMaxRectsAttempt(items, maxSideOrder, initialFreeRects, 0, 'packed', sb.width, sb.height)
+  const bestPackedTight =
+    packedTightB.overflowCount < packedTightA.overflowCount ||
+    (packedTightB.overflowCount === packedTightA.overflowCount && packedTightB.totalDisp < packedTightA.totalDisp)
+      ? packedTightB
+      : packedTightA
+  if (bestPackedTight.overflowCount === 0) {
+    return finalize(bestPackedTight, 'tight_packed')
+  }
+
+  // True physical overflow: pick whichever attempt cleanly placed the most fixed-size macros
+  const candidates = [bestPackedTight, bestPackedGap, anchoredRes]
+  let best = candidates[0]
+  for (let i = 1; i < candidates.length; i++) {
+    if (candidates[i].overflowCount < best.overflowCount) best = candidates[i]
+  }
+  return finalize(best, 'overflow')
 }
 
 // ---------------------------------------------------------------------------
@@ -1456,7 +2001,7 @@ export function exportTopPlanTcl(
       if (hl > 0 || hb > 0 || hr > 0 || ht > 0) {
         lines.push(`addHaloToBlock ${hl.toFixed(2)} ${hb.toFixed(2)} ${hr.toFixed(2)} ${ht.toFixed(2)} {${sb.inst_name}}`)
       }
-      if (sb.mode === 'blackbox' || resized) {
+      if (sb.kind === 'subblock' && (sb.mode === 'blackbox' || resized)) {
         lines.push(`# Block floorplan target size: floorPlan -s ${sb.width.toFixed(2)} ${sb.height.toFixed(2)} 0 0 0 0  ;# inside ${sb.master}`)
       }
     } else {
@@ -1471,7 +2016,7 @@ export function exportTopPlanTcl(
         lines.push(`  create_keepout_margin -type hard -outer {${hl.toFixed(2)} ${hb.toFixed(2)} ${hr.toFixed(2)} ${ht.toFixed(2)}} $_blk`)
       }
       lines.push('}')
-      if (sb.mode === 'blackbox' || resized) {
+      if (sb.kind === 'subblock' && (sb.mode === 'blackbox' || resized)) {
         lines.push(`# Block boundary resize target: initialize_floorplan -side_length {${sb.width.toFixed(2)} ${sb.height.toFixed(2)}}  ;# inside ${sb.master}`)
       }
     }

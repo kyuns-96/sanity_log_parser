@@ -558,6 +558,45 @@
   font-size: 11px;
   color: var(--muted-foreground);
 }
+.fp-top-macro-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-soft);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+}
+.fp-top-macro-status svg { flex-shrink: 0; }
+.fp-top-macro-status.is-relocated {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+  background: color-mix(in srgb, var(--primary) 8%, var(--card));
+  color: var(--primary);
+}
+.fp-top-macro-status.is-overflow {
+  border-color: color-mix(in srgb, #dc2626 55%, var(--border));
+  background: color-mix(in srgb, #dc2626 10%, var(--card));
+  color: #dc2626;
+  font-weight: 600;
+}
+:root[data-theme='dark'] .fp-top-macro-status.is-overflow { color: #f87171; }
+
+.fp-top-fixed-size-note {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: var(--surface-soft);
+  border: 1px dashed var(--border);
+}
+.fp-top-inspector label:not(.fp-top-check-row) input:disabled,
+.fp-top-inspector label:not(.fp-top-check-row) select:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
 
 .fp-top-util-card {
   padding: 9px 10px;
