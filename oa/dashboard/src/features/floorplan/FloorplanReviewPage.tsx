@@ -5099,6 +5099,9 @@ export default function FloorplanReviewPage() {
                 zIndex={isSplit ? 24 + floatingZOrder.indexOf('ai') : floatingPanelZIndex.ai}
                 onFocus={() => bringFloatingPanelToFront('ai')}
                 onInteractingChange={setAiInteracting}
+                authRequest={auth.request}
+                demo={atlas.demo}
+                areaProjectId={areaProjectId || undefined}
                 hasCtsPack={Boolean(isSecondaryFocused ? focusedSecondaryBinding.ctsPackStore : ctsPackStore)}
                 hasRoutingPack={Boolean(routingPackStore)}
                 hasCompareScene={Boolean(detail?.compare_scene)}

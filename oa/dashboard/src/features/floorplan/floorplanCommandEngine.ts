@@ -70,6 +70,8 @@ import {
   validatePlanEnvelope,
   type FloorplanAction,
   type FloorplanAiPlanEnvelope,
+  type FloorplanClarification,
+  type FloorplanClarificationOption,
   type FloorplanQuery,
   type PaneTarget,
   type RulerEndpointSpec,
@@ -3084,10 +3086,275 @@ function parseClauseToPlan(
   return false
 }
 
-export function interpretLocalCommand(rawText: string, host: FloorplanCommandHost): LocalInterpretResult {
+export function guardPlanCapabilities(
+  envelope: FloorplanAiPlanEnvelope,
+  host: FloorplanCommandHost,
+): FloorplanAiPlanEnvelope {
+  if (envelope.mode !== 'execute' || !envelope.actions?.length) return envelope
+  const focusedPane = host.panes.find(p => p.paneId === host.focusedPaneId) || host.panes[0] || null
+  const hasCts = Boolean(focusedPane?.ctsPackStore)
+  const hasRouting = Boolean(focusedPane?.routingPackStore)
+  const hasCompare = Boolean(host.detail?.compare_scene)
+  const siblingCount = host.detail?.sibling_steps?.length || 0
+
+  for (const act of envelope.actions) {
+    const targetPane = 'pane' in act && act.pane !== undefined
+      ? (resolveTargetPanes(host, act.pane)[0] || focusedPane)
+      : focusedPane
+    const paneHasCts = Boolean(targetPane?.ctsPackStore)
+    const paneHasRouting = Boolean(targetPane?.routingPackStore)
+
+    if ((!paneHasCts || !hasCts) && (act.type === 'cts.focus_sink' || act.type === 'cts.open_tab' || (act.type === 'cts.set_state' && act.enabled !== false))) {
+      return {
+        mode: 'unsupported',
+        reply: '현재 버전에 CTS 팩(DAFPCTS1)이 로드되지 않아 CTS 분석을 수행할 수 없습니다.',
+        unsupported: {
+          reasonCode: 'data_not_loaded',
+          missingRequirement: '현재 버전에 CTS 팩(DAFPCTS1)이 업로드되지 않았습니다.',
+          alternatives: [
+            { label: 'Cell Density 히트맵 보기', prompt: 'Cell Density 히트맵 켜줘' },
+            { label: '모듈 전체 색칠', prompt: '모듈 전체 색칠해줘' },
+          ],
+        },
+      }
+    }
+    if ((!paneHasRouting || !hasRouting) && act.type === 'heatmap.set' && act.mode === 'routing_density') {
+      return {
+        mode: 'unsupported',
+        reply: '현재 버전에 Routing 팩(DAFPRTG1)이 로드되지 않아 Routing Congestion 히트맵을 표시할 수 없습니다.',
+        unsupported: {
+          reasonCode: 'data_not_loaded',
+          missingRequirement: '현재 버전에 Routing 팩(DAFPRTG1)이 업로드되지 않았습니다.',
+          alternatives: [
+            { label: 'Cell Density 히트맵 보기', prompt: 'Cell Density 히트맵 켜줘' },
+            { label: 'LVT 40%+ 히트맵 보기', prompt: 'LVT 히트맵 켜고 40% 이상만 보여줘' },
+          ],
+        },
+      }
+    }
+    if (!hasCompare && siblingCount <= 1 && act.type === 'heatmap.set_delta' && act.enabled && !act.compareStep && !act.compareFpId) {
+      return {
+        mode: 'unsupported',
+        reply: '비교할 이전 스텝이나 다른 Floorplan 버전이 없어 밀도 차이(Δ) 비교를 실행할 수 없습니다.',
+        unsupported: {
+          reasonCode: 'data_not_loaded',
+          missingRequirement: '비교 가능한 다른 스텝/버전이 존재하지 않습니다.',
+          alternatives: [
+            { label: '현재 Cell Density 보기', prompt: 'Cell Density 히트맵 켜줘' },
+          ],
+        },
+      }
+    }
+    if (!host.canWrite && (act.type === 'review.save' || act.type === 'proposal.save')) {
+      return {
+        mode: 'unsupported',
+        reply: '현재 계정은 읽기 전용 권한이라 리뷰 또는 배치 제안을 DB에 저장할 수 없습니다.',
+        unsupported: {
+          reasonCode: 'permission_denied',
+          missingRequirement: '현재 프로젝트/블록의 쓰기 권한(can_write)이 필요합니다.',
+          alternatives: [
+            { label: '현재 화면 스냅샷 캡처', prompt: '화면 스냅샷 캡처해줘' },
+          ],
+        },
+      }
+    }
+  }
+  return envelope
+}
+
+function detectLocalUnsupportedRequest(text: string): FloorplanAiPlanEnvelope | null {
+  if (/(실제\s*(?:라우팅|배치|pnr)|innovus\s*실행|fc\s*실행|fusion\s*compiler\s*실행|auto\s*route|run\s*(?:pnr|route|place))/i.test(text)) {
+    return {
+      mode: 'unsupported',
+      reply: 'Floorplan Review 뷰어는 읽기·검토·배치 초안 도구이므로 실제 PnR(Innovus/FC) 라우팅이나 배치를 직접 실행할 수 없습니다.',
+      unsupported: {
+        reasonCode: 'external_tool_required',
+        missingRequirement: '실제 배치·라우팅 실행은 VWP의 Innovus / Fusion Compiler에서 수행해야 합니다.',
+        alternatives: [
+          { label: 'Sandbox에서 SRAM 배치 초안 만들기', prompt: 'SRAM 매크로 선택' },
+          { label: 'Routing 혼잡 핫스팟 확인', prompt: 'routing congestion 제일 심한 곳 확대' },
+        ],
+      },
+    }
+  }
+  if (/(버퍼\s*삽입|netlist\s*수정|네트리스트\s*수정|eco\s*실행|타이밍\s*재계산|ir\s*drop|em\s*해석|lvs\s*검사|drc\s*signoff)/i.test(text)) {
+    return {
+      mode: 'unsupported',
+      reply: '네트리스트/ECO 수정, Signoff DRC/LVS, IR Drop·EM 해석이나 정적 타이밍 재계산은 이 뷰어에서 수행할 수 없습니다.',
+      unsupported: {
+        reasonCode: 'capability_not_supported',
+        missingRequirement: '외부 Signoff/STA 도구(PrimeTime, RedHawk, Calibre 등) 영역의 작업입니다.',
+        alternatives: [
+          { label: 'Sandbox 매크로 겹침/이탈 점검', prompt: '샌드박스 DRC 점검해줘' },
+          { label: 'CTS 최악 Skew Sink 확인', prompt: 'CTS skew 제일 큰 sink 찾아서 줌인해줘' },
+        ],
+      },
+    }
+  }
+  if (/(원본\s*(?:def|lef)|def\s*(?:파일\s*)?다운로드|lef\s*다운로드|netlist\s*다운로드)/i.test(text)) {
+    return {
+      mode: 'unsupported',
+      reply: '보안·저장 경계 정책상 원본 DEF/LEF 파일이나 네트리스트는 OA 웹에서 다운로드하거나 AI에 제공할 수 없습니다.',
+      unsupported: {
+        reasonCode: 'out_of_scope',
+        missingRequirement: '원본 CAD 파일(DEF/LEF)은 VWP 내부에만 보관됩니다.',
+        alternatives: [
+          { label: '현재 도면 스냅샷 캡처', prompt: '화면 스냅샷 캡처해줘' },
+          { label: '컨텍스트 요약 보기', prompt: '/context' },
+        ],
+      },
+    }
+  }
+  if (/(confluence|컨플루언스).*(수정|편집|삭제|덮어쓰|update|delete|edit)/i.test(text)) {
+    return {
+      mode: 'unsupported',
+      reply: 'Confluence 연동은 안전 정책상 신규 페이지 생성(Create-Only)만 지원하며 기존 페이지 수정·삭제는 불가능합니다.',
+      unsupported: {
+        reasonCode: 'capability_not_supported',
+        missingRequirement: 'Confluence 기존 페이지 수정/삭제는 정책상 차단되어 있습니다.',
+        alternatives: [
+          { label: 'Confluence 신규 게시 창 열기', prompt: 'Confluence 열기' },
+        ],
+      },
+    }
+  }
+  return null
+}
+
+function detectLocalClarification(text: string, host: FloorplanCommandHost): FloorplanAiPlanEnvelope | null {
+  const t = text.trim()
+
+  // 1. Ambiguous "매크로 이동해줘" without dx/dy/coordinates
+  if (/(매크로|sram).*(이동|옮겨|move)/i.test(t) && !/(-?\d+(?:\.\d+)?)/.test(t)) {
+    return {
+      mode: 'clarify',
+      reply: '매크로를 어느 방향으로 얼마나 이동할지 알려주세요.',
+      clarification: {
+        question: '이동 방향과 거리(µm) 또는 정렬 방식을 선택해 주세요.',
+        reason: 'missing_parameter',
+        options: [
+          { label: '선택 매크로 왼쪽 정렬', value: '선택 매크로 왼쪽 정렬', action: { type: 'sandbox.align', edge: 'left' } },
+          { label: '선택 매크로 오른쪽 +20µm 이동', value: '오른쪽으로 20um 이동', action: { type: 'sandbox.move', dx: 20, dy: 0 } },
+          { label: '선택 매크로 위쪽 +20µm 이동', value: '위쪽으로 20um 이동', action: { type: 'sandbox.move', dx: 0, dy: 20 } },
+          { label: 'X축 15µm 간격 나열', value: 'X축 15um 간격 배치', action: { type: 'sandbox.stack', axis: 'x', gapUm: 15 } },
+        ],
+        allowFreeText: true,
+      },
+    }
+  }
+
+  // 2. Ambiguous step switch / compare without specifying which step
+  const hasExplicitStep = /\b(syn|init_floorplan|floorplan|place|cts|route_opt|route|chip_finish|eco\d{2}|prev|이전|직전)\b/i.test(t)
+  if (!hasExplicitStep && /(스텝|step|단계).*(바꿔|전환|이동|비교)/i.test(t)) {
+    const siblings = (host.detail?.sibling_steps || []).filter(s => s.id !== host.selectedFpId)
+    if (siblings.length >= 2) {
+      const isCompare = /(비교|compare)/i.test(t)
+      const options: FloorplanClarificationOption[] = siblings.slice(0, 5).map(s => {
+        const label = (s.step || s.fp_ver).toUpperCase()
+        return {
+          label: isCompare ? `${label} 스텝과 비교` : `${label} 스텝으로 이동`,
+          value: isCompare ? `${label} 스텝 비교` : `${label} 스텝으로 이동`,
+          action: isCompare
+            ? { type: 'scope.set_compare', fpId: s.id }
+            : { type: 'scope.switch_step', fpId: s.id },
+        }
+      })
+      return {
+        mode: 'clarify',
+        reply: isCompare ? '비교할 대상 스텝을 선택해 주세요.' : '전환할 대상 스텝을 선택해 주세요.',
+        clarification: {
+          question: isCompare ? '어느 스텝과 비교할까요?' : '어느 스텝으로 전환할까요?',
+          reason: 'missing_parameter',
+          options,
+          allowFreeText: true,
+        },
+      }
+    }
+  }
+
+  // 3. Ambiguous module/macro focus when multiple distinct candidates match a short generic token
+  if (/^(?:['"`]?[a-zA-Z0-9_*/-]+['"`]?\s*)?(?:모듈|매크로)?\s*['"`]?[a-zA-Z0-9_*/-]{2,40}['"`]?\s*(?:확대|줌인|줌|포커스|focus|zoom)\s*(?:해줘|해)?$/i.test(t)) {
+    const q = extractQuotedOrIdentifier(t, /(모듈|매크로|확대|줌인|줌|포커스|focus|zoom|해줘|해)/gi)
+    const pane = resolveTargetPanes(host)[0]
+    if (q && pane?.scene && !/(화면|전체|핫스팟|혼잡|밀도|lvt|skew|sink|cts)/i.test(t)) {
+      const macros = findMatchingMacros(getEffectiveMacrosForPane(host, pane), q)
+      const mods = findMatchingModulePaths(pane, [q])
+      const exactMacro = macros.find(m => m.inst_name.toLowerCase() === q.toLowerCase())
+      const exactMod = mods.find(m => m.path.toLowerCase() === q.toLowerCase())
+      if (!exactMacro && !exactMod) {
+        const candidates: FloorplanClarificationOption[] = []
+        for (const m of mods.slice(0, 4)) {
+          candidates.push({
+            label: `모듈 ${m.path} (${m.cellCount.toLocaleString()} cells)`,
+            value: `모듈 '${m.path}' 확대`,
+            action: { type: 'camera.focus_module', query: m.path, highlight: true },
+          })
+        }
+        for (const m of macros.slice(0, Math.max(0, 5 - candidates.length))) {
+          candidates.push({
+            label: `매크로 ${m.inst_name} (${m.kind})`,
+            value: `매크로 '${m.inst_name}' 확대`,
+            action: { type: 'camera.focus_macro', query: m.inst_name, select: true },
+          })
+        }
+        if (candidates.length >= 2) {
+          if (mods.length >= 2) {
+            candidates.push({
+              label: `일치 모듈 전체 색칠 (${Math.min(mods.length, 16)}개)`,
+              value: `모듈 '${q}' 색칠`,
+              action: { type: 'modules.highlight', patterns: [q], focusFirst: true },
+            })
+          }
+          return {
+            mode: 'clarify',
+            reply: `'${q}'와 일치하는 후보가 ${mods.length + macros.length}개 있습니다. 어느 대상을 확대할까요?`,
+            clarification: {
+              question: `'${q}' 검색 결과 중 확대할 대상을 선택해 주세요.`,
+              reason: 'ambiguous_target',
+              options: candidates.slice(0, 6),
+              allowFreeText: true,
+            },
+          }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+export function interpretLocalCommand(
+  rawText: string,
+  host: FloorplanCommandHost,
+  prevClarification?: FloorplanClarification | null,
+): LocalInterpretResult {
   const trimmed = rawText.trim()
   if (!trimmed) {
     return { envelope: { mode: 'reply', reply: '명령을 입력하세요. (`/help`로 예시 보기)' } }
+  }
+
+  // Follow-up numeric answer to a previous clarification card ("1", "2번", "#3")
+  if (prevClarification?.options?.length) {
+    const numPick = trimmed.match(/^#?(\d+)\s*(?:번|번째)?$/)
+    if (numPick) {
+      const idx = Number(numPick[1]) - 1
+      const chosen = prevClarification.options[idx]
+      if (chosen) {
+        if (chosen.action) {
+          return {
+            envelope: guardPlanCapabilities(
+              {
+                mode: 'execute',
+                reply: `'${chosen.label}' 선택지를 실행합니다.`,
+                actions: [chosen.action],
+              },
+              host,
+            ),
+          }
+        }
+        return interpretLocalCommand(chosen.value, host, null)
+      }
+    }
   }
 
   // Slash utility commands
@@ -3096,13 +3363,14 @@ export function interpretLocalCommand(rawText: string, host: FloorplanCommandHos
       envelope: {
         mode: 'reply',
         reply: [
-          'Phase 1 로컬 커맨드 엔진 (자연어 · JSON 플랜 · Bound Tcl 모두 지원):',
+          'Floorplan AI 커맨드 (OA AI 연결 시 자유 자연어 · 미연결 시 로컬 엔진/JSON/Tcl 지원):',
           '• 핫스팟/히트맵: "M4 congestion 제일 심한 곳 확대", "LVT 40% 이상 히트맵", "이전 스텝 밀도 비교", "히트맵 꺼"',
           '• CTS: "CTS 최악 skew sink 줌인", "CTS latency 컬러", "CTS tree 탭 열어", "CTS 꺼"',
           '• 모듈/매크로: "모듈 전체 색칠", "모듈 색칠 초기화", "SRAM 매크로 조회", "화면 맞춤"',
           '• 창 분할/전체화면: "좌우 분할하고 카메라 동기화 켜줘", "분할 해제", "전체화면 켜"',
           '• 편집 초안(B): "SRAM 매크로 선택해서 왼쪽 정렬", "바운드 이탈 확인", "create_bound ..." Tcl 붙여넣기, "리뷰 저장해줘"(확인 카드)',
-          '• 개발/검증: `/context` (AI 입력 다이제스트), `/schema` (액션 목록), `/undo` (되돌리기), JSON `{"actions":[...]}` 직접 붙여넣기',
+          '• 역질문/불가능 안내: 모호한 명령("매크로 이동해줘")은 선택지 역질문, 뷰어 밖 요청("실제 PnR 라우팅 돌려줘")은 불가 사유+대안 안내',
+          '• 개발/검증: `/context`, `/schema`, `/undo`, JSON `{"actions":[...]}` 직접 붙여넣기',
         ].join('\n'),
       },
     }
@@ -3119,7 +3387,7 @@ export function interpretLocalCommand(rawText: string, host: FloorplanCommandHos
     return {
       envelope: {
         mode: 'query',
-        reply: 'Phase 2 LLM 플래너에 전달될 Compact Context Digest를 조회합니다.',
+        reply: 'OA AI 플래너에 전달될 Compact Context Digest를 조회합니다.',
         queries: [{ type: 'query.context' }],
       },
     }
@@ -3129,14 +3397,14 @@ export function interpretLocalCommand(rawText: string, host: FloorplanCommandHos
     return {
       envelope: {
         mode: 'reply',
-        reply: `지원 스키마 (${FLOORPLAN_COMMAND_SCHEMA_VERSION}): Action ${ALL_ACTION_TYPES.length}종 (Tier 0/1/2) · Query ${ALL_QUERY_TYPES.length}종.\n`
+        reply: `지원 스키마 (${FLOORPLAN_COMMAND_SCHEMA_VERSION}): Action ${ALL_ACTION_TYPES.length}종 (Tier 0/1/2) · Query ${ALL_QUERY_TYPES.length}종 · Mode 5종(execute/query/clarify/unsupported/reply).\n`
           + `Action: ${ALL_ACTION_TYPES.join(', ')}\n`
           + `Query: ${ALL_QUERY_TYPES.join(', ')}`,
       },
     }
   }
 
-  // Raw JSON Plan Envelope or Action Array (direct Phase 2 LLM output harness!)
+  // Raw JSON Plan Envelope or Action Array
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       const parsed = JSON.parse(trimmed)
@@ -3151,10 +3419,13 @@ export function interpretLocalCommand(rawText: string, host: FloorplanCommandHos
         }
       }
       return {
-        envelope: {
-          ...validated.value,
-          ...(validated.errors.length ? { warnings: [...(validated.value.warnings || []), ...validated.errors] } : {}),
-        },
+        envelope: guardPlanCapabilities(
+          {
+            ...validated.value,
+            ...(validated.errors.length ? { warnings: [...(validated.value.warnings || []), ...validated.errors] } : {}),
+          },
+          host,
+        ),
       }
     } catch (err) {
       return {
@@ -3175,6 +3446,18 @@ export function interpretLocalCommand(rawText: string, host: FloorplanCommandHos
         actions: [{ type: 'bound.add_from_tcl', tcl: trimmed, tool: 'auto' }],
       },
     }
+  }
+
+  // Explicitly detect impossible / external-tool requests before rule parsing
+  const unsupported = detectLocalUnsupportedRequest(trimmed)
+  if (unsupported) {
+    return { envelope: unsupported }
+  }
+
+  // Explicitly detect ambiguous / missing-parameter requests and ask clarifying question
+  const clarify = detectLocalClarification(trimmed, host)
+  if (clarify) {
+    return { envelope: clarify }
   }
 
   // Multi-clause natural language split (supports Korean verb suffixes like "분할하고 ...")
@@ -3206,8 +3489,19 @@ export function interpretLocalCommand(rawText: string, host: FloorplanCommandHos
   if (!actions.length && !queries.length && !preQueries.length) {
     return {
       envelope: {
-        mode: 'reply',
-        reply: `Phase 1 로컬 규칙 엔진에서 해석하지 못한 요청입니다: "${trimmed}"\nPhase 2에서 OA AI 모델이 연결되면 자유로운 복합 자연어가 모두 해석됩니다. 지금은 \`/help\` 예시 또는 JSON 액션을 입력해 볼 수 있습니다.`,
+        mode: 'clarify',
+        reply: `로컬 엔진에서 요청 의도를 명확히 파악하지 못했습니다: "${trimmed}"`,
+        clarification: {
+          question: '어떤 작업을 원하시는지 선택하거나 조금 더 구체적으로 말씀해 주세요. (OA AI 연결 시 자유 자연어가 지원됩니다.)',
+          reason: 'ambiguous_target',
+          options: [
+            { label: 'Routing 혼잡 핫스팟 확대', value: 'routing congestion 제일 심한 곳 확대' },
+            { label: 'LVT 40%+ 히트맵 보기', value: 'LVT 히트맵 켜고 40% 이상만 보여줘' },
+            { label: '모듈 전체 색칠', value: '모듈 전체 색칠해줘' },
+            { label: '지원 명령어 도움말 (/help)', value: '/help' },
+          ],
+          allowFreeText: true,
+        },
       },
     }
   }
@@ -3222,13 +3516,16 @@ export function interpretLocalCommand(rawText: string, host: FloorplanCommandHos
   }
 
   return {
-    envelope: {
-      mode: actions.length ? 'execute' : 'query',
-      reply: summaryParts.join(' · '),
-      ...(actions.length ? { actions } : {}),
-      ...(queries.length ? { queries } : {}),
-      ...(unmatched.length ? { warnings: [`해석 생략 구문: ${unmatched.join(' / ')}`] } : {}),
-    },
+    envelope: guardPlanCapabilities(
+      {
+        mode: actions.length ? 'execute' : 'query',
+        reply: summaryParts.join(' · '),
+        ...(actions.length ? { actions } : {}),
+        ...(queries.length ? { queries } : {}),
+        ...(unmatched.length ? { warnings: [`해석 생략 구문: ${unmatched.join(' / ')}`] } : {}),
+      },
+      host,
+    ),
     ...(preQueries.length ? { preExecutedQueries: preQueries } : {}),
   }
 }

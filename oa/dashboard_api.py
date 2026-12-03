@@ -284,7 +284,7 @@ def create_app(*, auth_mode: AuthMode | None = None,
         from oa.area_power.app import create_area_power_router
         from oa.floorplan.app import create_floorplan_router
         app.include_router(create_area_power_router(authorized_actor, authenticated))
-        app.include_router(create_floorplan_router(authorized_actor))
+        app.include_router(create_floorplan_router(authorized_actor, authenticated))
     else:
         @app.api_route("/api/area-power", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
         @app.api_route("/api/area-power/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
