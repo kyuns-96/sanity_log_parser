@@ -31,7 +31,25 @@ export type PaneTarget = 'focused' | 'primary' | 'all' | string | number
 
 export type SandboxAlignEdge = 'left' | 'right' | 'hcenter' | 'top' | 'bottom' | 'vcenter'
 export type SandboxMacroFilter = 'all' | 'sram' | 'non_sram' | 'bist' | 'master'
+export type SandboxPackCorner = 'bottom_left' | 'top_left' | 'bottom_right' | 'top_right' | 'left' | 'right' | 'top' | 'bottom'
+export type SandboxPackFlow = 'column_first' | 'row_first'
+export type CompareLayoutMode = 'row' | 'col' | 'grid'
 export type RulerEndpointSpec = { x: number; y: number } | { macro: string }
+
+export interface ComparePaneSpec {
+  project?: string
+  block?: string
+  version?: string
+  step?: string
+  fpId?: string
+  densityMap?: DensityMapMode
+  vtMinLvtPct?: number
+  routingLayer?: string | number
+  routingMinPct?: number
+  ctsEnabled?: boolean
+  ctsColorBy?: CtsColorMode
+  colorBy?: ColorBy
+}
 
 /* -------------------------------------------------------------------------- */
 /* Canonical Floorplan Action Union (Scope A + B)                             */
@@ -125,6 +143,7 @@ export type FloorplanAction =
   | { type: 'tabs.rename'; title: string; tabId?: string }
   | { type: 'tabs.close'; tabId?: string }
   | { type: 'split.split'; axis: SplitAxis; sourcePane?: PaneTarget; targetStep?: string }
+  | { type: 'split.compare'; layout?: CompareLayoutMode; cameraSync?: boolean; panes: ComparePaneSpec[] }
   | { type: 'split.focus'; pane: string | number }
   | { type: 'split.close'; pane?: PaneTarget }
   | { type: 'split.unsplit_all' }
@@ -173,6 +192,21 @@ export type FloorplanAction =
   | { type: 'sandbox.move'; targets?: string[]; dx?: number; dy?: number; llx?: number; lly?: number }
   | { type: 'sandbox.align'; edge: SandboxAlignEdge; targets?: string[] }
   | { type: 'sandbox.stack'; axis: 'x' | 'y'; gapUm?: number; targets?: string[] }
+  | {
+      type: 'sandbox.pack_grid'
+      targets?: string[]
+      kind?: 'all' | 'sram' | 'non_sram'
+      corner?: SandboxPackCorner
+      flow?: SandboxPackFlow
+      gapUm?: number
+      gapXUm?: number
+      gapYUm?: number
+      marginUm?: number
+      tiers?: number
+      maxTiers?: number
+      sortBy?: 'width_desc' | 'height_desc' | 'area_desc' | 'name'
+      respectHalo?: boolean
+    }
   | { type: 'sandbox.orient'; op: 'flip_x' | 'flip_y' | 'rotate_90' | 'set'; orient?: Orient; targets?: string[] }
   | { type: 'sandbox.toggle_lock'; locked?: boolean; targets?: string[] }
   | { type: 'sandbox.reset'; targets?: string[] }
@@ -237,6 +271,7 @@ export type FloorplanQuery =
   | { type: 'query.bounds_oob'; limit?: number }
   | { type: 'query.metrics'; pattern?: string; limit?: number; pane?: PaneTarget }
   | { type: 'query.steps' }
+  | { type: 'query.versions'; pattern?: string; limit?: number }
   | { type: 'query.sandbox_drc' }
 
 export type FloorplanClarificationReason = 'ambiguous_target' | 'missing_parameter' | 'confirm_scope'
@@ -295,6 +330,7 @@ const TIER_1_TYPES = new Set<FloorplanAction['type']>([
   'sandbox.move',
   'sandbox.align',
   'sandbox.stack',
+  'sandbox.pack_grid',
   'sandbox.orient',
   'sandbox.toggle_lock',
   'sandbox.reset',
@@ -335,6 +371,7 @@ export const ALL_ACTION_TYPES: readonly FloorplanAction['type'][] = [
   'tabs.rename',
   'tabs.close',
   'split.split',
+  'split.compare',
   'split.focus',
   'split.close',
   'split.unsplit_all',
@@ -360,6 +397,7 @@ export const ALL_ACTION_TYPES: readonly FloorplanAction['type'][] = [
   'sandbox.move',
   'sandbox.align',
   'sandbox.stack',
+  'sandbox.pack_grid',
   'sandbox.orient',
   'sandbox.toggle_lock',
   'sandbox.reset',
@@ -382,6 +420,7 @@ export const ALL_QUERY_TYPES: readonly FloorplanQuery['type'][] = [
   'query.bounds_oob',
   'query.metrics',
   'query.steps',
+  'query.versions',
   'query.sandbox_drc',
 ] as const
 
@@ -412,6 +451,9 @@ const VALID_PT_ACTIONS = new Set(['fit_all', 'select', 'toggle_waypoints', 'colo
 const VALID_BOUND_TYPES = new Set<UserBoundType>(['fence', 'guide', 'soft', 'exclusive', 'movebound', 'region'])
 const VALID_BOUND_TOOLS = new Set<BoundSourceTool>(['fusion_compiler', 'innovus'])
 const VALID_ALIGN_EDGES = new Set<SandboxAlignEdge>(['left', 'right', 'hcenter', 'top', 'bottom', 'vcenter'])
+const VALID_PACK_CORNERS = new Set<SandboxPackCorner>(['bottom_left', 'top_left', 'bottom_right', 'top_right', 'left', 'right', 'top', 'bottom'])
+const VALID_PACK_FLOWS = new Set<SandboxPackFlow>(['column_first', 'row_first'])
+const VALID_COMPARE_LAYOUTS = new Set<CompareLayoutMode>(['row', 'col', 'grid'])
 const VALID_SANDBOX_FILTERS = new Set<SandboxMacroFilter>(['all', 'sram', 'non_sram', 'bist', 'master'])
 const VALID_ORIENTS = new Set<Orient>(['N', 'S', 'E', 'W', 'FN', 'FS', 'FE', 'FW'])
 const VALID_SEVERITIES = new Set(['PASS', 'WARN', 'ACTION'])
@@ -877,6 +919,63 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       }
     }
 
+    case 'split.compare': {
+      if (!Array.isArray(raw.panes) || raw.panes.length < 2 || raw.panes.length > 4) {
+        return { ok: false, errors: ['split.compare requires panes array of length 2..4.'] }
+      }
+      const layout = typeof raw.layout === 'string' && VALID_COMPARE_LAYOUTS.has(raw.layout as CompareLayoutMode)
+        ? (raw.layout as CompareLayoutMode)
+        : undefined
+      const cameraSync = asBoolean(raw.cameraSync)
+      const panes: ComparePaneSpec[] = []
+      for (const item of raw.panes.slice(0, 4)) {
+        if (!isRecord(item)) return { ok: false, errors: ['Each split.compare pane entry must be an object.'] }
+        const spec: ComparePaneSpec = {}
+        const proj = asNonEmptyString(item.project, 120)
+        if (proj) spec.project = proj
+        const blk = asNonEmptyString(item.block, 120)
+        if (blk) spec.block = blk
+        const ver = asNonEmptyString(item.version, 120)
+        if (ver) spec.version = ver
+        const st = asNonEmptyString(item.step, 64)
+        if (st) spec.step = st
+        const fid = asNonEmptyString(item.fpId, 120)
+        if (fid) spec.fpId = fid
+        if (typeof item.densityMap === 'string' && VALID_DENSITY_MODES.has(item.densityMap as DensityMapMode)) {
+          spec.densityMap = item.densityMap as DensityMapMode
+        }
+        const vtMin = asFiniteNumber(item.vtMinLvtPct)
+        if (vtMin !== undefined) spec.vtMinLvtPct = Math.max(0, Math.min(100, Math.round(vtMin)))
+        const rMin = asFiniteNumber(item.routingMinPct)
+        if (rMin !== undefined) spec.routingMinPct = Math.max(0, Math.min(150, Math.round(rMin)))
+        if (typeof item.routingLayer === 'number' && Number.isInteger(item.routingLayer)) {
+          spec.routingLayer = item.routingLayer
+        } else {
+          const rl = asNonEmptyString(item.routingLayer, 48)
+          if (rl) spec.routingLayer = rl
+        }
+        const ctsOn = asBoolean(item.ctsEnabled)
+        if (ctsOn !== undefined) spec.ctsEnabled = ctsOn
+        if (typeof item.ctsColorBy === 'string' && VALID_CTS_COLOR_MODES.has(item.ctsColorBy as CtsColorMode)) {
+          spec.ctsColorBy = item.ctsColorBy as CtsColorMode
+        }
+        if (typeof item.colorBy === 'string' && VALID_COLOR_BY.has(item.colorBy as ColorBy)) {
+          spec.colorBy = item.colorBy as ColorBy
+        }
+        panes.push(spec)
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(layout ? { layout } : {}),
+          ...(cameraSync !== undefined ? { cameraSync } : {}),
+          panes,
+        },
+        errors: [],
+      }
+    }
+
     case 'split.focus': {
       const target = asPaneTarget(raw.pane)
       if (target === undefined || target === 'all' || target === 'focused') {
@@ -1130,6 +1229,50 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       }
     }
 
+    case 'sandbox.pack_grid': {
+      const targets = asStringArray(raw.targets, 60, 240)
+      const kind = raw.kind === 'all' || raw.kind === 'sram' || raw.kind === 'non_sram' ? raw.kind : undefined
+      const corner = typeof raw.corner === 'string' && VALID_PACK_CORNERS.has(raw.corner as SandboxPackCorner)
+        ? (raw.corner as SandboxPackCorner)
+        : undefined
+      const flow = typeof raw.flow === 'string' && VALID_PACK_FLOWS.has(raw.flow as SandboxPackFlow)
+        ? (raw.flow as SandboxPackFlow)
+        : undefined
+      const gapUm = asFiniteNumber(raw.gapUm)
+      const gapXUm = asFiniteNumber(raw.gapXUm)
+      const gapYUm = asFiniteNumber(raw.gapYUm)
+      const marginUm = asFiniteNumber(raw.marginUm)
+      const tiers = asFiniteNumber(raw.tiers)
+      const maxTiers = asFiniteNumber(raw.maxTiers)
+      const sortBy = raw.sortBy === 'width_desc' || raw.sortBy === 'height_desc' || raw.sortBy === 'area_desc' || raw.sortBy === 'name'
+        ? raw.sortBy
+        : undefined
+      const respectHalo = asBoolean(raw.respectHalo)
+      const clampedTiers = tiers !== undefined ? Math.max(1, Math.min(8, Math.trunc(tiers))) : undefined
+      const clampedMaxTiers = maxTiers !== undefined
+        ? Math.max(clampedTiers ?? 1, Math.min(12, Math.trunc(maxTiers)))
+        : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(targets?.length ? { targets } : {}),
+          ...(kind ? { kind } : {}),
+          ...(corner ? { corner } : {}),
+          ...(flow ? { flow } : {}),
+          ...(gapUm !== undefined ? { gapUm: Math.max(0, Math.min(2000, gapUm)) } : {}),
+          ...(gapXUm !== undefined ? { gapXUm: Math.max(0, Math.min(2000, gapXUm)) } : {}),
+          ...(gapYUm !== undefined ? { gapYUm: Math.max(0, Math.min(2000, gapYUm)) } : {}),
+          ...(marginUm !== undefined ? { marginUm: Math.max(0, Math.min(2000, marginUm)) } : {}),
+          ...(clampedTiers !== undefined ? { tiers: clampedTiers } : {}),
+          ...(clampedMaxTiers !== undefined ? { maxTiers: clampedMaxTiers } : {}),
+          ...(sortBy ? { sortBy } : {}),
+          ...(respectHalo !== undefined ? { respectHalo } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'sandbox.orient': {
       const op = raw.op
       if (op !== 'flip_x' && op !== 'flip_y' && op !== 'rotate_90' && op !== 'set') {
@@ -1267,6 +1410,11 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
     case 'query.steps':
     case 'query.sandbox_drc':
       return { ok: true, value: { type }, errors: [] }
+
+    case 'query.versions': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      return { ok: true, value: { type, ...(pattern ? { pattern } : {}), ...(limit !== undefined ? { limit } : {}) }, errors: [] }
+    }
 
     case 'query.bounds_oob':
       return { ok: true, value: { type, ...(limit !== undefined ? { limit } : {}) }, errors: [] }
@@ -1558,6 +1706,10 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'tabs.rename': return `탭 이름 '${action.title}'`
     case 'tabs.close': return '탭 닫기'
     case 'split.split': return action.axis === 'row' ? '좌우 분할' : '상하 분할'
+    case 'split.compare': {
+      const labels = action.panes.map(p => (p.step || p.version || p.block || '현재').toUpperCase())
+      return `${action.panes.length}분할 DB 비교 (${labels.join(' vs ')})`
+    }
     case 'split.focus': return `창 ${action.pane} 포커스`
     case 'split.close': return '분할 창 닫기'
     case 'split.unsplit_all': return '분할 해제'
@@ -1583,6 +1735,11 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'sandbox.move': return '매크로 이동'
     case 'sandbox.align': return `매크로 정렬 (${action.edge})`
     case 'sandbox.stack': return `매크로 배치 (${action.axis.toUpperCase()}${action.gapUm !== undefined ? `, ${action.gapUm}µm` : ''})`
+    case 'sandbox.pack_grid': {
+      const tLabel = action.tiers ? `${action.tiers}${action.maxTiers && action.maxTiers > action.tiers ? `~${action.maxTiers}` : ''}단` : '다단'
+      const gLabel = action.gapUm !== undefined ? ` ${action.gapUm}µm` : ''
+      return `매크로 구석 적재 (${tLabel}${gLabel})`
+    }
     case 'sandbox.orient': return `매크로 방향 (${action.op})`
     case 'sandbox.toggle_lock': return action.locked === false ? '매크로 잠금 해제' : '매크로 잠금'
     case 'sandbox.reset': return 'Sandbox 배치 초기화'
