@@ -113,6 +113,7 @@ import {
   normalizeDensityMapMode,
   sampleDensityAtUm,
   sampleDensityDeltaAtUm,
+  sampleVtAtUm,
   type DensityMapMode,
 } from './densityMap'
 import {
@@ -292,13 +293,12 @@ const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
 const KIND_ORDER: MacroKind[] = ['sram', 'ip', 'macro', 'subblock']
 const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', ip: 'Hard IP', macro: 'Macro', subblock: 'Sub-block' }
 
-const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'vt_lvt', 'vt_rvt', 'vt_hvt', 'routing_density']
+const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'vt_ratio', 'routing_density']
 const HUD_HEATMAP_MODES: readonly { mode: DensityMapMode; label: string }[] = [
-  { mode: 'cell_fc', label: 'Density' },
-  { mode: 'vt_lvt', label: 'LVT' },
-  { mode: 'vt_rvt', label: 'RVT' },
-  { mode: 'vt_hvt', label: 'HVT' },
+  { mode: 'cell_fc', label: 'Cell Density' },
+  { mode: 'vt_ratio', label: 'Vth (LVT·RVT·HVT)' },
 ]
+const VT_LVT_FILTER_THRESHOLDS = [0, 25, 40, 50] as const
 
 const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
   { key: 'cellOutline', label: '전체 셀 윤곽' },
@@ -1068,8 +1068,12 @@ export function FloorplanCanvas({
   const [hoveredPinId, setHoveredPinId] = useState<number | null>(null)
   const [sinkTipPos, setSinkTipPos] = useState<{ x: number; y: number } | null>(null)
   const [densityMapState, setDensityMap] = useState<DensityMapMode>('off')
+  const [vtMinLvtPct, setVtMinLvtPct] = useState<number>(0)
   const [routingLayerId, setRoutingLayerId] = useState<number>(0)
   const [routingMinPct, setRoutingMinPct] = useState<number>(0)
+  useEffect(() => {
+    setVtMinLvtPct(0)
+  }, [scene])
   useEffect(() => {
     if (!routingPackStore) {
       setRoutingLayerId(0)
@@ -1558,8 +1562,8 @@ export function FloorplanCanvas({
   const densityMapResult = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
     if (isCts || densityDeltaResult || densityMap === 'off' || densityMap === 'routing_density') return null
-    return computeDensityMap(densityMap, scene, cellPackStore, allCellNodeIds, metrics)
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics])
+    return computeDensityMap(densityMap, scene, cellPackStore, allCellNodeIds, metrics, vtMinLvtPct)
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics, vtMinLvtPct])
 
   const routingHeatmapResult = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
@@ -3311,7 +3315,8 @@ export function FloorplanCanvas({
         } else if (densityMapResult) {
           const meta = DENSITY_MAP_META[densityMapResult.mode]
           const srcTag = densityMapResult.source === 'csv_hierarchy' ? ' · CSV 계층' : ''
-          const labelText = `${meta.shortLabel} (${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)}µm${srcTag}):`
+          const basisTag = densityMapResult.vtBreakdown ? ' · Std-cell 기준' : ''
+          const labelText = `${meta.shortLabel} (${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)}µm${basisTag}${srcTag}):`
           ctx.fillStyle = footerInk
           ctx.fillText(labelText, cx, cy)
           cx += ctx.measureText(labelText).width + 10
@@ -3323,7 +3328,11 @@ export function FloorplanCanvas({
           ctx.fillRect(cx, cy - 4, 140, 8)
           cx += 148
           ctx.fillStyle = footerMuted
-          ctx.fillText(`최대 ${densityMapResult.peakPct}% · 평균 ${densityMapResult.meanPct}%`, cx + 4, cy)
+          const vt = densityMapResult.vtBreakdown
+          const summaryText = vt
+            ? `LVT 최대 ${densityMapResult.peakPct}% · 평균 L${vt.meanLvtPct}% / R${vt.meanRvtPct}% / H${vt.meanHvtPct}%`
+            : `최대 ${densityMapResult.peakPct}% · 평균 ${densityMapResult.meanPct}%`
+          ctx.fillText(summaryText, cx + 4, cy)
         }
         ctx.restore()
       }
@@ -4415,6 +4424,9 @@ export function FloorplanCanvas({
       } else if (routingHeatmapResult && routingPackStore) {
         const rd = routingPackStore.sampleAtUm(routingHeatmapResult.layer.id, ux, uy)
         densityReadoutRef.current.textContent = rd !== null ? `${rd}%` : '—'
+      } else if (densityMapResult?.vtBreakdown) {
+        const vt = sampleVtAtUm(densityMapResult, scene.die_bbox, ux, uy)
+        densityReadoutRef.current.textContent = vt !== null ? `L ${vt.lvt}% · R ${vt.rvt}% · H ${vt.hvt}%` : '—'
       } else if (densityMapResult) {
         const d = sampleDensityAtUm(densityMapResult, scene.die_bbox, ux, uy)
         densityReadoutRef.current.textContent = d !== null ? `${d}%` : '—'
@@ -5504,7 +5516,7 @@ export function FloorplanCanvas({
 
         {viewerPresetSlot}
 
-        {densityMap === 'cell_fc' && !ctsActive && (
+        {(densityMap === 'cell_fc' || densityMap === 'vt_ratio') && !ctsActive && (
           <div className="fp-density-chip" title={`${DENSITY_MAP_META[densityMap].label} 활성 중 — 클릭하여 끄기`}>
             <DensitySwatch mode={densityMap} />
             <span>
@@ -8086,13 +8098,24 @@ export function FloorplanCanvas({
         )}
 
         {densityMapResult && (
-          <div className="fp-density-hud" aria-label="Std-Cell Heatmap 범례">
+          <div
+            className={`fp-density-hud${densityMapResult.vtBreakdown ? ' is-vt' : ''}`}
+            aria-label="Std-Cell Heatmap 범례"
+          >
             <div className="fp-density-hud-head">
               <strong>{DENSITY_MAP_META[densityMapResult.mode].shortLabel}</strong>
+              {densityMapResult.vtBreakdown && (
+                <span
+                  className="fp-density-basis-tag"
+                  title="Macro · SRAM · Filler를 제외한 Std-cell 전용 면적 기준 비율"
+                >
+                  Std-cell 기준
+                </span>
+              )}
               {densityMapResult.source === 'csv_hierarchy' && (
                 <span
                   className="fp-density-src-tag"
-                  title="DEF VT 그리드가 없어 Area CSV 계층 Vth 비율을 셀 위치에 투영해 표시합니다"
+                  title="DEF VT 그리드가 없어 Area CSV 계층 Vth 비율(Std-cell 면적 기준)을 셀 위치에 투영해 표시합니다"
                 >
                   CSV 계층
                 </span>
@@ -8121,17 +8144,48 @@ export function FloorplanCanvas({
                 )
               })}
             </div>
+            {densityMapResult.vtBreakdown && (
+              <div className="fp-routing-filter-row">
+                <span title="기본(전체): HVT·RVT 배경 + 고LVT 강조 · 임계 선택 시 고LVT 구간만 표시">LVT 강조</span>
+                <div className="fp-routing-filter-btns" role="group" aria-label="LVT 강조 임계치">
+                  {VT_LVT_FILTER_THRESHOLDS.map(th => (
+                    <button
+                      key={th}
+                      type="button"
+                      className={`fp-routing-filter-btn${vtMinLvtPct === th ? ' is-active' : ''}`}
+                      aria-pressed={vtMinLvtPct === th}
+                      onClick={() => setVtMinLvtPct(th)}
+                    >
+                      {th === 0 ? '전체' : `≥${th}%`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="fp-density-ramp">
               <div className="fp-density-grad" style={{ background: DENSITY_MAP_META[densityMapResult.mode].gradientCss }} />
               <div className="fp-density-ticks">
                 {DENSITY_MAP_META[densityMapResult.mode].ticks.map(t => <span key={t}>{t}</span>)}
               </div>
             </div>
-            <div className="fp-density-kpis">
-              <span>최대 <b>{densityMapResult.peakPct}%</b></span>
-              <span>평균 <b>{densityMapResult.meanPct}%</b></span>
-              <span>{DENSITY_MAP_META[densityMapResult.mode].hotspotLabel} <b className={densityMapResult.hotspotBins > 0 ? 'is-hot' : ''}>{densityMapResult.hotspotBins}</b></span>
-            </div>
+            {densityMapResult.vtBreakdown ? (
+              <div className="fp-density-kpis">
+                <span>LVT 최대 <b className={densityMapResult.peakPct >= 50 ? 'is-hot' : ''}>{densityMapResult.peakPct}%</b></span>
+                <span title="Std-cell 면적 가중 평균 (LVT / RVT / HVT)">
+                  평균 <b>L{densityMapResult.vtBreakdown.meanLvtPct}%</b>·R{densityMapResult.vtBreakdown.meanRvtPct}%·H{densityMapResult.vtBreakdown.meanHvtPct}%
+                </span>
+                <span>
+                  LVT ≥{densityMapResult.vtBreakdown.minLvtPct > 0 ? densityMapResult.vtBreakdown.minLvtPct : 50}%{' '}
+                  <b className={densityMapResult.hotspotBins > 0 ? 'is-hot' : ''}>{densityMapResult.hotspotBins}</b>
+                </span>
+              </div>
+            ) : (
+              <div className="fp-density-kpis">
+                <span>최대 <b>{densityMapResult.peakPct}%</b></span>
+                <span>평균 <b>{densityMapResult.meanPct}%</b></span>
+                <span>{DENSITY_MAP_META[densityMapResult.mode].hotspotLabel} <b className={densityMapResult.hotspotBins > 0 ? 'is-hot' : ''}>{densityMapResult.hotspotBins}</b></span>
+              </div>
+            )}
           </div>
         )}
 
@@ -8372,7 +8426,9 @@ export function FloorplanCanvas({
           ) : routingHeatmapResult ? (
             <span className="fp-readout-density">배선({routingHeatmapResult.layer.name}) <b ref={densityReadoutRef}>—</b></span>
           ) : densityMapResult ? (
-            <span className="fp-readout-density">{DENSITY_MAP_META[densityMapResult.mode].readoutLabel} <b ref={densityReadoutRef}>—</b></span>
+            <span className="fp-readout-density">
+              {densityMapResult.vtBreakdown ? 'Vth(Std-cell)' : DENSITY_MAP_META[densityMapResult.mode].readoutLabel} <b ref={densityReadoutRef}>—</b>
+            </span>
           ) : null}
           <span>Die <b>{formatUm(dw)} × {formatUm(dh)}</b> µm</span>
           {cellPackStore ? (

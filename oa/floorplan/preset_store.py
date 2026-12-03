@@ -55,7 +55,8 @@ ALLOWED_CELL_LABEL_MODES = frozenset({"auto", "number", "focus", "off"})
 ALLOWED_CTS_COLOR_BY = frozenset({"depth", "latency", "skew", "slew", "clock", "bound"})
 ALLOWED_CTS_ROUTE_COLOR_BY = frozenset({"metal", "depth", "clock", "trunk_leaf"})
 ALLOWED_RULE_TARGETS = frozenset({"instance", "macro", "both"})
-ALLOWED_DENSITY_MAPS = frozenset({"off", "cell_fc", "vt_lvt", "vt_rvt", "vt_hvt", "routing_density"})
+ALLOWED_DENSITY_MAPS = frozenset({"off", "cell_fc", "vt_ratio", "routing_density"})
+_LEGACY_VT_DENSITY_MAPS = frozenset({"vt_lvt", "vt_rvt", "vt_hvt"})
 
 
 def _safe_str(val: Any, max_len: int, default: str = "") -> str:
@@ -321,6 +322,8 @@ def sanitize_view_config(raw: Any, *, strip_design_specific: bool = False, fallb
     density_map = raw.get("densityMap")
     if isinstance(density_map, str) and density_map in ALLOWED_DENSITY_MAPS:
         out["densityMap"] = density_map
+    elif isinstance(density_map, str) and density_map in _LEGACY_VT_DENSITY_MAPS:
+        out["densityMap"] = "vt_ratio"
     elif isinstance(density_map, str):
         out["densityMap"] = "off"
     if group_rules:
@@ -629,7 +632,7 @@ def summarize_viewer_preset_views(views: list[dict[str, Any]]) -> dict[str, Any]
         if cm not in color_modes:
             color_modes.append(cm)
         layers = cfg.get("layers") if isinstance(cfg.get("layers"), dict) else {}
-        if cfg.get("densityMap") in ("cell_fc", "vt_lvt", "vt_rvt", "vt_hvt", "routing_density") or bool(layers.get("density")):
+        if cfg.get("densityMap") in ("cell_fc", "vt_ratio", "vt_lvt", "vt_rvt", "vt_hvt", "routing_density") or bool(layers.get("density")):
             has_density = True
         cts = cfg.get("cts") if isinstance(cfg.get("cts"), dict) else None
         if cts and bool(cts.get("enabled")):
