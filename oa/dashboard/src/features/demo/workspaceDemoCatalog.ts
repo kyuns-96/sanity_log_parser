@@ -1,7 +1,7 @@
 // Product demo catalog over the native workspace's exact objects; page memory only.
 import { WorkspaceError } from '@/features/workspace/workspaceApi'
 import { compareNumber, isNumber, splitNumber } from 'lossless-json'
-import type { ProcessDefinition } from '@/features/access/accessApi'
+import type { AccessRequest, ProcessDefinition } from '@/features/access/accessApi'
 import type { WorkspaceEvent, WorkspacePor, WorkspaceReport, WorkspaceUser, WorkspaceVersion } from '@/features/workspace/workspaceApi'
 
 export type DemoVersion = WorkspaceVersion & { source_namespace: string; previous_version_id: string | null; area_id: string | null; declared_ecos?: (string | null)[] }
@@ -42,13 +42,33 @@ export function makeWorkspaceDemoCatalog(state: {
   const { projects, blocks } = state
   const processes = new Map<string, ProcessDefinition>()
   const receipts = new Map<string, { actor: string; operation: string; data: string; result: Input }>()
+  const accessRequests: AccessRequest[] = []
+  let accessRevision = 0
   // Owner/TOP associations grant the whole project, not individual blocks.
   const canAccess = (projectId: string) => projects.some(project => project.id === projectId &&
     (project.tops.some(top => top.id === state.user().id) || blocks.some(block => block.project_id === projectId && block.owner.id === state.user().id)))
-  function scope(projectId: string, blockId: string | null = null, versionId: string | null = null) {
+  function accessSnapshot() {
+    const userId = state.user().id
+    const grants = projects.filter(project => canAccess(project.id)).map(project => ({
+      grant_id: `demo-grant-${userId}-${project.id}`,
+      user_id: userId,
+      role: 'MEMBER' as const,
+      project_id: project.id,
+      block_id: null,
+    }))
+    return {
+      user_id: userId,
+      is_admin: false,
+      revision: accessRevision,
+      grants,
+      requests: accessRequests.filter(item => item.user_id === userId).map(item => ({ ...item })),
+    }
+  }
+  function scope(projectId: string, blockId: string | null = null, versionId: string | null = null, write = false) {
     if (versionId && !blockId) return fail()
     const project = projects.find(project => project.id === projectId)
-    if (!project || !canAccess(projectId)) return fail('RESOURCE_NOT_FOUND')
+    if (!project) return fail('RESOURCE_NOT_FOUND')
+    if (write && !canAccess(projectId)) return fail('FORBIDDEN')
     const block = blockId ? blocks.find(block => block.id === blockId && block.project_id === projectId) : null
     if (blockId && !block) return fail('RESOURCE_NOT_FOUND')
     const version = versionId ? block!.versions.find(version => version.id === versionId) : null
@@ -89,9 +109,39 @@ export function makeWorkspaceDemoCatalog(state: {
     if (path === '/atlas/session' && body === undefined) return { user_id: state.user().id, reviewer: state.user().name,
       authorization_ready: true, access_mode: 'memory_demo', writable: true,
       notice: '합성 데이터 · 브라우저 메모리 데모입니다. 변경은 새로고침하면 초기화됩니다.', can_read_business: true, can_receive: false, is_admin: false }
+    if (path === '/atlas/access/me' && body === undefined) return accessSnapshot()
+    if (path === '/atlas/access/requests') {
+      const fields = input(body, ['request_id', 'role', 'project_id', 'block_id', 'reason'])
+      if (typeof fields.request_id !== 'string' || !uuidPattern.test(fields.request_id)) return fail()
+      const projectId = id(fields.project_id)
+      const reason = text(fields.reason, 2000)
+      if (!projects.some(project => project.id === projectId)) return fail('RESOURCE_NOT_FOUND')
+      const reqId = fields.request_id.toLowerCase()
+      const userId = state.user().id
+      const existing = accessRequests.find(item => item.request_id === reqId)
+      if (existing) {
+        if (existing.user_id !== userId || existing.project_id !== projectId || existing.reason !== reason) return fail('REQUEST_CONFLICT')
+        return accessSnapshot()
+      }
+      if (canAccess(projectId) || accessRequests.some(item => item.user_id === userId && item.project_id === projectId && item.status === 'PENDING')) {
+        return fail('REQUEST_CONFLICT')
+      }
+      accessRequests.push({
+        request_id: reqId,
+        user_id: userId,
+        role: 'MEMBER',
+        project_id: projectId,
+        block_id: null,
+        reason,
+        status: 'PENDING',
+        created_at: new Date().toISOString(),
+      })
+      accessRevision += 1
+      return accessSnapshot()
+    }
     if (path === '/atlas/catalog' && body === undefined) return { product: 'Design Atlas', local_mode: false, can_manage_catalog: true,
-      area_enabled: true, area_status: 'ready', data_origin: 'SYNTHETIC_MEMORY_DEMO', processes: [...processes.values()].sort((a, b) => a.name.localeCompare(b.name)), projects: projects.filter(project => canAccess(project.id)).map(project => ({
-        id: project.id, name: project.name, description: project.description, process: project.process, status: project.status || 'active', can_write: true, area_id: project.area_id,
+      area_enabled: true, area_status: 'ready', data_origin: 'SYNTHETIC_MEMORY_DEMO', processes: [...processes.values()].sort((a, b) => a.name.localeCompare(b.name)), projects: projects.map(project => ({
+        id: project.id, name: project.name, description: project.description, process: project.process, status: project.status || 'active', can_write: canAccess(project.id), area_id: project.area_id,
         blocks: blocks.filter(block => block.project_id === project.id).map(block => ({
           id: block.id, name: block.name, area_id: block.area_id,
           por: { revision: block.por.revision, version_id: block.por.version?.id || null, assigned_by: block.por.assigned_by, assigned_at: block.por.assigned_at },

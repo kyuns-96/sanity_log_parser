@@ -36,7 +36,7 @@ export function AtlasRouteSurface({ page }: { page: AccessPage }) {
 
   useEffect(() => {
     if (!auth.businessDenied || !readySSO) return
-    navigate('welcome')
+    void navigateDashboard(atlas.href('/'), session?.user_id).catch(fail)
     setRouteError('현재 담당 범위를 확인해 주세요. 접근할 수 없는 검사 결과는 화면에서 닫았습니다.')
     void auth.refreshSession().catch(fail)
   }, [auth.businessDenied])
@@ -47,7 +47,7 @@ export function AtlasRouteSurface({ page }: { page: AccessPage }) {
     const url = new URL(location.href)
     url.searchParams.delete('demo')
     history.replaceState(null, '', url)
-    await navigateDashboard('/?page=welcome', undefined, true)
+    await navigateDashboard('/', undefined, true)
   }
 
   if (!session || session.auth_method === 'sso' && !readySSO) {

@@ -20,6 +20,8 @@ async function demoRequest<T>(path: string, body?: Record<string, unknown> | str
   const payload = typeof body === 'string' ? JSON.parse(body) : body
   let target: string
   if (url.pathname === '/api/session') target = '/atlas/session'
+  else if (url.pathname === '/api/access/me') target = '/atlas/access/me'
+  else if (url.pathname === '/api/access/requests') target = '/atlas/access/requests'
   else if (url.pathname.startsWith('/api/atlas/')) target = url.pathname.slice('/api'.length) + url.search
   else throw new Error('이 작업은 실제 서비스에서만 지원합니다. 합성 데모에서는 서버를 호출하지 않습니다.')
   const value = await workspaceDemoRequest<unknown>(target, { body: payload, signal })

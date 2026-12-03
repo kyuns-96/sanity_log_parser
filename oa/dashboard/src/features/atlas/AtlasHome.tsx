@@ -1,13 +1,22 @@
-import { useState } from 'react'
-import { ArrowRight, Boxes, Check, CheckCircle2, ChevronRight, FolderPlus, Link2, Pencil, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ArrowRight, Boxes, Check, CheckCircle2, ChevronRight, Clock3, FolderPlus, KeyRound, Link2, Pencil, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import { useAtlas } from './atlasContext'
 import type { AtlasBlock, AtlasProject, AtlasVersion, UnboundArea } from './atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { formatVersionLabel } from '@/lib/versionUtils'
+import { accessError } from '@/features/access/accessApi'
+import type { MyAccess } from '@/features/access/accessApi'
 import { BlockCreateFields, ProjectCreateFields, formatCatalogAreaNotice } from './CatalogCreateFields'
 import BlockDeleteDialog from './BlockDeleteDialog'
 import ProjectManageDialog from './ProjectManageDialog'
+import {
+  buildProjectAccessState,
+  HomeAccessSummaryBar,
+  MyAccessDialog,
+  PermissionRequestDialog,
+} from './HomeProjectAccess'
+import type { ProjectFilterKind } from './HomeProjectAccess'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
 export default function AtlasHome() {
@@ -21,11 +30,90 @@ export default function AtlasHome() {
   const [busyAction, setBusyAction] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [myAccess, setMyAccess] = useState<MyAccess | null>(null)
+  const [accessLoading, setAccessLoading] = useState(false)
+  const [accessLoadError, setAccessLoadError] = useState('')
+  const [projectFilter, setProjectFilter] = useState<ProjectFilterKind>('all')
+  const [requestDialog, setRequestDialog] = useState<{ initialProjectId: string | null } | null>(null)
+  const [historyDialog, setHistoryDialog] = useState<{ initialTab: 'grants' | 'requests' } | null>(null)
+
   const catalog = atlas.catalog
   const canWrite = !!atlas.project?.can_write || !!catalog?.can_manage_catalog
+  const accessEnabled = Boolean(
+    atlas.demo
+    || (auth.session?.auth_method === 'sso' && auth.session.authorization_ready === true),
+  )
   const open = (path: string) => { void navigate(atlas.href(path), auth.session?.user_id).catch(cause => setError(String(cause))) }
   const logsPath = catalog?.local_mode ? '/?page=review' : '/?page=workbench'
   const select = (scope: { projectId: string; blockId: string; versionId: string }) => { setError(''); void atlas.selectScope(scope).catch(cause => setError(cause instanceof Error ? cause.message : String(cause))) }
+
+  const loadMyAccess = useCallback(async (signal?: AbortSignal) => {
+    if (!accessEnabled) {
+      setMyAccess(null)
+      setAccessLoading(false)
+      setAccessLoadError('')
+      return
+    }
+    setAccessLoading(true)
+    try {
+      const value = await auth.request<MyAccess>('/api/access/me', undefined, false, signal)
+      if (!signal?.aborted) {
+        setMyAccess(value)
+        setAccessLoadError('')
+      }
+    } catch (cause) {
+      if (signal?.aborted || (cause instanceof DOMException && cause.name === 'AbortError')) return
+      setAccessLoadError(accessError(cause))
+    } finally {
+      if (!signal?.aborted) setAccessLoading(false)
+    }
+  }, [accessEnabled, auth.request])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setMyAccess(null)
+    setProjectFilter('all')
+    void loadMyAccess(controller.signal)
+    return () => controller.abort()
+  }, [loadMyAccess, auth.session?.user_id])
+
+  const accessState = useMemo(
+    () => buildProjectAccessState(catalog?.projects || [], myAccess),
+    [catalog?.projects, myAccess],
+  )
+
+  const filteredProjects = useMemo(() => {
+    const list = catalog?.projects || []
+    if (!accessEnabled || projectFilter === 'all') return list
+    return list.filter(project => {
+      const status = accessState.byProjectId.get(project.id)?.status
+      if (projectFilter === 'member') return status === 'member'
+      if (projectFilter === 'pending') return status === 'pending'
+      if (projectFilter === 'requestable') return status === 'read_only' || status === 'rejected'
+      return true
+    })
+  }, [catalog?.projects, accessEnabled, projectFilter, accessState.byProjectId])
+
+  const selectedProjectEntry = atlas.project ? accessState.byProjectId.get(atlas.project.id) : undefined
+
+  async function refreshAll() {
+    setError('')
+    await Promise.all([
+      atlas.reload().catch(() => undefined),
+      accessEnabled ? loadMyAccess() : Promise.resolve(),
+      accessEnabled ? auth.refreshSession().catch(() => undefined) : Promise.resolve(),
+    ])
+  }
+
+  async function submitAccessRequest(projectId: string, requestId: string, reason: string): Promise<MyAccess> {
+    return auth.request<MyAccess>('/api/access/requests', {
+      request_id: requestId,
+      role: 'MEMBER',
+      project_id: projectId,
+      block_id: null,
+      reason,
+    })
+  }
 
   const unboundAreaCount = catalog?.area_enabled && catalog.area_status === 'ready'
     ? catalog.projects.reduce((sum, project) => sum + (project.area_id ? 0 : 1) + project.blocks.filter(block => !block.area_id).length, 0)
@@ -69,13 +157,40 @@ export default function AtlasHome() {
     return found ? formatVersionLabel(found) : porId
   }
 
-  return <main className="atlas-home"><section className="atlas-home-heading"><div><h1>프로젝트</h1></div><div className="atlas-actions">{catalog?.can_manage_catalog && unboundAreaCount > 0 && <button className="atlas-button secondary" disabled={busyAction || atlas.loading} onClick={() => void syncAreaScopes()}><Link2 size={15} />미연결 {unboundAreaCount}개 일괄 연결</button>}<button className="atlas-button secondary" disabled={atlas.loading} onClick={() => void atlas.reload().catch(() => undefined)}><RefreshCw size={16} />새로고침</button></div></section>
+  return <main className="atlas-home"><section className="atlas-home-heading"><div><h1>프로젝트</h1></div><div className="atlas-actions">{catalog?.can_manage_catalog && unboundAreaCount > 0 && <button className="atlas-button secondary" disabled={busyAction || atlas.loading} onClick={() => void syncAreaScopes()}><Link2 size={15} />미연결 {unboundAreaCount}개 일괄 연결</button>}<button className="atlas-button secondary" disabled={atlas.loading || accessLoading} onClick={() => void refreshAll()}><RefreshCw size={16} />새로고침</button></div></section>
     {catalog?.local_mode && <div className="atlas-message">로컬 모드 · 변경사항은 DB에 저장됩니다. 로그 검토는 회사 SSO가 필요합니다.</div>}
+    {accessEnabled && (
+      <HomeAccessSummaryBar
+        loading={accessLoading || (atlas.loading && !catalog)}
+        error={accessLoadError}
+        counts={accessState.counts}
+        isAdmin={auth.session?.is_admin === true}
+        demo={atlas.demo}
+        activeFilter={projectFilter}
+        onFilterChange={setProjectFilter}
+        onOpenHistory={initialTab => setHistoryDialog({ initialTab: initialTab || 'grants' })}
+        onOpenBatchRequest={() => setRequestDialog({ initialProjectId: null })}
+        onOpenAdmin={() => open('/?page=admin')}
+        onRetry={() => void loadMyAccess()}
+      />
+    )}
     {error && <p className="atlas-message error" role="alert">{error}</p>}{notice && <p className="atlas-message" role="status">{notice}</p>}
     <section className="atlas-selection" aria-label="선택한 범위">
       <div className="atlas-selection-path"><span>선택한 범위</span>
         <ol>
-          <li className={atlas.project ? undefined : 'is-empty'}>{atlas.project?.name || '프로젝트 선택 전'}{atlas.project && <span className={`atlas-status-badge ${selectedProjectStatus === 'completed' ? 'is-completed' : ''}`}>{selectedProjectStatus === 'completed' ? '완료' : '진행 중'}</span>}</li>
+          <li className={atlas.project ? undefined : 'is-empty'}>
+            {atlas.project?.name || '프로젝트 선택 전'}
+            {atlas.project && <span className={`atlas-status-badge ${selectedProjectStatus === 'completed' ? 'is-completed' : ''}`}>{selectedProjectStatus === 'completed' ? '완료' : '진행 중'}</span>}
+            {atlas.project && accessEnabled && selectedProjectEntry && (
+              selectedProjectEntry.status === 'member'
+                ? <span className="atlas-access-pill is-member"><ShieldCheck size={11} aria-hidden="true" />수정 가능</span>
+                : selectedProjectEntry.status === 'pending'
+                  ? <button type="button" className="atlas-access-pill is-pending is-interactive" onClick={() => setHistoryDialog({ initialTab: 'requests' })}><Clock3 size={11} aria-hidden="true" />승인 대기</button>
+                  : selectedProjectEntry.status === 'rejected'
+                    ? <button type="button" className="atlas-access-pill is-rejected is-interactive" onClick={() => setRequestDialog({ initialProjectId: atlas.project!.id })}>거절됨 · 재신청</button>
+                    : <button type="button" className="atlas-access-pill is-neutral is-interactive" onClick={() => setRequestDialog({ initialProjectId: atlas.project!.id })}><KeyRound size={11} aria-hidden="true" />읽기 전용 · 권한 신청</button>
+            )}
+          </li>
           <li className={atlas.block ? undefined : 'is-empty'}>{atlas.block?.name || '블록 선택 전'}</li>
           <li className={atlas.version ? undefined : 'is-empty'}>{atlas.version ? formatVersionLabel(atlas.version) : '버전 선택 전'}{isSelectedPor && <span className="atlas-por-badge"><ShieldCheck size={12} aria-hidden="true" />PoR</span>}</li>
         </ol>
@@ -98,7 +213,7 @@ export default function AtlasHome() {
     <section className="atlas-picker" aria-label="프로젝트 · 블록 · 버전">
       <div className="atlas-picker-column">
         <header>
-          <h2>프로젝트{catalog && <span>{catalog.projects.length}</span>}</h2>
+          <h2>프로젝트{catalog && <span>{projectFilter === 'all' ? catalog.projects.length : `${filteredProjects.length}/${catalog.projects.length}`}</span>}</h2>
           {catalog?.can_manage_catalog && (
             <div className="flex items-center gap-2">
               <label className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground">
@@ -109,9 +224,80 @@ export default function AtlasHome() {
             </div>
           )}
         </header>
-        {atlas.loading && !catalog ? <p className="atlas-picker-empty" role="status">불러오는 중…</p> : !catalog ? <p className="atlas-picker-empty">프로젝트를 조회할 수 없습니다. 연결 상태를 확인하고 새로고침하세요.</p> : !catalog.projects.length ? <p className="atlas-picker-empty">등록된 프로젝트가 없습니다. {catalog.can_manage_catalog ? '프로젝트를 등록하세요.' : '관리자에게 프로젝트 등록을 요청하세요.'}</p> : <ul>{catalog.projects.map(project => <li key={project.id}><button type="button" className="atlas-picker-item" aria-pressed={atlas.scope.projectId === project.id} onClick={() => select({ projectId: project.id, blockId: '', versionId: '' })}>
-          <Boxes size={18} /><span className="atlas-picker-text"><strong>{project.name}</strong>{project.description && <small>{project.description}</small>}<small>{project.process && `공정 ${project.process} · `}블록 {project.blocks.length} · 버전 {project.blocks.reduce((count, block) => count + block.versions.length, 0)}</small></span>{project.hidden && <em className="is-completed">숨김</em>}{project.status === 'completed' && <em className="is-completed">완료</em>}<em>{project.can_write ? '읽기 · 쓰기' : '읽기'}</em><ChevronRight size={16} />
-        </button></li>)}</ul>}
+        {accessEnabled && catalog && catalog.projects.length > 0 && (
+          <div className="atlas-picker-filter" role="group" aria-label="프로젝트 권한 필터">
+            <button type="button" aria-pressed={projectFilter === 'all'} onClick={() => setProjectFilter('all')}>
+              전체 <span>{accessState.counts.total}</span>
+            </button>
+            <button type="button" aria-pressed={projectFilter === 'member'} onClick={() => setProjectFilter('member')}>
+              수정 가능 <span>{accessState.counts.member}</span>
+            </button>
+            <button type="button" aria-pressed={projectFilter === 'requestable'} onClick={() => setProjectFilter('requestable')}>
+              신청 가능 <span>{accessState.counts.requestable}</span>
+            </button>
+            {accessState.counts.pending > 0 && (
+              <button type="button" aria-pressed={projectFilter === 'pending'} onClick={() => setProjectFilter('pending')}>
+                승인 대기 <span>{accessState.counts.pending}</span>
+              </button>
+            )}
+          </div>
+        )}
+        {atlas.loading && !catalog ? <p className="atlas-picker-empty" role="status">불러오는 중…</p> : !catalog ? <p className="atlas-picker-empty">프로젝트를 조회할 수 없습니다. 연결 상태를 확인하고 새로고침하세요.</p> : !catalog.projects.length ? <p className="atlas-picker-empty">등록된 프로젝트가 없습니다. {catalog.can_manage_catalog ? '프로젝트를 등록하세요.' : '관리자에게 프로젝트 등록을 요청하세요.'}</p> : !filteredProjects.length ? <div className="atlas-picker-empty"><p>선택한 권한 조건에 해당하는 프로젝트가 없습니다.</p><button type="button" className="atlas-text-link" onClick={() => setProjectFilter('all')}>전체 프로젝트 보기</button></div> : <ul>{filteredProjects.map(project => {
+          const entry = accessState.byProjectId.get(project.id)
+          const selected = atlas.scope.projectId === project.id
+          if (!accessEnabled) {
+            return <li key={project.id}><button type="button" className="atlas-picker-item" aria-pressed={selected} onClick={() => select({ projectId: project.id, blockId: '', versionId: '' })}>
+              <Boxes size={18} /><span className="atlas-picker-text"><strong>{project.name}</strong>{project.description && <small>{project.description}</small>}<small>{project.process && `공정 ${project.process} · `}블록 {project.blocks.length} · 버전 {project.blocks.reduce((count, block) => count + block.versions.length, 0)}</small></span>{project.hidden && <em className="is-completed">숨김</em>}{project.status === 'completed' && <em className="is-completed">완료</em>}<em>{project.can_write ? '읽기 · 쓰기' : '읽기'}</em><ChevronRight size={16} />
+            </button></li>
+          }
+          return <li key={project.id}><div className={`atlas-picker-row${selected ? ' is-selected' : ''}`}>
+            <button type="button" className="atlas-picker-item" aria-pressed={selected} onClick={() => select({ projectId: project.id, blockId: '', versionId: '' })}>
+              <Boxes size={18} />
+              <span className="atlas-picker-text">
+                <strong>{project.name}</strong>
+                {project.description && <small>{project.description}</small>}
+                <small>{project.process && `공정 ${project.process} · `}블록 {project.blocks.length} · 버전 {project.blocks.reduce((count, block) => count + block.versions.length, 0)}</small>
+              </span>
+              {project.hidden && <em className="is-completed">숨김</em>}
+              {project.status === 'completed' && <em className="is-completed">완료</em>}
+              {entry?.status === 'member' && <em className="is-perm-member"><ShieldCheck size={11} aria-hidden="true" />수정 가능</em>}
+              {entry?.status === 'rejected' && <em className="is-perm-rejected" title={entry.latestRejected?.decision_reason || undefined}>거절됨</em>}
+              <ChevronRight size={16} />
+            </button>
+            {entry && entry.status !== 'member' && (
+              entry.status === 'pending' ? (
+                <button
+                  key="pending"
+                  type="button"
+                  className="atlas-row-perm-btn is-pending"
+                  title="클릭해 신청 현황 확인"
+                  onClick={() => setHistoryDialog({ initialTab: 'requests' })}
+                >
+                  <Clock3 size={12} aria-hidden="true" />승인 대기
+                </button>
+              ) : entry.status === 'rejected' ? (
+                <button
+                  key="retry"
+                  type="button"
+                  className="atlas-row-perm-btn is-retry"
+                  title={entry.latestRejected?.decision_reason ? `관리자 답변: ${entry.latestRejected.decision_reason}` : '다시 권한 신청'}
+                  onClick={() => setRequestDialog({ initialProjectId: project.id })}
+                >
+                  <KeyRound size={12} aria-hidden="true" />재신청
+                </button>
+              ) : (
+                <button
+                  key="request"
+                  type="button"
+                  className="atlas-row-perm-btn is-request"
+                  onClick={() => setRequestDialog({ initialProjectId: project.id })}
+                >
+                  <KeyRound size={12} aria-hidden="true" />권한 신청
+                </button>
+              )
+            )}
+          </div></li>
+        })}</ul>}
       </div>
       <div className="atlas-picker-column">
         <header>
@@ -168,6 +354,46 @@ export default function AtlasHome() {
       />
     )}
     {porOpen && atlas.project && atlas.block && atlas.block.versions.length > 0 && <PorAssignDialog project={atlas.project} block={atlas.block} initialVersion={atlas.version} onClose={() => setPorOpen(false)} onAssigned={message => { setPorOpen(false); setNotice(message) }} />}
+    {accessEnabled && requestDialog && (
+      <PermissionRequestDialog
+        initialProjectId={requestDialog.initialProjectId}
+        requestableEntries={accessState.requestableEntries}
+        excludedCount={Math.max(0, accessState.counts.total - accessState.counts.requestable)}
+        demo={atlas.demo}
+        submitRequest={submitAccessRequest}
+        onAccessUpdated={latest => setMyAccess(latest)}
+        onClose={() => setRequestDialog(null)}
+        onSubmitted={(latest, submittedNames) => {
+          setMyAccess(latest)
+          setRequestDialog(null)
+          setError('')
+          setNotice(
+            submittedNames.length > 1
+              ? `${submittedNames[0]} 외 ${submittedNames.length - 1}개 프로젝트의 수정 권한을 신청했습니다. 관리자 승인 전에도 모든 프로젝트를 조회할 수 있습니다.`
+              : `${submittedNames[0]} 프로젝트의 수정 권한을 신청했습니다. 관리자 승인 전에도 모든 프로젝트를 조회할 수 있습니다.`,
+          )
+        }}
+      />
+    )}
+    {accessEnabled && historyDialog && auth.session && (
+      <MyAccessDialog
+        initialTab={historyDialog.initialTab}
+        reviewer={auth.session.reviewer}
+        userId={auth.session.user_id || myAccess?.user_id || ''}
+        isAdmin={auth.session.is_admin === true}
+        demo={atlas.demo}
+        projects={catalog?.projects || []}
+        myAccess={myAccess}
+        accessState={accessState}
+        loading={accessLoading}
+        onRefresh={refreshAll}
+        onSelectProject={projectId => select({ projectId, blockId: '', versionId: '' })}
+        onRequestProject={projectId => { setHistoryDialog(null); setRequestDialog({ initialProjectId: projectId }) }}
+        onRequestBatch={() => { setHistoryDialog(null); setRequestDialog({ initialProjectId: null }) }}
+        onOpenAdmin={() => open('/?page=admin')}
+        onClose={() => setHistoryDialog(null)}
+      />
+    )}
   </main>
 }
 
