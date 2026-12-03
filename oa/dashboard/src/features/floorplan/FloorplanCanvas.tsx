@@ -194,6 +194,18 @@ export interface CanvasCameraSnapshot {
   dieH: number
 }
 
+export interface CanvasAuxStateSnapshot {
+  vtMinLvtPct: number
+  routingLayerId: number
+  routingMinPct: number
+  modLegendOpen: boolean
+  ctsLegendOpen: boolean
+  ptPanelOpen: boolean
+  ptShowWaypoints: boolean
+  ptPathCount: number
+  rulerCount: number
+}
+
 export interface CanvasHandle {
   capture: CanvasCaptureFn
   applyViewState: (next: Partial<CanvasViewState>) => void
@@ -202,6 +214,19 @@ export interface CanvasHandle {
   getStageSize: () => { w: number; h: number }
   getRulers: () => RulerItem[]
   focusPoint: (xUm: number, yUm: number, minZoom?: number) => void
+  focusBbox: (bbox: [number, number, number, number], paddingRatio?: number) => void
+  fitToDie: () => void
+  setHeatmapOptions: (opts: { vtMinLvtPct?: number; routingLayerId?: number; routingMinPct?: number }) => void
+  setFloatingPanels: (opts: { modLegendOpen?: boolean; ctsLegendOpen?: boolean; ptPanelOpen?: boolean }) => void
+  addRuler: (x1: number, y1: number, x2: number, y2: number, opts?: { manhattan?: boolean }) => void
+  setRulers: (items: RulerItem[]) => void
+  clearRulers: () => void
+  controlPtTiming: (cmd: {
+    action: 'fit_all' | 'select' | 'toggle_waypoints' | 'color_hierarchies' | 'open_panel' | 'close_panel'
+    pathId?: string
+    showWaypoints?: boolean
+  }) => { ok: boolean; detail: string }
+  getCanvasAuxState: () => CanvasAuxStateSnapshot
 }
 
 export interface ActiveChecklistBanner {
@@ -3687,6 +3712,55 @@ export function FloorplanCanvas({
       }
   }
 
+  const canvasAuxRef = useRef({
+    vtFilterMode,
+    effectiveTargetLvtPct,
+    targetLvtPct: targetLvtPct ?? null,
+    routingLayerId,
+    routingMinPct,
+    modLegendOpen,
+    ctsLegendOpen,
+    ptPanelOpen,
+    ptShowWaypoints,
+    ptPathsCount: ptPaths.length,
+    resolvedPtPaths,
+    visiblePtPaths,
+    dw,
+    dh,
+    baseW,
+    baseH,
+    centerX,
+    centerY,
+    rulerAutoChop,
+    rulerChannelsOnly,
+    moduleLayers,
+    onToggleModuleLayer,
+  })
+  canvasAuxRef.current = {
+    vtFilterMode,
+    effectiveTargetLvtPct,
+    targetLvtPct: targetLvtPct ?? null,
+    routingLayerId,
+    routingMinPct,
+    modLegendOpen,
+    ctsLegendOpen,
+    ptPanelOpen,
+    ptShowWaypoints,
+    ptPathsCount: ptPaths.length,
+    resolvedPtPaths,
+    visiblePtPaths,
+    dw,
+    dh,
+    baseW,
+    baseH,
+    centerX,
+    centerY,
+    rulerAutoChop,
+    rulerChannelsOnly,
+    moduleLayers,
+    onToggleModuleLayer,
+  }
+
   useEffect(() => {
     if (!canvasHandleRef) return
     canvasHandleRef.current = {
@@ -3780,6 +3854,138 @@ export function FloorplanCanvas({
           panX: xUm - centerX,
           panY: -yUm - centerY,
         }))
+      },
+      focusBbox: (bbox, paddingRatio = 0.28) => {
+        const aux = canvasAuxRef.current
+        const [bx0, by0, bx1, by1] = bbox
+        const minX = Math.min(bx0, bx1)
+        const maxX = Math.max(bx0, bx1)
+        const minY = Math.min(by0, by1)
+        const maxY = Math.max(by0, by1)
+        const spanX = Math.max(maxX - minX, Math.min(aux.dw, aux.dh) * 0.06)
+        const spanY = Math.max(maxY - minY, Math.min(aux.dw, aux.dh) * 0.06)
+        const pad = Math.max(0.05, Math.min(1, paddingRatio))
+        const padX = Math.max(12, spanX * pad)
+        const padY = Math.max(12, spanY * pad)
+        const targetW = spanX + padX * 2
+        const targetH = spanY + padY * 2
+        const nextZoom = Math.min(MAX_ZOOM, Math.max(1, Math.min(aux.baseW / targetW, aux.baseH / targetH)))
+        const midX = (minX + maxX) * 0.5
+        const midY = (minY + maxY) * 0.5
+        stopArrowPan()
+        setView({
+          zoom: Number(nextZoom.toFixed(4)),
+          panX: midX - aux.centerX,
+          panY: -midY - aux.centerY,
+        })
+      },
+      fitToDie: () => {
+        stopArrowPan()
+        setView({ zoom: 1, panX: 0, panY: 0 })
+      },
+      setHeatmapOptions: opts => {
+        if (opts.vtMinLvtPct !== undefined) {
+          const clamped = Math.max(0, Math.min(100, Math.round(opts.vtMinLvtPct)))
+          if (clamped <= 0) {
+            setVtFilterMode('all')
+            const saved = canvasAuxRef.current.targetLvtPct
+            setVtTargetDraft(saved != null ? formatVtPct(saved) : '')
+          } else {
+            setVtTargetDraft(formatVtPct(Math.max(0.1, clamped)))
+            setVtFilterMode('over')
+          }
+        }
+        if (opts.routingLayerId !== undefined) setRoutingLayerId(opts.routingLayerId)
+        if (opts.routingMinPct !== undefined) setRoutingMinPct(Math.max(0, Math.min(150, Math.round(opts.routingMinPct))))
+      },
+      setFloatingPanels: opts => {
+        if (opts.modLegendOpen !== undefined) setModLegendOpen(opts.modLegendOpen)
+        if (opts.ctsLegendOpen !== undefined) setCtsLegendOpen(opts.ctsLegendOpen)
+        if (opts.ptPanelOpen !== undefined) setPtPanelOpen(opts.ptPanelOpen)
+      },
+      addRuler: (x1, y1, x2, y2, opts) => {
+        const aux = canvasAuxRef.current
+        const nextItem: RulerItem = {
+          id: makeRulerId(),
+          x1,
+          y1,
+          x2,
+          y2,
+          manhattan: opts?.manhattan ? 'hv' : undefined,
+          autoChop: aux.rulerAutoChop,
+          channelsOnly: aux.rulerChannelsOnly,
+        }
+        commitRulers(prev => [...prev, nextItem])
+      },
+      setRulers: items => {
+        setRulerState({ items: items.map(r => ({ ...r })), undo: [] })
+      },
+      clearRulers: () => {
+        commitRulers(() => [])
+        setRulerDraft(null)
+      },
+      controlPtTiming: cmd => {
+        const aux = canvasAuxRef.current
+        if (cmd.action === 'open_panel') {
+          setPtPanelOpen(true)
+          return { ok: true, detail: 'PT 타이밍 패널 열기' }
+        }
+        if (cmd.action === 'close_panel') {
+          setPtPanelOpen(false)
+          return { ok: true, detail: 'PT 타이밍 패널 닫기' }
+        }
+        if (cmd.action === 'toggle_waypoints') {
+          setPtShowWaypoints(prev => (cmd.showWaypoints !== undefined ? cmd.showWaypoints : !prev))
+          return { ok: true, detail: 'PT 경유지 표시 전환' }
+        }
+        if (!aux.resolvedPtPaths.length) {
+          return { ok: false, detail: '임포트된 PT 타이밍 경로가 없습니다.' }
+        }
+        if (cmd.action === 'fit_all') {
+          fitPtPaths(aux.visiblePtPaths.length ? aux.visiblePtPaths : aux.resolvedPtPaths)
+          return { ok: true, detail: `PT 경로 ${aux.visiblePtPaths.length || aux.resolvedPtPaths.length}개 맞춤 확대` }
+        }
+        const target = cmd.pathId
+          ? aux.resolvedPtPaths.find(rp => rp.path.id === cmd.pathId || String(rp.path.index + 1) === cmd.pathId)
+          : aux.resolvedPtPaths[0]
+        if (!target) {
+          return { ok: false, detail: `PT 경로 '${cmd.pathId}'를 찾지 못했습니다.` }
+        }
+        if (cmd.action === 'select') {
+          setSelectedPtPathId(target.path.id)
+          setPtPanelOpen(true)
+          fitPtPaths([target])
+          return { ok: true, detail: `PT 경로 #${target.path.index + 1} 선택 및 확대` }
+        }
+        if (cmd.action === 'color_hierarchies') {
+          const hiers = Array.from(new Set([target.start.hierPath, target.end.hierPath].filter((h): h is string => Boolean(h))))
+          if (!hiers.length) return { ok: false, detail: '매칭된 계층이 없습니다.' }
+          for (const h of hiers) {
+            if (!aux.moduleLayers.some(l => l.path === h)) aux.onToggleModuleLayer(h)
+          }
+          return { ok: true, detail: `PT 경로 계층 ${hiers.length}개 색칠` }
+        }
+        return { ok: false, detail: '알 수 없는 PT 동작입니다.' }
+      },
+      getCanvasAuxState: () => {
+        const aux = canvasAuxRef.current
+        const effTarget = aux.effectiveTargetLvtPct ?? DEFAULT_VT_TARGET_LVT_PCT
+        const vtMinLvtPct = aux.vtFilterMode === 'over'
+          ? Math.round(effTarget)
+          : aux.vtFilterMode === 'near'
+            ? Math.round(effTarget * 0.8)
+            : 0
+        return {
+          vtMinLvtPct,
+          routingLayerId: aux.routingLayerId,
+          routingMinPct: aux.routingMinPct,
+          modLegendOpen: aux.modLegendOpen,
+          ctsLegendOpen: aux.ctsLegendOpen,
+          ptPanelOpen: aux.ptPanelOpen,
+          ptShowWaypoints: aux.ptShowWaypoints,
+          ptPathCount: aux.ptPathsCount,
+          rulerCount: rulersRef.current.length,
+        }
       },
     }
     return () => { canvasHandleRef.current = null }

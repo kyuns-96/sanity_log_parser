@@ -21,6 +21,7 @@ import {
   Rows2,
   Scan,
   Share2,
+  Sparkles,
   Terminal,
   TrendingUp,
   Unlink2,
@@ -40,6 +41,8 @@ import {
   type ViewerTabItem,
 } from './FloorplanCanvas'
 import { FloatingLegendPanel } from './FloatingLegendPanel'
+import { FloorplanAiCommandBar } from './FloorplanAiCommandBar'
+import type { FloorplanCommandHost, PaneCommandAccessor } from './floorplanCommandEngine'
 import { FloorplanInspector, type InspectorTab } from './FloorplanInspector'
 import { FloorplanContextMenu, type FloorplanContextMenuState } from './FloorplanContextMenu'
 import {
@@ -2249,10 +2252,10 @@ export default function FloorplanReviewPage() {
     activateViewerTabRecord(neighbor, remaining, flushedChk, flushedCustom)
   }
 
-  function addWindowTabNow() {
+  function addWindowTabNow(customTitle?: string) {
     setPendingViewerTabId(null)
     const { tabs: flushedTabs } = flushActiveTabSnapshot(viewerTabsRef.current, activeViewerTabIdRef.current)
-    const title = allocateNextWindowTitle(flushedTabs)
+    const title = customTitle?.trim().slice(0, 60) || allocateNextWindowTitle(flushedTabs)
     const newWin: ViewerTabRecord = {
       id: `win-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       kind: 'window',
@@ -2314,9 +2317,9 @@ export default function FloorplanReviewPage() {
     })
   }
 
-  function handleAddWindowTab() {
+  function handleAddWindowTab(customTitle?: string) {
     scheduleViewTransition('새 Window 탭 여는 중…', () => {
-      tabActionsRef.current.addWindowTabNow()
+      tabActionsRef.current.addWindowTabNow(customTitle)
     })
   }
 
@@ -3739,13 +3742,46 @@ export default function FloorplanReviewPage() {
   const [floatingNavCollapsed, setFloatingNavCollapsed] = useState(false)
   const [floatingNavRightSpan, setFloatingNavRightSpan] = useState(0)
   const [floatingNavInteracting, setFloatingNavInteracting] = useState(false)
-  const [floatingZOrder, setFloatingZOrder] = useState<readonly ('cts' | 'pt' | 'mod' | 'nav')[]>(['cts', 'pt', 'mod', 'nav'])
+  const [floatingZOrder, setFloatingZOrder] = useState<readonly ('cts' | 'pt' | 'mod' | 'nav' | 'ai')[]>(['cts', 'pt', 'mod', 'nav', 'ai'])
+  const [aiCommandCollapsed, setAiCommandCollapsed] = useState(true)
+  const [aiFocusSignal, setAiFocusSignal] = useState(0)
+  const [aiInteracting, setAiInteracting] = useState(false)
+  const [aiStageBounds, setAiStageBounds] = useState({ w: 1000, h: 680, topInset: 85, bottomInset: 32 })
   const workspaceGridRef = useRef<HTMLDivElement>(null)
   const [fullscreenBounds, setFullscreenBounds] = useState({ w: 1280, h: 800, topInset: 85, bottomInset: 32 })
 
-  const bringFloatingPanelToFront = useCallback((panel: 'cts' | 'pt' | 'mod' | 'nav') => {
+  const bringFloatingPanelToFront = useCallback((panel: 'cts' | 'pt' | 'mod' | 'nav' | 'ai') => {
     setFloatingZOrder(prev => (prev[prev.length - 1] === panel ? prev : [...prev.filter(p => p !== panel), panel]))
   }, [])
+
+  const handleToggleAiCommandBar = useCallback(() => {
+    setAiCommandCollapsed(prev => {
+      const next = !prev
+      if (!next) {
+        bringFloatingPanelToFront('ai')
+        setAiFocusSignal(s => s + 1)
+      }
+      return next
+    })
+  }, [bringFloatingPanelToFront])
+
+  const handleOpenAndFocusAiCommandBar = useCallback(() => {
+    setAiCommandCollapsed(false)
+    bringFloatingPanelToFront('ai')
+    setAiFocusSignal(s => s + 1)
+  }, [bringFloatingPanelToFront])
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        if (!detail?.scene || showTopPlannerWorkspace) return
+        e.preventDefault()
+        handleOpenAndFocusAiCommandBar()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [detail?.scene, showTopPlannerWorkspace, handleOpenAndFocusAiCommandBar])
 
   const handleToggleFullscreen = useCallback(() => {
     setIsFullscreen(v => {
@@ -3829,6 +3865,52 @@ export default function FloorplanReviewPage() {
       window.removeEventListener('resize', sync)
     }
   }, [isFullscreen, isSplit, detail?.scene])
+
+  useLayoutEffect(() => {
+    const host = splitWorkspaceRef.current
+    if (!host) return
+    const sync = () => {
+      const hostRect = host.getBoundingClientRect()
+      const w = Math.max(1, Math.round(hostRect.width))
+      const h = Math.max(1, Math.round(hostRect.height))
+      let topInset = isSplit ? 42 : 85
+      let bottomInset = isSplit ? 0 : 32
+      if (isSplit) {
+        const inner = splitHostRef.current
+        if (inner) {
+          const ir = inner.getBoundingClientRect()
+          if (ir.height > 0) {
+            topInset = Math.max(0, Math.round(ir.top - hostRect.top))
+            bottomInset = Math.max(0, Math.round(hostRect.bottom - ir.bottom))
+          }
+        }
+      } else {
+        const stageEl = host.querySelector<HTMLElement>('.fp-svg-stage')
+        if (stageEl) {
+          const stRect = stageEl.getBoundingClientRect()
+          if (stRect.height > 0) {
+            topInset = Math.max(0, Math.round(stRect.top - hostRect.top))
+            bottomInset = Math.max(0, Math.round(hostRect.bottom - stRect.bottom))
+          }
+        }
+      }
+      setAiStageBounds(prev => (
+        prev.w === w && prev.h === h && prev.topInset === topInset && prev.bottomInset === bottomInset
+          ? prev
+          : { w, h, topInset, bottomInset }
+      ))
+    }
+    sync()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
+    ro?.observe(host)
+    const innerBound = isSplit ? splitHostRef.current : host.querySelector<HTMLElement>('.fp-svg-stage')
+    if (innerBound) ro?.observe(innerBound)
+    window.addEventListener('resize', sync)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', sync)
+    }
+  }, [isFullscreen, isSplit, detail?.scene, effectiveInspectorWidth])
 
   const primaryContextText = useMemo(() => {
     const parts: string[] = []
@@ -3972,7 +4054,7 @@ export default function FloorplanReviewPage() {
     }
   }, [])
 
-  const handleSplitPane = useCallback((sourcePaneId: string, axis: SplitAxis) => {
+  const handleSplitPane = useCallback((sourcePaneId: string, axis: SplitAxis, targetFpId?: string) => {
     const curRoot = splitRootRef.current
     if (countPanes(curRoot) >= MAX_SPLIT_PANES) return
     const fallbackSrc: PaneDbSource = {
@@ -3980,9 +4062,10 @@ export default function FloorplanReviewPage() {
       blockId: selectedBlockId,
       fpId: selectedFpId,
     }
-    const sourceDb: PaneDbSource = sourcePaneId === PRIMARY_PANE_ID
+    const baseDb: PaneDbSource = sourcePaneId === PRIMARY_PANE_ID
       ? fallbackSrc
       : (secondaryControllersRef.current.get(sourcePaneId)?.getSource() || secondaryPaneConfigs[sourcePaneId] || fallbackSrc)
+    const sourceDb: PaneDbSource = targetFpId ? { ...baseDb, fpId: targetFpId } : baseDb
     const newPaneId = allocateNextPaneId(curRoot)
     setSecondaryPaneConfigs(prev => ({ ...prev, [newPaneId]: sourceDb }))
     setSplitRoot(prev => splitLeaf(prev, sourcePaneId, newPaneId, axis))
@@ -4113,7 +4196,125 @@ export default function FloorplanReviewPage() {
     cts: 13 + floatingZOrder.indexOf('cts'),
     pt: 13 + floatingZOrder.indexOf('pt'),
     nav: 13 + floatingZOrder.indexOf('nav'),
+    ai: 13 + floatingZOrder.indexOf('ai'),
   }), [floatingZOrder])
+
+  const aiCommandHostRef = useRef<FloorplanCommandHost | null>(null)
+  const primaryPaneAccessor: PaneCommandAccessor = {
+    paneId: PRIMARY_PANE_ID,
+    paneNumber: paneOrderById.get(PRIMARY_PANE_ID) || 1,
+    isPrimary: true,
+    contextText: primaryContextText,
+    scene: detail?.scene || null,
+    metrics: detail?.metrics || null,
+    cellPackStore,
+    ctsPackStore,
+    routingPackStore,
+    canvasHandle: canvasHandleRef.current,
+    activeDensityMap,
+    colorBy,
+    moduleLayers,
+    selectedInst,
+    selectedModule,
+    ctsView,
+    inspectorTab,
+    ctsPanelTab,
+    setDensityMap: next => setActiveDensityMap(next),
+    setColorBy: next => setColorBy(next),
+    setModuleLayers: next => setModuleLayers(next),
+    setSelectedInst: next => setSelectedInst(next),
+    setSelectedModule: next => setSelectedModule(next),
+    setCtsView: next => handleCtsViewChange(next),
+    setInspectorTab: next => handleInspectorTabChange(next),
+    setCtsPanelTab: next => handleCtsPanelTabChange(next),
+  }
+  const allPaneAccessors: PaneCommandAccessor[] = [primaryPaneAccessor]
+  for (const leaf of splitLayout.leaves) {
+    if (leaf.paneId === PRIMARY_PANE_ID) continue
+    const acc = secondaryControllersRef.current.get(leaf.paneId)?.getCommandAccessor()
+    if (acc) allPaneAccessors.push(acc)
+  }
+  allPaneAccessors.sort((a, b) => a.paneNumber - b.paneNumber)
+
+  aiCommandHostRef.current = {
+    projectName: project?.name || '',
+    blockName: selectedBlock?.name || '',
+    isTop: activeIsTop,
+    canWrite,
+    detail,
+    versions: workspace?.versions || [],
+    selectedFpId,
+    compareFpId,
+    compareCellPackStore,
+    densityDeltaOn,
+    isFullscreen,
+    isSplit,
+    cameraSync,
+    focusedPaneId,
+    panes: allPaneAccessors,
+    tabs: viewerTabs.map(t => ({
+      id: t.id,
+      kind: t.kind,
+      title: t.title,
+      active: t.id === activeViewerTabId,
+    })),
+    tool,
+    selectedBistGroup,
+    selectedSet,
+    highlightAhbOnCanvas,
+    overrides,
+    userBounds,
+    boundAnalyses,
+    showUserBoundViolations,
+    selectedUserBoundId,
+    reviewPins,
+    checklistVerdicts,
+    overallVerdict,
+    summaryNote,
+    wizardStep,
+    viewerPresets: [...personalViewerPresets, ...sharedViewerPresets],
+    floatingNavCollapsed,
+    setDensityDeltaOn,
+    setCompareFpId,
+    switchPrimaryStep: fpId => {
+      const row = (workspace?.versions || []).find(v => v.id === fpId)
+      selectSnapshot(fpId, resolveVersionStage(row), row?.native_version_id || null)
+    },
+    setFullscreen: on => {
+      setIsFullscreen(on)
+      if (on) bringFloatingPanelToFront('nav')
+    },
+    setFloatingNavCollapsed,
+    setTool: handleToolChange,
+    setSelectedBistGroup: handleSelectBistGroup,
+    setSelectedSet,
+    setHighlightAhbOnCanvas,
+    setOverrides,
+    setUserBounds,
+    setSelectedUserBoundId,
+    setShowUserBoundViolations,
+    highlightBoundTargets: handleHighlightBoundTargets,
+    setReviewPins,
+    setChecklistVerdicts,
+    setOverallVerdict,
+    setSummaryNote,
+    setWizardStep,
+    createWindowTab: title => handleAddWindowTab(title),
+    selectViewerTab: handleSelectViewerTab,
+    renameViewerTab: handleRenameViewerTab,
+    closeViewerTab: handleCloseViewerTab,
+    splitPane: (srcId, axis, targetFpId) => handleSplitPane(srcId, axis, targetFpId),
+    focusPane,
+    closeSplitPane: handleCloseSplitPane,
+    unsplitAll: handleUnsplitAll,
+    swapTwoPanes: handleSwapTwoPanes,
+    setCameraSync,
+    applyViewerPreset: handleApplyViewerPreset,
+    openConfluenceDialog: openPublishDialog,
+    saveReview: handleSaveReview,
+    saveProposal: handleSaveProposal,
+    setNotice,
+  }
 
   const fsStageH = Math.max(360, fullscreenBounds.h - fullscreenBounds.topInset - fullscreenBounds.bottomInset)
   const floatingNavDefaultWidth = Math.min(680, Math.max(360, effectiveInspectorWidth || (fullscreenBounds.w >= 2560 ? 520 : 430)))
@@ -4326,6 +4527,17 @@ export default function FloorplanReviewPage() {
             )}
             {detail && (
               <>
+                {!showTopPlannerWorkspace && (
+                  <Button
+                    size="sm"
+                    variant={aiCommandCollapsed ? 'outline' : 'secondary'}
+                    onClick={handleToggleAiCommandBar}
+                    title="Floorplan AI 자연어 커맨드 바 열기/접기 (Ctrl+K)"
+                    aria-pressed={!aiCommandCollapsed}
+                  >
+                    <Sparkles size={14} />AI 커맨드
+                  </Button>
+                )}
                 <Badge variant="outline">{activeIsTop ? 'TOP Full-chip' : 'Sub-block'}</Badge>
                 {activeStageSpec && <Badge variant="secondary">{activeStageSpec.label}</Badge>}
                 {!showTopPlannerWorkspace && (
@@ -4522,7 +4734,7 @@ export default function FloorplanReviewPage() {
             workspaceGridRef.current = el
             setWorkspaceGridEl(el)
           }}
-          className={`fp-workspace-grid${isSplit ? ' is-split' : ''}${isInspectorWide ? ' is-wide-inspector' : ''}${isCtsPanelActive ? ' is-cts-active' : ''}${inspectorResizing ? ' is-resizing-inspector' : ''}${splitResizing ? ' is-split-resizing' : ''}${isFullscreen ? ' is-fullscreen' : ''}${floatingNavInteracting ? ' is-floating-nav-interacting' : ''}`}
+          className={`fp-workspace-grid${isSplit ? ' is-split' : ''}${isInspectorWide ? ' is-wide-inspector' : ''}${isCtsPanelActive ? ' is-cts-active' : ''}${inspectorResizing ? ' is-resizing-inspector' : ''}${splitResizing ? ' is-split-resizing' : ''}${isFullscreen ? ' is-fullscreen' : ''}${floatingNavInteracting || aiInteracting ? ' is-floating-nav-interacting' : ''}`}
           style={isFullscreen ? undefined : ({ '--fp-inspector-width': `${effectiveInspectorWidth}px` } as CSSProperties)}
         >
           <div
@@ -4875,6 +5087,26 @@ export default function FloorplanReviewPage() {
                 />
               ))}
             </div>
+
+            {detail?.scene && (
+              <FloorplanAiCommandBar
+                hostRef={aiCommandHostRef}
+                stageRef={splitWorkspaceRef}
+                stageBounds={aiStageBounds}
+                collapsed={aiCommandCollapsed}
+                onToggleCollapse={handleToggleAiCommandBar}
+                focusSignal={aiFocusSignal}
+                zIndex={isSplit ? 24 + floatingZOrder.indexOf('ai') : floatingPanelZIndex.ai}
+                onFocus={() => bringFloatingPanelToFront('ai')}
+                onInteractingChange={setAiInteracting}
+                hasCtsPack={Boolean(isSecondaryFocused ? focusedSecondaryBinding.ctsPackStore : ctsPackStore)}
+                hasRoutingPack={Boolean(routingPackStore)}
+                hasCompareScene={Boolean(detail?.compare_scene)}
+                isSplit={isSplit}
+                focusedPaneNumber={focusedPaneNumber}
+                canWrite={canWrite}
+              />
+            )}
           </div>
           {!isFullscreen && (
             <div
@@ -4917,7 +5149,7 @@ export default function FloorplanReviewPage() {
             collapsedMaxWidth={320}
             minWidth={320}
             minHeight={220}
-            zIndex={isSplit ? 28 : floatingPanelZIndex.nav}
+            zIndex={isSplit ? 24 + floatingZOrder.indexOf('nav') : floatingPanelZIndex.nav}
             onFocus={() => bringFloatingPanelToFront('nav')}
             collapsed={floatingNavCollapsed}
             onToggleCollapse={handleToggleFloatingNav}

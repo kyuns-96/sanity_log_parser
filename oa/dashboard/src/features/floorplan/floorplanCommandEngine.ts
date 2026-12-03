@@ -1,0 +1,3236 @@
+/**
+ * Floorplan Deterministic Command Engine, Local Query Runner & Phase-1 Interpreter.
+ *
+ * Designed so the browser is the deterministic executor + local data query engine,
+ * while either:
+ *  - Phase 1: local Korean/English interpreter or raw JSON action/query plan paste
+ *  - Phase 2: OA OpenAI-compatible LLM (`OAAdvisor.infer_json`)
+ * supplies validated `FloorplanAiPlanEnvelope` objects.
+ */
+
+import type { CanvasHandle, CanvasLayerKey, CanvasTool, CanvasViewState } from './FloorplanCanvas'
+import type { InspectorTab } from './FloorplanInspector'
+import type { CtsPanelTab } from './CtsAnalyzerDock'
+import type { CellPackStore } from './cellPack'
+import {
+  CTS_SINK_FLAG_LATCH,
+  CTS_SINK_FLAG_MACRO_CLK,
+  CTS_SINK_FLAG_OUT_OF_BOUND,
+  CTS_SINK_FLAG_SKEW_OUTLIER,
+  CTS_SINK_FLAG_SLEW_VIOL,
+  DEFAULT_CTS_VIEW_STATE,
+  type CtsPackStore,
+  type CtsViewState,
+} from './ctsPack'
+import type { RoutingPackStore } from './routingPack'
+import {
+  computeDensityDeltaMap,
+  computeDensityMap,
+  normalizeDensityMapMode,
+  type DensityMapMode,
+} from './densityMap'
+import {
+  evaluateSandboxState,
+  flipOrientX,
+  flipOrientY,
+  orientedSize,
+  rotateOrient90,
+  type ChecklistVerdict,
+  type ColorBy,
+  type EffectiveMacroBox,
+  type FloorplanMetricsData,
+  type FloorplanScene,
+  type FloorplanVersionDetail,
+  type FloorplanVersionSummary,
+  type MacroOverride,
+  type Orient,
+  type ReviewPin,
+} from './floorplanApi'
+import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
+import {
+  boundBbox,
+  formatBoundCommand,
+  parseBoundCommands,
+  pickUserBoundColor,
+  rectToPolygon,
+  type BoundContainmentSummary,
+  type UserFloorplanBound,
+} from './boundCommands'
+import type { RulerItem } from './rulerGeometry'
+import { PRIMARY_PANE_ID, type SplitAxis } from './splitLayout'
+import type { ViewerPreset, ViewerPresetApplyMode } from './viewerPresets'
+import { resolveVersionStage } from './designSteps'
+import {
+  ALL_ACTION_TYPES,
+  ALL_QUERY_TYPES,
+  FLOORPLAN_COMMAND_SCHEMA_VERSION,
+  MAX_QUERY_LIMIT,
+  classifyActionRisk,
+  describeActionShort,
+  validatePlanEnvelope,
+  type FloorplanAction,
+  type FloorplanAiPlanEnvelope,
+  type FloorplanQuery,
+  type PaneTarget,
+  type RulerEndpointSpec,
+} from './floorplanCommandSchema'
+
+/* -------------------------------------------------------------------------- */
+/* Host Adapter Interfaces                                                    */
+/* -------------------------------------------------------------------------- */
+
+export interface PaneCommandAccessor {
+  paneId: string
+  paneNumber: number
+  isPrimary: boolean
+  contextText: string
+  scene: FloorplanScene | null
+  metrics: FloorplanMetricsData | null
+  cellPackStore: CellPackStore | null
+  ctsPackStore: CtsPackStore | null
+  routingPackStore: RoutingPackStore | null
+  canvasHandle: CanvasHandle | null
+  activeDensityMap: DensityMapMode
+  colorBy: ColorBy
+  moduleLayers: ModuleLayer[]
+  selectedInst: string
+  selectedModule: string
+  ctsView: CtsViewState
+  inspectorTab: InspectorTab
+  ctsPanelTab: CtsPanelTab
+  setDensityMap: (mode: DensityMapMode) => void
+  setColorBy: (mode: ColorBy) => void
+  setModuleLayers: (next: ModuleLayer[]) => void
+  setSelectedInst: (inst: string) => void
+  setSelectedModule: (path: string) => void
+  setCtsView: (next: CtsViewState) => void
+  setInspectorTab: (tab: InspectorTab) => void
+  setCtsPanelTab: (tab: CtsPanelTab) => void
+  switchFpId?: (fpId: string) => void
+}
+
+export interface ViewerTabSummary {
+  id: string
+  kind: 'window' | 'checklist' | 'custom'
+  title: string
+  active: boolean
+}
+
+export interface FloorplanCommandHost {
+  projectName: string
+  blockName: string
+  isTop: boolean
+  canWrite: boolean
+  detail: FloorplanVersionDetail | null
+  versions: FloorplanVersionSummary[]
+  selectedFpId: string
+  compareFpId: string
+  compareCellPackStore: CellPackStore | null
+  densityDeltaOn: boolean
+  isFullscreen: boolean
+  isSplit: boolean
+  cameraSync: boolean
+  focusedPaneId: string
+  panes: PaneCommandAccessor[]
+  tabs: ViewerTabSummary[]
+  tool: CanvasTool
+  selectedBistGroup: string
+  selectedSet: Set<string>
+  highlightAhbOnCanvas: boolean
+  overrides: Map<string, MacroOverride>
+  userBounds: UserFloorplanBound[]
+  boundAnalyses: Map<string, BoundContainmentSummary>
+  showUserBoundViolations: boolean
+  selectedUserBoundId: string | null
+  reviewPins: ReviewPin[]
+  checklistVerdicts: ChecklistVerdict[]
+  overallVerdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
+  summaryNote: string
+  wizardStep: number | 'summary'
+  viewerPresets: ViewerPreset[]
+  floatingNavCollapsed: boolean
+
+  // Workspace mutations
+  setDensityDeltaOn: (on: boolean) => void
+  setCompareFpId: (fpId: string) => void
+  switchPrimaryStep: (fpId: string) => void
+  setFullscreen: (on: boolean) => void
+  setFloatingNavCollapsed: (collapsed: boolean) => void
+  setTool: (tool: CanvasTool) => void
+  setSelectedBistGroup: (group: string) => void
+  setSelectedSet: (next: Set<string>) => void
+  setHighlightAhbOnCanvas: (on: boolean) => void
+  setOverrides: (next: Map<string, MacroOverride>) => void
+  setUserBounds: (next: UserFloorplanBound[]) => void
+  setSelectedUserBoundId: (id: string | null) => void
+  setShowUserBoundViolations: (on: boolean) => void
+  highlightBoundTargets: (nodePaths: string[], boundName: string, color?: string) => void
+  setReviewPins: (next: ReviewPin[]) => void
+  setChecklistVerdicts: (next: ChecklistVerdict[]) => void
+  setOverallVerdict: (verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION') => void
+  setSummaryNote: (note: string) => void
+  setWizardStep: (step: number | 'summary') => void
+  createWindowTab: (title?: string) => void
+  selectViewerTab: (tabId: string) => void
+  renameViewerTab: (tabId: string, title: string) => void
+  closeViewerTab: (tabId: string) => void
+  splitPane: (sourcePaneId: string, axis: SplitAxis, targetFpId?: string) => void
+  focusPane: (paneId: string) => void
+  closeSplitPane: (paneId: string) => void
+  unsplitAll: () => void
+  swapTwoPanes: () => void
+  setCameraSync: (on: boolean) => void
+  applyViewerPreset: (preset: ViewerPreset, mode: ViewerPresetApplyMode, preserveCamera: boolean) => void
+  openConfluenceDialog: () => void
+  saveReview: () => Promise<void>
+  saveProposal: (title: string, note: string) => Promise<void>
+  setNotice: (msg: string) => void
+}
+
+/* -------------------------------------------------------------------------- */
+/* Execution Report & Undo Snapshot                                           */
+/* -------------------------------------------------------------------------- */
+
+export interface ActionTraceItem {
+  actionType: FloorplanAction['type']
+  label: string
+  status: 'applied' | 'skipped' | 'confirm'
+  detail: string
+  riskTier: 0 | 1 | 2
+}
+
+export interface QueryResultEntry {
+  queryType: FloorplanQuery['type']
+  title: string
+  summary: string
+  rows: Record<string, unknown>[]
+  focusTargets?: { label: string; bbox?: [number, number, number, number]; point?: [number, number]; paneId?: string }[]
+  rawData?: unknown
+}
+
+export interface PaneUndoSnapshot {
+  paneId: string
+  viewState: CanvasViewState | null
+  auxState: {
+    vtMinLvtPct: number
+    routingLayerId: number
+    routingMinPct: number
+    modLegendOpen: boolean
+    ctsLegendOpen: boolean
+    ptPanelOpen: boolean
+  } | null
+  rulers: RulerItem[]
+  densityMap: DensityMapMode
+  colorBy: ColorBy
+  moduleLayers: ModuleLayer[]
+  selectedInst: string
+  selectedModule: string
+  ctsView: CtsViewState
+  inspectorTab: InspectorTab
+  ctsPanelTab: CtsPanelTab
+}
+
+export interface FloorplanUndoSnapshot {
+  capturedAt: string
+  label: string
+  panes: PaneUndoSnapshot[]
+  densityDeltaOn: boolean
+  compareFpId: string
+  isFullscreen: boolean
+  floatingNavCollapsed: boolean
+  cameraSync: boolean
+  tool: CanvasTool
+  selectedBistGroup: string
+  selectedSet: string[]
+  highlightAhbOnCanvas: boolean
+  overrides: [string, MacroOverride][]
+  userBounds: UserFloorplanBound[]
+  selectedUserBoundId: string | null
+  showUserBoundViolations: boolean
+  reviewPins: ReviewPin[]
+  checklistVerdicts: ChecklistVerdict[]
+  overallVerdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
+  summaryNote: string
+  wizardStep: number | 'summary'
+}
+
+export interface ActionExecutionReport {
+  applied: ActionTraceItem[]
+  skipped: ActionTraceItem[]
+  pendingConfirmations: FloorplanAction[]
+  undoSnapshot: FloorplanUndoSnapshot | null
+  capturedSnapshotDataUrl?: string
+}
+
+/* -------------------------------------------------------------------------- */
+/* Pattern Matching & Resolution Utilities                                    */
+/* -------------------------------------------------------------------------- */
+
+export function compileWildcardMatcher(pattern: string): (value: string) => boolean {
+  const trimmed = pattern.trim()
+  if (!trimmed || trimmed === '*') return () => true
+  const hasWildcard = trimmed.includes('*') || trimmed.includes('?')
+  if (!hasWildcard) {
+    const needle = trimmed.toLowerCase()
+    return (v: string) => v.toLowerCase().includes(needle)
+  }
+  const escaped = trimmed.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
+  const re = new RegExp(`^${escaped}$`, 'i')
+  const rePartial = new RegExp(escaped, 'i')
+  return (v: string) => re.test(v) || rePartial.test(v)
+}
+
+function resolveTargetPanes(host: FloorplanCommandHost, target?: PaneTarget): PaneCommandAccessor[] {
+  if (!host.panes.length) return []
+  if (target === 'all') return host.panes
+  if (target === 'primary') {
+    const p = host.panes.find(x => x.isPrimary)
+    return p ? [p] : [host.panes[0]]
+  }
+  if (target === undefined || target === 'focused') {
+    const p = host.panes.find(x => x.paneId === host.focusedPaneId)
+    return p ? [p] : [host.panes[0]]
+  }
+  if (typeof target === 'number') {
+    const p = host.panes.find(x => x.paneNumber === target)
+    return p ? [p] : []
+  }
+  const norm = String(target).trim().toLowerCase()
+  const numMatch = norm.match(/^(?:pane[-_\s]?|창\s*)?([1-4])$/)
+  if (numMatch) {
+    const n = Number(numMatch[1])
+    const p = host.panes.find(x => x.paneNumber === n || x.paneId === `pane-${n}`)
+    return p ? [p] : []
+  }
+  const exact = host.panes.find(x => x.paneId.toLowerCase() === norm)
+  return exact ? [exact] : []
+}
+
+function getEffectiveMacrosForPane(host: FloorplanCommandHost, pane: PaneCommandAccessor): EffectiveMacroBox[] {
+  if (!pane.scene) return []
+  const ovMap = pane.isPrimary ? host.overrides : new Map<string, MacroOverride>()
+  return evaluateSandboxState(pane.scene, ovMap).effectiveMacros
+}
+
+function macroBoundsOf(m: EffectiveMacroBox): [number, number, number, number] {
+  const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+  return [m.llx, m.lly, m.llx + ow, m.lly + oh]
+}
+
+function findMatchingMacros(
+  macros: EffectiveMacroBox[],
+  query: string,
+): EffectiveMacroBox[] {
+  const trimmed = query.trim()
+  if (!trimmed) return []
+  const lower = trimmed.toLowerCase()
+  const exact = macros.filter(m => m.inst_name.toLowerCase() === lower)
+  if (exact.length) return exact
+  const match = compileWildcardMatcher(trimmed)
+  return macros.filter(m => match(m.inst_name) || match(m.master))
+}
+
+function findMatchingModulePaths(
+  pane: PaneCommandAccessor,
+  patterns: string[],
+): { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }[] {
+  const results = new Map<string, { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }>()
+  const matchers = patterns.map(p => compileWildcardMatcher(p))
+  const exactLowers = new Set(patterns.map(p => p.trim().toLowerCase()))
+
+  if (pane.cellPackStore) {
+    for (const [path, entry] of pane.cellPackStore.treeByPath.entries()) {
+      const pLower = path.toLowerCase()
+      const nameLower = entry.node.name.toLowerCase()
+      const hit = exactLowers.has(pLower) || exactLowers.has(nameLower) || matchers.some(fn => fn(path) || fn(entry.node.name))
+      if (!hit) continue
+      const anchor = pane.cellPackStore.anchorForPath(path)
+      results.set(path, {
+        path,
+        bbox: anchor?.bbox,
+        areaUm2: entry.subtreeAreaUm2,
+        cellCount: entry.subtreeCellCount,
+      })
+    }
+  } else if (pane.scene?.module_regions?.length) {
+    for (const mr of pane.scene.module_regions) {
+      const pLower = mr.hier_path.toLowerCase()
+      const hit = exactLowers.has(pLower) || matchers.some(fn => fn(mr.hier_path))
+      if (!hit) continue
+      results.set(mr.hier_path, {
+        path: mr.hier_path,
+        bbox: [mr.p10_x, mr.p10_y, mr.p90_x, mr.p90_y],
+        areaUm2: mr.area_um2,
+        cellCount: mr.cell_count,
+      })
+    }
+  }
+
+  return Array.from(results.values()).sort((a, b) => b.areaUm2 - a.areaUm2 || b.cellCount - a.cellCount)
+}
+
+function resolveRoutingLayerId(store: RoutingPackStore | null, spec?: string | number): number | null {
+  if (!store) return null
+  if (spec === undefined) return store.getDefaultLayerId()
+  if (typeof spec === 'number') {
+    return store.layerById.has(spec) ? spec : store.getDefaultLayerId()
+  }
+  const s = spec.trim().toLowerCase()
+  if (!s || s === 'all' || s === '전체') {
+    return store.index.layers.find(l => l.kind === 'all')?.id ?? store.getDefaultLayerId()
+  }
+  if (s === 'h' || s === 'horizontal' || s === '가로' || s === '수평') {
+    return store.index.layers.find(l => l.kind === 'horizontal')?.id ?? store.getDefaultLayerId()
+  }
+  if (s === 'v' || s === 'vertical' || s === '세로' || s === '수직') {
+    return store.index.layers.find(l => l.kind === 'vertical')?.id ?? store.getDefaultLayerId()
+  }
+  const exact = store.index.layers.find(l => l.name.toLowerCase() === s)
+  if (exact) return exact.id
+  // Support "m4" matching "M4" or "METAL4" or "met4"
+  const mMatch = s.match(/^(?:m|met|metal)(\d+)$/i)
+  if (mMatch) {
+    const num = mMatch[1]
+    const hit = store.index.layers.find(l => new RegExp(`^(?:m|met|metal)_?${num}$`, 'i').test(l.name))
+    if (hit) return hit.id
+  }
+  const partial = store.index.layers.find(l => l.name.toLowerCase().includes(s))
+  return partial ? partial.id : null
+}
+
+function resolveClockId(store: CtsPackStore | null, query?: string | null): number | null {
+  if (!store || !query) return null
+  const q = query.trim().toLowerCase()
+  if (!q || q === 'all' || q === '전체') return null
+  for (const clk of store.index.clocks) {
+    if (clk.name.toLowerCase() === q) return clk.id
+  }
+  const matcher = compileWildcardMatcher(query)
+  const hit = store.index.clocks.find(clk => matcher(clk.name))
+  return hit ? hit.id : null
+}
+
+function resolveVersionByStepOrId(
+  host: FloorplanCommandHost,
+  step?: string | null,
+  fpId?: string | null,
+): { id: string; label: string } | null {
+  if (fpId) {
+    const row = host.versions.find(v => v.id === fpId)
+    if (row) return { id: row.id, label: (resolveVersionStage(row) || row.fp_ver).toUpperCase() }
+    const sib = host.detail?.sibling_steps?.find(s => s.id === fpId)
+    if (sib) return { id: sib.id, label: (sib.step || sib.fp_ver).toUpperCase() }
+    return null
+  }
+  if (!step) return null
+  const s = step.trim().toLowerCase()
+
+  // Handle relative "prev" / "이전" step
+  if (s === 'prev' || s === 'previous' || s === '이전' || s === '직전') {
+    const siblings = host.detail?.sibling_steps || []
+    const idx = siblings.findIndex(st => st.id === host.selectedFpId)
+    if (idx > 0) {
+      const prev = siblings[idx - 1]
+      return { id: prev.id, label: (prev.step || prev.fp_ver).toUpperCase() }
+    }
+    const other = host.versions.find(v => v.id !== host.selectedFpId)
+    return other ? { id: other.id, label: (resolveVersionStage(other) || other.fp_ver).toUpperCase() } : null
+  }
+
+  // Prefer sibling step in current version group
+  const siblings = host.detail?.sibling_steps || []
+  const sibHit = siblings.find(st => {
+    const stage = (st.step || '').toLowerCase()
+    const ver = (st.fp_ver || '').toLowerCase()
+    return stage === s || ver === s || stage.includes(s) || ver.includes(s)
+  })
+  if (sibHit) return { id: sibHit.id, label: (sibHit.step || sibHit.fp_ver).toUpperCase() }
+
+  // Fallback to all versions in workspace
+  const verHit = host.versions.find(v => {
+    const stage = (resolveVersionStage(v) || '').toLowerCase()
+    return stage === s || v.fp_ver.toLowerCase() === s || v.fp_ver.toLowerCase().includes(s)
+  })
+  if (verHit) return { id: verHit.id, label: (resolveVersionStage(verHit) || verHit.fp_ver).toUpperCase() }
+  return null
+}
+
+function resolveRulerPoint(
+  spec: RulerEndpointSpec,
+  macros: EffectiveMacroBox[],
+): { x: number; y: number; label: string } | null {
+  if ('x' in spec && 'y' in spec) {
+    return { x: spec.x, y: spec.y, label: `(${Math.round(spec.x)}, ${Math.round(spec.y)})` }
+  }
+  const hit = findMatchingMacros(macros, spec.macro)[0]
+  if (!hit) return null
+  const [x0, y0, x1, y1] = macroBoundsOf(hit)
+  return { x: (x0 + x1) * 0.5, y: (y0 + y1) * 0.5, label: hit.inst_name }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Spatial Hotspot Peak Finder (Grid Non-Max Suppression)                     */
+/* -------------------------------------------------------------------------- */
+
+export interface HotspotRegion {
+  rank: number
+  peakPct: number
+  meanPct: number
+  binCount: number
+  bbox: [number, number, number, number]
+  center: [number, number]
+  layerName?: string
+}
+
+function findGridHotspots(
+  valuesPct: Float32Array | Uint8Array,
+  cols: number,
+  rows: number,
+  dieBbox: [number, number, number, number],
+  opts: { thresholdPct: number; topN: number; layerName?: string },
+): HotspotRegion[] {
+  const [dx0, dy0, dx1, dy1] = dieBbox
+  const dw = Math.max(1, dx1 - dx0)
+  const dh = Math.max(1, dy1 - dy0)
+  const binW = dw / cols
+  const binH = dh / rows
+
+  // Collect candidate bins above threshold (or top bins if nothing crosses threshold)
+  const candidates: { gx: number; gy: number; val: number }[] = []
+  let maxVal = -Infinity
+  for (let gy = 0; gy < rows; gy++) {
+    const rowOff = gy * cols
+    for (let gx = 0; gx < cols; gx++) {
+      const val = valuesPct[rowOff + gx]
+      if (val > maxVal) maxVal = val
+      if (val >= opts.thresholdPct) {
+        candidates.push({ gx, gy, val })
+      }
+    }
+  }
+
+  // Fallback: if nothing exceeded threshold, relax to 75% of maxVal (if > 0)
+  if (!candidates.length && maxVal > 0) {
+    const relaxed = maxVal * 0.75
+    for (let gy = 0; gy < rows; gy++) {
+      const rowOff = gy * cols
+      for (let gx = 0; gx < cols; gx++) {
+        const val = valuesPct[rowOff + gx]
+        if (val >= relaxed) candidates.push({ gx, gy, val })
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.val - a.val)
+
+  // Non-maximum suppression radius (~6% of grid size, minimum 2 bins)
+  const radius = Math.max(2, Math.round(Math.min(cols, rows) * 0.06))
+  const claimed = new Uint8Array(cols * rows)
+  const regions: HotspotRegion[] = []
+
+  for (const cand of candidates) {
+    if (regions.length >= opts.topN) break
+    if (claimed[cand.gy * cols + cand.gx]) continue
+
+    let minGx = cand.gx
+    let maxGx = cand.gx
+    let minGy = cand.gy
+    let maxGy = cand.gy
+    let sum = 0
+    let count = 0
+    const localCut = Math.max(opts.thresholdPct * 0.85, cand.val * 0.72)
+
+    const yLo = Math.max(0, cand.gy - radius)
+    const yHi = Math.min(rows - 1, cand.gy + radius)
+    const xLo = Math.max(0, cand.gx - radius)
+    const xHi = Math.min(cols - 1, cand.gx + radius)
+
+    for (let gy = yLo; gy <= yHi; gy++) {
+      for (let gx = xLo; gx <= xHi; gx++) {
+        const idx = gy * cols + gx
+        claimed[idx] = 1
+        const v = valuesPct[idx]
+        if (v >= localCut) {
+          if (gx < minGx) minGx = gx
+          if (gx > maxGx) maxGx = gx
+          if (gy < minGy) minGy = gy
+          if (gy > maxGy) maxGy = gy
+          sum += v
+          count += 1
+        }
+      }
+    }
+
+    const bx0 = Number((dx0 + minGx * binW).toFixed(2))
+    const by0 = Number((dy0 + minGy * binH).toFixed(2))
+    const bx1 = Number((dx0 + (maxGx + 1) * binW).toFixed(2))
+    const by1 = Number((dy0 + (maxGy + 1) * binH).toFixed(2))
+    regions.push({
+      rank: regions.length + 1,
+      peakPct: Number(cand.val.toFixed(1)),
+      meanPct: Number((count > 0 ? sum / count : cand.val).toFixed(1)),
+      binCount: Math.max(1, count),
+      bbox: [bx0, by0, bx1, by1],
+      center: [Number(((bx0 + bx1) * 0.5).toFixed(2)), Number(((by0 + by1) * 0.5).toFixed(2))],
+      ...(opts.layerName ? { layerName: opts.layerName } : {}),
+    })
+  }
+
+  return regions
+}
+
+/* -------------------------------------------------------------------------- */
+/* Compact Context Digest (Phase 2 LLM Input Contract, ~3–8 KB)               */
+/* -------------------------------------------------------------------------- */
+
+export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<string, unknown> {
+  const focusedPane = host.panes.find(p => p.paneId === host.focusedPaneId) || host.panes[0] || null
+  const primaryPane = host.panes.find(p => p.isPrimary) || focusedPane
+  const sc = focusedPane?.scene || null
+  const viewState = focusedPane?.canvasHandle?.getViewState() || null
+  const auxState = focusedPane?.canvasHandle?.getCanvasAuxState() || null
+
+  const macroKindCounts: Record<string, number> = {}
+  if (sc) {
+    for (const m of sc.macros) {
+      macroKindCounts[m.kind] = (macroKindCounts[m.kind] || 0) + 1
+    }
+  }
+
+  const topModules = focusedPane?.cellPackStore
+    ? focusedPane.cellPackStore.treeRoots
+        .slice(0, 24)
+        .map(r => ({
+          path: r.node.path,
+          cells: r.subtreeCellCount,
+          area_um2: Number(r.subtreeAreaUm2.toFixed(1)),
+        }))
+    : (sc?.module_regions || []).slice(0, 24).map(mr => ({
+        path: mr.hier_path,
+        cells: mr.cell_count,
+        area_um2: Number(mr.area_um2.toFixed(1)),
+      }))
+
+  const ctsClocks = focusedPane?.ctsPackStore
+    ? focusedPane.ctsPackStore.index.clocks.slice(0, 20).map(c => ({
+        id: c.id,
+        name: c.name,
+        sinks: c.sink_count,
+        max_depth: c.max_depth,
+        skew_ps: c.global_skew_ps,
+        oob: c.out_of_bound_sinks,
+      }))
+    : []
+
+  const routingLayers = focusedPane?.routingPackStore
+    ? focusedPane.routingPackStore.index.layers.map(l => ({
+        id: l.id,
+        name: l.name,
+        kind: l.kind,
+        peak_pct: l.peak_pct,
+        overflow_bins: l.overflow_bins,
+      }))
+    : []
+
+  return {
+    schema: FLOORPLAN_COMMAND_SCHEMA_VERSION,
+    scope: {
+      project: host.projectName,
+      block: host.blockName,
+      scope_kind: sc?.scope_kind || (host.isTop ? 'top' : 'subblock'),
+      design_name: sc?.design_name || '',
+      fp_ver: host.detail?.fp_version?.fp_ver || sc?.fp_ver || '',
+      design_stage: host.detail?.fp_version?.design_stage || sc?.design_stage || null,
+      die_bbox: sc?.die_bbox || null,
+      can_write: host.canWrite,
+      compare_fp_id: host.compareFpId || null,
+    },
+    available_data: {
+      has_cell_pack: Boolean(focusedPane?.cellPackStore),
+      has_cts_pack: Boolean(focusedPane?.ctsPackStore),
+      has_routing_pack: Boolean(focusedPane?.routingPackStore),
+      has_metrics: Boolean(focusedPane?.metrics),
+      has_compare_scene: Boolean(host.detail?.compare_scene),
+      macro_count: sc?.macros.length || 0,
+      macro_kinds: macroKindCounts,
+      pin_count: sc?.pins.length || 0,
+      bist_groups: (sc?.bist_summary || []).slice(0, 20).map(b => ({ group: b.bist_group, count: b.member_count })),
+      pt_path_count: auxState?.ptPathCount ?? 0,
+    },
+    workspace: {
+      is_fullscreen: host.isFullscreen,
+      is_split: host.isSplit,
+      camera_sync: host.cameraSync,
+      focused_pane_id: host.focusedPaneId,
+      tool: host.tool,
+      panes: host.panes.map(p => ({
+        pane_id: p.paneId,
+        pane_number: p.paneNumber,
+        is_primary: p.isPrimary,
+        context: p.contextText,
+        density_map: p.activeDensityMap,
+        cts_enabled: p.ctsView.enabled,
+      })),
+      tabs: host.tabs,
+      sibling_steps: (host.detail?.sibling_steps || []).map(s => ({
+        fp_id: s.id,
+        step: s.step || s.fp_ver,
+        peak_density: s.step_kpi?.density_peak_pct ?? null,
+        worst_skew_ps: s.step_kpi?.cts_worst_skew_ps ?? null,
+      })),
+      viewer_presets: host.viewerPresets.slice(0, 20).map(p => ({ id: p.id, name: p.name, kind: p.preset_kind })),
+    },
+    active_view: {
+      camera: viewState ? { zoom: viewState.zoom, panX: viewState.panX, panY: viewState.panY } : null,
+      layers: viewState?.layers || null,
+      density_map: focusedPane?.activeDensityMap || 'off',
+      density_delta_on: host.densityDeltaOn,
+      vt_min_lvt_pct: auxState?.vtMinLvtPct ?? 0,
+      routing_layer_id: auxState?.routingLayerId ?? 0,
+      routing_min_pct: auxState?.routingMinPct ?? 0,
+      color_by: focusedPane?.colorBy || 'kind',
+      selected_inst: focusedPane?.selectedInst || '',
+      selected_module: focusedPane?.selectedModule || '',
+      selected_bist_group: host.selectedBistGroup,
+      selected_macro_count: host.selectedSet.size,
+      module_layers: (focusedPane?.moduleLayers || []).slice(0, 20).map(l => ({
+        path: l.path,
+        group: l.groupName || null,
+      })),
+      cts: focusedPane?.ctsView || DEFAULT_CTS_VIEW_STATE,
+      inspector_tab: focusedPane?.inspectorTab || 'layout',
+      cts_panel_tab: focusedPane?.ctsPanelTab || 'overview',
+      ruler_count: auxState?.rulerCount ?? 0,
+    },
+    entities: {
+      top_modules: topModules,
+      cts_clocks: ctsClocks,
+      routing_layers: routingLayers,
+      user_bounds: host.userBounds.slice(0, 20).map(b => {
+        const an = host.boundAnalyses.get(b.id)
+        return {
+          id: b.id,
+          name: b.name,
+          type: b.bound_type,
+          inside_pct: an?.insidePct ?? null,
+          outside_cells: an?.estimatedOutsideCells ?? 0,
+        }
+      }),
+      checklist: host.checklistVerdicts.map((v, idx) => ({
+        step: idx + 1,
+        item_id: v.item_id,
+        title: v.title,
+        verdict: v.verdict,
+      })),
+      override_count: primaryPane?.isPrimary ? host.overrides.size : 0,
+      review_pin_count: host.reviewPins.length,
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Local Read-Only Query Runner                                               */
+/* -------------------------------------------------------------------------- */
+
+export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQuery): QueryResultEntry {
+  switch (query.type) {
+    case 'query.context': {
+      const digest = buildFloorplanContextDigest(host)
+      const bytes = new TextEncoder().encode(JSON.stringify(digest)).length
+      return {
+        queryType: query.type,
+        title: '현재 Floorplan 컨텍스트 다이제스트',
+        summary: `직렬화 크기 ${(bytes / 1024).toFixed(1)} KB (${bytes.toLocaleString()} B) — Phase 2 OA AI 플래너 입력 페이로드`,
+        rows: [
+          {
+            project: host.projectName,
+            block: host.blockName,
+            step: host.detail?.fp_version?.design_stage || host.detail?.fp_version?.fp_ver || '-',
+            panes: host.panes.length,
+            bytes,
+          },
+        ],
+        rawData: digest,
+      }
+    }
+
+    case 'query.macros': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      if (!pane?.scene) {
+        return { queryType: query.type, title: 'Hard Macro 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 15
+      let macros = getEffectiveMacrosForPane(host, pane)
+      if (query.pattern) {
+        const m = compileWildcardMatcher(query.pattern)
+        macros = macros.filter(x => m(x.inst_name) || m(x.master))
+      }
+      if (query.master) {
+        const m = compileWildcardMatcher(query.master)
+        macros = macros.filter(x => m(x.master))
+      }
+      if (query.kind) {
+        const k = query.kind.toLowerCase()
+        macros = macros.filter(x => x.kind.toLowerCase() === k)
+      }
+      if (query.bistGroup) {
+        const b = compileWildcardMatcher(query.bistGroup)
+        macros = macros.filter(x => Boolean(x.bist_group) && b(x.bist_group!))
+      }
+      if (query.sortBy === 'name') {
+        macros.sort((a, b) => a.inst_name.localeCompare(b.inst_name))
+      } else {
+        macros.sort((a, b) => b.width * b.height - a.width * a.height)
+      }
+      const sliced = macros.slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `Hard Macro 조회 (${macros.length}건 중 상위 ${sliced.length}건)`,
+        summary: `총 ${macros.length}개 매크로 일치`,
+        rows: sliced.map(m => {
+          const bbox = macroBoundsOf(m)
+          return {
+            inst_name: m.inst_name,
+            master: m.master,
+            kind: m.kind,
+            orient: m.orient,
+            area_um2: Math.round(m.width * m.height),
+            bist_group: m.bist_group || '-',
+            bbox: bbox.map(v => Number(v.toFixed(1))),
+          }
+        }),
+        focusTargets: sliced.slice(0, 8).map(m => ({
+          label: m.inst_name,
+          bbox: macroBoundsOf(m),
+          paneId: pane.paneId,
+        })),
+      }
+    }
+
+    case 'query.modules': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      if (!pane?.scene) {
+        return { queryType: query.type, title: '모듈 계층 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 15
+      const pat = query.pattern ? compileWildcardMatcher(query.pattern) : null
+      const parentPrefix = query.parentPath ? `${query.parentPath.replace(/\/+$/, '')}/` : ''
+
+      interface ModRow {
+        path: string
+        depth: number
+        cells: number
+        area_um2: number
+        bbox?: [number, number, number, number]
+      }
+      const items: ModRow[] = []
+
+      if (pane.cellPackStore) {
+        for (const [path, entry] of pane.cellPackStore.treeByPath.entries()) {
+          if (query.maxDepth !== undefined && entry.node.depth > query.maxDepth) continue
+          if (parentPrefix && !path.startsWith(parentPrefix)) continue
+          if (pat && !pat(path) && !pat(entry.node.name)) continue
+          items.push({
+            path,
+            depth: entry.node.depth,
+            cells: entry.subtreeCellCount,
+            area_um2: Number(entry.subtreeAreaUm2.toFixed(1)),
+            bbox: pane.cellPackStore.anchorForPath(path)?.bbox,
+          })
+        }
+      } else {
+        for (const mr of pane.scene.module_regions || []) {
+          const depth = mr.hier_path.split('/').filter(Boolean).length
+          if (query.maxDepth !== undefined && depth > query.maxDepth) continue
+          if (parentPrefix && !mr.hier_path.startsWith(parentPrefix)) continue
+          if (pat && !pat(mr.hier_path)) continue
+          items.push({
+            path: mr.hier_path,
+            depth,
+            cells: mr.cell_count,
+            area_um2: Number(mr.area_um2.toFixed(1)),
+            bbox: [mr.p10_x, mr.p10_y, mr.p90_x, mr.p90_y],
+          })
+        }
+      }
+
+      if (query.sortBy === 'cell_count') items.sort((a, b) => b.cells - a.cells)
+      else if (query.sortBy === 'name') items.sort((a, b) => a.path.localeCompare(b.path))
+      else items.sort((a, b) => b.area_um2 - a.area_um2)
+
+      const sliced = items.slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `모듈 계층 조회 (${items.length}건 중 상위 ${sliced.length}건)`,
+        summary: `총 ${items.length}개 모듈 일치`,
+        rows: sliced.map(r => ({
+          path: r.path,
+          depth: r.depth,
+          cells: r.cells,
+          area_um2: r.area_um2,
+        })),
+        focusTargets: sliced
+          .filter(r => Boolean(r.bbox))
+          .slice(0, 8)
+          .map(r => ({ label: r.path, bbox: r.bbox, paneId: pane.paneId })),
+      }
+    }
+
+    case 'query.cts_clocks': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const store = pane?.ctsPackStore
+      if (!store) {
+        return { queryType: query.type, title: 'CTS Clock 조회', summary: 'CTS 팩이 로드되지 않았습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 20
+      const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
+      const clocks = store.getOrderedClockSummaries().filter(c => !matcher || matcher(c.name))
+      const sliced = clocks.slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `CTS Clock 도메인 (${clocks.length}건)`,
+        summary: `전체 ${store.index.clocks.length}개 클럭 · 고유 Sink ${store.uniqueSinkCount.toLocaleString()}개`,
+        rows: sliced.map(c => ({
+          id: c.id,
+          name: c.name,
+          sinks: c.sink_count,
+          max_depth: c.max_depth,
+          max_latency_ps: c.max_latency_ps,
+          skew_ps: c.global_skew_ps,
+          oob: c.out_of_bound_sinks,
+        })),
+      }
+    }
+
+    case 'query.cts_sinks': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const store = pane?.ctsPackStore
+      if (!store) {
+        return { queryType: query.type, title: 'CTS Sink 조회', summary: 'CTS 팩이 로드되지 않았습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 10
+      const sortBy = query.sortBy ?? 'skew_abs'
+      const status = query.status ?? 'all'
+      const targetClkId = resolveClockId(store, query.clock)
+      const allowedClockIds = targetClkId !== null ? store.collectClockFamilyIds(targetClkId) : null
+
+      const { sinks } = store
+      const picked: { idx: number; score: number }[] = []
+      for (let i = 0; i < sinks.count; i++) {
+        if (allowedClockIds && !allowedClockIds.has(sinks.clockId[i])) continue
+        const fl = sinks.flags[i]
+        if (status === 'oob' && (fl & CTS_SINK_FLAG_OUT_OF_BOUND) === 0) continue
+        if (status === 'skew_outlier' && (fl & CTS_SINK_FLAG_SKEW_OUTLIER) === 0) continue
+        if (status === 'slew_viol' && (fl & CTS_SINK_FLAG_SLEW_VIOL) === 0) continue
+        if (status === 'macro' && (fl & CTS_SINK_FLAG_MACRO_CLK) === 0) continue
+        if (status === 'ff' && (fl & (CTS_SINK_FLAG_MACRO_CLK | CTS_SINK_FLAG_LATCH)) !== 0) continue
+
+        let score = 0
+        if (sortBy === 'arrival') score = Number.isFinite(sinks.arrivalPs[i]) ? sinks.arrivalPs[i] : -1e9
+        else if (sortBy === 'skew_abs') score = Number.isFinite(sinks.skewPs[i]) ? Math.abs(sinks.skewPs[i]) : -1e9
+        else if (sortBy === 'depth') score = sinks.depth[i]
+        else score = Number.isFinite(sinks.slewPs[i]) ? sinks.slewPs[i] : -1e9
+
+        // Maintain bounded top-K list cheaply for large 100K+ sink arrays
+        if (picked.length < limit) {
+          picked.push({ idx: i, score })
+          if (picked.length === limit) picked.sort((a, b) => b.score - a.score)
+        } else if (score > picked[picked.length - 1].score) {
+          picked[picked.length - 1] = { idx: i, score }
+          picked.sort((a, b) => b.score - a.score)
+        }
+      }
+      picked.sort((a, b) => b.score - a.score)
+
+      const records = picked
+        .map(p => store.getSinkRecord(p.idx))
+        .filter((r): r is NonNullable<typeof r> => Boolean(r))
+
+      return {
+        queryType: query.type,
+        title: `CTS Sink 상위 ${records.length}건 (${sortBy}, 필터: ${status})`,
+        summary: records.length
+          ? `1위: ${records[0].label} (${records[0].clockName}, skew=${records[0].skewPs ?? '-'}ps, lat=${records[0].arrivalPs ?? '-'}ps)`
+          : '조건에 맞는 Sink가 없습니다.',
+        rows: records.map(r => ({
+          sinkIdx: r.sinkIdx,
+          label: r.label,
+          clock: r.clockName,
+          depth: r.depth,
+          arrival_ps: r.arrivalPs,
+          skew_ps: r.skewPs,
+          slew_ps: r.slewPs,
+          oob: r.outOfBound,
+          x: Number(r.xUm.toFixed(1)),
+          y: Number(r.yUm.toFixed(1)),
+        })),
+        focusTargets: records.slice(0, 8).map(r => ({
+          label: `${r.label} (${r.skewPs !== null ? `${r.skewPs}ps` : `L${r.depth}`})`,
+          point: [r.xUm, r.yUm],
+          paneId: pane.paneId,
+        })),
+      }
+    }
+
+    case 'query.hotspots': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      if (!pane?.scene) {
+        return { queryType: query.type, title: '핫스팟 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+      }
+      const topN = query.topN ?? 5
+
+      if (query.mode === 'routing_density') {
+        const rStore = pane.routingPackStore
+        if (!rStore) {
+          return { queryType: query.type, title: 'Routing 핫스팟 조회', summary: 'Routing 팩이 로드되지 않았습니다.', rows: [] }
+        }
+        const layerId = resolveRoutingLayerId(rStore, query.routingLayer)
+        const layer = layerId !== null ? rStore.layerById.get(layerId) : null
+        const grid = layer ? rStore.getGrid(layer.id) : null
+        if (!layer || !grid) {
+          return { queryType: query.type, title: 'Routing 핫스팟 조회', summary: `요청한 메탈 레이어(${String(query.routingLayer)})를 찾지 못했습니다.`, rows: [] }
+        }
+        const regions = findGridHotspots(grid, rStore.index.grid_cols, rStore.index.grid_rows, rStore.index.die_bbox_um, {
+          thresholdPct: query.thresholdPct ?? 85,
+          topN,
+          layerName: layer.name,
+        })
+        return {
+          queryType: query.type,
+          title: `Routing ${layer.name} 혼잡 핫스팟 상위 ${regions.length}개`,
+          summary: regions.length
+            ? `최대 ${regions[0].peakPct}% @ [${regions[0].bbox.map(v => Math.round(v)).join(', ')}]`
+            : `${layer.name} 레이어에서 혼잡 핫스팟을 찾지 못했습니다.`,
+          rows: regions.map(r => ({
+            rank: r.rank,
+            layer: r.layerName,
+            peak_pct: r.peakPct,
+            mean_pct: r.meanPct,
+            bins: r.binCount,
+            bbox: r.bbox,
+          })),
+          focusTargets: regions.map(r => ({
+            label: `#${r.rank} ${layer.name} ${r.peakPct}%`,
+            bbox: r.bbox,
+            paneId: pane.paneId,
+          })),
+          rawData: { layerId: layer.id, layerName: layer.name, regions },
+        }
+      }
+
+      if (query.mode === 'density_delta') {
+        const cmpScene = host.detail?.compare_scene || null
+        if (!cmpScene) {
+          return { queryType: query.type, title: '밀도 Δ 핫스팟 조회', summary: '비교 대상 버전이 선택되지 않았습니다.', rows: [] }
+        }
+        const curIds = pane.cellPackStore ? Array.from(pane.cellPackStore.coverageMetaByNode.keys()) : []
+        const cmpIds = host.compareCellPackStore ? Array.from(host.compareCellPackStore.coverageMetaByNode.keys()) : []
+        const deltaMap = computeDensityDeltaMap(pane.scene, pane.cellPackStore, curIds, cmpScene, host.compareCellPackStore, cmpIds)
+        if (!deltaMap) {
+          return { queryType: query.type, title: '밀도 Δ 핫스팟 조회', summary: '밀도 Δ 그리드를 계산할 수 없습니다.', rows: [] }
+        }
+        // Convert fractional delta to positive %p increase
+        const pctGrid = new Float32Array(deltaMap.deltaGrid.length)
+        for (let i = 0; i < deltaMap.deltaGrid.length; i++) {
+          pctGrid[i] = Math.max(0, deltaMap.deltaGrid[i] * 100)
+        }
+        const regions = findGridHotspots(pctGrid, deltaMap.cols, deltaMap.rows, pane.scene.die_bbox, {
+          thresholdPct: query.thresholdPct ?? 10,
+          topN,
+        })
+        return {
+          queryType: query.type,
+          title: `밀도 증가(Δ) 핫스팟 상위 ${regions.length}개`,
+          summary: regions.length
+            ? `최대 +${regions[0].peakPct}%p @ [${regions[0].bbox.map(v => Math.round(v)).join(', ')}]`
+            : '유의미한 밀도 증가 핫스팟이 없습니다.',
+          rows: regions.map(r => ({
+            rank: r.rank,
+            delta_peak_pp: r.peakPct,
+            delta_mean_pp: r.meanPct,
+            bins: r.binCount,
+            bbox: r.bbox,
+          })),
+          focusTargets: regions.map(r => ({
+            label: `#${r.rank} +${r.peakPct}%p`,
+            bbox: r.bbox,
+            paneId: pane.paneId,
+          })),
+          rawData: { regions },
+        }
+      }
+
+      // cell_fc or vt_ratio
+      const allIds = pane.cellPackStore ? Array.from(pane.cellPackStore.coverageMetaByNode.keys()) : []
+      const mapRes = computeDensityMap(query.mode, pane.scene, pane.cellPackStore, allIds, pane.metrics, 'all')
+      if (!mapRes) {
+        return { queryType: query.type, title: '밀도/Vth 핫스팟 조회', summary: '히트맵 데이터가 없습니다.', rows: [] }
+      }
+      const sourceGrid = query.mode === 'vt_ratio' && mapRes.vtBreakdown ? mapRes.vtBreakdown.lvtGrid : mapRes.grid
+      const pctGrid = new Float32Array(sourceGrid.length)
+      for (let i = 0; i < sourceGrid.length; i++) pctGrid[i] = sourceGrid[i] * 100
+      const defaultTh = query.mode === 'vt_ratio' ? 45 : 80
+      const regions = findGridHotspots(pctGrid, mapRes.cols, mapRes.rows, pane.scene.die_bbox, {
+        thresholdPct: query.thresholdPct ?? defaultTh,
+        topN,
+      })
+      const label = query.mode === 'vt_ratio' ? 'LVT 밀집' : 'Cell Density'
+      return {
+        queryType: query.type,
+        title: `${label} 핫스팟 상위 ${regions.length}개`,
+        summary: regions.length
+          ? `최대 ${regions[0].peakPct}% @ [${regions[0].bbox.map(v => Math.round(v)).join(', ')}]`
+          : `${label} 핫스팟을 찾지 못했습니다.`,
+        rows: regions.map(r => ({
+          rank: r.rank,
+          peak_pct: r.peakPct,
+          mean_pct: r.meanPct,
+          bins: r.binCount,
+          bbox: r.bbox,
+        })),
+        focusTargets: regions.map(r => ({
+          label: `#${r.rank} ${label} ${r.peakPct}%`,
+          bbox: r.bbox,
+          paneId: pane.paneId,
+        })),
+        rawData: { regions },
+      }
+    }
+
+    case 'query.bounds_oob': {
+      const limit = query.limit ?? 20
+      const rows = host.userBounds.slice(0, limit).map(ub => {
+        const an = host.boundAnalyses.get(ub.id)
+        return {
+          name: ub.name,
+          type: ub.bound_type,
+          inside_pct: an?.insidePct ?? null,
+          outside_cells: an?.estimatedOutsideCells ?? 0,
+          outside_macros: an?.outsideMacros?.length ?? 0,
+          status: an?.status ?? 'unmatched',
+        }
+      })
+      return {
+        queryType: query.type,
+        title: `CMU Bound 이탈 현황 (${host.userBounds.length}개)`,
+        summary: host.userBounds.length
+          ? `이탈(fail/warn) ${rows.filter(r => r.status === 'fail' || r.status === 'warn').length}개`
+          : '등록된 사용자 Bound가 없습니다.',
+        rows,
+        focusTargets: host.userBounds.slice(0, 8).map(ub => ({
+          label: ub.name,
+          bbox: boundBbox(ub),
+          paneId: PRIMARY_PANE_ID,
+        })),
+      }
+    }
+
+    case 'query.metrics': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const metrics = pane?.metrics
+      if (!metrics) {
+        return { queryType: query.type, title: 'Area·LVT 지표 조회', summary: '연결된 Area/Power 업로드 지표가 없습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 15
+      const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
+      const matched = (metrics.instances || [])
+        .filter(inst => !matcher || matcher(inst.path))
+        .slice(0, limit)
+      const rootArea = Number(metrics.root.area.total_area ?? 0)
+      const rootLvt = Number(metrics.root.vth.lvt_pct ?? 0)
+      return {
+        queryType: query.type,
+        title: `Area · LVT 지표 (${matched.length}건)`,
+        summary: `Root Area ${Math.round(rootArea).toLocaleString()} µm² · LVT ${rootLvt.toFixed(1)}%`,
+        rows: matched.map(m => ({
+          path: m.path,
+          total_area: Math.round(Number(m.area.total_area ?? 0)),
+          logic_area: Math.round(Number(m.area.logic_area ?? 0)),
+          lvt_pct: m.vth.lvt_pct ?? null,
+          rvt_pct: m.vth.rvt_pct ?? null,
+          hvt_pct: m.vth.hvt_pct ?? null,
+        })),
+      }
+    }
+
+    case 'query.steps': {
+      const steps = host.detail?.sibling_steps || []
+      return {
+        queryType: query.type,
+        title: `PnR / ECO 스텝 목록 (${steps.length}개)`,
+        summary: steps.length
+          ? steps.map(s => (s.step || s.fp_ver).toUpperCase()).join(' → ')
+          : '형제 스텝 정보가 없습니다.',
+        rows: steps.map(s => ({
+          step: (s.step || s.fp_ver).toUpperCase(),
+          fp_id: s.id,
+          active: s.id === host.selectedFpId,
+          verdict: s.overall_verdict || '-',
+          std_cells: s.step_kpi?.std_cell_count ?? null,
+          peak_density_pct: s.step_kpi?.density_peak_pct ?? null,
+          worst_skew_ps: s.step_kpi?.cts_worst_skew_ps ?? null,
+        })),
+      }
+    }
+
+    case 'query.sandbox_drc': {
+      const primary = host.panes.find(p => p.isPrimary)
+      if (!primary?.scene) {
+        return { queryType: query.type, title: 'Sandbox DRC 점검', summary: '도면이 로드되지 않았습니다.', rows: [] }
+      }
+      const res = evaluateSandboxState(primary.scene, host.overrides)
+      return {
+        queryType: query.type,
+        title: 'Sandbox 배치 DRC 점검',
+        summary: `수정 ${res.changedCount}개 · 겹침 ${res.overlapping.size}개 · Die 이탈 ${res.outOfBounds.size}개`,
+        rows: [
+          {
+            modified_macros: res.changedCount,
+            overlapping_macros: res.overlapping.size,
+            out_of_die: res.outOfBounds.size,
+            bist_groups: res.liveBist.length,
+          },
+        ],
+      }
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Undo Snapshot Capture & Restore                                            */
+/* -------------------------------------------------------------------------- */
+
+export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): FloorplanUndoSnapshot {
+  return {
+    capturedAt: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+    label,
+    panes: host.panes.map(p => ({
+      paneId: p.paneId,
+      viewState: p.canvasHandle?.getViewState() || null,
+      auxState: p.canvasHandle ? p.canvasHandle.getCanvasAuxState() : null,
+      rulers: p.canvasHandle ? p.canvasHandle.getRulers() : [],
+      densityMap: p.activeDensityMap,
+      colorBy: p.colorBy,
+      moduleLayers: p.moduleLayers.map(l => ({ ...l })),
+      selectedInst: p.selectedInst,
+      selectedModule: p.selectedModule,
+      ctsView: { ...p.ctsView },
+      inspectorTab: p.inspectorTab,
+      ctsPanelTab: p.ctsPanelTab,
+    })),
+    densityDeltaOn: host.densityDeltaOn,
+    compareFpId: host.compareFpId,
+    isFullscreen: host.isFullscreen,
+    floatingNavCollapsed: host.floatingNavCollapsed,
+    cameraSync: host.cameraSync,
+    tool: host.tool,
+    selectedBistGroup: host.selectedBistGroup,
+    selectedSet: Array.from(host.selectedSet),
+    highlightAhbOnCanvas: host.highlightAhbOnCanvas,
+    overrides: Array.from(host.overrides.entries()).map(([k, v]) => [k, { ...v }]),
+    userBounds: host.userBounds.map(b => ({
+      ...b,
+      points: b.points.map(pt => [pt[0], pt[1]] as [number, number]),
+      ...(b.extra_polygons
+        ? { extra_polygons: b.extra_polygons.map(poly => poly.map(pt => [pt[0], pt[1]] as [number, number])) }
+        : {}),
+      member_patterns: [...b.member_patterns],
+    })),
+    selectedUserBoundId: host.selectedUserBoundId,
+    showUserBoundViolations: host.showUserBoundViolations,
+    reviewPins: host.reviewPins.map(p => ({ ...p })),
+    checklistVerdicts: host.checklistVerdicts.map(v => ({ ...v })),
+    overallVerdict: host.overallVerdict,
+    summaryNote: host.summaryNote,
+    wizardStep: host.wizardStep,
+  }
+}
+
+export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanUndoSnapshot): void {
+  for (const ps of snap.panes) {
+    const pane = host.panes.find(p => p.paneId === ps.paneId)
+    if (!pane) continue
+    pane.setCtsView({ ...ps.ctsView })
+    pane.setDensityMap(ps.densityMap)
+    pane.setColorBy(ps.colorBy)
+    pane.setModuleLayers(ps.moduleLayers.map(l => ({ ...l })))
+    pane.setSelectedInst(ps.selectedInst)
+    pane.setSelectedModule(ps.selectedModule)
+    pane.setInspectorTab(ps.inspectorTab)
+    pane.setCtsPanelTab(ps.ctsPanelTab)
+    if (pane.canvasHandle) {
+      if (ps.viewState) pane.canvasHandle.applyViewState(ps.viewState)
+      if (ps.auxState) {
+        pane.canvasHandle.setHeatmapOptions({
+          vtMinLvtPct: ps.auxState.vtMinLvtPct,
+          routingLayerId: ps.auxState.routingLayerId,
+          routingMinPct: ps.auxState.routingMinPct,
+        })
+        pane.canvasHandle.setFloatingPanels({
+          modLegendOpen: ps.auxState.modLegendOpen,
+          ctsLegendOpen: ps.auxState.ctsLegendOpen,
+          ptPanelOpen: ps.auxState.ptPanelOpen,
+        })
+      }
+      pane.canvasHandle.setRulers(ps.rulers)
+    }
+  }
+  host.setDensityDeltaOn(snap.densityDeltaOn)
+  host.setCompareFpId(snap.compareFpId)
+  host.setFullscreen(snap.isFullscreen)
+  host.setFloatingNavCollapsed(snap.floatingNavCollapsed)
+  host.setCameraSync(snap.cameraSync)
+  host.setTool(snap.tool)
+  host.setSelectedBistGroup(snap.selectedBistGroup)
+  host.setSelectedSet(new Set(snap.selectedSet))
+  host.setHighlightAhbOnCanvas(snap.highlightAhbOnCanvas)
+  host.setOverrides(new Map(snap.overrides.map(([k, v]) => [k, { ...v }])))
+  host.setUserBounds(snap.userBounds)
+  host.setSelectedUserBoundId(snap.selectedUserBoundId)
+  host.setShowUserBoundViolations(snap.showUserBoundViolations)
+  host.setReviewPins(snap.reviewPins)
+  host.setChecklistVerdicts(snap.checklistVerdicts)
+  host.setOverallVerdict(snap.overallVerdict)
+  host.setSummaryNote(snap.summaryNote)
+  host.setWizardStep(snap.wizardStep)
+}
+
+/* -------------------------------------------------------------------------- */
+/* Deterministic Action Executor (Scope A + B)                                */
+/* -------------------------------------------------------------------------- */
+
+function resolveSandboxTargetMacros(
+  host: FloorplanCommandHost,
+  explicitTargets?: string[],
+): EffectiveMacroBox[] {
+  const primary = host.panes.find(p => p.isPrimary)
+  if (!primary?.scene) return []
+  const eff = getEffectiveMacrosForPane(host, primary)
+  if (explicitTargets?.length) {
+    const out = new Map<string, EffectiveMacroBox>()
+    for (const q of explicitTargets) {
+      for (const m of findMatchingMacros(eff, q)) out.set(m.inst_name, m)
+    }
+    return Array.from(out.values())
+  }
+  if (host.selectedSet.size > 0) {
+    return eff.filter(m => host.selectedSet.has(m.inst_name))
+  }
+  if (primary.selectedInst) {
+    const hit = eff.find(m => m.inst_name === primary.selectedInst)
+    return hit ? [hit] : []
+  }
+  return []
+}
+
+export async function executeFloorplanActions(
+  host: FloorplanCommandHost,
+  actions: FloorplanAction[],
+  opts?: { label?: string },
+): Promise<ActionExecutionReport> {
+  const applied: ActionTraceItem[] = []
+  const skipped: ActionTraceItem[] = []
+  const pendingConfirmations: FloorplanAction[] = []
+  let capturedSnapshotDataUrl: string | undefined
+
+  const immediateActions = actions.filter(a => classifyActionRisk(a) < 2)
+  const undoSnapshot = immediateActions.length > 0
+    ? captureUndoSnapshot(host, opts?.label || describeActionShort(immediateActions[0]))
+    : null
+
+  // Track working mutable copies within a single multi-action batch so chained actions
+  // (e.g. sandbox.select_macros -> sandbox.align -> sandbox.stack, or bound.add_box -> bound.focus)
+  // see each other immediately before React re-renders!
+  let workingSelectedSet = new Set(host.selectedSet)
+  let workingOverrides = new Map(host.overrides)
+  let workingUserBounds = [...host.userBounds]
+  let workingReviewPins = [...host.reviewPins]
+  let workingChecklistVerdicts = [...host.checklistVerdicts]
+
+  const resolveBatchTargets = (explicitTargets?: string[]): EffectiveMacroBox[] => {
+    const primary = host.panes.find(p => p.isPrimary)
+    if (!primary?.scene) return []
+    const eff = evaluateSandboxState(primary.scene, workingOverrides).effectiveMacros
+    if (explicitTargets?.length) {
+      const out = new Map<string, EffectiveMacroBox>()
+      for (const q of explicitTargets) {
+        for (const m of findMatchingMacros(eff, q)) out.set(m.inst_name, m)
+      }
+      return Array.from(out.values())
+    }
+    if (workingSelectedSet.size > 0) {
+      return eff.filter(m => workingSelectedSet.has(m.inst_name))
+    }
+    return resolveSandboxTargetMacros(host)
+  }
+
+  for (const action of actions) {
+    const riskTier = classifyActionRisk(action)
+    const label = describeActionShort(action)
+
+    if (riskTier === 2) {
+      pendingConfirmations.push(action)
+      applied.push({
+        actionType: action.type,
+        label,
+        status: 'confirm',
+        detail: 'DB 저장/외부 반영 작업은 사용자 확인 후 실행됩니다.',
+        riskTier,
+      })
+      continue
+    }
+
+    const record = (ok: boolean, detail: string) => {
+      const entry: ActionTraceItem = { actionType: action.type, label, status: ok ? 'applied' : 'skipped', detail, riskTier }
+      if (ok) applied.push(entry)
+      else skipped.push(entry)
+    }
+
+    try {
+      switch (action.type) {
+        /* ── A1. Camera & Viewport ── */
+        case 'camera.fit': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let cnt = 0
+          for (const p of targets) {
+            if (p.canvasHandle) {
+              p.canvasHandle.fitToDie()
+              cnt++
+            }
+          }
+          record(cnt > 0, cnt > 0 ? `${cnt}개 창 화면 맞춤` : '대상 캔버스를 찾지 못했습니다.')
+          break
+        }
+
+        case 'camera.pan_zoom': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let cnt = 0
+          for (const p of targets) {
+            const cur = p.canvasHandle?.getViewState()
+            if (p.canvasHandle && cur) {
+              p.canvasHandle.setCamera({
+                zoom: action.zoom ?? cur.zoom,
+                panX: action.panX ?? cur.panX,
+                panY: action.panY ?? cur.panY,
+              })
+              cnt++
+            }
+          }
+          record(cnt > 0, cnt > 0 ? `카메라 조정 (${cnt}개 창)` : '대상 캔버스를 찾지 못했습니다.')
+          break
+        }
+
+        case 'camera.focus_point': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let cnt = 0
+          for (const p of targets) {
+            if (p.canvasHandle) {
+              p.canvasHandle.focusPoint(action.x, action.y, action.minZoom ?? 2.4)
+              cnt++
+            }
+          }
+          record(cnt > 0, cnt > 0 ? `(${Math.round(action.x)}, ${Math.round(action.y)}) µm 이동` : '대상 캔버스 없음')
+          break
+        }
+
+        case 'camera.focus_bbox': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let cnt = 0
+          for (const p of targets) {
+            if (p.canvasHandle) {
+              p.canvasHandle.focusBbox(action.bbox, action.paddingRatio)
+              cnt++
+            }
+          }
+          record(cnt > 0, cnt > 0 ? `영역 [${action.bbox.map(v => Math.round(v)).join(', ')}] 확대` : '대상 캔버스 없음')
+          break
+        }
+
+        case 'camera.focus_macro': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.scene || !pane.canvasHandle) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const macros = getEffectiveMacrosForPane(host, pane)
+          const matches = findMatchingMacros(macros, action.query)
+          if (!matches.length) {
+            record(false, `'${action.query}'와 일치하는 매크로가 없습니다.`)
+            break
+          }
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+          for (const m of matches.slice(0, 12)) {
+            const [mx0, my0, mx1, my1] = macroBoundsOf(m)
+            if (mx0 < x0) x0 = mx0
+            if (my0 < y0) y0 = my0
+            if (mx1 > x1) x1 = mx1
+            if (my1 > y1) y1 = my1
+          }
+          pane.canvasHandle.focusBbox([x0, y0, x1, y1], 0.35)
+          if (action.select !== false) {
+            pane.setSelectedInst(matches[0].inst_name)
+          }
+          record(true, `${matches[0].inst_name}${matches.length > 1 ? ` 외 ${matches.length - 1}개` : ''} 확대`)
+          break
+        }
+
+        case 'camera.focus_module': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.scene || !pane.canvasHandle) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const hits = findMatchingModulePaths(pane, [action.query])
+          if (!hits.length) {
+            record(false, `'${action.query}'와 일치하는 모듈을 찾지 못했습니다.`)
+            break
+          }
+          const top = hits[0]
+          if (action.highlight !== false) {
+            const existing = pane.moduleLayers.some(l => l.path === top.path)
+            if (!existing) {
+              const used = new Set(pane.moduleLayers.map(l => l.color))
+              const color = MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[pane.moduleLayers.length % MODULE_PALETTE.length]
+              pane.setModuleLayers([...pane.moduleLayers, { path: top.path, color }])
+            }
+          }
+          pane.setSelectedModule(top.path)
+          if (top.bbox) {
+            pane.canvasHandle.focusBbox(top.bbox, 0.25)
+            record(true, `모듈 '${top.path}' 확대`)
+          } else {
+            record(true, `모듈 '${top.path}' 강조 (좌표 범위 정보 없음)`)
+          }
+          break
+        }
+
+        case 'viewport.set_fullscreen': {
+          host.setFullscreen(action.enabled)
+          record(true, action.enabled ? '전체화면 모드 전환' : '일반 화면 복귀')
+          break
+        }
+
+        /* ── A2. Layers, Styling & Heatmaps ── */
+        case 'view.set_layers': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let cnt = 0
+          for (const p of targets) {
+            const cur = p.canvasHandle?.getViewState()
+            if (p.canvasHandle && cur) {
+              const merged = { ...cur.layers, ...action.layers }
+              if (action.layers.pinLabels === true) merged.pins = true
+              p.canvasHandle.applyViewState({ layers: merged })
+              cnt++
+            }
+          }
+          record(cnt > 0, cnt > 0 ? `레이어 업데이트 (${cnt}개 창)` : '대상 캔버스 없음')
+          break
+        }
+
+        case 'view.set_color_by': {
+          const targets = resolveTargetPanes(host, action.pane)
+          for (const p of targets) p.setColorBy(action.colorBy)
+          if (action.bistGroup !== undefined) {
+            host.setSelectedBistGroup(action.bistGroup)
+          }
+          record(targets.length > 0, `컬러 모드 '${action.colorBy}'`)
+          break
+        }
+
+        case 'view.set_cell_style': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let cnt = 0
+          for (const p of targets) {
+            if (p.canvasHandle) {
+              p.canvasHandle.applyViewState({
+                ...(action.opacity !== undefined ? { cellOpacity: action.opacity } : {}),
+                ...(action.blur !== undefined ? { cellBlurStrength: action.blur } : {}),
+                ...(action.labelMode !== undefined ? { cellLabelMode: action.labelMode } : {}),
+              })
+              cnt++
+            }
+          }
+          record(cnt > 0, '셀 렌더링 스타일 변경')
+          break
+        }
+
+        case 'view.set_ahb_highlight': {
+          host.setHighlightAhbOnCanvas(action.enabled)
+          record(true, action.enabled ? 'AHB SRAM 강조 활성화' : 'AHB SRAM 강조 해제')
+          break
+        }
+
+        case 'heatmap.set': {
+          const targets = resolveTargetPanes(host, action.pane)
+          const mode = normalizeDensityMapMode(action.mode)
+          let cnt = 0
+          let note = ''
+          for (const p of targets) {
+            if (mode === 'routing_density' && !p.routingPackStore) {
+              note = 'Routing 팩이 로드되지 않았습니다.'
+              continue
+            }
+            if (mode !== 'off') {
+              if (p.isPrimary && host.densityDeltaOn) host.setDensityDeltaOn(false)
+              if (p.ctsView.enabled) p.setCtsView({ ...p.ctsView, enabled: false })
+            }
+            p.setDensityMap(mode)
+            if (p.canvasHandle) {
+              p.canvasHandle.applyViewState({ densityMap: mode })
+              const resolvedLayerId = mode === 'routing_density' && action.routingLayer !== undefined
+                ? resolveRoutingLayerId(p.routingPackStore, action.routingLayer)
+                : null
+              p.canvasHandle.setHeatmapOptions({
+                ...(action.vtMinLvtPct !== undefined ? { vtMinLvtPct: action.vtMinLvtPct } : {}),
+                ...(resolvedLayerId !== null ? { routingLayerId: resolvedLayerId } : {}),
+                ...(action.routingMinPct !== undefined ? { routingMinPct: action.routingMinPct } : {}),
+              })
+            }
+            cnt++
+          }
+          record(cnt > 0, cnt > 0 ? `히트맵 '${mode}' 적용` : (note || '대상 캔버스 없음'))
+          break
+        }
+
+        case 'heatmap.set_delta': {
+          if (action.enabled) {
+            let cmpId = host.compareFpId
+            if (action.compareStep || action.compareFpId) {
+              const hit = resolveVersionByStepOrId(host, action.compareStep, action.compareFpId)
+              if (hit) {
+                host.setCompareFpId(hit.id)
+                cmpId = hit.id
+              }
+            } else if (!cmpId) {
+              const prev = resolveVersionByStepOrId(host, 'prev')
+              if (prev) {
+                host.setCompareFpId(prev.id)
+                cmpId = prev.id
+              }
+            }
+            if (!cmpId) {
+              record(false, '비교할 이전 스텝/버전이 없습니다.')
+              break
+            }
+            const primary = host.panes.find(p => p.isPrimary)
+            if (primary?.ctsView.enabled) primary.setCtsView({ ...primary.ctsView, enabled: false })
+            host.setDensityDeltaOn(true)
+            record(true, '밀도 Δ 비교 히트맵 활성화')
+          } else {
+            host.setDensityDeltaOn(false)
+            record(true, '밀도 Δ 비교 비활성화')
+          }
+          break
+        }
+
+        /* ── A3. Module Coloring & Groups ── */
+        case 'modules.highlight': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.scene) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const hits = findMatchingModulePaths(pane, action.patterns).slice(0, 16)
+          if (!hits.length) {
+            record(false, `패턴(${action.patterns.join(', ')})과 일치하는 모듈이 없습니다.`)
+            break
+          }
+          const base = action.clearPrevious ? [] : [...pane.moduleLayers]
+          const existing = new Set(base.map(l => l.path))
+          let ci = base.length
+          for (const h of hits) {
+            if (existing.has(h.path)) continue
+            existing.add(h.path)
+            base.push({
+              path: h.path,
+              color: action.color || MODULE_PALETTE[ci % MODULE_PALETTE.length],
+            })
+            ci++
+          }
+          pane.setModuleLayers(base)
+          if (action.focusFirst && hits[0].bbox && pane.canvasHandle) {
+            pane.canvasHandle.focusBbox(hits[0].bbox, 0.25)
+          }
+          record(true, `모듈 ${hits.length}개 색칠`)
+          break
+        }
+
+        case 'modules.color_all': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let cnt = 0
+          for (const p of targets) {
+            if (action.enabled === false) {
+              p.setModuleLayers([])
+              p.setSelectedModule('')
+              cnt++
+              continue
+            }
+            if (p.cellPackStore) {
+              const depth1 = p.cellPackStore.treeRoots.filter(r => r.node.depth === 1)
+              const roots = depth1.length ? depth1 : p.cellPackStore.treeRoots
+              if (roots.length) {
+                p.setModuleLayers(roots.map((r, idx) => ({ path: r.node.path, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })))
+                p.setSelectedModule('')
+                cnt++
+              }
+            } else if (p.scene?.module_regions?.length) {
+              p.setModuleLayers(p.scene.module_regions.slice(0, 16).map((mr, idx) => ({
+                path: mr.hier_path,
+                color: MODULE_PALETTE[idx % MODULE_PALETTE.length],
+              })))
+              p.setSelectedModule('')
+              cnt++
+            }
+          }
+          record(cnt > 0, action.enabled === false ? '모듈 색칠 해제' : `최상위 모듈 전체 색칠 (${cnt}개 창)`)
+          break
+        }
+
+        case 'modules.clear': {
+          const targets = resolveTargetPanes(host, action.pane)
+          for (const p of targets) {
+            p.setModuleLayers([])
+            p.setSelectedModule('')
+          }
+          record(targets.length > 0, '모듈 색칠 초기화')
+          break
+        }
+
+        case 'modules.create_group': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.scene) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const hits = findMatchingModulePaths(pane, action.patterns).slice(0, 24)
+          if (!hits.length) {
+            record(false, `그룹 '${action.groupName}'에 일치하는 모듈이 없습니다.`)
+            break
+          }
+          const base = action.clearPrevious ? [] : [...pane.moduleLayers]
+          const used = new Set(base.map(l => l.color))
+          const color = action.color || MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[base.length % MODULE_PALETTE.length]
+          const gid = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
+          const existing = new Set(base.map(l => l.path))
+          for (const h of hits) {
+            if (existing.has(h.path)) continue
+            existing.add(h.path)
+            base.push({
+              path: h.path,
+              color,
+              groupId: gid,
+              groupName: action.groupName,
+              matchPattern: action.patterns[0],
+            })
+          }
+          pane.setModuleLayers(base)
+          record(true, `그룹 '${action.groupName}' (${hits.length}개 모듈) 생성`)
+          break
+        }
+
+        /* ── A4. CTS Analysis ── */
+        case 'cts.set_state': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let cnt = 0
+          for (const p of targets) {
+            if (!p.ctsPackStore && action.enabled !== false) continue
+            const next: CtsViewState = { ...p.ctsView }
+            if (action.enabled !== undefined) next.enabled = action.enabled
+            else if (p.ctsPackStore) next.enabled = true
+            if (action.clock !== undefined) {
+              if (action.clock === null) {
+                next.clockId = null
+                next.clockName = null
+              } else {
+                const cid = resolveClockId(p.ctsPackStore, action.clock)
+                if (cid !== null) {
+                  next.clockId = cid
+                  next.clockName = p.ctsPackStore?.clockNameById.get(cid) || action.clock
+                }
+              }
+            }
+            if (action.includeDerivedClocks !== undefined) next.includeDerivedClocks = action.includeDerivedClocks
+            if (action.colorBy !== undefined) next.colorBy = action.colorBy
+            if (action.routeColorBy !== undefined) next.routeColorBy = action.routeColorBy
+            if (action.showSinks !== undefined) next.showSinks = action.showSinks
+            if (action.showMacroSinks !== undefined) next.showMacroSinks = action.showMacroSinks
+            if (action.showBounds !== undefined) next.showBounds = action.showBounds
+            if (action.showClockCells !== undefined) next.showClockCells = action.showClockCells
+            if (action.showTrunkRoutes !== undefined) next.showTrunkRoutes = action.showTrunkRoutes
+            if (action.showLeafRoutes !== undefined) next.showLeafRoutes = action.showLeafRoutes
+            if (action.highlightNdrShield !== undefined) next.highlightNdrShield = action.highlightNdrShield
+            if (action.selectedDepth !== undefined) next.selectedDepth = action.selectedDepth
+            if (action.latencyRangePs !== undefined) next.latencyRangePs = action.latencyRangePs
+            if (action.skewRangePs !== undefined) next.skewRangePs = action.skewRangePs
+            if (action.boundName !== undefined) {
+              if (action.boundName === null) {
+                next.selectedBoundId = null
+                next.boundName = null
+              } else if (p.ctsPackStore) {
+                const bm = compileWildcardMatcher(action.boundName)
+                const bHit = p.ctsPackStore.index.bounds.find(b => bm(b.name))
+                if (bHit) {
+                  next.selectedBoundId = bHit.id
+                  next.boundName = bHit.name
+                }
+              }
+            }
+            if (next.enabled && p.activeDensityMap !== 'off') {
+              p.setDensityMap('off')
+              p.canvasHandle?.applyViewState({ densityMap: 'off' })
+            }
+            p.setCtsView(next)
+            if (next.enabled) p.setInspectorTab('cts')
+            cnt++
+          }
+          record(cnt > 0, cnt > 0 ? 'CTS 오버레이 설정 적용' : 'CTS 팩이 로드되지 않았습니다.')
+          break
+        }
+
+        case 'cts.focus_sink': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          const store = pane?.ctsPackStore
+          if (!pane || !store || !pane.canvasHandle) {
+            record(false, 'CTS 팩이 로드되지 않았습니다.')
+            break
+          }
+          let sinkIdx: number | null = null
+          if (action.mode === 'index' && action.sinkIdx !== undefined) {
+            sinkIdx = action.sinkIdx < store.sinks.count ? action.sinkIdx : null
+          } else {
+            const qRes = runFloorplanQuery(host, {
+              type: 'query.cts_sinks',
+              clock: action.clock,
+              status: action.mode === 'oob' ? 'oob' : 'all',
+              sortBy: action.mode === 'worst_latency' ? 'arrival' : 'skew_abs',
+              limit: 1,
+              pane: pane.paneId,
+            })
+            const first = qRes.rows[0]
+            if (first && typeof first.sinkIdx === 'number') sinkIdx = first.sinkIdx
+          }
+          if (sinkIdx === null) {
+            record(false, `조건(${action.mode})에 맞는 CTS Sink를 찾지 못했습니다.`)
+            break
+          }
+          const rec = store.getSinkRecord(sinkIdx)
+          if (!rec) {
+            record(false, `Sink #${sinkIdx} 정보를 읽지 못했습니다.`)
+            break
+          }
+          if (pane.activeDensityMap !== 'off') {
+            pane.setDensityMap('off')
+            pane.canvasHandle.applyViewState({ densityMap: 'off' })
+          }
+          pane.setCtsView({
+            ...pane.ctsView,
+            enabled: true,
+            colorBy: action.mode === 'worst_latency' ? 'latency' : action.mode === 'worst_skew' ? 'skew' : pane.ctsView.colorBy,
+            selectedSinkIdx: sinkIdx,
+            selectedNodeId: null,
+          })
+          pane.setInspectorTab('cts')
+          pane.setCtsPanelTab('sinks')
+          pane.canvasHandle.focusPoint(rec.xUm, rec.yUm, action.minZoom ?? 3.2)
+          record(true, `${rec.label} (${rec.clockName}, skew=${rec.skewPs ?? '-'}ps, lat=${rec.arrivalPs ?? '-'}ps)`)
+          break
+        }
+
+        case 'cts.open_tab': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane) {
+            record(false, '대상 창을 찾지 못했습니다.')
+            break
+          }
+          pane.setInspectorTab('cts')
+          pane.setCtsPanelTab(action.tab)
+          if (pane.ctsPackStore && !pane.ctsView.enabled) {
+            pane.setCtsView({ ...pane.ctsView, enabled: true })
+          }
+          record(true, `CTS '${action.tab}' 탭 열기`)
+          break
+        }
+
+        /* ── A5. Tabs, Split Panes, Scope, UI, Presets, Tools ── */
+        case 'tabs.create': {
+          host.createWindowTab(action.title)
+          record(true, `새 Window 탭 생성${action.title ? ` ('${action.title}')` : ''}`)
+          break
+        }
+
+        case 'tabs.select': {
+          let hit = action.tabId ? host.tabs.find(t => t.id === action.tabId) : undefined
+          if (!hit && action.index !== undefined) hit = host.tabs[action.index]
+          if (!hit && action.title) {
+            const m = compileWildcardMatcher(action.title)
+            hit = host.tabs.find(t => m(t.title))
+          }
+          if (!hit) {
+            record(false, '일치하는 탭을 찾지 못했습니다.')
+            break
+          }
+          host.selectViewerTab(hit.id)
+          record(true, `탭 '${hit.title}' 전환`)
+          break
+        }
+
+        case 'tabs.rename': {
+          const active = action.tabId ? host.tabs.find(t => t.id === action.tabId) : host.tabs.find(t => t.active)
+          if (!active) {
+            record(false, '이름을 변경할 탭을 찾지 못했습니다.')
+            break
+          }
+          host.renameViewerTab(active.id, action.title)
+          record(true, `탭 이름 → '${action.title}'`)
+          break
+        }
+
+        case 'tabs.close': {
+          const targetTab = action.tabId ? host.tabs.find(t => t.id === action.tabId) : host.tabs.find(t => t.active)
+          if (!targetTab || host.tabs.length <= 1) {
+            record(false, '마지막 탭은 닫을 수 없습니다.')
+            break
+          }
+          host.closeViewerTab(targetTab.id)
+          record(true, `탭 '${targetTab.title}' 닫기`)
+          break
+        }
+
+        case 'split.split': {
+          const src = resolveTargetPanes(host, action.sourcePane)[0]
+          const srcId = src?.paneId || host.focusedPaneId || PRIMARY_PANE_ID
+          let targetFpId: string | undefined
+          if (action.targetStep) {
+            targetFpId = resolveVersionByStepOrId(host, action.targetStep)?.id
+          }
+          host.splitPane(srcId, action.axis, targetFpId)
+          record(true, `${action.axis === 'row' ? '좌우' : '상하'} 분할${action.targetStep ? ` (${action.targetStep.toUpperCase()})` : ''}`)
+          break
+        }
+
+        case 'split.focus': {
+          const hit = resolveTargetPanes(host, action.pane)[0]
+          if (!hit) {
+            record(false, `창 '${String(action.pane)}'을 찾지 못했습니다.`)
+            break
+          }
+          host.focusPane(hit.paneId)
+          record(true, `창 ${hit.paneNumber} 포커스`)
+          break
+        }
+
+        case 'split.close': {
+          const hit = resolveTargetPanes(host, action.pane)[0]
+          if (!hit || host.panes.length <= 1) {
+            record(false, '닫을 분할 창이 없습니다.')
+            break
+          }
+          host.closeSplitPane(hit.paneId)
+          record(true, `창 ${hit.paneNumber} 닫기`)
+          break
+        }
+
+        case 'split.unsplit_all': {
+          host.unsplitAll()
+          record(true, '모든 분할 해제')
+          break
+        }
+
+        case 'split.swap': {
+          if (host.panes.length !== 2) {
+            record(false, '2분할 상태에서만 위치를 바꿀 수 있습니다.')
+            break
+          }
+          host.swapTwoPanes()
+          record(true, '분할 창 위치 교체')
+          break
+        }
+
+        case 'split.set_camera_sync': {
+          host.setCameraSync(action.enabled)
+          record(true, action.enabled ? '분할 창 카메라 동기화 켜기' : '분할 창 카메라 동기화 끄기')
+          break
+        }
+
+        case 'scope.switch_step': {
+          const hit = resolveVersionByStepOrId(host, action.step, action.fpId)
+          if (!hit) {
+            record(false, `스텝 '${action.step || action.fpId || ''}'을 찾지 못했습니다.`)
+            break
+          }
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (pane && !pane.isPrimary && pane.switchFpId) {
+            pane.switchFpId(hit.id)
+          } else {
+            host.switchPrimaryStep(hit.id)
+          }
+          record(true, `스텝 ${hit.label} 전환`)
+          break
+        }
+
+        case 'scope.set_compare': {
+          if (action.step === null || action.fpId === null || (!action.step && !action.fpId)) {
+            host.setCompareFpId('')
+            host.setDensityDeltaOn(false)
+            record(true, '비교 대상 해제')
+            break
+          }
+          const hit = resolveVersionByStepOrId(host, action.step, action.fpId)
+          if (!hit) {
+            record(false, `비교 스텝 '${action.step || action.fpId}'을 찾지 못했습니다.`)
+            break
+          }
+          host.setCompareFpId(hit.id)
+          record(true, `비교 대상 → ${hit.label}`)
+          break
+        }
+
+        case 'ui.set_inspector_tab': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane) {
+            record(false, '대상 창 없음')
+            break
+          }
+          if (!pane.isPrimary && action.tab === 'review') {
+            record(false, '분할 창에서는 체크리스트 탭을 열 수 없습니다.')
+            break
+          }
+          pane.setInspectorTab(action.tab)
+          if (host.isFullscreen && host.floatingNavCollapsed) host.setFloatingNavCollapsed(false)
+          record(true, `우측 패널 '${action.tab}' 탭 전환`)
+          break
+        }
+
+        case 'ui.set_floating_panel': {
+          if (action.panel === 'nav') {
+            host.setFloatingNavCollapsed(!action.open)
+            record(true, `검토 패널 ${action.open ? '펼치기' : '접기'}`)
+            break
+          }
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.canvasHandle) {
+            record(false, '대상 캔버스 없음')
+            break
+          }
+          pane.canvasHandle.setFloatingPanels({
+            ...(action.panel === 'mod' ? { modLegendOpen: action.open } : {}),
+            ...(action.panel === 'cts' ? { ctsLegendOpen: action.open } : {}),
+            ...(action.panel === 'pt' ? { ptPanelOpen: action.open } : {}),
+          })
+          record(true, `${action.panel.toUpperCase()} 플로팅 패널 ${action.open ? '열기' : '접기'}`)
+          break
+        }
+
+        case 'preset.apply': {
+          const m = compileWildcardMatcher(action.name)
+          const hit = host.viewerPresets.find(p => p.name.toLowerCase() === action.name.toLowerCase())
+            || host.viewerPresets.find(p => m(p.name))
+          if (!hit) {
+            record(false, `프리셋 '${action.name}'을 찾지 못했습니다.`)
+            break
+          }
+          host.applyViewerPreset(hit, action.mode || 'current', action.preserveCamera ?? false)
+          record(true, `뷰어 프리셋 '${hit.name}' 적용`)
+          break
+        }
+
+        case 'ruler.measure': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.scene || !pane.canvasHandle) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const macros = getEffectiveMacrosForPane(host, pane)
+          const p1 = resolveRulerPoint(action.from, macros)
+          const p2 = resolveRulerPoint(action.to, macros)
+          if (!p1 || !p2) {
+            record(false, '룰러 시작/끝 지점 또는 매크로를 찾지 못했습니다.')
+            break
+          }
+          pane.canvasHandle.addRuler(p1.x, p1.y, p2.x, p2.y, { manhattan: action.manhattan })
+          const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y)
+          record(true, `룰러 추가: ${p1.label} ↔ ${p2.label} (${dist.toFixed(1)} µm)`)
+          break
+        }
+
+        case 'ruler.clear': {
+          const targets = resolveTargetPanes(host, action.pane)
+          for (const p of targets) p.canvasHandle?.clearRulers()
+          record(targets.length > 0, '모든 룰러 삭제')
+          break
+        }
+
+        case 'pt.control': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.canvasHandle) {
+            record(false, '대상 캔버스 없음')
+            break
+          }
+          const res = pane.canvasHandle.controlPtTiming({
+            action: action.action,
+            pathId: action.pathId,
+            showWaypoints: action.showWaypoints,
+          })
+          record(res.ok, res.detail)
+          break
+        }
+
+        case 'tool.set': {
+          host.setTool(action.tool)
+          record(true, `도구 모드 '${action.tool}' 전환`)
+          break
+        }
+
+        case 'capture.snapshot': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.canvasHandle) {
+            record(false, '대상 캔버스 없음')
+            break
+          }
+          const shot = await pane.canvasHandle.capture({ caption: action.caption })
+          if (!shot) {
+            record(false, '스냅샷 캡처에 실패했습니다.')
+            break
+          }
+          capturedSnapshotDataUrl = shot.data_url
+          record(true, `스냅샷 캡처 완료 (${Math.round(shot.byte_length / 1024)} KB)`)
+          break
+        }
+
+        /* ── B1. CMU Bounds (Tier 1 — Undoable Draft) ── */
+        case 'bound.add_from_tcl': {
+          const primaryForBound = host.panes.find(p => p.isPrimary)
+          const parsed = parseBoundCommands(action.tcl, {
+            preferredTool: action.tool ?? 'auto',
+            existingBounds: workingUserBounds,
+            dieBbox: primaryForBound?.scene?.die_bbox,
+          })
+          if (!parsed.bounds.length) {
+            const errMsg = parsed.diagnostics[0]?.message || '파싱 가능한 Bound Tcl 명령이 없습니다.'
+            record(false, errMsg)
+            break
+          }
+          workingUserBounds = [...workingUserBounds, ...parsed.bounds]
+          host.setUserBounds(workingUserBounds)
+          host.setSelectedUserBoundId(parsed.bounds[0].id)
+          const primary = host.panes.find(p => p.isPrimary)
+          if (primary?.canvasHandle) {
+            const cur = primary.canvasHandle.getViewState()
+            if (!cur.layers.bounds) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, bounds: true } })
+            primary.canvasHandle.focusBbox(boundBbox(parsed.bounds[0]), 0.25)
+          }
+          record(true, `CMU Bound ${parsed.bounds.length}개 추가 (${parsed.bounds.map(b => b.name).join(', ')})`)
+          break
+        }
+
+        case 'bound.add_box': {
+          const [bx0, by0, bx1, by1] = action.bbox
+          const existingNames = new Set(workingUserBounds.map(b => b.name))
+          let name = action.name || 'BND_AI_1'
+          if (existingNames.has(name)) {
+            let i = 2
+            while (existingNames.has(`${name}_${i}`)) i++
+            name = `${name}_${i}`
+          }
+          const sourceTool = action.sourceTool || 'fusion_compiler'
+          const boundType = action.boundType || 'fence'
+          const points = rectToPolygon(bx0, by0, bx1, by1)
+          const memberPatterns = action.memberPatterns || []
+          const newBound: UserFloorplanBound = {
+            id: `ubnd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            name,
+            source_tool: sourceTool,
+            bound_type: boundType,
+            points,
+            member_patterns: memberPatterns,
+            command: formatBoundCommand({
+              name,
+              source_tool: sourceTool,
+              bound_type: boundType,
+              points,
+              member_patterns: memberPatterns,
+            }),
+            color: pickUserBoundColor(workingUserBounds.map(b => b.color || '').filter(Boolean), workingUserBounds.length),
+            visible: true,
+            note: '',
+          }
+          workingUserBounds = [...workingUserBounds, newBound]
+          host.setUserBounds(workingUserBounds)
+          host.setSelectedUserBoundId(newBound.id)
+          const primary = host.panes.find(p => p.isPrimary)
+          if (primary?.canvasHandle) {
+            const cur = primary.canvasHandle.getViewState()
+            if (!cur.layers.bounds) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, bounds: true } })
+            primary.canvasHandle.focusBbox(action.bbox, 0.25)
+          }
+          record(true, `CMU Bound '${name}' 추가`)
+          break
+        }
+
+        case 'bound.focus': {
+          const m = compileWildcardMatcher(action.nameOrId)
+          const hit = workingUserBounds.find(b => b.id === action.nameOrId || b.name.toLowerCase() === action.nameOrId.toLowerCase())
+            || workingUserBounds.find(b => m(b.name))
+          if (!hit) {
+            record(false, `Bound '${action.nameOrId}'를 찾지 못했습니다.`)
+            break
+          }
+          host.setSelectedUserBoundId(hit.id)
+          const primary = host.panes.find(p => p.isPrimary)
+          if (primary?.canvasHandle) {
+            const cur = primary.canvasHandle.getViewState()
+            if (!cur.layers.bounds) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, bounds: true } })
+            primary.canvasHandle.focusBbox(boundBbox(hit), 0.25)
+          }
+          record(true, `Bound '${hit.name}' 확대`)
+          break
+        }
+
+        case 'bound.toggle_violations': {
+          host.setShowUserBoundViolations(action.enabled)
+          record(true, action.enabled ? 'Bound 이탈 강조 활성화' : 'Bound 이탈 강조 비활성화')
+          break
+        }
+
+        case 'bound.highlight_targets': {
+          const m = compileWildcardMatcher(action.nameOrId)
+          const hit = workingUserBounds.find(b => b.id === action.nameOrId || b.name.toLowerCase() === action.nameOrId.toLowerCase())
+            || workingUserBounds.find(b => m(b.name))
+          if (!hit) {
+            record(false, `Bound '${action.nameOrId}'를 찾지 못했습니다.`)
+            break
+          }
+          const an = host.boundAnalyses.get(hit.id)
+          if (!an?.matchedNodePaths?.length) {
+            record(false, `Bound '${hit.name}'에 매칭된 셀 계층이 없습니다.`)
+            break
+          }
+          host.highlightBoundTargets(an.matchedNodePaths, hit.name, hit.color)
+          record(true, `Bound '${hit.name}' 대상 ${an.matchedNodePaths.length}개 색칠`)
+          break
+        }
+
+        case 'bound.remove': {
+          const m = compileWildcardMatcher(action.nameOrId)
+          const hit = workingUserBounds.find(b => b.id === action.nameOrId || b.name.toLowerCase() === action.nameOrId.toLowerCase())
+            || workingUserBounds.find(b => m(b.name))
+          if (!hit) {
+            record(false, `삭제할 Bound '${action.nameOrId}'를 찾지 못했습니다.`)
+            break
+          }
+          workingUserBounds = workingUserBounds.filter(b => b.id !== hit.id)
+          host.setUserBounds(workingUserBounds)
+          if (host.selectedUserBoundId === hit.id) host.setSelectedUserBoundId(null)
+          record(true, `Bound '${hit.name}' 삭제 (Undo 가능)`)
+          break
+        }
+
+        /* ── B2. Sandbox Macro Placement (Tier 1 — Undoable Draft) ── */
+        case 'sandbox.select_macros': {
+          const primary = host.panes.find(p => p.isPrimary)
+          if (!primary?.scene) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const eff = evaluateSandboxState(primary.scene, workingOverrides).effectiveMacros
+          const matched = eff.filter(m => {
+            if (action.filter === 'sram' && m.kind !== 'sram') return false
+            if (action.filter === 'non_sram' && m.kind === 'sram') return false
+            if (action.bistGroup) {
+              const bm = compileWildcardMatcher(action.bistGroup)
+              if (!m.bist_group || !bm(m.bist_group)) return false
+            } else if (action.filter === 'bist' && !m.bist_group) {
+              return false
+            }
+            if (action.master) {
+              const mm = compileWildcardMatcher(action.master)
+              if (!mm(m.master)) return false
+            }
+            if (action.patterns?.length) {
+              const pms = action.patterns.map(compileWildcardMatcher)
+              if (!pms.some(fn => fn(m.inst_name) || fn(m.master))) return false
+            }
+            return true
+          })
+          if (!matched.length) {
+            record(false, '조건과 일치하는 매크로가 없습니다.')
+            break
+          }
+          workingSelectedSet = new Set(matched.map(m => m.inst_name))
+          host.setSelectedSet(new Set(workingSelectedSet))
+          primary.setSelectedInst(matched[0].inst_name)
+          host.setTool('sandbox')
+          record(true, `매크로 ${matched.length}개 선택 (Sandbox 활성)`)
+          break
+        }
+
+        case 'sandbox.move': {
+          const targets = resolveBatchTargets(action.targets)
+          if (!targets.length) {
+            record(false, '이동할 매크로가 선택되지 않았습니다.')
+            break
+          }
+          let moved = 0
+          for (const m of targets) {
+            if (m.locked) continue
+            const prevOv = workingOverrides.get(m.inst_name)
+            const nextLlx = action.llx !== undefined ? action.llx : m.llx + (action.dx ?? 0)
+            const nextLly = action.lly !== undefined ? action.lly : m.lly + (action.dy ?? 0)
+            workingOverrides.set(m.inst_name, {
+              inst_name: m.inst_name,
+              llx: Number(nextLlx.toFixed(2)),
+              lly: Number(nextLly.toFixed(2)),
+              orient: m.orient,
+              halo_um: prevOv?.halo_um ?? m.halo_um,
+              locked: false,
+            })
+            moved++
+          }
+          host.setTool('sandbox')
+          host.setOverrides(new Map(workingOverrides))
+          record(moved > 0, moved > 0 ? `매크로 ${moved}개 이동` : '잠긴 매크로만 선택되어 이동하지 않았습니다.')
+          break
+        }
+
+        case 'sandbox.align': {
+          const targets = resolveBatchTargets(action.targets)
+          if (targets.length < 2) {
+            record(false, '정렬하려면 2개 이상의 매크로가 필요합니다.')
+            break
+          }
+          const horizontal = action.edge === 'left' || action.edge === 'right' || action.edge === 'hcenter'
+          const keyOf = (m: EffectiveMacroBox) => {
+            const [x0, y0, x1, y1] = macroBoundsOf(m)
+            switch (action.edge) {
+              case 'left': return x0
+              case 'right': return x1
+              case 'hcenter': return (x0 + x1) * 0.5
+              case 'bottom': return y0
+              case 'top': return y1
+              default: return (y0 + y1) * 0.5
+            }
+          }
+          const anchor = targets.find(m => m.locked)
+          const vals = targets.map(keyOf)
+          const refVal = anchor
+            ? keyOf(anchor)
+            : action.edge === 'left' || action.edge === 'bottom'
+              ? Math.min(...vals)
+              : action.edge === 'right' || action.edge === 'top'
+                ? Math.max(...vals)
+                : vals.reduce((a, b) => a + b, 0) / vals.length
+          let moved = 0
+          for (const m of targets) {
+            if (m.locked) continue
+            const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+            const size = horizontal ? ow : oh
+            const start = action.edge === 'right' || action.edge === 'top'
+              ? refVal - size
+              : action.edge === 'hcenter' || action.edge === 'vcenter'
+                ? refVal - size * 0.5
+                : refVal
+            const prevOv = workingOverrides.get(m.inst_name)
+            workingOverrides.set(m.inst_name, {
+              inst_name: m.inst_name,
+              llx: horizontal ? Number(start.toFixed(2)) : m.llx,
+              lly: horizontal ? m.lly : Number(start.toFixed(2)),
+              orient: m.orient,
+              halo_um: prevOv?.halo_um ?? m.halo_um,
+              locked: false,
+            })
+            moved++
+          }
+          host.setTool('sandbox')
+          host.setOverrides(new Map(workingOverrides))
+          record(moved > 0, `매크로 ${moved}개 ${action.edge} 정렬`)
+          break
+        }
+
+        case 'sandbox.stack': {
+          const targets = resolveBatchTargets(action.targets)
+          if (targets.length < 2) {
+            record(false, '배치하려면 2개 이상의 매크로가 필요합니다.')
+            break
+          }
+          const gap = action.gapUm ?? 15
+          const sorted = [...targets].sort((a, b) => (action.axis === 'x' ? a.llx - b.llx : a.lly - b.lly))
+          const anchor = sorted.find(m => m.locked) || sorted[0]
+          let cursor = action.axis === 'x' ? anchor.llx : anchor.lly
+          let moved = 0
+          for (const m of sorted) {
+            const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+            const prevOv = workingOverrides.get(m.inst_name)
+            if (!m.locked) {
+              workingOverrides.set(m.inst_name, {
+                inst_name: m.inst_name,
+                llx: action.axis === 'x' ? Number(cursor.toFixed(2)) : anchor.llx,
+                lly: action.axis === 'x' ? anchor.lly : Number(cursor.toFixed(2)),
+                orient: m.orient,
+                halo_um: prevOv?.halo_um ?? m.halo_um,
+                locked: false,
+              })
+              moved++
+            } else {
+              cursor = action.axis === 'x' ? m.llx : m.lly
+            }
+            cursor += (action.axis === 'x' ? ow : oh) + gap
+          }
+          host.setTool('sandbox')
+          host.setOverrides(new Map(workingOverrides))
+          record(moved > 0, `매크로 ${moved}개 ${action.axis.toUpperCase()}축 ${gap}µm 간격 배치`)
+          break
+        }
+
+        case 'sandbox.orient': {
+          const targets = resolveBatchTargets(action.targets)
+          if (!targets.length) {
+            record(false, '방향을 변경할 매크로가 선택되지 않았습니다.')
+            break
+          }
+          let changed = 0
+          for (const m of targets) {
+            if (m.locked) continue
+            const prevOv = workingOverrides.get(m.inst_name)
+            const nextOrient: Orient = action.op === 'flip_x'
+              ? flipOrientX(m.orient)
+              : action.op === 'flip_y'
+                ? flipOrientY(m.orient)
+                : action.op === 'rotate_90'
+                  ? rotateOrient90(m.orient)
+                  : (action.orient || m.orient)
+            workingOverrides.set(m.inst_name, {
+              inst_name: m.inst_name,
+              llx: m.llx,
+              lly: m.lly,
+              orient: nextOrient,
+              halo_um: prevOv?.halo_um ?? m.halo_um,
+              locked: false,
+            })
+            changed++
+          }
+          host.setTool('sandbox')
+          host.setOverrides(new Map(workingOverrides))
+          record(changed > 0, `매크로 ${changed}개 방향 변경 (${action.op})`)
+          break
+        }
+
+        case 'sandbox.toggle_lock': {
+          const targets = resolveBatchTargets(action.targets)
+          if (!targets.length) {
+            record(false, '잠금 설정할 매크로가 선택되지 않았습니다.')
+            break
+          }
+          const nextLocked = action.locked !== undefined ? action.locked : !targets.every(m => m.locked)
+          for (const m of targets) {
+            const prevOv = workingOverrides.get(m.inst_name)
+            workingOverrides.set(m.inst_name, {
+              inst_name: m.inst_name,
+              llx: m.llx,
+              lly: m.lly,
+              orient: m.orient,
+              halo_um: prevOv?.halo_um ?? m.halo_um,
+              locked: nextLocked,
+            })
+          }
+          host.setTool('sandbox')
+          host.setOverrides(new Map(workingOverrides))
+          record(true, `매크로 ${targets.length}개 ${nextLocked ? '잠금' : '잠금 해제'}`)
+          break
+        }
+
+        case 'sandbox.reset': {
+          if (action.targets?.length) {
+            const targets = resolveBatchTargets(action.targets)
+            for (const m of targets) workingOverrides.delete(m.inst_name)
+            host.setOverrides(new Map(workingOverrides))
+            record(true, `선택 매크로 ${targets.length}개 배치 초기화`)
+          } else {
+            workingOverrides = new Map()
+            host.setOverrides(new Map())
+            record(true, '모든 Sandbox 배치 변경 초기화')
+          }
+          break
+        }
+
+        /* ── B3. Review & Checklist Assistance ── */
+        case 'review.select_step': {
+          const primary = host.panes.find(p => p.isPrimary)
+          if (primary) primary.setInspectorTab('review')
+          if (host.isFullscreen && host.floatingNavCollapsed) host.setFloatingNavCollapsed(false)
+          if (action.summary) {
+            host.setWizardStep('summary')
+            record(true, '체크리스트 요약 화면으로 이동')
+            break
+          }
+          let idx = action.stepIndex !== undefined ? action.stepIndex - 1 : -1
+          if (idx < 0 && action.itemId) {
+            idx = workingChecklistVerdicts.findIndex(v => v.item_id === action.itemId)
+          }
+          if (idx < 0 || idx >= workingChecklistVerdicts.length) {
+            record(false, '해당 체크리스트 항목을 찾지 못했습니다.')
+            break
+          }
+          host.setWizardStep(idx)
+          record(true, `체크리스트 #${idx + 1} (${workingChecklistVerdicts[idx].title}) 이동`)
+          break
+        }
+
+        case 'review.add_pin': {
+          const nextNum = workingReviewPins.reduce((acc, p) => Math.max(acc, p.number), 0) + 1
+          const newPin: ReviewPin = {
+            id: `pin_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+            number: nextNum,
+            x: Number(action.x.toFixed(2)),
+            y: Number(action.y.toFixed(2)),
+            severity: action.severity || 'ACTION',
+            title: action.title,
+            comment: action.comment || '',
+            resolved: false,
+          }
+          workingReviewPins = [...workingReviewPins, newPin]
+          host.setReviewPins(workingReviewPins)
+          const primary = host.panes.find(p => p.isPrimary)
+          if (primary?.canvasHandle) {
+            const cur = primary.canvasHandle.getViewState()
+            if (!cur.layers.reviewPins) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, reviewPins: true } })
+            primary.canvasHandle.focusPoint(newPin.x, newPin.y, 2.0)
+          }
+          record(true, `리뷰 핀 #${nextNum} '${newPin.title}' 추가 (미저장 초안)`)
+          break
+        }
+
+        case 'review.set_verdict': {
+          let idx = action.stepIndex !== undefined ? action.stepIndex - 1 : -1
+          if (idx < 0 && action.itemId) {
+            idx = workingChecklistVerdicts.findIndex(v => v.item_id === action.itemId)
+          }
+          if (idx < 0 && typeof host.wizardStep === 'number') {
+            idx = host.wizardStep
+          }
+          if (idx < 0 || idx >= workingChecklistVerdicts.length) {
+            record(false, '판정을 기록할 체크리스트 항목을 찾지 못했습니다.')
+            break
+          }
+          workingChecklistVerdicts = workingChecklistVerdicts.map((item, i) =>
+            i === idx
+              ? {
+                  ...item,
+                  verdict: action.verdict,
+                  ...(action.comment !== undefined ? { comment: action.comment } : {}),
+                }
+              : item,
+          )
+          host.setChecklistVerdicts(workingChecklistVerdicts)
+          const primary = host.panes.find(p => p.isPrimary)
+          if (primary) primary.setInspectorTab('review')
+          host.setWizardStep(idx)
+          record(true, `체크리스트 #${idx + 1} → ${action.verdict} (미저장 초안)`)
+          break
+        }
+
+        case 'review.set_summary': {
+          if (action.overallVerdict) host.setOverallVerdict(action.overallVerdict)
+          if (action.summaryNote !== undefined) host.setSummaryNote(action.summaryNote)
+          const primary = host.panes.find(p => p.isPrimary)
+          if (primary) primary.setInspectorTab('review')
+          host.setWizardStep('summary')
+          record(true, '종합 리뷰 의견 초안 업데이트 (미저장)')
+          break
+        }
+
+        case 'confluence.open': {
+          host.openConfluenceDialog()
+          record(true, 'Confluence 내보내기 대화상자 열기')
+          break
+        }
+      }
+    } catch (err) {
+      record(false, err instanceof Error ? err.message : '액션 실행 중 오류 발생')
+    }
+  }
+
+  return {
+    applied,
+    skipped,
+    pendingConfirmations,
+    undoSnapshot: applied.some(a => a.status === 'applied') ? undoSnapshot : null,
+    capturedSnapshotDataUrl,
+  }
+}
+
+export async function executeConfirmedTier2Action(
+  host: FloorplanCommandHost,
+  action: FloorplanAction,
+): Promise<{ ok: boolean; detail: string }> {
+  if (!host.canWrite) {
+    return { ok: false, detail: '현재 계정에 쓰기 권한이 없습니다.' }
+  }
+  if (action.type === 'review.save') {
+    await host.saveReview()
+    return { ok: true, detail: '리뷰 체크리스트와 뷰 설정을 DB에 저장했습니다.' }
+  }
+  if (action.type === 'proposal.save') {
+    await host.saveProposal(action.title, action.note || '')
+    return { ok: true, detail: `배치 제안 '${action.title}'을 DB에 저장했습니다.` }
+  }
+  return { ok: false, detail: `확인 실행 대상이 아닌 액션입니다: ${action.type}` }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Phase-1 Local Natural-Language & JSON/Tcl Command Interpreter              */
+/* -------------------------------------------------------------------------- */
+
+export interface LocalInterpretResult {
+  envelope: FloorplanAiPlanEnvelope
+  preExecutedQueries?: QueryResultEntry[]
+  isUndoRequest?: boolean
+}
+
+function extractFirstNumber(text: string): number | null {
+  const m = text.match(/(-?\d+(?:\.\d+)?)/)
+  return m ? Number(m[1]) : null
+}
+
+function extractRoutingLayerToken(text: string): string | undefined {
+  const metal = text.match(/\b(m(?:et(?:al)?)?\s*_?\d+)\b/i)
+  if (metal) return metal[1].replace(/\s+/g, '').toUpperCase()
+  if (/수평|가로|\bhorizontal\b/i.test(text)) return 'horizontal'
+  if (/수직|세로|\bvertical\b/i.test(text)) return 'vertical'
+  return undefined
+}
+
+function extractQuotedOrIdentifier(text: string, stopWords: RegExp): string | null {
+  const quoted = text.match(/['"`]([^'"`]{1,160})['"`]/)
+  if (quoted) return quoted[1].trim()
+  const cleaned = text.replace(stopWords, ' ').trim()
+  const tokens = cleaned.split(/\s+/).filter(Boolean)
+  // Pick first token that looks like a hierarchy/macro/identifier or wildcard
+  const ident = tokens.find(t => /[a-zA-Z0-9_*?/-]{2,}/.test(t) && !/^\d+(?:%|um|µm|ps)?$/i.test(t))
+  return ident || null
+}
+
+function looksLikeBoundTcl(raw: string): boolean {
+  return /\b(?:create_bound|createFence|createGuide|createInstGroup|addInstToInstGroup|setObjFPlanBox)\b/i.test(raw)
+}
+
+function parseClauseToPlan(
+  clause: string,
+  host: FloorplanCommandHost,
+  actions: FloorplanAction[],
+  queries: FloorplanQuery[],
+  preQueries: QueryResultEntry[],
+  notes: string[],
+): boolean {
+  const t = clause.trim()
+  if (!t) return false
+
+  // 1. Hotspot search + zoom ("M4 congestion 제일 심한 곳 확대", "LVT 핫스팟 확대", "밀도 제일 높은 곳 줌인")
+  if (/(핫스팟|hotspot|제일\s*(?:심한|높은|밀집|혼잡)|최대\s*(?:혼잡|밀도|lvt)|worst\s*(?:congestion|density))/i.test(t)) {
+    const isRouting = /(routing|라우팅|배선|congestion|혼잡|\bm\d+\b)/i.test(t)
+    const isVt = /(lvt|vth|vt\b)/i.test(t)
+    const isDelta = /(delta|델타|차이|증가|비교)/i.test(t)
+    const mode: 'cell_fc' | 'vt_ratio' | 'routing_density' | 'density_delta' =
+      isRouting ? 'routing_density' : isVt ? 'vt_ratio' : isDelta ? 'density_delta' : 'cell_fc'
+    const routingLayer = isRouting ? extractRoutingLayerToken(t) : undefined
+    const qRes = runFloorplanQuery(host, {
+      type: 'query.hotspots',
+      mode,
+      ...(routingLayer ? { routingLayer } : {}),
+      topN: 3,
+    })
+    preQueries.push(qRes)
+
+    if (mode === 'density_delta') {
+      actions.push({ type: 'heatmap.set_delta', enabled: true })
+    } else {
+      actions.push({
+        type: 'heatmap.set',
+        mode,
+        ...(routingLayer ? { routingLayer } : {}),
+        ...(mode === 'routing_density' ? { routingMinPct: 70 } : {}),
+        ...(mode === 'vt_ratio' ? { vtMinLvtPct: 40 } : {}),
+      })
+    }
+    const topTarget = qRes.focusTargets?.[0]
+    if (topTarget?.bbox) {
+      actions.push({ type: 'camera.focus_bbox', bbox: topTarget.bbox, paddingRatio: 0.35 })
+      notes.push(`${qRes.title} — 1위 영역(${topTarget.label})으로 확대합니다.`)
+    } else {
+      notes.push(qRes.summary)
+    }
+    return true
+  }
+
+  // 2. CTS worst skew / latency / OOB sink jump or query
+  if (/(cts|클럭|clock|sink|싱크|skew|스큐|latency|레이턴시|oob)/i.test(t)) {
+    if (/(꺼|끄기|해제|off|hide|종료)/i.test(t) && !/(sinks|tree|탭)/i.test(t)) {
+      actions.push({ type: 'cts.set_state', enabled: false })
+      return true
+    }
+    if (/(최악|제일|가장|worst|max|1등|top|찾아|조회|리스트|보여)/i.test(t) && /(skew|스큐|latency|레이턴시|oob|이탈|sink|싱크)/i.test(t)) {
+      const mode: 'worst_skew' | 'worst_latency' | 'oob' =
+        /(oob|이탈)/i.test(t) ? 'oob' : /(latency|레이턴시|지연|arrival)/i.test(t) ? 'worst_latency' : 'worst_skew'
+      const limitMatch = t.match(/(\d+)\s*개/)
+      const topK = limitMatch ? Math.min(10, Math.max(1, Number(limitMatch[1]))) : 3
+      const qRes = runFloorplanQuery(host, {
+        type: 'query.cts_sinks',
+        status: mode === 'oob' ? 'oob' : 'all',
+        sortBy: mode === 'worst_latency' ? 'arrival' : 'skew_abs',
+        limit: topK,
+      })
+      preQueries.push(qRes)
+      if (/(줌|확대|이동|점프|focus|zoom|1등|보여)/i.test(t)) {
+        actions.push({ type: 'cts.focus_sink', mode })
+      } else {
+        actions.push({ type: 'cts.open_tab', tab: 'sinks' })
+      }
+      return true
+    }
+    if (/(tree|트리|그래프|히스토그램|hist)/i.test(t)) {
+      actions.push({ type: 'cts.open_tab', tab: 'tree' })
+      return true
+    }
+    if (/(sinks?|싱크\s*탭|싱크\s*목록)/i.test(t)) {
+      actions.push({ type: 'cts.open_tab', tab: 'sinks' })
+      return true
+    }
+    if (/(clock\s*목록|클럭\s*조회|클럭\s*리스트)/i.test(t)) {
+      queries.push({ type: 'query.cts_clocks', limit: 20 })
+      return true
+    }
+    const colorBy = /(skew|스큐)/i.test(t)
+      ? 'skew'
+      : /(latency|레이턴시)/i.test(t)
+        ? 'latency'
+        : /(slew|슬루)/i.test(t)
+          ? 'slew'
+          : /(clock|도메인)/i.test(t)
+            ? 'clock'
+            : /(bound|바운드)/i.test(t)
+              ? 'bound'
+              : /(depth|레벨|깊이)/i.test(t)
+                ? 'depth'
+                : undefined
+    const showTrunkRoutes = /(trunk|트렁크|배선|route)/i.test(t) ? true : undefined
+    const showLeafRoutes = /(leaf|리프)/i.test(t) ? true : undefined
+    const showClockCells = /(버퍼|buffer|icg|clock\s*cell|클럭\s*셀)/i.test(t) ? true : undefined
+    const highlightNdrShield = /(ndr|shield|쉴드)/i.test(t) ? true : undefined
+    actions.push({
+      type: 'cts.set_state',
+      enabled: true,
+      ...(colorBy ? { colorBy } : {}),
+      ...(showTrunkRoutes ? { showTrunkRoutes } : {}),
+      ...(showLeafRoutes ? { showLeafRoutes } : {}),
+      ...(showClockCells ? { showClockCells } : {}),
+      ...(highlightNdrShield ? { highlightNdrShield } : {}),
+    })
+    return true
+  }
+
+  // 3. Density Delta / Step Comparison
+  if (/(밀도\s*(?:차이|델타|delta|비교)|density\s*delta|이전\s*스텝.*비교|step.*밀도\s*비교)/i.test(t)) {
+    const off = /(꺼|끄기|해제|off)/i.test(t)
+    const stepMatch = t.match(/\b(syn|init_floorplan|floorplan|place|cts|route_opt|route|chip_finish|eco\d{2})\b/i)
+    actions.push({
+      type: 'heatmap.set_delta',
+      enabled: !off,
+      ...(stepMatch ? { compareStep: stepMatch[1] } : {}),
+    })
+    return true
+  }
+
+  // 4. Heatmaps (Vth / Routing / Cell Density / Off)
+  if (/(히트맵|heatmap|밀도|density|lvt|vth|routing|라우팅|congestion|혼잡)/i.test(t)) {
+    if (/(꺼|끄기|해제|off)/i.test(t)) {
+      actions.push({ type: 'heatmap.set', mode: 'off' })
+      return true
+    }
+    const pctMatch = t.match(/(\d{1,3})\s*%/)
+    const pct = pctMatch ? Number(pctMatch[1]) : undefined
+    if (/(routing|라우팅|배선|congestion|혼잡|\bm\d+\b)/i.test(t)) {
+      const layer = extractRoutingLayerToken(t)
+      actions.push({
+        type: 'heatmap.set',
+        mode: 'routing_density',
+        ...(layer ? { routingLayer: layer } : {}),
+        ...(pct !== undefined ? { routingMinPct: pct } : {}),
+      })
+      return true
+    }
+    if (/(lvt|vth|vt\b)/i.test(t)) {
+      actions.push({
+        type: 'heatmap.set',
+        mode: 'vt_ratio',
+        ...(pct !== undefined ? { vtMinLvtPct: pct } : {}),
+      })
+      return true
+    }
+    actions.push({ type: 'heatmap.set', mode: 'cell_fc' })
+    return true
+  }
+
+  // 5. Split panes & Camera sync
+  if (/(분할|split|나눠|나누기)/i.test(t)) {
+    if (/(해제|닫|끄기|unsplit|단일|원래)/i.test(t)) {
+      actions.push({ type: 'split.unsplit_all' })
+      return true
+    }
+    const axis: SplitAxis = /(상하|위아래|가로\s*선|vertical|col|row-?split\s*no)/i.test(t) ? 'col' : 'row'
+    const stepMatch = t.match(/\b(syn|floorplan|place|cts|route_opt|route|chip_finish|eco\d{2})\b/i)
+    actions.push({ type: 'split.split', axis, ...(stepMatch ? { targetStep: stepMatch[1] } : {}) })
+    return true
+  }
+  if (/(창\s*(?:위치\s*)?바꾸|swap\s*pane|좌우\s*바꾸)/i.test(t)) {
+    actions.push({ type: 'split.swap' })
+    return true
+  }
+  if (/(카메라\s*동기화|줌.*동기화|sync|동기화)/i.test(t)) {
+    actions.push({ type: 'split.set_camera_sync', enabled: !/(꺼|끄기|해제|off)/i.test(t) })
+    return true
+  }
+  const focusPaneMatch = t.match(/(?:창|pane)\s*([1-4])\s*(?:포커스|선택|활성|focus)/i)
+  if (focusPaneMatch) {
+    actions.push({ type: 'split.focus', pane: Number(focusPaneMatch[1]) })
+    return true
+  }
+
+  // 6. Fullscreen
+  if (/(전체\s*화면|fullscreen|풀\s*스크린)/i.test(t)) {
+    actions.push({ type: 'viewport.set_fullscreen', enabled: !/(꺼|끄기|해제|종료|나가기|exit|off)/i.test(t) })
+    return true
+  }
+
+  // 7. Tabs
+  if (/(새\s*탭|탭\s*추가|new\s*tab)/i.test(t)) {
+    const title = t.match(/['"`]([^'"`]{1,50})['"`]/)?.[1]
+    actions.push({ type: 'tabs.create', ...(title ? { title } : {}) })
+    return true
+  }
+  if (/(탭\s*닫|close\s*tab)/i.test(t)) {
+    actions.push({ type: 'tabs.close' })
+    return true
+  }
+
+  // 8. Step switching & compare
+  if (/(스텝|step|단계|버전)/i.test(t) && /(목록|조회|추이|list)/i.test(t)) {
+    queries.push({ type: 'query.steps' })
+    return true
+  }
+  const stepToken = t.match(/\b(syn|init_floorplan|floorplan|place|cts|route_opt|route|chip_finish|eco\d{2})\b/i)
+  if (stepToken && /(비교|compare)/i.test(t)) {
+    actions.push({ type: 'scope.set_compare', step: stepToken[1] })
+    return true
+  }
+  if (stepToken && /(이동|전환|열어|보여|switch|go|스텝|step)/i.test(t)) {
+    actions.push({ type: 'scope.switch_step', step: stepToken[1] })
+    return true
+  }
+
+  // 9. Sandbox Macro Placement (Scope B)
+  if (/(샌드박스|sandbox).*(drc|점검|검사|체크|겹침)/i.test(t) || /(drc\s*점검|겹침\s*확인)/i.test(t)) {
+    queries.push({ type: 'query.sandbox_drc' })
+    return true
+  }
+  if (/(샌드박스|sandbox|배치\s*변경).*(초기화|리셋|reset)/i.test(t)) {
+    actions.push({ type: 'sandbox.reset' })
+    return true
+  }
+  if (/(정렬|align)/i.test(t) && /(왼쪽|오른쪽|위|아래|중앙|수평|수직|left|right|top|bottom|center)/i.test(t)) {
+    if (/sram/i.test(t)) actions.push({ type: 'sandbox.select_macros', filter: 'sram' })
+    else if (/bist/i.test(t)) actions.push({ type: 'sandbox.select_macros', filter: 'bist' })
+    const edge =
+      /(왼쪽|left)/i.test(t) ? 'left'
+      : /(오른쪽|right)/i.test(t) ? 'right'
+      : /(위|상단|top)/i.test(t) ? 'top'
+      : /(아래|하단|bottom)/i.test(t) ? 'bottom'
+      : /(세로\s*중앙|vcenter)/i.test(t) ? 'vcenter'
+      : 'hcenter'
+    actions.push({ type: 'sandbox.align', edge })
+    return true
+  }
+  if (/(간격|stack|나열|줄세워)/i.test(t) && /(매크로|sram|선택|x축|y축|가로|세로)/i.test(t)) {
+    if (/sram/i.test(t)) actions.push({ type: 'sandbox.select_macros', filter: 'sram' })
+    const axis = /(y축|세로|수직|\by\b)/i.test(t) ? 'y' : 'x'
+    const gap = extractFirstNumber(t)
+    actions.push({ type: 'sandbox.stack', axis, ...(gap !== null ? { gapUm: gap } : {}) })
+    return true
+  }
+  if (/(90도\s*회전|회전|rotate|좌우\s*반전|상하\s*반전|flip)/i.test(t)) {
+    const op = /(좌우|flip_?x|\bmy\b)/i.test(t)
+      ? 'flip_x'
+      : /(상하|flip_?y|\bmx\b)/i.test(t)
+        ? 'flip_y'
+        : 'rotate_90'
+    actions.push({ type: 'sandbox.orient', op })
+    return true
+  }
+  if (/(매크로|sram).*(선택|select)/i.test(t)) {
+    if (/sram/i.test(t)) actions.push({ type: 'sandbox.select_macros', filter: 'sram' })
+    else if (/전체|모두|all/i.test(t)) actions.push({ type: 'sandbox.select_macros', filter: 'all' })
+    else {
+      const q = extractQuotedOrIdentifier(t, /(매크로|선택|select|다|전부|해줘|해)/gi)
+      if (q) actions.push({ type: 'sandbox.select_macros', patterns: [q] })
+    }
+    return true
+  }
+
+  // 10. CMU Bounds (Scope B)
+  if (/(바운드|bound)/i.test(t)) {
+    if (/(이탈\s*(?:확인|조회|현황|분석)|oob)/i.test(t)) {
+      queries.push({ type: 'query.bounds_oob' })
+      actions.push({ type: 'bound.toggle_violations', enabled: true })
+      actions.push({ type: 'view.set_layers', layers: { bounds: true } })
+      return true
+    }
+    if (/(이탈\s*강조|violation)/i.test(t)) {
+      actions.push({ type: 'bound.toggle_violations', enabled: !/(꺼|끄기|해제|off)/i.test(t) })
+      return true
+    }
+    const name = extractQuotedOrIdentifier(t, /(바운드|bound|확대|이동|포커스|삭제|지워|색칠|대상|켜|꺼|보여|해줘)/gi)
+    if (name && /(확대|이동|포커스|focus|zoom)/i.test(t)) {
+      actions.push({ type: 'bound.focus', nameOrId: name })
+      return true
+    }
+    if (name && /(삭제|지워|remove|delete)/i.test(t)) {
+      actions.push({ type: 'bound.remove', nameOrId: name })
+      return true
+    }
+    if (name && /(색칠|강조|대상|highlight)/i.test(t)) {
+      actions.push({ type: 'bound.highlight_targets', nameOrId: name })
+      return true
+    }
+    actions.push({ type: 'view.set_layers', layers: { bounds: !/(꺼|끄기|숨|off)/i.test(t) } })
+    return true
+  }
+
+  // 11. Review / Checklist / Proposal / Confluence (Scope B — Tier 2 Guarded!)
+  if (/(리뷰|체크리스트).*(저장|save)/i.test(t)) {
+    actions.push({ type: 'review.save' })
+    return true
+  }
+  if (/(배치\s*제안|proposal).*(저장|save)/i.test(t)) {
+    const title = t.match(/['"`]([^'"`]{1,80})['"`]/)?.[1] || `AI 배치 제안 ${new Date().toLocaleTimeString('ko-KR', { hour12: false })}`
+    actions.push({ type: 'proposal.save', title })
+    return true
+  }
+  if (/(confluence|컨플루언스)/i.test(t)) {
+    actions.push({ type: 'confluence.open' })
+    return true
+  }
+  if (/(체크리스트|리뷰\s*탭|review\s*tab)/i.test(t)) {
+    const stepNum = extractFirstNumber(t)
+    if (stepNum !== null && stepNum >= 1 && stepNum <= 20) {
+      actions.push({ type: 'review.select_step', stepIndex: Math.trunc(stepNum) })
+    } else if (/(요약|summary)/i.test(t)) {
+      actions.push({ type: 'review.select_step', summary: true })
+    } else {
+      actions.push({ type: 'ui.set_inspector_tab', tab: 'review' })
+    }
+    return true
+  }
+
+  // 12. Rulers
+  if (/(룰러|ruler|자\b)/i.test(t)) {
+    if (/(초기화|지워|삭제|clear)/i.test(t)) {
+      actions.push({ type: 'ruler.clear' })
+      return true
+    }
+    if (/(꺼|끄기|해제|off)/i.test(t)) {
+      actions.push({ type: 'tool.set', tool: 'inspect' })
+      return true
+    }
+    actions.push({ type: 'tool.set', tool: 'ruler' })
+    return true
+  }
+
+  // 13. BIST / AHB / Color mode
+  if (/\bbist\b/i.test(t)) {
+    const off = /(꺼|끄기|해제|off|기본|kind)/i.test(t)
+    actions.push({ type: 'view.set_color_by', colorBy: off ? 'kind' : 'bist' })
+    return true
+  }
+  if (/\bahb\b/i.test(t)) {
+    actions.push({ type: 'view.set_ahb_highlight', enabled: !/(꺼|끄기|해제|off)/i.test(t) })
+    return true
+  }
+
+  // 14. Layer toggles
+  const layerMap: [RegExp, CanvasLayerKey][] = [
+    [/(핀\s*라벨|포트\s*라벨|pin\s*label)/i, 'pinLabels'],
+    [/(io\s*핀|포트|io\s*pin|\bpins?\b)/i, 'pins'],
+    [/(헤일로|halo|keepout|블로키지|blockage)/i, 'halo'],
+    [/(노치|notch|pin\s*1)/i, 'notches'],
+    [/(매크로\s*라벨|라벨|label)/i, 'labels'],
+    [/(셀\s*윤곽|cell\s*outline)/i, 'cellOutline'],
+    [/(고스트|diff\s*overlay|비교\s*윤곽)/i, 'diffOverlay'],
+    [/(리뷰\s*핀|review\s*pin)/i, 'reviewPins'],
+  ]
+  for (const [re, key] of layerMap) {
+    if (re.test(t) && /(켜|끄기|꺼|숨|보여|표시|on|off|show|hide)/i.test(t)) {
+      const enabled = !/(꺼|끄기|숨|off|hide)/i.test(t)
+      actions.push({ type: 'view.set_layers', layers: { [key]: enabled } })
+      return true
+    }
+  }
+
+  // 15. Modules: color all / clear / highlight / search
+  if (/(모듈|인스턴스|instance|hier).*(전체\s*색칠|다\s*색칠|color\s*all)/i.test(t)) {
+    actions.push({ type: 'modules.color_all', enabled: true })
+    return true
+  }
+  if (/(모듈|인스턴스|색칠).*(초기화|해제|지워|clear|꺼)/i.test(t)) {
+    actions.push({ type: 'modules.clear' })
+    return true
+  }
+  if (/(모듈|인스턴스|계층|module|hier)/i.test(t)) {
+    const q = extractQuotedOrIdentifier(t, /(모듈|인스턴스|계층|module|hier|색칠|강조|확대|찾아|조회|검색|보여|그룹|해줘|해)/gi)
+    if (/(조회|찾아|검색|목록|list|query)/i.test(t) && !/(색칠|확대)/i.test(t)) {
+      queries.push({ type: 'query.modules', ...(q ? { pattern: q } : {}), limit: 15 })
+      return true
+    }
+    if (q) {
+      if (/(확대|줌|이동|focus|zoom)/i.test(t)) {
+        actions.push({ type: 'camera.focus_module', query: q, highlight: true })
+      } else {
+        actions.push({ type: 'modules.highlight', patterns: [q], focusFirst: /(포커스|보여)/i.test(t) })
+      }
+      return true
+    }
+  }
+
+  // 16. Macros query or focus
+  if (/(매크로|macro|sram)/i.test(t)) {
+    const q = extractQuotedOrIdentifier(t, /(매크로|macro|찾아|조회|검색|확대|이동|포커스|보여|목록|해줘|해)/gi)
+    if (/(조회|찾아|검색|목록|list|query)/i.test(t) && !/(확대|줌|이동)/i.test(t)) {
+      queries.push({
+        type: 'query.macros',
+        ...(q && q.toLowerCase() !== 'sram' ? { pattern: q } : {}),
+        ...(/sram/i.test(t) ? { kind: 'sram' } : {}),
+        limit: 15,
+      })
+      return true
+    }
+    if (q) {
+      actions.push({ type: 'camera.focus_macro', query: q, select: true })
+      return true
+    }
+  }
+
+  // 17. Camera: fit / zoom / coordinate jump
+  if (/(화면\s*맞춤|전체\s*보기|원래\s*크기|fit\b|줌\s*초기화|reset\s*zoom)/i.test(t)) {
+    actions.push({ type: 'camera.fit' })
+    return true
+  }
+  const coordMatch = t.match(/(?:좌표|coord|point|이동|가줘)?\s*\(?\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*\)?\s*(?:um|µm)?/i)
+  if (coordMatch && /(좌표|coord|point|이동|줌|확대|가줘)/i.test(t)) {
+    actions.push({ type: 'camera.focus_point', x: Number(coordMatch[1]), y: Number(coordMatch[2]), minZoom: 2.5 })
+    return true
+  }
+  const zoomMatch = t.match(/(?:줌|zoom)\s*(\d+(?:\.\d+)?)\s*(%|배|x)?|(\d+(?:\.\d+)?)\s*(?:배|x)\s*(?:확대|줌)/i)
+  if (zoomMatch) {
+    const num = Number(zoomMatch[1] || zoomMatch[3])
+    const unit = zoomMatch[2] || ''
+    const z = unit === '%' || num > 30 ? num / 100 : num
+    actions.push({ type: 'camera.pan_zoom', zoom: Math.max(0.5, Math.min(64, z)) })
+    return true
+  }
+
+  // 18. Inspector tabs (metrics / layout)
+  if (/(area|면적|지표|metrics|메트릭)/i.test(t)) {
+    if (/(조회|찾아|목록|query)/i.test(t)) queries.push({ type: 'query.metrics', limit: 15 })
+    actions.push({ type: 'ui.set_inspector_tab', tab: 'metrics' })
+    return true
+  }
+  if (/(hard\s*macro|레이아웃\s*탭|기본\s*탭)/i.test(t)) {
+    actions.push({ type: 'ui.set_inspector_tab', tab: 'layout' })
+    return true
+  }
+
+  // 19. Snapshot capture
+  if (/(스냅샷|캡처|스크린샷|capture|screenshot)/i.test(t)) {
+    actions.push({ type: 'capture.snapshot' })
+    return true
+  }
+
+  // 20. Preset apply
+  if (/(프리셋|preset)/i.test(t)) {
+    const q = extractQuotedOrIdentifier(t, /(프리셋|preset|적용|불러와|열어|해줘)/gi)
+    if (q) {
+      actions.push({ type: 'preset.apply', name: q })
+      return true
+    }
+  }
+
+  // 21. Direct identifier fallback (e.g. user typed "u_cpu 확대" or "u_sram_0")
+  if (/(확대|줌|이동|포커스|색칠|focus|zoom)/i.test(t)) {
+    const q = extractQuotedOrIdentifier(t, /(확대|줌인|줌|이동|포커스|색칠|보여|focus|zoom|해줘|해)/gi)
+    if (q) {
+      const pane = resolveTargetPanes(host)[0]
+      if (pane?.scene) {
+        const macroHit = findMatchingMacros(getEffectiveMacrosForPane(host, pane), q)
+        if (macroHit.length) {
+          actions.push({ type: 'camera.focus_macro', query: q, select: true })
+          return true
+        }
+        const modHit = findMatchingModulePaths(pane, [q])
+        if (modHit.length) {
+          actions.push({ type: 'camera.focus_module', query: q, highlight: true })
+          return true
+        }
+      }
+    }
+  }
+
+  return false
+}
+
+export function interpretLocalCommand(rawText: string, host: FloorplanCommandHost): LocalInterpretResult {
+  const trimmed = rawText.trim()
+  if (!trimmed) {
+    return { envelope: { mode: 'reply', reply: '명령을 입력하세요. (`/help`로 예시 보기)' } }
+  }
+
+  // Slash utility commands
+  if (/^\/help\b/i.test(trimmed)) {
+    return {
+      envelope: {
+        mode: 'reply',
+        reply: [
+          'Phase 1 로컬 커맨드 엔진 (자연어 · JSON 플랜 · Bound Tcl 모두 지원):',
+          '• 핫스팟/히트맵: "M4 congestion 제일 심한 곳 확대", "LVT 40% 이상 히트맵", "이전 스텝 밀도 비교", "히트맵 꺼"',
+          '• CTS: "CTS 최악 skew sink 줌인", "CTS latency 컬러", "CTS tree 탭 열어", "CTS 꺼"',
+          '• 모듈/매크로: "모듈 전체 색칠", "모듈 색칠 초기화", "SRAM 매크로 조회", "화면 맞춤"',
+          '• 창 분할/전체화면: "좌우 분할하고 카메라 동기화 켜줘", "분할 해제", "전체화면 켜"',
+          '• 편집 초안(B): "SRAM 매크로 선택해서 왼쪽 정렬", "바운드 이탈 확인", "create_bound ..." Tcl 붙여넣기, "리뷰 저장해줘"(확인 카드)',
+          '• 개발/검증: `/context` (AI 입력 다이제스트), `/schema` (액션 목록), `/undo` (되돌리기), JSON `{"actions":[...]}` 직접 붙여넣기',
+        ].join('\n'),
+      },
+    }
+  }
+
+  if (/^\/undo\b/i.test(trimmed)) {
+    return {
+      envelope: { mode: 'reply', reply: '직전 AI 커맨드 배치를 되돌립니다.' },
+      isUndoRequest: true,
+    }
+  }
+
+  if (/^\/context\b/i.test(trimmed)) {
+    return {
+      envelope: {
+        mode: 'query',
+        reply: 'Phase 2 LLM 플래너에 전달될 Compact Context Digest를 조회합니다.',
+        queries: [{ type: 'query.context' }],
+      },
+    }
+  }
+
+  if (/^\/schema\b/i.test(trimmed)) {
+    return {
+      envelope: {
+        mode: 'reply',
+        reply: `지원 스키마 (${FLOORPLAN_COMMAND_SCHEMA_VERSION}): Action ${ALL_ACTION_TYPES.length}종 (Tier 0/1/2) · Query ${ALL_QUERY_TYPES.length}종.\n`
+          + `Action: ${ALL_ACTION_TYPES.join(', ')}\n`
+          + `Query: ${ALL_QUERY_TYPES.join(', ')}`,
+      },
+    }
+  }
+
+  // Raw JSON Plan Envelope or Action Array (direct Phase 2 LLM output harness!)
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      const validated = validatePlanEnvelope(parsed)
+      if (!validated.value) {
+        return {
+          envelope: {
+            mode: 'reply',
+            reply: `JSON 스키마 검증 실패:\n• ${validated.errors.join('\n• ')}`,
+            warnings: validated.errors,
+          },
+        }
+      }
+      return {
+        envelope: {
+          ...validated.value,
+          ...(validated.errors.length ? { warnings: [...(validated.value.warnings || []), ...validated.errors] } : {}),
+        },
+      }
+    } catch (err) {
+      return {
+        envelope: {
+          mode: 'reply',
+          reply: `JSON 파싱 오류: ${err instanceof Error ? err.message : '올바른 JSON 형식이 아닙니다.'}`,
+        },
+      }
+    }
+  }
+
+  // Raw FC/Innovus Bound Tcl commands pasted directly
+  if (looksLikeBoundTcl(trimmed)) {
+    return {
+      envelope: {
+        mode: 'execute',
+        reply: '입력한 Floorplan Bound Tcl 명령을 파싱해 도면에 추가합니다.',
+        actions: [{ type: 'bound.add_from_tcl', tcl: trimmed, tool: 'auto' }],
+      },
+    }
+  }
+
+  // Multi-clause natural language split (supports Korean verb suffixes like "분할하고 ...")
+  const clauses = trimmed
+    .split(
+      /(?:\n+|;|,|(?:\s+(?:그리고|하고|한\s*다음|한\s*뒤|및|then|and)\s+)|(?<=(?:하고|하고서|한\s*다음|한\s*뒤|한\s*후))\s+|(?<=(?:켜고|끄고|열고|닫고))\s+(?=(?:좌우|상하|분할|카메라|전체\s*화면|cts|모듈|룰러|새\s*탭|리뷰|바운드|히트맵|스텝)))/i,
+    )
+    .map(c => c.trim())
+    .filter(Boolean)
+
+  const actions: FloorplanAction[] = []
+  const queries: FloorplanQuery[] = []
+  const preQueries: QueryResultEntry[] = []
+  const notes: string[] = []
+  const unmatched: string[] = []
+
+  // First try splitting; if multi-clause yields nothing, retry whole sentence
+  for (const c of clauses) {
+    const ok = parseClauseToPlan(c, host, actions, queries, preQueries, notes)
+    if (!ok) unmatched.push(c)
+  }
+  if (!actions.length && !queries.length && !preQueries.length && clauses.length > 1) {
+    unmatched.length = 0
+    if (!parseClauseToPlan(trimmed, host, actions, queries, preQueries, notes)) {
+      unmatched.push(trimmed)
+    }
+  }
+
+  if (!actions.length && !queries.length && !preQueries.length) {
+    return {
+      envelope: {
+        mode: 'reply',
+        reply: `Phase 1 로컬 규칙 엔진에서 해석하지 못한 요청입니다: "${trimmed}"\nPhase 2에서 OA AI 모델이 연결되면 자유로운 복합 자연어가 모두 해석됩니다. 지금은 \`/help\` 예시 또는 JSON 액션을 입력해 볼 수 있습니다.`,
+      },
+    }
+  }
+
+  const summaryParts: string[] = []
+  if (notes.length) summaryParts.push(notes.join(' '))
+  if (actions.length && !notes.length) {
+    summaryParts.push(`${actions.map(describeActionShort).join(' → ')} 실행`)
+  }
+  if (queries.length) {
+    summaryParts.push(`조회 ${queries.length}건 수행`)
+  }
+
+  return {
+    envelope: {
+      mode: actions.length ? 'execute' : 'query',
+      reply: summaryParts.join(' · '),
+      ...(actions.length ? { actions } : {}),
+      ...(queries.length ? { queries } : {}),
+      ...(unmatched.length ? { warnings: [`해석 생략 구문: ${unmatched.join(' / ')}`] } : {}),
+    },
+    ...(preQueries.length ? { preExecutedQueries: preQueries } : {}),
+  }
+}
+
+export { MAX_QUERY_LIMIT }
