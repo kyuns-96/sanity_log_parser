@@ -688,6 +688,99 @@
   margin-right: 2px;
 }
 
+/* Polygon & L-shape editor controls in Inspector */
+.fp-top-poly-panel {
+  margin-top: 4px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.fp-top-poly-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.fp-top-poly-tip {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+}
+
+/* Canvas right-click CAD context menu for polygon edge/vertex editing */
+.fp-top-context-menu {
+  position: absolute;
+  z-index: 45;
+  min-width: 214px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 12px 30px rgb(15 23 42 / 26%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fp-top-ctx-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
+.fp-top-ctx-header strong {
+  font-family: var(--font-mono);
+  color: var(--foreground);
+}
+.fp-top-ctx-header span {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.fp-top-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+}
+.fp-top-ctx-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 12%, var(--card));
+  color: var(--primary);
+}
+.fp-top-ctx-item.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, #dc2626 12%, var(--card));
+  color: #dc2626;
+}
+:root[data-theme='dark'] .fp-top-ctx-item.is-danger:hover:not(:disabled) {
+  color: #f87171;
+}
+.fp-top-ctx-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.fp-top-ctx-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--border);
+}
+
 .fp-top-pin-add-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 58px 46px 28px;

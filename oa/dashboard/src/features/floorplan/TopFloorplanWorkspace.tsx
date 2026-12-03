@@ -465,6 +465,7 @@ export function TopFloorplanWorkspace({
         onUndo={handleUndo}
         onRedo={handleRedo}
         focusTarget={focusTarget}
+        onNotify={onNotify}
       />
       <TopFloorplanInspector
         plan={plan}
@@ -499,6 +500,7 @@ export function TopFloorplanWorkspace({
         isDirty={isDirty}
         canWrite={canWrite}
         onFocusPoint={(x, y) => setFocusTarget({ x, y, seq: Date.now() })}
+        onNotify={onNotify}
       />
     </div>
   )

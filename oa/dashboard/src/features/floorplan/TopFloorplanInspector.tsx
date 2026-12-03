@@ -10,11 +10,14 @@ import {
   FileSpreadsheet,
   Layers,
   LoaderCircle,
+  Pentagon,
   Plus,
   RefreshCw,
   Save,
+  Scissors,
   Search,
   Sparkles,
+  Square,
   Trash2,
   Wand2,
 } from 'lucide-react'
@@ -45,6 +48,16 @@ import {
   type TopSubblockBundle,
   type TopSubblockEntry,
 } from './topFloorplan'
+import {
+  carveCornerNotchWithMacroClamp,
+  clampNumericSubblockResize,
+  countCornerVertices,
+  getSubblockLocalPolygon,
+  polygonAreaRatio,
+  resetSubblockToRectangle,
+  worldCornerToLocalCorner,
+  type CornerKey,
+} from './topFloorplanPolygon'
 
 export type TopInspectorTab = 'subblocks' | 'buses' | 'summary'
 
@@ -81,6 +94,7 @@ interface TopFloorplanInspectorProps {
   isDirty: boolean
   canWrite: boolean
   onFocusPoint: (x: number, y: number) => void
+  onNotify?: (msg: string) => void
 }
 
 const ORIENTS: Orient[] = ['N', 'S', 'E', 'W', 'FN', 'FS', 'FE', 'FW']
@@ -135,6 +149,7 @@ export function TopFloorplanInspector({
   isDirty,
   canWrite,
   onFocusPoint,
+  onNotify,
 }: TopFloorplanInspectorProps) {
   const [showNewBlankForm, setShowNewBlankForm] = useState(false)
   const [blankDieW, setBlankDieW] = useState('3000')
@@ -218,7 +233,41 @@ export function TopFloorplanInspector({
 
   const handleResizeNumeric = (sb: TopSubblockEntry, nextW: number, nextH: number) => {
     if (sb.kind !== 'subblock' || !Number.isFinite(nextW) || !Number.isFinite(nextH) || nextW < 20 || nextH < 20) return
-    updateSubblock(sb.inst_name, cur => resizeSubblockEntry(cur, nextW, nextH))
+    const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
+    const guarded = clampNumericSubblockResize(sb, nextW, nextH, bundle)
+    if (guarded.clamped && guarded.clampReason) {
+      onNotify?.(guarded.clampReason)
+    }
+    updateSubblock(sb.inst_name, () => guarded.subblock)
+  }
+
+  const handleRestoreOriginalDb = (sb: TopSubblockEntry, bundle: TopSubblockBundle) => {
+    if (!sb.orig_db_width || !sb.orig_db_height) return
+    const origPoly: [number, number][] | null = bundle.die_polygon && bundle.die_polygon.length >= 3
+      ? bundle.die_polygon.map(([px, py]) => [
+          Math.round((px - bundle.die_bbox[0]) * 100) / 100,
+          Math.round((py - bundle.die_bbox[1]) * 100) / 100,
+        ])
+      : null
+    updateSubblock(sb.inst_name, cur => {
+      const resized = resizeSubblockEntry(cur, sb.orig_db_width!, sb.orig_db_height!)
+      return { ...resized, polygon: origPoly }
+    })
+  }
+
+  const handleCarveCorner = (sb: TopSubblockEntry, worldCorner: CornerKey) => {
+    const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
+    const localCorner = worldCornerToLocalCorner(worldCorner, sb.orient)
+    const res = carveCornerNotchWithMacroClamp(sb, localCorner, bundle, 10)
+    if (!res.subblock) {
+      onNotify?.(res.reason || '이 코너를 L자로 깎을 수 없습니다.')
+      return
+    }
+    updateSubblock(sb.inst_name, () => res.subblock!)
+  }
+
+  const handleResetToRect = (sb: TopSubblockEntry) => {
+    updateSubblock(sb.inst_name, cur => resetSubblockToRectangle(cur))
   }
 
   const handleScaleNudge = (sb: TopSubblockEntry, areaFactor: number) => {
@@ -792,11 +841,14 @@ export function TopFloorplanInspector({
                           <span>경계 포트 <strong>{selectedBundle.pins.length}</strong></span>
                           <span>원본 <strong>{Math.round(selectedSb.orig_db_width || 0)}×{Math.round(selectedSb.orig_db_height || 0)}µm</strong></span>
                           {selectedSb.orig_db_width && selectedSb.orig_db_height &&
-                            (Math.abs(selectedSb.width - selectedSb.orig_db_width) > 0.5 || Math.abs(selectedSb.height - selectedSb.orig_db_height) > 0.5) && (
+                            (Math.abs(selectedSb.width - selectedSb.orig_db_width) > 0.5 ||
+                              Math.abs(selectedSb.height - selectedSb.orig_db_height) > 0.5 ||
+                              (selectedMacroLayout?.relocatedCount || 0) > 0 ||
+                              Boolean(selectedSb.polygon && selectedSb.polygon.length !== (selectedBundle.die_polygon?.length || 4))) && (
                             <button
                               type="button"
                               className="fp-top-mini-btn"
-                              onClick={() => handleResizeNumeric(selectedSb, selectedSb.orig_db_width!, selectedSb.orig_db_height!)}
+                              onClick={() => handleRestoreOriginalDb(selectedSb, selectedBundle)}
                             >
                               원본 1:1 복원
                             </button>
@@ -1084,6 +1136,41 @@ export function TopFloorplanInspector({
                         <button type="button" className="fp-top-mini-btn" onClick={() => handleAutoFitUtil(selectedSb, 'width')}>W조절</button>
                         <button type="button" className="fp-top-mini-btn" onClick={() => handleAutoFitUtil(selectedSb, 'height')}>H조절</button>
                       </div>
+                      {(() => {
+                        const localPoly = getSubblockLocalPolygon(selectedSb)
+                        const cornerCnt = countCornerVertices(localPoly)
+                        const isPoly = cornerCnt > 4 || localPoly.length > 4
+                        const areaPct = Math.round(polygonAreaRatio(selectedSb) * 100)
+                        return (
+                          <div className="fp-top-poly-panel" data-testid="top-inspector-poly-panel">
+                            <div className="fp-top-poly-head">
+                              <span className="fp-top-helper-lbl">
+                                <Pentagon size={11} />
+                                {isPoly ? `직교 폴리곤 (${cornerCnt}꼭짓점 · ${areaPct}%)` : '외곽: 직사각형 (4꼭짓점)'}
+                              </span>
+                              {isPoly && (
+                                <button
+                                  type="button"
+                                  className="fp-top-mini-btn"
+                                  onClick={() => handleResetToRect(selectedSb)}
+                                >
+                                  <Square size={11} /><span>직사각형 복원</span>
+                                </button>
+                              )}
+                            </div>
+                            <div className="fp-top-helper-row">
+                              <span className="fp-top-helper-lbl"><Scissors size={11} /> L자 깎기</span>
+                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'nw')}>↖ 좌상</button>
+                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'ne')}>↗ 우상</button>
+                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'sw')}>↙ 좌하</button>
+                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'se')}>↘ 우하</button>
+                            </div>
+                            <div className="fp-top-poly-tip">
+                              캔버스 변 우클릭 = 꼭짓점 추가 · 꼭짓점 우클릭 = 제거 · 변/코너 드래그 = L자 조정
+                            </div>
+                          </div>
+                        )
+                      })()}
                     </div>
                   )}
                 </div>
