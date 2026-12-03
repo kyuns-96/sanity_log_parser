@@ -133,7 +133,7 @@ flowchart LR
 - 노드 표는 깊이 1..D의 **모든 조상 노드**를 포함하고(`parent`로 연결), 셀은 **가장 깊은 노드**에 소속된다.
   - 브라우저에서 상위 노드를 선택하면 자손 노드를 모두 포함해 그린다.
 - 노드 수 상한 `65,534`. 넘으면 새 노드를 만들지 않고 가장 가까운 기존 조상에 소속시킨다.
-- CLI `--cell-hier-depth` (기본 2, 최대 4). **3 이상은 노출되는 계층 이름이 늘어나므로 사용자 확인 후 기본값을 바꾼다** (§12).
+- CLI `--cell-hier-depth` (기본 2, 최대 8). **3 이상은 노출되는 계층 이름이 늘어나므로 사용자 확인 후 기본값을 바꾼다** (§12). 단일 소속(셀당 1레코드)을 유지하며 `depth > hier_depth` 셀은 삭제되지 않고 `hier_depth` 조상 노드로 폴딩되고, 프론트엔드 `CellPackStore`가 모든 조상 레벨의 자손을 자동 합산 표시한다.
 
 ### 5.4 공간 chunk와 좌표 양자화
 - die를 `chunk_grid = [64, 64]`으로 나눈다. `chunk_span_dbu = ceil(die 폭/높이 DBU ÷ 64)`.
@@ -209,7 +209,7 @@ flowchart LR
 ### 6.3 CLI (`vwp/floorplan/cli.py`)
 - 새 옵션
   - `--cell-pack` / `--no-cell-pack` (기본 켜짐)
-  - `--cell-hier-depth N` (기본 2, 최대 4)
+  - `--cell-hier-depth N` (기본 2, 최대 8)
   - `--dry-run-cell-pack DIR`: index와 part를 로컬 파일로만 쓰고 업로드하지 않음 (내용 점검용)
 - 업로드 순서
   1. 기존 `POST /api/area-power/floorplans` (scene + SVG) → `fp_version_id` 수신
