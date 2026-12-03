@@ -47,6 +47,7 @@ import {
   transformLocalToWorld,
   utilSeverityColor,
   type ResolvedTopBusGeometry,
+  type SubblockMacroLayoutResult,
   type TopBusProtocol,
   type TopFloorplanPlan,
   type TopSubblockBundle,
@@ -82,6 +83,7 @@ interface DragState {
 interface TopFloorplanCanvasProps {
   plan: TopFloorplanPlan
   bundlesByFpId: Record<string, TopSubblockBundle>
+  macroLayoutsByInst: Record<string, SubblockMacroLayoutResult>
   resolvedBuses: ResolvedTopBusGeometry[]
   selectedInst: string
   onSelectInst: (inst: string) => void
@@ -158,6 +160,7 @@ function buildBusCurvePath(bus: ResolvedTopBusGeometry, dieH: number): {
 export function TopFloorplanCanvas({
   plan,
   bundlesByFpId,
+  macroLayoutsByInst,
   resolvedBuses,
   selectedInst,
   onSelectInst,
@@ -323,7 +326,7 @@ export function TopFloorplanCanvas({
 
   const startResizeSubblock = (e: ReactPointerEvent, sb: TopSubblockEntry, handle: ResizeHandleKey) => {
     e.stopPropagation()
-    if (sb.locked) return
+    if (sb.locked || sb.kind !== 'subblock') return
     ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
     basePlanBeforeDragRef.current = planRef.current
     dragRef.current = {
@@ -509,6 +512,11 @@ export function TopFloorplanCanvas({
   const hasBusSpotlight = Boolean(selectedBusId || hoveredBusId || (selectedInst && (focusConnectedOnly || canvasMode === 'bus')))
   const liveHudSb = liveHud ? plan.subblocks.find(s => s.inst_name === liveHud.inst) : null
   const liveHudUtil = liveHudSb ? utilByInst.get(liveHudSb.inst_name) : null
+  const liveHudMacroLayout = liveHudSb ? macroLayoutsByInst[liveHudSb.inst_name] : undefined
+  const totalMacroOverflow = useMemo(
+    () => Object.values(macroLayoutsByInst).reduce((s, r) => s + r.overflowCount, 0),
+    [macroLayoutsByInst],
+  )
 
   // Scale-invariant UI sizes in SVG world units
   const invS = 1 / Math.max(effScale, 0.01)
@@ -542,6 +550,12 @@ export function TopFloorplanCanvas({
           <span className="fp-top-kpi-chip is-danger">
             <AlertTriangle size={12} aria-hidden="true" />
             겹침 {collisions.overlaps.length} · Die 이탈 {collisions.outOfBounds.length}
+          </span>
+        )}
+        {totalMacroOverflow > 0 && (
+          <span className="fp-top-kpi-chip is-danger" data-testid="top-kpi-macro-overflow">
+            <AlertTriangle size={12} aria-hidden="true" />
+            매크로 배치 불가 {totalMacroOverflow}건
           </span>
         )}
       </div>
@@ -830,16 +844,18 @@ export function TopFloorplanCanvas({
               const bw = wx1 - wx0
               const bh = wy1 - wy0
               const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
+              const macroLayout = macroLayoutsByInst[sb.inst_name]
+              const hasMacroOverflow = Boolean(macroLayout && macroLayout.overflowCount > 0)
               const [hl, hb, hr, ht] = sb.halo_um || [0, 0, 0, 0]
 
               // Determine fill tint: subtle utilization tint or block accent
-              const baseFill = sb.kind === 'ip'
+              const baseFill = sb.kind === 'ip' || sb.kind === 'macro'
                 ? (isDark ? 'rgba(139, 92, 246, 0.22)' : 'rgba(139, 92, 246, 0.13)')
                 : layers.utilTint && util && util.severity !== 'empty'
                   ? `${utilColor}${isDark ? '2e' : '1d'}`
                   : `${sb.color}${isDark ? '29' : '18'}`
 
-              const strokeCol = isOob || isOverlap
+              const strokeCol = isOob || isOverlap || hasMacroOverflow
                 ? '#dc2626'
                 : isSelected
                   ? '#2563eb'
@@ -847,7 +863,7 @@ export function TopFloorplanCanvas({
                     ? (isDark ? '#60a5fa' : '#1d4ed8')
                     : (isDark ? '#94a3b8' : '#475569')
 
-              // Scale factors for rendering real DB internals inside resized sub-block
+              // Scale factors for boundary ports inside resized sub-block (internal macros stay 1:1 fixed size)
               const origDbW = bundle ? Math.max(1e-6, bundle.die_bbox[2] - bundle.die_bbox[0]) : (sb.orig_db_width || sb.width)
               const origDbH = bundle ? Math.max(1e-6, bundle.die_bbox[3] - bundle.die_bbox[1]) : (sb.orig_db_height || sb.height)
               const dbSx = sb.width / origDbW
@@ -942,39 +958,74 @@ export function TopFloorplanCanvas({
                     <polygon points={pointsAttr(worldPoly, dieH)} fill="url(#fp-top-err-hatch)" pointerEvents="none" />
                   )}
 
-                  {/* Real DB Internal Hard Macros (SRAM / IP / Macro) transformed into TOP space */}
-                  {layers.internalMacros && sb.mode === 'real_db' && bundle && bundle.macros.length > 0 && (
-                    <g pointerEvents="none" opacity={isDark ? 0.78 : 0.72}>
-                      {bundle.macros.slice(0, 320).map((m, mi) => {
-                        const [mow, moh] = orientedSize(m.width, m.height, m.orient)
-                        const lx0 = (m.llx - bundle.die_bbox[0]) * dbSx
-                        const ly0 = (m.lly - bundle.die_bbox[1]) * dbSy
-                        const lx1 = (m.llx + mow - bundle.die_bbox[0]) * dbSx
-                        const ly1 = (m.lly + moh - bundle.die_bbox[1]) * dbSy
-                        const corners: [number, number][] = [
-                          transformLocalToWorld(lx0, ly0, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
-                          transformLocalToWorld(lx1, ly0, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
-                          transformLocalToWorld(lx1, ly1, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
-                          transformLocalToWorld(lx0, ly1, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
-                        ]
-                        const mFill = m.kind === 'sram'
-                          ? (isDark ? 'rgba(59,130,246,0.45)' : 'rgba(37,99,235,0.28)')
-                          : m.kind === 'ip'
-                            ? (isDark ? 'rgba(168,85,247,0.45)' : 'rgba(147,51,234,0.28)')
-                            : (isDark ? 'rgba(20,184,166,0.42)' : 'rgba(13,148,136,0.26)')
-                        const mStroke = m.kind === 'sram' ? '#2563eb' : m.kind === 'ip' ? '#9333ea' : '#0f766e'
-                        return (
-                          <polygon
-                            key={`${sb.id}-im-${mi}`}
-                            points={pointsAttr(corners, dieH)}
-                            fill={mFill}
-                            stroke={mStroke}
-                            strokeWidth={0.75 * invS}
-                          />
-                        )
-                      })}
-                    </g>
-                  )}
+                  {/* Real DB Internal Hard Macros (SRAM / IP / Macro): strictly fixed 1:1 physical size & orientation, auto-repositioned on resize */}
+                  {layers.internalMacros && sb.mode === 'real_db' && macroLayout && macroLayout.macros.length > 0 && (() => {
+                    const orderedMacros = [
+                      ...macroLayout.macros.filter(pm => !pm.overflow),
+                      ...macroLayout.macros.filter(pm => pm.overflow),
+                    ]
+                    return (
+                      <g pointerEvents="none">
+                        {orderedMacros.map((pm, mi) => {
+                          const lx0 = pm.lx
+                          const ly0 = pm.ly
+                          const lx1 = pm.lx + pm.width
+                          const ly1 = pm.ly + pm.height
+                          const corners: [number, number][] = [
+                            transformLocalToWorld(lx0, ly0, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
+                            transformLocalToWorld(lx1, ly0, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
+                            transformLocalToWorld(lx1, ly1, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
+                            transformLocalToWorld(lx0, ly1, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
+                          ]
+                          const pts = pointsAttr(corners, dieH)
+                          if (pm.overflow) {
+                            return (
+                              <g
+                                key={`${sb.id}-im-${pm.macro.inst_name}-${mi}`}
+                                data-internal-macro={pm.macro.inst_name}
+                                data-macro-overflow="1"
+                                data-macro-size={`${pm.width}x${pm.height}`}
+                              >
+                                <polygon
+                                  points={pts}
+                                  fill={isDark ? 'rgba(239,68,68,0.42)' : 'rgba(220,38,38,0.28)'}
+                                  stroke={isDark ? '#f87171' : '#dc2626'}
+                                  strokeWidth={1.6 * invS}
+                                  strokeDasharray={`${4 * invS} ${2.5 * invS}`}
+                                />
+                                <polygon points={pts} fill="url(#fp-top-err-hatch)" />
+                              </g>
+                            )
+                          }
+                          const m = pm.macro
+                          const mFill = m.kind === 'sram'
+                            ? (isDark ? 'rgba(59,130,246,0.45)' : 'rgba(37,99,235,0.28)')
+                            : m.kind === 'ip'
+                              ? (isDark ? 'rgba(168,85,247,0.45)' : 'rgba(147,51,234,0.28)')
+                              : (isDark ? 'rgba(20,184,166,0.42)' : 'rgba(13,148,136,0.26)')
+                          const mStroke = m.kind === 'sram'
+                            ? (isDark ? '#60a5fa' : '#2563eb')
+                            : m.kind === 'ip'
+                              ? (isDark ? '#c084fc' : '#9333ea')
+                              : (isDark ? '#2dd4bf' : '#0f766e')
+                          return (
+                            <polygon
+                              key={`${sb.id}-im-${pm.macro.inst_name}-${mi}`}
+                              data-internal-macro={pm.macro.inst_name}
+                              data-macro-overflow="0"
+                              data-macro-relocated={pm.relocated ? '1' : '0'}
+                              data-macro-size={`${pm.width}x${pm.height}`}
+                              points={pts}
+                              fill={mFill}
+                              stroke={mStroke}
+                              strokeWidth={0.85 * invS}
+                              opacity={isDark ? 0.84 : 0.78}
+                            />
+                          )
+                        })}
+                      </g>
+                    )
+                  })()}
 
                   {/* Boundary Ports (Real DB pins or Black-box custom pins) */}
                   {layers.ports && effectivePins.length > 0 && (
@@ -1004,14 +1055,19 @@ export function TopFloorplanCanvas({
                     const screenW = bw * effScale
                     const screenH = bh * effScale
                     if (screenW < 42 || screenH < 28) return null
-                    const utilText = util
+                    const baseUtilText = util
                       ? util.severity === 'empty'
                         ? '면적 미입력'
                         : util.stdUtilPct !== null && util.stdUtilPct < 999
                           ? `Std ${util.stdUtilPct.toFixed(1)}%${util.totalUtilPct !== null ? ` · Tot ${util.totalUtilPct.toFixed(0)}%` : ''}`
                           : 'Macro 초과!'
                       : ''
-                    const badgeW = Math.min(bw * 0.92, Math.max(92 * invS, (utilText.length * 6.4 + 18) * invS))
+                    const utilText = hasMacroOverflow && macroLayout
+                      ? `매크로 초과 ${macroLayout.overflowCount}/${macroLayout.totalCount}`
+                      : baseUtilText
+                    const badgeFill = hasMacroOverflow ? '#dc2626' : utilColor
+                    const desiredBadgeW = Math.max(92 * invS, (utilText.length * 6.8 + 18) * invS)
+                    const badgeW = hasMacroOverflow ? desiredBadgeW : Math.min(bw * 0.92, desiredBadgeW)
                     const badgeH = 19 * invS
                     return (
                       <g pointerEvents="none">
@@ -1024,7 +1080,13 @@ export function TopFloorplanCanvas({
                             fontWeight={700}
                             fill={sb.mode === 'real_db' ? (isDark ? '#93c5fd' : '#1d4ed8') : (isDark ? '#cbd5e1' : '#475569')}
                           >
-                            {sb.mode === 'real_db' ? `DB · ${sb.bound_block_name || sb.master}` : sb.kind === 'ip' ? 'HARD IP' : 'BLACK-BOX'}
+                            {sb.mode === 'real_db'
+                              ? `DB · ${sb.bound_block_name || sb.master}`
+                              : sb.kind === 'ip'
+                                ? 'HARD IP · 고정'
+                                : sb.kind === 'macro'
+                                  ? 'MACRO · 고정'
+                                  : 'BLACK-BOX'}
                             {sb.locked ? ' 🔒' : ''}
                           </text>
                         )}
@@ -1057,7 +1119,7 @@ export function TopFloorplanCanvas({
                               width={badgeW}
                               height={badgeH}
                               rx={4 * invS}
-                              fill={utilColor}
+                              fill={badgeFill}
                               opacity={0.92}
                             />
                             <text
@@ -1207,21 +1269,24 @@ export function TopFloorplanCanvas({
               )
             })}
 
-            {/* 8-Point Interactive Resize Handles for Selected Unlocked Sub-block */}
+            {/* Selection Frame + 8-Point Interactive Resize Handles (Sub-blocks only; Hard IP / Macro stay fixed-size) */}
             {canvasMode === 'edit' && selectedSb && !selectedSb.locked && (() => {
               const [wx0, wy0, wx1, wy1] = subblockWorldBbox(selectedSb)
+              const canResizeSelected = selectedSb.kind === 'subblock'
               const mx = 0.5 * (wx0 + wx1)
               const my = 0.5 * (wy0 + wy1)
-              const handles: { key: ResizeHandleKey; x: number; y: number; cursor: string }[] = [
-                { key: 'nw', x: wx0, y: wy1, cursor: 'nwse-resize' },
-                { key: 'n', x: mx, y: wy1, cursor: 'ns-resize' },
-                { key: 'ne', x: wx1, y: wy1, cursor: 'nesw-resize' },
-                { key: 'e', x: wx1, y: my, cursor: 'ew-resize' },
-                { key: 'se', x: wx1, y: wy0, cursor: 'nwse-resize' },
-                { key: 's', x: mx, y: wy0, cursor: 'ns-resize' },
-                { key: 'sw', x: wx0, y: wy0, cursor: 'nesw-resize' },
-                { key: 'w', x: wx0, y: my, cursor: 'ew-resize' },
-              ]
+              const handles: { key: ResizeHandleKey; x: number; y: number; cursor: string }[] = canResizeSelected
+                ? [
+                    { key: 'nw', x: wx0, y: wy1, cursor: 'nwse-resize' },
+                    { key: 'n', x: mx, y: wy1, cursor: 'ns-resize' },
+                    { key: 'ne', x: wx1, y: wy1, cursor: 'nesw-resize' },
+                    { key: 'e', x: wx1, y: my, cursor: 'ew-resize' },
+                    { key: 'se', x: wx1, y: wy0, cursor: 'nwse-resize' },
+                    { key: 's', x: mx, y: wy0, cursor: 'ns-resize' },
+                    { key: 'sw', x: wx0, y: wy0, cursor: 'nesw-resize' },
+                    { key: 'w', x: wx0, y: my, cursor: 'ew-resize' },
+                  ]
+                : []
               return (
                 <g>
                   <rect
@@ -1232,6 +1297,7 @@ export function TopFloorplanCanvas({
                     fill="none"
                     stroke="#2563eb"
                     strokeWidth={1.8 * invS}
+                    strokeDasharray={canResizeSelected ? undefined : `${5 * invS} ${3 * invS}`}
                     pointerEvents="none"
                   />
                   {handles.map(h => (
@@ -1256,10 +1322,16 @@ export function TopFloorplanCanvas({
 
             {/* Live Drag / Resize Utilization HUD */}
             {liveHud && liveHudSb && liveHudUtil && (() => {
-              const uStr = liveHudUtil.stdUtilPct !== null && liveHudUtil.stdUtilPct < 999
-                ? `Std ${liveHudUtil.stdUtilPct.toFixed(1)}% · Tot ${liveHudUtil.totalUtilPct?.toFixed(1) ?? '—'}%`
-                : 'Macro 면적 초과!'
-              const txt = `${liveHudSb.width.toFixed(0)} × ${liveHudSb.height.toFixed(0)} µm | ${uStr}`
+              const hasOverflow = Boolean(liveHudMacroLayout && liveHudMacroLayout.overflowCount > 0)
+              const uStr = hasOverflow && liveHudMacroLayout
+                ? `매크로 ${liveHudMacroLayout.overflowCount}/${liveHudMacroLayout.totalCount}개 배치 불가!`
+                : liveHudUtil.stdUtilPct !== null && liveHudUtil.stdUtilPct < 999
+                  ? `Std ${liveHudUtil.stdUtilPct.toFixed(1)}% · Tot ${liveHudUtil.totalUtilPct?.toFixed(1) ?? '—'}%`
+                  : 'Macro 면적 초과!'
+              const macroNote = !hasOverflow && liveHudMacroLayout && !liveHudMacroLayout.isExactDb && liveHudMacroLayout.relocatedCount > 0
+                ? ` · 매크로 ${liveHudMacroLayout.totalCount}개 자동배치`
+                : ''
+              const txt = `${liveHudSb.width.toFixed(0)} × ${liveHudSb.height.toFixed(0)} µm | ${uStr}${macroNote}`
               const w = Math.max(165 * invS, (txt.length * 6.2 + 20) * invS)
               const h = 24 * invS
               const cx = liveHud.x
@@ -1272,7 +1344,7 @@ export function TopFloorplanCanvas({
                     width={w}
                     height={h}
                     rx={5 * invS}
-                    fill={utilSeverityColor(liveHudUtil.severity)}
+                    fill={hasOverflow ? '#dc2626' : utilSeverityColor(liveHudUtil.severity)}
                     stroke="#ffffff"
                     strokeWidth={1.4 * invS}
                   />
@@ -1303,7 +1375,7 @@ export function TopFloorplanCanvas({
           <span className="fp-top-leg-item"><i style={{ background: TOP_BUS_PROTOCOL_COLORS.APB }} /> APB</span>
           <span className="fp-top-leg-item"><i style={{ background: TOP_BUS_PROTOCOL_COLORS.CLK }} /> CLK</span>
           <span className="fp-top-leg-sep">|</span>
-          <span className="fp-top-leg-hint"><Maximize2 size={11} /> 모서리 핸들 드래그 = 리사이즈 · 휠 = 줌</span>
+          <span className="fp-top-leg-hint"><Maximize2 size={11} /> 핸들 드래그 = Sub-block 리사이즈 (매크로 크기·방향 고정) · 휠 = 줌</span>
         </div>
       </div>
     </div>

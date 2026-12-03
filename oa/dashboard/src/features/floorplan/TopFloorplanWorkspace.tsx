@@ -8,7 +8,9 @@ import {
   autoMatchSubblockBuses,
   buildBlankTopPlan,
   buildTopPlanFromScene,
+  layoutInternalMacrosForSubblock,
   resolveAllTopBuses,
+  type SubblockMacroLayoutResult,
   type TopBusProtocol,
   type TopCatalogData,
   type TopFloorplanPlan,
@@ -398,6 +400,33 @@ export function TopFloorplanWorkspace({
     [plan, bundlesByFpId],
   )
 
+  const macroLayoutCacheRef = useRef<Map<string, { key: string; bundle?: TopSubblockBundle; result: SubblockMacroLayoutResult }>>(new Map())
+  const macroLayoutsByInst = useMemo(() => {
+    const out: Record<string, SubblockMacroLayoutResult> = {}
+    if (!plan) return out
+    const cache = macroLayoutCacheRef.current
+    const activeIds = new Set<string>()
+    for (const sb of plan.subblocks) {
+      activeIds.add(sb.inst_name)
+      const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
+      if (!bundle || bundle.macros.length === 0) continue
+      const polyKey = sb.polygon ? sb.polygon.map(p => `${p[0]},${p[1]}`).join(';') : ''
+      const key = `${sb.mode}|${sb.bound_fp_version_id || ''}|${sb.width}|${sb.height}|${sb.core_margin_um || 0}|${polyKey}`
+      const hit = cache.get(sb.inst_name)
+      if (hit && hit.key === key && hit.bundle === bundle) {
+        out[sb.inst_name] = hit.result
+      } else {
+        const result = layoutInternalMacrosForSubblock(sb, bundle)
+        cache.set(sb.inst_name, { key, bundle, result })
+        out[sb.inst_name] = result
+      }
+    }
+    for (const k of cache.keys()) {
+      if (!activeIds.has(k)) cache.delete(k)
+    }
+    return out
+  }, [plan, bundlesByFpId])
+
   if (catalogLoading && !plan) {
     return (
       <section className="fp-loading-state" role="status" aria-live="polite">
@@ -415,6 +444,7 @@ export function TopFloorplanWorkspace({
       <TopFloorplanCanvas
         plan={plan}
         bundlesByFpId={bundlesByFpId}
+        macroLayoutsByInst={macroLayoutsByInst}
         resolvedBuses={resolvedBuses}
         selectedInst={selectedInst}
         onSelectInst={setSelectedInst}
@@ -440,6 +470,7 @@ export function TopFloorplanWorkspace({
         plan={plan}
         catalog={topCatalog}
         bundlesByFpId={bundlesByFpId}
+        macroLayoutsByInst={macroLayoutsByInst}
         loadingBundleFpId={loadingBundleFpId}
         resolvedBuses={resolvedBuses}
         selectedInst={selectedInst}
