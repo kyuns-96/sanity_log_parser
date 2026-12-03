@@ -28,6 +28,7 @@ CELL_KIND_FF = 1
 CELL_KIND_LAT = 2
 CELL_KIND_TO_CODE: dict[str, int] = {"std": CELL_KIND_STD, "ff": CELL_KIND_FF, "lat": CELL_KIND_LAT}
 CELL_KIND_FROM_CODE: tuple[CellKind, ...] = ("std", "ff", "lat")
+DriveClass = Literal["sub1x", "d1_d3", "d4_plus", "other"]
 CellCategory = Literal[
     "std_cell",
     "filler",
@@ -152,6 +153,103 @@ def infer_vt_class_from_master(master: str) -> VtClass | None:
     return None
 
 
+# Standard foundry/EDA master-name Drive Strength patterns (ONLY matched on unique master names, NEVER on inst_name!)
+# Priority 1: delimiter-bounded explicit drive tokens (e.g. `_X0P5_`, `_X1B_`, `_X4M_`, `_D0P7_`, `_D8_`, `_X05`)
+_DRV_DELIM_RE = re.compile(
+    r"(?:^|[_.\-])[DX](0?[Pp]\d+|\d+(?:[Pp]\d+)?)[ABMN]?(?=$|[_.\-])",
+    re.IGNORECASE,
+)
+# Priority 2: compact foundry D-drive tokens (e.g. `INVD0P5BWP...`, `ND2D1BWP...`, `CKND16BWP...`, `SDFQD4_LVT`)
+# Matches trailing `D<val>` before foundry/VT/delimiter boundaries while skipping bare gate names like `ND2`, `AND2`, `NAND4`.
+_DRV_COMPACT_D_RE = re.compile(
+    r"(?<=[A-Za-z0-9])D(0?[Pp]\d+|\d+(?:[Pp]\d+)?)(?=(?:BWP|CPD|CNOD|TSMC|SS?LVT|S?ULVT|ELVT|LVT|RVT|SVT|NVT|U?S?HVT|LL|LP|HD|HS|HP|SC|LN|SF|[_.\-]|$))",
+    re.IGNORECASE,
+)
+_BARE_NAND_AND_GATE_RE = re.compile(r"^(?:(?:A?N)?D|NAND|AND)$", re.IGNORECASE)
+# Priority 3: compact X-drive tokens (e.g. `INVX0P5`, `NAND2X4`, `INVx0p5_ASAP7`, `NAND2xp67_ASAP7`, `MUX4X2_LVT`)
+_DRV_COMPACT_X_RE = re.compile(
+    r"(?<=[A-Za-z0-9])X(0?[Pp]\d+|\d+(?:[Pp]\d+)?)[ABMN]?(?=$|[_.\-]|(?:SS?LVT|S?ULVT|ELVT|LVT|RVT|SVT|NVT|U?S?HVT|ASAP|BWP|CPD|CNOD))",
+    re.IGNORECASE,
+)
+_ARRAY_DIM_PREFIX_RE = re.compile(r"(?:^|[_.\-])\d+$")
+
+
+def _parse_drive_strength_token(raw_val: str) -> float | None:
+    """Convert foundry drive token (`0P5`, `P67`, `05`, `0`, `1P5`, `4`, `16`) to numeric drive multiplier."""
+    s = raw_val.strip().upper()
+    if not s:
+        return None
+    if "P" in s:
+        parts = s.split("P", 1)
+        int_part = parts[0] or "0"
+        frac_part = parts[1]
+        if not int_part.isdigit() or not frac_part.isdigit():
+            return None
+        val = float(f"{int_part}.{frac_part}")
+    elif s.isdigit():
+        if s == "0":
+            # TSMC `D0` denotes sub-1x minimum drive (0.5x)
+            return 0.5
+        if len(s) >= 2 and s[0] == "0":
+            # Compact sub-1x integer encoding: `05` -> 0.5, `07` -> 0.7, `075` -> 0.75
+            val = float(f"0.{s[1:]}")
+        else:
+            val = float(int(s))
+    else:
+        return None
+    if val <= 0.0 or val > 48.0:
+        return None
+    return val
+
+
+def _drive_value_to_class(val: float) -> DriveClass:
+    if val < 1.0:
+        return "sub1x"
+    if val < 4.0:
+        return "d1_d3"
+    return "d4_plus"
+
+
+def infer_drive_class_from_master(master: str) -> DriveClass | None:
+    """Infer std-cell drive strength bucket (`sub1x` (<1x) / `d1_d3` (1x..3x) / `d4_plus` (>=4x)) from a unique master name.
+
+    Matches Area/Power CSV drive groups (`drv_sub1x`, `drv_d1_d3`, `drv_d4_plus`).
+    Overridable per-master via `FloorplanCellClassifier.classify_cell_master(..., drive_class=...)`.
+    """
+    if not master:
+        return None
+    for m in _DRV_DELIM_RE.finditer(master):
+        val = _parse_drive_strength_token(m.group(1))
+        if val is not None:
+            return _drive_value_to_class(val)
+
+    # Scan compact `D<val>` matches from right to left so e.g. `ND2D1BWP` picks `D1`, not `ND2`.
+    d_matches = list(_DRV_COMPACT_D_RE.finditer(master))
+    for m in reversed(d_matches):
+        prefix = master[: m.start() + 1]
+        # Reject bare `ND2`/`AND2`/`NAND4` gate-input digits when not followed by a real drive token
+        prefix_tok = re.split(r"[_.\-]", prefix)[-1]
+        if _BARE_NAND_AND_GATE_RE.match(prefix_tok):
+            continue
+        val = _parse_drive_strength_token(m.group(1))
+        if val is not None:
+            return _drive_value_to_class(val)
+
+    # Scan compact `X<val>` matches from right to left so e.g. `MUX4X2_LVT` picks `X2`, not `MUX4`.
+    x_matches = list(_DRV_COMPACT_X_RE.finditer(master))
+    for m in reversed(x_matches):
+        prefix = master[: m.start()]
+        prefix_tok = re.split(r"[_.\-]", prefix)[-1].upper()
+        # Reject `MUX2`/`MUX4`/`MX2`/`MX4` mux width digits and memory array dimensions (`256x64`)
+        if prefix_tok in ("MU", "M") or _ARRAY_DIM_PREFIX_RE.search(prefix):
+            continue
+        val = _parse_drive_strength_token(m.group(1))
+        if val is not None:
+            return _drive_value_to_class(val)
+
+    return None
+
+
 def sanitize_macro_attributes(raw: dict[str, Any] | None) -> dict[str, str | int | float | bool]:
     """Keep only bounded scalar review attributes (max 24 keys, max 200 chars) safe for FloorplanScene JSON."""
     if not raw or not isinstance(raw, dict):
@@ -200,6 +298,9 @@ class CellClassification:
     - `cell_kind`     -> optional 3-way functional classification (`"std"`, `"ff"`, `"lat"`) stored as a 2-bit
                          tag in `DAFPCELL` v2 and `DAFPNAME` v1 (never stores master names, Vth, or drive).
                          When `None`, parser falls back to `infer_cell_kind_from_master(master, lef_info)`.
+    - `drive_class`   -> optional drive strength bucket (`"sub1x"` (<1x), `"d1_d3"` (1x..3x), `"d4_plus"` (>=4x), `"other"`)
+                         used ONLY for coarse anonymized 2D Drive Strength heatmap grids (`scene.drive_density_grids`);
+                         never stored per-cell. When `None`, parser falls back to `infer_drive_class_from_master(master)`.
     """
 
     include: bool
@@ -208,6 +309,7 @@ class CellClassification:
     height_um: float | None = None
     vt_class: VtClass | None = None
     cell_kind: CellKind | None = None
+    drive_class: DriveClass | None = None
 
 
 class FloorplanMacroClassifier(ABC):
@@ -398,8 +500,17 @@ class DefaultCellClassifier(FloorplanCellClassifier):
 
         vt = infer_vt_class_from_master(master)
         ckind = infer_cell_kind_from_master(master, lef_info)
+        drv = infer_drive_class_from_master(master)
         if lef_info:
             w = float(lef_info.get("width") or 0.0) or None
             h = float(lef_info.get("height") or 0.0) or None
-            return CellClassification(include=True, category="std_cell", width_um=w, height_um=h, vt_class=vt, cell_kind=ckind)
-        return CellClassification(include=True, category="std_cell", vt_class=vt, cell_kind=ckind)
+            return CellClassification(
+                include=True,
+                category="std_cell",
+                width_um=w,
+                height_um=h,
+                vt_class=vt,
+                cell_kind=ckind,
+                drive_class=drv,
+            )
+        return CellClassification(include=True, category="std_cell", vt_class=vt, cell_kind=ckind, drive_class=drv)

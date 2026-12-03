@@ -110,14 +110,20 @@ import {
   DENSITY_DELTA_GRADIENT_CSS,
   DENSITY_DELTA_TICKS,
   DENSITY_MAP_META,
+  DRIVE_FOCUS_META,
+  DRIVE_FOCUS_ORDER,
   formatVtPct,
+  hasDriveHeatmapData,
   hasVtHeatmapData,
+  isDriveDensityMapMode,
   isVtDensityMapMode,
   normalizeDensityMapMode,
   sampleDensityAtUm,
   sampleDensityDeltaAtUm,
+  sampleDriveAtUm,
   sampleVtAtUm,
   type DensityMapMode,
+  type DriveFocusBucket,
   type VtFilterMode,
 } from './densityMap'
 import {
@@ -347,10 +353,11 @@ const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
 const KIND_ORDER: MacroKind[] = ['sram', 'ip', 'macro', 'subblock']
 const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', ip: 'Hard IP', macro: 'Macro', subblock: 'Sub-block' }
 
-const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'vt_ratio', 'routing_density']
+const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'vt_ratio', 'drive_strength', 'routing_density']
 const HUD_HEATMAP_MODES: readonly { mode: DensityMapMode; label: string }[] = [
   { mode: 'cell_fc', label: 'Cell Density' },
-  { mode: 'vt_ratio', label: 'Vth (LVT·RVT·HVT)' },
+  { mode: 'vt_ratio', label: 'Vth (LVT)' },
+  { mode: 'drive_strength', label: 'Drive (D4+)' },
 ]
 
 const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
@@ -1159,10 +1166,14 @@ export function FloorplanCanvas({
   const [vtTargetSaving, setVtTargetSaving] = useState(false)
   const [vtTargetSavedFlash, setVtTargetSavedFlash] = useState(false)
   const vtTargetFlashTimerRef = useRef<number | null>(null)
+  const [driveFocusBucket, setDriveFocusBucket] = useState<DriveFocusBucket>('all')
+  const [driveMinPct, setDriveMinPct] = useState<number>(0)
   const [routingLayerId, setRoutingLayerId] = useState<number>(0)
   const [routingMinPct, setRoutingMinPct] = useState<number>(0)
   useEffect(() => {
     setVtFilterMode('all')
+    setDriveFocusBucket('all')
+    setDriveMinPct(0)
   }, [scene])
   useEffect(() => {
     setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
@@ -1228,6 +1239,7 @@ export function FloorplanCanvas({
   })
   const densityMap: DensityMapMode = captureViewState ? normalizeDensityMapMode(captureViewState.densityMap) : densityMapState
   const hasVtData = useMemo(() => hasVtHeatmapData(scene, metrics), [scene, metrics])
+  const hasDriveData = useMemo(() => hasDriveHeatmapData(scene, metrics), [scene, metrics])
   const selectDensityMap = (next: DensityMapMode) => {
     const mode = normalizeDensityMapMode(next)
     if (mode !== 'off' && densityDeltaOn) onDensityDeltaChange?.(false)
@@ -1734,8 +1746,18 @@ export function FloorplanCanvas({
   const densityMapResult = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
     if (isCts || densityDeltaResult || densityMap === 'off' || densityMap === 'routing_density') return null
-    return computeDensityMap(densityMap, scene, cellPackStore, allCellNodeIds, metrics, vtFilterMode, effectiveTargetLvtPct)
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics, vtFilterMode, effectiveTargetLvtPct])
+    return computeDensityMap(
+      densityMap,
+      scene,
+      cellPackStore,
+      allCellNodeIds,
+      metrics,
+      vtFilterMode,
+      effectiveTargetLvtPct,
+      driveFocusBucket,
+      driveMinPct,
+    )
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics, vtFilterMode, effectiveTargetLvtPct, driveFocusBucket, driveMinPct])
   const vtLegendSpec = useMemo(
     () => (densityMapResult?.vtBreakdown ? buildVtLegendSpec(densityMapResult.vtBreakdown.targetLvtPct) : null),
     [densityMapResult?.vtBreakdown?.targetLvtPct],
@@ -3604,14 +3626,17 @@ export function FloorplanCanvas({
           ctx.fillText(`최대 ${lay.peak_pct}% · 평균 ${lay.mean_pct}% · P95 ${lay.p95_pct}%`, cx + 4, cy)
         } else if (densityMapResult) {
           const meta = DENSITY_MAP_META[densityMapResult.mode]
+          const drv = densityMapResult.driveBreakdown
+          const drvMeta = drv ? DRIVE_FOCUS_META[drv.focusBucket] : null
           const srcTag = densityMapResult.source === 'csv_hierarchy' ? ' · CSV 계층' : ''
-          const basisTag = densityMapResult.vtBreakdown ? ' · Std-cell 기준' : ''
-          const labelText = `${meta.shortLabel} (${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)}µm${basisTag}${srcTag}):`
+          const basisTag = (densityMapResult.vtBreakdown || drv) ? ' · Std-cell 기준' : ''
+          const titleShort = drvMeta ? drvMeta.shortLabel : meta.shortLabel
+          const labelText = `${titleShort} (${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)}µm${basisTag}${srcTag}):`
           ctx.fillStyle = footerInk
           ctx.fillText(labelText, cx, cy)
           cx += ctx.measureText(labelText).width + 10
           const grad = ctx.createLinearGradient(cx, 0, cx + 140, 0)
-          for (const [stop, r, gCol, b] of meta.stops) {
+          for (const [stop, r, gCol, b] of (drvMeta ? drvMeta.stops : meta.stops)) {
             grad.addColorStop(stop, `rgb(${r},${gCol},${b})`)
           }
           ctx.fillStyle = grad
@@ -3621,7 +3646,9 @@ export function FloorplanCanvas({
           const vt = densityMapResult.vtBreakdown
           const summaryText = vt
             ? `목표 ${formatVtPct(vt.targetLvtPct)}% · 초과 ${vt.overBins} · 근접 ${vt.nearBins} · LVT 최대 ${densityMapResult.peakPct}% · 평균 L${vt.meanLvtPct}%/R${vt.meanRvtPct}%/H${vt.meanHvtPct}%`
-            : `최대 ${densityMapResult.peakPct}% · 평균 ${densityMapResult.meanPct}%`
+            : drv && drvMeta
+              ? `${drvMeta.peakLabel} ${densityMapResult.peakPct}% · 평균 Sub1x ${drv.meanSub1xPct}% / D1~3 ${drv.meanD1d3Pct}% / D4+ ${drv.meanD4PlusPct}%`
+              : `최대 ${densityMapResult.peakPct}% · 평균 ${densityMapResult.meanPct}%`
           ctx.fillText(summaryText, cx + 4, cy)
         }
         ctx.restore()
@@ -3645,7 +3672,7 @@ export function FloorplanCanvas({
       const modeDesc = moduleLayers.length > 0
         ? `셀 뷰 · Instance ${moduleLayers.length}개 색칠 (${Math.round(view.zoom * 100)}%)`
         : densityMapResult
-          ? `${DENSITY_MAP_META[densityMapResult.mode].shortLabel} (${Math.round(view.zoom * 100)}%)`
+          ? `${densityMapResult.driveBreakdown ? DRIVE_FOCUS_META[densityMapResult.driveBreakdown.focusBucket].shortLabel : DENSITY_MAP_META[densityMapResult.mode].shortLabel} (${Math.round(view.zoom * 100)}%)`
           : `${colorBy === 'bist' ? 'BIST' : '기본 배치'} (${Math.round(view.zoom * 100)}%)`
       return {
         id: `cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -4800,6 +4827,9 @@ export function FloorplanCanvas({
         } else {
           densityReadoutRef.current.textContent = '—'
         }
+      } else if (densityMapResult?.driveBreakdown) {
+        const drv = sampleDriveAtUm(densityMapResult, scene.die_bbox, ux, uy)
+        densityReadoutRef.current.textContent = drv !== null ? `Sub1x ${drv.sub1x}% · D1~3 ${drv.d1d3}% · D4+ ${drv.d4Plus}%` : '—'
       } else if (densityMapResult) {
         const d = sampleDensityAtUm(densityMapResult, scene.die_bbox, ux, uy)
         densityReadoutRef.current.textContent = d !== null ? `${d}%` : '—'
@@ -5931,17 +5961,24 @@ export function FloorplanCanvas({
                 {DENSITY_MODE_ORDER.map(mode => {
                   const meta = DENSITY_MAP_META[mode]
                   const vtMissing = isVtDensityMapMode(mode) && !hasVtData
+                  const driveMissing = isDriveDensityMapMode(mode) && !hasDriveData
                   const routingMissing = mode === 'routing_density' && !routingPackStore
-                  const disabled = vtMissing || routingMissing
+                  const disabled = vtMissing || driveMissing || routingMissing
                   const label = mode === 'routing_density' && routingPackStore
                     ? `Routing Density (${routingPackStore.index.grid_cols}×${routingPackStore.index.grid_rows})`
-                    : `${meta.label}${vtMissing ? ' (없음)' : ''}`
+                    : `${meta.label}${(vtMissing || driveMissing) ? ' (없음)' : ''}`
                   return (
                     <DropdownMenu.RadioItem
                       key={mode}
                       value={mode}
                       disabled={disabled}
-                      title={vtMissing ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다' : undefined}
+                      title={
+                        vtMissing
+                          ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다'
+                          : driveMissing
+                            ? 'DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다'
+                            : undefined
+                      }
                       className="fp-layer-option"
                       onSelect={e => e.preventDefault()}
                     >
@@ -5984,14 +6021,16 @@ export function FloorplanCanvas({
 
         {viewerPresetSlot}
 
-        {(densityMap === 'cell_fc' || densityMap === 'vt_ratio') && !ctsActive && (
+        {(densityMap === 'cell_fc' || densityMap === 'vt_ratio' || densityMap === 'drive_strength') && !ctsActive && (
           <div className="fp-density-chip" title={`${DENSITY_MAP_META[densityMap].label} 활성 중 — 클릭하여 끄기`}>
             <DensitySwatch mode={densityMap} />
             <span>
               {densityMapResult?.vtBreakdown
                 ? `Vth · 목표 ${formatVtPct(densityMapResult.vtBreakdown.targetLvtPct)}%`
-                : DENSITY_MAP_META[densityMap].shortLabel}
-              {isVtDensityMapMode(densityMap) && !densityMapResult && !densityDeltaOn ? ' (데이터 없음)' : ''}
+                : densityMap === 'drive_strength'
+                  ? DRIVE_FOCUS_META[driveFocusBucket].shortLabel
+                  : DENSITY_MAP_META[densityMap].shortLabel}
+              {(isVtDensityMapMode(densityMap) || isDriveDensityMapMode(densityMap)) && !densityMapResult && !densityDeltaOn ? ' (데이터 없음)' : ''}
             </span>
             <button type="button" className="fp-preset-x" aria-label="Heatmap 끄기" onClick={() => selectDensityMap('off')}>
               <X size={12} aria-hidden="true" />
@@ -8941,14 +8980,23 @@ export function FloorplanCanvas({
           </div>
         )}
 
-        {densityMapResult && (
+        {densityMapResult && (() => {
+          const drv = densityMapResult.driveBreakdown
+          const drvMeta = drv ? DRIVE_FOCUS_META[drv.focusBucket] : null
+          const activeGradientCss = drvMeta ? drvMeta.gradientCss : DENSITY_MAP_META[densityMapResult.mode].gradientCss
+          const activeTicks = drvMeta ? drvMeta.ticks : DENSITY_MAP_META[densityMapResult.mode].ticks
+          const activeTitle = drvMeta ? drvMeta.shortLabel : DENSITY_MAP_META[densityMapResult.mode].shortLabel
+          const activeHotspotCut = drv && drvMeta
+            ? (drv.minPct > 0 ? drv.minPct : drvMeta.defaultHotspotPct)
+            : 0
+          return (
           <div
-            className={`fp-density-hud${densityMapResult.vtBreakdown ? ' is-vt' : ''}`}
+            className={`fp-density-hud${densityMapResult.vtBreakdown ? ' is-vt' : ''}${drv ? ' is-drive' : ''}`}
             aria-label="Std-Cell Heatmap 범례"
           >
             <div className="fp-density-hud-head">
-              <strong>{DENSITY_MAP_META[densityMapResult.mode].shortLabel}</strong>
-              {densityMapResult.vtBreakdown && (
+              <strong>{activeTitle}</strong>
+              {(densityMapResult.vtBreakdown || drv) && (
                 <span
                   className="fp-density-basis-tag"
                   title="Macro · SRAM · Filler를 제외한 Std-cell 전용 면적 기준 비율"
@@ -8959,7 +9007,11 @@ export function FloorplanCanvas({
               {densityMapResult.source === 'csv_hierarchy' && (
                 <span
                   className="fp-density-src-tag"
-                  title="DEF VT 그리드가 없어 Area CSV 계층 Vth 비율(Std-cell 면적 기준)을 셀 위치에 투영해 표시합니다"
+                  title={
+                    drv
+                      ? 'DEF Drive 그리드가 없어 Area CSV 계층 Drive Strength 비율(Std-cell 면적 기준)을 셀 위치에 투영해 표시합니다'
+                      : 'DEF VT 그리드가 없어 Area CSV 계층 Vth 비율(Std-cell 면적 기준)을 셀 위치에 투영해 표시합니다'
+                  }
                 >
                   CSV 계층
                 </span>
@@ -8971,8 +9023,11 @@ export function FloorplanCanvas({
             </div>
             <div className="fp-density-switch" role="group" aria-label="Std-Cell Heatmap 빠른 전환">
               {HUD_HEATMAP_MODES.map(item => {
-                const disabled = isVtDensityMapMode(item.mode) && !hasVtData
+                const disabled = (isVtDensityMapMode(item.mode) && !hasVtData) || (isDriveDensityMapMode(item.mode) && !hasDriveData)
                 const isActive = densityMap === item.mode
+                const disabledTitle = isDriveDensityMapMode(item.mode)
+                  ? 'DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다'
+                  : 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다'
                 return (
                   <button
                     key={item.mode}
@@ -8980,7 +9035,7 @@ export function FloorplanCanvas({
                     className={`fp-density-sw-btn${isActive ? ' is-active' : ''}`}
                     aria-pressed={isActive}
                     disabled={disabled}
-                    title={disabled ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다' : DENSITY_MAP_META[item.mode].label}
+                    title={disabled ? disabledTitle : DENSITY_MAP_META[item.mode].label}
                     onClick={() => selectDensityMap(item.mode)}
                   >
                     {item.label}
@@ -9114,11 +9169,63 @@ export function FloorplanCanvas({
                 </>
               )
             })()}
+            {drv && drvMeta && (
+              <>
+                <div className="fp-routing-filter-row">
+                  <span title="통합(Sub-1x·D1~D3 배경 + D4+ 강조) 또는 특정 Drive 구간 단독 집중 보기">구간 보기</span>
+                  <div className="fp-routing-filter-btns" role="group" aria-label="Drive Strength 구간 보기">
+                    {DRIVE_FOCUS_ORDER.map(bucket => {
+                      const bMeta = DRIVE_FOCUS_META[bucket]
+                      const isActive = driveFocusBucket === bucket
+                      return (
+                        <button
+                          key={bucket}
+                          type="button"
+                          className={`fp-routing-filter-btn${isActive ? ' is-active' : ''}`}
+                          aria-pressed={isActive}
+                          title={
+                            bucket === 'all'
+                              ? 'Sub-1x·D1~D3 배경 + D4+ 고구동 핫스팟 강조'
+                              : bucket === 'sub1x'
+                                ? 'Sub-1x (<D1) 저구동 셀 비율 집중 보기'
+                                : bucket === 'd1_d3'
+                                  ? 'D1~D3 표준 구동 셀 비율 집중 보기'
+                                  : 'D4+ (≥D4) 고구동 셀 비율 단독 핫스팟 보기'
+                          }
+                          onClick={() => {
+                            setDriveFocusBucket(bucket)
+                            setDriveMinPct(0)
+                          }}
+                        >
+                          {bMeta.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+                <div className="fp-routing-filter-row">
+                  <span title="임계치 이상인 Std-cell 영역만 강조 표시">{drvMeta.filterLabel}</span>
+                  <div className="fp-routing-filter-btns" role="group" aria-label="Drive Strength 강조 임계치">
+                    {drvMeta.thresholds.map(th => (
+                      <button
+                        key={th}
+                        type="button"
+                        className={`fp-routing-filter-btn${driveMinPct === th ? ' is-active' : ''}`}
+                        aria-pressed={driveMinPct === th}
+                        onClick={() => setDriveMinPct(th)}
+                      >
+                        {th === 0 ? '전체' : `≥${th}%`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
             <div className="fp-density-ramp">
               <div className="fp-density-grad-wrap">
                 <div
                   className="fp-density-grad"
-                  style={{ background: vtLegendSpec ? vtLegendSpec.gradientCss : DENSITY_MAP_META[densityMapResult.mode].gradientCss }}
+                  style={{ background: vtLegendSpec ? vtLegendSpec.gradientCss : activeGradientCss }}
                 />
                 {vtLegendSpec && (
                   <span
@@ -9134,7 +9241,7 @@ export function FloorplanCanvas({
                   ? vtLegendSpec.ticks.map(t => (
                       <span key={t.label} className={t.isTarget ? 'is-target' : undefined}>{t.label}</span>
                     ))
-                  : DENSITY_MAP_META[densityMapResult.mode].ticks.map(t => <span key={t}>{t}</span>)}
+                  : activeTicks.map(t => <span key={t}>{t}</span>)}
               </div>
             </div>
             {densityMapResult.vtBreakdown ? (() => {
@@ -9160,7 +9267,34 @@ export function FloorplanCanvas({
                   </span>
                 </div>
               )
-            })() : (
+            })() : drv && drvMeta ? (
+              <>
+                <div className="fp-density-kpis">
+                  <span>
+                    {drvMeta.peakLabel}{' '}
+                    <b className={(drv.focusBucket === 'all' || drv.focusBucket === 'd4_plus') && densityMapResult.peakPct >= 25 ? 'is-hot' : ''}>
+                      {densityMapResult.peakPct}%
+                    </b>
+                  </span>
+                  <span>
+                    {drvMeta.hotspotPrefix} ≥{activeHotspotCut}%{' '}
+                    <b className={densityMapResult.hotspotBins > 0 ? 'is-hot' : ''}>{densityMapResult.hotspotBins}</b>
+                  </span>
+                </div>
+                <div className="fp-density-kpis-sub" title="Std-cell 면적 가중 평균 (Sub-1x <D1 / D1~D3 / D4+ ≥D4)">
+                  <span>평균</span>
+                  <span className={drv.focusBucket === 'sub1x' ? 'is-focus' : ''}>
+                    <i style={{ background: '#10b981' }} />Sub-1x <b>{drv.meanSub1xPct}%</b>
+                  </span>
+                  <span className={drv.focusBucket === 'd1_d3' ? 'is-focus' : ''}>
+                    <i style={{ background: '#2563eb' }} />D1~D3 <b>{drv.meanD1d3Pct}%</b>
+                  </span>
+                  <span className={drv.focusBucket === 'all' || drv.focusBucket === 'd4_plus' ? 'is-focus' : ''}>
+                    <i style={{ background: '#f97316' }} />D4+ <b>{drv.meanD4PlusPct}%</b>
+                  </span>
+                </div>
+              </>
+            ) : (
               <div className="fp-density-kpis">
                 <span>최대 <b>{densityMapResult.peakPct}%</b></span>
                 <span>평균 <b>{densityMapResult.meanPct}%</b></span>
@@ -9168,7 +9302,8 @@ export function FloorplanCanvas({
               </div>
             )}
           </div>
-        )}
+          )
+        })()}
 
         {densityDeltaResult && (
           <div className="fp-density-hud fp-density-delta-hud" aria-label="Density Δ Map 범례">
@@ -9408,7 +9543,12 @@ export function FloorplanCanvas({
             <span className="fp-readout-density">배선({routingHeatmapResult.layer.name}) <b ref={densityReadoutRef}>—</b></span>
           ) : densityMapResult ? (
             <span className="fp-readout-density">
-              {densityMapResult.vtBreakdown ? 'Vth(Std-cell)' : DENSITY_MAP_META[densityMapResult.mode].readoutLabel} <b ref={densityReadoutRef}>—</b>
+              {densityMapResult.vtBreakdown
+                ? 'Vth(Std-cell)'
+                : densityMapResult.driveBreakdown
+                  ? 'Drive(Std-cell)'
+                  : DENSITY_MAP_META[densityMapResult.mode].readoutLabel}{' '}
+              <b ref={densityReadoutRef}>—</b>
             </span>
           ) : null}
           <span>Die <b>{formatUm(dw)} × {formatUm(dh)}</b> µm</span>
