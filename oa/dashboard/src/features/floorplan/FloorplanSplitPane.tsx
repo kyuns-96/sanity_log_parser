@@ -55,6 +55,7 @@ import {
   type SplitAxis,
   type SplitDividerRect,
 } from './splitLayout'
+import type { PaneCommandAccessor } from './floorplanCommandEngine'
 
 const EMPTY_OVERRIDES = new Map<string, MacroOverride>()
 const EMPTY_DATAPATHS: never[] = []
@@ -80,6 +81,7 @@ export interface SecondaryPaneController {
   getSource: () => PaneDbSource
   getSummary: () => SecondaryPaneSummary
   getCanvasHandle: () => CanvasHandle | null
+  getCommandAccessor: () => PaneCommandAccessor
 }
 
 export interface SplitPaneInspectorBinding {
@@ -951,6 +953,20 @@ export function SecondarySplitPane({
     paneNumber,
     contextText,
     scene: detail?.scene || null,
+    metrics: detail?.metrics || null,
+    cellPackStore,
+    ctsPackStore,
+    routingPackStore,
+    activeDensityMap,
+    colorBy,
+    moduleLayers,
+    selectedInst,
+    selectedModule,
+    ctsView,
+    inspectorTab,
+    ctsPanelTab,
+    handleCtsViewChange,
+    handleInspectorTabChange,
   })
   stateRef.current = {
     projectId,
@@ -959,6 +975,20 @@ export function SecondarySplitPane({
     paneNumber,
     contextText,
     scene: detail?.scene || null,
+    metrics: detail?.metrics || null,
+    cellPackStore,
+    ctsPackStore,
+    routingPackStore,
+    activeDensityMap,
+    colorBy,
+    moduleLayers,
+    selectedInst,
+    selectedModule,
+    ctsView,
+    inspectorTab,
+    ctsPanelTab,
+    handleCtsViewChange,
+    handleInspectorTabChange,
   }
 
   useEffect(() => {
@@ -980,6 +1010,38 @@ export function SecondarySplitPane({
         }
       },
       getCanvasHandle: () => canvasHandleRef.current,
+      getCommandAccessor: () => {
+        const s = stateRef.current
+        return {
+          paneId,
+          paneNumber: s.paneNumber,
+          isPrimary: false,
+          contextText: s.contextText,
+          scene: s.scene,
+          metrics: s.metrics,
+          cellPackStore: s.cellPackStore,
+          ctsPackStore: s.ctsPackStore,
+          routingPackStore: s.routingPackStore,
+          canvasHandle: canvasHandleRef.current,
+          activeDensityMap: s.activeDensityMap,
+          colorBy: s.colorBy,
+          moduleLayers: s.moduleLayers,
+          selectedInst: s.selectedInst,
+          selectedModule: s.selectedModule,
+          ctsView: s.ctsView,
+          inspectorTab: s.inspectorTab,
+          ctsPanelTab: s.ctsPanelTab,
+          setDensityMap: next => setActiveDensityMap(next),
+          setColorBy: next => setColorBy(next),
+          setModuleLayers: next => setModuleLayers(next),
+          setSelectedInst: next => setSelectedInst(next),
+          setSelectedModule: next => setSelectedModule(next),
+          setCtsView: next => stateRef.current.handleCtsViewChange(next),
+          setInspectorTab: next => stateRef.current.handleInspectorTabChange(next),
+          setCtsPanelTab: next => setCtsPanelTab(next),
+          switchFpId: nextFpId => setSelectedFpId(nextFpId),
+        }
+      },
     })
     return () => onRegisterController(paneId, null)
   }, [paneId, onRegisterController])

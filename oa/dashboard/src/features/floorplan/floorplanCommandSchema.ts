@@ -1,0 +1,1491 @@
+/**
+ * Floorplan Natural-Language / AI Command DSL Schema & Strict Validator (Phase 1).
+ *
+ * Defines the canonical JSON contract between:
+ *  - Phase 1 local interpreter / direct JSON command runner
+ *  - Phase 2 OA OpenAI-compatible LLM planner (`OAAdvisor.infer_json`)
+ *  - Browser-side deterministic Floorplan Command Engine (`floorplanCommandEngine.ts`)
+ *
+ * Every action is classified into a 3-tier execution risk policy:
+ *  - Tier 0: View / navigation / query / layout — executes immediately with 1-click Undo.
+ *  - Tier 1: Reversible draft edits (CMU bounds, Sandbox macro placement, review drafts) — undoable.
+ *  - Tier 2: Persistent DB writes / external side effects — NEVER auto-executed; requires explicit user confirmation.
+ */
+
+import type { CanvasLayerKey, CanvasTool } from './FloorplanCanvas'
+import type { ColorBy, Orient } from './floorplanApi'
+import type { DensityMapMode } from './densityMap'
+import type { CtsColorMode, CtsRouteColorMode } from './ctsPack'
+import type { InspectorTab } from './FloorplanInspector'
+import type { CtsPanelTab } from './CtsAnalyzerDock'
+import type { BoundSourceTool, UserBoundType } from './boundCommands'
+import type { SplitAxis } from './splitLayout'
+import type { ViewerPresetApplyMode } from './viewerPresets'
+
+export const FLOORPLAN_COMMAND_SCHEMA_VERSION = 'design_atlas.fp_ai_command.v1' as const
+
+export type ActionRiskTier = 0 | 1 | 2
+
+/** Optional pane selector: `'focused'` (default), `'primary'`, `'all'`, pane ID `'pane-2'`, or 1-based pane number `2`. */
+export type PaneTarget = 'focused' | 'primary' | 'all' | string | number
+
+export type SandboxAlignEdge = 'left' | 'right' | 'hcenter' | 'top' | 'bottom' | 'vcenter'
+export type SandboxMacroFilter = 'all' | 'sram' | 'non_sram' | 'bist' | 'master'
+export type RulerEndpointSpec = { x: number; y: number } | { macro: string }
+
+/* -------------------------------------------------------------------------- */
+/* Canonical Floorplan Action Union (Scope A + B)                             */
+/* -------------------------------------------------------------------------- */
+
+export type FloorplanAction =
+  // ── A1. Camera & Viewport (Tier 0) ──
+  | { type: 'camera.fit'; pane?: PaneTarget }
+  | { type: 'camera.pan_zoom'; zoom?: number; panX?: number; panY?: number; pane?: PaneTarget }
+  | { type: 'camera.focus_point'; x: number; y: number; minZoom?: number; pane?: PaneTarget }
+  | { type: 'camera.focus_bbox'; bbox: [number, number, number, number]; paddingRatio?: number; pane?: PaneTarget }
+  | { type: 'camera.focus_macro'; query: string; select?: boolean; pane?: PaneTarget }
+  | { type: 'camera.focus_module'; query: string; highlight?: boolean; pane?: PaneTarget }
+  | { type: 'viewport.set_fullscreen'; enabled: boolean }
+
+  // ── A2. Layers, Styling & Heatmaps (Tier 0) ──
+  | { type: 'view.set_layers'; layers: Partial<Record<CanvasLayerKey, boolean>>; pane?: PaneTarget }
+  | { type: 'view.set_color_by'; colorBy: ColorBy; bistGroup?: string; pane?: PaneTarget }
+  | {
+      type: 'view.set_cell_style'
+      opacity?: number
+      blur?: number
+      labelMode?: 'auto' | 'number' | 'focus' | 'off'
+      pane?: PaneTarget
+    }
+  | { type: 'view.set_ahb_highlight'; enabled: boolean }
+  | {
+      type: 'heatmap.set'
+      mode: DensityMapMode
+      vtMinLvtPct?: number
+      routingLayer?: string | number
+      routingMinPct?: number
+      pane?: PaneTarget
+    }
+  | { type: 'heatmap.set_delta'; enabled: boolean; compareStep?: string; compareFpId?: string }
+
+  // ── A3. Hierarchy / Module Coloring & Data Chain Groups (Tier 0) ──
+  | {
+      type: 'modules.highlight'
+      patterns: string[]
+      color?: string
+      clearPrevious?: boolean
+      focusFirst?: boolean
+      pane?: PaneTarget
+    }
+  | { type: 'modules.color_all'; enabled?: boolean; pane?: PaneTarget }
+  | { type: 'modules.clear'; pane?: PaneTarget }
+  | {
+      type: 'modules.create_group'
+      groupName: string
+      patterns: string[]
+      color?: string
+      clearPrevious?: boolean
+      pane?: PaneTarget
+    }
+
+  // ── A4. CTS Analysis (Tier 0) ──
+  | {
+      type: 'cts.set_state'
+      enabled?: boolean
+      clock?: string | null
+      includeDerivedClocks?: boolean
+      colorBy?: CtsColorMode
+      routeColorBy?: CtsRouteColorMode
+      showSinks?: boolean
+      showMacroSinks?: boolean
+      showBounds?: boolean
+      showClockCells?: boolean
+      showTrunkRoutes?: boolean
+      showLeafRoutes?: boolean
+      highlightNdrShield?: boolean
+      selectedDepth?: number | null
+      latencyRangePs?: [number, number] | null
+      skewRangePs?: [number, number] | null
+      boundName?: string | null
+      pane?: PaneTarget
+    }
+  | {
+      type: 'cts.focus_sink'
+      mode: 'worst_latency' | 'worst_skew' | 'oob' | 'index'
+      sinkIdx?: number
+      clock?: string
+      minZoom?: number
+      pane?: PaneTarget
+    }
+  | { type: 'cts.open_tab'; tab: CtsPanelTab; pane?: PaneTarget }
+
+  // ── A5. Tabs, Split Panes, Scope, UI, Presets, Tools (Tier 0) ──
+  | { type: 'tabs.create'; title?: string }
+  | { type: 'tabs.select'; tabId?: string; index?: number; title?: string }
+  | { type: 'tabs.rename'; title: string; tabId?: string }
+  | { type: 'tabs.close'; tabId?: string }
+  | { type: 'split.split'; axis: SplitAxis; sourcePane?: PaneTarget; targetStep?: string }
+  | { type: 'split.focus'; pane: string | number }
+  | { type: 'split.close'; pane?: PaneTarget }
+  | { type: 'split.unsplit_all' }
+  | { type: 'split.swap' }
+  | { type: 'split.set_camera_sync'; enabled: boolean }
+  | { type: 'scope.switch_step'; step?: string; fpId?: string; pane?: PaneTarget }
+  | { type: 'scope.set_compare'; step?: string | null; fpId?: string | null }
+  | { type: 'ui.set_inspector_tab'; tab: InspectorTab; pane?: PaneTarget }
+  | { type: 'ui.set_floating_panel'; panel: 'mod' | 'cts' | 'pt' | 'nav'; open: boolean; pane?: PaneTarget }
+  | { type: 'preset.apply'; name: string; mode?: ViewerPresetApplyMode; preserveCamera?: boolean }
+  | { type: 'ruler.measure'; from: RulerEndpointSpec; to: RulerEndpointSpec; manhattan?: boolean; pane?: PaneTarget }
+  | { type: 'ruler.clear'; pane?: PaneTarget }
+  | {
+      type: 'pt.control'
+      action: 'fit_all' | 'select' | 'toggle_waypoints' | 'color_hierarchies' | 'open_panel' | 'close_panel'
+      pathId?: string
+      showWaypoints?: boolean
+      pane?: PaneTarget
+    }
+  | { type: 'tool.set'; tool: CanvasTool }
+  | { type: 'capture.snapshot'; caption?: string; pane?: PaneTarget }
+
+  // ── B1. CMU Bounds (Tier 1 — Undoable Draft) ──
+  | { type: 'bound.add_from_tcl'; tcl: string; tool?: 'auto' | BoundSourceTool }
+  | {
+      type: 'bound.add_box'
+      name?: string
+      bbox: [number, number, number, number]
+      boundType?: UserBoundType
+      memberPatterns?: string[]
+      sourceTool?: BoundSourceTool
+    }
+  | { type: 'bound.focus'; nameOrId: string }
+  | { type: 'bound.toggle_violations'; enabled: boolean }
+  | { type: 'bound.highlight_targets'; nameOrId: string }
+  | { type: 'bound.remove'; nameOrId: string }
+
+  // ── B2. Sandbox Macro Placement (Tier 1 — Undoable Draft) ──
+  | {
+      type: 'sandbox.select_macros'
+      filter?: SandboxMacroFilter
+      patterns?: string[]
+      bistGroup?: string
+      master?: string
+    }
+  | { type: 'sandbox.move'; targets?: string[]; dx?: number; dy?: number; llx?: number; lly?: number }
+  | { type: 'sandbox.align'; edge: SandboxAlignEdge; targets?: string[] }
+  | { type: 'sandbox.stack'; axis: 'x' | 'y'; gapUm?: number; targets?: string[] }
+  | { type: 'sandbox.orient'; op: 'flip_x' | 'flip_y' | 'rotate_90' | 'set'; orient?: Orient; targets?: string[] }
+  | { type: 'sandbox.toggle_lock'; locked?: boolean; targets?: string[] }
+  | { type: 'sandbox.reset'; targets?: string[] }
+
+  // ── B3. Review & Checklist Assistance (Tier 0 / Tier 1 Draft / Tier 2 Persist) ──
+  | { type: 'review.select_step'; stepIndex?: number; itemId?: string; summary?: boolean }
+  | { type: 'review.add_pin'; x: number; y: number; title: string; comment?: string; severity?: 'PASS' | 'WARN' | 'ACTION' }
+  | {
+      type: 'review.set_verdict'
+      itemId?: string
+      stepIndex?: number
+      verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION' | 'N/A'
+      comment?: string
+    }
+  | { type: 'review.set_summary'; overallVerdict?: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'; summaryNote?: string }
+  | { type: 'review.save' }
+  | { type: 'proposal.save'; title: string; note?: string }
+  | { type: 'confluence.open' }
+
+/* -------------------------------------------------------------------------- */
+/* Canonical Local Read-Only Query Union                                      */
+/* -------------------------------------------------------------------------- */
+
+export type FloorplanQuery =
+  | { type: 'query.context' }
+  | {
+      type: 'query.macros'
+      pattern?: string
+      master?: string
+      kind?: string
+      bistGroup?: string
+      sortBy?: 'area' | 'name'
+      limit?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'query.modules'
+      pattern?: string
+      parentPath?: string
+      maxDepth?: number
+      sortBy?: 'area' | 'cell_count' | 'name'
+      limit?: number
+      pane?: PaneTarget
+    }
+  | { type: 'query.cts_clocks'; pattern?: string; limit?: number; pane?: PaneTarget }
+  | {
+      type: 'query.cts_sinks'
+      clock?: string
+      status?: 'all' | 'oob' | 'skew_outlier' | 'slew_viol' | 'macro' | 'ff'
+      sortBy?: 'arrival' | 'skew_abs' | 'depth' | 'slew'
+      limit?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'query.hotspots'
+      mode: 'cell_fc' | 'vt_ratio' | 'routing_density' | 'density_delta'
+      routingLayer?: string | number
+      thresholdPct?: number
+      topN?: number
+      pane?: PaneTarget
+    }
+  | { type: 'query.bounds_oob'; limit?: number }
+  | { type: 'query.metrics'; pattern?: string; limit?: number; pane?: PaneTarget }
+  | { type: 'query.steps' }
+  | { type: 'query.sandbox_drc' }
+
+export interface FloorplanAiPlanEnvelope {
+  mode: 'execute' | 'query' | 'reply'
+  reply: string
+  actions?: FloorplanAction[]
+  queries?: FloorplanQuery[]
+  warnings?: string[]
+}
+
+/* -------------------------------------------------------------------------- */
+/* Risk Classification & Allowlist Tables                                     */
+/* -------------------------------------------------------------------------- */
+
+const TIER_2_TYPES = new Set<FloorplanAction['type']>(['review.save', 'proposal.save'])
+
+const TIER_1_TYPES = new Set<FloorplanAction['type']>([
+  'bound.add_from_tcl',
+  'bound.add_box',
+  'bound.remove',
+  'sandbox.move',
+  'sandbox.align',
+  'sandbox.stack',
+  'sandbox.orient',
+  'sandbox.toggle_lock',
+  'sandbox.reset',
+  'review.add_pin',
+  'review.set_verdict',
+  'review.set_summary',
+])
+
+export function classifyActionRisk(action: FloorplanAction): ActionRiskTier {
+  if (TIER_2_TYPES.has(action.type)) return 2
+  if (TIER_1_TYPES.has(action.type)) return 1
+  return 0
+}
+
+export const ALL_ACTION_TYPES: readonly FloorplanAction['type'][] = [
+  'camera.fit',
+  'camera.pan_zoom',
+  'camera.focus_point',
+  'camera.focus_bbox',
+  'camera.focus_macro',
+  'camera.focus_module',
+  'viewport.set_fullscreen',
+  'view.set_layers',
+  'view.set_color_by',
+  'view.set_cell_style',
+  'view.set_ahb_highlight',
+  'heatmap.set',
+  'heatmap.set_delta',
+  'modules.highlight',
+  'modules.color_all',
+  'modules.clear',
+  'modules.create_group',
+  'cts.set_state',
+  'cts.focus_sink',
+  'cts.open_tab',
+  'tabs.create',
+  'tabs.select',
+  'tabs.rename',
+  'tabs.close',
+  'split.split',
+  'split.focus',
+  'split.close',
+  'split.unsplit_all',
+  'split.swap',
+  'split.set_camera_sync',
+  'scope.switch_step',
+  'scope.set_compare',
+  'ui.set_inspector_tab',
+  'ui.set_floating_panel',
+  'preset.apply',
+  'ruler.measure',
+  'ruler.clear',
+  'pt.control',
+  'tool.set',
+  'capture.snapshot',
+  'bound.add_from_tcl',
+  'bound.add_box',
+  'bound.focus',
+  'bound.toggle_violations',
+  'bound.highlight_targets',
+  'bound.remove',
+  'sandbox.select_macros',
+  'sandbox.move',
+  'sandbox.align',
+  'sandbox.stack',
+  'sandbox.orient',
+  'sandbox.toggle_lock',
+  'sandbox.reset',
+  'review.select_step',
+  'review.add_pin',
+  'review.set_verdict',
+  'review.set_summary',
+  'review.save',
+  'proposal.save',
+  'confluence.open',
+] as const
+
+export const ALL_QUERY_TYPES: readonly FloorplanQuery['type'][] = [
+  'query.context',
+  'query.macros',
+  'query.modules',
+  'query.cts_clocks',
+  'query.cts_sinks',
+  'query.hotspots',
+  'query.bounds_oob',
+  'query.metrics',
+  'query.steps',
+  'query.sandbox_drc',
+] as const
+
+const VALID_LAYERS = new Set<CanvasLayerKey>([
+  'cellOutline',
+  'density',
+  'halo',
+  'bounds',
+  'notches',
+  'labels',
+  'pins',
+  'pinLabels',
+  'datapaths',
+  'reviewPins',
+  'diffOverlay',
+])
+const VALID_COLOR_BY = new Set<ColorBy>(['kind', 'bist'])
+const VALID_DENSITY_MODES = new Set<DensityMapMode>(['off', 'cell_fc', 'vt_ratio', 'routing_density'])
+const VALID_LABEL_MODES = new Set(['auto', 'number', 'focus', 'off'])
+const VALID_CTS_COLOR_MODES = new Set<CtsColorMode>(['depth', 'latency', 'skew', 'slew', 'clock', 'bound'])
+const VALID_CTS_ROUTE_MODES = new Set<CtsRouteColorMode>(['metal', 'depth', 'clock', 'trunk_leaf'])
+const VALID_CTS_PANEL_TABS = new Set<CtsPanelTab>(['overview', 'sinks', 'tree'])
+const VALID_INSPECTOR_TABS = new Set<InspectorTab>(['layout', 'cts', 'metrics', 'review'])
+const VALID_TOOLS = new Set<CanvasTool>(['inspect', 'ruler', 'pin', 'sandbox'])
+const VALID_FLOATING_PANELS = new Set(['mod', 'cts', 'pt', 'nav'])
+const VALID_PRESET_MODES = new Set<ViewerPresetApplyMode>(['current', 'new-tab', 'replace-windows', 'append-tabs'])
+const VALID_PT_ACTIONS = new Set(['fit_all', 'select', 'toggle_waypoints', 'color_hierarchies', 'open_panel', 'close_panel'])
+const VALID_BOUND_TYPES = new Set<UserBoundType>(['fence', 'guide', 'soft', 'exclusive', 'movebound', 'region'])
+const VALID_BOUND_TOOLS = new Set<BoundSourceTool>(['fusion_compiler', 'innovus'])
+const VALID_ALIGN_EDGES = new Set<SandboxAlignEdge>(['left', 'right', 'hcenter', 'top', 'bottom', 'vcenter'])
+const VALID_SANDBOX_FILTERS = new Set<SandboxMacroFilter>(['all', 'sram', 'non_sram', 'bist', 'master'])
+const VALID_ORIENTS = new Set<Orient>(['N', 'S', 'E', 'W', 'FN', 'FS', 'FE', 'FW'])
+const VALID_SEVERITIES = new Set(['PASS', 'WARN', 'ACTION'])
+const VALID_VERDICTS = new Set(['PENDING', 'PASS', 'WARN', 'ACTION', 'N/A'])
+const VALID_OVERALL_VERDICTS = new Set(['PENDING', 'PASS', 'WARN', 'ACTION'])
+const VALID_HOTSPOT_MODES = new Set(['cell_fc', 'vt_ratio', 'routing_density', 'density_delta'])
+
+export const MAX_ACTIONS_PER_PLAN = 24
+export const MAX_QUERIES_PER_PLAN = 8
+export const MAX_QUERY_LIMIT = 30
+
+/* -------------------------------------------------------------------------- */
+/* Runtime Validation Helpers                                                 */
+/* -------------------------------------------------------------------------- */
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+}
+
+function asFiniteNumber(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined
+}
+
+function asNonEmptyString(v: unknown, maxLen = 400): string | undefined {
+  if (typeof v !== 'string') return undefined
+  const s = v.trim()
+  return s.length > 0 ? s.slice(0, maxLen) : undefined
+}
+
+function asOptionalString(v: unknown, maxLen = 2000): string | undefined {
+  if (typeof v !== 'string') return undefined
+  return v.slice(0, maxLen)
+}
+
+function asBoolean(v: unknown): boolean | undefined {
+  return typeof v === 'boolean' ? v : undefined
+}
+
+function asPaneTarget(v: unknown): PaneTarget | undefined {
+  if (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 4) return v
+  if (typeof v === 'string' && v.trim()) return v.trim().slice(0, 32)
+  return undefined
+}
+
+function asBbox(v: unknown): [number, number, number, number] | undefined {
+  if (!Array.isArray(v) || v.length !== 4) return undefined
+  const nums = v.map(n => asFiniteNumber(n))
+  if (nums.some(n => n === undefined)) return undefined
+  const [x0, y0, x1, y1] = nums as [number, number, number, number]
+  return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]
+}
+
+function asRangePair(v: unknown): [number, number] | null | undefined {
+  if (v === null) return null
+  if (!Array.isArray(v) || v.length !== 2) return undefined
+  const a = asFiniteNumber(v[0])
+  const b = asFiniteNumber(v[1])
+  if (a === undefined || b === undefined) return undefined
+  return [Math.min(a, b), Math.max(a, b)]
+}
+
+function asStringArray(v: unknown, maxItems = 40, maxLen = 240): string[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  const out: string[] = []
+  for (const item of v.slice(0, maxItems)) {
+    const s = asNonEmptyString(item, maxLen)
+    if (s) out.push(s)
+  }
+  return out
+}
+
+function asRulerEndpoint(v: unknown): RulerEndpointSpec | undefined {
+  if (!isRecord(v)) return undefined
+  const macro = asNonEmptyString(v.macro, 240)
+  if (macro) return { macro }
+  const x = asFiniteNumber(v.x)
+  const y = asFiniteNumber(v.y)
+  if (x !== undefined && y !== undefined) return { x, y }
+  return undefined
+}
+
+export interface ValidationOutcome<T> {
+  ok: boolean
+  value?: T
+  errors: string[]
+}
+
+export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction> {
+  if (!isRecord(raw)) return { ok: false, errors: ['Action must be an object.'] }
+  const type = typeof raw.type === 'string' ? raw.type.trim() : ''
+  const pane = asPaneTarget(raw.pane)
+
+  switch (type) {
+    case 'camera.fit':
+      return { ok: true, value: { type, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
+
+    case 'camera.pan_zoom': {
+      const zoom = asFiniteNumber(raw.zoom)
+      const panX = asFiniteNumber(raw.panX)
+      const panY = asFiniteNumber(raw.panY)
+      if (zoom === undefined && panX === undefined && panY === undefined) {
+        return { ok: false, errors: ['camera.pan_zoom requires at least one of zoom, panX, panY.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(zoom !== undefined ? { zoom: Math.max(0.5, Math.min(64, zoom)) } : {}),
+          ...(panX !== undefined ? { panX } : {}),
+          ...(panY !== undefined ? { panY } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'camera.focus_point': {
+      const x = asFiniteNumber(raw.x)
+      const y = asFiniteNumber(raw.y)
+      if (x === undefined || y === undefined) {
+        return { ok: false, errors: ['camera.focus_point requires finite x and y coordinates.'] }
+      }
+      const minZoom = asFiniteNumber(raw.minZoom)
+      return {
+        ok: true,
+        value: {
+          type,
+          x,
+          y,
+          ...(minZoom !== undefined ? { minZoom: Math.max(0.5, Math.min(64, minZoom)) } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'camera.focus_bbox': {
+      const bbox = asBbox(raw.bbox)
+      if (!bbox) return { ok: false, errors: ['camera.focus_bbox requires bbox: [x0, y0, x1, y1].'] }
+      const paddingRatio = asFiniteNumber(raw.paddingRatio)
+      return {
+        ok: true,
+        value: {
+          type,
+          bbox,
+          ...(paddingRatio !== undefined ? { paddingRatio: Math.max(0, Math.min(1, paddingRatio)) } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'camera.focus_macro': {
+      const query = asNonEmptyString(raw.query, 240)
+      if (!query) return { ok: false, errors: ['camera.focus_macro requires non-empty query.'] }
+      const select = asBoolean(raw.select)
+      return {
+        ok: true,
+        value: { type, query, ...(select !== undefined ? { select } : {}), ...(pane !== undefined ? { pane } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'camera.focus_module': {
+      const query = asNonEmptyString(raw.query, 240)
+      if (!query) return { ok: false, errors: ['camera.focus_module requires non-empty query.'] }
+      const highlight = asBoolean(raw.highlight)
+      return {
+        ok: true,
+        value: { type, query, ...(highlight !== undefined ? { highlight } : {}), ...(pane !== undefined ? { pane } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'viewport.set_fullscreen': {
+      const enabled = asBoolean(raw.enabled)
+      if (enabled === undefined) return { ok: false, errors: ['viewport.set_fullscreen requires boolean enabled.'] }
+      return { ok: true, value: { type, enabled }, errors: [] }
+    }
+
+    case 'view.set_layers': {
+      if (!isRecord(raw.layers)) return { ok: false, errors: ['view.set_layers requires a layers object.'] }
+      const layers: Partial<Record<CanvasLayerKey, boolean>> = {}
+      for (const [k, v] of Object.entries(raw.layers)) {
+        if (VALID_LAYERS.has(k as CanvasLayerKey) && typeof v === 'boolean') {
+          layers[k as CanvasLayerKey] = v
+        }
+      }
+      if (!Object.keys(layers).length) {
+        return { ok: false, errors: ['view.set_layers contained no valid CanvasLayerKey boolean entries.'] }
+      }
+      return { ok: true, value: { type, layers, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
+    }
+
+    case 'view.set_color_by': {
+      if (typeof raw.colorBy !== 'string' || !VALID_COLOR_BY.has(raw.colorBy as ColorBy)) {
+        return { ok: false, errors: ["view.set_color_by requires colorBy: 'kind' | 'bist'."] }
+      }
+      const bistGroup = asOptionalString(raw.bistGroup, 160)?.trim()
+      return {
+        ok: true,
+        value: {
+          type,
+          colorBy: raw.colorBy as ColorBy,
+          ...(bistGroup !== undefined ? { bistGroup } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'view.set_cell_style': {
+      const opacity = asFiniteNumber(raw.opacity)
+      const blur = asFiniteNumber(raw.blur)
+      const labelMode = typeof raw.labelMode === 'string' && VALID_LABEL_MODES.has(raw.labelMode)
+        ? (raw.labelMode as 'auto' | 'number' | 'focus' | 'off')
+        : undefined
+      if (opacity === undefined && blur === undefined && labelMode === undefined) {
+        return { ok: false, errors: ['view.set_cell_style requires opacity, blur, or labelMode.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(opacity !== undefined ? { opacity: Math.max(0.2, Math.min(1.0, opacity)) } : {}),
+          ...(blur !== undefined ? { blur: Math.max(0.0, Math.min(2.0, blur)) } : {}),
+          ...(labelMode !== undefined ? { labelMode } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'view.set_ahb_highlight': {
+      const enabled = asBoolean(raw.enabled)
+      if (enabled === undefined) return { ok: false, errors: ['view.set_ahb_highlight requires boolean enabled.'] }
+      return { ok: true, value: { type, enabled }, errors: [] }
+    }
+
+    case 'heatmap.set': {
+      if (typeof raw.mode !== 'string' || !VALID_DENSITY_MODES.has(raw.mode as DensityMapMode)) {
+        return { ok: false, errors: ["heatmap.set requires mode: 'off' | 'cell_fc' | 'vt_ratio' | 'routing_density'."] }
+      }
+      const vtMinLvtPct = asFiniteNumber(raw.vtMinLvtPct)
+      const routingMinPct = asFiniteNumber(raw.routingMinPct)
+      const routingLayer = typeof raw.routingLayer === 'number' && Number.isInteger(raw.routingLayer)
+        ? raw.routingLayer
+        : asNonEmptyString(raw.routingLayer, 48)
+      return {
+        ok: true,
+        value: {
+          type,
+          mode: raw.mode as DensityMapMode,
+          ...(vtMinLvtPct !== undefined ? { vtMinLvtPct: Math.max(0, Math.min(100, Math.round(vtMinLvtPct))) } : {}),
+          ...(routingLayer !== undefined ? { routingLayer } : {}),
+          ...(routingMinPct !== undefined ? { routingMinPct: Math.max(0, Math.min(150, Math.round(routingMinPct))) } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'heatmap.set_delta': {
+      const enabled = asBoolean(raw.enabled)
+      if (enabled === undefined) return { ok: false, errors: ['heatmap.set_delta requires boolean enabled.'] }
+      const compareStep = asNonEmptyString(raw.compareStep, 64)
+      const compareFpId = asNonEmptyString(raw.compareFpId, 120)
+      return {
+        ok: true,
+        value: {
+          type,
+          enabled,
+          ...(compareStep ? { compareStep } : {}),
+          ...(compareFpId ? { compareFpId } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'modules.highlight': {
+      const patterns = asStringArray(raw.patterns, 30, 240)
+      if (!patterns?.length) return { ok: false, errors: ['modules.highlight requires non-empty patterns array.'] }
+      const color = asNonEmptyString(raw.color, 32)
+      const clearPrevious = asBoolean(raw.clearPrevious)
+      const focusFirst = asBoolean(raw.focusFirst)
+      return {
+        ok: true,
+        value: {
+          type,
+          patterns,
+          ...(color ? { color } : {}),
+          ...(clearPrevious !== undefined ? { clearPrevious } : {}),
+          ...(focusFirst !== undefined ? { focusFirst } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'modules.color_all': {
+      const enabled = asBoolean(raw.enabled)
+      return {
+        ok: true,
+        value: { type, ...(enabled !== undefined ? { enabled } : {}), ...(pane !== undefined ? { pane } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'modules.clear':
+      return { ok: true, value: { type, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
+
+    case 'modules.create_group': {
+      const groupName = asNonEmptyString(raw.groupName, 80)
+      const patterns = asStringArray(raw.patterns, 30, 240)
+      if (!groupName || !patterns?.length) {
+        return { ok: false, errors: ['modules.create_group requires groupName and non-empty patterns.'] }
+      }
+      const color = asNonEmptyString(raw.color, 32)
+      const clearPrevious = asBoolean(raw.clearPrevious)
+      return {
+        ok: true,
+        value: {
+          type,
+          groupName,
+          patterns,
+          ...(color ? { color } : {}),
+          ...(clearPrevious !== undefined ? { clearPrevious } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'cts.set_state': {
+      const out: Extract<FloorplanAction, { type: 'cts.set_state' }> = { type }
+      if (pane !== undefined) out.pane = pane
+      const enabled = asBoolean(raw.enabled)
+      if (enabled !== undefined) out.enabled = enabled
+      if (raw.clock === null) out.clock = null
+      else {
+        const clk = asNonEmptyString(raw.clock, 160)
+        if (clk) out.clock = clk
+      }
+      const inc = asBoolean(raw.includeDerivedClocks)
+      if (inc !== undefined) out.includeDerivedClocks = inc
+      if (typeof raw.colorBy === 'string' && VALID_CTS_COLOR_MODES.has(raw.colorBy as CtsColorMode)) {
+        out.colorBy = raw.colorBy as CtsColorMode
+      }
+      if (typeof raw.routeColorBy === 'string' && VALID_CTS_ROUTE_MODES.has(raw.routeColorBy as CtsRouteColorMode)) {
+        out.routeColorBy = raw.routeColorBy as CtsRouteColorMode
+      }
+      for (const flag of [
+        'showSinks',
+        'showMacroSinks',
+        'showBounds',
+        'showClockCells',
+        'showTrunkRoutes',
+        'showLeafRoutes',
+        'highlightNdrShield',
+      ] as const) {
+        const b = asBoolean(raw[flag])
+        if (b !== undefined) out[flag] = b
+      }
+      if (raw.selectedDepth === null) out.selectedDepth = null
+      else {
+        const depth = asFiniteNumber(raw.selectedDepth)
+        if (depth !== undefined) out.selectedDepth = Math.max(0, Math.min(64, Math.trunc(depth)))
+      }
+      const latRange = asRangePair(raw.latencyRangePs)
+      if (latRange !== undefined) out.latencyRangePs = latRange
+      const skewRange = asRangePair(raw.skewRangePs)
+      if (skewRange !== undefined) out.skewRangePs = skewRange
+      if (raw.boundName === null) out.boundName = null
+      else {
+        const bn = asNonEmptyString(raw.boundName, 160)
+        if (bn) out.boundName = bn
+      }
+      return { ok: true, value: out, errors: [] }
+    }
+
+    case 'cts.focus_sink': {
+      const mode = raw.mode
+      if (mode !== 'worst_latency' && mode !== 'worst_skew' && mode !== 'oob' && mode !== 'index') {
+        return { ok: false, errors: ["cts.focus_sink requires mode: 'worst_latency' | 'worst_skew' | 'oob' | 'index'."] }
+      }
+      const sinkIdx = asFiniteNumber(raw.sinkIdx)
+      if (mode === 'index' && sinkIdx === undefined) {
+        return { ok: false, errors: ['cts.focus_sink with mode="index" requires numeric sinkIdx.'] }
+      }
+      const clock = asNonEmptyString(raw.clock, 160)
+      const minZoom = asFiniteNumber(raw.minZoom)
+      return {
+        ok: true,
+        value: {
+          type,
+          mode,
+          ...(sinkIdx !== undefined ? { sinkIdx: Math.max(0, Math.trunc(sinkIdx)) } : {}),
+          ...(clock ? { clock } : {}),
+          ...(minZoom !== undefined ? { minZoom: Math.max(0.5, Math.min(64, minZoom)) } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'cts.open_tab': {
+      if (typeof raw.tab !== 'string' || !VALID_CTS_PANEL_TABS.has(raw.tab as CtsPanelTab)) {
+        return { ok: false, errors: ["cts.open_tab requires tab: 'overview' | 'sinks' | 'tree'."] }
+      }
+      return { ok: true, value: { type, tab: raw.tab as CtsPanelTab, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
+    }
+
+    case 'tabs.create': {
+      const title = asNonEmptyString(raw.title, 60)
+      return { ok: true, value: { type, ...(title ? { title } : {}) }, errors: [] }
+    }
+
+    case 'tabs.select': {
+      const tabId = asNonEmptyString(raw.tabId, 120)
+      const index = asFiniteNumber(raw.index)
+      const title = asNonEmptyString(raw.title, 80)
+      if (!tabId && index === undefined && !title) {
+        return { ok: false, errors: ['tabs.select requires tabId, index, or title.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(tabId ? { tabId } : {}),
+          ...(index !== undefined ? { index: Math.max(0, Math.trunc(index)) } : {}),
+          ...(title ? { title } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'tabs.rename': {
+      const title = asNonEmptyString(raw.title, 60)
+      if (!title) return { ok: false, errors: ['tabs.rename requires non-empty title.'] }
+      const tabId = asNonEmptyString(raw.tabId, 120)
+      return { ok: true, value: { type, title, ...(tabId ? { tabId } : {}) }, errors: [] }
+    }
+
+    case 'tabs.close': {
+      const tabId = asNonEmptyString(raw.tabId, 120)
+      return { ok: true, value: { type, ...(tabId ? { tabId } : {}) }, errors: [] }
+    }
+
+    case 'split.split': {
+      const axis = raw.axis
+      if (axis !== 'row' && axis !== 'col') return { ok: false, errors: ["split.split requires axis: 'row' | 'col'."] }
+      const sourcePane = asPaneTarget(raw.sourcePane)
+      const targetStep = asNonEmptyString(raw.targetStep, 48)
+      return {
+        ok: true,
+        value: {
+          type,
+          axis,
+          ...(sourcePane !== undefined ? { sourcePane } : {}),
+          ...(targetStep ? { targetStep } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'split.focus': {
+      const target = asPaneTarget(raw.pane)
+      if (target === undefined || target === 'all' || target === 'focused') {
+        return { ok: false, errors: ['split.focus requires pane number (1..4) or paneId.'] }
+      }
+      return { ok: true, value: { type, pane: target }, errors: [] }
+    }
+
+    case 'split.close':
+      return { ok: true, value: { type, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
+
+    case 'split.unsplit_all':
+    case 'split.swap':
+      return { ok: true, value: { type }, errors: [] }
+
+    case 'split.set_camera_sync': {
+      const enabled = asBoolean(raw.enabled)
+      if (enabled === undefined) return { ok: false, errors: ['split.set_camera_sync requires boolean enabled.'] }
+      return { ok: true, value: { type, enabled }, errors: [] }
+    }
+
+    case 'scope.switch_step': {
+      const step = asNonEmptyString(raw.step, 48)
+      const fpId = asNonEmptyString(raw.fpId, 120)
+      if (!step && !fpId) return { ok: false, errors: ['scope.switch_step requires step or fpId.'] }
+      return {
+        ok: true,
+        value: { type, ...(step ? { step } : {}), ...(fpId ? { fpId } : {}), ...(pane !== undefined ? { pane } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'scope.set_compare': {
+      const step = raw.step === null ? null : asNonEmptyString(raw.step, 48)
+      const fpId = raw.fpId === null ? null : asNonEmptyString(raw.fpId, 120)
+      return {
+        ok: true,
+        value: { type, ...(step !== undefined ? { step } : {}), ...(fpId !== undefined ? { fpId } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'ui.set_inspector_tab': {
+      if (typeof raw.tab !== 'string' || !VALID_INSPECTOR_TABS.has(raw.tab as InspectorTab)) {
+        return { ok: false, errors: ["ui.set_inspector_tab requires tab: 'layout' | 'cts' | 'metrics' | 'review'."] }
+      }
+      return { ok: true, value: { type, tab: raw.tab as InspectorTab, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
+    }
+
+    case 'ui.set_floating_panel': {
+      const open = asBoolean(raw.open)
+      if (typeof raw.panel !== 'string' || !VALID_FLOATING_PANELS.has(raw.panel) || open === undefined) {
+        return { ok: false, errors: ["ui.set_floating_panel requires panel ('mod'|'cts'|'pt'|'nav') and boolean open."] }
+      }
+      return {
+        ok: true,
+        value: { type, panel: raw.panel as 'mod' | 'cts' | 'pt' | 'nav', open, ...(pane !== undefined ? { pane } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'preset.apply': {
+      const name = asNonEmptyString(raw.name, 120)
+      if (!name) return { ok: false, errors: ['preset.apply requires non-empty name.'] }
+      const mode = typeof raw.mode === 'string' && VALID_PRESET_MODES.has(raw.mode as ViewerPresetApplyMode)
+        ? (raw.mode as ViewerPresetApplyMode)
+        : undefined
+      const preserveCamera = asBoolean(raw.preserveCamera)
+      return {
+        ok: true,
+        value: { type, name, ...(mode ? { mode } : {}), ...(preserveCamera !== undefined ? { preserveCamera } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'ruler.measure': {
+      const from = asRulerEndpoint(raw.from)
+      const to = asRulerEndpoint(raw.to)
+      if (!from || !to) return { ok: false, errors: ['ruler.measure requires valid from and to endpoints.'] }
+      const manhattan = asBoolean(raw.manhattan)
+      return {
+        ok: true,
+        value: {
+          type,
+          from,
+          to,
+          ...(manhattan !== undefined ? { manhattan } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'ruler.clear':
+      return { ok: true, value: { type, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
+
+    case 'pt.control': {
+      if (typeof raw.action !== 'string' || !VALID_PT_ACTIONS.has(raw.action)) {
+        return { ok: false, errors: ['pt.control requires a valid action.'] }
+      }
+      const pathId = asNonEmptyString(raw.pathId, 120)
+      const showWaypoints = asBoolean(raw.showWaypoints)
+      return {
+        ok: true,
+        value: {
+          type,
+          action: raw.action as Extract<FloorplanAction, { type: 'pt.control' }>['action'],
+          ...(pathId ? { pathId } : {}),
+          ...(showWaypoints !== undefined ? { showWaypoints } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'tool.set': {
+      if (typeof raw.tool !== 'string' || !VALID_TOOLS.has(raw.tool as CanvasTool)) {
+        return { ok: false, errors: ["tool.set requires tool: 'inspect' | 'ruler' | 'pin' | 'sandbox'."] }
+      }
+      return { ok: true, value: { type, tool: raw.tool as CanvasTool }, errors: [] }
+    }
+
+    case 'capture.snapshot': {
+      const caption = asNonEmptyString(raw.caption, 160)
+      return { ok: true, value: { type, ...(caption ? { caption } : {}), ...(pane !== undefined ? { pane } : {}) }, errors: [] }
+    }
+
+    // ── B1. CMU Bounds ──
+    case 'bound.add_from_tcl': {
+      const tcl = asNonEmptyString(raw.tcl, 16000)
+      if (!tcl) return { ok: false, errors: ['bound.add_from_tcl requires non-empty tcl text.'] }
+      const tool = raw.tool === 'auto' || (typeof raw.tool === 'string' && VALID_BOUND_TOOLS.has(raw.tool as BoundSourceTool))
+        ? (raw.tool as 'auto' | BoundSourceTool)
+        : undefined
+      return { ok: true, value: { type, tcl, ...(tool ? { tool } : {}) }, errors: [] }
+    }
+
+    case 'bound.add_box': {
+      const bbox = asBbox(raw.bbox)
+      if (!bbox) return { ok: false, errors: ['bound.add_box requires bbox: [x0, y0, x1, y1].'] }
+      const name = asNonEmptyString(raw.name, 80)
+      const boundType = typeof raw.boundType === 'string' && VALID_BOUND_TYPES.has(raw.boundType as UserBoundType)
+        ? (raw.boundType as UserBoundType)
+        : undefined
+      const memberPatterns = asStringArray(raw.memberPatterns, 20, 240)
+      const sourceTool = typeof raw.sourceTool === 'string' && VALID_BOUND_TOOLS.has(raw.sourceTool as BoundSourceTool)
+        ? (raw.sourceTool as BoundSourceTool)
+        : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          bbox,
+          ...(name ? { name } : {}),
+          ...(boundType ? { boundType } : {}),
+          ...(memberPatterns?.length ? { memberPatterns } : {}),
+          ...(sourceTool ? { sourceTool } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'bound.focus':
+    case 'bound.highlight_targets':
+    case 'bound.remove': {
+      const nameOrId = asNonEmptyString(raw.nameOrId, 160)
+      if (!nameOrId) return { ok: false, errors: [`${type} requires non-empty nameOrId.`] }
+      return { ok: true, value: { type, nameOrId }, errors: [] }
+    }
+
+    case 'bound.toggle_violations': {
+      const enabled = asBoolean(raw.enabled)
+      if (enabled === undefined) return { ok: false, errors: ['bound.toggle_violations requires boolean enabled.'] }
+      return { ok: true, value: { type, enabled }, errors: [] }
+    }
+
+    // ── B2. Sandbox Macro Placement ──
+    case 'sandbox.select_macros': {
+      const filter = typeof raw.filter === 'string' && VALID_SANDBOX_FILTERS.has(raw.filter as SandboxMacroFilter)
+        ? (raw.filter as SandboxMacroFilter)
+        : undefined
+      const patterns = asStringArray(raw.patterns, 30, 240)
+      const bistGroup = asNonEmptyString(raw.bistGroup, 160)
+      const master = asNonEmptyString(raw.master, 160)
+      if (!filter && !patterns?.length && !bistGroup && !master) {
+        return { ok: false, errors: ['sandbox.select_macros requires filter, patterns, bistGroup, or master.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(filter ? { filter } : {}),
+          ...(patterns?.length ? { patterns } : {}),
+          ...(bistGroup ? { bistGroup } : {}),
+          ...(master ? { master } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.move': {
+      const targets = asStringArray(raw.targets, 60, 240)
+      const dx = asFiniteNumber(raw.dx)
+      const dy = asFiniteNumber(raw.dy)
+      const llx = asFiniteNumber(raw.llx)
+      const lly = asFiniteNumber(raw.lly)
+      if (dx === undefined && dy === undefined && llx === undefined && lly === undefined) {
+        return { ok: false, errors: ['sandbox.move requires dx/dy or llx/lly.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(targets?.length ? { targets } : {}),
+          ...(dx !== undefined ? { dx } : {}),
+          ...(dy !== undefined ? { dy } : {}),
+          ...(llx !== undefined ? { llx } : {}),
+          ...(lly !== undefined ? { lly } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.align': {
+      if (typeof raw.edge !== 'string' || !VALID_ALIGN_EDGES.has(raw.edge as SandboxAlignEdge)) {
+        return { ok: false, errors: ['sandbox.align requires a valid edge.'] }
+      }
+      const targets = asStringArray(raw.targets, 60, 240)
+      return {
+        ok: true,
+        value: { type, edge: raw.edge as SandboxAlignEdge, ...(targets?.length ? { targets } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.stack': {
+      if (raw.axis !== 'x' && raw.axis !== 'y') {
+        return { ok: false, errors: ["sandbox.stack requires axis: 'x' | 'y'."] }
+      }
+      const gapUm = asFiniteNumber(raw.gapUm)
+      const targets = asStringArray(raw.targets, 60, 240)
+      return {
+        ok: true,
+        value: {
+          type,
+          axis: raw.axis,
+          ...(gapUm !== undefined ? { gapUm: Math.max(0, Math.min(2000, gapUm)) } : {}),
+          ...(targets?.length ? { targets } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.orient': {
+      const op = raw.op
+      if (op !== 'flip_x' && op !== 'flip_y' && op !== 'rotate_90' && op !== 'set') {
+        return { ok: false, errors: ["sandbox.orient requires op: 'flip_x' | 'flip_y' | 'rotate_90' | 'set'."] }
+      }
+      const orient = typeof raw.orient === 'string' && VALID_ORIENTS.has(raw.orient as Orient)
+        ? (raw.orient as Orient)
+        : undefined
+      if (op === 'set' && !orient) return { ok: false, errors: ['sandbox.orient with op="set" requires valid orient.'] }
+      const targets = asStringArray(raw.targets, 60, 240)
+      return {
+        ok: true,
+        value: { type, op, ...(orient ? { orient } : {}), ...(targets?.length ? { targets } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.toggle_lock': {
+      const locked = asBoolean(raw.locked)
+      const targets = asStringArray(raw.targets, 60, 240)
+      return {
+        ok: true,
+        value: { type, ...(locked !== undefined ? { locked } : {}), ...(targets?.length ? { targets } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.reset': {
+      const targets = asStringArray(raw.targets, 60, 240)
+      return { ok: true, value: { type, ...(targets?.length ? { targets } : {}) }, errors: [] }
+    }
+
+    // ── B3. Review & Checklist ──
+    case 'review.select_step': {
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const summary = asBoolean(raw.summary)
+      if (stepIndex === undefined && !itemId && summary === undefined) {
+        return { ok: false, errors: ['review.select_step requires stepIndex, itemId, or summary.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(0, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(summary !== undefined ? { summary } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'review.add_pin': {
+      const x = asFiniteNumber(raw.x)
+      const y = asFiniteNumber(raw.y)
+      const title = asNonEmptyString(raw.title, 120)
+      if (x === undefined || y === undefined || !title) {
+        return { ok: false, errors: ['review.add_pin requires x, y, and title.'] }
+      }
+      const comment = asOptionalString(raw.comment, 1000)
+      const severity = typeof raw.severity === 'string' && VALID_SEVERITIES.has(raw.severity)
+        ? (raw.severity as 'PASS' | 'WARN' | 'ACTION')
+        : undefined
+      return {
+        ok: true,
+        value: { type, x, y, title, ...(comment !== undefined ? { comment } : {}), ...(severity ? { severity } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'review.set_verdict': {
+      if (typeof raw.verdict !== 'string' || !VALID_VERDICTS.has(raw.verdict)) {
+        return { ok: false, errors: ['review.set_verdict requires valid verdict.'] }
+      }
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const comment = asOptionalString(raw.comment, 2000)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(itemId ? { itemId } : {}),
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(0, Math.trunc(stepIndex)) } : {}),
+          verdict: raw.verdict as 'PENDING' | 'PASS' | 'WARN' | 'ACTION' | 'N/A',
+          ...(comment !== undefined ? { comment } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'review.set_summary': {
+      const overallVerdict = typeof raw.overallVerdict === 'string' && VALID_OVERALL_VERDICTS.has(raw.overallVerdict)
+        ? (raw.overallVerdict as 'PENDING' | 'PASS' | 'WARN' | 'ACTION')
+        : undefined
+      const summaryNote = asOptionalString(raw.summaryNote, 3000)
+      if (overallVerdict === undefined && summaryNote === undefined) {
+        return { ok: false, errors: ['review.set_summary requires overallVerdict or summaryNote.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(overallVerdict ? { overallVerdict } : {}),
+          ...(summaryNote !== undefined ? { summaryNote } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'review.save':
+    case 'confluence.open':
+      return { ok: true, value: { type }, errors: [] }
+
+    case 'proposal.save': {
+      const title = asNonEmptyString(raw.title, 120)
+      if (!title) return { ok: false, errors: ['proposal.save requires non-empty title.'] }
+      const note = asOptionalString(raw.note, 1000)
+      return { ok: true, value: { type, title, ...(note !== undefined ? { note } : {}) }, errors: [] }
+    }
+
+    default:
+      return { ok: false, errors: [`Unsupported action type: '${type || '(empty)'}'.`] }
+  }
+}
+
+export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
+  if (!isRecord(raw)) return { ok: false, errors: ['Query must be an object.'] }
+  const type = typeof raw.type === 'string' ? raw.type.trim() : ''
+  const pane = asPaneTarget(raw.pane)
+  const rawLimit = asFiniteNumber(raw.limit)
+  const limit = rawLimit !== undefined ? Math.max(1, Math.min(MAX_QUERY_LIMIT, Math.trunc(rawLimit))) : undefined
+
+  switch (type) {
+    case 'query.context':
+    case 'query.steps':
+    case 'query.sandbox_drc':
+      return { ok: true, value: { type }, errors: [] }
+
+    case 'query.bounds_oob':
+      return { ok: true, value: { type, ...(limit !== undefined ? { limit } : {}) }, errors: [] }
+
+    case 'query.macros': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      const master = asNonEmptyString(raw.master, 160)
+      const kind = asNonEmptyString(raw.kind, 48)
+      const bistGroup = asNonEmptyString(raw.bistGroup, 120)
+      const sortBy = raw.sortBy === 'area' || raw.sortBy === 'name' ? raw.sortBy : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(master ? { master } : {}),
+          ...(kind ? { kind } : {}),
+          ...(bistGroup ? { bistGroup } : {}),
+          ...(sortBy ? { sortBy } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.modules': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      const parentPath = asNonEmptyString(raw.parentPath, 240)
+      const maxDepth = asFiniteNumber(raw.maxDepth)
+      const sortBy = raw.sortBy === 'area' || raw.sortBy === 'cell_count' || raw.sortBy === 'name' ? raw.sortBy : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(parentPath ? { parentPath } : {}),
+          ...(maxDepth !== undefined ? { maxDepth: Math.max(1, Math.min(12, Math.trunc(maxDepth))) } : {}),
+          ...(sortBy ? { sortBy } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.cts_clocks': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.cts_sinks': {
+      const clock = asNonEmptyString(raw.clock, 160)
+      const status = typeof raw.status === 'string' && ['all', 'oob', 'skew_outlier', 'slew_viol', 'macro', 'ff'].includes(raw.status)
+        ? (raw.status as 'all' | 'oob' | 'skew_outlier' | 'slew_viol' | 'macro' | 'ff')
+        : undefined
+      const sortBy = typeof raw.sortBy === 'string' && ['arrival', 'skew_abs', 'depth', 'slew'].includes(raw.sortBy)
+        ? (raw.sortBy as 'arrival' | 'skew_abs' | 'depth' | 'slew')
+        : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(clock ? { clock } : {}),
+          ...(status ? { status } : {}),
+          ...(sortBy ? { sortBy } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.hotspots': {
+      if (typeof raw.mode !== 'string' || !VALID_HOTSPOT_MODES.has(raw.mode)) {
+        return { ok: false, errors: ["query.hotspots requires mode: 'cell_fc' | 'vt_ratio' | 'routing_density' | 'density_delta'."] }
+      }
+      const routingLayer = typeof raw.routingLayer === 'number' && Number.isInteger(raw.routingLayer)
+        ? raw.routingLayer
+        : asNonEmptyString(raw.routingLayer, 48)
+      const thresholdPct = asFiniteNumber(raw.thresholdPct)
+      const topN = asFiniteNumber(raw.topN)
+      return {
+        ok: true,
+        value: {
+          type,
+          mode: raw.mode as 'cell_fc' | 'vt_ratio' | 'routing_density' | 'density_delta',
+          ...(routingLayer !== undefined ? { routingLayer } : {}),
+          ...(thresholdPct !== undefined ? { thresholdPct: Math.max(0, Math.min(150, thresholdPct)) } : {}),
+          ...(topN !== undefined ? { topN: Math.max(1, Math.min(12, Math.trunc(topN))) } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.metrics': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    default:
+      return { ok: false, errors: [`Unsupported query type: '${type || '(empty)'}'.`] }
+  }
+}
+
+export function validatePlanEnvelope(raw: unknown): ValidationOutcome<FloorplanAiPlanEnvelope> {
+  // Accept shorthand array of actions: `[ { type: "camera.fit" }, ... ]`
+  if (Array.isArray(raw)) {
+    return validatePlanEnvelope({ mode: 'execute', reply: 'JSON 액션 배치를 실행합니다.', actions: raw })
+  }
+  if (!isRecord(raw)) {
+    return { ok: false, errors: ['Plan must be a JSON object or action array.'] }
+  }
+  const errors: string[] = []
+  const actions: FloorplanAction[] = []
+  const queries: FloorplanQuery[] = []
+
+  if (Array.isArray(raw.actions)) {
+    if (raw.actions.length > MAX_ACTIONS_PER_PLAN) {
+      errors.push(`Too many actions (${raw.actions.length} > ${MAX_ACTIONS_PER_PLAN}).`)
+    }
+    for (let i = 0; i < Math.min(raw.actions.length, MAX_ACTIONS_PER_PLAN); i++) {
+      const res = validateAction(raw.actions[i])
+      if (res.ok && res.value) actions.push(res.value)
+      else errors.push(`actions[${i}]: ${res.errors.join('; ')}`)
+    }
+  }
+
+  if (Array.isArray(raw.queries)) {
+    if (raw.queries.length > MAX_QUERIES_PER_PLAN) {
+      errors.push(`Too many queries (${raw.queries.length} > ${MAX_QUERIES_PER_PLAN}).`)
+    }
+    for (let i = 0; i < Math.min(raw.queries.length, MAX_QUERIES_PER_PLAN); i++) {
+      const res = validateQuery(raw.queries[i])
+      if (res.ok && res.value) queries.push(res.value)
+      else errors.push(`queries[${i}]: ${res.errors.join('; ')}`)
+    }
+  }
+
+  const inferredMode: FloorplanAiPlanEnvelope['mode'] =
+    raw.mode === 'execute' || raw.mode === 'query' || raw.mode === 'reply'
+      ? raw.mode
+      : actions.length > 0
+        ? 'execute'
+        : queries.length > 0
+          ? 'query'
+          : 'reply'
+
+  const reply = asOptionalString(raw.reply, 2000)?.trim()
+    || (actions.length ? `액션 ${actions.length}건을 실행합니다.` : queries.length ? `조회 ${queries.length}건을 실행합니다.` : '')
+  const warnings = asStringArray(raw.warnings, 12, 300)
+
+  if (errors.length > 0 && actions.length === 0 && queries.length === 0) {
+    return { ok: false, errors }
+  }
+
+  return {
+    ok: errors.length === 0,
+    value: {
+      mode: inferredMode,
+      reply,
+      ...(actions.length ? { actions } : {}),
+      ...(queries.length ? { queries } : {}),
+      ...(warnings?.length ? { warnings } : {}),
+    },
+    errors,
+  }
+}
+
+export function describeActionShort(action: FloorplanAction): string {
+  switch (action.type) {
+    case 'camera.fit': return '화면 맞춤'
+    case 'camera.pan_zoom': return action.zoom ? `줌 ${Math.round(action.zoom * 100)}%` : '카메라 이동'
+    case 'camera.focus_point': return `좌표 (${Math.round(action.x)}, ${Math.round(action.y)})`
+    case 'camera.focus_bbox': return `영역 확대 [${action.bbox.map(v => Math.round(v)).join(', ')}]`
+    case 'camera.focus_macro': return `매크로 '${action.query}'`
+    case 'camera.focus_module': return `모듈 '${action.query}'`
+    case 'viewport.set_fullscreen': return action.enabled ? '전체화면 켜기' : '전체화면 끄기'
+    case 'view.set_layers': return `레이어 (${Object.entries(action.layers).map(([k, v]) => `${k}:${v ? 'ON' : 'OFF'}`).join(', ')})`
+    case 'view.set_color_by': return action.colorBy === 'bist' ? `BIST 모드${action.bistGroup ? ` (${action.bistGroup})` : ''}` : '매크로 종류 모드'
+    case 'view.set_cell_style': return '셀 스타일 조정'
+    case 'view.set_ahb_highlight': return action.enabled ? 'AHB SRAM 강조' : 'AHB 강조 해제'
+    case 'heatmap.set': {
+      if (action.mode === 'off') return '히트맵 끄기'
+      if (action.mode === 'vt_ratio') return `Vth 히트맵${action.vtMinLvtPct ? ` (LVT≥${action.vtMinLvtPct}%)` : ''}`
+      if (action.mode === 'routing_density') return `Routing${action.routingLayer ? ` ${action.routingLayer}` : ''}${action.routingMinPct ? ` ≥${action.routingMinPct}%` : ''}`
+      return 'Cell Density'
+    }
+    case 'heatmap.set_delta': return action.enabled ? `밀도 Δ 비교${action.compareStep ? ` (${action.compareStep})` : ''}` : '밀도 Δ 끄기'
+    case 'modules.highlight': return `모듈 색칠 (${action.patterns.slice(0, 2).join(', ')}${action.patterns.length > 2 ? '…' : ''})`
+    case 'modules.color_all': return action.enabled === false ? '모듈 색칠 해제' : '모듈 전체 색칠'
+    case 'modules.clear': return '모듈 색칠 초기화'
+    case 'modules.create_group': return `그룹 '${action.groupName}' 생성`
+    case 'cts.set_state': return action.enabled === false ? 'CTS 끄기' : `CTS${action.colorBy ? ` (${action.colorBy})` : ''}${action.clock ? ` · ${action.clock}` : ''}`
+    case 'cts.focus_sink': return `CTS Sink (${action.mode})`
+    case 'cts.open_tab': return `CTS ${action.tab} 탭`
+    case 'tabs.create': return `새 탭${action.title ? ` '${action.title}'` : ''}`
+    case 'tabs.select': return `탭 전환`
+    case 'tabs.rename': return `탭 이름 '${action.title}'`
+    case 'tabs.close': return '탭 닫기'
+    case 'split.split': return action.axis === 'row' ? '좌우 분할' : '상하 분할'
+    case 'split.focus': return `창 ${action.pane} 포커스`
+    case 'split.close': return '분할 창 닫기'
+    case 'split.unsplit_all': return '분할 해제'
+    case 'split.swap': return '창 위치 바꾸기'
+    case 'split.set_camera_sync': return action.enabled ? '카메라 동기화 ON' : '카메라 동기화 OFF'
+    case 'scope.switch_step': return `Step ${(action.step || action.fpId || '').toUpperCase()}`
+    case 'scope.set_compare': return action.step || action.fpId ? `비교 대상 ${(action.step || action.fpId || '').toUpperCase()}` : '비교 해제'
+    case 'ui.set_inspector_tab': return `패널 '${action.tab}'`
+    case 'ui.set_floating_panel': return `${action.panel} 패널 ${action.open ? '열기' : '접기'}`
+    case 'preset.apply': return `프리셋 '${action.name}'`
+    case 'ruler.measure': return '거리 측정 룰러'
+    case 'ruler.clear': return '룰러 초기화'
+    case 'pt.control': return `PT 타이밍 (${action.action})`
+    case 'tool.set': return `도구 '${action.tool}'`
+    case 'capture.snapshot': return '화면 스냅샷 캡처'
+    case 'bound.add_from_tcl': return 'CMU Bound Tcl 추가'
+    case 'bound.add_box': return `CMU Bound '${action.name || 'BOX'}'`
+    case 'bound.focus': return `Bound '${action.nameOrId}' 확대`
+    case 'bound.toggle_violations': return action.enabled ? 'Bound 이탈 강조 ON' : 'Bound 이탈 강조 OFF'
+    case 'bound.highlight_targets': return `Bound '${action.nameOrId}' 대상 색칠`
+    case 'bound.remove': return `Bound '${action.nameOrId}' 삭제`
+    case 'sandbox.select_macros': return `매크로 선택 (${action.filter || action.patterns?.join(', ') || action.bistGroup || action.master || ''})`
+    case 'sandbox.move': return '매크로 이동'
+    case 'sandbox.align': return `매크로 정렬 (${action.edge})`
+    case 'sandbox.stack': return `매크로 배치 (${action.axis.toUpperCase()}${action.gapUm !== undefined ? `, ${action.gapUm}µm` : ''})`
+    case 'sandbox.orient': return `매크로 방향 (${action.op})`
+    case 'sandbox.toggle_lock': return action.locked === false ? '매크로 잠금 해제' : '매크로 잠금'
+    case 'sandbox.reset': return 'Sandbox 배치 초기화'
+    case 'review.select_step': return action.summary ? '체크리스트 요약' : `체크리스트 이동`
+    case 'review.add_pin': return `리뷰 핀 '${action.title}'`
+    case 'review.set_verdict': return `체크리스트 판정 ${action.verdict}`
+    case 'review.set_summary': return '리뷰 종합 의견 수정'
+    case 'review.save': return '리뷰 DB 저장 (확인 필요)'
+    case 'proposal.save': return `배치 제안 '${action.title}' 저장 (확인 필요)`
+    case 'confluence.open': return 'Confluence 내보내기 열기'
+  }
+}
