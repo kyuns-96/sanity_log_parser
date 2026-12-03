@@ -33,6 +33,7 @@ export const DASHBOARD_ERROR_MESSAGES: Record<string, string> = {
   INTERNAL_ERROR: '서버 내부 오류가 발생했습니다. 운영 담당자에게 오류가 발생한 작업과 시각을 전달해 주세요.',
   ANALYSIS_DELETE_NOT_CONFIGURED: '분석 DB 계정에 실행 기록을 삭제할 권한이 없습니다. 운영 담당자에게 확인해 주세요.',
   AI_VWP_CONNECTION_REQUIRED: 'AI 매핑 제안에는 VWP 연결이 필요합니다. 관리자 설정에서 프로젝트 비교 AI 분석의 연결을 확인하세요.',
+  AI_OA_CONNECTION_REQUIRED: 'Floorplan 대화형 AI에는 OA 직접 AI 연결이 필요합니다. 관리자 설정에서 OA 연결을 추가해 주세요.',
   AI_TASK_MODEL_REQUIRED: '관리자 설정 → AI 연결·모델 관리에서 프로젝트 비교 AI 분석의 연결과 모델을 지정해 주세요.',
   AI_CONNECTION_UNAVAILABLE: '선택한 AI 연결을 사용할 수 없습니다. 관리자 설정의 연결과 모델을 확인해 주세요.',
   AI_USER_TOKEN_REQUIRED: '선택한 AI 연결에 본인의 인증값을 등록해 주세요.',

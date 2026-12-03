@@ -239,11 +239,46 @@ export type FloorplanQuery =
   | { type: 'query.steps' }
   | { type: 'query.sandbox_drc' }
 
+export type FloorplanClarificationReason = 'ambiguous_target' | 'missing_parameter' | 'confirm_scope'
+
+export interface FloorplanClarificationOption {
+  label: string
+  value: string
+  action?: FloorplanAction
+}
+
+export interface FloorplanClarification {
+  question: string
+  reason: FloorplanClarificationReason
+  options: FloorplanClarificationOption[]
+  allowFreeText: boolean
+}
+
+export type FloorplanUnsupportedReasonCode =
+  | 'capability_not_supported'
+  | 'data_not_loaded'
+  | 'permission_denied'
+  | 'external_tool_required'
+  | 'out_of_scope'
+
+export interface FloorplanUnsupportedAlternative {
+  label: string
+  prompt: string
+}
+
+export interface FloorplanUnsupported {
+  reasonCode: FloorplanUnsupportedReasonCode
+  missingRequirement: string
+  alternatives: FloorplanUnsupportedAlternative[]
+}
+
 export interface FloorplanAiPlanEnvelope {
-  mode: 'execute' | 'query' | 'reply'
+  mode: 'execute' | 'query' | 'clarify' | 'unsupported' | 'reply'
   reply: string
   actions?: FloorplanAction[]
   queries?: FloorplanQuery[]
+  clarification?: FloorplanClarification
+  unsupported?: FloorplanUnsupported
   warnings?: string[]
 }
 
@@ -1356,6 +1391,68 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
   }
 }
 
+const VALID_CLARIFY_REASONS = new Set<FloorplanClarificationReason>(['ambiguous_target', 'missing_parameter', 'confirm_scope'])
+const VALID_UNSUPPORTED_REASONS = new Set<FloorplanUnsupportedReasonCode>([
+  'capability_not_supported',
+  'data_not_loaded',
+  'permission_denied',
+  'external_tool_required',
+  'out_of_scope',
+])
+
+function validateClarification(raw: unknown, fallbackReply: string): FloorplanClarification {
+  const obj = isRecord(raw) ? raw : {}
+  const question = asNonEmptyString(obj.question, 400) || fallbackReply || '세부 대상을 선택해 주세요.'
+  const reason: FloorplanClarificationReason =
+    typeof obj.reason === 'string' && VALID_CLARIFY_REASONS.has(obj.reason as FloorplanClarificationReason)
+      ? (obj.reason as FloorplanClarificationReason)
+      : 'ambiguous_target'
+  const options: FloorplanClarificationOption[] = []
+  if (Array.isArray(obj.options)) {
+    for (const item of obj.options.slice(0, 6)) {
+      if (!isRecord(item)) continue
+      const label = asNonEmptyString(item.label, 120)
+      const value = asNonEmptyString(item.value, 400) || label
+      if (!label || !value) continue
+      let optAction: FloorplanAction | undefined
+      if (item.action !== undefined) {
+        const validated = validateAction(item.action)
+        if (validated.ok && validated.value) optAction = validated.value
+      }
+      options.push({ label, value, ...(optAction ? { action: optAction } : {}) })
+    }
+  }
+  const allowFreeText = typeof obj.allowFreeText === 'boolean'
+    ? obj.allowFreeText
+    : typeof obj.allow_free_text === 'boolean'
+      ? obj.allow_free_text
+      : true
+  return { question, reason, options, allowFreeText }
+}
+
+function validateUnsupported(raw: unknown, fallbackReply: string): FloorplanUnsupported {
+  const obj = isRecord(raw) ? raw : {}
+  const rawCode = obj.reasonCode ?? obj.reason_code
+  const reasonCode: FloorplanUnsupportedReasonCode =
+    typeof rawCode === 'string' && VALID_UNSUPPORTED_REASONS.has(rawCode as FloorplanUnsupportedReasonCode)
+      ? (rawCode as FloorplanUnsupportedReasonCode)
+      : 'capability_not_supported'
+  const missingRequirement =
+    asNonEmptyString(obj.missingRequirement ?? obj.missing_requirement, 400)
+    || fallbackReply
+    || '현재 Floorplan 뷰어에서 수행할 수 없는 작업입니다.'
+  const alternatives: FloorplanUnsupportedAlternative[] = []
+  if (Array.isArray(obj.alternatives)) {
+    for (const item of obj.alternatives.slice(0, 4)) {
+      if (!isRecord(item)) continue
+      const label = asNonEmptyString(item.label, 120)
+      const prompt = asNonEmptyString(item.prompt, 400)
+      if (label && prompt) alternatives.push({ label, prompt })
+    }
+  }
+  return { reasonCode, missingRequirement, alternatives }
+}
+
 export function validatePlanEnvelope(raw: unknown): ValidationOutcome<FloorplanAiPlanEnvelope> {
   // Accept shorthand array of actions: `[ { type: "camera.fit" }, ... ]`
   if (Array.isArray(raw)) {
@@ -1391,29 +1488,38 @@ export function validatePlanEnvelope(raw: unknown): ValidationOutcome<FloorplanA
   }
 
   const inferredMode: FloorplanAiPlanEnvelope['mode'] =
-    raw.mode === 'execute' || raw.mode === 'query' || raw.mode === 'reply'
+    raw.mode === 'execute' || raw.mode === 'query' || raw.mode === 'clarify' || raw.mode === 'unsupported' || raw.mode === 'reply'
       ? raw.mode
       : actions.length > 0
         ? 'execute'
         : queries.length > 0
           ? 'query'
-          : 'reply'
+          : isRecord(raw.clarification)
+            ? 'clarify'
+            : isRecord(raw.unsupported)
+              ? 'unsupported'
+              : 'reply'
 
   const reply = asOptionalString(raw.reply, 2000)?.trim()
     || (actions.length ? `액션 ${actions.length}건을 실행합니다.` : queries.length ? `조회 ${queries.length}건을 실행합니다.` : '')
   const warnings = asStringArray(raw.warnings, 12, 300)
 
-  if (errors.length > 0 && actions.length === 0 && queries.length === 0) {
+  if (errors.length > 0 && actions.length === 0 && queries.length === 0 && inferredMode !== 'clarify' && inferredMode !== 'unsupported') {
     return { ok: false, errors }
   }
+
+  const clarification = inferredMode === 'clarify' ? validateClarification(raw.clarification, reply) : undefined
+  const unsupported = inferredMode === 'unsupported' ? validateUnsupported(raw.unsupported, reply) : undefined
 
   return {
     ok: errors.length === 0,
     value: {
       mode: inferredMode,
-      reply,
-      ...(actions.length ? { actions } : {}),
-      ...(queries.length ? { queries } : {}),
+      reply: reply || clarification?.question || unsupported?.missingRequirement || '',
+      ...(inferredMode === 'execute' && actions.length ? { actions } : {}),
+      ...(inferredMode === 'query' && queries.length ? { queries } : {}),
+      ...(clarification ? { clarification } : {}),
+      ...(unsupported ? { unsupported } : {}),
       ...(warnings?.length ? { warnings } : {}),
     },
     errors,

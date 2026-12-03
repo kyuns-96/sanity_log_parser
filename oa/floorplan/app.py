@@ -24,6 +24,13 @@ from oa.area_power.service import Service
 from oa.confluence_pat_store import ConfluencePatStore
 from oa.sanity_access import require_mutation_request
 from oa.sanity_workspace import WorkspaceStore
+from .ai_planner import (
+    FloorplanAiPlanInput,
+    list_oa_floorplan_models,
+    plan_floorplan_command,
+    resolve_oa_floorplan_advisor,
+    review_error_to_domain,
+)
 from .preset_store import ChecklistPresetStore, ViewerPresetStore
 from .service import (
     ConfluencePublishOptionsInput,
@@ -182,8 +189,9 @@ def _floorplan_json(value: Any) -> Any:
     return value
 
 
-def create_floorplan_router(authorized_dependency):
+def create_floorplan_router(authorized_dependency, authenticated_dependency=None):
     router = APIRouter(prefix="/api/floorplan", route_class=SafeAreaRoute)
+    authorization_scope = contextmanager(authorized_dependency) if authenticated_dependency is not None else None
 
     def json_resp(value, status_code: int = 200) -> JSONResponse:
         return JSONResponse(_floorplan_json(value), status_code=status_code)
@@ -439,5 +447,57 @@ def create_floorplan_router(authorized_dependency):
             raise DomainError(str(exc), code="confluence_not_configured", status_code=503) from None
         except ConfluencePublishError as exc:
             raise DomainError(str(exc), code="confluence_publish_failed", status_code=502) from None
+
+    @router.get("/ai/models")
+    def ai_models_route(ctx=Depends(context)):
+        _, identity = ctx
+        try:
+            return json_resp(list_oa_floorplan_models(identity))
+        except ReviewError as exc:
+            raise review_error_to_domain(exc) from None
+
+    if authenticated_dependency is not None and authorization_scope is not None:
+        @router.post("/ai/plan")
+        def ai_plan_route(
+            request: Request,
+            body: FloorplanAiPlanInput,
+            actor=Depends(authenticated_dependency),
+        ):
+            require_mutation_request(request)
+            try:
+                # Resolve authorization and OAAdvisor inside a short DB transaction,
+                # then release the DB connection/access_lock BEFORE outbound LLM HTTP I/O.
+                with authorization_scope(request, actor) as identity:
+                    perm = AreaAccess(identity)
+                    if body.project_id is not None:
+                        svc = Service(AreaDatabase(Settings.from_env()), perm)
+                        with svc.db.connect() as conn:
+                            proj = svc.db.record(conn, body.project_id, kind="project")
+                            svc.authorize(conn, proj, write=False)
+                    advisor = resolve_oa_floorplan_advisor(
+                        identity,
+                        connection_id=body.connection_id,
+                        model_id=body.model_id,
+                    )
+                return json_resp(plan_floorplan_command(advisor, body))
+            except ReviewError as exc:
+                raise review_error_to_domain(exc) from None
+    else:
+        @router.post("/ai/plan")
+        def ai_plan_route_fallback(body: FloorplanAiPlanInput, ctx=Depends(context)):
+            svc, identity = ctx
+            try:
+                if body.project_id is not None:
+                    with svc.db.connect() as conn:
+                        proj = svc.db.record(conn, body.project_id, kind="project")
+                        svc.authorize(conn, proj, write=False)
+                advisor = resolve_oa_floorplan_advisor(
+                    identity,
+                    connection_id=body.connection_id,
+                    model_id=body.model_id,
+                )
+                return json_resp(plan_floorplan_command(advisor, body))
+            except ReviewError as exc:
+                raise review_error_to_domain(exc) from None
 
     return router

@@ -9,14 +9,21 @@ import {
 } from 'react'
 import {
   AlertTriangle,
+  Ban,
+  Bot,
   Check,
   ChevronDown,
   ChevronRight,
   Code2,
   CornerDownLeft,
+  Cpu,
   Crosshair,
+  HelpCircle,
+  LoaderCircle,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
+  Square,
   Trash2,
   Undo2,
   X,
@@ -24,12 +31,18 @@ import {
 import { FloatingLegendPanel } from './FloatingLegendPanel'
 import {
   describeActionShort,
+  validatePlanEnvelope,
   type FloorplanAction,
   type FloorplanAiPlanEnvelope,
+  type FloorplanClarification,
+  type FloorplanClarificationOption,
+  type FloorplanUnsupportedReasonCode,
 } from './floorplanCommandSchema'
 import {
+  buildFloorplanContextDigest,
   executeConfirmedTier2Action,
   executeFloorplanActions,
+  guardPlanCapabilities,
   interpretLocalCommand,
   restoreUndoSnapshot,
   runFloorplanQuery,
@@ -39,11 +52,47 @@ import {
   type QueryResultEntry,
 } from './floorplanCommandEngine'
 
+export interface OaFloorplanConnectionChoice {
+  id: string
+  label: string
+  model: string
+  models: string[]
+  credential_ready: boolean
+  credential_error?: string | null
+  issuance_url?: string | null
+}
+
+export interface OaFloorplanModelsResponse {
+  available: boolean
+  connections: OaFloorplanConnectionChoice[]
+  default_connection_id: string | null
+  default_model_id: string | null
+  legacy_env_ready: boolean
+  legacy_models: string[]
+  notice?: string | null
+}
+
+interface OaFloorplanPlanResponse {
+  plan: unknown
+  model_meta?: {
+    model?: string | null
+    requested_model?: string | null
+    connection_label?: string | null
+    prompt_version?: string | null
+    usage?: Record<string, number>
+  }
+}
+
+export type AiEngineSource = 'oa_ai' | 'local'
+
 export interface AiCommandLogEntry {
   id: string
   timestamp: string
   input: string
   reply: string
+  source: AiEngineSource
+  modelLabel?: string
+  hopCount?: number
   envelope: FloorplanAiPlanEnvelope
   applied: ActionTraceItem[]
   skipped: ActionTraceItem[]
@@ -56,7 +105,15 @@ export interface AiCommandLogEntry {
   warnings?: string[]
   undoSnapshotId?: string
   capturedSnapshotDataUrl?: string
+  clarifyResolved?: boolean
 }
+
+export type FloorplanAuthRequestFn = <T>(
+  path: string,
+  body?: Record<string, unknown> | string,
+  plain?: boolean | 'blob',
+  signal?: AbortSignal,
+) => Promise<T>
 
 export interface FloorplanAiCommandBarProps {
   hostRef: RefObject<FloorplanCommandHost | null>
@@ -68,6 +125,9 @@ export interface FloorplanAiCommandBarProps {
   zIndex: number
   onFocus: () => void
   onInteractingChange?: (interacting: boolean) => void
+  authRequest: FloorplanAuthRequestFn
+  demo: boolean
+  areaProjectId?: string
   hasCtsPack: boolean
   hasRoutingPack: boolean
   hasCompareScene: boolean
@@ -79,6 +139,32 @@ export interface FloorplanAiCommandBarProps {
 const STORAGE_KEY = 'design_atlas.fp.ai_cmd_bar.v1'
 const MAX_LOG_ENTRIES = 30
 const MAX_UNDO_STACK = 20
+const MAX_AI_HOPS = 3
+const MAX_HISTORY_TURNS = 10
+
+const UNSUPPORTED_REASON_LABELS: Record<FloorplanUnsupportedReasonCode, string> = {
+  capability_not_supported: '뷰어 기능 미지원',
+  data_not_loaded: '데이터 미로드',
+  permission_denied: '권한 부족',
+  external_tool_required: '외부 EDA 도구 필요',
+  out_of_scope: '보안·범위 제한',
+}
+
+function isDeterministicLocalInput(raw: string): boolean {
+  const t = raw.trim()
+  if (!t) return true
+  if (t.startsWith('/') || t.startsWith('{') || t.startsWith('[')) return true
+  return /\b(?:create_bound|createFence|createGuide|createInstGroup|addInstToInstGroup|setObjFPlanBox)\b/i.test(t)
+}
+
+function formatAiNoticeLabel(notice?: string | null): string {
+  if (!notice) return 'OA AI 미연결'
+  if (notice === 'AI_USER_TOKEN_REQUIRED') return '개인 AI 토큰 필요'
+  if (notice === 'AI_USER_TOKEN_EXPIRED') return '개인 AI 토큰 만료'
+  if (notice === 'AI_CREDENTIAL_SCOPE_CHANGED') return 'AI 토큰 재등록 필요'
+  if (notice === 'AI_OA_CONNECTION_REQUIRED') return 'OA 직접 연결 필요'
+  return 'OA AI 미설정'
+}
 
 export function FloorplanAiCommandBar({
   hostRef,
@@ -90,6 +176,9 @@ export function FloorplanAiCommandBar({
   zIndex,
   onFocus,
   onInteractingChange,
+  authRequest,
+  demo,
+  areaProjectId,
   hasCtsPack,
   hasRoutingPack,
   hasCompareScene,
@@ -99,13 +188,75 @@ export function FloorplanAiCommandBar({
 }: FloorplanAiCommandBarProps) {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  const [busyStatus, setBusyStatus] = useState('')
   const [entries, setEntries] = useState<AiCommandLogEntry[]>([])
   const [undoStack, setUndoStack] = useState<{ id: string; snapshot: FloorplanUndoSnapshot }[]>([])
   const [expandedJsonIds, setExpandedJsonIds] = useState<Set<string>>(() => new Set())
   const [historyIdx, setHistoryIdx] = useState(-1)
+
+  // Phase 2 OA AI model discovery & selection
+  const [modelsInfo, setModelsInfo] = useState<OaFloorplanModelsResponse | null>(null)
+  const [modelsLoading, setModelsLoading] = useState(false)
+  const [engineSource, setEngineSource] = useState<AiEngineSource>('local')
+  const [selectedConnectionId, setSelectedConnectionId] = useState<string>('')
+  const [selectedModelId, setSelectedModelId] = useState<string>('')
+
   const promptHistoryRef = useRef<string[]>([])
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const feedRef = useRef<HTMLDivElement | null>(null)
+  const abortCtrlRef = useRef<AbortController | null>(null)
+
+  const loadOaModels = useCallback(async (opts?: { force?: boolean }) => {
+    if (demo && !opts?.force) {
+      setModelsInfo({
+        available: false,
+        connections: [],
+        default_connection_id: null,
+        default_model_id: null,
+        legacy_env_ready: false,
+        legacy_models: [],
+        notice: 'AI_NOT_CONFIGURED',
+      })
+      return
+    }
+    setModelsLoading(true)
+    try {
+      const info = await authRequest<OaFloorplanModelsResponse>('/api/floorplan/ai/models')
+      setModelsInfo(info)
+      if (info.default_connection_id) {
+        setSelectedConnectionId(prev => (
+          prev && info.connections.some(c => c.id === prev) ? prev : info.default_connection_id!
+        ))
+      }
+      if (info.default_model_id) {
+        setSelectedModelId(prev => prev || info.default_model_id!)
+      }
+      if (info.available) {
+        setEngineSource('oa_ai')
+      }
+    } catch {
+      // Keep local engine usable cleanly when OA AI endpoint is unconfigured/unavailable
+      setModelsInfo(prev => prev || {
+        available: false,
+        connections: [],
+        default_connection_id: null,
+        default_model_id: null,
+        legacy_env_ready: false,
+        legacy_models: [],
+        notice: 'AI_NOT_CONFIGURED',
+      })
+    } finally {
+      setModelsLoading(false)
+    }
+  }, [authRequest, demo])
+
+  useEffect(() => {
+    void loadOaModels()
+  }, [loadOaModels])
+
+  useEffect(() => () => {
+    abortCtrlRef.current?.abort()
+  }, [])
 
   useEffect(() => {
     if (!collapsed && focusSignal > 0) {
@@ -119,7 +270,42 @@ export function FloorplanAiCommandBar({
     if (feedRef.current) {
       feedRef.current.scrollTop = feedRef.current.scrollHeight
     }
-  }, [entries.length])
+  }, [entries.length, busyStatus])
+
+  const activeConnection = useMemo(
+    () => modelsInfo?.connections.find(c => c.id === selectedConnectionId) || modelsInfo?.connections[0] || null,
+    [modelsInfo, selectedConnectionId],
+  )
+
+  const activeModelChoices = useMemo(() => {
+    if (activeConnection) return activeConnection.models
+    if (modelsInfo?.legacy_env_ready) return modelsInfo.legacy_models
+    return []
+  }, [activeConnection, modelsInfo])
+
+  useEffect(() => {
+    if (!activeModelChoices.length) return
+    if (!selectedModelId || !activeModelChoices.includes(selectedModelId)) {
+      setSelectedModelId(activeConnection?.model || modelsInfo?.default_model_id || activeModelChoices[0])
+    }
+  }, [activeConnection, activeModelChoices, modelsInfo?.default_model_id, selectedModelId])
+
+  const oaAiReady = Boolean(
+    activeConnection
+      ? activeConnection.credential_ready
+      : modelsInfo?.legacy_env_ready,
+  )
+
+  const latestClarification = useMemo<FloorplanClarification | null>(() => {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i]
+      if (e.envelope.mode === 'clarify' && e.envelope.clarification && !e.clarifyResolved) {
+        return e.envelope.clarification
+      }
+      if (e.envelope.mode === 'execute') return null
+    }
+    return null
+  }, [entries])
 
   const quickPrompts = useMemo(() => {
     const list: { label: string; prompt: string }[] = []
@@ -152,67 +338,220 @@ export function FloorplanAiCommandBar({
     })
   }, [hostRef])
 
-  const executeEnvelope = useCallback(async (
+  const handleAbort = useCallback(() => {
+    abortCtrlRef.current?.abort()
+    abortCtrlRef.current = null
+    setBusy(false)
+    setBusyStatus('')
+  }, [])
+
+  const applyResolvedEnvelope = useCallback(async (
     rawInput: string,
-    envelope: FloorplanAiPlanEnvelope,
-    preExecutedQueries?: QueryResultEntry[],
+    rawEnvelope: FloorplanAiPlanEnvelope,
+    opts: {
+      source: AiEngineSource
+      modelLabel?: string
+      hopCount?: number
+      preExecutedQueries?: QueryResultEntry[]
+    },
   ) => {
     const host = hostRef.current
     if (!host) return
-    setBusy(true)
-    try {
-      const queries: QueryResultEntry[] = [...(preExecutedQueries || [])]
-      if (envelope.queries?.length) {
-        for (const q of envelope.queries) {
-          queries.push(runFloorplanQuery(host, q))
-        }
+    const envelope = guardPlanCapabilities(rawEnvelope, host)
+    const queries: QueryResultEntry[] = [...(opts.preExecutedQueries || [])]
+    if (envelope.mode === 'query' && envelope.queries?.length) {
+      for (const q of envelope.queries) {
+        queries.push(runFloorplanQuery(host, q))
       }
-
-      let applied: ActionTraceItem[] = []
-      let skipped: ActionTraceItem[] = []
-      let pendingConfirmations: AiCommandLogEntry['pendingConfirmations'] = []
-      let undoSnapshotId: string | undefined
-      let capturedSnapshotDataUrl: string | undefined
-
-      if (envelope.actions?.length) {
-        const res = await executeFloorplanActions(host, envelope.actions, {
-          label: rawInput.length > 36 ? `${rawInput.slice(0, 36)}…` : rawInput,
-        })
-        applied = res.applied
-        skipped = res.skipped
-        capturedSnapshotDataUrl = res.capturedSnapshotDataUrl
-        pendingConfirmations = res.pendingConfirmations.map(a => ({
-          action: a,
-          status: 'pending' as const,
-        }))
-        if (res.undoSnapshot) {
-          undoSnapshotId = `undo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
-          const snap = res.undoSnapshot
-          setUndoStack(prev => [...prev.slice(-(MAX_UNDO_STACK - 1)), { id: undoSnapshotId!, snapshot: snap }])
-        }
-      }
-
-      const entry: AiCommandLogEntry = {
-        id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-        timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
-        input: rawInput,
-        reply: envelope.reply,
-        envelope,
-        applied,
-        skipped,
-        queries,
-        pendingConfirmations,
-        warnings: envelope.warnings,
-        undoSnapshotId,
-        capturedSnapshotDataUrl,
-      }
-      setEntries(prev => [...prev.slice(-(MAX_LOG_ENTRIES - 1)), entry])
-    } finally {
-      setBusy(false)
     }
+
+    let applied: ActionTraceItem[] = []
+    let skipped: ActionTraceItem[] = []
+    let pendingConfirmations: AiCommandLogEntry['pendingConfirmations'] = []
+    let undoSnapshotId: string | undefined
+    let capturedSnapshotDataUrl: string | undefined
+
+    if (envelope.mode === 'execute' && envelope.actions?.length) {
+      const res = await executeFloorplanActions(host, envelope.actions, {
+        label: rawInput.length > 36 ? `${rawInput.slice(0, 36)}…` : rawInput,
+      })
+      applied = res.applied
+      skipped = res.skipped
+      capturedSnapshotDataUrl = res.capturedSnapshotDataUrl
+      pendingConfirmations = res.pendingConfirmations.map(a => ({
+        action: a,
+        status: 'pending' as const,
+      }))
+      if (res.undoSnapshot) {
+        undoSnapshotId = `undo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
+        const snap = res.undoSnapshot
+        setUndoStack(prev => [...prev.slice(-(MAX_UNDO_STACK - 1)), { id: undoSnapshotId!, snapshot: snap }])
+      }
+    }
+
+    const entry: AiCommandLogEntry = {
+      id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+      input: rawInput,
+      reply: envelope.reply,
+      source: opts.source,
+      modelLabel: opts.modelLabel,
+      hopCount: opts.hopCount,
+      envelope,
+      applied,
+      skipped,
+      queries,
+      pendingConfirmations,
+      warnings: envelope.warnings,
+      undoSnapshotId,
+      capturedSnapshotDataUrl,
+    }
+    setEntries(prev => [
+      ...prev.slice(-(MAX_LOG_ENTRIES - 1)).map(e => (
+        e.envelope.mode === 'clarify' && !e.clarifyResolved ? { ...e, clarifyResolved: true } : e
+      )),
+      entry,
+    ])
   }, [hostRef])
 
-  const handleSubmit = useCallback(async (overrideText?: string) => {
+  const buildConversationHistory = useCallback(() => {
+    const turns: { role: 'user' | 'assistant'; text: string; mode?: string }[] = []
+    for (const e of entries.slice(-6)) {
+      turns.push({ role: 'user', text: e.input.slice(0, 1200) })
+      const assistantText = e.envelope.mode === 'clarify' && e.envelope.clarification
+        ? `${e.reply} | 질문: ${e.envelope.clarification.question} | 선택지: ${e.envelope.clarification.options.map((o, i) => `${i + 1}.${o.label}`).join(', ')}`
+        : e.reply
+      turns.push({ role: 'assistant', text: assistantText.slice(0, 1600), mode: e.envelope.mode })
+    }
+    return turns.slice(-MAX_HISTORY_TURNS)
+  }, [entries])
+
+  const runViaOaAi = useCallback(async (text: string) => {
+    const host = hostRef.current
+    if (!host) return
+    abortCtrlRef.current?.abort()
+    const ctrl = new AbortController()
+    abortCtrlRef.current = ctrl
+    setBusy(true)
+
+    const accumulatedQueries: QueryResultEntry[] = []
+    const serializedQueryResults: Record<string, unknown>[] = []
+    const history = buildConversationHistory()
+    let modelLabel = selectedModelId || activeConnection?.model || 'OA AI'
+
+    try {
+      for (let hop = 0; hop < MAX_AI_HOPS; hop++) {
+        setBusyStatus(hop === 0 ? 'OA AI 계획 수립 중…' : `로컬 조회 반영 후 재계획 중… (${hop + 1}/${MAX_AI_HOPS})`)
+        const contextDigest = buildFloorplanContextDigest(host)
+        const payload: Record<string, unknown> = {
+          message: text,
+          context_digest: contextDigest,
+          conversation_history: history,
+          query_results: serializedQueryResults,
+          hop,
+          ...(selectedConnectionId ? { connection_id: selectedConnectionId } : {}),
+          ...(selectedModelId ? { model_id: selectedModelId } : {}),
+          ...(areaProjectId ? { project_id: areaProjectId } : {}),
+        }
+
+        const resp = await authRequest<OaFloorplanPlanResponse>(
+          '/api/floorplan/ai/plan',
+          payload,
+          false,
+          ctrl.signal,
+        )
+        if (resp.model_meta?.model) {
+          modelLabel = resp.model_meta.model
+        }
+        const validated = validatePlanEnvelope(resp.plan)
+        if (!validated.value) {
+          throw new Error(`AI 응답 형식 오류: ${validated.errors.join('; ')}`)
+        }
+        const plan = validated.value
+
+        if (plan.mode === 'query' && plan.queries?.length && hop < MAX_AI_HOPS - 1) {
+          setBusyStatus(`브라우저 로컬 데이터 조회 중… (${plan.queries.length}건)`)
+          for (const q of plan.queries) {
+            const qRes = runFloorplanQuery(host, q)
+            accumulatedQueries.push(qRes)
+            serializedQueryResults.push({
+              queryType: qRes.queryType,
+              title: qRes.title,
+              summary: qRes.summary,
+              rows: qRes.rows.slice(0, 15),
+            })
+          }
+          continue
+        }
+
+        await applyResolvedEnvelope(text, plan, {
+          source: 'oa_ai',
+          modelLabel,
+          hopCount: hop + 1,
+          preExecutedQueries: accumulatedQueries,
+        })
+        return
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        const entry: AiCommandLogEntry = {
+          id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+          input: text,
+          reply: 'OA AI 요청을 취소했습니다.',
+          source: 'oa_ai',
+          modelLabel,
+          envelope: { mode: 'reply', reply: 'OA AI 요청을 취소했습니다.' },
+          applied: [],
+          skipped: [],
+          queries: accumulatedQueries,
+          pendingConfirmations: [],
+        }
+        setEntries(prev => [...prev.slice(-(MAX_LOG_ENTRIES - 1)), entry])
+        return
+      }
+      const errMsg = err instanceof Error ? err.message : 'OA AI 호출에 실패했습니다.'
+      const fallbackEntry: AiCommandLogEntry = {
+        id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+        timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+        input: text,
+        reply: `OA AI 호출 오류: ${errMsg}`,
+        source: 'oa_ai',
+        modelLabel,
+        envelope: {
+          mode: 'unsupported',
+          reply: `OA AI 호출 오류: ${errMsg}`,
+          unsupported: {
+            reasonCode: 'capability_not_supported',
+            missingRequirement: errMsg,
+            alternatives: [
+              { label: '로컬 엔진 도움말 (/help)', prompt: '/help' },
+            ],
+          },
+        },
+        applied: [],
+        skipped: [],
+        queries: accumulatedQueries,
+        pendingConfirmations: [],
+      }
+      setEntries(prev => [...prev.slice(-(MAX_LOG_ENTRIES - 1)), fallbackEntry])
+    } finally {
+      if (abortCtrlRef.current === ctrl) abortCtrlRef.current = null
+      setBusy(false)
+      setBusyStatus('')
+    }
+  }, [
+    activeConnection?.model,
+    applyResolvedEnvelope,
+    areaProjectId,
+    authRequest,
+    buildConversationHistory,
+    hostRef,
+    selectedConnectionId,
+    selectedModelId,
+  ])
+
+  const handleSubmit = useCallback(async (overrideText?: string, opts?: { forceLocal?: boolean }) => {
     const text = (overrideText ?? input).trim()
     if (!text || busy) return
     const host = hostRef.current
@@ -224,26 +563,76 @@ export function FloorplanAiCommandBar({
       promptHistoryRef.current = [text, ...promptHistoryRef.current.slice(0, 39)]
     }
 
-    const interpreted = interpretLocalCommand(text, host)
-    if (interpreted.isUndoRequest) {
-      handleUndoLatest()
-      const entry: AiCommandLogEntry = {
-        id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-        timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
-        input: text,
-        reply: undoStack.length ? '직전 AI 커맨드 배치를 되돌렸습니다.' : '되돌릴 실행 이력이 없습니다.',
-        envelope: interpreted.envelope,
-        applied: [],
-        skipped: [],
-        queries: [],
-        pendingConfirmations: [],
-      }
-      setEntries(prev => [...prev.slice(-(MAX_LOG_ENTRIES - 1)), entry])
+    const useLocal = Boolean(opts?.forceLocal) || engineSource === 'local' || !oaAiReady || isDeterministicLocalInput(text)
+    if (!useLocal) {
+      await runViaOaAi(text)
       return
     }
 
-    await executeEnvelope(text, interpreted.envelope, interpreted.preExecutedQueries)
-  }, [busy, executeEnvelope, handleUndoLatest, hostRef, input, onFocus, undoStack.length])
+    setBusy(true)
+    try {
+      const interpreted = interpretLocalCommand(text, host, latestClarification)
+      if (interpreted.isUndoRequest) {
+        handleUndoLatest()
+        const entry: AiCommandLogEntry = {
+          id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+          input: text,
+          reply: undoStack.length ? '직전 AI 커맨드 배치를 되돌렸습니다.' : '되돌릴 실행 이력이 없습니다.',
+          source: 'local',
+          envelope: interpreted.envelope,
+          applied: [],
+          skipped: [],
+          queries: [],
+          pendingConfirmations: [],
+        }
+        setEntries(prev => [...prev.slice(-(MAX_LOG_ENTRIES - 1)), entry])
+        return
+      }
+
+      await applyResolvedEnvelope(text, interpreted.envelope, {
+        source: 'local',
+        preExecutedQueries: interpreted.preExecutedQueries,
+      })
+    } finally {
+      setBusy(false)
+    }
+  }, [
+    applyResolvedEnvelope,
+    busy,
+    engineSource,
+    handleUndoLatest,
+    hostRef,
+    input,
+    latestClarification,
+    oaAiReady,
+    onFocus,
+    runViaOaAi,
+    undoStack.length,
+  ])
+
+  const handleSelectClarifyOption = useCallback(async (entryId: string, opt: FloorplanClarificationOption) => {
+    if (busy) return
+    setEntries(prev => prev.map(e => (e.id === entryId ? { ...e, clarifyResolved: true } : e)))
+    if (opt.action) {
+      setBusy(true)
+      try {
+        await applyResolvedEnvelope(
+          opt.label,
+          {
+            mode: 'execute',
+            reply: `'${opt.label}' 선택지를 실행합니다.`,
+            actions: [opt.action],
+          },
+          { source: engineSource === 'oa_ai' && oaAiReady ? 'oa_ai' : 'local' },
+        )
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    await handleSubmit(opt.value)
+  }, [applyResolvedEnvelope, busy, engineSource, handleSubmit, oaAiReady])
 
   const handleConfirmTier2 = useCallback(async (entryId: string, actionIdx: number, approve: boolean) => {
     const host = hostRef.current
@@ -340,7 +729,7 @@ export function FloorplanAiCommandBar({
     }
   }
 
-  // Expose deterministic Phase 1/2 automation & test hook on window without secrets
+  // Expose deterministic Phase 1/2 browser bridge without secrets
   useEffect(() => {
     const w = window as unknown as {
       __DESIGN_ATLAS_FP_AGENT__?: {
@@ -349,26 +738,28 @@ export function FloorplanAiCommandBar({
         undo: () => void
         getContextDigest: () => Record<string, unknown> | null
         runQuery: (query: Parameters<typeof runFloorplanQuery>[1]) => QueryResultEntry | null
+        refreshOaModels: () => Promise<void>
       }
     }
     w.__DESIGN_ATLAS_FP_AGENT__ = {
       runCommand: text => handleSubmit(text),
-      executePlan: plan => executeEnvelope('[programmatic]', plan),
+      executePlan: plan => applyResolvedEnvelope('[programmatic]', plan, { source: 'local' }),
       undo: handleUndoLatest,
       getContextDigest: () => (hostRef.current ? runFloorplanQuery(hostRef.current, { type: 'query.context' }).rawData as Record<string, unknown> : null),
       runQuery: q => (hostRef.current ? runFloorplanQuery(hostRef.current, q) : null),
+      refreshOaModels: () => loadOaModels({ force: true }),
     }
     return () => {
       delete w.__DESIGN_ATLAS_FP_AGENT__
     }
-  }, [executeEnvelope, handleSubmit, handleUndoLatest, hostRef])
+  }, [applyResolvedEnvelope, handleSubmit, handleUndoLatest, hostRef, loadOaModels])
 
   const stageW = Math.max(360, stageBounds.w)
   const stageH = Math.max(320, stageBounds.h)
   const usableH = Math.max(180, stageH - stageBounds.topInset - stageBounds.bottomInset - 16)
-  const defaultW = Math.min(580, Math.max(380, Math.round(stageW * (stageW >= 2400 ? 0.24 : 0.46))))
-  const defaultH = Math.min(430, Math.max(270, Math.round(usableH * 0.56)))
-  const collapsedW = 248
+  const defaultW = Math.min(600, Math.max(390, Math.round(stageW * (stageW >= 2400 ? 0.24 : 0.48))))
+  const defaultH = Math.min(460, Math.max(290, Math.round(usableH * 0.58)))
+  const collapsedW = 264
   const defaultTop = collapsed
     ? Math.max(10, usableH - 42)
     : Math.max(10, usableH - defaultH - 8)
@@ -384,6 +775,12 @@ export function FloorplanAiCommandBar({
       return next
     })
   }
+
+  const headerModeLabel = engineSource === 'oa_ai' && oaAiReady
+    ? `OA AI · ${selectedModelId || activeConnection?.model || '준비'}`
+    : modelsInfo?.connections.length && !oaAiReady
+      ? formatAiNoticeLabel(activeConnection?.credential_error || modelsInfo.notice)
+      : '로컬 엔진'
 
   return (
     <FloatingLegendPanel
@@ -405,8 +802,11 @@ export function FloorplanAiCommandBar({
         </span>
       )}
       headerExtra={(
-        <span className="fp-ai-mode-pill" title="Phase 1 로컬 커맨드 엔진 · Phase 2에서 사내 OA AI 모델과 직결됩니다">
-          Phase 1 · 로컬/JSON
+        <span
+          className={`fp-ai-mode-pill${engineSource === 'oa_ai' && oaAiReady ? ' is-oa' : ''}`}
+          title={oaAiReady ? '사내 OA OpenAI 호환 AI 모델 연결됨' : 'OA AI 미연결 시 로컬 규칙·JSON·Tcl 엔진으로 동작합니다'}
+        >
+          {headerModeLabel}
         </span>
       )}
       stageSize={{ w: stageW, h: stageH }}
@@ -417,11 +817,11 @@ export function FloorplanAiCommandBar({
       defaultRight={defaultRight}
       defaultWidth={defaultW}
       defaultHeight={defaultH}
-      defaultMaxWidth={760}
-      defaultMaxHeightRatio={0.78}
-      collapsedMaxWidth={280}
-      minWidth={340}
-      minHeight={210}
+      defaultMaxWidth={780}
+      defaultMaxHeightRatio={0.8}
+      collapsedMaxWidth={290}
+      minWidth={350}
+      minHeight={220}
       zIndex={zIndex}
       onFocus={onFocus}
       collapsed={collapsed}
@@ -435,10 +835,81 @@ export function FloorplanAiCommandBar({
     >
       <div className="fp-ai-cmd-inner">
         <div className="fp-ai-cmd-subbar">
-          <span className="fp-ai-target-pill">
-            {isSplit ? `대상: 포커스 창 ${focusedPaneNumber}` : '대상: 기준 도면'}
-          </span>
+          <div className="fp-ai-engine-row">
+            <div className="fp-ai-source-switch" role="group" aria-label="AI 실행 모드">
+              <button
+                type="button"
+                className={`fp-ai-source-btn${engineSource === 'oa_ai' && oaAiReady ? ' is-active' : ''}`}
+                disabled={!oaAiReady || busy}
+                title={oaAiReady ? '사내 OA AI 모델로 자연어 계획 수립' : formatAiNoticeLabel(modelsInfo?.notice)}
+                onClick={() => setEngineSource('oa_ai')}
+              >
+                <Bot size={11} aria-hidden="true" />
+                <span>OA AI</span>
+              </button>
+              <button
+                type="button"
+                className={`fp-ai-source-btn${engineSource === 'local' || !oaAiReady ? ' is-active' : ''}`}
+                disabled={busy}
+                title="로컬 규칙·JSON·Tcl 엔진 (모델 호출 없이 즉시 실행)"
+                onClick={() => setEngineSource('local')}
+              >
+                <Cpu size={11} aria-hidden="true" />
+                <span>로컬</span>
+              </button>
+            </div>
+
+            {engineSource === 'oa_ai' && oaAiReady && (
+              <>
+                {modelsInfo && modelsInfo.connections.length > 1 && (
+                  <select
+                    className="fp-ai-model-select"
+                    aria-label="OA AI 연결 선택"
+                    value={selectedConnectionId}
+                    disabled={busy}
+                    onChange={e => setSelectedConnectionId(e.target.value)}
+                  >
+                    {modelsInfo.connections.map(conn => (
+                      <option key={conn.id} value={conn.id} disabled={!conn.credential_ready}>
+                        {conn.label}{!conn.credential_ready ? ' (토큰 필요)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {activeModelChoices.length > 0 && (
+                  <select
+                    className="fp-ai-model-select"
+                    aria-label="OA AI 모델 선택"
+                    value={selectedModelId}
+                    disabled={busy}
+                    onChange={e => setSelectedModelId(e.target.value)}
+                  >
+                    {activeModelChoices.map(m => (
+                      <option key={m} value={m}>{m}</option>
+                    ))}
+                  </select>
+                )}
+              </>
+            )}
+
+            {!demo && (
+              <button
+                type="button"
+                className="fp-ai-mini-btn"
+                disabled={modelsLoading || busy}
+                title="사용 가능한 OA AI 연결/모델 다시 확인"
+                aria-label="OA AI 모델 목록 새로고침"
+                onClick={() => void loadOaModels({ force: true })}
+              >
+                <RefreshCw size={11} className={modelsLoading ? 'spin' : undefined} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
           <div className="fp-ai-subbar-actions">
+            <span className="fp-ai-target-pill">
+              {isSplit ? `창 ${focusedPaneNumber}` : '기준 도면'}
+            </span>
             <button
               type="button"
               className="fp-ai-mini-btn"
@@ -454,6 +925,7 @@ export function FloorplanAiCommandBar({
                 type="button"
                 className="fp-ai-mini-btn"
                 title="대화 기록 비우기"
+                disabled={busy}
                 onClick={() => setEntries([])}
               >
                 <Trash2 size={12} aria-hidden="true" />
@@ -483,20 +955,91 @@ export function FloorplanAiCommandBar({
             <div className="fp-ai-empty">
               <p>자연어 명령, JSON 액션 플랜(<code>{`{"actions":[...]}`}</code>), 또는 Bound Tcl을 입력하세요.</p>
               <p className="fp-ai-empty-sub">
-                예: <em>&ldquo;LVT 히트맵 켜고 40% 이상만 보여줘&rdquo;</em> · <em>&ldquo;좌우 분할하고 카메라 동기화 켜줘&rdquo;</em> · <code>/help</code>
+                모호한 요청은 선택지로 역질문하고, 뷰어에서 불가능한 작업은 사유와 대안을 안내합니다. (<code>/help</code>)
               </p>
             </div>
           ) : (
             entries.map(entry => {
               const jsonOpen = expandedJsonIds.has(entry.id)
+              const clar = entry.envelope.mode === 'clarify' ? entry.envelope.clarification : undefined
+              const unsup = entry.envelope.mode === 'unsupported' ? entry.envelope.unsupported : undefined
+
               return (
                 <article key={entry.id} className="fp-ai-entry">
                   <div className="fp-ai-entry-user">
                     <span className="fp-ai-entry-time">{entry.timestamp}</span>
                     <span className="fp-ai-entry-prompt">{entry.input}</span>
+                    <span className={`fp-ai-src-tag is-${entry.source}`}>
+                      {entry.source === 'oa_ai'
+                        ? `${entry.modelLabel || 'OA AI'}${entry.hopCount && entry.hopCount > 1 ? ` · ${entry.hopCount}hop` : ''}`
+                        : '로컬'}
+                    </span>
                   </div>
 
                   {entry.reply && <div className="fp-ai-entry-reply">{entry.reply}</div>}
+
+                  {clar && (
+                    <div className={`fp-ai-clarify-card${entry.clarifyResolved ? ' is-resolved' : ''}`}>
+                      <div className="fp-ai-clarify-head">
+                        <HelpCircle size={13} aria-hidden="true" />
+                        <strong>추가 확인 필요 (역질문)</strong>
+                      </div>
+                      <p className="fp-ai-clarify-q">{clar.question}</p>
+                      {clar.options.length > 0 && (
+                        <div className="fp-ai-clarify-options">
+                          {clar.options.map((opt, idx) => (
+                            <button
+                              key={`opt-${idx}`}
+                              type="button"
+                              className="fp-ai-clarify-opt-btn"
+                              disabled={busy}
+                              onClick={() => void handleSelectClarifyOption(entry.id, opt)}
+                            >
+                              <span className="fp-ai-opt-num">{idx + 1}</span>
+                              <span>{opt.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {clar.allowFreeText && !entry.clarifyResolved && (
+                        <span className="fp-ai-clarify-hint">
+                          번호(예: 1번) 또는 아래 입력창에 직접 답변할 수 있습니다.
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {unsup && (
+                    <div className="fp-ai-unsupported-card" role="note">
+                      <div className="fp-ai-unsupported-head">
+                        <Ban size={13} aria-hidden="true" />
+                        <strong>수행 불가</strong>
+                        <span className="fp-ai-unsupported-badge">
+                          {UNSUPPORTED_REASON_LABELS[unsup.reasonCode] || '미지원'}
+                        </span>
+                      </div>
+                      <p className="fp-ai-unsupported-reason">{unsup.missingRequirement}</p>
+                      {unsup.alternatives.length > 0 && (
+                        <div className="fp-ai-alt-list">
+                          <span className="fp-ai-alt-label">대신 가능한 작업:</span>
+                          <div className="fp-ai-alt-btns">
+                            {unsup.alternatives.map((alt, idx) => (
+                              <button
+                                key={`alt-${idx}`}
+                                type="button"
+                                className="fp-ai-alt-btn"
+                                disabled={busy}
+                                title={alt.prompt}
+                                onClick={() => void handleSubmit(alt.prompt)}
+                              >
+                                {alt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {(entry.applied.length > 0 || entry.skipped.length > 0) && (
                     <div className="fp-ai-trace-list">
@@ -642,6 +1185,12 @@ export function FloorplanAiCommandBar({
               )
             })
           )}
+          {busy && busyStatus && (
+            <div className="fp-ai-busy-row" role="status">
+              <LoaderCircle size={13} className="spin" aria-hidden="true" />
+              <span>{busyStatus}</span>
+            </div>
+          )}
         </div>
 
         <form
@@ -659,20 +1208,37 @@ export function FloorplanAiCommandBar({
             onChange={e => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
             onFocus={onFocus}
-            placeholder="명령 입력 (예: M4 혼잡 핫스팟 확대 / 좌우 분할 / JSON 플랜 / /help) · Enter 실행"
+            placeholder={
+              latestClarification
+                ? '역질문 답변 입력 (번호 또는 자유 텍스트) · Enter'
+                : '자연어 명령 입력 (예: M4 혼잡 핫스팟 확대 / 좌우 분할 / /help) · Enter 실행'
+            }
             aria-label="Floorplan AI 자연어 명령 입력"
             disabled={busy}
           />
-          <button
-            type="submit"
-            className="fp-ai-send-btn"
-            disabled={busy || !input.trim()}
-            title="실행 (Enter)"
-            aria-label="명령 실행"
-          >
-            <CornerDownLeft size={14} aria-hidden="true" />
-            <span>실행</span>
-          </button>
+          {busy && abortCtrlRef.current ? (
+            <button
+              type="button"
+              className="fp-ai-send-btn is-stop"
+              title="진행 중인 OA AI 요청 중단"
+              aria-label="요청 중단"
+              onClick={handleAbort}
+            >
+              <Square size={12} aria-hidden="true" />
+              <span>중단</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="fp-ai-send-btn"
+              disabled={busy || !input.trim()}
+              title="실행 (Enter)"
+              aria-label="명령 실행"
+            >
+              <CornerDownLeft size={14} aria-hidden="true" />
+              <span>실행</span>
+            </button>
+          )}
         </form>
       </div>
     </FloatingLegendPanel>
