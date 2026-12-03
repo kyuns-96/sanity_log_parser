@@ -197,6 +197,7 @@ export interface CtsClockSummary {
   root_y: number
   is_generated?: boolean
   parent_clock_id?: number | null
+  parent_clock_ids?: number[]
   master_clock_id?: number | null
   gen_rule?: string
   period_ns?: number | null
@@ -220,6 +221,12 @@ export interface CtsClockSummary {
   latency_hist: CtsHistogram | null
   skew_hist: CtsHistogram | null
   skew_groups: string[]
+}
+
+export interface CtsClockSet {
+  id: number
+  clock_ids: number[]
+  primary_clock_id: number
 }
 
 export interface CtsBoundSummary {
@@ -270,6 +277,7 @@ export interface CtsPackIndex {
   wire_widths_um: number[]
   skew_groups: string[]
   clocks: CtsClockSummary[]
+  clock_sets?: CtsClockSet[]
   bounds: CtsBoundSummary[]
   macro_sinks: CtsMacroSink[]
   blocks: CtsPackBlockRef[]
@@ -342,6 +350,7 @@ export interface CtsSinkRecord {
   kind: 'FF' | 'Latch' | 'Macro CLK'
   sinkRole: 'Implicit Sink' | 'Macro Sink'
   clockId: number
+  clockIds: number[]
   clockName: string
   skewGroupId: number
   skewGroupName: string
@@ -400,10 +409,13 @@ export class CtsPackStore {
   readonly childrenByNodeId: Map<number, number[]>
   readonly rootsByClockId: Map<number, number[]>
   readonly clockById: Map<number, CtsClockSummary>
+  readonly clockSetById: Map<number, CtsClockSet>
   readonly clockNameById: Map<number, string>
   readonly boundNameById: Map<number, string>
   readonly macroSinkBySinkIdx: Map<number, CtsMacroSink>
   readonly parentClockIdById: Map<number, number | null>
+  readonly parentClockIdsById: Map<number, number[]>
+  readonly primaryChildClockIdsById: Map<number, number[]>
   readonly childClockIdsById: Map<number, number[]>
   readonly rootClockIds: number[]
   readonly clockDepthById: Map<number, number>
@@ -423,10 +435,17 @@ export class CtsPackStore {
     this.childrenByNodeId = new Map()
     this.rootsByClockId = new Map()
     this.clockById = new Map(index.clocks.map(c => [c.id, c]))
+    this.clockSetById = new Map((index.clock_sets || []).map(cs => [cs.id, cs]))
     this.clockNameById = new Map(index.clocks.map(c => [c.id, c.name]))
+    for (const cs of index.clock_sets || []) {
+      const names = cs.clock_ids.map(id => this.clockNameById.get(id) || `clk_${id}`)
+      this.clockNameById.set(cs.id, names.join(' + '))
+    }
     this.boundNameById = new Map(index.bounds.map(b => [b.id, b.name]))
     this.macroSinkBySinkIdx = new Map()
     this.parentClockIdById = new Map()
+    this.parentClockIdsById = new Map()
+    this.primaryChildClockIdsById = new Map()
     this.childClockIdsById = new Map()
     this.rootClockIds = []
     this.clockDepthById = new Map()
@@ -436,71 +455,136 @@ export class CtsPackStore {
       this.nodeIdxById.set(nodes.nodeId[i], i)
     }
 
-    const inferredClockParent = new Map<number, number>()
+    const inferredClockParents = new Map<number, number[]>()
     for (let i = 0; i < nodes.count; i++) {
       const nid = nodes.nodeId[i]
       const pid = nodes.parentId[i]
-      const cid = nodes.clockId[i]
+      const rawCid = nodes.clockId[i]
+      const members = this.getMemberClockIds(rawCid)
       if (pid < 0) {
-        const list = this.rootsByClockId.get(cid) || []
-        list.push(nid)
-        this.rootsByClockId.set(cid, list)
+        for (const mcid of members) {
+          const list = this.rootsByClockId.get(mcid) || []
+          list.push(nid)
+          this.rootsByClockId.set(mcid, list)
+        }
       } else {
         const list = this.childrenByNodeId.get(pid) || []
         list.push(nid)
         this.childrenByNodeId.set(pid, list)
         const pIdx = this.nodeIdxById.get(pid)
         if (pIdx !== undefined) {
-          const pCid = nodes.clockId[pIdx]
-          if (pCid !== cid) {
-            if (!inferredClockParent.has(cid)) inferredClockParent.set(cid, pCid)
-            // Also register cross-clock entry nodes as local tree roots for that generated clock
-            const rlist = this.rootsByClockId.get(cid) || []
-            rlist.push(nid)
-            this.rootsByClockId.set(cid, rlist)
+          const parentMembers = this.getMemberClockIds(nodes.clockId[pIdx])
+          const parentSet = new Set(parentMembers)
+          for (const mcid of members) {
+            if (!parentSet.has(mcid)) {
+              // Register cross-clock or shared-MUX entry nodes as local tree roots for every newly-entering clock
+              const rlist = this.rootsByClockId.get(mcid) || []
+              rlist.push(nid)
+              this.rootsByClockId.set(mcid, rlist)
+              let pList = inferredClockParents.get(mcid)
+              if (!pList) {
+                pList = []
+                inferredClockParents.set(mcid, pList)
+              }
+              for (const pm of parentMembers) {
+                if (pm !== mcid && !pList.includes(pm)) pList.push(pm)
+              }
+            }
           }
         }
       }
     }
 
-    // Build cycle-safe Root Master -> Generated -> Generated clock hierarchy
+    // Build cycle-safe multi-parent clock DAG (`parentClockIdsById`) and primary representative tree (`parentClockIdById`)
+    const rawParentsById = new Map<number, number[]>()
     for (const ck of index.clocks) {
-      let pCid: number | null = null
+      const plist: number[] = []
       if (ck.parent_clock_id !== undefined && ck.parent_clock_id !== null && this.clockById.has(ck.parent_clock_id) && ck.parent_clock_id !== ck.id) {
-        pCid = ck.parent_clock_id
-      } else if (inferredClockParent.has(ck.id) && this.clockById.has(inferredClockParent.get(ck.id)!)) {
-        pCid = inferredClockParent.get(ck.id)!
+        plist.push(ck.parent_clock_id)
       }
-      this.parentClockIdById.set(ck.id, pCid)
-    }
-    // Break any cycle defensively
-    for (const ck of index.clocks) {
-      const seen = new Set<number>([ck.id])
-      let cur = this.parentClockIdById.get(ck.id) ?? null
-      while (cur !== null) {
-        if (seen.has(cur)) {
-          this.parentClockIdById.set(ck.id, null)
-          break
+      if (Array.isArray(ck.parent_clock_ids)) {
+        for (const pid of ck.parent_clock_ids) {
+          if (this.clockById.has(pid) && pid !== ck.id && !plist.includes(pid)) {
+            plist.push(pid)
+          }
         }
-        seen.add(cur)
-        cur = this.parentClockIdById.get(cur) ?? null
       }
+      if (plist.length === 0) {
+        for (const ip of inferredClockParents.get(ck.id) || []) {
+          if (this.clockById.has(ip) && ip !== ck.id && !plist.includes(ip)) {
+            plist.push(ip)
+          }
+        }
+      }
+      rawParentsById.set(ck.id, plist)
+      this.parentClockIdsById.set(ck.id, [])
     }
+
+    const canReachParent = (startCid: number, targetCid: number): boolean => {
+      const stack = [startCid]
+      const seen = new Set<number>()
+      while (stack.length > 0) {
+        const cur = stack.pop()!
+        if (cur === targetCid) return true
+        if (seen.has(cur)) continue
+        seen.add(cur)
+        for (const nxt of this.parentClockIdsById.get(cur) || []) {
+          if (!seen.has(nxt)) stack.push(nxt)
+        }
+      }
+      return false
+    }
+
     for (const ck of index.clocks) {
-      const pCid = this.parentClockIdById.get(ck.id) ?? null
-      if (pCid === null) {
+      const accepted: number[] = []
+      for (const pid of rawParentsById.get(ck.id) || []) {
+        if (pid === ck.id || accepted.includes(pid)) continue
+        if (canReachParent(pid, ck.id)) continue
+        accepted.push(pid)
+        this.parentClockIdsById.get(ck.id)!.push(pid)
+      }
+      this.parentClockIdById.set(ck.id, accepted.length > 0 ? accepted[0] : null)
+    }
+
+    for (const ck of index.clocks) {
+      const parents = this.parentClockIdsById.get(ck.id) || []
+      const primaryParent = this.parentClockIdById.get(ck.id) ?? null
+      if (parents.length === 0) {
         this.rootClockIds.push(ck.id)
       } else {
-        const kids = this.childClockIdsById.get(pCid) || []
-        kids.push(ck.id)
-        this.childClockIdsById.set(pCid, kids)
+        for (const pCid of parents) {
+          const kids = this.childClockIdsById.get(pCid) || []
+          if (!kids.includes(ck.id)) kids.push(ck.id)
+          this.childClockIdsById.set(pCid, kids)
+        }
+        if (primaryParent !== null) {
+          const pkids = this.primaryChildClockIdsById.get(primaryParent) || []
+          if (!pkids.includes(ck.id)) pkids.push(ck.id)
+          this.primaryChildClockIdsById.set(primaryParent, pkids)
+        }
       }
     }
-    const assignDepth = (cid: number, d: number) => {
-      this.clockDepthById.set(cid, d)
-      for (const ch of this.childClockIdsById.get(cid) || []) assignDepth(ch, d + 1)
+
+    // Compute longest-path DAG depth per clock so every parent sits strictly left of its multi-parent child
+    const depthMemo = new Map<number, number>()
+    const computingDepth = new Set<number>()
+    const resolveClockDepth = (cid: number): number => {
+      const cached = depthMemo.get(cid)
+      if (cached !== undefined) return cached
+      if (computingDepth.has(cid)) return 0
+      computingDepth.add(cid)
+      const parents = this.parentClockIdsById.get(cid) || []
+      let d = 0
+      for (const p of parents) {
+        d = Math.max(d, resolveClockDepth(p) + 1)
+      }
+      computingDepth.delete(cid)
+      depthMemo.set(cid, d)
+      return d
     }
-    for (const rid of this.rootClockIds) assignDepth(rid, 0)
+    for (const ck of index.clocks) {
+      this.clockDepthById.set(ck.id, resolveClockDepth(ck.id))
+    }
 
     // Match indexed Hard Macro CLK pin entries to their corresponding SoA sink indices BEFORE physical dedupe
     if (index.macro_sinks.length > 0 && sinks.count > 0) {
@@ -541,13 +625,16 @@ export class CtsPackStore {
     let nextPhysId = 0
 
     for (let i = 0; i < sinks.count; i++) {
-      const cid = sinks.clockId[i]
-      let clist = sinkIndicesByClockId.get(cid)
-      if (!clist) {
-        clist = []
-        sinkIndicesByClockId.set(cid, clist)
+      const memberCids = this.getMemberClockIds(sinks.clockId[i])
+      for (let m = 0; m < memberCids.length; m++) {
+        const cid = memberCids[m]
+        let clist = sinkIndicesByClockId.get(cid)
+        if (!clist) {
+          clist = []
+          sinkIndicesByClockId.set(cid, clist)
+        }
+        clist.push(i)
       }
-      clist.push(i)
 
       const ms = this.macroSinkBySinkIdx.get(i)
       let pid: number | undefined
@@ -594,10 +681,15 @@ export class CtsPackStore {
       this.uniqueOobSinkCount = index.totals.out_of_bound_sinks
     }
 
-    // Precompute deduplicated per-clock & rolled-up family totals (zero double-counting across M -> G -> G)
+    // Precompute deduplicated per-clock & rolled-up family totals (zero double-counting across M -> G -> G or MUX sets)
     const seenStamp = new Int32Array(Math.max(1, nextPhysId))
     const seenOobStamp = new Int32Array(Math.max(1, nextPhysId))
     let stamp = 0
+    const nodeCountByRawClockId = new Map<number, number>()
+    for (let i = 0; i < nodes.count; i++) {
+      const rcid = nodes.clockId[i]
+      nodeCountByRawClockId.set(rcid, (nodeCountByRawClockId.get(rcid) ?? 0) + 1)
+    }
 
     for (const ck of index.clocks) {
       const fam = this.collectClockFamilyIds(ck.id)
@@ -656,6 +748,12 @@ export class CtsPackStore {
         }
       }
 
+      if (nodes.count > 0) {
+        for (const rcid of this.expandWithSharedClockSets(fam)) {
+          famCells += nodeCountByRawClockId.get(rcid) ?? 0
+        }
+      }
+
       for (const id of fam) {
         const c = this.clockById.get(id)
         if (!c) continue
@@ -663,7 +761,7 @@ export class CtsPackStore {
           famSinks += c.sink_count
           famOob += c.out_of_bound_sinks
         }
-        famCells += c.cell_count
+        if (nodes.count === 0) famCells += c.cell_count
         if (c.sink_count > 0) {
           if (c.min_depth < minD) minD = c.min_depth
           if (c.max_depth > maxD) maxD = c.max_depth
@@ -708,6 +806,9 @@ export class CtsPackStore {
     for (const kids of this.childClockIdsById.values()) {
       kids.sort(compareClocksBySinksDesc)
     }
+    for (const pkids of this.primaryChildClockIdsById.values()) {
+      pkids.sort(compareClocksBySinksDesc)
+    }
 
     const ordered: number[] = []
     const visitedOrder = new Set<number>()
@@ -715,7 +816,7 @@ export class CtsPackStore {
       if (visitedOrder.has(cid)) return
       visitedOrder.add(cid)
       ordered.push(cid)
-      for (const ch of this.childClockIdsById.get(cid) || []) walkOrder(ch)
+      for (const ch of this.primaryChildClockIdsById.get(cid) || []) walkOrder(ch)
     }
     for (const rid of this.rootClockIds) walkOrder(rid)
     const remainingIds = index.clocks.map(c => c.id).filter(id => !visitedOrder.has(id)).sort(compareClocksBySinksDesc)
@@ -723,10 +824,34 @@ export class CtsPackStore {
     this.orderedClockIds = ordered
   }
 
+  getMemberClockIds(rawClockId: number): number[] {
+    const cs = this.clockSetById.get(rawClockId)
+    return cs ? cs.clock_ids : [rawClockId]
+  }
+
+  getPrimaryClockId(rawClockId: number): number {
+    const cs = this.clockSetById.get(rawClockId)
+    return cs ? cs.primary_clock_id : rawClockId
+  }
+
+  expandWithSharedClockSets(realClockIds: Set<number>): Set<number> {
+    if (this.clockSetById.size === 0) return realClockIds
+    const out = new Set<number>(realClockIds)
+    for (const cs of this.clockSetById.values()) {
+      for (let i = 0; i < cs.clock_ids.length; i++) {
+        if (realClockIds.has(cs.clock_ids[i])) {
+          out.add(cs.id)
+          break
+        }
+      }
+    }
+    return out
+  }
+
   isBetterSinkRepresentative(candIdx: number, prevIdx: number): boolean {
     const s = this.sinks
-    const dCand = this.clockDepthById.get(s.clockId[candIdx]) ?? 0
-    const dPrev = this.clockDepthById.get(s.clockId[prevIdx]) ?? 0
+    const dCand = this.clockDepthById.get(this.getPrimaryClockId(s.clockId[candIdx])) ?? 0
+    const dPrev = this.clockDepthById.get(this.getPrimaryClockId(s.clockId[prevIdx])) ?? 0
     if (dCand !== dPrev) return dCand > dPrev
     const oobCand = (s.flags[candIdx] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0 ? 1 : 0
     const oobPrev = (s.flags[prevIdx] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0 ? 1 : 0
@@ -769,10 +894,14 @@ export class CtsPackStore {
     return out
   }
 
+  collectActiveRawClockIds(clockId: number, includeDerived = true): Set<number> {
+    const base = includeDerived ? this.collectClockFamilyIds(clockId) : new Set([clockId])
+    return this.expandWithSharedClockSets(base)
+  }
+
   resolveActiveClockIds(view: CtsViewState): Set<number> | null {
     if (view.clockId === null) return null
-    if (view.includeDerivedClocks === false) return new Set([view.clockId])
-    return this.collectClockFamilyIds(view.clockId)
+    return this.collectActiveRawClockIds(view.clockId, view.includeDerivedClocks !== false)
   }
 
   getClockAncestorChain(clockId: number): CtsClockSummary[] {
@@ -837,7 +966,9 @@ export class CtsPackStore {
         : isLatch
           ? `LATCH #${String(sinkIdx + 1).padStart(4, '0')}`
           : `FF #${String(sinkIdx + 1).padStart(4, '0')}`
-    const cid = s.clockId[sinkIdx]
+    const rawCid = s.clockId[sinkIdx]
+    const cid = this.getPrimaryClockId(rawCid)
+    const clockIds = this.getMemberClockIds(rawCid)
     const sgId = s.skewGroupId[sinkIdx]
     const bid = s.boundId[sinkIdx]
     const pNid = s.parentNodeId[sinkIdx]
@@ -852,7 +983,8 @@ export class CtsPackStore {
       kind,
       sinkRole: isMacro ? 'Macro Sink' : 'Implicit Sink',
       clockId: cid,
-      clockName: this.clockNameById.get(cid) || `clk_${cid}`,
+      clockIds,
+      clockName: this.clockNameById.get(rawCid) || this.clockNameById.get(cid) || `clk_${cid}`,
       skewGroupId: sgId,
       skewGroupName: sgId !== CTS_NO_SKEW_GROUP ? (this.index.skew_groups[sgId] || `sg_${sgId}`) : 'default',
       depth: s.depth[sinkIdx],

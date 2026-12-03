@@ -121,6 +121,7 @@ class CtsClockSummary(BaseModel):
     root_y: float
     is_generated: bool = False
     parent_clock_id: int | None = Field(default=None, ge=0, le=65_534)
+    parent_clock_ids: list[int] = Field(default_factory=list, max_length=64)
     master_clock_id: int | None = Field(default=None, ge=0, le=65_534)
     gen_rule: str = Field(default="", max_length=32)
     period_ns: float | None = Field(default=None, gt=0)
@@ -158,6 +159,19 @@ class CtsClockSummary(BaseModel):
             if not _is_printable(sg):
                 raise ValueError("Skew group name must be printable.")
         return self
+
+
+class CtsClockSet(BaseModel):
+    """Multi-clock ownership group for shared MUX/reconvergent subtrees.
+
+    Nodes, sinks, routes, and macro_sinks whose `clock_id` equals `CtsClockSet.id`
+    belong simultaneously to every real clock listed in `clock_ids` without duplicating
+    SoA rows. `id` is allocated strictly disjoint from `CtsClockSummary.id`.
+    """
+    model_config = ConfigDict(extra="forbid")
+    id: int = Field(ge=0, le=65_534)
+    clock_ids: list[int] = Field(min_length=2, max_length=256)
+    primary_clock_id: int = Field(ge=0, le=65_534)
 
 
 class CtsBoundSummary(BaseModel):
@@ -244,6 +258,7 @@ class CtsPackIndex(BaseModel):
     wire_widths_um: list[float] = Field(default_factory=list, max_length=256)
     skew_groups: list[str] = Field(default_factory=list, max_length=512)
     clocks: list[CtsClockSummary] = Field(default_factory=list, max_length=256)
+    clock_sets: list[CtsClockSet] = Field(default_factory=list, max_length=2048)
     bounds: list[CtsBoundSummary] = Field(default_factory=list, max_length=1000)
     macro_sinks: list[CtsMacroSink] = Field(default_factory=list, max_length=4000)
     blocks: list[CtsPackBlockRef] = Field(default_factory=list, max_length=4096)
@@ -262,6 +277,26 @@ class CtsPackIndex(BaseModel):
         for lay in self.metal_layers:
             if not _is_printable(lay):
                 raise ValueError("metal_layers entries must be printable.")
+        real_clock_ids = {c.id for c in self.clocks}
+        for c in self.clocks:
+            if c.parent_clock_ids:
+                if len(set(c.parent_clock_ids)) != len(c.parent_clock_ids):
+                    raise ValueError(f"clock {c.id} has duplicate parent_clock_ids.")
+                for pid in c.parent_clock_ids:
+                    if pid == c.id or pid not in real_clock_ids:
+                        raise ValueError(f"clock {c.id} has invalid parent_clock_id {pid} in parent_clock_ids.")
+        seen_set_ids: set[int] = set()
+        for cs in self.clock_sets:
+            if cs.id in real_clock_ids or cs.id in seen_set_ids:
+                raise ValueError(f"clock_set id {cs.id} collides with an existing clock or clock_set id.")
+            seen_set_ids.add(cs.id)
+            if len(set(cs.clock_ids)) != len(cs.clock_ids):
+                raise ValueError(f"clock_set {cs.id} has duplicate member clock_ids.")
+            for mid in cs.clock_ids:
+                if mid not in real_clock_ids:
+                    raise ValueError(f"clock_set {cs.id} references unknown clock_id {mid}.")
+            if cs.primary_clock_id not in cs.clock_ids:
+                raise ValueError(f"clock_set {cs.id} primary_clock_id {cs.primary_clock_id} must be in clock_ids.")
         part_limits: dict[int, int] = {}
         for idx, pref in enumerate(self.parts):
             if pref.part_no != idx:
@@ -566,6 +601,7 @@ def build_cts_pack_artifacts(
     node_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int, int, int, int]],
     sink_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int]],
     route_rows: list[tuple[int, int, int, int, int, int, int, int, int]],
+    clock_sets: list[CtsClockSet] | None = None,
     design_stage: str | None = None,
     pack_id: str | None = None,
     unique_sink_count: int | None = None,
@@ -649,6 +685,7 @@ def build_cts_pack_artifacts(
         wire_widths_um=wire_widths_um[:256],
         skew_groups=skew_groups[:512],
         clocks=clocks[:256],
+        clock_sets=list(clock_sets or [])[:2048],
         bounds=bounds[:1000],
         macro_sinks=macro_sinks[:4000],
         blocks=blocks_meta,

@@ -87,6 +87,14 @@ export function resolveCtsTimingBounds(store: CtsPackStore, activeClockIds: Set<
   return { minLat, latSpan: Math.max(1, maxLat - minLat), maxAbsSkew, maxSlew }
 }
 
+function resolveColorClockId(store: CtsPackStore, view: CtsViewState, rawClockId: number): number {
+  if (view.clockId !== null && store.clockSetById.has(rawClockId)) {
+    const members = store.getMemberClockIds(rawClockId)
+    if (members.includes(view.clockId)) return view.clockId
+  }
+  return store.getPrimaryClockId(rawClockId)
+}
+
 /** Resolve crisp CTS color hex for a single sink or Hard Macro CLK pin. */
 export function resolveCtsSinkColorHex(
   store: CtsPackStore,
@@ -113,7 +121,7 @@ export function resolveCtsSinkColorHex(
     return rgbToHex(spectrumRgb(opts.slewPs / Math.max(1, maxSlew), darkMode))
   }
   if (view.colorBy === 'clock') {
-    return clockColorHex(opts.clockId, darkMode)
+    return clockColorHex(resolveColorClockId(store, view, opts.clockId), darkMode)
   }
   if (view.colorBy === 'bound') {
     if (opts.outOfBound) return darkMode ? '#f87171' : '#dc2626'
@@ -441,7 +449,7 @@ export class CtsOverlayRenderer {
         } else if (view.routeColorBy === 'metal') {
           rgb = metalRgb[r.layerIdx[i]] || (darkMode ? [0.38, 0.65, 0.98] : [0.2, 0.5, 0.85])
         } else if (view.routeColorBy === 'clock') {
-          rgb = clkRgb[cid % clkRgb.length]
+          rgb = clkRgb[resolveColorClockId(store, view, cid) % clkRgb.length]
         } else if (view.routeColorBy === 'trunk_leaf') {
           rgb = isTrunk
             ? (darkMode ? [0.38, 0.65, 0.98] : [0.11, 0.35, 0.88])
@@ -558,7 +566,7 @@ export class CtsOverlayRenderer {
         } else if (view.colorBy === 'slew' && slw > 0) {
           rgb = spectrumRgb(slw / Math.max(1, maxSlew), darkMode)
         } else if (view.colorBy === 'clock') {
-          rgb = clkRgb[cid % clkRgb.length]
+          rgb = clkRgb[resolveColorClockId(store, view, cid) % clkRgb.length]
         } else if (view.colorBy === 'bound') {
           if (isOob) rgb = darkMode ? [0.97, 0.44, 0.44] : [0.86, 0.15, 0.15]
           else if (bid === CTS_NO_BOUND) rgb = [0.58, 0.64, 0.72]
@@ -613,7 +621,7 @@ export class CtsOverlayRenderer {
         if (view.colorBy === 'latency' && Number.isFinite(arr)) {
           rgb = spectrumRgb((arr - minLat) / latSpan, darkMode)
         } else if (view.colorBy === 'clock') {
-          rgb = clkRgb[cid % clkRgb.length]
+          rgb = clkRgb[resolveColorClockId(store, view, cid) % clkRgb.length]
         } else {
           rgb = depthRgb[Math.min(dep, depthRgb.length - 1)]
         }

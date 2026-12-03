@@ -1827,7 +1827,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const sortBy = query.sortBy ?? 'skew_abs'
       const status = query.status ?? 'all'
       const targetClkId = resolveClockId(store, query.clock)
-      const allowedClockIds = targetClkId !== null ? store.collectClockFamilyIds(targetClkId) : null
+      const allowedClockIds = targetClkId !== null ? store.collectActiveRawClockIds(targetClkId, true) : null
 
       const { sinks } = store
       const picked: { idx: number; score: number }[] = []
