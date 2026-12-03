@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
@@ -114,6 +114,124 @@ function fmtArea(um2: number): string {
   if (!Number.isFinite(um2) || um2 <= 0) return '0 µm²'
   if (um2 >= 1_000_000) return `${(um2 / 1_000_000).toFixed(3)} mm²`
   return `${Math.round(um2).toLocaleString()} µm²`
+}
+
+interface TopNumericInputProps {
+  value: number
+  min?: number
+  max?: number
+  step?: number
+  disabled?: boolean
+  resetKey?: string
+  onCommit: (next: number) => void
+}
+
+/**
+ * Controlled numeric input with local draft string while editing.
+ * Never clamps or snaps mid-keystroke so users can clear (e.g. `200` -> ``) and retype (`300`)
+ * freely without intermediate values snapping back to `min` or polluting Undo history.
+ */
+function TopNumericInput({ value, min, max, step, disabled, resetKey, onCommit }: TopNumericInputProps) {
+  const formatVal = (n: number) => (Number.isFinite(n) ? String(n) : '')
+  const [draft, setDraft] = useState<string>(() => formatVal(value))
+  const [commitTick, setCommitTick] = useState(0)
+  const focusedRef = useRef(false)
+  const skipNextBlurRef = useRef(false)
+  const lastCommittedRef = useRef<number>(value)
+
+  useEffect(() => {
+    focusedRef.current = false
+    setDraft(formatVal(value))
+    lastCommittedRef.current = value
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset draft when editing target switches
+  }, [resetKey])
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(formatVal(value))
+      lastCommittedRef.current = value
+    }
+  }, [value, commitTick])
+
+  const clampValue = (n: number) => {
+    let next = n
+    if (min !== undefined) next = Math.max(min, next)
+    if (max !== undefined) next = Math.min(max, next)
+    return next
+  }
+
+  const commitDraft = (raw: string) => {
+    const trimmed = raw.trim()
+    if (trimmed === '') {
+      setDraft(formatVal(value))
+      return
+    }
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed)) {
+      setDraft(formatVal(value))
+      return
+    }
+    const next = clampValue(parsed)
+    setDraft(formatVal(next))
+    if (next !== value || next !== lastCommittedRef.current) {
+      lastCommittedRef.current = next
+      onCommit(next)
+    }
+    setCommitTick(t => t + 1)
+  }
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      disabled={disabled}
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true
+      }}
+      onChange={e => {
+        const raw = e.target.value
+        setDraft(raw)
+        // Only commit immediately for native spinner / ArrowUp / ArrowDown step changes (no typing inputType)
+        const inputType = (e.nativeEvent as InputEvent | undefined)?.inputType
+        if (!inputType && raw.trim() !== '') {
+          const parsed = Number(raw.trim())
+          if (Number.isFinite(parsed)) {
+            const next = clampValue(parsed)
+            if (next !== lastCommittedRef.current) {
+              lastCommittedRef.current = next
+              onCommit(next)
+            }
+          }
+        }
+      }}
+      onBlur={() => {
+        focusedRef.current = false
+        if (skipNextBlurRef.current) {
+          skipNextBlurRef.current = false
+          return
+        }
+        commitDraft(draft)
+      }}
+      onKeyDown={e => {
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          skipNextBlurRef.current = true
+          focusedRef.current = false
+          commitDraft(draft)
+          e.currentTarget.blur()
+        } else if (e.key === 'Escape') {
+          e.preventDefault()
+          skipNextBlurRef.current = true
+          focusedRef.current = false
+          setDraft(formatVal(value))
+          e.currentTarget.blur()
+        }
+      }}
+    />
+  )
 }
 
 export function TopFloorplanInspector({
@@ -609,13 +727,12 @@ export function TopFloorplanInspector({
               <div className="fp-top-grid-3">
                 <label>
                   <span>Die W (µm)</span>
-                  <input
-                    type="number"
+                  <TopNumericInput
                     min={200}
                     step={50}
                     value={plan.die_width_um}
-                    onChange={e => {
-                      const v = Math.max(200, Number(e.target.value) || plan.die_width_um)
+                    resetKey={plan.id}
+                    onCommit={v => {
                       const nextPoly: [number, number][] = [[0, 0], [v, 0], [v, plan.die_height_um], [0, plan.die_height_um]]
                       onCommitPlanChange({ ...plan, die_width_um: v, die_polygon: nextPoly })
                     }}
@@ -623,13 +740,12 @@ export function TopFloorplanInspector({
                 </label>
                 <label>
                   <span>Die H (µm)</span>
-                  <input
-                    type="number"
+                  <TopNumericInput
                     min={200}
                     step={50}
                     value={plan.die_height_um}
-                    onChange={e => {
-                      const v = Math.max(200, Number(e.target.value) || plan.die_height_um)
+                    resetKey={plan.id}
+                    onCommit={v => {
                       const nextPoly: [number, number][] = [[0, 0], [plan.die_width_um, 0], [plan.die_width_um, v], [0, v]]
                       onCommitPlanChange({ ...plan, die_height_um: v, die_polygon: nextPoly })
                     }}
@@ -637,13 +753,13 @@ export function TopFloorplanInspector({
                 </label>
                 <label>
                   <span>목표 Util (%)</span>
-                  <input
-                    type="number"
+                  <TopNumericInput
                     min={20}
                     max={95}
                     step={1}
                     value={plan.target_util_pct}
-                    onChange={e => onCommitPlanChange({ ...plan, target_util_pct: Math.max(20, Math.min(95, Number(e.target.value) || 70)) })}
+                    resetKey={plan.id}
+                    onCommit={v => onCommitPlanChange({ ...plan, target_util_pct: v })}
                   />
                 </label>
               </div>
@@ -998,28 +1114,28 @@ export function TopFloorplanInspector({
                     <div className="fp-top-grid-2" style={{ marginTop: 8 }}>
                       <label>
                         <span>{selectedSb.mode === 'blackbox' ? '예상 STD Area (µm²)' : 'STD Area (µm²)'}</span>
-                        <input
-                          type="number"
+                        <TopNumericInput
                           min={0}
                           step={5000}
                           value={Math.round(selectedSb.est_std_area_um2)}
-                          onChange={e => updateSubblock(selectedSb.inst_name, cur => ({
+                          resetKey={selectedSb.inst_name}
+                          onCommit={v => updateSubblock(selectedSb.inst_name, cur => ({
                             ...cur,
-                            est_std_area_um2: Math.max(0, Number(e.target.value) || 0),
+                            est_std_area_um2: v,
                             area_source: cur.mode === 'blackbox' ? 'manual' : cur.area_source,
                           }))}
                         />
                       </label>
                       <label>
                         <span>Macro/SRAM Area (µm²)</span>
-                        <input
-                          type="number"
+                        <TopNumericInput
                           min={0}
                           step={5000}
                           value={Math.round(selectedSb.est_macro_area_um2)}
-                          onChange={e => updateSubblock(selectedSb.inst_name, cur => ({
+                          resetKey={selectedSb.inst_name}
+                          onCommit={v => updateSubblock(selectedSb.inst_name, cur => ({
                             ...cur,
-                            est_macro_area_um2: Math.max(0, Number(e.target.value) || 0),
+                            est_macro_area_um2: v,
                           }))}
                         />
                       </label>
@@ -1027,13 +1143,12 @@ export function TopFloorplanInspector({
                     {unitArea && unitArea > 0 && (
                       <label className="fp-top-full-field" style={{ marginTop: 6 }}>
                         <span>예상 Gate Count (kG, unit_area={unitArea} µm² 기준 자동 환산)</span>
-                        <input
-                          type="number"
+                        <TopNumericInput
                           min={0}
                           step={10}
                           value={Math.round((selectedSb.est_std_area_um2 / unitArea) / 100) / 10}
-                          onChange={e => {
-                            const kg = Math.max(0, Number(e.target.value) || 0)
+                          resetKey={selectedSb.inst_name}
+                          onCommit={kg => {
                             updateSubblock(selectedSb.inst_name, cur => ({
                               ...cur,
                               est_std_area_um2: Math.round(kg * 1000 * unitArea),
@@ -1051,44 +1166,44 @@ export function TopFloorplanInspector({
                   <div className="fp-top-grid-4">
                     <label>
                       <span>X (µm)</span>
-                      <input
-                        type="number"
+                      <TopNumericInput
                         step={10}
                         value={Math.round(selectedSb.llx * 10) / 10}
                         disabled={selectedSb.locked}
-                        onChange={e => updateSubblock(selectedSb.inst_name, cur => ({ ...cur, llx: Number(e.target.value) || 0 }))}
+                        resetKey={selectedSb.inst_name}
+                        onCommit={v => updateSubblock(selectedSb.inst_name, cur => ({ ...cur, llx: v }))}
                       />
                     </label>
                     <label>
                       <span>Y (µm)</span>
-                      <input
-                        type="number"
+                      <TopNumericInput
                         step={10}
                         value={Math.round(selectedSb.lly * 10) / 10}
                         disabled={selectedSb.locked}
-                        onChange={e => updateSubblock(selectedSb.inst_name, cur => ({ ...cur, lly: Number(e.target.value) || 0 }))}
+                        resetKey={selectedSb.inst_name}
+                        onCommit={v => updateSubblock(selectedSb.inst_name, cur => ({ ...cur, lly: v }))}
                       />
                     </label>
                     <label>
                       <span>Width (µm){selectedSb.kind !== 'subblock' ? ' · 고정' : ''}</span>
-                      <input
-                        type="number"
+                      <TopNumericInput
                         min={20}
                         step={10}
                         value={Math.round(selectedSb.width * 10) / 10}
                         disabled={selectedSb.locked || selectedSb.kind !== 'subblock'}
-                        onChange={e => handleResizeNumeric(selectedSb, Number(e.target.value) || selectedSb.width, selectedSb.height)}
+                        resetKey={selectedSb.inst_name}
+                        onCommit={v => handleResizeNumeric(selectedSb, v, selectedSb.height)}
                       />
                     </label>
                     <label>
                       <span>Height (µm){selectedSb.kind !== 'subblock' ? ' · 고정' : ''}</span>
-                      <input
-                        type="number"
+                      <TopNumericInput
                         min={20}
                         step={10}
                         value={Math.round(selectedSb.height * 10) / 10}
                         disabled={selectedSb.locked || selectedSb.kind !== 'subblock'}
-                        onChange={e => handleResizeNumeric(selectedSb, selectedSb.width, Number(e.target.value) || selectedSb.height)}
+                        resetKey={selectedSb.inst_name}
+                        onCommit={v => handleResizeNumeric(selectedSb, selectedSb.width, v)}
                       />
                     </label>
                   </div>
@@ -1111,12 +1226,12 @@ export function TopFloorplanInspector({
                     </label>
                     <label>
                       <span>Core Margin (µm)</span>
-                      <input
-                        type="number"
+                      <TopNumericInput
                         min={0}
                         step={2}
                         value={selectedSb.core_margin_um || 0}
-                        onChange={e => updateSubblock(selectedSb.inst_name, cur => ({ ...cur, core_margin_um: Math.max(0, Number(e.target.value) || 0) }))}
+                        resetKey={selectedSb.inst_name}
+                        onCommit={v => updateSubblock(selectedSb.inst_name, cur => ({ ...cur, core_margin_um: v }))}
                       />
                     </label>
                   </div>
