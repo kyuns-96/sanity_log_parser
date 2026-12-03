@@ -1192,7 +1192,12 @@ def extract_cts_from_def(
                         is_shield=is_shield,
                     ))
 
-        if drop_if_empty and len(data.sinks) == sinks_start and len(data.nodes) <= nodes_start + 1:
+        if (
+            drop_if_empty
+            and len(data.sinks) == sinks_start
+            and len(data.nodes) <= nodes_start + 1
+            and not added_cut_parents
+        ):
             del data.nodes[nodes_start:]
             del data.sinks[sinks_start:]
             del data.routes[routes_start:]
