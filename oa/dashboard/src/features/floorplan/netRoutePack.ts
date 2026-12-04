@@ -47,6 +47,7 @@ export interface NetRouteRenderMeta {
   pack_id?: string
   chunk_order?: 'name' | 'spatial'
   metal_layers: string[]
+  layer_default_widths_um?: number[]
   cache_hits?: number
   chunks_unchanged_skipped?: number
   dedup_ratio_pct?: number
@@ -329,6 +330,7 @@ export function buildDemoNetRouteRenderBuffer(
     meta: {
       mode,
       metal_layers: layers,
+      layer_default_widths_um: [0.04, 0.05, 0.06, 0.08, 0.12, 0.16, 0.24, 0.36],
       cache_hits: mode === 'diff' ? 0 : 2,
       chunks_unchanged_skipped: mode === 'diff' ? 22 : undefined,
       dedup_ratio_pct: mode === 'diff' ? 91.7 : undefined,
