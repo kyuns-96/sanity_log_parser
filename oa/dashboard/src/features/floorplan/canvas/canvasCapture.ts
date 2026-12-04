@@ -2,11 +2,9 @@ import {
   macroWorldPolygon,
   type CapturedCanvasSnapshot,
   type ColorBy,
-  type EditableBlockage,
   type EffectiveMacroBox,
   type FloorplanScene,
 } from '../floorplanApi'
-import { BLOCKAGE_KIND_META, blockageBbox } from './blockageModel'
 import { moduleLayerFocusKey, type ModuleLayer } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
 import type { CellHighlightLayer } from '../cellGl'
@@ -83,7 +81,6 @@ export interface CaptureCanvasContext {
   layers: Record<LayerKey, boolean>
   cellHighlightLayers: CellHighlightLayer[]
   userBounds: UserFloorplanBound[]
-  effectiveBlockages?: EditableBlockage[]
   boundAnalyses: Map<string, BoundContainmentSummary>
   showUserBoundViolations: boolean
 }
@@ -127,7 +124,6 @@ export async function captureFloorplanCanvasSnapshot(
     layers,
     cellHighlightLayers,
     userBounds,
-    effectiveBlockages,
     boundAnalyses,
     showUserBoundViolations,
   } = params
@@ -171,12 +167,13 @@ export async function captureFloorplanCanvasSnapshot(
       .fp-grid-minor{fill:none;stroke:var(--fp-grid-minor);} .fp-grid-major{fill:none;stroke:var(--fp-grid-major);}
       .fp-density{fill:#2563eb;fill-opacity:.14;} .fp-hatch-danger{stroke:var(--fp-danger);stroke-opacity:.55;}
       .fp-hatch-warn{stroke:var(--fp-warn);stroke-opacity:.5;}
+      .fp-hatch-partial{fill:#7c3aed;fill-opacity:.42;}
       .fp-die-title{font-family:sans-serif;font-size:13px;font-weight:700;fill:var(--ink);}
       .fp-die-sub{font-family:monospace;font-weight:500;fill:var(--text-muted);}
       .fp-coord{font-family:monospace;font-size:11px;fill:var(--text-muted);}
       .fp-halo{fill:none;stroke:var(--fp-halo);} .fp-ghost{fill:none;stroke:var(--fp-ghost);}
       .fp-region{fill:var(--fp-region);fill-opacity:.06;stroke:var(--fp-region);}
-      .fp-blockage{stroke:var(--fp-danger);} .fp-soft-blockage{stroke:var(--fp-warn);}
+      .fp-blockage{stroke:var(--fp-danger);} .fp-soft-blockage{stroke:var(--fp-warn);} .fp-partial-blockage{stroke:#7c3aed;}
       .fp-region-label,.fp-pin-label,.fp-waypoint-label{font-family:monospace;font-size:11px;font-weight:600;paint-order:stroke;stroke:var(--fp-die);stroke-width:3px;stroke-linejoin:round;}
       .fp-region-label{fill:var(--fp-region);} .fp-region-label.is-danger{fill:var(--fp-danger);} .fp-region-label.is-warn{fill:var(--fp-warn);}
       .fp-macro-name{font-family:monospace;font-size:11.5px;font-weight:600;fill:var(--ink);}
@@ -245,72 +242,6 @@ export async function captureFloorplanCanvasSnapshot(
       }
       if (ctsPackStore && ctsView?.enabled && ctsGlCanvasRef.current && ctsGlCanvasRef.current.width > 0 && ctsGlCanvasRef.current.height > 0) {
         ctx.drawImage(ctsGlCanvasRef.current, 0, 0, outW, stageOutH)
-      }
-
-      // Draw active editable placement blockages (Soft / Hard / Partial) on top of std-cell canvas
-      if (layers.halo && !ctsView?.enabled && effectiveBlockages && effectiveBlockages.length > 0) {
-        const sxOf = (ux: number) => ((ux - vbX) / vbW) * stageSize.w
-        const syOf = (uy: number) => ((-uy - vbY) / vbH) * stageSize.h
-        ctx.save()
-        ctx.scale(scale, scale)
-        ctx.beginPath()
-        ctx.rect(0, 0, stageSize.w, stageSize.h)
-        ctx.clip()
-        for (const blk of effectiveBlockages) {
-          if (blk.deleted || blk.points.length < 3) continue
-          const stroke = blk.kind === 'blockage'
-            ? (isDarkTheme ? '#f87171' : '#dc2626')
-            : blk.kind === 'partial_blockage'
-              ? (isDarkTheme ? '#a78bfa' : '#7c3aed')
-              : (isDarkTheme ? '#fbbf24' : '#d97706')
-          const fill = blk.kind === 'blockage'
-            ? (isDarkTheme ? 'rgba(248, 113, 113, 0.22)' : 'rgba(220, 38, 38, 0.18)')
-            : blk.kind === 'partial_blockage'
-              ? (isDarkTheme ? 'rgba(167, 139, 250, 0.22)' : 'rgba(124, 58, 237, 0.18)')
-              : (isDarkTheme ? 'rgba(251, 191, 36, 0.22)' : 'rgba(217, 119, 6, 0.18)')
-          ctx.save()
-          ctx.beginPath()
-          blk.points.forEach(([pxu, pyu], idx) => {
-            const x = sxOf(pxu)
-            const y = syOf(pyu)
-            if (idx === 0) ctx.moveTo(x, y)
-            else ctx.lineTo(x, y)
-          })
-          ctx.closePath()
-          ctx.fillStyle = fill
-          ctx.fill()
-          ctx.strokeStyle = stroke
-          ctx.lineWidth = 1.6
-          if (blk.kind === 'soft_blockage') ctx.setLineDash([5, 3])
-          else if (blk.kind === 'partial_blockage') ctx.setLineDash([6, 2.5, 2, 2.5])
-          ctx.stroke()
-          ctx.setLineDash([])
-          const [bx0, by0, bx1, by1] = blockageBbox(blk.points)
-          const wPx = sxOf(bx1) - sxOf(bx0)
-          const hPx = syOf(by0) - syOf(by1)
-          if (wPx > 54 && hPx > 20) {
-            const prefix = blk.kind === 'partial_blockage'
-              ? `PARTIAL ${Math.round(blk.max_density_pct ?? 50)}%`
-              : BLOCKAGE_KIND_META[blk.kind].shortLabel
-            const lbl = `${prefix} · ${blk.name}`
-            ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
-            const pw = Math.min(200, ctx.measureText(lbl).width + 10)
-            const lx = sxOf(bx0) + 4
-            const ly = syOf(by1) + 4
-            ctx.fillStyle = isDarkTheme ? 'rgba(15, 23, 42, 0.90)' : 'rgba(255, 255, 255, 0.92)'
-            ctx.strokeStyle = stroke
-            ctx.lineWidth = 0.9
-            ctx.beginPath()
-            ctx.roundRect(lx, ly, pw, 16, 3)
-            ctx.fill()
-            ctx.stroke()
-            ctx.fillStyle = stroke
-            ctx.textBaseline = 'middle'
-            ctx.fillText(lbl, lx + 5, ly + 8.5)
-          }
-          ctx.restore()
-        }
-        ctx.restore()
       }
 
       // Draw visible user command bounds & out-of-bound warning zones on top of std-cell canvas for crisp Confluence captures

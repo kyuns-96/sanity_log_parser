@@ -1,12 +1,13 @@
 /**
- * Interactive Floorplan Blockage (Soft / Hard / Partial) & Macro Halo Overlay.
+ * Interactive Selection Overlay for the active Floorplan Blockage & Macro Halo Handles.
  *
- * Sits above the WebGL std-cell canvas (`z-index: 6`, `pointer-events: none` on SVG root) so
- * blockages, their 8 resize handles, and the selected macro's 4-side Halo drag handles are
- * always crisp, selectable, draggable, and unobstructed.
+ * Unselected placement blockages are rendered at the very bottom of the base `<svg className="fp-svg">`
+ * (underneath Hard Macros and WebGL std-cells, with zero labels). This lightweight overlay mounts
+ * ONLY when a blockage is actively selected, a new blockage is being drawn, or a single macro is
+ * selected for 4-side Halo edge dragging.
  */
 
-import { useId, useState, type MouseEvent, type MutableRefObject } from 'react'
+import { useState, type MouseEvent, type MutableRefObject } from 'react'
 import { Copy, RotateCcw, ShieldBan, Trash2, X } from 'lucide-react'
 import type { BoundResizeHandle } from '../boundCommands'
 import {
@@ -83,21 +84,18 @@ function blockagePalette(kind: BlockageKind, dark: boolean) {
   if (kind === 'blockage') {
     return {
       stroke: dark ? '#f87171' : '#dc2626',
-      fill: dark ? 'rgba(248, 113, 113, 0.16)' : 'rgba(220, 38, 38, 0.12)',
-      hatch: dark ? '#f87171' : '#dc2626',
+      fill: dark ? 'rgba(248, 113, 113, 0.14)' : 'rgba(220, 38, 38, 0.10)',
     }
   }
   if (kind === 'partial_blockage') {
     return {
       stroke: dark ? '#a78bfa' : '#7c3aed',
-      fill: dark ? 'rgba(167, 139, 250, 0.16)' : 'rgba(124, 58, 237, 0.12)',
-      hatch: dark ? '#a78bfa' : '#7c3aed',
+      fill: dark ? 'rgba(167, 139, 250, 0.14)' : 'rgba(124, 58, 237, 0.10)',
     }
   }
   return {
     stroke: dark ? '#fbbf24' : '#d97706',
-    fill: dark ? 'rgba(251, 191, 36, 0.15)' : 'rgba(217, 119, 6, 0.12)',
-    hatch: dark ? '#fbbf24' : '#d97706',
+    fill: dark ? 'rgba(251, 191, 36, 0.14)' : 'rgba(217, 119, 6, 0.10)',
   }
 }
 
@@ -120,7 +118,6 @@ export function BlockageAndHaloOverlay({
   vbY,
   vbW,
   vbH,
-  k,
   px,
   screen,
   isDarkTheme,
@@ -130,12 +127,14 @@ export function BlockageAndHaloOverlay({
   stopArrowPan,
   setCanvasDrag,
 }: BlockageAndHaloOverlayProps) {
-  const uid = useId().replace(/:/g, '')
   const showHaloLayer = !ctsActive && (layers.halo || Boolean(blockageDrawKind) || Boolean(blockageDrawDraft))
-  const showBlockages = showHaloLayer && (blockages.length > 0 || Boolean(blockageDrawDraft))
+  const selectedBlk = (!isOffscreenCapture && showHaloLayer && selectedBlockageId)
+    ? blockages.find(b => b.id === selectedBlockageId) ?? null
+    : null
+  const showDrawDraft = !isOffscreenCapture && Boolean(blockageDrawDraft && blockageDrawKind)
   const showHaloHandles = !isOffscreenCapture && showHaloLayer && canWrite && Boolean(selectedHaloMacro) && (tool === 'inspect' || tool === 'sandbox') && !boundDrawMode && !blockageDrawKind && !cellSelectMode
 
-  if (!showBlockages && !showHaloHandles) return null
+  if (!selectedBlk && !showDrawDraft && !showHaloHandles) return null
 
   const allowSelect = !isOffscreenCapture && (tool === 'inspect' || tool === 'sandbox') && !boundDrawMode && !blockageDrawKind && !cellSelectMode
   const allowEdit = allowSelect && canWrite
@@ -145,52 +144,26 @@ export function BlockageAndHaloOverlay({
       viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
       preserveAspectRatio="xMidYMid meet"
       className="fp-blockage-overlay"
-      aria-label="편집 가능한 Blockage 및 Halo 오버레이"
+      aria-label="선택된 Blockage 및 Halo 편집 오버레이"
     >
-      <defs>
-        <pattern id={`${uid}-blk-hard`} width={px(8)} height={px(8)} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-          <line x1={0} y1={0} x2={0} y2={px(8)} stroke={isDarkTheme ? '#f87171' : '#dc2626'} strokeOpacity={0.34} strokeWidth={px(1.6)} />
-        </pattern>
-        <pattern id={`${uid}-blk-soft`} width={px(9)} height={px(9)} patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
-          <line x1={0} y1={0} x2={0} y2={px(9)} stroke={isDarkTheme ? '#fbbf24' : '#d97706'} strokeOpacity={0.36} strokeWidth={px(1.4)} />
-        </pattern>
-        <pattern id={`${uid}-blk-partial`} width={px(10)} height={px(10)} patternUnits="userSpaceOnUse">
-          <circle cx={px(3)} cy={px(3)} r={px(1.2)} fill={isDarkTheme ? '#a78bfa' : '#7c3aed'} fillOpacity={0.42} />
-          <circle cx={px(8)} cy={px(8)} r={px(1.2)} fill={isDarkTheme ? '#a78bfa' : '#7c3aed'} fillOpacity={0.42} />
-        </pattern>
-      </defs>
-
-      {/* 1. Interactive Placement Blockages (Soft / Hard / Partial) */}
-      {showBlockages && blockages.map(blk => {
+      {/* 1. Active Selected Blockage: highlight outline + move hit area + 8 resize handles (no permanent text label) */}
+      {selectedBlk && (() => {
+        const blk = selectedBlk
         const pts = blockageTransformDraft && blockageTransformDraft.blockageId === blk.id
           ? blockageTransformDraft.points
           : blk.points
         if (pts.length < 3) return null
         const [bx0, by0, bx1, by1] = blockageBbox(pts)
-        if (bx1 < vbX || bx0 > vbX + vbW || -by0 < vbY || -by1 > vbY + vbH) return null
-
         const pal = blockagePalette(blk.kind, isDarkTheme)
-        const isSel = selectedBlockageId === blk.id
         const isRect = isAxisAlignedBlockageRect(pts)
-        const hatchUrl = blk.kind === 'blockage'
-          ? `url(#${uid}-blk-hard)`
-          : blk.kind === 'partial_blockage'
-            ? `url(#${uid}-blk-partial)`
-            : `url(#${uid}-blk-soft)`
         const dash = blk.kind === 'soft_blockage'
           ? `${px(5)} ${px(3)}`
           : blk.kind === 'partial_blockage'
             ? `${px(6)} ${px(2.5)} ${px(1.8)} ${px(2.5)}`
             : undefined
         const ptsStr = pts.map(([x, y]) => `${x},${-y}`).join(' ')
-        const wPx = (bx1 - bx0) / Math.max(k, 1e-6)
-        const hPx = (by1 - by0) / Math.max(k, 1e-6)
-        const tagPrefix = blk.kind === 'partial_blockage'
-          ? `PARTIAL ${Math.round(blk.max_density_pct ?? 50)}%`
-          : BLOCKAGE_KIND_META[blk.kind].shortLabel
-        const label = `${tagPrefix} · ${blk.name}${blk.modified ? ' Δ' : ''}`
 
-        const handles: { h: BoundResizeHandle; x: number; y: number }[] = (isSel && allowEdit && isRect)
+        const handles: { h: BoundResizeHandle; x: number; y: number }[] = (allowEdit && isRect)
           ? [
               { h: 'nw', x: bx0, y: by1 },
               { h: 'n', x: (bx0 + bx1) * 0.5, y: by1 },
@@ -235,77 +208,42 @@ export function BlockageAndHaloOverlay({
         }
 
         return (
-          <g key={blk.id} className={`fp-edit-blockage${isSel ? ' is-selected' : ''}`}>
-            {/* Subtle tint fill + diagonal/dot hatch */}
+          <g key={blk.id} className="fp-edit-blockage is-selected">
             <polygon
               points={ptsStr}
               fill={pal.fill}
-              stroke="none"
-              pointerEvents="none"
-            />
-            <polygon
-              points={ptsStr}
-              fill={hatchUrl}
               stroke={pal.stroke}
-              strokeWidth={px(isSel ? 2.4 : 1.4)}
+              strokeWidth={px(2.2)}
               strokeDasharray={dash}
               strokeLinejoin="miter"
               style={allowSelect ? { pointerEvents: 'auto', cursor: allowEdit ? 'move' : 'pointer' } : { pointerEvents: 'none' }}
               onMouseDown={onBodyMouseDown}
             />
 
-            {/* Crisp label badge when large enough or selected */}
-            {(isSel || (wPx > 52 && hPx > 20)) && (
-              <g transform={screen(bx0, -by1)} pointerEvents="none">
-                <rect
-                  x={4}
-                  y={4}
-                  width={Math.min(220, Math.max(58, label.length * 6.2 + 12))}
-                  height={17}
-                  rx={3.5}
-                  fill={isDarkTheme ? 'rgba(15, 23, 42, 0.90)' : 'rgba(255, 255, 255, 0.92)'}
-                  stroke={pal.stroke}
-                  strokeWidth={isSel ? 1.4 : 0.9}
-                />
-                <text
-                  x={9}
-                  y={15.5}
-                  fontSize={9.5}
-                  fontWeight={700}
-                  fontFamily="var(--font-mono)"
-                  fill={pal.stroke}
-                >
-                  {label.length > 32 ? `${label.slice(0, 31)}…` : label}
-                </text>
-              </g>
-            )}
+            {/* Compact dimension readout while selected */}
+            <g transform={screen((bx0 + bx1) * 0.5, -by0)} pointerEvents="none">
+              <rect
+                x={-48}
+                y={5}
+                width={96}
+                height={16}
+                rx={3.5}
+                fill={isDarkTheme ? 'rgba(15, 23, 42, 0.92)' : 'rgba(15, 23, 42, 0.86)'}
+              />
+              <text
+                x={0}
+                y={16}
+                textAnchor="middle"
+                fontSize={9.5}
+                fontWeight={600}
+                fontFamily="var(--font-mono)"
+                fill="#ffffff"
+              >
+                {formatUm(bx1 - bx0)}×{formatUm(by1 - by0)}µm
+              </text>
+            </g>
 
-            {/* Live dimension readout while selected */}
-            {isSel && (
-              <g transform={screen((bx0 + bx1) * 0.5, -by0)} pointerEvents="none">
-                <rect
-                  x={-48}
-                  y={5}
-                  width={96}
-                  height={16}
-                  rx={3.5}
-                  fill={isDarkTheme ? 'rgba(15, 23, 42, 0.92)' : 'rgba(15, 23, 42, 0.86)'}
-                />
-                <text
-                  x={0}
-                  y={16}
-                  textAnchor="middle"
-                  fontSize={9.5}
-                  fontWeight={600}
-                  fontFamily="var(--font-mono)"
-                  fill="#ffffff"
-                >
-                  {formatUm(bx1 - bx0)}×{formatUm(by1 - by0)}µm
-                </text>
-              </g>
-            )}
-
-            {/* 8 Resize handles when selected */}
+            {/* 8 Resize handles */}
             {handles.map(({ h, x, y }) => (
               <g key={h} transform={screen(x, -y)}>
                 <rect
@@ -324,7 +262,7 @@ export function BlockageAndHaloOverlay({
             ))}
           </g>
         )
-      })}
+      })()}
 
       {/* 2. Live Draft Rectangle when Drawing a New Blockage */}
       {blockageDrawDraft && blockageDrawKind && (() => {
