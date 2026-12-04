@@ -2660,14 +2660,12 @@ export async function executeFloorplanActions(
           for (const p of targets) {
             if (p.canvasHandle) {
               p.canvasHandle.applyViewState({
-                ...(action.opacity !== undefined ? { cellOpacity: action.opacity } : {}),
-                ...(action.blur !== undefined ? { cellBlurStrength: action.blur } : {}),
-                ...(action.labelMode !== undefined ? { cellLabelMode: action.labelMode } : {}),
+                cellLabelMode: action.labelMode,
               })
               cnt++
             }
           }
-          record(cnt > 0, '셀 렌더링 스타일 변경')
+          record(cnt > 0, '셀 라벨 모드 변경')
           break
         }
 

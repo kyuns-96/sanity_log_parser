@@ -235,7 +235,7 @@ _REVIEW_CORE_PROMPT = """Floorplan Review 뷰어 제어 AI. 설명·마크다운
 
 기본 Actions (pane?:"focused"|"primary"|"all"|1..4):
 - camera.fit{}, camera.pan_zoom{zoom?,panX?,panY?}, camera.focus_point{x,y,minZoom?}, camera.focus_bbox{bbox:[x0,y0,x1,y1]}, camera.focus_macro{query,select?}, camera.focus_module{query,highlight?}, viewport.set_fullscreen{enabled}
-- view.set_layers{layers:{cellOutline?,density?,halo?,bounds?,notches?,labels?,pins?,pinLabels?,datapaths?,reviewPins?,diffOverlay?}}, view.set_color_by{colorBy:"kind"|"bist",bistGroup?}, view.set_cell_style{opacity?,blur?,labelMode?:"auto"|"number"|"focus"|"off"}, view.set_ahb_highlight{enabled}
+- view.set_layers{layers:{cellOutline?,density?,halo?,bounds?,notches?,labels?,pins?,pinLabels?,datapaths?,reviewPins?,diffOverlay?}}, view.set_color_by{colorBy:"kind"|"bist",bistGroup?}, view.set_cell_style{labelMode:"auto"|"number"|"focus"|"off"}, view.set_ahb_highlight{enabled}
 - heatmap.set{mode:"off"|"cell_fc"|"vt_ratio"|"routing_density",vtMinLvtPct?,routingLayer?,routingMinPct?}, heatmap.set_delta{enabled,compareStep?,compareFpId?}
 - modules.highlight{patterns:[...],color?,clearPrevious?,focusFirst?}, modules.color_all{enabled?}, modules.clear{}, modules.create_group{groupName,patterns:[...],color?,clearPrevious?}
 - tabs.create{title?}, tabs.select{tabId?,index?,title?}, tabs.rename{title,tabId?}, tabs.close{tabId?}

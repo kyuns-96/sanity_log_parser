@@ -92,10 +92,6 @@ export interface FloatingCtsAndPtPanelsProps {
   setModLegendRightSpan: Dispatch<SetStateAction<number>>
   cellLabelMode: CellLabelMode
   setCellLabelMode: Dispatch<SetStateAction<CellLabelMode>>
-  cellOpacity: number
-  setCellOpacity: Dispatch<SetStateAction<number>>
-  cellBlurStrength: number
-  setCellBlurStrength: Dispatch<SetStateAction<number>>
   hasCustomFlowOffsets: boolean
   resetAllFlowOffsets: () => void
   cellLabelLayout: CellLabelLayoutResult
@@ -165,10 +161,6 @@ export function FloatingCtsAndPtPanels({
   setModLegendRightSpan,
   cellLabelMode,
   setCellLabelMode,
-  cellOpacity,
-  setCellOpacity,
-  cellBlurStrength,
-  setCellBlurStrength,
   hasCustomFlowOffsets,
   resetAllFlowOffsets,
   cellLabelLayout,
@@ -693,32 +685,6 @@ export function FloatingCtsAndPtPanels({
                   ))}
                 </div>
               </div>
-              <div className="fp-legend-sliders">
-                <label className="fp-legend-slider" title="셀·매크로 하이라이트 투명도 조절">
-                  <span>투명도</span>
-                  <input
-                    type="range"
-                    min={20}
-                    max={100}
-                    step={5}
-                    value={Math.round(cellOpacity * 100)}
-                    onChange={e => setCellOpacity(Number(e.target.value) / 100)}
-                  />
-                  <b>{Math.round(cellOpacity * 100)}%</b>
-                </label>
-                <label className="fp-legend-slider" title="줌아웃 시 셀 연결 블러 강도 조절 (0% 끔 · 줌인 시 자동 0%)">
-                  <span>블러</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={200}
-                    step={10}
-                    value={Math.round(cellBlurStrength * 100)}
-                    onChange={e => setCellBlurStrength(Number(e.target.value) / 100)}
-                  />
-                  <b>{cellBlurStrength <= 0.01 ? '끔' : `${Math.round(cellBlurStrength * 100)}%`}</b>
-                </label>
-              </div>
               {hasCustomFlowOffsets && (
                 <div className="fp-legend-reset-bar">
                   <span>라벨·화살표 수동 조정됨</span>
@@ -867,34 +833,6 @@ export function FloatingCtsAndPtPanels({
                   ))}
                 </div>
               </div>
-              {cellPackStore && bistVisualGroups.some(bg => bg.ctrlNodeIds.length > 0) && (
-                <div className="fp-legend-sliders">
-                  <label className="fp-legend-slider" title="BIST 메모리·컨트롤러 하이라이트 투명도 조절">
-                    <span>투명도</span>
-                    <input
-                      type="range"
-                      min={20}
-                      max={100}
-                      step={5}
-                      value={Math.round(cellOpacity * 100)}
-                      onChange={e => setCellOpacity(Number(e.target.value) / 100)}
-                    />
-                    <b>{Math.round(cellOpacity * 100)}%</b>
-                  </label>
-                  <label className="fp-legend-slider" title="줌아웃 시 컨트롤러 셀 연결 블러 강도 조절">
-                    <span>블러</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={200}
-                      step={10}
-                      value={Math.round(cellBlurStrength * 100)}
-                      onChange={e => setCellBlurStrength(Number(e.target.value) / 100)}
-                    />
-                    <b>{cellBlurStrength <= 0.01 ? '끔' : `${Math.round(cellBlurStrength * 100)}%`}</b>
-                  </label>
-                </div>
-              )}
               {hasCustomFlowOffsets && (
                 <div className="fp-legend-reset-bar">
                   <span>라벨 위치 수동 조정됨</span>

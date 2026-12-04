@@ -596,8 +596,6 @@ export function FloorplanCanvas({
     })
   }, [isOffscreenCapture])
   const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
-  const [cellOpacityState, setCellOpacity] = useState(1.0)
-  const [cellBlurStrengthState, setCellBlurStrength] = useState(1.0)
   const [cellLabelModeState, setCellLabelMode] = useState<CellLabelMode>('auto')
   const [hoveredModule, setHoveredModule] = useState('')
   const [hoveredBistGroup, setHoveredBistGroup] = useState('')
@@ -611,8 +609,8 @@ export function FloorplanCanvas({
   } | null>(null)
   const boundTransformDraftRef = useRef(boundTransformDraft)
   boundTransformDraftRef.current = boundTransformDraft
-  const cellOpacity = captureViewState ? captureViewState.cellOpacity : cellOpacityState
-  const cellBlurStrength = captureViewState ? captureViewState.cellBlurStrength : cellBlurStrengthState
+  const cellOpacity = 1.0
+  const cellBlurStrength = 1.0
   const cellLabelMode = captureViewState ? captureViewState.cellLabelMode : cellLabelModeState
   const groupPillOffsets = captureViewState ? (captureViewState.groupPillOffsets ?? EMPTY_OFFSET_MAP) : groupPillOffsetsState
   const groupFlowArcOffsets = captureViewState ? (captureViewState.groupFlowArcOffsets ?? EMPTY_OFFSET_MAP) : groupFlowArcOffsetsState
@@ -1206,7 +1204,7 @@ export function FloorplanCanvas({
   useEffect(() => {
     if (isOffscreenCapture || suppressViewSyncRef.current) return
     onViewStateChangeRef.current?.(currentViewStateRef.current)
-  }, [isOffscreenCapture, layers, densityMap, cellOpacity, cellBlurStrength, cellLabelMode])
+  }, [isOffscreenCapture, layers, densityMap, cellLabelMode])
 
   useEffect(() => {
     if (isOffscreenCapture || suppressViewSyncRef.current) return
@@ -2195,8 +2193,6 @@ export function FloorplanCanvas({
         const nextZoom = next.zoom ?? currentViewStateRef.current.zoom
         const nextPanX = next.panX ?? currentViewStateRef.current.panX
         const nextPanY = next.panY ?? currentViewStateRef.current.panY
-        const nextCellOpacity = next.cellOpacity ?? currentViewStateRef.current.cellOpacity
-        const nextCellBlurStrength = next.cellBlurStrength ?? currentViewStateRef.current.cellBlurStrength
         const nextCellLabelMode = next.cellLabelMode ?? currentViewStateRef.current.cellLabelMode
         const nextPillOffsets = next.groupPillOffsets !== undefined
           ? normalizeOffsetMap(next.groupPillOffsets)
@@ -2211,8 +2207,8 @@ export function FloorplanCanvas({
           zoom: nextZoom,
           panX: nextPanX,
           panY: nextPanY,
-          cellOpacity: nextCellOpacity,
-          cellBlurStrength: nextCellBlurStrength,
+          cellOpacity: 1.0,
+          cellBlurStrength: 1.0,
           cellLabelMode: nextCellLabelMode,
           groupPillOffsets: nextPillOffsets,
           groupFlowArcOffsets: nextArcOffsets,
@@ -2227,8 +2223,6 @@ export function FloorplanCanvas({
             panY: next.panY ?? prev.panY,
           }))
         }
-        if (next.cellOpacity !== undefined) setCellOpacity(next.cellOpacity)
-        if (next.cellBlurStrength !== undefined) setCellBlurStrength(next.cellBlurStrength)
         if (next.cellLabelMode !== undefined) setCellLabelMode(next.cellLabelMode)
         if (next.groupPillOffsets !== undefined) setGroupPillOffsets(nextPillOffsets)
         if (next.groupFlowArcOffsets !== undefined) setGroupFlowArcOffsets(nextArcOffsets)
@@ -7184,10 +7178,6 @@ export function FloorplanCanvas({
           setModLegendRightSpan={setModLegendRightSpan}
           cellLabelMode={cellLabelMode}
           setCellLabelMode={setCellLabelMode}
-          cellOpacity={cellOpacity}
-          setCellOpacity={setCellOpacity}
-          cellBlurStrength={cellBlurStrength}
-          setCellBlurStrength={setCellBlurStrength}
           hasCustomFlowOffsets={hasCustomFlowOffsets}
           resetAllFlowOffsets={resetAllFlowOffsets}
           cellLabelLayout={cellLabelLayout}
