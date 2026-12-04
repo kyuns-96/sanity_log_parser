@@ -4169,6 +4169,7 @@ function parseClauseToPlan(
       else if (/(cts|클럭)/i.test(t) && /(depth|깊이|레벨)/i.test(t)) itemQuery = 'cts_depth_balance'
       else if (/(cts|클럭)/i.test(t) && /(rout|배선|metal|ndr)/i.test(t)) itemQuery = 'cts_routing_layout'
       else if (/(cts|클럭)/i.test(t) && /(skew|스큐|latency|레이턴시)/i.test(t)) itemQuery = 'cts_skew_latency'
+      else if (/(cts|클럭)/i.test(t) && /(longest|최장|generated|생성)/i.test(t)) itemQuery = 'cts_longest_path'
       else if (/(cts|클럭)/i.test(t)) itemQuery = 'cts'
     }
 

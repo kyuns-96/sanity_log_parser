@@ -234,6 +234,8 @@ def sanitize_cts_view(raw: Any, *, strip_design_specific: bool = False) -> dict[
         "enabled": bool(raw.get("enabled", False)),
         "clockId": None if strip_design_specific else _safe_int_or_none(raw.get("clockId"), 0, 100_000),
         "includeDerivedClocks": bool(raw.get("includeDerivedClocks", True)),
+        "longestPathClockIds": [],
+        "showLongestPathGenPoints": bool(raw.get("showLongestPathGenPoints", True)),
         "colorBy": color_by,
         "routeColorBy": route_color_by,
         "showBounds": bool(raw.get("showBounds", True)),
@@ -258,6 +260,21 @@ def sanitize_cts_view(raw: Any, *, strip_design_specific: bool = False) -> dict[
             cts["clockName"] = clk_name
         if bnd_name:
             cts["boundName"] = bnd_name
+        raw_lp_ids = raw.get("longestPathClockIds")
+        if isinstance(raw_lp_ids, list):
+            seen_lp: set[int] = set()
+            lp_ids: list[int] = []
+            for item in raw_lp_ids[:64]:
+                val = _safe_int_or_none(item, 0, 100_000)
+                if val is not None and val not in seen_lp:
+                    seen_lp.add(val)
+                    lp_ids.append(val)
+            cts["longestPathClockIds"] = lp_ids
+        raw_lp_names = raw.get("longestPathClockNames")
+        if isinstance(raw_lp_names, list):
+            lp_names = [s for s in (_safe_str(x, 256) for x in raw_lp_names[:64]) if s]
+            if lp_names:
+                cts["longestPathClockNames"] = lp_names
     return cts
 
 

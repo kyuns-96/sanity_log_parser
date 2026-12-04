@@ -122,7 +122,7 @@ export function ensureDemoPresets() {
       id: 'demo-shared-std-cts',
       scope: 'shared',
       name: 'SoC Sub-block 표준 + CTS + DataChain 패턴',
-      description: '사내 기본 5항목 + CTS 4항목 + Power Mesh 확인 및 Data Chain 와일드카드 패턴이 포함된 팀 표준 프리셋입니다.',
+      description: '사내 기본 5항목 + CTS 5항목 + Power Mesh 확인 및 Data Chain 와일드카드 패턴이 포함된 팀 표준 프리셋입니다.',
       scope_kind: 'both',
       checklist_template: {
         top_items: DEFAULT_TOP_CHECKLIST_ITEMS.map(x => ({ ...x })),

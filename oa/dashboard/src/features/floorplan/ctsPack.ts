@@ -125,6 +125,9 @@ export interface CtsViewState {
   clockId: number | null // null = all clocks
   clockName?: string | null // optional clock name for cross-project re-binding
   includeDerivedClocks?: boolean // default true: selecting a Master/parent clock includes all descendant generated clocks
+  longestPathClockIds?: number[] // multi-selected target clocks for routing-shaped longest path overlay
+  longestPathClockNames?: string[] // optional target clock names for cross-project re-binding / preset persistence
+  showLongestPathGenPoints?: boolean // default true: show generated clock point markers on longest paths
   colorBy: CtsColorMode
   routeColorBy: CtsRouteColorMode
   showBounds: boolean
@@ -147,6 +150,8 @@ export const DEFAULT_CTS_VIEW_STATE: CtsViewState = {
   enabled: false,
   clockId: null,
   includeDerivedClocks: true,
+  longestPathClockIds: [],
+  showLongestPathGenPoints: true,
   colorBy: 'depth',
   routeColorBy: 'depth',
   showBounds: true,

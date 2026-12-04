@@ -336,6 +336,12 @@ export const DEFAULT_CTS_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
     description: '각 Clock의 Insertion Delay(Latency), Global/Local Skew Outlier, Hard Macro(SRAM) CLK 핀의 Latency 균형을 확인합니다.',
     active: true,
   },
+  {
+    id: 'cts_longest_path',
+    title: '[CTS] Target Clock Longest Path · Generated Point 검토',
+    description: 'Target Clock 목록(다중 선택)의 최장 경로(Longest Path) 배선 형상과 Generated Clock 생성 지점(Divider·MUX·ICG)의 물리적 위치·우회 여부를 확인합니다.',
+    active: true,
+  },
 ]
 
 export interface MetricSlice {
