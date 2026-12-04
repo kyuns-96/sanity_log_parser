@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 import shutil
@@ -1060,3 +1061,166 @@ def parse_lef_macros(
                     macros[name_b.decode("utf-8", "replace")] = entry
             pos = next_pos
     return macros
+
+
+@dataclass
+class LefTechRoutingRules:
+    """Routing metal widths, pitches, and NDR layer widths parsed locally from Tech LEF(.gz) files."""
+
+    layer_widths_um: dict[str, float] = field(default_factory=dict)
+    layer_pitches_um: dict[str, float] = field(default_factory=dict)
+    ndr_layer_widths_um: dict[str, dict[str, float]] = field(default_factory=dict)
+
+
+_LEF_TECH_TOP_B_RE = re.compile(
+    rb"^[ \t]*(?:(PROPERTYDEFINITIONS)\b|(MACRO)[ \t]+([^\s;]+)|(LAYER)[ \t]+([^\s;]+)|(NONDEFAULTRULE)[ \t]+([^\s;]+))",
+    re.IGNORECASE | re.MULTILINE,
+)
+_LEF_LAYER_TYPE_ROUTING_B_RE = re.compile(
+    rb"(?:^|[;\r\n])[ \t]*TYPE[ \t]+ROUTING\b",
+    re.IGNORECASE,
+)
+_LEF_LAYER_WIDTH_B_RE = re.compile(
+    rb"(?:^|[;\r\n])[ \t]*WIDTH[ \t]+([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?\d+)?)",
+    re.IGNORECASE,
+)
+_LEF_LAYER_MINWIDTH_B_RE = re.compile(
+    rb"(?:^|[;\r\n])[ \t]*MINWIDTH[ \t]+([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?\d+)?)",
+    re.IGNORECASE,
+)
+_LEF_LAYER_PITCH_B_RE = re.compile(
+    rb"(?:^|[;\r\n])[ \t]*PITCH[ \t]+([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?\d+)?)",
+    re.IGNORECASE,
+)
+_LEF_NDR_LAYER_B_RE = re.compile(
+    rb"^[ \t]*LAYER[ \t]+([^\s;]+)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _find_lef_named_end(data: bytes, name_b: bytes, start: int, end_limit: int | None = None) -> tuple[int, int] | None:
+    """Find line-anchored `END <name>` within `data[start:end_limit]`."""
+    limit = len(data) if end_limit is None else end_limit
+    if end_limit is None:
+        fast = _find_lef_macro_end(data, name_b, start)
+        if fast is not None:
+            return fast
+    pat = re.compile(
+        rb"^[ \t]*END[ \t]+" + re.escape(name_b) + rb"(?:[ \t;]|$)",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    m = pat.search(data, start, limit)
+    if m is None:
+        return None
+    return m.start(), m.end()
+
+
+def parse_lef_tech_routing_rules(lef_paths: Iterable[Path]) -> LefTechRoutingRules:
+    """Extract `LAYER ... TYPE ROUTING ... WIDTH/MINWIDTH/PITCH` and `NONDEFAULTRULE` widths from LEF(.gz) files.
+
+    Earlier paths take precedence (pass `--tech-lef` before `--lef`). Pure macro LEFs without routing
+    layers are skipped in <1 ms once the first `MACRO` section begins.
+    """
+    rules = LefTechRoutingRules()
+    for path in lef_paths:
+        if not path.is_file():
+            continue
+        data = b"".join(_iter_raw_chunks(path))
+        if b"#" in data:
+            data = _COMMENT_B_RE.sub(b"", data)
+        n = len(data)
+        # Fast-skip scan limit: if no routing LAYER or NONDEFAULTRULE appears after the first MACRO, stop there.
+        scan_end = n
+        first_macro = data.find(b"\nMACRO ")
+        if first_macro < 0:
+            first_macro = data.find(b"\nMACRO\t")
+        if first_macro >= 0:
+            has_routing_after = (
+                data.find(b"TYPE ROUTING", first_macro) >= 0
+                or data.find(b"TYPE  ROUTING", first_macro) >= 0
+                or data.find(b"type routing", first_macro) >= 0
+                or data.find(b"NONDEFAULTRULE", first_macro) >= 0
+                or data.find(b"nondefaultrule", first_macro) >= 0
+            )
+            if not has_routing_after:
+                scan_end = first_macro
+
+        pos = 0
+        while pos < scan_end:
+            m = _LEF_TECH_TOP_B_RE.search(data, pos, scan_end)
+            if m is None:
+                break
+            if m.group(1) is not None:
+                pe = _LEF_PROPDEF_END_B_RE.search(data, m.end(), scan_end)
+                pos = pe.end() if pe else m.end()
+                continue
+            if m.group(2) is not None:
+                # Skip top-level MACRO ... END <name> so pin PORT LAYER lines are never misread as Tech LAYER blocks
+                end_hit = _find_lef_named_end(data, m.group(3), m.end(), scan_end)
+                pos = end_hit[1] if end_hit is not None else m.end()
+                continue
+            if m.group(4) is not None:
+                lname_b = m.group(5)
+                end_hit = _find_lef_named_end(data, lname_b, m.end(), scan_end)
+                if end_hit is None:
+                    pos = m.end()
+                    continue
+                body = data[m.end() : end_hit[0]]
+                pos = end_hit[1]
+                if _LEF_LAYER_TYPE_ROUTING_B_RE.search(body) is None:
+                    continue
+                lname = lname_b.decode("utf-8", "replace").strip()
+                if not lname:
+                    continue
+                wm = _LEF_LAYER_WIDTH_B_RE.search(body) or _LEF_LAYER_MINWIDTH_B_RE.search(body)
+                if wm is not None:
+                    try:
+                        w_um = float(wm.group(1))
+                        if w_um > 0.0:
+                            rules.layer_widths_um.setdefault(lname, round(w_um, 5))
+                    except ValueError:
+                        pass
+                pm = _LEF_LAYER_PITCH_B_RE.search(body)
+                if pm is not None:
+                    try:
+                        p_um = float(pm.group(1))
+                        if p_um > 0.0:
+                            rules.layer_pitches_um.setdefault(lname, round(p_um, 5))
+                    except ValueError:
+                        pass
+                continue
+            if m.group(6) is not None:
+                rname_b = m.group(7)
+                end_hit = _find_lef_named_end(data, rname_b, m.end(), scan_end)
+                if end_hit is None:
+                    pos = m.end()
+                    continue
+                rname = rname_b.decode("utf-8", "replace").strip()
+                ndr_start = m.end()
+                ndr_end = end_hit[0]
+                pos = end_hit[1]
+                if not rname:
+                    continue
+                lpos = ndr_start
+                while lpos < ndr_end:
+                    lm = _LEF_NDR_LAYER_B_RE.search(data, lpos, ndr_end)
+                    if lm is None:
+                        break
+                    nlname_b = lm.group(1)
+                    lend = _find_lef_named_end(data, nlname_b, lm.end(), ndr_end)
+                    if lend is None:
+                        lpos = lm.end()
+                        continue
+                    lbody = data[lm.end() : lend[0]]
+                    lpos = lend[1]
+                    wm = _LEF_LAYER_WIDTH_B_RE.search(lbody)
+                    if wm is not None:
+                        try:
+                            w_um = float(wm.group(1))
+                            if w_um > 0.0:
+                                nlname = nlname_b.decode("utf-8", "replace").strip()
+                                if nlname:
+                                    rules.ndr_layer_widths_um.setdefault(rname, {}).setdefault(nlname, round(w_um, 5))
+                        except ValueError:
+                            pass
+    return rules
