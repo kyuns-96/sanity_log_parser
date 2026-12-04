@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { BoxSelect, Check, Crosshair, Eraser, Paintbrush, Palette, Trash2, X } from 'lucide-react'
 import {
   CELL_PAINT_PALETTE,
@@ -15,6 +15,8 @@ export interface CellSelectionBarProps {
   selectionTruncated: boolean
   paintedCells: ReadonlyMap<string, PaintedCellItem>
   onPaintSelected: (color: string) => void
+  /** Fast 60fps Canvas2D-only preview while dragging the native color picker (zero React state updates). */
+  onPreviewPaintSelected?: (color: string | null) => void
   onUnpaintSelected: () => void
   onFocusSelected: () => void
   onClearSelection: () => void
@@ -31,6 +33,9 @@ const KIND_SHORT: Record<'std' | 'ff' | 'lat', string> = {
   std: 'STD',
 }
 
+const PRESET_HEX_SET = new Set(CELL_PAINT_PALETTE.map(p => p.hex.toLowerCase()))
+const COLOR_PICKER_COMMIT_IDLE_MS = 240
+
 export function CellSelectionBar({
   cellHoverZoomReady,
   cellSelectMode,
@@ -39,6 +44,7 @@ export function CellSelectionBar({
   selectionTruncated,
   paintedCells,
   onPaintSelected,
+  onPreviewPaintSelected,
   onUnpaintSelected,
   onFocusSelected,
   onClearSelection,
@@ -50,6 +56,53 @@ export function CellSelectionBar({
 }: CellSelectionBarProps) {
   const selCount = selectedCells.size
   const paintedCount = paintedCells.size
+
+  const colorInputRef = useRef<HTMLInputElement | null>(null)
+  const customLabelRef = useRef<HTMLLabelElement | null>(null)
+  const pendingColorRef = useRef<string | null>(null)
+  const commitTimerRef = useRef<number | null>(null)
+  const isPickerActiveRef = useRef(false)
+  const onPaintSelectedRef = useRef(onPaintSelected)
+  onPaintSelectedRef.current = onPaintSelected
+  const onPreviewPaintSelectedRef = useRef(onPreviewPaintSelected)
+  onPreviewPaintSelectedRef.current = onPreviewPaintSelected
+
+  const cancelPendingCommit = () => {
+    if (commitTimerRef.current !== null) {
+      window.clearTimeout(commitTimerRef.current)
+      commitTimerRef.current = null
+    }
+  }
+
+  const flushColorCommit = (explicitColor?: string) => {
+    cancelPendingCommit()
+    const color = explicitColor ?? pendingColorRef.current
+    pendingColorRef.current = null
+    isPickerActiveRef.current = false
+    if (color) {
+      if (customLabelRef.current && PRESET_HEX_SET.has(color.toLowerCase())) {
+        customLabelRef.current.style.backgroundColor = ''
+      }
+      onPreviewPaintSelectedRef.current?.(null)
+      onPaintSelectedRef.current(color)
+    }
+  }
+
+  // Cancel any pending custom-color debounce if selection changes or component unmounts
+  useEffect(() => {
+    cancelPendingCommit()
+    pendingColorRef.current = null
+    isPickerActiveRef.current = false
+    if (customLabelRef.current) customLabelRef.current.style.backgroundColor = ''
+    onPreviewPaintSelectedRef.current?.(null)
+  }, [selectedCells])
+
+  useEffect(() => {
+    return () => {
+      cancelPendingCommit()
+      onPreviewPaintSelectedRef.current?.(null)
+    }
+  }, [])
 
   const selStats = useMemo(() => {
     let ff = 0
@@ -93,15 +146,36 @@ export function CellSelectionBar({
     return Array.from(map.entries()).map(([color, count]) => ({ color, count }))
   }, [paintedCells])
 
+  const customActiveColor = selStats.uniformColor && !PRESET_HEX_SET.has(selStats.uniformColor)
+    ? selStats.uniformColor
+    : '#ef4444'
+
+  // Sync uncontrolled color input value only when user is NOT actively dragging the native picker
+  useEffect(() => {
+    if (isPickerActiveRef.current) return
+    if (colorInputRef.current && colorInputRef.current.value.toLowerCase() !== customActiveColor.toLowerCase()) {
+      colorInputRef.current.value = customActiveColor
+    }
+  }, [customActiveColor, selCount])
+
+  // Attach native DOM `change` listener (fires on picker commit/close, unlike React `onChange` which maps to `input`)
+  useEffect(() => {
+    const el = colorInputRef.current
+    if (!el) return
+    const handleNativeChange = () => {
+      flushColorCommit(el.value)
+    }
+    el.addEventListener('change', handleNativeChange)
+    return () => {
+      el.removeEventListener('change', handleNativeChange)
+    }
+  }, [selCount > 0])
+
   if (!cellHoverZoomReady && selCount === 0 && paintedCount === 0) {
     return null
   }
 
   const expanded = selCount > 0 || cellSelectMode
-  const presetSet = new Set(CELL_PAINT_PALETTE.map(p => p.hex.toLowerCase()))
-  const customActiveColor = selStats.uniformColor && !presetSet.has(selStats.uniformColor)
-    ? selStats.uniformColor
-    : '#ef4444'
 
   return (
     <div
@@ -184,23 +258,53 @@ export function CellSelectionBar({
                         style={{ backgroundColor: sw.hex }}
                         aria-label={`${sw.label}으로 색칠`}
                         title={`${sw.label} 색칠 (${selCount.toLocaleString()}개 셀)`}
-                        onClick={() => onPaintSelected(sw.hex)}
+                        onClick={() => {
+                          cancelPendingCommit()
+                          pendingColorRef.current = null
+                          isPickerActiveRef.current = false
+                          if (customLabelRef.current) customLabelRef.current.style.backgroundColor = ''
+                          onPreviewPaintSelected?.(null)
+                          onPaintSelected(sw.hex)
+                        }}
                       >
                         {active && <Check size={10} strokeWidth={3} aria-hidden="true" />}
                       </button>
                     )
                   })}
                   <label
-                    className={`fp-cell-swatch is-custom${selStats.uniformColor && !presetSet.has(selStats.uniformColor) ? ' is-active' : ''}`}
+                    ref={customLabelRef}
+                    className={`fp-cell-swatch is-custom${selStats.uniformColor && !PRESET_HEX_SET.has(selStats.uniformColor) ? ' is-active' : ''}`}
                     title="직접 색상 선택"
-                    style={selStats.uniformColor && !presetSet.has(selStats.uniformColor) ? { backgroundColor: selStats.uniformColor } : undefined}
+                    style={selStats.uniformColor && !PRESET_HEX_SET.has(selStats.uniformColor) ? { backgroundColor: selStats.uniformColor } : undefined}
                   >
                     <Palette size={11} aria-hidden="true" />
                     <input
+                      ref={colorInputRef}
                       type="color"
                       aria-label="직접 색상 선택하여 색칠"
-                      value={customActiveColor}
-                      onChange={e => onPaintSelected(e.target.value)}
+                      defaultValue={customActiveColor}
+                      onChange={e => {
+                        const val = e.target.value
+                        isPickerActiveRef.current = true
+                        pendingColorRef.current = val
+                        if (customLabelRef.current) {
+                          customLabelRef.current.style.backgroundColor = val
+                        }
+                        if (onPreviewPaintSelected) {
+                          onPreviewPaintSelected(val)
+                          cancelPendingCommit()
+                          commitTimerRef.current = window.setTimeout(() => {
+                            commitTimerRef.current = null
+                            flushColorCommit()
+                          }, COLOR_PICKER_COMMIT_IDLE_MS)
+                        } else {
+                          onPaintSelected(val)
+                        }
+                      }}
+                      onBlur={() => {
+                        if (pendingColorRef.current) flushColorCommit()
+                        else isPickerActiveRef.current = false
+                      }}
                     />
                   </label>
                   <button
@@ -209,7 +313,14 @@ export function CellSelectionBar({
                     disabled={!selStats.anyPainted}
                     title="선택한 셀의 색칠 지우기"
                     aria-label="선택한 셀 색칠 지우기"
-                    onClick={onUnpaintSelected}
+                    onClick={() => {
+                      cancelPendingCommit()
+                      pendingColorRef.current = null
+                      isPickerActiveRef.current = false
+                      if (customLabelRef.current) customLabelRef.current.style.backgroundColor = ''
+                      onPreviewPaintSelected?.(null)
+                      onUnpaintSelected()
+                    }}
                   >
                     <Eraser size={12} aria-hidden="true" />
                     <span>지우기</span>
