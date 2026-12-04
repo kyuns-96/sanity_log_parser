@@ -87,6 +87,22 @@
   outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent);
   outline-offset: 1px;
 }
+/* 공용 select 스타일(min-height 36px · 큰 좌우 여백)이 분할 창 헤더의 좁은 선택기를
+   잘라 먹지 않도록 compact 치수를 우선 적용한다. */
+:root .fp-pane-selectors select.fp-pane-select:not([multiple]):not([size]) {
+  min-height: 0;
+  height: 24px;
+  padding: 0 18px 0 6px;
+  background-position: right 3px center;
+  background-size: 12px;
+  box-shadow: none;
+  font-size: var(--text-caption);
+  line-height: 22px;
+}
+:root .fp-pane-selectors select.fp-pane-select.is-ver:not([multiple]):not([size]),
+:root .fp-pane-selectors select.fp-pane-select.is-eco:not([multiple]):not([size]) {
+  font-size: 11px;
+}
 .fp-pane-loading-spin {
   flex: none;
   color: var(--accent);

@@ -1,5 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
-import { FolderInput, LoaderCircle, Share2, Sparkles, TrendingUp } from 'lucide-react'
+import { DropdownMenu } from 'radix-ui'
+import { Check, ChevronDown, ChevronRight, Ellipsis, FolderInput, LayoutDashboard, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
@@ -71,9 +72,6 @@ export interface FloorplanTopbarProps {
   handleUnsplitAll: () => void
   setTopReviewMode: Dispatch<SetStateAction<'planner' | 'viewer'>>
   detail: FloorplanVersionDetail | null
-  aiCommandCollapsed: boolean
-  handleToggleAiCommandBar: () => void
-  activeStageSpec: ReturnType<typeof getStageSpec> | null
   openPublishDialog: () => void
   compareKpiDelta: CompareKpiDelta | null
   showStepProgression: boolean
@@ -116,21 +114,67 @@ export function FloorplanTopbar({
   handleUnsplitAll,
   setTopReviewMode,
   detail,
-  aiCommandCollapsed,
-  handleToggleAiCommandBar,
-  activeStageSpec,
   openPublishDialog,
   compareKpiDelta,
   showStepProgression,
   setShowStepProgression,
 }: FloorplanTopbarProps) {
+  // 단계(SYN → … → ECO)는 항상 펼친 pill 대신 경로 마지막 칸의 드롭다운으로 고른다.
+  const stageItems = activeVersionGroup && !activeVersionGroup.isLegacy
+    ? activeVersionGroup.barStages.map(spec => {
+        const row = activeVersionGroup.stepsByKey[spec.key]
+        const verdict = row?.overall_verdict || 'PENDING'
+        const verdictClass = verdict === 'PASS'
+          ? 'is-pass'
+          : verdict === 'WARN'
+            ? 'is-warn'
+            : verdict === 'ACTION'
+              ? 'is-action'
+              : 'is-pending'
+        const tip = row
+          ? `${spec.label} (${spec.titleKo}) · 판정 ${verdict}${row.has_cts_pack ? ' · CTS 포함' : ''}${row.tool_name ? ` · ${row.tool_name.toUpperCase()}` : ''}`
+          : `${spec.label} (${spec.titleKo}) · 미수집`
+        return { spec, row, verdictClass, tip, isActive: Boolean(row && row.id === selectedFpId) }
+      })
+    : []
+  const activeStageItem = stageItems.find(item => item.isActive)
+  const showReuseItem = Boolean(workspace && !showTopPlannerWorkspace)
+  const showTopReviewItem = Boolean(!activeIsTop && blankTopSpec === null && project && (areaProjectId || atlas.demo))
+  const openTopPlanner = () => {
+    if (isSplit) handleUnsplitAll()
+    setTopReviewMode('planner')
+    if (!detail?.scene && !blankTopSpec) {
+      setBlankTopSpec({
+        dieW: Math.max(200, Number(blankTopDieWInput) || 3000),
+        dieH: Math.max(200, Number(blankTopDieHInput) || 2400),
+        populate: blankTopPopulateInput,
+      })
+    }
+  }
+  const openTopReview = () => {
+    if (!project) return
+    const topBlkObj = blocks.find(b => b.name.trim() === project.name.trim())
+    if (topBlkObj) {
+      const nextBid = topBlkObj.area_id || topBlkObj.id
+      setSelectedBlockId(nextBid)
+      setSelectedFpId('')
+      setCompareFpId('')
+      setSelectedUploadId('')
+      setTopReviewMode('planner')
+      void atlas.selectScope({ projectId: project.id, blockId: topBlkObj.id, versionId: '' })
+    } else {
+      if (isSplit) handleUnsplitAll()
+      setTopReviewMode('planner')
+      setBlankTopSpec({ dieW: 3000, dieH: 2400, populate: true })
+    }
+  }
   return (
       <header className="fp-topbar">
-        <div className="fp-topbar-main">
-          <div className="fp-topbar-selectors">
-            <label className="fp-select-field">
-              <span>프로젝트</span>
+          <div className="fp-topbar-selectors" role="group" aria-label="검토 대상 선택">
+            <label className="fp-select-field" title="프로젝트">
+              <span className="sr-only">프로젝트</span>
               <select
+                aria-label="프로젝트"
                 value={projectId}
                 onChange={e => {
                   const nextPid = e.target.value
@@ -149,9 +193,11 @@ export function FloorplanTopbar({
               </select>
             </label>
 
-            <label className="fp-select-field">
-              <span>대상 (TOP / Sub-block)</span>
+            <ChevronRight className="fp-crumb-sep" size={14} aria-hidden="true" />
+            <label className="fp-select-field" title="대상 (TOP / Sub-block)">
+              <span className="sr-only">대상 (TOP / Sub-block)</span>
               <select
+                aria-label="대상 (TOP / Sub-block)"
                 value={selectedBlockId}
                 onChange={e => {
                   const nextBid = e.target.value
@@ -174,9 +220,11 @@ export function FloorplanTopbar({
               </select>
             </label>
 
-            <label className="fp-select-field">
-              <span>버전 (NET_VER · REV · LAYOUT)</span>
+            <ChevronRight className="fp-crumb-sep" size={14} aria-hidden="true" />
+            <label className="fp-select-field" title="버전 (NET_VER · REV · LAYOUT)">
+              <span className="sr-only">버전 (NET_VER · REV · LAYOUT)</span>
               <select
+                aria-label="버전 (NET_VER · REV · LAYOUT)"
                 value={activeVersionGroup?.key || ''}
                 onChange={e => {
                   const grp = versionGroups.find(g => g.key === e.target.value)
@@ -207,18 +255,74 @@ export function FloorplanTopbar({
                       ? (pnrCount > 0 ? ` (${pnrCount}/7 PnR · +${ecoCount} ECO)` : ` (${ecoCount} ECO)`)
                       : ` (${pnrCount}/7)`
                   return (
-                    <option key={g.key} value={g.key}>
-                      {g.label}{countText}
+                    <option key={g.key} value={g.key} title={countText ? `${g.label}${countText}` : undefined}>
+                      {g.label}
                     </option>
                   )
                 })}
               </select>
             </label>
 
+            {stageItems.length > 0 && (
+              <>
+                <ChevronRight className="fp-crumb-sep" size={14} aria-hidden="true" />
+                <DropdownMenu.Root modal={false}>
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      className="fp-stage-trigger"
+                      aria-label={`ECO 및 PnR 단계 선택 (현재 ${activeStageItem?.spec.label ?? '없음'})`}
+                      title={activeStageItem ? `${activeStageItem.tip} — 클릭해 다른 단계 선택` : '단계 선택'}
+                    >
+                      {activeStageItem && <span className={`fp-step-dot ${activeStageItem.verdictClass}`} aria-hidden="true" />}
+                      <span>{activeStageItem?.spec.label ?? '단계 선택'}</span>
+                      <ChevronDown size={14} aria-hidden="true" />
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content className="fp-layer-menu fp-stage-menu" align="start" sideOffset={6} collisionPadding={12}>
+                      <DropdownMenu.RadioGroup value={activeStageItem?.spec.key ?? ''}>
+                        {([false, true] as const).map(isEcoSection => {
+                          const items = stageItems.filter(item => Boolean(item.spec.isEco) === isEcoSection)
+                          if (!items.length) return null
+                          return (
+                            <DropdownMenu.Group key={isEcoSection ? 'eco' : 'pnr'}>
+                              {isEcoSection && <DropdownMenu.Separator className="fp-layer-sep" />}
+                              <DropdownMenu.Label className="fp-layer-menu-label">{isEcoSection ? 'ECO' : 'PnR 단계'}</DropdownMenu.Label>
+                              {items.map(item => (
+                                <DropdownMenu.RadioItem
+                                  key={item.spec.key}
+                                  value={item.spec.key}
+                                  disabled={!item.row}
+                                  className="fp-layer-option fp-stage-option"
+                                  title={item.tip}
+                                  onSelect={() => {
+                                    if (item.row && activeVersionGroup) {
+                                      selectSnapshot(item.row.id, item.spec.key, item.row.native_version_id || activeVersionGroup.nativeVersionId)
+                                    }
+                                  }}
+                                >
+                                  <span className={`fp-step-dot ${item.row ? item.verdictClass : 'is-missing'}`} aria-hidden="true" />
+                                  <span className="fp-stage-option-name">{item.spec.label}</span>
+                                  <span className="fp-stage-option-sub">{item.row ? item.spec.titleKo : '미수집'}</span>
+                                  {item.row?.has_cts_pack && <span className="fp-step-tag">CTS</span>}
+                                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+                                </DropdownMenu.RadioItem>
+                              ))}
+                            </DropdownMenu.Group>
+                          )
+                        })}
+                      </DropdownMenu.RadioGroup>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
+              </>
+            )}
+
             {(workspace?.versions.length || 0) > 1 && (
-              <label className="fp-select-field">
-                <span>비교 대상</span>
-                <select value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
+              <label className="fp-select-field fp-compare-field" title="비교 대상">
+                <span>비교</span>
+                <select aria-label="비교 대상" value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
                   <option value="">비교 안 함</option>
                   {compareOptions.sameVersion.length > 0 && (
                     <optgroup label="같은 버전 · 다른 ECO / 단계">
@@ -247,6 +351,27 @@ export function FloorplanTopbar({
             )}
           </div>
 
+        {compareKpiDelta && (
+          <div className="fp-cmp-delta-strip" aria-label="비교 대상 대비 KPI 변화">
+            <span className="fp-cmp-delta-ref">vs {compareKpiDelta.cmpLabel}</span>
+            {compareKpiDelta.cellDiff !== null && (
+              <span className={`fp-cmp-delta-chip ${compareKpiDelta.cellDiff > 0 ? 'is-up' : compareKpiDelta.cellDiff < 0 ? 'is-down' : ''}`}>
+                Cell {compareKpiDelta.cellDiff >= 0 ? '+' : ''}{compareKpiDelta.cellDiff.toLocaleString()}
+                {compareKpiDelta.cellPct !== null ? ` (${compareKpiDelta.cellPct >= 0 ? '+' : ''}${compareKpiDelta.cellPct}%)` : ''}
+              </span>
+            )}
+            {compareKpiDelta.peakDiff !== null && (
+              <span className={`fp-cmp-delta-chip ${compareKpiDelta.peakDiff > 0 ? 'is-up' : compareKpiDelta.peakDiff < 0 ? 'is-down' : ''}`}>
+                Peak {compareKpiDelta.peakDiff >= 0 ? '+' : ''}{compareKpiDelta.peakDiff}%p
+              </span>
+            )}
+            {compareKpiDelta.skewDiff !== null && (
+              <span className={`fp-cmp-delta-chip ${compareKpiDelta.skewDiff > 0 ? 'is-up' : compareKpiDelta.skewDiff < 0 ? 'is-down' : ''}`}>
+                Skew {compareKpiDelta.skewDiff >= 0 ? '+' : ''}{compareKpiDelta.skewDiff}ps
+              </span>
+            )}
+          </div>
+        )}
           <div className="fp-topbar-actions">
             {isDbLoading && (
               <span className="fp-loading-pill" role="status" aria-live="polite">
@@ -260,27 +385,12 @@ export function FloorplanTopbar({
                 임시 DB 우회 모드
               </Badge>
             )}
-            {workspace && !showTopPlannerWorkspace && (
-              <Button size="sm" variant="outline" onClick={() => openReuseDialog('project')} title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 체크리스트·뷰어 프리셋 관리">
-                <FolderInput size={14} />프리셋 · 재활용
-              </Button>
-            )}
             {(activeIsTop || blankTopSpec !== null) && project && (areaProjectId || atlas.demo) && (
               <div className="fp-top-mode-toggle" role="group" aria-label="TOP 뷰 모드 전환">
                 <button
                   type="button"
                   className={`fp-top-mode-toggle-btn${showTopPlannerWorkspace ? ' is-active' : ''}`}
-                  onClick={() => {
-                    if (isSplit) handleUnsplitAll()
-                    setTopReviewMode('planner')
-                    if (!detail?.scene && !blankTopSpec) {
-                      setBlankTopSpec({
-                        dieW: Math.max(200, Number(blankTopDieWInput) || 3000),
-                        dieH: Math.max(200, Number(blankTopDieHInput) || 2400),
-                        populate: blankTopPopulateInput,
-                      })
-                    }
-                  }}
+                  onClick={openTopPlanner}
                 >
                   TOP 플래닝 · Bus/Util
                 </button>
@@ -296,132 +406,56 @@ export function FloorplanTopbar({
                 </button>
               </div>
             )}
-            {!activeIsTop && blankTopSpec === null && project && (areaProjectId || atlas.demo) && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  const topBlkObj = blocks.find(b => b.name.trim() === project.name.trim())
-                  if (topBlkObj) {
-                    const nextBid = topBlkObj.area_id || topBlkObj.id
-                    setSelectedBlockId(nextBid)
-                    setSelectedFpId('')
-                    setCompareFpId('')
-                    setSelectedUploadId('')
-                    setTopReviewMode('planner')
-                    void atlas.selectScope({ projectId: project.id, blockId: topBlkObj.id, versionId: '' })
-                  } else {
-                    if (isSplit) handleUnsplitAll()
-                    setTopReviewMode('planner')
-                    setBlankTopSpec({ dieW: 3000, dieH: 2400, populate: true })
-                  }
-                }}
-                title="TOP 전용 Floorplan 플래닝 · 버스 연결 · Sub-block 리사이즈 검토 화면 열기"
+            {(detail?.sibling_steps?.length || 0) > 1 && (
+              <button
+                type="button"
+                className={`fp-step-prog-btn${showStepProgression ? ' is-active' : ''}`}
+                aria-expanded={showStepProgression}
+                onClick={() => setShowStepProgression(v => !v)}
               >
-                TOP 전용 검토
+                <TrendingUp size={13} aria-hidden="true" />
+                <span>단계 추이 ({detail?.sibling_steps?.length})</span>
+              </button>
+            )}
+            {(showReuseItem || showTopReviewItem) && (
+              <DropdownMenu.Root modal={false}>
+                <DropdownMenu.Trigger asChild>
+                  <Button size="sm" variant="outline" className="fp-topbar-more" title="더보기 — 프리셋 · 재활용, TOP 전용 검토" aria-label="더보기">
+                    <Ellipsis size={16} aria-hidden="true" />
+                  </Button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content className="fp-layer-menu" align="end" sideOffset={6} collisionPadding={12}>
+                    {showReuseItem && (
+                      <DropdownMenu.Item
+                        className="fp-layer-option"
+                        title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 체크리스트·뷰어 프리셋 관리"
+                        onSelect={() => openReuseDialog('project')}
+                      >
+                        <FolderInput size={14} aria-hidden="true" />
+                        <span>프리셋 · 재활용</span>
+                      </DropdownMenu.Item>
+                    )}
+                    {showTopReviewItem && (
+                      <DropdownMenu.Item
+                        className="fp-layer-option"
+                        title="TOP 전용 Floorplan 플래닝 · 버스 연결 · Sub-block 리사이즈 검토 화면 열기"
+                        onSelect={openTopReview}
+                      >
+                        <LayoutDashboard size={14} aria-hidden="true" />
+                        <span>TOP 전용 검토</span>
+                      </DropdownMenu.Item>
+                    )}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+            )}
+            {detail && !showTopPlannerWorkspace && (
+              <Button size="sm" onClick={openPublishDialog} title="Confluence 게시 · HTML 내보내기">
+                <Share2 size={14} />Confluence 게시
               </Button>
             )}
-            {detail && (
-              <>
-                {!showTopPlannerWorkspace && (
-                  <Button
-                    size="sm"
-                    variant={aiCommandCollapsed ? 'outline' : 'secondary'}
-                    onClick={handleToggleAiCommandBar}
-                    title="Floorplan AI 자연어 커맨드 바 열기/접기 (Ctrl+K)"
-                    aria-pressed={!aiCommandCollapsed}
-                  >
-                    <Sparkles size={14} />AI 커맨드
-                  </Button>
-                )}
-                <Badge variant="outline">{activeIsTop ? 'TOP Full-chip' : 'Sub-block'}</Badge>
-                {activeStageSpec && <Badge variant="secondary">{activeStageSpec.label}</Badge>}
-                {!showTopPlannerWorkspace && (
-                  <Button size="sm" onClick={openPublishDialog}>
-                    <Share2 size={14} />Confluence 게시 · HTML 내보내기
-                  </Button>
-                )}
-              </>
-            )}
           </div>
-        </div>
-
-        {activeVersionGroup && !activeVersionGroup.isLegacy && (
-          <nav className="fp-step-bar" aria-label="ECO 및 PnR 단계 선택">
-            <span className="fp-step-bar-label">ECO / PnR</span>
-            <ol className="fp-step-list">
-              {activeVersionGroup.barStages.map((spec, idx) => {
-                const row = activeVersionGroup.stepsByKey[spec.key]
-                const isActive = Boolean(row && row.id === selectedFpId)
-                const verdict = row?.overall_verdict || 'PENDING'
-                const verdictClass = verdict === 'PASS'
-                  ? 'is-pass'
-                  : verdict === 'WARN'
-                    ? 'is-warn'
-                    : verdict === 'ACTION'
-                      ? 'is-action'
-                      : 'is-pending'
-                const tip = row
-                  ? `${spec.label} (${spec.titleKo}) · 판정 ${verdict}${row.has_cts_pack ? ' · CTS 포함' : ''}${row.tool_name ? ` · ${row.tool_name.toUpperCase()}` : ''}`
-                  : `${spec.label} (${spec.titleKo}) · 미수집`
-                return (
-                  <li key={spec.key} className="fp-step-item">
-                    {idx > 0 && <span className="fp-step-arrow" aria-hidden="true">›</span>}
-                    <button
-                      type="button"
-                      className={`fp-step-pill ${spec.isEco ? 'is-eco ' : ''}${row ? 'is-ready' : 'is-missing'} ${isActive ? 'is-active' : ''}`}
-                      disabled={!row}
-                      aria-current={isActive ? 'step' : undefined}
-                      title={tip}
-                      onClick={() => {
-                        if (row) selectSnapshot(row.id, spec.key, row.native_version_id || activeVersionGroup.nativeVersionId)
-                      }}
-                    >
-                      {row && <span className={`fp-step-dot ${verdictClass}`} aria-hidden="true" />}
-                      <span className="fp-step-name">{spec.label}</span>
-                      {row?.has_cts_pack && spec.key !== 'cts' && <span className="fp-step-tag">CTS</span>}
-                    </button>
-                  </li>
-                )
-              })}
-            </ol>
-
-            <div className="fp-step-bar-tools">
-              {compareKpiDelta && (
-                <div className="fp-cmp-delta-strip" aria-label="비교 대상 대비 KPI 변화">
-                  <span className="fp-cmp-delta-ref">vs {compareKpiDelta.cmpLabel}</span>
-                  {compareKpiDelta.cellDiff !== null && (
-                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.cellDiff > 0 ? 'is-up' : compareKpiDelta.cellDiff < 0 ? 'is-down' : ''}`}>
-                      Cell {compareKpiDelta.cellDiff >= 0 ? '+' : ''}{compareKpiDelta.cellDiff.toLocaleString()}
-                      {compareKpiDelta.cellPct !== null ? ` (${compareKpiDelta.cellPct >= 0 ? '+' : ''}${compareKpiDelta.cellPct}%)` : ''}
-                    </span>
-                  )}
-                  {compareKpiDelta.peakDiff !== null && (
-                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.peakDiff > 0 ? 'is-up' : compareKpiDelta.peakDiff < 0 ? 'is-down' : ''}`}>
-                      Peak {compareKpiDelta.peakDiff >= 0 ? '+' : ''}{compareKpiDelta.peakDiff}%p
-                    </span>
-                  )}
-                  {compareKpiDelta.skewDiff !== null && (
-                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.skewDiff > 0 ? 'is-up' : compareKpiDelta.skewDiff < 0 ? 'is-down' : ''}`}>
-                      Skew {compareKpiDelta.skewDiff >= 0 ? '+' : ''}{compareKpiDelta.skewDiff}ps
-                    </span>
-                  )}
-                </div>
-              )}
-              {(detail?.sibling_steps?.length || 0) > 1 && (
-                <button
-                  type="button"
-                  className={`fp-step-prog-btn${showStepProgression ? ' is-active' : ''}`}
-                  aria-expanded={showStepProgression}
-                  onClick={() => setShowStepProgression(v => !v)}
-                >
-                  <TrendingUp size={13} aria-hidden="true" />
-                  <span>단계 추이 ({detail?.sibling_steps?.length})</span>
-                </button>
-              )}
-            </div>
-          </nav>
-        )}
       </header>
   )
 }

@@ -70,9 +70,7 @@ export type FloorplanAction =
   | { type: 'view.set_color_by'; colorBy: ColorBy; bistGroup?: string; pane?: PaneTarget }
   | {
       type: 'view.set_cell_style'
-      opacity?: number
-      blur?: number
-      labelMode?: 'auto' | 'number' | 'focus' | 'off'
+      labelMode: 'auto' | 'number' | 'focus' | 'off'
       pane?: PaneTarget
     }
   | { type: 'view.set_ahb_highlight'; enabled: boolean }
@@ -745,21 +743,17 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
     }
 
     case 'view.set_cell_style': {
-      const opacity = asFiniteNumber(raw.opacity)
-      const blur = asFiniteNumber(raw.blur)
       const labelMode = typeof raw.labelMode === 'string' && VALID_LABEL_MODES.has(raw.labelMode)
         ? (raw.labelMode as 'auto' | 'number' | 'focus' | 'off')
         : undefined
-      if (opacity === undefined && blur === undefined && labelMode === undefined) {
-        return { ok: false, errors: ['view.set_cell_style requires opacity, blur, or labelMode.'] }
+      if (labelMode === undefined) {
+        return { ok: false, errors: ['view.set_cell_style requires labelMode.'] }
       }
       return {
         ok: true,
         value: {
           type,
-          ...(opacity !== undefined ? { opacity: Math.max(0.2, Math.min(1.0, opacity)) } : {}),
-          ...(blur !== undefined ? { blur: Math.max(0.0, Math.min(2.0, blur)) } : {}),
-          ...(labelMode !== undefined ? { labelMode } : {}),
+          labelMode,
           ...(pane !== undefined ? { pane } : {}),
         },
         errors: [],
@@ -1923,7 +1917,7 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'viewport.set_fullscreen': return action.enabled ? '전체화면 켜기' : '전체화면 끄기'
     case 'view.set_layers': return `레이어 (${Object.entries(action.layers).map(([k, v]) => `${k}:${v ? 'ON' : 'OFF'}`).join(', ')})`
     case 'view.set_color_by': return action.colorBy === 'bist' ? `BIST 모드${action.bistGroup ? ` (${action.bistGroup})` : ''}` : '매크로 종류 모드'
-    case 'view.set_cell_style': return '셀 스타일 조정'
+    case 'view.set_cell_style': return '셀 라벨 모드 변경'
     case 'view.set_ahb_highlight': return action.enabled ? 'AHB SRAM 강조' : 'AHB 강조 해제'
     case 'heatmap.set': {
       if (action.mode === 'off') return '히트맵 끄기'
