@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { DropdownMenu } from 'radix-ui'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import {
@@ -535,6 +535,18 @@ export function FloorplanCanvas({
   const [netRouteDiffTick, setNetRouteDiffTick] = useState(0)
   const isOffscreenCapture = Boolean(captureStageSize)
   const [cellPackRev, setCellPackRev] = useState(0)
+  const cellPackRevRafRef = useRef<number | null>(null)
+  const scheduleCellPackRev = useCallback(() => {
+    if (isOffscreenCapture || typeof window === 'undefined') {
+      setCellPackRev(v => v + 1)
+      return
+    }
+    if (cellPackRevRafRef.current !== null) return
+    cellPackRevRafRef.current = window.requestAnimationFrame(() => {
+      cellPackRevRafRef.current = null
+      setCellPackRev(v => v + 1)
+    })
+  }, [isOffscreenCapture])
   const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
   const [cellOpacityState, setCellOpacity] = useState(1.0)
   const [cellBlurStrengthState, setCellBlurStrength] = useState(1.0)
@@ -836,6 +848,8 @@ export function FloorplanCanvas({
           const speedPx = Math.max(520, Math.min(w, h) * 0.85) * (cur.shift ? 2.5 : 1)
           const dxUm = vx * inv * speedPx * dtSec * curK
           const dyUm = vy * inv * speedPx * dtSec * curK
+          cameraMovingUntilRef.current = Math.max(cameraMovingUntilRef.current, performance.now() + 220)
+          clearHoveredCell()
           setView(prev => ({ ...prev, panX: prev.panX + dxUm, panY: prev.panY + dyUm }))
         }
       }
@@ -853,6 +867,14 @@ export function FloorplanCanvas({
   const cellHoverReqRef = useRef(0)
   const cellHoverTimerRef = useRef<number | null>(null)
   const cellHoverAbortRef = useRef<AbortController | null>(null)
+  const cellHoverMoveRafRef = useRef<number | null>(null)
+  const cellHoverSettleRafRef = useRef<number | null>(null)
+  const cellHoverSettleTimerRef = useRef<number | null>(null)
+  const pendingHoverUmRef = useRef<[number, number] | null>(null)
+  const cameraMovingUntilRef = useRef(0)
+  const prevCameraRef = useRef<{ zoom: number; panX: number; panY: number } | null>(null)
+  const probeHoveredCellAtRef = useRef<(ux: number, uy: number) => void>(() => {})
+  const reprobeHoveredCellAtPointerRef = useRef<() => void>(() => {})
   const mouseDownCellRef = useRef<HoveredCellInfo | null>(null)
   const [cellSelectMode, setCellSelectMode] = useState(false)
   const [selectedCells, setSelectedCells] = useState<Map<string, SelectedCellItem>>(() => new Map())
@@ -1528,7 +1550,7 @@ export function FloorplanCanvas({
       cellPackStore,
       moduleRegions: scene.module_regions,
     }),
-    [isCtsEnabled, colorBy, sandbox.liveBist, sandbox.effectiveMacros, bistColorMap, cellPackStore, cellPackRev, scene.module_regions],
+    [isCtsEnabled, colorBy, sandbox.liveBist, sandbox.effectiveMacros, bistColorMap, cellPackStore, scene.module_regions],
   )
 
   const moduleShapes = useMemo(() => {
@@ -2680,7 +2702,7 @@ export function FloorplanCanvas({
 
   const cellHoverZoomReady = useMemo(() => {
     if (isOffscreenCapture || !cellPackStore) return false
-    if (cellRenderMode !== 'cells') return false
+    if (cellKindFilter === 'all' && k >= cellPackStore.index.coverage.pixel_um) return false
     return areCellsDistinguishable(
       cellPackStore.avgCellHeightUm,
       k,
@@ -2688,7 +2710,7 @@ export function FloorplanCanvas({
       Math.min(stageSize.w, stageSize.h),
       cellBlurStrength,
     )
-  }, [isOffscreenCapture, cellPackStore, cellRenderMode, k, view.zoom, stageSize.w, stageSize.h, cellBlurStrength])
+  }, [isOffscreenCapture, cellPackStore, cellKindFilter, k, view.zoom, stageSize.w, stageSize.h, cellBlurStrength])
 
   const cellHoverLayers = useMemo(() => {
     const emptyBistMap = new Map<number, string>()
@@ -2786,12 +2808,13 @@ export function FloorplanCanvas({
               : (cellHighlightLayers.length > 0 || moduleLayers.length > 0 ? 0.16 : 0.30),
           }
         : null,
-      onDataReady: () => setCellPackRev(v => v + 1),
+      onDataReady: scheduleCellPackRev,
     })
     setCellRenderMode(prev => (prev === mode ? prev : mode))
   }, [
     cellPackStore,
     cellPackRev,
+    scheduleCellPackRev,
     cellKindFilter,
     stageSize.w,
     stageSize.h,
@@ -3124,6 +3147,7 @@ export function FloorplanCanvas({
   }
 
   function zoomAt(factor: number, rx = 0.5, ry = 0.5) {
+    markCameraMoving(220)
     setView(prev => {
       const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number((prev.zoom * factor).toFixed(4))))
       if (zoom === prev.zoom) return prev
@@ -3440,6 +3464,7 @@ export function FloorplanCanvas({
     if (Math.abs(cx2 - cx1) < 8 && Math.abs(cy2 - cy1) < 8) return
     const res = computeZoomBoxResult(cx1, cy1, cx2, cy2)
     stopArrowPan()
+    markCameraMoving(220)
     setView({ zoom: res.zoom, panX: res.panX, panY: res.panY })
     emitViewStateNow({
       ...currentViewStateRef.current,
@@ -3591,7 +3616,21 @@ export function FloorplanCanvas({
   }
 
   function onCanvasMouseDown(e: MouseEvent<SVGSVGElement>) {
-    mouseDownCellRef.current = e.button === 0 ? hoveredCellRef.current : null
+    if (e.button === 0 && hoveredCellRef.current && pendingHoverUmRef.current === null) {
+      const [downUx, downUy] = clientToUm(e.clientX, e.clientY)
+      const curHover = hoveredCellRef.current
+      const padX = Math.max(k * 1.5, curHover.hit.width * 0.5)
+      const padY = Math.max(k * 1.5, curHover.hit.height * 0.5)
+      const matchesDown = (
+        downUx >= curHover.hit.llx - padX
+        && downUx <= curHover.hit.llx + curHover.hit.width + padX
+        && downUy >= curHover.hit.lly - padY
+        && downUy <= curHover.hit.lly + curHover.hit.height + padY
+      )
+      mouseDownCellRef.current = matchesDown ? curHover : null
+    } else {
+      mouseDownCellRef.current = null
+    }
     if (hoveredPinId !== null) setHoveredPinId(null)
     if (hoveredName) setHoveredName('')
     clearHoveredCell()
@@ -3925,7 +3964,36 @@ export function FloorplanCanvas({
         return
       }
       pointerRef.current = { x: e.clientX, y: e.clientY }
-      probeHoveredCellAt(ux, uy)
+      if (
+        !cellHoverZoomReady
+        || arrowPanRef.current.keys.size > 0
+        || performance.now() < cameraMovingUntilRef.current
+      ) {
+        clearHoveredCell()
+        return
+      }
+      const curHover = hoveredCellRef.current
+      if (
+        curHover
+        && ux >= curHover.hit.llx
+        && ux <= curHover.hit.llx + curHover.hit.width
+        && uy >= curHover.hit.lly
+        && uy <= curHover.hit.lly + curHover.hit.height
+      ) {
+        placePopover()
+        return
+      }
+      pendingHoverUmRef.current = [ux, uy]
+      if (cellHoverMoveRafRef.current === null) {
+        cellHoverMoveRafRef.current = window.requestAnimationFrame(() => {
+          cellHoverMoveRafRef.current = null
+          const pt = pendingHoverUmRef.current
+          pendingHoverUmRef.current = null
+          if (!pt || dragRef.current || flowDragRef.current || arrowPanRef.current.keys.size > 0) return
+          if (performance.now() < cameraMovingUntilRef.current) return
+          probeHoveredCellAtRef.current(pt[0], pt[1])
+        })
+      }
       return
     }
     if (drag.kind === 'ruler-draw') {
@@ -3946,6 +4014,7 @@ export function FloorplanCanvas({
     }
     if (drag.kind === 'pan') {
       if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 3) drag.moved = true
+      if (drag.moved) cameraMovingUntilRef.current = Math.max(cameraMovingUntilRef.current, performance.now() + 220)
       setView(prev => ({
         ...prev,
         panX: drag.origPan.x - (e.clientX - drag.startX) * drag.umPerPx,
@@ -4158,6 +4227,11 @@ export function FloorplanCanvas({
     } else if (drag.kind === 'pan' && drag.moved) {
       mouseDownCellRef.current = null
       emitViewStateNow(currentViewStateRef.current)
+      if (clientX !== undefined && clientY !== undefined) {
+        pointerRef.current = { x: clientX, y: clientY }
+      }
+      markCameraMoving(220)
+      if (pointerInsideRef.current) scheduleCellHoverSettleProbe(220, true)
     } else if (drag.kind === 'pan' && !drag.moved && drag.clearOnClick) {
       if (ctsPackStore && ctsView?.enabled && onCtsViewChange && clientX !== undefined && clientY !== undefined) {
         const [ux, uy] = clientToUm(clientX, clientY)
@@ -4294,7 +4368,11 @@ export function FloorplanCanvas({
       if (ARROW_KEYS.has(e.key)) {
         const ap = arrowPanRef.current
         ap.keys.delete(e.key as ArrowKey)
-        if (ap.keys.size === 0) stopArrowPan()
+        if (ap.keys.size === 0) {
+          stopArrowPan()
+          markCameraMoving(160)
+          if (pointerInsideRef.current) scheduleCellHoverSettleProbe(160, true)
+        }
       }
       return
     }
@@ -4449,6 +4527,7 @@ export function FloorplanCanvas({
         const ap = arrowPanRef.current
         ap.shift = e.shiftKey
         if (!ap.keys.has(arrowKey)) {
+          markCameraMoving(220)
           const stepPx = Math.max(64, Math.min(stageSize.w, stageSize.h) * 0.1) * (e.shiftKey ? 3 : 1)
           const dx = (arrowKey === 'ArrowRight' ? 1 : arrowKey === 'ArrowLeft' ? -1 : 0) * stepPx * k
           const dy = (arrowKey === 'ArrowDown' ? 1 : arrowKey === 'ArrowUp' ? -1 : 0) * stepPx * k
@@ -4667,8 +4746,28 @@ export function FloorplanCanvas({
     pop.style.transform = `translate(${Math.round(Math.max(8, left))}px, ${Math.round(Math.max(8, top))}px)`
   }
 
+  function cancelCellHoverMoveRaf() {
+    pendingHoverUmRef.current = null
+    if (cellHoverMoveRafRef.current !== null) {
+      window.cancelAnimationFrame(cellHoverMoveRafRef.current)
+      cellHoverMoveRafRef.current = null
+    }
+  }
+
+  function cancelCellHoverSettleTimer() {
+    if (cellHoverSettleRafRef.current !== null) {
+      window.cancelAnimationFrame(cellHoverSettleRafRef.current)
+      cellHoverSettleRafRef.current = null
+    }
+    if (cellHoverSettleTimerRef.current !== null) {
+      window.clearTimeout(cellHoverSettleTimerRef.current)
+      cellHoverSettleTimerRef.current = null
+    }
+  }
+
   function cancelCellHoverLookup() {
     cellHoverReqRef.current++
+    cancelCellHoverMoveRaf()
     if (cellHoverTimerRef.current !== null) {
       window.clearTimeout(cellHoverTimerRef.current)
       cellHoverTimerRef.current = null
@@ -4681,13 +4780,57 @@ export function FloorplanCanvas({
 
   function clearHoveredCell() {
     cancelCellHoverLookup()
+    cancelCellHoverSettleTimer()
     if (hoveredCellRef.current !== null) {
       hoveredCellRef.current = null
       setHoveredCell(null)
     }
   }
 
+  function markCameraMoving(cooldownMs = 220) {
+    cameraMovingUntilRef.current = Math.max(cameraMovingUntilRef.current, performance.now() + cooldownMs)
+    clearHoveredCell()
+  }
+
+  function scheduleCellHoverSettleProbe(delayMs = 220, afterPaint = false) {
+    cancelCellHoverSettleTimer()
+    if (isOffscreenCapture || typeof window === 'undefined') return
+    const armTimer = () => {
+      cellHoverSettleTimerRef.current = window.setTimeout(() => {
+        cellHoverSettleTimerRef.current = null
+        reprobeHoveredCellAtPointerRef.current()
+      }, delayMs)
+    }
+    if (afterPaint) {
+      // Wait until the WebGL/paint frame actually completes before counting the settle delay
+      // so slow 5K / heavy chunk frames never expire the cooldown mid-motion.
+      cellHoverSettleRafRef.current = window.requestAnimationFrame(() => {
+        cellHoverSettleRafRef.current = null
+        cameraMovingUntilRef.current = Math.max(cameraMovingUntilRef.current, performance.now() + Math.max(0, delayMs - 10))
+        armTimer()
+      })
+    } else {
+      armTimer()
+    }
+  }
+
   useEffect(() => () => {
+    if (cellPackRevRafRef.current !== null) {
+      window.cancelAnimationFrame(cellPackRevRafRef.current)
+      cellPackRevRafRef.current = null
+    }
+    if (cellHoverMoveRafRef.current !== null) {
+      window.cancelAnimationFrame(cellHoverMoveRafRef.current)
+      cellHoverMoveRafRef.current = null
+    }
+    if (cellHoverSettleRafRef.current !== null) {
+      window.cancelAnimationFrame(cellHoverSettleRafRef.current)
+      cellHoverSettleRafRef.current = null
+    }
+    if (cellHoverSettleTimerRef.current !== null) {
+      window.clearTimeout(cellHoverSettleTimerRef.current)
+      cellHoverSettleTimerRef.current = null
+    }
     if (cellHoverTimerRef.current !== null) {
       window.clearTimeout(cellHoverTimerRef.current)
       cellHoverTimerRef.current = null
@@ -4811,8 +4954,19 @@ export function FloorplanCanvas({
     }
   }
 
-  useEffect(() => {
-    if (!cellHoverZoomReady || tool !== 'inspect' || boundDrawMode || ctsActive || dragRef.current || flowDragRef.current) {
+  probeHoveredCellAtRef.current = probeHoveredCellAt
+
+  reprobeHoveredCellAtPointerRef.current = () => {
+    if (
+      !cellHoverZoomReady
+      || tool !== 'inspect'
+      || boundDrawMode
+      || ctsActive
+      || dragRef.current
+      || flowDragRef.current
+      || arrowPanRef.current.keys.size > 0
+      || performance.now() < cameraMovingUntilRef.current
+    ) {
       clearHoveredCell()
       return
     }
@@ -4829,18 +4983,76 @@ export function FloorplanCanvas({
     }
     const [ux, uy] = clientToUm(pointerRef.current.x, pointerRef.current.y)
     probeHoveredCellAt(ux, uy)
+  }
+
+  // Suspend cell hover probing during active pan/zoom camera motion and reprobe once settled
+  useEffect(() => {
+    const prev = prevCameraRef.current
+    if (!prev) {
+      prevCameraRef.current = { zoom: view.zoom, panX: view.panX, panY: view.panY }
+      return
+    }
+    if (prev.zoom === view.zoom && prev.panX === view.panX && prev.panY === view.panY) return
+    prevCameraRef.current = { zoom: view.zoom, panX: view.panX, panY: view.panY }
+    markCameraMoving(220)
+    if (
+      !cellHoverZoomReady
+      || tool !== 'inspect'
+      || boundDrawMode
+      || ctsActive
+      || dragRef.current
+      || flowDragRef.current
+      || arrowPanRef.current.keys.size > 0
+      || !pointerInsideRef.current
+    ) {
+      return
+    }
+    scheduleCellHoverSettleProbe(220, true)
+  }, [view.zoom, view.panX, view.panY])
+
+  // When newly decoded chunks land after the camera has settled, populate hover if nothing is shown yet
+  useEffect(() => {
+    if (!cellHoverZoomReady || tool !== 'inspect' || boundDrawMode || ctsActive) {
+      clearHoveredCell()
+      return
+    }
+    if (
+      dragRef.current
+      || flowDragRef.current
+      || arrowPanRef.current.keys.size > 0
+      || performance.now() < cameraMovingUntilRef.current
+      || !pointerInsideRef.current
+      || hoveredCellRef.current !== null
+    ) {
+      return
+    }
+    scheduleCellHoverSettleProbe(32)
+  }, [cellPackRev])
+
+  // Re-sync hover when mode, layers, or store change (skipping active camera motion)
+  useEffect(() => {
+    if (!cellHoverZoomReady || tool !== 'inspect' || boundDrawMode || ctsActive) {
+      clearHoveredCell()
+      return
+    }
+    if (
+      dragRef.current
+      || flowDragRef.current
+      || arrowPanRef.current.keys.size > 0
+      || performance.now() < cameraMovingUntilRef.current
+      || !pointerInsideRef.current
+    ) {
+      return
+    }
+    scheduleCellHoverSettleProbe(40)
   }, [
     cellHoverZoomReady,
     cellPackStore,
     cellNamePackStore,
-    cellPackRev,
     cellKindFilter,
     tool,
     boundDrawMode,
     ctsActive,
-    view.zoom,
-    view.panX,
-    view.panY,
     layers.cellOutline,
     cellHighlightLayers,
   ])

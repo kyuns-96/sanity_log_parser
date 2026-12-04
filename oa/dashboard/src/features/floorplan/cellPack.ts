@@ -670,31 +670,35 @@ export class CellPackStore {
         .then(async body => {
           if (this.disposed) return
           let decodedAny = false
-          for (const m of metas) {
-            try {
-              const slice = body.subarray(m.offset, m.offset + m.length)
-              const raw = await inflateZlib(slice)
-              if (this.disposed) return
-              if (raw.byteLength === m.bw * m.bh) {
-                this.covCache.set(m.nodeId, {
-                  nodeId: m.nodeId,
-                  bx: m.bx,
-                  by: m.by,
-                  bw: m.bw,
-                  bh: m.bh,
-                  data: raw,
-                })
-                this.cachedBytes += raw.byteLength
-                decodedAny = true
+          try {
+            for (const m of metas) {
+              try {
+                const slice = body.subarray(m.offset, m.offset + m.length)
+                const raw = await inflateZlib(slice)
+                if (this.disposed) return
+                if (raw.byteLength === m.bw * m.bh) {
+                  this.covCache.set(m.nodeId, {
+                    nodeId: m.nodeId,
+                    bx: m.bx,
+                    by: m.by,
+                    bw: m.bw,
+                    bh: m.bh,
+                    data: raw,
+                  })
+                  this.cachedBytes += raw.byteLength
+                  decodedAny = true
+                }
+              } finally {
+                this.covInflight.delete(m.nodeId)
               }
-            } finally {
-              this.covInflight.delete(m.nodeId)
-              this.notifyPendingLoads()
             }
-          }
-          if (decodedAny && !this.disposed) {
-            this.evictIfNeeded()
-            onReady()
+            if (decodedAny && !this.disposed) {
+              this.evictIfNeeded()
+              onReady()
+            }
+          } finally {
+            for (const m of metas) this.covInflight.delete(m.nodeId)
+            this.notifyPendingLoads()
           }
         })
         .catch(() => {
@@ -1276,47 +1280,51 @@ export class CellPackStore {
         .then(async body => {
           if (this.disposed) return
           let decodedAny = false
-          for (const ch of metas) {
-            try {
-              const slice = body.subarray(ch.offset, ch.offset + ch.length)
-              const raw = await inflateZlib(slice)
-              if (this.disposed) return
-              const n = ch.cellCount
-              if (raw.byteLength === n * 6) {
-                const n2 = n * 2
-                // Copy aligned Uint16Arrays from decompressed little-endian SoA buffer
-                const xs = new Uint16Array(n)
-                const ys = new Uint16Array(n)
-                const sizeIdx = new Uint16Array(n)
-                const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
-                for (let i = 0; i < n; i++) {
-                  xs[i] = dv.getUint16(i * 2, true)
-                  ys[i] = dv.getUint16(n2 + i * 2, true)
-                  sizeIdx[i] = dv.getUint16(n2 * 2 + i * 2, true)
+          try {
+            for (const ch of metas) {
+              try {
+                const slice = body.subarray(ch.offset, ch.offset + ch.length)
+                const raw = await inflateZlib(slice)
+                if (this.disposed) return
+                const n = ch.cellCount
+                if (raw.byteLength === n * 6) {
+                  const n2 = n * 2
+                  // Copy aligned Uint16Arrays from decompressed little-endian SoA buffer
+                  const xs = new Uint16Array(n)
+                  const ys = new Uint16Array(n)
+                  const sizeIdx = new Uint16Array(n)
+                  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+                  for (let i = 0; i < n; i++) {
+                    xs[i] = dv.getUint16(i * 2, true)
+                    ys[i] = dv.getUint16(n2 + i * 2, true)
+                    sizeIdx[i] = dv.getUint16(n2 * 2 + i * 2, true)
+                  }
+                  const decoded: DecodedChunkBlock = {
+                    key: ch.key,
+                    nodeId: ch.nodeId,
+                    cx: ch.cx,
+                    cy: ch.cy,
+                    cellCount: n,
+                    xs,
+                    ys,
+                    sizeIdx,
+                    byteSize: n * 6,
+                  }
+                  this.chunkCache.set(ch.key, decoded)
+                  this.cachedBytes += decoded.byteSize
+                  decodedAny = true
                 }
-                const decoded: DecodedChunkBlock = {
-                  key: ch.key,
-                  nodeId: ch.nodeId,
-                  cx: ch.cx,
-                  cy: ch.cy,
-                  cellCount: n,
-                  xs,
-                  ys,
-                  sizeIdx,
-                  byteSize: n * 6,
-                }
-                this.chunkCache.set(ch.key, decoded)
-                this.cachedBytes += decoded.byteSize
-                decodedAny = true
+              } finally {
+                this.chunkInflight.delete(ch.key)
               }
-            } finally {
-              this.chunkInflight.delete(ch.key)
-              this.notifyPendingLoads()
             }
-          }
-          if (decodedAny && !this.disposed) {
-            this.evictIfNeeded()
-            onReady()
+            if (decodedAny && !this.disposed) {
+              this.evictIfNeeded()
+              onReady()
+            }
+          } finally {
+            for (const ch of metas) this.chunkInflight.delete(ch.key)
+            this.notifyPendingLoads()
           }
         })
         .catch(() => {
