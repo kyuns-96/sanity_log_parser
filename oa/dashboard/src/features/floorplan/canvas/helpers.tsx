@@ -99,6 +99,7 @@ export function niceStep(raw: number) {
 
 export function formatLength(um: number) {
   if (um >= 1000) return `${Number((um / 1000).toPrecision(3))} mm`
+  if (um > 0 && um < 0.1) return `${Number((um * 1000).toPrecision(3))} nm`
   return `${Number(um.toPrecision(3))} µm`
 }
 

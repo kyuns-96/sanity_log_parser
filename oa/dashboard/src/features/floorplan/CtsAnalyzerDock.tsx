@@ -115,8 +115,8 @@ interface GraphCamera {
 
 const TREE_RULER_H = 24
 const TREE_MIN_ZOOM = 0.5
-const TREE_MAX_ZOOM = 10
-const DOMAIN_MAX_ZOOM = 3.5
+const TREE_MAX_ZOOM = 100
+const DOMAIN_MAX_ZOOM = 40
 
 interface SkewGroupRowStat {
   sgId: number

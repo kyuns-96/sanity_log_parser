@@ -327,7 +327,7 @@ def sanitize_view_config(raw: Any, *, strip_design_specific: bool = False, fallb
         "selectedInst": "" if strip_design_specific else _safe_str(raw.get("selectedInst"), 256),
         "selectedBistGroup": "" if strip_design_specific else _safe_str(raw.get("selectedBistGroup"), 160),
         "highlightAhb": bool(raw.get("highlightAhb", False)),
-        "zoom": 1.0 if strip_design_specific else _safe_float(raw.get("zoom"), 1.0, 0.1, 40.0),
+        "zoom": 1.0 if strip_design_specific else _safe_float(raw.get("zoom"), 1.0, 0.1, 1_000_000.0),
         "panX": 0.0 if strip_design_specific else _safe_float(raw.get("panX"), 0.0, -1e6, 1e6),
         "panY": 0.0 if strip_design_specific else _safe_float(raw.get("panY"), 0.0, -1e6, 1e6),
         "cellOpacity": 1.0,

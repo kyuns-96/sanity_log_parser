@@ -1440,7 +1440,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         for k in ("zoom", "panX", "panY"):
             v = _coerce_num(raw.get(k))
             if v is not None:
-                out[k] = max(0.5, min(64.0, v)) if k == "zoom" else v
+                out[k] = max(0.5, min(1_000_000.0, v)) if k == "zoom" else v
         return out if any(k in out for k in ("zoom", "panX", "panY")) else None
 
     if action_type == "camera.focus_point":
@@ -1452,7 +1452,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         out["y"] = yv
         mz = _coerce_num(raw.get("minZoom"))
         if mz is not None:
-            out["minZoom"] = max(0.5, min(64.0, mz))
+            out["minZoom"] = max(0.5, min(1_000_000.0, mz))
         return out
 
     if action_type == "camera.focus_bbox":
@@ -1478,7 +1478,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["y"] = yv
         mz = _coerce_num(raw.get("minZoom"))
         if mz is not None:
-            out["minZoom"] = max(0.5, min(64.0, mz))
+            out["minZoom"] = max(0.5, min(1_000_000.0, mz))
         return out
 
     if action_type in {"camera.focus_macro", "camera.focus_module"}:
@@ -1625,7 +1625,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["clock"] = _clean_str(raw.get("clock"), 160)
         mz = _coerce_num(raw.get("minZoom"))
         if mz is not None:
-            out["minZoom"] = max(0.5, min(64.0, mz))
+            out["minZoom"] = max(0.5, min(1_000_000.0, mz))
         return out
 
     if action_type == "cts.open_tab":
