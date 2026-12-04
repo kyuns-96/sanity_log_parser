@@ -11,7 +11,9 @@ Architecture:
     3) O(1) single-chunk exact & prefix net lookup via manifest `[first_net, last_net]`.
   - Segments collinear-merged and canonically sorted per net by `(layer_idx, track, start, len)` and split
     into Manhattan Horizontal `(y, x0, len)`, Vertical `(x, y0, len)`, and rare Diagonal fallback.
-  - Lossless DBU grid divisor (`coord_gcd_dbu`) shrinks deltas before varint + bounded-dict LZMA.
+  - Lossless per-chunk coordinate divisor (`chunk_coord_gcd` inside Stream 0, isolated from other chunks
+    so an off-grid ECO in one chunk never invalidates unchanged chunk SHA-256s) and shared per-net
+    `(min_x, min_y)` anchor deltas shrink H/V/Diag/via varints before bounded-dict LZMA.
   - Width/NDR stored per-net in a sparse NDR index table (0 per-segment width field), with an optional
     0-byte-when-empty `taper_exceptions` escape hatch for rare per-segment `TAPER`/`TAPERRULE` overrides.
   - Vias use an index-level default `(from_layer, to_layer) -> via_master` table: standard adjacent-layer
@@ -643,8 +645,9 @@ def encode_net_route_chunk_raw(
 ) -> tuple[bytes, int, int, int, tuple[float, float, float, float], int]:
     """Encode a slice of canonically sorted `RawNetRoute`s into self-contained columnar SoA chunk bytes.
 
-    Each chunk carries its own compact local symbol tables (layers, NDR names, exception via masters,
-    taper widths) so global table additions in later ECOs NEVER invalidate unchanged chunk SHA-256s.
+    Each chunk carries its own lossless `chunk_coord_gcd`, per-net `(min_x, min_y)` anchor deltas,
+    and compact local symbol tables (layers, NDR names, exception via masters, taper widths) so
+    global table additions or off-grid coordinates in other chunks NEVER invalidate unchanged chunk SHA-256s.
     Returns `(raw_bytes, total_segs, via_exc_count, total_vias, bbox_um, global_layer_mask)`.
     """
     net_count = len(nets)
@@ -659,29 +662,44 @@ def encode_net_route_chunk_raw(
 
     filtered_vias_per_net: list[list[tuple[int, int, int, int, int]]] = []
     total_vias = 0
+    chunk_gcd = 0
+    _gcd = math.gcd
     for net in nets:
         if net.ndr_id > 0 and net.ndr_id in ndr_name_by_id:
             used_ndr_names.add(ndr_name_by_id[net.ndr_id])
-        for lidx, _, _, _, tw in net.h_segs:
+        for lidx, y_q, x0_q, length_q, tw in net.h_segs:
             used_layers_g.add(lidx)
+            if chunk_gcd != 1:
+                chunk_gcd = _gcd(chunk_gcd, abs(y_q), abs(x0_q), abs(length_q))
             if 0 <= tw < len(taper_widths_um):
                 used_taper_vals.add(round(float(taper_widths_um[tw]), 5))
-        for lidx, _, _, _, tw in net.v_segs:
+        for lidx, x_q, y0_q, length_q, tw in net.v_segs:
             used_layers_g.add(lidx)
+            if chunk_gcd != 1:
+                chunk_gcd = _gcd(chunk_gcd, abs(x_q), abs(y0_q), abs(length_q))
             if 0 <= tw < len(taper_widths_um):
                 used_taper_vals.add(round(float(taper_widths_um[tw]), 5))
-        for lidx, _, _, _, _, tw in net.diag_segs:
+        for lidx, x0_q, y0_q, x1_q, y1_q, tw in net.diag_segs:
             used_layers_g.add(lidx)
+            if chunk_gcd != 1:
+                chunk_gcd = _gcd(chunk_gcd, abs(x0_q), abs(y0_q), abs(x1_q), abs(y1_q))
             if 0 <= tw < len(taper_widths_um):
                 used_taper_vals.add(round(float(taper_widths_um[tw]), 5))
         excs, n_vias = _filter_via_exceptions(net, default_via_map)
         total_vias += n_vias
         filtered_vias_per_net.append(excs)
-        for fl, tl, _, _, vm_idx in excs:
+        for fl, tl, vx, vy, vm_idx in excs:
             used_layers_g.add(fl)
             used_layers_g.add(tl)
+            if chunk_gcd != 1:
+                chunk_gcd = _gcd(chunk_gcd, abs(vx), abs(vy))
             vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
             used_via_names.add(vm_name)
+
+    if chunk_gcd <= 0:
+        chunk_gcd = 1
+    elif chunk_gcd > 0xFFFFFFFF:
+        chunk_gcd = 1
 
     local_layer_names = sorted(
         (metal_layers[g] if 0 <= g < len(metal_layers) else f"M{g + 1}") for g in used_layers_g
@@ -701,11 +719,15 @@ def encode_net_route_chunk_raw(
     local_taper_vals = sorted(used_taper_vals)
     local_taper_id_by_val = {v: i for i, v in enumerate(local_taper_vals)}
 
-    # 1. Front-coded net names
+    # 1. Front-coded net names + shared per-net anchor deltas (in chunk_gcd units)
     prefix_lens: list[int] = []
     suffix_lens: list[int] = []
     suffix_blob = bytearray()
     prev_name_b = b""
+    net_anchor_x_deltas: list[int] = []
+    net_anchor_y_deltas: list[int] = []
+    prev_ax = 0
+    prev_ay = 0
 
     # 2. Sparse NDR table
     ndr_net_deltas: list[int] = []
@@ -733,32 +755,24 @@ def encode_net_route_chunk_raw(
     d_dx_vals: list[int] = []
     d_dy_vals: list[int] = []
 
-    # 7. Via exceptions
+    # 7. Via exceptions (non-negative offsets relative to each net's anchor)
     via_net_deltas: list[int] = []
     via_master_ids: list[int] = []
     via_from_layers = bytearray()
     via_to_layers = bytearray()
-    via_x_deltas: list[int] = []
-    via_y_deltas: list[int] = []
+    via_x_rel: list[int] = []
+    via_y_rel: list[int] = []
     prev_via_net = 0
-    prev_via_x = 0
-    prev_via_y = 0
 
     # 8. Rare per-segment taper overrides: (kind, seg_idx, local_taper_idx)
     taper_records: list[tuple[int, int, int]] = []
-
-    prev_hx = 0
-    prev_hy = 0
-    prev_vx = 0
-    prev_vy = 0
-    prev_dx = 0
-    prev_dy = 0
 
     min_x_q = 1 << 62
     min_y_q = 1 << 62
     max_x_q = -(1 << 62)
     max_y_q = -(1 << 62)
     layer_mask = 0
+    cg = chunk_gcd
 
     for idx, net in enumerate(nets):
         nb = net.name.encode("utf-8")
@@ -782,14 +796,51 @@ def encode_net_route_chunk_raw(
         v_counts.append(len(net.v_segs))
         d_counts.append(len(net.diag_segs))
 
+        # Compute per-net anchor (min_x, min_y) in chunk_gcd units so H, V, Diag, and Via exceptions share one local origin
+        excs = filtered_vias_per_net[idx]
+        n_min_x = 1 << 62
+        n_min_y = 1 << 62
+        for _, y_q, x0_q, _, _ in net.h_segs:
+            if x0_q < n_min_x:
+                n_min_x = x0_q
+            if y_q < n_min_y:
+                n_min_y = y_q
+        for _, x_q, y0_q, _, _ in net.v_segs:
+            if x_q < n_min_x:
+                n_min_x = x_q
+            if y0_q < n_min_y:
+                n_min_y = y0_q
+        for _, x0_q, y0_q, x1_q, y1_q, _ in net.diag_segs:
+            lx = x0_q if x0_q < x1_q else x1_q
+            ly = y0_q if y0_q < y1_q else y1_q
+            if lx < n_min_x:
+                n_min_x = lx
+            if ly < n_min_y:
+                n_min_y = ly
+        for _, _, vx, vy, _ in excs:
+            if vx < n_min_x:
+                n_min_x = vx
+            if vy < n_min_y:
+                n_min_y = vy
+
+        if n_min_x == (1 << 62):
+            ax_g, ay_g = prev_ax, prev_ay
+        else:
+            ax_g, ay_g = n_min_x // cg, n_min_y // cg
+        net_anchor_x_deltas.append(ax_g - prev_ax)
+        net_anchor_y_deltas.append(ay_g - prev_ay)
+        prev_ax, prev_ay = ax_g, ay_g
+
+        prev_hx, prev_hy = ax_g, ay_g
         for lidx, y_q, x0_q, length_q, taper_idx in net.h_segs:
             seg_i = len(h_layers)
+            yg, x0g, lg = y_q // cg, x0_q // cg, length_q // cg
             h_layers.append(g_to_local_layer[lidx])
-            h_y_deltas.append(y_q - prev_hy)
-            h_x0_deltas.append(x0_q - prev_hx)
-            h_lens.append(length_q)
-            prev_hy = y_q
-            prev_hx = x0_q
+            h_y_deltas.append(yg - prev_hy)
+            h_x0_deltas.append(x0g - prev_hx)
+            h_lens.append(lg)
+            prev_hy = yg
+            prev_hx = x0g
             layer_mask |= 1 << lidx
             if x0_q < min_x_q:
                 min_x_q = x0_q
@@ -803,14 +854,16 @@ def encode_net_route_chunk_raw(
             if 0 <= taper_idx < len(taper_widths_um):
                 taper_records.append((0, seg_i, local_taper_id_by_val[round(float(taper_widths_um[taper_idx]), 5)]))
 
+        prev_vx, prev_vy = ax_g, ay_g
         for lidx, x_q, y0_q, length_q, taper_idx in net.v_segs:
             seg_i = len(v_layers)
+            xg, y0g, lg = x_q // cg, y0_q // cg, length_q // cg
             v_layers.append(g_to_local_layer[lidx])
-            v_x_deltas.append(x_q - prev_vx)
-            v_y0_deltas.append(y0_q - prev_vy)
-            v_lens.append(length_q)
-            prev_vx = x_q
-            prev_vy = y0_q
+            v_x_deltas.append(xg - prev_vx)
+            v_y0_deltas.append(y0g - prev_vy)
+            v_lens.append(lg)
+            prev_vx = xg
+            prev_vy = y0g
             layer_mask |= 1 << lidx
             if x_q < min_x_q:
                 min_x_q = x_q
@@ -824,15 +877,17 @@ def encode_net_route_chunk_raw(
             if 0 <= taper_idx < len(taper_widths_um):
                 taper_records.append((1, seg_i, local_taper_id_by_val[round(float(taper_widths_um[taper_idx]), 5)]))
 
+        prev_dx, prev_dy = ax_g, ay_g
         for lidx, x0_q, y0_q, x1_q, y1_q, taper_idx in net.diag_segs:
             seg_i = len(d_layers)
+            x0g, y0g, x1g, y1g = x0_q // cg, y0_q // cg, x1_q // cg, y1_q // cg
             d_layers.append(g_to_local_layer[lidx])
-            d_x0_deltas.append(x0_q - prev_dx)
-            d_y0_deltas.append(y0_q - prev_dy)
-            d_dx_vals.append(x1_q - x0_q)
-            d_dy_vals.append(y1_q - y0_q)
-            prev_dx = x0_q
-            prev_dy = y0_q
+            d_x0_deltas.append(x0g - prev_dx)
+            d_y0_deltas.append(y0g - prev_dy)
+            d_dx_vals.append(x1g - x0g)
+            d_dy_vals.append(y1g - y0g)
+            prev_dx = x0g
+            prev_dy = y0g
             layer_mask |= 1 << lidx
             min_x_q = min(min_x_q, x0_q, x1_q)
             max_x_q = max(max_x_q, x0_q, x1_q)
@@ -841,17 +896,15 @@ def encode_net_route_chunk_raw(
             if 0 <= taper_idx < len(taper_widths_um):
                 taper_records.append((2, seg_i, local_taper_id_by_val[round(float(taper_widths_um[taper_idx]), 5)]))
 
-        for fl, tl, vx, vy, vm_idx in filtered_vias_per_net[idx]:
+        for fl, tl, vx, vy, vm_idx in excs:
             vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
             via_net_deltas.append(idx - prev_via_net)
             prev_via_net = idx
             via_master_ids.append(local_via_id_by_name[vm_name])
             via_from_layers.append(g_to_local_layer[fl])
             via_to_layers.append(g_to_local_layer[tl])
-            via_x_deltas.append(vx - prev_via_x)
-            via_y_deltas.append(vy - prev_via_y)
-            prev_via_x = vx
-            prev_via_y = vy
+            via_x_rel.append((vx // cg) - ax_g)
+            via_y_rel.append((vy // cg) - ay_g)
             layer_mask |= (1 << fl) | (1 << tl)
             if vx < min_x_q:
                 min_x_q = vx
@@ -883,7 +936,8 @@ def encode_net_route_chunk_raw(
             taper_exc_cnt,
         )
     )
-    # Stream 0: self-contained chunk-local symbol tables (prevents cross-ECO global-table index drift)
+    # Stream 0: chunk-local coord_gcd + self-contained symbol tables (zero cross-ECO drift)
+    buf.extend(_encode_uvarints([chunk_gcd]))
     buf.extend(_encode_str_table(local_layer_names))
     buf.extend(_encode_str_table(local_ndr_names))
     buf.extend(_encode_str_table(local_via_names))
@@ -891,10 +945,12 @@ def encode_net_route_chunk_raw(
     if local_taper_vals:
         buf.extend(struct.pack(f"<{len(local_taper_vals)}f", *local_taper_vals))
 
-    # Stream 1: front-coded net names
+    # Stream 1: front-coded net names + shared per-net anchors
     buf.extend(_encode_uvarints(prefix_lens))
     buf.extend(_encode_uvarints(suffix_lens))
     buf.extend(suffix_blob)
+    buf.extend(_encode_svarints(net_anchor_x_deltas))
+    buf.extend(_encode_svarints(net_anchor_y_deltas))
 
     # Stream 2: sparse NDR exceptions
     if ndr_exc_cnt:
@@ -929,14 +985,14 @@ def encode_net_route_chunk_raw(
         buf.extend(_encode_svarints(d_dx_vals))
         buf.extend(_encode_svarints(d_dy_vals))
 
-    # Stream 7: Via exceptions
+    # Stream 7: Via exceptions (anchor-relative non-negative uvarints)
     if via_exc_cnt:
         buf.extend(_encode_uvarints(via_net_deltas))
         buf.extend(_encode_uvarints(via_master_ids))
         buf.extend(via_from_layers)
         buf.extend(via_to_layers)
-        buf.extend(_encode_svarints(via_x_deltas))
-        buf.extend(_encode_svarints(via_y_deltas))
+        buf.extend(_encode_uvarints(via_x_rel))
+        buf.extend(_encode_uvarints(via_y_rel))
 
     # Stream 8: Taper exceptions (sorted by (kind, seg_idx))
     if taper_exc_cnt:
@@ -1033,7 +1089,9 @@ def decode_net_route_chunk(
         raise DomainError("Corrupt DAFPNET1 chunk body header.", code="invalid_net_route_pack", status_code=422)
     pos = NET_ROUTE_CHUNK_BODY_HEADER.size
 
-    # Stream 0: chunk-local symbol tables
+    # Stream 0: chunk-local coord_gcd + self-contained symbol tables
+    chunk_gcd_l, pos = _decode_uvarints(mv, pos, 1)
+    chunk_coord_gcd = max(1, chunk_gcd_l[0])
     local_layer_names, pos = _decode_str_table(mv, pos)
     local_ndr_names, pos = _decode_str_table(mv, pos)
     local_via_names, pos = _decode_str_table(mv, pos)
@@ -1051,7 +1109,7 @@ def decode_net_route_chunk(
     global_layer_id_by_name = {nm: i for i, nm in enumerate(index.metal_layers)}
     local_to_global_layer = [global_layer_id_by_name.get(nm, idx) for idx, nm in enumerate(local_layer_names)]
 
-    # Stream 1: net names
+    # Stream 1: net names + shared per-net anchors
     prefix_lens, pos = _decode_uvarints(mv, pos, net_count)
     suffix_lens, pos = _decode_uvarints(mv, pos, net_count)
     names: list[str] = [""] * net_count
@@ -1065,6 +1123,8 @@ def decode_net_route_chunk(
         pos += slen
         prev_b = cur_b
         names[i] = cur_b.decode("utf-8", "replace")
+    anchor_xd, pos = _decode_svarints(mv, pos, net_count)
+    anchor_yd, pos = _decode_svarints(mv, pos, net_count)
 
     # Stream 2: sparse NDR map (1-based index into local_ndr_names)
     ndr_by_net: dict[int, int] = {}
@@ -1108,7 +1168,7 @@ def decode_net_route_chunk(
     d_dxv, pos = _decode_svarints(mv, pos, d_cnt) if d_cnt else ([], pos)
     d_dyv, pos = _decode_svarints(mv, pos, d_cnt) if d_cnt else ([], pos)
 
-    # Stream 7: Via exceptions grouped by local net index (local layer & via indices)
+    # Stream 7: Via exceptions grouped by local net index (anchor-relative non-negative uvarints)
     vias_by_net: dict[int, list[tuple[int, int, int, int, int]]] = {}
     if via_exc_cnt:
         vn_d, pos = _decode_uvarints(mv, pos, via_exc_cnt)
@@ -1117,16 +1177,12 @@ def decode_net_route_chunk(
         pos += via_exc_cnt
         v_tl = bytes(mv[pos : pos + via_exc_cnt])
         pos += via_exc_cnt
-        v_xd_e, pos = _decode_svarints(mv, pos, via_exc_cnt)
-        v_yd_e, pos = _decode_svarints(mv, pos, via_exc_cnt)
+        v_xr_e, pos = _decode_uvarints(mv, pos, via_exc_cnt)
+        v_yr_e, pos = _decode_uvarints(mv, pos, via_exc_cnt)
         cur_vn = 0
-        cur_vx = 0
-        cur_vy = 0
         for i in range(via_exc_cnt):
             cur_vn += vn_d[i]
-            cur_vx += v_xd_e[i]
-            cur_vy += v_yd_e[i]
-            vias_by_net.setdefault(cur_vn, []).append((v_fl[i], v_tl[i], cur_vx, cur_vy, vm_ids[i]))
+            vias_by_net.setdefault(cur_vn, []).append((v_fl[i], v_tl[i], v_xr_e[i], v_yr_e[i], vm_ids[i]))
 
     # Stream 8: Taper overrides
     taper_map: dict[tuple[int, int], int] = {}
@@ -1146,7 +1202,7 @@ def decode_net_route_chunk(
             taper_map[(k, prev_si)] = t_w_ids[i]
 
     # Prepare lookup metadata
-    scale = index.coord_gcd_dbu / index.dbu_per_micron
+    scale = (index.coord_gcd_dbu * chunk_coord_gcd) / index.dbu_per_micron
     ndr_by_name = {r.name: r for r in index.ndr_rules}
     default_via_pairs: dict[tuple[int, int], int] = {}
     for pair_key, vm_idx in index.default_via_by_layer_pair.items():
@@ -1164,11 +1220,11 @@ def decode_net_route_chunk(
     h_off = 0
     v_off = 0
     d_off = 0
-    cur_hx = cur_hy = 0
-    cur_vx = cur_vy = 0
-    cur_dx = cur_dy = 0
+    cur_ax = cur_ay = 0
 
     for ni in range(net_count):
+        cur_ax += anchor_xd[ni]
+        cur_ay += anchor_yd[ni]
         hc = h_counts[ni]
         vc = v_counts[ni]
         dc = d_counts[ni]
@@ -1180,19 +1236,15 @@ def decode_net_route_chunk(
             name_ok = False
 
         if not name_ok:
-            for j in range(h_off, h_off + hc):
-                cur_hy += h_yd[j]
-                cur_hx += h_xd[j]
-            for j in range(v_off, v_off + vc):
-                cur_vx += v_xd[j]
-                cur_vy += v_yd[j]
-            for j in range(d_off, d_off + dc):
-                cur_dx += d_x0d[j]
-                cur_dy += d_y0d[j]
+            # O(1) skip: each net starts from its own anchor (cur_ax, cur_ay)
             h_off += hc
             v_off += vc
             d_off += dc
             continue
+
+        cur_hx, cur_hy = cur_ax, cur_ay
+        cur_vx, cur_vy = cur_ax, cur_ay
+        cur_dx, cur_dy = cur_ax, cur_ay
 
         lndr_id = ndr_by_net.get(ni, 0)
         ndr_name = local_ndr_names[lndr_id - 1] if 1 <= lndr_id <= len(local_ndr_names) else None
@@ -1289,7 +1341,9 @@ def decode_net_route_chunk(
         decoded_vias: list[DecodedNetVia] = []
         if include_vias:
             explicit_coords: set[tuple[int, int, int, int]] = set()
-            for lfl, ltl, vx, vy, lvm_idx in vias_by_net.get(ni, ()):
+            for lfl, ltl, vxr, vyr, lvm_idx in vias_by_net.get(ni, ()):
+                vx = cur_ax + vxr
+                vy = cur_ay + vyr
                 fl = local_to_global_layer[lfl] if lfl < len(local_to_global_layer) else lfl
                 tl = local_to_global_layer[ltl] if ltl < len(local_to_global_layer) else ltl
                 if fl > tl:
