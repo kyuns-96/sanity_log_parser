@@ -17,6 +17,7 @@ import {
   macroWorldPolygon,
   offsetPolygonHalo,
   pointInPolygon,
+  type EditableBlockage,
   type EffectiveMacroBox,
   type FloorplanScene,
 } from './floorplanApi'
@@ -130,7 +131,7 @@ export function getRulerElbow(ruler: Pick<RulerItem, 'x1' | 'y1' | 'x2' | 'y2' |
 export function buildRulerObstacles(
   scene: FloorplanScene,
   effectiveMacros: EffectiveMacroBox[],
-  opts?: { includeHalo?: boolean; includeBlockages?: boolean },
+  opts?: { includeHalo?: boolean; includeBlockages?: boolean; effectiveBlockages?: readonly EditableBlockage[] },
 ): RulerObstacle[] {
   const out: RulerObstacle[] = []
   if (scene.die_polygon.length >= 3) {
@@ -150,11 +151,19 @@ export function buildRulerObstacles(
     }
   }
   if (opts?.includeBlockages !== false) {
-    for (const reg of scene.regions) {
-      if (reg.kind !== 'blockage' && reg.kind !== 'soft_blockage') continue
-      if (reg.points.length < 3) continue
-      const pts = reg.points as Pt[]
-      out.push({ kind: 'blockage', name: reg.name, points: pts, bbox: polyBbox(pts) })
+    if (opts?.effectiveBlockages) {
+      for (const blk of opts.effectiveBlockages) {
+        if (blk.deleted || blk.points.length < 3) continue
+        const pts = blk.points as Pt[]
+        out.push({ kind: 'blockage', name: blk.name, points: pts, bbox: polyBbox(pts) })
+      }
+    } else {
+      for (const reg of scene.regions) {
+        if (reg.kind !== 'blockage' && reg.kind !== 'soft_blockage') continue
+        if (reg.points.length < 3) continue
+        const pts = reg.points as Pt[]
+        out.push({ kind: 'blockage', name: reg.name, points: pts, bbox: polyBbox(pts) })
+      }
     }
   }
   return out

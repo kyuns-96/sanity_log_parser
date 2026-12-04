@@ -42,6 +42,7 @@ import {
   Save,
   Scan,
   Scissors,
+  ShieldBan,
   SplitSquareHorizontal,
   Trash2,
   Undo2,
@@ -65,9 +66,11 @@ import {
   pointInPolygon,
   polygonArea,
   rotateOrient90,
+  type BlockageKind,
   type CapturedCanvasSnapshot,
   type ColorBy,
   type DatapathFlow,
+  type EditableBlockage,
   type EffectiveMacroBox,
   type FloorplanMetricsData,
   type FloorplanScene,
@@ -276,6 +279,25 @@ import { DensityHudOverlay } from './canvas/DensityHudOverlay'
 import { CanvasHoverPopover } from './canvas/CanvasHoverPopover'
 import { computeBistVisualGroups, computeCellLegendItems } from './canvas/bistAndLegendHelpers'
 import { UserBoundsOverlay } from './canvas/UserBoundsOverlay'
+import {
+  BlockageAndHaloOverlay,
+  BlockageSelectionBar,
+  type BlockageTransformDraft,
+  type HaloResizeDraft,
+} from './canvas/BlockageAndHaloOverlay'
+import {
+  BLOCKAGE_KIND_META,
+  allocateBlockageName,
+  createNewBlockage,
+  deleteUserBlockage,
+  isBlockageRegion,
+  makeRectPoints,
+  resizeBlockageBbox,
+  resolveEffectiveBlockages,
+  restoreDefBlockage,
+  translateBlockagePoints,
+  upsertUserBlockage,
+} from './canvas/blockageModel'
 import { CellPillOverlay } from './canvas/CellPillOverlay'
 import { CellSelectionBar } from './canvas/CellSelectionBar'
 import {
@@ -414,6 +436,12 @@ interface FloorplanCanvasProps {
     nextPoints: [number, number][],
     nextExtraPolygons?: [number, number][][],
   ) => void
+  userBlockages?: EditableBlockage[]
+  onUserBlockagesChange?: (next: EditableBlockage[]) => void
+  selectedBlockageId?: string | null
+  onSelectBlockage?: (id: string | null) => void
+  blockageDrawKind?: BlockageKind | null
+  onBlockageDrawKindChange?: (kind: BlockageKind | null) => void
 }
 
 /** '표시 ▾' 팝오버의 레이어·색상·Heatmap 항목 (팝오버 안 뷰 프리셋 입력과 함께 쓰기 위해 일반 버튼으로 구성). */
@@ -563,6 +591,12 @@ export function FloorplanCanvas({
   onCancelBoundDrawMode,
   onFinishDrawBound,
   onUpdateUserBoundGeometry,
+  userBlockages,
+  onUserBlockagesChange,
+  selectedBlockageId: controlledSelectedBlockageId,
+  onSelectBlockage: onSelectBlockageProp,
+  blockageDrawKind: controlledBlockageDrawKind,
+  onBlockageDrawKindChange: onBlockageDrawKindChangeProp,
 }: FloorplanCanvasProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
@@ -647,6 +681,39 @@ export function FloorplanCanvas({
   } | null>(null)
   const boundTransformDraftRef = useRef(boundTransformDraft)
   boundTransformDraftRef.current = boundTransformDraft
+  const [localSelectedBlockageId, setLocalSelectedBlockageId] = useState<string | null>(null)
+  const selectedBlockageId = controlledSelectedBlockageId !== undefined ? controlledSelectedBlockageId : localSelectedBlockageId
+  const setSelectedBlockageId = useCallback((id: string | null) => {
+    if (onSelectBlockageProp) onSelectBlockageProp(id)
+    else setLocalSelectedBlockageId(id)
+  }, [onSelectBlockageProp])
+  const [localBlockageDrawKind, setLocalBlockageDrawKind] = useState<BlockageKind | null>(null)
+  const blockageDrawKind = controlledBlockageDrawKind !== undefined ? controlledBlockageDrawKind : localBlockageDrawKind
+  const setBlockageDrawKind = useCallback((kind: BlockageKind | null) => {
+    if (onBlockageDrawKindChangeProp) onBlockageDrawKindChangeProp(kind)
+    else setLocalBlockageDrawKind(kind)
+  }, [onBlockageDrawKindChangeProp])
+  const [blockageDrawDraft, setBlockageDrawDraft] = useState<[number, number, number, number] | null>(null)
+  const [blockageTransformDraft, setBlockageTransformDraft] = useState<BlockageTransformDraft | null>(null)
+  const blockageTransformDraftRef = useRef(blockageTransformDraft)
+  blockageTransformDraftRef.current = blockageTransformDraft
+  const [haloResizeDraft, setHaloResizeDraft] = useState<HaloResizeDraft | null>(null)
+  const haloResizeDraftRef = useRef(haloResizeDraft)
+  haloResizeDraftRef.current = haloResizeDraft
+  const [sandboxHaloInput, setSandboxHaloInput] = useState('10')
+  const effectiveBlockagesRes = useMemo(
+    () => resolveEffectiveBlockages(scene.regions, userBlockages),
+    [scene.regions, userBlockages],
+  )
+  const selectedBlockage = useMemo(
+    () => (selectedBlockageId ? effectiveBlockagesRes.active.find(b => b.id === selectedBlockageId) ?? null : null),
+    [effectiveBlockagesRes.active, selectedBlockageId],
+  )
+  const startBlockageDraw = useCallback((kind: BlockageKind) => {
+    setLayers(prev => (prev.halo ? prev : { ...prev, halo: true }))
+    setSelectedBlockageId(null)
+    setBlockageDrawKind(kind)
+  }, [setBlockageDrawKind, setSelectedBlockageId])
   const cellOpacity = 1.0
   const cellBlurStrength = 1.0
   const cellLabelMode = captureViewState ? captureViewState.cellLabelMode : cellLabelModeState
@@ -2178,6 +2245,7 @@ export function FloorplanCanvas({
     layers,
     cellHighlightLayers,
     userBounds: userBounds ?? [],
+    effectiveBlockages: effectiveBlockagesRes.active,
     boundAnalyses: boundAnalyses ?? new Map(),
     showUserBoundViolations: Boolean(showUserBoundViolations),
   }, opts)
@@ -3909,8 +3977,12 @@ export function FloorplanCanvas({
   }
 
   const rulerObstacles = useMemo(
-    () => buildRulerObstacles(scene, sandbox.effectiveMacros, { includeHalo: layers.halo, includeBlockages: layers.halo }),
-    [scene, sandbox.effectiveMacros, layers.halo],
+    () => buildRulerObstacles(scene, sandbox.effectiveMacros, {
+      includeHalo: layers.halo,
+      includeBlockages: layers.halo,
+      effectiveBlockages: effectiveBlockagesRes.active,
+    }),
+    [scene, sandbox.effectiveMacros, layers.halo, effectiveBlockagesRes.active],
   )
 
   type ComputedRulerLeg = {
@@ -4043,6 +4115,16 @@ export function FloorplanCanvas({
       setCanvasDrag({ kind: 'bound-draw', startUmX: sx, startUmY: sy, curUmX: sx, curUmY: sy, moved: false })
       return
     }
+    if (blockageDrawKind && canWrite) {
+      const [rawX, rawY] = clientToUm(e.clientX, e.clientY)
+      const sx = e.altKey ? Number(rawX.toFixed(2)) : Number((Math.round(rawX * 10) / 10).toFixed(2))
+      const sy = e.altKey ? Number(rawY.toFixed(2)) : Number((Math.round(rawY * 10) / 10).toFixed(2))
+      stopArrowPan()
+      setBlockageDrawDraft([sx, sy, sx, sy])
+      setCanvasDrag({ kind: 'blockage-draw', blockageKind: blockageDrawKind, startUmX: sx, startUmY: sy, curUmX: sx, curUmY: sy, moved: false })
+      return
+    }
+    if (selectedBlockageId) setSelectedBlockageId(null)
     if (tool === 'ruler') {
       const [ux, uy] = clientToUm(e.clientX, e.clientY)
       const snapLimit = 10 * k
@@ -4128,8 +4210,9 @@ export function FloorplanCanvas({
   }
 
   function onMacroMouseDown(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
-    if (boundDrawMode || tool === 'pin' || tool === 'ruler' || e.button !== 0 || spaceRef.current) return
+    if (boundDrawMode || blockageDrawKind || tool === 'pin' || tool === 'ruler' || e.button !== 0 || spaceRef.current) return
     e.stopPropagation()
+    if (selectedBlockageId) setSelectedBlockageId(null)
     stopArrowPan()
     stageRef.current?.focus({ preventScroll: true })
     const toggle = e.shiftKey || e.ctrlKey || e.metaKey
@@ -4258,6 +4341,78 @@ export function FloorplanCanvas({
       const minSize = Math.max(2, Number((6 * k).toFixed(1)))
       const nextPoints = resizeRectFromHandle(drag.origBbox, drag.handle, ux, uy, minSize)
       setBoundTransformDraft({ boundId: drag.boundId, points: nextPoints })
+    }
+  }
+
+  function updateBlockageOrHaloDrag(
+    drag: Extract<DragState, { kind: 'blockage-draw' | 'blockage-move' | 'blockage-resize' | 'halo-resize' }>,
+    clientX: number,
+    clientY: number,
+    altKey: boolean,
+    shiftKey: boolean,
+  ) {
+    const [rawX, rawY] = clientToUm(clientX, clientY)
+    const step = !altKey && snapUm > 0 ? snapUm : 0.1
+    const q = (v: number) => (altKey ? Number(v.toFixed(2)) : Number((Math.round(v / step) * step).toFixed(2)))
+    const ux = q(rawX)
+    const uy = q(rawY)
+    if (drag.kind === 'blockage-draw') {
+      if (!drag.moved && Math.hypot(ux - drag.startUmX, uy - drag.startUmY) > Math.max(0.5, 4 * k)) drag.moved = true
+      drag.curUmX = ux
+      drag.curUmY = uy
+      setBlockageDrawDraft([
+        Math.min(drag.startUmX, ux),
+        Math.min(drag.startUmY, uy),
+        Math.max(drag.startUmX, ux),
+        Math.max(drag.startUmY, uy),
+      ])
+      return
+    }
+    if (drag.kind === 'blockage-move') {
+      const dx = q(ux - drag.startUmX)
+      const dy = q(uy - drag.startUmY)
+      if (!drag.moved && Math.hypot(dx, dy) > Math.max(0.2, 2.5 * k)) drag.moved = true
+      if (!drag.moved) return
+      setBlockageTransformDraft({
+        blockageId: drag.blockageId,
+        points: translateBlockagePoints(drag.origPoints, dx, dy),
+      })
+      return
+    }
+    if (drag.kind === 'blockage-resize') {
+      drag.moved = true
+      const minSize = Math.max(2, Number((6 * k).toFixed(1)))
+      const [nx0, ny0, nx1, ny1] = resizeBlockageBbox(drag.origBbox, drag.handle, ux, uy, minSize)
+      setBlockageTransformDraft({
+        blockageId: drag.blockageId,
+        points: makeRectPoints(nx0, ny0, nx1, ny1),
+      })
+      return
+    }
+    if (drag.kind === 'halo-resize') {
+      drag.moved = true
+      const [mx0, my0, mx1, my1] = drag.macroBbox
+      const nextHalo: [number, number, number, number] = [...drag.origHalo]
+      let margin = 0
+      if (drag.edge === 'left') margin = Math.max(0, Math.min(500, q(mx0 - rawX)))
+      else if (drag.edge === 'right') margin = Math.max(0, Math.min(500, q(rawX - mx1)))
+      else if (drag.edge === 'bottom') margin = Math.max(0, Math.min(500, q(my0 - rawY)))
+      else margin = Math.max(0, Math.min(500, q(rawY - my1)))
+      if (shiftKey) {
+        nextHalo[0] = margin
+        nextHalo[1] = margin
+        nextHalo[2] = margin
+        nextHalo[3] = margin
+      } else {
+        const idx = drag.edge === 'left' ? 0 : drag.edge === 'bottom' ? 1 : drag.edge === 'right' ? 2 : 3
+        nextHalo[idx] = margin
+      }
+      setHaloResizeDraft({
+        instName: drag.instName,
+        edge: drag.edge,
+        uniform: shiftKey,
+        halo_um: nextHalo,
+      })
     }
   }
 
@@ -4414,6 +4569,15 @@ export function FloorplanCanvas({
       updateBoundDrag(drag, e.clientX, e.clientY, e.altKey)
       return
     }
+    if (
+      drag.kind === 'blockage-draw'
+      || drag.kind === 'blockage-move'
+      || drag.kind === 'blockage-resize'
+      || drag.kind === 'halo-resize'
+    ) {
+      updateBlockageOrHaloDrag(drag, e.clientX, e.clientY, e.altKey, e.shiftKey)
+      return
+    }
     if (drag.kind === 'marquee') {
       const stage = stageRef.current
       const box = marqueeRef.current
@@ -4518,6 +4682,53 @@ export function FloorplanCanvas({
       setBoundTransformDraft(null)
       if (drag.moved && draft && draft.boundId === drag.boundId) {
         onUpdateUserBoundGeometry?.(draft.boundId, draft.points, draft.extra_polygons)
+      }
+      return
+    }
+    if (drag.kind === 'blockage-draw') {
+      const [bx0, by0, bx1, by1] = [
+        Math.min(drag.startUmX, drag.curUmX),
+        Math.min(drag.startUmY, drag.curUmY),
+        Math.max(drag.startUmX, drag.curUmX),
+        Math.max(drag.startUmY, drag.curUmY),
+      ]
+      setBlockageDrawDraft(null)
+      if (drag.moved && bx1 - bx0 >= 2 && by1 - by0 >= 2 && onUserBlockagesChange) {
+        const created = createNewBlockage(effectiveBlockagesRes.active, drag.blockageKind, bx0, by0, bx1, by1)
+        onUserBlockagesChange(upsertUserBlockage(userBlockages || [], created))
+        setSelectedBlockageId(created.id)
+        setBlockageDrawKind(null)
+      }
+      return
+    }
+    if (drag.kind === 'blockage-move' || drag.kind === 'blockage-resize') {
+      const draft = blockageTransformDraftRef.current
+      setBlockageTransformDraft(null)
+      if (drag.moved && draft && draft.blockageId === drag.blockageId && onUserBlockagesChange) {
+        const cur = effectiveBlockagesRes.active.find(b => b.id === drag.blockageId)
+        if (cur) {
+          onUserBlockagesChange(upsertUserBlockage(userBlockages || [], { ...cur, points: draft.points }))
+        }
+      }
+      return
+    }
+    if (drag.kind === 'halo-resize') {
+      const draft = haloResizeDraftRef.current
+      setHaloResizeDraft(null)
+      if (drag.moved && draft && draft.instName === drag.instName) {
+        const cur = sandbox.effectiveMacros.find(m => m.inst_name === drag.instName)
+        if (cur) {
+          const next = new Map(overrides)
+          next.set(cur.inst_name, {
+            inst_name: cur.inst_name,
+            llx: cur.llx,
+            lly: cur.lly,
+            orient: cur.orient,
+            halo_um: draft.halo_um,
+            locked: cur.locked,
+          })
+          onOverridesChange(next)
+        }
       }
       return
     }
@@ -4832,6 +5043,15 @@ export function FloorplanCanvas({
         onSelectUserBound?.(null)
         didCancel = true
       }
+      if (blockageDrawKind) {
+        setBlockageDrawDraft(null)
+        setCanvasDrag(null)
+        setBlockageDrawKind(null)
+        didCancel = true
+      } else if (selectedBlockageId) {
+        setSelectedBlockageId(null)
+        didCancel = true
+      }
       if (focusedLongestClockId !== null) {
         setFocusedLongestClockId(null)
         didCancel = true
@@ -4902,6 +5122,10 @@ export function FloorplanCanvas({
     } else if (!mod && key === 'f') {
       stopArrowPan()
       setView({ zoom: 1, panX: 0, panY: 0 })
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedBlockage && canWrite && onUserBlockagesChange) {
+      e.preventDefault()
+      onUserBlockagesChange(deleteUserBlockage(userBlockages || [], selectedBlockage))
+      setSelectedBlockageId(null)
     } else if (!mod && !e.altKey && ARROW_KEYS.has(e.key)) {
       e.preventDefault()
       if (tool === 'sandbox' && canWrite && activeTargets.length > 0 && !spaceRef.current) {
@@ -4937,6 +5161,8 @@ export function FloorplanCanvas({
   updateZoomBoxRef.current = updateZoomBox
   const updateBoundDragRef = useRef(updateBoundDrag)
   updateBoundDragRef.current = updateBoundDrag
+  const updateBlockageOrHaloDragRef = useRef(updateBlockageOrHaloDrag)
+  updateBlockageOrHaloDragRef.current = updateBlockageOrHaloDrag
   useEffect(() => {
     if (isOffscreenCapture) return
     const down = (e: globalThis.KeyboardEvent) => keyRef.current(e, true)
@@ -4947,6 +5173,15 @@ export function FloorplanCanvas({
         updateZoomBoxRef.current(drag, e.clientX, e.clientY)
       } else if (drag && (drag.kind === 'bound-draw' || drag.kind === 'bound-move' || drag.kind === 'bound-resize')) {
         updateBoundDragRef.current(drag, e.clientX, e.clientY, e.altKey)
+      } else if (
+        drag && (
+          drag.kind === 'blockage-draw'
+          || drag.kind === 'blockage-move'
+          || drag.kind === 'blockage-resize'
+          || drag.kind === 'halo-resize'
+        )
+      ) {
+        updateBlockageOrHaloDragRef.current(drag, e.clientX, e.clientY, e.altKey, e.shiftKey)
       }
     }
     const onWindowMouseUp = (e: globalThis.MouseEvent) => {
@@ -4956,6 +5191,15 @@ export function FloorplanCanvas({
       } else if (drag?.kind === 'zoom-box' && e.button === 2) {
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
       } else if (drag && (drag.kind === 'bound-draw' || drag.kind === 'bound-move' || drag.kind === 'bound-resize')) {
+        stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
+      } else if (
+        drag && (
+          drag.kind === 'blockage-draw'
+          || drag.kind === 'blockage-move'
+          || drag.kind === 'blockage-resize'
+          || drag.kind === 'halo-resize'
+        )
+      ) {
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
       }
     }
@@ -4984,6 +5228,16 @@ export function FloorplanCanvas({
         setCanvasDrag(null)
         setBoundDrawDraft(null)
         setBoundTransformDraft(null)
+      } else if (
+        dragRef.current?.kind === 'blockage-draw'
+        || dragRef.current?.kind === 'blockage-move'
+        || dragRef.current?.kind === 'blockage-resize'
+        || dragRef.current?.kind === 'halo-resize'
+      ) {
+        setCanvasDrag(null)
+        setBlockageDrawDraft(null)
+        setBlockageTransformDraft(null)
+        setHaloResizeDraft(null)
       }
     }
     window.addEventListener('keydown', down)
@@ -5500,8 +5754,27 @@ export function FloorplanCanvas({
     if (hoveredName || hoveredPin || hoveredPtPath || hoveredCell) placePopover()
   }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount, hoveredPtPath?.path.id, hoveredCell?.hit.key, hoveredCell?.resolvedName?.fullPath, hoveredCell?.nameLoading])
 
+  function applyUniformHaloToSelected(marginUm: number) {
+    if (!activeTargets.length || !canWrite) return
+    const v = Math.max(0, Math.min(500, Number(marginUm.toFixed(2))))
+    const nextHalo: [number, number, number, number] = [v, v, v, v]
+    const next = new Map(overrides)
+    for (const cur of activeTargets) {
+      next.set(cur.inst_name, {
+        inst_name: cur.inst_name,
+        llx: cur.llx,
+        lly: cur.lly,
+        orient: cur.orient,
+        halo_um: nextHalo,
+        locked: cur.locked,
+      })
+    }
+    onOverridesChange(next)
+    if (v > 0 && !layers.halo) setLayers(prev => ({ ...prev, halo: true }))
+  }
+
   function downloadClientExport(format: 'innovus' | 'icc2' | 'csv') {
-    const content = generateClientTcl(scene, overrides, format, proposalTitle || 'Designer_Draft', onlyChangedTcl)
+    const content = generateClientTcl(scene, overrides, format, proposalTitle || 'Designer_Draft', onlyChangedTcl, userBlockages)
     const ext = format === 'csv' ? 'csv' : 'tcl'
     const suffix = onlyChangedTcl ? '_delta' : ''
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
@@ -5911,6 +6184,45 @@ export function FloorplanCanvas({
           >
             <Move size={14} aria-hidden="true" />
           </button>
+          {canWrite && onUserBlockagesChange && (
+            <DropdownMenu.Root modal={false}>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  className={`fp-seg-icon${blockageDrawKind ? ' is-on' : ''}`}
+                  aria-pressed={Boolean(blockageDrawKind)}
+                  aria-label="Blockage 추가"
+                  title="Placement Blockage 추가 (Soft / Hard / Partial 그리기)"
+                >
+                  <ShieldBan size={14} aria-hidden="true" />
+                </button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content className="fp-layer-menu" align="start" sideOffset={6} collisionPadding={12}>
+                  <DropdownMenu.Label className="fp-layer-menu-label">Blockage 추가 (도면 드래그)</DropdownMenu.Label>
+                  {(['soft_blockage', 'blockage', 'partial_blockage'] as const).map(bk => (
+                    <DropdownMenu.Item
+                      key={bk}
+                      className="fp-layer-option"
+                      onSelect={() => startBlockageDraw(bk)}
+                    >
+                      <span className={`fp-blk-menu-dot is-${bk}`} aria-hidden="true" />
+                      <span>+ {BLOCKAGE_KIND_META[bk].label}</span>
+                    </DropdownMenu.Item>
+                  ))}
+                  {blockageDrawKind && (
+                    <>
+                      <DropdownMenu.Separator className="fp-layer-sep" />
+                      <DropdownMenu.Item className="fp-layer-option" onSelect={() => setBlockageDrawKind(null)}>
+                        <X size={13} aria-hidden="true" />
+                        <span>그리기 취소</span>
+                      </DropdownMenu.Item>
+                    </>
+                  )}
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+          )}
         </div>
 
         <Popover.Root
@@ -6357,7 +6669,7 @@ export function FloorplanCanvas({
           ref={svgRef}
           viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
           preserveAspectRatio="none"
-          className={`fp-svg mode-${tool}${tool === 'ruler' && rulerSubMode === 'chop' ? ' is-chop' : ''}${boundDrawMode ? ' is-bound-draw' : ''}${tool === 'inspect' && cellSelectMode && cellHoverZoomReady ? ' is-cell-select' : ''}`}
+          className={`fp-svg mode-${tool}${tool === 'ruler' && rulerSubMode === 'chop' ? ' is-chop' : ''}${boundDrawMode || blockageDrawKind ? ' is-bound-draw' : ''}${tool === 'inspect' && cellSelectMode && cellHoverZoomReady ? ' is-cell-select' : ''}`}
           onMouseDown={onCanvasMouseDown}
           onContextMenu={e => e.preventDefault()}
           onDoubleClick={onCanvasDoubleClick}
@@ -6371,6 +6683,10 @@ export function FloorplanCanvas({
               && dk !== 'bound-draw'
               && dk !== 'bound-move'
               && dk !== 'bound-resize'
+              && dk !== 'blockage-draw'
+              && dk !== 'blockage-move'
+              && dk !== 'blockage-resize'
+              && dk !== 'halo-resize'
             ) {
               stopDrag(e.clientX, e.clientY, e.altKey, e.shiftKey)
             }
@@ -6535,16 +6851,13 @@ export function FloorplanCanvas({
             </g>
           )}
 
-          {/* Floorplan Bounds (FENCE / GUIDE / EXCLUSIVE / SOFT / MOVEBOUND) & Blockages (viewport-culled, precomputed geometry) */}
+          {/* Floorplan Bounds (FENCE / GUIDE / EXCLUSIVE / SOFT / MOVEBOUND); Blockages are rendered interactively by BlockageAndHaloOverlay */}
           {preparedRegions.map(({ reg, idx, pointsStr, minX, maxX, minY, maxY }) => {
-            const isHard = reg.kind === 'blockage'
-            const isSoftBlk = reg.kind === 'soft_blockage'
-            const isBlockage = isHard || isSoftBlk
-            if (isBlockage && (ctsActive || !layers.halo)) return null
-            if (!isBlockage && !layers.bounds && !(ctsView?.enabled && ctsView.showBounds)) return null
+            if (isBlockageRegion(reg)) return null
+            if (!layers.bounds && !(ctsView?.enabled && ctsView.showBounds)) return null
             if (maxX < vbX || minX > vbX + vbW || -minY < vbY || -maxY > vbY + vbH) return null
-            const bType = reg.bound_type || (isBlockage ? reg.kind : 'region')
-            const ctsBound = !isBlockage && ctsBoundByName ? ctsBoundByName.get(reg.name) : undefined
+            const bType = reg.bound_type || 'region'
+            const ctsBound = ctsBoundByName ? ctsBoundByName.get(reg.name) : undefined
             const isBoundSelected = Boolean(ctsBound && ctsView?.selectedBoundId === ctsBound.id)
             const isBoundDimmed = Boolean(ctsView?.enabled && ctsView.selectedBoundId !== null && (!ctsBound || ctsBound.id !== ctsView.selectedBoundId))
             const isFocusDimmed = Boolean((activeFocusModule && moduleLayers.length > 0) || activeFocusBist)
@@ -6554,26 +6867,22 @@ export function FloorplanCanvas({
               : bType === 'guide' ? (isDarkTheme ? '#38bdf8' : '#0284c7')
               : bType === 'soft' || bType === 'movebound' ? (isDarkTheme ? '#2dd4bf' : '#0d9488')
               : (isDarkTheme ? '#818cf8' : '#4f46e5')
-            const dash = isHard ? undefined
-              : isSoftBlk ? `${px(4)} ${px(3)}`
-              : bType === 'fence' || bType === 'exclusive' ? undefined
+            const dash = bType === 'fence' || bType === 'exclusive' ? undefined
               : bType === 'soft' ? `${px(2.5)} ${px(2.5)}`
               : `${px(6)} ${px(3.5)}`
-            const badgeText = isBlockage
-              ? ''
-              : `${reg.name} [${bType.toUpperCase()}]${ctsBound ? ` · ${ctsBound.sink_count.toLocaleString()} sinks${ctsBound.violation_sink_count > 0 ? ` · 이탈 ${ctsBound.violation_sink_count}` : ''}` : ''}`
+            const badgeText = `${reg.name} [${bType.toUpperCase()}]${ctsBound ? ` · ${ctsBound.sink_count.toLocaleString()} sinks${ctsBound.violation_sink_count > 0 ? ` · 이탈 ${ctsBound.violation_sink_count}` : ''}` : ''}`
             return (
               <g key={`${reg.name}-${idx}`} pointerEvents="none" opacity={isRegionDimmed ? 0.22 : 1}>
                 <polygon
                   points={pointsStr}
-                  className={isHard ? 'fp-blockage' : isSoftBlk ? 'fp-soft-blockage' : 'fp-region fp-bound-poly'}
-                  fill={isHard ? `url(#${uid}-hatch-danger)` : isSoftBlk ? `url(#${uid}-hatch-warn)` : boundColor}
-                  fillOpacity={isBlockage ? undefined : (isBoundSelected ? (isDarkTheme ? 0.14 : 0.08) : (ctsActive ? (isDarkTheme ? 0.05 : 0.02) : (isDarkTheme ? 0.08 : 0.05)))}
-                  stroke={isBlockage ? undefined : boundColor}
+                  className="fp-region fp-bound-poly"
+                  fill={boundColor}
+                  fillOpacity={isBoundSelected ? (isDarkTheme ? 0.14 : 0.08) : (ctsActive ? (isDarkTheme ? 0.05 : 0.02) : (isDarkTheme ? 0.08 : 0.05))}
+                  stroke={boundColor}
                   strokeDasharray={dash}
                   strokeWidth={px(isBoundSelected ? 2.0 : (ctsActive ? 1.15 : (bType === 'fence' || bType === 'exclusive' ? 1.8 : 1.2)))}
                 />
-                {!isBlockage && (maxX - minX) / k > 70 && (
+                {(maxX - minX) / k > 70 && (
                   <g transform={screen(minX, -maxY)}>
                     <text
                       x={5}
@@ -7140,6 +7449,91 @@ export function FloorplanCanvas({
           setCanvasDrag={setCanvasDrag}
         />
 
+        <BlockageAndHaloOverlay
+          layers={layers}
+          ctsActive={ctsActive}
+          blockages={effectiveBlockagesRes.active}
+          selectedBlockageId={selectedBlockageId}
+          blockageDrawKind={blockageDrawKind}
+          blockageDrawDraft={blockageDrawDraft}
+          blockageTransformDraft={blockageTransformDraft}
+          selectedHaloMacro={!selectedBlockage && activeTargets.length === 1 ? primaryTarget : null}
+          haloResizeDraft={haloResizeDraft}
+          isOffscreenCapture={isOffscreenCapture}
+          canWrite={canWrite}
+          tool={tool}
+          boundDrawMode={boundDrawMode}
+          cellSelectMode={cellSelectMode}
+          vbX={vbX}
+          vbY={vbY}
+          vbW={vbW}
+          vbH={vbH}
+          k={k}
+          px={px}
+          screen={screen}
+          isDarkTheme={isDarkTheme}
+          spaceRef={spaceRef}
+          onSelectBlockage={id => {
+            setSelectedBlockageId(id)
+            if (id) clearSelection()
+          }}
+          clientToUm={clientToUm}
+          stopArrowPan={stopArrowPan}
+          setCanvasDrag={setCanvasDrag}
+        />
+
+        {!isOffscreenCapture && blockageDrawKind && (
+          <div className="fp-bound-draw-banner fp-blk-draw-banner" role="status">
+            <span>{BLOCKAGE_KIND_META[blockageDrawKind].label} 그리기 모드 — 도면에서 드래그하여 영역을 지정하세요 (Esc 취소)</span>
+            <div className="fp-seg is-small" role="group" aria-label="Blockage 종류 전환">
+              {(['soft_blockage', 'blockage', 'partial_blockage'] as const).map(bk => (
+                <button
+                  key={bk}
+                  type="button"
+                  aria-pressed={blockageDrawKind === bk}
+                  onClick={() => setBlockageDrawKind(bk)}
+                >
+                  {bk === 'soft_blockage' ? 'Soft' : bk === 'blockage' ? 'Hard' : 'Partial'}
+                </button>
+              ))}
+            </div>
+            <button type="button" onClick={() => setBlockageDrawKind(null)}>
+              <X size={12} />취소
+            </button>
+          </div>
+        )}
+
+        {!isOffscreenCapture && selectedBlockage && !ctsActive && onUserBlockagesChange && (
+          <BlockageSelectionBar
+            blockage={selectedBlockage}
+            canWrite={canWrite}
+            onUpdate={nextBlk => onUserBlockagesChange(upsertUserBlockage(userBlockages || [], nextBlk))}
+            onDuplicate={blk => {
+              const offsetPts = translateBlockagePoints(blk.points, 20, -20)
+              const dup: EditableBlockage = {
+                ...blk,
+                id: `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                source_key: null,
+                name: allocateBlockageName(effectiveBlockagesRes.active, blk.kind),
+                points: offsetPts,
+                deleted: false,
+                modified: true,
+              }
+              onUserBlockagesChange(upsertUserBlockage(userBlockages || [], dup))
+              setSelectedBlockageId(dup.id)
+            }}
+            onResetDef={sourceKey => {
+              onUserBlockagesChange(restoreDefBlockage(userBlockages || [], sourceKey))
+            }}
+            onDelete={blk => {
+              onUserBlockagesChange(deleteUserBlockage(userBlockages || [], blk))
+              setSelectedBlockageId(null)
+            }}
+            onClose={() => setSelectedBlockageId(null)}
+            topOffset={subbarHeight}
+          />
+        )}
+
         {!isOffscreenCapture && boundDrawMode && (
           <div className="fp-bound-draw-banner" role="status">
             <span>{boundDrawFfOnly ? 'Bound 그리기 모드 (FF only · FF+LAT)' : 'Bound 그리기 모드'} — 도면에서 드래그하여 영역을 지정하세요 (Esc 취소)</span>
@@ -7190,6 +7584,44 @@ export function FloorplanCanvas({
                     <input type="number" min={0} max={500} value={channelGapUm} onChange={e => setChannelGapUm(e.target.value)} />
                     <em>µm</em>
                   </label>
+                  {canWrite && (
+                    <>
+                      <i className="fp-divider" aria-hidden="true" />
+                      <label className="fp-field" title="선택된 Hard Macro에 일괄 적용할 Halo 마진 (µm)">
+                        <span>Halo</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={500}
+                          step={1}
+                          value={sandboxHaloInput}
+                          onChange={e => setSandboxHaloInput(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter' && activeTargets.length > 0) {
+                              applyUniformHaloToSelected(Number(sandboxHaloInput) || 0)
+                            }
+                          }}
+                        />
+                        <em>µm</em>
+                      </label>
+                      <button
+                        type="button"
+                        className="fp-sb-mini-btn"
+                        disabled={!activeTargets.length}
+                        title="선택한 Hard Macro에 Halo 일괄 적용"
+                        onClick={() => applyUniformHaloToSelected(Number(sandboxHaloInput) || 0)}
+                      >
+                        적용
+                      </button>
+                      <IconButton
+                        label="선택한 Hard Macro Halo 삭제 (0 µm)"
+                        disabled={!activeTargets.length}
+                        onClick={() => applyUniformHaloToSelected(0)}
+                      >
+                        <Trash2 size={14} />
+                      </IconButton>
+                    </>
+                  )}
                 </div>
 
                 <div className="fp-sandbox-row is-foot">
@@ -7361,7 +7793,7 @@ export function FloorplanCanvas({
             )}
           </div>
         )}
-        {!isOffscreenCapture && tool === 'inspect' && !ctsActive && !boundDrawMode && cellPackStore && (
+        {!isOffscreenCapture && tool === 'inspect' && !ctsActive && !boundDrawMode && !blockageDrawKind && !selectedBlockage && cellPackStore && (
           <CellSelectionBar
             cellHoverZoomReady={cellHoverZoomReady}
             cellSelectMode={cellSelectMode}

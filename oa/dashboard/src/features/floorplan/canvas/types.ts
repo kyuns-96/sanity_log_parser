@@ -1,5 +1,6 @@
 import type {
   BistGroupSummary,
+  BlockageKind,
   CapturedCanvasSnapshot,
   ColorBy,
   MacroBox,
@@ -165,6 +166,10 @@ export type DragState =
   | { kind: 'bound-draw'; startUmX: number; startUmY: number; curUmX: number; curUmY: number; moved: boolean }
   | { kind: 'bound-move'; boundId: string; startUmX: number; startUmY: number; origPoints: [number, number][]; origExtra?: [number, number][][]; moved: boolean }
   | { kind: 'bound-resize'; boundId: string; handle: BoundResizeHandle; origBbox: [number, number, number, number]; moved: boolean }
+  | { kind: 'blockage-draw'; blockageKind: BlockageKind; startUmX: number; startUmY: number; curUmX: number; curUmY: number; moved: boolean }
+  | { kind: 'blockage-move'; blockageId: string; startUmX: number; startUmY: number; origPoints: [number, number][]; moved: boolean }
+  | { kind: 'blockage-resize'; blockageId: string; handle: BoundResizeHandle; origBbox: [number, number, number, number]; moved: boolean }
+  | { kind: 'halo-resize'; instName: string; edge: 'left' | 'bottom' | 'right' | 'top'; startUmX: number; startUmY: number; origHalo: [number, number, number, number]; macroBbox: [number, number, number, number]; moved: boolean }
 
 export const BIST_PILL_PREFIX = 'bist:'
 

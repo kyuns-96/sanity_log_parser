@@ -146,6 +146,7 @@ import {
   floorplanRequest,
   normalizeOffsetMap,
   type AhbSramEntry,
+  type BlockageKind,
   type CapturedCanvasSnapshot,
   type ChecklistTemplateItem,
   type ChecklistVerdict,
@@ -154,6 +155,7 @@ import {
   type ConfluenceInstanceSummary,
   type ConfluenceUserBoundSummary,
   type DatapathFlow,
+  type EditableBlockage,
   type FloorplanMetricsData,
   type FloorplanScene,
   type FloorplanVersionDetail,
@@ -172,6 +174,7 @@ import {
   type BoundSourceTool,
   type UserFloorplanBound,
 } from './boundCommands'
+import { blockageBbox } from './canvas/blockageModel'
 import './floorplan.css'
 import {
   EMPTY_OVERRIDES_MAP,
@@ -300,6 +303,9 @@ export default function FloorplanReviewPage() {
   const [boundDrawFfOnly, setBoundDrawFfOnly] = useState(false)
   const [boundPreferredTool, setBoundPreferredTool] = useState<BoundSourceTool>('fusion_compiler')
   const [boundCovRev, setBoundCovRev] = useState(0)
+  const [userBlockages, setUserBlockages] = useState<EditableBlockage[]>([])
+  const [selectedBlockageId, setSelectedBlockageId] = useState<string | null>(null)
+  const [blockageDrawKind, setBlockageDrawKind] = useState<BlockageKind | null>(null)
   const [checklistViews, setChecklistViews] = useState<Record<string, ChecklistViewConfig[]>>({})
   const [activeChecklistView, setActiveChecklistView] = useState<{ itemId: string; viewId: string; itemNumber: number; itemTitle: string } | null>(null)
   const [customViews, setCustomViews] = useState<ChecklistViewConfig[]>([])
@@ -545,6 +551,9 @@ export default function FloorplanReviewPage() {
         setUserBounds(d.review.user_bounds || [])
         setSelectedUserBoundId(null)
         setBoundDrawMode(false)
+        setUserBlockages(d.review.user_blockages || [])
+        setSelectedBlockageId(null)
+        setBlockageDrawKind(null)
         const detectedSceneTool = String(d.scene?.tool_name || d.fp_version?.tool_name || '').toLowerCase()
         if (detectedSceneTool.includes('innovus')) setBoundPreferredTool('innovus')
         else if (detectedSceneTool.includes('fc') || detectedSceneTool.includes('fusion') || detectedSceneTool.includes('icc')) setBoundPreferredTool('fusion_compiler')
@@ -631,6 +640,7 @@ export default function FloorplanReviewPage() {
         datapaths,
         ahb_sram_list: ahbSramList,
         user_bounds: userBounds,
+        user_blockages: userBlockages,
         checklist_views: flushed.checklistViews,
         custom_views: flushed.customViews,
       })
@@ -3070,6 +3080,25 @@ export default function FloorplanReviewPage() {
     }
   }, [])
 
+  const handleEnsureHaloLayerOn = useCallback(() => {
+    const h = canvasHandleRef.current
+    if (!h) return
+    const cur = h.getViewState()
+    if (!cur.layers.halo) {
+      h.applyViewState({ layers: { ...cur.layers, halo: true } })
+    }
+  }, [])
+
+  const handleFocusBlockage = useCallback((blk: EditableBlockage) => {
+    const h = canvasHandleRef.current
+    if (!h) return
+    const [bx0, by0, bx1, by1] = blockageBbox(blk.points)
+    const cx = (bx0 + bx1) * 0.5
+    const cy = (by0 + by1) * 0.5
+    const curZoom = h.getViewState().zoom
+    h.focusPoint(cx, cy, Math.max(1.15, curZoom))
+  }, [])
+
   const handleFocusUserBound = useCallback((bound: UserFloorplanBound) => {
     const h = canvasHandleRef.current
     if (!h) return
@@ -4663,6 +4692,12 @@ export default function FloorplanReviewPage() {
                     onCancelBoundDrawMode={() => setBoundDrawMode(false)}
                     onFinishDrawBound={handleFinishDrawBound}
                     onUpdateUserBoundGeometry={handleUpdateUserBoundGeometry}
+                    userBlockages={userBlockages}
+                    onUserBlockagesChange={setUserBlockages}
+                    selectedBlockageId={selectedBlockageId}
+                    onSelectBlockage={setSelectedBlockageId}
+                    blockageDrawKind={blockageDrawKind}
+                    onBlockageDrawKindChange={setBlockageDrawKind}
                     overrides={overrides}
                     onOverridesChange={setOverrides}
                     datapaths={datapaths}
@@ -4884,6 +4919,15 @@ export default function FloorplanReviewPage() {
               }
               selectedSet={isSecondaryFocused ? focusedSecondaryBinding.selectedSet : selectedSet}
               overrides={isSecondaryFocused ? EMPTY_OVERRIDES_MAP : overrides}
+              onOverridesChange={isSecondaryFocused ? undefined : setOverrides}
+              userBlockages={isSecondaryFocused ? undefined : userBlockages}
+              onUserBlockagesChange={isSecondaryFocused ? undefined : setUserBlockages}
+              selectedBlockageId={isSecondaryFocused ? null : selectedBlockageId}
+              onSelectBlockage={isSecondaryFocused ? undefined : setSelectedBlockageId}
+              onFocusBlockage={isSecondaryFocused ? undefined : handleFocusBlockage}
+              blockageDrawKind={isSecondaryFocused ? null : blockageDrawKind}
+              onBlockageDrawKindChange={isSecondaryFocused ? undefined : setBlockageDrawKind}
+              onEnsureHaloLayerOn={isSecondaryFocused ? undefined : handleEnsureHaloLayerOn}
               metrics={isSecondaryFocused ? focusedSecondaryBinding.metrics : (detail?.metrics || null)}
               activeDensityMap={isSecondaryFocused ? focusedSecondaryBinding.activeDensityMap : activeDensityMap}
               onToggleDensityMap={isSecondaryFocused ? focusedSecondaryBinding.onToggleDensityMap : handleToggleDensityMap}
@@ -4991,6 +5035,7 @@ export default function FloorplanReviewPage() {
           vtSplitLlp={vtSplitLlp}
           ahbSramList={ahbSramList}
           userBounds={userBounds}
+          userBlockages={userBlockages}
           boundAnalyses={boundAnalyses}
           showUserBoundViolations={showUserBoundViolations}
           overrides={overrides}
