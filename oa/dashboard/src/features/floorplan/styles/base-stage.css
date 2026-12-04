@@ -1768,3 +1768,345 @@ body.fp-tab-dragging * {
   color: var(--text-muted);
 }
 
+/* ── Data Routes (DAFPNET1) WebGL2 Overlay & Floating HUD ── */
+.fp-netroute-gl-canvas { z-index: 5; pointer-events: none; }
+
+.fp-netroute-hud {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 22;
+  width: 316px;
+  max-height: calc(100% - 72px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 95%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+  color: var(--ink);
+  font-size: 11.5px;
+}
+.fp-netroute-hud-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.fp-netroute-hud-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  font-size: 12px;
+}
+.fp-netroute-pill {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.fp-netroute-close {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 3px;
+  border-radius: 5px;
+  display: inline-flex;
+}
+.fp-netroute-close:hover { background: var(--surface-subtle); color: var(--ink); }
+
+.fp-netroute-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+.fp-netroute-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.fp-netroute-tab.is-active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+}
+
+.fp-netroute-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+}
+.fp-netroute-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.fp-netroute-label { font-size: 10.5px; font-weight: 600; color: var(--text-secondary); }
+.fp-netroute-muted { font-size: 10.5px; color: var(--text-muted); }
+.fp-netroute-hint { font-size: 10.5px; color: var(--text-secondary); line-height: 1.4; }
+.fp-netroute-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.fp-spin { animation: fpNetRouteSpin 0.9s linear infinite; }
+@keyframes fpNetRouteSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+.fp-netroute-lod-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  border: 1px dashed var(--line);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.fp-netroute-lod-notice p { margin: 0; }
+.fp-netroute-lod-notice code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; }
+
+.fp-netroute-btn-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.fp-netroute-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.fp-netroute-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.fp-netroute-btn:disabled { opacity: 0.5; cursor: default; }
+.fp-netroute-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.fp-netroute-btn.is-primary:hover:not(:disabled) { opacity: 0.92; color: #fff; }
+
+.fp-netroute-search-form { display: flex; gap: 5px; }
+.fp-netroute-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.fp-netroute-input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+
+.fp-netroute-seg-toggle {
+  display: inline-flex;
+  padding: 1px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+.fp-netroute-seg-toggle button {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.fp-netroute-seg-toggle button.is-on { background: var(--surface); color: var(--accent); }
+
+.fp-netroute-sample-list,
+.fp-netroute-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 3px;
+  border-radius: 6px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+}
+.fp-netroute-net-item,
+.fp-netroute-diff-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 3px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.fp-netroute-net-item:hover,
+.fp-netroute-diff-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.fp-netroute-diff-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-netroute-diff-cnt { font-size: 10px; color: var(--text-muted); flex-shrink: 0; }
+.fp-netroute-dot { width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0; }
+.fp-netroute-dot.is-added { background: #10b981; }
+.fp-netroute-dot.is-modified { background: #06b6d4; }
+.fp-netroute-dot.is-removed { background: #ef4444; }
+
+.fp-netroute-diff-badges { display: inline-flex; gap: 4px; }
+.fp-netroute-badge {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: pointer;
+}
+.fp-netroute-badge.is-added { background: rgba(16, 185, 129, 0.14); color: #059669; }
+.fp-netroute-badge.is-mod { background: rgba(6, 182, 212, 0.14); color: #0891b2; }
+.fp-netroute-badge.is-removed { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+.fp-netroute-badge.is-selected { border-color: currentColor; }
+
+.fp-netroute-diff-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+.fp-netroute-diff-legend span { display: inline-flex; align-items: center; gap: 3px; }
+.fp-netroute-diff-legend i { width: 8px; height: 3px; border-radius: 2px; display: inline-block; }
+
+.fp-netroute-layer-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.fp-netroute-layer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: pointer;
+  opacity: 0.55;
+}
+.fp-netroute-layer-chip.is-on {
+  background: var(--surface);
+  color: var(--ink);
+  opacity: 1;
+}
+.fp-netroute-swatch { width: 7px; height: 7px; border-radius: 2px; flex-shrink: 0; }
+
+.fp-netroute-mini-actions { display: inline-flex; gap: 6px; }
+.fp-netroute-mini-actions button {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.fp-netroute-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+}
+.fp-netroute-check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.fp-netroute-opacity {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+.fp-netroute-opacity input[type="range"] { width: 78px; accent-color: var(--accent); }
+
+.fp-netroute-error {
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #dc2626;
+  font-size: 10.5px;
+}
+
+.fp-netroute-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-muted);
+}
+.fp-netroute-trunc {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+  font-weight: 700;
+}
+
+

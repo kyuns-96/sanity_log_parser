@@ -71,6 +71,7 @@ import {
   type FloorplanScene,
   type MacroBox,
   type MacroOverride,
+  type NetRoutePackSummary,
   type PinMarker,
   type ReviewPin,
 } from './floorplanApi'
@@ -97,6 +98,15 @@ import {
   metalColorHex,
 } from './ctsPack'
 import { CtsOverlayRenderer, resolveCtsSinkColorHex } from './ctsGl'
+import { NetRouteOverlayRenderer } from './netRouteGl'
+import {
+  buildDemoNetRouteRenderBuffer,
+  fetchNetRouteBinary,
+  fetchNetRouteDiffBinary,
+  type NetRouteOverlayMode,
+  type NetRouteRenderBuffer,
+} from './netRoutePack'
+import { NetRouteOverlayPanel } from './NetRouteOverlayPanel'
 import {
   ROUTING_DENSITY_GRADIENT_CSS,
   ROUTING_DENSITY_TICKS,
@@ -286,6 +296,12 @@ interface FloorplanCanvasProps {
   onVtSplitLlpChange?: (split: boolean) => void
   ctsPackStore?: CtsPackStore | null
   routingPackStore?: RoutingPackStore | null
+  fpVersionId?: string | null
+  compareFpVersionId?: string | null
+  netRoutePackSummary?: NetRoutePackSummary | null
+  compareHasNetRoutePack?: boolean
+  authRequest?: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
+  demoMode?: boolean
   ctsView?: CtsViewState
   onCtsViewChange?: (next: CtsViewState) => void
   ctsDockOpen?: boolean
@@ -393,6 +409,12 @@ export function FloorplanCanvas({
   onVtSplitLlpChange,
   ctsPackStore = null,
   routingPackStore = null,
+  fpVersionId = null,
+  compareFpVersionId = null,
+  netRoutePackSummary = null,
+  compareHasNetRoutePack = false,
+  authRequest,
+  demoMode = false,
   ctsView,
   onCtsViewChange,
   ctsDockOpen = false,
@@ -481,6 +503,25 @@ export function FloorplanCanvas({
   const cellRendererRef = useRef<CellPlacementRenderer | null>(null)
   const ctsGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const ctsRendererRef = useRef<CtsOverlayRenderer | null>(null)
+  const netRouteGlCanvasRef = useRef<HTMLCanvasElement>(null)
+  const netRouteRendererRef = useRef<NetRouteOverlayRenderer | null>(null)
+  const netRouteAbortRef = useRef<AbortController | null>(null)
+  const netRouteFetchedBoxRef = useRef<[number, number, number, number] | null>(null)
+  const netRouteTelemetryTsRef = useRef(0)
+  const [netRouteEnabled, setNetRouteEnabled] = useState(false)
+  const [netRouteMode, setNetRouteMode] = useState<NetRouteOverlayMode>('viewport')
+  const [netRouteBuffer, setNetRouteBuffer] = useState<NetRouteRenderBuffer | null>(null)
+  const [netRouteLoading, setNetRouteLoading] = useState(false)
+  const [netRouteError, setNetRouteError] = useState<string | null>(null)
+  const [netRouteForceViewport, setNetRouteForceViewport] = useState(false)
+  const [netRouteSearchQuery, setNetRouteSearchQuery] = useState('')
+  const [netRouteSearchKind, setNetRouteSearchKind] = useState<'prefix' | 'exact'>('prefix')
+  const [netRouteLayerMask, setNetRouteLayerMask] = useState(0xffffff)
+  const [netRouteShowVias, setNetRouteShowVias] = useState(true)
+  const [netRouteOpacity, setNetRouteOpacity] = useState(0.85)
+  const [netRouteShowDiffContext, setNetRouteShowDiffContext] = useState(true)
+  const [netRouteGpuDrawMs, setNetRouteGpuDrawMs] = useState(0)
+  const [netRouteDiffTick, setNetRouteDiffTick] = useState(0)
   const isOffscreenCapture = Boolean(captureStageSize)
   const [cellPackRev, setCellPackRev] = useState(0)
   const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
@@ -2352,6 +2393,260 @@ export function FloorplanCanvas({
       darkMode: isDarkTheme,
     })
   }, [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsHoveredNodeId, ctsHoveredSinkIdx, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom, isDarkTheme])
+
+  // ── Data Routes (DAFPNET1) WebGL2 overlay lifecycle, LOD loader & GPU draw ──
+  const netRouteLodMaxWidthUm = Math.min(360, Math.max(120, dw * 0.35))
+  const netRouteZoomedOutForAutoLod = netRouteMode === 'viewport' && vbW > netRouteLodMaxWidthUm && !netRouteForceViewport
+  const netRouteCanRunDiff = Boolean(demoMode || (fpVersionId && compareFpVersionId && compareHasNetRoutePack))
+
+  useEffect(() => {
+    return () => {
+      netRouteAbortRef.current?.abort()
+      netRouteRendererRef.current?.dispose()
+      netRouteRendererRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    netRouteAbortRef.current?.abort()
+    netRouteFetchedBoxRef.current = null
+    setNetRouteBuffer(null)
+    setNetRouteError(null)
+    setNetRouteForceViewport(false)
+    if (!netRoutePackSummary) setNetRouteEnabled(false)
+  }, [fpVersionId, netRoutePackSummary?.pack_id])
+
+  const focusNetRouteBbox = (bbox: [number, number, number, number]) => {
+    const [bMinX, bMinY, bMaxX, bMaxY] = bbox
+    const spanX = Math.max(bMaxX - bMinX, 10)
+    const spanY = Math.max(bMaxY - bMinY, 10)
+    const targetW = spanX * 1.4
+    const targetH = spanY * 1.4
+    const nextZoom = Math.min(MAX_ZOOM, Math.max(1, Math.min(baseW / targetW, baseH / targetH)))
+    const midX = (bMinX + bMaxX) * 0.5
+    const midY = (bMinY + bMaxY) * 0.5
+    setView({
+      zoom: Number(nextZoom.toFixed(4)),
+      panX: midX - centerX,
+      panY: -midY - centerY,
+    })
+  }
+
+  const runNetRouteSearch = (overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => {
+    const q = (overrideQuery ?? netRouteSearchQuery).trim()
+    const kind = overrideKind ?? netRouteSearchKind
+    if (!q || !netRoutePackSummary) return
+    netRouteAbortRef.current?.abort()
+    const ac = new AbortController()
+    netRouteAbortRef.current = ac
+    setNetRouteLoading(true)
+    setNetRouteError(null)
+
+    if (demoMode) {
+      const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'routes', { prefix: q })
+      setNetRouteBuffer(demoBuf)
+      setNetRouteLoading(false)
+      return
+    }
+    if (!fpVersionId || !authRequest) {
+      setNetRouteLoading(false)
+      setNetRouteError('인증 클라이언트를 사용할 수 없습니다.')
+      return
+    }
+    const params = kind === 'exact'
+      ? { net_names: q.split(/[\s,]+/).filter(Boolean), include_vias: true, max_nets: 2000, max_segments: 200_000 }
+      : { net_prefix: q, include_vias: true, max_nets: 5000, max_segments: 200_000 }
+    fetchNetRouteBinary(authRequest, fpVersionId, params, ac.signal)
+      .then(buf => {
+        if (!ac.signal.aborted) {
+          setNetRouteBuffer(buf)
+          setNetRouteLoading(false)
+        }
+      })
+      .catch(err => {
+        if (ac.signal.aborted) return
+        setNetRouteError(err instanceof Error ? err.message : '배선 조회 실패')
+        setNetRouteLoading(false)
+      })
+  }
+
+  // Viewport auto-LOD debounced loader
+  useEffect(() => {
+    if (!netRouteEnabled || !netRoutePackSummary || netRouteMode !== 'viewport') return
+    if (netRouteZoomedOutForAutoLod) {
+      netRouteAbortRef.current?.abort()
+      netRouteFetchedBoxRef.current = null
+      setNetRouteBuffer(null)
+      setNetRouteLoading(false)
+      return
+    }
+    const cadX0 = vbX
+    const cadX1 = vbX + vbW
+    const cadY0 = -(vbY + vbH)
+    const cadY1 = -vbY
+
+    // Skip server refetch if camera stayed inside the 15% overscanned bbox already in GPU VBO
+    const prev = netRouteFetchedBoxRef.current
+    if (
+      prev
+      && netRouteBuffer
+      && netRouteBuffer.meta.mode === 'routes'
+      && cadX0 >= prev[0] && cadX1 <= prev[2] && cadY0 >= prev[1] && cadY1 <= prev[3]
+      && (prev[2] - prev[0]) <= vbW * 2.1
+    ) {
+      return
+    }
+
+    const timer = window.setTimeout(() => {
+      netRouteAbortRef.current?.abort()
+      const ac = new AbortController()
+      netRouteAbortRef.current = ac
+      const padX = vbW * 0.15
+      const padY = vbH * 0.15
+      const reqBox: [number, number, number, number] = [
+        Math.max(x0, cadX0 - padX),
+        Math.max(y0, cadY0 - padY),
+        Math.min(x1, cadX1 + padX),
+        Math.min(y1, cadY1 + padY),
+      ]
+      setNetRouteLoading(true)
+      setNetRouteError(null)
+      if (demoMode) {
+        const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'routes', { bboxUm: reqBox })
+        netRouteFetchedBoxRef.current = reqBox
+        setNetRouteBuffer(demoBuf)
+        setNetRouteLoading(false)
+        return
+      }
+      if (!fpVersionId || !authRequest) {
+        setNetRouteLoading(false)
+        return
+      }
+      fetchNetRouteBinary(
+        authRequest,
+        fpVersionId,
+        { bbox_um: reqBox, include_vias: true, max_nets: 15_000, max_segments: 200_000 },
+        ac.signal,
+      )
+        .then(buf => {
+          if (!ac.signal.aborted) {
+            netRouteFetchedBoxRef.current = reqBox
+            setNetRouteBuffer(buf)
+            setNetRouteLoading(false)
+          }
+        })
+        .catch(err => {
+          if (ac.signal.aborted) return
+          setNetRouteError(err instanceof Error ? err.message : '배선 로드 실패')
+          setNetRouteLoading(false)
+        })
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [
+    netRouteEnabled,
+    netRoutePackSummary,
+    netRouteMode,
+    netRouteZoomedOutForAutoLod,
+    vbX,
+    vbY,
+    vbW,
+    vbH,
+    x0,
+    y0,
+    x1,
+    y1,
+    demoMode,
+    fpVersionId,
+    authRequest,
+    scene.die_bbox,
+  ])
+
+  // ECO Diff auto loader
+  useEffect(() => {
+    if (!netRouteEnabled || !netRoutePackSummary || netRouteMode !== 'diff') return
+    if (!netRouteCanRunDiff) {
+      setNetRouteBuffer(null)
+      return
+    }
+    netRouteAbortRef.current?.abort()
+    const ac = new AbortController()
+    netRouteAbortRef.current = ac
+    setNetRouteLoading(true)
+    setNetRouteError(null)
+
+    if (demoMode) {
+      const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'diff')
+      setNetRouteBuffer(demoBuf)
+      setNetRouteLoading(false)
+      return
+    }
+    if (!fpVersionId || !compareFpVersionId || !authRequest) {
+      setNetRouteLoading(false)
+      return
+    }
+    fetchNetRouteDiffBinary(authRequest, fpVersionId, compareFpVersionId, { maxChangedNets: 2000, maxSegments: 250_000, includeVias: true }, ac.signal)
+      .then(buf => {
+        if (!ac.signal.aborted) {
+          setNetRouteBuffer(buf)
+          setNetRouteLoading(false)
+        }
+      })
+      .catch(err => {
+        if (ac.signal.aborted) return
+        setNetRouteError(err instanceof Error ? err.message : 'ECO Diff 로드 실패')
+        setNetRouteLoading(false)
+      })
+    return () => ac.abort()
+  }, [netRouteEnabled, netRoutePackSummary, netRouteMode, netRouteCanRunDiff, demoMode, fpVersionId, compareFpVersionId, authRequest, scene.die_bbox, netRouteDiffTick])
+
+  // Pure GPU draw on every camera/uniform change (zero VBO rebuild during pan/zoom)
+  useLayoutEffect(() => {
+    const canvas = netRouteGlCanvasRef.current
+    if (!canvas) return
+    if (!netRouteEnabled || !netRoutePackSummary) {
+      netRouteRendererRef.current?.clear()
+      return
+    }
+    if (!netRouteRendererRef.current) {
+      netRouteRendererRef.current = new NetRouteOverlayRenderer(canvas)
+    }
+    netRouteRendererRef.current.render(netRouteBuffer, {
+      width: stageSize.w,
+      height: stageSize.h,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+      layerMask: netRouteLayerMask,
+      opacity: netRouteOpacity,
+      showVias: netRouteShowVias,
+      showDiffContext: netRouteShowDiffContext,
+      colorMode: netRouteMode === 'diff' ? 'diff' : 'metal',
+      darkMode: isDarkTheme,
+    })
+    const now = performance.now()
+    if (now - netRouteTelemetryTsRef.current >= 250) {
+      netRouteTelemetryTsRef.current = now
+      const ms = Number(netRouteRendererRef.current.lastDrawMs.toFixed(2))
+      setNetRouteGpuDrawMs(prev => (prev === ms ? prev : ms))
+    }
+  }, [
+    netRouteEnabled,
+    netRoutePackSummary,
+    netRouteBuffer,
+    netRouteLayerMask,
+    netRouteOpacity,
+    netRouteShowVias,
+    netRouteShowDiffContext,
+    netRouteMode,
+    stageSize.w,
+    stageSize.h,
+    vbX,
+    vbY,
+    vbW,
+    vbH,
+    isDarkTheme,
+  ])
 
   const cellKindMask =
     cellKindFilter === 'ff' ? 2
@@ -4618,6 +4913,24 @@ export function FloorplanCanvas({
           </button>
         )}
 
+        {netRoutePackSummary && (
+          <button
+            type="button"
+            className={`fp-menu-trigger fp-cts-tb-btn${netRouteEnabled ? ' is-on' : ''}`}
+            aria-pressed={netRouteEnabled}
+            title={`WebGL2 데이터 배선 · ECO Diff 뷰어 (DAFPNET1 · ${netRoutePackSummary.net_count.toLocaleString()} nets · ${netRoutePackSummary.segment_count.toLocaleString()} segs)`}
+            onClick={() => setNetRouteEnabled(v => !v)}
+          >
+            <Layers size={14} aria-hidden="true" />
+            Data Routes
+            <span className="fp-menu-count">
+              {netRoutePackSummary.net_count >= 10_000
+                ? `${Math.round(netRoutePackSummary.net_count / 1000)}K`
+                : netRoutePackSummary.net_count}
+            </span>
+          </button>
+        )}
+
         {ctsPackStore && ctsView && onCtsViewChange && (
           <div className="fp-cts-tb-group" role="group" aria-label="CTS Clock Tree 분석">
             <button
@@ -5474,6 +5787,13 @@ export function FloorplanCanvas({
           aria-hidden="true"
         />
 
+        <canvas
+          ref={netRouteGlCanvasRef}
+          className="fp-detail-canvas fp-netroute-gl-canvas"
+          style={{ display: netRouteEnabled && netRoutePackSummary ? 'block' : 'none' }}
+          aria-hidden="true"
+        />
+
         <UserBoundsOverlay
           layers={layers}
           ctsView={ctsView}
@@ -5866,6 +6186,54 @@ export function FloorplanCanvas({
           densityDeltaResult={densityDeltaResult}
           onDensityDeltaChange={onDensityDeltaChange}
         />
+
+        {netRouteEnabled && netRoutePackSummary && (
+          <NetRouteOverlayPanel
+            summary={netRoutePackSummary}
+            mode={netRouteMode}
+            onModeChange={nextMode => {
+              setNetRouteMode(nextMode)
+              setNetRouteError(null)
+              setNetRouteForceViewport(false)
+              netRouteFetchedBoxRef.current = null
+            }}
+            onClose={() => setNetRouteEnabled(false)}
+            buffer={netRouteBuffer}
+            loading={netRouteLoading}
+            error={netRouteError}
+            zoomedOutForAutoLod={netRouteZoomedOutForAutoLod}
+            viewportWidthUm={vbW}
+            viewportHeightUm={vbH}
+            lodMaxWidthUm={netRouteLodMaxWidthUm}
+            onForceLoadViewport={() => {
+              netRouteFetchedBoxRef.current = null
+              setNetRouteForceViewport(true)
+            }}
+            hasRoutingPack={Boolean(routingPackStore)}
+            onSwitchToRoutingHeatmap={() => {
+              setNetRouteEnabled(false)
+              setDensityMap('routing_density')
+            }}
+            searchQuery={netRouteSearchQuery}
+            onSearchQueryChange={setNetRouteSearchQuery}
+            searchKind={netRouteSearchKind}
+            onSearchKindChange={setNetRouteSearchKind}
+            onRunSearch={runNetRouteSearch}
+            canRunDiff={netRouteCanRunDiff}
+            onReloadDiff={() => setNetRouteDiffTick(t => t + 1)}
+            showDiffContext={netRouteShowDiffContext}
+            onShowDiffContextChange={setNetRouteShowDiffContext}
+            layerMask={netRouteLayerMask}
+            onLayerMaskChange={setNetRouteLayerMask}
+            showVias={netRouteShowVias}
+            onShowViasChange={setNetRouteShowVias}
+            opacity={netRouteOpacity}
+            onOpacityChange={setNetRouteOpacity}
+            onFitBbox={focusNetRouteBbox}
+            gpuDrawMs={netRouteGpuDrawMs}
+            isWebGl2={netRouteRendererRef.current?.isWebGl2() ?? true}
+          />
+        )}
 
         <div className="fp-scalebar" aria-hidden="true">
           <span style={{ width: scaleUm / k }} />
