@@ -89,6 +89,7 @@ from common.floorplan import (
     extract_and_build_cts_pack,
     extract_and_build_routing_pack,
     extract_def_net_routes_and_routing_pack,
+    format_via_resolution_log,
     pack_cas_chunk_batch,
     pack_cell_name_frame,
     pack_cts_frame,
@@ -109,9 +110,11 @@ from vwp.integration.corporate_floorplan import (
     CorporateCellClassifierNotConfigured,
     CorporateClassifierNotConfigured,
     CorporateCtsExtractorNotConfigured,
+    CorporateViaResolverNotConfigured,
     create_cell_classifier,
     create_cts_extractor,
     create_macro_classifier,
+    create_via_layer_resolver,
     extract_bist_groups,
 )
 
@@ -271,7 +274,7 @@ def _write_net_route_pack_dir(target_dir: Path, pack: BuiltNetRoutePack) -> None
 
 
 def _net_route_pack_summary(pack_dir: Path, pack: BuiltNetRoutePack) -> dict[str, Any]:
-    return {
+    summary: dict[str, Any] = {
         "dir": str(pack_dir),
         "pack_id": pack.index.pack_id,
         "design_stage": pack.index.design_stage,
@@ -283,6 +286,9 @@ def _net_route_pack_summary(pack_dir: Path, pack: BuiltNetRoutePack) -> dict[str
         "ndr_rule_count": len(pack.index.ndr_rules),
         "totals": pack.index.totals.model_dump(mode="python"),
     }
+    if pack.via_resolution_stats is not None:
+        summary["via_resolution_stats"] = dict(pack.via_resolution_stats)
+    return summary
 
 
 def _load_net_route_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltNetRoutePack:
@@ -753,6 +759,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Extract and upload CDC-chunked DAFPNET1 data-route pack with cross-version CAS dedup (default: enabled)")
     p.add_argument("--net-route-include-clock", dest="net_route_include_clock", action="store_true", default=False,
                    help="Include USE CLOCK nets in DAFPNET1 (default: excluded since DAFPCTS1 stores clock routes)")
+    p.add_argument("--use-corporate-via-resolver", action="store_true",
+                   help="Require vwp.integration.corporate_floorplan.create_via_layer_resolver()")
     p.add_argument("--dry-run-net-route-pack", dest="dry_run_net_route_pack", type=Path,
                    help="Write extracted DAFPNET1 net-route pack index/chunks locally into DIR and exit without HTTP upload")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker processes for large uncompressed DEF parsing (default: auto)")
@@ -1205,8 +1213,29 @@ def main(argv: list[str] | None = None) -> int:
             )
 
         want_routing_pack = bool(args.routing_pack or args.dry_run_routing_pack or args.routing_dump)
-        want_net_route_pack = bool(args.net_route_pack or args.dry_run_net_route_pack)
+        want_net_route_pack = bool(args.net_route_pack or args.dry_run_net_route_pack or args.use_corporate_via_resolver)
         if want_net_route_pack and args.def_path is not None:
+            via_resolver = create_via_layer_resolver()
+            if args.use_corporate_via_resolver and via_resolver is None:
+                raise CorporateViaResolverNotConfigured(
+                    "Corporate via layer resolver is not configured yet. "
+                    "Implement vwp/integration/corporate_floorplan.py:create_via_layer_resolver()."
+                )
+            if via_resolver is not None:
+                call_with_supported_kwargs(
+                    via_resolver.prepare,
+                    work_dir=args.def_path.resolve().parent,
+                    project=project_s,
+                    block=block_s,
+                    fp_ver=version_label_tag,
+                    scope_kind=scope_kind_s,
+                    lef_macros=lef_macros,
+                    design_stage=stage_key,
+                    net_ver=net_ver_s,
+                    revision=revision_s,
+                    layout=layout_s,
+                    eco_num=eco_num_s,
+                )
             built_net_route_pack, dual_routing_pack = extract_def_net_routes_and_routing_pack(
                 args.def_path,
                 prelim,
@@ -1215,7 +1244,11 @@ def main(argv: list[str] | None = None) -> int:
                 include_clock_nets=bool(args.net_route_include_clock),
                 build_routing_pack=bool(want_routing_pack and not args.routing_dump),
                 grid_size=args.routing_grid,
+                via_resolver=via_resolver,
             )
+            if built_net_route_pack is not None and built_net_route_pack.via_resolution_stats:
+                if built_net_route_pack.via_resolution_stats.get("total", 0) > 0:
+                    print(format_via_resolution_log(built_net_route_pack.via_resolution_stats), file=sys.stderr)
             if dual_routing_pack is not None:
                 built_routing_pack = dual_routing_pack
         if want_routing_pack and built_routing_pack is None:
