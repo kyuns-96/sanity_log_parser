@@ -9,7 +9,13 @@ import {
   type EffectiveMacroBox,
   type FloorplanScene,
 } from './floorplanApi'
-import type { CellPackStore, CellTreeNode } from './cellPack'
+import {
+  CELL_PACK_KIND_SHIFT,
+  CELL_PACK_SIZE_MASK,
+  type CellPackStore,
+  type CellTreeNode,
+  type ChunkBlockMeta,
+} from './cellPack'
 
 export type BoundSourceTool = 'fusion_compiler' | 'innovus'
 export type UserBoundType = 'fence' | 'guide' | 'soft' | 'exclusive' | 'movebound' | 'region'
@@ -22,6 +28,8 @@ export interface UserFloorplanBound {
   points: [number, number][]
   extra_polygons?: [number, number][][]
   member_patterns: string[]
+  /** When true, bound targets only sequential cells (FF + Latch), excluding combinational std-cells and hard macros. */
+  ff_only?: boolean
   command: string
   color?: string
   visible?: boolean
@@ -67,6 +75,9 @@ export interface BoundContainmentSummary {
   inferredFromName: boolean
   isApproximate: boolean
   needsCoverageNodeIds: number[]
+  needsChunks: ChunkBlockMeta[]
+  ffOnly: boolean
+  ffDataUnavailable: boolean
 }
 
 export type BoundResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
@@ -569,16 +580,42 @@ function parseCoordinateValue(raw: string): [number, number][][] {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Member Object / Pattern Extraction                                         */
+/* Member Object / Pattern Extraction & FF-Only Filter Detection              */
 /* -------------------------------------------------------------------------- */
+
+const FC_FF_ONLY_FILTER = 'is_sequential==true && is_integrated_clock_gating_cell==false && is_hard_macro==false'
+
+interface ExtractedMembers {
+  patterns: string[]
+  ffOnly: boolean
+}
 
 function cleanPatternToken(raw: string): string {
   return raw.trim().replace(/^['"{}]+|['"{}]+$/g, '').replace(/^\/+/, '').trim()
 }
 
+function isFfOnlyFilterExpr(expr: string): boolean {
+  const s = expr.trim()
+  if (!s) return false
+  // Strip negated sequential / flop clauses so `!is_sequential` or `is_sequential==false` do not trigger FF-only
+  const stripped = s
+    .replace(/!\s*\.?(?:base_cell\.)?(?:is_sequential|is_flip_flop|is_flop|is_ff|is_latch)\b/gi, ' ')
+    .replace(/\.?(?:base_cell\.)?(?:is_sequential|is_flip_flop|is_flop|is_ff|is_latch)\s*(?:==\s*(?:false|0)|!=\s*(?:true|1))/gi, ' ')
+  if (/(?:^|[\s(&|,{])\.?(?:base_cell\.)?(?:is_sequential|is_flip_flop|is_flop|is_ff)(?:\s*==\s*(?:true|1)|\s*!=\s*(?:false|0)|(?=[\s)&|,}]|$))/i.test(stripped)) {
+    return true
+  }
+  if (/\b(?:isSequential|isFlop|isFlipFlop)\b/i.test(stripped) && !/\b(?:isSequential|isFlop|isFlipFlop)\s+0\b/i.test(stripped)) {
+    return true
+  }
+  if (/(?:ref_name|master_name|lib_cell|base_cell\.name)\s*(?:=~|==)\s*["'{]?[^"'}\s]*(?:dff|flop|ff)/i.test(stripped)) {
+    return true
+  }
+  return false
+}
+
 function extractFilterPatterns(filterExpr: string): string[] {
   const out: string[] = []
-  const re = /(?:full_name|hierarchical_name|hier_name|name)\s*(?:=~|==)\s*(?:"([^"]+)"|'([^']+)'|\{([^}]+)\}|([^\s&|)]+))/gi
+  const re = /(?:^|[\s(&|,{])\.?(?:full_name|hierarchical_name|hier_name|name)\s*(?:=~|==)\s*(?:"([^"]+)"|'([^']+)'|\{([^}]+)\}|([^\s&|)]+))/gi
   let m: RegExpExecArray | null
   while ((m = re.exec(filterExpr)) !== null) {
     const pat = cleanPatternToken(m[1] || m[2] || m[3] || m[4] || '')
@@ -587,19 +624,77 @@ function extractFilterPatterns(filterExpr: string): string[] {
   return out
 }
 
-function extractPatternsFromBracketCmd(cmdText: string): string[] {
+function extractSelectionFromBracketCmd(cmdText: string): ExtractedMembers {
   const tokens = tokenizeTclWords(cmdText)
-  if (!tokens.length) return []
+  if (!tokens.length) return { patterns: [], ffOnly: false }
   const cmd = tokens[0].value.toLowerCase()
-  const out: string[] = []
+  const patterns: string[] = []
+  let ffOnly = false
+
+  const merge = (res: ExtractedMembers) => {
+    if (res.patterns.length) patterns.push(...res.patterns)
+    if (res.ffOnly) ffOnly = true
+  }
 
   if (cmd === 'list' || cmd === 'concat' || cmd === 'add_to_collection' || cmd === 'append_to_collection') {
     for (let i = 1; i < tokens.length; i++) {
       const t = tokens[i]
       if (t.value.startsWith('-')) continue
-      out.push(...extractMemberPatternsFromToken(t))
+      merge(extractMemberSelectionFromToken(t))
     }
-    return out
+    return { patterns, ffOnly }
+  }
+
+  if (cmd === 'remove_from_collection') {
+    // Only take target collection (first positional arg), not subtracted objects
+    for (let i = 1; i < tokens.length; i++) {
+      const t = tokens[i]
+      if (t.value.startsWith('-')) continue
+      merge(extractMemberSelectionFromToken(t))
+      break
+    }
+    return { patterns, ffOnly }
+  }
+
+  if (cmd === 'filter_collection') {
+    // filter_collection [get_cells -hier {CMU/*}] "is_sequential==true"
+    const pos: TclToken[] = []
+    for (let i = 1; i < tokens.length; i++) {
+      const t = tokens[i]
+      if (t.value.startsWith('-')) continue
+      pos.push(t)
+    }
+    if (pos.length >= 1) merge(extractMemberSelectionFromToken(pos[0]))
+    if (pos.length >= 2) {
+      const expr = pos[1].value
+      patterns.push(...extractFilterPatterns(expr))
+      if (isFfOnlyFilterExpr(expr)) ffOnly = true
+    }
+    return { patterns, ffOnly }
+  }
+
+  if (cmd === 'all_registers') {
+    ffOnly = true
+    let i = 1
+    while (i < tokens.length) {
+      const t = tokens[i]
+      const v = t.value.toLowerCase()
+      if (v === '-of_objects' || v === '-of') {
+        if (i + 1 < tokens.length) merge(extractMemberSelectionFromToken(tokens[i + 1]))
+        i += 2
+        continue
+      }
+      if (v === '-clock' || v === '-clock_pins' || v === '-data_pins' || v === '-output_pins' || v === '-async_pins') {
+        i += 2
+        continue
+      }
+      if (v.startsWith('-')) {
+        i++
+        continue
+      }
+      i++
+    }
+    return { patterns, ffOnly }
   }
 
   if (cmd === 'get_cells' || cmd === 'get_flat_cells' || cmd === 'get_macros' || cmd === 'get_pins') {
@@ -608,12 +703,16 @@ function extractPatternsFromBracketCmd(cmdText: string): string[] {
       const t = tokens[i]
       const v = t.value.toLowerCase()
       if (v === '-filter') {
-        if (i + 1 < tokens.length) out.push(...extractFilterPatterns(tokens[i + 1].value))
+        if (i + 1 < tokens.length) {
+          const expr = tokens[i + 1].value
+          patterns.push(...extractFilterPatterns(expr))
+          if (isFfOnlyFilterExpr(expr)) ffOnly = true
+        }
         i += 2
         continue
       }
       if (v === '-of_objects' || v === '-of') {
-        if (i + 1 < tokens.length) out.push(...extractMemberPatternsFromToken(tokens[i + 1]))
+        if (i + 1 < tokens.length) merge(extractMemberSelectionFromToken(tokens[i + 1]))
         i += 2
         continue
       }
@@ -625,14 +724,15 @@ function extractPatternsFromBracketCmd(cmdText: string): string[] {
         i += 1
         continue
       }
-      out.push(...extractMemberPatternsFromToken(t))
+      merge(extractMemberSelectionFromToken(t))
       i++
     }
-    return out
+    return { patterns, ffOnly }
   }
 
   if (cmd === 'get_db') {
-    // Stylus CUI: [get_db insts *CMU*] or [get_db hinsts -if {.name == *CMU*}]
+    // Stylus CUI: [get_db insts {CMU/*} -if {.base_cell.is_flop==true}]
+    // or nested:  [get_db [get_db insts {CMU/*} -if {.base_cell.is_flop==true}] .name]
     let i = 1
     while (i < tokens.length) {
       const t = tokens[i]
@@ -642,7 +742,11 @@ function extractPatternsFromBracketCmd(cmdText: string): string[] {
         continue
       }
       if (v === '-if') {
-        if (i + 1 < tokens.length) out.push(...extractFilterPatterns(tokens[i + 1].value))
+        if (i + 1 < tokens.length) {
+          const expr = tokens[i + 1].value
+          patterns.push(...extractFilterPatterns(expr))
+          if (isFfOnlyFilterExpr(expr)) ffOnly = true
+        }
         i += 2
         continue
       }
@@ -654,25 +758,51 @@ function extractPatternsFromBracketCmd(cmdText: string): string[] {
         i++
         continue
       }
-      out.push(...extractMemberPatternsFromToken(t))
+      merge(extractMemberSelectionFromToken(t))
       i++
     }
-    return out
+    return { patterns, ffOnly }
   }
 
   if (cmd === 'dbget') {
-    // Innovus Legacy: [dbGet top.insts.name *CMU*] or [dbGet -p top.insts.name *CMU*]
-    for (let i = 1; i < tokens.length; i++) {
+    // Innovus Legacy: [dbGet top.insts.name *CMU*]
+    // or FF-only:     [dbGet [dbGet -p2 top.insts.cell.isSequential 1].name CMU/*]
+    let i = 1
+    while (i < tokens.length) {
       const t = tokens[i]
-      if (t.value.startsWith('-')) continue
-      if (/^(?:top|selected|head)\./i.test(t.value)) continue
-      out.push(...extractMemberPatternsFromToken(t))
+      if (t.kind === 'bracket') {
+        merge(extractMemberSelectionFromToken(t))
+        i++
+        continue
+      }
+      if (t.value.startsWith('-') || t.value.startsWith('.')) {
+        i++
+        continue
+      }
+      if (/^(?:top|selected|head)\./i.test(t.value)) {
+        if (/\.(?:isSequential|isFlop|isFlipFlop)\b/i.test(t.value)) {
+          const nextVal = i + 1 < tokens.length ? tokens[i + 1].value.trim().toLowerCase() : ''
+          if (nextVal === '1' || nextVal === 'true') {
+            ffOnly = true
+            i += 2
+            continue
+          }
+          if (nextVal === '0' || nextVal === 'false') {
+            i += 2
+            continue
+          }
+          ffOnly = true
+        }
+        i++
+        continue
+      }
+      merge(extractMemberSelectionFromToken(t))
+      i++
     }
-    return out
+    return { patterns, ffOnly }
   }
 
-  // Unknown bracket expression: ignore unless it has non-flag args
-  return out
+  return { patterns, ffOnly }
 }
 
 function extractBoundNameFromToken(tok: TclToken): string {
@@ -686,30 +816,33 @@ function extractBoundNameFromToken(tok: TclToken): string {
   return cleanPatternToken(tok.value.replace(/^(?:group|bound|region|fence|guide):/i, ''))
 }
 
-function extractMemberPatternsFromToken(tok: TclToken): string[] {
+function extractMemberSelectionFromToken(tok: TclToken): ExtractedMembers {
   if (tok.kind === 'bracket') {
-    return extractPatternsFromBracketCmd(tok.value)
+    return extractSelectionFromBracketCmd(tok.value)
   }
   const inner = tok.value.trim()
-  if (!inner) return []
+  if (!inner) return { patterns: [], ffOnly: false }
   if (inner.startsWith('[') && inner.endsWith(']')) {
-    return extractPatternsFromBracketCmd(inner.slice(1, -1).trim())
+    return extractSelectionFromBracketCmd(inner.slice(1, -1).trim())
   }
   if (tok.kind === 'brace' || tok.kind === 'quote') {
     const sub = tokenizeTclWords(inner)
-    const out: string[] = []
+    const patterns: string[] = []
+    let ffOnly = false
     for (const s of sub) {
       if (s.kind === 'bracket') {
-        out.push(...extractPatternsFromBracketCmd(s.value))
+        const res = extractSelectionFromBracketCmd(s.value)
+        patterns.push(...res.patterns)
+        if (res.ffOnly) ffOnly = true
       } else {
         const p = cleanPatternToken(s.value)
-        if (p) out.push(p)
+        if (p) patterns.push(p)
       }
     }
-    return out
+    return { patterns, ffOnly }
   }
   const p = cleanPatternToken(inner)
-  return p ? [p] : []
+  return { patterns: p ? [p] : [], ffOnly: false }
 }
 
 function normalizeBoundType(raw: string, fallback: UserBoundType = 'fence'): UserBoundType {
@@ -745,6 +878,7 @@ interface WorkingBound {
   bound_type: UserBoundType
   polygons: [number, number][][]
   member_patterns: string[]
+  ff_only: boolean
   commands: string[]
   line: number
   existingId?: string
@@ -784,6 +918,7 @@ export function parseBoundCommands(
     preferredTool?: BoundSourceTool | 'auto'
     existingBounds?: UserFloorplanBound[]
     dieBbox?: [number, number, number, number]
+    defaultFfOnly?: boolean
   },
 ): ParseBoundCommandsResult {
   const statements = splitTclStatements(input)
@@ -814,6 +949,7 @@ export function parseBoundCommands(
           bound_type: existing.bound_type,
           polygons: allBoundPolygons(existing).map(p => p.map(([x, y]) => [x, y] as [number, number])),
           member_patterns: [...existing.member_patterns],
+          ff_only: Boolean(existing.ff_only),
           commands: [],
           line,
           existingId: existing.id,
@@ -827,6 +963,7 @@ export function parseBoundCommands(
           bound_type: defaultType,
           polygons: [],
           member_patterns: [],
+          ff_only: false,
           commands: [],
           line,
         }
@@ -868,6 +1005,7 @@ export function parseBoundCommands(
       let explicitType = false
       let polygons: [number, number][][] = []
       const members: string[] = []
+      let stmtFfOnly = false
       const positional: TclToken[] = []
 
       let i = 1
@@ -925,7 +1063,9 @@ export function parseBoundCommands(
           continue
         }
         if (v === '-of_objects' && i + 1 < stmt.tokens.length) {
-          members.push(...extractMemberPatternsFromToken(stmt.tokens[i + 1]))
+          const sel = extractMemberSelectionFromToken(stmt.tokens[i + 1])
+          members.push(...sel.patterns)
+          if (sel.ffOnly) stmtFfOnly = true
           i += 2
           continue
         }
@@ -945,7 +1085,9 @@ export function parseBoundCommands(
         if (!name && pt.kind === 'bare' && !/[*?\s]/.test(pt.value) && !pt.value.includes('/')) {
           name = cleanPatternToken(pt.value)
         } else {
-          members.push(...extractMemberPatternsFromToken(pt))
+          const sel = extractMemberSelectionFromToken(pt)
+          members.push(...sel.patterns)
+          if (sel.ffOnly) stmtFfOnly = true
         }
       }
       if (!name) name = `BND_CMU_${autoNameIdx++}`
@@ -962,6 +1104,7 @@ export function parseBoundCommands(
       if (explicitType || !entry.existingId) entry.bound_type = bType
       entry.polygons = polygons
       entry.member_patterns = dedupStrings([...entry.member_patterns, ...members])
+      if (stmtFfOnly) entry.ff_only = true
       entry.commands.push(stmt.text)
       continue
     }
@@ -971,6 +1114,7 @@ export function parseBoundCommands(
       commandCount++
       let name = ''
       const members: string[] = []
+      let stmtFfOnly = false
       let i = 1
       while (i < stmt.tokens.length) {
         const t = stmt.tokens[i]
@@ -987,7 +1131,9 @@ export function parseBoundCommands(
         if (!name) {
           name = extractBoundNameFromToken(t)
         } else {
-          members.push(...extractMemberPatternsFromToken(t))
+          const sel = extractMemberSelectionFromToken(t)
+          members.push(...sel.patterns)
+          if (sel.ffOnly) stmtFfOnly = true
         }
         i++
       }
@@ -997,6 +1143,7 @@ export function parseBoundCommands(
       }
       const entry = getOrCreate(name, 'fusion_compiler', 'fence', stmt.line)
       entry.member_patterns = dedupStrings([...entry.member_patterns, ...members])
+      if (stmtFfOnly) entry.ff_only = true
       entry.commands.push(stmt.text)
       continue
     }
@@ -1043,6 +1190,7 @@ export function parseBoundCommands(
       let name = ''
       let polygons: [number, number][][] = []
       const members: string[] = []
+      let stmtFfOnly = false
       let i = 1
       while (i < stmt.tokens.length) {
         const t = stmt.tokens[i]
@@ -1069,7 +1217,9 @@ export function parseBoundCommands(
           continue
         }
         if ((v === '-members' || v === '-objects' || v === '-insts') && i + 1 < stmt.tokens.length) {
-          members.push(...extractMemberPatternsFromToken(stmt.tokens[i + 1]))
+          const sel = extractMemberSelectionFromToken(stmt.tokens[i + 1])
+          members.push(...sel.patterns)
+          if (sel.ffOnly) stmtFfOnly = true
           i += 2
           continue
         }
@@ -1096,7 +1246,9 @@ export function parseBoundCommands(
             continue
           }
         }
-        members.push(...extractMemberPatternsFromToken(t))
+        const sel = extractMemberSelectionFromToken(t)
+        members.push(...sel.patterns)
+        if (sel.ffOnly) stmtFfOnly = true
         i++
       }
 
@@ -1114,6 +1266,7 @@ export function parseBoundCommands(
       entry.bound_type = bType
       entry.polygons = polygons
       entry.member_patterns = dedupStrings([...entry.member_patterns, ...members])
+      if (stmtFfOnly) entry.ff_only = true
       entry.commands.push(stmt.text)
       continue
     }
@@ -1126,6 +1279,7 @@ export function parseBoundCommands(
       let explicitType = false
       let polygons: [number, number][][] = []
       const members: string[] = []
+      let stmtFfOnly = false
       let i = 1
       while (i < stmt.tokens.length) {
         const t = stmt.tokens[i]
@@ -1178,7 +1332,9 @@ export function parseBoundCommands(
           continue
         }
         if ((v === '-members' || v === '-objects' || v === '-insts') && i + 1 < stmt.tokens.length) {
-          members.push(...extractMemberPatternsFromToken(stmt.tokens[i + 1]))
+          const sel = extractMemberSelectionFromToken(stmt.tokens[i + 1])
+          members.push(...sel.patterns)
+          if (sel.ffOnly) stmtFfOnly = true
           i += 2
           continue
         }
@@ -1189,7 +1345,9 @@ export function parseBoundCommands(
         if (!name) {
           name = cleanPatternToken(t.value)
         } else {
-          members.push(...extractMemberPatternsFromToken(t))
+          const sel = extractMemberSelectionFromToken(t)
+          members.push(...sel.patterns)
+          if (sel.ffOnly) stmtFfOnly = true
         }
         i++
       }
@@ -1202,6 +1360,7 @@ export function parseBoundCommands(
       if (explicitType) entry.bound_type = bType
       if (polygons.length) entry.polygons = polygons
       entry.member_patterns = dedupStrings([...entry.member_patterns, ...members])
+      if (stmtFfOnly) entry.ff_only = true
       entry.commands.push(stmt.text)
       continue
     }
@@ -1211,6 +1370,7 @@ export function parseBoundCommands(
       commandCount++
       let name = ''
       const members: string[] = []
+      let stmtFfOnly = false
       let i = 1
       while (i < stmt.tokens.length) {
         const t = stmt.tokens[i]
@@ -1221,7 +1381,9 @@ export function parseBoundCommands(
           continue
         }
         if ((v === '-members' || v === '-insts' || v === '-objects') && i + 1 < stmt.tokens.length) {
-          members.push(...extractMemberPatternsFromToken(stmt.tokens[i + 1]))
+          const sel = extractMemberSelectionFromToken(stmt.tokens[i + 1])
+          members.push(...sel.patterns)
+          if (sel.ffOnly) stmtFfOnly = true
           i += 2
           continue
         }
@@ -1230,7 +1392,11 @@ export function parseBoundCommands(
           continue
         }
         if (!name) name = extractBoundNameFromToken(t)
-        else members.push(...extractMemberPatternsFromToken(t))
+        else {
+          const sel = extractMemberSelectionFromToken(t)
+          members.push(...sel.patterns)
+          if (sel.ffOnly) stmtFfOnly = true
+        }
         i++
       }
       if (!name) {
@@ -1239,6 +1405,7 @@ export function parseBoundCommands(
       }
       const entry = getOrCreate(name, 'innovus', 'fence', stmt.line)
       entry.member_patterns = dedupStrings([...entry.member_patterns, ...members])
+      if (stmtFfOnly) entry.ff_only = true
       entry.commands.push(stmt.text)
       continue
     }
@@ -1351,16 +1518,21 @@ export function parseBoundCommands(
       opts?.preferredTool && opts.preferredTool !== 'auto'
         ? opts.preferredTool
         : w.source_tool
+    const promotedFfOnly = Boolean(opts?.defaultFfOnly && !w.ff_only)
+    const ffOnly = w.ff_only || promotedFfOnly
 
     const id = w.existingId || `ubnd_${Date.now().toString(36)}_${(++seq).toString(36)}_${w.name.replace(/[^A-Za-z0-9_]/g, '').slice(0, 12)}`
-    const command = w.commands.length ? w.commands.join('\n') : formatBoundCommand({
-      name: w.name,
-      source_tool: tool,
-      bound_type: w.bound_type,
-      points: primary,
-      extra_polygons: extra.length ? extra : undefined,
-      member_patterns: w.member_patterns,
-    })
+    const command = (w.commands.length && !promotedFfOnly)
+      ? w.commands.join('\n')
+      : formatBoundCommand({
+          name: w.name,
+          source_tool: w.source_tool || tool,
+          bound_type: w.bound_type,
+          points: primary,
+          extra_polygons: extra.length ? extra : undefined,
+          member_patterns: w.member_patterns,
+          ff_only: ffOnly,
+        })
 
     if (opts?.dieBbox) {
       const [dx0, dy0, dx1, dy1] = opts.dieBbox
@@ -1382,6 +1554,7 @@ export function parseBoundCommands(
       points: primary,
       ...(extra.length ? { extra_polygons: extra } : {}),
       member_patterns: w.member_patterns,
+      ...(ffOnly ? { ff_only: true } : {}),
       command,
       color: w.existingColor,
       visible: w.existingVisible ?? true,
@@ -1414,13 +1587,14 @@ function formatFcBoundaryExpr(polys: [number, number][][]): string {
 }
 
 export function formatBoundCommand(
-  bound: Pick<UserFloorplanBound, 'name' | 'source_tool' | 'bound_type' | 'points' | 'extra_polygons' | 'member_patterns'>,
+  bound: Pick<UserFloorplanBound, 'name' | 'source_tool' | 'bound_type' | 'points' | 'extra_polygons' | 'member_patterns' | 'ff_only'>,
   overrideTool?: BoundSourceTool,
 ): string {
   const tool = overrideTool || bound.source_tool
   const polys = allBoundPolygons(bound)
   if (!polys.length) return ''
   const members = dedupStrings(bound.member_patterns || [])
+  const ffOnly = Boolean(bound.ff_only)
 
   if (tool === 'fusion_compiler') {
     const typeFlag =
@@ -1430,9 +1604,13 @@ export function formatBoundCommand(
           ? '-type soft'
           : '-type hard'
     const boundaryStr = formatFcBoundaryExpr(polys)
-    const objStr = members.length
-      ? ` [get_cells -hier {${members.join(' ')}}]`
-      : ''
+    const objStr = ffOnly
+      ? members.length
+        ? ` [get_cells -hier {${members.join(' ')}} -filter "${FC_FF_ONLY_FILTER}"]`
+        : ` [get_cells -hier -filter "${FC_FF_ONLY_FILTER}"]`
+      : members.length
+        ? ` [get_cells -hier {${members.join(' ')}}]`
+        : ''
     return `create_bound -name ${bound.name} ${typeFlag} -boundary ${boundaryStr}${objStr}`
   }
 
@@ -1442,7 +1620,7 @@ export function formatBoundCommand(
   const extra = polys.slice(1)
   const lines: string[] = []
 
-  if (members.length > 0 || extra.length > 0 || !rect) {
+  if (ffOnly || members.length > 0 || extra.length > 0 || !rect) {
     const typeOpt =
       bound.bound_type === 'guide'
         ? '-guide'
@@ -1465,7 +1643,10 @@ export function formatBoundCommand(
         lines.push(`addObjFPlanPolygon Group ${bound.name} ${ep.map(([x, y]) => `${fmtCoord(x)} ${fmtCoord(y)}`).join(' ')}`)
       }
     }
-    if (members.length > 0) {
+    if (ffOnly) {
+      const patPart = members.length > 0 ? `{${members.join(' ')}} ` : ''
+      lines.push(`addInstToInstGroup ${bound.name} [get_db insts ${patPart}-if {.base_cell.is_flop==true}]`)
+    } else if (members.length > 0) {
       lines.push(`addInstToInstGroup ${bound.name} {${members.join(' ')}}`)
     }
     return lines.join('\n')
@@ -1480,6 +1661,17 @@ export function formatBoundCommand(
           ? 'createRegion'
           : 'createFence'
   return `${cmdName} ${bound.name} ${fmtCoord(rect[0])} ${fmtCoord(rect[1])} ${fmtCoord(rect[2])} ${fmtCoord(rect[3])}`
+}
+
+export function setBoundFfOnly(bound: UserFloorplanBound, ffOnly: boolean): UserFloorplanBound {
+  const next: UserFloorplanBound = {
+    ...bound,
+    ff_only: ffOnly,
+  }
+  return {
+    ...next,
+    command: formatBoundCommand(next),
+  }
 }
 
 /**
@@ -1559,6 +1751,7 @@ export function buildSampleBoundCommand(
     dieBbox: [number, number, number, number]
     cmuPath?: string | null
     cmuBbox?: [number, number, number, number] | null
+    ffOnly?: boolean
   },
 ): string {
   const [dx0, dy0, dx1, dy1] = opts.dieBbox
@@ -1586,7 +1779,8 @@ export function buildSampleBoundCommand(
   }
 
   const cleanRoot = (opts.cmuPath || 'CMU').replace(/^\/+|\/+$/g, '')
-  const boundName = `BND_${cleanRoot.split('/')[0].replace(/[^A-Za-z0-9_]/g, '_') || 'CMU'}`
+  const ffSuffix = opts.ffOnly ? '_FF' : ''
+  const boundName = `BND_${cleanRoot.split('/')[0].replace(/[^A-Za-z0-9_]/g, '_') || 'CMU'}${ffSuffix}`
   const pattern = opts.cmuPath ? `${cleanRoot}/*` : '*CMU*'
   return formatBoundCommand({
     name: boundName,
@@ -1594,6 +1788,7 @@ export function buildSampleBoundCommand(
     bound_type: 'fence',
     points: rectToPolygon(bx0, by0, bx1, by1),
     member_patterns: [pattern],
+    ff_only: Boolean(opts.ffOnly),
   })
 }
 
@@ -1661,12 +1856,13 @@ export function evaluateBoundContainment(
     effectiveMacros?: EffectiveMacroBox[]
   },
 ): BoundContainmentSummary {
+  const ffOnly = Boolean(bound.ff_only)
   const bbox = boundBbox(bound)
   const area = boundAreaUm2(bound)
   const macros = opts.effectiveMacros || opts.scene.macros.map(m => ({ ...m, modified: false, locked: false }))
   const explicitPatterns = dedupStrings(bound.member_patterns || [])
   let inferredFromName = false
-  let matchers = explicitPatterns.map(compileBoundMemberMatcher)
+  const matchers = explicitPatterns.map(compileBoundMemberMatcher)
 
   const runMatch = (ms: ((cand: string) => boolean)[]) => {
     const treeHits = opts.cellPackStore && ms.length
@@ -1675,7 +1871,8 @@ export function evaluateBoundContainment(
     const regionHits = (!opts.cellPackStore && ms.length)
       ? opts.scene.module_regions.filter(mr => ms.some(fn => fn(mr.hier_path)))
       : []
-    const macroHits = ms.length
+    // Hard macros are excluded from FF-only (sequential std-cell) bounds
+    const macroHits = !ffOnly && ms.length
       ? macros.filter(m => ms.some(fn => fn(m.inst_name)))
       : []
     return { treeHits, regionHits, macroHits }
@@ -1683,17 +1880,20 @@ export function evaluateBoundContainment(
 
   let matched = runMatch(matchers)
 
-  // Innovus `createFence CMU_GPU ...` often names the module directly without separate addInstToInstGroup
+  // Innovus `createFence CMU_GPU ...` or FF-only `[all_registers]` often names the module directly
   if (
     explicitPatterns.length === 0
     && bound.name.trim()
   ) {
     const cleanName = bound.name.trim()
     const strippedPrefix = cleanName.replace(/^(?:BND|BOUND|FENCE|GUIDE|REG|REGION|GRP|GROUP)_/i, '')
-    const nameMatchers = [compileBoundMemberMatcher(cleanName)]
-    if (strippedPrefix && strippedPrefix !== cleanName && strippedPrefix.length >= 3) {
-      nameMatchers.push(compileBoundMemberMatcher(strippedPrefix))
-    }
+    const strippedBoth = strippedPrefix.replace(/_(?:FF_ONLY|FF|FLOP|SEQ|REG|REGS)$/i, '')
+    const candidates = dedupStrings([
+      cleanName,
+      ...(strippedPrefix.length >= 3 ? [strippedPrefix] : []),
+      ...(strippedBoth.length >= 3 ? [strippedBoth] : []),
+    ])
+    const nameMatchers = candidates.map(compileBoundMemberMatcher)
     const inferred = runMatch(nameMatchers)
     if (inferred.treeHits.length || inferred.regionHits.length || inferred.macroHits.length) {
       matched = inferred
@@ -1706,7 +1906,7 @@ export function evaluateBoundContainment(
     : matched.regionHits.map(mr => mr.hier_path)
   const matchedMacroNames = matched.macroHits.map(m => m.inst_name)
 
-  // 1. Evaluate Hard Macros inside vs outside
+  // 1. Evaluate Hard Macros inside vs outside (skipped for FF-only bounds)
   const outsideMacros: string[] = []
   let macroInsideCount = 0
   let macroCentX = 0
@@ -1725,7 +1925,7 @@ export function evaluateBoundContainment(
     macroWeight += w
   }
 
-  // 2. Evaluate Std-Cells via CellPack coverage raster (or chunk fallback / module_regions fallback)
+  // 2. Evaluate Std-Cells (exact FF+Latch chunks when ffOnly, else L0 coverage raster / fallback)
   let totalCells = 0
   let insideWeight = 0
   let outsideWeight = 0
@@ -1733,7 +1933,9 @@ export function evaluateBoundContainment(
   let centSumY = 0
   let centWeight = 0
   let isApproximate = false
+  let ffDataUnavailable = false
   const needsCoverageNodeIds: number[] = []
+  const needsChunks: ChunkBlockMeta[] = []
 
   // Coarse 48x48 spatial grid across the die for crisp out-of-bound zone visualization
   const [dieX0, dieY0, dieX1, dieY1] = opts.scene.die_bbox
@@ -1752,7 +1954,87 @@ export function evaluateBoundContainment(
     if (next > maxZoneWeight) maxZoneWeight = next
   }
 
-  if (opts.cellPackStore && matched.treeHits.length > 0) {
+  if (ffOnly) {
+    if (!opts.cellPackStore || !opts.cellPackStore.hasCellKinds) {
+      ffDataUnavailable = true
+    } else if (matched.treeHits.length > 0) {
+      const store = opts.cellPackStore
+      const [dx0, dy0] = store.index.die_bbox_dbu
+      const invDbu = 1 / store.index.dbu
+      const qUm = store.index.pos_quantum_dbu * invDbu
+      const [spanX, spanY] = store.index.chunk_span_dbu
+      const sizeTable = store.index.size_table_dbu
+
+      let metaSeqTotal = 0
+      const leafIds = new Set<number>()
+      for (const hit of matched.treeHits) {
+        metaSeqTotal += hit.subtreeFfCount + hit.subtreeLatCount
+        for (const nid of hit.descendantIds) {
+          if (store.chunksMetaByNode.has(nid)) leafIds.add(nid)
+        }
+      }
+
+      const MAX_FF_BOUND_CELL_BUDGET = 800_000
+      let inspectedBudgetCells = 0
+      let budgetExceeded = false
+      const chunksToInspect: ChunkBlockMeta[] = []
+      for (const nid of leafIds) {
+        const chunks = store.chunksMetaByNode.get(nid)
+        if (!chunks?.length) continue
+        for (const ch of chunks) {
+          if (inspectedBudgetCells + ch.cellCount > MAX_FF_BOUND_CELL_BUDGET && chunksToInspect.length > 0) {
+            budgetExceeded = true
+            break
+          }
+          inspectedBudgetCells += ch.cellCount
+          chunksToInspect.push(ch)
+        }
+        if (budgetExceeded) break
+      }
+
+      for (const ch of chunksToInspect) {
+        const dec = store.getChunk(ch.key)
+        if (!dec) {
+          needsChunks.push(ch)
+          isApproximate = true
+          continue
+        }
+        const origX = (dx0 + dec.cx * spanX) * invDbu
+        const origY = (dy0 + dec.cy * spanY) * invDbu
+        const n = dec.cellCount
+        const xs = dec.xs
+        const ys = dec.ys
+        const sids = dec.sizeIdx
+        for (let i = 0; i < n; i++) {
+          const rawSid = sids[i]
+          const kindCode = (rawSid >> CELL_PACK_KIND_SHIFT) & 3
+          // Sequential = FF (1) + Latch (2), excluding combinational std-cells (0)
+          if (kindCode !== 1 && kindCode !== 2) continue
+          const sz = sizeTable[rawSid & CELL_PACK_SIZE_MASK]
+          const cw = sz ? sz[0] * invDbu : 0
+          const chH = sz ? sz[1] * invDbu : 0
+          const ux = origX + xs[i] * qUm + cw * 0.5
+          const uy = origY + ys[i] * qUm + chH * 0.5
+          centSumX += ux
+          centSumY += uy
+          centWeight += 1
+          if (pointInBound(ux, uy, bound)) {
+            insideWeight += 1
+          } else {
+            outsideWeight += 1
+            addOutSample(ux, uy, 1)
+          }
+        }
+      }
+
+      if (needsChunks.length === 0 && !budgetExceeded) {
+        totalCells = Math.round(insideWeight + outsideWeight)
+      } else {
+        totalCells = Math.max(metaSeqTotal, Math.round(insideWeight + outsideWeight))
+        isApproximate = true
+      }
+    }
+  } else if (opts.cellPackStore && matched.treeHits.length > 0) {
     const store = opts.cellPackStore
     const [dx0, dy0, dx1, dy1] = store.index.die_bbox_dbu
     const invDbu = 1 / store.index.dbu
@@ -1905,8 +2187,13 @@ export function evaluateBoundContainment(
     const frac = insideWeight / totalWeight
     insidePct = Number((frac * 100).toFixed(1))
     outsidePct = Number(((1 - frac) * 100).toFixed(1))
-    estimatedInsideCells = Math.round(totalCells * frac)
-    estimatedOutsideCells = Math.max(0, totalCells - estimatedInsideCells)
+    if (ffOnly && !isApproximate) {
+      estimatedInsideCells = Math.round(insideWeight)
+      estimatedOutsideCells = Math.round(outsideWeight)
+    } else {
+      estimatedInsideCells = Math.round(totalCells * frac)
+      estimatedOutsideCells = Math.max(0, totalCells - estimatedInsideCells)
+    }
   } else if (matched.macroHits.length > 0) {
     const frac = macroInsideCount / matched.macroHits.length
     insidePct = Number((frac * 100).toFixed(1))
@@ -1945,5 +2232,8 @@ export function evaluateBoundContainment(
     inferredFromName,
     isApproximate,
     needsCoverageNodeIds,
+    needsChunks,
+    ffOnly,
+    ffDataUnavailable,
   }
 }

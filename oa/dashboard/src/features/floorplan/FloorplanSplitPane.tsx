@@ -33,7 +33,7 @@ import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from '.
 import {
   buildDemoCellNamePackStore,
   loadCellNamePackStore,
-  type CellNameKind,
+  type CellKindFilter,
   type CellNamePackStore,
   type ResolvedCellNameEntry,
 } from './cellNamePack'
@@ -114,8 +114,8 @@ export interface SplitPaneInspectorBinding {
   cellPackStore: CellPackStore | null
   cellPackLoading: boolean
   cellNamePackStore: CellNamePackStore | null
-  cellKindFilter: 'all' | CellNameKind
-  onCellKindFilterChange: (next: 'all' | CellNameKind) => void
+  cellKindFilter: CellKindFilter
+  onCellKindFilterChange: (next: CellKindFilter) => void
   highlightedCell: ResolvedCellNameEntry | null
   onFocusCell: (cell: ResolvedCellNameEntry | null) => void
   ctsPackStore: CtsPackStore | null
@@ -560,7 +560,7 @@ export function SecondarySplitPane({
   const [cellPackLoading, setCellPackLoading] = useState(false)
   const [cellPackStreaming, setCellPackStreaming] = useState(false)
   const [cellNamePackStore, setCellNamePackStore] = useState<CellNamePackStore | null>(null)
-  const [cellKindFilter, setCellKindFilter] = useState<'all' | CellNameKind>('all')
+  const [cellKindFilter, setCellKindFilter] = useState<CellKindFilter>('all')
   const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
   const [ctsPackLoading, setCtsPackLoading] = useState(false)

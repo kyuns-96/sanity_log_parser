@@ -34,7 +34,7 @@ import type { ChecklistCopiedFrom } from './checklistReuse'
 import type { ModuleLayer } from './moduleContours'
 import type { CellPackStore, CellTreeNode } from './cellPack'
 import type {
-  CellNameKind,
+  CellKindFilter,
   CellNamePackStore,
   CellNameSearchResult,
   ResolvedCellNameEntry,
@@ -68,8 +68,8 @@ interface FloorplanInspectorProps {
   cellPackStore?: CellPackStore | null
   cellPackLoading?: boolean
   cellNamePackStore?: CellNamePackStore | null
-  cellKindFilter?: 'all' | CellNameKind
-  onCellKindFilterChange?: (next: 'all' | CellNameKind) => void
+  cellKindFilter?: CellKindFilter
+  onCellKindFilterChange?: (next: CellKindFilter) => void
   highlightedCell?: ResolvedCellNameEntry | null
   onFocusCell?: (cell: ResolvedCellNameEntry | null) => void
   ctsPackStore?: CtsPackStore | null
@@ -145,10 +145,12 @@ interface FloorplanInspectorProps {
   onShowUserBoundViolationsChange?: (show: boolean) => void
   boundDrawMode?: boolean
   onBoundDrawModeChange?: (active: boolean) => void
+  boundDrawFfOnly?: boolean
+  onBoundDrawFfOnlyChange?: (ffOnly: boolean) => void
   boundPreferredTool?: BoundSourceTool
   onBoundPreferredToolChange?: (tool: BoundSourceTool) => void
   onEnsureBoundsLayerOn?: () => void
-  onHighlightBoundTargets?: (nodePaths: string[], boundName: string, color?: string) => void
+  onHighlightBoundTargets?: (nodePaths: string[], boundName: string, color?: string, ffOnly?: boolean) => void
   checklistViews?: Record<string, ChecklistViewConfig[]>
   activeChecklistView?: { itemId: string; viewId: string; itemNumber: number; itemTitle: string } | null
   onSelectChecklistView?: (
@@ -351,6 +353,8 @@ export function FloorplanInspector({
   onShowUserBoundViolationsChange,
   boundDrawMode = false,
   onBoundDrawModeChange,
+  boundDrawFfOnly = false,
+  onBoundDrawFfOnlyChange,
   boundPreferredTool = 'fusion_compiler',
   onBoundPreferredToolChange,
   onEnsureBoundsLayerOn,
@@ -1126,6 +1130,15 @@ export function FloorplanInspector({
                           onClick={() => onCellKindFilterChange('lat')}
                         >
                           LAT <b>{latCnt.toLocaleString()}</b>
+                        </button>
+                        <button
+                          type="button"
+                          className={`fp-cell-kind-chip is-seq${cellKindFilter === 'seq' ? ' is-active' : ''}`}
+                          aria-pressed={cellKindFilter === 'seq'}
+                          title="Sequential 전체 (FF + Latch)"
+                          onClick={() => onCellKindFilterChange('seq')}
+                        >
+                          FF+LAT <b>{(ffCnt + latCnt).toLocaleString()}</b>
                         </button>
                         <button
                           type="button"
@@ -2498,6 +2511,8 @@ export function FloorplanInspector({
                     onShowViolationsChange={v => onShowUserBoundViolationsChange?.(v)}
                     drawMode={boundDrawMode}
                     onDrawModeChange={v => onBoundDrawModeChange?.(v)}
+                    drawFfOnly={boundDrawFfOnly}
+                    onDrawFfOnlyChange={v => onBoundDrawFfOnlyChange?.(v)}
                     preferredTool={boundPreferredTool}
                     onPreferredToolChange={t => onBoundPreferredToolChange?.(t)}
                     onEnsureBoundsLayerOn={onEnsureBoundsLayerOn}

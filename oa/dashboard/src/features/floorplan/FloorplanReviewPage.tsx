@@ -120,7 +120,7 @@ import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from '.
 import {
   buildDemoCellNamePackStore,
   loadCellNamePackStore,
-  type CellNameKind,
+  type CellKindFilter,
   type CellNamePackStore,
   type ResolvedCellNameEntry,
 } from './cellNamePack'
@@ -250,7 +250,7 @@ export default function FloorplanReviewPage() {
   const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
   const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
   const [cellNamePackStore, setCellNamePackStore] = useState<CellNamePackStore | null>(null)
-  const [cellKindFilter, setCellKindFilter] = useState<'all' | CellNameKind>('all')
+  const [cellKindFilter, setCellKindFilter] = useState<CellKindFilter>('all')
   const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
   const [routingPackStore, setRoutingPackStore] = useState<RoutingPackStore | null>(null)
@@ -289,6 +289,7 @@ export default function FloorplanReviewPage() {
   const [selectedUserBoundId, setSelectedUserBoundId] = useState<string | null>(null)
   const [showUserBoundViolations, setShowUserBoundViolations] = useState(true)
   const [boundDrawMode, setBoundDrawMode] = useState(false)
+  const [boundDrawFfOnly, setBoundDrawFfOnly] = useState(false)
   const [boundPreferredTool, setBoundPreferredTool] = useState<BoundSourceTool>('fusion_compiler')
   const [boundCovRev, setBoundCovRev] = useState(0)
   const [checklistViews, setChecklistViews] = useState<Record<string, ChecklistViewConfig[]>>({})
@@ -2866,12 +2867,20 @@ export default function FloorplanReviewPage() {
 
   useEffect(() => {
     if (!cellPackStore || !boundAnalyses.size) return
-    const missing = new Set<number>()
+    const missingCov = new Set<number>()
+    const missingChunksByKey = new Map<string, typeof boundAnalyses extends Map<string, infer V> ? V extends { needsChunks: (infer C)[] } ? C : never : never>()
     for (const an of boundAnalyses.values()) {
-      for (const nid of an.needsCoverageNodeIds) missing.add(nid)
+      for (const nid of an.needsCoverageNodeIds) missingCov.add(nid)
+      for (const ch of an.needsChunks) {
+        if (!missingChunksByKey.has(ch.key)) missingChunksByKey.set(ch.key, ch)
+      }
     }
-    if (!missing.size) return
-    cellPackStore.ensureCoverage(Array.from(missing), () => setBoundCovRev(n => n + 1))
+    if (missingCov.size) {
+      cellPackStore.ensureCoverage(Array.from(missingCov), () => setBoundCovRev(n => n + 1))
+    }
+    if (missingChunksByKey.size) {
+      cellPackStore.ensureVisibleChunks(Array.from(missingChunksByKey.values()), () => setBoundCovRev(n => n + 1))
+    }
   }, [cellPackStore, boundAnalyses])
 
   const userBoundsSummary = useMemo<ConfluenceUserBoundSummary[]>(
@@ -2881,6 +2890,7 @@ export default function FloorplanReviewPage() {
         return {
           id: ub.id,
           name: ub.name,
+          ff_only: Boolean(ub.ff_only),
           inside_pct: an ? an.insidePct : null,
           total_cells: an ? an.totalCells : 0,
           outside_cells: an ? an.estimatedOutsideCells : 0,
@@ -2935,10 +2945,11 @@ export default function FloorplanReviewPage() {
       ? (primaryCmu.groupName || primaryCmu.path).split('/')[0].replace(/[^A-Za-z0-9_]/g, '_')
       : 'CMU'
     let idx = 1
-    let name = `BND_${baseRoot || 'CMU'}`
+    const ffSuffix = boundDrawFfOnly ? '_FF' : ''
+    let name = `BND_${baseRoot || 'CMU'}${ffSuffix}`
     while (existingNames.has(name)) {
       idx++
-      name = `BND_${baseRoot || 'CMU'}_${idx}`
+      name = `BND_${baseRoot || 'CMU'}${ffSuffix}_${idx}`
     }
     const memberPatterns = primaryCmu
       ? [primaryCmu.isMacro ? primaryCmu.path : `${primaryCmu.groupName || primaryCmu.path}/*`]
@@ -2952,12 +2963,14 @@ export default function FloorplanReviewPage() {
       bound_type: 'fence',
       points,
       member_patterns: memberPatterns,
+      ...(boundDrawFfOnly ? { ff_only: true } : {}),
       command: formatBoundCommand({
         name,
         source_tool: boundPreferredTool,
         bound_type: 'fence',
         points,
         member_patterns: memberPatterns,
+        ff_only: boundDrawFfOnly,
       }),
       color,
       visible: true,
@@ -2966,7 +2979,7 @@ export default function FloorplanReviewPage() {
     setUserBounds(prev => [...prev, newBound])
     setSelectedUserBoundId(newBound.id)
     handleEnsureBoundsLayerOn()
-  }, [userBounds, detail?.scene, cellPackStore, selectedBlock?.name, boundPreferredTool, handleEnsureBoundsLayerOn])
+  }, [userBounds, detail?.scene, cellPackStore, selectedBlock?.name, boundPreferredTool, boundDrawFfOnly, handleEnsureBoundsLayerOn])
 
   const handleUpdateUserBoundGeometry = useCallback((
     id: string,
@@ -2989,7 +3002,7 @@ export default function FloorplanReviewPage() {
     )
   }, [])
 
-  const handleHighlightBoundTargets = useCallback((nodePaths: string[], _boundName: string, color?: string) => {
+  const handleHighlightBoundTargets = useCallback((nodePaths: string[], _boundName: string, color?: string, ffOnly?: boolean) => {
     if (!nodePaths.length) return
     pendingCellPackDefaultRef.current = null
     setModuleLayers(prev => {
@@ -3008,7 +3021,12 @@ export default function FloorplanReviewPage() {
       return added.length ? [...prev, ...added] : prev
     })
     setSelectedModule(nodePaths[0])
-  }, [])
+    if (ffOnly && cellPackStore?.hasCellKinds) {
+      setCellKindFilter('seq')
+    } else if (!ffOnly) {
+      setCellKindFilter(prev => (prev === 'seq' ? 'all' : prev))
+    }
+  }, [cellPackStore])
 
   const catalogLoading = Boolean(atlas.loading && !atlas.catalog)
   const workspacePending = loading || Boolean(project && (areaProjectId || atlas.demo) && !workspace && !error)
@@ -4297,6 +4315,7 @@ export default function FloorplanReviewPage() {
                     onSelectUserBound={setSelectedUserBoundId}
                     showUserBoundViolations={showUserBoundViolations}
                     boundDrawMode={boundDrawMode}
+                    boundDrawFfOnly={boundDrawFfOnly}
                     onCancelBoundDrawMode={() => setBoundDrawMode(false)}
                     onFinishDrawBound={handleFinishDrawBound}
                     onUpdateUserBoundGeometry={handleUpdateUserBoundGeometry}
@@ -4557,6 +4576,8 @@ export default function FloorplanReviewPage() {
               onShowUserBoundViolationsChange={setShowUserBoundViolations}
               boundDrawMode={boundDrawMode}
               onBoundDrawModeChange={handleBoundDrawModeChange}
+              boundDrawFfOnly={boundDrawFfOnly}
+              onBoundDrawFfOnlyChange={setBoundDrawFfOnly}
               boundPreferredTool={boundPreferredTool}
               onBoundPreferredToolChange={setBoundPreferredTool}
               onEnsureBoundsLayerOn={handleEnsureBoundsLayerOn}

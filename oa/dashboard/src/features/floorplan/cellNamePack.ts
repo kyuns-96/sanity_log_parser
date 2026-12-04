@@ -18,10 +18,27 @@ export const CELL_NAME_ARTIFACT_TYPE_INDEX = 1
 export const CELL_NAME_ARTIFACT_TYPE_PART = 2
 
 export type CellNameKind = 'std' | 'ff' | 'lat'
+export type CellKindFilter = 'all' | CellNameKind | 'seq'
 export const CELL_KIND_CODE_STD = 0
 export const CELL_KIND_CODE_FF = 1
 export const CELL_KIND_CODE_LAT = 2
 export const CELL_KIND_BY_CODE: readonly CellNameKind[] = ['std', 'ff', 'lat'] as const
+
+function kindFilterToMask(kindFilter?: CellKindFilter): number {
+  if (kindFilter === 'ff') return 1 << CELL_KIND_CODE_FF
+  if (kindFilter === 'lat') return 1 << CELL_KIND_CODE_LAT
+  if (kindFilter === 'seq') return (1 << CELL_KIND_CODE_FF) | (1 << CELL_KIND_CODE_LAT)
+  if (kindFilter === 'std') return 1 << CELL_KIND_CODE_STD
+  return 7
+}
+
+function blockCanMatchKindMask(b: CellNameBlockRef, kindMask: number): boolean {
+  if (kindMask === 7) return true
+  if (kindMask === (1 << CELL_KIND_CODE_FF)) return b.ff_count > 0
+  if (kindMask === (1 << CELL_KIND_CODE_LAT)) return b.lat_count > 0
+  if (kindMask === ((1 << CELL_KIND_CODE_FF) | (1 << CELL_KIND_CODE_LAT))) return (b.ff_count + b.lat_count) > 0
+  return true
+}
 
 export interface CellNamePackPartSummary {
   part_no: number
@@ -531,7 +548,7 @@ export class CellNamePackStore {
   async searchCells(
     rawQuery: string,
     opts?: {
-      kindFilter?: 'all' | CellNameKind
+      kindFilter?: CellKindFilter
       scopePrefix?: string
       limit?: number
       maxBlocks?: number
@@ -551,7 +568,7 @@ export class CellNamePackStore {
     }
 
     const sep = this.sep
-    const wantCode = kindFilter === 'ff' ? CELL_KIND_CODE_FF : kindFilter === 'lat' ? CELL_KIND_CODE_LAT : kindFilter === 'std' ? CELL_KIND_CODE_STD : -1
+    const wantMask = kindFilterToMask(kindFilter)
     const qLower = query.toLowerCase()
 
     // Determine candidate block range
@@ -562,8 +579,7 @@ export class CellNamePackStore {
       const pPrefixHi = `${pPrefix}\uffff`
       for (let i = 0; i < totalBlocks; i++) {
         const b = blocks[i]
-        if (wantCode === CELL_KIND_CODE_FF && b.ff_count === 0) continue
-        if (wantCode === CELL_KIND_CODE_LAT && b.lat_count === 0) continue
+        if (!blockCanMatchKindMask(b, wantMask)) continue
         // Block overlaps prefixKey if last >= (pPrefix, "") and first <= (pPrefixHi, "\uffff")
         const bFirstFull = formatCellFullPath(b.first_parent, b.first_leaf, sep)
         const bLastFull = formatCellFullPath(b.last_parent, b.last_leaf, sep)
@@ -579,8 +595,7 @@ export class CellNamePackStore {
       usedFallbackScan = true
       for (let i = 0; i < totalBlocks; i++) {
         const b = blocks[i]
-        if (wantCode === CELL_KIND_CODE_FF && b.ff_count === 0) continue
-        if (wantCode === CELL_KIND_CODE_LAT && b.lat_count === 0) continue
+        if (!blockCanMatchKindMask(b, wantMask)) continue
         candidateIndices.push(i)
       }
     }
@@ -603,7 +618,7 @@ export class CellNamePackStore {
         const start = blk.parentOffsets[pi]
         const end = start + blk.parentCounts[pi]
         for (let ci = start; ci < end; ci++) {
-          if (wantCode >= 0 && blk.kinds[ci] !== wantCode) continue
+          if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
           const leaf = blk.leaves[ci]
           if (!parentMatches) {
             const fullLower = pLower ? `${pLower}${sep}${leaf.toLowerCase()}` : leaf.toLowerCase()
@@ -634,13 +649,13 @@ export class CellNamePackStore {
     maxDistUm: number,
     opts?: {
       preferredPrefixes?: string[]
-      kindFilter?: 'all' | CellNameKind
+      kindFilter?: CellKindFilter
     },
   ): {
     preferredIdx: number[]
     otherIdx: number[]
     prefs: string[]
-    wantCode: number
+    wantMask: number
   } {
     const blocks = this.index.blocks
     const [x0, y0, x1, y1] = this.index.die_bbox_um
@@ -648,8 +663,7 @@ export class CellNamePackStore {
     const qMaxX = quantizeCoord(xUm + maxDistUm, x0, x1)
     const qMinY = quantizeCoord(yUm - maxDistUm, y0, y1)
     const qMaxY = quantizeCoord(yUm + maxDistUm, y0, y1)
-    const kindFilter = opts?.kindFilter ?? 'all'
-    const wantCode = kindFilter === 'ff' ? CELL_KIND_CODE_FF : kindFilter === 'lat' ? CELL_KIND_CODE_LAT : kindFilter === 'std' ? CELL_KIND_CODE_STD : -1
+    const wantMask = kindFilterToMask(opts?.kindFilter)
     const prefs = (opts?.preferredPrefixes || []).map(p => p.replace(/^\/+|\/+$/g, '')).filter(Boolean)
     const sep = this.sep
 
@@ -657,8 +671,7 @@ export class CellNamePackStore {
     const otherIdx: number[] = []
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i]
-      if (wantCode === CELL_KIND_CODE_FF && b.ff_count === 0) continue
-      if (wantCode === CELL_KIND_CODE_LAT && b.lat_count === 0) continue
+      if (!blockCanMatchKindMask(b, wantMask)) continue
       const [bx0, by0, bx1, by1] = b.bbox_q
       if (bx1 < qMinX || bx0 > qMaxX || by1 < qMinY || by0 > qMaxY) continue
       const isPref = prefs.length > 0 && prefs.some(pref => {
@@ -670,7 +683,7 @@ export class CellNamePackStore {
       if (isPref) preferredIdx.push(i)
       else otherIdx.push(i)
     }
-    return { preferredIdx, otherIdx, prefs, wantCode }
+    return { preferredIdx, otherIdx, prefs, wantMask }
   }
 
   private scanBlocksForNearest(
@@ -678,7 +691,7 @@ export class CellNamePackStore {
     xUm: number,
     yUm: number,
     maxDistUm: number,
-    wantCode: number,
+    wantMask: number,
     prefs: string[],
     requirePreferredPrefix: boolean,
   ): { entry: ResolvedCellNameEntry; distUm: number; matchedPrefix: boolean } | null {
@@ -698,7 +711,7 @@ export class CellNamePackStore {
         const start = blk.parentOffsets[pi]
         const end = start + blk.parentCounts[pi]
         for (let ci = start; ci < end; ci++) {
-          if (wantCode >= 0 && blk.kinds[ci] !== wantCode) continue
+          if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
           const cx = x0 + (blk.xq[ci] / 65535) * (x1 - x0)
           const cy = y0 + (blk.yq[ci] / 65535) * (y1 - y0)
           const dx = cx - xUm
@@ -735,7 +748,7 @@ export class CellNamePackStore {
     maxDistUm: number,
     opts?: {
       preferredPrefixes?: string[]
-      kindFilter?: 'all' | CellNameKind
+      kindFilter?: CellKindFilter
       requirePreferredPrefix?: boolean
       maxBlocks?: number
     },
@@ -743,7 +756,7 @@ export class CellNamePackStore {
     if (!this.index.blocks.length) {
       return { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: false }
     }
-    const { preferredIdx, otherIdx, prefs, wantCode } = this.collectSpatialCandidates(xUm, yUm, maxDistUm, opts)
+    const { preferredIdx, otherIdx, prefs, wantMask } = this.collectSpatialCandidates(xUm, yUm, maxDistUm, opts)
     const maxBlocks = Math.max(1, opts?.maxBlocks ?? 6)
     const requirePref = Boolean(opts?.requirePreferredPrefix && prefs.length > 0)
     const primaryIndices = preferredIdx.length > 0
@@ -759,7 +772,7 @@ export class CellNamePackStore {
     }
 
     if (cachedPrimary.length > 0) {
-      const hit = this.scanBlocksForNearest(cachedPrimary, xUm, yUm, maxDistUm, wantCode, prefs, requirePref)
+      const hit = this.scanBlocksForNearest(cachedPrimary, xUm, yUm, maxDistUm, wantMask, prefs, requirePref)
       if (hit) {
         return { ...hit, needsFetch: false }
       }
@@ -777,7 +790,7 @@ export class CellNamePackStore {
         else missingFallback = true
       }
       if (cachedFallback.length > 0) {
-        const hit = this.scanBlocksForNearest(cachedFallback, xUm, yUm, maxDistUm, wantCode, prefs, false)
+        const hit = this.scanBlocksForNearest(cachedFallback, xUm, yUm, maxDistUm, wantMask, prefs, false)
         if (hit) return { ...hit, needsFetch: false }
       }
       return { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: missingFallback }
@@ -796,14 +809,14 @@ export class CellNamePackStore {
     maxDistUm: number,
     opts?: {
       preferredPrefixes?: string[]
-      kindFilter?: 'all' | CellNameKind
+      kindFilter?: CellKindFilter
       requirePreferredPrefix?: boolean
       maxBlocks?: number
     },
     signal?: AbortSignal,
   ): Promise<ResolvedCellNameEntry | null> {
     if (!this.index.blocks.length) return null
-    const { preferredIdx, otherIdx, prefs, wantCode } = this.collectSpatialCandidates(xUm, yUm, maxDistUm, opts)
+    const { preferredIdx, otherIdx, prefs, wantMask } = this.collectSpatialCandidates(xUm, yUm, maxDistUm, opts)
     const maxBlocks = Math.max(1, opts?.maxBlocks ?? 8)
     const requirePref = Boolean(opts?.requirePreferredPrefix && prefs.length > 0)
 
@@ -816,7 +829,7 @@ export class CellNamePackStore {
         xUm,
         yUm,
         maxDistUm,
-        wantCode,
+        wantMask,
         prefs,
         requirePref,
       )
@@ -832,7 +845,7 @@ export class CellNamePackStore {
         xUm,
         yUm,
         maxDistUm,
-        wantCode,
+        wantMask,
         prefs,
         false,
       )
@@ -849,7 +862,7 @@ export class CellNamePackStore {
       xUm,
       yUm,
       maxDistUm,
-      wantCode,
+      wantMask,
       prefs,
       false,
     )

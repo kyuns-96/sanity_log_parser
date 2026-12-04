@@ -33,6 +33,7 @@ import {
   formatBoundCommand,
   parseBoundCommands,
   pickUserBoundColor,
+  setBoundFfOnly,
   userBoundToolLabel,
   type BoundCommandDiagnostic,
   type BoundContainmentSummary,
@@ -56,10 +57,12 @@ export interface CmuBoundWorkbenchProps {
   onShowViolationsChange: (show: boolean) => void
   drawMode: boolean
   onDrawModeChange: (active: boolean) => void
+  drawFfOnly: boolean
+  onDrawFfOnlyChange: (ffOnly: boolean) => void
   preferredTool: BoundSourceTool
   onPreferredToolChange: (tool: BoundSourceTool) => void
   onEnsureBoundsLayerOn?: () => void
-  onHighlightBoundTargets?: (nodePaths: string[], boundName: string, color?: string) => void
+  onHighlightBoundTargets?: (nodePaths: string[], boundName: string, color?: string, ffOnly?: boolean) => void
   canWrite: boolean
 }
 
@@ -82,6 +85,8 @@ export function CmuBoundWorkbench({
   onShowViolationsChange,
   drawMode,
   onDrawModeChange,
+  drawFfOnly,
+  onDrawFfOnlyChange,
   preferredTool,
   onPreferredToolChange,
   onEnsureBoundsLayerOn,
@@ -137,6 +142,7 @@ export function CmuBoundWorkbench({
       dieBbox: scene.die_bbox,
       cmuPath: detectedCmuSample.cmuPath,
       cmuBbox: detectedCmuSample.cmuBbox,
+      ffOnly: drawFfOnly,
     })
     setCommandText(prev => (prev.trim() ? `${prev.trim()}\n${sample}` : sample))
     onPreferredToolChange(tool)
@@ -151,6 +157,7 @@ export function CmuBoundWorkbench({
       preferredTool: toolSelect,
       existingBounds: userBounds,
       dieBbox: scene?.die_bbox,
+      defaultFfOnly: drawFfOnly,
     })
     setDiagnostics(parsed.diagnostics)
     if (!parsed.bounds.length) {
@@ -210,7 +217,6 @@ export function CmuBoundWorkbench({
     }
     const parsed = parseBoundCommands(raw, {
       preferredTool: 'auto',
-      existingBounds: [bound],
       dieBbox: scene?.die_bbox,
     })
     const err = parsed.diagnostics.find(d => d.severity === 'error')
@@ -226,6 +232,7 @@ export function CmuBoundWorkbench({
             id: bound.id,
             color: bound.color,
             visible: bound.visible ?? true,
+            note: bound.note || '',
           }
         : b,
     )
@@ -322,8 +329,18 @@ export function CmuBoundWorkbench({
             <div className="fp-cmu-quick-btns">
               <button
                 type="button"
+                className={`fp-cmu-mini-btn${drawFfOnly ? ' is-ff-active' : ''}`}
+                aria-pressed={drawFfOnly}
+                data-testid="cmu-bound-ff-only-toggle"
+                title="FF only (FF + Latch Sequential 셀만 대상 — 조합논리·Hard Macro 제외)"
+                onClick={() => onDrawFfOnlyChange(!drawFfOnly)}
+              >
+                FF only
+              </button>
+              <button
+                type="button"
                 className="fp-cmu-mini-btn"
-                title={`${effectiveSampleTool === 'fusion_compiler' ? 'Fusion Compiler' : 'Innovus'} 예시 Command 채우기`}
+                title={`${effectiveSampleTool === 'fusion_compiler' ? 'Fusion Compiler' : 'Innovus'}${drawFfOnly ? ' FF only' : ''} 예시 Command 채우기`}
                 onClick={() => handleInsertSample(effectiveSampleTool)}
               >
                 <Sparkles size={11} />
@@ -333,7 +350,7 @@ export function CmuBoundWorkbench({
                 type="button"
                 className={`fp-cmu-mini-btn${drawMode ? ' is-active' : ''}`}
                 aria-pressed={drawMode}
-                title="도면 위에서 마우스 드래그로 Bound 영역 직접 생성 (생성 시 Command 자동 작성)"
+                title={`도면 위에서 마우스 드래그로 ${drawFfOnly ? 'FF only ' : ''}Bound 영역 직접 생성 (생성 시 Command 자동 작성)`}
                 onClick={() => {
                   const next = !drawMode
                   if (next) onEnsureBoundsLayerOn?.()
@@ -352,8 +369,12 @@ export function CmuBoundWorkbench({
             aria-label="Fusion Compiler 또는 Innovus Bound Command 입력"
             placeholder={
               effectiveSampleTool === 'fusion_compiler'
-                ? 'create_bound -name BND_CMU -type hard -boundary {{380 400} {520 500}} [get_cells -hier {CMU/*}]'
-                : 'createInstGroup BND_CMU -fence 380 400 520 500\naddInstToInstGroup BND_CMU {CMU/*}'
+                ? (drawFfOnly
+                    ? 'create_bound -name BND_CMU_FF -type hard -boundary {{380 400} {520 500}} [get_cells -hier {CMU/*} -filter "is_sequential==true && is_integrated_clock_gating_cell==false && is_hard_macro==false"]'
+                    : 'create_bound -name BND_CMU -type hard -boundary {{380 400} {520 500}} [get_cells -hier {CMU/*}]')
+                : (drawFfOnly
+                    ? 'createInstGroup BND_CMU_FF -fence 380 400 520 500\naddInstToInstGroup BND_CMU_FF [get_db insts {CMU/*} -if {.base_cell.is_flop==true}]'
+                    : 'createInstGroup BND_CMU -fence 380 400 520 500\naddInstToInstGroup BND_CMU {CMU/*}')
             }
             value={commandText}
             onChange={e => setCommandText(e.target.value)}
@@ -475,6 +496,30 @@ export function CmuBoundWorkbench({
                     {userBoundToolLabel(bound.source_tool)}
                   </span>
                   <span className="fp-cmu-tag">{USER_BOUND_TYPE_LABELS[bound.bound_type]}</span>
+                  {canWrite ? (
+                    <button
+                      type="button"
+                      className={`fp-cmu-tag fp-cmu-tag-btn${bound.ff_only ? ' is-ff-on' : ''}`}
+                      aria-pressed={Boolean(bound.ff_only)}
+                      data-testid={`bound-ff-toggle-${bound.name}`}
+                      title={
+                        bound.ff_only
+                          ? 'FF only 활성 (FF+Latch Sequential만 대상) — 클릭하여 전체 셀로 전환'
+                          : '전체 셀·매크로 대상 — 클릭하여 FF only(FF+Latch)로 전환'
+                      }
+                      onClick={() => {
+                        onUserBoundsChange(userBounds.map(b => (b.id === bound.id ? setBoundFfOnly(b, !b.ff_only) : b)))
+                      }}
+                    >
+                      FF
+                    </button>
+                  ) : (
+                    bound.ff_only && (
+                      <span className="fp-cmu-tag is-ff-on" title="FF only (FF+Latch Sequential 전용)">
+                        FF
+                      </span>
+                    )
+                  )}
                   <div className="fp-cmu-row-actions">
                     <button
                       type="button"
@@ -543,14 +588,32 @@ export function CmuBoundWorkbench({
                     <span
                       className={`fp-cmu-contain-pill is-${analysis.status}`}
                       title={
-                        analysis.totalCells > 0
-                          ? `매칭 ${analysis.totalCells.toLocaleString()} cells (포함 ~${analysis.estimatedInsideCells.toLocaleString()} / 이탈 ~${analysis.estimatedOutsideCells.toLocaleString()})${analysis.outsideMacros.length ? ` · Macro 이탈 ${analysis.outsideMacros.length}개` : ''}`
-                          : `매칭 Macro ${analysis.matchedMacroNames.length}개 · 이탈 ${analysis.outsideMacros.length}개`
+                        analysis.ffOnly
+                          ? `Sequential(FF+LAT) ${analysis.totalCells.toLocaleString()} cells (포함 ${analysis.isApproximate ? '~' : ''}${analysis.estimatedInsideCells.toLocaleString()} / 이탈 ${analysis.isApproximate ? '~' : ''}${analysis.estimatedOutsideCells.toLocaleString()}) · 조합논리·Hard Macro 제외`
+                          : analysis.totalCells > 0
+                            ? `매칭 ${analysis.totalCells.toLocaleString()} cells (포함 ~${analysis.estimatedInsideCells.toLocaleString()} / 이탈 ~${analysis.estimatedOutsideCells.toLocaleString()})${analysis.outsideMacros.length ? ` · Macro 이탈 ${analysis.outsideMacros.length}개` : ''}`
+                            : `매칭 Macro ${analysis.matchedMacroNames.length}개 · 이탈 ${analysis.outsideMacros.length}개`
                       }
                     >
-                      포함 {analysis.insidePct.toFixed(1)}%
-                      {analysis.estimatedOutsideCells > 0 && ` · 이탈 ~${analysis.estimatedOutsideCells.toLocaleString()}`}
-                      {analysis.outsideMacros.length > 0 && ` · Macro ${analysis.outsideMacros.length} 이탈`}
+                      {analysis.ffOnly ? 'FF/LAT ' : ''}포함 {analysis.insidePct.toFixed(1)}%
+                      {analysis.estimatedOutsideCells > 0 && ` · 이탈 ${analysis.ffOnly && !analysis.isApproximate ? '' : '~'}${analysis.estimatedOutsideCells.toLocaleString()}`}
+                      {!analysis.ffOnly && analysis.outsideMacros.length > 0 && ` · Macro ${analysis.outsideMacros.length} 이탈`}
+                    </span>
+                  ) : analysis?.ffOnly && analysis.ffDataUnavailable ? (
+                    <span
+                      className="fp-cmu-contain-pill is-unmatched"
+                      title="이 버전의 Cell Pack(v1)에는 FF/Latch 분류 정보가 없어 FF only 포함률을 계산할 수 없습니다."
+                    >
+                      FF 정보 없음
+                    </span>
+                  ) : analysis?.ffOnly && analysis.needsChunks.length > 0 ? (
+                    <span className="fp-cmu-contain-pill is-unmatched">FF 계산 중…</span>
+                  ) : analysis?.ffOnly && analysis.matchedNodePaths.length > 0 && analysis.totalCells === 0 ? (
+                    <span
+                      className="fp-cmu-contain-pill is-unmatched"
+                      title="매칭된 모듈 내에 FF/Latch 셀이 없습니다."
+                    >
+                      FF/LAT 0개
                     </span>
                   ) : (
                     <span className="fp-cmu-contain-pill is-unmatched">
@@ -571,10 +634,14 @@ export function CmuBoundWorkbench({
                       <button
                         type="button"
                         className="fp-cmu-mini-btn"
-                        title={`매칭된 대상(${analysis.matchedNodePaths.join(', ')})을 도면에 색칠`}
-                        onClick={() => onHighlightBoundTargets(analysis.matchedNodePaths, bound.name, color)}
+                        title={
+                          bound.ff_only
+                            ? `매칭된 대상(${analysis.matchedNodePaths.join(', ')})의 FF+Latch(Sequential) 셀만 도면에 색칠`
+                            : `매칭된 대상(${analysis.matchedNodePaths.join(', ')})을 도면에 색칠`
+                        }
+                        onClick={() => onHighlightBoundTargets(analysis.matchedNodePaths, bound.name, color, Boolean(bound.ff_only))}
                       >
-                        <Paintbrush size={10} />대상 색칠
+                        <Paintbrush size={10} />{bound.ff_only ? 'FF+LAT 색칠' : '대상 색칠'}
                       </button>
                     )}
                   </div>

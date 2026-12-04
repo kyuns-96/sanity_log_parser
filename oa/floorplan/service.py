@@ -131,6 +131,7 @@ class UserFloorplanBoundInput(BaseModel):
     points: list[tuple[float, float]] = Field(min_length=3, max_length=256)
     extra_polygons: list[list[tuple[float, float]]] = Field(default_factory=list, max_length=32)
     member_patterns: list[str] = Field(default_factory=list, max_length=64)
+    ff_only: bool = False
     command: str = Field(default="", max_length=4000)
     color: str = Field(default="", max_length=32)
     visible: bool = True
@@ -1985,6 +1986,7 @@ def _build_confluence_package(
             "name": bname,
             "source_tool": str(ub.get("source_tool") or "fusion_compiler"),
             "bound_type": str(ub.get("bound_type") or "fence"),
+            "ff_only": bool(ub.get("ff_only")),
             "bbox": bbox,
             "member_patterns": [str(mp) for mp in (ub.get("member_patterns") or []) if str(mp).strip()],
             "command": str(ub.get("command") or "").strip(),

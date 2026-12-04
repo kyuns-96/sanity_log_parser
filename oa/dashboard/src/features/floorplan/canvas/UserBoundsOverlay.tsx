@@ -33,6 +33,7 @@ export interface UserBoundsOverlayProps {
   canWrite: boolean
   tool: CanvasTool
   boundDrawMode?: boolean
+  boundDrawFfOnly?: boolean
   vbX: number
   vbY: number
   vbW: number
@@ -62,6 +63,7 @@ export function UserBoundsOverlay({
   canWrite,
   tool,
   boundDrawMode,
+  boundDrawFfOnly,
   vbX,
   vbY,
   vbW,
@@ -133,7 +135,8 @@ export function UserBoundsOverlay({
                     : isTransforming
                       ? ` · ${formatUm(bx1 - bx0)}×${formatUm(by1 - by0)}µm`
                       : ''
-                const badgeText = `${ub.name} [${userBoundToolLabel(ub.source_tool)}·${USER_BOUND_TYPE_LABELS[ub.bound_type]}]${pctPart}`
+                const ffTag = ub.ff_only ? '·FF' : ''
+                const badgeText = `${ub.name} [${userBoundToolLabel(ub.source_tool)}·${USER_BOUND_TYPE_LABELS[ub.bound_type]}${ffTag}]${pctPart}`
                 const badgeW = Math.max(76, badgeText.length * 6.5 + 14)
                 const hasFail = !isTransforming && analysis?.status === 'fail'
                 const showHandles = isSelected && allowEdit && rect !== null && !(effBound.extra_polygons?.length)
@@ -320,7 +323,7 @@ export function UserBoundsOverlay({
                 const [dx0, dy0, dx1, dy1] = boundDrawDraft
                 const dwBox = dx1 - dx0
                 const dhBox = dy1 - dy0
-                const dimLbl = `(${formatUm(dx0)}, ${formatUm(dy0)}) ~ (${formatUm(dx1)}, ${formatUm(dy1)}) · ${formatUm(dwBox)}×${formatUm(dhBox)} µm`
+                const dimLbl = `${boundDrawFfOnly ? '[FF only] ' : ''}(${formatUm(dx0)}, ${formatUm(dy0)}) ~ (${formatUm(dx1)}, ${formatUm(dy1)}) · ${formatUm(dwBox)}×${formatUm(dhBox)} µm`
                 const lblW = Math.max(120, dimLbl.length * 6.4 + 14)
                 return (
                   <g pointerEvents="none" className="fp-ubound-interactive-only">

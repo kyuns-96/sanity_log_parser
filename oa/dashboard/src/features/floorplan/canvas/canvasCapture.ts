@@ -320,7 +320,8 @@ export async function captureFloorplanCanvasSnapshot(
             const pctPart = analysis && analysis.insidePct !== null
               ? ` · ${analysis.insidePct.toFixed(1)}%${analysis.outsideMacros.length > 0 ? ` (M-${analysis.outsideMacros.length})` : ''}`
               : ''
-            const label = `${ub.name} [${userBoundToolLabel(ub.source_tool)}·${USER_BOUND_TYPE_LABELS[ub.bound_type]}]${pctPart}`
+            const ffTag = ub.ff_only ? '·FF' : ''
+            const label = `${ub.name} [${userBoundToolLabel(ub.source_tool)}·${USER_BOUND_TYPE_LABELS[ub.bound_type]}${ffTag}]${pctPart}`
             ctx.save()
             ctx.font = '700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace'
             const tw = ctx.measureText(label).width
