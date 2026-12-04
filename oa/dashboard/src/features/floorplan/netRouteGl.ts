@@ -63,6 +63,8 @@ uniform vec3 u_metalColors[24];
 uniform vec3 u_diffColors[5]; // 0=context, 1=added, 2=removed, 3=mod_new, 4=mod_old
 
 out vec4 v_rgba;
+out vec2 v_localPx;
+out vec2 v_sizePx;
 
 void main() {
   int packed = int(a_meta.y + 0.5);
@@ -74,11 +76,15 @@ void main() {
   if ((u_layerMask & (1 << slot)) == 0) {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     v_rgba = vec4(0.0);
+    v_localPx = vec2(0.0);
+    v_sizePx = vec2(0.0);
     return;
   }
   if (u_colorMode == 1 && tag == 0 && u_showDiffContext == 0) {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     v_rgba = vec4(0.0);
+    v_localPx = vec2(0.0);
+    v_sizePx = vec2(0.0);
     return;
   }
 
@@ -132,6 +138,8 @@ void main() {
   if (maxX < -cullPad || minX > u_viewportPx.x + cullPad || maxY < -cullPad || minY > u_viewportPx.y + cullPad) {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     v_rgba = vec4(0.0);
+    v_localPx = vec2(0.0);
+    v_sizePx = vec2(0.0);
     return;
   }
 
@@ -147,16 +155,39 @@ void main() {
   vec2 ndc = vec2((pos.x / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (pos.y / u_viewportPx.y) * 2.0);
   gl_Position = vec4(ndc, 0.0, 1.0);
   v_rgba = vec4(rgb, alpha);
+  float totalLenPx = len + 2.0 * endExt;
+  float totalWidthPx = 2.0 * halfW;
+  v_localPx = vec2(along * totalLenPx, (side * 0.5 + 0.5) * totalWidthPx);
+  v_sizePx = vec2(totalLenPx, totalWidthPx);
 }
 `
 
 const ROUTE_WIRE_FS = `#version 300 es
 precision highp float;
+uniform float u_dpr;
 in vec4 v_rgba;
+in vec2 v_localPx;
+in vec2 v_sizePx;
 out vec4 o_color;
 void main() {
   if (v_rgba.a <= 0.004) discard;
-  o_color = v_rgba;
+  float wPx = v_sizePx.y;
+  // Thin zoomed-out lines: keep crisp readable stroke without solid clutter
+  if (wPx <= 3.2 * u_dpr) {
+    o_color = vec4(v_rgba.rgb, v_rgba.a * 0.78);
+    return;
+  }
+  // Wide physical metal tracks: translucent interior + razor-sharp CAD outline
+  float distSide = min(v_localPx.y, v_sizePx.y - v_localPx.y);
+  float distEnd = min(v_localPx.x, v_sizePx.x - v_localPx.x);
+  float edgeDist = min(distSide, distEnd);
+  float borderPx = clamp(wPx * 0.12, 1.15 * u_dpr, 1.9 * u_dpr);
+  float aa = 0.65 * u_dpr;
+  float borderMask = 1.0 - smoothstep(borderPx - aa, borderPx + aa, edgeDist);
+  float wideT = clamp((wPx - 3.2 * u_dpr) / (5.5 * u_dpr), 0.0, 1.0);
+  float fillAlpha = v_rgba.a * mix(0.60, 0.16, wideT);
+  float edgeAlpha = min(1.0, v_rgba.a * 1.05);
+  o_color = vec4(v_rgba.rgb, mix(fillAlpha, edgeAlpha, borderMask));
 }
 `
 
@@ -626,15 +657,38 @@ export class NetRouteOverlayRenderer {
       const lw = Math.max((params.minWirePx ?? 1.25) * dpr, arr[base + 4] * sx)
       const pad = Math.max(4, lw * 0.6)
       if (Math.max(x0, x1) < -pad || Math.min(x0, x1) > fbW + pad || Math.max(y0, y1) < -pad || Math.min(y0, y1) > fbH + pad) continue
-      ctx.globalAlpha = colorMode === 'diff' && tag === NET_ROUTE_TAG_NORMAL ? opacity * 0.35 : opacity
-      ctx.strokeStyle = colorMode === 'diff'
+      const baseAlpha = colorMode === 'diff' && tag === NET_ROUTE_TAG_NORMAL ? opacity * 0.35 : opacity
+      const wireHex = colorMode === 'diff'
         ? diffHex[Math.min(4, tag)]
         : metalColorHex(layers[li] || `M${li + 1}`, li, Boolean(params.darkMode))
-      ctx.lineWidth = lw
-      ctx.beginPath()
-      ctx.moveTo(x0, y0)
-      ctx.lineTo(x1, y1)
-      ctx.stroke()
+      if (lw <= 3.2 * dpr) {
+        ctx.globalAlpha = baseAlpha * 0.78
+        ctx.strokeStyle = wireHex
+        ctx.lineWidth = lw
+        ctx.beginPath()
+        ctx.moveTo(x0, y0)
+        ctx.lineTo(x1, y1)
+        ctx.stroke()
+      } else {
+        const dx = x1 - x0
+        const dy = y1 - y0
+        const segLen = Math.hypot(dx, dy)
+        const halfW = lw * 0.5
+        const totalLen = segLen + lw
+        const borderPx = Math.max(1.15 * dpr, Math.min(1.9 * dpr, lw * 0.12))
+        const wideT = Math.max(0, Math.min(1, (lw - 3.2 * dpr) / (5.5 * dpr)))
+        ctx.save()
+        ctx.translate(x0, y0)
+        if (segLen > 1e-4) ctx.rotate(Math.atan2(dy, dx))
+        ctx.globalAlpha = baseAlpha * (0.60 + (0.16 - 0.60) * wideT)
+        ctx.fillStyle = wireHex
+        ctx.fillRect(-halfW, -halfW, totalLen, lw)
+        ctx.globalAlpha = Math.min(1, baseAlpha * 1.05)
+        ctx.strokeStyle = wireHex
+        ctx.lineWidth = borderPx
+        ctx.strokeRect(-halfW, -halfW, totalLen, lw)
+        ctx.restore()
+      }
     }
     // Draw vias in Canvas2D fallback as well (matching WebGL2 physical width & X-cut symbol)
     if (params.showVias && data.viaCount > 0 && (sx >= 0.5 || data.viaCount <= 25_000)) {

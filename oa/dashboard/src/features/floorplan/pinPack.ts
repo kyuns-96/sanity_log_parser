@@ -175,6 +175,10 @@ export interface MatchedNetPin {
   }
   macroInstName?: string
   orient: Orient
+  templateId: number
+  pinIndex: number
+  originX: number
+  originY: number
   pinName: string
   direction: PinDirection
   use: PinUse
@@ -1131,6 +1135,10 @@ export class PinPackStore {
           instKey: m.inst_name,
           macroInstName: m.inst_name,
           orient: m.orient,
+          templateId: tid,
+          pinIndex: pi,
+          originX: m.llx,
+          originY: m.lly,
           pinName: pin.name,
           direction: pin.direction,
           use: pin.use,
@@ -1177,8 +1185,8 @@ export class PinPackStore {
           if (!sz) continue
           const cx0 = origX + cellBlk.xs[i] * qUm
           const cy0 = origY + cellBlk.ys[i] * qUm
-          const cw = sz[0] * invDbu
-          const ch = sz[1] * invDbu
+          const orient = CODE_TO_ORIENT[pinBlk.orients[i] & 7] ?? 'N'
+          const [cw, ch] = orientedSize(sz[0] * invDbu, sz[1] * invDbu, orient)
           if (cx0 + cw < bx0 - tolUm || cx0 > bx1 + tolUm || cy0 + ch < by0 - tolUm || cy0 > by1 + tolUm) continue
 
           // Quick cell-level grid bucket reject before inspecting individual pins
@@ -1198,7 +1206,6 @@ export class PinPackStore {
           if (!hasNearbyQ) continue
 
           const tmpl = this.templates[tid]
-          const orient = CODE_TO_ORIENT[pinBlk.orients[i] & 7] ?? 'N'
           for (let pi = 0; pi < tmpl.pins.length; pi++) {
             const pin = tmpl.pins[pi]
             const hit = testPinShapes(tmpl, cx0, cy0, orient, pin)
@@ -1221,6 +1228,10 @@ export class PinPackStore {
                 height: Number(ch.toFixed(4)),
               },
               orient,
+              templateId: tid,
+              pinIndex: pi,
+              originX: cx0,
+              originY: cy0,
               pinName: pin.name,
               direction: pin.direction,
               use: pin.use,
