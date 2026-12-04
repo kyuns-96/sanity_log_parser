@@ -179,6 +179,7 @@ from .cas_chunk_store import (
 )
 from .net_route_extractor import (
     extract_def_net_routes_and_routing_pack,
+    format_via_resolution_log,
 )
 from .net_route_pack import (
     BuiltNetRouteChunk,
@@ -186,6 +187,7 @@ from .net_route_pack import (
     DEFAULT_CDC_AVG_RAW_BYTES,
     DEFAULT_CDC_MAX_RAW_BYTES,
     DEFAULT_CDC_MIN_RAW_BYTES,
+    DefaultViaMapKey,
     DecodedNetRoute,
     DecodedNetSegment,
     DecodedNetVia,
@@ -272,6 +274,14 @@ from .top_bus_extractor import (
     extract_top_bus_links_from_def,
     normalize_bus_group,
 )
+from .via_resolver import (
+    ViaLayerEntry,
+    ViaLayerResolution,
+    ViaLayerResolver,
+    ViaLayerTuple,
+    ViaResolutionResult,
+    normalize_via_resolution,
+)
 
 __all__ = [
     "ALLOWED_CAS_PACK_FAMILIES", "ARTIFACT_TYPE_INDEX", "ARTIFACT_TYPE_PART", "BIST_PALETTE", "BistGroupSummary",
@@ -293,7 +303,7 @@ __all__ = [
     "CtsPackIndex", "CtsPackPartRef", "CtsPackTotals", "CtsRoutingMode", "CtsToolKind",
     "DEFAULT_CDC_AVG_RAW_BYTES", "DEFAULT_CDC_MAX_RAW_BYTES", "DEFAULT_CDC_MIN_RAW_BYTES",
     "DEFAULT_ROUTING_GRID_SIZE", "DEF_TO_ICC2_ORIENT", "DatapathFlow", "DecodedNetRoute", "DecodedNetSegment", "DecodedNetVia",
-    "DefaultCellClassifier", "DefaultMacroClassifier", "DriveClass",
+    "DefaultCellClassifier", "DefaultMacroClassifier", "DefaultViaMapKey", "DriveClass",
     "FloorplanCellClassifier", "FloorplanCtsExtractor", "FloorplanMacroClassifier",
     "FloorplanScene", "MAX_CELL_NAME_PACK_ARTIFACT_BYTES", "MAX_CELL_PACK_ARTIFACT_BYTES", "MAX_CTS_PACK_ARTIFACT_BYTES", "MAX_HIER_DEPTH",
     "MAX_NET_ROUTE_ARTIFACT_BYTES", "MAX_NET_ROUTE_BATCH_BYTES",
@@ -310,7 +320,9 @@ __all__ = [
     "RawRoutingLayerGrid", "ROUTING_ARTIFACT_TYPE_INDEX", "ROUTING_ARTIFACT_TYPE_PART", "ROUTING_PACK_FORMAT",
     "ROUTING_PACK_FORMAT_VERSION", "ROUTING_PACK_HEADER_SIZE", "ROUTING_PACK_MAGIC",
     "RegionBox", "ReviewPin", "RoutingLayerSummary", "RoutingPackIndex", "RoutingPackPartRef", "RoutingPackTotals",
-    "TOP_IO_INST", "TopBusLink", "TopBusProtocol", "VALID_ORIENTS", "VtClass",
+    "TOP_IO_INST", "TopBusLink", "TopBusProtocol", "VALID_ORIENTS",
+    "ViaLayerEntry", "ViaLayerResolution", "ViaLayerResolver", "ViaLayerTuple", "ViaResolutionResult",
+    "VtClass",
     "apply_bist_map_to_scene", "apply_overrides", "build_cell_name_pack_from_parent_stream", "build_cell_pack_artifacts",
     "build_confluence_storage_xhtml", "build_cts_pack_artifacts", "build_cts_pack_from_raw", "build_net_route_pack_artifacts", "build_routing_pack_artifacts",
     "build_standalone_review_html", "canonicalize_net_route", "cas_view_name",
@@ -326,8 +338,8 @@ __all__ = [
     "export_innovus_tcl", "extract_and_build_cts_pack", "extract_and_build_routing_pack", "extract_cts_from_def",
     "extract_def_net_routes_and_routing_pack",
     "extract_routing_density_from_def", "extract_routing_density_from_dump", "extract_top_bus_links_from_def",
-    "find_existing_cas_chunks", "infer_cell_kind_from_master", "infer_drive_class_from_master", "infer_vt_class_from_master",
-    "is_macro_modified", "is_rect_polygon", "largest_interior_rect", "normalize_bus_group",
+    "find_existing_cas_chunks", "format_via_resolution_log", "infer_cell_kind_from_master", "infer_drive_class_from_master", "infer_vt_class_from_master",
+    "is_macro_modified", "is_rect_polygon", "largest_interior_rect", "normalize_bus_group", "normalize_via_resolution",
     "offset_polygon_halo", "oriented_size", "pack_cas_chunk_batch", "pack_cell_name_frame", "pack_cts_frame", "pack_frame",
     "pack_net_route_frame", "pack_net_route_render_binary", "pack_routing_frame",
     "parse_confluence_parent_config", "parse_cts_bounds_file", "parse_cts_dump_file", "parse_def_to_scene", "parse_def_with_cell_pack",

@@ -249,7 +249,7 @@ class NetRoutePackIndex(BaseModel):
     ndr_rules: list[NetRouteNdrRule] = Field(default_factory=list, max_length=255)
     taper_widths_um: list[float] = Field(default_factory=list, max_length=4096)
     via_masters: list[str] = Field(default_factory=list, max_length=65_535)
-    # key = "<from_layer_idx>-<to_layer_idx>" (from < to), value = index into via_masters
+    # key = "<from_layer_idx>-<to_layer_idx>" or "<from_layer_idx>-<to_layer_idx>:<orientation>" (from < to), value = index into via_masters
     default_via_by_layer_pair: dict[str, int] = Field(default_factory=dict)
     chunks: list[NetRouteChunkRef] = Field(default_factory=list, max_length=100_000)
     totals: NetRoutePackTotals
@@ -328,6 +328,7 @@ class BuiltNetRoutePack:
     index_bytes: bytes
     index_sha256: str
     chunks: list[BuiltNetRouteChunk]
+    via_resolution_stats: dict[str, int] | None = None
 
     @property
     def total_bytes(self) -> int:
@@ -599,6 +600,64 @@ def canonicalize_net_route(
     )
 
 
+DefaultViaMapKey = tuple[int, int] | tuple[tuple[int, int], str]
+
+
+def _format_default_via_key(key: DefaultViaMapKey) -> str:
+    if isinstance(key[0], tuple):
+        (fl, tl), orient = key
+        return f"{fl}-{tl}:{orient}"
+    fl, tl = key
+    return f"{fl}-{tl}"
+
+
+def _parse_default_via_key(pair_key: str) -> DefaultViaMapKey | None:
+    base, sep, orient = pair_key.partition(":")
+    fl_s, dash, tl_s = base.partition("-")
+    if not dash or not fl_s.isdigit() or not tl_s.isdigit():
+        return None
+    fl_i, tl_i = int(fl_s), int(tl_s)
+    if sep and orient:
+        return ((fl_i, tl_i), orient)
+    return (fl_i, tl_i)
+
+
+def _default_via_key_sort_key(key: DefaultViaMapKey) -> tuple[int, int, str]:
+    if isinstance(key[0], tuple):
+        (fl, tl), orient = key
+        return (fl, tl, orient)
+    fl, tl = key
+    return (fl, tl, "")
+
+
+def _pt_on_h_layer(
+    layer: int,
+    x: int,
+    y: int,
+    h_by_ly: dict[tuple[int, int], list[tuple[int, int]]],
+) -> bool:
+    segs = h_by_ly.get((layer, y))
+    if segs:
+        for s0, s1 in segs:
+            if s0 <= x <= s1:
+                return True
+    return False
+
+
+def _pt_on_v_layer(
+    layer: int,
+    x: int,
+    y: int,
+    v_by_lx: dict[tuple[int, int], list[tuple[int, int]]],
+) -> bool:
+    segs = v_by_lx.get((layer, x))
+    if segs:
+        for s0, s1 in segs:
+            if s0 <= y <= s1:
+                return True
+    return False
+
+
 def _pt_on_hv_layer(
     layer: int,
     x: int,
@@ -606,17 +665,46 @@ def _pt_on_hv_layer(
     h_by_ly: dict[tuple[int, int], list[tuple[int, int]]],
     v_by_lx: dict[tuple[int, int], list[tuple[int, int]]],
 ) -> bool:
-    segs = h_by_ly.get((layer, y))
-    if segs:
-        for s0, s1 in segs:
-            if s0 <= x <= s1:
-                return True
-    segs = v_by_lx.get((layer, x))
-    if segs:
-        for s0, s1 in segs:
-            if s0 <= y <= s1:
-                return True
-    return False
+    return _pt_on_h_layer(layer, x, y, h_by_ly) or _pt_on_v_layer(layer, x, y, v_by_lx)
+
+
+def _infer_junction_orientation(
+    fl: int,
+    tl: int,
+    vx: int,
+    vy: int,
+    h_by_ly: dict[tuple[int, int], list[tuple[int, int]]],
+    v_by_lx: dict[tuple[int, int], list[tuple[int, int]]],
+) -> str | None:
+    """Infer deterministic junction orientation (`HV`, `VH`, `H`, `V`, or `None`) from touching H/V segments."""
+    fl_h = _pt_on_h_layer(fl, vx, vy, h_by_ly)
+    fl_v = _pt_on_v_layer(fl, vx, vy, v_by_lx)
+    tl_h = _pt_on_h_layer(tl, vx, vy, h_by_ly)
+    tl_v = _pt_on_v_layer(tl, vx, vy, v_by_lx)
+    if fl_h and not fl_v:
+        if tl_v and not tl_h:
+            return "HV"
+        if tl_h and not tl_v:
+            return "H"
+    elif fl_v and not fl_h:
+        if tl_h and not tl_v:
+            return "VH"
+        if tl_v and not tl_h:
+            return "V"
+    return None
+
+
+def _lookup_default_via(
+    default_via_map: dict[DefaultViaMapKey, int],
+    fl: int,
+    tl: int,
+    orientation: str | None,
+) -> int | None:
+    if orientation is not None:
+        vm = default_via_map.get(((fl, tl), orientation))
+        if vm is not None:
+            return vm
+    return default_via_map.get((fl, tl))
 
 
 def _find_implicit_via_points(
@@ -642,14 +730,15 @@ def _find_implicit_via_points(
 
 def _filter_via_exceptions(
     net: RawNetRoute,
-    default_via_map: dict[tuple[int, int], int],
+    default_via_map: dict[DefaultViaMapKey, int],
 ) -> tuple[list[tuple[int, int, int, int, int]], int]:
     """Separate explicit via exceptions from implicit adjacent-layer corner and T-junction vias.
 
     Returns `(via_exceptions, total_via_count)`.
     A via `(fl, tl, x, y, vm_idx)` is omitted (0 bytes) ONLY when:
     1. `tl == fl + 1` (adjacent metal pair),
-    2. `default_via_map.get((fl, tl)) == vm_idx` (matches the canonical/default via master for the pair), AND
+    2. `default_via_map` matches `vm_idx` for `((fl, tl), orientation)` (when orientation-keyed entries exist)
+       or `(fl, tl)` (fallback / unoriented default), AND
     3. `(x, y)` is a segment endpoint on `fl` (or `tl`) that touches a segment or endpoint on `tl` (or `fl`)
        (covers both endpoint-endpoint corner vias and collinear-merged T-junction vias; never triggers on
        interior X-crossings).
@@ -678,18 +767,32 @@ def _filter_via_exceptions(
         pts.add((x0_q, y0_q))
         pts.add((x1_q, y1_q))
 
+    has_oriented_defaults = False
+    candidate_vms_by_pair: dict[tuple[int, int], set[int]] = {}
+    for k, vm in default_via_map.items():
+        if isinstance(k[0], tuple):
+            has_oriented_defaults = True
+            pair = k[0]
+        else:
+            pair = k
+        candidate_vms_by_pair.setdefault(pair, set()).add(vm)
+
     exceptions: list[tuple[int, int, int, int, int]] = []
     for fl, tl, vx, vy, vm_idx in net.vias:
-        if tl == fl + 1 and default_via_map.get((fl, tl)) == vm_idx:
-            pts_a = endpoints_by_layer.get(fl)
-            pts_b = endpoints_by_layer.get(tl)
-            if pts_a and pts_b:
-                pt = (vx, vy)
-                if (
-                    (pt in pts_a and (pt in pts_b or _pt_on_hv_layer(tl, vx, vy, h_by_ly, v_by_lx)))
-                    or (pt in pts_b and _pt_on_hv_layer(fl, vx, vy, h_by_ly, v_by_lx))
-                ):
-                    continue
+        if tl == fl + 1:
+            cand_vms = candidate_vms_by_pair.get((fl, tl))
+            if cand_vms and vm_idx in cand_vms:
+                pts_a = endpoints_by_layer.get(fl)
+                pts_b = endpoints_by_layer.get(tl)
+                if pts_a and pts_b:
+                    pt = (vx, vy)
+                    if (
+                        (pt in pts_a and (pt in pts_b or _pt_on_hv_layer(tl, vx, vy, h_by_ly, v_by_lx)))
+                        or (pt in pts_b and _pt_on_hv_layer(fl, vx, vy, h_by_ly, v_by_lx))
+                    ):
+                        orient = _infer_junction_orientation(fl, tl, vx, vy, h_by_ly, v_by_lx) if has_oriented_defaults else None
+                        if _lookup_default_via(default_via_map, fl, tl, orient) == vm_idx:
+                            continue
         exceptions.append((fl, tl, vx, vy, vm_idx))
     return exceptions, len(net.vias)
 
@@ -725,7 +828,7 @@ def _decode_str_table(buf: memoryview, pos: int) -> tuple[list[str], int]:
 
 def encode_net_route_chunk_raw(
     nets: Sequence[RawNetRoute],
-    default_via_map: dict[tuple[int, int], int],
+    default_via_map: dict[DefaultViaMapKey, int],
     *,
     metal_layers: Sequence[str],
     ndr_name_by_id: dict[int, str],
@@ -1300,11 +1403,22 @@ def decode_net_route_chunk(
     # Prepare lookup metadata
     scale = (index.coord_gcd_dbu * chunk_coord_gcd) / index.dbu_per_micron
     ndr_by_name = {r.name: r for r in index.ndr_rules}
-    default_via_pairs: dict[tuple[int, int], int] = {}
+    default_via_map: dict[DefaultViaMapKey, int] = {}
+    default_adj_pairs_set: set[tuple[int, int]] = set()
+    has_oriented_defaults = False
     for pair_key, vm_idx in index.default_via_by_layer_pair.items():
-        parts = pair_key.split("-")
-        if len(parts) == 2:
-            default_via_pairs[(int(parts[0]), int(parts[1]))] = vm_idx
+        parsed_key = _parse_default_via_key(pair_key)
+        if parsed_key is None:
+            continue
+        default_via_map[parsed_key] = vm_idx
+        if isinstance(parsed_key[0], tuple):
+            has_oriented_defaults = True
+            fl_i, tl_i = parsed_key[0]
+        else:
+            fl_i, tl_i = parsed_key
+        if tl_i == fl_i + 1:
+            default_adj_pairs_set.add((fl_i, tl_i))
+    default_adj_pairs = sorted(default_adj_pairs_set)
     metal_layers = index.metal_layers
     via_masters = index.via_masters
 
@@ -1345,9 +1459,9 @@ def decode_net_route_chunk(
         lndr_id = ndr_by_net.get(ni, 0)
         ndr_name = local_ndr_names[lndr_id - 1] if 1 <= lndr_id <= len(local_ndr_names) else None
         segs: list[DecodedNetSegment] = []
-        endpoints_by_glayer: dict[int, set[tuple[int, int]]] | None = {} if (include_vias and default_via_pairs) else None
-        h_by_ly: dict[tuple[int, int], list[tuple[int, int]]] | None = {} if (include_vias and default_via_pairs) else None
-        v_by_lx: dict[tuple[int, int], list[tuple[int, int]]] | None = {} if (include_vias and default_via_pairs) else None
+        endpoints_by_glayer: dict[int, set[tuple[int, int]]] | None = {} if (include_vias and default_adj_pairs) else None
+        h_by_ly: dict[tuple[int, int], list[tuple[int, int]]] | None = {} if (include_vias and default_adj_pairs) else None
+        v_by_lx: dict[tuple[int, int], list[tuple[int, int]]] | None = {} if (include_vias and default_adj_pairs) else None
 
         for j in range(h_off, h_off + hc):
             cur_hy += h_yd[j]
@@ -1464,25 +1578,31 @@ def decode_net_route_chunk(
                 decoded_vias.append(DecodedNetVia(vm_name, fl_name, tl_name, fl, tl, x_u, y_u, implicit=False))
 
             # Reconstruct implicit default adjacent-layer corner and T-junction vias
-            if endpoints_by_glayer and h_by_ly is not None and v_by_lx is not None and default_via_pairs:
-                for (fl, tl), def_vm_idx in default_via_pairs.items():
-                    if tl != fl + 1:
-                        continue
+            if endpoints_by_glayer and h_by_ly is not None and v_by_lx is not None and default_adj_pairs:
+                for fl, tl in default_adj_pairs:
                     if layer_indices is not None and fl not in layer_indices and tl not in layer_indices:
                         continue
                     common = _find_implicit_via_points(fl, tl, endpoints_by_glayer, h_by_ly, v_by_lx)
                     if not common:
                         continue
-                    vm_name = via_masters[def_vm_idx] if def_vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
                     fl_name = metal_layers[fl] if fl < len(metal_layers) else f"M{fl + 1}"
                     tl_name = metal_layers[tl] if tl < len(metal_layers) else f"M{tl + 1}"
+                    bare_vm_idx = default_via_map.get((fl, tl))
                     for vx, vy in sorted(common):
                         if (fl, tl, vx, vy) in explicit_coords:
+                            continue
+                        if has_oriented_defaults:
+                            orient = _infer_junction_orientation(fl, tl, vx, vy, h_by_ly, v_by_lx)
+                            def_vm_idx = _lookup_default_via(default_via_map, fl, tl, orient)
+                        else:
+                            def_vm_idx = bare_vm_idx
+                        if def_vm_idx is None:
                             continue
                         x_u = round(vx * scale, 4)
                         y_u = round(vy * scale, 4)
                         if bbox_um is not None and (x_u < bx0 or x_u > bx1 or y_u < by0 or y_u > by1):
                             continue
+                        vm_name = via_masters[def_vm_idx] if def_vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
                         decoded_vias.append(DecodedNetVia(vm_name, fl_name, tl_name, fl, tl, x_u, y_u, implicit=True))
 
         if bbox_um is not None and not segs and not decoded_vias:
@@ -1672,14 +1792,25 @@ def decode_net_route_chunk_into_arrays(
     # Precompute per-(local_ndr_id, local_layer_idx) width lookup table
     ndr_width_cache: dict[tuple[int, int], float] = {}
 
-    default_via_pairs: list[tuple[int, int]] = []
+    default_via_pairs_set: set[tuple[int, int]] = set()
+    bare_default_pairs: set[tuple[int, int]] = set()
+    oriented_default_keys: set[tuple[tuple[int, int], str]] = set()
     if include_vias:
         for pair_key in index.default_via_by_layer_pair:
-            fl_s, _, tl_s = pair_key.partition("-")
-            if fl_s.isdigit() and tl_s.isdigit():
-                fl_i, tl_i = int(fl_s), int(tl_s)
+            parsed_key = _parse_default_via_key(pair_key)
+            if parsed_key is None:
+                continue
+            if isinstance(parsed_key[0], tuple):
+                fl_i, tl_i = parsed_key[0]
                 if tl_i == fl_i + 1:
-                    default_via_pairs.append((fl_i, tl_i))
+                    default_via_pairs_set.add((fl_i, tl_i))
+                    oriented_default_keys.add(parsed_key)
+            else:
+                fl_i, tl_i = parsed_key
+                if tl_i == fl_i + 1:
+                    default_via_pairs_set.add((fl_i, tl_i))
+                    bare_default_pairs.add((fl_i, tl_i))
+    default_via_pairs: list[tuple[int, int]] = sorted(default_via_pairs_set)
 
     bx0 = by0 = bx1 = by1 = 0.0
     q_bx0 = q_by0 = q_bx1 = q_by1 = 0
@@ -1905,10 +2036,15 @@ def decode_net_route_chunk_into_arrays(
                         continue
                     if has_layer_filter and fl not in layer_indices and tl not in layer_indices:  # type: ignore[operator]
                         continue
+                    has_bare = (fl, tl) in bare_default_pairs
                     common = _find_implicit_via_points(fl, tl, endpoints_by_glayer, h_by_ly, v_by_lx)
                     for vx, vy in common:
                         if explicit_coords is not None and (fl, tl, vx, vy) in explicit_coords:
                             continue
+                        if not has_bare:
+                            orient = _infer_junction_orientation(fl, tl, vx, vy, h_by_ly, v_by_lx)
+                            if orient is None or ((fl, tl), orient) not in oriented_default_keys:
+                                continue
                         if has_bbox and (vx < q_bx0 or vx > q_bx1 or vy < q_by0 or vy > q_by1):
                             continue
                         via_extend((vx * scale, vy * scale, float(fl & 0xFF), float((tl & 0xFF) | tag_shift)))
@@ -2142,7 +2278,7 @@ def build_net_route_pack_artifacts(
     ndr_rules: Sequence[NetRouteNdrRule],
     taper_widths_um: Sequence[float],
     via_masters: Sequence[str],
-    default_via_by_layer_pair: dict[tuple[int, int], int],
+    default_via_by_layer_pair: dict[DefaultViaMapKey, int],
     nets: Iterable[RawNetRoute],
     source_tool: Literal["def", "icc2", "fc", "innovus", "mixed"] = "def",
     design_stage: str | None = None,
@@ -2153,6 +2289,7 @@ def build_net_route_pack_artifacts(
     cdc_avg_raw_bytes: int = DEFAULT_CDC_AVG_RAW_BYTES,
     cdc_max_raw_bytes: int = DEFAULT_CDC_MAX_RAW_BYTES,
     compress_workers: int | None = None,
+    via_resolution_stats: dict[str, int] | None = None,
 ) -> BuiltNetRoutePack:
     """Build canonical CDC-chunked `DAFPNET1` v1 index + framed chunk artifacts."""
     # Sort strictly by UTF-8 byte order (independent of DEF order, zero sequential IDs)
@@ -2275,7 +2412,10 @@ def build_net_route_pack_artifacts(
         pid_hasher.update(bytes.fromhex(c.sha256))
     pack_id = f"net-{pid_hasher.hexdigest()[:16]}"
 
-    default_via_str = {f"{fl}-{tl}": vm for (fl, tl), vm in sorted(default_via_by_layer_pair.items())}
+    default_via_str = {
+        _format_default_via_key(k): vm
+        for k, vm in sorted(default_via_by_layer_pair.items(), key=lambda kv: _default_via_key_sort_key(kv[0]))
+    }
 
     index = NetRoutePackIndex(
         pack_id=pack_id,
@@ -2322,6 +2462,7 @@ def build_net_route_pack_artifacts(
         index_bytes=index_bytes,
         index_sha256=index_sha,
         chunks=built_chunks,
+        via_resolution_stats=dict(via_resolution_stats) if via_resolution_stats is not None else None,
     )
 
 

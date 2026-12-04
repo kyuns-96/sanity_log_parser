@@ -57,6 +57,31 @@ Synopsys **ICC2 / Fusion Compiler** 및 Cadence **Innovus (CCOpt)** 런 디렉�
   - `None`을 반환하면 내장 추출기(`--cts-dump` JSON/TSV·`.gz` + DEF `+ USE CLOCK` 자동 융합)로 동작합니다. 상세 포맷 및 ICC2/FC · Innovus 참고 TCL 스크립트는 [CTS Clock Tree Analyzer 설계](../docs/floorplan/CTS_CLOCK_TREE_ANALYZER.md)를 참조합니다.
 - `--use-corporate-cts-extractor` 지정 시 미연결이면 `CorporateCtsExtractorNotConfigured`로 즉시 실패합니다. `--cts-routing full|trunk|none`(기본 `full`), `--no-cts-pack`으로 제어할 수 있습니다.
 
+## 2-3. 사내 Via 레이어 해석 어댑터 (`ViaLayerResolver`)
+
+공정/PDK마다 상이한 via 마스터 명명 규칙(방향성·BAR·스택 via 등)을 공통 코어에 하드코딩하지 않고 공정별 사내 모듈로 분리하기 위해 **VWP 담당 내부 AI가 추상 계약(`common/floorplan/via_resolver.py:ViaLayerResolver`)을 구현**합니다.
+
+- **허용 수정 위치**:
+  - 팩토리 등록: `vwp/integration/corporate_floorplan.py:create_via_layer_resolver()`
+  - 공정별 사내 규칙 모듈: `vwp/integration/company_floorplan/via_rules_<pdk>.py` (공정별 1파일)
+- **추상 계약 (`common/floorplan/via_resolver.py` — 읽기 전용)**:
+  1. `prepare(*, work_dir, project, block, fp_ver, scope_kind, lef_macros, design_stage, net_ver, revision, layout, eco_num)` (선택): DEF `NETS` 추출 전 1회 호출됩니다. 로컬 읽기 전용으로 PDK/프로젝트 정보를 확인할 수 있습니다.
+  2. `resolve(via_name: str)`: 고유 via 마스터명당 1회 호출(파서가 메모이즈)됩니다.
+     - 단일 cut: `(from_layer, to_layer)`, `(from_layer, to_layer, orientation)` 또는 `ViaLayerResolution(from_layer, to_layer, orientation)` 반환
+     - 스택 via: 위 항목의 리스트(예: `[("M1", "M2", "VH"), ("M2", "M3", "HV")]`) 반환
+     - 미인식 via: `None` 반환 → 하위 fallback 경로로 위임
+- **해석 우선순위 (`common/floorplan/net_route_extractor.py`)**:
+  1. `resolver` (`ViaLayerResolver.resolve`)
+  2. DEF `VIAS` 헤더 선언
+  3. `next_layer_idx` (동일 좌표 `NEW <layer>` 문맥)
+  4. 내장 이름 hint (`_VIA_PAIR_HINT_RE`, `_VIA_SINGLE_LAYER_HINT_RE` — resolver 없는 환경 fallback)
+  5. `cur_layer` fallback
+- **`default_via_map` orientation 확장**:
+  - `resolver`가 `orientation`(예: `"VH"`, `"HV"`, `"H"`, `"V"`)을 반환하면 `default_via_by_layer_pair` 키가 `((from_idx, to_idx), orientation)`(인덱스 JSON: `"<fl>-<tl>:<orientation>"`)으로 자동 확장되며, 인코딩/디코딩 모두 접합부 배선 방향과 정합되어 무손실 복원됩니다.
+- **비교 로그**:
+  - 추출 완료 시 `resolver` / `def_vias` / `context` / `hint` / `cur_layer` 경로별 카운트와 `resolver_vs_context_diff` / `resolver_vs_hint_diff` 요약을 `logger.info` 및 CLI `stderr`(+ `--dry-run-*` JSON의 `net_route_pack.via_resolution_stats`)로 출력합니다.
+- `create_via_layer_resolver()`가 `ViaLayerResolver`를 반환하면 `python -m vwp.floorplan`이 자동 사용하며, `--use-corporate-via-resolver`를 주면 미연결 시 즉시 실패(`CorporateViaResolverNotConfigured`)로 검증할 수 있습니다.
+
 ## 3. 사내 BIST 매핑 어댑터 연결 지점 (기존 호환 유지)
 
 - 파일 위치: `vwp/integration/corporate_floorplan.py:extract_bist_groups()` 및 `vwp/integration/company_floorplan/`
