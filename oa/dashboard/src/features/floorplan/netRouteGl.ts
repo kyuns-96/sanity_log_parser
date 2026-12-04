@@ -179,6 +179,7 @@ uniform float u_layerWidthsUm[24];
 
 out vec4 v_rgba;
 out vec2 v_uv;
+out float v_szPx;
 
 void main() {
   int fl = int(a_via.z + 0.5) & 255;
@@ -192,18 +193,21 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     v_rgba = vec4(0.0);
     v_uv = vec2(0.0);
+    v_szPx = 0.0;
     return;
   }
   if (u_colorMode == 1 && tag == 0 && u_showDiffContext == 0) {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     v_rgba = vec4(0.0);
     v_uv = vec2(0.0);
+    v_szPx = 0.0;
     return;
   }
 
   float pxPerUm = u_viewportPx.x / max(1e-4, u_vb.z);
   float viaUm = max(u_layerWidthsUm[flSlot], u_layerWidthsUm[tlSlot]);
-  float sz = clamp(viaUm * 1.15 * pxPerUm, 2.6 * u_dpr, 24.0 * u_dpr);
+  // Scale physically with the connected wire width with NO artificial 24px ceiling
+  float sz = max(2.6 * u_dpr, viaUm * 1.05 * pxPerUm);
   float cullPad = max(6.0, sz * 0.6);
 
   vec2 c = vec2(
@@ -214,6 +218,7 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     v_rgba = vec4(0.0);
     v_uv = vec2(0.0);
+    v_szPx = 0.0;
     return;
   }
 
@@ -226,22 +231,42 @@ void main() {
   float alpha = u_colorMode == 1 && tag == 0 ? u_opacity * 0.45 : min(1.0, u_opacity * 0.95);
   v_rgba = vec4(rgb, alpha);
   v_uv = corner;
+  v_szPx = sz;
 }
 `
 
 const ROUTE_VIA_FS = `#version 300 es
 precision highp float;
+uniform float u_dpr;
 in vec4 v_rgba;
 in vec2 v_uv;
+in float v_szPx;
 out vec4 o_color;
 void main() {
   if (v_rgba.a <= 0.004) discard;
-  float edge = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y));
-  if (edge < 0.24) {
-    o_color = v_rgba;
-  } else {
-    o_color = vec4(1.0, 1.0, 1.0, v_rgba.a * 0.72);
+  float edgePx = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)) * v_szPx;
+  if (v_szPx < 7.0 * u_dpr) {
+    if (edgePx < max(0.9 * u_dpr, v_szPx * 0.24)) {
+      o_color = v_rgba;
+    } else {
+      o_color = vec4(1.0, 1.0, 1.0, v_rgba.a * 0.78);
+    }
+    return;
   }
+  // Authentic EDA via enclosure frame + crisp X-cross cut with translucent interior
+  float borderPx = clamp(v_szPx * 0.14, 1.35 * u_dpr, 3.5 * u_dpr);
+  if (edgePx <= borderPx) {
+    o_color = v_rgba;
+    return;
+  }
+  float d1 = abs(v_uv.x - v_uv.y) * v_szPx * 0.70710678;
+  float d2 = abs(v_uv.x + v_uv.y - 1.0) * v_szPx * 0.70710678;
+  float crossPx = clamp(v_szPx * 0.06, 0.85 * u_dpr, 2.2 * u_dpr);
+  if (min(d1, d2) <= crossPx) {
+    o_color = vec4(mix(v_rgba.rgb, vec3(1.0), 0.35), min(1.0, v_rgba.a * 0.96));
+    return;
+  }
+  o_color = vec4(mix(v_rgba.rgb, vec3(1.0), 0.55), v_rgba.a * 0.28);
 }
 `
 
@@ -448,9 +473,22 @@ export class NetRouteOverlayRenderer {
     this.uploadedSegCount = data.segCount
     this.uploadedViaCount = data.viaCount
     const widths = data.meta.layer_default_widths_um
+    // Fallback per-layer wire widths inferred from actual segments when meta omits layer_default_widths_um
+    const inferredMinW = new Float32Array(MAX_METAL_SLOTS)
+    if (!widths || widths.length === 0) {
+      const segs = data.segFloats
+      const sampleLim = Math.min(data.segCount, 8192)
+      for (let i = 0; i < sampleLim; i++) {
+        const base = i * 6
+        const w = segs[base + 4]
+        if (!(w > 0)) continue
+        const li = Math.min(MAX_METAL_SLOTS - 1, Math.max(0, Math.round(segs[base + 5]) & 0xff))
+        if (inferredMinW[li] === 0 || w < inferredMinW[li]) inferredMinW[li] = w
+      }
+    }
     for (let i = 0; i < MAX_METAL_SLOTS; i++) {
       const w = widths && i < widths.length ? widths[i] : 0
-      this.metalWidthVec[i] = w > 0 ? w : 0.08
+      this.metalWidthVec[i] = w > 0 ? w : (inferredMinW[i] > 0 ? inferredMinW[i] : 0.08)
     }
     if (!this.glState) return
     const { gl, wireBuf, viaBuf } = this.glState
@@ -502,7 +540,7 @@ export class NetRouteOverlayRenderer {
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
     gl.enable(gl.BLEND)
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
 
     const diffColors = params.darkMode
       ? new Float32Array([
@@ -541,7 +579,7 @@ export class NetRouteOverlayRenderer {
 
     // Draw vias when requested and zoom isn't completely macro-out (unless diff/small set)
     const pxPerUm = fbW / Math.max(1e-4, params.vbW)
-    const drawVias = params.showVias && this.uploadedViaCount > 0 && (pxPerUm >= 1.5 || this.uploadedViaCount <= 12_000)
+    const drawVias = params.showVias && this.uploadedViaCount > 0 && (pxPerUm >= 0.5 || this.uploadedViaCount <= 25_000)
     if (drawVias) {
       gl.useProgram(st.viaProg)
       gl.uniform4f(st.vLoc.vb, params.vbX, params.vbY, params.vbW, params.vbH)
@@ -597,6 +635,46 @@ export class NetRouteOverlayRenderer {
       ctx.moveTo(x0, y0)
       ctx.lineTo(x1, y1)
       ctx.stroke()
+    }
+    // Draw vias in Canvas2D fallback as well (matching WebGL2 physical width & X-cut symbol)
+    if (params.showVias && data.viaCount > 0 && (sx >= 0.5 || data.viaCount <= 25_000)) {
+      const vias = data.viaFloats
+      const viaLim = Math.min(data.viaCount, 20_000)
+      for (let i = 0; i < viaLim; i++) {
+        const base = i * 4
+        const fl = Math.min(MAX_METAL_SLOTS - 1, Math.max(0, Math.round(vias[base + 2]) & 0xff))
+        const packed = Math.round(vias[base + 3])
+        const tl = Math.min(MAX_METAL_SLOTS - 1, Math.max(0, packed & 0xff))
+        const tag = (packed >> 8) & 0xff
+        if (((layerMask & (1 << fl)) === 0) && ((layerMask & (1 << tl)) === 0)) continue
+        if (colorMode === 'diff' && tag === NET_ROUTE_TAG_NORMAL && !showDiffContext) continue
+        const cx = (vias[base] - vbX) * sx
+        const cy = (-vias[base + 1] - vbY) * sy
+        const viaUm = Math.max(this.metalWidthVec[fl], this.metalWidthVec[tl])
+        const sz = Math.max(2.6 * dpr, viaUm * 1.05 * sx)
+        const half = sz * 0.5
+        if (cx + half < -4 || cx - half > fbW + 4 || cy + half < -4 || cy - half > fbH + 4) continue
+        const strokeHex = colorMode === 'diff'
+          ? diffHex[Math.min(4, tag)]
+          : metalColorHex(layers[tl] || `M${tl + 1}`, tl, Boolean(params.darkMode))
+        const alpha = colorMode === 'diff' && tag === NET_ROUTE_TAG_NORMAL ? opacity * 0.45 : Math.min(1, opacity * 0.95)
+        ctx.globalAlpha = alpha * 0.28
+        ctx.fillStyle = strokeHex
+        ctx.fillRect(cx - half, cy - half, sz, sz)
+        ctx.globalAlpha = alpha
+        ctx.strokeStyle = strokeHex
+        ctx.lineWidth = Math.max(1.2 * dpr, Math.min(3.5 * dpr, sz * 0.14))
+        ctx.strokeRect(cx - half, cy - half, sz, sz)
+        if (sz >= 7 * dpr) {
+          ctx.lineWidth = Math.max(0.85 * dpr, Math.min(2.0 * dpr, sz * 0.06))
+          ctx.beginPath()
+          ctx.moveTo(cx - half, cy - half)
+          ctx.lineTo(cx + half, cy + half)
+          ctx.moveTo(cx + half, cy - half)
+          ctx.lineTo(cx - half, cy + half)
+          ctx.stroke()
+        }
+      }
     }
     ctx.globalAlpha = 1
   }

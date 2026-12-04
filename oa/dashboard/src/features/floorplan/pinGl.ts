@@ -27,6 +27,7 @@ import {
   CODE_TO_ORIENT,
   PIN_TEMPLATE_NONE,
   transformPinRectToWorld,
+  type DecodedPinShape,
   type MatchedNetPin,
   type PinPackStore,
 } from './pinPack'
@@ -55,11 +56,12 @@ export interface PinRenderParams {
 const PIN_RECT_VS = `#version 300 es
 precision highp float;
 
-// Interleaved 8 floats per instance: [x0, y0, x1, y1, r, g, b, a]
+// Interleaved 8 floats per instance: camera-relative SVG coords [rx0, ry0, rx1, ry1, r, g, b, a]
+// where rx = cadX - vbX, ry = -cadY - vbY (computed in Float64 on CPU for zero Float32 jitter on huge dies).
 layout(location = 0) in vec4 a_rect;
 layout(location = 1) in vec4 a_rgba;
 
-uniform vec4 u_vb;          // vbX, vbY, vbW, vbH (SVG y = -CAD y)
+uniform vec2 u_vbSize;      // vbW, vbH
 uniform vec2 u_viewportPx;  // fbW, fbH
 uniform float u_minPx;      // minimum pixel size so tiny pins stay crisp
 
@@ -67,10 +69,10 @@ out vec4 v_rgba;
 out vec2 v_uv;
 
 void main() {
-  float sx0 = (a_rect.x - u_vb.x) / u_vb.z * u_viewportPx.x;
-  float sx1 = (a_rect.z - u_vb.x) / u_vb.z * u_viewportPx.x;
-  float sy0 = (-a_rect.w - u_vb.y) / u_vb.w * u_viewportPx.y;
-  float sy1 = (-a_rect.y - u_vb.y) / u_vb.w * u_viewportPx.y;
+  float sx0 = (a_rect.x / u_vbSize.x) * u_viewportPx.x;
+  float sx1 = (a_rect.z / u_vbSize.x) * u_viewportPx.x;
+  float sy0 = (a_rect.y / u_vbSize.y) * u_viewportPx.y;
+  float sy1 = (a_rect.w / u_vbSize.y) * u_viewportPx.y;
 
   float w = max(sx1 - sx0, u_minPx);
   float h = max(sy1 - sy0, u_minPx);
@@ -112,18 +114,18 @@ void main() {
 const PIN_TRI_VS = `#version 300 es
 precision highp float;
 
-// Interleaved 6 floats per vertex: [x, y, r, g, b, a]
+// Interleaved 6 floats per vertex: camera-relative SVG coords [rx, ry, r, g, b, a]
 layout(location = 0) in vec2 a_pos;
 layout(location = 1) in vec4 a_rgba;
 
-uniform vec4 u_vb;
+uniform vec2 u_vbSize;
 uniform vec2 u_viewportPx;
 
 out vec4 v_rgba;
 
 void main() {
-  float sx = (a_pos.x - u_vb.x) / u_vb.z * u_viewportPx.x;
-  float sy = (-a_pos.y - u_vb.y) / u_vb.w * u_viewportPx.y;
+  float sx = (a_pos.x / u_vbSize.x) * u_viewportPx.x;
+  float sy = (a_pos.y / u_vbSize.y) * u_viewportPx.y;
   vec2 ndc = vec2((sx / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (sy / u_viewportPx.y) * 2.0);
   gl_Position = vec4(ndc, 0.0, 1.0);
   v_rgba = a_rgba;
@@ -157,29 +159,94 @@ function directionColorHex(directionCode: number, useCode: number): string {
 }
 
 /**
- * Simple ear-clipping triangulator for LEF rectilinear / simple polygons (including concave L/T/U shapes).
+ * Robust ear-clipping triangulator for LEF rectilinear / 45° / simple polygons (including concave L/T/U/H shapes).
+ *
+ * Handles real foundry LEF quirks:
+ *  - Duplicate closing vertex (`p[last] == p[0]`) and consecutive duplicate vertices
+ *  - Collinear intermediate vertices along straight edges and zero-area spikes
+ *  - Scale-relative epsilons (safe for 10 nm std-cell pins as well as millimeter macro pins)
+ *  - Reflex-only containment test (never rejects valid ears due to coincident or convex vertices)
+ *
  * Returns triangle vertex indices `[i0, i1, i2, ...]` referencing the input flat `[x0, y0, ...]` array.
  */
-export function triangulateSimplePolygon(flatPts: readonly number[]): number[] {
-  const n = flatPts.length >> 1
-  if (n < 3) return []
-  if (n === 3) return [0, 1, 2]
+export function triangulateSimplePolygon(flatPts: ArrayLike<number>): number[] {
+  const nRaw = flatPts.length >> 1
+  if (nRaw < 3) return []
 
-  // Compute signed area to enforce CCW winding
+  // 1) Compute polygon bounding span for scale-relative tolerances
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (let i = 0; i < nRaw; i++) {
+    const x = flatPts[i * 2]
+    const y = flatPts[i * 2 + 1]
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+    if (x > maxX) maxX = x
+    if (y > maxY) maxY = y
+  }
+  const span = Math.max(maxX - minX, maxY - minY, 1e-6)
+  const posEps = span * 1e-7
+  const posEps2 = posEps * posEps
+  const areaEps = span * span * 1e-10
+
+  // 2) Strip consecutive duplicate vertices and closing duplicate (`last == first`)
+  const cleaned: number[] = []
+  for (let i = 0; i < nRaw; i++) {
+    if (cleaned.length > 0) {
+      const prev = cleaned[cleaned.length - 1]
+      const dx = flatPts[i * 2] - flatPts[prev * 2]
+      const dy = flatPts[i * 2 + 1] - flatPts[prev * 2 + 1]
+      if (dx * dx + dy * dy <= posEps2) continue
+    }
+    cleaned.push(i)
+  }
+  while (cleaned.length > 1) {
+    const first = cleaned[0]
+    const last = cleaned[cleaned.length - 1]
+    const dx = flatPts[last * 2] - flatPts[first * 2]
+    const dy = flatPts[last * 2 + 1] - flatPts[first * 2 + 1]
+    if (dx * dx + dy * dy <= posEps2) cleaned.pop()
+    else break
+  }
+  if (cleaned.length < 3) return []
+
+  // 3) Iteratively remove collinear intermediate vertices and zero-area spikes
+  let changed = true
+  while (changed && cleaned.length > 3) {
+    changed = false
+    for (let i = 0; i < cleaned.length && cleaned.length > 3; i++) {
+      const m = cleaned.length
+      const iPrev = cleaned[(i - 1 + m) % m]
+      const iCur = cleaned[i]
+      const iNext = cleaned[(i + 1) % m]
+      const ax = flatPts[iPrev * 2], ay = flatPts[iPrev * 2 + 1]
+      const bx = flatPts[iCur * 2], by = flatPts[iCur * 2 + 1]
+      const cx = flatPts[iNext * 2], cy = flatPts[iNext * 2 + 1]
+      const cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+      if (Math.abs(cross) <= areaEps) {
+        cleaned.splice(i, 1)
+        changed = true
+        i--
+      }
+    }
+  }
+  if (cleaned.length < 3) return []
+  if (cleaned.length === 3) return [cleaned[0], cleaned[1], cleaned[2]]
+
+  // 4) Compute signed area to enforce CCW winding
   let area2 = 0
-  for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n
-    area2 += flatPts[i * 2] * flatPts[j * 2 + 1] - flatPts[j * 2] * flatPts[i * 2 + 1]
+  for (let i = 0; i < cleaned.length; i++) {
+    const a = cleaned[i]
+    const b = cleaned[(i + 1) % cleaned.length]
+    area2 += flatPts[a * 2] * flatPts[b * 2 + 1] - flatPts[b * 2] * flatPts[a * 2 + 1]
   }
-  const indices: number[] = new Array(n)
-  if (area2 >= 0) {
-    for (let i = 0; i < n; i++) indices[i] = i
-  } else {
-    for (let i = 0; i < n; i++) indices[i] = n - 1 - i
-  }
+  if (Math.abs(area2) <= areaEps) return []
+  const indices = area2 > 0 ? cleaned : cleaned.reverse()
 
+  // 5) Exact ear-clipping (checking only reflex/collinear vertices for triangle containment)
   const out: number[] = []
-  let guard = n * n * 2
+  let guard = indices.length * indices.length * 2 + 16
+  let strictTol = areaEps
+
   while (indices.length > 3 && guard-- > 0) {
     let clipped = false
     const m = indices.length
@@ -191,17 +258,33 @@ export function triangulateSimplePolygon(flatPts: readonly number[]): number[] {
       const bx = flatPts[iCur * 2], by = flatPts[iCur * 2 + 1]
       const cx = flatPts[iNext * 2], cy = flatPts[iNext * 2 + 1]
       const cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
-      if (cross <= 1e-10) continue // reflex or collinear
+      if (cross <= strictTol) continue // reflex or collinear corner
 
       let hasInside = false
       for (let k = 0; k < m; k++) {
         const idx = indices[k]
         if (idx === iPrev || idx === iCur || idx === iNext) continue
         const px = flatPts[idx * 2], py = flatPts[idx * 2 + 1]
+        // Skip vertices coincident with triangle corners
+        if (
+          (px - ax) * (px - ax) + (py - ay) * (py - ay) <= posEps2 ||
+          (px - bx) * (px - bx) + (py - by) * (py - by) <= posEps2 ||
+          (px - cx) * (px - cx) + (py - cy) * (py - cy) <= posEps2
+        ) {
+          continue
+        }
+        // Only reflex/collinear polygon vertices can violate an ear of a simple polygon
+        const kPrev = indices[(k - 1 + m) % m]
+        const kNext = indices[(k + 1) % m]
+        const kCross =
+          (px - flatPts[kPrev * 2]) * (flatPts[kNext * 2 + 1] - flatPts[kPrev * 2 + 1]) -
+          (py - flatPts[kPrev * 2 + 1]) * (flatPts[kNext * 2] - flatPts[kPrev * 2])
+        if (kCross > areaEps) continue
+
         const c1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
         const c2 = (cx - bx) * (py - by) - (cy - by) * (px - bx)
         const c3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx)
-        if (c1 >= -1e-9 && c2 >= -1e-9 && c3 >= -1e-9) {
+        if (c1 >= -areaEps && c2 >= -areaEps && c3 >= -areaEps) {
           hasInside = true
           break
         }
@@ -213,17 +296,98 @@ export function triangulateSimplePolygon(flatPts: readonly number[]): number[] {
         break
       }
     }
-    if (!clipped) break
+    if (!clipped) {
+      if (strictTol > 0) {
+        strictTol = 0
+        continue
+      }
+      // Remove any remaining collinear vertex and retry before giving up
+      let removedCollinear = false
+      for (let i = 0; i < indices.length && indices.length > 3; i++) {
+        const m2 = indices.length
+        const a = indices[(i - 1 + m2) % m2]
+        const b = indices[i]
+        const c = indices[(i + 1) % m2]
+        const cr =
+          (flatPts[b * 2] - flatPts[a * 2]) * (flatPts[c * 2 + 1] - flatPts[a * 2 + 1]) -
+          (flatPts[b * 2 + 1] - flatPts[a * 2 + 1]) * (flatPts[c * 2] - flatPts[a * 2])
+        if (Math.abs(cr) <= areaEps * 10) {
+          indices.splice(i, 1)
+          removedCollinear = true
+          break
+        }
+      }
+      if (!removedCollinear) break
+    }
   }
   if (indices.length === 3) {
     out.push(indices[0], indices[1], indices[2])
   } else if (indices.length > 3) {
-    // Degenerate fallback fan
+    // Final safety fallback only for self-intersecting corrupt polygons
     for (let i = 1; i + 1 < indices.length; i++) {
       out.push(indices[0], indices[i], indices[i + 1])
     }
   }
   return out
+}
+
+interface CachedTemplatePoly {
+  tris: number[]
+  /** Cleaned closed perimeter edges as index pairs `[a0, b0, a1, b1, ...]` into `sh.coordsUm`. */
+  edges: number[]
+  localBbox: [number, number, number, number]
+}
+
+const templatePolyCache = new WeakMap<DecodedPinShape, CachedTemplatePoly>()
+
+function getCachedTemplatePoly(sh: DecodedPinShape): CachedTemplatePoly {
+  const hit = templatePolyCache.get(sh)
+  if (hit) return hit
+  const coords = sh.coordsUm
+  const n = coords.length >> 1
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+  for (let i = 0; i < n; i++) {
+    const x = coords[i * 2]
+    const y = coords[i * 2 + 1]
+    if (x < x0) x0 = x
+    if (y < y0) y0 = y
+    if (x > x1) x1 = x
+    if (y > y1) y1 = y
+  }
+  const tris = triangulateSimplePolygon(coords)
+  // Build deduplicated perimeter edges for crisp zoomed-in polygon borders
+  const span = Math.max(x1 - x0, y1 - y0, 1e-6)
+  const eps2 = (span * 1e-7) ** 2
+  const ring: number[] = []
+  for (let i = 0; i < n; i++) {
+    if (ring.length > 0) {
+      const p = ring[ring.length - 1]
+      const dx = coords[i * 2] - coords[p * 2]
+      const dy = coords[i * 2 + 1] - coords[p * 2 + 1]
+      if (dx * dx + dy * dy <= eps2) continue
+    }
+    ring.push(i)
+  }
+  while (ring.length > 1) {
+    const f = ring[0], l = ring[ring.length - 1]
+    const dx = coords[l * 2] - coords[f * 2]
+    const dy = coords[l * 2 + 1] - coords[f * 2 + 1]
+    if (dx * dx + dy * dy <= eps2) ring.pop()
+    else break
+  }
+  const edges: number[] = []
+  if (ring.length >= 3) {
+    for (let i = 0; i < ring.length; i++) {
+      edges.push(ring[i], ring[(i + 1) % ring.length])
+    }
+  }
+  const entry: CachedTemplatePoly = {
+    tris,
+    edges,
+    localBbox: x0 <= x1 ? [x0, y0, x1, y1] : [0, 0, 0, 0],
+  }
+  templatePolyCache.set(sh, entry)
+  return entry
 }
 
 function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
@@ -264,12 +428,12 @@ interface PinGlState {
   triVao: WebGLVertexArrayObject
   triBuf: WebGLBuffer
   rLoc: {
-    vb: WebGLUniformLocation | null
+    vbSize: WebGLUniformLocation | null
     viewportPx: WebGLUniformLocation | null
     minPx: WebGLUniformLocation | null
   }
   tLoc: {
-    vb: WebGLUniformLocation | null
+    vbSize: WebGLUniformLocation | null
     viewportPx: WebGLUniformLocation | null
   }
 }
@@ -279,7 +443,8 @@ export class PinOverlayRenderer {
   private glState: PinGlState | null = null
   private use2d = false
   private rectStaging = new Float32Array(16_384 * 8)
-  private triStaging = new Float32Array(8_192 * 6)
+  private triStaging = new Float32Array(16_384 * 6)
+  private edgeStaging = new Float32Array(8_192 * 6)
   private highlightStaging = new Float32Array(512 * 8)
   private maxViewportW = 8192
   private maxViewportH = 8192
@@ -338,12 +503,12 @@ export class PinOverlayRenderer {
         triVao,
         triBuf,
         rLoc: {
-          vb: gl.getUniformLocation(rectProg, 'u_vb'),
+          vbSize: gl.getUniformLocation(rectProg, 'u_vbSize'),
           viewportPx: gl.getUniformLocation(rectProg, 'u_viewportPx'),
           minPx: gl.getUniformLocation(rectProg, 'u_minPx'),
         },
         tLoc: {
-          vb: gl.getUniformLocation(triProg, 'u_vb'),
+          vbSize: gl.getUniformLocation(triProg, 'u_vbSize'),
           viewportPx: gl.getUniformLocation(triProg, 'u_viewportPx'),
         },
       }
@@ -397,6 +562,16 @@ export class PinOverlayRenderer {
     const expanded = new Float32Array(next)
     expanded.set(this.triStaging)
     this.triStaging = expanded
+  }
+
+  private ensureEdgeCapacity(vertsNeeded: number): void {
+    const floatsNeeded = vertsNeeded * 6
+    if (this.edgeStaging.length >= floatsNeeded) return
+    let next = this.edgeStaging.length
+    while (next < floatsNeeded) next *= 2
+    const expanded = new Float32Array(next)
+    expanded.set(this.edgeStaging)
+    this.edgeStaging = expanded
   }
 
   private ensureHighlightCapacity(instancesNeeded: number): void {
@@ -460,18 +635,23 @@ export class PinOverlayRenderer {
 
     let rectCount = 0
     let triVertCount = 0
+    let edgeVertCount = 0
     const MAX_RECTS = 100_000
-    const MAX_TRI_VERTS = 60_000
+    const MAX_TRI_VERTS = 240_000
+    const MAX_EDGE_VERTS = 120_000
     const tmpPoly: number[] = []
+    const minPolySpanUm = (1.5 / Math.max(1e-4, pxPerUm))
+    const drawPolyOutlines = pxPerUm >= 16
 
     const pushRect = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number, a: number) => {
       if (rectCount >= MAX_RECTS) return
       this.ensureRectCapacity(rectCount + 1)
       const off = rectCount * 8
-      this.rectStaging[off] = x0
-      this.rectStaging[off + 1] = y0
-      this.rectStaging[off + 2] = x1
-      this.rectStaging[off + 3] = y1
+      // Convert to camera-relative SVG coordinates in Float64 before storing into Float32Array
+      this.rectStaging[off] = x0 - vbX
+      this.rectStaging[off + 1] = -y1 - vbY
+      this.rectStaging[off + 2] = x1 - vbX
+      this.rectStaging[off + 3] = -y0 - vbY
       this.rectStaging[off + 4] = r
       this.rectStaging[off + 5] = g
       this.rectStaging[off + 6] = b
@@ -500,17 +680,27 @@ export class PinOverlayRenderer {
               sh.coordsUm[0], sh.coordsUm[1], sh.coordsUm[2], sh.coordsUm[3],
               tw, th, orient, llx, lly,
             )
+            if (box[2] < cadX0 || box[0] > cadX1 || box[3] < cadY0 || box[1] > cadY1) continue
             pushRect(box[0], box[1], box[2], box[3], r, g, b, alpha)
-          } else if (triVertCount < MAX_TRI_VERTS) {
-            const npts = sh.coordsUm.length >> 1
-            tmpPoly.length = npts * 2
-            for (let k = 0; k < npts; k++) {
-              const [wx, wy] = transformLocalPoint(sh.coordsUm[k * 2], sh.coordsUm[k * 2 + 1], tw, th, orient, llx, lly)
-              tmpPoly[k * 2] = wx
-              tmpPoly[k * 2 + 1] = wy
+          } else {
+            const cached = getCachedTemplatePoly(sh)
+            const [lx0, ly0, lx1, ly1] = cached.localBbox
+            const box = transformPinRectToWorld(lx0, ly0, lx1, ly1, tw, th, orient, llx, lly)
+            if (box[2] < cadX0 || box[0] > cadX1 || box[3] < cadY0 || box[1] > cadY1) continue
+            // When zoomed out so polygon is sub-pixel (< 1.5px), draw bbox rect so polygon pins never vanish
+            if (box[2] - box[0] < minPolySpanUm || box[3] - box[1] < minPolySpanUm || cached.tris.length === 0) {
+              pushRect(box[0], box[1], box[2], box[3], r, g, b, alpha)
+              continue
             }
-            const tris = triangulateSimplePolygon(tmpPoly)
-            if (tris.length > 0 && triVertCount + tris.length <= MAX_TRI_VERTS) {
+            if (triVertCount + cached.tris.length <= MAX_TRI_VERTS) {
+              const npts = sh.coordsUm.length >> 1
+              tmpPoly.length = npts * 2
+              for (let k = 0; k < npts; k++) {
+                const [wx, wy] = transformLocalPoint(sh.coordsUm[k * 2], sh.coordsUm[k * 2 + 1], tw, th, orient, llx, lly)
+                tmpPoly[k * 2] = wx - vbX
+                tmpPoly[k * 2 + 1] = -wy - vbY
+              }
+              const tris = cached.tris
               this.ensureTriCapacity(triVertCount + tris.length)
               for (let t = 0; t < tris.length; t++) {
                 const vi = tris[t]
@@ -523,6 +713,25 @@ export class PinOverlayRenderer {
                 this.triStaging[off + 5] = alpha
                 triVertCount++
               }
+              if (drawPolyOutlines && cached.edges.length > 0 && edgeVertCount + cached.edges.length <= MAX_EDGE_VERTS) {
+                const edges = cached.edges
+                const er = r * 0.72
+                const eg = g * 0.72
+                const eb = b * 0.72
+                const ea = Math.min(1.0, alpha * 1.05)
+                this.ensureEdgeCapacity(edgeVertCount + edges.length)
+                for (let e = 0; e < edges.length; e++) {
+                  const vi = edges[e]
+                  const off = edgeVertCount * 6
+                  this.edgeStaging[off] = tmpPoly[vi * 2]
+                  this.edgeStaging[off + 1] = tmpPoly[vi * 2 + 1]
+                  this.edgeStaging[off + 2] = er
+                  this.edgeStaging[off + 3] = eg
+                  this.edgeStaging[off + 4] = eb
+                  this.edgeStaging[off + 5] = ea
+                  edgeVertCount++
+                }
+              }
             }
           }
         }
@@ -533,17 +742,18 @@ export class PinOverlayRenderer {
       // 1) Hard Macro physical pins (render as soon as zoomed moderately: pxPerUm >= 0.55)
       if (pxPerUm >= 0.55 && pinStore.index.macro_templates.length > 0) {
         const macroAlpha = Math.min(1, baseAlpha * 0.92)
+        const macroPad = Math.max(0.5, 2.0 / Math.max(0.1, pxPerUm))
         for (let mi = 0; mi < params.effectiveMacros.length; mi++) {
           const tid = mi < pinStore.index.macro_templates.length ? pinStore.index.macro_templates[mi] : -1
           if (tid < 0 || tid >= pinStore.templates.length) continue
           const m = params.effectiveMacros[mi]
           const [ow, oh] = orientedSize(m.width, m.height, m.orient)
-          if (m.llx + ow < cadX0 || m.llx > cadX1 || m.lly + oh < cadY0 || m.lly > cadY1) continue
+          if (m.llx + ow + macroPad < cadX0 || m.llx - macroPad > cadX1 || m.lly + oh + macroPad < cadY0 || m.lly - macroPad > cadY1) continue
           pushTemplatePins(tid, m.llx, m.lly, m.orient, macroAlpha)
         }
       }
 
-      // 2) Std-cell physical pins (auto-LOD when individual std-cells are >= ~5px tall)
+      // 2) Std-cell physical pins (auto-LOD when individual std-cells are >= ~4.5px tall)
       const cellPackStore = params.cellPackStore
       const avgCellH = cellPackStore?.avgCellHeightUm ?? 1.8
       if (cellPackStore && avgCellH * pxPerUm >= 4.5) {
@@ -557,7 +767,7 @@ export class PinOverlayRenderer {
         const hasKinds = cellPackStore.hasCellKinds
         const kindMask = params.kindMask ?? 7
 
-        for (let ci = 0; ci < metas.length && rectCount < MAX_RECTS; ci++) {
+        for (let ci = 0; ci < metas.length && (rectCount < MAX_RECTS || triVertCount < MAX_TRI_VERTS); ci++) {
           const meta = metas[ci]
           const cellBlk = cellPackStore.getChunk(meta.key)
           if (!cellBlk) continue
@@ -569,7 +779,7 @@ export class PinOverlayRenderer {
           const origX = (dx0 + cellBlk.cx * spanX) * invDbu
           const origY = (dy0 + cellBlk.cy * spanY) * invDbu
           const n = cellBlk.cellCount
-          for (let i = 0; i < n && rectCount < MAX_RECTS; i++) {
+          for (let i = 0; i < n && (rectCount < MAX_RECTS || triVertCount < MAX_TRI_VERTS); i++) {
             const rawSid = cellBlk.sizeIdx[i]
             let sid = rawSid
             if (hasKinds) {
@@ -581,12 +791,11 @@ export class PinOverlayRenderer {
             if (tid === PIN_TEMPLATE_NONE || tid >= pinStore.templates.length) continue
             const sz = sizeTable[sid]
             if (!sz) continue
+            const orient = CODE_TO_ORIENT[pinBlk.orients[i] & 7] ?? 'N'
             const cx0 = origX + cellBlk.xs[i] * qUm
             const cy0 = origY + cellBlk.ys[i] * qUm
-            const cw = sz[0] * invDbu
-            const ch = sz[1] * invDbu
+            const [cw, ch] = orientedSize(sz[0] * invDbu, sz[1] * invDbu, orient)
             if (cx0 + cw < cadX0 || cx0 > cadX1 || cy0 + ch < cadY0 || cy0 > cadY1) continue
-            const orient = CODE_TO_ORIENT[pinBlk.orients[i] & 7] ?? 'N'
             pushTemplatePins(tid, cx0, cy0, orient, baseAlpha)
           }
         }
@@ -599,7 +808,7 @@ export class PinOverlayRenderer {
     // 3) Net↔Pin real-time matched pin highlight boxes (always visible across all zooms)
     let hlCount = 0
     if (matchedPins.length > 0) {
-      const padUm = Math.max(0.18, 4.5 / Math.max(0.1, pxPerUm))
+      const padUm = Math.max(0.04, 4.5 / Math.max(0.1, pxPerUm))
       for (let i = 0; i < matchedPins.length; i++) {
         const mp = matchedPins[i]
         const [mx0, my0, mx1, my1] = mp.bbox
@@ -614,13 +823,13 @@ export class PinOverlayRenderer {
               ? '#2563eb'
               : '#f59e0b'
         const [r, g, b] = hexToRgb(hex)
-        // Outer white halo + inner vibrant badge so pin stands out cleanly on light & dark themes
+        // Outer white halo + inner vibrant badge (camera-relative SVG coords in Float64)
         this.ensureHighlightCapacity(hlCount + 2)
         const o1 = hlCount * 8
-        this.highlightStaging[o1] = mx0 - extra * 1.25
-        this.highlightStaging[o1 + 1] = my0 - extra * 1.25
-        this.highlightStaging[o1 + 2] = mx1 + extra * 1.25
-        this.highlightStaging[o1 + 3] = my1 + extra * 1.25
+        this.highlightStaging[o1] = (mx0 - extra * 1.25) - vbX
+        this.highlightStaging[o1 + 1] = -(my1 + extra * 1.25) - vbY
+        this.highlightStaging[o1 + 2] = (mx1 + extra * 1.25) - vbX
+        this.highlightStaging[o1 + 3] = -(my0 - extra * 1.25) - vbY
         this.highlightStaging[o1 + 4] = params.darkMode ? 0.06 : 1.0
         this.highlightStaging[o1 + 5] = params.darkMode ? 0.09 : 1.0
         this.highlightStaging[o1 + 6] = params.darkMode ? 0.16 : 1.0
@@ -628,10 +837,10 @@ export class PinOverlayRenderer {
         hlCount++
 
         const o2 = hlCount * 8
-        this.highlightStaging[o2] = mx0 - extra * 0.72
-        this.highlightStaging[o2 + 1] = my0 - extra * 0.72
-        this.highlightStaging[o2 + 2] = mx1 + extra * 0.72
-        this.highlightStaging[o2 + 3] = my1 + extra * 0.72
+        this.highlightStaging[o2] = (mx0 - extra * 0.72) - vbX
+        this.highlightStaging[o2 + 1] = -(my1 + extra * 0.72) - vbY
+        this.highlightStaging[o2 + 2] = (mx1 + extra * 0.72) - vbX
+        this.highlightStaging[o2 + 3] = -(my0 - extra * 0.72) - vbY
         this.highlightStaging[o2 + 4] = r
         this.highlightStaging[o2 + 5] = g
         this.highlightStaging[o2 + 6] = b
@@ -644,7 +853,7 @@ export class PinOverlayRenderer {
     this.lastRenderedTriCount = Math.floor(triVertCount / 3)
 
     if (this.use2d || !this.glState) {
-      this.render2d(fbW, fbH, dpr, vbX, vbY, vbW, vbH, rectCount, triVertCount, hlCount)
+      this.render2d(fbW, fbH, dpr, vbW, vbH, rectCount, triVertCount, edgeVertCount, hlCount)
       return
     }
 
@@ -657,7 +866,7 @@ export class PinOverlayRenderer {
 
     if (rectCount > 0) {
       gl.useProgram(rectProg)
-      gl.uniform4f(rLoc.vb, vbX, vbY, vbW, vbH)
+      gl.uniform2f(rLoc.vbSize, vbW, vbH)
       gl.uniform2f(rLoc.viewportPx, fbW, fbH)
       gl.uniform1f(rLoc.minPx, 1.5 * dpr)
       gl.bindVertexArray(rectVao)
@@ -668,17 +877,21 @@ export class PinOverlayRenderer {
 
     if (triVertCount > 0) {
       gl.useProgram(triProg)
-      gl.uniform4f(tLoc.vb, vbX, vbY, vbW, vbH)
+      gl.uniform2f(tLoc.vbSize, vbW, vbH)
       gl.uniform2f(tLoc.viewportPx, fbW, fbH)
       gl.bindVertexArray(triVao)
       gl.bindBuffer(gl.ARRAY_BUFFER, triBuf)
       gl.bufferData(gl.ARRAY_BUFFER, this.triStaging.subarray(0, triVertCount * 6), gl.STREAM_DRAW)
       gl.drawArrays(gl.TRIANGLES, 0, triVertCount)
+      if (edgeVertCount >= 2) {
+        gl.bufferData(gl.ARRAY_BUFFER, this.edgeStaging.subarray(0, edgeVertCount * 6), gl.STREAM_DRAW)
+        gl.drawArrays(gl.LINES, 0, edgeVertCount)
+      }
     }
 
     if (hlCount > 0) {
       gl.useProgram(rectProg)
-      gl.uniform4f(rLoc.vb, vbX, vbY, vbW, vbH)
+      gl.uniform2f(rLoc.vbSize, vbW, vbH)
       gl.uniform2f(rLoc.viewportPx, fbW, fbH)
       gl.uniform1f(rLoc.minPx, 6.0 * dpr)
       gl.bindVertexArray(rectVao)
@@ -693,28 +906,27 @@ export class PinOverlayRenderer {
     fbW: number,
     fbH: number,
     dpr: number,
-    vbX: number,
-    vbY: number,
     vbW: number,
     vbH: number,
     rectCount: number,
     triVertCount: number,
+    edgeVertCount: number,
     hlCount: number,
   ): void {
     const ctx = this.canvas.getContext('2d')
     if (!ctx) return
     ctx.clearRect(0, 0, fbW, fbH)
 
-    const sx = (wx: number) => ((wx - vbX) / vbW) * fbW
-    const sy = (wy: number) => ((-wy - vbY) / vbH) * fbH
+    const sx = (rx: number) => (rx / vbW) * fbW
+    const sy = (ry: number) => (ry / vbH) * fbH
 
     const drawRectBuf = (buf: Float32Array, count: number, minPx: number) => {
       for (let i = 0; i < count; i++) {
         const off = i * 8
         const x0 = sx(buf[off])
+        const y0 = sy(buf[off + 1])
         const x1 = sx(buf[off + 2])
-        const y0 = sy(buf[off + 3])
-        const y1 = sy(buf[off + 1])
+        const y1 = sy(buf[off + 3])
         const w = Math.max(minPx, x1 - x0)
         const h = Math.max(minPx, y1 - y0)
         const cx = (x0 + x1) * 0.5 - w * 0.5
@@ -737,6 +949,18 @@ export class PinOverlayRenderer {
         ctx.lineTo(sx(this.triStaging[o2]), sy(this.triStaging[o2 + 1]))
         ctx.closePath()
         ctx.fill()
+      }
+      if (edgeVertCount >= 2) {
+        ctx.lineWidth = Math.max(1, dpr)
+        for (let i = 0; i + 1 < edgeVertCount; i += 2) {
+          const o0 = i * 6
+          const o1 = (i + 1) * 6
+          ctx.strokeStyle = `rgba(${Math.round(this.edgeStaging[o0 + 2] * 255)},${Math.round(this.edgeStaging[o0 + 3] * 255)},${Math.round(this.edgeStaging[o0 + 4] * 255)},${this.edgeStaging[o0 + 5]})`
+          ctx.beginPath()
+          ctx.moveTo(sx(this.edgeStaging[o0]), sy(this.edgeStaging[o0 + 1]))
+          ctx.lineTo(sx(this.edgeStaging[o1]), sy(this.edgeStaging[o1 + 1]))
+          ctx.stroke()
+        }
       }
     }
     if (hlCount > 0) drawRectBuf(this.highlightStaging, hlCount, 6.0 * dpr)
