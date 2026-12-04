@@ -213,7 +213,7 @@ export interface FloorplanCommandHost {
   setUserBounds: (next: UserFloorplanBound[]) => void
   setSelectedUserBoundId: (id: string | null) => void
   setShowUserBoundViolations: (on: boolean) => void
-  highlightBoundTargets: (nodePaths: string[], boundName: string, color?: string) => void
+  highlightBoundTargets: (nodePaths: string[], boundName: string, color?: string, ffOnly?: boolean) => void
   setReviewPins: (next: ReviewPin[]) => void
   setChecklistVerdicts: (next: ChecklistVerdict[]) => void
   setOverallVerdict: (verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION') => void
@@ -1587,6 +1587,7 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
           id: b.id,
           name: b.name,
           type: b.bound_type,
+          ff_only: Boolean(b.ff_only),
           inside_pct: an?.insidePct ?? null,
           outside_cells: an?.estimatedOutsideCells ?? 0,
         }
@@ -2019,6 +2020,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         return {
           name: ub.name,
           type: ub.bound_type,
+          ff_only: Boolean(ub.ff_only),
           inside_pct: an?.insidePct ?? null,
           outside_cells: an?.estimatedOutsideCells ?? 0,
           outside_macros: an?.outsideMacros?.length ?? 0,
@@ -3281,6 +3283,7 @@ export async function executeFloorplanActions(
           }
           const sourceTool = action.sourceTool || 'fusion_compiler'
           const boundType = action.boundType || 'fence'
+          const ffOnly = Boolean(action.ffOnly)
           const points = rectToPolygon(bx0, by0, bx1, by1)
           const memberPatterns = action.memberPatterns || []
           const newBound: UserFloorplanBound = {
@@ -3290,12 +3293,14 @@ export async function executeFloorplanActions(
             bound_type: boundType,
             points,
             member_patterns: memberPatterns,
+            ...(ffOnly ? { ff_only: true } : {}),
             command: formatBoundCommand({
               name,
               source_tool: sourceTool,
               bound_type: boundType,
               points,
               member_patterns: memberPatterns,
+              ff_only: ffOnly,
             }),
             color: pickUserBoundColor(workingUserBounds.map(b => b.color || '').filter(Boolean), workingUserBounds.length),
             visible: true,
@@ -3352,8 +3357,8 @@ export async function executeFloorplanActions(
             record(false, `Bound '${hit.name}'에 매칭된 셀 계층이 없습니다.`)
             break
           }
-          host.highlightBoundTargets(an.matchedNodePaths, hit.name, hit.color)
-          record(true, `Bound '${hit.name}' 대상 ${an.matchedNodePaths.length}개 색칠`)
+          host.highlightBoundTargets(an.matchedNodePaths, hit.name, hit.color, Boolean(hit.ff_only))
+          record(true, `Bound '${hit.name}' 대상 ${an.matchedNodePaths.length}개 색칠${hit.ff_only ? ' (FF+LAT)' : ''}`)
           break
         }
 
@@ -4091,7 +4096,7 @@ function extractQuotedOrIdentifier(text: string, stopWords: RegExp): string | nu
 }
 
 function looksLikeBoundTcl(raw: string): boolean {
-  return /\b(?:create_bound|createFence|createGuide|createInstGroup|addInstToInstGroup|setObjFPlanBox)\b/i.test(raw)
+  return /\b(?:create_bound|create_movebound|create_placement_bound|add_to_bound|createFence|createGuide|createRegion|createSoftGuide|create_fence|create_guide|create_region|createInstGroup|create_inst_group|create_group|addInstToInstGroup|add_to_group|setObjFPlanBox)\b/i.test(raw)
 }
 
 function parseClauseToPlan(

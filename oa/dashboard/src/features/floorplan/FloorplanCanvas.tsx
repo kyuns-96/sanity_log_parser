@@ -158,7 +158,7 @@ import {
   type PtTimingPath,
   type ResolvedPtTimingPath,
 } from './ptTiming'
-import type { CellNameKind, CellNamePackStore, ResolvedCellNameEntry } from './cellNamePack'
+import type { CellKindFilter, CellNamePackStore, ResolvedCellNameEntry } from './cellNamePack'
 import {
   USER_BOUND_PALETTE,
   USER_BOUND_TYPE_LABELS,
@@ -272,7 +272,7 @@ interface FloorplanCanvasProps {
   metrics?: FloorplanMetricsData | null
   cellPackStore?: CellPackStore | null
   cellNamePackStore?: CellNamePackStore | null
-  cellKindFilter?: 'all' | CellNameKind
+  cellKindFilter?: CellKindFilter
   highlightedCell?: ResolvedCellNameEntry | null
   onSelectCell?: (cell: ResolvedCellNameEntry | null) => void
   compareCellPackStore?: CellPackStore | null
@@ -363,6 +363,7 @@ interface FloorplanCanvasProps {
   onSelectUserBound?: (id: string | null) => void
   showUserBoundViolations?: boolean
   boundDrawMode?: boolean
+  boundDrawFfOnly?: boolean
   onCancelBoundDrawMode?: () => void
   onFinishDrawBound?: (bbox: [number, number, number, number]) => void
   onUpdateUserBoundGeometry?: (
@@ -468,6 +469,7 @@ export function FloorplanCanvas({
   onSelectUserBound,
   showUserBoundViolations = true,
   boundDrawMode = false,
+  boundDrawFfOnly = false,
   onCancelBoundDrawMode,
   onFinishDrawBound,
   onUpdateUserBoundGeometry,
@@ -2356,6 +2358,7 @@ export function FloorplanCanvas({
   const cellKindMask =
     cellKindFilter === 'ff' ? 2
     : cellKindFilter === 'lat' ? 4
+    : cellKindFilter === 'seq' ? 6
     : cellKindFilter === 'std' ? 1
     : 7
 
@@ -5486,6 +5489,7 @@ export function FloorplanCanvas({
           canWrite={canWrite}
           tool={tool}
           boundDrawMode={boundDrawMode}
+          boundDrawFfOnly={boundDrawFfOnly}
           vbX={vbX}
           vbY={vbY}
           vbW={vbW}
@@ -5505,7 +5509,7 @@ export function FloorplanCanvas({
 
         {!isOffscreenCapture && boundDrawMode && (
           <div className="fp-bound-draw-banner" role="status">
-            <span>Bound 그리기 모드 — 도면에서 드래그하여 영역을 지정하세요 (Esc 취소)</span>
+            <span>{boundDrawFfOnly ? 'Bound 그리기 모드 (FF only · FF+LAT)' : 'Bound 그리기 모드'} — 도면에서 드래그하여 영역을 지정하세요 (Esc 취소)</span>
             <button type="button" onClick={() => onCancelBoundDrawMode?.()}>
               <X size={12} />취소
             </button>

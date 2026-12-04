@@ -271,6 +271,8 @@ def build_confluence_storage_xhtml(
             tool_raw = str(br.get("source_tool") or "fusion_compiler")
             tool_lbl = "Fusion Compiler" if tool_raw == "fusion_compiler" else "Innovus"
             btype = str(br.get("bound_type") or "fence").upper()
+            ff_only = bool(br.get("ff_only"))
+            btype_s = f"{btype} · FF ONLY" if ff_only else btype
             bbox = br.get("bbox")
             if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
                 b0, b1, b2, b3 = (escape(str(c)) for c in bbox)
@@ -297,18 +299,20 @@ def build_confluence_storage_xhtml(
                     except (TypeError, ValueError):
                         out_cells_i = 0
                     if out_cells_i > 0:
-                        extra_parts.append(f"이탈 ~{out_cells_i:,} cells")
-                if out_macros:
+                        unit_lbl = "FF/LAT" if ff_only else "cells"
+                        extra_parts.append(f"이탈 {'~' if not ff_only else ''}{out_cells_i:,} {unit_lbl}")
+                if out_macros and not ff_only:
                     extra_parts.append(f"Macro 이탈 {len(out_macros)}개")
                 extra_s = f" ({', '.join(extra_parts)})" if extra_parts else ""
-                contain_s = f'<span style="color:{col};font-weight:700;">{pct_val:.1f}% 포함</span>{escape(extra_s)}'
+                pct_prefix = "FF/LAT " if ff_only else ""
+                contain_s = f'<span style="color:{col};font-weight:700;">{pct_prefix}{pct_val:.1f}% 포함</span>{escape(extra_s)}'
             else:
                 contain_s = "—"
             tbl.append(
                 f"<tr><td>{r_idx}</td>"
                 f"<td><code>{escape(str(br.get('name') or ''))}</code></td>"
                 f"<td>{escape(tool_lbl)}</td>"
-                f"<td><code>{escape(btype)}</code></td>"
+                f"<td><code>{escape(btype_s)}</code></td>"
                 f"<td>{coord_s}</td>"
                 f"<td>{pat_s}</td>"
                 f"<td>{contain_s}</td></tr>"

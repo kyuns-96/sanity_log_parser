@@ -183,6 +183,7 @@ export interface ConfluenceInstanceSummary {
 export interface ConfluenceUserBoundSummary {
   id: string
   name: string
+  ff_only?: boolean
   inside_pct: number | null
   total_cells: number
   outside_cells: number

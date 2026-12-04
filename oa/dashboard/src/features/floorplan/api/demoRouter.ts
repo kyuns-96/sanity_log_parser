@@ -961,11 +961,13 @@ export async function handleDemoFloorplanRequest<T>(
           const coordStr = xs.length ? `<code>(${Math.min(...xs).toFixed(1)}, ${Math.min(...ys).toFixed(1)}) ~ (${Math.max(...xs).toFixed(1)}, ${Math.max(...ys).toFixed(1)})</code>` : '—'
           const patStr = ub.member_patterns?.length ? ub.member_patterns.slice(0, 4).map(p => `<code>${esc(p)}</code>`).join(', ') : '—'
           const sum = ubSummaryMap.get(ub.id) || ubSummaryMap.get(ub.name)
+          const ffOnly = Boolean(ub.ff_only)
+          const btypeLbl = ffOnly ? `${ub.bound_type.toUpperCase()} · FF ONLY` : ub.bound_type.toUpperCase()
           const containStr = sum && sum.inside_pct !== null
-            ? `<span style="color:${sum.inside_pct >= 99.5 && !sum.outside_macros.length ? '#166534' : sum.inside_pct >= 80 && !sum.outside_macros.length ? '#b45309' : '#dc2626'};font-weight:700;">${sum.inside_pct.toFixed(1)}% 포함</span>${sum.outside_cells > 0 ? ` (이탈 ~${sum.outside_cells.toLocaleString()} cells)` : ''}`
+            ? `<span style="color:${sum.inside_pct >= 99.5 && !sum.outside_macros.length ? '#166534' : sum.inside_pct >= 80 && !sum.outside_macros.length ? '#b45309' : '#dc2626'};font-weight:700;">${ffOnly ? 'FF/LAT ' : ''}${sum.inside_pct.toFixed(1)}% 포함</span>${sum.outside_cells > 0 ? ` (이탈 ${ffOnly ? '' : '~'}${sum.outside_cells.toLocaleString()} ${ffOnly ? 'FF/LAT' : 'cells'})` : ''}`
             : '—'
           if (ub.command?.trim()) cmdLines.push(`# [${toolLbl}] ${ub.name}\n${ub.command.trim()}`)
-          return `<tr><td>${i + 1}</td><td><code>${esc(ub.name)}</code></td><td>${esc(toolLbl)}</td><td><code>${esc(ub.bound_type.toUpperCase())}</code></td><td>${coordStr}</td><td>${patStr}</td><td>${containStr}</td></tr>`
+          return `<tr><td>${i + 1}</td><td><code>${esc(ub.name)}</code></td><td>${esc(toolLbl)}</td><td><code>${esc(btypeLbl)}</code></td><td>${coordStr}</td><td>${patStr}</td><td>${containStr}</td></tr>`
         }).join('')
         const cmdBlock = cmdLines.length
           ? `<pre style="margin:6px 0 12px;padding:9px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#0f172a;color:#e2e8f0;overflow:auto;font-size:11.5px;line-height:1.45;"><code style="background:transparent;color:inherit;padding:0;font-size:inherit;">${esc(cmdLines.join('\n'))}</code></pre>`

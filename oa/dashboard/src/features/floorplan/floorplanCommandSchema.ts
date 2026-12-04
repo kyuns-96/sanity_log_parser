@@ -175,6 +175,7 @@ export type FloorplanAction =
       boundType?: UserBoundType
       memberPatterns?: string[]
       sourceTool?: BoundSourceTool
+      ffOnly?: boolean
     }
   | { type: 'bound.focus'; nameOrId: string }
   | { type: 'bound.toggle_violations'; enabled: boolean }
@@ -1202,6 +1203,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const sourceTool = typeof raw.sourceTool === 'string' && VALID_BOUND_TOOLS.has(raw.sourceTool as BoundSourceTool)
         ? (raw.sourceTool as BoundSourceTool)
         : undefined
+      const ffOnly = asBoolean(raw.ffOnly)
       return {
         ok: true,
         value: {
@@ -1211,6 +1213,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(boundType ? { boundType } : {}),
           ...(memberPatterns?.length ? { memberPatterns } : {}),
           ...(sourceTool ? { sourceTool } : {}),
+          ...(ffOnly !== undefined ? { ffOnly } : {}),
         },
         errors: [],
       }

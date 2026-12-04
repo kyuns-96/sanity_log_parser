@@ -248,7 +248,7 @@ CTS Actions (has_cts_pack=true일 때만):
 
 _REVIEW_BOUND_SECTION = """
 Bound Actions:
-- bound.add_from_tcl{tcl,tool?:"auto"|"fusion_compiler"|"innovus"}, bound.add_box{name?,bbox:[x0,y0,x1,y1],boundType?:"fence"|"guide"|"soft"|"exclusive"|"movebound"|"region",memberPatterns?:[...]}, bound.focus{nameOrId}, bound.toggle_violations{enabled}, bound.highlight_targets{nameOrId}, bound.remove{nameOrId}"""
+- bound.add_from_tcl{tcl,tool?:"auto"|"fusion_compiler"|"innovus"}, bound.add_box{name?,bbox:[x0,y0,x1,y1],boundType?:"fence"|"guide"|"soft"|"exclusive"|"movebound"|"region",memberPatterns?:[...],ffOnly?:bool}, bound.focus{nameOrId}, bound.toggle_violations{enabled}, bound.highlight_targets{nameOrId}, bound.remove{nameOrId}"""
 
 _REVIEW_SANDBOX_SECTION = """
 Sandbox 매크로 배치 Actions:
@@ -762,6 +762,7 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "path_id": "pathId",
     "show_waypoints": "showWaypoints",
     "bound_type": "boundType",
+    "ff_only": "ffOnly",
     "member_patterns": "memberPatterns",
     "source_tool": "sourceTool",
     "name_or_id": "nameOrId",
@@ -1420,6 +1421,8 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             pats = [s for s in (_clean_str(p, 240) for p in raw["memberPatterns"][:20]) if s]
             if pats:
                 out["memberPatterns"] = pats
+        if isinstance(raw.get("ffOnly"), bool):
+            out["ffOnly"] = raw["ffOnly"]
         return out
 
     if action_type == "bound.add_from_tcl":

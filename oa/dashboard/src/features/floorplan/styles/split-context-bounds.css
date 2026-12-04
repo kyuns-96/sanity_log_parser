@@ -390,7 +390,7 @@
   min-width: 0;
 }
 .fp-cell-kind-chip {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -426,6 +426,11 @@
   border-color: #d97706;
   color: #b45309;
 }
+.fp-cell-kind-chip.is-seq.is-active {
+  background: rgba(124, 58, 237, 0.14);
+  border-color: #7c3aed;
+  color: #6d28d9;
+}
 .fp-cell-kind-chip.is-std.is-active {
   background: rgba(13, 148, 136, 0.13);
   border-color: #0d9488;
@@ -440,6 +445,11 @@
   background: rgba(245, 158, 11, 0.22);
   border-color: #f59e0b;
   color: #fcd34d;
+}
+:root[data-theme='dark'] .fp-cell-kind-chip.is-seq.is-active {
+  background: rgba(167, 139, 250, 0.22);
+  border-color: #a78bfa;
+  color: #ddd6fe;
 }
 :root[data-theme='dark'] .fp-cell-kind-chip.is-std.is-active {
   background: rgba(45, 212, 191, 0.18);
@@ -795,9 +805,19 @@
   background: rgba(245, 158, 11, 0.16);
   color: #b45309;
 }
+.fp-cmu-mini-btn.is-ff-active {
+  border-color: #7c3aed;
+  background: rgba(124, 58, 237, 0.15);
+  color: #6d28d9;
+}
 :root[data-theme='dark'] .fp-cmu-mini-btn.is-active {
   color: #fde68a;
   background: rgba(245, 158, 11, 0.22);
+}
+:root[data-theme='dark'] .fp-cmu-mini-btn.is-ff-active {
+  border-color: #a78bfa;
+  color: #ddd6fe;
+  background: rgba(167, 139, 250, 0.22);
 }
 
 .fp-cmu-cmd-input {
@@ -970,6 +990,31 @@
 }
 :root[data-theme='dark'] .fp-cmu-tag.is-tool-fusion_compiler { color: #c4b5fd; }
 :root[data-theme='dark'] .fp-cmu-tag.is-tool-innovus { color: #7dd3fc; }
+
+.fp-cmu-tag-btn {
+  cursor: pointer;
+  opacity: 0.62;
+  transition: opacity 0.12s ease, border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.fp-cmu-tag-btn:hover {
+  opacity: 1;
+  border-color: #7c3aed;
+  color: #6d28d9;
+}
+.fp-cmu-tag.is-ff-on,
+.fp-cmu-tag-btn.is-ff-on {
+  opacity: 1;
+  border-color: rgba(124, 58, 237, 0.55);
+  background: rgba(124, 58, 237, 0.15);
+  color: #6d28d9;
+}
+:root[data-theme='dark'] .fp-cmu-tag-btn:hover,
+:root[data-theme='dark'] .fp-cmu-tag.is-ff-on,
+:root[data-theme='dark'] .fp-cmu-tag-btn.is-ff-on {
+  border-color: rgba(167, 139, 250, 0.6);
+  background: rgba(167, 139, 250, 0.22);
+  color: #ddd6fe;
+}
 
 .fp-cmu-row-actions {
   flex: none;
