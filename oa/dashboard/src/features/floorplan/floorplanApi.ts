@@ -215,6 +215,27 @@ export async function floorplanRequest<T>(
           })),
         }
       }
+      if (det.pin_pack) {
+        det.pin_pack = {
+          ...det.pin_pack,
+          format_version: toNum(det.pin_pack.format_version, 1),
+          template_count: toNum(det.pin_pack.template_count, 0),
+          pin_count: toNum(det.pin_pack.pin_count, 0),
+          rect_count: toNum(det.pin_pack.rect_count, 0),
+          poly_count: toNum(det.pin_pack.poly_count, 0),
+          std_cell_count: toNum(det.pin_pack.std_cell_count, 0),
+          mapped_cell_count: toNum(det.pin_pack.mapped_cell_count, 0),
+          macro_count: toNum(det.pin_pack.macro_count, 0),
+          mapped_macro_count: toNum(det.pin_pack.mapped_macro_count, 0),
+          total_bytes: toNum(det.pin_pack.total_bytes, 0),
+          pin_layers: Array.isArray(det.pin_pack.pin_layers) ? det.pin_pack.pin_layers.map(String) : [],
+          parts: (det.pin_pack.parts || []).map(p => ({
+            ...p,
+            part_no: toNum(p.part_no, 0),
+            byte_length: toNum(p.byte_length, 0),
+          })),
+        }
+      }
       if (det.review) {
         det.review.review_pins = (det.review.review_pins || []).map(p => ({ ...p, number: toNum(p.number, 1), x: toNum(p.x), y: toNum(p.y) }))
         det.review.datapaths = (det.review.datapaths || []).map(dp => ({

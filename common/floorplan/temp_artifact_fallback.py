@@ -721,6 +721,60 @@ def temp_archive_previous_cell_name_packs(
     )
 
 
+def temp_list_pin_pack_parts(
+    conn: Any,
+    schema: str,
+    *,
+    native_project_id: str,
+    native_block_id: str,
+    version_tag: str,
+    pack_id: str | None = None,
+    design_stage: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return active pin_pack part rows stored in `fp_artifact_tmp` for activation validation."""
+    return _temp_list_pack_parts(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="placement",
+        pack_prefix="pin_pack",
+        pack_id=pack_id,
+        design_stage=design_stage,
+    )
+
+
+def temp_archive_previous_pin_packs(
+    conn: Any,
+    schema: str,
+    *,
+    native_project_id: str,
+    native_block_id: str,
+    version_tag: str,
+    keep_pack_id: str,
+    actor: str,
+    design_stage: str | None = None,
+    keep_artifact_ids: Sequence[UUID] | None = None,
+    keep_archived: int | None = None,
+) -> dict[str, int]:
+    """Archive (and optionally prune) superseded `pin_pack:*` artifacts in `fp_artifact_tmp`."""
+    return _temp_archive_previous_packs(
+        conn,
+        schema,
+        native_project_id=native_project_id,
+        native_block_id=native_block_id,
+        version_tag=version_tag,
+        artifact_kind="placement",
+        pack_prefix="pin_pack",
+        keep_pack_id=keep_pack_id,
+        actor=actor,
+        design_stage=design_stage,
+        keep_artifact_ids=keep_artifact_ids,
+        keep_archived=keep_archived,
+    )
+
+
 def temp_list_cts_pack_parts(
     conn: Any,
     schema: str,

@@ -31,7 +31,13 @@ from .classifier import (
     CELL_KIND_LAT,
     CELL_KIND_STD,
 )
-from .models import ModuleRegionSummary
+from .models import MacroBox, ModuleRegionSummary
+from .pin_pack import (
+    BuiltPinPack,
+    PIN_TEMPLATE_NONE,
+    build_canonical_pin_templates,
+    build_pin_pack_artifacts,
+)
 
 MODULE_TILE_GRID = 64  # 64x64 absolute area occupancy grid per std-cell hierarchy module
 MODULE_TILE_COUNT = MODULE_TILE_GRID * MODULE_TILE_GRID
@@ -86,7 +92,7 @@ class _FastModAcc:
 
 
 class _CellPackCollector:
-    """Per-worker std-cell bbox + 2-bit cell-kind collector (`array('H')` SoA per `(local_nid, cx, cy)`)."""
+    """Per-worker std-cell bbox + 2-bit cell-kind (+ optional pin template/orient) collector (`array('H')` SoA)."""
 
     __slots__ = (
         "size_map",
@@ -99,9 +105,13 @@ class _CellPackCollector:
         "node_ff_counts",
         "node_lat_counts",
         "chunks",
+        "collect_pins",
+        "master_map",
+        "master_keys",
+        "pin_chunks",
     )
 
-    def __init__(self) -> None:
+    def __init__(self, *, collect_pins: bool = False) -> None:
         self.size_map: dict[tuple[int, int], int] = {}
         self.size_list: list[tuple[int, int]] = []
         self.master_size_cache: dict[tuple[bytes, bool], int] = {}
@@ -112,6 +122,21 @@ class _CellPackCollector:
         self.node_ff_counts: list[int] = []
         self.node_lat_counts: list[int] = []
         self.chunks: dict[tuple[int, int, int], tuple[array, array, array]] = {}
+        self.collect_pins: bool = collect_pins
+        self.master_map: dict[bytes, int] = {}
+        self.master_keys: list[bytes] = []
+        self.pin_chunks: dict[tuple[int, int, int], tuple[array, bytearray]] = {}
+
+    def get_local_master_idx(self, master_b: bytes) -> int:
+        mid = self.master_map.get(master_b)
+        if mid is not None:
+            return mid
+        if len(self.master_keys) >= 65_534:
+            return PIN_TEMPLATE_NONE
+        mid = len(self.master_keys)
+        self.master_map[master_b] = mid
+        self.master_keys.append(master_b)
+        return mid
 
     def get_size_idx(self, master_b: bytes, rotated: bool, w_um: float, h_um: float, dbu: float) -> int:
         key = (master_b, rotated)
@@ -142,6 +167,8 @@ class _CellPackCollector:
         sid: int,
         c_area: float,
         kind_code: int = CELL_KIND_STD,
+        local_mid: int = PIN_TEMPLATE_NONE,
+        orient_code: int = 0,
     ) -> None:
         nid = self.node_map.get(node_key_b)
         if nid is None:
@@ -167,10 +194,16 @@ class _CellPackCollector:
             ys = array("H", (y_q,))
             ss = array("H", (packed_sid,))
             self.chunks[ckey] = (xs, ys, ss)
+            if self.collect_pins:
+                self.pin_chunks[ckey] = (array("H", (local_mid,)), bytearray((orient_code & 7,)))
         else:
             buf[0].append(x_q)
             buf[1].append(y_q)
             buf[2].append(packed_sid)
+            if self.collect_pins:
+                pbuf = self.pin_chunks[ckey]
+                pbuf[0].append(local_mid)
+                pbuf[1].append(orient_code & 7)
 
 
 class _CellNameCollector:
@@ -294,7 +327,7 @@ def _finalize_cell_name_pack(
     )
 
 
-def _finalize_cell_pack(
+def _finalize_cell_and_pin_pack(
     collectors: list[_CellPackCollector],
     *,
     fp_ver: str,
@@ -305,17 +338,47 @@ def _finalize_cell_pack(
     hier_depth: int,
     design_stage: str | None = None,
     preserved_paths: set[str] | None = None,
-) -> BuiltCellPack | None:
-    """Merge per-worker collectors deterministically (workers=1 == workers=N) and build `DAFPCELL` v1."""
-    if not collectors:
-        return None
-
-    # 1. Global deterministic size table (capped at MAX_SIZE_TABLE_V2 so top 2 bits carry cell_kind)
+    lef_macros: dict[str, dict[str, Any]] | None = None,
+    macros: list[MacroBox] | None = None,
+    include_pin_pack: bool = False,
+) -> tuple[BuiltCellPack | None, BuiltPinPack | None]:
+    """Merge per-worker collectors deterministically (workers=1 == workers=N) into `DAFPCELL` v2 + `DAFPPIN1` v1."""
+    has_std_collectors = bool(collectors)
     all_dims: set[tuple[int, int]] = set()
     for col in collectors:
         all_dims.update(col.size_list)
-    if not all_dims:
-        return None
+
+    # Edge case: no std cells, only Hard Macros with LEF pin geometry
+    if not has_std_collectors or not all_dims:
+        if include_pin_pack and lef_macros and macros:
+            used_macro_masters = {m.master for m in macros if m.master in lef_macros}
+            pin_dbu = max(
+                max(1, int(dbu)),
+                max((int(round(float(lef_macros[m].get("lef_units_dbu") or dbu))) for m in used_macro_masters), default=int(dbu)),
+            )
+            pin_layers, coord_gcd, templates_dbu, master_to_tid = build_canonical_pin_templates(
+                used_macro_masters,
+                lef_macros,
+                dbu=pin_dbu,
+            )
+            macro_tids = [master_to_tid.get(m.master, -1) for m in macros]
+            built_pin = build_pin_pack_artifacts(
+                fp_ver=fp_ver,
+                design_name=design_name,
+                dbu=pin_dbu,
+                pin_layers=pin_layers,
+                coord_gcd_dbu=coord_gcd,
+                templates_dbu=templates_dbu,
+                chunk_blocks=[],
+                macro_templates=macro_tids,
+                mapped_cell_count=0,
+                cell_pack_id=None,
+                design_stage=design_stage,
+            )
+            return None, built_pin
+        return None, None
+
+    # 1. Global deterministic size table (capped at MAX_SIZE_TABLE_V2 so top 2 bits carry cell_kind)
     size_table_dbu = sorted(all_dims)[:MAX_SIZE_TABLE_V2]
     global_size_idx = {dim: idx for idx, dim in enumerate(size_table_dbu)}
 
@@ -341,7 +404,7 @@ def _finalize_cell_pack(
         worker_clean_paths.append(clean_list)
 
     if not direct_counts:
-        return None
+        return None, None
 
     # 3. Expand ancestor paths (normal nodes up to hier_depth; preserved controller nodes up to MAX_NODE_DEPTH)
     preserved_norm: set[str] = set()
@@ -450,13 +513,57 @@ def _finalize_cell_pack(
             )
         )
 
+    # 3b. Optional canonical pin template table across actually used std-cell & Hard Macro masters
+    build_pins = bool(include_pin_pack and lef_macros and any(col.collect_pins for col in collectors))
+    pin_layers: list[str] = []
+    pin_coord_gcd = 1
+    pin_dbu = max(1, int(dbu))
+    templates_dbu: list[Any] = []
+    master_to_tid: dict[str, int] = {}
+    worker_master_remaps: list[list[int]] = []
+    if build_pins and lef_macros is not None:
+        used_masters: set[str] = set()
+        worker_clean_masters: list[list[str]] = []
+        for col in collectors:
+            cm_list: list[str] = []
+            for raw_mb in col.master_keys:
+                raw_ms = raw_mb.decode("utf-8", "replace")
+                clean_ms = raw_mb.replace(b"\\", b"").decode("utf-8", "replace") if b"\\" in raw_mb else raw_ms
+                chosen = clean_ms if clean_ms in lef_macros else raw_ms
+                cm_list.append(chosen)
+                if chosen in lef_macros:
+                    used_masters.add(chosen)
+            worker_clean_masters.append(cm_list)
+        for m in macros or ():
+            if m.master in lef_macros:
+                used_masters.add(m.master)
+        max_lef_dbu = max(
+            (int(round(float(lef_macros[m].get("lef_units_dbu") or dbu))) for m in used_masters if m in lef_macros),
+            default=int(dbu),
+        )
+        pin_dbu = max(max(1, int(dbu)), max_lef_dbu)
+        pin_layers, pin_coord_gcd, templates_dbu, master_to_tid = build_canonical_pin_templates(
+            used_masters,
+            lef_macros,
+            dbu=pin_dbu,
+        )
+        if not templates_dbu:
+            build_pins = False
+        else:
+            for cm_list in worker_clean_masters:
+                worker_master_remaps.append([master_to_tid.get(ms, PIN_TEMPLATE_NONE) for ms in cm_list])
+
     # 4. Merge chunks into global `(global_nid, cx, cy)` preserving top 2-bit `cell_kind` in `size_idx`
     merged_chunks: dict[tuple[int, int, int], tuple[array, array, array]] = {}
+    merged_pin_chunks: dict[tuple[int, int, int], tuple[array, bytearray]] | None = {} if build_pins else None
+    mapped_cell_count = 0
     kind_mask = ~CELL_PACK_SIZE_MASK & 0xFFFF
-    for col, clean_paths in zip(collectors, worker_clean_paths):
+    for w_idx, (col, clean_paths) in enumerate(zip(collectors, worker_clean_paths)):
         size_remap = [global_size_idx.get(dim, 0) for dim in col.size_list]
         identity_sizes = all(size_remap[i] == i for i in range(len(size_remap)))
         node_remap = [path_to_gid[_resolve_kept(p)] for p in clean_paths]
+        m_remap = worker_master_remaps[w_idx] if build_pins else []
+        m_remap_len = len(m_remap)
         for (lnid, cx, cy), (xs, ys, ss) in col.chunks.items():
             gnid = node_remap[lnid]
             gkey = (gnid, cx, cy)
@@ -476,7 +583,36 @@ def _finalize_cell_pack(
                 dst[1].extend(ys)
                 dst[2].extend(remapped_ss)
 
-    return build_cell_pack_artifacts(
+            if merged_pin_chunks is not None:
+                p_src = col.pin_chunks.get((lnid, cx, cy))
+                if p_src is not None:
+                    raw_mids, raw_orients = p_src
+                    remapped_tids = array(
+                        "H",
+                        (m_remap[m] if m < m_remap_len else PIN_TEMPLATE_NONE for m in raw_mids),
+                    )
+                    for tid_v in remapped_tids:
+                        if tid_v != PIN_TEMPLATE_NONE:
+                            mapped_cell_count += 1
+                    pdst = merged_pin_chunks.get(gkey)
+                    if pdst is None:
+                        merged_pin_chunks[gkey] = (remapped_tids, bytearray(raw_orients))
+                    else:
+                        pdst[0].extend(remapped_tids)
+                        pdst[1].extend(raw_orients)
+                else:
+                    n_c = len(xs)
+                    empty_tids = array("H", [PIN_TEMPLATE_NONE]) * n_c
+                    empty_ors = bytearray(n_c)
+                    pdst = merged_pin_chunks.get(gkey)
+                    if pdst is None:
+                        merged_pin_chunks[gkey] = (empty_tids, empty_ors)
+                    else:
+                        pdst[0].extend(empty_tids)
+                        pdst[1].extend(empty_ors)
+
+    pin_blocks_out: list[tuple[int, int, int, bytes, int, int]] | None = [] if build_pins else None
+    built_cell_pack = build_cell_pack_artifacts(
         fp_ver=fp_ver,
         design_name=design_name,
         dbu=dbu,
@@ -488,4 +624,53 @@ def _finalize_cell_pack(
         chunks_by_key=merged_chunks,
         design_stage=design_stage,
         has_cell_kinds=True,
+        pin_chunks_by_key=merged_pin_chunks,
+        pin_blocks_out=pin_blocks_out,
     )
+
+    built_pin_pack: BuiltPinPack | None = None
+    if build_pins and pin_blocks_out is not None:
+        macro_tids = [master_to_tid.get(m.master, -1) for m in (macros or ())]
+        built_pin_pack = build_pin_pack_artifacts(
+            fp_ver=fp_ver,
+            design_name=design_name,
+            dbu=pin_dbu,
+            pin_layers=pin_layers,
+            coord_gcd_dbu=pin_coord_gcd,
+            templates_dbu=templates_dbu,
+            chunk_blocks=pin_blocks_out,
+            macro_templates=macro_tids,
+            mapped_cell_count=mapped_cell_count,
+            cell_pack_id=built_cell_pack.index.pack_id,
+            design_stage=design_stage,
+        )
+
+    return built_cell_pack, built_pin_pack
+
+
+def _finalize_cell_pack(
+    collectors: list[_CellPackCollector],
+    *,
+    fp_ver: str,
+    design_name: str,
+    dbu: int,
+    die_bbox_dbu: tuple[int, int, int, int],
+    hier_separator: str,
+    hier_depth: int,
+    design_stage: str | None = None,
+    preserved_paths: set[str] | None = None,
+) -> BuiltCellPack | None:
+    """Backward-compatible wrapper returning `BuiltCellPack | None`."""
+    cp, _ = _finalize_cell_and_pin_pack(
+        collectors,
+        fp_ver=fp_ver,
+        design_name=design_name,
+        dbu=dbu,
+        die_bbox_dbu=die_bbox_dbu,
+        hier_separator=hier_separator,
+        hier_depth=hier_depth,
+        design_stage=design_stage,
+        preserved_paths=preserved_paths,
+        include_pin_pack=False,
+    )
+    return cp

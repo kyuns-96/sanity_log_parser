@@ -99,6 +99,32 @@ _PT_B_RE = re.compile(rb"\(\s*([+-]?\d+|\*)\s+([+-]?\d+|\*)\s*\)")
 _VALID_ORIENTS_B: dict[bytes, Orient] = {k.encode("ascii"): k for k in VALID_ORIENTS}
 
 
+def _parse_orient_code_b(ob: bytes) -> int:
+    """Fast 0-alloc byte parser for DEF orientation -> 3-bit code (0=N,1=S,2=E,3=W,4=FN,5=FS,6=FE,7=FW)."""
+    if not ob:
+        return 0
+    c0 = ob[0]
+    if c0 in (78, 110):  # N/n
+        return 0
+    if c0 in (83, 115):  # S/s
+        return 1
+    if c0 in (69, 101):  # E/e
+        return 2
+    if c0 in (87, 119):  # W/w
+        return 3
+    if c0 in (70, 102) and len(ob) >= 2:  # F/f
+        c1 = ob[1]
+        if c1 in (78, 110):
+            return 4
+        if c1 in (83, 115):
+            return 5
+        if c1 in (69, 101):
+            return 6
+        if c1 in (87, 119):
+            return 7
+    return 0
+
+
 def _expand_def_points_b(raw_pts: list[tuple[bytes, bytes]], dbu: float) -> list[tuple[float, float]]:
     pts: list[tuple[float, float]] = []
     prev_x, prev_y = 0.0, 0.0
@@ -624,6 +650,7 @@ def _process_components_block(
                     ignored_count += 1
                     continue
             # === HOT PATH: 99.99% Standard Cell ===
+            orient_code = 0
             orient_rot = False
             kw = rest_b.find(b"+ PLACED")
             if kw < 0:
@@ -638,11 +665,8 @@ def _process_components_block(
                         iy = int(pm_std.group(3))
                         ob = pm_std.group(4)
                         if ob:
-                            c0 = ob[0]
-                            if c0 in (69, 87, 101, 119):
-                                orient_rot = True
-                            elif c0 in (70, 102) and len(ob) >= 2 and ob[1] in (69, 87, 101, 119):
-                                orient_rot = True
+                            orient_code = _parse_orient_code_b(ob)
+                            orient_rot = orient_code in (2, 3, 6, 7)
                         kw = -2
             if kw >= 0:
                 lp = rest_b.find(b"(", kw + 7)
@@ -659,11 +683,8 @@ def _process_components_block(
                 if cell_pack_collector is not None:
                     tail = rest_b[rp + 1 :].lstrip()
                     if tail:
-                        c0 = tail[0]
-                        if c0 in (69, 87, 101, 119):
-                            orient_rot = True
-                        elif c0 in (70, 102) and len(tail) >= 2 and tail[1] in (69, 87, 101, 119):
-                            orient_rot = True
+                        orient_code = _parse_orient_code_b(tail)
+                        orient_rot = orient_code in (2, 3, 6, 7)
 
             std_count += 1
             std_area += c_area
@@ -738,7 +759,11 @@ def _process_components_block(
                         if y_q > 65535:
                             y_q = 65535
                 sid = cell_pack_collector.get_size_idx(master_b, orient_rot, c_w_um, c_h_um, dbu)
-                cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area, c_kind)
+                if cell_pack_collector.collect_pins:
+                    lmid = cell_pack_collector.get_local_master_idx(master_b)
+                    cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area, c_kind, lmid, orient_code)
+                else:
+                    cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area, c_kind)
 
             if cell_name_collector is not None:
                 nx_q = int((ix - die_x0_i) * inv_span_x_name + 0.5)
@@ -931,6 +956,7 @@ def _fork_parse_range(
     inv_span_y_tile: float = ctx["inv_span_y_tile"]
     sep_b: bytes = ctx["sep_b"]
     include_cell_pack: bool = ctx["include_cell_pack"]
+    include_pin_pack: bool = bool(ctx.get("include_pin_pack"))
     include_cell_name_pack: bool = ctx["include_cell_name_pack"]
     inv_span_x_name: float = ctx["inv_span_x_name"]
     inv_span_y_name: float = ctx["inv_span_y_name"]
@@ -968,7 +994,7 @@ def _fork_parse_range(
     drv_d1_d3_part = [0.0] * grid_len
     drv_d4_plus_part = [0.0] * grid_len
     mod_accs_part: dict[bytes, _FastModAcc] = {}
-    cp_collector = _CellPackCollector() if include_cell_pack else None
+    cp_collector = _CellPackCollector(collect_pins=include_pin_pack) if include_cell_pack else None
     cn_collector = _CellNameCollector() if include_cell_name_pack else None
     controller_cells_part: dict[bytes, tuple[str, str]] = {}
     seq_hashes_part: array | None = array("q") if mbist_index is not None else None

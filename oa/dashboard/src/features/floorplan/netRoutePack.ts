@@ -193,7 +193,12 @@ export async function fetchNetRouteDiffBinary(
 export function buildDemoNetRouteRenderBuffer(
   dieBbox: [number, number, number, number],
   mode: 'routes' | 'diff',
-  opts?: { bboxUm?: [number, number, number, number]; prefix?: string },
+  opts?: {
+    bboxUm?: [number, number, number, number]
+    prefix?: string
+    /** Optional real physical pin coordinates (from demo PinPackStore) to anchor floating/pin-landing vias. */
+    anchorPins?: { x: number; y: number; layerIdx?: number }[]
+  },
 ): NetRouteRenderBuffer {
   const t0 = performance.now()
   const [dx0, dy0, dx1, dy1] = opts?.bboxUm ?? dieBbox
@@ -212,6 +217,7 @@ export function buildDemoNetRouteRenderBuffer(
   }
 
   const netCount = mode === 'diff' ? 32 : 240
+  const anchors = opts?.anchorPins && opts.anchorPins.length > 0 ? opts.anchorPins : null
   const prefixClean = (opts?.prefix || '').trim()
   for (let i = 0; i < netCount; i++) {
     const modIdx = i % 8
@@ -219,8 +225,10 @@ export function buildDemoNetRouteRenderBuffer(
     if (prefixClean && !netName.toLowerCase().includes(prefixClean.toLowerCase())) continue
     if (sampleNets.length < 200) sampleNets.push(netName)
 
-    const bx = dx0 + nextRand() * w * 0.85 + w * 0.05
-    const by = dy0 + nextRand() * h * 0.85 + h * 0.05
+    const startAnchor = anchors && i < anchors.length ? anchors[i] : null
+    const endAnchor = anchors && i + 1 < anchors.length ? anchors[(i + 1) % anchors.length] : null
+    const bx = startAnchor ? startAnchor.x : dx0 + nextRand() * w * 0.85 + w * 0.05
+    const by = startAnchor ? startAnchor.y : dy0 + nextRand() * h * 0.85 + h * 0.05
     let cx = bx
     let cy = by
     const segsForNet = mode === 'diff' ? 8 : 6
@@ -230,12 +238,31 @@ export function buildDemoNetRouteRenderBuffer(
     let nMaxX = cx
     let nMaxY = cy
 
+    // Floating pin-landing via right on the anchored Driver/Load pin (simulates real M1->M2 landing via)
+    if (startAnchor) {
+      const aTag = mode === 'diff'
+        ? (status === 'added' ? NET_ROUTE_TAG_ADDED : status === 'removed' ? NET_ROUTE_TAG_REMOVED : NET_ROUTE_TAG_MODIFIED_NEW)
+        : (i % 19 === 0 ? NET_ROUTE_TAG_NDR : NET_ROUTE_TAG_NORMAL)
+      const fl = Math.max(0, Math.min(4, startAnchor.layerIdx ?? 0))
+      viaList.push(bx, by, fl, ((fl + 1) & 0xff) | (aTag << 8))
+    }
+
     for (let s = 0; s < segsForNet; s++) {
       const layerIdx = 1 + (s % 5)
       const isHoriz = layerIdx % 2 === 0
-      const span = (0.015 + nextRand() * 0.07) * (isHoriz ? w : h) * (nextRand() < 0.5 ? 1 : -1)
-      const nx = isHoriz ? Math.max(dx0, Math.min(dx1, cx + span)) : cx
-      const ny = isHoriz ? cy : Math.max(dy0, Math.min(dy1, cy + span))
+      let nx: number
+      let ny: number
+      if (endAnchor && s === segsForNet - 2) {
+        nx = endAnchor.x
+        ny = cy
+      } else if (endAnchor && s === segsForNet - 1) {
+        nx = endAnchor.x
+        ny = endAnchor.y
+      } else {
+        const span = (0.015 + nextRand() * 0.07) * (isHoriz ? w : h) * (nextRand() < 0.5 ? 1 : -1)
+        nx = isHoriz ? Math.max(dx0, Math.min(dx1, cx + span)) : cx
+        ny = isHoriz ? cy : Math.max(dy0, Math.min(dy1, cy + span))
+      }
       const widthUm = layerIdx >= 4 ? 0.14 : 0.07
       let tag = NET_ROUTE_TAG_NORMAL
       if (mode === 'diff') {
@@ -258,6 +285,14 @@ export function buildDemoNetRouteRenderBuffer(
       }
       cx = nx
       cy = ny
+    }
+
+    if (endAnchor) {
+      const aTag = mode === 'diff'
+        ? (status === 'added' ? NET_ROUTE_TAG_ADDED : status === 'removed' ? NET_ROUTE_TAG_REMOVED : NET_ROUTE_TAG_MODIFIED_NEW)
+        : (i % 19 === 0 ? NET_ROUTE_TAG_NDR : NET_ROUTE_TAG_NORMAL)
+      const fl = Math.max(0, Math.min(4, endAnchor.layerIdx ?? 0))
+      viaList.push(endAnchor.x, endAnchor.y, fl, ((fl + 1) & 0xff) | (aTag << 8))
     }
 
     if (mode === 'diff') {

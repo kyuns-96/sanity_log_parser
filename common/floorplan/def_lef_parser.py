@@ -40,9 +40,11 @@ from .def_cell_pack_collector import (
     _CellNameCollector,
     _CellPackCollector,
     _FastModAcc,
+    _finalize_cell_and_pin_pack,
     _finalize_cell_name_pack,
     _finalize_cell_pack,
 )
+from .pin_pack import BuiltPinPack
 from .def_components_parser import (
     COMP_BLOCK_BYTES,
     _END_SEC_RES,
@@ -101,7 +103,7 @@ from .top_bus_extractor import extract_top_bus_links_from_def
 PARALLEL_DEF_MIN_BYTES = 32 * 1024 * 1024  # Use fork workers for >= 32 MiB uncompressed DEF
 
 
-def parse_def_with_packs(
+def parse_def_with_all_packs(
     def_path: Path,
     lef_macros: dict[str, dict[str, Any]],
     *,
@@ -122,10 +124,11 @@ def parse_def_with_packs(
     workers: int | None = None,
     include_cell_pack: bool = True,
     include_cell_name_pack: bool = True,
+    include_pin_pack: bool = True,
     cell_hier_depth: int = 2,
     auto_detect_bist: bool = True,
-) -> tuple[FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None]:
-    """High-speed DEF(.gz) + LEF extractor returning `(FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None)`."""
+) -> tuple[FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None, BuiltPinPack | None]:
+    """High-speed DEF(.gz) + LEF extractor returning `(FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None, BuiltPinPack | None)`."""
     if not (1 <= cell_hier_depth <= MAX_HIER_DEPTH):
         raise ValueError(f"cell_hier_depth must be between 1 and {MAX_HIER_DEPTH}.")
     bist_b_lookup: dict[bytes, tuple[str, str | None]] = {}
@@ -210,7 +213,10 @@ def parse_def_with_packs(
     drv_d1_d3 = [0.0] * grid_len
     drv_d4_plus = [0.0] * grid_len
     mod_accs: dict[bytes, _FastModAcc] = {}
-    stream_cp_collector: _CellPackCollector | None = _CellPackCollector() if include_cell_pack else None
+    want_pin_collect = bool(include_pin_pack and include_cell_pack and lef_macros)
+    stream_cp_collector: _CellPackCollector | None = (
+        _CellPackCollector(collect_pins=want_pin_collect) if include_cell_pack else None
+    )
     fork_cp_collectors: list[_CellPackCollector] = []
     stream_cn_collector: _CellNameCollector | None = _CellNameCollector() if include_cell_name_pack else None
     fork_cn_collectors: list[_CellNameCollector] = []
@@ -718,6 +724,7 @@ def parse_def_with_packs(
             inv_span_y_tile=inv_ty,
             sep_b=sep_b,
             include_cell_pack=include_cell_pack,
+            include_pin_pack=want_pin_collect,
             include_cell_name_pack=include_cell_name_pack,
             inv_span_x_name=inv_nx,
             inv_span_y_name=inv_ny,
@@ -899,7 +906,8 @@ def parse_def_with_packs(
             preserved_ctrl_paths.add(clean_cp)
 
     built_cell_pack: BuiltCellPack | None = None
-    if include_cell_pack and std_cell_count > 0:
+    built_pin_pack: BuiltPinPack | None = None
+    if (include_cell_pack and std_cell_count > 0) or (include_pin_pack and lef_macros and macros):
         cp_collectors = list(fork_cp_collectors)
         if stream_cp_collector is not None and stream_cp_collector.node_keys:
             cp_collectors.append(stream_cp_collector)
@@ -907,8 +915,8 @@ def parse_def_with_packs(
         y0_i = int(round(y0 * dbu))
         x1_i = max(x0_i + 1, int(round(x1 * dbu)))
         y1_i = max(y0_i + 1, int(round(y1 * dbu)))
-        built_cell_pack = _finalize_cell_pack(
-            cp_collectors,
+        built_cell_pack, built_pin_pack = _finalize_cell_and_pin_pack(
+            cp_collectors if include_cell_pack else [],
             fp_ver=fp_ver,
             design_name=design_name,
             dbu=max(1, int(round(dbu))),
@@ -917,6 +925,9 @@ def parse_def_with_packs(
             hier_depth=cell_hier_depth,
             design_stage=design_stage,
             preserved_paths=preserved_ctrl_paths or None,
+            lef_macros=lef_macros,
+            macros=macros,
+            include_pin_pack=bool(include_pin_pack and lef_macros),
         )
 
     built_cell_name_pack: BuiltCellNamePack | None = None
@@ -1165,6 +1176,58 @@ def parse_def_with_packs(
                 else {}
             ),
         },
+    )
+    return scene, built_cell_pack, built_cell_name_pack, built_pin_pack
+
+
+def parse_def_with_packs(
+    def_path: Path,
+    lef_macros: dict[str, dict[str, Any]],
+    *,
+    fp_ver: str,
+    prev_fp_ver: str | None = None,
+    design_stage: str | None = None,
+    tool_name: str | None = None,
+    net_ver: str | None = None,
+    revision: str | None = None,
+    layout: str | None = None,
+    eco_num: str | None = None,
+    scope_kind: str = "subblock",
+    bist_map: dict[str, dict[str, str | None] | str] | None = None,
+    macro_classifier: FloorplanMacroClassifier | None = None,
+    cell_classifier: FloorplanCellClassifier | None = None,
+    hierarchy_separator: str = "/",
+    grid_size: int = 64,
+    workers: int | None = None,
+    include_cell_pack: bool = True,
+    include_cell_name_pack: bool = True,
+    cell_hier_depth: int = 2,
+    auto_detect_bist: bool = True,
+) -> tuple[FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None]:
+    """Backward-compatible DEF(.gz) + LEF extractor returning `(FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None)`."""
+    scene, built_cell_pack, built_cell_name_pack, _ = parse_def_with_all_packs(
+        def_path,
+        lef_macros,
+        fp_ver=fp_ver,
+        prev_fp_ver=prev_fp_ver,
+        design_stage=design_stage,
+        tool_name=tool_name,
+        net_ver=net_ver,
+        revision=revision,
+        layout=layout,
+        eco_num=eco_num,
+        scope_kind=scope_kind,
+        bist_map=bist_map,
+        macro_classifier=macro_classifier,
+        cell_classifier=cell_classifier,
+        hierarchy_separator=hierarchy_separator,
+        grid_size=grid_size,
+        workers=workers,
+        include_cell_pack=include_cell_pack,
+        include_cell_name_pack=include_cell_name_pack,
+        include_pin_pack=False,
+        cell_hier_depth=cell_hier_depth,
+        auto_detect_bist=auto_detect_bist,
     )
     return scene, built_cell_pack, built_cell_name_pack
 

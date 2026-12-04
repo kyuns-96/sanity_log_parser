@@ -33,6 +33,7 @@ from vwp_bridge.area_power.floorplan_ingest import (
     FloorplanCtsPackInput,
     FloorplanIngestInput,
     FloorplanNetRoutePackInput,
+    FloorplanPinPackInput,
     FloorplanRoutingPackInput,
     check_missing_floorplan_cas_chunks,
     ingest_floorplan,
@@ -42,6 +43,7 @@ from vwp_bridge.area_power.floorplan_ingest import (
     ingest_floorplan_cell_pack,
     ingest_floorplan_cts_pack,
     ingest_floorplan_net_route_pack,
+    ingest_floorplan_pin_pack,
     ingest_floorplan_routing_pack,
 )
 from vwp_bridge.area_power.ingest import ingest_upload
@@ -342,6 +344,16 @@ def create_app(settings=None, db=None) -> FastAPI:
         except (ValueError, TypeError, ValidationError) as exc:
             raise DomainError("Cell name pack metadata is invalid.", code="invalid_metadata") from exc
         result = await run_in_threadpool(ingest_floorplan_cell_name_pack, db, settings, raw_bytes, filename, body, "vwp_server")
+        return JSONResponse(public(result), status_code=201)
+
+    @app.post("/api/area-power/floorplans/pin-pack", status_code=201)
+    async def upload_floorplan_pin_pack(request: Request):
+        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
+        try:
+            body = FloorplanPinPackInput.model_validate(loads(metadata_json))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Pin pack metadata is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(ingest_floorplan_pin_pack, db, settings, raw_bytes, filename, body, "vwp_server")
         return JSONResponse(public(result), status_code=201)
 
     @app.post("/api/area-power/floorplans/cts-pack", status_code=201)

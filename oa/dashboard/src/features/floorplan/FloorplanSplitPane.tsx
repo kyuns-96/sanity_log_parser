@@ -37,6 +37,7 @@ import {
   type CellNamePackStore,
   type ResolvedCellNameEntry,
 } from './cellNamePack'
+import { buildDemoPinPackStore, loadPinPackStore, type PinPackStore } from './pinPack'
 import { buildDemoRoutingPackStore, loadRoutingPackStore, type RoutingPackStore } from './routingPack'
 import {
   DEFAULT_CTS_VIEW_STATE,
@@ -622,6 +623,7 @@ export function SecondarySplitPane({
   const [cellPackLoading, setCellPackLoading] = useState(false)
   const [cellPackStreaming, setCellPackStreaming] = useState(false)
   const [cellNamePackStore, setCellNamePackStore] = useState<CellNamePackStore | null>(null)
+  const [pinPackStore, setPinPackStore] = useState<PinPackStore | null>(null)
   const [cellKindFilter, setCellKindFilter] = useState<CellKindFilter>('all')
   const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
@@ -997,6 +999,69 @@ export function SecondarySplitPane({
       activeStore?.dispose()
     }
   }, [authRequest, demo, detail?.cell_name_pack, detail?.scene, cellPackStore])
+
+  // Load PinPackStore (DAFPPIN1 v1 physical pin geometry & orientation)
+  useEffect(() => {
+    const sc = detail?.scene
+    const pp = detail?.pin_pack
+    if (!sc || (!demo && !pp)) {
+      setPinPackStore(prev => {
+        prev?.dispose()
+        return null
+      })
+      return
+    }
+    if (demo) {
+      if (!pp) {
+        setPinPackStore(prev => {
+          prev?.dispose()
+          return null
+        })
+        return
+      }
+      const demoPins = buildDemoPinPackStore(sc, cellPackStore)
+      setPinPackStore(prev => {
+        prev?.dispose()
+        return demoPins
+      })
+      return () => demoPins.dispose()
+    }
+    if (!pp) return
+    const ctrl = new AbortController()
+    let activeStore: PinPackStore | null = null
+    setPinPackStore(prev => {
+      prev?.dispose()
+      return null
+    })
+    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+      const blob = await authRequest<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    void loadPinPackStore(pp, fetchArtifactBytes, ctrl.signal)
+      .then(store => {
+        if (ctrl.signal.aborted) {
+          store.dispose()
+          return
+        }
+        activeStore = store
+        setPinPackStore(prev => {
+          prev?.dispose()
+          return store
+        })
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setPinPackStore(null)
+      })
+    return () => {
+      ctrl.abort()
+      activeStore?.dispose()
+    }
+  }, [authRequest, demo, detail?.pin_pack, detail?.scene, cellPackStore])
 
   // Load CtsPackStore
   useEffect(() => {
@@ -1660,6 +1725,7 @@ export function SecondarySplitPane({
           metrics={detail.metrics}
           cellPackStore={cellPackStore}
           cellNamePackStore={cellNamePackStore}
+          pinPackStore={pinPackStore}
           cellKindFilter={cellKindFilter}
           highlightedCell={highlightedCell}
           onSelectCell={setHighlightedCell}

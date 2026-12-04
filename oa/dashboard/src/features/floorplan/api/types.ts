@@ -390,6 +390,7 @@ export interface StepKpiSummary {
   density_hotspot_bins?: number
   has_cell_pack?: boolean
   has_cell_name_pack?: boolean
+  has_pin_pack?: boolean
   has_cts_pack?: boolean
   has_routing_pack?: boolean
   has_net_route_pack?: boolean
@@ -398,6 +399,8 @@ export interface StepKpiSummary {
   net_route_chunk_count?: number
   cell_pack_cell_count?: number
   cell_pack_total_bytes?: number
+  pin_pack_template_count?: number
+  pin_pack_total_bytes?: number
   cts_clock_count?: number
   cts_node_count?: number
   cts_sink_count?: number
@@ -419,6 +422,7 @@ export interface SiblingStepSummary {
   open_action_pins: number
   has_cell_pack: boolean
   has_cell_name_pack?: boolean
+  has_pin_pack?: boolean
   has_cts_pack: boolean
   has_routing_pack?: boolean
   has_net_route_pack?: boolean
@@ -455,6 +459,7 @@ export interface FloorplanVersionSummary {
   step_kpi?: StepKpiSummary | null
   has_cell_pack?: boolean
   has_cell_name_pack?: boolean
+  has_pin_pack?: boolean
   has_cts_pack?: boolean
   has_routing_pack?: boolean
   has_net_route_pack?: boolean
@@ -523,6 +528,25 @@ export interface CellPackSummary {
   hier_depth: number
 }
 
+export interface PinPackSummary {
+  pack_id: string
+  cell_pack_id?: string | null
+  format_version: number
+  design_stage?: string | null
+  index_artifact_id: string
+  parts: CellPackPartSummary[]
+  pin_layers: string[]
+  template_count: number
+  pin_count: number
+  rect_count: number
+  poly_count: number
+  std_cell_count: number
+  mapped_cell_count: number
+  macro_count: number
+  mapped_macro_count: number
+  total_bytes: number
+}
+
 export interface NetRoutePackSummary {
   pack_id: string
   format_version: number
@@ -553,9 +577,10 @@ export interface FloorplanVersionDetail {
   fp_version: FloorplanVersionSummary
   scene: FloorplanScene | null
   compare_scene: FloorplanScene | null
-  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cell_name_pack?: CellNamePackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null; net_route_pack?: NetRoutePackSummary | null }) | null
+  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cell_name_pack?: CellNamePackSummary | null; pin_pack?: PinPackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null; net_route_pack?: NetRoutePackSummary | null }) | null
   cell_pack?: CellPackSummary | null
   cell_name_pack?: CellNamePackSummary | null
+  pin_pack?: PinPackSummary | null
   cts_pack?: CtsPackSummary | null
   routing_pack?: RoutingPackSummary | null
   net_route_pack?: NetRoutePackSummary | null

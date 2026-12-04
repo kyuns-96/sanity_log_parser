@@ -9,6 +9,7 @@ import {
 import { depthColorHex, type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { PT_RESOLUTION_LABEL, formatPtTime, type ResolvedPtTimingPath } from '../ptTiming'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
+import type { ResolvedInstancePins } from '../pinPack'
 import {
   KIND_LABEL,
   PIN_DIRECTION_KR,
@@ -35,6 +36,8 @@ export interface CanvasHoverPopoverProps {
   hoveredPin: VisiblePinEntry | undefined
   hoveredPtPath: ResolvedPtTimingPath | undefined
   hoveredCell?: HoveredCellInfo | null
+  hoveredCellPins?: ResolvedInstancePins | null
+  hoveredMacroPins?: ResolvedInstancePins | null
   highlightedCell?: ResolvedCellNameEntry | null
   isSelectedCell?: boolean
   paintedCellColor?: string | null
@@ -63,6 +66,8 @@ export function CanvasHoverPopover({
   hoveredPin,
   hoveredPtPath,
   hoveredCell,
+  hoveredCellPins = null,
+  hoveredMacroPins = null,
   highlightedCell,
   isSelectedCell = false,
   paintedCellColor = null,
@@ -129,6 +134,31 @@ export function CanvasHoverPopover({
                 <><dt>BIST Ctrl</dt><dd>{bistControllerMacroMap.get(hovered.inst_name)!.bistGroup}</dd></>
               ) : null}
             </dl>
+            {hoveredMacroPins && hoveredMacroPins.pins.length > 0 && (
+              <div className="fp-pop-pins" aria-label="매크로 물리 핀 요약">
+                <div className="fp-pop-pins-head">
+                  <span>물리 핀 <b>{hoveredMacroPins.pins.length}</b>개</span>
+                  <span className="fp-pop-dim">
+                    IN {hoveredMacroPins.inputCount} · OUT {hoveredMacroPins.outputCount}
+                    {hoveredMacroPins.clockCount > 0 ? ` · CLK ${hoveredMacroPins.clockCount}` : ''}
+                  </span>
+                </div>
+                <div className="fp-pop-pin-chips">
+                  {hoveredMacroPins.pins.slice(0, 12).map(p => (
+                    <span
+                      key={p.name}
+                      className={`fp-pop-pin-chip ${p.use === 'CLOCK' ? 'is-clk' : p.direction === 'OUTPUT' ? 'is-out' : p.direction === 'INPUT' ? 'is-in' : 'is-io'}`}
+                    >
+                      <b>{p.name}</b>
+                      {p.layers[0] && <em>{p.layers[0]}</em>}
+                    </span>
+                  ))}
+                  {hoveredMacroPins.pins.length > 12 && (
+                    <span className="fp-pop-pin-chip is-more">+{hoveredMacroPins.pins.length - 12}</span>
+                  )}
+                </div>
+              </div>
+            )}
             {hovered.attributes && Object.keys(hovered.attributes).length > 0 && (
               <div className="fp-pop-attrs">
                 {Object.entries(hovered.attributes).map(([key, value]) => (
@@ -309,6 +339,15 @@ export function CanvasHoverPopover({
                   {formatCellUm(hit.width)} × {formatCellUm(hit.height)} µm
                   <span className="fp-pop-dim"> ({formatCellArea(hit.areaUm2)})</span>
                 </dd>
+                {hoveredCellPins && (
+                  <>
+                    <dt>방향</dt>
+                    <dd>
+                      {hoveredCellPins.orient}
+                      <span className="fp-pop-dim"> / {DEF_TO_ICC2[hoveredCellPins.orient]}</span>
+                    </dd>
+                  </>
+                )}
                 {bistGroup && (
                   <>
                     <dt>BIST</dt>
@@ -325,6 +364,33 @@ export function CanvasHoverPopover({
                   </>
                 )}
               </dl>
+              {hoveredCellPins && hoveredCellPins.pins.length > 0 && (
+                <div className="fp-pop-pins" aria-label="셀 물리 핀 목록">
+                  <div className="fp-pop-pins-head">
+                    <span>핀 <b>{hoveredCellPins.pins.length}</b>개</span>
+                    <span className="fp-pop-dim">
+                      IN {hoveredCellPins.inputCount} · OUT {hoveredCellPins.outputCount}
+                      {hoveredCellPins.clockCount > 0 ? ` · CLK ${hoveredCellPins.clockCount}` : ''}
+                    </span>
+                  </div>
+                  <div className="fp-pop-pin-chips">
+                    {hoveredCellPins.pins.slice(0, 12).map(p => (
+                      <span
+                        key={p.name}
+                        className={`fp-pop-pin-chip ${p.use === 'CLOCK' ? 'is-clk' : p.direction === 'OUTPUT' ? 'is-out' : p.direction === 'INPUT' ? 'is-in' : 'is-io'}`}
+                        title={`${p.name} · ${p.direction}${p.use === 'CLOCK' ? ' (CLOCK)' : ''} · ${p.layers.join(', ')}`}
+                      >
+                        <i>{p.use === 'CLOCK' ? 'CLK' : p.direction === 'OUTPUT' ? 'O' : p.direction === 'INPUT' ? 'I' : 'IO'}</i>
+                        <b>{p.name}</b>
+                        {p.layers[0] && <em>{p.layers[0]}</em>}
+                      </span>
+                    ))}
+                    {hoveredCellPins.pins.length > 12 && (
+                      <span className="fp-pop-pin-chip is-more">+{hoveredCellPins.pins.length - 12}</span>
+                    )}
+                  </div>
+                </div>
+              )}
               {canSelectCell && (
                 <small className="fp-sink-pop-hint">
                   {cellSelectMode

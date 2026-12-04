@@ -20,6 +20,16 @@ from .models import (
     polygon_area,
     simplify_polygon,
 )
+from .pin_pack import (
+    PIN_DIR_FEEDTHRU,
+    PIN_DIR_INOUT,
+    PIN_DIR_INPUT,
+    PIN_DIR_OUTPUT,
+    PIN_USE_ANALOG,
+    PIN_USE_CLOCK,
+    PIN_USE_OTHER,
+    PIN_USE_SIGNAL,
+)
 
 CHUNK_BYTES = 16 * 1024 * 1024  # 16 MiB streaming chunks
 _COMMENT_B_RE = re.compile(rb"#[^\n]*")
@@ -544,6 +554,9 @@ def _is_ff_q_pin_upper(p_up: bytes) -> bool:
     return False
 
 
+_LEF_UNITS_DBU_B_RE = re.compile(rb"\bDATABASE[ \t]+MICRONS[ \t]+([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
+_LEF_PORT_START_B_RE = re.compile(rb"^[ \t]*PORT\b", re.IGNORECASE | re.MULTILINE)
+_LEF_PORT_END_B_RE = re.compile(rb"^[ \t]*END[ \t]*(?:;|\r?\n|$)", re.IGNORECASE | re.MULTILINE)
 _LEF_PORT_RECT_B_RE = re.compile(
     rb"\bRECT(?:\s+MASK\s+\d+)?\s+([0-9.eE+-]+)\s+([0-9.eE+-]+)\s+([0-9.eE+-]+)\s+([0-9.eE+-]+)",
     re.IGNORECASE,
@@ -552,6 +565,128 @@ _LEF_PORT_POLY_B_RE = re.compile(
     rb"\bPOLYGON(?:\s+MASK\s+\d+)?\s+([^;]+);",
     re.IGNORECASE,
 )
+
+
+def _extract_lef_pin_ports_geometry(
+    data: bytes,
+    p_start: int,
+    p_end: int,
+    ox: float,
+    oy: float,
+) -> list[tuple[str, list[tuple[float, float, float, float]], list[list[tuple[float, float]]]]]:
+    """Parse all `PORT ... END` blocks of a LEF `PIN` into `[(layer_name, rects, polys), ...]` in local macro µm."""
+    if data.find(b"PORT", p_start, p_end) < 0 and data.find(b"port", p_start, p_end) < 0:
+        return []
+    layers_map: dict[str, tuple[list[tuple[float, float, float, float]], list[list[tuple[float, float]]]]] = {}
+    pos = p_start
+    while pos < p_end:
+        pm = _LEF_PORT_START_B_RE.search(data, pos, p_end)
+        if pm is None:
+            break
+        em = _LEF_PORT_END_B_RE.search(data, pm.end(), p_end)
+        chunk_end = em.start() if em is not None else p_end
+        port_chunk = data[pm.end() : chunk_end]
+        pos = em.end() if em is not None else p_end
+
+        cur_layer = ""
+        for raw_st in port_chunk.split(b";"):
+            toks = raw_st.split()
+            if not toks:
+                continue
+            kw = toks[0].upper()
+            if kw == b"LAYER" and len(toks) >= 2:
+                cur_layer = toks[1].decode("utf-8", "replace").strip()
+                if cur_layer and cur_layer not in layers_map:
+                    layers_map[cur_layer] = ([], [])
+                continue
+            if not cur_layer:
+                continue
+            rects, polys = layers_map[cur_layer]
+            if kw == b"RECT":
+                idx = 1
+                while idx < len(toks):
+                    t_up = toks[idx].upper()
+                    if t_up == b"MASK":
+                        idx += 2
+                    elif t_up == b"ITERATE":
+                        idx += 1
+                    else:
+                        break
+                if idx + 4 > len(toks):
+                    continue
+                try:
+                    x1 = float(toks[idx]) + ox
+                    y1 = float(toks[idx + 1]) + oy
+                    x2 = float(toks[idx + 2]) + ox
+                    y2 = float(toks[idx + 3]) + oy
+                except ValueError:
+                    continue
+                rx0, rx1 = (x1, x2) if x1 <= x2 else (x2, x1)
+                ry0, ry1 = (y1, y2) if y1 <= y2 else (y2, y1)
+                idx += 4
+                nx_rep, ny_rep, sdx, sdy = 1, 1, 0.0, 0.0
+                if (
+                    idx + 6 < len(toks)
+                    and toks[idx].upper() == b"DO"
+                    and toks[idx + 2].upper() == b"BY"
+                    and toks[idx + 4].upper() == b"STEP"
+                ):
+                    try:
+                        nx_rep = max(1, min(64, int(toks[idx + 1])))
+                        ny_rep = max(1, min(64, int(toks[idx + 3])))
+                        sdx = float(toks[idx + 5])
+                        sdy = float(toks[idx + 6])
+                    except ValueError:
+                        nx_rep, ny_rep = 1, 1
+                if len(rects) + nx_rep * ny_rep <= 2048:
+                    for ix_r in range(nx_rep):
+                        dx_r = ix_r * sdx
+                        for iy_r in range(ny_rep):
+                            dy_r = iy_r * sdy
+                            rects.append((rx0 + dx_r, ry0 + dy_r, rx1 + dx_r, ry1 + dy_r))
+            elif kw == b"POLYGON":
+                idx = 1
+                while idx < len(toks):
+                    t_up = toks[idx].upper()
+                    if t_up == b"MASK":
+                        idx += 2
+                    elif t_up == b"ITERATE":
+                        idx += 1
+                    else:
+                        break
+                nums: list[float] = []
+                while idx < len(toks):
+                    if toks[idx].upper() == b"DO":
+                        break
+                    try:
+                        nums.append(float(toks[idx]))
+                    except ValueError:
+                        break
+                    idx += 1
+                if len(nums) >= 6:
+                    base_pts = [(nums[k] + ox, nums[k + 1] + oy) for k in range(0, len(nums) - 1, 2)]
+                    nx_rep, ny_rep, sdx, sdy = 1, 1, 0.0, 0.0
+                    if (
+                        idx + 6 < len(toks)
+                        and toks[idx].upper() == b"DO"
+                        and toks[idx + 2].upper() == b"BY"
+                        and toks[idx + 4].upper() == b"STEP"
+                    ):
+                        try:
+                            nx_rep = max(1, min(16, int(toks[idx + 1])))
+                            ny_rep = max(1, min(16, int(toks[idx + 3])))
+                            sdx = float(toks[idx + 5])
+                            sdy = float(toks[idx + 6])
+                        except ValueError:
+                            nx_rep, ny_rep = 1, 1
+                    if len(polys) + nx_rep * ny_rep <= 512:
+                        for ix_r in range(nx_rep):
+                            dx_r = ix_r * sdx
+                            for iy_r in range(ny_rep):
+                                dy_r = iy_r * sdy
+                                polys.append([(px + dx_r, py + dy_r) for px, py in base_pts])
+
+    return [(lname, r, p) for lname, (r, p) in layers_map.items() if r or p]
 
 
 def _extract_lef_pin_center(
@@ -600,10 +735,19 @@ def _extract_lef_pin_info(
     end_pos: int,
     *,
     extract_centers: bool = False,
+    extract_pin_shapes: bool = False,
     origin_x: float = 0.0,
     origin_y: float = 0.0,
-) -> tuple[tuple[str, ...], tuple[str, ...], bool, bool, str, dict[str, tuple[float, float, str]]]:
-    """Extract `(output_pins, input_pins, is_sequential, has_signal_pins, cell_kind, pin_centers)` from `PIN` blocks."""
+) -> tuple[
+    tuple[str, ...],
+    tuple[str, ...],
+    bool,
+    bool,
+    str,
+    dict[str, tuple[float, float, str]],
+    list[tuple[str, int, int, list[tuple[str, list[tuple[float, float, float, float]], list[list[tuple[float, float]]]]]]],
+]:
+    """Extract `(output_pins, input_pins, is_sequential, has_signal_pins, cell_kind, pin_centers, pin_shapes)` from `PIN` blocks."""
     first_pin = data.find(b"PIN ", body_start, end_pos)
     use_regex_fallback = False
     if first_pin < 0:
@@ -613,7 +757,7 @@ def _extract_lef_pin_info(
             and data.find(b"pin\t", body_start, end_pos) < 0
             and data.find(b"Pin ", body_start, end_pos) < 0
         ):
-            return (), (), False, False, "std", {}
+            return (), (), False, False, "std", {}, []
         use_regex_fallback = True
 
     output_pins: list[str] = []
@@ -621,6 +765,10 @@ def _extract_lef_pin_info(
     input_pins: list[str] = []
     seen_in: set[str] = set()
     pin_centers: dict[str, tuple[float, float, str]] = {}
+    pin_shapes: list[
+        tuple[str, int, int, list[tuple[str, list[tuple[float, float, float, float]], list[list[tuple[float, float]]]]]]
+    ] = []
+    seen_shape_pins: set[str] = set()
     has_signal_pins = False
     has_clk = False
     has_true_clk_pin = False
@@ -662,7 +810,41 @@ def _extract_lef_pin_info(
         p_up = pname_clean.upper()
         p_str = pname_clean.decode("utf-8", "replace")
         dir_str = dir_up.decode("ascii", "replace") if dir_up else "INOUT"
-        if extract_centers and p_str not in pin_centers and len(pin_centers) < 20000:
+        if dir_up == b"INPUT":
+            dir_code = PIN_DIR_INPUT
+        elif dir_up == b"OUTPUT":
+            dir_code = PIN_DIR_OUTPUT
+        elif dir_up == b"FEEDTHRU":
+            dir_code = PIN_DIR_FEEDTHRU
+        else:
+            dir_code = PIN_DIR_INOUT
+        if use_up == b"CLOCK":
+            use_code = PIN_USE_CLOCK
+        elif use_up == b"ANALOG":
+            use_code = PIN_USE_ANALOG
+        elif not use_up or use_up == b"SIGNAL":
+            use_code = PIN_USE_SIGNAL
+        else:
+            use_code = PIN_USE_OTHER
+
+        if extract_pin_shapes and p_str not in seen_shape_pins and len(pin_shapes) < 20000:
+            layer_groups = _extract_lef_pin_ports_geometry(data, p_start, p_end, origin_x, origin_y)
+            if layer_groups:
+                seen_shape_pins.add(p_str)
+                pin_shapes.append((p_str, dir_code, use_code, layer_groups))
+                if extract_centers and p_str not in pin_centers and len(pin_centers) < 20000:
+                    _, first_rects, first_polys = layer_groups[0]
+                    if first_rects:
+                        rx0, ry0, rx1, ry1 = first_rects[0]
+                        pin_centers[p_str] = (round(0.5 * (rx0 + rx1), 3), round(0.5 * (ry0 + ry1), 3), dir_str)
+                    elif first_polys:
+                        fp = first_polys[0]
+                        pin_centers[p_str] = (
+                            round(sum(pt[0] for pt in fp) / len(fp), 3),
+                            round(sum(pt[1] for pt in fp) / len(fp), 3),
+                            dir_str,
+                        )
+        elif extract_centers and p_str not in pin_centers and len(pin_centers) < 20000:
             center = _extract_lef_pin_center(data, p_start, p_end, origin_x, origin_y)
             if center is not None:
                 pin_centers[p_str] = (center[0], center[1], dir_str)
@@ -735,7 +917,7 @@ def _extract_lef_pin_info(
             p = data.find(b"PIN ", next_from, end_pos)
 
         is_seq, ckind = _classify_pin_kind()
-        return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins, ckind, pin_centers
+        return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins, ckind, pin_centers, pin_shapes
 
     scan_end = end_pos
     obs_m = _LEF_OBS_START_B_RE.search(data, body_start, end_pos)
@@ -748,7 +930,7 @@ def _extract_lef_pin_info(
 
     matches = list(_LEF_PIN_START_B_RE.finditer(data, body_start, scan_end))
     if not matches:
-        return (), (), False, False, "std", {}
+        return (), (), False, False, "std", {}, []
 
     n_matches = len(matches)
     for idx, pm in enumerate(matches):
@@ -758,16 +940,31 @@ def _extract_lef_pin_info(
         _consume_pin(raw_pname, p_start, p_end)
 
     is_seq, ckind = _classify_pin_kind()
-    return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins, ckind, pin_centers
+    return tuple(output_pins), tuple(input_pins), is_seq, has_signal_pins, ckind, pin_centers, pin_shapes
 
 
-def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
-    """Fast byte-scanning LEF macro extractor; extracts OBS outlines and PIN directions for fanout analysis."""
+def parse_lef_macros(
+    lef_paths: Iterable[Path],
+    *,
+    extract_pin_shapes: bool = True,
+) -> dict[str, dict[str, Any]]:
+    """Fast byte-scanning LEF macro extractor; extracts OBS outlines, PIN directions, and physical pin shapes."""
     macros: dict[str, dict[str, Any]] = {}
     for path in lef_paths:
         data = b"".join(_iter_raw_chunks(path))
         if b"#" in data:
             data = _COMMENT_B_RE.sub(b"", data)
+        units_dbu = 1000.0
+        first_macro_pos = data.find(b"MACRO ")
+        units_probe_end = min(len(data), first_macro_pos if first_macro_pos > 0 else 65536)
+        um_lef = _LEF_UNITS_DBU_B_RE.search(data, 0, units_probe_end)
+        if um_lef is not None:
+            try:
+                parsed_u = float(um_lef.group(1))
+                if parsed_u > 0:
+                    units_dbu = parsed_u
+            except ValueError:
+                pass
         pos = 0
         n = len(data)
         while pos < n:
@@ -827,11 +1024,12 @@ def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
                             has_explicit_origin=om is not None,
                         )
 
-                    out_pins, in_pins, is_seq, has_sig_pins, lef_cell_kind, pin_centers = _extract_lef_pin_info(
+                    out_pins, in_pins, is_seq, has_sig_pins, lef_cell_kind, pin_centers, pin_shapes = _extract_lef_pin_info(
                         data,
                         body_start,
                         end_pos,
                         extract_centers=is_candidate_macro,
+                        extract_pin_shapes=extract_pin_shapes,
                         origin_x=ox,
                         origin_y=oy,
                     )
@@ -841,7 +1039,10 @@ def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
                         "subclass": msub,
                         "width": w,
                         "height": h,
+                        "lef_units_dbu": units_dbu,
                     }
+                    if ox != 0.0 or oy != 0.0:
+                        entry["origin"] = (ox, oy)
                     if poly is not None:
                         entry["polygon"] = poly
                     if has_sig_pins:
@@ -852,6 +1053,8 @@ def parse_lef_macros(lef_paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
                         entry["cell_kind"] = lef_cell_kind
                     if pin_centers:
                         entry["pin_centers"] = pin_centers
+                    if pin_shapes:
+                        entry["pin_shapes"] = pin_shapes
                     if is_seq:
                         entry["is_sequential"] = True
                     macros[name_b.decode("utf-8", "replace")] = entry

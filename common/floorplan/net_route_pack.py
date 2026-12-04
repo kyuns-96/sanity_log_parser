@@ -62,7 +62,7 @@ NET_ROUTE_BATCH_HEADER = struct.Struct("<8sII")
 NET_ROUTE_BATCH_ENTRY_HEADER = struct.Struct("<32sI")  # sha256(32B), byte_length(u32)
 
 NET_ROUTE_CHUNK_BODY_MAGIC = b"NETC"
-NET_ROUTE_CHUNK_BODY_VERSION = 2
+NET_ROUTE_CHUNK_BODY_VERSION = 3
 NET_ROUTE_CHUNK_BODY_HEADER = struct.Struct("<4sIIIIIIII")  # magic, ver, nets, h, v, diag, via_exc, ndr_exc, taper_exc
 
 # Zero-copy WebGL2 SoA render payload (`DAFPNRB1` v1)
@@ -750,6 +750,9 @@ VIA_FILTER_STAT_KEYS: tuple[str, ...] = (
     "encoded_endpoint_ref",
     "encoded_seg_interior",
     "encoded_coord",
+    "coord_zero_seg_net",
+    "coord_stacked_dup",
+    "coord_with_segs",
 )
 
 
@@ -783,7 +786,10 @@ def format_via_filter_log(stats: dict[str, int]) -> str:
         f"t_junction_miss={int(stats.get('t_junction_miss', 0)):,}] | "
         f"encoding [ep_ref={_pct(int(stats.get('encoded_endpoint_ref', 0)), exc_denom)}, "
         f"seg_int={_pct(int(stats.get('encoded_seg_interior', 0)), exc_denom)}, "
-        f"coord={_pct(int(stats.get('encoded_coord', 0)), exc_denom)}]"
+        f"coord={_pct(int(stats.get('encoded_coord', 0)), exc_denom)} "
+        f"(zero_seg={int(stats.get('coord_zero_seg_net', 0)):,}, "
+        f"stacked={int(stats.get('coord_stacked_dup', 0)):,}, "
+        f"with_segs={int(stats.get('coord_with_segs', 0)):,})]"
     )
 
 
@@ -1139,6 +1145,25 @@ def _classify_net_vias(
         stats_out["encoded_endpoint_ref"] = stats_out.get("encoded_endpoint_ref", 0) + len(ep_excs)
         stats_out["encoded_seg_interior"] = stats_out.get("encoded_seg_interior", 0) + len(int_excs)
         stats_out["encoded_coord"] = stats_out.get("encoded_coord", 0) + len(coord_excs)
+        if coord_excs:
+            has_any_segs = bool(hc or vc or net.diag_segs)
+            seen_coord_pts: set[tuple[int, int]] = set()
+            st_c_zero = 0
+            st_c_dup = 0
+            st_c_segs = 0
+            for vx, vy, _, _, _ in coord_excs:
+                pt = (vx, vy)
+                if pt in seen_coord_pts:
+                    st_c_dup += 1
+                else:
+                    seen_coord_pts.add(pt)
+                    if has_any_segs:
+                        st_c_segs += 1
+                    else:
+                        st_c_zero += 1
+            stats_out["coord_zero_seg_net"] = stats_out.get("coord_zero_seg_net", 0) + st_c_zero
+            stats_out["coord_stacked_dup"] = stats_out.get("coord_stacked_dup", 0) + st_c_dup
+            stats_out["coord_with_segs"] = stats_out.get("coord_with_segs", 0) + st_c_segs
 
     return ep_excs, int_excs, coord_excs, n_vias
 
@@ -1537,11 +1562,13 @@ def encode_net_route_chunk_raw(
                 ep_items.append((ep_ref, sp_id))
                 layer_mask |= (1 << fl) | (1 << tl)
             ep_items.sort()
+            prev_ep_ref = 0
             for ep_ref, sp_id in ep_items:
                 ep_net_deltas.append(idx - prev_ep_net)
                 prev_ep_net = idx
                 ep_spec_ids.append(sp_id)
-                ep_refs.append(ep_ref)
+                ep_refs.append(ep_ref - prev_ep_ref)
+                prev_ep_ref = ep_ref
 
         if int_excs:
             int_items: list[tuple[int, int, int]] = []
@@ -1551,11 +1578,13 @@ def encode_net_route_chunk_raw(
                 int_items.append((seg_idx, off_q // cg, sp_id))
                 layer_mask |= (1 << fl) | (1 << tl)
             int_items.sort()
+            prev_int_seg = 0
             for seg_idx, off_g, sp_id in int_items:
                 int_net_deltas.append(idx - prev_int_net)
                 prev_int_net = idx
                 int_spec_ids.append(sp_id)
-                int_seg_idxs.append(seg_idx)
+                int_seg_idxs.append(seg_idx - prev_int_seg)
+                prev_int_seg = seg_idx
                 int_offsets.append(off_g)
 
         if coord_excs:
@@ -1777,7 +1806,7 @@ def decode_net_route_chunk(
     magic, ver, net_count, h_cnt, v_cnt, d_cnt, via_exc_cnt, ndr_exc_cnt, taper_exc_cnt = (
         NET_ROUTE_CHUNK_BODY_HEADER.unpack_from(mv, 0)
     )
-    if magic != NET_ROUTE_CHUNK_BODY_MAGIC or ver not in (1, 2):
+    if magic != NET_ROUTE_CHUNK_BODY_MAGIC or ver not in (1, 2, 3):
         raise DomainError("Corrupt DAFPNET1 chunk body header.", code="invalid_net_route_pack", status_code=422)
     pos = NET_ROUTE_CHUNK_BODY_HEADER.size
 
@@ -1799,7 +1828,7 @@ def decode_net_route_chunk(
     spec_fl = b""
     spec_tl = b""
     spec_vm_ids: list[int] = []
-    if ver == 2 and via_exc_cnt:
+    if ver >= 2 and via_exc_cnt:
         spec_cnt_l, pos = _decode_uvarints(mv, pos, 1)
         spec_cnt = spec_cnt_l[0]
         if spec_cnt:
@@ -1903,18 +1932,38 @@ def decode_net_route_chunk(
                 es_ids, pos = _decode_uvarints(mv, pos, ep_cnt)
                 e_refs, pos = _decode_uvarints(mv, pos, ep_cnt)
                 cur_vn = 0
+                prev_vn = -1
+                cur_ep = 0
                 for i in range(ep_cnt):
                     cur_vn += en_d[i]
-                    ep_vias_by_net.setdefault(cur_vn, []).append((es_ids[i], e_refs[i]))
+                    if ver >= 3:
+                        if cur_vn != prev_vn:
+                            cur_ep = 0
+                            prev_vn = cur_vn
+                        cur_ep += e_refs[i]
+                        ref_val = cur_ep
+                    else:
+                        ref_val = e_refs[i]
+                    ep_vias_by_net.setdefault(cur_vn, []).append((es_ids[i], ref_val))
             if int_cnt:
                 in_d, pos = _decode_uvarints(mv, pos, int_cnt)
                 is_ids, pos = _decode_uvarints(mv, pos, int_cnt)
                 i_segs, pos = _decode_uvarints(mv, pos, int_cnt)
                 i_offs, pos = _decode_uvarints(mv, pos, int_cnt)
                 cur_vn = 0
+                prev_vn = -1
+                cur_si = 0
                 for i in range(int_cnt):
                     cur_vn += in_d[i]
-                    int_vias_by_net.setdefault(cur_vn, []).append((is_ids[i], i_segs[i], i_offs[i]))
+                    if ver >= 3:
+                        if cur_vn != prev_vn:
+                            cur_si = 0
+                            prev_vn = cur_vn
+                        cur_si += i_segs[i]
+                        si_val = cur_si
+                    else:
+                        si_val = i_segs[i]
+                    int_vias_by_net.setdefault(cur_vn, []).append((is_ids[i], si_val, i_offs[i]))
             if coord_cnt:
                 cn_d, pos = _decode_uvarints(mv, pos, coord_cnt)
                 cs_ids, pos = _decode_uvarints(mv, pos, coord_cnt)
@@ -2242,7 +2291,7 @@ def decode_net_route_chunk_into_arrays(
     magic, ver, net_count, h_cnt, v_cnt, d_cnt, via_exc_cnt, ndr_exc_cnt, taper_exc_cnt = (
         NET_ROUTE_CHUNK_BODY_HEADER.unpack_from(mv, 0)
     )
-    if magic != NET_ROUTE_CHUNK_BODY_MAGIC or ver not in (1, 2):
+    if magic != NET_ROUTE_CHUNK_BODY_MAGIC or ver not in (1, 2, 3):
         raise DomainError("Corrupt DAFPNET1 chunk body header.", code="invalid_net_route_pack", status_code=422)
     pos = NET_ROUTE_CHUNK_BODY_HEADER.size
 
@@ -2263,7 +2312,7 @@ def decode_net_route_chunk_into_arrays(
     spec_fl = b""
     spec_tl = b""
     spec_cnt = 0
-    if ver == 2 and via_exc_cnt:
+    if ver >= 2 and via_exc_cnt:
         spec_cnt_l, pos = _decode_uvarints(mv, pos, 1)
         spec_cnt = spec_cnt_l[0]
         if spec_cnt:
@@ -2383,20 +2432,40 @@ def decode_net_route_chunk_into_arrays(
                 es_ids, pos = _decode_uvarints(mv, pos, ep_cnt)
                 e_refs, pos = _decode_uvarints(mv, pos, ep_cnt)
                 cur_vn = 0
+                prev_vn = -1
+                cur_ep = 0
                 for i in range(ep_cnt):
                     cur_vn += en_d[i]
+                    if ver >= 3:
+                        if cur_vn != prev_vn:
+                            cur_ep = 0
+                            prev_vn = cur_vn
+                        cur_ep += e_refs[i]
+                        ref_val = cur_ep
+                    else:
+                        ref_val = e_refs[i]
                     if matched_idx_set is None or cur_vn in matched_idx_set:
-                        ep_vias_by_net.setdefault(cur_vn, []).append((es_ids[i], e_refs[i]))
+                        ep_vias_by_net.setdefault(cur_vn, []).append((es_ids[i], ref_val))
             if int_cnt:
                 in_d, pos = _decode_uvarints(mv, pos, int_cnt)
                 is_ids, pos = _decode_uvarints(mv, pos, int_cnt)
                 i_segs, pos = _decode_uvarints(mv, pos, int_cnt)
                 i_offs, pos = _decode_uvarints(mv, pos, int_cnt)
                 cur_vn = 0
+                prev_vn = -1
+                cur_si = 0
                 for i in range(int_cnt):
                     cur_vn += in_d[i]
+                    if ver >= 3:
+                        if cur_vn != prev_vn:
+                            cur_si = 0
+                            prev_vn = cur_vn
+                        cur_si += i_segs[i]
+                        si_val = cur_si
+                    else:
+                        si_val = i_segs[i]
                     if matched_idx_set is None or cur_vn in matched_idx_set:
-                        int_vias_by_net.setdefault(cur_vn, []).append((is_ids[i], i_segs[i], i_offs[i]))
+                        int_vias_by_net.setdefault(cur_vn, []).append((is_ids[i], si_val, i_offs[i]))
             if coord_cnt:
                 cn_d, pos = _decode_uvarints(mv, pos, coord_cnt)
                 cs_ids, pos = _decode_uvarints(mv, pos, coord_cnt)
@@ -2510,7 +2579,7 @@ def decode_net_route_chunk_into_arrays(
     dlw = default_layer_widths
     spec_gfl: list[int] = []
     spec_gtl: list[int] = []
-    if ver == 2 and spec_cnt:
+    if ver >= 2 and spec_cnt:
         for s_i in range(spec_cnt):
             g_a = l2g[spec_fl[s_i]]
             g_b = l2g[spec_tl[s_i]]
@@ -2562,8 +2631,8 @@ def decode_net_route_chunk_into_arrays(
         endpoints_by_glayer: dict[int, set[tuple[int, int]]] | None = None
         h_by_ly: dict[tuple[int, int], list[tuple[int, int]]] | None = None
         v_by_lx: dict[tuple[int, int], list[tuple[int, int]]] | None = None
-        net_ep_vias = ep_vias_by_net.get(ni) if (include_vias and ver == 2) else None
-        net_int_vias = int_vias_by_net.get(ni) if (include_vias and ver == 2) else None
+        net_ep_vias = ep_vias_by_net.get(ni) if (include_vias and ver >= 2) else None
+        net_int_vias = int_vias_by_net.get(ni) if (include_vias and ver >= 2) else None
         need_seg_refs = bool(net_ep_vias or net_int_vias)
         seg_x0: list[int] | None = [] if need_seg_refs else None
         seg_y0: list[int] | None = [] if need_seg_refs else None
