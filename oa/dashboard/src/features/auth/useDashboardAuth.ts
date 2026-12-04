@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import type { AuthConfig, Session } from '@/lib/types'
 import { appUrl } from '@/lib/appUrl'
 import { formatDashboardErrorMessage } from '@/lib/apiErrors'
-import { fetchJson, parseApiResponse } from '@/lib/fetchJson'
+import { fetchJson, parseApiResponse, type ResponseFormat } from '@/lib/fetchJson'
 
 export class DashboardRequestError extends Error {
   constructor(public code: string, public status: number) {
@@ -12,7 +12,7 @@ export class DashboardRequestError extends Error {
 
 const createDashboardError = (code: string, status: number) => new DashboardRequestError(code, status)
 
-async function result<T>(response: Response, plain: boolean | 'blob' = false): Promise<T> {
+async function result<T>(response: Response, plain: ResponseFormat = false): Promise<T> {
   return parseApiResponse<T, DashboardRequestError>(response, { plain, createError: createDashboardError })
 }
 
@@ -65,7 +65,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
 
   useEffect(() => () => abortRequests(), [enabled, abortRequests])
 
-  const request = useCallback(async <T,>(path: string, body?: Record<string, unknown> | string, plain: boolean | 'blob' = false, signal?: AbortSignal): Promise<T> => {
+  const request = useCallback(async <T,>(path: string, body?: Record<string, unknown> | string, plain: ResponseFormat = false, signal?: AbortSignal): Promise<T> => {
     if (!enabled || !config) throw new DashboardRequestError('AUTH_CONFIG', 503)
     if (config.mode === 'local_token' && !token) throw new DashboardRequestError('UNAUTHORIZED', 401)
     const controller = new AbortController()
@@ -190,7 +190,7 @@ export interface DashboardAuth {
   error: string
   accountProblem: boolean
   businessDenied: number
-  request: <T>(path: string, body?: Record<string, unknown> | string, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<T>
+  request: <T>(path: string, body?: Record<string, unknown> | string, plain?: ResponseFormat, signal?: AbortSignal) => Promise<T>
   refreshSession: (signal?: AbortSignal) => Promise<Session>
   loginWithToken: (value: string) => void
   logout: () => Promise<boolean>

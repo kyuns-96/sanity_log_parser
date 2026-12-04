@@ -83,6 +83,7 @@ def stream_openai_post(
     tls,
     transport=None,
     observer: Callable[[str], None] | None = None,
+    on_chunk: Callable[[bytes], None] | None = None,
     attempt: dict,
     auth_401: bool = True,
     sending_model_called: bool | None = True,
@@ -141,6 +142,8 @@ def stream_openai_post(
                         if time.monotonic() - started > timeout:
                             raise unknown_outcome_error("RESPONSE_DEADLINE", f"{label} call completion is unknown")
                         raw.extend(chunk)
+                        if on_chunk is not None and chunk:
+                            on_chunk(chunk)
                     if time.monotonic() - started > timeout:
                         raise unknown_outcome_error("RESPONSE_DEADLINE", f"{label} call completion is unknown")
                     attempt["response_complete"] = True

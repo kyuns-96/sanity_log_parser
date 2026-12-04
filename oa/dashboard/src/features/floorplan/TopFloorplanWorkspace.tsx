@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
+import type { ResponseFormat } from '@/lib/fetchJson'
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import { floorplanRequest, type FloorplanScene } from './floorplanApi'
 import { TopFloorplanCanvas } from './TopFloorplanCanvas'
@@ -27,7 +28,7 @@ interface TopFloorplanWorkspaceProps {
   baseFpVersionId: string | null
   demo: boolean
   catalog: AtlasCatalog | null
-  authRequest: <T>(path: string, body?: Record<string, unknown> | string, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<T>
+  authRequest: <T>(path: string, body?: Record<string, unknown> | string, plain?: ResponseFormat, signal?: AbortSignal) => Promise<T>
   canWrite: boolean
   initialBlankSpec?: { dieW: number; dieH: number; populate: boolean } | null
   onNotify?: (msg: string) => void

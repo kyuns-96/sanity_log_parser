@@ -9,14 +9,17 @@ low-capability internal corporate LLMs.
 """
 from __future__ import annotations
 
+import codecs
 from copy import copy
 from dataclasses import replace
 import json
 import logging
 from math import isfinite
+import queue
 import re
+import threading
 import time
-from typing import Any, Literal
+from typing import Any, Callable, Iterator, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -2490,24 +2493,271 @@ def _relax_advisor_for_retry(advisor: OAAdvisor) -> OAAdvisor:
     return cloned
 
 
+_MAX_STREAM_THINKING_CHARS = 4000
+_RE_OPEN_THINK_TAG = re.compile(r"<(?:think|thinking|reasoning|thought)\b[^>]*>", re.I)
+_RE_CLOSE_THINK_TAG = re.compile(r"</(?:think|thinking|reasoning|thought)>", re.I)
+_RE_STREAM_MODE = re.compile(r'"mode"\s*:\s*"(execute|query|clarify|unsupported|reply)"')
+_RE_STREAM_ACTION_TYPE = re.compile(r'"type"\s*:\s*"([a-z0-9_]+\.[a-z0-9_]+)"')
+
+_STREAM_MODE_STATUS: dict[str, str] = {
+    "execute": "실행할 도면 액션을 구성하고 있습니다…",
+    "query": "필요한 도면 데이터 조회를 준비하고 있습니다…",
+    "clarify": "추가 확인이 필요한 선택지를 정리하고 있습니다…",
+    "unsupported": "지원 범위와 대안을 정리하고 있습니다…",
+    "reply": "분석 결과를 정리하고 있습니다…",
+}
+
+
+def _extract_partial_json_string_field(text: str, field_name: str) -> str | None:
+    """Extract a possibly-incomplete JSON string field value (e.g. ``reply``) while streaming."""
+    marker = f'"{field_name}"'
+    pos = text.find(marker)
+    if pos < 0:
+        return None
+    i = pos + len(marker)
+    n = len(text)
+    while i < n and text[i] in " \t\r\n":
+        i += 1
+    if i >= n or text[i] != ":":
+        return None
+    i += 1
+    while i < n and text[i] in " \t\r\n":
+        i += 1
+    if i >= n or text[i] != '"':
+        return None
+    i += 1
+    chars: list[str] = []
+    escaped = False
+    while i < n:
+        ch = text[i]
+        i += 1
+        if escaped:
+            escaped = False
+            if ch == "n":
+                chars.append("\n")
+            elif ch == "t":
+                chars.append(" ")
+            elif ch == "r":
+                continue
+            elif ch == "u":
+                if i + 4 <= n:
+                    hex_str = text[i : i + 4]
+                    try:
+                        chars.append(chr(int(hex_str, 16)))
+                        i += 4
+                    except ValueError:
+                        break
+                else:
+                    break
+            else:
+                chars.append(ch)
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == '"':
+            break
+        chars.append(ch)
+    out = "".join(chars).strip()
+    return out if out else None
+
+
+class _LivePlanStreamParser:
+    """Incrementally parse upstream OpenAI-compatible SSE chunks into live UI thinking/draft events."""
+
+    def __init__(self, api: str, emit: Callable[[dict[str, Any]], None]) -> None:
+        self._api = api
+        self._emit = emit
+        self._utf8 = codecs.getincrementaldecoder("utf-8")("replace")
+        self._line_buf = ""
+        self._in_think_tag = False
+        self._tag_buf = ""
+        self._content_acc = ""
+        self._thinking_chars = 0
+        self._emitted_thinking_phase = False
+        self._emitted_mode: str | None = None
+        self._last_draft_reply = ""
+        self._seen_types: list[str] = []
+
+    def _emit_thinking(self, delta: str) -> None:
+        if not delta or self._thinking_chars >= _MAX_STREAM_THINKING_CHARS:
+            return
+        remaining = _MAX_STREAM_THINKING_CHARS - self._thinking_chars
+        clipped = delta[:remaining]
+        if not clipped:
+            return
+        if not self._emitted_thinking_phase:
+            self._emitted_thinking_phase = True
+            self._emit({"type": "status", "phase": "thinking", "label": "AI가 생각 중입니다…"})
+        self._thinking_chars += len(clipped)
+        self._emit({"type": "thinking", "delta": clipped})
+
+    def _process_content_delta(self, piece: str) -> None:
+        if not piece:
+            return
+        # Route inline <think>...</think> / <reasoning>...</reasoning> tags to live thinking stream.
+        buf = self._tag_buf + piece
+        self._tag_buf = ""
+        visible_parts: list[str] = []
+        while buf:
+            if self._in_think_tag:
+                m_close = _RE_CLOSE_THINK_TAG.search(buf)
+                if m_close:
+                    self._emit_thinking(buf[: m_close.start()])
+                    self._in_think_tag = False
+                    buf = buf[m_close.end() :]
+                else:
+                    lt = buf.rfind("<")
+                    if lt >= 0 and len(buf) - lt <= 16:
+                        self._emit_thinking(buf[:lt])
+                        self._tag_buf = buf[lt:]
+                    else:
+                        self._emit_thinking(buf)
+                    buf = ""
+            else:
+                m_open = _RE_OPEN_THINK_TAG.search(buf)
+                if m_open:
+                    visible_parts.append(buf[: m_open.start()])
+                    self._in_think_tag = True
+                    buf = buf[m_open.end() :]
+                else:
+                    lt = buf.rfind("<")
+                    if lt >= 0 and len(buf) - lt <= 16:
+                        visible_parts.append(buf[:lt])
+                        self._tag_buf = buf[lt:]
+                    else:
+                        visible_parts.append(buf)
+                    buf = ""
+
+        visible = "".join(visible_parts)
+        if not visible:
+            return
+        self._content_acc += visible
+
+        if self._emitted_mode is None:
+            m_mode = _RE_STREAM_MODE.search(self._content_acc)
+            if m_mode:
+                mode = m_mode.group(1)
+                self._emitted_mode = mode
+                self._emit({
+                    "type": "status",
+                    "phase": "drafting",
+                    "label": _STREAM_MODE_STATUS.get(mode, "계획을 작성하고 있습니다…"),
+                    "mode": mode,
+                })
+
+        partial_reply = _extract_partial_json_string_field(self._content_acc, "reply")
+        if partial_reply and len(partial_reply) >= len(self._last_draft_reply) + 3:
+            self._last_draft_reply = partial_reply
+            self._emit({"type": "draft", "reply": partial_reply[:400]})
+
+        for m_type in _RE_STREAM_ACTION_TYPE.finditer(self._content_acc):
+            act_type = m_type.group(1)
+            if act_type not in self._seen_types and len(self._seen_types) < 6:
+                self._seen_types.append(act_type)
+                self._emit({"type": "draft", "hint": act_type, "hints": list(self._seen_types)})
+
+    def _handle_sse_line(self, line: str) -> None:
+        s = line.strip()
+        if not s.startswith("data:"):
+            return
+        payload = s[5:].strip()
+        if not payload or payload == "[DONE]":
+            return
+        try:
+            chunk = json.loads(payload)
+        except ValueError:
+            return
+        if not isinstance(chunk, dict):
+            return
+
+        if self._api == "chat_completions":
+            for ch in chunk.get("choices") or []:
+                if not isinstance(ch, dict):
+                    continue
+                delta = ch.get("delta") or {}
+                if not isinstance(delta, dict):
+                    continue
+                r_piece = (
+                    delta.get("reasoning_content")
+                    or delta.get("reasoning")
+                    or delta.get("thinking")
+                )
+                if isinstance(r_piece, str) and r_piece:
+                    self._emit_thinking(r_piece)
+                c_piece = delta.get("content")
+                if isinstance(c_piece, str) and c_piece:
+                    self._process_content_delta(c_piece)
+        else:
+            ev_type = chunk.get("type")
+            if ev_type in (
+                "response.reasoning_summary_text.delta",
+                "response.reasoning_text.delta",
+                "response.reasoning.delta",
+            ):
+                r_piece = chunk.get("delta")
+                if isinstance(r_piece, str) and r_piece:
+                    self._emit_thinking(r_piece)
+            elif ev_type == "response.output_text.delta":
+                c_piece = chunk.get("delta")
+                if isinstance(c_piece, str) and c_piece:
+                    self._process_content_delta(c_piece)
+
+    def feed(self, chunk: bytes) -> None:
+        text = self._utf8.decode(chunk, final=False)
+        if not text:
+            return
+        self._line_buf += text
+        while "\n" in self._line_buf:
+            line, self._line_buf = self._line_buf.split("\n", 1)
+            self._handle_sse_line(line)
+
+    def flush(self) -> None:
+        tail = self._utf8.decode(b"", final=True)
+        if tail:
+            self._line_buf += tail
+        if self._line_buf.strip():
+            self._handle_sse_line(self._line_buf)
+            self._line_buf = ""
+        if self._tag_buf:
+            if self._in_think_tag:
+                self._emit_thinking(self._tag_buf)
+            self._tag_buf = ""
+
+
 def plan_floorplan_command(
     advisor: OAAdvisor,
     body: FloorplanAiPlanInput,
     *,
     auth_ms: int = 0,
+    stream: bool = False,
+    emit_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Execute one bounded ``OAAdvisor.infer_json`` turn with zero DB handles held.
 
     Automatically retries transient upstream instability (5xx/429/disconnects/timeouts/
     empty-gateway-bodies) within a tight wall-clock budget, relaxing ``json_mode`` on
     retry and degrading weak-model schema slips gracefully instead of returning HTTP 502.
+    When ``stream=True`` and ``emit_event`` is provided, live thinking/progress events are
+    emitted incrementally without persisting verbose logs.
     """
     if len(canonical_json(body.context_digest)) > MAX_CONTEXT_BYTES:
         raise ReviewError("AI_INPUT_LIMIT", "Floorplan context digest exceeds the configured bound")
     if len(canonical_json(body.query_results)) > MAX_QUERY_RESULTS_BYTES:
         raise ReviewError("AI_INPUT_LIMIT", "Floorplan query results exceed the configured bound")
 
+    def _emit(evt: dict[str, Any]) -> None:
+        if emit_event is not None:
+            emit_event(evt)
+
     ws_mode = body.workspace_mode
+    _emit({
+        "type": "status",
+        "phase": "preparing",
+        "label": "도면 컨텍스트와 명령을 분석하고 있습니다…" if body.hop == 0 else f"조회 결과를 바탕으로 다음 단계를 생각 중입니다… ({body.hop + 1}/{MAX_HOPS})",
+        "hop": body.hop,
+    })
+
     prompt, prompt_version = build_floorplan_planner_prompt(
         ws_mode,
         body.message,
@@ -2531,7 +2781,10 @@ def plan_floorplan_command(
         packet["query_results"] = body.query_results
 
     fast_advisor, reasoning_adjusted = _prepare_interactive_advisor(advisor)
-    settings_timeout = getattr(getattr(fast_advisor, "settings", None), "timeout", 60)
+    settings_obj = getattr(fast_advisor, "settings", None)
+    settings_timeout = getattr(settings_obj, "timeout", 60)
+    settings_api = getattr(settings_obj, "api", "chat_completions")
+    requested_model_name = getattr(settings_obj, "model", None)
     retry_budget_s = max(10.0, min(float(settings_timeout or 60), 50.0))
 
     t0 = time.perf_counter()
@@ -2540,23 +2793,55 @@ def plan_floorplan_command(
     raw_value: Any = None
     metadata: dict[str, Any] = {}
     current_advisor = fast_advisor
+    use_upstream_stream = bool(stream and emit_event is not None)
 
     max_attempts = 1 + len(TRANSIENT_RETRY_DELAYS)
     for attempt_idx in range(max_attempts):
         attempts = attempt_idx + 1
+        stream_parser = _LivePlanStreamParser(settings_api, _emit) if use_upstream_stream else None
+
+        def _observer(phase: str) -> None:
+            if phase == "SENDING":
+                _emit({
+                    "type": "status",
+                    "phase": "connecting",
+                    "label": "OA AI 모델에 요청을 보내고 있습니다…",
+                    **({"model": requested_model_name} if requested_model_name else {}),
+                    "attempt": attempts,
+                })
+            elif phase == "SERVER_RESPONDED":
+                _emit({
+                    "type": "status",
+                    "phase": "thinking",
+                    "label": "AI가 생각 중입니다…",
+                    **({"model": requested_model_name} if requested_model_name else {}),
+                })
+            elif phase == "VALIDATING":
+                if stream_parser is not None:
+                    stream_parser.flush()
+                _emit({"type": "status", "phase": "validating", "label": "생성된 계획을 검증하고 있습니다…"})
+
+        obs_advisor = (
+            current_advisor.with_observer(_observer)
+            if emit_event is not None and hasattr(current_advisor, "with_observer")
+            else current_advisor
+        )
+
         try:
             try:
-                raw_value, metadata = current_advisor.infer_json(
+                raw_value, metadata = obs_advisor.infer_json(
                     packet,
                     prompt,
                     prompt_version,
                     decoder=parse_lenient_floorplan_json,
                     lenient_content=True,
                     max_output_tokens=INTERACTIVE_MAX_OUTPUT_TOKENS,
+                    stream=use_upstream_stream,
+                    on_chunk=(stream_parser.feed if stream_parser is not None else None),
                 )
             except TypeError:
                 # Backwards-compatible fallback for minimal test doubles implementing infer_json(packet, prompt, version)
-                raw_value, metadata = current_advisor.infer_json(packet, prompt, prompt_version)
+                raw_value, metadata = obs_advisor.infer_json(packet, prompt, prompt_version)
             break
         except ReviewError as exc:
             err_code = str(getattr(exc, "code", "") or "")
@@ -2583,8 +2868,16 @@ def plan_floorplan_command(
                 err_code,
                 TRANSIENT_RETRY_DELAYS[attempt_idx],
             )
+            _emit({
+                "type": "status",
+                "phase": "retrying",
+                "label": f"일시적 응답 오류로 안정 모드로 재시도 중… ({attempts + 1}/{max_attempts})",
+                "attempt": attempts + 1,
+            })
             if err_code in {"AI_CALL_FAILED", "INVALID_AI_RESPONSE"}:
                 current_advisor = _relax_advisor_for_retry(current_advisor)
+                # Fall back to non-streaming POST if an upstream corporate gateway rejects stream=True.
+                use_upstream_stream = False
             delay = TRANSIENT_RETRY_DELAYS[attempt_idx]
             if delay > 0:
                 time.sleep(delay)
@@ -2627,3 +2920,77 @@ def plan_floorplan_command(
         **({"truncated": True} if metadata.get("truncated") else {}),
     }
     return {"plan": plan, "model_meta": public_meta}
+
+
+def iter_floorplan_command_sse(
+    advisor: OAAdvisor,
+    body: FloorplanAiPlanInput,
+    *,
+    auth_ms: int = 0,
+) -> Iterator[bytes]:
+    """Yield UTF-8 SSE frames carrying live AI thinking/status updates and the final plan result."""
+    ev_queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=256)
+    stop_flag = threading.Event()
+
+    def _enqueue(evt: dict[str, Any]) -> None:
+        if stop_flag.is_set():
+            return
+        try:
+            ev_queue.put(evt, timeout=0.5)
+        except queue.Full:
+            # Drop intermediate thinking chunks if a slow client lags; final result uses blocking put.
+            pass
+
+    def _worker() -> None:
+        try:
+            res = plan_floorplan_command(
+                advisor,
+                body,
+                auth_ms=auth_ms,
+                stream=True,
+                emit_event=_enqueue,
+            )
+            if not stop_flag.is_set():
+                ev_queue.put({"type": "result", **res})
+        except ReviewError as exc:
+            dom = review_error_to_domain(exc)
+            if not stop_flag.is_set():
+                ev_queue.put({
+                    "type": "error",
+                    "code": dom.code.upper(),
+                    "status": dom.status_code,
+                    "message": str(dom),
+                })
+        except Exception:
+            _LOG.exception("Unexpected error in floorplan AI SSE worker")
+            if not stop_flag.is_set():
+                ev_queue.put({
+                    "type": "error",
+                    "code": "AI_CALL_FAILED",
+                    "status": 502,
+                    "message": "OA AI 계획 수립 중 예기치 않은 오류가 발생했습니다.",
+                })
+        finally:
+            try:
+                ev_queue.put(None, timeout=1.0)
+            except queue.Full:
+                pass
+
+    worker = threading.Thread(target=_worker, name="fp-ai-plan-sse", daemon=True)
+    worker.start()
+    last_emit = time.monotonic()
+    try:
+        while True:
+            try:
+                item = ev_queue.get(timeout=0.5)
+            except queue.Empty:
+                if time.monotonic() - last_emit >= 2.5:
+                    last_emit = time.monotonic()
+                    yield b": keepalive\n\n"
+                continue
+            if item is None:
+                break
+            last_emit = time.monotonic()
+            yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n".encode("utf-8")
+    finally:
+        stop_flag.set()

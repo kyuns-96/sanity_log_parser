@@ -1,4 +1,4 @@
-export type ResponseFormat = boolean | 'blob'
+export type ResponseFormat = boolean | 'blob' | 'response'
 
 export interface FetchJsonOptions<E extends Error> {
   body?: unknown
@@ -39,6 +39,7 @@ export async function parseApiResponse<T, E extends Error>(
     const code = rawCode || (options.missingErrorCode ? options.missingErrorCode(response.status) : `HTTP_${response.status}`)
     throw createError(code, response.status)
   }
+  if (plain === 'response') return response as T
   if (plain === 'blob') return await response.blob() as T
   if (plain) return await response.text() as T
   let value: unknown

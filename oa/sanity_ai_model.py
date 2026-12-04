@@ -398,8 +398,13 @@ def _parse_envelope_lenient(raw, api):
                     if isinstance(delta, dict):
                         if isinstance(delta.get("content"), str):
                             content_parts.append(delta["content"])
-                        if isinstance(delta.get("reasoning_content"), str):
-                            reasoning_parts.append(delta["reasoning_content"])
+                        reasoning_piece = (
+                            delta.get("reasoning_content")
+                            or delta.get("reasoning")
+                            or delta.get("thinking")
+                        )
+                        if isinstance(reasoning_piece, str):
+                            reasoning_parts.append(reasoning_piece)
             else:
                 if chunk.get("type") == "response.output_text.delta" and isinstance(chunk.get("delta"), str):
                     content_parts.append(chunk["delta"])
@@ -713,11 +718,15 @@ class OAAdvisor:
         decoder=None,
         lenient_content=False,
         max_output_tokens=None,
+        stream=False,
+        on_chunk=None,
     ):
         """Use the same bounded provider with a caller-owned domain schema."""
         advisor = copy(self)
         advisor._json_decoder = decoder
         advisor._lenient_content = bool(lenient_content and decoder is not None)
+        advisor._stream_response = bool(stream and advisor._lenient_content)
+        advisor._on_chunk = on_chunk if advisor._stream_response else None
         advisor._max_output_tokens = (
             int(max_output_tokens)
             if isinstance(max_output_tokens, int) and not isinstance(max_output_tokens, bool) and max_output_tokens > 0
@@ -803,7 +812,7 @@ class OAAdvisor:
         self._guard.ensure_public_json(packet)
         messages = [{"role": "system", "content": instruction},
                     {"role": "user", "content": encoded.decode("utf-8")}]
-        body = {"model": settings.model, "stream": False}
+        body = {"model": settings.model, "stream": bool(getattr(self, "_stream_response", False))}
         if settings.reasoning is not None:
             body.update(settings.reasoning.body(settings.api))
         if settings.cache is not None:
@@ -837,6 +846,8 @@ class OAAdvisor:
         check(bool(settings.token), "AI_USER_TOKEN_REQUIRED", "Register a personal AI token")
         body, input_tokens = self._body(packet, instruction, budget=budget)
         headers = build_auth_headers(settings.auth_mode, settings.token, settings.client_api_key)
+        if getattr(self, "_stream_response", False):
+            headers["Accept"] = "text/event-stream, application/json"
         if settings.client_api_key:
             body["extraData"] = {"clientName": settings.client_name, "clientVersion": settings.client_version,
                                  "sessionId": str(uuid4()) if settings.session_mode == "per_request" else settings.session_id}
@@ -860,6 +871,7 @@ class OAAdvisor:
             tls=self._tls,
             transport=self.transport,
             observer=self._observe,
+            on_chunk=getattr(self, "_on_chunk", None),
             attempt=attempt,
             auth_401=settings.token_source == "user",
             sending_model_called=True,
