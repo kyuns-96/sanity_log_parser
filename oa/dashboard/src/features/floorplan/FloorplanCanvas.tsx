@@ -2690,11 +2690,11 @@ export function FloorplanCanvas({
     )
   }, [isOffscreenCapture, cellPackStore, cellRenderMode, k, view.zoom, stageSize.w, stageSize.h, cellBlurStrength])
 
-  const cellHoverPasses = useMemo(() => {
+  const cellHoverLayers = useMemo(() => {
     const emptyBistMap = new Map<number, string>()
     if (!cellPackStore) {
       return {
-        passes: [] as {
+        entries: [] as {
           nodeIds: Set<number>
           color: string | null
           label: string | null
@@ -2716,7 +2716,7 @@ export function FloorplanCanvas({
     const orderedLayers = hasFocused
       ? [...cellHighlightLayers.filter(l => !l.focused), ...cellHighlightLayers.filter(l => l.focused)]
       : cellHighlightLayers
-    const passes: {
+    const entries: {
       nodeIds: Set<number>
       color: string | null
       label: string | null
@@ -2729,7 +2729,7 @@ export function FloorplanCanvas({
       if (!layer.nodeIds.length) continue
       const bg = bistByKey.get(layer.path)
       const leg = legendByKey.get(layer.path)
-      passes.push({
+      entries.push({
         nodeIds: new Set(layer.nodeIds),
         color: layer.color,
         label: bg ? bg.bist.bist_group : (leg?.groupName || leg?.layer.path || layer.path),
@@ -2739,7 +2739,7 @@ export function FloorplanCanvas({
       })
     }
     if (!ctsActive && layers.cellOutline && allCellNodeIds.length > 0) {
-      passes.push({
+      entries.push({
         nodeIds: new Set(allCellNodeIds),
         color: null,
         label: null,
@@ -2748,7 +2748,7 @@ export function FloorplanCanvas({
         isHighlightedLayer: false,
       })
     }
-    return { passes, nodeIdSets: passes.map(p => p.nodeIds), bistNodeToGroup }
+    return { entries, nodeIdSets: entries.map(item => item.nodeIds), bistNodeToGroup }
   }, [cellPackStore, cellHighlightLayers, cellLegendItems, bistVisualGroups, ctsActive, layers.cellOutline, allCellNodeIds])
 
   // WebGL2 EDA std-cell renderer when `cellPackStore` is active
@@ -3460,12 +3460,12 @@ export function FloorplanCanvas({
       (drag.target === 'cells' || drag.target === 'auto')
       && cellPackStore
       && cellHoverZoomReady
-      && cellHoverPasses.nodeIdSets.length > 0
+      && cellHoverLayers.nodeIdSets.length > 0
       && !ctsActive
       && !boundDrawMode
     ) {
       const res = cellPackStore.findCellsInRect(rx0, ry0, rx1, ry1, {
-        nodeIdPasses: cellHoverPasses.nodeIdSets,
+        nodeIdLayers: cellHoverLayers.nodeIdSets,
         kindMask: cellKindMask,
         enclose,
         maxCells: 20000,
@@ -3669,7 +3669,7 @@ export function FloorplanCanvas({
       tool === 'inspect'
       && cellHoverZoomReady
       && Boolean(cellPackStore)
-      && cellHoverPasses.nodeIdSets.length > 0
+      && cellHoverLayers.nodeIdSets.length > 0
       && !ctsActive
       && !boundDrawMode
     if (tool === 'sandbox') {
@@ -3975,7 +3975,7 @@ export function FloorplanCanvas({
       box.style.transform = `translate(${left}px, ${top}px)`
       box.style.width = `${Math.abs(e.clientX - drag.startX)}px`
       box.style.height = `${Math.abs(e.clientY - drag.startY)}px`
-      if (drag.target !== 'macros' && cellPackStore && cellHoverZoomReady && cellHoverPasses.nodeIdSets.length > 0 && !ctsActive && !boundDrawMode) {
+      if (drag.target !== 'macros' && cellPackStore && cellHoverZoomReady && cellHoverLayers.nodeIdSets.length > 0 && !ctsActive && !boundDrawMode) {
         const [ax, ay] = clientToUm(drag.startX, drag.startY)
         const [bx, by] = clientToUm(e.clientX, e.clientY)
         const count = cellPackStore.countCellsInRect(
@@ -3983,7 +3983,7 @@ export function FloorplanCanvas({
           Math.min(ay, by),
           Math.max(ax, bx),
           Math.max(ay, by),
-          { nodeIdPasses: cellHoverPasses.nodeIdSets, kindMask: cellKindMask, enclose },
+          { nodeIdLayers: cellHoverLayers.nodeIdSets, kindMask: cellKindMask, enclose },
         )
         box.dataset.mode = enclose ? 'cell-enclose' : 'cell-touch'
         box.dataset.label = `${enclose ? '포함' : '걸침'} ${count.toLocaleString()} cells`
@@ -4122,7 +4122,7 @@ export function FloorplanCanvas({
         (drag.target === 'cells' || drag.target === 'auto')
         && cellPackStore
         && cellHoverZoomReady
-        && cellHoverPasses.nodeIdSets.length > 0
+        && cellHoverLayers.nodeIdSets.length > 0
         && clientX !== undefined
         && clientY !== undefined
       ) {
@@ -4133,7 +4133,7 @@ export function FloorplanCanvas({
         if (!hit) {
           const [ux, uy] = clientToUm(clientX, clientY)
           const found = cellPackStore.findCellAt(ux, uy, {
-            nodeIdPasses: cellHoverPasses.nodeIdSets,
+            nodeIdLayers: cellHoverLayers.nodeIdSets,
             kindMask: cellKindMask,
             padUm: Math.min(k * 1.5, cellPackStore.avgCellHeightUm * 0.45),
           })
@@ -4194,7 +4194,7 @@ export function FloorplanCanvas({
       } else if (
         cellPackStore
         && cellHoverZoomReady
-        && cellHoverPasses.nodeIdSets.length > 0
+        && cellHoverLayers.nodeIdSets.length > 0
         && clientX !== undefined
         && clientY !== undefined
       ) {
@@ -4205,7 +4205,7 @@ export function FloorplanCanvas({
         if (!hit) {
           const [ux, uy] = clientToUm(clientX, clientY)
           const found = cellPackStore.findCellAt(ux, uy, {
-            nodeIdPasses: cellHoverPasses.nodeIdSets,
+            nodeIdLayers: cellHoverLayers.nodeIdSets,
             kindMask: cellKindMask,
             padUm: Math.min(k * 1.5, cellPackStore.avgCellHeightUm * 0.45),
           })
@@ -4700,7 +4700,7 @@ export function FloorplanCanvas({
     if (
       !cellHoverZoomReady
       || !cellPackStore
-      || !cellHoverPasses.nodeIdSets.length
+      || !cellHoverLayers.nodeIdSets.length
       || tool !== 'inspect'
       || boundDrawMode
       || Boolean(boundTransformDraftRef.current)
@@ -4711,7 +4711,7 @@ export function FloorplanCanvas({
       return
     }
     const found = cellPackStore.findCellAt(ux, uy, {
-      nodeIdPasses: cellHoverPasses.nodeIdSets,
+      nodeIdLayers: cellHoverLayers.nodeIdSets,
       kindMask: cellKindMask,
       padUm: Math.min(k * 1.5, cellPackStore.avgCellHeightUm * 0.45),
     })
@@ -4719,15 +4719,15 @@ export function FloorplanCanvas({
       clearHoveredCell()
       return
     }
-    const { hit, passIndex } = found
+    const { hit, layerIndex } = found
     const prev = hoveredCellRef.current
     if (prev && prev.hit.key === hit.key) {
       placePopover()
       return
     }
     cancelCellHoverLookup()
-    const pass = cellHoverPasses.passes[passIndex]
-    const bistGroup = pass?.bistGroup || cellHoverPasses.bistNodeToGroup.get(hit.nodeId) || null
+    const matchedLayer = cellHoverLayers.entries[layerIndex]
+    const bistGroup = matchedLayer?.bistGroup || cellHoverLayers.bistNodeToGroup.get(hit.nodeId) || null
     const hasNamePack = Boolean(cellNamePackStore)
 
     let resolvedName: ResolvedCellNameEntry | null = null
@@ -4752,11 +4752,11 @@ export function FloorplanCanvas({
 
     const nextInfo: HoveredCellInfo = {
       hit,
-      layerColor: pass?.color ?? null,
-      layerLabel: pass?.label ?? null,
-      groupName: pass?.groupName ?? null,
+      layerColor: matchedLayer?.color ?? null,
+      layerLabel: matchedLayer?.label ?? null,
+      groupName: matchedLayer?.groupName ?? null,
       bistGroup,
-      isHighlightedLayer: Boolean(pass?.isHighlightedLayer),
+      isHighlightedLayer: Boolean(matchedLayer?.isHighlightedLayer),
       resolvedName,
       nameLoading: needsFetch,
       hasNamePack,
