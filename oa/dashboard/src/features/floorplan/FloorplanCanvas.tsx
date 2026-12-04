@@ -209,6 +209,7 @@ import {
   KIND_ORDER,
   LAYER_ITEMS,
   MAX_ZOOM,
+  MAX_ZOOM_ABS,
   MIN_ZOOM,
   PIN_CLUSTER_SAMPLE_LIMIT,
   PIN_DEDUP_CELL_PX,
@@ -1375,6 +1376,8 @@ export function FloorplanCanvas({
   const aspect = stageSize.w / Math.max(stageSize.h, 1)
   const baseW = fitW / fitH > aspect ? fitW : fitH * aspect
   const baseH = baseW / aspect
+  /** Dynamic zoom ceiling allowing inspection all the way down to ~0.01 µm (10 nm) viewport span even on huge dies. */
+  const effectiveMaxZoom = Math.min(MAX_ZOOM_ABS, Math.max(MAX_ZOOM, Math.ceil(Math.max(baseW, baseH) / 0.01)))
   const centerX = (x0 + x1) / 2
   const centerY = -(y0 + y1) / 2
   const vbW = baseW / view.zoom
@@ -2297,8 +2300,8 @@ export function FloorplanCanvas({
         const cur = currentViewStateRef.current
         if (
           Math.abs(cur.zoom - next.zoom) < 1e-4 &&
-          Math.abs(cur.panX - next.panX) < 1e-3 &&
-          Math.abs(cur.panY - next.panY) < 1e-3
+          Math.abs(cur.panX - next.panX) < 1e-5 &&
+          Math.abs(cur.panY - next.panY) < 1e-5
         ) {
           return
         }
@@ -2332,7 +2335,8 @@ export function FloorplanCanvas({
         const padY = Math.max(12, spanY * pad)
         const targetW = spanX + padX * 2
         const targetH = spanY + padY * 2
-        const nextZoom = Math.min(MAX_ZOOM, Math.max(1, Math.min(aux.baseW / targetW, aux.baseH / targetH)))
+        const auxMaxZoom = Math.min(MAX_ZOOM_ABS, Math.max(MAX_ZOOM, Math.ceil(Math.max(aux.baseW, aux.baseH) / 0.01)))
+        const nextZoom = Math.min(auxMaxZoom, Math.max(1, Math.min(aux.baseW / targetW, aux.baseH / targetH)))
         const midX = (minX + maxX) * 0.5
         const midY = (minY + maxY) * 0.5
         stopArrowPan()
@@ -2629,7 +2633,7 @@ export function FloorplanCanvas({
     const spanY = Math.max(bMaxY - bMinY, 10)
     const targetW = spanX * 1.4
     const targetH = spanY * 1.4
-    const nextZoom = Math.min(MAX_ZOOM, Math.max(1, Math.min(baseW / targetW, baseH / targetH)))
+    const nextZoom = Math.min(effectiveMaxZoom, Math.max(1, Math.min(baseW / targetW, baseH / targetH)))
     const midX = (bMinX + bMaxX) * 0.5
     const midY = (bMinY + bMaxY) * 0.5
     setView({
@@ -3494,7 +3498,7 @@ export function FloorplanCanvas({
   function zoomAt(factor: number, rx = 0.5, ry = 0.5) {
     markCameraMoving(220)
     setView(prev => {
-      const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number((prev.zoom * factor).toFixed(4))))
+      const zoom = Math.min(effectiveMaxZoom, Math.max(MIN_ZOOM, Number((prev.zoom * factor).toFixed(4))))
       if (zoom === prev.zoom) return prev
       const w0 = baseW / prev.zoom, h0 = baseH / prev.zoom
       const ux = centerX - w0 / 2 + prev.panX + rx * w0
@@ -3511,7 +3515,8 @@ export function FloorplanCanvas({
     const svg = svgRef.current
     if (!svg) return
     const rect = svg.getBoundingClientRect()
-    zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, (e.clientX - rect.left) / Math.max(rect.width, 1), (e.clientY - rect.top) / Math.max(rect.height, 1))
+    const step = e.shiftKey ? 1.35 : 1.18
+    zoomAt(e.deltaY < 0 ? step : 1 / step, (e.clientX - rect.left) / Math.max(rect.width, 1), (e.clientY - rect.top) / Math.max(rect.height, 1))
   }
   useEffect(() => {
     if (isOffscreenCapture) return
@@ -3714,7 +3719,7 @@ export function FloorplanCanvas({
     const spanY = Math.max(maxY - minY, 24)
     const targetW = spanX * 2.1
     const targetH = spanY * 2.1
-    const nextZoom = Math.min(MAX_ZOOM, Math.max(6, Math.min(baseW / targetW, baseH / targetH)))
+    const nextZoom = Math.min(effectiveMaxZoom, Math.max(6, Math.min(baseW / targetW, baseH / targetH)))
     stopArrowPan()
     setView({
       zoom: Number(nextZoom.toFixed(4)),
@@ -3799,7 +3804,7 @@ export function FloorplanCanvas({
       baseW / Math.max(boxW * padFactor, 1e-6),
       baseH / Math.max(boxH * padFactor, 1e-6),
     )
-    const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(rawZoom.toFixed(4))))
+    const zoom = Math.min(effectiveMaxZoom, Math.max(MIN_ZOOM, Number(rawZoom.toFixed(4))))
     return {
       cx1,
       cy1,
@@ -3832,7 +3837,7 @@ export function FloorplanCanvas({
     box.style.width = `${w}px`
     box.style.height = `${h}px`
     box.dataset.mode = 'zoom'
-    box.dataset.label = `${formatUm(res.boxW)} × ${formatUm(res.boxH)} µm · ${Math.round(res.zoom * 100)}%`
+    box.dataset.label = `${formatLength(res.boxW)} × ${formatLength(res.boxH)} · ${Math.round(res.zoom * 100).toLocaleString()}%`
     box.dataset.labelPos = top < 26 ? 'inside' : 'above'
   }
 
@@ -4260,7 +4265,8 @@ export function FloorplanCanvas({
     pointerInsideRef.current = true
     if (flowDragRef.current) return
     const [ux, uy] = clientToUm(e.clientX, e.clientY)
-    if (readoutRef.current) readoutRef.current.textContent = `${ux.toFixed(1)}, ${uy.toFixed(1)}`
+    const coordDigits = k < 0.05 ? 3 : k < 0.5 ? 2 : 1
+    if (readoutRef.current) readoutRef.current.textContent = `${ux.toFixed(coordDigits)}, ${uy.toFixed(coordDigits)}`
     if (densityReadoutRef.current) {
       if (densityDeltaResult) {
         const dd = sampleDensityDeltaAtUm(densityDeltaResult, scene.die_bbox, ux, uy)
@@ -7770,7 +7776,7 @@ export function FloorplanCanvas({
           ) : (
             <span className={`fp-lod-badge is-${lod}`} title="줌 배율에 따라 광역(뭉갬) → 구역(64×64) → 정밀(타일·셀) 단계로 자동 전환됩니다">LOD <b>{LOD_LABEL[lod]}</b></span>
           )}
-          <span><b>{Math.round(view.zoom * 100)}</b>%</span>
+          <span><b>{Math.round(view.zoom * 100).toLocaleString()}</b>%</span>
         </div>
       </div>
       <PtTimingImportDialog

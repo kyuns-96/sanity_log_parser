@@ -170,7 +170,8 @@ export const BIST_PILL_PREFIX = 'bist:'
 
 export const SNAP_PX = 8
 export const MIN_ZOOM = 0.5
-export const MAX_ZOOM = 64
+export const MAX_ZOOM = 100_000
+export const MAX_ZOOM_ABS = 1_000_000
 
 
 export const PIN_MARKER_HALF = 6.5

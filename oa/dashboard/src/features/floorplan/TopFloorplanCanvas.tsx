@@ -330,8 +330,8 @@ export function TopFloorplanCanvas({
     if (!rect) return
     const mx = e.clientX - rect.left
     const my = e.clientY - rect.top
-    const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14
-    const nextZoom = Math.max(0.25, Math.min(18, zoom * factor))
+    const factor = e.deltaY < 0 ? (e.shiftKey ? 1.32 : 1.16) : 1 / (e.shiftKey ? 1.32 : 1.16)
+    const nextZoom = Math.max(0.25, Math.min(2000, zoom * factor))
     const ratio = nextZoom / zoom
     const cx = stageSize.w * 0.5
     const cy = stageSize.h * 0.5
@@ -1002,7 +1002,7 @@ export function TopFloorplanCanvas({
           <button type="button" className="fp-top-tbtn" onClick={fitView} title="화면 맞춤 (F)">
             <Scan size={13} /><span>맞춤</span>
           </button>
-          <span className="fp-top-zoom-pill">{Math.round(zoom * 100)}%</span>
+          <span className="fp-top-zoom-pill">{Math.round(zoom * 100).toLocaleString()}%</span>
         </div>
       </div>
 
