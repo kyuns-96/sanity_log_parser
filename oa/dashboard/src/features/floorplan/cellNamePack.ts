@@ -552,6 +552,7 @@ export class CellNamePackStore {
       scopePrefix?: string
       limit?: number
       maxBlocks?: number
+      allowEmptyQuery?: boolean
     },
     signal?: AbortSignal,
   ): Promise<CellNameSearchResult> {
@@ -562,18 +563,38 @@ export class CellNamePackStore {
     const scopePrefix = (opts?.scopePrefix || '').trim().replace(/\\/g, '').replace(new RegExp(`^/+|/+$`, 'g'), '')
     const limit = Math.max(1, Math.min(200, opts?.limit ?? 60))
     const maxBlocks = Math.max(1, opts?.maxBlocks ?? 16)
+    const isWildcardAll = query === '*'
 
-    if (!totalBlocks || (!query && !scopePrefix && kindFilter === 'all')) {
+    if (!totalBlocks || (!query && !scopePrefix && kindFilter === 'all' && !opts?.allowEmptyQuery)) {
       return { items: [], scannedBlocks: 0, totalBlocks, truncated: false }
     }
 
     const sep = this.sep
     const wantMask = kindFilterToMask(kindFilter)
-    const qLower = query.toLowerCase()
+    const hasWildcard = !isWildcardAll && (query.includes('*') || query.includes('?'))
+    const qLower = isWildcardAll ? '' : query.toLowerCase()
+    const wildcardRe = hasWildcard
+      ? new RegExp(
+          `^${query.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`,
+          'i',
+        )
+      : null
+    const wildcardPartialRe = hasWildcard
+      ? new RegExp(
+          query.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.'),
+          'i',
+        )
+      : null
+    const literalBeforeWildcard = hasWildcard
+      ? query.slice(0, query.search(/[*?]/)).replace(/^\/+|\/+$/g, '')
+      : ''
 
     // Determine candidate block range
     const candidateIndices: number[] = []
-    const prefixKey = scopePrefix || (query.includes(sep) ? query.replace(new RegExp(`^/+`), '') : '')
+    const prefixKey = scopePrefix
+      || (hasWildcard
+        ? (literalBeforeWildcard.includes(sep) ? literalBeforeWildcard : '')
+        : (qLower && query.includes(sep) ? query.replace(new RegExp(`^/+`), '') : ''))
     if (prefixKey) {
       const pPrefix = prefixKey.replace(/\/+$/, '')
       const pPrefixHi = `${pPrefix}\uffff`
@@ -614,15 +635,19 @@ export class CellNamePackStore {
         const pStr = blk.parents[pi]
         if (scopePrefix && pStr !== scopePrefix && !pStr.startsWith(`${scopePrefix}${sep}`)) continue
         const pLower = pStr.toLowerCase()
-        const parentMatches = !qLower || pLower.includes(qLower)
+        const parentMatches = !qLower || (!hasWildcard && pLower.includes(qLower))
         const start = blk.parentOffsets[pi]
         const end = start + blk.parentCounts[pi]
         for (let ci = start; ci < end; ci++) {
           if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
           const leaf = blk.leaves[ci]
           if (!parentMatches) {
-            const fullLower = pLower ? `${pLower}${sep}${leaf.toLowerCase()}` : leaf.toLowerCase()
-            if (!fullLower.includes(qLower)) continue
+            const fullPath = pStr ? `${pStr}${sep}${leaf}` : leaf
+            if (wildcardRe && wildcardPartialRe) {
+              if (!wildcardRe.test(fullPath) && !wildcardPartialRe.test(fullPath) && !wildcardRe.test(leaf)) continue
+            } else if (!fullPath.toLowerCase().includes(qLower)) {
+              continue
+            }
           }
           items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
           if (items.length >= limit) {
@@ -640,6 +665,113 @@ export class CellNamePackStore {
       scannedBlocks: toScan.length,
       totalBlocks,
       truncated: Boolean(truncatedByCap || (hitLimit && usedFallbackScan)),
+    }
+  }
+
+  /**
+   * Bounded spatial bbox lookup for `get_cells{bbox:[x0,y0,x1,y1]}` / `near:[x,y]`.
+   * Prunes blocks via `bbox_q` and loads at most `maxBlocks` on demand.
+   */
+  async searchCellsInBbox(
+    bboxUm: [number, number, number, number],
+    opts?: {
+      query?: string
+      kindFilter?: CellKindFilter
+      scopePrefix?: string
+      limit?: number
+      maxBlocks?: number
+    },
+    signal?: AbortSignal,
+  ): Promise<CellNameSearchResult> {
+    const blocks = this.index.blocks
+    const totalBlocks = blocks.length
+    if (!totalBlocks) {
+      return { items: [], scannedBlocks: 0, totalBlocks: 0, truncated: false }
+    }
+    const [dx0, dy0, dx1, dy1] = this.index.die_bbox_um
+    const rx0 = Math.min(bboxUm[0], bboxUm[2])
+    const ry0 = Math.min(bboxUm[1], bboxUm[3])
+    const rx1 = Math.max(bboxUm[0], bboxUm[2])
+    const ry1 = Math.max(bboxUm[1], bboxUm[3])
+    const qMinX = quantizeCoord(rx0, dx0, dx1)
+    const qMaxX = quantizeCoord(rx1, dx0, dx1)
+    const qMinY = quantizeCoord(ry0, dy0, dy1)
+    const qMaxY = quantizeCoord(ry1, dy0, dy1)
+
+    const kindFilter = opts?.kindFilter ?? 'all'
+    const wantMask = kindFilterToMask(kindFilter)
+    const scopePrefix = (opts?.scopePrefix || '').trim().replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
+    const rawQ = (opts?.query || '').trim().replace(/\\/g, '')
+    const isWildcardAll = !rawQ || rawQ === '*'
+    const hasWildcard = !isWildcardAll && (rawQ.includes('*') || rawQ.includes('?'))
+    const qLower = isWildcardAll ? '' : rawQ.toLowerCase()
+    const wildcardRe = hasWildcard
+      ? new RegExp(`^${rawQ.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i')
+      : null
+    const wildcardPartialRe = hasWildcard
+      ? new RegExp(rawQ.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.'), 'i')
+      : null
+    const limit = Math.max(1, Math.min(200, opts?.limit ?? 30))
+    const maxBlocks = Math.max(1, opts?.maxBlocks ?? 16)
+    const sep = this.sep
+
+    const candidateIndices: number[] = []
+    for (let i = 0; i < totalBlocks; i++) {
+      const b = blocks[i]
+      if (!blockCanMatchKindMask(b, wantMask)) continue
+      const [bx0, by0, bx1, by1] = b.bbox_q
+      if (bx1 < qMinX || bx0 > qMaxX || by1 < qMinY || by0 > qMaxY) continue
+      if (scopePrefix) {
+        const hi = `${scopePrefix}\uffff`
+        const firstF = formatCellFullPath(b.first_parent, b.first_leaf, sep)
+        const lastF = formatCellFullPath(b.last_parent, b.last_leaf, sep)
+        if (compareStr(lastF, scopePrefix) < 0 || (compareStr(firstF, hi) > 0 && compareStr(b.first_parent, hi) > 0)) continue
+      }
+      candidateIndices.push(i)
+    }
+
+    const toScan = candidateIndices.slice(0, maxBlocks)
+    const loaded = await this.loadBlocksParallel(toScan, signal)
+    const items: ResolvedCellNameEntry[] = []
+    let hitLimit = false
+    for (const bi of toScan) {
+      if (signal?.aborted) break
+      const blk = loaded.get(bi)
+      if (!blk) continue
+      for (let pi = 0; pi < blk.parents.length; pi++) {
+        const pStr = blk.parents[pi]
+        if (scopePrefix && pStr !== scopePrefix && !pStr.startsWith(`${scopePrefix}${sep}`)) continue
+        const start = blk.parentOffsets[pi]
+        const end = start + blk.parentCounts[pi]
+        for (let ci = start; ci < end; ci++) {
+          if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
+          const x = dx0 + (blk.xq[ci] / 65535) * (dx1 - dx0)
+          const y = dy0 + (blk.yq[ci] / 65535) * (dy1 - dy0)
+          if (x < rx0 || x > rx1 || y < ry0 || y > ry1) continue
+          const leaf = blk.leaves[ci]
+          if (!isWildcardAll) {
+            const fullPath = pStr ? `${pStr}${sep}${leaf}` : leaf
+            if (wildcardRe && wildcardPartialRe) {
+              if (!wildcardRe.test(fullPath) && !wildcardPartialRe.test(fullPath) && !wildcardRe.test(leaf)) continue
+            } else if (!fullPath.toLowerCase().includes(qLower)) {
+              continue
+            }
+          }
+          items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
+          if (items.length >= limit) {
+            hitLimit = true
+            break
+          }
+        }
+        if (hitLimit) break
+      }
+      if (hitLimit) break
+    }
+    return {
+      items,
+      scannedBlocks: toScan.length,
+      totalBlocks,
+      truncated: Boolean(candidateIndices.length > toScan.length || hitLimit),
     }
   }
 

@@ -39,10 +39,14 @@ export interface AiPlanStreamHandlers {
 const MAX_CLIENT_THINKING_CHARS = 3000
 
 const HINT_LABELS: Record<string, string> = {
+  'get_cells': '셀 정보 조회',
+  'get_nets': '넷 정보 조회',
+  'get_pins': '핀 정보 조회',
   'camera.fit': '화면 맞춤',
   'camera.pan_zoom': '줌·이동',
   'camera.focus_point': '좌표 확대',
   'camera.focus_bbox': '영역 확대',
+  'camera.focus_cell': '셀 포커스',
   'camera.focus_macro': '매크로 포커스',
   'camera.focus_module': '모듈 포커스',
   'heatmap.set': '히트맵 설정',

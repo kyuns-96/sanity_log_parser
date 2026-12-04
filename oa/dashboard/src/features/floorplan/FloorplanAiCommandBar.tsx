@@ -55,6 +55,7 @@ import {
   interpretLocalCommand,
   restoreUndoSnapshot,
   runFloorplanQuery,
+  runFloorplanQueryAsync,
   type ActionTraceItem,
   type FloorplanCommandHost,
   type FloorplanUndoSnapshot,
@@ -174,6 +175,7 @@ function isDeterministicLocalInput(raw: string): boolean {
   const t = raw.trim()
   if (!t) return true
   if (t.startsWith('/') || t.startsWith('{') || t.startsWith('[')) return true
+  if (/^(?:get_cells|get_nets|get_pins)\b/i.test(t)) return true
   return /\b(?:create_bound|createFence|createGuide|createInstGroup|addInstToInstGroup|setObjFPlanBox)\b/i.test(t)
 }
 
@@ -388,7 +390,7 @@ export function FloorplanAiCommandBar({
     const queries: QueryResultEntry[] = [...(opts.preExecutedQueries || [])]
     if (envelope.mode === 'query' && envelope.queries?.length) {
       for (const q of envelope.queries) {
-        queries.push(runFloorplanQuery(host, q))
+        queries.push(await runFloorplanQueryAsync(host, q))
       }
     }
 
@@ -570,14 +572,14 @@ export function FloorplanAiCommandBar({
           } : prev))
           const qSummaries: string[] = []
           for (const q of plan.queries) {
-            const qRes = runFloorplanQuery(host, q)
+            const qRes = await runFloorplanQueryAsync(host, q, ctrl.signal)
             accumulatedQueries.push(qRes)
             qSummaries.push(`${qRes.title}: ${qRes.summary}`)
             serializedQueryResults.push({
               queryType: qRes.queryType,
               title: qRes.title,
               summary: qRes.summary,
-              rows: qRes.rows.slice(0, 15),
+              rows: qRes.rows.slice(0, 20),
             })
           }
           lastQuerySummary = qSummaries.join(' · ').slice(0, 220)
@@ -854,13 +856,18 @@ export function FloorplanAiCommandBar({
     }
   }, [entries, hostRef])
 
-  const handleFocusQueryTarget = useCallback((target: { bbox?: [number, number, number, number]; point?: [number, number]; paneId?: string }) => {
+  const handleFocusQueryTarget = useCallback((target: NonNullable<QueryResultEntry['focusTargets']>[number]) => {
     const host = hostRef.current
     if (!host) return
     const pane = (target.paneId ? host.panes.find(p => p.paneId === target.paneId) : null)
       || host.panes.find(p => p.paneId === host.focusedPaneId)
       || host.panes[0]
     if (!pane?.canvasHandle) return
+    if (target.cell) {
+      pane.setHighlightedCell?.(target.cell)
+      pane.canvasHandle.focusPoint(target.cell.x, target.cell.y, 6.0)
+      return
+    }
     if (target.bbox) pane.canvasHandle.focusBbox(target.bbox, 0.3)
     else if (target.point) pane.canvasHandle.focusPoint(target.point[0], target.point[1], 3.0)
   }, [hostRef])
@@ -905,6 +912,7 @@ export function FloorplanAiCommandBar({
         undo: () => void
         getContextDigest: () => Record<string, unknown> | null
         runQuery: (query: Parameters<typeof runFloorplanQuery>[1]) => QueryResultEntry | null
+        runQueryAsync: (query: Parameters<typeof runFloorplanQuery>[1]) => Promise<QueryResultEntry | null>
         refreshOaModels: () => Promise<void>
       }
     }
@@ -914,6 +922,7 @@ export function FloorplanAiCommandBar({
       undo: handleUndoLatest,
       getContextDigest: () => (hostRef.current ? runFloorplanQuery(hostRef.current, { type: 'query.context' }).rawData as Record<string, unknown> : null),
       runQuery: q => (hostRef.current ? runFloorplanQuery(hostRef.current, q) : null),
+      runQueryAsync: q => (hostRef.current ? runFloorplanQueryAsync(hostRef.current, q) : Promise.resolve(null)),
       refreshOaModels: () => loadOaModels({ force: true }),
     }
     return () => {
