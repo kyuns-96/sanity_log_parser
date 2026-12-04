@@ -95,8 +95,54 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   margin-left: auto;
+}
+.fp-pane-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  gap: 2px;
+}
+.fp-pane-mode-seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.fp-pane-mode-seg button:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-subtle);
+}
+.fp-pane-mode-seg button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--accent);
+}
+.fp-pane-mode-seg button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.fp-pane-cts-host {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
 }
 .fp-pane-icon-btn {
   display: inline-flex;

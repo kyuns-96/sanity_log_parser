@@ -14,6 +14,7 @@ import {
   ArrowLeftRight,
   Columns2,
   FolderInput,
+  GitBranch,
   Link2,
   LoaderCircle,
   Maximize2,
@@ -51,8 +52,10 @@ import {
   SplitPaneHeader,
   type PaneDbSource,
   type PaneInitialViewConfig,
+  type PrimaryCtsLink,
   type SecondaryPaneController,
   type SplitPaneInspectorBinding,
+  type SplitPaneViewMode,
 } from './FloorplanSplitPane'
 import {
   MAX_SPLIT_PANES,
@@ -91,7 +94,7 @@ import {
   type ViewerPresetViewEntry,
   type ViewerPresetsResponse,
 } from './viewerPresets'
-import type { CtsPanelTab } from './CtsAnalyzerDock'
+import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from './CtsAnalyzerDock'
 import { StepProgressionPanel } from './StepProgressionPanel'
 import { TopFloorplanWorkspace } from './TopFloorplanWorkspace'
 import { DENSITY_MAP_META, normalizeDensityMapMode, type DensityMapMode } from './densityMap'
@@ -333,6 +336,7 @@ export default function FloorplanReviewPage() {
 
   // Split-window state (nested binary tree up to 4 panes, focus-linked inspector, camera sync, right-click menu)
   const [splitRoot, setSplitRoot] = useState<SplitNode>(() => createSinglePaneTree())
+  const [primaryPaneMode, setPrimaryPaneMode] = useState<SplitPaneViewMode>('layout')
   const [secondaryPaneConfigs, setSecondaryPaneConfigs] = useState<Record<string, PaneDbSource>>({})
   const [focusedPaneId, setFocusedPaneId] = useState<string>(PRIMARY_PANE_ID)
   const [cameraSync, setCameraSync] = useState(false)
@@ -3509,6 +3513,52 @@ export default function FloorplanReviewPage() {
     setFocusedPaneId(newPaneId)
   }, [projectId, selectedBlockId, selectedFpId, secondaryPaneConfigs])
 
+  const handleOpenCtsTreeSplit = useCallback((
+    sourcePaneId: string,
+    axis: SplitAxis,
+    graphMode: CtsTreeGraphMode = 'latency',
+  ) => {
+    const curRoot = splitRootRef.current
+    if (countPanes(curRoot) >= MAX_SPLIT_PANES) {
+      if (sourcePaneId === PRIMARY_PANE_ID) {
+        setPrimaryPaneMode('cts_tree')
+      } else {
+        secondaryControllersRef.current.get(sourcePaneId)?.setViewMode('cts_tree')
+      }
+      return
+    }
+    const fallbackSrc: PaneDbSource = {
+      projectId,
+      blockId: selectedBlockId,
+      fpId: selectedFpId,
+    }
+    const baseDb: PaneDbSource = sourcePaneId === PRIMARY_PANE_ID
+      ? fallbackSrc
+      : (secondaryControllersRef.current.get(sourcePaneId)?.getSource() || secondaryPaneConfigs[sourcePaneId] || fallbackSrc)
+    const newPaneId = allocateNextPaneId(curRoot)
+    if (sourcePaneId === PRIMARY_PANE_ID && ctsPackStore) {
+      setCtsView(prev => (prev.enabled ? prev : { ...prev, enabled: true }))
+    }
+    setSecondaryPaneConfigs(prev => ({
+      ...prev,
+      [newPaneId]: {
+        ...baseDb,
+        initialViewMode: 'cts_tree',
+        initialCtsGraphMode: graphMode,
+      },
+    }))
+    setSplitRoot(prev => splitLeaf(prev, sourcePaneId, newPaneId, axis))
+    setFocusedPaneId(newPaneId)
+  }, [projectId, selectedBlockId, selectedFpId, secondaryPaneConfigs, ctsPackStore])
+
+  const handleTogglePaneViewMode = useCallback((paneId: string, nextMode: SplitPaneViewMode) => {
+    if (paneId === PRIMARY_PANE_ID) {
+      setPrimaryPaneMode(nextMode)
+    } else {
+      secondaryControllersRef.current.get(paneId)?.setViewMode(nextMode)
+    }
+  }, [])
+
   // Apply queued initial view (densityMap / CTS / colorBy) on Primary pane right after DB detail loads
   useEffect(() => {
     const pending = pendingPrimaryViewRef.current
@@ -3635,7 +3685,10 @@ export default function FloorplanReviewPage() {
         setFocusedPaneId(res.fallbackFocusId)
         if (res.fallbackFocusId === PRIMARY_PANE_ID) setFocusedSecondaryBinding(null)
       }
-      if (countPanes(res.nextRoot) <= 1) setCameraSync(false)
+      if (countPanes(res.nextRoot) <= 1) {
+        setCameraSync(false)
+        setPrimaryPaneMode('layout')
+      }
       return
     }
     // Closing the primary pane: promote the surviving neighbor pane's DB into primary cleanly
@@ -3650,7 +3703,10 @@ export default function FloorplanReviewPage() {
     })
     setFocusedPaneId(PRIMARY_PANE_ID)
     setFocusedSecondaryBinding(null)
-    if (countPanes(nextRoot) <= 1) setCameraSync(false)
+    if (countPanes(nextRoot) <= 1) {
+      setCameraSync(false)
+      setPrimaryPaneMode('layout')
+    }
     if (promotedSrc) {
       promotedPrimaryFpIdRef.current = promotedSrc.fpId
       setProjectId(promotedSrc.projectId)
@@ -3664,6 +3720,7 @@ export default function FloorplanReviewPage() {
 
   const handleUnsplitAll = useCallback(() => {
     setSplitRoot(createSinglePaneTree())
+    setPrimaryPaneMode('layout')
     setSecondaryPaneConfigs({})
     setFocusedPaneId(PRIMARY_PANE_ID)
     setFocusedSecondaryBinding(null)
@@ -3712,6 +3769,55 @@ export default function FloorplanReviewPage() {
     () => splitLayout.leaves.filter(l => l.paneId !== PRIMARY_PANE_ID),
     [splitLayout.leaves],
   )
+  const primaryPaneNumber = paneOrderById.get(PRIMARY_PANE_ID) || 1
+  const primaryCtsLink = useMemo<PrimaryCtsLink | null>(() => {
+    if (!isSplit || !selectedFpId) return null
+    return {
+      fpId: selectedFpId,
+      paneNumber: primaryPaneNumber,
+      paneMode: primaryPaneMode,
+      ctsPackStore,
+      ctsView,
+      onCtsViewChange: handleCtsViewChange,
+      hoveredNodeId: ctsHoveredNodeId,
+      onHoverNode: setCtsHoveredNodeId,
+      hoveredSinkIdx: ctsHoveredSinkIdx,
+      onHoverSink: setCtsHoveredSinkIdx,
+      onFocusPoint: (xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8),
+      onOpenSinksPanel: () => {
+        focusPane(PRIMARY_PANE_ID)
+        openCtsPanelSubTab('sinks')
+      },
+    }
+  }, [
+    isSplit,
+    selectedFpId,
+    primaryPaneNumber,
+    primaryPaneMode,
+    ctsPackStore,
+    ctsView,
+    handleCtsViewChange,
+    ctsHoveredNodeId,
+    ctsHoveredSinkIdx,
+    focusPane,
+    openCtsPanelSubTab,
+  ])
+
+  const contextMenuMeta = useMemo(() => {
+    if (!contextMenu) return { hasCtsPack: false, viewMode: 'layout' as SplitPaneViewMode }
+    if (contextMenu.paneId === PRIMARY_PANE_ID) {
+      return {
+        hasCtsPack: Boolean(ctsPackStore || detail?.cts_pack),
+        viewMode: primaryPaneMode,
+      }
+    }
+    const ctrl = secondaryControllersRef.current.get(contextMenu.paneId)
+    const acc = ctrl?.getCommandAccessor()
+    return {
+      hasCtsPack: Boolean(acc?.ctsPackStore),
+      viewMode: ctrl?.getViewMode() || 'layout',
+    }
+  }, [contextMenu, ctsPackStore, detail?.cts_pack, primaryPaneMode])
 
   const focusedPaneNumber = paneOrderById.get(focusedPaneId) || 1
   const focusedContextText = isSecondaryFocused
@@ -4155,7 +4261,7 @@ export default function FloorplanReviewPage() {
               >
                 {isSplit && (
                   <SplitPaneHeader
-                    paneNumber={paneOrderById.get(PRIMARY_PANE_ID) || 1}
+                    paneNumber={primaryPaneNumber}
                     isPrimary
                     isFocused={focusedPaneId === PRIMARY_PANE_ID}
                     paneCount={paneCount}
@@ -4165,6 +4271,9 @@ export default function FloorplanReviewPage() {
                     workspace={workspace}
                     selectedFpId={selectedFpId}
                     loading={isDbLoading}
+                    viewMode={primaryPaneMode}
+                    hasCtsPack={Boolean(ctsPackStore || detail?.cts_pack)}
+                    onChangeViewMode={setPrimaryPaneMode}
                     onFocus={() => focusPane(PRIMARY_PANE_ID)}
                     onChangeProject={nextPid => {
                       setProjectId(nextPid)
@@ -4200,7 +4309,62 @@ export default function FloorplanReviewPage() {
                     onContextMenu={pos => openPaneContextMenu(PRIMARY_PANE_ID, pos, 'header')}
                   />
                 )}
-                {!detail?.scene ? (
+                {isSplit && primaryPaneMode === 'cts_tree' ? (
+                  ctsPackStore ? (
+                    <div
+                      className="fp-pane-cts-host"
+                      onContextMenu={e => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        focusPane(PRIMARY_PANE_ID)
+                        openPaneContextMenu(PRIMARY_PANE_ID, { clientX: e.clientX, clientY: e.clientY }, 'canvas')
+                      }}
+                    >
+                      <CtsAnalyzerDock
+                        store={ctsPackStore}
+                        view={ctsView}
+                        onViewChange={handleCtsViewChange}
+                        dockTab="tree"
+                        onDockTabChange={next => {
+                          if (next === 'sinks') {
+                            focusPane(PRIMARY_PANE_ID)
+                            openCtsPanelSubTab('sinks')
+                          }
+                        }}
+                        hoveredNodeId={ctsHoveredNodeId}
+                        onHoverNode={setCtsHoveredNodeId}
+                        hoveredSinkIdx={ctsHoveredSinkIdx}
+                        onHoverSink={setCtsHoveredSinkIdx}
+                        onFocusNodeInLayout={(xUm, yUm) => {
+                          // If a secondary layout pane shares the same version, focus it; else fall back to primary canvas.
+                          for (const ctrl of secondaryControllersRef.current.values()) {
+                            if (ctrl.getViewMode() === 'layout' && ctrl.getSource().fpId === selectedFpId) {
+                              ctrl.getCanvasHandle()?.focusPoint(xUm, yUm, 1.8)
+                              return
+                            }
+                          }
+                          canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)
+                        }}
+                        layoutMode="pane"
+                        initialGraphMode="latency"
+                      />
+                    </div>
+                  ) : ctsBusy || detailPending || workspacePending ? (
+                    <div className="fp-pane-empty" role="status" aria-live="polite">
+                      <LoaderCircle size={22} className="spin" aria-hidden="true" />
+                      <strong>CTS Tree 데이터를 불러오는 중…</strong>
+                    </div>
+                  ) : (
+                    <div className="fp-pane-empty">
+                      <GitBranch size={20} aria-hidden="true" />
+                      <strong>선택한 버전에 CTS 데이터가 없습니다</strong>
+                      <p>CTS 팩이 포함된 버전을 선택하거나 도면 뷰로 전환하세요.</p>
+                      <button type="button" className="fp-cts-mini-btn" onClick={() => setPrimaryPaneMode('layout')}>
+                        도면으로 전환
+                      </button>
+                    </div>
+                  )
+                ) : !detail?.scene ? (
                   <div className="fp-pane-empty">
                     {workspacePending || detailPending ? (
                       <>
@@ -4419,6 +4583,7 @@ export default function FloorplanReviewPage() {
                       }}
                       blockTargetOverrides={blockTargetOverrides}
                       onSaveBlockTargetLvt={handleSaveBlockTargetLvt}
+                      primaryCtsLink={primaryCtsLink}
                     />
                   </div>
                 )
@@ -4557,6 +4722,7 @@ export default function FloorplanReviewPage() {
                   ? focusedSecondaryBinding.onFocusCtsPoint
                   : (xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)
               }
+              onOpenCtsTreeInSplit={(axis, mode) => handleOpenCtsTreeSplit(focusedPaneId, axis, mode)}
               onToggleAllInstances={isSecondaryFocused ? focusedSecondaryBinding.onToggleAllInstances : handleToggleAllInstances}
               isTop={isSecondaryFocused ? focusedSecondaryBinding.isTop : activeIsTop}
               selectedInst={isSecondaryFocused ? focusedSecondaryBinding.selectedInst : selectedInst}
@@ -4657,8 +4823,12 @@ export default function FloorplanReviewPage() {
         isSplit={isSplit}
         cameraSync={cameraSync}
         canAddWindowTab={!isSplit}
+        hasCtsPack={contextMenuMeta.hasCtsPack}
+        paneViewMode={contextMenuMeta.viewMode}
         onClose={() => setContextMenu(null)}
         onSplit={handleSplitPane}
+        onSplitCtsTree={(paneId, axis) => handleOpenCtsTreeSplit(paneId, axis, 'latency')}
+        onTogglePaneViewMode={handleTogglePaneViewMode}
         onClosePane={handleCloseSplitPane}
         onUnsplitAll={handleUnsplitAll}
         onSwapPanes={paneCount === 2 ? handleSwapTwoPanes : undefined}

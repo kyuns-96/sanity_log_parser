@@ -28,13 +28,17 @@ import {
   BarChart3,
   ChevronDown,
   ChevronRight,
+  Columns2,
   Crosshair,
+  Link2,
+  ListTree,
   Maximize2,
   Minimize2,
   Minus,
   Network,
   Plus,
   RotateCcw,
+  Rows2,
   Scan,
   Search,
   X,
@@ -67,12 +71,15 @@ import {
 import {
   buildHorizontalCtsTreeLayout,
   computeNiceLatencyTicks,
+  DEFAULT_CTS_TREE_LEAF_BUDGET,
   formatLatencyTick,
+  MAX_CTS_TREE_NODES,
   type HorizontalTreeNode,
 } from './ctsTreeLayout'
 
 export type CtsDockTab = 'sinks' | 'tree'
 export type CtsPanelTab = 'overview' | 'sinks' | 'tree'
+export type CtsTreeGraphMode = 'hierarchy' | 'latency' | 'levels' | 'hist'
 
 interface CtsAnalyzerDockProps {
   store: CtsPackStore
@@ -85,11 +92,19 @@ interface CtsAnalyzerDockProps {
   hoveredSinkIdx: number | null
   onHoverSink: (sinkIdx: number | null) => void
   onFocusNodeInLayout?: (xUm: number, yUm: number) => void
+  /** `'sidebar'` = right inspector panel (default), `'pane'` = full-height split viewport pane */
+  layoutMode?: 'sidebar' | 'pane'
+  /** Optional initial graph mode (e.g. `'latency'` when opened directly in a split pane) */
+  initialGraphMode?: CtsTreeGraphMode
+  /** Sidebar quick-split action to open CTS Tree in a large left/right or top/bottom split pane */
+  onOpenInSplit?: (axis: 'row' | 'col', mode?: CtsTreeGraphMode) => void
+  /** Optional cross-probing badge label when a split CTS Tree pane is linked to a layout pane */
+  linkedLayoutLabel?: string
 }
 
 type SinkFilterKind = 'all' | 'oob' | 'skew_outlier' | 'slew_viol' | 'macro' | 'ff'
 type SinkSortKey = 'arrival' | 'skew_abs' | 'skew' | 'slew' | 'depth' | 'label' | 'bound' | 'clock'
-type TreeGraphMode = 'hierarchy' | 'latency' | 'levels' | 'hist'
+type TreeGraphMode = CtsTreeGraphMode
 
 interface GraphCamera {
   zoom: number
@@ -174,19 +189,28 @@ export function CtsAnalyzerDock({
   hoveredSinkIdx,
   onHoverSink,
   onFocusNodeInLayout,
+  layoutMode = 'sidebar',
+  initialGraphMode,
+  onOpenInSplit,
+  linkedLayoutLabel,
 }: CtsAnalyzerDockProps) {
+  const isPaneMode = layoutMode === 'pane'
   const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
   const isDarkTheme = colorTheme === 'dark'
   const hasHierarchy = useMemo(
     () => store.index.clocks.some(c => (store.parentClockIdById.get(c.id) ?? null) !== null),
     [store],
   )
-  const [graphMode, setGraphMode] = useState<TreeGraphMode>(() => (hasHierarchy ? 'hierarchy' : 'latency'))
+  const [graphMode, setGraphMode] = useState<TreeGraphMode>(() => {
+    if (initialGraphMode) return initialGraphMode
+    return isPaneMode ? 'latency' : (hasHierarchy ? 'hierarchy' : 'latency')
+  })
+  const [showPaneClockTable, setShowPaneClockTable] = useState(false)
   const [histMetric, setHistMetric] = useState<'latency' | 'skew' | 'depth'>('latency')
   const [graphCam, setGraphCam] = useState<GraphCamera>({ zoom: 1, panX: 0, panY: 0 })
   const [isGraphExpanded, setIsGraphExpanded] = useState(false)
   const [isPanningGraph, setIsPanningGraph] = useState(false)
-  const [graphViewport, setGraphViewport] = useState<{ w: number; h: number }>({ w: 420, h: 312 })
+  const [graphViewport, setGraphViewport] = useState<{ w: number; h: number }>({ w: isPaneMode ? 760 : 420, h: isPaneMode ? 480 : 312 })
   const graphBoxRef = useRef<HTMLDivElement | null>(null)
   const panDragRef = useRef<{
     pointerId: number
@@ -197,7 +221,8 @@ export function CtsAnalyzerDock({
     moved: boolean
   } | null>(null)
   const didPanRef = useRef(false)
-  const svgClipId = useId()
+  const rawClipId = useId()
+  const svgClipId = `fp-cts-clip-${rawClipId.replace(/[^a-zA-Z0-9_-]/g, '')}`
   const [showSinkBands, setShowSinkBands] = useState(true)
   const [clockQuery, setClockQuery] = useState('')
   const [expandedClocks, setExpandedClocks] = useState<Record<number, boolean>>(() => buildInitialClockExpansion(store))
@@ -205,8 +230,14 @@ export function CtsAnalyzerDock({
   // Reset expansion state cleanly when switching to a different pack
   useEffect(() => {
     setExpandedClocks(buildInitialClockExpansion(store))
-    setGraphMode(store.index.clocks.some(c => (store.parentClockIdById.get(c.id) ?? null) !== null) ? 'hierarchy' : 'latency')
-  }, [store])
+    setGraphMode(
+      initialGraphMode
+        ? initialGraphMode
+        : isPaneMode
+          ? 'latency'
+          : (store.index.clocks.some(c => (store.parentClockIdById.get(c.id) ?? null) !== null) ? 'hierarchy' : 'latency'),
+    )
+  }, [store, initialGraphMode, isPaneMode])
 
   // Auto-expand ancestor clocks whenever a nested generated clock is selected
   useEffect(() => {
@@ -766,6 +797,8 @@ export function CtsAnalyzerDock({
         skewGroupFilter,
         selectedNodeId: view.selectedNodeId,
         selectedSinkIdx: view.selectedSinkIdx,
+        maxNodes: isPaneMode ? 640 : MAX_CTS_TREE_NODES,
+        maxLeaves: isPaneMode ? 108 : DEFAULT_CTS_TREE_LEAF_BUDGET,
       }),
     [
       store,
@@ -779,6 +812,7 @@ export function CtsAnalyzerDock({
       skewGroupFilter,
       view.selectedNodeId,
       view.selectedSinkIdx,
+      isPaneMode,
     ],
   )
 
@@ -793,7 +827,7 @@ export function CtsAnalyzerDock({
     setGraphCam({ zoom: 1, panX: 0, panY: 0 })
   }, [store, effectiveClockId, includeDerived, skewGroupFilter, graphMode])
 
-  // Observe graph viewport size cleanly across sidebar resizes, expand toggles, and ultra-wide displays
+  // Observe graph viewport size cleanly across sidebar resizes, split-pane drags, expand toggles, and ultra-wide displays
   useEffect(() => {
     if (dockTab !== 'tree' || graphMode === 'hist') return
     const el = graphBoxRef.current
@@ -801,7 +835,7 @@ export function CtsAnalyzerDock({
     const measure = () => {
       const rect = el.getBoundingClientRect()
       const w = Math.max(240, Math.round(rect.width))
-      const h = Math.max(180, Math.round(rect.height))
+      const h = Math.max(160, Math.round(rect.height))
       setGraphViewport(prev => (prev.w === w && prev.h === h ? prev : { w, h }))
     }
     measure()
@@ -809,7 +843,7 @@ export function CtsAnalyzerDock({
     const ro = new ResizeObserver(() => measure())
     ro.observe(el)
     return () => ro.disconnect()
-  }, [dockTab, graphMode, isGraphExpanded])
+  }, [dockTab, graphMode, isGraphExpanded, isPaneMode, showPaneClockTable])
 
   // Non-passive wheel zoom centered on cursor inside the graph viewport
   useEffect(() => {
@@ -915,23 +949,30 @@ export function CtsAnalyzerDock({
   // Horizontal Left → Right projection geometry for `Latency` / `Level` SVG viewport
   const treeProjection = useMemo(() => {
     const vpW = Math.max(240, graphViewport.w)
-    const vpH = Math.max(180, graphViewport.h)
-    const plotH = Math.max(140, vpH - TREE_RULER_H)
-    const padL = 16
-    const padR = 22
+    const vpH = Math.max(160, graphViewport.h)
+    const plotH = Math.max(120, vpH - TREE_RULER_H)
+    const padL = isPaneMode ? 22 : 16
+    const padR = isPaneMode ? 28 : 22
     const padT = 14
     const padB = 14
     const baseUsableW = Math.max(120, vpW - padL - padR)
     const baseUsableH = Math.max(80, plotH - padT - padB)
     const axisSpan = Math.max(1e-6, treeGraph.axisMax - treeGraph.axisMin)
     const lc = treeGraph.leafCount
-    const naturalPitch = lc <= 12 ? 15 : lc <= 24 ? 12 : 10
-    const baseYStep = lc <= 1 ? 0 : Math.min(naturalPitch, baseUsableH / (lc - 1))
+    const naturalPitch = isPaneMode
+      ? (lc <= 16 ? 18 : lc <= 36 ? 14 : 11)
+      : (lc <= 12 ? 15 : lc <= 24 ? 12 : 10)
+    // Preserve readable branch separation even on wide high-fanout trees so nodes & edges never crush into a solid block.
+    const minReadablePitch = isPaneMode ? 4.4 : 4.2
+    const fitStep = lc <= 1 ? 0 : baseUsableH / (lc - 1)
+    const baseYStep = lc <= 1 ? 0 : Math.max(minReadablePitch, Math.min(naturalPitch, fitStep))
     const totalBaseH = lc <= 1 ? 0 : (lc - 1) * baseYStep
-    const yOrigin = padT + Math.max(0, (baseUsableH - totalBaseH) * 0.5)
+    const yOrigin = totalBaseH <= baseUsableH
+      ? padT + (baseUsableH - totalBaseH) * 0.5
+      : padT
     const effPitch = baseYStep > 0 ? baseYStep * graphCam.zoom : 14
-    const rScale = Math.max(0.56, Math.min(1.16, effPitch / 9.2))
-    const barH = Math.max(2.6, Math.min(7.2, effPitch * 0.54))
+    const rScale = Math.max(0.62, Math.min(1.22, effPitch / 9.2))
+    const barH = Math.max(3.0, Math.min(7.6, effPitch * 0.54))
 
     const valToX = (val: number) =>
       graphCam.panX + (padL + ((val - treeGraph.axisMin) / axisSpan) * baseUsableW) * graphCam.zoom
@@ -975,7 +1016,7 @@ export function CtsAnalyzerDock({
       slotToY,
       ticks,
     }
-  }, [graphViewport, graphCam, treeGraph, showSinkBands])
+  }, [graphViewport, graphCam, treeGraph, showSinkBands, isPaneMode])
 
   // Domain Tree base Fit projection inside the interactive zoom/pan viewport
   const domainFitTransform = useMemo(() => {
@@ -1146,10 +1187,10 @@ export function CtsAnalyzerDock({
 
   return (
     <section
-      className={`fp-cts-panel is-${dockTab}`}
+      className={`fp-cts-panel is-${dockTab}${isPaneMode ? ' is-pane' : ''}`}
       aria-label={dockTab === 'sinks' ? 'Sink Pins 탐색 패널' : 'Clock Tree 분석 패널'}
     >
-      <div className="fp-cts-panel-head">
+      <div className={`fp-cts-panel-head${isPaneMode ? ' is-pane' : ''}`}>
         <div className="fp-cts-panel-clk-row">
           <select
             className="fp-cts-clk-select"
@@ -1183,6 +1224,12 @@ export function CtsAnalyzerDock({
               />
               <span>하위 포함</span>
             </label>
+          )}
+          {isPaneMode && linkedLayoutLabel && (
+            <span className="fp-cts-status-pill is-info" title="같은 버전 도면 창과 노드·Sink 선택/포커스가 실시간 연동됩니다">
+              <Link2 size={10} aria-hidden="true" style={{ marginRight: 3 }} />
+              {linkedLayoutLabel}
+            </span>
           )}
           {hasFilters && (
             <button
@@ -1493,9 +1540,9 @@ export function CtsAnalyzerDock({
         </div>
       ) : (
         /* Sub-tab: Clock Tree Visual Graph + Recursive Collapsible Clock Tree Analysis Table */
-        <div className="fp-cts-panel-tree">
+        <div className={`fp-cts-panel-tree${isPaneMode ? ' is-pane' : ''}`}>
           {/* Top Card: Domain Tree (M -> G -> G) / Latency Graph / Level Graph / Histogram */}
-          <div className="fp-cts-graph-card">
+          <div className={`fp-cts-graph-card${isPaneMode ? ' is-pane' : ''}`}>
             <div className="fp-cts-graph-head">
               <div className="fp-seg is-small" role="group" aria-label="Clock Tree 그래프 모드">
                 <button type="button" aria-pressed={graphMode === 'hierarchy'} onClick={() => setGraphMode('hierarchy')}>
@@ -1550,15 +1597,49 @@ export function CtsAnalyzerDock({
                     >
                       <Scan size={11} />
                     </button>
+                    {!isPaneMode && (
+                      <button
+                        type="button"
+                        aria-label={isGraphExpanded ? '그래프 높이 축소' : '그래프 높이 확대'}
+                        title={isGraphExpanded ? '기본 높이로 복원' : '그래프 영역 세로 확장'}
+                        onClick={() => setIsGraphExpanded(v => !v)}
+                      >
+                        {isGraphExpanded ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {!isPaneMode && onOpenInSplit && (
+                  <div className="fp-cts-zoom-mini" role="group" aria-label="분할 창에서 CTS Tree 크게 보기">
                     <button
                       type="button"
-                      aria-label={isGraphExpanded ? '그래프 높이 축소' : '그래프 높이 확대'}
-                      title={isGraphExpanded ? '기본 높이로 복원' : '그래프 영역 세로 확장'}
-                      onClick={() => setIsGraphExpanded(v => !v)}
+                      aria-label="좌우 분할로 CTS Tree 크게 보기"
+                      title="좌우 분할로 CTS Tree 크게 보기"
+                      onClick={() => onOpenInSplit('row', graphMode)}
                     >
-                      {isGraphExpanded ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
+                      <Columns2 size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="상하 분할로 CTS Tree 크게 보기"
+                      title="상하 분할로 CTS Tree 크게 보기"
+                      onClick={() => onOpenInSplit('col', graphMode)}
+                    >
+                      <Rows2 size={11} />
                     </button>
                   </div>
+                )}
+                {isPaneMode && (
+                  <button
+                    type="button"
+                    className={`fp-cts-tiny-btn is-pane-tbl-btn${showPaneClockTable ? ' is-active' : ''}`}
+                    aria-pressed={showPaneClockTable}
+                    title={showPaneClockTable ? '하단 Clock 계층 표 숨기기' : '하단 Clock 계층 표 펼치기'}
+                    onClick={() => setShowPaneClockTable(v => !v)}
+                  >
+                    <ListTree size={11} aria-hidden="true" />
+                    <span>계층 표</span>
+                  </button>
                 )}
                 {graphMode === 'hist' && (
                   <div className="fp-seg is-small" role="group" aria-label="히스토그램 기준">
@@ -1604,7 +1685,9 @@ export function CtsAnalyzerDock({
                         : ''}
                     {hoveredInfo.stageDelayPs !== null ? ` (+${hoveredInfo.stageDelayPs})` : ''}
                     {` · Sink ${hoveredInfo.sinkCount.toLocaleString()}`}
-                    {hoveredInfo.prunedChildCount > 0 ? ` · +${hoveredInfo.prunedChildCount}하위집계` : ''}
+                    {hoveredInfo.prunedChildCount > 0
+                      ? ` · +${hoveredInfo.prunedChildCount}분기 생략${hoveredInfo.prunedSinkCount > 0 ? `(${hoveredInfo.prunedSinkCount.toLocaleString()}s)` : ''}`
+                      : ''}
                   </span>
                   {view.selectedNodeId !== null && (
                     <button
@@ -1671,7 +1754,7 @@ export function CtsAnalyzerDock({
             {graphMode === 'hierarchy' ? (
               <div
                 ref={graphBoxRef}
-                className={`fp-cts-tree-viewport fp-cts-domain-scroll is-sidebar${isGraphExpanded ? ' is-expanded' : ''}${isPanningGraph ? ' is-panning' : ''}`}
+                className={`fp-cts-tree-viewport fp-cts-domain-scroll ${isPaneMode ? 'is-pane' : 'is-sidebar'}${!isPaneMode && isGraphExpanded ? ' is-expanded' : ''}${isPanningGraph ? ' is-panning' : ''}`}
                 onPointerDown={handleGraphPointerDown}
                 onPointerMove={handleGraphPointerMove}
                 onPointerUp={handleGraphPointerEnd}
@@ -1814,7 +1897,7 @@ export function CtsAnalyzerDock({
                   {histMetric === 'depth' ? 'Depth 데이터가 없습니다.' : 'Timing(ps) 데이터 없음 — EDA CTS 덤프 연동 시 표시됩니다.'}
                 </div>
               ) : (
-                <div className="fp-cts-hist-wrap is-sidebar">
+                <div className={`fp-cts-hist-wrap ${isPaneMode ? 'is-pane' : 'is-sidebar'}`}>
                   <div className="fp-cts-hist-bars" role="group" aria-label={`${histMetric} 히스토그램`}>
                     {histData.map((b, i) => {
                       const pct = Math.max(b.count > 0 ? 6 : 0, Math.round((b.count / maxHistCount) * 100))
@@ -1858,7 +1941,7 @@ export function CtsAnalyzerDock({
             ) : (
               <div
                 ref={graphBoxRef}
-                className={`fp-cts-tree-viewport is-sidebar${isGraphExpanded ? ' is-expanded' : ''}${isPanningGraph ? ' is-panning' : ''}`}
+                className={`fp-cts-tree-viewport ${isPaneMode ? 'is-pane' : 'is-sidebar'}${!isPaneMode && isGraphExpanded ? ' is-expanded' : ''}${isPanningGraph ? ' is-panning' : ''}`}
                 onPointerDown={handleGraphPointerDown}
                 onPointerMove={handleGraphPointerMove}
                 onPointerUp={handleGraphPointerEnd}
@@ -2115,8 +2198,9 @@ export function CtsAnalyzerDock({
                               }}
                             >
                               <title>
-                                {`N#${n.nodeId} · ${CTS_ROLE_LABELS[n.role] || 'Cell'} · ${store.clockNameById.get(n.clockId)} · L${n.depth}${Number.isFinite(n.arrivalPs) ? ` · ${n.arrivalPs.toFixed(1)}ps` : Number.isFinite(n.plotArrivalPs) ? ` · ~${n.plotArrivalPs.toFixed(1)}ps (보간)` : ''}${n.stageDelayPs !== null ? ` (+${n.stageDelayPs}ps)` : ''} · Sink ${n.sinkCount.toLocaleString()}${n.prunedChildCount > 0 ? ` · 하위 +${n.prunedChildCount}셀 집계` : ''}`}
+                                {`N#${n.nodeId} · ${CTS_ROLE_LABELS[n.role] || 'Cell'} · ${store.clockNameById.get(n.clockId)} · L${n.depth}${Number.isFinite(n.arrivalPs) ? ` · ${n.arrivalPs.toFixed(1)}ps` : Number.isFinite(n.plotArrivalPs) ? ` · ~${n.plotArrivalPs.toFixed(1)}ps (보간)` : ''}${n.stageDelayPs !== null ? ` (+${n.stageDelayPs}ps)` : ''} · Sink ${n.sinkCount.toLocaleString()}${n.prunedChildCount > 0 ? ` · 하위 +${n.prunedChildCount}분기 생략${n.prunedSinkCount > 0 ? ` (${n.prunedSinkCount.toLocaleString()} sinks)` : ''}` : ''}`}
                               </title>
+                              <circle r={Math.max(8, r + 4)} fill="transparent" pointerEvents="all" className="fp-cts-node-hit" />
                               {(isSelected || isHovered) && (
                                 <circle r={r + 3.5} fill="none" stroke="currentColor" strokeWidth={1.6} className="fp-cts-node-ring" />
                               )}
@@ -2223,7 +2307,8 @@ export function CtsAnalyzerDock({
           </div>
 
           {/* Bottom Card: Recursive Collapsible Clock Tree Analysis Table (M → G → G → SG) */}
-          <div className="fp-cts-cta-card">
+          {(!isPaneMode || showPaneClockTable) && (
+          <div className={`fp-cts-cta-card${isPaneMode ? ' is-pane' : ''}`}>
             <div className="fp-cts-pane-meta is-cta-bar">
               <div className="fp-cts-cta-bar-left">
                 <strong>Clock 계층 ({hasHierarchy ? `M${masterCount} · G${generatedCount}` : `${store.index.clocks.length}`})</strong>
@@ -2371,6 +2456,7 @@ export function CtsAnalyzerDock({
               </table>
             </div>
           </div>
+          )}
         </div>
       )}
     </section>
