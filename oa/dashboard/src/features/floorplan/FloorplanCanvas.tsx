@@ -121,7 +121,9 @@ import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore, ResolvedInstan
 import {
   ROUTING_DENSITY_GRADIENT_CSS,
   ROUTING_DENSITY_TICKS,
+  type RenderedRoutingHeatmap,
   type RoutingPackStore,
+  type RoutingPackSummary,
 } from './routingPack'
 import {
   buildVtLegendSpec,
@@ -316,6 +318,8 @@ interface FloorplanCanvasProps {
   onVtSplitLlpChange?: (split: boolean) => void
   ctsPackStore?: CtsPackStore | null
   routingPackStore?: RoutingPackStore | null
+  routingPackSummary?: RoutingPackSummary | null
+  onRequestRoutingPack?: () => void
   fpVersionId?: string | null
   compareFpVersionId?: string | null
   netRoutePackSummary?: NetRoutePackSummary | null
@@ -470,6 +474,8 @@ export function FloorplanCanvas({
   onVtSplitLlpChange,
   ctsPackStore = null,
   routingPackStore = null,
+  routingPackSummary = null,
+  onRequestRoutingPack,
   fpVersionId = null,
   compareFpVersionId = null,
   netRoutePackSummary = null,
@@ -573,7 +579,15 @@ export function FloorplanCanvas({
   const netRouteRendererRef = useRef<NetRouteOverlayRenderer | null>(null)
   const netRouteAbortRef = useRef<AbortController | null>(null)
   const netRouteFetchedBoxRef = useRef<[number, number, number, number] | null>(null)
+  const netRouteFetchedViasRef = useRef(false)
+  const netRouteClientCacheRef = useRef<Array<{
+    box: [number, number, number, number]
+    includeVias: boolean
+    buf: NetRouteRenderBuffer
+  }>>([])
   const netRouteTelemetryTsRef = useRef(0)
+  const [routingLayerRev, setRoutingLayerRev] = useState(0)
+  const lastRoutingHeatmapRef = useRef<{ store: RoutingPackStore; result: RenderedRoutingHeatmap } | null>(null)
   const [netRouteEnabled, setNetRouteEnabled] = useState(false)
   const [netRouteMode, setNetRouteMode] = useState<NetRouteOverlayMode>('viewport')
   const [netRouteBuffer, setNetRouteBuffer] = useState<NetRouteRenderBuffer | null>(null)
@@ -1053,6 +1067,9 @@ export function FloorplanCanvas({
   const selectDensityMap = (next: DensityMapMode) => {
     const mode = normalizeDensityMapMode(next)
     if (mode !== 'off' && densityDeltaOn) onDensityDeltaChange?.(false)
+    if (mode === 'routing_density' && !routingPackStore && routingPackSummary) {
+      onRequestRoutingPack?.()
+    }
     setDensityMap(mode)
   }
   useEffect(() => {
@@ -1589,11 +1606,33 @@ export function FloorplanCanvas({
     ],
   )
 
+  useEffect(() => {
+    if (densityMap !== 'routing_density') return
+    if (!routingPackStore) {
+      if (routingPackSummary) onRequestRoutingPack?.()
+      return
+    }
+    routingPackStore.ensureLayer(routingLayerId, () => {
+      setRoutingLayerRev(v => v + 1)
+    })
+  }, [densityMap, routingPackStore, routingPackSummary, onRequestRoutingPack, routingLayerId])
+
   const routingHeatmapResult = useMemo(() => {
+    void routingLayerRev
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
-    if (isCts || densityDeltaResult || densityMap !== 'routing_density' || !routingPackStore) return null
-    return routingPackStore.renderLayerHeatmap(routingLayerId, routingMinPct)
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, routingPackStore, routingLayerId, routingMinPct])
+    if (isCts || densityDeltaResult || densityMap !== 'routing_density' || !routingPackStore) {
+      lastRoutingHeatmapRef.current = null
+      return null
+    }
+    const rendered = routingPackStore.renderLayerHeatmap(routingLayerId, routingMinPct)
+    if (rendered) {
+      lastRoutingHeatmapRef.current = { store: routingPackStore, result: rendered }
+      return rendered
+    }
+    // Keep previous layer bitmap visible for the ~2-10ms while a newly clicked metal layer decodes on demand.
+    const prev = lastRoutingHeatmapRef.current
+    return prev && prev.store === routingPackStore ? prev.result : null
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, routingPackStore, routingLayerId, routingMinPct, routingLayerRev])
   const isCtsEnabled = Boolean(ctsPackStore && ctsView?.enabled)
   const activeFocusBist = !isCtsEnabled && colorBy === 'bist' ? (hoveredBistGroup || selectedBistGroup) : ''
 
@@ -2576,6 +2615,8 @@ export function FloorplanCanvas({
   useEffect(() => {
     netRouteAbortRef.current?.abort()
     netRouteFetchedBoxRef.current = null
+    netRouteFetchedViasRef.current = false
+    netRouteClientCacheRef.current = []
     setNetRouteBuffer(null)
     setNetRouteError(null)
     setNetRouteForceViewport(false)
@@ -2637,12 +2678,17 @@ export function FloorplanCanvas({
       })
   }
 
-  // Viewport auto-LOD debounced loader
+  // Only request vias from OA server when vias are enabled AND zoomed in enough for WebGL2 to draw them
+  const netRouteViewportPxPerUm = stageSize.w / Math.max(1e-4, vbW)
+  const wantViewportVias = netRouteShowVias && netRouteViewportPxPerUm >= 1.5
+
+  // Viewport auto-LOD debounced loader + client LRU viewport cache
   useEffect(() => {
     if (!netRouteEnabled || !netRoutePackSummary || netRouteMode !== 'viewport') return
     if (netRouteZoomedOutForAutoLod) {
       netRouteAbortRef.current?.abort()
       netRouteFetchedBoxRef.current = null
+      netRouteFetchedViasRef.current = false
       setNetRouteBuffer(null)
       setNetRouteLoading(false)
       return
@@ -2659,10 +2705,35 @@ export function FloorplanCanvas({
       prev
       && netRouteBuffer
       && netRouteBuffer.meta.mode === 'routes'
+      && (!wantViewportVias || netRouteFetchedViasRef.current)
       && cadX0 >= prev[0] && cadX1 <= prev[2] && cadY0 >= prev[1] && cadY1 <= prev[3]
       && (!netRouteBuffer.truncated || (prev[2] - prev[0]) <= vbW * 2.1)
     ) {
       return
+    }
+
+    // Client-side LRU cache hit for instant 0ms pan-back / zoom-in
+    const cache = netRouteClientCacheRef.current
+    for (let i = 0; i < cache.length; i++) {
+      const entry = cache[i]
+      const eb = entry.box
+      if (
+        (!wantViewportVias || entry.includeVias)
+        && cadX0 >= eb[0] && cadX1 <= eb[2] && cadY0 >= eb[1] && cadY1 <= eb[3]
+        && (!entry.buf.truncated || (eb[2] - eb[0]) <= vbW * 2.1)
+      ) {
+        netRouteAbortRef.current?.abort()
+        if (i > 0) {
+          cache.splice(i, 1)
+          cache.unshift(entry)
+        }
+        netRouteFetchedBoxRef.current = entry.box
+        netRouteFetchedViasRef.current = entry.includeVias
+        setNetRouteBuffer(entry.buf)
+        setNetRouteLoading(false)
+        setNetRouteError(null)
+        return
+      }
     }
 
     const timer = window.setTimeout(() => {
@@ -2683,6 +2754,7 @@ export function FloorplanCanvas({
         const anchorPins = pinPackStore?.sampleAnchorPinsInBbox(reqBox, cellPackStore, sandbox.effectiveMacros, 48)
         const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'routes', { bboxUm: reqBox, anchorPins })
         netRouteFetchedBoxRef.current = reqBox
+        netRouteFetchedViasRef.current = true
         setNetRouteBuffer(demoBuf)
         setNetRouteLoading(false)
         return
@@ -2694,12 +2766,22 @@ export function FloorplanCanvas({
       fetchNetRouteBinary(
         authRequest,
         fpVersionId,
-        { bbox_um: reqBox, include_vias: true, max_nets: 15_000, max_segments: 200_000 },
+        {
+          bbox_um: reqBox,
+          include_vias: wantViewportVias,
+          include_net_names: false,
+          max_nets: 15_000,
+          max_segments: 200_000,
+        },
         ac.signal,
       )
         .then(buf => {
           if (!ac.signal.aborted) {
             netRouteFetchedBoxRef.current = reqBox
+            netRouteFetchedViasRef.current = wantViewportVias
+            const lru = netRouteClientCacheRef.current
+            lru.unshift({ box: reqBox, includeVias: wantViewportVias, buf })
+            if (lru.length > 8) lru.length = 8
             setNetRouteBuffer(buf)
             setNetRouteLoading(false)
           }
@@ -2709,13 +2791,14 @@ export function FloorplanCanvas({
           setNetRouteError(err instanceof Error ? err.message : '배선 로드 실패')
           setNetRouteLoading(false)
         })
-    }, 180)
+    }, 220)
     return () => window.clearTimeout(timer)
   }, [
     netRouteEnabled,
     netRoutePackSummary,
     netRouteMode,
     netRouteZoomedOutForAutoLod,
+    wantViewportVias,
     vbX,
     vbY,
     vbW,
@@ -5491,11 +5574,16 @@ export function FloorplanCanvas({
     })
   }
   // '분석 보기 ▾' 단일 진입점 — 켠 오버레이만 툴바 칩으로 노출한다.
+  const hasRoutingPack = Boolean(routingPackStore || routingPackSummary)
+  const routingGridCols = routingPackStore?.index.grid_cols ?? routingPackSummary?.grid_cols ?? 512
+  const routingGridRows = routingPackStore?.index.grid_rows ?? routingPackSummary?.grid_rows ?? 512
+  const routingMetalCount = routingPackStore?.index.totals.metal_layer_count ?? routingPackSummary?.metal_layer_count ?? 0
   const routingDensityOn = densityMap === 'routing_density' && !ctsActive
   const toggleRoutingDensity = () => {
     if (!routingDensityOn) {
       if (ctsView?.enabled && onCtsViewChange) onCtsViewChange({ ...ctsView, enabled: false })
       if (densityDeltaOn && onDensityDeltaChange) onDensityDeltaChange(false)
+      if (!routingPackStore && routingPackSummary) onRequestRoutingPack?.()
       setDensityMap('routing_density')
     } else {
       setDensityMap('off')
@@ -5888,9 +5976,9 @@ export function FloorplanCanvas({
                     const meta = DENSITY_MAP_META[mode]
                     const vtMissing = isVtDensityMapMode(mode) && !hasVtData
                     const driveMissing = isDriveDensityMapMode(mode) && !hasDriveData
-                    const routingMissing = mode === 'routing_density' && !routingPackStore
-                    const label = mode === 'routing_density' && routingPackStore
-                      ? `Routing Density (${routingPackStore.index.grid_cols}×${routingPackStore.index.grid_rows})`
+                    const routingMissing = mode === 'routing_density' && !hasRoutingPack
+                    const label = mode === 'routing_density' && hasRoutingPack
+                      ? `Routing Density (${routingGridCols}×${routingGridRows})`
                       : `${meta.label}${(vtMissing || driveMissing) ? ' (없음)' : ''}`
                     return (
                       <DisplayMenuOption
@@ -5983,16 +6071,16 @@ export function FloorplanCanvas({
           <DropdownMenu.Portal>
             <DropdownMenu.Content className="fp-layer-menu fp-analysis-menu" align="start" sideOffset={6} collisionPadding={12}>
               <DropdownMenu.Label className="fp-layer-menu-label">분석 오버레이</DropdownMenu.Label>
-              {routingPackStore && (
+              {hasRoutingPack && (
                 <DropdownMenu.CheckboxItem
                   className="fp-layer-option"
                   checked={routingDensityOn}
                   onCheckedChange={toggleRoutingDensity}
-                  title={`고해상도 Routing Density (${routingPackStore.index.grid_cols}×${routingPackStore.index.grid_rows} · ${routingPackStore.index.totals.metal_layer_count} 메탈 레이어)`}
+                  title={`고해상도 Routing Density (${routingGridCols}×${routingGridRows} · ${routingMetalCount} 메탈 레이어)`}
                 >
                   <Route size={14} aria-hidden="true" className="fp-analysis-ico" />
                   <span>Routing Density</span>
-                  <span className="fp-menu-count">{routingPackStore.index.grid_cols}² · {routingPackStore.index.totals.metal_layer_count}L</span>
+                  <span className="fp-menu-count">{routingGridCols}² · {routingMetalCount}L</span>
                   <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
                 </DropdownMenu.CheckboxItem>
               )}
@@ -6068,10 +6156,10 @@ export function FloorplanCanvas({
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
 
-        {routingDensityOn && routingPackStore && (
+        {routingDensityOn && hasRoutingPack && (
           <div className="fp-density-chip fp-analysis-chip" title="Routing Density 표시 중">
             <Route size={13} aria-hidden="true" />
-            <span>Routing {routingPackStore.index.grid_cols}²</span>
+            <span>Routing {routingGridCols}²{!routingPackStore ? ' · 로딩…' : ''}</span>
             <button type="button" className="fp-preset-x" aria-label="Routing Density 끄기" onClick={toggleRoutingDensity}>
               <X size={12} aria-hidden="true" />
             </button>
@@ -7435,6 +7523,7 @@ export function FloorplanCanvas({
               setNetRouteError(null)
               setNetRouteForceViewport(false)
               netRouteFetchedBoxRef.current = null
+              netRouteFetchedViasRef.current = false
             }}
             onClose={() => setNetRouteEnabled(false)}
             buffer={netRouteBuffer}
@@ -7446,11 +7535,13 @@ export function FloorplanCanvas({
             lodMaxWidthUm={netRouteLodMaxWidthUm}
             onForceLoadViewport={() => {
               netRouteFetchedBoxRef.current = null
+              netRouteFetchedViasRef.current = false
               setNetRouteForceViewport(true)
             }}
-            hasRoutingPack={Boolean(routingPackStore)}
+            hasRoutingPack={hasRoutingPack}
             onSwitchToRoutingHeatmap={() => {
               setNetRouteEnabled(false)
+              if (!routingPackStore && routingPackSummary) onRequestRoutingPack?.()
               setDensityMap('routing_density')
             }}
             searchQuery={netRouteSearchQuery}

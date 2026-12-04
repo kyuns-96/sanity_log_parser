@@ -261,6 +261,7 @@ export default function FloorplanReviewPage() {
   const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
   const [routingPackStore, setRoutingPackStore] = useState<RoutingPackStore | null>(null)
+  const [routingPackRequested, setRoutingPackRequested] = useState(false)
   const [ctsView, setCtsView] = useState<CtsViewState>(() => ({ ...DEFAULT_CTS_VIEW_STATE }))
   const [ctsPanelTab, setCtsPanelTab] = useState<CtsPanelTab>('overview')
   const [inspectorWidthOverride, setInspectorWidthOverride] = useState<'auto' | 'narrow' | 'wide'>('auto')
@@ -1411,22 +1412,36 @@ export default function FloorplanReviewPage() {
   }, [atlas.demo, auth.request, detail?.cts_pack, detail?.scene])
 
   useEffect(() => {
+    setRoutingPackRequested(false)
+  }, [detail?.routing_pack?.pack_id])
+
+  const routingPackNeeded = Boolean(
+    detail?.routing_pack && (atlas.demo || routingPackRequested || activeDensityMap === 'routing_density' || publishOpen),
+  )
+
+  useEffect(() => {
     const sc = detail?.scene
     const rtgSummary = detail?.routing_pack
-    if (!sc) {
-      setRoutingPackStore(null)
+    if (!sc || !rtgSummary || !routingPackNeeded) {
+      setRoutingPackStore(prev => {
+        prev?.dispose()
+        return null
+      })
       return
     }
     if (atlas.demo) {
-      setRoutingPackStore(rtgSummary ? buildDemoRoutingPackStore(sc, rtgSummary.grid_cols || 512) : null)
-      return
-    }
-    if (!rtgSummary) {
-      setRoutingPackStore(null)
+      setRoutingPackStore(prev => {
+        prev?.dispose()
+        return buildDemoRoutingPackStore(sc, rtgSummary.grid_cols || 512)
+      })
       return
     }
     const ctrl = new AbortController()
-    setRoutingPackStore(null)
+    let createdStore: RoutingPackStore | null = null
+    setRoutingPackStore(prev => {
+      prev?.dispose()
+      return null
+    })
     const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
       const blob = await auth.request<Blob>(
         `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
@@ -1438,15 +1453,21 @@ export default function FloorplanReviewPage() {
     }
     void loadRoutingPackStore(rtgSummary, fetchArtifactBytes, ctrl.signal)
       .then(store => {
-        if (!ctrl.signal.aborted) setRoutingPackStore(store)
+        if (ctrl.signal.aborted) {
+          store.dispose()
+          return
+        }
+        createdStore = store
+        setRoutingPackStore(store)
       })
       .catch(() => {
         if (!ctrl.signal.aborted) setRoutingPackStore(null)
       })
     return () => {
       ctrl.abort()
+      createdStore?.dispose()
     }
-  }, [atlas.demo, auth.request, detail?.routing_pack, detail?.scene])
+  }, [atlas.demo, auth.request, detail?.routing_pack, detail?.scene, routingPackNeeded])
 
   function addModuleLayer(path: string) {
     pendingCellPackDefaultRef.current = null
@@ -3667,7 +3688,10 @@ export default function FloorplanReviewPage() {
     if (!pending || !detail?.scene || !canvasHandleRef.current) return
     if (pending.fpId && detail.fp_version.id !== pending.fpId) return
     const v = pending.view
-    if (v.densityMap === 'routing_density' && detail.routing_pack && !routingPackStore) return
+    if (v.densityMap === 'routing_density' && detail.routing_pack && !routingPackStore) {
+      setRoutingPackRequested(true)
+      return
+    }
     if (v.ctsEnabled && detail.cts_pack && !ctsPackStore) return
 
     pendingPrimaryViewRef.current = null
@@ -4500,6 +4524,8 @@ export default function FloorplanReviewPage() {
                     onVtSplitLlpChange={setVtSplitLlp}
                     ctsPackStore={ctsPackStore}
                     routingPackStore={routingPackStore}
+                    routingPackSummary={detail.routing_pack ?? null}
+                    onRequestRoutingPack={() => setRoutingPackRequested(true)}
                     fpVersionId={detail.fp_version.id}
                     compareFpVersionId={compareFpId && compareFpId !== detail.fp_version.id ? compareFpId : null}
                     netRoutePackSummary={detail.net_route_pack ?? null}
@@ -4722,7 +4748,7 @@ export default function FloorplanReviewPage() {
                 demo={atlas.demo}
                 areaProjectId={areaProjectId || undefined}
                 hasCtsPack={Boolean(isSecondaryFocused ? focusedSecondaryBinding.ctsPackStore : ctsPackStore)}
-                hasRoutingPack={Boolean(routingPackStore)}
+                hasRoutingPack={Boolean(detail?.routing_pack || routingPackStore)}
                 hasCompareScene={Boolean(detail?.compare_scene)}
                 isSplit={isSplit}
                 focusedPaneNumber={focusedPaneNumber}

@@ -359,6 +359,11 @@ def _load_net_route_pack_dir(pack_dir: Path, *, expected_index_sha: str | None =
                 last_net=cref.last_net,
                 bbox_um=cref.bbox_um,
                 layer_mask=cref.layer_mask,
+                tile_mask=int(cref.tile_mask_hex, 16) if cref.tile_mask_hex else 0,
+                tile_mask_16=int(cref.tile_mask_16_hex, 16) if cref.tile_mask_16_hex else 0,
+                spatial_bucket=cref.spatial_bucket,
+                net_bloom_b64=cref.net_bloom_b64,
+                prefix_bloom_b64=cref.prefix_bloom_b64,
             )
         )
     return BuiltNetRoutePack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, chunks=chunks)
@@ -850,6 +855,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Extract and upload CDC-chunked DAFPNET1 data-route pack with cross-version CAS dedup (default: enabled)")
     p.add_argument("--net-route-include-clock", dest="net_route_include_clock", action="store_true", default=False,
                    help="Include USE CLOCK nets in DAFPNET1 (default: excluded since DAFPCTS1 stores clock routes)")
+    p.add_argument("--net-route-codec", dest="net_route_codec", choices=("zlib", "lzma"), default="zlib",
+                   help="DAFPNET1 chunk compression codec (default: zlib for ~15x faster OA decompression)")
     p.add_argument("--use-corporate-via-resolver", action="store_true",
                    help="Require vwp.integration.corporate_floorplan.create_via_layer_resolver()")
     p.add_argument("--dry-run-net-route-pack", dest="dry_run_net_route_pack", type=Path,
@@ -1351,6 +1358,7 @@ def main(argv: list[str] | None = None) -> int:
                 include_clock_nets=bool(args.net_route_include_clock),
                 build_routing_pack=bool(want_routing_pack and not args.routing_dump),
                 grid_size=args.routing_grid,
+                codec=args.net_route_codec,
                 via_resolver=via_resolver,
             )
             if built_net_route_pack is not None:

@@ -8,6 +8,7 @@ from math import isfinite
 import time
 from typing import Any, Literal
 from uuid import UUID
+import zlib
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -74,6 +75,18 @@ class PatSaveInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     token: str = Field(min_length=1, max_length=4096)
     expected_revision: int = Field(ge=0)
+
+
+def _binary_route_response(request: Request, payload: bytes) -> Response:
+    headers = {"Cache-Control": "private, no-store", "Vary": "Accept-Encoding"}
+    accept_enc = (request.headers.get("accept-encoding") or "").lower()
+    if "gzip" in accept_enc and len(payload) >= 4096:
+        comp = zlib.compressobj(level=1, method=zlib.DEFLATED, wbits=31)
+        gz = comp.compress(payload) + comp.flush()
+        if len(gz) < len(payload):
+            headers["Content-Encoding"] = "gzip"
+            return Response(content=gz, media_type="application/octet-stream", headers=headers)
+    return Response(content=payload, media_type="application/octet-stream", headers=headers)
 
 
 class PatRemoveInput(BaseModel):
@@ -289,17 +302,14 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
 
     @router.post("/versions/{fp_version_id}/nets/routes/binary")
     def query_net_routes_binary_route(
+        request: Request,
         fp_version_id: UUID,
         body: QueryNetRoutesBinaryInput,
         ctx=Depends(context),
     ):
         svc, _ = ctx
         payload = query_version_net_routes_binary(svc, fp_version_id, body)
-        return Response(
-            content=payload,
-            media_type="application/octet-stream",
-            headers={"Cache-Control": "private, no-store"},
-        )
+        return _binary_route_response(request, payload)
 
     @router.get("/versions/{fp_version_id}/nets/diff")
     def diff_net_routes_route(
@@ -322,6 +332,7 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
 
     @router.get("/versions/{fp_version_id}/nets/diff/binary")
     def diff_net_routes_binary_route(
+        request: Request,
         fp_version_id: UUID,
         compare_fp_version_id: UUID = Query(...),
         max_changed_nets: int = Query(default=2000, ge=1, le=5000),
@@ -338,11 +349,7 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
             max_segments=max_segments,
             include_vias=include_vias,
         )
-        return Response(
-            content=payload,
-            media_type="application/octet-stream",
-            headers={"Cache-Control": "private, no-store"},
-        )
+        return _binary_route_response(request, payload)
 
     @router.get("/artifacts/{artifact_id}/content")
     def artifact_content_route(

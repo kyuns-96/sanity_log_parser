@@ -45,6 +45,7 @@ export interface NetRouteRenderMeta {
   base_fp_ver?: string
   target_fp_ver?: string
   pack_id?: string
+  chunk_order?: 'name' | 'spatial'
   metal_layers: string[]
   cache_hits?: number
   chunks_unchanged_skipped?: number
@@ -78,6 +79,7 @@ export interface NetRouteQueryParams {
   bbox_um?: [number, number, number, number]
   layers?: string[]
   include_vias?: boolean
+  include_net_names?: boolean
   max_nets?: number
   max_segments?: number
 }

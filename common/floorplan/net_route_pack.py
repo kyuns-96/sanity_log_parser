@@ -30,6 +30,7 @@ Architecture:
 from __future__ import annotations
 
 from array import array
+import base64
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -62,7 +63,7 @@ NET_ROUTE_BATCH_HEADER = struct.Struct("<8sII")
 NET_ROUTE_BATCH_ENTRY_HEADER = struct.Struct("<32sI")  # sha256(32B), byte_length(u32)
 
 NET_ROUTE_CHUNK_BODY_MAGIC = b"NETC"
-NET_ROUTE_CHUNK_BODY_VERSION = 3
+NET_ROUTE_CHUNK_BODY_VERSION = 4
 NET_ROUTE_CHUNK_BODY_HEADER = struct.Struct("<4sIIIIIIII")  # magic, ver, nets, h, v, diag, via_exc, ndr_exc, taper_exc
 
 # Zero-copy WebGL2 SoA render payload (`DAFPNRB1` v1)
@@ -134,13 +135,14 @@ def _encode_svarints(values: Sequence[int]) -> bytes:
     return bytes(out)
 
 
-def _decode_uvarints(buf: bytes | memoryview, pos: int, count: int) -> tuple[list[int], int]:
+def _decode_uvarints(buf: bytes | bytearray | memoryview, pos: int, count: int) -> tuple[list[int], int]:
+    data = buf if isinstance(buf, (bytes, bytearray)) else bytes(buf)
     out: list[int] = [0] * count
-    n = len(buf)
+    n = len(data)
     for i in range(count):
         if pos >= n:
             raise DomainError("Truncated uvarint stream in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
-        b = buf[pos]
+        b = data[pos]
         pos += 1
         if b < 0x80:
             out[i] = b
@@ -150,7 +152,7 @@ def _decode_uvarints(buf: bytes | memoryview, pos: int, count: int) -> tuple[lis
         while True:
             if pos >= n:
                 raise DomainError("Truncated uvarint stream in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
-            b = buf[pos]
+            b = data[pos]
             pos += 1
             val |= (b & 0x7F) << shift
             if b < 0x80:
@@ -162,13 +164,39 @@ def _decode_uvarints(buf: bytes | memoryview, pos: int, count: int) -> tuple[lis
     return out, pos
 
 
-def _decode_svarints(buf: bytes | memoryview, pos: int, count: int) -> tuple[list[int], int]:
+def _skip_uvarints(buf: bytes | bytearray | memoryview, pos: int, count: int) -> int:
+    """Advance `pos` past `count` varints without allocating a Python list."""
+    data = buf if isinstance(buf, (bytes, bytearray)) else bytes(buf)
+    n = len(data)
+    for _ in range(count):
+        if pos >= n:
+            raise DomainError("Truncated varint stream in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
+        b = data[pos]
+        pos += 1
+        if b < 0x80:
+            continue
+        steps = 1
+        while True:
+            if pos >= n:
+                raise DomainError("Truncated varint stream in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
+            b = data[pos]
+            pos += 1
+            if b < 0x80:
+                break
+            steps += 1
+            if steps > 10:
+                raise DomainError("Corrupt varint overflow in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
+    return pos
+
+
+def _decode_svarints(buf: bytes | bytearray | memoryview, pos: int, count: int) -> tuple[list[int], int]:
+    data = buf if isinstance(buf, (bytes, bytearray)) else bytes(buf)
     out: list[int] = [0] * count
-    n = len(buf)
+    n = len(data)
     for i in range(count):
         if pos >= n:
             raise DomainError("Truncated svarint stream in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
-        b = buf[pos]
+        b = data[pos]
         pos += 1
         if b < 0x80:
             out[i] = (b >> 1) ^ -(b & 1)
@@ -178,7 +206,7 @@ def _decode_svarints(buf: bytes | memoryview, pos: int, count: int) -> tuple[lis
         while True:
             if pos >= n:
                 raise DomainError("Truncated svarint stream in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
-            b = buf[pos]
+            b = data[pos]
             pos += 1
             u |= (b & 0x7F) << shift
             if b < 0x80:
@@ -188,6 +216,109 @@ def _decode_svarints(buf: bytes | memoryview, pos: int, count: int) -> tuple[lis
                 raise DomainError("Corrupt svarint overflow in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
         out[i] = (u >> 1) ^ -(u & 1)
     return out, pos
+
+
+# ── Spatial Hilbert Curve & Compact Chunk Bloom Filters ──────────────────────
+
+_BLOOM_NET_BYTES = 256   # 2048 bits (k=2) for exact net-name pruning in spatial chunks
+_BLOOM_NET_BITS = _BLOOM_NET_BYTES * 8
+_BLOOM_PFX_BYTES = 64    # 512 bits (k=3) for depth-1..3 hierarchy prefix pruning
+_BLOOM_PFX_BITS = _BLOOM_PFX_BYTES * 8
+_SPATIAL_GLOBAL_BUCKET = 256
+
+
+def _hilbert_16(x: int, y: int) -> int:
+    """Map 16x16 grid cell `(x, y)` in `[0..15]x[0..15]` to 1D Hilbert index `[0..255]`."""
+    d = 0
+    s = 8
+    while s > 0:
+        rx = 1 if (x & s) else 0
+        ry = 1 if (y & s) else 0
+        d += s * s * ((3 * rx) ^ ry)
+        if ry == 0:
+            if rx == 1:
+                x = 15 - x
+                y = 15 - y
+            x, y = y, x
+        s >>= 1
+    return d
+
+
+def _extract_hier_prefixes(name: str) -> tuple[str, ...]:
+    """Return up to 3 leading `/`-terminated hierarchy prefixes of `name` (empty tuple if flat)."""
+    p1 = name.find("/")
+    if p1 <= 0:
+        return ()
+    s1 = name[: p1 + 1]
+    p2 = name.find("/", p1 + 1)
+    if p2 <= 0:
+        return (s1,)
+    s2 = name[: p2 + 1]
+    p3 = name.find("/", p2 + 1)
+    if p3 <= 0:
+        return (s1, s2)
+    return (s1, s2, name[: p3 + 1])
+
+
+def _bloom_add_net(bits: bytearray, name_bytes: bytes) -> None:
+    h = blake2b(name_bytes, digest_size=4).digest()
+    i1 = ((h[0] | (h[1] << 8)) & (_BLOOM_NET_BITS - 1))
+    i2 = ((h[2] | (h[3] << 8)) & (_BLOOM_NET_BITS - 1))
+    bits[i1 >> 3] |= 1 << (i1 & 7)
+    bits[i2 >> 3] |= 1 << (i2 & 7)
+
+
+def _bloom_may_contain_net(bits: bytes, name_bytes: bytes) -> bool:
+    if len(bits) != _BLOOM_NET_BYTES:
+        return True
+    h = blake2b(name_bytes, digest_size=4).digest()
+    i1 = ((h[0] | (h[1] << 8)) & (_BLOOM_NET_BITS - 1))
+    if (bits[i1 >> 3] & (1 << (i1 & 7))) == 0:
+        return False
+    i2 = ((h[2] | (h[3] << 8)) & (_BLOOM_NET_BITS - 1))
+    return (bits[i2 >> 3] & (1 << (i2 & 7))) != 0
+
+
+def _bloom_add_prefix(bits: bytearray, prefix_bytes: bytes) -> None:
+    h = blake2b(prefix_bytes, digest_size=6).digest()
+    i1 = ((h[0] | (h[1] << 8)) & (_BLOOM_PFX_BITS - 1))
+    i2 = ((h[2] | (h[3] << 8)) & (_BLOOM_PFX_BITS - 1))
+    i3 = ((h[4] | (h[5] << 8)) & (_BLOOM_PFX_BITS - 1))
+    bits[i1 >> 3] |= 1 << (i1 & 7)
+    bits[i2 >> 3] |= 1 << (i2 & 7)
+    bits[i3 >> 3] |= 1 << (i3 & 7)
+
+
+def _bloom_may_contain_prefix(bits: bytes, prefix_bytes: bytes) -> bool:
+    if len(bits) != _BLOOM_PFX_BYTES:
+        return True
+    h = blake2b(prefix_bytes, digest_size=6).digest()
+    i1 = ((h[0] | (h[1] << 8)) & (_BLOOM_PFX_BITS - 1))
+    if (bits[i1 >> 3] & (1 << (i1 & 7))) == 0:
+        return False
+    i2 = ((h[2] | (h[3] << 8)) & (_BLOOM_PFX_BITS - 1))
+    if (bits[i2 >> 3] & (1 << (i2 & 7))) == 0:
+        return False
+    i3 = ((h[4] | (h[5] << 8)) & (_BLOOM_PFX_BITS - 1))
+    return (bits[i3 >> 3] & (1 << (i3 & 7))) != 0
+
+
+def _build_chunk_blooms(nets: Sequence["RawNetRoute"]) -> tuple[str, str]:
+    """Build compact `(net_bloom_b64, prefix_bloom_b64)` for O(1) exact/prefix chunk pruning."""
+    nbits = bytearray(_BLOOM_NET_BYTES)
+    pbits = bytearray(_BLOOM_PFX_BYTES)
+    seen_pfx: set[str] = set()
+    for nr in nets:
+        nm = nr.name
+        _bloom_add_net(nbits, nm.encode("utf-8"))
+        for pfx in _extract_hier_prefixes(nm):
+            if pfx not in seen_pfx:
+                seen_pfx.add(pfx)
+                _bloom_add_prefix(pbits, pfx.encode("utf-8"))
+    return (
+        base64.b64encode(bytes(nbits)).decode("ascii"),
+        base64.b64encode(bytes(pbits)).decode("ascii"),
+    )
 
 
 # ── Pydantic Manifest Models ─────────────────────────────────────────────────
@@ -217,6 +348,13 @@ class NetRouteChunkRef(BaseModel):
     layer_mask: int = Field(ge=0)
     # 8x8 spatial tile occupancy bitmask on die_bbox_um (16-char lowercase hex, optional for backward compat)
     tile_mask_hex: str | None = Field(default=None, max_length=16)
+    # 16x16 fine spatial tile occupancy bitmask (64-char lowercase hex)
+    tile_mask_16_hex: str | None = Field(default=None, max_length=64)
+    # Spatial bucket (0..255 = Hilbert 16x16 local tile, 256 = global/long nets; None for name-sorted packs)
+    spatial_bucket: int | None = Field(default=None, ge=0, le=512)
+    # Compact Bloom filters (base64) for O(1) exact/prefix pruning on spatially-ordered chunks
+    net_bloom_b64: str | None = Field(default=None, max_length=512)
+    prefix_bloom_b64: str | None = Field(default=None, max_length=128)
 
 
 class NetRoutePackTotals(BaseModel):
@@ -256,6 +394,8 @@ class NetRoutePackIndex(BaseModel):
     via_masters: list[str] = Field(default_factory=list, max_length=65_535)
     # key = "<from_layer_idx>-<to_layer_idx>" or "<from_layer_idx>-<to_layer_idx>:<orientation>" (from < to), value = index into via_masters
     default_via_by_layer_pair: dict[str, int] = Field(default_factory=dict)
+    # Chunk partitioning order ("name" = legacy UTF-8 alphabetical CDC, "spatial" = 16x16 Hilbert tile CDC)
+    chunk_order: Literal["name", "spatial"] = "name"
     chunks: list[NetRouteChunkRef] = Field(default_factory=list, max_length=100_000)
     totals: NetRoutePackTotals
 
@@ -286,7 +426,7 @@ class NetRoutePackIndex(BaseModel):
             last_b = ck.last_net.encode("utf-8")
             if first_b > last_b:
                 raise ValueError(f"chunks[{idx}] first_net > last_net.")
-            if prev_last is not None and first_b <= prev_last:
+            if self.chunk_order == "name" and prev_last is not None and first_b <= prev_last:
                 raise ValueError(f"chunks[{idx}] is not strictly sorted after chunks[{idx - 1}].")
             prev_last = last_b
         return self
@@ -325,6 +465,10 @@ class BuiltNetRouteChunk:
     bbox_um: tuple[float, float, float, float]
     layer_mask: int
     tile_mask: int = 0
+    tile_mask_16: int = 0
+    spatial_bucket: int | None = None
+    net_bloom_b64: str | None = None
+    prefix_bloom_b64: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1374,6 +1518,8 @@ def encode_net_route_chunk_raw(
     prev_name_b = b""
     net_anchor_x_deltas: list[int] = []
     net_anchor_y_deltas: list[int] = []
+    net_bbox_w: list[int] = []
+    net_bbox_h: list[int] = []
     prev_ax = 0
     prev_ay = 0
 
@@ -1454,39 +1600,65 @@ def encode_net_route_chunk_raw(
         v_counts.append(len(net.v_segs))
         d_counts.append(len(net.diag_segs))
 
-        # Compute per-net anchor (min_x, min_y) in chunk_gcd units so H, V, Diag, and Via exceptions share one local origin
+        # Compute per-net anchor (min_x, min_y) and exact bbox (w, h) in chunk_gcd units
         ep_excs, int_excs, coord_excs = classified_vias_per_net[idx]
         n_min_x = 1 << 62
         n_min_y = 1 << 62
-        for _, y_q, x0_q, _, _ in net.h_segs:
+        n_max_x = -(1 << 62)
+        n_max_y = -(1 << 62)
+        for _, y_q, x0_q, length_q, _ in net.h_segs:
             if x0_q < n_min_x:
                 n_min_x = x0_q
+            x1_q = x0_q + length_q
+            if x1_q > n_max_x:
+                n_max_x = x1_q
             if y_q < n_min_y:
                 n_min_y = y_q
-        for _, x_q, y0_q, _, _ in net.v_segs:
+            if y_q > n_max_y:
+                n_max_y = y_q
+        for _, x_q, y0_q, length_q, _ in net.v_segs:
             if x_q < n_min_x:
                 n_min_x = x_q
+            if x_q > n_max_x:
+                n_max_x = x_q
             if y0_q < n_min_y:
                 n_min_y = y0_q
+            y1_q = y0_q + length_q
+            if y1_q > n_max_y:
+                n_max_y = y1_q
         for _, x0_q, y0_q, x1_q, y1_q, _ in net.diag_segs:
-            lx = x0_q if x0_q < x1_q else x1_q
-            ly = y0_q if y0_q < y1_q else y1_q
+            lx, hx = (x0_q, x1_q) if x0_q <= x1_q else (x1_q, x0_q)
+            ly, hy = (y0_q, y1_q) if y0_q <= y1_q else (y1_q, y0_q)
             if lx < n_min_x:
                 n_min_x = lx
+            if hx > n_max_x:
+                n_max_x = hx
             if ly < n_min_y:
                 n_min_y = ly
+            if hy > n_max_y:
+                n_max_y = hy
         for vx, vy, _, _, _ in coord_excs:
             if vx < n_min_x:
                 n_min_x = vx
+            if vx > n_max_x:
+                n_max_x = vx
             if vy < n_min_y:
                 n_min_y = vy
+            if vy > n_max_y:
+                n_max_y = vy
 
         if n_min_x == (1 << 62):
             ax_g, ay_g = prev_ax, prev_ay
+            bw_g = 0
+            bh_g = 0
         else:
             ax_g, ay_g = n_min_x // cg, n_min_y // cg
+            bw_g = max(0, (n_max_x // cg) - ax_g)
+            bh_g = max(0, (n_max_y // cg) - ay_g)
         net_anchor_x_deltas.append(ax_g - prev_ax)
         net_anchor_y_deltas.append(ay_g - prev_ay)
+        net_bbox_w.append(bw_g)
+        net_bbox_h.append(bh_g)
         prev_ax, prev_ay = ax_g, ay_g
 
         prev_hx, prev_hy = ax_g, ay_g
@@ -1651,12 +1823,14 @@ def encode_net_route_chunk_raw(
             buf.extend(bytes(sp[1] for sp in local_via_specs))
             buf.extend(_encode_uvarints([sp[2] for sp in local_via_specs]))
 
-    # Stream 1: front-coded net names + shared per-net anchors
+    # Stream 1: front-coded net names + shared per-net anchors + per-net bbox extents (NETC v4)
     buf.extend(_encode_uvarints(prefix_lens))
     buf.extend(_encode_uvarints(suffix_lens))
     buf.extend(suffix_blob)
     buf.extend(_encode_svarints(net_anchor_x_deltas))
     buf.extend(_encode_svarints(net_anchor_y_deltas))
+    buf.extend(_encode_uvarints(net_bbox_w))
+    buf.extend(_encode_uvarints(net_bbox_h))
 
     # Stream 2: sparse NDR exceptions
     if ndr_exc_cnt:
@@ -1799,14 +1973,14 @@ def decode_net_route_chunk(
 ) -> list[DecodedNetRoute]:
     """Decode a self-contained `DAFPNET1` chunk artifact with optional net/prefix/bbox/layer filtering."""
     raw = raw_body if raw_body is not None else decompress_net_route_chunk_raw(framed_bytes)
-    mv = memoryview(raw)
+    mv = raw if isinstance(raw, (bytes, bytearray)) else bytes(raw)
     if len(mv) < NET_ROUTE_CHUNK_BODY_HEADER.size:
         raise DomainError("Truncated DAFPNET1 chunk body.", code="invalid_net_route_pack", status_code=422)
 
     magic, ver, net_count, h_cnt, v_cnt, d_cnt, via_exc_cnt, ndr_exc_cnt, taper_exc_cnt = (
         NET_ROUTE_CHUNK_BODY_HEADER.unpack_from(mv, 0)
     )
-    if magic != NET_ROUTE_CHUNK_BODY_MAGIC or ver not in (1, 2, 3):
+    if magic != NET_ROUTE_CHUNK_BODY_MAGIC or ver not in (1, 2, 3, 4):
         raise DomainError("Corrupt DAFPNET1 chunk body header.", code="invalid_net_route_pack", status_code=422)
     pos = NET_ROUTE_CHUNK_BODY_HEADER.size
 
@@ -1860,6 +2034,11 @@ def decode_net_route_chunk(
         names[i] = cur_b.decode("utf-8", "replace")
     anchor_xd, pos = _decode_svarints(mv, pos, net_count)
     anchor_yd, pos = _decode_svarints(mv, pos, net_count)
+    net_bw: list[int] | None = None
+    net_bh: list[int] | None = None
+    if ver >= 4:
+        net_bw, pos = _decode_uvarints(mv, pos, net_count)
+        net_bh, pos = _decode_uvarints(mv, pos, net_count)
 
     # Stream 2: sparse NDR map (1-based index into local_ndr_names)
     ndr_by_net: dict[int, int] = {}
@@ -2014,8 +2193,13 @@ def decode_net_route_chunk(
     via_masters = index.via_masters
 
     bx0 = by0 = bx1 = by1 = 0.0
+    q_bx0 = q_by0 = q_bx1 = q_by1 = 0
     if bbox_um is not None:
         bx0, by0, bx1, by1 = bbox_um
+        q_bx0 = math.floor(bx0 / scale)
+        q_by0 = math.floor(by0 / scale)
+        q_bx1 = math.ceil(bx1 / scale)
+        q_by1 = math.ceil(by1 / scale)
 
     out: list[DecodedNetRoute] = []
     h_off = 0
@@ -2036,7 +2220,14 @@ def decode_net_route_chunk(
         elif net_prefix is not None and not name.startswith(net_prefix):
             name_ok = False
 
-        if not name_ok:
+        if not name_ok or (
+            bbox_um is not None
+            and (
+                cur_ax > q_bx1
+                or cur_ay > q_by1
+                or (net_bw is not None and net_bh is not None and (cur_ax + net_bw[ni] < q_bx0 or cur_ay + net_bh[ni] < q_by0))
+            )
+        ):
             # O(1) skip: each net starts from its own anchor (cur_ax, cur_ay)
             h_off += hc
             v_off += vc
@@ -2284,14 +2475,14 @@ def decode_net_route_chunk_into_arrays(
     Appends 4 float32s per via: `[x, y, float(from_layer_idx), float(to_layer_idx | (tag << 8))]`.
     Returns `(sample_net_names, matched_net_count, added_seg_count, added_via_count, truncated)`.
     """
-    mv = raw_body
+    mv = raw_body if isinstance(raw_body, (bytes, bytearray)) else bytes(raw_body)
     if len(mv) < NET_ROUTE_CHUNK_BODY_HEADER.size:
         raise DomainError("Truncated DAFPNET1 chunk body.", code="invalid_net_route_pack", status_code=422)
 
     magic, ver, net_count, h_cnt, v_cnt, d_cnt, via_exc_cnt, ndr_exc_cnt, taper_exc_cnt = (
         NET_ROUTE_CHUNK_BODY_HEADER.unpack_from(mv, 0)
     )
-    if magic != NET_ROUTE_CHUNK_BODY_MAGIC or ver not in (1, 2, 3):
+    if magic != NET_ROUTE_CHUNK_BODY_MAGIC or ver not in (1, 2, 3, 4):
         raise DomainError("Corrupt DAFPNET1 chunk body header.", code="invalid_net_route_pack", status_code=422)
     pos = NET_ROUTE_CHUNK_BODY_HEADER.size
 
@@ -2322,7 +2513,7 @@ def decode_net_route_chunk_into_arrays(
             pos += spec_cnt
             spec_tl = bytes(mv[pos : pos + spec_cnt])
             pos += spec_cnt
-            _, pos = _decode_uvarints(mv, pos, spec_cnt)  # vm_ids not needed for WebGL box
+            pos = _skip_uvarints(mv, pos, spec_cnt)  # vm_ids not needed for WebGL box
 
     global_layer_id_by_name = {nm: i for i, nm in enumerate(index.metal_layers)}
     # Pad to 256 byte slots so hot loops index directly without bounds/len checks
@@ -2364,6 +2555,48 @@ def decode_net_route_chunk_into_arrays(
         pos += total_suf
     anchor_xd, pos = _decode_svarints(mv, pos, net_count)
     anchor_yd, pos = _decode_svarints(mv, pos, net_count)
+    net_bw: list[int] | None = None
+    net_bh: list[int] | None = None
+    if ver >= 4:
+        net_bw, pos = _decode_uvarints(mv, pos, net_count)
+        net_bh, pos = _decode_uvarints(mv, pos, net_count)
+
+    scale = (index.coord_gcd_dbu * chunk_coord_gcd) / index.dbu_per_micron
+    bx0 = by0 = bx1 = by1 = 0.0
+    q_bx0 = q_by0 = q_bx1 = q_by1 = 0
+    has_bbox = bbox_um is not None
+    if bbox_um is not None:
+        bx0, by0, bx1, by1 = bbox_um
+        q_bx0 = math.floor(bx0 / scale)
+        q_by0 = math.floor(by0 / scale)
+        q_bx1 = math.ceil(bx1 / scale)
+        q_by1 = math.ceil(by1 / scale)
+
+    # NETC v4 early-exit & active-net mask: reject non-overlapping chunks BEFORE decoding segment/via streams!
+    active_net_mask: bytearray | None = None
+    if has_bbox and ver >= 4 and net_bw is not None and net_bh is not None:
+        active_net_mask = bytearray(net_count)
+        any_active = False
+        _ax = _ay = 0
+        for _ni in range(net_count):
+            _ax += anchor_xd[_ni]
+            _ay += anchor_yd[_ni]
+            if (
+                (matched_idx_set is None or _ni in matched_idx_set)
+                and _ax <= q_bx1
+                and _ay <= q_by1
+                and _ax + net_bw[_ni] >= q_bx0
+                and _ay + net_bh[_ni] >= q_by0
+            ):
+                active_net_mask[_ni] = 1
+                any_active = True
+        if not any_active:
+            return [], 0, 0, 0, False
+    elif matched_idx_set is not None:
+        active_net_mask = bytearray(net_count)
+        for _ni in matched_idx_set:
+            if 0 <= _ni < net_count:
+                active_net_mask[_ni] = 1
 
     ndr_by_net: dict[int, int] = {}
     if ndr_exc_cnt:
@@ -2410,7 +2643,7 @@ def decode_net_route_chunk_into_arrays(
     if via_exc_cnt and include_vias:
         if ver == 1:
             vn_d, pos = _decode_uvarints(mv, pos, via_exc_cnt)
-            _, pos = _decode_uvarints(mv, pos, via_exc_cnt)  # vm_ids not needed for WebGL box
+            pos = _skip_uvarints(mv, pos, via_exc_cnt)  # vm_ids not needed for WebGL box
             v_fl = bytes(mv[pos : pos + via_exc_cnt])
             pos += via_exc_cnt
             v_tl = bytes(mv[pos : pos + via_exc_cnt])
@@ -2420,7 +2653,7 @@ def decode_net_route_chunk_into_arrays(
             cur_vn = 0
             for i in range(via_exc_cnt):
                 cur_vn += vn_d[i]
-                if matched_idx_set is None or cur_vn in matched_idx_set:
+                if active_net_mask is None or active_net_mask[cur_vn]:
                     vias_by_net.setdefault(cur_vn, []).append((v_fl[i], v_tl[i], v_xr_e[i], v_yr_e[i]))
         else:
             tier_cnts, pos = _decode_uvarints(mv, pos, 3)
@@ -2444,7 +2677,7 @@ def decode_net_route_chunk_into_arrays(
                         ref_val = cur_ep
                     else:
                         ref_val = e_refs[i]
-                    if matched_idx_set is None or cur_vn in matched_idx_set:
+                    if active_net_mask is None or active_net_mask[cur_vn]:
                         ep_vias_by_net.setdefault(cur_vn, []).append((es_ids[i], ref_val))
             if int_cnt:
                 in_d, pos = _decode_uvarints(mv, pos, int_cnt)
@@ -2464,7 +2697,7 @@ def decode_net_route_chunk_into_arrays(
                         si_val = cur_si
                     else:
                         si_val = i_segs[i]
-                    if matched_idx_set is None or cur_vn in matched_idx_set:
+                    if active_net_mask is None or active_net_mask[cur_vn]:
                         int_vias_by_net.setdefault(cur_vn, []).append((is_ids[i], si_val, i_offs[i]))
             if coord_cnt:
                 cn_d, pos = _decode_uvarints(mv, pos, coord_cnt)
@@ -2474,32 +2707,22 @@ def decode_net_route_chunk_into_arrays(
                 cur_vn = 0
                 for i in range(coord_cnt):
                     cur_vn += cn_d[i]
-                    if matched_idx_set is None or cur_vn in matched_idx_set:
+                    if active_net_mask is None or active_net_mask[cur_vn]:
                         coord_vias_by_net.setdefault(cur_vn, []).append((cs_ids[i], c_dx[i], c_dy[i]))
     elif via_exc_cnt and taper_exc_cnt:
         if ver == 1:
-            _, pos = _decode_uvarints(mv, pos, via_exc_cnt)
-            _, pos = _decode_uvarints(mv, pos, via_exc_cnt)
+            pos = _skip_uvarints(mv, pos, via_exc_cnt * 2)
             pos += via_exc_cnt * 2
-            _, pos = _decode_uvarints(mv, pos, via_exc_cnt)
-            _, pos = _decode_uvarints(mv, pos, via_exc_cnt)
+            pos = _skip_uvarints(mv, pos, via_exc_cnt * 2)
         else:
             tier_cnts, pos = _decode_uvarints(mv, pos, 3)
             ep_cnt, int_cnt, coord_cnt = tier_cnts
             if ep_cnt:
-                _, pos = _decode_uvarints(mv, pos, ep_cnt)
-                _, pos = _decode_uvarints(mv, pos, ep_cnt)
-                _, pos = _decode_uvarints(mv, pos, ep_cnt)
+                pos = _skip_uvarints(mv, pos, ep_cnt * 3)
             if int_cnt:
-                _, pos = _decode_uvarints(mv, pos, int_cnt)
-                _, pos = _decode_uvarints(mv, pos, int_cnt)
-                _, pos = _decode_uvarints(mv, pos, int_cnt)
-                _, pos = _decode_uvarints(mv, pos, int_cnt)
+                pos = _skip_uvarints(mv, pos, int_cnt * 4)
             if coord_cnt:
-                _, pos = _decode_uvarints(mv, pos, coord_cnt)
-                _, pos = _decode_uvarints(mv, pos, coord_cnt)
-                _, pos = _decode_svarints(mv, pos, coord_cnt)
-                _, pos = _decode_svarints(mv, pos, coord_cnt)
+                pos = _skip_uvarints(mv, pos, coord_cnt * 4)
 
     taper_map: dict[tuple[int, int], float] = {}
     if taper_exc_cnt:
@@ -2519,7 +2742,6 @@ def decode_net_route_chunk_into_arrays(
             if 0 <= tw_i < len(local_taper_vals):
                 taper_map[(k, prev_si)] = local_taper_vals[tw_i]
 
-    scale = (index.coord_gcd_dbu * chunk_coord_gcd) / index.dbu_per_micron
     ndr_by_name = {r.name: r for r in index.ndr_rules}
     default_layer_widths = [
         index.layer_default_widths_um[g] if g < len(index.layer_default_widths_um) else 0.05
@@ -2547,16 +2769,6 @@ def decode_net_route_chunk_into_arrays(
                     default_via_pairs_set.add((fl_i, tl_i))
                     bare_default_pairs.add((fl_i, tl_i))
     default_via_pairs: list[tuple[int, int]] = sorted(default_via_pairs_set)
-
-    bx0 = by0 = bx1 = by1 = 0.0
-    q_bx0 = q_by0 = q_bx1 = q_by1 = 0
-    has_bbox = bbox_um is not None
-    if bbox_um is not None:
-        bx0, by0, bx1, by1 = bbox_um
-        q_bx0 = math.floor(bx0 / scale)
-        q_by0 = math.floor(by0 / scale)
-        q_bx1 = math.ceil(bx1 / scale)
-        q_by1 = math.ceil(by1 / scale)
 
     has_layer_filter = layer_indices is not None
     via_relevant_layers: set[int] | None = None
@@ -2600,14 +2812,14 @@ def decode_net_route_chunk_into_arrays(
         vc = v_counts[ni]
         dc = d_counts[ni]
 
-        if matched_idx_set is not None and ni not in matched_idx_set:
+        if active_net_mask is not None and not active_net_mask[ni]:
             h_off += hc
             v_off += vc
             d_off += dc
             continue
 
-        # O(1) anchor BBox rejection: `(cur_ax, cur_ay)` is the exact per-net `(min_x, min_y)` of all segs & vias!
-        if has_bbox and (cur_ax > q_bx1 or cur_ay > q_by1):
+        # O(1) anchor BBox rejection for legacy v1-v3 chunks (`(cur_ax, cur_ay)` is exact min_x, min_y)
+        if active_net_mask is None and has_bbox and (cur_ax > q_bx1 or cur_ay > q_by1):
             h_off += hc
             v_off += vc
             d_off += dc
@@ -3090,6 +3302,256 @@ def _compute_chunk_tile_mask(
     return mask
 
 
+def _bbox_tile_mask_16(
+    die_bbox_um: tuple[float, float, float, float],
+    bbox_um: tuple[float, float, float, float],
+) -> int:
+    """Compute 16x16 fine spatial tile occupancy bitmask (256-bit) of `bbox_um` inside `die_bbox_um`."""
+    dx0, dy0, dx1, dy1 = die_bbox_um
+    dw = dx1 - dx0
+    dh = dy1 - dy0
+    if dw <= 0.0 or dh <= 0.0:
+        return (1 << 256) - 1
+    bx0, by0, bx1, by1 = bbox_um
+    inv_w = 16.0 / dw
+    inv_h = 16.0 / dh
+    tx0 = max(0, min(15, int((bx0 - dx0) * inv_w)))
+    tx1 = max(0, min(15, int((bx1 - dx0) * inv_w)))
+    ty0 = max(0, min(15, int((by0 - dy0) * inv_h)))
+    ty1 = max(0, min(15, int((by1 - dy0) * inv_h)))
+    if tx1 < tx0:
+        tx0, tx1 = tx1, tx0
+    if ty1 < ty0:
+        ty0, ty1 = ty1, ty0
+    row_bits = ((1 << (tx1 - tx0 + 1)) - 1) << tx0
+    mask = 0
+    for ty in range(ty0, ty1 + 1):
+        mask |= row_bits << (ty * 16)
+    return mask
+
+
+def _compute_chunk_tile_masks(
+    nets: Sequence[RawNetRoute],
+    *,
+    die_bbox_um: tuple[float, float, float, float],
+    scale_to_um: float,
+) -> tuple[int, int]:
+    """Compute both 8x8 (64-bit) and 16x16 (256-bit) spatial tile occupancy bitmasks in one pass."""
+    dx0, dy0, dx1, dy1 = die_bbox_um
+    dw = dx1 - dx0
+    dh = dy1 - dy0
+    if dw <= 0.0 or dh <= 0.0:
+        return (1 << 64) - 1, (1 << 256) - 1
+    sx16 = scale_to_um * (16.0 / dw)
+    sy16 = scale_to_um * (16.0 / dh)
+    ox16 = dx0 * (16.0 / dw)
+    oy16 = dy0 * (16.0 / dh)
+    mask16 = 0
+    for net in nets:
+        for _, y_q, x0_q, l_q, _ in net.h_segs:
+            ty = int(y_q * sy16 - oy16)
+            ty = 0 if ty < 0 else (15 if ty > 15 else ty)
+            tx0 = int(x0_q * sx16 - ox16)
+            tx1 = int((x0_q + l_q) * sx16 - ox16)
+            tx0 = 0 if tx0 < 0 else (15 if tx0 > 15 else tx0)
+            tx1 = 0 if tx1 < 0 else (15 if tx1 > 15 else tx1)
+            mask16 |= (((1 << (tx1 - tx0 + 1)) - 1) << tx0) << (ty * 16)
+        for _, x_q, y0_q, l_q, _ in net.v_segs:
+            tx = int(x_q * sx16 - ox16)
+            tx = 0 if tx < 0 else (15 if tx > 15 else tx)
+            ty0 = int(y0_q * sy16 - oy16)
+            ty1 = int((y0_q + l_q) * sy16 - oy16)
+            ty0 = 0 if ty0 < 0 else (15 if ty0 > 15 else ty0)
+            ty1 = 0 if ty1 < 0 else (15 if ty1 > 15 else ty1)
+            col_bit = 1 << tx
+            for ty in range(ty0, ty1 + 1):
+                mask16 |= col_bit << (ty * 16)
+        for _, x0_q, y0_q, x1_q, y1_q, _ in net.diag_segs:
+            lx, hx = (x0_q, x1_q) if x0_q <= x1_q else (x1_q, x0_q)
+            ly, hy = (y0_q, y1_q) if y0_q <= y1_q else (y1_q, y0_q)
+            tx0 = max(0, min(15, int(lx * sx16 - ox16)))
+            tx1 = max(0, min(15, int(hx * sx16 - ox16)))
+            ty0 = max(0, min(15, int(ly * sy16 - oy16)))
+            ty1 = max(0, min(15, int(hy * sy16 - oy16)))
+            row_bits = ((1 << (tx1 - tx0 + 1)) - 1) << tx0
+            for ty in range(ty0, ty1 + 1):
+                mask16 |= row_bits << (ty * 16)
+        for _, _, vx, vy, _ in net.vias:
+            tx = int(vx * sx16 - ox16)
+            ty = int(vy * sy16 - oy16)
+            tx = 0 if tx < 0 else (15 if tx > 15 else tx)
+            ty = 0 if ty < 0 else (15 if ty > 15 else ty)
+            mask16 |= 1 << (ty * 16 + tx)
+
+    # Downsample 16x16 mask -> 8x8 mask cleanly (each 2x2 block of 16x16 bits -> 1 bit in 8x8)
+    mask8 = 0
+    for ty8 in range(8):
+        r0 = (mask16 >> ((ty8 * 2) * 16)) & 0xFFFF
+        r1 = (mask16 >> ((ty8 * 2 + 1) * 16)) & 0xFFFF
+        merged = r0 | r1
+        if merged:
+            row8 = 0
+            for tx8 in range(8):
+                if (merged >> (tx8 * 2)) & 3:
+                    row8 |= 1 << tx8
+            mask8 |= row8 << (ty8 * 8)
+    return mask8, mask16
+
+
+def _net_spatial_bucket(
+    net: RawNetRoute,
+    *,
+    die_x0_q: float,
+    die_y0_q: float,
+    die_w_q: float,
+    die_h_q: float,
+) -> int:
+    """Assign net to 16x16 Hilbert bucket `0..255` (local nets) or `256` (global/long nets)."""
+    nx0 = 1 << 62
+    ny0 = 1 << 62
+    nx1 = -(1 << 62)
+    ny1 = -(1 << 62)
+    for _, y_q, x0_q, l_q, _ in net.h_segs:
+        if x0_q < nx0:
+            nx0 = x0_q
+        x1_q = x0_q + l_q
+        if x1_q > nx1:
+            nx1 = x1_q
+        if y_q < ny0:
+            ny0 = y_q
+        if y_q > ny1:
+            ny1 = y_q
+    for _, x_q, y0_q, l_q, _ in net.v_segs:
+        if x_q < nx0:
+            nx0 = x_q
+        if x_q > nx1:
+            nx1 = x_q
+        if y0_q < ny0:
+            ny0 = y0_q
+        y1_q = y0_q + l_q
+        if y1_q > ny1:
+            ny1 = y1_q
+    for _, x0_q, y0_q, x1_q, y1_q, _ in net.diag_segs:
+        lx, hx = (x0_q, x1_q) if x0_q <= x1_q else (x1_q, x0_q)
+        ly, hy = (y0_q, y1_q) if y0_q <= y1_q else (y1_q, y0_q)
+        if lx < nx0:
+            nx0 = lx
+        if hx > nx1:
+            nx1 = hx
+        if ly < ny0:
+            ny0 = ly
+        if hy > ny1:
+            ny1 = hy
+    for _, _, vx, vy, _ in net.vias:
+        if vx < nx0:
+            nx0 = vx
+        if vx > nx1:
+            nx1 = vx
+        if vy < ny0:
+            ny0 = vy
+        if vy > ny1:
+            ny1 = vy
+    if nx0 == (1 << 62) or die_w_q <= 0.0 or die_h_q <= 0.0:
+        return 0
+    if (nx1 - nx0) > die_w_q * 0.25 or (ny1 - ny0) > die_h_q * 0.25:
+        return _SPATIAL_GLOBAL_BUCKET
+    cx = (nx0 + nx1) * 0.5
+    cy = (ny0 + ny1) * 0.5
+    tx = int(((cx - die_x0_q) / die_w_q) * 16.0)
+    ty = int(((cy - die_y0_q) / die_h_q) * 16.0)
+    tx = 0 if tx < 0 else (15 if tx > 15 else tx)
+    ty = 0 if ty < 0 else (15 if ty > 15 else ty)
+    return _hilbert_16(tx, ty)
+
+
+def split_nets_into_spatial_cdc_chunks(
+    nets: Sequence[RawNetRoute],
+    *,
+    die_bbox_um: tuple[float, float, float, float],
+    scale_to_um: float,
+    min_raw_bytes: int = DEFAULT_CDC_MIN_RAW_BYTES,
+    avg_raw_bytes: int = DEFAULT_CDC_AVG_RAW_BYTES,
+    max_raw_bytes: int = DEFAULT_CDC_MAX_RAW_BYTES,
+) -> list[tuple[int, list[RawNetRoute]]]:
+    """Partition nets by 16x16 Hilbert spatial locality + FastCDC so viewport zooms touch only 1-3% of chunks.
+
+    - Local nets (`span <= 25%` of die) are bucketed into `0..255` in Hilbert order.
+    - Long/global nets (`span > 25%` of die) are isolated in bucket `256` so they never pollute local chunk bboxes.
+    - Adjacent sparse Hilbert buckets merge up to `avg_raw_bytes` to avoid tiny fragments.
+    - Nets inside each finalized chunk are sorted by UTF-8 name for optimal front-coding and `[first_net, last_net]` bounds.
+    """
+    if not nets:
+        return []
+    dx0, dy0, dx1, dy1 = die_bbox_um
+    inv_s = 1.0 / max(1e-12, scale_to_um)
+    die_x0_q = dx0 * inv_s
+    die_y0_q = dy0 * inv_s
+    die_w_q = max(1.0, (dx1 - dx0) * inv_s)
+    die_h_q = max(1.0, (dy1 - dy0) * inv_s)
+
+    by_bucket: dict[int, list[RawNetRoute]] = {}
+    for nr in nets:
+        b = _net_spatial_bucket(nr, die_x0_q=die_x0_q, die_y0_q=die_y0_q, die_w_q=die_w_q, die_h_q=die_h_q)
+        by_bucket.setdefault(b, []).append(nr)
+
+    out: list[tuple[int, list[RawNetRoute]]] = []
+    # Merge sparse adjacent local Hilbert buckets (0..255); large buckets split via FastCDC within their own bucket
+    pending_nets: list[RawNetRoute] = []
+    pending_bytes = 0
+    pending_bucket = 0
+
+    def _flush_pending() -> None:
+        nonlocal pending_nets, pending_bytes
+        if not pending_nets:
+            return
+        pending_nets.sort(key=lambda nr: nr.name.encode("utf-8"))
+        for sub in split_nets_into_cdc_chunks(
+            pending_nets,
+            min_raw_bytes=min_raw_bytes,
+            avg_raw_bytes=avg_raw_bytes,
+            max_raw_bytes=max_raw_bytes,
+        ):
+            out.append((pending_bucket, sub))
+        pending_nets = []
+        pending_bytes = 0
+
+    for b in sorted(k for k in by_bucket if k < _SPATIAL_GLOBAL_BUCKET):
+        b_nets = by_bucket[b]
+        b_est = sum(_estimate_net_raw_bytes(nr) for nr in b_nets)
+        if b_est >= min_raw_bytes:
+            _flush_pending()
+            b_nets.sort(key=lambda nr: nr.name.encode("utf-8"))
+            for sub in split_nets_into_cdc_chunks(
+                b_nets,
+                min_raw_bytes=min_raw_bytes,
+                avg_raw_bytes=avg_raw_bytes,
+                max_raw_bytes=max_raw_bytes,
+            ):
+                out.append((b, sub))
+        else:
+            if pending_nets and pending_bytes + b_est > avg_raw_bytes:
+                _flush_pending()
+            if not pending_nets:
+                pending_bucket = b
+            pending_nets.extend(b_nets)
+            pending_bytes += b_est
+    _flush_pending()
+
+    # Global/long nets stay isolated in bucket 256
+    glob_nets = by_bucket.get(_SPATIAL_GLOBAL_BUCKET)
+    if glob_nets:
+        glob_nets.sort(key=lambda nr: nr.name.encode("utf-8"))
+        for sub in split_nets_into_cdc_chunks(
+            glob_nets,
+            min_raw_bytes=min_raw_bytes,
+            avg_raw_bytes=avg_raw_bytes,
+            max_raw_bytes=max_raw_bytes,
+        ):
+            out.append((_SPATIAL_GLOBAL_BUCKET, sub))
+
+    return out
+
+
 def build_net_route_pack_artifacts(
     *,
     fp_ver: str,
@@ -3107,7 +3569,8 @@ def build_net_route_pack_artifacts(
     source_tool: Literal["def", "icc2", "fc", "innovus", "mixed"] = "def",
     design_stage: str | None = None,
     includes_clock_nets: bool = False,
-    codec: Literal["raw", "zlib", "lzma"] = "lzma",
+    codec: Literal["raw", "zlib", "lzma"] = "zlib",
+    chunk_order: Literal["name", "spatial"] = "spatial",
     lzma_preset: int = 6,
     cdc_min_raw_bytes: int = DEFAULT_CDC_MIN_RAW_BYTES,
     cdc_avg_raw_bytes: int = DEFAULT_CDC_AVG_RAW_BYTES,
@@ -3116,16 +3579,28 @@ def build_net_route_pack_artifacts(
     via_resolution_stats: dict[str, int] | None = None,
 ) -> BuiltNetRoutePack:
     """Build canonical CDC-chunked `DAFPNET1` v1 index + framed chunk artifacts."""
-    # Sort strictly by UTF-8 byte order (independent of DEF order, zero sequential IDs)
-    sorted_nets = sorted(nets, key=lambda nr: nr.name.encode("utf-8"))
-    grouped = split_nets_into_cdc_chunks(
-        sorted_nets,
-        min_raw_bytes=cdc_min_raw_bytes,
-        avg_raw_bytes=cdc_avg_raw_bytes,
-        max_raw_bytes=cdc_max_raw_bytes,
-    )
-
     scale_to_um = coord_gcd_dbu / dbu_per_micron
+    net_list = list(nets)
+    if chunk_order == "spatial":
+        grouped_with_bucket = split_nets_into_spatial_cdc_chunks(
+            net_list,
+            die_bbox_um=die_bbox_um,
+            scale_to_um=scale_to_um,
+            min_raw_bytes=cdc_min_raw_bytes,
+            avg_raw_bytes=cdc_avg_raw_bytes,
+            max_raw_bytes=cdc_max_raw_bytes,
+        )
+    else:
+        net_list.sort(key=lambda nr: nr.name.encode("utf-8"))
+        grouped_with_bucket = [
+            (None, grp)
+            for grp in split_nets_into_cdc_chunks(
+                net_list,
+                min_raw_bytes=cdc_min_raw_bytes,
+                avg_raw_bytes=cdc_avg_raw_bytes,
+                max_raw_bytes=cdc_max_raw_bytes,
+            )
+        ]
 
     # Compute global scalar totals
     h_total = 0
@@ -3134,7 +3609,7 @@ def build_net_route_pack_artifacts(
     ndr_net_total = 0
     taper_total = 0
     wirelen_q = 0.0
-    for net in sorted_nets:
+    for net in net_list:
         h_total += len(net.h_segs)
         v_total += len(net.v_segs)
         d_total += len(net.diag_segs)
@@ -3155,8 +3630,8 @@ def build_net_route_pack_artifacts(
 
     ndr_name_by_id = {r.id: r.name for r in ndr_rules}
 
-    def _encode_one(args: tuple[int, list[RawNetRoute]]) -> tuple[BuiltNetRouteChunk, int, dict[str, int]]:
-        cno, slice_nets = args
+    def _encode_one(args: tuple[int, tuple[int | None, list[RawNetRoute]]]) -> tuple[BuiltNetRouteChunk, int, dict[str, int]]:
+        cno, (sbucket, slice_nets) = args
         chunk_via_stats = new_via_filter_stats()
         raw_bytes, seg_cnt, via_exc_cnt, via_tot, bbox_um, lmask = encode_net_route_chunk_raw(
             slice_nets,
@@ -3171,7 +3646,11 @@ def build_net_route_pack_artifacts(
         comp = _compress_payload(raw_bytes, codec, lzma_preset=lzma_preset)
         framed = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_CHUNK, comp, codec=codec)
         digest = sha256(framed).hexdigest()
-        tmask = _compute_chunk_tile_mask(slice_nets, die_bbox_um=die_bbox_um, scale_to_um=scale_to_um)
+        tmask8, tmask16 = _compute_chunk_tile_masks(slice_nets, die_bbox_um=die_bbox_um, scale_to_um=scale_to_um)
+        n_bloom_b64: str | None = None
+        p_bloom_b64: str | None = None
+        if chunk_order == "spatial":
+            n_bloom_b64, p_bloom_b64 = _build_chunk_blooms(slice_nets)
         return (
             BuiltNetRouteChunk(
                 chunk_no=cno,
@@ -3186,7 +3665,11 @@ def build_net_route_pack_artifacts(
                 last_net=slice_nets[-1].name,
                 bbox_um=bbox_um,
                 layer_mask=lmask,
-                tile_mask=tmask,
+                tile_mask=tmask8,
+                tile_mask_16=tmask16,
+                spatial_bucket=sbucket,
+                net_bloom_b64=n_bloom_b64,
+                prefix_bloom_b64=p_bloom_b64,
             ),
             via_tot,
             chunk_via_stats,
@@ -3201,11 +3684,11 @@ def build_net_route_pack_artifacts(
         if compress_workers is not None
         else min(8, max(2, os.cpu_count() or 4))
     )
-    if len(grouped) >= 4 and eff_workers > 1:
-        with ThreadPoolExecutor(max_workers=min(eff_workers, len(grouped))) as pool:
-            results = list(pool.map(_encode_one, enumerate(grouped)))
+    if len(grouped_with_bucket) >= 4 and eff_workers > 1:
+        with ThreadPoolExecutor(max_workers=min(eff_workers, len(grouped_with_bucket))) as pool:
+            results = list(pool.map(_encode_one, enumerate(grouped_with_bucket)))
     else:
-        results = [_encode_one((i, g)) for i, g in enumerate(grouped)]
+        results = [_encode_one((i, g)) for i, g in enumerate(grouped_with_bucket)]
 
     for ck, vtot, ck_stats in results:
         built_chunks.append(ck)
@@ -3232,6 +3715,10 @@ def build_net_route_pack_artifacts(
             bbox_um=c.bbox_um,
             layer_mask=c.layer_mask,
             tile_mask_hex=f"{c.tile_mask:016x}" if c.tile_mask else None,
+            tile_mask_16_hex=f"{c.tile_mask_16:064x}" if c.tile_mask_16 else None,
+            spatial_bucket=c.spatial_bucket,
+            net_bloom_b64=c.net_bloom_b64,
+            prefix_bloom_b64=c.prefix_bloom_b64,
         )
         for c in built_chunks
     ]
@@ -3266,9 +3753,10 @@ def build_net_route_pack_artifacts(
         taper_widths_um=[round(float(w), 5) for w in taper_widths_um],
         via_masters=list(via_masters),
         default_via_by_layer_pair=default_via_str,
+        chunk_order=chunk_order,
         chunks=chunk_refs,
         totals=NetRoutePackTotals(
-            net_count=len(sorted_nets),
+            net_count=len(net_list),
             segment_count=h_total + v_total + d_total,
             h_segment_count=h_total,
             v_segment_count=v_total,
@@ -3304,33 +3792,75 @@ def build_net_route_pack_artifacts(
 
 
 def select_chunks_for_nets(index: NetRoutePackIndex, net_names: Iterable[str]) -> list[NetRouteChunkRef]:
-    """O(log C) binary search returning ONLY chunks that can contain any of `net_names`."""
+    """Select ONLY chunks that can contain any of `net_names` (binary search for name-order, Bloom+range for spatial)."""
     chunks = index.chunks
     if not chunks:
         return []
-    last_keys = [c.last_net.encode("utf-8") for c in chunks]
-    picked: set[int] = set()
-    for name in net_names:
-        nb = name.encode("utf-8")
-        idx = bisect_left(last_keys, nb)
-        if idx < len(chunks) and chunks[idx].first_net.encode("utf-8") <= nb <= last_keys[idx]:
-            picked.add(idx)
-    return [chunks[i] for i in sorted(picked)]
+    targets = [(nm, nm.encode("utf-8"), tuple(p.encode("utf-8") for p in _extract_hier_prefixes(nm))) for nm in net_names if nm]
+    if not targets:
+        return []
+    if index.chunk_order != "spatial":
+        last_keys = [c.last_net.encode("utf-8") for c in chunks]
+        picked: set[int] = set()
+        for _, nb, _ in targets:
+            idx = bisect_left(last_keys, nb)
+            if idx < len(chunks) and chunks[idx].first_net.encode("utf-8") <= nb <= last_keys[idx]:
+                picked.add(idx)
+        return [chunks[i] for i in sorted(picked)]
+
+    out: list[NetRouteChunkRef] = []
+    for ck in chunks:
+        f_b = ck.first_net.encode("utf-8")
+        l_b = ck.last_net.encode("utf-8")
+        n_bits: bytes | None = None
+        p_bits: bytes | None = None
+        matched = False
+        for _, nb, pfxs in targets:
+            if nb < f_b or nb > l_b:
+                continue
+            if ck.net_bloom_b64:
+                if n_bits is None:
+                    n_bits = base64.b64decode(ck.net_bloom_b64)
+                if not _bloom_may_contain_net(n_bits, nb):
+                    continue
+            if pfxs and ck.prefix_bloom_b64:
+                if p_bits is None:
+                    p_bits = base64.b64decode(ck.prefix_bloom_b64)
+                if not all(_bloom_may_contain_prefix(p_bits, pb) for pb in pfxs):
+                    continue
+            matched = True
+            break
+        if matched:
+            out.append(ck)
+    return out
 
 
 def select_chunks_for_prefix(index: NetRoutePackIndex, prefix: str) -> list[NetRouteChunkRef]:
-    """Return ONLY chunks whose `[first_net, last_net]` range overlaps `prefix`."""
+    """Return ONLY chunks that can contain nets starting with `prefix` (0% false negative)."""
     chunks = index.chunks
     if not chunks or not prefix:
         return list(chunks)
     p_b = prefix.encode("utf-8")
-    # Upper bound for UTF-8 prefix match: prefix bytes + 0xFF sentinel
     hi_b = p_b + b"\xff\xff\xff\xff"
-    last_keys = [c.last_net.encode("utf-8") for c in chunks]
-    first_keys = [c.first_net.encode("utf-8") for c in chunks]
-    lo_idx = bisect_left(last_keys, p_b)
-    hi_idx = bisect_right(first_keys, hi_b)
-    return chunks[lo_idx:hi_idx]
+    if index.chunk_order != "spatial":
+        last_keys = [c.last_net.encode("utf-8") for c in chunks]
+        first_keys = [c.first_net.encode("utf-8") for c in chunks]
+        lo_idx = bisect_left(last_keys, p_b)
+        hi_idx = bisect_right(first_keys, hi_b)
+        return chunks[lo_idx:hi_idx]
+
+    # Leading `/`-terminated prefixes inside `prefix` MUST appear in chunk's prefix_bloom (0% false negative)
+    req_pfxs = tuple(p.encode("utf-8") for p in _extract_hier_prefixes(prefix))
+    out: list[NetRouteChunkRef] = []
+    for ck in chunks:
+        if ck.last_net.encode("utf-8") < p_b or ck.first_net.encode("utf-8") > hi_b:
+            continue
+        if req_pfxs and ck.prefix_bloom_b64:
+            p_bits = base64.b64decode(ck.prefix_bloom_b64)
+            if not all(_bloom_may_contain_prefix(p_bits, pb) for pb in req_pfxs):
+                continue
+        out.append(ck)
+    return out
 
 
 def select_chunks_for_bbox(
@@ -3339,28 +3869,40 @@ def select_chunks_for_bbox(
     *,
     layer_indices: set[int] | None = None,
 ) -> list[NetRouteChunkRef]:
-    """Return ONLY chunks whose bounding box, 8x8 spatial tile mask, and layer mask overlap the requested viewport."""
+    """Return ONLY chunks whose bounding box, 16x16 (or 8x8) spatial tile mask, and layer mask overlap the viewport."""
     bx0, by0, bx1, by1 = bbox_um
     lmask = 0
     if layer_indices is not None:
         for li in layer_indices:
             lmask |= 1 << li
-    q_tile_mask = _bbox_tile_mask(index.die_bbox_um, bbox_um)
-    out: list[NetRouteChunkRef] = []
+    q_tile_mask_8 = _bbox_tile_mask(index.die_bbox_um, bbox_um)
+    q_tile_mask_16 = _bbox_tile_mask_16(index.die_bbox_um, bbox_um)
+    local_out: list[NetRouteChunkRef] = []
+    global_out: list[NetRouteChunkRef] = []
     for ck in index.chunks:
         if layer_indices is not None and (ck.layer_mask & lmask) == 0:
             continue
         cx0, cy0, cx1, cy1 = ck.bbox_um
         if cx1 < bx0 or cx0 > bx1 or cy1 < by0 or cy0 > by1:
             continue
-        if ck.tile_mask_hex:
+        if ck.tile_mask_16_hex:
             try:
-                if (int(ck.tile_mask_hex, 16) & q_tile_mask) == 0:
+                if (int(ck.tile_mask_16_hex, 16) & q_tile_mask_16) == 0:
                     continue
             except ValueError:
                 pass
-        out.append(ck)
-    return out
+        elif ck.tile_mask_hex:
+            try:
+                if (int(ck.tile_mask_hex, 16) & q_tile_mask_8) == 0:
+                    continue
+            except ValueError:
+                pass
+        if ck.spatial_bucket == _SPATIAL_GLOBAL_BUCKET:
+            global_out.append(ck)
+        else:
+            local_out.append(ck)
+    # Local spatial chunks first so dense zoomed regions prioritize local wiring over global buses
+    return local_out + global_out
 
 
 def diff_net_route_indices(
