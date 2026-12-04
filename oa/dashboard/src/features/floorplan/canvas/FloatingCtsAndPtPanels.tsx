@@ -16,9 +16,9 @@ import type { ColorBy, ModuleRegionSummary } from '../floorplanApi'
 import type { ModuleContour, ModuleLayer, PreparedModuleRegion } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
 import {
-  CTS_DEPTH_PALETTE,
   type CtsPackStore,
   type CtsViewState,
+  branchColorHex,
   clockColorHex,
   depthColorHex,
   metalColorHex,
@@ -187,16 +187,40 @@ export function FloatingCtsAndPtPanels({
 }: FloatingCtsAndPtPanelsProps) {
   return (
     <>
-        {hasCtsLegend && ctsPackStore && ctsView && (
+        {hasCtsLegend && ctsPackStore && ctsView && (() => {
+          const dScale = ctsPackStore.resolveDepthScale(ctsView)
+          const sinkDepthRange = { min: dScale.scaleMin, max: dScale.scaleMax }
+          const timing = ctsPackStore.resolveTimingScale(ctsView)
+          const groupColoring = ctsView.colorBy === 'subtree'
+            ? ctsPackStore.resolveSubtreeColoring(ctsView)
+            : ctsView.colorBy === 'icg'
+              ? ctsPackStore.resolveIcgColoring(ctsView)
+              : null
+          const fmtCompact = (n: number) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
+          const legendTitle = ctsView.colorBy === 'depth'
+            ? `Depth L${dScale.scaleMin}~L${dScale.scaleMax}`
+            : ctsView.colorBy === 'subtree'
+              ? `Branch · Subtree (${groupColoring?.groups.length ?? 0})`
+              : ctsView.colorBy === 'icg'
+                ? `ICG 도메인 (${groupColoring?.groups.length ?? 0})`
+                : ctsView.colorBy === 'latency'
+                  ? 'Latency (ps)'
+                  : ctsView.colorBy === 'skew'
+                    ? 'Skew (ps)'
+                    : ctsView.colorBy === 'slew'
+                      ? 'Slew (ps)'
+                      : ctsView.colorBy === 'bound'
+                        ? 'Bound 소속·이탈'
+                        : 'Clock 도메인'
+          const depthChips = ctsView.selectedDepth !== null && !dScale.chipDepths.includes(ctsView.selectedDepth)
+            ? [...dScale.chipDepths, ctsView.selectedDepth].sort((a, b) => a - b)
+            : dScale.chipDepths
+          return (
           <FloatingLegendPanel
             storageKey="design_atlas.fp.cts_legend.v1"
             className="fp-cts-hud"
             ariaLabel="CTS 컬러 범례"
-            title={
-              <strong>
-                CTS · {ctsView.colorBy === 'depth' ? 'Depth(Level)' : ctsView.colorBy === 'latency' ? 'Latency (ps)' : ctsView.colorBy === 'skew' ? 'Skew (ps)' : ctsView.colorBy === 'slew' ? 'Slew (ps)' : ctsView.colorBy === 'bound' ? 'Bound 소속·이탈' : 'Clock 도메인'}
-              </strong>
-            }
+            title={<strong>CTS · {legendTitle}</strong>}
             stageSize={stageSize}
             stageRef={stageRef}
             topInset={subbarHeight}
@@ -216,19 +240,62 @@ export function FloatingCtsAndPtPanels({
             expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
             onInteractingChange={handleLegendInteracting}
           >
-            <div className="fp-cts-hud-hint">□ Sink 셀 클릭 → 상세</div>
+            <div className="fp-cts-hud-hint">
+              {groupColoring ? '□ Branch 클릭 → 서브트리 강조' : '□ Sink 셀 클릭 → 상세'}
+            </div>
             {ctsView.colorBy === 'depth' ? (
+              <>
+                <div className="fp-cts-swatches">
+                  {depthChips.map(d => (
+                    <button
+                      key={d}
+                      type="button"
+                      className={`fp-cts-sw-btn${ctsView.selectedDepth === d ? ' is-active' : ''}`}
+                      title={`L${d}: ${dScale.depthCounts[d].toLocaleString()} sinks`}
+                      onClick={() => onCtsViewChange?.({ ...ctsView, selectedDepth: ctsView.selectedDepth === d ? null : d })}
+                    >
+                      <i style={{ background: depthColorHex(d, isDarkTheme, sinkDepthRange) }} aria-hidden="true" />L{d}
+                    </button>
+                  ))}
+                </div>
+                {(dScale.absMin < dScale.scaleMin || dScale.absMax > dScale.scaleMax) && (
+                  <div className="fp-cts-hud-hint">
+                    P2~P98 스케일 L{dScale.scaleMin}~L{dScale.scaleMax} (전체 L{dScale.absMin}~L{dScale.absMax})
+                  </div>
+                )}
+              </>
+            ) : groupColoring ? (
               <div className="fp-cts-swatches">
-                {Array.from({ length: Math.min(CTS_DEPTH_PALETTE.length, ctsPackStore.index.totals.max_depth + 1) }, (_, d) => (
+                {groupColoring.groups.slice(0, 12).map(g => (
                   <button
-                    key={d}
+                    key={g.nodeId}
                     type="button"
-                    className={`fp-cts-sw-btn${ctsView.selectedDepth === d ? ' is-active' : ''}`}
-                    onClick={() => onCtsViewChange?.({ ...ctsView, selectedDepth: ctsView.selectedDepth === d ? null : d })}
+                    className={`fp-cts-sw-btn${ctsView.selectedNodeId === g.nodeId ? ' is-active' : ''}`}
+                    title={`${g.label} · ${g.sinkCount.toLocaleString()} sinks (클릭하여 서브트리 강조)`}
+                    onClick={() => onCtsViewChange?.({
+                      ...ctsView,
+                      selectedNodeId: ctsView.selectedNodeId === g.nodeId ? null : g.nodeId,
+                      selectedSinkIdx: null,
+                    })}
                   >
-                    <i style={{ background: depthColorHex(d, isDarkTheme) }} aria-hidden="true" />L{d}
+                    <i style={{ background: branchColorHex(g.groupIdx, isDarkTheme) }} aria-hidden="true" />
+                    {g.label} ({fmtCompact(g.sinkCount)})
                   </button>
                 ))}
+                {groupColoring.groups.length > 12 && (
+                  <span className="fp-cts-hud-more">+ 외 {groupColoring.groups.length - 12}개</span>
+                )}
+                {ctsView.colorBy === 'icg' && groupColoring.ungroupedSinkCount > 0 && (
+                  <span title="상위 ICG가 없는 Ungated Sink">
+                    <i style={{ background: branchColorHex(-1, isDarkTheme) }} aria-hidden="true" />
+                    Ungated ({fmtCompact(groupColoring.ungroupedSinkCount)})
+                  </span>
+                )}
+                {groupColoring.groups.length === 0 && (
+                  <span className="fp-cts-hud-more">
+                    {ctsView.colorBy === 'icg' ? '감지된 ICG 셀 없음' : '분기 노드 없음'}
+                  </span>
+                )}
               </div>
             ) : ctsView.colorBy === 'bound' ? (
               <div className="fp-cts-swatches">
@@ -254,12 +321,37 @@ export function FloatingCtsAndPtPanels({
                 )
               })()
             ) : (
-              <div className="fp-cts-grad-wrap">
+              <div
+                className="fp-cts-grad-wrap"
+                title={
+                  ctsView.colorBy === 'skew'
+                    ? `P98 스케일 ±${Math.round(timing.maxAbsSkew)}ps (전체 최대 ±${Math.round(timing.absMaxSkew)}ps)`
+                    : ctsView.colorBy === 'latency'
+                      ? `P2~P98 스케일 ${Math.round(timing.minLat)}~${Math.round(timing.maxLat)}ps (전체 ${Math.round(timing.absMinLat)}~${Math.round(timing.absMaxLat)}ps)`
+                      : `P2~P98 스케일 ${Math.round(timing.minSlew)}~${Math.round(timing.maxSlew)}ps`
+                }
+              >
                 <div className={`fp-cts-grad-bar${ctsView.colorBy === 'skew' ? ' is-skew' : ''}`} />
                 <div className="fp-cts-grad-ticks">
-                  <span>{ctsView.colorBy === 'skew' ? 'Early (-)' : 'Min'}</span>
-                  <span>{ctsView.colorBy === 'skew' ? '0 ps' : 'Mid'}</span>
-                  <span>{ctsView.colorBy === 'skew' ? 'Late (+)' : 'Max'}</span>
+                  {ctsView.colorBy === 'skew' ? (
+                    <>
+                      <span>-{Math.round(timing.maxAbsSkew)}ps</span>
+                      <span>0 ps</span>
+                      <span>+{Math.round(timing.maxAbsSkew)}ps</span>
+                    </>
+                  ) : ctsView.colorBy === 'latency' ? (
+                    <>
+                      <span>{Math.round(timing.minLat)}ps</span>
+                      <span>{Math.round((timing.minLat + timing.maxLat) / 2)}ps</span>
+                      <span>{Math.round(timing.maxLat)}ps</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{Math.round(timing.minSlew)}ps</span>
+                      <span>{Math.round((timing.minSlew + timing.maxSlew) / 2)}ps</span>
+                      <span>{Math.round(timing.maxSlew)}ps</span>
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -271,7 +363,8 @@ export function FloatingCtsAndPtPanels({
               </div>
             )}
           </FloatingLegendPanel>
-        )}
+          )
+        })()}
 
         {resolvedPtPaths.length > 0 && (
           <FloatingLegendPanel

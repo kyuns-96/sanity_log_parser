@@ -6499,7 +6499,22 @@ export function FloorplanCanvas({
                     </>
                   ) : (
                     <>
-                      <rect x={-5} y={-4} width={10} height={8} rx={1.5} fill="var(--fp-cts-stage-fill)" stroke={depthColorHex(st.depth, isDarkTheme)} strokeWidth={2} />
+                      <rect
+                        x={-5}
+                        y={-4}
+                        width={10}
+                        height={8}
+                        rx={1.5}
+                        fill="var(--fp-cts-stage-fill)"
+                        stroke={depthColorHex(
+                          st.depth,
+                          isDarkTheme,
+                          ctsPackStore && ctsView
+                            ? { min: 0, max: Math.max(1, ctsPackStore.resolveDepthScale(ctsView).maxNodeDepth) }
+                            : null,
+                        )}
+                        strokeWidth={2}
+                      />
                       <text x={8} y={3.5} className="fp-cts-stage-lbl">
                         L{st.depth} {st.roleLabel}
                       </text>
@@ -7155,6 +7170,7 @@ export function FloorplanCanvas({
           isDarkTheme={isDarkTheme}
           ctsActive={ctsActive}
           ctsPackStore={ctsPackStore}
+          ctsView={ctsView}
           hoveredSinkRec={hoveredSinkRec}
           sinkTipPos={sinkTipPos}
           hovered={hovered}

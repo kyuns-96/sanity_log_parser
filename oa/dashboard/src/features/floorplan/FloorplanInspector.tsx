@@ -52,7 +52,6 @@ import {
   type DensityMapMode,
 } from './densityMap'
 import {
-  CTS_DEPTH_PALETTE,
   CTS_SINK_FLAG_OUT_OF_BOUND,
   type CtsColorMode,
   type CtsPackStore,
@@ -191,6 +190,8 @@ function summarizeViewConfig(v: ChecklistViewConfig): string {
   if (v.cts?.enabled) {
     const modeMap: Record<CtsColorMode, string> = {
       depth: 'Depth별',
+      subtree: 'Branch별',
+      icg: 'ICG별',
       latency: 'Latency',
       skew: 'Skew',
       slew: 'Slew',
@@ -1644,11 +1645,13 @@ export function FloorplanInspector({
               <section className="fp-card">
                 <h4>Sink 셀 윤곽선 · 표시 설정</h4>
                 <div className="fp-cts-ctrl-label">Sink 셀 컬러 기준</div>
-                <div className="fp-cts-mode-grid" role="group" aria-label="CTS 컬러링 기준">
+                <div className="fp-cts-mode-grid is-4" role="group" aria-label="CTS 컬러링 기준">
                   {([
-                    ['depth', 'Depth별'],
-                    ['latency', 'Latency(ps)'],
                     ['skew', 'Skew(ps)'],
+                    ['latency', 'Latency(ps)'],
+                    ['subtree', 'Branch별'],
+                    ['icg', 'ICG별'],
+                    ['depth', 'Depth별'],
                     ['slew', 'Slew(ps)'],
                     ['clock', 'Clock별'],
                     ['bound', 'Bound 이탈'],
@@ -1663,6 +1666,27 @@ export function FloorplanInspector({
                     </button>
                   ))}
                 </div>
+
+                {ctsView.colorBy === 'subtree' && (
+                  <>
+                    <div className="fp-cts-ctrl-label">Subtree 분기 수</div>
+                    <div className="fp-cts-depth-chips" role="group" aria-label="Subtree 분기 분할 수">
+                      {([8, 12, 20] as const).map(cnt => {
+                        const curBuckets = ctsView.subtreeBuckets ?? 12
+                        return (
+                          <button
+                            key={cnt}
+                            type="button"
+                            className={curBuckets === cnt ? 'is-active' : undefined}
+                            onClick={() => onCtsViewChange({ ...ctsView, enabled: true, colorBy: 'subtree', subtreeBuckets: cnt })}
+                          >
+                            {cnt}분기
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </>
+                )}
 
                 <div className="fp-cts-toggle-grid">
                   {([
@@ -1708,26 +1732,46 @@ export function FloorplanInspector({
                   </>
                 )}
 
-                <div className="fp-cts-ctrl-label">Depth (Level) 필터</div>
-                <div className="fp-cts-depth-chips">
-                  <button
-                    type="button"
-                    className={ctsView.selectedDepth === null ? 'is-active' : undefined}
-                    onClick={() => onCtsViewChange({ ...ctsView, enabled: true, selectedDepth: null })}
-                  >
-                    전체
-                  </button>
-                  {Array.from({ length: Math.min(CTS_DEPTH_PALETTE.length, ctsPackStore.index.totals.max_depth + 1) }, (_, d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      className={ctsView.selectedDepth === d ? 'is-active' : undefined}
-                      onClick={() => onCtsViewChange({ ...ctsView, enabled: true, selectedDepth: ctsView.selectedDepth === d ? null : d })}
-                    >
-                      <i style={{ background: depthColorHex(d, isDarkTheme) }} aria-hidden="true" />L{d}
-                    </button>
-                  ))}
-                </div>
+                {(() => {
+                  const dScale = ctsPackStore.resolveDepthScale(ctsView)
+                  const sinkDepthRange = { min: dScale.scaleMin, max: dScale.scaleMax }
+                  const chips = ctsView.selectedDepth !== null && !dScale.chipDepths.includes(ctsView.selectedDepth)
+                    ? [...dScale.chipDepths, ctsView.selectedDepth].sort((a, b) => a - b)
+                    : dScale.chipDepths
+                  const rangeNote = dScale.scaleMin !== dScale.scaleMax
+                    ? `L${dScale.scaleMin}~L${dScale.scaleMax}`
+                    : `L${dScale.scaleMin}`
+                  const outlierNote = (dScale.absMin < dScale.scaleMin || dScale.absMax > dScale.scaleMax)
+                    ? ` (전체 L${dScale.absMin}~L${dScale.absMax})`
+                    : ''
+                  return (
+                    <>
+                      <div className="fp-cts-ctrl-label" title={`실제 Sink 분포 기준 자동 스케일: ${rangeNote}${outlierNote}`}>
+                        Depth (Level) 필터 · {rangeNote}
+                      </div>
+                      <div className="fp-cts-depth-chips">
+                        <button
+                          type="button"
+                          className={ctsView.selectedDepth === null ? 'is-active' : undefined}
+                          onClick={() => onCtsViewChange({ ...ctsView, enabled: true, selectedDepth: null })}
+                        >
+                          전체
+                        </button>
+                        {chips.map(d => (
+                          <button
+                            key={d}
+                            type="button"
+                            className={ctsView.selectedDepth === d ? 'is-active' : undefined}
+                            title={`L${d}: ${dScale.depthCounts[d].toLocaleString()} sinks`}
+                            onClick={() => onCtsViewChange({ ...ctsView, enabled: true, selectedDepth: ctsView.selectedDepth === d ? null : d })}
+                          >
+                            <i style={{ background: depthColorHex(d, isDarkTheme, sinkDepthRange) }} aria-hidden="true" />L{d}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )
+                })()}
               </section>
 
               {topCriticalSinks.length > 0 && (

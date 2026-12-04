@@ -4948,10 +4948,12 @@ function extractSharedCompareOverlay(t: string): Partial<ComparePaneSpec> {
     if (pct !== undefined) out.vtMinLvtPct = pct
   } else if (/(cell\s*밀도|셀\s*밀도|cell\s*density|밀도|density|cell_fc|히트맵|heatmap)/i.test(t)) {
     out.densityMap = 'cell_fc'
-  } else if (/(cts\s*(?:오버레이|뷰|스큐|레이턴시|컬러|비교)|스큐|skew|레이턴시|latency|클럭\s*트리)/i.test(t)) {
+  } else if (/(cts\s*(?:오버레이|뷰|스큐|레이턴시|컬러|비교|서브트리|분기)|스큐|skew|레이턴시|latency|클럭\s*트리|서브트리|subtree)/i.test(t)) {
     out.ctsEnabled = true
     if (/(skew|스큐)/i.test(t)) out.ctsColorBy = 'skew'
     else if (/(latency|레이턴시)/i.test(t)) out.ctsColorBy = 'latency'
+    else if (/(subtree|서브트리|branch|분기)/i.test(t)) out.ctsColorBy = 'subtree'
+    else if (/(icg|게이팅)/i.test(t)) out.ctsColorBy = 'icg'
     else if (/(depth|레벨|깊이)/i.test(t)) out.ctsColorBy = 'depth'
   }
 

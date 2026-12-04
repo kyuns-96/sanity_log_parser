@@ -1300,7 +1300,12 @@ export default function FloorplanReviewPage() {
     }
     if (atlas.demo) {
       setCtsPackLoading(false)
-      setCtsPackStore(ctsSummary ? buildDemoCtsPackStore(sc) : null)
+      const demoStore = ctsSummary ? buildDemoCtsPackStore(sc) : null
+      setCtsPackStore(demoStore)
+      if (demoStore) {
+        const rec = demoStore.getRecommendedColorMode()
+        setCtsView(prev => (!prev.enabled && prev.colorBy === 'depth' ? { ...prev, colorBy: rec } : prev))
+      }
       return
     }
     if (!ctsSummary) {
@@ -1322,7 +1327,11 @@ export default function FloorplanReviewPage() {
     }
     void loadCtsPackStore(ctsSummary, fetchArtifactBytes, ctrl.signal)
       .then(store => {
-        if (!ctrl.signal.aborted) setCtsPackStore(store)
+        if (!ctrl.signal.aborted) {
+          setCtsPackStore(store)
+          const rec = store.getRecommendedColorMode()
+          setCtsView(prev => (!prev.enabled && prev.colorBy === 'depth' ? { ...prev, colorBy: rec } : prev))
+        }
       })
       .catch(() => {
         if (!ctrl.signal.aborted) setCtsPackStore(null)
@@ -1771,10 +1780,19 @@ export default function FloorplanReviewPage() {
     setInspectorTab(nextInspTab)
     setInspectorWidthOverride('auto')
     const baseCfg = targetWin.viewState ?? buildDefaultHardMacroView()
+    const baseCts = baseCfg.cts || DEFAULT_CTS_VIEW_STATE
+    const smartColorBy = (
+      opts?.overrideCtsEnabled === true
+      && !baseCts.enabled
+      && baseCts.colorBy === 'depth'
+      && ctsPackStore
+    )
+      ? ctsPackStore.getRecommendedColorMode()
+      : baseCts.colorBy
     const effectiveCfg = opts?.overrideCtsEnabled !== undefined
       ? {
           ...baseCfg,
-          cts: { ...(baseCfg.cts || DEFAULT_CTS_VIEW_STATE), enabled: opts.overrideCtsEnabled },
+          cts: { ...baseCts, enabled: opts.overrideCtsEnabled, colorBy: smartColorBy },
         }
       : baseCfg
     applyViewConfigToViewer(effectiveCfg)
@@ -2087,7 +2105,10 @@ export default function FloorplanReviewPage() {
       const nextTabs = curTabs.map(t => (t.id === curTab.id ? { ...t, inspectorTab: 'cts' as InspectorTab } : t))
       commitViewerTabs(nextTabs, curTab.id)
       setInspectorTab('cts')
-      if (ctsPackStore && !ctsView.enabled) handleCtsViewChange({ ...ctsView, enabled: true })
+      if (ctsPackStore && !ctsView.enabled) {
+        const nextColorBy = ctsView.colorBy === 'depth' ? ctsPackStore.getRecommendedColorMode() : ctsView.colorBy
+        handleCtsViewChange({ ...ctsView, enabled: true, colorBy: nextColorBy })
+      }
       return
     }
 
@@ -2165,6 +2186,8 @@ export default function FloorplanReviewPage() {
     if (ctsView.enabled) {
       const modeLabel: Record<typeof ctsView.colorBy, string> = {
         depth: 'CTS Clock Depth 분포',
+        subtree: 'CTS Subtree (Branch) 분포',
+        icg: 'CTS ICG 도메인 분포',
         bound: 'CTS Bound 이탈 확인',
         latency: 'CTS Sink Latency 분포',
         skew: 'CTS Sink Skew 분포',

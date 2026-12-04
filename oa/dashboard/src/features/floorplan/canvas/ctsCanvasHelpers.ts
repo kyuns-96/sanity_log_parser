@@ -232,6 +232,7 @@ export function computeCtsMacroOutlineMap(params: {
       const color = resolveCtsSinkColorHex(ctsPackStore, ctsView, {
         clockId: ms.clock_id,
         depth: ms.depth,
+        parentNodeId: ms.parent_node_id,
         arrivalPs: ms.arrival_ps,
         skewPs: ms.skew_ps,
         slewPs: ms.slew_ps,
@@ -260,6 +261,7 @@ export function computeCtsMacroOutlineMap(params: {
       const color = resolveCtsSinkColorHex(ctsPackStore, ctsView, {
         clockId: cid,
         depth: dep,
+        parentNodeId: pNid,
         arrivalPs: arr,
         skewPs: skw,
         slewPs: slw,

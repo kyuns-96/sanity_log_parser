@@ -1013,7 +1013,10 @@ export function SecondarySplitPane({
     }
     if (demo) {
       setCtsPackLoading(false)
-      setCtsPackStore(buildDemoCtsPackStore(sc))
+      const demoStore = buildDemoCtsPackStore(sc)
+      setCtsPackStore(demoStore)
+      const rec = demoStore.getRecommendedColorMode()
+      setCtsView(prev => (!prev.enabled && prev.colorBy === 'depth' ? { ...prev, colorBy: rec } : prev))
       return
     }
     const ctrl = new AbortController()
@@ -1030,7 +1033,11 @@ export function SecondarySplitPane({
     }
     void loadCtsPackStore(ctsSummary, fetchArtifactBytes, ctrl.signal)
       .then(store => {
-        if (!ctrl.signal.aborted) setCtsPackStore(store)
+        if (!ctrl.signal.aborted) {
+          setCtsPackStore(store)
+          const rec = store.getRecommendedColorMode()
+          setCtsView(prev => (!prev.enabled && prev.colorBy === 'depth' ? { ...prev, colorBy: rec } : prev))
+        }
       })
       .catch(() => {
         if (!ctrl.signal.aborted) setCtsPackStore(null)
@@ -1179,7 +1186,11 @@ export function SecondarySplitPane({
   const handleEnterCtsTab = useCallback(() => {
     setInspectorTab('cts')
     if (ctsPackStore) {
-      setCtsView(prev => (prev.enabled ? prev : { ...prev, enabled: true }))
+      setCtsView(prev => {
+        if (prev.enabled) return prev
+        const nextColorBy = prev.colorBy === 'depth' ? ctsPackStore.getRecommendedColorMode() : prev.colorBy
+        return { ...prev, enabled: true, colorBy: nextColorBy }
+      })
     }
   }, [ctsPackStore])
 
