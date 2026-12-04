@@ -77,12 +77,17 @@
   cursor: progress !important;
 }
 
-.fp-topbar { display: flex; flex-direction: column; gap: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
-.fp-topbar-main { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
-.fp-topbar-selectors { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+.fp-topbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+.fp-topbar-selectors { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 2px; min-width: 0; }
+.fp-crumb-sep { flex: none; color: var(--muted-foreground); opacity: .55; }
 .fp-select-field { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--muted-foreground); }
 .fp-select-field select { height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: var(--foreground); font-size: var(--text-data); font-weight: 600; }
-.fp-topbar-actions { display: flex; align-items: center; gap: 8px; }
+/* 상단 검토 대상 경로(프로젝트 › 블록 › 버전)는 평소 테두리 없이 텍스트처럼, hover 시에만 컨트롤로 보인다. */
+:root .fp-topbar .fp-select-field select:not([multiple]):not([size]) { min-height: 0; height: 28px; max-width: 380px; padding: 0 22px 0 6px; border-color: transparent; background-color: transparent; background-position: right 4px center; background-size: 14px; box-shadow: none; font-size: var(--text-data); font-weight: 650; }
+:root .fp-topbar .fp-select-field select:not([multiple]):not([size]):hover:not(:disabled) { border-color: var(--border); background-color: var(--background); }
+.fp-compare-field { margin-left: 10px; padding-left: 12px; border-left: 1px solid var(--border); }
+.fp-compare-field select { font-weight: 550; }
+.fp-topbar-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 
 .fp-loading-pill {
   display: inline-flex;
@@ -99,12 +104,11 @@
   white-space: nowrap;
 }
 
-.fp-step-bar { display: flex; align-items: center; gap: 10px; padding-top: 8px; border-top: 1px solid var(--border); flex-wrap: wrap; }
-.fp-step-bar-label { font-size: var(--text-caption); font-weight: 650; color: var(--muted-foreground); letter-spacing: 0.02em; text-transform: uppercase; white-space: nowrap; }
-.fp-step-list { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; list-style: none; margin: 0; padding: 0; }
-.fp-step-item { display: inline-flex; align-items: center; gap: 4px; }
+.fp-step-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fp-step-list { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; list-style: none; margin: 0; padding: 0; }
+.fp-step-item { display: inline-flex; align-items: center; gap: 2px; }
 .fp-step-arrow { color: var(--muted-foreground); opacity: 0.45; font-size: var(--text-caption); user-select: none; }
-.fp-step-pill { display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--background); color: var(--foreground); font-family: var(--font-mono); font-size: var(--text-caption); font-weight: 600; cursor: pointer; transition: background 0.12s, border-color 0.12s, color 0.12s; }
+.fp-step-pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--background); color: var(--foreground); font-family: var(--font-mono); font-size: var(--text-caption); font-weight: 600; cursor: pointer; transition: background 0.12s, border-color 0.12s, color 0.12s; }
 .fp-step-pill.is-ready:not(.is-active):hover { border-color: var(--primary); background: var(--surface-soft); }
 .fp-step-pill.is-eco.is-ready:not(.is-active) { border-color: color-mix(in srgb, #7c3aed 42%, var(--border)); background: color-mix(in srgb, #7c3aed 6%, var(--background)); }
 .fp-step-pill.is-eco.is-ready:not(.is-active):hover { border-color: #7c3aed; background: color-mix(in srgb, #7c3aed 12%, var(--background)); }

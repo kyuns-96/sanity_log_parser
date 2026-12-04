@@ -1,6 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
 import { DropdownMenu } from 'radix-ui'
-import { Ellipsis, FolderInput, LayoutDashboard, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
+import { ChevronRight, Ellipsis, FolderInput, LayoutDashboard, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
@@ -151,11 +151,11 @@ export function FloorplanTopbar({
   }
   return (
       <header className="fp-topbar">
-        <div className="fp-topbar-main">
-          <div className="fp-topbar-selectors">
-            <label className="fp-select-field">
-              <span>프로젝트</span>
+          <div className="fp-topbar-selectors" role="group" aria-label="검토 대상 선택">
+            <label className="fp-select-field" title="프로젝트">
+              <span className="sr-only">프로젝트</span>
               <select
+                aria-label="프로젝트"
                 value={projectId}
                 onChange={e => {
                   const nextPid = e.target.value
@@ -174,9 +174,11 @@ export function FloorplanTopbar({
               </select>
             </label>
 
-            <label className="fp-select-field">
-              <span>대상 (TOP / Sub-block)</span>
+            <ChevronRight className="fp-crumb-sep" size={14} aria-hidden="true" />
+            <label className="fp-select-field" title="대상 (TOP / Sub-block)">
+              <span className="sr-only">대상 (TOP / Sub-block)</span>
               <select
+                aria-label="대상 (TOP / Sub-block)"
                 value={selectedBlockId}
                 onChange={e => {
                   const nextBid = e.target.value
@@ -199,9 +201,11 @@ export function FloorplanTopbar({
               </select>
             </label>
 
-            <label className="fp-select-field">
-              <span>버전 (NET_VER · REV · LAYOUT)</span>
+            <ChevronRight className="fp-crumb-sep" size={14} aria-hidden="true" />
+            <label className="fp-select-field" title="버전 (NET_VER · REV · LAYOUT)">
+              <span className="sr-only">버전 (NET_VER · REV · LAYOUT)</span>
               <select
+                aria-label="버전 (NET_VER · REV · LAYOUT)"
                 value={activeVersionGroup?.key || ''}
                 onChange={e => {
                   const grp = versionGroups.find(g => g.key === e.target.value)
@@ -232,8 +236,8 @@ export function FloorplanTopbar({
                       ? (pnrCount > 0 ? ` (${pnrCount}/7 PnR · +${ecoCount} ECO)` : ` (${ecoCount} ECO)`)
                       : ` (${pnrCount}/7)`
                   return (
-                    <option key={g.key} value={g.key}>
-                      {g.label}{countText}
+                    <option key={g.key} value={g.key} title={countText ? `${g.label}${countText}` : undefined}>
+                      {g.label}
                     </option>
                   )
                 })}
@@ -241,9 +245,9 @@ export function FloorplanTopbar({
             </label>
 
             {(workspace?.versions.length || 0) > 1 && (
-              <label className="fp-select-field">
-                <span>비교 대상</span>
-                <select value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
+              <label className="fp-select-field fp-compare-field" title="비교 대상">
+                <span>비교</span>
+                <select aria-label="비교 대상" value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
                   <option value="">비교 안 함</option>
                   {compareOptions.sameVersion.length > 0 && (
                     <optgroup label="같은 버전 · 다른 ECO / 단계">
@@ -272,6 +276,67 @@ export function FloorplanTopbar({
             )}
           </div>
 
+        {activeVersionGroup && !activeVersionGroup.isLegacy && (
+          <nav className="fp-step-bar" aria-label="ECO 및 PnR 단계 선택">
+            <ol className="fp-step-list">
+              {activeVersionGroup.barStages.map((spec, idx) => {
+                const row = activeVersionGroup.stepsByKey[spec.key]
+                const isActive = Boolean(row && row.id === selectedFpId)
+                const verdict = row?.overall_verdict || 'PENDING'
+                const verdictClass = verdict === 'PASS'
+                  ? 'is-pass'
+                  : verdict === 'WARN'
+                    ? 'is-warn'
+                    : verdict === 'ACTION'
+                      ? 'is-action'
+                      : 'is-pending'
+                const tip = row
+                  ? `${spec.label} (${spec.titleKo}) · 판정 ${verdict}${row.has_cts_pack ? ' · CTS 포함' : ''}${row.tool_name ? ` · ${row.tool_name.toUpperCase()}` : ''}`
+                  : `${spec.label} (${spec.titleKo}) · 미수집`
+                return (
+                  <li key={spec.key} className="fp-step-item">
+                    {idx > 0 && <span className="fp-step-arrow" aria-hidden="true">›</span>}
+                    <button
+                      type="button"
+                      className={`fp-step-pill ${spec.isEco ? 'is-eco ' : ''}${row ? 'is-ready' : 'is-missing'} ${isActive ? 'is-active' : ''}`}
+                      disabled={!row}
+                      aria-current={isActive ? 'step' : undefined}
+                      title={tip}
+                      onClick={() => {
+                        if (row) selectSnapshot(row.id, spec.key, row.native_version_id || activeVersionGroup.nativeVersionId)
+                      }}
+                    >
+                      {row && <span className={`fp-step-dot ${verdictClass}`} aria-hidden="true" />}
+                      <span className="fp-step-name">{spec.label}</span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ol>
+
+            {compareKpiDelta && (
+              <div className="fp-cmp-delta-strip" aria-label="비교 대상 대비 KPI 변화">
+                <span className="fp-cmp-delta-ref">vs {compareKpiDelta.cmpLabel}</span>
+                {compareKpiDelta.cellDiff !== null && (
+                  <span className={`fp-cmp-delta-chip ${compareKpiDelta.cellDiff > 0 ? 'is-up' : compareKpiDelta.cellDiff < 0 ? 'is-down' : ''}`}>
+                    Cell {compareKpiDelta.cellDiff >= 0 ? '+' : ''}{compareKpiDelta.cellDiff.toLocaleString()}
+                    {compareKpiDelta.cellPct !== null ? ` (${compareKpiDelta.cellPct >= 0 ? '+' : ''}${compareKpiDelta.cellPct}%)` : ''}
+                  </span>
+                )}
+                {compareKpiDelta.peakDiff !== null && (
+                  <span className={`fp-cmp-delta-chip ${compareKpiDelta.peakDiff > 0 ? 'is-up' : compareKpiDelta.peakDiff < 0 ? 'is-down' : ''}`}>
+                    Peak {compareKpiDelta.peakDiff >= 0 ? '+' : ''}{compareKpiDelta.peakDiff}%p
+                  </span>
+                )}
+                {compareKpiDelta.skewDiff !== null && (
+                  <span className={`fp-cmp-delta-chip ${compareKpiDelta.skewDiff > 0 ? 'is-up' : compareKpiDelta.skewDiff < 0 ? 'is-down' : ''}`}>
+                    Skew {compareKpiDelta.skewDiff >= 0 ? '+' : ''}{compareKpiDelta.skewDiff}ps
+                  </span>
+                )}
+              </div>
+            )}
+          </nav>
+        )}
           <div className="fp-topbar-actions">
             {isDbLoading && (
               <span className="fp-loading-pill" role="status" aria-live="polite">
@@ -305,6 +370,17 @@ export function FloorplanTopbar({
                   도면 · CTS · 체크리스트
                 </button>
               </div>
+            )}
+            {(detail?.sibling_steps?.length || 0) > 1 && (
+              <button
+                type="button"
+                className={`fp-step-prog-btn${showStepProgression ? ' is-active' : ''}`}
+                aria-expanded={showStepProgression}
+                onClick={() => setShowStepProgression(v => !v)}
+              >
+                <TrendingUp size={13} aria-hidden="true" />
+                <span>단계 추이 ({detail?.sibling_steps?.length})</span>
+              </button>
             )}
             {(showReuseItem || showTopReviewItem) && (
               <DropdownMenu.Root modal={false}>
@@ -345,84 +421,6 @@ export function FloorplanTopbar({
               </Button>
             )}
           </div>
-        </div>
-
-        {activeVersionGroup && !activeVersionGroup.isLegacy && (
-          <nav className="fp-step-bar" aria-label="ECO 및 PnR 단계 선택">
-            <span className="fp-step-bar-label">ECO / PnR</span>
-            <ol className="fp-step-list">
-              {activeVersionGroup.barStages.map((spec, idx) => {
-                const row = activeVersionGroup.stepsByKey[spec.key]
-                const isActive = Boolean(row && row.id === selectedFpId)
-                const verdict = row?.overall_verdict || 'PENDING'
-                const verdictClass = verdict === 'PASS'
-                  ? 'is-pass'
-                  : verdict === 'WARN'
-                    ? 'is-warn'
-                    : verdict === 'ACTION'
-                      ? 'is-action'
-                      : 'is-pending'
-                const tip = row
-                  ? `${spec.label} (${spec.titleKo}) · 판정 ${verdict}${row.has_cts_pack ? ' · CTS 포함' : ''}${row.tool_name ? ` · ${row.tool_name.toUpperCase()}` : ''}`
-                  : `${spec.label} (${spec.titleKo}) · 미수집`
-                return (
-                  <li key={spec.key} className="fp-step-item">
-                    {idx > 0 && <span className="fp-step-arrow" aria-hidden="true">›</span>}
-                    <button
-                      type="button"
-                      className={`fp-step-pill ${spec.isEco ? 'is-eco ' : ''}${row ? 'is-ready' : 'is-missing'} ${isActive ? 'is-active' : ''}`}
-                      disabled={!row}
-                      aria-current={isActive ? 'step' : undefined}
-                      title={tip}
-                      onClick={() => {
-                        if (row) selectSnapshot(row.id, spec.key, row.native_version_id || activeVersionGroup.nativeVersionId)
-                      }}
-                    >
-                      {row && <span className={`fp-step-dot ${verdictClass}`} aria-hidden="true" />}
-                      <span className="fp-step-name">{spec.label}</span>
-                      {row?.has_cts_pack && spec.key !== 'cts' && <span className="fp-step-tag">CTS</span>}
-                    </button>
-                  </li>
-                )
-              })}
-            </ol>
-
-            <div className="fp-step-bar-tools">
-              {compareKpiDelta && (
-                <div className="fp-cmp-delta-strip" aria-label="비교 대상 대비 KPI 변화">
-                  <span className="fp-cmp-delta-ref">vs {compareKpiDelta.cmpLabel}</span>
-                  {compareKpiDelta.cellDiff !== null && (
-                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.cellDiff > 0 ? 'is-up' : compareKpiDelta.cellDiff < 0 ? 'is-down' : ''}`}>
-                      Cell {compareKpiDelta.cellDiff >= 0 ? '+' : ''}{compareKpiDelta.cellDiff.toLocaleString()}
-                      {compareKpiDelta.cellPct !== null ? ` (${compareKpiDelta.cellPct >= 0 ? '+' : ''}${compareKpiDelta.cellPct}%)` : ''}
-                    </span>
-                  )}
-                  {compareKpiDelta.peakDiff !== null && (
-                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.peakDiff > 0 ? 'is-up' : compareKpiDelta.peakDiff < 0 ? 'is-down' : ''}`}>
-                      Peak {compareKpiDelta.peakDiff >= 0 ? '+' : ''}{compareKpiDelta.peakDiff}%p
-                    </span>
-                  )}
-                  {compareKpiDelta.skewDiff !== null && (
-                    <span className={`fp-cmp-delta-chip ${compareKpiDelta.skewDiff > 0 ? 'is-up' : compareKpiDelta.skewDiff < 0 ? 'is-down' : ''}`}>
-                      Skew {compareKpiDelta.skewDiff >= 0 ? '+' : ''}{compareKpiDelta.skewDiff}ps
-                    </span>
-                  )}
-                </div>
-              )}
-              {(detail?.sibling_steps?.length || 0) > 1 && (
-                <button
-                  type="button"
-                  className={`fp-step-prog-btn${showStepProgression ? ' is-active' : ''}`}
-                  aria-expanded={showStepProgression}
-                  onClick={() => setShowStepProgression(v => !v)}
-                >
-                  <TrendingUp size={13} aria-hidden="true" />
-                  <span>단계 추이 ({detail?.sibling_steps?.length})</span>
-                </button>
-              )}
-            </div>
-          </nav>
-        )}
       </header>
   )
 }
