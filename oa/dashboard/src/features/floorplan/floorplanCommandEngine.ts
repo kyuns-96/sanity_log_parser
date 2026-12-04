@@ -13,6 +13,14 @@ import type { InspectorTab } from './FloorplanInspector'
 import type { CtsPanelTab } from './CtsAnalyzerDock'
 import type { CellPackStore } from './cellPack'
 import {
+  splitCellInstancePath,
+  type CellKindFilter,
+  type CellNamePackStore,
+  type ResolvedCellNameEntry,
+} from './cellNamePack'
+import type { PinPackStore } from './pinPack'
+import { buildDemoNetRouteRenderBuffer } from './netRoutePack'
+import {
   CTS_SINK_FLAG_LATCH,
   CTS_SINK_FLAG_MACRO_CLK,
   CTS_SINK_FLAG_OUT_OF_BOUND,
@@ -79,8 +87,11 @@ import {
   type ComparePaneSpec,
   type FloorplanAction,
   type FloorplanAiPlanEnvelope,
+  type FloorplanCellQueryType,
   type FloorplanClarification,
   type FloorplanClarificationOption,
+  type FloorplanNetQueryType,
+  type FloorplanPinQueryScope,
   type FloorplanQuery,
   type PaneTarget,
   type RulerEndpointSpec,
@@ -96,10 +107,14 @@ export interface PaneCommandAccessor {
   paneId: string
   paneNumber: number
   isPrimary: boolean
+  fpId?: string
   contextText: string
   scene: FloorplanScene | null
   metrics: FloorplanMetricsData | null
   cellPackStore: CellPackStore | null
+  cellNamePackStore?: CellNamePackStore | null
+  pinPackStore?: PinPackStore | null
+  hasNetRoutePack?: boolean
   ctsPackStore: CtsPackStore | null
   routingPackStore: RoutingPackStore | null
   canvasHandle: CanvasHandle | null
@@ -116,6 +131,7 @@ export interface PaneCommandAccessor {
   setModuleLayers: (next: ModuleLayer[]) => void
   setSelectedInst: (inst: string) => void
   setSelectedModule: (path: string) => void
+  setHighlightedCell?: (cell: ResolvedCellNameEntry | null) => void
   setCtsView: (next: CtsViewState) => void
   setInspectorTab: (tab: InspectorTab) => void
   setCtsPanelTab: (tab: CtsPanelTab) => void
@@ -165,6 +181,8 @@ export interface FloorplanCommandHost {
   blockName: string
   isTop: boolean
   canWrite: boolean
+  demo?: boolean
+  authRequest?: <T>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<T>
   detail: FloorplanVersionDetail | null
   versions: FloorplanVersionSummary[]
   selectedFpId: string
@@ -267,7 +285,13 @@ export interface QueryResultEntry {
   title: string
   summary: string
   rows: Record<string, unknown>[]
-  focusTargets?: { label: string; bbox?: [number, number, number, number]; point?: [number, number]; paneId?: string }[]
+  focusTargets?: {
+    label: string
+    bbox?: [number, number, number, number]
+    point?: [number, number]
+    paneId?: string
+    cell?: ResolvedCellNameEntry
+  }[]
   rawData?: unknown
 }
 
@@ -1508,12 +1532,25 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
     },
     available_data: {
       has_cell_pack: Boolean(focusedPane?.cellPackStore),
+      has_cell_name_pack: Boolean(focusedPane?.cellNamePackStore),
+      has_pin_pack: Boolean(focusedPane?.pinPackStore),
+      has_net_route_pack: Boolean(focusedPane?.hasNetRoutePack),
       has_cts_pack: Boolean(focusedPane?.ctsPackStore),
       has_routing_pack: Boolean(focusedPane?.routingPackStore),
       has_metrics: Boolean(focusedPane?.metrics),
       has_compare_scene: Boolean(host.detail?.compare_scene),
       macro_count: sc?.macros.length || 0,
       macro_kinds: macroKindCounts,
+      cell_counts: (() => {
+        const macroCnt = sc?.macros.length || 0
+        const nameTotals = focusedPane?.cellNamePackStore?.index.totals
+        const packTotals = focusedPane?.cellPackStore?.index.totals
+        const ffCnt = nameTotals?.ff_count ?? packTotals?.ff_count ?? 0
+        const latCnt = nameTotals?.lat_count ?? packTotals?.lat_count ?? 0
+        const stdTotal = nameTotals?.cell_count ?? packTotals?.cell_count ?? 0
+        const normalCnt = nameTotals?.std_count ?? Math.max(0, stdTotal - ffCnt - latCnt)
+        return { macro: macroCnt, ff: ffCnt, lat: latCnt, normal: normalCnt, total: macroCnt + stdTotal }
+      })(),
       pin_count: sc?.pins.length || 0,
       bist_groups: (sc?.bist_summary || []).slice(0, 20).map(b => ({ group: b.bist_group, count: b.member_count })),
       pt_path_count: auxState?.ptPathCount ?? 0,
@@ -1650,6 +1687,15 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
 
 export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQuery): QueryResultEntry {
   switch (query.type) {
+    case 'get_cells':
+      return runGetCellsSyncFallback(host, query)
+
+    case 'get_nets':
+      return runGetNetsSyncFallback(host, query)
+
+    case 'get_pins':
+      return runGetPinsSyncFallback(host, query)
+
     case 'query.context': {
       const digest = buildFloorplanContextDigest(host)
       const bytes = new TextEncoder().encode(JSON.stringify(digest)).length
@@ -2208,6 +2254,665 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
 }
 
 /* -------------------------------------------------------------------------- */
+/* Unified EDA Queries: get_cells / get_nets / get_pins (Sync + Async)        */
+/* -------------------------------------------------------------------------- */
+
+function bboxIntersects(a: [number, number, number, number], b: [number, number, number, number]): boolean {
+  return !(a[2] < b[0] || a[0] > b[2] || a[3] < b[1] || a[1] > b[3])
+}
+
+function pointInBbox(x: number, y: number, b: [number, number, number, number]): boolean {
+  return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]
+}
+
+function collectMatchingMacrosForGetCells(
+  host: FloorplanCommandHost,
+  pane: PaneCommandAccessor,
+  query: Extract<FloorplanQuery, { type: 'get_cells' }>,
+): { row: Record<string, unknown>; bbox: [number, number, number, number]; dist: number }[] {
+  const cellType = query.cellType ?? 'all'
+  if (cellType !== 'all' && cellType !== 'macro' && cellType !== 'sram' && cellType !== 'ip') {
+    return []
+  }
+  let macros = getEffectiveMacrosForPane(host, pane)
+  if (cellType === 'sram') macros = macros.filter(m => m.kind === 'sram')
+  else if (cellType === 'ip') macros = macros.filter(m => m.kind === 'ip')
+  if (query.pattern && query.pattern !== '*') {
+    const matcher = compileWildcardMatcher(query.pattern)
+    macros = macros.filter(m => matcher(m.inst_name) || matcher(m.master))
+  }
+  if (query.module) {
+    const modNorm = query.module.replace(/^\/+|\/+$/g, '').toLowerCase()
+    macros = macros.filter(m => {
+      const instL = m.inst_name.toLowerCase()
+      const prefL = (m.hier_prefix || '').toLowerCase()
+      return instL === modNorm || instL.startsWith(`${modNorm}/`) || prefL === modNorm || prefL.startsWith(`${modNorm}/`)
+    })
+  }
+  if (query.master) {
+    const mm = compileWildcardMatcher(query.master)
+    macros = macros.filter(m => mm(m.master))
+  }
+  if (query.bistGroup) {
+    const bm = compileWildcardMatcher(query.bistGroup)
+    macros = macros.filter(m => Boolean(m.bist_group) && bm(m.bist_group!))
+  }
+  const near = query.near
+  const radius = query.radiusUm ?? 80
+  const results: { row: Record<string, unknown>; bbox: [number, number, number, number]; dist: number }[] = []
+  for (const m of macros) {
+    const bbox = macroBoundsOf(m)
+    const cx = (bbox[0] + bbox[2]) * 0.5
+    const cy = (bbox[1] + bbox[3]) * 0.5
+    if (query.bbox && !bboxIntersects(bbox, query.bbox)) continue
+    let dist = 0
+    if (near) {
+      dist = Math.hypot(cx - near[0], cy - near[1])
+      if (dist > radius) continue
+    }
+    const slashIdx = m.inst_name.lastIndexOf('/')
+    const modPath = m.hier_prefix || (slashIdx > 0 ? m.inst_name.slice(0, slashIdx) : '-')
+    results.push({
+      bbox,
+      dist,
+      row: {
+        name: m.inst_name,
+        cell_type: 'macro',
+        x: Number(cx.toFixed(2)),
+        y: Number(cy.toFixed(2)),
+        sub_kind: m.kind,
+        module: modPath,
+        master: m.master,
+        orient: m.orient,
+        bbox: bbox.map(v => Number(v.toFixed(1))),
+        ...(m.bist_group ? { bist_group: m.bist_group } : {}),
+        ...(near ? { dist_um: Number(dist.toFixed(1)) } : {}),
+      },
+    })
+  }
+  if (near) {
+    results.sort((a, b) => a.dist - b.dist)
+  } else {
+    results.sort((a, b) => String(a.row.name).localeCompare(String(b.row.name)))
+  }
+  return results
+}
+
+function runGetCellsSyncFallback(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'get_cells' }>,
+): QueryResultEntry {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  if (!pane?.scene) {
+    return { queryType: 'get_cells', title: 'get_cells 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+  }
+  const limit = query.limit ?? 20
+  const macroMatches = collectMatchingMacrosForGetCells(host, pane, query)
+  const sliced = macroMatches.slice(0, limit)
+  return {
+    queryType: 'get_cells',
+    title: `get_cells (${sliced.length}건 · 매크로 ${macroMatches.length}건)`,
+    summary: `매크로 ${macroMatches.length}건 일치 (동기 모드: std-cell은 비동기 조회 필요)`,
+    rows: sliced.map(m => m.row),
+    focusTargets: sliced.slice(0, 8).map(m => ({
+      label: String(m.row.name),
+      bbox: m.bbox,
+      paneId: pane.paneId,
+    })),
+  }
+}
+
+async function runGetCellsQueryAsync(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'get_cells' }>,
+  signal?: AbortSignal,
+): Promise<QueryResultEntry> {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  if (!pane?.scene) {
+    return { queryType: 'get_cells', title: 'get_cells 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+  }
+  const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, query.limit ?? 20))
+  const cellType = query.cellType ?? 'all'
+  const macroMatches = collectMatchingMacrosForGetCells(host, pane, query)
+
+  const wantStd = (cellType === 'all' || cellType === 'ff' || cellType === 'lat' || cellType === 'seq' || cellType === 'normal')
+    && !query.master
+    && !query.bistGroup
+
+  const stdItems: { entry: ResolvedCellNameEntry; dist: number }[] = []
+  let stdPackMissing = false
+  let stdTruncated = false
+
+  if (wantStd) {
+    const store = pane.cellNamePackStore
+    if (!store) {
+      stdPackMissing = true
+    } else {
+      const kindFilter: CellKindFilter =
+        cellType === 'ff' ? 'ff'
+          : cellType === 'lat' ? 'lat'
+            : cellType === 'seq' ? 'seq'
+              : cellType === 'normal' ? 'std'
+                : 'all'
+      const near = query.near
+      const radius = query.radiusUm ?? 60
+      const spatialBox: [number, number, number, number] | null = query.bbox
+        ? query.bbox
+        : near
+          ? [near[0] - radius, near[1] - radius, near[0] + radius, near[1] + radius]
+          : null
+      const fetchLimit = near ? Math.min(120, Math.max(limit * 4, 60)) : limit
+      const res = spatialBox
+        ? await store.searchCellsInBbox(
+            spatialBox,
+            {
+              query: query.pattern,
+              kindFilter,
+              scopePrefix: query.module,
+              limit: fetchLimit,
+              maxBlocks: 20,
+            },
+            signal,
+          )
+        : await store.searchCells(
+            query.pattern || '*',
+            {
+              kindFilter,
+              scopePrefix: query.module,
+              limit: fetchLimit,
+              maxBlocks: 20,
+              allowEmptyQuery: true,
+            },
+            signal,
+          )
+      stdTruncated = res.truncated
+      for (const item of res.items) {
+        if (query.bbox && !pointInBbox(item.x, item.y, query.bbox)) continue
+        let dist = 0
+        if (near) {
+          dist = Math.hypot(item.x - near[0], item.y - near[1])
+          if (dist > radius) continue
+        }
+        stdItems.push({ entry: item, dist })
+      }
+      if (near) {
+        stdItems.sort((a, b) => a.dist - b.dist)
+      }
+    }
+  }
+
+  // Merge macro + std-cell rows up to `limit` with fair balance when cellType === 'all'
+  let macroTake = macroMatches.length
+  let stdTake = stdItems.length
+  if (macroTake + stdTake > limit) {
+    if (macroTake > 0 && stdTake > 0) {
+      const half = Math.max(4, Math.floor(limit / 2))
+      if (macroTake > half && stdTake > limit - half) {
+        macroTake = half
+        stdTake = limit - half
+      } else if (macroTake <= half) {
+        stdTake = limit - macroTake
+      } else {
+        macroTake = limit - stdTake
+      }
+    } else if (macroTake > limit) {
+      macroTake = limit
+    } else {
+      stdTake = limit
+    }
+  }
+
+  const chosenMacros = macroMatches.slice(0, macroTake)
+  const chosenStd = stdItems.slice(0, stdTake)
+
+  const rows: Record<string, unknown>[] = []
+  const focusTargets: NonNullable<QueryResultEntry['focusTargets']> = []
+  let ffCount = 0
+  let latCount = 0
+  let normalCount = 0
+
+  for (const m of chosenMacros) {
+    rows.push(m.row)
+    if (focusTargets.length < 10) {
+      focusTargets.push({
+        label: `[macro] ${String(m.row.name)}`,
+        bbox: m.bbox,
+        paneId: pane.paneId,
+      })
+    }
+  }
+  for (const s of chosenStd) {
+    const ct = s.entry.kind === 'ff' ? 'ff' : s.entry.kind === 'lat' ? 'lat' : 'normal'
+    if (ct === 'ff') ffCount++
+    else if (ct === 'lat') latCount++
+    else normalCount++
+    rows.push({
+      name: s.entry.fullPath,
+      cell_type: ct,
+      x: Number(s.entry.x.toFixed(2)),
+      y: Number(s.entry.y.toFixed(2)),
+      sub_kind: s.entry.kind,
+      module: s.entry.parentPath || '-',
+      ...(query.near ? { dist_um: Number(s.dist.toFixed(1)) } : {}),
+    })
+    if (focusTargets.length < 10) {
+      focusTargets.push({
+        label: `[${ct}] ${s.entry.leafName}`,
+        point: [s.entry.x, s.entry.y],
+        paneId: pane.paneId,
+        cell: s.entry,
+      })
+    }
+  }
+
+  const parts: string[] = []
+  if (chosenMacros.length > 0) parts.push(`macro ${chosenMacros.length}`)
+  if (ffCount > 0) parts.push(`ff ${ffCount}`)
+  if (latCount > 0) parts.push(`lat ${latCount}`)
+  if (normalCount > 0) parts.push(`normal ${normalCount}`)
+  const breakdown = parts.length ? ` (${parts.join(' · ')})` : ''
+  const notes: string[] = []
+  if (stdPackMissing) notes.push('개별 std-cell 이름 팩(DAFPNAME) 미로드')
+  if (stdTruncated) notes.push('일부 블록 생략됨 — module/pattern/bbox 조건 추가 권장')
+
+  return {
+    queryType: 'get_cells',
+    title: `get_cells (${rows.length}건${breakdown})`,
+    summary: rows.length > 0
+      ? `총 ${rows.length}개 셀 반환${breakdown}${notes.length ? ` · ${notes.join('; ')}` : ''}`
+      : `조건에 일치하는 셀이 없습니다.${notes.length ? ` (${notes.join('; ')})` : ''}`,
+    rows,
+    focusTargets,
+  }
+}
+
+function runGetNetsSyncFallback(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'get_nets' }>,
+): QueryResultEntry {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  if (!pane?.scene) {
+    return { queryType: 'get_nets', title: 'get_nets 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+  }
+  const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, query.limit ?? 20))
+  const netType = query.netType ?? 'all'
+  const matcher = query.pattern && query.pattern !== '*' ? compileWildcardMatcher(query.pattern) : null
+  const rows: Record<string, unknown>[] = []
+  const focusTargets: NonNullable<QueryResultEntry['focusTargets']> = []
+
+  if ((netType === 'all' || netType === 'clock') && pane.ctsPackStore && !query.layer) {
+    for (const c of pane.ctsPackStore.index.clocks) {
+      if (matcher && !matcher(c.name) && !(c.root_pin && matcher(c.root_pin))) continue
+      const rx = Number.isFinite(c.root_x) ? c.root_x : null
+      const ry = Number.isFinite(c.root_y) ? c.root_y : null
+      if (query.bbox && rx !== null && ry !== null && !pointInBbox(rx, ry, query.bbox)) continue
+      rows.push({
+        name: c.name,
+        net_type: 'clock',
+        root_pin: c.root_pin || '-',
+        sinks: c.sink_count,
+        skew_ps: c.global_skew_ps,
+        ...(rx !== null && ry !== null ? { center: [Number(rx.toFixed(1)), Number(ry.toFixed(1))] } : {}),
+      })
+      if (rx !== null && ry !== null && focusTargets.length < 8) {
+        focusTargets.push({ label: `[clk] ${c.name}`, point: [rx, ry], paneId: pane.paneId })
+      }
+      if (rows.length >= limit) break
+    }
+  }
+
+  if ((netType === 'all' || netType === 'bus') && pane.scene.top_bus_links?.length && rows.length < limit && !query.layer) {
+    for (const b of pane.scene.top_bus_links) {
+      if (matcher && !matcher(b.bus_name) && !matcher(b.src_inst) && !matcher(b.dst_inst)) continue
+      rows.push({
+        name: b.bus_name,
+        net_type: 'bus',
+        protocol: b.protocol,
+        bit_width: b.bit_width,
+        src: b.src_inst,
+        dst: b.dst_inst,
+      })
+      if (rows.length >= limit) break
+    }
+  }
+
+  return {
+    queryType: 'get_nets',
+    title: `get_nets (${rows.length}건)`,
+    summary: rows.length > 0 ? `클럭/버스 넷 ${rows.length}건 일치` : '일치하는 클럭/버스 넷이 없습니다.',
+    rows,
+    focusTargets,
+  }
+}
+
+async function runGetNetsQueryAsync(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'get_nets' }>,
+  signal?: AbortSignal,
+): Promise<QueryResultEntry> {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  if (!pane?.scene) {
+    return { queryType: 'get_nets', title: 'get_nets 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+  }
+  const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, query.limit ?? 20))
+  const netType = query.netType ?? 'all'
+  const matcher = query.pattern && query.pattern !== '*' ? compileWildcardMatcher(query.pattern) : null
+  const baseSync = runGetNetsSyncFallback(host, query)
+  const rows: Record<string, unknown>[] = [...baseSync.rows]
+  const focusTargets: NonNullable<QueryResultEntry['focusTargets']> = [...(baseSync.focusTargets || [])]
+  let signalPackMissing = false
+  let signalCount = 0
+
+  if ((netType === 'all' || netType === 'signal') && rows.length < limit) {
+    const remaining = limit - rows.length
+    if (!pane.hasNetRoutePack) {
+      signalPackMissing = true
+    } else if (host.demo) {
+      const literalPrefix = (query.pattern || '').replace(/[*?].*$/, '').trim()
+      const buf = buildDemoNetRouteRenderBuffer(pane.scene.die_bbox, 'routes', {
+        bboxUm: query.bbox,
+        prefix: literalPrefix || undefined,
+      })
+      const names = (buf.meta.sample_nets || []).filter(n => !matcher || matcher(n)).slice(0, remaining)
+      const [dx0, dy0, dx1, dy1] = query.bbox ?? pane.scene.die_bbox
+      const cx = Number(((dx0 + dx1) * 0.5).toFixed(1))
+      const cy = Number(((dy0 + dy1) * 0.5).toFixed(1))
+      const demoLayers = query.layer ? [query.layer.toUpperCase()] : buf.meta.metal_layers.slice(1, 5)
+      for (const nm of names) {
+        signalCount++
+        rows.push({
+          name: nm,
+          net_type: 'signal',
+          layers: demoLayers.join(','),
+          center: [cx, cy],
+          bbox: [Number(dx0.toFixed(1)), Number(dy0.toFixed(1)), Number(dx1.toFixed(1)), Number(dy1.toFixed(1))],
+        })
+        if (focusTargets.length < 8) {
+          focusTargets.push({ label: nm, bbox: [dx0, dy0, dx1, dy1], paneId: pane.paneId })
+        }
+      }
+    } else if (host.authRequest && pane.fpId) {
+      try {
+        const rawPat = (query.pattern || '').trim()
+        const hasWildcard = rawPat.includes('*') || rawPat.includes('?')
+        const literalPrefix = hasWildcard ? rawPat.slice(0, rawPat.search(/[*?]/)).trim() : rawPat
+        const body: Record<string, unknown> = {
+          include_vias: true,
+          max_nets: Math.min(40, remaining * 2),
+          max_segments: 4000,
+        }
+        if (literalPrefix) body.net_prefix = literalPrefix
+        if (query.bbox) body.bbox_um = query.bbox
+        if (query.layer) body.layers = [query.layer.toUpperCase()]
+        const resp = await host.authRequest<{
+          nets?: {
+            name: string
+            ndr_name?: string | null
+            segments?: { layer: string; x0: number; y0: number; x1: number; y1: number }[]
+            vias?: unknown[]
+          }[]
+        }>(
+          `/api/floorplan/versions/${encodeURIComponent(pane.fpId)}/nets/routes`,
+          body,
+          undefined,
+          signal,
+        )
+        const netList = Array.isArray(resp?.nets) ? resp.nets : []
+        for (const nr of netList) {
+          if (matcher && !matcher(nr.name)) continue
+          const segs = Array.isArray(nr.segments) ? nr.segments : []
+          const layerSet = new Set<string>()
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+          let totalLen = 0
+          for (const s of segs) {
+            if (s.layer) layerSet.add(s.layer)
+            minX = Math.min(minX, s.x0, s.x1)
+            minY = Math.min(minY, s.y0, s.y1)
+            maxX = Math.max(maxX, s.x0, s.x1)
+            maxY = Math.max(maxY, s.y0, s.y1)
+            totalLen += Math.abs(s.x1 - s.x0) + Math.abs(s.y1 - s.y0)
+          }
+          const hasBox = Number.isFinite(minX) && Number.isFinite(minY)
+          const bbox: [number, number, number, number] | undefined = hasBox
+            ? [Number(minX.toFixed(1)), Number(minY.toFixed(1)), Number(maxX.toFixed(1)), Number(maxY.toFixed(1))]
+            : undefined
+          const center: [number, number] | undefined = bbox
+            ? [Number(((bbox[0] + bbox[2]) * 0.5).toFixed(1)), Number(((bbox[1] + bbox[3]) * 0.5).toFixed(1))]
+            : undefined
+          signalCount++
+          rows.push({
+            name: nr.name,
+            net_type: 'signal',
+            layers: [...layerSet].join(',') || '-',
+            length_um: Number(totalLen.toFixed(1)),
+            segments: segs.length,
+            vias: Array.isArray(nr.vias) ? nr.vias.length : 0,
+            ...(nr.ndr_name ? { ndr: nr.ndr_name } : {}),
+            ...(center ? { center } : {}),
+            ...(bbox ? { bbox } : {}),
+          })
+          if (bbox && focusTargets.length < 8) {
+            focusTargets.push({ label: nr.name, bbox, paneId: pane.paneId })
+          }
+          if (rows.length >= limit) break
+        }
+      } catch {
+        // Keep clock/bus results cleanly even if route API fails
+      }
+    }
+  }
+
+  const clockCount = baseSync.rows.filter(r => r.net_type === 'clock').length
+  const busCount = baseSync.rows.filter(r => r.net_type === 'bus').length
+  const parts: string[] = []
+  if (signalCount > 0) parts.push(`signal ${signalCount}`)
+  if (clockCount > 0) parts.push(`clock ${clockCount}`)
+  if (busCount > 0) parts.push(`bus ${busCount}`)
+  const breakdown = parts.length ? ` (${parts.join(' · ')})` : ''
+  const note = signalPackMissing ? ' · 신호 넷 팩(DAFPNET1) 미로드' : ''
+
+  return {
+    queryType: 'get_nets',
+    title: `get_nets (${rows.length}건${breakdown})`,
+    summary: rows.length > 0
+      ? `총 ${rows.length}개 넷 반환${breakdown}${note}`
+      : `일치하는 넷이 없습니다.${note}`,
+    rows,
+    focusTargets,
+  }
+}
+
+function runGetPinsSyncFallback(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'get_pins' }>,
+): QueryResultEntry {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  if (!pane?.scene) {
+    return { queryType: 'get_pins', title: 'get_pins 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+  }
+  const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, query.limit ?? 20))
+  const scope = query.pinScope ?? 'all'
+  const matcher = query.pattern && query.pattern !== '*' ? compileWildcardMatcher(query.pattern) : null
+  const layerUpper = query.layer ? query.layer.trim().toUpperCase() : ''
+  const rows: Record<string, unknown>[] = []
+  const focusTargets: NonNullable<QueryResultEntry['focusTargets']> = []
+  let portCount = 0
+  let macroPinCount = 0
+
+  // 1) Top / Block Port Pins (`scene.pins`)
+  if ((scope === 'all' || scope === 'port') && !query.cell) {
+    for (const p of pane.scene.pins || []) {
+      if (matcher && !matcher(p.name)) continue
+      if (query.direction && p.direction !== query.direction) continue
+      if (query.side && p.side !== query.side) continue
+      if (layerUpper && (p.layer || '').toUpperCase() !== layerUpper) continue
+      if (query.bbox && !pointInBbox(p.x, p.y, query.bbox)) continue
+      portCount++
+      rows.push({
+        name: p.name,
+        pin_scope: 'port',
+        direction: p.direction,
+        x: Number(p.x.toFixed(2)),
+        y: Number(p.y.toFixed(2)),
+        side: p.side,
+        layer: p.layer || '-',
+      })
+      if (focusTargets.length < 10) {
+        focusTargets.push({ label: `[port] ${p.name}`, point: [p.x, p.y], paneId: pane.paneId })
+      }
+      if (rows.length >= limit) break
+    }
+  }
+
+  // 2) Hard Macro Physical Pins (`pinPackStore.getMacroPinInfo`)
+  const wantMacroPins = (scope === 'macro' || (scope === 'all' && (Boolean(query.cell) || Boolean(query.bbox) || Boolean(matcher) || rows.length < limit)))
+  if (wantMacroPins && pane.pinPackStore && rows.length < limit && !query.side) {
+    const cellMatcher = query.cell ? compileWildcardMatcher(query.cell) : null
+    const effMacros = getEffectiveMacrosForPane(host, pane)
+    for (let mi = 0; mi < effMacros.length && rows.length < limit; mi++) {
+      const m = effMacros[mi]
+      if (cellMatcher && !cellMatcher(m.inst_name) && !cellMatcher(m.master)) continue
+      const mBox = macroBoundsOf(m)
+      if (query.bbox && !bboxIntersects(mBox, query.bbox)) continue
+      const info = pane.pinPackStore.getMacroPinInfo(mi, m)
+      if (!info) continue
+      for (const pin of info.pins) {
+        const fullName = `${m.inst_name}/${pin.name}`
+        if (matcher && !matcher(pin.name) && !matcher(fullName)) continue
+        if (query.direction && pin.direction !== query.direction) continue
+        if (layerUpper && !pin.layers.some(l => l.toUpperCase() === layerUpper)) continue
+        if (query.bbox && !pointInBbox(pin.cx, pin.cy, query.bbox)) continue
+        macroPinCount++
+        rows.push({
+          name: fullName,
+          pin_scope: 'macro',
+          direction: pin.direction,
+          x: Number(pin.cx.toFixed(2)),
+          y: Number(pin.cy.toFixed(2)),
+          layer: pin.layers.join(',') || '-',
+          use: pin.use,
+          cell: m.inst_name,
+        })
+        if (focusTargets.length < 10) {
+          focusTargets.push({ label: `[pin] ${pin.name} (${m.inst_name.split('/').pop()})`, point: [pin.cx, pin.cy], paneId: pane.paneId })
+        }
+        if (rows.length >= limit) break
+      }
+    }
+  }
+
+  const parts: string[] = []
+  if (portCount > 0) parts.push(`port ${portCount}`)
+  if (macroPinCount > 0) parts.push(`macro ${macroPinCount}`)
+  const breakdown = parts.length ? ` (${parts.join(' · ')})` : ''
+  return {
+    queryType: 'get_pins',
+    title: `get_pins (${rows.length}건${breakdown})`,
+    summary: rows.length > 0 ? `총 ${rows.length}개 핀 반환${breakdown}` : '조건에 일치하는 핀이 없습니다.',
+    rows,
+    focusTargets,
+  }
+}
+
+async function runGetPinsQueryAsync(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'get_pins' }>,
+  signal?: AbortSignal,
+): Promise<QueryResultEntry> {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  if (!pane?.scene) {
+    return { queryType: 'get_pins', title: 'get_pins 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+  }
+  const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, query.limit ?? 20))
+  const scope = query.pinScope ?? 'all'
+  const syncRes = runGetPinsSyncFallback(host, query)
+  const rows: Record<string, unknown>[] = [...syncRes.rows]
+  const focusTargets: NonNullable<QueryResultEntry['focusTargets']> = [...(syncRes.focusTargets || [])]
+
+  // 3) Std-Cell Physical Pins when a specific cell is requested
+  let cellPinCount = 0
+  let cellHint = ''
+  if ((scope === 'cell' || (scope === 'all' && Boolean(query.cell))) && rows.length < limit && pane.cellNamePackStore) {
+    const targetCellQuery = query.cell || (query.pattern && query.pattern.includes('/') ? query.pattern.slice(0, query.pattern.lastIndexOf('/')) : '')
+    const pinMatcher = query.pattern && query.pattern !== '*' ? compileWildcardMatcher(query.pattern.includes('/') ? query.pattern.slice(query.pattern.lastIndexOf('/') + 1) : query.pattern) : null
+    const layerUpper = query.layer ? query.layer.trim().toUpperCase() : ''
+    if (targetCellQuery) {
+      const exactMap = await pane.cellNamePackStore.lookupExactBatch([targetCellQuery], signal)
+      let matchedCells: ResolvedCellNameEntry[] = [...exactMap.values()]
+      if (!matchedCells.length) {
+        const searchRes = await pane.cellNamePackStore.searchCells(targetCellQuery, { limit: 5, maxBlocks: 12 }, signal)
+        matchedCells = searchRes.items
+      }
+      if (matchedCells.length && pane.cellPackStore && pane.pinPackStore) {
+        for (const cEntry of matchedCells) {
+          if (rows.length >= limit) break
+          const found = pane.cellPackStore.findCellByOrigin(cEntry.x, cEntry.y, {
+            preferredPath: cEntry.parentPath,
+            kind: cEntry.kind,
+          })
+          const hit = found.hit
+          if (!hit) {
+            cellHint = `${cEntry.fullPath} (${cEntry.x.toFixed(1)}, ${cEntry.y.toFixed(1)}) 셀 청크 미캐시 — 해당 셀로 확대하면 물리 핀이 로드됩니다.`
+            continue
+          }
+          const pinInfo = pane.pinPackStore.getCellPinInfo(hit)
+          if (!pinInfo) {
+            cellHint = `${cEntry.fullPath} (${cEntry.x.toFixed(1)}, ${cEntry.y.toFixed(1)})의 핀 청크 미캐시 — 해당 셀로 확대하면 물리 핀이 자동 로드됩니다.`
+            continue
+          }
+          for (const pin of pinInfo.pins) {
+            if (pinMatcher && !pinMatcher(pin.name)) continue
+            if (query.direction && pin.direction !== query.direction) continue
+            if (layerUpper && !pin.layers.some(l => l.toUpperCase() === layerUpper)) continue
+            cellPinCount++
+            rows.push({
+              name: `${cEntry.fullPath}/${pin.name}`,
+              pin_scope: 'cell',
+              direction: pin.direction,
+              x: Number(pin.cx.toFixed(2)),
+              y: Number(pin.cy.toFixed(2)),
+              layer: pin.layers.join(',') || '-',
+              use: pin.use,
+              cell: cEntry.fullPath,
+            })
+            if (focusTargets.length < 10) {
+              focusTargets.push({ label: `[cell pin] ${pin.name}`, point: [pin.cx, pin.cy], paneId: pane.paneId, cell: cEntry })
+            }
+            if (rows.length >= limit) break
+          }
+        }
+      } else if (matchedCells.length && !pane.pinPackStore) {
+        cellHint = '물리 핀 팩(DAFPPIN1)이 로드되지 않았습니다.'
+      }
+    }
+  }
+
+  const note = cellHint ? ` · ${cellHint}` : ''
+  const titleSuffix = cellPinCount > 0 ? ` (cell pin +${cellPinCount})` : ''
+  return {
+    queryType: 'get_pins',
+    title: `get_pins (${rows.length}건)${titleSuffix}`,
+    summary: rows.length > 0
+      ? `총 ${rows.length}개 핀 반환${note}`
+      : `조건에 일치하는 핀이 없습니다.${note}`,
+    rows,
+    focusTargets,
+  }
+}
+
+/** Async query runner supporting on-demand `DAFPNAME` / `DAFPPIN1` / `DAFPNET1` packs. */
+export async function runFloorplanQueryAsync(
+  host: FloorplanCommandHost,
+  query: FloorplanQuery,
+  signal?: AbortSignal,
+): Promise<QueryResultEntry> {
+  if (query.type === 'get_cells') return runGetCellsQueryAsync(host, query, signal)
+  if (query.type === 'get_nets') return runGetNetsQueryAsync(host, query, signal)
+  if (query.type === 'get_pins') return runGetPinsQueryAsync(host, query, signal)
+  return runFloorplanQuery(host, query)
+}
+
+/* -------------------------------------------------------------------------- */
 /* Undo Snapshot Capture & Restore                                            */
 /* -------------------------------------------------------------------------- */
 
@@ -2560,6 +3265,71 @@ export async function executeFloorplanActions(
             }
           }
           record(cnt > 0, cnt > 0 ? `영역 [${action.bbox.map(v => Math.round(v)).join(', ')}] 확대` : '대상 캔버스 없음')
+          break
+        }
+
+        case 'camera.focus_cell': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.scene || !pane.canvasHandle) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const minZoom = action.minZoom ?? 8
+          // 1) Try Hard Macro exact/wildcard match first
+          if (action.name) {
+            const macros = getEffectiveMacrosForPane(host, pane)
+            const exactMacro = macros.find(m => m.inst_name.toLowerCase() === action.name!.toLowerCase())
+            const matchedMacros = exactMacro ? [exactMacro] : (action.x === undefined ? findMatchingMacros(macros, action.name) : [])
+            if (matchedMacros.length > 0) {
+              const m = matchedMacros[0]
+              pane.canvasHandle.focusBbox(macroBoundsOf(m), 0.35)
+              pane.setSelectedInst(m.inst_name)
+              pane.setHighlightedCell?.(null)
+              record(true, `매크로 ${m.inst_name} 확대`)
+              break
+            }
+          }
+          // 2) Direct coordinates supplied (e.g. from get_cells result)
+          if (action.x !== undefined && action.y !== undefined) {
+            pane.canvasHandle.focusPoint(action.x, action.y, minZoom)
+            if (action.name && pane.setHighlightedCell) {
+              const { parentPath, leafName } = splitCellInstancePath(action.name)
+              pane.setHighlightedCell({
+                fullPath: action.name,
+                parentPath,
+                leafName,
+                x: action.x,
+                y: action.y,
+                kind: 'std',
+              })
+              if (pane.cellNamePackStore) {
+                void pane.cellNamePackStore.lookupExactBatch([action.name]).then(map => {
+                  const exact = map.get(action.name!)
+                  if (exact) pane.setHighlightedCell?.(exact)
+                }).catch(() => undefined)
+              }
+            }
+            record(true, `${action.name || `(${Math.round(action.x)}, ${Math.round(action.y)})`} 확대`)
+            break
+          }
+          // 3) Name-only std-cell lookup via cellNamePackStore
+          if (action.name && pane.cellNamePackStore) {
+            const targetName = action.name
+            void pane.cellNamePackStore.lookupExactBatch([targetName]).then(async map => {
+              let entry = map.get(targetName) || [...map.values()][0] || null
+              if (!entry) {
+                const sr = await pane.cellNamePackStore!.searchCells(targetName, { limit: 1, maxBlocks: 16 })
+                entry = sr.items[0] || null
+              }
+              if (entry) {
+                pane.setHighlightedCell?.(entry)
+                pane.canvasHandle?.focusPoint(entry.x, entry.y, minZoom)
+              }
+            }).catch(() => undefined)
+            record(true, `셀 '${targetName}' 위치 조회 후 확대`)
+            break
+          }
+          record(false, `'${action.name || ''}' 셀을 찾지 못했습니다.`)
           break
         }
 
@@ -5277,6 +6047,92 @@ export function interpretLocalCommand(
     }
   }
 
+  // Direct EDA CLI commands: get_cells / get_nets / get_pins
+  const edaCliMatch = trimmed.match(/^\/?(get_cells|get_nets|get_pins)\b(.*)$/i)
+  if (edaCliMatch) {
+    const cmd = edaCliMatch[1].toLowerCase() as 'get_cells' | 'get_nets' | 'get_pins'
+    const rest = edaCliMatch[2].trim()
+    const tokens = rest ? (rest.match(/"[^"]*"|'[^']*'|\S+/g) || []).map(t => t.replace(/^["']|["']$/g, '')) : []
+    const flags: Record<string, string> = {}
+    const positional: string[] = []
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i]
+      if (tok.startsWith('-') && i + 1 < tokens.length) {
+        flags[tok.slice(1).toLowerCase()] = tokens[++i]
+      } else if (!tok.startsWith('-')) {
+        positional.push(tok)
+      }
+    }
+    const pattern = positional[0] || flags.pattern || flags.name
+    const limitVal = flags.limit ? Math.max(1, Math.min(MAX_QUERY_LIMIT, Number(flags.limit) || 20)) : 20
+    if (cmd === 'get_cells') {
+      const rawType = (flags.type || flags.celltype || flags.kind || '').toLowerCase()
+      const typeMap: Record<string, FloorplanCellQueryType> = {
+        all: 'all', macro: 'macro', sram: 'sram', ip: 'ip', ff: 'ff', flop: 'ff', reg: 'ff',
+        lat: 'lat', latch: 'lat', seq: 'seq', normal: 'normal', std: 'normal', comb: 'normal',
+      }
+      const cellType = typeMap[rawType]
+      const module = flags.module || flags.mod || flags.hier
+      return {
+        envelope: {
+          mode: 'query',
+          reply: `get_cells 조회를 실행합니다.${pattern ? ` (${pattern})` : ''}`,
+          queries: [{
+            type: 'get_cells',
+            ...(pattern ? { pattern } : {}),
+            ...(cellType ? { cellType } : {}),
+            ...(module ? { module } : {}),
+            limit: limitVal,
+          }],
+        },
+      }
+    }
+    if (cmd === 'get_nets') {
+      const rawType = (flags.type || flags.nettype || '').toLowerCase()
+      const typeMap: Record<string, FloorplanNetQueryType> = { all: 'all', signal: 'signal', data: 'signal', clock: 'clock', clk: 'clock', bus: 'bus' }
+      const netType = typeMap[rawType]
+      const layer = flags.layer || flags.metal
+      return {
+        envelope: {
+          mode: 'query',
+          reply: `get_nets 조회를 실행합니다.${pattern ? ` (${pattern})` : ''}`,
+          queries: [{
+            type: 'get_nets',
+            ...(pattern ? { pattern } : {}),
+            ...(netType ? { netType } : {}),
+            ...(layer ? { layer } : {}),
+            limit: limitVal,
+          }],
+        },
+      }
+    }
+    const rawScope = (flags.scope || flags.pinscope || '').toLowerCase()
+    const scopeMap: Record<string, FloorplanPinQueryScope> = { all: 'all', port: 'port', io: 'port', macro: 'macro', cell: 'cell' }
+    const pinScope = scopeMap[rawScope]
+    const rawDir = (flags.dir || flags.direction || '').toUpperCase()
+    const direction = (rawDir === 'IN' ? 'INPUT' : rawDir === 'OUT' ? 'OUTPUT' : rawDir) as 'INPUT' | 'OUTPUT' | 'INOUT' | 'FEEDTHRU' | undefined
+    const validDir = direction && ['INPUT', 'OUTPUT', 'INOUT', 'FEEDTHRU'].includes(direction) ? direction : undefined
+    const rawSide = (flags.side || flags.edge || '').toUpperCase()
+    const side = (rawSide === 'LEFT' ? 'L' : rawSide === 'RIGHT' ? 'R' : rawSide === 'BOTTOM' ? 'B' : rawSide === 'TOP' ? 'T' : rawSide) as 'L' | 'R' | 'B' | 'T' | undefined
+    const validSide = side && ['L', 'R', 'B', 'T'].includes(side) ? side : undefined
+    return {
+      envelope: {
+        mode: 'query',
+        reply: `get_pins 조회를 실행합니다.${pattern ? ` (${pattern})` : ''}`,
+        queries: [{
+          type: 'get_pins',
+          ...(pattern ? { pattern } : {}),
+          ...(flags.cell ? { cell: flags.cell } : {}),
+          ...(pinScope ? { pinScope } : {}),
+          ...(validDir ? { direction: validDir } : {}),
+          ...(validSide ? { side: validSide } : {}),
+          ...(flags.layer || flags.metal ? { layer: flags.layer || flags.metal } : {}),
+          limit: limitVal,
+        }],
+      },
+    }
+  }
+
   // Slash utility commands
   if (/^\/help\b/i.test(trimmed)) {
     return {
@@ -5293,6 +6149,7 @@ export function interpretLocalCommand(
           '• 체크리스트 뷰: "체크리스트 2번 뷰 열어줘", "BIST 체크리스트 뷰 열어줘", "LVT 40% 켜고 1번 체크리스트에 \'LVT 확인\' 뷰 추가해줘", "현재 화면 추가 뷰로 등록해줘"',
           '• 편집 초안(B): "SRAM 매크로 선택해서 왼쪽 정렬", "바운드 이탈 확인", "create_bound ..." Tcl 붙여넣기, "리뷰 저장해줘"(확인 카드)',
           '• 역질문/불가능 안내: 없는 버전이나 모호한 명령은 선택지 역질문, 뷰어 밖 요청("실제 PnR 라우팅 돌려줘")은 불가 사유+대안 안내',
+          '• EDA 조회 명령: `get_cells *alu* -type ff`, `get_cells -type macro`, `get_nets *clk*`, `get_pins -side L -dir INPUT`',
           '• 개발/검증: `/context`, `/schema`, `/undo`, JSON `{"actions":[...]}` 직접 붙여넣기',
         ].join('\n'),
       },

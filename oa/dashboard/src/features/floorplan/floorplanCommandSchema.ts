@@ -61,6 +61,7 @@ export type FloorplanAction =
   | { type: 'camera.pan_zoom'; zoom?: number; panX?: number; panY?: number; pane?: PaneTarget }
   | { type: 'camera.focus_point'; x: number; y: number; minZoom?: number; pane?: PaneTarget }
   | { type: 'camera.focus_bbox'; bbox: [number, number, number, number]; paddingRatio?: number; pane?: PaneTarget }
+  | { type: 'camera.focus_cell'; name?: string; x?: number; y?: number; minZoom?: number; pane?: PaneTarget }
   | { type: 'camera.focus_macro'; query: string; select?: boolean; pane?: PaneTarget }
   | { type: 'camera.focus_module'; query: string; highlight?: boolean; pane?: PaneTarget }
   | { type: 'viewport.set_fullscreen'; enabled: boolean }
@@ -289,7 +290,45 @@ export type FloorplanAction =
 /* Canonical Local Read-Only Query Union                                      */
 /* -------------------------------------------------------------------------- */
 
+export type FloorplanCellQueryType = 'all' | 'macro' | 'sram' | 'ip' | 'ff' | 'lat' | 'seq' | 'normal'
+export type FloorplanNetQueryType = 'all' | 'signal' | 'clock' | 'bus'
+export type FloorplanPinQueryScope = 'all' | 'port' | 'macro' | 'cell'
+
 export type FloorplanQuery =
+  | {
+      type: 'get_cells'
+      pattern?: string
+      cellType?: FloorplanCellQueryType
+      module?: string
+      bbox?: [number, number, number, number]
+      near?: [number, number]
+      radiusUm?: number
+      master?: string
+      bistGroup?: string
+      limit?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'get_nets'
+      pattern?: string
+      netType?: FloorplanNetQueryType
+      layer?: string
+      bbox?: [number, number, number, number]
+      limit?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'get_pins'
+      pattern?: string
+      cell?: string
+      pinScope?: FloorplanPinQueryScope
+      direction?: 'INPUT' | 'OUTPUT' | 'INOUT' | 'FEEDTHRU'
+      side?: 'L' | 'R' | 'B' | 'T'
+      layer?: string
+      bbox?: [number, number, number, number]
+      limit?: number
+      pane?: PaneTarget
+    }
   | { type: 'query.context' }
   | {
       type: 'query.macros'
@@ -417,6 +456,7 @@ export const ALL_ACTION_TYPES: readonly FloorplanAction['type'][] = [
   'camera.pan_zoom',
   'camera.focus_point',
   'camera.focus_bbox',
+  'camera.focus_cell',
   'camera.focus_macro',
   'camera.focus_module',
   'viewport.set_fullscreen',
@@ -487,6 +527,9 @@ export const ALL_ACTION_TYPES: readonly FloorplanAction['type'][] = [
 ] as const
 
 export const ALL_QUERY_TYPES: readonly FloorplanQuery['type'][] = [
+  'get_cells',
+  'get_nets',
+  'get_pins',
   'query.context',
   'query.macros',
   'query.modules',
@@ -677,6 +720,27 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           type,
           bbox,
           ...(paddingRatio !== undefined ? { paddingRatio: Math.max(0, Math.min(1, paddingRatio)) } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'camera.focus_cell': {
+      const name = asNonEmptyString(raw.name ?? raw.query ?? raw.cell, 240)
+      const x = asFiniteNumber(raw.x)
+      const y = asFiniteNumber(raw.y)
+      if (!name && (x === undefined || y === undefined)) {
+        return { ok: false, errors: ['camera.focus_cell requires name or finite (x, y).'] }
+      }
+      const minZoom = asFiniteNumber(raw.minZoom)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(name ? { name } : {}),
+          ...(x !== undefined && y !== undefined ? { x, y } : {}),
+          ...(minZoom !== undefined ? { minZoom: Math.max(0.5, Math.min(64, minZoom)) } : {}),
           ...(pane !== undefined ? { pane } : {}),
         },
         errors: [],
@@ -1638,6 +1702,98 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
     case 'query.sandbox_drc':
       return { ok: true, value: { type }, errors: [] }
 
+    case 'get_cells': {
+      const pattern = asNonEmptyString(raw.pattern, 200)
+      const VALID_CT = new Set<FloorplanCellQueryType>(['all', 'macro', 'sram', 'ip', 'ff', 'lat', 'seq', 'normal'])
+      const cellType = typeof raw.cellType === 'string' && VALID_CT.has(raw.cellType as FloorplanCellQueryType)
+        ? (raw.cellType as FloorplanCellQueryType)
+        : undefined
+      const module = asNonEmptyString(raw.module, 240)
+      const bbox = asBbox(raw.bbox)
+      const near = Array.isArray(raw.near) && raw.near.length === 2
+        && asFiniteNumber(raw.near[0]) !== undefined && asFiniteNumber(raw.near[1]) !== undefined
+        ? ([Number(raw.near[0]), Number(raw.near[1])] as [number, number])
+        : undefined
+      const radiusUm = asFiniteNumber(raw.radiusUm)
+      const master = asNonEmptyString(raw.master, 200)
+      const bistGroup = asNonEmptyString(raw.bistGroup, 200)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(cellType ? { cellType } : {}),
+          ...(module ? { module } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(near ? { near } : {}),
+          ...(radiusUm !== undefined && radiusUm > 0 ? { radiusUm: Math.max(1, Math.min(5000, radiusUm)) } : {}),
+          ...(master ? { master } : {}),
+          ...(bistGroup ? { bistGroup } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'get_nets': {
+      const pattern = asNonEmptyString(raw.pattern, 200)
+      const VALID_NT = new Set<FloorplanNetQueryType>(['all', 'signal', 'clock', 'bus'])
+      const netType = typeof raw.netType === 'string' && VALID_NT.has(raw.netType as FloorplanNetQueryType)
+        ? (raw.netType as FloorplanNetQueryType)
+        : undefined
+      const layer = asNonEmptyString(raw.layer, 48)
+      const bbox = asBbox(raw.bbox)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(netType ? { netType } : {}),
+          ...(layer ? { layer } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'get_pins': {
+      const pattern = asNonEmptyString(raw.pattern, 200)
+      const cell = asNonEmptyString(raw.cell, 240)
+      const VALID_PS = new Set<FloorplanPinQueryScope>(['all', 'port', 'macro', 'cell'])
+      const pinScope = typeof raw.pinScope === 'string' && VALID_PS.has(raw.pinScope as FloorplanPinQueryScope)
+        ? (raw.pinScope as FloorplanPinQueryScope)
+        : undefined
+      const VALID_DIR = new Set(['INPUT', 'OUTPUT', 'INOUT', 'FEEDTHRU'])
+      const direction = typeof raw.direction === 'string' && VALID_DIR.has(raw.direction.toUpperCase())
+        ? (raw.direction.toUpperCase() as 'INPUT' | 'OUTPUT' | 'INOUT' | 'FEEDTHRU')
+        : undefined
+      const VALID_SIDE = new Set(['L', 'R', 'B', 'T'])
+      const side = typeof raw.side === 'string' && VALID_SIDE.has(raw.side.toUpperCase())
+        ? (raw.side.toUpperCase() as 'L' | 'R' | 'B' | 'T')
+        : undefined
+      const layer = asNonEmptyString(raw.layer, 48)
+      const bbox = asBbox(raw.bbox)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(cell ? { cell } : {}),
+          ...(pinScope ? { pinScope } : {}),
+          ...(direction ? { direction } : {}),
+          ...(side ? { side } : {}),
+          ...(layer ? { layer } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'query.versions': {
       const pattern = asNonEmptyString(raw.pattern, 160)
       return { ok: true, value: { type, ...(pattern ? { pattern } : {}), ...(limit !== undefined ? { limit } : {}) }, errors: [] }
@@ -1912,6 +2068,7 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'camera.pan_zoom': return action.zoom ? `줌 ${Math.round(action.zoom * 100)}%` : '카메라 이동'
     case 'camera.focus_point': return `좌표 (${Math.round(action.x)}, ${Math.round(action.y)})`
     case 'camera.focus_bbox': return `영역 확대 [${action.bbox.map(v => Math.round(v)).join(', ')}]`
+    case 'camera.focus_cell': return `셀 '${action.name || `${action.x},${action.y}`}'`
     case 'camera.focus_macro': return `매크로 '${action.query}'`
     case 'camera.focus_module': return `모듈 '${action.query}'`
     case 'viewport.set_fullscreen': return action.enabled ? '전체화면 켜기' : '전체화면 끄기'
