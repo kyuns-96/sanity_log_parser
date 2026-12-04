@@ -206,6 +206,9 @@ function summarizeViewConfig(v: ChecklistViewConfig): string {
     if (v.colorBy === 'bist') parts.push('BIST 그룹')
     else parts.push('Hard Macro')
   }
+  if (v.cts?.longestPathClockIds?.length) {
+    parts.push(`Longest Path ${v.cts.longestPathClockIds.length}`)
+  }
   if (v.moduleLayers.length > 0) parts.push(`Instance ${v.moduleLayers.length}`)
   if (v.highlightAhb) parts.push('AHB 외곽선')
   if (v.layers.datapaths) parts.push('Data-path')
@@ -2558,8 +2561,8 @@ export function FloorplanInspector({
                   />
                 )}
 
-                {/* CTS Checklist Workbench: Multi-select Target Clock Longest Path & Generated Point */}
-                {item.id.startsWith('cts_') && ctsPackStore && ctsView && onCtsViewChange && (
+                {/* Step 3 (CMU · Clock) & CTS Checklist Workbench: Multi-select Target Clock Longest Path & Generated Point */}
+                {(isCmuItem || item.id.startsWith('cts_')) && ctsPackStore && ctsView && onCtsViewChange && (
                   <div className="fp-cts-chk-workbench">
                     <div className="fp-cts-chk-wb-head">
                       <span>
