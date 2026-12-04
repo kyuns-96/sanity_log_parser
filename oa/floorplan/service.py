@@ -151,6 +151,19 @@ class UserFloorplanBoundInput(BaseModel):
     note: str = Field(default="", max_length=400)
 
 
+class EditableBlockageInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=120)
+    source_key: str | None = Field(default=None, max_length=256)
+    name: str = Field(min_length=1, max_length=256)
+    kind: Literal["soft_blockage", "blockage", "partial_blockage"] = "soft_blockage"
+    points: list[tuple[float, float]] = Field(min_length=3, max_length=256)
+    max_density_pct: float | None = Field(default=None, ge=1.0, le=99.0)
+    deleted: bool = False
+    modified: bool = True
+    note: str = Field(default="", max_length=400)
+
+
 class ChecklistTemplateItemInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(min_length=1, max_length=80)
@@ -193,6 +206,7 @@ class SaveFloorplanReviewInput(BaseModel):
     datapaths: list[DatapathFlow] = Field(default_factory=list, max_length=30)
     ahb_sram_list: list[AhbSramEntryInput] = Field(default_factory=list, max_length=400)
     user_bounds: list[UserFloorplanBoundInput] = Field(default_factory=list, max_length=100)
+    user_blockages: list[EditableBlockageInput] = Field(default_factory=list, max_length=200)
     checklist_views: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     custom_views: list[dict[str, Any]] = Field(default_factory=list, max_length=16)
 
@@ -865,6 +879,7 @@ def get_version_detail(
         carried_actions: list[dict[str, Any]] = []
         carried_ahb_srams: list[dict[str, Any]] = []
         carried_user_bounds: list[dict[str, Any]] = []
+        carried_user_blockages: list[dict[str, Any]] = []
         carried_views: dict[str, list[dict[str, Any]]] = {}
         carried_custom_views: list[dict[str, Any]] = []
         prev_ver_label = p.get("prev_fp_ver")
@@ -917,6 +932,7 @@ def get_version_detail(
                         carried_actions.append({**ci, "carried_from_fp_ver": prev_ver_label})
                 carried_ahb_srams = list(prp.get("ahb_sram_list") or [])
                 carried_user_bounds = list(prp.get("user_bounds") or [])
+                carried_user_blockages = list(prp.get("user_blockages") or [])
                 if isinstance(prp.get("checklist_views"), dict):
                     carried_views = dict(prp["checklist_views"])
                 if isinstance(prp.get("custom_views"), list):
@@ -1044,6 +1060,7 @@ def get_version_detail(
                 "datapaths": [],
                 "ahb_sram_list": carried_ahb_srams,
                 "user_bounds": carried_user_bounds,
+                "user_blockages": carried_user_blockages,
                 "checklist_views": carried_views,
                 "custom_views": carried_custom_views,
             },

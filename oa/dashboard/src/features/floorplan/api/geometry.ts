@@ -1,11 +1,13 @@
 import {
   DEF_TO_ICC2,
   type BistGroupSummary,
+  type EditableBlockage,
   type FloorplanScene,
   type MacroBox,
   type MacroOverride,
   type Orient,
 } from './types'
+import { formatBlockagesTcl, resolveEffectiveBlockages } from '../canvas/blockageModel'
 
 export function orientedSize(width: number, height: number, orient: Orient): [number, number] {
   return orient === 'E' || orient === 'W' || orient === 'FE' || orient === 'FW' ? [height, width] : [width, height]
@@ -418,6 +420,7 @@ export function generateClientTcl(
   format: 'innovus' | 'icc2' | 'csv',
   title: string,
   onlyChanged = false,
+  userBlockages?: readonly EditableBlockage[],
 ): string {
   const { outOfBounds, overlapping } = evaluateSandboxState(scene, overrideMap)
   if (format === 'csv') {
@@ -470,5 +473,8 @@ export function generateClientTcl(
     }
   }
   if (format === 'icc2') lines.push('unset -nocomplain _da_cell')
+  const { active: activeBlks, deletedDef: deletedBlks } = resolveEffectiveBlockages(scene.regions, userBlockages)
+  const blkLines = formatBlockagesTcl(activeBlks, deletedBlks, format, onlyChanged)
+  if (blkLines.length > 0) lines.push(...blkLines)
   return lines.join('\n') + '\n'
 }

@@ -53,6 +53,24 @@ export interface RegionBox {
   member_patterns?: string[]
 }
 
+export type BlockageKind = 'soft_blockage' | 'blockage' | 'partial_blockage'
+
+export interface EditableBlockage {
+  id: string
+  /** Source key if derived from DEF `scene.regions` (`def:<idx>:<name>`), or null if user-created. */
+  source_key?: string | null
+  name: string
+  kind: BlockageKind
+  points: [number, number][]
+  /** For `partial_blockage`: maximum allowed cell density % (1..99). */
+  max_density_pct?: number | null
+  /** Tombstone when a DEF-imported blockage is deleted by the user. */
+  deleted?: boolean
+  /** True for user-created or modified DEF blockages. */
+  modified?: boolean
+  note?: string
+}
+
 export interface ModuleRegionSummary {
   hier_path: string
   cell_count: number
@@ -267,6 +285,7 @@ export interface ConfluencePublishOptions {
     datapaths: DatapathFlow[]
     ahb_sram_list: AhbSramEntry[]
     user_bounds?: UserFloorplanBound[]
+    user_blockages?: EditableBlockage[]
     checklist_views?: Record<string, ChecklistViewConfig[]>
     custom_views?: ChecklistViewConfig[]
   } | null
@@ -594,6 +613,7 @@ export interface FloorplanVersionDetail {
     datapaths: DatapathFlow[]
     ahb_sram_list?: AhbSramEntry[]
     user_bounds?: UserFloorplanBound[]
+    user_blockages?: EditableBlockage[]
     checklist_views?: Record<string, ChecklistViewConfig[]>
     custom_views?: ChecklistViewConfig[]
   }

@@ -13,6 +13,7 @@ import type {
   AhbSramEntry,
   ColorBy,
   DatapathFlow,
+  EditableBlockage,
   FloorplanMetricsData,
   FloorplanScene,
   MacroOverride,
@@ -51,6 +52,7 @@ export function OffscreenFloorplanCaptureHost({
   vtSplitLlp,
   ahbSramList,
   userBounds,
+  userBlockages,
   boundAnalyses,
   showUserBoundViolations,
   overrides,
@@ -68,6 +70,7 @@ export function OffscreenFloorplanCaptureHost({
   vtSplitLlp: boolean
   ahbSramList: AhbSramEntry[]
   userBounds: UserFloorplanBound[]
+  userBlockages?: EditableBlockage[]
   boundAnalyses: Map<string, BoundContainmentSummary>
   showUserBoundViolations: boolean
   overrides: Map<string, MacroOverride>
@@ -125,6 +128,7 @@ export function OffscreenFloorplanCaptureHost({
         onColorByChange={NOOP}
         ahbHighlightInsts={ahbHighlightInsts}
         userBounds={userBounds}
+        userBlockages={userBlockages}
         boundAnalyses={boundAnalyses}
         showUserBoundViolations={showUserBoundViolations}
         overrides={overrides}
