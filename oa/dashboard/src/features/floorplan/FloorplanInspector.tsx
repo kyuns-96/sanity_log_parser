@@ -435,6 +435,7 @@ export function FloorplanInspector({
   const [cellSearchBusy, setCellSearchBusy] = useState(false)
   const [cellSearchResult, setCellSearchResult] = useState<CellNameSearchResult | null>(null)
   const [cellSearchNonce, setCellSearchNonce] = useState(0)
+  const [blkCardOpen, setBlkCardOpen] = useState(false)
 
   useEffect(() => {
     if (!cellNamePackStore) {
@@ -1139,122 +1140,6 @@ export function FloorplanInspector({
             </section>
           )}
 
-          {/* Editable Placement Blockages (Soft / Hard / Partial) & Halo Summary */}
-          {scene && (
-            <section className="fp-card fp-blk-card" aria-label="Halo 및 Blockage 편집">
-              <div className="fp-card-head">
-                <h4>
-                  <ShieldBan size={13} aria-hidden="true" /> Halo · Blockage ({effectiveBlockagesRes.active.length})
-                </h4>
-                <div className="fp-row-btns">
-                  {modifiedHaloCount > 0 && (
-                    <span className="fp-pill is-ok">Halo Δ {modifiedHaloCount}</span>
-                  )}
-                  {effectiveBlockagesRes.modifiedCount > 0 && (
-                    <span className="fp-pill is-ok">Blockage Δ {effectiveBlockagesRes.modifiedCount}</span>
-                  )}
-                </div>
-              </div>
-
-              {canWrite && onUserBlockagesChange && onBlockageDrawKindChange && (
-                <div className="fp-blk-add-bar" role="group" aria-label="Blockage 추가 그리기">
-                  {(['soft_blockage', 'blockage', 'partial_blockage'] as const).map(bk => {
-                    const active = blockageDrawKind === bk
-                    return (
-                      <button
-                        key={bk}
-                        type="button"
-                        className={`fp-chip-toggle${active ? ' is-on' : ''}`}
-                        aria-pressed={active}
-                        title={BLOCKAGE_KIND_META[bk].description}
-                        onClick={() => {
-                          if (active) {
-                            onBlockageDrawKindChange(null)
-                          } else {
-                            onEnsureHaloLayerOn?.()
-                            onSelectBlockage?.(null)
-                            onBlockageDrawKindChange(bk)
-                          }
-                        }}
-                      >
-                        <Plus size={11} aria-hidden="true" />
-                        <span>{bk === 'soft_blockage' ? 'Soft' : bk === 'blockage' ? 'Hard' : 'Partial'}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-
-              {effectiveBlockagesRes.active.length === 0 ? (
-                <div className="fp-blk-empty">
-                  등록된 Blockage가 없습니다. 위 버튼으로 도면에 드래그해 추가하거나, Hard Macro를 선택해 Halo를 편집하세요.
-                </div>
-              ) : (
-                <div className="fp-compact-list fp-blk-list">
-                  {effectiveBlockagesRes.active.map(blk => {
-                    const [x0, y0, x1, y1] = blockageBbox(blk.points)
-                    const isSel = selectedBlockageId === blk.id
-                    const kindTag = blk.kind === 'partial_blockage'
-                      ? `PARTIAL ${Math.round(blk.max_density_pct ?? 50)}%`
-                      : BLOCKAGE_KIND_META[blk.kind].shortLabel
-                    return (
-                      <div key={blk.id} className={`fp-blk-list-row${isSel ? ' is-selected' : ''}`}>
-                        <button
-                          type="button"
-                          className="fp-blk-list-main"
-                          title={`${blk.name} (${BLOCKAGE_KIND_META[blk.kind].label}) · (${x0}, ${y0})~(${x1}, ${y1}) µm`}
-                          onClick={() => {
-                            onEnsureHaloLayerOn?.()
-                            onSelectBlockage?.(blk.id)
-                            onFocusBlockage?.(blk)
-                          }}
-                        >
-                          <span className={`fp-blk-kind-pill is-${blk.kind}`}>{kindTag}</span>
-                          <strong className="fp-blk-list-name">{blk.name}{blk.modified ? ' Δ' : ''}</strong>
-                          <span className="fp-blk-list-dim">{Math.round(x1 - x0)}×{Math.round(y1 - y0)}µm</span>
-                        </button>
-                        {canWrite && onUserBlockagesChange && (
-                          <button
-                            type="button"
-                            className="fp-blk-list-del"
-                            aria-label={`${blk.name} 삭제`}
-                            title="Blockage 삭제"
-                            onClick={() => {
-                              onUserBlockagesChange(deleteUserBlockage(userBlockages, blk))
-                              if (selectedBlockageId === blk.id) onSelectBlockage?.(null)
-                            }}
-                          >
-                            <Trash2 size={11} aria-hidden="true" />
-                          </button>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-
-              {effectiveBlockagesRes.deletedDef.length > 0 && canWrite && onUserBlockagesChange && (
-                <div className="fp-blk-deleted-strip">
-                  <span>삭제된 DEF Blockage ({effectiveBlockagesRes.deletedDef.length})</span>
-                  <div className="fp-blk-deleted-chips">
-                    {effectiveBlockagesRes.deletedDef.map(del => (
-                      <button
-                        key={del.source_key || del.id}
-                        type="button"
-                        className="fp-link-btn"
-                        title={`${del.name} 복원`}
-                        onClick={() => onUserBlockagesChange(restoreDefBlockage(userBlockages, del.source_key || del.id))}
-                      >
-                        <RotateCcw size={10} aria-hidden="true" />
-                        <span>{del.name} 복원</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </section>
-          )}
-
           {/* Unified Hard Macro List (Available in BOTH TOP and Sub-block) */}
           <section className="fp-card">
             <div className="fp-card-head">
@@ -1597,6 +1482,138 @@ export function FloorplanInspector({
               )}
             </section>
           )}
+
+          {/* Quiet Collapsible Halo & Blockage Editor at the very bottom */}
+          {scene && (() => {
+            const isBlkExpanded = blkCardOpen || Boolean(blockageDrawKind)
+            return (
+              <section className="fp-card fp-blk-card is-collapsible" aria-label="Halo 및 Blockage 편집">
+                <button
+                  type="button"
+                  className="fp-blk-collapse-toggle"
+                  aria-expanded={isBlkExpanded}
+                  onClick={() => setBlkCardOpen(prev => !prev)}
+                >
+                  <span className="fp-blk-collapse-title">
+                    {isBlkExpanded
+                      ? <ChevronDown size={13} aria-hidden="true" />
+                      : <ChevronRight size={13} aria-hidden="true" />}
+                    <ShieldBan size={12} aria-hidden="true" />
+                    <span>Halo · Blockage 편집 ({effectiveBlockagesRes.active.length})</span>
+                  </span>
+                  <span className="fp-row-btns">
+                    {modifiedHaloCount > 0 && (
+                      <span className="fp-pill is-ok">Halo Δ {modifiedHaloCount}</span>
+                    )}
+                    {effectiveBlockagesRes.modifiedCount > 0 && (
+                      <span className="fp-pill is-ok">Δ {effectiveBlockagesRes.modifiedCount}</span>
+                    )}
+                  </span>
+                </button>
+
+                {isBlkExpanded && (
+                  <div className="fp-blk-collapse-body">
+                    {canWrite && onUserBlockagesChange && onBlockageDrawKindChange && (
+                      <div className="fp-blk-add-bar" role="group" aria-label="Blockage 추가 그리기">
+                        {(['soft_blockage', 'blockage', 'partial_blockage'] as const).map(bk => {
+                          const active = blockageDrawKind === bk
+                          return (
+                            <button
+                              key={bk}
+                              type="button"
+                              className={`fp-chip-toggle${active ? ' is-on' : ''}`}
+                              aria-pressed={active}
+                              title={BLOCKAGE_KIND_META[bk].description}
+                              onClick={() => {
+                                if (active) {
+                                  onBlockageDrawKindChange(null)
+                                } else {
+                                  onEnsureHaloLayerOn?.()
+                                  onSelectBlockage?.(null)
+                                  onBlockageDrawKindChange(bk)
+                                }
+                              }}
+                            >
+                              <Plus size={11} aria-hidden="true" />
+                              <span>{bk === 'soft_blockage' ? 'Soft' : bk === 'blockage' ? 'Hard' : 'Partial'}</span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+
+                    {effectiveBlockagesRes.active.length === 0 ? (
+                      <div className="fp-blk-empty">
+                        등록된 Blockage가 없습니다. 위 버튼으로 도면에 드래그해 추가하거나, Hard Macro를 선택해 Halo를 편집하세요.
+                      </div>
+                    ) : (
+                      <div className="fp-compact-list fp-blk-list">
+                        {effectiveBlockagesRes.active.map(blk => {
+                          const [x0, y0, x1, y1] = blockageBbox(blk.points)
+                          const isSel = selectedBlockageId === blk.id
+                          const kindTag = blk.kind === 'partial_blockage'
+                            ? `PARTIAL ${Math.round(blk.max_density_pct ?? 50)}%`
+                            : BLOCKAGE_KIND_META[blk.kind].shortLabel
+                          return (
+                            <div key={blk.id} className={`fp-blk-list-row${isSel ? ' is-selected' : ''}`}>
+                              <button
+                                type="button"
+                                className="fp-blk-list-main"
+                                title={`${blk.name} (${BLOCKAGE_KIND_META[blk.kind].label}) · (${x0}, ${y0})~(${x1}, ${y1}) µm`}
+                                onClick={() => {
+                                  onEnsureHaloLayerOn?.()
+                                  onSelectBlockage?.(blk.id)
+                                  onFocusBlockage?.(blk)
+                                }}
+                              >
+                                <span className={`fp-blk-kind-pill is-${blk.kind}`}>{kindTag}</span>
+                                <strong className="fp-blk-list-name">{blk.name}{blk.modified ? ' Δ' : ''}</strong>
+                                <span className="fp-blk-list-dim">{Math.round(x1 - x0)}×{Math.round(y1 - y0)}µm</span>
+                              </button>
+                              {canWrite && onUserBlockagesChange && (
+                                <button
+                                  type="button"
+                                  className="fp-blk-list-del"
+                                  aria-label={`${blk.name} 삭제`}
+                                  title="Blockage 삭제"
+                                  onClick={() => {
+                                    onUserBlockagesChange(deleteUserBlockage(userBlockages, blk))
+                                    if (selectedBlockageId === blk.id) onSelectBlockage?.(null)
+                                  }}
+                                >
+                                  <Trash2 size={11} aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+
+                    {effectiveBlockagesRes.deletedDef.length > 0 && canWrite && onUserBlockagesChange && (
+                      <div className="fp-blk-deleted-strip">
+                        <span>삭제된 DEF Blockage ({effectiveBlockagesRes.deletedDef.length})</span>
+                        <div className="fp-blk-deleted-chips">
+                          {effectiveBlockagesRes.deletedDef.map(del => (
+                            <button
+                              key={del.source_key || del.id}
+                              type="button"
+                              className="fp-link-btn"
+                              title={`${del.name} 복원`}
+                              onClick={() => onUserBlockagesChange(restoreDefBlockage(userBlockages, del.source_key || del.id))}
+                            >
+                              <RotateCcw size={10} aria-hidden="true" />
+                              <span>{del.name} 복원</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )
+          })()}
         </div>
       )}
 

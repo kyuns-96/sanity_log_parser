@@ -869,6 +869,8 @@ body.fp-tab-dragging * {
 .fp-density { fill: var(--fp-density); opacity: .3; }
 .fp-hatch-danger { stroke: var(--fp-danger); stroke-opacity: .55; }
 .fp-hatch-warn { stroke: var(--fp-warn); stroke-opacity: .5; }
+.fp-hatch-partial { fill: #7c3aed; fill-opacity: .42; }
+:root[data-theme='dark'] .fp-hatch-partial { fill: #a78bfa; fill-opacity: .42; }
 .fp-die-title { font-family: var(--font-sans); font-size: var(--text-data); font-weight: 650; fill: var(--ink); }
 .fp-die-sub { font-family: var(--font-mono); font-weight: 500; fill: var(--text-muted); }
 .fp-coord { font-family: var(--font-mono); font-size: var(--text-micro); fill: var(--text-muted); }
@@ -876,8 +878,10 @@ body.fp-tab-dragging * {
 .fp-halo { fill: none; stroke: var(--fp-halo); }
 .fp-ghost { fill: none; stroke: var(--fp-ghost); }
 .fp-region { fill: var(--fp-region); fill-opacity: .06; stroke: var(--fp-region); }
-.fp-blockage { stroke: var(--fp-danger); }
-.fp-soft-blockage { stroke: var(--fp-warn); }
+.fp-blockage { stroke: var(--fp-danger); stroke-opacity: .72; }
+.fp-soft-blockage { stroke: var(--fp-warn); stroke-opacity: .72; }
+.fp-partial-blockage { stroke: #7c3aed; stroke-opacity: .72; }
+:root[data-theme='dark'] .fp-partial-blockage { stroke: #a78bfa; }
 .fp-region-label { font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 600; fill: var(--fp-region); }
 .fp-region-label.is-danger { fill: var(--fp-danger); }
 .fp-region-label.is-warn { fill: var(--fp-warn); }
