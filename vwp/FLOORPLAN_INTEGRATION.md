@@ -76,10 +76,11 @@ Synopsys **ICC2 / Fusion Compiler** 및 Cadence **Innovus (CCOpt)** 런 디렉�
   3. `next_layer_idx` (동일 좌표 `NEW <layer>` 문맥)
   4. 내장 이름 hint (`_VIA_PAIR_HINT_RE`, `_VIA_SINGLE_LAYER_HINT_RE` — resolver 없는 환경 fallback)
   5. `cur_layer` fallback
-- **`default_via_map` orientation 확장**:
-  - `resolver`가 `orientation`(예: `"VH"`, `"HV"`, `"H"`, `"V"`)을 반환하면 `default_via_by_layer_pair` 키가 `((from_idx, to_idx), orientation)`(인덱스 JSON: `"<fl>-<tl>:<orientation>"`)으로 자동 확장되며, 인코딩/디코딩 모두 접합부 배선 방향과 정합되어 무손실 복원됩니다.
-- **비교 로그**:
-  - 추출 완료 시 `resolver` / `def_vias` / `context` / `hint` / `cur_layer` 경로별 카운트와 `resolver_vs_context_diff` / `resolver_vs_hint_diff` 요약을 `logger.info` 및 CLI `stderr`(+ `--dry-run-*` JSON의 `net_route_pack.via_resolution_stats`)로 출력합니다.
+- **`default_via_map` 접합부 기하 보정 및 3-tier via 예외 압축 (`NETC` v2)**:
+  - `calibrate_default_via_map`이 실제 정규화 net의 접합부 배선 방향(`HV`/`VH`/`H`/`V`/`None`)별 최빈 via 마스터를 기준으로 `default_via_by_layer_pair`를 자동 보정하므로, 공정별 orientation 명명 규칙과 무관하게 표준 코너/T-junction via를 0바이트 생략하고 무손실 복원합니다.
+  - 남는 예외 via는 `NETC` v2 스트림에서 `(1) 0-좌표 세그먼트 끝점 참조(pin-landing·스택·비기본 코너)`, `(2) 1D 세그먼트 내부 오프셋(중간 pin-landing·X-crossing)`, `(3) 2D 델타 좌표(부유/0-세그먼트 net)` 3단계 + 통합 `local_via_specs` 테이블로 무손실 압축됩니다(디코더는 기존 `NETC` v1과 v2 모두 호환).
+- **비교·필터 진단 로그**:
+  - 추출 완료 시 `resolver` / `def_vias` / `context` / `hint` / `cur_layer` 경로별 카운트(`via_resolution_stats`)와 `_filter_via_exceptions` 조건별 분해(`not_adjacent` / `default_mismatch` / `endpoint_miss[one_ep/one_int/float]` / `t_junction_miss`) 및 3-tier 인코딩 분포(`via_filter_stats`)를 `logger.info` 및 CLI `stderr`(+ `--dry-run-*` JSON의 `net_route_pack.via_resolution_stats` / `via_filter_stats`)로 출력합니다.
 - `create_via_layer_resolver()`가 `ViaLayerResolver`를 반환하면 `python -m vwp.floorplan`이 자동 사용하며, `--use-corporate-via-resolver`를 주면 미연결 시 즉시 실패(`CorporateViaResolverNotConfigured`)로 검증할 수 있습니다.
 
 ## 3. 사내 BIST 매핑 어댑터 연결 지점 (기존 호환 유지)

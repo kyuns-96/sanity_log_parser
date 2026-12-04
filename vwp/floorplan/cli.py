@@ -89,6 +89,7 @@ from common.floorplan import (
     extract_and_build_cts_pack,
     extract_and_build_routing_pack,
     extract_def_net_routes_and_routing_pack,
+    format_via_filter_log,
     format_via_resolution_log,
     pack_cas_chunk_batch,
     pack_cell_name_frame,
@@ -288,6 +289,8 @@ def _net_route_pack_summary(pack_dir: Path, pack: BuiltNetRoutePack) -> dict[str
     }
     if pack.via_resolution_stats is not None:
         summary["via_resolution_stats"] = dict(pack.via_resolution_stats)
+    if pack.via_filter_stats is not None:
+        summary["via_filter_stats"] = dict(pack.via_filter_stats)
     return summary
 
 
@@ -347,6 +350,8 @@ def _align_net_route_pack_identity(pack: BuiltNetRoutePack, *, fp_ver: str, desi
         index_bytes=idx_frame,
         index_sha256=sha256(idx_frame).hexdigest(),
         chunks=pack.chunks,
+        via_resolution_stats=pack.via_resolution_stats,
+        via_filter_stats=pack.via_filter_stats,
     )
 
 
@@ -1246,9 +1251,11 @@ def main(argv: list[str] | None = None) -> int:
                 grid_size=args.routing_grid,
                 via_resolver=via_resolver,
             )
-            if built_net_route_pack is not None and built_net_route_pack.via_resolution_stats:
-                if built_net_route_pack.via_resolution_stats.get("total", 0) > 0:
+            if built_net_route_pack is not None:
+                if built_net_route_pack.via_resolution_stats and built_net_route_pack.via_resolution_stats.get("total", 0) > 0:
                     print(format_via_resolution_log(built_net_route_pack.via_resolution_stats), file=sys.stderr)
+                if built_net_route_pack.via_filter_stats and built_net_route_pack.via_filter_stats.get("total", 0) > 0:
+                    print(format_via_filter_log(built_net_route_pack.via_filter_stats), file=sys.stderr)
             if dual_routing_pack is not None:
                 built_routing_pack = dual_routing_pack
         if want_routing_pack and built_routing_pack is None:
