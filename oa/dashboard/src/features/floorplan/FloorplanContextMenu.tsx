@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom'
 import {
   ArrowLeftRight,
   Columns2,
+  GitBranch,
+  LayoutGrid,
   Link2,
   Plus,
   Rows2,
@@ -28,8 +30,12 @@ interface FloorplanContextMenuProps {
   isSplit: boolean
   cameraSync: boolean
   canAddWindowTab?: boolean
+  hasCtsPack?: boolean
+  paneViewMode?: 'layout' | 'cts_tree'
   onClose: () => void
   onSplit: (paneId: string, axis: SplitAxis) => void
+  onSplitCtsTree?: (paneId: string, axis: SplitAxis) => void
+  onTogglePaneViewMode?: (paneId: string, nextMode: 'layout' | 'cts_tree') => void
   onClosePane: (paneId: string) => void
   onUnsplitAll: () => void
   onSwapPanes?: () => void
@@ -45,8 +51,12 @@ export function FloorplanContextMenu({
   isSplit,
   cameraSync,
   canAddWindowTab,
+  hasCtsPack = false,
+  paneViewMode = 'layout',
   onClose,
   onSplit,
+  onSplitCtsTree,
+  onTogglePaneViewMode,
   onClosePane,
   onUnsplitAll,
   onSwapPanes,
@@ -145,6 +155,49 @@ export function FloorplanContextMenu({
         <span className="fp-ctx-item-label">상하 분할</span>
         <span className="fp-ctx-item-hint">{atMaxPanes ? `최대 ${MAX_SPLIT_PANES}분할` : 'Top / Bottom'}</span>
       </button>
+
+      {hasCtsPack && onSplitCtsTree && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="fp-ctx-item"
+            disabled={atMaxPanes}
+            onClick={() => run(() => onSplitCtsTree(menu.paneId, 'row'))}
+          >
+            <GitBranch size={14} aria-hidden="true" />
+            <span className="fp-ctx-item-label">좌우 분할로 CTS Tree 보기</span>
+            <span className="fp-ctx-item-hint">Left | Tree</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="fp-ctx-item"
+            disabled={atMaxPanes}
+            onClick={() => run(() => onSplitCtsTree(menu.paneId, 'col'))}
+          >
+            <GitBranch size={14} aria-hidden="true" />
+            <span className="fp-ctx-item-label">상하 분할로 CTS Tree 보기</span>
+            <span className="fp-ctx-item-hint">Top / Tree</span>
+          </button>
+        </>
+      )}
+
+      {isSplit && onTogglePaneViewMode && (paneViewMode === 'cts_tree' || hasCtsPack) && (
+        <button
+          type="button"
+          role="menuitem"
+          className="fp-ctx-item"
+          onClick={() => run(() => onTogglePaneViewMode(menu.paneId, paneViewMode === 'cts_tree' ? 'layout' : 'cts_tree'))}
+        >
+          {paneViewMode === 'cts_tree'
+            ? <LayoutGrid size={14} aria-hidden="true" />
+            : <GitBranch size={14} aria-hidden="true" />}
+          <span className="fp-ctx-item-label">
+            {paneViewMode === 'cts_tree' ? '이 창을 도면으로 전환' : '이 창을 CTS Tree로 전환'}
+          </span>
+        </button>
+      )}
 
       <div className="fp-ctx-sep" role="separator" />
 

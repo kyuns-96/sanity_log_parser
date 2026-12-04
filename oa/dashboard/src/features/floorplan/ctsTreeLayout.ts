@@ -50,6 +50,7 @@ export interface HorizontalTreeNode {
   ySlot: number // vertical leaf slot in [0 .. leafCount - 1]
   sinkBand: LeafSinkBand | null
   prunedChildCount: number
+  prunedSinkCount: number
 }
 
 export interface HorizontalTreeLayout {
@@ -72,6 +73,7 @@ export interface HorizontalTreeLayout {
 }
 
 export const MAX_CTS_TREE_NODES = 420
+export const DEFAULT_CTS_TREE_LEAF_BUDGET = 72
 
 /** Generate clean human-readable axis ticks (1, 2, 2.5, 5 × 10^k) for any zoomed latency window. */
 export function computeNiceLatencyTicks(minVal: number, maxVal: number, targetCount = 6): number[] {
@@ -130,6 +132,8 @@ export interface BuildHorizontalTreeArgs {
   skewGroupFilter: string
   selectedNodeId: number | null
   selectedSinkIdx: number | null
+  maxNodes?: number
+  maxLeaves?: number
 }
 
 export function buildHorizontalCtsTreeLayout({
@@ -144,6 +148,8 @@ export function buildHorizontalCtsTreeLayout({
   skewGroupFilter,
   selectedNodeId,
   selectedSinkIdx,
+  maxNodes = MAX_CTS_TREE_NODES,
+  maxLeaves = DEFAULT_CTS_TREE_LEAF_BUDGET,
 }: BuildHorizontalTreeArgs): HorizontalTreeLayout {
   const nd = store.nodes
   const s = store.sinks
@@ -167,39 +173,56 @@ export function buildHorizontalCtsTreeLayout({
   }
   if (nd.count === 0) return empty
 
-  // 1. Resolve entry roots for the active clock family (with defensive fallback if rootsByClockId has none).
+  const effectiveDepthOf = (idx: number) =>
+    store.getEffectiveDepth(nd.clockId[idx], nd.depth[idx], effectiveClockId)
+
+  // 1. Resolve ALL true entry roots in scope (parent absent or outside graphClockIds),
+  //    prioritizing roots of `effectiveClockId` and shallowest depth so parent→child edges are NEVER broken.
+  const primaryRootSet = new Set<number>(store.rootsByClockId.get(effectiveClockId) || [])
   const initialRoots: number[] = []
   const seenRoot = new Set<number>()
-  for (const r of store.rootsByClockId.get(effectiveClockId) || []) {
-    const idx = store.nodeIdxById.get(r)
-    if (idx !== undefined && graphClockIds.has(nd.clockId[idx]) && !seenRoot.has(r)) {
-      seenRoot.add(r)
-      initialRoots.push(r)
+  for (let i = 0; i < nd.count; i++) {
+    if (!graphClockIds.has(nd.clockId[i])) continue
+    const pid = nd.parentId[i]
+    const pIdx = pid >= 0 ? store.nodeIdxById.get(pid) : undefined
+    if (pid < 0 || pIdx === undefined || !graphClockIds.has(nd.clockId[pIdx])) {
+      const nid = nd.nodeId[i]
+      if (!seenRoot.has(nid)) {
+        seenRoot.add(nid)
+        initialRoots.push(nid)
+      }
     }
   }
   if (initialRoots.length === 0) {
-    for (let i = 0; i < nd.count; i++) {
-      if (!graphClockIds.has(nd.clockId[i])) continue
-      const pid = nd.parentId[i]
-      const pIdx = pid >= 0 ? store.nodeIdxById.get(pid) : undefined
-      if (pid < 0 || pIdx === undefined || !graphClockIds.has(nd.clockId[pIdx])) {
-        const nid = nd.nodeId[i]
-        if (!seenRoot.has(nid)) {
-          seenRoot.add(nid)
-          initialRoots.push(nid)
-        }
+    for (const r of store.rootsByClockId.get(effectiveClockId) || []) {
+      const idx = store.nodeIdxById.get(r)
+      if (idx !== undefined && graphClockIds.has(nd.clockId[idx]) && !seenRoot.has(r)) {
+        seenRoot.add(r)
+        initialRoots.push(r)
       }
     }
   }
   if (initialRoots.length === 0) return empty
 
-  // 2. Discover full reachable scope (cycle-safe) so pruning is priority-guided instead of naive shallow BFS cutoff.
+  initialRoots.sort((a, b) => {
+    const pa = primaryRootSet.has(a) ? 0 : 1
+    const pb = primaryRootSet.has(b) ? 0 : 1
+    if (pa !== pb) return pa - pb
+    const ia = store.nodeIdxById.get(a)!
+    const ib = store.nodeIdxById.get(b)!
+    const da = effectiveDepthOf(ia)
+    const db = effectiveDepthOf(ib)
+    if (da !== db) return da - db
+    return (nd.sinkCount[ib] || 0) - (nd.sinkCount[ia] || 0)
+  })
+
+  // 2. Discover full reachable scope (cycle-safe) preserving every parent→child link inside graphClockIds.
   const scopeSet = new Set<number>()
   const scopeOrder: number[] = []
   const parentInScope = new Map<number, number>()
   const childrenInScope = new Map<number, number[]>()
-  {
-    const queue = [...initialRoots]
+  const bfsFrom = (seeds: number[]) => {
+    const queue = [...seeds]
     let head = 0
     while (head < queue.length && scopeOrder.length < 100_000) {
       const nid = queue[head++]
@@ -224,6 +247,22 @@ export function buildHorizontalCtsTreeLayout({
         }
       }
       if (keptKids.length > 0) childrenInScope.set(nid, keptKids)
+    }
+  }
+  bfsFrom(initialRoots)
+  // Defensive pass for any cyclic/disconnected in-scope nodes not reached from initialRoots
+  if (scopeOrder.length < 100_000) {
+    const extraSeeds: number[] = []
+    for (let i = 0; i < nd.count; i++) {
+      if (!graphClockIds.has(nd.clockId[i])) continue
+      const nid = nd.nodeId[i]
+      if (!scopeSet.has(nid)) extraSeeds.push(nid)
+    }
+    if (extraSeeds.length > 0) {
+      extraSeeds.sort((a, b) => effectiveDepthOf(store.nodeIdxById.get(a)!) - effectiveDepthOf(store.nodeIdxById.get(b)!))
+      for (const sNid of extraSeeds) {
+        if (!scopeSet.has(sNid)) bfsFrom([sNid])
+      }
     }
   }
   if (scopeOrder.length === 0) return empty
@@ -273,18 +312,89 @@ export function buildHorizontalCtsTreeLayout({
     ? allSinkLats[Math.floor(allSinkLats.length / 2)]
     : (activeClock?.median_latency_ps ?? null)
 
-  // 4. Select nodes to display (full tree when <= MAX_CTS_TREE_NODES, else priority-guided with pinned spines).
+  // 4. Select nodes to display:
+  //    - Full tree when <= maxNodes.
+  //    - Skeleton-preserving root→leaf branch sampling when > maxNodes so EVERY depth (L0..Lmax)
+  //      retains a clean, balanced branching tree structure instead of exploding into 300+ shallow leaves.
+  const nodeBudget = Math.max(64, maxNodes)
+  const leafBudget = Math.max(24, maxLeaves)
   const kept = new Set<number>()
   const keptOrder: number[] = []
 
-  if (scopeOrder.length <= MAX_CTS_TREE_NODES) {
+  if (scopeOrder.length <= nodeBudget) {
     for (const nid of scopeOrder) {
       kept.add(nid)
       keptOrder.push(nid)
     }
   } else {
-    const addChain = (targetNid: number) => {
-      if (!scopeSet.has(targetNid)) return
+    // Precompute bottom-up subtree descriptors in reverse BFS order (O(N)) so any chosen branch
+    // can be expanded all the way to its real worst-late / earliest leaf driver.
+    const subWorstLeaf = new Map<number, number>()
+    const subBestLeaf = new Map<number, number>()
+    const subMaxLat = new Map<number, number>()
+    const subMinLat = new Map<number, number>()
+    const subMaxDep = new Map<number, number>()
+    const subSinkWeight = new Map<number, number>()
+    const subHasGen = new Map<number, boolean>()
+
+    for (let i = scopeOrder.length - 1; i >= 0; i--) {
+      const nid = scopeOrder[i]
+      const idx = store.nodeIdxById.get(nid)!
+      const dep = effectiveDepthOf(idx)
+      const rawArr = nd.arrivalPs[idx]
+      const kids = childrenInScope.get(nid)
+      const pid = parentInScope.get(nid)
+      const pIdx = pid !== undefined ? store.nodeIdxById.get(pid) : undefined
+      let hasGen = pIdx !== undefined && nd.clockId[pIdx] !== nd.clockId[idx]
+      if (!kids || kids.length === 0) {
+        subWorstLeaf.set(nid, nid)
+        subBestLeaf.set(nid, nid)
+        subMaxLat.set(nid, Number.isFinite(rawArr) ? rawArr : dep)
+        subMinLat.set(nid, Number.isFinite(rawArr) ? rawArr : dep)
+        subMaxDep.set(nid, dep)
+        subSinkWeight.set(nid, Math.max(1, nd.sinkCount[idx] || 1))
+        subHasGen.set(nid, hasGen)
+      } else {
+        let wLeaf = kids[0]
+        let bLeaf = kids[0]
+        let maxL = -Infinity
+        let minL = Infinity
+        let maxD = dep
+        let sinkW = nd.sinkCount[idx] || 0
+        let kidSinkSum = 0
+        for (let k = 0; k < kids.length; k++) {
+          const ch = kids[k]
+          const cMaxL = subMaxLat.get(ch) ?? -Infinity
+          const cMinL = subMinLat.get(ch) ?? Infinity
+          const cMaxD = subMaxDep.get(ch) ?? dep
+          const cSinkW = subSinkWeight.get(ch) ?? 1
+          kidSinkSum += cSinkW
+          if (subHasGen.get(ch)) hasGen = true
+          if (cMaxD > maxD) maxD = cMaxD
+          if (cMaxL > maxL || (cMaxL === maxL && cMaxD > (subMaxDep.get(wLeaf) ?? 0))) {
+            maxL = cMaxL
+            wLeaf = subWorstLeaf.get(ch) ?? ch
+          }
+          if (cMinL < minL) {
+            minL = cMinL
+            bLeaf = subBestLeaf.get(ch) ?? ch
+          }
+        }
+        subWorstLeaf.set(nid, wLeaf)
+        subBestLeaf.set(nid, bLeaf)
+        subMaxLat.set(nid, Number.isFinite(maxL) ? maxL : (Number.isFinite(rawArr) ? rawArr : dep))
+        subMinLat.set(nid, Number.isFinite(minL) ? minL : (Number.isFinite(rawArr) ? rawArr : dep))
+        subMaxDep.set(nid, maxD)
+        subSinkWeight.set(nid, Math.max(1, sinkW, kidSinkSum))
+        subHasGen.set(nid, hasGen)
+      }
+    }
+
+    const keptKidsCount = new Map<number, number>()
+    let keptLeafCount = 0
+
+    const addChain = (targetNid: number): boolean => {
+      if (!scopeSet.has(targetNid) || kept.has(targetNid)) return false
       const chain: number[] = []
       let cur: number | undefined = targetNid
       const guard = new Set<number>()
@@ -293,17 +403,34 @@ export function buildHorizontalCtsTreeLayout({
         chain.push(cur)
         cur = parentInScope.get(cur)
       }
-      for (let i = chain.length - 1; i >= 0 && kept.size < MAX_CTS_TREE_NODES; i--) {
+      if (chain.length === 0) return false
+      if (kept.size + chain.length > nodeBudget) return false
+      for (let i = chain.length - 1; i >= 0; i--) {
         const nid = chain[i]
-        if (!kept.has(nid)) {
-          kept.add(nid)
-          keptOrder.push(nid)
+        if (kept.has(nid)) continue
+        kept.add(nid)
+        keptOrder.push(nid)
+        const pid = parentInScope.get(nid)
+        if (pid !== undefined && kept.has(pid)) {
+          const prevCnt = keptKidsCount.get(pid) ?? 0
+          keptKidsCount.set(pid, prevCnt + 1)
+          if (prevCnt === 0) {
+            // Parent was a leaf and now has a child -> net leaf count stays unchanged
+          } else {
+            keptLeafCount++
+          }
+        } else {
+          // New root
+          keptLeafCount++
         }
       }
+      return true
     }
 
-    // Priority 1: Always preserve roots, selected path, worst-late path, earliest path, OOB paths, and clock-entry roots.
-    for (const r of initialRoots) addChain(r)
+    // Priority 1: Always preserve roots (to deepest worst leaf), selected, worst-late, earliest, OOB, and generated-clock entries.
+    for (const r of initialRoots.slice(0, 8)) {
+      addChain(subWorstLeaf.get(r) ?? r)
+    }
     if (selectedNodeId !== null) addChain(selectedNodeId)
     if (selectedSinkIdx !== null && selectedSinkIdx >= 0 && selectedSinkIdx < s.count) {
       addChain(s.parentNodeId[selectedSinkIdx])
@@ -314,55 +441,126 @@ export function buildHorizontalCtsTreeLayout({
 
     let entryBudget = 16
     for (const nid of scopeOrder) {
-      if (entryBudget <= 0 || kept.size >= MAX_CTS_TREE_NODES) break
+      if (entryBudget <= 0 || kept.size >= nodeBudget || keptLeafCount >= leafBudget) break
       const pid = parentInScope.get(nid)
       if (pid === undefined) continue
       const idx = store.nodeIdxById.get(nid)
       const pIdx = store.nodeIdxById.get(pid)
       if (idx !== undefined && pIdx !== undefined && nd.clockId[idx] !== nd.clockId[pIdx]) {
-        addChain(nid)
-        entryBudget--
+        if (addChain(subWorstLeaf.get(nid) ?? nid)) entryBudget--
       }
     }
 
-    // Priority 2: Balanced level-by-level expansion prioritizing branches with largest sink counts & latency spread.
-    let frontier: number[] = []
-    for (const nid of keptOrder) {
-      for (const ch of childrenInScope.get(nid) || []) {
-        if (!kept.has(ch)) frontier.push(ch)
+    // Priority 2: Round-robin balanced branch expansion from shallowest levels downward.
+    // Every time a branch is chosen, we extend a complete root→leaf spine so the tree structure
+    // stays intact across ALL depths (L0 → L1 → ... → Lmax) with clean, readable branch spacing.
+    let pickBestNext = false
+    let madeProgress = true
+    while (madeProgress && kept.size < nodeBudget && keptLeafCount < leafBudget) {
+      madeProgress = false
+      // Group currently kept internal nodes that still have unkept children by depth
+      const parentsByDepth = new Map<number, number[]>()
+      let minPDepth = Infinity
+      let maxPDepth = -1
+      for (let i = 0; i < keptOrder.length; i++) {
+        const nid = keptOrder[i]
+        const allKids = childrenInScope.get(nid)
+        if (!allKids || allKids.length === 0) continue
+        const shownKids = keptKidsCount.get(nid) ?? 0
+        if (shownKids >= allKids.length) continue
+        const dep = effectiveDepthOf(store.nodeIdxById.get(nid)!)
+        let bucket = parentsByDepth.get(dep)
+        if (!bucket) {
+          bucket = []
+          parentsByDepth.set(dep, bucket)
+        }
+        bucket.push(nid)
+        if (dep < minPDepth) minPDepth = dep
+        if (dep > maxPDepth) maxPDepth = dep
       }
-    }
-    while (frontier.length > 0 && kept.size < MAX_CTS_TREE_NODES) {
-      // Score frontier candidates: shallower depth first, then higher sinkCount / arrival timing.
-      frontier.sort((a, b) => {
-        const ia = store.nodeIdxById.get(a)!
-        const ib = store.nodeIdxById.get(b)!
-        if (nd.depth[ia] !== nd.depth[ib]) return nd.depth[ia] - nd.depth[ib]
-        if (nd.sinkCount[ib] !== nd.sinkCount[ia]) return nd.sinkCount[ib] - nd.sinkCount[ia]
-        const aa = Number.isFinite(nd.arrivalPs[ia]) ? nd.arrivalPs[ia] : 0
-        const ab = Number.isFinite(nd.arrivalPs[ib]) ? nd.arrivalPs[ib] : 0
-        if (ab !== aa) return ab - aa
-        return a - b
-      })
-      const nextFrontier: number[] = []
-      for (const cand of frontier) {
-        if (kept.size >= MAX_CTS_TREE_NODES) break
-        if (kept.has(cand)) continue
-        kept.add(cand)
-        keptOrder.push(cand)
-        for (const ch of childrenInScope.get(cand) || []) {
-          if (!kept.has(ch)) nextFrontier.push(ch)
+      if (maxPDepth < minPDepth) break
+
+      // Expand one representative child branch per depth level (broad upper trunk first, then mid/lower branches)
+      for (let dep = minPDepth; dep <= maxPDepth && kept.size < nodeBudget && keptLeafCount < leafBudget; dep++) {
+        const parents = parentsByDepth.get(dep)
+        if (!parents || parents.length === 0) continue
+        // Prioritize parents with fewer shown children first (even branching), then largest sink weight
+        parents.sort((a, b) => {
+          const ka = keptKidsCount.get(a) ?? 0
+          const kb = keptKidsCount.get(b) ?? 0
+          if (ka !== kb) return ka - kb
+          return (subSinkWeight.get(b) ?? 0) - (subSinkWeight.get(a) ?? 0)
+        })
+
+        // Cap per-depth pass so shallow levels don't starve deeper levels
+        const depthQuota = Math.max(2, Math.min(parents.length, dep <= 2 ? 6 : 4))
+        let addedAtDepth = 0
+        for (let pi = 0; pi < parents.length && addedAtDepth < depthQuota && kept.size < nodeBudget && keptLeafCount < leafBudget; pi++) {
+          const pNid = parents[pi]
+          const allKids = childrenInScope.get(pNid) || []
+          // Pick the best unkept child: prefer generated-clock subtrees, then alternating latency extrema & heavy sink branches
+          let bestCand = -1
+          let bestScore = -Infinity
+          for (let k = 0; k < allKids.length; k++) {
+            const ch = allKids[k]
+            if (kept.has(ch)) continue
+            const hasG = subHasGen.get(ch) ? 1 : 0
+            const w = subSinkWeight.get(ch) ?? 1
+            const latScore = pickBestNext ? -(subMinLat.get(ch) ?? 0) : (subMaxLat.get(ch) ?? 0)
+            const depSpan = subMaxDep.get(ch) ?? dep
+            const score = hasG * 1e9 + depSpan * 1e5 + Math.log1p(w) * 1e3 + latScore
+            if (score > bestScore) {
+              bestScore = score
+              bestCand = ch
+            }
+          }
+          if (bestCand < 0) continue
+          const targetLeaf = pickBestNext
+            ? (subBestLeaf.get(bestCand) ?? bestCand)
+            : (subWorstLeaf.get(bestCand) ?? bestCand)
+          // Try full spine to leaf first; if near nodeBudget, attach the child directly
+          if (addChain(targetLeaf) || addChain(bestCand)) {
+            madeProgress = true
+            addedAtDepth++
+            pickBestNext = !pickBestNext
+          }
         }
       }
-      frontier = nextFrontier
     }
   }
 
-  // 5. Aggregate sink latency spread bars per kept node (rolling up sinks from pruned subtrees to nearest kept ancestor).
+  // 5. Build kept child adjacency & pruned child counts BEFORE sink band assignment so non-leaf
+  //    internal nodes never draw horizontal rolled-up sink bars cutting across visible child branches.
+  const keptChildrenById = new Map<number, number[]>()
+  const prunedChildCountById = new Map<number, number>()
+  const keptRoots: number[] = []
+  for (const nid of keptOrder) {
+    const pid = parentInScope.get(nid)
+    if (pid === undefined || !kept.has(pid)) {
+      keptRoots.push(nid)
+    }
+    const allKids = childrenInScope.get(nid) || []
+    const visibleKids: number[] = []
+    let prunedCnt = 0
+    for (const ch of allKids) {
+      if (kept.has(ch)) visibleKids.push(ch)
+      else prunedCnt++
+    }
+    keptChildrenById.set(nid, visibleKids)
+    if (prunedCnt > 0) prunedChildCountById.set(nid, prunedCnt)
+  }
+
+  // 6. Aggregate sink latency spread bars:
+  //    - Direct sinks always attach to their driver node.
+  //    - Sinks from pruned subtrees roll up onto their nearest kept ancestor ONLY if that ancestor
+  //      is a displayed leaf (no visible children); otherwise count them in `prunedSinkCountById`
+  //      so intermediate trunk nodes never draw stray sink boxes across child branches.
   const sinkArrsByParent = new Map<
     number,
     { vals: number[]; oob: number; worstIdx: number; worstLat: number; count: number; rolledUp: boolean }
   >()
+  const prunedSinkCountById = new Map<number, number>()
+
   for (const i of bestSinkByPhys.values()) {
     const rawParent = s.parentNodeId[i]
     let anchor = rawParent
@@ -380,6 +578,13 @@ export function buildHorizontalCtsTreeLayout({
     }
     if (anchor < 0 || !kept.has(anchor)) continue
 
+    const isRolledUp = anchor !== rawParent
+    const visibleKids = keptChildrenById.get(anchor)
+    if (isRolledUp && visibleKids && visibleKids.length > 0) {
+      prunedSinkCountById.set(anchor, (prunedSinkCountById.get(anchor) ?? 0) + 1)
+      continue
+    }
+
     const arr = s.arrivalPs[i]
     const isOob = (s.flags[i] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0
     let ent = sinkArrsByParent.get(anchor)
@@ -390,12 +595,12 @@ export function buildHorizontalCtsTreeLayout({
         worstIdx: i,
         worstLat: Number.isFinite(arr) ? arr : -Infinity,
         count: 0,
-        rolledUp: anchor !== rawParent,
+        rolledUp: isRolledUp,
       }
       sinkArrsByParent.set(anchor, ent)
     }
     ent.count++
-    if (anchor !== rawParent) ent.rolledUp = true
+    if (isRolledUp) ent.rolledUp = true
     if (isOob) ent.oob++
     if (Number.isFinite(arr)) {
       ent.vals.push(arr)
@@ -432,48 +637,42 @@ export function buildHorizontalCtsTreeLayout({
     }
   }
 
-  // 6. Build kept child adjacency & pruned child counts.
-  const keptChildrenById = new Map<number, number[]>()
-  const prunedChildCountById = new Map<number, number>()
-  const keptRoots: number[] = []
-  for (const nid of keptOrder) {
-    const pid = parentInScope.get(nid)
-    if (pid === undefined || !kept.has(pid)) {
-      keptRoots.push(nid)
-    }
-    const allKids = childrenInScope.get(nid) || []
-    const visibleKids: number[] = []
-    let prunedCnt = 0
-    for (const ch of allKids) {
-      if (kept.has(ch)) visibleKids.push(ch)
-      else prunedCnt++
-    }
-    keptChildrenById.set(nid, visibleKids)
-    if (prunedCnt > 0) prunedChildCountById.set(nid, prunedCnt)
-  }
-
-  const effectiveDepthOf = (idx: number) =>
-    store.getEffectiveDepth(nd.clockId[idx], nd.depth[idx], effectiveClockId)
-
   // 7. Classify timing availability & compute exact or interpolated plotArrivalPs for every kept node.
+  //    Guard against degenerate constant/zero dummy node arrival_ps across multi-level trees so
+  //    nodes never collapse onto a single vertical line and destroy the tree structure.
   let timedNodeCount = 0
   let nodeMinDepth = Infinity
   let nodeMaxDepth = 0
+  let minNodeArr = Infinity
+  let maxNodeArr = -Infinity
   for (const nid of keptOrder) {
     const idx = store.nodeIdxById.get(nid)!
     const d = effectiveDepthOf(idx)
     if (d < nodeMinDepth) nodeMinDepth = d
     if (d > nodeMaxDepth) nodeMaxDepth = d
-    if (Number.isFinite(nd.arrivalPs[idx])) timedNodeCount++
+    const rawArr = nd.arrivalPs[idx]
+    if (Number.isFinite(rawArr)) {
+      timedNodeCount++
+      if (rawArr < minNodeArr) minNodeArr = rawArr
+      if (rawArr > maxNodeArr) maxNodeArr = rawArr
+    }
   }
   if (!Number.isFinite(nodeMinDepth)) nodeMinDepth = 0
   if (nodeMaxDepth < nodeMinDepth) nodeMaxDepth = nodeMinDepth
 
   const hasSinkTiming = allSinkLats.length > 0 || (sinkMaxLat !== null && Number.isFinite(sinkMaxLat))
+  const isDegenerateConstantNodes =
+    timedNodeCount > 1 &&
+    nodeMaxDepth > nodeMinDepth &&
+    Number.isFinite(minNodeArr) &&
+    Number.isFinite(maxNodeArr) &&
+    (maxNodeArr - minNodeArr) <= 0.1
+
+  const effectiveTimedCount = isDegenerateConstantNodes ? 0 : timedNodeCount
   const timingStatus: CtsTimingStatus =
-    timedNodeCount === keptOrder.length && keptOrder.length > 0
+    effectiveTimedCount === keptOrder.length && keptOrder.length > 0
       ? 'exact'
-      : timedNodeCount > 0
+      : effectiveTimedCount > 0
         ? 'partial'
         : hasSinkTiming
           ? 'sink_only'
@@ -492,6 +691,7 @@ export function buildHorizontalCtsTreeLayout({
       isEstById.set(nid, false)
     }
   } else if (timingStatus === 'partial' || timingStatus === 'sink_only') {
+    const rawCellArr = (idx: number) => (isDegenerateConstantNodes ? Number.NaN : nd.arrivalPs[idx])
     const descAnchor = new Map<number, { lat: number; depth: number } | null>()
     const anchorVisited = new Set<number>()
     const computeDescAnchor = (nid: number): { lat: number; depth: number } | null => {
@@ -499,7 +699,7 @@ export function buildHorizontalCtsTreeLayout({
       if (anchorVisited.has(nid)) return null
       anchorVisited.add(nid)
       const idx = store.nodeIdxById.get(nid)!
-      const raw = nd.arrivalPs[idx]
+      const raw = rawCellArr(idx)
       const dep = effectiveDepthOf(idx)
       if (Number.isFinite(raw)) {
         const res = { lat: raw, depth: dep }
@@ -538,7 +738,7 @@ export function buildHorizontalCtsTreeLayout({
       if (visited.has(nid)) return
       visited.add(nid)
       const idx = store.nodeIdxById.get(nid)!
-      const raw = nd.arrivalPs[idx]
+      const raw = rawCellArr(idx)
       const dep = effectiveDepthOf(idx)
       let resolved: number
       if (Number.isFinite(raw)) {
@@ -562,7 +762,7 @@ export function buildHorizontalCtsTreeLayout({
     const rootBaseLat = sinkMinLat !== null && sinkMinLat < 0 ? sinkMinLat : 0
     for (const r of keptRoots) {
       const rIdx = store.nodeIdxById.get(r)!
-      const rRaw = nd.arrivalPs[rIdx]
+      const rRaw = rawCellArr(rIdx)
       walkTopDown(r, Number.isFinite(rRaw) ? rRaw : rootBaseLat, effectiveDepthOf(rIdx), tdVisited)
     }
     for (const nid of keptOrder) {
@@ -693,7 +893,7 @@ export function buildHorizontalCtsTreeLayout({
     const pIdx = pid >= 0 ? store.nodeIdxById.get(pid) : undefined
     const pArr = pIdx !== undefined ? nd.arrivalPs[pIdx] : Number.NaN
     const isClockEntry = pIdx !== undefined && nd.clockId[pIdx] !== cid
-    const stageDelayPs = Number.isFinite(rawArr) && Number.isFinite(pArr)
+    const stageDelayPs = !isDegenerateConstantNodes && Number.isFinite(rawArr) && Number.isFinite(pArr)
       ? Number((rawArr - pArr).toFixed(1))
       : null
 
@@ -704,7 +904,7 @@ export function buildHorizontalCtsTreeLayout({
       isClockEntry,
       depth: dep,
       role: nd.role[idx],
-      arrivalPs: rawArr,
+      arrivalPs: isDegenerateConstantNodes ? Number.NaN : rawArr,
       plotArrivalPs: plotArr,
       isTimingEstimated: Boolean(isEstById.get(nid)),
       stageDelayPs,
@@ -717,6 +917,7 @@ export function buildHorizontalCtsTreeLayout({
       ySlot: ySlotById.get(nid) ?? 0,
       sinkBand: sinkBandByNode.get(nid) || null,
       prunedChildCount: prunedChildCountById.get(nid) ?? 0,
+      prunedSinkCount: prunedSinkCountById.get(nid) ?? 0,
     }
     byId.set(nid, item)
     laidOut.push(item)
@@ -741,7 +942,7 @@ export function buildHorizontalCtsTreeLayout({
     axisMax,
     useLatencyX,
     timingStatus,
-    timedNodeCount,
+    timedNodeCount: effectiveTimedCount,
     sinkMinLat,
     sinkMedLat,
     sinkMaxLat,

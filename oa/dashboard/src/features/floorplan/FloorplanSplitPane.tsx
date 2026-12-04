@@ -8,7 +8,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { Columns2, LoaderCircle, Rows2, Terminal, X } from 'lucide-react'
+import { Columns2, GitBranch, LayoutGrid, LoaderCircle, Rows2, Terminal, X } from 'lucide-react'
 import type { AtlasCatalog, AtlasProject } from '@/features/atlas/atlasContext'
 import {
   FloorplanCanvas,
@@ -17,7 +17,7 @@ import {
   type CanvasTool,
 } from './FloorplanCanvas'
 import type { InspectorTab } from './FloorplanInspector'
-import type { CtsPanelTab } from './CtsAnalyzerDock'
+import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from './CtsAnalyzerDock'
 import {
   DESIGN_STEPS,
   getStageSpec,
@@ -81,13 +81,32 @@ export interface PaneInitialViewConfig {
   colorBy?: ColorBy
 }
 
+export type SplitPaneViewMode = 'layout' | 'cts_tree'
+
 export interface PaneDbSource {
   projectId: string
   blockId: string
   fpId: string
   preferredStep?: string
   initialView?: PaneInitialViewConfig
+  initialViewMode?: SplitPaneViewMode
+  initialCtsGraphMode?: CtsTreeGraphMode
   applyNonce?: number
+}
+
+export interface PrimaryCtsLink {
+  fpId: string
+  paneNumber: number
+  paneMode: SplitPaneViewMode
+  ctsPackStore: CtsPackStore | null
+  ctsView: CtsViewState
+  onCtsViewChange: (next: CtsViewState) => void
+  hoveredNodeId: number | null
+  onHoverNode: (nodeId: number | null) => void
+  hoveredSinkIdx: number | null
+  onHoverSink: (sinkIdx: number | null) => void
+  onFocusPoint: (xUm: number, yUm: number) => void
+  onOpenSinksPanel: () => void
 }
 
 export interface SecondaryPaneSummary {
@@ -103,6 +122,8 @@ export interface SecondaryPaneController {
   getSummary: () => SecondaryPaneSummary
   getCanvasHandle: () => CanvasHandle | null
   getCommandAccessor: () => PaneCommandAccessor
+  getViewMode: () => SplitPaneViewMode
+  setViewMode: (mode: SplitPaneViewMode) => void
 }
 
 export interface SplitPaneInspectorBinding {
@@ -182,6 +203,9 @@ interface SplitPaneHeaderProps {
   workspace: FloorplanWorkspaceData | null
   selectedFpId: string
   loading?: boolean
+  viewMode?: SplitPaneViewMode
+  hasCtsPack?: boolean
+  onChangeViewMode?: (mode: SplitPaneViewMode) => void
   onFocus: () => void
   onChangeProject: (projectId: string) => void
   onChangeBlock: (blockId: string) => void
@@ -202,6 +226,9 @@ export function SplitPaneHeader({
   workspace,
   selectedFpId,
   loading = false,
+  viewMode = 'layout',
+  hasCtsPack = false,
+  onChangeViewMode,
   onFocus,
   onChangeProject,
   onChangeBlock,
@@ -342,6 +369,37 @@ export function SplitPaneHeader({
       </div>
 
       <div className="fp-pane-actions">
+        {onChangeViewMode && (
+          <div className="fp-pane-mode-seg" role="group" aria-label={`창 ${paneNumber} 뷰 전환`}>
+            <button
+              type="button"
+              aria-pressed={viewMode === 'layout'}
+              title="도면 뷰로 전환"
+              onClick={e => {
+                e.stopPropagation()
+                onFocus()
+                onChangeViewMode('layout')
+              }}
+            >
+              <LayoutGrid size={11} aria-hidden="true" />
+              <span>도면</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === 'cts_tree'}
+              disabled={!hasCtsPack && viewMode !== 'cts_tree'}
+              title={hasCtsPack ? 'CTS Tree(Latency · Level · 계층도) 뷰로 전환' : '이 버전에 CTS 데이터가 없습니다'}
+              onClick={e => {
+                e.stopPropagation()
+                onFocus()
+                onChangeViewMode('cts_tree')
+              }}
+            >
+              <GitBranch size={11} aria-hidden="true" />
+              <span>CTS Tree</span>
+            </button>
+          </div>
+        )}
         <button
           type="button"
           className="fp-pane-icon-btn"
@@ -515,6 +573,7 @@ interface SecondarySplitPaneProps {
   onOpenFloatingNav?: () => void
   blockTargetOverrides?: Record<string, number | null>
   onSaveBlockTargetLvt?: (projectAreaId: string, blockId: string, next: number | null) => Promise<void>
+  primaryCtsLink?: PrimaryCtsLink | null
 }
 
 export function SecondarySplitPane({
@@ -539,7 +598,10 @@ export function SecondarySplitPane({
   onOpenFloatingNav,
   blockTargetOverrides,
   onSaveBlockTargetLvt,
+  primaryCtsLink,
 }: SecondarySplitPaneProps) {
+  const [paneMode, setPaneMode] = useState<SplitPaneViewMode>(initialSource.initialViewMode || 'layout')
+  const [initialCtsGraphMode, setInitialCtsGraphMode] = useState<CtsTreeGraphMode>(initialSource.initialCtsGraphMode || 'latency')
   const [projectId, setProjectId] = useState(initialSource.projectId || projects[0]?.id || '')
   const [selectedBlockId, setSelectedBlockId] = useState(initialSource.blockId || '')
   const [selectedFpId, setSelectedFpId] = useState(initialSource.fpId || '')
@@ -582,7 +644,7 @@ export function SecondarySplitPane({
   const [ctsHoveredSinkIdx, setCtsHoveredSinkIdx] = useState<number | null>(null)
   const [activeDensityMap, setActiveDensityMap] = useState<DensityMapMode>('off')
   const [vtSplitLlp, setVtSplitLlp] = useState<boolean>(false)
-  const [inspectorTab, setInspectorTab] = useState<Exclude<InspectorTab, 'review'>>('layout')
+  const [inspectorTab, setInspectorTab] = useState<Exclude<InspectorTab, 'review'>>(initialSource.initialViewMode === 'cts_tree' ? 'cts' : 'layout')
   const canvasHandleRef = useRef<CanvasHandle | null>(null)
 
   const project = projects.find(p => p.id === projectId)
@@ -941,7 +1003,7 @@ export function SecondarySplitPane({
     const sc = detail?.scene
     const ctsSummary = detail?.cts_pack
     setCtsView({ ...DEFAULT_CTS_VIEW_STATE })
-    setCtsPanelTab('overview')
+    setCtsPanelTab(prev => (stateRef.current.paneMode === 'cts_tree' && prev === 'sinks' ? 'sinks' : 'overview'))
     setCtsHoveredNodeId(null)
     setCtsHoveredSinkIdx(null)
     if (!sc || !ctsSummary) {
@@ -1140,6 +1202,8 @@ export function SecondarySplitPane({
     pendingFpIdRef.current = initialSource.fpId || ''
     pendingStepRef.current = initialSource.preferredStep || ''
     pendingViewRef.current = initialSource.initialView || null
+    if (initialSource.initialViewMode) setPaneMode(initialSource.initialViewMode)
+    if (initialSource.initialCtsGraphMode) setInitialCtsGraphMode(initialSource.initialCtsGraphMode)
     if (initialSource.projectId && initialSource.projectId !== projectId) {
       setProjectId(initialSource.projectId)
     }
@@ -1159,6 +1223,8 @@ export function SecondarySplitPane({
     initialSource.fpId,
     initialSource.preferredStep,
     initialSource.initialView,
+    initialSource.initialViewMode,
+    initialSource.initialCtsGraphMode,
     projectId,
     selectedBlockId,
     selectedFpId,
@@ -1211,6 +1277,7 @@ export function SecondarySplitPane({
 
   // Register lightweight controller ref in parent
   const stateRef = useRef({
+    paneMode,
     projectId,
     selectedBlockId,
     selectedFpId,
@@ -1233,6 +1300,7 @@ export function SecondarySplitPane({
     handleInspectorTabChange,
   })
   stateRef.current = {
+    paneMode,
     projectId,
     selectedBlockId,
     selectedFpId,
@@ -1273,7 +1341,9 @@ export function SecondarySplitPane({
           dieH: Math.max(y1 - y0, 10),
         }
       },
-      getCanvasHandle: () => canvasHandleRef.current,
+      getCanvasHandle: () => (stateRef.current.paneMode === 'layout' ? canvasHandleRef.current : null),
+      getViewMode: () => stateRef.current.paneMode,
+      setViewMode: nextMode => setPaneMode(nextMode),
       getCommandAccessor: () => {
         const s = stateRef.current
         return {
@@ -1429,6 +1499,34 @@ export function SecondarySplitPane({
           ? 'Cell 배치 불러오는 중…'
           : ''
 
+  const isLinkedToPrimaryCts = Boolean(
+    paneMode === 'cts_tree'
+    && primaryCtsLink
+    && primaryCtsLink.paneMode === 'layout'
+    && primaryCtsLink.fpId
+    && selectedFpId === primaryCtsLink.fpId
+    && (primaryCtsLink.ctsPackStore || ctsPackStore),
+  )
+  const effectivePaneCtsStore = isLinkedToPrimaryCts
+    ? (primaryCtsLink!.ctsPackStore || ctsPackStore)
+    : ctsPackStore
+  const effectivePaneCtsView = isLinkedToPrimaryCts ? primaryCtsLink!.ctsView : ctsView
+  const effectivePaneOnCtsViewChange = useCallback((next: CtsViewState) => {
+    if (isLinkedToPrimaryCts && primaryCtsLink) {
+      primaryCtsLink.onCtsViewChange({ ...next, enabled: true })
+    } else {
+      handleCtsViewChange(next)
+    }
+  }, [isLinkedToPrimaryCts, primaryCtsLink, handleCtsViewChange])
+  const effectivePaneHoveredNodeId = isLinkedToPrimaryCts ? primaryCtsLink!.hoveredNodeId : ctsHoveredNodeId
+  const effectivePaneOnHoverNode = isLinkedToPrimaryCts ? primaryCtsLink!.onHoverNode : setCtsHoveredNodeId
+  const effectivePaneHoveredSinkIdx = isLinkedToPrimaryCts ? primaryCtsLink!.hoveredSinkIdx : ctsHoveredSinkIdx
+  const effectivePaneOnHoverSink = isLinkedToPrimaryCts ? primaryCtsLink!.onHoverSink : setCtsHoveredSinkIdx
+  const effectivePaneFocusPoint = isLinkedToPrimaryCts
+    ? primaryCtsLink!.onFocusPoint
+    : (xUm: number, yUm: number) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)
+  const hasPaneCtsPack = Boolean(effectivePaneCtsStore || detail?.cts_pack)
+
   return (
     <div className="fp-split-pane-inner" onPointerDown={onFocus}>
       <SplitPaneHeader
@@ -1441,6 +1539,9 @@ export function SecondarySplitPane({
         workspace={workspace}
         selectedFpId={selectedFpId}
         loading={isBusy}
+        viewMode={paneMode}
+        hasCtsPack={hasPaneCtsPack}
+        onChangeViewMode={setPaneMode}
         onFocus={onFocus}
         onChangeProject={nextPid => {
           pendingFpIdRef.current = ''
@@ -1464,7 +1565,67 @@ export function SecondarySplitPane({
         onContextMenu={pos => onOpenContextMenu(pos, 'header')}
       />
 
-      {error ? (
+      {paneMode === 'cts_tree' ? (
+        error ? (
+          <div className="fp-pane-empty" role="alert">
+            <strong>불러오기 오류</strong>
+            <p>{error}</p>
+          </div>
+        ) : effectivePaneCtsStore ? (
+          <div
+            className="fp-pane-cts-host"
+            onContextMenu={e => {
+              e.preventDefault()
+              e.stopPropagation()
+              onFocus()
+              onOpenContextMenu({ clientX: e.clientX, clientY: e.clientY }, 'canvas')
+            }}
+          >
+            <CtsAnalyzerDock
+              store={effectivePaneCtsStore}
+              view={effectivePaneCtsView}
+              onViewChange={effectivePaneOnCtsViewChange}
+              dockTab="tree"
+              onDockTabChange={next => {
+                if (next === 'sinks') {
+                  if (isLinkedToPrimaryCts && primaryCtsLink) {
+                    primaryCtsLink.onOpenSinksPanel()
+                  } else {
+                    handleOpenCtsSubTab('sinks', false)
+                  }
+                }
+              }}
+              hoveredNodeId={effectivePaneHoveredNodeId}
+              onHoverNode={effectivePaneOnHoverNode}
+              hoveredSinkIdx={effectivePaneHoveredSinkIdx}
+              onHoverSink={effectivePaneOnHoverSink}
+              onFocusNodeInLayout={effectivePaneFocusPoint}
+              layoutMode="pane"
+              initialGraphMode={initialCtsGraphMode}
+              linkedLayoutLabel={isLinkedToPrimaryCts && primaryCtsLink ? `창 ${primaryCtsLink.paneNumber} 도면 연동` : undefined}
+            />
+          </div>
+        ) : (wsLoading || detailLoading || ctsPackLoading) ? (
+          <div className="fp-pane-empty" role="status" aria-live="polite">
+            <LoaderCircle size={22} className="spin" aria-hidden="true" />
+            <strong>CTS Tree 데이터를 불러오는 중…</strong>
+            <p>{contextText || '선택한 DB의 Clock Tree를 준비하고 있습니다.'}</p>
+          </div>
+        ) : (
+          <div className="fp-pane-empty">
+            <GitBranch size={20} aria-hidden="true" />
+            <strong>선택한 버전에 CTS 데이터가 없습니다</strong>
+            <p>CTS 팩이 포함된 버전을 선택하거나 도면 뷰로 전환하세요.</p>
+            <button
+              type="button"
+              className="fp-cts-mini-btn"
+              onClick={() => setPaneMode('layout')}
+            >
+              도면으로 전환
+            </button>
+          </div>
+        )
+      ) : error ? (
         <div className="fp-pane-empty" role="alert">
           <strong>불러오기 오류</strong>
           <p>{error}</p>

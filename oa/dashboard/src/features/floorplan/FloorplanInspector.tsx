@@ -3,7 +3,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, FolderInput, GitBranch, ListFil
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
-import { CtsAnalyzerDock, type CtsPanelTab } from './CtsAnalyzerDock'
+import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from './CtsAnalyzerDock'
 import {
   AHB_CHECKLIST_ITEM_ID,
   BIST_CHECKLIST_ITEM_ID,
@@ -94,6 +94,7 @@ interface FloorplanInspectorProps {
   inspectorWide?: boolean
   onToggleInspectorWide?: () => void
   onFocusCtsPoint?: (xUm: number, yUm: number) => void
+  onOpenCtsTreeInSplit?: (axis: 'row' | 'col', mode?: CtsTreeGraphMode) => void
   onToggleAllInstances?: () => void
   isTop: boolean
   selectedInst: string
@@ -302,6 +303,7 @@ export function FloorplanInspector({
   inspectorWide = false,
   onToggleInspectorWide,
   onFocusCtsPoint,
+  onOpenCtsTreeInSplit,
   onToggleAllInstances,
   isTop,
   selectedInst,
@@ -1813,6 +1815,7 @@ export function FloorplanInspector({
                 hoveredSinkIdx={ctsHoveredSinkIdx}
                 onHoverSink={onCtsHoverSink || (() => {})}
                 onFocusNodeInLayout={onFocusCtsPoint}
+                onOpenInSplit={onOpenCtsTreeInSplit}
               />
             )}
           </div>
