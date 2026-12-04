@@ -4202,6 +4202,12 @@ export default function FloorplanReviewPage() {
                     onVtSplitLlpChange={setVtSplitLlp}
                     ctsPackStore={ctsPackStore}
                     routingPackStore={routingPackStore}
+                    fpVersionId={detail.fp_version.id}
+                    compareFpVersionId={compareFpId && compareFpId !== detail.fp_version.id ? compareFpId : null}
+                    netRoutePackSummary={detail.net_route_pack ?? null}
+                    compareHasNetRoutePack={Boolean(detail.compare_fp_version?.net_route_pack || detail.compare_fp_version?.has_net_route_pack)}
+                    authRequest={auth.request}
+                    demoMode={atlas.demo}
                     ctsView={ctsView}
                     onCtsViewChange={handleCtsViewChange}
                     ctsDockOpen={!isSecondaryFocused && isCtsPanelActive && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree') && !(isFullscreen && floatingNavCollapsed)}

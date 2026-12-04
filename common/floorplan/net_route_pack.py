@@ -29,6 +29,7 @@ Architecture:
 """
 from __future__ import annotations
 
+from array import array
 from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -37,7 +38,8 @@ import json
 import lzma
 import math
 import struct
-from typing import Iterable, Literal, Sequence
+import sys
+from typing import Any, Iterable, Literal, Sequence
 import zlib
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -56,6 +58,23 @@ NET_ROUTE_BATCH_ENTRY_HEADER = struct.Struct("<32sI")  # sha256(32B), byte_lengt
 
 NET_ROUTE_CHUNK_BODY_MAGIC = b"NETC"
 NET_ROUTE_CHUNK_BODY_HEADER = struct.Struct("<4sIIIIIIII")  # magic, ver, nets, h, v, diag, via_exc, ndr_exc, taper_exc
+
+# Zero-copy WebGL2 SoA render payload (`DAFPNRB1` v1)
+# Header (40 bytes, LE): magic(8), version(u32), flags(u32), seg_count(u32), via_count(u32),
+#   net_count(u32), chunks_read(u32), chunks_total(u32), meta_json_len(u32)
+# Body:
+#   - segments: seg_count * 6 float32  [x0, y0, x1, y1, width_um, layer_idx | (tag << 8)]
+#   - vias:     via_count * 4 float32  [x, y, from_layer_idx, to_layer_idx | (tag << 8)]
+#   - meta:     UTF-8 JSON (meta_json_len bytes)
+NET_ROUTE_RENDER_BIN_MAGIC = b"DAFPNRB1"
+NET_ROUTE_RENDER_BIN_HEADER = struct.Struct("<8sIIIIIIII")
+NET_ROUTE_RENDER_FLAG_TRUNCATED = 1
+NET_ROUTE_TAG_NORMAL = 0
+NET_ROUTE_TAG_ADDED = 1
+NET_ROUTE_TAG_REMOVED = 2
+NET_ROUTE_TAG_MODIFIED_NEW = 3
+NET_ROUTE_TAG_MODIFIED_OLD = 4
+NET_ROUTE_TAG_NDR = 5
 
 NET_ROUTE_PACK_FORMAT = "design-atlas.fp-net-route"
 NET_ROUTE_PACK_FORMAT_VERSION = 1
@@ -176,6 +195,8 @@ class NetRouteChunkRef(BaseModel):
     last_net: str = Field(min_length=1, max_length=1024)
     bbox_um: tuple[float, float, float, float]
     layer_mask: int = Field(ge=0)
+    # 8x8 spatial tile occupancy bitmask on die_bbox_um (16-char lowercase hex, optional for backward compat)
+    tile_mask_hex: str | None = Field(default=None, max_length=16)
 
 
 class NetRoutePackTotals(BaseModel):
@@ -283,6 +304,7 @@ class BuiltNetRouteChunk:
     last_net: str
     bbox_um: tuple[float, float, float, float]
     layer_mask: int
+    tile_mask: int = 0
 
 
 @dataclass(frozen=True)
@@ -1062,10 +1084,19 @@ def _resolve_segment_width_um(
     return 0.05
 
 
+def decompress_net_route_chunk_raw(framed_bytes: bytes) -> bytes:
+    """Validate and decompress a framed `DAFPNET1` chunk artifact into raw `NETC` bytes."""
+    _, atype, codec_code, body = unpack_net_route_frame(framed_bytes)
+    if atype != NET_ROUTE_ARTIFACT_TYPE_CHUNK:
+        raise DomainError("Expected DAFPNET1 chunk artifact.", code="invalid_net_route_pack", status_code=422)
+    return _decompress_payload(body, codec_code, max_bytes=MAX_NET_ROUTE_CHUNK_RAW_BYTES)
+
+
 def decode_net_route_chunk(
     framed_bytes: bytes,
     index: NetRoutePackIndex,
     *,
+    raw_body: bytes | None = None,
     target_nets: set[str] | None = None,
     net_prefix: str | None = None,
     bbox_um: tuple[float, float, float, float] | None = None,
@@ -1074,10 +1105,7 @@ def decode_net_route_chunk(
     max_nets: int | None = None,
 ) -> list[DecodedNetRoute]:
     """Decode a self-contained `DAFPNET1` chunk artifact with optional net/prefix/bbox/layer filtering."""
-    _, atype, codec_code, body = unpack_net_route_frame(framed_bytes)
-    if atype != NET_ROUTE_ARTIFACT_TYPE_CHUNK:
-        raise DomainError("Expected DAFPNET1 chunk artifact.", code="invalid_net_route_pack", status_code=422)
-    raw = _decompress_payload(body, codec_code, max_bytes=MAX_NET_ROUTE_CHUNK_RAW_BYTES)
+    raw = raw_body if raw_body is not None else decompress_net_route_chunk_raw(framed_bytes)
     mv = memoryview(raw)
     if len(mv) < NET_ROUTE_CHUNK_BODY_HEADER.size:
         raise DomainError("Truncated DAFPNET1 chunk body.", code="invalid_net_route_pack", status_code=422)
@@ -1400,6 +1428,417 @@ def decode_net_route_chunk(
     return out
 
 
+def decode_net_route_chunk_into_arrays(
+    raw_body: bytes,
+    index: NetRoutePackIndex,
+    *,
+    seg_f32: array,
+    via_f32: array,
+    target_nets: set[str] | None = None,
+    net_prefix: str | None = None,
+    bbox_um: tuple[float, float, float, float] | None = None,
+    layer_indices: set[int] | None = None,
+    include_vias: bool = True,
+    max_nets: int = 50_000,
+    max_segments: int = 250_000,
+    max_net_names: int = 500,
+    tag_override: int | None = None,
+) -> tuple[list[str], int, int, int, bool]:
+    """Zero-dataclass-allocation fast decoder appending directly into float32 WebGL SoA arrays.
+
+    Appends 6 float32s per segment: `[x0, y0, x1, y1, width_um, float(layer_idx | (tag << 8))]`.
+    Appends 4 float32s per via: `[x, y, float(from_layer_idx), float(to_layer_idx | (tag << 8))]`.
+    Returns `(sample_net_names, matched_net_count, added_seg_count, added_via_count, truncated)`.
+    """
+    mv = memoryview(raw_body)
+    if len(mv) < NET_ROUTE_CHUNK_BODY_HEADER.size:
+        raise DomainError("Truncated DAFPNET1 chunk body.", code="invalid_net_route_pack", status_code=422)
+
+    magic, ver, net_count, h_cnt, v_cnt, d_cnt, via_exc_cnt, ndr_exc_cnt, taper_exc_cnt = (
+        NET_ROUTE_CHUNK_BODY_HEADER.unpack_from(mv, 0)
+    )
+    if magic != NET_ROUTE_CHUNK_BODY_MAGIC or ver != 1:
+        raise DomainError("Corrupt DAFPNET1 chunk body header.", code="invalid_net_route_pack", status_code=422)
+    pos = NET_ROUTE_CHUNK_BODY_HEADER.size
+
+    chunk_gcd_l, pos = _decode_uvarints(mv, pos, 1)
+    chunk_coord_gcd = max(1, chunk_gcd_l[0])
+    local_layer_names, pos = _decode_str_table(mv, pos)
+    local_ndr_names, pos = _decode_str_table(mv, pos)
+    local_via_names, pos = _decode_str_table(mv, pos)
+    taper_tbl_cnt_l, pos = _decode_uvarints(mv, pos, 1)
+    taper_tbl_cnt = taper_tbl_cnt_l[0]
+    local_taper_vals: list[float] = []
+    if taper_tbl_cnt:
+        t_bytes = taper_tbl_cnt * 4
+        if pos + t_bytes > len(mv):
+            raise DomainError("Truncated taper width table in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
+        local_taper_vals = [float(x) for x in struct.unpack_from(f"<{taper_tbl_cnt}f", mv, pos)]
+        pos += t_bytes
+
+    global_layer_id_by_name = {nm: i for i, nm in enumerate(index.metal_layers)}
+    local_to_global_layer = [global_layer_id_by_name.get(nm, idx) for idx, nm in enumerate(local_layer_names)]
+
+    prefix_lens, pos = _decode_uvarints(mv, pos, net_count)
+    suffix_lens, pos = _decode_uvarints(mv, pos, net_count)
+    names: list[str] = [""] * net_count
+    prev_b = b""
+    for i in range(net_count):
+        plen = prefix_lens[i]
+        slen = suffix_lens[i]
+        if plen > len(prev_b) or pos + slen > len(mv):
+            raise DomainError("Corrupt front-coded net names in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
+        cur_b = prev_b[:plen] + bytes(mv[pos : pos + slen])
+        pos += slen
+        prev_b = cur_b
+        names[i] = cur_b.decode("utf-8", "replace")
+    anchor_xd, pos = _decode_svarints(mv, pos, net_count)
+    anchor_yd, pos = _decode_svarints(mv, pos, net_count)
+
+    ndr_by_net: dict[int, int] = {}
+    if ndr_exc_cnt:
+        ndr_d, pos = _decode_uvarints(mv, pos, ndr_exc_cnt)
+        if pos + ndr_exc_cnt > len(mv):
+            raise DomainError("Truncated NDR stream in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
+        ndr_vals = bytes(mv[pos : pos + ndr_exc_cnt])
+        pos += ndr_exc_cnt
+        cur_n = 0
+        for i in range(ndr_exc_cnt):
+            cur_n += ndr_d[i]
+            ndr_by_net[cur_n] = ndr_vals[i]
+
+    h_counts, pos = _decode_uvarints(mv, pos, net_count)
+    v_counts, pos = _decode_uvarints(mv, pos, net_count)
+    if d_cnt:
+        d_counts, pos = _decode_uvarints(mv, pos, net_count)
+    else:
+        d_counts = [0] * net_count
+
+    h_layers = bytes(mv[pos : pos + h_cnt]) if h_cnt else b""
+    pos += h_cnt
+    h_yd, pos = _decode_svarints(mv, pos, h_cnt) if h_cnt else ([], pos)
+    h_xd, pos = _decode_svarints(mv, pos, h_cnt) if h_cnt else ([], pos)
+    h_ln, pos = _decode_uvarints(mv, pos, h_cnt) if h_cnt else ([], pos)
+
+    v_layers = bytes(mv[pos : pos + v_cnt]) if v_cnt else b""
+    pos += v_cnt
+    v_xd, pos = _decode_svarints(mv, pos, v_cnt) if v_cnt else ([], pos)
+    v_yd, pos = _decode_svarints(mv, pos, v_cnt) if v_cnt else ([], pos)
+    v_ln, pos = _decode_uvarints(mv, pos, v_cnt) if v_cnt else ([], pos)
+
+    d_layers = bytes(mv[pos : pos + d_cnt]) if d_cnt else b""
+    pos += d_cnt
+    d_x0d, pos = _decode_svarints(mv, pos, d_cnt) if d_cnt else ([], pos)
+    d_y0d, pos = _decode_svarints(mv, pos, d_cnt) if d_cnt else ([], pos)
+    d_dxv, pos = _decode_svarints(mv, pos, d_cnt) if d_cnt else ([], pos)
+    d_dyv, pos = _decode_svarints(mv, pos, d_cnt) if d_cnt else ([], pos)
+
+    vias_by_net: dict[int, list[tuple[int, int, int, int]]] = {}
+    if via_exc_cnt and include_vias:
+        vn_d, pos = _decode_uvarints(mv, pos, via_exc_cnt)
+        _, pos = _decode_uvarints(mv, pos, via_exc_cnt)  # vm_ids not needed for WebGL box
+        v_fl = bytes(mv[pos : pos + via_exc_cnt])
+        pos += via_exc_cnt
+        v_tl = bytes(mv[pos : pos + via_exc_cnt])
+        pos += via_exc_cnt
+        v_xr_e, pos = _decode_uvarints(mv, pos, via_exc_cnt)
+        v_yr_e, pos = _decode_uvarints(mv, pos, via_exc_cnt)
+        cur_vn = 0
+        for i in range(via_exc_cnt):
+            cur_vn += vn_d[i]
+            vias_by_net.setdefault(cur_vn, []).append((v_fl[i], v_tl[i], v_xr_e[i], v_yr_e[i]))
+    elif via_exc_cnt:
+        _, pos = _decode_uvarints(mv, pos, via_exc_cnt)
+        _, pos = _decode_uvarints(mv, pos, via_exc_cnt)
+        pos += via_exc_cnt * 2
+        _, pos = _decode_uvarints(mv, pos, via_exc_cnt)
+        _, pos = _decode_uvarints(mv, pos, via_exc_cnt)
+
+    taper_map: dict[tuple[int, int], float] = {}
+    if taper_exc_cnt:
+        t_kinds = bytes(mv[pos : pos + taper_exc_cnt])
+        pos += taper_exc_cnt
+        t_idx_d, pos = _decode_uvarints(mv, pos, taper_exc_cnt)
+        t_w_ids, pos = _decode_uvarints(mv, pos, taper_exc_cnt)
+        prev_k = -1
+        prev_si = 0
+        for i in range(taper_exc_cnt):
+            k = t_kinds[i]
+            if k != prev_k:
+                prev_k = k
+                prev_si = 0
+            prev_si += t_idx_d[i]
+            tw_i = t_w_ids[i]
+            if 0 <= tw_i < len(local_taper_vals):
+                taper_map[(k, prev_si)] = local_taper_vals[tw_i]
+
+    scale = (index.coord_gcd_dbu * chunk_coord_gcd) / index.dbu_per_micron
+    ndr_by_name = {r.name: r for r in index.ndr_rules}
+    default_layer_widths = [
+        index.layer_default_widths_um[g] if g < len(index.layer_default_widths_um) else 0.05
+        for g in range(max(len(index.metal_layers), len(local_layer_names), 16))
+    ]
+    # Precompute per-(local_ndr_id, local_layer_idx) width lookup table
+    ndr_width_cache: dict[tuple[int, int], float] = {}
+
+    default_via_pairs: list[tuple[int, int]] = []
+    if include_vias:
+        for pair_key in index.default_via_by_layer_pair:
+            fl_s, _, tl_s = pair_key.partition("-")
+            if fl_s.isdigit() and tl_s.isdigit():
+                fl_i, tl_i = int(fl_s), int(tl_s)
+                if tl_i == fl_i + 1:
+                    default_via_pairs.append((fl_i, tl_i))
+
+    bx0 = by0 = bx1 = by1 = 0.0
+    has_bbox = bbox_um is not None
+    if bbox_um is not None:
+        bx0, by0, bx1, by1 = bbox_um
+
+    has_layer_filter = layer_indices is not None
+    sample_names: list[str] = []
+    matched_nets = 0
+    added_segs = 0
+    added_vias = 0
+    truncated = False
+
+    h_off = 0
+    v_off = 0
+    d_off = 0
+    cur_ax = cur_ay = 0
+
+    for ni in range(net_count):
+        cur_ax += anchor_xd[ni]
+        cur_ay += anchor_yd[ni]
+        hc = h_counts[ni]
+        vc = v_counts[ni]
+        dc = d_counts[ni]
+        name = names[ni]
+
+        if (target_nets is not None and name not in target_nets) or (net_prefix is not None and not name.startswith(net_prefix)):
+            h_off += hc
+            v_off += vc
+            d_off += dc
+            continue
+
+        if matched_nets >= max_nets or added_segs >= max_segments:
+            truncated = True
+            break
+
+        lndr_id = ndr_by_net.get(ni, 0)
+        ndr_name = local_ndr_names[lndr_id - 1] if 1 <= lndr_id <= len(local_ndr_names) else None
+        tag = tag_override if tag_override is not None else (NET_ROUTE_TAG_NDR if ndr_name else NET_ROUTE_TAG_NORMAL)
+        tag_shift = tag << 8
+
+        seg_start_len = len(seg_f32)
+        via_start_len = len(via_f32)
+        cur_hx, cur_hy = cur_ax, cur_ay
+        cur_vx, cur_vy = cur_ax, cur_ay
+        cur_dx, cur_dy = cur_ax, cur_ay
+
+        endpoints_by_glayer: dict[int, set[tuple[int, int]]] | None = {} if (include_vias and default_via_pairs) else None
+
+        for j in range(h_off, h_off + hc):
+            cur_hy += h_yd[j]
+            cur_hx += h_xd[j]
+            ll = h_layers[j]
+            gidx = local_to_global_layer[ll] if ll < len(local_to_global_layer) else ll
+            x0_q = cur_hx
+            x1_q = cur_hx + h_ln[j]
+            y_q = cur_hy
+            if endpoints_by_glayer is not None:
+                pts = endpoints_by_glayer.setdefault(gidx, set())
+                pts.add((x0_q, y_q))
+                pts.add((x1_q, y_q))
+            if has_layer_filter and gidx not in layer_indices:  # type: ignore[operator]
+                continue
+            x0_u = x0_q * scale
+            x1_u = x1_q * scale
+            y_u = y_q * scale
+            if has_bbox and (x1_u < bx0 or x0_u > bx1 or y_u < by0 or y_u > by1):
+                continue
+            if added_segs >= max_segments:
+                truncated = True
+                break
+            tw_val = taper_map.get((0, j))
+            if tw_val is not None:
+                w_u = tw_val
+            elif lndr_id == 0:
+                w_u = default_layer_widths[gidx] if gidx < len(default_layer_widths) else 0.05
+            else:
+                ck = (lndr_id, ll)
+                w_u = ndr_width_cache.get(ck)  # type: ignore[assignment]
+                if w_u is None:
+                    lname = local_layer_names[ll] if ll < len(local_layer_names) else f"M{ll + 1}"
+                    w_u = _resolve_segment_width_um(
+                        index, layer_name=lname, global_layer_idx=gidx, ndr_name=ndr_name, taper_width_um=None, ndr_by_name=ndr_by_name
+                    )
+                    ndr_width_cache[ck] = w_u
+            seg_f32.extend((x0_u, y_u, x1_u, y_u, w_u, float((gidx & 0xFF) | tag_shift)))
+            added_segs += 1
+
+        if not truncated:
+            for j in range(v_off, v_off + vc):
+                cur_vx += v_xd[j]
+                cur_vy += v_yd[j]
+                ll = v_layers[j]
+                gidx = local_to_global_layer[ll] if ll < len(local_to_global_layer) else ll
+                x_q = cur_vx
+                y0_q = cur_vy
+                y1_q = cur_vy + v_ln[j]
+                if endpoints_by_glayer is not None:
+                    pts = endpoints_by_glayer.setdefault(gidx, set())
+                    pts.add((x_q, y0_q))
+                    pts.add((x_q, y1_q))
+                if has_layer_filter and gidx not in layer_indices:  # type: ignore[operator]
+                    continue
+                x_u = x_q * scale
+                y0_u = y0_q * scale
+                y1_u = y1_q * scale
+                if has_bbox and (x_u < bx0 or x_u > bx1 or y1_u < by0 or y0_u > by1):
+                    continue
+                if added_segs >= max_segments:
+                    truncated = True
+                    break
+                tw_val = taper_map.get((1, j))
+                if tw_val is not None:
+                    w_u = tw_val
+                elif lndr_id == 0:
+                    w_u = default_layer_widths[gidx] if gidx < len(default_layer_widths) else 0.05
+                else:
+                    ck = (lndr_id, ll)
+                    w_u = ndr_width_cache.get(ck)  # type: ignore[assignment]
+                    if w_u is None:
+                        lname = local_layer_names[ll] if ll < len(local_layer_names) else f"M{ll + 1}"
+                        w_u = _resolve_segment_width_um(
+                            index, layer_name=lname, global_layer_idx=gidx, ndr_name=ndr_name, taper_width_um=None, ndr_by_name=ndr_by_name
+                        )
+                        ndr_width_cache[ck] = w_u
+                seg_f32.extend((x_u, y0_u, x_u, y1_u, w_u, float((gidx & 0xFF) | tag_shift)))
+                added_segs += 1
+
+        if not truncated:
+            for j in range(d_off, d_off + dc):
+                cur_dx += d_x0d[j]
+                cur_dy += d_y0d[j]
+                ll = d_layers[j]
+                gidx = local_to_global_layer[ll] if ll < len(local_to_global_layer) else ll
+                x0_q = cur_dx
+                y0_q = cur_dy
+                x1_q = x0_q + d_dxv[j]
+                y1_q = y0_q + d_dyv[j]
+                if endpoints_by_glayer is not None:
+                    pts = endpoints_by_glayer.setdefault(gidx, set())
+                    pts.add((x0_q, y0_q))
+                    pts.add((x1_q, y1_q))
+                if has_layer_filter and gidx not in layer_indices:  # type: ignore[operator]
+                    continue
+                x0_u = x0_q * scale
+                y0_u = y0_q * scale
+                x1_u = x1_q * scale
+                y1_u = y1_q * scale
+                if has_bbox and (max(x0_u, x1_u) < bx0 or min(x0_u, x1_u) > bx1 or max(y0_u, y1_u) < by0 or min(y0_u, y1_u) > by1):
+                    continue
+                if added_segs >= max_segments:
+                    truncated = True
+                    break
+                tw_val = taper_map.get((2, j))
+                w_u = tw_val if tw_val is not None else (default_layer_widths[gidx] if gidx < len(default_layer_widths) else 0.05)
+                seg_f32.extend((x0_u, y0_u, x1_u, y1_u, w_u, float((gidx & 0xFF) | tag_shift)))
+                added_segs += 1
+
+        h_off += hc
+        v_off += vc
+        d_off += dc
+
+        if include_vias and not truncated:
+            explicit_coords: set[tuple[int, int, int, int]] = set()
+            for lfl, ltl, vxr, vyr in vias_by_net.get(ni, ()):
+                vx = cur_ax + vxr
+                vy = cur_ay + vyr
+                fl = local_to_global_layer[lfl] if lfl < len(local_to_global_layer) else lfl
+                tl = local_to_global_layer[ltl] if ltl < len(local_to_global_layer) else ltl
+                if fl > tl:
+                    fl, tl = tl, fl
+                explicit_coords.add((fl, tl, vx, vy))
+                if has_layer_filter and fl not in layer_indices and tl not in layer_indices:  # type: ignore[operator]
+                    continue
+                x_u = vx * scale
+                y_u = vy * scale
+                if has_bbox and (x_u < bx0 or x_u > bx1 or y_u < by0 or y_u > by1):
+                    continue
+                via_f32.extend((x_u, y_u, float(fl & 0xFF), float((tl & 0xFF) | tag_shift)))
+                added_vias += 1
+
+            if endpoints_by_glayer and default_via_pairs:
+                for fl, tl in default_via_pairs:
+                    if has_layer_filter and fl not in layer_indices and tl not in layer_indices:  # type: ignore[operator]
+                        continue
+                    pts_a = endpoints_by_glayer.get(fl)
+                    pts_b = endpoints_by_glayer.get(tl)
+                    if not pts_a or not pts_b:
+                        continue
+                    common = pts_a & pts_b
+                    for vx, vy in common:
+                        if (fl, tl, vx, vy) in explicit_coords:
+                            continue
+                        x_u = vx * scale
+                        y_u = vy * scale
+                        if has_bbox and (x_u < bx0 or x_u > bx1 or y_u < by0 or y_u > by1):
+                            continue
+                        via_f32.extend((x_u, y_u, float(fl & 0xFF), float((tl & 0xFF) | tag_shift)))
+                        added_vias += 1
+
+        wrote_anything = len(seg_f32) > seg_start_len or len(via_f32) > via_start_len
+        if (has_bbox or has_layer_filter) and not wrote_anything:
+            continue
+        matched_nets += 1
+        if len(sample_names) < max_net_names:
+            sample_names.append(name)
+        if truncated:
+            break
+
+    return sample_names, matched_nets, added_segs, added_vias, truncated
+
+
+def pack_net_route_render_binary(
+    *,
+    seg_f32: array,
+    via_f32: array,
+    net_count: int,
+    chunks_read: int,
+    chunks_total: int,
+    truncated: bool,
+    meta: dict[str, Any],
+) -> bytes:
+    """Pack float32 SoA segment & via arrays + trailing JSON meta into `DAFPNRB1` binary payload."""
+    if sys.byteorder != "little":
+        seg_out = array("f", seg_f32)
+        via_out = array("f", via_f32)
+        seg_out.byteswap()
+        via_out.byteswap()
+        seg_bytes = seg_out.tobytes()
+        via_bytes = via_out.tobytes()
+    else:
+        seg_bytes = seg_f32.tobytes()
+        via_bytes = via_f32.tobytes()
+
+    meta_bytes = json.dumps(meta, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    flags = NET_ROUTE_RENDER_FLAG_TRUNCATED if truncated else 0
+    header = NET_ROUTE_RENDER_BIN_HEADER.pack(
+        NET_ROUTE_RENDER_BIN_MAGIC,
+        1,
+        flags,
+        len(seg_f32) // 6,
+        len(via_f32) // 4,
+        net_count,
+        chunks_read,
+        chunks_total,
+        len(meta_bytes),
+    )
+    return b"".join((header, seg_bytes, via_bytes, meta_bytes))
+
+
 # ── Deterministic Content-Defined Chunking (Net-Boundary CDC) ────────────────
 
 
@@ -1483,6 +1922,89 @@ def split_nets_into_cdc_chunks(
 # ── High-Level Pack Builder ──────────────────────────────────────────────────
 
 
+def _bbox_tile_mask(
+    die_bbox_um: tuple[float, float, float, float],
+    bbox_um: tuple[float, float, float, float],
+) -> int:
+    """Compute 8x8 spatial tile occupancy bitmask (64-bit) of `bbox_um` inside `die_bbox_um`."""
+    dx0, dy0, dx1, dy1 = die_bbox_um
+    dw = dx1 - dx0
+    dh = dy1 - dy0
+    if dw <= 0.0 or dh <= 0.0:
+        return (1 << 64) - 1
+    bx0, by0, bx1, by1 = bbox_um
+    inv_w = 8.0 / dw
+    inv_h = 8.0 / dh
+    tx0 = max(0, min(7, int((bx0 - dx0) * inv_w)))
+    tx1 = max(0, min(7, int((bx1 - dx0) * inv_w)))
+    ty0 = max(0, min(7, int((by0 - dy0) * inv_h)))
+    ty1 = max(0, min(7, int((by1 - dy0) * inv_h)))
+    if tx1 < tx0:
+        tx0, tx1 = tx1, tx0
+    if ty1 < ty0:
+        ty0, ty1 = ty1, ty0
+    row_bits = ((1 << (tx1 - tx0 + 1)) - 1) << tx0
+    mask = 0
+    for ty in range(ty0, ty1 + 1):
+        mask |= row_bits << (ty * 8)
+    return mask
+
+
+def _compute_chunk_tile_mask(
+    nets: Sequence[RawNetRoute],
+    *,
+    die_bbox_um: tuple[float, float, float, float],
+    scale_to_um: float,
+) -> int:
+    """Compute exact 8x8 spatial tile occupancy bitmask across all segments and vias in a chunk."""
+    dx0, dy0, dx1, dy1 = die_bbox_um
+    dw = dx1 - dx0
+    dh = dy1 - dy0
+    if dw <= 0.0 or dh <= 0.0:
+        return (1 << 64) - 1
+    sx = scale_to_um * (8.0 / dw)
+    sy = scale_to_um * (8.0 / dh)
+    ox = dx0 * (8.0 / dw)
+    oy = dy0 * (8.0 / dh)
+    mask = 0
+    for net in nets:
+        for _, y_q, x0_q, l_q, _ in net.h_segs:
+            ty = int(y_q * sy - oy)
+            ty = 0 if ty < 0 else (7 if ty > 7 else ty)
+            tx0 = int(x0_q * sx - ox)
+            tx1 = int((x0_q + l_q) * sx - ox)
+            tx0 = 0 if tx0 < 0 else (7 if tx0 > 7 else tx0)
+            tx1 = 0 if tx1 < 0 else (7 if tx1 > 7 else tx1)
+            mask |= (((1 << (tx1 - tx0 + 1)) - 1) << tx0) << (ty * 8)
+        for _, x_q, y0_q, l_q, _ in net.v_segs:
+            tx = int(x_q * sx - ox)
+            tx = 0 if tx < 0 else (7 if tx > 7 else tx)
+            ty0 = int(y0_q * sy - oy)
+            ty1 = int((y0_q + l_q) * sy - oy)
+            ty0 = 0 if ty0 < 0 else (7 if ty0 > 7 else ty0)
+            ty1 = 0 if ty1 < 0 else (7 if ty1 > 7 else ty1)
+            col_bit = 1 << tx
+            for ty in range(ty0, ty1 + 1):
+                mask |= col_bit << (ty * 8)
+        for _, x0_q, y0_q, x1_q, y1_q, _ in net.diag_segs:
+            lx, hx = (x0_q, x1_q) if x0_q <= x1_q else (x1_q, x0_q)
+            ly, hy = (y0_q, y1_q) if y0_q <= y1_q else (y1_q, y0_q)
+            tx0 = max(0, min(7, int(lx * sx - ox)))
+            tx1 = max(0, min(7, int(hx * sx - ox)))
+            ty0 = max(0, min(7, int(ly * sy - oy)))
+            ty1 = max(0, min(7, int(hy * sy - oy)))
+            row_bits = ((1 << (tx1 - tx0 + 1)) - 1) << tx0
+            for ty in range(ty0, ty1 + 1):
+                mask |= row_bits << (ty * 8)
+        for _, _, vx, vy, _ in net.vias:
+            tx = int(vx * sx - ox)
+            ty = int(vy * sy - oy)
+            tx = 0 if tx < 0 else (7 if tx > 7 else tx)
+            ty = 0 if ty < 0 else (7 if ty > 7 else ty)
+            mask |= 1 << (ty * 8 + tx)
+    return mask
+
+
 def build_net_route_pack_artifacts(
     *,
     fp_ver: str,
@@ -1561,6 +2083,7 @@ def build_net_route_pack_artifacts(
         comp = _compress_payload(raw_bytes, codec, lzma_preset=lzma_preset)
         framed = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_CHUNK, comp, codec=codec)
         digest = sha256(framed).hexdigest()
+        tmask = _compute_chunk_tile_mask(slice_nets, die_bbox_um=die_bbox_um, scale_to_um=scale_to_um)
         return (
             BuiltNetRouteChunk(
                 chunk_no=cno,
@@ -1575,6 +2098,7 @@ def build_net_route_pack_artifacts(
                 last_net=slice_nets[-1].name,
                 bbox_um=bbox_um,
                 layer_mask=lmask,
+                tile_mask=tmask,
             ),
             via_tot,
         )
@@ -1607,6 +2131,7 @@ def build_net_route_pack_artifacts(
             last_net=c.last_net,
             bbox_um=c.bbox_um,
             layer_mask=c.layer_mask,
+            tile_mask_hex=f"{c.tile_mask:016x}" if c.tile_mask else None,
         )
         for c in built_chunks
     ]
@@ -1709,12 +2234,13 @@ def select_chunks_for_bbox(
     *,
     layer_indices: set[int] | None = None,
 ) -> list[NetRouteChunkRef]:
-    """Return ONLY chunks whose bounding box and layer mask overlap the requested viewport."""
+    """Return ONLY chunks whose bounding box, 8x8 spatial tile mask, and layer mask overlap the requested viewport."""
     bx0, by0, bx1, by1 = bbox_um
     lmask = 0
     if layer_indices is not None:
         for li in layer_indices:
             lmask |= 1 << li
+    q_tile_mask = _bbox_tile_mask(index.die_bbox_um, bbox_um)
     out: list[NetRouteChunkRef] = []
     for ck in index.chunks:
         if layer_indices is not None and (ck.layer_mask & lmask) == 0:
@@ -1722,6 +2248,12 @@ def select_chunks_for_bbox(
         cx0, cy0, cx1, cy1 = ck.bbox_um
         if cx1 < bx0 or cx0 > bx1 or cy1 < by0 or cy0 > by1:
             continue
+        if ck.tile_mask_hex:
+            try:
+                if (int(ck.tile_mask_hex, 16) & q_tile_mask) == 0:
+                    continue
+            except ValueError:
+                pass
         out.append(ck)
     return out
 
