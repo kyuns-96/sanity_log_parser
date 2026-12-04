@@ -35,6 +35,9 @@ export interface CanvasHoverPopoverProps {
   hoveredPtPath: ResolvedPtTimingPath | undefined
   hoveredCell?: HoveredCellInfo | null
   highlightedCell?: ResolvedCellNameEntry | null
+  isSelectedCell?: boolean
+  paintedCellColor?: string | null
+  cellSelectMode?: boolean
   canSelectCell?: boolean
 }
 
@@ -59,6 +62,9 @@ export function CanvasHoverPopover({
   hoveredPtPath,
   hoveredCell,
   highlightedCell,
+  isSelectedCell = false,
+  paintedCellColor = null,
+  cellSelectMode = false,
   canSelectCell = false,
 }: CanvasHoverPopoverProps) {
   return (
@@ -231,7 +237,7 @@ export function CanvasHoverPopover({
         {!hovered && !hoveredPin && !hoveredPtPath && !(ctsActive && hoveredSinkRec && sinkTipPos) && hoveredCell && (() => {
           const { hit, layerColor, layerLabel, groupName, bistGroup, isHighlightedLayer, resolvedName, nameLoading, hasNamePack } = hoveredCell
           const displayKind = resolvedName?.kind ?? hit.kind
-          const isPinned = Boolean(resolvedName && highlightedCell && highlightedCell.fullPath === resolvedName.fullPath)
+          const isSelected = isSelectedCell || Boolean(resolvedName && highlightedCell && highlightedCell.fullPath === resolvedName.fullPath)
           const hierDisplay = resolvedName?.parentPath || hit.nodePath
           return (
             <div
@@ -254,8 +260,14 @@ export function CanvasHoverPopover({
                 {bistGroup && (
                   <span className="fp-pop-flag is-cell-bist">BIST Ctrl</span>
                 )}
-                {isPinned && (
-                  <span className="fp-pop-flag is-changed">고정됨</span>
+                {paintedCellColor && (
+                  <span className="fp-pop-flag is-cell-layer">
+                    <i style={{ background: paintedCellColor }} aria-hidden="true" />
+                    색칠됨
+                  </span>
+                )}
+                {isSelected && (
+                  <span className="fp-pop-flag is-changed">선택됨</span>
                 )}
               </div>
               <div className="fp-pop-name">
@@ -305,9 +317,11 @@ export function CanvasHoverPopover({
                   </>
                 )}
               </dl>
-              {canSelectCell && hasNamePack && (
+              {canSelectCell && (
                 <small className="fp-sink-pop-hint">
-                  {isPinned ? '클릭하여 셀 위치 고정 해제' : '클릭하여 셀 위치 고정'}
+                  {cellSelectMode
+                    ? (isSelected ? '클릭: 선택 해제 · 드래그: 영역 다중 선택' : '클릭: 다중 선택에 추가 · 드래그: 영역 다중 선택')
+                    : (isSelected ? '클릭: 선택 해제 · Shift/Ctrl+클릭: 다중 선택 토글' : '클릭: 셀 선택 · Shift/Ctrl+클릭: 다중 선택 · Shift+드래그: 영역 선택')}
                 </small>
               )}
             </div>

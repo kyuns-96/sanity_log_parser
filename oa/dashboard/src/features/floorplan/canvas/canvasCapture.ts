@@ -49,6 +49,8 @@ export interface CaptureCanvasContext {
   svg: SVGSVGElement | null
   stage: HTMLDivElement | null
   cellGlCanvas: HTMLCanvasElement | null
+  cellPaintCanvas?: HTMLCanvasElement | null
+  hasCellPaintOverlay?: boolean
   detailCanvas: HTMLCanvasElement | null
   ctsGlCanvas: HTMLCanvasElement | null
   stageSize: { w: number; h: number }
@@ -88,6 +90,8 @@ export async function captureFloorplanCanvasSnapshot(
     svg,
     stage,
     cellGlCanvas,
+    cellPaintCanvas,
+    hasCellPaintOverlay,
     detailCanvas,
     ctsGlCanvas,
     stageSize,
@@ -226,6 +230,9 @@ export async function captureFloorplanCanvasSnapshot(
       const hasCellDraw = cellHighlightLayers.length > 0 || moduleLayers.length > 0 || allLegacyShapes.length > 0 || (Boolean(cellPackStore) && layers.cellOutline && !hasCtsFooter)
       if (hasCellDraw && cellCanvas && cellCanvas.width > 0 && cellCanvas.height > 0) {
         ctx.drawImage(cellCanvas, 0, 0, outW, stageOutH)
+      }
+      if (hasCellPaintOverlay && cellPaintCanvas && cellPaintCanvas.width > 0 && cellPaintCanvas.height > 0) {
+        ctx.drawImage(cellPaintCanvas, 0, 0, outW, stageOutH)
       }
       if (ctsPackStore && ctsView?.enabled && ctsGlCanvasRef.current && ctsGlCanvasRef.current.width > 0 && ctsGlCanvasRef.current.height > 0) {
         ctx.drawImage(ctsGlCanvasRef.current, 0, 0, outW, stageOutH)

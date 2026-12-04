@@ -263,6 +263,14 @@ import { CanvasHoverPopover } from './canvas/CanvasHoverPopover'
 import { computeBistVisualGroups, computeCellLegendItems } from './canvas/bistAndLegendHelpers'
 import { UserBoundsOverlay } from './canvas/UserBoundsOverlay'
 import { CellPillOverlay } from './canvas/CellPillOverlay'
+import { CellSelectionBar } from './canvas/CellSelectionBar'
+import {
+  cellHitToSelectedCell,
+  drawCellSelectionAndPaintCanvas,
+  highlightedEntryToFallbackCell,
+  type PaintedCellItem,
+  type SelectedCellItem,
+} from './canvas/cellPaintOverlay'
 
 export type {
   ActiveChecklistBanner,
@@ -502,6 +510,7 @@ export function FloorplanCanvas({
   const svgRef = useRef<SVGSVGElement>(null)
   const detailCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellGlCanvasRef = useRef<HTMLCanvasElement>(null)
+  const cellPaintCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellRendererRef = useRef<CellPlacementRenderer | null>(null)
   const ctsGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const ctsRendererRef = useRef<CtsOverlayRenderer | null>(null)
@@ -845,6 +854,16 @@ export function FloorplanCanvas({
   const cellHoverTimerRef = useRef<number | null>(null)
   const cellHoverAbortRef = useRef<AbortController | null>(null)
   const mouseDownCellRef = useRef<HoveredCellInfo | null>(null)
+  const [cellSelectMode, setCellSelectMode] = useState(false)
+  const [selectedCells, setSelectedCells] = useState<Map<string, SelectedCellItem>>(() => new Map())
+  const selectedCellsRef = useRef<Map<string, SelectedCellItem>>(selectedCells)
+  selectedCellsRef.current = selectedCells
+  const [selectionTruncated, setSelectionTruncated] = useState(false)
+  const [paintedCells, setPaintedCells] = useState<Map<string, PaintedCellItem>>(() => new Map())
+  const paintedCellsRef = useRef<Map<string, PaintedCellItem>>(paintedCells)
+  paintedCellsRef.current = paintedCells
+  const lastCanvasEmittedCellRef = useRef<string | null>(null)
+  const prevHighlightedPathRef = useRef<string | null>(null)
   const [sinkTipPos, setSinkTipPos] = useState<{ x: number; y: number } | null>(null)
   const [densityMapState, setDensityMap] = useState<DensityMapMode>('off')
   const [vtFilterMode, setVtFilterMode] = useState<VtFilterMode>('all')
@@ -1993,6 +2012,8 @@ export function FloorplanCanvas({
     svg: svgRef.current,
     stage: stageRef.current,
     cellGlCanvas: cellGlCanvasRef.current,
+    cellPaintCanvas: cellPaintCanvasRef.current,
+    hasCellPaintOverlay: paintedCells.size > 0 || selectedCells.size > 0 || Boolean(highlightedCell),
     detailCanvas: detailCanvasRef.current,
     ctsGlCanvas: ctsGlCanvasRef.current,
     stageSize,
@@ -2792,6 +2813,129 @@ export function FloorplanCanvas({
     moduleLayers.length,
   ])
 
+  const cellPackResetKey = `${cellPackStore?.index.pack_id ?? ''}|${scene.design_name}|${scene.fp_ver}`
+  useEffect(() => {
+    setSelectedCells(prev => (prev.size ? new Map() : prev))
+    setPaintedCells(prev => (prev.size ? new Map() : prev))
+    setSelectionTruncated(false)
+    setCellSelectMode(false)
+    lastCanvasEmittedCellRef.current = null
+    prevHighlightedPathRef.current = null
+  }, [cellPackResetKey])
+
+  useEffect(() => {
+    if (cellSelectMode && (!cellHoverZoomReady || tool !== 'inspect' || ctsActive || boundDrawMode)) {
+      setCellSelectMode(false)
+    }
+  }, [cellSelectMode, cellHoverZoomReady, tool, ctsActive, boundDrawMode])
+
+  const highlightedCellResolution = useMemo(() => {
+    if (!highlightedCell) return null
+    if (cellPackStore) {
+      const res = cellPackStore.findCellByOrigin(highlightedCell.x, highlightedCell.y, {
+        preferredPath: highlightedCell.parentPath,
+        kind: highlightedCell.kind,
+      })
+      if (res.hit) {
+        return {
+          item: cellHitToSelectedCell(res.hit, highlightedCell),
+          isExact: true,
+          missingChunks: res.missingChunks,
+        }
+      }
+      return {
+        item: highlightedEntryToFallbackCell(highlightedCell, cellPackStore.avgCellHeightUm),
+        isExact: false,
+        missingChunks: res.missingChunks,
+      }
+    }
+    return {
+      item: highlightedEntryToFallbackCell(highlightedCell, 1.8),
+      isExact: false,
+      missingChunks: [] as ReturnType<CellPackStore['visibleChunksForNodes']>,
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cellPackRev triggers re-resolution after chunks decode
+  }, [highlightedCell, cellPackStore, cellPackRev])
+
+  useEffect(() => {
+    if (!cellPackStore || !highlightedCellResolution?.missingChunks.length) return
+    cellPackStore.ensureVisibleChunks(highlightedCellResolution.missingChunks, () => setCellPackRev(v => v + 1))
+  }, [cellPackStore, highlightedCellResolution])
+
+  useEffect(() => {
+    const nextPath = highlightedCell?.fullPath ?? null
+    if (nextPath === null) {
+      if (prevHighlightedPathRef.current !== null && lastCanvasEmittedCellRef.current !== '__clearing__') {
+        const cur = selectedCellsRef.current
+        if (cur.size === 1) {
+          const only = cur.values().next().value as SelectedCellItem | undefined
+          if (only && (only.resolvedName?.fullPath === prevHighlightedPathRef.current || only.key === `name:${prevHighlightedPathRef.current}`)) {
+            setSelectedCells(new Map())
+            setSelectionTruncated(false)
+          }
+        }
+      }
+      prevHighlightedPathRef.current = null
+      lastCanvasEmittedCellRef.current = null
+      return
+    }
+    const prevPath = prevHighlightedPathRef.current
+    prevHighlightedPathRef.current = nextPath
+    if (lastCanvasEmittedCellRef.current === nextPath) return
+    if (!highlightedCellResolution) return
+
+    const item = highlightedCellResolution.item
+    const fallbackKey = `name:${nextPath}`
+    setSelectedCells(prev => {
+      if (prevPath === nextPath && prev.size === 1 && prev.has(item.key)) return prev
+      if (prevPath === nextPath && prev.size > 1) return prev
+      return new Map([[item.key, item]])
+    })
+    if (highlightedCellResolution.isExact && paintedCellsRef.current.has(fallbackKey)) {
+      setPaintedCells(prev => {
+        const oldPainted = prev.get(fallbackKey)
+        if (!oldPainted) return prev
+        const next = new Map(prev)
+        next.delete(fallbackKey)
+        next.set(item.key, { ...item, color: oldPainted.color })
+        return next
+      })
+    }
+    setSelectionTruncated(false)
+  }, [highlightedCell, highlightedCellResolution])
+
+  const extraSelectedCell = useMemo<SelectedCellItem | null>(() => {
+    if (!highlightedCell || selectedCells.size > 0) return null
+    return highlightedCellResolution?.item ?? highlightedEntryToFallbackCell(highlightedCell, cellPackStore?.avgCellHeightUm ?? 1.8)
+  }, [highlightedCell, selectedCells.size, highlightedCellResolution, cellPackStore])
+
+  // Dedicated 2D canvas layer for custom painted cells & clean solid-filled selected cells (no origin dot/crosshair)
+  useLayoutEffect(() => {
+    const canvas = cellPaintCanvasRef.current
+    if (!canvas) return
+    drawCellSelectionAndPaintCanvas(canvas, {
+      width: stageSize.w,
+      height: stageSize.h,
+      vbX,
+      vbY,
+      k,
+      isDarkTheme,
+      paintedCells,
+      selectedCells,
+      extraSelectedCell,
+    })
+  }, [
+    stageSize.w,
+    stageSize.h,
+    vbX,
+    vbY,
+    k,
+    isDarkTheme,
+    paintedCells,
+    selectedCells,
+    extraSelectedCell,
+  ])
+
   // Legacy 102 fallback canvas when `cellPackStore` is absent (pre-103 DB scenes)
   useLayoutEffect(() => {
     if (cellPackStore) return
@@ -3021,6 +3165,207 @@ export function FloorplanCanvas({
     onSelectInst('')
   }
 
+  function clearCellSelection(syncExternal = true) {
+    cellPickReqRef.current++
+    setSelectedCells(prev => (prev.size ? new Map() : prev))
+    setSelectionTruncated(false)
+    if (syncExternal && highlightedCell && onSelectCell) {
+      lastCanvasEmittedCellRef.current = '__clearing__'
+      onSelectCell(null)
+    }
+  }
+
+  function selectSingleOrToggleCell(
+    hit: import('./cellPack').CellPackCellHit,
+    resolvedName: ResolvedCellNameEntry | null,
+    toggle: boolean,
+  ) {
+    cellPickReqRef.current++
+    const existingSel = selectedCellsRef.current.get(hit.key)
+    const existingPainted = paintedCellsRef.current.get(hit.key)
+    const initialName = resolvedName ?? existingSel?.resolvedName ?? existingPainted?.resolvedName ?? null
+    const item = cellHitToSelectedCell(hit, initialName)
+
+    if (toggle) {
+      const next = new Map(selectedCellsRef.current)
+      if (next.has(hit.key)) next.delete(hit.key)
+      else next.set(hit.key, item)
+      setSelectedCells(next)
+      setSelectionTruncated(false)
+      if (next.size === 1) {
+        const only = next.values().next().value as SelectedCellItem
+        if (only.resolvedName && onSelectCell) {
+          lastCanvasEmittedCellRef.current = only.resolvedName.fullPath
+          onSelectCell(only.resolvedName)
+        } else if (highlightedCell && onSelectCell) {
+          lastCanvasEmittedCellRef.current = '__clearing__'
+          onSelectCell(null)
+        }
+      } else if (highlightedCell && onSelectCell) {
+        lastCanvasEmittedCellRef.current = '__clearing__'
+        onSelectCell(null)
+      }
+      return
+    }
+
+    if (selectedCellsRef.current.size === 1 && selectedCellsRef.current.has(hit.key)) {
+      clearCellSelection(true)
+      return
+    }
+
+    setSelectedCells(new Map([[hit.key, item]]))
+    setSelectionTruncated(false)
+    if (initialName) {
+      if (onSelectCell) {
+        lastCanvasEmittedCellRef.current = initialName.fullPath
+        onSelectCell(initialName)
+      }
+      return
+    }
+    if (cellNamePackStore) {
+      const reqId = ++cellPickReqRef.current
+      const [dx0, dy0, dx1, dy1] = cellNamePackStore.index.die_bbox_um
+      const radiusUm = Math.max(
+        0.35,
+        (Math.hypot(dx1 - dx0, dy1 - dy0) / 65535) * 3.0,
+        Math.min(hit.width, hit.height) * 0.6,
+      )
+      const prefPrefixes = hit.nodePath && hit.nodePath !== '(top)'
+        ? [hit.nodePath]
+        : moduleLayers.map(l => l.path)
+      const kindHint = hit.hasCellKinds ? hit.kind : cellKindFilter
+      void cellNamePackStore
+        .findNearestCellAt(hit.llx, hit.lly, radiusUm, {
+          preferredPrefixes: prefPrefixes,
+          kindFilter: kindHint,
+        })
+        .then(entry => {
+          if (cellPickReqRef.current !== reqId) return
+          if (entry) {
+            setSelectedCells(prev => {
+              const cur = prev.get(hit.key)
+              if (!cur) return prev
+              const next = new Map(prev)
+              next.set(hit.key, { ...cur, resolvedName: entry })
+              return next
+            })
+            if (onSelectCell) {
+              lastCanvasEmittedCellRef.current = entry.fullPath
+              onSelectCell(entry)
+            }
+          } else if (highlightedCell && onSelectCell) {
+            lastCanvasEmittedCellRef.current = '__clearing__'
+            onSelectCell(null)
+          }
+        })
+        .catch(() => {
+          if (cellPickReqRef.current !== reqId) return
+          if (highlightedCell && onSelectCell) {
+            lastCanvasEmittedCellRef.current = '__clearing__'
+            onSelectCell(null)
+          }
+        })
+    } else if (highlightedCell && onSelectCell) {
+      lastCanvasEmittedCellRef.current = '__clearing__'
+      onSelectCell(null)
+    }
+  }
+
+  function paintSelectedCells(color: string) {
+    const cur = selectedCellsRef.current
+    if (cur.size === 0) return
+    setPaintedCells(prev => {
+      const next = new Map(prev)
+      for (const [key, item] of cur) {
+        next.set(key, { ...item, color })
+      }
+      return next
+    })
+  }
+
+  function unpaintSelectedCells() {
+    const cur = selectedCellsRef.current
+    if (cur.size === 0) return
+    setPaintedCells(prev => {
+      let changed = false
+      const next = new Map(prev)
+      for (const key of cur.keys()) {
+        if (next.delete(key)) changed = true
+      }
+      return changed ? next : prev
+    })
+  }
+
+  function focusCellsList(items: Iterable<SelectedCellItem>) {
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const item of items) {
+      if (item.llx < minX) minX = item.llx
+      if (item.lly < minY) minY = item.lly
+      if (item.llx + item.width > maxX) maxX = item.llx + item.width
+      if (item.lly + item.height > maxY) maxY = item.lly + item.height
+    }
+    if (!(minX < maxX && minY < maxY)) return
+    const spanX = Math.max(maxX - minX, 24)
+    const spanY = Math.max(maxY - minY, 24)
+    const targetW = spanX * 2.1
+    const targetH = spanY * 2.1
+    const nextZoom = Math.min(MAX_ZOOM, Math.max(6, Math.min(baseW / targetW, baseH / targetH)))
+    stopArrowPan()
+    setView({
+      zoom: Number(nextZoom.toFixed(4)),
+      panX: (minX + maxX) * 0.5 - centerX,
+      panY: -((minY + maxY) * 0.5) - centerY,
+    })
+  }
+
+  function focusSelectedCells() {
+    focusCellsList(selectedCellsRef.current.values())
+  }
+
+  function selectPaintedColorGroup(color: string, focus = false) {
+    const target = color.toLowerCase()
+    const next = new Map<string, SelectedCellItem>()
+    for (const [key, item] of paintedCellsRef.current) {
+      if (item.color.toLowerCase() !== target) continue
+      const { color: _c, ...selItem } = item
+      void _c
+      next.set(key, selItem)
+    }
+    if (next.size === 0) return
+    clearSelection()
+    setSelectedCells(next)
+    setSelectionTruncated(false)
+    if (highlightedCell && onSelectCell && next.size !== 1) {
+      lastCanvasEmittedCellRef.current = '__clearing__'
+      onSelectCell(null)
+    }
+    if (focus) {
+      focusCellsList(next.values())
+    }
+  }
+
+  function clearPaintedColorGroup(color: string) {
+    const target = color.toLowerCase()
+    setPaintedCells(prev => {
+      let changed = false
+      const next = new Map(prev)
+      for (const [key, item] of prev) {
+        if (item.color.toLowerCase() === target) {
+          next.delete(key)
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }
+
+  function clearAllPaintedCells() {
+    setPaintedCells(prev => (prev.size ? new Map() : prev))
+  }
+
   function hideMarquee() {
     const box = marqueeRef.current
     if (!box) return
@@ -3108,14 +3453,48 @@ export function FloorplanCanvas({
     const [ax, ay] = clientToUm(drag.startX, drag.startY)
     const [bx, by] = clientToUm(clientX, clientY)
     const rx0 = Math.min(ax, bx), rx1 = Math.max(ax, bx), ry0 = Math.min(ay, by), ry1 = Math.max(ay, by)
-    // Left→right drag selects fully enclosed macros, right→left selects anything the box touches.
+    // Left→right drag selects fully enclosed items, right→left selects anything the box touches.
     const enclose = clientX >= drag.startX
+
+    if (
+      (drag.target === 'cells' || drag.target === 'auto')
+      && cellPackStore
+      && cellHoverZoomReady
+      && cellHoverPasses.nodeIdSets.length > 0
+      && !ctsActive
+      && !boundDrawMode
+    ) {
+      const res = cellPackStore.findCellsInRect(rx0, ry0, rx1, ry1, {
+        nodeIdPasses: cellHoverPasses.nodeIdSets,
+        kindMask: cellKindMask,
+        enclose,
+        maxCells: 20000,
+      })
+      if (drag.target === 'cells' || res.hits.length > 0) {
+        clearSelection()
+        const next = drag.additive ? new Map(selectedCellsRef.current) : new Map<string, SelectedCellItem>()
+        for (const hit of res.hits) {
+          const prevSel = selectedCellsRef.current.get(hit.key)
+          const prevPaint = paintedCellsRef.current.get(hit.key)
+          next.set(hit.key, cellHitToSelectedCell(hit, prevSel?.resolvedName ?? prevPaint?.resolvedName ?? null))
+        }
+        setSelectedCells(next)
+        setSelectionTruncated(res.truncated)
+        if (highlightedCell && onSelectCell && next.size !== 1) {
+          lastCanvasEmittedCellRef.current = '__clearing__'
+          onSelectCell(null)
+        }
+        return
+      }
+    }
+
     const hits = sandbox.effectiveMacros.filter(m => {
       const b = macroBox(m)
       return enclose
         ? b.x0 >= rx0 && b.x1 <= rx1 && b.y0 >= ry0 && b.y1 <= ry1
         : b.x0 < rx1 && b.x1 > rx0 && b.y0 < ry1 && b.y1 > ry0
     }).map(m => m.inst_name)
+    if (hits.length > 0 && !drag.additive) clearCellSelection(true)
     const next = drag.additive ? new Set([...currentSelection(), ...hits]) : new Set(hits)
     setSelectedSet(next)
     onSelectInst(hits[0] ?? (drag.additive ? selectedInst : ''))
@@ -3286,12 +3665,44 @@ export function FloorplanCanvas({
       onAddPinAt(Number(ux.toFixed(1)), Number(uy.toFixed(1)))
       return
     }
-    if (tool === 'sandbox' || e.shiftKey) {
-      setCanvasDrag({ kind: 'marquee', startX: e.clientX, startY: e.clientY, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false })
+    const canCellMultiSelect =
+      tool === 'inspect'
+      && cellHoverZoomReady
+      && Boolean(cellPackStore)
+      && cellHoverPasses.nodeIdSets.length > 0
+      && !ctsActive
+      && !boundDrawMode
+    if (tool === 'sandbox') {
+      setCanvasDrag({ kind: 'marquee', startX: e.clientX, startY: e.clientY, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false, target: 'macros' })
+      return
+    }
+    if (canCellMultiSelect && cellSelectMode) {
+      stopArrowPan()
+      setCanvasDrag({ kind: 'marquee', startX: e.clientX, startY: e.clientY, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false, target: 'cells' })
+      return
+    }
+    if (e.shiftKey) {
+      setCanvasDrag({
+        kind: 'marquee',
+        startX: e.clientX,
+        startY: e.clientY,
+        additive: true,
+        moved: false,
+        target: canCellMultiSelect ? 'auto' : 'macros',
+      })
       return
     }
     stopArrowPan()
-    setCanvasDrag({ kind: 'pan', startX: e.clientX, startY: e.clientY, umPerPx: k, origPan: { x: view.panX, y: view.panY }, moved: false, clearOnClick: true })
+    setCanvasDrag({
+      kind: 'pan',
+      startX: e.clientX,
+      startY: e.clientY,
+      umPerPx: k,
+      origPan: { x: view.panX, y: view.panY },
+      moved: false,
+      clearOnClick: true,
+      toggleCell: e.ctrlKey || e.metaKey,
+    })
   }
 
   function onMacroMouseDown(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
@@ -3300,6 +3711,9 @@ export function FloorplanCanvas({
     stopArrowPan()
     stageRef.current?.focus({ preventScroll: true })
     const toggle = e.shiftKey || e.ctrlKey || e.metaKey
+    if (!toggle && (selectedCellsRef.current.size > 0 || highlightedCell)) {
+      clearCellSelection(true)
+    }
     const nextSel = new Set(currentSelection())
     narrowRef.current = !toggle && nextSel.has(macro.inst_name) && nextSel.size > 1 ? { name: macro.inst_name, x: e.clientX, y: e.clientY } : null
     if (toggle) {
@@ -3554,13 +3968,31 @@ export function FloorplanCanvas({
       if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) <= 3) return
       drag.moved = true
       const r = stage.getBoundingClientRect()
+      const left = Math.min(drag.startX, e.clientX) - r.left
+      const top = Math.min(drag.startY, e.clientY) - r.top
+      const enclose = e.clientX >= drag.startX
       box.style.display = 'block'
-      box.style.transform = `translate(${Math.min(drag.startX, e.clientX) - r.left}px, ${Math.min(drag.startY, e.clientY) - r.top}px)`
+      box.style.transform = `translate(${left}px, ${top}px)`
       box.style.width = `${Math.abs(e.clientX - drag.startX)}px`
       box.style.height = `${Math.abs(e.clientY - drag.startY)}px`
-      box.dataset.mode = e.clientX >= drag.startX ? 'enclose' : 'touch'
-      delete box.dataset.label
-      delete box.dataset.labelPos
+      if (drag.target !== 'macros' && cellPackStore && cellHoverZoomReady && cellHoverPasses.nodeIdSets.length > 0 && !ctsActive && !boundDrawMode) {
+        const [ax, ay] = clientToUm(drag.startX, drag.startY)
+        const [bx, by] = clientToUm(e.clientX, e.clientY)
+        const count = cellPackStore.countCellsInRect(
+          Math.min(ax, bx),
+          Math.min(ay, by),
+          Math.max(ax, bx),
+          Math.max(ay, by),
+          { nodeIdPasses: cellHoverPasses.nodeIdSets, kindMask: cellKindMask, enclose },
+        )
+        box.dataset.mode = enclose ? 'cell-enclose' : 'cell-touch'
+        box.dataset.label = `${enclose ? '포함' : '걸침'} ${count.toLocaleString()} cells`
+        box.dataset.labelPos = top < 26 ? 'inside' : 'above'
+      } else {
+        box.dataset.mode = enclose ? 'enclose' : 'touch'
+        delete box.dataset.label
+        delete box.dataset.labelPos
+      }
       return
     }
     const dx = ux - drag.startUmX
@@ -3683,9 +4115,48 @@ export function FloorplanCanvas({
     }
     if (drag.kind === 'marquee') {
       hideMarquee()
-      if (drag.moved && clientX !== undefined && clientY !== undefined) finishMarquee(drag, clientX, clientY)
-      else if (!drag.additive) clearSelection()
+      if (drag.moved && clientX !== undefined && clientY !== undefined) {
+        mouseDownCellRef.current = null
+        finishMarquee(drag, clientX, clientY)
+      } else if (
+        (drag.target === 'cells' || drag.target === 'auto')
+        && cellPackStore
+        && cellHoverZoomReady
+        && cellHoverPasses.nodeIdSets.length > 0
+        && clientX !== undefined
+        && clientY !== undefined
+      ) {
+        const downCell = mouseDownCellRef.current
+        mouseDownCellRef.current = null
+        let hit = downCell?.hit ?? null
+        let resolvedName = downCell?.resolvedName ?? null
+        if (!hit) {
+          const [ux, uy] = clientToUm(clientX, clientY)
+          const found = cellPackStore.findCellAt(ux, uy, {
+            nodeIdPasses: cellHoverPasses.nodeIdSets,
+            kindMask: cellKindMask,
+            padUm: Math.min(k * 1.5, cellPackStore.avgCellHeightUm * 0.45),
+          })
+          if (found) {
+            hit = found.hit
+            resolvedName = null
+          }
+        }
+        if (hit) {
+          clearSelection()
+          selectSingleOrToggleCell(hit, resolvedName, true)
+        } else if (!drag.additive) {
+          clearCellSelection(true)
+          clearSelection()
+        }
+      } else if (!drag.additive) {
+        mouseDownCellRef.current = null
+        clearSelection()
+      } else {
+        mouseDownCellRef.current = null
+      }
     } else if (drag.kind === 'pan' && drag.moved) {
+      mouseDownCellRef.current = null
       emitViewStateNow(currentViewStateRef.current)
     } else if (drag.kind === 'pan' && !drag.moved && drag.clearOnClick) {
       if (ctsPackStore && ctsView?.enabled && onCtsViewChange && clientX !== undefined && clientY !== undefined) {
@@ -3721,44 +4192,41 @@ export function FloorplanCanvas({
           onCtsViewChange({ ...ctsView, selectedSinkIdx: null })
         }
       } else if (
-        cellNamePackStore
-        && onSelectCell
+        cellPackStore
+        && cellHoverZoomReady
+        && cellHoverPasses.nodeIdSets.length > 0
         && clientX !== undefined
         && clientY !== undefined
-        && (mouseDownCellRef.current || cellRenderMode === 'cells' || k <= 1.2)
       ) {
         const downCell = mouseDownCellRef.current
         mouseDownCellRef.current = null
-        if (downCell?.resolvedName) {
-          cellPickReqRef.current++
-          const isSame = highlightedCell?.fullPath === downCell.resolvedName.fullPath
-          onSelectCell(isSame ? null : downCell.resolvedName)
-        } else {
-          const [ux, uy] = downCell ? [downCell.hit.llx, downCell.hit.lly] : clientToUm(clientX, clientY)
-          const reqId = ++cellPickReqRef.current
-          const [x0, y0, x1, y1] = cellNamePackStore.index.die_bbox_um
-          const radiusUm = downCell
-            ? Math.max(0.35, Math.hypot(x1 - x0, y1 - y0) / 65535 * 3.0, Math.min(downCell.hit.width, downCell.hit.height) * 0.6)
-            : Math.max(3.0, 12 * k)
-          const prefPrefixes = downCell && downCell.hit.nodePath !== '(top)'
-            ? [downCell.hit.nodePath]
-            : moduleLayers.map(l => l.path)
-          const kindHint = downCell?.hit.hasCellKinds ? downCell.hit.kind : cellKindFilter
-          void cellNamePackStore
-            .findNearestCellAt(ux, uy, radiusUm, {
-              preferredPrefixes: prefPrefixes,
-              kindFilter: kindHint,
-            })
-            .then(hit => {
-              if (cellPickReqRef.current === reqId) onSelectCell(hit)
-            })
-            .catch(() => {
-              if (cellPickReqRef.current === reqId) onSelectCell(null)
-            })
+        let hit = downCell?.hit ?? null
+        let resolvedName = downCell?.resolvedName ?? null
+        if (!hit) {
+          const [ux, uy] = clientToUm(clientX, clientY)
+          const found = cellPackStore.findCellAt(ux, uy, {
+            nodeIdPasses: cellHoverPasses.nodeIdSets,
+            kindMask: cellKindMask,
+            padUm: Math.min(k * 1.5, cellPackStore.avgCellHeightUm * 0.45),
+          })
+          if (found) {
+            hit = found.hit
+            resolvedName = null
+          }
         }
-      } else if (highlightedCell && onSelectCell) {
+        if (hit) {
+          clearSelection()
+          selectSingleOrToggleCell(hit, resolvedName, Boolean(drag.toggleCell))
+          return
+        }
+        if (!drag.toggleCell) {
+          clearCellSelection(true)
+          clearSelection()
+        }
+        return
+      } else if (!drag.toggleCell && (selectedCellsRef.current.size > 0 || highlightedCell)) {
         mouseDownCellRef.current = null
-        onSelectCell(null)
+        clearCellSelection(true)
       }
       mouseDownCellRef.current = null
       clearSelection()
@@ -3868,6 +4336,13 @@ export function FloorplanCanvas({
       }
       if (selectedInst || selectedSet.size > 0) {
         clearSelection()
+        didCancel = true
+      }
+      if (selectedCellsRef.current.size > 0 || highlightedCell) {
+        clearCellSelection(true)
+        didCancel = true
+      } else if (cellSelectMode) {
+        setCellSelectMode(false)
         didCancel = true
       }
       if (selectedModule) {
@@ -4348,7 +4823,7 @@ export function FloorplanCanvas({
     const elUnderPtr = typeof document !== 'undefined'
       ? document.elementFromPoint(pointerRef.current.x, pointerRef.current.y)
       : null
-    if (!elUnderPtr || elUnderPtr.closest('.fp-macro-node, .fp-io-pin, .fp-pt-paths-layer, .fp-cell-pill, .fp-floating-legend, .fp-stage-subbar, .fp-zoom-stack')) {
+    if (!elUnderPtr || elUnderPtr.closest('.fp-macro-node, .fp-io-pin, .fp-pt-paths-layer, .fp-cell-pill, .fp-floating-legend, .fp-stage-subbar, .fp-cell-select-bar, .fp-zoom-stack')) {
       clearHoveredCell()
       return
     }
@@ -5085,7 +5560,7 @@ export function FloorplanCanvas({
           ref={svgRef}
           viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
           preserveAspectRatio="none"
-          className={`fp-svg mode-${tool}${tool === 'ruler' && rulerSubMode === 'chop' ? ' is-chop' : ''}${boundDrawMode ? ' is-bound-draw' : ''}`}
+          className={`fp-svg mode-${tool}${tool === 'ruler' && rulerSubMode === 'chop' ? ' is-chop' : ''}${boundDrawMode ? ' is-bound-draw' : ''}${tool === 'inspect' && cellSelectMode && cellHoverZoomReady ? ' is-cell-select' : ''}`}
           onMouseDown={onCanvasMouseDown}
           onContextMenu={e => e.preventDefault()}
           onDoubleClick={onCanvasDoubleClick}
@@ -5689,30 +6164,23 @@ export function FloorplanCanvas({
             setFrontLegend={setFrontLegend}
           />
 
-          {/* Selected / Searched Std-Cell Target Crosshair (offscreen capture fallback; live overlay renders above WebGL canvas) */}
+          {/* Selected / Searched Std-Cell solid fill fallback for offscreen capture (no origin dot/crosshair) */}
           {isOffscreenCapture && highlightedCell && (() => {
-            const cColor =
-              highlightedCell.kind === 'ff' ? '#2563eb'
-              : highlightedCell.kind === 'lat' ? '#d97706'
-              : '#0d9488'
-            const cKindTag = highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : 'CELL'
-            const shortLeaf = highlightedCell.leafName.length > 26
-              ? `${highlightedCell.leafName.slice(0, 25)}…`
-              : highlightedCell.leafName
-            const tagText = `${cKindTag} · ${shortLeaf}`
-            const tagW = Math.max(68, tagText.length * 6.4 + 16)
+            const item = highlightedCellResolution?.item ?? highlightedEntryToFallbackCell(highlightedCell, cellPackStore?.avgCellHeightUm ?? 1.8)
+            const fillColor = isDarkTheme ? '#38bdf8' : '#2563eb'
+            const edgeColor = isDarkTheme ? '#e0f2fe' : '#1e40af'
             return (
-              <g transform={screen(highlightedCell.x, -highlightedCell.y)} pointerEvents="none" className="fp-cell-pin-marker">
-                <circle r={11} fill={cColor} fillOpacity={0.16} stroke="var(--fp-die)" strokeWidth={3.5} />
-                <circle r={11} fill="none" stroke={cColor} strokeWidth={2} />
-                <line x1={-16} y1={0} x2={-6} y2={0} stroke={cColor} strokeWidth={1.8} />
-                <line x1={6} y1={0} x2={16} y2={0} stroke={cColor} strokeWidth={1.8} />
-                <line x1={0} y1={-16} x2={0} y2={-6} stroke={cColor} strokeWidth={1.8} />
-                <line x1={0} y1={6} x2={0} y2={16} stroke={cColor} strokeWidth={1.8} />
-                <circle r={2.6} fill={cColor} stroke="var(--fp-die)" strokeWidth={1.2} />
-                <rect x={14} y={-22} width={tagW} height={20} rx={5} fill="var(--fp-die)" stroke={cColor} strokeWidth={1.6} />
-                <text x={22} y={-8.5} className="fp-cell-pin-lbl" fill={cColor}>{tagText}</text>
-              </g>
+              <rect
+                x={item.llx}
+                y={-(item.lly + item.height)}
+                width={Math.max(item.width, px(3))}
+                height={Math.max(item.height, px(3))}
+                fill={fillColor}
+                fillOpacity={0.82}
+                stroke={edgeColor}
+                strokeWidth={px(1.4)}
+                pointerEvents="none"
+              />
             )
           })()}
 
@@ -5782,6 +6250,8 @@ export function FloorplanCanvas({
         ) : (
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
         )}
+
+        <canvas ref={cellPaintCanvasRef} className="fp-detail-canvas fp-cell-paint-canvas" aria-hidden="true" />
 
         <canvas
           ref={ctsGlCanvasRef}
@@ -6048,6 +6518,26 @@ export function FloorplanCanvas({
             )}
           </div>
         )}
+        {!isOffscreenCapture && tool === 'inspect' && !ctsActive && !boundDrawMode && cellPackStore && (
+          <CellSelectionBar
+            cellHoverZoomReady={cellHoverZoomReady}
+            cellSelectMode={cellSelectMode}
+            onToggleCellSelectMode={() => setCellSelectMode(v => !v)}
+            selectedCells={selectedCells}
+            selectionTruncated={selectionTruncated}
+            paintedCells={paintedCells}
+            onPaintSelected={paintSelectedCells}
+            onUnpaintSelected={unpaintSelectedCells}
+            onFocusSelected={focusSelectedCells}
+            onClearSelection={() => clearCellSelection(true)}
+            onSelectPaintedColor={selectPaintedColorGroup}
+            onClearPaintedColor={clearPaintedColorGroup}
+            onClearAllPainted={clearAllPaintedCells}
+            onMouseEnterBar={clearHoveredCell}
+            topOffset={subbarHeight}
+          />
+        )}
+
         <CellPillOverlay
           cellLabelLayout={cellLabelLayout}
           groupFlowOverlay={groupFlowOverlay}
@@ -6061,7 +6551,6 @@ export function FloorplanCanvas({
           selectedBistGroup={selectedBistGroup}
           stageSize={stageSize}
           isOffscreenCapture={isOffscreenCapture}
-          highlightedCell={highlightedCell}
           hoveredCell={hoveredCell}
           k={k}
           vbX={vbX}
@@ -6265,7 +6754,10 @@ export function FloorplanCanvas({
           hoveredPtPath={hoveredPtPath}
           hoveredCell={hoveredCell}
           highlightedCell={highlightedCell}
-          canSelectCell={Boolean(onSelectCell)}
+          isSelectedCell={Boolean(hoveredCell && selectedCells.has(hoveredCell.hit.key))}
+          paintedCellColor={hoveredCell ? (paintedCells.get(hoveredCell.hit.key)?.color ?? null) : null}
+          cellSelectMode={cellSelectMode}
+          canSelectCell={Boolean(cellPackStore)}
         />
 
         {stageLoading && (

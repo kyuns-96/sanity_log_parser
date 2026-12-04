@@ -1,5 +1,4 @@
 import type { Dispatch, MouseEvent, MutableRefObject, SetStateAction } from 'react'
-import type { ResolvedCellNameEntry } from '../cellNamePack'
 import type { CanvasTool, CanvasViewState, CellLegendItem, HoveredCellInfo } from './types'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
 import type { BoundTransformDraft } from './UserBoundsOverlay'
@@ -18,7 +17,6 @@ export interface CellPillOverlayProps {
   selectedBistGroup: string
   stageSize: { w: number; h: number }
   isOffscreenCapture: boolean
-  highlightedCell?: ResolvedCellNameEntry | null
   hoveredCell?: HoveredCellInfo | null
   k: number
   vbX: number
@@ -57,7 +55,6 @@ export function CellPillOverlay({
   selectedBistGroup,
   stageSize,
   isOffscreenCapture,
-  highlightedCell,
   hoveredCell,
   k,
   vbX,
@@ -297,41 +294,6 @@ export function CellPillOverlay({
               <g className={`fp-cell-hover-box is-${displayKind}`}>
                 <rect x={sx} y={sy} width={sw} height={sh} rx={1} className="fp-cell-hover-halo" />
                 <rect x={sx} y={sy} width={sw} height={sh} rx={1} className="fp-cell-hover-stroke" />
-              </g>
-            </svg>
-          )
-        })()}
-
-        {!isOffscreenCapture && highlightedCell && k > 0 && (() => {
-          const sx = (highlightedCell.x - vbX) / k
-          const sy = (-highlightedCell.y - vbY) / k
-          if (sx < -60 || sx > stageSize.w + 60 || sy < -60 || sy > stageSize.h + 60) return null
-          const cKindTag = highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : 'CELL'
-          const shortLeaf = highlightedCell.leafName.length > 26
-            ? `${highlightedCell.leafName.slice(0, 25)}…`
-            : highlightedCell.leafName
-          const tagText = `${cKindTag} · ${shortLeaf}`
-          const tagW = Math.max(76, Math.round(tagText.length * 6.8 + 18))
-          const flipLeft = sx + 16 + tagW > stageSize.w - 12
-          const rectX = flipLeft ? -(14 + tagW) : 14
-          return (
-            <svg
-              className="fp-cell-pin-overlay"
-              width={stageSize.w}
-              height={stageSize.h}
-              viewBox={`0 0 ${Math.max(1, stageSize.w)} ${Math.max(1, stageSize.h)}`}
-              aria-hidden="true"
-            >
-              <g transform={`translate(${sx}, ${sy})`} className={`fp-cell-pin-marker is-${highlightedCell.kind}`}>
-                <circle r={12} className="fp-cell-pin-halo" />
-                <circle r={12} className="fp-cell-pin-ring" />
-                <line x1={-18} y1={0} x2={-6} y2={0} className="fp-cell-pin-cross" />
-                <line x1={6} y1={0} x2={18} y2={0} className="fp-cell-pin-cross" />
-                <line x1={0} y1={-18} x2={0} y2={-6} className="fp-cell-pin-cross" />
-                <line x1={0} y1={6} x2={0} y2={18} className="fp-cell-pin-cross" />
-                <circle r={3} className="fp-cell-pin-dot" />
-                <rect x={rectX} y={-23} width={tagW} height={22} rx={6} className="fp-cell-pin-pill" />
-                <text x={rectX + 9} y={-8.5} className="fp-cell-pin-lbl">{tagText}</text>
               </g>
             </svg>
           )
