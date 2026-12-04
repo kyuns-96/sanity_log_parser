@@ -37,6 +37,7 @@ from hashlib import blake2b, sha256
 import json
 import lzma
 import math
+import os
 import struct
 import sys
 from typing import Any, Iterable, Literal, Sequence
@@ -128,19 +129,26 @@ def _encode_svarints(values: Sequence[int]) -> bytes:
     return bytes(out)
 
 
-def _decode_uvarints(buf: memoryview, pos: int, count: int) -> tuple[list[int], int]:
+def _decode_uvarints(buf: bytes | memoryview, pos: int, count: int) -> tuple[list[int], int]:
     out: list[int] = [0] * count
     n = len(buf)
     for i in range(count):
-        shift = 0
-        val = 0
+        if pos >= n:
+            raise DomainError("Truncated uvarint stream in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
+        b = buf[pos]
+        pos += 1
+        if b < 0x80:
+            out[i] = b
+            continue
+        val = b & 0x7F
+        shift = 7
         while True:
             if pos >= n:
                 raise DomainError("Truncated uvarint stream in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
             b = buf[pos]
             pos += 1
             val |= (b & 0x7F) << shift
-            if not (b & 0x80):
+            if b < 0x80:
                 break
             shift += 7
             if shift > 63:
@@ -149,19 +157,26 @@ def _decode_uvarints(buf: memoryview, pos: int, count: int) -> tuple[list[int], 
     return out, pos
 
 
-def _decode_svarints(buf: memoryview, pos: int, count: int) -> tuple[list[int], int]:
+def _decode_svarints(buf: bytes | memoryview, pos: int, count: int) -> tuple[list[int], int]:
     out: list[int] = [0] * count
     n = len(buf)
     for i in range(count):
-        shift = 0
-        u = 0
+        if pos >= n:
+            raise DomainError("Truncated svarint stream in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
+        b = buf[pos]
+        pos += 1
+        if b < 0x80:
+            out[i] = (b >> 1) ^ -(b & 1)
+            continue
+        u = b & 0x7F
+        shift = 7
         while True:
             if pos >= n:
                 raise DomainError("Truncated svarint stream in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
             b = buf[pos]
             pos += 1
             u |= (b & 0x7F) << shift
-            if not (b & 0x80):
+            if b < 0x80:
                 break
             shift += 7
             if shift > 63:
@@ -584,30 +599,80 @@ def canonicalize_net_route(
     )
 
 
+def _pt_on_hv_layer(
+    layer: int,
+    x: int,
+    y: int,
+    h_by_ly: dict[tuple[int, int], list[tuple[int, int]]],
+    v_by_lx: dict[tuple[int, int], list[tuple[int, int]]],
+) -> bool:
+    segs = h_by_ly.get((layer, y))
+    if segs:
+        for s0, s1 in segs:
+            if s0 <= x <= s1:
+                return True
+    segs = v_by_lx.get((layer, x))
+    if segs:
+        for s0, s1 in segs:
+            if s0 <= y <= s1:
+                return True
+    return False
+
+
+def _find_implicit_via_points(
+    fl: int,
+    tl: int,
+    endpoints_by_layer: dict[int, set[tuple[int, int]]],
+    h_by_ly: dict[tuple[int, int], list[tuple[int, int]]],
+    v_by_lx: dict[tuple[int, int], list[tuple[int, int]]],
+) -> set[tuple[int, int]]:
+    pts_a = endpoints_by_layer.get(fl)
+    pts_b = endpoints_by_layer.get(tl)
+    if not pts_a or not pts_b:
+        return set()
+    found = pts_a & pts_b
+    for vx, vy in pts_a:
+        if (vx, vy) not in found and _pt_on_hv_layer(tl, vx, vy, h_by_ly, v_by_lx):
+            found.add((vx, vy))
+    for vx, vy in pts_b:
+        if (vx, vy) not in found and _pt_on_hv_layer(fl, vx, vy, h_by_ly, v_by_lx):
+            found.add((vx, vy))
+    return found
+
+
 def _filter_via_exceptions(
     net: RawNetRoute,
     default_via_map: dict[tuple[int, int], int],
 ) -> tuple[list[tuple[int, int, int, int, int]], int]:
-    """Separate explicit via exceptions from implicit adjacent-layer endpoint corner vias.
+    """Separate explicit via exceptions from implicit adjacent-layer corner and T-junction vias.
 
     Returns `(via_exceptions, total_via_count)`.
     A via `(fl, tl, x, y, vm_idx)` is omitted (0 bytes) ONLY when:
     1. `tl == fl + 1` (adjacent metal pair),
-    2. `default_via_map.get((fl, tl)) == vm_idx` (uses the default single-cut via master), AND
-    3. Both `fl` and `tl` have a segment endpoint on this net at `(x, y)`.
-    Stacked vias, pin-landing vias, mid-segment T-vias, and multi-cut/NDR vias are always preserved!
+    2. `default_via_map.get((fl, tl)) == vm_idx` (matches the canonical/default via master for the pair), AND
+    3. `(x, y)` is a segment endpoint on `fl` (or `tl`) that touches a segment or endpoint on `tl` (or `fl`)
+       (covers both endpoint-endpoint corner vias and collinear-merged T-junction vias; never triggers on
+       interior X-crossings).
+    Stacked vias, pin-landing vias (missing one adjacent metal segment), X-crossing vias, and explicit
+    non-default vias are always preserved losslessly!
     """
     if not net.vias:
         return [], 0
     endpoints_by_layer: dict[int, set[tuple[int, int]]] = {}
+    h_by_ly: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    v_by_lx: dict[tuple[int, int], list[tuple[int, int]]] = {}
     for lidx, y_q, x0_q, length_q, _ in net.h_segs:
+        x1_q = x0_q + length_q
         pts = endpoints_by_layer.setdefault(lidx, set())
         pts.add((x0_q, y_q))
-        pts.add((x0_q + length_q, y_q))
+        pts.add((x1_q, y_q))
+        h_by_ly.setdefault((lidx, y_q), []).append((x0_q, x1_q))
     for lidx, x_q, y0_q, length_q, _ in net.v_segs:
+        y1_q = y0_q + length_q
         pts = endpoints_by_layer.setdefault(lidx, set())
         pts.add((x_q, y0_q))
-        pts.add((x_q, y0_q + length_q))
+        pts.add((x_q, y1_q))
+        v_by_lx.setdefault((lidx, x_q), []).append((y0_q, y1_q))
     for lidx, x0_q, y0_q, x1_q, y1_q, _ in net.diag_segs:
         pts = endpoints_by_layer.setdefault(lidx, set())
         pts.add((x0_q, y0_q))
@@ -615,13 +680,16 @@ def _filter_via_exceptions(
 
     exceptions: list[tuple[int, int, int, int, int]] = []
     for fl, tl, vx, vy, vm_idx in net.vias:
-        if (
-            tl == fl + 1
-            and default_via_map.get((fl, tl)) == vm_idx
-            and (vx, vy) in endpoints_by_layer.get(fl, ())
-            and (vx, vy) in endpoints_by_layer.get(tl, ())
-        ):
-            continue
+        if tl == fl + 1 and default_via_map.get((fl, tl)) == vm_idx:
+            pts_a = endpoints_by_layer.get(fl)
+            pts_b = endpoints_by_layer.get(tl)
+            if pts_a and pts_b:
+                pt = (vx, vy)
+                if (
+                    (pt in pts_a and (pt in pts_b or _pt_on_hv_layer(tl, vx, vy, h_by_ly, v_by_lx)))
+                    or (pt in pts_b and _pt_on_hv_layer(fl, vx, vy, h_by_ly, v_by_lx))
+                ):
+                    continue
         exceptions.append((fl, tl, vx, vy, vm_idx))
     return exceptions, len(net.vias)
 
@@ -1277,7 +1345,9 @@ def decode_net_route_chunk(
         lndr_id = ndr_by_net.get(ni, 0)
         ndr_name = local_ndr_names[lndr_id - 1] if 1 <= lndr_id <= len(local_ndr_names) else None
         segs: list[DecodedNetSegment] = []
-        endpoints_by_glayer: dict[int, set[tuple[int, int]]] | None = {} if include_vias else None
+        endpoints_by_glayer: dict[int, set[tuple[int, int]]] | None = {} if (include_vias and default_via_pairs) else None
+        h_by_ly: dict[tuple[int, int], list[tuple[int, int]]] | None = {} if (include_vias and default_via_pairs) else None
+        v_by_lx: dict[tuple[int, int], list[tuple[int, int]]] | None = {} if (include_vias and default_via_pairs) else None
 
         for j in range(h_off, h_off + hc):
             cur_hy += h_yd[j]
@@ -1288,10 +1358,11 @@ def decode_net_route_chunk(
             x0_q = cur_hx
             x1_q = cur_hx + h_ln[j]
             y_q = cur_hy
-            if endpoints_by_glayer is not None:
+            if endpoints_by_glayer is not None and h_by_ly is not None:
                 pts = endpoints_by_glayer.setdefault(gidx, set())
                 pts.add((x0_q, y_q))
                 pts.add((x1_q, y_q))
+                h_by_ly.setdefault((gidx, y_q), []).append((x0_q, x1_q))
             if layer_indices is not None and gidx not in layer_indices:
                 continue
             x0_u = round(x0_q * scale, 4)
@@ -1315,10 +1386,11 @@ def decode_net_route_chunk(
             x_q = cur_vx
             y0_q = cur_vy
             y1_q = cur_vy + v_ln[j]
-            if endpoints_by_glayer is not None:
+            if endpoints_by_glayer is not None and v_by_lx is not None:
                 pts = endpoints_by_glayer.setdefault(gidx, set())
                 pts.add((x_q, y0_q))
                 pts.add((x_q, y1_q))
+                v_by_lx.setdefault((gidx, x_q), []).append((y0_q, y1_q))
             if layer_indices is not None and gidx not in layer_indices:
                 continue
             x_u = round(x_q * scale, 4)
@@ -1391,18 +1463,14 @@ def decode_net_route_chunk(
                 vm_name = local_via_names[lvm_idx] if lvm_idx < len(local_via_names) else f"VIA_{fl}_{tl}"
                 decoded_vias.append(DecodedNetVia(vm_name, fl_name, tl_name, fl, tl, x_u, y_u, implicit=False))
 
-            # Reconstruct implicit default adjacent-layer endpoint vias
-            if endpoints_by_glayer and default_via_pairs:
+            # Reconstruct implicit default adjacent-layer corner and T-junction vias
+            if endpoints_by_glayer and h_by_ly is not None and v_by_lx is not None and default_via_pairs:
                 for (fl, tl), def_vm_idx in default_via_pairs.items():
                     if tl != fl + 1:
                         continue
-                    pts_a = endpoints_by_glayer.get(fl)
-                    pts_b = endpoints_by_glayer.get(tl)
-                    if not pts_a or not pts_b:
-                        continue
                     if layer_indices is not None and fl not in layer_indices and tl not in layer_indices:
                         continue
-                    common = pts_a & pts_b
+                    common = _find_implicit_via_points(fl, tl, endpoints_by_glayer, h_by_ly, v_by_lx)
                     if not common:
                         continue
                     vm_name = via_masters[def_vm_idx] if def_vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
@@ -1450,7 +1518,7 @@ def decode_net_route_chunk_into_arrays(
     Appends 4 float32s per via: `[x, y, float(from_layer_idx), float(to_layer_idx | (tag << 8))]`.
     Returns `(sample_net_names, matched_net_count, added_seg_count, added_via_count, truncated)`.
     """
-    mv = memoryview(raw_body)
+    mv = raw_body
     if len(mv) < NET_ROUTE_CHUNK_BODY_HEADER.size:
         raise DomainError("Truncated DAFPNET1 chunk body.", code="invalid_net_route_pack", status_code=422)
 
@@ -1477,21 +1545,43 @@ def decode_net_route_chunk_into_arrays(
         pos += t_bytes
 
     global_layer_id_by_name = {nm: i for i, nm in enumerate(index.metal_layers)}
-    local_to_global_layer = [global_layer_id_by_name.get(nm, idx) for idx, nm in enumerate(local_layer_names)]
+    # Pad to 256 byte slots so hot loops index directly without bounds/len checks
+    local_to_global_layer = [
+        global_layer_id_by_name.get(local_layer_names[idx], idx) if idx < len(local_layer_names) else idx
+        for idx in range(256)
+    ]
 
     prefix_lens, pos = _decode_uvarints(mv, pos, net_count)
     suffix_lens, pos = _decode_uvarints(mv, pos, net_count)
-    names: list[str] = [""] * net_count
-    prev_b = b""
-    for i in range(net_count):
-        plen = prefix_lens[i]
-        slen = suffix_lens[i]
-        if plen > len(prev_b) or pos + slen > len(mv):
+    need_names = target_nets is not None or net_prefix is not None or max_net_names > 0
+    names: list[str] | None = None
+    matched_idx_set: set[int] | None = None
+    if need_names:
+        names = [""] * net_count
+        prev_b = b""
+        if target_nets is not None or net_prefix is not None:
+            matched_idx_set = set()
+        for i in range(net_count):
+            plen = prefix_lens[i]
+            slen = suffix_lens[i]
+            if plen > len(prev_b) or pos + slen > len(mv):
+                raise DomainError("Corrupt front-coded net names in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
+            cur_b = prev_b[:plen] + bytes(mv[pos : pos + slen])
+            pos += slen
+            prev_b = cur_b
+            nm = cur_b.decode("utf-8", "replace")
+            names[i] = nm
+            if matched_idx_set is not None:
+                if (target_nets is None or nm in target_nets) and (net_prefix is None or nm.startswith(net_prefix)):
+                    matched_idx_set.add(i)
+        if matched_idx_set is not None and not matched_idx_set:
+            # Zero matching nets in this chunk: skip decoding ALL segment/via/taper streams!
+            return [], 0, 0, 0, False
+    else:
+        total_suf = sum(suffix_lens)
+        if pos + total_suf > len(mv):
             raise DomainError("Corrupt front-coded net names in DAFPNET1 chunk.", code="invalid_net_route_pack", status_code=422)
-        cur_b = prev_b[:plen] + bytes(mv[pos : pos + slen])
-        pos += slen
-        prev_b = cur_b
-        names[i] = cur_b.decode("utf-8", "replace")
+        pos += total_suf
     anchor_xd, pos = _decode_svarints(mv, pos, net_count)
     anchor_yd, pos = _decode_svarints(mv, pos, net_count)
 
@@ -1546,8 +1636,9 @@ def decode_net_route_chunk_into_arrays(
         cur_vn = 0
         for i in range(via_exc_cnt):
             cur_vn += vn_d[i]
-            vias_by_net.setdefault(cur_vn, []).append((v_fl[i], v_tl[i], v_xr_e[i], v_yr_e[i]))
-    elif via_exc_cnt:
+            if matched_idx_set is None or cur_vn in matched_idx_set:
+                vias_by_net.setdefault(cur_vn, []).append((v_fl[i], v_tl[i], v_xr_e[i], v_yr_e[i]))
+    elif via_exc_cnt and taper_exc_cnt:
         _, pos = _decode_uvarints(mv, pos, via_exc_cnt)
         _, pos = _decode_uvarints(mv, pos, via_exc_cnt)
         pos += via_exc_cnt * 2
@@ -1576,7 +1667,7 @@ def decode_net_route_chunk_into_arrays(
     ndr_by_name = {r.name: r for r in index.ndr_rules}
     default_layer_widths = [
         index.layer_default_widths_um[g] if g < len(index.layer_default_widths_um) else 0.05
-        for g in range(max(len(index.metal_layers), len(local_layer_names), 16))
+        for g in range(256)
     ]
     # Precompute per-(local_ndr_id, local_layer_idx) width lookup table
     ndr_width_cache: dict[tuple[int, int], float] = {}
@@ -1591,16 +1682,34 @@ def decode_net_route_chunk_into_arrays(
                     default_via_pairs.append((fl_i, tl_i))
 
     bx0 = by0 = bx1 = by1 = 0.0
+    q_bx0 = q_by0 = q_bx1 = q_by1 = 0
     has_bbox = bbox_um is not None
     if bbox_um is not None:
         bx0, by0, bx1, by1 = bbox_um
+        q_bx0 = math.floor(bx0 / scale)
+        q_by0 = math.floor(by0 / scale)
+        q_bx1 = math.ceil(bx1 / scale)
+        q_by1 = math.ceil(by1 / scale)
 
     has_layer_filter = layer_indices is not None
+    via_relevant_layers: set[int] | None = None
+    if has_layer_filter and include_vias and default_via_pairs:
+        via_relevant_layers = set()
+        for fl_i, tl_i in default_via_pairs:
+            if fl_i in layer_indices or tl_i in layer_indices:  # type: ignore[operator]
+                via_relevant_layers.add(fl_i)
+                via_relevant_layers.add(tl_i)
     sample_names: list[str] = []
     matched_nets = 0
     added_segs = 0
     added_vias = 0
     truncated = False
+    track_implicit = include_vias and bool(default_via_pairs)
+    has_taper = bool(taper_map)
+    seg_extend = seg_f32.extend
+    via_extend = via_f32.extend
+    l2g = local_to_global_layer
+    dlw = default_layer_widths
 
     h_off = 0
     v_off = 0
@@ -1613,9 +1722,15 @@ def decode_net_route_chunk_into_arrays(
         hc = h_counts[ni]
         vc = v_counts[ni]
         dc = d_counts[ni]
-        name = names[ni]
 
-        if (target_nets is not None and name not in target_nets) or (net_prefix is not None and not name.startswith(net_prefix)):
+        if matched_idx_set is not None and ni not in matched_idx_set:
+            h_off += hc
+            v_off += vc
+            d_off += dc
+            continue
+
+        # O(1) anchor BBox rejection: `(cur_ax, cur_ay)` is the exact per-net `(min_x, min_y)` of all segs & vias!
+        if has_bbox and (cur_ax > q_bx1 or cur_ay > q_by1):
             h_off += hc
             v_off += vc
             d_off += dc
@@ -1625,7 +1740,7 @@ def decode_net_route_chunk_into_arrays(
             truncated = True
             break
 
-        lndr_id = ndr_by_net.get(ni, 0)
+        lndr_id = ndr_by_net.get(ni, 0) if ndr_by_net else 0
         ndr_name = local_ndr_names[lndr_id - 1] if 1 <= lndr_id <= len(local_ndr_names) else None
         tag = tag_override if tag_override is not None else (NET_ROUTE_TAG_NDR if ndr_name else NET_ROUTE_TAG_NORMAL)
         tag_shift = tag << 8
@@ -1636,35 +1751,39 @@ def decode_net_route_chunk_into_arrays(
         cur_vx, cur_vy = cur_ax, cur_ay
         cur_dx, cur_dy = cur_ax, cur_ay
 
-        endpoints_by_glayer: dict[int, set[tuple[int, int]]] | None = {} if (include_vias and default_via_pairs) else None
+        endpoints_by_glayer: dict[int, set[tuple[int, int]]] | None = None
+        h_by_ly: dict[tuple[int, int], list[tuple[int, int]]] | None = None
+        v_by_lx: dict[tuple[int, int], list[tuple[int, int]]] | None = None
 
         for j in range(h_off, h_off + hc):
             cur_hy += h_yd[j]
             cur_hx += h_xd[j]
-            ll = h_layers[j]
-            gidx = local_to_global_layer[ll] if ll < len(local_to_global_layer) else ll
             x0_q = cur_hx
-            x1_q = cur_hx + h_ln[j]
+            x1_q = x0_q + h_ln[j]
             y_q = cur_hy
-            if endpoints_by_glayer is not None:
+            if has_bbox and (x1_q < q_bx0 or x0_q > q_bx1 or y_q < q_by0 or y_q > q_by1):
+                continue
+            ll = h_layers[j]
+            gidx = l2g[ll]
+            if track_implicit and (via_relevant_layers is None or gidx in via_relevant_layers):
+                if endpoints_by_glayer is None:
+                    endpoints_by_glayer = {}
+                    h_by_ly = {}
+                    v_by_lx = {}
                 pts = endpoints_by_glayer.setdefault(gidx, set())
                 pts.add((x0_q, y_q))
                 pts.add((x1_q, y_q))
+                h_by_ly.setdefault((gidx, y_q), []).append((x0_q, x1_q))  # type: ignore[union-attr]
             if has_layer_filter and gidx not in layer_indices:  # type: ignore[operator]
-                continue
-            x0_u = x0_q * scale
-            x1_u = x1_q * scale
-            y_u = y_q * scale
-            if has_bbox and (x1_u < bx0 or x0_u > bx1 or y_u < by0 or y_u > by1):
                 continue
             if added_segs >= max_segments:
                 truncated = True
                 break
-            tw_val = taper_map.get((0, j))
+            tw_val = taper_map.get((0, j)) if has_taper else None
             if tw_val is not None:
                 w_u = tw_val
             elif lndr_id == 0:
-                w_u = default_layer_widths[gidx] if gidx < len(default_layer_widths) else 0.05
+                w_u = dlw[gidx]
             else:
                 ck = (lndr_id, ll)
                 w_u = ndr_width_cache.get(ck)  # type: ignore[assignment]
@@ -1674,37 +1793,40 @@ def decode_net_route_chunk_into_arrays(
                         index, layer_name=lname, global_layer_idx=gidx, ndr_name=ndr_name, taper_width_um=None, ndr_by_name=ndr_by_name
                     )
                     ndr_width_cache[ck] = w_u
-            seg_f32.extend((x0_u, y_u, x1_u, y_u, w_u, float((gidx & 0xFF) | tag_shift)))
+            y_u = y_q * scale
+            seg_extend((x0_q * scale, y_u, x1_q * scale, y_u, w_u, float((gidx & 0xFF) | tag_shift)))
             added_segs += 1
 
         if not truncated:
             for j in range(v_off, v_off + vc):
                 cur_vx += v_xd[j]
                 cur_vy += v_yd[j]
-                ll = v_layers[j]
-                gidx = local_to_global_layer[ll] if ll < len(local_to_global_layer) else ll
                 x_q = cur_vx
                 y0_q = cur_vy
-                y1_q = cur_vy + v_ln[j]
-                if endpoints_by_glayer is not None:
+                y1_q = y0_q + v_ln[j]
+                if has_bbox and (x_q < q_bx0 or x_q > q_bx1 or y1_q < q_by0 or y0_q > q_by1):
+                    continue
+                ll = v_layers[j]
+                gidx = l2g[ll]
+                if track_implicit and (via_relevant_layers is None or gidx in via_relevant_layers):
+                    if endpoints_by_glayer is None:
+                        endpoints_by_glayer = {}
+                        h_by_ly = {}
+                        v_by_lx = {}
                     pts = endpoints_by_glayer.setdefault(gidx, set())
                     pts.add((x_q, y0_q))
                     pts.add((x_q, y1_q))
+                    v_by_lx.setdefault((gidx, x_q), []).append((y0_q, y1_q))  # type: ignore[union-attr]
                 if has_layer_filter and gidx not in layer_indices:  # type: ignore[operator]
-                    continue
-                x_u = x_q * scale
-                y0_u = y0_q * scale
-                y1_u = y1_q * scale
-                if has_bbox and (x_u < bx0 or x_u > bx1 or y1_u < by0 or y0_u > by1):
                     continue
                 if added_segs >= max_segments:
                     truncated = True
                     break
-                tw_val = taper_map.get((1, j))
+                tw_val = taper_map.get((1, j)) if has_taper else None
                 if tw_val is not None:
                     w_u = tw_val
                 elif lndr_id == 0:
-                    w_u = default_layer_widths[gidx] if gidx < len(default_layer_widths) else 0.05
+                    w_u = dlw[gidx]
                 else:
                     ck = (lndr_id, ll)
                     w_u = ndr_width_cache.get(ck)  # type: ignore[assignment]
@@ -1714,37 +1836,43 @@ def decode_net_route_chunk_into_arrays(
                             index, layer_name=lname, global_layer_idx=gidx, ndr_name=ndr_name, taper_width_um=None, ndr_by_name=ndr_by_name
                         )
                         ndr_width_cache[ck] = w_u
-                seg_f32.extend((x_u, y0_u, x_u, y1_u, w_u, float((gidx & 0xFF) | tag_shift)))
+                x_u = x_q * scale
+                seg_extend((x_u, y0_q * scale, x_u, y1_q * scale, w_u, float((gidx & 0xFF) | tag_shift)))
                 added_segs += 1
 
-        if not truncated:
+        if not truncated and dc:
             for j in range(d_off, d_off + dc):
                 cur_dx += d_x0d[j]
                 cur_dy += d_y0d[j]
-                ll = d_layers[j]
-                gidx = local_to_global_layer[ll] if ll < len(local_to_global_layer) else ll
                 x0_q = cur_dx
                 y0_q = cur_dy
                 x1_q = x0_q + d_dxv[j]
                 y1_q = y0_q + d_dyv[j]
-                if endpoints_by_glayer is not None:
+                if has_bbox and (
+                    (x1_q if x1_q > x0_q else x0_q) < q_bx0
+                    or (x0_q if x0_q < x1_q else x1_q) > q_bx1
+                    or (y1_q if y1_q > y0_q else y0_q) < q_by0
+                    or (y0_q if y0_q < y1_q else y1_q) > q_by1
+                ):
+                    continue
+                ll = d_layers[j]
+                gidx = l2g[ll]
+                if track_implicit and (via_relevant_layers is None or gidx in via_relevant_layers):
+                    if endpoints_by_glayer is None:
+                        endpoints_by_glayer = {}
+                        h_by_ly = {}
+                        v_by_lx = {}
                     pts = endpoints_by_glayer.setdefault(gidx, set())
                     pts.add((x0_q, y0_q))
                     pts.add((x1_q, y1_q))
                 if has_layer_filter and gidx not in layer_indices:  # type: ignore[operator]
                     continue
-                x0_u = x0_q * scale
-                y0_u = y0_q * scale
-                x1_u = x1_q * scale
-                y1_u = y1_q * scale
-                if has_bbox and (max(x0_u, x1_u) < bx0 or min(x0_u, x1_u) > bx1 or max(y0_u, y1_u) < by0 or min(y0_u, y1_u) > by1):
-                    continue
                 if added_segs >= max_segments:
                     truncated = True
                     break
-                tw_val = taper_map.get((2, j))
-                w_u = tw_val if tw_val is not None else (default_layer_widths[gidx] if gidx < len(default_layer_widths) else 0.05)
-                seg_f32.extend((x0_u, y0_u, x1_u, y1_u, w_u, float((gidx & 0xFF) | tag_shift)))
+                tw_val = taper_map.get((2, j)) if has_taper else None
+                w_u = tw_val if tw_val is not None else dlw[gidx]
+                seg_extend((x0_q * scale, y0_q * scale, x1_q * scale, y1_q * scale, w_u, float((gidx & 0xFF) | tag_shift)))
                 added_segs += 1
 
         h_off += hc
@@ -1752,49 +1880,46 @@ def decode_net_route_chunk_into_arrays(
         d_off += dc
 
         if include_vias and not truncated:
-            explicit_coords: set[tuple[int, int, int, int]] = set()
-            for lfl, ltl, vxr, vyr in vias_by_net.get(ni, ()):
-                vx = cur_ax + vxr
-                vy = cur_ay + vyr
-                fl = local_to_global_layer[lfl] if lfl < len(local_to_global_layer) else lfl
-                tl = local_to_global_layer[ltl] if ltl < len(local_to_global_layer) else ltl
-                if fl > tl:
-                    fl, tl = tl, fl
-                explicit_coords.add((fl, tl, vx, vy))
-                if has_layer_filter and fl not in layer_indices and tl not in layer_indices:  # type: ignore[operator]
-                    continue
-                x_u = vx * scale
-                y_u = vy * scale
-                if has_bbox and (x_u < bx0 or x_u > bx1 or y_u < by0 or y_u > by1):
-                    continue
-                via_f32.extend((x_u, y_u, float(fl & 0xFF), float((tl & 0xFF) | tag_shift)))
-                added_vias += 1
-
-            if endpoints_by_glayer and default_via_pairs:
-                for fl, tl in default_via_pairs:
+            net_vias = vias_by_net.get(ni)
+            explicit_coords: set[tuple[int, int, int, int]] | None = None
+            if net_vias:
+                explicit_coords = set()
+                for lfl, ltl, vxr, vyr in net_vias:
+                    vx = cur_ax + vxr
+                    vy = cur_ay + vyr
+                    fl = l2g[lfl]
+                    tl = l2g[ltl]
+                    if fl > tl:
+                        fl, tl = tl, fl
+                    explicit_coords.add((fl, tl, vx, vy))
+                    if has_bbox and (vx < q_bx0 or vx > q_bx1 or vy < q_by0 or vy > q_by1):
+                        continue
                     if has_layer_filter and fl not in layer_indices and tl not in layer_indices:  # type: ignore[operator]
                         continue
-                    pts_a = endpoints_by_glayer.get(fl)
-                    pts_b = endpoints_by_glayer.get(tl)
-                    if not pts_a or not pts_b:
+                    via_extend((vx * scale, vy * scale, float(fl & 0xFF), float((tl & 0xFF) | tag_shift)))
+                    added_vias += 1
+
+            if endpoints_by_glayer and h_by_ly is not None and v_by_lx is not None:
+                for fl, tl in default_via_pairs:
+                    if fl not in endpoints_by_glayer or tl not in endpoints_by_glayer:
                         continue
-                    common = pts_a & pts_b
+                    if has_layer_filter and fl not in layer_indices and tl not in layer_indices:  # type: ignore[operator]
+                        continue
+                    common = _find_implicit_via_points(fl, tl, endpoints_by_glayer, h_by_ly, v_by_lx)
                     for vx, vy in common:
-                        if (fl, tl, vx, vy) in explicit_coords:
+                        if explicit_coords is not None and (fl, tl, vx, vy) in explicit_coords:
                             continue
-                        x_u = vx * scale
-                        y_u = vy * scale
-                        if has_bbox and (x_u < bx0 or x_u > bx1 or y_u < by0 or y_u > by1):
+                        if has_bbox and (vx < q_bx0 or vx > q_bx1 or vy < q_by0 or vy > q_by1):
                             continue
-                        via_f32.extend((x_u, y_u, float(fl & 0xFF), float((tl & 0xFF) | tag_shift)))
+                        via_extend((vx * scale, vy * scale, float(fl & 0xFF), float((tl & 0xFF) | tag_shift)))
                         added_vias += 1
 
         wrote_anything = len(seg_f32) > seg_start_len or len(via_f32) > via_start_len
         if (has_bbox or has_layer_filter) and not wrote_anything:
             continue
         matched_nets += 1
-        if len(sample_names) < max_net_names:
-            sample_names.append(name)
+        if names is not None and len(sample_names) < max_net_names:
+            sample_names.append(names[ni])
         if truncated:
             break
 
@@ -1847,9 +1972,9 @@ def _estimate_net_raw_bytes(net: RawNetRoute) -> int:
     return (
         16
         + min(64, len(net.name))
-        + 9 * (len(net.h_segs) + len(net.v_segs))
+        + 8 * (len(net.h_segs) + len(net.v_segs))
         + 14 * len(net.diag_segs)
-        + 7 * len(net.vias)
+        + 2 * len(net.vias)
     )
 
 
@@ -2027,7 +2152,7 @@ def build_net_route_pack_artifacts(
     cdc_min_raw_bytes: int = DEFAULT_CDC_MIN_RAW_BYTES,
     cdc_avg_raw_bytes: int = DEFAULT_CDC_AVG_RAW_BYTES,
     cdc_max_raw_bytes: int = DEFAULT_CDC_MAX_RAW_BYTES,
-    compress_workers: int = 4,
+    compress_workers: int | None = None,
 ) -> BuiltNetRoutePack:
     """Build canonical CDC-chunked `DAFPNET1` v1 index + framed chunk artifacts."""
     # Sort strictly by UTF-8 byte order (independent of DEF order, zero sequential IDs)
@@ -2106,8 +2231,13 @@ def build_net_route_pack_artifacts(
     built_chunks: list[BuiltNetRouteChunk] = []
     via_total = 0
     via_exc_total = 0
-    if len(grouped) >= 4 and compress_workers > 1:
-        with ThreadPoolExecutor(max_workers=min(compress_workers, len(grouped))) as pool:
+    eff_workers = (
+        max(1, int(compress_workers))
+        if compress_workers is not None
+        else min(8, max(2, os.cpu_count() or 4))
+    )
+    if len(grouped) >= 4 and eff_workers > 1:
+        with ThreadPoolExecutor(max_workers=min(eff_workers, len(grouped))) as pool:
             results = list(pool.map(_encode_one, enumerate(grouped)))
     else:
         results = [_encode_one((i, g)) for i, g in enumerate(grouped)]
