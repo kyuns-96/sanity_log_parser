@@ -283,17 +283,23 @@ export function CellPillOverlay({
           const sh = Math.max(2, height / k)
           if (sx + sw < -20 || sx > stageSize.w + 20 || sy + sh < -20 || sy > stageSize.h + 20) return null
           const displayKind = hoveredCell.resolvedName?.kind ?? kind
+          const pad = 6
+          const boxW = Math.ceil(sw + pad * 2)
+          const boxH = Math.ceil(sh + pad * 2)
+          const boxLeft = sx - pad
+          const boxTop = sy - pad
           return (
             <svg
               className="fp-cell-hover-overlay"
-              width={stageSize.w}
-              height={stageSize.h}
-              viewBox={`0 0 ${Math.max(1, stageSize.w)} ${Math.max(1, stageSize.h)}`}
+              width={boxW}
+              height={boxH}
+              viewBox={`0 0 ${boxW} ${boxH}`}
+              style={{ transform: `translate(${boxLeft.toFixed(2)}px, ${boxTop.toFixed(2)}px)` }}
               aria-hidden="true"
             >
               <g className={`fp-cell-hover-box is-${displayKind}`}>
-                <rect x={sx} y={sy} width={sw} height={sh} rx={1} className="fp-cell-hover-halo" />
-                <rect x={sx} y={sy} width={sw} height={sh} rx={1} className="fp-cell-hover-stroke" />
+                <rect x={pad} y={pad} width={sw} height={sh} rx={1} className="fp-cell-hover-halo" />
+                <rect x={pad} y={pad} width={sw} height={sh} rx={1} className="fp-cell-hover-stroke" />
               </g>
             </svg>
           )

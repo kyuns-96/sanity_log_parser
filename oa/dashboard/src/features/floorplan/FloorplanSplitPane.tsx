@@ -827,7 +827,41 @@ export function SecondarySplitPane({
       setCellPackStreaming(false)
       return
     }
-    return cellPackStore.subscribePendingLoads(setCellPackStreaming)
+    let showTimer: number | null = null
+    let hideTimer: number | null = null
+    let shown = false
+    const unsub = cellPackStore.subscribePendingLoads(pending => {
+      if (pending) {
+        if (hideTimer !== null) {
+          window.clearTimeout(hideTimer)
+          hideTimer = null
+        }
+        if (!shown && showTimer === null) {
+          showTimer = window.setTimeout(() => {
+            showTimer = null
+            shown = true
+            setCellPackStreaming(true)
+          }, 350)
+        }
+      } else {
+        if (showTimer !== null) {
+          window.clearTimeout(showTimer)
+          showTimer = null
+        }
+        if (shown && hideTimer === null) {
+          hideTimer = window.setTimeout(() => {
+            hideTimer = null
+            shown = false
+            setCellPackStreaming(false)
+          }, 260)
+        }
+      }
+    })
+    return () => {
+      if (showTimer !== null) window.clearTimeout(showTimer)
+      if (hideTimer !== null) window.clearTimeout(hideTimer)
+      unsub()
+    }
   }, [cellPackStore])
 
   // Load CellNamePackStore (index only upfront; blocks fetched on-demand via slice)
@@ -1277,7 +1311,7 @@ export function SecondarySplitPane({
   }, [paneId, onRegisterController])
 
   // Sync live inspector binding to parent ONLY while this pane is focused
-  const isBusy = wsLoading || detailLoading || cellPackLoading || cellPackStreaming || ctsPackLoading
+  const isBusy = wsLoading || detailLoading || cellPackLoading || ctsPackLoading
   useLayoutEffect(() => {
     if (!isFocused) return
     onInspectorBindingChange(paneId, {
@@ -1287,7 +1321,7 @@ export function SecondarySplitPane({
       scene: detail?.scene || null,
       metrics: detail?.metrics || null,
       cellPackStore,
-      cellPackLoading: cellPackLoading || cellPackStreaming,
+      cellPackLoading,
       cellNamePackStore,
       cellKindFilter,
       onCellKindFilterChange: setCellKindFilter,
@@ -1347,7 +1381,6 @@ export function SecondarySplitPane({
     detail?.metrics,
     cellPackStore,
     cellPackLoading,
-    cellPackStreaming,
     cellNamePackStore,
     cellKindFilter,
     highlightedCell,
@@ -1483,7 +1516,7 @@ export function SecondarySplitPane({
           onSaveTargetLvtPct={handleSavePaneTargetLvt}
           vtSplitLlp={vtSplitLlp}
           onVtSplitLlpChange={setVtSplitLlp}
-          stageLoading={isBusy}
+          stageLoading={isBusy || cellPackStreaming}
           stageLoadingMode={detailLoading || wsLoading ? 'blocking' : 'background'}
           stageLoadingLabel={stageLoadingLabel}
           canvasHandleRef={canvasHandleRef}

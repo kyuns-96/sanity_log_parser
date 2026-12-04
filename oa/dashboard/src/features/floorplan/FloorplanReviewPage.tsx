@@ -1109,7 +1109,41 @@ export default function FloorplanReviewPage() {
       setCellPackStreaming(false)
       return
     }
-    return cellPackStore.subscribePendingLoads(setCellPackStreaming)
+    let showTimer: number | null = null
+    let hideTimer: number | null = null
+    let shown = false
+    const unsub = cellPackStore.subscribePendingLoads(pending => {
+      if (pending) {
+        if (hideTimer !== null) {
+          window.clearTimeout(hideTimer)
+          hideTimer = null
+        }
+        if (!shown && showTimer === null) {
+          showTimer = window.setTimeout(() => {
+            showTimer = null
+            shown = true
+            setCellPackStreaming(true)
+          }, 350)
+        }
+      } else {
+        if (showTimer !== null) {
+          window.clearTimeout(showTimer)
+          showTimer = null
+        }
+        if (shown && hideTimer === null) {
+          hideTimer = window.setTimeout(() => {
+            hideTimer = null
+            shown = false
+            setCellPackStreaming(false)
+          }, 260)
+        }
+      }
+    })
+    return () => {
+      if (showTimer !== null) window.clearTimeout(showTimer)
+      if (hideTimer !== null) window.clearTimeout(hideTimer)
+      unsub()
+    }
   }, [cellPackStore])
 
   useEffect(() => {
@@ -3031,10 +3065,10 @@ export default function FloorplanReviewPage() {
   const catalogLoading = Boolean(atlas.loading && !atlas.catalog)
   const workspacePending = loading || Boolean(project && (areaProjectId || atlas.demo) && !workspace && !error)
   const detailPending = detailLoading || Boolean(selectedFpId && !error && (!detail || detail.fp_version.id !== selectedFpId))
-  const cellBusy = cellPackLoading || cellPackStreaming || Boolean(cellPackStore?.hasPendingLoads)
+  const cellBusy = cellPackLoading || cellPackStreaming
   const ctsBusy = ctsPackLoading
   const viewTransitionBusy = Boolean(viewTransitionLabel)
-  const isDbLoading = catalogLoading || workspacePending || detailPending || savingReview || cellBusy || ctsBusy || viewTransitionBusy
+  const isDbLoading = catalogLoading || workspacePending || detailPending || savingReview || cellPackLoading || ctsBusy || viewTransitionBusy
   const isStageBlockingLoading = Boolean(detail && detail.scene) && (detailPending || (loading && !selectedFpId))
   const isStageBackgroundLoading = Boolean(detail && detail.scene) && !isStageBlockingLoading && (savingReview || cellBusy || ctsBusy || viewTransitionBusy)
   const dbLoadingLabel = catalogLoading
@@ -4480,7 +4514,7 @@ export default function FloorplanReviewPage() {
             <FloorplanInspector
               scene={isSecondaryFocused ? focusedSecondaryBinding.scene : (detail?.scene || null)}
               cellPackStore={isSecondaryFocused ? focusedSecondaryBinding.cellPackStore : cellPackStore}
-              cellPackLoading={isSecondaryFocused ? focusedSecondaryBinding.cellPackLoading : cellBusy}
+              cellPackLoading={isSecondaryFocused ? focusedSecondaryBinding.cellPackLoading : cellPackLoading}
               cellNamePackStore={isSecondaryFocused ? focusedSecondaryBinding.cellNamePackStore : cellNamePackStore}
               cellKindFilter={isSecondaryFocused ? focusedSecondaryBinding.cellKindFilter : cellKindFilter}
               onCellKindFilterChange={isSecondaryFocused ? focusedSecondaryBinding.onCellKindFilterChange : setCellKindFilter}

@@ -15,7 +15,7 @@
  *              individual standard-cell rectangles stand out clearly.
  */
 
-import type { CellPackIndex, CellPackStore, DecodedChunkBlock, DecodedCoverageBlock } from './cellPack'
+import type { CellPackIndex, CellPackStore, ChunkBlockMeta, DecodedChunkBlock, DecodedCoverageBlock } from './cellPack'
 
 export type CellRenderMode = 'idle' | 'coverage' | 'cells'
 
@@ -136,6 +136,7 @@ void main() {
 const COV_ACCUM_VS = `#version 300 es
 precision highp float;
 uniform vec4 u_rectUm; // (x0, y0, x1, y1) in CAD µm
+uniform vec4 u_uvRect; // (u0, v0, u1, v1) in coverage texture UV
 uniform vec4 u_vb;     // (vbX, vbY, vbW, vbH)
 out vec2 v_uv;
 void main() {
@@ -144,7 +145,7 @@ void main() {
   float uy = mix(u_rectUm.y, u_rectUm.w, c.y);
   float nx = ((ux - u_vb.x) / u_vb.z) * 2.0 - 1.0;
   float ny = 1.0 - ((-uy - u_vb.y) / u_vb.w) * 2.0;
-  v_uv = c;
+  v_uv = mix(u_uvRect.xy, u_uvRect.zw, c);
   gl_Position = vec4(nx, ny, 0.0, 1.0);
 }
 `
@@ -484,6 +485,7 @@ export class CellPlacementRenderer {
     }
     this.uCovAccum = {
       rectUm: gl.getUniformLocation(this.progCovAccum, 'u_rectUm'),
+      uvRect: gl.getUniformLocation(this.progCovAccum, 'u_uvRect'),
       vb: gl.getUniformLocation(this.progCovAccum, 'u_vb'),
       covTex: gl.getUniformLocation(this.progCovAccum, 'u_covTex'),
     }
@@ -801,6 +803,7 @@ export class CellPlacementRenderer {
 
       let useCellChunks = false
       let decodedChunks: DecodedChunkBlock[] = []
+      let missingChunks: ChunkBlockMeta[] = []
       // Keep full-chip outline on ultra-fast L0 coverage until genuinely zoomed into local rows,
       // unless the user explicitly filtered by FF / LAT / STD cell kind.
       const allowChunksForPass = pass.isOutline
@@ -809,11 +812,19 @@ export class CellPlacementRenderer {
       if (allowChunksForPass) {
         const visMetas = store.visibleChunksForNodes(pass.nodeIds, vx0, vy0, vx1, vy1)
         const withinBudget = !pass.isOutline || visMetas.reduce((acc, m) => acc + m.cellCount, 0) <= (isKindFiltered ? 600_000 : 120_000)
-        if (withinBudget && store.ensureVisibleChunks(visMetas, onDataReady)) {
-          useCellChunks = true
-          decodedChunks = visMetas
-            .map(m => store.getChunk(m.key))
-            .filter((c): c is DecodedChunkBlock => Boolean(c))
+        if (withinBudget) {
+          store.ensureVisibleChunks(visMetas, onDataReady)
+          for (let i = 0; i < visMetas.length; i++) {
+            const m = visMetas[i]
+            const dec = store.getChunk(m.key)
+            if (dec) decodedChunks.push(dec)
+            else missingChunks.push(m)
+          }
+          // Hybrid per-chunk rendering: keep all already-decoded chunks crisp instead of dropping
+          // the entire viewport back to coarse L0 coverage whenever edge chunks stream in.
+          if (missingChunks.length === 0 || decodedChunks.length > 0) {
+            useCellChunks = true
+          }
         }
       }
 
@@ -848,11 +859,54 @@ export class CellPlacementRenderer {
           }
           gl.bindVertexArray(null)
         }
+        if (!isKindFiltered && missingChunks.length > 0) {
+          const missingNodeSet = new Set<number>()
+          for (let i = 0; i < missingChunks.length; i++) missingNodeSet.add(missingChunks[i].nodeId)
+          store.ensureCoverage(Array.from(missingNodeSet), onDataReady)
+          gl.useProgram(this.progCovAccum)
+          gl.uniform4f(this.uCovAccum.vb, vbX, vbY, vbW, vbH)
+          gl.uniform1i(this.uCovAccum.covTex, 0)
+          gl.bindVertexArray(this.emptyVao)
+          gl.activeTexture(gl.TEXTURE0)
+          for (let i = 0; i < missingChunks.length; i++) {
+            const m = missingChunks[i]
+            const cov = store.getCoverage(m.nodeId)
+            if (!cov) continue
+            const rx0 = dieX0Um + (cov.bx / rw) * dieWUm
+            const ry0 = dieY0Um + (cov.by / rh) * dieHUm
+            const rx1 = dieX0Um + ((cov.bx + cov.bw) / rw) * dieWUm
+            const ry1 = dieY0Um + ((cov.by + cov.bh) / rh) * dieHUm
+            const rwUm = rx1 - rx0
+            const rhUm = ry1 - ry0
+            if (!(rwUm > 0) || !(rhUm > 0)) continue
+            const cx0 = (dx0 + m.cx * spanX) * invDbu
+            const cy0 = (dy0 + m.cy * spanY) * invDbu
+            const cx1 = (dx0 + (m.cx + 1) * spanX) * invDbu
+            const cy1 = (dy0 + (m.cy + 1) * spanY) * invDbu
+            const ix0 = Math.max(rx0, cx0)
+            const iy0 = Math.max(ry0, cy0)
+            const ix1 = Math.min(rx1, cx1)
+            const iy1 = Math.min(ry1, cy1)
+            if (ix1 <= ix0 || iy1 <= iy0 || ix1 < vx0 || ix0 > vx1 || iy1 < vy0 || iy0 > vy1) continue
+            const u0 = (ix0 - rx0) / rwUm
+            const u1 = (ix1 - rx0) / rwUm
+            const v0 = (iy0 - ry0) / rhUm
+            const v1 = (iy1 - ry0) / rhUm
+            const tex = this.getOrUploadCoverage(gl, cov)
+            gl.bindTexture(gl.TEXTURE_2D, tex)
+            gl.uniform4f(this.uCovAccum.rectUm, ix0, iy0, ix1, iy1)
+            gl.uniform4f(this.uCovAccum.uvRect, u0, v0, u1, v1)
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+            anyCoverageDrawn = true
+          }
+          gl.bindVertexArray(null)
+        }
       } else {
         // L0 Coverage raster blocks (instant at zoom-out and while chunks stream in)
         store.ensureCoverage(pass.nodeIds, onDataReady)
         gl.useProgram(this.progCovAccum)
         gl.uniform4f(this.uCovAccum.vb, vbX, vbY, vbW, vbH)
+        gl.uniform4f(this.uCovAccum.uvRect, 0, 0, 1, 1)
         gl.uniform1i(this.uCovAccum.covTex, 0)
         gl.bindVertexArray(this.emptyVao)
         gl.activeTexture(gl.TEXTURE0)
@@ -999,6 +1053,7 @@ export class CellPlacementRenderer {
     const blurFilter = sigmaCssPx >= 0.4 ? `blur(${(sigmaCssPx * 0.7).toFixed(1)}px)` : 'none'
 
     let drawnCells = false
+    let drawnCoverage = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
     const hasFocused = (layers.length > 1 && layers.some(l => l.focused)) || layers.some(l => l.dimmed)
     const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
@@ -1014,6 +1069,33 @@ export class CellPlacementRenderer {
         : (layer.focused ? Math.min(0.96, userOpacity * 1.24) : userOpacity)
       passes.push({ nodeIds: layer.nodeIds, color: layer.color, opacity: layerOpacity, isOutline: false })
     }
+    const buildCovCanvas2d = (cov: DecodedCoverageBlock, r8: number, g8: number, b8: number, baseOp: number) => {
+      const off = document.createElement('canvas')
+      off.width = cov.bw
+      off.height = cov.bh
+      const octx = off.getContext('2d')
+      if (!octx) return null
+      const img = octx.createImageData(cov.bw, cov.bh)
+      for (let py = 0; py < cov.bh; py++) {
+        // Flip row vertically (cov row 0 = bottom CAD y -> canvas row bh - 1)
+        const dstRow = (cov.bh - 1 - py) * cov.bw
+        const srcRow = py * cov.bw
+        for (let px = 0; px < cov.bw; px++) {
+          const v = cov.data[srcRow + px]
+          if (!v) continue
+          const o = (dstRow + px) * 4
+          img.data[o] = r8
+          img.data[o + 1] = g8
+          img.data[o + 2] = b8
+          img.data[o + 3] = Math.min(255, Math.round(Math.pow(v / 255, 0.85) * 255 * baseOp))
+        }
+      }
+      octx.putImageData(img, 0, 0)
+      return off
+    }
+    const hasCellKinds = store.hasCellKinds
+    const kindMask = params.kindMask ?? 7
+    const isKindFiltered = hasCellKinds && (kindMask & 7) !== 7
     for (const pass of passes) {
       const [cr, cg, cb] = hexToRgb(pass.color)
       const r8 = Math.round(cr * 255)
@@ -1023,78 +1105,114 @@ export class CellPlacementRenderer {
 
       let useCells = false
       let decodedChunks: DecodedChunkBlock[] = []
-      const allowCells = pass.isOutline ? (wantCells && avgCellHeightCssPx >= 2.2) : wantCells
+      let missingChunks: ChunkBlockMeta[] = []
+      const allowCells = pass.isOutline
+        ? (isKindFiltered || (wantCells && avgCellHeightCssPx >= 2.2))
+        : (isKindFiltered || wantCells)
       if (allowCells) {
         const visMetas = store.visibleChunksForNodes(pass.nodeIds, vx0, vy0, vx1, vy1)
         const visCount = visMetas.reduce((acc, m) => acc + m.cellCount, 0)
-        const maxCells = pass.isOutline ? 30_000 : 50_000
-        if (visCount <= maxCells && store.ensureVisibleChunks(visMetas, onDataReady)) {
-          useCells = true
-          decodedChunks = visMetas.map(m => store.getChunk(m.key)).filter((c): c is DecodedChunkBlock => Boolean(c))
+        const maxCells = pass.isOutline ? (isKindFiltered ? 60_000 : 30_000) : 50_000
+        if (visCount <= maxCells) {
+          store.ensureVisibleChunks(visMetas, onDataReady)
+          for (let i = 0; i < visMetas.length; i++) {
+            const m = visMetas[i]
+            const dec = store.getChunk(m.key)
+            if (dec) decodedChunks.push(dec)
+            else missingChunks.push(m)
+          }
+          if (missingChunks.length === 0 || decodedChunks.length > 0) {
+            useCells = true
+          }
         }
       }
 
       if (useCells) {
-        drawnCells = true
-        ctx.filter = drawBorders || pass.isOutline ? 'none' : blurFilter
-        ctx.fillStyle = `rgba(${r8},${g8},${b8},${layerOpacity})`
-        ctx.strokeStyle = `rgba(${Math.round(r8 * 0.56)},${Math.round(g8 * 0.56)},${Math.round(b8 * 0.56)},${pass.isOutline ? Math.min(0.42, layerOpacity * 1.4) : Math.min(0.9, layerOpacity + 0.16)})`
-        ctx.lineWidth = 1
-        const hasCellKinds = store.hasCellKinds
-        const kindMask = params.kindMask ?? 7
-        for (const ch of decodedChunks) {
-          const origX = (dx0 + ch.cx * spanX) * invDbu
-          const origY = (dy0 + ch.cy * spanY) * invDbu
-          for (let i = 0; i < ch.cellCount; i++) {
-            const rawSid = ch.sizeIdx[i]
-            if (hasCellKinds) {
-              const kind = (rawSid >> 14) & 3
-              if (((kindMask >> kind) & 1) === 0) continue
+        if (decodedChunks.length > 0) {
+          drawnCells = true
+          ctx.filter = drawBorders || pass.isOutline ? 'none' : blurFilter
+          ctx.fillStyle = `rgba(${r8},${g8},${b8},${layerOpacity})`
+          ctx.strokeStyle = `rgba(${Math.round(r8 * 0.56)},${Math.round(g8 * 0.56)},${Math.round(b8 * 0.56)},${pass.isOutline ? Math.min(0.42, layerOpacity * 1.4) : Math.min(0.9, layerOpacity + 0.16)})`
+          ctx.lineWidth = 1
+          for (const ch of decodedChunks) {
+            const origX = (dx0 + ch.cx * spanX) * invDbu
+            const origY = (dy0 + ch.cy * spanY) * invDbu
+            for (let i = 0; i < ch.cellCount; i++) {
+              const rawSid = ch.sizeIdx[i]
+              if (hasCellKinds) {
+                const kind = (rawSid >> 14) & 3
+                if (((kindMask >> kind) & 1) === 0) continue
+              }
+              const sz = index.size_table_dbu[hasCellKinds ? (rawSid & 0x3fff) : rawSid]
+              if (!sz) continue
+              const ux = origX + ch.xs[i] * qUm
+              const uy = origY + ch.ys[i] * qUm
+              const uw = sz[0] * invDbu
+              const uh = sz[1] * invDbu
+              if (ux + uw < vx0 || ux > vx1 || uy + uh < vy0 || uy > vy1) continue
+              const sx = (ux - vbX) * invK
+              const sy = (-(uy + uh) - vbY) * invK
+              const sw = Math.max(1, uw * invK)
+              const sh = Math.max(1, uh * invK)
+              ctx.fillRect(sx, sy, sw, sh)
+              if (drawBorders) ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1))
             }
-            const sz = index.size_table_dbu[hasCellKinds ? (rawSid & 0x3fff) : rawSid]
-            if (!sz) continue
-            const ux = origX + ch.xs[i] * qUm
-            const uy = origY + ch.ys[i] * qUm
-            const uw = sz[0] * invDbu
-            const uh = sz[1] * invDbu
-            if (ux + uw < vx0 || ux > vx1 || uy + uh < vy0 || uy > vy1) continue
-            const sx = (ux - vbX) * invK
-            const sy = (-(uy + uh) - vbY) * invK
-            const sw = Math.max(1, uw * invK)
-            const sh = Math.max(1, uh * invK)
-            ctx.fillRect(sx, sy, sw, sh)
-            if (drawBorders) ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1))
           }
+          ctx.filter = 'none'
         }
-        ctx.filter = 'none'
+        if (!isKindFiltered && missingChunks.length > 0) {
+          const missingNodeSet = new Set<number>()
+          for (let i = 0; i < missingChunks.length; i++) missingNodeSet.add(missingChunks[i].nodeId)
+          store.ensureCoverage(Array.from(missingNodeSet), onDataReady)
+          const offByNode = new Map<number, HTMLCanvasElement | null>()
+          ctx.filter = pass.isOutline ? 'none' : blurFilter
+          for (let i = 0; i < missingChunks.length; i++) {
+            const m = missingChunks[i]
+            const cov = store.getCoverage(m.nodeId)
+            if (!cov) continue
+            const rx0 = dieX0Um + (cov.bx / rw) * dieWUm
+            const ry0 = dieY0Um + (cov.by / rh) * dieHUm
+            const rx1 = dieX0Um + ((cov.bx + cov.bw) / rw) * dieWUm
+            const ry1 = dieY0Um + ((cov.by + cov.bh) / rh) * dieHUm
+            const rwUm = rx1 - rx0
+            const rhUm = ry1 - ry0
+            if (!(rwUm > 0) || !(rhUm > 0)) continue
+            const cx0 = (dx0 + m.cx * spanX) * invDbu
+            const cy0 = (dy0 + m.cy * spanY) * invDbu
+            const cx1 = (dx0 + (m.cx + 1) * spanX) * invDbu
+            const cy1 = (dy0 + (m.cy + 1) * spanY) * invDbu
+            const ix0 = Math.max(rx0, cx0)
+            const iy0 = Math.max(ry0, cy0)
+            const ix1 = Math.min(rx1, cx1)
+            const iy1 = Math.min(ry1, cy1)
+            if (ix1 <= ix0 || iy1 <= iy0 || ix1 < vx0 || ix0 > vx1 || iy1 < vy0 || iy0 > vy1) continue
+            let off = offByNode.get(m.nodeId)
+            if (off === undefined) {
+              off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity)
+              offByNode.set(m.nodeId, off)
+            }
+            if (!off) continue
+            const srcX = ((ix0 - rx0) / rwUm) * cov.bw
+            const srcY = ((ry1 - iy1) / rhUm) * cov.bh
+            const srcW = ((ix1 - ix0) / rwUm) * cov.bw
+            const srcH = ((iy1 - iy0) / rhUm) * cov.bh
+            const dstX = (ix0 - vbX) * invK
+            const dstY = (-iy1 - vbY) * invK
+            const dstW = (ix1 - ix0) * invK
+            const dstH = (iy1 - iy0) * invK
+            ctx.drawImage(off, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH)
+            drawnCoverage = true
+          }
+          ctx.filter = 'none'
+        }
       } else {
         ctx.filter = pass.isOutline ? 'none' : blurFilter
         store.ensureCoverage(pass.nodeIds, onDataReady)
         for (const nid of pass.nodeIds) {
           const cov = store.getCoverage(nid)
           if (!cov) continue
-          const off = document.createElement('canvas')
-          off.width = cov.bw
-          off.height = cov.bh
-          const octx = off.getContext('2d')
-          if (!octx) continue
-          const img = octx.createImageData(cov.bw, cov.bh)
-          const baseOp = layerOpacity
-          for (let py = 0; py < cov.bh; py++) {
-            // Flip row vertically (cov row 0 = bottom CAD y -> canvas row bh - 1)
-            const dstRow = (cov.bh - 1 - py) * cov.bw
-            const srcRow = py * cov.bw
-            for (let px = 0; px < cov.bw; px++) {
-              const v = cov.data[srcRow + px]
-              if (!v) continue
-              const o = (dstRow + px) * 4
-              img.data[o] = r8
-              img.data[o + 1] = g8
-              img.data[o + 2] = b8
-              img.data[o + 3] = Math.min(255, Math.round(Math.pow(v / 255, 0.85) * 255 * baseOp))
-            }
-          }
-          octx.putImageData(img, 0, 0)
+          const off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity)
+          if (!off) continue
           const rx0 = dieX0Um + (cov.bx / rw) * dieWUm
           const ry0 = dieY0Um + (cov.by / rh) * dieHUm
           const rx1 = dieX0Um + ((cov.bx + cov.bw) / rw) * dieWUm
@@ -1102,10 +1220,13 @@ export class CellPlacementRenderer {
           const sx = (rx0 - vbX) * invK
           const sy = (-ry1 - vbY) * invK
           ctx.drawImage(off, sx, sy, (rx1 - rx0) * invK, (ry1 - ry0) * invK)
+          drawnCoverage = true
         }
         ctx.filter = 'none'
       }
     }
-    return drawnCells ? 'cells' : 'coverage'
+    if (drawnCells) return 'cells'
+    if (drawnCoverage) return 'coverage'
+    return wantCells ? 'cells' : 'coverage'
   }
 }
