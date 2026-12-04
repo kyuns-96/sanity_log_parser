@@ -10,7 +10,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from common.area_power.config import Settings
@@ -27,6 +27,7 @@ from oa.sanity_access import require_mutation_request
 from oa.sanity_workspace import WorkspaceStore
 from .ai_planner import (
     FloorplanAiPlanInput,
+    iter_floorplan_command_sse,
     list_oa_floorplan_models,
     plan_floorplan_command,
     resolve_oa_floorplan_advisor,
@@ -597,42 +598,21 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         except ReviewError as exc:
             raise review_error_to_domain(exc) from None
 
+    _SSE_HEADERS = {
+        "Cache-Control": "no-cache, no-store",
+        "X-Accel-Buffering": "no",
+        "X-Content-Type-Options": "nosniff",
+    }
+
     if authenticated_dependency is not None and authorization_scope is not None:
-        @router.post("/ai/plan")
-        def ai_plan_route(
-            request: Request,
-            body: FloorplanAiPlanInput,
-            actor=Depends(authenticated_dependency),
-        ):
-            require_mutation_request(request)
-            try:
-                t0 = time.monotonic()
-                # Resolve authorization and OAAdvisor inside a short DB transaction,
-                # then release the DB connection/access_lock BEFORE outbound LLM HTTP I/O.
-                with authorization_scope(request, actor) as identity:
-                    perm = AreaAccess(identity)
-                    if body.project_id is not None:
-                        svc = Service(AreaDatabase(Settings.from_env()), perm)
-                        with svc.db.connect() as conn:
-                            proj = svc.db.record(conn, body.project_id, kind="project")
-                            svc.authorize(conn, proj, write=False)
-                    advisor = resolve_oa_floorplan_advisor(
-                        identity,
-                        connection_id=body.connection_id,
-                        model_id=body.model_id,
-                    )
-                auth_ms = int(round((time.monotonic() - t0) * 1000))
-                result = plan_floorplan_command(advisor, body, auth_ms=auth_ms)
-                return json_resp(result)
-            except ReviewError as exc:
-                raise review_error_to_domain(exc) from None
-    else:
-        @router.post("/ai/plan")
-        def ai_plan_route_fallback(body: FloorplanAiPlanInput, ctx=Depends(context)):
-            svc, identity = ctx
-            try:
-                t0 = time.monotonic()
+        def _resolve_auth_advisor(request: Request, body: FloorplanAiPlanInput, actor):
+            t0 = time.monotonic()
+            # Resolve authorization and OAAdvisor inside a short DB transaction,
+            # then release the DB connection/access_lock BEFORE outbound LLM HTTP I/O.
+            with authorization_scope(request, actor) as identity:
+                perm = AreaAccess(identity)
                 if body.project_id is not None:
+                    svc = Service(AreaDatabase(Settings.from_env()), perm)
                     with svc.db.connect() as conn:
                         proj = svc.db.record(conn, body.project_id, kind="project")
                         svc.authorize(conn, proj, write=False)
@@ -641,8 +621,72 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
                     connection_id=body.connection_id,
                     model_id=body.model_id,
                 )
-                auth_ms = int(round((time.monotonic() - t0) * 1000))
+            auth_ms = int(round((time.monotonic() - t0) * 1000))
+            return advisor, auth_ms
+
+        @router.post("/ai/plan")
+        def ai_plan_route(
+            request: Request,
+            body: FloorplanAiPlanInput,
+            actor=Depends(authenticated_dependency),
+        ):
+            require_mutation_request(request)
+            try:
+                advisor, auth_ms = _resolve_auth_advisor(request, body, actor)
+                result = plan_floorplan_command(advisor, body, auth_ms=auth_ms)
+                return json_resp(result)
+            except ReviewError as exc:
+                raise review_error_to_domain(exc) from None
+
+        @router.post("/ai/plan/stream")
+        def ai_plan_stream_route(
+            request: Request,
+            body: FloorplanAiPlanInput,
+            actor=Depends(authenticated_dependency),
+        ):
+            require_mutation_request(request)
+            try:
+                advisor, auth_ms = _resolve_auth_advisor(request, body, actor)
+                return StreamingResponse(
+                    iter_floorplan_command_sse(advisor, body, auth_ms=auth_ms),
+                    media_type="text/event-stream; charset=utf-8",
+                    headers=_SSE_HEADERS,
+                )
+            except ReviewError as exc:
+                raise review_error_to_domain(exc) from None
+    else:
+        def _resolve_fallback_advisor(body: FloorplanAiPlanInput, ctx):
+            svc, identity = ctx
+            t0 = time.monotonic()
+            if body.project_id is not None:
+                with svc.db.connect() as conn:
+                    proj = svc.db.record(conn, body.project_id, kind="project")
+                    svc.authorize(conn, proj, write=False)
+            advisor = resolve_oa_floorplan_advisor(
+                identity,
+                connection_id=body.connection_id,
+                model_id=body.model_id,
+            )
+            auth_ms = int(round((time.monotonic() - t0) * 1000))
+            return advisor, auth_ms
+
+        @router.post("/ai/plan")
+        def ai_plan_route_fallback(body: FloorplanAiPlanInput, ctx=Depends(context)):
+            try:
+                advisor, auth_ms = _resolve_fallback_advisor(body, ctx)
                 return json_resp(plan_floorplan_command(advisor, body, auth_ms=auth_ms))
+            except ReviewError as exc:
+                raise review_error_to_domain(exc) from None
+
+        @router.post("/ai/plan/stream")
+        def ai_plan_stream_route_fallback(body: FloorplanAiPlanInput, ctx=Depends(context)):
+            try:
+                advisor, auth_ms = _resolve_fallback_advisor(body, ctx)
+                return StreamingResponse(
+                    iter_floorplan_command_sse(advisor, body, auth_ms=auth_ms),
+                    media_type="text/event-stream; charset=utf-8",
+                    headers=_SSE_HEADERS,
+                )
             except ReviewError as exc:
                 raise review_error_to_domain(exc) from None
 

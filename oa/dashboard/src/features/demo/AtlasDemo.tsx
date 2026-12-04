@@ -3,6 +3,7 @@ import DashboardNavigation from '@/features/atlas/DashboardNavigation'
 import { DashboardAuthContext } from '@/features/auth/useDashboardAuth'
 import type { DashboardAuth } from '@/features/auth/useDashboardAuth'
 import type { Session } from '@/lib/types'
+import type { ResponseFormat } from '@/lib/fetchJson'
 import { appUrl } from '@/lib/appUrl'
 import { useAtlas } from '@/features/atlas/atlasContext'
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
@@ -12,11 +13,11 @@ import { workspaceDemoUsers } from './workspaceDemoAccounts'
 import { areaDemoRequest, demoProjectProcess } from '@/features/area-power/demo'
 
 /** Imported only by the explicit demo entry. No real authentication or business transport. */
-async function demoRequest<T>(path: string, body?: Record<string, unknown> | string, plain: boolean | 'blob' = false, signal?: AbortSignal): Promise<T> {
+async function demoRequest<T>(path: string, body?: Record<string, unknown> | string, plain: ResponseFormat = false, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted()
   const url = new URL(path, 'http://memory.demo')
   if (url.origin !== 'http://memory.demo') throw new Error('합성 데모에서 외부 서버 요청은 허용하지 않습니다.')
-  if (url.pathname.startsWith('/api/area-power/')) return areaDemoRequest<T>(path, body, plain, signal)
+  if (url.pathname.startsWith('/api/area-power/')) return areaDemoRequest<T>(path, body, plain === 'response' ? false : plain, signal)
   const payload = typeof body === 'string' ? JSON.parse(body) : body
   let target: string
   if (url.pathname === '/api/session') target = '/atlas/session'
@@ -32,7 +33,7 @@ async function demoRequest<T>(path: string, body?: Record<string, unknown> | str
     }
   }
   signal?.throwIfAborted()
-  if (plain === 'blob') throw new Error('이 데모 응답은 다운로드 파일이 아닙니다.')
+  if (plain === 'blob' || plain === 'response') throw new Error('이 데모 응답은 다운로드 파일이 아닙니다.')
   return (plain ? JSON.stringify(value) : value) as T
 }
 

@@ -680,6 +680,177 @@
   font-size: 11px;
   font-weight: 600;
 }
+
+/* ── Live Thinking Status Card (ephemeral while busy; never persisted in logs) ── */
+.fp-ai-thinking-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-soft));
+}
+.fp-ai-thinking-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fp-ai-thinking-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.fp-ai-thinking-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-ai-thinking-pulse {
+  flex: none;
+  animation: fp-ai-pulse 1.4s ease-in-out infinite;
+}
+@keyframes fp-ai-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.92); }
+}
+.fp-ai-thinking-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.fp-ai-thinking-hop {
+  padding: 0.5px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.fp-ai-thinking-timer {
+  font-variant-numeric: tabular-nums;
+}
+.fp-ai-thinking-query {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+.fp-ai-thinking-query svg {
+  flex: none;
+  color: var(--accent);
+}
+.fp-ai-thinking-query span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-ai-thinking-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fp-ai-thinking-hint-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  background: var(--card);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+}
+.fp-ai-thinking-body {
+  max-height: 112px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-recessed);
+  font-size: 11px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.fp-ai-thinking-stream {
+  font-style: italic;
+  color: var(--text-secondary);
+}
+.fp-ai-thinking-draft {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--ink);
+}
+.fp-ai-thinking-draft-tag {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-size: 9.5px;
+  font-weight: 700;
+}
+.fp-ai-thinking-caret {
+  display: inline-block;
+  width: 5px;
+  height: 11px;
+  margin-left: 2px;
+  vertical-align: -1px;
+  border-radius: 1px;
+  background: var(--accent);
+  animation: fp-ai-caret 0.9s steps(2, start) infinite;
+}
+@keyframes fp-ai-caret {
+  0%, 100% { opacity: 0.85; }
+  50% { opacity: 0.12; }
+}
+.fp-ai-busy-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-soft);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.fp-ai-busy-bar-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-ai-abort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(220, 38, 38, 0.45);
+  background: rgba(220, 38, 38, 0.1);
+  color: #dc2626;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex: none;
+}
+:root[data-theme='dark'] .fp-ai-abort-btn {
+  color: #fca5a5;
+}
 .fp-ai-send-btn.is-stop {
   border-color: #dc2626;
   background: #dc2626;

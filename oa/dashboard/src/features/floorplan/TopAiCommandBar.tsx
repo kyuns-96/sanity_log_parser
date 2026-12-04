@@ -30,6 +30,12 @@ import {
   Zap,
 } from 'lucide-react'
 import { FloatingLegendPanel } from './FloatingLegendPanel'
+import { AiLiveThinkingCard } from './AiLiveThinkingCard'
+import {
+  appendThinkingText,
+  requestFloorplanAiPlanStream,
+  type AiLiveThinkingState,
+} from './aiCommandStream'
 import type {
   AiEngineSource,
   FloorplanAuthRequestFn,
@@ -219,7 +225,7 @@ export function TopAiCommandBar({
   const [collapsed, setCollapsed] = useState(true)
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
-  const [busyStatus, setBusyStatus] = useState('')
+  const [liveThinking, setLiveThinking] = useState<AiLiveThinkingState | null>(null)
   const [entries, setEntries] = useState<TopAiCommandLogEntry[]>([])
   const [expandedJsonIds, setExpandedJsonIds] = useState<Set<string>>(() => new Set())
   const [historyIdx, setHistoryIdx] = useState(-1)
@@ -306,7 +312,7 @@ export function TopAiCommandBar({
     if (feedRef.current) {
       feedRef.current.scrollTop = feedRef.current.scrollHeight
     }
-  }, [entries.length, busyStatus])
+  }, [entries.length, liveThinking?.phase, liveThinking?.label, liveThinking?.thinkingText, liveThinking?.draftReply])
 
   const activeConnection = useMemo(
     () => modelsInfo?.connections.find(c => c.id === selectedConnectionId) || modelsInfo?.connections[0] || null,
@@ -348,7 +354,7 @@ export function TopAiCommandBar({
     abortCtrlRef.current?.abort()
     abortCtrlRef.current = null
     setBusy(false)
-    setBusyStatus('')
+    setLiveThinking(null)
   }, [])
 
   const applyResolvedEnvelope = useCallback(async (
@@ -455,9 +461,23 @@ export function TopAiCommandBar({
       ctrl.abort()
     }, CLIENT_REQUEST_TIMEOUT_MS)
 
+    const startedAt = Date.now()
+    let lastQuerySummary = ''
+
     try {
       for (let hop = 0; hop < MAX_AI_HOPS; hop++) {
-        setBusyStatus(hop === 0 ? 'OA AI TOP 계획 수립 중…' : `TOP 조회 결과 반영 중… (${hop + 1}/${MAX_AI_HOPS})`)
+        setLiveThinking({
+          phase: 'preparing',
+          label: hop === 0 ? 'TOP 계획 상태와 명령을 분석 중…' : 'TOP 조회 결과 반영 후 다음 계획 생각 중…',
+          thinkingText: '',
+          draftReply: '',
+          hints: [],
+          querySummary: lastQuerySummary,
+          hop,
+          maxHops: MAX_AI_HOPS,
+          modelLabel,
+          startedAt,
+        })
         const contextDigest = buildTopContextDigest(host)
         const payload: Record<string, unknown> = {
           message: text,
@@ -471,11 +491,36 @@ export function TopAiCommandBar({
           ...(areaProjectId ? { project_id: areaProjectId } : {}),
         }
 
-        const resp = await authRequest<OaTopPlanResponse>(
-          '/api/floorplan/ai/plan',
+        const resp = await requestFloorplanAiPlanStream<OaTopPlanResponse>(
+          authRequest,
           payload,
-          false,
           ctrl.signal,
+          {
+            onStatus: ev => {
+              setLiveThinking(prev => (prev ? {
+                ...prev,
+                phase: ev.phase,
+                label: ev.label,
+                modelLabel: ev.model || prev.modelLabel,
+                ...(ev.phase === 'retrying' ? { thinkingText: '', draftReply: '', hints: [] } : {}),
+              } : prev))
+            },
+            onThinkingDelta: delta => {
+              setLiveThinking(prev => (prev ? {
+                ...prev,
+                phase: 'thinking',
+                thinkingText: appendThinkingText(prev.thinkingText, delta),
+              } : prev))
+            },
+            onDraft: ev => {
+              setLiveThinking(prev => (prev ? {
+                ...prev,
+                phase: 'drafting',
+                draftReply: ev.reply !== undefined ? ev.reply : prev.draftReply,
+                hints: ev.hints && ev.hints.length > 0 ? ev.hints : prev.hints,
+              } : prev))
+            },
+          },
         )
         if (resp.model_meta?.model) modelLabel = resp.model_meta.model
         if (resp.model_meta?.timing_ms) {
@@ -494,17 +539,35 @@ export function TopAiCommandBar({
         const planEnv = validated.envelope
 
         if (planEnv.mode === 'query' && planEnv.queries?.length && hop < MAX_AI_HOPS - 1) {
-          setBusyStatus(`TOP 로컬 진단 조회 중… (${planEnv.queries.length}건)`)
+          setLiveThinking(prev => (prev ? {
+            ...prev,
+            phase: 'querying',
+            label: `TOP 로컬 진단 조회 중… (${planEnv.queries!.length}건)`,
+            draftReply: planEnv.reply || prev.draftReply,
+            hints: planEnv.queries!.map(q => q.type),
+          } : prev))
+          const qSummaries: string[] = []
           for (const q of planEnv.queries) {
             const qRes = runTopQuery(host, q)
             accumulatedQueries.push(qRes)
+            qSummaries.push(qRes.summary)
             serializedQueryResults.push({
               type: qRes.type,
               summary: qRes.summary,
               data: qRes.data,
             })
           }
+          lastQuerySummary = qSummaries.join(' · ').slice(0, 220)
           continue
+        }
+
+        if (planEnv.mode === 'execute' && planEnv.actions?.length) {
+          setLiveThinking(prev => (prev ? {
+            ...prev,
+            phase: 'applying',
+            label: `TOP 계획에 액션 적용 중… (${planEnv.actions!.length}건)`,
+            draftReply: planEnv.reply || prev.draftReply,
+          } : prev))
         }
 
         await applyResolvedEnvelope(text, planEnv, {
@@ -592,7 +655,7 @@ export function TopAiCommandBar({
       window.clearTimeout(timeoutId)
       if (abortCtrlRef.current === ctrl) abortCtrlRef.current = null
       setBusy(false)
-      setBusyStatus('')
+      setLiveThinking(null)
     }
   }, [
     activeConnection?.model,
@@ -1144,12 +1207,14 @@ export function TopAiCommandBar({
               )
             })
           )}
+          {busy && liveThinking && (
+            <AiLiveThinkingCard state={liveThinking} />
+          )}
         </div>
 
-        {busy && busyStatus && (
-          <div className="fp-ai-busy-bar" role="status" aria-live="polite">
-            <LoaderCircle size={12} className="spin" aria-hidden="true" />
-            <span>{busyStatus}</span>
+        {busy && abortCtrlRef.current && (
+          <div className="fp-ai-busy-bar">
+            <span className="fp-ai-busy-bar-hint">실시간 진행 중 (완료 후 생각 내용은 기록에 남지 않습니다)</span>
             <button type="button" className="fp-ai-abort-btn" onClick={handleAbort}>
               <Square size={10} aria-hidden="true" />
               <span>중지</span>

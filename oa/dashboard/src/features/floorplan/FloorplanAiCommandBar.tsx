@@ -30,7 +30,14 @@ import {
   Zap,
 } from 'lucide-react'
 import { FloatingLegendPanel } from './FloatingLegendPanel'
+import { AiLiveThinkingCard } from './AiLiveThinkingCard'
+import {
+  appendThinkingText,
+  requestFloorplanAiPlanStream,
+  type AiLiveThinkingState,
+} from './aiCommandStream'
 import { formatTelemetryBadge, isTransientOaAiError } from './TopAiCommandBar'
+import type { ResponseFormat } from '@/lib/fetchJson'
 import {
   describeActionShort,
   validatePlanEnvelope,
@@ -124,7 +131,7 @@ export interface AiCommandLogEntry {
 export type FloorplanAuthRequestFn = <T>(
   path: string,
   body?: Record<string, unknown> | string,
-  plain?: boolean | 'blob',
+  plain?: ResponseFormat,
   signal?: AbortSignal,
 ) => Promise<T>
 
@@ -201,7 +208,7 @@ export function FloorplanAiCommandBar({
 }: FloorplanAiCommandBarProps) {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
-  const [busyStatus, setBusyStatus] = useState('')
+  const [liveThinking, setLiveThinking] = useState<AiLiveThinkingState | null>(null)
   const [entries, setEntries] = useState<AiCommandLogEntry[]>([])
   const [undoStack, setUndoStack] = useState<{ id: string; snapshot: FloorplanUndoSnapshot }[]>([])
   const [expandedJsonIds, setExpandedJsonIds] = useState<Set<string>>(() => new Set())
@@ -284,7 +291,7 @@ export function FloorplanAiCommandBar({
     if (feedRef.current) {
       feedRef.current.scrollTop = feedRef.current.scrollHeight
     }
-  }, [entries.length, busyStatus])
+  }, [entries.length, liveThinking?.phase, liveThinking?.label, liveThinking?.thinkingText, liveThinking?.draftReply])
 
   const activeConnection = useMemo(
     () => modelsInfo?.connections.find(c => c.id === selectedConnectionId) || modelsInfo?.connections[0] || null,
@@ -356,7 +363,7 @@ export function FloorplanAiCommandBar({
     abortCtrlRef.current?.abort()
     abortCtrlRef.current = null
     setBusy(false)
-    setBusyStatus('')
+    setLiveThinking(null)
   }, [])
 
   const applyResolvedEnvelope = useCallback(async (
@@ -475,9 +482,23 @@ export function FloorplanAiCommandBar({
       ctrl.abort()
     }, 65_000)
 
+    const startedAt = Date.now()
+    let lastQuerySummary = ''
+
     try {
       for (let hop = 0; hop < MAX_AI_HOPS; hop++) {
-        setBusyStatus(hop === 0 ? 'OA AI 계획 수립 중…' : `로컬 조회 반영 후 재계획 중… (${hop + 1}/${MAX_AI_HOPS})`)
+        setLiveThinking({
+          phase: 'preparing',
+          label: hop === 0 ? '도면 컨텍스트와 명령을 분석 중…' : `조회 결과 반영 후 다음 계획 생각 중…`,
+          thinkingText: '',
+          draftReply: '',
+          hints: [],
+          querySummary: lastQuerySummary,
+          hop,
+          maxHops: MAX_AI_HOPS,
+          modelLabel,
+          startedAt,
+        })
         const contextDigest = buildFloorplanContextDigest(host)
         const payload: Record<string, unknown> = {
           message: text,
@@ -491,11 +512,36 @@ export function FloorplanAiCommandBar({
           ...(areaProjectId ? { project_id: areaProjectId } : {}),
         }
 
-        const resp = await authRequest<OaFloorplanPlanResponse>(
-          '/api/floorplan/ai/plan',
+        const resp = await requestFloorplanAiPlanStream<OaFloorplanPlanResponse>(
+          authRequest,
           payload,
-          false,
           ctrl.signal,
+          {
+            onStatus: ev => {
+              setLiveThinking(prev => (prev ? {
+                ...prev,
+                phase: ev.phase,
+                label: ev.label,
+                modelLabel: ev.model || prev.modelLabel,
+                ...(ev.phase === 'retrying' ? { thinkingText: '', draftReply: '', hints: [] } : {}),
+              } : prev))
+            },
+            onThinkingDelta: delta => {
+              setLiveThinking(prev => (prev ? {
+                ...prev,
+                phase: 'thinking',
+                thinkingText: appendThinkingText(prev.thinkingText, delta),
+              } : prev))
+            },
+            onDraft: ev => {
+              setLiveThinking(prev => (prev ? {
+                ...prev,
+                phase: 'drafting',
+                draftReply: ev.reply !== undefined ? ev.reply : prev.draftReply,
+                hints: ev.hints && ev.hints.length > 0 ? ev.hints : prev.hints,
+              } : prev))
+            },
+          },
         )
         if (resp.model_meta?.model) {
           modelLabel = resp.model_meta.model
@@ -515,10 +561,18 @@ export function FloorplanAiCommandBar({
         const plan = validated.value
 
         if (plan.mode === 'query' && plan.queries?.length && hop < MAX_AI_HOPS - 1) {
-          setBusyStatus(`브라우저 로컬 데이터 조회 중… (${plan.queries.length}건)`)
+          setLiveThinking(prev => (prev ? {
+            ...prev,
+            phase: 'querying',
+            label: `브라우저 로컬 도면 데이터 조회 중… (${plan.queries!.length}건)`,
+            draftReply: plan.reply || prev.draftReply,
+            hints: plan.queries!.map(q => q.type),
+          } : prev))
+          const qSummaries: string[] = []
           for (const q of plan.queries) {
             const qRes = runFloorplanQuery(host, q)
             accumulatedQueries.push(qRes)
+            qSummaries.push(`${qRes.title}: ${qRes.summary}`)
             serializedQueryResults.push({
               queryType: qRes.queryType,
               title: qRes.title,
@@ -526,7 +580,17 @@ export function FloorplanAiCommandBar({
               rows: qRes.rows.slice(0, 15),
             })
           }
+          lastQuerySummary = qSummaries.join(' · ').slice(0, 220)
           continue
+        }
+
+        if (plan.mode === 'execute' && plan.actions?.length) {
+          setLiveThinking(prev => (prev ? {
+            ...prev,
+            phase: 'applying',
+            label: `도면에 액션 적용 중… (${plan.actions!.length}건)`,
+            draftReply: plan.reply || prev.draftReply,
+          } : prev))
         }
 
         await applyResolvedEnvelope(text, plan, {
@@ -615,7 +679,7 @@ export function FloorplanAiCommandBar({
       window.clearTimeout(timeoutId)
       if (abortCtrlRef.current === ctrl) abortCtrlRef.current = null
       setBusy(false)
-      setBusyStatus('')
+      setLiveThinking(null)
     }
   }, [
     activeConnection?.model,
@@ -1315,11 +1379,8 @@ export function FloorplanAiCommandBar({
               )
             })
           )}
-          {busy && busyStatus && (
-            <div className="fp-ai-busy-row" role="status">
-              <LoaderCircle size={13} className="spin" aria-hidden="true" />
-              <span>{busyStatus}</span>
-            </div>
+          {busy && liveThinking && (
+            <AiLiveThinkingCard state={liveThinking} />
           )}
         </div>
 
