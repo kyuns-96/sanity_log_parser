@@ -730,18 +730,18 @@ export class CellPackStore {
   /**
    * Synchronous point-in-rectangle hit-test over already-decoded cell chunks at `(xUm, yUm)`.
    * Inspects ONLY chunks already in `chunkCache` (zero network fetches) following the caller's
-   * visual-priority `nodeIdPasses` order (topmost highlight layers first, background outline last).
+   * visual-priority `nodeIdLayers` order (topmost highlight layers first, background outline last).
    */
   findCellAt(
     xUm: number,
     yUm: number,
     opts: {
-      nodeIdPasses: ReadonlyArray<ReadonlySet<number>>
+      nodeIdLayers: ReadonlyArray<ReadonlySet<number>>
       kindMask?: number
       padUm?: number
     },
-  ): { hit: CellPackCellHit; passIndex: number } | null {
-    if (!opts.nodeIdPasses.length) return null
+  ): { hit: CellPackCellHit; layerIndex: number } | null {
+    if (!opts.nodeIdLayers.length) return null
     const [dx0, dy0, dx1, dy1] = this.index.die_bbox_dbu
     const [spanX, spanY] = this.index.chunk_span_dbu
     const [gx, gy] = this.index.chunk_grid
@@ -783,7 +783,7 @@ export class CellPackStore {
     const kindMask = opts.kindMask ?? 7
 
     type CandidateHit = {
-      passIndex: number
+      layerIndex: number
       chunkKey: string
       cellIndex: number
       nodeId: number
@@ -798,8 +798,8 @@ export class CellPackStore {
 
     let nearBest: CandidateHit | null = null
 
-    for (let passIndex = 0; passIndex < opts.nodeIdPasses.length; passIndex++) {
-      const allowedNodes = opts.nodeIdPasses[passIndex]
+    for (let layerIndex = 0; layerIndex < opts.nodeIdLayers.length; layerIndex++) {
+      const allowedNodes = opts.nodeIdLayers[layerIndex]
       if (!allowedNodes.size) continue
       let exactBest: CandidateHit | null = null
 
@@ -836,7 +836,7 @@ export class CellPackStore {
             const d2 = dx * dx + dy * dy
             const area = cw * ch
             if (!exactBest || d2 < exactBest.metric - 1e-9 || (Math.abs(d2 - exactBest.metric) <= 1e-9 && area < exactBest.area)) {
-              exactBest = { passIndex, chunkKey: dec.key, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: d2, area }
+              exactBest = { layerIndex, chunkKey: dec.key, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: d2, area }
             }
           } else if (!exactBest && padUm > 0) {
             const effPad = Math.min(padUm, Math.max(0.05, Math.min(cw, ch) * 0.35))
@@ -846,8 +846,8 @@ export class CellPackStore {
             if (ey > effPad) continue
             const ed2 = ex * ex + ey * ey
             const area = cw * ch
-            if (!nearBest || ed2 < nearBest.metric - 1e-9 || (Math.abs(ed2 - nearBest.metric) <= 1e-9 && passIndex < nearBest.passIndex)) {
-              nearBest = { passIndex, chunkKey: dec.key, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: ed2, area }
+            if (!nearBest || ed2 < nearBest.metric - 1e-9 || (Math.abs(ed2 - nearBest.metric) <= 1e-9 && layerIndex < nearBest.layerIndex)) {
+              nearBest = { layerIndex, chunkKey: dec.key, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: ed2, area }
             }
           }
         }
@@ -857,7 +857,7 @@ export class CellPackStore {
         const tree = this.treeById.get(exactBest.nodeId)
         const kind: CellPackCellKind = exactBest.kindCode === 1 ? 'ff' : exactBest.kindCode === 2 ? 'lat' : 'std'
         return {
-          passIndex: exactBest.passIndex,
+          layerIndex: exactBest.layerIndex,
           hit: {
             key: `${exactBest.chunkKey}#${exactBest.cellIndex}`,
             nodeId: exactBest.nodeId,
@@ -881,7 +881,7 @@ export class CellPackStore {
     const tree = this.treeById.get(nearBest.nodeId)
     const kind: CellPackCellKind = nearBest.kindCode === 1 ? 'ff' : nearBest.kindCode === 2 ? 'lat' : 'std'
     return {
-      passIndex: nearBest.passIndex,
+      layerIndex: nearBest.layerIndex,
       hit: {
         key: `${nearBest.chunkKey}#${nearBest.cellIndex}`,
         nodeId: nearBest.nodeId,
@@ -902,7 +902,7 @@ export class CellPackStore {
 
   /**
    * Synchronous rectangular hit-test over already-decoded cell chunks overlapping `[rx0..rx1, ry0..ry1]`.
-   * Follows the active visual `nodeIdPasses` & `kindMask` filters so only visible cells are selected.
+   * Follows the active visual `nodeIdLayers` & `kindMask` filters so only visible cells are selected.
    */
   findCellsInRect(
     rx0: number,
@@ -910,18 +910,18 @@ export class CellPackStore {
     rx1: number,
     ry1: number,
     opts: {
-      nodeIdPasses: ReadonlyArray<ReadonlySet<number>>
+      nodeIdLayers: ReadonlyArray<ReadonlySet<number>>
       kindMask?: number
       enclose: boolean
       maxCells?: number
     },
   ): { hits: CellPackCellHit[]; totalMatched: number; truncated: boolean } {
-    if (!opts.nodeIdPasses.length || rx1 <= rx0 || ry1 <= ry0) {
+    if (!opts.nodeIdLayers.length || rx1 <= rx0 || ry1 <= ry0) {
       return { hits: [], totalMatched: 0, truncated: false }
     }
     const allowedNodes = new Set<number>()
-    for (let p = 0; p < opts.nodeIdPasses.length; p++) {
-      for (const nid of opts.nodeIdPasses[p]) allowedNodes.add(nid)
+    for (let li = 0; li < opts.nodeIdLayers.length; li++) {
+      for (const nid of opts.nodeIdLayers[li]) allowedNodes.add(nid)
     }
     if (!allowedNodes.size) return { hits: [], totalMatched: 0, truncated: false }
 
@@ -1031,15 +1031,15 @@ export class CellPackStore {
     rx1: number,
     ry1: number,
     opts: {
-      nodeIdPasses: ReadonlyArray<ReadonlySet<number>>
+      nodeIdLayers: ReadonlyArray<ReadonlySet<number>>
       kindMask?: number
       enclose: boolean
     },
   ): number {
-    if (!opts.nodeIdPasses.length || rx1 <= rx0 || ry1 <= ry0) return 0
+    if (!opts.nodeIdLayers.length || rx1 <= rx0 || ry1 <= ry0) return 0
     const allowedNodes = new Set<number>()
-    for (let p = 0; p < opts.nodeIdPasses.length; p++) {
-      for (const nid of opts.nodeIdPasses[p]) allowedNodes.add(nid)
+    for (let li = 0; li < opts.nodeIdLayers.length; li++) {
+      for (const nid of opts.nodeIdLayers[li]) allowedNodes.add(nid)
     }
     if (!allowedNodes.size) return 0
 
