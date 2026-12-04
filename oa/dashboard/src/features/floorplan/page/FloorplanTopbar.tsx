@@ -1,6 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
 import { DropdownMenu } from 'radix-ui'
-import { ChevronRight, Ellipsis, FolderInput, LayoutDashboard, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Ellipsis, FolderInput, LayoutDashboard, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
@@ -119,6 +119,25 @@ export function FloorplanTopbar({
   showStepProgression,
   setShowStepProgression,
 }: FloorplanTopbarProps) {
+  // 단계(SYN → … → ECO)는 항상 펼친 pill 대신 경로 마지막 칸의 드롭다운으로 고른다.
+  const stageItems = activeVersionGroup && !activeVersionGroup.isLegacy
+    ? activeVersionGroup.barStages.map(spec => {
+        const row = activeVersionGroup.stepsByKey[spec.key]
+        const verdict = row?.overall_verdict || 'PENDING'
+        const verdictClass = verdict === 'PASS'
+          ? 'is-pass'
+          : verdict === 'WARN'
+            ? 'is-warn'
+            : verdict === 'ACTION'
+              ? 'is-action'
+              : 'is-pending'
+        const tip = row
+          ? `${spec.label} (${spec.titleKo}) · 판정 ${verdict}${row.has_cts_pack ? ' · CTS 포함' : ''}${row.tool_name ? ` · ${row.tool_name.toUpperCase()}` : ''}`
+          : `${spec.label} (${spec.titleKo}) · 미수집`
+        return { spec, row, verdictClass, tip, isActive: Boolean(row && row.id === selectedFpId) }
+      })
+    : []
+  const activeStageItem = stageItems.find(item => item.isActive)
   const showReuseItem = Boolean(workspace && !showTopPlannerWorkspace)
   const showTopReviewItem = Boolean(!activeIsTop && blankTopSpec === null && project && (areaProjectId || atlas.demo))
   const openTopPlanner = () => {
@@ -244,6 +263,62 @@ export function FloorplanTopbar({
               </select>
             </label>
 
+            {stageItems.length > 0 && (
+              <>
+                <ChevronRight className="fp-crumb-sep" size={14} aria-hidden="true" />
+                <DropdownMenu.Root modal={false}>
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      className="fp-stage-trigger"
+                      aria-label={`ECO 및 PnR 단계 선택 (현재 ${activeStageItem?.spec.label ?? '없음'})`}
+                      title={activeStageItem ? `${activeStageItem.tip} — 클릭해 다른 단계 선택` : '단계 선택'}
+                    >
+                      {activeStageItem && <span className={`fp-step-dot ${activeStageItem.verdictClass}`} aria-hidden="true" />}
+                      <span>{activeStageItem?.spec.label ?? '단계 선택'}</span>
+                      <ChevronDown size={14} aria-hidden="true" />
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content className="fp-layer-menu fp-stage-menu" align="start" sideOffset={6} collisionPadding={12}>
+                      <DropdownMenu.RadioGroup value={activeStageItem?.spec.key ?? ''}>
+                        {([false, true] as const).map(isEcoSection => {
+                          const items = stageItems.filter(item => Boolean(item.spec.isEco) === isEcoSection)
+                          if (!items.length) return null
+                          return (
+                            <DropdownMenu.Group key={isEcoSection ? 'eco' : 'pnr'}>
+                              {isEcoSection && <DropdownMenu.Separator className="fp-layer-sep" />}
+                              <DropdownMenu.Label className="fp-layer-menu-label">{isEcoSection ? 'ECO' : 'PnR 단계'}</DropdownMenu.Label>
+                              {items.map(item => (
+                                <DropdownMenu.RadioItem
+                                  key={item.spec.key}
+                                  value={item.spec.key}
+                                  disabled={!item.row}
+                                  className="fp-layer-option fp-stage-option"
+                                  title={item.tip}
+                                  onSelect={() => {
+                                    if (item.row && activeVersionGroup) {
+                                      selectSnapshot(item.row.id, item.spec.key, item.row.native_version_id || activeVersionGroup.nativeVersionId)
+                                    }
+                                  }}
+                                >
+                                  <span className={`fp-step-dot ${item.row ? item.verdictClass : 'is-missing'}`} aria-hidden="true" />
+                                  <span className="fp-stage-option-name">{item.spec.label}</span>
+                                  <span className="fp-stage-option-sub">{item.row ? item.spec.titleKo : '미수집'}</span>
+                                  {item.row?.has_cts_pack && <span className="fp-step-tag">CTS</span>}
+                                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+                                </DropdownMenu.RadioItem>
+                              ))}
+                            </DropdownMenu.Group>
+                          )
+                        })}
+                      </DropdownMenu.RadioGroup>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
+              </>
+            )}
+
             {(workspace?.versions.length || 0) > 1 && (
               <label className="fp-select-field fp-compare-field" title="비교 대상">
                 <span>비교</span>
@@ -276,66 +351,26 @@ export function FloorplanTopbar({
             )}
           </div>
 
-        {activeVersionGroup && !activeVersionGroup.isLegacy && (
-          <nav className="fp-step-bar" aria-label="ECO 및 PnR 단계 선택">
-            <ol className="fp-step-list">
-              {activeVersionGroup.barStages.map((spec, idx) => {
-                const row = activeVersionGroup.stepsByKey[spec.key]
-                const isActive = Boolean(row && row.id === selectedFpId)
-                const verdict = row?.overall_verdict || 'PENDING'
-                const verdictClass = verdict === 'PASS'
-                  ? 'is-pass'
-                  : verdict === 'WARN'
-                    ? 'is-warn'
-                    : verdict === 'ACTION'
-                      ? 'is-action'
-                      : 'is-pending'
-                const tip = row
-                  ? `${spec.label} (${spec.titleKo}) · 판정 ${verdict}${row.has_cts_pack ? ' · CTS 포함' : ''}${row.tool_name ? ` · ${row.tool_name.toUpperCase()}` : ''}`
-                  : `${spec.label} (${spec.titleKo}) · 미수집`
-                return (
-                  <li key={spec.key} className="fp-step-item">
-                    {idx > 0 && <span className="fp-step-arrow" aria-hidden="true">›</span>}
-                    <button
-                      type="button"
-                      className={`fp-step-pill ${spec.isEco ? 'is-eco ' : ''}${row ? 'is-ready' : 'is-missing'} ${isActive ? 'is-active' : ''}`}
-                      disabled={!row}
-                      aria-current={isActive ? 'step' : undefined}
-                      title={tip}
-                      onClick={() => {
-                        if (row) selectSnapshot(row.id, spec.key, row.native_version_id || activeVersionGroup.nativeVersionId)
-                      }}
-                    >
-                      {row && <span className={`fp-step-dot ${verdictClass}`} aria-hidden="true" />}
-                      <span className="fp-step-name">{spec.label}</span>
-                    </button>
-                  </li>
-                )
-              })}
-            </ol>
-
-            {compareKpiDelta && (
-              <div className="fp-cmp-delta-strip" aria-label="비교 대상 대비 KPI 변화">
-                <span className="fp-cmp-delta-ref">vs {compareKpiDelta.cmpLabel}</span>
-                {compareKpiDelta.cellDiff !== null && (
-                  <span className={`fp-cmp-delta-chip ${compareKpiDelta.cellDiff > 0 ? 'is-up' : compareKpiDelta.cellDiff < 0 ? 'is-down' : ''}`}>
-                    Cell {compareKpiDelta.cellDiff >= 0 ? '+' : ''}{compareKpiDelta.cellDiff.toLocaleString()}
-                    {compareKpiDelta.cellPct !== null ? ` (${compareKpiDelta.cellPct >= 0 ? '+' : ''}${compareKpiDelta.cellPct}%)` : ''}
-                  </span>
-                )}
-                {compareKpiDelta.peakDiff !== null && (
-                  <span className={`fp-cmp-delta-chip ${compareKpiDelta.peakDiff > 0 ? 'is-up' : compareKpiDelta.peakDiff < 0 ? 'is-down' : ''}`}>
-                    Peak {compareKpiDelta.peakDiff >= 0 ? '+' : ''}{compareKpiDelta.peakDiff}%p
-                  </span>
-                )}
-                {compareKpiDelta.skewDiff !== null && (
-                  <span className={`fp-cmp-delta-chip ${compareKpiDelta.skewDiff > 0 ? 'is-up' : compareKpiDelta.skewDiff < 0 ? 'is-down' : ''}`}>
-                    Skew {compareKpiDelta.skewDiff >= 0 ? '+' : ''}{compareKpiDelta.skewDiff}ps
-                  </span>
-                )}
-              </div>
+        {compareKpiDelta && (
+          <div className="fp-cmp-delta-strip" aria-label="비교 대상 대비 KPI 변화">
+            <span className="fp-cmp-delta-ref">vs {compareKpiDelta.cmpLabel}</span>
+            {compareKpiDelta.cellDiff !== null && (
+              <span className={`fp-cmp-delta-chip ${compareKpiDelta.cellDiff > 0 ? 'is-up' : compareKpiDelta.cellDiff < 0 ? 'is-down' : ''}`}>
+                Cell {compareKpiDelta.cellDiff >= 0 ? '+' : ''}{compareKpiDelta.cellDiff.toLocaleString()}
+                {compareKpiDelta.cellPct !== null ? ` (${compareKpiDelta.cellPct >= 0 ? '+' : ''}${compareKpiDelta.cellPct}%)` : ''}
+              </span>
             )}
-          </nav>
+            {compareKpiDelta.peakDiff !== null && (
+              <span className={`fp-cmp-delta-chip ${compareKpiDelta.peakDiff > 0 ? 'is-up' : compareKpiDelta.peakDiff < 0 ? 'is-down' : ''}`}>
+                Peak {compareKpiDelta.peakDiff >= 0 ? '+' : ''}{compareKpiDelta.peakDiff}%p
+              </span>
+            )}
+            {compareKpiDelta.skewDiff !== null && (
+              <span className={`fp-cmp-delta-chip ${compareKpiDelta.skewDiff > 0 ? 'is-up' : compareKpiDelta.skewDiff < 0 ? 'is-down' : ''}`}>
+                Skew {compareKpiDelta.skewDiff >= 0 ? '+' : ''}{compareKpiDelta.skewDiff}ps
+              </span>
+            )}
+          </div>
         )}
           <div className="fp-topbar-actions">
             {isDbLoading && (
