@@ -900,6 +900,351 @@ export class CellPackStore {
     }
   }
 
+  /**
+   * Synchronous rectangular hit-test over already-decoded cell chunks overlapping `[rx0..rx1, ry0..ry1]`.
+   * Follows the active visual `nodeIdPasses` & `kindMask` filters so only visible cells are selected.
+   */
+  findCellsInRect(
+    rx0: number,
+    ry0: number,
+    rx1: number,
+    ry1: number,
+    opts: {
+      nodeIdPasses: ReadonlyArray<ReadonlySet<number>>
+      kindMask?: number
+      enclose: boolean
+      maxCells?: number
+    },
+  ): { hits: CellPackCellHit[]; totalMatched: number; truncated: boolean } {
+    if (!opts.nodeIdPasses.length || rx1 <= rx0 || ry1 <= ry0) {
+      return { hits: [], totalMatched: 0, truncated: false }
+    }
+    const allowedNodes = new Set<number>()
+    for (let p = 0; p < opts.nodeIdPasses.length; p++) {
+      for (const nid of opts.nodeIdPasses[p]) allowedNodes.add(nid)
+    }
+    if (!allowedNodes.size) return { hits: [], totalMatched: 0, truncated: false }
+
+    const [dx0, dy0] = this.index.die_bbox_dbu
+    const [spanX, spanY] = this.index.chunk_span_dbu
+    const [gx, gy] = this.index.chunk_grid
+    const dbu = this.index.dbu
+    const invDbu = 1 / dbu
+    const qUm = this.index.pos_quantum_dbu * invDbu
+
+    const cxMin = Math.max(0, Math.floor((rx0 * dbu - dx0) / spanX) - 1)
+    const cxMax = Math.min(gx - 1, Math.floor((rx1 * dbu - dx0) / spanX))
+    const cyMin = Math.max(0, Math.floor((ry0 * dbu - dy0) / spanY) - 1)
+    const cyMax = Math.min(gy - 1, Math.floor((ry1 * dbu - dy0) / spanY))
+    if (cxMin > cxMax || cyMin > cyMax) {
+      return { hits: [], totalMatched: 0, truncated: false }
+    }
+
+    const sizeTable = this.index.size_table_dbu
+    const hasKinds = this.hasCellKinds
+    const kindMask = opts.kindMask ?? 7
+    const enclose = opts.enclose
+    const maxCells = Math.max(1, opts.maxCells ?? 20000)
+
+    const hits: CellPackCellHit[] = []
+    const seenChunks = new Set<string>()
+    let totalMatched = 0
+
+    for (let cy = cyMin; cy <= cyMax; cy++) {
+      const rowBase = cy * gx
+      for (let cx = cxMin; cx <= cxMax; cx++) {
+        const metas = this.chunksByGridKey.get(rowBase + cx)
+        if (!metas) continue
+        for (let m = 0; m < metas.length; m++) {
+          const meta = metas[m]
+          if (!allowedNodes.has(meta.nodeId) || seenChunks.has(meta.key)) continue
+          seenChunks.add(meta.key)
+          const dec = this.chunkCache.get(meta.key)
+          if (!dec) continue
+
+          const tree = this.treeById.get(dec.nodeId)
+          const nodePath = tree?.node.path ?? '(top)'
+          const nodeName = tree?.node.name ?? '(top)'
+          const moduleCellCount = tree?.subtreeCellCount ?? 0
+          const moduleAreaUm2 = tree?.subtreeAreaUm2 ?? 0
+          const origX = (dx0 + dec.cx * spanX) * invDbu
+          const origY = (dy0 + dec.cy * spanY) * invDbu
+          const n = dec.cellCount
+          const xs = dec.xs
+          const ys = dec.ys
+          const sids = dec.sizeIdx
+
+          for (let i = 0; i < n; i++) {
+            const rawSid = sids[i]
+            let kindCode = 0
+            let sid = rawSid
+            if (hasKinds) {
+              kindCode = (rawSid >> CELL_PACK_KIND_SHIFT) & 3
+              if (((kindMask >> kindCode) & 1) === 0) continue
+              sid = rawSid & CELL_PACK_SIZE_MASK
+            }
+            const sz = sizeTable[sid]
+            if (!sz) continue
+            const cx0 = origX + xs[i] * qUm
+            const cy0 = origY + ys[i] * qUm
+            const cw = sz[0] * invDbu
+            const ch = sz[1] * invDbu
+            const cx1 = cx0 + cw
+            const cy1 = cy0 + ch
+
+            const matched = enclose
+              ? (cx0 >= rx0 && cx1 <= rx1 && cy0 >= ry0 && cy1 <= ry1)
+              : (cx0 < rx1 && cx1 > rx0 && cy0 < ry1 && cy1 > ry0)
+            if (!matched) continue
+
+            totalMatched++
+            if (hits.length < maxCells) {
+              const kind: CellPackCellKind = kindCode === 1 ? 'ff' : kindCode === 2 ? 'lat' : 'std'
+              hits.push({
+                key: `${dec.key}#${i}`,
+                nodeId: dec.nodeId,
+                nodePath,
+                nodeName,
+                llx: Number(cx0.toFixed(4)),
+                lly: Number(cy0.toFixed(4)),
+                width: Number(cw.toFixed(4)),
+                height: Number(ch.toFixed(4)),
+                areaUm2: Number((cw * ch).toFixed(4)),
+                kind,
+                hasCellKinds: hasKinds,
+                moduleCellCount,
+                moduleAreaUm2,
+              })
+            }
+          }
+        }
+      }
+    }
+
+    return { hits, totalMatched, truncated: totalMatched > hits.length }
+  }
+
+  /** Fast synchronous count of already-decoded visible cells in `[rx0..rx1, ry0..ry1]` for live marquee feedback. */
+  countCellsInRect(
+    rx0: number,
+    ry0: number,
+    rx1: number,
+    ry1: number,
+    opts: {
+      nodeIdPasses: ReadonlyArray<ReadonlySet<number>>
+      kindMask?: number
+      enclose: boolean
+    },
+  ): number {
+    if (!opts.nodeIdPasses.length || rx1 <= rx0 || ry1 <= ry0) return 0
+    const allowedNodes = new Set<number>()
+    for (let p = 0; p < opts.nodeIdPasses.length; p++) {
+      for (const nid of opts.nodeIdPasses[p]) allowedNodes.add(nid)
+    }
+    if (!allowedNodes.size) return 0
+
+    const [dx0, dy0] = this.index.die_bbox_dbu
+    const [spanX, spanY] = this.index.chunk_span_dbu
+    const [gx, gy] = this.index.chunk_grid
+    const dbu = this.index.dbu
+    const invDbu = 1 / dbu
+    const qUm = this.index.pos_quantum_dbu * invDbu
+
+    const cxMin = Math.max(0, Math.floor((rx0 * dbu - dx0) / spanX) - 1)
+    const cxMax = Math.min(gx - 1, Math.floor((rx1 * dbu - dx0) / spanX))
+    const cyMin = Math.max(0, Math.floor((ry0 * dbu - dy0) / spanY) - 1)
+    const cyMax = Math.min(gy - 1, Math.floor((ry1 * dbu - dy0) / spanY))
+    if (cxMin > cxMax || cyMin > cyMax) return 0
+
+    const sizeTable = this.index.size_table_dbu
+    const hasKinds = this.hasCellKinds
+    const kindMask = opts.kindMask ?? 7
+    const enclose = opts.enclose
+    const seenChunks = new Set<string>()
+    let count = 0
+
+    for (let cy = cyMin; cy <= cyMax; cy++) {
+      const rowBase = cy * gx
+      for (let cx = cxMin; cx <= cxMax; cx++) {
+        const metas = this.chunksByGridKey.get(rowBase + cx)
+        if (!metas) continue
+        for (let m = 0; m < metas.length; m++) {
+          const meta = metas[m]
+          if (!allowedNodes.has(meta.nodeId) || seenChunks.has(meta.key)) continue
+          seenChunks.add(meta.key)
+          const dec = this.chunkCache.get(meta.key)
+          if (!dec) continue
+
+          const origX = (dx0 + dec.cx * spanX) * invDbu
+          const origY = (dy0 + dec.cy * spanY) * invDbu
+          const n = dec.cellCount
+          const xs = dec.xs
+          const ys = dec.ys
+          const sids = dec.sizeIdx
+
+          for (let i = 0; i < n; i++) {
+            const rawSid = sids[i]
+            let sid = rawSid
+            if (hasKinds) {
+              const kindCode = (rawSid >> CELL_PACK_KIND_SHIFT) & 3
+              if (((kindMask >> kindCode) & 1) === 0) continue
+              sid = rawSid & CELL_PACK_SIZE_MASK
+            }
+            const sz = sizeTable[sid]
+            if (!sz) continue
+            const cx0 = origX + xs[i] * qUm
+            const cy0 = origY + ys[i] * qUm
+            const cx1 = cx0 + sz[0] * invDbu
+            const cy1 = cy0 + sz[1] * invDbu
+            if (enclose ? (cx0 >= rx0 && cx1 <= rx1 && cy0 >= ry0 && cy1 <= ry1) : (cx0 < rx1 && cx1 > rx0 && cy0 < ry1 && cy1 > ry0)) {
+              count++
+            }
+          }
+        }
+      }
+    }
+    return count
+  }
+
+  /**
+   * Resolve exact physical cell geometry `(llx, lly, width, height)` for a cell-name origin `(xUm, yUm)`.
+   * Returns any undecoded chunks covering that origin so the caller can fetch them on demand.
+   */
+  findCellByOrigin(
+    xUm: number,
+    yUm: number,
+    opts?: {
+      preferredPath?: string
+      kind?: CellPackCellKind
+      tolUm?: number
+    },
+  ): { hit: CellPackCellHit | null; missingChunks: ChunkBlockMeta[] } {
+    const [dx0, dy0, dx1, dy1] = this.index.die_bbox_dbu
+    const [spanX, spanY] = this.index.chunk_span_dbu
+    const [gx, gy] = this.index.chunk_grid
+    const dbu = this.index.dbu
+    const invDbu = 1 / dbu
+    const qUm = this.index.pos_quantum_dbu * invDbu
+    const dieDiagUm = Math.hypot((dx1 - dx0) * invDbu, (dy1 - dy0) * invDbu)
+    const tolUm = Math.max(0.25, opts?.tolUm ?? Math.max(0.35, (dieDiagUm / 65535) * 3.5))
+    const tol2 = tolUm * tolUm
+
+    const cxMin = Math.max(0, Math.floor(((xUm - tolUm) * dbu - dx0) / spanX) - 1)
+    const cxMax = Math.min(gx - 1, Math.floor(((xUm + tolUm) * dbu - dx0) / spanX))
+    const cyMin = Math.max(0, Math.floor(((yUm - tolUm) * dbu - dy0) / spanY) - 1)
+    const cyMax = Math.min(gy - 1, Math.floor(((yUm + tolUm) * dbu - dy0) / spanY))
+    if (cxMin > cxMax || cyMin > cyMax) {
+      return { hit: null, missingChunks: [] }
+    }
+
+    const prefPath = (opts?.preferredPath || '').trim()
+    const sep = this.index.hier_separator || '/'
+    const wantKindCode = opts?.kind === 'ff' ? 1 : opts?.kind === 'lat' ? 2 : opts?.kind === 'std' ? 0 : -1
+    const sizeTable = this.index.size_table_dbu
+    const hasKinds = this.hasCellKinds
+
+    const missingChunks: ChunkBlockMeta[] = []
+    const seenMissing = new Set<string>()
+    let best: {
+      chunkKey: string
+      cellIndex: number
+      nodeId: number
+      cx0: number
+      cy0: number
+      cw: number
+      ch: number
+      kindCode: number
+      score: number
+      d2: number
+    } | null = null
+
+    for (let cy = cyMin; cy <= cyMax; cy++) {
+      const rowBase = cy * gx
+      for (let cx = cxMin; cx <= cxMax; cx++) {
+        const metas = this.chunksByGridKey.get(rowBase + cx)
+        if (!metas) continue
+        for (let m = 0; m < metas.length; m++) {
+          const meta = metas[m]
+          const dec = this.chunkCache.get(meta.key)
+          if (!dec) {
+            if (!seenMissing.has(meta.key)) {
+              seenMissing.add(meta.key)
+              missingChunks.push(meta)
+            }
+            continue
+          }
+          const tree = this.treeById.get(dec.nodeId)
+          const nodePath = tree?.node.path ?? '(top)'
+          const pathMatch = Boolean(
+            prefPath
+            && nodePath !== '(top)'
+            && (prefPath === nodePath || prefPath.startsWith(`${nodePath}${sep}`) || nodePath.startsWith(`${prefPath}${sep}`)),
+          )
+          const origX = (dx0 + dec.cx * spanX) * invDbu
+          const origY = (dy0 + dec.cy * spanY) * invDbu
+          const n = dec.cellCount
+          const xs = dec.xs
+          const ys = dec.ys
+          const sids = dec.sizeIdx
+
+          for (let i = 0; i < n; i++) {
+            const cx0 = origX + xs[i] * qUm
+            const dx = cx0 - xUm
+            if (dx * dx > tol2) continue
+            const cy0 = origY + ys[i] * qUm
+            const dy = cy0 - yUm
+            const d2 = dx * dx + dy * dy
+            if (d2 > tol2) continue
+
+            const rawSid = sids[i]
+            const kindCode = hasKinds ? ((rawSid >> CELL_PACK_KIND_SHIFT) & 3) : 0
+            const sid = hasKinds ? (rawSid & CELL_PACK_SIZE_MASK) : rawSid
+            const sz = sizeTable[sid]
+            if (!sz) continue
+            const kindMatch = hasKinds && wantKindCode >= 0 && kindCode === wantKindCode
+            const score = (pathMatch ? 2 : 0) + (kindMatch ? 1 : 0)
+            if (!best || score > best.score || (score === best.score && d2 < best.d2)) {
+              best = {
+                chunkKey: dec.key,
+                cellIndex: i,
+                nodeId: dec.nodeId,
+                cx0,
+                cy0,
+                cw: sz[0] * invDbu,
+                ch: sz[1] * invDbu,
+                kindCode,
+                score,
+                d2,
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!best) return { hit: null, missingChunks }
+    const tree = this.treeById.get(best.nodeId)
+    const kind: CellPackCellKind = best.kindCode === 1 ? 'ff' : best.kindCode === 2 ? 'lat' : 'std'
+    return {
+      hit: {
+        key: `${best.chunkKey}#${best.cellIndex}`,
+        nodeId: best.nodeId,
+        nodePath: tree?.node.path ?? '(top)',
+        nodeName: tree?.node.name ?? '(top)',
+        llx: Number(best.cx0.toFixed(4)),
+        lly: Number(best.cy0.toFixed(4)),
+        width: Number(best.cw.toFixed(4)),
+        height: Number(best.ch.toFixed(4)),
+        areaUm2: Number((best.cw * best.ch).toFixed(4)),
+        kind,
+        hasCellKinds: hasKinds,
+        moduleCellCount: tree?.subtreeCellCount ?? 0,
+        moduleAreaUm2: tree?.subtreeAreaUm2 ?? 0,
+      },
+      missingChunks,
+    }
+  }
+
   /** Ensure all visible chunks for `nodeIds` are decoded; returns true if all are already cached. */
   ensureVisibleChunks(chunks: ChunkBlockMeta[], onReady: () => void): boolean {
     const missing: ChunkBlockMeta[] = []
