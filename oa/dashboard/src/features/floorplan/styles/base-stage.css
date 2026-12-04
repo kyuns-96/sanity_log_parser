@@ -1671,6 +1671,24 @@ body.fp-tab-dragging * {
 /* Layer menu: colour-by group */
 .fp-layer-sep { height: 1px; margin: 5px 4px; background: var(--line-soft); }
 .fp-layer-option[data-disabled] { opacity: .4; cursor: default; }
+
+/* ── 도면 툴바 정돈: 아이콘 도구 · '표시 ▾' · '분석 보기 ▾' ─────────────────── */
+.fp-seg button.fp-seg-icon { padding: 0 8px; }
+.fp-display-menu { width: 344px; max-width: calc(100vw - 24px); padding: 0; overflow: hidden; }
+.fp-display-tabs { display: flex; gap: 2px; padding: 5px; border-bottom: 1px solid var(--line-soft); background: var(--surface-soft); }
+.fp-display-tabs button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--text-data); font-weight: 600; cursor: pointer; }
+.fp-display-tabs button:hover { color: var(--ink); }
+.fp-display-tabs button[aria-selected='true'] { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+.fp-display-layers { max-height: min(70vh, 640px); overflow-y: auto; padding: 5px; }
+button.fp-display-option { width: 100%; border: 0; background: transparent; font: inherit; font-size: var(--text-data); text-align: left; }
+button.fp-display-option:hover:not(:disabled), button.fp-display-option:focus-visible { background: var(--surface-soft); }
+button.fp-display-option:disabled { opacity: .4; cursor: default; }
+.fp-vpreset-panel { display: flex; flex-direction: column; }
+.fp-analysis-menu { min-width: 280px; }
+.fp-analysis-menu .fp-menu-count { margin-left: 2px; }
+.fp-analysis-ico { flex: none; color: var(--text-secondary); }
+.fp-analysis-delta { display: inline-flex; justify-content: center; width: 14px; font-weight: 700; }
+.fp-analysis-trigger.is-on { border-color: var(--accent-line); color: var(--ink); }
 .fp-layer-swatch .sw-ip { fill: var(--fp-ip-fill); stroke: var(--fp-ip-line); }
 .fp-card-head .fp-row-btns .fp-link-btn { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 

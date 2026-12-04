@@ -10,8 +10,10 @@ import {
   type MutableRefObject,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
+import { DropdownMenu } from 'radix-ui'
 import {
   ArrowLeftRight,
+  ChevronDown,
   Columns2,
   FolderInput,
   GitBranch,
@@ -4099,9 +4101,6 @@ export default function FloorplanReviewPage() {
         handleUnsplitAll={handleUnsplitAll}
         setTopReviewMode={setTopReviewMode}
         detail={detail}
-        aiCommandCollapsed={aiCommandCollapsed}
-        handleToggleAiCommandBar={handleToggleAiCommandBar}
-        activeStageSpec={activeStageSpec}
         openPublishDialog={openPublishDialog}
         compareKpiDelta={compareKpiDelta}
         showStepProgression={showStepProgression}
@@ -4458,8 +4457,11 @@ export default function FloorplanReviewPage() {
                     ctsHoveredNodeId={ctsHoveredNodeId}
                     ctsHoveredSinkIdx={ctsHoveredSinkIdx}
                     onCtsHoverSink={setCtsHoveredSinkIdx}
-                    viewerPresetSlot={
+                    viewerPresetCount={personalViewerPresets.length + sharedViewerPresets.length}
+                    renderViewerPresetPanel={closeMenu => (
                       <ViewerPresetMenu
+                        variant="panel"
+                        onClose={closeMenu}
                         personalPresets={personalViewerPresets}
                         sharedPresets={sharedViewerPresets}
                         loading={viewerPresetsLoading}
@@ -4473,7 +4475,7 @@ export default function FloorplanReviewPage() {
                         onDeletePreset={handleDeleteViewerPreset}
                         onOpenManager={() => openReuseDialog('viewer-presets')}
                       />
-                    }
+                    )}
                     stageLoading={isStageBlockingLoading || isStageBackgroundLoading}
                     stageLoadingMode={isStageBlockingLoading ? 'blocking' : 'background'}
                     stageLoadingLabel={dbLoadingLabel}
@@ -4484,28 +4486,32 @@ export default function FloorplanReviewPage() {
                     onStageContextMenu={pos => openPaneContextMenu(PRIMARY_PANE_ID, pos, 'canvas')}
                     onViewerTabContextMenu={(_tabId, pos) => openPaneContextMenu(PRIMARY_PANE_ID, pos, 'tab')}
                     tabbarExtraActions={!isSplit ? (
-                      <div className="fp-split-tabbar-group" role="group" aria-label="창 분할">
-                        <button
-                          type="button"
-                          className="fp-vtab-action-btn"
-                          title="좌우 분할 (또는 캔버스·탭 우클릭)"
-                          aria-label="좌우 분할"
-                          onClick={() => handleSplitPane(PRIMARY_PANE_ID, 'row')}
-                        >
-                          <Columns2 size={13} aria-hidden="true" />
-                          <span>좌우 분할</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="fp-vtab-action-btn"
-                          title="상하 분할 (또는 캔버스·탭 우클릭)"
-                          aria-label="상하 분할"
-                          onClick={() => handleSplitPane(PRIMARY_PANE_ID, 'col')}
-                        >
-                          <Rows2 size={13} aria-hidden="true" />
-                          <span>상하 분할</span>
-                        </button>
-                      </div>
+                      <DropdownMenu.Root modal={false}>
+                        <DropdownMenu.Trigger asChild>
+                          <button
+                            type="button"
+                            className="fp-vtab-action-btn"
+                            title="창 분할 (또는 캔버스·탭 우클릭)"
+                            aria-label="창 분할"
+                          >
+                            <Columns2 size={13} aria-hidden="true" />
+                            <span>분할</span>
+                            <ChevronDown size={12} aria-hidden="true" />
+                          </button>
+                        </DropdownMenu.Trigger>
+                        <DropdownMenu.Portal>
+                          <DropdownMenu.Content className="fp-layer-menu" align="end" sideOffset={6} collisionPadding={12}>
+                            <DropdownMenu.Item className="fp-layer-option" onSelect={() => handleSplitPane(PRIMARY_PANE_ID, 'row')}>
+                              <Columns2 size={14} aria-hidden="true" />
+                              <span>좌우 분할</span>
+                            </DropdownMenu.Item>
+                            <DropdownMenu.Item className="fp-layer-option" onSelect={() => handleSplitPane(PRIMARY_PANE_ID, 'col')}>
+                              <Rows2 size={14} aria-hidden="true" />
+                              <span>상하 분할</span>
+                            </DropdownMenu.Item>
+                          </DropdownMenu.Content>
+                        </DropdownMenu.Portal>
+                      </DropdownMenu.Root>
                     ) : undefined}
                     onViewStateChange={handleCanvasViewStateChange}
                     viewerTabs={viewerTabItems}

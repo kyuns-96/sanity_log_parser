@@ -1,5 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
-import { FolderInput, LoaderCircle, Share2, Sparkles, TrendingUp } from 'lucide-react'
+import { DropdownMenu } from 'radix-ui'
+import { Ellipsis, FolderInput, LayoutDashboard, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
@@ -71,9 +72,6 @@ export interface FloorplanTopbarProps {
   handleUnsplitAll: () => void
   setTopReviewMode: Dispatch<SetStateAction<'planner' | 'viewer'>>
   detail: FloorplanVersionDetail | null
-  aiCommandCollapsed: boolean
-  handleToggleAiCommandBar: () => void
-  activeStageSpec: ReturnType<typeof getStageSpec> | null
   openPublishDialog: () => void
   compareKpiDelta: CompareKpiDelta | null
   showStepProgression: boolean
@@ -116,14 +114,41 @@ export function FloorplanTopbar({
   handleUnsplitAll,
   setTopReviewMode,
   detail,
-  aiCommandCollapsed,
-  handleToggleAiCommandBar,
-  activeStageSpec,
   openPublishDialog,
   compareKpiDelta,
   showStepProgression,
   setShowStepProgression,
 }: FloorplanTopbarProps) {
+  const showReuseItem = Boolean(workspace && !showTopPlannerWorkspace)
+  const showTopReviewItem = Boolean(!activeIsTop && blankTopSpec === null && project && (areaProjectId || atlas.demo))
+  const openTopPlanner = () => {
+    if (isSplit) handleUnsplitAll()
+    setTopReviewMode('planner')
+    if (!detail?.scene && !blankTopSpec) {
+      setBlankTopSpec({
+        dieW: Math.max(200, Number(blankTopDieWInput) || 3000),
+        dieH: Math.max(200, Number(blankTopDieHInput) || 2400),
+        populate: blankTopPopulateInput,
+      })
+    }
+  }
+  const openTopReview = () => {
+    if (!project) return
+    const topBlkObj = blocks.find(b => b.name.trim() === project.name.trim())
+    if (topBlkObj) {
+      const nextBid = topBlkObj.area_id || topBlkObj.id
+      setSelectedBlockId(nextBid)
+      setSelectedFpId('')
+      setCompareFpId('')
+      setSelectedUploadId('')
+      setTopReviewMode('planner')
+      void atlas.selectScope({ projectId: project.id, blockId: topBlkObj.id, versionId: '' })
+    } else {
+      if (isSplit) handleUnsplitAll()
+      setTopReviewMode('planner')
+      setBlankTopSpec({ dieW: 3000, dieH: 2400, populate: true })
+    }
+  }
   return (
       <header className="fp-topbar">
         <div className="fp-topbar-main">
@@ -260,27 +285,12 @@ export function FloorplanTopbar({
                 임시 DB 우회 모드
               </Badge>
             )}
-            {workspace && !showTopPlannerWorkspace && (
-              <Button size="sm" variant="outline" onClick={() => openReuseDialog('project')} title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 체크리스트·뷰어 프리셋 관리">
-                <FolderInput size={14} />프리셋 · 재활용
-              </Button>
-            )}
             {(activeIsTop || blankTopSpec !== null) && project && (areaProjectId || atlas.demo) && (
               <div className="fp-top-mode-toggle" role="group" aria-label="TOP 뷰 모드 전환">
                 <button
                   type="button"
                   className={`fp-top-mode-toggle-btn${showTopPlannerWorkspace ? ' is-active' : ''}`}
-                  onClick={() => {
-                    if (isSplit) handleUnsplitAll()
-                    setTopReviewMode('planner')
-                    if (!detail?.scene && !blankTopSpec) {
-                      setBlankTopSpec({
-                        dieW: Math.max(200, Number(blankTopDieWInput) || 3000),
-                        dieH: Math.max(200, Number(blankTopDieHInput) || 2400),
-                        populate: blankTopPopulateInput,
-                      })
-                    }
-                  }}
+                  onClick={openTopPlanner}
                 >
                   TOP 플래닝 · Bus/Util
                 </button>
@@ -296,52 +306,43 @@ export function FloorplanTopbar({
                 </button>
               </div>
             )}
-            {!activeIsTop && blankTopSpec === null && project && (areaProjectId || atlas.demo) && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  const topBlkObj = blocks.find(b => b.name.trim() === project.name.trim())
-                  if (topBlkObj) {
-                    const nextBid = topBlkObj.area_id || topBlkObj.id
-                    setSelectedBlockId(nextBid)
-                    setSelectedFpId('')
-                    setCompareFpId('')
-                    setSelectedUploadId('')
-                    setTopReviewMode('planner')
-                    void atlas.selectScope({ projectId: project.id, blockId: topBlkObj.id, versionId: '' })
-                  } else {
-                    if (isSplit) handleUnsplitAll()
-                    setTopReviewMode('planner')
-                    setBlankTopSpec({ dieW: 3000, dieH: 2400, populate: true })
-                  }
-                }}
-                title="TOP 전용 Floorplan 플래닝 · 버스 연결 · Sub-block 리사이즈 검토 화면 열기"
-              >
-                TOP 전용 검토
-              </Button>
+            {(showReuseItem || showTopReviewItem) && (
+              <DropdownMenu.Root modal={false}>
+                <DropdownMenu.Trigger asChild>
+                  <Button size="sm" variant="outline" className="fp-topbar-more" title="더보기 — 프리셋 · 재활용, TOP 전용 검토" aria-label="더보기">
+                    <Ellipsis size={16} aria-hidden="true" />
+                  </Button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content className="fp-layer-menu" align="end" sideOffset={6} collisionPadding={12}>
+                    {showReuseItem && (
+                      <DropdownMenu.Item
+                        className="fp-layer-option"
+                        title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 체크리스트·뷰어 프리셋 관리"
+                        onSelect={() => openReuseDialog('project')}
+                      >
+                        <FolderInput size={14} aria-hidden="true" />
+                        <span>프리셋 · 재활용</span>
+                      </DropdownMenu.Item>
+                    )}
+                    {showTopReviewItem && (
+                      <DropdownMenu.Item
+                        className="fp-layer-option"
+                        title="TOP 전용 Floorplan 플래닝 · 버스 연결 · Sub-block 리사이즈 검토 화면 열기"
+                        onSelect={openTopReview}
+                      >
+                        <LayoutDashboard size={14} aria-hidden="true" />
+                        <span>TOP 전용 검토</span>
+                      </DropdownMenu.Item>
+                    )}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
             )}
-            {detail && (
-              <>
-                {!showTopPlannerWorkspace && (
-                  <Button
-                    size="sm"
-                    variant={aiCommandCollapsed ? 'outline' : 'secondary'}
-                    onClick={handleToggleAiCommandBar}
-                    title="Floorplan AI 자연어 커맨드 바 열기/접기 (Ctrl+K)"
-                    aria-pressed={!aiCommandCollapsed}
-                  >
-                    <Sparkles size={14} />AI 커맨드
-                  </Button>
-                )}
-                <Badge variant="outline">{activeIsTop ? 'TOP Full-chip' : 'Sub-block'}</Badge>
-                {activeStageSpec && <Badge variant="secondary">{activeStageSpec.label}</Badge>}
-                {!showTopPlannerWorkspace && (
-                  <Button size="sm" onClick={openPublishDialog}>
-                    <Share2 size={14} />Confluence 게시 · HTML 내보내기
-                  </Button>
-                )}
-              </>
+            {detail && !showTopPlannerWorkspace && (
+              <Button size="sm" onClick={openPublishDialog} title="Confluence 게시 · HTML 내보내기">
+                <Share2 size={14} />Confluence 게시
+              </Button>
             )}
           </div>
         </div>

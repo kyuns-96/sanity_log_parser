@@ -38,6 +38,10 @@ interface ViewerPresetMenuProps {
   onApplyPreset: (preset: ViewerPreset, mode: ViewerPresetApplyMode, preserveCamera: boolean) => void
   onDeletePreset: (preset: ViewerPreset) => Promise<void>
   onOpenManager: () => void
+  /** 'panel': 다른 팝오버(예: 도면 '표시 ▾') 안에 본문만 렌더링한다. */
+  variant?: 'popover' | 'panel'
+  /** panel 변형에서 적용·관리 이동 후 바깥 팝오버를 닫는다. */
+  onClose?: () => void
 }
 
 export function ViewerPresetMenu({
@@ -51,6 +55,8 @@ export function ViewerPresetMenu({
   onApplyPreset,
   onDeletePreset,
   onOpenManager,
+  variant = 'popover',
+  onClose,
 }: ViewerPresetMenuProps) {
   const [open, setOpen] = useState(false)
   const [saveOpen, setSaveOpen] = useState(false)
@@ -114,6 +120,7 @@ export function ViewerPresetMenu({
   function triggerApply(preset: ViewerPreset, mode: ViewerPresetApplyMode) {
     onApplyPreset(preset, mode, preserveCamera)
     setOpen(false)
+    onClose?.()
   }
 
   function renderPresetRow(preset: ViewerPreset) {
@@ -184,6 +191,155 @@ export function ViewerPresetMenu({
     )
   }
 
+  const body = (
+    <>
+      <div className="fp-vpreset-head">
+        <span className="fp-vpreset-title">뷰어 프리셋</span>
+        <div className="fp-vpreset-head-btns">
+          <button
+            type="button"
+            className={`fp-vpreset-head-btn${saveOpen ? ' is-active' : ''}`}
+            onClick={() => {
+              setSaveOpen(v => !v)
+              setLocalError('')
+            }}
+          >
+            <Plus size={12} aria-hidden="true" />
+            <span>현재 뷰 저장</span>
+          </button>
+          <button
+            type="button"
+            className="fp-vpreset-head-btn"
+            title="프리셋 라이브러리 · JSON 내보내기/가져오기"
+            onClick={() => {
+              setOpen(false)
+              onClose?.()
+              onOpenManager()
+            }}
+          >
+            <Settings2 size={12} aria-hidden="true" />
+            <span>관리</span>
+          </button>
+        </div>
+      </div>
+
+      {saveOpen && (
+        <div className="fp-vpreset-save-box">
+          <div className="fp-vpreset-kind-seg" role="group" aria-label="저장 단위">
+            <button
+              type="button"
+              aria-pressed={saveKind === 'single'}
+              onClick={() => setSaveKind('single')}
+            >
+              현재 뷰 (1개)
+            </button>
+            <button
+              type="button"
+              aria-pressed={saveKind === 'tabset'}
+              disabled={openWindowTabCount < 1}
+              onClick={() => setSaveKind('tabset')}
+            >
+              Window 탭 세트 ({openWindowTabCount}개)
+            </button>
+          </div>
+          <input
+            ref={nameInputRef}
+            type="text"
+            className="fp-vpreset-input"
+            maxLength={120}
+            placeholder={saveKind === 'tabset' ? '세트 이름 (예: 기본·BIST·밀도 3탭)' : '프리셋 이름 (예: BIST + Halo 점검)'}
+            aria-label="뷰 프리셋 이름"
+            value={saveName}
+            onChange={e => setSaveName(e.target.value)}
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void handleQuickSave()
+              }
+            }}
+          />
+          {canManageShared && (
+            <select
+              className="fp-vpreset-select"
+              aria-label="뷰 프리셋 저장 범위"
+              value={saveScope}
+              onChange={e => setSaveScope(e.target.value as ChecklistPresetScope)}
+            >
+              <option value="personal">내 프리셋 (본인 전용)</option>
+              <option value="shared">팀 표준 프리셋 (전체 공유)</option>
+            </select>
+          )}
+          {canManageShared && saveScope === 'shared' && (
+            <div className="fp-vpreset-sec-hint">
+              <ShieldCheck size={11} aria-hidden="true" />
+              <span>프로젝트 고유 경로·카메라는 자동 제거됩니다.</span>
+            </div>
+          )}
+          <div className="fp-vpreset-save-actions">
+            <Button size="sm" disabled={saving || !saveName.trim()} onClick={() => void handleQuickSave()}>
+              {saving ? '저장 중…' : '저장'}
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setSaveOpen(false)}>
+              취소
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {localError && <div className="fp-vpreset-err" role="alert">{localError}</div>}
+
+      <div className="fp-vpreset-list">
+        {loading && totalCount === 0 ? (
+          <div className="fp-vpreset-empty">프리셋을 불러오는 중…</div>
+        ) : totalCount === 0 ? (
+          <div className="fp-vpreset-empty">
+            저장된 뷰 프리셋이 없습니다.
+            <br />
+            <strong>+ 현재 뷰 저장</strong>으로 레이어·색상·Density·CTS 조합을 저장해 보세요.
+          </div>
+        ) : (
+          <>
+            {sharedPresets.length > 0 && (
+              <div className="fp-vpreset-section">
+                <div className="fp-vpreset-sec-label">
+                  <Globe2 size={11} aria-hidden="true" />
+                  <span>팀 표준 ({sharedPresets.length})</span>
+                </div>
+                {sharedPresets.map(renderPresetRow)}
+              </div>
+            )}
+            {personalPresets.length > 0 && (
+              <div className="fp-vpreset-section">
+                <div className="fp-vpreset-sec-label">
+                  <User size={11} aria-hidden="true" />
+                  <span>내 프리셋 ({personalPresets.length})</span>
+                </div>
+                {personalPresets.map(renderPresetRow)}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      <div className="fp-vpreset-foot">
+        <label className="fp-vpreset-cam-check">
+          <input
+            type="checkbox"
+            checked={preserveCamera}
+            onChange={e => setPreserveCamera(e.target.checked)}
+          />
+          <span>카메라 유지</span>
+        </label>
+        <span className="fp-vpreset-foot-hint">클릭: 적용 · +: 새 탭</span>
+      </div>
+    </>
+  )
+
+  if (variant === 'panel') {
+    return <div className="fp-vpreset-panel">{body}</div>
+  }
+
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
@@ -205,145 +361,7 @@ export function ViewerPresetMenu({
           sideOffset={6}
           collisionPadding={12}
         >
-          <div className="fp-vpreset-head">
-            <span className="fp-vpreset-title">뷰어 프리셋</span>
-            <div className="fp-vpreset-head-btns">
-              <button
-                type="button"
-                className={`fp-vpreset-head-btn${saveOpen ? ' is-active' : ''}`}
-                onClick={() => {
-                  setSaveOpen(v => !v)
-                  setLocalError('')
-                }}
-              >
-                <Plus size={12} aria-hidden="true" />
-                <span>현재 뷰 저장</span>
-              </button>
-              <button
-                type="button"
-                className="fp-vpreset-head-btn"
-                title="프리셋 라이브러리 · JSON 내보내기/가져오기"
-                onClick={() => {
-                  setOpen(false)
-                  onOpenManager()
-                }}
-              >
-                <Settings2 size={12} aria-hidden="true" />
-                <span>관리</span>
-              </button>
-            </div>
-          </div>
-
-          {saveOpen && (
-            <div className="fp-vpreset-save-box">
-              <div className="fp-vpreset-kind-seg" role="group" aria-label="저장 단위">
-                <button
-                  type="button"
-                  aria-pressed={saveKind === 'single'}
-                  onClick={() => setSaveKind('single')}
-                >
-                  현재 뷰 (1개)
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={saveKind === 'tabset'}
-                  disabled={openWindowTabCount < 1}
-                  onClick={() => setSaveKind('tabset')}
-                >
-                  Window 탭 세트 ({openWindowTabCount}개)
-                </button>
-              </div>
-              <input
-                ref={nameInputRef}
-                type="text"
-                className="fp-vpreset-input"
-                maxLength={120}
-                placeholder={saveKind === 'tabset' ? '세트 이름 (예: 기본·BIST·밀도 3탭)' : '프리셋 이름 (예: BIST + Halo 점검)'}
-                aria-label="뷰 프리셋 이름"
-                value={saveName}
-                onChange={e => setSaveName(e.target.value)}
-                onKeyDown={e => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    void handleQuickSave()
-                  }
-                }}
-              />
-              {canManageShared && (
-                <select
-                  className="fp-vpreset-select"
-                  aria-label="뷰 프리셋 저장 범위"
-                  value={saveScope}
-                  onChange={e => setSaveScope(e.target.value as ChecklistPresetScope)}
-                >
-                  <option value="personal">내 프리셋 (본인 전용)</option>
-                  <option value="shared">팀 표준 프리셋 (전체 공유)</option>
-                </select>
-              )}
-              {canManageShared && saveScope === 'shared' && (
-                <div className="fp-vpreset-sec-hint">
-                  <ShieldCheck size={11} aria-hidden="true" />
-                  <span>프로젝트 고유 경로·카메라는 자동 제거됩니다.</span>
-                </div>
-              )}
-              <div className="fp-vpreset-save-actions">
-                <Button size="sm" disabled={saving || !saveName.trim()} onClick={() => void handleQuickSave()}>
-                  {saving ? '저장 중…' : '저장'}
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => setSaveOpen(false)}>
-                  취소
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {localError && <div className="fp-vpreset-err" role="alert">{localError}</div>}
-
-          <div className="fp-vpreset-list">
-            {loading && totalCount === 0 ? (
-              <div className="fp-vpreset-empty">프리셋을 불러오는 중…</div>
-            ) : totalCount === 0 ? (
-              <div className="fp-vpreset-empty">
-                저장된 뷰 프리셋이 없습니다.
-                <br />
-                <strong>+ 현재 뷰 저장</strong>으로 레이어·색상·Density·CTS 조합을 저장해 보세요.
-              </div>
-            ) : (
-              <>
-                {sharedPresets.length > 0 && (
-                  <div className="fp-vpreset-section">
-                    <div className="fp-vpreset-sec-label">
-                      <Globe2 size={11} aria-hidden="true" />
-                      <span>팀 표준 ({sharedPresets.length})</span>
-                    </div>
-                    {sharedPresets.map(renderPresetRow)}
-                  </div>
-                )}
-                {personalPresets.length > 0 && (
-                  <div className="fp-vpreset-section">
-                    <div className="fp-vpreset-sec-label">
-                      <User size={11} aria-hidden="true" />
-                      <span>내 프리셋 ({personalPresets.length})</span>
-                    </div>
-                    {personalPresets.map(renderPresetRow)}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-
-          <div className="fp-vpreset-foot">
-            <label className="fp-vpreset-cam-check">
-              <input
-                type="checkbox"
-                checked={preserveCamera}
-                onChange={e => setPreserveCamera(e.target.checked)}
-              />
-              <span>카메라 유지</span>
-            </label>
-            <span className="fp-vpreset-foot-hint">클릭: 적용 · +: 새 탭</span>
-          </div>
+          {body}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
