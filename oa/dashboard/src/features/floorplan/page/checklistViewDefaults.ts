@@ -226,6 +226,21 @@ export function buildDefaultChecklistViewForItem(params: {
         },
       }
     }
+    if (itemId === 'cts_longest_path') {
+      return {
+        ...base,
+        caption: 'CTS Target Clock Longest Path · Generated Point',
+        colorBy: 'kind',
+        layers: { cellOutline: true, density: false, halo: false, bounds: true, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
+        highlightAhb: false,
+        cts: {
+          ...DEFAULT_CTS_VIEW_STATE,
+          enabled: false,
+          longestPathClockIds: [],
+          showLongestPathGenPoints: true,
+        },
+      }
+    }
     return {
       ...base,
       caption: itemTitle,

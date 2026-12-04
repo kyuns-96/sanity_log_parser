@@ -40,6 +40,7 @@ import type {
   LayerKey,
 } from './types'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
+import { buildOffsetPolylinePath, type CtsClockLongestPath } from './ctsLongestPath'
 import { hexWithAlpha } from './helpers'
 
 export type CanvasDensityMapResult = ReturnType<typeof computeDensityMap>
@@ -56,6 +57,8 @@ export interface CaptureCanvasContext {
   stageSize: { w: number; h: number }
   ctsPackStore?: CtsPackStore | null
   ctsView?: CtsViewState | null
+  ctsLongestPaths?: CtsClockLongestPath[]
+  showLongestPathGenPoints?: boolean
   densityMapResult: CanvasDensityMapResult | null
   vtLegendSpec: ReturnType<typeof buildVtLegendSpec> | null
   routingHeatmapResult: CanvasRoutingHeatmapResult | null
@@ -97,6 +100,8 @@ export async function captureFloorplanCanvasSnapshot(
     stageSize,
     ctsPackStore,
     ctsView,
+    ctsLongestPaths,
+    showLongestPathGenPoints = true,
     densityMapResult,
     vtLegendSpec,
     routingHeatmapResult,
@@ -350,6 +355,131 @@ export async function captureFloorplanCanvasSnapshot(
             ctx.restore()
           }
         }
+        ctx.restore()
+      }
+
+      // Draw CTS Target Clock Longest Paths (routing shapes + Generated Points) on top of std-cell/CTS canvases
+      if (ctsLongestPaths && ctsLongestPaths.length > 0) {
+        const sxOf = (ux: number) => ((ux - vbX) / vbW) * stageSize.w
+        const syOf = (uy: number) => ((-uy - vbY) / vbH) * stageSize.h
+        const kUmPerPx = vbW / Math.max(1, stageSize.w)
+        const laneGapUm = ctsLongestPaths.length > 1 ? 3.4 * kUmPerPx : 0
+        const haloColor = isDarkTheme ? '#090f1d' : '#ffffff'
+        const genFill = isDarkTheme ? '#fbbf24' : '#f59e0b'
+        const genInk = '#0f172a'
+        const pillBg = isDarkTheme ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.95)'
+        const pillText = isDarkTheme ? '#f8fafc' : '#0f172a'
+
+        ctx.save()
+        ctx.scale(scale, scale)
+        ctx.beginPath()
+        ctx.rect(0, 0, stageSize.w, stageSize.h)
+        ctx.clip()
+
+        ctsLongestPaths.forEach((p, idx) => {
+          const laneShift = ctsLongestPaths.length > 1
+            ? (idx - (ctsLongestPaths.length - 1) * 0.5) * laneGapUm
+            : 0
+          const poly = buildOffsetPolylinePath(p.routedPolyline, laneShift)
+          if (poly.length >= 2) {
+            ctx.save()
+            ctx.lineCap = 'square'
+            ctx.lineJoin = 'miter'
+            ctx.beginPath()
+            poly.forEach((pt, pi) => {
+              const pxS = sxOf(pt.x)
+              const pyS = syOf(pt.y)
+              if (pi === 0) ctx.moveTo(pxS, pyS)
+              else ctx.lineTo(pxS, pyS)
+            })
+            ctx.strokeStyle = haloColor
+            ctx.lineWidth = 5.4
+            ctx.stroke()
+            ctx.strokeStyle = p.color
+            ctx.lineWidth = 2.8
+            ctx.stroke()
+            ctx.restore()
+          }
+
+          // Root square
+          const rx = sxOf(p.rootPoint.xUm)
+          const ry = syOf(p.rootPoint.yUm)
+          ctx.fillStyle = haloColor
+          ctx.strokeStyle = p.color
+          ctx.lineWidth = 2
+          ctx.fillRect(rx - 5.5, ry - 5.5, 11, 11)
+          ctx.strokeRect(rx - 5.5, ry - 5.5, 11, 11)
+          ctx.fillStyle = p.color
+          ctx.fillRect(rx - 2.5, ry - 2.5, 5, 5)
+
+          // Generated Point diamonds
+          if (showLongestPathGenPoints) {
+            for (const gp of p.generatedPoints) {
+              const gx = sxOf(gp.xUm)
+              const gy = syOf(gp.yUm)
+              const sz = gp.isTargetClock ? 8 : 6.5
+              ctx.save()
+              ctx.beginPath()
+              ctx.moveTo(gx, gy - sz)
+              ctx.lineTo(gx + sz, gy)
+              ctx.lineTo(gx, gy + sz)
+              ctx.lineTo(gx - sz, gy)
+              ctx.closePath()
+              ctx.fillStyle = genFill
+              ctx.fill()
+              ctx.strokeStyle = p.color
+              ctx.lineWidth = 1.6
+              ctx.stroke()
+              ctx.fillStyle = genInk
+              ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+              ctx.textAlign = 'center'
+              ctx.textBaseline = 'middle'
+              ctx.fillText('G', gx, gy + 0.5)
+              const lbl = `GEN · ${gp.clockName}${gp.genRule ? ` (${gp.genRule})` : ''}`
+              ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+              const pw = Math.min(180, ctx.measureText(lbl).width + 12)
+              const lx = Math.max(4, Math.min(stageSize.w - pw - 4, gx + 10))
+              const ly = Math.max(4, Math.min(stageSize.h - 20, gy - 18))
+              ctx.fillStyle = pillBg
+              ctx.strokeStyle = genFill
+              ctx.lineWidth = 1.2
+              ctx.beginPath()
+              ctx.roundRect(lx, ly, pw, 16, 3)
+              ctx.fill()
+              ctx.stroke()
+              ctx.fillStyle = pillText
+              ctx.textAlign = 'left'
+              ctx.fillText(lbl, lx + 6, ly + 8.5)
+              ctx.restore()
+            }
+          }
+
+          // Longest Sink crosshair + badge
+          const ex = sxOf(p.endPoint.xUm)
+          const ey = syOf(p.endPoint.yUm)
+          ctx.save()
+          ctx.fillStyle = haloColor
+          ctx.strokeStyle = p.color
+          ctx.lineWidth = 2
+          ctx.fillRect(ex - 7, ey - 5.5, 14, 11)
+          ctx.strokeRect(ex - 7, ey - 5.5, 14, 11)
+          const metricTxt = p.arrivalPs !== null ? `${p.arrivalPs.toFixed(0)}ps` : `${Math.round(p.totalManhattanUm)}µm`
+          const eLbl = `${p.clockName} · ${metricTxt}`
+          ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+          const ew = Math.min(190, ctx.measureText(eLbl).width + 12)
+          const elx = Math.max(4, Math.min(stageSize.w - ew - 4, ex + 10))
+          const ely = Math.max(4, Math.min(stageSize.h - 20, ey - 8))
+          ctx.fillStyle = p.color
+          ctx.beginPath()
+          ctx.roundRect(elx, ely, ew, 17, 3)
+          ctx.fill()
+          ctx.fillStyle = '#ffffff'
+          ctx.textAlign = 'left'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(eLbl, elx + 6, ely + 8.8)
+          ctx.restore()
+        })
+
         ctx.restore()
       }
 

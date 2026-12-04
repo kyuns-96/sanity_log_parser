@@ -832,7 +832,8 @@ body.fp-tab-dragging * {
 .fp-svg-stage { position: relative; min-height: 480px; overflow: hidden; background: var(--fp-paper); }
 .fp-svg-stage:focus { outline: none; }
 .fp-svg-stage.is-canvas-dragging .fp-stage-subbar,
-.fp-svg-stage.is-canvas-dragging .fp-cell-select-bar { pointer-events: none; }
+.fp-svg-stage.is-canvas-dragging .fp-cell-select-bar,
+.fp-svg-stage.is-canvas-dragging .fp-cts-lp-bar { pointer-events: none; }
 .fp-svg-stage.is-flow-dragging { cursor: grabbing; user-select: none; }
 .fp-svg-stage.is-flow-dragging .fp-svg,
 .fp-svg-stage.is-flow-dragging .fp-cell-pill,
@@ -840,13 +841,15 @@ body.fp-tab-dragging * {
 .fp-svg-stage.is-flow-dragging .fp-mod-legend,
 .fp-svg-stage.is-flow-dragging .fp-floating-legend,
 .fp-svg-stage.is-flow-dragging .fp-stage-subbar,
-.fp-svg-stage.is-flow-dragging .fp-cell-select-bar { pointer-events: none; }
+.fp-svg-stage.is-flow-dragging .fp-cell-select-bar,
+.fp-svg-stage.is-flow-dragging .fp-cts-lp-bar { pointer-events: none; }
 .fp-svg-stage.is-legend-interacting { user-select: none; }
 .fp-svg-stage.is-legend-interacting .fp-svg,
 .fp-svg-stage.is-legend-interacting .fp-cell-pill,
 .fp-svg-stage.is-legend-interacting .fp-gf-handle,
 .fp-svg-stage.is-legend-interacting .fp-stage-subbar,
-.fp-svg-stage.is-legend-interacting .fp-cell-select-bar { pointer-events: none; }
+.fp-svg-stage.is-legend-interacting .fp-cell-select-bar,
+.fp-svg-stage.is-legend-interacting .fp-cts-lp-bar { pointer-events: none; }
 .fp-offscreen-capture-host { position: fixed; left: -10000px; top: 0; pointer-events: none; opacity: 0; overflow: hidden; z-index: -1; contain: layout style; }
 .fp-offscreen-panel { display: block; margin: 0; padding: 0; border: 0; }
 .fp-offscreen-stage { position: relative; overflow: hidden; background: var(--fp-paper); }
@@ -1673,9 +1676,10 @@ body.fp-tab-dragging * {
 
 /* ── CTS · Clock Tree Analyzer Overlay, HUD, Inspector & Collapsible Dock ── */
 .fp-cts-gl-canvas { z-index: 4; pointer-events: none; }
+.fp-cts-longest-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 7; overflow: visible; }
 
 .fp-cts-tb-group { display: inline-flex; align-items: center; gap: 4px; }
-.fp-cts-tb-btn.is-on, .fp-cts-dock-btn.is-on {
+.fp-cts-tb-btn.is-on, .fp-cts-dock-btn.is-on, .fp-cts-target-trigger.is-on {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--accent);

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, FolderInput, GitBranch, ListFilter, LoaderCircle, Maximize2, Minimize2, Plus, RotateCcw, Save, Search, Send, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Diamond, FolderInput, GitBranch, ListFilter, LoaderCircle, Maximize2, Minimize2, Plus, RotateCcw, Route, Save, Search, Send, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from './CtsAnalyzerDock'
+import { computeClockLongestPaths } from './canvas/ctsLongestPath'
+import { CtsTargetClockPickerBody } from './canvas/CtsTargetClockMenu'
 import {
   AHB_CHECKLIST_ITEM_ID,
   BIST_CHECKLIST_ITEM_ID,
@@ -629,6 +631,11 @@ export function FloorplanInspector({
   const ctsActiveClockIds = useMemo(
     () => (ctsPackStore && ctsView ? ctsPackStore.resolveActiveClockIds(ctsView) : null),
     [ctsPackStore, ctsView],
+  )
+
+  const ctsLongestPaths = useMemo(
+    () => computeClockLongestPaths(ctsPackStore, ctsView?.longestPathClockIds, isDarkTheme),
+    [ctsPackStore, ctsView?.longestPathClockIds, isDarkTheme],
   )
 
   const ctsHasHierarchy = useMemo(
@@ -1605,6 +1612,33 @@ export function FloorplanInspector({
               </section>
 
               <section className="fp-card">
+                <div className="fp-card-head">
+                  <h4>
+                    <Route size={13} aria-hidden="true" /> Target Clock Longest Path
+                  </h4>
+                  {ctsLongestPaths.length > 0 && (
+                    <span className="fp-pill is-ok">{ctsLongestPaths.length}개 선택</span>
+                  )}
+                </div>
+                <CtsTargetClockPickerBody
+                  store={ctsPackStore}
+                  view={ctsView}
+                  onViewChange={onCtsViewChange}
+                  isDarkTheme={isDarkTheme}
+                  longestPaths={ctsLongestPaths}
+                  onFocusClockPath={cid => {
+                    const target = ctsLongestPaths.find(p => p.clockId === cid)
+                    if (target) {
+                      const midX = (target.bbox[0] + target.bbox[2]) * 0.5
+                      const midY = (target.bbox[1] + target.bbox[3]) * 0.5
+                      onFocusCtsPoint?.(midX, midY)
+                    }
+                  }}
+                  compact
+                />
+              </section>
+
+              <section className="fp-card">
                 <h4>Sink 셀 윤곽선 · 표시 설정</h4>
                 <div className="fp-cts-ctrl-label">Sink 셀 컬러 기준</div>
                 <div className="fp-cts-mode-grid" role="group" aria-label="CTS 컬러링 기준">
@@ -2403,7 +2437,7 @@ export function FloorplanInspector({
                         void onSaveChecklistTemplate(merged)
                       }}
                     >
-                      + CTS 4항목 추가
+                      + CTS {DEFAULT_CTS_CHECKLIST_ITEMS.length}항목 추가
                     </button>
                   )}
                   <button
@@ -2522,6 +2556,76 @@ export function FloorplanInspector({
                     onHighlightBoundTargets={onHighlightBoundTargets}
                     canWrite={canWrite}
                   />
+                )}
+
+                {/* CTS Checklist Workbench: Multi-select Target Clock Longest Path & Generated Point */}
+                {item.id.startsWith('cts_') && ctsPackStore && ctsView && onCtsViewChange && (
+                  <div className="fp-cts-chk-workbench">
+                    <div className="fp-cts-chk-wb-head">
+                      <span>
+                        <Route size={12} aria-hidden="true" />
+                        <strong>Target Clock Longest Path · Generated Point</strong>
+                      </span>
+                      <span className={`fp-pill ${ctsLongestPaths.length > 0 ? 'is-ok' : ''}`}>
+                        {ctsLongestPaths.length}개 표시 중
+                      </span>
+                    </div>
+                    <CtsTargetClockPickerBody
+                      store={ctsPackStore}
+                      view={ctsView}
+                      onViewChange={onCtsViewChange}
+                      isDarkTheme={isDarkTheme}
+                      longestPaths={ctsLongestPaths}
+                      onFocusClockPath={cid => {
+                        const target = ctsLongestPaths.find(p => p.clockId === cid)
+                        if (target) {
+                          const midX = (target.bbox[0] + target.bbox[2]) * 0.5
+                          const midY = (target.bbox[1] + target.bbox[3]) * 0.5
+                          onFocusCtsPoint?.(midX, midY)
+                        }
+                      }}
+                      compact={item.id !== 'cts_longest_path'}
+                    />
+                    {ctsLongestPaths.length > 0 && (
+                      <div className="fp-cts-chk-lp-summary">
+                        {ctsLongestPaths.map(lp => (
+                          <div key={lp.clockId} className="fp-cts-chk-lp-card">
+                            <div className="fp-cts-chk-lp-row">
+                              <span className="fp-cts-chk-lp-name">
+                                <i className="fp-cts-dot" style={{ background: lp.color }} aria-hidden="true" />
+                                <em className={`fp-cts-mg-badge ${lp.isGenerated ? 'is-g' : 'is-m'}`}>{lp.isGenerated ? 'G' : 'M'}</em>
+                                <strong>{lp.clockName}</strong>
+                                {lp.genRule && <span className="fp-cts-rule-tag">{lp.genRule}</span>}
+                              </span>
+                              <span className="fp-cts-chk-lp-stat">
+                                {lp.arrivalPs !== null ? `${lp.arrivalPs.toFixed(1)}ps` : `L${lp.depth}`}
+                                {' · '}
+                                {Math.round(lp.totalManhattanUm).toLocaleString()}µm
+                              </span>
+                            </div>
+                            {lp.generatedPoints.length > 0 && (
+                              <div className="fp-cts-chk-gp-list">
+                                {lp.generatedPoints.map(gp => (
+                                  <button
+                                    key={`${lp.clockId}-${gp.clockId}`}
+                                    type="button"
+                                    className="fp-cts-chk-gp-btn"
+                                    title={`Generated Point ${gp.clockName} (${gp.xUm.toFixed(1)}, ${gp.yUm.toFixed(1)}) µm 로 이동`}
+                                    onClick={() => onFocusCtsPoint?.(gp.xUm, gp.yUm)}
+                                  >
+                                    <Diamond size={10} aria-hidden="true" />
+                                    <span>{gp.clockName}{gp.genRule ? ` (${gp.genRule})` : ''}</span>
+                                    {gp.rootPin && <code>{gp.rootPin}</code>}
+                                    <Crosshair size={10} aria-hidden="true" />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {/* Step 4 Dedicated AHB SRAM Picker */}

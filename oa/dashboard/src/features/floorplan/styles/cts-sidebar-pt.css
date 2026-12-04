@@ -1540,3 +1540,561 @@
   height: 100%;
 }
 
+
+/* ── CTS Target Clock Multi-Select Web Menu & Longest Path Overlay ── */
+.fp-cts-target-popover {
+  z-index: 85;
+  width: 356px;
+  max-width: calc(100vw - 24px);
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 12px 32px rgb(15 23 42 / 18%), 0 2px 6px rgb(15 23 42 / 8%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--font-sans);
+}
+.fp-cts-target-pop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fp-cts-target-pop-title {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.3;
+}
+.fp-cts-target-pop-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.fp-cts-target-fit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-alt, var(--surface));
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fp-cts-target-fit-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.fp-cts-target-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fp-cts-target-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.fp-cts-target-qbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.fp-cts-target-qbtn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.fp-cts-target-qbtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.fp-cts-target-qbtn.is-clear {
+  margin-left: auto;
+  color: var(--fp-danger, #dc2626);
+}
+.fp-cts-target-qbtn.is-clear:hover {
+  border-color: var(--fp-danger, #dc2626);
+}
+.fp-cts-target-gen-toggle {
+  font-size: 11.5px;
+  gap: 5px;
+  padding: 2px 0;
+}
+.fp-cts-gen-icon {
+  color: #f59e0b;
+  flex-shrink: 0;
+}
+.fp-cts-target-search {
+  position: relative;
+}
+.fp-cts-target-search-clr {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px;
+}
+.fp-cts-target-list {
+  max-height: 248px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface) 92%, var(--fp-paper));
+  padding: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fp-cts-target-picker.is-compact .fp-cts-target-list {
+  max-height: 172px;
+}
+.fp-cts-target-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.fp-cts-target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.fp-cts-target-row:hover {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.fp-cts-target-row.is-selected {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.fp-cts-target-row.is-focused {
+  border-color: var(--accent);
+}
+.fp-cts-target-row-main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  cursor: pointer;
+}
+.fp-cts-target-row-main input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+.fp-cts-target-name-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.fp-cts-target-name-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.fp-cts-target-pin {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fp-cts-target-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.fp-cts-target-focus-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.fp-cts-target-focus-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.fp-cts-target-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.fp-cts-target-foot-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+}
+.fp-cts-legend-sq {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--accent);
+  border-radius: 2px;
+  background: var(--surface);
+}
+.fp-cts-legend-dm {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  background: #f59e0b;
+  border: 1px solid #b45309;
+}
+.fp-cts-legend-end {
+  display: inline-block;
+  width: 9px;
+  height: 7px;
+  border: 1.5px solid var(--accent);
+  border-radius: 1.5px;
+}
+
+/* Active Longest Path Floating Summary Bar (bottom-left above scalebar) */
+.fp-cts-lp-bar {
+  position: absolute;
+  left: 12px;
+  bottom: 48px;
+  z-index: 15;
+  max-width: min(640px, calc(100% - 140px));
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface) 93%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px rgb(15 23 42 / 14%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: auto;
+}
+.fp-cts-lp-bar.is-above-hud {
+  bottom: 168px;
+}
+.fp-cts-lp-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fp-cts-lp-bar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+  cursor: pointer;
+}
+.fp-cts-lp-bar-title:hover {
+  color: var(--accent);
+}
+.fp-cts-lp-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.fp-cts-lp-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.fp-cts-lp-bar-btn.is-on {
+  border-color: #f59e0b;
+  background: color-mix(in srgb, #f59e0b 14%, var(--surface));
+  color: #b45309;
+}
+[data-color-mode="dark"] .fp-cts-lp-bar-btn.is-on {
+  color: #fcd34d;
+}
+.fp-cts-lp-bar-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.fp-cts-lp-bar-btn.is-clear:hover {
+  border-color: var(--fp-danger, #dc2626);
+  color: var(--fp-danger, #dc2626);
+}
+.fp-cts-lp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 76px;
+  overflow-y: auto;
+}
+.fp-cts-lp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 11px;
+}
+.fp-cts-lp-chip.is-focused {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.fp-cts-lp-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 11px;
+}
+.fp-cts-lp-chip-name {
+  font-weight: 600;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-cts-lp-chip-metric {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 10.5px;
+  color: var(--accent);
+}
+.fp-cts-lp-chip-len {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.fp-cts-lp-chip-gen {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: #d97706;
+}
+[data-color-mode="dark"] .fp-cts-lp-chip-gen {
+  color: #fbbf24;
+}
+.fp-cts-lp-chip-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.fp-cts-lp-chip-act:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.fp-cts-lp-chip-act.is-del:hover {
+  background: color-mix(in srgb, #dc2626 12%, transparent);
+  color: #dc2626;
+}
+
+/* Hover Tooltip for Longest Path & Generated Point */
+.fp-cts-lp-tooltip {
+  z-index: 40;
+  max-width: 310px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+}
+.fp-cts-lp-tip-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+}
+.fp-cts-lp-tip-badge.is-gen {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, #f59e0b 20%, transparent);
+  border: 1px solid #f59e0b;
+  color: #b45309;
+  font-size: 10px;
+  font-weight: 700;
+}
+[data-color-mode="dark"] .fp-cts-lp-tip-badge.is-gen {
+  color: #fcd34d;
+}
+.fp-cts-lp-tip-chain {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  margin-bottom: 5px;
+  word-break: break-all;
+}
+.fp-cts-lp-tip-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.fp-cts-lp-tip-grid > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fp-cts-lp-tip-grid > div > span {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+.fp-cts-lp-tip-grid > div > b,
+.fp-cts-lp-tip-grid > div > code {
+  font-size: 11px;
+  text-align: right;
+  word-break: break-all;
+}
+
+/* Checklist CTS Longest Path Workbench */
+.fp-cts-chk-workbench {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  background: color-mix(in srgb, var(--surface) 95%, var(--fp-paper));
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.fp-cts-chk-wb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+.fp-cts-chk-wb-head > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.fp-cts-chk-lp-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.fp-cts-chk-lp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.fp-cts-chk-lp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.fp-cts-chk-lp-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.fp-cts-chk-lp-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-cts-chk-lp-stat {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.fp-cts-chk-gp-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fp-cts-chk-gp-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, #f59e0b 45%, var(--line));
+  border-radius: 5px;
+  background: color-mix(in srgb, #f59e0b 10%, var(--surface));
+  color: var(--ink);
+  font-size: 10.5px;
+  cursor: pointer;
+  max-width: 100%;
+}
+.fp-cts-chk-gp-btn:hover {
+  border-color: #f59e0b;
+  background: color-mix(in srgb, #f59e0b 18%, var(--surface));
+}
+.fp-cts-chk-gp-btn code {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

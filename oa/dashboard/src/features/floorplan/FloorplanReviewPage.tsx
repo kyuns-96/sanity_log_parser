@@ -1587,7 +1587,20 @@ export default function FloorplanReviewPage() {
     const boundName = view.selectedBoundId !== null && view.selectedBoundId !== undefined
       ? (ctsPackStore?.index.bounds.find(b => b.id === view.selectedBoundId)?.name ?? view.boundName ?? null)
       : null
-    return { ...view, clockName, boundName }
+    const longestPathClockIds = Array.isArray(view.longestPathClockIds) ? view.longestPathClockIds : []
+    const longestPathClockNames = longestPathClockIds.length > 0
+      ? longestPathClockIds
+        .map(id => ctsPackStore?.clockById.get(id)?.name)
+        .filter((nm): nm is string => Boolean(nm))
+      : (view.longestPathClockNames || [])
+    return {
+      ...view,
+      clockName,
+      boundName,
+      longestPathClockIds,
+      longestPathClockNames,
+      showLongestPathGenPoints: view.showLongestPathGenPoints !== false,
+    }
   }, [ctsPackStore])
 
   function mergeLiveIntoViewConfig(cfg: ChecklistViewConfig, liveCanvas: CanvasViewState | undefined): ChecklistViewConfig {

@@ -98,6 +98,13 @@ import {
   metalColorHex,
 } from './ctsPack'
 import { CtsOverlayRenderer, resolveCtsSinkColorHex } from './ctsGl'
+import { computeClockLongestPaths, type CtsClockLongestPath } from './canvas/ctsLongestPath'
+import { CtsTargetClockMenu } from './canvas/CtsTargetClockMenu'
+import {
+  CtsLongestPathBar,
+  CtsLongestPathOverlay,
+  type CtsLongestPathHoverInfo,
+} from './canvas/CtsLongestPathOverlay'
 import { NetRouteOverlayRenderer } from './netRouteGl'
 import {
   buildDemoNetRouteRenderBuffer,
@@ -2041,6 +2048,8 @@ export function FloorplanCanvas({
     stageSize,
     ctsPackStore,
     ctsView,
+    ctsLongestPaths,
+    showLongestPathGenPoints: ctsView?.showLongestPathGenPoints !== false,
     densityMapResult,
     vtLegendSpec,
     routingHeatmapResult,
@@ -2402,6 +2411,52 @@ export function FloorplanCanvas({
     }),
     [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsMacroSinkBindings, isDarkTheme],
   )
+
+  const [focusedLongestClockId, setFocusedLongestClockId] = useState<number | null>(null)
+  const [hoveredLongestInfo, setHoveredLongestInfo] = useState<CtsLongestPathHoverInfo | null>(null)
+
+  const ctsLongestPaths = useMemo(
+    () => computeClockLongestPaths(ctsPackStore, ctsView?.longestPathClockIds, isDarkTheme),
+    [ctsPackStore, ctsView?.longestPathClockIds, isDarkTheme],
+  )
+
+  useEffect(() => {
+    if (focusedLongestClockId !== null && !ctsLongestPaths.some(p => p.clockId === focusedLongestClockId)) {
+      setFocusedLongestClockId(null)
+    }
+    if (hoveredLongestInfo && !ctsLongestPaths.some(p => p.clockId === hoveredLongestInfo.path.clockId)) {
+      setHoveredLongestInfo(null)
+    }
+  }, [ctsLongestPaths, focusedLongestClockId, hoveredLongestInfo])
+
+  function fitLongestPaths(targets: readonly CtsClockLongestPath[]) {
+    if (!targets.length) return
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const lp of targets) {
+      if (lp.bbox[0] < minX) minX = lp.bbox[0]
+      if (lp.bbox[1] < minY) minY = lp.bbox[1]
+      if (lp.bbox[2] > maxX) maxX = lp.bbox[2]
+      if (lp.bbox[3] > maxY) maxY = lp.bbox[3]
+    }
+    if (!Number.isFinite(minX)) return
+    const spanX = Math.max(maxX - minX, Math.min(dw, dh) * 0.12)
+    const spanY = Math.max(maxY - minY, Math.min(dw, dh) * 0.12)
+    const padX = Math.max(28, spanX * 0.25)
+    const padY = Math.max(28, spanY * 0.25)
+    const targetW = spanX + padX * 2
+    const targetH = spanY + padY * 2
+    const nextZoom = Math.min(Math.min(MAX_ZOOM, 10), Math.max(1, Math.min(baseW / targetW, baseH / targetH)))
+    const midX = (minX + maxX) * 0.5
+    const midY = (minY + maxY) * 0.5
+    setView({
+      zoom: Number(nextZoom.toFixed(4)),
+      panX: midX - centerX,
+      panY: -midY - centerY,
+    })
+  }
 
   const selectedSinkPath = useMemo(() => {
     if (!ctsPackStore || !ctsView?.enabled || ctsView.selectedSinkIdx === null || ctsView.selectedSinkIdx === undefined) return []
@@ -4448,6 +4503,10 @@ export function FloorplanCanvas({
         onSelectUserBound?.(null)
         didCancel = true
       }
+      if (focusedLongestClockId !== null) {
+        setFocusedLongestClockId(null)
+        didCancel = true
+      }
       if (ctsView?.enabled && onCtsViewChange && (
         ctsView.selectedNodeId !== null ||
         ctsView.selectedSinkIdx !== null ||
@@ -5634,6 +5693,20 @@ export function FloorplanCanvas({
               CTS · Clock Tree
               <span className="fp-menu-count">{ctsPackStore.index.totals.clock_count}</span>
             </button>
+            <CtsTargetClockMenu
+              store={ctsPackStore}
+              view={ctsView}
+              onViewChange={onCtsViewChange}
+              isDarkTheme={isDarkTheme}
+              longestPaths={ctsLongestPaths}
+              focusedClockId={focusedLongestClockId}
+              onFocusClockPath={cid => {
+                setFocusedLongestClockId(cid)
+                const target = ctsLongestPaths.find(p => p.clockId === cid)
+                if (target) fitLongestPaths([target])
+              }}
+              onFitAllPaths={() => fitLongestPaths(ctsLongestPaths)}
+            />
             {ctsView.enabled && onToggleCtsDock && (
               <>
                 <button
@@ -6479,6 +6552,26 @@ export function FloorplanCanvas({
           aria-hidden="true"
         />
 
+        {ctsLongestPaths.length > 0 && (
+          <CtsLongestPathOverlay
+            paths={ctsLongestPaths}
+            showGenPoints={ctsView?.showLongestPathGenPoints !== false}
+            focusedClockId={focusedLongestClockId}
+            onSelectClockId={setFocusedLongestClockId}
+            onHoverInfo={setHoveredLongestInfo}
+            tool={tool}
+            isOffscreenCapture={isOffscreenCapture}
+            isDarkTheme={isDarkTheme}
+            vbX={vbX}
+            vbY={vbY}
+            vbW={vbW}
+            vbH={vbH}
+            k={k}
+            px={px}
+            screen={screen}
+          />
+        )}
+
         <UserBoundsOverlay
           layers={layers}
           ctsView={ctsView}
@@ -6950,6 +7043,111 @@ export function FloorplanCanvas({
           <button type="button" title="축소" aria-label="축소" onClick={() => zoomAt(1 / 1.4)}><Minus size={15} /></button>
           <button type="button" title="화면 맞춤" aria-label="화면 맞춤" onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}><Scan size={14} /></button>
         </div>
+
+        {ctsLongestPaths.length > 0 && ctsView && onCtsViewChange && (
+          <CtsLongestPathBar
+            paths={ctsLongestPaths}
+            showGenPoints={ctsView.showLongestPathGenPoints !== false}
+            focusedClockId={focusedLongestClockId}
+            onToggleFocus={cid => setFocusedLongestClockId(prev => (prev === cid ? null : cid))}
+            onFocusPath={cid => {
+              setFocusedLongestClockId(cid)
+              const target = ctsLongestPaths.find(p => p.clockId === cid)
+              if (target) fitLongestPaths([target])
+            }}
+            onRemoveClock={cid => {
+              const nextIds = (ctsView.longestPathClockIds || []).filter(id => id !== cid)
+              const nextNames = nextIds
+                .map(id => ctsPackStore?.clockById.get(id)?.name)
+                .filter((nm): nm is string => Boolean(nm))
+              onCtsViewChange({
+                ...ctsView,
+                longestPathClockIds: nextIds,
+                longestPathClockNames: nextNames,
+              })
+            }}
+            onToggleGenPoints={() => onCtsViewChange({
+              ...ctsView,
+              showLongestPathGenPoints: ctsView.showLongestPathGenPoints === false,
+            })}
+            onFitAll={() => fitLongestPaths(ctsLongestPaths)}
+            onClearAll={() => {
+              setFocusedLongestClockId(null)
+              onCtsViewChange({
+                ...ctsView,
+                longestPathClockIds: [],
+                longestPathClockNames: [],
+              })
+            }}
+            elevatedAboveHud={Boolean(densityMapResult || routingHeatmapResult || densityDeltaResult)}
+          />
+        )}
+
+        {hoveredLongestInfo && stageRef.current && (() => {
+          const rect = stageRef.current.getBoundingClientRect()
+          const rawX = hoveredLongestInfo.clientX - rect.left + 14
+          const rawY = hoveredLongestInfo.clientY - rect.top + 14
+          const left = Math.max(8, Math.min(stageSize.w - 310, rawX))
+          const top = Math.max(8, Math.min(stageSize.h - 170, rawY))
+          const lp = hoveredLongestInfo.path
+          const gp = hoveredLongestInfo.genPoint
+          return (
+            <div
+              className="fp-macro-popover fp-cts-lp-tooltip"
+              style={{ transform: `translate(${Math.round(left)}px, ${Math.round(top)}px)` }}
+              role="tooltip"
+            >
+              {hoveredLongestInfo.kind === 'gen' && gp ? (
+                <>
+                  <div className="fp-cts-lp-tip-head">
+                    <span className="fp-cts-lp-tip-badge is-gen">Generated Point</span>
+                    <strong>{gp.clockName}</strong>
+                    {gp.genRule && <span className="fp-cts-rule-tag">{gp.genRule}</span>}
+                  </div>
+                  <div className="fp-cts-lp-tip-grid">
+                    {gp.rootPin && <div><span>생성 핀</span><code>{gp.rootPin}</code></div>}
+                    {gp.parentClockName && <div><span>상위 Clock</span><b>{gp.parentClockName}</b></div>}
+                    <div><span>역할 · Depth</span><b>{gp.roleLabel} · L{gp.depth}</b></div>
+                    {gp.arrivalPs !== null && <div><span>Arrival</span><b>{gp.arrivalPs.toFixed(1)} ps</b></div>}
+                    <div><span>좌표</span><code>({gp.xUm.toFixed(1)}, {gp.yUm.toFixed(1)}) µm</code></div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="fp-cts-lp-tip-head">
+                    <i className="fp-cts-dot" style={{ background: lp.color }} aria-hidden="true" />
+                    <em className={`fp-cts-mg-badge ${lp.isGenerated ? 'is-g' : 'is-m'}`}>{lp.isGenerated ? 'G' : 'M'}</em>
+                    <strong>{lp.clockName}</strong>
+                    {lp.genRule && <span className="fp-cts-rule-tag">{lp.genRule}</span>}
+                  </div>
+                  {lp.ancestorChainNames.length > 1 && (
+                    <div className="fp-cts-lp-tip-chain">{lp.ancestorChainNames.join(' → ')}</div>
+                  )}
+                  <div className="fp-cts-lp-tip-grid">
+                    <div><span>Longest Sink</span><b>{lp.sinkLabel} (L{lp.depth})</b></div>
+                    {lp.arrivalPs !== null && (
+                      <div>
+                        <span>Insertion Delay</span>
+                        <b>{lp.arrivalPs.toFixed(1)} ps{lp.skewPs !== null ? ` (${lp.skewPs >= 0 ? '+' : ''}${lp.skewPs.toFixed(1)}ps)` : ''}</b>
+                      </div>
+                    )}
+                    <div>
+                      <span>Routing 길이</span>
+                      <b>
+                        {lp.totalManhattanUm.toLocaleString()} µm
+                        {lp.actualRouteHopCount > 0 ? ` · 실배선 ${lp.actualRouteHopCount}/${lp.hops.length}` : ' · 직교 배선'}
+                      </b>
+                    </div>
+                    <div>
+                      <span>Generated Point</span>
+                      <b>{lp.generatedPoints.length > 0 ? lp.generatedPoints.map(g => g.clockName).join(', ') : '없음 (Master)'}</b>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )
+        })()}
 
         <CanvasHoverPopover
           popoverRef={popoverRef}

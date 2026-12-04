@@ -353,11 +353,20 @@ export function enrichViewForExport(
       || (cfg.cts.selectedBoundId !== null && cfg.cts.selectedBoundId !== undefined
         ? opts.ctsPackStore?.index.bounds.find(b => b.id === cfg.cts!.selectedBoundId)?.name || null
         : null)
+    const lpIds = Array.isArray(cfg.cts.longestPathClockIds) ? cfg.cts.longestPathClockIds : []
+    const lpNames = cfg.cts.longestPathClockNames?.length
+      ? [...cfg.cts.longestPathClockNames]
+      : lpIds
+        .map(id => opts.ctsPackStore?.clockById.get(id)?.name)
+        .filter((nm): nm is string => Boolean(nm))
     cts = {
       ...DEFAULT_CTS_VIEW_STATE,
       ...cfg.cts,
       clockId: strip ? null : cfg.cts.clockId,
       clockName: strip ? null : clkName,
+      longestPathClockIds: strip ? [] : [...lpIds],
+      longestPathClockNames: strip ? [] : lpNames,
+      showLongestPathGenPoints: cfg.cts.showLongestPathGenPoints !== false,
       selectedBoundId: strip ? null : cfg.cts.selectedBoundId,
       boundName: strip ? null : bndName,
       selectedNodeId: null,
@@ -735,11 +744,29 @@ export function rebindViewConfigForTarget(
         report.ctsBoundsMissed += 1
       }
     }
+    const reboundLongestIds: number[] = []
+    const reboundLongestNames: string[] = []
+    if (ctsPackStore && Array.isArray(src.cts.longestPathClockNames) && src.cts.longestPathClockNames.length > 0) {
+      for (const cname of src.cts.longestPathClockNames) {
+        const hit = ctsPackStore.index.clocks.find(c => c.name === cname)
+          || ctsPackStore.index.clocks.find(c => c.name.toLowerCase() === cname.toLowerCase())
+        if (hit && !reboundLongestIds.includes(hit.id)) {
+          reboundLongestIds.push(hit.id)
+          reboundLongestNames.push(hit.name)
+          report.ctsClocksMatched += 1
+        } else if (!hit) {
+          report.ctsClocksMissed += 1
+        }
+      }
+    }
     nextCts = {
       ...DEFAULT_CTS_VIEW_STATE,
       ...src.cts,
       clockId,
       clockName,
+      longestPathClockIds: reboundLongestIds,
+      longestPathClockNames: reboundLongestNames,
+      showLongestPathGenPoints: src.cts.showLongestPathGenPoints !== false,
       selectedBoundId,
       boundName,
       selectedNodeId: null,
