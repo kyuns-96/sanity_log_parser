@@ -25,11 +25,10 @@ from .net_route_pack import (
     DEFAULT_CDC_AVG_RAW_BYTES,
     DEFAULT_CDC_MAX_RAW_BYTES,
     DEFAULT_CDC_MIN_RAW_BYTES,
-    DefaultViaMapKey,
     NetRouteNdrRule,
     RawNetRoute,
-    _default_via_key_sort_key,
     build_net_route_pack_artifacts,
+    calibrate_default_via_map,
     canonicalize_net_route,
 )
 from .routing_extractor import (
@@ -969,7 +968,7 @@ def extract_def_net_routes_and_routing_pack(
             new_layer_idx_by_num.setdefault(int(mm.group(1)), i)
 
     via_master_names_set: set[str] = set()
-    pair_via_freq: dict[DefaultViaMapKey, Counter[str]] = {}
+    pair_via_freq_names: dict[tuple[int, int], Counter[str]] = {}
     resolved_nets_vias: list[list[tuple[int, int, int, int, str]]] = []
     metal_count = len(sorted_metals)
     canonical_pair_names: dict[tuple[int, int], str] = (
@@ -1081,8 +1080,7 @@ def extract_def_net_routes_and_routing_pack(
                     eff_name = vname
                 via_master_names_set.add(eff_name)
                 if tl == fl + 1:
-                    freq_key: DefaultViaMapKey = ((fl, tl), orient) if orient else (fl, tl)
-                    pair_via_freq.setdefault(freq_key, Counter())[eff_name] += 1
+                    pair_via_freq_names.setdefault((fl, tl), Counter())[eff_name] += 1
                 rv_list.append((fl, tl, vx, vy, eff_name))
         resolved_nets_vias.append(rv_list)
 
@@ -1092,12 +1090,6 @@ def extract_def_net_routes_and_routing_pack(
 
     via_masters = sorted(via_master_names_set)
     via_id_by_name = {nm: i for i, nm in enumerate(via_masters)}
-
-    # Pick deterministic representative via master per adjacent layer pair (or (pair, orientation))
-    default_via_by_layer_pair: dict[DefaultViaMapKey, int] = {}
-    for key, ctr in sorted(pair_via_freq.items(), key=lambda kv: _default_via_key_sort_key(kv[0])):
-        best_name = sorted(ctr.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
-        default_via_by_layer_pair[key] = via_id_by_name[best_name]
 
     # 3. Canonicalize & collinear-merge every net (exact raw DBU integers -> coord_gcd_dbu = 1)
     canonical_nets: list[RawNetRoute] = []
@@ -1118,6 +1110,16 @@ def extract_def_net_routes_and_routing_pack(
         )
     parsed_nets_staging.clear()
     resolved_nets_vias.clear()
+
+    # Calibrate default via map against actual geometric junctions ((fl, tl) and ((fl, tl), geom_orient))
+    fallback_pair_freq: dict[tuple[int, int], Counter[int]] = {
+        pair: Counter({via_id_by_name[nm]: cnt for nm, cnt in ctr.items()})
+        for pair, ctr in pair_via_freq_names.items()
+    }
+    default_via_by_layer_pair = calibrate_default_via_map(
+        canonical_nets,
+        fallback_pair_freq=fallback_pair_freq,
+    )
 
     # 4. Build layer default widths and NDR rule table
     layer_default_widths_um: list[float] = []
