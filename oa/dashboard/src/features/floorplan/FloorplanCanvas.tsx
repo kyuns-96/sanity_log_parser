@@ -2684,7 +2684,7 @@ export function FloorplanCanvas({
 
   // Only request vias from OA server when vias are enabled AND zoomed in enough for WebGL2 to draw them
   const netRouteViewportPxPerUm = stageSize.w / Math.max(1e-4, vbW)
-  const wantViewportVias = netRouteShowVias && netRouteViewportPxPerUm >= 1.5
+  const wantViewportVias = netRouteShowVias && netRouteViewportPxPerUm >= 0.5
 
   // Viewport auto-LOD debounced loader + client LRU viewport cache
   useEffect(() => {
