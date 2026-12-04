@@ -97,6 +97,8 @@ export interface CovBlockMeta {
 
 export interface ChunkBlockMeta {
   key: string
+  /** 0-based positional index into `CellPackIndex.chunks` (aligned 1:1 with `PinPackIndex.chunks`). */
+  chunkIndex: number
   nodeId: number
   cx: number
   cy: number
@@ -117,6 +119,8 @@ export interface DecodedCoverageBlock {
 
 export interface DecodedChunkBlock {
   key: string
+  /** 0-based positional index into `CellPackIndex.chunks` (aligned 1:1 with `PinPackIndex.chunks`). */
+  chunkIndex: number
   nodeId: number
   cx: number
   cy: number
@@ -252,6 +256,10 @@ export type CellPackCellKind = 'std' | 'ff' | 'lat'
 export interface CellPackCellHit {
   /** Stable key identifying this physical cell instance inside the cell pack. */
   key: string
+  /** 0-based positional index into `CellPackIndex.chunks` (aligned 1:1 with `PinPackIndex.chunks`). */
+  chunkIndex: number
+  /** 0-based cell ordinal inside that chunk block. */
+  cellIndex: number
   nodeId: number
   nodePath: string
   nodeName: string
@@ -275,7 +283,9 @@ export class CellPackStore {
   readonly treeByPath: Map<string, CellTreeNode>
   readonly coverageMetaByNode = new Map<number, CovBlockMeta>()
   readonly chunksMetaByNode = new Map<number, ChunkBlockMeta[]>()
+  readonly chunksMetaByIndex: ChunkBlockMeta[] = []
   readonly partArtifactIds = new Map<number, string>()
+  private readonly chunkIndexByKey = new Map<string, number>()
   private readonly chunksByGridKey = new Map<number, ChunkBlockMeta[]>()
   private readonly anchorByPath = new Map<string, PathPlacementAnchor>()
 
@@ -324,10 +334,12 @@ export class CellPackStore {
       this.coverageMetaByNode.set(nodeId, { nodeId, partNo, offset, length, bx, by, bw, bh })
     }
     const [gx] = index.chunk_grid
-    for (const ch of index.chunks) {
+    for (let chunkIndex = 0; chunkIndex < index.chunks.length; chunkIndex++) {
+      const ch = index.chunks[chunkIndex]
       const [nodeId, cx, cy, partNo, offset, length, cellCount] = ch
       const meta: ChunkBlockMeta = {
         key: `${nodeId}:${cx}:${cy}:${offset}`,
+        chunkIndex,
         nodeId,
         cx,
         cy,
@@ -336,6 +348,8 @@ export class CellPackStore {
         length,
         cellCount,
       }
+      this.chunksMetaByIndex.push(meta)
+      this.chunkIndexByKey.set(meta.key, chunkIndex)
       const list = this.chunksMetaByNode.get(nodeId)
       if (list) list.push(meta)
       else this.chunksMetaByNode.set(nodeId, [meta])
@@ -593,6 +607,37 @@ export class CellPackStore {
     return hit
   }
 
+  getChunkIndexByKey(key: string): number {
+    return this.chunkIndexByKey.get(key) ?? -1
+  }
+
+  /** Return all chunk metadata entries overlapping CAD bbox `[vx0..vx1, vy0..vy1]`. */
+  visibleChunksInBbox(vx0: number, vy0: number, vx1: number, vy1: number, allowedNodes?: ReadonlySet<number> | null): ChunkBlockMeta[] {
+    const [dx0, dy0] = this.index.die_bbox_dbu
+    const [spanX, spanY] = this.index.chunk_span_dbu
+    const [gx, gy] = this.index.chunk_grid
+    const dbu = this.index.dbu
+    const cxMin = Math.max(0, Math.floor((vx0 * dbu - dx0) / spanX) - 1)
+    const cxMax = Math.min(gx - 1, Math.floor((vx1 * dbu - dx0) / spanX))
+    const cyMin = Math.max(0, Math.floor((vy0 * dbu - dy0) / spanY) - 1)
+    const cyMax = Math.min(gy - 1, Math.floor((vy1 * dbu - dy0) / spanY))
+    if (cxMin > cxMax || cyMin > cyMax) return []
+    const out: ChunkBlockMeta[] = []
+    for (let cy = cyMin; cy <= cyMax; cy++) {
+      const rowBase = cy * gx
+      for (let cx = cxMin; cx <= cxMax; cx++) {
+        const metas = this.chunksByGridKey.get(rowBase + cx)
+        if (!metas) continue
+        for (let m = 0; m < metas.length; m++) {
+          const meta = metas[m]
+          if (allowedNodes && !allowedNodes.has(meta.nodeId)) continue
+          out.push(meta)
+        }
+      }
+    }
+    return out
+  }
+
   private evictIfNeeded(): void {
     if (this.cachedBytes <= MAX_CACHE_BYTES) return
     for (const [key, ch] of this.chunkCache) {
@@ -789,6 +834,7 @@ export class CellPackStore {
     type CandidateHit = {
       layerIndex: number
       chunkKey: string
+      chunkIndex: number
       cellIndex: number
       nodeId: number
       cx0: number
@@ -840,7 +886,7 @@ export class CellPackStore {
             const d2 = dx * dx + dy * dy
             const area = cw * ch
             if (!exactBest || d2 < exactBest.metric - 1e-9 || (Math.abs(d2 - exactBest.metric) <= 1e-9 && area < exactBest.area)) {
-              exactBest = { layerIndex, chunkKey: dec.key, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: d2, area }
+              exactBest = { layerIndex, chunkKey: dec.key, chunkIndex: dec.chunkIndex, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: d2, area }
             }
           } else if (!exactBest && padUm > 0) {
             const effPad = Math.min(padUm, Math.max(0.05, Math.min(cw, ch) * 0.35))
@@ -851,7 +897,7 @@ export class CellPackStore {
             const ed2 = ex * ex + ey * ey
             const area = cw * ch
             if (!nearBest || ed2 < nearBest.metric - 1e-9 || (Math.abs(ed2 - nearBest.metric) <= 1e-9 && layerIndex < nearBest.layerIndex)) {
-              nearBest = { layerIndex, chunkKey: dec.key, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: ed2, area }
+              nearBest = { layerIndex, chunkKey: dec.key, chunkIndex: dec.chunkIndex, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: ed2, area }
             }
           }
         }
@@ -864,6 +910,8 @@ export class CellPackStore {
           layerIndex: exactBest.layerIndex,
           hit: {
             key: `${exactBest.chunkKey}#${exactBest.cellIndex}`,
+            chunkIndex: exactBest.chunkIndex,
+            cellIndex: exactBest.cellIndex,
             nodeId: exactBest.nodeId,
             nodePath: tree?.node.path ?? '(top)',
             nodeName: tree?.node.name ?? '(top)',
@@ -888,6 +936,8 @@ export class CellPackStore {
       layerIndex: nearBest.layerIndex,
       hit: {
         key: `${nearBest.chunkKey}#${nearBest.cellIndex}`,
+        chunkIndex: nearBest.chunkIndex,
+        cellIndex: nearBest.cellIndex,
         nodeId: nearBest.nodeId,
         nodePath: tree?.node.path ?? '(top)',
         nodeName: tree?.node.name ?? '(top)',
@@ -1006,6 +1056,8 @@ export class CellPackStore {
               const kind: CellPackCellKind = kindCode === 1 ? 'ff' : kindCode === 2 ? 'lat' : 'std'
               hits.push({
                 key: `${dec.key}#${i}`,
+                chunkIndex: dec.chunkIndex,
+                cellIndex: i,
                 nodeId: dec.nodeId,
                 nodePath,
                 nodeName,
@@ -1151,6 +1203,7 @@ export class CellPackStore {
     const seenMissing = new Set<string>()
     let best: {
       chunkKey: string
+      chunkIndex: number
       cellIndex: number
       nodeId: number
       cx0: number
@@ -1210,6 +1263,7 @@ export class CellPackStore {
             if (!best || score > best.score || (score === best.score && d2 < best.d2)) {
               best = {
                 chunkKey: dec.key,
+                chunkIndex: dec.chunkIndex,
                 cellIndex: i,
                 nodeId: dec.nodeId,
                 cx0,
@@ -1232,6 +1286,8 @@ export class CellPackStore {
     return {
       hit: {
         key: `${best.chunkKey}#${best.cellIndex}`,
+        chunkIndex: best.chunkIndex,
+        cellIndex: best.cellIndex,
         nodeId: best.nodeId,
         nodePath: tree?.node.path ?? '(top)',
         nodeName: tree?.node.name ?? '(top)',
@@ -1301,6 +1357,7 @@ export class CellPackStore {
                   }
                   const decoded: DecodedChunkBlock = {
                     key: ch.key,
+                    chunkIndex: ch.chunkIndex,
                     nodeId: ch.nodeId,
                     cx: ch.cx,
                     cy: ch.cy,
@@ -1599,8 +1656,10 @@ export function buildDemoCellPackStore(scene: FloorplanScene): CellPackStore {
       const n = bucket.xs.length
       if (!n) continue
       const key = `${sp.id}:${bucket.cx}:${bucket.cy}:${fakeOff}`
+      const cIdx = chunkIndex.length
       chunkMap.set(key, {
         key,
+        chunkIndex: cIdx,
         nodeId: sp.id,
         cx: bucket.cx,
         cy: bucket.cy,

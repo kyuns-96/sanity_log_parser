@@ -127,6 +127,7 @@ import {
   type CellNamePackStore,
   type ResolvedCellNameEntry,
 } from './cellNamePack'
+import { buildDemoPinPackStore, loadPinPackStore, type PinPackStore } from './pinPack'
 import { buildDemoRoutingPackStore, loadRoutingPackStore, type RoutingPackStore } from './routingPack'
 import {
   DEFAULT_CTS_VIEW_STATE,
@@ -253,6 +254,7 @@ export default function FloorplanReviewPage() {
   const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
   const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
   const [cellNamePackStore, setCellNamePackStore] = useState<CellNamePackStore | null>(null)
+  const [pinPackStore, setPinPackStore] = useState<PinPackStore | null>(null)
   const [cellKindFilter, setCellKindFilter] = useState<CellKindFilter>('all')
   const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
@@ -1220,6 +1222,68 @@ export default function FloorplanReviewPage() {
       activeStore?.dispose()
     }
   }, [atlas.demo, auth.request, detail?.cell_name_pack, detail?.scene, cellPackStore])
+
+  useEffect(() => {
+    const pp = detail?.pin_pack
+    const sc = detail?.scene
+    if (!sc || (!atlas.demo && !pp)) {
+      setPinPackStore(prev => {
+        prev?.dispose()
+        return null
+      })
+      return
+    }
+    if (atlas.demo) {
+      if (!pp) {
+        setPinPackStore(prev => {
+          prev?.dispose()
+          return null
+        })
+        return
+      }
+      const demoPins = buildDemoPinPackStore(sc, cellPackStore)
+      setPinPackStore(prev => {
+        prev?.dispose()
+        return demoPins
+      })
+      return () => demoPins.dispose()
+    }
+    if (!pp) return
+    const ctrl = new AbortController()
+    let activeStore: PinPackStore | null = null
+    setPinPackStore(prev => {
+      prev?.dispose()
+      return null
+    })
+    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+      const blob = await auth.request<Blob>(
+        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+        sig,
+      )
+      return blob.arrayBuffer()
+    }
+    void loadPinPackStore(pp, fetchArtifactBytes, ctrl.signal)
+      .then(store => {
+        if (ctrl.signal.aborted) {
+          store.dispose()
+          return
+        }
+        activeStore = store
+        setPinPackStore(prev => {
+          prev?.dispose()
+          return store
+        })
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setPinPackStore(null)
+      })
+    return () => {
+      ctrl.abort()
+      activeStore?.dispose()
+    }
+  }, [atlas.demo, auth.request, detail?.pin_pack, detail?.scene, cellPackStore])
 
   useEffect(() => {
     if (!compareFpId || compareFpId === selectedFpId) {
@@ -4422,6 +4486,7 @@ export default function FloorplanReviewPage() {
                     metrics={detail.metrics}
                     cellPackStore={cellPackStore}
                     cellNamePackStore={cellNamePackStore}
+                    pinPackStore={pinPackStore}
                     cellKindFilter={cellKindFilter}
                     highlightedCell={highlightedCell}
                     onSelectCell={setHighlightedCell}

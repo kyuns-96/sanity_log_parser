@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardPaste,
+  Cpu,
   Crosshair,
   Download,
   Eye,
@@ -114,6 +115,8 @@ import {
   type NetRouteRenderBuffer,
 } from './netRoutePack'
 import { NetRouteOverlayPanel } from './NetRouteOverlayPanel'
+import { PinOverlayRenderer, type PinColorMode } from './pinGl'
+import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore, ResolvedInstancePins } from './pinPack'
 import {
   ROUTING_DENSITY_GRADIENT_CSS,
   ROUTING_DENSITY_TICKS,
@@ -297,6 +300,7 @@ interface FloorplanCanvasProps {
   metrics?: FloorplanMetricsData | null
   cellPackStore?: CellPackStore | null
   cellNamePackStore?: CellNamePackStore | null
+  pinPackStore?: PinPackStore | null
   cellKindFilter?: CellKindFilter
   highlightedCell?: ResolvedCellNameEntry | null
   onSelectCell?: (cell: ResolvedCellNameEntry | null) => void
@@ -411,6 +415,7 @@ export function FloorplanCanvas({
   metrics = null,
   cellPackStore = null,
   cellNamePackStore = null,
+  pinPackStore = null,
   cellKindFilter = 'all',
   highlightedCell = null,
   onSelectCell,
@@ -518,6 +523,8 @@ export function FloorplanCanvas({
   const detailCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellPaintCanvasRef = useRef<HTMLCanvasElement>(null)
+  const pinGlCanvasRef = useRef<HTMLCanvasElement>(null)
+  const pinRendererRef = useRef<PinOverlayRenderer | null>(null)
   const cellRendererRef = useRef<CellPlacementRenderer | null>(null)
   const ctsGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const ctsRendererRef = useRef<CtsOverlayRenderer | null>(null)
@@ -540,7 +547,23 @@ export function FloorplanCanvas({
   const [netRouteShowDiffContext, setNetRouteShowDiffContext] = useState(true)
   const [netRouteGpuDrawMs, setNetRouteGpuDrawMs] = useState(0)
   const [netRouteDiffTick, setNetRouteDiffTick] = useState(0)
+  const [showPhysicalPins, setShowPhysicalPins] = useState(true)
+  const [pinColorMode, setPinColorMode] = useState<PinColorMode>('layer')
+  const [focusedMatchedPinId, setFocusedMatchedPinId] = useState<string | null>(null)
+  const [pinPackRev, setPinPackRev] = useState(0)
+  const pinPackRevRafRef = useRef<number | null>(null)
   const isOffscreenCapture = Boolean(captureStageSize)
+  const schedulePinPackRev = useCallback(() => {
+    if (isOffscreenCapture || typeof window === 'undefined') {
+      setPinPackRev(v => v + 1)
+      return
+    }
+    if (pinPackRevRafRef.current !== null) return
+    pinPackRevRafRef.current = window.requestAnimationFrame(() => {
+      pinPackRevRafRef.current = null
+      setPinPackRev(v => v + 1)
+    })
+  }, [isOffscreenCapture])
   const [cellPackRev, setCellPackRev] = useState(0)
   const cellPackRevRafRef = useRef<number | null>(null)
   const scheduleCellPackRev = useCallback(() => {
@@ -2504,6 +2527,12 @@ export function FloorplanCanvas({
       netRouteAbortRef.current?.abort()
       netRouteRendererRef.current?.dispose()
       netRouteRendererRef.current = null
+      if (pinPackRevRafRef.current !== null) {
+        window.cancelAnimationFrame(pinPackRevRafRef.current)
+        pinPackRevRafRef.current = null
+      }
+      pinRendererRef.current?.dispose()
+      pinRendererRef.current = null
     }
   }, [])
 
@@ -2543,7 +2572,8 @@ export function FloorplanCanvas({
     setNetRouteError(null)
 
     if (demoMode) {
-      const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'routes', { prefix: q })
+      const anchorPins = pinPackStore?.sampleAnchorPinsInBbox(scene.die_bbox, cellPackStore, sandbox.effectiveMacros, 48)
+      const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'routes', { prefix: q, anchorPins })
       setNetRouteBuffer(demoBuf)
       setNetRouteLoading(false)
       return
@@ -2586,13 +2616,14 @@ export function FloorplanCanvas({
     const cadY1 = -vbY
 
     // Skip server refetch if camera stayed inside the 15% overscanned bbox already in GPU VBO
+    // (when the loaded buffer was not truncated, zooming in deeper already has 100% of routes in GPU).
     const prev = netRouteFetchedBoxRef.current
     if (
       prev
       && netRouteBuffer
       && netRouteBuffer.meta.mode === 'routes'
       && cadX0 >= prev[0] && cadX1 <= prev[2] && cadY0 >= prev[1] && cadY1 <= prev[3]
-      && (prev[2] - prev[0]) <= vbW * 2.1
+      && (!netRouteBuffer.truncated || (prev[2] - prev[0]) <= vbW * 2.1)
     ) {
       return
     }
@@ -2612,7 +2643,8 @@ export function FloorplanCanvas({
       setNetRouteLoading(true)
       setNetRouteError(null)
       if (demoMode) {
-        const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'routes', { bboxUm: reqBox })
+        const anchorPins = pinPackStore?.sampleAnchorPinsInBbox(reqBox, cellPackStore, sandbox.effectiveMacros, 48)
+        const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'routes', { bboxUm: reqBox, anchorPins })
         netRouteFetchedBoxRef.current = reqBox
         setNetRouteBuffer(demoBuf)
         setNetRouteLoading(false)
@@ -2675,7 +2707,8 @@ export function FloorplanCanvas({
     setNetRouteError(null)
 
     if (demoMode) {
-      const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'diff')
+      const anchorPins = pinPackStore?.sampleAnchorPinsInBbox(scene.die_bbox, cellPackStore, sandbox.effectiveMacros, 32)
+      const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'diff', { anchorPins })
       setNetRouteBuffer(demoBuf)
       setNetRouteLoading(false)
       return
@@ -2747,6 +2780,56 @@ export function FloorplanCanvas({
     vbH,
     isDarkTheme,
   ])
+
+  // ── DAFPPIN1 real-time Net↔Pin spatial matching (runs in browser on active DAFPNET1 routes) ──
+  const matchedNetPinsSummary = useMemo<MatchedNetPinsSummary | null>(() => {
+    if (!netRouteEnabled || !netRouteBuffer || !pinPackStore) return null
+    const cadBox: [number, number, number, number] = [vbX, -(vbY + vbH), vbX + vbW, -vbY]
+    const raw = pinPackStore.matchNetRoutesToPins(
+      netRouteBuffer,
+      cellPackStore,
+      sandbox.effectiveMacros,
+      cadBox,
+      { layerMask: netRouteLayerMask },
+    )
+    if (!cellNamePackStore || raw.items.length === 0) return raw
+    const [ndx0, ndy0, ndx1, ndy1] = cellNamePackStore.index.die_bbox_um
+    const matchTol = Math.max(0.35, (Math.hypot(ndx1 - ndx0, ndy1 - ndy0) / 65535) * 4)
+    const enrichedItems = raw.items.map(item => {
+      if (item.kind !== 'cell' || !item.cellHit) return item
+      const cached = cellNamePackStore.findNearestCachedCellAt(item.cellHit.llx, item.cellHit.lly, matchTol, {
+        preferredPrefixes: [item.cellHit.nodePath],
+      })
+      return cached.entry ? { ...item, instLabel: cached.entry.fullPath } : item
+    })
+    return { ...raw, items: enrichedItems }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cellPackRev/pinPackRev refresh matching as chunks decode
+  }, [
+    netRouteEnabled,
+    netRouteBuffer,
+    pinPackStore,
+    cellPackStore,
+    cellNamePackStore,
+    sandbox.effectiveMacros,
+    vbX,
+    vbY,
+    vbW,
+    vbH,
+    netRouteLayerMask,
+    cellPackRev,
+    pinPackRev,
+  ])
+
+  const focusMatchedPin = useCallback((mp: MatchedNetPin) => {
+    setFocusedMatchedPinId(mp.id)
+    const span = Math.max(6, Math.max(mp.bbox[2] - mp.bbox[0], mp.bbox[3] - mp.bbox[1]) * 10)
+    focusNetRouteBbox([mp.cx - span * 0.5, mp.cy - span * 0.5, mp.cx + span * 0.5, mp.cy + span * 0.5])
+  }, [focusNetRouteBbox])
+
+  // Reset focused matched pin when routes close or pack changes
+  useEffect(() => {
+    if (!netRouteEnabled) setFocusedMatchedPinId(null)
+  }, [netRouteEnabled, pinPackStore?.index.pack_id])
 
   const cellKindMask =
     cellKindFilter === 'ff' ? 2
@@ -2889,6 +2972,58 @@ export function FloorplanCanvas({
     activeFocusBist,
     densityMap,
     moduleLayers.length,
+  ])
+
+  // WebGL2 physical pin geometry & Net↔Pin match overlay renderer (`DAFPPIN1` v1)
+  useLayoutEffect(() => {
+    const canvas = pinGlCanvasRef.current
+    if (!canvas) return
+    const activeMatched = netRouteEnabled ? (matchedNetPinsSummary?.items ?? []) : []
+    if (!pinPackStore || (!showPhysicalPins && activeMatched.length === 0)) {
+      pinRendererRef.current?.clear()
+      return
+    }
+    if (!pinRendererRef.current) {
+      pinRendererRef.current = new PinOverlayRenderer(canvas)
+    }
+    pinRendererRef.current.render(pinPackStore, {
+      width: stageSize.w,
+      height: stageSize.h,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+      showPhysicalPins: showPhysicalPins && !ctsActive,
+      colorMode: pinColorMode,
+      kindMask: cellKindMask,
+      cellPackStore,
+      effectiveMacros: sandbox.effectiveMacros,
+      matchedNetPins: activeMatched,
+      focusedMatchedPinId,
+      darkMode: isDarkTheme,
+      onDataReady: schedulePinPackRev,
+    })
+  }, [
+    pinPackStore,
+    pinPackRev,
+    schedulePinPackRev,
+    showPhysicalPins,
+    pinColorMode,
+    ctsActive,
+    cellKindMask,
+    cellPackStore,
+    cellPackRev,
+    sandbox.effectiveMacros,
+    netRouteEnabled,
+    matchedNetPinsSummary,
+    focusedMatchedPinId,
+    stageSize.w,
+    stageSize.h,
+    vbX,
+    vbY,
+    vbW,
+    vbH,
+    isDarkTheme,
   ])
 
   const cellPackResetKey = `${cellPackStore?.index.pack_id ?? ''}|${scene.design_name}|${scene.fp_ver}`
@@ -5261,7 +5396,23 @@ export function FloorplanCanvas({
     return count
   }, [ahbHighlightInsts, sandbox.effectiveMacros])
 
-  const hovered = hoveredName ? sandbox.effectiveMacros.find(m => m.inst_name === hoveredName) : undefined
+  const hoveredIndex = hoveredName ? sandbox.effectiveMacros.findIndex(m => m.inst_name === hoveredName) : -1
+  const hovered = hoveredIndex >= 0 ? sandbox.effectiveMacros[hoveredIndex] : undefined
+  const hoveredMacroPins = useMemo<ResolvedInstancePins | null>(() => {
+    if (!hovered || hoveredIndex < 0 || !pinPackStore) return null
+    return pinPackStore.getMacroPinInfo(hoveredIndex, hovered)
+  }, [hovered, hoveredIndex, pinPackStore])
+  const hoveredCellPins = useMemo<ResolvedInstancePins | null>(() => {
+    if (!hoveredCell || !pinPackStore) return null
+    return pinPackStore.getCellPinInfo(hoveredCell.hit)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- pinPackRev refreshes when hovered cell pin chunk finishes decoding
+  }, [hoveredCell, pinPackStore, pinPackRev])
+  useEffect(() => {
+    if (!hoveredCell || !pinPackStore) return
+    if (hoveredCell.hit.chunkIndex >= 0 && !pinPackStore.getChunk(hoveredCell.hit.chunkIndex)) {
+      pinPackStore.ensureChunks([hoveredCell.hit.chunkIndex], schedulePinPackRev)
+    }
+  }, [hoveredCell, pinPackStore, schedulePinPackRev])
   const hoveredIsAhb = Boolean(
     hovered && ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
     (ahbHighlightInsts.has(hovered.inst_name) || ahbHighlightInsts.has(hovered.inst_name.split('/').pop() || hovered.inst_name)),
@@ -5746,6 +5897,32 @@ export function FloorplanCanvas({
                 : netRoutePackSummary.net_count}
             </span>
           </button>
+        )}
+
+        {pinPackStore && (
+          <div className="fp-pin-tb-group" role="group" aria-label="물리 핀 형상 오버레이 (DAFPPIN1)">
+            <button
+              type="button"
+              className={`fp-menu-trigger fp-cts-tb-btn${showPhysicalPins ? ' is-on' : ''}`}
+              aria-pressed={showPhysicalPins}
+              title={`물리 핀 형상 오버레이 (DAFPPIN1 · ${pinPackStore.index.totals.template_count.toLocaleString()} templates · ${pinPackStore.index.totals.pin_count.toLocaleString()} pins)`}
+              onClick={() => setShowPhysicalPins(v => !v)}
+            >
+              <Cpu size={14} aria-hidden="true" />
+              Pins
+              <span className="fp-menu-count">{pinPackStore.index.totals.template_count}</span>
+            </button>
+            {showPhysicalPins && (
+              <button
+                type="button"
+                className="fp-menu-trigger fp-pin-mode-btn"
+                title={pinColorMode === 'layer' ? '현재: 메탈 레이어 색상 (클릭하여 방향별 색상 전환)' : '현재: 핀 방향 색상 (IN/OUT/CLK · 클릭하여 레이어 색상 전환)'}
+                onClick={() => setPinColorMode(m => (m === 'layer' ? 'direction' : 'layer'))}
+              >
+                {pinColorMode === 'layer' ? 'Layer' : 'Dir'}
+              </button>
+            )}
+          </div>
         )}
 
         {ctsPackStore && ctsView && onCtsViewChange && (
@@ -6622,6 +6799,17 @@ export function FloorplanCanvas({
         <canvas ref={cellPaintCanvasRef} className="fp-detail-canvas fp-cell-paint-canvas" aria-hidden="true" />
 
         <canvas
+          ref={pinGlCanvasRef}
+          className="fp-detail-canvas fp-pin-gl-canvas"
+          style={{
+            display: pinPackStore && (showPhysicalPins || (netRouteEnabled && Boolean(matchedNetPinsSummary?.items.length)))
+              ? 'block'
+              : 'none',
+          }}
+          aria-hidden="true"
+        />
+
+        <canvas
           ref={ctsGlCanvasRef}
           className="fp-detail-canvas fp-cts-gl-canvas"
           style={{ display: ctsPackStore && ctsView?.enabled ? 'block' : 'none' }}
@@ -7114,6 +7302,10 @@ export function FloorplanCanvas({
             onFitBbox={focusNetRouteBbox}
             gpuDrawMs={netRouteGpuDrawMs}
             isWebGl2={netRouteRendererRef.current?.isWebGl2() ?? true}
+            hasPinPack={Boolean(pinPackStore)}
+            matchedPins={matchedNetPinsSummary}
+            focusedMatchedPinId={focusedMatchedPinId}
+            onFocusMatchedPin={focusMatchedPin}
           />
         )}
 
@@ -7248,6 +7440,8 @@ export function FloorplanCanvas({
           hoveredPin={hoveredPin}
           hoveredPtPath={hoveredPtPath}
           hoveredCell={hoveredCell}
+          hoveredCellPins={hoveredCellPins}
+          hoveredMacroPins={hoveredMacroPins}
           highlightedCell={highlightedCell}
           isSelectedCell={Boolean(hoveredCell && selectedCells.has(hoveredCell.hit.key))}
           paintedCellColor={hoveredCell ? (paintedCells.get(hoveredCell.hit.key)?.color ?? null) : null}

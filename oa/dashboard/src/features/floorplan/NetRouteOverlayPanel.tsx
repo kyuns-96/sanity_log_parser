@@ -7,6 +7,7 @@ import type {
   NetRouteOverlayMode,
   NetRouteRenderBuffer,
 } from './netRoutePack'
+import type { MatchedNetPin, MatchedNetPinsSummary } from './pinPack'
 
 export interface NetRouteOverlayPanelProps {
   summary: NetRoutePackSummary
@@ -45,6 +46,11 @@ export interface NetRouteOverlayPanelProps {
   onFitBbox: (bbox: [number, number, number, number]) => void
   gpuDrawMs: number
   isWebGl2: boolean
+  /** DAFPPIN1 real-time net↔pin matching */
+  hasPinPack?: boolean
+  matchedPins?: MatchedNetPinsSummary | null
+  focusedMatchedPinId?: string | null
+  onFocusMatchedPin?: (pin: MatchedNetPin) => void
 }
 
 function fmtCompact(n: number): string {
@@ -86,6 +92,10 @@ export function NetRouteOverlayPanel({
   onFitBbox,
   gpuDrawMs,
   isWebGl2,
+  hasPinPack = false,
+  matchedPins = null,
+  focusedMatchedPinId = null,
+  onFocusMatchedPin,
 }: NetRouteOverlayPanelProps) {
   const [diffFilter, setDiffFilter] = useState('')
   const [diffStatusFilter, setDiffStatusFilter] = useState<'all' | 'added' | 'modified' | 'removed'>('all')
@@ -424,6 +434,55 @@ export function NetRouteOverlayPanel({
           })}
         </div>
       </div>
+
+      {/* DAFPPIN1 Net↔Pin real-time spatial match section */}
+      {hasPinPack && buffer && (
+        <div className="fp-netroute-section fp-netroute-pin-matches" aria-label="연결 핀 매칭 (DAFPPIN1)">
+          <div className="fp-netroute-row-between">
+            <span className="fp-netroute-label">연결 핀 매칭 (DAFPPIN1)</span>
+            <span className="fp-netroute-pill">
+              {matchedPins ? `${matchedPins.totalMatchedPins} pins` : '0 pins'}
+            </span>
+          </div>
+          {matchedPins && matchedPins.totalMatchedPins > 0 ? (
+            <>
+              <div className="fp-netroute-pin-badges">
+                <span className="fp-pin-match-badge is-out">Driver {matchedPins.driverCount}</span>
+                <span className="fp-pin-match-badge is-in">Load {matchedPins.loadCount}</span>
+                {matchedPins.clockCount > 0 && (
+                  <span className="fp-pin-match-badge is-clk">CLK {matchedPins.clockCount}</span>
+                )}
+                {matchedPins.macroPinCount > 0 && (
+                  <span className="fp-pin-match-badge is-macro">Macro {matchedPins.macroPinCount}</span>
+                )}
+              </div>
+              <div className="fp-netroute-pin-list" role="list" aria-label="매칭된 드라이버·로드 핀 목록">
+                {matchedPins.items.slice(0, 48).map(mp => (
+                  <button
+                    key={mp.id}
+                    type="button"
+                    role="listitem"
+                    className={`fp-netroute-pin-row${focusedMatchedPinId === mp.id ? ' is-focused' : ''}`}
+                    title={`${mp.instLabel} / ${mp.pinName} (${mp.direction} · ${mp.layer} · via ${mp.viaCount}) 위치로 이동`}
+                    onClick={() => onFocusMatchedPin?.(mp)}
+                  >
+                    <span className={`fp-pin-dir-pill ${mp.use === 'CLOCK' ? 'is-clk' : mp.direction === 'OUTPUT' ? 'is-out' : mp.direction === 'INPUT' ? 'is-in' : 'is-io'}`}>
+                      {mp.use === 'CLOCK' ? 'CLK' : mp.direction === 'OUTPUT' ? 'OUT' : mp.direction === 'INPUT' ? 'IN' : 'IO'}
+                    </span>
+                    <span className="fp-netroute-pin-inst">{mp.instLabel}</span>
+                    <span className="fp-netroute-pin-name">/{mp.pinName}</span>
+                    <span className="fp-netroute-pin-layer">{mp.layer}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="fp-netroute-hint">
+              줌인 영역의 배선 Via/엔드포인트와 셀·매크로 물리 핀이 자동 매칭됩니다.
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Display options */}
       <div className="fp-netroute-controls-row">

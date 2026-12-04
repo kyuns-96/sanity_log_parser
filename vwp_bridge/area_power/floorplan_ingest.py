@@ -49,6 +49,9 @@ from common.floorplan import (
     NET_ROUTE_ARTIFACT_TYPE_CHUNK,
     NET_ROUTE_ARTIFACT_TYPE_INDEX,
     NET_ROUTE_PACK_FORMAT_VERSION,
+    PIN_ARTIFACT_TYPE_INDEX,
+    PIN_ARTIFACT_TYPE_PART,
+    PIN_PACK_FORMAT_VERSION,
     ROUTING_ARTIFACT_TYPE_INDEX,
     ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
@@ -56,6 +59,7 @@ from common.floorplan import (
     decode_cts_index_artifact,
     decode_index_artifact,
     decode_net_route_index_artifact,
+    decode_pin_index_artifact,
     decode_routing_index_artifact,
     find_existing_cas_chunks,
     prune_unreferenced_cas_chunks,
@@ -67,6 +71,7 @@ from common.floorplan import (
     unpack_cts_frame,
     unpack_frame_ex,
     unpack_net_route_frame,
+    unpack_pin_frame,
     unpack_routing_frame,
 )
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
@@ -77,6 +82,7 @@ from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK
     temp_archive_previous_cell_packs,
     temp_archive_previous_cts_packs,
     temp_archive_previous_net_route_packs,
+    temp_archive_previous_pin_packs,
     temp_archive_previous_routing_packs,
     temp_find_reusable_pack_part,
     temp_get_artifact,
@@ -84,6 +90,7 @@ from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK
     temp_list_cell_name_pack_parts,
     temp_list_cell_pack_parts,
     temp_list_cts_pack_parts,
+    temp_list_pin_pack_parts,
     temp_list_routing_pack_parts,
 )
 from .catalog import register_version, resolve_catalog
@@ -197,6 +204,20 @@ class FloorplanCellNamePackInput(_VersionScopeBase):
 
 def is_cell_name_pack_enabled() -> bool:
     raw = os.environ.get("FLOORPLAN_CELL_NAME_PACK", "1").strip().lower()
+    return raw not in ("0", "false", "off", "no", "disabled")
+
+
+class FloorplanPinPackInput(_VersionScopeBase):
+    pack_id: str = Field(min_length=1, max_length=80)
+    artifact_type: Literal["part", "index"]
+    part_no: int | None = Field(default=None, ge=0, le=65_535)
+    part_count: int = Field(ge=0, le=65_535)
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    format_version: Literal[1] = PIN_PACK_FORMAT_VERSION
+
+
+def is_pin_pack_enabled() -> bool:
+    raw = os.environ.get("FLOORPLAN_PIN_PACK", "1").strip().lower()
     return raw not in ("0", "false", "off", "no", "disabled")
 
 
@@ -681,8 +702,10 @@ def ingest_floorplan(
         existing_fp = existing_dedupe(db, conn, "fp_version", fp_key, lock=True)
         existing_cp = (existing_fp["payload"] or {}).get("cell_pack") if (existing_fp and art["deduplicated"]) else None
         existing_cnp = (existing_fp["payload"] or {}).get("cell_name_pack") if (existing_fp and art["deduplicated"]) else None
+        existing_pp = (existing_fp["payload"] or {}).get("pin_pack") if (existing_fp and art["deduplicated"]) else None
         existing_cts = (existing_fp["payload"] or {}).get("cts_pack") if (existing_fp and art["deduplicated"]) else None
         existing_rtg = (existing_fp["payload"] or {}).get("routing_pack") if (existing_fp and art["deduplicated"]) else None
+        existing_nrp = (existing_fp["payload"] or {}).get("net_route_pack") if (existing_fp and art["deduplicated"]) else None
         step_kpi = compute_scene_step_kpi(scene_payload, cell_pack=existing_cp, cts_pack=existing_cts)
         if isinstance(existing_cnp, dict):
             step_kpi.update(
@@ -690,6 +713,12 @@ def ingest_floorplan(
                 cell_ff_count=int(existing_cnp.get("ff_count") or 0),
                 cell_lat_count=int(existing_cnp.get("lat_count") or 0),
                 cell_name_pack_total_bytes=int(existing_cnp.get("total_bytes") or 0),
+            )
+        if isinstance(existing_pp, dict):
+            step_kpi.update(
+                has_pin_pack=True,
+                pin_pack_template_count=int(existing_pp.get("template_count") or 0),
+                pin_pack_total_bytes=int(existing_pp.get("total_bytes") or 0),
             )
         if isinstance(existing_rtg, dict):
             step_kpi.update(
@@ -731,8 +760,10 @@ def ingest_floorplan(
             "bist_summary": [b.model_dump(mode="python") for b in body.scene.bist_summary],
             "cell_pack": existing_cp,
             "cell_name_pack": existing_cnp,
+            "pin_pack": existing_pp,
             "cts_pack": existing_cts,
             "routing_pack": existing_rtg,
+            "net_route_pack": existing_nrp,
             "step_kpi": step_kpi,
         }
         if existing_fp is not None:
@@ -1021,6 +1052,7 @@ def _resolve_pack_parts_for_index(
     temp_listers = {
         "cell_pack": temp_list_cell_pack_parts,
         "cell_name_pack": temp_list_cell_name_pack_parts,
+        "pin_pack": temp_list_pin_pack_parts,
         "cts_pack": temp_list_cts_pack_parts,
         "routing_pack": temp_list_routing_pack_parts,
     }
@@ -1198,6 +1230,7 @@ def _archive_and_prune_superseded_packs(
     temp_archivers = {
         "cell_pack": temp_archive_previous_cell_packs,
         "cell_name_pack": temp_archive_previous_cell_name_packs,
+        "pin_pack": temp_archive_previous_pin_packs,
         "cts_pack": temp_archive_previous_cts_packs,
         "routing_pack": temp_archive_previous_routing_packs,
         "net_route_pack": temp_archive_previous_net_route_packs,
@@ -1724,6 +1757,238 @@ def ingest_floorplan_cell_name_pack(
             "pruned_count": prune_res["pruned_count"],
             "pruned_bytes": prune_res["pruned_bytes"],
             "cell_name_pack": cell_name_pack_summary,
+        }
+
+
+def ingest_floorplan_pin_pack(
+    db: Any,
+    settings: Any,
+    raw_bytes: bytes,
+    filename: str,
+    body: FloorplanPinPackInput,
+    actor: str,
+) -> dict[str, Any]:
+    """Validate and persist one `DAFPPIN1` v1 part or index artifact, activating atomically on index arrival."""
+    if not is_pin_pack_enabled():
+        raise DomainError("Floorplan pin pack ingestion is disabled.", code="pin_pack_disabled", status_code=503)
+
+    reject_raw_def_or_lef(raw_bytes, filename)
+    _, frame_type, _ = unpack_pin_frame(raw_bytes)
+    expected_frame_type = PIN_ARTIFACT_TYPE_PART if body.artifact_type == "part" else PIN_ARTIFACT_TYPE_INDEX
+    if frame_type != expected_frame_type:
+        raise DomainError("Pin pack binary artifact_type does not match metadata.", code="invalid_pin_pack", status_code=422)
+
+    digest_bytes = sha256(raw_bytes).digest()
+    actual_sha = digest_bytes.hex()
+    if actual_sha != body.sha256:
+        raise DomainError("Pin pack SHA-256 checksum mismatch.", code="sha256_mismatch", status_code=422)
+
+    scope = resolve_floorplan_scope(
+        db,
+        project=body.project,
+        block=body.block,
+        version=body.version,
+        net_ver=body.net_ver,
+        revision=body.revision,
+        layout=body.layout,
+        eco_num=body.eco_num,
+        source_namespace=body.source_namespace,
+    )
+    stage = scope["stage"]
+    stage_db = stage or ""
+    fp_ver_tag = format_catalog_fp_ver(
+        net_ver=scope["net_ver"],
+        revision=scope["revision"],
+        layout=scope["layout"],
+        eco_num=scope["eco_num"],
+    )
+
+    parsed_index = None
+    if body.artifact_type == "part":
+        if body.part_no is None or body.part_no >= body.part_count:
+            raise DomainError("Valid part_no (< part_count) is required for pin pack part uploads.", code="invalid_metadata", status_code=422)
+        view_name = f"pin_pack:{body.pack_id}:part:{body.part_no:04d}"
+    else:
+        parsed_index = decode_pin_index_artifact(raw_bytes)
+        if parsed_index.pack_id != body.pack_id:
+            raise DomainError("Pin pack index pack_id does not match metadata.", code="invalid_pin_pack", status_code=422)
+        if parsed_index.fp_ver != fp_ver_tag:
+            raise DomainError("Pin pack index version label does not match resolved catalog version.", code="invalid_pin_pack", status_code=422)
+        if (parsed_index.design_stage or "") != stage_db:
+            raise DomainError("Pin pack index design_stage does not match resolved eco_num stage.", code="invalid_pin_pack", status_code=422)
+        if len(parsed_index.parts) != body.part_count:
+            raise DomainError("Pin pack index part count does not match metadata.", code="invalid_pin_pack", status_code=422)
+        view_name = f"pin_pack:{body.pack_id}:index"
+
+    fp_key = _version_record_dedupe_key(scope["area_project_id"], scope["area_block_id"], scope["area_version_id"])
+    version_tag = scope["native_version_id"]
+    art_meta = {
+        "fp_ver": fp_ver_tag,
+        "design_stage": stage,
+        "pack_id": body.pack_id,
+        "artifact_type": body.artifact_type,
+        "part_no": body.part_no,
+        "part_count": body.part_count,
+        "format_version": body.format_version,
+        "sha256": actual_sha,
+    }
+
+    with db.connect() as conn:
+        advisory_lock(conn, fp_key)
+        existing_fp = existing_dedupe(db, conn, "fp_version", fp_key, lock=True)
+        if existing_fp is None:
+            raise DomainError(
+                "Master scene for this catalog version must be uploaded before pin pack artifacts.",
+                code="fp_version_not_found",
+                status_code=409,
+            )
+
+        schema = settings.db_schema
+        tbl_exists_row = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
+        table_exists = bool(tbl_exists_row and tbl_exists_row["ok"])
+        use_temp = should_write_temp_fallback(table_exists)  # [TEMP_ARTIFACT_FALLBACK]
+
+        if parsed_index is None:
+            reused = _find_reusable_pack_part(
+                conn,
+                schema,
+                use_temp=use_temp,
+                native_project_id=scope["native_project_id"],
+                native_block_id=scope["native_block_id"],
+                version_tag=version_tag,
+                stage_db=stage_db,
+                artifact_kind="placement",
+                pack_prefix="pin_pack",
+                digest_bytes=digest_bytes,
+                sha256_hex=actual_sha,
+                byte_length=len(raw_bytes),
+                preferred_pack_id=body.pack_id,
+                actor=actor,
+            )
+            art = reused if reused is not None else _insert_pack_artifact_row(
+                conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+                tool_name=body.tool_name, artifact_kind="placement", view_name=view_name,
+                title=f"Pin pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+                filename=filename, raw_bytes=raw_bytes, actor=actor,
+            )
+            return {
+                "artifact_id": art["id"],
+                "pack_id": body.pack_id,
+                "eco_num": scope["eco_num"],
+                "stage": stage,
+                "artifact_type": "part",
+                "part_no": body.part_no,
+                "deduplicated": art["deduplicated"],
+                "byte_length": art["byte_length"],
+            }
+
+        part_by_no = _resolve_pack_parts_for_index(
+            conn,
+            schema,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            pack_prefix="pin_pack",
+            pack_id=body.pack_id,
+            index_parts=parsed_index.parts,
+            incomplete_code="pin_pack_incomplete",
+            label="Pin pack",
+        )
+        reused_idx = _find_or_reactivate_pack_index(
+            conn,
+            schema,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            view_name=view_name,
+            digest_bytes=digest_bytes,
+        )
+        art = reused_idx if reused_idx is not None else _insert_pack_artifact_row(
+            conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+            tool_name=body.tool_name, artifact_kind="placement", view_name=view_name,
+            title=f"Pin pack {body.artifact_type} ({fp_ver_tag})", metadata=art_meta,
+            filename=filename, raw_bytes=raw_bytes, actor=actor,
+        )
+
+        keep_ids = [art["id"], *(part_by_no[pref.part_no]["id"] for pref in parsed_index.parts)]
+        prune_res = _archive_and_prune_superseded_packs(
+            conn,
+            schema,
+            table_exists=table_exists,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="placement",
+            pack_prefix="pin_pack",
+            keep_pack_id=body.pack_id,
+            keep_ids=keep_ids,
+            actor=actor,
+        )
+
+        pin_pack_summary = {
+            "pack_id": body.pack_id,
+            "cell_pack_id": parsed_index.cell_pack_id,
+            "format_version": parsed_index.format_version,
+            "design_stage": stage,
+            "index_artifact_id": str(art["id"]),
+            "parts": [
+                {
+                    "part_no": pref.part_no,
+                    "artifact_id": str(part_by_no[pref.part_no]["id"]),
+                    "byte_length": pref.byte_length,
+                }
+                for pref in parsed_index.parts
+            ],
+            "pin_layers": list(parsed_index.pin_layers),
+            "template_count": parsed_index.totals.template_count,
+            "pin_count": parsed_index.totals.pin_count,
+            "rect_count": parsed_index.totals.rect_count,
+            "poly_count": parsed_index.totals.poly_count,
+            "std_cell_count": parsed_index.totals.std_cell_count,
+            "mapped_cell_count": parsed_index.totals.mapped_cell_count,
+            "macro_count": parsed_index.totals.macro_count,
+            "mapped_macro_count": parsed_index.totals.mapped_macro_count,
+            "total_bytes": len(raw_bytes) + sum(pref.byte_length for pref in parsed_index.parts),
+        }
+        updated_payload = dict(existing_fp["payload"] or {})
+        updated_payload["pin_pack"] = pin_pack_summary
+        prev_kpi = dict(updated_payload.get("step_kpi") or {})
+        prev_kpi.update(
+            has_pin_pack=True,
+            pin_pack_template_count=int(pin_pack_summary["template_count"]),
+            pin_pack_total_bytes=int(pin_pack_summary["total_bytes"]),
+        )
+        updated_payload["step_kpi"] = prev_kpi
+        db.update_record(
+            conn,
+            existing_fp["id"],
+            actor,
+            version_id=existing_fp["version_id"],
+            upload_id=existing_fp["upload_id"],
+            payload=updated_payload,
+        )
+        return {
+            "fp_version_id": existing_fp["id"],
+            "version_id": scope["area_version_id"],
+            "eco_num": scope["eco_num"],
+            "stage": stage,
+            "fp_ver": fp_ver_tag,
+            "artifact_id": art["id"],
+            "pack_id": body.pack_id,
+            "artifact_type": "index",
+            "activated": True,
+            "deduplicated": art["deduplicated"],
+            "pruned_count": prune_res["pruned_count"],
+            "pruned_bytes": prune_res["pruned_bytes"],
+            "pin_pack": pin_pack_summary,
         }
 
 
@@ -2530,7 +2795,7 @@ def _collect_referenced_fp_artifact_ids(conn: Any, schema: str) -> list[UUID]:
         if not isinstance(payload, dict):
             continue
         _add(payload.get("master_artifact_id"))
-        for pack_key in ("cell_pack", "cell_name_pack", "cts_pack", "routing_pack", "net_route_pack"):
+        for pack_key in ("cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack", "net_route_pack"):
             pk = payload.get(pack_key)
             if not isinstance(pk, dict):
                 continue
@@ -2630,6 +2895,7 @@ def prune_archived_floorplan_artifacts(
         cases = [
             f"WHEN {view_expr} LIKE 'cell_pack:%%' OR {view_expr} LIKE '%%:cell_pack:%%' THEN 'cell_pack'",
             f"WHEN {view_expr} LIKE 'cell_name_pack:%%' OR {view_expr} LIKE '%%:cell_name_pack:%%' THEN 'cell_name_pack'",
+            f"WHEN {view_expr} LIKE 'pin_pack:%%' OR {view_expr} LIKE '%%:pin_pack:%%' THEN 'pin_pack'",
             f"WHEN {view_expr} LIKE 'cts_pack:%%' OR {view_expr} LIKE '%%:cts_pack:%%' THEN 'cts_pack'",
             f"WHEN {view_expr} LIKE 'routing_pack:%%' OR {view_expr} LIKE '%%:routing_pack:%%' THEN 'routing_pack'",
             f"WHEN {view_expr} LIKE 'net_route_pack:%%' OR {view_expr} LIKE '%%:net_route_pack:%%' THEN 'net_route_pack'",

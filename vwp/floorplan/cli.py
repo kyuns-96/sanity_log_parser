@@ -60,6 +60,7 @@ from common.floorplan import (
     BuiltCtsPack,
     BuiltNetRouteChunk,
     BuiltNetRoutePack,
+    BuiltPinPack,
     BuiltRoutingPack,
     CELL_NAME_ARTIFACT_TYPE_INDEX,
     CELL_NAME_ARTIFACT_TYPE_PART,
@@ -77,6 +78,9 @@ from common.floorplan import (
     NET_ROUTE_ARTIFACT_TYPE_CHUNK,
     NET_ROUTE_ARTIFACT_TYPE_INDEX,
     NET_ROUTE_PACK_FORMAT_VERSION,
+    PIN_ARTIFACT_TYPE_INDEX,
+    PIN_ARTIFACT_TYPE_PART,
+    PIN_PACK_FORMAT_VERSION,
     ROUTING_ARTIFACT_TYPE_INDEX,
     ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
@@ -85,6 +89,7 @@ from common.floorplan import (
     decode_cts_index_artifact,
     decode_index_artifact,
     decode_net_route_index_artifact,
+    decode_pin_index_artifact,
     decode_routing_index_artifact,
     extract_and_build_cts_pack,
     extract_and_build_routing_pack,
@@ -96,8 +101,9 @@ from common.floorplan import (
     pack_cts_frame,
     pack_frame,
     pack_net_route_frame,
+    pack_pin_frame,
     pack_routing_frame,
-    parse_def_with_packs,
+    parse_def_with_all_packs,
     parse_lef_macros,
     reject_raw_def_or_lef,
     render_scene_svg,
@@ -105,6 +111,7 @@ from common.floorplan import (
     unpack_cts_frame,
     unpack_frame,
     unpack_net_route_frame,
+    unpack_pin_frame,
     unpack_routing_frame,
 )
 from vwp.integration.corporate_floorplan import (
@@ -220,6 +227,24 @@ def _cell_name_pack_summary(pack_dir: Path, pack: BuiltCellNamePack) -> dict[str
         "lat_count": pack.index.totals.lat_count,
         "std_count": pack.index.totals.std_count,
         "uncompressed_bytes": pack.index.totals.uncompressed_bytes,
+    }
+
+
+def _pin_pack_summary(pack_dir: Path, pack: BuiltPinPack) -> dict[str, Any]:
+    total_bytes = pack.total_bytes
+    t = pack.index.totals
+    return {
+        "dir": str(pack_dir),
+        "pack_id": pack.index.pack_id,
+        "cell_pack_id": pack.index.cell_pack_id,
+        "format_version": pack.index.format_version,
+        "design_stage": pack.index.design_stage,
+        "part_count": len(pack.parts),
+        "index_bytes": len(pack.index_bytes),
+        "total_bytes": total_bytes,
+        "pin_layers": pack.index.pin_layers,
+        "coord_gcd_dbu": pack.index.coord_gcd_dbu,
+        "totals": t.model_dump(mode="python"),
     }
 
 
@@ -409,6 +434,47 @@ def _load_cell_name_pack_dir(pack_dir: Path, *, expected_index_sha: str | None =
     return BuiltCellNamePack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
 
 
+def _load_pin_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltPinPack:
+    idx_path = pack_dir / "index.fppin"
+    if not idx_path.is_file():
+        raise ValueError(f"Pin pack index not found: {idx_path}")
+    idx_bytes = idx_path.read_bytes()
+    reject_raw_def_or_lef(idx_bytes, idx_path.name)
+    idx_sha = sha256(idx_bytes).hexdigest()
+    if expected_index_sha and idx_sha != expected_index_sha:
+        raise ValueError(f"Pin pack index SHA-256 mismatch: {idx_path}")
+    index = decode_pin_index_artifact(idx_bytes)
+    parts: list[tuple[int, bytes, str]] = []
+    for pref in index.parts:
+        p_path = pack_dir / f"part_{pref.part_no:04d}.fppin"
+        if not p_path.is_file():
+            raise ValueError(f"Pin pack part {pref.part_no} not found: {p_path}")
+        pbytes = p_path.read_bytes()
+        reject_raw_def_or_lef(pbytes, p_path.name)
+        _, atype, _ = unpack_pin_frame(pbytes)
+        if atype != PIN_ARTIFACT_TYPE_PART:
+            raise ValueError(f"Pin pack part {pref.part_no} has invalid frame type: {p_path}")
+        psha = sha256(pbytes).hexdigest()
+        if len(pbytes) != pref.byte_length or psha != pref.sha256:
+            raise ValueError(f"Pin pack part {pref.part_no} checksum/size mismatch: {p_path}")
+        parts.append((pref.part_no, pbytes, psha))
+    return BuiltPinPack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
+
+
+def _align_pin_pack_identity(pack: BuiltPinPack, *, fp_ver: str, design_stage: str | None) -> BuiltPinPack:
+    if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
+        return pack
+    new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
+    idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    idx_frame = pack_pin_frame(PIN_ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6))
+    return BuiltPinPack(
+        index=new_index,
+        index_bytes=idx_frame,
+        index_sha256=sha256(idx_frame).hexdigest(),
+        parts=pack.parts,
+    )
+
+
 def _load_cts_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCtsPack:
     idx_path = pack_dir / "index.fpcts"
     if not idx_path.is_file():
@@ -524,6 +590,7 @@ def _load_bundle_dir(
     *,
     want_cell_pack: bool,
     want_cell_name_pack: bool,
+    want_pin_pack: bool = True,
     want_cts_pack: bool,
     want_routing_pack: bool,
     want_net_route_pack: bool = True,
@@ -533,6 +600,7 @@ def _load_bundle_dir(
     dict[str, Any] | None,
     BuiltCellPack | None,
     BuiltCellNamePack | None,
+    BuiltPinPack | None,
     BuiltCtsPack | None,
     BuiltRoutingPack | None,
     BuiltNetRoutePack | None,
@@ -547,6 +615,7 @@ def _load_bundle_dir(
     scene_dict: dict[str, Any] | None = None
     cell_pack: BuiltCellPack | None = None
     cell_name_pack: BuiltCellNamePack | None = None
+    pin_pack: BuiltPinPack | None = None
     cts_pack: BuiltCtsPack | None = None
     routing_pack: BuiltRoutingPack | None = None
     net_route_pack: BuiltNetRoutePack | None = None
@@ -596,6 +665,12 @@ def _load_bundle_dir(
                 _safe_bundle_path(bundle_dir, cnp_meta["dir"]),
                 expected_index_sha=cnp_meta.get("index_sha256"),
             )
+        pp_meta = manifest.get("pin_pack")
+        if want_pin_pack and isinstance(pp_meta, dict) and isinstance(pp_meta.get("dir"), str):
+            pin_pack = _load_pin_pack_dir(
+                _safe_bundle_path(bundle_dir, pp_meta["dir"]),
+                expected_index_sha=pp_meta.get("index_sha256"),
+            )
         cts_meta = manifest.get("cts_pack")
         if want_cts_pack and isinstance(cts_meta, dict) and isinstance(cts_meta.get("dir"), str):
             cts_pack = _load_cts_pack_dir(
@@ -633,7 +708,7 @@ def _load_bundle_dir(
                     str(att.get("original_filename") or att_p.name),
                     att_bytes,
                 ))
-        return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, cts_pack, routing_pack, net_route_pack, attachments
+        return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, pin_pack, cts_pack, routing_pack, net_route_pack, attachments
 
     # No manifest.json: auto-detect raw `--dry-run-*` artifacts directly in `bundle_dir` or standard subdirs
     svg_p = bundle_dir / "overview.svg"
@@ -655,6 +730,11 @@ def _load_bundle_dir(
             cell_name_pack = _load_cell_name_pack_dir(bundle_dir)
         elif (bundle_dir / "cell_name_pack" / "index.fpname").is_file():
             cell_name_pack = _load_cell_name_pack_dir(bundle_dir / "cell_name_pack")
+    if want_pin_pack:
+        if (bundle_dir / "index.fppin").is_file():
+            pin_pack = _load_pin_pack_dir(bundle_dir)
+        elif (bundle_dir / "pin_pack" / "index.fppin").is_file():
+            pin_pack = _load_pin_pack_dir(bundle_dir / "pin_pack")
     if want_cts_pack:
         if (bundle_dir / "index.fpcts").is_file():
             cts_pack = _load_cts_pack_dir(bundle_dir)
@@ -671,7 +751,7 @@ def _load_bundle_dir(
         elif (bundle_dir / "net_route_pack" / "index.fpnet").is_file():
             net_route_pack = _load_net_route_pack_dir(bundle_dir / "net_route_pack")
 
-    return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, cts_pack, routing_pack, net_route_pack, attachments
+    return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, pin_pack, cts_pack, routing_pack, net_route_pack, attachments
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -723,6 +803,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Upload pre-built cell pack directory (index.fpcell + part_*.fpcell) without DEF/LEF parsing")
     p.add_argument("--upload-cell-name-pack", dest="upload_cell_name_pack", type=Path,
                    help="Upload pre-built cell name pack directory (index.fpname + part_*.fpname) without DEF/LEF parsing")
+    p.add_argument("--upload-pin-pack", dest="upload_pin_pack", type=Path,
+                   help="Upload pre-built DAFPPIN1 pin pack directory (index.fppin + part_*.fppin) without DEF/LEF parsing")
     p.add_argument("--upload-cts-pack", dest="upload_cts_pack", type=Path,
                    help="Upload pre-built CTS pack directory (index.fpcts + part_*.fpcts) without DEF/LEF parsing")
     p.add_argument("--upload-routing-pack", dest="upload_routing_pack", type=Path,
@@ -734,12 +816,16 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Extract and upload std-cell placement pack (default: enabled)")
     p.add_argument("--cell-name-pack", dest="cell_name_pack", action=argparse.BooleanOptionalAction, default=True,
                    help="Extract and upload std-cell name/coord/FF-LAT-STD lookup pack (default: enabled)")
+    p.add_argument("--pin-pack", dest="pin_pack", action=argparse.BooleanOptionalAction, default=True,
+                   help="Extract and upload anonymized DAFPPIN1 physical pin geometry + orient pack (default: enabled when LEF pins exist)")
     p.add_argument("--cell-hier-depth", dest="cell_hier_depth", type=int, default=2,
                    help=f"Std-cell hierarchy node depth for cell pack (1..{MAX_HIER_DEPTH}, default: 2)")
     p.add_argument("--dry-run-cell-pack", dest="dry_run_cell_pack", type=Path,
                    help="Write extracted cell pack index/parts locally into DIR and exit without HTTP upload")
     p.add_argument("--dry-run-cell-name-pack", dest="dry_run_cell_name_pack", type=Path,
                    help="Write extracted cell name pack index/parts locally into DIR and exit without HTTP upload")
+    p.add_argument("--dry-run-pin-pack", dest="dry_run_pin_pack", type=Path,
+                   help="Write extracted DAFPPIN1 pin pack index/parts locally into DIR and exit without HTTP upload")
     p.add_argument("--cts-pack", dest="cts_pack", action=argparse.BooleanOptionalAction, default=True,
                    help="Extract and upload anonymized CTS clock tree pack (default: enabled when CTS data/USE CLOCK exists)")
     p.add_argument("--cts-dump", dest="cts_dump", type=Path,
@@ -892,6 +978,7 @@ def main(argv: list[str] | None = None) -> int:
         args.upload_dir
         or args.upload_cell_pack
         or args.upload_cell_name_pack
+        or args.upload_pin_pack
         or args.upload_cts_pack
         or args.upload_routing_pack
         or args.upload_net_route_pack
@@ -901,6 +988,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dry_run_svg
         or args.dry_run_cell_pack
         or args.dry_run_cell_name_pack
+        or args.dry_run_pin_pack
         or args.dry_run_cts_pack
         or args.dry_run_routing_pack
         or args.dry_run_net_route_pack
@@ -924,6 +1012,7 @@ def main(argv: list[str] | None = None) -> int:
         args.dry_run_svg
         or args.dry_run_cell_pack
         or args.dry_run_cell_name_pack
+        or args.dry_run_pin_pack
         or args.dry_run_cts_pack
         or args.dry_run_routing_pack
         or args.dry_run_net_route_pack
@@ -938,6 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
     svg_bytes: bytes | None = None
     built_cell_pack: BuiltCellPack | None = None
     built_cell_name_pack: BuiltCellNamePack | None = None
+    built_pin_pack: BuiltPinPack | None = None
     built_cts_pack: BuiltCtsPack | None = None
     built_routing_pack: BuiltRoutingPack | None = None
     built_net_route_pack: BuiltNetRoutePack | None = None
@@ -953,6 +1043,7 @@ def main(argv: list[str] | None = None) -> int:
                     scene_dict,
                     built_cell_pack,
                     built_cell_name_pack,
+                    built_pin_pack,
                     built_cts_pack,
                     built_routing_pack,
                     built_net_route_pack,
@@ -961,6 +1052,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.upload_dir,
                     want_cell_pack=bool(args.cell_pack and not args.upload_cell_pack),
                     want_cell_name_pack=bool(args.cell_name_pack and not args.upload_cell_name_pack),
+                    want_pin_pack=bool(args.pin_pack and not args.upload_pin_pack),
                     want_cts_pack=bool(args.cts_pack and not args.upload_cts_pack),
                     want_routing_pack=bool(args.routing_pack and not args.upload_routing_pack),
                     want_net_route_pack=bool(args.net_route_pack and not args.upload_net_route_pack),
@@ -970,6 +1062,8 @@ def main(argv: list[str] | None = None) -> int:
                 built_cell_pack = _load_cell_pack_dir(args.upload_cell_pack)
             if args.upload_cell_name_pack:
                 built_cell_name_pack = _load_cell_name_pack_dir(args.upload_cell_name_pack)
+            if args.upload_pin_pack:
+                built_pin_pack = _load_pin_pack_dir(args.upload_pin_pack)
             if args.upload_cts_pack:
                 built_cts_pack = _load_cts_pack_dir(args.upload_cts_pack)
             if args.upload_routing_pack:
@@ -986,6 +1080,7 @@ def main(argv: list[str] | None = None) -> int:
             svg_bytes is None
             and built_cell_pack is None
             and built_cell_name_pack is None
+            and built_pin_pack is None
             and built_cts_pack is None
             and built_routing_pack is None
             and built_net_route_pack is None
@@ -1063,6 +1158,8 @@ def main(argv: list[str] | None = None) -> int:
             built_cell_pack = _align_cell_pack_identity(built_cell_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_cell_name_pack is not None:
             built_cell_name_pack = _align_cell_name_pack_identity(built_cell_name_pack, fp_ver=version_label_tag, design_stage=stage_key)
+        if built_pin_pack is not None:
+            built_pin_pack = _align_pin_pack_identity(built_pin_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_cts_pack is not None:
             built_cts_pack = _align_cts_pack_identity(built_cts_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_routing_pack is not None:
@@ -1088,7 +1185,10 @@ def main(argv: list[str] | None = None) -> int:
             if not lp.is_file():
                 print(f"LEF file not found: {lp}", file=sys.stderr)
                 return 2
-        lef_macros = parse_lef_macros(args.lef_paths)
+        lef_macros = parse_lef_macros(
+            args.lef_paths,
+            extract_pin_shapes=bool(args.pin_pack or args.dry_run_pin_pack),
+        )
         classifier = create_macro_classifier()
         if args.use_corporate_classifier and classifier is None:
             raise CorporateClassifierNotConfigured(
@@ -1134,8 +1234,9 @@ def main(argv: list[str] | None = None) -> int:
             bist_map.update(_load_bist_map_file(args.bist_map))
         want_cell_pack = bool(args.cell_pack or args.dry_run_cell_pack)
         want_cell_name_pack = bool(args.cell_name_pack or args.dry_run_cell_name_pack)
+        want_pin_pack = bool((args.pin_pack or args.dry_run_pin_pack) and lef_macros)
         t_parse0 = time.perf_counter()
-        prelim, built_cell_pack, built_cell_name_pack = parse_def_with_packs(
+        prelim, built_cell_pack, built_cell_name_pack, built_pin_pack = parse_def_with_all_packs(
             args.def_path,
             lef_macros,
             fp_ver=version_label_tag,
@@ -1152,6 +1253,7 @@ def main(argv: list[str] | None = None) -> int:
             workers=args.workers,
             include_cell_pack=want_cell_pack,
             include_cell_name_pack=want_cell_name_pack,
+            include_pin_pack=want_pin_pack,
             cell_hier_depth=args.cell_hier_depth,
             auto_detect_bist=args.auto_bist,
         )
@@ -1310,6 +1412,7 @@ def main(argv: list[str] | None = None) -> int:
                 "master": None,
                 "cell_pack": None,
                 "cell_name_pack": None,
+                "pin_pack": None,
                 "cts_pack": None,
                 "routing_pack": None,
                 "net_route_pack": None,
@@ -1353,6 +1456,17 @@ def main(argv: list[str] | None = None) -> int:
                     "index_sha256": built_cell_name_pack.index_sha256,
                 }
                 dry_summary["cell_name_pack"] = _cell_name_pack_summary(cnp_dir, built_cell_name_pack)
+            if built_pin_pack is not None:
+                pp_dir = bundle_dir / "pin_pack"
+                _write_pack_dir(pp_dir, "fppin", built_pin_pack.index_bytes, built_pin_pack.parts)
+                manifest["pin_pack"] = {
+                    "dir": "pin_pack",
+                    "pack_id": built_pin_pack.index.pack_id,
+                    "part_count": len(built_pin_pack.parts),
+                    "index": "index.fppin",
+                    "index_sha256": built_pin_pack.index_sha256,
+                }
+                dry_summary["pin_pack"] = _pin_pack_summary(pp_dir, built_pin_pack)
             if built_cts_pack is not None:
                 cts_dir = bundle_dir / "cts_pack"
                 _write_pack_dir(cts_dir, "fpcts", built_cts_pack.index_bytes, built_cts_pack.parts)
@@ -1425,6 +1539,13 @@ def main(argv: list[str] | None = None) -> int:
                 dry_summary["cell_name_pack"] = _cell_name_pack_summary(args.dry_run_cell_name_pack, built_cell_name_pack)
             else:
                 dry_summary["cell_name_pack"] = None
+        if args.dry_run_pin_pack:
+            args.dry_run_pin_pack.mkdir(parents=True, exist_ok=True)
+            if built_pin_pack is not None:
+                _write_pack_dir(args.dry_run_pin_pack, "fppin", built_pin_pack.index_bytes, built_pin_pack.parts)
+                dry_summary["pin_pack"] = _pin_pack_summary(args.dry_run_pin_pack, built_pin_pack)
+            else:
+                dry_summary["pin_pack"] = None
         if args.dry_run_cts_pack:
             args.dry_run_cts_pack.mkdir(parents=True, exist_ok=True)
             if built_cts_pack is not None:
@@ -1553,6 +1674,46 @@ def main(argv: list[str] | None = None) -> int:
                 f"{base}/api/area-power/floorplans/cell-name-pack",
                 data={"metadata": dumps(idx_meta)},
                 files={"file": (f"{safe_file_stem}_names_index.fpname", built_cell_name_pack.index_bytes, "application/octet-stream")},
+            )
+            if iresp.status_code not in (200, 201):
+                print(iresp.text, file=sys.stderr)
+                return 1
+            print(iresp.text)
+
+        if built_pin_pack is not None:
+            pp_part_count = len(built_pin_pack.parts)
+            pp_pack_id = built_pin_pack.index.pack_id
+            common_pp = {
+                **common_identity,
+                "pack_id": pp_pack_id,
+                "part_count": pp_part_count,
+                "format_version": PIN_PACK_FORMAT_VERSION,
+            }
+            for part_no, part_bytes, part_sha in built_pin_pack.parts:
+                p_meta = {
+                    **common_pp,
+                    "artifact_type": "part",
+                    "part_no": part_no,
+                    "sha256": part_sha,
+                }
+                presp = client.post(
+                    f"{base}/api/area-power/floorplans/pin-pack",
+                    data={"metadata": dumps(p_meta)},
+                    files={"file": (f"{safe_file_stem}_pins_part_{part_no:04d}.fppin", part_bytes, "application/octet-stream")},
+                )
+                if presp.status_code not in (200, 201):
+                    print(presp.text, file=sys.stderr)
+                    return 1
+            idx_meta = {
+                **common_pp,
+                "artifact_type": "index",
+                "part_no": None,
+                "sha256": built_pin_pack.index_sha256,
+            }
+            iresp = client.post(
+                f"{base}/api/area-power/floorplans/pin-pack",
+                data={"metadata": dumps(idx_meta)},
+                files={"file": (f"{safe_file_stem}_pins_index.fppin", built_pin_pack.index_bytes, "application/octet-stream")},
             )
             if iresp.status_code not in (200, 201):
                 print(iresp.text, file=sys.stderr)

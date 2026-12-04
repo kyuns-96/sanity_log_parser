@@ -2126,4 +2126,162 @@ body.fp-tab-dragging * {
   font-weight: 700;
 }
 
+/* ── Physical Pin Geometry Overlay (DAFPPIN1) & Net↔Pin Matching ── */
+.fp-pin-gl-canvas { z-index: 4; pointer-events: none; }
+
+.fp-pin-tb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.fp-pin-mode-btn {
+  padding: 0 7px !important;
+  font-size: 10.5px !important;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+
+.fp-pop-pins {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.fp-pop-pins-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-micro);
+  color: var(--text-secondary);
+}
+.fp-pop-pins-head b { color: var(--ink); font-weight: 600; }
+.fp-pop-pin-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fp-pop-pin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink);
+}
+.fp-pop-pin-chip i {
+  font-style: normal;
+  font-weight: 700;
+  font-size: 9px;
+  padding: 0 3px;
+  border-radius: 3px;
+}
+.fp-pop-pin-chip em {
+  font-style: normal;
+  color: var(--text-muted);
+  font-size: 9.5px;
+}
+.fp-pop-pin-chip.is-in { border-color: rgba(37, 99, 235, 0.35); background: rgba(37, 99, 235, 0.08); }
+.fp-pop-pin-chip.is-in i { background: rgba(37, 99, 235, 0.16); color: #2563eb; }
+.fp-pop-pin-chip.is-out { border-color: rgba(239, 68, 68, 0.38); background: rgba(239, 68, 68, 0.08); }
+.fp-pop-pin-chip.is-out i { background: rgba(239, 68, 68, 0.18); color: #dc2626; }
+.fp-pop-pin-chip.is-clk { border-color: rgba(168, 85, 247, 0.42); background: rgba(168, 85, 247, 0.10); }
+.fp-pop-pin-chip.is-clk i { background: rgba(168, 85, 247, 0.20); color: #9333ea; }
+.fp-pop-pin-chip.is-io { border-color: rgba(245, 158, 11, 0.42); background: rgba(245, 158, 11, 0.10); }
+.fp-pop-pin-chip.is-io i { background: rgba(245, 158, 11, 0.20); color: #d97706; }
+.fp-pop-pin-chip.is-more { border-style: dashed; color: var(--text-muted); background: transparent; }
+
+.fp-netroute-pin-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fp-pin-match-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.fp-pin-match-badge.is-out { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+.fp-pin-match-badge.is-in { background: rgba(37, 99, 235, 0.14); color: #2563eb; }
+.fp-pin-match-badge.is-clk { background: rgba(168, 85, 247, 0.16); color: #9333ea; }
+.fp-pin-match-badge.is-macro { background: var(--surface-subtle); color: var(--text-secondary); border: 1px solid var(--line); }
+
+.fp-netroute-pin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 148px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.fp-netroute-pin-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 10.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.fp-netroute-pin-row:hover { border-color: var(--accent); background: var(--surface); }
+.fp-netroute-pin-row.is-focused { border-color: var(--accent); background: var(--accent-soft); }
+.fp-pin-dir-pill {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.fp-pin-dir-pill.is-out { background: rgba(239, 68, 68, 0.18); color: #dc2626; }
+.fp-pin-dir-pill.is-in { background: rgba(37, 99, 235, 0.16); color: #2563eb; }
+.fp-pin-dir-pill.is-clk { background: rgba(168, 85, 247, 0.20); color: #9333ea; }
+.fp-pin-dir-pill.is-io { background: rgba(245, 158, 11, 0.20); color: #d97706; }
+.fp-netroute-pin-inst {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.fp-netroute-pin-name {
+  flex: none;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--ink);
+}
+.fp-netroute-pin-layer {
+  flex: none;
+  font-size: 9.5px;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root[data-theme='dark'] .fp-pop-pin-chip.is-in i,
+:root[data-theme='dark'] .fp-pin-match-badge.is-in,
+:root[data-theme='dark'] .fp-pin-dir-pill.is-in { color: #60a5fa; }
+:root[data-theme='dark'] .fp-pop-pin-chip.is-out i,
+:root[data-theme='dark'] .fp-pin-match-badge.is-out,
+:root[data-theme='dark'] .fp-pin-dir-pill.is-out { color: #f87171; }
+:root[data-theme='dark'] .fp-pop-pin-chip.is-clk i,
+:root[data-theme='dark'] .fp-pin-match-badge.is-clk,
+:root[data-theme='dark'] .fp-pin-dir-pill.is-clk { color: #c084fc; }
+:root[data-theme='dark'] .fp-pop-pin-chip.is-io i,
+:root[data-theme='dark'] .fp-pin-dir-pill.is-io { color: #fbbf24; }
+
+
 

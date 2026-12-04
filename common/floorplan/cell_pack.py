@@ -303,6 +303,53 @@ def encode_chunk_block(xs: array, ys: array, sids: array, *, compress_level: int
     return zlib.compress(raw, level=compress_level)
 
 
+def encode_chunk_block_with_pins(
+    xs: array,
+    ys: array,
+    sids: array,
+    tids: array,
+    orients: bytearray,
+    *,
+    compress_level: int = 6,
+) -> tuple[bytes, bytes, int]:
+    """Sort cell SoA arrays and companion `(template_id, orient)` arrays with one identical permutation.
+
+    Primary key is `(y_q, x_q, size_idx)` (identical to `encode_chunk_block`), with `(template_id, orient)`
+    as a deterministic tie-breaker so `DAFPCELL` and `DAFPPIN1` chunks stay 100% 1:1 aligned across workers.
+    Returns `(cell_block_bytes, pin_block_bytes, pin_raw_byte_len)`.
+    """
+    from .pin_pack import encode_pin_chunk_block
+
+    n = len(xs)
+    if n == 0:
+        return b"", b"", 0
+    if n > 1:
+        packed = [
+            (y << 51) | (x << 35) | (s << 19) | (t << 3) | (o & 7)
+            for x, y, s, t, o in zip(xs, ys, sids, tids, orients)
+        ]
+        packed.sort()
+        sx = array("H", ((v >> 35) & 0xFFFF for v in packed))
+        sy = array("H", ((v >> 51) & 0xFFFF for v in packed))
+        ss = array("H", ((v >> 19) & 0xFFFF for v in packed))
+        st = array("H", ((v >> 3) & 0xFFFF for v in packed))
+        so = bytearray(v & 7 for v in packed)
+    else:
+        sx = array("H", xs)
+        sy = array("H", ys)
+        ss = array("H", sids)
+        st = array("H", tids)
+        so = bytearray(orients)
+    if sys.byteorder != "little":
+        sx.byteswap()
+        sy.byteswap()
+        ss.byteswap()
+    cell_raw = sx.tobytes() + sy.tobytes() + ss.tobytes()
+    cell_bytes = zlib.compress(cell_raw, level=compress_level)
+    pin_bytes, pin_raw_len = encode_pin_chunk_block(st, so, compress_level=compress_level)
+    return cell_bytes, pin_bytes, pin_raw_len
+
+
 def decode_chunk_block(compressed: bytes, expected_count: int) -> tuple[array, array, array]:
     expected_bytes = expected_count * 6
     raw = _bounded_inflate(compressed, expected_bytes)
@@ -446,6 +493,8 @@ def build_cell_pack_artifacts(
     chunk_grid: tuple[int, int] = (CHUNK_GRID_SIZE, CHUNK_GRID_SIZE),
     compress_level: int = 6,
     has_cell_kinds: bool = False,
+    pin_chunks_by_key: dict[tuple[int, int, int], tuple[array, bytearray]] | None = None,
+    pin_blocks_out: list[tuple[int, int, int, bytes, int, int]] | None = None,
 ) -> BuiltCellPack:
     """Assemble validated `DAFPCELL` v1/v2 index + data part artifacts (each <= 3.5 MiB).
 
@@ -540,14 +589,32 @@ def build_cell_pack_artifacts(
         # 2. Chunk blocks for this node in (cy, cx) order
         for cx, cy, xs, ys, sids in n_chunks:
             n = len(xs)
+            pin_pair = pin_chunks_by_key.get((nd.id, cx, cy)) if (pin_chunks_by_key is not None and pin_blocks_out is not None) else None
             if n <= MAX_CHUNK_CELLS_PER_BLOCK:
-                cbytes = encode_chunk_block(xs, ys, sids, compress_level=compress_level)
+                if pin_pair is not None:
+                    cbytes, pbytes, praw_len = encode_chunk_block_with_pins(
+                        xs, ys, sids, pin_pair[0], pin_pair[1], compress_level=compress_level
+                    )
+                    pin_blocks_out.append((nd.id, cx, cy, pbytes, praw_len, n))  # type: ignore[union-attr]
+                else:
+                    cbytes = encode_chunk_block(xs, ys, sids, compress_level=compress_level)
                 pno, off, blen = _append_block(cbytes)
                 chunk_entries.append((nd.id, cx, cy, pno, off, blen, n))
             else:
                 for start in range(0, n, MAX_CHUNK_CELLS_PER_BLOCK):
                     end = min(n, start + MAX_CHUNK_CELLS_PER_BLOCK)
-                    cbytes = encode_chunk_block(xs[start:end], ys[start:end], sids[start:end], compress_level=compress_level)
+                    if pin_pair is not None:
+                        cbytes, pbytes, praw_len = encode_chunk_block_with_pins(
+                            xs[start:end],
+                            ys[start:end],
+                            sids[start:end],
+                            pin_pair[0][start:end],
+                            pin_pair[1][start:end],
+                            compress_level=compress_level,
+                        )
+                        pin_blocks_out.append((nd.id, cx, cy, pbytes, praw_len, end - start))  # type: ignore[union-attr]
+                    else:
+                        cbytes = encode_chunk_block(xs[start:end], ys[start:end], sids[start:end], compress_level=compress_level)
                     pno, off, blen = _append_block(cbytes)
                     chunk_entries.append((nd.id, cx, cy, pno, off, blen, end - start))
 
