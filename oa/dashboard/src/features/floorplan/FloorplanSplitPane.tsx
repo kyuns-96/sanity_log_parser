@@ -629,6 +629,7 @@ export function SecondarySplitPane({
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
   const [ctsPackLoading, setCtsPackLoading] = useState(false)
   const [routingPackStore, setRoutingPackStore] = useState<RoutingPackStore | null>(null)
+  const [routingPackRequested, setRoutingPackRequested] = useState(false)
   const [error, setError] = useState('')
   const [detailLoadSeq, setDetailLoadSeq] = useState(0)
 
@@ -1113,20 +1114,38 @@ export function SecondarySplitPane({
     return () => ctrl.abort()
   }, [authRequest, demo, detail?.cts_pack, detail?.scene])
 
-  // Load RoutingPackStore
+  useEffect(() => {
+    setRoutingPackRequested(false)
+  }, [detail?.routing_pack?.pack_id])
+
+  const routingPackNeeded = Boolean(
+    detail?.routing_pack && (demo || routingPackRequested || activeDensityMap === 'routing_density'),
+  )
+
+  // Load RoutingPackStore lazily only when Routing Density is actually used
   useEffect(() => {
     const sc = detail?.scene
     const rtgSummary = detail?.routing_pack
-    if (!sc || !rtgSummary) {
-      setRoutingPackStore(null)
+    if (!sc || !rtgSummary || !routingPackNeeded) {
+      setRoutingPackStore(prev => {
+        prev?.dispose()
+        return null
+      })
       return
     }
     if (demo) {
-      setRoutingPackStore(buildDemoRoutingPackStore(sc, rtgSummary.grid_cols || 512))
+      setRoutingPackStore(prev => {
+        prev?.dispose()
+        return buildDemoRoutingPackStore(sc, rtgSummary.grid_cols || 512)
+      })
       return
     }
     const ctrl = new AbortController()
-    setRoutingPackStore(null)
+    let createdStore: RoutingPackStore | null = null
+    setRoutingPackStore(prev => {
+      prev?.dispose()
+      return null
+    })
     const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
       const blob = await authRequest<Blob>(
         `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
@@ -1138,13 +1157,21 @@ export function SecondarySplitPane({
     }
     void loadRoutingPackStore(rtgSummary, fetchArtifactBytes, ctrl.signal)
       .then(store => {
-        if (!ctrl.signal.aborted) setRoutingPackStore(store)
+        if (ctrl.signal.aborted) {
+          store.dispose()
+          return
+        }
+        createdStore = store
+        setRoutingPackStore(store)
       })
       .catch(() => {
         if (!ctrl.signal.aborted) setRoutingPackStore(null)
       })
-    return () => ctrl.abort()
-  }, [authRequest, demo, detail?.routing_pack, detail?.scene])
+    return () => {
+      ctrl.abort()
+      createdStore?.dispose()
+    }
+  }, [authRequest, demo, detail?.routing_pack, detail?.scene, routingPackNeeded])
 
   const activeIsTop = detail ? detail.fp_version.scope_kind === 'top' : isTopBlock
   const blockUploads = useMemo(
@@ -1312,7 +1339,10 @@ export function SecondarySplitPane({
     const pending = pendingViewRef.current
     if (!pending || !detail?.scene || !canvasHandleRef.current) return
     if (pendingFpIdRef.current && detail.fp_version.id !== pendingFpIdRef.current) return
-    if (pending.densityMap === 'routing_density' && detail.routing_pack && !routingPackStore) return
+    if (pending.densityMap === 'routing_density' && detail.routing_pack && !routingPackStore) {
+      setRoutingPackRequested(true)
+      return
+    }
     if (pending.ctsEnabled && detail.cts_pack && !ctsPackStore) return
 
     pendingViewRef.current = null
@@ -1742,6 +1772,8 @@ export function SecondarySplitPane({
           onSelectCell={setHighlightedCell}
           ctsPackStore={ctsPackStore}
           routingPackStore={routingPackStore}
+          routingPackSummary={detail.routing_pack ?? null}
+          onRequestRoutingPack={() => setRoutingPackRequested(true)}
           fpVersionId={detail.fp_version.id}
           netRoutePackSummary={detail.net_route_pack ?? null}
           authRequest={authRequest}

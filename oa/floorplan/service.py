@@ -1160,19 +1160,46 @@ class QueryNetRoutesBinaryInput(BaseModel):
     bbox_um: tuple[float, float, float, float] | None = None
     layers: list[str] | None = Field(default=None, max_length=64)
     include_vias: bool = True
+    include_net_names: bool | None = None
     max_nets: int = Field(default=15_000, ge=1, le=50_000)
     max_segments: int = Field(default=200_000, ge=1, le=500_000)
 
 
-_NET_ROUTE_RAW_CACHE_MAX_ITEMS = 128
-_NET_ROUTE_RAW_CACHE_MAX_BYTES = 48 * 1024 * 1024
-_NET_ROUTE_INDEX_CACHE_MAX_ITEMS = 16
-_NET_ROUTE_QUERY_CHUNK_BATCH = 16
+def _env_mib(name: str, default_mib: int, *, min_mib: int = 16, max_mib: int = 1024) -> int:
+    try:
+        val = int(os.environ.get(name, str(default_mib)).strip())
+    except ValueError:
+        val = default_mib
+    return max(min_mib, min(max_mib, val)) * 1024 * 1024
+
+
+_NET_ROUTE_RAW_CACHE_MAX_ITEMS = 1024
+_NET_ROUTE_RAW_CACHE_MAX_BYTES = _env_mib("NET_ROUTE_RAW_CACHE_MIB", 192)
+_NET_ROUTE_RESP_CACHE_MAX_ITEMS = 48
+_NET_ROUTE_RESP_CACHE_MAX_BYTES = _env_mib("NET_ROUTE_RESP_CACHE_MIB", 32, min_mib=4, max_mib=256)
+_NET_ROUTE_INDEX_CACHE_MAX_ITEMS = 24
+_NET_ROUTE_QUERY_CHUNK_BATCH = 64
 _net_route_raw_cache: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()
 _net_route_raw_cache_bytes = 0
 _net_route_raw_cache_lock = threading.Lock()
+_net_route_resp_cache: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
+_net_route_resp_cache_bytes = 0
+_net_route_resp_cache_lock = threading.Lock()
 _net_route_index_cache: OrderedDict[tuple[str, str], Any] = OrderedDict()
 _net_route_index_cache_lock = threading.Lock()
+_net_route_pool: ThreadPoolExecutor | None = None
+_net_route_pool_lock = threading.Lock()
+
+
+def _get_net_route_pool() -> ThreadPoolExecutor:
+    global _net_route_pool
+    if _net_route_pool is not None:
+        return _net_route_pool
+    with _net_route_pool_lock:
+        if _net_route_pool is None:
+            workers = min(6, max(2, os.cpu_count() or 2))
+            _net_route_pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fp-netroute")
+        return _net_route_pool
 
 
 def _load_raw_net_route_chunks(
@@ -1219,9 +1246,8 @@ def _load_raw_net_route_chunks(
         )
         miss_items = list(framed_map.items())
         if len(miss_items) >= 2:
-            pool_workers = min(4, max(2, os.cpu_count() or 2), len(miss_items))
-            with ThreadPoolExecutor(max_workers=pool_workers) as pool:
-                decompressed = list(pool.map(lambda kv: (kv[0], decompress_net_route_chunk_raw(kv[1])), miss_items))
+            pool = _get_net_route_pool()
+            decompressed = list(pool.map(lambda kv: (kv[0], decompress_net_route_chunk_raw(kv[1])), miss_items))
         else:
             decompressed = [(k, decompress_net_route_chunk_raw(v)) for k, v in miss_items]
 
@@ -1415,7 +1441,8 @@ def query_version_net_routes_binary(
     fp_version_id: UUID,
     body: QueryNetRoutesBinaryInput,
 ) -> bytes:
-    """Zero-copy `DAFPNRB1` binary SoA endpoint for 60fps WebGL2 rendering (uses LRU chunk cache + 8x8 tile pruning)."""
+    """Zero-copy `DAFPNRB1` binary SoA endpoint for 60fps WebGL2 rendering (uses spatial pruning + LRU caches)."""
+    global _net_route_resp_cache_bytes
     schema = service.db.raw.settings.db_schema
     with service.db.connect() as conn:
         fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
@@ -1430,6 +1457,36 @@ def query_version_net_routes_binary(
 
         target_set: set[str] | None = None
         prefix_clean = body.net_prefix.strip() if body.net_prefix else None
+        is_pure_viewport = body.bbox_um is not None and not body.net_names and not prefix_clean
+        # Viewport pan/zoom does not need sample net names; skipping name decoding avoids huge UTF-8 overhead.
+        want_net_names = body.include_net_names if body.include_net_names is not None else (not is_pure_viewport)
+
+        resp_cache_key: tuple[Any, ...] | None = None
+        if is_pure_viewport and body.bbox_um is not None:
+            qbox = (
+                round(body.bbox_um[0], 1),
+                round(body.bbox_um[1], 1),
+                round(body.bbox_um[2], 1),
+                round(body.bbox_um[3], 1),
+            )
+            lkey = tuple(sorted(layer_idx_filter)) if layer_idx_filter is not None else None
+            resp_cache_key = (
+                schema,
+                str(fp_version_id),
+                index.pack_id,
+                qbox,
+                lkey,
+                bool(body.include_vias),
+                bool(want_net_names),
+                body.max_nets,
+                body.max_segments,
+            )
+            with _net_route_resp_cache_lock:
+                cached_resp = _net_route_resp_cache.get(resp_cache_key)
+                if cached_resp is not None:
+                    _net_route_resp_cache.move_to_end(resp_cache_key)
+                    return cached_resp
+
         if body.net_names:
             target_set = {n.strip() for n in body.net_names if n and n.strip()}
             cand_chunks = select_chunks_for_nets(index, target_set)
@@ -1455,8 +1512,9 @@ def query_version_net_routes_binary(
         chunks_read = 0
         cache_hits = 0
         truncated = False
+        max_sample_names = 400 if want_net_names else 0
 
-        # Batch DB/LZMA reads in small chunks so low-spec OA servers stop immediately once max_segments/max_nets is hit.
+        # Batch DB/decompression reads so OA servers minimize SQL round-trips while stopping early on cap.
         for b_start in range(0, len(cand_chunks), _NET_ROUTE_QUERY_CHUNK_BATCH):
             batch = cand_chunks[b_start : b_start + _NET_ROUTE_QUERY_CHUNK_BATCH]
             raw_chunks_map, batch_hits = _load_raw_net_route_chunks(
@@ -1489,11 +1547,12 @@ def query_version_net_routes_binary(
                     include_vias=body.include_vias,
                     max_nets=rem_nets,
                     max_segments=rem_segs,
-                    max_net_names=max(0, 400 - len(sample_names)),
+                    max_net_names=max(0, max_sample_names - len(sample_names)),
                 )
                 net_total += n_cnt
                 seg_total += s_cnt
-                sample_names.extend(names_c)
+                if names_c:
+                    sample_names.extend(names_c)
                 if c_trunc:
                     truncated = True
                     break
@@ -1525,7 +1584,7 @@ def query_version_net_routes_binary(
                 max_y = y1
         data_bbox = [round(min_x, 3), round(min_y, 3), round(max_x, 3), round(max_y, 3)]
 
-    return pack_net_route_render_binary(
+    payload = pack_net_route_render_binary(
         seg_f32=seg_f32,
         via_f32=via_f32,
         net_count=net_total,
@@ -1537,12 +1596,27 @@ def query_version_net_routes_binary(
             "fp_version_id": str(fp_version_id),
             "fp_ver": index.fp_ver,
             "pack_id": index.pack_id,
+            "chunk_order": index.chunk_order,
             "metal_layers": index.metal_layers,
             "cache_hits": cache_hits,
             "data_bbox_um": data_bbox,
             "sample_nets": sample_names,
         },
     )
+    if resp_cache_key is not None and len(payload) <= _NET_ROUTE_RESP_CACHE_MAX_BYTES // 3:
+        with _net_route_resp_cache_lock:
+            prev = _net_route_resp_cache.pop(resp_cache_key, None)
+            if prev is not None:
+                _net_route_resp_cache_bytes -= len(prev)
+            _net_route_resp_cache[resp_cache_key] = payload
+            _net_route_resp_cache_bytes += len(payload)
+            while (
+                len(_net_route_resp_cache) > _NET_ROUTE_RESP_CACHE_MAX_ITEMS
+                or _net_route_resp_cache_bytes > _NET_ROUTE_RESP_CACHE_MAX_BYTES
+            ):
+                _, evicted = _net_route_resp_cache.popitem(last=False)
+                _net_route_resp_cache_bytes -= len(evicted)
+    return payload
 
 
 def diff_version_net_routes(
