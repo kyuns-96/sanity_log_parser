@@ -167,11 +167,15 @@ class CtsClockSet(BaseModel):
     Nodes, sinks, routes, and macro_sinks whose `clock_id` equals `CtsClockSet.id`
     belong simultaneously to every real clock listed in `clock_ids` without duplicating
     SoA rows. `id` is allocated strictly disjoint from `CtsClockSummary.id`.
+    Optional `depth_offsets` (1-to-1 with `clock_ids`) records each member clock's exact
+    constant depth offset relative to `primary_clock_id` (`depth(v, c) = base_depth(v) + offset`),
+    preserving exact per-clock depth with 0 extra bytes in the binary SoA.
     """
     model_config = ConfigDict(extra="forbid")
     id: int = Field(ge=0, le=65_534)
     clock_ids: list[int] = Field(min_length=2, max_length=256)
     primary_clock_id: int = Field(ge=0, le=65_534)
+    depth_offsets: list[int] = Field(default_factory=list, max_length=256)
 
 
 class CtsBoundSummary(BaseModel):
@@ -297,6 +301,12 @@ class CtsPackIndex(BaseModel):
                     raise ValueError(f"clock_set {cs.id} references unknown clock_id {mid}.")
             if cs.primary_clock_id not in cs.clock_ids:
                 raise ValueError(f"clock_set {cs.id} primary_clock_id {cs.primary_clock_id} must be in clock_ids.")
+            if cs.depth_offsets:
+                if len(cs.depth_offsets) != len(cs.clock_ids):
+                    raise ValueError(f"clock_set {cs.id} depth_offsets length must match clock_ids.")
+                for off in cs.depth_offsets:
+                    if off < -255 or off > 255:
+                        raise ValueError(f"clock_set {cs.id} depth_offset {off} out of range [-255, 255].")
         part_limits: dict[int, int] = {}
         for idx, pref in enumerate(self.parts):
             if pref.part_no != idx:

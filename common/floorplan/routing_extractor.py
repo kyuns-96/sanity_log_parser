@@ -742,6 +742,41 @@ def extract_routing_density_from_def(
                 if not in_nets:
                     break
 
+    return _finalize_routing_pack_from_grids(
+        layer_grids=layer_grids,
+        layer_stats=layer_stats,
+        tracks_h=tracks_h,
+        tracks_v=tracks_v,
+        dbu=dbu,
+        scene=scene,
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        cols=cols,
+        rows=rows,
+    )
+
+
+def _finalize_routing_pack_from_grids(
+    *,
+    layer_grids: dict[str, array],
+    layer_stats: dict[str, list[int]],
+    tracks_h: dict[str, float],
+    tracks_v: dict[str, float],
+    dbu: float,
+    scene: FloorplanScene,
+    fp_ver: str,
+    design_stage: str | None,
+    cols: int,
+    rows: int,
+) -> BuiltRoutingPack | None:
+    """Normalize accumulated DBU length grids into a `DAFPRTG1` v1 pack (shared by single-pass dual extractor)."""
+    n_bins = cols * rows
+    die_x0, die_y0, die_x1, die_y1 = scene.die_bbox
+    dw_um = max(1e-6, die_x1 - die_x0)
+    dh_um = max(1e-6, die_y1 - die_y0)
+    bin_um_w = dw_um / cols
+    bin_um_h = dh_um / rows
+
     # Filter out layers with zero wire segments
     active_layers = [
         lname for lname in layer_grids

@@ -58,6 +58,8 @@ from common.floorplan import (
     BuiltCellNamePack,
     BuiltCellPack,
     BuiltCtsPack,
+    BuiltNetRouteChunk,
+    BuiltNetRoutePack,
     BuiltRoutingPack,
     CELL_NAME_ARTIFACT_TYPE_INDEX,
     CELL_NAME_ARTIFACT_TYPE_PART,
@@ -69,8 +71,12 @@ from common.floorplan import (
     DEFAULT_ROUTING_GRID_SIZE,
     FloorplanScene,
     MAX_HIER_DEPTH,
+    MAX_NET_ROUTE_BATCH_BYTES,
     MAX_ROUTING_GRID_SIZE,
     MIN_ROUTING_GRID_SIZE,
+    NET_ROUTE_ARTIFACT_TYPE_CHUNK,
+    NET_ROUTE_ARTIFACT_TYPE_INDEX,
+    NET_ROUTE_PACK_FORMAT_VERSION,
     ROUTING_ARTIFACT_TYPE_INDEX,
     ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
@@ -78,12 +84,16 @@ from common.floorplan import (
     decode_cell_name_index_artifact,
     decode_cts_index_artifact,
     decode_index_artifact,
+    decode_net_route_index_artifact,
     decode_routing_index_artifact,
     extract_and_build_cts_pack,
     extract_and_build_routing_pack,
+    extract_def_net_routes_and_routing_pack,
+    pack_cas_chunk_batch,
     pack_cell_name_frame,
     pack_cts_frame,
     pack_frame,
+    pack_net_route_frame,
     pack_routing_frame,
     parse_def_with_packs,
     parse_lef_macros,
@@ -92,6 +102,7 @@ from common.floorplan import (
     unpack_cell_name_frame,
     unpack_cts_frame,
     unpack_frame,
+    unpack_net_route_frame,
     unpack_routing_frame,
 )
 from vwp.integration.corporate_floorplan import (
@@ -246,6 +257,91 @@ def _routing_pack_summary(pack_dir: Path, pack: BuiltRoutingPack) -> dict[str, A
         ],
         "totals": pack.index.totals.model_dump(mode="python"),
     }
+
+
+def _write_net_route_pack_dir(target_dir: Path, pack: BuiltNetRoutePack) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    chunks_dir = target_dir / "chunks"
+    chunks_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / "index.fpnet").write_bytes(pack.index_bytes)
+    for ck in pack.chunks:
+        cpath = chunks_dir / f"{ck.sha256}.fpnet"
+        if not cpath.is_file():
+            cpath.write_bytes(ck.framed_bytes)
+
+
+def _net_route_pack_summary(pack_dir: Path, pack: BuiltNetRoutePack) -> dict[str, Any]:
+    return {
+        "dir": str(pack_dir),
+        "pack_id": pack.index.pack_id,
+        "design_stage": pack.index.design_stage,
+        "includes_clock_nets": pack.index.includes_clock_nets,
+        "chunk_count": len(pack.chunks),
+        "index_bytes": len(pack.index_bytes),
+        "total_bytes": pack.total_bytes,
+        "metal_layers": pack.index.metal_layers,
+        "ndr_rule_count": len(pack.index.ndr_rules),
+        "totals": pack.index.totals.model_dump(mode="python"),
+    }
+
+
+def _load_net_route_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltNetRoutePack:
+    idx_path = pack_dir / "index.fpnet"
+    if not idx_path.is_file():
+        raise ValueError(f"Net-route pack index not found: {idx_path}")
+    idx_bytes = idx_path.read_bytes()
+    reject_raw_def_or_lef(idx_bytes, idx_path.name)
+    idx_sha = sha256(idx_bytes).hexdigest()
+    if expected_index_sha and idx_sha != expected_index_sha:
+        raise ValueError(f"Net-route pack index SHA-256 mismatch: {idx_path}")
+    index = decode_net_route_index_artifact(idx_bytes)
+    chunks_dir = pack_dir / "chunks"
+    chunks: list[BuiltNetRouteChunk] = []
+    for cref in index.chunks:
+        cpath = chunks_dir / f"{cref.sha256}.fpnet"
+        if not cpath.is_file():
+            cpath = pack_dir / f"{cref.sha256}.fpnet"
+        if not cpath.is_file():
+            raise ValueError(f"Net-route pack chunk {cref.chunk_no} ({cref.sha256[:12]}) not found in {pack_dir}")
+        cbytes = cpath.read_bytes()
+        reject_raw_def_or_lef(cbytes, cpath.name)
+        _, atype, _, _ = unpack_net_route_frame(cbytes)
+        if atype != NET_ROUTE_ARTIFACT_TYPE_CHUNK:
+            raise ValueError(f"Net-route pack chunk {cref.chunk_no} has invalid frame type: {cpath}")
+        csha = sha256(cbytes).hexdigest()
+        if len(cbytes) != cref.byte_length or csha != cref.sha256:
+            raise ValueError(f"Net-route pack chunk {cref.chunk_no} checksum/size mismatch: {cpath}")
+        chunks.append(
+            BuiltNetRouteChunk(
+                chunk_no=cref.chunk_no,
+                sha256=csha,
+                framed_bytes=cbytes,
+                raw_byte_length=cref.raw_byte_length,
+                codec=cref.codec,
+                net_count=cref.net_count,
+                seg_count=cref.seg_count,
+                via_exception_count=cref.via_exception_count,
+                first_net=cref.first_net,
+                last_net=cref.last_net,
+                bbox_um=cref.bbox_um,
+                layer_mask=cref.layer_mask,
+            )
+        )
+    return BuiltNetRoutePack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, chunks=chunks)
+
+
+def _align_net_route_pack_identity(pack: BuiltNetRoutePack, *, fp_ver: str, design_stage: str | None) -> BuiltNetRoutePack:
+    if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
+        return pack
+    new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
+    idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    idx_frame = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6), codec="zlib")
+    return BuiltNetRoutePack(
+        index=new_index,
+        index_bytes=idx_frame,
+        index_sha256=sha256(idx_frame).hexdigest(),
+        chunks=pack.chunks,
+    )
 
 
 def _load_cell_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCellPack:
@@ -419,6 +515,7 @@ def _load_bundle_dir(
     want_cell_name_pack: bool,
     want_cts_pack: bool,
     want_routing_pack: bool,
+    want_net_route_pack: bool = True,
 ) -> tuple[
     dict[str, Any],
     bytes | None,
@@ -427,6 +524,7 @@ def _load_bundle_dir(
     BuiltCellNamePack | None,
     BuiltCtsPack | None,
     BuiltRoutingPack | None,
+    BuiltNetRoutePack | None,
     list[tuple[str, str, str, str, bytes]],
 ]:
     """Load either a `--dry-run-dir` bundle (`manifest.json`) or raw `--dry-run-*` pack/SVG artifacts from `bundle_dir`."""
@@ -440,6 +538,7 @@ def _load_bundle_dir(
     cell_name_pack: BuiltCellNamePack | None = None
     cts_pack: BuiltCtsPack | None = None
     routing_pack: BuiltRoutingPack | None = None
+    net_route_pack: BuiltNetRoutePack | None = None
     attachments: list[tuple[str, str, str, str, bytes]] = []
 
     manifest_path = bundle_dir / BUNDLE_MANIFEST_FILENAME
@@ -498,6 +597,12 @@ def _load_bundle_dir(
                 _safe_bundle_path(bundle_dir, rtg_meta["dir"]),
                 expected_index_sha=rtg_meta.get("index_sha256"),
             )
+        nr_meta = manifest.get("net_route_pack")
+        if want_net_route_pack and isinstance(nr_meta, dict) and isinstance(nr_meta.get("dir"), str):
+            net_route_pack = _load_net_route_pack_dir(
+                _safe_bundle_path(bundle_dir, nr_meta["dir"]),
+                expected_index_sha=nr_meta.get("index_sha256"),
+            )
         raw_atts = manifest.get("attachments")
         if isinstance(raw_atts, list):
             for att in raw_atts:
@@ -517,7 +622,7 @@ def _load_bundle_dir(
                     str(att.get("original_filename") or att_p.name),
                     att_bytes,
                 ))
-        return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, cts_pack, routing_pack, attachments
+        return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, cts_pack, routing_pack, net_route_pack, attachments
 
     # No manifest.json: auto-detect raw `--dry-run-*` artifacts directly in `bundle_dir` or standard subdirs
     svg_p = bundle_dir / "overview.svg"
@@ -549,8 +654,13 @@ def _load_bundle_dir(
             routing_pack = _load_routing_pack_dir(bundle_dir)
         elif (bundle_dir / "routing_pack" / "index.fprtg").is_file():
             routing_pack = _load_routing_pack_dir(bundle_dir / "routing_pack")
+    if want_net_route_pack:
+        if (bundle_dir / "index.fpnet").is_file():
+            net_route_pack = _load_net_route_pack_dir(bundle_dir)
+        elif (bundle_dir / "net_route_pack" / "index.fpnet").is_file():
+            net_route_pack = _load_net_route_pack_dir(bundle_dir / "net_route_pack")
 
-    return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, cts_pack, routing_pack, attachments
+    return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, cts_pack, routing_pack, net_route_pack, attachments
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -606,6 +716,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Upload pre-built CTS pack directory (index.fpcts + part_*.fpcts) without DEF/LEF parsing")
     p.add_argument("--upload-routing-pack", dest="upload_routing_pack", type=Path,
                    help="Upload pre-built routing pack directory (index.fprtg + part_*.fprtg) without DEF/LEF parsing")
+    p.add_argument("--upload-net-route-pack", dest="upload_net_route_pack", type=Path,
+                   help="Upload pre-built DAFPNET1 net-route pack directory (index.fpnet + chunks/*.fpnet) via CAS chunk dedup")
     p.add_argument("--dry-run-svg", dest="dry_run_svg", type=Path, help="Write extracted SVG locally and exit without HTTP upload")
     p.add_argument("--cell-pack", dest="cell_pack", action=argparse.BooleanOptionalAction, default=True,
                    help="Extract and upload std-cell placement pack (default: enabled)")
@@ -637,6 +749,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Optional local EDA congestion dump (JSON/TSV/.gz from ICC2/FC or Innovus)")
     p.add_argument("--dry-run-routing-pack", dest="dry_run_routing_pack", type=Path,
                    help="Write extracted routing density pack index/parts locally into DIR and exit without HTTP upload")
+    p.add_argument("--net-route-pack", dest="net_route_pack", action=argparse.BooleanOptionalAction, default=True,
+                   help="Extract and upload CDC-chunked DAFPNET1 data-route pack with cross-version CAS dedup (default: enabled)")
+    p.add_argument("--net-route-include-clock", dest="net_route_include_clock", action="store_true", default=False,
+                   help="Include USE CLOCK nets in DAFPNET1 (default: excluded since DAFPCTS1 stores clock routes)")
+    p.add_argument("--dry-run-net-route-pack", dest="dry_run_net_route_pack", type=Path,
+                   help="Write extracted DAFPNET1 net-route pack index/chunks locally into DIR and exit without HTTP upload")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker processes for large uncompressed DEF parsing (default: auto)")
     p.add_argument("--url", default=os.environ.get("AREA_POWER_SERVER_URL"), help="VWP-bridge base URL (or AREA_POWER_SERVER_URL)")
     p.add_argument("--timeout", type=float, default=180.0, help="HTTP timeout seconds")
@@ -763,6 +881,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.upload_cell_name_pack
         or args.upload_cts_pack
         or args.upload_routing_pack
+        or args.upload_net_route_pack
     )
     is_dry_run = bool(
         args.dry_run_dir
@@ -771,6 +890,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dry_run_cell_name_pack
         or args.dry_run_cts_pack
         or args.dry_run_routing_pack
+        or args.dry_run_net_route_pack
     )
 
     if is_upload_mode and (args.def_path or is_dry_run):
@@ -793,6 +913,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dry_run_cell_name_pack
         or args.dry_run_cts_pack
         or args.dry_run_routing_pack
+        or args.dry_run_net_route_pack
     ) and not args.def_path:
         print("--dry-run-svg / --dry-run-*-pack options require --def.", file=sys.stderr)
         return 2
@@ -806,6 +927,7 @@ def main(argv: list[str] | None = None) -> int:
     built_cell_name_pack: BuiltCellNamePack | None = None
     built_cts_pack: BuiltCtsPack | None = None
     built_routing_pack: BuiltRoutingPack | None = None
+    built_net_route_pack: BuiltNetRoutePack | None = None
     attachments_to_upload: list[tuple[str, str, str, str, bytes]] = []
 
     if is_upload_mode:
@@ -820,6 +942,7 @@ def main(argv: list[str] | None = None) -> int:
                     built_cell_name_pack,
                     built_cts_pack,
                     built_routing_pack,
+                    built_net_route_pack,
                     bundle_atts,
                 ) = _load_bundle_dir(
                     args.upload_dir,
@@ -827,6 +950,7 @@ def main(argv: list[str] | None = None) -> int:
                     want_cell_name_pack=bool(args.cell_name_pack and not args.upload_cell_name_pack),
                     want_cts_pack=bool(args.cts_pack and not args.upload_cts_pack),
                     want_routing_pack=bool(args.routing_pack and not args.upload_routing_pack),
+                    want_net_route_pack=bool(args.net_route_pack and not args.upload_net_route_pack),
                 )
                 attachments_to_upload.extend(bundle_atts)
             if args.upload_cell_pack:
@@ -837,6 +961,8 @@ def main(argv: list[str] | None = None) -> int:
                 built_cts_pack = _load_cts_pack_dir(args.upload_cts_pack)
             if args.upload_routing_pack:
                 built_routing_pack = _load_routing_pack_dir(args.upload_routing_pack)
+            if args.upload_net_route_pack:
+                built_net_route_pack = _load_net_route_pack_dir(args.upload_net_route_pack)
             for spec in args.extra_images:
                 attachments_to_upload.append(_parse_extra_image_spec(spec))
         except Exception as exc:
@@ -849,6 +975,7 @@ def main(argv: list[str] | None = None) -> int:
             and built_cell_name_pack is None
             and built_cts_pack is None
             and built_routing_pack is None
+            and built_net_route_pack is None
             and not attachments_to_upload
         ):
             print("No uploadable floorplan artifacts found in the specified --upload-* path(s).", file=sys.stderr)
@@ -927,6 +1054,8 @@ def main(argv: list[str] | None = None) -> int:
             built_cts_pack = _align_cts_pack_identity(built_cts_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_routing_pack is not None:
             built_routing_pack = _align_routing_pack_identity(built_routing_pack, fp_ver=version_label_tag, design_stage=stage_key)
+        if built_net_route_pack is not None:
+            built_net_route_pack = _align_net_route_pack_identity(built_net_route_pack, fp_ver=version_label_tag, design_stage=stage_key)
 
     prelim_stats: dict[str, Any] = {}
     bench_metrics: dict[str, Any] = {}
@@ -1076,7 +1205,20 @@ def main(argv: list[str] | None = None) -> int:
             )
 
         want_routing_pack = bool(args.routing_pack or args.dry_run_routing_pack or args.routing_dump)
-        if want_routing_pack:
+        want_net_route_pack = bool(args.net_route_pack or args.dry_run_net_route_pack)
+        if want_net_route_pack and args.def_path is not None:
+            built_net_route_pack, dual_routing_pack = extract_def_net_routes_and_routing_pack(
+                args.def_path,
+                prelim,
+                fp_ver=version_label_tag,
+                design_stage=stage_key,
+                include_clock_nets=bool(args.net_route_include_clock),
+                build_routing_pack=bool(want_routing_pack and not args.routing_dump),
+                grid_size=args.routing_grid,
+            )
+            if dual_routing_pack is not None:
+                built_routing_pack = dual_routing_pack
+        if want_routing_pack and built_routing_pack is None:
             built_routing_pack = extract_and_build_routing_pack(
                 def_path=args.def_path,
                 scene=prelim,
@@ -1130,6 +1272,7 @@ def main(argv: list[str] | None = None) -> int:
                 "cell_name_pack": None,
                 "cts_pack": None,
                 "routing_pack": None,
+                "net_route_pack": None,
                 "attachments": [],
             }
             if svg_bytes is not None and scene_dict is not None:
@@ -1192,6 +1335,17 @@ def main(argv: list[str] | None = None) -> int:
                     "index_sha256": built_routing_pack.index_sha256,
                 }
                 dry_summary["routing_pack"] = _routing_pack_summary(rtg_dir, built_routing_pack)
+            if built_net_route_pack is not None:
+                nr_dir = bundle_dir / "net_route_pack"
+                _write_net_route_pack_dir(nr_dir, built_net_route_pack)
+                manifest["net_route_pack"] = {
+                    "dir": "net_route_pack",
+                    "pack_id": built_net_route_pack.index.pack_id,
+                    "chunk_count": len(built_net_route_pack.chunks),
+                    "index": "index.fpnet",
+                    "index_sha256": built_net_route_pack.index_sha256,
+                }
+                dry_summary["net_route_pack"] = _net_route_pack_summary(nr_dir, built_net_route_pack)
             if attachments_to_upload:
                 att_dir = bundle_dir / "attachments"
                 att_dir.mkdir(parents=True, exist_ok=True)
@@ -1245,6 +1399,13 @@ def main(argv: list[str] | None = None) -> int:
                 dry_summary["routing_pack"] = _routing_pack_summary(args.dry_run_routing_pack, built_routing_pack)
             else:
                 dry_summary["routing_pack"] = None
+        if args.dry_run_net_route_pack:
+            args.dry_run_net_route_pack.mkdir(parents=True, exist_ok=True)
+            if built_net_route_pack is not None:
+                _write_net_route_pack_dir(args.dry_run_net_route_pack, built_net_route_pack)
+                dry_summary["net_route_pack"] = _net_route_pack_summary(args.dry_run_net_route_pack, built_net_route_pack)
+            else:
+                dry_summary["net_route_pack"] = None
         print(dumps(dry_summary))
         return 0
 
@@ -1437,6 +1598,103 @@ def main(argv: list[str] | None = None) -> int:
                 print(iresp.text, file=sys.stderr)
                 return 1
             print(iresp.text)
+
+        if built_net_route_pack is not None:
+            nr_chunks = built_net_route_pack.chunks
+            chunk_by_sha = {c.sha256: c for c in nr_chunks}
+            all_shas = [c.sha256 for c in nr_chunks]
+            # Step 1: Check which CAS chunks already exist on server (skips unchanged chunks over network!)
+            missing_shas = all_shas
+            if all_shas:
+                mresp = client.post(
+                    f"{base}/api/area-power/floorplans/chunks/missing",
+                    json={
+                        **common_identity,
+                        "pack_family": "net_route",
+                        "sha256s": all_shas,
+                    },
+                )
+                if mresp.status_code not in (200, 201):
+                    print(mresp.text, file=sys.stderr)
+                    return 1
+                mdata = mresp.json()
+                missing_shas = list(mdata.get("missing_sha256s") or [])
+
+            # Step 2: Upload ONLY missing chunks in <= 10 MiB DAFPBAT1 batches
+            batch_limit = min(10 * 1024 * 1024, MAX_NET_ROUTE_BATCH_BYTES)
+            cur_batch: list[tuple[str, bytes]] = []
+            cur_batch_bytes = 16
+            uploaded_chunk_cnt = 0
+            uploaded_chunk_bytes = 0
+
+            def _flush_cas_batch() -> int:
+                nonlocal cur_batch, cur_batch_bytes, uploaded_chunk_cnt, uploaded_chunk_bytes
+                if not cur_batch:
+                    return 0
+                bpayload = pack_cas_chunk_batch(cur_batch)
+                bmeta = {**common_identity, "pack_family": "net_route"}
+                bresp = client.post(
+                    f"{base}/api/area-power/floorplans/chunks/batch",
+                    data={"metadata": dumps(bmeta)},
+                    files={"file": (f"{safe_file_stem}_net_chunks.fpbat", bpayload, "application/octet-stream")},
+                )
+                if bresp.status_code not in (200, 201):
+                    print(bresp.text, file=sys.stderr)
+                    return 1
+                uploaded_chunk_cnt += len(cur_batch)
+                uploaded_chunk_bytes += sum(len(b) for _, b in cur_batch)
+                cur_batch = []
+                cur_batch_bytes = 16
+                return 0
+
+            for sh in missing_shas:
+                ck = chunk_by_sha.get(sh)
+                if ck is None:
+                    continue
+                entry_len = 36 + len(ck.framed_bytes)
+                if cur_batch and cur_batch_bytes + entry_len > batch_limit:
+                    rc = _flush_cas_batch()
+                    if rc != 0:
+                        return rc
+                cur_batch.append((ck.sha256, ck.framed_bytes))
+                cur_batch_bytes += entry_len
+            rc = _flush_cas_batch()
+            if rc != 0:
+                return rc
+
+            # Step 3: Commit DAFPNET1 index manifest atomically
+            nr_idx_meta = {
+                **common_identity,
+                "pack_id": built_net_route_pack.index.pack_id,
+                "chunk_count": len(nr_chunks),
+                "sha256": built_net_route_pack.index_sha256,
+                "format_version": NET_ROUTE_PACK_FORMAT_VERSION,
+            }
+            nresp = client.post(
+                f"{base}/api/area-power/floorplans/net-route-pack",
+                data={"metadata": dumps(nr_idx_meta)},
+                files={"file": (f"{safe_file_stem}_net_index.fpnet", built_net_route_pack.index_bytes, "application/octet-stream")},
+            )
+            if nresp.status_code not in (200, 201):
+                print(nresp.text, file=sys.stderr)
+                return 1
+            try:
+                ndata = nresp.json()
+                if isinstance(ndata, dict):
+                    reused_cnt = max(0, len(nr_chunks) - uploaded_chunk_cnt)
+                    total_chunk_bytes = sum(len(c.framed_bytes) for c in nr_chunks)
+                    ndata["upload_dedup"] = {
+                        "total_chunks": len(nr_chunks),
+                        "uploaded_chunks": uploaded_chunk_cnt,
+                        "reused_chunks": reused_cnt,
+                        "uploaded_bytes": uploaded_chunk_bytes,
+                        "saved_bytes": max(0, total_chunk_bytes - uploaded_chunk_bytes),
+                    }
+                    print(dumps(ndata))
+                else:
+                    print(nresp.text)
+            except Exception:
+                print(nresp.text)
 
         for kind, view_name, mime, orig_name, img_bytes in attachments_to_upload:
             att_meta = {

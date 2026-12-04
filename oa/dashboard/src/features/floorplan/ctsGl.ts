@@ -128,7 +128,7 @@ export function resolveCtsSinkColorHex(
     if (opts.boundId === CTS_NO_BOUND) return '#94a3b8'
     return clockColorHex(opts.boundId, darkMode)
   }
-  return depthColorHex(opts.depth, darkMode)
+  return depthColorHex(store.getEffectiveDepth(opts.clockId, opts.depth, view.clockId), darkMode)
 }
 
 // ── WebGL2 Shaders ───────────────────────────────────────────────────────────
@@ -439,7 +439,7 @@ export class CtsOverlayRenderer {
           continue
         }
 
-        const dep = r.depth[i]
+        const dep = store.getEffectiveDepth(cid, r.depth[i], view.clockId)
         const depthMatch = view.selectedDepth === null || dep === view.selectedDepth || dep === view.selectedDepth - 1
         const isNdr = (flg & (CTS_ROUTE_FLAG_NDR | CTS_ROUTE_FLAG_SHIELD)) !== 0
 
@@ -536,7 +536,7 @@ export class CtsOverlayRenderer {
         const isMacroSink = (flg & CTS_SINK_FLAG_MACRO_CLK) !== 0
         if (isMacroSink && !view.showMacroSinks) continue
 
-        const dep = s.depth[i]
+        const dep = store.getEffectiveDepth(cid, s.depth[i], view.clockId)
         const arr = s.arrivalPs[i]
         const skw = s.skewPs[i]
         const slw = s.slewPs[i]
@@ -609,7 +609,7 @@ export class CtsOverlayRenderer {
         if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
 
         const nid = nd.nodeId[i]
-        const dep = nd.depth[i]
+        const dep = store.getEffectiveDepth(cid, nd.depth[i], view.clockId)
         const role = nd.role[i]
         const arr = nd.arrivalPs[i]
         const active =

@@ -385,6 +385,10 @@ export interface StepKpiSummary {
   has_cell_name_pack?: boolean
   has_cts_pack?: boolean
   has_routing_pack?: boolean
+  has_net_route_pack?: boolean
+  net_route_net_count?: number
+  net_route_segment_count?: number
+  net_route_chunk_count?: number
   cell_pack_cell_count?: number
   cell_pack_total_bytes?: number
   cts_clock_count?: number
@@ -410,6 +414,7 @@ export interface SiblingStepSummary {
   has_cell_name_pack?: boolean
   has_cts_pack: boolean
   has_routing_pack?: boolean
+  has_net_route_pack?: boolean
   linked_area_upload_id?: string | null
   step_kpi?: StepKpiSummary | null
   updated_at?: string | null
@@ -445,6 +450,10 @@ export interface FloorplanVersionSummary {
   has_cell_name_pack?: boolean
   has_cts_pack?: boolean
   has_routing_pack?: boolean
+  has_net_route_pack?: boolean
+  net_route_net_count?: number
+  net_route_segment_count?: number
+  net_route_chunk_count?: number
   overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
   open_action_pins: number
   created_at?: string
@@ -507,17 +516,42 @@ export interface CellPackSummary {
   hier_depth: number
 }
 
+export interface NetRoutePackSummary {
+  pack_id: string
+  format_version: number
+  design_stage?: string | null
+  index_artifact_id: string
+  cas_backend?: 'cas_table' | 'design_artifact' | 'temp_fallback'
+  source_tool?: string
+  includes_clock_nets?: boolean
+  metal_layers?: string[]
+  ndr_rule_count?: number
+  chunk_count: number
+  net_count: number
+  segment_count: number
+  via_total_count?: number
+  via_exception_count?: number
+  ndr_net_count?: number
+  taper_exception_count?: number
+  compressed_chunk_bytes: number
+  uncompressed_chunk_bytes: number
+  index_bytes?: number
+  total_bytes: number
+  total_wirelength_um?: number
+}
+
 export type { CellNamePackSummary }
 
 export interface FloorplanVersionDetail {
   fp_version: FloorplanVersionSummary
   scene: FloorplanScene | null
   compare_scene: FloorplanScene | null
-  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cell_name_pack?: CellNamePackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null }) | null
+  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cell_name_pack?: CellNamePackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null; net_route_pack?: NetRoutePackSummary | null }) | null
   cell_pack?: CellPackSummary | null
   cell_name_pack?: CellNamePackSummary | null
   cts_pack?: CtsPackSummary | null
   routing_pack?: RoutingPackSummary | null
+  net_route_pack?: NetRoutePackSummary | null
   sibling_steps?: SiblingStepSummary[]
   attachments: { id: string; artifact_kind: string; view_name: string; title: string; caption: string; mime_type: string; byte_length: number; created_at?: string }[]
   review: {

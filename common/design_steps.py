@@ -336,12 +336,13 @@ def strip_step_view_prefix(step: str | None, view_name: str) -> str:
 
 
 def is_internal_pack_view_name(view_name: str) -> bool:
-    """Return True if `view_name` belongs to an internal cell_pack, cell_name_pack, cts_pack, or routing_pack artifact."""
+    """Return True if `view_name` belongs to an internal floorplan pack or CAS chunk artifact."""
     raw = (view_name or "").strip()
-    if raw.startswith(("cell_pack:", "cell_name_pack:", "cts_pack:", "routing_pack:")):
+    prefixes = ("cell_pack:", "cell_name_pack:", "cts_pack:", "routing_pack:", "net_route_pack:", "cas_chunk:")
+    if raw.startswith(prefixes):
         return True
     head, sep, rest = raw.partition(":")
-    if sep and head and rest.startswith(("cell_pack:", "cell_name_pack:", "cts_pack:", "routing_pack:")):
+    if sep and head and rest.startswith(prefixes):
         return True
     return False
 

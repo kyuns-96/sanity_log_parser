@@ -35,6 +35,7 @@ from .ai_planner import (
 from .preset_store import ChecklistPresetStore, ViewerPresetStore
 from .service import (
     ConfluencePublishOptionsInput,
+    QueryNetRoutesInput,
     SaveBlockSettingsInput,
     SaveChecklistTemplateInput,
     SaveConfluenceConfigInput,
@@ -43,6 +44,7 @@ from .service import (
     SaveTopFloorplanPlanInput,
     UploadWebAttachmentInput,
     delete_top_plan,
+    diff_version_net_routes,
     execute_confluence_publish,
     export_proposal_script,
     get_reusable_review_settings,
@@ -52,6 +54,7 @@ from .service import (
     get_workspace_overview,
     list_reusable_checklist_sources,
     preview_confluence_publish,
+    query_version_net_routes,
     read_artifact_binary,
     save_block_settings,
     save_checklist_template,
@@ -268,6 +271,34 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
                 compare_fp_version_id=compare_fp_version_id,
                 area_upload_id=area_upload_id,
                 unit_area=u_area,
+            )
+        )
+
+    @router.post("/versions/{fp_version_id}/nets/routes")
+    def query_net_routes_route(
+        fp_version_id: UUID,
+        body: QueryNetRoutesInput,
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(query_version_net_routes(svc, fp_version_id, body))
+
+    @router.get("/versions/{fp_version_id}/nets/diff")
+    def diff_net_routes_route(
+        fp_version_id: UUID,
+        compare_fp_version_id: UUID = Query(...),
+        max_changed_nets: int = Query(default=500, ge=1, le=5000),
+        include_geometry: bool = Query(default=False),
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(
+            diff_version_net_routes(
+                svc,
+                fp_version_id,
+                compare_fp_version_id,
+                max_changed_nets=max_changed_nets,
+                include_geometry=include_geometry,
             )
         )
 
