@@ -2987,6 +2987,40 @@ export function FloorplanCanvas({
     return highlightedCellResolution?.item ?? highlightedEntryToFallbackCell(highlightedCell, cellPackStore?.avgCellHeightUm ?? 1.8)
   }, [highlightedCell, selectedCells.size, highlightedCellResolution, cellPackStore])
 
+  const previewPaintColorRef = useRef<string | null>(null)
+  const paintPreviewRafRef = useRef<number | null>(null)
+  const cellPaintDrawArgsRef = useRef({
+    width: stageSize.w,
+    height: stageSize.h,
+    vbX,
+    vbY,
+    k,
+    isDarkTheme,
+    paintedCells,
+    selectedCells,
+    extraSelectedCell,
+  })
+  cellPaintDrawArgsRef.current = {
+    width: stageSize.w,
+    height: stageSize.h,
+    vbX,
+    vbY,
+    k,
+    isDarkTheme,
+    paintedCells,
+    selectedCells,
+    extraSelectedCell,
+  }
+
+  useEffect(() => {
+    return () => {
+      if (paintPreviewRafRef.current !== null) {
+        cancelAnimationFrame(paintPreviewRafRef.current)
+        paintPreviewRafRef.current = null
+      }
+    }
+  }, [])
+
   // Dedicated 2D canvas layer for custom painted cells & clean solid-filled selected cells (no origin dot/crosshair)
   useLayoutEffect(() => {
     const canvas = cellPaintCanvasRef.current
@@ -3001,6 +3035,7 @@ export function FloorplanCanvas({
       paintedCells,
       selectedCells,
       extraSelectedCell,
+      previewPaintColor: previewPaintColorRef.current,
     })
   }, [
     stageSize.w,
@@ -3350,10 +3385,38 @@ export function FloorplanCanvas({
     }
   }
 
+  function previewPaintSelectedCells(color: string | null) {
+    if (previewPaintColorRef.current === color) return
+    previewPaintColorRef.current = color
+    if (paintPreviewRafRef.current !== null) return
+    paintPreviewRafRef.current = requestAnimationFrame(() => {
+      paintPreviewRafRef.current = null
+      const canvas = cellPaintCanvasRef.current
+      if (!canvas) return
+      drawCellSelectionAndPaintCanvas(canvas, {
+        ...cellPaintDrawArgsRef.current,
+        previewPaintColor: previewPaintColorRef.current,
+      })
+    })
+  }
+
   function paintSelectedCells(color: string) {
+    if (paintPreviewRafRef.current !== null) {
+      cancelAnimationFrame(paintPreviewRafRef.current)
+      paintPreviewRafRef.current = null
+    }
+    previewPaintColorRef.current = null
     const cur = selectedCellsRef.current
     if (cur.size === 0) return
     setPaintedCells(prev => {
+      let changed = false
+      for (const key of cur.keys()) {
+        if (prev.get(key)?.color !== color) {
+          changed = true
+          break
+        }
+      }
+      if (!changed) return prev
       const next = new Map(prev)
       for (const [key, item] of cur) {
         next.set(key, { ...item, color })
@@ -3363,6 +3426,11 @@ export function FloorplanCanvas({
   }
 
   function unpaintSelectedCells() {
+    if (paintPreviewRafRef.current !== null) {
+      cancelAnimationFrame(paintPreviewRafRef.current)
+      paintPreviewRafRef.current = null
+    }
+    previewPaintColorRef.current = null
     const cur = selectedCellsRef.current
     if (cur.size === 0) return
     setPaintedCells(prev => {
@@ -6847,6 +6915,7 @@ export function FloorplanCanvas({
             selectionTruncated={selectionTruncated}
             paintedCells={paintedCells}
             onPaintSelected={paintSelectedCells}
+            onPreviewPaintSelected={previewPaintSelectedCells}
             onUnpaintSelected={unpaintSelectedCells}
             onFocusSelected={focusSelectedCells}
             onClearSelection={() => clearCellSelection(true)}
