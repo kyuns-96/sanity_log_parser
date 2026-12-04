@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import io
 from math import isfinite
+import os
 import re
 import threading
 from typing import Any, Literal
@@ -1160,9 +1161,13 @@ class QueryNetRoutesBinaryInput(BaseModel):
 
 _NET_ROUTE_RAW_CACHE_MAX_ITEMS = 128
 _NET_ROUTE_RAW_CACHE_MAX_BYTES = 48 * 1024 * 1024
+_NET_ROUTE_INDEX_CACHE_MAX_ITEMS = 16
+_NET_ROUTE_QUERY_CHUNK_BATCH = 16
 _net_route_raw_cache: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()
 _net_route_raw_cache_bytes = 0
 _net_route_raw_cache_lock = threading.Lock()
+_net_route_index_cache: OrderedDict[tuple[str, str], Any] = OrderedDict()
+_net_route_index_cache_lock = threading.Lock()
 
 
 def _load_raw_net_route_chunks(
@@ -1209,7 +1214,8 @@ def _load_raw_net_route_chunks(
         )
         miss_items = list(framed_map.items())
         if len(miss_items) >= 2:
-            with ThreadPoolExecutor(max_workers=min(8, len(miss_items))) as pool:
+            pool_workers = min(4, max(2, os.cpu_count() or 2), len(miss_items))
+            with ThreadPoolExecutor(max_workers=pool_workers) as pool:
                 decompressed = list(pool.map(lambda kv: (kv[0], decompress_net_route_chunk_raw(kv[1])), miss_items))
         else:
             decompressed = [(k, decompress_net_route_chunk_raw(v)) for k, v in miss_items]
@@ -1240,6 +1246,15 @@ def _load_net_route_index_for_fp(conn: Any, schema: str, fp_row: dict[str, Any])
     if not isinstance(nrp, dict) or not nrp.get("index_artifact_id"):
         raise DomainError("No DAFPNET1 net-route pack is attached to this floorplan version.", code="net_route_pack_not_found", status_code=404)
     idx_uid = UUID(str(nrp["index_artifact_id"]))
+    native_pid = str(p.get("native_project_id") or fp_row["project_id"])
+    native_bid = str(p.get("native_block_id") or fp_row["block_id"])
+    cache_key = (schema, str(idx_uid))
+    with _net_route_index_cache_lock:
+        cached_idx = _net_route_index_cache.get(cache_key)
+        if cached_idx is not None:
+            _net_route_index_cache.move_to_end(cache_key)
+            return cached_idx, native_pid, native_bid
+
     idx_bytes: bytes | None = None
     if _artifact_table_exists(conn, schema):
         tbl = sql.Identifier(schema, "di_design_artifact")
@@ -1255,11 +1270,13 @@ def _load_net_route_index_for_fp(conn: Any, schema: str, fp_row: dict[str, Any])
             idx_bytes = bytes(trow["artifact_bytes"])
     if idx_bytes is None:
         raise DomainError("Net-route pack index artifact not found.", code="net_route_pack_not_found", status_code=404)
-    return (
-        decode_net_route_index_artifact(idx_bytes),
-        str(p.get("native_project_id") or fp_row["project_id"]),
-        str(p.get("native_block_id") or fp_row["block_id"]),
-    )
+    decoded_idx = decode_net_route_index_artifact(idx_bytes)
+    with _net_route_index_cache_lock:
+        _net_route_index_cache[cache_key] = decoded_idx
+        _net_route_index_cache.move_to_end(cache_key)
+        while len(_net_route_index_cache) > _NET_ROUTE_INDEX_CACHE_MAX_ITEMS:
+            _net_route_index_cache.popitem(last=False)
+    return decoded_idx, native_pid, native_bid
 
 
 def query_version_net_routes(
@@ -1298,74 +1315,80 @@ def query_version_net_routes(
                 if not (c.bbox_um[2] < bx0 or c.bbox_um[0] > bx1 or c.bbox_um[3] < by0 or c.bbox_um[1] > by1)
             ]
 
-        want_shas = [c.sha256 for c in cand_chunks]
-        raw_chunks_map, _ = _load_raw_net_route_chunks(
-            conn,
-            schema,
-            project_id=native_pid,
-            block_id=native_bid,
-            sha256_hexes=want_shas,
-        )
+        nets_out: list[dict[str, Any]] = []
+        seg_total = 0
+        via_total = 0
+        chunks_read = 0
+        truncated = False
+        prefix_clean = body.net_prefix.strip() if (body.net_prefix and target_set is None) else None
 
-    nets_out: list[dict[str, Any]] = []
-    seg_total = 0
-    via_total = 0
-    truncated = False
-    for cref in cand_chunks:
-        raw_body = raw_chunks_map.get(cref.sha256)
-        if raw_body is None:
-            continue
-        rem_nets = body.max_nets - len(nets_out)
-        if rem_nets <= 0:
-            truncated = True
-            break
-        decoded = decode_net_route_chunk(
-            b"",
-            index,
-            raw_body=raw_body,
-            target_nets=target_set,
-            net_prefix=body.net_prefix.strip() if (body.net_prefix and target_set is None) else None,
-            bbox_um=body.bbox_um,
-            layer_indices=layer_idx_filter,
-            include_vias=body.include_vias,
-            max_nets=rem_nets,
-        )
-        for nr in decoded:
-            if seg_total + len(nr.segments) > body.max_segments and nets_out:
-                truncated = True
+        for b_start in range(0, len(cand_chunks), _NET_ROUTE_QUERY_CHUNK_BATCH):
+            batch = cand_chunks[b_start : b_start + _NET_ROUTE_QUERY_CHUNK_BATCH]
+            raw_chunks_map, _ = _load_raw_net_route_chunks(
+                conn,
+                schema,
+                project_id=native_pid,
+                block_id=native_bid,
+                sha256_hexes=[c.sha256 for c in batch],
+            )
+            chunks_read += len(raw_chunks_map)
+            for cref in batch:
+                raw_body = raw_chunks_map.get(cref.sha256)
+                if raw_body is None:
+                    continue
+                rem_nets = body.max_nets - len(nets_out)
+                if rem_nets <= 0:
+                    truncated = True
+                    break
+                decoded = decode_net_route_chunk(
+                    b"",
+                    index,
+                    raw_body=raw_body,
+                    target_nets=target_set,
+                    net_prefix=prefix_clean,
+                    bbox_um=body.bbox_um,
+                    layer_indices=layer_idx_filter,
+                    include_vias=body.include_vias,
+                    max_nets=rem_nets,
+                )
+                for nr in decoded:
+                    if seg_total + len(nr.segments) > body.max_segments and nets_out:
+                        truncated = True
+                        break
+                    seg_total += len(nr.segments)
+                    via_total += len(nr.vias)
+                    nets_out.append({
+                        "name": nr.name,
+                        "ndr_name": nr.ndr_name,
+                        "segments": [
+                            {
+                                "layer": s.layer,
+                                "layer_idx": s.layer_idx,
+                                "x0": s.x0_um,
+                                "y0": s.y0_um,
+                                "x1": s.x1_um,
+                                "y1": s.y1_um,
+                                "width": s.width_um,
+                                "o": s.orientation,
+                            }
+                            for s in nr.segments
+                        ],
+                        "vias": [
+                            {
+                                "master": v.via_master,
+                                "from_layer": v.from_layer,
+                                "to_layer": v.to_layer,
+                                "x": v.x_um,
+                                "y": v.y_um,
+                                "implicit": v.implicit,
+                            }
+                            for v in nr.vias
+                        ],
+                    })
+                if truncated:
+                    break
+            if truncated:
                 break
-            seg_total += len(nr.segments)
-            via_total += len(nr.vias)
-            nets_out.append({
-                "name": nr.name,
-                "ndr_name": nr.ndr_name,
-                "segments": [
-                    {
-                        "layer": s.layer,
-                        "layer_idx": s.layer_idx,
-                        "x0": s.x0_um,
-                        "y0": s.y0_um,
-                        "x1": s.x1_um,
-                        "y1": s.y1_um,
-                        "width": s.width_um,
-                        "o": s.orientation,
-                    }
-                    for s in nr.segments
-                ],
-                "vias": [
-                    {
-                        "master": v.via_master,
-                        "from_layer": v.from_layer,
-                        "to_layer": v.to_layer,
-                        "x": v.x_um,
-                        "y": v.y_um,
-                        "implicit": v.implicit,
-                    }
-                    for v in nr.vias
-                ],
-            })
-        if truncated:
-            break
 
     return {
         "fp_version_id": str(fp_version_id),
@@ -1373,7 +1396,7 @@ def query_version_net_routes(
         "fp_ver": index.fp_ver,
         "metal_layers": index.metal_layers,
         "chunks_total": len(index.chunks),
-        "chunks_read": len(raw_chunks_map),
+        "chunks_read": chunks_read,
         "net_count": len(nets_out),
         "segment_count": seg_total,
         "via_count": via_total,
@@ -1419,54 +1442,62 @@ def query_version_net_routes_binary(
                 if not (c.bbox_um[2] < bx0 or c.bbox_um[0] > bx1 or c.bbox_um[3] < by0 or c.bbox_um[1] > by1)
             ]
 
-        raw_chunks_map, cache_hits = _load_raw_net_route_chunks(
-            conn,
-            schema,
-            project_id=native_pid,
-            block_id=native_bid,
-            sha256_hexes=[c.sha256 for c in cand_chunks],
-        )
+        seg_f32 = array("f")
+        via_f32 = array("f")
+        sample_names: list[str] = []
+        net_total = 0
+        seg_total = 0
+        chunks_read = 0
+        cache_hits = 0
+        truncated = False
 
-    seg_f32 = array("f")
-    via_f32 = array("f")
-    sample_names: list[str] = []
-    net_total = 0
-    seg_total = 0
-    truncated = False
+        # Batch DB/LZMA reads in small chunks so low-spec OA servers stop immediately once max_segments/max_nets is hit.
+        for b_start in range(0, len(cand_chunks), _NET_ROUTE_QUERY_CHUNK_BATCH):
+            batch = cand_chunks[b_start : b_start + _NET_ROUTE_QUERY_CHUNK_BATCH]
+            raw_chunks_map, batch_hits = _load_raw_net_route_chunks(
+                conn,
+                schema,
+                project_id=native_pid,
+                block_id=native_bid,
+                sha256_hexes=[c.sha256 for c in batch],
+            )
+            chunks_read += len(raw_chunks_map)
+            cache_hits += batch_hits
+            for cref in batch:
+                raw_body = raw_chunks_map.get(cref.sha256)
+                if raw_body is None:
+                    continue
+                rem_nets = body.max_nets - net_total
+                rem_segs = body.max_segments - seg_total
+                if rem_nets <= 0 or rem_segs <= 0:
+                    truncated = True
+                    break
+                names_c, n_cnt, s_cnt, _, c_trunc = decode_net_route_chunk_into_arrays(
+                    raw_body,
+                    index,
+                    seg_f32=seg_f32,
+                    via_f32=via_f32,
+                    target_nets=target_set,
+                    net_prefix=prefix_clean if target_set is None else None,
+                    bbox_um=body.bbox_um,
+                    layer_indices=layer_idx_filter,
+                    include_vias=body.include_vias,
+                    max_nets=rem_nets,
+                    max_segments=rem_segs,
+                    max_net_names=max(0, 400 - len(sample_names)),
+                )
+                net_total += n_cnt
+                seg_total += s_cnt
+                sample_names.extend(names_c)
+                if c_trunc:
+                    truncated = True
+                    break
+            if truncated:
+                break
 
-    for cref in cand_chunks:
-        raw_body = raw_chunks_map.get(cref.sha256)
-        if raw_body is None:
-            continue
-        rem_nets = body.max_nets - net_total
-        rem_segs = body.max_segments - seg_total
-        if rem_nets <= 0 or rem_segs <= 0:
-            truncated = True
-            break
-        names_c, n_cnt, s_cnt, _, c_trunc = decode_net_route_chunk_into_arrays(
-            raw_body,
-            index,
-            seg_f32=seg_f32,
-            via_f32=via_f32,
-            target_nets=target_set,
-            net_prefix=prefix_clean if target_set is None else None,
-            bbox_um=body.bbox_um,
-            layer_indices=layer_idx_filter,
-            include_vias=body.include_vias,
-            max_nets=rem_nets,
-            max_segments=rem_segs,
-            max_net_names=max(0, 400 - len(sample_names)),
-        )
-        net_total += n_cnt
-        seg_total += s_cnt
-        sample_names.extend(names_c)
-        if c_trunc:
-            truncated = True
-            break
-
-    # Compute exact data bbox for optional "Fit to nets" in UI
+    # Compute exact data bbox only for Net Search / Fit-to-Nets mode (Viewport BBox mode skips this O(N) Python scan)
     data_bbox: list[float] | None = None
-    if seg_f32:
+    if seg_f32 and body.bbox_um is None:
         min_x = min_y = 1e30
         max_x = max_y = -1e30
         for i in range(0, len(seg_f32), 6):
@@ -1493,7 +1524,7 @@ def query_version_net_routes_binary(
         seg_f32=seg_f32,
         via_f32=via_f32,
         net_count=net_total,
-        chunks_read=len(raw_chunks_map),
+        chunks_read=chunks_read,
         chunks_total=len(index.chunks),
         truncated=truncated,
         meta={
