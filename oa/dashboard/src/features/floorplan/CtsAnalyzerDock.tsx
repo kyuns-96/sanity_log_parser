@@ -20,7 +20,7 @@
  *     expand/collapse all, and rolled-up family Sink/Skew/OOB totals.
  */
 
-import { Fragment, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import {
   ArrowDown,
@@ -29,10 +29,13 @@ import {
   ChevronDown,
   ChevronRight,
   Crosshair,
+  Maximize2,
+  Minimize2,
   Minus,
   Network,
   Plus,
   RotateCcw,
+  Scan,
   Search,
   X,
 } from 'lucide-react'
@@ -61,6 +64,12 @@ import {
   divergingSkewRgb,
   spectrumRgb,
 } from './ctsPack'
+import {
+  buildHorizontalCtsTreeLayout,
+  computeNiceLatencyTicks,
+  formatLatencyTick,
+  type HorizontalTreeNode,
+} from './ctsTreeLayout'
 
 export type CtsDockTab = 'sinks' | 'tree'
 export type CtsPanelTab = 'overview' | 'sinks' | 'tree'
@@ -82,33 +91,16 @@ type SinkFilterKind = 'all' | 'oob' | 'skew_outlier' | 'slew_viol' | 'macro' | '
 type SinkSortKey = 'arrival' | 'skew_abs' | 'skew' | 'slew' | 'depth' | 'label' | 'bound' | 'clock'
 type TreeGraphMode = 'hierarchy' | 'latency' | 'levels' | 'hist'
 
-interface LeafSinkBand {
-  count: number
-  minLat: number
-  medLat: number
-  maxLat: number
-  oobCount: number
-  worstSinkIdx: number
+interface GraphCamera {
+  zoom: number
+  panX: number
+  panY: number
 }
 
-interface TreeNodeLayout {
-  nodeId: number
-  parentId: number
-  clockId: number
-  isClockEntry: boolean
-  depth: number
-  role: number
-  arrivalPs: number
-  stageDelayPs: number | null
-  slewPs: number
-  fanout: number
-  sinkCount: number
-  xUm: number
-  yUm: number
-  sx: number
-  sy: number
-  sinkBand: LeafSinkBand | null
-}
+const TREE_RULER_H = 24
+const TREE_MIN_ZOOM = 0.5
+const TREE_MAX_ZOOM = 10
+const DOMAIN_MAX_ZOOM = 3.5
 
 interface SkewGroupRowStat {
   sgId: number
@@ -191,7 +183,21 @@ export function CtsAnalyzerDock({
   )
   const [graphMode, setGraphMode] = useState<TreeGraphMode>(() => (hasHierarchy ? 'hierarchy' : 'latency'))
   const [histMetric, setHistMetric] = useState<'latency' | 'skew' | 'depth'>('latency')
-  const [graphZoomX, setGraphZoomX] = useState(1)
+  const [graphCam, setGraphCam] = useState<GraphCamera>({ zoom: 1, panX: 0, panY: 0 })
+  const [isGraphExpanded, setIsGraphExpanded] = useState(false)
+  const [isPanningGraph, setIsPanningGraph] = useState(false)
+  const [graphViewport, setGraphViewport] = useState<{ w: number; h: number }>({ w: 420, h: 312 })
+  const graphBoxRef = useRef<HTMLDivElement | null>(null)
+  const panDragRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    startPanX: number
+    startPanY: number
+    moved: boolean
+  } | null>(null)
+  const didPanRef = useRef(false)
+  const svgClipId = useId()
   const [showSinkBands, setShowSinkBands] = useState(true)
   const [clockQuery, setClockQuery] = useState('')
   const [expandedClocks, setExpandedClocks] = useState<Record<number, boolean>>(() => buildInitialClockExpansion(store))
@@ -444,10 +450,10 @@ export function CtsAnalyzerDock({
 
   // ── Visual Domain Tree (`Master [M] -> Generated [G] -> Generated [G]`) SVG Layout ──
   const domainTreeGraph = useMemo(() => {
-    const cardW = 164
-    const cardH = 38
-    const colGap = 30
-    const rowGap = 7
+    const cardW = 152
+    const cardH = 34
+    const colGap = 24
+    const rowGap = 6
     const padX = 10
     const padY = 10
 
@@ -478,7 +484,7 @@ export function CtsAnalyzerDock({
 
     for (const rid of store.rootClockIds) {
       placeY(rid)
-      leafCursor += 0.35 // subtle visual gap between separate Root Master families
+      leafCursor += 0.3 // subtle visual gap between separate Root Master families
     }
     for (const ck of store.index.clocks) {
       if (!visited.has(ck.id)) placeY(ck.id)
@@ -518,18 +524,15 @@ export function CtsAnalyzerDock({
       }
     }
 
-    const rawW = padX * 2 + (maxDepth + 1) * cardW + maxDepth * colGap
-    const rawH = Math.max(198, padY * 2 + Math.max(1, leafCursor) * (cardH + rowGap))
-    const viewW = Math.max(480, rawW)
+    const viewW = Math.max(360, padX * 2 + (maxDepth + 1) * cardW + maxDepth * colGap)
+    const viewH = Math.max(176, padY * 2 + Math.max(1, leafCursor) * (cardH + rowGap))
     return {
       cards,
       edges,
-      width: Math.round(viewW * graphZoomX),
-      height: Math.round(rawH * graphZoomX),
       viewW,
-      viewH: rawH,
+      viewH,
     }
-  }, [store, orderedClocks, graphZoomX])
+  }, [store, orderedClocks])
 
   // ── Sink Pins Window: fast SoA scan + sort + KPI summary (Family-Aware) ──
   const sinkTableModel = useMemo(() => {
@@ -748,206 +751,241 @@ export function CtsAnalyzerDock({
     setExpandedClocks({})
   }
 
-  // ── Clock Tree Latency / Level Graph (Family-Aware across M → G → G) ──
-  const treeGraph = useMemo(() => {
-    const roots = store.rootsByClockId.get(effectiveClockId) || []
-    const nd = store.nodes
-    const s = store.sinks
-    const empty = {
-      nodes: [] as TreeNodeLayout[],
-      edges: [] as [TreeNodeLayout, TreeNodeLayout][],
-      maxDepth: 1,
-      maxLat: 100,
-      sinkMinLat: null as number | null,
-      sinkMedLat: null as number | null,
-      sinkMaxLat: null as number | null,
-      width: 520,
-      height: 256,
-      useLatencyY: false,
-      padT: 16,
-      usableH: 218,
-    }
-    if (!roots.length || nd.count === 0) return empty
+  // ── Fusion Compiler-Style Horizontal Clock Tree Latency / Level Graph (Left → Right) ──
+  const treeGraph = useMemo(
+    () =>
+      buildHorizontalCtsTreeLayout({
+        store,
+        effectiveClockId,
+        graphClockIds,
+        activeClock,
+        activeClockFamily,
+        includeDerived,
+        graphMode: graphMode === 'levels' ? 'levels' : 'latency',
+        showSinkBands,
+        skewGroupFilter,
+        selectedNodeId: view.selectedNodeId,
+        selectedSinkIdx: view.selectedSinkIdx,
+      }),
+    [
+      store,
+      effectiveClockId,
+      graphClockIds,
+      activeClock,
+      activeClockFamily,
+      includeDerived,
+      graphMode,
+      showSinkBands,
+      skewGroupFilter,
+      view.selectedNodeId,
+      view.selectedSinkIdx,
+    ],
+  )
 
-    const kept = new Set<number>()
-    const bfsOrder: number[] = []
-    const q = [...roots]
-    while (q.length > 0 && bfsOrder.length < 240) {
-      const nid = q.shift()!
-      if (kept.has(nid)) continue
-      const idx = store.nodeIdxById.get(nid)
-      if (idx === undefined) continue
-      if (!graphClockIds.has(nd.clockId[idx])) continue
-      kept.add(nid)
-      bfsOrder.push(nid)
-      for (const ch of store.childrenByNodeId.get(nid) || []) {
-        const chIdx = store.nodeIdxById.get(ch)
-        if (chIdx !== undefined && graphClockIds.has(nd.clockId[chIdx])) {
-          q.push(ch)
+  const maxGraphZoom = graphMode === 'hierarchy' ? DOMAIN_MAX_ZOOM : TREE_MAX_ZOOM
+
+  const resetGraphView = useCallback(() => {
+    setGraphCam({ zoom: 1, panX: 0, panY: 0 })
+  }, [])
+
+  // Reset zoom/pan cleanly to Fit when switching pack, clock scope, or graph mode
+  useEffect(() => {
+    setGraphCam({ zoom: 1, panX: 0, panY: 0 })
+  }, [store, effectiveClockId, includeDerived, skewGroupFilter, graphMode])
+
+  // Observe graph viewport size cleanly across sidebar resizes, expand toggles, and ultra-wide displays
+  useEffect(() => {
+    if (dockTab !== 'tree' || graphMode === 'hist') return
+    const el = graphBoxRef.current
+    if (!el) return
+    const measure = () => {
+      const rect = el.getBoundingClientRect()
+      const w = Math.max(240, Math.round(rect.width))
+      const h = Math.max(180, Math.round(rect.height))
+      setGraphViewport(prev => (prev.w === w && prev.h === h ? prev : { w, h }))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => measure())
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [dockTab, graphMode, isGraphExpanded])
+
+  // Non-passive wheel zoom centered on cursor inside the graph viewport
+  useEffect(() => {
+    if (dockTab !== 'tree' || graphMode === 'hist') return
+    const el = graphBoxRef.current
+    if (!el) return
+    const rulerOffset = graphMode === 'hierarchy' ? 0 : TREE_RULER_H
+    const maxZ = graphMode === 'hierarchy' ? DOMAIN_MAX_ZOOM : TREE_MAX_ZOOM
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const rect = el.getBoundingClientRect()
+      const mx = e.clientX - rect.left
+      const my = Math.max(0, e.clientY - rect.top - rulerOffset)
+      const factor = Math.max(0.74, Math.min(1.36, Math.exp(-e.deltaY * 0.0018)))
+      setGraphCam(prev => {
+        const nextZoom = Math.max(TREE_MIN_ZOOM, Math.min(maxZ, Number((prev.zoom * factor).toFixed(4))))
+        if (Math.abs(nextZoom - prev.zoom) < 1e-4) return prev
+        const wx = (mx - prev.panX) / prev.zoom
+        const wy = (my - prev.panY) / prev.zoom
+        return {
+          zoom: nextZoom,
+          panX: mx - wx * nextZoom,
+          panY: my - wy * nextZoom,
+        }
+      })
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [dockTab, graphMode, isGraphExpanded])
+
+  const zoomGraphByCenter = useCallback(
+    (factor: number) => {
+      const rulerOffset = graphMode === 'hierarchy' ? 0 : TREE_RULER_H
+      const maxZ = graphMode === 'hierarchy' ? DOMAIN_MAX_ZOOM : TREE_MAX_ZOOM
+      const cx = graphViewport.w * 0.5
+      const cy = Math.max(40, (graphViewport.h - rulerOffset) * 0.5)
+      setGraphCam(prev => {
+        const nextZoom = Math.max(TREE_MIN_ZOOM, Math.min(maxZ, Number((prev.zoom * factor).toFixed(4))))
+        if (Math.abs(nextZoom - prev.zoom) < 1e-4) return prev
+        const wx = (cx - prev.panX) / prev.zoom
+        const wy = (cy - prev.panY) / prev.zoom
+        return {
+          zoom: nextZoom,
+          panX: cx - wx * nextZoom,
+          panY: cy - wy * nextZoom,
+        }
+      })
+    },
+    [graphMode, graphViewport],
+  )
+
+  const handleGraphPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    didPanRef.current = false
+    panDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startPanX: graphCam.panX,
+      startPanY: graphCam.panY,
+      moved: false,
+    }
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // Ignore synthetic events without active pointer capture
+    }
+  }
+
+  const handleGraphPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = panDragRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    const dx = e.clientX - drag.startX
+    const dy = e.clientY - drag.startY
+    if (!drag.moved && Math.hypot(dx, dy) >= 4) {
+      drag.moved = true
+      didPanRef.current = true
+      setIsPanningGraph(true)
+    }
+    if (drag.moved) {
+      setGraphCam(prev => ({
+        ...prev,
+        panX: drag.startPanX + dx,
+        panY: drag.startPanY + dy,
+      }))
+    }
+  }
+
+  const handleGraphPointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = panDragRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    panDragRef.current = null
+    setIsPanningGraph(false)
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      }
+    } catch {
+      // Ignore release errors on detached elements
+    }
+  }
+
+  // Horizontal Left → Right projection geometry for `Latency` / `Level` SVG viewport
+  const treeProjection = useMemo(() => {
+    const vpW = Math.max(240, graphViewport.w)
+    const vpH = Math.max(180, graphViewport.h)
+    const plotH = Math.max(140, vpH - TREE_RULER_H)
+    const padL = 16
+    const padR = 22
+    const padT = 14
+    const padB = 14
+    const baseUsableW = Math.max(120, vpW - padL - padR)
+    const baseUsableH = Math.max(80, plotH - padT - padB)
+    const axisSpan = Math.max(1e-6, treeGraph.axisMax - treeGraph.axisMin)
+    const lc = treeGraph.leafCount
+    const naturalPitch = lc <= 12 ? 15 : lc <= 24 ? 12 : 10
+    const baseYStep = lc <= 1 ? 0 : Math.min(naturalPitch, baseUsableH / (lc - 1))
+    const totalBaseH = lc <= 1 ? 0 : (lc - 1) * baseYStep
+    const yOrigin = padT + Math.max(0, (baseUsableH - totalBaseH) * 0.5)
+    const effPitch = baseYStep > 0 ? baseYStep * graphCam.zoom : 14
+    const rScale = Math.max(0.56, Math.min(1.16, effPitch / 9.2))
+    const barH = Math.max(2.6, Math.min(7.2, effPitch * 0.54))
+
+    const valToX = (val: number) =>
+      graphCam.panX + (padL + ((val - treeGraph.axisMin) / axisSpan) * baseUsableW) * graphCam.zoom
+    const slotToY = (slot: number) =>
+      TREE_RULER_H + graphCam.panY + (yOrigin + slot * baseYStep) * graphCam.zoom
+    const xToVal = (sx: number) =>
+      treeGraph.axisMin + (((sx - graphCam.panX) / graphCam.zoom - padL) / baseUsableW) * axisSpan
+
+    const ticks: { val: number; x: number; label: string }[] = []
+    if (treeGraph.useLatencyX) {
+      const visMin = xToVal(-16)
+      const visMax = xToVal(vpW + 16)
+      const desired = Math.max(3, Math.min(9, Math.floor(vpW / 68)))
+      for (const tv of computeNiceLatencyTicks(visMin, visMax, desired)) {
+        const tx = valToX(tv)
+        if (tx >= -24 && tx <= vpW + 24) {
+          ticks.push({ val: tv, x: tx, label: formatLatencyTick(tv) })
+        }
+      }
+    } else {
+      for (let d = treeGraph.minDepth; d <= treeGraph.maxDepth; d++) {
+        const tx = valToX(d)
+        if (tx >= -24 && tx <= vpW + 24) {
+          ticks.push({
+            val: d,
+            x: tx,
+            label: showSinkBands && d === treeGraph.maxDepth ? 'Sinks' : `L${d}`,
+          })
         }
       }
     }
 
-    const sgTarget = skewGroupFilter === 'all' ? -1 : store.index.skew_groups.indexOf(skewGroupFilter)
-    const bestSinkByPhys = new Map<number, number>()
-    for (let i = 0; i < s.count; i++) {
-      if (!graphClockIds.has(s.clockId[i])) continue
-      if (sgTarget >= 0 && s.skewGroupId[i] !== sgTarget) continue
-      const pid = store.sinkPhysicalId[i]
-      const prev = bestSinkByPhys.get(pid)
-      if (prev === undefined || store.isBetterSinkRepresentative(i, prev)) {
-        bestSinkByPhys.set(pid, i)
-      }
-    }
-
-    const sinkArrsByParent = new Map<number, { vals: number[]; oob: number; worstIdx: number; worstLat: number }>()
-    let gMinSink = Infinity
-    let gMaxSink = -Infinity
-    const allSinkLats: number[] = []
-
-    for (const i of bestSinkByPhys.values()) {
-      const pNid = s.parentNodeId[i]
-      const arr = s.arrivalPs[i]
-      if (!Number.isFinite(arr)) continue
-      if (arr < gMinSink) gMinSink = arr
-      if (arr > gMaxSink) gMaxSink = arr
-      allSinkLats.push(arr)
-      if (!kept.has(pNid)) continue
-      let ent = sinkArrsByParent.get(pNid)
-      if (!ent) {
-        ent = { vals: [], oob: 0, worstIdx: i, worstLat: arr }
-        sinkArrsByParent.set(pNid, ent)
-      }
-      ent.vals.push(arr)
-      if ((s.flags[i] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0) ent.oob++
-      if (arr > ent.worstLat) { ent.worstLat = arr; ent.worstIdx = i }
-    }
-
-    const sinkBandByNode = new Map<number, LeafSinkBand>()
-    for (const [nid, ent] of sinkArrsByParent.entries()) {
-      ent.vals.sort((a, b) => a - b)
-      sinkBandByNode.set(nid, {
-        count: ent.vals.length,
-        minLat: ent.vals[0],
-        medLat: ent.vals[Math.floor(ent.vals.length / 2)],
-        maxLat: ent.vals[ent.vals.length - 1],
-        oobCount: ent.oob,
-        worstSinkIdx: ent.worstIdx,
-      })
-    }
-
-    allSinkLats.sort((a, b) => a - b)
-    const sinkMinLat = Number.isFinite(gMinSink) ? gMinSink : (activeClockFamily?.minLat ?? activeClock?.min_latency_ps ?? null)
-    const sinkMaxLat = Number.isFinite(gMaxSink) ? gMaxSink : (activeClockFamily?.maxLat ?? activeClock?.max_latency_ps ?? null)
-    const sinkMedLat = allSinkLats.length
-      ? allSinkLats[Math.floor(allSinkLats.length / 2)]
-      : (activeClock?.median_latency_ps ?? null)
-
-    const xSlot = new Map<number, number>()
-    let leafCursor = 0
-    const placeX = (nid: number): number => {
-      const kids = (store.childrenByNodeId.get(nid) || []).filter(k => kept.has(k))
-      if (!kids.length) {
-        const pos = leafCursor++
-        xSlot.set(nid, pos)
-        return pos
-      }
-      let sum = 0
-      for (const k of kids) sum += placeX(k)
-      const mid = sum / kids.length
-      xSlot.set(nid, mid)
-      return mid
-    }
-    for (const r of roots) {
-      if (kept.has(r)) placeX(r)
-    }
-
-    let maxDepth = 1
-    let maxLat = sinkMaxLat !== null ? sinkMaxLat * 1.04 : 1
-    let hasTiming = sinkMaxLat !== null
-    for (const nid of bfsOrder) {
-      const idx = store.nodeIdxById.get(nid)
-      if (idx === undefined) continue
-      if (nd.depth[idx] > maxDepth) maxDepth = nd.depth[idx]
-      const arr = nd.arrivalPs[idx]
-      if (Number.isFinite(arr) && arr > maxLat) {
-        maxLat = arr * 1.05
-        hasTiming = true
-      }
-    }
-    const displayMaxDepth = Math.max(maxDepth + (showSinkBands ? 1 : 0), 1)
-    const useLatencyY = graphMode === 'latency' && hasTiming
-    const padL = 54
-    const padR = 64
-    const padT = 16
-    const padB = 22
-    const baseWidth = Math.max(480, leafCursor * 22 + padL + padR)
-    const width = Math.round(baseWidth * graphZoomX)
-    const height = 256
-    const usableW = Math.max(120, width - padL - padR)
-    const usableH = height - padT - padB
-
-    const byId = new Map<number, TreeNodeLayout>()
-    const laidOut: TreeNodeLayout[] = []
-    const denomX = Math.max(1, leafCursor - 1)
-
-    for (const nid of bfsOrder) {
-      const idx = store.nodeIdxById.get(nid)
-      if (idx === undefined) continue
-      const dep = nd.depth[idx]
-      const arr = nd.arrivalPs[idx]
-      const pid = nd.parentId[idx]
-      const cid = nd.clockId[idx]
-      const pIdx = pid >= 0 ? store.nodeIdxById.get(pid) : undefined
-      const pArr = pIdx !== undefined ? nd.arrivalPs[pIdx] : NaN
-      const isClockEntry = pIdx !== undefined && nd.clockId[pIdx] !== cid
-      const stageDelayPs = Number.isFinite(arr) && Number.isFinite(pArr) ? Number((arr - pArr).toFixed(1)) : null
-      const sx = padL + (leafCursor <= 1 ? usableW * 0.5 : ((xSlot.get(nid) || 0) / denomX) * usableW)
-      const sy = useLatencyY
-        ? padT + (Math.max(0, Number.isFinite(arr) ? arr : 0) / Math.max(1, maxLat)) * usableH
-        : padT + (dep / displayMaxDepth) * usableH
-      const item: TreeNodeLayout = {
-        nodeId: nid,
-        parentId: pid,
-        clockId: cid,
-        isClockEntry,
-        depth: dep,
-        role: nd.role[idx],
-        arrivalPs: arr,
-        stageDelayPs,
-        slewPs: nd.slewPs[idx],
-        fanout: nd.fanout[idx],
-        sinkCount: nd.sinkCount[idx],
-        xUm: nd.xUm[idx],
-        yUm: nd.yUm[idx],
-        sx,
-        sy,
-        sinkBand: sinkBandByNode.get(nid) || null,
-      }
-      byId.set(nid, item)
-      laidOut.push(item)
-    }
-
-    const edges: [TreeNodeLayout, TreeNodeLayout][] = []
-    for (const item of laidOut) {
-      const p = byId.get(item.parentId)
-      if (p) edges.push([p, item])
-    }
     return {
-      nodes: laidOut,
-      edges,
-      maxDepth: displayMaxDepth,
-      maxLat,
-      sinkMinLat,
-      sinkMedLat,
-      sinkMaxLat,
-      width,
-      height,
-      useLatencyY,
-      padT,
-      usableH,
+      vpW,
+      vpH,
+      plotH,
+      effPitch,
+      rScale,
+      barH,
+      valToX,
+      slotToY,
+      ticks,
     }
-  }, [store, effectiveClockId, graphClockIds, activeClock, activeClockFamily, graphMode, graphZoomX, showSinkBands, skewGroupFilter])
+  }, [graphViewport, graphCam, treeGraph, showSinkBands])
+
+  // Domain Tree base Fit projection inside the interactive zoom/pan viewport
+  const domainFitTransform = useMemo(() => {
+    const vpW = Math.max(240, graphViewport.w)
+    const vpH = Math.max(180, graphViewport.h)
+    const fitScale = Math.min(1.15, (vpW - 12) / Math.max(1, domainTreeGraph.viewW), (vpH - 12) / Math.max(1, domainTreeGraph.viewH))
+    const offX = Math.max(6, (vpW - domainTreeGraph.viewW * fitScale) * 0.5)
+    const offY = Math.max(6, (vpH - domainTreeGraph.viewH * fitScale) * 0.5)
+    return { vpW, vpH, fitScale, offX, offY }
+  }, [graphViewport, domainTreeGraph.viewW, domainTreeGraph.viewH])
 
   const hoveredInfo = useMemo(() => {
     const id = hoveredNodeId ?? view.selectedNodeId
@@ -965,9 +1003,13 @@ export function CtsAnalyzerDock({
     skewGroupFilter !== 'all',
   )
 
-  const nodeColor = (n: TreeNodeLayout): string => {
-    if (view.colorBy === 'latency' && Number.isFinite(n.arrivalPs)) {
-      return rgbCss(spectrumRgb(n.arrivalPs / Math.max(1, treeGraph.maxLat), isDarkTheme))
+  const nodeColor = (n: HorizontalTreeNode): string => {
+    if (view.colorBy === 'latency' && Number.isFinite(n.plotArrivalPs)) {
+      const span = Math.max(1, treeGraph.axisMax - treeGraph.axisMin)
+      const t = treeGraph.useLatencyX
+        ? (n.plotArrivalPs - treeGraph.axisMin) / span
+        : n.plotArrivalPs / Math.max(1, treeGraph.sinkMaxLat || n.plotArrivalPs || 1)
+      return rgbCss(spectrumRgb(t, isDarkTheme))
     }
     if (view.colorBy === 'clock') return clockColorHex(store.getPrimaryClockId(n.clockId), isDarkTheme)
     return depthColorHex(n.depth, isDarkTheme)
@@ -1073,8 +1115,6 @@ export function CtsAnalyzerDock({
       ? (sortDir === 'desc' ? <ArrowDown size={10} aria-hidden="true" /> : <ArrowUp size={10} aria-hidden="true" />)
       : null
   )
-
-  const latToY = (ps: number) => treeGraph.padT + (Math.max(0, ps) / Math.max(1, treeGraph.maxLat)) * treeGraph.usableH
 
   // Header KPI source: rolled-up family if selected clock includes derived clocks, else direct
   const headerStat = useMemo(() => {
@@ -1475,10 +1515,49 @@ export function CtsAnalyzerDock({
                   </label>
                 )}
                 {graphMode !== 'hist' && (
-                  <div className="fp-cts-zoom-mini" role="group" aria-label="그래프 가로 확대">
-                    <button type="button" aria-label="그래프 축소" onClick={() => setGraphZoomX(z => Math.max(0.75, Number((z - 0.25).toFixed(2))))}><Minus size={11} /></button>
-                    <span>{Math.round(graphZoomX * 100)}%</span>
-                    <button type="button" aria-label="그래프 확대" onClick={() => setGraphZoomX(z => Math.min(2.5, Number((z + 0.25).toFixed(2))))}><Plus size={11} /></button>
+                  <div className="fp-cts-zoom-mini" role="group" aria-label="그래프 줌 컨트롤">
+                    <button
+                      type="button"
+                      aria-label="그래프 축소"
+                      title="축소 (휠 아래)"
+                      disabled={graphCam.zoom <= TREE_MIN_ZOOM + 1e-3}
+                      onClick={() => zoomGraphByCenter(0.78)}
+                    >
+                      <Minus size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      className="fp-cts-zoom-pct"
+                      title="클릭: 전체 맞춤 (100%)"
+                      onClick={resetGraphView}
+                    >
+                      {Math.round(graphCam.zoom * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="그래프 확대"
+                      title="확대 (휠 위)"
+                      disabled={graphCam.zoom >= maxGraphZoom - 1e-3}
+                      onClick={() => zoomGraphByCenter(1.28)}
+                    >
+                      <Plus size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="전체 맞춤"
+                      title="전체 맞춤 (Fit)"
+                      onClick={resetGraphView}
+                    >
+                      <Scan size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={isGraphExpanded ? '그래프 높이 축소' : '그래프 높이 확대'}
+                      title={isGraphExpanded ? '기본 높이로 복원' : '그래프 영역 세로 확장'}
+                      onClick={() => setIsGraphExpanded(v => !v)}
+                    >
+                      {isGraphExpanded ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
+                    </button>
                   </div>
                 )}
                 {graphMode === 'hist' && (
@@ -1512,15 +1591,20 @@ export function CtsAnalyzerDock({
                     </button>
                   </>
                 ) : (
-                  <span className="fp-cts-graph-hint">클릭 → 클럭 도면 필터 · 더블클릭 → Latency Graph</span>
+                  <span className="fp-cts-graph-hint">휠 줌 · 드래그 이동 · 클릭 필터 · 더블클릭 Latency</span>
                 )
               ) : hoveredInfo ? (
                 <>
                   <span className="fp-cts-node-readout">
                     <b>N#{hoveredInfo.nodeId} · {CTS_ROLE_LABELS[hoveredInfo.role] || 'Cell'}</b> · {store.clockNameById.get(hoveredInfo.clockId)} · L{hoveredInfo.depth}
-                    {Number.isFinite(hoveredInfo.arrivalPs) ? ` · ${hoveredInfo.arrivalPs.toFixed(1)}ps` : ''}
+                    {Number.isFinite(hoveredInfo.arrivalPs)
+                      ? ` · ${hoveredInfo.arrivalPs.toFixed(1)}ps`
+                      : Number.isFinite(hoveredInfo.plotArrivalPs)
+                        ? ` · ~${hoveredInfo.plotArrivalPs.toFixed(1)}ps(보간)`
+                        : ''}
                     {hoveredInfo.stageDelayPs !== null ? ` (+${hoveredInfo.stageDelayPs})` : ''}
                     {` · Sink ${hoveredInfo.sinkCount.toLocaleString()}`}
+                    {hoveredInfo.prunedChildCount > 0 ? ` · +${hoveredInfo.prunedChildCount}하위집계` : ''}
                   </span>
                   {view.selectedNodeId !== null && (
                     <button
@@ -1533,21 +1617,75 @@ export function CtsAnalyzerDock({
                     </button>
                   )}
                 </>
+              ) : graphMode === 'hist' ? (
+                <span className="fp-cts-graph-hint">막대 클릭 → 해당 구간 Sink 도면 필터</span>
               ) : (
-                <span className="fp-cts-graph-hint">
-                  {graphMode === 'hist'
-                    ? '막대 클릭 → 해당 구간 Sink 도면 필터'
-                    : '노드 클릭 → 서브트리 강조 · Sink 막대 클릭 → 최악 Sink 추적'}
-                </span>
+                <>
+                  <span className="fp-cts-graph-hint">
+                    {activeClock && (
+                      <strong className="fp-cts-graph-clk-tag">
+                        {activeClock.name}
+                        {includeDerived && (activeClockFamily?.descendantCount ?? 0) > 0 ? ` +${activeClockFamily!.descendantCount}` : ''}
+                      </strong>
+                    )}
+                    {' '}휠 줌 · 드래그 이동 · 노드/Sink 클릭 추적
+                  </span>
+                  <div className="fp-cts-graph-badges">
+                    {graphMode === 'latency' && treeGraph.timingStatus === 'none' && (
+                      <span
+                        className="fp-cts-status-pill is-warn"
+                        title="현재 CTS 팩에 Arrival(ps) 타이밍 데이터가 없어 Level 기준으로 표시 중입니다. EDA CTS 덤프(arrival_ps) 연동 시 실제 Latency(ps) 위치로 표시됩니다."
+                      >
+                        Timing(ps) 없음 · Level 기준
+                      </span>
+                    )}
+                    {graphMode === 'latency' && treeGraph.timingStatus === 'sink_only' && (
+                      <span
+                        className="fp-cts-status-pill is-info"
+                        title="클럭 셀의 개별 Arrival(ps)이 없어 하위 Sink의 실제 Latency(ps) 기준으로 셀 위치를 보간해 표시합니다."
+                      >
+                        셀 Arrival 미포함 · Sink 기준 보간
+                      </span>
+                    )}
+                    {graphMode === 'latency' && treeGraph.timingStatus === 'partial' && (
+                      <span
+                        className="fp-cts-status-pill is-info"
+                        title={`전체 표시 셀 ${treeGraph.nodes.length}개 중 ${treeGraph.timedNodeCount}개는 실제 Arrival(ps), 나머지는 인접 셀·Sink 기준 보간 위치입니다.`}
+                      >
+                        일부 셀 보간 ({treeGraph.timedNodeCount}/{treeGraph.nodes.length})
+                      </span>
+                    )}
+                    {treeGraph.isPruned && (
+                      <span
+                        className="fp-cts-status-pill is-muted"
+                        title="대규모 클럭 트리의 최악·최소 Latency, Bound 이탈, 선택 경로를 우선 보존하고 나머지 하위 Sink 분포를 상위 분기 노드에 집계했습니다."
+                      >
+                        대표 {treeGraph.nodes.length}/{treeGraph.totalNodesInScope.toLocaleString()}셀
+                      </span>
+                    )}
+                  </div>
+                </>
               )}
             </div>
 
             {graphMode === 'hierarchy' ? (
-              <div className="fp-cts-tree-scroll fp-cts-domain-scroll is-sidebar">
+              <div
+                ref={graphBoxRef}
+                className={`fp-cts-tree-viewport fp-cts-domain-scroll is-sidebar${isGraphExpanded ? ' is-expanded' : ''}${isPanningGraph ? ' is-panning' : ''}`}
+                onPointerDown={handleGraphPointerDown}
+                onPointerMove={handleGraphPointerMove}
+                onPointerUp={handleGraphPointerEnd}
+                onPointerCancel={handleGraphPointerEnd}
+                onDoubleClick={e => {
+                  if (e.target === e.currentTarget || (e.target as Element).tagName === 'svg') {
+                    resetGraphView()
+                  }
+                }}
+              >
                 <svg
-                  width={domainTreeGraph.width}
-                  height={domainTreeGraph.height}
-                  viewBox={`0 0 ${domainTreeGraph.viewW} ${domainTreeGraph.viewH}`}
+                  width={domainFitTransform.vpW}
+                  height={domainFitTransform.vpH}
+                  viewBox={`0 0 ${domainFitTransform.vpW} ${domainFitTransform.vpH}`}
                   className="fp-cts-domain-svg"
                 >
                   <defs>
@@ -1556,110 +1694,118 @@ export function CtsAnalyzerDock({
                     </marker>
                   </defs>
 
-                  {/* Left-to-right M -> G -> G Bézier connectors */}
-                  {domainTreeGraph.edges.map(([p, c]) => {
-                    const x1 = p.x + p.w
-                    const y1 = p.y + p.h * 0.5
-                    const x2 = c.x
-                    const y2 = c.y + c.h * 0.5
-                    const mx = (x1 + x2) * 0.5
-                    const inFocus = activeClockIds === null || (activeClockIds.has(c.clock.id) && (activeClockIds.has(p.clock.id) || view.clockId === c.clock.id))
-                    const col = clockColorHex(c.clock.id, isDarkTheme)
-                    return (
-                      <g key={`de-${p.clock.id}-${c.clock.id}`} opacity={inFocus ? 0.9 : 0.2}>
-                        <path
-                          d={`M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2 - 2} ${y2}`}
-                          fill="none"
-                          stroke={inFocus ? col : '#94a3b8'}
-                          strokeWidth={inFocus ? 1.8 : 1.2}
-                          markerEnd="url(#fp-cts-dom-arrow)"
-                        />
-                        {c.clock.gen_rule && (
-                          <g transform={`translate(${mx}, ${(y1 + y2) * 0.5})`}>
-                            <rect x={-16} y={-7.5} width={32} height={15} rx={4} className="fp-cts-dom-edge-bg" />
-                            <text x={0} y={3} textAnchor="middle" className="fp-cts-dom-edge-lbl">
-                              {c.clock.gen_rule}
-                            </text>
-                          </g>
-                        )}
-                      </g>
-                    )
-                  })}
+                  <g
+                    transform={`translate(${graphCam.panX + domainFitTransform.offX * graphCam.zoom}, ${graphCam.panY + domainFitTransform.offY * graphCam.zoom}) scale(${domainFitTransform.fitScale * graphCam.zoom})`}
+                  >
+                    {/* Left-to-right M -> G -> G Bézier connectors */}
+                    {domainTreeGraph.edges.map(([p, c]) => {
+                      const x1 = p.x + p.w
+                      const y1 = p.y + p.h * 0.5
+                      const x2 = c.x
+                      const y2 = c.y + c.h * 0.5
+                      const mx = (x1 + x2) * 0.5
+                      const inFocus = activeClockIds === null || (activeClockIds.has(c.clock.id) && (activeClockIds.has(p.clock.id) || view.clockId === c.clock.id))
+                      const col = clockColorHex(c.clock.id, isDarkTheme)
+                      return (
+                        <g key={`de-${p.clock.id}-${c.clock.id}`} opacity={inFocus ? 0.9 : 0.2}>
+                          <path
+                            d={`M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2 - 2} ${y2}`}
+                            fill="none"
+                            stroke={inFocus ? col : '#94a3b8'}
+                            strokeWidth={inFocus ? 1.8 : 1.2}
+                            markerEnd="url(#fp-cts-dom-arrow)"
+                          />
+                          {c.clock.gen_rule && (
+                            <g transform={`translate(${mx}, ${(y1 + y2) * 0.5})`}>
+                              <rect x={-15} y={-7} width={30} height={14} rx={4} className="fp-cts-dom-edge-bg" />
+                              <text x={0} y={3} textAnchor="middle" className="fp-cts-dom-edge-lbl">
+                                {c.clock.gen_rule}
+                              </text>
+                            </g>
+                          )}
+                        </g>
+                      )
+                    })}
 
-                  {/* Clock Domain Cards */}
-                  {domainTreeGraph.cards.map(card => {
-                    const ck = card.clock
-                    const col = clockColorHex(ck.id, isDarkTheme)
-                    const isSel = view.clockId === ck.id
-                    const inFam = activeClockIds === null || activeClockIds.has(ck.id)
-                    const hasKids = card.family.descendantCount > 0
-                    const sinksNum = hasKids ? card.family.familySinks : card.family.directSinks
-                    const skewVal = hasKids ? card.family.globalSkew : ck.global_skew_ps
-                    const oobVal = hasKids ? card.family.familyOob : card.family.directOob
-                    return (
-                      <g
-                        key={`dc-${ck.id}`}
-                        transform={`translate(${card.x}, ${card.y})`}
-                        className={`fp-cts-dom-card${isSel ? ' is-selected' : ''}`}
-                        opacity={inFam ? 1 : 0.34}
-                        onClick={() => selectClockId(isSel ? null : ck.id)}
-                        onDoubleClick={() => {
-                          selectClockId(ck.id)
-                          setGraphMode('latency')
-                        }}
-                      >
-                        <title>
-                          {`${ck.name}${ck.gen_rule ? ` (${ck.gen_rule})` : ''}${ck.period_ns ? ` · T=${ck.period_ns}ns` : ''} · Sinks ${sinksNum.toLocaleString()}${skewVal !== null ? ` · Skew ${skewVal}ps` : ''}${oobVal > 0 ? ` · Bound 이탈 ${oobVal}` : ''} — 클릭: 필터 / 더블클릭: Latency Graph`}
-                        </title>
-                        <rect
-                          x={0}
-                          y={0}
-                          width={card.w}
-                          height={card.h}
-                          rx={6}
-                          className="fp-cts-dom-rect"
-                          stroke={isSel ? col : undefined}
-                          strokeWidth={isSel ? 2 : 1}
-                        />
-                        <rect x={0} y={0} width={4} height={card.h} rx={2} fill={col} />
-                        <rect
-                          x={9}
-                          y={6}
-                          width={15}
-                          height={12}
-                          rx={3}
-                          className={`fp-cts-dom-badge-bg ${card.isGenerated ? 'is-g' : 'is-m'}`}
-                        />
-                        <text
-                          x={16.5}
-                          y={15}
-                          textAnchor="middle"
-                          className={`fp-cts-dom-badge ${card.isGenerated ? 'is-g' : 'is-m'}`}
+                    {/* Clock Domain Cards */}
+                    {domainTreeGraph.cards.map(card => {
+                      const ck = card.clock
+                      const col = clockColorHex(ck.id, isDarkTheme)
+                      const isSel = view.clockId === ck.id
+                      const inFam = activeClockIds === null || activeClockIds.has(ck.id)
+                      const hasKids = card.family.descendantCount > 0
+                      const sinksNum = hasKids ? card.family.familySinks : card.family.directSinks
+                      const skewVal = hasKids ? card.family.globalSkew : ck.global_skew_ps
+                      const oobVal = hasKids ? card.family.familyOob : card.family.directOob
+                      return (
+                        <g
+                          key={`dc-${ck.id}`}
+                          transform={`translate(${card.x}, ${card.y})`}
+                          className={`fp-cts-dom-card${isSel ? ' is-selected' : ''}`}
+                          opacity={inFam ? 1 : 0.34}
+                          onClick={() => {
+                            if (didPanRef.current) return
+                            selectClockId(isSel ? null : ck.id)
+                          }}
+                          onDoubleClick={e => {
+                            e.stopPropagation()
+                            selectClockId(ck.id)
+                            setGraphMode('latency')
+                          }}
                         >
-                          {card.isGenerated ? 'G' : 'M'}
-                        </text>
-                        <text x={28} y={15.5} className="fp-cts-dom-name">
-                          {truncateText(ck.name, ck.period_ns ? 13 : 17)}
-                        </text>
-                        {ck.period_ns && (
-                          <text x={card.w - 6} y={15} textAnchor="end" className="fp-cts-dom-period">
-                            {ck.period_ns}ns
+                          <title>
+                            {`${ck.name}${ck.gen_rule ? ` (${ck.gen_rule})` : ''}${ck.period_ns ? ` · T=${ck.period_ns}ns` : ''} · Sinks ${sinksNum.toLocaleString()}${skewVal !== null ? ` · Skew ${skewVal}ps` : ''}${oobVal > 0 ? ` · Bound 이탈 ${oobVal}` : ''} — 클릭: 필터 / 더블클릭: Latency Graph`}
+                          </title>
+                          <rect
+                            x={0}
+                            y={0}
+                            width={card.w}
+                            height={card.h}
+                            rx={5}
+                            className="fp-cts-dom-rect"
+                            stroke={isSel ? col : undefined}
+                            strokeWidth={isSel ? 2 : 1}
+                          />
+                          <rect x={0} y={0} width={3.5} height={card.h} rx={1.5} fill={col} />
+                          <rect
+                            x={8}
+                            y={5}
+                            width={14}
+                            height={11.5}
+                            rx={3}
+                            className={`fp-cts-dom-badge-bg ${card.isGenerated ? 'is-g' : 'is-m'}`}
+                          />
+                          <text
+                            x={15}
+                            y={13.5}
+                            textAnchor="middle"
+                            className={`fp-cts-dom-badge ${card.isGenerated ? 'is-g' : 'is-m'}`}
+                          >
+                            {card.isGenerated ? 'G' : 'M'}
                           </text>
-                        )}
-                        <text x={10} y={31} className="fp-cts-dom-meta">
-                          {`${sinksNum.toLocaleString()}s${skewVal !== null ? ` · ${Math.round(skewVal)}ps` : ''}`}
-                        </text>
-                        {oobVal > 0 && (
-                          <g transform={`translate(${card.w - 42}, 21)`}>
-                            <rect x={0} y={0} width={36} height={13} rx={3} className="fp-cts-dom-oob-bg" />
-                            <text x={18} y={9.5} textAnchor="middle" className="fp-cts-dom-oob">
-                              이탈 {oobVal}
+                          <text x={26} y={14} className="fp-cts-dom-name">
+                            {truncateText(ck.name, ck.period_ns ? 12 : 16)}
+                          </text>
+                          {ck.period_ns && (
+                            <text x={card.w - 5} y={13.5} textAnchor="end" className="fp-cts-dom-period">
+                              {ck.period_ns}ns
                             </text>
-                          </g>
-                        )}
-                      </g>
-                    )
-                  })}
+                          )}
+                          <text x={9} y={27.5} className="fp-cts-dom-meta">
+                            {`${sinksNum.toLocaleString()}s${skewVal !== null ? ` · ${Math.round(skewVal)}ps` : ''}`}
+                          </text>
+                          {oobVal > 0 && (
+                            <g transform={`translate(${card.w - 39}, 18.5)`}>
+                              <rect x={0} y={0} width={34} height={12} rx={3} className="fp-cts-dom-oob-bg" />
+                              <text x={17} y={9} textAnchor="middle" className="fp-cts-dom-oob">
+                                이탈 {oobVal}
+                              </text>
+                            </g>
+                          )}
+                        </g>
+                      )
+                    })}
+                  </g>
                 </svg>
               </div>
             ) : graphMode === 'hist' ? (
@@ -1710,180 +1856,368 @@ export function CtsAnalyzerDock({
                 </div>
               )
             ) : (
-              <div className="fp-cts-tree-scroll is-sidebar">
-                <svg width={treeGraph.width} height={treeGraph.height} viewBox={`0 0 ${treeGraph.width} ${treeGraph.height}`} className="fp-cts-tree-svg">
-                  {/* Horizontal Y-axis guides (Arrival Latency ps OR Logic Levels) */}
-                  {Array.from({ length: treeGraph.useLatencyY ? 5 : treeGraph.maxDepth + 1 }, (_, i) => {
-                    const denom = treeGraph.useLatencyY ? 4 : Math.max(1, treeGraph.maxDepth)
-                    const y = treeGraph.padT + (i / denom) * treeGraph.usableH
-                    const label = treeGraph.useLatencyY
-                      ? `${Math.round((i / denom) * treeGraph.maxLat)}ps`
-                      : (showSinkBands && i === treeGraph.maxDepth ? 'Sinks' : `L${i}`)
-                    return (
-                      <g key={i}>
-                        <line x1={48} y1={y} x2={treeGraph.width - 58} y2={y} className="fp-cts-axis-line" />
-                        <text x={44} y={y + 3.5} textAnchor="end" className="fp-cts-axis-lbl">{label}</text>
-                      </g>
-                    )
-                  })}
+              <div
+                ref={graphBoxRef}
+                className={`fp-cts-tree-viewport is-sidebar${isGraphExpanded ? ' is-expanded' : ''}${isPanningGraph ? ' is-panning' : ''}`}
+                onPointerDown={handleGraphPointerDown}
+                onPointerMove={handleGraphPointerMove}
+                onPointerUp={handleGraphPointerEnd}
+                onPointerCancel={handleGraphPointerEnd}
+                onDoubleClick={e => {
+                  if (e.target === e.currentTarget || (e.target as Element).tagName === 'svg') {
+                    resetGraphView()
+                  }
+                }}
+              >
+                {treeGraph.nodes.length === 0 ? (
+                  <div className="fp-cts-empty-hist">선택한 클럭의 Clock Tree 셀 데이터가 없습니다.</div>
+                ) : (() => {
+                  const { vpW, vpH, plotH, effPitch, rScale, barH, valToX, slotToY, ticks } = treeProjection
+                  const skewXMin = treeGraph.useLatencyX && treeGraph.sinkMinLat !== null ? valToX(treeGraph.sinkMinLat) : null
+                  const skewXMed = treeGraph.useLatencyX && treeGraph.sinkMedLat !== null ? valToX(treeGraph.sinkMedLat) : null
+                  const skewXMax = treeGraph.useLatencyX && treeGraph.sinkMaxLat !== null ? valToX(treeGraph.sinkMaxLat) : null
+                  const placedGenLabels: { x: number; y: number }[] = []
+                  const baseStrokeW = effPitch < 5.5 ? 1.0 : 1.3
 
-                  {/* Global Skew Window Band (Min ~ Median ~ Max Sink Arrival) */}
-                  {treeGraph.useLatencyY && treeGraph.sinkMinLat !== null && treeGraph.sinkMaxLat !== null && (
-                    <g pointerEvents="none">
-                      <rect
-                        x={48}
-                        y={latToY(treeGraph.sinkMinLat)}
-                        width={Math.max(20, treeGraph.width - 106)}
-                        height={Math.max(2, latToY(treeGraph.sinkMaxLat) - latToY(treeGraph.sinkMinLat))}
-                        fill={isDarkTheme ? '#60a5fa' : '#2563eb'}
-                        fillOpacity={isDarkTheme ? 0.11 : 0.07}
-                      />
-                      <line
-                        x1={48}
-                        y1={latToY(treeGraph.sinkMinLat)}
-                        x2={treeGraph.width - 58}
-                        y2={latToY(treeGraph.sinkMinLat)}
-                        stroke={isDarkTheme ? '#60a5fa' : '#2563eb'}
-                        strokeWidth={1}
-                        strokeDasharray="3 3"
-                        opacity={0.75}
-                      />
-                      {treeGraph.sinkMedLat !== null && (
-                        <line
-                          x1={48}
-                          y1={latToY(treeGraph.sinkMedLat)}
-                          x2={treeGraph.width - 58}
-                          y2={latToY(treeGraph.sinkMedLat)}
-                          stroke={isDarkTheme ? '#4ade80' : '#16a34a'}
-                          strokeWidth={1.1}
-                          strokeDasharray="2 2"
-                          opacity={0.8}
-                        />
-                      )}
-                      <line
-                        x1={48}
-                        y1={latToY(treeGraph.sinkMaxLat)}
-                        x2={treeGraph.width - 58}
-                        y2={latToY(treeGraph.sinkMaxLat)}
-                        stroke={isDarkTheme ? '#f87171' : '#dc2626'}
-                        strokeWidth={1}
-                        strokeDasharray="3 3"
-                        opacity={0.78}
-                      />
-                      <text x={treeGraph.width - 54} y={latToY(treeGraph.sinkMinLat) + 3} className="fp-cts-skew-lbl is-early">
-                        Min {Math.round(treeGraph.sinkMinLat)}
-                      </text>
-                      <text x={treeGraph.width - 54} y={latToY(treeGraph.sinkMaxLat) + 3} className="fp-cts-skew-lbl is-late">
-                        Max {Math.round(treeGraph.sinkMaxLat)}
-                      </text>
-                    </g>
-                  )}
+                  return (
+                    <svg
+                      width={vpW}
+                      height={vpH}
+                      viewBox={`0 0 ${vpW} ${vpH}`}
+                      className="fp-cts-tree-svg"
+                      data-orientation="horizontal"
+                      data-axis-mode={treeGraph.useLatencyX ? 'latency' : 'level'}
+                      data-timing-status={treeGraph.timingStatus}
+                    >
+                      <defs>
+                        <clipPath id={svgClipId}>
+                          <rect x={0} y={TREE_RULER_H} width={vpW} height={plotH} />
+                        </clipPath>
+                      </defs>
 
-                  {/* Edges */}
-                  {treeGraph.edges.map(([p, c]) => {
-                    const inSel = subtreeSet ? (subtreeSet.has(c.nodeId) || (ancestorSet?.has(p.nodeId) && ancestorSet?.has(c.nodeId))) : true
-                    const midY = (p.sy + c.sy) * 0.5
-                    const crossClk = p.clockId !== c.clockId
-                    return (
-                      <path
-                        key={`${p.nodeId}-${c.nodeId}`}
-                        d={`M ${p.sx} ${p.sy} C ${p.sx} ${midY}, ${c.sx} ${midY}, ${c.sx} ${c.sy}`}
-                        fill="none"
-                        stroke={crossClk ? clockColorHex(store.getPrimaryClockId(c.clockId), isDarkTheme) : nodeColor(c)}
-                        strokeWidth={inSel ? (crossClk ? 2 : 1.5) : 1}
-                        strokeDasharray={crossClk ? '4 2' : undefined}
-                        opacity={inSel ? 0.88 : 0.16}
-                      />
-                    )
-                  })}
+                      {/* Clipped Horizontal Fusion Compiler-style Plot Body (Left → Right) */}
+                      <g clipPath={`url(#${svgClipId})`}>
+                        {/* Vertical X-axis Gridlines */}
+                        {ticks.map(t => (
+                          <line
+                            key={`vg-${t.val}`}
+                            x1={t.x}
+                            y1={TREE_RULER_H}
+                            x2={t.x}
+                            y2={vpH}
+                            className="fp-cts-axis-line"
+                          />
+                        ))}
 
-                  {/* Per-leaf Sink Endpoint Latency Whiskers & Spread Bars */}
-                  {showSinkBands && treeGraph.nodes.map(n => {
-                    const sb = n.sinkBand
-                    if (!sb) return null
-                    const inFocus = !subtreeSet || subtreeSet.has(n.nodeId)
-                    const yMin = treeGraph.useLatencyY ? latToY(sb.minLat) : treeGraph.padT + treeGraph.usableH - 8
-                    const yMed = treeGraph.useLatencyY ? latToY(sb.medLat) : treeGraph.padT + treeGraph.usableH - 4
-                    const yMax = treeGraph.useLatencyY ? latToY(sb.maxLat) : treeGraph.padT + treeGraph.usableH
-                    const barCol = sb.oobCount > 0 ? (isDarkTheme ? '#f87171' : '#dc2626') : nodeColor(n)
-                    return (
-                      <g
-                        key={`sb-${n.nodeId}`}
-                        className="fp-cts-node"
-                        opacity={inFocus ? 0.92 : 0.15}
-                        onClick={() => {
-                          selectSink(sb.worstSinkIdx, true)
-                          onDockTabChange('sinks')
-                        }}
-                      >
-                        <title>
-                          {`Leaf N#${n.nodeId} (${store.clockNameById.get(n.clockId)}) 하위 ${sb.count} sinks · ${sb.minLat.toFixed(1)}~${sb.maxLat.toFixed(1)} ps (중앙 ${sb.medLat.toFixed(1)} ps)${sb.oobCount > 0 ? ` · 이탈 ${sb.oobCount}` : ''} — 클릭하여 최악 Sink 경로 추적`}
-                        </title>
-                        <line x1={n.sx} y1={n.sy} x2={n.sx} y2={yMin} stroke={barCol} strokeWidth={1} strokeDasharray="2 2" opacity={0.55} />
-                        <rect
-                          x={n.sx - 4}
-                          y={Math.min(yMin, yMax)}
-                          width={8}
-                          height={Math.max(4, Math.abs(yMax - yMin))}
-                          rx={1.5}
-                          fill={barCol}
-                          fillOpacity={0.22}
-                          stroke={barCol}
-                          strokeWidth={1.25}
-                        />
-                        <line x1={n.sx - 4.5} y1={yMed} x2={n.sx + 4.5} y2={yMed} stroke={barCol} strokeWidth={1.6} />
-                      </g>
-                    )
-                  })}
-
-                  {/* Clock Tree Cell Nodes + Generated Clock Boundary Tags */}
-                  {treeGraph.nodes.map(n => {
-                    const col = nodeColor(n)
-                    const isSelected = view.selectedNodeId === n.nodeId
-                    const isHovered = hoveredNodeId === n.nodeId
-                    const inFocus = !subtreeSet || subtreeSet.has(n.nodeId) || ancestorSet?.has(n.nodeId)
-                    const r = n.role === CTS_ROLE_ROOT ? 6 : n.role === CTS_ROLE_ICG ? 5 : 4
-                    const genName = n.isClockEntry ? (store.clockNameById.get(n.clockId) || '') : ''
-                    return (
-                      <g
-                        key={n.nodeId}
-                        transform={`translate(${n.sx}, ${n.sy})`}
-                        className="fp-cts-node"
-                        opacity={inFocus ? 1 : 0.22}
-                        onMouseEnter={() => onHoverNode(n.nodeId)}
-                        onMouseLeave={() => onHoverNode(null)}
-                        onClick={() => {
-                          const nextSel = isSelected ? null : n.nodeId
-                          onViewChange({ ...view, selectedNodeId: nextSel, selectedSinkIdx: null })
-                          if (nextSel !== null) onFocusNodeInLayout?.(n.xUm, n.yUm)
-                        }}
-                      >
-                        {(isSelected || isHovered) && <circle r={r + 4} fill="none" stroke="currentColor" strokeWidth={1.8} className="fp-cts-node-ring" />}
-                        {n.role === CTS_ROLE_ROOT ? (
-                          <polygon points={`0,${-r} ${r},0 0,${r} ${-r},0`} fill={col} stroke="var(--fp-cts-node-stroke)" strokeWidth={1.1} />
-                        ) : n.role === CTS_ROLE_ICG ? (
-                          <polygon points={`${-r},0 ${-r * 0.5},${-r * 0.86} ${r * 0.5},${-r * 0.86} ${r},0 ${r * 0.5},${r * 0.86} ${-r * 0.5},${r * 0.86}`} fill={col} stroke="var(--fp-cts-node-stroke)" strokeWidth={0.9} />
-                        ) : (n.role === CTS_ROLE_MUX || n.role === CTS_ROLE_DIV) ? (
-                          <rect x={-r * 0.85} y={-r * 0.85} width={r * 1.7} height={r * 1.7} rx={1.5} fill={col} stroke="var(--fp-cts-node-stroke)" strokeWidth={0.9} />
-                        ) : (n.role === CTS_ROLE_BUF || n.role === CTS_ROLE_INV) ? (
-                          <polygon points={`${-r * 0.85},${-r * 0.85} ${r},0 ${-r * 0.85},${r * 0.85}`} fill={col} stroke="var(--fp-cts-node-stroke)" strokeWidth={0.8} />
-                        ) : (
-                          <circle r={r} fill={col} stroke="var(--fp-cts-node-stroke)" strokeWidth={0.8} />
+                        {/* Vertical Global Skew Window Band (Min ~ Med ~ Max Sink Arrival) */}
+                        {skewXMin !== null && skewXMax !== null && (
+                          <g pointerEvents="none">
+                            <rect
+                              x={Math.min(skewXMin, skewXMax)}
+                              y={TREE_RULER_H}
+                              width={Math.max(2, Math.abs(skewXMax - skewXMin))}
+                              height={plotH}
+                              fill={isDarkTheme ? '#60a5fa' : '#2563eb'}
+                              fillOpacity={isDarkTheme ? 0.12 : 0.08}
+                            />
+                            <line
+                              x1={skewXMin}
+                              y1={TREE_RULER_H}
+                              x2={skewXMin}
+                              y2={vpH}
+                              stroke={isDarkTheme ? '#60a5fa' : '#2563eb'}
+                              strokeWidth={1}
+                              strokeDasharray="3 3"
+                              opacity={0.78}
+                            />
+                            {skewXMed !== null && (
+                              <line
+                                x1={skewXMed}
+                                y1={TREE_RULER_H}
+                                x2={skewXMed}
+                                y2={vpH}
+                                stroke={isDarkTheme ? '#4ade80' : '#16a34a'}
+                                strokeWidth={1.1}
+                                strokeDasharray="2 2"
+                                opacity={0.82}
+                              />
+                            )}
+                            <line
+                              x1={skewXMax}
+                              y1={TREE_RULER_H}
+                              x2={skewXMax}
+                              y2={vpH}
+                              stroke={isDarkTheme ? '#f87171' : '#dc2626'}
+                              strokeWidth={1}
+                              strokeDasharray="3 3"
+                              opacity={0.82}
+                            />
+                            {Math.abs(skewXMax - skewXMin) >= 56 ? (
+                              <>
+                                {skewXMin >= -2 && skewXMin <= vpW + 2 && (
+                                  <text
+                                    x={skewXMin >= 48 ? skewXMin - 3 : skewXMin + 3}
+                                    y={TREE_RULER_H + 11}
+                                    textAnchor={skewXMin >= 48 ? 'end' : 'start'}
+                                    className="fp-cts-skew-lbl is-early"
+                                  >
+                                    Min {Math.round(treeGraph.sinkMinLat!)}
+                                  </text>
+                                )}
+                                {skewXMax >= -2 && skewXMax <= vpW + 2 && (
+                                  <text
+                                    x={skewXMax <= vpW - 52 ? skewXMax + 3 : skewXMax - 3}
+                                    y={TREE_RULER_H + 11}
+                                    textAnchor={skewXMax <= vpW - 52 ? 'start' : 'end'}
+                                    className="fp-cts-skew-lbl is-late"
+                                  >
+                                    Max {Math.round(treeGraph.sinkMaxLat!)}
+                                  </text>
+                                )}
+                              </>
+                            ) : (
+                              skewXMax >= 0 && skewXMin <= vpW && (
+                                <text
+                                  x={Math.max(40, Math.min(vpW - 40, (skewXMin + skewXMax) * 0.5))}
+                                  y={TREE_RULER_H + 11}
+                                  textAnchor="middle"
+                                  className="fp-cts-skew-lbl is-late"
+                                >
+                                  {`${Math.round(treeGraph.sinkMinLat!)}~${Math.round(treeGraph.sinkMaxLat!)}ps`}
+                                </text>
+                              )
+                            )}
+                          </g>
                         )}
-                        {genName && (
-                          <text
-                            x={r + 4}
-                            y={3}
-                            className="fp-cts-gen-node-lbl"
-                            fill={clockColorHex(store.getPrimaryClockId(n.clockId), isDarkTheme)}
-                          >
-                            {truncateText(genName, 14)}
-                          </text>
-                        )}
+
+                        {/* Orthogonal Fusion Compiler Edges: vertical drop from parent X, then horizontal delay segment to child X */}
+                        {treeGraph.edges.map(([p, c]) => {
+                          const px = valToX(p.xVal)
+                          const py = slotToY(p.ySlot)
+                          const cx = valToX(c.xVal)
+                          const cy = slotToY(c.ySlot)
+                          if (
+                            (py < TREE_RULER_H - 12 && cy < TREE_RULER_H - 12) ||
+                            (py > vpH + 12 && cy > vpH + 12) ||
+                            (px < -24 && cx < -24) ||
+                            (px > vpW + 24 && cx > vpW + 24)
+                          ) {
+                            return null
+                          }
+                          const inSel = subtreeSet
+                            ? (subtreeSet.has(c.nodeId) || (ancestorSet?.has(p.nodeId) && ancestorSet?.has(c.nodeId)))
+                            : true
+                          const crossClk = p.clockId !== c.clockId
+                          return (
+                            <path
+                              key={`${p.nodeId}-${c.nodeId}`}
+                              d={`M ${px} ${py} V ${cy} H ${cx}`}
+                              fill="none"
+                              stroke={crossClk ? clockColorHex(store.getPrimaryClockId(c.clockId), isDarkTheme) : nodeColor(c)}
+                              strokeWidth={inSel ? (crossClk ? baseStrokeW + 0.5 : baseStrokeW) : 0.85}
+                              strokeDasharray={crossClk ? '4 2' : (c.isTimingEstimated ? '2 2' : undefined)}
+                              opacity={inSel ? 0.86 : 0.15}
+                            />
+                          )
+                        })}
+
+                        {/* Per-leaf Horizontal Sink Endpoint Latency Whiskers & Spread Bars */}
+                        {showSinkBands && treeGraph.nodes.map(n => {
+                          const sb = n.sinkBand
+                          if (!sb) return null
+                          const ny = slotToY(n.ySlot)
+                          if (ny < TREE_RULER_H - 12 || ny > vpH + 12) return null
+                          const nx = valToX(n.xVal)
+                          const inFocus = !subtreeSet || subtreeSet.has(n.nodeId)
+                          const barCol = sb.oobCount > 0 ? (isDarkTheme ? '#f87171' : '#dc2626') : nodeColor(n)
+                          const hasBandLat = treeGraph.useLatencyX && Number.isFinite(sb.minLat) && Number.isFinite(sb.maxLat)
+                          const xMin = hasBandLat ? valToX(sb.minLat) : valToX(treeGraph.maxDepth) - 5
+                          const xMed = hasBandLat && Number.isFinite(sb.medLat) ? valToX(sb.medLat) : valToX(treeGraph.maxDepth)
+                          const xMax = hasBandLat ? valToX(sb.maxLat) : valToX(treeGraph.maxDepth) + 5
+                          const boxX = Math.min(xMin, xMax)
+                          const boxW = Math.max(3, Math.abs(xMax - xMin))
+                          const whiskerEnd = nx <= boxX ? boxX : (nx >= boxX + boxW ? boxX + boxW : nx)
+                          return (
+                            <g
+                              key={`sb-${n.nodeId}`}
+                              className="fp-cts-node"
+                              opacity={inFocus ? 0.92 : 0.14}
+                              onClick={() => {
+                                if (didPanRef.current) return
+                                selectSink(sb.worstSinkIdx, true)
+                                onDockTabChange('sinks')
+                              }}
+                            >
+                              <title>
+                                {`${sb.isRolledUp ? 'Subtree' : 'Leaf'} N#${n.nodeId} (${store.clockNameById.get(n.clockId)}) 하위 ${sb.count.toLocaleString()} sinks${hasBandLat ? ` · ${sb.minLat.toFixed(1)}~${sb.maxLat.toFixed(1)} ps (중앙 ${sb.medLat.toFixed(1)} ps)` : ''}${sb.oobCount > 0 ? ` · 이탈 ${sb.oobCount}` : ''} — 클릭하여 최악 Sink 경로 추적`}
+                              </title>
+                              <line x1={nx} y1={ny} x2={whiskerEnd} y2={ny} stroke={barCol} strokeWidth={0.95} strokeDasharray="2 2" opacity={0.58} />
+                              <rect
+                                x={boxX}
+                                y={ny - barH * 0.5}
+                                width={boxW}
+                                height={barH}
+                                rx={1.2}
+                                fill={barCol}
+                                fillOpacity={0.24}
+                                stroke={barCol}
+                                strokeWidth={1.1}
+                              />
+                              <line
+                                x1={xMed}
+                                y1={ny - barH * 0.68}
+                                x2={xMed}
+                                y2={ny + barH * 0.68}
+                                stroke={barCol}
+                                strokeWidth={1.5}
+                              />
+                            </g>
+                          )
+                        })}
+
+                        {/* Clock Tree Cell Nodes + Anti-Collision Generated Clock Tags */}
+                        {treeGraph.nodes.map(n => {
+                          const nx = valToX(n.xVal)
+                          const ny = slotToY(n.ySlot)
+                          if (ny < TREE_RULER_H - 12 || ny > vpH + 12 || nx < -24 || nx > vpW + 24) return null
+                          const col = nodeColor(n)
+                          const isSelected = view.selectedNodeId === n.nodeId
+                          const isHovered = hoveredNodeId === n.nodeId
+                          const inFocus = !subtreeSet || subtreeSet.has(n.nodeId) || ancestorSet?.has(n.nodeId)
+                          const baseR = n.role === CTS_ROLE_ROOT ? 4.8 : n.role === CTS_ROLE_ICG ? 4.1 : (n.role === CTS_ROLE_MUX || n.role === CTS_ROLE_DIV || n.role === CTS_ROLE_BUF || n.role === CTS_ROLE_INV) ? 3.7 : 3.2
+                          const r = baseR * rScale
+                          const genName = n.isClockEntry ? (store.clockNameById.get(n.clockId) || '') : ''
+                          let showGenLabel = false
+                          if (genName) {
+                            const lx = nx + r + 3
+                            const ly = ny - r - 2
+                            const collides = placedGenLabels.some(p => Math.abs(p.y - ly) < 11 && Math.abs(p.x - lx) < 76)
+                            if (!collides) {
+                              placedGenLabels.push({ x: lx, y: ly })
+                              showGenLabel = true
+                            }
+                          }
+                          return (
+                            <g
+                              key={n.nodeId}
+                              transform={`translate(${nx}, ${ny})`}
+                              className="fp-cts-node"
+                              data-node-id={n.nodeId}
+                              data-x-val={Number.isFinite(n.xVal) ? n.xVal.toFixed(2) : ''}
+                              opacity={inFocus ? 1 : 0.2}
+                              onMouseEnter={() => onHoverNode(n.nodeId)}
+                              onMouseLeave={() => onHoverNode(null)}
+                              onClick={() => {
+                                if (didPanRef.current) return
+                                const nextSel = isSelected ? null : n.nodeId
+                                onViewChange({ ...view, selectedNodeId: nextSel, selectedSinkIdx: null })
+                                if (nextSel !== null) onFocusNodeInLayout?.(n.xUm, n.yUm)
+                              }}
+                            >
+                              <title>
+                                {`N#${n.nodeId} · ${CTS_ROLE_LABELS[n.role] || 'Cell'} · ${store.clockNameById.get(n.clockId)} · L${n.depth}${Number.isFinite(n.arrivalPs) ? ` · ${n.arrivalPs.toFixed(1)}ps` : Number.isFinite(n.plotArrivalPs) ? ` · ~${n.plotArrivalPs.toFixed(1)}ps (보간)` : ''}${n.stageDelayPs !== null ? ` (+${n.stageDelayPs}ps)` : ''} · Sink ${n.sinkCount.toLocaleString()}${n.prunedChildCount > 0 ? ` · 하위 +${n.prunedChildCount}셀 집계` : ''}`}
+                              </title>
+                              {(isSelected || isHovered) && (
+                                <circle r={r + 3.5} fill="none" stroke="currentColor" strokeWidth={1.6} className="fp-cts-node-ring" />
+                              )}
+                              {n.prunedChildCount > 0 && (
+                                <circle r={r + 2} fill="none" stroke={col} strokeWidth={0.9} strokeDasharray="2 1.5" opacity={0.85} />
+                              )}
+                              {n.role === CTS_ROLE_ROOT ? (
+                                <polygon
+                                  points={`0,${-r} ${r},0 0,${r} ${-r},0`}
+                                  fill={col}
+                                  fillOpacity={n.isTimingEstimated ? 0.65 : 1}
+                                  stroke="var(--fp-cts-node-stroke)"
+                                  strokeWidth={1}
+                                  strokeDasharray={n.isTimingEstimated ? '2 1.5' : undefined}
+                                />
+                              ) : n.role === CTS_ROLE_ICG ? (
+                                <polygon
+                                  points={`${-r},0 ${-r * 0.5},${-r * 0.86} ${r * 0.5},${-r * 0.86} ${r},0 ${r * 0.5},${r * 0.86} ${-r * 0.5},${r * 0.86}`}
+                                  fill={col}
+                                  fillOpacity={n.isTimingEstimated ? 0.65 : 1}
+                                  stroke="var(--fp-cts-node-stroke)"
+                                  strokeWidth={0.85}
+                                  strokeDasharray={n.isTimingEstimated ? '2 1.5' : undefined}
+                                />
+                              ) : (n.role === CTS_ROLE_MUX || n.role === CTS_ROLE_DIV) ? (
+                                <rect
+                                  x={-r * 0.85}
+                                  y={-r * 0.85}
+                                  width={r * 1.7}
+                                  height={r * 1.7}
+                                  rx={1.2}
+                                  fill={col}
+                                  fillOpacity={n.isTimingEstimated ? 0.65 : 1}
+                                  stroke="var(--fp-cts-node-stroke)"
+                                  strokeWidth={0.85}
+                                  strokeDasharray={n.isTimingEstimated ? '2 1.5' : undefined}
+                                />
+                              ) : (n.role === CTS_ROLE_BUF || n.role === CTS_ROLE_INV) ? (
+                                <polygon
+                                  points={`${-r * 0.85},${-r * 0.85} ${r},0 ${-r * 0.85},${r * 0.85}`}
+                                  fill={col}
+                                  fillOpacity={n.isTimingEstimated ? 0.65 : 1}
+                                  stroke="var(--fp-cts-node-stroke)"
+                                  strokeWidth={0.75}
+                                  strokeDasharray={n.isTimingEstimated ? '2 1.5' : undefined}
+                                />
+                              ) : (
+                                <circle
+                                  r={r}
+                                  fill={col}
+                                  fillOpacity={n.isTimingEstimated ? 0.65 : 1}
+                                  stroke="var(--fp-cts-node-stroke)"
+                                  strokeWidth={0.75}
+                                  strokeDasharray={n.isTimingEstimated ? '2 1.5' : undefined}
+                                />
+                              )}
+                              {showGenLabel && (
+                                <text
+                                  x={r + 3}
+                                  y={-r - 2}
+                                  className="fp-cts-gen-node-lbl"
+                                  fill={clockColorHex(store.getPrimaryClockId(n.clockId), isDarkTheme)}
+                                >
+                                  {truncateText(genName, 14)}
+                                </text>
+                              )}
+                            </g>
+                          )
+                        })}
                       </g>
-                    )
-                  })}
-                </svg>
+
+                      {/* Pinned Top Horizontal Axis Ruler (Arrival Latency ps OR Logic Levels) */}
+                      <g className="fp-cts-ruler" pointerEvents="none">
+                        <rect x={0} y={0} width={vpW} height={TREE_RULER_H} className="fp-cts-ruler-bg" />
+                        <line x1={0} y1={TREE_RULER_H} x2={vpW} y2={TREE_RULER_H} className="fp-cts-ruler-border" />
+                        {skewXMin !== null && skewXMax !== null && (
+                          <rect
+                            x={Math.max(0, Math.min(skewXMin, skewXMax))}
+                            y={TREE_RULER_H - 3}
+                            width={Math.max(2, Math.abs(skewXMax - skewXMin))}
+                            height={3}
+                            fill={isDarkTheme ? '#60a5fa' : '#2563eb'}
+                            opacity={0.75}
+                          />
+                        )}
+                        {ticks.map(t => {
+                          const clampedX = Math.max(18, Math.min(vpW - 18, t.x))
+                          const anchor = t.x < 22 ? 'start' : t.x > vpW - 22 ? 'end' : 'middle'
+                          return (
+                            <g key={`rt-${t.val}`}>
+                              <line x1={t.x} y1={TREE_RULER_H - 4} x2={t.x} y2={TREE_RULER_H} className="fp-cts-ruler-tick" />
+                              <text x={anchor === 'middle' ? clampedX : (anchor === 'start' ? Math.max(4, t.x) : Math.min(vpW - 4, t.x))} y={14.5} textAnchor={anchor} className="fp-cts-axis-lbl">
+                                {t.label}
+                              </text>
+                            </g>
+                          )
+                        })}
+                      </g>
+                    </svg>
+                  )
+                })()}
               </div>
             )}
           </div>
