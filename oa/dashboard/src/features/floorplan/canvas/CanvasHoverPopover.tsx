@@ -6,7 +6,7 @@ import {
   polygonArea,
   type EffectiveMacroBox,
 } from '../floorplanApi'
-import { depthColorHex, type CtsPackStore } from '../ctsPack'
+import { depthColorHex, type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { PT_RESOLUTION_LABEL, formatPtTime, type ResolvedPtTimingPath } from '../ptTiming'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import {
@@ -26,6 +26,7 @@ export interface CanvasHoverPopoverProps {
   isDarkTheme: boolean
   ctsActive: boolean
   ctsPackStore?: CtsPackStore | null
+  ctsView?: CtsViewState | null
   hoveredSinkRec: HoveredSinkRecord | null
   sinkTipPos: { x: number; y: number } | null
   hovered: EffectiveMacroBox | undefined
@@ -53,6 +54,7 @@ export function CanvasHoverPopover({
   isDarkTheme,
   ctsActive,
   ctsPackStore,
+  ctsView,
   hoveredSinkRec,
   sinkTipPos,
   hovered,
@@ -79,9 +81,15 @@ export function CanvasHoverPopover({
           >
             <div className="fp-pop-head">
               <span className="fp-cts-kind-tag">{hoveredSinkRec.kind}</span>
-              <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(hoveredSinkRec.depth, isDarkTheme), color: depthColorHex(hoveredSinkRec.depth, isDarkTheme) }}>
-                L{hoveredSinkRec.depth}
-              </span>
+              {(() => {
+                const ds = ctsPackStore && ctsView ? ctsPackStore.resolveDepthScale(ctsView) : null
+                const col = depthColorHex(hoveredSinkRec.depth, isDarkTheme, ds ? { min: ds.scaleMin, max: ds.scaleMax } : null)
+                return (
+                  <span className="fp-cts-lvl-tag" style={{ borderColor: col, color: col }}>
+                    L{hoveredSinkRec.depth}
+                  </span>
+                )
+              })()}
               {hoveredSinkRec.outOfBound && <span className="fp-cts-oob-tag">Bound 이탈</span>}
             </div>
             <strong>{hoveredSinkRec.label}</strong>

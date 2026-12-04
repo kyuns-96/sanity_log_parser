@@ -9,9 +9,9 @@ import { moduleLayerFocusKey, type ModuleLayer } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
 import type { CellHighlightLayer } from '../cellGl'
 import {
-  CTS_DEPTH_PALETTE,
   type CtsPackStore,
   type CtsViewState,
+  branchColorHex,
   clockColorHex,
   depthColorHex,
 } from '../ctsPack'
@@ -691,24 +691,39 @@ export async function captureFloorplanCanvasSnapshot(
             cx += itemW + 8
           }
         } else if (ctsPackStore && ctsView?.enabled) {
-          const maxD = Math.min(8, ctsPackStore.index.totals.max_depth)
-          const modeLabel = ctsView.colorBy === 'depth' ? 'CTS Depth:'
-            : ctsView.colorBy === 'latency' ? 'CTS Latency (Early→Late):'
-            : ctsView.colorBy === 'skew' ? 'CTS Skew (-Early / 0 / +Late):'
+          const dScale = ctsPackStore.resolveDepthScale(ctsView)
+          const sinkDepthRange = { min: dScale.scaleMin, max: dScale.scaleMax }
+          const timing = ctsPackStore.resolveTimingScale(ctsView)
+          const modeLabel = ctsView.colorBy === 'depth' ? `CTS Depth (L${dScale.scaleMin}~L${dScale.scaleMax}):`
+            : ctsView.colorBy === 'subtree' ? 'CTS Branch (Subtree):'
+            : ctsView.colorBy === 'icg' ? 'CTS ICG Domain:'
+            : ctsView.colorBy === 'latency' ? `CTS Latency (${Math.round(timing.minLat)}~${Math.round(timing.maxLat)}ps):`
+            : ctsView.colorBy === 'skew' ? `CTS Skew (±${Math.round(timing.maxAbsSkew)}ps):`
             : ctsView.colorBy === 'bound' ? 'CTS Bound:'
             : ctsView.colorBy === 'clock' ? 'CTS Clock:'
-            : 'CTS Slew:'
+            : `CTS Slew (${Math.round(timing.minSlew)}~${Math.round(timing.maxSlew)}ps):`
           ctx.fillStyle = footerInk
           ctx.fillText(modeLabel, cx, cy)
           cx += ctx.measureText(modeLabel).width + 10
           if (ctsView.colorBy === 'depth') {
-            for (let d = 0; d <= maxD; d++) {
-              ctx.fillStyle = depthColorHex(d, isDarkTheme)
+            for (const d of dScale.chipDepths.slice(0, 10)) {
+              ctx.fillStyle = depthColorHex(d, isDarkTheme, sinkDepthRange)
               ctx.fillRect(cx, cy - 4, 9, 9)
               ctx.fillStyle = footerText
               const t = `L${d}`
               ctx.fillText(t, cx + 12, cy)
               cx += ctx.measureText(t).width + 20
+            }
+          } else if (ctsView.colorBy === 'subtree' || ctsView.colorBy === 'icg') {
+            const grp = ctsView.colorBy === 'subtree'
+              ? ctsPackStore.resolveSubtreeColoring(ctsView)
+              : ctsPackStore.resolveIcgColoring(ctsView)
+            for (const g of grp.groups.slice(0, 6)) {
+              ctx.fillStyle = branchColorHex(g.groupIdx, isDarkTheme)
+              ctx.fillRect(cx, cy - 4, 9, 9)
+              ctx.fillStyle = footerText
+              ctx.fillText(g.label, cx + 12, cy)
+              cx += ctx.measureText(g.label).width + 20
             }
           } else if (ctsView.colorBy === 'bound') {
             ctx.fillStyle = isDarkTheme ? '#60a5fa' : '#2563eb'; ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = footerText; ctx.fillText('Bound 정상', cx + 12, cy); cx += 88

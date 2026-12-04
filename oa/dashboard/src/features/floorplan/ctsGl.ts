@@ -25,10 +25,12 @@ import {
   CTS_SINK_FLAG_SLEW_VIOL,
   type CtsPackStore,
   type CtsViewState,
+  branchColorHex,
   clockColorHex,
   depthColorHex,
   divergingSkewRgb,
   metalColorHex,
+  rgbToHex,
   spectrumRgb,
 } from './ctsPack'
 
@@ -55,21 +57,27 @@ function hexToRgb(hex: string): [number, number, number] {
   return [0.15, 0.45, 0.88]
 }
 
-function rgbToHex(rgb: [number, number, number]): string {
-  const h = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0')
-  return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`
-}
-
-/** Shared timing-range helper used by cell outlines, macro outlines, and Sink Pins table. */
+/** Shared timing-range helper used by cell outlines, macro outlines, and Sink Pins table (P2..P98 percentile scaled). */
 export function resolveCtsTimingBounds(store: CtsPackStore, activeClockIds: Set<number> | null): {
   minLat: number
   latSpan: number
   maxAbsSkew: number
+  minSlew: number
   maxSlew: number
+  slewSpan: number
 } {
-  const activeClocks = activeClockIds === null
-    ? store.index.clocks
-    : store.index.clocks.filter(c => activeClockIds.has(c.id))
+  if (activeClockIds === null) {
+    const ts = store.resolveTimingScale({ clockId: null, includeDerivedClocks: true })
+    return {
+      minLat: ts.minLat,
+      latSpan: ts.latSpan,
+      maxAbsSkew: ts.maxAbsSkew,
+      minSlew: ts.minSlew,
+      maxSlew: ts.maxSlew,
+      slewSpan: ts.slewSpan,
+    }
+  }
+  const activeClocks = store.index.clocks.filter(c => activeClockIds.has(c.id))
   let minLat = Infinity
   let maxLat = -Infinity
   let maxAbsSkew = 20
@@ -84,7 +92,7 @@ export function resolveCtsTimingBounds(store: CtsPackStore, activeClockIds: Set<
     minLat = 0
     maxLat = 100
   }
-  return { minLat, latSpan: Math.max(1, maxLat - minLat), maxAbsSkew, maxSlew }
+  return { minLat, latSpan: Math.max(1, maxLat - minLat), maxAbsSkew, minSlew: 0, maxSlew, slewSpan: Math.max(1, maxSlew) }
 }
 
 function resolveColorClockId(store: CtsPackStore, view: CtsViewState, rawClockId: number): number {
@@ -102,6 +110,7 @@ export function resolveCtsSinkColorHex(
   opts: {
     clockId: number
     depth: number
+    parentNodeId?: number
     arrivalPs: number | null
     skewPs: number | null
     slewPs: number | null
@@ -110,15 +119,27 @@ export function resolveCtsSinkColorHex(
   },
   darkMode = false,
 ): string {
-  const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, store.resolveActiveClockIds(view))
+  const timing = store.resolveTimingScale(view)
+  if (view.colorBy === 'subtree') {
+    const sub = store.resolveSubtreeColoring(view)
+    const pIdx = opts.parentNodeId !== undefined ? store.nodeIdxById.get(opts.parentNodeId) : undefined
+    const g = pIdx !== undefined ? sub.nodeIdxToGroup[pIdx] : -1
+    return branchColorHex(g, darkMode)
+  }
+  if (view.colorBy === 'icg') {
+    const icg = store.resolveIcgColoring(view)
+    const pIdx = opts.parentNodeId !== undefined ? store.nodeIdxById.get(opts.parentNodeId) : undefined
+    const g = pIdx !== undefined ? icg.nodeIdxToGroup[pIdx] : -1
+    return branchColorHex(g, darkMode)
+  }
   if (view.colorBy === 'latency' && opts.arrivalPs !== null && Number.isFinite(opts.arrivalPs)) {
-    return rgbToHex(spectrumRgb((opts.arrivalPs - minLat) / latSpan, darkMode))
+    return rgbToHex(spectrumRgb((opts.arrivalPs - timing.minLat) / timing.latSpan, darkMode))
   }
   if (view.colorBy === 'skew' && opts.skewPs !== null && Number.isFinite(opts.skewPs)) {
-    return rgbToHex(divergingSkewRgb(opts.skewPs / maxAbsSkew, darkMode))
+    return rgbToHex(divergingSkewRgb(opts.skewPs / timing.maxAbsSkew, darkMode))
   }
   if (view.colorBy === 'slew' && opts.slewPs !== null && opts.slewPs > 0) {
-    return rgbToHex(spectrumRgb(opts.slewPs / Math.max(1, maxSlew), darkMode))
+    return rgbToHex(spectrumRgb((opts.slewPs - timing.minSlew) / timing.slewSpan, darkMode))
   }
   if (view.colorBy === 'clock') {
     return clockColorHex(resolveColorClockId(store, view, opts.clockId), darkMode)
@@ -128,7 +149,11 @@ export function resolveCtsSinkColorHex(
     if (opts.boundId === CTS_NO_BOUND) return '#94a3b8'
     return clockColorHex(opts.boundId, darkMode)
   }
-  return depthColorHex(store.getEffectiveDepth(opts.clockId, opts.depth, view.clockId), darkMode)
+  const dScale = store.resolveDepthScale(view)
+  return depthColorHex(store.getEffectiveDepth(opts.clockId, opts.depth, view.clockId), darkMode, {
+    min: dScale.scaleMin,
+    max: dScale.scaleMax,
+  })
 }
 
 // ── WebGL2 Shaders ───────────────────────────────────────────────────────────
@@ -394,10 +419,22 @@ export class CtsOverlayRenderer {
     }
 
     const activeClockIds = store.resolveActiveClockIds(view)
-    const { minLat, latSpan, maxAbsSkew, maxSlew } = resolveCtsTimingBounds(store, activeClockIds)
-    const depthRgb = Array.from({ length: 16 }, (_, i) => hexToRgb(depthColorHex(i, darkMode)))
+    const timing = store.resolveTimingScale(view)
+    const { minLat, latSpan, maxAbsSkew, minSlew, slewSpan } = timing
+    const dScale = store.resolveDepthScale(view)
+    const sinkDepthRange = { min: dScale.scaleMin, max: dScale.scaleMax }
+    const treeDepthRange = { min: 0, max: Math.max(1, dScale.maxNodeDepth) }
+    const sinkDepthRgb = Array.from({ length: 256 }, (_, i) => hexToRgb(depthColorHex(i, darkMode, sinkDepthRange)))
+    const treeDepthRgb = Array.from({ length: 256 }, (_, i) => hexToRgb(depthColorHex(i, darkMode, treeDepthRange)))
     const metalRgb = store.index.metal_layers.map((m, i) => hexToRgb(metalColorHex(m, i, darkMode)))
     const clkRgb = Array.from({ length: 16 }, (_, i) => hexToRgb(clockColorHex(i, darkMode)))
+    const branchRgb = Array.from({ length: 16 }, (_, i) => hexToRgb(branchColorHex(i, darkMode)))
+    const ungroupedRgb = hexToRgb(branchColorHex(-1, darkMode))
+    const groupColoring = view.colorBy === 'subtree'
+      ? store.resolveSubtreeColoring(view)
+      : view.colorBy === 'icg'
+        ? store.resolveIcgColoring(view)
+        : null
     const focusRgb: [number, number, number] = darkMode ? [0.95, 0.97, 1.0] : [0.06, 0.09, 0.16]
     const cellFillRgb: [number, number, number] = darkMode ? [0.078, 0.125, 0.192] : [1.0, 1.0, 1.0]
 
@@ -455,7 +492,7 @@ export class CtsOverlayRenderer {
             ? (darkMode ? [0.38, 0.65, 0.98] : [0.11, 0.35, 0.88])
             : (darkMode ? [0.18, 0.83, 0.75] : [0.05, 0.62, 0.55])
         } else {
-          rgb = depthRgb[Math.min(dep, depthRgb.length - 1)]
+          rgb = treeDepthRgb[Math.max(0, Math.min(255, dep))]
         }
 
         let alpha = isTrunk ? 0.68 : 0.30
@@ -559,12 +596,16 @@ export class CtsOverlayRenderer {
         const isSibling = selSinkParent !== null && s.parentNodeId[i] === selSinkParent
 
         let rgb: [number, number, number]
-        if (view.colorBy === 'latency' && Number.isFinite(arr)) {
+        if (groupColoring) {
+          const pIdx = store.nodeIdxById.get(s.parentNodeId[i])
+          const g = pIdx !== undefined ? groupColoring.nodeIdxToGroup[pIdx] : -1
+          rgb = g >= 0 ? branchRgb[g % branchRgb.length] : ungroupedRgb
+        } else if (view.colorBy === 'latency' && Number.isFinite(arr)) {
           rgb = spectrumRgb((arr - minLat) / latSpan, darkMode)
         } else if (view.colorBy === 'skew' && Number.isFinite(skw)) {
           rgb = divergingSkewRgb(skw / maxAbsSkew, darkMode)
         } else if (view.colorBy === 'slew' && slw > 0) {
-          rgb = spectrumRgb(slw / Math.max(1, maxSlew), darkMode)
+          rgb = spectrumRgb((slw - minSlew) / slewSpan, darkMode)
         } else if (view.colorBy === 'clock') {
           rgb = clkRgb[resolveColorClockId(store, view, cid) % clkRgb.length]
         } else if (view.colorBy === 'bound') {
@@ -572,7 +613,7 @@ export class CtsOverlayRenderer {
           else if (bid === CTS_NO_BOUND) rgb = [0.58, 0.64, 0.72]
           else rgb = clkRgb[bid % clkRgb.length]
         } else {
-          rgb = depthRgb[Math.min(dep, depthRgb.length - 1)]
+          rgb = sinkDepthRgb[Math.max(0, Math.min(255, dep))]
         }
 
         const isEmph = active && (
@@ -618,12 +659,15 @@ export class CtsOverlayRenderer {
           (view.selectedBoundId === null || nd.boundId[i] === view.selectedBoundId)
 
         let rgb: [number, number, number]
-        if (view.colorBy === 'latency' && Number.isFinite(arr)) {
+        if (groupColoring) {
+          const g = groupColoring.nodeIdxToGroup[i]
+          rgb = g >= 0 ? branchRgb[g % branchRgb.length] : ungroupedRgb
+        } else if (view.colorBy === 'latency' && Number.isFinite(arr)) {
           rgb = spectrumRgb((arr - minLat) / latSpan, darkMode)
         } else if (view.colorBy === 'clock') {
           rgb = clkRgb[resolveColorClockId(store, view, cid) % clkRgb.length]
         } else {
-          rgb = depthRgb[Math.min(dep, depthRgb.length - 1)]
+          rgb = treeDepthRgb[Math.max(0, Math.min(255, dep))]
         }
 
         const isRoot = role === CTS_ROLE_ROOT

@@ -117,8 +117,99 @@ export const CTS_CLOCK_PALETTE_DARK: readonly string[] = [
   '#f472b6',
 ]
 
-export type CtsColorMode = 'depth' | 'latency' | 'skew' | 'slew' | 'clock' | 'bound'
+/** High-contrast 16-color categorical palette for Clock Subtree / ICG domains. */
+export const CTS_BRANCH_PALETTE: readonly string[] = [
+  '#2563eb', // blue
+  '#ea580c', // orange
+  '#059669', // emerald
+  '#9333ea', // purple
+  '#dc2626', // red
+  '#0891b2', // cyan
+  '#ca8a04', // amber
+  '#db2777', // pink
+  '#4f46e5', // indigo
+  '#16a34a', // green
+  '#d97706', // ochre
+  '#0284c7', // sky
+  '#c026d3', // fuchsia
+  '#65a30d', // lime
+  '#e11d48', // rose
+  '#0d9488', // teal
+]
+
+export const CTS_BRANCH_PALETTE_DARK: readonly string[] = [
+  '#60a5fa', // blue
+  '#fb923c', // orange
+  '#34d399', // emerald
+  '#c084fc', // purple
+  '#f87171', // red
+  '#22d3ee', // cyan
+  '#facc15', // yellow
+  '#f472b6', // pink
+  '#818cf8', // indigo
+  '#4ade80', // green
+  '#fbbf24', // amber
+  '#38bdf8', // sky
+  '#e879f9', // fuchsia
+  '#a3e635', // lime
+  '#fb7185', // rose
+  '#2dd4bf', // teal
+]
+
+export type CtsColorMode = 'depth' | 'subtree' | 'icg' | 'latency' | 'skew' | 'slew' | 'clock' | 'bound'
 export type CtsRouteColorMode = 'metal' | 'depth' | 'clock' | 'trunk_leaf'
+
+export interface CtsDepthRange {
+  min: number
+  max: number
+}
+
+export interface CtsDepthScale {
+  absMin: number
+  absMax: number
+  scaleMin: number
+  scaleMax: number
+  maxNodeDepth: number
+  presentDepths: number[]
+  chipDepths: number[]
+  depthCounts: Uint32Array
+  totalSinks: number
+}
+
+export interface CtsTimingScale {
+  hasLatency: boolean
+  hasSkew: boolean
+  hasSlew: boolean
+  minLat: number
+  maxLat: number
+  latSpan: number
+  absMinLat: number
+  absMaxLat: number
+  maxAbsSkew: number
+  absMaxSkew: number
+  minSlew: number
+  maxSlew: number
+  slewSpan: number
+  isClipped: boolean
+}
+
+export interface CtsColorGroupItem {
+  groupIdx: number
+  nodeId: number
+  depth: number
+  role: number
+  label: string
+  sinkCount: number
+  clockId: number
+}
+
+export interface CtsGroupColoring {
+  kind: 'subtree' | 'icg'
+  /** Maps dense node index (0..nodes.count-1) -> groupIdx (0..groups.length-1), or -1 if ungrouped. */
+  nodeIdxToGroup: Int16Array
+  groups: CtsColorGroupItem[]
+  ungroupedSinkCount: number
+}
 
 export interface CtsViewState {
   enabled: boolean
@@ -129,6 +220,7 @@ export interface CtsViewState {
   longestPathClockNames?: string[] // optional target clock names for cross-project re-binding / preset persistence
   showLongestPathGenPoints?: boolean // default true: show generated clock point markers on longest paths
   colorBy: CtsColorMode
+  subtreeBuckets?: number // target branch count for colorBy === 'subtree' (default 12)
   routeColorBy: CtsRouteColorMode
   showBounds: boolean
   showClockCells: boolean
@@ -432,6 +524,13 @@ export class CtsPackStore {
   readonly duplicateSinkCount: number
   readonly uniqueOobSinkCount: number
   readonly orderedClockIds: number[]
+  readonly hasTiming: boolean
+  readonly hasSkewTiming: boolean
+  private readonly depthScaleCache = new Map<string, CtsDepthScale>()
+  private readonly timingScaleCache = new Map<string, CtsTimingScale>()
+  private readonly subtreeColorCache = new Map<string, CtsGroupColoring>()
+  private readonly icgColorCache = new Map<string, CtsGroupColoring>()
+  private nearestIcgNodeIdx: Int32Array | null = null
 
   constructor(index: CtsPackIndex, nodes: DecodedCtsNodes, sinks: DecodedCtsSinks, routes: DecodedCtsRoutes) {
     this.index = index
@@ -838,6 +937,26 @@ export class CtsPackStore {
     const remainingIds = index.clocks.map(c => c.id).filter(id => !visitedOrder.has(id)).sort(compareClocksBySinksDesc)
     for (const id of remainingIds) walkOrder(id)
     this.orderedClockIds = ordered
+
+    let hasLat = index.clocks.some(c => c.has_timing && c.min_latency_ps !== null)
+    let hasSkw = index.clocks.some(c => c.has_timing && c.global_skew_ps !== null)
+    if ((!hasLat || !hasSkw) && sinks.count > 0) {
+      const stride = Math.max(1, Math.floor(sinks.count / 2048))
+      for (let i = 0; i < sinks.count; i += stride) {
+        if (!hasLat && Number.isFinite(sinks.arrivalPs[i])) hasLat = true
+        if (!hasSkw && Number.isFinite(sinks.skewPs[i])) hasSkw = true
+        if (hasLat && hasSkw) break
+      }
+    }
+    this.hasTiming = hasLat || hasSkw
+    this.hasSkewTiming = hasSkw
+  }
+
+  /** Recommended default color mode: Skew when timing exists, else Latency, else adaptive Depth. */
+  getRecommendedColorMode(): CtsColorMode {
+    if (this.hasSkewTiming) return 'skew'
+    if (this.hasTiming) return 'latency'
+    return 'depth'
   }
 
   getMemberClockIds(rawClockId: number): number[] {
@@ -1121,10 +1240,667 @@ export class CtsPackStore {
     }
     return bestIdx >= 0 ? bestIdx : null
   }
+
+  /**
+   * Compute adaptive sink depth range (P2..P98 clipped when outliers stretch the span beyond 14 levels)
+   * so deep trees (e.g. L60~L70 sinks, or macro CLK at L4 + FF sinks at L60~L70) span the full palette.
+   */
+  resolveDepthScale(view: Pick<CtsViewState, 'clockId' | 'includeDerivedClocks'>): CtsDepthScale {
+    const key = `${view.clockId ?? 'all'}:${view.includeDerivedClocks !== false ? 1 : 0}`
+    const cached = this.depthScaleCache.get(key)
+    if (cached) return cached
+
+    const activeClockIds = this.resolveActiveClockIds({
+      ...DEFAULT_CTS_VIEW_STATE,
+      clockId: view.clockId,
+      includeDerivedClocks: view.includeDerivedClocks,
+    })
+    const s = this.sinks
+    const counts = new Uint32Array(256)
+    let totalSinks = 0
+    for (let i = 0; i < s.count; i++) {
+      const cid = s.clockId[i]
+      if (activeClockIds !== null && !activeClockIds.has(cid)) continue
+      const dep = this.getEffectiveDepth(cid, s.depth[i], view.clockId)
+      counts[dep]++
+      totalSinks++
+    }
+
+    const presentDepths: number[] = []
+    for (let d = 0; d < 256; d++) {
+      if (counts[d] > 0) presentDepths.push(d)
+    }
+
+    let maxNodeDepth = 0
+    if (activeClockIds === null) {
+      maxNodeDepth = this.index.totals.max_depth
+    } else {
+      for (const ck of this.index.clocks) {
+        if (activeClockIds.has(ck.id) && ck.max_depth > maxNodeDepth) maxNodeDepth = ck.max_depth
+      }
+    }
+    if (presentDepths.length > 0 && presentDepths[presentDepths.length - 1] > maxNodeDepth) {
+      maxNodeDepth = presentDepths[presentDepths.length - 1]
+    }
+
+    let absMin = 0
+    let absMax = maxNodeDepth
+    let scaleMin = 0
+    let scaleMax = maxNodeDepth
+
+    if (presentDepths.length > 0) {
+      absMin = presentDepths[0]
+      absMax = presentDepths[presentDepths.length - 1]
+      if (absMax - absMin <= 14 || totalSinks < 25) {
+        scaleMin = absMin
+        scaleMax = absMax
+      } else {
+        const loTarget = Math.max(1, Math.floor(totalSinks * 0.02))
+        const hiTarget = Math.max(loTarget, Math.ceil(totalSinks * 0.98))
+        let acc = 0
+        scaleMin = absMin
+        scaleMax = absMax
+        let foundLo = false
+        for (let k = 0; k < presentDepths.length; k++) {
+          const d = presentDepths[k]
+          acc += counts[d]
+          if (!foundLo && acc >= loTarget) {
+            scaleMin = d
+            foundLo = true
+          }
+          if (acc >= hiTarget) {
+            scaleMax = d
+            break
+          }
+        }
+        if (scaleMax <= scaleMin) {
+          scaleMin = absMin
+          scaleMax = absMax
+        }
+      }
+    } else {
+      let minFallback = 255
+      let maxFallback = 0
+      for (const ck of this.index.clocks) {
+        if (activeClockIds !== null && !activeClockIds.has(ck.id)) continue
+        if (ck.min_depth < minFallback) minFallback = ck.min_depth
+        if (ck.max_depth > maxFallback) maxFallback = ck.max_depth
+      }
+      absMin = minFallback === 255 ? 0 : minFallback
+      absMax = maxFallback
+      scaleMin = absMin
+      scaleMax = absMax
+      for (let d = absMin; d <= absMax; d++) presentDepths.push(d)
+    }
+
+    let chipDepths: number[]
+    if (presentDepths.length <= 14) {
+      chipDepths = presentDepths
+    } else {
+      const inWindow = presentDepths.filter(d => d >= scaleMin && d <= scaleMax)
+      const picked = new Set<number>([absMin, absMax])
+      const src = inWindow.length > 0 ? inWindow : presentDepths
+      const budget = 12
+      if (src.length <= budget) {
+        for (const d of src) picked.add(d)
+      } else {
+        for (let i = 0; i < budget; i++) {
+          const idx = Math.round((i / (budget - 1)) * (src.length - 1))
+          picked.add(src[idx])
+        }
+      }
+      chipDepths = [...picked].sort((a, b) => a - b)
+    }
+
+    const res: CtsDepthScale = {
+      absMin,
+      absMax,
+      scaleMin,
+      scaleMax,
+      maxNodeDepth,
+      presentDepths,
+      chipDepths,
+      depthCounts: counts,
+      totalSinks,
+    }
+    this.depthScaleCache.set(key, res)
+    return res
+  }
+
+  /**
+   * Compute P2..P98 percentile timing bounds via strided sampling (<= 16K samples, <1ms on 500K sinks)
+   * so isolated timing outliers never flatten the color contrast of the main distribution.
+   */
+  resolveTimingScale(view: Pick<CtsViewState, 'clockId' | 'includeDerivedClocks'>): CtsTimingScale {
+    const key = `${view.clockId ?? 'all'}:${view.includeDerivedClocks !== false ? 1 : 0}`
+    const cached = this.timingScaleCache.get(key)
+    if (cached) return cached
+
+    const activeClockIds = this.resolveActiveClockIds({
+      ...DEFAULT_CTS_VIEW_STATE,
+      clockId: view.clockId,
+      includeDerivedClocks: view.includeDerivedClocks,
+    })
+    const activeClocks = activeClockIds === null
+      ? this.index.clocks
+      : this.index.clocks.filter(c => activeClockIds.has(c.id))
+
+    let metaMinLat = Infinity
+    let metaMaxLat = -Infinity
+    let metaMaxSkew = 0
+    let metaMaxSlew = 0
+    for (const c of activeClocks) {
+      if (c.min_latency_ps !== null && c.min_latency_ps < metaMinLat) metaMinLat = c.min_latency_ps
+      if (c.max_latency_ps !== null && c.max_latency_ps > metaMaxLat) metaMaxLat = c.max_latency_ps
+      if (c.global_skew_ps !== null && c.global_skew_ps * 0.6 > metaMaxSkew) metaMaxSkew = c.global_skew_ps * 0.6
+      if (c.max_slew_ps !== null && c.max_slew_ps > metaMaxSlew) metaMaxSlew = c.max_slew_ps
+    }
+
+    const s = this.sinks
+    const latSamples: number[] = []
+    const absSkewSamples: number[] = []
+    const slewSamples: number[] = []
+    let absMinLat = Infinity
+    let absMaxLat = -Infinity
+    let absMaxSkew = 0
+    let absMaxSlew = 0
+
+    if (s.count > 0) {
+      const stride = Math.max(1, Math.floor(s.count / 16384))
+      for (let i = 0; i < s.count; i += stride) {
+        if (activeClockIds !== null && !activeClockIds.has(s.clockId[i])) continue
+        const arr = s.arrivalPs[i]
+        if (Number.isFinite(arr)) {
+          latSamples.push(arr)
+          if (arr < absMinLat) absMinLat = arr
+          if (arr > absMaxLat) absMaxLat = arr
+        }
+        const skw = s.skewPs[i]
+        if (Number.isFinite(skw)) {
+          const a = Math.abs(skw)
+          absSkewSamples.push(a)
+          if (a > absMaxSkew) absMaxSkew = a
+        }
+        const slw = s.slewPs[i]
+        if (Number.isFinite(slw) && slw > 0) {
+          slewSamples.push(slw)
+          if (slw > absMaxSlew) absMaxSlew = slw
+        }
+      }
+      // If active clock had sparse sinks missed by stride, fall back to a full scan of matching sinks
+      if (activeClockIds !== null && latSamples.length === 0 && absSkewSamples.length === 0 && stride > 1) {
+        for (let i = 0; i < s.count; i++) {
+          if (!activeClockIds.has(s.clockId[i])) continue
+          const arr = s.arrivalPs[i]
+          if (Number.isFinite(arr)) {
+            latSamples.push(arr)
+            if (arr < absMinLat) absMinLat = arr
+            if (arr > absMaxLat) absMaxLat = arr
+          }
+          const skw = s.skewPs[i]
+          if (Number.isFinite(skw)) {
+            const a = Math.abs(skw)
+            absSkewSamples.push(a)
+            if (a > absMaxSkew) absMaxSkew = a
+          }
+          const slw = s.slewPs[i]
+          if (Number.isFinite(slw) && slw > 0) {
+            slewSamples.push(slw)
+            if (slw > absMaxSlew) absMaxSlew = slw
+          }
+          if (latSamples.length >= 16384) break
+        }
+      }
+    }
+
+    const pickPct = (sorted: number[], p: number): number => {
+      if (sorted.length === 0) return 0
+      const idx = Math.max(0, Math.min(sorted.length - 1, Math.floor(p * (sorted.length - 1))))
+      return sorted[idx]
+    }
+
+    let isClipped = false
+    let minLat = Number.isFinite(metaMinLat) ? metaMinLat : 0
+    let maxLat = Number.isFinite(metaMaxLat) ? metaMaxLat : 100
+    const hasLatency = latSamples.length > 0 || (Number.isFinite(metaMinLat) && Number.isFinite(metaMaxLat))
+    if (latSamples.length >= 20) {
+      latSamples.sort((a, b) => a - b)
+      const p2 = pickPct(latSamples, 0.02)
+      const p98 = pickPct(latSamples, 0.98)
+      if (p98 - p2 >= 1) {
+        minLat = p2
+        maxLat = p98
+        if (p2 > absMinLat + 0.5 || p98 < absMaxLat - 0.5) isClipped = true
+      } else {
+        minLat = absMinLat
+        maxLat = absMaxLat
+      }
+    } else if (latSamples.length > 0) {
+      minLat = absMinLat
+      maxLat = absMaxLat
+    } else {
+      absMinLat = minLat
+      absMaxLat = maxLat
+    }
+    if (!Number.isFinite(minLat) || !Number.isFinite(maxLat) || maxLat <= minLat) {
+      minLat = Number.isFinite(minLat) ? minLat : 0
+      maxLat = minLat + 100
+    }
+
+    const hasSkew = absSkewSamples.length > 0 || metaMaxSkew > 0
+    let maxAbsSkew = Math.max(10, metaMaxSkew || 20)
+    if (absSkewSamples.length >= 20) {
+      absSkewSamples.sort((a, b) => a - b)
+      const p98 = pickPct(absSkewSamples, 0.98)
+      if (p98 >= 1) {
+        maxAbsSkew = Math.max(5, p98)
+        if (p98 < absMaxSkew - 0.5) isClipped = true
+      } else if (absMaxSkew > 0) {
+        maxAbsSkew = Math.max(5, absMaxSkew)
+      }
+    } else if (absMaxSkew > 0) {
+      maxAbsSkew = Math.max(5, absMaxSkew)
+    } else {
+      absMaxSkew = maxAbsSkew
+    }
+
+    const hasSlew = slewSamples.length > 0 || metaMaxSlew > 0
+    let minSlew = 0
+    let maxSlew = Math.max(10, metaMaxSlew || 40)
+    if (slewSamples.length >= 20) {
+      slewSamples.sort((a, b) => a - b)
+      const p2 = pickPct(slewSamples, 0.02)
+      const p98 = pickPct(slewSamples, 0.98)
+      if (p98 - p2 >= 1) {
+        minSlew = p2
+        maxSlew = p98
+      } else {
+        minSlew = 0
+        maxSlew = Math.max(1, absMaxSlew)
+      }
+    } else if (absMaxSlew > 0) {
+      minSlew = 0
+      maxSlew = Math.max(1, absMaxSlew)
+    }
+
+    const res: CtsTimingScale = {
+      hasLatency,
+      hasSkew,
+      hasSlew,
+      minLat,
+      maxLat,
+      latSpan: Math.max(1, maxLat - minLat),
+      absMinLat: Number.isFinite(absMinLat) ? absMinLat : minLat,
+      absMaxLat: Number.isFinite(absMaxLat) ? absMaxLat : maxLat,
+      maxAbsSkew: Math.max(1, maxAbsSkew),
+      absMaxSkew: Math.max(maxAbsSkew, absMaxSkew),
+      minSlew,
+      maxSlew,
+      slewSpan: Math.max(1, maxSlew - minSlew),
+      isClipped,
+    }
+    this.timingScaleCache.set(key, res)
+    return res
+  }
+
+  /**
+   * Partition the active clock tree into balanced major trunk subtrees via greedy largest-subtree splitting.
+   * Works cleanly for both shallow (L8) and deep (L70) trees by collapsing fanout-1 buffer chains automatically.
+   */
+  resolveSubtreeColoring(
+    view: Pick<CtsViewState, 'clockId' | 'includeDerivedClocks' | 'subtreeBuckets'>,
+  ): CtsGroupColoring {
+    const targetK = Math.max(4, Math.min(24, Math.round(view.subtreeBuckets ?? 12)))
+    const key = `${view.clockId ?? 'all'}:${view.includeDerivedClocks !== false ? 1 : 0}:${targetK}`
+    const cached = this.subtreeColorCache.get(key)
+    if (cached) return cached
+
+    const nd = this.nodes
+    const s = this.sinks
+    const nCount = nd.count
+    const nodeIdxToGroup = new Int16Array(nCount)
+    nodeIdxToGroup.fill(-1)
+
+    if (nCount === 0 || s.count === 0) {
+      const empty: CtsGroupColoring = { kind: 'subtree', nodeIdxToGroup, groups: [], ungroupedSinkCount: s.count }
+      this.subtreeColorCache.set(key, empty)
+      return empty
+    }
+
+    const activeClockIds = this.resolveActiveClockIds({
+      ...DEFAULT_CTS_VIEW_STATE,
+      clockId: view.clockId,
+      includeDerivedClocks: view.includeDerivedClocks,
+    })
+
+    // 1. Direct active sink counts per node
+    const directSinks = new Uint32Array(nCount)
+    let ungrouped = 0
+    for (let i = 0; i < s.count; i++) {
+      if (activeClockIds !== null && !activeClockIds.has(s.clockId[i])) continue
+      const pIdx = this.nodeIdxById.get(s.parentNodeId[i])
+      if (pIdx !== undefined) directSinks[pIdx]++
+      else ungrouped++
+    }
+
+    // 2. Bottom-up subtree sink aggregation via Kahn's topological order (cycle-safe, non-recursive)
+    const parentIdxArr = new Int32Array(nCount)
+    const childDeg = new Uint32Array(nCount)
+    const activeNode = new Uint8Array(nCount)
+    for (let i = 0; i < nCount; i++) {
+      const isAct = activeClockIds === null || activeClockIds.has(nd.clockId[i])
+      activeNode[i] = isAct ? 1 : 0
+      const pid = nd.parentId[i]
+      const pIdx = pid >= 0 ? (this.nodeIdxById.get(pid) ?? -1) : -1
+      if (pIdx >= 0 && pIdx !== i && activeNode[i]) {
+        parentIdxArr[i] = pIdx
+      } else {
+        parentIdxArr[i] = -1
+      }
+    }
+    for (let i = 0; i < nCount; i++) {
+      const pIdx = parentIdxArr[i]
+      if (pIdx >= 0 && activeNode[pIdx]) {
+        childDeg[pIdx]++
+      } else {
+        parentIdxArr[i] = -1
+      }
+    }
+
+    const subtreeSinks = new Uint32Array(directSinks)
+    const queue = new Int32Array(nCount)
+    let qHead = 0
+    let qTail = 0
+    for (let i = 0; i < nCount; i++) {
+      if (childDeg[i] === 0) queue[qTail++] = i
+    }
+    while (qHead < qTail) {
+      const idx = queue[qHead++]
+      const pIdx = parentIdxArr[idx]
+      if (pIdx >= 0) {
+        subtreeSinks[pIdx] += subtreeSinks[idx]
+        if (childDeg[pIdx] > 0) {
+          childDeg[pIdx]--
+          if (childDeg[pIdx] === 0) queue[qTail++] = pIdx
+        }
+      }
+    }
+
+    const activeKidsOf = (idx: number): number[] => {
+      const rawKids = this.childrenByNodeId.get(nd.nodeId[idx])
+      if (!rawKids || rawKids.length === 0) return []
+      const out: number[] = []
+      for (let k = 0; k < rawKids.length; k++) {
+        const cIdx = this.nodeIdxById.get(rawKids[k])
+        if (cIdx !== undefined && parentIdxArr[cIdx] === idx && subtreeSinks[cIdx] > 0) {
+          out.push(cIdx)
+        }
+      }
+      return out
+    }
+
+    // Collapse fanout-1 buffer chains down to the actual branching node
+    const compressChain = (startIdx: number): number => {
+      let cur = startIdx
+      let guard = 0
+      while (guard++ < 512) {
+        if (directSinks[cur] > 0) break
+        const kids = activeKidsOf(cur)
+        if (kids.length !== 1) break
+        cur = kids[0]
+      }
+      return cur
+    }
+
+    // 3. Collect starting active roots
+    const frontierSet = new Set<number>()
+    const frontier: number[] = []
+    for (let i = 0; i < nCount; i++) {
+      if (parentIdxArr[i] < 0 && subtreeSinks[i] > 0) {
+        if (!frontierSet.has(i)) {
+          frontierSet.add(i)
+          frontier.push(i)
+        }
+      }
+    }
+
+    // 4. Greedily split the largest splittable subtree until we reach targetK
+    //    Collapse fanout-1 chains ONLY when finding the next real branch point to split,
+    //    so each resulting branch keeps its true entry node (e.g. L17 ICG) and covers its entire chain.
+    const unsplit = new Set<number>()
+    while (frontier.length < targetK) {
+      let bestPos = -1
+      let bestSinks = 0
+      for (let i = 0; i < frontier.length; i++) {
+        const idx = frontier[i]
+        if (unsplit.has(idx)) continue
+        if (subtreeSinks[idx] > bestSinks) {
+          bestSinks = subtreeSinks[idx]
+          bestPos = i
+        }
+      }
+      if (bestPos < 0 || bestSinks <= 1) break
+      const idx = frontier[bestPos]
+      const splitAt = compressChain(idx)
+      const kids = activeKidsOf(splitAt)
+      if (kids.length === 0 || (kids.length === 1 && directSinks[splitAt] === 0)) {
+        unsplit.add(idx)
+        continue
+      }
+      // If splitting a huge fanout leaf node would explode well past targetK, stop splitting that node
+      if (frontier.length - 1 + kids.length > targetK + 8 && frontier.length >= 4) {
+        unsplit.add(idx)
+        continue
+      }
+      frontier.splice(bestPos, 1)
+      frontierSet.delete(idx)
+      for (const kIdx of kids) {
+        if (!frontierSet.has(kIdx)) {
+          frontierSet.add(kIdx)
+          frontier.push(kIdx)
+        }
+      }
+    }
+
+    // Keep groups sorted by sink count descending and cap to 24 labeled groups (rest merge into nearest palette slot)
+    frontier.sort((a, b) => subtreeSinks[b] - subtreeSinks[a])
+    const groups: CtsColorGroupItem[] = []
+    for (let g = 0; g < frontier.length; g++) {
+      const rootIdx = frontier[g]
+      const rootNid = nd.nodeId[rootIdx]
+      const rawCid = nd.clockId[rootIdx]
+      const effDep = this.getEffectiveDepth(rawCid, nd.depth[rootIdx], view.clockId)
+      const role = nd.role[rootIdx]
+      const roleLbl = CTS_ROLE_LABELS[role] || 'BUF'
+      groups.push({
+        groupIdx: g,
+        nodeId: rootNid,
+        depth: effDep,
+        role,
+        label: `B${g + 1} · L${effDep} ${roleLbl}`,
+        sinkCount: subtreeSinks[rootIdx],
+        clockId: this.getPrimaryClockId(rawCid),
+      })
+      // Propagate groupIdx to all descendants of rootIdx
+      const stack = [rootIdx]
+      while (stack.length > 0) {
+        const cur = stack.pop()!
+        if (nodeIdxToGroup[cur] !== -1) continue
+        nodeIdxToGroup[cur] = g
+        const kids = this.childrenByNodeId.get(nd.nodeId[cur])
+        if (!kids) continue
+        for (let k = 0; k < kids.length; k++) {
+          const cIdx = this.nodeIdxById.get(kids[k])
+          if (cIdx !== undefined && parentIdxArr[cIdx] === cur && nodeIdxToGroup[cIdx] === -1) {
+            stack.push(cIdx)
+          }
+        }
+      }
+    }
+
+    // For any split ancestor node above the frontier (or nodes with direct sinks alongside child branches),
+    // inherit the group of their heaviest grouped child so clock cells and direct sinks never lose color.
+    for (let q = 0; q < qTail; q++) {
+      const idx = queue[q]
+      if (nodeIdxToGroup[idx] !== -1 || !activeNode[idx] || subtreeSinks[idx] === 0) continue
+      const kids = this.childrenByNodeId.get(nd.nodeId[idx])
+      if (!kids) continue
+      let bestG = -1
+      let bestCnt = -1
+      for (let k = 0; k < kids.length; k++) {
+        const cIdx = this.nodeIdxById.get(kids[k])
+        if (cIdx !== undefined && nodeIdxToGroup[cIdx] !== -1 && subtreeSinks[cIdx] > bestCnt) {
+          bestCnt = subtreeSinks[cIdx]
+          bestG = nodeIdxToGroup[cIdx]
+        }
+      }
+      if (bestG !== -1) nodeIdxToGroup[idx] = bestG
+    }
+
+    const res: CtsGroupColoring = {
+      kind: 'subtree',
+      nodeIdxToGroup,
+      groups,
+      ungroupedSinkCount: ungrouped,
+    }
+    this.subtreeColorCache.set(key, res)
+    return res
+  }
+
+  /**
+   * Color every sink and clock cell by its nearest enclosing ICG (Integrated Clock Gating cell).
+   * Ungated sinks receive groupIdx = -1 (neutral slate) so gated vs ungated regions pop immediately.
+   */
+  resolveIcgColoring(view: Pick<CtsViewState, 'clockId' | 'includeDerivedClocks'>): CtsGroupColoring {
+    const key = `${view.clockId ?? 'all'}:${view.includeDerivedClocks !== false ? 1 : 0}`
+    const cached = this.icgColorCache.get(key)
+    if (cached) return cached
+
+    const nd = this.nodes
+    const s = this.sinks
+    const nCount = nd.count
+    const nodeIdxToGroup = new Int16Array(nCount)
+    nodeIdxToGroup.fill(-1)
+
+    if (nCount === 0) {
+      const empty: CtsGroupColoring = { kind: 'icg', nodeIdxToGroup, groups: [], ungroupedSinkCount: s.count }
+      this.icgColorCache.set(key, empty)
+      return empty
+    }
+
+    // Lazily memoize nearest enclosing ICG node index for every node once per store
+    if (!this.nearestIcgNodeIdx) {
+      const nearest = new Int32Array(nCount)
+      nearest.fill(-2) // -2 = unvisited, -1 = none
+      const path: number[] = []
+      for (let i = 0; i < nCount; i++) {
+        if (nearest[i] !== -2) continue
+        path.length = 0
+        let cur = i
+        let found = -1
+        let guard = 0
+        while (cur >= 0 && guard++ < 512) {
+          if (nearest[cur] !== -2) {
+            found = nearest[cur]
+            break
+          }
+          if (nd.role[cur] === CTS_ROLE_ICG) {
+            found = cur
+            nearest[cur] = cur
+            break
+          }
+          path.push(cur)
+          nearest[cur] = -1 // cycle guard
+          const pid = nd.parentId[cur]
+          cur = pid >= 0 ? (this.nodeIdxById.get(pid) ?? -1) : -1
+        }
+        for (let k = 0; k < path.length; k++) {
+          nearest[path[k]] = found
+        }
+      }
+      this.nearestIcgNodeIdx = nearest
+    }
+
+    const nearest = this.nearestIcgNodeIdx
+    const activeClockIds = this.resolveActiveClockIds({
+      ...DEFAULT_CTS_VIEW_STATE,
+      clockId: view.clockId,
+      includeDerivedClocks: view.includeDerivedClocks,
+    })
+
+    const icgSinkCounts = new Map<number, number>()
+    let ungrouped = 0
+    for (let i = 0; i < s.count; i++) {
+      if (activeClockIds !== null && !activeClockIds.has(s.clockId[i])) continue
+      const pIdx = this.nodeIdxById.get(s.parentNodeId[i])
+      const icgIdx = pIdx !== undefined ? nearest[pIdx] : -1
+      if (icgIdx >= 0) {
+        icgSinkCounts.set(icgIdx, (icgSinkCounts.get(icgIdx) ?? 0) + 1)
+      } else {
+        ungrouped++
+      }
+    }
+
+    const sortedIcgs = [...icgSinkCounts.entries()].sort((a, b) => b[1] - a[1])
+    const icgIdxToGroup = new Map<number, number>()
+    const groups: CtsColorGroupItem[] = []
+    for (let g = 0; g < sortedIcgs.length; g++) {
+      const [icgIdx, cnt] = sortedIcgs[g]
+      icgIdxToGroup.set(icgIdx, g)
+      const rawCid = nd.clockId[icgIdx]
+      const effDep = this.getEffectiveDepth(rawCid, nd.depth[icgIdx], view.clockId)
+      groups.push({
+        groupIdx: g,
+        nodeId: nd.nodeId[icgIdx],
+        depth: effDep,
+        role: CTS_ROLE_ICG,
+        label: `ICG #${g + 1} · L${effDep}`,
+        sinkCount: cnt,
+        clockId: this.getPrimaryClockId(rawCid),
+      })
+    }
+
+    for (let i = 0; i < nCount; i++) {
+      const icgIdx = nearest[i]
+      if (icgIdx >= 0) {
+        const g = icgIdxToGroup.get(icgIdx)
+        if (g !== undefined) nodeIdxToGroup[i] = g
+      }
+    }
+
+    const res: CtsGroupColoring = {
+      kind: 'icg',
+      nodeIdxToGroup,
+      groups,
+      ungroupedSinkCount: ungrouped,
+    }
+    this.icgColorCache.set(key, res)
+    return res
+  }
 }
 
-export function depthColorHex(depth: number, darkMode = false): string {
+export function rgbToHex(rgb: [number, number, number]): string {
+  const h = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0')
+  return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`
+}
+
+export function branchColorHex(groupIdx: number, darkMode = false): string {
+  if (groupIdx < 0) return darkMode ? '#64748b' : '#94a3b8'
+  const pal = darkMode ? CTS_BRANCH_PALETTE_DARK : CTS_BRANCH_PALETTE
+  return pal[Math.abs(groupIdx) % pal.length]
+}
+
+export function depthColorHex(depth: number, darkMode = false, range?: CtsDepthRange | null): string {
   const pal = darkMode ? CTS_DEPTH_PALETTE_DARK : CTS_DEPTH_PALETTE
+  if (range) {
+    const span = range.max - range.min
+    if (span <= 0) return pal[0]
+    const t = Math.max(0, Math.min(1, (depth - range.min) / span))
+    if (span < pal.length) {
+      return pal[Math.round(t * (pal.length - 1))]
+    }
+    return rgbToHex(spectrumRgb(t, darkMode))
+  }
   return pal[Math.max(0, Math.min(pal.length - 1, depth))]
 }
 

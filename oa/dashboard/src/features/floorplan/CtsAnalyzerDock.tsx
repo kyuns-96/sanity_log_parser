@@ -63,6 +63,7 @@ import {
   type CtsPackStore,
   type CtsSinkRecord,
   type CtsViewState,
+  branchColorHex,
   clockColorHex,
   depthColorHex,
   divergingSkewRgb,
@@ -1044,7 +1045,30 @@ export function CtsAnalyzerDock({
     skewGroupFilter !== 'all',
   )
 
+  const depthScale = useMemo(
+    () => store.resolveDepthScale(view),
+    [store, view.clockId, view.includeDerivedClocks],
+  )
+  const sinkDepthRange = useMemo(
+    () => ({ min: depthScale.scaleMin, max: depthScale.scaleMax }),
+    [depthScale.scaleMin, depthScale.scaleMax],
+  )
+  const treeDepthRange = useMemo(
+    () => ({ min: 0, max: Math.max(1, depthScale.maxNodeDepth) }),
+    [depthScale.maxNodeDepth],
+  )
+  const groupColoring = useMemo(() => {
+    if (view.colorBy === 'subtree') return store.resolveSubtreeColoring(view)
+    if (view.colorBy === 'icg') return store.resolveIcgColoring(view)
+    return null
+  }, [store, view.colorBy, view.clockId, view.includeDerivedClocks, view.subtreeBuckets])
+
   const nodeColor = (n: HorizontalTreeNode): string => {
+    if (groupColoring) {
+      const idx = store.nodeIdxById.get(n.nodeId)
+      const g = idx !== undefined ? groupColoring.nodeIdxToGroup[idx] : -1
+      return branchColorHex(g, isDarkTheme)
+    }
     if (view.colorBy === 'latency' && Number.isFinite(n.plotArrivalPs)) {
       const span = Math.max(1, treeGraph.axisMax - treeGraph.axisMin)
       const t = treeGraph.useLatencyX
@@ -1053,7 +1077,7 @@ export function CtsAnalyzerDock({
       return rgbCss(spectrumRgb(t, isDarkTheme))
     }
     if (view.colorBy === 'clock') return clockColorHex(store.getPrimaryClockId(n.clockId), isDarkTheme)
-    return depthColorHex(n.depth, isDarkTheme)
+    return depthColorHex(n.depth, isDarkTheme, treeDepthRange)
   }
 
   // ── Family-aware Histogram (dynamically aggregates unique physical sinks across M → G → G) ──
@@ -1065,7 +1089,7 @@ export function CtsAnalyzerDock({
         return activeClock.depth_hist.map((cnt, dep) => ({
           label: `L${dep}`,
           count: cnt,
-          color: depthColorHex(dep, isDarkTheme),
+          color: depthColorHex(dep, isDarkTheme, sinkDepthRange),
           lo: dep,
           hi: dep,
           active: view.selectedDepth === dep,
@@ -1109,7 +1133,7 @@ export function CtsAnalyzerDock({
       return counts.map((cnt, dep) => ({
         label: `L${dep}`,
         count: cnt,
-        color: depthColorHex(dep, isDarkTheme),
+        color: depthColorHex(dep, isDarkTheme, sinkDepthRange),
         lo: dep,
         hi: dep,
         active: view.selectedDepth === dep,
@@ -1147,7 +1171,7 @@ export function CtsAnalyzerDock({
       const active = Boolean(rng && Math.abs(rng[0] - lo) < 0.35 && Math.abs(rng[1] - hi) < 0.35)
       return { label: `${Math.round(lo)}~${Math.round(hi)} ps`, count: cnt, color, lo, hi, active }
     })
-  }, [store, activeClock, graphClockIds, histMetric, view.selectedDepth, view.latencyRangePs, view.skewRangePs, isDarkTheme])
+  }, [store, activeClock, graphClockIds, histMetric, view.selectedDepth, view.latencyRangePs, view.skewRangePs, isDarkTheme, sinkDepthRange])
 
   const maxHistCount = Math.max(1, ...histData.map(b => b.count))
 
@@ -1370,7 +1394,7 @@ export function CtsAnalyzerDock({
                         </div>
                       </td>
                       <td className="is-num is-mono">
-                        <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(row.depth, isDarkTheme), color: depthColorHex(row.depth, isDarkTheme) }}>
+                        <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(row.depth, isDarkTheme, sinkDepthRange), color: depthColorHex(row.depth, isDarkTheme, sinkDepthRange) }}>
                           L{row.depth}
                         </span>
                       </td>
@@ -1490,7 +1514,7 @@ export function CtsAnalyzerDock({
                           title={`클릭 시 (${st.xUm.toFixed(1)}, ${st.yUm.toFixed(1)}) µm 로 이동`}
                         >
                           <td className="is-mono">
-                            <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(st.depth, isDarkTheme), color: depthColorHex(st.depth, isDarkTheme) }}>L{st.depth}</span>{' '}
+                            <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(st.depth, isDarkTheme, treeDepthRange), color: depthColorHex(st.depth, isDarkTheme, treeDepthRange) }}>L{st.depth}</span>{' '}
                             {st.idLabel}
                             {clkChanged && (
                               <span
