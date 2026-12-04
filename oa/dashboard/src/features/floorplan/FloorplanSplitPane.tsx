@@ -1460,6 +1460,10 @@ export function SecondarySplitPane({
           onSelectCell={setHighlightedCell}
           ctsPackStore={ctsPackStore}
           routingPackStore={routingPackStore}
+          fpVersionId={detail.fp_version.id}
+          netRoutePackSummary={detail.net_route_pack ?? null}
+          authRequest={authRequest}
+          demoMode={demo}
           ctsView={ctsView}
           onCtsViewChange={handleCtsViewChange}
           ctsDockOpen={isFocused && inspectorTab === 'cts' && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree') && !(isFullscreen && floatingNavCollapsed)}

@@ -35,6 +35,7 @@ from .ai_planner import (
 from .preset_store import ChecklistPresetStore, ViewerPresetStore
 from .service import (
     ConfluencePublishOptionsInput,
+    QueryNetRoutesBinaryInput,
     QueryNetRoutesInput,
     SaveBlockSettingsInput,
     SaveChecklistTemplateInput,
@@ -45,6 +46,7 @@ from .service import (
     UploadWebAttachmentInput,
     delete_top_plan,
     diff_version_net_routes,
+    diff_version_net_routes_binary,
     execute_confluence_publish,
     export_proposal_script,
     get_reusable_review_settings,
@@ -55,6 +57,7 @@ from .service import (
     list_reusable_checklist_sources,
     preview_confluence_publish,
     query_version_net_routes,
+    query_version_net_routes_binary,
     read_artifact_binary,
     save_block_settings,
     save_checklist_template,
@@ -283,6 +286,20 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         svc, _ = ctx
         return json_resp(query_version_net_routes(svc, fp_version_id, body))
 
+    @router.post("/versions/{fp_version_id}/nets/routes/binary")
+    def query_net_routes_binary_route(
+        fp_version_id: UUID,
+        body: QueryNetRoutesBinaryInput,
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        payload = query_version_net_routes_binary(svc, fp_version_id, body)
+        return Response(
+            content=payload,
+            media_type="application/octet-stream",
+            headers={"Cache-Control": "private, no-store"},
+        )
+
     @router.get("/versions/{fp_version_id}/nets/diff")
     def diff_net_routes_route(
         fp_version_id: UUID,
@@ -300,6 +317,30 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
                 max_changed_nets=max_changed_nets,
                 include_geometry=include_geometry,
             )
+        )
+
+    @router.get("/versions/{fp_version_id}/nets/diff/binary")
+    def diff_net_routes_binary_route(
+        fp_version_id: UUID,
+        compare_fp_version_id: UUID = Query(...),
+        max_changed_nets: int = Query(default=2000, ge=1, le=5000),
+        max_segments: int = Query(default=250_000, ge=1, le=500_000),
+        include_vias: bool = Query(default=True),
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        payload = diff_version_net_routes_binary(
+            svc,
+            fp_version_id,
+            compare_fp_version_id,
+            max_changed_nets=max_changed_nets,
+            max_segments=max_segments,
+            include_vias=include_vias,
+        )
+        return Response(
+            content=payload,
+            media_type="application/octet-stream",
+            headers={"Cache-Control": "private, no-store"},
         )
 
     @router.get("/artifacts/{artifact_id}/content")

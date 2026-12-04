@@ -1,0 +1,469 @@
+import { useMemo, useState } from 'react'
+import { Crosshair, GitCompareArrows, Layers, Loader2, LocateFixed, Search, Sparkles, X } from 'lucide-react'
+import type { NetRoutePackSummary } from './api/types'
+import { metalColorHex } from './ctsPack'
+import type {
+  NetRouteDiffChangedNet,
+  NetRouteOverlayMode,
+  NetRouteRenderBuffer,
+} from './netRoutePack'
+
+export interface NetRouteOverlayPanelProps {
+  summary: NetRoutePackSummary
+  mode: NetRouteOverlayMode
+  onModeChange: (mode: NetRouteOverlayMode) => void
+  onClose: () => void
+  buffer: NetRouteRenderBuffer | null
+  loading: boolean
+  error: string | null
+  /** True when viewport is wider than auto-LOD threshold in viewport mode. */
+  zoomedOutForAutoLod: boolean
+  viewportWidthUm: number
+  viewportHeightUm: number
+  lodMaxWidthUm: number
+  onForceLoadViewport: () => void
+  hasRoutingPack: boolean
+  onSwitchToRoutingHeatmap: () => void
+  /** Search controls */
+  searchQuery: string
+  onSearchQueryChange: (q: string) => void
+  searchKind: 'prefix' | 'exact'
+  onSearchKindChange: (kind: 'prefix' | 'exact') => void
+  onRunSearch: (overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => void
+  /** ECO Diff controls */
+  canRunDiff: boolean
+  onReloadDiff: () => void
+  showDiffContext: boolean
+  onShowDiffContextChange: (v: boolean) => void
+  /** GPU rendering controls */
+  layerMask: number
+  onLayerMaskChange: (mask: number) => void
+  showVias: boolean
+  onShowViasChange: (v: boolean) => void
+  opacity: number
+  onOpacityChange: (v: number) => void
+  onFitBbox: (bbox: [number, number, number, number]) => void
+  gpuDrawMs: number
+  isWebGl2: boolean
+}
+
+function fmtCompact(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`
+  return n.toLocaleString()
+}
+
+export function NetRouteOverlayPanel({
+  summary,
+  mode,
+  onModeChange,
+  onClose,
+  buffer,
+  loading,
+  error,
+  zoomedOutForAutoLod,
+  viewportWidthUm,
+  viewportHeightUm,
+  lodMaxWidthUm,
+  onForceLoadViewport,
+  hasRoutingPack,
+  onSwitchToRoutingHeatmap,
+  searchQuery,
+  onSearchQueryChange,
+  searchKind,
+  onSearchKindChange,
+  onRunSearch,
+  canRunDiff,
+  onReloadDiff,
+  showDiffContext,
+  onShowDiffContextChange,
+  layerMask,
+  onLayerMaskChange,
+  showVias,
+  onShowViasChange,
+  opacity,
+  onOpacityChange,
+  onFitBbox,
+  gpuDrawMs,
+  isWebGl2,
+}: NetRouteOverlayPanelProps) {
+  const [diffFilter, setDiffFilter] = useState('')
+  const [diffStatusFilter, setDiffStatusFilter] = useState<'all' | 'added' | 'modified' | 'removed'>('all')
+
+  const metalLayers = useMemo(() => {
+    if (buffer?.meta.metal_layers?.length) return buffer.meta.metal_layers
+    if (summary.metal_layers?.length) return summary.metal_layers
+    return ['M1', 'M2', 'M3', 'M4', 'M5', 'M6']
+  }, [buffer?.meta.metal_layers, summary.metal_layers])
+
+  const allLayersMask = useMemo(() => {
+    let m = 0
+    for (let i = 0; i < Math.min(24, metalLayers.length); i++) m |= 1 << i
+    return m || 0xffffff
+  }, [metalLayers.length])
+
+  const filteredChangedNets = useMemo<NetRouteDiffChangedNet[]>(() => {
+    const list = buffer?.meta.changed_nets || []
+    if (!list.length) return []
+    const q = diffFilter.trim().toLowerCase()
+    return list.filter(item => {
+      if (diffStatusFilter !== 'all' && item.status !== diffStatusFilter) return false
+      if (q && !item.name.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [buffer?.meta.changed_nets, diffFilter, diffStatusFilter])
+
+  const toggleLayerBit = (idx: number) => {
+    if (idx < 0 || idx >= 24) return
+    onLayerMaskChange(layerMask ^ (1 << idx))
+  }
+
+  return (
+    <div
+      className="fp-netroute-hud"
+      role="region"
+      aria-label="Data Routes (DAFPNET1) 제어 패널"
+      onMouseDown={e => e.stopPropagation()}
+      onWheel={e => e.stopPropagation()}
+    >
+      <div className="fp-netroute-hud-head">
+        <div className="fp-netroute-hud-title">
+          <Layers size={14} aria-hidden="true" />
+          <span>Data Routes</span>
+          <span className="fp-netroute-pill">{fmtCompact(summary.net_count)} nets</span>
+          <span className="fp-netroute-pill">{fmtCompact(summary.segment_count)} segs</span>
+        </div>
+        <button type="button" className="fp-netroute-close" aria-label="Data Routes 닫기" onClick={onClose}>
+          <X size={13} />
+        </button>
+      </div>
+
+      {/* Mode selector */}
+      <div className="fp-netroute-tabs" role="tablist" aria-label="배선 표시 모드">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'viewport'}
+          className={`fp-netroute-tab${mode === 'viewport' ? ' is-active' : ''}`}
+          onClick={() => onModeChange('viewport')}
+        >
+          <Crosshair size={12} aria-hidden="true" />
+          Viewport
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'search'}
+          className={`fp-netroute-tab${mode === 'search' ? ' is-active' : ''}`}
+          onClick={() => onModeChange('search')}
+        >
+          <Search size={12} aria-hidden="true" />
+          Net 검색
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'diff'}
+          className={`fp-netroute-tab${mode === 'diff' ? ' is-active' : ''}`}
+          onClick={() => onModeChange('diff')}
+        >
+          <GitCompareArrows size={12} aria-hidden="true" />
+          ECO Diff
+        </button>
+      </div>
+
+      {/* Mode-specific body */}
+      {mode === 'viewport' && (
+        <div className="fp-netroute-section">
+          <div className="fp-netroute-row-between">
+            <span className="fp-netroute-muted">
+              현재 화면: {Math.round(viewportWidthUm)}×{Math.round(viewportHeightUm)} µm
+            </span>
+            {loading && (
+              <span className="fp-netroute-loading">
+                <Loader2 size={12} className="fp-spin" /> 로딩 중
+              </span>
+            )}
+          </div>
+          {zoomedOutForAutoLod ? (
+            <div className="fp-netroute-lod-notice">
+              <p>
+                자동 배선 로드는 <strong>{Math.round(lodMaxWidthUm)} µm</strong> 이하로 줌인할 때 활성화됩니다.
+                전체 칩에서는 <code>DAFPRTG1</code> 혼잡도 히트맵을 권장합니다.
+              </p>
+              <div className="fp-netroute-btn-row">
+                <button type="button" className="fp-netroute-btn is-primary" onClick={onForceLoadViewport} disabled={loading}>
+                  <Sparkles size={12} /> 현재 영역 강제 로드
+                </button>
+                {hasRoutingPack && (
+                  <button type="button" className="fp-netroute-btn" onClick={onSwitchToRoutingHeatmap}>
+                    Routing 히트맵 켜기
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="fp-netroute-hint">
+              줌인 영역 이동 시 8×8 타일 프루닝 + LRU 캐시로 자동 갱신됩니다.
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'search' && (
+        <div className="fp-netroute-section">
+          <form
+            className="fp-netroute-search-form"
+            onSubmit={e => {
+              e.preventDefault()
+              onRunSearch()
+            }}
+          >
+            <input
+              type="text"
+              className="fp-netroute-input"
+              value={searchQuery}
+              onChange={e => onSearchQueryChange(e.target.value)}
+              placeholder={searchKind === 'prefix' ? '계층 프리픽스 (예: u_core/u_pipe0/)' : '정확한 넷 이름 (쉼표 구분)'}
+              aria-label="검색할 넷 이름 또는 프리픽스"
+            />
+            <button type="submit" className="fp-netroute-btn is-primary" disabled={loading || !searchQuery.trim()}>
+              {loading ? <Loader2 size={12} className="fp-spin" /> : <Search size={12} />}
+              조회
+            </button>
+          </form>
+          <div className="fp-netroute-row-between">
+            <div className="fp-netroute-seg-toggle">
+              <button
+                type="button"
+                className={searchKind === 'prefix' ? 'is-on' : ''}
+                onClick={() => onSearchKindChange('prefix')}
+              >
+                Prefix
+              </button>
+              <button
+                type="button"
+                className={searchKind === 'exact' ? 'is-on' : ''}
+                onClick={() => onSearchKindChange('exact')}
+              >
+                Exact
+              </button>
+            </div>
+            {buffer?.meta.data_bbox_um && (
+              <button
+                type="button"
+                className="fp-netroute-btn"
+                onClick={() => onFitBbox(buffer.meta.data_bbox_um!)}
+                title="조회된 배선 영역으로 카메라 이동"
+              >
+                <LocateFixed size={12} /> Fit
+              </button>
+            )}
+          </div>
+          {buffer && buffer.meta.mode === 'routes' && (buffer.meta.sample_nets?.length ?? 0) > 0 && (
+            <div className="fp-netroute-sample-list" aria-label="조회된 넷 목록">
+              {buffer.meta.sample_nets!.slice(0, 40).map(nm => (
+                <button
+                  key={nm}
+                  type="button"
+                  className="fp-netroute-net-item"
+                  title={`${nm} 단일 넷으로 포커스`}
+                  onClick={() => {
+                    onSearchKindChange('exact')
+                    onSearchQueryChange(nm)
+                    onRunSearch(nm, 'exact')
+                  }}
+                >
+                  {nm}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'diff' && (
+        <div className="fp-netroute-section">
+          {!canRunDiff ? (
+            <div className="fp-netroute-lod-notice">
+              <p>
+                상단에서 <code>DAFPNET1</code>이 포함된 <strong>비교 버전(Compare)</strong>을 선택하면
+                변경된 청크만 풀어 ECO 배선 Diff를 즉시 표시합니다.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="fp-netroute-row-between">
+                <div className="fp-netroute-diff-badges">
+                  <button
+                    type="button"
+                    className={`fp-netroute-badge is-added${diffStatusFilter === 'added' ? ' is-selected' : ''}`}
+                    onClick={() => setDiffStatusFilter(s => (s === 'added' ? 'all' : 'added'))}
+                  >
+                    +{buffer?.meta.summary?.added_nets ?? 0}
+                  </button>
+                  <button
+                    type="button"
+                    className={`fp-netroute-badge is-mod${diffStatusFilter === 'modified' ? ' is-selected' : ''}`}
+                    onClick={() => setDiffStatusFilter(s => (s === 'modified' ? 'all' : 'modified'))}
+                  >
+                    ~{buffer?.meta.summary?.modified_nets ?? 0}
+                  </button>
+                  <button
+                    type="button"
+                    className={`fp-netroute-badge is-removed${diffStatusFilter === 'removed' ? ' is-selected' : ''}`}
+                    onClick={() => setDiffStatusFilter(s => (s === 'removed' ? 'all' : 'removed'))}
+                  >
+                    -{buffer?.meta.summary?.removed_nets ?? 0}
+                  </button>
+                </div>
+                <div className="fp-netroute-btn-row">
+                  {buffer?.meta.data_bbox_um && (
+                    <button type="button" className="fp-netroute-btn" onClick={() => onFitBbox(buffer.meta.data_bbox_um!)}>
+                      <LocateFixed size={12} /> Fit
+                    </button>
+                  )}
+                  <button type="button" className="fp-netroute-btn" onClick={onReloadDiff} disabled={loading}>
+                    {loading ? <Loader2 size={12} className="fp-spin" /> : '갱신'}
+                  </button>
+                </div>
+              </div>
+
+              {buffer?.meta.dedup_ratio_pct !== undefined && (
+                <div className="fp-netroute-hint">
+                  SHA-256 동일 청크 <strong>{buffer.meta.chunks_unchanged_skipped ?? 0}개 스킵</strong>
+                  {' '}({buffer.meta.dedup_ratio_pct}% dedup)
+                </div>
+              )}
+
+              <div className="fp-netroute-diff-legend">
+                <span><i style={{ background: '#10b981' }} />Added</span>
+                <span><i style={{ background: '#06b6d4' }} />Mod New</span>
+                <span><i style={{ background: '#f97316' }} />Mod Old</span>
+                <span><i style={{ background: '#ef4444' }} />Removed</span>
+                <label className="fp-netroute-check-inline">
+                  <input
+                    type="checkbox"
+                    checked={showDiffContext}
+                    onChange={e => onShowDiffContextChange(e.target.checked)}
+                  />
+                  맥락 배선
+                </label>
+              </div>
+
+              <input
+                type="text"
+                className="fp-netroute-input"
+                value={diffFilter}
+                onChange={e => setDiffFilter(e.target.value)}
+                placeholder="변경 넷 필터..."
+                aria-label="변경 넷 필터"
+              />
+
+              <div className="fp-netroute-diff-list" aria-label="ECO 변경 넷 목록">
+                {filteredChangedNets.length === 0 ? (
+                  <div className="fp-netroute-muted">
+                    {loading ? 'ECO Diff 계산 중...' : '표시할 변경 넷이 없습니다.'}
+                  </div>
+                ) : (
+                  filteredChangedNets.slice(0, 120).map(item => (
+                    <button
+                      key={`${item.status}:${item.name}`}
+                      type="button"
+                      className="fp-netroute-diff-item"
+                      disabled={!item.bbox_um}
+                      onClick={() => item.bbox_um && onFitBbox(item.bbox_um)}
+                      title={`${item.name} 위치로 줌인 (${item.before_segments} → ${item.after_segments} segs)`}
+                    >
+                      <span className={`fp-netroute-dot is-${item.status}`} />
+                      <span className="fp-netroute-diff-name">{item.name}</span>
+                      <span className="fp-netroute-diff-cnt">
+                        {item.before_segments}→{item.after_segments}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div className="fp-netroute-error" role="alert">
+          {error}
+        </div>
+      )}
+
+      {/* Metal layer GPU bitmask chips */}
+      <div className="fp-netroute-section">
+        <div className="fp-netroute-row-between">
+          <span className="fp-netroute-label">Metal Layers (GPU 즉시 전환)</span>
+          <div className="fp-netroute-mini-actions">
+            <button type="button" onClick={() => onLayerMaskChange(allLayersMask)}>All</button>
+            <button type="button" onClick={() => onLayerMaskChange(0)}>None</button>
+          </div>
+        </div>
+        <div className="fp-netroute-layer-chips">
+          {metalLayers.slice(0, 24).map((lname, idx) => {
+            const on = (layerMask & (1 << idx)) !== 0
+            const color = metalColorHex(lname, idx)
+            return (
+              <button
+                key={lname}
+                type="button"
+                className={`fp-netroute-layer-chip${on ? ' is-on' : ''}`}
+                aria-pressed={on}
+                style={on ? { borderColor: color, boxShadow: `inset 0 0 0 1px ${color}` } : undefined}
+                onClick={() => toggleLayerBit(idx)}
+              >
+                <span className="fp-netroute-swatch" style={{ background: color }} />
+                {lname}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* Display options */}
+      <div className="fp-netroute-controls-row">
+        <label className="fp-netroute-check-inline">
+          <input
+            type="checkbox"
+            checked={showVias}
+            onChange={e => onShowViasChange(e.target.checked)}
+          />
+          Vias
+        </label>
+        <label className="fp-netroute-opacity">
+          <span>투명도</span>
+          <input
+            type="range"
+            min={20}
+            max={100}
+            step={5}
+            value={Math.round(opacity * 100)}
+            onChange={e => onOpacityChange(Number(e.target.value) / 100)}
+          />
+          <span>{Math.round(opacity * 100)}%</span>
+        </label>
+      </div>
+
+      {/* Live performance telemetry */}
+      <div className="fp-netroute-telemetry" aria-label="배선 렌더링 성능 지표">
+        <span>{isWebGl2 ? 'WebGL2' : '2D'}</span>
+        <span>{fmtCompact(buffer?.segCount ?? 0)} segs</span>
+        <span>{fmtCompact(buffer?.viaCount ?? 0)} vias</span>
+        <span>
+          {buffer ? `${buffer.chunksRead}/${buffer.chunksTotal} ck` : '0 ck'}
+        </span>
+        {buffer && (
+          <span title={`Fetch ${buffer.fetchMs.toFixed(1)}ms · Parse ${buffer.parseMs.toFixed(2)}ms · GPU ${gpuDrawMs.toFixed(2)}ms`}>
+            {buffer.fetchMs > 0 ? `${Math.round(buffer.fetchMs)}ms` : 'local'} · {gpuDrawMs.toFixed(1)}ms GPU
+          </span>
+        )}
+        {buffer?.truncated && <span className="fp-netroute-trunc">Cap 도달</span>}
+      </div>
+    </div>
+  )
+}
