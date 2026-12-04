@@ -91,22 +91,6 @@ void main() {
     (-a_seg.w - u_vb.y) / u_vb.w * u_viewportPx.y
   );
 
-  // Fast off-screen frustum rejection in framebuffer pixels
-  float maxX = max(p0.x, p1.x);
-  float minX = min(p0.x, p1.x);
-  float maxY = max(p0.y, p1.y);
-  float minY = min(p0.y, p1.y);
-  if (maxX < -4.0 || minX > u_viewportPx.x + 4.0 || maxY < -4.0 || minY > u_viewportPx.y + 4.0) {
-    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
-    v_rgba = vec4(0.0);
-    return;
-  }
-
-  vec2 dir = p1 - p0;
-  float len = length(dir);
-  vec2 fwd = len > 1e-4 ? dir / len : vec2(1.0, 0.0);
-  vec2 nrm = vec2(-fwd.y, fwd.x);
-
   float pxPerUm = u_viewportPx.x / max(1e-4, u_vb.z);
   float physPx = a_meta.x * pxPerUm;
   float minPx = u_minWirePx * u_dpr;
@@ -135,10 +119,30 @@ void main() {
   }
 
   float halfW = max(minPx * 0.5, physPx * 0.5);
+  // Extend endcaps by exact physical half-width when zoomed in (zero L-notch at 90° corners),
+  // while capping synthetic minPx expansion when zoomed out.
+  float endExt = max(physPx * 0.5, min(halfW, 1.6 * u_dpr));
+
+  // Frustum rejection padded by actual wire half-width so wide upper-metal wires near edges never pop out
+  float cullPad = max(4.0, halfW + 2.0);
+  float maxX = max(p0.x, p1.x);
+  float minX = min(p0.x, p1.x);
+  float maxY = max(p0.y, p1.y);
+  float minY = min(p0.y, p1.y);
+  if (maxX < -cullPad || minX > u_viewportPx.x + cullPad || maxY < -cullPad || minY > u_viewportPx.y + cullPad) {
+    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+    v_rgba = vec4(0.0);
+    return;
+  }
+
+  vec2 dir = p1 - p0;
+  float len = length(dir);
+  vec2 fwd = len > 1e-4 ? dir / len : vec2(1.0, 0.0);
+  vec2 nrm = vec2(-fwd.y, fwd.x);
+
   float along = float(gl_VertexID & 1);
   float side = float((gl_VertexID >> 1) & 1) * 2.0 - 1.0;
-  // Extend endcaps by halfW so Manhattan corners join seamlessly with zero notch
-  vec2 ext = fwd * (along * 2.0 - 1.0) * min(halfW, 1.6 * u_dpr);
+  vec2 ext = fwd * (along * 2.0 - 1.0) * endExt;
   vec2 pos = mix(p0, p1, along) + ext + nrm * (side * halfW);
   vec2 ndc = vec2((pos.x / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (pos.y / u_viewportPx.y) * 2.0);
   gl_Position = vec4(ndc, 0.0, 1.0);
@@ -171,6 +175,7 @@ uniform int u_colorMode;
 uniform int u_showDiffContext;
 uniform vec3 u_metalColors[24];
 uniform vec3 u_diffColors[5];
+uniform float u_layerWidthsUm[24];
 
 out vec4 v_rgba;
 out vec2 v_uv;
@@ -196,19 +201,22 @@ void main() {
     return;
   }
 
+  float pxPerUm = u_viewportPx.x / max(1e-4, u_vb.z);
+  float viaUm = max(u_layerWidthsUm[flSlot], u_layerWidthsUm[tlSlot]);
+  float sz = clamp(viaUm * 1.15 * pxPerUm, 2.6 * u_dpr, 24.0 * u_dpr);
+  float cullPad = max(6.0, sz * 0.6);
+
   vec2 c = vec2(
     (a_via.x - u_vb.x) / u_vb.z * u_viewportPx.x,
     (-a_via.y - u_vb.y) / u_vb.w * u_viewportPx.y
   );
-  if (c.x < -6.0 || c.x > u_viewportPx.x + 6.0 || c.y < -6.0 || c.y > u_viewportPx.y + 6.0) {
+  if (c.x < -cullPad || c.x > u_viewportPx.x + cullPad || c.y < -cullPad || c.y > u_viewportPx.y + cullPad) {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     v_rgba = vec4(0.0);
     v_uv = vec2(0.0);
     return;
   }
 
-  float pxPerUm = u_viewportPx.x / max(1e-4, u_vb.z);
-  float sz = clamp(0.14 * pxPerUm, 2.6 * u_dpr, 8.0 * u_dpr);
   vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
   vec2 pos = (c - sz * 0.5) + corner * sz;
   vec2 ndc = vec2((pos.x / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (pos.y / u_viewportPx.y) * 2.0);
@@ -305,6 +313,7 @@ interface NetRouteGlState {
     showDiffContext: WebGLUniformLocation | null
     metalColors: WebGLUniformLocation | null
     diffColors: WebGLUniformLocation | null
+    layerWidthsUm: WebGLUniformLocation | null
   }
 }
 
@@ -316,6 +325,7 @@ export class NetRouteOverlayRenderer {
   private uploadedSegCount = 0
   private uploadedViaCount = 0
   private metalColorVec = new Float32Array(MAX_METAL_SLOTS * 3)
+  private metalWidthVec = new Float32Array(MAX_METAL_SLOTS).fill(0.08)
   private metalPaletteKey = ''
   private maxViewportW = 8192
   private maxViewportH = 8192
@@ -395,6 +405,7 @@ export class NetRouteOverlayRenderer {
           showDiffContext: gl.getUniformLocation(viaProg, 'u_showDiffContext'),
           metalColors: gl.getUniformLocation(viaProg, 'u_metalColors[0]'),
           diffColors: gl.getUniformLocation(viaProg, 'u_diffColors[0]'),
+          layerWidthsUm: gl.getUniformLocation(viaProg, 'u_layerWidthsUm[0]'),
         },
       }
     } catch {
@@ -436,6 +447,11 @@ export class NetRouteOverlayRenderer {
     this.uploadedBuffer = data
     this.uploadedSegCount = data.segCount
     this.uploadedViaCount = data.viaCount
+    const widths = data.meta.layer_default_widths_um
+    for (let i = 0; i < MAX_METAL_SLOTS; i++) {
+      const w = widths && i < widths.length ? widths[i] : 0
+      this.metalWidthVec[i] = w > 0 ? w : 0.08
+    }
     if (!this.glState) return
     const { gl, wireBuf, viaBuf } = this.glState
     gl.bindBuffer(gl.ARRAY_BUFFER, wireBuf)
@@ -537,6 +553,7 @@ export class NetRouteOverlayRenderer {
       gl.uniform1i(st.vLoc.showDiffContext, showDiffCtxInt)
       gl.uniform3fv(st.vLoc.metalColors, this.metalColorVec)
       gl.uniform3fv(st.vLoc.diffColors, diffColors)
+      gl.uniform1fv(st.vLoc.layerWidthsUm, this.metalWidthVec)
       gl.bindVertexArray(st.viaVao)
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.uploadedViaCount)
     }
@@ -568,12 +585,14 @@ export class NetRouteOverlayRenderer {
       const y0 = (-arr[base + 1] - vbY) * sy
       const x1 = (arr[base + 2] - vbX) * sx
       const y1 = (-arr[base + 3] - vbY) * sy
-      if (Math.max(x0, x1) < -4 || Math.min(x0, x1) > fbW + 4 || Math.max(y0, y1) < -4 || Math.min(y0, y1) > fbH + 4) continue
+      const lw = Math.max((params.minWirePx ?? 1.25) * dpr, arr[base + 4] * sx)
+      const pad = Math.max(4, lw * 0.6)
+      if (Math.max(x0, x1) < -pad || Math.min(x0, x1) > fbW + pad || Math.max(y0, y1) < -pad || Math.min(y0, y1) > fbH + pad) continue
       ctx.globalAlpha = colorMode === 'diff' && tag === NET_ROUTE_TAG_NORMAL ? opacity * 0.35 : opacity
       ctx.strokeStyle = colorMode === 'diff'
         ? diffHex[Math.min(4, tag)]
         : metalColorHex(layers[li] || `M${li + 1}`, li, Boolean(params.darkMode))
-      ctx.lineWidth = Math.max((params.minWirePx ?? 1.25) * dpr, arr[base + 4] * sx)
+      ctx.lineWidth = lw
       ctx.beginPath()
       ctx.moveTo(x0, y0)
       ctx.lineTo(x1, y1)

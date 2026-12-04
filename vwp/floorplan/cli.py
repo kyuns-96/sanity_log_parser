@@ -105,6 +105,7 @@ from common.floorplan import (
     pack_routing_frame,
     parse_def_with_all_packs,
     parse_lef_macros,
+    parse_lef_tech_routing_rules,
     reject_raw_def_or_lef,
     render_scene_svg,
     unpack_cell_name_frame,
@@ -791,7 +792,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--scope-kind", choices=("top", "subblock"), default=None, help="top (Full-chip) or subblock (default: subblock)")
     p.add_argument("--title", default=None, help="Optional snapshot title")
     p.add_argument("--def", dest="def_path", type=Path, help="Local DEF or .def.gz path (parsed locally, NEVER uploaded)")
-    p.add_argument("--lef", dest="lef_paths", nargs="*", type=Path, default=[], help="Local LEF or .lef.gz paths for macro sizes (parsed locally, NEVER uploaded)")
+    p.add_argument("--lef", dest="lef_paths", nargs="*", type=Path, default=[], help="Local LEF or .lef.gz paths for macro sizes / routing rules (parsed locally, NEVER uploaded)")
+    p.add_argument("--tech-lef", dest="tech_lef_paths", nargs="*", type=Path, default=[],
+                   help="Optional Tech LEF(.gz) paths for exact metal LAYER WIDTH and NONDEFAULTRULE widths (takes precedence over --lef)")
     p.add_argument("--bist-map", dest="bist_map", type=Path, help="Optional JSON or CSV mapping SRAM instances to BIST groups")
     p.add_argument("--auto-bist", dest="auto_bist", action=argparse.BooleanOptionalAction, default=True,
                    help="Auto-detect Tessent MBIST groups (*_rtl_tessent_mbist_c<N>_controller_inst fanout -> SRAM) locally from DEF/LEF (default: enabled)")
@@ -1188,7 +1191,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.def_path.is_file():
             print(f"DEF file not found: {args.def_path}", file=sys.stderr)
             return 2
-        for lp in args.lef_paths:
+        for lp in (*args.tech_lef_paths, *args.lef_paths):
             if not lp.is_file():
                 print(f"LEF file not found: {lp}", file=sys.stderr)
                 return 2
@@ -1350,6 +1353,14 @@ def main(argv: list[str] | None = None) -> int:
                     layout=layout_s,
                     eco_num=eco_num_s,
                 )
+            tech_lef_sources = [*args.tech_lef_paths, *args.lef_paths]
+            tech_rules = parse_lef_tech_routing_rules(tech_lef_sources) if tech_lef_sources else None
+            if tech_rules and (tech_rules.layer_widths_um or tech_rules.ndr_layer_widths_um):
+                print(
+                    f"[net-route] Tech LEF widths loaded: {len(tech_rules.layer_widths_um)} metal layers, "
+                    f"{len(tech_rules.ndr_layer_widths_um)} NDR rules",
+                    file=sys.stderr,
+                )
             built_net_route_pack, dual_routing_pack = extract_def_net_routes_and_routing_pack(
                 args.def_path,
                 prelim,
@@ -1359,6 +1370,8 @@ def main(argv: list[str] | None = None) -> int:
                 build_routing_pack=bool(want_routing_pack and not args.routing_dump),
                 grid_size=args.routing_grid,
                 codec=args.net_route_codec,
+                default_widths_by_layer_um=(tech_rules.layer_widths_um or None) if tech_rules else None,
+                extra_ndr_widths_by_rule_um=(tech_rules.ndr_layer_widths_um or None) if tech_rules else None,
                 via_resolver=via_resolver,
             )
             if built_net_route_pack is not None:

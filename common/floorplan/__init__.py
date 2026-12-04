@@ -136,6 +136,10 @@ from .def_lef_parser import (
     parse_def_with_packs,
     parse_lef_macros,
 )
+from .lef_parser import (
+    LefTechRoutingRules,
+    parse_lef_tech_routing_rules,
+)
 from .pin_pack import (
     BuiltPinPack,
     CODE_TO_ORIENT,
@@ -356,7 +360,7 @@ __all__ = [
     "DEFAULT_ROUTING_GRID_SIZE", "DEF_TO_ICC2_ORIENT", "DatapathFlow", "DecodedNetRoute", "DecodedNetSegment", "DecodedNetVia",
     "DefaultCellClassifier", "DefaultMacroClassifier", "DefaultViaMapKey", "DriveClass",
     "FloorplanCellClassifier", "FloorplanCtsExtractor", "FloorplanMacroClassifier",
-    "FloorplanScene", "MAX_CELL_NAME_PACK_ARTIFACT_BYTES", "MAX_CELL_PACK_ARTIFACT_BYTES", "MAX_CTS_PACK_ARTIFACT_BYTES", "MAX_HIER_DEPTH",
+    "FloorplanScene", "LefTechRoutingRules", "MAX_CELL_NAME_PACK_ARTIFACT_BYTES", "MAX_CELL_PACK_ARTIFACT_BYTES", "MAX_CTS_PACK_ARTIFACT_BYTES", "MAX_HIER_DEPTH",
     "MAX_NET_ROUTE_ARTIFACT_BYTES", "MAX_NET_ROUTE_BATCH_BYTES",
     "MAX_ROUTING_GRID_SIZE", "MAX_ROUTING_PACK_ARTIFACT_BYTES", "MAX_SIZE_TABLE_V2", "MIN_ROUTING_GRID_SIZE", "MacroBox",
     "MacroClassification", "MacroOverride",
@@ -406,7 +410,7 @@ __all__ = [
     "pack_net_route_frame", "pack_net_route_render_binary", "pack_pin_frame", "pack_routing_frame",
     "parse_confluence_parent_config", "parse_cts_bounds_file", "parse_cts_dump_file", "parse_def_to_scene",
     "parse_def_with_all_packs", "parse_def_with_cell_pack", "parse_def_with_packs",
-    "parse_lef_macros", "pin1_corner_offset", "point_in_polygon", "polygon_area", "polygons_overlap",
+    "parse_lef_macros", "parse_lef_tech_routing_rules", "pin1_corner_offset", "point_in_polygon", "polygon_area", "polygons_overlap",
     "prune_unreferenced_cas_chunks", "put_cas_chunks_batch", "read_cas_chunk_bytes",
     "reject_raw_def_or_lef", "render_scene_png", "render_scene_svg", "sanitize_macro_attributes",
     "select_chunks_for_bbox", "select_chunks_for_nets", "select_chunks_for_prefix",

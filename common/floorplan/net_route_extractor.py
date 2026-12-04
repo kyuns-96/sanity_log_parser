@@ -595,6 +595,7 @@ def extract_def_net_routes_and_routing_pack(
     compress_workers: int | None = None,
     canonicalize_adjacent_vias: bool = True,
     default_widths_by_layer_um: dict[str, float] | None = None,
+    extra_ndr_widths_by_rule_um: dict[str, dict[str, float]] | None = None,
     via_resolver: ViaLayerResolver | None = None,
 ) -> tuple[BuiltNetRoutePack | None, BuiltRoutingPack | None]:
     """Single-pass DEF `NETS` extractor returning `(BuiltNetRoutePack, BuiltRoutingPack | None)`."""
@@ -603,6 +604,49 @@ def extract_def_net_routes_and_routing_pack(
 
     default_dbu = float(scene.stats.get("dbu") or 1000.0)
     dbu, tracks_h, tracks_v, ndr_widths_um, via_layer_pairs, nets_start = _parse_def_header_full(def_path, default_dbu)
+
+    def_widths_exact: dict[str, float] = {k: float(v) for k, v in (default_widths_by_layer_um or {}).items() if v and v > 0}
+    def_widths_upper: dict[str, float] = {k.upper(): v for k, v in def_widths_exact.items()}
+
+    def _lookup_default_width(lname: str) -> float | None:
+        w = def_widths_exact.get(lname)
+        if w is not None:
+            return w
+        return def_widths_upper.get(lname.upper())
+
+    extra_ndr_exact: dict[str, dict[str, float]] = {}
+    extra_ndr_upper: dict[str, dict[str, float]] = {}
+    if extra_ndr_widths_by_rule_um:
+        for rname, lmap in extra_ndr_widths_by_rule_um.items():
+            clean_map = {lk: float(lv) for lk, lv in lmap.items() if lv and lv > 0}
+            if clean_map:
+                extra_ndr_exact[rname] = clean_map
+                extra_ndr_upper[rname] = {lk.upper(): lv for lk, lv in clean_map.items()}
+                # Fill any layer gaps for rules already declared in DEF NONDEFAULTRULES (DEF wins on overlap)
+                if rname in ndr_widths_um:
+                    def_lmap = ndr_widths_um[rname]
+                    def_upper_keys = {k.upper() for k in def_lmap}
+                    for lk, lv in clean_map.items():
+                        if lk not in def_lmap and lk.upper() not in def_upper_keys:
+                            def_lmap[lk] = lv
+
+    def _lookup_ndr_layer_width(rname: str, lname: str) -> float | None:
+        lmap = ndr_widths_um.get(rname)
+        if lmap:
+            w = lmap.get(lname)
+            if w is not None and w > 0:
+                return w
+            lu = lname.upper()
+            for k, v in lmap.items():
+                if k.upper() == lu and v > 0:
+                    return v
+        emap = extra_ndr_exact.get(rname)
+        if emap:
+            w = emap.get(lname)
+            if w is not None and w > 0:
+                return w
+            return extra_ndr_upper[rname].get(lname.upper())
+        return None
 
     # Seed metal layer order from TRACKS (canonical stack order) so layer indices stay consistent across ECOs
     metal_layers: list[str] = sorted(set(tracks_h.keys()) | set(tracks_v.keys()), key=_natural_metal_sort_key)
@@ -728,7 +772,8 @@ def extract_def_net_routes_and_routing_pack(
                     if rname:
                         if rname not in ndr_id_by_name:
                             ndr_id_by_name[rname] = len(ndr_id_by_name) + 1
-                            ndr_widths_um.setdefault(rname, {})
+                            if rname not in ndr_widths_um:
+                                ndr_widths_um[rname] = dict(extra_ndr_exact.get(rname, {}))
                         ndr_id = ndr_id_by_name[rname]
 
             h_segs: list[tuple[int, int, int, int, int]] = []
@@ -783,14 +828,14 @@ def extract_def_net_routes_and_routing_pack(
                     # TAPERRULE <rule>
                     if in_routed and keep_for_net_pack:
                         tr_name = _unescape_def_name(g3)
-                        tr_w = ndr_widths_um.get(tr_name, {}).get(cur_lname)
+                        tr_w = _lookup_ndr_layer_width(tr_name, cur_lname)
                         if tr_w is not None and tr_w > 0:
                             cur_taper_idx = _get_taper_idx(tr_w)
                     continue
                 if m.group(4) is not None:
                     # TAPER (back to default layer width on an NDR net)
                     if in_routed and keep_for_net_pack and ndr_id > 0:
-                        def_w = (default_widths_by_layer_um or {}).get(cur_lname)
+                        def_w = _lookup_default_width(cur_lname)
                         if def_w is None:
                             p = tracks_h.get(cur_lname) or tracks_v.get(cur_lname)
                             def_w = round(0.5 * p, 5) if p else 0.05
@@ -1124,26 +1169,34 @@ def extract_def_net_routes_and_routing_pack(
 
     # 4. Build layer default widths and NDR rule table
     layer_default_widths_um: list[float] = []
+    metal_canon_by_upper: dict[str, str] = {lname.upper(): lname for lname in sorted_metals}
     for lname in sorted_metals:
-        w = (default_widths_by_layer_um or {}).get(lname)
+        w = _lookup_default_width(lname)
         if w is None or w <= 0:
             pitch = tracks_h.get(lname) or tracks_v.get(lname)
             w = round(0.5 * pitch, 5) if (pitch is not None and pitch > 0) else 0.05
-        layer_default_widths_um.append(w)
+        layer_default_widths_um.append(round(float(w), 5))
 
-    ndr_rules = [
-        NetRouteNdrRule(
-            id=rid,
-            name=rname,
-            layer_widths_um=ndr_widths_um.get(rname, {}),
-            default_width_um=(
-                round(sum(ndr_widths_um[rname].values()) / len(ndr_widths_um[rname]), 5)
-                if ndr_widths_um.get(rname)
-                else None
-            ),
+    ndr_rules: list[NetRouteNdrRule] = []
+    for rname, rid in sorted(ndr_id_by_name.items(), key=lambda kv: kv[1]):
+        raw_lmap = ndr_widths_um.get(rname, {})
+        norm_lmap: dict[str, float] = {}
+        for lk, lv in raw_lmap.items():
+            if lv and lv > 0:
+                canon_k = metal_canon_by_upper.get(lk.upper(), lk)
+                norm_lmap[canon_k] = round(float(lv), 5)
+        ndr_rules.append(
+            NetRouteNdrRule(
+                id=rid,
+                name=rname,
+                layer_widths_um=norm_lmap,
+                default_width_um=(
+                    round(sum(norm_lmap.values()) / len(norm_lmap), 5)
+                    if norm_lmap
+                    else None
+                ),
+            )
         )
-        for rname, rid in sorted(ndr_id_by_name.items(), key=lambda kv: kv[1])
-    ]
 
     built_net_pack = build_net_route_pack_artifacts(
         fp_ver=fp_ver,
