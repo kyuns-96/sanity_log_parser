@@ -579,6 +579,21 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "focus": "camera.focus_bbox" if "bbox" in norm else ("camera.focus_point" if ("x" in norm and "y" in norm) else "camera.focus_cell"),
             "compare": "split.compare",
             "pack_grid": "sandbox.pack_grid",
+            "unplace": "sandbox.unplace",
+            "unplace_macros": "sandbox.unplace",
+            "macro_unplace": "sandbox.unplace",
+            "macros.unplace": "sandbox.unplace",
+            "macro.unplace": "sandbox.unplace",
+            "stage_macros": "sandbox.unplace",
+            "auto_place": "sandbox.auto_place",
+            "autoplace": "sandbox.auto_place",
+            "auto_place_macros": "sandbox.auto_place",
+            "place_macros": "sandbox.auto_place",
+            "macro_place": "sandbox.auto_place",
+            "macros.auto_place": "sandbox.auto_place",
+            "macro.auto_place": "sandbox.auto_place",
+            "smart_place": "sandbox.auto_place",
+            "arrange_macros": "sandbox.auto_place",
             "swap_macros": "sandbox.swap",
             "macro_swap": "sandbox.swap",
             "swap_sram": "sandbox.swap",
@@ -695,6 +710,33 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
     # Normalize common weak-model string/enum variants
     if "targets" in norm and isinstance(norm["targets"], str) and norm["targets"].strip():
         norm["targets"] = [norm["targets"].strip()]
+    if atype == "sandbox.unplace":
+        if "direction" in norm and "side" not in norm:
+            norm["side"] = norm.pop("direction")
+        if isinstance(norm.get("side"), str):
+            _side_map = {
+                "b": "bottom", "s": "bottom", "south": "bottom", "아래": "bottom", "아래쪽": "bottom", "하단": "bottom",
+                "r": "right", "e": "right", "east": "right", "오른쪽": "right", "우측": "right",
+                "t": "top", "n": "top", "north": "top", "위": "top", "위쪽": "top", "상단": "top",
+                "l": "left", "w": "left", "west": "left", "왼쪽": "left", "좌측": "left",
+            }
+            sk = norm["side"].strip().lower()
+            norm["side"] = _side_map.get(sk, sk)
+    if atype == "sandbox.auto_place":
+        if "gapUm" in norm and "channelGapUm" not in norm:
+            norm["channelGapUm"] = norm.pop("gapUm")
+        if "marginUm" in norm and "edgeMarginUm" not in norm:
+            norm["edgeMarginUm"] = norm.pop("marginUm")
+        if isinstance(norm.get("edges"), str) and norm["edges"].strip():
+            norm["edges"] = [norm["edges"].strip()]
+        if isinstance(norm.get("edges"), list):
+            _edge_map = {
+                "l": "left", "w": "left", "west": "left", "왼쪽": "left", "좌": "left", "좌측": "left",
+                "r": "right", "e": "right", "east": "right", "오른쪽": "right", "우": "right", "우측": "right",
+                "t": "top", "n": "top", "north": "top", "위": "top", "위쪽": "top", "상": "top", "상단": "top",
+                "b": "bottom", "s": "bottom", "south": "bottom", "아래": "bottom", "아래쪽": "bottom", "하": "bottom", "하단": "bottom",
+            }
+            norm["edges"] = [_edge_map.get(str(x).strip().lower(), str(x).strip().lower()) for x in norm["edges"]]
     if atype == "sandbox.swap":
         for tk in ("targetsA", "targetsB"):
             if tk in norm and isinstance(norm[tk], str) and norm[tk].strip():

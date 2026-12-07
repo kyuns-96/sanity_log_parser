@@ -1,5 +1,5 @@
 import { type MouseEvent } from 'react'
-import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, Download, FlipHorizontal2, FlipVertical2, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
+import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, ArrowDownToLine, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { flipOrientX, flipOrientY, rotateOrient90, type BlockageKind, type ColorBy, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
 import { type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
@@ -72,7 +72,7 @@ export interface FloorplanStageOverlaysProps {
   boundDrawDraft: [number, number, number, number] | null
   boundTransformDraft: { boundId: string; points: [number, number][]; extra_polygons?: [number, number][][]; } | null
   showUserBoundViolations: boolean
-  sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; }
+  sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; unplaced?: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; unplacedCount?: number; }
   canWrite: boolean
   boundDrawMode: boolean
   boundDrawFfOnly: boolean
@@ -113,6 +113,8 @@ export interface FloorplanStageOverlaysProps {
   toggleLockSelected: () => void
   alignEdges: (edge: AlignEdge) => void
   stackSelected: (axis: "x" | "y") => void
+  unplaceSelected: () => void
+  autoPlaceMacros: () => void
   channelGapUm: string
   setChannelGapUm: import("react").Dispatch<import("react").SetStateAction<string>>
   sandboxHaloInput: string
@@ -407,6 +409,8 @@ export function FloorplanStageOverlays({
   toggleLockSelected,
   alignEdges,
   stackSelected,
+  unplaceSelected,
+  autoPlaceMacros,
   channelGapUm,
   setChannelGapUm,
   sandboxHaloInput,
@@ -840,6 +844,27 @@ export function FloorplanStageOverlays({
                   <IconButton label="아래쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('bottom')}><AlignEndHorizontal size={15} /></IconButton>
                   <IconButton label="가로 배열 (채널 간격)" disabled={!canWrite || activeTargets.length < 2} onClick={() => stackSelected('x')}><AlignHorizontalDistributeStart size={15} /></IconButton>
                   <IconButton label="세로 배열 (채널 간격)" disabled={!canWrite || activeTargets.length < 2} onClick={() => stackSelected('y')}><AlignVerticalDistributeStart size={15} /></IconButton>
+                  <i className="fp-divider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="fp-sb-mini-btn"
+                    disabled={!canWrite || !scene.macros.length}
+                    title={activeTargets.length > 0 ? '선택한 매크로를 블록 윤곽선 아래로 Unplace 정리합니다' : '잠금되지 않은 전체 매크로를 블록 윤곽선 아래로 Unplace 정리합니다'}
+                    onClick={unplaceSelected}
+                  >
+                    <ArrowDownToLine size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 3 }} />
+                    Unplace
+                  </button>
+                  <button
+                    type="button"
+                    className="fp-sb-mini-btn"
+                    disabled={!canWrite || !scene.macros.length}
+                    title={(sandbox.unplacedCount ?? 0) > 0 ? '미배치(Unplaced) 매크로를 외곽에 DRC=0으로 자동 배치합니다' : '잠금되지 않은 매크로를 4변 외곽에 DRC=0으로 자동 배치합니다'}
+                    onClick={autoPlaceMacros}
+                  >
+                    <LayoutGrid size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 3 }} />
+                    자동 배치
+                  </button>
                   <label className="fp-field" title="배열 시 Hard Macro 사이 채널 간격">
                     <span>채널</span>
                     <input type="number" min={0} max={500} value={channelGapUm} onChange={e => setChannelGapUm(e.target.value)} />
@@ -905,7 +930,11 @@ export function FloorplanStageOverlays({
                     <i aria-hidden="true" />
                     {hasWarnings ? `경계 이탈 ${sandbox.outOfBounds.size} · 충돌 ${sandbox.overlapping.size}` : '충돌 없음'}
                   </span>
-                  <span className="fp-sb-meta">변경 <b>{sandbox.changedCount}</b> · 잠금 <b>{sandbox.lockedCount}</b></span>
+                  <span className="fp-sb-meta">
+                    변경 <b>{sandbox.changedCount}</b>
+                    {(sandbox.unplacedCount ?? 0) > 0 ? <> · 미배치 <b>{sandbox.unplacedCount}</b></> : null}
+                    {' · '}잠금 <b>{sandbox.lockedCount}</b>
+                  </span>
                   <span className="fp-push-right" />
                   {canWrite && (
                     <>

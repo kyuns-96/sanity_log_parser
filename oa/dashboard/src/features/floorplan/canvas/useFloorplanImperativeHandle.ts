@@ -10,7 +10,7 @@ import { DEFAULT_VT_TARGET_LVT_PCT, formatVtPct, normalizeDensityMapMode, type D
 import { buildRulerObstacles, explodeRulerSegments, type RulerItem } from '../rulerGeometry'
 import { parsePrimeTimeTimingReport, type PtTimingPath, type ResolvedPtTimingPath } from '../ptTiming'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
-import { DEFAULT_CANVAS_LAYERS, MAX_ZOOM, MAX_ZOOM_ABS, type CanvasCaptureFn, type CanvasHandle, type CanvasLayerKey, type CanvasViewState, type CellLabelMode } from './types'
+import { DEFAULT_CANVAS_LAYERS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type CanvasCaptureFn, type CanvasHandle, type CanvasLayerKey, type CanvasViewState, type CellLabelMode } from './types'
 import { highlightedEntryToFallbackCell, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
 
 export interface UseFloorplanImperativeHandleParams {
@@ -271,7 +271,7 @@ export function useFloorplanImperativeHandle({
         const targetW = spanX + padX * 2
         const targetH = spanY + padY * 2
         const auxMaxZoom = Math.min(MAX_ZOOM_ABS, Math.max(MAX_ZOOM, Math.ceil(Math.max(aux.baseW, aux.baseH) / 0.01)))
-        const nextZoom = Math.min(auxMaxZoom, Math.max(1, Math.min(aux.baseW / targetW, aux.baseH / targetH)))
+        const nextZoom = Math.min(auxMaxZoom, Math.max(MIN_ZOOM, Math.min(aux.baseW / targetW, aux.baseH / targetH)))
         const midX = (minX + maxX) * 0.5
         const midY = (minY + maxY) * 0.5
         stopArrowPan()

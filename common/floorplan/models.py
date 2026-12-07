@@ -647,6 +647,7 @@ class MacroOverride(BaseModel):
     orient: Orient = "N"
     halo_um: tuple[float, float, float, float] | None = None
     locked: bool = False
+    unplaced: bool = False
 
 
 class DatapathFlow(BaseModel):

@@ -1,9 +1,10 @@
-import { useEffect, useRef, type MouseEvent } from 'react'
-import { orientedSize, type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type MacroOverride } from '../floorplanApi'
+import { useEffect, useRef } from 'react'
+import { orientedSize, type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
+import { computeSmartMacroAutoPlacement, computeUnplaceStaging } from '../command/macroPlacementSolver'
 import { type CtsViewState } from '../ctsPack'
 import { type RulerDragGuide, type RulerItem, type RulerSnapResult } from '../rulerGeometry'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
-import { ARROW_KEYS, type AlignEdge, type ArrowKey, type CanvasTool, type DragState } from './types'
+import { ARROW_KEYS, MIN_ZOOM, type AlignEdge, type ArrowKey, type CanvasTool, type DragState } from './types'
 import { macroBox, round2 } from './helpers'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './BlockageAndHaloOverlay'
 import { deleteUserBlockage } from './blockageModel'
@@ -95,7 +96,12 @@ export interface UseFloorplanSandboxTransformsParams {
   setHaloResizeDraft: import("react").Dispatch<import("react").SetStateAction<HaloResizeDraft | null>>
   allSelectedLocked: boolean
   channelGapUm: string
-  sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; }
+  scene: FloorplanScene
+  baseW: number
+  baseH: number
+  centerX: number
+  centerY: number
+  sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; unplaced?: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; unplacedCount?: number; }
   setSelectedSet: (next: Set<string>) => void
   onSelectInst: (inst: string) => void
 }
@@ -186,6 +192,11 @@ export function useFloorplanSandboxTransforms({
   setHaloResizeDraft,
   allSelectedLocked,
   channelGapUm,
+  scene,
+  baseW,
+  baseH,
+  centerX,
+  centerY,
   sandbox,
   setSelectedSet,
   onSelectInst,
@@ -661,6 +672,117 @@ export function useFloorplanSandboxTransforms({
     const focus = (filter === 'master' || filter === 'bist') && primary ? primary : matched[0]
     if (focus) onSelectInst(focus.inst_name)
   }
+  function focusRegionBbox(bbox: [number, number, number, number], padRatio = 0.08) {
+    const [bx0, by0, bx1, by1] = bbox
+    const spanX = Math.max(10, Math.abs(bx1 - bx0))
+    const spanY = Math.max(10, Math.abs(by1 - by0))
+    const targetW = spanX * (1 + padRatio * 2)
+    const targetH = spanY * (1 + padRatio * 2)
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(8, Math.min(baseW / targetW, baseH / targetH)))
+    const midX = (bx0 + bx1) * 0.5
+    const midY = (by0 + by1) * 0.5
+    stopArrowPan()
+    setView({
+      zoom: Number(nextZoom.toFixed(4)),
+      panX: midX - centerX,
+      panY: -midY - centerY,
+    })
+  }
+
+  function unplaceSelected() {
+    if (!canWrite) return
+    const pool = activeTargets.length > 0 ? activeTargets : sandbox.effectiveMacros
+    const movable = pool.filter(m => !m.locked)
+    if (!movable.length) return
+    const movableNames = new Set(movable.map(m => m.inst_name))
+    const existingUnplaced = sandbox.effectiveMacros.filter(m => m.unplaced && !movableNames.has(m.inst_name))
+    const staged = computeUnplaceStaging(movable, scene, {
+      side: 'bottom',
+      existingUnplaced,
+    })
+    const next = new Map(overrides)
+    for (const p of staged.placements) {
+      const prevOv = next.get(p.inst_name)
+      next.set(p.inst_name, {
+        inst_name: p.inst_name,
+        llx: p.llx,
+        lly: p.lly,
+        orient: p.orient,
+        halo_um: prevOv?.halo_um ?? p.halo_um,
+        locked: false,
+        unplaced: true,
+      })
+    }
+    onOverridesChange(next)
+    setSelectedSet(new Set(movable.map(m => m.inst_name)))
+    onSelectInst(movable[0].inst_name)
+    focusRegionBbox(staged.unionWithDieBbox, 0.08)
+  }
+
+  function autoPlaceMacros() {
+    if (!canWrite) return
+    const unplacedUnlocked = sandbox.effectiveMacros.filter(m => m.unplaced && !m.locked)
+    const pool = unplacedUnlocked.length > 0
+      ? unplacedUnlocked
+      : activeTargets.length > 0
+        ? activeTargets.filter(m => !m.locked)
+        : sandbox.effectiveMacros.filter(m => !m.locked)
+    if (!pool.length) return
+    const movableNames = new Set(pool.map(m => m.inst_name))
+    const fixedMacros = sandbox.effectiveMacros.filter(m => !movableNames.has(m.inst_name))
+    const gapVal = Number(channelGapUm)
+    const res = computeSmartMacroAutoPlacement(pool, scene, fixedMacros, {
+      strategy: 'perimeter',
+      ...(Number.isFinite(gapVal) && gapVal > 0 ? { channelGapUm: gapVal } : {}),
+      respectHalo: true,
+      userBlockages,
+      unplaceSide: 'bottom',
+      existingOverrides: overrides,
+    })
+    const next = new Map(overrides)
+    for (const p of res.placements) {
+      const prevOv = next.get(p.inst_name)
+      next.set(p.inst_name, {
+        inst_name: p.inst_name,
+        llx: p.llx,
+        lly: p.lly,
+        orient: p.orient,
+        halo_um: prevOv?.halo_um ?? p.halo_um,
+        locked: false,
+        unplaced: false,
+      })
+    }
+    for (const u of res.overflowUnplaced) {
+      const prevOv = next.get(u.inst_name)
+      next.set(u.inst_name, {
+        inst_name: u.inst_name,
+        llx: u.llx,
+        lly: u.lly,
+        orient: u.orient,
+        halo_um: prevOv?.halo_um ?? u.halo_um,
+        locked: false,
+        unplaced: true,
+      })
+    }
+    onOverridesChange(next)
+    setSelectedSet(new Set(pool.map(m => m.inst_name)))
+    onSelectInst(pool[0].inst_name)
+    if (res.overflowCount > 0) {
+      const [dx0, dy0, dx1, dy1] = scene.die_bbox
+      let ux0 = dx0, uy0 = dy0, ux1 = dx1, uy1 = dy1
+      for (const u of res.overflowUnplaced) {
+        ux0 = Math.min(ux0, u.llx)
+        uy0 = Math.min(uy0, u.lly)
+        ux1 = Math.max(ux1, u.llx + u.ow)
+        uy1 = Math.max(uy1, u.lly + u.oh)
+      }
+      focusRegionBbox([ux0, uy0, ux1, uy1], 0.08)
+    } else {
+      stopArrowPan()
+      setView({ zoom: 1, panX: 0, panY: 0 })
+    }
+  }
+
   return {
     undo,
     redo,
@@ -669,5 +791,7 @@ export function useFloorplanSandboxTransforms({
     toggleLockSelected,
     alignEdges,
     stackSelected,
+    unplaceSelected,
+    autoPlaceMacros,
   }
 }

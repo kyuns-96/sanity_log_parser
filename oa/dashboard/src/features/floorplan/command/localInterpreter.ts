@@ -461,6 +461,65 @@ function parseClauseToPlan(
     actions.push({ type: 'sandbox.reset' })
     return true
   }
+  if (/(unplace|언플레이스|미배치|배치\s*해제|윤곽선\s*밖|블록\s*밖|다이\s*밖|밖으로\s*(?:빼|치워|정리))/i.test(t)) {
+    const kind = /비\s*sram|non[_-]?sram/i.test(t)
+      ? 'non_sram'
+      : /(sram|메모리)/i.test(t)
+        ? 'sram'
+        : /\b(?:hard\s*)?ip\b/i.test(t)
+          ? 'ip'
+          : undefined
+    const side = /(오른쪽|우측|\bright\b)/i.test(t)
+      ? 'right'
+      : /(위쪽|상단|\btop\b)/i.test(t)
+        ? 'top'
+        : /(왼쪽|좌측|\bleft\b)/i.test(t)
+          ? 'left'
+          : 'bottom'
+    actions.push({
+      type: 'sandbox.unplace',
+      ...(kind ? { kind } : {}),
+      side,
+    })
+    return true
+  }
+  if (
+    /(자동\s*배치|auto[\s_-]*place|알아서\s*배치|깔끔하게\s*배치|센스있게\s*배치|외곽\s*배치|매크로\s*(?:재)?배치|sram\s*(?:재)?배치)/i.test(t)
+    && !/(제안|proposal|저장|save|초기화|리셋|reset)/i.test(t)
+  ) {
+    const kind = /비\s*sram|non[_-]?sram/i.test(t)
+      ? 'non_sram'
+      : /(sram|메모리)/i.test(t)
+        ? 'sram'
+        : /\b(?:hard\s*)?ip\b/i.test(t)
+          ? 'ip'
+          : undefined
+    const strategy = /(bist|비스트)/i.test(t)
+      ? 'bist_grouped'
+      : /(코너|구석|corner)/i.test(t)
+        ? 'corners'
+        : /(모듈|연결|affinity|근접)/i.test(t)
+          ? 'affinity'
+          : 'perimeter'
+    const edges: ('left' | 'right' | 'top' | 'bottom')[] = []
+    if (/(왼쪽|좌측|\bleft\b)/i.test(t)) edges.push('left')
+    if (/(오른쪽|우측|\bright\b)/i.test(t)) edges.push('right')
+    if (/(위쪽|상단|\btop\b)/i.test(t)) edges.push('top')
+    if (/(아래쪽|하단|\bbottom\b)/i.test(t)) edges.push('bottom')
+    const scope = /(미배치|unplaced)/i.test(t)
+      ? 'unplaced'
+      : /(전체|전부|모두|\ball\b)/i.test(t)
+        ? 'all'
+        : 'auto'
+    actions.push({
+      type: 'sandbox.auto_place',
+      scope,
+      strategy,
+      ...(kind ? { kind } : {}),
+      ...(edges.length ? { edges } : {}),
+    })
+    return true
+  }
   if (/(정렬|align)/i.test(t) && /(왼쪽|오른쪽|위|아래|중앙|수평|수직|left|right|top|bottom|center)/i.test(t)) {
     if (/sram/i.test(t)) actions.push({ type: 'sandbox.select_macros', filter: 'sram' })
     else if (/bist/i.test(t)) actions.push({ type: 'sandbox.select_macros', filter: 'bist' })

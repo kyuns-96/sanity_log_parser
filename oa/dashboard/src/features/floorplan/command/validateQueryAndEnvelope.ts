@@ -628,6 +628,15 @@ export function describeActionShort(action: FloorplanAction): string {
       const gLabel = action.gapUm !== undefined ? ` ${action.gapUm}µm` : ''
       return `매크로 구석 적재 (${tLabel}${gLabel})`
     }
+    case 'sandbox.unplace': {
+      const sideLabel = action.side === 'right' ? '우측' : action.side === 'top' ? '상단' : action.side === 'left' ? '좌측' : '하단'
+      return `매크로 Unplace (${sideLabel} 정리)`
+    }
+    case 'sandbox.auto_place': {
+      const strat = action.strategy || 'perimeter'
+      const edgeNote = action.edges?.length ? ` · ${action.edges.join('/')}` : ''
+      return `매크로 자동 배치 (${strat}${edgeNote})`
+    }
     case 'sandbox.orient': return `매크로 방향 (${action.op})`
     case 'sandbox.toggle_lock': return action.locked === false ? '매크로 잠금 해제' : '매크로 잠금'
     case 'sandbox.set_halo': return action.reset ? '매크로 Halo 원복' : '매크로 Halo 설정'

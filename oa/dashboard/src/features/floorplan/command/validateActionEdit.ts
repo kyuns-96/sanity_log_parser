@@ -13,6 +13,9 @@ import type {
 } from './schemaTypes'
 import {
   VALID_ALIGN_EDGES,
+  VALID_AUTO_PLACE_EDGES,
+  VALID_AUTO_PLACE_SCOPES,
+  VALID_AUTO_PLACE_STRATEGIES,
   VALID_BLOCKAGE_KINDS,
   VALID_BOUND_TOOLS,
   VALID_BOUND_TYPES,
@@ -24,6 +27,7 @@ import {
   VALID_SANDBOX_FILTERS,
   VALID_SEVERITIES,
   VALID_SPATIAL_SIDES,
+  VALID_UNPLACE_SIDES,
   VALID_VERDICTS,
   asBbox,
   asBoolean,
@@ -372,6 +376,66 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(clampedTiers !== undefined ? { tiers: clampedTiers } : {}),
           ...(clampedMaxTiers !== undefined ? { maxTiers: clampedMaxTiers } : {}),
           ...(sortBy ? { sortBy } : {}),
+          ...(respectHalo !== undefined ? { respectHalo } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.unplace': {
+      const targets = asStringArray(raw.targets, 60, 240)
+      const kind = raw.kind === 'all' || raw.kind === 'sram' || raw.kind === 'non_sram' || raw.kind === 'ip' ? raw.kind : undefined
+      const side = typeof raw.side === 'string' && VALID_UNPLACE_SIDES.has(raw.side as never)
+        ? (raw.side as 'bottom' | 'right' | 'top' | 'left')
+        : undefined
+      const gapUm = asFiniteNumber(raw.gapUm)
+      const includeLocked = asBoolean(raw.includeLocked)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(targets?.length ? { targets } : {}),
+          ...(kind ? { kind } : {}),
+          ...(side ? { side } : {}),
+          ...(gapUm !== undefined ? { gapUm: Math.max(0, Math.min(500, gapUm)) } : {}),
+          ...(includeLocked !== undefined ? { includeLocked } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.auto_place': {
+      const targets = asStringArray(raw.targets, 60, 240)
+      const scope = typeof raw.scope === 'string' && VALID_AUTO_PLACE_SCOPES.has(raw.scope as never)
+        ? (raw.scope as 'auto' | 'unplaced' | 'all' | 'selected')
+        : undefined
+      const kind = raw.kind === 'all' || raw.kind === 'sram' || raw.kind === 'non_sram' || raw.kind === 'ip' ? raw.kind : undefined
+      const strategy = typeof raw.strategy === 'string' && VALID_AUTO_PLACE_STRATEGIES.has(raw.strategy as never)
+        ? (raw.strategy as 'perimeter' | 'affinity' | 'bist_grouped' | 'corners')
+        : undefined
+      let edges: ('left' | 'right' | 'top' | 'bottom')[] | undefined
+      if (Array.isArray(raw.edges)) {
+        const filtered = raw.edges.filter(
+          (e): e is 'left' | 'right' | 'top' | 'bottom' => typeof e === 'string' && VALID_AUTO_PLACE_EDGES.has(e as never),
+        )
+        if (filtered.length) edges = Array.from(new Set(filtered))
+      }
+      const channelGapUm = asFiniteNumber(raw.channelGapUm)
+      const pairGapUm = asFiniteNumber(raw.pairGapUm)
+      const edgeMarginUm = asFiniteNumber(raw.edgeMarginUm)
+      const respectHalo = asBoolean(raw.respectHalo)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(targets?.length ? { targets } : {}),
+          ...(scope ? { scope } : {}),
+          ...(kind ? { kind } : {}),
+          ...(strategy ? { strategy } : {}),
+          ...(edges?.length ? { edges } : {}),
+          ...(channelGapUm !== undefined ? { channelGapUm: Math.max(0, Math.min(500, channelGapUm)) } : {}),
+          ...(pairGapUm !== undefined ? { pairGapUm: Math.max(0, Math.min(500, pairGapUm)) } : {}),
+          ...(edgeMarginUm !== undefined ? { edgeMarginUm: Math.max(0, Math.min(500, edgeMarginUm)) } : {}),
           ...(respectHalo !== undefined ? { respectHalo } : {}),
         },
         errors: [],

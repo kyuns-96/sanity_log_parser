@@ -1,5 +1,6 @@
 /** Multi-tier corner macro packing solver, ruler endpoint resolver, and grid hotspot detector. */
-import { macroWorldPolygon, offsetPolygonHalo, orientedSize, pointInPolygon, polygonsOverlap, type EffectiveMacroBox, type FloorplanScene, type Orient } from '../floorplanApi'
+import { macroWorldPolygon, offsetPolygonHalo, orientedSize, pointInPolygon, polygonsOverlap, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type Orient } from '../floorplanApi'
+import { resolveEffectiveBlockages } from '../canvas/blockageModel'
 import { type RulerEndpointSpec, type SandboxPackCorner, type SandboxPackFlow } from '../floorplanCommandSchema'
 import { findMatchingMacros, macroBoundsOf } from './engineTypesAndMatchers'
 
@@ -66,6 +67,7 @@ export function computeMultiTierPacking(
     maxTiers: number
     sortBy: 'width_desc' | 'height_desc' | 'area_desc' | 'name'
     respectHalo: boolean
+    userBlockages?: readonly EditableBlockage[]
   },
 ): PackGridResult {
   const [dx0, dy0, dx1, dy1] = scene.die_bbox
@@ -118,9 +120,10 @@ export function computeMultiTierPacking(
   const usableMinY = dy0 + marginY
   const usableMaxY = dy1 - marginY
 
-  // Build unified obstacle list: (1) non-moving / locked macros + halos/polygons, (2) hard placement blockages
+  // Build unified obstacle list: (1) placed non-moving / locked macros + halos/polygons, (2) active hard placement blockages
   const obsList: PackObstacle[] = []
   for (const o of obstacles) {
+    if (o.unplaced) continue
     const [ow, oh] = orientedSize(o.width, o.height, o.orient)
     const [hl, hb, hr, ht] = opts.respectHalo ? o.halo_um : [0, 0, 0, 0]
     const isPoly = Boolean(o.polygon && o.polygon.length >= 3)
@@ -143,9 +146,10 @@ export function computeMultiTierPacking(
       poly: haloPoly,
     })
   }
-  for (let rIdx = 0; rIdx < (scene.regions || []).length; rIdx++) {
-    const reg = scene.regions[rIdx]
-    if (reg.kind !== 'blockage' && reg.bound_type !== 'blockage') continue
+  const activeBlockages = resolveEffectiveBlockages(scene.regions, opts.userBlockages).active
+  for (let rIdx = 0; rIdx < activeBlockages.length; rIdx++) {
+    const reg = activeBlockages[rIdx]
+    if (reg.kind !== 'blockage') continue
     if (!reg.points || reg.points.length < 3) continue
     let rx0 = Infinity, ry0 = Infinity, rx1 = -Infinity, ry1 = -Infinity
     for (const [px, py] of reg.points) {

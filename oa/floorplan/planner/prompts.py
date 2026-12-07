@@ -57,9 +57,15 @@ Bound & Placement Blockage Actions:
 
 _REVIEW_SANDBOX_SECTION = """
 Sandbox 매크로 배치·Halo Actions (tool=inspect 상태에서도 실행 시 자동 Sandbox 초안 모드 전환 · Undo 가능):
+- sandbox.unplace{targets?:[...],kind?:"all"|"sram"|"non_sram"|"ip",side?:"bottom"|"right"|"top"|"left",gapUm?,includeLocked?:bool} (블록 윤곽선 밖 트레이에 그룹/크기별 정리; 기본 side="bottom")
+- sandbox.auto_place{targets?:[...],scope?:"auto"|"unplaced"|"all"|"selected",kind?:"all"|"sram"|"non_sram"|"ip",strategy?:"perimeter"|"affinity"|"bist_grouped"|"corners",edges?:["left"|"right"|"top"|"bottom"],channelGapUm?,pairGapUm?,edgeMarginUm?,respectHalo?:bool}
+  (4변 외곽 우선·중앙 Std-cell 코어 확보·BIST/계층 그룹핑·기존 방향 유지·Die 노치/Blockage/Halo DRC=0 보장. scope="auto"는 Unplaced가 있으면 미배치 매크로만 빈 외곽에 채우고, 없으면 잠금 해제 전체 재배치)
+- 배치 규칙: 사용자가 매크로 자동 배치·정리·재배치를 요청하면 `sandbox.stack`으로 일렬로 세우거나 개별 `sandbox.move` 좌표를 추측하지 말고 반드시 `sandbox.auto_place`를 사용하세요. 'unplace 후 배치'는 `[sandbox.unplace, sandbox.auto_place]` 순서로 조합 가능합니다.
 - sandbox.select_macros{filter?:"all"|"sram"|"non_sram"|"bist"|"master",patterns?:[...],bistGroup?,master?}, sandbox.move{targets?:[...],dx?,dy?,llx?,lly?}, sandbox.swap{targetsA?:[...],targetsB?:[...],sideA?:"left"|"right"|"top"|"bottom"|"top_left"|"top_right"|"bottom_left"|"bottom_right",sideB?:...,kind?:"all"|"sram"|"ip"|"macro"|"non_sram",mirror?:bool}, sandbox.align{edge:"left"|"right"|"hcenter"|"top"|"bottom"|"vcenter",targets?:[...]}, sandbox.stack{axis:"x"|"y",gapUm?,targets?:[...]}
-- sandbox.pack_grid{targets?:[...],kind?:"all"|"sram"|"non_sram",corner?:"bottom_left"|"top_left"|"bottom_right"|"top_right"|"left"|"right"|"top"|"bottom",flow?:"column_first"|"row_first",gapUm?,gapXUm?,gapYUm?,obstacleGapUm?,marginUm?,tiers?:1..12,maxTiers?:1..12,sortBy?:"width_desc"|"height_desc"|"area_desc"|"name",respectHalo?:bool}
+- sandbox.pack_grid{targets?:[...],kind?:"all"|"sram"|"non_sram",corner?:"bottom_left"|"top_left"|"bottom_right"|"top_right"|"left"|"right"|"top"|"bottom",flow?:"column_first"|"row_first",gapUm?,gapXUm?,gapYUm?,obstacleGapUm?,marginUm?,tiers?:1..12,maxTiers?:1..12,sortBy?:"width_desc"|"height_desc"|"area_desc"|"name",respectHalo?:bool} (특정 한 구석에 N단으로 몰아 적재할 때만 사용)
 - sandbox.orient{op:"flip_x"|"flip_y"|"rotate_90"|"set",orient?,targets?:[...]}, sandbox.toggle_lock{locked?,targets?:[...]}, sandbox.set_halo{targets?:[...],haloUm?:number|[l,b,r,t],reset?:bool}, sandbox.set_snap{enabled?,gridUm?:0|1|5|10,onlyChangedTcl?}, sandbox.history{direction:"undo"|"redo"}, sandbox.export_tcl{format:"innovus"|"icc2"|"csv",onlyChanged?}, sandbox.reset{targets?:[...]}
+- 예시(Unplace): {"mode":"execute","reply":"잠금되지 않은 매크로들을 블록 아래쪽 윤곽선 밖으로 Unplace 정리합니다.","actions":[{"type":"sandbox.unplace","side":"bottom"}]}
+- 예시(자동 배치): {"mode":"execute","reply":"외곽 우선·DRC=0 기준으로 매크로를 자동 배치합니다.","actions":[{"type":"sandbox.auto_place","strategy":"perimeter"}]}
 - 예시(위치 교환): {"mode":"execute","reply":"왼쪽과 오른쪽 SRAM들의 위치를 서로 교환합니다 (Sandbox 자동 전환).","actions":[{"type":"sandbox.swap","kind":"sram","sideA":"left","sideB":"right"}]}"""
 
 _REVIEW_CHECKLIST_SECTION = """
@@ -141,7 +147,7 @@ _RE_BOUND_INTENT = re.compile(
     re.I,
 )
 _RE_SANDBOX_INTENT = re.compile(
-    r"sandbox|샌드박스|매크로|macro|memory|메모리|sram|배치|이동|옮겨|옮기|위치|바꿔|바꾸|교체|교환|맞바꿔|맞바꾸|스왑|swap|미러|대칭|mirror|정렬|align|stack|쌓|단으로|간격|회전|flip|잠금|lock|구석|drc|pack|초기화|halo|헤일로|스냅|snap|undo|redo|tcl|csv|내보내",
+    r"sandbox|샌드박스|매크로|macro|memory|메모리|sram|배치|unplace|언플레이스|미배치|윤곽선\s*밖|블록\s*밖|이동|옮겨|옮기|위치|바꿔|바꾸|교체|교환|맞바꿔|맞바꾸|스왑|swap|미러|대칭|mirror|정렬|align|stack|쌓|단으로|간격|회전|flip|잠금|lock|구석|외곽|drc|pack|초기화|halo|헤일로|스냅|snap|undo|redo|tcl|csv|내보내",
     re.I,
 )
 _RE_CHECKLIST_INTENT = re.compile(

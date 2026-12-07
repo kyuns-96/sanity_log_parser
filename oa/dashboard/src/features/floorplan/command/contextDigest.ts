@@ -272,6 +272,9 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         module_count: cv.moduleLayers?.length || 0,
       })),
       override_count: primaryPane?.isPrimary ? host.overrides.size : 0,
+      unplaced_macro_count: primaryPane?.isPrimary
+        ? Array.from(host.overrides.values()).filter(o => o.unplaced).length
+        : 0,
       review_pin_count: host.reviewPins.length,
       blockage_count: resolveEffectiveBlockages(primaryPane?.scene?.regions, host.userBlockages).active.length,
       ahb_sram_count: host.ahbSramList?.length || 0,

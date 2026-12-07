@@ -312,10 +312,12 @@ export function polygonsOverlap(polyA: [number, number][], polyB: [number, numbe
 export interface EffectiveMacroBox extends MacroBox {
   locked: boolean
   changed: boolean
+  unplaced: boolean
 }
 
 export function isMacroModified(orig: MacroBox, ov?: MacroOverride): boolean {
   if (!ov) return false
+  if (ov.unplaced) return true
   if (Math.abs(ov.llx - orig.llx) > 1e-3 || Math.abs(ov.lly - orig.lly) > 1e-3 || ov.orient !== orig.orient) {
     return true
   }
@@ -329,40 +331,50 @@ export function evaluateSandboxState(scene: FloorplanScene, overrideMap: Map<str
   const [x0, y0, x1, y1] = scene.die_bbox
   const outOfBounds = new Set<string>()
   const overlapping = new Set<string>()
+  const overlapPairs: [string, string][] = []
+  const unplaced = new Set<string>()
   let changedCount = 0
   let lockedCount = 0
+  let unplacedCount = 0
   const effectiveMacros: EffectiveMacroBox[] = scene.macros.map(m => {
     const ov = overrideMap.get(m.inst_name)
     const changed = isMacroModified(m, ov)
     const locked = Boolean(ov?.locked)
+    const isUnplaced = Boolean(ov?.unplaced)
     if (changed) changedCount++
     if (locked) lockedCount++
+    if (isUnplaced) {
+      unplacedCount++
+      unplaced.add(m.inst_name)
+    }
     return ov
-      ? { ...m, llx: ov.llx, lly: ov.lly, orient: ov.orient, halo_um: ov.halo_um ?? m.halo_um, locked, changed }
-      : { ...m, locked: false, changed: false }
+      ? { ...m, llx: ov.llx, lly: ov.lly, orient: ov.orient, halo_um: ov.halo_um ?? m.halo_um, locked, changed, unplaced: isUnplaced }
+      : { ...m, locked: false, changed: false, unplaced: false }
   })
 
   const hasPolyDie = scene.die_polygon.length > 4
-  const boxes = effectiveMacros.map(m => {
-    const [ow, oh] = orientedSize(m.width, m.height, m.orient)
-    const urx = m.llx + ow
-    const ury = m.lly + oh
-    const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
-    const worldPoly = macroWorldPolygon(m)
-    if (hasPolyDie) {
-      if (worldPoly.some(([px, py]) => !pointInPolygon(px, py, scene.die_polygon, true, 0.02))) {
+  const boxes = effectiveMacros
+    .filter(m => !m.unplaced)
+    .map(m => {
+      const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+      const urx = m.llx + ow
+      const ury = m.lly + oh
+      const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
+      const worldPoly = macroWorldPolygon(m)
+      if (hasPolyDie) {
+        if (worldPoly.some(([px, py]) => !pointInPolygon(px, py, scene.die_polygon, true, 0.02))) {
+          outOfBounds.add(m.inst_name)
+        }
+      } else if (m.llx < x0 - 0.01 || m.lly < y0 - 0.01 || urx > x1 + 0.01 || ury > y1 + 0.01) {
         outOfBounds.add(m.inst_name)
       }
-    } else if (m.llx < x0 - 0.01 || m.lly < y0 - 0.01 || urx > x1 + 0.01 || ury > y1 + 0.01) {
-      outOfBounds.add(m.inst_name)
-    }
-    const [hl, hb, hr, ht] = m.halo_um
-    const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
-    const haloPoly: [number, number][] = isPoly
-      ? (hasHalo ? offsetPolygonHalo(worldPoly, m.halo_um) : worldPoly)
-      : [[m.llx - hl, m.lly - hb], [urx + hr, m.lly - hb], [urx + hr, ury + ht], [m.llx - hl, ury + ht]]
-    return { name: m.inst_name, ax0: m.llx - hl, ay0: m.lly - hb, ax1: urx + hr, ay1: ury + ht, isPoly, haloPoly }
-  })
+      const [hl, hb, hr, ht] = m.halo_um
+      const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
+      const haloPoly: [number, number][] = isPoly
+        ? (hasHalo ? offsetPolygonHalo(worldPoly, m.halo_um) : worldPoly)
+        : [[m.llx - hl, m.lly - hb], [urx + hr, m.lly - hb], [urx + hr, ury + ht], [m.llx - hl, ury + ht]]
+      return { name: m.inst_name, ax0: m.llx - hl, ay0: m.lly - hb, ax1: urx + hr, ay1: ury + ht, isPoly, haloPoly }
+    })
 
   for (let i = 0; i < boxes.length; i++) {
     for (let j = i + 1; j < boxes.length; j++) {
@@ -371,6 +383,7 @@ export function evaluateSandboxState(scene: FloorplanScene, overrideMap: Map<str
         if ((a.isPoly || b.isPoly) && !polygonsOverlap(a.haloPoly, b.haloPoly, 0.01)) continue
         overlapping.add(a.name)
         overlapping.add(b.name)
+        overlapPairs.push([a.name, b.name])
       }
     }
   }
@@ -411,7 +424,7 @@ export function evaluateSandboxState(scene: FloorplanScene, overrideMap: Map<str
     }
   })
 
-  return { effectiveMacros, outOfBounds, overlapping, liveBist, changedCount, lockedCount }
+  return { effectiveMacros, outOfBounds, overlapping, overlapPairs, unplaced, liveBist, changedCount, lockedCount, unplacedCount }
 }
 
 export function generateClientTcl(
@@ -422,9 +435,9 @@ export function generateClientTcl(
   onlyChanged = false,
   userBlockages?: readonly EditableBlockage[],
 ): string {
-  const { outOfBounds, overlapping } = evaluateSandboxState(scene, overrideMap)
+  const { outOfBounds, overlapping, unplaced } = evaluateSandboxState(scene, overrideMap)
   if (format === 'csv') {
-    const rows = ['inst_name,master,kind,bist_group,orig_llx_um,orig_lly_um,orig_orient,orig_halo_um,new_llx_um,new_lly_um,new_orient,new_halo_um,dx_um,dy_um,locked,changed']
+    const rows = ['inst_name,master,kind,bist_group,orig_llx_um,orig_lly_um,orig_orient,orig_halo_um,new_llx_um,new_lly_um,new_orient,new_halo_um,dx_um,dy_um,locked,unplaced,changed']
     for (const m of scene.macros) {
       const ov = overrideMap.get(m.inst_name)
       const ch = isMacroModified(m, ov)
@@ -432,20 +445,24 @@ export function generateClientTcl(
       const nx = ov ? ov.llx : m.llx, ny = ov ? ov.lly : m.lly, no = ov ? ov.orient : m.orient
       const nh = ov?.halo_um ?? m.halo_um
       const dx = nx - m.llx, dy = ny - m.lly
-      rows.push(`${m.inst_name},${m.master},${m.kind},${m.bist_group || ''},${m.llx.toFixed(3)},${m.lly.toFixed(3)},${m.orient},${m.halo_um.join('/')},${nx.toFixed(3)},${ny.toFixed(3)},${no},${nh.join('/')},${dx.toFixed(3)},${dy.toFixed(3)},${ov?.locked ? 'Y' : 'N'},${ch ? 'Y' : 'N'}`)
+      rows.push(`${m.inst_name},${m.master},${m.kind},${m.bist_group || ''},${m.llx.toFixed(3)},${m.lly.toFixed(3)},${m.orient},${m.halo_um.join('/')},${nx.toFixed(3)},${ny.toFixed(3)},${no},${nh.join('/')},${dx.toFixed(3)},${dy.toFixed(3)},${ov?.locked ? 'Y' : 'N'},${ov?.unplaced ? 'Y' : 'N'},${ch ? 'Y' : 'N'}`)
     }
     return rows.join('\n')
   }
   const lines = [
     `# Design Atlas — ${format === 'innovus' ? 'Cadence Innovus' : 'Synopsys ICC2 / FC'} Hard Macro Placement Script (SRAM / IP / Macro / Sub-block)`,
     `# Design: ${scene.design_name} | FP_VER: ${scene.fp_ver} | Proposal: ${title} | Mode: ${onlyChanged ? 'MODIFIED_ONLY' : 'ALL_HARD_MACROS'}`,
-    `# Out-of-bounds: ${outOfBounds.size} | Overlaps: ${overlapping.size}`,
+    `# Out-of-bounds: ${outOfBounds.size} | Overlaps: ${overlapping.size} | Unplaced: ${unplaced.size}`,
     '',
   ]
   for (const m of scene.macros) {
     const ov = overrideMap.get(m.inst_name)
     const ch = isMacroModified(m, ov)
     if (onlyChanged && !ch) continue
+    if (ov?.unplaced) {
+      lines.push(`# [UNPLACED] ${m.inst_name} (staged outside die; skipped from placement)`)
+      continue
+    }
     const nx = ov ? ov.llx : m.llx, ny = ov ? ov.lly : m.lly, no = ov ? ov.orient : m.orient
     const nh = ov?.halo_um ?? m.halo_um
     const haloChanged = Boolean(ov?.halo_um && ov.halo_um.some((v, idx) => Math.abs(v - m.halo_um[idx]) > 1e-3))

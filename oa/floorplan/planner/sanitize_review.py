@@ -6,6 +6,9 @@ from typing import Any
 from .catalog import (
     ALLOWED_ACTION_TYPES,
     ALLOWED_ALIGN_EDGES,
+    ALLOWED_AUTO_PLACE_EDGES,
+    ALLOWED_AUTO_PLACE_SCOPES,
+    ALLOWED_AUTO_PLACE_STRATEGIES,
     ALLOWED_BLOCKAGE_KINDS,
     ALLOWED_CELL_KIND_FILTERS,
     ALLOWED_COLOR_CLEAR_SCOPES,
@@ -29,6 +32,7 @@ from .catalog import (
     ALLOWED_PT_ACTIONS,
     ALLOWED_SPATIAL_SIDES,
     ALLOWED_TOOLS,
+    ALLOWED_UNPLACE_SIDES,
     ALLOWED_VERDICTS,
     ALLOWED_VT_FILTER_MODES,
     ALLOWED_VT_FOCUS_CLASSES,
@@ -920,6 +924,54 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["maxTiers"] = max(tiers_val, mt) if tiers_val is not None else mt
         if raw.get("sortBy") in ALLOWED_PACK_SORTS:
             out["sortBy"] = raw["sortBy"]
+        rh = _coerce_bool(raw.get("respectHalo"))
+        if rh is not None:
+            out["respectHalo"] = rh
+        return out
+
+    if action_type == "sandbox.unplace":
+        if isinstance(raw.get("targets"), list):
+            ts = [s for s in (_clean_str(t, 240) for t in raw["targets"][:60]) if s]
+            if ts:
+                out["targets"] = ts
+        if raw.get("kind") in ("all", "sram", "non_sram", "ip"):
+            out["kind"] = raw["kind"]
+        side_raw = str(raw.get("side") or "").strip().lower()
+        if side_raw in ALLOWED_UNPLACE_SIDES:
+            out["side"] = side_raw
+        gv = _coerce_num(raw.get("gapUm"))
+        if gv is not None:
+            out["gapUm"] = max(0.0, min(500.0, gv))
+        il = _coerce_bool(raw.get("includeLocked"))
+        if il is not None:
+            out["includeLocked"] = il
+        return out
+
+    if action_type == "sandbox.auto_place":
+        if isinstance(raw.get("targets"), list):
+            ts = [s for s in (_clean_str(t, 240) for t in raw["targets"][:60]) if s]
+            if ts:
+                out["targets"] = ts
+        scope_raw = str(raw.get("scope") or "").strip().lower()
+        if scope_raw in ALLOWED_AUTO_PLACE_SCOPES:
+            out["scope"] = scope_raw
+        if raw.get("kind") in ("all", "sram", "non_sram", "ip"):
+            out["kind"] = raw["kind"]
+        strat_raw = str(raw.get("strategy") or "").strip().lower()
+        if strat_raw in ALLOWED_AUTO_PLACE_STRATEGIES:
+            out["strategy"] = strat_raw
+        if isinstance(raw.get("edges"), list):
+            edges_clean: list[str] = []
+            for e in raw["edges"]:
+                es = str(e or "").strip().lower()
+                if es in ALLOWED_AUTO_PLACE_EDGES and es not in edges_clean:
+                    edges_clean.append(es)
+            if edges_clean:
+                out["edges"] = edges_clean
+        for nk in ("channelGapUm", "pairGapUm", "edgeMarginUm"):
+            nv = _coerce_num(raw.get(nk))
+            if nv is not None:
+                out[nk] = max(0.0, min(500.0, nv))
         rh = _coerce_bool(raw.get("respectHalo"))
         if rh is not None:
             out["respectHalo"] = rh

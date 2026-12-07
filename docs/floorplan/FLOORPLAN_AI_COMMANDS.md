@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (105 Actions / 22 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (107 Actions / 22 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -113,8 +113,8 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - Bounds(8): `bound.add_from_tcl` (T1), `bound.add_box` (T1), `bound.update` (T1), `bound.set_options` (T0), `bound.focus` (T0), `bound.toggle_violations` (T0), `bound.highlight_targets` (T0), `bound.remove` (T1 — 단건 또는 `all`/`*` 전체 삭제)
 - Blockages(6): `blockage.add` (T1), `blockage.update` (T1), `blockage.remove` (T1 — 단건·와일드카드·`target:"all"`/`kind?` 일괄 삭제), `blockage.restore` (T1 — 삭제된 DEF Blockage 단건·`all` 복원), `blockage.focus` (T0), `blockage.set_draw_mode` (T0)
 
-### B2. Sandbox 매크로 배치 & Halo (13)
-- `sandbox.select_macros` (T0), `sandbox.move` (T1), `sandbox.swap` (T1 — `sideA/sideB`, `targetsA/targetsB`, `kind?`, `mirror?`, 실행 시 `tool=inspect`에서도 자동 Sandbox 모드 전환), `sandbox.align` (T1), `sandbox.stack` (T1), `sandbox.pack_grid` (T1 — `tiers/maxTiers: 1..12`, `gap: 0..2000`), `sandbox.orient` (T1), `sandbox.toggle_lock` (T1), `sandbox.set_halo` (T1 — 스칼라 또는 `[L,B,R,T]` / `reset`), `sandbox.set_snap` (T0 — 스냅 ON/OFF, 그리드 `0|1|5|10`, `onlyChangedTcl`), `sandbox.history` (T1 — `undo|redo`), `sandbox.export_tcl` (T0 — `innovus|icc2|csv`), `sandbox.reset` (T1)
+### B2. Sandbox 매크로 배치 & Halo (15)
+- `sandbox.select_macros` (T0), `sandbox.move` (T1), `sandbox.swap` (T1 — `sideA/sideB`, `targetsA/targetsB`, `kind?`, `mirror?`, 실행 시 `tool=inspect`에서도 자동 Sandbox 모드 전환), `sandbox.align` (T1), `sandbox.stack` (T1), `sandbox.pack_grid` (T1 — `tiers/maxTiers: 1..12`, `gap: 0..2000`, `userBlockages` 반영·오버플로우 Unplaced 정리), `sandbox.unplace` (T1 — `targets?`, `kind?`, `side?: bottom|right|top|left` 기본 `bottom`, `gapUm?`, `includeLocked?`; 블록 윤곽선 밖 Unplaced 트레이 2D 격자 정리), `sandbox.auto_place` (T1 — `targets?`, `scope?: auto|unplaced|all|selected`, `kind?`, `strategy?: perimeter|affinity|bist_grouped|corners`, `edges?`, `channelGapUm?`, `pairGapUm?`, `edgeMarginUm?`, `respectHalo?`; 기존 방향 유지·4변 외곽 우선·중앙 코어 확보·BIST/계층 그룹핑·Die 노치/Blockage/Halo DRC=0 보장), `sandbox.orient` (T1), `sandbox.toggle_lock` (T1), `sandbox.set_halo` (T1 — 스칼라 또는 `[L,B,R,T]` / `reset`), `sandbox.set_snap` (T0 — 스냅 ON/OFF, 그리드 `0|1|5|10`, `onlyChangedTcl`), `sandbox.history` (T1 — `undo|redo`), `sandbox.export_tcl` (T0 — `innovus|icc2|csv`), `sandbox.reset` (T1)
 
 ### B3. 리뷰·체크리스트·AHB·Data-path·저장·Confluence (20)
 - 체크리스트 뷰/템플릿(11): `review.select_step`, `checklist.open_view`, `checklist.add_view`, `checklist.rename_view`, `checklist.remove_view`, `checklist.reset_view`, `checklist.add_custom_view`, `checklist.open_custom_view`, `checklist.rename_custom_view`, `checklist.remove_custom_view`, `checklist.save_template` **(Tier 2)**

@@ -19,6 +19,8 @@ from .models import (
 def is_macro_modified(orig: MacroBox, ov: MacroOverride | None) -> bool:
     if ov is None:
         return False
+    if ov.unplaced:
+        return True
     if abs(ov.llx - orig.llx) > 1e-3 or abs(ov.lly - orig.lly) > 1e-3 or ov.orient != orig.orient:
         return True
     if ov.halo_um is not None and any(abs(a - b) > 1e-3 for a, b in zip(ov.halo_um, orig.halo_um)):
@@ -35,9 +37,13 @@ def check_placement_collisions(
     x0, y0, x1, y1 = scene.die_bbox
     has_poly_die = len(scene.die_polygon) > 4
     out_of_bounds: list[str] = []
+    unplaced: list[str] = []
     entries: list[tuple[str, float, float, float, float, bool, list[tuple[float, float]]]] = []
     for m in scene.macros:
         ov = by_name.get(m.inst_name)
+        if ov and ov.unplaced:
+            unplaced.append(m.inst_name)
+            continue
         llx = ov.llx if ov else m.llx
         lly = ov.lly if ov else m.lly
         orient = ov.orient if ov else m.orient
@@ -68,7 +74,7 @@ def check_placement_collisions(
                 if (p1 or p2) and not polygons_overlap(poly1, poly2, eps=0.01):
                     continue
                 overlaps.append(f"{n1} <-> {n2}")
-    return {"out_of_bounds": out_of_bounds, "overlaps": overlaps}
+    return {"out_of_bounds": out_of_bounds, "overlaps": overlaps, "unplaced": unplaced}
 
 
 def export_innovus_tcl(
@@ -84,12 +90,15 @@ def export_innovus_tcl(
     lines = [
         "# Design Atlas — Cadence Innovus Hard Macro Placement Script (SRAM / IP / Macro / Sub-block)",
         f"# Design: {scene.design_name} | Base FP_VER: {scene.fp_ver} | Proposal: {proposal_title}",
-        f"# Out-of-bounds: {len(checks['out_of_bounds'])} | Halo/Macro Overlaps: {len(checks['overlaps'])}",
+        f"# Out-of-bounds: {len(checks['out_of_bounds'])} | Halo/Macro Overlaps: {len(checks['overlaps'])} | Unplaced: {len(checks['unplaced'])}",
         "",
     ]
     for m in scene.macros:
         ov = by_name.get(m.inst_name)
         if only_changed and ov is None:
+            continue
+        if ov and ov.unplaced:
+            lines.append(f"# [UNPLACED] {{{m.inst_name}}} (staged outside die; skipped from placeInstance)")
             continue
         llx = ov.llx if ov else m.llx
         lly = ov.lly if ov else m.lly
@@ -123,12 +132,15 @@ def export_icc2_tcl(
     lines = [
         "# Design Atlas — Synopsys ICC2 / Fusion Compiler Hard Macro Placement Script (SRAM / IP / Macro / Sub-block)",
         f"# Design: {scene.design_name} | Base FP_VER: {scene.fp_ver} | Proposal: {proposal_title}",
-        f"# Out-of-bounds: {len(checks['out_of_bounds'])} | Halo/Macro Overlaps: {len(checks['overlaps'])}",
+        f"# Out-of-bounds: {len(checks['out_of_bounds'])} | Halo/Macro Overlaps: {len(checks['overlaps'])} | Unplaced: {len(checks['unplaced'])}",
         "",
     ]
     for m in scene.macros:
         ov = by_name.get(m.inst_name)
         if only_changed and ov is None:
+            continue
+        if ov and ov.unplaced:
+            lines.append(f"# [UNPLACED] {m.inst_name} (staged outside die; skipped from placement)")
             continue
         llx = ov.llx if ov else m.llx
         lly = ov.lly if ov else m.lly
