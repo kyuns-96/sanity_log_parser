@@ -97,13 +97,21 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         summary: `총 ${macros.length}개 매크로 일치`,
         rows: sliced.map(m => {
           const bbox = macroBoundsOf(m)
+          const ow = Number((bbox[2] - bbox[0]).toFixed(1))
+          const oh = Number((bbox[3] - bbox[1]).toFixed(1))
           return {
             inst_name: m.inst_name,
             master: m.master,
             kind: m.kind,
             orient: m.orient,
+            width_um: ow,
+            height_um: oh,
+            halo_um: m.halo_um.map(v => Number(v.toFixed(1))),
+            hier_prefix: m.hier_prefix || '',
             area_um2: Math.round(m.width * m.height),
             bist_group: m.bist_group || '-',
+            locked: m.locked,
+            unplaced: m.unplaced,
             bbox: bbox.map(v => Number(v.toFixed(1))),
           }
         }),
@@ -946,13 +954,17 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       return {
         queryType: query.type,
         title: 'Sandbox 배치 DRC 점검',
-        summary: `수정 ${res.changedCount}개 · 겹침 ${res.overlapping.size}개 · Die 이탈 ${res.outOfBounds.size}개`,
+        summary: `수정 ${res.changedCount}개 · 미배치(Unplaced) ${res.unplacedCount}개 · 겹침 ${res.overlapping.size}개 · Die 이탈 ${res.outOfBounds.size}개`,
         rows: [
           {
             modified_macros: res.changedCount,
+            unplaced_macros: res.unplacedCount,
             overlapping_macros: res.overlapping.size,
             out_of_die: res.outOfBounds.size,
             bist_groups: res.liveBist.length,
+            overlap_pairs: res.overlapPairs.slice(0, 20).map(([a, b]) => `${a} <-> ${b}`),
+            out_of_die_list: Array.from(res.outOfBounds).slice(0, 20),
+            unplaced_list: Array.from(res.unplaced).slice(0, 20),
           },
         ],
       }

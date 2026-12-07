@@ -326,6 +326,14 @@
       "tier": 1,
       "hint": "매크로 격자 배치"
     },
+    "sandbox.unplace": {
+      "tier": 1,
+      "hint": "매크로 Unplace (블록 밖 정리)"
+    },
+    "sandbox.auto_place": {
+      "tier": 1,
+      "hint": "매크로 자동 배치 (DRC=0)"
+    },
     "sandbox.orient": {
       "tier": 1,
       "hint": "매크로 방향 변경"

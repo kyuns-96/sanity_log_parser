@@ -273,7 +273,7 @@ export type DragState =
 export const BIST_PILL_PREFIX = 'bist:'
 
 export const SNAP_PX = 8
-export const MIN_ZOOM = 0.5
+export const MIN_ZOOM = 0.25
 export const MAX_ZOOM = 100_000
 export const MAX_ZOOM_ABS = 1_000_000
 

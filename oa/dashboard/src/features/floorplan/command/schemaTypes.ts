@@ -22,6 +22,10 @@ export type SandboxAlignEdge = 'left' | 'right' | 'hcenter' | 'top' | 'bottom' |
 export type SandboxMacroFilter = 'all' | 'sram' | 'non_sram' | 'bist' | 'master'
 export type SandboxPackCorner = 'bottom_left' | 'top_left' | 'bottom_right' | 'top_right' | 'left' | 'right' | 'top' | 'bottom'
 export type SandboxPackFlow = 'column_first' | 'row_first'
+export type SandboxUnplaceSide = 'bottom' | 'right' | 'top' | 'left'
+export type SandboxAutoPlaceEdge = 'left' | 'right' | 'top' | 'bottom'
+export type SandboxAutoPlaceStrategy = 'perimeter' | 'affinity' | 'bist_grouped' | 'corners'
+export type SandboxAutoPlaceScope = 'auto' | 'unplaced' | 'all' | 'selected'
 export type CompareLayoutMode = 'row' | 'col' | 'grid'
 export type RulerEndpointSpec = { x: number; y: number } | { macro: string }
 
@@ -335,6 +339,26 @@ export type FloorplanAction =
       tiers?: number
       maxTiers?: number
       sortBy?: 'width_desc' | 'height_desc' | 'area_desc' | 'name'
+      respectHalo?: boolean
+    }
+  | {
+      type: 'sandbox.unplace'
+      targets?: string[]
+      kind?: 'all' | 'sram' | 'non_sram' | 'ip'
+      side?: SandboxUnplaceSide
+      gapUm?: number
+      includeLocked?: boolean
+    }
+  | {
+      type: 'sandbox.auto_place'
+      targets?: string[]
+      scope?: SandboxAutoPlaceScope
+      kind?: 'all' | 'sram' | 'non_sram' | 'ip'
+      strategy?: SandboxAutoPlaceStrategy
+      edges?: SandboxAutoPlaceEdge[]
+      channelGapUm?: number
+      pairGapUm?: number
+      edgeMarginUm?: number
       respectHalo?: boolean
     }
   | { type: 'sandbox.orient'; op: 'flip_x' | 'flip_y' | 'rotate_90' | 'set'; orient?: Orient; targets?: string[] }

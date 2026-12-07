@@ -2822,6 +2822,8 @@ export function FloorplanCanvas({
     toggleLockSelected,
     alignEdges,
     stackSelected,
+    unplaceSelected,
+    autoPlaceMacros,
   } = useFloorplanSandboxTransforms({
     histRef,
     canWrite,
@@ -2908,6 +2910,11 @@ export function FloorplanCanvas({
     setHaloResizeDraft,
     allSelectedLocked,
     channelGapUm,
+    scene,
+    baseW,
+    baseH,
+    centerX,
+    centerY,
     sandbox,
     setSelectedSet,
     onSelectInst,
@@ -3448,6 +3455,8 @@ export function FloorplanCanvas({
           toggleLockSelected={toggleLockSelected}
           alignEdges={alignEdges}
           stackSelected={stackSelected}
+          unplaceSelected={unplaceSelected}
+          autoPlaceMacros={autoPlaceMacros}
           channelGapUm={channelGapUm}
           setChannelGapUm={setChannelGapUm}
           sandboxHaloInput={sandboxHaloInput}

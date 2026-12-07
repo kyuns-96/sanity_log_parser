@@ -131,6 +131,7 @@ export interface MacroOverride {
   orient: Orient
   halo_um?: [number, number, number, number] | null
   locked?: boolean
+  unplaced?: boolean
 }
 
 export interface ReviewPin {

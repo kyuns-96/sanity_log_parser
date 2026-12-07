@@ -48,7 +48,7 @@ export interface FloorplanSvgWorldProps {
   gridMajor: number
   diePoints: string
   allLegacyShapes: { layer: ModuleLayer; mr: import("../floorplanApi").ModuleRegionSummary; prepared: PreparedModuleRegion; contour: import("../moduleContours").ModuleContour; }[]
-  sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; }
+  sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; unplaced?: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; unplacedCount?: number; }
   densityMapResult: import("../densityMap").ComputedDensityMap | null
   x0: number
   y0: number
@@ -539,6 +539,52 @@ export function FloorplanSvgWorld({
             )
           })}
 
+          {/* Unplaced staging tray backdrop (outside die outline) */}
+          {(() => {
+            const unplacedList = sandbox.effectiveMacros.filter(m => m.unplaced)
+            if (!unplacedList.length) return null
+            let ux0 = Infinity, uy0 = Infinity, ux1 = -Infinity, uy1 = -Infinity
+            for (const um of unplacedList) {
+              const [uow, uoh] = orientedSize(um.width, um.height, um.orient)
+              const [hl, hb, hr, ht] = um.halo_um
+              if (um.llx - hl < ux0) ux0 = um.llx - hl
+              if (um.lly - hb < uy0) uy0 = um.lly - hb
+              if (um.llx + uow + hr > ux1) ux1 = um.llx + uow + hr
+              if (um.lly + uoh + ht > uy1) uy1 = um.lly + uoh + ht
+            }
+            const padUm = Math.max(8, px(12))
+            const tx = ux0 - padUm
+            const ty = -(uy1 + padUm)
+            const tw = (ux1 - ux0) + padUm * 2
+            const th = (uy1 - uy0) + padUm * 2
+            return (
+              <g pointerEvents="none" className="fp-unplaced-tray">
+                <rect
+                  x={tx}
+                  y={ty}
+                  width={tw}
+                  height={th}
+                  rx={px(6)}
+                  fill={isDarkTheme ? 'rgba(100,116,139,0.10)' : 'rgba(100,116,139,0.08)'}
+                  stroke={isDarkTheme ? 'rgba(148,163,184,0.55)' : 'rgba(100,116,139,0.5)'}
+                  strokeDasharray={`${px(6)} ${px(4)}`}
+                  strokeWidth={px(1.25)}
+                />
+                <g transform={screen(tx, ty)}>
+                  <text
+                    x={8}
+                    y={-6}
+                    fill={isDarkTheme ? '#cbd5e1' : '#475569'}
+                    fontSize={11}
+                    fontWeight={600}
+                  >
+                    UNPLACED TRAY ({unplacedList.length})
+                  </text>
+                </g>
+              </g>
+            )
+          })()}
+
           {/* Hard macros: SRAM / Hard IP / custom macro / sub-block (BIST memories + controller macros colored without dashed boxes) */}
           {sandbox.effectiveMacros.map(m => {
             const kind: MacroKind = KIND_LABEL[m.kind] ? m.kind : 'macro'
@@ -574,13 +620,15 @@ export function FloorplanSvgWorld({
             const ctsMacroDimmed = Boolean(ctsMacroEntry?.dimmed)
             const line = hasCollision
               ? 'var(--fp-danger)'
-              : ctsActive
-                ? (ctsMacroCol ? (ctsMacroDimmed ? hexWithAlpha(ctsMacroCol, 0.35) : ctsMacroCol) : 'var(--fp-cts-macro-line)')
-                : isAhbHighlighted
-                  ? '#7c3aed'
-                  : m.locked
-                    ? 'var(--fp-locked)'
-                    : accentCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
+              : m.unplaced
+                ? (isDarkTheme ? '#94a3b8' : '#64748b')
+                : ctsActive
+                  ? (ctsMacroCol ? (ctsMacroDimmed ? hexWithAlpha(ctsMacroCol, 0.35) : ctsMacroCol) : 'var(--fp-cts-macro-line)')
+                  : isAhbHighlighted
+                    ? '#7c3aed'
+                    : m.locked
+                      ? 'var(--fp-locked)'
+                      : accentCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
             const isMacroFilled = Boolean(modLayer && modLayer.fillStyle === 'fill')
             const fill = ctsActive
               ? (ctsMacroCol
@@ -667,7 +715,7 @@ export function FloorplanSvgWorld({
                 ) : (
                   <rect x={rx} y={ry} width={ow} height={oh} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
                 )}
-                <g opacity={dimmed ? 0.28 : 1}>
+                <g opacity={dimmed ? 0.28 : m.unplaced ? 0.82 : 1}>
                 {!ctsActive && layers.halo && hasHalo && (lod !== 'coarse' || Math.max(hl, hb, hr, ht) / k >= 1.5) && (
                   isPoly ? (
                     <polygon
@@ -692,7 +740,7 @@ export function FloorplanSvgWorld({
                   <polygon
                     points={polyPoints}
                     style={{ fill, stroke: line }}
-                    strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                    strokeDasharray={m.unplaced ? `${px(4)} ${px(3)}` : m.locked ? `${px(5)} ${px(2.5)}` : undefined}
                     strokeWidth={px(strokePx)}
                     strokeLinejoin="miter"
                   />
@@ -703,7 +751,7 @@ export function FloorplanSvgWorld({
                     width={ow}
                     height={oh}
                     style={{ fill, stroke: line }}
-                    strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                    strokeDasharray={m.unplaced ? `${px(4)} ${px(3)}` : m.locked ? `${px(5)} ${px(2.5)}` : undefined}
                     strokeWidth={px(strokePx)}
                   />
                 )}
@@ -734,7 +782,7 @@ export function FloorplanSvgWorld({
                 {showName && (
                   <g transform={screen(labX0, -labY1)} pointerEvents="none" opacity={ctsActive ? (ctsMacroCol ? 0.84 : 0.48) : 1}>
                     <text x={7} y={17} className="fp-macro-name">
-                      {truncate(`${shortName}${m.changed ? ' Δ' : ''}`, Math.floor((labWPx - 14 - (m.locked ? 18 : 0)) / 7.3))}
+                      {truncate(`${shortName}${m.unplaced ? ' [UNP]' : m.changed ? ' Δ' : ''}`, Math.floor((labWPx - 14 - (m.locked ? 18 : 0)) / 7.3))}
                     </text>
                     {showMaster && !ctsActive && (
                       <text x={7} y={32} className="fp-macro-master">{truncate(m.master, Math.floor((labWPx - 14) / 6.7))}</text>

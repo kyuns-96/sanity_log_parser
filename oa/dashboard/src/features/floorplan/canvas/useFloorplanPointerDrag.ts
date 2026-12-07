@@ -1,5 +1,5 @@
 import { useMemo, type MouseEvent } from 'react'
-import { type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
+import { orientedSize, type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
 import type { CellPackStore } from '../cellPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type RenderedRoutingHeatmap, type RoutingPackStore } from '../routingPack'
@@ -696,7 +696,7 @@ export function useFloorplanPointerDrag({
         const left = pick((a, b) => a.x0 < b.x0), right = pick((a, b) => a.x1 > b.x1)
         const bottom = pick((a, b) => a.y0 < b.y0), top = pick((a, b) => a.y1 > b.y1)
         const group: Box = { x0: left.x0, x1: right.x1, y0: bottom.y0, y1: top.y1, hl: left.hl, hr: right.hr, hb: bottom.hb, ht: top.ht }
-        const statics = sandbox.effectiveMacros.filter(m => !origins.has(m.inst_name)).map(macroBox)
+        const statics = sandbox.effectiveMacros.filter(m => !origins.has(m.inst_name) && !m.unplaced).map(macroBox)
         setCanvasDrag({ kind: 'macro', startUmX: ux, startUmY: uy, origins, group, statics })
         histRef.current.inDrag = true
         histRef.current.dragPushed = false
@@ -1055,13 +1055,26 @@ export function useFloorplanPointerDrag({
     const next = new Map(overrides)
     for (const [name, orig] of drag.origins.entries()) {
       const prevOv = next.get(name)
+      const nextLlx = hitX ? round2(orig.llx + hitX.offset) : snap(orig.llx + dx)
+      const nextLly = hitY ? round2(orig.lly + hitY.offset) : snap(orig.lly + dy)
+      const curMacro = sandbox.effectiveMacros.find(m => m.inst_name === name)
+      let stillUnplaced = Boolean(prevOv?.unplaced)
+      if (stillUnplaced && curMacro) {
+        const [mow, moh] = orientedSize(curMacro.width, curMacro.height, orig.orient)
+        const mcx = nextLlx + mow * 0.5
+        const mcy = nextLly + moh * 0.5
+        if (mcx >= x0 && mcx <= x1 && mcy >= y0 && mcy <= y1) {
+          stillUnplaced = false
+        }
+      }
       next.set(name, {
         inst_name: name,
-        llx: hitX ? round2(orig.llx + hitX.offset) : snap(orig.llx + dx),
-        lly: hitY ? round2(orig.lly + hitY.offset) : snap(orig.lly + dy),
+        llx: nextLlx,
+        lly: nextLly,
         orient: orig.orient,
         halo_um: prevOv?.halo_um ?? orig.halo_um,
         locked: false,
+        ...(stillUnplaced ? { unplaced: true } : {}),
       })
     }
     onOverridesChange(next)

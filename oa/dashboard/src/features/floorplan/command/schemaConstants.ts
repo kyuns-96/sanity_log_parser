@@ -22,9 +22,13 @@ import type {
   PaneTarget,
   RulerEndpointSpec,
   SandboxAlignEdge,
+  SandboxAutoPlaceEdge,
+  SandboxAutoPlaceScope,
+  SandboxAutoPlaceStrategy,
   SandboxMacroFilter,
   SandboxPackCorner,
   SandboxPackFlow,
+  SandboxUnplaceSide,
   SpatialSide,
 } from './schemaTypes'
 
@@ -92,6 +96,10 @@ export const VALID_BOUND_TOOLS = new Set<BoundSourceTool>(['fusion_compiler', 'i
 export const VALID_ALIGN_EDGES = new Set<SandboxAlignEdge>(['left', 'right', 'hcenter', 'top', 'bottom', 'vcenter'])
 export const VALID_PACK_CORNERS = new Set<SandboxPackCorner>(['bottom_left', 'top_left', 'bottom_right', 'top_right', 'left', 'right', 'top', 'bottom'])
 export const VALID_PACK_FLOWS = new Set<SandboxPackFlow>(['column_first', 'row_first'])
+export const VALID_UNPLACE_SIDES = new Set<SandboxUnplaceSide>(['bottom', 'right', 'top', 'left'])
+export const VALID_AUTO_PLACE_EDGES = new Set<SandboxAutoPlaceEdge>(['left', 'right', 'top', 'bottom'])
+export const VALID_AUTO_PLACE_STRATEGIES = new Set<SandboxAutoPlaceStrategy>(['perimeter', 'affinity', 'bist_grouped', 'corners'])
+export const VALID_AUTO_PLACE_SCOPES = new Set<SandboxAutoPlaceScope>(['auto', 'unplaced', 'all', 'selected'])
 export const VALID_COMPARE_LAYOUTS = new Set<CompareLayoutMode>(['row', 'col', 'grid'])
 export const VALID_SANDBOX_FILTERS = new Set<SandboxMacroFilter>(['all', 'sram', 'non_sram', 'bist', 'master'])
 export const VALID_ORIENTS = new Set<Orient>(['N', 'S', 'E', 'W', 'FN', 'FS', 'FE', 'FW'])

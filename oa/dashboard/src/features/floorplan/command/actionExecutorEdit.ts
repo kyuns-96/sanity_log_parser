@@ -14,6 +14,7 @@ import { boundBbox, formatBoundCommand, parseBoundCommands, pickUserBoundColor, 
 import { classifyActionRisk, describeActionShort, type FloorplanAction, type SandboxPackCorner, type SandboxPackFlow } from '../floorplanCommandSchema'
 import { type ActionExecutionReport, type ActionTraceItem, type FloorplanCommandHost, SPATIAL_SIDE_KO_LABEL, compileWildcardMatcher, filterMacrosByCriteria, findMatchingMacros, getEffectiveMacrosForPane, macroBoundsOf } from './engineTypesAndMatchers'
 import { computeMultiTierPacking } from './packingAndHotspots'
+import { computeSmartMacroAutoPlacement, computeUnplaceStaging } from './macroPlacementSolver'
 import {
   captureUndoSnapshot,
   resolveChecklistItemForCommand,
@@ -542,6 +543,7 @@ export async function executeFloorplanActions(
               orient: m.orient,
               halo_um: prevOv?.halo_um ?? m.halo_um,
               locked: false,
+              unplaced: false,
             })
             moved++
           }
@@ -861,12 +863,12 @@ export async function executeFloorplanActions(
           }
 
           const movableNames = new Set(movable.map(m => m.inst_name))
-          const obstacles = allEffective.filter(m => !movableNames.has(m.inst_name))
+          const obstacles = allEffective.filter(m => !movableNames.has(m.inst_name) && !m.unplaced)
           const gapXUm = action.gapXUm ?? action.gapUm ?? 15
           const gapYUm = action.gapYUm ?? action.gapUm ?? 15
           const corner: SandboxPackCorner = action.corner || 'bottom_left'
           const tiers = action.tiers ?? 2
-          const maxTiers = Math.max(tiers, action.maxTiers ?? tiers)
+          const maxTiers = Math.max(tiers, action.maxTiers ?? Math.max(tiers, 8))
           const defaultFlow: SandboxPackFlow = action.flow || (corner === 'top' || corner === 'bottom' ? 'row_first' : 'column_first')
           const defaultSortBy = action.sortBy || (defaultFlow === 'column_first' ? 'width_desc' : 'height_desc')
 
@@ -883,9 +885,14 @@ export async function executeFloorplanActions(
             maxTiers,
             sortBy: defaultSortBy,
             respectHalo: action.respectHalo !== false,
+            userBlockages: workingUserBlockages,
           })
 
-          for (const p of packRes.placements) {
+          // Stage any overflow macros cleanly in the bottom Unplaced tray instead of dumping them out-of-bounds
+          const inDieCount = packRes.placements.length - packRes.overflowCount
+          const inDiePlacements = packRes.placements.slice(0, inDieCount)
+          const overflowNames = new Set(packRes.placements.slice(inDieCount).map(p => p.inst_name))
+          for (const p of inDiePlacements) {
             const prevOv = workingOverrides.get(p.inst_name)
             workingOverrides.set(p.inst_name, {
               inst_name: p.inst_name,
@@ -894,7 +901,28 @@ export async function executeFloorplanActions(
               orient: p.orient,
               halo_um: prevOv?.halo_um ?? p.halo_um,
               locked: false,
+              unplaced: false,
             })
+          }
+          if (overflowNames.size > 0) {
+            const overflowMacros = movable.filter(m => overflowNames.has(m.inst_name))
+            const existingUnplaced = allEffective.filter(m => m.unplaced && !movableNames.has(m.inst_name))
+            const staged = computeUnplaceStaging(overflowMacros, primary.scene, {
+              side: 'bottom',
+              existingUnplaced,
+            })
+            for (const u of staged.placements) {
+              const prevOv = workingOverrides.get(u.inst_name)
+              workingOverrides.set(u.inst_name, {
+                inst_name: u.inst_name,
+                llx: u.llx,
+                lly: u.lly,
+                orient: u.orient,
+                halo_um: prevOv?.halo_um ?? u.halo_um,
+                locked: false,
+                unplaced: true,
+              })
+            }
           }
 
           workingSelectedSet = new Set(movable.map(m => m.inst_name))
@@ -914,11 +942,208 @@ export async function executeFloorplanActions(
           if (packRes.avoidedObstacles.blockages > 0) avoidedParts.push(`블로키지 ${packRes.avoidedObstacles.blockages}`)
           if (packRes.avoidedObstacles.dieNotch) avoidedParts.push('Die 노치')
           const avoidedNote = avoidedParts.length ? ` · 장애물 회피(${avoidedParts.join('/')})` : ''
-          const overflowNote = packRes.overflowCount > 0 ? ` · 주의: 최대 ${packRes.maxTiers}단 초과 ${packRes.overflowCount}개` : ''
+          const overflowNote = packRes.overflowCount > 0 ? ` · 공간 부족 ${packRes.overflowCount}개 Unplaced 트레이 정리` : ''
           const lockedNote = matched.length > movable.length ? ` · 잠금 제외 ${matched.length - movable.length}개` : ''
           record(
             true,
             `매크로 ${movable.length}개 ${corner} ${tierNote} 배치 (간격 ${gapLabel}${avoidedNote} · DRC 겹침 ${drc.overlapping.size} / 이탈 ${drc.outOfBounds.size})${overflowNote}${lockedNote}${fallbackKindNote}`,
+          )
+          break
+        }
+
+        case 'sandbox.unplace': {
+          const primary = host.panes.find(p => p.isPrimary)
+          if (!primary?.scene) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const allEffective = evaluateSandboxState(primary.scene, workingOverrides).effectiveMacros
+          let matched: EffectiveMacroBox[]
+          if (action.targets?.length) {
+            const seen = new Map<string, EffectiveMacroBox>()
+            for (const pat of action.targets) {
+              for (const m of findMatchingMacros(allEffective, pat)) seen.set(m.inst_name, m)
+            }
+            matched = Array.from(seen.values())
+          } else if (workingSelectedSet.size > 0 && !action.kind) {
+            matched = allEffective.filter(m => workingSelectedSet.has(m.inst_name))
+          } else {
+            matched = [...allEffective]
+          }
+          if (action.kind === 'sram') matched = matched.filter(m => m.kind === 'sram')
+          else if (action.kind === 'non_sram') matched = matched.filter(m => m.kind !== 'sram')
+          else if (action.kind === 'ip') matched = matched.filter(m => m.kind === 'ip' || m.kind === 'subblock')
+
+          const movable = action.includeLocked ? matched : matched.filter(m => !m.locked)
+          if (!movable.length) {
+            record(false, matched.length ? `일치하는 매크로 ${matched.length}개가 모두 잠금 상태여서 Unplace 하지 않았습니다.` : 'Unplace 대상 매크로가 없습니다.')
+            break
+          }
+          const movableNames = new Set(movable.map(m => m.inst_name))
+          const existingUnplaced = allEffective.filter(m => m.unplaced && !movableNames.has(m.inst_name))
+          const staged = computeUnplaceStaging(movable, primary.scene, {
+            side: action.side ?? 'bottom',
+            gapUm: action.gapUm,
+            existingUnplaced,
+          })
+          for (const p of staged.placements) {
+            const prevOv = workingOverrides.get(p.inst_name)
+            workingOverrides.set(p.inst_name, {
+              inst_name: p.inst_name,
+              llx: p.llx,
+              lly: p.lly,
+              orient: p.orient,
+              halo_um: prevOv?.halo_um ?? p.halo_um,
+              locked: false,
+              unplaced: true,
+            })
+          }
+          workingSelectedSet = new Set(movable.map(m => m.inst_name))
+          host.setSelectedSet(new Set(workingSelectedSet))
+          primary.setSelectedInst(movable[0].inst_name)
+          host.setTool('sandbox')
+          host.setOverrides(new Map(workingOverrides))
+          primary.canvasHandle?.focusBbox(staged.unionWithDieBbox, 0.08)
+
+          const sideKo = staged.side === 'right' ? '우측' : staged.side === 'top' ? '상단' : staged.side === 'left' ? '좌측' : '하단'
+          const lockedNote = matched.length > movable.length ? ` · 잠금 유지 ${matched.length - movable.length}개` : ''
+          record(true, `매크로 ${movable.length}개를 블록 ${sideKo} 윤곽선 밖으로 Unplace 정리했습니다${lockedNote}`)
+          break
+        }
+
+        case 'sandbox.auto_place': {
+          const primary = host.panes.find(p => p.isPrimary)
+          if (!primary?.scene) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const allEffective = evaluateSandboxState(primary.scene, workingOverrides).effectiveMacros
+          const scope = action.scope ?? 'auto'
+          let matched: EffectiveMacroBox[]
+          let scopeNote = ''
+
+          if (action.targets?.length) {
+            const seen = new Map<string, EffectiveMacroBox>()
+            for (const pat of action.targets) {
+              for (const m of findMatchingMacros(allEffective, pat)) seen.set(m.inst_name, m)
+            }
+            matched = Array.from(seen.values())
+          } else if (scope === 'unplaced') {
+            matched = allEffective.filter(m => m.unplaced)
+            scopeNote = '미배치 대상'
+          } else if (scope === 'selected') {
+            matched = workingSelectedSet.size > 0
+              ? allEffective.filter(m => workingSelectedSet.has(m.inst_name))
+              : [...allEffective]
+            scopeNote = workingSelectedSet.size > 0 ? '선택 대상' : '전체 대상'
+          } else if (scope === 'all') {
+            matched = [...allEffective]
+            scopeNote = '전체 대상'
+          } else {
+            // Default 'auto': if unplaced macros exist, place those into open perimeter; else selected or all unlocked
+            const unplacedPool = allEffective.filter(m => m.unplaced && !m.locked)
+            if (unplacedPool.length > 0 && !action.kind) {
+              matched = unplacedPool
+              scopeNote = 'Unplaced 우선'
+            } else if (unplacedPool.length > 0 && action.kind) {
+              const filteredUnplaced = unplacedPool.filter(m =>
+                action.kind === 'sram' ? m.kind === 'sram'
+                  : action.kind === 'non_sram' ? m.kind !== 'sram'
+                    : action.kind === 'ip' ? (m.kind === 'ip' || m.kind === 'subblock')
+                      : true,
+              )
+              matched = filteredUnplaced.length > 0 ? filteredUnplaced : [...allEffective]
+              scopeNote = filteredUnplaced.length > 0 ? 'Unplaced 우선' : '전체 대상'
+            } else if (workingSelectedSet.size > 0 && !action.kind) {
+              matched = allEffective.filter(m => workingSelectedSet.has(m.inst_name))
+              scopeNote = '선택 대상'
+            } else {
+              matched = [...allEffective]
+              scopeNote = '전체 대상'
+            }
+          }
+
+          if (action.kind === 'sram') matched = matched.filter(m => m.kind === 'sram')
+          else if (action.kind === 'non_sram') matched = matched.filter(m => m.kind !== 'sram')
+          else if (action.kind === 'ip') matched = matched.filter(m => m.kind === 'ip' || m.kind === 'subblock')
+
+          if (!matched.length) {
+            record(false, scope === 'unplaced' ? '배치할 Unplaced 매크로가 없습니다.' : '자동 배치 조건과 일치하는 매크로가 없습니다.')
+            break
+          }
+
+          const movable = matched.filter(m => !m.locked)
+          if (!movable.length) {
+            record(false, `대상 매크로 ${matched.length}개가 모두 잠금 상태여서 배치하지 않았습니다.`)
+            break
+          }
+
+          const movableNames = new Set(movable.map(m => m.inst_name))
+          const fixedMacros = allEffective.filter(m => !movableNames.has(m.inst_name))
+          const res = computeSmartMacroAutoPlacement(movable, primary.scene, fixedMacros, {
+            strategy: action.strategy ?? 'perimeter',
+            edges: action.edges,
+            channelGapUm: action.channelGapUm,
+            pairGapUm: action.pairGapUm,
+            edgeMarginUm: action.edgeMarginUm,
+            respectHalo: action.respectHalo !== false,
+            userBlockages: workingUserBlockages,
+            unplaceSide: 'bottom',
+            existingOverrides: workingOverrides,
+          })
+
+          for (const p of res.placements) {
+            const prevOv = workingOverrides.get(p.inst_name)
+            workingOverrides.set(p.inst_name, {
+              inst_name: p.inst_name,
+              llx: p.llx,
+              lly: p.lly,
+              orient: p.orient,
+              halo_um: prevOv?.halo_um ?? p.halo_um,
+              locked: false,
+              unplaced: false,
+            })
+          }
+          for (const u of res.overflowUnplaced) {
+            const prevOv = workingOverrides.get(u.inst_name)
+            workingOverrides.set(u.inst_name, {
+              inst_name: u.inst_name,
+              llx: u.llx,
+              lly: u.lly,
+              orient: u.orient,
+              halo_um: prevOv?.halo_um ?? u.halo_um,
+              locked: false,
+              unplaced: true,
+            })
+          }
+
+          workingSelectedSet = new Set(movable.map(m => m.inst_name))
+          host.setSelectedSet(new Set(workingSelectedSet))
+          primary.setSelectedInst(movable[0].inst_name)
+          host.setTool('sandbox')
+          host.setOverrides(new Map(workingOverrides))
+          if (res.overflowCount > 0) {
+            const [dx0, dy0, dx1, dy1] = primary.scene.die_bbox
+            let ux0 = dx0, uy0 = dy0, ux1 = dx1, uy1 = dy1
+            for (const u of res.overflowUnplaced) {
+              ux0 = Math.min(ux0, u.llx)
+              uy0 = Math.min(uy0, u.lly)
+              ux1 = Math.max(ux1, u.llx + u.ow)
+              uy1 = Math.max(uy1, u.lly + u.oh)
+            }
+            primary.canvasHandle?.focusBbox([ux0, uy0, ux1, uy1], 0.08)
+          } else {
+            primary.canvasHandle?.fitToDie()
+          }
+
+          const edgeKoMap: Record<string, string> = { left: '좌', right: '우', top: '상', bottom: '하' }
+          const edgeStr = res.usedEdges.map(e => edgeKoMap[e] || e).join('·') || '-'
+          const overflowNote = res.overflowCount > 0 ? ` · 공간 부족 ${res.overflowCount}개 Unplaced 유지` : ''
+          const lockedNote = matched.length > movable.length ? ` · 잠금 유지 ${matched.length - movable.length}개` : ''
+          const scopePrefix = scopeNote ? `[${scopeNote}] ` : ''
+          record(
+            true,
+            `${scopePrefix}${res.placedCount}개 외곽 자동 배치 (${edgeStr}변 · 중앙 코어 여유 ${res.coreOpenPct}% · DRC 겹침 ${res.drcOverlaps} / 이탈 ${res.drcOutOfBounds})${overflowNote}${lockedNote}`,
           )
           break
         }
