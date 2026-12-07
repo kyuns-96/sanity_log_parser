@@ -453,6 +453,10 @@ function parseClauseToPlan(
       return true
     }
   }
+  if (/(배치\s*(?:브리프|분석|진단|평가|qor)|placement\s*brief|핀\s*방향\s*분석)/i.test(t)) {
+    queries.push({ type: 'query.placement_brief' })
+    return true
+  }
   if (/(샌드박스|sandbox).*(drc|점검|검사|체크|겹침)/i.test(t) || /(drc\s*점검|겹침\s*확인)/i.test(t)) {
     queries.push({ type: 'query.sandbox_drc' })
     return true
@@ -511,10 +515,20 @@ function parseClauseToPlan(
       : /(전체|전부|모두|\ball\b)/i.test(t)
         ? 'all'
         : 'auto'
+    const optimizeFor = /(코어\s*(?:최대|넓|확보)|core[\s_-]*area)/i.test(t)
+      ? 'core_area'
+      : /(핀\s*방향|pin[\s_-]*facing)/i.test(t)
+        ? 'pin_facing'
+        : /(배선|와이어|hpwl|wirelength|연결)/i.test(t)
+          ? 'wirelength'
+          : /(bist|비스트)/i.test(t)
+            ? 'bist_compact'
+            : 'balanced'
     actions.push({
       type: 'sandbox.auto_place',
       scope,
       strategy,
+      optimizeFor,
       ...(kind ? { kind } : {}),
       ...(edges.length ? { edges } : {}),
     })

@@ -509,6 +509,9 @@
     },
     "query.sandbox_drc": {
       "hint": "Sandbox DRC 점검"
+    },
+    "query.placement_brief": {
+      "hint": "배치 브리프·핀/QoR 분석"
     }
   },
   "topActions": {

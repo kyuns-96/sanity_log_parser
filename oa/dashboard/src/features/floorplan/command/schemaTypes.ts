@@ -26,6 +26,12 @@ export type SandboxUnplaceSide = 'bottom' | 'right' | 'top' | 'left'
 export type SandboxAutoPlaceEdge = 'left' | 'right' | 'top' | 'bottom'
 export type SandboxAutoPlaceStrategy = 'perimeter' | 'affinity' | 'bist_grouped' | 'corners'
 export type SandboxAutoPlaceScope = 'auto' | 'unplaced' | 'all' | 'selected'
+export type SandboxAutoPlaceOptimizeFor = 'balanced' | 'core_area' | 'wirelength' | 'pin_facing' | 'bist_compact'
+export interface SandboxZonePlanEntry {
+  target: string
+  edge: SandboxAutoPlaceEdge
+  priority?: number
+}
 export type CompareLayoutMode = 'row' | 'col' | 'grid'
 export type RulerEndpointSpec = { x: number; y: number } | { macro: string }
 
@@ -356,10 +362,15 @@ export type FloorplanAction =
       kind?: 'all' | 'sram' | 'non_sram' | 'ip'
       strategy?: SandboxAutoPlaceStrategy
       edges?: SandboxAutoPlaceEdge[]
+      zonePlan?: SandboxZonePlanEntry[]
       channelGapUm?: number
+      pinChannelUm?: number
       pairGapUm?: number
       edgeMarginUm?: number
       respectHalo?: boolean
+      avoidCongestion?: boolean
+      optimizeFor?: SandboxAutoPlaceOptimizeFor
+      candidates?: number
     }
   | { type: 'sandbox.orient'; op: 'flip_x' | 'flip_y' | 'rotate_90' | 'set'; orient?: Orient; targets?: string[] }
   | { type: 'sandbox.toggle_lock'; locked?: boolean; targets?: string[] }
@@ -593,6 +604,7 @@ export type FloorplanQuery =
   | { type: 'query.versions'; pattern?: string; limit?: number }
   | { type: 'query.checklist_views'; itemQuery?: string }
   | { type: 'query.sandbox_drc' }
+  | { type: 'query.placement_brief' }
 
 export type FloorplanClarificationReason = 'ambiguous_target' | 'missing_parameter' | 'confirm_scope'
 

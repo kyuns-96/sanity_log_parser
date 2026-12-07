@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (107 Actions / 22 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (107 Actions / 23 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -114,7 +114,8 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - Blockages(6): `blockage.add` (T1), `blockage.update` (T1), `blockage.remove` (T1 — 단건·와일드카드·`target:"all"`/`kind?` 일괄 삭제), `blockage.restore` (T1 — 삭제된 DEF Blockage 단건·`all` 복원), `blockage.focus` (T0), `blockage.set_draw_mode` (T0)
 
 ### B2. Sandbox 매크로 배치 & Halo (15)
-- `sandbox.select_macros` (T0), `sandbox.move` (T1), `sandbox.swap` (T1 — `sideA/sideB`, `targetsA/targetsB`, `kind?`, `mirror?`, 실행 시 `tool=inspect`에서도 자동 Sandbox 모드 전환), `sandbox.align` (T1), `sandbox.stack` (T1), `sandbox.pack_grid` (T1 — `tiers/maxTiers: 1..12`, `gap: 0..2000`, `userBlockages` 반영·오버플로우 Unplaced 정리), `sandbox.unplace` (T1 — `targets?`, `kind?`, `side?: bottom|right|top|left` 기본 `bottom`, `gapUm?`, `includeLocked?`; 블록 윤곽선 밖 Unplaced 트레이 2D 격자 정리), `sandbox.auto_place` (T1 — `targets?`, `scope?: auto|unplaced|all|selected`, `kind?`, `strategy?: perimeter|affinity|bist_grouped|corners`, `edges?`, `channelGapUm?`, `pairGapUm?`, `edgeMarginUm?`, `respectHalo?`; 기존 방향 유지·4변 외곽 우선·중앙 코어 확보·BIST/계층 그룹핑·Die 노치/Blockage/Halo DRC=0 보장), `sandbox.orient` (T1), `sandbox.toggle_lock` (T1), `sandbox.set_halo` (T1 — 스칼라 또는 `[L,B,R,T]` / `reset`), `sandbox.set_snap` (T0 — 스냅 ON/OFF, 그리드 `0|1|5|10`, `onlyChangedTcl`), `sandbox.history` (T1 — `undo|redo`), `sandbox.export_tcl` (T0 — `innovus|icc2|csv`), `sandbox.reset` (T1)
+- `sandbox.select_macros` (T0), `sandbox.move` (T1), `sandbox.swap` (T1 — `sideA/sideB`, `targetsA/targetsB`, `kind?`, `mirror?`, 실행 시 `tool=inspect`에서도 자동 Sandbox 모드 전환), `sandbox.align` (T1), `sandbox.stack` (T1), `sandbox.pack_grid` (T1 — `tiers/maxTiers: 1..12`, `gap: 0..2000`, `userBlockages` 반영·오버플로우 Unplaced 정리), `sandbox.unplace` (T1 — `targets?`, `kind?`, `side?: bottom|right|top|left` 기본 `bottom`, `gapUm?`, `includeLocked?`; 블록 윤곽선 밖 Unplaced 트레이 2D 격자 정리), `sandbox.auto_place` (T1 — `targets?`, `scope?: auto|unplaced|all|selected`, `kind?`, `strategy?: perimeter|affinity|bist_grouped|corners`, `edges?`, `zonePlan?: [{target,edge,priority?}]`, `channelGapUm?`, `pinChannelUm?`, `pairGapUm?`, `edgeMarginUm?`, `respectHalo?`, `avoidCongestion?`, `optimizeFor?: balanced|core_area|wirelength|pin_facing|bist_compact`, `candidates?: 1..12`; Pin-Facing 인지·핀 채널 차등·멀티 후보 QoR 채점·Sliver 제거·기존 방향 유지·Die 노치/Blockage/Halo DRC=0 보장), `sandbox.orient` (T1), `sandbox.toggle_lock` (T1), `sandbox.set_halo` (T1 — 스칼라 또는 `[L,B,R,T]` / `reset`), `sandbox.set_snap` (T0 — 스냅 ON/OFF, 그리드 `0|1|5|10`, `onlyChangedTcl`), `sandbox.history` (T1 — `undo|redo`), `sandbox.export_tcl` (T0 — `innovus|icc2|csv`), `sandbox.reset` (T1)
+- 배치 분석 조회: `query.placement_brief` (T0 — Die 노치, 클러스터별 핀 방향 `dominant_pin_side`·추천 벽면 `recommended_wall`·모듈 중심, IO 분포, Blockage, Congestion 핫스팟, 현재 배치 QoR 요약)
 
 ### B3. 리뷰·체크리스트·AHB·Data-path·저장·Confluence (20)
 - 체크리스트 뷰/템플릿(11): `review.select_step`, `checklist.open_view`, `checklist.add_view`, `checklist.rename_view`, `checklist.remove_view`, `checklist.reset_view`, `checklist.add_custom_view`, `checklist.open_custom_view`, `checklist.rename_custom_view`, `checklist.remove_custom_view`, `checklist.save_template` **(Tier 2)**
@@ -122,9 +123,9 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - AHB & Data-path(2): `ahb.manage` (T1 — `auto_detect|add|remove|clear`), `datapath.manage` (T1 — `add|remove|clear`)
 - 저장 & 외부 발행(3): `review.save` **(Tier 2)**, `proposal.save` **(Tier 2)**, `confluence.open` (T0 — 대화상자 열기 전용)
 
-### Review 조회 툴 (22 Queries)
+### Review 조회 툴 (23 Queries)
 - 통합 EDA 조회(3): `get_cells`, `get_nets`, `get_pins`
-- 도면·분석·메타 조회(19): `query.context`, `query.macros`, `query.modules`, `query.cts_clocks`, `query.cts_sinks`, `query.cts_details` (`summary|longest_paths|bounds|skew_groups`), `query.hotspots` (`cell_fc|vt_ratio|drive_strength|routing_density|density_delta`), `query.bounds_oob`, `query.blockages`, `query.net_routes_diff` (비동기 ECO Diff), `query.route_matched_pins`, `query.pt_paths`, `query.review_items` (`all|pins|ahb|datapaths|verdicts|blockages`), `query.workspace_catalog` (`all|projects|presets|uploads`), `query.metrics`, `query.steps`, `query.versions`, `query.checklist_views`, `query.sandbox_drc`
+- 도면·분석·메타 조회(20): `query.context`, `query.macros`, `query.modules`, `query.cts_clocks`, `query.cts_sinks`, `query.cts_details` (`summary|longest_paths|bounds|skew_groups`), `query.hotspots` (`cell_fc|vt_ratio|drive_strength|routing_density|density_delta`), `query.bounds_oob`, `query.blockages`, `query.net_routes_diff` (비동기 ECO Diff), `query.route_matched_pins`, `query.pt_paths`, `query.review_items` (`all|pins|ahb|datapaths|verdicts|blockages`), `query.workspace_catalog` (`all|projects|presets|uploads`), `query.metrics`, `query.steps`, `query.versions`, `query.checklist_views`, `query.sandbox_drc`, `query.placement_brief`
 
 ---
 

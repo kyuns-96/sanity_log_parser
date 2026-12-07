@@ -1,4 +1,4 @@
-/** DRC-free Unplace Staging Tray & Periphery-First Smart Macro Auto-Placement Solver. */
+/** DRC-free Unplace Staging Tray & Multi-Candidate QoR-Driven Smart Macro Auto-Placement Solver. */
 import {
   evaluateSandboxState,
   macroWorldPolygon,
@@ -12,11 +12,31 @@ import {
   type MacroOverride,
   type Orient,
 } from '../floorplanApi'
+import type { PinPackStore } from '../pinPack'
+import type { RoutingPackStore } from '../routingPack'
 import { resolveEffectiveBlockages } from '../canvas/blockageModel'
+import { compileWildcardMatcher } from './engineTypesAndMatchers'
+import {
+  evaluatePlacementQoR,
+  extractCongestionZones,
+  extractMacroPinProfiles,
+  findModuleAffinityPoint,
+  idealWallForPinSide,
+  type CongestionZone,
+  type MacroPinProfile,
+  type PlacementOptimizeTarget,
+  type PlacementQoRMetrics,
+} from './macroPlacementAnalysis'
 
 export type UnplaceTraySide = 'bottom' | 'right' | 'top' | 'left'
 export type AutoPlaceEdge = 'left' | 'right' | 'top' | 'bottom'
 export type AutoPlaceStrategy = 'perimeter' | 'affinity' | 'bist_grouped' | 'corners'
+
+export interface ZonePlanEntry {
+  target: string
+  edge: AutoPlaceEdge
+  priority?: number
+}
 
 export interface SolvedMacroPlacement {
   inst_name: string
@@ -51,6 +71,11 @@ export interface SmartAutoPlaceResult {
   avoidedFixedMacros: number
   coreOpenPct: number
   bbox: [number, number, number, number]
+  qor: PlacementQoRMetrics
+  candidatesEvaluated: number
+  winningProfile: string
+  zonePlanAppliedCount: number
+  sliversCleaned: number
 }
 
 interface ObstacleBox {
@@ -66,6 +91,7 @@ interface ObstacleBox {
   hy1: number
   isPoly: boolean
   poly?: [number, number][]
+  pinProfile?: MacroPinProfile
 }
 
 interface MacroItem {
@@ -79,6 +105,9 @@ interface MacroItem {
   isPoly: boolean
   clusterKey: string
   isAnchor: boolean
+  pinProfile?: MacroPinProfile
+  forcedEdge?: AutoPlaceEdge
+  forcedPriority?: number
 }
 
 interface MacroCluster {
@@ -92,6 +121,21 @@ interface MacroCluster {
   isAnchor: boolean
   isBist: boolean
   affinityPoint: [number, number] | null
+  idealPinWall: AutoPlaceEdge | null
+  forcedEdge: AutoPlaceEdge | null
+  forcedPriority: number
+}
+
+interface CandidateProfile {
+  name: string
+  edges: AutoPlaceEdge[]
+  strategy: AutoPlaceStrategy
+  depthCap: number
+  pinWeight: number
+  affinityWeight: number
+  balanceWeight: number
+  intrusionWeight: number
+  primCornerFlip: boolean
 }
 
 function round2(n: number): number {
@@ -137,18 +181,15 @@ export function macroFitsInsideDie(
   if (!diePoly || diePoly.length <= 4) return true
 
   const worldPoly = macroWorldPolygon({ ...m, llx, lly, orient })
-  // 1. All vertices & edge midpoints of macro must lie inside die polygon.
   for (let i = 0; i < worldPoly.length; i++) {
     const [ax, ay] = worldPoly[i]
     if (!pointInPolygon(ax, ay, diePoly, true, 0.02)) return false
     const [bx, by] = worldPoly[(i + 1) % worldPoly.length]
     if (!pointInPolygon((ax + bx) * 0.5, (ay + by) * 0.5, diePoly, true, 0.02)) return false
   }
-  // 2. No die polygon notch vertex may intrude strictly inside the macro polygon.
   for (const [px, py] of diePoly) {
     if (pointInPolygon(px, py, worldPoly, false, 0.02)) return false
   }
-  // 3. No macro edge may strictly cross a die polygon boundary edge.
   const nW = worldPoly.length
   const nD = diePoly.length
   for (let i = 0; i < nW; i++) {
@@ -167,6 +208,7 @@ function macroToObstacle(
   lly: number,
   orient: Orient,
   respectHalo: boolean,
+  pinProfile?: MacroPinProfile,
 ): ObstacleBox {
   const [ow, oh] = orientedSize(m.width, m.height, orient)
   const [hl, hb, hr, ht] = respectHalo ? m.halo_um : [0, 0, 0, 0]
@@ -188,6 +230,7 @@ function macroToObstacle(
     hy1: lly + oh + ht,
     isPoly,
     poly: haloPoly,
+    pinProfile,
   }
 }
 
@@ -196,11 +239,12 @@ export function buildPlacementObstacles(
   fixedMacros: EffectiveMacroBox[],
   userBlockages: readonly EditableBlockage[] | undefined,
   respectHalo: boolean,
+  pinProfiles?: Map<string, MacroPinProfile>,
 ): ObstacleBox[] {
   const obs: ObstacleBox[] = []
   for (const m of fixedMacros) {
     if (m.unplaced) continue
-    obs.push(macroToObstacle(m, m.llx, m.lly, m.orient, respectHalo))
+    obs.push(macroToObstacle(m, m.llx, m.lly, m.orient, respectHalo, pinProfiles?.get(m.inst_name)))
   }
   const { active } = resolveEffectiveBlockages(scene.regions, userBlockages)
   for (const blk of active) {
@@ -299,18 +343,57 @@ function clusterKeyOf(m: EffectiveMacroBox): string {
   return `master:${m.master}`
 }
 
+function matchZonePlanEntry(
+  m: EffectiveMacroBox,
+  cKey: string,
+  zonePlan: readonly ZonePlanEntry[],
+): ZonePlanEntry | null {
+  for (const zp of zonePlan) {
+    const raw = zp.target.trim()
+    if (!raw) continue
+    if (raw.toLowerCase() === cKey.toLowerCase()) return zp
+    if (raw.toLowerCase().startsWith('bist:')) {
+      const grp = raw.slice(5).trim()
+      if (m.bist_group && compileWildcardMatcher(grp)(m.bist_group)) return zp
+    } else if (raw.toLowerCase().startsWith('hier:')) {
+      const pref = raw.slice(5).trim()
+      const hm = compileWildcardMatcher(`${pref}*`)
+      if (hm(m.hier_prefix || m.inst_name)) return zp
+    } else {
+      const matcher = compileWildcardMatcher(raw)
+      if (
+        matcher(m.inst_name)
+        || matcher(m.master)
+        || (m.bist_group && matcher(m.bist_group))
+        || (m.hier_prefix && matcher(m.hier_prefix))
+      ) {
+        return zp
+      }
+    }
+  }
+  return null
+}
+
 function buildClusters(
   macros: EffectiveMacroBox[],
   scene: FloorplanScene,
   respectHalo: boolean,
   strategy: AutoPlaceStrategy,
-): MacroCluster[] {
+  pinProfiles: Map<string, MacroPinProfile>,
+  zonePlan: readonly ZonePlanEntry[],
+): { clusters: MacroCluster[]; zonePlanAppliedCount: number } {
   const byKey = new Map<string, MacroItem[]>()
+  let zonePlanAppliedCount = 0
+
   for (const m of macros) {
     const [ow, oh] = orientedSize(m.width, m.height, m.orient)
     const [hl, hb, hr, ht] = respectHalo ? m.halo_um : [0, 0, 0, 0]
     const isAnchor = m.kind === 'ip' || m.kind === 'subblock'
-    const cKey = isAnchor ? `anchor:${m.inst_name}` : clusterKeyOf(m)
+    const baseKey = isAnchor ? `anchor:${m.inst_name}` : clusterKeyOf(m)
+    const zp = zonePlan.length ? matchZonePlanEntry(m, baseKey, zonePlan) : null
+    if (zp) zonePlanAppliedCount++
+    // If a zonePlan splits part of a cluster to a specific edge, keep that slice grouped cleanly
+    const cKey = zp ? `${baseKey}@${zp.edge}` : baseKey
     const item: MacroItem = {
       m,
       ow,
@@ -322,6 +405,9 @@ function buildClusters(
       isPoly: Boolean(m.polygon && m.polygon.length >= 3),
       clusterKey: cKey,
       isAnchor,
+      pinProfile: pinProfiles.get(m.inst_name),
+      forcedEdge: zp?.edge,
+      forcedPriority: zp?.priority ?? 0,
     }
     const list = byKey.get(cKey)
     if (list) list.push(item)
@@ -332,44 +418,23 @@ function buildClusters(
   const [dx0, dy0, dx1, dy1] = scene.die_bbox
 
   const findAffinityForCluster = (items: MacroItem[]): [number, number] | null => {
-    // 1. Match module_regions by hier_prefix (longest prefix match)
-    if (scene.module_regions?.length) {
-      let sumX = 0
-      let sumY = 0
-      let sumW = 0
-      for (const it of items) {
-        const pref = it.m.hier_prefix || (() => {
-          const sl = it.m.inst_name.lastIndexOf('/')
-          return sl > 0 ? it.m.inst_name.slice(0, sl) : ''
-        })()
-        if (!pref) continue
-        let bestReg: (typeof scene.module_regions)[number] | null = null
-        let bestLen = 0
-        for (const mr of scene.module_regions) {
-          if (pref === mr.hier_path || pref.startsWith(`${mr.hier_path}/`) || mr.hier_path.startsWith(`${pref}/`)) {
-            const scoreLen = Math.min(pref.length, mr.hier_path.length)
-            if (scoreLen > bestLen) {
-              bestLen = scoreLen
-              bestReg = mr
-            }
-          }
-        }
-        if (bestReg && bestReg.cell_count > 0) {
-          const w = Math.max(1, bestReg.cell_count)
-          sumX += bestReg.cx * w
-          sumY += bestReg.cy * w
-          sumW += w
-        }
-      }
-      if (sumW > 0) {
-        return [sumX / sumW, sumY / sumW]
+    let sumX = 0
+    let sumY = 0
+    let cnt = 0
+    for (const it of items) {
+      const pt = findModuleAffinityPoint(it.m, scene)
+      if (pt) {
+        sumX += pt[0]
+        sumY += pt[1]
+        cnt++
       }
     }
-    // 2. For affinity strategy, fall back to original DEF centroid if macros originally lived inside die.
+    if (cnt > 0) return [sumX / cnt, sumY / cnt]
+
     if (strategy === 'affinity') {
       let sx = 0
       let sy = 0
-      let cnt = 0
+      let ocnt = 0
       for (const it of items) {
         const orig = origByName.get(it.m.inst_name)
         if (!orig) continue
@@ -379,10 +444,10 @@ function buildClusters(
         if (ocx >= dx0 && ocx <= dx1 && ocy >= dy0 && ocy <= dy1) {
           sx += ocx
           sy += ocy
-          cnt++
+          ocnt++
         }
       }
-      if (cnt > 0) return [sx / cnt, sy / cnt]
+      if (ocnt > 0) return [sx / ocnt, sy / ocnt]
     }
     return null
   }
@@ -403,13 +468,27 @@ function buildClusters(
     let maxH = 0
     let sumW = 0
     let sumH = 0
+    const pinWallVotes: Record<AutoPlaceEdge, number> = { left: 0, right: 0, top: 0, bottom: 0 }
+    let pinVoted = 0
     for (const it of items) {
       totalArea += it.ow * it.oh
       if (it.ow > maxW) maxW = it.ow
       if (it.oh > maxH) maxH = it.oh
       sumW += it.ow
       sumH += it.oh
+      const ideal = it.pinProfile?.idealWall
+      if (ideal) {
+        pinWallVotes[ideal]++
+        pinVoted++
+      }
     }
+    let idealPinWall: AutoPlaceEdge | null = null
+    if (pinVoted > 0) {
+      const topWall = (['left', 'right', 'top', 'bottom'] as AutoPlaceEdge[])
+        .sort((a, b) => pinWallVotes[b] - pinWallVotes[a])[0]
+      if (pinWallVotes[topWall] / pinVoted >= 0.5) idealPinWall = topWall
+    }
+
     clusters.push({
       key,
       items,
@@ -421,18 +500,56 @@ function buildClusters(
       isAnchor: items[0].isAnchor,
       isBist: key.startsWith('bist:'),
       affinityPoint: findAffinityForCluster(items),
+      idealPinWall,
+      forcedEdge: items[0].forcedEdge ?? null,
+      forcedPriority: items[0].forcedPriority ?? 0,
     })
   }
 
-  // Anchors (Hard IP/Sub-blocks) first, then largest clusters (BIST / SRAM banks) first
   clusters.sort((a, b) => {
+    if (a.forcedEdge !== null && b.forcedEdge === null) return -1
+    if (a.forcedEdge === null && b.forcedEdge !== null) return 1
+    if (a.forcedPriority !== b.forcedPriority) return b.forcedPriority - a.forcedPriority
     if (a.isAnchor !== b.isAnchor) return a.isAnchor ? -1 : 1
     if (strategy === 'bist_grouped' && a.isBist !== b.isBist) return a.isBist ? -1 : 1
     const areaDiff = b.totalArea - a.totalArea
     if (Math.abs(areaDiff) > 1) return areaDiff
     return a.key.localeCompare(b.key)
   })
-  return clusters
+  return { clusters, zonePlanAppliedCount }
+}
+
+/** Determine whether the boundary between adjacent macros along a strip/tier has facing pins. */
+function pairHasFacingPins(
+  a: MacroPinProfile | undefined,
+  b: MacroPinProfile | undefined,
+  axis: 'x' | 'y',
+  aBeforeB: boolean,
+): boolean {
+  if (!a && !b) return false
+  const sideA: AutoPlaceEdge = axis === 'x' ? (aBeforeB ? 'right' : 'left') : (aBeforeB ? 'top' : 'bottom')
+  const sideB: AutoPlaceEdge = axis === 'x' ? (aBeforeB ? 'left' : 'right') : (aBeforeB ? 'bottom' : 'top')
+  const aHas = Boolean(a && a.totalPins > 0 && a.pinCounts[sideA] / a.totalPins >= 0.2)
+  const bHas = Boolean(b && b.totalPins > 0 && b.pinCounts[sideB] / b.totalPins >= 0.2)
+  return aHas || bHas
+}
+
+function congestionOverlapScore(
+  llx: number,
+  lly: number,
+  ow: number,
+  oh: number,
+  congZones: readonly CongestionZone[],
+): number {
+  if (!congZones.length) return 0
+  const area = Math.max(1, ow * oh)
+  let hit = 0
+  for (const cz of congZones) {
+    const ix = Math.max(0, Math.min(llx + ow, cz.bbox[2]) - Math.max(llx, cz.bbox[0]))
+    const iy = Math.max(0, Math.min(lly + oh, cz.bbox[3]) - Math.max(lly, cz.bbox[1]))
+    hit += (ix * iy) * (cz.peakPct / 100)
+  }
+  return hit / area
 }
 
 /* -------------------------------------------------------------------------- */
@@ -482,7 +599,6 @@ export function computeUnplaceStaging(
     }
   })
 
-  // Sort neatly by BIST/hier group -> kind -> master -> height/width desc -> natural name
   items.sort((a, b) => {
     if (a.isAnchor !== b.isAnchor) return a.isAnchor ? -1 : 1
     const gCmp = a.clusterKey.localeCompare(b.clusterKey)
@@ -494,7 +610,6 @@ export function computeUnplaceStaging(
     return a.m.inst_name.localeCompare(b.m.inst_name, undefined, { numeric: true })
   })
 
-  // Respect any already-unplaced macros on the same tray side so we never stack on top of them
   const existing = (opts?.existingUnplaced || []).filter(e => e.unplaced)
   let existMinY = dy0 - trayOffsetUm
   let existMaxY = dy1 + trayOffsetUm
@@ -617,126 +732,58 @@ export function computeUnplaceStaging(
 }
 
 /* -------------------------------------------------------------------------- */
-/* 2. Periphery-First DRC=0 Smart Auto-Placement Solver (`sandbox.auto_place`)*/
+/* 2. Single-Candidate Solver & Wall-Sliver Polish Pass                       */
 /* -------------------------------------------------------------------------- */
 
-function estimateCoreOpenPct(
-  scene: FloorplanScene,
-  placedObstacles: readonly ObstacleBox[],
-): number {
-  const [dx0, dy0, dx1, dy1] = scene.die_bbox
-  const dw = Math.max(1, dx1 - dx0)
-  const dh = Math.max(1, dy1 - dy0)
-  const cols = 32
-  const rows = 32
-  const bw = dw / cols
-  const bh = dh / rows
-  const free = new Uint8Array(cols * rows)
-  let validCells = 0
-  const hasPolyDie = scene.die_polygon.length > 4
-
-  for (let r = 0; r < rows; r++) {
-    const cy = dy0 + (r + 0.5) * bh
-    for (let c = 0; c < cols; c++) {
-      const cx = dx0 + (c + 0.5) * bw
-      if (hasPolyDie && !pointInPolygon(cx, cy, scene.die_polygon, true, 0.01)) continue
-      validCells++
-      let blocked = false
-      for (const ob of placedObstacles) {
-        if (ob.source === 'soft_blockage') continue
-        if (cx >= ob.hx0 && cx <= ob.hx1 && cy >= ob.hy0 && cy <= ob.hy1) {
-          blocked = true
-          break
-        }
-      }
-      if (!blocked) free[r * cols + c] = 1
-    }
-  }
-  if (!validCells) return 0
-
-  // Largest empty rectangle via histogram DP
-  const heights = new Int32Array(cols)
-  let maxRectCells = 0
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      heights[c] = free[r * cols + c] ? heights[c] + 1 : 0
-    }
-    for (let c = 0; c < cols; c++) {
-      let minH = heights[c]
-      for (let k = c; k < cols && minH > 0; k++) {
-        if (heights[k] < minH) minH = heights[k]
-        const area = minH * (k - c + 1)
-        if (area > maxRectCells) maxRectCells = area
-      }
-    }
-  }
-  return Number(((maxRectCells / validCells) * 100).toFixed(1))
+interface SingleCandidateOutcome {
+  profileName: string
+  placements: SolvedMacroPlacement[]
+  overflowUnplaced: SolvedMacroPlacement[]
+  usedEdges: AutoPlaceEdge[]
+  avoidedBlockages: number
+  avoidedFixedMacros: number
+  qor: PlacementQoRMetrics
+  sliversCleaned: number
 }
 
-export function computeSmartMacroAutoPlacement(
-  targets: EffectiveMacroBox[],
+function runSinglePlacementCandidate(
+  profile: CandidateProfile,
+  clusters: MacroCluster[],
   scene: FloorplanScene,
   fixedMacros: EffectiveMacroBox[],
-  opts?: {
-    strategy?: AutoPlaceStrategy
-    edges?: AutoPlaceEdge[]
-    channelGapUm?: number
-    pairGapUm?: number
-    edgeMarginUm?: number
-    respectHalo?: boolean
+  baseObstacles: readonly ObstacleBox[],
+  pinProfiles: Map<string, MacroPinProfile>,
+  congestionZones: readonly CongestionZone[],
+  cfg: {
+    channelGapUm: number
+    pinChannelUm: number
+    pairGapUm: number
+    marginX: number
+    marginY: number
+    respectHalo: boolean
+    avoidCongestion: boolean
+    optimizeFor: PlacementOptimizeTarget
+    unplaceSide: UnplaceTraySide
     userBlockages?: readonly EditableBlockage[]
-    unplaceSide?: UnplaceTraySide
     existingOverrides?: Map<string, MacroOverride>
   },
-): SmartAutoPlaceResult {
+): SingleCandidateOutcome {
   const [dx0, dy0, dx1, dy1] = scene.die_bbox
   const dieW = Math.max(10, dx1 - dx0)
   const dieH = Math.max(10, dy1 - dy0)
-  const strategy: AutoPlaceStrategy = opts?.strategy ?? 'perimeter'
-  const allowedEdges: AutoPlaceEdge[] = opts?.edges?.length
-    ? Array.from(new Set(opts.edges))
-    : ['left', 'right', 'top', 'bottom']
-  const respectHalo = opts?.respectHalo !== false
-  const channelGapUm = Math.max(0, opts?.channelGapUm ?? round2(clamp(Math.min(dieW, dieH) * 0.018, 8, 20)))
-  const pairGapUm = Math.max(0, opts?.pairGapUm ?? round2(clamp(channelGapUm * 0.35, 2, 8)))
-  const explicitMargin = opts?.edgeMarginUm !== undefined
-  const baseMargin = explicitMargin
-    ? Math.max(0, opts!.edgeMarginUm!)
-    : round2(clamp(Math.min(dieW, dieH) * 0.012, 2, 10))
+  const dieArea = dieW * dieH
+  const usableMinX = dx0 + cfg.marginX
+  const usableMaxX = dx1 - cfg.marginX
+  const usableMinY = dy0 + cfg.marginY
+  const usableMaxY = dy1 - cfg.marginY
+  const allowedEdges = profile.edges
 
-  if (!targets.length) {
-    return {
-      placements: [],
-      overflowUnplaced: [],
-      strategy,
-      usedEdges: [],
-      placedCount: 0,
-      overflowCount: 0,
-      drcOverlaps: 0,
-      drcOutOfBounds: 0,
-      avoidedBlockages: 0,
-      avoidedFixedMacros: 0,
-      coreOpenPct: 100,
-      bbox: [...scene.die_bbox] as [number, number, number, number],
-    }
-  }
-
-  const obstacles = buildPlacementObstacles(scene, fixedMacros, opts?.userBlockages, respectHalo)
-  const initialObstacleCount = obstacles.length
+  const obstacles: ObstacleBox[] = [...baseObstacles]
+  const initialObstacleCount = baseObstacles.length
   const avoidedBlockageKeys = new Set<string>()
   const avoidedMacroKeys = new Set<string>()
 
-  const clusters = buildClusters(targets, scene, respectHalo, strategy)
-  const maxItemW = Math.max(...clusters.map(c => c.maxW))
-  const maxItemH = Math.max(...clusters.map(c => c.maxH))
-  const marginX = explicitMargin ? baseMargin : Math.min(baseMargin, Math.max(0, (dieW - maxItemW) * 0.4))
-  const marginY = explicitMargin ? baseMargin : Math.min(baseMargin, Math.max(0, (dieH - maxItemH) * 0.4))
-  const usableMinX = dx0 + marginX
-  const usableMaxX = dx1 - marginX
-  const usableMinY = dy0 + marginY
-  const usableMaxY = dy1 - marginY
-
-  // Step 1: Assign each cluster to the most sensible edge (balancing intrusion depth, capacity, and affinity).
+  // Edge capacity & existing fixed load
   const edgeLoadLen: Record<AutoPlaceEdge, number> = { left: 0, right: 0, top: 0, bottom: 0 }
   const edgeLoadArea: Record<AutoPlaceEdge, number> = { left: 0, right: 0, top: 0, bottom: 0 }
   const edgeCapLen: Record<AutoPlaceEdge, number> = {
@@ -745,9 +792,7 @@ export function computeSmartMacroAutoPlacement(
     top: Math.max(1, usableMaxX - usableMinX),
     bottom: Math.max(1, usableMaxX - usableMinX),
   }
-
-  // Account for existing fixed macros near each edge so we naturally prefer emptier edges!
-  for (const ob of obstacles) {
+  for (const ob of baseObstacles) {
     if (ob.source === 'soft_blockage') continue
     const cx = (ob.bx0 + ob.bx1) * 0.5
     const cy = (ob.by0 + ob.by1) * 0.5
@@ -765,55 +810,70 @@ export function computeSmartMacroAutoPlacement(
     }
   }
 
+  // Assign clusters to edges (respecting AI zonePlan first, then Pin-Facing + Affinity + Intrusion + Balance)
   const edgeQueues: Record<AutoPlaceEdge, MacroCluster[]> = { left: [], right: [], top: [], bottom: [] }
-  const dieArea = dieW * dieH
-
   for (const cl of clusters) {
-    let bestEdge: AutoPlaceEdge = allowedEdges[0]
-    let bestScore = Infinity
-    for (const edge of allowedEdges) {
-      const isVerticalEdge = edge === 'left' || edge === 'right'
-      // Intrusion depth into core if placed along this edge (smaller = leaves a cleaner core!)
-      const intrusion = isVerticalEdge ? cl.maxW / dieW : cl.maxH / dieH
-      const spanNeeded = isVerticalEdge ? cl.sumH : cl.sumW
-      const projectedRatio = (edgeLoadLen[edge] + spanNeeded) / edgeCapLen[edge]
-      const areaBalance = edgeLoadArea[edge] / Math.max(1, dieArea * 0.25)
+    let chosenEdge: AutoPlaceEdge = allowedEdges[0]
+    if (cl.forcedEdge) {
+      chosenEdge = cl.forcedEdge
+    } else {
+      let bestScore = Infinity
+      for (const edge of allowedEdges) {
+        const isVert = edge === 'left' || edge === 'right'
+        const intrusion = isVert ? cl.maxW / dieW : cl.maxH / dieH
+        const spanNeeded = isVert ? cl.sumH : cl.sumW
+        const projectedRatio = (edgeLoadLen[edge] + spanNeeded) / edgeCapLen[edge]
+        const areaBalance = edgeLoadArea[edge] / Math.max(1, dieArea * 0.25)
 
-      let affinityPenalty = 0
-      if (cl.affinityPoint && (strategy === 'affinity' || strategy === 'perimeter' || strategy === 'bist_grouped')) {
-        const [ax, ay] = cl.affinityPoint
-        const distNorm = edge === 'left'
-          ? (ax - dx0) / dieW
-          : edge === 'right'
-            ? (dx1 - ax) / dieW
-            : edge === 'bottom'
-              ? (ay - dy0) / dieH
-              : (dy1 - ay) / dieH
-        const affWeight = strategy === 'affinity' ? 2.4 : 0.85
-        affinityPenalty = clamp(distNorm, 0, 1) * affWeight
-      }
+        let pinPenalty = 0
+        if (cl.idealPinWall) {
+          const worstWall: AutoPlaceEdge =
+            cl.idealPinWall === 'left' ? 'right'
+              : cl.idealPinWall === 'right' ? 'left'
+                : cl.idealPinWall === 'top' ? 'bottom'
+                  : 'top'
+          if (edge === cl.idealPinWall) pinPenalty = -1.35 * profile.pinWeight
+          else if (edge === worstWall) pinPenalty = 2.1 * profile.pinWeight
+          else pinPenalty = 0.25 * profile.pinWeight
+        }
 
-      // Strongly penalize over-filling one edge into multi-tier overflow when other edges are free
-      const overflowPenalty = projectedRatio > 0.92 ? (projectedRatio - 0.92) * 3.2 : 0
-      // Prefer placing wide macros on top/bottom and tall macros on left/right (even without rotating!)
-      const score = intrusion * 1.85 + projectedRatio * 1.15 + areaBalance * 0.65 + overflowPenalty + affinityPenalty
-      if (score < bestScore) {
-        bestScore = score
-        bestEdge = edge
+        let affinityPenalty = 0
+        if (cl.affinityPoint) {
+          const [ax, ay] = cl.affinityPoint
+          const distNorm = edge === 'left'
+            ? (ax - dx0) / dieW
+            : edge === 'right'
+              ? (dx1 - ax) / dieW
+              : edge === 'bottom'
+                ? (ay - dy0) / dieH
+                : (dy1 - ay) / dieH
+          affinityPenalty = clamp(distNorm, 0, 1) * profile.affinityWeight
+        }
+
+        const overflowPenalty = projectedRatio > 0.92 ? (projectedRatio - 0.92) * 3.0 : 0
+        const score =
+          intrusion * profile.intrusionWeight
+          + projectedRatio * profile.balanceWeight
+          + areaBalance * 0.6
+          + overflowPenalty
+          + affinityPenalty
+          + pinPenalty
+        if (score < bestScore) {
+          bestScore = score
+          chosenEdge = edge
+        }
       }
     }
-    edgeQueues[bestEdge].push(cl)
-    const isVert = bestEdge === 'left' || bestEdge === 'right'
-    edgeLoadLen[bestEdge] += (isVert ? cl.sumH : cl.sumW) + cl.items.length * pairGapUm
-    edgeLoadArea[bestEdge] += cl.totalArea
+    edgeQueues[chosenEdge].push(cl)
+    const isVert = chosenEdge === 'left' || chosenEdge === 'right'
+    edgeLoadLen[chosenEdge] += (isVert ? cl.sumH : cl.sumW) + cl.items.length * cfg.pairGapUm
+    edgeLoadArea[chosenEdge] += cl.totalArea
   }
 
-  // Step 2: Per-edge perimeter strip packer with real-time obstacle updates & core protection
   const placed: SolvedMacroPlacement[] = []
+  const placedItemByName = new Map<string, MacroItem>()
   const placedByCluster = new Map<string, [number, number][]>()
-  const placedNames = new Set<string>()
   const usedEdgesSet = new Set<AutoPlaceEdge>()
-  const remainingItems: MacroItem[] = []
 
   const commitPlacement = (it: MacroItem, llx: number, lly: number, edge: AutoPlaceEdge) => {
     const rllx = round2(llx)
@@ -830,9 +890,9 @@ export function computeSmartMacroAutoPlacement(
       assignedEdge: edge,
       clusterKey: it.clusterKey,
     })
-    placedNames.add(it.m.inst_name)
+    placedItemByName.set(it.m.inst_name, it)
     usedEdgesSet.add(edge)
-    obstacles.push(macroToObstacle(it.m, rllx, rlly, it.m.orient, respectHalo))
+    obstacles.push(macroToObstacle(it.m, rllx, rlly, it.m.orient, cfg.respectHalo, it.pinProfile))
     const list = placedByCluster.get(it.clusterKey) || []
     list.push([rllx + it.ow * 0.5, rlly + it.oh * 0.5])
     placedByCluster.set(it.clusterKey, list)
@@ -863,14 +923,11 @@ export function computeSmartMacroAutoPlacement(
     edge: AutoPlaceEdge,
     maxDepthFraction: number,
     respectSoft: boolean,
-    tierGapX: number,
-    tierGapY: number,
-    intraGap: number,
   ): MacroItem[] => {
     if (!itemsToPlace.length) return []
     const isVert = edge === 'left' || edge === 'right'
     const secDir: 1 | -1 = edge === 'left' || edge === 'bottom' ? 1 : -1
-    const primDir: 1 | -1 = (strategy === 'corners' && (edge === 'right' || edge === 'top')) ? -1 : 1
+    const primDir: 1 | -1 = (profile.primCornerFlip && (edge === 'right' || edge === 'top')) ? -1 : 1
     const secStart = edge === 'left'
       ? usableMinX
       : edge === 'right'
@@ -891,19 +948,19 @@ export function computeSmartMacroAutoPlacement(
       let primCursor = isVert
         ? (primDir === 1 ? usableMinY : usableMaxY)
         : (primDir === 1 ? usableMinX : usableMaxX)
-      let prevCluster = ''
+      let prevItem: MacroItem | null = null
       let prevPrimHalo = 0
       let placedInTier = 0
       let tierMaxBody = -Infinity
       let tierMinBody = Infinity
       let tierMaxHalo = -Infinity
       let tierMinHalo = Infinity
+      let tierHasInwardPins = false
       const tierHits: ReturnType<typeof findBlockingObstacle>[] = []
       let hadNotch = false
       const deferred: MacroItem[] = []
 
       for (const it of queue) {
-        // Check depth limit for core reservation
         const projEdge = isVert
           ? (secDir === 1 ? tierEdge + it.ow : tierEdge - it.ow)
           : (secDir === 1 ? tierEdge + it.oh : tierEdge - it.oh)
@@ -913,9 +970,20 @@ export function computeSmartMacroAutoPlacement(
         }
 
         let candPrim = primCursor
-        if (placedInTier > 0) {
-          const sameGroup = prevCluster === it.clusterKey
-          const stepGap = sameGroup ? intraGap : Math.max(intraGap, isVert ? tierGapY : tierGapX)
+        if (placedInTier > 0 && prevItem) {
+          const sameGroup = prevItem.clusterKey === it.clusterKey
+          const facingPins = pairHasFacingPins(
+            prevItem.pinProfile,
+            it.pinProfile,
+            isVert ? 'y' : 'x',
+            primDir === 1,
+          )
+          // Pin-aware differential spacing: back-to-back stays compact; facing pins get wider channel!
+          const stepGap = facingPins
+            ? cfg.pinChannelUm
+            : sameGroup
+              ? cfg.pairGapUm
+              : cfg.channelGapUm
           const haloStep = isVert
             ? prevPrimHalo + (primDir === 1 ? it.hb : it.ht)
             : prevPrimHalo + (primDir === 1 ? it.hl : it.hr)
@@ -931,12 +999,11 @@ export function computeSmartMacroAutoPlacement(
             ? (primDir === 1 ? candPrim : candPrim - it.oh)
             : (secDir === 1 ? tierEdge : tierEdge - it.oh)
 
-          // Out of die bbox along primary or secondary axis
           if (llx < usableMinX - 0.01 || llx + it.ow > usableMaxX + 0.01) break
           if (lly < usableMinY - 0.01 || lly + it.oh > usableMaxY + 0.01) break
 
-          const sameAsPrevGap = placedInTier > 0 && prevCluster === it.clusterKey ? intraGap : Math.min(tierGapX, tierGapY)
-          const hit = findBlockingObstacle(llx, lly, it, obstacles, sameAsPrevGap, sameAsPrevGap, respectSoft)
+          const obsGap = placedInTier > 0 && prevItem?.clusterKey === it.clusterKey ? cfg.pairGapUm : cfg.channelGapUm
+          const hit = findBlockingObstacle(llx, lly, it, obstacles, obsGap, obsGap, respectSoft)
           if (hit) {
             recordHit(hit.ob)
             tierHits.push(hit)
@@ -962,23 +1029,27 @@ export function computeSmartMacroAutoPlacement(
             continue
           }
 
-          if (!macroFitsInsideDie(it.m, llx, lly, it.m.orient, scene, marginX, marginY)) {
+          if (!macroFitsInsideDie(it.m, llx, lly, it.m.orient, scene, cfg.marginX, cfg.marginY)) {
             hadNotch = true
             const stepFallback = Math.max(8, (isVert ? it.oh : it.ow) * 0.25)
             const nextC = isVert
-              ? nextDieCoord(diePolyYs, candPrim, primDir, marginY)
-              : nextDieCoord(diePolyXs, candPrim, primDir, marginX)
+              ? nextDieCoord(diePolyYs, candPrim, primDir, cfg.marginY)
+              : nextDieCoord(diePolyXs, candPrim, primDir, cfg.marginX)
             candPrim = nextC !== null ? nextC : (candPrim + primDir * stepFallback)
             continue
           }
 
-          // Final zero-overlap sanity check against ALL obstacles (strict halo)
           if (findBlockingObstacle(llx, lly, it, obstacles, 0, 0, false)) {
             candPrim += primDir * Math.max(4, (isVert ? it.oh : it.ow) * 0.15)
             continue
           }
 
           commitPlacement(it, llx, lly, edge)
+          const inwardDir: AutoPlaceEdge =
+            edge === 'left' ? 'right' : edge === 'right' ? 'left' : edge === 'bottom' ? 'top' : 'bottom'
+          if (it.pinProfile && it.pinProfile.totalPins > 0 && it.pinProfile.pinCounts[inwardDir] / it.pinProfile.totalPins >= 0.25) {
+            tierHasInwardPins = true
+          }
           if (isVert) {
             primCursor = primDir === 1 ? lly + it.oh : lly
             prevPrimHalo = primDir === 1 ? it.ht : it.hb
@@ -994,36 +1065,36 @@ export function computeSmartMacroAutoPlacement(
             tierMaxHalo = Math.max(tierMaxHalo, lly + it.oh + it.ht)
             tierMinHalo = Math.min(tierMinHalo, lly - it.hb)
           }
-          prevCluster = it.clusterKey
+          prevItem = it
           placedInTier++
           placedOne = true
           break
         }
 
-        if (!placedOne) {
-          deferred.push(it)
-        }
+        if (!placedOne) deferred.push(it)
       }
 
       if (placedInTier > 0) {
         emptyShifts = 0
         queue = deferred
         if (queue.length > 0) {
+          // Use wider pinChannelUm between tiers when inward-facing pins need routing access
+          const tierStepGap = tierHasInwardPins ? cfg.pinChannelUm : cfg.channelGapUm
           if (isVert) {
             if (secDir === 1) {
               const maxNextHl = Math.max(...queue.map(q => q.hl))
-              tierEdge = Math.max(tierMaxBody + tierGapX, tierMaxHalo + maxNextHl)
+              tierEdge = Math.max(tierMaxBody + tierStepGap, tierMaxHalo + maxNextHl)
             } else {
               const maxNextHr = Math.max(...queue.map(q => q.hr))
-              tierEdge = Math.min(tierMinBody - tierGapX, tierMinHalo - maxNextHr)
+              tierEdge = Math.min(tierMinBody - tierStepGap, tierMinHalo - maxNextHr)
             }
           } else {
             if (secDir === 1) {
               const maxNextHb = Math.max(...queue.map(q => q.hb))
-              tierEdge = Math.max(tierMaxBody + tierGapY, tierMaxHalo + maxNextHb)
+              tierEdge = Math.max(tierMaxBody + tierStepGap, tierMaxHalo + maxNextHb)
             } else {
               const maxNextHt = Math.max(...queue.map(q => q.ht))
-              tierEdge = Math.min(tierMinBody - tierGapY, tierMinHalo - maxNextHt)
+              tierEdge = Math.min(tierMinBody - tierStepGap, tierMinHalo - maxNextHt)
             }
           }
         }
@@ -1041,15 +1112,14 @@ export function computeSmartMacroAutoPlacement(
         }
         if (hadNotch && hasPolyDie) {
           const pj = isVert
-            ? nextDieCoord(diePolyXs, tierEdge, secDir, marginX)
-            : nextDieCoord(diePolyYs, tierEdge, secDir, marginY)
+            ? nextDieCoord(diePolyXs, tierEdge, secDir, cfg.marginX)
+            : nextDieCoord(diePolyYs, tierEdge, secDir, cfg.marginY)
           if (pj !== null) jumps.push(pj)
         }
         if (jumps.length > 0) {
           tierEdge = secDir === 1 ? Math.min(...jumps) : Math.max(...jumps)
         } else {
-          const step = Math.max(12, (isVert ? nextIt.ow : nextIt.oh) * 0.4)
-          tierEdge += secDir * step
+          tierEdge += secDir * Math.max(12, (isVert ? nextIt.ow : nextIt.oh) * 0.4)
         }
         const beyondLimit = secDir === 1
           ? tierEdge + (isVert ? nextIt.ow : nextIt.oh) > depthLimit + 0.01
@@ -1067,33 +1137,37 @@ export function computeSmartMacroAutoPlacement(
     return unplacedHere
   }
 
-  // Run Pass 1: Assigned edges with core reservation (42% depth cap) & soft blockage avoidance
-  for (const edge of allowedEdges) {
+  // Stage 1: Assigned edges (including forced zonePlan edges) with core depth cap
+  const stageEdges: AutoPlaceEdge[] = Array.from(new Set([
+    ...clusters.filter(c => c.forcedEdge).map(c => c.forcedEdge!),
+    ...allowedEdges,
+  ]))
+  const remaining: MacroItem[] = []
+  for (const edge of stageEdges) {
     const itemsForEdge = edgeQueues[edge].flatMap(c => c.items)
     if (!itemsForEdge.length) continue
-    const leftover = packStripOnEdge(itemsForEdge, edge, 0.44, true, channelGapUm, channelGapUm, pairGapUm)
-    remainingItems.push(...leftover)
+    remaining.push(...packStripOnEdge(itemsForEdge, edge, profile.depthCap, true))
   }
 
-  // Run Pass 2: Try other allowed edges (then any edge) with relaxed depth for remaining items
-  let stillRemaining = remainingItems
+  // Stage 2: Spillover across remaining allowed edges, then all 4 edges with deeper cap
+  let stillRemaining = remaining
   if (stillRemaining.length > 0) {
-    const tryEdges: AutoPlaceEdge[] = Array.from(new Set([...allowedEdges, 'left', 'right', 'top', 'bottom']))
-    for (const edge of tryEdges) {
+    const fallbackEdges: AutoPlaceEdge[] = Array.from(new Set([...allowedEdges, 'left', 'right', 'top', 'bottom']))
+    for (const edge of fallbackEdges) {
       if (!stillRemaining.length) break
-      stillRemaining = packStripOnEdge(stillRemaining, edge, 0.68, true, channelGapUm, channelGapUm, pairGapUm)
+      stillRemaining = packStripOnEdge(stillRemaining, edge, 0.68, true)
     }
   }
 
-  // Run Pass 3: Event-Coordinate + Grid Candidate Search (strict DRC=0, periphery-preferring, cluster-cohesive)
+  // Stage 3: Event-Coordinate + Grid Candidate Search (strict DRC=0, Pin/Congestion/Periphery/Peer aware)
   const findBestFreeSpot = (
     it: MacroItem,
     gap: number,
     allowZeroMargin: boolean,
     respectSoft: boolean,
   ): { llx: number; lly: number; edge: AutoPlaceEdge } | null => {
-    const mX = allowZeroMargin ? 0 : marginX
-    const mY = allowZeroMargin ? 0 : marginY
+    const mX = allowZeroMargin ? 0 : cfg.marginX
+    const mY = allowZeroMargin ? 0 : cfg.marginY
     const minX = dx0 + mX
     const maxX = dx1 - mX - it.ow
     const minY = dy0 + mY
@@ -1113,7 +1187,6 @@ export function computeSmartMacroAutoPlacement(
       if (lx >= minX - 0.01 && lx <= maxX + 0.01) xsSet.add(round2(clamp(lx, minX, maxX)))
       if (ty >= minY - 0.01 && ty <= maxY + 0.01) ysSet.add(round2(clamp(ty, minY, maxY)))
       if (by >= minY - 0.01 && by <= maxY + 0.01) ysSet.add(round2(clamp(by, minY, maxY)))
-      // Alignment candidates with existing macro edges
       if (ob.bx0 >= minX && ob.bx0 <= maxX) xsSet.add(round2(ob.bx0))
       if (ob.by0 >= minY && ob.by0 <= maxY) ysSet.add(round2(ob.by0))
     }
@@ -1127,7 +1200,7 @@ export function computeSmartMacroAutoPlacement(
         if (py - it.oh >= minY && py - it.oh <= maxY) ysSet.add(round2(py - it.oh))
       }
     }
-    const gridSteps = 14
+    const gridSteps = 12
     for (let s = 1; s < gridSteps; s++) {
       xsSet.add(round2(minX + ((maxX - minX) * s) / gridSteps))
       ysSet.add(round2(minY + ((maxY - minY) * s) / gridSteps))
@@ -1135,18 +1208,14 @@ export function computeSmartMacroAutoPlacement(
 
     const xs = Array.from(xsSet).sort((a, b) => a - b)
     const ys = Array.from(ysSet).sort((a, b) => a - b)
-    // Cap candidate pairs for responsiveness on very dense designs
-    const maxAxis = 44
+    const maxAxis = 38
     const pickXs = xs.length > maxAxis ? xs.filter((_, i) => i % Math.ceil(xs.length / maxAxis) === 0 || i === xs.length - 1) : xs
     const pickYs = ys.length > maxAxis ? ys.filter((_, i) => i % Math.ceil(ys.length / maxAxis) === 0 || i === ys.length - 1) : ys
 
     const peers = placedByCluster.get(it.clusterKey) || []
-    let peerCx: number | null = null
-    let peerCy: number | null = null
-    if (peers.length > 0) {
-      peerCx = peers.reduce((a, p) => a + p[0], 0) / peers.length
-      peerCy = peers.reduce((a, p) => a + p[1], 0) / peers.length
-    }
+    const peerCx = peers.length ? peers.reduce((a, p) => a + p[0], 0) / peers.length : null
+    const peerCy = peers.length ? peers.reduce((a, p) => a + p[1], 0) / peers.length : null
+    const idealWall = it.forcedEdge ?? it.pinProfile?.idealWall ?? null
 
     let best: { llx: number; lly: number; edge: AutoPlaceEdge; score: number } | null = null
 
@@ -1154,7 +1223,6 @@ export function computeSmartMacroAutoPlacement(
       for (const cy of pickYs) {
         if (!macroFitsInsideDie(it.m, cx, cy, it.m.orient, scene, mX, mY)) continue
         if (findBlockingObstacle(cx, cy, it, obstacles, gap, gap, respectSoft)) continue
-        // Strict DRC halo check even when gap=0
         if (gap > 0 && findBlockingObstacle(cx, cy, it, obstacles, 0, 0, false)) continue
 
         const dLeft = (cx - dx0) / dieW
@@ -1170,15 +1238,17 @@ export function computeSmartMacroAutoPlacement(
         edgeDists.sort((a, b) => a[1] - b[1])
         const nearestEdge = edgeDists[0][0]
         const wallDist = edgeDists[0][1]
-        const notAllowedPenalty = allowedEdges.includes(nearestEdge) ? 0 : 0.35
 
-        let peerDist = 0
-        if (peerCx !== null && peerCy !== null) {
-          peerDist = (Math.abs((cx + it.ow * 0.5) - peerCx) / dieW + Math.abs((cy + it.oh * 0.5) - peerCy) / dieH) * 0.65
+        let pinPenalty = 0
+        if (idealWall) {
+          pinPenalty = nearestEdge === idealWall ? -0.45 : 0.35
         }
-        // Soft blockage tie-breaker if soft avoidance was relaxed
+        const peerDist = (peerCx !== null && peerCy !== null)
+          ? (Math.abs((cx + it.ow * 0.5) - peerCx) / dieW + Math.abs((cy + it.oh * 0.5) - peerCy) / dieH) * 0.65
+          : 0
+        const congPen = cfg.avoidCongestion ? congestionOverlapScore(cx, cy, it.ow, it.oh, congestionZones) * 1.4 : 0
         const softPenalty = !respectSoft && findBlockingObstacle(cx, cy, it, obstacles, 0, 0, true) ? 0.5 : 0
-        const score = wallDist * 2.2 + peerDist + notAllowedPenalty + softPenalty
+        const score = wallDist * 2.1 + peerDist + pinPenalty + congPen + softPenalty
         if (!best || score < best.score) {
           best = { llx: cx, lly: cy, edge: nearestEdge, score }
         }
@@ -1189,37 +1259,97 @@ export function computeSmartMacroAutoPlacement(
 
   const finalOverflowItems: MacroItem[] = []
   if (stillRemaining.length > 0) {
-    // Largest remaining macros first so big blocks claim scarce pockets before smaller ones
     stillRemaining.sort((a, b) => b.ow * b.oh - a.ow * a.oh)
     for (const it of stillRemaining) {
       const spot =
-        findBestFreeSpot(it, pairGapUm, false, true)
-        || findBestFreeSpot(it, Math.min(pairGapUm, 2), false, true)
+        findBestFreeSpot(it, cfg.pairGapUm, false, true)
+        || findBestFreeSpot(it, Math.min(cfg.pairGapUm, 2), false, true)
         || findBestFreeSpot(it, 0, false, true)
         || findBestFreeSpot(it, 0, true, true)
         || findBestFreeSpot(it, 0, true, false)
-      if (spot) {
-        commitPlacement(it, spot.llx, spot.lly, spot.edge)
-      } else {
-        finalOverflowItems.push(it)
-      }
+      if (spot) commitPlacement(it, spot.llx, spot.lly, spot.edge)
+      else finalOverflowItems.push(it)
     }
   }
 
-  // Step 3: Stage any physically-impossible overflow macros cleanly outside die as UNPLACED (never force overlaps!)
+  // Stage 4: Wall-Sliver Compaction & Flush Alignment Polish Pass (eliminates awkward 11..22um wall gaps)
+  let sliversCleaned = 0
+  if (placed.length > 0) {
+    const prePolishCoords = placed.map(p => ({ llx: p.llx, lly: p.lly }))
+    for (let pi = 0; pi < placed.length; pi++) {
+      const p = placed[pi]
+      const it = placedItemByName.get(p.inst_name)
+      if (!it) continue
+
+      const dL = p.llx - usableMinX
+      const dR = usableMaxX - (p.llx + p.ow)
+      const dB = p.lly - usableMinY
+      const dT = usableMaxY - (p.lly + p.oh)
+      const sliverMax = Math.max(22, Math.min(dieW, dieH) * 0.028)
+
+      let targetX = p.llx
+      let targetY = p.lly
+      if (dL > 0.5 && dL < sliverMax) targetX = usableMinX
+      else if (dR > 0.5 && dR < sliverMax) targetX = usableMaxX - p.ow
+      if (dB > 0.5 && dB < sliverMax) targetY = usableMinY
+      else if (dT > 0.5 && dT < sliverMax) targetY = usableMaxY - p.oh
+
+      if (Math.abs(targetX - p.llx) < 0.1 && Math.abs(targetY - p.lly) < 0.1) continue
+
+      // Check against all OTHER obstacles (excluding self)
+      const otherObs = obstacles.filter(o => o.key !== `m:${p.inst_name}`)
+      const candX = round2(targetX)
+      const candY = round2(targetY)
+      if (
+        macroFitsInsideDie(it.m, candX, candY, it.m.orient, scene, cfg.marginX, cfg.marginY)
+        && !findBlockingObstacle(candX, candY, it, otherObs, 0, 0, false)
+      ) {
+        p.llx = candX
+        p.lly = candY
+        const obIdx = obstacles.findIndex(o => o.key === `m:${p.inst_name}`)
+        if (obIdx >= 0) {
+          obstacles[obIdx] = macroToObstacle(it.m, candX, candY, it.m.orient, cfg.respectHalo, it.pinProfile)
+        }
+        sliversCleaned++
+      }
+    }
+
+    // Safety guard: if polish somehow caused any DRC issue, roll back cleanly
+    const checkMap = new Map<string, MacroOverride>(cfg.existingOverrides || [])
+    for (const p of placed) {
+      const prev = checkMap.get(p.inst_name)
+      checkMap.set(p.inst_name, {
+        inst_name: p.inst_name,
+        llx: p.llx,
+        lly: p.lly,
+        orient: p.orient,
+        halo_um: prev?.halo_um ?? p.halo_um,
+        locked: false,
+        unplaced: false,
+      })
+    }
+    const postCheck = evaluateSandboxState(scene, checkMap)
+    if (postCheck.overlapping.size > 0 || postCheck.outOfBounds.size > 0) {
+      for (let pi = 0; pi < placed.length; pi++) {
+        placed[pi].llx = prePolishCoords[pi].llx
+        placed[pi].lly = prePolishCoords[pi].lly
+      }
+      sliversCleaned = 0
+    }
+  }
+
   let overflowUnplaced: SolvedMacroPlacement[] = []
   if (finalOverflowItems.length > 0) {
     const existingUnplaced = fixedMacros.filter(m => m.unplaced)
-    const staged = computeUnplaceStaging(
+    overflowUnplaced = computeUnplaceStaging(
       finalOverflowItems.map(i => i.m),
       scene,
-      { side: opts?.unplaceSide ?? 'bottom', existingUnplaced },
-    )
-    overflowUnplaced = staged.placements
+      { side: cfg.unplaceSide, existingUnplaced },
+    ).placements
   }
 
-  // Step 4: Post-placement DRC verification against the exact Sandbox DRC evaluator
-  const verifyOverrides = new Map<string, MacroOverride>(opts?.existingOverrides || [])
+  // Evaluate exact QoR for this candidate
+  const verifyOverrides = new Map<string, MacroOverride>(cfg.existingOverrides || [])
   for (const p of placed) {
     const prev = verifyOverrides.get(p.inst_name)
     verifyOverrides.set(p.inst_name, {
@@ -1244,31 +1374,272 @@ export function computeSmartMacroAutoPlacement(
       unplaced: true,
     })
   }
-  const drc = evaluateSandboxState(scene, verifyOverrides)
 
-  // Compute bounding box of placed macros (or union with die)
+  const qor = evaluatePlacementQoR(scene, verifyOverrides, {
+    pinProfiles,
+    congestionZones: cfg.avoidCongestion ? congestionZones : [],
+    userBlockages: cfg.userBlockages,
+    optimizeFor: cfg.optimizeFor,
+    overflowCount: overflowUnplaced.length,
+  })
+
+  return {
+    profileName: profile.name,
+    placements: placed,
+    overflowUnplaced,
+    usedEdges: Array.from(usedEdgesSet),
+    avoidedBlockages: avoidedBlockageKeys.size,
+    avoidedFixedMacros: Math.min(avoidedMacroKeys.size, initialObstacleCount),
+    qor,
+    sliversCleaned,
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 3. Multi-Candidate QoR-Driven Smart Auto-Placement (`sandbox.auto_place`)  */
+/* -------------------------------------------------------------------------- */
+
+export function computeSmartMacroAutoPlacement(
+  targets: EffectiveMacroBox[],
+  scene: FloorplanScene,
+  fixedMacros: EffectiveMacroBox[],
+  opts?: {
+    strategy?: AutoPlaceStrategy
+    edges?: AutoPlaceEdge[]
+    channelGapUm?: number
+    pinChannelUm?: number
+    pairGapUm?: number
+    edgeMarginUm?: number
+    respectHalo?: boolean
+    userBlockages?: readonly EditableBlockage[]
+    unplaceSide?: UnplaceTraySide
+    existingOverrides?: Map<string, MacroOverride>
+    pinPackStore?: PinPackStore | null
+    routingPackStore?: RoutingPackStore | null
+    zonePlan?: readonly ZonePlanEntry[]
+    avoidCongestion?: boolean
+    optimizeFor?: PlacementOptimizeTarget
+    candidates?: number
+  },
+): SmartAutoPlaceResult {
+  const [dx0, dy0, dx1, dy1] = scene.die_bbox
+  const dieW = Math.max(10, dx1 - dx0)
+  const dieH = Math.max(10, dy1 - dy0)
+  const strategy: AutoPlaceStrategy = opts?.strategy ?? 'perimeter'
+  const allowedEdges: AutoPlaceEdge[] = opts?.edges?.length
+    ? Array.from(new Set(opts.edges))
+    : ['left', 'right', 'top', 'bottom']
+  const respectHalo = opts?.respectHalo !== false
+  const channelGapUm = Math.max(0, opts?.channelGapUm ?? round2(clamp(Math.min(dieW, dieH) * 0.018, 8, 20)))
+  const pinChannelUm = Math.max(channelGapUm, opts?.pinChannelUm ?? round2(channelGapUm * 1.35))
+  const pairGapUm = Math.max(0, opts?.pairGapUm ?? round2(clamp(channelGapUm * 0.35, 2, 8)))
+  const explicitMargin = opts?.edgeMarginUm !== undefined
+  const baseMargin = explicitMargin
+    ? Math.max(0, opts!.edgeMarginUm!)
+    : round2(clamp(Math.min(dieW, dieH) * 0.012, 2, 10))
+  const optimizeFor: PlacementOptimizeTarget = opts?.optimizeFor ?? 'balanced'
+  const avoidCongestion = opts?.avoidCongestion !== false
+  const zonePlan = opts?.zonePlan || []
+
+  if (!targets.length) {
+    const emptyQoR = evaluatePlacementQoR(scene, opts?.existingOverrides || new Map(), {
+      userBlockages: opts?.userBlockages,
+      optimizeFor,
+    })
+    return {
+      placements: [],
+      overflowUnplaced: [],
+      strategy,
+      usedEdges: [],
+      placedCount: 0,
+      overflowCount: 0,
+      drcOverlaps: emptyQoR.drcOverlaps,
+      drcOutOfBounds: emptyQoR.drcOutOfBounds,
+      avoidedBlockages: 0,
+      avoidedFixedMacros: 0,
+      coreOpenPct: emptyQoR.coreOpenPct,
+      bbox: [...scene.die_bbox] as [number, number, number, number],
+      qor: emptyQoR,
+      candidatesEvaluated: 0,
+      winningProfile: 'none',
+      zonePlanAppliedCount: 0,
+      sliversCleaned: 0,
+    }
+  }
+
+  const allPool = [...fixedMacros, ...targets]
+  const pinProfiles = extractMacroPinProfiles(scene, allPool, opts?.pinPackStore)
+  const congestionZones = avoidCongestion ? extractCongestionZones(opts?.routingPackStore, 4) : []
+  const baseObstacles = buildPlacementObstacles(scene, fixedMacros, opts?.userBlockages, respectHalo, pinProfiles)
+  const { clusters, zonePlanAppliedCount } = buildClusters(
+    targets,
+    scene,
+    respectHalo,
+    strategy,
+    pinProfiles,
+    zonePlan,
+  )
+
+  const maxItemW = Math.max(...clusters.map(c => c.maxW))
+  const maxItemH = Math.max(...clusters.map(c => c.maxH))
+  const marginX = explicitMargin ? baseMargin : Math.min(baseMargin, Math.max(0, (dieW - maxItemW) * 0.4))
+  const marginY = explicitMargin ? baseMargin : Math.min(baseMargin, Math.max(0, (dieH - maxItemH) * 0.4))
+
+  // Build diverse candidate profiles (respecting explicit edges & zonePlan)
+  const profiles: CandidateProfile[] = [
+    {
+      name: 'pin_affinity',
+      edges: allowedEdges,
+      strategy,
+      depthCap: 0.44,
+      pinWeight: 1.5,
+      affinityWeight: strategy === 'affinity' ? 2.4 : 1.15,
+      balanceWeight: 1.1,
+      intrusionWeight: 1.85,
+      primCornerFlip: false,
+    },
+    {
+      name: 'core_perimeter',
+      edges: allowedEdges,
+      strategy: 'perimeter',
+      depthCap: 0.36,
+      pinWeight: 1.0,
+      affinityWeight: 0.65,
+      balanceWeight: 1.55,
+      intrusionWeight: 2.35,
+      primCornerFlip: false,
+    },
+    {
+      name: 'bist_cohesive',
+      edges: allowedEdges,
+      strategy: 'bist_grouped',
+      depthCap: 0.46,
+      pinWeight: 1.25,
+      affinityWeight: 1.0,
+      balanceWeight: 1.0,
+      intrusionWeight: 1.65,
+      primCornerFlip: false,
+    },
+    {
+      name: 'corners_symmetric',
+      edges: allowedEdges,
+      strategy: 'corners',
+      depthCap: 0.44,
+      pinWeight: 1.15,
+      affinityWeight: 0.85,
+      balanceWeight: 1.25,
+      intrusionWeight: 1.85,
+      primCornerFlip: true,
+    },
+  ]
+
+  // When 4 walls are open and no forced edge restricts them, also test clean 2-wall L/R and T/B layouts!
+  const lrEdges = allowedEdges.filter(e => e === 'left' || e === 'right')
+  if (lrEdges.length === 2 && allowedEdges.length > 2) {
+    profiles.push({
+      name: 'two_wall_lr',
+      edges: lrEdges,
+      strategy: 'perimeter',
+      depthCap: 0.42,
+      pinWeight: 1.35,
+      affinityWeight: 0.9,
+      balanceWeight: 1.3,
+      intrusionWeight: 2.1,
+      primCornerFlip: true,
+    })
+  }
+  const tbEdges = allowedEdges.filter(e => e === 'top' || e === 'bottom')
+  if (tbEdges.length === 2 && allowedEdges.length > 2) {
+    profiles.push({
+      name: 'two_wall_tb',
+      edges: tbEdges,
+      strategy: 'perimeter',
+      depthCap: 0.42,
+      pinWeight: 1.35,
+      affinityWeight: 0.9,
+      balanceWeight: 1.3,
+      intrusionWeight: 2.1,
+      primCornerFlip: true,
+    })
+  }
+
+  const maxCandidates = clamp(Math.trunc(opts?.candidates ?? 6), 1, 12)
+  const selectedProfiles = profiles.slice(0, maxCandidates)
+
+  const sharedCfg = {
+    channelGapUm,
+    pinChannelUm,
+    pairGapUm,
+    marginX,
+    marginY,
+    respectHalo,
+    avoidCongestion,
+    optimizeFor,
+    unplaceSide: opts?.unplaceSide ?? 'bottom',
+    userBlockages: opts?.userBlockages,
+    existingOverrides: opts?.existingOverrides,
+  }
+
+  let bestOutcome: SingleCandidateOutcome | null = null
+  for (const prof of selectedProfiles) {
+    const outcome = runSinglePlacementCandidate(
+      prof,
+      clusters,
+      scene,
+      fixedMacros,
+      baseObstacles,
+      pinProfiles,
+      congestionZones,
+      sharedCfg,
+    )
+    if (!bestOutcome) {
+      bestOutcome = outcome
+      continue
+    }
+    // Strictly prefer zero DRC & fewer overflows first, then highest QoR score
+    const curDrc = outcome.qor.drcOverlaps + outcome.qor.drcOutOfBounds
+    const bestDrc = bestOutcome.qor.drcOverlaps + bestOutcome.qor.drcOutOfBounds
+    if (curDrc < bestDrc) {
+      bestOutcome = outcome
+    } else if (curDrc === bestDrc) {
+      if (outcome.overflowUnplaced.length < bestOutcome.overflowUnplaced.length) {
+        bestOutcome = outcome
+      } else if (
+        outcome.overflowUnplaced.length === bestOutcome.overflowUnplaced.length
+        && outcome.qor.overallScore > bestOutcome.qor.overallScore
+      ) {
+        bestOutcome = outcome
+      }
+    }
+  }
+
+  const win = bestOutcome!
   let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity
-  for (const p of placed) {
+  for (const p of win.placements) {
     if (p.llx < bx0) bx0 = p.llx
     if (p.lly < by0) by0 = p.lly
     if (p.llx + p.ow > bx1) bx1 = p.llx + p.ow
     if (p.lly + p.oh > by1) by1 = p.lly + p.oh
   }
   const bbox: [number, number, number, number] = Number.isFinite(bx0) ? [bx0, by0, bx1, by1] : [...scene.die_bbox] as [number, number, number, number]
-  const coreOpenPct = estimateCoreOpenPct(scene, obstacles)
 
   return {
-    placements: placed,
-    overflowUnplaced,
+    placements: win.placements,
+    overflowUnplaced: win.overflowUnplaced,
     strategy,
-    usedEdges: Array.from(usedEdgesSet),
-    placedCount: placed.length,
-    overflowCount: overflowUnplaced.length,
-    drcOverlaps: drc.overlapping.size,
-    drcOutOfBounds: drc.outOfBounds.size,
-    avoidedBlockages: avoidedBlockageKeys.size,
-    avoidedFixedMacros: Math.min(avoidedMacroKeys.size, initialObstacleCount),
-    coreOpenPct,
+    usedEdges: win.usedEdges,
+    placedCount: win.placements.length,
+    overflowCount: win.overflowUnplaced.length,
+    drcOverlaps: win.qor.drcOverlaps,
+    drcOutOfBounds: win.qor.drcOutOfBounds,
+    avoidedBlockages: win.avoidedBlockages,
+    avoidedFixedMacros: win.avoidedFixedMacros,
+    coreOpenPct: win.qor.coreOpenPct,
     bbox,
+    qor: win.qor,
+    candidatesEvaluated: selectedProfiles.length,
+    winningProfile: win.profileName,
+    zonePlanAppliedCount,
+    sliversCleaned: win.sliversCleaned,
   }
 }

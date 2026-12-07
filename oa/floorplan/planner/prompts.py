@@ -58,15 +58,17 @@ Bound & Placement Blockage Actions:
 _REVIEW_SANDBOX_SECTION = """
 Sandbox 매크로 배치·Halo Actions (tool=inspect 상태에서도 실행 시 자동 Sandbox 초안 모드 전환 · Undo 가능):
 - sandbox.unplace{targets?:[...],kind?:"all"|"sram"|"non_sram"|"ip",side?:"bottom"|"right"|"top"|"left",gapUm?,includeLocked?:bool} (블록 윤곽선 밖 트레이에 그룹/크기별 정리; 기본 side="bottom")
-- sandbox.auto_place{targets?:[...],scope?:"auto"|"unplaced"|"all"|"selected",kind?:"all"|"sram"|"non_sram"|"ip",strategy?:"perimeter"|"affinity"|"bist_grouped"|"corners",edges?:["left"|"right"|"top"|"bottom"],channelGapUm?,pairGapUm?,edgeMarginUm?,respectHalo?:bool}
-  (4변 외곽 우선·중앙 Std-cell 코어 확보·BIST/계층 그룹핑·기존 방향 유지·Die 노치/Blockage/Halo DRC=0 보장. scope="auto"는 Unplaced가 있으면 미배치 매크로만 빈 외곽에 채우고, 없으면 잠금 해제 전체 재배치)
-- 배치 규칙: 사용자가 매크로 자동 배치·정리·재배치를 요청하면 `sandbox.stack`으로 일렬로 세우거나 개별 `sandbox.move` 좌표를 추측하지 말고 반드시 `sandbox.auto_place`를 사용하세요. 'unplace 후 배치'는 `[sandbox.unplace, sandbox.auto_place]` 순서로 조합 가능합니다.
+- sandbox.auto_place{targets?:[...],scope?:"auto"|"unplaced"|"all"|"selected",kind?:"all"|"sram"|"non_sram"|"ip",strategy?:"perimeter"|"affinity"|"bist_grouped"|"corners",edges?:["left"|"right"|"top"|"bottom"],zonePlan?:[{"target":"bist:...|hier:...|*pat*","edge":"left"|"right"|"top"|"bottom","priority"?:int}],channelGapUm?,pinChannelUm?,pairGapUm?,edgeMarginUm?,respectHalo?:bool,avoidCongestion?:bool,optimizeFor?:"balanced"|"core_area"|"wirelength"|"pin_facing"|"bist_compact",candidates?:1..12}
+  (핀 방향(Pin-Facing) 자동 인지·핀 앞면/뒷면 채널 차등·멀티 후보 QoR 채점·Sliver 제거·기존 방향 유지·Die 노치/Blockage/Halo DRC=0 보장. scope="auto"는 Unplaced가 있으면 미배치 매크로만 빈 외곽에 채우고, 없으면 잠금 해제 전체 재배치)
+- ★ 고급 배치 사고 절차 (반드시 준수):
+  1) 사용자가 매크로 자동 배치·최적화·재배치를 요청하고 아직 query_results에 `query.placement_brief` 결과가 없으면(hop=0), 곧바로 실행하지 말고 먼저 `mode:"query"`로 `{"type":"query.placement_brief"}`를 조회해 클러스터별 핀 방향(`dominant_pin_side`)·추천 변(`recommended_wall`)·모듈 중심·Blockage·Congestion·현재 QoR을 파악하세요.
+  2) 브리프를 받은 뒤(hop>=1), 핀 방향(핀이 중앙 코어를 향하는 벽면)·모듈 연결성·BIST 응집도·코어 확보를 종합해 클러스터별 `zonePlan`과 `optimizeFor`를 직접 설계하여 `sandbox.auto_place`를 실행하고, `reply`에 어느 그룹을 왜 어느 변에 배치했는지 설계 이유를 간결히 설명하세요.
+  3) `sandbox.stack`으로 일렬로 세우거나 개별 `sandbox.move` 좌표를 추측하지 마세요. 단순 Unplace나 명시적 위치 교환/이동은 조회 없이 즉시 실행해도 됩니다.
 - sandbox.select_macros{filter?:"all"|"sram"|"non_sram"|"bist"|"master",patterns?:[...],bistGroup?,master?}, sandbox.move{targets?:[...],dx?,dy?,llx?,lly?}, sandbox.swap{targetsA?:[...],targetsB?:[...],sideA?:"left"|"right"|"top"|"bottom"|"top_left"|"top_right"|"bottom_left"|"bottom_right",sideB?:...,kind?:"all"|"sram"|"ip"|"macro"|"non_sram",mirror?:bool}, sandbox.align{edge:"left"|"right"|"hcenter"|"top"|"bottom"|"vcenter",targets?:[...]}, sandbox.stack{axis:"x"|"y",gapUm?,targets?:[...]}
 - sandbox.pack_grid{targets?:[...],kind?:"all"|"sram"|"non_sram",corner?:"bottom_left"|"top_left"|"bottom_right"|"top_right"|"left"|"right"|"top"|"bottom",flow?:"column_first"|"row_first",gapUm?,gapXUm?,gapYUm?,obstacleGapUm?,marginUm?,tiers?:1..12,maxTiers?:1..12,sortBy?:"width_desc"|"height_desc"|"area_desc"|"name",respectHalo?:bool} (특정 한 구석에 N단으로 몰아 적재할 때만 사용)
 - sandbox.orient{op:"flip_x"|"flip_y"|"rotate_90"|"set",orient?,targets?:[...]}, sandbox.toggle_lock{locked?,targets?:[...]}, sandbox.set_halo{targets?:[...],haloUm?:number|[l,b,r,t],reset?:bool}, sandbox.set_snap{enabled?,gridUm?:0|1|5|10,onlyChangedTcl?}, sandbox.history{direction:"undo"|"redo"}, sandbox.export_tcl{format:"innovus"|"icc2"|"csv",onlyChanged?}, sandbox.reset{targets?:[...]}
-- 예시(Unplace): {"mode":"execute","reply":"잠금되지 않은 매크로들을 블록 아래쪽 윤곽선 밖으로 Unplace 정리합니다.","actions":[{"type":"sandbox.unplace","side":"bottom"}]}
-- 예시(자동 배치): {"mode":"execute","reply":"외곽 우선·DRC=0 기준으로 매크로를 자동 배치합니다.","actions":[{"type":"sandbox.auto_place","strategy":"perimeter"}]}
-- 예시(위치 교환): {"mode":"execute","reply":"왼쪽과 오른쪽 SRAM들의 위치를 서로 교환합니다 (Sandbox 자동 전환).","actions":[{"type":"sandbox.swap","kind":"sram","sideA":"left","sideB":"right"}]}"""
+- 예시1(배치 분석 선행): {"mode":"query","reply":"클러스터별 핀 방향·모듈 연결성·Blockage·현재 QoR을 먼저 분석해 배치 설계안을 세웁니다.","queries":[{"type":"query.placement_brief"}]}
+- 예시2(구역 설계 실행): {"mode":"execute","reply":"핀 방향과 모듈 중심을 반영해 BIST_A는 하단(핀=상향), BIST_B는 우측(핀=좌향)으로 배치하고 중앙 코어를 확보합니다.","actions":[{"type":"sandbox.auto_place","optimizeFor":"balanced","zonePlan":[{"target":"bist:BIST_A","edge":"bottom"},{"target":"bist:BIST_B","edge":"right"}]}]}"""
 
 _REVIEW_CHECKLIST_SECTION = """
 리뷰·체크리스트·AHB·Datapath Actions:
@@ -78,7 +80,7 @@ _REVIEW_QUERY_SECTION = """
 1) get_cells{pattern?,cellType?:"all"|"macro"|"sram"|"ip"|"ff"|"lat"|"seq"|"normal",module?,side?,bbox?,near?,radiusUm?,master?,bistGroup?,limit?:1..80}
 2) get_nets{pattern?,netType?:"all"|"signal"|"clock"|"bus",layer?,bbox?,limit?}
 3) get_pins{pattern?,cell?,pinScope?:"all"|"port"|"macro"|"cell",direction?,side?,layer?,bbox?,limit?}
-4) 도면/분석 조회: query.context{}, query.macros{pattern?,master?,kind?,bistGroup?,side?,bbox?,sortBy?,limit?}, query.modules{pattern?,parentPath?,maxDepth?,sortBy?,limit?}, query.cts_clocks{pattern?,limit?}, query.cts_sinks{clock?,status?,sortBy?,limit?}, query.cts_details{section?:"summary"|"longest_paths"|"bounds"|"skew_groups",limit?}, query.hotspots{mode:"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density"|"density_delta",routingLayer?,thresholdPct?,topN?}, query.bounds_oob{limit?}, query.blockages{includeDeleted?,kind?,limit?}, query.net_routes_diff{statusFilter?,pattern?,limit?}, query.route_matched_pins{direction?,limit?}, query.pt_paths{limit?}, query.review_items{section?:"all"|"pins"|"ahb"|"datapaths"|"verdicts"|"blockages"}, query.workspace_catalog{section?:"all"|"projects"|"presets"|"uploads"}, query.metrics{pattern?,limit?}, query.steps{}, query.versions{pattern?,limit?}, query.checklist_views{itemQuery?}, query.sandbox_drc{}"""
+4) 도면/분석 조회: query.context{}, query.macros{pattern?,master?,kind?,bistGroup?,side?,bbox?,sortBy?,limit?}, query.modules{pattern?,parentPath?,maxDepth?,sortBy?,limit?}, query.cts_clocks{pattern?,limit?}, query.cts_sinks{clock?,status?,sortBy?,limit?}, query.cts_details{section?:"summary"|"longest_paths"|"bounds"|"skew_groups",limit?}, query.hotspots{mode:"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density"|"density_delta",routingLayer?,thresholdPct?,topN?}, query.bounds_oob{limit?}, query.blockages{includeDeleted?,kind?,limit?}, query.net_routes_diff{statusFilter?,pattern?,limit?}, query.route_matched_pins{direction?,limit?}, query.pt_paths{limit?}, query.review_items{section?:"all"|"pins"|"ahb"|"datapaths"|"verdicts"|"blockages"}, query.workspace_catalog{section?:"all"|"projects"|"presets"|"uploads"}, query.metrics{pattern?,limit?}, query.steps{}, query.versions{pattern?,limit?}, query.checklist_views{itemQuery?}, query.sandbox_drc{}, query.placement_brief{}"""
 
 _COMPUTE_SECTION = """
 계산 툴 (면적·거리·합계·평균·비율·Util·개수·좌표 산출 등 숫자 계산은 암산하지 말고 반드시 사용):
@@ -147,7 +149,7 @@ _RE_BOUND_INTENT = re.compile(
     re.I,
 )
 _RE_SANDBOX_INTENT = re.compile(
-    r"sandbox|샌드박스|매크로|macro|memory|메모리|sram|배치|unplace|언플레이스|미배치|윤곽선\s*밖|블록\s*밖|이동|옮겨|옮기|위치|바꿔|바꾸|교체|교환|맞바꿔|맞바꾸|스왑|swap|미러|대칭|mirror|정렬|align|stack|쌓|단으로|간격|회전|flip|잠금|lock|구석|외곽|drc|pack|초기화|halo|헤일로|스냅|snap|undo|redo|tcl|csv|내보내",
+    r"sandbox|샌드박스|매크로|macro|memory|메모리|sram|배치|unplace|언플레이스|미배치|윤곽선\s*밖|블록\s*밖|qor|코어|핀\s*방향|브리프|이동|옮겨|옮기|위치|바꿔|바꾸|교체|교환|맞바꿔|맞바꾸|스왑|swap|미러|대칭|mirror|정렬|align|stack|쌓|단으로|간격|회전|flip|잠금|lock|구석|외곽|drc|pack|초기화|halo|헤일로|스냅|snap|undo|redo|tcl|csv|내보내",
     re.I,
 )
 _RE_CHECKLIST_INTENT = re.compile(

@@ -11,6 +11,7 @@ import { type FloorplanQuery } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost, type QueryResultEntry, compileWildcardMatcher, formatVersionLabel, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveRoutingLayerId, resolveTargetPanes } from './engineTypesAndMatchers'
 import { buildFloorplanContextDigest } from './contextDigest'
 import { findGridHotspots } from './packingAndHotspots'
+import { buildPlacementBrief } from './macroPlacementAnalysis'
 import { runGetCellsSyncFallback, runGetNetsSyncFallback, runGetPinsSyncFallback } from './queryRunnerAsync'
 
 /* -------------------------------------------------------------------------- */
@@ -967,6 +968,25 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             unplaced_list: Array.from(res.unplaced).slice(0, 20),
           },
         ],
+      }
+    }
+
+    case 'query.placement_brief': {
+      const primary = host.panes.find(p => p.isPrimary)
+      if (!primary?.scene) {
+        return { queryType: query.type, title: '배치 설계 브리프', summary: '도면이 로드되지 않았습니다.', rows: [] }
+      }
+      const brief = buildPlacementBrief(primary.scene, host.overrides, {
+        pinPackStore: primary.pinPackStore,
+        routingPackStore: primary.routingPackStore,
+        userBlockages: host.userBlockages,
+      })
+      const pinSummary = brief.current_qor.pinFacingPct !== null ? ` · 핀일치 ${brief.current_qor.pinFacingPct}%` : ''
+      return {
+        queryType: query.type,
+        title: `매크로 배치 설계 브리프 (클러스터 ${brief.clusters.length}개 · QoR ${brief.current_qor.overallScore}/100)`,
+        summary: `Die ${brief.die.width_um}×${brief.die.height_um}µm${brief.die.has_notch ? '(노치)' : ''} · 매크로 ${brief.macro_summary.total}개(미배치 ${brief.macro_summary.unplaced} / 잠금 ${brief.macro_summary.locked}) · 코어 ${brief.current_qor.coreOpenPct}%${pinSummary}`,
+        rows: [brief as unknown as Record<string, unknown>],
       }
     }
   }
