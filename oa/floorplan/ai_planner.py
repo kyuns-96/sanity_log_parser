@@ -2,7 +2,7 @@
 
 Uses the existing ``ConnectionStore`` / ``UserTokenStore`` / ``OAAdvisor.infer_json``
 pipeline (no reliance on unverified native ``tool_calls``), enforces strict allowlists
-for both Review (108 actions / 22 queries) and TOP Planning (25 actions / 4 queries),
+for both Review (108 actions / 22 queries) and TOP Planning (24 actions / 4 queries),
 optimizes interactive latency (reasoning auto-downgrade, compact intent-scoped prompts,
 context pruning, bounded output tokens), and hardens JSON extraction/normalization for
 low-capability internal corporate LLMs.
@@ -36,7 +36,7 @@ from .ai_python_sandbox import run_sandboxed_python, sandbox_enabled
 
 FLOORPLAN_AI_PROMPT_VERSION = "oa-floorplan-copilot-v4"
 FLOORPLAN_COMMAND_SCHEMA_VERSION = "design_atlas.fp_ai_command.v1"
-TOP_AI_PROMPT_VERSION = "oa-top-floorplan-copilot-v1"
+TOP_AI_PROMPT_VERSION = "oa-top-floorplan-copilot-v2"
 TOP_COMMAND_SCHEMA_VERSION = "design_atlas.top_ai_command.v1"
 
 MAX_HOPS = 3
@@ -235,7 +235,6 @@ ALLOWED_TOP_ACTION_TYPES = frozenset({
     "top.carve_l_notch",
     "top.swap_real_db",
     "top.switch_to_blackbox",
-    "top.auto_match_buses",
     "top.add_bus_link",
     "top.align_blocks",
     "top.stack_blocks",
@@ -392,7 +391,9 @@ TOP Actions:
   - top.carve_l_notch{inst,corner?:"nw"|"ne"|"se"|"sw",resetToRect?:bool,fraction?:0.14..0.48}
   - top.swap_real_db{inst,blockName?,fpVersionId?,fpVer?}, top.switch_to_blackbox{inst}
   - top.align_blocks{targets:[...],edge:"left"|"right"|"top"|"bottom"|"hcenter"|"vcenter"}, top.stack_blocks{targets:[...],axis:"x"|"y",gapUm?:0..500}
-- 버스: top.auto_match_buses{}, top.add_bus_link{srcInst,dstInst,busName,protocol?,bitWidth?:1..4096}
+- 버스: top.add_bus_link{srcInst,dstInst,busName,protocol?,bitWidth?:1..4096}
+  - 버스 연결은 VWP 사내 TopBusResolver(source="corporate")가 기준 DEF 업로드 시 생성한다. 포트명 자동 매칭은 없으므로 연결을 추정해 만들지 말 것.
+  - 특정 블록의 연결 버스 보기: top.select_block{inst} + top.set_focus_connected{enabled:true}.
 - 저장/삭제(확인 필요): top.save_plan{title?,note?}, top.delete_plan{planId?,planTitle?}
 
 TOP Queries (mode="query"):
@@ -1025,8 +1026,6 @@ _TOP_ACTION_ALIASES: dict[str, str] = {
     "top.l_notch": "top.carve_l_notch",
     "top.swap_db": "top.swap_real_db",
     "top.to_blackbox": "top.switch_to_blackbox",
-    "top.auto_match": "top.auto_match_buses",
-    "top.match_buses": "top.auto_match_buses",
     "top.add_bus": "top.add_bus_link",
     "top.align": "top.align_blocks",
     "top.stack": "top.stack_blocks",
@@ -2779,7 +2778,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
 
 
 def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
-    """Validate and normalize a single TOP Planning action against the 25-action allowlist."""
+    """Validate and normalize a single TOP Planning action against the 24-action allowlist."""
     norm = _normalize_weak_action_dict(raw, "top_planner")
     if norm is None:
         return None
@@ -2865,7 +2864,7 @@ def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
             out["populate"] = pop
         return out
 
-    if action_type in {"top.reset_from_base_def", "top.auto_match_buses"}:
+    if action_type == "top.reset_from_base_def":
         return out
 
     if action_type == "top.add_blackbox":

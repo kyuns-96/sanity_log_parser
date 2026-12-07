@@ -18,7 +18,7 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from psycopg import sql
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from common.area_power.analysis import advisory_lock, existing_dedupe
 from common.area_power.csv_input import _unpack as unpack_area_csv_bytes
@@ -53,6 +53,7 @@ from common.floorplan import (
     ReviewPin,
     TopBusLink,
     build_confluence_storage_xhtml,
+    drop_legacy_top_bus_links,
     build_standalone_review_html,
     check_placement_collisions,
     decode_net_route_chunk,
@@ -2803,6 +2804,11 @@ class SaveTopFloorplanPlanInput(BaseModel):
     bus_links: list[TopBusLink] = Field(default_factory=list, max_length=2000)
     top_pins: list[PinMarker] = Field(default_factory=list, max_length=1000)
 
+    @field_validator("bus_links", mode="before")
+    @classmethod
+    def _drop_legacy_bus_links(cls, value: Any) -> Any:
+        return drop_legacy_top_bus_links(value)
+
 
 def _upload_area_summary(upload_row: dict[str, Any], unit_area: float | None) -> dict[str, Any]:
     root = (upload_row.get("root_summary") or {}).get("metrics") or {}
@@ -2906,6 +2912,7 @@ def get_top_catalog(service: Any, project_id: UUID, *, unit_area: float | None =
                 "created_at": r.get("created_at"),
                 "updated_at": r.get("updated_at"),
                 **r["payload"],
+                "bus_links": drop_legacy_top_bus_links(r["payload"].get("bus_links") or []),
             }
             for r in plan_rows
         ]

@@ -19,7 +19,6 @@ import {
   Sparkles,
   Square,
   Trash2,
-  Wand2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { Orient, PinMarker } from './floorplanApi'
@@ -83,7 +82,6 @@ interface TopFloorplanInspectorProps {
   onCommitPlanChange: (next: TopFloorplanPlan) => void
   onSwapSubblockToRealDb: (instName: string, blockId: string, blockName: string, fpVersionId: string) => Promise<void>
   onSwitchSubblockToBlackbox: (instName: string) => void
-  onAutoMatchBuses: () => void
   onSavePlan: () => Promise<void>
   onDeletePlan: (planId: string) => Promise<void>
   onSelectSavedPlan: (planId: string) => void
@@ -256,7 +254,6 @@ export function TopFloorplanInspector({
   onCommitPlanChange,
   onSwapSubblockToRealDb,
   onSwitchSubblockToBlackbox,
-  onAutoMatchBuses,
   onSavePlan,
   onDeletePlan,
   onSelectSavedPlan,
@@ -1359,16 +1356,8 @@ export function TopFloorplanInspector({
               </div>
             )}
 
-            {/* Action buttons: Auto-match, Add Bus, CSV Import */}
+            {/* Action buttons: Add Bus, CSV Import (bus connectivity comes from the corporate VWP resolver) */}
             <div className="fp-top-bus-actions">
-              <button
-                type="button"
-                className="fp-top-mini-btn is-accent"
-                onClick={onAutoMatchBuses}
-                title="연동된 Sub-block DB 및 Black-box 포트명을 비교해 AHB/AXI/APB 버스를 자동 매칭합니다"
-              >
-                <Wand2 size={12} /><span>포트명 자동매칭</span>
-              </button>
               <button
                 type="button"
                 className="fp-top-mini-btn"
@@ -1510,8 +1499,7 @@ export function TopFloorplanInspector({
                 aria-label="버스 출처 필터"
               >
                 <option value="all">전체 출처</option>
-                <option value="def_net">DEF NETS</option>
-                <option value="auto_match">자동매칭</option>
+                <option value="corporate">사내 연결</option>
                 <option value="manual">수동</option>
                 <option value="csv">CSV</option>
               </select>

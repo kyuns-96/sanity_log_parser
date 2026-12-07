@@ -261,7 +261,6 @@ const HINT_LABELS: Record<string, string> = {
   'top.carve_l_notch': 'L자 노치 편집',
   'top.swap_real_db': '실제 DB로 교체',
   'top.switch_to_blackbox': '블랙박스 전환',
-  'top.auto_match_buses': '포트 자동 매칭',
   'top.add_bus_link': '버스 링크 추가',
   'top.align_blocks': '블록 정렬',
   'top.stack_blocks': '블록 배치',

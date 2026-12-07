@@ -8,7 +8,6 @@ import { TopFloorplanInspector, type TopInspectorTab } from './TopFloorplanInspe
 import { TopAiCommandBar } from './TopAiCommandBar'
 import type { TopCommandHost } from './topCommandEngine'
 import {
-  autoMatchSubblockBuses,
   buildBlankTopPlan,
   buildTopPlanFromScene,
   layoutInternalMacrosForSubblock,
@@ -298,29 +297,6 @@ export function TopFloorplanWorkspace({
     [plan, commitPlanChange],
   )
 
-  const handleAutoMatchBuses = useCallback(() => {
-    if (!plan) return
-    const matched = autoMatchSubblockBuses(plan, bundlesByFpId)
-    if (matched.length === 0) {
-      onNotify?.('자동 매칭할 공통 포트명을 찾지 못했습니다. 실제 DB를 갈아끼우거나 Black-box 포트를 추가하세요.')
-      return
-    }
-    // Keep non-auto_match links (def_net, manual, csv) and replace/merge auto_match links avoiding duplicates
-    const kept = plan.bus_links.filter(l => l.source !== 'auto_match')
-    const existingKeys = new Set(
-      kept.map(l => {
-        const [a, b] = l.src_inst <= l.dst_inst ? [l.src_inst, l.dst_inst] : [l.dst_inst, l.src_inst]
-        return `${a}::${b}::${l.bus_name.toLowerCase()}`
-      }),
-    )
-    const fresh = matched.filter(m => {
-      const [a, b] = m.src_inst <= m.dst_inst ? [m.src_inst, m.dst_inst] : [m.dst_inst, m.src_inst]
-      return !existingKeys.has(`${a}::${b}::${m.bus_name.toLowerCase()}`)
-    })
-    commitPlanChange({ ...plan, bus_links: [...fresh, ...kept] })
-    onNotify?.(`포트명 자동 매칭 완료: 신규 ${fresh.length}개 버스 연결을 추가했습니다 (총 ${fresh.length + kept.length}개).`)
-  }, [plan, bundlesByFpId, commitPlanChange, onNotify])
-
   const handleSavePlan = useCallback(async (override?: { title?: string; note?: string }) => {
     if (!plan) return
     setSavingPlan(true)
@@ -481,7 +457,6 @@ export function TopFloorplanWorkspace({
     redo: handleRedo,
     swapSubblockToRealDb: handleSwapSubblockToRealDb,
     switchSubblockToBlackbox: handleSwitchSubblockToBlackbox,
-    autoMatchBuses: handleAutoMatchBuses,
     savePlan: handleSavePlan,
     deletePlan: handleDeletePlan,
     selectSavedPlan: handleSelectSavedPlan,
@@ -553,7 +528,6 @@ export function TopFloorplanWorkspace({
         onCommitPlanChange={commitPlanChange}
         onSwapSubblockToRealDb={handleSwapSubblockToRealDb}
         onSwitchSubblockToBlackbox={handleSwitchSubblockToBlackbox}
-        onAutoMatchBuses={handleAutoMatchBuses}
         onSavePlan={() => handleSavePlan()}
         onDeletePlan={handleDeletePlan}
         onSelectSavedPlan={handleSelectSavedPlan}

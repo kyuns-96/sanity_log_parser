@@ -13,6 +13,10 @@ Internal VWP AI allowed scope (`INTERNAL_AI_GUIDE.md` §3.18):
 - Implement `create_via_layer_resolver()` returning a `ViaLayerResolver` subclass (e.g. selecting a per-PDK
   rule module under `vwp/integration/company_floorplan/via_rules_<pdk>.py`) to resolve PDK-specific DEF/LEF
   via masters into `(from_layer, to_layer, orientation)` or stacked layer-pair lists.
+- Implement `create_top_bus_resolver()` returning a `TopBusResolver` subclass that lists the authoritative TOP
+  inter-block / TOP-IO buses (`TopBusSpec`: bus name, protocol, master->slave instances, pin names, bit width)
+  from company interconnect specs or DEF net connectivity (`TopBusContext.iter_nets()`). The shared core places
+  the buses on block edges; without a resolver no TOP buses are produced.
 - Implement `extract_bist_groups(...)` to map extracted SRAM instances to `{bist_group, controller}`.
 - Read ONLY local files in the VWP run directory; NEVER write to a DB or upload raw DEF/LEF/netlists.
 """
@@ -23,6 +27,7 @@ from typing import Any
 
 from common.floorplan.classifier import FloorplanCellClassifier, FloorplanMacroClassifier
 from common.floorplan.cts_extractor import FloorplanCtsExtractor
+from common.floorplan.top_bus_resolver import TopBusResolver
 from common.floorplan.via_resolver import ViaLayerResolver
 
 
@@ -46,6 +51,10 @@ class CorporateViaResolverNotConfigured(RuntimeError):
     """Raised when --use-corporate-via-resolver is requested before wiring a ViaLayerResolver."""
 
 
+class CorporateTopBusResolverNotConfigured(RuntimeError):
+    """Raised when --use-corporate-top-bus-resolver is requested before wiring a TopBusResolver."""
+
+
 def create_macro_classifier() -> FloorplanMacroClassifier | None:
     """Return a corporate `FloorplanMacroClassifier` instance, or `None` to use built-in LEF/master classification."""
     return None
@@ -63,6 +72,11 @@ def create_cts_extractor() -> FloorplanCtsExtractor | None:
 
 def create_via_layer_resolver() -> ViaLayerResolver | None:
     """Return a corporate `ViaLayerResolver` (e.g. `company_floorplan/via_rules_<pdk>.py`), or `None` for built-in fallback."""
+    return None
+
+
+def create_top_bus_resolver() -> TopBusResolver | None:
+    """Return a corporate `TopBusResolver` (TOP bus connectivity), or `None`: TOP scenes then carry no bus links."""
     return None
 
 

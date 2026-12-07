@@ -98,7 +98,6 @@ from .models import (
     polygon_area,
     simplify_polygon,
 )
-from .top_bus_extractor import extract_top_bus_links_from_def
 
 PARALLEL_DEF_MIN_BYTES = 32 * 1024 * 1024  # Use fork workers for >= 32 MiB uncompressed DEF
 
@@ -1076,18 +1075,6 @@ def parse_def_with_all_packs(
                 for m in macros
             ]
 
-    top_bus_links: list[TopBusLink] = []
-    top_bus_net_count = 0
-    if scope_kind == "top" and macros:
-        top_bus_links, top_bus_net_count = extract_top_bus_links_from_def(
-            def_path,
-            macros=macros,
-            pins=pins,
-            lef_macros=lef_macros,
-            net_ranges=net_ranges if not is_gz else None,
-            iter_chunks_fn=_iter_raw_chunks,
-        )
-
     bist_summary = _compute_bist_summary(macros, die_bbox)
     macro_area = sum(
         polygon_area(m.polygon) if (m.polygon and len(m.polygon) >= 3) else (m.width * m.height)
@@ -1116,7 +1103,6 @@ def parse_def_with_all_packs(
         drive_density_grids=drive_density_grids,
         module_regions=module_regions,
         bist_summary=bist_summary,
-        top_bus_links=top_bus_links,
         stats={
             "die_width_um": round(x1 - x0, 2),
             "die_height_um": round(y1 - y0, 2),
@@ -1136,14 +1122,6 @@ def parse_def_with_all_packs(
             "std_cell_area_um2": round(std_cell_area, 2),
             "ignored_cell_count": ignored_cell_count,
             "macro_area_um2": round(macro_area, 2),
-            **(
-                {
-                    "top_bus_link_count": len(top_bus_links),
-                    "top_bus_net_count": top_bus_net_count,
-                }
-                if top_bus_links
-                else {}
-            ),
             **(
                 {
                     "vt_area_basis": "std_cell_only",

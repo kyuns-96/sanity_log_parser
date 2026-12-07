@@ -85,6 +85,7 @@ from common.floorplan import (
     ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
     apply_bist_map_to_scene,
+    build_top_bus_links,
     decode_cell_name_index_artifact,
     decode_cts_index_artifact,
     decode_index_artifact,
@@ -96,6 +97,7 @@ from common.floorplan import (
     extract_def_net_routes_and_routing_pack,
     format_via_filter_log,
     format_via_resolution_log,
+    iter_top_def_nets,
     pack_cas_chunk_batch,
     pack_cell_name_frame,
     pack_cts_frame,
@@ -119,10 +121,12 @@ from vwp.integration.corporate_floorplan import (
     CorporateCellClassifierNotConfigured,
     CorporateClassifierNotConfigured,
     CorporateCtsExtractorNotConfigured,
+    CorporateTopBusResolverNotConfigured,
     CorporateViaResolverNotConfigured,
     create_cell_classifier,
     create_cts_extractor,
     create_macro_classifier,
+    create_top_bus_resolver,
     create_via_layer_resolver,
     extract_bist_groups,
 )
@@ -866,6 +870,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="DAFPNET1 chunk compression codec (default: zlib for ~15x faster OA decompression)")
     p.add_argument("--use-corporate-via-resolver", action="store_true",
                    help="Require vwp.integration.corporate_floorplan.create_via_layer_resolver()")
+    p.add_argument("--use-corporate-top-bus-resolver", action="store_true",
+                   help="Require vwp.integration.corporate_floorplan.create_top_bus_resolver() (TOP scope bus links)")
     p.add_argument("--dry-run-net-route-pack", dest="dry_run_net_route_pack", type=Path,
                    help="Write extracted DAFPNET1 net-route pack index/chunks locally into DIR and exit without HTTP upload")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker processes for large uncompressed DEF parsing (default: auto)")
@@ -1304,6 +1310,40 @@ def main(argv: list[str] | None = None) -> int:
             )
             if corp_map:
                 prelim = apply_bist_map_to_scene(prelim, corp_map)
+        top_bus_resolver = create_top_bus_resolver() if scope_kind_s == "top" else None
+        if args.use_corporate_top_bus_resolver and top_bus_resolver is None:
+            raise CorporateTopBusResolverNotConfigured(
+                "Corporate TOP bus resolver is not configured yet (or scope is not top). "
+                "Implement vwp/integration/corporate_floorplan.py:create_top_bus_resolver()."
+            )
+        if top_bus_resolver is not None:
+            bus_kwargs: dict[str, Any] = {
+                "work_dir": args.def_path.resolve().parent,
+                "project": project_s,
+                "block": block_s,
+                "fp_ver": version_label_tag,
+                "design_stage": stage_key,
+                "net_ver": net_ver_s,
+                "revision": revision_s,
+                "layout": layout_s,
+                "eco_num": eco_num_s,
+            }
+            call_with_supported_kwargs(top_bus_resolver.prepare, lef_macros=lef_macros, **bus_kwargs)
+            top_bus_links = build_top_bus_links(
+                top_bus_resolver,
+                scene=prelim,
+                def_path=args.def_path,
+                lef_macros=lef_macros,
+                iter_nets=lambda: iter_top_def_nets(args.def_path),
+                **bus_kwargs,
+            )
+            prelim = prelim.model_copy(
+                update={
+                    "top_bus_links": top_bus_links,
+                    "stats": {**prelim.stats, "top_bus_link_count": len(top_bus_links)},
+                }
+            )
+            print(f"[top-bus] corporate resolver: {len(top_bus_links)} bus links", file=sys.stderr)
         svg_bytes = render_scene_svg(prelim, mode="overview")
         reject_raw_def_or_lef(svg_bytes, f"{prelim.design_name}.svg")
         scene_dict = prelim.model_dump(mode="python")
