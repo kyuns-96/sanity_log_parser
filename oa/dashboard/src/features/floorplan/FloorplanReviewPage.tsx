@@ -1,169 +1,28 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type MutableRefObject,
-  type PointerEvent as ReactPointerEvent,
-} from 'react'
-import { DropdownMenu } from 'radix-ui'
-import {
-  ArrowLeftRight,
-  ChevronDown,
-  Columns2,
-  FolderInput,
-  GitBranch,
-  Link2,
-  LoaderCircle,
-  Maximize2,
-  Minimize2,
-  Rows2,
-  Scan,
-  Share2,
-  Sparkles,
-  Terminal,
-  TrendingUp,
-  Unlink2,
-  X,
-} from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { LoaderCircle, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
 import { useAtlas } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
-import {
-  FloorplanCanvas,
-  type CanvasCameraSnapshot,
-  type CanvasHandle,
-  type CanvasLayerKey,
-  type CanvasTool,
-  type CanvasViewState,
-  type ViewerTabItem,
-} from './FloorplanCanvas'
-import { FloatingLegendPanel } from './FloatingLegendPanel'
-import { FloorplanAiCommandBar } from './FloorplanAiCommandBar'
-import type { FloorplanCommandHost, PaneCommandAccessor } from './floorplanCommandEngine'
-import { FloorplanInspector, type InspectorTab } from './FloorplanInspector'
-import { FloorplanContextMenu, type FloorplanContextMenuState } from './FloorplanContextMenu'
-import {
-  SecondarySplitPane,
-  SplitDividerHandle,
-  SplitPaneHeader,
-  type PaneDbSource,
-  type PaneInitialViewConfig,
-  type PrimaryCtsLink,
-  type SecondaryPaneController,
-  type SplitPaneInspectorBinding,
-  type SplitPaneViewMode,
-} from './FloorplanSplitPane'
-import {
-  MAX_SPLIT_PANES,
-  PRIMARY_PANE_ID,
-  allocateNextPaneId,
-  computeSplitLayout,
-  countPanes,
-  createSinglePaneTree,
-  leafRectToStyle,
-  listPaneIds,
-  removeLeaf,
-  replaceLeafId,
-  splitLeaf,
-  swapLeafIds,
-  updateBranchRatio,
-  type SplitAxis,
-  type SplitNode,
-} from './splitLayout'
-import { ConfluencePublishDialog } from './ConfluencePublishDialog'
-import {
-  ChecklistReuseDialog,
-  type ChecklistReuseApplyPayload,
-  type ReuseDialogTab,
-  type SaveViewerPresetDialogInput,
-} from './ChecklistReuseDialog'
-import { ViewerPresetMenu } from './ViewerPresetMenu'
-import {
-  formatViewerPresetApplyNotice,
-  normalizeViewerCtsPanelTab,
-  normalizeViewerInspectorTab,
-  prepareViewerPresetViewsForExport,
-  rebindViewerPresetViews,
-  type ViewerPreset,
-  type ViewerPresetApplyMode,
-  type ViewerPresetKind,
-  type ViewerPresetViewEntry,
-  type ViewerPresetsResponse,
-} from './viewerPresets'
-import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from './CtsAnalyzerDock'
+import { type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type ViewerTabItem } from './FloorplanCanvas'
+import { type InspectorTab } from './FloorplanInspector'
+import { type FloorplanContextMenuState } from './FloorplanContextMenu'
+import { type PaneDbSource, type PaneInitialViewConfig, type SecondaryPaneController, type SplitPaneInspectorBinding, type SplitPaneViewMode } from './FloorplanSplitPane'
+import { PRIMARY_PANE_ID, computeSplitLayout, createSinglePaneTree, type SplitNode } from './splitLayout'
+import { type ReuseDialogTab } from './ChecklistReuseDialog'
+import { type ViewerPreset, type ViewerPresetsResponse } from './viewerPresets'
+import { type CtsPanelTab } from './CtsAnalyzerDock'
 import { StepProgressionPanel } from './StepProgressionPanel'
 import { TopFloorplanWorkspace } from './TopFloorplanWorkspace'
 import { DENSITY_MAP_META, normalizeDensityMapMode, type DensityMapMode } from './densityMap'
-import {
-  DESIGN_STEPS,
-  formatCatalogVersionLabel,
-  getStageSpec,
-  groupVersionsByCatalog,
-  normalizeDesignStep,
-  pickLatestStageVersion,
-  resolveVersionStage,
-  type DesignStep,
-} from './designSteps'
-import type { RulerItem } from './rulerGeometry'
-import {
-  buildTargetDesignIndex,
-  createEmptyRebindReport,
-  extractGroupRulesFromLayers,
-  formatRebindSummary,
-  mergeChecklistTemplates,
-  rebindAhbSramList,
-  rebindViewConfigForTarget,
-  type RebindReport,
-} from './checklistReuse'
+import { getStageSpec, groupVersionsByCatalog, normalizeDesignStep, pickLatestStageVersion, resolveVersionStage, type DesignStep } from './designSteps'
+import { extractGroupRulesFromLayers } from './checklistReuse'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
-import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
-import {
-  buildDemoCellNamePackStore,
-  loadCellNamePackStore,
-  type CellKindFilter,
-  type CellNamePackStore,
-  type ResolvedCellNameEntry,
-} from './cellNamePack'
-import { buildDemoPinPackStore, loadPinPackStore, type PinPackStore } from './pinPack'
-import { buildDemoRoutingPackStore, loadRoutingPackStore, type RoutingPackStore } from './routingPack'
-import {
-  DEFAULT_CTS_VIEW_STATE,
-  buildDemoCtsPackStore,
-  loadCtsPackStore,
-  type CtsPackStore,
-  type CtsViewState,
-} from './ctsPack'
-import {
-  BIST_CHECKLIST_ITEM_ID,
-  CMU_CHECKLIST_ITEM_ID,
-  detectTopCmuTargets,
-  evaluateSandboxState,
-  floorplanRequest,
-  normalizeOffsetMap,
-  type AhbSramEntry,
-  type BlockageKind,
-  type CapturedCanvasSnapshot,
-  type ChecklistTemplateItem,
-  type ChecklistVerdict,
-  type ChecklistViewConfig,
-  type ColorBy,
-  type ConfluenceInstanceSummary,
-  type ConfluenceUserBoundSummary,
-  type DatapathFlow,
-  type EditableBlockage,
-  type FloorplanMetricsData,
-  type FloorplanScene,
-  type FloorplanVersionDetail,
-  type FloorplanWorkspaceData,
-  type MacroOverride,
-  type ReviewPin,
-} from './floorplanApi'
+import { type CellPackStore } from './cellPack'
+import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from './cellNamePack'
+import { type PinPackStore } from './pinPack'
+import { type RoutingPackStore } from './routingPack'
+import { DEFAULT_CTS_VIEW_STATE, type CtsPackStore, type CtsViewState } from './ctsPack'
+import { BIST_CHECKLIST_ITEM_ID, detectTopCmuTargets, evaluateSandboxState, floorplanRequest, normalizeOffsetMap, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from './floorplanApi'
 import {
   boundBbox,
   evaluateBoundContainment,
@@ -177,29 +36,21 @@ import {
 } from './boundCommands'
 import { blockageBbox } from './canvas/blockageModel'
 import './floorplan.css'
-import {
-  EMPTY_OVERRIDES_MAP,
-  EMPTY_SELECTED_SET,
-  INSPECTOR_MIN_WIDTH,
-  NOOP,
-  NOOP_ASYNC,
-  allocateNextWindowTitle,
-  createInitialWindowTab,
-  normalizeChecklistViewsMap,
-  writeStoredInspectorWidth,
-  type ViewerTabRecord,
-} from './page/pageHelpers'
-import {
-  OffscreenFloorplanCaptureHost,
-  type OffscreenCaptureHostHandle,
-} from './page/OffscreenCaptureHost'
+import { allocateNextWindowTitle, createInitialWindowTab, normalizeChecklistViewsMap, type ViewerTabRecord } from './page/pageHelpers'
+import { type OffscreenCaptureHostHandle } from './page/OffscreenCaptureHost'
 import {
   buildDefaultChecklistViewForItem,
   buildDefaultHardMacroView,
 } from './page/checklistViewDefaults'
-import { captureAllChecklistViewsOffscreen } from './page/checklistCapture'
 import { useInspectorResize } from './page/useInspectorResize'
 import { FloorplanTopbar } from './page/FloorplanTopbar'
+import { useViewerPresetsAndReuse } from './page/useViewerPresetsAndReuse'
+import { useFloorplanPackLoaders } from './page/useFloorplanPackLoaders'
+import { useChecklistViewsController } from './page/useChecklistViewsController'
+import { useSplitWorkspaceController } from './page/useSplitWorkspaceController'
+import { useFloorplanCommandHost } from './page/useFloorplanCommandHost'
+import { FloorplanWorkspaceGridView } from './page/FloorplanWorkspaceGridView'
+import { FloorplanReviewDialogs } from './page/FloorplanReviewDialogs'
 
 export default function FloorplanReviewPage() {
   const atlas = useAtlas()!
@@ -660,378 +511,6 @@ export default function FloorplanReviewPage() {
     setWorkspace(prev => prev ? { ...prev, checklist_template: saved } : prev)
   }
 
-  async function handleApplyReusedSettings(payload: ChecklistReuseApplyPayload): Promise<RebindReport> {
-    if (!workspace) throw new Error('프로젝트 워크스페이스가 로드되지 않았습니다.')
-    const report = createEmptyRebindReport()
-    setError('')
-
-    // 1) Checklist template (TOP / Sub-block) merge or replace
-    if (payload.includeTemplate && payload.template) {
-      const curTop = workspace.checklist_template.top_items || []
-      const curSub = workspace.checklist_template.subblock_items || []
-      const srcTop = payload.template.top_items?.length ? payload.template.top_items : (payload.template.subblock_items || [])
-      const srcSub = payload.template.subblock_items?.length ? payload.template.subblock_items : (payload.template.top_items || [])
-
-      let nextTop = curTop
-      let nextSub = curSub
-      if (payload.templateScope === 'both' || activeIsTop) {
-        if (srcTop.length) {
-          const res = mergeChecklistTemplates(curTop, srcTop, payload.templateMode, activeIsTop ? checklistVerdicts : [])
-          nextTop = res.items
-          report.templateApplied = true
-          report.templateAdded += res.added
-          report.templateUpdated += res.updated
-          report.templateKept += res.kept
-        }
-      }
-      if (payload.templateScope === 'both' || !activeIsTop) {
-        if (srcSub.length) {
-          const res = mergeChecklistTemplates(curSub, srcSub, payload.templateMode, !activeIsTop ? checklistVerdicts : [])
-          nextSub = res.items
-          report.templateApplied = true
-          report.templateAdded += res.added
-          report.templateUpdated += res.updated
-          report.templateKept += res.kept
-        }
-      }
-      if (report.templateApplied) {
-        const savedTpl = await floorplanRequest<FloorplanWorkspaceData['checklist_template']>(
-          auth.request,
-          atlas.demo,
-          atlas.catalog,
-          `/projects/${encodeURIComponent(workspace.project_id)}/checklist-template`,
-          {
-            top_items: nextTop,
-            subblock_items: nextSub,
-            copied_from: {
-              source_kind: payload.sourceKind,
-              source_label: payload.sourceLabel,
-              source_ref: payload.sourceRef || null,
-            },
-          },
-        )
-        setWorkspace(prev => prev ? { ...prev, checklist_template: savedTpl } : prev)
-      }
-    }
-
-    // 2) Re-bind Checklist views, Custom views & AHB SRAM list to target design
-    let nextChecklistViews = checklistViews
-    let nextCustomViews = customViews
-    let nextAhbList = ahbSramList
-
-    if (detail?.scene && (payload.includeViews || payload.includeAhb)) {
-      const targetIndex = buildTargetDesignIndex(detail.scene, cellPackStore)
-
-      if (payload.includeViews) {
-        const incomingViews = payload.checklistViews || {}
-        const mergedViews: Record<string, ChecklistViewConfig[]> = { ...checklistViews }
-        for (const [itemId, list] of Object.entries(incomingViews)) {
-          if (!list?.length) continue
-          const bounded = itemId === BIST_CHECKLIST_ITEM_ID ? list.slice(0, 1) : list
-          mergedViews[itemId] = bounded.map(cfg =>
-            rebindViewConfigForTarget(cfg, targetIndex, ctsPackStore, { preserveCamera: payload.preserveCamera }, report),
-          )
-          report.viewItemsApplied += 1
-          report.viewsApplied += bounded.length
-        }
-        nextChecklistViews = mergedViews
-        setChecklistViews(mergedViews)
-
-        if (payload.customViews?.length) {
-          const reboundCustom = payload.customViews.map(cfg =>
-            rebindViewConfigForTarget(cfg, targetIndex, ctsPackStore, { preserveCamera: payload.preserveCamera }, report),
-          )
-          nextCustomViews = reboundCustom
-          report.customViewsApplied = reboundCustom.length
-          setCustomViews(reboundCustom)
-        }
-
-        // Reconcile open viewer tabs with rebound views and immediately reflect on live canvas
-        const reconciledTabs: ViewerTabRecord[] = []
-        let nextActiveId = activeViewerTabIdRef.current
-        for (const t of viewerTabsRef.current) {
-          if (t.kind === 'checklist' && t.checklistItemId && mergedViews[t.checklistItemId]?.length) {
-            const updatedList = mergedViews[t.checklistItemId]
-            const match = updatedList.find(v => v.id === t.checklistViewId) || updatedList[0]
-            reconciledTabs.push({ ...t, checklistViewId: match.id })
-          } else if (t.kind === 'custom' && payload.customViews?.length) {
-            const match = nextCustomViews.find(v => v.id === t.customViewId)
-            if (match) {
-              reconciledTabs.push(t)
-            } else if (t.id === nextActiveId) {
-              nextActiveId = ''
-            }
-          } else {
-            reconciledTabs.push(t)
-          }
-        }
-        if (reconciledTabs.length === 0) {
-          const fallbackWin = createInitialWindowTab('layout')
-          reconciledTabs.push(fallbackWin)
-          nextActiveId = fallbackWin.id
-          lastWindowTabIdRef.current = fallbackWin.id
-        } else if (!nextActiveId || !reconciledTabs.some(t => t.id === nextActiveId)) {
-          nextActiveId = reconciledTabs[0].id
-        }
-        commitViewerTabs(reconciledTabs, nextActiveId)
-
-        if (activeChecklistView && mergedViews[activeChecklistView.itemId]?.length) {
-          const updatedList = mergedViews[activeChecklistView.itemId]
-          const match = updatedList.find(v => v.id === activeChecklistView.viewId) || updatedList[0]
-          if (match) {
-            setActiveChecklistView(prev => prev ? { ...prev, viewId: match.id } : null)
-            applyViewConfigToViewer(match)
-          }
-        } else if (activeCustomViewId && nextCustomViews.length) {
-          const match = nextCustomViews.find(v => v.id === activeCustomViewId)
-          if (match) {
-            applyViewConfigToViewer(match)
-          } else {
-            const nextTab = reconciledTabs.find(t => t.id === nextActiveId)
-            if (nextTab) activateViewerTabRecord(nextTab, reconciledTabs, mergedViews, nextCustomViews)
-          }
-        }
-      }
-
-      if (payload.includeAhb && payload.ahbSramList?.length) {
-        nextAhbList = rebindAhbSramList(payload.ahbSramList, targetIndex, report)
-        setAhbSramList(nextAhbList)
-      }
-    }
-
-    // 3) Optionally persist review right away with the freshly rebound state
-    if (payload.saveReviewAfter && selectedFpId) {
-      await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(selectedFpId)}/review`, {
-        overall_verdict: overallVerdict,
-        summary_note: summaryNote,
-        checklist: checklistVerdicts,
-        review_pins: reviewPins,
-        datapaths,
-        ahb_sram_list: nextAhbList,
-        user_bounds: userBounds,
-        checklist_views: nextChecklistViews,
-        custom_views: nextCustomViews,
-      })
-      await loadWorkspace()
-    }
-
-    setNotice(`설정 재활용 완료 (${payload.sourceLabel}): ${formatRebindSummary(report)}`)
-    return report
-  }
-
-  function openReuseDialog(initial: ReuseDialogTab = 'project') {
-    setReuseInitialTab(initial)
-    setReuseOpen(true)
-  }
-
-  function captureViewerPresetDraft(kind: ViewerPresetKind): {
-    views: ViewerPresetViewEntry[]
-    activeViewIndex: number
-  } {
-    const curTabs = viewerTabsRef.current
-    const curActiveId = activeViewerTabIdRef.current
-    const curTab = curTabs.find(t => t.id === curActiveId)
-
-    const buildSingleEntry = (): ViewerPresetViewEntry => {
-      const title = curTab?.kind === 'window'
-        ? curTab.title
-        : (activeChecklistBanner?.viewCaption || suggestCustomViewCaption(1))
-      const cfg = buildCurrentViewConfig('vp-1', title)
-      return {
-        title: title.trim().slice(0, 60) || 'Window 1',
-        inspector_tab: normalizeViewerInspectorTab(inspectorTabRef.current),
-        cts_panel_tab: normalizeViewerCtsPanelTab(ctsPanelTab),
-        config: {
-          ...cfg,
-          layers: { ...cfg.layers, datapaths: false, reviewPins: false },
-        },
-      }
-    }
-
-    if (kind === 'single') {
-      return { views: [buildSingleEntry()], activeViewIndex: 0 }
-    }
-
-    const winTabs = curTabs.filter(t => t.kind === 'window').slice(0, 12)
-    if (winTabs.length === 0) {
-      return { views: [buildSingleEntry()], activeViewIndex: 0 }
-    }
-
-    const entries: ViewerPresetViewEntry[] = winTabs.map((t, idx) => {
-      const isLive = t.id === curActiveId
-      const rawCfg = isLive
-        ? buildCurrentViewConfig(t.id, t.title)
-        : (t.viewState ?? buildDefaultHardMacroView())
-      const title = t.title.trim().slice(0, 60) || `Window ${idx + 1}`
-      return {
-        title,
-        inspector_tab: normalizeViewerInspectorTab(isLive ? inspectorTabRef.current : t.inspectorTab),
-        cts_panel_tab: normalizeViewerCtsPanelTab(isLive ? ctsPanelTab : t.ctsPanelTab),
-        config: {
-          ...rawCfg,
-          caption: title,
-          layers: { ...(rawCfg.layers || {}), datapaths: false, reviewPins: false },
-        },
-      }
-    })
-
-    let activeIdx = winTabs.findIndex(t => t.id === curActiveId)
-    if (activeIdx < 0) {
-      activeIdx = winTabs.findIndex(t => t.id === lastWindowTabIdRef.current)
-    }
-    return { views: entries, activeViewIndex: Math.max(0, activeIdx) }
-  }
-
-  async function handleSaveViewerPreset(input: SaveViewerPresetDialogInput): Promise<ViewerPreset> {
-    const trimmedName = input.name.trim()
-    if (!trimmedName) throw new Error('프리셋 이름을 입력해 주세요.')
-    const strip = input.scope === 'shared'
-    const draft = input.views && input.views.length > 0
-      ? { views: input.views, activeViewIndex: input.activeViewIndex ?? 0 }
-      : captureViewerPresetDraft(input.presetKind)
-    const effectiveKind: ViewerPresetKind = input.presetKind === 'tabset' ? 'tabset' : 'single'
-    const rawViews = effectiveKind === 'single' ? draft.views.slice(0, 1) : draft.views.slice(0, 12)
-    const preparedViews = prepareViewerPresetViewsForExport(rawViews, {
-      ctsPackStore,
-      stripDesignSpecific: strip,
-    })
-    const activeIdx = Math.max(0, Math.min(Math.max(0, preparedViews.length - 1), draft.activeViewIndex))
-
-    const res = await floorplanRequest<{ preset: ViewerPreset; revision: number }>(
-      auth.request,
-      atlas.demo,
-      atlas.catalog,
-      '/viewer-presets',
-      {
-        scope: input.scope,
-        name: trimmedName,
-        description: (input.description || '').trim(),
-        preset_kind: effectiveKind,
-        views: preparedViews,
-        active_view_index: activeIdx,
-        source_project_name: strip ? '' : (project?.name || workspace?.project_name || ''),
-        source_block_name: strip ? '' : (selectedBlock?.name || ''),
-      },
-    )
-    const saved = res.preset
-    if (saved.scope === 'shared') {
-      setSharedViewerPresets(prev => [saved, ...prev.filter(p => p.id !== saved.id)])
-    } else {
-      setPersonalViewerPresets(prev => [saved, ...prev.filter(p => p.id !== saved.id)])
-    }
-    setNotice(
-      saved.scope === 'shared'
-        ? `팀 표준 뷰어 프리셋 '${saved.name}'을 저장했습니다 (프로젝트별 경로·카메라 제거됨).`
-        : `뷰어 프리셋 '${saved.name}'을 저장했습니다.`,
-    )
-    void loadViewerPresets()
-    return saved
-  }
-
-  async function handleDeleteViewerPreset(preset: ViewerPreset): Promise<void> {
-    await floorplanRequest(
-      auth.request,
-      atlas.demo,
-      atlas.catalog,
-      `/viewer-presets/${encodeURIComponent(preset.id)}/delete`,
-      { scope: preset.scope },
-    )
-    if (preset.scope === 'shared') {
-      setSharedViewerPresets(prev => prev.filter(p => p.id !== preset.id))
-    } else {
-      setPersonalViewerPresets(prev => prev.filter(p => p.id !== preset.id))
-    }
-    setNotice(`뷰어 프리셋 '${preset.name}'을 삭제했습니다.`)
-    void loadViewerPresets()
-  }
-
-  function handleApplyViewerPreset(
-    source: { name: string; preset_kind: ViewerPresetKind; views: ViewerPresetViewEntry[]; active_view_index: number },
-    mode: ViewerPresetApplyMode,
-    preserveCamera: boolean,
-  ): RebindReport | null {
-    if (!detail?.scene || !source.views?.length) return null
-    const targetIndex = buildTargetDesignIndex(detail.scene, cellPackStore)
-    const { views: rebound, report, fallbackNotes } = rebindViewerPresetViews(
-      source.preset_kind === 'single' ? source.views.slice(0, 1) : source.views.slice(0, 12),
-      targetIndex,
-      ctsPackStore,
-      { preserveCamera },
-    )
-    if (rebound.length === 0) return null
-
-    cancelPendingViewTransition()
-    const curTabs = viewerTabsRef.current
-    const curActiveId = activeViewerTabIdRef.current
-    const curTab = curTabs.find(t => t.id === curActiveId)
-    const nowTag = Date.now().toString(36)
-    let protectedChecklistTab = false
-
-    const makeWindowTab = (entry: ViewerPresetViewEntry, idx: number, overrideTitle?: string): ViewerTabRecord => {
-      const title = (overrideTitle || entry.title || `Window ${idx + 1}`).trim().slice(0, 60) || `Window ${idx + 1}`
-      return {
-        id: `win-${nowTag}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-        kind: 'window',
-        title,
-        viewState: { ...entry.config, caption: title },
-        inspectorTab: entry.inspector_tab,
-        ctsPanelTab: entry.cts_panel_tab,
-      }
-    }
-
-    if (source.preset_kind === 'single') {
-      const entry = rebound[0]
-      if (mode === 'current' && curTab?.kind === 'window') {
-        const updatedWin: ViewerTabRecord = {
-          ...curTab,
-          viewState: { ...entry.config, caption: curTab.title },
-          inspectorTab: entry.inspector_tab,
-          ctsPanelTab: entry.cts_panel_tab,
-        }
-        const nextTabs = curTabs.map(t => (t.id === curTab.id ? updatedWin : t))
-        commitViewerTabs(nextTabs, updatedWin.id)
-        activateWindowTab(updatedWin)
-      } else {
-        if (mode === 'current' && curTab?.kind !== 'window') {
-          protectedChecklistTab = true
-        }
-        const { tabs: flushedTabs } = flushActiveTabSnapshot(curTabs, curActiveId)
-        const newWin = makeWindowTab(entry, 0, source.name)
-        const nextTabs = [...flushedTabs, newWin]
-        commitViewerTabs(nextTabs, newWin.id)
-        activateWindowTab(newWin)
-      }
-    } else {
-      const { tabs: flushedTabs } = flushActiveTabSnapshot(curTabs, curActiveId)
-      const newWindows = rebound.map((entry, idx) => makeWindowTab(entry, idx))
-      const clampedActiveIdx = Math.max(0, Math.min(newWindows.length - 1, source.active_view_index || 0))
-      const targetWin = newWindows[clampedActiveIdx] || newWindows[0]
-      if (mode === 'append-tabs') {
-        const nextTabs = [...flushedTabs, ...newWindows]
-        commitViewerTabs(nextTabs, targetWin.id)
-        activateWindowTab(targetWin)
-      } else {
-        const preservedNonWindows = flushedTabs.filter(t => t.kind !== 'window')
-        const nextTabs = [...newWindows, ...preservedNonWindows]
-        commitViewerTabs(nextTabs, targetWin.id)
-        activateWindowTab(targetWin)
-      }
-    }
-
-    setNotice(
-      formatViewerPresetApplyNotice(
-        source.name,
-        source.preset_kind,
-        mode,
-        rebound.length,
-        report,
-        fallbackNotes,
-        protectedChecklistTab,
-      ),
-    )
-    return report
-  }
-
   async function handleSaveProposal(title: string, note: string) {
     if (!selectedFpId || !overrides.size) return
     await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(selectedFpId)}/proposals`, {
@@ -1059,423 +538,35 @@ export default function FloorplanReviewPage() {
     setTool('inspect')
   }
 
-  useEffect(() => {
-    const cp = detail?.cell_pack
-    const sc = detail?.scene
-    if (!cp || !sc) {
-      setCellPackLoading(false)
-      setCellPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    if (atlas.demo) {
-      setCellPackLoading(false)
-      const demoStore = buildDemoCellPackStore(sc)
-      setCellPackStore(prev => {
-        prev?.dispose()
-        return demoStore
-      })
-      return () => {
-        demoStore.dispose()
-      }
-    }
-    const ctrl = new AbortController()
-    let activeStore: CellPackStore | null = null
-    setCellPackLoading(true)
-    setCellPackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadCellPackStore(cp, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        activeStore = store
-        setCellPackStore(prev => {
-          prev?.dispose()
-          return store
-        })
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setCellPackStore(null)
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setCellPackLoading(false)
-      })
-    return () => {
-      ctrl.abort()
-      activeStore?.dispose()
-    }
-  }, [atlas.demo, auth.request, detail?.cell_pack, detail?.scene])
-
-  useEffect(() => {
-    if (!cellPackStore) {
-      setCellPackStreaming(false)
-      return
-    }
-    let showTimer: number | null = null
-    let hideTimer: number | null = null
-    let shown = false
-    const unsub = cellPackStore.subscribePendingLoads(pending => {
-      if (pending) {
-        if (hideTimer !== null) {
-          window.clearTimeout(hideTimer)
-          hideTimer = null
-        }
-        if (!shown && showTimer === null) {
-          showTimer = window.setTimeout(() => {
-            showTimer = null
-            shown = true
-            setCellPackStreaming(true)
-          }, 350)
-        }
-      } else {
-        if (showTimer !== null) {
-          window.clearTimeout(showTimer)
-          showTimer = null
-        }
-        if (shown && hideTimer === null) {
-          hideTimer = window.setTimeout(() => {
-            hideTimer = null
-            shown = false
-            setCellPackStreaming(false)
-          }, 260)
-        }
-      }
-    })
-    return () => {
-      if (showTimer !== null) window.clearTimeout(showTimer)
-      if (hideTimer !== null) window.clearTimeout(hideTimer)
-      unsub()
-    }
-  }, [cellPackStore])
-
-  useEffect(() => {
-    const cnp = detail?.cell_name_pack
-    const sc = detail?.scene
-    setHighlightedCell(null)
-    setCellKindFilter('all')
-    if (!sc || (!atlas.demo && !cnp)) {
-      setCellNamePackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    if (atlas.demo) {
-      const demoNames = buildDemoCellNamePackStore(sc, cellPackStore)
-      setCellNamePackStore(prev => {
-        prev?.dispose()
-        return demoNames
-      })
-      return () => demoNames.dispose()
-    }
-    if (!cnp) return
-    const ctrl = new AbortController()
-    let activeStore: CellNamePackStore | null = null
-    setCellNamePackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    const fetchArtifactSlice = async (
-      artifactId: string,
-      byteOffset: number,
-      byteLength: number,
-      sig?: AbortSignal,
-    ): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content?offset=${byteOffset}&length=${byteLength}`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadCellNamePackStore(cnp, fetchArtifactBytes, fetchArtifactSlice, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        activeStore = store
-        setCellNamePackStore(prev => {
-          prev?.dispose()
-          return store
-        })
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setCellNamePackStore(null)
-      })
-    return () => {
-      ctrl.abort()
-      activeStore?.dispose()
-    }
-  }, [atlas.demo, auth.request, detail?.cell_name_pack, detail?.scene, cellPackStore])
-
-  useEffect(() => {
-    const pp = detail?.pin_pack
-    const sc = detail?.scene
-    if (!sc || (!atlas.demo && !pp)) {
-      setPinPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    if (atlas.demo) {
-      if (!pp) {
-        setPinPackStore(prev => {
-          prev?.dispose()
-          return null
-        })
-        return
-      }
-      const demoPins = buildDemoPinPackStore(sc, cellPackStore)
-      setPinPackStore(prev => {
-        prev?.dispose()
-        return demoPins
-      })
-      return () => demoPins.dispose()
-    }
-    if (!pp) return
-    const ctrl = new AbortController()
-    let activeStore: PinPackStore | null = null
-    setPinPackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadPinPackStore(pp, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        activeStore = store
-        setPinPackStore(prev => {
-          prev?.dispose()
-          return store
-        })
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setPinPackStore(null)
-      })
-    return () => {
-      ctrl.abort()
-      activeStore?.dispose()
-    }
-  }, [atlas.demo, auth.request, detail?.pin_pack, detail?.scene, cellPackStore])
-
-  useEffect(() => {
-    if (!compareFpId || compareFpId === selectedFpId) {
-      setDensityDeltaOn(false)
-    }
-  }, [compareFpId, selectedFpId])
-
-  useEffect(() => {
-    const cmpScene = detail?.compare_scene
-    const cmpPack = detail?.compare_fp_version?.cell_pack
-    if (!densityDeltaOn || !cmpScene) {
-      setCompareCellPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    if (atlas.demo) {
-      const demoStore = buildDemoCellPackStore(cmpScene)
-      setCompareCellPackStore(prev => {
-        prev?.dispose()
-        return demoStore
-      })
-      return () => {
-        demoStore.dispose()
-      }
-    }
-    if (!cmpPack) {
-      setCompareCellPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    const ctrl = new AbortController()
-    let activeStore: CellPackStore | null = null
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadCellPackStore(cmpPack, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        activeStore = store
-        setCompareCellPackStore(prev => {
-          prev?.dispose()
-          return store
-        })
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setCompareCellPackStore(null)
-      })
-    return () => {
-      ctrl.abort()
-      activeStore?.dispose()
-    }
-  }, [atlas.demo, auth.request, densityDeltaOn, detail?.compare_scene, detail?.compare_fp_version?.cell_pack])
-
-  useEffect(() => {
-    const sc = detail?.scene
-    const ctsSummary = detail?.cts_pack
-    setCtsView({ ...DEFAULT_CTS_VIEW_STATE })
-    setCtsPanelTab('overview')
-    setInspectorWidthOverride('auto')
-    setCtsHoveredNodeId(null)
-    if (!sc) {
-      setCtsPackLoading(false)
-      setCtsPackStore(null)
-      return
-    }
-    if (atlas.demo) {
-      setCtsPackLoading(false)
-      const demoStore = ctsSummary ? buildDemoCtsPackStore(sc) : null
-      setCtsPackStore(demoStore)
-      if (demoStore) {
-        const rec = demoStore.getRecommendedColorMode()
-        setCtsView(prev => (!prev.enabled && prev.colorBy === 'depth' ? { ...prev, colorBy: rec } : prev))
-      }
-      return
-    }
-    if (!ctsSummary) {
-      setCtsPackLoading(false)
-      setCtsPackStore(null)
-      return
-    }
-    const ctrl = new AbortController()
-    setCtsPackLoading(true)
-    setCtsPackStore(null)
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadCtsPackStore(ctsSummary, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (!ctrl.signal.aborted) {
-          setCtsPackStore(store)
-          const rec = store.getRecommendedColorMode()
-          setCtsView(prev => (!prev.enabled && prev.colorBy === 'depth' ? { ...prev, colorBy: rec } : prev))
-        }
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setCtsPackStore(null)
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setCtsPackLoading(false)
-      })
-    return () => {
-      ctrl.abort()
-    }
-  }, [atlas.demo, auth.request, detail?.cts_pack, detail?.scene])
-
-  useEffect(() => {
-    setRoutingPackRequested(false)
-  }, [detail?.routing_pack?.pack_id])
-
-  const routingPackNeeded = Boolean(
-    detail?.routing_pack && (atlas.demo || routingPackRequested || activeDensityMap === 'routing_density' || publishOpen),
-  )
-
-  useEffect(() => {
-    const sc = detail?.scene
-    const rtgSummary = detail?.routing_pack
-    if (!sc || !rtgSummary || !routingPackNeeded) {
-      setRoutingPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    if (atlas.demo) {
-      setRoutingPackStore(prev => {
-        prev?.dispose()
-        return buildDemoRoutingPackStore(sc, rtgSummary.grid_cols || 512)
-      })
-      return
-    }
-    const ctrl = new AbortController()
-    let createdStore: RoutingPackStore | null = null
-    setRoutingPackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadRoutingPackStore(rtgSummary, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        createdStore = store
-        setRoutingPackStore(store)
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setRoutingPackStore(null)
-      })
-    return () => {
-      ctrl.abort()
-      createdStore?.dispose()
-    }
-  }, [atlas.demo, auth.request, detail?.routing_pack, detail?.scene, routingPackNeeded])
+  useFloorplanPackLoaders({
+    detail,
+    setCellPackLoading,
+    setCellPackStore,
+    atlas,
+    auth,
+    cellPackStore,
+    setCellPackStreaming,
+    setHighlightedCell,
+    setCellKindFilter,
+    setCellNamePackStore,
+    setPinPackStore,
+    compareFpId,
+    selectedFpId,
+    setDensityDeltaOn,
+    densityDeltaOn,
+    setCompareCellPackStore,
+    setCtsView,
+    setCtsPanelTab,
+    setInspectorWidthOverride,
+    setCtsHoveredNodeId,
+    setCtsPackLoading,
+    setCtsPackStore,
+    setRoutingPackRequested,
+    routingPackRequested,
+    activeDensityMap,
+    publishOpen,
+    setRoutingPackStore,
+  })
 
   function addModuleLayer(path: string) {
     pendingCellPackDefaultRef.current = null
@@ -1834,7 +925,6 @@ export default function FloorplanReviewPage() {
       commitViewerTabs(nextTabs, curActiveId)
     }
   }
-
 
   function flushActiveTabSnapshot(
     tabs: ViewerTabRecord[],
@@ -2306,523 +1396,64 @@ export default function FloorplanReviewPage() {
     return `Floorplan 뷰 #${nextIdx}${zoomTag}`
   }
 
-  function handleSelectChecklistView(
-    itemId: string,
-    viewId: string,
-    itemNumber: number,
-    itemTitle: string,
-    opts?: { skipHardMacroSnapshot?: boolean; matchAnyItemTab?: boolean },
-  ) {
-    const { tabs: flushedTabs, checklistViews: flushedChk } = flushActiveTabSnapshot(
-      viewerTabsRef.current,
-      activeViewerTabIdRef.current,
-      { skipWindowSnapshot: Boolean(opts?.skipHardMacroSnapshot) },
-    )
-    const hadSavedView = Boolean(flushedChk[itemId]?.length)
-    const list = hadSavedView
-      ? flushedChk[itemId]
-      : (resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)])
-    if (!hadSavedView) {
-      setChecklistViews(prev => ({ ...prev, [itemId]: list }))
-    }
-
-    let existingTab = flushedTabs.find(t => t.kind === 'checklist' && t.checklistItemId === itemId && t.checklistViewId === viewId)
-    if (!existingTab && opts?.matchAnyItemTab) {
-      existingTab = flushedTabs.find(t => t.kind === 'checklist' && t.checklistItemId === itemId)
-    }
-    const targetViewId = existingTab?.checklistViewId || viewId
-    const target = list.find(v => v.id === targetViewId) || list[0]
-
-    pendingCellPackDefaultRef.current = !hadSavedView && !cellPackStore && Boolean(detail?.cell_pack) && itemId === CMU_CHECKLIST_ITEM_ID
-      ? { itemId, viewId: target.id, itemTitle }
-      : null
-
-    let nextTabs = flushedTabs
-    let targetTabId: string
-    if (existingTab) {
-      targetTabId = existingTab.id
-      if (existingTab.checklistViewId !== target.id) {
-        nextTabs = flushedTabs.map(t => (t.id === existingTab!.id ? { ...t, checklistViewId: target.id } : t))
-      }
-    } else {
-      targetTabId = `chk:${itemId}:${target.id}`
-      const newTab: ViewerTabRecord = {
-        id: targetTabId,
-        kind: 'checklist',
-        title: target.caption || itemTitle,
-        checklistItemId: itemId,
-        checklistViewId: target.id,
-        inspectorTab: 'review',
-        ctsPanelTab: 'overview',
-      }
-      let insertIdx = -1
-      for (let i = flushedTabs.length - 1; i >= 0; i--) {
-        if (flushedTabs[i].kind === 'checklist' && flushedTabs[i].checklistItemId === itemId) {
-          insertIdx = i + 1
-          break
-        }
-      }
-      nextTabs = insertIdx >= 0
-        ? [...flushedTabs.slice(0, insertIdx), newTab, ...flushedTabs.slice(insertIdx)]
-        : [...flushedTabs, newTab]
-    }
-
-    commitViewerTabs(nextTabs, targetTabId)
-    setActiveCustomViewId(null)
-    setActiveChecklistView({ itemId, viewId: target.id, itemNumber, itemTitle })
-    setInspectorTab('review')
-    setInspectorWidthOverride('auto')
-    const itemIdx = activeChecklistItems.findIndex(i => i.id === itemId)
-    if (itemIdx >= 0) setWizardStep(itemIdx)
-    applyViewConfigToViewer(target)
-    const tabObj = nextTabs.find(t => t.id === targetTabId)
-    setCtsPanelTab(tabObj?.ctsPanelTab || 'overview')
-  }
-
-  function handleAddChecklistView(
-    itemId: string,
-    itemNumber: number,
-    itemTitle: string,
-    explicitCaption?: string,
-  ): ChecklistViewConfig | null {
-    if (itemId === BIST_CHECKLIST_ITEM_ID) return null
-    const { tabs: flushedTabs, checklistViews: flushedChk } = flushActiveTabSnapshot(
-      viewerTabsRef.current,
-      activeViewerTabIdRef.current,
-    )
-    const existing = flushedChk[itemId]?.length
-      ? flushedChk[itemId]
-      : (resolvedChecklistViews[itemId] || [buildDefaultViewForItem(itemId, itemTitle)])
-    const baseCaption = existing[0]?.caption?.replace(/\s*#\d+$/, '') || itemTitle
-    const newId = `v-${Date.now().toString(36)}`
-    const caption = (explicitCaption || '').trim() || `${baseCaption} #${existing.length + 1}`
-    const newView = buildCurrentViewConfig(newId, caption, existing[existing.length - 1]?.layers)
-    const nextList = [...existing, newView]
-    setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
-
-    const newTabId = `chk:${itemId}:${newId}`
-    const newTab: ViewerTabRecord = {
-      id: newTabId,
-      kind: 'checklist',
-      title: newView.caption,
-      checklistItemId: itemId,
-      checklistViewId: newId,
-      inspectorTab: 'review',
-      ctsPanelTab,
-    }
-    let insertIdx = -1
-    for (let i = flushedTabs.length - 1; i >= 0; i--) {
-      if (flushedTabs[i].kind === 'checklist' && flushedTabs[i].checklistItemId === itemId) {
-        insertIdx = i + 1
-        break
-      }
-    }
-    const nextTabs = insertIdx >= 0
-      ? [...flushedTabs.slice(0, insertIdx), newTab, ...flushedTabs.slice(insertIdx)]
-      : [...flushedTabs, newTab]
-
-    commitViewerTabs(nextTabs, newTabId)
-    setActiveCustomViewId(null)
-    setActiveChecklistView({ itemId, viewId: newId, itemNumber, itemTitle })
-    setInspectorTab('review')
-    const itemIdx = activeChecklistItems.findIndex(i => i.id === itemId)
-    if (itemIdx >= 0) setWizardStep(itemIdx)
-    setNotice(`'${itemTitle}' 항목에 Cell 뷰어 뷰 '${newView.caption}'을 추가했습니다. 도면을 원하는 위치로 맞추면 자동 저장됩니다.`)
-    return newView
-  }
-
-  function handleRemoveChecklistView(itemId: string, viewId: string) {
-    const existing = resolvedChecklistViews[itemId] || []
-    if (existing.length <= 1) return
-    const nextList = existing.filter(v => v.id !== viewId)
-    setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
-
-    const curTabs = viewerTabsRef.current
-    const curActiveId = activeViewerTabIdRef.current
-    const removedIdx = curTabs.findIndex(t => t.kind === 'checklist' && t.checklistItemId === itemId && t.checklistViewId === viewId)
-    const wasActiveRemoved = removedIdx >= 0 && curTabs[removedIdx].id === curActiveId
-    const remaining = curTabs.filter(t => !(t.kind === 'checklist' && t.checklistItemId === itemId && t.checklistViewId === viewId))
-
-    if (activeChecklistView?.itemId === itemId && activeChecklistView.viewId === viewId) {
-      const fallback = nextList[0]
-      const existingFallbackTab = remaining.find(t => t.kind === 'checklist' && t.checklistItemId === itemId && t.checklistViewId === fallback.id)
-      let nextTabs = remaining
-      let nextActiveId: string
-      if (existingFallbackTab) {
-        nextActiveId = existingFallbackTab.id
-      } else {
-        nextActiveId = `chk:${itemId}:${fallback.id}`
-        const fbTab: ViewerTabRecord = {
-          id: nextActiveId,
-          kind: 'checklist',
-          title: fallback.caption || activeChecklistView.itemTitle,
-          checklistItemId: itemId,
-          checklistViewId: fallback.id,
-          inspectorTab: 'review',
-          ctsPanelTab: 'overview',
-        }
-        nextTabs = removedIdx >= 0
-          ? [...remaining.slice(0, removedIdx), fbTab, ...remaining.slice(removedIdx)]
-          : [...remaining, fbTab]
-      }
-      commitViewerTabs(nextTabs, nextActiveId)
-      setActiveChecklistView(prev => prev ? { ...prev, viewId: fallback.id } : null)
-      applyViewConfigToViewer(fallback)
-    } else if (removedIdx >= 0 && !wasActiveRemoved) {
-      commitViewerTabs(remaining, curActiveId)
-    }
-  }
-
-  function handleUpdateChecklistViewCaption(itemId: string, viewId: string, caption: string) {
-    const existing = resolvedChecklistViews[itemId] || []
-    setChecklistViews(prev => ({
-      ...prev,
-      [itemId]: existing.map(v => v.id === viewId ? { ...v, caption } : v),
-    }))
-  }
-
-  function handleResetChecklistView(itemId: string, viewId: string, itemNumber: number, itemTitle: string) {
-    const existing = resolvedChecklistViews[itemId] || []
-    const def = buildDefaultViewForItem(itemId, itemTitle, viewId)
-    const nextList = existing.map(v => v.id === viewId ? def : v)
-    setChecklistViews(prev => ({ ...prev, [itemId]: nextList }))
-    const curTabs = viewerTabsRef.current
-    const existingTab = curTabs.find(t => t.kind === 'checklist' && t.checklistItemId === itemId && t.checklistViewId === viewId)
-    if (existingTab) {
-      commitViewerTabs(curTabs, existingTab.id)
-    } else {
-      const tabId = `chk:${itemId}:${viewId}`
-      commitViewerTabs([...curTabs, {
-        id: tabId,
-        kind: 'checklist',
-        title: def.caption || itemTitle,
-        checklistItemId: itemId,
-        checklistViewId: viewId,
-        inspectorTab: 'review',
-        ctsPanelTab: 'overview',
-      }], tabId)
-    }
-    setActiveCustomViewId(null)
-    setActiveChecklistView({ itemId, viewId, itemNumber, itemTitle })
-    setInspectorTab('review')
-    const itemIdx = activeChecklistItems.findIndex(i => i.id === itemId)
-    if (itemIdx >= 0) setWizardStep(itemIdx)
-    applyViewConfigToViewer(def)
-  }
-
-  function handleAddCustomView(explicitCaption?: string): ChecklistViewConfig | null {
-    if (customViews.length >= 16) return null
-    const { tabs: flushedTabs, customViews: flushedCustom } = flushActiveTabSnapshot(
-      viewerTabsRef.current,
-      activeViewerTabIdRef.current,
-    )
-    const newId = `cv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
-    const caption = (explicitCaption || '').trim() || suggestCustomViewCaption(flushedCustom.length + 1)
-    const newView = buildCurrentViewConfig(newId, caption)
-    setCustomViews([...flushedCustom, newView])
-    const newTabId = `custom:${newId}`
-    const newTab: ViewerTabRecord = {
-      id: newTabId,
-      kind: 'custom',
-      title: caption,
-      customViewId: newId,
-      inspectorTab: 'review',
-      ctsPanelTab,
-    }
-    commitViewerTabs([...flushedTabs, newTab], newTabId)
-    setActiveChecklistView(null)
-    setActiveCustomViewId(newId)
-    setInspectorTab('review')
-    setInspectorWidthOverride('auto')
-    setWizardStep('summary')
-    setNotice(`Confluence Floorplan 추가 뷰 '${caption}'을 추가했습니다. 도면 변경은 자동 반영됩니다.`)
-    return newView
-  }
-
-  function handleSelectCustomView(viewId: string) {
-    const { tabs: flushedTabs, customViews: flushedCustom } = flushActiveTabSnapshot(
-      viewerTabsRef.current,
-      activeViewerTabIdRef.current,
-    )
-    const target = flushedCustom.find(v => v.id === viewId)
-    if (!target) return
-    const existingTab = flushedTabs.find(t => t.kind === 'custom' && t.customViewId === viewId)
-    let nextTabs = flushedTabs
-    let targetTabId: string
-    if (existingTab) {
-      targetTabId = existingTab.id
-    } else {
-      targetTabId = `custom:${target.id}`
-      nextTabs = [...flushedTabs, {
-        id: targetTabId,
-        kind: 'custom',
-        title: target.caption,
-        customViewId: target.id,
-        inspectorTab: 'review',
-        ctsPanelTab: 'overview',
-      }]
-    }
-    commitViewerTabs(nextTabs, targetTabId)
-    setActiveChecklistView(null)
-    setActiveCustomViewId(target.id)
-    setInspectorTab('review')
-    setInspectorWidthOverride('auto')
-    setWizardStep('summary')
-    applyViewConfigToViewer(target)
-    const tabObj = nextTabs.find(t => t.id === targetTabId)
-    setCtsPanelTab(tabObj?.ctsPanelTab || 'overview')
-  }
-
-  function handleRemoveCustomView(viewId: string) {
-    const nextCustoms = customViews.filter(v => v.id !== viewId)
-    setCustomViews(nextCustoms)
-    const curTabs = viewerTabsRef.current
-    const curActiveId = activeViewerTabIdRef.current
-    const removedIdx = curTabs.findIndex(t => t.kind === 'custom' && t.customViewId === viewId)
-    const remaining = curTabs.filter(t => !(t.kind === 'custom' && t.customViewId === viewId))
-    if (activeCustomViewId === viewId || (removedIdx >= 0 && curTabs[removedIdx].id === curActiveId)) {
-      setActiveCustomViewId(null)
-      if (remaining.length === 0) {
-        const freshWin: ViewerTabRecord = {
-          ...createInitialWindowTab('layout'),
-          viewState: buildDefaultHardMacroView(),
-        }
-        commitViewerTabs([freshWin], freshWin.id)
-        activateWindowTab(freshWin)
-      } else {
-        const neighbor = remaining[Math.max(0, (removedIdx >= 0 ? removedIdx : 1) - 1)]
-        commitViewerTabs(remaining, neighbor.id)
-        activateViewerTabRecord(neighbor, remaining, checklistViews, nextCustoms)
-      }
-    } else if (removedIdx >= 0) {
-      commitViewerTabs(remaining, curActiveId)
-    }
-  }
-
-  function handleUpdateCustomViewCaption(viewId: string, caption: string) {
-    setCustomViews(prev => prev.map(v => v.id === viewId ? { ...v, caption } : v))
-  }
-
-  function handleRestoreChecklistViewsState(
-    prevChecklistViews: Record<string, ChecklistViewConfig[]>,
-    prevCustomViews: ChecklistViewConfig[],
-  ) {
-    setChecklistViews(prevChecklistViews)
-    setCustomViews(prevCustomViews)
-    const validCustomIds = new Set(prevCustomViews.map(v => v.id))
-    const curTabs = viewerTabsRef.current
-    const curActiveId = activeViewerTabIdRef.current
-    const keptTabs = curTabs.filter(t => {
-      if (t.kind === 'custom' && t.customViewId) return validCustomIds.has(t.customViewId)
-      if (t.kind === 'checklist' && t.checklistItemId && t.checklistViewId) {
-        const saved = prevChecklistViews[t.checklistItemId]
-        if (!saved?.length) return t.checklistViewId === 'v1'
-        return saved.some(v => v.id === t.checklistViewId)
-      }
-      return true
-    })
-    if (keptTabs.length !== curTabs.length) {
-      const nextTabs = keptTabs.length ? keptTabs : [createInitialWindowTab('layout')]
-      const nextActive = nextTabs.some(t => t.id === curActiveId) ? curActiveId : nextTabs[0].id
-      commitViewerTabs(nextTabs, nextActive)
-      const nextTabObj = nextTabs.find(t => t.id === nextActive)
-      if (nextTabObj && nextActive !== curActiveId) {
-        activateViewerTabRecord(nextTabObj, nextTabs, prevChecklistViews, prevCustomViews)
-      }
-    }
-  }
-
-  const checklistActionsRef = useRef({
-    selectChecklistView: handleSelectChecklistView,
-    addChecklistView: handleAddChecklistView,
-    removeChecklistView: handleRemoveChecklistView,
-    updateChecklistViewCaption: handleUpdateChecklistViewCaption,
-    resetChecklistView: handleResetChecklistView,
-    addCustomView: handleAddCustomView,
-    selectCustomView: handleSelectCustomView,
-    removeCustomView: handleRemoveCustomView,
-    updateCustomViewCaption: handleUpdateCustomViewCaption,
-    restoreChecklistViewsState: handleRestoreChecklistViewsState,
-  })
-  checklistActionsRef.current = {
-    selectChecklistView: handleSelectChecklistView,
-    addChecklistView: handleAddChecklistView,
-    removeChecklistView: handleRemoveChecklistView,
-    updateChecklistViewCaption: handleUpdateChecklistViewCaption,
-    resetChecklistView: handleResetChecklistView,
-    addCustomView: handleAddCustomView,
-    selectCustomView: handleSelectCustomView,
-    removeCustomView: handleRemoveCustomView,
-    updateCustomViewCaption: handleUpdateCustomViewCaption,
-    restoreChecklistViewsState: handleRestoreChecklistViewsState,
-  }
-
-  // Live two-way sync: page-level Cell Viewer edits automatically update active checklist view or custom view
-  useEffect(() => {
-    if (suppressViewSyncRef.current) return
-    const nextRules = extractGroupRulesFromLayers(moduleLayers, true)
-    const nextCts = withCtsNames(ctsView)
-    if (activeChecklistView) {
-      const { itemId, viewId, itemTitle } = activeChecklistView
-      setChecklistViews(prev => {
-        const baseList = prev[itemId]?.length ? prev[itemId] : [buildDefaultViewForItem(itemId, itemTitle)]
-        let changed = false
-        const nextList = baseList.map(v => {
-          if (v.id !== viewId) return v
-          changed = true
-          return {
-            ...v,
-            colorBy,
-            highlightAhb: highlightAhbOnCanvas,
-            moduleLayers: moduleLayers.map(l => ({ ...l })),
-            groupRules: nextRules.length ? nextRules : (v.moduleLayers.length === 0 ? v.groupRules : undefined),
-            selectedModule,
-            selectedInst,
-            selectedBistGroup,
-            cts: nextCts,
-          }
-        })
-        return changed ? { ...prev, [itemId]: nextList } : prev
-      })
-    } else if (activeCustomViewId) {
-      setCustomViews(prev => prev.map(v => v.id === activeCustomViewId ? {
-        ...v,
-        colorBy,
-        highlightAhb: highlightAhbOnCanvas,
-        moduleLayers: moduleLayers.map(l => ({ ...l })),
-        groupRules: nextRules.length ? nextRules : v.groupRules,
-        selectedModule,
-        selectedInst,
-        selectedBistGroup,
-        cts: nextCts,
-      } : v))
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- sync live viewer edits into active view only
-  }, [colorBy, highlightAhbOnCanvas, moduleLayers, selectedModule, selectedInst, selectedBistGroup, ctsView])
-
-  const handleCanvasViewStateChange = useCallback((st: CanvasViewState) => {
-    if (suppressViewSyncRef.current) return
-    if (activeChecklistView) {
-      const { itemId, viewId, itemTitle } = activeChecklistView
-      setChecklistViews(prev => {
-        const baseList = prev[itemId]?.length ? prev[itemId] : [buildDefaultViewForItem(itemId, itemTitle)]
-        return {
-          ...prev,
-          [itemId]: baseList.map(v => v.id === viewId ? {
-            ...v,
-            layers: { ...st.layers },
-            densityMap: st.densityMap ?? 'off',
-            zoom: st.zoom,
-            panX: st.panX,
-            panY: st.panY,
-            cellOpacity: 1.0,
-            cellBlurStrength: 1.0,
-            cellLabelMode: st.cellLabelMode,
-            groupPillOffsets: normalizeOffsetMap(st.groupPillOffsets),
-            groupFlowArcOffsets: normalizeOffsetMap(st.groupFlowArcOffsets),
-          } : v),
-        }
-      })
-    } else if (activeCustomViewId) {
-      setCustomViews(prev => prev.map(v => v.id === activeCustomViewId ? {
-        ...v,
-        layers: { ...st.layers },
-        densityMap: st.densityMap ?? 'off',
-        zoom: st.zoom,
-        panX: st.panX,
-        panY: st.panY,
-        cellOpacity: 1.0,
-        cellBlurStrength: 1.0,
-        cellLabelMode: st.cellLabelMode,
-        groupPillOffsets: normalizeOffsetMap(st.groupPillOffsets),
-        groupFlowArcOffsets: normalizeOffsetMap(st.groupFlowArcOffsets),
-      } : v))
-    }
-  }, [activeChecklistView, activeCustomViewId, buildDefaultViewForItem])
-
-  useEffect(() => {
-    if (!publishOpen) {
-      offscreenCaptureGenRef.current += 1
-      offscreenHostRef.current?.setJob(null)
-    }
-  }, [publishOpen])
-
-  useEffect(() => () => {
-    offscreenCaptureGenRef.current += 1
-    offscreenHostRef.current?.setJob(null)
-  }, [detail?.scene])
-
-  // Quietly auto-capture every custom Floorplan view + included checklist view on an isolated offscreen canvas
-  const handleCaptureAllChecklistViews = useCallback(async (
-    includedItemIds: Set<string>,
-    onProgress?: (done: number, total: number, label: string) => void,
-    customViewsOverride?: ChecklistViewConfig[],
-    isCancelled?: () => boolean,
-  ): Promise<CapturedCanvasSnapshot[]> => captureAllChecklistViewsOffscreen({
-    canvasHandleRef,
-    offscreenHostRef,
+  const {
+    checklistActionsRef,
+    handleCanvasViewStateChange,
+    handleAddChecklistView,
+    handleAddCustomView,
+    handleSelectChecklistView,
+    handleRemoveChecklistView,
+    handleUpdateChecklistViewCaption,
+    handleResetChecklistView,
+    handleSelectCustomView,
+    handleRemoveCustomView,
+    handleUpdateCustomViewCaption,
+    handleCaptureAllChecklistViews,
+  } = useChecklistViewsController({
+    flushActiveTabSnapshot,
+    viewerTabsRef,
+    activeViewerTabIdRef,
+    resolvedChecklistViews,
+    buildDefaultViewForItem,
+    setChecklistViews,
+    pendingCellPackDefaultRef,
+    cellPackStore,
+    detail,
+    commitViewerTabs,
+    setActiveCustomViewId,
+    setActiveChecklistView,
+    setInspectorTab,
+    setInspectorWidthOverride,
+    activeChecklistItems,
+    setWizardStep,
+    applyViewConfigToViewer,
+    setCtsPanelTab,
+    buildCurrentViewConfig,
+    ctsPanelTab,
+    setNotice,
+    activeChecklistView,
+    customViews,
+    suggestCustomViewCaption,
+    setCustomViews,
+    activeCustomViewId,
+    activateWindowTab,
+    activateViewerTabRecord,
+    checklistViews,
+    suppressViewSyncRef,
+    moduleLayers,
+    withCtsNames,
+    ctsView,
+    colorBy,
+    highlightAhbOnCanvas,
+    selectedModule,
+    selectedInst,
+    selectedBistGroup,
+    publishOpen,
     offscreenCaptureGenRef,
-    colorBy,
-    highlightAhbOnCanvas,
-    moduleLayers,
-    selectedModule,
-    selectedInst,
-    selectedBistGroup,
-    ctsView,
-    customViews,
-    activeCustomViewId,
+    offscreenHostRef,
+    canvasHandleRef,
     activeChecklistTpl,
-    resolvedChecklistViews,
-    activeChecklistView,
-    cellPackStore,
-    buildDefaultViewForItem,
-    includedItemIds,
-    onProgress,
-    customViewsOverride,
-    isCancelled,
-  }), [
-    activeChecklistTpl,
-    activeChecklistView,
-    activeCustomViewId,
-    buildDefaultViewForItem,
-    cellPackStore,
-    colorBy,
-    ctsView,
-    customViews,
-    highlightAhbOnCanvas,
-    moduleLayers,
-    resolvedChecklistViews,
-    selectedBistGroup,
-    selectedInst,
-    selectedModule,
-  ])
-
-  // Prune any open checklist tabs whose item was deactivated from the checklist template
-  useEffect(() => {
-    if (!activeChecklistItems.length) return
-    const validIds = new Set(activeChecklistItems.map(i => i.id))
-    const curTabs = viewerTabsRef.current
-    if (!curTabs.some(t => t.kind === 'checklist' && t.checklistItemId && !validIds.has(t.checklistItemId))) return
-    const remaining = curTabs.filter(t => t.kind !== 'checklist' || !t.checklistItemId || validIds.has(t.checklistItemId))
-    const curActiveId = activeViewerTabIdRef.current
-    if (remaining.some(t => t.id === curActiveId)) {
-      commitViewerTabs(remaining, curActiveId)
-      return
-    }
-    if (remaining.length === 0) {
-      const freshWin: ViewerTabRecord = {
-        ...createInitialWindowTab('layout'),
-        viewState: buildDefaultHardMacroView(),
-      }
-      commitViewerTabs([freshWin], freshWin.id)
-      activateWindowTab(freshWin)
-    } else {
-      const fallback = remaining[0]
-      commitViewerTabs(remaining, fallback.id)
-      activateViewerTabRecord(fallback, remaining, checklistViews, customViews)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only reconcile when active template items change
-  }, [activeChecklistItems])
+  })
 
   const viewerTabItems = useMemo<ViewerTabItem[]>(() => {
     const activeItemIndexById = new Map(activeChecklistItems.map((it, idx) => [it.id, idx]))
@@ -2916,6 +1547,64 @@ export default function FloorplanReviewPage() {
     () => viewerTabs.filter(t => t.kind === 'window').length,
     [viewerTabs],
   )
+
+  const {
+    openReuseDialog,
+    handleSaveViewerPreset,
+    handleDeleteViewerPreset,
+    handleApplyViewerPreset,
+    handleApplyReusedSettings,
+    captureViewerPresetDraft,
+  } = useViewerPresetsAndReuse({
+    workspace,
+    setError,
+    activeIsTop,
+    checklistVerdicts,
+    auth,
+    atlas,
+    setWorkspace,
+    checklistViews,
+    customViews,
+    ahbSramList,
+    detail,
+    cellPackStore,
+    ctsPackStore,
+    setChecklistViews,
+    setCustomViews,
+    activeViewerTabIdRef,
+    viewerTabsRef,
+    lastWindowTabIdRef,
+    commitViewerTabs,
+    activeChecklistView,
+    setActiveChecklistView,
+    applyViewConfigToViewer,
+    activeCustomViewId,
+    activateViewerTabRecord,
+    setAhbSramList,
+    selectedFpId,
+    overallVerdict,
+    summaryNote,
+    reviewPins,
+    datapaths,
+    userBounds,
+    loadWorkspace,
+    setNotice,
+    setReuseInitialTab,
+    setReuseOpen,
+    activeChecklistBanner,
+    suggestCustomViewCaption,
+    buildCurrentViewConfig,
+    inspectorTabRef,
+    ctsPanelTab,
+    project,
+    selectedBlock,
+    setSharedViewerPresets,
+    setPersonalViewerPresets,
+    loadViewerPresets,
+    cancelPendingViewTransition,
+    activateWindowTab,
+    flushActiveTabSnapshot,
+  })
 
   const splitLayout = useMemo(() => computeSplitLayout(splitRoot), [splitRoot])
   const paneCount = splitLayout.leaves.length
@@ -3535,430 +2224,82 @@ export default function FloorplanReviewPage() {
     return () => window.removeEventListener('resize', measure)
   }, [isSplit, isFullscreen, detail?.scene, showStepProgression])
 
-  const handleRegisterSecondaryController = useCallback((paneId: string, ctrl: SecondaryPaneController | null) => {
-    if (ctrl) secondaryControllersRef.current.set(paneId, ctrl)
-    else secondaryControllersRef.current.delete(paneId)
-  }, [])
-
-  const handleSecondaryInspectorBinding = useCallback((paneId: string, binding: SplitPaneInspectorBinding | null) => {
-    if (!binding) {
-      setFocusedSecondaryBinding(prev => (prev?.paneId === paneId ? null : prev))
-      return
-    }
-    if (focusedPaneIdRef.current === paneId) {
-      setFocusedSecondaryBinding(binding)
-    }
-  }, [])
-
-  const focusPane = useCallback((paneId: string) => {
-    setFocusedPaneId(prev => {
-      if (prev === paneId) return prev
-      if (paneId === PRIMARY_PANE_ID) setFocusedSecondaryBinding(null)
-      return paneId
-    })
-  }, [])
-
-  const broadcastCameraFromPane = useCallback((sourcePaneId: string, cam: CanvasCameraSnapshot) => {
-    const allIds = listPaneIds(splitRootRef.current)
-    for (const otherId of allIds) {
-      if (otherId === sourcePaneId) continue
-      if (otherId === PRIMARY_PANE_ID) {
-        const handle = canvasHandleRef.current
-        const sc = detail?.scene
-        if (!handle || !sc) continue
-        const [x0, y0, x1, y1] = sc.die_bbox
-        const dw = Math.max(x1 - x0, 10)
-        const dh = Math.max(y1 - y0, 10)
-        const sameDie = Math.abs(cam.dieW - dw) / Math.max(1, cam.dieW) <= 0.05
-          && Math.abs(cam.dieH - dh) / Math.max(1, cam.dieH) <= 0.05
-        handle.setCamera({
-          zoom: cam.zoom,
-          panX: sameDie ? cam.panX : (cam.panX / Math.max(1, cam.dieW)) * dw,
-          panY: sameDie ? cam.panY : (cam.panY / Math.max(1, cam.dieH)) * dh,
-        })
-      } else {
-        const ctrl = secondaryControllersRef.current.get(otherId)
-        const handle = ctrl?.getCanvasHandle()
-        if (!ctrl || !handle) continue
-        const { dieW, dieH } = ctrl.getSummary()
-        const sameDie = Math.abs(cam.dieW - dieW) / Math.max(1, cam.dieW) <= 0.05
-          && Math.abs(cam.dieH - dieH) / Math.max(1, cam.dieH) <= 0.05
-        handle.setCamera({
-          zoom: cam.zoom,
-          panX: sameDie ? cam.panX : (cam.panX / Math.max(1, cam.dieW)) * dieW,
-          panY: sameDie ? cam.panY : (cam.panY / Math.max(1, cam.dieH)) * dieH,
-        })
-      }
-    }
-  }, [detail?.scene])
-
-  const handlePaneCameraChange = useCallback((sourcePaneId: string, cam: CanvasCameraSnapshot) => {
-    if (!cameraSyncRef.current) return
-    broadcastCameraFromPane(sourcePaneId, cam)
-  }, [broadcastCameraFromPane])
-
-  const handleToggleCameraSync = useCallback(() => {
-    setCameraSync(prev => {
-      const next = !prev
-      if (next) {
-        const srcId = focusedPaneIdRef.current
-        if (srcId === PRIMARY_PANE_ID) {
-          const vs = canvasHandleRef.current?.getViewState()
-          const sc = detail?.scene
-          if (vs && sc) {
-            const [x0, y0, x1, y1] = sc.die_bbox
-            broadcastCameraFromPane(srcId, {
-              zoom: vs.zoom,
-              panX: vs.panX,
-              panY: vs.panY,
-              dieW: Math.max(x1 - x0, 10),
-              dieH: Math.max(y1 - y0, 10),
-            })
-          }
-        } else {
-          const ctrl = secondaryControllersRef.current.get(srcId)
-          const vs = ctrl?.getCanvasHandle()?.getViewState()
-          if (ctrl && vs) {
-            const { dieW, dieH } = ctrl.getSummary()
-            broadcastCameraFromPane(srcId, {
-              zoom: vs.zoom,
-              panX: vs.panX,
-              panY: vs.panY,
-              dieW,
-              dieH,
-            })
-          }
-        }
-      }
-      return next
-    })
-  }, [broadcastCameraFromPane, detail?.scene])
-
-  const handleFitPane = useCallback((paneId: string) => {
-    if (paneId === PRIMARY_PANE_ID) {
-      canvasHandleRef.current?.setCamera({ zoom: 1, panX: 0, panY: 0 })
-    } else {
-      secondaryControllersRef.current.get(paneId)?.getCanvasHandle()?.setCamera({ zoom: 1, panX: 0, panY: 0 })
-    }
-  }, [])
-
-  const handleFitAllPanes = useCallback(() => {
-    canvasHandleRef.current?.setCamera({ zoom: 1, panX: 0, panY: 0 })
-    for (const ctrl of secondaryControllersRef.current.values()) {
-      ctrl.getCanvasHandle()?.setCamera({ zoom: 1, panX: 0, panY: 0 })
-    }
-  }, [])
-
-  const handleSplitPane = useCallback((sourcePaneId: string, axis: SplitAxis, targetFpId?: string) => {
-    const curRoot = splitRootRef.current
-    if (countPanes(curRoot) >= MAX_SPLIT_PANES) return
-    const fallbackSrc: PaneDbSource = {
-      projectId,
-      blockId: selectedBlockId,
-      fpId: selectedFpId,
-    }
-    const baseDb: PaneDbSource = sourcePaneId === PRIMARY_PANE_ID
-      ? fallbackSrc
-      : (secondaryControllersRef.current.get(sourcePaneId)?.getSource() || secondaryPaneConfigs[sourcePaneId] || fallbackSrc)
-    const sourceDb: PaneDbSource = targetFpId ? { ...baseDb, fpId: targetFpId } : baseDb
-    const newPaneId = allocateNextPaneId(curRoot)
-    setSecondaryPaneConfigs(prev => ({ ...prev, [newPaneId]: sourceDb }))
-    setSplitRoot(prev => splitLeaf(prev, sourcePaneId, newPaneId, axis))
-    setFocusedPaneId(newPaneId)
-  }, [projectId, selectedBlockId, selectedFpId, secondaryPaneConfigs])
-
-  const handleOpenCtsTreeSplit = useCallback((
-    sourcePaneId: string,
-    axis: SplitAxis,
-    graphMode: CtsTreeGraphMode = 'latency',
-  ) => {
-    const curRoot = splitRootRef.current
-    if (countPanes(curRoot) >= MAX_SPLIT_PANES) {
-      if (sourcePaneId === PRIMARY_PANE_ID) {
-        setPrimaryPaneMode('cts_tree')
-      } else {
-        secondaryControllersRef.current.get(sourcePaneId)?.setViewMode('cts_tree')
-      }
-      return
-    }
-    const fallbackSrc: PaneDbSource = {
-      projectId,
-      blockId: selectedBlockId,
-      fpId: selectedFpId,
-    }
-    const baseDb: PaneDbSource = sourcePaneId === PRIMARY_PANE_ID
-      ? fallbackSrc
-      : (secondaryControllersRef.current.get(sourcePaneId)?.getSource() || secondaryPaneConfigs[sourcePaneId] || fallbackSrc)
-    const newPaneId = allocateNextPaneId(curRoot)
-    if (sourcePaneId === PRIMARY_PANE_ID && ctsPackStore) {
-      setCtsView(prev => (prev.enabled ? prev : { ...prev, enabled: true }))
-    }
-    setSecondaryPaneConfigs(prev => ({
-      ...prev,
-      [newPaneId]: {
-        ...baseDb,
-        initialViewMode: 'cts_tree',
-        initialCtsGraphMode: graphMode,
-      },
-    }))
-    setSplitRoot(prev => splitLeaf(prev, sourcePaneId, newPaneId, axis))
-    setFocusedPaneId(newPaneId)
-  }, [projectId, selectedBlockId, selectedFpId, secondaryPaneConfigs, ctsPackStore])
-
-  const handleTogglePaneViewMode = useCallback((paneId: string, nextMode: SplitPaneViewMode) => {
-    if (paneId === PRIMARY_PANE_ID) {
-      setPrimaryPaneMode(nextMode)
-    } else {
-      secondaryControllersRef.current.get(paneId)?.setViewMode(nextMode)
-    }
-  }, [])
-
-  // Apply queued initial view (densityMap / CTS / colorBy) on Primary pane right after DB detail loads
-  useEffect(() => {
-    const pending = pendingPrimaryViewRef.current
-    if (!pending || !detail?.scene || !canvasHandleRef.current) return
-    if (pending.fpId && detail.fp_version.id !== pending.fpId) return
-    const v = pending.view
-    if (v.densityMap === 'routing_density' && detail.routing_pack && !routingPackStore) {
-      setRoutingPackRequested(true)
-      return
-    }
-    if (v.ctsEnabled && detail.cts_pack && !ctsPackStore) return
-
-    pendingPrimaryViewRef.current = null
-    if (v.colorBy) setColorBy(v.colorBy)
-    if (v.ctsEnabled && ctsPackStore) {
-      setActiveDensityMap('off')
-      canvasHandleRef.current.applyViewState({ densityMap: 'off' })
-      handleCtsViewChange({
-        ...ctsView,
-        enabled: true,
-        ...(v.ctsColorBy ? { colorBy: v.ctsColorBy } : {}),
-      })
-    } else if (v.densityMap !== undefined) {
-      const dm = v.densityMap
-      if (dm !== 'off') {
-        if (densityDeltaOn) setDensityDeltaOn(false)
-        if (ctsView.enabled) handleCtsViewChange({ ...ctsView, enabled: false })
-      }
-      setActiveDensityMap(dm)
-      canvasHandleRef.current.applyViewState({ densityMap: dm })
-      let rLayerId: number | undefined
-      if (dm === 'routing_density' && routingPackStore && v.routingLayer !== undefined) {
-        if (typeof v.routingLayer === 'number') {
-          rLayerId = v.routingLayer
-        } else {
-          const s = v.routingLayer.trim().toLowerCase()
-          const hit = routingPackStore.index.layers.find(l => l.name.toLowerCase() === s || l.kind === s)
-            || routingPackStore.index.layers.find(l => l.name.toLowerCase().includes(s))
-          if (hit) rLayerId = hit.id
-        }
-      }
-      canvasHandleRef.current.setHeatmapOptions({
-        ...(v.vtMinLvtPct !== undefined ? { vtMinLvtPct: v.vtMinLvtPct } : {}),
-        ...(rLayerId !== undefined ? { routingLayerId: rLayerId } : {}),
-        ...(v.routingMinPct !== undefined ? { routingMinPct: v.routingMinPct } : {}),
-      })
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail?.fp_version?.id, detail?.scene, detail?.routing_pack, detail?.cts_pack, routingPackStore, ctsPackStore, detailLoadSeq, primaryViewApplyTick])
-
-  const handleApplyCompareLayout = useCallback((cfg: {
-    layout: 'row' | 'col' | 'grid'
-    cameraSync: boolean
-    panes: PaneDbSource[]
-  }) => {
-    const specs = cfg.panes.slice(0, MAX_SPLIT_PANES)
-    if (specs.length < 2) return
-    const nonce = ++compareApplyNonceRef.current
-    const primarySpec = specs[0]
-
-    // Configure Primary pane DB + pending view
-    if (primarySpec.initialView) {
-      pendingPrimaryViewRef.current = { fpId: primarySpec.fpId || '', view: primarySpec.initialView }
-    }
-    const switchingProjOrBlock =
-      (primarySpec.projectId && primarySpec.projectId !== projectId) ||
-      (primarySpec.blockId && primarySpec.blockId !== selectedBlockId)
-    if (switchingProjOrBlock) {
-      if (primarySpec.fpId) promotedPrimaryFpIdRef.current = primarySpec.fpId
-      if (primarySpec.projectId) setProjectId(primarySpec.projectId)
-      if (primarySpec.blockId) setSelectedBlockId(primarySpec.blockId)
-      if (primarySpec.fpId) setSelectedFpId(primarySpec.fpId)
-      setCompareFpId('')
-      setSelectedUploadId('')
-      initialScopeVersionRef.current = ''
-    } else if (primarySpec.fpId && primarySpec.fpId !== selectedFpId) {
-      const row = (workspace?.versions || []).find(v => v.id === primarySpec.fpId)
-      selectSnapshot(primarySpec.fpId, resolveVersionStage(row), row?.native_version_id || null)
-    } else if (primarySpec.initialView) {
-      setPrimaryViewApplyTick(t => t + 1)
-    }
-
-    // Build clean 2, 3, or 4-pane split tree
-    const nextConfigs: Record<string, PaneDbSource> = {}
-    let nextRoot: SplitNode
-    if (specs.length === 2) {
-      const axis: SplitAxis = cfg.layout === 'col' ? 'col' : 'row'
-      nextRoot = splitLeaf(createSinglePaneTree(), PRIMARY_PANE_ID, 'pane-2', axis, 0.5)
-      nextConfigs['pane-2'] = { ...specs[1], applyNonce: nonce }
-    } else if (specs.length === 3) {
-      const axis: SplitAxis = cfg.layout === 'col' ? 'col' : 'row'
-      let root = splitLeaf(createSinglePaneTree(), PRIMARY_PANE_ID, 'pane-2', axis, 0.333)
-      root = splitLeaf(root, 'pane-2', 'pane-3', axis, 0.5)
-      nextRoot = root
-      nextConfigs['pane-2'] = { ...specs[1], applyNonce: nonce }
-      nextConfigs['pane-3'] = { ...specs[2], applyNonce: nonce }
-    } else {
-      // 4 panes -> 2x2 grid (top: pane-1 | pane-2, bottom: pane-3 | pane-4)
-      let root = splitLeaf(createSinglePaneTree(), PRIMARY_PANE_ID, 'pane-3', 'col', 0.5)
-      root = splitLeaf(root, PRIMARY_PANE_ID, 'pane-2', 'row', 0.5)
-      root = splitLeaf(root, 'pane-3', 'pane-4', 'row', 0.5)
-      nextRoot = root
-      nextConfigs['pane-2'] = { ...specs[1], applyNonce: nonce }
-      nextConfigs['pane-3'] = { ...specs[2], applyNonce: nonce }
-      nextConfigs['pane-4'] = { ...specs[3], applyNonce: nonce }
-    }
-
-    setSecondaryPaneConfigs(nextConfigs)
-    setSplitRoot(nextRoot)
-    setFocusedPaneId(PRIMARY_PANE_ID)
-    setFocusedSecondaryBinding(null)
-    setCameraSync(cfg.cameraSync)
-  }, [projectId, selectedBlockId, selectedFpId, workspace?.versions, selectSnapshot])
-
-  const handleCloseSplitPane = useCallback((targetPaneId: string) => {
-    const curRoot = splitRootRef.current
-    const res = removeLeaf(curRoot, targetPaneId)
-    if (!res) return
-    if (targetPaneId !== PRIMARY_PANE_ID) {
-      setSplitRoot(res.nextRoot)
-      setSecondaryPaneConfigs(prev => {
-        const next = { ...prev }
-        delete next[targetPaneId]
-        return next
-      })
-      if (focusedPaneIdRef.current === targetPaneId) {
-        setFocusedPaneId(res.fallbackFocusId)
-        if (res.fallbackFocusId === PRIMARY_PANE_ID) setFocusedSecondaryBinding(null)
-      }
-      if (countPanes(res.nextRoot) <= 1) {
-        setCameraSync(false)
-        setPrimaryPaneMode('layout')
-      }
-      return
-    }
-    // Closing the primary pane: promote the surviving neighbor pane's DB into primary cleanly
-    const promotedId = res.fallbackFocusId
-    const promotedSrc = secondaryControllersRef.current.get(promotedId)?.getSource() || secondaryPaneConfigs[promotedId]
-    const nextRoot = replaceLeafId(res.nextRoot, promotedId, PRIMARY_PANE_ID)
-    setSplitRoot(nextRoot)
-    setSecondaryPaneConfigs(prev => {
-      const next = { ...prev }
-      delete next[promotedId]
-      return next
-    })
-    setFocusedPaneId(PRIMARY_PANE_ID)
-    setFocusedSecondaryBinding(null)
-    if (countPanes(nextRoot) <= 1) {
-      setCameraSync(false)
-      setPrimaryPaneMode('layout')
-    }
-    if (promotedSrc) {
-      promotedPrimaryFpIdRef.current = promotedSrc.fpId
-      setProjectId(promotedSrc.projectId)
-      setSelectedBlockId(promotedSrc.blockId)
-      setSelectedFpId(promotedSrc.fpId)
-      setCompareFpId('')
-      setSelectedUploadId('')
-      initialScopeVersionRef.current = ''
-    }
-  }, [secondaryPaneConfigs])
-
-  const handleUnsplitAll = useCallback(() => {
-    setSplitRoot(createSinglePaneTree())
-    setPrimaryPaneMode('layout')
-    setSecondaryPaneConfigs({})
-    setFocusedPaneId(PRIMARY_PANE_ID)
-    setFocusedSecondaryBinding(null)
-    setCameraSync(false)
-  }, [])
-
-  const handleSwapTwoPanes = useCallback(() => {
-    const ids = listPaneIds(splitRootRef.current)
-    if (ids.length !== 2) return
-    setSplitRoot(prev => swapLeafIds(prev, ids[0], ids[1]))
-  }, [])
-
-  const handleSplitRatioChange = useCallback((branchId: string, nextRatio: number) => {
-    setSplitRoot(prev => updateBranchRatio(prev, branchId, nextRatio))
-  }, [])
-
-  const openPaneContextMenu = useCallback((
-    paneId: string,
-    pos: { clientX: number; clientY: number },
-    source: 'canvas' | 'tab' | 'header',
-  ) => {
-    focusPane(paneId)
-    const paneNum = paneOrderById.get(paneId) || 1
-    let paneLabel = `창 ${paneNum}`
-    let summary = primaryContextText
-    if (!isSplit && paneId === PRIMARY_PANE_ID) {
-      const activeTab = viewerTabsRef.current.find(t => t.id === activeViewerTabIdRef.current)
-      paneLabel = activeTab?.title || 'Window 1'
-    } else if (paneId !== PRIMARY_PANE_ID) {
-      const s = secondaryControllersRef.current.get(paneId)?.getSummary()
-      paneLabel = s?.label || `창 ${paneNum}`
-      summary = s?.contextText || ''
-    }
-    setContextMenu({
-      paneId,
-      paneLabel,
-      contextSummary: summary,
-      clientX: pos.clientX,
-      clientY: pos.clientY,
-      source,
-    })
-  }, [focusPane, isSplit, paneOrderById, primaryContextText])
-
-  const primaryRect = splitLayout.leaves.find(l => l.paneId === PRIMARY_PANE_ID) || splitLayout.leaves[0]
-  const secondaryLeaves = useMemo(
-    () => splitLayout.leaves.filter(l => l.paneId !== PRIMARY_PANE_ID),
-    [splitLayout.leaves],
-  )
-  const primaryPaneNumber = paneOrderById.get(PRIMARY_PANE_ID) || 1
-  const primaryCtsLink = useMemo<PrimaryCtsLink | null>(() => {
-    if (!isSplit || !selectedFpId) return null
-    return {
-      fpId: selectedFpId,
-      paneNumber: primaryPaneNumber,
-      paneMode: primaryPaneMode,
-      ctsPackStore,
-      ctsView,
-      onCtsViewChange: handleCtsViewChange,
-      hoveredNodeId: ctsHoveredNodeId,
-      onHoverNode: setCtsHoveredNodeId,
-      hoveredSinkIdx: ctsHoveredSinkIdx,
-      onHoverSink: setCtsHoveredSinkIdx,
-      onFocusPoint: (xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8),
-      onOpenSinksPanel: () => {
-        focusPane(PRIMARY_PANE_ID)
-        openCtsPanelSubTab('sinks')
-      },
-    }
-  }, [
-    isSplit,
-    selectedFpId,
-    primaryPaneNumber,
-    primaryPaneMode,
-    ctsPackStore,
-    ctsView,
-    handleCtsViewChange,
-    ctsHoveredNodeId,
-    ctsHoveredSinkIdx,
+  const {
+    handleOpenCtsTreeSplit,
+    handleTogglePaneViewMode,
+    handleSplitPane,
+    handleApplyCompareLayout,
     focusPane,
+    handleCloseSplitPane,
+    handleUnsplitAll,
+    handleSwapTwoPanes,
+    handleToggleCameraSync,
+    handleFitAllPanes,
+    primaryRect,
+    primaryPaneNumber,
+    openPaneContextMenu,
+    handlePaneCameraChange,
+    secondaryLeaves,
+    handleRegisterSecondaryController,
+    handleSecondaryInspectorBinding,
+    primaryCtsLink,
+    handleSplitRatioChange,
+    handleFitPane,
+  } = useSplitWorkspaceController({
+    secondaryControllersRef,
+    setFocusedSecondaryBinding,
+    focusedPaneIdRef,
+    setFocusedPaneId,
+    splitRootRef,
+    canvasHandleRef,
+    detail,
+    cameraSyncRef,
+    setCameraSync,
+    projectId,
+    selectedBlockId,
+    selectedFpId,
+    secondaryPaneConfigs,
+    setSecondaryPaneConfigs,
+    setSplitRoot,
+    setPrimaryPaneMode,
+    ctsPackStore,
+    setCtsView,
+    pendingPrimaryViewRef,
+    routingPackStore,
+    setRoutingPackRequested,
+    setColorBy,
+    setActiveDensityMap,
+    handleCtsViewChange,
+    ctsView,
+    densityDeltaOn,
+    setDensityDeltaOn,
+    detailLoadSeq,
+    primaryViewApplyTick,
+    compareApplyNonceRef,
+    promotedPrimaryFpIdRef,
+    setProjectId,
+    setSelectedBlockId,
+    setSelectedFpId,
+    setCompareFpId,
+    setSelectedUploadId,
+    initialScopeVersionRef,
+    workspace,
+    selectSnapshot,
+    setPrimaryViewApplyTick,
+    paneOrderById,
+    primaryContextText,
+    isSplit,
+    viewerTabsRef,
+    activeViewerTabIdRef,
+    setContextMenu,
+    splitLayout,
+    primaryPaneMode,
+    ctsHoveredNodeId,
+    setCtsHoveredNodeId,
+    ctsHoveredSinkIdx,
+    setCtsHoveredSinkIdx,
     openCtsPanelSubTab,
-  ])
+  })
 
   const contextMenuMeta = useMemo(() => {
     if (!contextMenu) return { hasCtsPack: false, viewMode: 'layout' as SplitPaneViewMode }
@@ -4010,71 +2351,53 @@ export default function FloorplanReviewPage() {
     ai: 13 + floatingZOrder.indexOf('ai'),
   }), [floatingZOrder])
 
-  const aiCommandHostRef = useRef<FloorplanCommandHost | null>(null)
-  const primaryPaneAccessor: PaneCommandAccessor = {
-    paneId: PRIMARY_PANE_ID,
-    paneNumber: paneOrderById.get(PRIMARY_PANE_ID) || 1,
-    isPrimary: true,
-    fpId: selectedFpId,
-    contextText: primaryContextText,
-    scene: detail?.scene || null,
-    metrics: detail?.metrics || null,
+  const {
+    aiCommandHostRef,
+  } = useFloorplanCommandHost({
+    paneOrderById,
+    selectedFpId,
+    primaryContextText,
+    detail,
     cellPackStore,
     cellNamePackStore,
     pinPackStore,
-    hasNetRoutePack: Boolean(detail?.net_route_pack),
-    hasRoutingPack: Boolean(detail?.routing_pack),
-    requestRoutingPack: () => setRoutingPackRequested(true),
+    setRoutingPackRequested,
     ctsPackStore,
     routingPackStore,
-    canvasHandle: canvasHandleRef.current,
+    canvasHandleRef,
     activeDensityMap,
     colorBy,
     moduleLayers,
     selectedInst,
     selectedModule,
     cellKindFilter,
-    paneViewMode: primaryPaneMode,
+    primaryPaneMode,
     ctsView,
     inspectorTab,
     ctsPanelTab,
-    setDensityMap: next => setActiveDensityMap(next),
-    setColorBy: next => setColorBy(next),
-    setModuleLayers: next => setModuleLayers(next),
-    setSelectedInst: next => setSelectedInst(next),
-    setSelectedModule: next => setSelectedModule(next),
-    setCellKindFilter: next => setCellKindFilter(next),
-    setPaneViewMode: next => setPrimaryPaneMode(next),
-    setHighlightedCell: next => setHighlightedCell(next),
-    setCtsView: next => handleCtsViewChange(next),
-    setInspectorTab: next => handleInspectorTabChange(next),
-    setCtsPanelTab: next => handleCtsPanelTabChange(next),
-  }
-  const allPaneAccessors: PaneCommandAccessor[] = [primaryPaneAccessor]
-  for (const leaf of splitLayout.leaves) {
-    if (leaf.paneId === PRIMARY_PANE_ID) continue
-    const acc = secondaryControllersRef.current.get(leaf.paneId)?.getCommandAccessor()
-    if (acc) allPaneAccessors.push(acc)
-  }
-  allPaneAccessors.sort((a, b) => a.paneNumber - b.paneNumber)
-
-  aiCommandHostRef.current = {
+    setActiveDensityMap,
+    setColorBy,
+    setModuleLayers,
+    setSelectedInst,
+    setSelectedModule,
+    setCellKindFilter,
+    setPrimaryPaneMode,
+    setHighlightedCell,
+    handleCtsViewChange,
+    handleInspectorTabChange,
+    handleCtsPanelTabChange,
+    splitLayout,
+    secondaryControllersRef,
     projectId,
     selectedBlockId,
-    projects: projects.map(p => ({
-      id: p.id,
-      name: p.name,
-      blocks: (p.blocks || []).map(b => ({ id: b.area_id || b.id, name: b.name })),
-    })),
-    projectName: project?.name || '',
-    blockName: selectedBlock?.name || '',
-    isTop: activeIsTop,
+    projects,
+    project,
+    selectedBlock,
+    activeIsTop,
     canWrite,
-    demo: atlas.demo,
-    authRequest: auth.request,
-    detail,
-    versions: workspace?.versions || [],
-    selectedFpId,
+    atlas,
+    auth,
+    workspace,
     compareFpId,
     compareCellPackStore,
     densityDeltaOn,
@@ -4082,13 +2405,8 @@ export default function FloorplanReviewPage() {
     isSplit,
     cameraSync,
     focusedPaneId,
-    panes: allPaneAccessors,
-    tabs: viewerTabs.map(t => ({
-      id: t.id,
-      kind: t.kind,
-      title: t.title,
-      active: t.id === activeViewerTabId,
-    })),
+    viewerTabs,
+    activeViewerTabId,
     tool,
     selectedBistGroup,
     selectedSet,
@@ -4100,18 +2418,8 @@ export default function FloorplanReviewPage() {
     selectedUserBoundId,
     reviewPins,
     checklistVerdicts,
-    checklistItems: activeChecklistItems.map((it, idx) => ({
-      id: it.id,
-      number: idx + 1,
-      title: it.title,
-      views: (resolvedChecklistViews[it.id] || []).map(v => ({
-        id: v.id,
-        caption: v.caption || it.title,
-        densityMap: normalizeDensityMapMode(v.densityMap),
-        ctsEnabled: Boolean(v.cts?.enabled),
-        moduleCount: v.moduleLayers?.length || 0,
-      })),
-    })),
+    activeChecklistItems,
+    resolvedChecklistViews,
     checklistViews,
     activeChecklistView,
     customViews,
@@ -4119,7 +2427,8 @@ export default function FloorplanReviewPage() {
     overallVerdict,
     summaryNote,
     wizardStep,
-    viewerPresets: [...personalViewerPresets, ...sharedViewerPresets],
+    personalViewerPresets,
+    sharedViewerPresets,
     floatingNavCollapsed,
     userBlockages,
     selectedBlockageId,
@@ -4134,50 +2443,24 @@ export default function FloorplanReviewPage() {
     inspectorWidthOverride,
     topReviewMode,
     selectedUploadId,
-    availableUploads: (workspace?.available_area_uploads || [])
-      .filter(u => !selectedBlockId || u.block_id === selectedBlockId)
-      .map(u => ({
-        id: u.id,
-        block_id: u.block_id,
-        version_id: u.version_id,
-        original_filename: u.original_filename,
-        process_label: u.process_label,
-        design_stage: u.design_stage ?? null,
-        step: u.step ?? null,
-        created_at: u.created_at,
-      })),
-    versionGroups: versionGroups.map(g => ({
-      key: g.key,
-      label: g.label,
-      items: g.items,
-    })),
+    versionGroups,
     canManageSharedViewerPresets,
-    checklistTemplateItems: activeChecklistTpl,
-    splitDividers: splitLayout.dividers.map(d => ({
-      branchId: d.branchId,
-      axis: d.axis,
-      ratio: d.ratio,
-    })),
+    activeChecklistTpl,
     setDensityDeltaOn,
     setCompareFpId,
-    switchPrimaryStep: fpId => {
-      const row = (workspace?.versions || []).find(v => v.id === fpId)
-      selectSnapshot(fpId, resolveVersionStage(row), row?.native_version_id || null)
-    },
-    setFullscreen: on => {
-      setIsFullscreen(on)
-      if (on) bringFloatingPanelToFront('nav')
-    },
+    selectSnapshot,
+    setIsFullscreen,
+    bringFloatingPanelToFront,
     setFloatingNavCollapsed,
-    setTool: handleToolChange,
-    setSelectedBistGroup: handleSelectBistGroup,
+    handleToolChange,
+    handleSelectBistGroup,
     setSelectedSet,
     setHighlightAhbOnCanvas,
     setOverrides,
     setUserBounds,
     setSelectedUserBoundId,
     setShowUserBoundViolations,
-    highlightBoundTargets: handleHighlightBoundTargets,
+    handleHighlightBoundTargets,
     setUserBlockages,
     setSelectedBlockageId,
     setBlockageDrawKind,
@@ -4191,93 +2474,44 @@ export default function FloorplanReviewPage() {
     setInspectorWidthOverride,
     setTopReviewMode,
     setSelectedUploadId,
-    openReuseDialog: tab => openReuseDialog(tab || 'project'),
-    closeReuseDialog: () => setReuseOpen(false),
-    selectWorkspaceScope: opts => {
-      if (opts.projectId && opts.projectId !== projectId) {
-        setProjectId(opts.projectId)
-        if (opts.blockId) setSelectedBlockId(opts.blockId)
-        setSelectedFpId('')
-        setSelectedUploadId('')
-        initialScopeVersionRef.current = ''
-        initialUrlStepRef.current = null
-        return
-      }
-      if (opts.blockId && opts.blockId !== selectedBlockId) {
-        setSelectedBlockId(opts.blockId)
-        setSelectedFpId('')
-        setSelectedUploadId('')
-        initialScopeVersionRef.current = ''
-        initialUrlStepRef.current = null
-        return
-      }
-      if (opts.versionGroupKey) {
-        const grp = versionGroups.find(
-          g => g.key.toLowerCase() === opts.versionGroupKey!.toLowerCase()
-            || g.label.toLowerCase() === opts.versionGroupKey!.toLowerCase(),
-        )
-        const targetVer = grp ? pickLatestStageVersion(grp.items) : null
-        if (targetVer) {
-          selectSnapshot(targetVer.id, resolveVersionStage(targetVer), targetVer.native_version_id || null)
-        }
-      }
-    },
-    reorderViewerTabs: handleReorderViewerTabs,
-    setSplitRatio: (branchId, ratio) => setSplitRoot(prev => updateBranchRatio(prev, branchId, ratio)),
-    openCtsTreeSplit: (srcPaneId, axis, graphMode) => handleOpenCtsTreeSplit(srcPaneId, axis, graphMode || 'latency'),
-    setPaneViewMode: handleTogglePaneViewMode,
-    saveBlockTargetLvt: handleSavePrimaryTargetLvt,
-    saveViewerPreset: async input => handleSaveViewerPreset({
-      name: input.name,
-      description: input.description || '',
-      scope: input.scope,
-      presetKind: input.presetKind,
-    }),
-    deleteViewerPreset: handleDeleteViewerPreset,
-    saveChecklistTemplate: handleSaveChecklistTemplate,
+    openReuseDialog,
+    setReuseOpen,
+    setProjectId,
+    setSelectedBlockId,
+    setSelectedFpId,
+    initialScopeVersionRef,
+    initialUrlStepRef,
+    handleReorderViewerTabs,
+    setSplitRoot,
+    handleOpenCtsTreeSplit,
+    handleTogglePaneViewMode,
+    handleSavePrimaryTargetLvt,
+    handleSaveViewerPreset,
+    handleDeleteViewerPreset,
+    handleSaveChecklistTemplate,
     setReviewPins,
     setChecklistVerdicts,
     setOverallVerdict,
     setSummaryNote,
     setWizardStep,
-    selectChecklistView: (itemId, viewId, itemNumber, itemTitle) =>
-      checklistActionsRef.current.selectChecklistView(itemId, viewId, itemNumber, itemTitle, { matchAnyItemTab: false }),
-    addChecklistView: (itemId, itemNumber, itemTitle, caption) =>
-      checklistActionsRef.current.addChecklistView(itemId, itemNumber, itemTitle, caption),
-    removeChecklistView: (itemId, viewId) =>
-      checklistActionsRef.current.removeChecklistView(itemId, viewId),
-    updateChecklistViewCaption: (itemId, viewId, caption) =>
-      checklistActionsRef.current.updateChecklistViewCaption(itemId, viewId, caption),
-    resetChecklistView: (itemId, viewId, itemNumber, itemTitle) =>
-      checklistActionsRef.current.resetChecklistView(itemId, viewId, itemNumber, itemTitle),
-    addCustomView: caption =>
-      checklistActionsRef.current.addCustomView(caption),
-    selectCustomView: viewId =>
-      checklistActionsRef.current.selectCustomView(viewId),
-    removeCustomView: viewId =>
-      checklistActionsRef.current.removeCustomView(viewId),
-    updateCustomViewCaption: (viewId, caption) =>
-      checklistActionsRef.current.updateCustomViewCaption(viewId, caption),
-    restoreChecklistViewsState: (prevChk, prevCustom) =>
-      checklistActionsRef.current.restoreChecklistViewsState(prevChk, prevCustom),
-    createWindowTab: title => handleAddWindowTab(title),
-    selectViewerTab: handleSelectViewerTab,
-    renameViewerTab: handleRenameViewerTab,
-    closeViewerTab: handleCloseViewerTab,
-    splitPane: (srcId, axis, targetFpId) => handleSplitPane(srcId, axis, targetFpId),
-    applyCompareLayout: handleApplyCompareLayout,
+    checklistActionsRef,
+    handleAddWindowTab,
+    handleSelectViewerTab,
+    handleRenameViewerTab,
+    handleCloseViewerTab,
+    handleSplitPane,
+    handleApplyCompareLayout,
     focusPane,
-    closeSplitPane: handleCloseSplitPane,
-    unsplitAll: handleUnsplitAll,
-    swapTwoPanes: handleSwapTwoPanes,
+    handleCloseSplitPane,
+    handleUnsplitAll,
+    handleSwapTwoPanes,
     setCameraSync,
-    applyViewerPreset: handleApplyViewerPreset,
-    openConfluenceDialog: openPublishDialog,
-    saveReview: handleSaveReview,
-    saveProposal: handleSaveProposal,
+    handleApplyViewerPreset,
+    openPublishDialog,
+    handleSaveReview,
+    handleSaveProposal,
     setNotice,
-  }
-
+  })
   const fsStageH = Math.max(360, fullscreenBounds.h - fullscreenBounds.topInset - fullscreenBounds.bottomInset)
   const floatingNavDefaultWidth = Math.min(680, Math.max(360, effectiveInspectorWidth || (fullscreenBounds.w >= 2560 ? 520 : 430)))
   const floatingNavDefaultHeight = Math.max(
@@ -4434,821 +2668,337 @@ export default function FloorplanReviewPage() {
           </pre>
         </section>
       ) : (
-        <div
-          ref={el => {
-            workspaceGridRef.current = el
-            setWorkspaceGridEl(el)
-          }}
-          className={`fp-workspace-grid${isSplit ? ' is-split' : ''}${isInspectorWide ? ' is-wide-inspector' : ''}${isCtsPanelActive ? ' is-cts-active' : ''}${inspectorResizing ? ' is-resizing-inspector' : ''}${splitResizing ? ' is-split-resizing' : ''}${isFullscreen ? ' is-fullscreen' : ''}${floatingNavInteracting || aiInteracting ? ' is-floating-nav-interacting' : ''}`}
-          style={isFullscreen ? undefined : ({ '--fp-inspector-width': `${effectiveInspectorWidth}px` } as CSSProperties)}
-        >
-          <div
-            ref={splitWorkspaceRef}
-            className={`fp-split-workspace${isSplit ? ' is-split' : ''}`}
-            style={isSplit && !isFullscreen ? { height: `${splitWorkspaceHeight}px` } : undefined}
-          >
-            {isSplit && (
-              <div className="fp-split-bar" role="toolbar" aria-label="분할 창 제어">
-                <div className="fp-split-bar-left">
-                  <span className="fp-split-count-pill">{paneCount}분할 비교</span>
-                  <span className="fp-split-focus-label" title={focusedContextText}>
-                    포커스: <strong>창 {focusedPaneNumber}</strong>
-                    {focusedContextText ? ` · ${focusedContextText}` : ''}
-                  </span>
-                </div>
-                <div className="fp-split-bar-actions">
-                  <button
-                    type="button"
-                    className={`fp-split-bar-btn${cameraSync ? ' is-active' : ''}`}
-                    aria-pressed={cameraSync}
-                    title={cameraSync ? '줌·팬 동기화 끄기' : '모든 분할 창의 줌·팬 동기화 켜기'}
-                    onClick={handleToggleCameraSync}
-                  >
-                    {cameraSync ? <Unlink2 size={13} aria-hidden="true" /> : <Link2 size={13} aria-hidden="true" />}
-                    <span>줌·팬 동기화</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="fp-split-bar-btn"
-                    title="모든 분할 창 화면 맞춤"
-                    onClick={handleFitAllPanes}
-                  >
-                    <Scan size={13} aria-hidden="true" />
-                    <span>모두 맞춤</span>
-                  </button>
-                  {paneCount === 2 && (
-                    <button
-                      type="button"
-                      className="fp-split-bar-btn"
-                      title="분할 창 위치 바꾸기"
-                      onClick={handleSwapTwoPanes}
-                    >
-                      <ArrowLeftRight size={13} aria-hidden="true" />
-                      <span>위치 바꾸기</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className={`fp-split-bar-btn${isFullscreen ? ' is-active' : ''}`}
-                    aria-pressed={isFullscreen}
-                    title={isFullscreen ? '전체화면 종료 (Esc)' : '전체화면으로 비교하기'}
-                    onClick={handleToggleFullscreen}
-                  >
-                    {isFullscreen ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
-                    <span>{isFullscreen ? '전체화면 종료' : '전체화면'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="fp-split-bar-btn is-danger"
-                    title="모든 분할 창 닫고 단일 창으로 돌아가기"
-                    onClick={handleUnsplitAll}
-                  >
-                    <X size={13} aria-hidden="true" />
-                    <span>분할 해제</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div ref={splitHostRef} className={`fp-split-host${isSplit ? ' is-split' : ''}`}>
-              <div
-                key={PRIMARY_PANE_ID}
-                data-pane-id={PRIMARY_PANE_ID}
-                className={`fp-split-pane${isSplit ? ' is-split' : ''}${isSplit && focusedPaneId === PRIMARY_PANE_ID ? ' is-focused' : ''}`}
-                style={isSplit && primaryRect ? leafRectToStyle(primaryRect) : undefined}
-                onPointerDown={() => {
-                  if (isSplit) focusPane(PRIMARY_PANE_ID)
-                }}
-              >
-                {isSplit && (
-                  <SplitPaneHeader
-                    paneNumber={primaryPaneNumber}
-                    isPrimary
-                    isFocused={focusedPaneId === PRIMARY_PANE_ID}
-                    paneCount={paneCount}
-                    projects={projects}
-                    projectId={projectId}
-                    selectedBlockId={selectedBlockId}
-                    workspace={workspace}
-                    selectedFpId={selectedFpId}
-                    loading={isDbLoading}
-                    viewMode={primaryPaneMode}
-                    hasCtsPack={Boolean(ctsPackStore || detail?.cts_pack)}
-                    onChangeViewMode={setPrimaryPaneMode}
-                    onFocus={() => focusPane(PRIMARY_PANE_ID)}
-                    onChangeProject={nextPid => {
-                      if (nextPid === projectId) return
-                      setProjectId(nextPid)
-                      setSelectedFpId('')
-                      setCompareFpId('')
-                      setSelectedUploadId('')
-                      initialScopeVersionRef.current = ''
-                      initialUrlStepRef.current = null
-                      if (nextPid && atlas.scope.projectId && atlas.scope.projectId !== nextPid) {
-                        void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' })
-                      }
-                    }}
-                    onChangeBlock={nextBid => {
-                      if (nextBid === selectedBlockId) return
-                      setSelectedBlockId(nextBid)
-                      setSelectedFpId('')
-                      setCompareFpId('')
-                      setSelectedUploadId('')
-                      initialScopeVersionRef.current = ''
-                      initialUrlStepRef.current = null
-                      const blkObj = blocks.find(b => (b.area_id || b.id) === nextBid)
-                      if (project && blkObj) {
-                        void atlas.selectScope({ projectId: project.id, blockId: blkObj.id, versionId: '' })
-                      }
-                    }}
-                    onChangeFpId={nextFpId => {
-                      const row = (workspace?.versions || []).find(v => v.id === nextFpId)
-                      selectSnapshot(
-                        nextFpId,
-                        resolveVersionStage(row),
-                        row?.native_version_id || null,
-                      )
-                    }}
-                    onSplit={axis => handleSplitPane(PRIMARY_PANE_ID, axis)}
-                    onClose={() => handleCloseSplitPane(PRIMARY_PANE_ID)}
-                    onContextMenu={pos => openPaneContextMenu(PRIMARY_PANE_ID, pos, 'header')}
-                  />
-                )}
-                {isSplit && primaryPaneMode === 'cts_tree' ? (
-                  ctsPackStore ? (
-                    <div
-                      className="fp-pane-cts-host"
-                      onContextMenu={e => {
-                        e.preventDefault()
-                        e.stopPropagation()
-                        focusPane(PRIMARY_PANE_ID)
-                        openPaneContextMenu(PRIMARY_PANE_ID, { clientX: e.clientX, clientY: e.clientY }, 'canvas')
-                      }}
-                    >
-                      <CtsAnalyzerDock
-                        store={ctsPackStore}
-                        view={ctsView}
-                        onViewChange={handleCtsViewChange}
-                        dockTab="tree"
-                        onDockTabChange={next => {
-                          if (next === 'sinks') {
-                            focusPane(PRIMARY_PANE_ID)
-                            openCtsPanelSubTab('sinks')
-                          }
-                        }}
-                        hoveredNodeId={ctsHoveredNodeId}
-                        onHoverNode={setCtsHoveredNodeId}
-                        hoveredSinkIdx={ctsHoveredSinkIdx}
-                        onHoverSink={setCtsHoveredSinkIdx}
-                        onFocusNodeInLayout={(xUm, yUm) => {
-                          // If a secondary layout pane shares the same version, focus it; else fall back to primary canvas.
-                          for (const ctrl of secondaryControllersRef.current.values()) {
-                            if (ctrl.getViewMode() === 'layout' && ctrl.getSource().fpId === selectedFpId) {
-                              ctrl.getCanvasHandle()?.focusPoint(xUm, yUm, 1.8)
-                              return
-                            }
-                          }
-                          canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)
-                        }}
-                        layoutMode="pane"
-                        initialGraphMode="latency"
-                      />
-                    </div>
-                  ) : ctsBusy || detailPending || workspacePending ? (
-                    <div className="fp-pane-empty" role="status" aria-live="polite">
-                      <LoaderCircle size={22} className="spin" aria-hidden="true" />
-                      <strong>CTS Tree 데이터를 불러오는 중…</strong>
-                    </div>
-                  ) : (
-                    <div className="fp-pane-empty">
-                      <GitBranch size={20} aria-hidden="true" />
-                      <strong>선택한 버전에 CTS 데이터가 없습니다</strong>
-                      <p>CTS 팩이 포함된 버전을 선택하거나 도면 뷰로 전환하세요.</p>
-                      <button type="button" className="fp-cts-mini-btn" onClick={() => setPrimaryPaneMode('layout')}>
-                        도면으로 전환
-                      </button>
-                    </div>
-                  )
-                ) : !detail?.scene ? (
-                  <div className="fp-pane-empty">
-                    {workspacePending || detailPending ? (
-                      <>
-                        <LoaderCircle size={22} className="spin" aria-hidden="true" />
-                        <strong>{detailPending ? 'Floorplan DB를 불러오는 중…' : '버전 목록을 불러오는 중…'}</strong>
-                      </>
-                    ) : (
-                      <>
-                        <Terminal size={20} aria-hidden="true" />
-                        <strong>수집된 Floorplan 데이터가 없습니다</strong>
-                        <p>상단 선택바에서 다른 프로젝트 · 블록 · 버전을 선택하세요.</p>
-                      </>
-                    )}
-                  </div>
-                ) : (
-                  <FloorplanCanvas
-                    scene={detail.scene}
-                    compareScene={detail.compare_scene}
-                    metrics={detail.metrics}
-                    cellPackStore={cellPackStore}
-                    cellNamePackStore={cellNamePackStore}
-                    pinPackStore={pinPackStore}
-                    cellKindFilter={cellKindFilter}
-                    highlightedCell={highlightedCell}
-                    onSelectCell={setHighlightedCell}
-                    compareCellPackStore={compareCellPackStore}
-                    densityDeltaOn={densityDeltaOn}
-                    onDensityDeltaChange={setDensityDeltaOn}
-                    onDensityMapChange={setActiveDensityMap}
-                    targetLvtPct={primaryTargetLvtPct}
-                    canEditTargetLvt={Boolean(canWrite && selectedBlockId)}
-                    onSaveTargetLvtPct={handleSavePrimaryTargetLvt}
-                    vtSplitLlp={vtSplitLlp}
-                    onVtSplitLlpChange={setVtSplitLlp}
-                    ctsPackStore={ctsPackStore}
-                    routingPackStore={routingPackStore}
-                    routingPackSummary={detail.routing_pack ?? null}
-                    onRequestRoutingPack={() => setRoutingPackRequested(true)}
-                    fpVersionId={detail.fp_version.id}
-                    compareFpVersionId={compareFpId && compareFpId !== detail.fp_version.id ? compareFpId : null}
-                    netRoutePackSummary={detail.net_route_pack ?? null}
-                    compareHasNetRoutePack={Boolean(detail.compare_fp_version?.net_route_pack || detail.compare_fp_version?.has_net_route_pack)}
-                    authRequest={auth.request}
-                    demoMode={atlas.demo}
-                    ctsView={ctsView}
-                    onCtsViewChange={handleCtsViewChange}
-                    ctsDockOpen={!isSecondaryFocused && isCtsPanelActive && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree') && !(isFullscreen && floatingNavCollapsed)}
-                    ctsDockTab={ctsPanelTab === 'tree' ? 'tree' : 'sinks'}
-                    onToggleCtsDock={tab => {
-                      focusPane(PRIMARY_PANE_ID)
-                      const target = tab || (ctsPanelTab === 'tree' ? 'tree' : 'sinks')
-                      openCtsPanelSubTab(target, { toggleToOverview: true })
-                    }}
-                    onOpenCtsDockTab={tab => {
-                      focusPane(PRIMARY_PANE_ID)
-                      openCtsPanelSubTab(tab)
-                    }}
-                    ctsHoveredNodeId={ctsHoveredNodeId}
-                    ctsHoveredSinkIdx={ctsHoveredSinkIdx}
-                    onCtsHoverSink={setCtsHoveredSinkIdx}
-                    viewerPresetCount={personalViewerPresets.length + sharedViewerPresets.length}
-                    renderViewerPresetPanel={closeMenu => (
-                      <ViewerPresetMenu
-                        variant="panel"
-                        onClose={closeMenu}
-                        personalPresets={personalViewerPresets}
-                        sharedPresets={sharedViewerPresets}
-                        loading={viewerPresetsLoading}
-                        canManageShared={canManageSharedViewerPresets}
-                        openWindowTabCount={openWindowTabCount}
-                        isWindowTabActive={isWindowTabActive}
-                        onSavePreset={handleSaveViewerPreset}
-                        onApplyPreset={(preset, mode, preserveCamera) => {
-                          handleApplyViewerPreset(preset, mode, preserveCamera)
-                        }}
-                        onDeletePreset={handleDeleteViewerPreset}
-                        onOpenManager={() => openReuseDialog('viewer-presets')}
-                      />
-                    )}
-                    stageLoading={isStageBlockingLoading || isStageBackgroundLoading}
-                    stageLoadingMode={isStageBlockingLoading ? 'blocking' : 'background'}
-                    stageLoadingLabel={dbLoadingLabel}
-                    canvasHandleRef={canvasHandleRef}
-                    fillContainer={isSplit}
-                    isPaneActive={!isSplit || focusedPaneId === PRIMARY_PANE_ID}
-                    onCameraChange={cam => handlePaneCameraChange(PRIMARY_PANE_ID, cam)}
-                    onStageContextMenu={pos => openPaneContextMenu(PRIMARY_PANE_ID, pos, 'canvas')}
-                    onViewerTabContextMenu={(_tabId, pos) => openPaneContextMenu(PRIMARY_PANE_ID, pos, 'tab')}
-                    tabbarExtraActions={!isSplit ? (
-                      <DropdownMenu.Root modal={false}>
-                        <DropdownMenu.Trigger asChild>
-                          <button
-                            type="button"
-                            className="fp-vtab-action-btn"
-                            title="창 분할 (또는 캔버스·탭 우클릭)"
-                            aria-label="창 분할"
-                          >
-                            <Columns2 size={13} aria-hidden="true" />
-                            <span>분할</span>
-                            <ChevronDown size={12} aria-hidden="true" />
-                          </button>
-                        </DropdownMenu.Trigger>
-                        <DropdownMenu.Portal>
-                          <DropdownMenu.Content className="fp-layer-menu" align="end" sideOffset={6} collisionPadding={12}>
-                            <DropdownMenu.Item className="fp-layer-option" onSelect={() => handleSplitPane(PRIMARY_PANE_ID, 'row')}>
-                              <Columns2 size={14} aria-hidden="true" />
-                              <span>좌우 분할</span>
-                            </DropdownMenu.Item>
-                            <DropdownMenu.Item className="fp-layer-option" onSelect={() => handleSplitPane(PRIMARY_PANE_ID, 'col')}>
-                              <Rows2 size={14} aria-hidden="true" />
-                              <span>상하 분할</span>
-                            </DropdownMenu.Item>
-                          </DropdownMenu.Content>
-                        </DropdownMenu.Portal>
-                      </DropdownMenu.Root>
-                    ) : undefined}
-                    onViewStateChange={handleCanvasViewStateChange}
-                    viewerTabs={viewerTabItems}
-                    activeViewerTabId={activeViewerTabId}
-                    pendingViewerTabId={pendingViewerTabId}
-                    onSelectViewerTab={handleSelectViewerTab}
-                    onCloseViewerTab={handleCloseViewerTab}
-                    onAddWindowTab={handleAddWindowTab}
-                    onRenameViewerTab={handleRenameViewerTab}
-                    onReorderViewerTabs={handleReorderViewerTabs}
-                    activeChecklistBanner={activeChecklistBanner}
-                    onAddActiveChecklistView={
-                      activeChecklistView
-                        ? (activeChecklistView.itemId === BIST_CHECKLIST_ITEM_ID
-                            ? undefined
-                            : () => handleAddChecklistView(activeChecklistView.itemId, activeChecklistView.itemNumber, activeChecklistView.itemTitle))
-                        : activeCustomViewId
-                          ? () => { handleAddCustomView() }
-                          : undefined
-                    }
-                    onClearChecklistView={() => {
-                      handleCloseViewerTab(activeViewerTabIdRef.current)
-                    }}
-                    onAddCustomView={isWindowTabActive ? undefined : () => { handleAddCustomView() }}
-                    customViewCount={customViews.length}
-                    tool={tool}
-                    onToolChange={nextTool => {
-                      if (nextTool !== 'inspect' && boundDrawMode) setBoundDrawMode(false)
-                      handleToolChange(nextTool)
-                    }}
-                    selectedInst={selectedInst}
-                    onSelectInst={setSelectedInst}
-                    selectedModule={selectedModule}
-                    moduleLayers={moduleLayers}
-                    onToggleModuleLayer={toggleModuleLayer}
-                    onFocusModule={setSelectedModule}
-                    selectedBistGroup={selectedBistGroup}
-                    onSelectBistGroup={handleSelectBistGroup}
-                    selectedSet={selectedSet}
-                    onSelectedSetChange={setSelectedSet}
-                    colorBy={colorBy}
-                    onColorByChange={setColorBy}
-                    ahbHighlightInsts={ahbHighlightInsts}
-                    userBounds={userBounds}
-                    boundAnalyses={boundAnalyses}
-                    selectedUserBoundId={selectedUserBoundId}
-                    onSelectUserBound={setSelectedUserBoundId}
-                    showUserBoundViolations={showUserBoundViolations}
-                    boundDrawMode={boundDrawMode}
-                    boundDrawFfOnly={boundDrawFfOnly}
-                    onCancelBoundDrawMode={() => setBoundDrawMode(false)}
-                    onFinishDrawBound={handleFinishDrawBound}
-                    onUpdateUserBoundGeometry={handleUpdateUserBoundGeometry}
-                    userBlockages={userBlockages}
-                    onUserBlockagesChange={setUserBlockages}
-                    selectedBlockageId={selectedBlockageId}
-                    onSelectBlockage={setSelectedBlockageId}
-                    blockageDrawKind={blockageDrawKind}
-                    onBlockageDrawKindChange={setBlockageDrawKind}
-                    overrides={overrides}
-                    onOverridesChange={setOverrides}
-                    datapaths={datapaths}
-                    reviewPins={reviewPins}
-                    onAddPinAt={handleAddPinAt}
-                    allowReviewTools={!isWindowTabActive}
-                    canWrite={canWrite}
-                    onlyChangedTcl={onlyChangedTcl}
-                    onOnlyChangedTclChange={setOnlyChangedTcl}
-                    onSaveProposal={handleSaveProposal}
-                    isFullscreen={isFullscreen}
-                    onToggleFullscreen={isSplit ? undefined : handleToggleFullscreen}
-                    fullscreenContextLabel={isSplit ? undefined : fullscreenContextLabel}
-                    floatingNavRightSpan={isFullscreen && !isSplit ? floatingNavRightSpan : 0}
-                    floatingPanelZIndex={{ mod: floatingPanelZIndex.mod, cts: floatingPanelZIndex.cts, pt: floatingPanelZIndex.pt }}
-                    onFocusFloatingPanel={bringFloatingPanelToFront}
-                  />
-                )}
-              </div>
-
-              {secondaryLeaves.map(leaf => {
-                const initSrc = secondaryPaneConfigs[leaf.paneId] || {
-                  projectId,
-                  blockId: selectedBlockId,
-                  fpId: selectedFpId,
-                }
-                const paneNum = leaf.orderIndex + 1
-                const isFocused = focusedPaneId === leaf.paneId
-                return (
-                  <div
-                    key={leaf.paneId}
-                    data-pane-id={leaf.paneId}
-                    className={`fp-split-pane is-split is-secondary${isFocused ? ' is-focused' : ''}`}
-                    style={leafRectToStyle(leaf)}
-                  >
-                    <SecondarySplitPane
-                      paneId={leaf.paneId}
-                      paneNumber={paneNum}
-                      paneCount={paneCount}
-                      isFocused={isFocused}
-                      isFullscreen={isFullscreen}
-                      floatingNavCollapsed={floatingNavCollapsed}
-                      projects={projects}
-                      demo={atlas.demo}
-                      catalog={atlas.catalog}
-                      authRequest={auth.request}
-                      initialSource={initSrc}
-                      onFocus={() => focusPane(leaf.paneId)}
-                      onSplit={axis => handleSplitPane(leaf.paneId, axis)}
-                      onClose={() => handleCloseSplitPane(leaf.paneId)}
-                      onOpenContextMenu={(pos, src) => openPaneContextMenu(leaf.paneId, pos, src)}
-                      onCameraChange={cam => handlePaneCameraChange(leaf.paneId, cam)}
-                      onRegisterController={handleRegisterSecondaryController}
-                      onInspectorBindingChange={handleSecondaryInspectorBinding}
-                      onOpenFloatingNav={() => {
-                        setFloatingNavCollapsed(false)
-                        bringFloatingPanelToFront('nav')
-                      }}
-                      blockTargetOverrides={blockTargetOverrides}
-                      onSaveBlockTargetLvt={handleSaveBlockTargetLvt}
-                      primaryCtsLink={primaryCtsLink}
-                    />
-                  </div>
-                )
-              })}
-
-              {isSplit && splitLayout.dividers.map(div => (
-                <SplitDividerHandle
-                  key={div.branchId}
-                  divider={div}
-                  hostRef={splitHostRef}
-                  onRatioChange={handleSplitRatioChange}
-                  onDraggingChange={setSplitResizing}
-                />
-              ))}
-            </div>
-
-            {detail?.scene && (
-              <FloorplanAiCommandBar
-                hostRef={aiCommandHostRef}
-                stageRef={splitWorkspaceRef}
-                stageBounds={aiStageBounds}
-                collapsed={aiCommandCollapsed}
-                onToggleCollapse={handleToggleAiCommandBar}
-                focusSignal={aiFocusSignal}
-                zIndex={isSplit ? 24 + floatingZOrder.indexOf('ai') : floatingPanelZIndex.ai}
-                onFocus={() => bringFloatingPanelToFront('ai')}
-                onInteractingChange={setAiInteracting}
-                authRequest={auth.request}
-                demo={atlas.demo}
-                areaProjectId={areaProjectId || undefined}
-                hasCtsPack={Boolean(isSecondaryFocused ? focusedSecondaryBinding.ctsPackStore : ctsPackStore)}
-                hasRoutingPack={Boolean(detail?.routing_pack || routingPackStore)}
-                hasCompareScene={Boolean(detail?.compare_scene)}
-                isSplit={isSplit}
-                focusedPaneNumber={focusedPaneNumber}
-                canWrite={canWrite}
-              />
-            )}
-          </div>
-          {!isFullscreen && (
-            <div
-              className="fp-inspector-resizer"
-              role="separator"
-              tabIndex={0}
-              aria-label="오른쪽 패널 너비 조절"
-              aria-orientation="vertical"
-              aria-valuemin={INSPECTOR_MIN_WIDTH}
-              aria-valuemax={maxInspectorWidth}
-              aria-valuenow={effectiveInspectorWidth}
-              aria-valuetext={`${effectiveInspectorWidth}픽셀`}
-              title="드래그로 오른쪽 패널 크기 조절 · 더블클릭하면 기본 너비로 복원"
-              onPointerDown={handleInspectorResizePointerDown}
-              onPointerMove={handleInspectorResizePointerMove}
-              onPointerUp={handleInspectorResizePointerUp}
-              onPointerCancel={handleInspectorResizePointerCancel}
-              onLostPointerCapture={handleInspectorResizeLostCapture}
-              onKeyDown={handleInspectorResizeKeyDown}
-              onDoubleClick={handleInspectorResizeDoubleClick}
-            />
-          )}
-          <FloatingLegendPanel
-            floating={isFullscreen}
-            storageKey="design_atlas.fp.floating_nav.v1"
-            className="fp-floating-nav"
-            ariaLabel="Floorplan 플로팅 검토 패널"
-            title={<span>검토 패널</span>}
-            headerExtra={<span className="fp-fl-nav-tab-badge">{activeInspectorTabLabel}</span>}
-            stageSize={{ w: fullscreenBounds.w, h: fullscreenBounds.h }}
-            stageRef={workspaceGridRef}
-            topInset={fullscreenBounds.topInset}
-            bottomInset={fullscreenBounds.bottomInset}
-            defaultTop={isSplit ? 82 : 12}
-            defaultRight={12}
-            defaultWidth={floatingNavDefaultWidth}
-            defaultHeight={floatingNavDefaultHeight}
-            defaultMaxWidth={760}
-            defaultMaxHeightRatio={0.85}
-            collapsedMaxWidth={320}
-            minWidth={320}
-            minHeight={220}
-            zIndex={isSplit ? 24 + floatingZOrder.indexOf('nav') : floatingPanelZIndex.nav}
-            onFocus={() => bringFloatingPanelToFront('nav')}
-            collapsed={floatingNavCollapsed}
-            onToggleCollapse={handleToggleFloatingNav}
-            hideLabel="오른쪽 네비게이션바 숨기기 (한 줄로 접기)"
-            hideTitle="숨기기 (한 줄로 접기)"
-            expandLabel="오른쪽 네비게이션바 다시 보기"
-            expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
-            resetLabel="검토 패널 위치·크기 초기화"
-            onInteractingChange={setFloatingNavInteracting}
-            onAnchoredRightSpanChange={setFloatingNavRightSpan}
-          >
-            <FloorplanInspector
-              scene={isSecondaryFocused ? focusedSecondaryBinding.scene : (detail?.scene || null)}
-              cellPackStore={isSecondaryFocused ? focusedSecondaryBinding.cellPackStore : cellPackStore}
-              cellPackLoading={isSecondaryFocused ? focusedSecondaryBinding.cellPackLoading : cellPackLoading}
-              cellNamePackStore={isSecondaryFocused ? focusedSecondaryBinding.cellNamePackStore : cellNamePackStore}
-              cellKindFilter={isSecondaryFocused ? focusedSecondaryBinding.cellKindFilter : cellKindFilter}
-              onCellKindFilterChange={isSecondaryFocused ? focusedSecondaryBinding.onCellKindFilterChange : setCellKindFilter}
-              highlightedCell={isSecondaryFocused ? focusedSecondaryBinding.highlightedCell : highlightedCell}
-              onFocusCell={
-                isSecondaryFocused
-                  ? focusedSecondaryBinding.onFocusCell
-                  : cell => {
-                      setHighlightedCell(cell)
-                      if (cell) canvasHandleRef.current?.focusPoint(cell.x, cell.y, 6)
-                    }
-              }
-              ctsPackStore={isSecondaryFocused ? focusedSecondaryBinding.ctsPackStore : ctsPackStore}
-              ctsPackLoading={isSecondaryFocused ? focusedSecondaryBinding.ctsPackLoading : ctsBusy}
-              ctsView={isSecondaryFocused ? focusedSecondaryBinding.ctsView : ctsView}
-              onCtsViewChange={isSecondaryFocused ? focusedSecondaryBinding.onCtsViewChange : handleCtsViewChange}
-              inspectorTab={isSecondaryFocused ? focusedSecondaryBinding.inspectorTab : inspectorTab}
-              onInspectorTabChange={isSecondaryFocused ? focusedSecondaryBinding.onInspectorTabChange : handleInspectorTabChange}
-              wizardStep={wizardStep}
-              onWizardStepChange={setWizardStep}
-              onEnterHardMacroTab={isSecondaryFocused ? focusedSecondaryBinding.onEnterHardMacroTab : handleEnterHardMacroTab}
-              onEnterCtsTab={isSecondaryFocused ? focusedSecondaryBinding.onEnterCtsTab : handleEnterCtsTab}
-              viewTransitionActive={isSecondaryFocused ? false : viewTransitionBusy}
-              onScheduleViewTransition={isSecondaryFocused ? undefined : scheduleViewTransition}
-              onCancelViewTransition={isSecondaryFocused ? undefined : cancelPendingViewTransition}
-              ctsPanelTab={isSecondaryFocused ? focusedSecondaryBinding.ctsPanelTab : ctsPanelTab}
-              onCtsPanelTabChange={isSecondaryFocused ? focusedSecondaryBinding.onCtsPanelTabChange : handleCtsPanelTabChange}
-              ctsHoveredNodeId={isSecondaryFocused ? focusedSecondaryBinding.ctsHoveredNodeId : ctsHoveredNodeId}
-              onCtsHoverNode={isSecondaryFocused ? focusedSecondaryBinding.onCtsHoverNode : setCtsHoveredNodeId}
-              ctsHoveredSinkIdx={isSecondaryFocused ? focusedSecondaryBinding.ctsHoveredSinkIdx : ctsHoveredSinkIdx}
-              onCtsHoverSink={isSecondaryFocused ? focusedSecondaryBinding.onCtsHoverSink : setCtsHoveredSinkIdx}
-              inspectorWide={isInspectorWide}
-              onToggleInspectorWide={isFullscreen ? undefined : () => {
-                setCustomInspectorWidth(null)
-                writeStoredInspectorWidth(null)
-                setInspectorWidthOverride(isInspectorWide ? 'narrow' : 'wide')
-              }}
-              onFocusCtsPoint={
-                isSecondaryFocused
-                  ? focusedSecondaryBinding.onFocusCtsPoint
-                  : (xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)
-              }
-              onOpenCtsTreeInSplit={(axis, mode) => handleOpenCtsTreeSplit(focusedPaneId, axis, mode)}
-              onToggleAllInstances={isSecondaryFocused ? focusedSecondaryBinding.onToggleAllInstances : handleToggleAllInstances}
-              isTop={isSecondaryFocused ? focusedSecondaryBinding.isTop : activeIsTop}
-              selectedInst={isSecondaryFocused ? focusedSecondaryBinding.selectedInst : selectedInst}
-              onSelectInst={isSecondaryFocused ? focusedSecondaryBinding.onSelectInst : setSelectedInst}
-              selectedModule={isSecondaryFocused ? focusedSecondaryBinding.selectedModule : selectedModule}
-              onSelectModule={isSecondaryFocused ? focusedSecondaryBinding.onSelectModule : handleSelectModule}
-              onFocusModule={isSecondaryFocused ? focusedSecondaryBinding.onFocusModule : setSelectedModule}
-              moduleLayers={isSecondaryFocused ? focusedSecondaryBinding.moduleLayers : moduleLayers}
-              onModuleLayersChange={
-                isSecondaryFocused
-                  ? focusedSecondaryBinding.onModuleLayersChange
-                  : next => { pendingCellPackDefaultRef.current = null; setModuleLayers(next) }
-              }
-              onToggleModuleLayer={isSecondaryFocused ? focusedSecondaryBinding.onToggleModuleLayer : toggleModuleLayer}
-              onClearModuleLayers={
-                isSecondaryFocused
-                  ? focusedSecondaryBinding.onClearModuleLayers
-                  : () => { pendingCellPackDefaultRef.current = null; setModuleLayers([]); setSelectedModule('') }
-              }
-              selectedSet={isSecondaryFocused ? focusedSecondaryBinding.selectedSet : selectedSet}
-              overrides={isSecondaryFocused ? EMPTY_OVERRIDES_MAP : overrides}
-              onOverridesChange={isSecondaryFocused ? undefined : setOverrides}
-              userBlockages={isSecondaryFocused ? undefined : userBlockages}
-              onUserBlockagesChange={isSecondaryFocused ? undefined : setUserBlockages}
-              selectedBlockageId={isSecondaryFocused ? null : selectedBlockageId}
-              onSelectBlockage={isSecondaryFocused ? undefined : setSelectedBlockageId}
-              onFocusBlockage={isSecondaryFocused ? undefined : handleFocusBlockage}
-              blockageDrawKind={isSecondaryFocused ? null : blockageDrawKind}
-              onBlockageDrawKindChange={isSecondaryFocused ? undefined : setBlockageDrawKind}
-              onEnsureHaloLayerOn={isSecondaryFocused ? undefined : handleEnsureHaloLayerOn}
-              metrics={isSecondaryFocused ? focusedSecondaryBinding.metrics : (detail?.metrics || null)}
-              activeDensityMap={isSecondaryFocused ? focusedSecondaryBinding.activeDensityMap : activeDensityMap}
-              onToggleDensityMap={isSecondaryFocused ? focusedSecondaryBinding.onToggleDensityMap : handleToggleDensityMap}
-              targetLvtPct={isSecondaryFocused ? focusedSecondaryBinding.targetLvtPct : primaryTargetLvtPct}
-              canEditTargetLvt={isSecondaryFocused ? focusedSecondaryBinding.canEditTargetLvt : Boolean(canWrite && selectedBlockId)}
-              onSaveTargetLvtPct={isSecondaryFocused ? focusedSecondaryBinding.onSaveTargetLvtPct : handleSavePrimaryTargetLvt}
-              vtSplitLlp={isSecondaryFocused ? focusedSecondaryBinding.vtSplitLlp : vtSplitLlp}
-              onVtSplitLlpChange={isSecondaryFocused ? focusedSecondaryBinding.onVtSplitLlpChange : setVtSplitLlp}
-              availableUploads={isSecondaryFocused ? focusedSecondaryBinding.availableUploads : blockUploads}
-              selectedUploadId={isSecondaryFocused ? focusedSecondaryBinding.selectedUploadId : selectedUploadId}
-              onSelectUploadId={isSecondaryFocused ? focusedSecondaryBinding.onSelectUploadId : setSelectedUploadId}
-              overallVerdict={overallVerdict}
-              onOverallVerdictChange={setOverallVerdict}
-              summaryNote={summaryNote}
-              onSummaryNoteChange={setSummaryNote}
-              checklistTemplate={activeChecklistTpl}
-              checklistCopiedFrom={workspace?.checklist_template.copied_from}
-              onSaveChecklistTemplate={handleSaveChecklistTemplate}
-              onOpenChecklistReuse={() => openReuseDialog('project')}
-              checklistVerdicts={checklistVerdicts}
-              onChecklistVerdictsChange={setChecklistVerdicts}
-              reviewPins={reviewPins}
-              onReviewPinsChange={setReviewPins}
-              ahbSramList={ahbSramList}
-              onAhbSramListChange={setAhbSramList}
-              highlightAhbOnCanvas={highlightAhbOnCanvas}
-              onHighlightAhbOnCanvasChange={setHighlightAhbOnCanvas}
-              blockName={selectedBlock?.name}
-              userBounds={userBounds}
-              onUserBoundsChange={setUserBounds}
-              boundAnalyses={boundAnalyses}
-              selectedUserBoundId={selectedUserBoundId}
-              onSelectUserBound={setSelectedUserBoundId}
-              onFocusUserBound={handleFocusUserBound}
-              showUserBoundViolations={showUserBoundViolations}
-              onShowUserBoundViolationsChange={setShowUserBoundViolations}
-              boundDrawMode={boundDrawMode}
-              onBoundDrawModeChange={handleBoundDrawModeChange}
-              boundDrawFfOnly={boundDrawFfOnly}
-              onBoundDrawFfOnlyChange={setBoundDrawFfOnly}
-              boundPreferredTool={boundPreferredTool}
-              onBoundPreferredToolChange={setBoundPreferredTool}
-              onEnsureBoundsLayerOn={handleEnsureBoundsLayerOn}
-              onHighlightBoundTargets={handleHighlightBoundTargets}
-              checklistViews={resolvedChecklistViews}
-              activeChecklistView={activeChecklistView}
-              onSelectChecklistView={handleSelectChecklistView}
-              onAddChecklistView={handleAddChecklistView}
-              onRemoveChecklistView={handleRemoveChecklistView}
-              onUpdateChecklistViewCaption={handleUpdateChecklistViewCaption}
-              onResetChecklistView={handleResetChecklistView}
-              customViews={customViews}
-              activeCustomViewId={activeCustomViewId}
-              onSelectCustomView={handleSelectCustomView}
-              onAddCustomView={() => { handleAddCustomView() }}
-              onRemoveCustomView={handleRemoveCustomView}
-              onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
-              onSaveReview={handleSaveReview}
-              onOpenConfluence={openPublishDialog}
-              detailLoadSeq={isSecondaryFocused ? focusedSecondaryBinding.detailLoadSeq : detailLoadSeq}
-              canWrite={isSecondaryFocused ? false : canWrite}
-              linkedPaneBanner={isSplit ? {
-                paneNumber: focusedPaneNumber,
-                contextText: focusedContextText,
-                isSecondary: isSecondaryFocused,
-                onFocusPrimary: () => focusPane(PRIMARY_PANE_ID),
-              } : null}
-              hideReviewTab={isSecondaryFocused}
-            />
-          </FloatingLegendPanel>
-        </div>
-      )}
-
-      <FloorplanContextMenu
-        menu={contextMenu}
-        paneCount={paneCount}
-        isSplit={isSplit}
-        cameraSync={cameraSync}
-        canAddWindowTab={!isSplit}
-        hasCtsPack={contextMenuMeta.hasCtsPack}
-        paneViewMode={contextMenuMeta.viewMode}
-        onClose={() => setContextMenu(null)}
-        onSplit={handleSplitPane}
-        onSplitCtsTree={(paneId, axis) => handleOpenCtsTreeSplit(paneId, axis, 'latency')}
-        onTogglePaneViewMode={handleTogglePaneViewMode}
-        onClosePane={handleCloseSplitPane}
-        onUnsplitAll={handleUnsplitAll}
-        onSwapPanes={paneCount === 2 ? handleSwapTwoPanes : undefined}
-        onToggleCameraSync={handleToggleCameraSync}
-        onFitPane={handleFitPane}
-        onFitAllPanes={handleFitAllPanes}
-        onAddWindowTab={!isSplit ? handleAddWindowTab : undefined}
-      />
-
-      {detail && detail.scene && (
-        <OffscreenFloorplanCaptureHost
-          hostRef={offscreenHostRef}
-          scene={detail.scene}
-          compareScene={detail.compare_scene}
-          metrics={detail.metrics}
-          cellPackStore={cellPackStore}
+        <FloorplanWorkspaceGridView
+          workspaceGridRef={workspaceGridRef}
+          setWorkspaceGridEl={setWorkspaceGridEl}
+          isSplit={isSplit}
+          isInspectorWide={isInspectorWide}
+          isCtsPanelActive={isCtsPanelActive}
+          inspectorResizing={inspectorResizing}
+          splitResizing={splitResizing}
+          isFullscreen={isFullscreen}
+          floatingNavInteracting={floatingNavInteracting}
+          aiInteracting={aiInteracting}
+          effectiveInspectorWidth={effectiveInspectorWidth}
+          splitWorkspaceRef={splitWorkspaceRef}
+          splitWorkspaceHeight={splitWorkspaceHeight}
+          paneCount={paneCount}
+          focusedContextText={focusedContextText}
+          focusedPaneNumber={focusedPaneNumber}
+          cameraSync={cameraSync}
+          handleToggleCameraSync={handleToggleCameraSync}
+          handleFitAllPanes={handleFitAllPanes}
+          handleSwapTwoPanes={handleSwapTwoPanes}
+          handleToggleFullscreen={handleToggleFullscreen}
+          handleUnsplitAll={handleUnsplitAll}
+          splitHostRef={splitHostRef}
+          focusedPaneId={focusedPaneId}
+          primaryRect={primaryRect}
+          focusPane={focusPane}
+          primaryPaneNumber={primaryPaneNumber}
+          projects={projects}
+          projectId={projectId}
+          selectedBlockId={selectedBlockId}
+          workspace={workspace}
+          selectedFpId={selectedFpId}
+          isDbLoading={isDbLoading}
+          primaryPaneMode={primaryPaneMode}
           ctsPackStore={ctsPackStore}
-          routingPackStore={routingPackStore}
-          targetLvtPct={primaryTargetLvtPct}
+          detail={detail}
+          setPrimaryPaneMode={setPrimaryPaneMode}
+          setProjectId={setProjectId}
+          setSelectedFpId={setSelectedFpId}
+          setCompareFpId={setCompareFpId}
+          setSelectedUploadId={setSelectedUploadId}
+          initialScopeVersionRef={initialScopeVersionRef}
+          initialUrlStepRef={initialUrlStepRef}
+          atlas={atlas}
+          setSelectedBlockId={setSelectedBlockId}
+          blocks={blocks}
+          project={project}
+          selectSnapshot={selectSnapshot}
+          handleSplitPane={handleSplitPane}
+          handleCloseSplitPane={handleCloseSplitPane}
+          openPaneContextMenu={openPaneContextMenu}
+          ctsView={ctsView}
+          handleCtsViewChange={handleCtsViewChange}
+          openCtsPanelSubTab={openCtsPanelSubTab}
+          ctsHoveredNodeId={ctsHoveredNodeId}
+          setCtsHoveredNodeId={setCtsHoveredNodeId}
+          ctsHoveredSinkIdx={ctsHoveredSinkIdx}
+          setCtsHoveredSinkIdx={setCtsHoveredSinkIdx}
+          secondaryControllersRef={secondaryControllersRef}
+          canvasHandleRef={canvasHandleRef}
+          ctsBusy={ctsBusy}
+          detailPending={detailPending}
+          workspacePending={workspacePending}
+          cellPackStore={cellPackStore}
+          cellNamePackStore={cellNamePackStore}
+          pinPackStore={pinPackStore}
+          cellKindFilter={cellKindFilter}
+          highlightedCell={highlightedCell}
+          setHighlightedCell={setHighlightedCell}
+          compareCellPackStore={compareCellPackStore}
+          densityDeltaOn={densityDeltaOn}
+          setDensityDeltaOn={setDensityDeltaOn}
+          setActiveDensityMap={setActiveDensityMap}
+          primaryTargetLvtPct={primaryTargetLvtPct}
+          canWrite={canWrite}
+          handleSavePrimaryTargetLvt={handleSavePrimaryTargetLvt}
           vtSplitLlp={vtSplitLlp}
-          ahbSramList={ahbSramList}
-          userBounds={userBounds}
-          userBlockages={userBlockages}
-          boundAnalyses={boundAnalyses}
-          showUserBoundViolations={showUserBoundViolations}
-          overrides={overrides}
-          datapaths={datapaths}
-          reviewPins={reviewPins}
-        />
-      )}
-
-      {detail && workspace && (
-        <ConfluencePublishDialog
-          open={publishOpen}
-          onOpenChange={setPublishOpen}
-          projectName={project?.name || ''}
-          blockName={selectedBlock?.name || ''}
-          blockId={selectedBlockId}
-          fpVer={detail.fp_version.fp_ver}
-          isTop={activeIsTop}
-          projectConfluence={workspace.project_confluence}
-          blockConfluence={workspace.block_confluence[selectedBlockId]}
-          patStatus={workspace.confluence_pat}
-          proposals={detail.proposals}
-          extraAttachments={detail.attachments}
-          publishes={detail.publishes}
-          hasBist={Boolean(detail.scene?.bist_summary?.length)}
-          hasDatapaths={datapaths.length > 0}
-          hasMetrics={Boolean(detail.metrics)}
-          overallVerdict={overallVerdict}
-          onOverallVerdictChange={setOverallVerdict}
-          summaryNote={summaryNote}
-          onSummaryNoteChange={setSummaryNote}
-          checklistTemplate={activeChecklistTpl}
-          checklistVerdicts={checklistVerdicts}
-          onChecklistVerdictsChange={setChecklistVerdicts}
-          reviewPins={reviewPins}
-          datapaths={datapaths}
-          ahbSramList={ahbSramList}
-          userBounds={userBounds}
-          userBoundsSummary={userBoundsSummary}
-          checklistViews={resolvedChecklistViews}
-          customViews={customViews}
-          onAddCustomView={handleAddCustomView}
-          onRemoveCustomView={handleRemoveCustomView}
-          onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
-          onCaptureAllChecklistViews={handleCaptureAllChecklistViews}
-          activeInstancesSummary={activeInstancesSummary}
-          ctsClocksSummary={ctsPackStore ? ctsPackStore.getOrderedClockSummaries() : []}
-          siblingSteps={detail.sibling_steps || []}
-          canWrite={canWrite}
-          onSaveTargetConfig={async (scope, spaceKey, urlOrId) => {
-            await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/projects/${encodeURIComponent(workspace.project_id)}/confluence-config`, {
-              block_id: scope === 'block' ? selectedBlockId : null,
-              space_key: spaceKey,
-              parent_url_or_id: urlOrId,
-            })
-            await loadWorkspace()
-          }}
-          onSavePat={async token => {
-            if (token === null) {
-              await floorplanRequest(auth.request, atlas.demo, atlas.catalog, '/pat/remove', { expected_revision: workspace.confluence_pat.revision })
-            } else {
-              await floorplanRequest(auth.request, atlas.demo, atlas.catalog, '/pat', { token, expected_revision: workspace.confluence_pat.revision })
-            }
-            await loadWorkspace()
-          }}
-          onPreview={opts => floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-preview`, opts as unknown as Record<string, unknown>)}
-          onPublish={async opts => {
-            await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-publish`, opts as unknown as Record<string, unknown>)
-            await loadDetail(detail.fp_version.id, undefined, { forceReviewReset: true })
-          }}
-        />
-      )}
-
-      {workspace && (
-        <ChecklistReuseDialog
-          open={reuseOpen}
-          onOpenChange={setReuseOpen}
-          initialTab={reuseInitialTab}
-          authRequest={auth.request}
-          demo={atlas.demo}
-          catalog={atlas.catalog}
-          currentProjectId={workspace.project_id}
-          currentProjectName={project?.name || workspace.project_name}
-          currentBlockName={selectedBlock?.name || ''}
-          isTop={activeIsTop}
-          hasActiveVersion={Boolean(detail && detail.scene)}
-          canWrite={canWrite}
-          checklistTemplate={workspace.checklist_template}
-          checklistVerdicts={checklistVerdicts}
-          checklistViews={resolvedChecklistViews}
-          customViews={customViews}
-          ahbSramList={ahbSramList}
-          scene={detail?.scene || null}
-          cellPackStore={cellPackStore}
-          ctsPackStore={ctsPackStore}
-          onApplySettings={handleApplyReusedSettings}
+          setVtSplitLlp={setVtSplitLlp}
+          routingPackStore={routingPackStore}
+          setRoutingPackRequested={setRoutingPackRequested}
+          compareFpId={compareFpId}
+          auth={auth}
+          isSecondaryFocused={isSecondaryFocused}
+          ctsPanelTab={ctsPanelTab}
+          floatingNavCollapsed={floatingNavCollapsed}
           personalViewerPresets={personalViewerPresets}
           sharedViewerPresets={sharedViewerPresets}
           viewerPresetsLoading={viewerPresetsLoading}
           canManageSharedViewerPresets={canManageSharedViewerPresets}
           openWindowTabCount={openWindowTabCount}
-          onRefreshViewerPresets={loadViewerPresets}
-          onSaveViewerPreset={handleSaveViewerPreset}
-          onDeleteViewerPreset={handleDeleteViewerPreset}
-          onApplyViewerPreset={handleApplyViewerPreset}
-          onCaptureViewerPresetDraft={captureViewerPresetDraft}
+          isWindowTabActive={isWindowTabActive}
+          handleSaveViewerPreset={handleSaveViewerPreset}
+          handleApplyViewerPreset={handleApplyViewerPreset}
+          handleDeleteViewerPreset={handleDeleteViewerPreset}
+          openReuseDialog={openReuseDialog}
+          isStageBlockingLoading={isStageBlockingLoading}
+          isStageBackgroundLoading={isStageBackgroundLoading}
+          dbLoadingLabel={dbLoadingLabel}
+          handlePaneCameraChange={handlePaneCameraChange}
+          handleCanvasViewStateChange={handleCanvasViewStateChange}
+          viewerTabItems={viewerTabItems}
+          activeViewerTabId={activeViewerTabId}
+          pendingViewerTabId={pendingViewerTabId}
+          handleSelectViewerTab={handleSelectViewerTab}
+          handleCloseViewerTab={handleCloseViewerTab}
+          handleAddWindowTab={handleAddWindowTab}
+          handleRenameViewerTab={handleRenameViewerTab}
+          handleReorderViewerTabs={handleReorderViewerTabs}
+          activeChecklistBanner={activeChecklistBanner}
+          activeChecklistView={activeChecklistView}
+          handleAddChecklistView={handleAddChecklistView}
+          activeCustomViewId={activeCustomViewId}
+          handleAddCustomView={handleAddCustomView}
+          activeViewerTabIdRef={activeViewerTabIdRef}
+          customViews={customViews}
+          tool={tool}
+          boundDrawMode={boundDrawMode}
+          setBoundDrawMode={setBoundDrawMode}
+          handleToolChange={handleToolChange}
+          selectedInst={selectedInst}
+          setSelectedInst={setSelectedInst}
+          selectedModule={selectedModule}
+          moduleLayers={moduleLayers}
+          toggleModuleLayer={toggleModuleLayer}
+          setSelectedModule={setSelectedModule}
+          selectedBistGroup={selectedBistGroup}
+          handleSelectBistGroup={handleSelectBistGroup}
+          selectedSet={selectedSet}
+          setSelectedSet={setSelectedSet}
+          colorBy={colorBy}
+          setColorBy={setColorBy}
+          ahbHighlightInsts={ahbHighlightInsts}
+          userBounds={userBounds}
+          boundAnalyses={boundAnalyses}
+          selectedUserBoundId={selectedUserBoundId}
+          setSelectedUserBoundId={setSelectedUserBoundId}
+          showUserBoundViolations={showUserBoundViolations}
+          boundDrawFfOnly={boundDrawFfOnly}
+          handleFinishDrawBound={handleFinishDrawBound}
+          handleUpdateUserBoundGeometry={handleUpdateUserBoundGeometry}
+          userBlockages={userBlockages}
+          setUserBlockages={setUserBlockages}
+          selectedBlockageId={selectedBlockageId}
+          setSelectedBlockageId={setSelectedBlockageId}
+          blockageDrawKind={blockageDrawKind}
+          setBlockageDrawKind={setBlockageDrawKind}
+          overrides={overrides}
+          setOverrides={setOverrides}
+          datapaths={datapaths}
+          reviewPins={reviewPins}
+          handleAddPinAt={handleAddPinAt}
+          onlyChangedTcl={onlyChangedTcl}
+          setOnlyChangedTcl={setOnlyChangedTcl}
+          handleSaveProposal={handleSaveProposal}
+          fullscreenContextLabel={fullscreenContextLabel}
+          floatingNavRightSpan={floatingNavRightSpan}
+          floatingPanelZIndex={floatingPanelZIndex}
+          bringFloatingPanelToFront={bringFloatingPanelToFront}
+          secondaryLeaves={secondaryLeaves}
+          secondaryPaneConfigs={secondaryPaneConfigs}
+          handleRegisterSecondaryController={handleRegisterSecondaryController}
+          handleSecondaryInspectorBinding={handleSecondaryInspectorBinding}
+          setFloatingNavCollapsed={setFloatingNavCollapsed}
+          blockTargetOverrides={blockTargetOverrides}
+          handleSaveBlockTargetLvt={handleSaveBlockTargetLvt}
+          primaryCtsLink={primaryCtsLink}
+          splitLayout={splitLayout}
+          handleSplitRatioChange={handleSplitRatioChange}
+          setSplitResizing={setSplitResizing}
+          aiCommandHostRef={aiCommandHostRef}
+          aiStageBounds={aiStageBounds}
+          aiCommandCollapsed={aiCommandCollapsed}
+          handleToggleAiCommandBar={handleToggleAiCommandBar}
+          aiFocusSignal={aiFocusSignal}
+          floatingZOrder={floatingZOrder}
+          setAiInteracting={setAiInteracting}
+          areaProjectId={areaProjectId}
+          focusedSecondaryBinding={focusedSecondaryBinding}
+          maxInspectorWidth={maxInspectorWidth}
+          handleInspectorResizePointerDown={handleInspectorResizePointerDown}
+          handleInspectorResizePointerMove={handleInspectorResizePointerMove}
+          handleInspectorResizePointerUp={handleInspectorResizePointerUp}
+          handleInspectorResizePointerCancel={handleInspectorResizePointerCancel}
+          handleInspectorResizeLostCapture={handleInspectorResizeLostCapture}
+          handleInspectorResizeKeyDown={handleInspectorResizeKeyDown}
+          handleInspectorResizeDoubleClick={handleInspectorResizeDoubleClick}
+          activeInspectorTabLabel={activeInspectorTabLabel}
+          fullscreenBounds={fullscreenBounds}
+          floatingNavDefaultWidth={floatingNavDefaultWidth}
+          floatingNavDefaultHeight={floatingNavDefaultHeight}
+          handleToggleFloatingNav={handleToggleFloatingNav}
+          setFloatingNavInteracting={setFloatingNavInteracting}
+          setFloatingNavRightSpan={setFloatingNavRightSpan}
+          cellPackLoading={cellPackLoading}
+          setCellKindFilter={setCellKindFilter}
+          inspectorTab={inspectorTab}
+          handleInspectorTabChange={handleInspectorTabChange}
+          wizardStep={wizardStep}
+          setWizardStep={setWizardStep}
+          handleEnterHardMacroTab={handleEnterHardMacroTab}
+          handleEnterCtsTab={handleEnterCtsTab}
+          viewTransitionBusy={viewTransitionBusy}
+          scheduleViewTransition={scheduleViewTransition}
+          cancelPendingViewTransition={cancelPendingViewTransition}
+          handleCtsPanelTabChange={handleCtsPanelTabChange}
+          setCustomInspectorWidth={setCustomInspectorWidth}
+          setInspectorWidthOverride={setInspectorWidthOverride}
+          handleOpenCtsTreeSplit={handleOpenCtsTreeSplit}
+          handleToggleAllInstances={handleToggleAllInstances}
+          activeIsTop={activeIsTop}
+          handleSelectModule={handleSelectModule}
+          pendingCellPackDefaultRef={pendingCellPackDefaultRef}
+          setModuleLayers={setModuleLayers}
+          handleFocusBlockage={handleFocusBlockage}
+          handleEnsureHaloLayerOn={handleEnsureHaloLayerOn}
+          activeDensityMap={activeDensityMap}
+          handleToggleDensityMap={handleToggleDensityMap}
+          blockUploads={blockUploads}
+          selectedUploadId={selectedUploadId}
+          overallVerdict={overallVerdict}
+          setOverallVerdict={setOverallVerdict}
+          summaryNote={summaryNote}
+          setSummaryNote={setSummaryNote}
+          activeChecklistTpl={activeChecklistTpl}
+          handleSaveChecklistTemplate={handleSaveChecklistTemplate}
+          checklistVerdicts={checklistVerdicts}
+          setChecklistVerdicts={setChecklistVerdicts}
+          setReviewPins={setReviewPins}
+          ahbSramList={ahbSramList}
+          setAhbSramList={setAhbSramList}
+          highlightAhbOnCanvas={highlightAhbOnCanvas}
+          setHighlightAhbOnCanvas={setHighlightAhbOnCanvas}
+          selectedBlock={selectedBlock}
+          setUserBounds={setUserBounds}
+          handleFocusUserBound={handleFocusUserBound}
+          setShowUserBoundViolations={setShowUserBoundViolations}
+          handleBoundDrawModeChange={handleBoundDrawModeChange}
+          setBoundDrawFfOnly={setBoundDrawFfOnly}
+          boundPreferredTool={boundPreferredTool}
+          setBoundPreferredTool={setBoundPreferredTool}
+          handleEnsureBoundsLayerOn={handleEnsureBoundsLayerOn}
+          handleHighlightBoundTargets={handleHighlightBoundTargets}
+          resolvedChecklistViews={resolvedChecklistViews}
+          handleSelectChecklistView={handleSelectChecklistView}
+          handleRemoveChecklistView={handleRemoveChecklistView}
+          handleUpdateChecklistViewCaption={handleUpdateChecklistViewCaption}
+          handleResetChecklistView={handleResetChecklistView}
+          handleSelectCustomView={handleSelectCustomView}
+          handleRemoveCustomView={handleRemoveCustomView}
+          handleUpdateCustomViewCaption={handleUpdateCustomViewCaption}
+          handleSaveReview={handleSaveReview}
+          openPublishDialog={openPublishDialog}
+          detailLoadSeq={detailLoadSeq}
         />
       )}
+
+      <FloorplanReviewDialogs
+        contextMenu={contextMenu}
+        paneCount={paneCount}
+        isSplit={isSplit}
+        cameraSync={cameraSync}
+        contextMenuMeta={contextMenuMeta}
+        setContextMenu={setContextMenu}
+        handleSplitPane={handleSplitPane}
+        handleOpenCtsTreeSplit={handleOpenCtsTreeSplit}
+        handleTogglePaneViewMode={handleTogglePaneViewMode}
+        handleCloseSplitPane={handleCloseSplitPane}
+        handleUnsplitAll={handleUnsplitAll}
+        handleSwapTwoPanes={handleSwapTwoPanes}
+        handleToggleCameraSync={handleToggleCameraSync}
+        handleFitPane={handleFitPane}
+        handleFitAllPanes={handleFitAllPanes}
+        handleAddWindowTab={handleAddWindowTab}
+        detail={detail}
+        offscreenHostRef={offscreenHostRef}
+        cellPackStore={cellPackStore}
+        ctsPackStore={ctsPackStore}
+        routingPackStore={routingPackStore}
+        primaryTargetLvtPct={primaryTargetLvtPct}
+        vtSplitLlp={vtSplitLlp}
+        ahbSramList={ahbSramList}
+        userBounds={userBounds}
+        userBlockages={userBlockages}
+        boundAnalyses={boundAnalyses}
+        showUserBoundViolations={showUserBoundViolations}
+        overrides={overrides}
+        datapaths={datapaths}
+        reviewPins={reviewPins}
+        workspace={workspace}
+        publishOpen={publishOpen}
+        setPublishOpen={setPublishOpen}
+        project={project}
+        selectedBlock={selectedBlock}
+        selectedBlockId={selectedBlockId}
+        activeIsTop={activeIsTop}
+        overallVerdict={overallVerdict}
+        setOverallVerdict={setOverallVerdict}
+        summaryNote={summaryNote}
+        setSummaryNote={setSummaryNote}
+        activeChecklistTpl={activeChecklistTpl}
+        checklistVerdicts={checklistVerdicts}
+        setChecklistVerdicts={setChecklistVerdicts}
+        userBoundsSummary={userBoundsSummary}
+        resolvedChecklistViews={resolvedChecklistViews}
+        customViews={customViews}
+        handleAddCustomView={handleAddCustomView}
+        handleRemoveCustomView={handleRemoveCustomView}
+        handleUpdateCustomViewCaption={handleUpdateCustomViewCaption}
+        handleCaptureAllChecklistViews={handleCaptureAllChecklistViews}
+        activeInstancesSummary={activeInstancesSummary}
+        canWrite={canWrite}
+        auth={auth}
+        atlas={atlas}
+        loadWorkspace={loadWorkspace}
+        loadDetail={loadDetail}
+        reuseOpen={reuseOpen}
+        setReuseOpen={setReuseOpen}
+        reuseInitialTab={reuseInitialTab}
+        handleApplyReusedSettings={handleApplyReusedSettings}
+        personalViewerPresets={personalViewerPresets}
+        sharedViewerPresets={sharedViewerPresets}
+        viewerPresetsLoading={viewerPresetsLoading}
+        canManageSharedViewerPresets={canManageSharedViewerPresets}
+        openWindowTabCount={openWindowTabCount}
+        loadViewerPresets={loadViewerPresets}
+        handleSaveViewerPreset={handleSaveViewerPreset}
+        handleDeleteViewerPreset={handleDeleteViewerPreset}
+        handleApplyViewerPreset={handleApplyViewerPreset}
+        captureViewerPresetDraft={captureViewerPresetDraft}
+      />
     </main>
   )
 }

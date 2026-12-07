@@ -1,0 +1,1377 @@
+import { useMemo, type MouseEvent } from 'react'
+import { type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
+import type { CellPackStore } from '../cellPack'
+import { type CtsPackStore, type CtsViewState } from '../ctsPack'
+import { type RenderedRoutingHeatmap, type RoutingPackStore } from '../routingPack'
+import { formatVtPct, isVtLvtFocus, sampleDensityAtUm, sampleDensityDeltaAtUm, sampleDriveAtUm, sampleVtAtUm, VT_DETAIL_CLASS_MAP } from '../densityMap'
+import { buildRulerObstacles, chopRulersByBox, computeChopSegments, expandChannelRuler, findClosestRulerHit, getRulerLegs, resolveRulerEnd, snapRulerPoint, splitRulerAtParam, type ChopSegment, type RulerDragGuide, type RulerItem, type RulerSnapResult } from '../rulerGeometry'
+import type { ResolvedCellNameEntry } from '../cellNamePack'
+import { resizeRectFromHandle, translateBoundPoints } from '../boundCommands'
+import { MIN_ZOOM, SNAP_PX, type ArrowKey, type Box, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type DragState, type Guide, type HoveredCellInfo, type MacroOrigin, type SnapHit } from './types'
+import { formatLength, macroBox, round2 } from './helpers'
+import { type BlockageTransformDraft, type HaloResizeDraft } from './BlockageAndHaloOverlay'
+import { createNewBlockage, findBlockageAtPoint, makeRectPoints, resizeBlockageBbox, translateBlockagePoints, upsertUserBlockage } from './blockageModel'
+import { cellHitToSelectedCell, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
+
+export interface UseFloorplanPointerDragParams {
+  marqueeRef: import("react").RefObject<HTMLDivElement | null>
+  svgRef: import("react").RefObject<SVGSVGElement | null>
+  clientToUm: (clientX: number, clientY: number) => [number, number]
+  baseW: number
+  baseH: number
+  effectiveMaxZoom: number
+  centerX: number
+  centerY: number
+  stageRef: import("react").RefObject<HTMLDivElement | null>
+  stopArrowPan: () => void
+  markCameraMoving: (cooldownMs?: number) => void
+  setView: import("react").Dispatch<import("react").SetStateAction<{ zoom: number; panX: number; panY: number; }>>
+  emitViewStateNow: (state: CanvasViewState) => void
+  currentViewStateRef: import("react").RefObject<CanvasViewState>
+  cellPackStore: CellPackStore | null
+  cellHoverZoomReady: boolean
+  cellHoverLayers: { entries: { nodeIds: Set<number>; color: string | null; label: string | null; groupName: string | null; bistGroup: string | null; isHighlightedLayer: boolean; }[]; nodeIdSets: Set<number>[]; bistNodeToGroup: Map<number, string>; }
+  ctsActive: boolean
+  boundDrawMode: boolean
+  cellKindMask: number
+  clearSelection: () => void
+  selectedCellsRef: import("react").RefObject<Map<string, SelectedCellItem>>
+  paintedCellsRef: import("react").RefObject<Map<string, PaintedCellItem>>
+  setSelectedCells: import("react").Dispatch<import("react").SetStateAction<Map<string, SelectedCellItem>>>
+  setSelectionTruncated: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  highlightedCell: ResolvedCellNameEntry | null
+  onSelectCell: ((cell: ResolvedCellNameEntry | null) => void) | undefined
+  lastCanvasEmittedCellRef: import("react").RefObject<string | null>
+  sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; }
+  clearCellSelection: (syncExternal?: boolean) => void
+  currentSelection: () => Set<string>
+  setSelectedSet: (next: Set<string>) => void
+  onSelectInst: (inst: string) => void
+  selectedInst: string
+  scene: FloorplanScene
+  layers: Record<CanvasLayerKey, boolean>
+  effectiveBlockagesRes: { active: EditableBlockage[]; deletedDef: EditableBlockage[]; modifiedCount: number; }
+  rulers: RulerItem[]
+  rulerDraft: { x1: number; y1: number; x2: number; y2: number; manhattan?: "hv" | "vh"; clickMode: boolean; } | null
+  rulerAutoChop: boolean
+  rulerChannelsOnly: boolean
+  rulerManhattan: boolean
+  k: number
+  rulerSnapOn: boolean
+  rulerGuideRef: import("react").RefObject<RulerDragGuide>
+  tool: CanvasTool
+  rulerSubMode: "measure" | "chop"
+  setRulerDraft: import("react").Dispatch<import("react").SetStateAction<{ x1: number; y1: number; x2: number; y2: number; manhattan?: "hv" | "vh"; clickMode: boolean; } | null>>
+  rulerLastPtrRef: import("react").RefObject<{ clientX: number; clientY: number; } | null>
+  setCanvasDrag: (next: DragState | null) => void
+  makeRulerId: () => string
+  commitRulers: (updater: (prev: RulerItem[]) => RulerItem[]) => void
+  hoveredCellRef: import("react").RefObject<HoveredCellInfo | null>
+  pendingHoverUmRef: import("react").RefObject<[number, number] | null>
+  mouseDownCellRef: import("react").RefObject<HoveredCellInfo | null>
+  hoveredPinId: number | null
+  setHoveredPinId: import("react").Dispatch<import("react").SetStateAction<number | null>>
+  hoveredName: string
+  setHoveredName: import("react").Dispatch<import("react").SetStateAction<string>>
+  clearHoveredCell: () => void
+  suppressContextMenuUntilRef: import("react").RefObject<number>
+  spaceRef: import("react").RefObject<boolean>
+  view: { zoom: number; panX: number; panY: number; }
+  canWrite: boolean
+  setBoundDrawDraft: import("react").Dispatch<import("react").SetStateAction<[number, number, number, number] | null>>
+  blockageDrawKind: BlockageKind | null
+  setBlockageDrawDraft: import("react").Dispatch<import("react").SetStateAction<[number, number, number, number] | null>>
+  selectedBlockageId: string | null
+  setSelectedBlockageId: (id: string | null) => void
+  setChopBox: import("react").Dispatch<import("react").SetStateAction<{ x1: number; y1: number; x2: number; y2: number; } | null>>
+  setRulerSnapPreview: import("react").Dispatch<import("react").SetStateAction<RulerSnapResult | null>>
+  allowReviewTools: boolean
+  onAddPinAt: (xUm: number, yUm: number) => void
+  cellSelectMode: boolean
+  narrowRef: import("react").RefObject<{ name: string; x: number; y: number; } | null>
+  ctsPackStore: CtsPackStore | null
+  ctsView: CtsViewState | undefined
+  onCtsViewChange: ((next: CtsViewState) => void) | undefined
+  ctsSubtreeNodeIds: Set<number> | null
+  ctsMacroOutlineMap: Map<string, { color: string; isSelected: boolean; isSibling: boolean; dimmed: boolean; primarySinkIdx: number | null; outOfBound: boolean; }>
+  onOpenCtsDockTab: ((tab: "sinks" | "tree") => void) | undefined
+  histRef: import("react").RefObject<{ undo: Map<string, MacroOverride>[]; redo: Map<string, MacroOverride>[]; prev: Map<string, MacroOverride>; applying: boolean; inDrag: boolean; dragPushed: boolean; }>
+  x0: number
+  x1: number
+  y0: number
+  y1: number
+  setBoundTransformDraft: import("react").Dispatch<import("react").SetStateAction<{ boundId: string; points: [number, number][]; extra_polygons?: [number, number][][]; } | null>>
+  snapUm: number
+  setBlockageTransformDraft: import("react").Dispatch<import("react").SetStateAction<BlockageTransformDraft | null>>
+  setHaloResizeDraft: import("react").Dispatch<import("react").SetStateAction<HaloResizeDraft | null>>
+  pointerInsideRef: import("react").RefObject<boolean>
+  flowDragRef: import("react").RefObject<{ kind: "pill" | "arc"; id: string; } | null>
+  readoutRef: import("react").RefObject<HTMLSpanElement | null>
+  densityReadoutRef: import("react").RefObject<HTMLSpanElement | null>
+  densityDeltaResult: import("../densityMap").ComputedDensityDeltaMap | null
+  routingHeatmapResult: RenderedRoutingHeatmap | null
+  routingPackStore: RoutingPackStore | null
+  densityMapResult: import("../densityMap").ComputedDensityMap | null
+  dragRef: import("react").RefObject<DragState | null>
+  setChopHover: import("react").Dispatch<import("react").SetStateAction<{ rulerId: string; x: number; y: number; t: number; } | null>>
+  rulerSnapPreview: RulerSnapResult | null
+  chopHover: { rulerId: string; x: number; y: number; t: number; } | null
+  ctsHoveredSinkIdx: number | null
+  onCtsHoverSink: ((sinkIdx: number | null) => void) | undefined
+  setSinkTipPos: import("react").Dispatch<import("react").SetStateAction<{ x: number; y: number; } | null>>
+  sinkTipPos: { x: number; y: number; } | null
+  pointerRef: import("react").RefObject<{ x: number; y: number; }>
+  arrowPanRef: import("react").RefObject<{ keys: Set<ArrowKey>; shift: boolean; rafId: number | null; holdSince: number; lastFrame: number; }>
+  cameraMovingUntilRef: import("react").RefObject<number>
+  placePopover: () => void
+  cellHoverMoveRafRef: import("react").RefObject<number | null>
+  probeHoveredCellAtRef: import("react").RefObject<(ux: number, uy: number) => void>
+  snapEnabled: boolean
+  overrides: Map<string, MacroOverride>
+  snap: (val: number) => number
+  onOverridesChange: (next: Map<string, MacroOverride>) => void
+  guides: Guide[]
+  setGuides: import("react").Dispatch<import("react").SetStateAction<Guide[]>>
+  onStageContextMenu: ((pos: { clientX: number; clientY: number; }) => void) | undefined
+  onFinishDrawBound: ((bbox: [number, number, number, number]) => void) | undefined
+  boundTransformDraftRef: import("react").RefObject<{ boundId: string; points: [number, number][]; extra_polygons?: [number, number][][]; } | null>
+  onUpdateUserBoundGeometry: ((id: string, nextPoints: [number, number][], nextExtraPolygons?: [number, number][][]) => void) | undefined
+  onUserBlockagesChange: ((next: EditableBlockage[]) => void) | undefined
+  userBlockages: EditableBlockage[] | undefined
+  setBlockageDrawKind: (kind: BlockageKind | null) => void
+  blockageTransformDraftRef: import("react").RefObject<BlockageTransformDraft | null>
+  haloResizeDraftRef: import("react").RefObject<HaloResizeDraft | null>
+  selectSingleOrToggleCell: (hit: import("../cellPack").CellPackCellHit, resolvedName: ResolvedCellNameEntry | null, toggle: boolean) => void
+  scheduleCellHoverSettleProbe: (delayMs?: number, afterPaint?: boolean) => void
+}
+
+export function useFloorplanPointerDrag({
+  marqueeRef,
+  svgRef,
+  clientToUm,
+  baseW,
+  baseH,
+  effectiveMaxZoom,
+  centerX,
+  centerY,
+  stageRef,
+  stopArrowPan,
+  markCameraMoving,
+  setView,
+  emitViewStateNow,
+  currentViewStateRef,
+  cellPackStore,
+  cellHoverZoomReady,
+  cellHoverLayers,
+  ctsActive,
+  boundDrawMode,
+  cellKindMask,
+  clearSelection,
+  selectedCellsRef,
+  paintedCellsRef,
+  setSelectedCells,
+  setSelectionTruncated,
+  highlightedCell,
+  onSelectCell,
+  lastCanvasEmittedCellRef,
+  sandbox,
+  clearCellSelection,
+  currentSelection,
+  setSelectedSet,
+  onSelectInst,
+  selectedInst,
+  scene,
+  layers,
+  effectiveBlockagesRes,
+  rulers,
+  rulerDraft,
+  rulerAutoChop,
+  rulerChannelsOnly,
+  rulerManhattan,
+  k,
+  rulerSnapOn,
+  rulerGuideRef,
+  tool,
+  rulerSubMode,
+  setRulerDraft,
+  rulerLastPtrRef,
+  setCanvasDrag,
+  makeRulerId,
+  commitRulers,
+  hoveredCellRef,
+  pendingHoverUmRef,
+  mouseDownCellRef,
+  hoveredPinId,
+  setHoveredPinId,
+  hoveredName,
+  setHoveredName,
+  clearHoveredCell,
+  suppressContextMenuUntilRef,
+  spaceRef,
+  view,
+  canWrite,
+  setBoundDrawDraft,
+  blockageDrawKind,
+  setBlockageDrawDraft,
+  selectedBlockageId,
+  setSelectedBlockageId,
+  setChopBox,
+  setRulerSnapPreview,
+  allowReviewTools,
+  onAddPinAt,
+  cellSelectMode,
+  narrowRef,
+  ctsPackStore,
+  ctsView,
+  onCtsViewChange,
+  ctsSubtreeNodeIds,
+  ctsMacroOutlineMap,
+  onOpenCtsDockTab,
+  histRef,
+  x0,
+  x1,
+  y0,
+  y1,
+  setBoundTransformDraft,
+  snapUm,
+  setBlockageTransformDraft,
+  setHaloResizeDraft,
+  pointerInsideRef,
+  flowDragRef,
+  readoutRef,
+  densityReadoutRef,
+  densityDeltaResult,
+  routingHeatmapResult,
+  routingPackStore,
+  densityMapResult,
+  dragRef,
+  setChopHover,
+  rulerSnapPreview,
+  chopHover,
+  ctsHoveredSinkIdx,
+  onCtsHoverSink,
+  setSinkTipPos,
+  sinkTipPos,
+  pointerRef,
+  arrowPanRef,
+  cameraMovingUntilRef,
+  placePopover,
+  cellHoverMoveRafRef,
+  probeHoveredCellAtRef,
+  snapEnabled,
+  overrides,
+  snap,
+  onOverridesChange,
+  guides,
+  setGuides,
+  onStageContextMenu,
+  onFinishDrawBound,
+  boundTransformDraftRef,
+  onUpdateUserBoundGeometry,
+  onUserBlockagesChange,
+  userBlockages,
+  setBlockageDrawKind,
+  blockageTransformDraftRef,
+  haloResizeDraftRef,
+  selectSingleOrToggleCell,
+  scheduleCellHoverSettleProbe,
+}: UseFloorplanPointerDragParams) {
+  function hideMarquee() {
+    const box = marqueeRef.current
+    if (!box) return
+    box.style.display = 'none'
+    delete box.dataset.label
+    delete box.dataset.labelPos
+  }
+
+  function clampClientToStage(clientX: number, clientY: number): [number, number] {
+    const rect = svgRef.current?.getBoundingClientRect()
+    if (!rect) return [clientX, clientY]
+    return [
+      Math.max(rect.left, Math.min(rect.right, clientX)),
+      Math.max(rect.top, Math.min(rect.bottom, clientY)),
+    ]
+  }
+
+  function computeZoomBoxResult(startX: number, startY: number, endX: number, endY: number) {
+    const [cx1, cy1] = clampClientToStage(startX, startY)
+    const [cx2, cy2] = clampClientToStage(endX, endY)
+    const [ax, ay] = clientToUm(cx1, cy1)
+    const [bx, by] = clientToUm(cx2, cy2)
+    const boxW = Math.abs(bx - ax)
+    const boxH = Math.abs(by - ay)
+    const midX = (ax + bx) / 2
+    const midY = (ay + by) / 2
+    const padFactor = 1.04
+    const rawZoom = Math.min(
+      baseW / Math.max(boxW * padFactor, 1e-6),
+      baseH / Math.max(boxH * padFactor, 1e-6),
+    )
+    const zoom = Math.min(effectiveMaxZoom, Math.max(MIN_ZOOM, Number(rawZoom.toFixed(4))))
+    return {
+      cx1,
+      cy1,
+      cx2,
+      cy2,
+      boxW,
+      boxH,
+      zoom,
+      panX: midX - centerX,
+      panY: -midY - centerY,
+    }
+  }
+
+  function updateZoomBox(drag: Extract<DragState, { kind: 'zoom-box' }>, clientX: number, clientY: number) {
+    const stage = stageRef.current
+    const box = marqueeRef.current
+    if (!stage || !box) return
+    const [cx1, cy1] = clampClientToStage(drag.startX, drag.startY)
+    const [cx2, cy2] = clampClientToStage(clientX, clientY)
+    if (!drag.moved && Math.hypot(cx2 - cx1, cy2 - cy1) <= 5) return
+    drag.moved = true
+    const r = stage.getBoundingClientRect()
+    const left = Math.min(cx1, cx2) - r.left
+    const top = Math.min(cy1, cy2) - r.top
+    const w = Math.abs(cx2 - cx1)
+    const h = Math.abs(cy2 - cy1)
+    const res = computeZoomBoxResult(cx1, cy1, cx2, cy2)
+    box.style.display = 'block'
+    box.style.transform = `translate(${left}px, ${top}px)`
+    box.style.width = `${w}px`
+    box.style.height = `${h}px`
+    box.dataset.mode = 'zoom'
+    box.dataset.label = `${formatLength(res.boxW)} × ${formatLength(res.boxH)} · ${Math.round(res.zoom * 100).toLocaleString()}%`
+    box.dataset.labelPos = top < 26 ? 'inside' : 'above'
+  }
+
+  function finishZoomBox(drag: Extract<DragState, { kind: 'zoom-box' }>, clientX: number, clientY: number) {
+    const [cx1, cy1] = clampClientToStage(drag.startX, drag.startY)
+    const [cx2, cy2] = clampClientToStage(clientX, clientY)
+    if (Math.abs(cx2 - cx1) < 8 && Math.abs(cy2 - cy1) < 8) return
+    const res = computeZoomBoxResult(cx1, cy1, cx2, cy2)
+    stopArrowPan()
+    markCameraMoving(220)
+    setView({ zoom: res.zoom, panX: res.panX, panY: res.panY })
+    emitViewStateNow({
+      ...currentViewStateRef.current,
+      zoom: res.zoom,
+      panX: res.panX,
+      panY: res.panY,
+    })
+  }
+
+  function finishMarquee(drag: Extract<DragState, { kind: 'marquee' }>, clientX: number, clientY: number) {
+    const [ax, ay] = clientToUm(drag.startX, drag.startY)
+    const [bx, by] = clientToUm(clientX, clientY)
+    const rx0 = Math.min(ax, bx), rx1 = Math.max(ax, bx), ry0 = Math.min(ay, by), ry1 = Math.max(ay, by)
+    // Left→right drag selects fully enclosed items, right→left selects anything the box touches.
+    const enclose = clientX >= drag.startX
+
+    if (
+      (drag.target === 'cells' || drag.target === 'auto')
+      && cellPackStore
+      && cellHoverZoomReady
+      && cellHoverLayers.nodeIdSets.length > 0
+      && !ctsActive
+      && !boundDrawMode
+    ) {
+      const res = cellPackStore.findCellsInRect(rx0, ry0, rx1, ry1, {
+        nodeIdLayers: cellHoverLayers.nodeIdSets,
+        kindMask: cellKindMask,
+        enclose,
+        maxCells: 20000,
+      })
+      if (drag.target === 'cells' || res.hits.length > 0) {
+        clearSelection()
+        const next = drag.additive ? new Map(selectedCellsRef.current) : new Map<string, SelectedCellItem>()
+        for (const hit of res.hits) {
+          const prevSel = selectedCellsRef.current.get(hit.key)
+          const prevPaint = paintedCellsRef.current.get(hit.key)
+          next.set(hit.key, cellHitToSelectedCell(hit, prevSel?.resolvedName ?? prevPaint?.resolvedName ?? null))
+        }
+        setSelectedCells(next)
+        setSelectionTruncated(res.truncated)
+        if (highlightedCell && onSelectCell && next.size !== 1) {
+          lastCanvasEmittedCellRef.current = '__clearing__'
+          onSelectCell(null)
+        }
+        return
+      }
+    }
+
+    const hits = sandbox.effectiveMacros.filter(m => {
+      const b = macroBox(m)
+      return enclose
+        ? b.x0 >= rx0 && b.x1 <= rx1 && b.y0 >= ry0 && b.y1 <= ry1
+        : b.x0 < rx1 && b.x1 > rx0 && b.y0 < ry1 && b.y1 > ry0
+    }).map(m => m.inst_name)
+    if (hits.length > 0 && !drag.additive) clearCellSelection(true)
+    const next = drag.additive ? new Set([...currentSelection(), ...hits]) : new Set(hits)
+    setSelectedSet(next)
+    onSelectInst(hits[0] ?? (drag.additive ? selectedInst : ''))
+  }
+
+  const rulerObstacles = useMemo(
+    () => buildRulerObstacles(scene, sandbox.effectiveMacros, {
+      includeHalo: layers.halo,
+      includeBlockages: layers.halo,
+      effectiveBlockages: effectiveBlockagesRes.active,
+    }),
+    [scene, sandbox.effectiveMacros, layers.halo, effectiveBlockagesRes.active],
+  )
+
+  type ComputedRulerLeg = {
+    x1: number
+    y1: number
+    x2: number
+    y2: number
+    allSegs: ChopSegment[]
+    visibleSegs: ChopSegment[]
+  }
+
+  const computeLegsForRuler = (r: RulerItem): { legs: ComputedRulerLeg[]; totalUm: number } => {
+    const rawLegs = getRulerLegs(r)
+    const legs: ComputedRulerLeg[] = rawLegs.map(leg => {
+      const allSegs = computeChopSegments(leg, rulerObstacles)
+      const visibleSegs = leg.autoChop && leg.channelsOnly ? allSegs.filter(s => s.kind === 'channel') : allSegs
+      return { x1: leg.x1, y1: leg.y1, x2: leg.x2, y2: leg.y2, allSegs, visibleSegs }
+    })
+    const totalUm = r.manhattan && legs.length === 2
+      ? Math.abs(r.x2 - r.x1) + Math.abs(r.y2 - r.y1)
+      : Math.hypot(r.x2 - r.x1, r.y2 - r.y1)
+    return { legs, totalUm }
+  }
+
+  const computedRulers = useMemo(
+    () => rulers.map(r => {
+      const { legs, totalUm } = computeLegsForRuler(r)
+      return { ruler: r, legs, totalUm }
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- computeLegsForRuler only depends on rulerObstacles
+    [rulers, rulerObstacles],
+  )
+
+  const draftComputed = useMemo(() => {
+    if (!rulerDraft) return null
+    const item: RulerItem = {
+      id: '__draft__',
+      x1: rulerDraft.x1,
+      y1: rulerDraft.y1,
+      x2: rulerDraft.x2,
+      y2: rulerDraft.y2,
+      manhattan: rulerDraft.manhattan,
+      autoChop: rulerAutoChop,
+      channelsOnly: rulerChannelsOnly,
+    }
+    return { ruler: item, ...computeLegsForRuler(item) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- computeLegsForRuler only depends on rulerObstacles
+  }, [rulerDraft, rulerAutoChop, rulerChannelsOnly, rulerObstacles])
+
+  const hasAutoChoppedRuler = useMemo(
+    () => computedRulers.some(cr => cr.legs.length > 1 || cr.legs.some(leg => cr.ruler.autoChop && leg.allSegs.length > 1)),
+    [computedRulers],
+  )
+
+  function resolveLiveRulerEnd(x1: number, y1: number, ux: number, uy: number, shiftKey: boolean, altKey: boolean) {
+    const useManhattan = rulerManhattan ? !shiftKey : shiftKey
+    const res = resolveRulerEnd(
+      x1,
+      y1,
+      ux,
+      uy,
+      k,
+      useManhattan,
+      rulerSnapOn && !altKey,
+      rulerObstacles,
+      rulers,
+      10 * k,
+      rulerGuideRef.current,
+    )
+    rulerGuideRef.current = res.nextGuide
+    return res
+  }
+
+  function onCanvasDoubleClick(e: MouseEvent<SVGSVGElement>) {
+    if (tool !== 'ruler' || rulerSubMode !== 'measure' || e.button !== 0) return
+    const [ux, uy] = clientToUm(e.clientX, e.clientY)
+    setRulerDraft(null)
+    rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+    rulerLastPtrRef.current = null
+    setCanvasDrag(null)
+    const axis: 'x' | 'y' = e.shiftKey ? 'y' : 'x'
+    const expanded = expandChannelRuler(ux, uy, axis, scene.die_bbox, rulerObstacles, makeRulerId)
+    if (expanded) {
+      commitRulers(prev => [...prev, expanded])
+    }
+  }
+
+  function onCanvasMouseDown(e: MouseEvent<SVGSVGElement>) {
+    if (e.button === 0 && hoveredCellRef.current && pendingHoverUmRef.current === null) {
+      const [downUx, downUy] = clientToUm(e.clientX, e.clientY)
+      const curHover = hoveredCellRef.current
+      const padX = Math.max(k * 1.5, curHover.hit.width * 0.5)
+      const padY = Math.max(k * 1.5, curHover.hit.height * 0.5)
+      const matchesDown = (
+        downUx >= curHover.hit.llx - padX
+        && downUx <= curHover.hit.llx + curHover.hit.width + padX
+        && downUy >= curHover.hit.lly - padY
+        && downUy <= curHover.hit.lly + curHover.hit.height + padY
+      )
+      mouseDownCellRef.current = matchesDown ? curHover : null
+    } else {
+      mouseDownCellRef.current = null
+    }
+    if (hoveredPinId !== null) setHoveredPinId(null)
+    if (hoveredName) setHoveredName('')
+    clearHoveredCell()
+    if (e.button === 0 || e.button === 1 || e.button === 2) {
+      stageRef.current?.focus({ preventScroll: true })
+    }
+    if (e.button === 2) {
+      e.preventDefault()
+      suppressContextMenuUntilRef.current = performance.now() + 400
+      stopArrowPan()
+      setCanvasDrag({ kind: 'zoom-box', startX: e.clientX, startY: e.clientY, moved: false })
+      return
+    }
+    if (e.button === 1 || (e.button === 0 && spaceRef.current)) {
+      e.preventDefault()
+      stopArrowPan()
+      setCanvasDrag({ kind: 'pan', startX: e.clientX, startY: e.clientY, umPerPx: k, origPan: { x: view.panX, y: view.panY }, moved: false, clearOnClick: false })
+      return
+    }
+    if (e.button !== 0) return
+    if (boundDrawMode && canWrite) {
+      const [rawX, rawY] = clientToUm(e.clientX, e.clientY)
+      const sx = e.altKey ? Number(rawX.toFixed(2)) : Number((Math.round(rawX * 10) / 10).toFixed(2))
+      const sy = e.altKey ? Number(rawY.toFixed(2)) : Number((Math.round(rawY * 10) / 10).toFixed(2))
+      stopArrowPan()
+      setBoundDrawDraft([sx, sy, sx, sy])
+      setCanvasDrag({ kind: 'bound-draw', startUmX: sx, startUmY: sy, curUmX: sx, curUmY: sy, moved: false })
+      return
+    }
+    if (blockageDrawKind && canWrite) {
+      const [rawX, rawY] = clientToUm(e.clientX, e.clientY)
+      const sx = e.altKey ? Number(rawX.toFixed(2)) : Number((Math.round(rawX * 10) / 10).toFixed(2))
+      const sy = e.altKey ? Number(rawY.toFixed(2)) : Number((Math.round(rawY * 10) / 10).toFixed(2))
+      stopArrowPan()
+      setBlockageDrawDraft([sx, sy, sx, sy])
+      setCanvasDrag({ kind: 'blockage-draw', blockageKind: blockageDrawKind, startUmX: sx, startUmY: sy, curUmX: sx, curUmY: sy, moved: false })
+      return
+    }
+    if (selectedBlockageId) setSelectedBlockageId(null)
+    if (tool === 'ruler') {
+      const [ux, uy] = clientToUm(e.clientX, e.clientY)
+      const snapLimit = 10 * k
+      if (rulerSubMode === 'chop') {
+        setCanvasDrag({ kind: 'ruler-chop', startClientX: e.clientX, startClientY: e.clientY, startUmX: ux, startUmY: uy, moved: false })
+        setChopBox(null)
+        return
+      }
+      if (rulerDraft?.clickMode) {
+        const res = resolveLiveRulerEnd(rulerDraft.x1, rulerDraft.y1, ux, uy, e.shiftKey, e.altKey)
+        const dist = res.manhattan
+          ? Math.abs(res.x - rulerDraft.x1) + Math.abs(res.y - rulerDraft.y1)
+          : Math.hypot(res.x - rulerDraft.x1, res.y - rulerDraft.y1)
+        if (dist >= 0.2) {
+          commitRulers(prev => [...prev, {
+            id: makeRulerId(),
+            x1: rulerDraft.x1,
+            y1: rulerDraft.y1,
+            x2: res.x,
+            y2: res.y,
+            manhattan: res.manhattan,
+            autoChop: rulerAutoChop,
+            channelsOnly: rulerChannelsOnly,
+          }])
+        }
+        setRulerDraft(null)
+        rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+        rulerLastPtrRef.current = null
+        return
+      }
+      const start = snapRulerPoint(ux, uy, rulerObstacles, rulers, snapLimit, rulerSnapOn && !e.altKey)
+      rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+      rulerLastPtrRef.current = { clientX: e.clientX, clientY: e.clientY }
+      setRulerSnapPreview(start.snapped ? start : null)
+      setRulerDraft({ x1: start.x, y1: start.y, x2: start.x, y2: start.y, clickMode: false })
+      setCanvasDrag({ kind: 'ruler-draw', startClientX: e.clientX, startClientY: e.clientY, x1: start.x, y1: start.y, moved: false })
+      return
+    }
+    if (tool === 'pin') {
+      if (!allowReviewTools || !canWrite) return
+      const [ux, uy] = clientToUm(e.clientX, e.clientY)
+      onAddPinAt(Number(ux.toFixed(1)), Number(uy.toFixed(1)))
+      return
+    }
+    const canCellMultiSelect =
+      tool === 'inspect'
+      && cellHoverZoomReady
+      && Boolean(cellPackStore)
+      && cellHoverLayers.nodeIdSets.length > 0
+      && !ctsActive
+      && !boundDrawMode
+    if (tool === 'sandbox') {
+      setCanvasDrag({ kind: 'marquee', startX: e.clientX, startY: e.clientY, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false, target: 'macros' })
+      return
+    }
+    if (canCellMultiSelect && cellSelectMode) {
+      stopArrowPan()
+      setCanvasDrag({ kind: 'marquee', startX: e.clientX, startY: e.clientY, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false, target: 'cells' })
+      return
+    }
+    if (e.shiftKey) {
+      setCanvasDrag({
+        kind: 'marquee',
+        startX: e.clientX,
+        startY: e.clientY,
+        additive: true,
+        moved: false,
+        target: canCellMultiSelect ? 'auto' : 'macros',
+      })
+      return
+    }
+    stopArrowPan()
+    setCanvasDrag({
+      kind: 'pan',
+      startX: e.clientX,
+      startY: e.clientY,
+      umPerPx: k,
+      origPan: { x: view.panX, y: view.panY },
+      moved: false,
+      clearOnClick: true,
+      toggleCell: e.ctrlKey || e.metaKey,
+    })
+  }
+
+  function onMacroMouseDown(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
+    if (boundDrawMode || blockageDrawKind || tool === 'pin' || tool === 'ruler' || e.button !== 0 || spaceRef.current) return
+    e.stopPropagation()
+    if (selectedBlockageId) setSelectedBlockageId(null)
+    stopArrowPan()
+    stageRef.current?.focus({ preventScroll: true })
+    const toggle = e.shiftKey || e.ctrlKey || e.metaKey
+    if (!toggle && (selectedCellsRef.current.size > 0 || highlightedCell)) {
+      clearCellSelection(true)
+    }
+    const nextSel = new Set(currentSelection())
+    narrowRef.current = !toggle && nextSel.has(macro.inst_name) && nextSel.size > 1 ? { name: macro.inst_name, x: e.clientX, y: e.clientY } : null
+    if (toggle) {
+      if (nextSel.has(macro.inst_name)) nextSel.delete(macro.inst_name)
+      else nextSel.add(macro.inst_name)
+    } else if (!nextSel.has(macro.inst_name)) {
+      nextSel.clear()
+      nextSel.add(macro.inst_name)
+    }
+    setSelectedSet(nextSel)
+    onSelectInst(nextSel.has(macro.inst_name) ? macro.inst_name : ([...nextSel][0] || ''))
+
+    if (tool === 'inspect' && !toggle && ctsActive && ctsPackStore && ctsView && onCtsViewChange) {
+      const [ux, uy] = clientToUm(e.clientX, e.clientY)
+      const hitSink = ctsView.showSinks
+        ? ctsPackStore.findNearestSink(ux, uy, Math.max(10, 14 * k), ctsView, ctsSubtreeNodeIds)
+        : null
+      const targetSink = hitSink ?? ctsMacroOutlineMap.get(macro.inst_name)?.primarySinkIdx ?? null
+      if (targetSink !== null) {
+        const nextSink = ctsView.selectedSinkIdx === targetSink ? null : targetSink
+        onCtsViewChange({ ...ctsView, selectedSinkIdx: nextSink })
+        if (nextSink !== null) onOpenCtsDockTab?.('sinks')
+      }
+    }
+
+    if (tool === 'sandbox' && canWrite && nextSel.has(macro.inst_name)) {
+      const [ux, uy] = clientToUm(e.clientX, e.clientY)
+      const origins = new Map<string, MacroOrigin>()
+      const moving: EffectiveMacroBox[] = []
+      for (const name of nextSel) {
+        const cur = sandbox.effectiveMacros.find(m => m.inst_name === name)
+        if (cur && !cur.locked) {
+          origins.set(name, { llx: cur.llx, lly: cur.lly, orient: cur.orient, halo_um: cur.halo_um })
+          moving.push(cur)
+        }
+      }
+      if (origins.size > 0) {
+        const boxes = moving.map(macroBox)
+        const pick = (better: (a: Box, b: Box) => boolean) => boxes.reduce((acc, b) => (better(b, acc) ? b : acc))
+        const left = pick((a, b) => a.x0 < b.x0), right = pick((a, b) => a.x1 > b.x1)
+        const bottom = pick((a, b) => a.y0 < b.y0), top = pick((a, b) => a.y1 > b.y1)
+        const group: Box = { x0: left.x0, x1: right.x1, y0: bottom.y0, y1: top.y1, hl: left.hl, hr: right.hr, hb: bottom.hb, ht: top.ht }
+        const statics = sandbox.effectiveMacros.filter(m => !origins.has(m.inst_name)).map(macroBox)
+        setCanvasDrag({ kind: 'macro', startUmX: ux, startUmY: uy, origins, group, statics })
+        histRef.current.inDrag = true
+        histRef.current.dragPushed = false
+      }
+    }
+  }
+
+  /** Nearest snap target for the moving group along one axis: edge/centre alignment, halo-to-halo abutment, die edges. */
+  function findSnap(axis: 'x' | 'y', drag: Extract<DragState, { kind: 'macro' }>, dx: number, dy: number): SnapHit | null {
+    const g = drag.group
+    const cur = axis === 'x' ? dx : dy
+    const [a0, a1] = axis === 'x' ? [g.x0, g.x1] : [g.y0, g.y1]
+    const [gLo, gHi] = axis === 'x' ? [g.hl, g.hr] : [g.hb, g.ht]
+    const [p0, p1] = axis === 'x' ? [g.y0 + dy, g.y1 + dy] : [g.x0 + dx, g.x1 + dx]
+    const [pLo, pHi] = axis === 'x' ? [g.hb, g.ht] : [g.hl, g.hr]
+    const state: { best: SnapHit | null } = { best: null }
+    const limit = SNAP_PX * k
+    const consider = (offset: number, line: number, kind: SnapHit['kind'], span: [number, number]) => {
+      const dist = Math.abs(offset - cur)
+      if (dist <= limit && (!state.best || dist < state.best.dist)) state.best = { offset, dist, line, kind, span }
+    }
+    for (const sb of drag.statics) {
+      const [s0, s1] = axis === 'x' ? [sb.x0, sb.x1] : [sb.y0, sb.y1]
+      const [sLo, sHi] = axis === 'x' ? [sb.hl, sb.hr] : [sb.hb, sb.ht]
+      const [q0, q1] = axis === 'x' ? [sb.y0, sb.y1] : [sb.x0, sb.x1]
+      const [qLo, qHi] = axis === 'x' ? [sb.hb, sb.ht] : [sb.hl, sb.hr]
+      const union: [number, number] = [Math.min(p0, q0), Math.max(p1, q1)]
+      consider(s0 - a0, s0, 'align', union)
+      consider(s1 - a1, s1, 'align', union)
+      consider((s0 + s1) / 2 - (a0 + a1) / 2, (s0 + s1) / 2, 'align', union)
+      if (p0 - pLo < q1 + qHi && p1 + pHi > q0 - qLo) {
+        const overlap: [number, number] = Math.max(p0, q0) < Math.min(p1, q1) ? [Math.max(p0, q0), Math.min(p1, q1)] : union
+        consider(s0 - sLo - gHi - a1, s0 - sLo, 'abut', overlap)
+        consider(s1 + sHi + gLo - a0, s1 + sHi, 'abut', overlap)
+      }
+    }
+    const [d0, d1] = axis === 'x' ? [x0, x1] : [y0, y1]
+    consider(d0 - a0, d0, 'die', [p0, p1])
+    consider(d1 - a1, d1, 'die', [p0, p1])
+    return state.best
+  }
+
+  function updateBoundDrag(
+    drag: Extract<DragState, { kind: 'bound-draw' | 'bound-move' | 'bound-resize' }>,
+    clientX: number,
+    clientY: number,
+    altKey: boolean,
+  ) {
+    const [rawX, rawY] = clientToUm(clientX, clientY)
+    const q = (v: number) => (altKey ? Number(v.toFixed(2)) : Number((Math.round(v * 10) / 10).toFixed(2)))
+    const ux = q(rawX)
+    const uy = q(rawY)
+    if (drag.kind === 'bound-draw') {
+      if (!drag.moved && Math.hypot(ux - drag.startUmX, uy - drag.startUmY) > Math.max(0.5, 4 * k)) drag.moved = true
+      drag.curUmX = ux
+      drag.curUmY = uy
+      setBoundDrawDraft([
+        Math.min(drag.startUmX, ux),
+        Math.min(drag.startUmY, uy),
+        Math.max(drag.startUmX, ux),
+        Math.max(drag.startUmY, uy),
+      ])
+      return
+    }
+    if (drag.kind === 'bound-move') {
+      const dx = q(ux - drag.startUmX)
+      const dy = q(uy - drag.startUmY)
+      if (!drag.moved && Math.hypot(dx, dy) > Math.max(0.2, 2.5 * k)) drag.moved = true
+      if (!drag.moved) return
+      const nextPoints = translateBoundPoints(drag.origPoints, dx, dy)
+      const nextExtra = drag.origExtra?.map(ep => translateBoundPoints(ep, dx, dy))
+      setBoundTransformDraft({ boundId: drag.boundId, points: nextPoints, extra_polygons: nextExtra })
+      return
+    }
+    if (drag.kind === 'bound-resize') {
+      drag.moved = true
+      const minSize = Math.max(2, Number((6 * k).toFixed(1)))
+      const nextPoints = resizeRectFromHandle(drag.origBbox, drag.handle, ux, uy, minSize)
+      setBoundTransformDraft({ boundId: drag.boundId, points: nextPoints })
+    }
+  }
+
+  function updateBlockageOrHaloDrag(
+    drag: Extract<DragState, { kind: 'blockage-draw' | 'blockage-move' | 'blockage-resize' | 'halo-resize' }>,
+    clientX: number,
+    clientY: number,
+    altKey: boolean,
+    shiftKey: boolean,
+  ) {
+    const [rawX, rawY] = clientToUm(clientX, clientY)
+    const step = !altKey && snapUm > 0 ? snapUm : 0.1
+    const q = (v: number) => (altKey ? Number(v.toFixed(2)) : Number((Math.round(v / step) * step).toFixed(2)))
+    const ux = q(rawX)
+    const uy = q(rawY)
+    if (drag.kind === 'blockage-draw') {
+      if (!drag.moved && Math.hypot(ux - drag.startUmX, uy - drag.startUmY) > Math.max(0.5, 4 * k)) drag.moved = true
+      drag.curUmX = ux
+      drag.curUmY = uy
+      setBlockageDrawDraft([
+        Math.min(drag.startUmX, ux),
+        Math.min(drag.startUmY, uy),
+        Math.max(drag.startUmX, ux),
+        Math.max(drag.startUmY, uy),
+      ])
+      return
+    }
+    if (drag.kind === 'blockage-move') {
+      const dx = q(ux - drag.startUmX)
+      const dy = q(uy - drag.startUmY)
+      if (!drag.moved && Math.hypot(dx, dy) > Math.max(0.2, 2.5 * k)) drag.moved = true
+      if (!drag.moved) return
+      setBlockageTransformDraft({
+        blockageId: drag.blockageId,
+        points: translateBlockagePoints(drag.origPoints, dx, dy),
+      })
+      return
+    }
+    if (drag.kind === 'blockage-resize') {
+      drag.moved = true
+      const minSize = Math.max(2, Number((6 * k).toFixed(1)))
+      const [nx0, ny0, nx1, ny1] = resizeBlockageBbox(drag.origBbox, drag.handle, ux, uy, minSize)
+      setBlockageTransformDraft({
+        blockageId: drag.blockageId,
+        points: makeRectPoints(nx0, ny0, nx1, ny1),
+      })
+      return
+    }
+    if (drag.kind === 'halo-resize') {
+      drag.moved = true
+      const [mx0, my0, mx1, my1] = drag.macroBbox
+      const nextHalo: [number, number, number, number] = [...drag.origHalo]
+      let margin = 0
+      if (drag.edge === 'left') margin = Math.max(0, Math.min(500, q(mx0 - rawX)))
+      else if (drag.edge === 'right') margin = Math.max(0, Math.min(500, q(rawX - mx1)))
+      else if (drag.edge === 'bottom') margin = Math.max(0, Math.min(500, q(my0 - rawY)))
+      else margin = Math.max(0, Math.min(500, q(rawY - my1)))
+      if (shiftKey) {
+        nextHalo[0] = margin
+        nextHalo[1] = margin
+        nextHalo[2] = margin
+        nextHalo[3] = margin
+      } else {
+        const idx = drag.edge === 'left' ? 0 : drag.edge === 'bottom' ? 1 : drag.edge === 'right' ? 2 : 3
+        nextHalo[idx] = margin
+      }
+      setHaloResizeDraft({
+        instName: drag.instName,
+        edge: drag.edge,
+        uniform: shiftKey,
+        halo_um: nextHalo,
+      })
+    }
+  }
+
+  function onMouseMove(e: MouseEvent<SVGSVGElement>) {
+    pointerInsideRef.current = true
+    if (flowDragRef.current) return
+    const [ux, uy] = clientToUm(e.clientX, e.clientY)
+    const coordDigits = k < 0.05 ? 3 : k < 0.5 ? 2 : 1
+    if (readoutRef.current) readoutRef.current.textContent = `${ux.toFixed(coordDigits)}, ${uy.toFixed(coordDigits)}`
+    if (densityReadoutRef.current) {
+      if (densityDeltaResult) {
+        const dd = sampleDensityDeltaAtUm(densityDeltaResult, scene.die_bbox, ux, uy)
+        densityReadoutRef.current.textContent = dd !== null ? `${dd > 0 ? '+' : ''}${dd}%p` : '—'
+      } else if (routingHeatmapResult && routingPackStore) {
+        const rd = routingPackStore.sampleAtUm(routingHeatmapResult.layer.id, ux, uy)
+        densityReadoutRef.current.textContent = rd !== null ? `${rd}%` : '—'
+      } else if (densityMapResult?.vtBreakdown) {
+        const vb = densityMapResult.vtBreakdown
+        const vt = sampleVtAtUm(densityMapResult, scene.die_bbox, ux, uy)
+        if (vt !== null) {
+          const tag = vt.status === 'over'
+            ? (vt.deltaPct > 0 ? ` (목표 +${formatVtPct(vt.deltaPct)}%p)` : ' (목표 도달)')
+            : vt.status === 'near'
+              ? ' (목표 근접)'
+              : ''
+          if (vb.splitLlp) {
+            if (vb.focusClass !== 'all') {
+              const clsLabel = VT_DETAIL_CLASS_MAP[vb.focusClass].label
+              const focusTag = isVtLvtFocus(vb.focusClass) ? tag : ''
+              densityReadoutRef.current.textContent = `${clsLabel} ${vt.focusValPct}%${focusTag} · L ${vt.lvtReg}+${vt.lvtLlp}% · R ${vt.rvtReg}+${vt.rvtLlp}% · H ${vt.hvtReg}+${vt.hvtLlp}%`
+            } else {
+              densityReadoutRef.current.textContent = `L ${vt.lvtReg}+${vt.lvtLlp}%${tag} · R ${vt.rvtReg}+${vt.rvtLlp}% · H ${vt.hvtReg}+${vt.hvtLlp}%`
+            }
+          } else {
+            densityReadoutRef.current.textContent = `L ${vt.lvt}%${tag} · R ${vt.rvt}% · H ${vt.hvt}%`
+          }
+        } else {
+          densityReadoutRef.current.textContent = '—'
+        }
+      } else if (densityMapResult?.driveBreakdown) {
+        const drv = sampleDriveAtUm(densityMapResult, scene.die_bbox, ux, uy)
+        densityReadoutRef.current.textContent = drv !== null ? `Sub1x ${drv.sub1x}% · D1~3 ${drv.d1d3}% · D4+ ${drv.d4Plus}%` : '—'
+      } else if (densityMapResult) {
+        const d = sampleDensityAtUm(densityMapResult, scene.die_bbox, ux, uy)
+        densityReadoutRef.current.textContent = d !== null ? `${d}%` : '—'
+      }
+    }
+    const drag = dragRef.current
+    if (!drag) {
+      if (tool === 'ruler') {
+        const snapLimit = 10 * k
+        if (rulerSubMode === 'chop') {
+          const hit = findClosestRulerHit(ux, uy, rulers, Math.max(8 * k, 0.5))
+          setChopHover(hit ? { rulerId: hit.ruler.id, x: hit.x, y: hit.y, t: hit.t } : null)
+          if (rulerSnapPreview) setRulerSnapPreview(null)
+        } else {
+          if (chopHover) setChopHover(null)
+          if (rulerDraft?.clickMode) {
+            rulerLastPtrRef.current = { clientX: e.clientX, clientY: e.clientY }
+            const res = resolveLiveRulerEnd(rulerDraft.x1, rulerDraft.y1, ux, uy, e.shiftKey, e.altKey)
+            setRulerDraft(prev => prev ? { ...prev, x2: res.x, y2: res.y, manhattan: res.manhattan } : null)
+            setRulerSnapPreview(res.snap.snapped ? res.snap : null)
+          } else {
+            const sp = snapRulerPoint(ux, uy, rulerObstacles, rulers, snapLimit, rulerSnapOn && !e.altKey)
+            setRulerSnapPreview(sp.snapped ? sp : null)
+          }
+        }
+        return
+      }
+      if (ctsActive && ctsPackStore && ctsView?.showSinks && tool === 'inspect' && hoveredPinId === null) {
+        clearHoveredCell()
+        const hit = ctsPackStore.findNearestSink(ux, uy, Math.max(8, 12 * k), ctsView, ctsSubtreeNodeIds)
+        if (hit !== ctsHoveredSinkIdx) onCtsHoverSink?.(hit)
+        if (hit !== null && stageRef.current) {
+          const r = stageRef.current.getBoundingClientRect()
+          setSinkTipPos({ x: e.clientX - r.left, y: e.clientY - r.top })
+        } else if (sinkTipPos) {
+          setSinkTipPos(null)
+        }
+        return
+      }
+      if (sinkTipPos) {
+        setSinkTipPos(null)
+      }
+      const targetEl = e.target as Element | null
+      if (targetEl?.closest('.fp-macro-node, .fp-io-pin, .fp-pt-paths-layer')) {
+        clearHoveredCell()
+        return
+      }
+      pointerRef.current = { x: e.clientX, y: e.clientY }
+      if (
+        !cellHoverZoomReady
+        || arrowPanRef.current.keys.size > 0
+        || performance.now() < cameraMovingUntilRef.current
+      ) {
+        clearHoveredCell()
+        return
+      }
+      const curHover = hoveredCellRef.current
+      if (
+        curHover
+        && ux >= curHover.hit.llx
+        && ux <= curHover.hit.llx + curHover.hit.width
+        && uy >= curHover.hit.lly
+        && uy <= curHover.hit.lly + curHover.hit.height
+      ) {
+        placePopover()
+        return
+      }
+      pendingHoverUmRef.current = [ux, uy]
+      if (cellHoverMoveRafRef.current === null) {
+        cellHoverMoveRafRef.current = window.requestAnimationFrame(() => {
+          cellHoverMoveRafRef.current = null
+          const pt = pendingHoverUmRef.current
+          pendingHoverUmRef.current = null
+          if (!pt || dragRef.current || flowDragRef.current || arrowPanRef.current.keys.size > 0) return
+          if (performance.now() < cameraMovingUntilRef.current) return
+          probeHoveredCellAtRef.current(pt[0], pt[1])
+        })
+      }
+      return
+    }
+    if (drag.kind === 'ruler-draw') {
+      if (!drag.moved && Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 4) drag.moved = true
+      rulerLastPtrRef.current = { clientX: e.clientX, clientY: e.clientY }
+      const res = resolveLiveRulerEnd(drag.x1, drag.y1, ux, uy, e.shiftKey, e.altKey)
+      setRulerDraft({ x1: drag.x1, y1: drag.y1, x2: res.x, y2: res.y, manhattan: res.manhattan, clickMode: false })
+      setRulerSnapPreview(res.snap.snapped ? res.snap : null)
+      return
+    }
+    if (drag.kind === 'ruler-chop') {
+      if (!drag.moved && Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 4) drag.moved = true
+      if (drag.moved) {
+        setChopBox({ x1: drag.startUmX, y1: drag.startUmY, x2: ux, y2: uy })
+        if (chopHover) setChopHover(null)
+      }
+      return
+    }
+    if (drag.kind === 'pan') {
+      if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 3) drag.moved = true
+      if (drag.moved) cameraMovingUntilRef.current = Math.max(cameraMovingUntilRef.current, performance.now() + 220)
+      setView(prev => ({
+        ...prev,
+        panX: drag.origPan.x - (e.clientX - drag.startX) * drag.umPerPx,
+        panY: drag.origPan.y - (e.clientY - drag.startY) * drag.umPerPx,
+      }))
+      return
+    }
+    if (drag.kind === 'zoom-box') {
+      updateZoomBox(drag, e.clientX, e.clientY)
+      return
+    }
+    if (drag.kind === 'bound-draw' || drag.kind === 'bound-move' || drag.kind === 'bound-resize') {
+      updateBoundDrag(drag, e.clientX, e.clientY, e.altKey)
+      return
+    }
+    if (
+      drag.kind === 'blockage-draw'
+      || drag.kind === 'blockage-move'
+      || drag.kind === 'blockage-resize'
+      || drag.kind === 'halo-resize'
+    ) {
+      updateBlockageOrHaloDrag(drag, e.clientX, e.clientY, e.altKey, e.shiftKey)
+      return
+    }
+    if (drag.kind === 'marquee') {
+      const stage = stageRef.current
+      const box = marqueeRef.current
+      if (!stage || !box) return
+      if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) <= 3) return
+      drag.moved = true
+      const r = stage.getBoundingClientRect()
+      const left = Math.min(drag.startX, e.clientX) - r.left
+      const top = Math.min(drag.startY, e.clientY) - r.top
+      const enclose = e.clientX >= drag.startX
+      box.style.display = 'block'
+      box.style.transform = `translate(${left}px, ${top}px)`
+      box.style.width = `${Math.abs(e.clientX - drag.startX)}px`
+      box.style.height = `${Math.abs(e.clientY - drag.startY)}px`
+      if (drag.target !== 'macros' && cellPackStore && cellHoverZoomReady && cellHoverLayers.nodeIdSets.length > 0 && !ctsActive && !boundDrawMode) {
+        const [ax, ay] = clientToUm(drag.startX, drag.startY)
+        const [bx, by] = clientToUm(e.clientX, e.clientY)
+        const count = cellPackStore.countCellsInRect(
+          Math.min(ax, bx),
+          Math.min(ay, by),
+          Math.max(ax, bx),
+          Math.max(ay, by),
+          { nodeIdLayers: cellHoverLayers.nodeIdSets, kindMask: cellKindMask, enclose },
+        )
+        box.dataset.mode = enclose ? 'cell-enclose' : 'cell-touch'
+        box.dataset.label = `${enclose ? '포함' : '걸침'} ${count.toLocaleString()} cells`
+        box.dataset.labelPos = top < 26 ? 'inside' : 'above'
+      } else {
+        box.dataset.mode = enclose ? 'enclose' : 'touch'
+        delete box.dataset.label
+        delete box.dataset.labelPos
+      }
+      return
+    }
+    const dx = ux - drag.startUmX
+    const dy = uy - drag.startUmY
+    const snapOn = snapEnabled && !e.altKey
+    const hitX = snapOn ? findSnap('x', drag, dx, dy) : null
+    const hitY = snapOn ? findSnap('y', drag, hitX ? hitX.offset : dx, dy) : null
+    const next = new Map(overrides)
+    for (const [name, orig] of drag.origins.entries()) {
+      const prevOv = next.get(name)
+      next.set(name, {
+        inst_name: name,
+        llx: hitX ? round2(orig.llx + hitX.offset) : snap(orig.llx + dx),
+        lly: hitY ? round2(orig.lly + hitY.offset) : snap(orig.lly + dy),
+        orient: orig.orient,
+        halo_um: prevOv?.halo_um ?? orig.halo_um,
+        locked: false,
+      })
+    }
+    onOverridesChange(next)
+    const nextGuides: Guide[] = []
+    if (hitX) nextGuides.push({ axis: 'x', line: hitX.line, kind: hitX.kind, span: hitX.span })
+    if (hitY) nextGuides.push({ axis: 'y', line: hitY.line, kind: hitY.kind, span: hitY.span })
+    if (nextGuides.length || guides.length) setGuides(nextGuides)
+  }
+
+  function stopDrag(clientX?: number, clientY?: number, altKey = false, shiftKey = false, button?: number) {
+    const drag = dragRef.current
+    if (drag?.kind === 'zoom-box' && button !== undefined && button !== 2) return
+    const narrow = narrowRef.current
+    setCanvasDrag(null)
+    narrowRef.current = null
+    histRef.current.inDrag = false
+    if (narrow && clientX !== undefined && clientY !== undefined && Math.hypot(clientX - narrow.x, clientY - narrow.y) <= 3) {
+      setSelectedSet(new Set([narrow.name]))
+      onSelectInst(narrow.name)
+    }
+    if (guides.length) setGuides([])
+    if (!drag) return
+    if (drag.kind === 'zoom-box') {
+      hideMarquee()
+      suppressContextMenuUntilRef.current = performance.now() + 300
+      if (drag.moved && clientX !== undefined && clientY !== undefined) {
+        finishZoomBox(drag, clientX, clientY)
+      } else if (!drag.moved && clientX !== undefined && clientY !== undefined) {
+        onStageContextMenu?.({ clientX, clientY })
+      }
+      return
+    }
+    if (drag.kind === 'bound-draw') {
+      const [bx0, by0, bx1, by1] = [
+        Math.min(drag.startUmX, drag.curUmX),
+        Math.min(drag.startUmY, drag.curUmY),
+        Math.max(drag.startUmX, drag.curUmX),
+        Math.max(drag.startUmY, drag.curUmY),
+      ]
+      setBoundDrawDraft(null)
+      if (drag.moved && bx1 - bx0 >= 1 && by1 - by0 >= 1) {
+        onFinishDrawBound?.([
+          Number(bx0.toFixed(2)),
+          Number(by0.toFixed(2)),
+          Number(bx1.toFixed(2)),
+          Number(by1.toFixed(2)),
+        ])
+      }
+      return
+    }
+    if (drag.kind === 'bound-move' || drag.kind === 'bound-resize') {
+      const draft = boundTransformDraftRef.current
+      setBoundTransformDraft(null)
+      if (drag.moved && draft && draft.boundId === drag.boundId) {
+        onUpdateUserBoundGeometry?.(draft.boundId, draft.points, draft.extra_polygons)
+      }
+      return
+    }
+    if (drag.kind === 'blockage-draw') {
+      const [bx0, by0, bx1, by1] = [
+        Math.min(drag.startUmX, drag.curUmX),
+        Math.min(drag.startUmY, drag.curUmY),
+        Math.max(drag.startUmX, drag.curUmX),
+        Math.max(drag.startUmY, drag.curUmY),
+      ]
+      setBlockageDrawDraft(null)
+      if (drag.moved && bx1 - bx0 >= 2 && by1 - by0 >= 2 && onUserBlockagesChange) {
+        const created = createNewBlockage(effectiveBlockagesRes.active, drag.blockageKind, bx0, by0, bx1, by1)
+        onUserBlockagesChange(upsertUserBlockage(userBlockages || [], created))
+        setSelectedBlockageId(created.id)
+        setBlockageDrawKind(null)
+      }
+      return
+    }
+    if (drag.kind === 'blockage-move' || drag.kind === 'blockage-resize') {
+      const draft = blockageTransformDraftRef.current
+      setBlockageTransformDraft(null)
+      if (drag.moved && draft && draft.blockageId === drag.blockageId && onUserBlockagesChange) {
+        const cur = effectiveBlockagesRes.active.find(b => b.id === drag.blockageId)
+        if (cur) {
+          onUserBlockagesChange(upsertUserBlockage(userBlockages || [], { ...cur, points: draft.points }))
+        }
+      }
+      return
+    }
+    if (drag.kind === 'halo-resize') {
+      const draft = haloResizeDraftRef.current
+      setHaloResizeDraft(null)
+      if (drag.moved && draft && draft.instName === drag.instName) {
+        const cur = sandbox.effectiveMacros.find(m => m.inst_name === drag.instName)
+        if (cur) {
+          const next = new Map(overrides)
+          next.set(cur.inst_name, {
+            inst_name: cur.inst_name,
+            llx: cur.llx,
+            lly: cur.lly,
+            orient: cur.orient,
+            halo_um: draft.halo_um,
+            locked: cur.locked,
+          })
+          onOverridesChange(next)
+        }
+      }
+      return
+    }
+    if (drag.kind === 'ruler-draw') {
+      if (drag.moved && clientX !== undefined && clientY !== undefined) {
+        const [ux, uy] = clientToUm(clientX, clientY)
+        const res = resolveLiveRulerEnd(drag.x1, drag.y1, ux, uy, shiftKey, altKey)
+        const dist = res.manhattan
+          ? Math.abs(res.x - drag.x1) + Math.abs(res.y - drag.y1)
+          : Math.hypot(res.x - drag.x1, res.y - drag.y1)
+        if (dist >= 0.2) {
+          commitRulers(prev => [...prev, {
+            id: makeRulerId(),
+            x1: drag.x1,
+            y1: drag.y1,
+            x2: res.x,
+            y2: res.y,
+            manhattan: res.manhattan,
+            autoChop: rulerAutoChop,
+            channelsOnly: rulerChannelsOnly,
+          }])
+        }
+        setRulerDraft(null)
+        rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+        rulerLastPtrRef.current = null
+      } else {
+        setRulerDraft(prev => prev ? { ...prev, clickMode: true } : null)
+      }
+      return
+    }
+    if (drag.kind === 'ruler-chop') {
+      setChopBox(null)
+      if (clientX === undefined || clientY === undefined) return
+      const [ux, uy] = clientToUm(clientX, clientY)
+      if (drag.moved) {
+        const { next, affected } = chopRulersByBox(rulers, drag.startUmX, drag.startUmY, ux, uy, makeRulerId)
+        if (affected > 0) commitRulers(() => next)
+      } else {
+        const hit = findClosestRulerHit(ux, uy, rulers, Math.max(10 * k, 0.5))
+        if (hit) {
+          const pieces = splitRulerAtParam(hit.ruler, hit.t, rulerObstacles, rulerSnapOn ? 10 * k : 0, makeRulerId, hit.legIndex)
+          if (pieces.length >= 2) {
+            commitRulers(prev => prev.flatMap(r => r.id === hit.ruler.id ? pieces : [r]))
+          }
+        }
+      }
+      return
+    }
+    if (drag.kind === 'marquee') {
+      hideMarquee()
+      if (drag.moved && clientX !== undefined && clientY !== undefined) {
+        mouseDownCellRef.current = null
+        finishMarquee(drag, clientX, clientY)
+      } else if (
+        (drag.target === 'cells' || drag.target === 'auto')
+        && cellPackStore
+        && cellHoverZoomReady
+        && cellHoverLayers.nodeIdSets.length > 0
+        && clientX !== undefined
+        && clientY !== undefined
+      ) {
+        const downCell = mouseDownCellRef.current
+        mouseDownCellRef.current = null
+        let hit = downCell?.hit ?? null
+        let resolvedName = downCell?.resolvedName ?? null
+        if (!hit) {
+          const [ux, uy] = clientToUm(clientX, clientY)
+          const found = cellPackStore.findCellAt(ux, uy, {
+            nodeIdLayers: cellHoverLayers.nodeIdSets,
+            kindMask: cellKindMask,
+            padUm: Math.min(k * 1.5, cellPackStore.avgCellHeightUm * 0.45),
+          })
+          if (found) {
+            hit = found.hit
+            resolvedName = null
+          }
+        }
+        if (hit) {
+          clearSelection()
+          selectSingleOrToggleCell(hit, resolvedName, true)
+        } else if (!drag.additive) {
+          clearCellSelection(true)
+          clearSelection()
+        }
+      } else if (!drag.additive) {
+        mouseDownCellRef.current = null
+        clearSelection()
+        if (!ctsActive && layers.halo && !boundDrawMode && !blockageDrawKind && !cellSelectMode && clientX !== undefined && clientY !== undefined) {
+          const [ux, uy] = clientToUm(clientX, clientY)
+          const hitBlk = findBlockageAtPoint(effectiveBlockagesRes.active, ux, uy)
+          if (hitBlk) {
+            setSelectedBlockageId(hitBlk.id)
+          }
+        }
+      } else {
+        mouseDownCellRef.current = null
+      }
+    } else if (drag.kind === 'pan' && drag.moved) {
+      mouseDownCellRef.current = null
+      emitViewStateNow(currentViewStateRef.current)
+      if (clientX !== undefined && clientY !== undefined) {
+        pointerRef.current = { x: clientX, y: clientY }
+      }
+      markCameraMoving(220)
+      if (pointerInsideRef.current) scheduleCellHoverSettleProbe(220, true)
+    } else if (drag.kind === 'pan' && !drag.moved && drag.clearOnClick) {
+      if (ctsPackStore && ctsView?.enabled && onCtsViewChange && clientX !== undefined && clientY !== undefined) {
+        const [ux, uy] = clientToUm(clientX, clientY)
+        if (ctsView.showSinks) {
+          const hitSink = ctsPackStore.findNearestSink(ux, uy, Math.max(8, 13 * k), ctsView, ctsSubtreeNodeIds)
+          if (hitSink !== null) {
+            onCtsViewChange({ ...ctsView, selectedSinkIdx: ctsView.selectedSinkIdx === hitSink ? null : hitSink })
+            if (ctsView.selectedSinkIdx !== hitSink) onOpenCtsDockTab?.('sinks')
+            return
+          }
+        }
+        if (ctsView.showClockCells) {
+          const hitRadius = Math.max(8, 12 * k)
+          let bestId: number | null = null
+          let bestDist = hitRadius
+          const nd = ctsPackStore.nodes
+          const activeClockIds = ctsPackStore.resolveActiveClockIds(ctsView)
+          for (let i = 0; i < nd.count; i++) {
+            if (activeClockIds !== null && !activeClockIds.has(nd.clockId[i])) continue
+            const d = Math.hypot(nd.xUm[i] - ux, nd.yUm[i] - uy)
+            if (d < bestDist) {
+              bestDist = d
+              bestId = nd.nodeId[i]
+            }
+          }
+          if (bestId !== null) {
+            onCtsViewChange({ ...ctsView, selectedNodeId: ctsView.selectedNodeId === bestId ? null : bestId })
+            return
+          }
+        }
+        if (ctsView.selectedSinkIdx !== null) {
+          onCtsViewChange({ ...ctsView, selectedSinkIdx: null })
+        }
+      } else if (
+        cellPackStore
+        && cellHoverZoomReady
+        && cellHoverLayers.nodeIdSets.length > 0
+        && clientX !== undefined
+        && clientY !== undefined
+      ) {
+        const downCell = mouseDownCellRef.current
+        mouseDownCellRef.current = null
+        let hit = downCell?.hit ?? null
+        let resolvedName = downCell?.resolvedName ?? null
+        if (!hit) {
+          const [ux, uy] = clientToUm(clientX, clientY)
+          const found = cellPackStore.findCellAt(ux, uy, {
+            nodeIdLayers: cellHoverLayers.nodeIdSets,
+            kindMask: cellKindMask,
+            padUm: Math.min(k * 1.5, cellPackStore.avgCellHeightUm * 0.45),
+          })
+          if (found) {
+            hit = found.hit
+            resolvedName = null
+          }
+        }
+        if (hit) {
+          clearSelection()
+          selectSingleOrToggleCell(hit, resolvedName, Boolean(drag.toggleCell))
+          return
+        }
+        if (!drag.toggleCell) {
+          clearCellSelection(true)
+          clearSelection()
+          if (!ctsActive && layers.halo && !boundDrawMode && !blockageDrawKind && !cellSelectMode) {
+            const [ux, uy] = clientToUm(clientX, clientY)
+            const hitBlk = findBlockageAtPoint(effectiveBlockagesRes.active, ux, uy)
+            if (hitBlk) {
+              setSelectedBlockageId(hitBlk.id)
+              return
+            }
+          }
+        }
+        return
+      } else if (!drag.toggleCell && (selectedCellsRef.current.size > 0 || highlightedCell)) {
+        mouseDownCellRef.current = null
+        clearCellSelection(true)
+      }
+      mouseDownCellRef.current = null
+      clearSelection()
+      if (!drag.toggleCell && !ctsActive && layers.halo && !boundDrawMode && !blockageDrawKind && !cellSelectMode && clientX !== undefined && clientY !== undefined) {
+        const [ux, uy] = clientToUm(clientX, clientY)
+        const hitBlk = findBlockageAtPoint(effectiveBlockagesRes.active, ux, uy)
+        if (hitBlk) {
+          setSelectedBlockageId(hitBlk.id)
+        }
+      }
+    }
+  }
+  return {
+    resolveLiveRulerEnd,
+    hideMarquee,
+    stopDrag,
+    updateZoomBox,
+    updateBoundDrag,
+    updateBlockageOrHaloDrag,
+    rulerObstacles,
+    onCanvasMouseDown,
+    onCanvasDoubleClick,
+    onMouseMove,
+    onMacroMouseDown,
+    computedRulers,
+    draftComputed,
+    hasAutoChoppedRuler,
+  }
+}

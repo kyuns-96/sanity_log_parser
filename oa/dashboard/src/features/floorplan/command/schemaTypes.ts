@@ -1,0 +1,612 @@
+/** Floorplan AI Command DSL types & union definitions. */
+import aiCommandCatalog from './aiCommandCatalog.json'
+import type { CanvasLayerKey, CanvasTool } from '../FloorplanCanvas'
+import type { BlockageKind, ColorBy, Orient } from '../floorplanApi'
+import type { DensityMapMode, DriveFocusBucket, VtFilterMode, VtFocusClass } from '../densityMap'
+import type { CtsColorMode, CtsRouteColorMode } from '../ctsPack'
+import type { CellKindFilter } from '../cellNamePack'
+import type { InspectorTab } from '../FloorplanInspector'
+import type { CtsPanelTab } from '../CtsAnalyzerDock'
+import type { BoundSourceTool, UserBoundType } from '../boundCommands'
+import type { SplitAxis } from '../splitLayout'
+import type { ViewerPresetApplyMode } from '../viewerPresets'
+
+export const FLOORPLAN_COMMAND_SCHEMA_VERSION = aiCommandCatalog.schemaVersions.review as 'design_atlas.fp_ai_command.v1'
+
+export type ActionRiskTier = 0 | 1 | 2
+
+/** Optional pane selector: `'focused'` (default), `'primary'`, `'all'`, pane ID `'pane-2'`, or 1-based pane number `2`. */
+export type PaneTarget = 'focused' | 'primary' | 'all' | string | number
+
+export type SandboxAlignEdge = 'left' | 'right' | 'hcenter' | 'top' | 'bottom' | 'vcenter'
+export type SandboxMacroFilter = 'all' | 'sram' | 'non_sram' | 'bist' | 'master'
+export type SandboxPackCorner = 'bottom_left' | 'top_left' | 'bottom_right' | 'top_right' | 'left' | 'right' | 'top' | 'bottom'
+export type SandboxPackFlow = 'column_first' | 'row_first'
+export type CompareLayoutMode = 'row' | 'col' | 'grid'
+export type RulerEndpointSpec = { x: number; y: number } | { macro: string }
+
+export interface ComparePaneSpec {
+  project?: string
+  block?: string
+  version?: string
+  step?: string
+  fpId?: string
+  densityMap?: DensityMapMode
+  vtMinLvtPct?: number
+  routingLayer?: string | number
+  routingMinPct?: number
+  ctsEnabled?: boolean
+  ctsColorBy?: CtsColorMode
+  colorBy?: ColorBy
+}
+
+/* -------------------------------------------------------------------------- */
+/* Canonical Floorplan Action Union (Scope A + B)                             */
+/* -------------------------------------------------------------------------- */
+
+export type FloorplanAction =
+  // ── A1. Camera & Viewport (Tier 0) ──
+  | { type: 'camera.fit'; pane?: PaneTarget }
+  | { type: 'camera.pan_zoom'; zoom?: number; panX?: number; panY?: number; pane?: PaneTarget }
+  | { type: 'camera.focus_point'; x: number; y: number; minZoom?: number; pane?: PaneTarget }
+  | { type: 'camera.focus_bbox'; bbox: [number, number, number, number]; paddingRatio?: number; pane?: PaneTarget }
+  | { type: 'camera.focus_cell'; name?: string; x?: number; y?: number; minZoom?: number; pane?: PaneTarget }
+  | { type: 'camera.focus_macro'; query: string; select?: boolean; pane?: PaneTarget }
+  | { type: 'camera.focus_module'; query: string; highlight?: boolean; pane?: PaneTarget }
+  | { type: 'viewport.set_fullscreen'; enabled: boolean }
+
+  // ── A2. Layers, Styling & Heatmaps (Tier 0) ──
+  | { type: 'view.set_layers'; layers: Partial<Record<CanvasLayerKey, boolean>>; pane?: PaneTarget }
+  | { type: 'view.set_color_by'; colorBy: ColorBy; bistGroup?: string; pane?: PaneTarget }
+  | {
+      type: 'view.set_cell_style'
+      labelMode: 'auto' | 'number' | 'focus' | 'off'
+      pane?: PaneTarget
+    }
+  | { type: 'view.set_ahb_highlight'; enabled: boolean }
+  | {
+      type: 'heatmap.set'
+      mode: DensityMapMode
+      vtMinLvtPct?: number
+      vtSplitLlp?: boolean
+      vtFocusClass?: VtFocusClass
+      vtFilterMode?: VtFilterMode
+      vtTargetPct?: number
+      driveFocusBucket?: DriveFocusBucket
+      driveMinPct?: number
+      routingLayer?: string | number
+      routingMinPct?: number
+      pane?: PaneTarget
+    }
+  | { type: 'heatmap.set_delta'; enabled: boolean; compareStep?: string; compareFpId?: string }
+  | { type: 'heatmap.save_target_lvt'; targetLvtPct: number }
+  | { type: 'pins.set_state'; enabled?: boolean; colorMode?: 'layer' | 'direction'; pane?: PaneTarget }
+  | {
+      type: 'routes.set_state'
+      enabled?: boolean
+      mode?: 'viewport' | 'search' | 'diff'
+      showVias?: boolean
+      opacity?: number
+      showDiffContext?: boolean
+      forceViewport?: boolean
+      layers?: string[] | 'all' | 'none'
+      pane?: PaneTarget
+    }
+  | { type: 'routes.search'; query: string; kind?: 'prefix' | 'exact'; enable?: boolean; pane?: PaneTarget }
+  | { type: 'routes.focus_pin'; pinId?: string; index?: number; pinName?: string; pane?: PaneTarget }
+  | { type: 'cells.set_filter'; kind: CellKindFilter; pane?: PaneTarget }
+  | {
+      type: 'cells.select'
+      mode?: 'replace' | 'add' | 'clear'
+      names?: string[]
+      pattern?: string
+      cellType?: 'all' | 'ff' | 'lat' | 'seq' | 'normal'
+      bbox?: [number, number, number, number]
+      limit?: number
+      focus?: boolean
+      selectMode?: boolean
+      pane?: PaneTarget
+    }
+  | {
+      type: 'cells.paint'
+      action: 'paint' | 'unpaint' | 'clear_color' | 'clear_all' | 'select_color' | 'focus_selected'
+      color?: string
+      focus?: boolean
+      pane?: PaneTarget
+    }
+  | { type: 'cells.clear_highlight'; pane?: PaneTarget }
+
+  // ── A3. Hierarchy / Module & Macro Coloring + Data Chain Groups (Tier 0) ──
+  | {
+      type: 'macros.highlight'
+      patterns?: string[]
+      kind?: MacroHighlightKind
+      side?: SpatialSide
+      bbox?: [number, number, number, number]
+      master?: string
+      bistGroup?: string
+      module?: string
+      color?: string
+      groupName?: string
+      clearPrevious?: boolean
+      focusFirst?: boolean
+      distinctColors?: boolean
+      pane?: PaneTarget
+    }
+  | {
+      type: 'modules.highlight'
+      patterns?: string[]
+      kind?: MacroHighlightKind
+      side?: SpatialSide
+      bbox?: [number, number, number, number]
+      master?: string
+      bistGroup?: string
+      module?: string
+      color?: string
+      clearPrevious?: boolean
+      focusFirst?: boolean
+      pane?: PaneTarget
+    }
+  | { type: 'modules.color_all'; enabled?: boolean; pane?: PaneTarget }
+  | { type: 'modules.clear'; pane?: PaneTarget }
+  | {
+      type: 'modules.create_group'
+      groupName: string
+      patterns?: string[]
+      kind?: MacroHighlightKind
+      side?: SpatialSide
+      bbox?: [number, number, number, number]
+      master?: string
+      bistGroup?: string
+      module?: string
+      color?: string
+      clearPrevious?: boolean
+      pane?: PaneTarget
+    }
+  | {
+      type: 'modules.manage'
+      operation: 'rename' | 'recolor' | 'remove' | 'ungroup' | 'reset_offsets'
+      target?: string
+      newName?: string
+      color?: string
+      pane?: PaneTarget
+    }
+
+  // ── A4. CTS Analysis (Tier 0) ──
+  | {
+      type: 'cts.set_state'
+      enabled?: boolean
+      clock?: string | null
+      includeDerivedClocks?: boolean
+      colorBy?: CtsColorMode
+      routeColorBy?: CtsRouteColorMode
+      subtreeBuckets?: 8 | 12 | 20
+      selectedNodeId?: number | null
+      longestPathClocks?: string[]
+      showLongestPathGenPoints?: boolean
+      fitLongestPaths?: boolean
+      showSinks?: boolean
+      showMacroSinks?: boolean
+      showBounds?: boolean
+      showClockCells?: boolean
+      showTrunkRoutes?: boolean
+      showLeafRoutes?: boolean
+      highlightNdrShield?: boolean
+      selectedDepth?: number | null
+      latencyRangePs?: [number, number] | null
+      skewRangePs?: [number, number] | null
+      boundName?: string | null
+      pane?: PaneTarget
+    }
+  | {
+      type: 'cts.focus_sink'
+      mode: 'worst_latency' | 'worst_skew' | 'oob' | 'index'
+      sinkIdx?: number
+      clock?: string
+      minZoom?: number
+      pane?: PaneTarget
+    }
+  | { type: 'cts.open_tab'; tab: CtsPanelTab; pane?: PaneTarget }
+  | { type: 'cts.open_tree_split'; axis?: SplitAxis; graphMode?: 'hierarchy' | 'latency' | 'levels' | 'hist'; pane?: PaneTarget }
+
+  // ── A5. Tabs, Split Panes, Scope, UI, Presets, Tools (Tier 0) ──
+  | { type: 'tabs.create'; title?: string }
+  | { type: 'tabs.select'; tabId?: string; index?: number; title?: string }
+  | { type: 'tabs.rename'; title: string; tabId?: string }
+  | { type: 'tabs.close'; tabId?: string }
+  | { type: 'tabs.reorder'; tabId?: string; fromIndex?: number; toIndex: number }
+  | { type: 'split.split'; axis: SplitAxis; sourcePane?: PaneTarget; targetStep?: string }
+  | { type: 'split.compare'; layout?: CompareLayoutMode; cameraSync?: boolean; panes: ComparePaneSpec[] }
+  | { type: 'split.focus'; pane: string | number }
+  | { type: 'split.close'; pane?: PaneTarget }
+  | { type: 'split.unsplit_all' }
+  | { type: 'split.swap' }
+  | { type: 'split.set_camera_sync'; enabled: boolean }
+  | { type: 'split.set_pane_view'; viewMode: 'layout' | 'cts_tree'; pane?: PaneTarget }
+  | { type: 'split.set_ratio'; branchId?: string; ratio: number }
+  | { type: 'scope.switch_step'; step?: string; fpId?: string; pane?: PaneTarget }
+  | { type: 'scope.set_compare'; step?: string | null; fpId?: string | null }
+  | { type: 'scope.select_workspace'; project?: string; block?: string; version?: string }
+  | { type: 'ui.set_inspector_tab'; tab: InspectorTab; pane?: PaneTarget }
+  | { type: 'ui.set_floating_panel'; panel: 'mod' | 'cts' | 'pt' | 'nav'; open: boolean; pane?: PaneTarget }
+  | {
+      type: 'ui.set_layout'
+      stepProgression?: boolean
+      inspectorWidth?: 'auto' | 'narrow' | 'wide'
+      reuseDialog?: 'close' | 'project' | 'presets' | 'viewer-presets' | 'json'
+      topReviewMode?: 'planner' | 'viewer'
+      metricsUploadId?: string
+    }
+  | { type: 'preset.apply'; name: string; mode?: ViewerPresetApplyMode; preserveCamera?: boolean }
+  | { type: 'preset.save'; name: string; scope?: 'personal' | 'shared' }
+  | { type: 'preset.delete'; target: string }
+  | { type: 'ruler.measure'; from: RulerEndpointSpec; to: RulerEndpointSpec; manhattan?: boolean; pane?: PaneTarget }
+  | { type: 'ruler.clear'; pane?: PaneTarget }
+  | {
+      type: 'ruler.set_options'
+      subMode?: 'measure' | 'chop'
+      autoChop?: boolean
+      channelsOnly?: boolean
+      snapOn?: boolean
+      manhattan?: boolean
+      explode?: boolean
+      undo?: boolean
+      removeIndex?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'pt.control'
+      action:
+        | 'fit_all'
+        | 'select'
+        | 'toggle_waypoints'
+        | 'color_hierarchies'
+        | 'open_panel'
+        | 'close_panel'
+        | 'open_import'
+        | 'import_text'
+        | 'toggle_path'
+        | 'remove_path'
+        | 'clear_all'
+        | 'focus_stage'
+      pathId?: string
+      showWaypoints?: boolean
+      reportText?: string
+      importMode?: 'replace' | 'append'
+      stageIndex?: number
+      pane?: PaneTarget
+    }
+  | { type: 'tool.set'; tool: CanvasTool }
+  | { type: 'capture.snapshot'; caption?: string; pane?: PaneTarget }
+
+  // ── B1. CMU Bounds & Placement Blockages (Tier 0 / Tier 1 — Undoable Draft) ──
+  | { type: 'bound.add_from_tcl'; tcl: string; tool?: 'auto' | BoundSourceTool }
+  | {
+      type: 'bound.add_box'
+      name?: string
+      bbox: [number, number, number, number]
+      boundType?: UserBoundType
+      memberPatterns?: string[]
+      sourceTool?: BoundSourceTool
+      ffOnly?: boolean
+    }
+  | {
+      type: 'bound.update'
+      nameOrId: string
+      name?: string
+      boundType?: UserBoundType
+      bbox?: [number, number, number, number]
+      ffOnly?: boolean
+      memberPatterns?: string[]
+      color?: string
+      note?: string
+    }
+  | { type: 'bound.set_options'; drawMode?: boolean; drawFfOnly?: boolean; preferredTool?: BoundSourceTool }
+  | { type: 'bound.focus'; nameOrId: string }
+  | { type: 'bound.toggle_violations'; enabled: boolean }
+  | { type: 'bound.highlight_targets'; nameOrId: string }
+  | { type: 'bound.remove'; nameOrId: string }
+  | {
+      type: 'blockage.add'
+      name?: string
+      kind?: BlockageKind
+      bbox: [number, number, number, number]
+      maxDensityPct?: number
+      note?: string
+    }
+  | {
+      type: 'blockage.update'
+      target: string
+      name?: string
+      kind?: BlockageKind
+      bbox?: [number, number, number, number]
+      maxDensityPct?: number
+      note?: string
+    }
+  | { type: 'blockage.remove'; target: string; kind?: BlockageKind }
+  | { type: 'blockage.restore'; target: string; kind?: BlockageKind }
+  | { type: 'blockage.focus'; target: string; select?: boolean }
+  | { type: 'blockage.set_draw_mode'; kind: BlockageKind | null }
+
+  // ── B2. Sandbox Macro Placement & Halo (Tier 0 / Tier 1 — Undoable Draft) ──
+  | {
+      type: 'sandbox.select_macros'
+      filter?: SandboxMacroFilter
+      patterns?: string[]
+      bistGroup?: string
+      master?: string
+    }
+  | { type: 'sandbox.move'; targets?: string[]; dx?: number; dy?: number; llx?: number; lly?: number }
+  | { type: 'sandbox.align'; edge: SandboxAlignEdge; targets?: string[] }
+  | { type: 'sandbox.stack'; axis: 'x' | 'y'; gapUm?: number; targets?: string[] }
+  | {
+      type: 'sandbox.pack_grid'
+      targets?: string[]
+      kind?: 'all' | 'sram' | 'non_sram'
+      corner?: SandboxPackCorner
+      flow?: SandboxPackFlow
+      gapUm?: number
+      gapXUm?: number
+      gapYUm?: number
+      obstacleGapUm?: number
+      marginUm?: number
+      tiers?: number
+      maxTiers?: number
+      sortBy?: 'width_desc' | 'height_desc' | 'area_desc' | 'name'
+      respectHalo?: boolean
+    }
+  | { type: 'sandbox.orient'; op: 'flip_x' | 'flip_y' | 'rotate_90' | 'set'; orient?: Orient; targets?: string[] }
+  | { type: 'sandbox.toggle_lock'; locked?: boolean; targets?: string[] }
+  | { type: 'sandbox.set_halo'; targets?: string[]; haloUm?: number | [number, number, number, number]; reset?: boolean }
+  | { type: 'sandbox.set_snap'; enabled?: boolean; gridUm?: 0 | 1 | 5 | 10; onlyChangedTcl?: boolean }
+  | { type: 'sandbox.history'; direction: 'undo' | 'redo' }
+  | { type: 'sandbox.export_tcl'; format: 'innovus' | 'icc2' | 'csv'; onlyChanged?: boolean }
+  | { type: 'sandbox.reset'; targets?: string[] }
+
+  // ── B3. Review, Checklist, AHB SRAM & Datapaths (Tier 0 / Tier 1 Draft / Tier 2 Persist) ──
+  | {
+      type: 'review.select_step'
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      summary?: boolean
+      openView?: boolean
+    }
+  | {
+      type: 'checklist.open_view'
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      viewIndex?: number
+      viewId?: string
+      viewCaption?: string
+    }
+  | {
+      type: 'checklist.add_view'
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      caption?: string
+    }
+  | {
+      type: 'checklist.rename_view'
+      caption: string
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      viewIndex?: number
+      viewId?: string
+    }
+  | {
+      type: 'checklist.remove_view'
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      viewIndex?: number
+      viewId?: string
+      viewCaption?: string
+    }
+  | {
+      type: 'checklist.reset_view'
+      stepIndex?: number
+      itemId?: string
+      itemQuery?: string
+      viewIndex?: number
+      viewId?: string
+    }
+  | { type: 'checklist.add_custom_view'; caption?: string }
+  | { type: 'checklist.open_custom_view'; viewIndex?: number; viewId?: string; caption?: string }
+  | {
+      type: 'checklist.rename_custom_view'
+      caption: string
+      viewIndex?: number
+      viewId?: string
+      targetCaption?: string
+    }
+  | { type: 'checklist.remove_custom_view'; viewIndex?: number; viewId?: string; caption?: string }
+  | {
+      type: 'checklist.save_template'
+      operation: 'add_item' | 'toggle_item' | 'add_cts_items' | 'reset_defaults'
+      title?: string
+      category?: string
+      itemId?: string
+      active?: boolean
+    }
+  | { type: 'review.add_pin'; x: number; y: number; title: string; comment?: string; severity?: 'PASS' | 'WARN' | 'ACTION' }
+  | {
+      type: 'review.manage_pin'
+      operation: 'focus' | 'edit' | 'resolve' | 'reopen' | 'remove'
+      target: string | number
+      title?: string
+      comment?: string
+      severity?: 'PASS' | 'WARN' | 'ACTION'
+    }
+  | {
+      type: 'review.set_verdict'
+      itemId?: string
+      stepIndex?: number
+      verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION' | 'N/A'
+      comment?: string
+      includeInExport?: boolean
+    }
+  | { type: 'review.set_summary'; overallVerdict?: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'; summaryNote?: string }
+  | { type: 'ahb.manage'; operation: 'auto_detect' | 'add' | 'remove' | 'clear'; macros?: string[] }
+  | {
+      type: 'datapath.manage'
+      operation: 'add' | 'remove' | 'clear'
+      id?: string
+      label?: string
+      color?: string
+      points?: [number, number][]
+    }
+  | { type: 'review.save' }
+  | { type: 'proposal.save'; title: string; note?: string }
+  | { type: 'confluence.open' }
+
+/* -------------------------------------------------------------------------- */
+/* Canonical Local Read-Only Query Union                                      */
+/* -------------------------------------------------------------------------- */
+
+export type SpatialSide = 'left' | 'right' | 'top' | 'bottom' | 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right'
+export type MacroHighlightKind = 'all' | 'sram' | 'ip' | 'macro' | 'non_sram'
+export type FloorplanCellQueryType = 'all' | 'macro' | 'sram' | 'ip' | 'ff' | 'lat' | 'seq' | 'normal'
+export type FloorplanNetQueryType = 'all' | 'signal' | 'clock' | 'bus'
+export type FloorplanPinQueryScope = 'all' | 'port' | 'macro' | 'cell'
+
+export type FloorplanQuery =
+  | {
+      type: 'get_cells'
+      pattern?: string
+      cellType?: FloorplanCellQueryType
+      module?: string
+      side?: SpatialSide
+      bbox?: [number, number, number, number]
+      near?: [number, number]
+      radiusUm?: number
+      master?: string
+      bistGroup?: string
+      limit?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'get_nets'
+      pattern?: string
+      netType?: FloorplanNetQueryType
+      layer?: string
+      bbox?: [number, number, number, number]
+      limit?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'get_pins'
+      pattern?: string
+      cell?: string
+      pinScope?: FloorplanPinQueryScope
+      direction?: 'INPUT' | 'OUTPUT' | 'INOUT' | 'FEEDTHRU'
+      side?: 'L' | 'R' | 'B' | 'T'
+      layer?: string
+      bbox?: [number, number, number, number]
+      limit?: number
+      pane?: PaneTarget
+    }
+  | { type: 'query.context' }
+  | {
+      type: 'query.macros'
+      pattern?: string
+      master?: string
+      kind?: string
+      bistGroup?: string
+      side?: SpatialSide
+      bbox?: [number, number, number, number]
+      sortBy?: 'area' | 'name'
+      limit?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'query.modules'
+      pattern?: string
+      parentPath?: string
+      maxDepth?: number
+      sortBy?: 'area' | 'cell_count' | 'name'
+      limit?: number
+      pane?: PaneTarget
+    }
+  | { type: 'query.cts_clocks'; pattern?: string; limit?: number; pane?: PaneTarget }
+  | {
+      type: 'query.cts_sinks'
+      clock?: string
+      status?: 'all' | 'oob' | 'skew_outlier' | 'slew_viol' | 'macro' | 'ff'
+      sortBy?: 'arrival' | 'skew_abs' | 'depth' | 'slew'
+      limit?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'query.hotspots'
+      mode: 'cell_fc' | 'vt_ratio' | 'drive_strength' | 'routing_density' | 'density_delta'
+      routingLayer?: string | number
+      thresholdPct?: number
+      topN?: number
+      pane?: PaneTarget
+    }
+  | { type: 'query.bounds_oob'; limit?: number }
+  | { type: 'query.blockages'; includeDeleted?: boolean; kind?: BlockageKind; limit?: number }
+  | { type: 'query.cts_details'; section?: 'summary' | 'longest_paths' | 'bounds' | 'skew_groups'; limit?: number; pane?: PaneTarget }
+  | { type: 'query.net_routes_diff'; statusFilter?: 'all' | 'added' | 'modified' | 'removed'; pattern?: string; limit?: number; pane?: PaneTarget }
+  | { type: 'query.route_matched_pins'; direction?: 'INPUT' | 'OUTPUT' | 'INOUT' | 'FEEDTHRU'; limit?: number; pane?: PaneTarget }
+  | { type: 'query.pt_paths'; limit?: number; pane?: PaneTarget }
+  | { type: 'query.review_items'; section?: 'all' | 'pins' | 'ahb' | 'datapaths' | 'verdicts' | 'blockages' }
+  | { type: 'query.workspace_catalog'; section?: 'all' | 'projects' | 'presets' | 'uploads' }
+  | { type: 'query.metrics'; pattern?: string; limit?: number; pane?: PaneTarget }
+  | { type: 'query.steps' }
+  | { type: 'query.versions'; pattern?: string; limit?: number }
+  | { type: 'query.checklist_views'; itemQuery?: string }
+  | { type: 'query.sandbox_drc' }
+
+export type FloorplanClarificationReason = 'ambiguous_target' | 'missing_parameter' | 'confirm_scope'
+
+export interface FloorplanClarificationOption {
+  label: string
+  value: string
+  action?: FloorplanAction
+}
+
+export interface FloorplanClarification {
+  question: string
+  reason: FloorplanClarificationReason
+  options: FloorplanClarificationOption[]
+  allowFreeText: boolean
+}
+
+export type FloorplanUnsupportedReasonCode =
+  | 'capability_not_supported'
+  | 'data_not_loaded'
+  | 'permission_denied'
+  | 'external_tool_required'
+  | 'out_of_scope'
+
+export interface FloorplanUnsupportedAlternative {
+  label: string
+  prompt: string
+}
+
+export interface FloorplanUnsupported {
+  reasonCode: FloorplanUnsupportedReasonCode
+  missingRequirement: string
+  alternatives: FloorplanUnsupportedAlternative[]
+}
+
+export interface FloorplanAiPlanEnvelope {
+  mode: 'execute' | 'query' | 'clarify' | 'unsupported' | 'reply'
+  reply: string
+  actions?: FloorplanAction[]
+  queries?: FloorplanQuery[]
+  clarification?: FloorplanClarification
+  unsupported?: FloorplanUnsupported
+  warnings?: string[]
+}
+
+export interface ValidationOutcome<T> {
+  ok: boolean
+  value?: T
+  errors: string[]
+}

@@ -1,0 +1,649 @@
+/** Query validator, PlanEnvelope validator, and concise Korean action summary formatter. */
+import type { BlockageKind } from '../floorplanApi'
+import type {
+  FloorplanAction,
+  FloorplanAiPlanEnvelope,
+  FloorplanCellQueryType,
+  FloorplanClarification,
+  FloorplanClarificationOption,
+  FloorplanClarificationReason,
+  FloorplanNetQueryType,
+  FloorplanPinQueryScope,
+  FloorplanQuery,
+  FloorplanUnsupported,
+  FloorplanUnsupportedAlternative,
+  FloorplanUnsupportedReasonCode,
+  SpatialSide,
+  ValidationOutcome,
+} from './schemaTypes'
+import {
+  MAX_ACTIONS_PER_PLAN,
+  MAX_QUERIES_PER_PLAN,
+  MAX_QUERY_LIMIT,
+  VALID_BLOCKAGE_KINDS,
+  VALID_HOTSPOT_MODES,
+  VALID_SPATIAL_SIDES,
+  asBbox,
+  asBoolean,
+  asFiniteNumber,
+  asNonEmptyString,
+  asOptionalString,
+  asPaneTarget,
+  asStringArray,
+  isRecord,
+} from './schemaConstants'
+import { validateAction } from './validateActionEdit'
+
+export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
+  if (!isRecord(raw)) return { ok: false, errors: ['Query must be an object.'] }
+  const type = typeof raw.type === 'string' ? raw.type.trim() : ''
+  const pane = asPaneTarget(raw.pane)
+  const rawLimit = asFiniteNumber(raw.limit)
+  const limit = rawLimit !== undefined ? Math.max(1, Math.min(MAX_QUERY_LIMIT, Math.trunc(rawLimit))) : undefined
+
+  switch (type) {
+    case 'query.context':
+    case 'query.steps':
+    case 'query.sandbox_drc':
+      return { ok: true, value: { type }, errors: [] }
+
+    case 'get_cells': {
+      const pattern = asNonEmptyString(raw.pattern, 200)
+      const VALID_CT = new Set<FloorplanCellQueryType>(['all', 'macro', 'sram', 'ip', 'ff', 'lat', 'seq', 'normal'])
+      const cellType = typeof raw.cellType === 'string' && VALID_CT.has(raw.cellType as FloorplanCellQueryType)
+        ? (raw.cellType as FloorplanCellQueryType)
+        : undefined
+      const module = asNonEmptyString(raw.module, 240)
+      const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)
+        ? (raw.side as SpatialSide)
+        : undefined
+      const bbox = asBbox(raw.bbox)
+      const near = Array.isArray(raw.near) && raw.near.length === 2
+        && asFiniteNumber(raw.near[0]) !== undefined && asFiniteNumber(raw.near[1]) !== undefined
+        ? ([Number(raw.near[0]), Number(raw.near[1])] as [number, number])
+        : undefined
+      const radiusUm = asFiniteNumber(raw.radiusUm)
+      const master = asNonEmptyString(raw.master, 200)
+      const bistGroup = asNonEmptyString(raw.bistGroup, 200)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(cellType ? { cellType } : {}),
+          ...(module ? { module } : {}),
+          ...(side ? { side } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(near ? { near } : {}),
+          ...(radiusUm !== undefined && radiusUm > 0 ? { radiusUm: Math.max(1, Math.min(5000, radiusUm)) } : {}),
+          ...(master ? { master } : {}),
+          ...(bistGroup ? { bistGroup } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'get_nets': {
+      const pattern = asNonEmptyString(raw.pattern, 200)
+      const VALID_NT = new Set<FloorplanNetQueryType>(['all', 'signal', 'clock', 'bus'])
+      const netType = typeof raw.netType === 'string' && VALID_NT.has(raw.netType as FloorplanNetQueryType)
+        ? (raw.netType as FloorplanNetQueryType)
+        : undefined
+      const layer = asNonEmptyString(raw.layer, 48)
+      const bbox = asBbox(raw.bbox)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(netType ? { netType } : {}),
+          ...(layer ? { layer } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'get_pins': {
+      const pattern = asNonEmptyString(raw.pattern, 200)
+      const cell = asNonEmptyString(raw.cell, 240)
+      const VALID_PS = new Set<FloorplanPinQueryScope>(['all', 'port', 'macro', 'cell'])
+      const pinScope = typeof raw.pinScope === 'string' && VALID_PS.has(raw.pinScope as FloorplanPinQueryScope)
+        ? (raw.pinScope as FloorplanPinQueryScope)
+        : undefined
+      const VALID_DIR = new Set(['INPUT', 'OUTPUT', 'INOUT', 'FEEDTHRU'])
+      const direction = typeof raw.direction === 'string' && VALID_DIR.has(raw.direction.toUpperCase())
+        ? (raw.direction.toUpperCase() as 'INPUT' | 'OUTPUT' | 'INOUT' | 'FEEDTHRU')
+        : undefined
+      const VALID_SIDE = new Set(['L', 'R', 'B', 'T'])
+      const side = typeof raw.side === 'string' && VALID_SIDE.has(raw.side.toUpperCase())
+        ? (raw.side.toUpperCase() as 'L' | 'R' | 'B' | 'T')
+        : undefined
+      const layer = asNonEmptyString(raw.layer, 48)
+      const bbox = asBbox(raw.bbox)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(cell ? { cell } : {}),
+          ...(pinScope ? { pinScope } : {}),
+          ...(direction ? { direction } : {}),
+          ...(side ? { side } : {}),
+          ...(layer ? { layer } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.versions': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      return { ok: true, value: { type, ...(pattern ? { pattern } : {}), ...(limit !== undefined ? { limit } : {}) }, errors: [] }
+    }
+
+    case 'query.checklist_views': {
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      return { ok: true, value: { type, ...(itemQuery ? { itemQuery } : {}) }, errors: [] }
+    }
+
+    case 'query.bounds_oob':
+      return { ok: true, value: { type, ...(limit !== undefined ? { limit } : {}) }, errors: [] }
+
+    case 'query.macros': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      const master = asNonEmptyString(raw.master, 160)
+      const kind = asNonEmptyString(raw.kind, 48)
+      const bistGroup = asNonEmptyString(raw.bistGroup, 120)
+      const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)
+        ? (raw.side as SpatialSide)
+        : undefined
+      const bbox = asBbox(raw.bbox)
+      const sortBy = raw.sortBy === 'area' || raw.sortBy === 'name' ? raw.sortBy : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(master ? { master } : {}),
+          ...(kind ? { kind } : {}),
+          ...(bistGroup ? { bistGroup } : {}),
+          ...(side ? { side } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(sortBy ? { sortBy } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.modules': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      const parentPath = asNonEmptyString(raw.parentPath, 240)
+      const maxDepth = asFiniteNumber(raw.maxDepth)
+      const sortBy = raw.sortBy === 'area' || raw.sortBy === 'cell_count' || raw.sortBy === 'name' ? raw.sortBy : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(parentPath ? { parentPath } : {}),
+          ...(maxDepth !== undefined ? { maxDepth: Math.max(1, Math.min(12, Math.trunc(maxDepth))) } : {}),
+          ...(sortBy ? { sortBy } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.cts_clocks': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.cts_sinks': {
+      const clock = asNonEmptyString(raw.clock, 160)
+      const status = typeof raw.status === 'string' && ['all', 'oob', 'skew_outlier', 'slew_viol', 'macro', 'ff'].includes(raw.status)
+        ? (raw.status as 'all' | 'oob' | 'skew_outlier' | 'slew_viol' | 'macro' | 'ff')
+        : undefined
+      const sortBy = typeof raw.sortBy === 'string' && ['arrival', 'skew_abs', 'depth', 'slew'].includes(raw.sortBy)
+        ? (raw.sortBy as 'arrival' | 'skew_abs' | 'depth' | 'slew')
+        : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(clock ? { clock } : {}),
+          ...(status ? { status } : {}),
+          ...(sortBy ? { sortBy } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.hotspots': {
+      if (typeof raw.mode !== 'string' || !VALID_HOTSPOT_MODES.has(raw.mode)) {
+        return { ok: false, errors: ["query.hotspots requires mode: 'cell_fc' | 'vt_ratio' | 'drive_strength' | 'routing_density' | 'density_delta'."] }
+      }
+      const routingLayer = typeof raw.routingLayer === 'number' && Number.isInteger(raw.routingLayer)
+        ? raw.routingLayer
+        : asNonEmptyString(raw.routingLayer, 48)
+      const thresholdPct = asFiniteNumber(raw.thresholdPct)
+      const topN = asFiniteNumber(raw.topN)
+      return {
+        ok: true,
+        value: {
+          type,
+          mode: raw.mode as 'cell_fc' | 'vt_ratio' | 'drive_strength' | 'routing_density' | 'density_delta',
+          ...(routingLayer !== undefined ? { routingLayer } : {}),
+          ...(thresholdPct !== undefined ? { thresholdPct: Math.max(0, Math.min(150, thresholdPct)) } : {}),
+          ...(topN !== undefined ? { topN: Math.max(1, Math.min(12, Math.trunc(topN))) } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.blockages': {
+      const includeDeleted = asBoolean(raw.includeDeleted)
+      const kind = typeof raw.kind === 'string' && VALID_BLOCKAGE_KINDS.has(raw.kind as BlockageKind)
+        ? (raw.kind as BlockageKind)
+        : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(includeDeleted !== undefined ? { includeDeleted } : {}),
+          ...(kind ? { kind } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.cts_details': {
+      const section = raw.section === 'summary' || raw.section === 'longest_paths' || raw.section === 'bounds' || raw.section === 'skew_groups'
+        ? raw.section
+        : undefined
+      return {
+        ok: true,
+        value: { type, ...(section ? { section } : {}), ...(limit !== undefined ? { limit } : {}), ...(pane !== undefined ? { pane } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'query.net_routes_diff': {
+      const statusFilter = raw.statusFilter === 'all' || raw.statusFilter === 'added' || raw.statusFilter === 'modified' || raw.statusFilter === 'removed'
+        ? raw.statusFilter
+        : undefined
+      const pattern = asNonEmptyString(raw.pattern, 200)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(statusFilter ? { statusFilter } : {}),
+          ...(pattern ? { pattern } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.route_matched_pins': {
+      const VALID_DIR = new Set(['INPUT', 'OUTPUT', 'INOUT', 'FEEDTHRU'])
+      const direction = typeof raw.direction === 'string' && VALID_DIR.has(raw.direction.toUpperCase())
+        ? (raw.direction.toUpperCase() as 'INPUT' | 'OUTPUT' | 'INOUT' | 'FEEDTHRU')
+        : undefined
+      return {
+        ok: true,
+        value: { type, ...(direction ? { direction } : {}), ...(limit !== undefined ? { limit } : {}), ...(pane !== undefined ? { pane } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'query.pt_paths':
+      return { ok: true, value: { type, ...(limit !== undefined ? { limit } : {}), ...(pane !== undefined ? { pane } : {}) }, errors: [] }
+
+    case 'query.review_items': {
+      const section = typeof raw.section === 'string' && ['all', 'pins', 'ahb', 'datapaths', 'verdicts', 'blockages'].includes(raw.section)
+        ? (raw.section as 'all' | 'pins' | 'ahb' | 'datapaths' | 'verdicts' | 'blockages')
+        : undefined
+      return { ok: true, value: { type, ...(section ? { section } : {}) }, errors: [] }
+    }
+
+    case 'query.workspace_catalog': {
+      const section = typeof raw.section === 'string' && ['all', 'projects', 'presets', 'uploads'].includes(raw.section)
+        ? (raw.section as 'all' | 'projects' | 'presets' | 'uploads')
+        : undefined
+      return { ok: true, value: { type, ...(section ? { section } : {}) }, errors: [] }
+    }
+
+    case 'query.metrics': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    default:
+      return { ok: false, errors: [`Unsupported query type: '${type || '(empty)'}'.`] }
+  }
+}
+
+const VALID_CLARIFY_REASONS = new Set<FloorplanClarificationReason>(['ambiguous_target', 'missing_parameter', 'confirm_scope'])
+const VALID_UNSUPPORTED_REASONS = new Set<FloorplanUnsupportedReasonCode>([
+  'capability_not_supported',
+  'data_not_loaded',
+  'permission_denied',
+  'external_tool_required',
+  'out_of_scope',
+])
+
+function validateClarification(raw: unknown, fallbackReply: string): FloorplanClarification {
+  const obj = isRecord(raw) ? raw : {}
+  const question = asNonEmptyString(obj.question, 400) || fallbackReply || '세부 대상을 선택해 주세요.'
+  const reason: FloorplanClarificationReason =
+    typeof obj.reason === 'string' && VALID_CLARIFY_REASONS.has(obj.reason as FloorplanClarificationReason)
+      ? (obj.reason as FloorplanClarificationReason)
+      : 'ambiguous_target'
+  const options: FloorplanClarificationOption[] = []
+  if (Array.isArray(obj.options)) {
+    for (const item of obj.options.slice(0, 6)) {
+      if (!isRecord(item)) continue
+      const label = asNonEmptyString(item.label, 120)
+      const value = asNonEmptyString(item.value, 400) || label
+      if (!label || !value) continue
+      let optAction: FloorplanAction | undefined
+      if (item.action !== undefined) {
+        const validated = validateAction(item.action)
+        if (validated.ok && validated.value) optAction = validated.value
+      }
+      options.push({ label, value, ...(optAction ? { action: optAction } : {}) })
+    }
+  }
+  const allowFreeText = typeof obj.allowFreeText === 'boolean'
+    ? obj.allowFreeText
+    : typeof obj.allow_free_text === 'boolean'
+      ? obj.allow_free_text
+      : true
+  return { question, reason, options, allowFreeText }
+}
+
+function validateUnsupported(raw: unknown, fallbackReply: string): FloorplanUnsupported {
+  const obj = isRecord(raw) ? raw : {}
+  const rawCode = obj.reasonCode ?? obj.reason_code
+  const reasonCode: FloorplanUnsupportedReasonCode =
+    typeof rawCode === 'string' && VALID_UNSUPPORTED_REASONS.has(rawCode as FloorplanUnsupportedReasonCode)
+      ? (rawCode as FloorplanUnsupportedReasonCode)
+      : 'capability_not_supported'
+  const missingRequirement =
+    asNonEmptyString(obj.missingRequirement ?? obj.missing_requirement, 400)
+    || fallbackReply
+    || '현재 Floorplan 뷰어에서 수행할 수 없는 작업입니다.'
+  const alternatives: FloorplanUnsupportedAlternative[] = []
+  if (Array.isArray(obj.alternatives)) {
+    for (const item of obj.alternatives.slice(0, 4)) {
+      if (!isRecord(item)) continue
+      const label = asNonEmptyString(item.label, 120)
+      const prompt = asNonEmptyString(item.prompt, 400)
+      if (label && prompt) alternatives.push({ label, prompt })
+    }
+  }
+  return { reasonCode, missingRequirement, alternatives }
+}
+
+export function validatePlanEnvelope(raw: unknown): ValidationOutcome<FloorplanAiPlanEnvelope> {
+  // Accept shorthand array of actions: `[ { type: "camera.fit" }, ... ]`
+  if (Array.isArray(raw)) {
+    return validatePlanEnvelope({ mode: 'execute', reply: 'JSON 액션 배치를 실행합니다.', actions: raw })
+  }
+  if (!isRecord(raw)) {
+    return { ok: false, errors: ['Plan must be a JSON object or action array.'] }
+  }
+  const errors: string[] = []
+  const actions: FloorplanAction[] = []
+  const queries: FloorplanQuery[] = []
+
+  if (Array.isArray(raw.actions)) {
+    if (raw.actions.length > MAX_ACTIONS_PER_PLAN) {
+      errors.push(`Too many actions (${raw.actions.length} > ${MAX_ACTIONS_PER_PLAN}).`)
+    }
+    for (let i = 0; i < Math.min(raw.actions.length, MAX_ACTIONS_PER_PLAN); i++) {
+      const res = validateAction(raw.actions[i])
+      if (res.ok && res.value) actions.push(res.value)
+      else errors.push(`actions[${i}]: ${res.errors.join('; ')}`)
+    }
+  }
+
+  if (Array.isArray(raw.queries)) {
+    if (raw.queries.length > MAX_QUERIES_PER_PLAN) {
+      errors.push(`Too many queries (${raw.queries.length} > ${MAX_QUERIES_PER_PLAN}).`)
+    }
+    for (let i = 0; i < Math.min(raw.queries.length, MAX_QUERIES_PER_PLAN); i++) {
+      const res = validateQuery(raw.queries[i])
+      if (res.ok && res.value) queries.push(res.value)
+      else errors.push(`queries[${i}]: ${res.errors.join('; ')}`)
+    }
+  }
+
+  const inferredMode: FloorplanAiPlanEnvelope['mode'] =
+    raw.mode === 'execute' || raw.mode === 'query' || raw.mode === 'clarify' || raw.mode === 'unsupported' || raw.mode === 'reply'
+      ? raw.mode
+      : actions.length > 0
+        ? 'execute'
+        : queries.length > 0
+          ? 'query'
+          : isRecord(raw.clarification)
+            ? 'clarify'
+            : isRecord(raw.unsupported)
+              ? 'unsupported'
+              : 'reply'
+
+  const reply = asOptionalString(raw.reply, 2000)?.trim()
+    || (actions.length ? `액션 ${actions.length}건을 실행합니다.` : queries.length ? `조회 ${queries.length}건을 실행합니다.` : '')
+  const warnings = asStringArray(raw.warnings, 12, 300)
+
+  if (errors.length > 0 && actions.length === 0 && queries.length === 0 && inferredMode !== 'clarify' && inferredMode !== 'unsupported') {
+    return { ok: false, errors }
+  }
+
+  const clarification = inferredMode === 'clarify' ? validateClarification(raw.clarification, reply) : undefined
+  const unsupported = inferredMode === 'unsupported' ? validateUnsupported(raw.unsupported, reply) : undefined
+
+  return {
+    ok: errors.length === 0,
+    value: {
+      mode: inferredMode,
+      reply: reply || clarification?.question || unsupported?.missingRequirement || '',
+      ...(inferredMode === 'execute' && actions.length ? { actions } : {}),
+      ...(inferredMode === 'query' && queries.length ? { queries } : {}),
+      ...(clarification ? { clarification } : {}),
+      ...(unsupported ? { unsupported } : {}),
+      ...(warnings?.length ? { warnings } : {}),
+    },
+    errors,
+  }
+}
+
+export function describeActionShort(action: FloorplanAction): string {
+  switch (action.type) {
+    case 'camera.fit': return '화면 맞춤'
+    case 'camera.pan_zoom': return action.zoom ? `줌 ${Math.round(action.zoom * 100)}%` : '카메라 이동'
+    case 'camera.focus_point': return `좌표 (${Math.round(action.x)}, ${Math.round(action.y)})`
+    case 'camera.focus_bbox': return `영역 확대 [${action.bbox.map(v => Math.round(v)).join(', ')}]`
+    case 'camera.focus_cell': return `셀 '${action.name || `${action.x},${action.y}`}'`
+    case 'camera.focus_macro': return `매크로 '${action.query}'`
+    case 'camera.focus_module': return `모듈 '${action.query}'`
+    case 'viewport.set_fullscreen': return action.enabled ? '전체화면 켜기' : '전체화면 끄기'
+    case 'view.set_layers': return `레이어 (${Object.entries(action.layers).map(([k, v]) => `${k}:${v ? 'ON' : 'OFF'}`).join(', ')})`
+    case 'view.set_color_by': return action.colorBy === 'bist' ? `BIST 모드${action.bistGroup ? ` (${action.bistGroup})` : ''}` : '매크로 종류 모드'
+    case 'view.set_cell_style': return '셀 라벨 모드 변경'
+    case 'view.set_ahb_highlight': return action.enabled ? 'AHB SRAM 강조' : 'AHB 강조 해제'
+    case 'heatmap.set': {
+      if (action.mode === 'off') return '히트맵 끄기'
+      if (action.mode === 'vt_ratio') return `Vth 히트맵${action.vtMinLvtPct ? ` (LVT≥${action.vtMinLvtPct}%)` : ''}`
+      if (action.mode === 'drive_strength') return `Drive 히트맵${action.driveFocusBucket && action.driveFocusBucket !== 'all' ? ` (${action.driveFocusBucket})` : ''}`
+      if (action.mode === 'routing_density') return `Routing${action.routingLayer ? ` ${action.routingLayer}` : ''}${action.routingMinPct ? ` ≥${action.routingMinPct}%` : ''}`
+      return 'Cell Density'
+    }
+    case 'heatmap.set_delta': return action.enabled ? `밀도 Δ 비교${action.compareStep ? ` (${action.compareStep})` : ''}` : '밀도 Δ 끄기'
+    case 'heatmap.save_target_lvt': return `목표 LVT ${action.targetLvtPct}% DB 저장 (확인 필요)`
+    case 'pins.set_state': return action.enabled === false ? '물리 핀 끄기' : `물리 핀${action.colorMode ? ` (${action.colorMode})` : ''}`
+    case 'routes.set_state': return action.enabled === false ? 'Data Routes 끄기' : `Data Routes${action.mode ? ` (${action.mode})` : ''}`
+    case 'routes.search': return `넷 배선 검색 '${action.query}'`
+    case 'routes.focus_pin': return `매칭 핀 포커스${action.pinName ? ` '${action.pinName}'` : ''}`
+    case 'cells.set_filter': return `셀 종류 필터 (${action.kind})`
+    case 'cells.select': return action.mode === 'clear' ? '셀 선택 해제' : `셀 다중 선택${action.pattern ? ` '${action.pattern}'` : ''}`
+    case 'cells.paint': return `셀 색칠 (${action.action})`
+    case 'cells.clear_highlight': return '셀 하이라이트 해제'
+    case 'macros.highlight': {
+      const desc = action.groupName
+        || [action.side, action.kind && action.kind !== 'all' ? action.kind.toUpperCase() : '매크로', action.patterns?.slice(0, 2).join(', ')].filter(Boolean).join(' · ')
+      return `매크로 색칠 (${desc || '전체'})`
+    }
+    case 'modules.highlight': {
+      const pats = action.patterns || []
+      const label = pats.length
+        ? `${pats.slice(0, 2).join(', ')}${pats.length > 2 ? '…' : ''}`
+        : [action.side, action.kind, action.master].filter(Boolean).join(' · ') || '필터'
+      return `모듈 색칠 (${label})`
+    }
+    case 'modules.color_all': return action.enabled === false ? '모듈 색칠 해제' : '모듈 전체 색칠'
+    case 'modules.clear': return '모듈 색칠 초기화'
+    case 'modules.create_group': return `그룹 '${action.groupName}' 생성`
+    case 'modules.manage': return `모듈 레이어 관리 (${action.operation})`
+    case 'cts.set_state': return action.enabled === false ? 'CTS 끄기' : `CTS${action.colorBy ? ` (${action.colorBy})` : ''}${action.clock ? ` · ${action.clock}` : ''}`
+    case 'cts.focus_sink': return `CTS Sink (${action.mode})`
+    case 'cts.open_tab': return `CTS ${action.tab} 탭`
+    case 'cts.open_tree_split': return 'CTS Tree 분할 창 열기'
+    case 'tabs.create': return `새 탭${action.title ? ` '${action.title}'` : ''}`
+    case 'tabs.select': return `탭 전환`
+    case 'tabs.rename': return `탭 이름 '${action.title}'`
+    case 'tabs.close': return '탭 닫기'
+    case 'tabs.reorder': return `탭 순서 이동 (#${action.toIndex + 1})`
+    case 'split.split': return action.axis === 'row' ? '좌우 분할' : '상하 분할'
+    case 'split.compare': {
+      const labels = action.panes.map(p => (p.step || p.version || p.block || '현재').toUpperCase())
+      return `${action.panes.length}분할 DB 비교 (${labels.join(' vs ')})`
+    }
+    case 'split.focus': return `창 ${action.pane} 포커스`
+    case 'split.close': return '분할 창 닫기'
+    case 'split.unsplit_all': return '분할 해제'
+    case 'split.swap': return '창 위치 바꾸기'
+    case 'split.set_camera_sync': return action.enabled ? '카메라 동기화 ON' : '카메라 동기화 OFF'
+    case 'split.set_pane_view': return action.viewMode === 'cts_tree' ? '창 CTS Tree 전환' : '창 도면 보기 전환'
+    case 'split.set_ratio': return `분할 비율 ${Math.round(action.ratio * 100)}%`
+    case 'scope.switch_step': return `Step ${(action.step || action.fpId || '').toUpperCase()}`
+    case 'scope.set_compare': return action.step || action.fpId ? `비교 대상 ${(action.step || action.fpId || '').toUpperCase()}` : '비교 해제'
+    case 'scope.select_workspace': return `워크스페이스 전환 (${[action.project, action.block, action.version].filter(Boolean).join(' / ')})`
+    case 'ui.set_inspector_tab': return `패널 '${action.tab}'`
+    case 'ui.set_floating_panel': return `${action.panel} 패널 ${action.open ? '열기' : '접기'}`
+    case 'ui.set_layout': return '화면 레이아웃/모드 변경'
+    case 'preset.apply': return `프리셋 '${action.name}'`
+    case 'preset.save': return `프리셋 '${action.name}' 저장 (확인 필요)`
+    case 'preset.delete': return `프리셋 '${action.target}' 삭제 (확인 필요)`
+    case 'ruler.measure': return '거리 측정 룰러'
+    case 'ruler.clear': return '룰러 초기화'
+    case 'ruler.set_options': return '룰러 옵션 변경'
+    case 'pt.control': return `PT 타이밍 (${action.action})`
+    case 'tool.set': return `도구 '${action.tool}'`
+    case 'capture.snapshot': return '화면 스냅샷 캡처'
+    case 'bound.add_from_tcl': return 'CMU Bound Tcl 추가'
+    case 'bound.add_box': return `CMU Bound '${action.name || 'BOX'}'`
+    case 'bound.update': return `CMU Bound '${action.nameOrId}' 수정`
+    case 'bound.set_options': return 'CMU Bound 옵션 변경'
+    case 'bound.focus': return `Bound '${action.nameOrId}' 확대`
+    case 'bound.toggle_violations': return action.enabled ? 'Bound 이탈 강조 ON' : 'Bound 이탈 강조 OFF'
+    case 'bound.highlight_targets': return `Bound '${action.nameOrId}' 대상 색칠`
+    case 'bound.remove': return `Bound '${action.nameOrId}' 삭제`
+    case 'blockage.add': return `Blockage '${action.name || action.kind || 'soft'}' 추가`
+    case 'blockage.update': return `Blockage '${action.target}' 수정`
+    case 'blockage.remove': {
+      const isAll = /^(all|\*|전체|모두|전부)$/i.test(action.target.trim())
+      const kindPrefix = action.kind === 'soft_blockage'
+        ? 'Soft '
+        : action.kind === 'partial_blockage'
+          ? 'Partial '
+          : action.kind === 'blockage'
+            ? 'Hard '
+            : ''
+      return isAll ? `${kindPrefix}Blockage 전체 삭제` : `Blockage '${action.target}' 삭제`
+    }
+    case 'blockage.restore': {
+      const isAll = /^(all|\*|전체|모두|전부)$/i.test(action.target.trim())
+      const kindPrefix = action.kind === 'soft_blockage'
+        ? 'Soft '
+        : action.kind === 'partial_blockage'
+          ? 'Partial '
+          : action.kind === 'blockage'
+            ? 'Hard '
+            : ''
+      return isAll ? `삭제된 ${kindPrefix}DEF Blockage 전체 복원` : `DEF Blockage '${action.target}' 복원`
+    }
+    case 'blockage.focus': return `Blockage '${action.target}' 확대`
+    case 'blockage.set_draw_mode': return action.kind ? `Blockage 그리기 (${action.kind})` : 'Blockage 그리기 종료'
+    case 'sandbox.select_macros': return `매크로 선택 (${action.filter || action.patterns?.join(', ') || action.bistGroup || action.master || ''})`
+    case 'sandbox.move': return '매크로 이동'
+    case 'sandbox.align': return `매크로 정렬 (${action.edge})`
+    case 'sandbox.stack': return `매크로 배치 (${action.axis.toUpperCase()}${action.gapUm !== undefined ? `, ${action.gapUm}µm` : ''})`
+    case 'sandbox.pack_grid': {
+      const tLabel = action.tiers ? `${action.tiers}${action.maxTiers && action.maxTiers > action.tiers ? `~${action.maxTiers}` : ''}단` : '다단'
+      const gLabel = action.gapUm !== undefined ? ` ${action.gapUm}µm` : ''
+      return `매크로 구석 적재 (${tLabel}${gLabel})`
+    }
+    case 'sandbox.orient': return `매크로 방향 (${action.op})`
+    case 'sandbox.toggle_lock': return action.locked === false ? '매크로 잠금 해제' : '매크로 잠금'
+    case 'sandbox.set_halo': return action.reset ? '매크로 Halo 원복' : '매크로 Halo 설정'
+    case 'sandbox.set_snap': return 'Sandbox 스냅/그리드 설정'
+    case 'sandbox.history': return action.direction === 'undo' ? 'Sandbox 실행 취소' : 'Sandbox 다시 실행'
+    case 'sandbox.export_tcl': return `배치 ${action.format.toUpperCase()} 내보내기`
+    case 'sandbox.reset': return 'Sandbox 배치 초기화'
+    case 'review.select_step': return action.summary ? '체크리스트 요약' : `체크리스트 이동`
+    case 'checklist.open_view': return `체크리스트 뷰 열기`
+    case 'checklist.add_view': return `체크리스트 뷰 추가${action.caption ? ` '${action.caption}'` : ''}`
+    case 'checklist.rename_view': return `체크리스트 뷰 이름 '${action.caption}'`
+    case 'checklist.remove_view': return '체크리스트 뷰 삭제'
+    case 'checklist.reset_view': return '체크리스트 뷰 기본값 초기화'
+    case 'checklist.add_custom_view': return `요약 추가 뷰 등록${action.caption ? ` '${action.caption}'` : ''}`
+    case 'checklist.open_custom_view': return '요약 추가 뷰 열기'
+    case 'checklist.rename_custom_view': return `요약 추가 뷰 이름 '${action.caption}'`
+    case 'checklist.remove_custom_view': return '요약 추가 뷰 삭제'
+    case 'checklist.save_template': return `체크리스트 템플릿 저장 (${action.operation}, 확인 필요)`
+    case 'review.add_pin': return `리뷰 핀 '${action.title}'`
+    case 'review.manage_pin': return `리뷰 핀 ${action.operation}`
+    case 'review.set_verdict': return `체크리스트 판정 ${action.verdict}`
+    case 'review.set_summary': return '리뷰 종합 의견 수정'
+    case 'ahb.manage': return `AHB SRAM 목록 (${action.operation})`
+    case 'datapath.manage': return `Datapath (${action.operation})`
+    case 'review.save': return '리뷰 DB 저장 (확인 필요)'
+    case 'proposal.save': return `배치 제안 '${action.title}' 저장 (확인 필요)`
+    case 'confluence.open': return 'Confluence 내보내기 열기'
+  }
+}

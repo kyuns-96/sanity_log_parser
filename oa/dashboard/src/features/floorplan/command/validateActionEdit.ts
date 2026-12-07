@@ -1,0 +1,783 @@
+/** Validator for Category B Floorplan Review actions (Bounds, Blockages, Sandbox, Checklist, Review, AHB, Datapath, Persistence) & master validateAction. */
+import type { BlockageKind, Orient } from '../floorplanApi'
+import type { BoundSourceTool, UserBoundType } from '../boundCommands'
+import type {
+  FloorplanAction,
+  SandboxAlignEdge,
+  SandboxMacroFilter,
+  SandboxPackCorner,
+  SandboxPackFlow,
+  ValidationOutcome,
+} from './schemaTypes'
+import {
+  VALID_ALIGN_EDGES,
+  VALID_BLOCKAGE_KINDS,
+  VALID_BOUND_TOOLS,
+  VALID_BOUND_TYPES,
+  VALID_ORIENTS,
+  VALID_OVERALL_VERDICTS,
+  VALID_PACK_CORNERS,
+  VALID_PACK_FLOWS,
+  VALID_SANDBOX_FILTERS,
+  VALID_SEVERITIES,
+  VALID_VERDICTS,
+  asBbox,
+  asBoolean,
+  asFiniteNumber,
+  asNonEmptyString,
+  asOptionalString,
+  asPaneTarget,
+  asStringArray,
+  isRecord,
+} from './schemaConstants'
+import { validateViewCategoryAction } from './validateActionView'
+
+export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction> {
+  if (!isRecord(raw)) return { ok: false, errors: ['Action must be an object.'] }
+  const type = typeof raw.type === 'string' ? raw.type.trim() : ''
+  const pane = asPaneTarget(raw.pane)
+
+  const viewHit = validateViewCategoryAction(type, raw, pane)
+  if (viewHit) return viewHit
+
+  switch (type) {
+    // ── B1. CMU Bounds ──
+    case 'bound.add_from_tcl': {
+      const tcl = asNonEmptyString(raw.tcl, 16000)
+      if (!tcl) return { ok: false, errors: ['bound.add_from_tcl requires non-empty tcl text.'] }
+      const tool = raw.tool === 'auto' || (typeof raw.tool === 'string' && VALID_BOUND_TOOLS.has(raw.tool as BoundSourceTool))
+        ? (raw.tool as 'auto' | BoundSourceTool)
+        : undefined
+      return { ok: true, value: { type, tcl, ...(tool ? { tool } : {}) }, errors: [] }
+    }
+
+    case 'bound.add_box': {
+      const bbox = asBbox(raw.bbox)
+      if (!bbox) return { ok: false, errors: ['bound.add_box requires bbox: [x0, y0, x1, y1].'] }
+      const name = asNonEmptyString(raw.name, 80)
+      const boundType = typeof raw.boundType === 'string' && VALID_BOUND_TYPES.has(raw.boundType as UserBoundType)
+        ? (raw.boundType as UserBoundType)
+        : undefined
+      const memberPatterns = asStringArray(raw.memberPatterns, 20, 240)
+      const sourceTool = typeof raw.sourceTool === 'string' && VALID_BOUND_TOOLS.has(raw.sourceTool as BoundSourceTool)
+        ? (raw.sourceTool as BoundSourceTool)
+        : undefined
+      const ffOnly = asBoolean(raw.ffOnly)
+      return {
+        ok: true,
+        value: {
+          type,
+          bbox,
+          ...(name ? { name } : {}),
+          ...(boundType ? { boundType } : {}),
+          ...(memberPatterns?.length ? { memberPatterns } : {}),
+          ...(sourceTool ? { sourceTool } : {}),
+          ...(ffOnly !== undefined ? { ffOnly } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'bound.update': {
+      const nameOrId = asNonEmptyString(raw.nameOrId, 160)
+      if (!nameOrId) return { ok: false, errors: ['bound.update requires non-empty nameOrId.'] }
+      const name = asNonEmptyString(raw.name, 80)
+      const boundType = typeof raw.boundType === 'string' && VALID_BOUND_TYPES.has(raw.boundType as UserBoundType)
+        ? (raw.boundType as UserBoundType)
+        : undefined
+      const bbox = asBbox(raw.bbox)
+      const ffOnly = asBoolean(raw.ffOnly)
+      const memberPatterns = asStringArray(raw.memberPatterns, 20, 240)
+      const color = asNonEmptyString(raw.color, 32)
+      const note = asOptionalString(raw.note, 400)
+      return {
+        ok: true,
+        value: {
+          type,
+          nameOrId,
+          ...(name ? { name } : {}),
+          ...(boundType ? { boundType } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(ffOnly !== undefined ? { ffOnly } : {}),
+          ...(memberPatterns ? { memberPatterns } : {}),
+          ...(color ? { color } : {}),
+          ...(note !== undefined ? { note } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'bound.set_options': {
+      const drawMode = asBoolean(raw.drawMode)
+      const drawFfOnly = asBoolean(raw.drawFfOnly)
+      const preferredTool = typeof raw.preferredTool === 'string' && VALID_BOUND_TOOLS.has(raw.preferredTool as BoundSourceTool)
+        ? (raw.preferredTool as BoundSourceTool)
+        : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(drawMode !== undefined ? { drawMode } : {}),
+          ...(drawFfOnly !== undefined ? { drawFfOnly } : {}),
+          ...(preferredTool ? { preferredTool } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'bound.focus':
+    case 'bound.highlight_targets':
+    case 'bound.remove': {
+      const nameOrId = asNonEmptyString(raw.nameOrId, 160)
+      if (!nameOrId) return { ok: false, errors: [`${type} requires non-empty nameOrId.`] }
+      return { ok: true, value: { type, nameOrId }, errors: [] }
+    }
+
+    case 'bound.toggle_violations': {
+      const enabled = asBoolean(raw.enabled)
+      if (enabled === undefined) return { ok: false, errors: ['bound.toggle_violations requires boolean enabled.'] }
+      return { ok: true, value: { type, enabled }, errors: [] }
+    }
+
+    case 'blockage.add': {
+      const bbox = asBbox(raw.bbox)
+      if (!bbox) return { ok: false, errors: ['blockage.add requires bbox: [x0, y0, x1, y1].'] }
+      const name = asNonEmptyString(raw.name, 120)
+      const kind = typeof raw.kind === 'string' && VALID_BLOCKAGE_KINDS.has(raw.kind as BlockageKind)
+        ? (raw.kind as BlockageKind)
+        : undefined
+      const maxDensityPct = asFiniteNumber(raw.maxDensityPct)
+      const note = asOptionalString(raw.note, 400)
+      return {
+        ok: true,
+        value: {
+          type,
+          bbox,
+          ...(name ? { name } : {}),
+          ...(kind ? { kind } : {}),
+          ...(maxDensityPct !== undefined ? { maxDensityPct: Math.max(1, Math.min(99, maxDensityPct)) } : {}),
+          ...(note !== undefined ? { note } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'blockage.update': {
+      const target = asNonEmptyString(raw.target, 160)
+      if (!target) return { ok: false, errors: ['blockage.update requires non-empty target.'] }
+      const name = asNonEmptyString(raw.name, 120)
+      const kind = typeof raw.kind === 'string' && VALID_BLOCKAGE_KINDS.has(raw.kind as BlockageKind)
+        ? (raw.kind as BlockageKind)
+        : undefined
+      const bbox = asBbox(raw.bbox)
+      const maxDensityPct = asFiniteNumber(raw.maxDensityPct)
+      const note = asOptionalString(raw.note, 400)
+      return {
+        ok: true,
+        value: {
+          type,
+          target,
+          ...(name ? { name } : {}),
+          ...(kind ? { kind } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(maxDensityPct !== undefined ? { maxDensityPct: Math.max(1, Math.min(99, maxDensityPct)) } : {}),
+          ...(note !== undefined ? { note } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'blockage.remove':
+    case 'blockage.restore': {
+      const kind = typeof raw.kind === 'string' && VALID_BLOCKAGE_KINDS.has(raw.kind as BlockageKind)
+        ? (raw.kind as BlockageKind)
+        : undefined
+      const rawTarget = asNonEmptyString(raw.target, 160)
+      const target = rawTarget || (kind ? 'all' : undefined)
+      if (!target) return { ok: false, errors: [`${type} requires non-empty target.`] }
+      return { ok: true, value: { type, target, ...(kind ? { kind } : {}) }, errors: [] }
+    }
+
+    case 'blockage.focus': {
+      const target = asNonEmptyString(raw.target, 160)
+      if (!target) return { ok: false, errors: ['blockage.focus requires non-empty target.'] }
+      const select = asBoolean(raw.select)
+      return { ok: true, value: { type, target, ...(select !== undefined ? { select } : {}) }, errors: [] }
+    }
+
+    case 'blockage.set_draw_mode': {
+      const kind = raw.kind === null
+        ? null
+        : (typeof raw.kind === 'string' && VALID_BLOCKAGE_KINDS.has(raw.kind as BlockageKind) ? (raw.kind as BlockageKind) : undefined)
+      if (kind === undefined) {
+        return { ok: false, errors: ["blockage.set_draw_mode requires kind: 'soft_blockage' | 'blockage' | 'partial_blockage' | null."] }
+      }
+      return { ok: true, value: { type, kind }, errors: [] }
+    }
+
+    // ── B2. Sandbox Macro Placement ──
+    case 'sandbox.select_macros': {
+      const filter = typeof raw.filter === 'string' && VALID_SANDBOX_FILTERS.has(raw.filter as SandboxMacroFilter)
+        ? (raw.filter as SandboxMacroFilter)
+        : undefined
+      const patterns = asStringArray(raw.patterns, 30, 240)
+      const bistGroup = asNonEmptyString(raw.bistGroup, 160)
+      const master = asNonEmptyString(raw.master, 160)
+      if (!filter && !patterns?.length && !bistGroup && !master) {
+        return { ok: false, errors: ['sandbox.select_macros requires filter, patterns, bistGroup, or master.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(filter ? { filter } : {}),
+          ...(patterns?.length ? { patterns } : {}),
+          ...(bistGroup ? { bistGroup } : {}),
+          ...(master ? { master } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.move': {
+      const targets = asStringArray(raw.targets, 60, 240)
+      const dx = asFiniteNumber(raw.dx)
+      const dy = asFiniteNumber(raw.dy)
+      const llx = asFiniteNumber(raw.llx)
+      const lly = asFiniteNumber(raw.lly)
+      if (dx === undefined && dy === undefined && llx === undefined && lly === undefined) {
+        return { ok: false, errors: ['sandbox.move requires dx/dy or llx/lly.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(targets?.length ? { targets } : {}),
+          ...(dx !== undefined ? { dx } : {}),
+          ...(dy !== undefined ? { dy } : {}),
+          ...(llx !== undefined ? { llx } : {}),
+          ...(lly !== undefined ? { lly } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.align': {
+      if (typeof raw.edge !== 'string' || !VALID_ALIGN_EDGES.has(raw.edge as SandboxAlignEdge)) {
+        return { ok: false, errors: ['sandbox.align requires a valid edge.'] }
+      }
+      const targets = asStringArray(raw.targets, 60, 240)
+      return {
+        ok: true,
+        value: { type, edge: raw.edge as SandboxAlignEdge, ...(targets?.length ? { targets } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.stack': {
+      if (raw.axis !== 'x' && raw.axis !== 'y') {
+        return { ok: false, errors: ["sandbox.stack requires axis: 'x' | 'y'."] }
+      }
+      const gapUm = asFiniteNumber(raw.gapUm)
+      const targets = asStringArray(raw.targets, 60, 240)
+      return {
+        ok: true,
+        value: {
+          type,
+          axis: raw.axis,
+          ...(gapUm !== undefined ? { gapUm: Math.max(0, Math.min(2000, gapUm)) } : {}),
+          ...(targets?.length ? { targets } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.pack_grid': {
+      const targets = asStringArray(raw.targets, 60, 240)
+      const kind = raw.kind === 'all' || raw.kind === 'sram' || raw.kind === 'non_sram' ? raw.kind : undefined
+      const corner = typeof raw.corner === 'string' && VALID_PACK_CORNERS.has(raw.corner as SandboxPackCorner)
+        ? (raw.corner as SandboxPackCorner)
+        : undefined
+      const flow = typeof raw.flow === 'string' && VALID_PACK_FLOWS.has(raw.flow as SandboxPackFlow)
+        ? (raw.flow as SandboxPackFlow)
+        : undefined
+      const gapUm = asFiniteNumber(raw.gapUm)
+      const gapXUm = asFiniteNumber(raw.gapXUm)
+      const gapYUm = asFiniteNumber(raw.gapYUm)
+      const obstacleGapUm = asFiniteNumber(raw.obstacleGapUm)
+      const marginUm = asFiniteNumber(raw.marginUm)
+      const tiers = asFiniteNumber(raw.tiers)
+      const maxTiers = asFiniteNumber(raw.maxTiers)
+      const sortBy = raw.sortBy === 'width_desc' || raw.sortBy === 'height_desc' || raw.sortBy === 'area_desc' || raw.sortBy === 'name'
+        ? raw.sortBy
+        : undefined
+      const respectHalo = asBoolean(raw.respectHalo)
+      const clampedTiers = tiers !== undefined ? Math.max(1, Math.min(12, Math.trunc(tiers))) : undefined
+      const clampedMaxTiers = maxTiers !== undefined
+        ? Math.max(clampedTiers ?? 1, Math.min(12, Math.trunc(maxTiers)))
+        : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(targets?.length ? { targets } : {}),
+          ...(kind ? { kind } : {}),
+          ...(corner ? { corner } : {}),
+          ...(flow ? { flow } : {}),
+          ...(gapUm !== undefined ? { gapUm: Math.max(0, Math.min(2000, gapUm)) } : {}),
+          ...(gapXUm !== undefined ? { gapXUm: Math.max(0, Math.min(2000, gapXUm)) } : {}),
+          ...(gapYUm !== undefined ? { gapYUm: Math.max(0, Math.min(2000, gapYUm)) } : {}),
+          ...(obstacleGapUm !== undefined ? { obstacleGapUm: Math.max(0, Math.min(2000, obstacleGapUm)) } : {}),
+          ...(marginUm !== undefined ? { marginUm: Math.max(0, Math.min(2000, marginUm)) } : {}),
+          ...(clampedTiers !== undefined ? { tiers: clampedTiers } : {}),
+          ...(clampedMaxTiers !== undefined ? { maxTiers: clampedMaxTiers } : {}),
+          ...(sortBy ? { sortBy } : {}),
+          ...(respectHalo !== undefined ? { respectHalo } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.orient': {
+      const op = raw.op
+      if (op !== 'flip_x' && op !== 'flip_y' && op !== 'rotate_90' && op !== 'set') {
+        return { ok: false, errors: ["sandbox.orient requires op: 'flip_x' | 'flip_y' | 'rotate_90' | 'set'."] }
+      }
+      const orient = typeof raw.orient === 'string' && VALID_ORIENTS.has(raw.orient as Orient)
+        ? (raw.orient as Orient)
+        : undefined
+      if (op === 'set' && !orient) return { ok: false, errors: ['sandbox.orient with op="set" requires valid orient.'] }
+      const targets = asStringArray(raw.targets, 60, 240)
+      return {
+        ok: true,
+        value: { type, op, ...(orient ? { orient } : {}), ...(targets?.length ? { targets } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.toggle_lock': {
+      const locked = asBoolean(raw.locked)
+      const targets = asStringArray(raw.targets, 60, 240)
+      return {
+        ok: true,
+        value: { type, ...(locked !== undefined ? { locked } : {}), ...(targets?.length ? { targets } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.set_halo': {
+      const targets = asStringArray(raw.targets, 60, 240)
+      const reset = asBoolean(raw.reset)
+      let haloUm: number | [number, number, number, number] | undefined
+      const numHalo = asFiniteNumber(raw.haloUm)
+      if (numHalo !== undefined) {
+        haloUm = Math.max(0, Math.min(500, numHalo))
+      } else if (Array.isArray(raw.haloUm) && raw.haloUm.length === 4) {
+        const nums = raw.haloUm.map(v => asFiniteNumber(v))
+        if (nums.every(v => v !== undefined)) {
+          haloUm = nums.map(v => Math.max(0, Math.min(500, v!))) as [number, number, number, number]
+        }
+      }
+      if (!reset && haloUm === undefined) {
+        return { ok: false, errors: ['sandbox.set_halo requires haloUm (number or [L,B,R,T]) or reset=true.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(targets?.length ? { targets } : {}),
+          ...(haloUm !== undefined ? { haloUm } : {}),
+          ...(reset !== undefined ? { reset } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.set_snap': {
+      const enabled = asBoolean(raw.enabled)
+      const gridRaw = asFiniteNumber(raw.gridUm)
+      const gridUm = gridRaw === 0 || gridRaw === 1 || gridRaw === 5 || gridRaw === 10 ? gridRaw : undefined
+      const onlyChangedTcl = asBoolean(raw.onlyChangedTcl)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(enabled !== undefined ? { enabled } : {}),
+          ...(gridUm !== undefined ? { gridUm } : {}),
+          ...(onlyChangedTcl !== undefined ? { onlyChangedTcl } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.history': {
+      const direction = raw.direction
+      if (direction !== 'undo' && direction !== 'redo') {
+        return { ok: false, errors: ["sandbox.history requires direction: 'undo' | 'redo'."] }
+      }
+      return { ok: true, value: { type, direction }, errors: [] }
+    }
+
+    case 'sandbox.export_tcl': {
+      const format = raw.format
+      if (format !== 'innovus' && format !== 'icc2' && format !== 'csv') {
+        return { ok: false, errors: ["sandbox.export_tcl requires format: 'innovus' | 'icc2' | 'csv'."] }
+      }
+      const onlyChanged = asBoolean(raw.onlyChanged)
+      return { ok: true, value: { type, format, ...(onlyChanged !== undefined ? { onlyChanged } : {}) }, errors: [] }
+    }
+
+    case 'sandbox.reset': {
+      const targets = asStringArray(raw.targets, 60, 240)
+      return { ok: true, value: { type, ...(targets?.length ? { targets } : {}) }, errors: [] }
+    }
+
+    // ── B3. Review & Checklist ──
+    case 'review.select_step': {
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      const summary = asBoolean(raw.summary)
+      const openView = asBoolean(raw.openView)
+      if (stepIndex === undefined && !itemId && !itemQuery && summary === undefined) {
+        return { ok: false, errors: ['review.select_step requires stepIndex, itemId, itemQuery, or summary.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
+          ...(summary !== undefined ? { summary } : {}),
+          ...(openView !== undefined ? { openView } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.open_view': {
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      const viewCaption = asNonEmptyString(raw.viewCaption, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+          ...(viewCaption ? { viewCaption } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.add_view': {
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      const caption = asNonEmptyString(raw.caption, 120)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
+          ...(caption ? { caption } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.rename_view': {
+      const caption = asNonEmptyString(raw.caption, 120)
+      if (!caption) return { ok: false, errors: ['checklist.rename_view requires non-empty caption.'] }
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      return {
+        ok: true,
+        value: {
+          type,
+          caption,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.remove_view': {
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      const viewCaption = asNonEmptyString(raw.viewCaption, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+          ...(viewCaption ? { viewCaption } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.reset_view': {
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const itemQuery = asNonEmptyString(raw.itemQuery, 160)
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(itemQuery ? { itemQuery } : {}),
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.add_custom_view': {
+      const caption = asNonEmptyString(raw.caption, 120)
+      return { ok: true, value: { type, ...(caption ? { caption } : {}) }, errors: [] }
+    }
+
+    case 'checklist.open_custom_view':
+    case 'checklist.remove_custom_view': {
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      const caption = asNonEmptyString(raw.caption, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+          ...(caption ? { caption } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.rename_custom_view': {
+      const caption = asNonEmptyString(raw.caption, 120)
+      if (!caption) return { ok: false, errors: ['checklist.rename_custom_view requires non-empty caption.'] }
+      const viewIndex = asFiniteNumber(raw.viewIndex)
+      const viewId = asNonEmptyString(raw.viewId, 80)
+      const targetCaption = asNonEmptyString(raw.targetCaption, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          caption,
+          ...(viewIndex !== undefined ? { viewIndex: Math.max(1, Math.trunc(viewIndex)) } : {}),
+          ...(viewId ? { viewId } : {}),
+          ...(targetCaption ? { targetCaption } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'checklist.save_template': {
+      const op = raw.operation
+      if (op !== 'add_item' && op !== 'toggle_item' && op !== 'add_cts_items' && op !== 'reset_defaults') {
+        return { ok: false, errors: ["checklist.save_template requires operation: 'add_item' | 'toggle_item' | 'add_cts_items' | 'reset_defaults'."] }
+      }
+      const title = asNonEmptyString(raw.title, 160)
+      const category = asNonEmptyString(raw.category, 60)
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const active = asBoolean(raw.active)
+      if (op === 'add_item' && !title) return { ok: false, errors: ['checklist.save_template (add_item) requires title.'] }
+      if (op === 'toggle_item' && !itemId) return { ok: false, errors: ['checklist.save_template (toggle_item) requires itemId.'] }
+      return {
+        ok: true,
+        value: {
+          type,
+          operation: op,
+          ...(title ? { title } : {}),
+          ...(category ? { category } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(active !== undefined ? { active } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'review.add_pin': {
+      const x = asFiniteNumber(raw.x)
+      const y = asFiniteNumber(raw.y)
+      const title = asNonEmptyString(raw.title, 120)
+      if (x === undefined || y === undefined || !title) {
+        return { ok: false, errors: ['review.add_pin requires x, y, and title.'] }
+      }
+      const comment = asOptionalString(raw.comment, 1000)
+      const severity = typeof raw.severity === 'string' && VALID_SEVERITIES.has(raw.severity)
+        ? (raw.severity as 'PASS' | 'WARN' | 'ACTION')
+        : undefined
+      return {
+        ok: true,
+        value: { type, x, y, title, ...(comment !== undefined ? { comment } : {}), ...(severity ? { severity } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'review.manage_pin': {
+      const op = raw.operation
+      if (op !== 'focus' && op !== 'edit' && op !== 'resolve' && op !== 'reopen' && op !== 'remove') {
+        return { ok: false, errors: ["review.manage_pin requires operation: 'focus' | 'edit' | 'resolve' | 'reopen' | 'remove'."] }
+      }
+      const targetNum = asFiniteNumber(raw.target)
+      const targetStr = asNonEmptyString(raw.target, 160)
+      const target = targetNum !== undefined ? Math.max(0, Math.trunc(targetNum)) : targetStr
+      if (target === undefined) return { ok: false, errors: ['review.manage_pin requires target (pin id, title, or 1-based index).'] }
+      const title = asNonEmptyString(raw.title, 160)
+      const comment = asOptionalString(raw.comment, 1000)
+      const severity = typeof raw.severity === 'string' && VALID_SEVERITIES.has(raw.severity)
+        ? (raw.severity as 'PASS' | 'WARN' | 'ACTION')
+        : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          operation: op,
+          target,
+          ...(title ? { title } : {}),
+          ...(comment !== undefined ? { comment } : {}),
+          ...(severity ? { severity } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'review.set_verdict': {
+      if (typeof raw.verdict !== 'string' || !VALID_VERDICTS.has(raw.verdict)) {
+        return { ok: false, errors: ['review.set_verdict requires valid verdict.'] }
+      }
+      const itemId = asNonEmptyString(raw.itemId, 80)
+      const stepIndex = asFiniteNumber(raw.stepIndex)
+      const comment = asOptionalString(raw.comment, 2000)
+      const includeInExport = asBoolean(raw.includeInExport)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(itemId ? { itemId } : {}),
+          ...(stepIndex !== undefined ? { stepIndex: Math.max(1, Math.trunc(stepIndex)) } : {}),
+          verdict: raw.verdict as 'PENDING' | 'PASS' | 'WARN' | 'ACTION' | 'N/A',
+          ...(comment !== undefined ? { comment } : {}),
+          ...(includeInExport !== undefined ? { includeInExport } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'review.set_summary': {
+      const overallVerdict = typeof raw.overallVerdict === 'string' && VALID_OVERALL_VERDICTS.has(raw.overallVerdict)
+        ? (raw.overallVerdict as 'PENDING' | 'PASS' | 'WARN' | 'ACTION')
+        : undefined
+      const summaryNote = asOptionalString(raw.summaryNote, 3000)
+      if (overallVerdict === undefined && summaryNote === undefined) {
+        return { ok: false, errors: ['review.set_summary requires overallVerdict or summaryNote.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(overallVerdict ? { overallVerdict } : {}),
+          ...(summaryNote !== undefined ? { summaryNote } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'ahb.manage': {
+      const op = raw.operation
+      if (op !== 'auto_detect' && op !== 'add' && op !== 'remove' && op !== 'clear') {
+        return { ok: false, errors: ["ahb.manage requires operation: 'auto_detect' | 'add' | 'remove' | 'clear'."] }
+      }
+      const macros = asStringArray(raw.macros, 200, 240)
+      if ((op === 'add' || op === 'remove') && !macros?.length) {
+        return { ok: false, errors: [`ahb.manage (${op}) requires non-empty macros.`] }
+      }
+      return { ok: true, value: { type, operation: op, ...(macros?.length ? { macros } : {}) }, errors: [] }
+    }
+
+    case 'datapath.manage': {
+      const op = raw.operation
+      if (op !== 'add' && op !== 'remove' && op !== 'clear') {
+        return { ok: false, errors: ["datapath.manage requires operation: 'add' | 'remove' | 'clear'."] }
+      }
+      const id = asNonEmptyString(raw.id, 120)
+      const label = asNonEmptyString(raw.label, 120)
+      const color = asNonEmptyString(raw.color, 32)
+      let points: [number, number][] | undefined
+      if (Array.isArray(raw.points)) {
+        const parsed: [number, number][] = []
+        for (const pt of raw.points.slice(0, 64)) {
+          if (Array.isArray(pt) && pt.length === 2) {
+            const x = asFiniteNumber(pt[0])
+            const y = asFiniteNumber(pt[1])
+            if (x !== undefined && y !== undefined) parsed.push([x, y])
+          }
+        }
+        if (parsed.length >= 2) points = parsed
+      }
+      if (op === 'add' && (!label || !points)) {
+        return { ok: false, errors: ['datapath.manage (add) requires label and at least 2 [x, y] points.'] }
+      }
+      if (op === 'remove' && !id && !label) {
+        return { ok: false, errors: ['datapath.manage (remove) requires id or label.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          operation: op,
+          ...(id ? { id } : {}),
+          ...(label ? { label } : {}),
+          ...(color ? { color } : {}),
+          ...(points ? { points } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'review.save':
+    case 'confluence.open':
+      return { ok: true, value: { type }, errors: [] }
+
+    case 'proposal.save': {
+      const title = asNonEmptyString(raw.title, 120)
+      if (!title) return { ok: false, errors: ['proposal.save requires non-empty title.'] }
+      const note = asOptionalString(raw.note, 1000)
+      return { ok: true, value: { type, title, ...(note !== undefined ? { note } : {}) }, errors: [] }
+    }
+
+    default:
+      return { ok: false, errors: [`Unsupported action type: '${type || '(empty)'}'.`] }
+  }
+}

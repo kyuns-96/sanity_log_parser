@@ -1,0 +1,1212 @@
+import { type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { DropdownMenu } from 'radix-ui'
+import { ArrowLeftRight, ChevronDown, Columns2, GitBranch, Link2, LoaderCircle, Maximize2, Minimize2, Rows2, Scan, Terminal, Unlink2, X } from 'lucide-react'
+import { FloorplanCanvas, type CanvasCameraSnapshot, type CanvasHandle, type CanvasTool, type CanvasViewState, type ViewerTabItem } from '../FloorplanCanvas'
+import { FloatingLegendPanel } from '../FloatingLegendPanel'
+import { FloorplanAiCommandBar } from '../FloorplanAiCommandBar'
+import type { FloorplanCommandHost } from '../floorplanCommandEngine'
+import { FloorplanInspector, type InspectorTab } from '../FloorplanInspector'
+import { SecondarySplitPane, SplitDividerHandle, SplitPaneHeader, type PaneDbSource, type PrimaryCtsLink, type SecondaryPaneController, type SplitPaneInspectorBinding, type SplitPaneViewMode } from '../FloorplanSplitPane'
+import { PRIMARY_PANE_ID, leafRectToStyle, type SplitAxis } from '../splitLayout'
+import { type ReuseDialogTab, type SaveViewerPresetDialogInput } from '../ChecklistReuseDialog'
+import { ViewerPresetMenu } from '../ViewerPresetMenu'
+import { type ViewerPreset, type ViewerPresetApplyMode, type ViewerPresetKind, type ViewerPresetViewEntry } from '../viewerPresets'
+import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from '../CtsAnalyzerDock'
+import { type DensityMapMode } from '../densityMap'
+import { resolveVersionStage, type DesignStep } from '../designSteps'
+import { type RebindReport } from '../checklistReuse'
+import { type ModuleLayer } from '../moduleContours'
+import { type CellPackStore } from '../cellPack'
+import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from '../cellNamePack'
+import { type PinPackStore } from '../pinPack'
+import { type RoutingPackStore } from '../routingPack'
+import { type CtsPackStore, type CtsViewState } from '../ctsPack'
+import { BIST_CHECKLIST_ITEM_ID, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
+import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
+import { EMPTY_OVERRIDES_MAP, INSPECTOR_MIN_WIDTH, writeStoredInspectorWidth } from './pageHelpers'
+
+export interface FloorplanWorkspaceGridViewProps {
+  workspaceGridRef: import("react").RefObject<HTMLDivElement | null>
+  setWorkspaceGridEl: import("react").Dispatch<import("react").SetStateAction<HTMLDivElement | null>>
+  isSplit: boolean
+  isInspectorWide: boolean
+  isCtsPanelActive: boolean
+  inspectorResizing: boolean
+  splitResizing: boolean
+  isFullscreen: boolean
+  floatingNavInteracting: boolean
+  aiInteracting: boolean
+  effectiveInspectorWidth: number
+  splitWorkspaceRef: import("react").RefObject<HTMLDivElement | null>
+  splitWorkspaceHeight: number
+  paneCount: number
+  focusedContextText: string
+  focusedPaneNumber: number
+  cameraSync: boolean
+  handleToggleCameraSync: () => void
+  handleFitAllPanes: () => void
+  handleSwapTwoPanes: () => void
+  handleToggleFullscreen: () => void
+  handleUnsplitAll: () => void
+  splitHostRef: import("react").RefObject<HTMLDivElement | null>
+  focusedPaneId: string
+  primaryRect: import("../splitLayout").SplitLeafRect
+  focusPane: (paneId: string) => void
+  primaryPaneNumber: number
+  projects: import("@/features/atlas/atlasContext").AtlasProject[]
+  projectId: string
+  selectedBlockId: string
+  workspace: FloorplanWorkspaceData | null
+  selectedFpId: string
+  isDbLoading: boolean
+  primaryPaneMode: SplitPaneViewMode
+  ctsPackStore: CtsPackStore | null
+  detail: FloorplanVersionDetail | null
+  setPrimaryPaneMode: import("react").Dispatch<import("react").SetStateAction<SplitPaneViewMode>>
+  setProjectId: import("react").Dispatch<import("react").SetStateAction<string>>
+  setSelectedFpId: import("react").Dispatch<import("react").SetStateAction<string>>
+  setCompareFpId: import("react").Dispatch<import("react").SetStateAction<string>>
+  setSelectedUploadId: import("react").Dispatch<import("react").SetStateAction<string>>
+  initialScopeVersionRef: import("react").RefObject<string>
+  initialUrlStepRef: import("react").RefObject<string | null>
+  atlas: import("@/features/atlas/atlasContext").AtlasContextValue
+  setSelectedBlockId: import("react").Dispatch<import("react").SetStateAction<string>>
+  blocks: import("@/features/atlas/atlasContext").AtlasBlock[]
+  project: import("@/features/atlas/atlasContext").AtlasProject | undefined
+  selectSnapshot: (nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => void
+  handleSplitPane: (sourcePaneId: string, axis: SplitAxis, targetFpId?: string) => void
+  handleCloseSplitPane: (targetPaneId: string) => void
+  openPaneContextMenu: (paneId: string, pos: { clientX: number; clientY: number; }, source: "canvas" | "tab" | "header") => void
+  ctsView: CtsViewState
+  handleCtsViewChange: (next: CtsViewState) => void
+  openCtsPanelSubTab: (target: "sinks" | "tree", opts?: { toggleToOverview?: boolean; }) => void
+  ctsHoveredNodeId: number | null
+  setCtsHoveredNodeId: import("react").Dispatch<import("react").SetStateAction<number | null>>
+  ctsHoveredSinkIdx: number | null
+  setCtsHoveredSinkIdx: import("react").Dispatch<import("react").SetStateAction<number | null>>
+  secondaryControllersRef: import("react").RefObject<Map<string, SecondaryPaneController>>
+  canvasHandleRef: import("react").RefObject<CanvasHandle | null>
+  ctsBusy: boolean
+  detailPending: boolean
+  workspacePending: boolean
+  cellPackStore: CellPackStore | null
+  cellNamePackStore: CellNamePackStore | null
+  pinPackStore: PinPackStore | null
+  cellKindFilter: CellKindFilter
+  highlightedCell: ResolvedCellNameEntry | null
+  setHighlightedCell: import("react").Dispatch<import("react").SetStateAction<ResolvedCellNameEntry | null>>
+  compareCellPackStore: CellPackStore | null
+  densityDeltaOn: boolean
+  setDensityDeltaOn: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setActiveDensityMap: import("react").Dispatch<import("react").SetStateAction<DensityMapMode>>
+  primaryTargetLvtPct: number | null
+  canWrite: boolean
+  handleSavePrimaryTargetLvt: (nextVal: number | null) => Promise<void>
+  vtSplitLlp: boolean
+  setVtSplitLlp: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  routingPackStore: RoutingPackStore | null
+  setRoutingPackRequested: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  compareFpId: string
+  auth: import("@/features/auth/useDashboardAuth").DashboardAuth
+  isSecondaryFocused: boolean
+  ctsPanelTab: CtsPanelTab
+  floatingNavCollapsed: boolean
+  personalViewerPresets: ViewerPreset[]
+  sharedViewerPresets: ViewerPreset[]
+  viewerPresetsLoading: boolean
+  canManageSharedViewerPresets: boolean
+  openWindowTabCount: number
+  isWindowTabActive: boolean
+  handleSaveViewerPreset: (input: SaveViewerPresetDialogInput) => Promise<ViewerPreset>
+  handleApplyViewerPreset: (source: { name: string; preset_kind: ViewerPresetKind; views: ViewerPresetViewEntry[]; active_view_index: number; }, mode: ViewerPresetApplyMode, preserveCamera: boolean) => RebindReport | null
+  handleDeleteViewerPreset: (preset: ViewerPreset) => Promise<void>
+  openReuseDialog: (initial?: ReuseDialogTab) => void
+  isStageBlockingLoading: boolean
+  isStageBackgroundLoading: boolean
+  dbLoadingLabel: string
+  handlePaneCameraChange: (sourcePaneId: string, cam: CanvasCameraSnapshot) => void
+  handleCanvasViewStateChange: (st: CanvasViewState) => void
+  viewerTabItems: ViewerTabItem[]
+  activeViewerTabId: string
+  pendingViewerTabId: string | null
+  handleSelectViewerTab: (tabId: string) => void
+  handleCloseViewerTab: (tabId: string) => void
+  handleAddWindowTab: (customTitle?: string) => void
+  handleRenameViewerTab: (tabId: string, rawTitle: string) => void
+  handleReorderViewerTabs: (fromTabId: string, toIndex: number) => void
+  activeChecklistBanner: { badgeLabel: string; itemTitle: string; viewIndex: number; viewCount: number; viewCaption: string; } | null
+  activeChecklistView: { itemId: string; viewId: string; itemNumber: number; itemTitle: string; } | null
+  handleAddChecklistView: (itemId: string, itemNumber: number, itemTitle: string, explicitCaption?: string) => ChecklistViewConfig | null
+  activeCustomViewId: string | null
+  handleAddCustomView: (explicitCaption?: string) => ChecklistViewConfig | null
+  activeViewerTabIdRef: import("react").RefObject<string>
+  customViews: ChecklistViewConfig[]
+  tool: CanvasTool
+  boundDrawMode: boolean
+  setBoundDrawMode: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  handleToolChange: (nextTool: CanvasTool) => void
+  selectedInst: string
+  setSelectedInst: import("react").Dispatch<import("react").SetStateAction<string>>
+  selectedModule: string
+  moduleLayers: ModuleLayer[]
+  toggleModuleLayer: (path: string) => void
+  setSelectedModule: import("react").Dispatch<import("react").SetStateAction<string>>
+  selectedBistGroup: string
+  handleSelectBistGroup: (group: string) => void
+  selectedSet: Set<string>
+  setSelectedSet: import("react").Dispatch<import("react").SetStateAction<Set<string>>>
+  colorBy: ColorBy
+  setColorBy: import("react").Dispatch<import("react").SetStateAction<ColorBy>>
+  ahbHighlightInsts: Set<string> | undefined
+  userBounds: UserFloorplanBound[]
+  boundAnalyses: Map<string, BoundContainmentSummary>
+  selectedUserBoundId: string | null
+  setSelectedUserBoundId: import("react").Dispatch<import("react").SetStateAction<string | null>>
+  showUserBoundViolations: boolean
+  boundDrawFfOnly: boolean
+  handleFinishDrawBound: (bbox: [number, number, number, number]) => void
+  handleUpdateUserBoundGeometry: (id: string, nextPoints: [number, number][], nextExtraPolygons?: [number, number][][]) => void
+  userBlockages: EditableBlockage[]
+  setUserBlockages: import("react").Dispatch<import("react").SetStateAction<EditableBlockage[]>>
+  selectedBlockageId: string | null
+  setSelectedBlockageId: import("react").Dispatch<import("react").SetStateAction<string | null>>
+  blockageDrawKind: BlockageKind | null
+  setBlockageDrawKind: import("react").Dispatch<import("react").SetStateAction<BlockageKind | null>>
+  overrides: Map<string, MacroOverride>
+  setOverrides: import("react").Dispatch<import("react").SetStateAction<Map<string, MacroOverride>>>
+  datapaths: DatapathFlow[]
+  reviewPins: ReviewPin[]
+  handleAddPinAt: (xUm: number, yUm: number) => void
+  onlyChangedTcl: boolean
+  setOnlyChangedTcl: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  handleSaveProposal: (title: string, note: string) => Promise<void>
+  fullscreenContextLabel: string
+  floatingNavRightSpan: number
+  floatingPanelZIndex: { mod: number; cts: number; pt: number; nav: number; ai: number; }
+  bringFloatingPanelToFront: (panel: "cts" | "pt" | "mod" | "nav" | "ai") => void
+  secondaryLeaves: import("../splitLayout").SplitLeafRect[]
+  secondaryPaneConfigs: Record<string, PaneDbSource>
+  handleRegisterSecondaryController: (paneId: string, ctrl: SecondaryPaneController | null) => void
+  handleSecondaryInspectorBinding: (paneId: string, binding: SplitPaneInspectorBinding | null) => void
+  setFloatingNavCollapsed: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  blockTargetOverrides: Record<string, number | null>
+  handleSaveBlockTargetLvt: (targetProjId: string, targetBlkId: string, nextVal: number | null) => Promise<void>
+  primaryCtsLink: PrimaryCtsLink | null
+  splitLayout: { leaves: import("../splitLayout").SplitLeafRect[]; dividers: import("../splitLayout").SplitDividerRect[]; }
+  handleSplitRatioChange: (branchId: string, nextRatio: number) => void
+  setSplitResizing: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  aiCommandHostRef: import("react").RefObject<FloorplanCommandHost | null>
+  aiStageBounds: { w: number; h: number; topInset: number; bottomInset: number; }
+  aiCommandCollapsed: boolean
+  handleToggleAiCommandBar: () => void
+  aiFocusSignal: number
+  floatingZOrder: readonly ("cts" | "pt" | "mod" | "nav" | "ai")[]
+  setAiInteracting: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  areaProjectId: string
+  focusedSecondaryBinding: SplitPaneInspectorBinding | null
+  maxInspectorWidth: number
+  handleInspectorResizePointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void
+  handleInspectorResizePointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void
+  handleInspectorResizePointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void
+  handleInspectorResizePointerCancel: (event: ReactPointerEvent<HTMLDivElement>) => void
+  handleInspectorResizeLostCapture: (event: ReactPointerEvent<HTMLDivElement>) => void
+  handleInspectorResizeKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void
+  handleInspectorResizeDoubleClick: () => void
+  activeInspectorTabLabel: "CTS · Clock" | "Area · LVT" | "체크리스트" | "Hard Macro"
+  fullscreenBounds: { w: number; h: number; topInset: number; bottomInset: number; }
+  floatingNavDefaultWidth: number
+  floatingNavDefaultHeight: number
+  handleToggleFloatingNav: () => void
+  setFloatingNavInteracting: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setFloatingNavRightSpan: import("react").Dispatch<import("react").SetStateAction<number>>
+  cellPackLoading: boolean
+  setCellKindFilter: import("react").Dispatch<import("react").SetStateAction<CellKindFilter>>
+  inspectorTab: InspectorTab
+  handleInspectorTabChange: (nextTab: InspectorTab) => void
+  wizardStep: number | "summary"
+  setWizardStep: import("react").Dispatch<import("react").SetStateAction<number | "summary">>
+  handleEnterHardMacroTab: () => void
+  handleEnterCtsTab: () => void
+  viewTransitionBusy: boolean
+  scheduleViewTransition: (label: string, apply: () => void) => void
+  cancelPendingViewTransition: () => void
+  handleCtsPanelTabChange: (next: CtsPanelTab) => void
+  setCustomInspectorWidth: import("react").Dispatch<import("react").SetStateAction<number | null>>
+  setInspectorWidthOverride: import("react").Dispatch<import("react").SetStateAction<"auto" | "narrow" | "wide">>
+  handleOpenCtsTreeSplit: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void
+  handleToggleAllInstances: () => void
+  activeIsTop: boolean
+  handleSelectModule: (path: string) => void
+  pendingCellPackDefaultRef: import("react").RefObject<{ itemId: string; viewId: string; itemTitle: string; } | null>
+  setModuleLayers: import("react").Dispatch<import("react").SetStateAction<ModuleLayer[]>>
+  handleFocusBlockage: (blk: EditableBlockage) => void
+  handleEnsureHaloLayerOn: () => void
+  activeDensityMap: DensityMapMode
+  handleToggleDensityMap: (mode: DensityMapMode) => void
+  blockUploads: { id: string; block_id: string; version_id: string; original_filename: string; process_label: string; design_stage?: string | null; step?: DesignStep | null; created_at?: string; }[]
+  selectedUploadId: string
+  overallVerdict: "PENDING" | "PASS" | "WARN" | "ACTION"
+  setOverallVerdict: import("react").Dispatch<import("react").SetStateAction<"PENDING" | "PASS" | "WARN" | "ACTION">>
+  summaryNote: string
+  setSummaryNote: import("react").Dispatch<import("react").SetStateAction<string>>
+  activeChecklistTpl: ChecklistTemplateItem[]
+  handleSaveChecklistTemplate: (items: ChecklistTemplateItem[]) => Promise<void>
+  checklistVerdicts: ChecklistVerdict[]
+  setChecklistVerdicts: import("react").Dispatch<import("react").SetStateAction<ChecklistVerdict[]>>
+  setReviewPins: import("react").Dispatch<import("react").SetStateAction<ReviewPin[]>>
+  ahbSramList: AhbSramEntry[]
+  setAhbSramList: import("react").Dispatch<import("react").SetStateAction<AhbSramEntry[]>>
+  highlightAhbOnCanvas: boolean
+  setHighlightAhbOnCanvas: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  selectedBlock: import("@/features/atlas/atlasContext").AtlasBlock | undefined
+  setUserBounds: import("react").Dispatch<import("react").SetStateAction<UserFloorplanBound[]>>
+  handleFocusUserBound: (bound: UserFloorplanBound) => void
+  setShowUserBoundViolations: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  handleBoundDrawModeChange: (active: boolean) => void
+  setBoundDrawFfOnly: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  boundPreferredTool: BoundSourceTool
+  setBoundPreferredTool: import("react").Dispatch<import("react").SetStateAction<BoundSourceTool>>
+  handleEnsureBoundsLayerOn: () => void
+  handleHighlightBoundTargets: (nodePaths: string[], _boundName: string, color?: string, ffOnly?: boolean) => void
+  resolvedChecklistViews: Record<string, ChecklistViewConfig[]>
+  handleSelectChecklistView: (itemId: string, viewId: string, itemNumber: number, itemTitle: string, opts?: { skipHardMacroSnapshot?: boolean; matchAnyItemTab?: boolean; }) => void
+  handleRemoveChecklistView: (itemId: string, viewId: string) => void
+  handleUpdateChecklistViewCaption: (itemId: string, viewId: string, caption: string) => void
+  handleResetChecklistView: (itemId: string, viewId: string, itemNumber: number, itemTitle: string) => void
+  handleSelectCustomView: (viewId: string) => void
+  handleRemoveCustomView: (viewId: string) => void
+  handleUpdateCustomViewCaption: (viewId: string, caption: string) => void
+  handleSaveReview: () => Promise<void>
+  openPublishDialog: () => void
+  detailLoadSeq: number
+}
+
+export function FloorplanWorkspaceGridView({
+  workspaceGridRef,
+  setWorkspaceGridEl,
+  isSplit,
+  isInspectorWide,
+  isCtsPanelActive,
+  inspectorResizing,
+  splitResizing,
+  isFullscreen,
+  floatingNavInteracting,
+  aiInteracting,
+  effectiveInspectorWidth,
+  splitWorkspaceRef,
+  splitWorkspaceHeight,
+  paneCount,
+  focusedContextText,
+  focusedPaneNumber,
+  cameraSync,
+  handleToggleCameraSync,
+  handleFitAllPanes,
+  handleSwapTwoPanes,
+  handleToggleFullscreen,
+  handleUnsplitAll,
+  splitHostRef,
+  focusedPaneId,
+  primaryRect,
+  focusPane,
+  primaryPaneNumber,
+  projects,
+  projectId,
+  selectedBlockId,
+  workspace,
+  selectedFpId,
+  isDbLoading,
+  primaryPaneMode,
+  ctsPackStore,
+  detail,
+  setPrimaryPaneMode,
+  setProjectId,
+  setSelectedFpId,
+  setCompareFpId,
+  setSelectedUploadId,
+  initialScopeVersionRef,
+  initialUrlStepRef,
+  atlas,
+  setSelectedBlockId,
+  blocks,
+  project,
+  selectSnapshot,
+  handleSplitPane,
+  handleCloseSplitPane,
+  openPaneContextMenu,
+  ctsView,
+  handleCtsViewChange,
+  openCtsPanelSubTab,
+  ctsHoveredNodeId,
+  setCtsHoveredNodeId,
+  ctsHoveredSinkIdx,
+  setCtsHoveredSinkIdx,
+  secondaryControllersRef,
+  canvasHandleRef,
+  ctsBusy,
+  detailPending,
+  workspacePending,
+  cellPackStore,
+  cellNamePackStore,
+  pinPackStore,
+  cellKindFilter,
+  highlightedCell,
+  setHighlightedCell,
+  compareCellPackStore,
+  densityDeltaOn,
+  setDensityDeltaOn,
+  setActiveDensityMap,
+  primaryTargetLvtPct,
+  canWrite,
+  handleSavePrimaryTargetLvt,
+  vtSplitLlp,
+  setVtSplitLlp,
+  routingPackStore,
+  setRoutingPackRequested,
+  compareFpId,
+  auth,
+  isSecondaryFocused,
+  ctsPanelTab,
+  floatingNavCollapsed,
+  personalViewerPresets,
+  sharedViewerPresets,
+  viewerPresetsLoading,
+  canManageSharedViewerPresets,
+  openWindowTabCount,
+  isWindowTabActive,
+  handleSaveViewerPreset,
+  handleApplyViewerPreset,
+  handleDeleteViewerPreset,
+  openReuseDialog,
+  isStageBlockingLoading,
+  isStageBackgroundLoading,
+  dbLoadingLabel,
+  handlePaneCameraChange,
+  handleCanvasViewStateChange,
+  viewerTabItems,
+  activeViewerTabId,
+  pendingViewerTabId,
+  handleSelectViewerTab,
+  handleCloseViewerTab,
+  handleAddWindowTab,
+  handleRenameViewerTab,
+  handleReorderViewerTabs,
+  activeChecklistBanner,
+  activeChecklistView,
+  handleAddChecklistView,
+  activeCustomViewId,
+  handleAddCustomView,
+  activeViewerTabIdRef,
+  customViews,
+  tool,
+  boundDrawMode,
+  setBoundDrawMode,
+  handleToolChange,
+  selectedInst,
+  setSelectedInst,
+  selectedModule,
+  moduleLayers,
+  toggleModuleLayer,
+  setSelectedModule,
+  selectedBistGroup,
+  handleSelectBistGroup,
+  selectedSet,
+  setSelectedSet,
+  colorBy,
+  setColorBy,
+  ahbHighlightInsts,
+  userBounds,
+  boundAnalyses,
+  selectedUserBoundId,
+  setSelectedUserBoundId,
+  showUserBoundViolations,
+  boundDrawFfOnly,
+  handleFinishDrawBound,
+  handleUpdateUserBoundGeometry,
+  userBlockages,
+  setUserBlockages,
+  selectedBlockageId,
+  setSelectedBlockageId,
+  blockageDrawKind,
+  setBlockageDrawKind,
+  overrides,
+  setOverrides,
+  datapaths,
+  reviewPins,
+  handleAddPinAt,
+  onlyChangedTcl,
+  setOnlyChangedTcl,
+  handleSaveProposal,
+  fullscreenContextLabel,
+  floatingNavRightSpan,
+  floatingPanelZIndex,
+  bringFloatingPanelToFront,
+  secondaryLeaves,
+  secondaryPaneConfigs,
+  handleRegisterSecondaryController,
+  handleSecondaryInspectorBinding,
+  setFloatingNavCollapsed,
+  blockTargetOverrides,
+  handleSaveBlockTargetLvt,
+  primaryCtsLink,
+  splitLayout,
+  handleSplitRatioChange,
+  setSplitResizing,
+  aiCommandHostRef,
+  aiStageBounds,
+  aiCommandCollapsed,
+  handleToggleAiCommandBar,
+  aiFocusSignal,
+  floatingZOrder,
+  setAiInteracting,
+  areaProjectId,
+  focusedSecondaryBinding,
+  maxInspectorWidth,
+  handleInspectorResizePointerDown,
+  handleInspectorResizePointerMove,
+  handleInspectorResizePointerUp,
+  handleInspectorResizePointerCancel,
+  handleInspectorResizeLostCapture,
+  handleInspectorResizeKeyDown,
+  handleInspectorResizeDoubleClick,
+  activeInspectorTabLabel,
+  fullscreenBounds,
+  floatingNavDefaultWidth,
+  floatingNavDefaultHeight,
+  handleToggleFloatingNav,
+  setFloatingNavInteracting,
+  setFloatingNavRightSpan,
+  cellPackLoading,
+  setCellKindFilter,
+  inspectorTab,
+  handleInspectorTabChange,
+  wizardStep,
+  setWizardStep,
+  handleEnterHardMacroTab,
+  handleEnterCtsTab,
+  viewTransitionBusy,
+  scheduleViewTransition,
+  cancelPendingViewTransition,
+  handleCtsPanelTabChange,
+  setCustomInspectorWidth,
+  setInspectorWidthOverride,
+  handleOpenCtsTreeSplit,
+  handleToggleAllInstances,
+  activeIsTop,
+  handleSelectModule,
+  pendingCellPackDefaultRef,
+  setModuleLayers,
+  handleFocusBlockage,
+  handleEnsureHaloLayerOn,
+  activeDensityMap,
+  handleToggleDensityMap,
+  blockUploads,
+  selectedUploadId,
+  overallVerdict,
+  setOverallVerdict,
+  summaryNote,
+  setSummaryNote,
+  activeChecklistTpl,
+  handleSaveChecklistTemplate,
+  checklistVerdicts,
+  setChecklistVerdicts,
+  setReviewPins,
+  ahbSramList,
+  setAhbSramList,
+  highlightAhbOnCanvas,
+  setHighlightAhbOnCanvas,
+  selectedBlock,
+  setUserBounds,
+  handleFocusUserBound,
+  setShowUserBoundViolations,
+  handleBoundDrawModeChange,
+  setBoundDrawFfOnly,
+  boundPreferredTool,
+  setBoundPreferredTool,
+  handleEnsureBoundsLayerOn,
+  handleHighlightBoundTargets,
+  resolvedChecklistViews,
+  handleSelectChecklistView,
+  handleRemoveChecklistView,
+  handleUpdateChecklistViewCaption,
+  handleResetChecklistView,
+  handleSelectCustomView,
+  handleRemoveCustomView,
+  handleUpdateCustomViewCaption,
+  handleSaveReview,
+  openPublishDialog,
+  detailLoadSeq,
+}: FloorplanWorkspaceGridViewProps) {
+  return (
+    <div
+          ref={el => {
+            workspaceGridRef.current = el
+            setWorkspaceGridEl(el)
+          }}
+          className={`fp-workspace-grid${isSplit ? ' is-split' : ''}${isInspectorWide ? ' is-wide-inspector' : ''}${isCtsPanelActive ? ' is-cts-active' : ''}${inspectorResizing ? ' is-resizing-inspector' : ''}${splitResizing ? ' is-split-resizing' : ''}${isFullscreen ? ' is-fullscreen' : ''}${floatingNavInteracting || aiInteracting ? ' is-floating-nav-interacting' : ''}`}
+          style={isFullscreen ? undefined : ({ '--fp-inspector-width': `${effectiveInspectorWidth}px` } as CSSProperties)}
+        >
+          <div
+            ref={splitWorkspaceRef}
+            className={`fp-split-workspace${isSplit ? ' is-split' : ''}`}
+            style={isSplit && !isFullscreen ? { height: `${splitWorkspaceHeight}px` } : undefined}
+          >
+            {isSplit && (
+              <div className="fp-split-bar" role="toolbar" aria-label="분할 창 제어">
+                <div className="fp-split-bar-left">
+                  <span className="fp-split-count-pill">{paneCount}분할 비교</span>
+                  <span className="fp-split-focus-label" title={focusedContextText}>
+                    포커스: <strong>창 {focusedPaneNumber}</strong>
+                    {focusedContextText ? ` · ${focusedContextText}` : ''}
+                  </span>
+                </div>
+                <div className="fp-split-bar-actions">
+                  <button
+                    type="button"
+                    className={`fp-split-bar-btn${cameraSync ? ' is-active' : ''}`}
+                    aria-pressed={cameraSync}
+                    title={cameraSync ? '줌·팬 동기화 끄기' : '모든 분할 창의 줌·팬 동기화 켜기'}
+                    onClick={handleToggleCameraSync}
+                  >
+                    {cameraSync ? <Unlink2 size={13} aria-hidden="true" /> : <Link2 size={13} aria-hidden="true" />}
+                    <span>줌·팬 동기화</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="fp-split-bar-btn"
+                    title="모든 분할 창 화면 맞춤"
+                    onClick={handleFitAllPanes}
+                  >
+                    <Scan size={13} aria-hidden="true" />
+                    <span>모두 맞춤</span>
+                  </button>
+                  {paneCount === 2 && (
+                    <button
+                      type="button"
+                      className="fp-split-bar-btn"
+                      title="분할 창 위치 바꾸기"
+                      onClick={handleSwapTwoPanes}
+                    >
+                      <ArrowLeftRight size={13} aria-hidden="true" />
+                      <span>위치 바꾸기</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`fp-split-bar-btn${isFullscreen ? ' is-active' : ''}`}
+                    aria-pressed={isFullscreen}
+                    title={isFullscreen ? '전체화면 종료 (Esc)' : '전체화면으로 비교하기'}
+                    onClick={handleToggleFullscreen}
+                  >
+                    {isFullscreen ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
+                    <span>{isFullscreen ? '전체화면 종료' : '전체화면'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="fp-split-bar-btn is-danger"
+                    title="모든 분할 창 닫고 단일 창으로 돌아가기"
+                    onClick={handleUnsplitAll}
+                  >
+                    <X size={13} aria-hidden="true" />
+                    <span>분할 해제</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div ref={splitHostRef} className={`fp-split-host${isSplit ? ' is-split' : ''}`}>
+              <div
+                key={PRIMARY_PANE_ID}
+                data-pane-id={PRIMARY_PANE_ID}
+                className={`fp-split-pane${isSplit ? ' is-split' : ''}${isSplit && focusedPaneId === PRIMARY_PANE_ID ? ' is-focused' : ''}`}
+                style={isSplit && primaryRect ? leafRectToStyle(primaryRect) : undefined}
+                onPointerDown={() => {
+                  if (isSplit) focusPane(PRIMARY_PANE_ID)
+                }}
+              >
+                {isSplit && (
+                  <SplitPaneHeader
+                    paneNumber={primaryPaneNumber}
+                    isPrimary
+                    isFocused={focusedPaneId === PRIMARY_PANE_ID}
+                    paneCount={paneCount}
+                    projects={projects}
+                    projectId={projectId}
+                    selectedBlockId={selectedBlockId}
+                    workspace={workspace}
+                    selectedFpId={selectedFpId}
+                    loading={isDbLoading}
+                    viewMode={primaryPaneMode}
+                    hasCtsPack={Boolean(ctsPackStore || detail?.cts_pack)}
+                    onChangeViewMode={setPrimaryPaneMode}
+                    onFocus={() => focusPane(PRIMARY_PANE_ID)}
+                    onChangeProject={nextPid => {
+                      if (nextPid === projectId) return
+                      setProjectId(nextPid)
+                      setSelectedFpId('')
+                      setCompareFpId('')
+                      setSelectedUploadId('')
+                      initialScopeVersionRef.current = ''
+                      initialUrlStepRef.current = null
+                      if (nextPid && atlas.scope.projectId && atlas.scope.projectId !== nextPid) {
+                        void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' })
+                      }
+                    }}
+                    onChangeBlock={nextBid => {
+                      if (nextBid === selectedBlockId) return
+                      setSelectedBlockId(nextBid)
+                      setSelectedFpId('')
+                      setCompareFpId('')
+                      setSelectedUploadId('')
+                      initialScopeVersionRef.current = ''
+                      initialUrlStepRef.current = null
+                      const blkObj = blocks.find(b => (b.area_id || b.id) === nextBid)
+                      if (project && blkObj) {
+                        void atlas.selectScope({ projectId: project.id, blockId: blkObj.id, versionId: '' })
+                      }
+                    }}
+                    onChangeFpId={nextFpId => {
+                      const row = (workspace?.versions || []).find(v => v.id === nextFpId)
+                      selectSnapshot(
+                        nextFpId,
+                        resolveVersionStage(row),
+                        row?.native_version_id || null,
+                      )
+                    }}
+                    onSplit={axis => handleSplitPane(PRIMARY_PANE_ID, axis)}
+                    onClose={() => handleCloseSplitPane(PRIMARY_PANE_ID)}
+                    onContextMenu={pos => openPaneContextMenu(PRIMARY_PANE_ID, pos, 'header')}
+                  />
+                )}
+                {isSplit && primaryPaneMode === 'cts_tree' ? (
+                  ctsPackStore ? (
+                    <div
+                      className="fp-pane-cts-host"
+                      onContextMenu={e => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        focusPane(PRIMARY_PANE_ID)
+                        openPaneContextMenu(PRIMARY_PANE_ID, { clientX: e.clientX, clientY: e.clientY }, 'canvas')
+                      }}
+                    >
+                      <CtsAnalyzerDock
+                        store={ctsPackStore}
+                        view={ctsView}
+                        onViewChange={handleCtsViewChange}
+                        dockTab="tree"
+                        onDockTabChange={next => {
+                          if (next === 'sinks') {
+                            focusPane(PRIMARY_PANE_ID)
+                            openCtsPanelSubTab('sinks')
+                          }
+                        }}
+                        hoveredNodeId={ctsHoveredNodeId}
+                        onHoverNode={setCtsHoveredNodeId}
+                        hoveredSinkIdx={ctsHoveredSinkIdx}
+                        onHoverSink={setCtsHoveredSinkIdx}
+                        onFocusNodeInLayout={(xUm, yUm) => {
+                          // If a secondary layout pane shares the same version, focus it; else fall back to primary canvas.
+                          for (const ctrl of secondaryControllersRef.current.values()) {
+                            if (ctrl.getViewMode() === 'layout' && ctrl.getSource().fpId === selectedFpId) {
+                              ctrl.getCanvasHandle()?.focusPoint(xUm, yUm, 1.8)
+                              return
+                            }
+                          }
+                          canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)
+                        }}
+                        layoutMode="pane"
+                        initialGraphMode="latency"
+                      />
+                    </div>
+                  ) : ctsBusy || detailPending || workspacePending ? (
+                    <div className="fp-pane-empty" role="status" aria-live="polite">
+                      <LoaderCircle size={22} className="spin" aria-hidden="true" />
+                      <strong>CTS Tree 데이터를 불러오는 중…</strong>
+                    </div>
+                  ) : (
+                    <div className="fp-pane-empty">
+                      <GitBranch size={20} aria-hidden="true" />
+                      <strong>선택한 버전에 CTS 데이터가 없습니다</strong>
+                      <p>CTS 팩이 포함된 버전을 선택하거나 도면 뷰로 전환하세요.</p>
+                      <button type="button" className="fp-cts-mini-btn" onClick={() => setPrimaryPaneMode('layout')}>
+                        도면으로 전환
+                      </button>
+                    </div>
+                  )
+                ) : !detail?.scene ? (
+                  <div className="fp-pane-empty">
+                    {workspacePending || detailPending ? (
+                      <>
+                        <LoaderCircle size={22} className="spin" aria-hidden="true" />
+                        <strong>{detailPending ? 'Floorplan DB를 불러오는 중…' : '버전 목록을 불러오는 중…'}</strong>
+                      </>
+                    ) : (
+                      <>
+                        <Terminal size={20} aria-hidden="true" />
+                        <strong>수집된 Floorplan 데이터가 없습니다</strong>
+                        <p>상단 선택바에서 다른 프로젝트 · 블록 · 버전을 선택하세요.</p>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <FloorplanCanvas
+                    scene={detail.scene}
+                    compareScene={detail.compare_scene}
+                    metrics={detail.metrics}
+                    cellPackStore={cellPackStore}
+                    cellNamePackStore={cellNamePackStore}
+                    pinPackStore={pinPackStore}
+                    cellKindFilter={cellKindFilter}
+                    highlightedCell={highlightedCell}
+                    onSelectCell={setHighlightedCell}
+                    compareCellPackStore={compareCellPackStore}
+                    densityDeltaOn={densityDeltaOn}
+                    onDensityDeltaChange={setDensityDeltaOn}
+                    onDensityMapChange={setActiveDensityMap}
+                    targetLvtPct={primaryTargetLvtPct}
+                    canEditTargetLvt={Boolean(canWrite && selectedBlockId)}
+                    onSaveTargetLvtPct={handleSavePrimaryTargetLvt}
+                    vtSplitLlp={vtSplitLlp}
+                    onVtSplitLlpChange={setVtSplitLlp}
+                    ctsPackStore={ctsPackStore}
+                    routingPackStore={routingPackStore}
+                    routingPackSummary={detail.routing_pack ?? null}
+                    onRequestRoutingPack={() => setRoutingPackRequested(true)}
+                    fpVersionId={detail.fp_version.id}
+                    compareFpVersionId={compareFpId && compareFpId !== detail.fp_version.id ? compareFpId : null}
+                    netRoutePackSummary={detail.net_route_pack ?? null}
+                    compareHasNetRoutePack={Boolean(detail.compare_fp_version?.net_route_pack || detail.compare_fp_version?.has_net_route_pack)}
+                    authRequest={auth.request}
+                    demoMode={atlas.demo}
+                    ctsView={ctsView}
+                    onCtsViewChange={handleCtsViewChange}
+                    ctsDockOpen={!isSecondaryFocused && isCtsPanelActive && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree') && !(isFullscreen && floatingNavCollapsed)}
+                    ctsDockTab={ctsPanelTab === 'tree' ? 'tree' : 'sinks'}
+                    onToggleCtsDock={tab => {
+                      focusPane(PRIMARY_PANE_ID)
+                      const target = tab || (ctsPanelTab === 'tree' ? 'tree' : 'sinks')
+                      openCtsPanelSubTab(target, { toggleToOverview: true })
+                    }}
+                    onOpenCtsDockTab={tab => {
+                      focusPane(PRIMARY_PANE_ID)
+                      openCtsPanelSubTab(tab)
+                    }}
+                    ctsHoveredNodeId={ctsHoveredNodeId}
+                    ctsHoveredSinkIdx={ctsHoveredSinkIdx}
+                    onCtsHoverSink={setCtsHoveredSinkIdx}
+                    viewerPresetCount={personalViewerPresets.length + sharedViewerPresets.length}
+                    renderViewerPresetPanel={closeMenu => (
+                      <ViewerPresetMenu
+                        variant="panel"
+                        onClose={closeMenu}
+                        personalPresets={personalViewerPresets}
+                        sharedPresets={sharedViewerPresets}
+                        loading={viewerPresetsLoading}
+                        canManageShared={canManageSharedViewerPresets}
+                        openWindowTabCount={openWindowTabCount}
+                        isWindowTabActive={isWindowTabActive}
+                        onSavePreset={handleSaveViewerPreset}
+                        onApplyPreset={(preset, mode, preserveCamera) => {
+                          handleApplyViewerPreset(preset, mode, preserveCamera)
+                        }}
+                        onDeletePreset={handleDeleteViewerPreset}
+                        onOpenManager={() => openReuseDialog('viewer-presets')}
+                      />
+                    )}
+                    stageLoading={isStageBlockingLoading || isStageBackgroundLoading}
+                    stageLoadingMode={isStageBlockingLoading ? 'blocking' : 'background'}
+                    stageLoadingLabel={dbLoadingLabel}
+                    canvasHandleRef={canvasHandleRef}
+                    fillContainer={isSplit}
+                    isPaneActive={!isSplit || focusedPaneId === PRIMARY_PANE_ID}
+                    onCameraChange={cam => handlePaneCameraChange(PRIMARY_PANE_ID, cam)}
+                    onStageContextMenu={pos => openPaneContextMenu(PRIMARY_PANE_ID, pos, 'canvas')}
+                    onViewerTabContextMenu={(_tabId, pos) => openPaneContextMenu(PRIMARY_PANE_ID, pos, 'tab')}
+                    tabbarExtraActions={!isSplit ? (
+                      <DropdownMenu.Root modal={false}>
+                        <DropdownMenu.Trigger asChild>
+                          <button
+                            type="button"
+                            className="fp-vtab-action-btn"
+                            title="창 분할 (또는 캔버스·탭 우클릭)"
+                            aria-label="창 분할"
+                          >
+                            <Columns2 size={13} aria-hidden="true" />
+                            <span>분할</span>
+                            <ChevronDown size={12} aria-hidden="true" />
+                          </button>
+                        </DropdownMenu.Trigger>
+                        <DropdownMenu.Portal>
+                          <DropdownMenu.Content className="fp-layer-menu" align="end" sideOffset={6} collisionPadding={12}>
+                            <DropdownMenu.Item className="fp-layer-option" onSelect={() => handleSplitPane(PRIMARY_PANE_ID, 'row')}>
+                              <Columns2 size={14} aria-hidden="true" />
+                              <span>좌우 분할</span>
+                            </DropdownMenu.Item>
+                            <DropdownMenu.Item className="fp-layer-option" onSelect={() => handleSplitPane(PRIMARY_PANE_ID, 'col')}>
+                              <Rows2 size={14} aria-hidden="true" />
+                              <span>상하 분할</span>
+                            </DropdownMenu.Item>
+                          </DropdownMenu.Content>
+                        </DropdownMenu.Portal>
+                      </DropdownMenu.Root>
+                    ) : undefined}
+                    onViewStateChange={handleCanvasViewStateChange}
+                    viewerTabs={viewerTabItems}
+                    activeViewerTabId={activeViewerTabId}
+                    pendingViewerTabId={pendingViewerTabId}
+                    onSelectViewerTab={handleSelectViewerTab}
+                    onCloseViewerTab={handleCloseViewerTab}
+                    onAddWindowTab={handleAddWindowTab}
+                    onRenameViewerTab={handleRenameViewerTab}
+                    onReorderViewerTabs={handleReorderViewerTabs}
+                    activeChecklistBanner={activeChecklistBanner}
+                    onAddActiveChecklistView={
+                      activeChecklistView
+                        ? (activeChecklistView.itemId === BIST_CHECKLIST_ITEM_ID
+                            ? undefined
+                            : () => handleAddChecklistView(activeChecklistView.itemId, activeChecklistView.itemNumber, activeChecklistView.itemTitle))
+                        : activeCustomViewId
+                          ? () => { handleAddCustomView() }
+                          : undefined
+                    }
+                    onClearChecklistView={() => {
+                      handleCloseViewerTab(activeViewerTabIdRef.current)
+                    }}
+                    onAddCustomView={isWindowTabActive ? undefined : () => { handleAddCustomView() }}
+                    customViewCount={customViews.length}
+                    tool={tool}
+                    onToolChange={nextTool => {
+                      if (nextTool !== 'inspect' && boundDrawMode) setBoundDrawMode(false)
+                      handleToolChange(nextTool)
+                    }}
+                    selectedInst={selectedInst}
+                    onSelectInst={setSelectedInst}
+                    selectedModule={selectedModule}
+                    moduleLayers={moduleLayers}
+                    onToggleModuleLayer={toggleModuleLayer}
+                    onFocusModule={setSelectedModule}
+                    selectedBistGroup={selectedBistGroup}
+                    onSelectBistGroup={handleSelectBistGroup}
+                    selectedSet={selectedSet}
+                    onSelectedSetChange={setSelectedSet}
+                    colorBy={colorBy}
+                    onColorByChange={setColorBy}
+                    ahbHighlightInsts={ahbHighlightInsts}
+                    userBounds={userBounds}
+                    boundAnalyses={boundAnalyses}
+                    selectedUserBoundId={selectedUserBoundId}
+                    onSelectUserBound={setSelectedUserBoundId}
+                    showUserBoundViolations={showUserBoundViolations}
+                    boundDrawMode={boundDrawMode}
+                    boundDrawFfOnly={boundDrawFfOnly}
+                    onCancelBoundDrawMode={() => setBoundDrawMode(false)}
+                    onFinishDrawBound={handleFinishDrawBound}
+                    onUpdateUserBoundGeometry={handleUpdateUserBoundGeometry}
+                    userBlockages={userBlockages}
+                    onUserBlockagesChange={setUserBlockages}
+                    selectedBlockageId={selectedBlockageId}
+                    onSelectBlockage={setSelectedBlockageId}
+                    blockageDrawKind={blockageDrawKind}
+                    onBlockageDrawKindChange={setBlockageDrawKind}
+                    overrides={overrides}
+                    onOverridesChange={setOverrides}
+                    datapaths={datapaths}
+                    reviewPins={reviewPins}
+                    onAddPinAt={handleAddPinAt}
+                    allowReviewTools={!isWindowTabActive}
+                    canWrite={canWrite}
+                    onlyChangedTcl={onlyChangedTcl}
+                    onOnlyChangedTclChange={setOnlyChangedTcl}
+                    onSaveProposal={handleSaveProposal}
+                    isFullscreen={isFullscreen}
+                    onToggleFullscreen={isSplit ? undefined : handleToggleFullscreen}
+                    fullscreenContextLabel={isSplit ? undefined : fullscreenContextLabel}
+                    floatingNavRightSpan={isFullscreen && !isSplit ? floatingNavRightSpan : 0}
+                    floatingPanelZIndex={{ mod: floatingPanelZIndex.mod, cts: floatingPanelZIndex.cts, pt: floatingPanelZIndex.pt }}
+                    onFocusFloatingPanel={bringFloatingPanelToFront}
+                  />
+                )}
+              </div>
+
+              {secondaryLeaves.map(leaf => {
+                const initSrc = secondaryPaneConfigs[leaf.paneId] || {
+                  projectId,
+                  blockId: selectedBlockId,
+                  fpId: selectedFpId,
+                }
+                const paneNum = leaf.orderIndex + 1
+                const isFocused = focusedPaneId === leaf.paneId
+                return (
+                  <div
+                    key={leaf.paneId}
+                    data-pane-id={leaf.paneId}
+                    className={`fp-split-pane is-split is-secondary${isFocused ? ' is-focused' : ''}`}
+                    style={leafRectToStyle(leaf)}
+                  >
+                    <SecondarySplitPane
+                      paneId={leaf.paneId}
+                      paneNumber={paneNum}
+                      paneCount={paneCount}
+                      isFocused={isFocused}
+                      isFullscreen={isFullscreen}
+                      floatingNavCollapsed={floatingNavCollapsed}
+                      projects={projects}
+                      demo={atlas.demo}
+                      catalog={atlas.catalog}
+                      authRequest={auth.request}
+                      initialSource={initSrc}
+                      onFocus={() => focusPane(leaf.paneId)}
+                      onSplit={axis => handleSplitPane(leaf.paneId, axis)}
+                      onClose={() => handleCloseSplitPane(leaf.paneId)}
+                      onOpenContextMenu={(pos, src) => openPaneContextMenu(leaf.paneId, pos, src)}
+                      onCameraChange={cam => handlePaneCameraChange(leaf.paneId, cam)}
+                      onRegisterController={handleRegisterSecondaryController}
+                      onInspectorBindingChange={handleSecondaryInspectorBinding}
+                      onOpenFloatingNav={() => {
+                        setFloatingNavCollapsed(false)
+                        bringFloatingPanelToFront('nav')
+                      }}
+                      blockTargetOverrides={blockTargetOverrides}
+                      onSaveBlockTargetLvt={handleSaveBlockTargetLvt}
+                      primaryCtsLink={primaryCtsLink}
+                    />
+                  </div>
+                )
+              })}
+
+              {isSplit && splitLayout.dividers.map(div => (
+                <SplitDividerHandle
+                  key={div.branchId}
+                  divider={div}
+                  hostRef={splitHostRef}
+                  onRatioChange={handleSplitRatioChange}
+                  onDraggingChange={setSplitResizing}
+                />
+              ))}
+            </div>
+
+            {detail?.scene && (
+              <FloorplanAiCommandBar
+                hostRef={aiCommandHostRef}
+                stageRef={splitWorkspaceRef}
+                stageBounds={aiStageBounds}
+                collapsed={aiCommandCollapsed}
+                onToggleCollapse={handleToggleAiCommandBar}
+                focusSignal={aiFocusSignal}
+                zIndex={isSplit ? 24 + floatingZOrder.indexOf('ai') : floatingPanelZIndex.ai}
+                onFocus={() => bringFloatingPanelToFront('ai')}
+                onInteractingChange={setAiInteracting}
+                authRequest={auth.request}
+                demo={atlas.demo}
+                areaProjectId={areaProjectId || undefined}
+                hasCtsPack={Boolean(isSecondaryFocused ? focusedSecondaryBinding!.ctsPackStore : ctsPackStore)}
+                hasRoutingPack={Boolean(detail?.routing_pack || routingPackStore)}
+                hasCompareScene={Boolean(detail?.compare_scene)}
+                isSplit={isSplit}
+                focusedPaneNumber={focusedPaneNumber}
+                canWrite={canWrite}
+              />
+            )}
+          </div>
+          {!isFullscreen && (
+            <div
+              className="fp-inspector-resizer"
+              role="separator"
+              tabIndex={0}
+              aria-label="오른쪽 패널 너비 조절"
+              aria-orientation="vertical"
+              aria-valuemin={INSPECTOR_MIN_WIDTH}
+              aria-valuemax={maxInspectorWidth}
+              aria-valuenow={effectiveInspectorWidth}
+              aria-valuetext={`${effectiveInspectorWidth}픽셀`}
+              title="드래그로 오른쪽 패널 크기 조절 · 더블클릭하면 기본 너비로 복원"
+              onPointerDown={handleInspectorResizePointerDown}
+              onPointerMove={handleInspectorResizePointerMove}
+              onPointerUp={handleInspectorResizePointerUp}
+              onPointerCancel={handleInspectorResizePointerCancel}
+              onLostPointerCapture={handleInspectorResizeLostCapture}
+              onKeyDown={handleInspectorResizeKeyDown}
+              onDoubleClick={handleInspectorResizeDoubleClick}
+            />
+          )}
+          <FloatingLegendPanel
+            floating={isFullscreen}
+            storageKey="design_atlas.fp.floating_nav.v1"
+            className="fp-floating-nav"
+            ariaLabel="Floorplan 플로팅 검토 패널"
+            title={<span>검토 패널</span>}
+            headerExtra={<span className="fp-fl-nav-tab-badge">{activeInspectorTabLabel}</span>}
+            stageSize={{ w: fullscreenBounds.w, h: fullscreenBounds.h }}
+            stageRef={workspaceGridRef}
+            topInset={fullscreenBounds.topInset}
+            bottomInset={fullscreenBounds.bottomInset}
+            defaultTop={isSplit ? 82 : 12}
+            defaultRight={12}
+            defaultWidth={floatingNavDefaultWidth}
+            defaultHeight={floatingNavDefaultHeight}
+            defaultMaxWidth={760}
+            defaultMaxHeightRatio={0.85}
+            collapsedMaxWidth={320}
+            minWidth={320}
+            minHeight={220}
+            zIndex={isSplit ? 24 + floatingZOrder.indexOf('nav') : floatingPanelZIndex.nav}
+            onFocus={() => bringFloatingPanelToFront('nav')}
+            collapsed={floatingNavCollapsed}
+            onToggleCollapse={handleToggleFloatingNav}
+            hideLabel="오른쪽 네비게이션바 숨기기 (한 줄로 접기)"
+            hideTitle="숨기기 (한 줄로 접기)"
+            expandLabel="오른쪽 네비게이션바 다시 보기"
+            expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
+            resetLabel="검토 패널 위치·크기 초기화"
+            onInteractingChange={setFloatingNavInteracting}
+            onAnchoredRightSpanChange={setFloatingNavRightSpan}
+          >
+            <FloorplanInspector
+              scene={isSecondaryFocused ? focusedSecondaryBinding!.scene : (detail?.scene || null)}
+              cellPackStore={isSecondaryFocused ? focusedSecondaryBinding!.cellPackStore : cellPackStore}
+              cellPackLoading={isSecondaryFocused ? focusedSecondaryBinding!.cellPackLoading : cellPackLoading}
+              cellNamePackStore={isSecondaryFocused ? focusedSecondaryBinding!.cellNamePackStore : cellNamePackStore}
+              cellKindFilter={isSecondaryFocused ? focusedSecondaryBinding!.cellKindFilter : cellKindFilter}
+              onCellKindFilterChange={isSecondaryFocused ? focusedSecondaryBinding!.onCellKindFilterChange : setCellKindFilter}
+              highlightedCell={isSecondaryFocused ? focusedSecondaryBinding!.highlightedCell : highlightedCell}
+              onFocusCell={
+                isSecondaryFocused
+                  ? focusedSecondaryBinding!.onFocusCell
+                  : cell => {
+                      setHighlightedCell(cell)
+                      if (cell) canvasHandleRef.current?.focusPoint(cell.x, cell.y, 6)
+                    }
+              }
+              ctsPackStore={isSecondaryFocused ? focusedSecondaryBinding!.ctsPackStore : ctsPackStore}
+              ctsPackLoading={isSecondaryFocused ? focusedSecondaryBinding!.ctsPackLoading : ctsBusy}
+              ctsView={isSecondaryFocused ? focusedSecondaryBinding!.ctsView : ctsView}
+              onCtsViewChange={isSecondaryFocused ? focusedSecondaryBinding!.onCtsViewChange : handleCtsViewChange}
+              inspectorTab={isSecondaryFocused ? focusedSecondaryBinding!.inspectorTab : inspectorTab}
+              onInspectorTabChange={isSecondaryFocused ? focusedSecondaryBinding!.onInspectorTabChange : handleInspectorTabChange}
+              wizardStep={wizardStep}
+              onWizardStepChange={setWizardStep}
+              onEnterHardMacroTab={isSecondaryFocused ? focusedSecondaryBinding!.onEnterHardMacroTab : handleEnterHardMacroTab}
+              onEnterCtsTab={isSecondaryFocused ? focusedSecondaryBinding!.onEnterCtsTab : handleEnterCtsTab}
+              viewTransitionActive={isSecondaryFocused ? false : viewTransitionBusy}
+              onScheduleViewTransition={isSecondaryFocused ? undefined : scheduleViewTransition}
+              onCancelViewTransition={isSecondaryFocused ? undefined : cancelPendingViewTransition}
+              ctsPanelTab={isSecondaryFocused ? focusedSecondaryBinding!.ctsPanelTab : ctsPanelTab}
+              onCtsPanelTabChange={isSecondaryFocused ? focusedSecondaryBinding!.onCtsPanelTabChange : handleCtsPanelTabChange}
+              ctsHoveredNodeId={isSecondaryFocused ? focusedSecondaryBinding!.ctsHoveredNodeId : ctsHoveredNodeId}
+              onCtsHoverNode={isSecondaryFocused ? focusedSecondaryBinding!.onCtsHoverNode : setCtsHoveredNodeId}
+              ctsHoveredSinkIdx={isSecondaryFocused ? focusedSecondaryBinding!.ctsHoveredSinkIdx : ctsHoveredSinkIdx}
+              onCtsHoverSink={isSecondaryFocused ? focusedSecondaryBinding!.onCtsHoverSink : setCtsHoveredSinkIdx}
+              inspectorWide={isInspectorWide}
+              onToggleInspectorWide={isFullscreen ? undefined : () => {
+                setCustomInspectorWidth(null)
+                writeStoredInspectorWidth(null)
+                setInspectorWidthOverride(isInspectorWide ? 'narrow' : 'wide')
+              }}
+              onFocusCtsPoint={
+                isSecondaryFocused
+                  ? focusedSecondaryBinding!.onFocusCtsPoint
+                  : (xUm, yUm) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)
+              }
+              onOpenCtsTreeInSplit={(axis, mode) => handleOpenCtsTreeSplit(focusedPaneId, axis, mode)}
+              onToggleAllInstances={isSecondaryFocused ? focusedSecondaryBinding!.onToggleAllInstances : handleToggleAllInstances}
+              isTop={isSecondaryFocused ? focusedSecondaryBinding!.isTop : activeIsTop}
+              selectedInst={isSecondaryFocused ? focusedSecondaryBinding!.selectedInst : selectedInst}
+              onSelectInst={isSecondaryFocused ? focusedSecondaryBinding!.onSelectInst : setSelectedInst}
+              selectedModule={isSecondaryFocused ? focusedSecondaryBinding!.selectedModule : selectedModule}
+              onSelectModule={isSecondaryFocused ? focusedSecondaryBinding!.onSelectModule : handleSelectModule}
+              onFocusModule={isSecondaryFocused ? focusedSecondaryBinding!.onFocusModule : setSelectedModule}
+              moduleLayers={isSecondaryFocused ? focusedSecondaryBinding!.moduleLayers : moduleLayers}
+              onModuleLayersChange={
+                isSecondaryFocused
+                  ? focusedSecondaryBinding!.onModuleLayersChange
+                  : next => { pendingCellPackDefaultRef.current = null; setModuleLayers(next) }
+              }
+              onToggleModuleLayer={isSecondaryFocused ? focusedSecondaryBinding!.onToggleModuleLayer : toggleModuleLayer}
+              onClearModuleLayers={
+                isSecondaryFocused
+                  ? focusedSecondaryBinding!.onClearModuleLayers
+                  : () => { pendingCellPackDefaultRef.current = null; setModuleLayers([]); setSelectedModule('') }
+              }
+              selectedSet={isSecondaryFocused ? focusedSecondaryBinding!.selectedSet : selectedSet}
+              overrides={isSecondaryFocused ? EMPTY_OVERRIDES_MAP : overrides}
+              onOverridesChange={isSecondaryFocused ? undefined : setOverrides}
+              userBlockages={isSecondaryFocused ? undefined : userBlockages}
+              onUserBlockagesChange={isSecondaryFocused ? undefined : setUserBlockages}
+              selectedBlockageId={isSecondaryFocused ? null : selectedBlockageId}
+              onSelectBlockage={isSecondaryFocused ? undefined : setSelectedBlockageId}
+              onFocusBlockage={isSecondaryFocused ? undefined : handleFocusBlockage}
+              blockageDrawKind={isSecondaryFocused ? null : blockageDrawKind}
+              onBlockageDrawKindChange={isSecondaryFocused ? undefined : setBlockageDrawKind}
+              onEnsureHaloLayerOn={isSecondaryFocused ? undefined : handleEnsureHaloLayerOn}
+              metrics={isSecondaryFocused ? focusedSecondaryBinding!.metrics : (detail?.metrics || null)}
+              activeDensityMap={isSecondaryFocused ? focusedSecondaryBinding!.activeDensityMap : activeDensityMap}
+              onToggleDensityMap={isSecondaryFocused ? focusedSecondaryBinding!.onToggleDensityMap : handleToggleDensityMap}
+              targetLvtPct={isSecondaryFocused ? focusedSecondaryBinding!.targetLvtPct : primaryTargetLvtPct}
+              canEditTargetLvt={isSecondaryFocused ? focusedSecondaryBinding!.canEditTargetLvt : Boolean(canWrite && selectedBlockId)}
+              onSaveTargetLvtPct={isSecondaryFocused ? focusedSecondaryBinding!.onSaveTargetLvtPct : handleSavePrimaryTargetLvt}
+              vtSplitLlp={isSecondaryFocused ? focusedSecondaryBinding!.vtSplitLlp : vtSplitLlp}
+              onVtSplitLlpChange={isSecondaryFocused ? focusedSecondaryBinding!.onVtSplitLlpChange : setVtSplitLlp}
+              availableUploads={isSecondaryFocused ? focusedSecondaryBinding!.availableUploads : blockUploads}
+              selectedUploadId={isSecondaryFocused ? focusedSecondaryBinding!.selectedUploadId : selectedUploadId}
+              onSelectUploadId={isSecondaryFocused ? focusedSecondaryBinding!.onSelectUploadId : setSelectedUploadId}
+              overallVerdict={overallVerdict}
+              onOverallVerdictChange={setOverallVerdict}
+              summaryNote={summaryNote}
+              onSummaryNoteChange={setSummaryNote}
+              checklistTemplate={activeChecklistTpl}
+              checklistCopiedFrom={workspace?.checklist_template.copied_from}
+              onSaveChecklistTemplate={handleSaveChecklistTemplate}
+              onOpenChecklistReuse={() => openReuseDialog('project')}
+              checklistVerdicts={checklistVerdicts}
+              onChecklistVerdictsChange={setChecklistVerdicts}
+              reviewPins={reviewPins}
+              onReviewPinsChange={setReviewPins}
+              ahbSramList={ahbSramList}
+              onAhbSramListChange={setAhbSramList}
+              highlightAhbOnCanvas={highlightAhbOnCanvas}
+              onHighlightAhbOnCanvasChange={setHighlightAhbOnCanvas}
+              blockName={selectedBlock?.name}
+              userBounds={userBounds}
+              onUserBoundsChange={setUserBounds}
+              boundAnalyses={boundAnalyses}
+              selectedUserBoundId={selectedUserBoundId}
+              onSelectUserBound={setSelectedUserBoundId}
+              onFocusUserBound={handleFocusUserBound}
+              showUserBoundViolations={showUserBoundViolations}
+              onShowUserBoundViolationsChange={setShowUserBoundViolations}
+              boundDrawMode={boundDrawMode}
+              onBoundDrawModeChange={handleBoundDrawModeChange}
+              boundDrawFfOnly={boundDrawFfOnly}
+              onBoundDrawFfOnlyChange={setBoundDrawFfOnly}
+              boundPreferredTool={boundPreferredTool}
+              onBoundPreferredToolChange={setBoundPreferredTool}
+              onEnsureBoundsLayerOn={handleEnsureBoundsLayerOn}
+              onHighlightBoundTargets={handleHighlightBoundTargets}
+              checklistViews={resolvedChecklistViews}
+              activeChecklistView={activeChecklistView}
+              onSelectChecklistView={handleSelectChecklistView}
+              onAddChecklistView={handleAddChecklistView}
+              onRemoveChecklistView={handleRemoveChecklistView}
+              onUpdateChecklistViewCaption={handleUpdateChecklistViewCaption}
+              onResetChecklistView={handleResetChecklistView}
+              customViews={customViews}
+              activeCustomViewId={activeCustomViewId}
+              onSelectCustomView={handleSelectCustomView}
+              onAddCustomView={() => { handleAddCustomView() }}
+              onRemoveCustomView={handleRemoveCustomView}
+              onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
+              onSaveReview={handleSaveReview}
+              onOpenConfluence={openPublishDialog}
+              detailLoadSeq={isSecondaryFocused ? focusedSecondaryBinding!.detailLoadSeq : detailLoadSeq}
+              canWrite={isSecondaryFocused ? false : canWrite}
+              linkedPaneBanner={isSplit ? {
+                paneNumber: focusedPaneNumber,
+                contextText: focusedContextText,
+                isSecondary: isSecondaryFocused,
+                onFocusPrimary: () => focusPane(PRIMARY_PANE_ID),
+              } : null}
+              hideReviewTab={isSecondaryFocused}
+            />
+          </FloatingLegendPanel>
+        </div>
+  )
+}

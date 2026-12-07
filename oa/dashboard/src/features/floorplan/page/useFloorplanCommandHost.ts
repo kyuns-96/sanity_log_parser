@@ -1,0 +1,613 @@
+import { useRef } from 'react'
+import { type CanvasHandle, type CanvasTool } from '../FloorplanCanvas'
+import type { FloorplanCommandHost, PaneCommandAccessor } from '../floorplanCommandEngine'
+import { type InspectorTab } from '../FloorplanInspector'
+import { type PaneDbSource, type SecondaryPaneController, type SplitPaneViewMode } from '../FloorplanSplitPane'
+import { PRIMARY_PANE_ID, updateBranchRatio, type SplitAxis, type SplitNode } from '../splitLayout'
+import { type ReuseDialogTab, type SaveViewerPresetDialogInput } from '../ChecklistReuseDialog'
+import { type ViewerPreset, type ViewerPresetApplyMode, type ViewerPresetKind, type ViewerPresetViewEntry } from '../viewerPresets'
+import { type CtsPanelTab, type CtsTreeGraphMode } from '../CtsAnalyzerDock'
+import { normalizeDensityMapMode, type DensityMapMode } from '../densityMap'
+import { pickLatestStageVersion, resolveVersionStage, type DesignStep } from '../designSteps'
+import { type RebindReport } from '../checklistReuse'
+import { type ModuleLayer } from '../moduleContours'
+import { type CellPackStore } from '../cellPack'
+import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from '../cellNamePack'
+import { type PinPackStore } from '../pinPack'
+import { type RoutingPackStore } from '../routingPack'
+import { type CtsPackStore, type CtsViewState } from '../ctsPack'
+import { type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
+import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
+import { type ViewerTabRecord } from './pageHelpers'
+
+export interface UseFloorplanCommandHostParams {
+  paneOrderById: Map<string, number>
+  selectedFpId: string
+  primaryContextText: string
+  detail: FloorplanVersionDetail | null
+  cellPackStore: CellPackStore | null
+  cellNamePackStore: CellNamePackStore | null
+  pinPackStore: PinPackStore | null
+  setRoutingPackRequested: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  ctsPackStore: CtsPackStore | null
+  routingPackStore: RoutingPackStore | null
+  canvasHandleRef: import("react").RefObject<CanvasHandle | null>
+  activeDensityMap: DensityMapMode
+  colorBy: ColorBy
+  moduleLayers: ModuleLayer[]
+  selectedInst: string
+  selectedModule: string
+  cellKindFilter: CellKindFilter
+  primaryPaneMode: SplitPaneViewMode
+  ctsView: CtsViewState
+  inspectorTab: InspectorTab
+  ctsPanelTab: CtsPanelTab
+  setActiveDensityMap: import("react").Dispatch<import("react").SetStateAction<DensityMapMode>>
+  setColorBy: import("react").Dispatch<import("react").SetStateAction<ColorBy>>
+  setModuleLayers: import("react").Dispatch<import("react").SetStateAction<ModuleLayer[]>>
+  setSelectedInst: import("react").Dispatch<import("react").SetStateAction<string>>
+  setSelectedModule: import("react").Dispatch<import("react").SetStateAction<string>>
+  setCellKindFilter: import("react").Dispatch<import("react").SetStateAction<CellKindFilter>>
+  setPrimaryPaneMode: import("react").Dispatch<import("react").SetStateAction<SplitPaneViewMode>>
+  setHighlightedCell: import("react").Dispatch<import("react").SetStateAction<ResolvedCellNameEntry | null>>
+  handleCtsViewChange: (next: CtsViewState) => void
+  handleInspectorTabChange: (nextTab: InspectorTab) => void
+  handleCtsPanelTabChange: (next: CtsPanelTab) => void
+  splitLayout: { leaves: import("../splitLayout").SplitLeafRect[]; dividers: import("../splitLayout").SplitDividerRect[]; }
+  secondaryControllersRef: import("react").RefObject<Map<string, SecondaryPaneController>>
+  projectId: string
+  selectedBlockId: string
+  projects: import("@/features/atlas/atlasContext").AtlasProject[]
+  project: import("@/features/atlas/atlasContext").AtlasProject | undefined
+  selectedBlock: import("@/features/atlas/atlasContext").AtlasBlock | undefined
+  activeIsTop: boolean
+  canWrite: boolean
+  atlas: import("@/features/atlas/atlasContext").AtlasContextValue
+  auth: import("@/features/auth/useDashboardAuth").DashboardAuth
+  workspace: FloorplanWorkspaceData | null
+  compareFpId: string
+  compareCellPackStore: CellPackStore | null
+  densityDeltaOn: boolean
+  isFullscreen: boolean
+  isSplit: boolean
+  cameraSync: boolean
+  focusedPaneId: string
+  viewerTabs: ViewerTabRecord[]
+  activeViewerTabId: string
+  tool: CanvasTool
+  selectedBistGroup: string
+  selectedSet: Set<string>
+  highlightAhbOnCanvas: boolean
+  overrides: Map<string, MacroOverride>
+  userBounds: UserFloorplanBound[]
+  boundAnalyses: Map<string, BoundContainmentSummary>
+  showUserBoundViolations: boolean
+  selectedUserBoundId: string | null
+  reviewPins: ReviewPin[]
+  checklistVerdicts: ChecklistVerdict[]
+  activeChecklistItems: ChecklistTemplateItem[]
+  resolvedChecklistViews: Record<string, ChecklistViewConfig[]>
+  checklistViews: Record<string, ChecklistViewConfig[]>
+  activeChecklistView: { itemId: string; viewId: string; itemNumber: number; itemTitle: string; } | null
+  customViews: ChecklistViewConfig[]
+  activeCustomViewId: string | null
+  overallVerdict: "PENDING" | "PASS" | "WARN" | "ACTION"
+  summaryNote: string
+  wizardStep: number | "summary"
+  personalViewerPresets: ViewerPreset[]
+  sharedViewerPresets: ViewerPreset[]
+  floatingNavCollapsed: boolean
+  userBlockages: EditableBlockage[]
+  selectedBlockageId: string | null
+  blockageDrawKind: BlockageKind | null
+  ahbSramList: AhbSramEntry[]
+  datapaths: DatapathFlow[]
+  boundDrawMode: boolean
+  boundDrawFfOnly: boolean
+  boundPreferredTool: BoundSourceTool
+  onlyChangedTcl: boolean
+  showStepProgression: boolean
+  inspectorWidthOverride: "auto" | "narrow" | "wide"
+  topReviewMode: "planner" | "viewer"
+  selectedUploadId: string
+  versionGroups: import("../designSteps").CatalogVersionGroup<import("../floorplanApi").FloorplanVersionSummary>[]
+  canManageSharedViewerPresets: boolean
+  activeChecklistTpl: ChecklistTemplateItem[]
+  setDensityDeltaOn: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setCompareFpId: import("react").Dispatch<import("react").SetStateAction<string>>
+  selectSnapshot: (nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => void
+  setIsFullscreen: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  bringFloatingPanelToFront: (panel: "cts" | "pt" | "mod" | "nav" | "ai") => void
+  setFloatingNavCollapsed: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  handleToolChange: (nextTool: CanvasTool) => void
+  handleSelectBistGroup: (group: string) => void
+  setSelectedSet: import("react").Dispatch<import("react").SetStateAction<Set<string>>>
+  setHighlightAhbOnCanvas: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setOverrides: import("react").Dispatch<import("react").SetStateAction<Map<string, MacroOverride>>>
+  setUserBounds: import("react").Dispatch<import("react").SetStateAction<UserFloorplanBound[]>>
+  setSelectedUserBoundId: import("react").Dispatch<import("react").SetStateAction<string | null>>
+  setShowUserBoundViolations: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  handleHighlightBoundTargets: (nodePaths: string[], _boundName: string, color?: string, ffOnly?: boolean) => void
+  setUserBlockages: import("react").Dispatch<import("react").SetStateAction<EditableBlockage[]>>
+  setSelectedBlockageId: import("react").Dispatch<import("react").SetStateAction<string | null>>
+  setBlockageDrawKind: import("react").Dispatch<import("react").SetStateAction<BlockageKind | null>>
+  setAhbSramList: import("react").Dispatch<import("react").SetStateAction<AhbSramEntry[]>>
+  setDatapaths: import("react").Dispatch<import("react").SetStateAction<DatapathFlow[]>>
+  setBoundDrawMode: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setBoundDrawFfOnly: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setBoundPreferredTool: import("react").Dispatch<import("react").SetStateAction<BoundSourceTool>>
+  setOnlyChangedTcl: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setShowStepProgression: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setInspectorWidthOverride: import("react").Dispatch<import("react").SetStateAction<"auto" | "narrow" | "wide">>
+  setTopReviewMode: import("react").Dispatch<import("react").SetStateAction<"planner" | "viewer">>
+  setSelectedUploadId: import("react").Dispatch<import("react").SetStateAction<string>>
+  openReuseDialog: (initial?: ReuseDialogTab) => void
+  setReuseOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setProjectId: import("react").Dispatch<import("react").SetStateAction<string>>
+  setSelectedBlockId: import("react").Dispatch<import("react").SetStateAction<string>>
+  setSelectedFpId: import("react").Dispatch<import("react").SetStateAction<string>>
+  initialScopeVersionRef: import("react").RefObject<string>
+  initialUrlStepRef: import("react").RefObject<string | null>
+  handleReorderViewerTabs: (fromTabId: string, toIndex: number) => void
+  setSplitRoot: import("react").Dispatch<import("react").SetStateAction<SplitNode>>
+  handleOpenCtsTreeSplit: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void
+  handleTogglePaneViewMode: (paneId: string, nextMode: SplitPaneViewMode) => void
+  handleSavePrimaryTargetLvt: (nextVal: number | null) => Promise<void>
+  handleSaveViewerPreset: (input: SaveViewerPresetDialogInput) => Promise<ViewerPreset>
+  handleDeleteViewerPreset: (preset: ViewerPreset) => Promise<void>
+  handleSaveChecklistTemplate: (items: ChecklistTemplateItem[]) => Promise<void>
+  setReviewPins: import("react").Dispatch<import("react").SetStateAction<ReviewPin[]>>
+  setChecklistVerdicts: import("react").Dispatch<import("react").SetStateAction<ChecklistVerdict[]>>
+  setOverallVerdict: import("react").Dispatch<import("react").SetStateAction<"PENDING" | "PASS" | "WARN" | "ACTION">>
+  setSummaryNote: import("react").Dispatch<import("react").SetStateAction<string>>
+  setWizardStep: import("react").Dispatch<import("react").SetStateAction<number | "summary">>
+  checklistActionsRef: import("react").RefObject<{ selectChecklistView: (itemId: string, viewId: string, itemNumber: number, itemTitle: string, opts?: { skipHardMacroSnapshot?: boolean; matchAnyItemTab?: boolean; }) => void; addChecklistView: (itemId: string, itemNumber: number, itemTitle: string, explicitCaption?: string) => ChecklistViewConfig | null; removeChecklistView: (itemId: string, viewId: string) => void; updateChecklistViewCaption: (itemId: string, viewId: string, caption: string) => void; resetChecklistView: (itemId: string, viewId: string, itemNumber: number, itemTitle: string) => void; addCustomView: (explicitCaption?: string) => ChecklistViewConfig | null; selectCustomView: (viewId: string) => void; removeCustomView: (viewId: string) => void; updateCustomViewCaption: (viewId: string, caption: string) => void; restoreChecklistViewsState: (prevChecklistViews: Record<string, ChecklistViewConfig[]>, prevCustomViews: ChecklistViewConfig[]) => void; }>
+  handleAddWindowTab: (customTitle?: string) => void
+  handleSelectViewerTab: (tabId: string) => void
+  handleRenameViewerTab: (tabId: string, rawTitle: string) => void
+  handleCloseViewerTab: (tabId: string) => void
+  handleSplitPane: (sourcePaneId: string, axis: SplitAxis, targetFpId?: string) => void
+  handleApplyCompareLayout: (cfg: { layout: "row" | "col" | "grid"; cameraSync: boolean; panes: PaneDbSource[]; }) => void
+  focusPane: (paneId: string) => void
+  handleCloseSplitPane: (targetPaneId: string) => void
+  handleUnsplitAll: () => void
+  handleSwapTwoPanes: () => void
+  setCameraSync: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  handleApplyViewerPreset: (source: { name: string; preset_kind: ViewerPresetKind; views: ViewerPresetViewEntry[]; active_view_index: number; }, mode: ViewerPresetApplyMode, preserveCamera: boolean) => RebindReport | null
+  openPublishDialog: () => void
+  handleSaveReview: () => Promise<void>
+  handleSaveProposal: (title: string, note: string) => Promise<void>
+  setNotice: import("react").Dispatch<import("react").SetStateAction<string>>
+}
+
+export function useFloorplanCommandHost({
+  paneOrderById,
+  selectedFpId,
+  primaryContextText,
+  detail,
+  cellPackStore,
+  cellNamePackStore,
+  pinPackStore,
+  setRoutingPackRequested,
+  ctsPackStore,
+  routingPackStore,
+  canvasHandleRef,
+  activeDensityMap,
+  colorBy,
+  moduleLayers,
+  selectedInst,
+  selectedModule,
+  cellKindFilter,
+  primaryPaneMode,
+  ctsView,
+  inspectorTab,
+  ctsPanelTab,
+  setActiveDensityMap,
+  setColorBy,
+  setModuleLayers,
+  setSelectedInst,
+  setSelectedModule,
+  setCellKindFilter,
+  setPrimaryPaneMode,
+  setHighlightedCell,
+  handleCtsViewChange,
+  handleInspectorTabChange,
+  handleCtsPanelTabChange,
+  splitLayout,
+  secondaryControllersRef,
+  projectId,
+  selectedBlockId,
+  projects,
+  project,
+  selectedBlock,
+  activeIsTop,
+  canWrite,
+  atlas,
+  auth,
+  workspace,
+  compareFpId,
+  compareCellPackStore,
+  densityDeltaOn,
+  isFullscreen,
+  isSplit,
+  cameraSync,
+  focusedPaneId,
+  viewerTabs,
+  activeViewerTabId,
+  tool,
+  selectedBistGroup,
+  selectedSet,
+  highlightAhbOnCanvas,
+  overrides,
+  userBounds,
+  boundAnalyses,
+  showUserBoundViolations,
+  selectedUserBoundId,
+  reviewPins,
+  checklistVerdicts,
+  activeChecklistItems,
+  resolvedChecklistViews,
+  checklistViews,
+  activeChecklistView,
+  customViews,
+  activeCustomViewId,
+  overallVerdict,
+  summaryNote,
+  wizardStep,
+  personalViewerPresets,
+  sharedViewerPresets,
+  floatingNavCollapsed,
+  userBlockages,
+  selectedBlockageId,
+  blockageDrawKind,
+  ahbSramList,
+  datapaths,
+  boundDrawMode,
+  boundDrawFfOnly,
+  boundPreferredTool,
+  onlyChangedTcl,
+  showStepProgression,
+  inspectorWidthOverride,
+  topReviewMode,
+  selectedUploadId,
+  versionGroups,
+  canManageSharedViewerPresets,
+  activeChecklistTpl,
+  setDensityDeltaOn,
+  setCompareFpId,
+  selectSnapshot,
+  setIsFullscreen,
+  bringFloatingPanelToFront,
+  setFloatingNavCollapsed,
+  handleToolChange,
+  handleSelectBistGroup,
+  setSelectedSet,
+  setHighlightAhbOnCanvas,
+  setOverrides,
+  setUserBounds,
+  setSelectedUserBoundId,
+  setShowUserBoundViolations,
+  handleHighlightBoundTargets,
+  setUserBlockages,
+  setSelectedBlockageId,
+  setBlockageDrawKind,
+  setAhbSramList,
+  setDatapaths,
+  setBoundDrawMode,
+  setBoundDrawFfOnly,
+  setBoundPreferredTool,
+  setOnlyChangedTcl,
+  setShowStepProgression,
+  setInspectorWidthOverride,
+  setTopReviewMode,
+  setSelectedUploadId,
+  openReuseDialog,
+  setReuseOpen,
+  setProjectId,
+  setSelectedBlockId,
+  setSelectedFpId,
+  initialScopeVersionRef,
+  initialUrlStepRef,
+  handleReorderViewerTabs,
+  setSplitRoot,
+  handleOpenCtsTreeSplit,
+  handleTogglePaneViewMode,
+  handleSavePrimaryTargetLvt,
+  handleSaveViewerPreset,
+  handleDeleteViewerPreset,
+  handleSaveChecklistTemplate,
+  setReviewPins,
+  setChecklistVerdicts,
+  setOverallVerdict,
+  setSummaryNote,
+  setWizardStep,
+  checklistActionsRef,
+  handleAddWindowTab,
+  handleSelectViewerTab,
+  handleRenameViewerTab,
+  handleCloseViewerTab,
+  handleSplitPane,
+  handleApplyCompareLayout,
+  focusPane,
+  handleCloseSplitPane,
+  handleUnsplitAll,
+  handleSwapTwoPanes,
+  setCameraSync,
+  handleApplyViewerPreset,
+  openPublishDialog,
+  handleSaveReview,
+  handleSaveProposal,
+  setNotice,
+}: UseFloorplanCommandHostParams) {
+  const aiCommandHostRef = useRef<FloorplanCommandHost | null>(null)
+  const primaryPaneAccessor: PaneCommandAccessor = {
+    paneId: PRIMARY_PANE_ID,
+    paneNumber: paneOrderById.get(PRIMARY_PANE_ID) || 1,
+    isPrimary: true,
+    fpId: selectedFpId,
+    contextText: primaryContextText,
+    scene: detail?.scene || null,
+    metrics: detail?.metrics || null,
+    cellPackStore,
+    cellNamePackStore,
+    pinPackStore,
+    hasNetRoutePack: Boolean(detail?.net_route_pack),
+    hasRoutingPack: Boolean(detail?.routing_pack),
+    requestRoutingPack: () => setRoutingPackRequested(true),
+    ctsPackStore,
+    routingPackStore,
+    canvasHandle: canvasHandleRef.current,
+    activeDensityMap,
+    colorBy,
+    moduleLayers,
+    selectedInst,
+    selectedModule,
+    cellKindFilter,
+    paneViewMode: primaryPaneMode,
+    ctsView,
+    inspectorTab,
+    ctsPanelTab,
+    setDensityMap: next => setActiveDensityMap(next),
+    setColorBy: next => setColorBy(next),
+    setModuleLayers: next => setModuleLayers(next),
+    setSelectedInst: next => setSelectedInst(next),
+    setSelectedModule: next => setSelectedModule(next),
+    setCellKindFilter: next => setCellKindFilter(next),
+    setPaneViewMode: next => setPrimaryPaneMode(next),
+    setHighlightedCell: next => setHighlightedCell(next),
+    setCtsView: next => handleCtsViewChange(next),
+    setInspectorTab: next => handleInspectorTabChange(next),
+    setCtsPanelTab: next => handleCtsPanelTabChange(next),
+  }
+  const allPaneAccessors: PaneCommandAccessor[] = [primaryPaneAccessor]
+  for (const leaf of splitLayout.leaves) {
+    if (leaf.paneId === PRIMARY_PANE_ID) continue
+    const acc = secondaryControllersRef.current.get(leaf.paneId)?.getCommandAccessor()
+    if (acc) allPaneAccessors.push(acc)
+  }
+  allPaneAccessors.sort((a, b) => a.paneNumber - b.paneNumber)
+
+  aiCommandHostRef.current = {
+    projectId,
+    selectedBlockId,
+    projects: projects.map(p => ({
+      id: p.id,
+      name: p.name,
+      blocks: (p.blocks || []).map(b => ({ id: b.area_id || b.id, name: b.name })),
+    })),
+    projectName: project?.name || '',
+    blockName: selectedBlock?.name || '',
+    isTop: activeIsTop,
+    canWrite,
+    demo: atlas.demo,
+    authRequest: auth.request,
+    detail,
+    versions: workspace?.versions || [],
+    selectedFpId,
+    compareFpId,
+    compareCellPackStore,
+    densityDeltaOn,
+    isFullscreen,
+    isSplit,
+    cameraSync,
+    focusedPaneId,
+    panes: allPaneAccessors,
+    tabs: viewerTabs.map(t => ({
+      id: t.id,
+      kind: t.kind,
+      title: t.title,
+      active: t.id === activeViewerTabId,
+    })),
+    tool,
+    selectedBistGroup,
+    selectedSet,
+    highlightAhbOnCanvas,
+    overrides,
+    userBounds,
+    boundAnalyses,
+    showUserBoundViolations,
+    selectedUserBoundId,
+    reviewPins,
+    checklistVerdicts,
+    checklistItems: activeChecklistItems.map((it, idx) => ({
+      id: it.id,
+      number: idx + 1,
+      title: it.title,
+      views: (resolvedChecklistViews[it.id] || []).map(v => ({
+        id: v.id,
+        caption: v.caption || it.title,
+        densityMap: normalizeDensityMapMode(v.densityMap),
+        ctsEnabled: Boolean(v.cts?.enabled),
+        moduleCount: v.moduleLayers?.length || 0,
+      })),
+    })),
+    checklistViews,
+    activeChecklistView,
+    customViews,
+    activeCustomViewId,
+    overallVerdict,
+    summaryNote,
+    wizardStep,
+    viewerPresets: [...personalViewerPresets, ...sharedViewerPresets],
+    floatingNavCollapsed,
+    userBlockages,
+    selectedBlockageId,
+    blockageDrawKind,
+    ahbSramList,
+    datapaths,
+    boundDrawMode,
+    boundDrawFfOnly,
+    boundPreferredTool,
+    onlyChangedTcl,
+    showStepProgression,
+    inspectorWidthOverride,
+    topReviewMode,
+    selectedUploadId,
+    availableUploads: (workspace?.available_area_uploads || [])
+      .filter(u => !selectedBlockId || u.block_id === selectedBlockId)
+      .map(u => ({
+        id: u.id,
+        block_id: u.block_id,
+        version_id: u.version_id,
+        original_filename: u.original_filename,
+        process_label: u.process_label,
+        design_stage: u.design_stage ?? null,
+        step: u.step ?? null,
+        created_at: u.created_at,
+      })),
+    versionGroups: versionGroups.map(g => ({
+      key: g.key,
+      label: g.label,
+      items: g.items,
+    })),
+    canManageSharedViewerPresets,
+    checklistTemplateItems: activeChecklistTpl,
+    splitDividers: splitLayout.dividers.map(d => ({
+      branchId: d.branchId,
+      axis: d.axis,
+      ratio: d.ratio,
+    })),
+    setDensityDeltaOn,
+    setCompareFpId,
+    switchPrimaryStep: fpId => {
+      const row = (workspace?.versions || []).find(v => v.id === fpId)
+      selectSnapshot(fpId, resolveVersionStage(row), row?.native_version_id || null)
+    },
+    setFullscreen: on => {
+      setIsFullscreen(on)
+      if (on) bringFloatingPanelToFront('nav')
+    },
+    setFloatingNavCollapsed,
+    setTool: handleToolChange,
+    setSelectedBistGroup: handleSelectBistGroup,
+    setSelectedSet,
+    setHighlightAhbOnCanvas,
+    setOverrides,
+    setUserBounds,
+    setSelectedUserBoundId,
+    setShowUserBoundViolations,
+    highlightBoundTargets: handleHighlightBoundTargets,
+    setUserBlockages,
+    setSelectedBlockageId,
+    setBlockageDrawKind,
+    setAhbSramList,
+    setDatapaths,
+    setBoundDrawMode,
+    setBoundDrawFfOnly,
+    setBoundPreferredTool,
+    setOnlyChangedTcl,
+    setShowStepProgression,
+    setInspectorWidthOverride,
+    setTopReviewMode,
+    setSelectedUploadId,
+    openReuseDialog: tab => openReuseDialog(tab || 'project'),
+    closeReuseDialog: () => setReuseOpen(false),
+    selectWorkspaceScope: opts => {
+      if (opts.projectId && opts.projectId !== projectId) {
+        setProjectId(opts.projectId)
+        if (opts.blockId) setSelectedBlockId(opts.blockId)
+        setSelectedFpId('')
+        setSelectedUploadId('')
+        initialScopeVersionRef.current = ''
+        initialUrlStepRef.current = null
+        return
+      }
+      if (opts.blockId && opts.blockId !== selectedBlockId) {
+        setSelectedBlockId(opts.blockId)
+        setSelectedFpId('')
+        setSelectedUploadId('')
+        initialScopeVersionRef.current = ''
+        initialUrlStepRef.current = null
+        return
+      }
+      if (opts.versionGroupKey) {
+        const grp = versionGroups.find(
+          g => g.key.toLowerCase() === opts.versionGroupKey!.toLowerCase()
+            || g.label.toLowerCase() === opts.versionGroupKey!.toLowerCase(),
+        )
+        const targetVer = grp ? pickLatestStageVersion(grp.items) : null
+        if (targetVer) {
+          selectSnapshot(targetVer.id, resolveVersionStage(targetVer), targetVer.native_version_id || null)
+        }
+      }
+    },
+    reorderViewerTabs: handleReorderViewerTabs,
+    setSplitRatio: (branchId, ratio) => setSplitRoot(prev => updateBranchRatio(prev, branchId, ratio)),
+    openCtsTreeSplit: (srcPaneId, axis, graphMode) => handleOpenCtsTreeSplit(srcPaneId, axis, graphMode || 'latency'),
+    setPaneViewMode: handleTogglePaneViewMode,
+    saveBlockTargetLvt: handleSavePrimaryTargetLvt,
+    saveViewerPreset: async input => handleSaveViewerPreset({
+      name: input.name,
+      description: input.description || '',
+      scope: input.scope,
+      presetKind: input.presetKind,
+    }),
+    deleteViewerPreset: handleDeleteViewerPreset,
+    saveChecklistTemplate: handleSaveChecklistTemplate,
+    setReviewPins,
+    setChecklistVerdicts,
+    setOverallVerdict,
+    setSummaryNote,
+    setWizardStep,
+    selectChecklistView: (itemId, viewId, itemNumber, itemTitle) =>
+      checklistActionsRef.current.selectChecklistView(itemId, viewId, itemNumber, itemTitle, { matchAnyItemTab: false }),
+    addChecklistView: (itemId, itemNumber, itemTitle, caption) =>
+      checklistActionsRef.current.addChecklistView(itemId, itemNumber, itemTitle, caption),
+    removeChecklistView: (itemId, viewId) =>
+      checklistActionsRef.current.removeChecklistView(itemId, viewId),
+    updateChecklistViewCaption: (itemId, viewId, caption) =>
+      checklistActionsRef.current.updateChecklistViewCaption(itemId, viewId, caption),
+    resetChecklistView: (itemId, viewId, itemNumber, itemTitle) =>
+      checklistActionsRef.current.resetChecklistView(itemId, viewId, itemNumber, itemTitle),
+    addCustomView: caption =>
+      checklistActionsRef.current.addCustomView(caption),
+    selectCustomView: viewId =>
+      checklistActionsRef.current.selectCustomView(viewId),
+    removeCustomView: viewId =>
+      checklistActionsRef.current.removeCustomView(viewId),
+    updateCustomViewCaption: (viewId, caption) =>
+      checklistActionsRef.current.updateCustomViewCaption(viewId, caption),
+    restoreChecklistViewsState: (prevChk, prevCustom) =>
+      checklistActionsRef.current.restoreChecklistViewsState(prevChk, prevCustom),
+    createWindowTab: title => handleAddWindowTab(title),
+    selectViewerTab: handleSelectViewerTab,
+    renameViewerTab: handleRenameViewerTab,
+    closeViewerTab: handleCloseViewerTab,
+    splitPane: (srcId, axis, targetFpId) => handleSplitPane(srcId, axis, targetFpId),
+    applyCompareLayout: handleApplyCompareLayout,
+    focusPane,
+    closeSplitPane: handleCloseSplitPane,
+    unsplitAll: handleUnsplitAll,
+    swapTwoPanes: handleSwapTwoPanes,
+    setCameraSync,
+    applyViewerPreset: handleApplyViewerPreset,
+    openConfluenceDialog: openPublishDialog,
+    saveReview: handleSaveReview,
+    saveProposal: handleSaveProposal,
+    setNotice,
+  }
+
+  return {
+    aiCommandHostRef,
+  }
+}

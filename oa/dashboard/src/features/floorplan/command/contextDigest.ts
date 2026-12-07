@@ -1,0 +1,280 @@
+/** Compact JSON context digest builder for OA Floorplan AI Planner. */
+import { DEFAULT_CTS_VIEW_STATE } from '../ctsPack'
+import { normalizeDensityMapMode } from '../densityMap'
+import { resolveEffectiveBlockages } from '../canvas/blockageModel'
+import { resolveVersionStage } from '../designSteps'
+import { FLOORPLAN_COMMAND_SCHEMA_VERSION } from '../floorplanCommandSchema'
+import { type FloorplanCommandHost } from './engineTypesAndMatchers'
+
+/* -------------------------------------------------------------------------- */
+/* Compact Context Digest (Phase 2 LLM Input Contract, ~3–8 KB)               */
+/* -------------------------------------------------------------------------- */
+
+export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<string, unknown> {
+  const focusedPane = host.panes.find(p => p.paneId === host.focusedPaneId) || host.panes[0] || null
+  const primaryPane = host.panes.find(p => p.isPrimary) || focusedPane
+  const sc = focusedPane?.scene || null
+  const viewState = focusedPane?.canvasHandle?.getViewState() || null
+  const auxState = focusedPane?.canvasHandle?.getCanvasAuxState() || null
+
+  const macroKindCounts: Record<string, number> = {}
+  const macroMasterCounts = new Map<string, { master: string; kind: string; count: number }>()
+  const macroPrefixCounts = new Map<string, number>()
+  if (sc) {
+    for (const m of sc.macros) {
+      macroKindCounts[m.kind] = (macroKindCounts[m.kind] || 0) + 1
+      const mEntry = macroMasterCounts.get(m.master)
+      if (mEntry) mEntry.count += 1
+      else macroMasterCounts.set(m.master, { master: m.master, kind: m.kind, count: 1 })
+      const slash = m.inst_name.lastIndexOf('/')
+      const pref = m.hier_prefix || (slash > 0 ? m.inst_name.slice(0, slash) : '')
+      if (pref) macroPrefixCounts.set(pref, (macroPrefixCounts.get(pref) || 0) + 1)
+    }
+  }
+  const macroMastersSummary = Array.from(macroMasterCounts.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 10)
+  const macroPrefixesSummary = Array.from(macroPrefixCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12)
+    .map(([prefix, count]) => ({ prefix, count }))
+
+  const topModules = focusedPane?.cellPackStore
+    ? focusedPane.cellPackStore.treeRoots
+        .slice(0, 24)
+        .map(r => ({
+          path: r.node.path,
+          cells: r.subtreeCellCount,
+          area_um2: Number(r.subtreeAreaUm2.toFixed(1)),
+        }))
+    : (sc?.module_regions || []).slice(0, 24).map(mr => ({
+        path: mr.hier_path,
+        cells: mr.cell_count,
+        area_um2: Number(mr.area_um2.toFixed(1)),
+      }))
+
+  const ctsClocks = focusedPane?.ctsPackStore
+    ? focusedPane.ctsPackStore.index.clocks.slice(0, 20).map(c => ({
+        id: c.id,
+        name: c.name,
+        sinks: c.sink_count,
+        max_depth: c.max_depth,
+        skew_ps: c.global_skew_ps,
+        oob: c.out_of_bound_sinks,
+      }))
+    : []
+
+  const routingLayers = focusedPane?.routingPackStore
+    ? focusedPane.routingPackStore.index.layers.map(l => ({
+        id: l.id,
+        name: l.name,
+        kind: l.kind,
+        peak_pct: l.peak_pct,
+        overflow_bins: l.overflow_bins,
+      }))
+    : []
+
+  return {
+    schema: FLOORPLAN_COMMAND_SCHEMA_VERSION,
+    scope: {
+      project: host.projectName,
+      block: host.blockName,
+      scope_kind: sc?.scope_kind || (host.isTop ? 'top' : 'subblock'),
+      design_name: sc?.design_name || '',
+      fp_ver: host.detail?.fp_version?.fp_ver || sc?.fp_ver || '',
+      design_stage: host.detail?.fp_version?.design_stage || sc?.design_stage || null,
+      die_bbox: sc?.die_bbox || null,
+      die_center: sc?.die_bbox
+        ? [
+            Number(((sc.die_bbox[0] + sc.die_bbox[2]) * 0.5).toFixed(1)),
+            Number(((sc.die_bbox[1] + sc.die_bbox[3]) * 0.5).toFixed(1)),
+          ]
+        : null,
+      can_write: host.canWrite,
+      compare_fp_id: host.compareFpId || null,
+    },
+    available_data: {
+      has_cell_pack: Boolean(focusedPane?.cellPackStore),
+      has_cell_name_pack: Boolean(focusedPane?.cellNamePackStore),
+      has_pin_pack: Boolean(focusedPane?.pinPackStore),
+      has_net_route_pack: Boolean(focusedPane?.hasNetRoutePack),
+      has_cts_pack: Boolean(focusedPane?.ctsPackStore),
+      has_routing_pack: Boolean(focusedPane?.hasRoutingPack || focusedPane?.routingPackStore),
+      has_vt_data: Boolean(auxState?.hasVtData),
+      has_drive_data: Boolean(auxState?.hasDriveData),
+      has_metrics: Boolean(focusedPane?.metrics),
+      has_compare_scene: Boolean(host.detail?.compare_scene),
+      macro_count: sc?.macros.length || 0,
+      macro_kinds: macroKindCounts,
+      cell_counts: (() => {
+        const macroCnt = sc?.macros.length || 0
+        const nameTotals = focusedPane?.cellNamePackStore?.index.totals
+        const packTotals = focusedPane?.cellPackStore?.index.totals
+        const ffCnt = nameTotals?.ff_count ?? packTotals?.ff_count ?? 0
+        const latCnt = nameTotals?.lat_count ?? packTotals?.lat_count ?? 0
+        const stdTotal = nameTotals?.cell_count ?? packTotals?.cell_count ?? 0
+        const normalCnt = nameTotals?.std_count ?? Math.max(0, stdTotal - ffCnt - latCnt)
+        return { macro: macroCnt, ff: ffCnt, lat: latCnt, normal: normalCnt, total: macroCnt + stdTotal }
+      })(),
+      pin_count: sc?.pins.length || 0,
+      bist_groups: (sc?.bist_summary || []).slice(0, 20).map(b => ({ group: b.bist_group, count: b.member_count })),
+      pt_path_count: auxState?.ptPathCount ?? 0,
+    },
+    workspace: {
+      is_fullscreen: host.isFullscreen,
+      is_split: host.isSplit,
+      camera_sync: host.cameraSync,
+      focused_pane_id: host.focusedPaneId,
+      tool: host.tool,
+      panes: host.panes.map(p => ({
+        pane_id: p.paneId,
+        pane_number: p.paneNumber,
+        is_primary: p.isPrimary,
+        context: p.contextText,
+        density_map: p.activeDensityMap,
+        cts_enabled: p.ctsView.enabled,
+        view_mode: p.paneViewMode || 'layout',
+      })),
+      split_dividers: host.splitDividers || [],
+      show_step_progression: Boolean(host.showStepProgression),
+      inspector_width: host.inspectorWidthOverride || 'auto',
+      top_review_mode: host.topReviewMode || 'planner',
+      available_uploads_count: host.availableUploads?.length || 0,
+      tabs: host.tabs,
+      sibling_steps: (host.detail?.sibling_steps || []).map(s => ({
+        fp_id: s.id,
+        step: s.step || s.fp_ver,
+        peak_density: s.step_kpi?.density_peak_pct ?? null,
+        worst_skew_ps: s.step_kpi?.cts_worst_skew_ps ?? null,
+      })),
+      all_versions: host.versions.slice(0, 30).map(v => ({
+        fp_id: v.id,
+        fp_ver: v.fp_ver,
+        step: resolveVersionStage(v) || v.design_stage || v.step || null,
+        eco_num: v.eco_num || v.linked_eco_num || null,
+        net_ver: v.net_ver || v.linked_net_ver || null,
+        revision: v.revision || v.linked_revision || null,
+        active: v.id === host.selectedFpId,
+      })),
+      catalog_projects: host.projects.slice(0, 20).map(p => ({
+        id: p.id,
+        name: p.name,
+        blocks: p.blocks.slice(0, 20).map(b => ({ id: b.id, name: b.name })),
+      })),
+      viewer_presets: host.viewerPresets.slice(0, 20).map(p => ({ id: p.id, name: p.name, kind: p.preset_kind })),
+    },
+    active_view: {
+      camera: viewState ? { zoom: viewState.zoom, panX: viewState.panX, panY: viewState.panY } : null,
+      layers: viewState?.layers || null,
+      density_map: focusedPane?.activeDensityMap || 'off',
+      density_delta_on: host.densityDeltaOn,
+      vt_min_lvt_pct: auxState?.vtMinLvtPct ?? 0,
+      vt_split_llp: auxState?.vtSplitLlp ?? false,
+      vt_focus_class: auxState?.vtFocusClass ?? 'all',
+      vt_filter_mode: auxState?.vtFilterMode ?? 'all',
+      target_lvt_pct: auxState?.targetLvtPct ?? null,
+      drive_focus_bucket: auxState?.driveFocusBucket ?? 'all',
+      drive_min_pct: auxState?.driveMinPct ?? 0,
+      routing_layer_id: auxState?.routingLayerId ?? 0,
+      routing_min_pct: auxState?.routingMinPct ?? 0,
+      show_physical_pins: auxState?.showPhysicalPins ?? true,
+      pin_color_mode: auxState?.pinColorMode ?? 'layer',
+      net_routes: {
+        enabled: auxState?.netRouteEnabled ?? false,
+        mode: auxState?.netRouteMode ?? 'viewport',
+        show_vias: auxState?.netRouteShowVias ?? true,
+        opacity: auxState?.netRouteOpacity ?? 0.85,
+        search_query: auxState?.netRouteSearchQuery ?? '',
+        matched_pins: auxState?.netRouteMatchedPinCount ?? 0,
+      },
+      cell_kind_filter: focusedPane?.cellKindFilter ?? 'all',
+      cell_select_mode: auxState?.cellSelectMode ?? false,
+      selected_cells_count: auxState?.selectedCellsCount ?? 0,
+      painted_cells_count: auxState?.paintedCellsCount ?? 0,
+      snap_enabled: auxState?.snapEnabled ?? true,
+      snap_um: auxState?.snapUm ?? 5,
+      color_by: focusedPane?.colorBy || 'kind',
+      selected_inst: focusedPane?.selectedInst || '',
+      selected_module: focusedPane?.selectedModule || '',
+      selected_bist_group: host.selectedBistGroup,
+      selected_macro_count: host.selectedSet.size,
+      module_layers: (focusedPane?.moduleLayers || []).slice(0, 20).map(l => ({
+        path: l.path,
+        group: l.groupName || null,
+      })),
+      cts: focusedPane?.ctsView || DEFAULT_CTS_VIEW_STATE,
+      inspector_tab: focusedPane?.inspectorTab || 'layout',
+      cts_panel_tab: focusedPane?.ctsPanelTab || 'overview',
+      ruler_count: auxState?.rulerCount ?? 0,
+    },
+    entities: {
+      top_modules: topModules,
+      macro_masters: macroMastersSummary,
+      macro_prefixes: macroPrefixesSummary,
+      cts_clocks: ctsClocks,
+      routing_layers: routingLayers,
+      user_bounds: host.userBounds.slice(0, 20).map(b => {
+        const an = host.boundAnalyses.get(b.id)
+        return {
+          id: b.id,
+          name: b.name,
+          type: b.bound_type,
+          ff_only: Boolean(b.ff_only),
+          inside_pct: an?.insidePct ?? null,
+          outside_cells: an?.estimatedOutsideCells ?? 0,
+        }
+      }),
+      checklist: (host.checklistItems.length
+        ? host.checklistItems.map(item => {
+            const vRow = host.checklistVerdicts.find(v => v.item_id === item.id)
+            return {
+              step: item.number,
+              item_id: item.id,
+              title: item.title,
+              verdict: vRow?.verdict || 'PENDING',
+              views: item.views.map((vw, vi) => ({
+                index: vi + 1,
+                id: vw.id,
+                caption: vw.caption,
+                density_map: vw.densityMap,
+                cts_enabled: vw.ctsEnabled,
+                module_count: vw.moduleCount,
+              })),
+            }
+          })
+        : host.checklistVerdicts.map((v, idx) => ({
+            step: idx + 1,
+            item_id: v.item_id,
+            title: v.title,
+            verdict: v.verdict,
+            views: [],
+          }))),
+      active_checklist_view: host.activeChecklistView
+        ? {
+            item_id: host.activeChecklistView.itemId,
+            item_number: host.activeChecklistView.itemNumber,
+            item_title: host.activeChecklistView.itemTitle,
+            view_id: host.activeChecklistView.viewId,
+            caption: host.checklistItems
+              .find(i => i.id === host.activeChecklistView?.itemId)
+              ?.views.find(v => v.id === host.activeChecklistView?.viewId)?.caption
+              || host.activeChecklistView.itemTitle,
+          }
+        : null,
+      custom_views: host.customViews.slice(0, 16).map((cv, idx) => ({
+        index: idx + 1,
+        id: cv.id,
+        caption: cv.caption,
+        active: cv.id === host.activeCustomViewId,
+        density_map: normalizeDensityMapMode(cv.densityMap),
+        cts_enabled: Boolean(cv.cts?.enabled),
+        module_count: cv.moduleLayers?.length || 0,
+      })),
+      override_count: primaryPane?.isPrimary ? host.overrides.size : 0,
+      review_pin_count: host.reviewPins.length,
+      blockage_count: resolveEffectiveBlockages(primaryPane?.scene?.regions, host.userBlockages).active.length,
+      ahb_sram_count: host.ahbSramList?.length || 0,
+      datapath_count: host.datapaths?.length || 0,
+    },
+  }
+}
