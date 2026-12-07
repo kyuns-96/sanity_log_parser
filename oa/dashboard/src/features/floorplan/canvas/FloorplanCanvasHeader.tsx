@@ -468,7 +468,7 @@ export function FloorplanCanvasHeader({
               className="fp-vtab-add"
               title="새 Window 탭 열기"
               aria-label="새 Window 탭 열기"
-              onClick={onAddWindowTab}
+              onClick={() => onAddWindowTab()}
             >
               <Plus size={13} aria-hidden="true" />
             </button>
