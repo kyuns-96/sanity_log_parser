@@ -1507,20 +1507,22 @@ export function FloorplanCanvas({
   const cellHighlightLayers: CellHighlightLayer[] = useMemo(() => {
     if (!cellPackStore) return []
     const order: string[] = []
-    const grouped = new Map<string, { path: string; color: string; focused: boolean; dimmed?: boolean; nodeSet: Set<number> }>()
+    const grouped = new Map<string, { path: string; color: string; focused: boolean; dimmed?: boolean; outlineOnly: boolean; nodeSet: Set<number> }>()
     for (const layer of moduleLayers) {
       if (layer.isMacro) continue
       const nodeIds = cellPackStore.descendantIdsForPath(layer.path)
       if (!nodeIds.length) continue
       const fKey = moduleLayerFocusKey(layer)
       const focused = fKey === activeFocusModule || layer.path === activeFocusModule
+      const outlineOnly = layer.fillStyle === 'outline'
       let entry = grouped.get(fKey)
       if (!entry) {
-        entry = { path: fKey, color: layer.color, focused, dimmed: Boolean(activeFocusBist), nodeSet: new Set<number>() }
+        entry = { path: fKey, color: layer.color, focused, dimmed: Boolean(activeFocusBist), outlineOnly, nodeSet: new Set<number>() }
         grouped.set(fKey, entry)
         order.push(fKey)
-      } else if (focused) {
-        entry.focused = true
+      } else {
+        if (focused) entry.focused = true
+        if (!outlineOnly) entry.outlineOnly = false
       }
       for (let i = 0; i < nodeIds.length; i++) {
         entry.nodeSet.add(nodeIds[i])
@@ -1536,6 +1538,7 @@ export function FloorplanCanvas({
           color: bg.color,
           focused,
           dimmed,
+          outlineOnly: false,
           nodeSet: new Set(bg.ctrlNodeIds),
         })
         order.push(bg.key)
@@ -1548,6 +1551,7 @@ export function FloorplanCanvas({
         color: e.color,
         focused: e.focused,
         dimmed: e.dimmed,
+        ...(e.outlineOnly ? { outlineOnly: true } : {}),
         nodeIds: Array.from(e.nodeSet),
       }
     })
@@ -2064,7 +2068,7 @@ export function FloorplanCanvas({
     focusMatchedPin: (mp: MatchedNetPin) => void
     pinPackStore: PinPackStore | null | undefined
     clearCellSelection: (syncExternal?: boolean) => void
-    paintSelectedCells: (color: string) => void
+    paintSelectedCells: (color: string, fillStyle?: 'outline' | 'fill') => void
     unpaintSelectedCells: () => void
     focusSelectedCells: () => void
     focusCellsList: (items: Iterable<SelectedCellItem>) => void

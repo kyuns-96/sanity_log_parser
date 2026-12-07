@@ -581,6 +581,7 @@ export function FloorplanSvgWorld({
                   : m.locked
                     ? 'var(--fp-locked)'
                     : accentCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
+            const isMacroFilled = Boolean(modLayer && modLayer.fillStyle === 'fill')
             const fill = ctsActive
               ? (ctsMacroCol
                   ? hexWithAlpha(
@@ -593,7 +594,9 @@ export function FloorplanSvgWorld({
                     )
                   : 'var(--fp-cts-macro-fill)')
               : modLayer
-                ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
+                ? (isMacroFilled
+                    ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
+                    : `var(--fp-${kind}-fill)`)
                 : bCol
                   ? hexWithAlpha(bCol, isBistFocused ? Math.min(0.56, Math.max(0.26, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.20, cellOpacity * 0.42)))
                   : isAhbHighlighted
@@ -634,15 +637,17 @@ export function FloorplanSvgWorld({
               ? (ctsMacroEntry?.isSelected ? 2.6 : ctsMacroCol ? (ctsMacroDimmed ? 1.1 : 2.2) : isSelected || isHovered ? 1.5 : 0.85)
               : isAhbHighlighted
                 ? 2.75
-                : isSelected || isBistFocused || isModFocused
-                  ? 2
-                  : isHovered
-                    ? 1.75
-                    : m.changed
-                      ? 1.5
-                      : modLayer || bCol
-                        ? 1.35
-                        : 1
+                : modLayer && !isMacroFilled
+                  ? (isModFocused || isSelected ? 3.0 : isHovered ? 2.6 : 2.25)
+                  : isSelected || isBistFocused || isModFocused
+                    ? 2
+                    : isHovered
+                      ? 1.75
+                      : m.changed
+                        ? 1.5
+                        : modLayer || bCol
+                          ? 1.35
+                          : 1
             const selPolyPoints = isSelected && worldPoly
               ? offsetPolygonHalo(worldPoly, [px(3), px(3), px(3), px(3)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
               : ''

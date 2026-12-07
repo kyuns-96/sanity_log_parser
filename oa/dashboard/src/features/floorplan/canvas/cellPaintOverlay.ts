@@ -1,5 +1,6 @@
 import type { CellPackCellHit, CellPackCellKind } from '../cellPack'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
+import type { ColorFillStyle } from '../moduleContours'
 
 export interface SelectedCellItem {
   /** Stable key inside CellPackStore (`chunkKey#cellIndex`) or synthetic `name:<fullPath>` fallback. */
@@ -18,6 +19,8 @@ export interface SelectedCellItem {
 
 export interface PaintedCellItem extends SelectedCellItem {
   color: string
+  /** Optional explicit fill style; STD-cells default to `'fill'` (full cell fill). */
+  fillStyle?: ColorFillStyle
 }
 
 export interface CellPaintColorPreset {
@@ -166,7 +169,7 @@ export function drawCellSelectionAndPaintCanvas(
   const dieBack = isDarkTheme ? 'rgba(11, 18, 32, 0.36)' : 'rgba(255, 255, 255, 0.38)'
   const hasPreview = Boolean(previewPaintColor && selectedCells.size > 0)
 
-  const drawPaintedGroup = (color: string, items: readonly SelectedCellItem[]) => {
+  const drawPaintedGroup = (color: string, items: readonly SelectedCellItem[], outlineOnly = false) => {
     const smallX: number[] = []
     const smallY: number[] = []
     const smallW: number[] = []
@@ -186,8 +189,8 @@ export function drawCellSelectionAndPaintCanvas(
         continue
       }
       if (rawSw < 2.5 || rawSh < 2.5) {
-        const dw = Math.max(2.5, rawSw)
-        const dh = Math.max(2.5, rawSh)
+        const dw = Math.max(outlineOnly ? 3 : 2.5, rawSw)
+        const dh = Math.max(outlineOnly ? 3 : 2.5, rawSh)
         smallX.push(rawSx + (rawSw - dw) * 0.5)
         smallY.push(rawSy + (rawSh - dh) * 0.5)
         smallW.push(dw)
@@ -198,6 +201,30 @@ export function drawCellSelectionAndPaintCanvas(
         largeW.push(rawSw)
         largeH.push(rawSh)
       }
+    }
+
+    if (outlineOnly) {
+      if (smallX.length > 0) {
+        ctx.globalAlpha = 0.96
+        ctx.strokeStyle = color
+        ctx.lineWidth = 1.25
+        ctx.beginPath()
+        for (let i = 0; i < smallX.length; i++) {
+          ctx.rect(smallX[i] + 0.5, smallY[i] + 0.5, Math.max(1.5, smallW[i] - 1), Math.max(1.5, smallH[i] - 1))
+        }
+        ctx.stroke()
+      }
+      if (largeX.length > 0) {
+        ctx.globalAlpha = 0.96
+        ctx.strokeStyle = color
+        ctx.lineWidth = 1.5
+        ctx.beginPath()
+        for (let i = 0; i < largeX.length; i++) {
+          ctx.rect(largeX[i] + 0.75, largeY[i] + 0.75, Math.max(1, largeW[i] - 1.5), Math.max(1, largeH[i] - 1.5))
+        }
+        ctx.stroke()
+      }
+      return
     }
 
     if (smallX.length > 0) {
@@ -242,17 +269,22 @@ export function drawCellSelectionAndPaintCanvas(
     }
   }
 
-  // Pass 1: Custom painted cells (grouped by color; skip selected cells if a live preview color overrides them)
+  // Pass 1: Custom painted cells (grouped by color + style; skip selected cells if a live preview color overrides them)
   if (paintedCells.size > 0) {
-    const byColor = new Map<string, PaintedCellItem[]>()
+    const byFill = new Map<string, PaintedCellItem[]>()
+    const byOutline = new Map<string, PaintedCellItem[]>()
     for (const item of paintedCells.values()) {
       if (hasPreview && selectedCells.has(item.key)) continue
-      const list = byColor.get(item.color)
+      const targetMap = item.fillStyle === 'outline' ? byOutline : byFill
+      const list = targetMap.get(item.color)
       if (list) list.push(item)
-      else byColor.set(item.color, [item])
+      else targetMap.set(item.color, [item])
     }
-    for (const [color, items] of byColor) {
-      drawPaintedGroup(color, items)
+    for (const [color, items] of byFill) {
+      drawPaintedGroup(color, items, false)
+    }
+    for (const [color, items] of byOutline) {
+      drawPaintedGroup(color, items, true)
     }
   }
 

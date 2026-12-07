@@ -162,7 +162,7 @@ export interface FloorplanStageOverlaysProps {
   selectedCells: Map<string, SelectedCellItem>
   selectionTruncated: boolean
   paintedCells: Map<string, PaintedCellItem>
-  paintSelectedCells: (color: string) => void
+  paintSelectedCells: (color: string, fillStyle?: 'outline' | 'fill') => void
   previewPaintSelectedCells: (color: string | null) => void
   unpaintSelectedCells: () => void
   focusSelectedCells: () => void

@@ -366,4 +366,4 @@ flowchart LR
 
 ## AI 커맨드 연동
 
-표준셀 배치·필터·다중 선택/색칠(`cells.set_filter`, `cells.select`, `cells.paint`, `cells.clear_highlight`), 히트맵(`heatmap.set`, `heatmap.save_target_lvt`), 물리 핀(`pins.set_state`), 배선(`routes.set_state`, `routes.search`, `routes.focus_pin`) 및 조회(`get_cells`, `get_nets`, `get_pins`, `query.hotspots` 등) 전체 규격과 신규 기능 확장 규칙은 [FLOORPLAN_AI_COMMANDS.md](FLOORPLAN_AI_COMMANDS.md)를 따릅니다.
+표준셀 배치·필터·다중 선택(`cells.set_filter`, `cells.select`, `cells.clear_highlight`), 통합 색칠(`color.apply`, `color.clear`, `color.manage`), 히트맵(`heatmap.set`, `heatmap.save_target_lvt`), 물리 핀(`pins.set_state`), 배선(`routes.set_state`, `routes.search`, `routes.focus_pin`) 및 조회(`get_cells`, `get_nets`, `get_pins`, `query.hotspots` 등) 전체 규격과 신규 기능 확장 규칙은 [FLOORPLAN_AI_COMMANDS.md](FLOORPLAN_AI_COMMANDS.md)를 따릅니다.

@@ -627,17 +627,21 @@ function parseClauseToPlan(
     }
   }
 
-  // 15. Modules: color all / clear / highlight / search
+  // 15. Unified coloring: all modules / clear / module highlight / search
+  const explicitFillStyle: 'outline' | 'fill' | undefined =
+    /(윤곽선만|테두리만|외곽선만|윤곽만|outline\s*only|\boutline\b)/i.test(t) ? 'outline'
+      : /(안까지|내부까지|속까지|안쪽까지|꽉\s*채워|채워\s*칠|전체\s*채워|내부\s*채우|solid\s*fill|\bfill\b)/i.test(t) ? 'fill'
+        : undefined
   if (/(모듈|인스턴스|instance|hier).*(전체\s*색칠|다\s*색칠|color\s*all)/i.test(t)) {
-    actions.push({ type: 'modules.color_all', enabled: true })
+    actions.push({ type: 'color.apply', target: 'all_modules', ...(explicitFillStyle ? { fillStyle: explicitFillStyle } : {}) })
     return true
   }
-  if (/(모듈|인스턴스|색칠).*(초기화|해제|지워|clear|꺼)/i.test(t)) {
-    actions.push({ type: 'modules.clear' })
+  if (/(모듈|인스턴스|색칠|페인트|paint).*(초기화|해제|지워|clear|꺼)/i.test(t)) {
+    actions.push({ type: 'color.clear', scope: 'all' })
     return true
   }
   if (/(모듈|인스턴스|계층|module|hier)/i.test(t)) {
-    const q = extractQuotedOrIdentifier(t, /(모듈|인스턴스|계층|module|hier|색칠|강조|확대|찾아|조회|검색|보여|그룹|해줘|해)/gi)
+    const q = extractQuotedOrIdentifier(t, /(모듈|인스턴스|계층|module|hier|색칠|강조|확대|찾아|조회|검색|보여|그룹|윤곽선만|테두리만|외곽선만|안까지|내부까지|속까지|채워|해줘|해)/gi)
     if (/(조회|찾아|검색|목록|list|query)/i.test(t) && !/(색칠|확대)/i.test(t)) {
       queries.push({ type: 'query.modules', ...(q ? { pattern: q } : {}), limit: 15 })
       return true
@@ -646,7 +650,13 @@ function parseClauseToPlan(
       if (/(확대|줌|이동|focus|zoom)/i.test(t)) {
         actions.push({ type: 'camera.focus_module', query: q, highlight: true })
       } else {
-        actions.push({ type: 'modules.highlight', patterns: [q], focusFirst: /(포커스|보여)/i.test(t) })
+        actions.push({
+          type: 'color.apply',
+          target: 'auto',
+          patterns: [q],
+          ...(explicitFillStyle ? { fillStyle: explicitFillStyle } : {}),
+          focusFirst: /(포커스|보여)/i.test(t),
+        })
       }
       return true
     }
@@ -682,7 +692,7 @@ function parseClauseToPlan(
       const pickedColor = colorMap.find(([re]) => re.test(t))?.[1]
       const q = extractQuotedOrIdentifier(
         t,
-        /(가운데|기준|왼쪽|오른쪽|좌측|우측|위쪽|아래쪽|상단|하단|좌상단|우상단|좌하단|우하단|left|right|top|bottom|매크로|macros?|srams?|메모리|hard|ip|들을|들의|들|을|를|만|전부|전체|모두|색칠|칠해|칠하|강조|하이라이트|highlight|color|paint|빨간|빨강|파란|파랑|초록|녹색|주황|보라|노란|청록|분홍|red|blue|green|orange|purple|violet|yellow|amber|cyan|teal|pink|색으로|색|해줘|해)/gi,
+        /(가운데|기준|왼쪽|오른쪽|좌측|우측|위쪽|아래쪽|상단|하단|좌상단|우상단|좌하단|우하단|left|right|top|bottom|매크로|macros?|srams?|메모리|hard|ip|들을|들의|들|을|를|만|전부|전체|모두|색칠|칠해|칠하|강조|하이라이트|highlight|color|paint|빨간|빨강|파란|파랑|초록|녹색|주황|보라|노란|청록|분홍|red|blue|green|orange|purple|violet|yellow|amber|cyan|teal|pink|색으로|색|윤곽선만|윤곽선|테두리만|테두리|외곽선만|안까지|내부까지|속까지|채워|fill|outline|해줘|해)/gi,
       )
       const groupLabel = [
         sideMatch ? SPATIAL_SIDE_KO_LABEL[sideMatch] : '',
@@ -690,11 +700,12 @@ function parseClauseToPlan(
         q || '',
       ].filter(Boolean).join(' ')
       actions.push({
-        type: 'macros.highlight',
-        ...(macroKind ? { kind: macroKind } : { kind: 'all' }),
+        type: 'color.apply',
+        target: macroKind || 'macro',
         ...(sideMatch ? { side: sideMatch } : {}),
         ...(q ? { patterns: [q] } : {}),
         ...(pickedColor ? { color: pickedColor } : {}),
+        ...(explicitFillStyle ? { fillStyle: explicitFillStyle } : {}),
         ...(groupLabel ? { groupName: groupLabel } : {}),
       })
       return true
@@ -924,7 +935,7 @@ function detectLocalClarification(text: string, host: FloorplanCommandHost): Flo
             candidates.push({
               label: `일치 모듈 전체 색칠 (${Math.min(mods.length, 16)}개)`,
               value: `모듈 '${q}' 색칠`,
-              action: { type: 'modules.highlight', patterns: [q], focusFirst: true },
+              action: { type: 'color.apply', target: 'module', patterns: [q], focusFirst: true },
             })
           }
           return {

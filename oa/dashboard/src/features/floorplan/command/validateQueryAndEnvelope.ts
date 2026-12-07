@@ -521,24 +521,29 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'routes.focus_pin': return `매칭 핀 포커스${action.pinName ? ` '${action.pinName}'` : ''}`
     case 'cells.set_filter': return `셀 종류 필터 (${action.kind})`
     case 'cells.select': return action.mode === 'clear' ? '셀 선택 해제' : `셀 다중 선택${action.pattern ? ` '${action.pattern}'` : ''}`
-    case 'cells.paint': return `셀 색칠 (${action.action})`
     case 'cells.clear_highlight': return '셀 하이라이트 해제'
-    case 'macros.highlight': {
+    case 'color.apply': {
+      if (action.target === 'all_modules') return '최상위 모듈 전체 색칠'
+      if (action.target === 'selected') return `선택 셀 색칠${action.color ? ` (${action.color})` : ''}`
       const desc = action.groupName
-        || [action.side, action.kind && action.kind !== 'all' ? action.kind.toUpperCase() : '매크로', action.patterns?.slice(0, 2).join(', ')].filter(Boolean).join(' · ')
-      return `매크로 색칠 (${desc || '전체'})`
+        || [
+          action.side,
+          action.target && action.target !== 'auto' && action.target !== 'all' ? action.target.toUpperCase() : '',
+          action.patterns?.slice(0, 2).join(', '),
+          action.master,
+          action.module,
+        ].filter(Boolean).join(' · ')
+      const styleTag = action.fillStyle === 'fill' ? ' [채우기]' : action.fillStyle === 'outline' ? ' [윤곽선]' : ''
+      return `대상 색칠 (${desc || '전체'})${styleTag}`
     }
-    case 'modules.highlight': {
-      const pats = action.patterns || []
-      const label = pats.length
-        ? `${pats.slice(0, 2).join(', ')}${pats.length > 2 ? '…' : ''}`
-        : [action.side, action.kind, action.master].filter(Boolean).join(' · ') || '필터'
-      return `모듈 색칠 (${label})`
+    case 'color.clear': {
+      if (action.scope === 'selected') return '선택 셀 색칠 해제'
+      if (action.scope === 'color') return `색상 해제${action.color ? ` (${action.color})` : ''}`
+      if (action.scope === 'modules') return '모듈·매크로 색칠 초기화'
+      if (action.scope === 'cells') return '개별 셀 색칠 초기화'
+      return '색칠 전체 초기화'
     }
-    case 'modules.color_all': return action.enabled === false ? '모듈 색칠 해제' : '모듈 전체 색칠'
-    case 'modules.clear': return '모듈 색칠 초기화'
-    case 'modules.create_group': return `그룹 '${action.groupName}' 생성`
-    case 'modules.manage': return `모듈 레이어 관리 (${action.operation})`
+    case 'color.manage': return `색칠·그룹 관리 (${action.operation})`
     case 'cts.set_state': return action.enabled === false ? 'CTS 끄기' : `CTS${action.colorBy ? ` (${action.colorBy})` : ''}${action.clock ? ` · ${action.clock}` : ''}`
     case 'cts.focus_sink': return `CTS Sink (${action.mode})`
     case 'cts.open_tab': return `CTS ${action.tab} 탭`

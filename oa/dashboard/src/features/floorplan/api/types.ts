@@ -220,7 +220,7 @@ export interface ChecklistViewConfig {
   colorBy: ColorBy | 'memgroup'
   layers: Partial<Record<'density' | 'cellOutline' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'pinLabels' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
   densityMap?: DensityMapMode
-  moduleLayers: { path: string; color: string; groupId?: string; groupName?: string; isMacro?: boolean; matchPattern?: string }[]
+  moduleLayers: { path: string; color: string; groupId?: string; groupName?: string; isMacro?: boolean; matchPattern?: string; fillStyle?: 'outline' | 'fill' }[]
   groupRules?: DataChainGroupRule[]
   selectedModule?: string
   selectedInst?: string

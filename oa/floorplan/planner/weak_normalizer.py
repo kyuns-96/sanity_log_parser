@@ -87,6 +87,8 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "clear_previous": "clearPrevious",
     "focus_first": "focusFirst",
     "group_name": "groupName",
+    "fill_style": "fillStyle",
+    "distinct_colors": "distinctColors",
     "include_derived_clocks": "includeDerivedClocks",
     "route_color_by": "routeColorBy",
     "show_sinks": "showSinks",
@@ -587,24 +589,33 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "macros.swap": "sandbox.swap",
             "macro.swap": "sandbox.swap",
             "set_layers": "view.set_layers",
-            "highlight": "modules.highlight",
-            "highlight_modules": "modules.highlight",
-            "color_modules": "modules.highlight",
-            "highlight_macros": "macros.highlight",
-            "color_macros": "macros.highlight",
-            "paint_macros": "macros.highlight",
-            "highlight_sram": "macros.highlight",
-            "highlight_srams": "macros.highlight",
-            "color_sram": "macros.highlight",
-            "color_srams": "macros.highlight",
-            "paint_sram": "macros.highlight",
-            "paint_srams": "macros.highlight",
-            "macro.highlight": "macros.highlight",
-            "macro.color": "macros.highlight",
-            "macros.color": "macros.highlight",
-            "macros.create_group": "macros.highlight",
-            "color_all": "modules.color_all",
-            "clear_highlight": "modules.clear",
+            "highlight": "color.apply",
+            "color": "color.apply",
+            "paint": "color.apply",
+            "highlight_modules": "color.apply",
+            "color_modules": "color.apply",
+            "modules.highlight": "color.apply",
+            "modules.create_group": "color.apply",
+            "highlight_macros": "color.apply",
+            "color_macros": "color.apply",
+            "paint_macros": "color.apply",
+            "highlight_sram": "color.apply",
+            "highlight_srams": "color.apply",
+            "color_sram": "color.apply",
+            "color_srams": "color.apply",
+            "paint_sram": "color.apply",
+            "paint_srams": "color.apply",
+            "macro.highlight": "color.apply",
+            "macro.color": "color.apply",
+            "macros.color": "color.apply",
+            "macros.highlight": "color.apply",
+            "macros.create_group": "color.apply",
+            "modules.color_all": "color.apply",
+            "color_all": "color.apply",
+            "modules.clear": "color.clear",
+            "clear_highlight": "color.clear",
+            "clear_color": "color.clear",
+            "clear_colors": "color.clear",
             "measure": "ruler.measure",
             "add_pin": "review.add_pin",
             "save_target_lvt": "heatmap.save_target_lvt",
@@ -617,11 +628,13 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "focus_matched_pin": "routes.focus_pin",
             "filter_cells": "cells.set_filter",
             "select_cells": "cells.select",
-            "paint_cells": "cells.paint",
-            "color_cells": "cells.paint",
+            "cells.paint": "color.apply",
+            "paint_cells": "color.apply",
+            "color_cells": "color.apply",
             "clear_cells": "cells.clear_highlight",
-            "manage_module": "modules.manage",
-            "manage_group": "modules.manage",
+            "modules.manage": "color.manage",
+            "manage_module": "color.manage",
+            "manage_group": "color.manage",
             "open_cts_tree": "cts.open_tree_split",
             "cts_tree_split": "cts.open_tree_split",
             "reorder_tabs": "tabs.reorder",
@@ -731,25 +744,65 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
                 norm["kind"] = "sram"
     if "patterns" in norm and isinstance(norm["patterns"], str) and norm["patterns"].strip():
         norm["patterns"] = [norm["patterns"].strip()]
-    if atype in {"macros.highlight", "modules.highlight", "modules.create_group"} and not norm.get("patterns"):
-        for alt_pk in ("pattern", "names", "cells", "macros", "targets", "insts"):
-            val = norm.get(alt_pk)
-            if isinstance(val, str) and val.strip():
-                norm["patterns"] = [val.strip()]
-                break
-            if isinstance(val, list) and val:
-                norm["patterns"] = val
-                break
+    # Adapt legacy coloring action names (macros.highlight, modules.color_all, cells.paint, etc.) into unified color.*
+    raw_t_low = str(raw_type).strip().lower()
+    if raw_t_low in {"modules.color_all", "color_all"}:
+        if _coerce_bool(norm.get("enabled")) is False:
+            atype = "color.clear"
+            norm["type"] = atype
+            norm.setdefault("scope", "modules")
+        else:
+            atype = "color.apply"
+            norm["type"] = atype
+            norm.setdefault("target", "all_modules")
+    elif raw_t_low in {"cells.paint", "paint_cells", "color_cells"}:
+        act_op = str(norm.get("action") or norm.get("operation") or "").strip().lower()
+        if act_op == "clear_all":
+            atype = "color.clear"
+            norm["type"] = atype
+            norm["scope"] = "cells"
+        elif act_op == "unpaint":
+            atype = "color.clear"
+            norm["type"] = atype
+            norm["scope"] = "selected"
+        elif act_op == "clear_color":
+            atype = "color.clear"
+            norm["type"] = atype
+            norm["scope"] = "color"
+        elif act_op in {"select_color", "focus_selected"}:
+            atype = "color.manage"
+            norm["type"] = atype
+            norm["operation"] = act_op
+        else:
+            atype = "color.apply"
+            norm["type"] = atype
+            if "focus" in norm and "focusFirst" not in norm:
+                norm["focusFirst"] = norm["focus"]
+            if not norm.get("target"):
+                has_cell_sel = any(norm.get(k) for k in ("patterns", "pattern", "names", "bbox", "module", "cellType"))
+                norm["target"] = norm.get("cellType") or ("cell" if has_cell_sel else "selected")
+    if atype == "color.apply":
+        if not norm.get("patterns"):
+            for alt_pk in ("pattern", "names", "cells", "macros", "targets", "insts"):
+                val = norm.get(alt_pk)
+                if isinstance(val, str) and val.strip():
+                    norm["patterns"] = [val.strip()]
+                    break
+                if isinstance(val, list) and val:
+                    norm["patterns"] = val
+                    break
+        if not norm.get("target"):
+            if "sram" in raw_t_low:
+                norm["target"] = "sram"
+            elif norm.get("kind"):
+                norm["target"] = norm["kind"]
+            elif norm.get("cellType"):
+                norm["target"] = norm["cellType"]
+            elif "macro" in raw_t_low:
+                norm["target"] = "macro"
     if atype in {"blockage.remove", "blockage.restore"} and not norm.get("target"):
-        raw_t_low = str(raw_type).strip().lower()
         if raw_t_low in {"clear_blockages", "remove_all_blockages", "delete_all_blockages", "restore_all_blockages"}:
             norm["target"] = "all"
-    if atype == "macros.highlight" and not norm.get("kind"):
-        raw_t_low = str(raw_type).strip().lower()
-        if "sram" in raw_t_low:
-            norm["kind"] = "sram"
-        elif norm.get("cellType"):
-            norm["kind"] = norm["cellType"]
     if "layout" in norm and isinstance(norm["layout"], str):
         mapped_l = _KO_LAYOUT_MAP.get(norm["layout"].strip().lower())
         if mapped_l:

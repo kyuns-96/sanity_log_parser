@@ -706,6 +706,7 @@ export function rebindViewConfigForTarget(
           path: res.targetPath,
           color: l.color,
           ...(l.isMacro ? { isMacro: true } : {}),
+          ...(l.fillStyle ? { fillStyle: l.fillStyle } : {}),
         })
         if (res.how === 'exact') report.matchedByExact += 1
         else report.matchedBySuffix += 1

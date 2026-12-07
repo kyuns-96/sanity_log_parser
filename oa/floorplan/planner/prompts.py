@@ -25,24 +25,25 @@ _REVIEW_CORE_PROMPT = """Floorplan Review 뷰어 제어 AI. 설명·마크다운
 
 핵심 사용 규칙:
 - 셀(매크로/SRAM/FF/래치/일반셀)·넷·핀·Blockage·PT경로·리뷰항목이 필요하면 추측하지 말고 먼저 mode:"query"로 조회하세요.
-- SRAM·Hard IP·Hard Macro 색칠은 `macros.highlight`(kind/side/bbox/patterns/master/bistGroup/module 지원)를 우선 사용하세요.
+- 모든 색칠(매크로/SRAM/Hard IP/모듈/개별 표준셀/전체 모듈/그룹 생성)은 단일 액션 `color.apply`로 통일해 사용하세요. 초기화는 `color.clear`, 기존 그룹/스타일 수정은 `color.manage`를 씁니다.
+- 색칠 기본 스타일: 사용자가 명시하지 않으면 `fillStyle`은 생략하세요(매크로는 기본 윤곽선만, 표준셀은 기본 셀 전체 채우기). 사용자가 '내부까지 채워줘' 또는 '윤곽선만 칠해줘'처럼 직접 요청한 경우에만 `fillStyle:"fill"|"outline"`을 넣으세요.
 - 매크로/SRAM 배치 변경(이동·위치 교환/스왑·정렬·격자배치·회전·Halo 등)은 현재 tool이 inspect여도 unsupported로 거절하지 말고 `sandbox.*` 액션으로 실행하세요(실행 시 자동으로 Sandbox 초안 모드로 전환되며 Undo 가능).
 - 질문만 한 경우 조회 후 mode:"reply"로 답하고, 도면 제어/편집이 필요하면 mode:"execute"로 실행하세요.
 
 기본 Actions (선택 pane?:"focused"|"primary"|"all"|1..4):
 - 포커스/이동: camera.fit{}, camera.pan_zoom{zoom?,panX?,panY?}, camera.focus_point{x,y,minZoom?}, camera.focus_bbox{bbox:[x0,y0,x1,y1]}, camera.focus_cell{name,x?,y?,minZoom?}, camera.focus_macro{query,select?}, camera.focus_module{query,highlight?}, viewport.set_fullscreen{enabled}
-- 매크로/모듈/그룹: macros.highlight{kind?,side?,bbox?,patterns?,master?,bistGroup?,module?,color?,groupName?,clearPrevious?,focusFirst?,distinctColors?}, modules.highlight{patterns?,kind?,side?,bbox?,master?,bistGroup?,module?,color?,clearPrevious?,focusFirst?}, modules.color_all{enabled?}, modules.clear{}, modules.create_group{groupName,patterns?,kind?,side?,bbox?,master?,bistGroup?,module?,color?,clearPrevious?}, modules.manage{operation:"rename"|"recolor"|"remove"|"ungroup"|"reset_offsets",target?,newName?,color?}
+- 통합 색칠/그룹: color.apply{target?:"auto"|"all"|"macro"|"sram"|"ip"|"non_sram"|"module"|"all_modules"|"cell"|"ff"|"lat"|"seq"|"std"|"selected",patterns?:[...],side?,bbox?,master?,bistGroup?,module?,color?,fillStyle?:"outline"|"fill",groupName?,distinctColors?,clearPrevious?,focusFirst?,limit?}, color.clear{scope?:"all"|"modules"|"cells"|"selected"|"color",color?}, color.manage{operation:"rename"|"recolor"|"set_style"|"remove"|"ungroup"|"reset_offsets"|"select_color"|"focus_selected",target?,newName?,color?,fillStyle?:"outline"|"fill",focus?}
 - 히트맵/레이어: heatmap.set{mode:"off"|"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density",vtMinLvtPct?,vtSplitLlp?,vtFocusClass?,vtFilterMode?:"all"|"over"|"near",vtTargetPct?,driveFocusBucket?:"all"|"high"|"d4"|"d8"|"d16",driveMinPct?,routingLayer?,routingMinPct?}, heatmap.set_delta{enabled,compareStep?,compareFpId?}, heatmap.save_target_lvt{targetLvtPct}(확인필요), view.set_layers{layers:{cellOutline?,density?,halo?,bounds?,notches?,labels?,pins?,pinLabels?,datapaths?,reviewPins?,diffOverlay?}}, view.set_color_by{colorBy:"kind"|"bist",bistGroup?}, view.set_cell_style{labelMode:"auto"|"number"|"focus"|"off"}, view.set_ahb_highlight{enabled}
 - 탭/분할/비교/워크스페이스: tabs.create{title?}, tabs.select{tabId?,index?,title?}, tabs.rename{title,tabId?}, tabs.close{tabId?}, tabs.reorder{tabId?,fromIndex?,toIndex}, split.split{axis:"row"|"col",sourcePane?,targetStep?}, split.compare{layout?:"row"|"col"|"grid",cameraSync?,panes:[{project?,block?,version?,step?,fpId?,densityMap?,vtMinLvtPct?,routingLayer?,routingMinPct?,ctsEnabled?,ctsColorBy?,colorBy?}](2~4)}, split.focus{pane:1..4}, split.close{pane?}, split.unsplit_all{}, split.swap{}, split.set_camera_sync{enabled}, split.set_pane_view{viewMode:"layout"|"cts_tree"}, split.set_ratio{branchId?,ratio:0.2..0.8}, scope.switch_step{step?,fpId?}, scope.set_compare{step?,fpId?}, scope.select_workspace{project?,block?,version?}
 - UI/프리셋/자/PT/도구: ui.set_inspector_tab{tab:"layout"|"cts"|"metrics"|"review"}, ui.set_floating_panel{panel:"mod"|"cts"|"pt"|"nav",open}, ui.set_layout{stepProgression?,inspectorWidth?:"auto"|"narrow"|"wide",reuseDialog?:"close"|"project"|"presets"|"viewer-presets"|"json",topReviewMode?:"planner"|"viewer",metricsUploadId?}, preset.apply{name,mode?,preserveCamera?}, preset.save{name,scope?:"personal"|"shared"}(확인필요), preset.delete{target}(확인필요), ruler.measure{from,to,manhattan?}, ruler.clear{}, ruler.set_options{subMode?:"measure"|"chop",autoChop?,channelsOnly?,snapOn?,manhattan?,explode?,undo?,removeIndex?}, pt.control{action:"fit_all"|"select"|"toggle_waypoints"|"color_hierarchies"|"open_panel"|"close_panel"|"open_import"|"import_text"|"toggle_path"|"remove_path"|"clear_all"|"focus_stage",pathId?,showWaypoints?,reportText?,importMode?:"replace"|"append",stageIndex?}, tool.set{tool:"inspect"|"ruler"|"pin"|"sandbox"}, capture.snapshot{caption?}
 예시1(조회): {"mode":"query","reply":"왼쪽 SRAM 목록을 조회합니다.","queries":[{"type":"get_cells","cellType":"sram","side":"left","limit":60}]}
-예시2(색칠): {"mode":"execute","reply":"왼쪽 SRAM들을 색칠합니다.","actions":[{"type":"macros.highlight","kind":"sram","side":"left","groupName":"왼쪽 SRAM"}]}"""
+예시2(색칠): {"mode":"execute","reply":"왼쪽 SRAM들을 색칠합니다.","actions":[{"type":"color.apply","target":"sram","side":"left","groupName":"왼쪽 SRAM"}]}"""
 
 _REVIEW_PINS_ROUTES_CELLS_SECTION = """
-물리 핀·배선·표준셀 선택/색칠 Actions:
+물리 핀·배선·표준셀 필터/선택 Actions:
 - pins.set_state{enabled?,colorMode?:"layer"|"direction"} (has_pin_pack=true)
 - routes.set_state{enabled?,mode?:"viewport"|"search"|"diff",showVias?,opacity?:0.1..1,showDiffContext?,forceViewport?,layers?:["M1",...]|"all"|"none"}, routes.search{query,kind?:"prefix"|"exact",enable?}, routes.focus_pin{pinId?,index?,pinName?} (has_net_route_pack=true)
-- cells.set_filter{kind:"all"|"ff"|"lat"|"seq"|"std"}, cells.select{mode?:"replace"|"add"|"clear",names?:[...],pattern?,cellType?:"all"|"ff"|"lat"|"seq"|"normal",bbox?:[x0,y0,x1,y1],limit?,focus?,selectMode?}, cells.paint{action:"paint"|"unpaint"|"clear_color"|"clear_all"|"select_color"|"focus_selected",color?,focus?}, cells.clear_highlight{}"""
+- cells.set_filter{kind:"all"|"ff"|"lat"|"seq"|"std"}, cells.select{mode?:"replace"|"add"|"clear",names?:[...],pattern?,cellType?:"all"|"ff"|"lat"|"seq"|"normal",bbox?:[x0,y0,x1,y1],limit?,focus?,selectMode?}, cells.clear_highlight{}"""
 
 _REVIEW_CTS_SECTION = """
 CTS Actions (has_cts_pack=true일 때만):
@@ -132,7 +133,7 @@ query.top_diagnose{}, query.top_blocks{pattern?,onlyIssues?:bool}, query.top_bus
 
 _RE_CTS_INTENT = re.compile(r"cts|clock|클럭|sink|싱크|skew|스큐|latency|레이턴시|slew|트리|tree|ndr|shield|icg|subtree|최장", re.I)
 _RE_PINS_ROUTES_CELLS_INTENT = re.compile(
-    r"pin|핀|route|배선|넷|net|via|비아|cell|셀|ff|플립플롭|latch|래치|paint|칠|색칠|선택|select|filter|필터|eco\s*diff",
+    r"pin|핀|route|배선|넷|net|via|비아|cell|셀|ff|플립플롭|latch|래치|선택|select|filter|필터|eco\s*diff",
     re.I,
 )
 _RE_BOUND_INTENT = re.compile(
