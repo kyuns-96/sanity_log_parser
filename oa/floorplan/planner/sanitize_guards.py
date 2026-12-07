@@ -1,0 +1,897 @@
+"""TOP action sanitizer, query sanitizer, capability guards, and envelope validation."""
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from .catalog import (
+    ALLOWED_ALIGN_EDGES,
+    ALLOWED_MODES,
+    ALLOWED_ORIENTS,
+    ALLOWED_QUERY_TYPES,
+    ALLOWED_SPATIAL_SIDES,
+    ALLOWED_TOP_ACTION_TYPES,
+    ALLOWED_TOP_AUTOFIT_AXES,
+    ALLOWED_TOP_CORNERS,
+    ALLOWED_TOP_INSPECTOR_TABS,
+    ALLOWED_TOP_PROTOCOLS,
+    ALLOWED_TOP_QUERY_TYPES,
+    ALLOWED_UNSUPPORTED_REASONS,
+    MAX_ACTIONS_PER_PLAN,
+    MAX_QUERIES_PER_PLAN,
+    MAX_QUERY_LIMIT,
+)
+from .lenient_json import (
+    _clean_bbox,
+    _clean_pane,
+    _clean_str,
+    _coerce_bool,
+    _coerce_num,
+    _is_finite_num,
+)
+from .sanitize_review import _sanitize_action
+from .weak_normalizer import (
+    _CELL_TYPE_ALIASES,
+    _KO_ALIGN_MAP,
+    _KO_AUTOFIT_AXIS_MAP,
+    _KO_CORNER_MAP,
+    _NET_TYPE_ALIASES,
+    _PIN_DIR_ALIASES,
+    _PIN_SCOPE_ALIASES,
+    _PIN_SIDE_ALIASES,
+    _TOP_ACTION_ALIASES,
+    _normalize_keys_dict,
+    _normalize_weak_model_envelope,
+    _normalize_weak_query_dict,
+)
+
+def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
+    """Validate and normalize a single TOP Planning action against the 24-action allowlist."""
+    norm = _normalize_weak_action_dict(raw, "top_planner")
+    if norm is None:
+        return None
+    action_type = _clean_str(norm.get("type"), 64)
+    if not action_type or action_type not in ALLOWED_TOP_ACTION_TYPES:
+        return None
+    raw = norm
+    out: dict[str, Any] = {"type": action_type}
+
+    if action_type in {"top.select_block", "top.remove_block", "top.switch_to_blackbox"}:
+        inst = _clean_str(raw.get("inst"), 160)
+        if not inst:
+            return None
+        out["inst"] = inst
+        return out
+
+    if action_type == "top.focus_point":
+        xv, yv = _coerce_num(raw.get("x")), _coerce_num(raw.get("y"))
+        if xv is None or yv is None:
+            return None
+        out["x"] = xv
+        out["y"] = yv
+        return out
+
+    if action_type == "top.set_protocol_filter":
+        proto = str(raw.get("protocol") or "").strip().upper()
+        if proto not in ALLOWED_TOP_PROTOCOLS:
+            return None
+        out["protocol"] = proto
+        return out
+
+    if action_type == "top.set_focus_connected":
+        bv = _coerce_bool(raw.get("enabled"))
+        if bv is None:
+            return None
+        out["enabled"] = bv
+        return out
+
+    if action_type == "top.set_inspector_tab":
+        tab = _clean_str(raw.get("tab"), 32)
+        if tab == "plans":
+            tab = "summary"
+        if tab not in ALLOWED_TOP_INSPECTOR_TABS:
+            return None
+        out["tab"] = tab
+        return out
+
+    if action_type == "top.select_saved_plan":
+        pid = _clean_str(raw.get("planId"), 120)
+        ptitle = _clean_str(raw.get("planTitle"), 160)
+        if not pid and not ptitle:
+            return None
+        if pid:
+            out["planId"] = pid
+        if ptitle:
+            out["planTitle"] = ptitle
+        return out
+
+    if action_type == "top.set_die":
+        w = _coerce_num(raw.get("widthUm"))
+        h = _coerce_num(raw.get("heightUm"))
+        u = _coerce_num(raw.get("targetUtilPct"))
+        title = _clean_str(raw.get("title"), 120)
+        if w is not None:
+            out["widthUm"] = max(200.0, min(100000.0, w))
+        if h is not None:
+            out["heightUm"] = max(200.0, min(100000.0, h))
+        if u is not None:
+            out["targetUtilPct"] = max(10.0, min(98.0, u))
+        if title:
+            out["title"] = title
+        return out if len(out) > 1 else None
+
+    if action_type == "top.create_blank_plan":
+        w = _coerce_num(raw.get("widthUm"))
+        h = _coerce_num(raw.get("heightUm"))
+        if w is None or h is None:
+            return None
+        out["widthUm"] = max(200.0, min(100000.0, w))
+        out["heightUm"] = max(200.0, min(100000.0, h))
+        pop = _coerce_bool(raw.get("populate"))
+        if pop is not None:
+            out["populate"] = pop
+        return out
+
+    if action_type == "top.reset_from_base_def":
+        return out
+
+    if action_type == "top.add_blackbox":
+        inst = _clean_str(raw.get("inst"), 160)
+        w = _coerce_num(raw.get("widthUm"))
+        h = _coerce_num(raw.get("heightUm"))
+        if not inst or w is None or h is None:
+            return None
+        out["inst"] = inst
+        out["widthUm"] = max(40.0, min(50000.0, w))
+        out["heightUm"] = max(40.0, min(50000.0, h))
+        for nk in ("llx", "lly", "stdAreaUm2", "macroAreaUm2"):
+            nv = _coerce_num(raw.get(nk))
+            if nv is not None:
+                out[nk] = nv
+        tu = _coerce_num(raw.get("targetUtilPct"))
+        if tu is not None:
+            out["targetUtilPct"] = max(10.0, min(98.0, tu))
+        master = _clean_str(raw.get("master"), 120)
+        if master:
+            out["master"] = master
+        if raw.get("kind") in ("subblock", "ip", "macro"):
+            out["kind"] = raw["kind"]
+        return out
+
+    if action_type == "top.move_block":
+        inst = _clean_str(raw.get("inst"), 160)
+        if not inst:
+            return None
+        out["inst"] = inst
+        for nk in ("llx", "lly", "dx", "dy"):
+            nv = _coerce_num(raw.get(nk))
+            if nv is not None:
+                out[nk] = nv
+        return out if any(k in out for k in ("llx", "lly", "dx", "dy")) else None
+
+    if action_type == "top.resize_block":
+        inst = _clean_str(raw.get("inst"), 160)
+        if not inst:
+            return None
+        out["inst"] = inst
+        for nk, lo, hi in (("widthUm", 40.0, 50000.0), ("heightUm", 40.0, 50000.0), ("scaleX", 0.1, 10.0), ("scaleY", 0.1, 10.0)):
+            nv = _coerce_num(raw.get(nk))
+            if nv is not None:
+                out[nk] = max(lo, min(hi, nv))
+        return out if len(out) > 2 else None
+
+    if action_type == "top.autofit_block":
+        inst = _clean_str(raw.get("inst"), 160)
+        if not inst:
+            return None
+        out["inst"] = inst
+        tu = _coerce_num(raw.get("targetUtilPct"))
+        if tu is not None:
+            out["targetUtilPct"] = max(10.0, min(98.0, tu))
+        if raw.get("axis") in ALLOWED_TOP_AUTOFIT_AXES:
+            out["axis"] = raw["axis"]
+        return out
+
+    if action_type == "top.orient_block":
+        inst = _clean_str(raw.get("inst"), 160)
+        op = raw.get("op")
+        if not inst or op not in ("flip_x", "flip_y", "rotate_90", "set"):
+            return None
+        out["inst"] = inst
+        out["op"] = op
+        if raw.get("orient") in ALLOWED_ORIENTS:
+            out["orient"] = raw["orient"]
+        elif op == "set":
+            return None
+        return out
+
+    if action_type == "top.toggle_lock":
+        inst = _clean_str(raw.get("inst"), 160)
+        if not inst:
+            return None
+        out["inst"] = inst
+        lv = _coerce_bool(raw.get("locked"))
+        if lv is not None:
+            out["locked"] = lv
+        return out
+
+    if action_type == "top.carve_l_notch":
+        inst = _clean_str(raw.get("inst"), 160)
+        if not inst:
+            return None
+        out["inst"] = inst
+        rtr = _coerce_bool(raw.get("resetToRect"))
+        if rtr is not None:
+            out["resetToRect"] = rtr
+        if raw.get("corner") in ALLOWED_TOP_CORNERS:
+            out["corner"] = raw["corner"]
+        frac = _coerce_num(raw.get("fraction"))
+        if frac is not None:
+            out["fraction"] = max(0.14, min(0.48, frac))
+        if not out.get("resetToRect") and "corner" not in out:
+            out["corner"] = "ne"
+        return out
+
+    if action_type == "top.swap_real_db":
+        inst = _clean_str(raw.get("inst"), 160)
+        if not inst:
+            return None
+        out["inst"] = inst
+        for sk, max_l in (("blockName", 120), ("fpVersionId", 120), ("fpVer", 120)):
+            sv = _clean_str(raw.get(sk), max_l)
+            if sv:
+                out[sk] = sv
+        return out
+
+    if action_type == "top.add_bus_link":
+        src = _clean_str(raw.get("srcInst"), 160)
+        dst = _clean_str(raw.get("dstInst"), 160)
+        bname = _clean_str(raw.get("busName"), 120)
+        if not src or not dst or not bname:
+            return None
+        out["srcInst"] = src
+        out["dstInst"] = dst
+        out["busName"] = bname
+        proto = str(raw.get("protocol") or "").strip().upper()
+        if proto in ALLOWED_TOP_PROTOCOLS and proto != "ALL":
+            out["protocol"] = proto
+        bw = _coerce_num(raw.get("bitWidth"))
+        if bw is not None:
+            out["bitWidth"] = max(1, min(4096, int(bw)))
+        return out
+
+    if action_type == "top.align_blocks":
+        edge = raw.get("edge")
+        targets = raw.get("targets")
+        if edge not in ALLOWED_ALIGN_EDGES:
+            return None
+        if isinstance(targets, list):
+            ts = [s for s in (_clean_str(t, 160) for t in targets[:30]) if s]
+            if len(ts) == 1 and ts[0].lower() in ("*", "all", "전체"):
+                out["targets"] = ["*"]
+            elif len(ts) >= 2:
+                out["targets"] = ts
+            else:
+                return None
+        else:
+            out["targets"] = ["*"]
+        out["edge"] = edge
+        return out
+
+    if action_type == "top.stack_blocks":
+        axis = str(raw.get("axis") or "").strip().lower()
+        if axis in ("가로", "row", "horizontal"):
+            axis = "x"
+        elif axis in ("세로", "col", "vertical"):
+            axis = "y"
+        targets = raw.get("targets")
+        if axis not in ("x", "y"):
+            return None
+        if isinstance(targets, list):
+            ts = [s for s in (_clean_str(t, 160) for t in targets[:30]) if s]
+            if len(ts) == 1 and ts[0].lower() in ("*", "all", "전체"):
+                out["targets"] = ["*"]
+            elif len(ts) >= 2:
+                out["targets"] = ts
+            else:
+                return None
+        else:
+            out["targets"] = ["*"]
+        out["axis"] = axis
+        gap = _coerce_num(raw.get("gapUm"))
+        if gap is not None:
+            out["gapUm"] = max(0.0, min(500.0, gap))
+        return out
+
+    if action_type == "top.save_plan":
+        title = _clean_str(raw.get("title"), 120)
+        if title:
+            out["title"] = title
+        if isinstance(raw.get("note"), str):
+            out["note"] = raw["note"][:1000]
+        return out
+
+    if action_type == "top.delete_plan":
+        pid = _clean_str(raw.get("planId"), 120)
+        ptitle = _clean_str(raw.get("planTitle"), 160)
+        if pid:
+            out["planId"] = pid
+        if ptitle:
+            out["planTitle"] = ptitle
+        return out
+
+    return None
+
+
+def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] | None:
+    norm = _normalize_weak_query_dict(raw, workspace_mode)
+    if norm is None:
+        return None
+    raw = norm
+    qtype = _clean_str(raw.get("type"), 64)
+    if workspace_mode == "top_planner":
+        if not qtype or qtype not in ALLOWED_TOP_QUERY_TYPES:
+            return None
+        out: dict[str, Any] = {"type": qtype}
+        if qtype == "query.top_blocks":
+            if _clean_str(raw.get("pattern"), 160):
+                out["pattern"] = _clean_str(raw.get("pattern"), 160)
+            oi = _coerce_bool(raw.get("onlyIssues"))
+            if oi is not None:
+                out["onlyIssues"] = oi
+        elif qtype == "query.top_buses":
+            proto = str(raw.get("protocol") or "").strip().upper()
+            if proto in ALLOWED_TOP_PROTOCOLS:
+                out["protocol"] = proto
+            if _clean_str(raw.get("inst"), 160):
+                out["inst"] = _clean_str(raw.get("inst"), 160)
+            od = _coerce_bool(raw.get("onlyDetour"))
+            if od is not None:
+                out["onlyDetour"] = od
+        elif qtype == "query.top_catalog":
+            if _clean_str(raw.get("pattern"), 160):
+                out["pattern"] = _clean_str(raw.get("pattern"), 160)
+        return out
+
+    if not qtype or qtype not in ALLOWED_QUERY_TYPES:
+        return None
+    out = {"type": qtype}
+    pane = _clean_pane(raw.get("pane"))
+    if pane is not None:
+        out["pane"] = pane
+    lim = _coerce_num(raw.get("limit"))
+    if lim is not None:
+        out["limit"] = max(1, min(MAX_QUERY_LIMIT, int(lim)))
+    _spatial_side_map = {
+        "left": "left", "l": "left", "w": "left", "west": "left", "왼쪽": "left", "좌": "left", "좌측": "left", "좌반": "left",
+        "right": "right", "r": "right", "e": "right", "east": "right", "오른쪽": "right", "우": "right", "우측": "right", "우반": "right",
+        "top": "top", "t": "top", "n": "top", "north": "top", "위": "top", "위쪽": "top", "상": "top", "상단": "top",
+        "bottom": "bottom", "b": "bottom", "s": "bottom", "south": "bottom", "아래": "bottom", "아래쪽": "bottom", "하": "bottom", "하단": "bottom",
+        "top_left": "top_left", "topleft": "top_left", "nw": "top_left", "좌상": "top_left", "좌상단": "top_left", "왼쪽위": "top_left",
+        "top_right": "top_right", "topright": "top_right", "ne": "top_right", "우상": "top_right", "우상단": "top_right", "오른쪽위": "top_right",
+        "bottom_left": "bottom_left", "bottomleft": "bottom_left", "sw": "bottom_left", "좌하": "bottom_left", "좌하단": "bottom_left", "왼쪽아래": "bottom_left",
+        "bottom_right": "bottom_right", "bottomright": "bottom_right", "se": "bottom_right", "우하": "bottom_right", "우하단": "bottom_right", "오른쪽아래": "bottom_right",
+    }
+    if qtype == "get_cells":
+        if _clean_str(raw.get("pattern"), 200):
+            out["pattern"] = _clean_str(raw.get("pattern"), 200)
+        ct_raw = _clean_str(raw.get("cellType"), 40)
+        if ct_raw:
+            ct = _CELL_TYPE_ALIASES.get(ct_raw.lower())
+            if ct:
+                out["cellType"] = ct
+        if _clean_str(raw.get("module"), 240):
+            out["module"] = _clean_str(raw.get("module"), 240)
+        side_raw = _clean_str(raw.get("side") or raw.get("region"), 40)
+        if side_raw:
+            ms = _spatial_side_map.get(side_raw.lower().replace("-", "_").replace(" ", ""))
+            if ms in ALLOWED_SPATIAL_SIDES:
+                out["side"] = ms
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
+        near_raw = raw.get("near")
+        if isinstance(near_raw, list) and len(near_raw) == 2:
+            nx, ny = _coerce_num(near_raw[0]), _coerce_num(near_raw[1])
+            if nx is not None and ny is not None:
+                out["near"] = [nx, ny]
+        rad = _coerce_num(raw.get("radiusUm"))
+        if rad is not None and rad > 0:
+            out["radiusUm"] = max(1.0, min(5000.0, rad))
+        for sk in ("master", "bistGroup"):
+            sv = _clean_str(raw.get(sk), 200)
+            if sv:
+                out[sk] = sv
+        return out
+    if qtype == "get_nets":
+        if _clean_str(raw.get("pattern"), 200):
+            out["pattern"] = _clean_str(raw.get("pattern"), 200)
+        nt_raw = _clean_str(raw.get("netType"), 40)
+        if nt_raw:
+            nt = _NET_TYPE_ALIASES.get(nt_raw.lower())
+            if nt:
+                out["netType"] = nt
+        if _clean_str(raw.get("layer"), 48):
+            out["layer"] = _clean_str(raw.get("layer"), 48)
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
+        return out
+    if qtype == "get_pins":
+        if _clean_str(raw.get("pattern"), 200):
+            out["pattern"] = _clean_str(raw.get("pattern"), 200)
+        if _clean_str(raw.get("cell"), 240):
+            out["cell"] = _clean_str(raw.get("cell"), 240)
+        ps_raw = _clean_str(raw.get("pinScope"), 40)
+        if ps_raw:
+            ps = _PIN_SCOPE_ALIASES.get(ps_raw.lower())
+            if ps:
+                out["pinScope"] = ps
+        dir_raw = _clean_str(raw.get("direction"), 40)
+        if dir_raw:
+            dv = _PIN_DIR_ALIASES.get(dir_raw.lower())
+            if dv:
+                out["direction"] = dv
+        side_raw = _clean_str(raw.get("side"), 40)
+        if side_raw:
+            sv = _PIN_SIDE_ALIASES.get(side_raw.lower())
+            if sv:
+                out["side"] = sv
+        if _clean_str(raw.get("layer"), 48):
+            out["layer"] = _clean_str(raw.get("layer"), 48)
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
+        return out
+    if qtype == "query.hotspots":
+        if raw.get("mode") not in ("cell_fc", "vt_ratio", "drive_strength", "routing_density", "density_delta"):
+            return None
+        out["mode"] = raw["mode"]
+        tn = _coerce_num(raw.get("topN"))
+        if tn is not None:
+            out["topN"] = max(1, min(12, int(tn)))
+        tp = _coerce_num(raw.get("thresholdPct"))
+        if tp is not None:
+            out["thresholdPct"] = max(0.0, min(150.0, tp))
+        rl = raw.get("routingLayer")
+        if isinstance(rl, int) and not isinstance(rl, bool):
+            out["routingLayer"] = rl
+        elif isinstance(rl, str) and rl.strip():
+            out["routingLayer"] = rl.strip()[:48]
+        return out
+    if qtype == "query.blockages":
+        inc_d = _coerce_bool(raw.get("includeDeleted"))
+        if inc_d is not None:
+            out["includeDeleted"] = inc_d
+        if raw.get("kind") in ALLOWED_BLOCKAGE_KINDS:
+            out["kind"] = raw["kind"]
+        return out
+    if qtype == "query.cts_details":
+        if raw.get("section") in ("summary", "longest_paths", "bounds", "skew_groups"):
+            out["section"] = raw["section"]
+        return out
+    if qtype == "query.net_routes_diff":
+        if raw.get("statusFilter") in ("all", "added", "modified", "removed"):
+            out["statusFilter"] = raw["statusFilter"]
+        if _clean_str(raw.get("pattern"), 200):
+            out["pattern"] = _clean_str(raw.get("pattern"), 200)
+        return out
+    if qtype == "query.route_matched_pins":
+        dir_raw = _clean_str(raw.get("direction"), 40)
+        if dir_raw:
+            dv = _PIN_DIR_ALIASES.get(dir_raw.lower())
+            if dv:
+                out["direction"] = dv
+        return out
+    if qtype == "query.pt_paths":
+        return out
+    if qtype == "query.review_items":
+        if raw.get("section") in ("all", "pins", "ahb", "datapaths", "verdicts", "blockages"):
+            out["section"] = raw["section"]
+        return out
+    if qtype == "query.workspace_catalog":
+        if raw.get("section") in ("all", "projects", "presets", "uploads"):
+            out["section"] = raw["section"]
+        return out
+    for sk in ("pattern", "master", "kind", "bistGroup", "parentPath", "clock", "status", "sortBy", "itemQuery"):
+        sv = _clean_str(raw.get(sk), 200)
+        if sv:
+            out[sk] = sv
+    if qtype == "query.macros":
+        side_raw = _clean_str(raw.get("side") or raw.get("region"), 40)
+        if side_raw:
+            ms = _spatial_side_map.get(side_raw.lower().replace("-", "_").replace(" ", ""))
+            if ms in ALLOWED_SPATIAL_SIDES:
+                out["side"] = ms
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
+    md = _coerce_num(raw.get("maxDepth"))
+    if md is not None:
+        out["maxDepth"] = max(1, min(12, int(md)))
+    return out
+
+
+def _sanitize_clarification(raw: Any, fallback_reply: str, workspace_mode: str = "review") -> dict[str, Any]:
+    obj = raw if isinstance(raw, dict) else {}
+    question = _clean_str(obj.get("question"), 400) or fallback_reply or "세부 대상을 선택해 주세요."
+    reason = obj.get("reason")
+    if reason not in ("ambiguous_target", "missing_parameter", "confirm_scope"):
+        reason = "ambiguous_target"
+    options = []
+    raw_opts = obj.get("options") if isinstance(obj.get("options"), list) else []
+    for item in raw_opts[:6]:
+        if isinstance(item, str) and item.strip():
+            options.append({"label": item.strip()[:120], "value": item.strip()[:400]})
+            continue
+        if not isinstance(item, dict):
+            continue
+        label = _clean_str(item.get("label"), 120)
+        val = _clean_str(item.get("value"), 400) or label
+        if not label or not val:
+            continue
+        opt: dict[str, Any] = {"label": label, "value": val}
+        if "action" in item:
+            act = _sanitize_top_action(item["action"]) if workspace_mode == "top_planner" else _sanitize_action(item["action"])
+            if act is not None:
+                opt["action"] = act
+        options.append(opt)
+    return {
+        "question": question,
+        "reason": reason,
+        "options": options,
+        "allow_free_text": bool(obj.get("allow_free_text", True)),
+    }
+
+
+def _sanitize_unsupported(raw: Any, fallback_reply: str) -> dict[str, Any]:
+    obj = raw if isinstance(raw, dict) else {}
+    reason_code = obj.get("reason_code")
+    if reason_code not in ALLOWED_UNSUPPORTED_REASONS:
+        reason_code = "capability_not_supported"
+    missing = _clean_str(obj.get("missing_requirement"), 400) or fallback_reply or "현재 뷰어에서 지원하지 않는 작업입니다."
+    alternatives = []
+    raw_alts = obj.get("alternatives") if isinstance(obj.get("alternatives"), list) else []
+    for item in raw_alts[:4]:
+        if not isinstance(item, dict):
+            continue
+        label = _clean_str(item.get("label"), 120)
+        prompt = _clean_str(item.get("prompt"), 400)
+        if label and prompt:
+            alternatives.append({"label": label, "prompt": prompt})
+    return {
+        "reason_code": reason_code,
+        "missing_requirement": missing,
+        "alternatives": alternatives,
+    }
+
+
+def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]) -> dict[str, Any]:
+    """Deterministically block hallucinated Review actions that lack loaded packs or write permission."""
+    if plan.get("mode") != "execute" or not plan.get("actions"):
+        return plan
+    avail = context_digest.get("available_data") if isinstance(context_digest.get("available_data"), dict) else {}
+    scope = context_digest.get("scope") if isinstance(context_digest.get("scope"), dict) else {}
+    workspace = context_digest.get("workspace") if isinstance(context_digest.get("workspace"), dict) else {}
+
+    has_cts = avail.get("has_cts_pack")
+    has_routing = avail.get("has_routing_pack")
+    has_pins = avail.get("has_pin_pack")
+    has_net_routes = avail.get("has_net_route_pack")
+    has_compare = avail.get("has_compare_scene")
+    can_write = scope.get("can_write")
+    siblings = workspace.get("sibling_steps") if isinstance(workspace.get("sibling_steps"), list) else []
+
+    for act in plan["actions"]:
+        atype = act.get("type")
+        if has_cts is False and atype in {"cts.focus_sink", "cts.open_tab", "cts.open_tree_split"}:
+            return {
+                "mode": "unsupported",
+                "reply": "현재 버전에 CTS 팩(DAFPCTS1)이 로드되지 않아 CTS 분석을 실행할 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "data_not_loaded",
+                    "missing_requirement": "CTS 팩(DAFPCTS1)이 현재 버전에 업로드되지 않았습니다.",
+                    "alternatives": [
+                        {"label": "Cell Density 히트맵 보기", "prompt": "Cell Density 히트맵 켜줘"},
+                        {"label": "모듈 전체 색칠", "prompt": "모듈 전체 색칠해줘"},
+                    ],
+                },
+            }
+        if has_cts is False and atype == "cts.set_state" and act.get("enabled") is not False:
+            return {
+                "mode": "unsupported",
+                "reply": "현재 버전에 CTS 팩(DAFPCTS1)이 없어 CTS 오버레이를 켤 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "data_not_loaded",
+                    "missing_requirement": "CTS 팩(DAFPCTS1)이 현재 버전에 업로드되지 않았습니다.",
+                    "alternatives": [
+                        {"label": "Cell Density 히트맵 보기", "prompt": "Cell Density 히트맵 켜줘"},
+                    ],
+                },
+            }
+        if has_routing is False and atype == "heatmap.set" and act.get("mode") == "routing_density":
+            return {
+                "mode": "unsupported",
+                "reply": "현재 버전에 Routing 팩(DAFPRTG1)이 없어 Routing Congestion 히트맵을 표시할 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "data_not_loaded",
+                    "missing_requirement": "Routing 팩(DAFPRTG1)이 현재 버전에 업로드되지 않았습니다.",
+                    "alternatives": [
+                        {"label": "Cell Density 히트맵 보기", "prompt": "Cell Density 히트맵 켜줘"},
+                        {"label": "LVT 40%+ 히트맵 보기", "prompt": "LVT 히트맵 켜고 40% 이상만 보여줘"},
+                    ],
+                },
+            }
+        if has_pins is False and atype == "pins.set_state" and act.get("enabled") is not False:
+            return {
+                "mode": "unsupported",
+                "reply": "현재 버전에 물리 핀 팩(DAFPPIN1)이 없어 물리 핀 오버레이를 켤 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "data_not_loaded",
+                    "missing_requirement": "물리 핀 팩(DAFPPIN1)이 현재 버전에 업로드되지 않았습니다.",
+                    "alternatives": [
+                        {"label": "IO Pin 레이어 켜기", "prompt": "IO 핀 레이어 켜줘"},
+                    ],
+                },
+            }
+        if has_net_routes is False and (
+            (atype == "routes.set_state" and act.get("enabled") is not False)
+            or atype in {"routes.search", "routes.focus_pin"}
+        ):
+            return {
+                "mode": "unsupported",
+                "reply": "현재 버전에 Net Routes 팩(DAFPNET1)이 없어 배선 오버레이/검색을 실행할 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "data_not_loaded",
+                    "missing_requirement": "Net Routes 팩(DAFPNET1)이 현재 버전에 업로드되지 않았습니다.",
+                    "alternatives": [
+                        {"label": "Routing 혼잡도 히트맵 보기", "prompt": "Routing 혼잡도 히트맵 켜줘"},
+                    ],
+                },
+            }
+        if (
+            has_compare is False
+            and len(siblings) <= 1
+            and atype == "heatmap.set_delta"
+            and act.get("enabled") is True
+            and not act.get("compareStep")
+            and not act.get("compareFpId")
+        ):
+            return {
+                "mode": "unsupported",
+                "reply": "비교할 이전 스텝 또는 다른 Floorplan 버전이 없어 밀도 차이(Δ) 비교를 실행할 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "data_not_loaded",
+                    "missing_requirement": "비교 가능한 다른 스텝/버전이 없습니다.",
+                    "alternatives": [
+                        {"label": "현재 Cell Density 보기", "prompt": "Cell Density 히트맵 켜줘"},
+                    ],
+                },
+            }
+        if can_write is False and atype in {"review.save", "proposal.save", "heatmap.save_target_lvt", "checklist.save_template"}:
+            return {
+                "mode": "unsupported",
+                "reply": "현재 계정은 읽기 전용 권한이므로 리뷰·제안·Target LVT·체크리스트 템플릿을 DB에 저장할 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "permission_denied",
+                    "missing_requirement": "현재 프로젝트/블록의 쓰기 권한(can_write)이 없습니다.",
+                    "alternatives": [
+                        {"label": "현재 화면 스냅샷 캡처", "prompt": "화면 스냅샷 캡처해줘"},
+                    ],
+                },
+            }
+
+    return plan
+
+
+def _apply_top_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]) -> dict[str, Any]:
+    """Deterministically block TOP actions that lack write permission or a base TOP DEF."""
+    if plan.get("mode") != "execute" or not plan.get("actions"):
+        return plan
+    scope = context_digest.get("scope") if isinstance(context_digest.get("scope"), dict) else {}
+    can_write = scope.get("can_write")
+    has_base_def = scope.get("has_base_def")
+
+    for act in plan["actions"]:
+        atype = act.get("type")
+        if can_write is False and atype in {"top.save_plan", "top.delete_plan"}:
+            return {
+                "mode": "unsupported",
+                "reply": "현재 계정은 읽기 전용 권한이므로 TOP 계획을 DB에 저장하거나 삭제할 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "permission_denied",
+                    "missing_requirement": "현재 프로젝트의 쓰기 권한(can_write)이 없습니다.",
+                    "alternatives": [
+                        {"label": "현재 TOP 계획 진단", "prompt": "현재 TOP 계획 전체 진단해줘"},
+                    ],
+                },
+            }
+        if has_base_def is False and atype == "top.reset_from_base_def":
+            return {
+                "mode": "unsupported",
+                "reply": "기준 TOP DEF 버전이 로드되지 않아 DEF 기준 초기화를 실행할 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "data_not_loaded",
+                    "missing_requirement": "현재 워크스페이스에 기준 TOP DEF(baseScene)가 없습니다.",
+                    "alternatives": [
+                        {"label": "새 백지 계획 만들기", "prompt": "3000x2400 백지 TOP 계획 새로 만들어줘"},
+                    ],
+                },
+            }
+    return plan
+
+
+def _extract_fallback_reply_text(obj: dict[str, Any]) -> str:
+    for v in obj.values():
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:1200]
+    try:
+        return json.dumps(obj, ensure_ascii=False)[:1200]
+    except Exception:
+        return "AI 응답 형식이 표준과 달라 텍스트 안내로 표시합니다."
+
+
+def validate_and_guard_plan(
+    raw_value: Any,
+    context_digest: dict[str, Any],
+    *,
+    hop: int = 0,
+    workspace_mode: str = "review",
+    graceful: bool = False,
+) -> dict[str, Any]:
+    """Validate and normalize model JSON reply into a safe plan envelope."""
+    if not isinstance(raw_value, dict):
+        if graceful:
+            return {
+                "mode": "reply",
+                "reply": str(raw_value)[:1200] if raw_value is not None else "AI 응답을 해석할 수 없었습니다.",
+                "warnings": ["AI 모델이 표준 JSON 객체 대신 비정형 값을 반환해 텍스트로 표시했습니다."],
+            }
+        raise ReviewError("INVALID_AI_RESPONSE", "Floorplan AI must return a JSON object")
+
+    raw_value, _repaired = _normalize_weak_model_envelope(raw_value, workspace_mode)
+
+    mode = raw_value.get("mode")
+    if mode not in ALLOWED_MODES:
+        if graceful:
+            return {
+                "mode": "reply",
+                "reply": _clean_str(raw_value.get("reply"), 2000) or _extract_fallback_reply_text(raw_value),
+                "warnings": ["AI 응답에 유효한 mode 필드가 없어 안내 문구로 전환했습니다."],
+            }
+        raise ReviewError("INVALID_AI_RESPONSE", "Floorplan AI returned an unsupported mode")
+
+    reply = _clean_str(raw_value.get("reply"), 2000) or ""
+    warnings: list[str] = []
+    if isinstance(raw_value.get("warnings"), list):
+        warnings = [w for w in (_clean_str(x, 300) for x in raw_value["warnings"][:8]) if w]
+
+    if mode == "query":
+        if hop >= MAX_HOPS - 1:
+            return {
+                "mode": "clarify",
+                "reply": reply or "조회 단계가 한도에 도달했습니다. 원하시는 대상이나 조건을 조금 더 구체적으로 알려주세요.",
+                "clarification": {
+                    "question": "조작하려는 정확한 대상을 알려주세요.",
+                    "reason": "ambiguous_target",
+                    "options": [],
+                    "allow_free_text": True,
+                },
+                **({"warnings": warnings} if warnings else {}),
+            }
+        raw_queries = raw_value.get("queries")
+        if not isinstance(raw_queries, list) or not raw_queries:
+            if graceful:
+                return {
+                    "mode": "clarify",
+                    "reply": reply or "AI가 조회 대상을 지정하지 못했습니다. 대상 이름을 포함해 다시 요청해 주세요.",
+                    "clarification": {
+                        "question": "조회하거나 조작할 대상을 조금 더 구체적으로 알려주세요.",
+                        "reason": "ambiguous_target",
+                        "options": [],
+                        "allow_free_text": True,
+                    },
+                    "warnings": [*warnings, "AI 모델이 빈 조회 목록을 반환해 역질문으로 전환했습니다."],
+                }
+            raise ReviewError("INVALID_AI_RESPONSE", "query mode requires at least one query")
+        queries = [
+            q
+            for q in (_sanitize_query(item, workspace_mode) for item in raw_queries[:MAX_QUERIES_PER_PLAN])
+            if q is not None
+        ]
+        if not queries:
+            if graceful:
+                return {
+                    "mode": "clarify",
+                    "reply": reply or "AI가 지원되지 않는 조회 형식을 반환했습니다. 원하시는 작업을 조금 더 구체적으로 알려주세요.",
+                    "clarification": {
+                        "question": "어떤 항목을 확인하거나 실행할까요?",
+                        "reason": "ambiguous_target",
+                        "options": [],
+                        "allow_free_text": True,
+                    },
+                    "warnings": [*warnings, "지원되지 않는 로컬 조회 요청을 안전상 제외했습니다."],
+                }
+            raise ReviewError("INVALID_AI_RESPONSE", "No valid floorplan queries in AI response")
+        return {
+            "mode": "query",
+            "reply": reply or f"로컬 도면 데이터 조회 {len(queries)}건을 수행합니다.",
+            "queries": queries,
+            **({"warnings": warnings} if warnings else {}),
+        }
+
+    if mode == "execute":
+        raw_actions = raw_value.get("actions")
+        if not isinstance(raw_actions, list) or not raw_actions:
+            if graceful:
+                return {
+                    "mode": "reply",
+                    "reply": reply or "실행할 뷰어 액션이 지정되지 않았습니다. 원하는 작업을 구체적으로 입력해 주세요.",
+                    "warnings": [*warnings, "AI 모델이 빈 actions 배열을 반환해 안내 모드로 전환했습니다."],
+                }
+            raise ReviewError("INVALID_AI_RESPONSE", "execute mode requires at least one action")
+        actions: list[dict[str, Any]] = []
+        dropped = 0
+        dropped_names: list[str] = []
+        sanitizer = _sanitize_top_action if workspace_mode == "top_planner" else _sanitize_action
+        for item in raw_actions[:MAX_ACTIONS_PER_PLAN]:
+            sanitized = sanitizer(item)
+            if sanitized is not None:
+                actions.append(sanitized)
+            else:
+                dropped += 1
+                if isinstance(item, dict):
+                    raw_t = _clean_str(item.get("type") or item.get("action") or item.get("name"), 64)
+                    if raw_t and len(dropped_names) < 4:
+                        dropped_names.append(raw_t)
+        if not actions:
+            if graceful:
+                hint = f" ({', '.join(dropped_names)})" if dropped_names else ""
+                return {
+                    "mode": "clarify",
+                    "reply": reply or f"AI 모델이 현재 뷰어에서 지원하지 않는 액션 형식{hint}을 반환해 실행을 중단했습니다.",
+                    "clarification": {
+                        "question": "원하시는 명령을 구체적으로 다시 입력하시거나 로컬 모드로 실행해 주세요.",
+                        "reason": "ambiguous_target",
+                        "options": [],
+                        "allow_free_text": True,
+                    },
+                    "warnings": [*warnings, f"지원되지 않는 액션 {dropped}건{hint}을 안전상 차단했습니다."],
+                }
+            raise ReviewError("INVALID_AI_RESPONSE", "No valid floorplan actions in AI response")
+        if dropped > 0:
+            warnings.append(f"지원되지 않거나 형식이 잘못된 액션 {dropped}건은 안전상 제외했습니다.")
+        plan: dict[str, Any] = {
+            "mode": "execute",
+            "reply": reply or f"뷰어 액션 {len(actions)}건을 실행합니다.",
+            "actions": actions,
+            **({"warnings": warnings} if warnings else {}),
+        }
+        return (
+            _apply_top_capability_guard(plan, context_digest)
+            if workspace_mode == "top_planner"
+            else _apply_capability_guard(plan, context_digest)
+        )
+
+    if mode == "clarify":
+        clar = _sanitize_clarification(raw_value.get("clarification"), reply, workspace_mode)
+        return {
+            "mode": "clarify",
+            "reply": reply or clar["question"],
+            "clarification": clar,
+            **({"warnings": warnings} if warnings else {}),
+        }
+
+    if mode == "unsupported":
+        unsup = _sanitize_unsupported(raw_value.get("unsupported"), reply)
+        return {
+            "mode": "unsupported",
+            "reply": reply or unsup["missing_requirement"],
+            "unsupported": unsup,
+            **({"warnings": warnings} if warnings else {}),
+        }
+
+    return {
+        "mode": "reply",
+        "reply": reply or "안내할 내용이 없습니다.",
+        **({"warnings": warnings} if warnings else {}),
+    }

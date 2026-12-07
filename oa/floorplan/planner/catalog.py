@@ -1,0 +1,84 @@
+"""Declarative Floorplan AI Command Catalog loader & shared allowlist constants."""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+_CATALOG_PATH = Path(__file__).with_name("ai_command_catalog.json")
+AI_COMMAND_CATALOG: dict = json.loads(_CATALOG_PATH.read_text("utf-8"))
+
+FLOORPLAN_AI_PROMPT_VERSION = str(AI_COMMAND_CATALOG["promptVersions"]["review"])
+FLOORPLAN_COMMAND_SCHEMA_VERSION = str(AI_COMMAND_CATALOG["schemaVersions"]["review"])
+TOP_AI_PROMPT_VERSION = str(AI_COMMAND_CATALOG["promptVersions"]["top"])
+TOP_COMMAND_SCHEMA_VERSION = str(AI_COMMAND_CATALOG["schemaVersions"]["top"])
+
+MAX_HOPS = 3
+MAX_ACTIONS_PER_PLAN = int(AI_COMMAND_CATALOG["limits"]["maxActionsPerPlan"])
+MAX_QUERIES_PER_PLAN = int(AI_COMMAND_CATALOG["limits"]["maxQueriesPerPlan"])
+MAX_QUERY_LIMIT = int(AI_COMMAND_CATALOG["limits"]["maxQueryLimit"])
+MAX_PATTERNS_PER_HIGHLIGHT = int(AI_COMMAND_CATALOG["limits"]["maxPatternsPerHighlight"])
+MAX_CONTEXT_BYTES = 180_000
+MAX_QUERY_RESULTS_BYTES = 180_000
+INTERACTIVE_MAX_OUTPUT_TOKENS = 4096
+TRANSIENT_RETRY_CODES = frozenset({
+    "AI_SERVER_ERROR",
+    "AI_BAD_GATEWAY",
+    "AI_NETWORK_ERROR",
+    "AI_TIMEOUT",
+})
+TRANSIENT_RETRY_DELAYS = (0.35, 0.85)
+
+MAX_COMPUTE_STEPS = 3
+COMPUTE_START_BUDGET_S = 22.0
+MAX_COMPUTE_RESULT_CHARS = 16_000
+_LOG = logging.getLogger(__name__)
+
+ALLOWED_MODES = ("execute", "query", "clarify", "unsupported", "reply")
+ALLOWED_UNSUPPORTED_REASONS = (
+    "capability_not_supported",
+    "data_not_loaded",
+    "permission_denied",
+    "external_tool_required",
+    "out_of_scope",
+)
+
+ALLOWED_ACTION_TYPES: frozenset[str] = frozenset(AI_COMMAND_CATALOG["reviewActions"].keys())
+ALLOWED_QUERY_TYPES: frozenset[str] = frozenset(AI_COMMAND_CATALOG["reviewQueries"].keys())
+ALLOWED_TOP_ACTION_TYPES: frozenset[str] = frozenset(AI_COMMAND_CATALOG["topActions"].keys())
+ALLOWED_TOP_QUERY_TYPES: frozenset[str] = frozenset(AI_COMMAND_CATALOG["topQueries"].keys())
+
+ALLOWED_LAYERS = frozenset({
+    "cellOutline", "density", "halo", "bounds", "notches", "labels",
+    "pins", "pinLabels", "datapaths", "reviewPins", "diffOverlay",
+})
+ALLOWED_DENSITY_MODES = frozenset({"off", "cell_fc", "vt_ratio", "drive_strength", "routing_density"})
+ALLOWED_CTS_COLORS = frozenset({"depth", "subtree", "icg", "latency", "skew", "slew", "clock", "bound"})
+ALLOWED_VT_FILTER_MODES = frozenset({"all", "over", "near"})
+ALLOWED_VT_FOCUS_CLASSES = frozenset({"all", "ulvt", "lvt", "lvtllp", "svt", "rvt", "hvt"})
+ALLOWED_DRIVE_FOCUS_BUCKETS = frozenset({"all", "high", "d4", "d8", "d16"})
+ALLOWED_CELL_KIND_FILTERS = frozenset({"all", "ff", "lat", "seq", "std"})
+ALLOWED_BLOCKAGE_KINDS = frozenset({"soft_blockage", "blockage", "partial_blockage"})
+ALLOWED_PT_ACTIONS = frozenset({
+    "fit_all", "select", "toggle_waypoints", "color_hierarchies",
+    "open_panel", "close_panel", "open_import", "import_text",
+    "toggle_path", "remove_path", "clear_all", "focus_stage",
+})
+ALLOWED_CTS_ROUTE_COLORS = frozenset({"metal", "depth", "clock", "trunk_leaf"})
+ALLOWED_INSPECTOR_TABS = frozenset({"layout", "cts", "metrics", "review"})
+ALLOWED_CTS_TABS = frozenset({"overview", "sinks", "tree"})
+ALLOWED_TOOLS = frozenset({"inspect", "ruler", "pin", "sandbox"})
+ALLOWED_ALIGN_EDGES = frozenset({"left", "right", "hcenter", "top", "bottom", "vcenter"})
+ALLOWED_ORIENTS = frozenset({"N", "S", "E", "W", "FN", "FS", "FE", "FW"})
+ALLOWED_VERDICTS = frozenset({"PENDING", "PASS", "WARN", "ACTION", "N/A"})
+ALLOWED_OVERALL_VERDICTS = frozenset({"PENDING", "PASS", "WARN", "ACTION"})
+ALLOWED_COMPARE_LAYOUTS = frozenset({"row", "col", "grid"})
+ALLOWED_PACK_CORNERS = frozenset({"bottom_left", "top_left", "bottom_right", "top_right", "left", "right", "top", "bottom"})
+ALLOWED_SPATIAL_SIDES = frozenset({"left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"})
+ALLOWED_MACRO_HIGHLIGHT_KINDS = frozenset({"all", "sram", "ip", "macro", "non_sram"})
+ALLOWED_PACK_FLOWS = frozenset({"column_first", "row_first"})
+ALLOWED_PACK_SORTS = frozenset({"width_desc", "height_desc", "area_desc", "name"})
+ALLOWED_TOP_PROTOCOLS = frozenset({"ALL", "AHB", "AXI", "APB", "DATA", "CLK", "IRQ", "CTRL", "OTHER"})
+ALLOWED_TOP_INSPECTOR_TABS = frozenset({"subblocks", "buses", "summary"})
+ALLOWED_TOP_CORNERS = frozenset({"nw", "ne", "se", "sw"})
+ALLOWED_TOP_AUTOFIT_AXES = frozenset({"both", "width", "height"})

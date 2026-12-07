@@ -1,3 +1,4 @@
+import aiCommandCatalog from './command/aiCommandCatalog.json'
 import type { Orient } from './floorplanApi'
 import type {
   ActionRiskTier,
@@ -9,7 +10,7 @@ import type { TopBusProtocol } from './topFloorplan'
 import type { CornerKey } from './topFloorplanPolygon'
 import type { TopInspectorTab } from './TopFloorplanInspector'
 
-export const TOP_COMMAND_SCHEMA_VERSION = 'design_atlas.top_ai_command.v1'
+export const TOP_COMMAND_SCHEMA_VERSION = aiCommandCatalog.schemaVersions.top as 'design_atlas.top_ai_command.v1'
 
 export type TopAlignEdge = 'left' | 'right' | 'top' | 'bottom' | 'hcenter' | 'vcenter'
 export type TopAutofitAxis = 'both' | 'width' | 'height'
@@ -134,15 +135,16 @@ const VALID_UNSUP_REASONS = new Set<string>([
   'out_of_scope',
 ])
 
-const TIER2_ACTIONS = new Set<TopFloorplanAction['type']>(['top.save_plan', 'top.delete_plan'])
-const TIER0_ACTIONS = new Set<TopFloorplanAction['type']>([
-  'top.select_block',
-  'top.focus_point',
-  'top.set_protocol_filter',
-  'top.set_focus_connected',
-  'top.set_inspector_tab',
-  'top.select_saved_plan',
-])
+const TIER2_ACTIONS = new Set<TopFloorplanAction['type']>(
+  Object.entries(aiCommandCatalog.topActions)
+    .filter(([, meta]) => meta.tier === 2)
+    .map(([k]) => k as TopFloorplanAction['type']),
+)
+const TIER0_ACTIONS = new Set<TopFloorplanAction['type']>(
+  Object.entries(aiCommandCatalog.topActions)
+    .filter(([, meta]) => meta.tier === 0)
+    .map(([k]) => k as TopFloorplanAction['type']),
+)
 
 export function classifyTopActionRisk(action: TopFloorplanAction): ActionRiskTier {
   if (TIER2_ACTIONS.has(action.type)) return 2

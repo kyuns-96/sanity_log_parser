@@ -1,0 +1,633 @@
+{
+  "schemaVersions": {
+    "review": "design_atlas.fp_ai_command.v1",
+    "top": "design_atlas.top_ai_command.v1"
+  },
+  "promptVersions": {
+    "review": "oa-floorplan-copilot-v4",
+    "top": "oa-top-floorplan-copilot-v2"
+  },
+  "limits": {
+    "maxActionsPerPlan": 24,
+    "maxQueriesPerPlan": 8,
+    "maxQueryLimit": 80,
+    "maxPatternsPerHighlight": 200
+  },
+  "reviewActions": {
+    "camera.fit": {
+      "tier": 0,
+      "hint": "화면 맞춤"
+    },
+    "camera.pan_zoom": {
+      "tier": 0,
+      "hint": "줌·이동"
+    },
+    "camera.focus_point": {
+      "tier": 0,
+      "hint": "좌표 확대"
+    },
+    "camera.focus_bbox": {
+      "tier": 0,
+      "hint": "영역 확대"
+    },
+    "camera.focus_cell": {
+      "tier": 0,
+      "hint": "셀 포커스"
+    },
+    "camera.focus_macro": {
+      "tier": 0,
+      "hint": "매크로 포커스"
+    },
+    "camera.focus_module": {
+      "tier": 0,
+      "hint": "모듈 포커스"
+    },
+    "viewport.set_fullscreen": {
+      "tier": 0,
+      "hint": "전체 화면 전환"
+    },
+    "view.set_layers": {
+      "tier": 0,
+      "hint": "레이어 표시 설정"
+    },
+    "view.set_color_by": {
+      "tier": 0,
+      "hint": "색상 기준 변경"
+    },
+    "view.set_cell_style": {
+      "tier": 0,
+      "hint": "라벨 표시 스타일"
+    },
+    "view.set_ahb_highlight": {
+      "tier": 0,
+      "hint": "AHB 외곽선 강조"
+    },
+    "heatmap.set": {
+      "tier": 0,
+      "hint": "히트맵 설정"
+    },
+    "heatmap.set_delta": {
+      "tier": 0,
+      "hint": "밀도 Δ 비교"
+    },
+    "heatmap.save_target_lvt": {
+      "tier": 2,
+      "hint": "Target LVT 저장"
+    },
+    "pins.set_state": {
+      "tier": 0,
+      "hint": "물리 핀 표시 설정"
+    },
+    "routes.set_state": {
+      "tier": 0,
+      "hint": "배선 오버레이 설정"
+    },
+    "routes.search": {
+      "tier": 0,
+      "hint": "배선 넷 검색"
+    },
+    "routes.focus_pin": {
+      "tier": 0,
+      "hint": "배선 매칭 핀 포커스"
+    },
+    "cells.set_filter": {
+      "tier": 0,
+      "hint": "셀 종류 필터"
+    },
+    "cells.select": {
+      "tier": 0,
+      "hint": "표준셀 선택"
+    },
+    "cells.paint": {
+      "tier": 0,
+      "hint": "표준셀 색칠"
+    },
+    "cells.clear_highlight": {
+      "tier": 0,
+      "hint": "셀 강조 해제"
+    },
+    "macros.highlight": {
+      "tier": 0,
+      "hint": "매크로·SRAM 색칠"
+    },
+    "modules.highlight": {
+      "tier": 0,
+      "hint": "모듈 하이라이트"
+    },
+    "modules.color_all": {
+      "tier": 0,
+      "hint": "모듈 전체 색칠"
+    },
+    "modules.clear": {
+      "tier": 0,
+      "hint": "모듈 색칠 초기화"
+    },
+    "modules.create_group": {
+      "tier": 0,
+      "hint": "모듈·매크로 그룹 생성"
+    },
+    "modules.manage": {
+      "tier": 0,
+      "hint": "모듈·그룹 관리"
+    },
+    "cts.set_state": {
+      "tier": 0,
+      "hint": "CTS 표시 설정"
+    },
+    "cts.focus_sink": {
+      "tier": 0,
+      "hint": "CTS Sink 포커스"
+    },
+    "cts.open_tab": {
+      "tier": 0,
+      "hint": "CTS 패널 열기"
+    },
+    "cts.open_tree_split": {
+      "tier": 0,
+      "hint": "CTS 트리 분할 열기"
+    },
+    "tabs.create": {
+      "tier": 0,
+      "hint": "새 Window 탭 생성"
+    },
+    "tabs.select": {
+      "tier": 0,
+      "hint": "탭 전환"
+    },
+    "tabs.rename": {
+      "tier": 0,
+      "hint": "탭 이름 변경"
+    },
+    "tabs.close": {
+      "tier": 0,
+      "hint": "탭 닫기"
+    },
+    "tabs.reorder": {
+      "tier": 0,
+      "hint": "탭 순서 변경"
+    },
+    "split.split": {
+      "tier": 0,
+      "hint": "창 분할"
+    },
+    "split.compare": {
+      "tier": 0,
+      "hint": "분할 비교"
+    },
+    "split.focus": {
+      "tier": 0,
+      "hint": "분할 창 포커스"
+    },
+    "split.close": {
+      "tier": 0,
+      "hint": "분할 창 닫기"
+    },
+    "split.unsplit_all": {
+      "tier": 0,
+      "hint": "분할 해제"
+    },
+    "split.swap": {
+      "tier": 0,
+      "hint": "분할 창 위치 교체"
+    },
+    "split.set_camera_sync": {
+      "tier": 0,
+      "hint": "카메라 동기화"
+    },
+    "split.set_pane_view": {
+      "tier": 0,
+      "hint": "창 뷰 모드 전환"
+    },
+    "split.set_ratio": {
+      "tier": 0,
+      "hint": "분할 비율 조정"
+    },
+    "scope.switch_step": {
+      "tier": 0,
+      "hint": "Step 전환"
+    },
+    "scope.set_compare": {
+      "tier": 0,
+      "hint": "비교 버전 설정"
+    },
+    "scope.select_workspace": {
+      "tier": 0,
+      "hint": "프로젝트·블록 전환"
+    },
+    "ui.set_inspector_tab": {
+      "tier": 0,
+      "hint": "우측 패널 탭 전환"
+    },
+    "ui.set_floating_panel": {
+      "tier": 0,
+      "hint": "플로팅 패널 토글"
+    },
+    "ui.set_layout": {
+      "tier": 0,
+      "hint": "화면 레이아웃 설정"
+    },
+    "preset.apply": {
+      "tier": 0,
+      "hint": "뷰어 프리셋 적용"
+    },
+    "preset.save": {
+      "tier": 2,
+      "hint": "뷰어 프리셋 저장"
+    },
+    "preset.delete": {
+      "tier": 2,
+      "hint": "뷰어 프리셋 삭제"
+    },
+    "ruler.measure": {
+      "tier": 0,
+      "hint": "자 거리 측정"
+    },
+    "ruler.clear": {
+      "tier": 0,
+      "hint": "자 전체 삭제"
+    },
+    "ruler.set_options": {
+      "tier": 0,
+      "hint": "자 옵션 설정"
+    },
+    "pt.control": {
+      "tier": 0,
+      "hint": "PT 타이밍 경로 제어"
+    },
+    "tool.set": {
+      "tier": 0,
+      "hint": "도구 모드 전환"
+    },
+    "capture.snapshot": {
+      "tier": 0,
+      "hint": "스냅샷 캡처"
+    },
+    "bound.add_from_tcl": {
+      "tier": 1,
+      "hint": "Tcl Bound 추가"
+    },
+    "bound.add_box": {
+      "tier": 1,
+      "hint": "Bound 박스 추가"
+    },
+    "bound.update": {
+      "tier": 1,
+      "hint": "Bound 수정"
+    },
+    "bound.set_options": {
+      "tier": 0,
+      "hint": "Bound 옵션 설정"
+    },
+    "bound.focus": {
+      "tier": 0,
+      "hint": "Bound 확대"
+    },
+    "bound.toggle_violations": {
+      "tier": 0,
+      "hint": "Bound 이탈 강조"
+    },
+    "bound.highlight_targets": {
+      "tier": 0,
+      "hint": "Bound 대상 색칠"
+    },
+    "bound.remove": {
+      "tier": 1,
+      "hint": "Bound 삭제"
+    },
+    "blockage.add": {
+      "tier": 1,
+      "hint": "Blockage 추가"
+    },
+    "blockage.update": {
+      "tier": 1,
+      "hint": "Blockage 수정"
+    },
+    "blockage.remove": {
+      "tier": 1,
+      "hint": "Blockage 삭제"
+    },
+    "blockage.restore": {
+      "tier": 1,
+      "hint": "DEF Blockage 복원"
+    },
+    "blockage.focus": {
+      "tier": 0,
+      "hint": "Blockage 확대"
+    },
+    "blockage.set_draw_mode": {
+      "tier": 0,
+      "hint": "Blockage 그리기 모드"
+    },
+    "sandbox.select_macros": {
+      "tier": 0,
+      "hint": "Sandbox 매크로 선택"
+    },
+    "sandbox.move": {
+      "tier": 1,
+      "hint": "매크로 이동"
+    },
+    "sandbox.align": {
+      "tier": 1,
+      "hint": "매크로 정렬"
+    },
+    "sandbox.stack": {
+      "tier": 1,
+      "hint": "매크로 일렬 배치"
+    },
+    "sandbox.pack_grid": {
+      "tier": 1,
+      "hint": "매크로 격자 배치"
+    },
+    "sandbox.orient": {
+      "tier": 1,
+      "hint": "매크로 방향 변경"
+    },
+    "sandbox.toggle_lock": {
+      "tier": 1,
+      "hint": "매크로 잠금 토글"
+    },
+    "sandbox.set_halo": {
+      "tier": 1,
+      "hint": "매크로 Halo 설정"
+    },
+    "sandbox.set_snap": {
+      "tier": 0,
+      "hint": "스냅·Tcl 옵션 설정"
+    },
+    "sandbox.history": {
+      "tier": 1,
+      "hint": "Sandbox 실행 취소/재실행"
+    },
+    "sandbox.export_tcl": {
+      "tier": 0,
+      "hint": "Sandbox Tcl/CSV 내보내기"
+    },
+    "sandbox.reset": {
+      "tier": 1,
+      "hint": "Sandbox 배치 초기화"
+    },
+    "review.select_step": {
+      "tier": 0,
+      "hint": "체크리스트 항목 이동"
+    },
+    "checklist.open_view": {
+      "tier": 0,
+      "hint": "체크리스트 뷰 열기"
+    },
+    "checklist.add_view": {
+      "tier": 1,
+      "hint": "체크리스트 뷰 추가"
+    },
+    "checklist.rename_view": {
+      "tier": 1,
+      "hint": "체크리스트 뷰 이름 변경"
+    },
+    "checklist.remove_view": {
+      "tier": 1,
+      "hint": "체크리스트 뷰 삭제"
+    },
+    "checklist.reset_view": {
+      "tier": 1,
+      "hint": "체크리스트 뷰 초기화"
+    },
+    "checklist.add_custom_view": {
+      "tier": 1,
+      "hint": "커스텀 뷰 추가"
+    },
+    "checklist.open_custom_view": {
+      "tier": 0,
+      "hint": "커스텀 뷰 열기"
+    },
+    "checklist.rename_custom_view": {
+      "tier": 1,
+      "hint": "커스텀 뷰 이름 변경"
+    },
+    "checklist.remove_custom_view": {
+      "tier": 1,
+      "hint": "커스텀 뷰 삭제"
+    },
+    "checklist.save_template": {
+      "tier": 2,
+      "hint": "체크리스트 템플릿 저장"
+    },
+    "review.add_pin": {
+      "tier": 1,
+      "hint": "리뷰 핀 추가"
+    },
+    "review.manage_pin": {
+      "tier": 1,
+      "hint": "리뷰 핀 관리"
+    },
+    "review.set_verdict": {
+      "tier": 1,
+      "hint": "체크리스트 판정 기록"
+    },
+    "review.set_summary": {
+      "tier": 1,
+      "hint": "종합 의견 작성"
+    },
+    "ahb.manage": {
+      "tier": 1,
+      "hint": "AHB SRAM 목록 관리"
+    },
+    "datapath.manage": {
+      "tier": 1,
+      "hint": "Data-path 관리"
+    },
+    "review.save": {
+      "tier": 2,
+      "hint": "리뷰 DB 저장"
+    },
+    "proposal.save": {
+      "tier": 2,
+      "hint": "배치 제안 DB 저장"
+    },
+    "confluence.open": {
+      "tier": 0,
+      "hint": "Confluence 내보내기 창 열기"
+    }
+  },
+  "reviewQueries": {
+    "get_cells": {
+      "hint": "셀 정보 조회"
+    },
+    "get_nets": {
+      "hint": "넷 정보 조회"
+    },
+    "get_pins": {
+      "hint": "핀 정보 조회"
+    },
+    "query.context": {
+      "hint": "현재 상태 조회"
+    },
+    "query.macros": {
+      "hint": "매크로 조회"
+    },
+    "query.modules": {
+      "hint": "모듈 조회"
+    },
+    "query.cts_clocks": {
+      "hint": "CTS 클럭 조회"
+    },
+    "query.cts_sinks": {
+      "hint": "CTS Sink 조회"
+    },
+    "query.cts_details": {
+      "hint": "CTS 상세 조회"
+    },
+    "query.hotspots": {
+      "hint": "핫스팟 조회"
+    },
+    "query.bounds_oob": {
+      "hint": "Bound 이탈 조회"
+    },
+    "query.blockages": {
+      "hint": "Blockage 목록 조회"
+    },
+    "query.net_routes_diff": {
+      "hint": "배선 ECO Diff 조회"
+    },
+    "query.route_matched_pins": {
+      "hint": "배선 매칭 핀 조회"
+    },
+    "query.pt_paths": {
+      "hint": "PT 타이밍 경로 조회"
+    },
+    "query.review_items": {
+      "hint": "리뷰 항목 조회"
+    },
+    "query.workspace_catalog": {
+      "hint": "카탈로그·프리셋 조회"
+    },
+    "query.metrics": {
+      "hint": "지표 조회"
+    },
+    "query.steps": {
+      "hint": "Step 목록 조회"
+    },
+    "query.versions": {
+      "hint": "버전 목록 조회"
+    },
+    "query.checklist_views": {
+      "hint": "체크리스트 뷰 조회"
+    },
+    "query.sandbox_drc": {
+      "hint": "Sandbox DRC 점검"
+    }
+  },
+  "topActions": {
+    "top.select_block": {
+      "tier": 0,
+      "hint": "블록 선택"
+    },
+    "top.focus_point": {
+      "tier": 0,
+      "hint": "좌표 포커스"
+    },
+    "top.set_protocol_filter": {
+      "tier": 0,
+      "hint": "프로토콜 필터"
+    },
+    "top.set_focus_connected": {
+      "tier": 0,
+      "hint": "연결 버스 집중 모드"
+    },
+    "top.set_inspector_tab": {
+      "tier": 0,
+      "hint": "TOP 패널 탭 전환"
+    },
+    "top.select_saved_plan": {
+      "tier": 0,
+      "hint": "저장 계획 불러오기"
+    },
+    "top.set_die": {
+      "tier": 1,
+      "hint": "TOP Die 크기 설정"
+    },
+    "top.create_blank_plan": {
+      "tier": 1,
+      "hint": "백지 TOP 계획 생성"
+    },
+    "top.reset_from_base_def": {
+      "tier": 1,
+      "hint": "DEF 기준 초기화"
+    },
+    "top.add_blackbox": {
+      "tier": 1,
+      "hint": "블랙박스 블록 추가"
+    },
+    "top.remove_block": {
+      "tier": 1,
+      "hint": "블록 삭제"
+    },
+    "top.move_block": {
+      "tier": 1,
+      "hint": "블록 이동"
+    },
+    "top.resize_block": {
+      "tier": 1,
+      "hint": "블록 크기 조정"
+    },
+    "top.autofit_block": {
+      "tier": 1,
+      "hint": "Util 자동 맞춤"
+    },
+    "top.orient_block": {
+      "tier": 1,
+      "hint": "블록 방향 회전/반전"
+    },
+    "top.toggle_lock": {
+      "tier": 1,
+      "hint": "블록 잠금 토글"
+    },
+    "top.carve_l_notch": {
+      "tier": 1,
+      "hint": "L자 노치 편집"
+    },
+    "top.swap_real_db": {
+      "tier": 1,
+      "hint": "실제 DB로 교체"
+    },
+    "top.switch_to_blackbox": {
+      "tier": 1,
+      "hint": "블랙박스 전환"
+    },
+    "top.add_bus_link": {
+      "tier": 1,
+      "hint": "버스 링크 추가"
+    },
+    "top.align_blocks": {
+      "tier": 1,
+      "hint": "블록 정렬"
+    },
+    "top.stack_blocks": {
+      "tier": 1,
+      "hint": "블록 배치"
+    },
+    "top.save_plan": {
+      "tier": 2,
+      "hint": "계획 저장"
+    },
+    "top.delete_plan": {
+      "tier": 2,
+      "hint": "계획 삭제"
+    }
+  },
+  "topQueries": {
+    "query.top_diagnose": {
+      "hint": "TOP 전체 진단"
+    },
+    "query.top_blocks": {
+      "hint": "TOP 블록 조회"
+    },
+    "query.top_buses": {
+      "hint": "TOP 버스 조회"
+    },
+    "query.top_catalog": {
+      "hint": "TOP 카탈로그 조회"
+    }
+  },
+  "extraHints": {
+    "python.run": "Python 계산"
+  }
+}

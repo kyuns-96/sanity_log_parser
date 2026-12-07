@@ -9,10 +9,11 @@ Floorplan 리뷰 페이지(`/?page=floorplan`)와 TOP Floorplan Planning 워크�
 
 AI 코파일럿은 브라우저의 결정적 실행 엔진과 OA 서버의 허용 목록 기반 플래너로 분리됩니다.
 
-- **프론트엔드 스키마**: `oa/dashboard/src/features/floorplan/floorplanCommandSchema.ts` (Review), `topCommandSchema.ts` (TOP)
-- **프론트엔드 실행/조회/Undo/컨텍스트**: `oa/dashboard/src/features/floorplan/floorplanCommandEngine.ts`, `topCommandEngine.ts`, `canvas/types.ts`, `FloorplanCanvas.tsx`, `FloorplanReviewPage.tsx`, `FloorplanSplitPane.tsx`
-- **스트리밍 Thinking 힌트 라벨**: `oa/dashboard/src/features/floorplan/aiCommandStream.ts` (`HINT_LABELS`)
-- **OA 서버 플래너·Allowlist·Sanitizer·프롬프트**: `oa/floorplan/ai_planner.py` (`FLOORPLAN_AI_PROMPT_VERSION = "oa-floorplan-copilot-v4"`)
+- **단일 선언형 커맨드 카탈로그 (위험 등급·허용 목록·한국어 힌트 라벨)**: `oa/dashboard/src/features/floorplan/command/aiCommandCatalog.json` 및 동일 내용의 `oa/floorplan/planner/ai_command_catalog.json`
+- **프론트엔드 스키마**: `oa/dashboard/src/features/floorplan/command/schemaTypes.ts`·`schemaConstants.ts`·`validateActionView.ts`·`validateActionEdit.ts`·`validateQueryAndEnvelope.ts` (배럴 진입점 `floorplanCommandSchema.ts`), `topCommandSchema.ts` (TOP)
+- **프론트엔드 실행/조회/Undo/컨텍스트**: `oa/dashboard/src/features/floorplan/command/*` (`engineTypesAndMatchers.ts`, `actionExecutorView.ts`, `actionExecutorEdit.ts`, `queryRunnerSync.ts`, `queryRunnerAsync.ts`, `undoSnapshot.ts`, `contextDigest.ts`, `capabilityGuards.ts`, `localInterpreter.ts` — 배럴 진입점 `floorplanCommandEngine.ts`), `topCommandEngine.ts`, `canvas/*`, `page/*`
+- **스트리밍 Thinking 힌트 라벨**: `oa/dashboard/src/features/floorplan/aiCommandStream.ts` (`aiCommandCatalog.json`에서 `HINT_LABELS` 자동 구성)
+- **OA 서버 플래너·Allowlist·Sanitizer·프롬프트**: `oa/floorplan/planner/*` (`catalog.py`, `prompts.py`, `lenient_json.py`, `weak_normalizer.py`, `sanitize_review.py`, `sanitize_guards.py`, `runtime.py` — 호환 파사드 `oa/floorplan/ai_planner.py`, `FLOORPLAN_AI_PROMPT_VERSION = "oa-floorplan-copilot-v4"`)
 - **서버 Python 계산 샌드박스 (`mode: "compute"`)**: [AI_PYTHON_SANDBOX.md](AI_PYTHON_SANDBOX.md)
 
 ### 3단계 위험 등급 (Risk Tier)

@@ -1,0 +1,1128 @@
+"""Strict schema sanitizer for Floorplan Review actions (`_sanitize_action`)."""
+from __future__ import annotations
+
+from typing import Any
+
+from .catalog import (
+    ALLOWED_ACTION_TYPES,
+    ALLOWED_ALIGN_EDGES,
+    ALLOWED_BLOCKAGE_KINDS,
+    ALLOWED_CELL_KIND_FILTERS,
+    ALLOWED_COMPARE_LAYOUTS,
+    ALLOWED_CTS_COLORS,
+    ALLOWED_CTS_ROUTE_COLORS,
+    ALLOWED_CTS_TABS,
+    ALLOWED_DENSITY_MODES,
+    ALLOWED_DRIVE_FOCUS_BUCKETS,
+    ALLOWED_INSPECTOR_TABS,
+    ALLOWED_LAYERS,
+    ALLOWED_MACRO_HIGHLIGHT_KINDS,
+    ALLOWED_ORIENTS,
+    ALLOWED_OVERALL_VERDICTS,
+    ALLOWED_PACK_CORNERS,
+    ALLOWED_PACK_FLOWS,
+    ALLOWED_PACK_SORTS,
+    ALLOWED_PT_ACTIONS,
+    ALLOWED_SPATIAL_SIDES,
+    ALLOWED_TOOLS,
+    ALLOWED_VERDICTS,
+    ALLOWED_VT_FILTER_MODES,
+    ALLOWED_VT_FOCUS_CLASSES,
+    MAX_PATTERNS_PER_HIGHLIGHT,
+)
+from .lenient_json import (
+    _clean_bbox,
+    _clean_pane,
+    _clean_str,
+    _coerce_bool,
+    _coerce_num,
+    _is_finite_num,
+)
+from .weak_normalizer import (
+    _KO_ALIGN_MAP,
+    _KO_CORNER_MAP,
+    _KO_LAYOUT_MAP,
+    _normalize_weak_action_dict,
+)
+
+def _sanitize_action(raw: Any) -> dict[str, Any] | None:
+    """Validate and normalize a single Review action against the strict Floorplan allowlist."""
+    norm = _normalize_weak_action_dict(raw, "review")
+    if norm is None:
+        return None
+    action_type = _clean_str(norm.get("type"), 64)
+    if not action_type or action_type not in ALLOWED_ACTION_TYPES:
+        return None
+
+    raw = norm
+    out: dict[str, Any] = {"type": action_type}
+    pane = _clean_pane(raw.get("pane"))
+    if pane is not None:
+        out["pane"] = pane
+
+    if action_type == "camera.pan_zoom":
+        for k in ("zoom", "panX", "panY"):
+            v = _coerce_num(raw.get(k))
+            if v is not None:
+                out[k] = max(0.5, min(1_000_000.0, v)) if k == "zoom" else v
+        return out if any(k in out for k in ("zoom", "panX", "panY")) else None
+
+    if action_type == "camera.focus_point":
+        xv = _coerce_num(raw.get("x"))
+        yv = _coerce_num(raw.get("y"))
+        if xv is None or yv is None:
+            return None
+        out["x"] = xv
+        out["y"] = yv
+        mz = _coerce_num(raw.get("minZoom"))
+        if mz is not None:
+            out["minZoom"] = max(0.5, min(1_000_000.0, mz))
+        return out
+
+    if action_type == "camera.focus_bbox":
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is None:
+            return None
+        out["bbox"] = bbox
+        pr = _coerce_num(raw.get("paddingRatio"))
+        if pr is not None:
+            out["paddingRatio"] = max(0.0, min(1.0, pr))
+        return out
+
+    if action_type == "camera.focus_cell":
+        cname = _clean_str(raw.get("name") or raw.get("query") or raw.get("cell") or raw.get("inst"), 240)
+        xv = _coerce_num(raw.get("x"))
+        yv = _coerce_num(raw.get("y"))
+        if not cname and (xv is None or yv is None):
+            return None
+        if cname:
+            out["name"] = cname
+        if xv is not None and yv is not None:
+            out["x"] = xv
+            out["y"] = yv
+        mz = _coerce_num(raw.get("minZoom"))
+        if mz is not None:
+            out["minZoom"] = max(0.5, min(1_000_000.0, mz))
+        return out
+
+    if action_type in {"camera.focus_macro", "camera.focus_module"}:
+        q = _clean_str(raw.get("query"), 240)
+        if not q:
+            return None
+        out["query"] = q
+        flag = "select" if action_type == "camera.focus_macro" else "highlight"
+        bv = _coerce_bool(raw.get(flag))
+        if bv is not None:
+            out[flag] = bv
+        return out
+
+    if action_type in {"viewport.set_fullscreen", "view.set_ahb_highlight", "split.set_camera_sync", "bound.toggle_violations"}:
+        bv = _coerce_bool(raw.get("enabled"))
+        if bv is None:
+            return None
+        out["enabled"] = bv
+        return out
+
+    if action_type == "view.set_layers":
+        layers = raw.get("layers")
+        if not isinstance(layers, dict):
+            return None
+        cleaned = {}
+        for k, v in layers.items():
+            if k in ALLOWED_LAYERS:
+                bv = _coerce_bool(v)
+                if bv is not None:
+                    cleaned[k] = bv
+        if not cleaned:
+            return None
+        out["layers"] = cleaned
+        return out
+
+    if action_type == "view.set_color_by":
+        if raw.get("colorBy") not in ("kind", "bist"):
+            return None
+        out["colorBy"] = raw["colorBy"]
+        if isinstance(raw.get("bistGroup"), str):
+            out["bistGroup"] = raw["bistGroup"].strip()[:160]
+        return out
+
+    if action_type == "heatmap.set":
+        if raw.get("mode") not in ALLOWED_DENSITY_MODES:
+            return None
+        out["mode"] = raw["mode"]
+        vt = _coerce_num(raw.get("vtMinLvtPct"))
+        if vt is not None:
+            out["vtMinLvtPct"] = max(0, min(100, round(vt)))
+        vsl = _coerce_bool(raw.get("vtSplitLlp"))
+        if vsl is not None:
+            out["vtSplitLlp"] = vsl
+        if raw.get("vtFocusClass") in ALLOWED_VT_FOCUS_CLASSES:
+            out["vtFocusClass"] = raw["vtFocusClass"]
+        if raw.get("vtFilterMode") in ALLOWED_VT_FILTER_MODES:
+            out["vtFilterMode"] = raw["vtFilterMode"]
+        vtp = _coerce_num(raw.get("vtTargetPct"))
+        if vtp is not None:
+            out["vtTargetPct"] = round(max(0.1, min(100.0, vtp)), 1)
+        if raw.get("driveFocusBucket") in ALLOWED_DRIVE_FOCUS_BUCKETS:
+            out["driveFocusBucket"] = raw["driveFocusBucket"]
+        dmp = _coerce_num(raw.get("driveMinPct"))
+        if dmp is not None:
+            out["driveMinPct"] = max(0, min(100, round(dmp)))
+        rm = _coerce_num(raw.get("routingMinPct"))
+        if rm is not None:
+            out["routingMinPct"] = max(0, min(150, round(rm)))
+        rl = raw.get("routingLayer")
+        if isinstance(rl, int) and not isinstance(rl, bool):
+            out["routingLayer"] = rl
+        elif isinstance(rl, str) and rl.strip():
+            out["routingLayer"] = rl.strip()[:48]
+        return out
+
+    if action_type == "heatmap.save_target_lvt":
+        v = _coerce_num(raw.get("targetLvtPct"))
+        if v is None:
+            return None
+        out["targetLvtPct"] = round(max(0.1, min(100.0, v)), 1)
+        return out
+
+    if action_type == "pins.set_state":
+        ev = _coerce_bool(raw.get("enabled"))
+        if ev is not None:
+            out["enabled"] = ev
+        if raw.get("colorMode") in ("layer", "direction"):
+            out["colorMode"] = raw["colorMode"]
+        return out if ("enabled" in out or "colorMode" in out) else None
+
+    if action_type == "routes.set_state":
+        for bk in ("enabled", "showVias", "showDiffContext", "forceViewport"):
+            bv = _coerce_bool(raw.get(bk))
+            if bv is not None:
+                out[bk] = bv
+        if raw.get("mode") in ("viewport", "search", "diff"):
+            out["mode"] = raw["mode"]
+        op = _coerce_num(raw.get("opacity"))
+        if op is not None:
+            out["opacity"] = round(max(0.1, min(1.0, op)), 2)
+        lv = raw.get("layers")
+        if lv in ("all", "none"):
+            out["layers"] = lv
+        elif isinstance(lv, list):
+            ls = [s for s in (_clean_str(x, 32) for x in lv[:24]) if s]
+            out["layers"] = ls
+        return out if len(out) > (2 if "pane" in out else 1) else None
+
+    if action_type == "routes.search":
+        q = _clean_str(raw.get("query") or raw.get("pattern") or raw.get("net"), 240)
+        if not q:
+            return None
+        out["query"] = q
+        if raw.get("kind") in ("prefix", "exact"):
+            out["kind"] = raw["kind"]
+        ev = _coerce_bool(raw.get("enable"))
+        if ev is not None:
+            out["enable"] = ev
+        return out
+
+    if action_type == "routes.focus_pin":
+        if _clean_str(raw.get("pinId"), 120):
+            out["pinId"] = _clean_str(raw.get("pinId"), 120)
+        if _clean_str(raw.get("pinName"), 240):
+            out["pinName"] = _clean_str(raw.get("pinName"), 240)
+        idx = _coerce_num(raw.get("index"))
+        if idx is not None:
+            out["index"] = max(0, int(idx))
+        return out if any(k in out for k in ("pinId", "pinName", "index")) else None
+
+    if action_type == "cells.set_filter":
+        k = _clean_str(raw.get("kind") or raw.get("cellType"), 24)
+        k_norm = {"normal": "std", "all": "all", "ff": "ff", "lat": "lat", "seq": "seq", "std": "std"}.get((k or "").lower())
+        if k_norm not in ALLOWED_CELL_KIND_FILTERS:
+            return None
+        out["kind"] = k_norm
+        return out
+
+    if action_type == "cells.select":
+        if raw.get("mode") in ("replace", "add", "clear"):
+            out["mode"] = raw["mode"]
+        if isinstance(raw.get("names"), list):
+            ns = [s for s in (_clean_str(n, 240) for n in raw["names"][:200]) if s]
+            if ns:
+                out["names"] = ns
+        if _clean_str(raw.get("pattern"), 200):
+            out["pattern"] = _clean_str(raw.get("pattern"), 200)
+        ct_raw = _clean_str(raw.get("cellType"), 32)
+        if ct_raw:
+            ct = _CELL_TYPE_ALIASES.get(ct_raw.lower())
+            if ct in ("all", "ff", "lat", "seq", "normal"):
+                out["cellType"] = ct
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
+        lim = _coerce_num(raw.get("limit"))
+        if lim is not None:
+            out["limit"] = max(1, min(200, int(lim)))
+        for bk in ("focus", "selectMode"):
+            bv = _coerce_bool(raw.get(bk))
+            if bv is not None:
+                out[bk] = bv
+        return out
+
+    if action_type == "cells.paint":
+        act_op = raw.get("action") or raw.get("operation")
+        if act_op not in ("paint", "unpaint", "clear_color", "clear_all", "select_color", "focus_selected"):
+            return None
+        out["action"] = act_op
+        if _clean_str(raw.get("color"), 32):
+            out["color"] = _clean_str(raw.get("color"), 32)
+        fv = _coerce_bool(raw.get("focus"))
+        if fv is not None:
+            out["focus"] = fv
+        return out
+
+    if action_type == "cells.clear_highlight":
+        return out
+
+    if action_type == "modules.manage":
+        op = raw.get("operation")
+        if op not in ("rename", "recolor", "remove", "ungroup", "reset_offsets"):
+            return None
+        out["operation"] = op
+        if op != "reset_offsets":
+            tgt = _clean_str(raw.get("target") or raw.get("groupName") or raw.get("module"), 240)
+            if not tgt:
+                return None
+            out["target"] = tgt
+        if op == "rename":
+            nn = _clean_str(raw.get("newName") or raw.get("title"), 80)
+            if not nn:
+                return None
+            out["newName"] = nn
+        if op == "recolor" and _clean_str(raw.get("color"), 32):
+            out["color"] = _clean_str(raw.get("color"), 32)
+        return out
+
+    if action_type == "heatmap.set_delta":
+        bv = _coerce_bool(raw.get("enabled"))
+        if bv is None:
+            return None
+        out["enabled"] = bv
+        if _clean_str(raw.get("compareStep"), 64):
+            out["compareStep"] = _clean_str(raw.get("compareStep"), 64)
+        if _clean_str(raw.get("compareFpId"), 120):
+            out["compareFpId"] = _clean_str(raw.get("compareFpId"), 120)
+        return out
+
+    if action_type in {"macros.highlight", "modules.highlight", "modules.create_group"}:
+        _side_map = {
+            "left": "left", "l": "left", "w": "left", "west": "left", "왼쪽": "left", "좌": "left", "좌측": "left", "좌반": "left", "왼쪽절반": "left",
+            "right": "right", "r": "right", "e": "right", "east": "right", "오른쪽": "right", "우": "right", "우측": "right", "우반": "right", "오른쪽절반": "right",
+            "top": "top", "t": "top", "n": "top", "north": "top", "위": "top", "위쪽": "top", "상": "top", "상단": "top", "상반": "top",
+            "bottom": "bottom", "b": "bottom", "s": "bottom", "south": "bottom", "아래": "bottom", "아래쪽": "bottom", "하": "bottom", "하단": "bottom", "하반": "bottom",
+            "top_left": "top_left", "topleft": "top_left", "nw": "top_left", "좌상": "top_left", "좌상단": "top_left", "왼쪽위": "top_left",
+            "top_right": "top_right", "topright": "top_right", "ne": "top_right", "우상": "top_right", "우상단": "top_right", "오른쪽위": "top_right",
+            "bottom_left": "bottom_left", "bottomleft": "bottom_left", "sw": "bottom_left", "좌하": "bottom_left", "좌하단": "bottom_left", "왼쪽아래": "bottom_left",
+            "bottom_right": "bottom_right", "bottomright": "bottom_right", "se": "bottom_right", "우하": "bottom_right", "우하단": "bottom_right", "오른쪽아래": "bottom_right",
+        }
+        _kind_map = {
+            "all": "all", "전체": "all", "모두": "all",
+            "sram": "sram", "srams": "sram", "memory": "sram", "mem": "sram", "메모리": "sram",
+            "ip": "ip", "hard_ip": "ip", "hardip": "ip", "하드ip": "ip",
+            "macro": "macro", "macros": "macro", "hard_macro": "macro", "hardmacro": "macro", "매크로": "macro", "하드매크로": "macro",
+            "non_sram": "non_sram", "nonsram": "non_sram", "non-sram": "non_sram",
+        }
+        pats = raw.get("patterns")
+        cleaned_pats: list[str] = []
+        if isinstance(pats, list):
+            cleaned_pats = [s for s in (_clean_str(p, 240) for p in pats[:MAX_PATTERNS_PER_HIGHLIGHT]) if s]
+        elif isinstance(pats, str) and pats.strip():
+            s = _clean_str(pats, 240)
+            if s:
+                cleaned_pats = [s]
+        if cleaned_pats:
+            out["patterns"] = cleaned_pats
+
+        raw_kind = _clean_str(raw.get("kind") or raw.get("cellType"), 40)
+        if raw_kind:
+            mk = _kind_map.get(raw_kind.lower().replace("-", "_").replace(" ", ""))
+            if mk in ALLOWED_MACRO_HIGHLIGHT_KINDS:
+                out["kind"] = mk
+
+        raw_side = _clean_str(raw.get("side") or raw.get("region") or raw.get("corner"), 40)
+        if raw_side:
+            ms = _side_map.get(raw_side.lower().replace("-", "_").replace(" ", ""))
+            if ms in ALLOWED_SPATIAL_SIDES:
+                out["side"] = ms
+
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
+
+        for sk in ("master", "bistGroup", "module"):
+            sv = _clean_str(raw.get(sk), 200)
+            if sv:
+                out[sk] = sv
+
+        has_filter = any(k in out for k in ("patterns", "kind", "side", "bbox", "master", "bistGroup", "module"))
+        if action_type == "macros.highlight":
+            if not has_filter:
+                out["kind"] = "all"
+            gn = _clean_str(raw.get("groupName"), 80)
+            if gn:
+                out["groupName"] = gn
+            dc = _coerce_bool(raw.get("distinctColors"))
+            if dc is not None:
+                out["distinctColors"] = dc
+        elif action_type == "modules.create_group":
+            gn = _clean_str(raw.get("groupName"), 80)
+            if not gn or not has_filter:
+                return None
+            out["groupName"] = gn
+        else:
+            if not has_filter:
+                return None
+
+        if _clean_str(raw.get("color"), 32):
+            out["color"] = _clean_str(raw.get("color"), 32)
+        cp = _coerce_bool(raw.get("clearPrevious"))
+        if cp is not None:
+            out["clearPrevious"] = cp
+        if action_type in {"macros.highlight", "modules.highlight"}:
+            ff = _coerce_bool(raw.get("focusFirst"))
+            if ff is not None:
+                out["focusFirst"] = ff
+        return out
+
+    if action_type == "cts.set_state":
+        for bk in (
+            "enabled", "includeDerivedClocks", "showSinks", "showMacroSinks",
+            "showBounds", "showClockCells", "showTrunkRoutes", "showLeafRoutes", "highlightNdrShield",
+            "showLongestPathGenPoints", "fitLongestPaths",
+        ):
+            bv = _coerce_bool(raw.get(bk))
+            if bv is not None:
+                out[bk] = bv
+        if raw.get("clock") is None and "clock" in raw:
+            out["clock"] = None
+        elif _clean_str(raw.get("clock"), 160):
+            out["clock"] = _clean_str(raw.get("clock"), 160)
+        if raw.get("colorBy") in ALLOWED_CTS_COLORS:
+            out["colorBy"] = raw["colorBy"]
+        if raw.get("routeColorBy") in ALLOWED_CTS_ROUTE_COLORS:
+            out["routeColorBy"] = raw["routeColorBy"]
+        sb = _coerce_num(raw.get("subtreeBuckets"))
+        if sb is not None and int(sb) in (8, 12, 20):
+            out["subtreeBuckets"] = int(sb)
+        if raw.get("selectedNodeId") is None and "selectedNodeId" in raw:
+            out["selectedNodeId"] = None
+        else:
+            sn = _coerce_num(raw.get("selectedNodeId"))
+            if sn is not None:
+                out["selectedNodeId"] = max(0, int(sn))
+        if isinstance(raw.get("longestPathClocks"), list):
+            lpc = [s for s in (_clean_str(c, 160) for c in raw["longestPathClocks"][:16]) if s]
+            out["longestPathClocks"] = lpc
+        if raw.get("selectedDepth") is None and "selectedDepth" in raw:
+            out["selectedDepth"] = None
+        else:
+            sd = _coerce_num(raw.get("selectedDepth"))
+            if sd is not None:
+                out["selectedDepth"] = max(0, min(64, int(sd)))
+        for rk in ("latencyRangePs", "skewRangePs"):
+            if rk in raw:
+                rv = raw[rk]
+                if rv is None:
+                    out[rk] = None
+                elif isinstance(rv, list) and len(rv) == 2:
+                    n0, n1 = _coerce_num(rv[0]), _coerce_num(rv[1])
+                    if n0 is not None and n1 is not None:
+                        out[rk] = [min(n0, n1), max(n0, n1)]
+        if raw.get("boundName") is None and "boundName" in raw:
+            out["boundName"] = None
+        elif _clean_str(raw.get("boundName"), 160):
+            out["boundName"] = _clean_str(raw.get("boundName"), 160)
+        return out
+
+    if action_type == "cts.focus_sink":
+        mode = raw.get("mode")
+        if mode not in ("worst_latency", "worst_skew", "oob", "index"):
+            return None
+        out["mode"] = mode
+        si = _coerce_num(raw.get("sinkIdx"))
+        if si is not None:
+            out["sinkIdx"] = max(0, int(si))
+        elif mode == "index":
+            return None
+        if _clean_str(raw.get("clock"), 160):
+            out["clock"] = _clean_str(raw.get("clock"), 160)
+        mz = _coerce_num(raw.get("minZoom"))
+        if mz is not None:
+            out["minZoom"] = max(0.5, min(1_000_000.0, mz))
+        return out
+
+    if action_type == "cts.open_tab":
+        if raw.get("tab") not in ALLOWED_CTS_TABS:
+            return None
+        out["tab"] = raw["tab"]
+        return out
+
+    if action_type == "cts.open_tree_split":
+        axis = _KO_LAYOUT_MAP.get(str(raw.get("axis") or "").strip().lower(), raw.get("axis"))
+        if axis in ("row", "col"):
+            out["axis"] = axis
+        if raw.get("graphMode") in ("hierarchy", "latency", "levels", "hist"):
+            out["graphMode"] = raw["graphMode"]
+        return out
+
+    if action_type == "tabs.reorder":
+        ti = _coerce_num(raw.get("toIndex"))
+        if ti is None:
+            return None
+        out["toIndex"] = max(0, int(ti))
+        if _clean_str(raw.get("tabId"), 120):
+            out["tabId"] = _clean_str(raw.get("tabId"), 120)
+        fi = _coerce_num(raw.get("fromIndex"))
+        if fi is not None:
+            out["fromIndex"] = max(0, int(fi))
+        return out
+
+    if action_type == "split.set_pane_view":
+        if raw.get("viewMode") not in ("layout", "cts_tree"):
+            return None
+        out["viewMode"] = raw["viewMode"]
+        return out
+
+    if action_type == "split.set_ratio":
+        r = _coerce_num(raw.get("ratio"))
+        if r is None:
+            return None
+        out["ratio"] = round(max(0.2, min(0.8, r)), 3)
+        if _clean_str(raw.get("branchId"), 120):
+            out["branchId"] = _clean_str(raw.get("branchId"), 120)
+        return out
+
+    if action_type == "scope.select_workspace":
+        for sk in ("project", "block", "version"):
+            sv = _clean_str(raw.get(sk), 120)
+            if sv:
+                out[sk] = sv
+        return out if any(k in out for k in ("project", "block", "version")) else None
+
+    if action_type == "ui.set_layout":
+        sp = _coerce_bool(raw.get("stepProgression"))
+        if sp is not None:
+            out["stepProgression"] = sp
+        if raw.get("inspectorWidth") in ("auto", "narrow", "wide"):
+            out["inspectorWidth"] = raw["inspectorWidth"]
+        if raw.get("reuseDialog") in ("close", "project", "presets", "viewer-presets", "json"):
+            out["reuseDialog"] = raw["reuseDialog"]
+        if raw.get("topReviewMode") in ("planner", "viewer"):
+            out["topReviewMode"] = raw["topReviewMode"]
+        if isinstance(raw.get("metricsUploadId"), str):
+            out["metricsUploadId"] = raw["metricsUploadId"].strip()[:120]
+        return out if len(out) > (2 if "pane" in out else 1) else None
+
+    if action_type == "preset.save":
+        nm = _clean_str(raw.get("name") or raw.get("title"), 120)
+        if not nm:
+            return None
+        out["name"] = nm
+        if raw.get("scope") in ("personal", "shared"):
+            out["scope"] = raw["scope"]
+        return out
+
+    if action_type == "preset.delete":
+        tgt = _clean_str(raw.get("target") or raw.get("name") or raw.get("id"), 120)
+        if not tgt:
+            return None
+        out["target"] = tgt
+        return out
+
+    if action_type == "ruler.set_options":
+        if raw.get("subMode") in ("measure", "chop"):
+            out["subMode"] = raw["subMode"]
+        for bk in ("autoChop", "channelsOnly", "snapOn", "manhattan", "explode", "undo"):
+            bv = _coerce_bool(raw.get(bk))
+            if bv is not None:
+                out[bk] = bv
+        ri = _coerce_num(raw.get("removeIndex"))
+        if ri is not None:
+            out["removeIndex"] = max(0, int(ri))
+        return out if len(out) > (2 if "pane" in out else 1) else None
+
+    if action_type == "pt.control":
+        act = raw.get("action")
+        if act not in ALLOWED_PT_ACTIONS:
+            return None
+        out["action"] = act
+        if _clean_str(raw.get("pathId"), 120):
+            out["pathId"] = _clean_str(raw.get("pathId"), 120)
+        sw = _coerce_bool(raw.get("showWaypoints"))
+        if sw is not None:
+            out["showWaypoints"] = sw
+        if act == "import_text":
+            rt = _clean_str(raw.get("reportText"), 32000)
+            if not rt:
+                return None
+            out["reportText"] = rt
+            if raw.get("importMode") in ("replace", "append"):
+                out["importMode"] = raw["importMode"]
+        si = _coerce_num(raw.get("stageIndex"))
+        if si is not None:
+            out["stageIndex"] = max(0, int(si))
+        return out
+
+    if action_type == "split.split":
+        axis = _KO_LAYOUT_MAP.get(str(raw.get("axis") or "").strip().lower(), raw.get("axis"))
+        if axis not in ("row", "col"):
+            return None
+        out["axis"] = axis
+        sp = _clean_pane(raw.get("sourcePane"))
+        if sp is not None:
+            out["sourcePane"] = sp
+        if _clean_str(raw.get("targetStep"), 48):
+            out["targetStep"] = _clean_str(raw.get("targetStep"), 48)
+        return out
+
+    if action_type == "split.compare":
+        raw_panes = raw.get("panes")
+        if not isinstance(raw_panes, list) or not (2 <= len(raw_panes) <= 4):
+            return None
+        cleaned_panes: list[dict[str, Any]] = []
+        for item in raw_panes[:4]:
+            if not isinstance(item, dict):
+                return None
+            item = _normalize_keys_dict(item)
+            p_out: dict[str, Any] = {}
+            for sk, max_l in (("project", 120), ("block", 120), ("version", 120), ("step", 80), ("fpId", 120)):
+                sv = _clean_str(item.get(sk), max_l)
+                if sv:
+                    p_out[sk] = sv
+            if item.get("densityMap") in ALLOWED_DENSITY_MODES:
+                p_out["densityMap"] = item["densityMap"]
+            vt = _coerce_num(item.get("vtMinLvtPct"))
+            if vt is not None:
+                p_out["vtMinLvtPct"] = max(0, min(100, round(vt)))
+            rm = _coerce_num(item.get("routingMinPct"))
+            if rm is not None:
+                p_out["routingMinPct"] = max(0, min(150, round(rm)))
+            rl = item.get("routingLayer")
+            if isinstance(rl, int) and not isinstance(rl, bool):
+                p_out["routingLayer"] = rl
+            elif isinstance(rl, str) and rl.strip():
+                p_out["routingLayer"] = rl.strip()[:48]
+            ce = _coerce_bool(item.get("ctsEnabled"))
+            if ce is not None:
+                p_out["ctsEnabled"] = ce
+            if item.get("ctsColorBy") in ALLOWED_CTS_COLORS:
+                p_out["ctsColorBy"] = item["ctsColorBy"]
+            if item.get("colorBy") in ("kind", "bist"):
+                p_out["colorBy"] = item["colorBy"]
+            cleaned_panes.append(p_out)
+        if len(cleaned_panes) < 2:
+            return None
+        out["panes"] = cleaned_panes
+        if raw.get("layout") in ALLOWED_COMPARE_LAYOUTS:
+            out["layout"] = raw["layout"]
+        cs = _coerce_bool(raw.get("cameraSync"))
+        if cs is not None:
+            out["cameraSync"] = cs
+        return out
+
+    if action_type == "split.focus":
+        p = _clean_pane(raw.get("pane"))
+        if p is None or p in ("all", "focused"):
+            return None
+        out["pane"] = p
+        return out
+
+    if action_type == "ui.set_inspector_tab":
+        if raw.get("tab") not in ALLOWED_INSPECTOR_TABS:
+            return None
+        out["tab"] = raw["tab"]
+        return out
+
+    if action_type == "tool.set":
+        if raw.get("tool") not in ALLOWED_TOOLS:
+            return None
+        out["tool"] = raw["tool"]
+        return out
+
+    if action_type == "bound.add_box":
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is None:
+            return None
+        out["bbox"] = bbox
+        if _clean_str(raw.get("name"), 80):
+            out["name"] = _clean_str(raw.get("name"), 80)
+        if raw.get("boundType") in ("fence", "guide", "soft", "exclusive", "movebound", "region"):
+            out["boundType"] = raw["boundType"]
+        if raw.get("sourceTool") in ("fusion_compiler", "innovus"):
+            out["sourceTool"] = raw["sourceTool"]
+        if isinstance(raw.get("memberPatterns"), list):
+            pats = [s for s in (_clean_str(p, 240) for p in raw["memberPatterns"][:20]) if s]
+            if pats:
+                out["memberPatterns"] = pats
+        ffo = _coerce_bool(raw.get("ffOnly"))
+        if ffo is not None:
+            out["ffOnly"] = ffo
+        return out
+
+    if action_type == "bound.update":
+        nid = _clean_str(raw.get("nameOrId") or raw.get("target"), 120)
+        if not nid:
+            return None
+        out["nameOrId"] = nid
+        if _clean_str(raw.get("name"), 80):
+            out["name"] = _clean_str(raw.get("name"), 80)
+        if raw.get("boundType") in ("fence", "guide", "soft", "exclusive", "movebound", "region"):
+            out["boundType"] = raw["boundType"]
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
+        ffo = _coerce_bool(raw.get("ffOnly"))
+        if ffo is not None:
+            out["ffOnly"] = ffo
+        if isinstance(raw.get("memberPatterns"), list):
+            out["memberPatterns"] = [s for s in (_clean_str(p, 240) for p in raw["memberPatterns"][:20]) if s]
+        if _clean_str(raw.get("color"), 32):
+            out["color"] = _clean_str(raw.get("color"), 32)
+        if isinstance(raw.get("note"), str):
+            out["note"] = raw["note"][:500]
+        return out
+
+    if action_type == "bound.set_options":
+        for bk in ("drawMode", "drawFfOnly"):
+            bv = _coerce_bool(raw.get(bk))
+            if bv is not None:
+                out[bk] = bv
+        if raw.get("preferredTool") in ("fusion_compiler", "innovus"):
+            out["preferredTool"] = raw["preferredTool"]
+        return out if len(out) > (2 if "pane" in out else 1) else None
+
+    if action_type == "blockage.add":
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is None:
+            return None
+        out["bbox"] = bbox
+        if _clean_str(raw.get("name"), 80):
+            out["name"] = _clean_str(raw.get("name"), 80)
+        kind_raw = str(raw.get("kind") or "").strip().lower()
+        kind_map = {
+            "hard": "blockage", "hard_blockage": "blockage", "blockage": "blockage",
+            "soft": "soft_blockage", "soft_blockage": "soft_blockage",
+            "partial": "partial_blockage", "partial_blockage": "partial_blockage",
+        }
+        mk = kind_map.get(kind_raw)
+        if mk in ALLOWED_BLOCKAGE_KINDS:
+            out["kind"] = mk
+        mdp = _coerce_num(raw.get("maxDensityPct"))
+        if mdp is not None:
+            out["maxDensityPct"] = max(1, min(99, round(mdp)))
+        if isinstance(raw.get("note"), str):
+            out["note"] = raw["note"][:500]
+        return out
+
+    if action_type == "blockage.update":
+        tgt = _clean_str(raw.get("target") or raw.get("nameOrId") or raw.get("id"), 120)
+        if not tgt:
+            return None
+        out["target"] = tgt
+        if _clean_str(raw.get("name"), 80):
+            out["name"] = _clean_str(raw.get("name"), 80)
+        kind_raw = str(raw.get("kind") or "").strip().lower()
+        kind_map = {
+            "hard": "blockage", "hard_blockage": "blockage", "blockage": "blockage",
+            "soft": "soft_blockage", "soft_blockage": "soft_blockage",
+            "partial": "partial_blockage", "partial_blockage": "partial_blockage",
+        }
+        mk = kind_map.get(kind_raw)
+        if mk in ALLOWED_BLOCKAGE_KINDS:
+            out["kind"] = mk
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
+        mdp = _coerce_num(raw.get("maxDensityPct"))
+        if mdp is not None:
+            out["maxDensityPct"] = max(1, min(99, round(mdp)))
+        if isinstance(raw.get("note"), str):
+            out["note"] = raw["note"][:500]
+        return out
+
+    if action_type in {"blockage.remove", "blockage.restore", "blockage.focus"}:
+        kind_map = {
+            "hard": "blockage", "hard_blockage": "blockage", "blockage": "blockage",
+            "soft": "soft_blockage", "soft_blockage": "soft_blockage",
+            "partial": "partial_blockage", "partial_blockage": "partial_blockage",
+        }
+        blk_kind = None
+        if action_type in {"blockage.remove", "blockage.restore"}:
+            k_raw = str(raw.get("kind") or "").strip().lower()
+            if k_raw in kind_map:
+                blk_kind = kind_map[k_raw]
+        tgt = _clean_str(raw.get("target") or raw.get("nameOrId") or raw.get("name") or raw.get("id"), 120)
+        if action_type in {"blockage.remove", "blockage.restore"}:
+            if not tgt and blk_kind:
+                tgt = "all"
+            if tgt and tgt.strip().lower() in {"all", "*", "전체", "모두", "전부", "everything"}:
+                tgt = "all"
+        if not tgt:
+            return None
+        out["target"] = tgt
+        if blk_kind:
+            out["kind"] = blk_kind
+        if action_type == "blockage.focus":
+            sv = _coerce_bool(raw.get("select"))
+            if sv is not None:
+                out["select"] = sv
+        return out
+
+    if action_type == "blockage.set_draw_mode":
+        if raw.get("kind") is None:
+            out["kind"] = None
+            return out
+        kind_raw = str(raw.get("kind") or "").strip().lower()
+        kind_map = {
+            "hard": "blockage", "hard_blockage": "blockage", "blockage": "blockage",
+            "soft": "soft_blockage", "soft_blockage": "soft_blockage",
+            "partial": "partial_blockage", "partial_blockage": "partial_blockage",
+            "off": None, "none": None,
+        }
+        if kind_raw not in kind_map:
+            return None
+        out["kind"] = kind_map[kind_raw]
+        return out
+
+    if action_type == "bound.add_from_tcl":
+        tcl = _clean_str(raw.get("tcl"), 16000)
+        if not tcl:
+            return None
+        out["tcl"] = tcl
+        if raw.get("tool") in ("auto", "fusion_compiler", "innovus"):
+            out["tool"] = raw["tool"]
+        return out
+
+    if action_type == "sandbox.align":
+        if raw.get("edge") not in ALLOWED_ALIGN_EDGES:
+            return None
+        out["edge"] = raw["edge"]
+        if isinstance(raw.get("targets"), list):
+            ts = [s for s in (_clean_str(t, 240) for t in raw["targets"][:60]) if s]
+            if ts:
+                out["targets"] = ts
+        return out
+
+    if action_type == "sandbox.pack_grid":
+        if isinstance(raw.get("targets"), list):
+            ts = [s for s in (_clean_str(t, 240) for t in raw["targets"][:60]) if s]
+            if ts:
+                out["targets"] = ts
+        if raw.get("kind") in ("all", "sram", "non_sram"):
+            out["kind"] = raw["kind"]
+        if raw.get("corner") in ALLOWED_PACK_CORNERS:
+            out["corner"] = raw["corner"]
+        if raw.get("flow") in ALLOWED_PACK_FLOWS:
+            out["flow"] = raw["flow"]
+        for nk in ("gapUm", "gapXUm", "gapYUm", "obstacleGapUm", "marginUm"):
+            nv = _coerce_num(raw.get(nk))
+            if nv is not None:
+                out[nk] = max(0.0, min(2000.0, nv))
+        tiers_val: int | None = None
+        tv = _coerce_num(raw.get("tiers"))
+        if tv is not None:
+            tiers_val = max(1, min(12, int(tv)))
+            out["tiers"] = tiers_val
+        mtv = _coerce_num(raw.get("maxTiers"))
+        if mtv is not None:
+            mt = max(1, min(12, int(mtv)))
+            out["maxTiers"] = max(tiers_val, mt) if tiers_val is not None else mt
+        if raw.get("sortBy") in ALLOWED_PACK_SORTS:
+            out["sortBy"] = raw["sortBy"]
+        rh = _coerce_bool(raw.get("respectHalo"))
+        if rh is not None:
+            out["respectHalo"] = rh
+        return out
+
+    if action_type == "sandbox.orient":
+        if raw.get("op") not in ("flip_x", "flip_y", "rotate_90", "set"):
+            return None
+        out["op"] = raw["op"]
+        if raw.get("orient") in ALLOWED_ORIENTS:
+            out["orient"] = raw["orient"]
+        elif out["op"] == "set":
+            return None
+        if isinstance(raw.get("targets"), list):
+            ts = [s for s in (_clean_str(t, 240) for t in raw["targets"][:60]) if s]
+            if ts:
+                out["targets"] = ts
+        return out
+
+    if action_type == "sandbox.set_halo":
+        if isinstance(raw.get("targets"), list):
+            ts = [s for s in (_clean_str(t, 240) for t in raw["targets"][:60]) if s]
+            if ts:
+                out["targets"] = ts
+        rv = _coerce_bool(raw.get("reset"))
+        if rv is not None:
+            out["reset"] = rv
+        hu = raw.get("haloUm")
+        if isinstance(hu, list) and len(hu) == 4:
+            nums = [_coerce_num(x) for x in hu]
+            if all(n is not None for n in nums):
+                out["haloUm"] = [round(max(0.0, min(500.0, float(n))), 2) for n in nums]  # type: ignore[arg-type]
+        else:
+            hn = _coerce_num(hu)
+            if hn is not None:
+                out["haloUm"] = round(max(0.0, min(500.0, hn)), 2)
+        return out if ("reset" in out or "haloUm" in out) else None
+
+    if action_type == "sandbox.set_snap":
+        ev = _coerce_bool(raw.get("enabled"))
+        if ev is not None:
+            out["enabled"] = ev
+        gu = _coerce_num(raw.get("gridUm"))
+        if gu is not None and int(gu) in (0, 1, 5, 10):
+            out["gridUm"] = int(gu)
+        oc = _coerce_bool(raw.get("onlyChangedTcl"))
+        if oc is not None:
+            out["onlyChangedTcl"] = oc
+        return out if any(k in out for k in ("enabled", "gridUm", "onlyChangedTcl")) else None
+
+    if action_type == "sandbox.history":
+        if raw.get("direction") not in ("undo", "redo"):
+            return None
+        out["direction"] = raw["direction"]
+        return out
+
+    if action_type == "sandbox.export_tcl":
+        fmt = str(raw.get("format") or "").strip().lower()
+        if fmt not in ("innovus", "icc2", "csv"):
+            return None
+        out["format"] = fmt
+        oc = _coerce_bool(raw.get("onlyChanged"))
+        if oc is not None:
+            out["onlyChanged"] = oc
+        return out
+
+    if action_type == "review.select_step":
+        si = _coerce_num(raw.get("stepIndex"))
+        if si is not None:
+            out["stepIndex"] = max(1, int(si))
+        if _clean_str(raw.get("itemId"), 80):
+            out["itemId"] = _clean_str(raw.get("itemId"), 80)
+        if _clean_str(raw.get("itemQuery"), 160):
+            out["itemQuery"] = _clean_str(raw.get("itemQuery"), 160)
+        sv = _coerce_bool(raw.get("summary"))
+        if sv is not None:
+            out["summary"] = sv
+        ov = _coerce_bool(raw.get("openView"))
+        if ov is not None:
+            out["openView"] = ov
+        return out if any(k in out for k in ("stepIndex", "itemId", "itemQuery", "summary")) else None
+
+    if action_type in {
+        "checklist.open_view",
+        "checklist.add_view",
+        "checklist.rename_view",
+        "checklist.remove_view",
+        "checklist.reset_view",
+    }:
+        if action_type == "checklist.rename_view":
+            cap = _clean_str(raw.get("caption"), 120)
+            if not cap:
+                return None
+            out["caption"] = cap
+        elif action_type == "checklist.add_view" and _clean_str(raw.get("caption"), 120):
+            out["caption"] = _clean_str(raw.get("caption"), 120)
+        si = _coerce_num(raw.get("stepIndex"))
+        if si is not None:
+            out["stepIndex"] = max(1, int(si))
+        if _clean_str(raw.get("itemId"), 80):
+            out["itemId"] = _clean_str(raw.get("itemId"), 80)
+        if _clean_str(raw.get("itemQuery"), 160):
+            out["itemQuery"] = _clean_str(raw.get("itemQuery"), 160)
+        if action_type != "checklist.add_view":
+            vi = _coerce_num(raw.get("viewIndex"))
+            if vi is not None:
+                out["viewIndex"] = max(1, int(vi))
+            if _clean_str(raw.get("viewId"), 80):
+                out["viewId"] = _clean_str(raw.get("viewId"), 80)
+        if action_type in {"checklist.open_view", "checklist.remove_view"} and _clean_str(raw.get("viewCaption"), 160):
+            out["viewCaption"] = _clean_str(raw.get("viewCaption"), 160)
+        return out
+
+    if action_type == "checklist.add_custom_view":
+        if _clean_str(raw.get("caption"), 120):
+            out["caption"] = _clean_str(raw.get("caption"), 120)
+        return out
+
+    if action_type in {"checklist.open_custom_view", "checklist.remove_custom_view"}:
+        vi = _coerce_num(raw.get("viewIndex"))
+        if vi is not None:
+            out["viewIndex"] = max(1, int(vi))
+        if _clean_str(raw.get("viewId"), 80):
+            out["viewId"] = _clean_str(raw.get("viewId"), 80)
+        if _clean_str(raw.get("caption"), 160):
+            out["caption"] = _clean_str(raw.get("caption"), 160)
+        return out
+
+    if action_type == "checklist.rename_custom_view":
+        cap = _clean_str(raw.get("caption"), 120)
+        if not cap:
+            return None
+        out["caption"] = cap
+        vi = _coerce_num(raw.get("viewIndex"))
+        if vi is not None:
+            out["viewIndex"] = max(1, int(vi))
+        if _clean_str(raw.get("viewId"), 80):
+            out["viewId"] = _clean_str(raw.get("viewId"), 80)
+        if _clean_str(raw.get("targetCaption"), 160):
+            out["targetCaption"] = _clean_str(raw.get("targetCaption"), 160)
+        return out
+
+    if action_type == "review.set_verdict":
+        if raw.get("verdict") not in ALLOWED_VERDICTS:
+            return None
+        out["verdict"] = raw["verdict"]
+        if _clean_str(raw.get("itemId"), 80):
+            out["itemId"] = _clean_str(raw.get("itemId"), 80)
+        si = _coerce_num(raw.get("stepIndex"))
+        if si is not None:
+            out["stepIndex"] = max(1, int(si))
+        if isinstance(raw.get("comment"), str):
+            out["comment"] = raw["comment"][:2000]
+        iie = _coerce_bool(raw.get("includeInExport"))
+        if iie is not None:
+            out["includeInExport"] = iie
+        return out
+
+    if action_type == "checklist.save_template":
+        op = raw.get("operation")
+        if op not in ("add_item", "toggle_item", "add_cts_items", "reset_defaults"):
+            return None
+        out["operation"] = op
+        if op == "add_item":
+            t = _clean_str(raw.get("title"), 120)
+            if not t:
+                return None
+            out["title"] = t
+            if _clean_str(raw.get("category"), 80):
+                out["category"] = _clean_str(raw.get("category"), 80)
+        if op == "toggle_item":
+            iid = _clean_str(raw.get("itemId") or raw.get("target"), 120)
+            if not iid:
+                return None
+            out["itemId"] = iid
+            av = _coerce_bool(raw.get("active"))
+            if av is not None:
+                out["active"] = av
+        return out
+
+    if action_type == "review.manage_pin":
+        op = raw.get("operation")
+        if op not in ("focus", "edit", "resolve", "reopen", "remove"):
+            return None
+        tgt = raw.get("target")
+        if isinstance(tgt, int) and not isinstance(tgt, bool) and tgt >= 1:
+            out["target"] = tgt
+        elif _clean_str(tgt, 120):
+            out["target"] = _clean_str(tgt, 120)
+        else:
+            return None
+        out["operation"] = op
+        if _clean_str(raw.get("title"), 120):
+            out["title"] = _clean_str(raw.get("title"), 120)
+        if isinstance(raw.get("comment"), str):
+            out["comment"] = raw["comment"][:1000]
+        if raw.get("severity") in ("PASS", "WARN", "ACTION"):
+            out["severity"] = raw["severity"]
+        return out
+
+    if action_type == "ahb.manage":
+        op = raw.get("operation")
+        if op not in ("auto_detect", "add", "remove", "clear"):
+            return None
+        out["operation"] = op
+        if op in ("add", "remove"):
+            ms = raw.get("macros") or raw.get("targets")
+            if isinstance(ms, str) and ms.strip():
+                ms = [ms.strip()]
+            if not isinstance(ms, list):
+                return None
+            cleaned_ms = [s for s in (_clean_str(x, 240) for x in ms[:100]) if s]
+            if not cleaned_ms:
+                return None
+            out["macros"] = cleaned_ms
+        return out
+
+    if action_type == "datapath.manage":
+        op = raw.get("operation")
+        if op not in ("add", "remove", "clear"):
+            return None
+        out["operation"] = op
+        if op == "add":
+            pts_raw = raw.get("points")
+            if not isinstance(pts_raw, list) or len(pts_raw) < 2:
+                return None
+            pts: list[list[float]] = []
+            for pt in pts_raw[:20]:
+                if isinstance(pt, list) and len(pt) == 2:
+                    px, py = _coerce_num(pt[0]), _coerce_num(pt[1])
+                    if px is not None and py is not None:
+                        pts.append([px, py])
+            if len(pts) < 2:
+                return None
+            out["points"] = pts
+            if _clean_str(raw.get("label") or raw.get("name"), 120):
+                out["label"] = _clean_str(raw.get("label") or raw.get("name"), 120)
+            if _clean_str(raw.get("color"), 32):
+                out["color"] = _clean_str(raw.get("color"), 32)
+        elif op == "remove":
+            if _clean_str(raw.get("id"), 120):
+                out["id"] = _clean_str(raw.get("id"), 120)
+            if _clean_str(raw.get("label") or raw.get("name"), 120):
+                out["label"] = _clean_str(raw.get("label") or raw.get("name"), 120)
+            if "id" not in out and "label" not in out:
+                return None
+        return out
+
+    if action_type == "review.set_summary":
+        if raw.get("overallVerdict") in ALLOWED_OVERALL_VERDICTS:
+            out["overallVerdict"] = raw["overallVerdict"]
+        if isinstance(raw.get("summaryNote"), str):
+            out["summaryNote"] = raw["summaryNote"][:3000]
+        return out if ("overallVerdict" in out or "summaryNote" in out) else None
+
+    if action_type == "proposal.save":
+        title = _clean_str(raw.get("title"), 120)
+        if not title:
+            return None
+        out["title"] = title
+        if isinstance(raw.get("note"), str):
+            out["note"] = raw["note"][:1000]
+        return out
+
+    for key, val in raw.items():
+        if key in ("type", "pane"):
+            continue
+        if isinstance(val, (bool, type(None))):
+            out[key] = val
+        elif _is_finite_num(val):
+            out[key] = val
+        elif isinstance(val, str):
+            out[key] = val[:2000]
+        elif isinstance(val, list) and len(val) <= 60:
+            cleaned_list = []
+            for elem in val:
+                if isinstance(elem, str):
+                    cleaned_list.append(elem[:240])
+                elif _is_finite_num(elem):
+                    cleaned_list.append(elem)
+            out[key] = cleaned_list
+        elif isinstance(val, dict) and len(val) <= 16:
+            cleaned_dict = {}
+            for dk, dv in val.items():
+                if isinstance(dk, str) and len(dk) <= 64:
+                    if isinstance(dv, (bool, str)) or _is_finite_num(dv):
+                        cleaned_dict[dk] = dv[:240] if isinstance(dv, str) else dv
+            out[key] = cleaned_dict
+    return out

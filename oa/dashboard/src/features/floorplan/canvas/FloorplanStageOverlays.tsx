@@ -1,0 +1,1428 @@
+import { type MouseEvent } from 'react'
+import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, Download, FlipHorizontal2, FlipVertical2, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { flipOrientX, flipOrientY, rotateOrient90, type BlockageKind, type ColorBy, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
+import { type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
+import type { CellPackStore } from '../cellPack'
+import { type CtsPackStore, type CtsViewState } from '../ctsPack'
+import { type CtsClockLongestPath } from './ctsLongestPath'
+import {
+  CtsLongestPathBar,
+  CtsLongestPathOverlay,
+  type CtsLongestPathHoverInfo,
+} from './CtsLongestPathOverlay'
+import { NetRouteOverlayRenderer } from '../netRouteGl'
+import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from '../netRoutePack'
+import { NetRouteOverlayPanel } from '../NetRouteOverlayPanel'
+import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore, ResolvedInstancePins } from '../pinPack'
+import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary } from '../routingPack'
+import { type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
+import { explodeRulerSegments, type RulerItem } from '../rulerGeometry'
+import { type ResolvedPtTimingPath } from '../ptTiming'
+import type { ResolvedCellNameEntry } from '../cellNamePack'
+import { type BoundContainmentSummary, type UserFloorplanBound } from '../boundCommands'
+import { type AlignEdge, type BistVisualGroup, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type CellLabelMode, type CellLegendItem, type DragState, type HoveredCellInfo, type VisiblePinEntry } from './types'
+import { IconButton, formatLength } from './helpers'
+import { FloatingCtsAndPtPanels } from './FloatingCtsAndPtPanels'
+import { DensityHudOverlay } from './DensityHudOverlay'
+import { CanvasHoverPopover } from './CanvasHoverPopover'
+import { UserBoundsOverlay } from './UserBoundsOverlay'
+import {
+  BlockageAndHaloOverlay,
+  BlockageSelectionBar,
+  type BlockageTransformDraft,
+  type HaloResizeDraft,
+} from './BlockageAndHaloOverlay'
+import { BLOCKAGE_KIND_META, allocateBlockageName, deleteUserBlockage, restoreDefBlockage, translateBlockagePoints, upsertUserBlockage } from './blockageModel'
+import { CellPillOverlay } from './CellPillOverlay'
+import { CellSelectionBar } from './CellSelectionBar'
+import { type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
+
+export interface FloorplanStageOverlaysProps {
+  cellPackStore: CellPackStore | null
+  cellGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
+  detailCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
+  cellPaintCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
+  pinGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
+  pinPackStore: PinPackStore | null
+  showPhysicalPins: boolean
+  netRouteEnabled: boolean
+  matchedNetPinsSummary: MatchedNetPinsSummary | null
+  ctsGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
+  ctsPackStore: CtsPackStore | null
+  ctsView: CtsViewState | undefined
+  netRouteGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
+  netRoutePackSummary: NetRoutePackSummary | null
+  ctsLongestPaths: CtsClockLongestPath[]
+  focusedLongestClockId: number | null
+  setFocusedLongestClockId: import("react").Dispatch<import("react").SetStateAction<number | null>>
+  setHoveredLongestInfo: import("react").Dispatch<import("react").SetStateAction<CtsLongestPathHoverInfo | null>>
+  tool: CanvasTool
+  isOffscreenCapture: boolean
+  isDarkTheme: boolean
+  vbX: number
+  vbY: number
+  vbW: number
+  vbH: number
+  k: number
+  px: (n: number) => number
+  screen: (x: number, y: number) => string
+  layers: Record<CanvasLayerKey, boolean>
+  userBounds: UserFloorplanBound[] | undefined
+  boundDrawDraft: [number, number, number, number] | null
+  boundTransformDraft: { boundId: string; points: [number, number][]; extra_polygons?: [number, number][][]; } | null
+  showUserBoundViolations: boolean
+  sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; }
+  canWrite: boolean
+  boundDrawMode: boolean
+  boundDrawFfOnly: boolean
+  selectedUserBoundId: string | null
+  boundAnalyses: Map<string, BoundContainmentSummary> | undefined
+  spaceRef: import("react").RefObject<boolean>
+  onSelectUserBound: ((id: string | null) => void) | undefined
+  clientToUm: (clientX: number, clientY: number) => [number, number]
+  stopArrowPan: () => void
+  setCanvasDrag: (next: DragState | null) => void
+  ctsActive: boolean
+  effectiveBlockagesRes: { active: EditableBlockage[]; deletedDef: EditableBlockage[]; modifiedCount: number; }
+  selectedBlockageId: string | null
+  blockageDrawKind: BlockageKind | null
+  blockageDrawDraft: [number, number, number, number] | null
+  blockageTransformDraft: BlockageTransformDraft | null
+  selectedBlockage: EditableBlockage | null
+  activeTargets: EffectiveMacroBox[]
+  primaryTarget: EffectiveMacroBox
+  haloResizeDraft: HaloResizeDraft | null
+  cellSelectMode: boolean
+  setSelectedBlockageId: (id: string | null) => void
+  clearSelection: () => void
+  setBlockageDrawKind: (kind: BlockageKind | null) => void
+  onUserBlockagesChange: ((next: EditableBlockage[]) => void) | undefined
+  userBlockages: EditableBlockage[] | undefined
+  subbarHeight: number
+  onCancelBoundDrawMode: (() => void) | undefined
+  hasStageSubbar: boolean
+  subbarRef: import("react").RefObject<HTMLDivElement | null>
+  selectByFilter: (filter: "all" | "sram" | "non_sram" | "master" | "bist") => void
+  scene: FloorplanScene
+  hasSram: boolean
+  hasNonSram: boolean
+  anySelectedUnlocked: boolean
+  transformSelected: (fn: (m: EffectiveMacroBox) => Partial<MacroOverride>) => void
+  allSelectedLocked: boolean
+  toggleLockSelected: () => void
+  alignEdges: (edge: AlignEdge) => void
+  stackSelected: (axis: "x" | "y") => void
+  channelGapUm: string
+  setChannelGapUm: import("react").Dispatch<import("react").SetStateAction<string>>
+  sandboxHaloInput: string
+  setSandboxHaloInput: import("react").Dispatch<import("react").SetStateAction<string>>
+  applyUniformHaloToSelected: (marginUm: number) => void
+  histRef: import("react").RefObject<{ undo: Map<string, MacroOverride>[]; redo: Map<string, MacroOverride>[]; prev: Map<string, MacroOverride>; applying: boolean; inDrag: boolean; dragPushed: boolean; }>
+  undo: () => void
+  redo: () => void
+  overrides: Map<string, MacroOverride>
+  onOverridesChange: (next: Map<string, MacroOverride>) => void
+  snapEnabled: boolean
+  setSnapEnabled: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  snapUm: number
+  setSnapUm: import("react").Dispatch<import("react").SetStateAction<number>>
+  hasWarnings: boolean
+  proposalTitle: string
+  setProposalTitle: import("react").Dispatch<import("react").SetStateAction<string>>
+  savingProp: boolean
+  setSavingProp: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  onSaveProposal: (title: string, note: string) => Promise<void>
+  downloadClientExport: (format: "innovus" | "icc2" | "csv", overrideOnlyChanged?: boolean) => void
+  onlyChangedTcl: boolean
+  onOnlyChangedTclChange: (val: boolean) => void
+  rulerSubMode: "measure" | "chop"
+  setRulerSubMode: import("react").Dispatch<import("react").SetStateAction<"measure" | "chop">>
+  setChopBox: import("react").Dispatch<import("react").SetStateAction<{ x1: number; y1: number; x2: number; y2: number; } | null>>
+  setChopHover: import("react").Dispatch<import("react").SetStateAction<{ rulerId: string; x: number; y: number; t: number; } | null>>
+  setRulerDraft: import("react").Dispatch<import("react").SetStateAction<{ x1: number; y1: number; x2: number; y2: number; manhattan?: "hv" | "vh"; clickMode: boolean; } | null>>
+  rulerAutoChop: boolean
+  setRulerAutoChop: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  rulerChannelsOnly: boolean
+  setRulerChannelsOnly: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  rulers: RulerItem[]
+  commitRulers: (updater: (prev: RulerItem[]) => RulerItem[]) => void
+  rulerSnapOn: boolean
+  setRulerSnapOn: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  rulerManhattan: boolean
+  setRulerManhattan: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  hasAutoChoppedRuler: boolean
+  rulerObstacles: import("../rulerGeometry").RulerObstacle[]
+  makeRulerId: () => string
+  rulerUndoCount: number
+  undoRulers: () => void
+  rulerDraft: { x1: number; y1: number; x2: number; y2: number; manhattan?: "hv" | "vh"; clickMode: boolean; } | null
+  cellHoverZoomReady: boolean
+  setCellSelectMode: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  selectedCells: Map<string, SelectedCellItem>
+  selectionTruncated: boolean
+  paintedCells: Map<string, PaintedCellItem>
+  paintSelectedCells: (color: string) => void
+  previewPaintSelectedCells: (color: string | null) => void
+  unpaintSelectedCells: () => void
+  focusSelectedCells: () => void
+  clearCellSelection: (syncExternal?: boolean) => void
+  selectPaintedColorGroup: (color: string, focus?: boolean) => void
+  clearPaintedColorGroup: (color: string) => void
+  clearAllPaintedCells: () => void
+  clearHoveredCell: () => void
+  cellLabelLayout: { items: { kind: "module" | "bist"; key: string; layer: ModuleLayer; groupName: string | null; bistGroup: string | null; bistMemberCount: number; bistMaxSpanUm: number; bistController: string | null; bistCtrlMacroCount: number; isNumOnly: boolean; hasManualOffset: boolean; memberPaths: string[]; label: string; cellCount: number; macroCount: number; areaUm2: number; focused: boolean; hovered: boolean; dimmed: boolean; rawAx: number; rawAy: number; ax: number; ay: number; px: number; py: number; pillW: number; pillH: number; compact: boolean; }[]; hiddenCount: number; }
+  groupFlowOverlay: { orderByKey: Map<string, number>; nodes: { key: string; order: number; sx: number; sy: number; rawSx: number; rawSy: number; hasPill: boolean; hasManualOffset: boolean; shape: "rect" | "circle"; hw: number; hh: number; color: string; dimmed: boolean; }[]; segments: { id: string; fromKey: string; toKey: string; x1: number; y1: number; qx: number; qy: number; x2: number; y2: number; baseMx: number; baseMy: number; mx: number; my: number; angleDeg: number; color: string; dimmed: boolean; highlighted: boolean; isManual: boolean; ux: number; uy: number; }[]; }
+  groupOrderByKey: Map<string, number>
+  cellLegendItems: CellLegendItem[]
+  draggingFlowId: string
+  selectedModule: string
+  selectedBistGroup: string
+  stageSize: { w: number; h: number; }
+  hoveredCell: HoveredCellInfo | null
+  flowDragRef: import("react").RefObject<{ kind: "pill" | "arc"; id: string; } | null>
+  flowDragMovedRef: import("react").RefObject<boolean>
+  currentViewStateRef: import("react").RefObject<CanvasViewState>
+  startPillDrag: (e: React.MouseEvent, item: { key: string; rawAx: number; rawAy: number; px: number; py: number; pillW: number; pillH: number; }) => void
+  startArcDrag: (e: React.MouseEvent, seg: { id: string; baseMx: number; baseMy: number; mx: number; my: number; }) => void
+  setGroupPillOffsets: import("react").Dispatch<import("react").SetStateAction<Record<string, [number, number]>>>
+  setGroupFlowArcOffsets: import("react").Dispatch<import("react").SetStateAction<Record<string, [number, number]>>>
+  emitViewStateNow: (state: CanvasViewState) => void
+  setHoveredBistGroup: import("react").Dispatch<import("react").SetStateAction<string>>
+  setHoveredModule: import("react").Dispatch<import("react").SetStateAction<string>>
+  setHoveredFlowSegId: import("react").Dispatch<import("react").SetStateAction<string>>
+  onSelectBistGroup: ((group: string) => void) | undefined
+  onFocusModule: (path: string) => void
+  stageRef: import("react").RefObject<HTMLDivElement | null>
+  marqueeRef: import("react").RefObject<HTMLDivElement | null>
+  hasCtsLegend: boolean
+  onCtsViewChange: ((next: CtsViewState) => void) | undefined
+  ctsDefaultRight: number
+  ctsLegendZIndex: number
+  ctsLegendOpen: boolean
+  toggleCtsLegend: () => void
+  resolvedPtPaths: ResolvedPtTimingPath[]
+  visiblePtPaths: ResolvedPtTimingPath[]
+  ptResolvedCount: number
+  ptViolatedCount: number
+  ptDefaultRight: number
+  ptLegendZIndex: number
+  ptPanelOpen: boolean
+  togglePtPanel: () => void
+  setPtImportOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  ptShowWaypoints: boolean
+  setPtShowWaypoints: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  fitPtPaths: (targets: ResolvedPtTimingPath[]) => void
+  clearAllPtPaths: () => void
+  selectedPtPathId: string
+  setSelectedPtPathId: import("react").Dispatch<import("react").SetStateAction<string>>
+  hiddenPtPathIds: Set<string>
+  expandedPtStagesId: string
+  setExpandedPtStagesId: import("react").Dispatch<import("react").SetStateAction<string>>
+  setHoveredPtOnCanvas: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setHoveredPtPathId: import("react").Dispatch<import("react").SetStateAction<string>>
+  togglePtPathVisibility: (id: string) => void
+  removePtPath: (id: string) => void
+  focusPtCoord: (xUm: number, yUm: number) => void
+  moduleLayers: ModuleLayer[]
+  onToggleModuleLayer: (path: string) => void
+  moduleShapes: { layer: ModuleLayer; mr: import("../floorplanApi").ModuleRegionSummary; prepared: PreparedModuleRegion; contour: import("../moduleContours").ModuleContour; }[]
+  colorBy: ColorBy
+  bistVisualGroups: BistVisualGroup[]
+  baseRightEdge: number
+  modLegendZIndex: number
+  modLegendOpen: boolean
+  toggleModLegend: () => void
+  setModLegendRightSpan: import("react").Dispatch<import("react").SetStateAction<number>>
+  cellLabelMode: CellLabelMode
+  setCellLabelMode: import("react").Dispatch<import("react").SetStateAction<CellLabelMode>>
+  hasCustomFlowOffsets: boolean
+  resetAllFlowOffsets: () => void
+  hoveredModule: string
+  hoveredBistGroup: string
+  focusLegend: (panel: "mod" | "cts" | "pt") => void
+  handleLegendInteracting: (active: boolean) => void
+  routingHeatmapResult: RenderedRoutingHeatmap | null
+  routingPackStore: RoutingPackStore | null
+  setDensityMap: import("react").Dispatch<import("react").SetStateAction<DensityMapMode>>
+  setRoutingLayerId: import("react").Dispatch<import("react").SetStateAction<number>>
+  routingMinPct: number
+  setRoutingMinPct: import("react").Dispatch<import("react").SetStateAction<number>>
+  densityMapResult: import("../densityMap").ComputedDensityMap | null
+  densityMap: DensityMapMode
+  selectDensityMap: (next: DensityMapMode) => void
+  hasVtData: boolean
+  hasDriveData: boolean
+  canPersistTargetLvt: boolean
+  vtTargetDraft: string
+  setVtTargetDraft: import("react").Dispatch<import("react").SetStateAction<string>>
+  vtTargetSaving: boolean
+  setVtTargetSavedFlash: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  vtTargetSavedFlash: boolean
+  vtTargetDirty: boolean
+  parsedVtTargetDraft: number | null | undefined
+  targetLvtPct: number | null
+  commitVtTarget: (nextVal: number | null) => Promise<void>
+  vtFilterMode: VtFilterMode
+  setVtFilterMode: import("react").Dispatch<import("react").SetStateAction<VtFilterMode>>
+  vtSplitLlp: boolean
+  setVtSplitLlp: (next: boolean) => void
+  vtFocusClass: VtFocusClass
+  setVtFocusClass: import("react").Dispatch<import("react").SetStateAction<VtFocusClass>>
+  driveFocusBucket: DriveFocusBucket
+  setDriveFocusBucket: import("react").Dispatch<import("react").SetStateAction<DriveFocusBucket>>
+  driveMinPct: number
+  setDriveMinPct: import("react").Dispatch<import("react").SetStateAction<number>>
+  vtLegendSpec: import("../densityMap").VtLegendSpec | null
+  densityDeltaResult: import("../densityMap").ComputedDensityDeltaMap | null
+  onDensityDeltaChange: ((on: boolean) => void) | undefined
+  netRouteMode: NetRouteOverlayMode
+  setNetRouteMode: import("react").Dispatch<import("react").SetStateAction<NetRouteOverlayMode>>
+  setNetRouteError: import("react").Dispatch<import("react").SetStateAction<string | null>>
+  setNetRouteForceViewport: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  netRouteFetchedBoxRef: import("react").RefObject<[number, number, number, number] | null>
+  netRouteFetchedViasRef: import("react").RefObject<boolean>
+  setNetRouteEnabled: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  netRouteBuffer: NetRouteRenderBuffer | null
+  netRouteLoading: boolean
+  netRouteError: string | null
+  netRouteZoomedOutForAutoLod: boolean
+  netRouteLodMaxWidthUm: number
+  hasRoutingPack: boolean
+  routingPackSummary: RoutingPackSummary | null
+  onRequestRoutingPack: (() => void) | undefined
+  netRouteSearchQuery: string
+  setNetRouteSearchQuery: import("react").Dispatch<import("react").SetStateAction<string>>
+  netRouteSearchKind: "prefix" | "exact"
+  setNetRouteSearchKind: import("react").Dispatch<import("react").SetStateAction<"prefix" | "exact">>
+  runNetRouteSearch: (overrideQuery?: string, overrideKind?: "prefix" | "exact") => void
+  netRouteCanRunDiff: boolean
+  setNetRouteDiffTick: import("react").Dispatch<import("react").SetStateAction<number>>
+  netRouteShowDiffContext: boolean
+  setNetRouteShowDiffContext: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  netRouteLayerMask: number
+  setNetRouteLayerMask: import("react").Dispatch<import("react").SetStateAction<number>>
+  netRouteShowVias: boolean
+  setNetRouteShowVias: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  netRouteOpacity: number
+  setNetRouteOpacity: import("react").Dispatch<import("react").SetStateAction<number>>
+  focusNetRouteBbox: (bbox: [number, number, number, number]) => void
+  netRouteGpuDrawMs: number
+  netRouteRendererRef: import("react").RefObject<NetRouteOverlayRenderer | null>
+  focusedMatchedPinId: string | null
+  focusMatchedPin: (mp: MatchedNetPin) => void
+  scaleUm: number
+  zoomAt: (factor: number, rx?: number, ry?: number) => void
+  setView: import("react").Dispatch<import("react").SetStateAction<{ zoom: number; panX: number; panY: number; }>>
+  fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void
+  hoveredLongestInfo: CtsLongestPathHoverInfo | null
+  popoverRef: import("react").RefObject<HTMLDivElement | null>
+  hoveredSinkRec: import("../ctsPack").CtsSinkRecord | null
+  sinkTipPos: { x: number; y: number; } | null
+  hovered: EffectiveMacroBox | undefined
+  hoveredIsAhb: boolean
+  bistControllerMacroMap: Map<string, { bistGroup: string; color: string; controller: string; }>
+  hoveredPin: VisiblePinEntry | undefined
+  hoveredPtPath: ResolvedPtTimingPath | undefined
+  hoveredCellPins: ResolvedInstancePins | null
+  hoveredMacroPins: ResolvedInstancePins | null
+  highlightedCell: ResolvedCellNameEntry | null
+  stageLoading: boolean
+  stageLoadingMode: "blocking" | "background"
+  stageLoadingLabel: string
+}
+
+export function FloorplanStageOverlays({
+  cellPackStore,
+  cellGlCanvasRef,
+  detailCanvasRef,
+  cellPaintCanvasRef,
+  pinGlCanvasRef,
+  pinPackStore,
+  showPhysicalPins,
+  netRouteEnabled,
+  matchedNetPinsSummary,
+  ctsGlCanvasRef,
+  ctsPackStore,
+  ctsView,
+  netRouteGlCanvasRef,
+  netRoutePackSummary,
+  ctsLongestPaths,
+  focusedLongestClockId,
+  setFocusedLongestClockId,
+  setHoveredLongestInfo,
+  tool,
+  isOffscreenCapture,
+  isDarkTheme,
+  vbX,
+  vbY,
+  vbW,
+  vbH,
+  k,
+  px,
+  screen,
+  layers,
+  userBounds,
+  boundDrawDraft,
+  boundTransformDraft,
+  showUserBoundViolations,
+  sandbox,
+  canWrite,
+  boundDrawMode,
+  boundDrawFfOnly,
+  selectedUserBoundId,
+  boundAnalyses,
+  spaceRef,
+  onSelectUserBound,
+  clientToUm,
+  stopArrowPan,
+  setCanvasDrag,
+  ctsActive,
+  effectiveBlockagesRes,
+  selectedBlockageId,
+  blockageDrawKind,
+  blockageDrawDraft,
+  blockageTransformDraft,
+  selectedBlockage,
+  activeTargets,
+  primaryTarget,
+  haloResizeDraft,
+  cellSelectMode,
+  setSelectedBlockageId,
+  clearSelection,
+  setBlockageDrawKind,
+  onUserBlockagesChange,
+  userBlockages,
+  subbarHeight,
+  onCancelBoundDrawMode,
+  hasStageSubbar,
+  subbarRef,
+  selectByFilter,
+  scene,
+  hasSram,
+  hasNonSram,
+  anySelectedUnlocked,
+  transformSelected,
+  allSelectedLocked,
+  toggleLockSelected,
+  alignEdges,
+  stackSelected,
+  channelGapUm,
+  setChannelGapUm,
+  sandboxHaloInput,
+  setSandboxHaloInput,
+  applyUniformHaloToSelected,
+  histRef,
+  undo,
+  redo,
+  overrides,
+  onOverridesChange,
+  snapEnabled,
+  setSnapEnabled,
+  snapUm,
+  setSnapUm,
+  hasWarnings,
+  proposalTitle,
+  setProposalTitle,
+  savingProp,
+  setSavingProp,
+  onSaveProposal,
+  downloadClientExport,
+  onlyChangedTcl,
+  onOnlyChangedTclChange,
+  rulerSubMode,
+  setRulerSubMode,
+  setChopBox,
+  setChopHover,
+  setRulerDraft,
+  rulerAutoChop,
+  setRulerAutoChop,
+  rulerChannelsOnly,
+  setRulerChannelsOnly,
+  rulers,
+  commitRulers,
+  rulerSnapOn,
+  setRulerSnapOn,
+  rulerManhattan,
+  setRulerManhattan,
+  hasAutoChoppedRuler,
+  rulerObstacles,
+  makeRulerId,
+  rulerUndoCount,
+  undoRulers,
+  rulerDraft,
+  cellHoverZoomReady,
+  setCellSelectMode,
+  selectedCells,
+  selectionTruncated,
+  paintedCells,
+  paintSelectedCells,
+  previewPaintSelectedCells,
+  unpaintSelectedCells,
+  focusSelectedCells,
+  clearCellSelection,
+  selectPaintedColorGroup,
+  clearPaintedColorGroup,
+  clearAllPaintedCells,
+  clearHoveredCell,
+  cellLabelLayout,
+  groupFlowOverlay,
+  groupOrderByKey,
+  cellLegendItems,
+  draggingFlowId,
+  selectedModule,
+  selectedBistGroup,
+  stageSize,
+  hoveredCell,
+  flowDragRef,
+  flowDragMovedRef,
+  currentViewStateRef,
+  startPillDrag,
+  startArcDrag,
+  setGroupPillOffsets,
+  setGroupFlowArcOffsets,
+  emitViewStateNow,
+  setHoveredBistGroup,
+  setHoveredModule,
+  setHoveredFlowSegId,
+  onSelectBistGroup,
+  onFocusModule,
+  stageRef,
+  marqueeRef,
+  hasCtsLegend,
+  onCtsViewChange,
+  ctsDefaultRight,
+  ctsLegendZIndex,
+  ctsLegendOpen,
+  toggleCtsLegend,
+  resolvedPtPaths,
+  visiblePtPaths,
+  ptResolvedCount,
+  ptViolatedCount,
+  ptDefaultRight,
+  ptLegendZIndex,
+  ptPanelOpen,
+  togglePtPanel,
+  setPtImportOpen,
+  ptShowWaypoints,
+  setPtShowWaypoints,
+  fitPtPaths,
+  clearAllPtPaths,
+  selectedPtPathId,
+  setSelectedPtPathId,
+  hiddenPtPathIds,
+  expandedPtStagesId,
+  setExpandedPtStagesId,
+  setHoveredPtOnCanvas,
+  setHoveredPtPathId,
+  togglePtPathVisibility,
+  removePtPath,
+  focusPtCoord,
+  moduleLayers,
+  onToggleModuleLayer,
+  moduleShapes,
+  colorBy,
+  bistVisualGroups,
+  baseRightEdge,
+  modLegendZIndex,
+  modLegendOpen,
+  toggleModLegend,
+  setModLegendRightSpan,
+  cellLabelMode,
+  setCellLabelMode,
+  hasCustomFlowOffsets,
+  resetAllFlowOffsets,
+  hoveredModule,
+  hoveredBistGroup,
+  focusLegend,
+  handleLegendInteracting,
+  routingHeatmapResult,
+  routingPackStore,
+  setDensityMap,
+  setRoutingLayerId,
+  routingMinPct,
+  setRoutingMinPct,
+  densityMapResult,
+  densityMap,
+  selectDensityMap,
+  hasVtData,
+  hasDriveData,
+  canPersistTargetLvt,
+  vtTargetDraft,
+  setVtTargetDraft,
+  vtTargetSaving,
+  setVtTargetSavedFlash,
+  vtTargetSavedFlash,
+  vtTargetDirty,
+  parsedVtTargetDraft,
+  targetLvtPct,
+  commitVtTarget,
+  vtFilterMode,
+  setVtFilterMode,
+  vtSplitLlp,
+  setVtSplitLlp,
+  vtFocusClass,
+  setVtFocusClass,
+  driveFocusBucket,
+  setDriveFocusBucket,
+  driveMinPct,
+  setDriveMinPct,
+  vtLegendSpec,
+  densityDeltaResult,
+  onDensityDeltaChange,
+  netRouteMode,
+  setNetRouteMode,
+  setNetRouteError,
+  setNetRouteForceViewport,
+  netRouteFetchedBoxRef,
+  netRouteFetchedViasRef,
+  setNetRouteEnabled,
+  netRouteBuffer,
+  netRouteLoading,
+  netRouteError,
+  netRouteZoomedOutForAutoLod,
+  netRouteLodMaxWidthUm,
+  hasRoutingPack,
+  routingPackSummary,
+  onRequestRoutingPack,
+  netRouteSearchQuery,
+  setNetRouteSearchQuery,
+  netRouteSearchKind,
+  setNetRouteSearchKind,
+  runNetRouteSearch,
+  netRouteCanRunDiff,
+  setNetRouteDiffTick,
+  netRouteShowDiffContext,
+  setNetRouteShowDiffContext,
+  netRouteLayerMask,
+  setNetRouteLayerMask,
+  netRouteShowVias,
+  setNetRouteShowVias,
+  netRouteOpacity,
+  setNetRouteOpacity,
+  focusNetRouteBbox,
+  netRouteGpuDrawMs,
+  netRouteRendererRef,
+  focusedMatchedPinId,
+  focusMatchedPin,
+  scaleUm,
+  zoomAt,
+  setView,
+  fitLongestPaths,
+  hoveredLongestInfo,
+  popoverRef,
+  hoveredSinkRec,
+  sinkTipPos,
+  hovered,
+  hoveredIsAhb,
+  bistControllerMacroMap,
+  hoveredPin,
+  hoveredPtPath,
+  hoveredCellPins,
+  hoveredMacroPins,
+  highlightedCell,
+  stageLoading,
+  stageLoadingMode,
+  stageLoadingLabel,
+}: FloorplanStageOverlaysProps) {
+  return (
+    <>
+      {cellPackStore ? (
+          <canvas key="cell-gl" ref={cellGlCanvasRef} className="fp-detail-canvas fp-cell-gl-canvas" aria-hidden="true" />
+        ) : (
+          <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
+        )}
+
+        <canvas ref={cellPaintCanvasRef} className="fp-detail-canvas fp-cell-paint-canvas" aria-hidden="true" />
+
+        <canvas
+          ref={pinGlCanvasRef}
+          className="fp-detail-canvas fp-pin-gl-canvas"
+          style={{
+            display: pinPackStore && (showPhysicalPins || (netRouteEnabled && Boolean(matchedNetPinsSummary?.items.length)))
+              ? 'block'
+              : 'none',
+          }}
+          aria-hidden="true"
+        />
+
+        <canvas
+          ref={ctsGlCanvasRef}
+          className="fp-detail-canvas fp-cts-gl-canvas"
+          style={{ display: ctsPackStore && ctsView?.enabled ? 'block' : 'none' }}
+          aria-hidden="true"
+        />
+
+        <canvas
+          ref={netRouteGlCanvasRef}
+          className="fp-detail-canvas fp-netroute-gl-canvas"
+          style={{ display: netRouteEnabled && netRoutePackSummary ? 'block' : 'none' }}
+          aria-hidden="true"
+        />
+
+        {ctsLongestPaths.length > 0 && (
+          <CtsLongestPathOverlay
+            paths={ctsLongestPaths}
+            showGenPoints={ctsView?.showLongestPathGenPoints !== false}
+            focusedClockId={focusedLongestClockId}
+            onSelectClockId={setFocusedLongestClockId}
+            onHoverInfo={setHoveredLongestInfo}
+            tool={tool}
+            isOffscreenCapture={isOffscreenCapture}
+            isDarkTheme={isDarkTheme}
+            vbX={vbX}
+            vbY={vbY}
+            vbW={vbW}
+            vbH={vbH}
+            k={k}
+            px={px}
+            screen={screen}
+          />
+        )}
+
+        <UserBoundsOverlay
+          layers={layers}
+          ctsView={ctsView}
+          userBounds={userBounds}
+          boundDrawDraft={boundDrawDraft}
+          boundTransformDraft={boundTransformDraft}
+          showUserBoundViolations={showUserBoundViolations}
+          effectiveMacros={sandbox.effectiveMacros}
+          isOffscreenCapture={isOffscreenCapture}
+          canWrite={canWrite}
+          tool={tool}
+          boundDrawMode={boundDrawMode}
+          boundDrawFfOnly={boundDrawFfOnly}
+          vbX={vbX}
+          vbY={vbY}
+          vbW={vbW}
+          vbH={vbH}
+          k={k}
+          px={px}
+          screen={screen}
+          selectedUserBoundId={selectedUserBoundId}
+          boundAnalyses={boundAnalyses}
+          isDarkTheme={isDarkTheme}
+          spaceRef={spaceRef}
+          onSelectUserBound={onSelectUserBound}
+          clientToUm={clientToUm}
+          stopArrowPan={stopArrowPan}
+          setCanvasDrag={setCanvasDrag}
+        />
+
+        <BlockageAndHaloOverlay
+          layers={layers}
+          ctsActive={ctsActive}
+          blockages={effectiveBlockagesRes.active}
+          selectedBlockageId={selectedBlockageId}
+          blockageDrawKind={blockageDrawKind}
+          blockageDrawDraft={blockageDrawDraft}
+          blockageTransformDraft={blockageTransformDraft}
+          selectedHaloMacro={!selectedBlockage && activeTargets.length === 1 ? primaryTarget : null}
+          haloResizeDraft={haloResizeDraft}
+          isOffscreenCapture={isOffscreenCapture}
+          canWrite={canWrite}
+          tool={tool}
+          boundDrawMode={boundDrawMode}
+          cellSelectMode={cellSelectMode}
+          vbX={vbX}
+          vbY={vbY}
+          vbW={vbW}
+          vbH={vbH}
+          k={k}
+          px={px}
+          screen={screen}
+          isDarkTheme={isDarkTheme}
+          spaceRef={spaceRef}
+          onSelectBlockage={id => {
+            setSelectedBlockageId(id)
+            if (id) clearSelection()
+          }}
+          clientToUm={clientToUm}
+          stopArrowPan={stopArrowPan}
+          setCanvasDrag={setCanvasDrag}
+        />
+
+        {!isOffscreenCapture && blockageDrawKind && (
+          <div className="fp-bound-draw-banner fp-blk-draw-banner" role="status">
+            <span>{BLOCKAGE_KIND_META[blockageDrawKind].label} 그리기 모드 — 도면에서 드래그하여 영역을 지정하세요 (Esc 취소)</span>
+            <div className="fp-seg is-small" role="group" aria-label="Blockage 종류 전환">
+              {(['soft_blockage', 'blockage', 'partial_blockage'] as const).map(bk => (
+                <button
+                  key={bk}
+                  type="button"
+                  aria-pressed={blockageDrawKind === bk}
+                  onClick={() => setBlockageDrawKind(bk)}
+                >
+                  {bk === 'soft_blockage' ? 'Soft' : bk === 'blockage' ? 'Hard' : 'Partial'}
+                </button>
+              ))}
+            </div>
+            <button type="button" onClick={() => setBlockageDrawKind(null)}>
+              <X size={12} />취소
+            </button>
+          </div>
+        )}
+
+        {!isOffscreenCapture && selectedBlockage && !ctsActive && onUserBlockagesChange && (
+          <BlockageSelectionBar
+            blockage={selectedBlockage}
+            canWrite={canWrite}
+            onUpdate={nextBlk => onUserBlockagesChange(upsertUserBlockage(userBlockages || [], nextBlk))}
+            onDuplicate={blk => {
+              const offsetPts = translateBlockagePoints(blk.points, 20, -20)
+              const dup: EditableBlockage = {
+                ...blk,
+                id: `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                source_key: null,
+                name: allocateBlockageName(effectiveBlockagesRes.active, blk.kind),
+                points: offsetPts,
+                deleted: false,
+                modified: true,
+              }
+              onUserBlockagesChange(upsertUserBlockage(userBlockages || [], dup))
+              setSelectedBlockageId(dup.id)
+            }}
+            onResetDef={sourceKey => {
+              onUserBlockagesChange(restoreDefBlockage(userBlockages || [], sourceKey))
+            }}
+            onDelete={blk => {
+              onUserBlockagesChange(deleteUserBlockage(userBlockages || [], blk))
+              setSelectedBlockageId(null)
+            }}
+            onClose={() => setSelectedBlockageId(null)}
+            topOffset={subbarHeight}
+          />
+        )}
+
+        {!isOffscreenCapture && boundDrawMode && (
+          <div className="fp-bound-draw-banner" role="status">
+            <span>{boundDrawFfOnly ? 'Bound 그리기 모드 (FF only · FF+LAT)' : 'Bound 그리기 모드'} — 도면에서 드래그하여 영역을 지정하세요 (Esc 취소)</span>
+            <button type="button" onClick={() => onCancelBoundDrawMode?.()}>
+              <X size={12} />취소
+            </button>
+          </div>
+        )}
+
+        {!isOffscreenCapture && (
+          <>
+        {hasStageSubbar && (
+          <div ref={subbarRef} className="fp-stage-subbar">
+            {tool === 'sandbox' && (
+              <div className="fp-sandbox" aria-label="Hard Macro 배치 툴바">
+                <div className="fp-sandbox-row">
+                  <span className="fp-sb-count"><b>{activeTargets.length}</b>개 선택</span>
+                  <div className="fp-seg is-small" role="group" aria-label="빠른 선택">
+                    <button type="button" title="Ctrl+A" onClick={() => selectByFilter('all')}>전체 <span className="fp-num">{scene.macros.length}</span></button>
+                    {hasSram && <button type="button" onClick={() => selectByFilter('sram')}>SRAM</button>}
+                    {hasNonSram && <button type="button" onClick={() => selectByFilter('non_sram')}>SRAM 외</button>}
+                    <button type="button" disabled={!primaryTarget} title="선택한 Hard Macro와 같은 Master 전체 선택" onClick={() => selectByFilter('master')}>같은 Master</button>
+                    {scene.bist_summary.length > 0 && (
+                      <button type="button" disabled={!primaryTarget?.bist_group} title="선택한 Hard Macro와 같은 BIST 그룹 전체 선택" onClick={() => selectByFilter('bist')}>같은 BIST</button>
+                    )}
+                  </div>
+                  <IconButton label="선택 해제 (Esc)" disabled={!activeTargets.length} onClick={clearSelection}><X size={15} /></IconButton>
+                  <i className="fp-divider" aria-hidden="true" />
+                  <span className="fp-sb-label">방향</span>
+                  <IconButton label="좌우 미러링 (MY)" disabled={!canWrite || !anySelectedUnlocked} onClick={() => transformSelected(m => ({ orient: flipOrientX(m.orient) }))}><FlipHorizontal2 size={15} /></IconButton>
+                  <IconButton label="상하 미러링 (MX)" disabled={!canWrite || !anySelectedUnlocked} onClick={() => transformSelected(m => ({ orient: flipOrientY(m.orient) }))}><FlipVertical2 size={15} /></IconButton>
+                  <IconButton label="90° 회전" disabled={!canWrite || !anySelectedUnlocked} onClick={() => transformSelected(m => ({ orient: rotateOrient90(m.orient) }))}><RotateCw size={15} /></IconButton>
+                  <IconButton label={allSelectedLocked ? '잠금 해제' : '위치 잠금 (정렬·배열 기준점)'} pressed={allSelectedLocked} disabled={!canWrite || !activeTargets.length} onClick={toggleLockSelected}>
+                    {allSelectedLocked ? <Unlock size={15} /> : <Lock size={15} />}
+                  </IconButton>
+                  <i className="fp-divider" aria-hidden="true" />
+                  <span className="fp-sb-label">정렬</span>
+                  <IconButton label="왼쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('left')}><AlignStartVertical size={15} /></IconButton>
+                  <IconButton label="가로 가운데 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('hcenter')}><AlignCenterVertical size={15} /></IconButton>
+                  <IconButton label="오른쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('right')}><AlignEndVertical size={15} /></IconButton>
+                  <IconButton label="위쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('top')}><AlignStartHorizontal size={15} /></IconButton>
+                  <IconButton label="세로 가운데 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('vcenter')}><AlignCenterHorizontal size={15} /></IconButton>
+                  <IconButton label="아래쪽 맞춤" disabled={!canWrite || activeTargets.length < 2} onClick={() => alignEdges('bottom')}><AlignEndHorizontal size={15} /></IconButton>
+                  <IconButton label="가로 배열 (채널 간격)" disabled={!canWrite || activeTargets.length < 2} onClick={() => stackSelected('x')}><AlignHorizontalDistributeStart size={15} /></IconButton>
+                  <IconButton label="세로 배열 (채널 간격)" disabled={!canWrite || activeTargets.length < 2} onClick={() => stackSelected('y')}><AlignVerticalDistributeStart size={15} /></IconButton>
+                  <label className="fp-field" title="배열 시 Hard Macro 사이 채널 간격">
+                    <span>채널</span>
+                    <input type="number" min={0} max={500} value={channelGapUm} onChange={e => setChannelGapUm(e.target.value)} />
+                    <em>µm</em>
+                  </label>
+                  {canWrite && (
+                    <>
+                      <i className="fp-divider" aria-hidden="true" />
+                      <label className="fp-field" title="선택된 Hard Macro에 일괄 적용할 Halo 마진 (µm)">
+                        <span>Halo</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={500}
+                          step={1}
+                          value={sandboxHaloInput}
+                          onChange={e => setSandboxHaloInput(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter' && activeTargets.length > 0) {
+                              applyUniformHaloToSelected(Number(sandboxHaloInput) || 0)
+                            }
+                          }}
+                        />
+                        <em>µm</em>
+                      </label>
+                      <button
+                        type="button"
+                        className="fp-sb-mini-btn"
+                        disabled={!activeTargets.length}
+                        title="선택한 Hard Macro에 Halo 일괄 적용"
+                        onClick={() => applyUniformHaloToSelected(Number(sandboxHaloInput) || 0)}
+                      >
+                        적용
+                      </button>
+                      <IconButton
+                        label="선택한 Hard Macro Halo 삭제 (0 µm)"
+                        disabled={!activeTargets.length}
+                        onClick={() => applyUniformHaloToSelected(0)}
+                      >
+                        <Trash2 size={14} />
+                      </IconButton>
+                    </>
+                  )}
+                </div>
+
+                <div className="fp-sandbox-row is-foot">
+                  <IconButton label="실행 취소 (Ctrl+Z)" disabled={!canWrite || !histRef.current.undo.length} onClick={undo}><Undo2 size={15} /></IconButton>
+                  <IconButton label="다시 실행 (Ctrl+Shift+Z)" disabled={!canWrite || !histRef.current.redo.length} onClick={redo}><Redo2 size={15} /></IconButton>
+                  <IconButton label="전체 초기화" disabled={!overrides.size} onClick={() => onOverridesChange(new Map())}><RotateCcw size={14} /></IconButton>
+                  <i className="fp-divider" aria-hidden="true" />
+                  <IconButton label={`자석 스냅 ${snapEnabled ? '켜짐' : '꺼짐'} — 다른 Hard Macro의 Halo 경계·모서리·중심, Die 경계에 붙음 (드래그 중 Alt로 일시 해제)`} pressed={snapEnabled} onClick={() => setSnapEnabled(v => !v)}><Magnet size={15} /></IconButton>
+                  <label className="fp-field is-tight">
+                    <span>그리드</span>
+                    <select value={snapUm} onChange={e => setSnapUm(Number(e.target.value))}>
+                      <option value={0}>자유</option>
+                      <option value={1}>1 µm</option>
+                      <option value={5}>5 µm</option>
+                      <option value={10}>10 µm</option>
+                    </select>
+                  </label>
+                  <i className="fp-divider" aria-hidden="true" />
+                  <span className={`fp-sb-status${hasWarnings ? ' is-warn' : ''}`}>
+                    <i aria-hidden="true" />
+                    {hasWarnings ? `경계 이탈 ${sandbox.outOfBounds.size} · 충돌 ${sandbox.overlapping.size}` : '충돌 없음'}
+                  </span>
+                  <span className="fp-sb-meta">변경 <b>{sandbox.changedCount}</b> · 잠금 <b>{sandbox.lockedCount}</b></span>
+                  <span className="fp-push-right" />
+                  {canWrite && (
+                    <>
+                      <input
+                        type="text"
+                        className="fp-proposal-input"
+                        placeholder="제안안 이름"
+                        value={proposalTitle}
+                        onChange={e => setProposalTitle(e.target.value)}
+                      />
+                      <Button
+                        size="sm"
+                        disabled={savingProp || !sandbox.changedCount}
+                        onClick={async () => {
+                          setSavingProp(true)
+                          try {
+                            await onSaveProposal(proposalTitle.trim() || `Hard Macro 배치안 (${new Date().toLocaleTimeString('ko-KR')})`, '')
+                            setProposalTitle('')
+                          } finally {
+                            setSavingProp(false)
+                          }
+                        }}
+                      >
+                        <Save size={13} />제안안 저장
+                      </Button>
+                      <i className="fp-divider" aria-hidden="true" />
+                    </>
+                  )}
+                  <span className="fp-sb-label" title="Tcl/CSV 내보내기"><Download size={14} aria-hidden="true" /></span>
+                  <div className="fp-seg is-small" role="group" aria-label="내보내기 형식">
+                    <button type="button" title="Innovus Tcl 내려받기" onClick={() => downloadClientExport('innovus')}>Innovus</button>
+                    <button type="button" title="ICC2 Tcl 내려받기" onClick={() => downloadClientExport('icc2')}>ICC2</button>
+                    <button type="button" title="CSV 내려받기" onClick={() => downloadClientExport('csv')}>CSV</button>
+                  </div>
+                  <label className="fp-check" title="위치·방향·Halo가 수정된 Hard Macro만 Tcl/CSV로 내보냅니다">
+                    <input type="checkbox" checked={onlyChangedTcl} onChange={e => onOnlyChangedTclChange(e.target.checked)} />
+                    <span>변경분만</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {tool === 'ruler' && (
+              <div className="fp-sandbox fp-ruler-bar" aria-label="자 · Chop 측정 도구바">
+                <div className="fp-sandbox-row">
+                  <div className="fp-seg is-small" role="group" aria-label="자 동작 모드">
+                    <button
+                      type="button"
+                      aria-pressed={rulerSubMode === 'measure'}
+                      title="드래그하거나 시작·끝점을 클릭해 거리를 측정합니다 (빈 공간 더블클릭: 양쪽 경계까지 자동 측정)"
+                      onClick={() => { setRulerSubMode('measure'); setChopBox(null); setChopHover(null) }}
+                    >
+                      <Ruler size={13} aria-hidden="true" />측정
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={rulerSubMode === 'chop'}
+                      title="Chop 자르기 (단축키 C) — 자 위 클릭: 2개로 분할 / 드래그 영역: 해당 구간 잘라내기"
+                      onClick={() => { setRulerSubMode('chop'); setRulerDraft(null) }}
+                    >
+                      <Scissors size={13} aria-hidden="true" />Chop 자르기
+                    </button>
+                  </div>
+
+                  <i className="fp-divider" aria-hidden="true" />
+
+                  <button
+                    type="button"
+                    className={`fp-ruler-chip${rulerAutoChop ? ' is-on' : ''}`}
+                    aria-pressed={rulerAutoChop}
+                    title="Hard Macro·다각형 매크로·Blockage·Die 경계를 지날 때 구간별로 자동 분할(Chop)해 각 채널 간격과 매크로 폭을 표시합니다"
+                    onClick={() => setRulerAutoChop(v => !v)}
+                  >
+                    <Scissors size={12} aria-hidden="true" />경계 자동 Chop
+                  </button>
+
+                  {rulerAutoChop && (
+                    <button
+                      type="button"
+                      className={`fp-ruler-chip${rulerChannelsOnly ? ' is-on' : ''}`}
+                      aria-pressed={rulerChannelsOnly}
+                      title="자동 Chop 시 매크로·Blockage 내부 구간을 잘라내고 빈 채널 간격만 표시합니다"
+                      onClick={() => {
+                        const nextVal = !rulerChannelsOnly
+                        setRulerChannelsOnly(nextVal)
+                        if (rulers.some(r => r.autoChop)) {
+                          commitRulers(prev => prev.map(r => (r.autoChop ? { ...r, channelsOnly: nextVal } : r)))
+                        }
+                      }}
+                    >
+                      채널만 표시
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className={`fp-ruler-chip${rulerSnapOn ? ' is-on' : ''}`}
+                    aria-pressed={rulerSnapOn}
+                    title="Hard Macro 모서리·변·Halo·Blockage·Die 경계에 자동 스냅합니다 (Alt 키로 일시 해제)"
+                    onClick={() => setRulerSnapOn(v => !v)}
+                  >
+                    <Magnet size={12} aria-hidden="true" />경계 스냅
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`fp-ruler-chip${rulerManhattan ? ' is-on' : ''}`}
+                    aria-pressed={rulerManhattan}
+                    title="가로·세로 L자 맨하탄 거리 측정 모드 (기본은 자유 대각선 · Shift+드래그로 즉시 전환)"
+                    onClick={() => setRulerManhattan(v => !v)}
+                  >
+                    {rulerManhattan ? '맨하탄 L자' : '자유 (Shift: 맨하탄)'}
+                  </button>
+
+                  <i className="fp-divider" aria-hidden="true" />
+
+                  {hasAutoChoppedRuler && (
+                    <button
+                      type="button"
+                      className="fp-ruler-action-btn"
+                      title="자동 Chop되거나 L자로 펼쳐진 구간을 개별 자(Ruler)로 분리 확정해 개별 삭제·재분할할 수 있게 합니다"
+                      onClick={() => {
+                        commitRulers(prev => prev.flatMap(r => (r.autoChop || r.manhattan ? explodeRulerSegments(r, rulerObstacles, makeRulerId) : [r])))
+                      }}
+                    >
+                      <SplitSquareHorizontal size={13} aria-hidden="true" />구간 개별화
+                    </button>
+                  )}
+
+                  <span className="fp-sb-count">측정 <b>{rulers.length}</b>개</span>
+                  <IconButton label="자 실행 취소 (Ctrl+Z)" disabled={rulerUndoCount === 0} onClick={undoRulers}><Undo2 size={14} /></IconButton>
+                  <button
+                    type="button"
+                    className="fp-ruler-action-btn is-danger"
+                    disabled={rulers.length === 0 && !rulerDraft}
+                    title="모든 자 지우기 (Shift+K)"
+                    onClick={() => {
+                      if (rulers.length) commitRulers(() => [])
+                      setRulerDraft(null)
+                    }}
+                  >
+                    <Trash2 size={12} aria-hidden="true" />모두 지우기
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        {!isOffscreenCapture && tool === 'inspect' && !ctsActive && !boundDrawMode && !blockageDrawKind && !selectedBlockage && cellPackStore && (
+          <CellSelectionBar
+            cellHoverZoomReady={cellHoverZoomReady}
+            cellSelectMode={cellSelectMode}
+            onToggleCellSelectMode={() => setCellSelectMode(v => !v)}
+            selectedCells={selectedCells}
+            selectionTruncated={selectionTruncated}
+            paintedCells={paintedCells}
+            onPaintSelected={paintSelectedCells}
+            onPreviewPaintSelected={previewPaintSelectedCells}
+            onUnpaintSelected={unpaintSelectedCells}
+            onFocusSelected={focusSelectedCells}
+            onClearSelection={() => clearCellSelection(true)}
+            onSelectPaintedColor={selectPaintedColorGroup}
+            onClearPaintedColor={clearPaintedColorGroup}
+            onClearAllPainted={clearAllPaintedCells}
+            onMouseEnterBar={clearHoveredCell}
+            topOffset={subbarHeight}
+          />
+        )}
+
+        <CellPillOverlay
+          cellLabelLayout={cellLabelLayout}
+          groupFlowOverlay={groupFlowOverlay}
+          groupOrderByKey={groupOrderByKey}
+          cellLegendItems={cellLegendItems}
+          tool={tool}
+          boundDrawMode={boundDrawMode}
+          boundTransformDraft={boundTransformDraft}
+          draggingFlowId={draggingFlowId}
+          selectedModule={selectedModule}
+          selectedBistGroup={selectedBistGroup}
+          stageSize={stageSize}
+          isOffscreenCapture={isOffscreenCapture}
+          hoveredCell={hoveredCell}
+          k={k}
+          vbX={vbX}
+          vbY={vbY}
+          flowDragRef={flowDragRef}
+          flowDragMovedRef={flowDragMovedRef}
+          currentViewStateRef={currentViewStateRef}
+          startPillDrag={startPillDrag}
+          startArcDrag={startArcDrag}
+          setGroupPillOffsets={setGroupPillOffsets}
+          setGroupFlowArcOffsets={setGroupFlowArcOffsets}
+          emitViewStateNow={emitViewStateNow}
+          setHoveredBistGroup={setHoveredBistGroup}
+          setHoveredModule={setHoveredModule}
+          setHoveredFlowSegId={setHoveredFlowSegId}
+          onSelectBistGroup={onSelectBistGroup}
+          onFocusModule={onFocusModule}
+        />
+
+        <FloatingCtsAndPtPanels
+          stageSize={stageSize}
+          stageRef={stageRef}
+          marqueeRef={marqueeRef}
+          subbarHeight={subbarHeight}
+          isDarkTheme={isDarkTheme}
+          hasCtsLegend={hasCtsLegend}
+          ctsActive={ctsActive}
+          ctsPackStore={ctsPackStore}
+          ctsView={ctsView}
+          onCtsViewChange={onCtsViewChange}
+          ctsDefaultRight={ctsDefaultRight}
+          ctsLegendZIndex={ctsLegendZIndex}
+          ctsLegendOpen={ctsLegendOpen}
+          toggleCtsLegend={toggleCtsLegend}
+          resolvedPtPaths={resolvedPtPaths}
+          visiblePtPaths={visiblePtPaths}
+          ptResolvedCount={ptResolvedCount}
+          ptViolatedCount={ptViolatedCount}
+          ptDefaultRight={ptDefaultRight}
+          ptLegendZIndex={ptLegendZIndex}
+          ptPanelOpen={ptPanelOpen}
+          togglePtPanel={togglePtPanel}
+          setPtImportOpen={setPtImportOpen}
+          ptShowWaypoints={ptShowWaypoints}
+          setPtShowWaypoints={setPtShowWaypoints}
+          fitPtPaths={fitPtPaths}
+          clearAllPtPaths={clearAllPtPaths}
+          selectedPtPathId={selectedPtPathId}
+          setSelectedPtPathId={setSelectedPtPathId}
+          hiddenPtPathIds={hiddenPtPathIds}
+          expandedPtStagesId={expandedPtStagesId}
+          setExpandedPtStagesId={setExpandedPtStagesId}
+          setHoveredPtOnCanvas={setHoveredPtOnCanvas}
+          setHoveredPtPathId={setHoveredPtPathId}
+          togglePtPathVisibility={togglePtPathVisibility}
+          removePtPath={removePtPath}
+          focusPtCoord={focusPtCoord}
+          moduleLayers={moduleLayers}
+          onToggleModuleLayer={onToggleModuleLayer}
+          cellPackStore={cellPackStore}
+          cellLegendItems={cellLegendItems}
+          moduleShapes={moduleShapes}
+          colorBy={colorBy}
+          bistVisualGroups={bistVisualGroups}
+          baseRightEdge={baseRightEdge}
+          modLegendZIndex={modLegendZIndex}
+          modLegendOpen={modLegendOpen}
+          toggleModLegend={toggleModLegend}
+          setModLegendRightSpan={setModLegendRightSpan}
+          cellLabelMode={cellLabelMode}
+          setCellLabelMode={setCellLabelMode}
+          hasCustomFlowOffsets={hasCustomFlowOffsets}
+          resetAllFlowOffsets={resetAllFlowOffsets}
+          cellLabelLayout={cellLabelLayout}
+          groupFlowOverlay={groupFlowOverlay}
+          selectedModule={selectedModule}
+          hoveredModule={hoveredModule}
+          setHoveredModule={setHoveredModule}
+          onFocusModule={onFocusModule}
+          selectedBistGroup={selectedBistGroup}
+          hoveredBistGroup={hoveredBistGroup}
+          setHoveredBistGroup={setHoveredBistGroup}
+          onSelectBistGroup={onSelectBistGroup}
+          flowDragRef={flowDragRef}
+          focusLegend={focusLegend}
+          handleLegendInteracting={handleLegendInteracting}
+        />
+
+        <DensityHudOverlay
+          routingHeatmapResult={routingHeatmapResult}
+          routingPackStore={routingPackStore}
+          setDensityMap={setDensityMap}
+          setRoutingLayerId={setRoutingLayerId}
+          routingMinPct={routingMinPct}
+          setRoutingMinPct={setRoutingMinPct}
+          densityMapResult={densityMapResult}
+          densityMap={densityMap}
+          selectDensityMap={selectDensityMap}
+          hasVtData={hasVtData}
+          hasDriveData={hasDriveData}
+          canPersistTargetLvt={canPersistTargetLvt}
+          vtTargetDraft={vtTargetDraft}
+          setVtTargetDraft={setVtTargetDraft}
+          vtTargetSaving={vtTargetSaving}
+          setVtTargetSavedFlash={setVtTargetSavedFlash}
+          vtTargetSavedFlash={vtTargetSavedFlash}
+          vtTargetDirty={vtTargetDirty}
+          parsedVtTargetDraft={parsedVtTargetDraft}
+          targetLvtPct={targetLvtPct}
+          commitVtTarget={commitVtTarget}
+          vtFilterMode={vtFilterMode}
+          setVtFilterMode={setVtFilterMode}
+          vtSplitLlp={vtSplitLlp}
+          setVtSplitLlp={setVtSplitLlp}
+          vtFocusClass={vtFocusClass}
+          setVtFocusClass={setVtFocusClass}
+          driveFocusBucket={driveFocusBucket}
+          setDriveFocusBucket={setDriveFocusBucket}
+          driveMinPct={driveMinPct}
+          setDriveMinPct={setDriveMinPct}
+          vtLegendSpec={vtLegendSpec}
+          densityDeltaResult={densityDeltaResult}
+          onDensityDeltaChange={onDensityDeltaChange}
+        />
+
+        {netRouteEnabled && netRoutePackSummary && (
+          <NetRouteOverlayPanel
+            summary={netRoutePackSummary}
+            mode={netRouteMode}
+            onModeChange={nextMode => {
+              setNetRouteMode(nextMode)
+              setNetRouteError(null)
+              setNetRouteForceViewport(false)
+              netRouteFetchedBoxRef.current = null
+              netRouteFetchedViasRef.current = false
+            }}
+            onClose={() => setNetRouteEnabled(false)}
+            buffer={netRouteBuffer}
+            loading={netRouteLoading}
+            error={netRouteError}
+            zoomedOutForAutoLod={netRouteZoomedOutForAutoLod}
+            viewportWidthUm={vbW}
+            viewportHeightUm={vbH}
+            lodMaxWidthUm={netRouteLodMaxWidthUm}
+            onForceLoadViewport={() => {
+              netRouteFetchedBoxRef.current = null
+              netRouteFetchedViasRef.current = false
+              setNetRouteForceViewport(true)
+            }}
+            hasRoutingPack={hasRoutingPack}
+            onSwitchToRoutingHeatmap={() => {
+              setNetRouteEnabled(false)
+              if (!routingPackStore && routingPackSummary) onRequestRoutingPack?.()
+              setDensityMap('routing_density')
+            }}
+            searchQuery={netRouteSearchQuery}
+            onSearchQueryChange={setNetRouteSearchQuery}
+            searchKind={netRouteSearchKind}
+            onSearchKindChange={setNetRouteSearchKind}
+            onRunSearch={runNetRouteSearch}
+            canRunDiff={netRouteCanRunDiff}
+            onReloadDiff={() => setNetRouteDiffTick(t => t + 1)}
+            showDiffContext={netRouteShowDiffContext}
+            onShowDiffContextChange={setNetRouteShowDiffContext}
+            layerMask={netRouteLayerMask}
+            onLayerMaskChange={setNetRouteLayerMask}
+            showVias={netRouteShowVias}
+            onShowViasChange={setNetRouteShowVias}
+            opacity={netRouteOpacity}
+            onOpacityChange={setNetRouteOpacity}
+            onFitBbox={focusNetRouteBbox}
+            gpuDrawMs={netRouteGpuDrawMs}
+            isWebGl2={netRouteRendererRef.current?.isWebGl2() ?? true}
+            hasPinPack={Boolean(pinPackStore)}
+            matchedPins={matchedNetPinsSummary}
+            focusedMatchedPinId={focusedMatchedPinId}
+            onFocusMatchedPin={focusMatchedPin}
+          />
+        )}
+
+        <div className="fp-scalebar" aria-hidden="true">
+          <span style={{ width: scaleUm / k }} />
+          <em>{formatLength(scaleUm)}</em>
+        </div>
+
+        <div className="fp-zoom-stack" role="group" aria-label="확대/축소">
+          <button type="button" title="확대" aria-label="확대" onClick={() => zoomAt(1.4)}><Plus size={15} /></button>
+          <button type="button" title="축소" aria-label="축소" onClick={() => zoomAt(1 / 1.4)}><Minus size={15} /></button>
+          <button type="button" title="화면 맞춤" aria-label="화면 맞춤" onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}><Scan size={14} /></button>
+        </div>
+
+        {ctsLongestPaths.length > 0 && ctsView && onCtsViewChange && (
+          <CtsLongestPathBar
+            paths={ctsLongestPaths}
+            showGenPoints={ctsView.showLongestPathGenPoints !== false}
+            focusedClockId={focusedLongestClockId}
+            onToggleFocus={cid => setFocusedLongestClockId(prev => (prev === cid ? null : cid))}
+            onFocusPath={cid => {
+              setFocusedLongestClockId(cid)
+              const target = ctsLongestPaths.find(p => p.clockId === cid)
+              if (target) fitLongestPaths([target])
+            }}
+            onRemoveClock={cid => {
+              const nextIds = (ctsView.longestPathClockIds || []).filter(id => id !== cid)
+              const nextNames = nextIds
+                .map(id => ctsPackStore?.clockById.get(id)?.name)
+                .filter((nm): nm is string => Boolean(nm))
+              onCtsViewChange({
+                ...ctsView,
+                longestPathClockIds: nextIds,
+                longestPathClockNames: nextNames,
+              })
+            }}
+            onToggleGenPoints={() => onCtsViewChange({
+              ...ctsView,
+              showLongestPathGenPoints: ctsView.showLongestPathGenPoints === false,
+            })}
+            onFitAll={() => fitLongestPaths(ctsLongestPaths)}
+            onClearAll={() => {
+              setFocusedLongestClockId(null)
+              onCtsViewChange({
+                ...ctsView,
+                longestPathClockIds: [],
+                longestPathClockNames: [],
+              })
+            }}
+            elevatedAboveHud={Boolean(densityMapResult || routingHeatmapResult || densityDeltaResult)}
+          />
+        )}
+
+        {hoveredLongestInfo && stageRef.current && (() => {
+          const rect = stageRef.current.getBoundingClientRect()
+          const rawX = hoveredLongestInfo.clientX - rect.left + 14
+          const rawY = hoveredLongestInfo.clientY - rect.top + 14
+          const left = Math.max(8, Math.min(stageSize.w - 310, rawX))
+          const top = Math.max(8, Math.min(stageSize.h - 170, rawY))
+          const lp = hoveredLongestInfo.path
+          const gp = hoveredLongestInfo.genPoint
+          return (
+            <div
+              className="fp-macro-popover fp-cts-lp-tooltip"
+              style={{ transform: `translate(${Math.round(left)}px, ${Math.round(top)}px)` }}
+              role="tooltip"
+            >
+              {hoveredLongestInfo.kind === 'gen' && gp ? (
+                <>
+                  <div className="fp-cts-lp-tip-head">
+                    <span className="fp-cts-lp-tip-badge is-gen">Generated Point</span>
+                    <strong>{gp.clockName}</strong>
+                    {gp.genRule && <span className="fp-cts-rule-tag">{gp.genRule}</span>}
+                  </div>
+                  <div className="fp-cts-lp-tip-grid">
+                    {gp.rootPin && <div><span>생성 핀</span><code>{gp.rootPin}</code></div>}
+                    {gp.parentClockName && <div><span>상위 Clock</span><b>{gp.parentClockName}</b></div>}
+                    <div><span>역할 · Depth</span><b>{gp.roleLabel} · L{gp.depth}</b></div>
+                    {gp.arrivalPs !== null && <div><span>Arrival</span><b>{gp.arrivalPs.toFixed(1)} ps</b></div>}
+                    <div><span>좌표</span><code>({gp.xUm.toFixed(1)}, {gp.yUm.toFixed(1)}) µm</code></div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="fp-cts-lp-tip-head">
+                    <i className="fp-cts-dot" style={{ background: lp.color }} aria-hidden="true" />
+                    <em className={`fp-cts-mg-badge ${lp.isGenerated ? 'is-g' : 'is-m'}`}>{lp.isGenerated ? 'G' : 'M'}</em>
+                    <strong>{lp.clockName}</strong>
+                    {lp.genRule && <span className="fp-cts-rule-tag">{lp.genRule}</span>}
+                  </div>
+                  {lp.ancestorChainNames.length > 1 && (
+                    <div className="fp-cts-lp-tip-chain">{lp.ancestorChainNames.join(' → ')}</div>
+                  )}
+                  <div className="fp-cts-lp-tip-grid">
+                    <div><span>Longest Sink</span><b>{lp.sinkLabel} (L{lp.depth})</b></div>
+                    {lp.arrivalPs !== null && (
+                      <div>
+                        <span>Insertion Delay</span>
+                        <b>{lp.arrivalPs.toFixed(1)} ps{lp.skewPs !== null ? ` (${lp.skewPs >= 0 ? '+' : ''}${lp.skewPs.toFixed(1)}ps)` : ''}</b>
+                      </div>
+                    )}
+                    <div>
+                      <span>Routing 길이</span>
+                      <b>
+                        {lp.totalManhattanUm.toLocaleString()} µm
+                        {lp.actualRouteHopCount > 0 ? ` · 실배선 ${lp.actualRouteHopCount}/${lp.hops.length}` : ' · 직교 배선'}
+                      </b>
+                    </div>
+                    <div>
+                      <span>Generated Point</span>
+                      <b>{lp.generatedPoints.length > 0 ? lp.generatedPoints.map(g => g.clockName).join(', ') : '없음 (Master)'}</b>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )
+        })()}
+
+        <CanvasHoverPopover
+          popoverRef={popoverRef}
+          stageSize={stageSize}
+          isDarkTheme={isDarkTheme}
+          ctsActive={ctsActive}
+          ctsPackStore={ctsPackStore}
+          ctsView={ctsView}
+          hoveredSinkRec={hoveredSinkRec}
+          sinkTipPos={sinkTipPos}
+          hovered={hovered}
+          hoveredIsAhb={hoveredIsAhb}
+          bistControllerMacroMap={bistControllerMacroMap}
+          hoveredPin={hoveredPin}
+          hoveredPtPath={hoveredPtPath}
+          hoveredCell={hoveredCell}
+          hoveredCellPins={hoveredCellPins}
+          hoveredMacroPins={hoveredMacroPins}
+          highlightedCell={highlightedCell}
+          isSelectedCell={Boolean(hoveredCell && selectedCells.has(hoveredCell.hit.key))}
+          paintedCellColor={hoveredCell ? (paintedCells.get(hoveredCell.hit.key)?.color ?? null) : null}
+          cellSelectMode={cellSelectMode}
+          canSelectCell={Boolean(cellPackStore)}
+        />
+
+        {stageLoading && (
+          <div
+            className={stageLoadingMode === 'blocking' ? 'fp-stage-loading-overlay' : 'fp-stage-loading-toast'}
+            style={stageLoadingMode !== 'blocking' && subbarHeight > 0 ? { top: 12 + subbarHeight } : undefined}
+            role="status"
+            aria-live="polite"
+          >
+            <div className="fp-stage-loading-chip">
+              <LoaderCircle size={stageLoadingMode === 'blocking' ? 18 : 14} className="spin" aria-hidden="true" />
+              <span>{stageLoadingLabel || 'Floorplan DB 불러오는 중…'}</span>
+            </div>
+          </div>
+        )}
+          </>
+        )}
+    </>
+  )
+}

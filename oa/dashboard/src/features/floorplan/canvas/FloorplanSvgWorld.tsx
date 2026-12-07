@@ -1,0 +1,979 @@
+import { type MouseEvent } from 'react'
+import { largestInteriorRect, macroWorldPolygon, offsetPolygonHalo, orientedSize, pin1Offset, pointInPolygon, type BlockageKind, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type ReviewPin } from '../floorplanApi'
+import { moduleLayerFocusKey, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
+import type { CellPackStore } from '../cellPack'
+import { type CtsPackStore, type CtsViewState, depthColorHex } from '../ctsPack'
+import { type RenderedRoutingHeatmap } from '../routingPack'
+import { type ChopSegment, type RulerItem, type RulerSnapResult } from '../rulerGeometry'
+import { type ResolvedPtTimingPath } from '../ptTiming'
+import type { ResolvedCellNameEntry } from '../cellNamePack'
+import { KIND_LABEL, PIN_MARKER_HALF, PIN_MARKER_SIZE, type CanvasLayerKey, type CanvasTool, type DragState, type Guide, type MacroKind, type VisiblePinEntry } from './types'
+import { formatUm, hexWithAlpha, macroBox, truncate } from './helpers'
+import { PtTimingOverlay } from './PtTimingOverlay'
+import { RulerOverlay } from './RulerOverlay'
+import { type BlockageTransformDraft } from './BlockageAndHaloOverlay'
+import { blockageBbox, isBlockageRegion } from './blockageModel'
+import { highlightedEntryToFallbackCell, type SelectedCellItem } from './cellPaintOverlay'
+
+export interface FloorplanSvgWorldProps {
+  svgRef: import("react").RefObject<SVGSVGElement | null>
+  vbX: number
+  vbY: number
+  vbW: number
+  vbH: number
+  tool: CanvasTool
+  rulerSubMode: "measure" | "chop"
+  boundDrawMode: boolean
+  blockageDrawKind: BlockageKind | null
+  cellSelectMode: boolean
+  cellHoverZoomReady: boolean
+  onCanvasMouseDown: (e: MouseEvent<SVGSVGElement>) => void
+  onCanvasDoubleClick: (e: MouseEvent<SVGSVGElement>) => void
+  onMouseMove: (e: MouseEvent<SVGSVGElement>) => void
+  stopDrag: (clientX?: number, clientY?: number, altKey?: boolean, shiftKey?: boolean, button?: number) => void
+  dragRef: import("react").RefObject<DragState | null>
+  setHoveredName: import("react").Dispatch<import("react").SetStateAction<string>>
+  setHoveredPinId: import("react").Dispatch<import("react").SetStateAction<number | null>>
+  setHoveredPtPathId: import("react").Dispatch<import("react").SetStateAction<string>>
+  setHoveredPtOnCanvas: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  clearHoveredCell: () => void
+  setRulerSnapPreview: import("react").Dispatch<import("react").SetStateAction<RulerSnapResult | null>>
+  setChopHover: import("react").Dispatch<import("react").SetStateAction<{ rulerId: string; x: number; y: number; t: number; } | null>>
+  setSinkTipPos: import("react").Dispatch<import("react").SetStateAction<{ x: number; y: number; } | null>>
+  onCtsHoverSink: ((sinkIdx: number | null) => void) | undefined
+  readoutRef: import("react").RefObject<HTMLSpanElement | null>
+  uid: string
+  gridMinor: number
+  px: (n: number) => number
+  gridMajor: number
+  diePoints: string
+  allLegacyShapes: { layer: ModuleLayer; mr: import("../floorplanApi").ModuleRegionSummary; prepared: PreparedModuleRegion; contour: import("../moduleContours").ModuleContour; }[]
+  sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; }
+  densityMapResult: import("../densityMap").ComputedDensityMap | null
+  x0: number
+  y0: number
+  dh: number
+  dw: number
+  routingHeatmapResult: RenderedRoutingHeatmap | null
+  view: { zoom: number; panX: number; panY: number; }
+  densityDeltaResult: import("../densityMap").ComputedDensityDeltaMap | null
+  screen: (x: number, y: number) => string
+  y1: number
+  scene: FloorplanScene
+  matchedAhbCount: number
+  x1: number
+  ctsActive: boolean
+  layers: Record<CanvasLayerKey, boolean>
+  effectiveBlockagesRes: { active: EditableBlockage[]; deletedDef: EditableBlockage[]; modifiedCount: number; }
+  blockageTransformDraft: BlockageTransformDraft | null
+  selectedModule: string
+  activeFocusBist: string
+  lod: import("../moduleContours").ModuleLodTier
+  preparedRegions: { reg: import("../floorplanApi").RegionBox; idx: number; pointsStr: string; minX: number; maxX: number; minY: number; maxY: number; }[]
+  ctsView: CtsViewState | undefined
+  ctsBoundByName: Map<string, import("../ctsPack").CtsBoundSummary> | null
+  activeFocusModule: string
+  moduleLayers: ModuleLayer[]
+  isDarkTheme: boolean
+  k: number
+  compareScene: FloorplanScene | null
+  selectedInst: string
+  selectedSet: Set<string>
+  hoveredName: string
+  colorBy: ColorBy
+  bistControllerMacroMap: Map<string, { bistGroup: string; color: string; controller: string; }>
+  macroModuleMap: Map<string, ModuleLayer>
+  bistColorMap: Map<string, string>
+  ahbHighlightInsts: Set<string> | undefined
+  ctsMacroOutlineMap: Map<string, { color: string; isSelected: boolean; isSibling: boolean; dimmed: boolean; primarySinkIdx: number | null; outOfBound: boolean; }>
+  cellOpacity: 1
+  onMacroMouseDown: (e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) => void
+  onMacroHover: (e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) => void
+  moduleShapes: { layer: ModuleLayer; mr: import("../floorplanApi").ModuleRegionSummary; prepared: PreparedModuleRegion; contour: import("../moduleContours").ModuleContour; }[]
+  guides: Guide[]
+  visiblePins: VisiblePinEntry[]
+  pinMarkerScale: number
+  isOffscreenCapture: boolean
+  hoveredPin: VisiblePinEntry | undefined
+  onPinHover: (e: MouseEvent<SVGGElement>, pinEntry: VisiblePinEntry) => void
+  allowReviewTools: boolean
+  datapaths: DatapathFlow[]
+  groupFlowOverlay: { orderByKey: Map<string, number>; nodes: { key: string; order: number; sx: number; sy: number; rawSx: number; rawSy: number; hasPill: boolean; hasManualOffset: boolean; shape: "rect" | "circle"; hw: number; hh: number; color: string; dimmed: boolean; }[]; segments: { id: string; fromKey: string; toKey: string; x1: number; y1: number; qx: number; qy: number; x2: number; y2: number; baseMx: number; baseMy: number; mx: number; my: number; angleDeg: number; color: string; dimmed: boolean; highlighted: boolean; isManual: boolean; ux: number; uy: number; }[]; }
+  reviewPins: ReviewPin[]
+  visiblePtPaths: ResolvedPtTimingPath[]
+  hoveredPtPathId: string
+  selectedPtPathId: string
+  ptShowWaypoints: boolean
+  ptPanelOpen: boolean
+  onPtPathHover: (e: MouseEvent<SVGElement>, pathId: string) => void
+  setSelectedPtPathId: import("react").Dispatch<import("react").SetStateAction<string>>
+  setPtPanelOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setFrontLegend: import("react").Dispatch<import("react").SetStateAction<"mod" | "cts" | "pt">>
+  highlightedCell: ResolvedCellNameEntry | null
+  highlightedCellResolution: { item: SelectedCellItem; isExact: boolean; missingChunks: import("../cellPack").ChunkBlockMeta[]; } | null
+  cellPackStore: CellPackStore | null
+  selectedSinkPath: import("../ctsPack").CtsPathStage[]
+  ctsPackStore: CtsPackStore | null
+  hoveredSinkRec: import("../ctsPack").CtsSinkRecord | null
+  computedRulers: { ruler: RulerItem; legs: { x1: number; y1: number; x2: number; y2: number; allSegs: ChopSegment[]; visibleSegs: ChopSegment[]; }[]; totalUm: number; }[]
+  draftComputed: { legs: { x1: number; y1: number; x2: number; y2: number; allSegs: ChopSegment[]; visibleSegs: ChopSegment[]; }[]; totalUm: number; ruler: RulerItem; } | null
+  rulerSnapPreview: RulerSnapResult | null
+  chopHover: { rulerId: string; x: number; y: number; t: number; } | null
+  chopBox: { x1: number; y1: number; x2: number; y2: number; } | null
+  commitRulers: (updater: (prev: RulerItem[]) => RulerItem[]) => void
+}
+
+export function FloorplanSvgWorld({
+  svgRef,
+  vbX,
+  vbY,
+  vbW,
+  vbH,
+  tool,
+  rulerSubMode,
+  boundDrawMode,
+  blockageDrawKind,
+  cellSelectMode,
+  cellHoverZoomReady,
+  onCanvasMouseDown,
+  onCanvasDoubleClick,
+  onMouseMove,
+  stopDrag,
+  dragRef,
+  setHoveredName,
+  setHoveredPinId,
+  setHoveredPtPathId,
+  setHoveredPtOnCanvas,
+  clearHoveredCell,
+  setRulerSnapPreview,
+  setChopHover,
+  setSinkTipPos,
+  onCtsHoverSink,
+  readoutRef,
+  uid,
+  gridMinor,
+  px,
+  gridMajor,
+  diePoints,
+  allLegacyShapes,
+  sandbox,
+  densityMapResult,
+  x0,
+  y0,
+  dh,
+  dw,
+  routingHeatmapResult,
+  view,
+  densityDeltaResult,
+  screen,
+  y1,
+  scene,
+  matchedAhbCount,
+  x1,
+  ctsActive,
+  layers,
+  effectiveBlockagesRes,
+  blockageTransformDraft,
+  selectedModule,
+  activeFocusBist,
+  lod,
+  preparedRegions,
+  ctsView,
+  ctsBoundByName,
+  activeFocusModule,
+  moduleLayers,
+  isDarkTheme,
+  k,
+  compareScene,
+  selectedInst,
+  selectedSet,
+  hoveredName,
+  colorBy,
+  bistControllerMacroMap,
+  macroModuleMap,
+  bistColorMap,
+  ahbHighlightInsts,
+  ctsMacroOutlineMap,
+  cellOpacity,
+  onMacroMouseDown,
+  onMacroHover,
+  moduleShapes,
+  guides,
+  visiblePins,
+  pinMarkerScale,
+  isOffscreenCapture,
+  hoveredPin,
+  onPinHover,
+  allowReviewTools,
+  datapaths,
+  groupFlowOverlay,
+  reviewPins,
+  visiblePtPaths,
+  hoveredPtPathId,
+  selectedPtPathId,
+  ptShowWaypoints,
+  ptPanelOpen,
+  onPtPathHover,
+  setSelectedPtPathId,
+  setPtPanelOpen,
+  setFrontLegend,
+  highlightedCell,
+  highlightedCellResolution,
+  cellPackStore,
+  selectedSinkPath,
+  ctsPackStore,
+  hoveredSinkRec,
+  computedRulers,
+  draftComputed,
+  rulerSnapPreview,
+  chopHover,
+  chopBox,
+  commitRulers,
+}: FloorplanSvgWorldProps) {
+  return (
+    <svg
+          ref={svgRef}
+          viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
+          preserveAspectRatio="none"
+          className={`fp-svg mode-${tool}${tool === 'ruler' && rulerSubMode === 'chop' ? ' is-chop' : ''}${boundDrawMode || blockageDrawKind ? ' is-bound-draw' : ''}${tool === 'inspect' && cellSelectMode && cellHoverZoomReady ? ' is-cell-select' : ''}`}
+          onMouseDown={onCanvasMouseDown}
+          onContextMenu={e => e.preventDefault()}
+          onDoubleClick={onCanvasDoubleClick}
+          onMouseMove={onMouseMove}
+          onMouseUp={e => stopDrag(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)}
+          onMouseLeave={e => {
+            const dk = dragRef.current?.kind
+            if (
+              dk !== 'ruler-draw'
+              && dk !== 'zoom-box'
+              && dk !== 'bound-draw'
+              && dk !== 'bound-move'
+              && dk !== 'bound-resize'
+              && dk !== 'blockage-draw'
+              && dk !== 'blockage-move'
+              && dk !== 'blockage-resize'
+              && dk !== 'halo-resize'
+            ) {
+              stopDrag(e.clientX, e.clientY, e.altKey, e.shiftKey)
+            }
+            setHoveredName('')
+            setHoveredPinId(null)
+            setHoveredPtPathId('')
+            setHoveredPtOnCanvas(false)
+            clearHoveredCell()
+            setRulerSnapPreview(null)
+            setChopHover(null)
+            setSinkTipPos(null)
+            onCtsHoverSink?.(null)
+            if (readoutRef.current) readoutRef.current.textContent = '—'
+          }}
+        >
+          <defs>
+            <pattern id={`${uid}-grid-minor`} width={gridMinor} height={gridMinor} patternUnits="userSpaceOnUse">
+              <path d={`M ${gridMinor} 0 L 0 0 0 ${gridMinor}`} className="fp-grid-minor" strokeWidth={px(2)} />
+            </pattern>
+            <pattern id={`${uid}-grid-major`} width={gridMajor} height={gridMajor} patternUnits="userSpaceOnUse">
+              <path d={`M ${gridMajor} 0 L 0 0 0 ${gridMajor}`} className="fp-grid-major" strokeWidth={px(2)} />
+            </pattern>
+            <pattern id={`${uid}-hatch-danger`} width={px(6)} height={px(6)} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line x1={0} y1={0} x2={0} y2={px(6)} className="fp-hatch-danger" strokeWidth={px(1.25)} />
+            </pattern>
+            <pattern id={`${uid}-hatch-warn`} width={px(7)} height={px(7)} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line x1={0} y1={0} x2={0} y2={px(7)} className="fp-hatch-warn" strokeWidth={px(1)} />
+            </pattern>
+            <pattern id={`${uid}-hatch-partial`} width={px(9)} height={px(9)} patternUnits="userSpaceOnUse">
+              <circle cx={px(2.5)} cy={px(2.5)} r={px(1.1)} className="fp-hatch-partial" />
+              <circle cx={px(7)} cy={px(7)} r={px(1.1)} className="fp-hatch-partial" />
+            </pattern>
+            <clipPath id={`${uid}-die`}>
+              <polygon points={diePoints} />
+            </clipPath>
+            {allLegacyShapes.length > 0 && (
+              <mask id={`${uid}-cells`} maskUnits="userSpaceOnUse" x={vbX} y={vbY} width={vbW} height={vbH}>
+                <rect x={vbX} y={vbY} width={vbW} height={vbH} fill="white" />
+                {sandbox.effectiveMacros.map(m => {
+                  if (m.polygon && m.polygon.length >= 3) {
+                    const pts = macroWorldPolygon(m).map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
+                    return <polygon key={m.inst_name} points={pts} fill="black" />
+                  }
+                  const b = macroBox(m)
+                  return <rect key={m.inst_name} x={b.x0} y={-b.y1} width={b.x1 - b.x0} height={b.y1 - b.y0} fill="black" />
+                })}
+              </mask>
+            )}
+          </defs>
+
+          {/* Die, Cell Density Map and µm grid */}
+          <polygon points={diePoints} className="fp-die-fill" />
+          {densityMapResult && (
+            <image
+              href={densityMapResult.dataUrl}
+              x={x0}
+              y={-(y0 + dh)}
+              width={dw}
+              height={dh}
+              preserveAspectRatio="none"
+              clipPath={`url(#${uid}-die)`}
+              pointerEvents="none"
+              style={{ imageRendering: 'auto' }}
+            />
+          )}
+          {routingHeatmapResult && (
+            <image
+              href={routingHeatmapResult.dataUrl}
+              x={x0}
+              y={-(y0 + dh)}
+              width={dw}
+              height={dh}
+              preserveAspectRatio="none"
+              clipPath={`url(#${uid}-die)`}
+              pointerEvents="none"
+              style={{ imageRendering: view.zoom >= 4 ? 'pixelated' : 'auto' }}
+            />
+          )}
+          {densityDeltaResult && (
+            <image
+              href={densityDeltaResult.dataUrl}
+              x={x0}
+              y={-(y0 + dh)}
+              width={dw}
+              height={dh}
+              preserveAspectRatio="none"
+              clipPath={`url(#${uid}-die)`}
+              pointerEvents="none"
+              style={{ imageRendering: 'auto' }}
+            />
+          )}
+          <rect x={vbX} y={vbY} width={vbW} height={vbH} fill={`url(#${uid}-grid-minor)`} pointerEvents="none" />
+          <rect x={vbX} y={vbY} width={vbW} height={vbH} fill={`url(#${uid}-grid-major)`} pointerEvents="none" />
+          <polygon points={diePoints} className="fp-die-line" strokeWidth={px(1.25)} />
+
+          <g pointerEvents="none" className="fp-die-annot">
+            <g transform={screen(x0, -y1)}>
+              <text x={0} y={-10} className="fp-die-title">
+                {scene.design_name}<tspan dx={8} className="fp-die-sub">{scene.fp_ver}</tspan>
+              </text>
+            </g>
+            {matchedAhbCount > 0 && (
+              <g transform={screen((x0 + x1) * 0.5, -y1)} className="fp-ahb-unified-label">
+                <rect x={-96} y={-25} width={192} height={20} rx={5} />
+                <rect x={-86} y={-20} width={10} height={10} rx={2} className="fp-ahb-swatch" />
+                <text x={-70} y={-11}>AHB Access Memory ({matchedAhbCount})</text>
+              </g>
+            )}
+            <g transform={screen(x1, -y1)}>
+              <text x={0} y={-10} textAnchor="end" className="fp-coord">{formatUm(x1)}, {formatUm(y1)}</text>
+            </g>
+            <g transform={screen(x0, -y0)}>
+              <text x={0} y={18} className="fp-coord">{formatUm(x0)}, {formatUm(y0)}</text>
+            </g>
+          </g>
+
+          {/* Placement Blockages (Soft / Hard / Partial) — rendered at the VERY BOTTOM under std-cells, bounds, and macros, with zero labels */}
+          {!ctsActive && layers.halo && effectiveBlockagesRes.active.length > 0 && (
+            <g className="fp-base-blockages" pointerEvents="none">
+              {effectiveBlockagesRes.active.map(blk => {
+                const pts = blockageTransformDraft && blockageTransformDraft.blockageId === blk.id
+                  ? blockageTransformDraft.points
+                  : blk.points
+                if (pts.length < 3) return null
+                const [bx0, by0, bx1, by1] = blockageBbox(pts)
+                if (bx1 < vbX || bx0 > vbX + vbW || -by0 < vbY || -by1 > vbY + vbH) return null
+                const ptsStr = pts.map(([x, y]) => `${x},${-y}`).join(' ')
+                const fillUrl = blk.kind === 'blockage'
+                  ? `url(#${uid}-hatch-danger)`
+                  : blk.kind === 'partial_blockage'
+                    ? `url(#${uid}-hatch-partial)`
+                    : `url(#${uid}-hatch-warn)`
+                const cls = blk.kind === 'blockage'
+                  ? 'fp-blockage'
+                  : blk.kind === 'partial_blockage'
+                    ? 'fp-partial-blockage'
+                    : 'fp-soft-blockage'
+                const dash = blk.kind === 'soft_blockage'
+                  ? `${px(4)} ${px(3)}`
+                  : blk.kind === 'partial_blockage'
+                    ? `${px(5)} ${px(2.5)} ${px(1.5)} ${px(2.5)}`
+                    : undefined
+                return (
+                  <polygon
+                    key={blk.id}
+                    points={ptsStr}
+                    className={cls}
+                    fill={fillUrl}
+                    strokeWidth={px(1.1)}
+                    strokeDasharray={dash}
+                  />
+                )
+              })}
+            </g>
+          )}
+
+          {/* Std-cell hierarchy placement contours — EDA zoom-dependent LOD (coarse → regional → detail) */}
+          {allLegacyShapes.length > 0 && (
+            <g clipPath={`url(#${uid}-die)`} mask={`url(#${uid}-cells)`} pointerEvents="none">
+              {allLegacyShapes.map(({ layer, mr, prepared, contour }) => {
+                const focused = layer.path === selectedModule || (Boolean(layer.groupName) && layer.groupName === activeFocusBist)
+                const outerFillOp = lod === 'detail'
+                  ? (focused ? 0.05 : 0.025) * contour.fillScale
+                  : lod === 'regional'
+                    ? (focused ? 0.13 : 0.075) * contour.fillScale
+                    : (focused ? 0.21 : 0.125) * contour.fillScale
+                const coreFillOp = lod === 'detail'
+                  ? 0
+                  : lod === 'regional'
+                    ? (focused ? 0.15 : 0.09) * contour.fillScale
+                    : (focused ? 0.29 : 0.18) * contour.fillScale
+                const hasPoints = Boolean(prepared.pointsUm && prepared.pointsUm.length > 0)
+                return (
+                  <g key={layer.path}>
+                    {contour.outer ? (
+                      <path
+                        d={contour.outer}
+                        fillRule="evenodd"
+                        style={{ fill: layer.color, stroke: layer.color }}
+                        fillOpacity={outerFillOp}
+                        strokeOpacity={lod === 'detail' ? (focused ? 0.72 : 0.45) : 0.9}
+                        strokeDasharray={lod === 'detail' ? `${px(4)} ${px(3)}` : undefined}
+                        strokeWidth={px(focused ? 1.9 : 1.2)}
+                        strokeLinejoin="round"
+                      />
+                    ) : (
+                      (!hasPoints || focused) && (
+                        <circle
+                          cx={mr.cx}
+                          cy={-mr.cy}
+                          r={Math.max(prepared.equivRadiusUm, px(7))}
+                          style={{ fill: layer.color, stroke: layer.color }}
+                          fillOpacity={hasPoints ? 0.04 : 0.12}
+                          strokeOpacity={0.75}
+                          strokeDasharray={`${px(4)} ${px(3)}`}
+                          strokeWidth={px(focused ? 1.6 : 1.1)}
+                        />
+                      )
+                    )}
+                    {contour.core && coreFillOp > 0 && (
+                      <path d={contour.core} fillRule="evenodd" style={{ fill: layer.color }} fillOpacity={coreFillOp} />
+                    )}
+                  </g>
+                )
+              })}
+            </g>
+          )}
+
+          {/* Floorplan Bounds (FENCE / GUIDE / EXCLUSIVE / SOFT / MOVEBOUND); Blockages are rendered interactively by BlockageAndHaloOverlay */}
+          {preparedRegions.map(({ reg, idx, pointsStr, minX, maxX, minY, maxY }) => {
+            if (isBlockageRegion(reg)) return null
+            if (!layers.bounds && !(ctsView?.enabled && ctsView.showBounds)) return null
+            if (maxX < vbX || minX > vbX + vbW || -minY < vbY || -maxY > vbY + vbH) return null
+            const bType = reg.bound_type || 'region'
+            const ctsBound = ctsBoundByName ? ctsBoundByName.get(reg.name) : undefined
+            const isBoundSelected = Boolean(ctsBound && ctsView?.selectedBoundId === ctsBound.id)
+            const isBoundDimmed = Boolean(ctsView?.enabled && ctsView.selectedBoundId !== null && (!ctsBound || ctsBound.id !== ctsView.selectedBoundId))
+            const isFocusDimmed = Boolean((activeFocusModule && moduleLayers.length > 0) || activeFocusBist)
+            const isRegionDimmed = isBoundDimmed || isFocusDimmed
+            const boundColor = bType === 'fence' ? (isDarkTheme ? '#a78bfa' : '#7c3aed')
+              : bType === 'exclusive' ? (isDarkTheme ? '#f472b6' : '#db2777')
+              : bType === 'guide' ? (isDarkTheme ? '#38bdf8' : '#0284c7')
+              : bType === 'soft' || bType === 'movebound' ? (isDarkTheme ? '#2dd4bf' : '#0d9488')
+              : (isDarkTheme ? '#818cf8' : '#4f46e5')
+            const dash = bType === 'fence' || bType === 'exclusive' ? undefined
+              : bType === 'soft' ? `${px(2.5)} ${px(2.5)}`
+              : `${px(6)} ${px(3.5)}`
+            const badgeText = `${reg.name} [${bType.toUpperCase()}]${ctsBound ? ` · ${ctsBound.sink_count.toLocaleString()} sinks${ctsBound.violation_sink_count > 0 ? ` · 이탈 ${ctsBound.violation_sink_count}` : ''}` : ''}`
+            return (
+              <g key={`${reg.name}-${idx}`} pointerEvents="none" opacity={isRegionDimmed ? 0.22 : 1}>
+                <polygon
+                  points={pointsStr}
+                  className="fp-region fp-bound-poly"
+                  fill={boundColor}
+                  fillOpacity={isBoundSelected ? (isDarkTheme ? 0.14 : 0.08) : (ctsActive ? (isDarkTheme ? 0.05 : 0.02) : (isDarkTheme ? 0.08 : 0.05))}
+                  stroke={boundColor}
+                  strokeDasharray={dash}
+                  strokeWidth={px(isBoundSelected ? 2.0 : (ctsActive ? 1.15 : (bType === 'fence' || bType === 'exclusive' ? 1.8 : 1.2)))}
+                />
+                {(maxX - minX) / k > 70 && (
+                  <g transform={screen(minX, -maxY)}>
+                    <text
+                      x={5}
+                      y={14}
+                      className="fp-region-label"
+                      style={{ fill: boundColor }}
+                    >
+                      {badgeText}
+                    </text>
+                  </g>
+                )}
+              </g>
+            )
+          })}
+
+          {/* Previous FP_VER outlines */}
+          {compareScene && layers.diffOverlay && compareScene.macros.map(pm => {
+            if (pm.polygon && pm.polygon.length >= 3) {
+              const pts = macroWorldPolygon(pm).map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
+              return (
+                <polygon
+                  key={`prev-${pm.inst_name}`}
+                  points={pts}
+                  className="fp-ghost"
+                  strokeDasharray={`${px(3)} ${px(3)}`}
+                  strokeWidth={px(1)}
+                  pointerEvents="none"
+                />
+              )
+            }
+            const [ow, oh] = orientedSize(pm.width, pm.height, pm.orient)
+            return (
+              <rect
+                key={`prev-${pm.inst_name}`}
+                x={pm.llx}
+                y={-(pm.lly + oh)}
+                width={ow}
+                height={oh}
+                className="fp-ghost"
+                strokeDasharray={`${px(3)} ${px(3)}`}
+                strokeWidth={px(1)}
+                pointerEvents="none"
+              />
+            )
+          })}
+
+          {/* Hard macros: SRAM / Hard IP / custom macro / sub-block (BIST memories + controller macros colored without dashed boxes) */}
+          {sandbox.effectiveMacros.map(m => {
+            const kind: MacroKind = KIND_LABEL[m.kind] ? m.kind : 'macro'
+            const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+            const rx = m.llx
+            const ry = -(m.lly + oh)
+            const wPx = ow / k
+            const hPx = oh / k
+            const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
+            const worldPoly = isPoly ? macroWorldPolygon(m) : null
+            const polyPoints = worldPoly ? worldPoly.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ') : ''
+            const isSelected = m.inst_name === selectedInst || selectedSet.has(m.inst_name)
+            const isHovered = m.inst_name === hoveredName
+            const ctrlBistInfo = colorBy === 'bist' ? bistControllerMacroMap.get(m.inst_name) : undefined
+            const effBistGroup = m.bist_group || ctrlBistInfo?.bistGroup || ''
+            const isBistFocused = Boolean(activeFocusBist && effBistGroup === activeFocusBist)
+            const bistDimmed = Boolean(activeFocusBist && effBistGroup !== activeFocusBist)
+            const modLayer = !activeFocusBist ? macroModuleMap.get(m.inst_name) : undefined
+            const modFocusKey = modLayer ? moduleLayerFocusKey(modLayer) : ''
+            const isModFocused = Boolean(activeFocusModule && modLayer && (modFocusKey === activeFocusModule || modLayer.path === activeFocusModule))
+            const modDimmed = Boolean(activeFocusModule && moduleLayers.length > 0 && !isModFocused)
+            const dimmed = bistDimmed || modDimmed
+            const hasCollision = sandbox.outOfBounds.has(m.inst_name) || sandbox.overlapping.has(m.inst_name)
+            const bCol = colorBy === 'bist' && effBistGroup ? (ctrlBistInfo?.color || bistColorMap.get(effBistGroup)) : undefined
+            const shortName = m.inst_name.split('/').pop() || m.inst_name
+            const isAhbHighlighted = Boolean(
+              ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
+              (ahbHighlightInsts.has(m.inst_name) || ahbHighlightInsts.has(shortName)),
+            )
+            const accentCol = modLayer ? modLayer.color : bCol
+            const ctsMacroEntry = ctsActive ? ctsMacroOutlineMap.get(m.inst_name) : undefined
+            const ctsMacroCol = ctsMacroEntry?.color
+            const ctsMacroDimmed = Boolean(ctsMacroEntry?.dimmed)
+            const line = hasCollision
+              ? 'var(--fp-danger)'
+              : ctsActive
+                ? (ctsMacroCol ? (ctsMacroDimmed ? hexWithAlpha(ctsMacroCol, 0.35) : ctsMacroCol) : 'var(--fp-cts-macro-line)')
+                : isAhbHighlighted
+                  ? '#7c3aed'
+                  : m.locked
+                    ? 'var(--fp-locked)'
+                    : accentCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
+            const fill = ctsActive
+              ? (ctsMacroCol
+                  ? hexWithAlpha(
+                      ctsMacroCol,
+                      ctsMacroEntry?.isSelected
+                        ? (isDarkTheme ? 0.36 : 0.26)
+                        : ctsMacroDimmed
+                          ? (isDarkTheme ? 0.08 : 0.05)
+                          : (isDarkTheme ? 0.26 : 0.16),
+                    )
+                  : 'var(--fp-cts-macro-fill)')
+              : modLayer
+                ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
+                : bCol
+                  ? hexWithAlpha(bCol, isBistFocused ? Math.min(0.56, Math.max(0.26, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.20, cellOpacity * 0.42)))
+                  : isAhbHighlighted
+                    ? '#7c3aed18'
+                    : `var(--fp-${kind}-fill)`
+            const [hl, hb, hr, ht] = m.halo_um
+            const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
+            const haloPoints = isPoly && worldPoly && hasHalo
+              ? offsetPolygonHalo(worldPoly, m.halo_um).map(([hx, hy]) => `${hx},${-hy}`).join(' ')
+              : ''
+            const [nx, ny] = pin1Offset(m.width, m.height, m.orient)
+            const p1UmX = m.llx + nx
+            const p1UmY = m.lly + ny
+            const ix = nx === 0 ? 1 : -1
+            const cadIy = ny === 0 ? 1 : -1
+            const iy = -cadIy
+            const p1InsidePoly = !worldPoly || (
+              pointInPolygon(p1UmX, p1UmY, worldPoly, true, 0.05) &&
+              pointInPolygon(p1UmX + ix * Math.min(0.5, ow * 0.05), p1UmY + cadIy * Math.min(0.5, oh * 0.05), worldPoly, true, 0.02)
+            )
+            let p1SnapPt: [number, number] | null = null
+            if (worldPoly && !p1InsidePoly) {
+              let bestD = Infinity
+              for (const pt of worldPoly) {
+                const d = (pt[0] - p1UmX) ** 2 + (pt[1] - p1UmY) ** 2
+                if (d < bestD) { bestD = d; p1SnapPt = pt }
+              }
+            }
+            const notch = Math.min(px(10), Math.min(ow, oh) * 0.3)
+            const ncx = p1UmX
+            const ncy = -p1UmY
+            const [labX0, labY0, labX1, labY1] = worldPoly ? largestInteriorRect(worldPoly) : [m.llx, m.lly, m.llx + ow, m.lly + oh]
+            const labWPx = (labX1 - labX0) / k
+            const labHPx = (labY1 - labY0) / k
+            const showName = layers.labels && labWPx > 44 && labHPx > 20
+            const showMaster = showName && labHPx > 40
+            const strokePx = ctsActive
+              ? (ctsMacroEntry?.isSelected ? 2.6 : ctsMacroCol ? (ctsMacroDimmed ? 1.1 : 2.2) : isSelected || isHovered ? 1.5 : 0.85)
+              : isAhbHighlighted
+                ? 2.75
+                : isSelected || isBistFocused || isModFocused
+                  ? 2
+                  : isHovered
+                    ? 1.75
+                    : m.changed
+                      ? 1.5
+                      : modLayer || bCol
+                        ? 1.35
+                        : 1
+            const selPolyPoints = isSelected && worldPoly
+              ? offsetPolygonHalo(worldPoly, [px(3), px(3), px(3), px(3)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
+              : ''
+
+            return (
+              <g
+                key={m.inst_name}
+                className={`fp-macro-node${m.locked ? ' is-locked' : ''}`}
+                onMouseDown={e => { setHoveredName(''); onMacroMouseDown(e, m) }}
+                onMouseEnter={e => onMacroHover(e, m)}
+                onMouseMove={e => onMacroHover(e, m)}
+                onMouseLeave={() => setHoveredName(prev => (prev === m.inst_name ? '' : prev))}
+              >
+                {/* Opaque solid die-paper backing stays opacity=1 even when dimmed so blockages behind never bleed through (0 SVG mask cost) */}
+                {isPoly ? (
+                  <polygon points={polyPoints} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
+                ) : (
+                  <rect x={rx} y={ry} width={ow} height={oh} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
+                )}
+                <g opacity={dimmed ? 0.28 : 1}>
+                {!ctsActive && layers.halo && hasHalo && (lod !== 'coarse' || Math.max(hl, hb, hr, ht) / k >= 1.5) && (
+                  isPoly ? (
+                    <polygon
+                      points={haloPoints}
+                      className="fp-halo"
+                      strokeDasharray={`${px(2)} ${px(2)}`}
+                      strokeWidth={px(1)}
+                    />
+                  ) : (
+                    <rect
+                      x={rx - hl}
+                      y={ry - ht}
+                      width={ow + hl + hr}
+                      height={oh + hb + ht}
+                      className="fp-halo"
+                      strokeDasharray={`${px(2)} ${px(2)}`}
+                      strokeWidth={px(1)}
+                    />
+                  )
+                )}
+                {isPoly ? (
+                  <polygon
+                    points={polyPoints}
+                    style={{ fill, stroke: line }}
+                    strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                    strokeWidth={px(strokePx)}
+                    strokeLinejoin="miter"
+                  />
+                ) : (
+                  <rect
+                    x={rx}
+                    y={ry}
+                    width={ow}
+                    height={oh}
+                    style={{ fill, stroke: line }}
+                    strokeDasharray={m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                    strokeWidth={px(strokePx)}
+                  />
+                )}
+                {hasCollision && (
+                  isPoly ? (
+                    <polygon points={polyPoints} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />
+                  ) : (
+                    <rect x={rx} y={ry} width={ow} height={oh} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />
+                  )
+                )}
+                {!ctsActive && layers.notches && notch > 0 && (lod !== 'coarse' || Math.min(wPx, hPx) >= 12) && (
+                  p1SnapPt ? (
+                    <circle
+                      cx={p1SnapPt[0]}
+                      cy={-p1SnapPt[1]}
+                      r={Math.min(px(4), Math.min(ow, oh) * 0.12)}
+                      style={{ fill: line }}
+                      pointerEvents="none"
+                    />
+                  ) : (
+                    <polygon
+                      points={`${ncx},${ncy} ${ncx + ix * notch},${ncy} ${ncx},${ncy + iy * notch}`}
+                      style={{ fill: line }}
+                      pointerEvents="none"
+                    />
+                  )
+                )}
+                {showName && (
+                  <g transform={screen(labX0, -labY1)} pointerEvents="none" opacity={ctsActive ? (ctsMacroCol ? 0.84 : 0.48) : 1}>
+                    <text x={7} y={17} className="fp-macro-name">
+                      {truncate(`${shortName}${m.changed ? ' Δ' : ''}`, Math.floor((labWPx - 14 - (m.locked ? 18 : 0)) / 7.3))}
+                    </text>
+                    {showMaster && !ctsActive && (
+                      <text x={7} y={32} className="fp-macro-master">{truncate(m.master, Math.floor((labWPx - 14) / 6.7))}</text>
+                    )}
+                  </g>
+                )}
+                {m.locked && labWPx > 28 && labHPx > 24 && (
+                  <g transform={screen(labX1, -labY1)} pointerEvents="none" className="fp-lock-badge">
+                    <rect x={-19} y={4} width={15} height={15} rx={3} />
+                    <path d="M-14.5 10.5V8.8a2 2 0 0 1 4 0v1.7" />
+                    <rect x={-15.75} y={10.5} width={6.5} height={5} rx={1} className="fp-lock-body" />
+                  </g>
+                )}
+                {isSelected && (
+                  <g pointerEvents="none" className="fp-selection">
+                    {isPoly ? (
+                      <polygon points={selPolyPoints} strokeWidth={px(1.4)} strokeLinejoin="miter" />
+                    ) : (
+                      <rect x={rx - px(3)} y={ry - px(3)} width={ow + px(6)} height={oh + px(6)} strokeWidth={px(1.25)} />
+                    )}
+                    {[[rx - px(3), ry - px(3)], [rx + ow + px(3), ry - px(3)], [rx - px(3), ry + oh + px(3)], [rx + ow + px(3), ry + oh + px(3)]].map(([hx, hy], hi) => (
+                      <g key={hi} transform={screen(hx, hy)}>
+                        <rect x={-3.5} y={-3.5} width={7} height={7} className="fp-handle" />
+                      </g>
+                    ))}
+                  </g>
+                )}
+                </g>
+              </g>
+            )
+          })}
+
+          {moduleShapes.map(({ layer, mr }) => (
+            <g key={`mod-${layer.path}`} transform={screen(mr.cx, -mr.cy)} pointerEvents="none" className={`fp-mod-marker${layer.path === selectedModule ? ' is-focused' : ''}`} style={{ color: layer.color }}>
+              <circle r={4} />
+              <text x={9} y={4}>{layer.path}</text>
+            </g>
+          ))}
+
+          {guides.map((g, gi) => (g.axis === 'x' ? (
+            <line key={gi} x1={g.line} x2={g.line} y1={-g.span[1] - px(16)} y2={-g.span[0] + px(16)} className={`fp-guide is-${g.kind}`} strokeWidth={px(1)} strokeDasharray={g.kind === 'abut' ? `${px(4)} ${px(3)}` : undefined} pointerEvents="none" />
+          ) : (
+            <line key={gi} y1={-g.line} y2={-g.line} x1={g.span[0] - px(16)} x2={g.span[1] + px(16)} className={`fp-guide is-${g.kind}`} strokeWidth={px(1)} strokeDasharray={g.kind === 'abut' ? `${px(4)} ${px(3)}` : undefined} pointerEvents="none" />
+          )))}
+
+          {/* IO pins (Fusion Compiler square [I]/[O]/[IO] markers, dyadic spatial LOD + zoom-scaled markers + opt-in label layer + hover popover) */}
+          {layers.pins && visiblePins.map(item => {
+            const p = item.pin
+            const marker = item.marker
+            const markerHalfPx = PIN_MARKER_HALF * pinMarkerScale
+            const hitHalf = Math.max(markerHalfPx + 2.5, 6.5)
+            const isPinHovered = !isOffscreenCapture && hoveredPin?.id === item.id
+            const label = p.side === 'R'
+              ? { x: -(markerHalfPx + 4.5), y: 3.5, a: 'end' as const }
+              : p.side === 'B'
+                ? { x: 0, y: -(markerHalfPx + 4.5), a: 'middle' as const }
+                : p.side === 'T'
+                  ? { x: 0, y: markerHalfPx + 11.5, a: 'middle' as const }
+                  : { x: markerHalfPx + 4.5, y: 3.5, a: 'start' as const }
+            const markerTransform = pinMarkerScale < 0.999 ? `scale(${pinMarkerScale.toFixed(4)})` : undefined
+            return (
+              <g
+                key={item.id}
+                transform={screen(p.x, -p.y)}
+                className={`fp-io-pin ${marker.dirClass}${isPinHovered ? ' is-hovered' : ''}`}
+                data-pin-glyph={marker.label}
+                data-pin-name={p.name}
+                data-pin-scale={pinMarkerScale.toFixed(3)}
+                onMouseEnter={isOffscreenCapture ? undefined : e => onPinHover(e, item)}
+                onMouseMove={isOffscreenCapture ? undefined : e => onPinHover(e, item)}
+                onMouseLeave={isOffscreenCapture ? undefined : () => setHoveredPinId(prev => (prev === item.id ? null : prev))}
+              >
+                <rect
+                  x={-hitHalf}
+                  y={-hitHalf}
+                  width={hitHalf * 2}
+                  height={hitHalf * 2}
+                  fill="transparent"
+                  stroke="none"
+                  className="fp-pin-hit"
+                />
+                <g transform={markerTransform} pointerEvents="none">
+                  <rect x={-PIN_MARKER_HALF} y={-PIN_MARKER_HALF} width={PIN_MARKER_SIZE} height={PIN_MARKER_SIZE} rx={1.25} className="fp-pin-box" />
+                  <path d={marker.path} className="fp-pin-glyph" />
+                </g>
+                {item.showLabel && (
+                  <text x={label.x} y={label.y} textAnchor={label.a} className="fp-pin-label" pointerEvents="none">{p.name}</text>
+                )}
+              </g>
+            )
+          })}
+
+          {/* Data-path flows (dimmed subtly when live Group Data Chain arrows are active) */}
+          {!ctsActive && allowReviewTools && layers.datapaths && datapaths.map(dp => {
+            const color = dp.color || 'var(--fp-changed)'
+            const pts = dp.waypoints
+            const last = pts[pts.length - 1]
+            const prev = pts[pts.length - 2]
+            const angle = last && prev ? (Math.atan2(-(last.y - prev.y), last.x - prev.x) * 180) / Math.PI : 0
+            return (
+              <g key={dp.id} pointerEvents="none" opacity={groupFlowOverlay.segments.length > 0 ? 0.2 : 1}>
+                <polyline
+                  points={pts.map(wp => `${wp.x},${-wp.y}`).join(' ')}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={px(2.25)}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                {pts.map((wp, wi) => (
+                  <g key={wi} transform={screen(wp.x, -wp.y)}>
+                    {wi < pts.length - 1 || pts.length < 2 ? <circle r={3.5} className="fp-waypoint" style={{ stroke: color }} /> : null}
+                    {layers.labels && wp.label && <text x={7} y={-7} className="fp-waypoint-label">{wp.label}</text>}
+                  </g>
+                ))}
+                {last && prev && (
+                  <g transform={`${screen(last.x, -last.y)} rotate(${angle})`}>
+                    <path d="M-10 -5 L0 0 L-10 5 Z" style={{ fill: color }} />
+                  </g>
+                )}
+              </g>
+            )
+          })}
+
+          {/* Review pins (hidden in clean CTS mode and pure-viewing Window tabs) */}
+          {!ctsActive && allowReviewTools && layers.reviewPins && reviewPins.map(pin => (
+            <g key={pin.id} pointerEvents="none" transform={screen(pin.x, -pin.y)} className={`fp-review-pin sev-${pin.resolved ? 'resolved' : (pin.severity === 'PASS' ? 'ok' : pin.severity.toLowerCase())}`}>
+              <path d="M0 0C-1.6-4.2-9-8.6-9-16.5A9 9 0 1 1 9-16.5C9-8.6 1.6-4.2 0 0Z" />
+              <text x={0} y={-12.8} textAnchor="middle">{pin.number}</text>
+            </g>
+          ))}
+
+          <PtTimingOverlay
+            visiblePtPaths={visiblePtPaths}
+            hoveredPtPathId={hoveredPtPathId}
+            selectedPtPathId={selectedPtPathId}
+            tool={tool}
+            ptShowWaypoints={ptShowWaypoints}
+            ptPanelOpen={ptPanelOpen}
+            k={k}
+            px={px}
+            screen={screen}
+            onPtPathHover={onPtPathHover}
+            setHoveredPtOnCanvas={setHoveredPtOnCanvas}
+            setHoveredPtPathId={setHoveredPtPathId}
+            setSelectedPtPathId={setSelectedPtPathId}
+            setPtPanelOpen={setPtPanelOpen}
+            setFrontLegend={setFrontLegend}
+          />
+
+          {/* Selected / Searched Std-Cell solid fill fallback for offscreen capture (no origin dot/crosshair) */}
+          {isOffscreenCapture && highlightedCell && (() => {
+            const item = highlightedCellResolution?.item ?? highlightedEntryToFallbackCell(highlightedCell, cellPackStore?.avgCellHeightUm ?? 1.8)
+            const fillColor = isDarkTheme ? '#38bdf8' : '#2563eb'
+            const edgeColor = isDarkTheme ? '#e0f2fe' : '#1e40af'
+            return (
+              <rect
+                x={item.llx}
+                y={-(item.lly + item.height)}
+                width={Math.max(item.width, px(3))}
+                height={Math.max(item.height, px(3))}
+                fill={fillColor}
+                fillOpacity={0.82}
+                stroke={edgeColor}
+                strokeWidth={px(1.4)}
+                pointerEvents="none"
+              />
+            )
+          })()}
+
+          {/* Selected Sink Pin Root → Sink Clock Path Trace & Hovered Sink Cross-Probe Frame */}
+          {ctsActive && selectedSinkPath.length > 0 && (
+            <g pointerEvents="none" className="fp-cts-trace-layer">
+              {selectedSinkPath.length >= 2 && (
+                <polyline
+                  points={selectedSinkPath.map(st => `${st.xUm},${-st.yUm}`).join(' ')}
+                  fill="none"
+                  stroke="var(--fp-cts-trace-ink)"
+                  strokeWidth={px(2.4)}
+                  strokeDasharray={`${px(6)} ${px(3)}`}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity={0.92}
+                />
+              )}
+              {selectedSinkPath.map((st, idx) => (
+                <g key={`stp-${idx}`} transform={screen(st.xUm, -st.yUm)}>
+                  {st.kind === 'sink' ? (
+                    <>
+                      <rect x={-9} y={-7} width={18} height={14} rx={2} fill="none" stroke="var(--fp-cts-trace-ink)" strokeWidth={2.2} />
+                      <line x1={-13} y1={0} x2={-9} y2={0} stroke="var(--fp-cts-trace-ink)" strokeWidth={1.6} />
+                      <line x1={9} y1={0} x2={13} y2={0} stroke="var(--fp-cts-trace-ink)" strokeWidth={1.6} />
+                      <line x1={0} y1={-11} x2={0} y2={-7} stroke="var(--fp-cts-trace-ink)" strokeWidth={1.6} />
+                      <line x1={0} y1={7} x2={0} y2={11} stroke="var(--fp-cts-trace-ink)" strokeWidth={1.6} />
+                      <text x={13} y={-6} className="fp-cts-trace-lbl">
+                        {st.idLabel}{st.arrivalPs !== null ? ` · ${st.arrivalPs}ps` : ''}
+                      </text>
+                    </>
+                  ) : (
+                    <>
+                      <rect
+                        x={-5}
+                        y={-4}
+                        width={10}
+                        height={8}
+                        rx={1.5}
+                        fill="var(--fp-cts-stage-fill)"
+                        stroke={depthColorHex(
+                          st.depth,
+                          isDarkTheme,
+                          ctsPackStore && ctsView
+                            ? { min: 0, max: Math.max(1, ctsPackStore.resolveDepthScale(ctsView).maxNodeDepth) }
+                            : null,
+                        )}
+                        strokeWidth={2}
+                      />
+                      <text x={8} y={3.5} className="fp-cts-stage-lbl">
+                        L{st.depth} {st.roleLabel}
+                      </text>
+                    </>
+                  )}
+                </g>
+              ))}
+            </g>
+          )}
+          {ctsActive && hoveredSinkRec && hoveredSinkRec.sinkIdx !== ctsView?.selectedSinkIdx && (
+            <g pointerEvents="none" transform={screen(hoveredSinkRec.xUm, -hoveredSinkRec.yUm)}>
+              <rect x={-7} y={-5.5} width={14} height={11} rx={1.5} fill="none" stroke="var(--fp-cts-trace-ink)" strokeWidth={1.8} />
+            </g>
+          )}
+
+          <RulerOverlay
+            computedRulers={computedRulers}
+            draftComputed={draftComputed}
+            rulerSnapPreview={rulerSnapPreview}
+            chopHover={chopHover}
+            chopBox={chopBox}
+            tool={tool}
+            rulerSubMode={rulerSubMode}
+            k={k}
+            px={px}
+            screen={screen}
+            commitRulers={commitRulers}
+          />
+        </svg>
+  )
+}

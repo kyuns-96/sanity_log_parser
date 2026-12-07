@@ -1,0 +1,961 @@
+/** Synchronous local data query runner (`runFloorplanQuery`). */
+import { CTS_SINK_FLAG_LATCH, CTS_SINK_FLAG_MACRO_CLK, CTS_SINK_FLAG_OUT_OF_BOUND, CTS_SINK_FLAG_SKEW_OUTLIER, CTS_SINK_FLAG_SLEW_VIOL } from '../ctsPack'
+import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
+import { computeDensityDeltaMap, computeDensityMap, normalizeDensityMapMode } from '../densityMap'
+import { evaluateSandboxState } from '../floorplanApi'
+import { blockageBbox, resolveEffectiveBlockages } from '../canvas/blockageModel'
+import { boundBbox } from '../boundCommands'
+import { PRIMARY_PANE_ID } from '../splitLayout'
+import { resolveVersionStage } from '../designSteps'
+import { type FloorplanQuery } from '../floorplanCommandSchema'
+import { type FloorplanCommandHost, type QueryResultEntry, compileWildcardMatcher, formatVersionLabel, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveRoutingLayerId, resolveTargetPanes } from './engineTypesAndMatchers'
+import { buildFloorplanContextDigest } from './contextDigest'
+import { findGridHotspots } from './packingAndHotspots'
+import { runGetCellsSyncFallback, runGetNetsSyncFallback, runGetPinsSyncFallback } from './queryRunnerAsync'
+
+/* -------------------------------------------------------------------------- */
+/* Local Read-Only Query Runner                                               */
+/* -------------------------------------------------------------------------- */
+
+export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQuery): QueryResultEntry {
+  switch (query.type) {
+    case 'get_cells':
+      return runGetCellsSyncFallback(host, query)
+
+    case 'get_nets':
+      return runGetNetsSyncFallback(host, query)
+
+    case 'get_pins':
+      return runGetPinsSyncFallback(host, query)
+
+    case 'query.context': {
+      const digest = buildFloorplanContextDigest(host)
+      const bytes = new TextEncoder().encode(JSON.stringify(digest)).length
+      return {
+        queryType: query.type,
+        title: '현재 Floorplan 컨텍스트 다이제스트',
+        summary: `직렬화 크기 ${(bytes / 1024).toFixed(1)} KB (${bytes.toLocaleString()} B) — Phase 2 OA AI 플래너 입력 페이로드`,
+        rows: [
+          {
+            project: host.projectName,
+            block: host.blockName,
+            step: host.detail?.fp_version?.design_stage || host.detail?.fp_version?.fp_ver || '-',
+            panes: host.panes.length,
+            bytes,
+          },
+        ],
+        rawData: digest,
+      }
+    }
+
+    case 'query.macros': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      if (!pane?.scene) {
+        return { queryType: query.type, title: 'Hard Macro 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 15
+      let macros = getEffectiveMacrosForPane(host, pane)
+      if (query.pattern) {
+        const m = compileWildcardMatcher(query.pattern)
+        macros = macros.filter(x => m(x.inst_name) || m(x.master))
+      }
+      if (query.master) {
+        const m = compileWildcardMatcher(query.master)
+        macros = macros.filter(x => m(x.master))
+      }
+      if (query.kind) {
+        const k = query.kind.toLowerCase()
+        macros = macros.filter(x => x.kind.toLowerCase() === k)
+      }
+      if (query.bistGroup) {
+        const b = compileWildcardMatcher(query.bistGroup)
+        macros = macros.filter(x => Boolean(x.bist_group) && b(x.bist_group!))
+      }
+      if (query.side && pane.scene.die_bbox) {
+        macros = macros.filter(x => {
+          const b = macroBoundsOf(x)
+          return pointMatchesSpatialSide((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5, pane.scene!.die_bbox, query.side!)
+        })
+      }
+      if (query.bbox) {
+        const box = query.bbox
+        const byCenter = macros.filter(x => {
+          const b = macroBoundsOf(x)
+          return pointInBbox((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5, box)
+        })
+        macros = byCenter.length > 0 ? byCenter : macros.filter(x => bboxIntersects(macroBoundsOf(x), box))
+      }
+      if (query.sortBy === 'name') {
+        macros.sort((a, b) => a.inst_name.localeCompare(b.inst_name))
+      } else {
+        macros.sort((a, b) => b.width * b.height - a.width * a.height)
+      }
+      const sliced = macros.slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `Hard Macro 조회 (${macros.length}건 중 상위 ${sliced.length}건)`,
+        summary: `총 ${macros.length}개 매크로 일치`,
+        rows: sliced.map(m => {
+          const bbox = macroBoundsOf(m)
+          return {
+            inst_name: m.inst_name,
+            master: m.master,
+            kind: m.kind,
+            orient: m.orient,
+            area_um2: Math.round(m.width * m.height),
+            bist_group: m.bist_group || '-',
+            bbox: bbox.map(v => Number(v.toFixed(1))),
+          }
+        }),
+        focusTargets: sliced.slice(0, 8).map(m => ({
+          label: m.inst_name,
+          bbox: macroBoundsOf(m),
+          paneId: pane.paneId,
+        })),
+      }
+    }
+
+    case 'query.modules': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      if (!pane?.scene) {
+        return { queryType: query.type, title: '모듈 계층 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 15
+      const pat = query.pattern ? compileWildcardMatcher(query.pattern) : null
+      const parentPrefix = query.parentPath ? `${query.parentPath.replace(/\/+$/, '')}/` : ''
+
+      interface ModRow {
+        path: string
+        depth: number
+        cells: number
+        area_um2: number
+        bbox?: [number, number, number, number]
+      }
+      const items: ModRow[] = []
+
+      if (pane.cellPackStore) {
+        for (const [path, entry] of pane.cellPackStore.treeByPath.entries()) {
+          if (query.maxDepth !== undefined && entry.node.depth > query.maxDepth) continue
+          if (parentPrefix && !path.startsWith(parentPrefix)) continue
+          if (pat && !pat(path) && !pat(entry.node.name)) continue
+          items.push({
+            path,
+            depth: entry.node.depth,
+            cells: entry.subtreeCellCount,
+            area_um2: Number(entry.subtreeAreaUm2.toFixed(1)),
+            bbox: pane.cellPackStore.anchorForPath(path)?.bbox,
+          })
+        }
+      } else {
+        for (const mr of pane.scene.module_regions || []) {
+          const depth = mr.hier_path.split('/').filter(Boolean).length
+          if (query.maxDepth !== undefined && depth > query.maxDepth) continue
+          if (parentPrefix && !mr.hier_path.startsWith(parentPrefix)) continue
+          if (pat && !pat(mr.hier_path)) continue
+          items.push({
+            path: mr.hier_path,
+            depth,
+            cells: mr.cell_count,
+            area_um2: Number(mr.area_um2.toFixed(1)),
+            bbox: [mr.p10_x, mr.p10_y, mr.p90_x, mr.p90_y],
+          })
+        }
+      }
+
+      if (query.sortBy === 'cell_count') items.sort((a, b) => b.cells - a.cells)
+      else if (query.sortBy === 'name') items.sort((a, b) => a.path.localeCompare(b.path))
+      else items.sort((a, b) => b.area_um2 - a.area_um2)
+
+      const sliced = items.slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `모듈 계층 조회 (${items.length}건 중 상위 ${sliced.length}건)`,
+        summary: `총 ${items.length}개 모듈 일치`,
+        rows: sliced.map(r => ({
+          path: r.path,
+          depth: r.depth,
+          cells: r.cells,
+          area_um2: r.area_um2,
+        })),
+        focusTargets: sliced
+          .filter(r => Boolean(r.bbox))
+          .slice(0, 8)
+          .map(r => ({ label: r.path, bbox: r.bbox, paneId: pane.paneId })),
+      }
+    }
+
+    case 'query.cts_clocks': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const store = pane?.ctsPackStore
+      if (!store) {
+        return { queryType: query.type, title: 'CTS Clock 조회', summary: 'CTS 팩이 로드되지 않았습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 20
+      const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
+      const clocks = store.getOrderedClockSummaries().filter(c => !matcher || matcher(c.name))
+      const sliced = clocks.slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `CTS Clock 도메인 (${clocks.length}건)`,
+        summary: `전체 ${store.index.clocks.length}개 클럭 · 고유 Sink ${store.uniqueSinkCount.toLocaleString()}개`,
+        rows: sliced.map(c => ({
+          id: c.id,
+          name: c.name,
+          sinks: c.sink_count,
+          max_depth: c.max_depth,
+          max_latency_ps: c.max_latency_ps,
+          skew_ps: c.global_skew_ps,
+          oob: c.out_of_bound_sinks,
+        })),
+      }
+    }
+
+    case 'query.cts_sinks': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const store = pane?.ctsPackStore
+      if (!store) {
+        return { queryType: query.type, title: 'CTS Sink 조회', summary: 'CTS 팩이 로드되지 않았습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 10
+      const sortBy = query.sortBy ?? 'skew_abs'
+      const status = query.status ?? 'all'
+      const targetClkId = resolveClockId(store, query.clock)
+      const allowedClockIds = targetClkId !== null ? store.collectActiveRawClockIds(targetClkId, true) : null
+
+      const { sinks } = store
+      const picked: { idx: number; score: number }[] = []
+      for (let i = 0; i < sinks.count; i++) {
+        if (allowedClockIds && !allowedClockIds.has(sinks.clockId[i])) continue
+        const fl = sinks.flags[i]
+        if (status === 'oob' && (fl & CTS_SINK_FLAG_OUT_OF_BOUND) === 0) continue
+        if (status === 'skew_outlier' && (fl & CTS_SINK_FLAG_SKEW_OUTLIER) === 0) continue
+        if (status === 'slew_viol' && (fl & CTS_SINK_FLAG_SLEW_VIOL) === 0) continue
+        if (status === 'macro' && (fl & CTS_SINK_FLAG_MACRO_CLK) === 0) continue
+        if (status === 'ff' && (fl & (CTS_SINK_FLAG_MACRO_CLK | CTS_SINK_FLAG_LATCH)) !== 0) continue
+
+        let score = 0
+        if (sortBy === 'arrival') score = Number.isFinite(sinks.arrivalPs[i]) ? sinks.arrivalPs[i] : -1e9
+        else if (sortBy === 'skew_abs') score = Number.isFinite(sinks.skewPs[i]) ? Math.abs(sinks.skewPs[i]) : -1e9
+        else if (sortBy === 'depth') score = sinks.depth[i]
+        else score = Number.isFinite(sinks.slewPs[i]) ? sinks.slewPs[i] : -1e9
+
+        // Maintain bounded top-K list cheaply for large 100K+ sink arrays
+        if (picked.length < limit) {
+          picked.push({ idx: i, score })
+          if (picked.length === limit) picked.sort((a, b) => b.score - a.score)
+        } else if (score > picked[picked.length - 1].score) {
+          picked[picked.length - 1] = { idx: i, score }
+          picked.sort((a, b) => b.score - a.score)
+        }
+      }
+      picked.sort((a, b) => b.score - a.score)
+
+      const records = picked
+        .map(p => store.getSinkRecord(p.idx))
+        .filter((r): r is NonNullable<typeof r> => Boolean(r))
+
+      return {
+        queryType: query.type,
+        title: `CTS Sink 상위 ${records.length}건 (${sortBy}, 필터: ${status})`,
+        summary: records.length
+          ? `1위: ${records[0].label} (${records[0].clockName}, skew=${records[0].skewPs ?? '-'}ps, lat=${records[0].arrivalPs ?? '-'}ps)`
+          : '조건에 맞는 Sink가 없습니다.',
+        rows: records.map(r => ({
+          sinkIdx: r.sinkIdx,
+          label: r.label,
+          clock: r.clockName,
+          depth: r.depth,
+          arrival_ps: r.arrivalPs,
+          skew_ps: r.skewPs,
+          slew_ps: r.slewPs,
+          oob: r.outOfBound,
+          x: Number(r.xUm.toFixed(1)),
+          y: Number(r.yUm.toFixed(1)),
+        })),
+        focusTargets: records.slice(0, 8).map(r => ({
+          label: `${r.label} (${r.skewPs !== null ? `${r.skewPs}ps` : `L${r.depth}`})`,
+          point: [r.xUm, r.yUm],
+          paneId: pane.paneId,
+        })),
+      }
+    }
+
+    case 'query.hotspots': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      if (!pane?.scene) {
+        return { queryType: query.type, title: '핫스팟 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+      }
+      const topN = query.topN ?? 5
+
+      if (query.mode === 'routing_density') {
+        const rStore = pane.routingPackStore
+        if (!rStore) {
+          return { queryType: query.type, title: 'Routing 핫스팟 조회', summary: 'Routing 팩이 로드되지 않았습니다.', rows: [] }
+        }
+        const layerId = resolveRoutingLayerId(rStore, query.routingLayer)
+        const layer = layerId !== null ? rStore.layerById.get(layerId) : null
+        const grid = layer ? rStore.getGrid(layer.id) : null
+        if (!layer || !grid) {
+          return { queryType: query.type, title: 'Routing 핫스팟 조회', summary: `요청한 메탈 레이어(${String(query.routingLayer)})를 찾지 못했습니다.`, rows: [] }
+        }
+        const regions = findGridHotspots(grid, rStore.index.grid_cols, rStore.index.grid_rows, rStore.index.die_bbox_um, {
+          thresholdPct: query.thresholdPct ?? 85,
+          topN,
+          layerName: layer.name,
+        })
+        return {
+          queryType: query.type,
+          title: `Routing ${layer.name} 혼잡 핫스팟 상위 ${regions.length}개`,
+          summary: regions.length
+            ? `최대 ${regions[0].peakPct}% @ [${regions[0].bbox.map(v => Math.round(v)).join(', ')}]`
+            : `${layer.name} 레이어에서 혼잡 핫스팟을 찾지 못했습니다.`,
+          rows: regions.map(r => ({
+            rank: r.rank,
+            layer: r.layerName,
+            peak_pct: r.peakPct,
+            mean_pct: r.meanPct,
+            bins: r.binCount,
+            bbox: r.bbox,
+          })),
+          focusTargets: regions.map(r => ({
+            label: `#${r.rank} ${layer.name} ${r.peakPct}%`,
+            bbox: r.bbox,
+            paneId: pane.paneId,
+          })),
+          rawData: { layerId: layer.id, layerName: layer.name, regions },
+        }
+      }
+
+      if (query.mode === 'density_delta') {
+        const cmpScene = host.detail?.compare_scene || null
+        if (!cmpScene) {
+          return { queryType: query.type, title: '밀도 Δ 핫스팟 조회', summary: '비교 대상 버전이 선택되지 않았습니다.', rows: [] }
+        }
+        const curIds = pane.cellPackStore ? Array.from(pane.cellPackStore.coverageMetaByNode.keys()) : []
+        const cmpIds = host.compareCellPackStore ? Array.from(host.compareCellPackStore.coverageMetaByNode.keys()) : []
+        const deltaMap = computeDensityDeltaMap(pane.scene, pane.cellPackStore, curIds, cmpScene, host.compareCellPackStore, cmpIds)
+        if (!deltaMap) {
+          return { queryType: query.type, title: '밀도 Δ 핫스팟 조회', summary: '밀도 Δ 그리드를 계산할 수 없습니다.', rows: [] }
+        }
+        // Convert fractional delta to positive %p increase
+        const pctGrid = new Float32Array(deltaMap.deltaGrid.length)
+        for (let i = 0; i < deltaMap.deltaGrid.length; i++) {
+          pctGrid[i] = Math.max(0, deltaMap.deltaGrid[i] * 100)
+        }
+        const regions = findGridHotspots(pctGrid, deltaMap.cols, deltaMap.rows, pane.scene.die_bbox, {
+          thresholdPct: query.thresholdPct ?? 10,
+          topN,
+        })
+        return {
+          queryType: query.type,
+          title: `밀도 증가(Δ) 핫스팟 상위 ${regions.length}개`,
+          summary: regions.length
+            ? `최대 +${regions[0].peakPct}%p @ [${regions[0].bbox.map(v => Math.round(v)).join(', ')}]`
+            : '유의미한 밀도 증가 핫스팟이 없습니다.',
+          rows: regions.map(r => ({
+            rank: r.rank,
+            delta_peak_pp: r.peakPct,
+            delta_mean_pp: r.meanPct,
+            bins: r.binCount,
+            bbox: r.bbox,
+          })),
+          focusTargets: regions.map(r => ({
+            label: `#${r.rank} +${r.peakPct}%p`,
+            bbox: r.bbox,
+            paneId: pane.paneId,
+          })),
+          rawData: { regions },
+        }
+      }
+
+      // cell_fc, vt_ratio, or drive_strength
+      const allIds = pane.cellPackStore ? Array.from(pane.cellPackStore.coverageMetaByNode.keys()) : []
+      const mapRes = computeDensityMap(query.mode, pane.scene, pane.cellPackStore, allIds, pane.metrics, 'all')
+      if (!mapRes) {
+        return { queryType: query.type, title: '밀도/Vth/Drive 핫스팟 조회', summary: '히트맵 데이터가 없습니다.', rows: [] }
+      }
+      const sourceGrid = query.mode === 'vt_ratio' && mapRes.vtBreakdown
+        ? mapRes.vtBreakdown.lvtGrid
+        : mapRes.grid
+      const pctGrid = new Float32Array(sourceGrid.length)
+      for (let i = 0; i < sourceGrid.length; i++) pctGrid[i] = sourceGrid[i] * 100
+      const defaultTh = query.mode === 'vt_ratio' ? 45 : query.mode === 'drive_strength' ? 40 : 80
+      const regions = findGridHotspots(pctGrid, mapRes.cols, mapRes.rows, pane.scene.die_bbox, {
+        thresholdPct: query.thresholdPct ?? defaultTh,
+        topN,
+      })
+      const label = query.mode === 'vt_ratio'
+        ? 'LVT 밀집'
+        : query.mode === 'drive_strength'
+          ? '고드라이브(D4+)'
+          : 'Cell Density'
+      return {
+        queryType: query.type,
+        title: `${label} 핫스팟 상위 ${regions.length}개`,
+        summary: regions.length
+          ? `최대 ${regions[0].peakPct}% @ [${regions[0].bbox.map(v => Math.round(v)).join(', ')}]`
+          : `${label} 핫스팟을 찾지 못했습니다.`,
+        rows: regions.map(r => ({
+          rank: r.rank,
+          peak_pct: r.peakPct,
+          mean_pct: r.meanPct,
+          bins: r.binCount,
+          bbox: r.bbox,
+        })),
+        focusTargets: regions.map(r => ({
+          label: `#${r.rank} ${label} ${r.peakPct}%`,
+          bbox: r.bbox,
+          paneId: pane.paneId,
+        })),
+        rawData: { regions },
+      }
+    }
+
+    case 'query.bounds_oob': {
+      const limit = query.limit ?? 20
+      const rows = host.userBounds.slice(0, limit).map(ub => {
+        const an = host.boundAnalyses.get(ub.id)
+        return {
+          name: ub.name,
+          type: ub.bound_type,
+          ff_only: Boolean(ub.ff_only),
+          inside_pct: an?.insidePct ?? null,
+          outside_cells: an?.estimatedOutsideCells ?? 0,
+          outside_macros: an?.outsideMacros?.length ?? 0,
+          status: an?.status ?? 'unmatched',
+        }
+      })
+      return {
+        queryType: query.type,
+        title: `CMU Bound 이탈 현황 (${host.userBounds.length}개)`,
+        summary: host.userBounds.length
+          ? `이탈(fail/warn) ${rows.filter(r => r.status === 'fail' || r.status === 'warn').length}개`
+          : '등록된 사용자 Bound가 없습니다.',
+        rows,
+        focusTargets: host.userBounds.slice(0, 8).map(ub => ({
+          label: ub.name,
+          bbox: boundBbox(ub),
+          paneId: PRIMARY_PANE_ID,
+        })),
+      }
+    }
+
+    case 'query.metrics': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const metrics = pane?.metrics
+      if (!metrics) {
+        return { queryType: query.type, title: 'Area·LVT 지표 조회', summary: '연결된 Area/Power 업로드 지표가 없습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 15
+      const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
+      const matched = (metrics.instances || [])
+        .filter(inst => !matcher || matcher(inst.path))
+        .slice(0, limit)
+      const sumVt = (vth: Record<string, string | number | null | undefined> | undefined, base: 'lvt' | 'rvt' | 'hvt'): number | null => {
+        if (!vth) return null
+        const reg = vth[`vt_${base}_pct`] ?? vth[`${base}_pct`]
+        const llp = vth[`vt_${base}_llp_pct`]
+        if (reg == null && llp == null) return null
+        const v = (Number(reg ?? 0) || 0) + (Number(llp ?? 0) || 0)
+        return Math.round(v * 10) / 10
+      }
+      const rootArea = Number(metrics.root.area.total_area ?? 0)
+      const rootLvt = sumVt(metrics.root.vth, 'lvt') ?? 0
+      return {
+        queryType: query.type,
+        title: `Area · LVT 지표 (${matched.length}건)`,
+        summary: `Root Area ${Math.round(rootArea).toLocaleString()} µm² · LVT ${rootLvt.toFixed(1)}%`,
+        rows: matched.map(m => ({
+          path: m.path,
+          total_area: Math.round(Number(m.area.total_area ?? 0)),
+          logic_area: Math.round(Number(m.area.logic_area ?? 0)),
+          lvt_pct: sumVt(m.vth, 'lvt'),
+          rvt_pct: sumVt(m.vth, 'rvt'),
+          hvt_pct: sumVt(m.vth, 'hvt'),
+        })),
+      }
+    }
+
+    case 'query.steps': {
+      const steps = host.detail?.sibling_steps || []
+      return {
+        queryType: query.type,
+        title: `PnR / ECO 스텝 목록 (${steps.length}개)`,
+        summary: steps.length
+          ? steps.map(s => (s.step || s.fp_ver).toUpperCase()).join(' → ')
+          : '형제 스텝 정보가 없습니다.',
+        rows: steps.map(s => ({
+          step: (s.step || s.fp_ver).toUpperCase(),
+          fp_id: s.id,
+          active: s.id === host.selectedFpId,
+          verdict: s.overall_verdict || '-',
+          std_cells: s.step_kpi?.std_cell_count ?? null,
+          peak_density_pct: s.step_kpi?.density_peak_pct ?? null,
+          worst_skew_ps: s.step_kpi?.cts_worst_skew_ps ?? null,
+        })),
+      }
+    }
+
+    case 'query.versions': {
+      const limit = query.limit ?? 20
+      const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
+      const matched = host.versions.filter(v => {
+        if (!matcher) return true
+        const stage = resolveVersionStage(v) || v.design_stage || v.step || ''
+        const eco = v.eco_num || v.linked_eco_num || ''
+        return matcher(v.fp_ver) || matcher(stage) || matcher(eco) || matcher(v.title || '') || matcher(v.revision || '')
+      })
+      const sliced = matched.slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `Floorplan DB 버전 목록 (${matched.length}건 중 ${sliced.length}건)`,
+        summary: sliced.length
+          ? sliced.map(v => `${formatVersionLabel(v)}(${v.fp_ver})`).slice(0, 8).join(', ')
+          : '일치하는 Floorplan DB 버전이 없습니다.',
+        rows: sliced.map(v => ({
+          fp_id: v.id,
+          fp_ver: v.fp_ver,
+          step: formatVersionLabel(v),
+          eco_num: v.eco_num || v.linked_eco_num || '-',
+          net_ver: v.net_ver || v.linked_net_ver || '-',
+          revision: v.revision || v.linked_revision || '-',
+          active: v.id === host.selectedFpId,
+          has_cts: Boolean(v.has_cts_pack),
+          has_routing: Boolean(v.has_routing_pack),
+        })),
+      }
+    }
+
+    case 'query.checklist_views': {
+      const matcher = query.itemQuery ? compileWildcardMatcher(query.itemQuery) : null
+      const items = host.checklistItems.filter(it => !matcher || matcher(it.title) || matcher(it.id))
+      const rows: Record<string, unknown>[] = []
+      for (const it of items) {
+        const verdict = host.checklistVerdicts.find(v => v.item_id === it.id)?.verdict || 'PENDING'
+        for (let vi = 0; vi < it.views.length; vi++) {
+          const vw = it.views[vi]
+          rows.push({
+            kind: 'checklist',
+            step: it.number,
+            item_id: it.id,
+            item_title: it.title,
+            verdict,
+            view_index: vi + 1,
+            view_id: vw.id,
+            caption: vw.caption,
+            active: host.activeChecklistView?.itemId === it.id && host.activeChecklistView?.viewId === vw.id,
+            density_map: vw.densityMap,
+            cts_enabled: vw.ctsEnabled,
+            modules: vw.moduleCount,
+          })
+        }
+      }
+      if (!matcher || matcher('custom') || matcher('추가') || matcher('요약')) {
+        for (let ci = 0; ci < host.customViews.length; ci++) {
+          const cv = host.customViews[ci]
+          rows.push({
+            kind: 'custom',
+            step: 'summary',
+            item_id: 'custom',
+            item_title: 'Confluence 추가 뷰',
+            verdict: '-',
+            view_index: ci + 1,
+            view_id: cv.id,
+            caption: cv.caption,
+            active: host.activeCustomViewId === cv.id,
+            density_map: normalizeDensityMapMode(cv.densityMap),
+            cts_enabled: Boolean(cv.cts?.enabled),
+            modules: cv.moduleLayers?.length || 0,
+          })
+        }
+      }
+      const totalChkViews = items.reduce((acc, it) => acc + it.views.length, 0)
+      return {
+        queryType: query.type,
+        title: `체크리스트 뷰 현황 (항목 ${items.length}개 · 뷰 ${totalChkViews}개 · 추가 뷰 ${host.customViews.length}개)`,
+        summary: host.activeChecklistView
+          ? `현재 활성: 체크리스트 #${host.activeChecklistView.itemNumber} (${host.activeChecklistView.itemTitle})`
+          : host.activeCustomViewId
+            ? `현재 활성: 추가 뷰 '${host.customViews.find(v => v.id === host.activeCustomViewId)?.caption || host.activeCustomViewId}'`
+            : `체크리스트 항목 ${items.length}개 · 요약 추가 뷰 ${host.customViews.length}개`,
+        rows,
+      }
+    }
+
+    case 'query.blockages': {
+      const primary = host.panes.find(p => p.isPrimary)
+      if (!primary?.scene) {
+        return { queryType: query.type, title: 'Placement Blockage 조회', summary: '도면이 로드되지 않았습니다.', rows: [] }
+      }
+      const resolved = resolveEffectiveBlockages(primary.scene.regions, host.userBlockages)
+      let list = query.includeDeleted ? [...resolved.active, ...resolved.deletedDef] : resolved.active
+      if (query.kind) list = list.filter(b => b.kind === query.kind)
+      const limited = list.slice(0, query.limit ?? 50)
+      return {
+        queryType: query.type,
+        title: `Placement Blockage ${limited.length}개 (활성 ${resolved.active.length} · 삭제DEF ${resolved.deletedDef.length})`,
+        summary: `총 ${list.length}개 · 수정/추가 ${resolved.modifiedCount}개`,
+        rows: limited.map(b => {
+          const bb = blockageBbox(b.points)
+          return {
+            id: b.id,
+            name: b.name,
+            kind: b.kind,
+            max_density_pct: b.max_density_pct ?? null,
+            bbox: bb.map(v => Number(v.toFixed(1))),
+            deleted: Boolean(b.deleted),
+            source: b.source_key ? 'DEF' : 'USER',
+            note: b.note || '',
+          }
+        }),
+        focusTargets: limited.filter(b => !b.deleted).slice(0, 12).map(b => ({
+          label: `${b.name} (${b.kind})`,
+          bbox: blockageBbox(b.points),
+          paneId: primary.paneId,
+        })),
+      }
+    }
+
+    case 'query.cts_details': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const store = pane?.ctsPackStore
+      if (!pane || !store) {
+        return { queryType: query.type, title: 'CTS 상세 조회', summary: 'CTS 팩이 로드되지 않았습니다.', rows: [] }
+      }
+      const section = query.section || 'summary'
+      const limit = query.limit ?? 30
+      if (section === 'bounds') {
+        const bounds = (store.index.bounds || []).slice(0, limit)
+        const computeBoundBbox = (polys: [number, number][][]): [number, number, number, number] | undefined => {
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+          for (const poly of polys || []) {
+            for (const [x, y] of poly) {
+              if (x < x0) x0 = x
+              if (y < y0) y0 = y
+              if (x > x1) x1 = x
+              if (y > y1) y1 = y
+            }
+          }
+          return Number.isFinite(x0) ? [x0, y0, x1, y1] : undefined
+        }
+        return {
+          queryType: query.type,
+          title: `CTS Bounds ${bounds.length}개`,
+          summary: `총 ${store.index.bounds?.length || 0}개 CTS Bound`,
+          rows: bounds.map(b => ({
+            id: b.id,
+            name: b.name,
+            bound_type: b.bound_type,
+            sink_count: b.sink_count,
+            violation_sinks: b.violation_sink_count,
+            bbox: computeBoundBbox(b.polygons) ?? null,
+          })),
+          focusTargets: bounds.slice(0, 10).flatMap(b => {
+            const bb = computeBoundBbox(b.polygons)
+            return bb ? [{ label: b.name, bbox: bb, paneId: pane.paneId }] : []
+          }),
+        }
+      }
+      if (section === 'longest_paths') {
+        const targetClockIds = pane.ctsView.longestPathClockIds?.length
+          ? pane.ctsView.longestPathClockIds
+          : store.index.clocks.slice(0, Math.min(limit, 8)).map(c => c.id)
+        const paths = computeClockLongestPaths(store, targetClockIds, false).slice(0, limit)
+        return {
+          queryType: query.type,
+          title: `CTS 최장 경로 ${paths.length}개`,
+          summary: paths.length
+            ? `최장 ${paths[0].clockName}: wire ${paths[0].totalManhattanUm.toFixed(1)} µm · depth ${paths[0].depth}`
+            : '계산된 최장 경로가 없습니다.',
+          rows: paths.map(lp => ({
+            clock_id: lp.clockId,
+            clock_name: lp.clockName,
+            total_wire_um: Number(lp.totalManhattanUm.toFixed(1)),
+            depth: lp.depth,
+            arrival_ps: lp.arrivalPs,
+            skew_ps: lp.skewPs,
+            sink_label: lp.sinkLabel,
+            bbox: lp.bbox.map(v => Number(v.toFixed(1))),
+          })),
+          focusTargets: paths.slice(0, 10).map(lp => ({
+            label: `${lp.clockName} (${lp.totalManhattanUm.toFixed(0)}µm)`,
+            bbox: lp.bbox,
+            paneId: pane.paneId,
+          })),
+        }
+      }
+      if (section === 'skew_groups') {
+        const groups = (store.index.skew_groups || []).slice(0, limit)
+        return {
+          queryType: query.type,
+          title: `CTS Skew Group ${groups.length}개`,
+          summary: `총 ${store.index.skew_groups?.length || 0}개 Skew Group`,
+          rows: groups.map((g, idx) => ({
+            index: idx + 1,
+            name: g,
+          })),
+        }
+      }
+      const clocks = store.index.clocks.slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `CTS 요약 (클럭 ${store.index.clocks.length}개 · Sink ${store.sinks.count.toLocaleString()}개)`,
+        summary: `Bounds ${store.index.bounds?.length || 0}개 · Skew Groups ${store.index.skew_groups?.length || 0}개`,
+        rows: clocks.map(c => ({
+          id: c.id,
+          name: c.name,
+          sinks: c.sink_count,
+          max_depth: c.max_depth,
+          skew_ps: c.global_skew_ps,
+          oob: c.out_of_bound_sinks,
+        })),
+      }
+    }
+
+    case 'query.net_routes_diff': {
+      return {
+        queryType: query.type,
+        title: 'Net Routes ECO Diff',
+        summary: '비동기 ECO Diff 쿼리(runFloorplanQueryAsync)로 실행하세요.',
+        rows: [],
+      }
+    }
+
+    case 'query.route_matched_pins': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const items = pane?.canvasHandle?.getMatchedNetPins() || []
+      let filtered = items
+      if (query.direction) {
+        filtered = filtered.filter(p => (p.direction || '').toUpperCase() === query.direction)
+      }
+      const limited = filtered.slice(0, query.limit ?? 40)
+      return {
+        queryType: query.type,
+        title: `활성 배선 매칭 핀 ${limited.length}개 (전체 ${filtered.length}개)`,
+        summary: limited.length
+          ? `${limited[0].instLabel}/${limited[0].pinName} 외 ${Math.max(0, filtered.length - 1)}개`
+          : '현재 표시 중인 Data Routes와 매칭된 물리 핀이 없습니다.',
+        rows: limited.map((p, idx) => ({
+          index: idx,
+          id: p.id,
+          inst: p.instLabel,
+          pin: p.pinName,
+          layer: p.layer,
+          direction: p.direction,
+          kind: p.kind,
+          x: Number(p.cx.toFixed(2)),
+          y: Number(p.cy.toFixed(2)),
+        })),
+        focusTargets: limited.slice(0, 12).map(p => ({
+          label: `${p.instLabel}/${p.pinName}`,
+          point: [p.cx, p.cy],
+          paneId: pane?.paneId,
+        })),
+      }
+    }
+
+    case 'query.pt_paths': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const paths = pane?.canvasHandle?.getPtPaths() || []
+      const limited = paths.slice(0, query.limit ?? 30)
+      return {
+        queryType: query.type,
+        title: `임포트된 PT 타이밍 경로 ${limited.length}개 (전체 ${paths.length}개)`,
+        summary: limited.length
+          ? `해석 완료 ${paths.filter(p => p.resolved).length}/${paths.length} · 위반 ${paths.filter(p => p.path.status === 'VIOLATED').length}개`
+          : '임포트된 PrimeTime 타이밍 경로가 없습니다.',
+        rows: limited.map(rp => ({
+          index: rp.path.index + 1,
+          id: rp.path.id,
+          startpoint: rp.path.startpoint,
+          endpoint: rp.path.endpoint,
+          slack: rp.path.slack,
+          status: rp.path.status,
+          resolved: rp.resolved,
+          manhattan_um: rp.manhattanUm !== null ? Number(rp.manhattanUm.toFixed(1)) : null,
+          stages: rp.stages.length,
+        })),
+        focusTargets: limited.filter(rp => rp.resolved && rp.start.x !== null && rp.start.y !== null && rp.end.x !== null && rp.end.y !== null).slice(0, 10).map(rp => ({
+          label: `PT #${rp.path.index + 1} (${rp.path.status})`,
+          bbox: [
+            Math.min(rp.start.x!, rp.end.x!),
+            Math.min(rp.start.y!, rp.end.y!),
+            Math.max(rp.start.x!, rp.end.x!),
+            Math.max(rp.start.y!, rp.end.y!),
+          ],
+          paneId: pane?.paneId,
+        })),
+      }
+    }
+
+    case 'query.review_items': {
+      const sec = query.section || 'all'
+      const primary = host.panes.find(p => p.isPrimary)
+      const blkCount = resolveEffectiveBlockages(primary?.scene?.regions, host.userBlockages).active.length
+      if (sec === 'pins') {
+        return {
+          queryType: query.type,
+          title: `리뷰 핀 ${host.reviewPins.length}개`,
+          summary: `미해결 ${host.reviewPins.filter(p => !p.resolved).length}개 · 해결 ${host.reviewPins.filter(p => p.resolved).length}개`,
+          rows: host.reviewPins.map(p => ({
+            number: p.number,
+            id: p.id,
+            title: p.title,
+            severity: p.severity,
+            resolved: p.resolved,
+            x: p.x,
+            y: p.y,
+            comment: p.comment,
+          })),
+          focusTargets: host.reviewPins.slice(0, 12).map(p => ({
+            label: `핀 #${p.number} ${p.title}`,
+            point: [p.x, p.y],
+            paneId: primary?.paneId,
+          })),
+        }
+      }
+      if (sec === 'ahb') {
+        const list = host.ahbSramList || []
+        return {
+          queryType: query.type,
+          title: `AHB SRAM 목록 ${list.length}개`,
+          summary: `등록된 AHB Access SRAM ${list.length}개 (강조 ${host.highlightAhbOnCanvas ? 'ON' : 'OFF'})`,
+          rows: list.map(a => ({ inst_name: a.inst_name, master: a.master || '', note: a.note || '' })),
+        }
+      }
+      if (sec === 'datapaths') {
+        const list = host.datapaths || []
+        return {
+          queryType: query.type,
+          title: `Data-path 화살표 ${list.length}개`,
+          summary: `등록된 Data-path ${list.length}개`,
+          rows: list.map(d => ({
+            id: d.id,
+            name: d.name,
+            color: d.color,
+            waypoint_count: d.waypoints.length,
+            note: d.note,
+          })),
+        }
+      }
+      if (sec === 'verdicts') {
+        return {
+          queryType: query.type,
+          title: `체크리스트 판정 ${host.checklistVerdicts.length}개 (종합 ${host.overallVerdict})`,
+          summary: `PASS ${host.checklistVerdicts.filter(v => v.verdict === 'PASS').length} · WARN ${host.checklistVerdicts.filter(v => v.verdict === 'WARN').length} · ACTION ${host.checklistVerdicts.filter(v => v.verdict === 'ACTION').length}`,
+          rows: host.checklistVerdicts.map((v, i) => ({
+            step: i + 1,
+            item_id: v.item_id,
+            title: v.title,
+            verdict: v.verdict,
+            include_in_export: v.include_in_export !== false,
+            comment: v.comment,
+          })),
+        }
+      }
+      if (sec === 'blockages') {
+        return runFloorplanQuery(host, { type: 'query.blockages' })
+      }
+      return {
+        queryType: query.type,
+        title: `리뷰 항목 요약 (종합 ${host.overallVerdict})`,
+        summary: `핀 ${host.reviewPins.length} · AHB ${host.ahbSramList?.length || 0} · Datapath ${host.datapaths?.length || 0} · Blockage ${blkCount} · Bound ${host.userBounds.length}`,
+        rows: [
+          {
+            overall_verdict: host.overallVerdict,
+            review_pins: host.reviewPins.length,
+            unresolved_pins: host.reviewPins.filter(p => !p.resolved).length,
+            ahb_srams: host.ahbSramList?.length || 0,
+            datapaths: host.datapaths?.length || 0,
+            active_blockages: blkCount,
+            user_bounds: host.userBounds.length,
+            checklist_pass: host.checklistVerdicts.filter(v => v.verdict === 'PASS').length,
+            checklist_warn: host.checklistVerdicts.filter(v => v.verdict === 'WARN').length,
+            checklist_action: host.checklistVerdicts.filter(v => v.verdict === 'ACTION').length,
+          },
+        ],
+      }
+    }
+
+    case 'query.workspace_catalog': {
+      const sec = query.section || 'all'
+      if (sec === 'projects') {
+        return {
+          queryType: query.type,
+          title: `프로젝트 카탈로그 ${host.projects.length}개`,
+          summary: `현재: ${host.projectName} / ${host.blockName}`,
+          rows: host.projects.map(p => ({
+            id: p.id,
+            name: p.name,
+            blocks: p.blocks.map(b => b.name).join(', '),
+          })),
+        }
+      }
+      if (sec === 'presets') {
+        return {
+          queryType: query.type,
+          title: `뷰어 프리셋 ${host.viewerPresets.length}개`,
+          summary: `개인 ${host.viewerPresets.filter(p => p.scope === 'personal').length} · 팀 표준 ${host.viewerPresets.filter(p => p.scope === 'shared').length}`,
+          rows: host.viewerPresets.map(p => ({
+            id: p.id,
+            name: p.name,
+            scope: p.scope,
+            kind: p.preset_kind,
+            views: p.views.length,
+          })),
+        }
+      }
+      if (sec === 'uploads') {
+        const ups = host.availableUploads || []
+        return {
+          queryType: query.type,
+          title: `Area Metrics 업로드 ${ups.length}개`,
+          summary: host.selectedUploadId ? `현재 선택: ${host.selectedUploadId}` : `사용 가능 ${ups.length}개`,
+          rows: ups.map(u => ({
+            id: u.id,
+            filename: u.original_filename,
+            process: u.process_label,
+            step: u.step || u.design_stage || '',
+            active: u.id === host.selectedUploadId,
+          })),
+        }
+      }
+      return {
+        queryType: query.type,
+        title: '워크스페이스 카탈로그 요약',
+        summary: `프로젝트 ${host.projects.length}개 · 버전 그룹 ${host.versionGroups?.length || 0}개 · 프리셋 ${host.viewerPresets.length}개 · 업로드 ${host.availableUploads?.length || 0}개`,
+        rows: [
+          {
+            current_project: host.projectName,
+            current_block: host.blockName,
+            projects: host.projects.length,
+            version_groups: host.versionGroups?.length || 0,
+            viewer_presets: host.viewerPresets.length,
+            area_uploads: host.availableUploads?.length || 0,
+          },
+        ],
+      }
+    }
+
+    case 'query.sandbox_drc': {
+      const primary = host.panes.find(p => p.isPrimary)
+      if (!primary?.scene) {
+        return { queryType: query.type, title: 'Sandbox DRC 점검', summary: '도면이 로드되지 않았습니다.', rows: [] }
+      }
+      const res = evaluateSandboxState(primary.scene, host.overrides)
+      return {
+        queryType: query.type,
+        title: 'Sandbox 배치 DRC 점검',
+        summary: `수정 ${res.changedCount}개 · 겹침 ${res.overlapping.size}개 · Die 이탈 ${res.outOfBounds.size}개`,
+        rows: [
+          {
+            modified_macros: res.changedCount,
+            overlapping_macros: res.overlapping.size,
+            out_of_die: res.outOfBounds.size,
+            bist_groups: res.liveBist.length,
+          },
+        ],
+      }
+    }
+  }
+}

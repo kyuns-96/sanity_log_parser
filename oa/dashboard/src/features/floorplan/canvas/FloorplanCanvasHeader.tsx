@@ -1,0 +1,1008 @@
+import { type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { DropdownMenu, Popover } from 'radix-ui'
+import { Activity, Check, ChevronDown, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, X } from 'lucide-react'
+import { type BlockageKind, type ColorBy, type EditableBlockage, type FloorplanScene, type NetRoutePackSummary } from '../floorplanApi'
+import { type CtsPackStore, type CtsViewState } from '../ctsPack'
+import { type CtsClockLongestPath } from './ctsLongestPath'
+import { CtsTargetClockMenu } from './CtsTargetClockMenu'
+import { type PinColorMode } from '../pinGl'
+import type { PinPackStore } from '../pinPack'
+import { type RoutingPackStore } from '../routingPack'
+import { DENSITY_MAP_META, DRIVE_FOCUS_META, formatVtPct, isDriveDensityMapMode, isVtDensityMapMode, isVtLvtFocus, VT_DETAIL_CLASS_MAP, type DensityMapMode, type DriveFocusBucket } from '../densityMap'
+import { type RulerItem } from '../rulerGeometry'
+import { type PtTimingPath, type ResolvedPtTimingPath } from '../ptTiming'
+import { DENSITY_MODE_ORDER, type ActiveChecklistBanner, type CanvasLayerKey, type CanvasTool, type LayerKey, type ViewerTabItem } from './types'
+import { DensitySwatch, LayerSwatch } from './helpers'
+import { BLOCKAGE_KIND_META } from './blockageModel'
+
+/** '표시 ▾' 팝오버의 레이어·색상·Heatmap 항목 (팝오버 안 뷰 프리셋 입력과 함께 쓰기 위해 일반 버튼으로 구성). */
+function DisplayMenuOption({
+  kind,
+  checked,
+  disabled = false,
+  title,
+  onClick,
+  swatch,
+  label,
+}: {
+  kind: 'radio' | 'checkbox'
+  checked: boolean
+  disabled?: boolean
+  title?: string
+  onClick: () => void
+  swatch: ReactNode
+  label: string
+}) {
+  return (
+    <button
+      type="button"
+      role={kind}
+      aria-checked={checked}
+      disabled={disabled}
+      data-state={checked ? 'checked' : 'unchecked'}
+      data-disabled={disabled ? '' : undefined}
+      className="fp-layer-option fp-display-option"
+      title={title}
+      onClick={onClick}
+    >
+      {swatch}
+      <span>{label}</span>
+      {checked && <span className="fp-layer-check"><Check size={14} aria-hidden="true" /></span>}
+    </button>
+  )
+}
+
+export interface FloorplanCanvasHeaderProps {
+  isOffscreenCapture: boolean
+  viewerTabs: ViewerTabItem[] | undefined
+  tabDragState: { tabId: string; fromIndex: number; insertSlot: number; indicatorX: number | null; pointerX: number; pointerY: number; startY: number; top: number; trackLeft: number; trackRight: number; offsetX: number; width: number; height: number; } | null
+  onViewerTabContextMenu: ((tabId: string, pos: { clientX: number; clientY: number; }) => void) | undefined
+  activeViewerTabId: string
+  tabTrackRef: import("react").RefObject<HTMLDivElement | null>
+  pendingViewerTabId: string | null
+  onRenameViewerTab: ((tabId: string, nextTitle: string) => void) | undefined
+  renamingTabId: string | null
+  tabElsRef: import("react").RefObject<Map<string, HTMLDivElement>>
+  activeTabElRef: import("react").RefObject<HTMLDivElement | null>
+  handleTabPointerDown: (e: ReactPointerEvent<HTMLDivElement>, tab: ViewerTabItem, tabIndex: number) => void
+  renameInputRef: import("react").RefObject<HTMLInputElement | null>
+  renameDraft: string
+  setRenameDraft: import("react").Dispatch<import("react").SetStateAction<string>>
+  commitRenamingTab: (tabId: string) => void
+  cancelRenamingTab: () => void
+  suppressTabClickRef: import("react").RefObject<boolean>
+  onSelectViewerTab: ((tabId: string) => void) | undefined
+  startRenamingTab: (tab: ViewerTabItem) => void
+  onCloseViewerTab: ((tabId: string) => void) | undefined
+  onAddWindowTab: (() => void) | undefined
+  tabbarExtraActions: ReactNode
+  onToggleFullscreen: (() => void) | undefined
+  isFullscreen: boolean
+  fullscreenContextLabel: string | undefined
+  tool: CanvasTool
+  onToolChange: (tool: CanvasTool) => void
+  rulers: RulerItem[]
+  canWrite: boolean
+  allowReviewTools: boolean
+  onUserBlockagesChange: ((next: EditableBlockage[]) => void) | undefined
+  blockageDrawKind: BlockageKind | null
+  startBlockageDraw: (kind: BlockageKind) => void
+  setBlockageDrawKind: (kind: BlockageKind | null) => void
+  displayMenuOpen: boolean
+  setDisplayMenuOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setDisplayMenuTab: import("react").Dispatch<import("react").SetStateAction<"layers" | "presets">>
+  layersOn: number
+  layerItems: { key: LayerKey; label: string; }[]
+  renderViewerPresetPanel: ((onClose: () => void) => ReactNode) | undefined
+  displayMenuTab: "layers" | "presets"
+  viewerPresetCount: number
+  scene: FloorplanScene
+  colorBy: ColorBy
+  onColorByChange: (next: ColorBy) => void
+  hasVtData: boolean
+  hasDriveData: boolean
+  hasRoutingPack: boolean
+  routingGridCols: number
+  routingGridRows: number
+  densityMap: DensityMapMode
+  selectDensityMap: (next: DensityMapMode) => void
+  layers: Record<CanvasLayerKey, boolean>
+  setLayers: import("react").Dispatch<import("react").SetStateAction<Record<CanvasLayerKey, boolean>>>
+  ctsActive: boolean
+  densityMapResult: import("../densityMap").ComputedDensityMap | null
+  driveFocusBucket: DriveFocusBucket
+  densityDeltaOn: boolean
+  analysisOnCount: number
+  routingDensityOn: boolean
+  toggleRoutingDensity: () => void
+  routingMetalCount: number
+  netRoutePackSummary: NetRoutePackSummary | null
+  netRouteEnabled: boolean
+  setNetRouteEnabled: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  pinPackStore: PinPackStore | null
+  showPhysicalPins: boolean
+  setShowPhysicalPins: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  canToggleCts: boolean
+  ctsPackStore: CtsPackStore | null
+  ctsView: CtsViewState | undefined
+  onCtsViewChange: ((next: CtsViewState) => void) | undefined
+  ptTimingOn: boolean
+  openPtTiming: () => void
+  ptPaths: PtTimingPath[]
+  visiblePtPaths: ResolvedPtTimingPath[]
+  densityDeltaAvailable: boolean
+  onDensityDeltaChange: ((on: boolean) => void) | undefined
+  routingPackStore: RoutingPackStore | null
+  pinColorMode: PinColorMode
+  setPinColorMode: import("react").Dispatch<import("react").SetStateAction<PinColorMode>>
+  isDarkTheme: boolean
+  ctsLongestPaths: CtsClockLongestPath[]
+  focusedLongestClockId: number | null
+  setFocusedLongestClockId: import("react").Dispatch<import("react").SetStateAction<number | null>>
+  fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void
+  onToggleCtsDock: ((tab?: "sinks" | "tree") => void) | undefined
+  ctsDockOpen: boolean
+  ctsDockTab: "sinks" | "tree"
+  ptPanelOpen: boolean
+  togglePtPanel: () => void
+  activeChecklistBanner: ActiveChecklistBanner | null
+  onAddActiveChecklistView: (() => void) | undefined
+  onClearChecklistView: (() => void) | undefined
+  onAddCustomView: (() => void) | undefined
+  customViewCount: number
+  compareScene: FloorplanScene | null
+  hasViewerTabbar: boolean
+}
+
+export function FloorplanCanvasHeader({
+  isOffscreenCapture,
+  viewerTabs,
+  tabDragState,
+  onViewerTabContextMenu,
+  activeViewerTabId,
+  tabTrackRef,
+  pendingViewerTabId,
+  onRenameViewerTab,
+  renamingTabId,
+  tabElsRef,
+  activeTabElRef,
+  handleTabPointerDown,
+  renameInputRef,
+  renameDraft,
+  setRenameDraft,
+  commitRenamingTab,
+  cancelRenamingTab,
+  suppressTabClickRef,
+  onSelectViewerTab,
+  startRenamingTab,
+  onCloseViewerTab,
+  onAddWindowTab,
+  tabbarExtraActions,
+  onToggleFullscreen,
+  isFullscreen,
+  fullscreenContextLabel,
+  tool,
+  onToolChange,
+  rulers,
+  canWrite,
+  allowReviewTools,
+  onUserBlockagesChange,
+  blockageDrawKind,
+  startBlockageDraw,
+  setBlockageDrawKind,
+  displayMenuOpen,
+  setDisplayMenuOpen,
+  setDisplayMenuTab,
+  layersOn,
+  layerItems,
+  renderViewerPresetPanel,
+  displayMenuTab,
+  viewerPresetCount,
+  scene,
+  colorBy,
+  onColorByChange,
+  hasVtData,
+  hasDriveData,
+  hasRoutingPack,
+  routingGridCols,
+  routingGridRows,
+  densityMap,
+  selectDensityMap,
+  layers,
+  setLayers,
+  ctsActive,
+  densityMapResult,
+  driveFocusBucket,
+  densityDeltaOn,
+  analysisOnCount,
+  routingDensityOn,
+  toggleRoutingDensity,
+  routingMetalCount,
+  netRoutePackSummary,
+  netRouteEnabled,
+  setNetRouteEnabled,
+  pinPackStore,
+  showPhysicalPins,
+  setShowPhysicalPins,
+  canToggleCts,
+  ctsPackStore,
+  ctsView,
+  onCtsViewChange,
+  ptTimingOn,
+  openPtTiming,
+  ptPaths,
+  visiblePtPaths,
+  densityDeltaAvailable,
+  onDensityDeltaChange,
+  routingPackStore,
+  pinColorMode,
+  setPinColorMode,
+  isDarkTheme,
+  ctsLongestPaths,
+  focusedLongestClockId,
+  setFocusedLongestClockId,
+  fitLongestPaths,
+  onToggleCtsDock,
+  ctsDockOpen,
+  ctsDockTab,
+  ptPanelOpen,
+  togglePtPanel,
+  activeChecklistBanner,
+  onAddActiveChecklistView,
+  onClearChecklistView,
+  onAddCustomView,
+  customViewCount,
+  compareScene,
+  hasViewerTabbar,
+}: FloorplanCanvasHeaderProps) {
+  return (
+    <>
+      {!isOffscreenCapture && (
+        <>
+      {viewerTabs && viewerTabs.length > 0 && (
+        <div
+          className={`fp-view-tabbar${tabDragState ? ' is-dragging-tabs' : ''}`}
+          role="tablist"
+          aria-label="도면 뷰 탭"
+          onContextMenu={e => {
+            if (!onViewerTabContextMenu) return
+            e.preventDefault()
+            onViewerTabContextMenu(activeViewerTabId || viewerTabs[0]?.id || '', { clientX: e.clientX, clientY: e.clientY })
+          }}
+        >
+          <div ref={tabTrackRef} className="fp-view-tabs-track">
+            {viewerTabs.map((t, idx) => {
+              const isActive = t.id === activeViewerTabId
+              const isPending = pendingViewerTabId === t.id
+              const canRename = Boolean(t.renameable && onRenameViewerTab)
+              const isEditing = canRename && renamingTabId === t.id
+              const isDragged = tabDragState?.tabId === t.id
+              const hasEffectiveDrop = Boolean(
+                tabDragState
+                && tabDragState.insertSlot !== tabDragState.fromIndex
+                && tabDragState.insertSlot !== tabDragState.fromIndex + 1,
+              )
+              const isDropBefore = hasEffectiveDrop && tabDragState!.insertSlot === idx
+              const isDropAfter = hasEffectiveDrop && idx === viewerTabs.length - 1 && tabDragState!.insertSlot === viewerTabs.length
+              const tabTooltip = canRename
+                ? `${t.title || t.label}${isActive ? ' · 이름 클릭하여 변경' : ' · 더블클릭으로 이름 변경'}`
+                : (t.title || t.label)
+              return (
+                <div
+                  key={t.id}
+                  data-tab-id={t.id}
+                  ref={el => {
+                    if (el) tabElsRef.current.set(t.id, el)
+                    else tabElsRef.current.delete(t.id)
+                    if (isActive) activeTabElRef.current = el
+                  }}
+                  className={
+                    `fp-vtab is-${t.kind}`
+                    + `${isActive ? ' is-active' : ''}`
+                    + `${isPending ? ' is-pending' : ''}`
+                    + `${isEditing ? ' is-editing' : ''}`
+                    + `${isDragged ? ' is-dragging' : ''}`
+                    + `${isDropBefore ? ' is-drop-before' : ''}`
+                    + `${isDropAfter ? ' is-drop-after' : ''}`
+                  }
+                  onPointerDown={e => handleTabPointerDown(e, t, idx)}
+                  onContextMenu={e => {
+                    if (!onViewerTabContextMenu) return
+                    e.preventDefault()
+                    e.stopPropagation()
+                    onViewerTabContextMenu(t.id, { clientX: e.clientX, clientY: e.clientY })
+                  }}
+                >
+                  {isEditing ? (
+                    <div className="fp-vtab-btn is-editing" role="tab" aria-selected={isActive}>
+                      {isPending ? (
+                        <LoaderCircle size={11} className="spin fp-vtab-spin" aria-hidden="true" />
+                      ) : (
+                        <span className={`fp-vtab-dot${t.ctsActive ? ' is-cts' : ''}`} aria-hidden="true" />
+                      )}
+                      <input
+                        ref={renameInputRef}
+                        type="text"
+                        size={14}
+                        className="fp-vtab-rename-input"
+                        value={renameDraft}
+                        maxLength={60}
+                        aria-label="Window 탭 이름 변경"
+                        onChange={e => setRenameDraft(e.target.value)}
+                        onBlur={() => commitRenamingTab(t.id)}
+                        onKeyDown={e => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            commitRenamingTab(t.id)
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            cancelRenamingTab()
+                          }
+                        }}
+                        onPointerDown={e => e.stopPropagation()}
+                        onClick={e => e.stopPropagation()}
+                      />
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      className="fp-vtab-btn"
+                      title={tabTooltip}
+                      onClick={() => {
+                        if (suppressTabClickRef.current) return
+                        onSelectViewerTab?.(t.id)
+                      }}
+                      onDoubleClick={e => {
+                        if (suppressTabClickRef.current) return
+                        if (canRename) {
+                          e.stopPropagation()
+                          startRenamingTab(t)
+                        }
+                      }}
+                      onMouseDown={e => {
+                        if (e.button === 1 && t.closable && onCloseViewerTab) {
+                          e.preventDefault()
+                          onCloseViewerTab(t.id)
+                        }
+                      }}
+                    >
+                      {isPending ? (
+                        <LoaderCircle size={11} className="spin fp-vtab-spin" aria-hidden="true" />
+                      ) : t.badge ? (
+                        <span className={`fp-vtab-badge is-${t.kind}`}>{t.badge}</span>
+                      ) : (
+                        <span className={`fp-vtab-dot${t.ctsActive ? ' is-cts' : ''}`} aria-hidden="true" />
+                      )}
+                      <span
+                        className={`fp-vtab-label${canRename && isActive ? ' is-renameable' : ''}`}
+                        title={canRename && isActive ? `${t.title || t.label} · 클릭하여 이름 변경` : undefined}
+                        onClick={e => {
+                          if (suppressTabClickRef.current) {
+                            e.stopPropagation()
+                            return
+                          }
+                          if (canRename && isActive) {
+                            e.stopPropagation()
+                            startRenamingTab(t)
+                          }
+                        }}
+                      >
+                        {t.label}
+                      </span>
+                      {t.ctsActive && t.kind === 'window' && <span className="fp-vtab-cts">CTS</span>}
+                      {t.subBadge && <span className="fp-vtab-sub">{t.subBadge}</span>}
+                    </button>
+                  )}
+                  {t.closable && onCloseViewerTab && (
+                    <button
+                      type="button"
+                      className="fp-vtab-close"
+                      aria-label={`${t.badge ? `${t.badge} ` : ''}${t.label} 탭 닫기`}
+                      title="탭 닫기"
+                      onPointerDown={e => e.stopPropagation()}
+                      onClick={e => {
+                        e.stopPropagation()
+                        onCloseViewerTab(t.id)
+                      }}
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+          {tabDragState && (() => {
+            const dragTab = viewerTabs.find(t => t.id === tabDragState.tabId)
+            if (!dragTab) return null
+            const isDragActive = dragTab.id === activeViewerTabId
+            const ghostTop = Math.round(tabDragState.top + Math.max(-5, Math.min(5, tabDragState.pointerY - tabDragState.startY)))
+            const rawLeft = tabDragState.pointerX - tabDragState.offsetX
+            const maxLeft = Math.max(tabDragState.trackLeft, tabDragState.trackRight - tabDragState.width)
+            const ghostLeft = Math.round(Math.max(tabDragState.trackLeft, Math.min(maxLeft, rawLeft)))
+            const clampedIndX = tabDragState.indicatorX !== null
+              ? Math.round(Math.max(tabDragState.trackLeft + 1, Math.min(tabDragState.trackRight - 2, tabDragState.indicatorX)))
+              : null
+            return (
+              <>
+                <div
+                  className={`fp-vtab-drag-ghost is-${dragTab.kind}${isDragActive ? ' is-active' : ''}`}
+                  style={{
+                    left: `${ghostLeft}px`,
+                    top: `${ghostTop}px`,
+                    width: `${Math.round(tabDragState.width)}px`,
+                    height: `${Math.round(tabDragState.height)}px`,
+                  }}
+                  aria-hidden="true"
+                >
+                  {dragTab.badge ? (
+                    <span className={`fp-vtab-badge is-${dragTab.kind}`}>{dragTab.badge}</span>
+                  ) : (
+                    <span className={`fp-vtab-dot${dragTab.ctsActive ? ' is-cts' : ''}`} />
+                  )}
+                  <span className="fp-vtab-label">{dragTab.label}</span>
+                  {dragTab.ctsActive && dragTab.kind === 'window' && <span className="fp-vtab-cts">CTS</span>}
+                  {dragTab.subBadge && <span className="fp-vtab-sub">{dragTab.subBadge}</span>}
+                </div>
+                {clampedIndX !== null && (
+                  <div
+                    className="fp-vtab-drop-line"
+                    style={{
+                      left: `${clampedIndX}px`,
+                      top: `${Math.round(tabDragState.top + 2)}px`,
+                      height: `${Math.max(18, Math.round(tabDragState.height - 4))}px`,
+                    }}
+                    aria-hidden="true"
+                  />
+                )}
+              </>
+            )
+          })()}
+          {onAddWindowTab && (
+            <button
+              type="button"
+              className="fp-vtab-add"
+              title="새 Window 탭 열기"
+              aria-label="새 Window 탭 열기"
+              onClick={onAddWindowTab}
+            >
+              <Plus size={13} aria-hidden="true" />
+            </button>
+          )}
+          {(tabbarExtraActions || onToggleFullscreen || (isFullscreen && fullscreenContextLabel)) && (
+            <div className="fp-view-tabbar-actions">
+              {isFullscreen && fullscreenContextLabel && (
+                <span className="fp-fs-context-pill" title={fullscreenContextLabel}>{fullscreenContextLabel}</span>
+              )}
+              {tabbarExtraActions}
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  className={`fp-vtab-action-btn fp-fs-toggle-btn${isFullscreen ? ' is-on' : ''}`}
+                  aria-pressed={isFullscreen}
+                  title={isFullscreen ? '전체화면 모드 종료 (Esc)' : '전체화면 모드 켜기 (우측 네비게이션 플로팅)'}
+                  onClick={onToggleFullscreen}
+                >
+                  {isFullscreen ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
+                  <span>{isFullscreen ? '전체화면 종료' : '전체화면'}</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="fp-canvas-toolbar" role="toolbar" aria-label="도면 도구">
+        <div className="fp-seg" role="group" aria-label="도구">
+          <button type="button" aria-pressed={tool === 'inspect'} title="선택 · 정보 보기" onClick={() => onToolChange('inspect')}>
+            <MousePointer2 size={14} aria-hidden="true" />선택
+          </button>
+          <button
+            type="button"
+            aria-pressed={tool === 'ruler'}
+            title="자 · Chop 거리 측정 (단축키 K · 모두 지우기 Shift+K)"
+            onClick={() => onToolChange(tool === 'ruler' ? 'inspect' : 'ruler')}
+          >
+            <Ruler size={14} aria-hidden="true" />자
+            {rulers.length > 0 && <span className="fp-menu-count">{rulers.length}</span>}
+          </button>
+          {canWrite && allowReviewTools && (
+            <button
+              type="button"
+              className="fp-seg-icon"
+              aria-pressed={tool === 'pin'}
+              aria-label="리뷰 핀"
+              title="리뷰 핀 — 도면을 클릭해 코멘트 핀 남기기"
+              onClick={() => onToolChange('pin')}
+            >
+              <MapPin size={14} aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="button"
+            className="fp-seg-icon"
+            aria-pressed={tool === 'sandbox'}
+            aria-label="Macro 배치"
+            title="Macro 배치 — Hard Macro 이동 · 정렬 샌드박스"
+            onClick={() => onToolChange('sandbox')}
+          >
+            <Move size={14} aria-hidden="true" />
+          </button>
+          {canWrite && onUserBlockagesChange && (
+            <DropdownMenu.Root modal={false}>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  className={`fp-seg-icon${blockageDrawKind ? ' is-on' : ''}`}
+                  aria-pressed={Boolean(blockageDrawKind)}
+                  aria-label="Blockage 추가"
+                  title="Placement Blockage 추가 (Soft / Hard / Partial 그리기)"
+                >
+                  <ShieldBan size={14} aria-hidden="true" />
+                </button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content className="fp-layer-menu" align="start" sideOffset={6} collisionPadding={12}>
+                  <DropdownMenu.Label className="fp-layer-menu-label">Blockage 추가 (도면 드래그)</DropdownMenu.Label>
+                  {(['soft_blockage', 'blockage', 'partial_blockage'] as const).map(bk => (
+                    <DropdownMenu.Item
+                      key={bk}
+                      className="fp-layer-option"
+                      onSelect={() => startBlockageDraw(bk)}
+                    >
+                      <span className={`fp-blk-menu-dot is-${bk}`} aria-hidden="true" />
+                      <span>+ {BLOCKAGE_KIND_META[bk].label}</span>
+                    </DropdownMenu.Item>
+                  ))}
+                  {blockageDrawKind && (
+                    <>
+                      <DropdownMenu.Separator className="fp-layer-sep" />
+                      <DropdownMenu.Item className="fp-layer-option" onSelect={() => setBlockageDrawKind(null)}>
+                        <X size={13} aria-hidden="true" />
+                        <span>그리기 취소</span>
+                      </DropdownMenu.Item>
+                    </>
+                  )}
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+          )}
+        </div>
+
+        <Popover.Root
+          open={displayMenuOpen}
+          onOpenChange={open => {
+            setDisplayMenuOpen(open)
+            if (!open) setDisplayMenuTab('layers')
+          }}
+        >
+          <Popover.Trigger asChild>
+            <button type="button" className="fp-menu-trigger" title="표시 레이어 · 색상 기준 · Heatmap · 뷰 프리셋">
+              <Layers size={14} aria-hidden="true" />표시<span className="fp-menu-count">{layersOn}/{layerItems.length}</span>
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content className="fp-layer-menu fp-display-menu" align="start" sideOffset={6} collisionPadding={12}>
+              {renderViewerPresetPanel && (
+                <div className="fp-display-tabs" role="tablist" aria-label="표시 메뉴">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={displayMenuTab === 'layers'}
+                    onClick={() => setDisplayMenuTab('layers')}
+                  >
+                    레이어 · 색상
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={displayMenuTab === 'presets'}
+                    onClick={() => setDisplayMenuTab('presets')}
+                  >
+                    뷰 프리셋
+                    {viewerPresetCount > 0 && <span className="fp-menu-count">{viewerPresetCount}</span>}
+                  </button>
+                </div>
+              )}
+              {displayMenuTab === 'presets' && renderViewerPresetPanel ? (
+                renderViewerPresetPanel(() => {
+                  setDisplayMenuOpen(false)
+                  setDisplayMenuTab('layers')
+                })
+              ) : (
+                <div className="fp-display-layers" role={renderViewerPresetPanel ? 'tabpanel' : undefined}>
+                  <div className="fp-layer-menu-label">색상 기준</div>
+                  {([
+                    ['kind', '매크로 종류', true],
+                    ['bist', 'BIST 그룹', scene.bist_summary.length > 0],
+                  ] as const).map(([value, label, enabled]) => (
+                    <DisplayMenuOption
+                      key={value}
+                      kind="radio"
+                      checked={colorBy === value}
+                      disabled={!enabled}
+                      onClick={() => onColorByChange(value as ColorBy)}
+                      swatch={(
+                        <svg className="fp-layer-swatch" viewBox="0 0 16 16" aria-hidden="true">
+                          {value === 'kind' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-box" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-ip" /></>}
+                          {value === 'bist' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-b1" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-b2" /></>}
+                        </svg>
+                      )}
+                      label={label}
+                    />
+                  ))}
+                  <div className="fp-layer-sep" />
+                  <div className="fp-layer-menu-label">Std-Cell Heatmap</div>
+                  {DENSITY_MODE_ORDER.map(mode => {
+                    const meta = DENSITY_MAP_META[mode]
+                    const vtMissing = isVtDensityMapMode(mode) && !hasVtData
+                    const driveMissing = isDriveDensityMapMode(mode) && !hasDriveData
+                    const routingMissing = mode === 'routing_density' && !hasRoutingPack
+                    const label = mode === 'routing_density' && hasRoutingPack
+                      ? `Routing Density (${routingGridCols}×${routingGridRows})`
+                      : `${meta.label}${(vtMissing || driveMissing) ? ' (없음)' : ''}`
+                    return (
+                      <DisplayMenuOption
+                        key={mode}
+                        kind="radio"
+                        checked={densityMap === mode}
+                        disabled={vtMissing || driveMissing || routingMissing}
+                        title={
+                          vtMissing
+                            ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다'
+                            : driveMissing
+                              ? 'DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다'
+                              : undefined
+                        }
+                        onClick={() => selectDensityMap(mode)}
+                        swatch={<DensitySwatch mode={mode} />}
+                        label={label}
+                      />
+                    )
+                  })}
+                  <div className="fp-layer-sep" />
+                  <div className="fp-layer-menu-label">표시 레이어</div>
+                  {layerItems.map(item => (
+                    <DisplayMenuOption
+                      key={item.key}
+                      kind="checkbox"
+                      checked={layers[item.key]}
+                      onClick={() => {
+                        const on = !layers[item.key]
+                        setLayers(prev => {
+                          if (item.key === 'pinLabels' && on && !prev.pins) {
+                            return { ...prev, pins: true, pinLabels: true }
+                          }
+                          if (item.key === 'pins' && !on && prev.pinLabels) {
+                            return { ...prev, pins: false, pinLabels: false }
+                          }
+                          return { ...prev, [item.key]: on }
+                        })
+                      }}
+                      swatch={<LayerSwatch layer={item.key} />}
+                      label={item.label}
+                    />
+                  ))}
+                </div>
+              )}
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+
+        {(densityMap === 'cell_fc' || densityMap === 'vt_ratio' || densityMap === 'drive_strength') && !ctsActive && (
+          <div className="fp-density-chip" title={`${DENSITY_MAP_META[densityMap].label} 활성 중 — 클릭하여 끄기`}>
+            <DensitySwatch mode={densityMap} />
+            <span>
+              {densityMapResult?.vtBreakdown
+                ? (() => {
+                    const vb = densityMapResult.vtBreakdown
+                    if (vb.splitLlp && vb.focusClass !== 'all') {
+                      const cls = VT_DETAIL_CLASS_MAP[vb.focusClass].label
+                      return isVtLvtFocus(vb.focusClass)
+                        ? `Vth(${cls}) · 목표 ${formatVtPct(vb.targetLvtPct)}%`
+                        : `Vth · ${cls}`
+                    }
+                    return vb.splitLlp
+                      ? `Vth(LLP) · 목표 ${formatVtPct(vb.targetLvtPct)}%`
+                      : `Vth · 목표 ${formatVtPct(vb.targetLvtPct)}%`
+                  })()
+                : densityMap === 'drive_strength'
+                  ? DRIVE_FOCUS_META[driveFocusBucket].shortLabel
+                  : DENSITY_MAP_META[densityMap].shortLabel}
+              {(isVtDensityMapMode(densityMap) || isDriveDensityMapMode(densityMap)) && !densityMapResult && !densityDeltaOn ? ' (데이터 없음)' : ''}
+            </span>
+            <button type="button" className="fp-preset-x" aria-label="Heatmap 끄기" onClick={() => selectDensityMap('off')}>
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        <DropdownMenu.Root modal={false}>
+          <DropdownMenu.Trigger asChild>
+            <button
+              type="button"
+              className={`fp-menu-trigger fp-analysis-trigger${analysisOnCount > 0 ? ' is-on' : ''}`}
+              title="Routing · Data Routes · 물리 핀(Pins) · CTS Clock Tree · PT Timing 분석 오버레이를 한 곳에서 켜고 끕니다"
+            >
+              <Activity size={14} aria-hidden="true" />분석 보기
+              {analysisOnCount > 0 && <span className="fp-menu-count">{analysisOnCount}</span>}
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content className="fp-layer-menu fp-analysis-menu" align="start" sideOffset={6} collisionPadding={12}>
+              <DropdownMenu.Label className="fp-layer-menu-label">분석 오버레이</DropdownMenu.Label>
+              {hasRoutingPack && (
+                <DropdownMenu.CheckboxItem
+                  className="fp-layer-option"
+                  checked={routingDensityOn}
+                  onCheckedChange={toggleRoutingDensity}
+                  title={`고해상도 Routing Density (${routingGridCols}×${routingGridRows} · ${routingMetalCount} 메탈 레이어)`}
+                >
+                  <Route size={14} aria-hidden="true" className="fp-analysis-ico" />
+                  <span>Routing Density</span>
+                  <span className="fp-menu-count">{routingGridCols}² · {routingMetalCount}L</span>
+                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+                </DropdownMenu.CheckboxItem>
+              )}
+              {netRoutePackSummary && (
+                <DropdownMenu.CheckboxItem
+                  className="fp-layer-option"
+                  checked={netRouteEnabled}
+                  onCheckedChange={checked => setNetRouteEnabled(checked === true)}
+                  title={`WebGL2 데이터 배선 · ECO Diff 뷰어 (${netRoutePackSummary.net_count.toLocaleString()} nets · ${netRoutePackSummary.segment_count.toLocaleString()} segs)`}
+                >
+                  <Layers size={14} aria-hidden="true" className="fp-analysis-ico" />
+                  <span>Data Routes</span>
+                  <span className="fp-menu-count">
+                    {netRoutePackSummary.net_count >= 10_000
+                      ? `${Math.round(netRoutePackSummary.net_count / 1000)}K`
+                      : netRoutePackSummary.net_count}
+                  </span>
+                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+                </DropdownMenu.CheckboxItem>
+              )}
+              {pinPackStore && (
+                <DropdownMenu.CheckboxItem
+                  className="fp-layer-option"
+                  checked={showPhysicalPins}
+                  onCheckedChange={checked => setShowPhysicalPins(checked === true)}
+                  title={`물리 핀 형상 오버레이 (DAFPPIN1 · ${pinPackStore.index.totals.template_count.toLocaleString()} templates · ${pinPackStore.index.totals.pin_count.toLocaleString()} pins)`}
+                >
+                  <Cpu size={14} aria-hidden="true" className="fp-analysis-ico" />
+                  <span>물리 핀 (Pins)</span>
+                  <span className="fp-menu-count">{pinPackStore.index.totals.template_count}</span>
+                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+                </DropdownMenu.CheckboxItem>
+              )}
+              {canToggleCts && ctsPackStore && ctsView && onCtsViewChange && (
+                <DropdownMenu.CheckboxItem
+                  className="fp-layer-option"
+                  checked={ctsView.enabled}
+                  onCheckedChange={checked => onCtsViewChange({ ...ctsView, enabled: checked === true })}
+                  title="Clock Tree 오버레이(Depth별 색칠 · Sink-Pin · Clock Routing · Bounds)"
+                >
+                  <GitBranch size={14} aria-hidden="true" className="fp-analysis-ico" />
+                  <span>CTS · Clock Tree</span>
+                  <span className="fp-menu-count">{ctsPackStore.index.totals.clock_count}</span>
+                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+                </DropdownMenu.CheckboxItem>
+              )}
+              <DropdownMenu.CheckboxItem
+                className="fp-layer-option"
+                checked={ptTimingOn}
+                onCheckedChange={openPtTiming}
+                title={ptPaths.length > 0
+                  ? 'PrimeTime Timing 경로 패널 열기/닫기'
+                  : 'PrimeTime Timing Report를 붙여넣어 도면에 Start → End 경로를 표시합니다'}
+              >
+                <Route size={14} aria-hidden="true" className="fp-analysis-ico" />
+                <span>PT Timing</span>
+                <span className="fp-menu-count">{ptPaths.length > 0 ? `${visiblePtPaths.length}/${ptPaths.length}` : '리포트 불러오기'}</span>
+                <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+              </DropdownMenu.CheckboxItem>
+              {densityDeltaAvailable && onDensityDeltaChange && (
+                <DropdownMenu.CheckboxItem
+                  className="fp-layer-option"
+                  checked={densityDeltaOn}
+                  onCheckedChange={checked => onDensityDeltaChange(checked === true)}
+                  title="비교 대상 대비 Std-cell 밀도 증감(현재 − 비교) 히트맵"
+                >
+                  <span className="fp-analysis-ico fp-analysis-delta" aria-hidden="true">Δ</span>
+                  <span>밀도 증감 (비교 대상 대비)</span>
+                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+                </DropdownMenu.CheckboxItem>
+              )}
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+
+        {routingDensityOn && hasRoutingPack && (
+          <div className="fp-density-chip fp-analysis-chip" title="Routing Density 표시 중">
+            <Route size={13} aria-hidden="true" />
+            <span>Routing {routingGridCols}²{!routingPackStore ? ' · 로딩…' : ''}</span>
+            <button type="button" className="fp-preset-x" aria-label="Routing Density 끄기" onClick={toggleRoutingDensity}>
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {netRouteEnabled && netRoutePackSummary && (
+          <div className="fp-density-chip fp-analysis-chip" title="Data Routes 표시 중">
+            <Layers size={13} aria-hidden="true" />
+            <span>Data Routes</span>
+            <button type="button" className="fp-preset-x" aria-label="Data Routes 끄기" onClick={() => setNetRouteEnabled(false)}>
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {showPhysicalPins && pinPackStore && (
+          <div className="fp-density-chip fp-analysis-chip fp-pin-chip" title={`물리 핀 형상 표시 중 (${pinPackStore.index.totals.template_count.toLocaleString()} templates · ${pinPackStore.index.totals.pin_count.toLocaleString()} pins)`}>
+            <Cpu size={13} aria-hidden="true" />
+            <span>Pins</span>
+            <button
+              type="button"
+              className="fp-pin-mode-btn"
+              title={pinColorMode === 'layer' ? '현재: 메탈 레이어 색상 (클릭하여 방향별 색상 전환)' : '현재: 핀 방향 색상 (IN/OUT/CLK · 클릭하여 레이어 색상 전환)'}
+              onClick={() => setPinColorMode(m => (m === 'layer' ? 'direction' : 'layer'))}
+            >
+              {pinColorMode === 'layer' ? 'Layer' : 'Dir'}
+            </button>
+            <button type="button" className="fp-preset-x" aria-label="물리 핀 끄기" onClick={() => setShowPhysicalPins(false)}>
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {ctsActive && ctsPackStore && ctsView && onCtsViewChange && (
+          <div className="fp-cts-tb-group" role="group" aria-label="CTS Clock Tree 분석">
+            <div className="fp-density-chip fp-analysis-chip" title="CTS Clock Tree 표시 중">
+              <GitBranch size={13} aria-hidden="true" />
+              <span>CTS</span>
+              <button
+                type="button"
+                className="fp-preset-x"
+                aria-label="CTS Clock Tree 끄기"
+                onClick={() => onCtsViewChange({ ...ctsView, enabled: false })}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+            <CtsTargetClockMenu
+              store={ctsPackStore}
+              view={ctsView}
+              onViewChange={onCtsViewChange}
+              isDarkTheme={isDarkTheme}
+              longestPaths={ctsLongestPaths}
+              focusedClockId={focusedLongestClockId}
+              onFocusClockPath={cid => {
+                setFocusedLongestClockId(cid)
+                const target = ctsLongestPaths.find(p => p.clockId === cid)
+                if (target) fitLongestPaths([target])
+              }}
+              onFitAllPaths={() => fitLongestPaths(ctsLongestPaths)}
+            />
+            {onToggleCtsDock && (
+              <>
+                <button
+                  type="button"
+                  className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen && ctsDockTab === 'sinks' ? ' is-on' : ''}`}
+                  aria-pressed={ctsDockOpen && ctsDockTab === 'sinks'}
+                  title="오른쪽 패널에서 Sink Pins 테이블 · 클럭 경로 추적 보기"
+                  onClick={() => onToggleCtsDock('sinks')}
+                >
+                  Sink Pins
+                  <span className="fp-menu-count">{ctsPackStore.uniqueSinkCount.toLocaleString()}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen && ctsDockTab === 'tree' ? ' is-on' : ''}`}
+                  aria-pressed={ctsDockOpen && ctsDockTab === 'tree'}
+                  title="오른쪽 패널에서 Clock Tree 계층도 · Latency Graph 보기"
+                  onClick={() => onToggleCtsDock('tree')}
+                >
+                  Clock Tree
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {ptTimingOn && ptPaths.length > 0 && (
+          <button
+            type="button"
+            className={`fp-menu-trigger fp-timing-tb-btn is-on`}
+            aria-pressed={ptPanelOpen}
+            title="PrimeTime Timing 경로 패널 열기/닫기"
+            onClick={togglePtPanel}
+          >
+            <Route size={14} aria-hidden="true" />
+            <span>PT Timing</span>
+            <span className="fp-menu-count">{visiblePtPaths.length}/{ptPaths.length}</span>
+          </button>
+        )}
+
+        {densityDeltaAvailable && densityDeltaOn && onDensityDeltaChange && (
+          <div className="fp-density-chip fp-analysis-chip" title="비교 대상 대비 밀도 증감 표시 중">
+            <span className="fp-analysis-delta" aria-hidden="true">Δ</span>
+            <span>밀도 증감</span>
+            <button type="button" className="fp-preset-x" aria-label="밀도 증감 끄기" onClick={() => onDensityDeltaChange(false)}>
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {activeChecklistBanner ? (
+          <div className="fp-preset-chip" title={`${activeChecklistBanner.badgeLabel} (${activeChecklistBanner.itemTitle}) Cell 뷰어 화면 편집 중 — 도면 변경이 Confluence 스크린샷에 자동 반영됩니다`}>
+            <span className="fp-preset-dot" aria-hidden="true" />
+            {viewerTabs && viewerTabs.length > 0 ? (
+              <span>
+                <strong>{activeChecklistBanner.badgeLabel}</strong>
+                {activeChecklistBanner.viewCount > 1 ? ` (${activeChecklistBanner.viewIndex + 1}/${activeChecklistBanner.viewCount})` : ''}
+                <small className="fp-preset-hint"> · 자동 반영</small>
+              </span>
+            ) : (
+              <span>
+                <strong>{activeChecklistBanner.badgeLabel}</strong> {activeChecklistBanner.viewCaption}
+                {activeChecklistBanner.viewCount > 1 ? ` (${activeChecklistBanner.viewIndex + 1}/${activeChecklistBanner.viewCount})` : ''}
+                <small className="fp-preset-hint"> · 자동 반영</small>
+              </span>
+            )}
+            {onAddActiveChecklistView && (
+              <button type="button" className="fp-preset-cap" onClick={onAddActiveChecklistView}>
+                <Plus size={12} aria-hidden="true" />뷰 추가
+              </button>
+            )}
+            {!(viewerTabs && viewerTabs.length > 0) && onClearChecklistView && (
+              <button type="button" className="fp-preset-x" aria-label="뷰 편집 종료" onClick={onClearChecklistView}>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        ) : (
+          canWrite && allowReviewTools && onAddCustomView && (
+            <button
+              type="button"
+              className="fp-toolbar-add-view-btn"
+              title="현재 도면 화면(색칠·확대·레이어 포함)을 Confluence Floorplan 스크린샷 뷰로 추가합니다"
+              onClick={onAddCustomView}
+            >
+              <Plus size={13} aria-hidden="true" />
+              <span>Confluence 뷰 추가</span>
+              {customViewCount > 0 && <span className="fp-menu-count">{customViewCount}</span>}
+            </button>
+          )
+        )}
+
+        {compareScene && layers.diffOverlay && (
+          <span className="fp-compare-note" title={`${compareScene.fp_ver} 윤곽 비교 중`}>
+            <i aria-hidden="true" />
+            {compareScene.fp_ver.includes('@') ? compareScene.fp_ver.split('@').pop()!.toUpperCase() : compareScene.fp_ver} 윤곽 비교 중
+          </span>
+        )}
+
+        {!hasViewerTabbar && onToggleFullscreen && (
+          <div className="fp-toolbar-legend-toggles" role="group" aria-label="화면 표시">
+            <button
+              type="button"
+              className={`fp-menu-trigger fp-legend-tb-btn fp-fs-toggle-btn${isFullscreen ? ' is-on' : ''}`}
+              aria-pressed={isFullscreen}
+              title={isFullscreen ? '전체화면 모드 종료 (Esc)' : '전체화면 모드 켜기 (우측 네비게이션 플로팅)'}
+              onClick={onToggleFullscreen}
+            >
+              {isFullscreen ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+              <span>{isFullscreen ? '전체화면 종료' : '전체화면'}</span>
+            </button>
+          </div>
+        )}
+      </div>
+        </>
+      )}
+    </>
+  )
+}
