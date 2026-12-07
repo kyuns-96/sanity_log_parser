@@ -1226,9 +1226,12 @@ export function CtsAnalyzerDock({
               전체 Clock ({store.index.clocks.length}개 · {store.uniqueSinkCount.toLocaleString()} sinks)
             </option>
             {orderedClocks.map(item => {
-              const tag = item.isGenerated
-                ? `[G${item.clock.gen_rule ? ` ${item.clock.gen_rule}` : ''}]`
-                : '[M]'
+              const isInf = store.isClockInferred(item.clock.id)
+              const tag = isInf
+                ? `[I${item.clock.gen_rule ? ` ${item.clock.gen_rule}` : ''}]`
+                : item.isGenerated
+                  ? `[G${item.clock.gen_rule ? ` ${item.clock.gen_rule}` : ''}]`
+                  : '[M]'
               const countText = item.family.descendantCount > 0
                 ? `${item.family.familySinks.toLocaleString()} · 하위 ${item.family.descendantCount}`
                 : `${item.family.directSinks.toLocaleString()}`

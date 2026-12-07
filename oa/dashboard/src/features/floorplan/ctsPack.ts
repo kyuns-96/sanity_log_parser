@@ -286,6 +286,41 @@ export interface CtsHistogram {
   counts: number[]
 }
 
+export type CtsClockOrigin =
+  | 'sdc'
+  | 'def'
+  | 'inferred_port'
+  | 'inferred_macro'
+  | 'inferred_pll'
+  | 'inferred_divider'
+  | 'inferred_source'
+
+export type CtsClockPolicyMode = 'sdc_strict' | 'include_inferred' | 'def_infer'
+
+export type CtsUnmatchedClockKind =
+  | 'unmatched_port'
+  | 'inferred_macro'
+  | 'inferred_pll'
+  | 'inferred_divider'
+  | 'inferred_source'
+
+export interface CtsUnmatchedClockSummary {
+  kind: CtsUnmatchedClockKind
+  source_label: string
+  root_x: number
+  root_y: number
+  bbox_um?: [number, number, number, number] | null
+  parent_clock_ids?: number[]
+  net_count: number
+  cell_count: number
+  sink_count: number
+  macro_sink_count: number
+  route_seg_count: number
+  wirelength_um: number
+  metal_layers: string[]
+  promoted_clock_id?: number | null
+}
+
 export interface CtsClockSummary {
   id: number
   name: string
@@ -293,6 +328,7 @@ export interface CtsClockSummary {
   root_x: number
   root_y: number
   is_generated?: boolean
+  clock_origin?: CtsClockOrigin
   parent_clock_id?: number | null
   parent_clock_ids?: number[]
   master_clock_id?: number | null
@@ -376,6 +412,8 @@ export interface CtsPackIndex {
   skew_groups: string[]
   clocks: CtsClockSummary[]
   clock_sets?: CtsClockSet[]
+  clock_policy?: CtsClockPolicyMode | null
+  unmatched_clock_nets?: CtsUnmatchedClockSummary[]
   bounds: CtsBoundSummary[]
   macro_sinks: CtsMacroSink[]
   blocks: CtsPackBlockRef[]
@@ -1074,8 +1112,14 @@ export class CtsPackStore {
     return chain.reverse()
   }
 
+  isClockInferred(clockId: number): boolean {
+    const ck = this.clockById.get(clockId)
+    return Boolean(ck?.clock_origin && ck.clock_origin.startsWith('inferred_'))
+  }
+
   isClockGenerated(clockId: number): boolean {
     const ck = this.clockById.get(clockId)
+    if (ck?.clock_origin && ck.clock_origin.startsWith('inferred_')) return false
     return Boolean(ck?.is_generated || (this.parentClockIdById.get(clockId) ?? null) !== null)
   }
 
