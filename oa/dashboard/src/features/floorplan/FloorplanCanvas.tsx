@@ -279,7 +279,7 @@ export function FloorplanCanvas({
   boundAnalyses,
   selectedUserBoundId = null,
   onSelectUserBound,
-  showUserBoundViolations = true,
+  showUserBoundViolations = false,
   boundDrawMode = false,
   boundDrawFfOnly = false,
   onCancelBoundDrawMode,
