@@ -322,6 +322,7 @@ export async function captureFloorplanCanvasSnapshot(
             ctx.lineWidth = ub.bound_type === 'fence' || ub.bound_type === 'exclusive' ? 2.4 : 2.0
             if (ub.bound_type === 'guide' || ub.bound_type === 'region') ctx.setLineDash([7, 4])
             else if (ub.bound_type === 'soft') ctx.setLineDash([3, 3])
+            else ctx.setLineDash([6, 3.5])
             ctx.stroke()
             ctx.restore()
           }

@@ -1,4 +1,4 @@
-import type { MouseEvent, MutableRefObject } from 'react'
+import { useEffect, useRef, useState, type MouseEvent, type MutableRefObject } from 'react'
 import { macroWorldPolygon, type EffectiveMacroBox } from '../floorplanApi'
 import type { CtsViewState } from '../ctsPack'
 import {
@@ -7,6 +7,7 @@ import {
   allBoundPolygons,
   boundBbox,
   isAxisAlignedRect,
+  pointInBound,
   userBoundToolLabel,
   type BoundContainmentSummary,
   type BoundResizeHandle,
@@ -81,6 +82,50 @@ export function UserBoundsOverlay({
   setCanvasDrag,
 }: UserBoundsOverlayProps) {
   const sandbox = { effectiveMacros }
+  const [svgEl, setSvgEl] = useState<SVGSVGElement | null>(null)
+  const [hoverLabel, setHoverLabel] = useState<{ id: string; x: number; y: number } | null>(null)
+  const hoverEnabled = !isOffscreenCapture && !boundDrawMode && (layers.bounds || Boolean(ctsView?.enabled && ctsView.showBounds))
+  const hoverBoundsRef = useRef<UserFloorplanBound[]>([])
+  hoverBoundsRef.current = hoverEnabled && userBounds ? userBounds.filter(b => b.visible !== false) : []
+  const clientToUmRef = useRef(clientToUm)
+  clientToUmRef.current = clientToUm
+
+  // Bound labels are hover pop-overs: hit-test the pointer against every visible bound
+  // from a passive stage listener so the bound interior never intercepts cell/macro clicks.
+  useEffect(() => {
+    if (!hoverEnabled) {
+      setHoverLabel(null)
+      return
+    }
+    const stage = svgEl?.parentElement
+    if (!stage) return
+    const onMove = (e: PointerEvent) => {
+      const list = hoverBoundsRef.current
+      if (!list.length) return
+      const target = e.target as Element | null
+      if (target?.closest?.('button, input, textarea, [role="region"], [role="dialog"]')) {
+        setHoverLabel(prev => (prev ? null : prev))
+        return
+      }
+      const [ux, uy] = clientToUmRef.current(e.clientX, e.clientY)
+      let hit: UserFloorplanBound | null = null
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (pointInBound(ux, uy, list[i])) { hit = list[i]; break }
+      }
+      setHoverLabel(prev => {
+        if (!hit) return prev ? null : prev
+        return { id: hit.id, x: ux, y: uy }
+      })
+    }
+    const onLeave = () => setHoverLabel(null)
+    stage.addEventListener('pointermove', onMove, { passive: true })
+    stage.addEventListener('pointerleave', onLeave)
+    return () => {
+      stage.removeEventListener('pointermove', onMove)
+      stage.removeEventListener('pointerleave', onLeave)
+    }
+  }, [hoverEnabled, svgEl])
+
   return (
     <>
         {/* User Command Bounds Overlay SVG (sits above std-cell WebGL canvas; root is pointer-events:none so macros/pan stay unobstructed) */}
@@ -102,11 +147,14 @@ export function UserBoundsOverlay({
             e: 'ew-resize',
             w: 'ew-resize',
           }
+          const popHolder: { v: { sx: number; sy: number; text: string; color: string; fail: boolean } | null } = { v: null }
           const allowEdit = !isOffscreenCapture && canWrite && tool === 'inspect' && !boundDrawMode
           const allowSelect = !isOffscreenCapture && tool === 'inspect' && !boundDrawMode
 
           return (
+            <>
             <svg
+              ref={setSvgEl}
               viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
               preserveAspectRatio="none"
               className="fp-ubound-overlay-svg"
@@ -128,7 +176,7 @@ export function UserBoundsOverlay({
                     ? `${px(7)} ${px(4)}`
                     : ub.bound_type === 'soft'
                       ? `${px(3)} ${px(3)}`
-                      : undefined
+                      : `${px(6)} ${px(3.5)}`
                 const pctPart =
                   !isTransforming && analysis && analysis.insidePct !== null
                     ? ` · ${analysis.insidePct.toFixed(1)}%${analysis.outsideMacros.length > 0 ? ` (M-${analysis.outsideMacros.length})` : ''}`
@@ -230,37 +278,29 @@ export function UserBoundsOverlay({
                       )
                     })}
 
-                    {/* Crisp screen-space header pill placed above top-left corner so box interior & handles stay unobstructed */}
-                    {(bx1 - bx0) / k >= 34 && (() => {
-                      const topScreenPx = (-by1 - vbY) / k
-                      const pillY = topScreenPx >= 26 ? -23 : 4
-                      return (
-                        <g
-                          transform={screen(bx0, -by1)}
-                          pointerEvents={allowSelect ? 'all' : 'none'}
-                          style={{ cursor: allowEdit ? 'move' : (allowSelect ? 'pointer' : undefined) }}
-                          onMouseDown={startMove}
-                        >
-                          <rect
-                            x={0}
-                            y={pillY}
-                            width={badgeW}
-                            height={19}
-                            rx={4}
-                            className="fp-ubound-badge-rect"
-                            stroke={hasFail ? '#dc2626' : color}
-                            strokeWidth={isSelected ? 1.2 : 1}
-                            strokeOpacity={hasFail ? 1 : 0.7}
-                          />
-                          <text
-                            x={6}
-                            y={pillY + 12.5}
-                            className={`fp-ubound-badge-txt${hasFail ? ' is-fail' : ''}`}
-                          >
-                            {badgeText}
-                          </text>
-                        </g>
-                      )
+                    {/* Label pop-over: only while the pointer is over this bound (or while it is being resized/moved) */}
+                    {(() => {
+                      const isHovered = hoverLabel?.id === ub.id
+                      if (!isHovered && !isTransforming) return null
+                      const stageW = vbW / k
+                      const stageH = vbH / k
+                      let sx: number
+                      let sy: number
+                      if (isHovered && hoverLabel && !isTransforming) {
+                        const cx = (hoverLabel.x - vbX) / k
+                        const cy = (-hoverLabel.y - vbY) / k
+                        sx = cx + 14 + badgeW > stageW - 4 ? cx - 14 - badgeW : cx + 14
+                        // Above the pointer so it never collides with the macro/cell hover card (bottom-right)
+                        sy = cy - 14 - 19 < 4 ? cy + 16 : cy - 14 - 19
+                      } else {
+                        sx = (bx0 - vbX) / k
+                        const topScreenPx = (-by1 - vbY) / k
+                        sy = topScreenPx >= 26 ? topScreenPx - 23 : topScreenPx + 4
+                      }
+                      sx = Math.max(4, Math.min(stageW - badgeW - 4, sx))
+                      sy = Math.max(4, Math.min(stageH - 23, sy))
+                      popHolder.v = { sx, sy, text: badgeText, color, fail: hasFail }
+                      return null
                     })()}
 
                     {/* 8 interactive resize handles for selected rectangular bound */}
@@ -380,6 +420,16 @@ export function UserBoundsOverlay({
                 )
               })()}
             </svg>
+            {popHolder.v && (
+              <div
+                className={`fp-ubound-popover${popHolder.v.fail ? ' is-fail' : ''}`}
+                style={{ left: popHolder.v.sx, top: popHolder.v.sy, borderColor: popHolder.v.fail ? undefined : popHolder.v.color }}
+                role="tooltip"
+              >
+                {popHolder.v.text}
+              </div>
+            )}
+            </>
           )
         })()}
     </>
