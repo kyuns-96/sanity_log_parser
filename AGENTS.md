@@ -24,13 +24,14 @@
 
 ## 검증 규모
 
-- 2026-11-11 사용자 지시: 사내 데스크톱 전용 시스템이므로 **모바일 동작은 검증하지 않는다**. 모바일 viewport·기기 에뮬레이션·모바일 브라우저 케이스를 실행하지 않고, 모바일 지원/개선을 작업 범위에 추가하지 않는다. UI 검증은 데스크톱으로 제한하며 로그 검토의 지정 해상도는 1920×1080과 5120×2160이다.
+- 2026-12-07 사용자 지시: 사내 데스크톱 전용 시스템이므로 **모바일 동작은 검증하지 않는다**. 모바일 viewport·기기 에뮬레이션·모바일 브라우저 케이스를 실행하지 않고, 모바일 지원/개선을 작업 범위에 추가하지 않는다. UI·레이아웃 확인이 필요한 변경은 데스크톱 **`1920×1080` 단일 해상도**로만 검증하며 그 밖의 추가 해상도 검사는 실행하지 않는다.
 
 - 사내 OA·VWP-bridge·VWP 담당자는 [역할별 테스트](TESTING.md)의 `run_tests.py --role oa|vwp-bridge|vwp`로 자기 공개 계약과 자기 company 테스트만 확인한다. DB 확인이 필요한 OA·VWP-bridge는 독립 mock의 같은 `--role`을 별도로 사용한다. 사내 담당자가 매번 통합 quick/regression/full을 반복할 필요는 없다. 역할 성공을 통합/운영 완료로 보고하지 않으며 기존 파일 보안 검사·회사 수정 허용 범위·오류 시 중단 규칙은 유지한다.
 - 외부 설계 AI는 먼저 변경과 직접 관련된 가장 좁은 전용 검사를 실행한다. 관련 없는 경로의 기본 `quick`이나 넓은 회귀·전수 검사를 자동으로 덧붙이지 않는다. 변경이 quick 범위에도 영향을 주면 전용 검사와 quick을 `--include`로 합쳐 같은 테스트 ID를 한 번만 실행하고 DB 준비·병렬 실행·종료도 한 검증 배치에서 처리한다. 실제 DB가 필요한 경우 독립 mock의 준비·종료도 포함해 검증한다.
 
 - 개발 실행은 요청된 최소 범위에 집중한다. 불필요한 신규 검증·재시도·환경 설정·추상화를 추가하지 않되 정확성·보안·데이터·불변식에 필수인 검사는 유지한다. 최종 통합 작업 트리가 준비된 뒤 검사·발행하고, 기존에 통과한 변경 없는 경로는 반복하지 않는다. 실패를 고친 경우 실패한 경로를 재실행하고, 코드 변경은 영향받는 범위만 다시 확인한다.
-- 기존 관련 테스트를 먼저 사용한다. 테스트 메서드·케이스·파라미터 행·하위 테스트·fixture·mock·harness·검증 스크립트의 신규 추가는 사용자의 명시적 요청/승인 없이는 금지한다. 빠진 경계가 보인다는 이유만으로 추가하지 않으며, 승인된 경우에도 관련 소비자 동작에 필요한 최소 경계만 보완한다. DB 준비·종료가 필요한 검사는 한 검증 배치로 묶는다. 데스크톱 기능 흐름은 한 번 확인하며, 동일 동작의 레이아웃 확인이 요구될 때만 1920×1080과 5120×2160을 확인한다. 변경된 상호작용이 두 해상도 모두에 영향을 주면 둘 다 확인한다. 모바일은 검증하지 않는다.
+- 기존 관련 테스트를 먼저 사용한다. 테스트 메서드·케이스·파라미터 행·하위 테스트·fixture·mock·harness·검증 스크립트의 신규 추가는 사용자의 명시적 요청/승인 없이는 금지한다. 빠진 경계가 보인다는 이유만으로 추가하지 않으며, 승인된 경우에도 관련 소비자 동작에 필요한 최소 경계만 보완한다. 일회성 검증 스크립트는 저장소에 커밋하지 않고 세션 `scratch/`에만 둔다. DB 준비·종료가 필요한 검사는 한 검증 배치로 묶는다. 브라우저 검증이 필요한 데스크톱 UI·레이아웃 변경은 `1920×1080` 단일 해상도에서 한 번만 확인하며, 스타일·레이아웃·상호작용 변경이 없는 순수 로직/데이터 수정에는 불필요한 브라우저 실행을 덧붙이지 않는다. 모바일은 검증하지 않는다.
+- 프론트엔드(`oa/dashboard`) 중간 타입 확인은 `npx tsc --noEmit`을 우선 사용하고, 프로덕션 번들 확인은 `npx vite build --logLevel warn`으로 불필요한 번들 진행 로그 유입을 억제한다. 제출 파일 보안 검사(`python3 -m unittest tests.test_submission_files`) 통과를 위해 `pass<Word> = ...` 형태의 변수/식별자나 실제 사내 파운드리·PDK 고유 명칭을 코드·주석·문서에 사용하지 않는다.
 - 문구/소스 텍스트, 우연한 구현 세부·기본값, 단순 전달·mock echo·동어반복, 단순히 예외가 안 남·비어 있지 않음·길이가 늘어남만 확인하는 테스트, 같은 경로의 중복 행·복사 검사는 추가하지 않는다. 변경 경로에 있는 낡은 문구/echo 검사도 새 테스트로 고정하지 말고 제거한다. wrapper·매개변수화·별칭으로 테스트 증가를 숨기지 말고, 통과를 위해 유효한 기대값을 약화/삭제하거나 skip을 추가하지 않는다. 이 지침은 기존 테스트 전체 정리를 지시하지 않는다.
 - 작업자는 구현·필요한 증거·문서를 한 배치로 완성하고, 설계 담당은 반복 보고/승인 왕복 대신 한 번의 집중 검토를 한다. 검토와 증거·문서를 마친 뒤 한 배치로 발행하고, 요청된 배치 끝에서 최종 서버 반영과 인계를 한 번만 수행한다. 중간 검증 기록 편집만으로 다시 발행하지 않는다. 시간 약속이나 측정하지 않은 경과 시간을 제시하지 않는다.
 
@@ -39,11 +40,14 @@
 - 사용자가 케이스 추가를 명시 승인한 경우에만 그 테스트를 quick에 넣을지 결정하고, 전체 연동 모듈의 반복 DB 준비·전체 흐름 비용을 확인해 필요한 대표 테스트만 명시적으로 선택한다. 무거운 전체 흐름은 regression/full에 보존하고 해당 계약 변경 시 `--include`로 선택한다. 변경 부분 전용 테스트를 quick과 합쳐 실행했다면 같은 검사를 별도 명령으로 반복하지 않는다. quick 시간을 줄이려고 테스트의 입력·기대값·실패 조건을 바꾸지 않는다. `--include`는 외부 설계 AI 통합 검사용이며 사내 담당자의 `--role` 범위를 확장하지 않는다.
 - 선택 프로필과 실제 실행 건수를 보고한다. `quick` 성공을 전수 통과로 표시하거나 기존 실패·입력·기대값·권한 검사를 없애서 통과시키지 않는다. 내부 AI의 기존 수정 허용 범위와 오류 시 중단 규칙은 그대로다.
 
-## 외부 설계 AI의 Git 발행
+## 외부 설계 AI의 Git 발행 및 Worktree 운영
 
-- **2026-11-16 사용자 최종 구분 — 기본 프로젝트 루트 checkout:** 요청받은 변경을 완료·검증하고 미해결 사항이 없으면 기존 2026-11-13 자동 발행 정책을 유지한다. 별도 확인 없이 commit·feature push하며 통상 규모 변경은 main에도 병합·push할 수 있다.
-- **별도 worktree checkout:** 완료·검증한 변경은 전용 feature 브랜치를 만들어 해당 브랜치에만 commit·push한 뒤 사용자 확인을 기다린다. **사용자의 명시적 승인 전에는 main에 병합하거나 push하지 않는다.** 이전의 “worktree는 feature push도 하지 않고 로컬에서 대기” 해석은 폐기한다. 이 구분은 코드와 지침 변경 모두에 적용하며, 이미 발행한 커밋은 별도 지시 없이 되돌리지 않는다.
-- 대규모 구조 변경·저장소 전반 재작성·파괴적 DB/데이터 migration·병합 충돌은 무작정 병합하지 않고 별도 검토한다. 이를 작은 업데이트마다 확인을 묻는 규칙으로 확대하지 않는다. 검증을 꾸미거나 미검증 변경을 발행하지 않으며 force push하지 않는다. 사용자 WIP·비공개 파일·다른 작업자의 변경은 보존한다.
+- **격리 Worktree 기본 원칙 (병렬 작업 충돌 방지):** 루트 체크아웃(`/home/akaahtm221/workspace/design_atlas`)은 깨끗한 `main` 기준점으로 유지한다. 작업 시작 시 `git fetch origin main` 후 최신 `origin/main`에서 전용 feature 브랜치와 외부 격리 worktree(`/home/akaahtm221/workspace/design_atlas_wt_<작업명>`)를 생성해 작업한다. 저장소 내부 하위 경로(`.claude/worktrees/` 등)에는 중첩 worktree를 만들지 않는다.
+- **프론트엔드 의존성 재사용:** worktree에서 `oa/dashboard` 타입 검사·빌드가 필요할 때는 `npm install`을 새로 실행하지 않고 루트 `oa/dashboard/node_modules/*`(`.vite*` 캐시 제외)를 심볼릭 링크해 즉시 사용한다.
+- **별도 worktree 발행 및 PR 정책 (기본):** 검증을 마친 변경은 해당 전용 feature 브랜치에 commit·push한 뒤 `gh pr create --base main`으로 PR을 생성하고 사용자 확인을 기다린다. **사용자의 명시적 승인 전에는 `main`에 직접 병합하거나 push하지 않는다.** 이 구분은 코드와 지침 변경 모두에 적용하며, 이미 발행한 커밋은 별도 지시 없이 되돌리지 않는다.
+- **기본 프로젝트 루트 checkout (사용자가 명시한 경우):** 사용자가 루트 직접 작업 또는 즉시 `main` 반영을 지정한 경우에만 완료·검증된 통상 규모 변경을 별도 확인 없이 commit·push하고 `main`에 병합·push할 수 있다.
+- **병합 완료 Worktree 정리:** 자신의 PR이 `main`에 병합되고 후속 수정이 없는 로컬 worktree는 `git worktree remove` 및 `git worktree prune`으로 정리해 디스크와 도구 출력 낭비를 방지한다. 다른 작업자가 사용 중이거나 미병합 변경이 있는 worktree는 건드리지 않는다.
+- 대규모 구조 변경·저장소 전반 재작성·파괴적 DB/데이터 migration·병합 충돌은 무작정 병합하지 않고 별도 검토한다. 이를 작은 업데이트마다 확인을 묻는 규칙으로 확대하지 않는다. 검증을 꾸미거나 미검증 변경을 발행하지 않으며 `force push`하지 않는다. 사용자 WIP·비공개 파일·다른 작업자의 변경은 보존한다.
 - 이는 외부 설계 AI의 Git 발행 정책이며 사내 AI의 코드 수정·발행·배포·DB 실행 권한을 넓히거나 회사 배포를 승인하지 않는다. 기존 비밀 보호·허용 경로·오류 시 중단 규칙은 그대로다.
 
 ## 사내 AI 담당자별 인계문 작성
@@ -65,3 +69,12 @@
   3. `oa/floorplan/ai_planner.py` 및 `aiCommandStream.ts`: `ALLOWED_*` 집합·타입별 sanitizer·약한 LLM 별칭·컴팩트 프롬프트 섹션·의도 매칭 정규식·서버 capability 가드·스트리밍 `HINT_LABELS` 한국어 라벨을 TS 스키마와 100% 동기화.
   4. `docs/floorplan/FLOORPLAN_AI_COMMANDS.md` 카탈로그 갱신 및 TS↔Python 패리티 검증 통과.
 - 보안 경계는 예외 없이 유지한다: DB 영구 저장·삭제는 반드시 Tier 2(사용자 확인 + `canWrite`)로 제한하고, Confluence PAT 등록·실제 페이지 발행은 자동화하지 않으며(`confluence.open` 대화상자 열기만 허용), 원본 DEF/LEF·비밀값을 AI 컨텍스트에 노출하지 않는다. 이 지침은 사내 AI의 공통 코드 수정 권한을 넓히지 않는다.
+
+## 주요 코드 구조 및 토큰 절약 탐색 규칙
+
+- **역할별 핵심 경로 (새 대화 빠른 진입용):**
+  - `common/`: `common/design_steps.py`(PnR·ECO 단계 정규화·정렬), `common/floorplan/`(`lef_parser.py`, `def_lef_parser.py`, `cts_extractor.py`, `cts_pack.py`, `pin_pack.py`, `net_route_pack.py` 등 파서·바이너리 팩)
+  - `vwp/` · `vwp_bridge/`: `vwp/floorplan/cli.py`(로컬 DEF/LEF 추출 CLI), `vwp_bridge/area_power/floorplan_ingest.py`(중앙 수집 적재)
+  - `oa/` (백엔드): `oa/floorplan/service.py`(워크스페이스·버전·아티팩트 API), `oa/floorplan/ai_planner.py`·`ai_python_sandbox.py`(AI 커맨드 플래너·Python 샌드박스)
+  - `oa/dashboard/src/features/` (프론트엔드): `atlas/`(`AtlasShell.tsx`, `atlasContext.tsx`, `VersionInventoryPage.tsx`), `area-power/`(면적·전력 비교·트래킹), `workspace/`(로그 검토·AI 근거), `floorplan/`(`FloorplanReviewPage.tsx`, `page/FloorplanTopbar.tsx`, `FloorplanCanvas.tsx`, `canvas/*`, `FloorplanInspector.tsx`, `FloorplanSplitPane.tsx`, `TopFloorplan*.tsx`, `designSteps.ts`, `floorplanCommandSchema.ts`, `floorplanCommandEngine.ts`, `aiCommandStream.ts`)
+- **대형 파일 탐색 원칙:** `FloorplanCanvas.tsx`, `floorplanCommandEngine.ts`, `FloorplanReviewPage.tsx`, `ai_planner.py`, `cts_extractor.py`, `net_route_pack.py` 등 수천 줄 파일은 전체를 반복 읽지 말고 `rg -n`으로 정확한 심볼·줄 번호를 먼저 찾은 뒤 필요한 구간(`StartLine`~`EndLine`)만 좁게 읽는다.

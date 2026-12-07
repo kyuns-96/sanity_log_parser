@@ -12,6 +12,7 @@ dist/
 test-results/
 playwright-report/
 .sites-runtime/
+.claude/
 
 # Private connection instructions and local credentials must never be published.
 /dbaccess.md
