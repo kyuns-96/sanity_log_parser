@@ -1091,7 +1091,8 @@ export default function FloorplanReviewPage() {
   function addWindowTabNow(customTitle?: string) {
     setPendingViewerTabId(null)
     const { tabs: flushedTabs } = flushActiveTabSnapshot(viewerTabsRef.current, activeViewerTabIdRef.current)
-    const title = customTitle?.trim().slice(0, 60) || allocateNextWindowTitle(flushedTabs)
+    const normalizedTitle = typeof customTitle === 'string' ? customTitle.trim().slice(0, 60) : ''
+    const title = normalizedTitle || allocateNextWindowTitle(flushedTabs)
     const newWin: ViewerTabRecord = {
       id: `win-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       kind: 'window',
@@ -1154,8 +1155,9 @@ export default function FloorplanReviewPage() {
   }
 
   function handleAddWindowTab(customTitle?: string) {
+    const nextTitle = typeof customTitle === 'string' ? customTitle : undefined
     scheduleViewTransition('새 Window 탭 여는 중…', () => {
-      tabActionsRef.current.addWindowTabNow(customTitle)
+      tabActionsRef.current.addWindowTabNow(nextTitle)
     })
   }
 

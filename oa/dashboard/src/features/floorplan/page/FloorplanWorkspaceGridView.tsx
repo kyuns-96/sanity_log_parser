@@ -855,7 +855,7 @@ export function FloorplanWorkspaceGridView({
                     pendingViewerTabId={pendingViewerTabId}
                     onSelectViewerTab={handleSelectViewerTab}
                     onCloseViewerTab={handleCloseViewerTab}
-                    onAddWindowTab={handleAddWindowTab}
+                    onAddWindowTab={() => handleAddWindowTab()}
                     onRenameViewerTab={handleRenameViewerTab}
                     onReorderViewerTabs={handleReorderViewerTabs}
                     activeChecklistBanner={activeChecklistBanner}

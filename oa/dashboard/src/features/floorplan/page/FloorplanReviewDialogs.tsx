@@ -190,7 +190,7 @@ export function FloorplanReviewDialogs({
         onToggleCameraSync={handleToggleCameraSync}
         onFitPane={handleFitPane}
         onFitAllPanes={handleFitAllPanes}
-        onAddWindowTab={!isSplit ? handleAddWindowTab : undefined}
+        onAddWindowTab={!isSplit ? () => handleAddWindowTab() : undefined}
       />
 
       {detail && detail.scene && (
