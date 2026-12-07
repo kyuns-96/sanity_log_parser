@@ -210,7 +210,8 @@ export function UserBoundsOverlay({
                             fill={color}
                             fillOpacity={isSelected ? (isDarkTheme ? 0.17 : 0.12) : (isDarkTheme ? 0.11 : 0.08)}
                             stroke={color}
-                            strokeWidth={px(isSelected ? 2.6 : (ub.bound_type === 'fence' || ub.bound_type === 'exclusive' ? 2.2 : 1.8))}
+                            strokeWidth={px(isSelected ? 2.0 : (ub.bound_type === 'fence' || ub.bound_type === 'exclusive' ? 1.6 : 1.3))}
+                            strokeOpacity={isSelected ? 0.95 : 0.8}
                             strokeDasharray={dash}
                             pointerEvents="none"
                           />
@@ -248,7 +249,8 @@ export function UserBoundsOverlay({
                             rx={4}
                             className="fp-ubound-badge-rect"
                             stroke={hasFail ? '#dc2626' : color}
-                            strokeWidth={isSelected ? 1.8 : 1.3}
+                            strokeWidth={isSelected ? 1.2 : 1}
+                            strokeOpacity={hasFail ? 1 : 0.7}
                           />
                           <text
                             x={6}
@@ -298,17 +300,38 @@ export function UserBoundsOverlay({
                                 })
                               }}
                             >
-                              <rect x={-6} y={-6} width={12} height={12} fill="transparent" />
-                              <rect
-                                x={-4}
-                                y={-4}
-                                width={8}
-                                height={8}
-                                rx={1.5}
-                                fill={isDarkTheme ? '#0f172a' : '#ffffff'}
-                                stroke={color}
-                                strokeWidth={2}
-                              />
+                              <rect x={-7} y={-7} width={14} height={14} fill="transparent" />
+                              {(() => {
+                                // Quiet affordances: corners read as thin L-brackets that continue the bound edge,
+                                // edge-midpoint handles stay invisible until hovered (hit area unchanged).
+                                const cx = h.key.includes('w') ? 1 : h.key.includes('e') ? -1 : 0
+                                const cy = h.key.includes('n') ? 1 : h.key.includes('s') ? -1 : 0
+                                if (cx !== 0 && cy !== 0) {
+                                  return (
+                                    <path
+                                      d={`M ${-cx * 3 + cx * 9} ${-cy * 3} L ${-cx * 3} ${-cy * 3} L ${-cx * 3} ${-cy * 3 + cy * 9}`}
+                                      fill="none"
+                                      stroke={color}
+                                      strokeWidth={1.8}
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      className="fp-ubound-handle-mark"
+                                    />
+                                  )
+                                }
+                                const horiz = cy !== 0
+                                return (
+                                  <rect
+                                    x={horiz ? -5 : -1.5}
+                                    y={horiz ? -1.5 : -5}
+                                    width={horiz ? 10 : 3}
+                                    height={horiz ? 3 : 10}
+                                    rx={1.5}
+                                    fill={color}
+                                    className="fp-ubound-handle-mark is-edge"
+                                  />
+                                )
+                              })()}
                             </g>
                           ))}
                         </g>

@@ -935,6 +935,17 @@
   fill: rgba(15, 23, 42, 0.92);
 }
 
+.fp-ubound-handle-mark {
+  opacity: 0.85;
+  transition: opacity 120ms ease;
+}
+.fp-ubound-handle-mark.is-edge {
+  opacity: 0;
+}
+[data-bound-handle]:hover .fp-ubound-handle-mark {
+  opacity: 1;
+}
+
 .fp-ubound-badge-txt {
   font-family: var(--font-mono);
   font-size: 10.5px;

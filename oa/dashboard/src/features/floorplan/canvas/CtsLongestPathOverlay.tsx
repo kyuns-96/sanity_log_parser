@@ -225,9 +225,9 @@ export function CtsLongestPathOverlay({
         const shiftedPoly = buildOffsetPolylinePath(p.routedPolyline, laneShift)
         const pathD = polylineToSvgD(shiftedPoly)
         const chevrons = computeRoutingChevrons(shiftedPoly, k)
-        const mainW = px(isFocused ? 3.8 : 2.8)
-        const haloW = px(isFocused ? 7.0 : 5.4)
-        const opacity = isDimmed ? 0.24 : 0.96
+        const mainW = px(isFocused ? 2.8 : 2.0)
+        const haloW = px(isFocused ? 5.0 : 3.8)
+        const opacity = isDimmed ? 0.22 : (isFocused ? 0.96 : 0.86)
 
         const handleMove = (e: ReactMouseEvent<SVGElement>) => {
           if (!interactive) return
@@ -269,9 +269,9 @@ export function CtsLongestPathOverlay({
                   fill="none"
                   stroke={haloColor}
                   strokeWidth={haloW}
-                  strokeLinecap="square"
-                  strokeLinejoin="miter"
-                  opacity={0.9}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity={0.65}
                   pointerEvents="none"
                 />
                 {/* Main EDA routing-shape wire */}
@@ -280,26 +280,26 @@ export function CtsLongestPathOverlay({
                   fill="none"
                   stroke={p.color}
                   strokeWidth={mainW}
-                  strokeLinecap="square"
-                  strokeLinejoin="miter"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                   pointerEvents="none"
                 />
                 {/* Subtle routing direction chevrons (Root -> Gen -> Sink) */}
                 {chevrons.map((ch, ci) => (
                   <g key={`chv-${ci}`} transform={`${screen(ch.x, -ch.y)} rotate(${ch.angleDeg})`} pointerEvents="none">
                     <path
-                      d="M -3.5 -3.2 L 2.2 0 L -3.5 3.2"
+                      d="M -3 -2.6 L 1.8 0 L -3 2.6"
                       fill="none"
                       stroke={haloColor}
-                      strokeWidth={3.2}
+                      strokeWidth={2.6}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
                     <path
-                      d="M -3.5 -3.2 L 2.2 0 L -3.5 3.2"
+                      d="M -3 -2.6 L 1.8 0 L -3 2.6"
                       fill="none"
                       stroke={p.color}
-                      strokeWidth={1.7}
+                      strokeWidth={1.4}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
@@ -314,16 +314,8 @@ export function CtsLongestPathOverlay({
               if (isGenStage) return null
               return (
                 <g key={`stg-${si}`} transform={screen(st.xUm, -st.yUm)} pointerEvents="none">
-                  <rect
-                    x={-3.2}
-                    y={-3.2}
-                    width={6.4}
-                    height={6.4}
-                    rx={1}
-                    fill={haloColor}
-                    stroke={p.color}
-                    strokeWidth={1.6}
-                  />
+                  {/* Joint dot that sits inside the wire instead of a box on top of it */}
+                  <circle r={2.6} fill={p.color} stroke={haloColor} strokeWidth={1} />
                 </g>
               )
             })}
@@ -348,8 +340,8 @@ export function CtsLongestPathOverlay({
         )
         return (
           <g key={`cts-lp-root-${ri}`} transform={screen(rt.xUm, -rt.yUm)} opacity={isDimmed ? 0.35 : 1} pointerEvents="none">
-            <rect x={-6.5} y={-6.5} width={13} height={13} rx={2.5} fill={haloColor} stroke={rt.color} strokeWidth={2.2} />
-            <rect x={-3} y={-3} width={6} height={6} rx={1} fill={rt.color} />
+            <circle r={5.2} fill={haloColor} stroke={rt.color} strokeWidth={1.8} />
+            <circle r={2.4} fill={rt.color} />
             <g transform={`translate(${ox}, ${oy})`}>
               <rect x={0} y={0} width={pillW} height={pillH} rx={4} fill={pillBg} stroke={rt.color} strokeWidth={1.2} />
               <text x={6} y={12.5} fontSize={10} fontWeight={700} fill={pillText} fontFamily="var(--font-mono)">
@@ -429,9 +421,10 @@ export function CtsLongestPathOverlay({
                 cy={0}
                 r={sz + 4.5}
                 fill={genFill}
-                fillOpacity={0.18}
+                fillOpacity={0.12}
                 stroke={genFill}
-                strokeWidth={1.4}
+                strokeOpacity={0.7}
+                strokeWidth={1.1}
               />
             )}
             {/* High-contrast diamond marker */}
@@ -466,7 +459,8 @@ export function CtsLongestPathOverlay({
                 rx={4}
                 fill={pillBg}
                 stroke={genFill}
-                strokeWidth={gp.isTargetClock || isFocused ? 1.6 : 1.15}
+                strokeOpacity={gp.isTargetClock || isFocused ? 0.85 : 0.55}
+                strokeWidth={gp.isTargetClock || isFocused ? 1.2 : 1}
               />
               <rect x={0} y={0} width={3.5} height={pillH} rx={2} fill={genFill} />
               <text x={8} y={12.5} fontSize={10} fontWeight={700} fill={pillText} fontFamily="var(--font-mono)">
@@ -530,13 +524,13 @@ export function CtsLongestPathOverlay({
               onSelectClockId(focusedClockId === p.clockId ? null : p.clockId)
             }}
           >
-            {/* Crosshair target frame */}
-            <rect x={-8} y={-6.5} width={16} height={13} rx={2} fill={haloColor} fillOpacity={0.85} stroke={p.color} strokeWidth={2.2} />
-            <line x1={-12} y1={0} x2={-8} y2={0} stroke={p.color} strokeWidth={1.7} />
-            <line x1={8} y1={0} x2={12} y2={0} stroke={p.color} strokeWidth={1.7} />
-            <line x1={0} y1={-10.5} x2={0} y2={-6.5} stroke={p.color} strokeWidth={1.7} />
-            <line x1={0} y1={6.5} x2={0} y2={10.5} stroke={p.color} strokeWidth={1.7} />
-            <circle cx={0} cy={0} r={2.2} fill={p.color} />
+            {/* Light crosshair ring (endpoint sink) */}
+            <circle r={5} fill={haloColor} fillOpacity={0.8} stroke={p.color} strokeWidth={1.6} />
+            <line x1={-8.5} y1={0} x2={-5} y2={0} stroke={p.color} strokeWidth={1.3} strokeLinecap="round" />
+            <line x1={5} y1={0} x2={8.5} y2={0} stroke={p.color} strokeWidth={1.3} strokeLinecap="round" />
+            <line x1={0} y1={-8.5} x2={0} y2={-5} stroke={p.color} strokeWidth={1.3} strokeLinecap="round" />
+            <line x1={0} y1={5} x2={0} y2={8.5} stroke={p.color} strokeWidth={1.3} strokeLinecap="round" />
+            <circle r={1.9} fill={p.color} />
 
             {/* Endpoint summary pill */}
             {(isFocused || paths.length <= 8) && (
