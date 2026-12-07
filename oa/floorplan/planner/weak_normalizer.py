@@ -877,6 +877,11 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
                     if atype not in {"top.set_die", "top.save_plan", "top.delete_plan", "top.select_saved_plan"}:
                         norm["inst"] = norm[alt].strip()
                         break
+        if atype in {"top.swap_real_db", "top.switch_to_blackbox"}:
+            if "inst" not in norm and (norm.get("all") is True or norm.get("targets") == ["*"]):
+                norm["inst"] = "*"
+            elif isinstance(norm.get("inst"), str) and norm["inst"].strip().lower() in {"all", "전체", "모두", "전부"}:
+                norm["inst"] = "*"
         if "widthUm" not in norm and "w" in norm:
             norm["widthUm"] = norm["w"]
         if "heightUm" not in norm and "h" in norm:

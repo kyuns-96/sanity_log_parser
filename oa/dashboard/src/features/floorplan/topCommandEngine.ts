@@ -5,6 +5,7 @@ import {
   computeAutoFitSize,
   evaluateTopPlanCollisions,
   inferProtocolFromName,
+  matchTopCatalogBlock,
   resizeBusLinksForSubblock,
   subblockWorldBbox,
   TOP_BUS_PROTOCOLS,
@@ -933,6 +934,51 @@ export async function executeTopActions(
             skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
             break
           }
+          const blocks = (catalog?.blocks || []).filter(b => !b.is_top && b.fp_versions.length > 0)
+          const isAllTargets = action.inst === '*' || /^(all|전체|모두|전부)$/i.test(action.inst)
+          if (isAllTargets) {
+            const candidates = workingPlan.subblocks.filter(s => s.kind === 'subblock' && !s.locked)
+            if (candidates.length === 0) {
+              skipped.push({ type: action.type, label, detail: '실제 DB로 교체 가능한 잠금 해제 Sub-block이 없습니다.' })
+              break
+            }
+            const pairs: Array<{ instName: string; blockId: string; blockName: string; fpVersionId: string; fpVer: string }> = []
+            for (const sb of candidates) {
+              const matchedBlock = matchTopCatalogBlock(sb.inst_name, sb.bound_block_name || sb.master, blocks)
+              const matchedVer = matchedBlock
+                ? (action.fpVer
+                    ? matchedBlock.fp_versions.find(v => wildcardMatch(v.fp_ver, action.fpVer!))
+                    : matchedBlock.fp_versions[0])
+                : undefined
+              if (matchedBlock && matchedVer) {
+                pairs.push({
+                  instName: sb.inst_name,
+                  blockId: matchedBlock.block_id,
+                  blockName: matchedBlock.block_name,
+                  fpVersionId: matchedVer.id,
+                  fpVer: matchedVer.fp_ver,
+                })
+              }
+            }
+            if (pairs.length === 0) {
+              skipped.push({ type: action.type, label, detail: '카탈로그에 실제 Floorplan DB가 있는 Sub-block을 찾지 못했습니다.' })
+              break
+            }
+            flushWorkingPlan()
+            for (const p of pairs) {
+              await host.swapSubblockToRealDb(p.instName, p.blockId, p.blockName, p.fpVersionId)
+            }
+            workingPlan = host.getPlan()
+              ? { ...host.getPlan()!, subblocks: [...host.getPlan()!.subblocks], bus_links: [...host.getPlan()!.bus_links] }
+              : workingPlan
+            mutatedPlan = true
+            applied.push({
+              type: action.type,
+              label,
+              detail: `${pairs.length}개 Sub-block 실제 DB 연결 (${pairs.map(p => `${p.instName}←${p.blockName}`).join(', ')})`,
+            })
+            break
+          }
           const res = resolveSubblock(workingPlan, action.inst)
           if (!res.exact) {
             skipped.push({ type: action.type, label, detail: `'${action.inst}' 블록을 정확히 찾지 못했습니다.` })
@@ -943,9 +989,9 @@ export async function executeTopActions(
             skipped.push({ type: action.type, label, detail: `${sb.inst_name}은(는) 고정 ${sb.kind === 'ip' ? 'Hard IP' : 'Macro'}라 실제 DB 교체 대상이 아닙니다.` })
             break
           }
-          const blocks = (catalog?.blocks || []).filter(b => !b.is_top && b.fp_versions.length > 0)
           const searchKey = action.blockName || sb.bound_block_name || sb.master || sb.inst_name.replace(/^u_/i, '')
           let matchedBlock = blocks.find(b => b.block_name.toLowerCase() === searchKey.toLowerCase())
+            || matchTopCatalogBlock(sb.inst_name, searchKey, blocks)
             || blocks.find(b => wildcardMatch(b.block_name, searchKey))
           if (!matchedBlock && action.fpVersionId) {
             matchedBlock = blocks.find(b => b.fp_versions.some(v => v.id === action.fpVersionId))
@@ -976,6 +1022,34 @@ export async function executeTopActions(
         case 'top.switch_to_blackbox': {
           if (!workingPlan) {
             skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            break
+          }
+          const isAllTargets = action.inst === '*' || /^(all|전체|모두|전부)$/i.test(action.inst)
+          if (isAllTargets) {
+            const targets = workingPlan.subblocks.filter(s => s.kind === 'subblock' && !s.locked)
+            if (targets.length === 0) {
+              skipped.push({ type: action.type, label, detail: 'Black-box로 전환할 잠금 해제 Sub-block이 없습니다.' })
+              break
+            }
+            const targetSet = new Set(targets.map(s => s.inst_name))
+            workingPlan = {
+              ...workingPlan,
+              subblocks: workingPlan.subblocks.map(sb =>
+                targetSet.has(sb.inst_name)
+                  ? {
+                      ...sb,
+                      mode: 'blackbox' as const,
+                      bound_fp_version_id: null,
+                      bound_fp_ver: null,
+                      orig_db_width: null,
+                      orig_db_height: null,
+                      area_source: sb.area_source === 'fp_db' ? ('manual' as const) : sb.area_source,
+                    }
+                  : sb,
+              ),
+            }
+            workingDirty = true
+            applied.push({ type: action.type, label, detail: `${targets.length}개 Sub-block → Black-box` })
             break
           }
           const res = resolveSubblock(workingPlan, action.inst)
@@ -1670,6 +1744,13 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
 
   // Swap real DB / switch to blackbox
   if (/(실제\s*db|real\s*db|db.*교체|갈아끼|스왑|swap)/i.test(text)) {
+    if (!targetSb && /(전체|모든|전부|all|\*)/i.test(text)) {
+      return {
+        mode: 'execute',
+        reply: '실제 Floorplan DB가 존재하는 모든 Sub-block을 실제 DB로 연결합니다.',
+        actions: [{ type: 'top.swap_real_db', inst: '*' }],
+      }
+    }
     if (!targetSb) {
       return {
         mode: 'clarify',
@@ -1677,10 +1758,13 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
         clarification: {
           question: '어느 블록을 실제 DB로 교체할까요?',
           reason: 'ambiguous_target',
-          options: (plan?.subblocks || []).slice(0, 5).map(s => ({
-            label: `${s.inst_name} 실제 DB 교체`,
-            value: `${s.inst_name} 실제 DB로 교체해줘`,
-          })),
+          options: [
+            { label: '실제 DB 있는 전체 Sub-block 일괄 교체', value: '전체 블록 실제 DB로 교체해줘' },
+            ...(plan?.subblocks || []).filter(s => s.kind === 'subblock').slice(0, 4).map(s => ({
+              label: `${s.inst_name} 실제 DB 교체`,
+              value: `${s.inst_name} 실제 DB로 교체해줘`,
+            })),
+          ],
           allow_free_text: true,
         },
       }
@@ -1692,11 +1776,20 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     }
   }
 
-  if (/(블랙박스|black\s*box).*(전환|변경|바꿔|switch)/i.test(text) && targetSb) {
-    return {
-      mode: 'execute',
-      reply: `${targetSb.inst_name}을(를) Black-box 모드로 전환합니다.`,
-      actions: [{ type: 'top.switch_to_blackbox', inst: targetSb.inst_name }],
+  if (/(블랙박스|black\s*box).*(전환|변경|바꿔|switch)/i.test(text)) {
+    if (!targetSb && /(전체|모든|전부|all|\*)/i.test(text)) {
+      return {
+        mode: 'execute',
+        reply: '모든 Sub-block을 Black-box 모드로 전환합니다.',
+        actions: [{ type: 'top.switch_to_blackbox', inst: '*' }],
+      }
+    }
+    if (targetSb) {
+      return {
+        mode: 'execute',
+        reply: `${targetSb.inst_name}을(를) Black-box 모드로 전환합니다.`,
+        actions: [{ type: 'top.switch_to_blackbox', inst: targetSb.inst_name }],
+      }
     }
   }
 

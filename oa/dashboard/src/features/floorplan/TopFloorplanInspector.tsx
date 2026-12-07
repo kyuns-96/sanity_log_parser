@@ -34,6 +34,7 @@ import {
   exportTopPlanCsv,
   exportTopPlanTcl,
   inferProtocolFromName,
+  matchTopCatalogBlock,
   parseTopBusCsv,
   resizeBusLinksForSubblock,
   resizeSubblockEntry,
@@ -417,10 +418,12 @@ export function TopFloorplanInspector({
     const h = Math.max(40, Number(bbH) || 400)
     const stdA = Math.max(0, Number(bbStdArea) || 0)
     const macA = Math.max(0, Number(bbMacroArea) || 0)
+    const master = bbMaster.trim() || inst.replace(/^u_/i, '').toUpperCase()
+    const matchedBlk = matchTopCatalogBlock(inst, master, nonTopCatalogBlocks)
     const nextEntry: TopSubblockEntry = {
       id: inst,
       inst_name: inst,
-      master: bbMaster.trim() || inst.replace(/^u_/i, '').toUpperCase(),
+      master,
       kind: 'subblock',
       mode: 'blackbox',
       llx: Math.max(20, Math.round((plan.die_width_um - w) * 0.5)),
@@ -433,6 +436,8 @@ export function TopFloorplanInspector({
       polygon: null,
       color: TOP_SUBBLOCK_PALETTE[plan.subblocks.length % TOP_SUBBLOCK_PALETTE.length],
       locked: false,
+      bound_block_id: matchedBlk?.block_id ?? null,
+      bound_block_name: matchedBlk?.block_name ?? null,
       est_std_area_um2: stdA,
       est_macro_area_um2: macA,
       area_source: 'manual',
@@ -892,8 +897,10 @@ export function TopFloorplanInspector({
                     type="button"
                     className={`fp-top-mode-btn${selectedSb.mode === 'real_db' ? ' is-active' : ''}`}
                     onClick={() => {
-                      const defBlk = nonTopCatalogBlocks.find(b => b.block_id === selectedSb.bound_block_id && b.fp_versions.length > 0)
-                        || nonTopCatalogBlocks.find(b => b.fp_versions.length > 0)
+                      const fpBlocks = nonTopCatalogBlocks.filter(b => b.fp_versions.length > 0)
+                      const defBlk = fpBlocks.find(b => b.block_id === selectedSb.bound_block_id)
+                        || matchTopCatalogBlock(selectedSb.inst_name, selectedSb.master, fpBlocks)
+                        || fpBlocks[0]
                       if (defBlk && defBlk.fp_versions[0]) {
                         void onSwapSubblockToRealDb(selectedSb.inst_name, defBlk.block_id, defBlk.block_name, defBlk.fp_versions[0].id)
                       } else {

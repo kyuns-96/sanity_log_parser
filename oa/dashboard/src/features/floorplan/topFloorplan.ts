@@ -1822,6 +1822,147 @@ export function computeTopPlanSummary(
   }
 }
 
+export function matchTopCatalogBlock(
+  instName: string,
+  masterName: string,
+  blocks: TopCatalogBlock[],
+): TopCatalogBlock | undefined {
+  const nonTop = blocks.filter(b => !b.is_top)
+  if (nonTop.length === 0) return undefined
+
+  const cleanMaster = (masterName || '').trim().toLowerCase()
+  const instLeaf = ((instName || '').trim().split('/').pop() || '').toLowerCase()
+  const cleanInst = instLeaf.replace(/^(?:u|i)_+/i, '')
+  const cleanInstBase = cleanInst.replace(/_+\d+$/, '')
+
+  const pickBest = (list: TopCatalogBlock[]): TopCatalogBlock | undefined => {
+    if (list.length === 0) return undefined
+    return [...list].sort(
+      (a, b) =>
+        (b.fp_versions.length > 0 ? 1 : 0) - (a.fp_versions.length > 0 ? 1 : 0) ||
+        b.block_name.length - a.block_name.length,
+    )[0]
+  }
+
+  // 1) Exact match on master name or FP version design_name
+  if (cleanMaster) {
+    const exactMaster = nonTop.filter(
+      b =>
+        b.block_name.trim().toLowerCase() === cleanMaster ||
+        b.fp_versions.some(fv => (fv.design_name || '').trim().toLowerCase() === cleanMaster),
+    )
+    if (exactMaster.length > 0) return pickBest(exactMaster)
+  }
+
+  // 2) Exact match on normalized instance name (or trailing-index stripped base)
+  if (cleanInst) {
+    const exactInst = nonTop.filter(b => {
+      const bn = b.block_name.trim().toLowerCase()
+      return bn === cleanInst || (cleanInstBase.length >= 2 && bn === cleanInstBase)
+    })
+    if (exactInst.length > 0) return pickBest(exactInst)
+  }
+
+  // 3) Specific non-empty substring match (preferring blocks with actual FP DBs and longer block names)
+  const partial = nonTop.filter(b => {
+    const bn = b.block_name.trim().toLowerCase()
+    if (bn.length < 2) return false
+    const hitMaster = cleanMaster.length >= 2 && (cleanMaster.includes(bn) || bn.includes(cleanMaster))
+    const hitInst = cleanInst.length >= 2 && (cleanInst.includes(bn) || bn.includes(cleanInst))
+    return hitMaster || hitInst
+  })
+  return pickBest(partial)
+}
+
+export function hydrateAutoBoundSubblockWithBundle(
+  sb: TopSubblockEntry,
+  bundle: TopSubblockBundle,
+  source: 'scene' | 'blank',
+  dieWidthUm: number,
+  dieHeightUm: number,
+): TopSubblockEntry {
+  if (sb.kind !== 'subblock' || sb.mode !== 'real_db' || sb.bound_fp_version_id !== bundle.fp_version_id) {
+    return sb
+  }
+  const origW = Math.max(40, Math.round((bundle.die_bbox[2] - bundle.die_bbox[0]) * 10) / 10)
+  const origH = Math.max(40, Math.round((bundle.die_bbox[3] - bundle.die_bbox[1]) * 10) / 10)
+  const shiftedPoly: [number, number][] | null = bundle.die_polygon && bundle.die_polygon.length >= 3
+    ? bundle.die_polygon.map(([px, py]) => [
+        Math.round((px - bundle.die_bbox[0]) * 100) / 100,
+        Math.round((py - bundle.die_bbox[1]) * 100) / 100,
+      ])
+    : null
+  const stdArea = Number(bundle.stats?.std_cell_area_um2 || bundle.area_summary?.logic_area || 0)
+  const hasBundleMacroStat = Boolean(
+    (bundle.stats && 'macro_area_um2' in bundle.stats) ||
+    bundle.area_summary?.sram_area !== undefined,
+  )
+  const macArea = Number(bundle.stats?.macro_area_um2 ?? bundle.area_summary?.sram_area ?? 0)
+  const areaSource: 'fp_db' | 'area_db' | 'manual' = bundle.stats?.std_cell_area_um2
+    ? 'fp_db'
+    : bundle.area_summary?.logic_area
+      ? 'area_db'
+      : sb.area_source
+
+  let nextW = sb.width
+  let nextH = sb.height
+  let nextPoly = sb.polygon ?? null
+
+  if (source === 'blank') {
+    const pad = Math.min(80, Math.round(Math.min(dieWidthUm, dieHeightUm) * 0.04))
+    const maxW = Math.max(40, dieWidthUm - 2 * pad)
+    const maxH = Math.max(40, dieHeightUm - 2 * pad)
+    nextW = Math.min(maxW, origW)
+    nextH = Math.min(maxH, origH)
+    if (Math.abs(nextW - origW) <= 0.5 && Math.abs(nextH - origH) <= 0.5 && shiftedPoly) {
+      nextPoly = shiftedPoly
+    }
+  } else if (!nextPoly && shiftedPoly && Math.abs(sb.width - origW) <= 0.5 && Math.abs(sb.height - origH) <= 0.5) {
+    nextPoly = shiftedPoly
+  }
+
+  const nextMaster = source === 'blank' ? (bundle.design_name || sb.master) : sb.master
+  const nextStd = stdArea > 0 ? stdArea : sb.est_std_area_um2
+  const nextMac = hasBundleMacroStat || macArea > 0 ? macArea : sb.est_macro_area_um2
+  const nextAreaUploadId = bundle.area_summary?.id ?? sb.bound_area_upload_id ?? null
+
+  const samePoly =
+    (nextPoly === null && (sb.polygon ?? null) === null) ||
+    (nextPoly !== null &&
+      sb.polygon != null &&
+      nextPoly.length === sb.polygon.length &&
+      nextPoly.every((pt, i) => pt[0] === sb.polygon![i][0] && pt[1] === sb.polygon![i][1]))
+
+  if (
+    sb.orig_db_width === origW &&
+    sb.orig_db_height === origH &&
+    sb.width === nextW &&
+    sb.height === nextH &&
+    samePoly &&
+    sb.master === nextMaster &&
+    sb.est_std_area_um2 === nextStd &&
+    sb.est_macro_area_um2 === nextMac &&
+    sb.area_source === areaSource &&
+    (sb.bound_area_upload_id ?? null) === nextAreaUploadId
+  ) {
+    return sb
+  }
+
+  return {
+    ...sb,
+    master: nextMaster,
+    orig_db_width: origW,
+    orig_db_height: origH,
+    width: nextW,
+    height: nextH,
+    polygon: nextPoly,
+    bound_area_upload_id: nextAreaUploadId,
+    est_std_area_um2: nextStd,
+    est_macro_area_um2: nextMac,
+    area_source: areaSource,
+  }
+}
+
 export function buildTopPlanFromScene(
   scene: FloorplanScene,
   baseFpVersionId: string | null,
@@ -1832,36 +1973,39 @@ export function buildTopPlanFromScene(
   const dieH = Math.max(100, Math.round((y1 - y0) * 10) / 10)
   const blocks = catalog?.blocks || []
 
-  const matchCatalogBlock = (m: MacroBox): TopCatalogBlock | undefined => {
-    const cleanInst = m.inst_name.replace(/^u_/i, '').toLowerCase()
-    const cleanMaster = m.master.toLowerCase()
-    return blocks.find(b => {
-      if (b.is_top) return false
-      const bn = b.block_name.toLowerCase()
-      return bn === cleanMaster || bn === cleanInst || cleanMaster.includes(bn) || bn.includes(cleanMaster)
-    })
-  }
-
   const subblocks: TopSubblockEntry[] = scene.macros.map((m, idx) => {
-    const matchedBlk = m.kind === 'subblock' ? matchCatalogBlock(m) : undefined
+    const matchedBlk = m.kind === 'subblock' ? matchTopCatalogBlock(m.inst_name, m.master, blocks) : undefined
     const latestFp = matchedBlk?.fp_versions?.[0]
+    const hasRealDb = Boolean(m.kind === 'subblock' && latestFp)
     const latestArea = matchedBlk?.area_uploads?.[0]
+    const w = Math.round(m.width * 10) / 10
+    const h = Math.round(m.height * 10) / 10
+    const origDbW = hasRealDb
+      ? (latestFp!.stats?.die_width_um ? Math.max(40, Math.round(latestFp!.stats.die_width_um * 10) / 10) : w)
+      : null
+    const origDbH = hasRealDb
+      ? (latestFp!.stats?.die_height_um ? Math.max(40, Math.round(latestFp!.stats.die_height_um * 10) / 10) : h)
+      : null
     const estStd = Number(latestFp?.stats?.std_cell_area_um2 || latestArea?.logic_area || 0)
-    const estMac = Number(latestFp?.stats?.macro_area_um2 || latestArea?.sram_area || 0)
+    const hasKnownMacroStat = Boolean(
+      (latestFp?.stats && 'macro_area_um2' in latestFp.stats) ||
+      latestArea?.sram_area !== undefined,
+    )
+    const estMac = Number(latestFp?.stats?.macro_area_um2 ?? latestArea?.sram_area ?? 0)
     const boxArea = m.polygon && m.polygon.length >= 3 ? polygonArea(m.polygon) : m.width * m.height
-    // Default sensible black-box area estimate (~62% std, 12% macro) only if subblock has zero DB area yet
+    // Default sensible black-box area estimate (~56% std, 14% macro) only if subblock has zero DB area yet
     const fallbackStd = m.kind === 'subblock' && estStd === 0 ? Math.round(boxArea * 0.56) : estStd
-    const fallbackMac = m.kind === 'subblock' && estMac === 0 ? Math.round(boxArea * 0.14) : estMac
+    const fallbackMac = m.kind === 'subblock' && estMac === 0 && !hasKnownMacroStat ? Math.round(boxArea * 0.14) : estMac
     return {
       id: m.inst_name,
       inst_name: m.inst_name,
       master: m.master,
       kind: m.kind === 'sram' ? 'macro' : m.kind,
-      mode: 'blackbox',
+      mode: hasRealDb ? 'real_db' : 'blackbox',
       llx: Math.round((m.llx - x0) * 10) / 10,
       lly: Math.round((m.lly - y0) * 10) / 10,
-      width: Math.round(m.width * 10) / 10,
-      height: Math.round(m.height * 10) / 10,
+      width: w,
+      height: h,
       orient: m.orient,
       halo_um: [...m.halo_um] as [number, number, number, number],
       core_margin_um: 0,
@@ -1870,11 +2014,11 @@ export function buildTopPlanFromScene(
       locked: false,
       bound_block_id: matchedBlk?.block_id ?? null,
       bound_block_name: matchedBlk?.block_name ?? null,
-      bound_fp_version_id: null,
-      bound_fp_ver: null,
+      bound_fp_version_id: hasRealDb ? latestFp!.id : null,
+      bound_fp_ver: hasRealDb ? latestFp!.fp_ver : null,
       bound_area_upload_id: latestArea?.id ?? null,
-      orig_db_width: null,
-      orig_db_height: null,
+      orig_db_width: origDbW,
+      orig_db_height: origDbH,
       est_std_area_um2: fallbackStd,
       est_macro_area_um2: fallbackMac,
       area_source: estStd > 0 ? (latestFp?.stats?.std_cell_area_um2 ? 'fp_db' : 'area_db') : 'manual',
@@ -1936,17 +2080,29 @@ export function buildBlankTopPlan(
       const col = idx % cols
       const row = Math.floor(idx / cols)
       const latestFp = blk.fp_versions[0]
+      const hasRealDb = Boolean(latestFp)
       const latestArea = blk.area_uploads[0]
-      const w = latestFp?.stats?.die_width_um ? Math.min(dieW - 2 * pad, Math.round(latestFp.stats.die_width_um)) : cellW
-      const h = latestFp?.stats?.die_height_um ? Math.min(dieH - 2 * pad, Math.round(latestFp.stats.die_height_um)) : cellH
+      const origDbW = hasRealDb && latestFp.stats?.die_width_um
+        ? Math.max(40, Math.round(latestFp.stats.die_width_um * 10) / 10)
+        : null
+      const origDbH = hasRealDb && latestFp.stats?.die_height_um
+        ? Math.max(40, Math.round(latestFp.stats.die_height_um * 10) / 10)
+        : null
+      const w = origDbW ? Math.min(dieW - 2 * pad, origDbW) : cellW
+      const h = origDbH ? Math.min(dieH - 2 * pad, origDbH) : cellH
+      const hasKnownMacroStat = Boolean(
+        (latestFp?.stats && 'macro_area_um2' in latestFp.stats) ||
+        latestArea?.sram_area !== undefined,
+      )
       const estStd = Number(latestFp?.stats?.std_cell_area_um2 || latestArea?.logic_area || Math.round(w * h * 0.52))
-      const estMac = Number(latestFp?.stats?.macro_area_um2 || latestArea?.sram_area || Math.round(w * h * 0.14))
+      const rawMac = Number(latestFp?.stats?.macro_area_um2 ?? latestArea?.sram_area ?? 0)
+      const estMac = rawMac === 0 && !hasKnownMacroStat ? Math.round(w * h * 0.14) : rawMac
       subblocks.push({
         id: `u_${blk.block_name.toLowerCase()}`,
         inst_name: `u_${blk.block_name.toLowerCase()}`,
-        master: blk.block_name,
+        master: hasRealDb && latestFp.design_name ? latestFp.design_name : blk.block_name,
         kind: 'subblock',
-        mode: 'blackbox',
+        mode: hasRealDb ? 'real_db' : 'blackbox',
         llx: pad + col * (cellW + gap),
         lly: Math.max(pad, dieH - pad - (row + 1) * cellH - row * gap),
         width: w,
@@ -1959,11 +2115,11 @@ export function buildBlankTopPlan(
         locked: false,
         bound_block_id: blk.block_id,
         bound_block_name: blk.block_name,
-        bound_fp_version_id: null,
-        bound_fp_ver: null,
+        bound_fp_version_id: hasRealDb ? latestFp.id : null,
+        bound_fp_ver: hasRealDb ? latestFp.fp_ver : null,
         bound_area_upload_id: latestArea?.id ?? null,
-        orig_db_width: null,
-        orig_db_height: null,
+        orig_db_width: hasRealDb ? (origDbW ?? w) : null,
+        orig_db_height: hasRealDb ? (origDbH ?? h) : null,
         est_std_area_um2: estStd,
         est_macro_area_um2: estMac,
         area_source: latestFp?.stats?.std_cell_area_um2 ? 'fp_db' : latestArea?.logic_area ? 'area_db' : 'manual',
