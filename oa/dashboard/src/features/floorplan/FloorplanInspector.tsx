@@ -1854,6 +1854,14 @@ export function FloorplanInspector({
                           <strong className="fp-cts-tree-name">{ck.name}</strong>
                           {ck.gen_rule && <span className="fp-cts-rule-tag">{ck.gen_rule}</span>}
                           {parentIds.length > 1 && <span className="fp-cts-rule-tag" title={multiParentLabel.slice(3)}>MUX×{parentIds.length}</span>}
+                          {ctsPackStore.getSharedPeerClockIds(ck.id).length > 0 && (
+                            <span
+                              className="fp-cts-rule-tag"
+                              title={`물리 배선 공유/합류 (clock_set · 계층 부모 아님): ${ctsPackStore.getSharedPeerClockIds(ck.id).map(pid => ctsPackStore.clockNameById.get(pid) || `clk_${pid}`).join(', ')}`}
+                            >
+                              JOIN×{ctsPackStore.getSharedPeerClockIds(ck.id).length}
+                            </span>
+                          )}
                           {row.hasKids && !isExp && fam && <span className="fp-cts-sub-cnt">+{fam.descendantCount}</span>}
                         </span>
                         <span className="fp-cts-tree-metrics">
