@@ -39,7 +39,7 @@ function snapCoord(v: number, grid: number): number {
  */
 export function getSubblockLocalPolygon(sb: TopSubblockEntry): [number, number][] {
   if (sb.polygon && sb.polygon.length >= 4) {
-    return sb.polygon.map(([u, v]) => [u, v] as [number, number])
+    return ensureCcw(sb.polygon.map(([u, v]) => [u, v] as [number, number]))
   }
   return [
     [0, 0],
@@ -191,41 +191,255 @@ export function simplifyRectilinearPolygon(
   return out.length >= 3 ? ensureCcw(out) : out
 }
 
-function segmentsTouchOrCross(
-  a1: [number, number],
-  a2: [number, number],
-  b1: [number, number],
-  b2: [number, number],
-  eps = 0.05,
-): boolean {
-  const ax0 = Math.min(a1[0], a2[0])
-  const ax1 = Math.max(a1[0], a2[0])
-  const ay0 = Math.min(a1[1], a2[1])
-  const ay1 = Math.max(a1[1], a2[1])
-  const bx0 = Math.min(b1[0], b2[0])
-  const bx1 = Math.max(b1[0], b2[0])
-  const by0 = Math.min(b1[1], b2[1])
-  const by1 = Math.max(b1[1], b2[1])
-  if (ax1 < bx0 - eps || bx1 < ax0 - eps || ay1 < by0 - eps || by1 < ay0 - eps) return false
+export interface ValidateRectilinearOptions {
+  /** Allow zero-width keyhole/slit bridges (opposite-direction edge overlaps & T-touches) when winding is strictly 0/1 */
+  allowSlit?: boolean
+  /** Maximum allowed connected interior components (prevents splitting an existing shape into more islands) */
+  maxComponents?: number
+  /** Maximum allowed opposite-direction overlapping slit segments (prevents introducing new slits/cracks) */
+  maxSlits?: number
+  /** Minimum interior rectangle width/height (defaults to max(8, minSpan * 0.5)) */
+  minRectSpan?: number
+  /** Minimum orthogonal edge length (defaults to 1) */
+  minEdgeLen?: number
+}
 
-  // Both segments are axis-aligned in rectilinear polygons: bbox overlap implies contact or crossing!
-  const aHoriz = Math.abs(a1[1] - a2[1]) <= eps
-  const bHoriz = Math.abs(b1[1] - b2[1]) <= eps
-  if (aHoriz && bHoriz) {
-    return Math.abs(a1[1] - b1[1]) <= eps && Math.min(ax1, bx1) - Math.max(ax0, bx0) >= -eps
+interface EdgeInteractionSummary {
+  hasStrictCrossing: boolean
+  hasSameDirOverlap: boolean
+  slitCount: number
+  touchCount: number
+}
+
+function analyzeEdgeInteractions(clean: [number, number][], eps = 0.08): EdgeInteractionSummary {
+  const n = clean.length
+  let hasStrictCrossing = false
+  let hasSameDirOverlap = false
+  let slitCount = 0
+  let touchCount = 0
+
+  for (let i = 0; i < n; i++) {
+    const a1 = clean[i]
+    const a2 = clean[(i + 1) % n]
+    const ax0 = Math.min(a1[0], a2[0])
+    const ax1 = Math.max(a1[0], a2[0])
+    const ay0 = Math.min(a1[1], a2[1])
+    const ay1 = Math.max(a1[1], a2[1])
+    const aHoriz = Math.abs(a1[1] - a2[1]) <= eps
+
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue
+      const b1 = clean[j]
+      const b2 = clean[(j + 1) % n]
+      const bx0 = Math.min(b1[0], b2[0])
+      const bx1 = Math.max(b1[0], b2[0])
+      const by0 = Math.min(b1[1], b2[1])
+      const by1 = Math.max(b1[1], b2[1])
+      if (ax1 < bx0 - eps || bx1 < ax0 - eps || ay1 < by0 - eps || by1 < ay0 - eps) continue
+
+      const bHoriz = Math.abs(b1[1] - b2[1]) <= eps
+      if (aHoriz && bHoriz) {
+        if (Math.abs(a1[1] - b1[1]) > eps) continue
+        const ov = Math.min(ax1, bx1) - Math.max(ax0, bx0)
+        if (ov > eps) {
+          const dirA = Math.sign(a2[0] - a1[0])
+          const dirB = Math.sign(b2[0] - b1[0])
+          if (dirA === dirB) {
+            hasSameDirOverlap = true
+          } else {
+            slitCount += 1
+          }
+        } else if (ov >= -eps) {
+          touchCount += 1
+        }
+        continue
+      }
+      if (!aHoriz && !bHoriz) {
+        if (Math.abs(a1[0] - b1[0]) > eps) continue
+        const ov = Math.min(ay1, by1) - Math.max(ay0, by0)
+        if (ov > eps) {
+          const dirA = Math.sign(a2[1] - a1[1])
+          const dirB = Math.sign(b2[1] - b1[1])
+          if (dirA === dirB) {
+            hasSameDirOverlap = true
+          } else {
+            slitCount += 1
+          }
+        } else if (ov >= -eps) {
+          touchCount += 1
+        }
+        continue
+      }
+
+      // Perpendicular: one horizontal, one vertical
+      const hx0 = aHoriz ? ax0 : bx0
+      const hx1 = aHoriz ? ax1 : bx1
+      const hy = aHoriz ? a1[1] : b1[1]
+      const vx = aHoriz ? b1[0] : a1[0]
+      const vy0 = aHoriz ? by0 : ay0
+      const vy1 = aHoriz ? by1 : ay1
+      if (vx > hx0 + eps && vx < hx1 - eps && hy > vy0 + eps && hy < vy1 - eps) {
+        hasStrictCrossing = true
+      } else {
+        touchCount += 1
+      }
+    }
   }
-  if (!aHoriz && !bHoriz) {
-    return Math.abs(a1[0] - b1[0]) <= eps && Math.min(ay1, by1) - Math.max(ay0, by0) >= -eps
-  }
-  // Perpendicular: one horizontal, one vertical — bbox overlap means intersection or T-touch
-  return true
+  return { hasStrictCrossing, hasSameDirOverlap, slitCount, touchCount }
 }
 
 /**
- * Validates that `pts` forms a simple (non-self-intersecting, non-pinched) CCW rectilinear polygon
- * with positive area and minimum bounding span.
+ * Verifies via exact slab scanline winding that every elementary grid cell of a CCW orthogonal
+ * polygon has winding number 0 (exterior) or 1 (interior) — allowing legitimate zero-width
+ * keyhole/slit bridges while rejecting every bowtie, CW inversion, or double-covered self-overlap.
  */
-export function validateRectilinearPolygon(pts: [number, number][], minSpan = 20): boolean {
+function hasValidBinaryWinding(clean: [number, number][], eps = 0.08): boolean {
+  const n = clean.length
+  const rawYs = clean.map(p => p[1]).sort((a, b) => a - b)
+  const ys: number[] = []
+  for (const y of rawYs) {
+    if (ys.length === 0 || y - ys[ys.length - 1] > 0.02) ys.push(y)
+  }
+  if (ys.length < 2) return false
+
+  for (let si = 0; si < ys.length - 1; si++) {
+    const y0 = ys[si]
+    const y1 = ys[si + 1]
+    if (y1 - y0 <= 0.02) continue
+    const ym = 0.5 * (y0 + y1)
+    const events: { x: number; delta: number }[] = []
+    for (let i = 0; i < n; i++) {
+      const [ax, ay] = clean[i]
+      const [bx, by] = clean[(i + 1) % n]
+      if (Math.abs(ax - bx) > 0.12) continue
+      if ((ay < ym && by > ym) || (by < ym && ay > ym)) {
+        // CCW polygon: interior lies to the LEFT of directed edges.
+        // Scanning left-to-right across a downward edge enters interior (+1); across upward exits (-1).
+        events.push({ x: 0.5 * (ax + bx), delta: by < ay ? 1 : -1 })
+      }
+    }
+    if (events.length === 0) continue
+    events.sort((a, b) => a.x - b.x)
+    let winding = 0
+    let k = 0
+    while (k < events.length) {
+      const gx = events[k].x
+      let net = 0
+      while (k < events.length && events[k].x - gx <= eps) {
+        net += events[k].delta
+        k += 1
+      }
+      winding += net
+      if (winding < 0 || winding > 1) return false
+    }
+    if (winding !== 0) return false
+  }
+  return true
+}
+
+function countInteriorComponents(rects: [number, number, number, number][], eps = 0.05): number {
+  const m = rects.length
+  if (m <= 1) return m
+  const visited = new Uint8Array(m)
+  let components = 0
+  const queue: number[] = []
+
+  const sharePositiveContact = (
+    a: [number, number, number, number],
+    b: [number, number, number, number],
+  ): boolean => {
+    const ox = Math.min(a[2], b[2]) - Math.max(a[0], b[0])
+    const oy = Math.min(a[3], b[3]) - Math.max(a[1], b[1])
+    return (ox > eps && oy >= -eps) || (oy > eps && ox >= -eps)
+  }
+
+  for (let i = 0; i < m; i++) {
+    if (visited[i]) continue
+    components += 1
+    visited[i] = 1
+    queue.length = 0
+    queue.push(i)
+    while (queue.length > 0) {
+      const cur = queue.pop()!
+      for (let j = 0; j < m; j++) {
+        if (!visited[j] && sharePositiveContact(rects[cur], rects[j])) {
+          visited[j] = 1
+          queue.push(j)
+        }
+      }
+    }
+  }
+  return components
+}
+
+/**
+ * Derives polygon validation tolerances from an existing sub-block polygon so pre-existing
+ * real-DB keyhole/slit bridges or narrow tabs remain editable while normal simple polygons
+ * keep strict non-touching & minimum-span guards.
+ */
+function buildBaselineValidationOptions(
+  origPoly: [number, number][],
+  minSpan = 20,
+): ValidateRectilinearOptions {
+  const clean = simplifyRectilinearPolygon(origPoly, false)
+  const defaultMinRect = Math.max(8, minSpan * 0.5)
+  if (clean.length < 4) {
+    return {
+      allowSlit: false,
+      maxComponents: 1,
+      maxSlits: 0,
+      minRectSpan: defaultMinRect,
+      minEdgeLen: 1,
+    }
+  }
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let origMinEdge = Infinity
+  for (let i = 0; i < clean.length; i++) {
+    const a = clean[i]
+    const b = clean[(i + 1) % clean.length]
+    if (a[0] < minX) minX = a[0]
+    if (a[0] > maxX) maxX = a[0]
+    if (a[1] < minY) minY = a[1]
+    if (a[1] > maxY) maxY = a[1]
+    const len = Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]))
+    if (len > EPS && len < origMinEdge) origMinEdge = len
+  }
+
+  const interactions = analyzeEdgeInteractions(clean, 0.08)
+  const shifted = clean.map(([x, y]) => [x - minX, y - minY] as [number, number])
+  const rects = extractMaximalInteriorRects(maxX - minX, maxY - minY, shifted, 0)
+  const origComponents = Math.max(1, countInteriorComponents(rects))
+  let origMinRect = defaultMinRect
+  for (const [rx0, ry0, rx1, ry1] of rects) {
+    origMinRect = Math.min(origMinRect, rx1 - rx0, ry1 - ry0)
+  }
+
+  const hasBaselineSlit = interactions.slitCount > 0 || interactions.touchCount > 0
+  return {
+    allowSlit: hasBaselineSlit,
+    maxComponents: origComponents,
+    maxSlits: interactions.slitCount,
+    minRectSpan: Math.max(0.5, Math.min(defaultMinRect, origMinRect)),
+    minEdgeLen: Math.max(0.2, Math.min(1, Number.isFinite(origMinEdge) ? origMinEdge : 1)),
+  }
+}
+
+/**
+ * Validates that `pts` forms a valid CCW rectilinear polygon with positive area and minimum span.
+ * By default forbids all non-adjacent edge touches; when `opts.allowSlit` is enabled (for existing
+ * real-DB keyhole/slit polygons), permits zero-width opposite-direction bridges & T-touches while
+ * strictly enforcing binary 0/1 winding, no proper crossings, no same-direction overlaps, and no
+ * increase in disconnected components or slit count.
+ */
+export function validateRectilinearPolygon(
+  pts: [number, number][],
+  minSpan = 20,
+  opts?: ValidateRectilinearOptions,
+): boolean {
   const clean = simplifyRectilinearPolygon(pts, false)
   const n = clean.length
   if (n < 4) return false
@@ -235,6 +449,7 @@ export function validateRectilinearPolygon(pts: [number, number][], minSpan = 20
   if (signed < minSpan * minSpan * 0.85) return false
 
   // All edges must be strictly orthogonal and non-degenerate
+  const minEdgeLen = opts?.minEdgeLen ?? 1
   let minX = Infinity
   let maxX = -Infinity
   let minY = Infinity
@@ -249,29 +464,30 @@ export function validateRectilinearPolygon(pts: [number, number][], minSpan = 20
     const dx = Math.abs(b[0] - a[0])
     const dy = Math.abs(b[1] - a[1])
     if (dx > 0.12 && dy > 0.12) return false
-    if (Math.max(dx, dy) < 1) return false
+    if (Math.max(dx, dy) < minEdgeLen - 1e-3) return false
   }
   if (maxX - minX < minSpan - 0.1 || maxY - minY < minSpan - 0.1) return false
 
-  // Non-adjacent edges must not intersect or touch (prevents bowties, self-crossings, and zero-width pinches)
-  for (let i = 0; i < n; i++) {
-    const a1 = clean[i]
-    const a2 = clean[(i + 1) % n]
-    for (let j = i + 2; j < n; j++) {
-      if (i === 0 && j === n - 1) continue
-      const b1 = clean[j]
-      const b2 = clean[(j + 1) % n]
-      if (segmentsTouchOrCross(a1, a2, b1, b2, 0.08)) return false
-    }
+  const allowSlit = Boolean(opts?.allowSlit)
+  const interactions = analyzeEdgeInteractions(clean, 0.08)
+  if (interactions.hasStrictCrossing || interactions.hasSameDirOverlap) return false
+  if (!allowSlit && (interactions.slitCount > 0 || interactions.touchCount > 0)) return false
+  if (allowSlit && opts?.maxSlits !== undefined && interactions.slitCount > opts.maxSlits) return false
+
+  if (allowSlit && (interactions.slitCount > 0 || interactions.touchCount > 0)) {
+    if (!hasValidBinaryWinding(clean, 0.08)) return false
   }
 
-  // Verify slab decomposition produces at least one valid interior rectangle matching positive span
+  // Verify slab decomposition produces valid interior rectangles matching positive span
   const shifted = clean.map(([x, y]) => [x - minX, y - minY] as [number, number])
   const rects = extractMaximalInteriorRects(maxX - minX, maxY - minY, shifted, 0)
   if (rects.length === 0) return false
-  const minRectSpan = Math.max(8, minSpan * 0.5)
+  const minRectSpan = opts?.minRectSpan ?? Math.max(8, minSpan * 0.5)
   for (const [rx0, ry0, rx1, ry1] of rects) {
     if (rx1 - rx0 < minRectSpan - 0.1 || ry1 - ry0 < minRectSpan - 0.1) return false
+  }
+  if (opts?.maxComponents !== undefined && countInteriorComponents(rects) > opts.maxComponents) {
+    return false
   }
   return true
 }
@@ -467,7 +683,8 @@ export function removePolygonVertex(
     }
   }
 
-  if (!validateRectilinearPolygon(nextPts, 20)) {
+  const valOpts = buildBaselineValidationOptions(poly, 20)
+  if (!validateRectilinearPolygon(nextPts, 20, valOpts)) {
     return { subblock: null, reason: '직교 폴리곤이 겹쳐 이 꼭짓점을 제거할 수 없습니다.' }
   }
 
@@ -533,6 +750,73 @@ function buildPolygonWithMovedEdge(
   return out
 }
 
+function buildPolygonWithMovedEdgeCoupledSlit(
+  poly: [number, number][],
+  edgeIndex: number,
+  targetCoord: number,
+): [number, number][] | null {
+  const n = poly.length
+  if (edgeIndex < 0 || edgeIndex >= n) return null
+  const nextIdx = (edgeIndex + 1) % n
+  const a = poly[edgeIndex]
+  const b = poly[nextIdx]
+  const isVert = Math.abs(a[0] - b[0]) <= Math.abs(a[1] - b[1])
+  const origCoord = isVert ? a[0] : a[1]
+  const movedCoord = round2(targetCoord)
+  if (Math.abs(movedCoord - origCoord) < 0.05) return null
+
+  const edgeDir = isVert ? Math.sign(b[1] - a[1]) : Math.sign(b[0] - a[0])
+  if (edgeDir === 0) return null
+  const edgeLo = isVert ? Math.min(a[1], b[1]) : Math.min(a[0], b[0])
+  const edgeHi = isVert ? Math.max(a[1], b[1]) : Math.max(a[0], b[0])
+
+  // Find opposite-direction slit edges embedded inside edgeIndex along origCoord
+  const coupledVerts = new Set<number>()
+  for (let k = 0; k < n; k++) {
+    if (k === edgeIndex || k === nextIdx || (k + 1) % n === edgeIndex) continue
+    const ka = poly[k]
+    const kb = poly[(k + 1) % n]
+    const kIsVert = Math.abs(ka[0] - kb[0]) <= Math.abs(ka[1] - kb[1])
+    if (kIsVert !== isVert) continue
+    const kCoord = isVert ? ka[0] : ka[1]
+    if (Math.abs(kCoord - origCoord) > 0.08) continue
+    const kDir = isVert ? Math.sign(kb[1] - ka[1]) : Math.sign(kb[0] - ka[0])
+    if (kDir !== -edgeDir) continue
+    const kLo = isVert ? Math.min(ka[1], kb[1]) : Math.min(ka[0], kb[0])
+    const kHi = isVert ? Math.max(ka[1], kb[1]) : Math.max(ka[0], kb[0])
+    if (kHi - kLo <= 0.08) continue
+    if (kLo >= edgeLo - 0.08 && kHi <= edgeHi + 0.08) {
+      coupledVerts.add(k)
+      coupledVerts.add((k + 1) % n)
+    }
+  }
+  if (coupledVerts.size === 0) return null
+
+  const prevIdx = (edgeIndex - 1 + n) % n
+  const next2Idx = (edgeIndex + 2) % n
+  const prev = poly[prevIdx]
+  const next2 = poly[next2Idx]
+  const prevCollinear = isVert ? Math.abs(prev[0] - a[0]) <= EPS : Math.abs(prev[1] - a[1]) <= EPS
+  const nextCollinear = isVert ? Math.abs(next2[0] - b[0]) <= EPS : Math.abs(next2[1] - b[1]) <= EPS
+
+  const out: [number, number][] = []
+  for (let i = 0; i < n; i++) {
+    const pt = poly[i]
+    if (i === edgeIndex) {
+      if (prevCollinear) out.push([a[0], a[1]])
+      out.push(isVert ? [movedCoord, a[1]] : [a[0], movedCoord])
+    } else if (i === nextIdx) {
+      out.push(isVert ? [movedCoord, b[1]] : [b[0], movedCoord])
+      if (nextCollinear) out.push([b[0], b[1]])
+    } else if (coupledVerts.has(i)) {
+      out.push(isVert ? [movedCoord, pt[1]] : [pt[0], movedCoord])
+    } else {
+      out.push([pt[0], pt[1]])
+    }
+  }
+  return out
+}
+
 /**
  * Slides a single orthogonal edge perpendicularly to `targetCoord` (inserting 90° jog shoulders
  * automatically when dragging a split edge segment), enforcing polygon validity and macro-fit clamping.
@@ -553,10 +837,16 @@ export function movePolygonEdgeWithMacroClamp(
   const isVert = Math.abs(a[0] - b[0]) <= Math.abs(a[1] - b[1])
   const origCoord = isVert ? a[0] : a[1]
   const baselineOverflow = getBaselineOverflow(origSb, bundle)
+  const valOpts = buildBaselineValidationOptions(poly, 20)
 
   const evaluateAt = (coord: number): { sb: TopSubblockEntry | null; macroFailed: boolean } => {
-    const raw = buildPolygonWithMovedEdge(poly, edgeIndex, coord)
-    if (!raw || !validateRectilinearPolygon(raw, 20)) return { sb: null, macroFailed: false }
+    let raw = buildPolygonWithMovedEdge(poly, edgeIndex, coord)
+    if (!raw || !validateRectilinearPolygon(raw, 20, valOpts)) {
+      raw = valOpts.allowSlit ? buildPolygonWithMovedEdgeCoupledSlit(poly, edgeIndex, coord) : null
+      if (!raw || !validateRectilinearPolygon(raw, 20, valOpts)) {
+        return { sb: null, macroFailed: false }
+      }
+    }
     const cand = applyNormalizedPolygonToSubblock(origSb, raw, { keepCollinear: false })
     if (!isMacroFitAllowed(cand, bundle, baselineOverflow)) return { sb: null, macroFailed: true }
     return { sb: cand, macroFailed: false }
@@ -672,10 +962,11 @@ export function movePolygonVertexWithMacroClamp(
   }
   const [origU, origV] = poly[vertexIndex]
   const baselineOverflow = getBaselineOverflow(origSb, bundle)
+  const valOpts = buildBaselineValidationOptions(poly, 20)
 
   const evaluateAt = (u: number, v: number): { sb: TopSubblockEntry | null; macroFailed: boolean } => {
     const raw = buildPolygonWithMovedCorner(poly, vertexIndex, u, v)
-    if (!raw || !validateRectilinearPolygon(raw, 20)) return { sb: null, macroFailed: false }
+    if (!raw || !validateRectilinearPolygon(raw, 20, valOpts)) return { sb: null, macroFailed: false }
     const cand = applyNormalizedPolygonToSubblock(origSb, raw, { keepCollinear: false })
     if (!isMacroFitAllowed(cand, bundle, baselineOverflow)) return { sb: null, macroFailed: true }
     return { sb: cand, macroFailed: false }
@@ -792,6 +1083,7 @@ export function carveCornerNotchWithMacroClamp(
     return { subblock: null, reason: '잠긴 블록 또는 고정 크기 블록은 L자 깎기를 할 수 없습니다.' }
   }
   const baselineOverflow = getBaselineOverflow(sb, bundle)
+  const valOpts = buildBaselineValidationOptions(getSubblockLocalPolygon(sb), 20)
   const fracs = [preferredFrac, 0.30, 0.24, 0.18, 0.14]
   let sawValidGeom = false
 
@@ -799,7 +1091,7 @@ export function carveCornerNotchWithMacroClamp(
     const nw = Math.max(20, snapCoord(sb.width * f, snapGrid))
     const nh = Math.max(20, snapCoord(sb.height * f, snapGrid))
     const raw = buildCornerNotchPolygon(sb, corner, nw, nh)
-    if (!raw || !validateRectilinearPolygon(raw, 20)) continue
+    if (!raw || !validateRectilinearPolygon(raw, 20, valOpts)) continue
     sawValidGeom = true
     const cand = applyNormalizedPolygonToSubblock(sb, raw, { keepCollinear: false })
     if (isMacroFitAllowed(cand, bundle, baselineOverflow)) {

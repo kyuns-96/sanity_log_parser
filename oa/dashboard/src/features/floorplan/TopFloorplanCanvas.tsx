@@ -1809,10 +1809,19 @@ export function TopFloorplanCanvas({
                   )}
 
                   {/* Interactive Edge Hit-Targets (Right-click to add vertex/L-carve on ANY sub-block edge; drag in polygon mode) */}
-                  {canResizeSelected && worldPolyPts.map((wA, ei) => {
-                    const wB = worldPolyPts[(ei + 1) % worldPolyPts.length]
+                  {canResizeSelected && worldPolyPts
+                    .map((wA, ei) => {
+                      const nextIdx = (ei + 1) % worldPolyPts.length
+                      const wB = worldPolyPts[nextIdx]
+                      const edgeLen = Math.hypot(wB[0] - wA[0], wB[1] - wA[1])
+                      const isCollinearSeg = isCollinearVertex(localPoly, ei) || isCollinearVertex(localPoly, nextIdx)
+                      return { wA, wB, ei, edgeLen, isCollinearSeg }
+                    })
+                    // Render collinear pass-through segments & longer outer edges underneath shorter non-collinear inner/slit edges
+                    .sort((a, b) => Number(b.isCollinearSeg) - Number(a.isCollinearSeg) || b.edgeLen - a.edgeLen)
+                    .map(({ wA, wB, ei, edgeLen }) => {
                     const isWorldVert = Math.abs(wA[0] - wB[0]) <= Math.abs(wA[1] - wB[1])
-                    const edgeLenPx = Math.hypot(wB[0] - wA[0], wB[1] - wA[1]) * effScale
+                    const edgeLenPx = edgeLen * effScale
                     const midWx = 0.5 * (wA[0] + wB[0])
                     const midWy = 0.5 * (wA[1] + wB[1])
                     const isHov = hoveredEdgeIdx === ei
@@ -1897,54 +1906,69 @@ export function TopFloorplanCanvas({
                   ))}
 
                   {/* Polygon Vertex Handles (draggable 2D corners & right-clickable to remove) */}
-                  {showPolyHandles && worldPolyPts.map(([px, py], vi) => {
-                    const isSplit = isCollinearVertex(localPoly, vi)
-                    // In edit mode, skip the 4 outer bbox corners (already have outer corner resize handles)
-                    if (canvasMode === 'edit' && !isSplit && isOuterBboxCorner(px, py)) return null
-                    const isReflexNotch = !isSplit && isReflexVertex(localPoly, vi)
-                    if (isSplit) {
-                      const d = vRadius * 1.15
-                      const diamondPts = `${px},${dieH - py - d} ${px + d},${dieH - py} ${px},${dieH - py + d} ${px - d},${dieH - py}`
+                  {showPolyHandles && (() => {
+                    const items = worldPolyPts.map(([px, py], vi) => ({
+                      px,
+                      py,
+                      vi,
+                      isSplit: isCollinearVertex(localPoly, vi),
+                    }))
+                    const cornerPts = items.filter(it => !it.isSplit)
+                    // Render split diamonds underneath real 90-degree corners and hide slit pass-through duplicates
+                    const ordered = items
+                      .filter(it =>
+                        !it.isSplit ||
+                        !cornerPts.some(c => Math.hypot(c.px - it.px, c.py - it.py) <= 0.5),
+                      )
+                      .sort((a, b) => Number(b.isSplit) - Number(a.isSplit))
+                    return ordered.map(({ px, py, vi, isSplit }) => {
+                      // In edit mode, skip the 4 outer bbox corners (already have outer corner resize handles)
+                      if (canvasMode === 'edit' && !isSplit && isOuterBboxCorner(px, py)) return null
+                      const isReflexNotch = !isSplit && isReflexVertex(localPoly, vi)
+                      if (isSplit) {
+                        const d = vRadius * 1.15
+                        const diamondPts = `${px},${dieH - py - d} ${px + d},${dieH - py} ${px},${dieH - py + d} ${px - d},${dieH - py}`
+                        return (
+                          <polygon
+                            key={`poly-v-${vi}`}
+                            data-poly-vertex={vi}
+                            data-poly-vertex-split="1"
+                            points={diamondPts}
+                            fill="#f59e0b"
+                            stroke="#ffffff"
+                            strokeWidth={1.6 * invS}
+                            style={{ cursor: 'context-menu' }}
+                            onPointerDown={e => {
+                              if (e.button === 2) e.stopPropagation()
+                            }}
+                            onContextMenu={e => openVertexContextMenu(e, selectedSb, vi)}
+                          />
+                        )
+                      }
                       return (
-                        <polygon
+                        <circle
                           key={`poly-v-${vi}`}
                           data-poly-vertex={vi}
-                          data-poly-vertex-split="1"
-                          points={diamondPts}
-                          fill="#f59e0b"
-                          stroke="#ffffff"
-                          strokeWidth={1.6 * invS}
-                          style={{ cursor: 'context-menu' }}
+                          data-poly-vertex-notch={isReflexNotch ? '1' : '0'}
+                          cx={px}
+                          cy={dieH - py}
+                          r={isReflexNotch ? vRadius * 1.08 : vRadius * 0.92}
+                          fill={isReflexNotch ? '#f59e0b' : '#ffffff'}
+                          stroke={isReflexNotch ? '#ffffff' : '#0284c7'}
+                          strokeWidth={1.8 * invS}
+                          style={{ cursor: 'move' }}
                           onPointerDown={e => {
-                            if (e.button === 2) e.stopPropagation()
+                            if (e.button === 2) {
+                              e.stopPropagation()
+                              return
+                            }
+                            startDragPolyVertex(e, selectedSb, vi)
                           }}
                           onContextMenu={e => openVertexContextMenu(e, selectedSb, vi)}
                         />
                       )
-                    }
-                    return (
-                      <circle
-                        key={`poly-v-${vi}`}
-                        data-poly-vertex={vi}
-                        data-poly-vertex-notch={isReflexNotch ? '1' : '0'}
-                        cx={px}
-                        cy={dieH - py}
-                        r={isReflexNotch ? vRadius * 1.08 : vRadius * 0.92}
-                        fill={isReflexNotch ? '#f59e0b' : '#ffffff'}
-                        stroke={isReflexNotch ? '#ffffff' : '#0284c7'}
-                        strokeWidth={1.8 * invS}
-                        style={{ cursor: 'move' }}
-                        onPointerDown={e => {
-                          if (e.button === 2) {
-                            e.stopPropagation()
-                            return
-                          }
-                          startDragPolyVertex(e, selectedSb, vi)
-                        }}
-                        onContextMenu={e => openVertexContextMenu(e, selectedSb, vi)}
-                      />
-                    )
-                  })}
+                    })
+                  })()}
                 </g>
               )
             })()}
