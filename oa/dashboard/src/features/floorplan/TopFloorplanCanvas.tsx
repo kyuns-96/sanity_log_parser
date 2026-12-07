@@ -75,6 +75,11 @@ import {
   type CornerKey,
   type ResizeHandleKey,
 } from './topFloorplanPolygon'
+import {
+  routeTopBusesInFreeSpace,
+  sampleRoutedPathAnchor,
+  type RoutedTopBusPath,
+} from './topBusRouter'
 
 export type TopCanvasLayers = {
   internalMacros: boolean
@@ -148,162 +153,6 @@ function pointsAttr(pts: [number, number][], dieH: number): string {
 function snapValue(v: number, grid: number): number {
   if (grid <= 0) return Math.round(v * 10) / 10
   return Math.round(v / grid) * grid
-}
-
-function edgeNormalSvg(side: 'L' | 'R' | 'B' | 'T' | null): [number, number] {
-  // SVG Y points downward, so world T (+Y) -> SVG -Y, world B (-Y) -> SVG +Y
-  if (side === 'L') return [-1, 0]
-  if (side === 'R') return [1, 0]
-  if (side === 'T') return [0, -1]
-  if (side === 'B') return [0, 1]
-  return [0, 0]
-}
-
-type Side = 'L' | 'R' | 'B' | 'T'
-
-const flipSide = (s: Side | null): Side | null =>
-  !s ? null : s === 'L' ? 'R' : s === 'R' ? 'L' : s === 'B' ? 'T' : 'B'
-
-/** Outward-facing edge of each bus endpoint (TOP IO pins face into the die). */
-function busEndpointSides(bus: ResolvedTopBusGeometry): { src: Side | null; dst: Side | null } {
-  return {
-    src: bus.link.src_inst === TOP_IO_INST ? flipSide(bus.srcWorldSide) : bus.srcWorldSide,
-    dst: bus.link.dst_inst === TOP_IO_INST ? flipSide(bus.dstWorldSide) : bus.dstWorldSide,
-  }
-}
-
-/**
- * Lane index per bus endpoint so several buses leaving the same block edge fan out into
- * separate parallel tracks instead of stacking on one line. Lanes are ordered along the edge
- * (and by the far end) so neighbouring tracks do not cross.
- */
-function computeBusLanes(buses: ResolvedTopBusGeometry[]): Map<string, { src: number; dst: number }> {
-  const groups = new Map<string, { id: string; end: 'src' | 'dst'; key: number }[]>()
-  const push = (inst: string, side: Side | null, id: string, end: 'src' | 'dst', along: number, far: number) => {
-    const k = `${inst}::${side ?? '-'}`
-    const list = groups.get(k) || []
-    list.push({ id, end, key: along * 1e6 + far })
-    groups.set(k, list)
-  }
-  for (const b of buses) {
-    const { src, dst } = busEndpointSides(b)
-    const horizS = src === 'L' || src === 'R'
-    const horizD = dst === 'L' || dst === 'R'
-    push(b.link.src_inst, src, b.link.id, 'src', horizS ? b.srcWorld[1] : b.srcWorld[0], horizS ? b.dstWorld[1] : b.dstWorld[0])
-    push(b.link.dst_inst, dst, b.link.id, 'dst', horizD ? b.dstWorld[1] : b.dstWorld[0], horizD ? b.srcWorld[1] : b.srcWorld[0])
-  }
-  const out = new Map<string, { src: number; dst: number }>()
-  for (const list of groups.values()) {
-    list.sort((x, y) => x.key - y.key)
-    list.forEach((e, i) => {
-      const cur = out.get(e.id) || { src: 0, dst: 0 }
-      cur[e.end] = i
-      out.set(e.id, cur)
-    })
-  }
-  return out
-}
-
-/**
- * Orthogonal (Manhattan) bus route in SVG coordinates: leave the source edge along its outward
- * normal, run horizontal/vertical segments only, and enter the destination edge along its normal.
- * `stubS`/`stubD` (world units) set how far each end runs straight out of its block edge; distinct
- * per-lane stubs keep parallel buses on separate tracks.
- */
-function buildBusManhattanPath(
-  bus: ResolvedTopBusGeometry,
-  dieH: number,
-  stubS: number,
-  stubD: number,
-  laneShift: number,
-  labelT = 0.5,
-): { d: string; midX: number; midY: number } {
-  const S: [number, number] = [bus.srcWorld[0], dieH - bus.srcWorld[1]]
-  const D: [number, number] = [bus.dstWorld[0], dieH - bus.dstWorld[1]]
-  const sides = busEndpointSides(bus)
-  const towardX = (from: number, to: number): Side => (to >= from ? 'R' : 'L')
-  const sSide: Side = sides.src ?? towardX(S[0], D[0])
-  const dSide: Side = sides.dst ?? towardX(D[0], S[0])
-  const [snx, sny] = edgeNormalSvg(sSide)
-  const [dnx, dny] = edgeNormalSvg(dSide)
-  const sH = snx !== 0
-  const dH = dnx !== 0
-  const S1: [number, number] = [S[0] + snx * stubS, S[1] + sny * stubS]
-  const D1: [number, number] = [D[0] + dnx * stubD, D[1] + dny * stubD]
-
-  let pts: [number, number][]
-  if (sH && dH) {
-    const facing = (D[0] - S[0]) * snx > 0 && (S[0] - D[0]) * dnx > 0
-    if (facing) {
-      const mx = (S[0] + D[0]) / 2 + laneShift
-      pts = [S, [mx, S[1]], [mx, D[1]], D]
-    } else {
-      const sameDir = snx === dnx
-      const x = sameDir ? (snx > 0 ? Math.max(S1[0], D1[0]) : Math.min(S1[0], D1[0])) : S1[0]
-      pts = sameDir
-        ? [S, [x, S[1]], [x, D[1]], D]
-        : [S, S1, [S1[0], (S[1] + D[1]) / 2 + laneShift], [D1[0], (S[1] + D[1]) / 2 + laneShift], D1, D]
-    }
-  } else if (!sH && !dH) {
-    const facing = (D[1] - S[1]) * sny > 0 && (S[1] - D[1]) * dny > 0
-    if (facing) {
-      const my = (S[1] + D[1]) / 2 + laneShift
-      pts = [S, [S[0], my], [D[0], my], D]
-    } else {
-      const sameDir = sny === dny
-      const y = sameDir ? (sny > 0 ? Math.max(S1[1], D1[1]) : Math.min(S1[1], D1[1])) : S1[1]
-      pts = sameDir
-        ? [S, [S[0], y], [D[0], y], D]
-        : [S, S1, [(S[0] + D[0]) / 2 + laneShift, S1[1]], [(S[0] + D[0]) / 2 + laneShift, D1[1]], D1, D]
-    }
-  } else {
-    // One horizontal, one vertical end: a single L corner when it lies in front of both edges.
-    const corner: [number, number] = sH ? [D[0], S[1]] : [S[0], D[1]]
-    const inFrontS = sH ? (corner[0] - S[0]) * snx > 0 : (corner[1] - S[1]) * sny > 0
-    const inFrontD = dH ? (corner[0] - D[0]) * dnx > 0 : (corner[1] - D[1]) * dny > 0
-    if (inFrontS && inFrontD) {
-      pts = [S, corner, D]
-    } else {
-      pts = sH ? [S, S1, [S1[0], D1[1]], D1, D] : [S, S1, [D1[0], S1[1]], D1, D]
-    }
-  }
-
-  // Drop duplicate / collinear points so the path stays clean.
-  const clean: [number, number][] = []
-  for (const p of pts) {
-    const last = clean[clean.length - 1]
-    if (last && Math.abs(last[0] - p[0]) < 1e-6 && Math.abs(last[1] - p[1]) < 1e-6) continue
-    if (clean.length >= 2) {
-      const a = clean[clean.length - 2]
-      const b = clean[clean.length - 1]
-      if ((Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(b[0] - p[0]) < 1e-6) || (Math.abs(a[1] - b[1]) < 1e-6 && Math.abs(b[1] - p[1]) < 1e-6)) {
-        clean[clean.length - 1] = p
-        continue
-      }
-    }
-    clean.push(p)
-  }
-
-  // Label anchor at `labelT` of the path length (0 = source end, 1 = destination end).
-  const segLens = clean.slice(1).map((p, i) => Math.abs(p[0] - clean[i][0]) + Math.abs(p[1] - clean[i][1]))
-  const total = segLens.reduce((x, y) => x + y, 0)
-  let acc = 0
-  let midX = (S[0] + D[0]) / 2
-  let midY = (S[1] + D[1]) / 2
-  for (let i = 0; i < segLens.length; i++) {
-    if (acc + segLens[i] >= total * labelT && segLens[i] > 0) {
-      const t = (total * labelT - acc) / segLens[i]
-      midX = clean[i][0] + (clean[i + 1][0] - clean[i][0]) * t
-      midY = clean[i][1] + (clean[i + 1][1] - clean[i][1]) * t
-      break
-    }
-    acc += segLens[i]
-  }
-  return {
-    d: clean.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(' '),
-    midX,
-    midY,
-  }
 }
 
 export function TopFloorplanCanvas({
@@ -429,7 +278,19 @@ export function TopFloorplanCanvas({
   const visibleBuses = useMemo(() => {
     return resolvedBuses.filter(b => protocolFilter === 'ALL' || b.link.protocol === protocolFilter)
   }, [resolvedBuses, protocolFilter])
-  const busLanes = useMemo(() => computeBusLanes(visibleBuses), [visibleBuses])
+  const routedBusPaths = useMemo(
+    (): Map<string, RoutedTopBusPath> =>
+      layers.buses
+        ? routeTopBusesInFreeSpace({
+            dieW,
+            dieH,
+            diePolygon: plan.die_polygon,
+            subblocks: plan.subblocks,
+            buses: visibleBuses,
+          })
+        : new Map(),
+    [layers.buses, dieW, dieH, plan.die_polygon, plan.subblocks, visibleBuses],
+  )
   // Blocks on the other end of the selected block's buses (or of the selected bus) get a peer outline.
   const busPeerInsts = useMemo(() => {
     const peers = new Set<string>()
@@ -1600,20 +1461,20 @@ export function TopFloorplanCanvas({
               // A selected block isolates its own buses: everything else nearly disappears.
               const opacity = dimmed ? (selectedInst ? 0.06 : 0.14) : isBusFocused ? 0.96 : 0.6
               const thickness = (Math.min(5.5, 1.5 + Math.log2(Math.max(1, bus.link.bit_width)) * 0.55) + (isBusFocused ? 1.2 : 0)) * invS
-              const lane = busLanes.get(bus.link.id) || { src: 0, dst: 0 }
-              const laneGap = 7 * invS
-              const laneShift = (lane.src % 2 === 0 ? 1 : -1) * Math.ceil(lane.src / 2) * laneGap
-              const { d, midX, midY } = buildBusManhattanPath(
-                bus,
-                dieH,
-                14 * invS + lane.src * laneGap,
-                14 * invS + lane.dst * laneGap,
-                laneShift,
-                // With a block selected, pin each label near the peer block so neighbouring labels separate.
-                selectedInst && !selectedBusId
-                  ? (bus.link.src_inst === selectedInst ? 0.8 : bus.link.dst_inst === selectedInst ? 0.2 : 0.5)
-                  : 0.5,
-              )
+              const routed = routedBusPaths.get(bus.link.id)
+              // With a block selected, pin each label near the peer block so neighbouring labels separate.
+              const labelT = selectedInst && !selectedBusId
+                ? (bus.link.src_inst === selectedInst ? 0.8 : bus.link.dst_inst === selectedInst ? 0.2 : 0.5)
+                : 0.5
+              const d = routed
+                ? routed.svgPathD
+                : `M ${bus.srcWorld[0].toFixed(2)} ${(dieH - bus.srcWorld[1]).toFixed(2)} L ${bus.dstWorld[0].toFixed(2)} ${(dieH - bus.dstWorld[1]).toFixed(2)}`
+              const { midX, midY } = routed
+                ? sampleRoutedPathAnchor(routed.pointsWorld, dieH, labelT)
+                : {
+                    midX: 0.5 * (bus.srcWorld[0] + bus.dstWorld[0]),
+                    midY: dieH - 0.5 * (bus.srcWorld[1] + bus.dstWorld[1]),
+                  }
               const strokeCol = bus.color
               const arrowId = `fp-top-arrow-${bus.link.protocol}`
 
