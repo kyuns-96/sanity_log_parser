@@ -1436,6 +1436,7 @@ function resolveEndpointOnSubblock(
   world: [number, number]
   spanWorld: [[number, number], [number, number]] | null
   worldSide: 'L' | 'R' | 'B' | 'T'
+  isAutoPlaced: boolean
 } {
   // 1) If real DB is bound and pin names match actual DB pins, use real DB pin geometry!
   if (pinNames && pinNames.length > 0) {
@@ -1458,6 +1459,7 @@ function resolveEndpointOnSubblock(
           world: wPt,
           spanWorld: matched.length >= 2 ? [s0, s1] : null,
           worldSide: mapLocalSideToWorld(lSide, sb.orient),
+          isAutoPlaced: false,
         }
       }
     }
@@ -1478,6 +1480,7 @@ function resolveEndpointOnSubblock(
       world: wPt,
       spanWorld,
       worldSide: mapLocalSideToWorld(lSide, sb.orient),
+      isAutoPlaced: false,
     }
   }
 
@@ -1496,6 +1499,7 @@ function resolveEndpointOnSubblock(
       world: wPt,
       spanWorld: [s0, s1],
       worldSide: mapLocalSideToWorld(localSide, sb.orient),
+      isAutoPlaced: true,
     }
   }
 
@@ -1504,16 +1508,16 @@ function resolveEndpointOnSubblock(
   const cx = 0.5 * (x0 + x1)
   const cy = 0.5 * (y0 + y1)
   if (!targetWorldCenter) {
-    return { world: [cx, cy], spanWorld: null, worldSide: 'R' }
+    return { world: [cx, cy], spanWorld: null, worldSide: 'R', isAutoPlaced: true }
   }
   const dx = targetWorldCenter[0] - cx
   const dy = targetWorldCenter[1] - cy
   if (Math.abs(dx) >= Math.abs(dy)) {
     const wSide: 'L' | 'R' = dx >= 0 ? 'R' : 'L'
-    return { world: [wSide === 'R' ? x1 : x0, cy], spanWorld: null, worldSide: wSide }
+    return { world: [wSide === 'R' ? x1 : x0, cy], spanWorld: null, worldSide: wSide, isAutoPlaced: true }
   }
   const wSide: 'T' | 'B' = dy >= 0 ? 'T' : 'B'
-  return { world: [cx, wSide === 'T' ? y1 : y0], spanWorld: null, worldSide: wSide }
+  return { world: [cx, wSide === 'T' ? y1 : y0], spanWorld: null, worldSide: wSide, isAutoPlaced: true }
 }
 
 function sideNormal(side: 'L' | 'R' | 'B' | 'T'): [number, number] {
@@ -1570,7 +1574,12 @@ export function resolveAllTopBuses(
     localXY: [number, number] | null | undefined,
     side: 'L' | 'R' | 'B' | 'T' | null | undefined,
     pinNames: string[] | undefined,
-  ): { world: [number, number]; spanWorld: [[number, number], [number, number]] | null; worldSide: 'L' | 'R' | 'B' | 'T' } => {
+  ): {
+    world: [number, number]
+    spanWorld: [[number, number], [number, number]] | null
+    worldSide: 'L' | 'R' | 'B' | 'T'
+    isAutoPlaced: boolean
+  } => {
     if (pinNames && pinNames.length > 0) {
       const hits = pinNames.map(n => topPinByName.get(n)).filter((x): x is PinMarker => Boolean(x))
       if (hits.length > 0) {
@@ -1585,22 +1594,34 @@ export function resolveAllTopBuses(
               ]
             : null,
           worldSide: hits[0].side,
+          isAutoPlaced: false,
         }
       }
     }
     if (localXY) {
       const s = side || inferLocalSide(localXY[0], localXY[1], plan.die_width_um, plan.die_height_um)
-      return { world: localXY, spanWorld: null, worldSide: s }
+      return { world: localXY, spanWorld: null, worldSide: s, isAutoPlaced: false }
     }
     const s = side || 'L'
     return {
       world: sideToEdgePointLocal(s, plan.die_width_um, plan.die_height_um, 0.5),
       spanWorld: null,
       worldSide: s,
+      isAutoPlaced: true,
     }
   }
 
+  const flipEdge = (s: 'L' | 'R' | 'B' | 'T'): 'L' | 'R' | 'B' | 'T' =>
+    s === 'L' ? 'R' : s === 'R' ? 'L' : s === 'B' ? 'T' : 'B'
+
   const out: ResolvedTopBusGeometry[] = []
+  const autoEndpoints: {
+    busIdx: number
+    end: 'src' | 'dst'
+    inst: string
+    side: 'L' | 'R' | 'B' | 'T'
+  }[] = []
+
   for (const link of plan.bus_links) {
     const srcSb = link.src_inst !== TOP_IO_INST ? sbByInst.get(link.src_inst) : undefined
     const dstSb = link.dst_inst !== TOP_IO_INST ? sbByInst.get(link.dst_inst) : undefined
@@ -1634,13 +1655,11 @@ export function resolveAllTopBuses(
     const dy = Math.abs(dstRes.world[1] - srcRes.world[1])
     const manhattanUm = Math.round((dx + dy) * 10) / 10
     const euclideanUm = Math.round(Math.hypot(dx, dy) * 10) / 10
-    // For TOP_IO_INST, the pin faces inward (opposite of die edge outward normal)
-    const flipEdge = (s: 'L' | 'R' | 'B' | 'T'): 'L' | 'R' | 'B' | 'T' =>
-      s === 'L' ? 'R' : s === 'R' ? 'L' : s === 'B' ? 'T' : 'B'
     const effSrcSide = link.src_inst === TOP_IO_INST ? flipEdge(srcRes.worldSide) : srcRes.worldSide
     const effDstSide = link.dst_inst === TOP_IO_INST ? flipEdge(dstRes.worldSide) : dstRes.worldSide
     const { facing, label } = evaluateBusFacing(srcRes.world, dstRes.world, effSrcSide, effDstSide)
 
+    const busIdx = out.length
     out.push({
       link,
       srcWorld: srcRes.world,
@@ -1655,7 +1674,127 @@ export function resolveAllTopBuses(
       facingLabel: label,
       color: link.color || TOP_BUS_PROTOCOL_COLORS[link.protocol] || TOP_BUS_PROTOCOL_COLORS.OTHER,
     })
+    if (srcRes.isAutoPlaced) {
+      autoEndpoints.push({ busIdx, end: 'src', inst: link.src_inst, side: srcRes.worldSide })
+    }
+    if (dstRes.isAutoPlaced) {
+      autoEndpoints.push({ busIdx, end: 'dst', inst: link.dst_inst, side: dstRes.worldSide })
+    }
   }
+
+  // Spread multiple auto-placed (side-only/fallback) endpoints sharing the same block edge
+  // along that edge ordered by their peer coordinate so port stubs fan out without stacking.
+  const autoGroups = new Map<string, typeof autoEndpoints>()
+  for (const ep of autoEndpoints) {
+    const key = `${ep.inst}::${ep.side}`
+    const list = autoGroups.get(key)
+    if (list) list.push(ep)
+    else autoGroups.set(key, [ep])
+  }
+
+  const getOuterEdgeSpan = (
+    inst: string,
+    side: 'L' | 'R' | 'B' | 'T',
+  ): { fixed: number; lo: number; hi: number } | null => {
+    if (inst === TOP_IO_INST) {
+      if (side === 'L') return { fixed: 0, lo: 0, hi: plan.die_height_um }
+      if (side === 'R') return { fixed: plan.die_width_um, lo: 0, hi: plan.die_height_um }
+      if (side === 'B') return { fixed: 0, lo: 0, hi: plan.die_width_um }
+      return { fixed: plan.die_height_um, lo: 0, hi: plan.die_width_um }
+    }
+    const sb = sbByInst.get(inst)
+    if (!sb) return null
+    const [x0, y0, x1, y1] = subblockWorldBbox(sb)
+    const poly = subblockWorldPolygon(sb)
+    const fixed = side === 'L' ? x0 : side === 'R' ? x1 : side === 'B' ? y0 : y1
+    const isVert = side === 'L' || side === 'R'
+    // Find longest actual polygon edge lying on `fixed` (handles L/notched sub-blocks cleanly)
+    let bestLo = isVert ? y0 : x0
+    let bestHi = isVert ? y1 : x1
+    let bestLen = -1
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i]
+      const b = poly[(i + 1) % poly.length]
+      if (isVert) {
+        if (Math.abs(a[0] - fixed) < 0.5 && Math.abs(b[0] - fixed) < 0.5) {
+          const lo = Math.min(a[1], b[1])
+          const hi = Math.max(a[1], b[1])
+          if (hi - lo > bestLen) {
+            bestLen = hi - lo
+            bestLo = lo
+            bestHi = hi
+          }
+        }
+      } else {
+        if (Math.abs(a[1] - fixed) < 0.5 && Math.abs(b[1] - fixed) < 0.5) {
+          const lo = Math.min(a[0], b[0])
+          const hi = Math.max(a[0], b[0])
+          if (hi - lo > bestLen) {
+            bestLen = hi - lo
+            bestLo = lo
+            bestHi = hi
+          }
+        }
+      }
+    }
+    return { fixed, lo: bestLo, hi: bestHi }
+  }
+
+  const touchedBusIndices = new Set<number>()
+  for (const group of autoGroups.values()) {
+    if (group.length < 2) continue
+    const { inst, side } = group[0]
+    const span = getOuterEdgeSpan(inst, side)
+    if (!span || span.hi - span.lo <= 1) continue
+    const isVert = side === 'L' || side === 'R'
+    group.sort((a, b) => {
+      const ba = out[a.busIdx]
+      const bb = out[b.busIdx]
+      const peerA = a.end === 'src' ? ba.dstWorld : ba.srcWorld
+      const peerB = b.end === 'src' ? bb.dstWorld : bb.srcWorld
+      const keyA = isVert ? peerA[1] : peerA[0]
+      const keyB = isVert ? peerB[1] : peerB[0]
+      return keyA - keyB || ba.link.id.localeCompare(bb.link.id)
+    })
+    const edgeLen = span.hi - span.lo
+    const bandHalf = Math.min(edgeLen * 0.08, (edgeLen * 0.68) / (group.length * 2.5))
+    for (let i = 0; i < group.length; i++) {
+      const frac = 0.14 + (0.72 * i) / (group.length - 1)
+      const pos = span.lo + edgeLen * frac
+      const pt: [number, number] = isVert ? [span.fixed, pos] : [pos, span.fixed]
+      const bus = out[group[i].busIdx]
+      if (group[i].end === 'src') {
+        bus.srcWorld = pt
+        if (bus.srcSpanWorld) {
+          bus.srcSpanWorld = isVert
+            ? [[span.fixed, Math.max(span.lo, pos - bandHalf)], [span.fixed, Math.min(span.hi, pos + bandHalf)]]
+            : [[Math.max(span.lo, pos - bandHalf), span.fixed], [Math.min(span.hi, pos + bandHalf), span.fixed]]
+        }
+      } else {
+        bus.dstWorld = pt
+        if (bus.dstSpanWorld) {
+          bus.dstSpanWorld = isVert
+            ? [[span.fixed, Math.max(span.lo, pos - bandHalf)], [span.fixed, Math.min(span.hi, pos + bandHalf)]]
+            : [[Math.max(span.lo, pos - bandHalf), span.fixed], [Math.min(span.hi, pos + bandHalf), span.fixed]]
+        }
+      }
+      touchedBusIndices.add(group[i].busIdx)
+    }
+  }
+
+  for (const idx of touchedBusIndices) {
+    const bus = out[idx]
+    const dx = Math.abs(bus.dstWorld[0] - bus.srcWorld[0])
+    const dy = Math.abs(bus.dstWorld[1] - bus.srcWorld[1])
+    bus.manhattanUm = Math.round((dx + dy) * 10) / 10
+    bus.euclideanUm = Math.round(Math.hypot(dx, dy) * 10) / 10
+    const effSrcSide = bus.link.src_inst === TOP_IO_INST && bus.srcWorldSide ? flipEdge(bus.srcWorldSide) : bus.srcWorldSide
+    const effDstSide = bus.link.dst_inst === TOP_IO_INST && bus.dstWorldSide ? flipEdge(bus.dstWorldSide) : bus.dstWorldSide
+    const { facing, label } = evaluateBusFacing(bus.srcWorld, bus.dstWorld, effSrcSide, effDstSide)
+    bus.facing = facing
+    bus.facingLabel = label
+  }
+
   return out
 }
 

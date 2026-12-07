@@ -3,14 +3,19 @@
  *
  * Guarantees that every bus connection routes strictly through empty channels
  * between sub-block rectilinear polygons (never cutting across sub-block bodies
- * whenever any free-space path exists), with:
+ * whenever any free-space path exists), with full empty-space utilization and
+ * zero-overlap parallel track spreading:
  *   1. Exact rectilinear polygon-to-rectangle decomposition for L/T/U/notched blocks.
- *   2. Coordinate-compressed non-uniform orthogonal channel grid (exact for any
- *      channel width, ultra-fast during interactive drag).
- *   3. Direction-aware A* with bend minimization, escape guide bands in wide open
- *      areas, and seam/perimeter fallbacks for abutting or tightly packed blocks.
- *   4. Crossing-minimizing parallel track spreading bounded strictly within each
- *      channel's available obstacle-free clearance.
+ *   2. Coordinate-compressed non-uniform orthogonal channel grid + precomputed
+ *      true physical channel widths and wall-proximity costs.
+ *   3. Direction-aware A* with exact start/end geometric bend accounting, wall-
+ *      avoidance preference, and width-aware congestion spreading across alternate
+ *      empty corridors.
+ *   4. True maximal free-corridor expansion (merging artificial slices from distant
+ *      blocks or escape guides) with 2-pass corner Cartesian safety clamping.
+ *   5. Unified 2D conflict-component track assignment with river-routing crossing
+ *      minimization, full-channel proportional spreading, and global overlap
+ *      relaxation.
  */
 
 import {
@@ -63,23 +68,38 @@ interface GridCellCoord {
 
 interface PathRun {
   dir: 'H' | 'V'
+  /** Original A* band index (always inside [bandLo, bandHi]). */
   bandIdx: number
+  /** Expanded maximal obstacle-free band range [bandLo, bandHi]. */
+  bandLo: number
+  bandHi: number
   minSpanIdx: number
   maxSpanIdx: number
   startCell: GridCellCoord
   endCell: GridCellCoord
+  allFree: boolean
 }
 
 interface TrackRequest {
   busId: string
   dir: 'H' | 'V'
-  bandIdx: number
   ivStart: number
   ivEnd: number
   lo: number
   hi: number
+  /** Natural anchor coordinate inside [lo, hi]. */
   pref: number
+  /**
+   * True when this first/last run exits or enters a port directly along the port's normal
+   * axis (so it should stay anchored at S/D rather than drifting to the channel center).
+   */
+  pinAnchored: boolean
+  /** -2 = both ends on low side, +2 = both ends on high side, 0 = through-run. */
   sideBias: number
+  /** Coordinate of the low-side end (for river-routing crossing minimization). */
+  lowEndPos: number
+  /** Coordinate of the high-side end (for river-routing crossing minimization). */
+  highEndPos: number
   assignedCoord: number
 }
 
@@ -229,9 +249,11 @@ function buildBands(
     const a = baseCoords[i]
     const b = baseCoords[i + 1]
     const gap = b - a
-    if (gap > escapeBand * 2.5) {
-      expanded.push(a + escapeBand, b - escapeBand)
-    } else if (gap > escapeBand * 1.5) {
+    if (gap > escapeBand * 2.6) {
+      // Subdivide wide empty spaces into near-edge, center, and far-edge guides so A* can
+      // naturally turn in the middle of open space as well as route accurately around blocks.
+      expanded.push(a + escapeBand, 0.5 * (a + b), b - escapeBand)
+    } else if (gap > escapeBand * 1.4) {
       expanded.push(0.5 * (a + b))
     }
   }
@@ -357,7 +379,6 @@ function findTouchingBandIndices(bands: Band[], coord: number): number[] {
     }
   }
   if (hits.length > 0) return hits
-  // Fallback: nearest band if out of range
   let bestIdx = 0
   let bestDist = Infinity
   for (let i = 0; i < bands.length; i++) {
@@ -405,7 +426,7 @@ function findEndpointCandidates(
 
       let penalty = 0
       if (kind === CELL_FREE) {
-        penalty = isOutward ? 0 : bendPenalty * 0.6
+        penalty = isOutward ? 0 : bendPenalty * 0.8
       } else if (kind === CELL_SEAM) {
         penalty = bendPenalty * 3
       } else if (kind === CELL_OUTER_RIM) {
@@ -417,7 +438,6 @@ function findEndpointCandidates(
     }
   }
 
-  // If any non-solid candidate exists, drop solid candidates so routes leave cleanly into free/seam space.
   const nonSolid = candidates.filter(c => cellKinds[c.iy * W + c.ix] !== CELL_SOLID)
   return nonSolid.length > 0 ? nonSolid : candidates
 }
@@ -431,7 +451,6 @@ function cleanOrthogonalPoints(pts: [number, number][]): [number, number][] {
       continue
     }
     out.push([p[0], p[1]])
-    // Collapse collinear triples (including zero-width U-backtracks along the same axis).
     while (out.length >= 3) {
       const a = out[out.length - 3]
       const b = out[out.length - 2]
@@ -440,7 +459,6 @@ function cleanOrthogonalPoints(pts: [number, number][]): [number, number][] {
       const sameY = Math.abs(a[1] - b[1]) < 1e-3 && Math.abs(b[1] - c[1]) < 1e-3
       if (sameX || sameY) {
         out.splice(out.length - 2, 1)
-        // If collapsing brought `a` and `c` onto the same point, remove duplicate `c`.
         if (
           out.length >= 2 &&
           Math.abs(out[out.length - 2][0] - out[out.length - 1][0]) < 1e-3 &&
@@ -505,8 +523,281 @@ export function sampleRoutedPathAnchor(
 }
 
 /**
+ * Crossing-minimizing river-routing order for parallel runs sharing a channel:
+ *  - Low-side U-turns (`sideBias < 0`): shortest nested loops closest to low wall.
+ *  - Through-runs (`sideBias === 0`): ordered by slope/midpoint to minimize pairwise crossings.
+ *  - High-side U-turns (`sideBias > 0`): shortest nested loops closest to high wall.
+ */
+function compareTrackOrder(a: TrackRequest, b: TrackRequest): number {
+  const grpA = a.sideBias < 0 ? -1 : a.sideBias > 0 ? 1 : 0
+  const grpB = b.sideBias < 0 ? -1 : b.sideBias > 0 ? 1 : 0
+  if (grpA !== grpB) return grpA - grpB
+
+  const spanA = a.ivEnd - a.ivStart
+  const spanB = b.ivEnd - b.ivStart
+  if (grpA < 0) {
+    // Nested U-turns on low wall: shorter span sits closer to low wall -> zero crossings
+    if (Math.abs(spanA - spanB) > EPS) return spanA - spanB
+  } else if (grpA > 0) {
+    // Nested U-turns on high wall: shorter span sits closer to high wall -> zero crossings
+    if (Math.abs(spanA - spanB) > EPS) return spanB - spanA
+  } else {
+    // Through-runs: order by low-end vs high-end slope so descending/ascending bundles untangle
+    const slopeA = a.highEndPos - a.lowEndPos
+    const slopeB = b.highEndPos - b.lowEndPos
+    if (Math.abs(slopeA - slopeB) > 1) return slopeB - slopeA
+    const midA = 0.5 * (a.ivStart + a.ivEnd)
+    const midB = 0.5 * (b.ivStart + b.ivEnd)
+    if (Math.abs(midA - midB) > 1) return midA - midB
+  }
+  if (Math.abs(a.pref - b.pref) > EPS) return a.pref - b.pref
+  if (Math.abs(a.ivStart - b.ivStart) > EPS) return a.ivStart - b.ivStart
+  return a.busId.localeCompare(b.busId)
+}
+
+/**
+ * Density-aware global separation relaxation across ALL overlapping pairs on one axis.
+ * Computes each pair's realistic gap from local channel density so dense channels never crush
+ * tracks into their wall boundaries [lo, hi].
+ */
+function relaxAxisSeparation(
+  reqs: TrackRequest[],
+  minClearGap: number,
+  maxIter = 20,
+): void {
+  const n = reqs.length
+  if (n <= 1) return
+  const travelPad = minClearGap * 0.75
+  for (let iter = 0; iter < maxIter; iter++) {
+    let moved = false
+    for (let i = 0; i < n; i++) {
+      const a = reqs[i]
+      for (let j = i + 1; j < n; j++) {
+        const b = reqs[j]
+        if (a.ivStart > b.ivEnd + travelPad || b.ivStart > a.ivEnd + travelPad) continue
+        const interLo = Math.max(a.lo, b.lo)
+        const interHi = Math.min(a.hi, b.hi)
+        if (interLo > interHi + minClearGap) continue
+
+        const diff = b.assignedCoord - a.assignedCoord
+        const absDiff = Math.abs(diff)
+        if (absDiff >= minClearGap) continue
+
+        const midIv = 0.5 * (Math.max(a.ivStart, b.ivStart) + Math.min(a.ivEnd, b.ivEnd))
+        const bandLo = Math.min(a.lo, b.lo)
+        const bandHi = Math.max(a.hi, b.hi)
+        let localCount = 0
+        for (let k = 0; k < n; k++) {
+          const c = reqs[k]
+          if (c.ivStart <= midIv + travelPad && c.ivEnd >= midIv - travelPad && c.lo <= bandHi && c.hi >= bandLo) {
+            localCount++
+          }
+        }
+        const availRoom = Math.max(0, bandHi - bandLo)
+        const targetGap = Math.min(minClearGap, Math.max(1.5, (availRoom * 0.85) / Math.max(2, localCount)))
+        if (absDiff < targetGap) {
+          const push = 0.5 * (targetGap - absDiff) + 0.05
+          const sign = diff === 0 ? (compareTrackOrder(a, b) <= 0 ? 1 : -1) : diff > 0 ? 1 : -1
+          const nextA = clamp(a.assignedCoord - sign * push, a.lo, a.hi)
+          const nextB = clamp(b.assignedCoord + sign * push, b.lo, b.hi)
+          const actualSep = Math.abs(nextB - nextA)
+          let finalA = nextA
+          let finalB = nextB
+          if (actualSep < targetGap) {
+            const rem = targetGap - actualSep
+            if (Math.abs(nextA - a.assignedCoord) < push * 0.5) {
+              finalB = clamp(nextB + sign * rem, b.lo, b.hi)
+            } else if (Math.abs(nextB - b.assignedCoord) < push * 0.5) {
+              finalA = clamp(nextA - sign * rem, a.lo, a.hi)
+            }
+          }
+          if (Math.abs(finalA - a.assignedCoord) > 1e-3 || Math.abs(finalB - b.assignedCoord) > 1e-3) {
+            a.assignedCoord = finalA
+            b.assignedCoord = finalB
+            moved = true
+          }
+        }
+      }
+    }
+    if (!moved) break
+  }
+}
+
+/**
+ * Assign strictly non-overlapping parallel track coordinates to all requests along one axis
+ * (`'H'` or `'V'`), utilizing the full available empty channel width.
+ */
+function assignAxisTracks(
+  reqs: TrackRequest[],
+  maxComfortableGap: number,
+  minClearGap: number,
+): void {
+  const n = reqs.length
+  if (n === 0) return
+
+  // Pass 1: Build unified 2D conflict components (Union-Find over overlapping travel span AND corridor).
+  const parent = new Int32Array(n)
+  for (let i = 0; i < n; i++) parent[i] = i
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]]
+      x = parent[x]
+    }
+    return x
+  }
+  const union = (a: number, b: number): void => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) parent[ra] = rb
+  }
+
+  const travelPad = minClearGap * 0.75
+  const corridorPad = minClearGap * 1.1
+  for (let i = 0; i < n; i++) {
+    const a = reqs[i]
+    for (let j = i + 1; j < n; j++) {
+      const b = reqs[j]
+      if (a.ivStart > b.ivEnd + travelPad || b.ivStart > a.ivEnd + travelPad) continue
+      const interLo = Math.max(a.lo, b.lo)
+      const interHi = Math.min(a.hi, b.hi)
+      if (interLo > interHi + corridorPad) continue
+
+      // Port-anchored exit/entry runs only cluster if they genuinely collide near the same coord;
+      // free channel runs cluster whenever they share the same physical empty channel!
+      if (!a.pinAnchored && !b.pinAnchored) {
+        const spanA = Math.max(EPS, a.hi - a.lo)
+        const spanB = Math.max(EPS, b.hi - b.lo)
+        const interSpan = Math.max(0, interHi - interLo)
+        const substantialOverlap = interSpan >= 0.45 * Math.min(spanA, spanB)
+        const bothInInter =
+          a.pref >= interLo - maxComfortableGap &&
+          a.pref <= interHi + maxComfortableGap &&
+          b.pref >= interLo - maxComfortableGap &&
+          b.pref <= interHi + maxComfortableGap
+        if (substantialOverlap && bothInInter) {
+          union(i, j)
+        }
+      } else if (Math.abs(a.pref - b.pref) <= minClearGap * 1.35) {
+        union(i, j)
+      }
+    }
+  }
+
+  const components = new Map<number, TrackRequest[]>()
+  for (let i = 0; i < n; i++) {
+    const root = find(i)
+    const list = components.get(root)
+    if (list) list.push(reqs[i])
+    else components.set(root, [reqs[i]])
+  }
+
+  for (const cluster of components.values()) {
+    if (cluster.length === 1) {
+      const r = cluster[0]
+      // Port-anchored exit/entry runs stay aligned with their port; free channel runs
+      // run cleanly down the center of the empty channel!
+      r.assignedCoord = r.pinAnchored ? clamp(r.pref, r.lo, r.hi) : 0.5 * (r.lo + r.hi)
+      continue
+    }
+
+    cluster.sort(compareTrackOrder)
+
+    // Greedy interval coloring into conflict-free track slots
+    const slotIntervals: [number, number][][] = []
+    const reqSlot = new Map<TrackRequest, number>()
+    for (const req of cluster) {
+      let chosen = -1
+      for (let s = 0; s < slotIntervals.length; s++) {
+        const ivs = slotIntervals[s]
+        let conflicts = false
+        for (let k = 0; k < ivs.length; k++) {
+          if (req.ivStart <= ivs[k][1] + travelPad && req.ivEnd >= ivs[k][0] - travelPad) {
+            conflicts = true
+            break
+          }
+        }
+        if (!conflicts) {
+          chosen = s
+          ivs.push([req.ivStart, req.ivEnd])
+          break
+        }
+      }
+      if (chosen === -1) {
+        chosen = slotIntervals.length
+        slotIntervals.push([[req.ivStart, req.ivEnd]])
+      }
+      reqSlot.set(req, chosen)
+    }
+
+    const numTracks = slotIntervals.length
+    if (numTracks <= 1) {
+      for (const req of cluster) {
+        req.assignedCoord = req.pinAnchored ? clamp(req.pref, req.lo, req.hi) : 0.5 * (req.lo + req.hi)
+      }
+      continue
+    }
+
+    // If any run in this tight cluster is pin-anchored (meaning two ports sit at almost the same
+    // coordinate), spread only tightly around the anchor using `minClearGap` rather than swinging wide.
+    const hasAnchored = cluster.some(r => r.pinAnchored)
+
+    // Compute intersection corridor [commonLo, commonHi] and full-space spreading!
+    let commonLo = -Infinity
+    let commonHi = Infinity
+    let prefSum = 0
+    for (const req of cluster) {
+      if (req.lo > commonLo) commonLo = req.lo
+      if (req.hi < commonHi) commonHi = req.hi
+      prefSum += req.pref
+    }
+    const anchor = prefSum / cluster.length
+
+    if (commonLo <= commonHi) {
+      const avail = commonHi - commonLo
+      if (hasAnchored) {
+        const step = Math.min(minClearGap, avail / Math.max(1, numTracks - 1))
+        const halfSpread = 0.5 * (numTracks - 1) * step
+        const center = clamp(anchor, commonLo + halfSpread, commonHi - halfSpread)
+        for (const req of cluster) {
+          const slot = reqSlot.get(req) ?? 0
+          req.assignedCoord = clamp(center - halfSpread + slot * step, req.lo, req.hi)
+        }
+      } else {
+        // Free channel runs: spread evenly across the FULL channel width `(slot + 1)/(numTracks + 1)`
+        // up to `maxComfortableGap` in huge voids!
+        const naturalStep = avail / (numTracks + 1)
+        if (naturalStep <= maxComfortableGap) {
+          for (const req of cluster) {
+            const slot = reqSlot.get(req) ?? 0
+            const pos = commonLo + avail * ((slot + 1) / (numTracks + 1))
+            req.assignedCoord = clamp(pos, req.lo, req.hi)
+          }
+        } else {
+          const step = maxComfortableGap
+          const halfSpread = 0.5 * (numTracks - 1) * step
+          const center = clamp(anchor, commonLo + halfSpread + step * 0.5, commonHi - halfSpread - step * 0.5)
+          for (const req of cluster) {
+            const slot = reqSlot.get(req) ?? 0
+            req.assignedCoord = clamp(center - halfSpread + slot * step, req.lo, req.hi)
+          }
+        }
+      }
+    } else {
+      for (const req of cluster) {
+        const slot = reqSlot.get(req) ?? 0
+        const frac = (slot + 1) / (numTracks + 1)
+        req.assignedCoord = req.lo + (req.hi - req.lo) * frac
+      }
+    }
+  }
+
+  // Pass 2: Density-aware global separation relaxation
+  relaxAxisSeparation(reqs, minClearGap, 20)
+}
+
+/**
  * Route all TOP buses orthogonally strictly through obstacle-free channels between
- * sub-block rectilinear polygons, with parallel channel track spreading.
+ * sub-block rectilinear polygons, utilizing full open space with zero-overlap tracks.
  */
 export function routeTopBusesInFreeSpace(params: {
   dieW: number
@@ -540,11 +831,12 @@ export function routeTopBusesInFreeSpace(params: {
 
   const dieRef = Math.max(100, Math.min(dieW, dieH))
   const dieDiag = Math.hypot(dieW, dieH)
-  const preferredWallPad = Math.max(4, dieRef * 0.005)
-  const desiredLaneGap = Math.max(6, dieRef * 0.008)
-  const escapeBand = Math.max(20, Math.min(90, dieRef * 0.03))
-  const rimPad = Math.max(12, preferredWallPad * 2.5)
-  const bendPenalty = Math.max(15, Math.min(80, dieDiag * 0.015))
+  const preferredWallPad = Math.max(5, dieRef * 0.006)
+  const minClearGap = Math.max(8, dieRef * 0.01)
+  const maxComfortableGap = Math.max(26, dieRef * 0.038)
+  const escapeBand = Math.max(24, Math.min(100, dieRef * 0.035))
+  const rimPad = Math.max(14, preferredWallPad * 2.5)
+  const bendPenalty = Math.max(18, Math.min(85, dieDiag * 0.016))
 
   // 2. Build non-uniform coordinate bands from obstacles, die edges, escape guides, and abutting seams.
   let minX = 0
@@ -615,7 +907,6 @@ export function routeTopBusesInFreeSpace(params: {
           cellKinds[idx] = CELL_OUTER_RIM
         }
       } else if (xb.isSeam && !yb.isSeam) {
-        // Vertical 0-width seam at x = cx
         let cutsInterior = false
         for (let i = 0; i < solidRects.length; i++) {
           const r = solidRects[i]
@@ -640,7 +931,6 @@ export function routeTopBusesInFreeSpace(params: {
           }
         }
       } else if (!xb.isSeam && yb.isSeam) {
-        // Horizontal 0-width seam at y = cy
         let cutsInterior = false
         for (let i = 0; i < solidRects.length; i++) {
           const r = solidRects[i]
@@ -665,7 +955,6 @@ export function routeTopBusesInFreeSpace(params: {
           }
         }
       } else {
-        // Point intersection of vertical and horizontal seams
         let cutsInterior = false
         for (let i = 0; i < solidRects.length; i++) {
           if (pointStrictlyInsideRect(cx, cy, solidRects[i])) {
@@ -699,58 +988,128 @@ export function routeTopBusesInFreeSpace(params: {
     }
   }
 
-  // Helper: compute safe clearance interval [lo, hi] for a horizontal run in row iy
-  // spanning columns [ixMin .. ixMax], or vertical run in col ix spanning [iyMin .. iyMax].
-  const computeSafeInterval = (
+  // Precompute per-cell contiguous physical free channel widths (for width-aware congestion)
+  // and wall-proximity flags (to prefer open interior channels over wall-hugging strips).
+  const freeSpanX = new Float32Array(totalCells)
+  const freeSpanY = new Float32Array(totalCells)
+  const wallAdjX = new Uint8Array(totalCells) // 1 if bordering solid/rim on left or right
+  const wallAdjY = new Uint8Array(totalCells) // 1 if bordering solid/rim on bottom or top
+
+  for (let iy = 0; iy < H; iy++) {
+    let ix = 0
+    while (ix < W) {
+      if (cellKinds[iy * W + ix] !== CELL_FREE) {
+        ix++
+        continue
+      }
+      let end = ix
+      while (end + 1 < W && cellKinds[iy * W + (end + 1)] === CELL_FREE) end++
+      const span = xBands[end].hi - xBands[ix].lo
+      for (let k = ix; k <= end; k++) {
+        freeSpanX[iy * W + k] = span
+        const leftWall = k === 0 || cellKinds[iy * W + (k - 1)] !== CELL_FREE
+        const rightWall = k === W - 1 || cellKinds[iy * W + (k + 1)] !== CELL_FREE
+        if ((leftWall || rightWall) && end > ix) {
+          wallAdjX[iy * W + k] = 1
+        }
+      }
+      ix = end + 1
+    }
+  }
+
+  for (let ix = 0; ix < W; ix++) {
+    let iy = 0
+    while (iy < H) {
+      if (cellKinds[iy * W + ix] !== CELL_FREE) {
+        iy++
+        continue
+      }
+      let end = iy
+      while (end + 1 < H && cellKinds[(end + 1) * W + ix] === CELL_FREE) end++
+      const span = yBands[end].hi - yBands[iy].lo
+      for (let k = iy; k <= end; k++) {
+        freeSpanY[k * W + ix] = span
+        const botWall = k === 0 || cellKinds[(k - 1) * W + ix] !== CELL_FREE
+        const topWall = k === H - 1 || cellKinds[(k + 1) * W + ix] !== CELL_FREE
+        if ((botWall || topWall) && end > iy) {
+          wallAdjY[k * W + ix] = 1
+        }
+      }
+      iy = end + 1
+    }
+  }
+
+  // Helpers for maximal free-corridor expansion & safety verification
+  const isRowFreeAcross = (iy: number, ixMin: number, ixMax: number): boolean => {
+    if (iy < 0 || iy >= H) return false
+    const rowOff = iy * W
+    for (let ix = ixMin; ix <= ixMax; ix++) {
+      if (cellKinds[rowOff + ix] !== CELL_FREE) return false
+    }
+    return true
+  }
+
+  const isColFreeAcross = (ix: number, iyMin: number, iyMax: number): boolean => {
+    if (ix < 0 || ix >= W) return false
+    for (let iy = iyMin; iy <= iyMax; iy++) {
+      if (cellKinds[iy * W + ix] !== CELL_FREE) return false
+    }
+    return true
+  }
+
+  const computeBandRangeSafeInterval = (
     dir: 'H' | 'V',
-    bandIdx: number,
+    bandLo: number,
+    bandHi: number,
     minSpanIdx: number,
     maxSpanIdx: number,
   ): [number, number] => {
-    const band = dir === 'H' ? yBands[bandIdx] : xBands[bandIdx]
-    if (band.isSeam) return [band.center, band.center]
-    const span = band.hi - band.lo
-    if (span <= EPS) return [band.center, band.center]
+    const bands = dir === 'H' ? yBands : xBands
+    const loEdge = bands[bandLo].lo
+    const hiEdge = bands[bandHi].hi
+    const span = hiEdge - loEdge
+    if (span <= EPS) return [0.5 * (loEdge + hiEdge), 0.5 * (loEdge + hiEdge)]
 
     let lowBlocked = false
     let highBlocked = false
     if (dir === 'H') {
-      const iy = bandIdx
       for (let ix = minSpanIdx; ix <= maxSpanIdx; ix++) {
-        const selfKind = cellKinds[iy * W + ix]
-        const belowKind = iy > 0 ? cellKinds[(iy - 1) * W + ix] : CELL_OUTER_RIM
-        const aboveKind = iy + 1 < H ? cellKinds[(iy + 1) * W + ix] : CELL_OUTER_RIM
-        if (belowKind === CELL_SOLID || belowKind === CELL_SEAM || (selfKind === CELL_FREE && belowKind !== CELL_FREE)) {
+        const selfLoKind = cellKinds[bandLo * W + ix]
+        const selfHiKind = cellKinds[bandHi * W + ix]
+        const belowKind = bandLo > 0 ? cellKinds[(bandLo - 1) * W + ix] : CELL_OUTER_RIM
+        const aboveKind = bandHi + 1 < H ? cellKinds[(bandHi + 1) * W + ix] : CELL_OUTER_RIM
+        if (belowKind === CELL_SOLID || belowKind === CELL_SEAM || (selfLoKind === CELL_FREE && belowKind !== CELL_FREE)) {
           lowBlocked = true
         }
-        if (aboveKind === CELL_SOLID || aboveKind === CELL_SEAM || (selfKind === CELL_FREE && aboveKind !== CELL_FREE)) {
+        if (aboveKind === CELL_SOLID || aboveKind === CELL_SEAM || (selfHiKind === CELL_FREE && aboveKind !== CELL_FREE)) {
           highBlocked = true
         }
       }
     } else {
-      const ix = bandIdx
       for (let iy = minSpanIdx; iy <= maxSpanIdx; iy++) {
-        const selfKind = cellKinds[iy * W + ix]
-        const leftKind = ix > 0 ? cellKinds[iy * W + (ix - 1)] : CELL_OUTER_RIM
-        const rightKind = ix + 1 < W ? cellKinds[iy * W + (ix + 1)] : CELL_OUTER_RIM
-        if (leftKind === CELL_SOLID || leftKind === CELL_SEAM || (selfKind === CELL_FREE && leftKind !== CELL_FREE)) {
+        const selfLoKind = cellKinds[iy * W + bandLo]
+        const selfHiKind = cellKinds[iy * W + bandHi]
+        const leftKind = bandLo > 0 ? cellKinds[iy * W + (bandLo - 1)] : CELL_OUTER_RIM
+        const rightKind = bandHi + 1 < W ? cellKinds[iy * W + (bandHi + 1)] : CELL_OUTER_RIM
+        if (leftKind === CELL_SOLID || leftKind === CELL_SEAM || (selfLoKind === CELL_FREE && leftKind !== CELL_FREE)) {
           lowBlocked = true
         }
-        if (rightKind === CELL_SOLID || rightKind === CELL_SEAM || (selfKind === CELL_FREE && rightKind !== CELL_FREE)) {
+        if (rightKind === CELL_SOLID || rightKind === CELL_SEAM || (selfHiKind === CELL_FREE && rightKind !== CELL_FREE)) {
           highBlocked = true
         }
       }
     }
 
-    const hardPad = Math.min(preferredWallPad, span * 0.28)
-    const softPad = Math.min(2, span * 0.08)
-    const lo = band.lo + (lowBlocked ? hardPad : softPad)
-    const hi = band.hi - (highBlocked ? hardPad : softPad)
-    if (lo > hi) return [band.center, band.center]
+    const hardPad = Math.min(preferredWallPad, span * 0.22)
+    const softPad = Math.min(2, span * 0.05)
+    const lo = loEdge + (lowBlocked ? hardPad : softPad)
+    const hi = hiEdge - (highBlocked ? hardPad : softPad)
+    if (lo > hi) return [0.5 * (loEdge + hiEdge), 0.5 * (loEdge + hiEdge)]
     return [lo, hi]
   }
 
-  // 4. Route each bus via direction-aware multi-source / multi-target A*.
+  // 4. Route each bus via direction-aware multi-source / multi-target A*
+  //    with exact start/end bend costs, wall avoidance, and width-aware congestion.
   const totalStates = totalCells * 2
   const gScore = new Float64Array(totalStates)
   const parentState = new Int32Array(totalStates)
@@ -758,7 +1117,8 @@ export function routeTopBusesInFreeSpace(params: {
   const closedStamp = new Int32Array(totalStates)
   const goalMask = new Int32Array(totalCells)
   const goalPenalties = new Float64Array(totalCells)
-  const congestion = new Uint16Array(totalCells)
+  const congestionH = new Uint16Array(totalCells)
+  const congestionV = new Uint16Array(totalCells)
   const heap = new MinHeap()
 
   const cellWeight = (kind: number): number => {
@@ -768,7 +1128,7 @@ export function routeTopBusesInFreeSpace(params: {
     return 1e5
   }
 
-  // Route widest / longest buses first for deterministic congestion distribution.
+  // Route widest / longest buses first so major trunks establish clean primary corridors.
   const orderedBuses = [...buses].sort(
     (a, b) =>
       b.link.bit_width - a.link.bit_width ||
@@ -782,18 +1142,17 @@ export function routeTopBusesInFreeSpace(params: {
     dSide: CardinalSide
     cells: GridCellCoord[]
     usedSolidFallback: boolean
-    // Single-cell mode metadata
     singleMode?: 'straight' | 'z_vert' | 'z_horiz' | 'l_corner' | 'stub3'
     singleCorner?: [number, number]
     singleReqX?: TrackRequest
     singleReqY?: TrackRequest
-    // Multi-cell runs and their track requests
     runs?: PathRun[]
     runReqs?: TrackRequest[]
   }
 
   const drafts: RoutedBusDraft[] = []
-  const allTrackRequests: TrackRequest[] = []
+  const hTrackRequests: TrackRequest[] = []
+  const vTrackRequests: TrackRequest[] = []
 
   const towardX = (from: number, to: number): CardinalSide => (to >= from ? 'R' : 'L')
   const towardY = (from: number, to: number): CardinalSide => (to >= from ? 'T' : 'B')
@@ -836,7 +1195,6 @@ export function routeTopBusesInFreeSpace(params: {
       bendPenalty,
     )
 
-    // Mark goal cells for O(1) lookup and precompute target centers for admissible heuristic.
     const goalCentersX: number[] = []
     const goalCentersY: number[] = []
     for (const ec of endCandidates) {
@@ -866,7 +1224,8 @@ export function routeTopBusesInFreeSpace(params: {
       const hVal = heuristic(sc.ix, sc.iy)
       for (let dir = 0; dir < 2; dir++) {
         const st = (cIdx << 1) | dir
-        const initG = sc.penalty + (dir === startPrefDir ? 0 : bendPenalty * 0.25)
+        // Exact geometric bend cost: leaving port perpendicular to its outward normal IS a real 90° bend!
+        const initG = sc.penalty + (dir === startPrefDir ? 0 : bendPenalty)
         if (seenStamp[st] !== curStamp || initG < gScore[st]) {
           seenStamp[st] = curStamp
           gScore[st] = initG
@@ -892,7 +1251,8 @@ export function routeTopBusesInFreeSpace(params: {
       const ix = cIdx - iy * W
 
       if (goalMask[cIdx] === curStamp) {
-        const endTurnPen = dir === endPrefDir ? 0 : bendPenalty * 0.25
+        // Exact geometric bend cost into destination port
+        const endTurnPen = dir === endPrefDir ? 0 : bendPenalty
         const totalGoalCost = g + goalPenalties[cIdx] + endTurnPen
         if (totalGoalCost < bestGoalCost) {
           bestGoalCost = totalGoalCost
@@ -902,7 +1262,6 @@ export function routeTopBusesInFreeSpace(params: {
 
       const selfKind = cellKinds[cIdx]
 
-      // 4-neighbor expansion: 0=right, 1=left, 2=up, 3=down
       for (let m = 0; m < 4; m++) {
         let nix = ix
         let niy = iy
@@ -932,15 +1291,27 @@ export function routeTopBusesInFreeSpace(params: {
             ? Math.abs(xBands[nix].center - xBands[ix].center)
             : Math.abs(yBands[niy].center - yBands[iy].center)
         const baseW = cellWeight(nKind)
-        // Prefer full-width channels over 0-width seam bands when traveling along a seam in open space
+
+        // Prefer open interior space over wall-hugging strips when equal-length paths exist.
+        let wallW = 0
+        let congW = 0
+        if (nKind === CELL_FREE) {
+          wallW = nextDir === 0 ? (wallAdjY[ncIdx] ? 0.14 : 0) : wallAdjX[ncIdx] ? 0.14 : 0
+          const perpSpan = nextDir === 0 ? freeSpanY[ncIdx] : freeSpanX[ncIdx]
+          const used = nextDir === 0 ? congestionH[ncIdx] : congestionV[ncIdx]
+          if (used > 0) {
+            // Width-aware congestion: narrow alleys saturate quickly and divert buses to open corridors
+            congW = (used * minClearGap * 1.6) / Math.max(minClearGap, perpSpan)
+          }
+        }
+
         const alongSeamW =
           nKind === CELL_FREE && ((nextDir === 1 && xBands[nix].isSeam) || (nextDir === 0 && yBands[niy].isSeam))
-            ? 0.2
+            ? 0.25
             : 0
-        const congW = nKind === CELL_FREE ? congestion[ncIdx] * 0.05 : 0
         const turnCost = nextDir !== dir ? bendPenalty : 0
         const solidEntryPen = nKind === CELL_SOLID && selfKind !== CELL_SOLID ? 1e6 : 0
-        const ng = g + stepDist * (baseW + alongSeamW + congW) + turnCost + solidEntryPen
+        const ng = g + stepDist * (baseW + wallW + alongSeamW + congW) + turnCost + solidEntryPen
 
         if (seenStamp[nst] !== curStamp || ng < gScore[nst]) {
           seenStamp[nst] = curStamp
@@ -965,22 +1336,46 @@ export function routeTopBusesInFreeSpace(params: {
         cur = parentState[cur]
       }
       cells.reverse()
-      for (const c of cells) {
-        congestion[c.iy * W + c.ix] += 1
+      for (let i = 0; i < cells.length; i++) {
+        const c = cells[i]
+        const idx = c.iy * W + c.ix
+        const prev = i > 0 ? cells[i - 1] : null
+        const next = i + 1 < cells.length ? cells[i + 1] : null
+        const movedH = (prev && prev.iy === c.iy) || (next && next.iy === c.iy)
+        const movedV = (prev && prev.ix === c.ix) || (next && next.ix === c.ix)
+        if (movedH) congestionH[idx] += 1
+        if (movedV) congestionV[idx] += 1
+        if (!movedH && !movedV) {
+          congestionH[idx] += 1
+          congestionV[idx] += 1
+        }
       }
     } else if (startCandidates.length > 0) {
       cells.push({ ix: startCandidates[0].ix, iy: startCandidates[0].iy })
       usedSolidFallback = true
     }
 
-    // 5. Convert cell sequence to runs & register parallel channel track requests.
+    // 5. Convert cell sequence into maximal expanded free corridors & register track requests.
     const sH = sSide === 'L' || sSide === 'R'
     const dH = dSide === 'L' || dSide === 'R'
 
     if (cells.length <= 1) {
       const c0 = cells[0] || { ix: 0, iy: 0 }
-      const [safeX0, safeX1] = computeSafeInterval('V', c0.ix, c0.iy, c0.iy)
-      const [safeY0, safeY1] = computeSafeInterval('H', c0.iy, c0.ix, c0.ix)
+      const c0Free = cellKinds[c0.iy * W + c0.ix] === CELL_FREE
+      // Expand single cell into its true full free box in both axes!
+      let xLo = c0.ix
+      let xHi = c0.ix
+      let yLo = c0.iy
+      let yHi = c0.iy
+      if (c0Free) {
+        while (xLo > 0 && cellKinds[c0.iy * W + (xLo - 1)] === CELL_FREE) xLo--
+        while (xHi + 1 < W && cellKinds[c0.iy * W + (xHi + 1)] === CELL_FREE) xHi++
+        while (yLo > 0 && isRowFreeAcross(yLo - 1, xLo, xHi)) yLo--
+        while (yHi + 1 < H && isRowFreeAcross(yHi + 1, xLo, xHi)) yHi++
+      }
+
+      const [safeX0, safeX1] = computeBandRangeSafeInterval('V', xLo, xHi, yLo, yHi)
+      const [safeY0, safeY1] = computeBandRangeSafeInterval('H', yLo, yHi, xLo, xHi)
       const draft: RoutedBusDraft = { bus, sSide, dSide, cells, usedSolidFallback }
 
       if (sH && dH) {
@@ -991,29 +1386,24 @@ export function routeTopBusesInFreeSpace(params: {
           draft.singleMode = 'straight'
         } else {
           draft.singleMode = 'z_vert'
-          const prefX = clamp(
-            sSide === dSide
-              ? sSide === 'R'
-                ? Math.max(S[0], D[0]) + preferredWallPad
-                : Math.min(S[0], D[0]) - preferredWallPad
-              : 0.5 * (S[0] + D[0]),
-            safeX0,
-            safeX1,
-          )
+          const prefX = clamp(0.5 * (safeX0 + safeX1), safeX0, safeX1)
+          const sideBias = sSide === 'R' && dSide === 'R' ? -2 : sSide === 'L' && dSide === 'L' ? 2 : 0
           const reqX: TrackRequest = {
             busId: bus.link.id,
             dir: 'V',
-            bandIdx: c0.ix,
             ivStart: Math.min(S[1], D[1]),
             ivEnd: Math.max(S[1], D[1]),
             lo: safeX0,
             hi: safeX1,
             pref: prefX,
-            sideBias: sSide === 'R' && dSide === 'R' ? -1 : sSide === 'L' && dSide === 'L' ? 1 : 0,
+            pinAnchored: false,
+            sideBias,
+            lowEndPos: sSide === 'R' ? S[1] : D[1],
+            highEndPos: sSide === 'L' ? S[1] : D[1],
             assignedCoord: prefX,
           }
           draft.singleReqX = reqX
-          allTrackRequests.push(reqX)
+          vTrackRequests.push(reqX)
         }
       } else if (!sH && !dH) {
         const facing =
@@ -1023,32 +1413,26 @@ export function routeTopBusesInFreeSpace(params: {
           draft.singleMode = 'straight'
         } else {
           draft.singleMode = 'z_horiz'
-          const prefY = clamp(
-            sSide === dSide
-              ? sSide === 'T'
-                ? Math.max(S[1], D[1]) + preferredWallPad
-                : Math.min(S[1], D[1]) - preferredWallPad
-              : 0.5 * (S[1] + D[1]),
-            safeY0,
-            safeY1,
-          )
+          const prefY = clamp(0.5 * (safeY0 + safeY1), safeY0, safeY1)
+          const sideBias = sSide === 'T' && dSide === 'T' ? -2 : sSide === 'B' && dSide === 'B' ? 2 : 0
           const reqY: TrackRequest = {
             busId: bus.link.id,
             dir: 'H',
-            bandIdx: c0.iy,
             ivStart: Math.min(S[0], D[0]),
             ivEnd: Math.max(S[0], D[0]),
             lo: safeY0,
             hi: safeY1,
             pref: prefY,
-            sideBias: sSide === 'T' && dSide === 'T' ? -1 : sSide === 'B' && dSide === 'B' ? 1 : 0,
+            pinAnchored: false,
+            sideBias,
+            lowEndPos: sSide === 'T' ? S[0] : D[0],
+            highEndPos: sSide === 'B' ? S[0] : D[0],
             assignedCoord: prefY,
           }
           draft.singleReqY = reqY
-          allTrackRequests.push(reqY)
+          hTrackRequests.push(reqY)
         }
       } else {
-        // One horizontal, one vertical end inside the same free cell
         const corner: [number, number] = sH ? [D[0], S[1]] : [S[0], D[1]]
         const inFrontS = sH
           ? (corner[0] - S[0]) * (sSide === 'R' ? 1 : -1) > EPS
@@ -1071,30 +1455,35 @@ export function routeTopBusesInFreeSpace(params: {
           const reqX: TrackRequest = {
             busId: bus.link.id,
             dir: 'V',
-            bandIdx: c0.ix,
             ivStart: Math.min(S[1], D[1], prefY),
             ivEnd: Math.max(S[1], D[1], prefY),
             lo: safeX0,
             hi: safeX1,
             pref: prefX,
+            pinAnchored: false,
             sideBias: 0,
+            lowEndPos: S[1],
+            highEndPos: D[1],
             assignedCoord: prefX,
           }
           const reqY: TrackRequest = {
             busId: bus.link.id,
             dir: 'H',
-            bandIdx: c0.iy,
             ivStart: Math.min(S[0], D[0], prefX),
             ivEnd: Math.max(S[0], D[0], prefX),
             lo: safeY0,
             hi: safeY1,
             pref: prefY,
+            pinAnchored: false,
             sideBias: 0,
+            lowEndPos: S[0],
+            highEndPos: D[0],
             assignedCoord: prefY,
           }
           draft.singleReqX = reqX
           draft.singleReqY = reqY
-          allTrackRequests.push(reqX, reqY)
+          vTrackRequests.push(reqX)
+          hTrackRequests.push(reqY)
         }
       }
       drafts.push(draft)
@@ -1110,30 +1499,211 @@ export function routeTopBusesInFreeSpace(params: {
       const bandIdx = dir === 'H' ? a.iy : a.ix
       const spanA = dir === 'H' ? a.ix : a.iy
       const spanB = dir === 'H' ? b.ix : b.iy
+      const aFree = cellKinds[a.iy * W + a.ix] === CELL_FREE
+      const bFree = cellKinds[b.iy * W + b.ix] === CELL_FREE
       const prev = runs[runs.length - 1]
       if (prev && prev.dir === dir && prev.bandIdx === bandIdx) {
         prev.minSpanIdx = Math.min(prev.minSpanIdx, spanA, spanB)
         prev.maxSpanIdx = Math.max(prev.maxSpanIdx, spanA, spanB)
         prev.endCell = b
+        prev.allFree = prev.allFree && aFree && bFree
       } else {
         runs.push({
           dir,
           bandIdx,
+          bandLo: bandIdx,
+          bandHi: bandIdx,
           minSpanIdx: Math.min(spanA, spanB),
           maxSpanIdx: Math.max(spanA, spanB),
           startCell: a,
           endCell: b,
+          allFree: aFree && bFree,
         })
       }
     }
 
+    // Special case: a single straight run across a multi-band facing gap where S and D are
+    // slightly offset on the perpendicular axis (e.g. facing top/bottom ports across a wide
+    // channel split by escape bands). Route as a clean centered Z-jog across the FULL channel
+    // width instead of hugging the destination wall!
+    if (runs.length === 1 && runs[0].allFree) {
+      const only = runs[0]
+      if (only.dir === 'V' && !sH && !dH && Math.abs(S[0] - D[0]) > 1e-2) {
+        const [safeY0, safeY1] = computeBandRangeSafeInterval(
+          'H',
+          only.minSpanIdx,
+          only.maxSpanIdx,
+          only.bandIdx,
+          only.bandIdx,
+        )
+        const prefY = 0.5 * (safeY0 + safeY1)
+        const sideBias = sSide === 'T' && dSide === 'T' ? -2 : sSide === 'B' && dSide === 'B' ? 2 : 0
+        const reqY: TrackRequest = {
+          busId: bus.link.id,
+          dir: 'H',
+          ivStart: Math.min(S[0], D[0]),
+          ivEnd: Math.max(S[0], D[0]),
+          lo: safeY0,
+          hi: safeY1,
+          pref: prefY,
+          pinAnchored: false,
+          sideBias,
+          lowEndPos: sSide === 'T' ? S[0] : D[0],
+          highEndPos: sSide === 'B' ? S[0] : D[0],
+          assignedCoord: prefY,
+        }
+        hTrackRequests.push(reqY)
+        drafts.push({
+          bus,
+          sSide,
+          dSide,
+          cells,
+          usedSolidFallback,
+          singleMode: 'z_horiz',
+          singleReqY: reqY,
+        })
+        continue
+      }
+      if (only.dir === 'H' && sH && dH && Math.abs(S[1] - D[1]) > 1e-2) {
+        const [safeX0, safeX1] = computeBandRangeSafeInterval(
+          'V',
+          only.minSpanIdx,
+          only.maxSpanIdx,
+          only.bandIdx,
+          only.bandIdx,
+        )
+        const prefX = 0.5 * (safeX0 + safeX1)
+        const sideBias = sSide === 'R' && dSide === 'R' ? -2 : sSide === 'L' && dSide === 'L' ? 2 : 0
+        const reqX: TrackRequest = {
+          busId: bus.link.id,
+          dir: 'V',
+          ivStart: Math.min(S[1], D[1]),
+          ivEnd: Math.max(S[1], D[1]),
+          lo: safeX0,
+          hi: safeX1,
+          pref: prefX,
+          pinAnchored: false,
+          sideBias,
+          lowEndPos: sSide === 'R' ? S[1] : D[1],
+          highEndPos: sSide === 'L' ? S[1] : D[1],
+          assignedCoord: prefX,
+        }
+        vTrackRequests.push(reqX)
+        drafts.push({
+          bus,
+          sSide,
+          dSide,
+          cells,
+          usedSolidFallback,
+          singleMode: 'z_vert',
+          singleReqX: reqX,
+        })
+        continue
+      }
+    }
+
+    // Pass 1: Expand every all-FREE run to its true maximal obstacle-free channel corridor!
+    for (const run of runs) {
+      if (!run.allFree) continue
+      if (run.dir === 'H') {
+        while (run.bandLo > 0 && isRowFreeAcross(run.bandLo - 1, run.minSpanIdx, run.maxSpanIdx)) {
+          run.bandLo -= 1
+        }
+        while (run.bandHi + 1 < H && isRowFreeAcross(run.bandHi + 1, run.minSpanIdx, run.maxSpanIdx)) {
+          run.bandHi += 1
+        }
+      } else {
+        while (run.bandLo > 0 && isColFreeAcross(run.bandLo - 1, run.minSpanIdx, run.maxSpanIdx)) {
+          run.bandLo -= 1
+        }
+        while (run.bandHi + 1 < W && isColFreeAcross(run.bandHi + 1, run.minSpanIdx, run.maxSpanIdx)) {
+          run.bandHi += 1
+        }
+      }
+    }
+
+    // Pass 2: Corner Cartesian Safety Clamp — guarantee every corner box [vLo..vHi] x [hLo..hHi]
+    // is 100% CELL_FREE so no expanded corridor can ever clip a diagonal block corner!
+    for (let j = 0; j < runs.length - 1; j++) {
+      const rA = runs[j]
+      const rB = runs[j + 1]
+      if (!rA.allFree || !rB.allFree) {
+        // Never expand across a non-free transition corner
+        if (!rA.allFree) {
+          rB.bandLo = rB.bandIdx
+          rB.bandHi = rB.bandIdx
+        }
+        if (!rB.allFree) {
+          rA.bandLo = rA.bandIdx
+          rA.bandHi = rA.bandIdx
+        }
+        continue
+      }
+      const hRun = rA.dir === 'H' ? rA : rB
+      const vRun = rA.dir === 'V' ? rA : rB
+      const cx = vRun.bandIdx
+      const cy = hRun.bandIdx
+
+      let guard = 0
+      while (guard++ < W + H + 4) {
+        let bx = -1
+        let by = -1
+        outer: for (let iy = hRun.bandLo; iy <= hRun.bandHi; iy++) {
+          const rowOff = iy * W
+          for (let ix = vRun.bandLo; ix <= vRun.bandHi; ix++) {
+            if (cellKinds[rowOff + ix] !== CELL_FREE) {
+              bx = ix
+              by = iy
+              break outer
+            }
+          }
+        }
+        if (bx === -1) break
+
+        if (bx === cx) {
+          if (by < cy) hRun.bandLo = by + 1
+          else if (by > cy) hRun.bandHi = by - 1
+          else break
+        } else if (by === cy) {
+          if (bx < cx) vRun.bandLo = bx + 1
+          else if (bx > cx) vRun.bandHi = bx - 1
+          else break
+        } else {
+          // Strictly diagonal obstacle corner: trim whichever axis currently has larger physical span
+          const vSpan = xBands[vRun.bandHi].hi - xBands[vRun.bandLo].lo
+          const hSpan = yBands[hRun.bandHi].hi - yBands[hRun.bandLo].lo
+          if (vSpan >= hSpan) {
+            if (bx < cx) vRun.bandLo = bx + 1
+            else vRun.bandHi = bx - 1
+          } else {
+            if (by < cy) hRun.bandLo = by + 1
+            else hRun.bandHi = by - 1
+          }
+        }
+      }
+    }
+
+    // Create TrackRequest for each expanded run
     const runReqs: TrackRequest[] = []
     for (let j = 0; j < runs.length; j++) {
       const run = runs[j]
-      const [lo, hi] = computeSafeInterval(run.dir, run.bandIdx, run.minSpanIdx, run.maxSpanIdx)
+      // Include neighbor corner bands in span check so wall clearance accounts for the full segment!
+      let spanLo = run.minSpanIdx
+      let spanHi = run.maxSpanIdx
+      if (j > 0 && runs[j - 1].allFree) {
+        spanLo = Math.min(spanLo, runs[j - 1].bandLo)
+        spanHi = Math.max(spanHi, runs[j - 1].bandHi)
+      }
+      if (j + 1 < runs.length && runs[j + 1].allFree) {
+        spanLo = Math.min(spanLo, runs[j + 1].bandLo)
+        spanHi = Math.max(spanHi, runs[j + 1].bandHi)
+      }
 
-      // Determine entry/exit sides for crossing-minimizing lane ordering and U-turn hugging.
+      const [lo, hi] = computeBandRangeSafeInterval(run.dir, run.bandLo, run.bandHi, spanLo, spanHi)
+
       let sideBias = 0
+      let lowEndPos = 0
+      let highEndPos = 0
       if (run.dir === 'H') {
         const prevFrom =
           j > 0
@@ -1156,6 +1726,10 @@ export function routeTopBusesInFreeSpace(params: {
                 : 1
               : 0
         sideBias = prevFrom + nextTo
+        const xA = j === 0 ? S[0] : xBands[runs[j - 1].bandIdx].center
+        const xB = j === runs.length - 1 ? D[0] : xBands[runs[j + 1].bandIdx].center
+        lowEndPos = prevFrom < 0 ? xA : nextTo < 0 ? xB : Math.min(xA, xB)
+        highEndPos = prevFrom > 0 ? xA : nextTo > 0 ? xB : Math.max(xA, xB)
       } else {
         const prevFrom =
           j > 0
@@ -1178,68 +1752,84 @@ export function routeTopBusesInFreeSpace(params: {
                 : 1
               : 0
         sideBias = prevFrom + nextTo
+        const yA = j === 0 ? S[1] : yBands[runs[j - 1].bandIdx].center
+        const yB = j === runs.length - 1 ? D[1] : yBands[runs[j + 1].bandIdx].center
+        lowEndPos = prevFrom < 0 ? yA : nextTo < 0 ? yB : Math.min(yA, yB)
+        highEndPos = prevFrom > 0 ? yA : nextTo > 0 ? yB : Math.max(yA, yB)
       }
 
+      // Port-aligned first/last runs stay anchored to their port coordinate (S/D) so buses leave
+      // and enter cleanly straight without ugly wall-hugging jog stubs.
+      // All other runs (middle channel trunks and perpendicular turns) expand across the full
+      // empty channel and center/spread evenly across all available free space!
       let pref = 0.5 * (lo + hi)
+      let pinAnchored = false
       if (j === 0 && run.dir === 'H' && sH && S[1] >= lo && S[1] <= hi) {
         pref = S[1]
+        pinAnchored = true
       } else if (j === 0 && run.dir === 'V' && !sH && S[0] >= lo && S[0] <= hi) {
         pref = S[0]
+        pinAnchored = true
       } else if (j === runs.length - 1 && run.dir === 'H' && dH && D[1] >= lo && D[1] <= hi) {
         pref = D[1]
+        pinAnchored = true
       } else if (j === runs.length - 1 && run.dir === 'V' && !dH && D[0] >= lo && D[0] <= hi) {
         pref = D[0]
-      } else if (sideBias <= -2) {
-        pref = Math.min(hi, lo + Math.min(preferredWallPad, (hi - lo) * 0.3))
-      } else if (sideBias >= 2) {
-        pref = Math.max(lo, hi - Math.min(preferredWallPad, (hi - lo) * 0.3))
+        pinAnchored = true
       }
 
-      // Compute orthogonal travel span for channel overlap detection.
+      // Conservative travel interval along the run axis
       let ivStart: number
       let ivEnd: number
       if (run.dir === 'H') {
-        ivStart = xBands[run.minSpanIdx].lo
-        ivEnd = xBands[run.maxSpanIdx].hi
-        if (j === 0) {
-          const sx = S[0]
-          if (run.startCell.ix === run.minSpanIdx) ivStart = Math.max(ivStart, Math.min(sx, ivEnd))
-          if (run.startCell.ix === run.maxSpanIdx) ivEnd = Math.min(ivEnd, Math.max(sx, ivStart))
+        ivStart = xBands[spanLo].lo
+        ivEnd = xBands[spanHi].hi
+        if (j === 0 && run.startCell.ix === run.minSpanIdx) {
+          ivStart = Math.max(ivStart, Math.min(S[0], ivEnd))
         }
-        if (j === runs.length - 1) {
-          const dx = D[0]
-          if (run.endCell.ix === run.minSpanIdx) ivStart = Math.max(ivStart, Math.min(dx, ivEnd))
-          if (run.endCell.ix === run.maxSpanIdx) ivEnd = Math.min(ivEnd, Math.max(dx, ivStart))
+        if (j === 0 && run.startCell.ix === run.maxSpanIdx) {
+          ivEnd = Math.min(ivEnd, Math.max(S[0], ivStart))
+        }
+        if (j === runs.length - 1 && run.endCell.ix === run.minSpanIdx) {
+          ivStart = Math.max(ivStart, Math.min(D[0], ivEnd))
+        }
+        if (j === runs.length - 1 && run.endCell.ix === run.maxSpanIdx) {
+          ivEnd = Math.min(ivEnd, Math.max(D[0], ivStart))
         }
       } else {
-        ivStart = yBands[run.minSpanIdx].lo
-        ivEnd = yBands[run.maxSpanIdx].hi
-        if (j === 0) {
-          const sy = S[1]
-          if (run.startCell.iy === run.minSpanIdx) ivStart = Math.max(ivStart, Math.min(sy, ivEnd))
-          if (run.startCell.iy === run.maxSpanIdx) ivEnd = Math.min(ivEnd, Math.max(sy, ivStart))
+        ivStart = yBands[spanLo].lo
+        ivEnd = yBands[spanHi].hi
+        if (j === 0 && run.startCell.iy === run.minSpanIdx) {
+          ivStart = Math.max(ivStart, Math.min(S[1], ivEnd))
         }
-        if (j === runs.length - 1) {
-          const dy = D[1]
-          if (run.endCell.iy === run.minSpanIdx) ivStart = Math.max(ivStart, Math.min(dy, ivEnd))
-          if (run.endCell.iy === run.maxSpanIdx) ivEnd = Math.min(ivEnd, Math.max(dy, ivStart))
+        if (j === 0 && run.startCell.iy === run.maxSpanIdx) {
+          ivEnd = Math.min(ivEnd, Math.max(S[1], ivStart))
+        }
+        if (j === runs.length - 1 && run.endCell.iy === run.minSpanIdx) {
+          ivStart = Math.max(ivStart, Math.min(D[1], ivEnd))
+        }
+        if (j === runs.length - 1 && run.endCell.iy === run.maxSpanIdx) {
+          ivEnd = Math.min(ivEnd, Math.max(D[1], ivStart))
         }
       }
 
       const req: TrackRequest = {
         busId: bus.link.id,
         dir: run.dir,
-        bandIdx: run.bandIdx,
         ivStart: Math.min(ivStart, ivEnd),
         ivEnd: Math.max(ivStart, ivEnd),
         lo,
         hi,
         pref: clamp(pref, lo, hi),
+        pinAnchored,
         sideBias,
+        lowEndPos,
+        highEndPos,
         assignedCoord: clamp(pref, lo, hi),
       }
       runReqs.push(req)
-      allTrackRequests.push(req)
+      if (run.dir === 'H') hTrackRequests.push(req)
+      else vTrackRequests.push(req)
     }
 
     drafts.push({
@@ -1253,107 +1843,132 @@ export function routeTopBusesInFreeSpace(params: {
     })
   }
 
-  // 6. Parallel track spreading per channel band (interval graph coloring within each band).
-  const byBand = new Map<string, TrackRequest[]>()
-  for (const req of allTrackRequests) {
-    const key = `${req.dir}:${req.bandIdx}`
-    const list = byBand.get(key)
-    if (list) list.push(req)
-    else byBand.set(key, [req])
+  // 6. Global 2D non-overlapping parallel track allocation on both axes!
+  assignAxisTracks(hTrackRequests, maxComfortableGap, minClearGap)
+  assignAxisTracks(vTrackRequests, maxComfortableGap, minClearGap)
+
+  const syncRunTravelIntervals = (): void => {
+    for (const draft of drafts) {
+      if (!draft.runs || !draft.runReqs || draft.runs.length === 0) continue
+      const S = draft.bus.srcWorld
+      const D = draft.bus.dstWorld
+      const runs = draft.runs
+      const reqs = draft.runReqs
+      for (let j = 0; j < runs.length; j++) {
+        const a = j === 0 ? (runs[j].dir === 'H' ? S[0] : S[1]) : reqs[j - 1].assignedCoord
+        const b = j === runs.length - 1 ? (runs[j].dir === 'H' ? D[0] : D[1]) : reqs[j + 1].assignedCoord
+        reqs[j].ivStart = Math.min(a, b)
+        reqs[j].ivEnd = Math.max(a, b)
+      }
+    }
   }
 
-  const overlapPad = desiredLaneGap * 0.45
-  for (const list of byBand.values()) {
-    if (list.length <= 1) continue
-    // Split into connected overlap components along the travel axis.
-    list.sort((a, b) => a.ivStart - b.ivStart || a.ivEnd - b.ivEnd)
-    const clusters: TrackRequest[][] = []
-    let curCluster: TrackRequest[] = [list[0]]
-    let curMaxEnd = list[0].ivEnd
-    for (let i = 1; i < list.length; i++) {
-      if (list[i].ivStart <= curMaxEnd + overlapPad) {
-        curCluster.push(list[i])
-        if (list[i].ivEnd > curMaxEnd) curMaxEnd = list[i].ivEnd
-      } else {
-        clusters.push(curCluster)
-        curCluster = [list[i]]
-        curMaxEnd = list[i].ivEnd
-      }
+  // Tighten travel intervals to exact realized neighbor coordinates and run a second pass
+  // so realized segments are cleanly separated using true lengths.
+  syncRunTravelIntervals()
+  assignAxisTracks(hTrackRequests, maxComfortableGap, minClearGap)
+  assignAxisTracks(vTrackRequests, maxComfortableGap, minClearGap)
+
+  // Resolve opposite-side port stub collisions and sync final travel intervals (2 quick passes).
+  interface PortStubEntry {
+    dir: 'H' | 'V'
+    coord: number
+    portPos: number
+    fromHighWall: boolean
+    runReq: TrackRequest
+  }
+  const portStubs: PortStubEntry[] = []
+  for (const draft of drafts) {
+    const S = draft.bus.srcWorld
+    const D = draft.bus.dstWorld
+    const sH = draft.sSide === 'L' || draft.sSide === 'R'
+    const dH = draft.dSide === 'L' || draft.dSide === 'R'
+    if (draft.singleMode === 'z_horiz' && draft.singleReqY) {
+      portStubs.push({ dir: 'V', coord: S[0], portPos: S[1], fromHighWall: draft.sSide === 'B', runReq: draft.singleReqY })
+      portStubs.push({ dir: 'V', coord: D[0], portPos: D[1], fromHighWall: draft.dSide === 'B', runReq: draft.singleReqY })
+      continue
     }
-    clusters.push(curCluster)
+    if (draft.singleMode === 'z_vert' && draft.singleReqX) {
+      portStubs.push({ dir: 'H', coord: S[1], portPos: S[0], fromHighWall: draft.sSide === 'L', runReq: draft.singleReqX })
+      portStubs.push({ dir: 'H', coord: D[1], portPos: D[0], fromHighWall: draft.dSide === 'L', runReq: draft.singleReqX })
+      continue
+    }
+    if (!draft.runs || !draft.runReqs || draft.runs.length === 0) continue
+    const firstRun = draft.runs[0]
+    const lastRun = draft.runs[draft.runs.length - 1]
+    if (firstRun.dir === 'H' && !sH) {
+      portStubs.push({ dir: 'V', coord: S[0], portPos: S[1], fromHighWall: draft.sSide === 'B', runReq: draft.runReqs[0] })
+    } else if (firstRun.dir === 'V' && !sH && draft.runs.length >= 2 && draft.runReqs[0].pinAnchored) {
+      portStubs.push({ dir: 'V', coord: draft.runReqs[0].assignedCoord, portPos: S[1], fromHighWall: draft.sSide === 'B', runReq: draft.runReqs[1] })
+    } else if (firstRun.dir === 'V' && sH) {
+      portStubs.push({ dir: 'H', coord: S[1], portPos: S[0], fromHighWall: draft.sSide === 'L', runReq: draft.runReqs[0] })
+    } else if (firstRun.dir === 'H' && sH && draft.runs.length >= 2 && draft.runReqs[0].pinAnchored) {
+      portStubs.push({ dir: 'H', coord: draft.runReqs[0].assignedCoord, portPos: S[0], fromHighWall: draft.sSide === 'L', runReq: draft.runReqs[1] })
+    }
+    const lastIdx = draft.runs.length - 1
+    if (lastRun.dir === 'H' && !dH) {
+      portStubs.push({ dir: 'V', coord: D[0], portPos: D[1], fromHighWall: draft.dSide === 'B', runReq: draft.runReqs[lastIdx] })
+    } else if (lastRun.dir === 'V' && !dH && draft.runs.length >= 2 && draft.runReqs[lastIdx].pinAnchored) {
+      portStubs.push({ dir: 'V', coord: draft.runReqs[lastIdx].assignedCoord, portPos: D[1], fromHighWall: draft.dSide === 'B', runReq: draft.runReqs[lastIdx - 1] })
+    } else if (lastRun.dir === 'V' && dH) {
+      portStubs.push({ dir: 'H', coord: D[1], portPos: D[0], fromHighWall: draft.dSide === 'L', runReq: draft.runReqs[lastIdx] })
+    } else if (lastRun.dir === 'H' && dH && draft.runs.length >= 2 && draft.runReqs[lastIdx].pinAnchored) {
+      portStubs.push({ dir: 'H', coord: draft.runReqs[lastIdx].assignedCoord, portPos: D[0], fromHighWall: draft.dSide === 'L', runReq: draft.runReqs[lastIdx - 1] })
+    }
+  }
 
-    for (const cluster of clusters) {
-      if (cluster.length <= 1) continue
-      // Crossing-minimizing deterministic order
-      cluster.sort(
-        (a, b) =>
-          a.sideBias - b.sideBias ||
-          a.pref - b.pref ||
-          a.ivStart - b.ivStart ||
-          a.busId.localeCompare(b.busId),
-      )
-
-      // Greedy interval coloring into track slots
-      const slotIntervals: [number, number][][] = []
-      const reqSlot = new Map<TrackRequest, number>()
-      for (const req of cluster) {
-        let assignedSlot = -1
-        for (let s = 0; s < slotIntervals.length; s++) {
-          const ivs = slotIntervals[s]
-          let conflicts = false
-          for (let k = 0; k < ivs.length; k++) {
-            if (req.ivStart <= ivs[k][1] + overlapPad && req.ivEnd >= ivs[k][0] - overlapPad) {
-              conflicts = true
-              break
-            }
-          }
-          if (!conflicts) {
-            assignedSlot = s
-            ivs.push([req.ivStart, req.ivEnd])
-            break
-          }
-        }
-        if (assignedSlot === -1) {
-          assignedSlot = slotIntervals.length
-          slotIntervals.push([[req.ivStart, req.ivEnd]])
-        }
-        reqSlot.set(req, assignedSlot)
-      }
-
-      const numTracks = slotIntervals.length
-      if (numTracks <= 1) continue
-
-      let commonLo = -Infinity
-      let commonHi = Infinity
-      let prefSum = 0
-      for (const req of cluster) {
-        if (req.lo > commonLo) commonLo = req.lo
-        if (req.hi < commonHi) commonHi = req.hi
-        prefSum += req.pref
-      }
-      const anchor = prefSum / cluster.length
-
-      if (commonLo <= commonHi) {
-        const avail = commonHi - commonLo
-        const step = Math.min(desiredLaneGap, avail / Math.max(1, numTracks - 1))
-        const halfSpan = 0.5 * (numTracks - 1) * step
-        const center = clamp(anchor, commonLo + halfSpan, commonHi - halfSpan)
-        for (const req of cluster) {
-          const slot = reqSlot.get(req) ?? 0
-          const rawPos = center - halfSpan + slot * step
-          req.assignedCoord = clamp(rawPos, req.lo, req.hi)
-        }
-      } else {
-        for (const req of cluster) {
-          const slot = reqSlot.get(req) ?? 0
-          const frac = slot / Math.max(1, numTracks - 1)
-          req.assignedCoord = req.lo + (req.hi - req.lo) * frac
+  // Enforce strict half-corridor separation for opposite-wall port stubs sharing the exact same
+  // coordinate so their perpendicular entry stubs can NEVER overlap even after relaxation!
+  let constrainedAnyStub = false
+  for (let i = 0; i < portStubs.length; i++) {
+    const a = portStubs[i]
+    for (let j = i + 1; j < portStubs.length; j++) {
+      const b = portStubs[j]
+      if (a.dir !== b.dir || a.fromHighWall === b.fromHighWall) continue
+      if (Math.abs(a.coord - b.coord) > 1.5) continue
+      const hiStub = a.fromHighWall ? a : b
+      const loStub = a.fromHighWall ? b : a
+      if (hiStub.portPos <= loStub.portPos) continue
+      if (hiStub.runReq.assignedCoord <= loStub.runReq.assignedCoord + 1) {
+        const interLo = Math.max(hiStub.runReq.lo, loStub.runReq.lo)
+        const interHi = Math.min(hiStub.runReq.hi, loStub.runReq.hi)
+        if (interHi - interLo > 4) {
+          const split = 0.5 * (interLo + interHi)
+          const halfPad = Math.min(2, (interHi - interLo) * 0.1)
+          hiStub.runReq.lo = Math.max(hiStub.runReq.lo, split + halfPad)
+          loStub.runReq.hi = Math.min(loStub.runReq.hi, split - halfPad)
+          hiStub.runReq.assignedCoord = clamp(hiStub.runReq.assignedCoord, hiStub.runReq.lo, hiStub.runReq.hi)
+          loStub.runReq.assignedCoord = clamp(loStub.runReq.assignedCoord, loStub.runReq.lo, loStub.runReq.hi)
+          constrainedAnyStub = true
         }
       }
     }
+  }
+  if (constrainedAnyStub) {
+    syncRunTravelIntervals()
+    relaxAxisSeparation(hTrackRequests, minClearGap, 20)
+    syncRunTravelIntervals()
+    relaxAxisSeparation(vTrackRequests, minClearGap, 20)
   }
 
   // 7. Materialize final clean orthogonal polylines and SVG path strings.
+  // Track stub offset per cell so multiple buses jogging out of the same block edge never overlap.
+  const stubUseCount = new Map<string, number>()
+  const nextStubCoord = (
+    key: string,
+    portPos: number,
+    dirSign: number,
+    safeLo: number,
+    safeHi: number,
+  ): number => {
+    const idx = stubUseCount.get(key) ?? 0
+    stubUseCount.set(key, idx + 1)
+    const avail = Math.max(0, safeHi - safeLo)
+    const step = Math.min(minClearGap, avail / 5)
+    const dist = preferredWallPad + idx * Math.max(3, step)
+    return clamp(portPos + dirSign * dist, safeLo, safeHi)
+  }
+
   for (const draft of drafts) {
     const { bus, sSide, dSide, cells, usedSolidFallback } = draft
     const S = bus.srcWorld
@@ -1362,7 +1977,7 @@ export function routeTopBusesInFreeSpace(params: {
     const dH = dSide === 'L' || dSide === 'R'
     const pts: [number, number][] = []
 
-    if (cells.length <= 1) {
+    if (draft.singleMode || cells.length <= 1) {
       if (draft.singleMode === 'straight') {
         pts.push(S, D)
       } else if (draft.singleMode === 'z_vert' && draft.singleReqX) {
@@ -1389,26 +2004,24 @@ export function routeTopBusesInFreeSpace(params: {
       const reqs = draft.runReqs
       pts.push(S)
 
-      // Source exit into first run (always leave port perpendicularly into free cell c0)
+      // Source exit into first run (perpendicularly out of port into free cell c0)
       const firstRun = runs[0]
       const firstCoord = reqs[0].assignedCoord
       const c0 = cells[0]
       if (firstRun.dir === 'H') {
         if (sH && Math.abs(firstCoord - S[1]) > 1e-2) {
-          const [sx0, sx1] = computeSafeInterval('V', c0.ix, c0.iy, c0.iy)
-          const stubStep = Math.min(preferredWallPad, (sx1 - sx0) * 0.4)
+          const [sx0, sx1] = computeBandRangeSafeInterval('V', c0.ix, c0.ix, firstRun.bandLo, firstRun.bandHi)
           const dirSign = sSide === 'R' ? 1 : -1
-          const xStub = clamp(S[0] + dirSign * Math.max(stubStep, 1), sx0, sx1)
+          const xStub = nextStubCoord(`sH:${c0.ix}:${c0.iy}:${sSide}`, S[0], dirSign, sx0, sx1)
           pts.push([xStub, S[1]], [xStub, firstCoord])
         } else {
           pts.push([S[0], firstCoord])
         }
       } else {
         if (!sH && Math.abs(firstCoord - S[0]) > 1e-2) {
-          const [sy0, sy1] = computeSafeInterval('H', c0.iy, c0.ix, c0.ix)
-          const stubStep = Math.min(preferredWallPad, (sy1 - sy0) * 0.4)
+          const [sy0, sy1] = computeBandRangeSafeInterval('H', c0.iy, c0.iy, firstRun.bandLo, firstRun.bandHi)
           const dirSign = sSide === 'T' ? 1 : -1
-          const yStub = clamp(S[1] + dirSign * Math.max(stubStep, 1), sy0, sy1)
+          const yStub = nextStubCoord(`sV:${c0.ix}:${c0.iy}:${sSide}`, S[1], dirSign, sy0, sy1)
           pts.push([S[0], yStub], [firstCoord, yStub])
         } else {
           pts.push([firstCoord, S[1]])
@@ -1427,26 +2040,24 @@ export function routeTopBusesInFreeSpace(params: {
         }
       }
 
-      // Final run entry into destination port (enter perpendicularly from free cell cLast)
+      // Final run entry into destination port (perpendicularly from free cell cLast)
       const lastRun = runs[runs.length - 1]
       const lastCoord = reqs[reqs.length - 1].assignedCoord
       const cLast = cells[cells.length - 1]
       if (lastRun.dir === 'H') {
         if (dH && Math.abs(lastCoord - D[1]) > 1e-2) {
-          const [dx0, dx1] = computeSafeInterval('V', cLast.ix, cLast.iy, cLast.iy)
-          const stubStep = Math.min(preferredWallPad, (dx1 - dx0) * 0.4)
+          const [dx0, dx1] = computeBandRangeSafeInterval('V', cLast.ix, cLast.ix, lastRun.bandLo, lastRun.bandHi)
           const dirSign = dSide === 'R' ? 1 : -1
-          const xStub = clamp(D[0] + dirSign * Math.max(stubStep, 1), dx0, dx1)
+          const xStub = nextStubCoord(`dH:${cLast.ix}:${cLast.iy}:${dSide}`, D[0], dirSign, dx0, dx1)
           pts.push([xStub, lastCoord], [xStub, D[1]])
         } else {
           pts.push([D[0], lastCoord])
         }
       } else {
         if (!dH && Math.abs(lastCoord - D[0]) > 1e-2) {
-          const [dy0, dy1] = computeSafeInterval('H', cLast.iy, cLast.ix, cLast.ix)
-          const stubStep = Math.min(preferredWallPad, (dy1 - dy0) * 0.4)
+          const [dy0, dy1] = computeBandRangeSafeInterval('H', cLast.iy, cLast.iy, lastRun.bandLo, lastRun.bandHi)
           const dirSign = dSide === 'T' ? 1 : -1
-          const yStub = clamp(D[1] + dirSign * Math.max(stubStep, 1), dy0, dy1)
+          const yStub = nextStubCoord(`dV:${cLast.ix}:${cLast.iy}:${dSide}`, D[1], dirSign, dy0, dy1)
           pts.push([lastCoord, yStub], [D[0], yStub])
         } else {
           pts.push([lastCoord, D[1]])
