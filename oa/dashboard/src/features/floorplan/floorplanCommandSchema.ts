@@ -335,8 +335,8 @@ export type FloorplanAction =
       maxDensityPct?: number
       note?: string
     }
-  | { type: 'blockage.remove'; target: string }
-  | { type: 'blockage.restore'; target: string }
+  | { type: 'blockage.remove'; target: string; kind?: BlockageKind }
+  | { type: 'blockage.restore'; target: string; kind?: BlockageKind }
   | { type: 'blockage.focus'; target: string; select?: boolean }
   | { type: 'blockage.set_draw_mode'; kind: BlockageKind | null }
 
@@ -2092,9 +2092,13 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
 
     case 'blockage.remove':
     case 'blockage.restore': {
-      const target = asNonEmptyString(raw.target, 160)
+      const kind = typeof raw.kind === 'string' && VALID_BLOCKAGE_KINDS.has(raw.kind as BlockageKind)
+        ? (raw.kind as BlockageKind)
+        : undefined
+      const rawTarget = asNonEmptyString(raw.target, 160)
+      const target = rawTarget || (kind ? 'all' : undefined)
       if (!target) return { ok: false, errors: [`${type} requires non-empty target.`] }
-      return { ok: true, value: { type, target }, errors: [] }
+      return { ok: true, value: { type, target, ...(kind ? { kind } : {}) }, errors: [] }
     }
 
     case 'blockage.focus': {
@@ -3232,8 +3236,28 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'bound.remove': return `Bound '${action.nameOrId}' 삭제`
     case 'blockage.add': return `Blockage '${action.name || action.kind || 'soft'}' 추가`
     case 'blockage.update': return `Blockage '${action.target}' 수정`
-    case 'blockage.remove': return `Blockage '${action.target}' 삭제`
-    case 'blockage.restore': return `DEF Blockage '${action.target}' 복원`
+    case 'blockage.remove': {
+      const isAll = /^(all|\*|전체|모두|전부)$/i.test(action.target.trim())
+      const kindPrefix = action.kind === 'soft_blockage'
+        ? 'Soft '
+        : action.kind === 'partial_blockage'
+          ? 'Partial '
+          : action.kind === 'blockage'
+            ? 'Hard '
+            : ''
+      return isAll ? `${kindPrefix}Blockage 전체 삭제` : `Blockage '${action.target}' 삭제`
+    }
+    case 'blockage.restore': {
+      const isAll = /^(all|\*|전체|모두|전부)$/i.test(action.target.trim())
+      const kindPrefix = action.kind === 'soft_blockage'
+        ? 'Soft '
+        : action.kind === 'partial_blockage'
+          ? 'Partial '
+          : action.kind === 'blockage'
+            ? 'Hard '
+            : ''
+      return isAll ? `삭제된 ${kindPrefix}DEF Blockage 전체 복원` : `DEF Blockage '${action.target}' 복원`
+    }
     case 'blockage.focus': return `Blockage '${action.target}' 확대`
     case 'blockage.set_draw_mode': return action.kind ? `Blockage 그리기 (${action.kind})` : 'Blockage 그리기 종료'
     case 'sandbox.select_macros': return `매크로 선택 (${action.filter || action.patterns?.join(', ') || action.bistGroup || action.master || ''})`
