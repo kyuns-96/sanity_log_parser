@@ -832,8 +832,12 @@ export function TopAiCommandBar({
   const stageH = Math.max(480, workspaceSize.h || 720)
   const defaultW = Math.min(540, Math.max(400, Math.round(stageW * 0.36)))
   const defaultH = Math.min(390, Math.max(260, Math.round(stageH * 0.48)))
-  const defaultTop = Math.max(12, stageH - defaultH - 48)
-  const defaultRight = Math.min(Math.max(460, Math.round(stageW * 0.32)), stageW - defaultW - 16)
+  const collapsedH = 34
+  const inspectorReserve = typeof window !== 'undefined' && window.innerWidth >= 2400 ? 544 : 464
+  const defaultTop = collapsed
+    ? Math.max(12, stageH - collapsedH - 10)
+    : Math.max(12, stageH - defaultH - 12)
+  const defaultRight = Math.min(inspectorReserve, Math.max(16, stageW - (collapsed ? 260 : defaultW) - 16))
 
   const headerModeLabel = engineSource === 'oa_ai' && oaAiReady
     ? `OA AI · ${selectedModelId || activeConnection?.model || '준비'}`
@@ -871,7 +875,7 @@ export function TopAiCommandBar({
       stageSize={{ w: stageW, h: stageH }}
       stageRef={workspaceRef}
       topInset={8}
-      bottomInset={24}
+      bottomInset={2}
       defaultTop={defaultTop}
       defaultRight={Math.max(12, defaultRight)}
       defaultWidth={defaultW}

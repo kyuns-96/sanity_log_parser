@@ -952,13 +952,11 @@ export function FloorplanAiCommandBar({
   const usableH = Math.max(180, stageH - stageBounds.topInset - stageBounds.bottomInset - 16)
   const defaultW = Math.min(600, Math.max(390, Math.round(stageW * (stageW >= 2400 ? 0.24 : 0.48))))
   const defaultH = Math.min(460, Math.max(290, Math.round(usableH * 0.58)))
-  const collapsedW = 264
+  // Anchor in the bottom-right corner of the canvas just left of the 32px zoom stack (right: 12px)
+  const defaultRight = Math.min(52, Math.max(12, stageW - (collapsed ? 240 : defaultW) - 12))
   const defaultTop = collapsed
-    ? Math.max(10, usableH - 42)
-    : Math.max(10, usableH - defaultH - 8)
-  const defaultRight = collapsed
-    ? Math.max(12, Math.round((stageW - collapsedW) / 2))
-    : Math.max(12, Math.round((stageW - defaultW) / 2))
+    ? Math.max(10, usableH - 28)
+    : Math.max(10, usableH - defaultH + 4)
 
   const toggleJson = (id: string) => {
     setExpandedJsonIds(prev => {

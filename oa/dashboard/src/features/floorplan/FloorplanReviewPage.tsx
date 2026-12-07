@@ -3448,16 +3448,18 @@ export default function FloorplanReviewPage() {
       ))
     }
     sync()
+    const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(sync) : 0
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
     ro?.observe(ws)
     const boundEl = isSplit ? splitHostRef.current : ws.querySelector<HTMLElement>('.fp-svg-stage')
     if (boundEl) ro?.observe(boundEl)
     window.addEventListener('resize', sync)
     return () => {
+      if (raf) cancelAnimationFrame(raf)
       ro?.disconnect()
       window.removeEventListener('resize', sync)
     }
-  }, [isFullscreen, isSplit, detail?.scene])
+  }, [isFullscreen, isSplit, showTopPlannerWorkspace, workspacePending, detailPending, primaryPaneMode, detail?.scene])
 
   useLayoutEffect(() => {
     const host = splitWorkspaceRef.current
@@ -3494,16 +3496,18 @@ export default function FloorplanReviewPage() {
       ))
     }
     sync()
+    const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(sync) : 0
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
     ro?.observe(host)
     const innerBound = isSplit ? splitHostRef.current : host.querySelector<HTMLElement>('.fp-svg-stage')
     if (innerBound) ro?.observe(innerBound)
     window.addEventListener('resize', sync)
     return () => {
+      if (raf) cancelAnimationFrame(raf)
       ro?.disconnect()
       window.removeEventListener('resize', sync)
     }
-  }, [isFullscreen, isSplit, detail?.scene, effectiveInspectorWidth])
+  }, [isFullscreen, isSplit, showTopPlannerWorkspace, workspacePending, detailPending, primaryPaneMode, detail?.scene, effectiveInspectorWidth])
 
   const primaryContextText = useMemo(() => {
     const parts: string[] = []
