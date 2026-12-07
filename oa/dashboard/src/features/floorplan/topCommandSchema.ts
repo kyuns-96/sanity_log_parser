@@ -171,8 +171,8 @@ export function describeTopActionShort(action: TopFloorplanAction): string {
     case 'top.orient_block': return `블록 방향 (${action.inst} · ${action.orient || action.op})`
     case 'top.toggle_lock': return `블록 잠금 (${action.inst})`
     case 'top.carve_l_notch': return action.resetToRect ? `사각형 복원 (${action.inst})` : `L자 깎기 (${action.inst} · ${(action.corner || 'ne').toUpperCase()})`
-    case 'top.swap_real_db': return `실제 DB 교체 (${action.inst}${action.blockName ? ` ← ${action.blockName}` : ''})`
-    case 'top.switch_to_blackbox': return `Black-box 전환 (${action.inst})`
+    case 'top.swap_real_db': return `실제 DB 교체 (${action.inst === '*' ? '전체' : action.inst}${action.blockName ? ` ← ${action.blockName}` : ''})`
+    case 'top.switch_to_blackbox': return `Black-box 전환 (${action.inst === '*' ? '전체' : action.inst})`
     case 'top.add_bus_link': return `버스 추가 (${action.srcInst}→${action.dstInst} ${action.busName})`
     case 'top.align_blocks': return `블록 정렬 (${action.edge})`
     case 'top.stack_blocks': return `블록 쌓기 (${action.axis.toUpperCase()}축 ${action.gapUm ?? 20}µm)`

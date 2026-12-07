@@ -10,6 +10,7 @@ import type { TopCommandHost } from './topCommandEngine'
 import {
   buildBlankTopPlan,
   buildTopPlanFromScene,
+  hydrateAutoBoundSubblockWithBundle,
   layoutInternalMacrosForSubblock,
   resolveAllTopBuses,
   type SubblockMacroLayoutResult,
@@ -52,7 +53,10 @@ export function TopFloorplanWorkspace({
 }: TopFloorplanWorkspaceProps) {
   const [topCatalog, setTopCatalog] = useState<TopCatalogData | null>(null)
   const [catalogLoading, setCatalogLoading] = useState(true)
+  const [loadedCatalogKey, setLoadedCatalogKey] = useState('')
   const [plan, setPlan] = useState<TopFloorplanPlan | null>(null)
+  const planRef = useRef<TopFloorplanPlan | null>(plan)
+  planRef.current = plan
   const [historyPast, setHistoryPast] = useState<TopFloorplanPlan[]>([])
   const [historyFuture, setHistoryFuture] = useState<TopFloorplanPlan[]>([])
   const [isDirty, setIsDirty] = useState(false)
@@ -62,6 +66,8 @@ export function TopFloorplanWorkspace({
   const [loadingBundleFpId, setLoadingBundleFpId] = useState('')
   const bundlesRef = useRef(bundlesByFpId)
   bundlesRef.current = bundlesByFpId
+  const inflightBundlesRef = useRef<Record<string, Promise<TopSubblockBundle>>>({})
+  const pendingAutoHydrateRef = useRef<Map<string, { fpVersionId: string; source: 'scene' | 'blank' }>>(new Map())
 
   const [selectedInst, setSelectedInst] = useState('')
   const [selectedBusId, setSelectedBusId] = useState('')
@@ -98,31 +104,68 @@ export function TopFloorplanWorkspace({
     async (fpVersionId: string): Promise<TopSubblockBundle> => {
       const cached = bundlesRef.current[fpVersionId]
       if (cached) return cached
+      const existingInflight = inflightBundlesRef.current[fpVersionId]
+      if (existingInflight) return existingInflight
       setLoadingBundleFpId(fpVersionId)
-      try {
-        const qs = processName ? `?process=${encodeURIComponent(processName)}` : ''
-        const data = await floorplanRequest<TopSubblockBundle>(
-          authRequest,
-          demo,
-          catalog,
-          `/versions/${encodeURIComponent(fpVersionId)}/top-subblock-bundle${qs}`,
-        )
-        setBundlesByFpId(prev => ({ ...prev, [fpVersionId]: data }))
-        return data
-      } finally {
-        setLoadingBundleFpId(prev => (prev === fpVersionId ? '' : prev))
-      }
+      const qs = processName ? `?process=${encodeURIComponent(processName)}` : ''
+      const req = floorplanRequest<TopSubblockBundle>(
+        authRequest,
+        demo,
+        catalog,
+        `/versions/${encodeURIComponent(fpVersionId)}/top-subblock-bundle${qs}`,
+      )
+        .then(data => {
+          bundlesRef.current = { ...bundlesRef.current, [fpVersionId]: data }
+          setBundlesByFpId(prev => ({ ...prev, [fpVersionId]: data }))
+          return data
+        })
+        .finally(() => {
+          delete inflightBundlesRef.current[fpVersionId]
+          setLoadingBundleFpId(prev => (prev === fpVersionId ? '' : prev))
+        })
+      inflightBundlesRef.current[fpVersionId] = req
+      return req
     },
     [authRequest, demo, catalog, processName],
+  )
+
+  const prepareAutoBoundPlan = useCallback(
+    (rawPlan: TopFloorplanPlan, source: 'scene' | 'blank'): TopFloorplanPlan => {
+      pendingAutoHydrateRef.current.clear()
+      let changed = false
+      const nextSubblocks = rawPlan.subblocks.map(sb => {
+        if (sb.kind !== 'subblock' || sb.mode !== 'real_db' || !sb.bound_fp_version_id) return sb
+        const cachedBundle = bundlesRef.current[sb.bound_fp_version_id]
+        if (cachedBundle) {
+          const hydrated = hydrateAutoBoundSubblockWithBundle(
+            sb,
+            cachedBundle,
+            source,
+            rawPlan.die_width_um,
+            rawPlan.die_height_um,
+          )
+          if (hydrated !== sb) changed = true
+          return hydrated
+        }
+        pendingAutoHydrateRef.current.set(sb.inst_name, {
+          fpVersionId: sb.bound_fp_version_id,
+          source,
+        })
+        return sb
+      })
+      return changed ? { ...rawPlan, subblocks: nextSubblocks } : rawPlan
+    },
+    [],
   )
 
   const loadTopCatalog = useCallback(
     async (signal?: AbortSignal): Promise<TopCatalogData | null> => {
       if (!areaProjectId && !demo) return null
+      const pid = areaProjectId || 'demo-proj'
+      const catKey = `${pid}::${processName || ''}`
       setCatalogLoading(true)
       try {
         const qs = processName ? `?process=${encodeURIComponent(processName)}` : ''
-        const pid = areaProjectId || 'demo-proj'
         const data = await floorplanRequest<TopCatalogData>(
           authRequest,
           demo,
@@ -134,10 +177,16 @@ export function TopFloorplanWorkspace({
         if (!signal?.aborted) setTopCatalog(data)
         return data
       } catch (err) {
-        if (!signal?.aborted) onError?.(err instanceof Error ? err.message : 'TOP 카탈로그 조회 실패')
+        if (!signal?.aborted) {
+          setTopCatalog(null)
+          onError?.(err instanceof Error ? err.message : 'TOP 카탈로그 조회 실패')
+        }
         return null
       } finally {
-        if (!signal?.aborted) setCatalogLoading(false)
+        if (!signal?.aborted) {
+          setLoadedCatalogKey(catKey)
+          setCatalogLoading(false)
+        }
       }
     },
     [areaProjectId, demo, catalog, authRequest, processName, onError],
@@ -151,86 +200,166 @@ export function TopFloorplanWorkspace({
 
   // Initialize active plan when catalog or baseScene loads
   useEffect(() => {
-    if (catalogLoading) return
-    const initKey = `${areaProjectId}::${baseFpVersionId || 'blank'}::${initialBlankSpec ? `${initialBlankSpec.dieW}x${initialBlankSpec.dieH}` : ''}`
-    if (initializedKeyRef.current === initKey && plan) return
+    const expectedCatKey = `${areaProjectId || 'demo-proj'}::${processName || ''}`
+    if (catalogLoading || loadedCatalogKey !== expectedCatKey) return
+    const initKey = `${areaProjectId}::${baseFpVersionId || 'blank'}::${initialBlankSpec ? `${initialBlankSpec.dieW}x${initialBlankSpec.dieH}x${initialBlankSpec.populate ? 1 : 0}` : ''}`
+    if (initializedKeyRef.current === initKey && planRef.current) return
     initializedKeyRef.current = initKey
 
     let initial: TopFloorplanPlan
     if (initialBlankSpec && !baseScene) {
-      initial = buildBlankTopPlan(projectName, initialBlankSpec.dieW, initialBlankSpec.dieH, topCatalog, initialBlankSpec.populate)
+      initial = prepareAutoBoundPlan(
+        buildBlankTopPlan(projectName, initialBlankSpec.dieW, initialBlankSpec.dieH, topCatalog, initialBlankSpec.populate),
+        'blank',
+      )
     } else if (baseFpVersionId && topCatalog?.top_plans.length) {
       const savedForBase = topCatalog.top_plans.find(tp => tp.base_fp_version_id === baseFpVersionId)
-      initial = savedForBase
-        ? { ...savedForBase }
-        : baseScene
-          ? buildTopPlanFromScene(baseScene, baseFpVersionId, topCatalog)
-          : buildBlankTopPlan(projectName, 3000, 2400, topCatalog, true)
+      if (savedForBase) {
+        pendingAutoHydrateRef.current.clear()
+        initial = { ...savedForBase }
+      } else if (baseScene) {
+        initial = prepareAutoBoundPlan(buildTopPlanFromScene(baseScene, baseFpVersionId, topCatalog), 'scene')
+      } else {
+        initial = prepareAutoBoundPlan(buildBlankTopPlan(projectName, 3000, 2400, topCatalog, true), 'blank')
+      }
     } else if (!baseScene && topCatalog?.top_plans.length) {
+      pendingAutoHydrateRef.current.clear()
       initial = { ...topCatalog.top_plans[0] }
     } else if (baseScene) {
-      initial = buildTopPlanFromScene(baseScene, baseFpVersionId, topCatalog)
+      initial = prepareAutoBoundPlan(buildTopPlanFromScene(baseScene, baseFpVersionId, topCatalog), 'scene')
     } else {
-      initial = buildBlankTopPlan(projectName, 3000, 2400, topCatalog, true)
+      initial = prepareAutoBoundPlan(buildBlankTopPlan(projectName, 3000, 2400, topCatalog, true), 'blank')
     }
 
+    planRef.current = initial
     setPlan(initial)
     setHistoryPast([])
     setHistoryFuture([])
     setIsDirty(false)
     setSelectedInst(initial.subblocks[0]?.inst_name || '')
     setSelectedBusId('')
+  }, [catalogLoading, loadedCatalogKey, areaProjectId, processName, baseFpVersionId, baseScene, topCatalog, projectName, initialBlankSpec, prepareAutoBoundPlan])
 
-    // Preload any bound real DB bundles present in the plan
-    for (const sb of initial.subblocks) {
+  // Automatically preload any bound real DB bundles present in the active plan
+  useEffect(() => {
+    if (!plan) return
+    for (const sb of plan.subblocks) {
       if (sb.mode === 'real_db' && sb.bound_fp_version_id && !bundlesRef.current[sb.bound_fp_version_id]) {
         void fetchSubblockBundle(sb.bound_fp_version_id).catch(() => undefined)
       }
     }
-  }, [catalogLoading, areaProjectId, baseFpVersionId, baseScene, topCatalog, projectName, initialBlankSpec, plan, fetchSubblockBundle])
+  }, [plan, fetchSubblockBundle])
 
-  const previewPlanChange = useCallback((next: TopFloorplanPlan) => {
-    setPlan(next)
+  // Silently hydrate freshly auto-bound sub-blocks (e.g., non-rect die_polygon / exact DB bbox) once bundles arrive
+  useEffect(() => {
+    if (pendingAutoHydrateRef.current.size === 0) return
+    const cur = planRef.current
+    if (!cur) return
+    let changed = false
+    const nextSubblocks = cur.subblocks.map(sb => {
+      const pending = pendingAutoHydrateRef.current.get(sb.inst_name)
+      if (!pending) return sb
+      if (sb.mode !== 'real_db' || sb.bound_fp_version_id !== pending.fpVersionId) {
+        pendingAutoHydrateRef.current.delete(sb.inst_name)
+        return sb
+      }
+      const bundle = bundlesByFpId[pending.fpVersionId]
+      if (!bundle) return sb
+      pendingAutoHydrateRef.current.delete(sb.inst_name)
+      const hydrated = hydrateAutoBoundSubblockWithBundle(
+        sb,
+        bundle,
+        pending.source,
+        cur.die_width_um,
+        cur.die_height_um,
+      )
+      if (hydrated !== sb) changed = true
+      return hydrated
+    })
+    if (changed) {
+      const nextPlan = { ...cur, subblocks: nextSubblocks }
+      planRef.current = nextPlan
+      setPlan(nextPlan)
+    }
+  }, [bundlesByFpId])
+
+  const dropModifiedAutoHydrateTargets = useCallback((prev: TopFloorplanPlan | null, next: TopFloorplanPlan) => {
+    if (pendingAutoHydrateRef.current.size === 0 || !prev) return
+    const prevByInst = new Map(prev.subblocks.map(s => [s.inst_name, s]))
+    for (const sb of next.subblocks) {
+      const pending = pendingAutoHydrateRef.current.get(sb.inst_name)
+      if (!pending) continue
+      const oldSb = prevByInst.get(sb.inst_name)
+      if (
+        !oldSb ||
+        sb.mode !== 'real_db' ||
+        sb.bound_fp_version_id !== pending.fpVersionId ||
+        sb.width !== oldSb.width ||
+        sb.height !== oldSb.height ||
+        sb.polygon !== oldSb.polygon
+      ) {
+        pendingAutoHydrateRef.current.delete(sb.inst_name)
+      }
+    }
   }, [])
 
+  const previewPlanChange = useCallback((next: TopFloorplanPlan) => {
+    dropModifiedAutoHydrateTargets(planRef.current, next)
+    planRef.current = next
+    setPlan(next)
+  }, [dropModifiedAutoHydrateTargets])
+
   const commitPlanChange = useCallback((next: TopFloorplanPlan) => {
-    setPlan(prev => {
-      if (prev && prev !== next) {
-        setHistoryPast(h => [...h.slice(-(MAX_HISTORY - 1)), prev])
+    const prev = planRef.current
+    dropModifiedAutoHydrateTargets(prev, next)
+    planRef.current = next
+    setPlan(cur => {
+      const base = cur ?? prev
+      if (base && base !== next) {
+        setHistoryPast(h => [...h.slice(-(MAX_HISTORY - 1)), base])
         setHistoryFuture([])
       }
       return next
     })
     setIsDirty(true)
-  }, [])
+  }, [dropModifiedAutoHydrateTargets])
 
   const handleUndo = useCallback(() => {
     setHistoryPast(past => {
-      if (past.length === 0 || !plan) return past
+      const cur = planRef.current
+      if (past.length === 0 || !cur) return past
       const previous = past[past.length - 1]
-      setHistoryFuture(fut => [plan, ...fut.slice(0, MAX_HISTORY - 1)])
+      setHistoryFuture(fut => [cur, ...fut.slice(0, MAX_HISTORY - 1)])
+      pendingAutoHydrateRef.current.clear()
+      planRef.current = previous
       setPlan(previous)
       setIsDirty(true)
       return past.slice(0, -1)
     })
-  }, [plan])
+  }, [])
 
   const handleRedo = useCallback(() => {
     setHistoryFuture(fut => {
-      if (fut.length === 0 || !plan) return fut
+      const cur = planRef.current
+      if (fut.length === 0 || !cur) return fut
       const next = fut[0]
-      setHistoryPast(past => [...past.slice(-(MAX_HISTORY - 1)), plan])
+      setHistoryPast(past => [...past.slice(-(MAX_HISTORY - 1)), cur])
+      pendingAutoHydrateRef.current.clear()
+      planRef.current = next
       setPlan(next)
       setIsDirty(true)
       return fut.slice(1)
     })
-  }, [plan])
+  }, [])
 
   const handleSwapSubblockToRealDb = useCallback(
     async (instName: string, blockId: string, blockName: string, fpVersionId: string) => {
-      if (!plan) return
+      if (!planRef.current) return
       try {
         const bundle = await fetchSubblockBundle(fpVersionId)
+        const latestPlan = planRef.current
+        if (!latestPlan) return
+        pendingAutoHydrateRef.current.delete(instName)
         const origW = Math.max(40, Math.round((bundle.die_bbox[2] - bundle.die_bbox[0]) * 10) / 10)
         const origH = Math.max(40, Math.round((bundle.die_bbox[3] - bundle.die_bbox[1]) * 10) / 10)
         const shiftedPoly: [number, number][] | null = bundle.die_polygon && bundle.die_polygon.length >= 3
@@ -240,14 +369,18 @@ export function TopFloorplanWorkspace({
             ])
           : null
         const stdArea = Number(bundle.stats?.std_cell_area_um2 || bundle.area_summary?.logic_area || 0)
-        const macArea = Number(bundle.stats?.macro_area_um2 || bundle.area_summary?.sram_area || 0)
+        const hasBundleMacroStat = Boolean(
+          (bundle.stats && 'macro_area_um2' in bundle.stats) ||
+          bundle.area_summary?.sram_area !== undefined,
+        )
+        const macArea = Number(bundle.stats?.macro_area_um2 ?? bundle.area_summary?.sram_area ?? 0)
         const areaSource: 'fp_db' | 'area_db' | 'manual' = bundle.stats?.std_cell_area_um2
           ? 'fp_db'
           : bundle.area_summary?.logic_area
             ? 'area_db'
             : 'manual'
 
-        const nextSubblocks = plan.subblocks.map(sb => {
+        const nextSubblocks = latestPlan.subblocks.map(sb => {
           if (sb.inst_name !== instName) return sb
           return {
             ...sb,
@@ -264,23 +397,25 @@ export function TopFloorplanWorkspace({
             height: origH,
             polygon: shiftedPoly,
             est_std_area_um2: stdArea > 0 ? stdArea : sb.est_std_area_um2,
-            est_macro_area_um2: macArea > 0 ? macArea : sb.est_macro_area_um2,
+            est_macro_area_um2: hasBundleMacroStat || macArea > 0 ? macArea : sb.est_macro_area_um2,
             area_source: areaSource,
           }
         })
-        commitPlanChange({ ...plan, subblocks: nextSubblocks })
+        commitPlanChange({ ...latestPlan, subblocks: nextSubblocks })
         onNotify?.(`${instName}을(를) 실제 DB [${blockName} · ${bundle.fp_ver}]로 교체했습니다 (내부 매크로 ${bundle.macros.length}개 · 포트 ${bundle.pins.length}개).`)
       } catch (err) {
         onError?.(err instanceof Error ? err.message : '실제 Sub-block DB 로드 실패')
       }
     },
-    [plan, fetchSubblockBundle, commitPlanChange, onNotify, onError],
+    [fetchSubblockBundle, commitPlanChange, onNotify, onError],
   )
 
   const handleSwitchSubblockToBlackbox = useCallback(
     (instName: string) => {
-      if (!plan) return
-      const nextSubblocks = plan.subblocks.map(sb => {
+      const latestPlan = planRef.current
+      if (!latestPlan) return
+      pendingAutoHydrateRef.current.delete(instName)
+      const nextSubblocks = latestPlan.subblocks.map(sb => {
         if (sb.inst_name !== instName) return sb
         return {
           ...sb,
@@ -292,28 +427,29 @@ export function TopFloorplanWorkspace({
           area_source: sb.area_source === 'fp_db' ? ('manual' as const) : sb.area_source,
         }
       })
-      commitPlanChange({ ...plan, subblocks: nextSubblocks })
+      commitPlanChange({ ...latestPlan, subblocks: nextSubblocks })
     },
-    [plan, commitPlanChange],
+    [commitPlanChange],
   )
 
   const handleSavePlan = useCallback(async (override?: { title?: string; note?: string }) => {
-    if (!plan) return
+    const curPlan = planRef.current
+    if (!curPlan) return
     setSavingPlan(true)
     try {
       const pid = areaProjectId || 'demo-proj'
       const body = {
-        plan_id: plan.id || null,
-        base_fp_version_id: plan.base_fp_version_id || null,
-        title: (override?.title ?? plan.title).trim() || `${projectName || 'SOC_TOP'} TOP Plan`,
-        note: override?.note ?? plan.note ?? '',
-        die_width_um: plan.die_width_um,
-        die_height_um: plan.die_height_um,
-        die_polygon: plan.die_polygon || null,
-        target_util_pct: plan.target_util_pct,
-        subblocks: plan.subblocks,
-        bus_links: plan.bus_links,
-        top_pins: plan.top_pins,
+        plan_id: curPlan.id || null,
+        base_fp_version_id: curPlan.base_fp_version_id || null,
+        title: (override?.title ?? curPlan.title).trim() || `${projectName || 'SOC_TOP'} TOP Plan`,
+        note: override?.note ?? curPlan.note ?? '',
+        die_width_um: curPlan.die_width_um,
+        die_height_um: curPlan.die_height_um,
+        die_polygon: curPlan.die_polygon || null,
+        target_util_pct: curPlan.target_util_pct,
+        subblocks: curPlan.subblocks,
+        bus_links: curPlan.bus_links,
+        top_pins: curPlan.top_pins,
       }
       const saved = await floorplanRequest<TopFloorplanPlan>(
         authRequest,
@@ -322,6 +458,8 @@ export function TopFloorplanWorkspace({
         `/projects/${encodeURIComponent(pid)}/top-plans`,
         body,
       )
+      pendingAutoHydrateRef.current.clear()
+      planRef.current = saved
       setPlan(saved)
       setIsDirty(false)
       await loadTopCatalog()
@@ -331,7 +469,7 @@ export function TopFloorplanWorkspace({
     } finally {
       setSavingPlan(false)
     }
-  }, [plan, areaProjectId, projectName, authRequest, demo, catalog, loadTopCatalog, onNotify, onError])
+  }, [areaProjectId, projectName, authRequest, demo, catalog, loadTopCatalog, onNotify, onError])
 
   const handleDeletePlan = useCallback(
     async (planId: string) => {
@@ -344,8 +482,16 @@ export function TopFloorplanWorkspace({
           {},
         )
         const updatedCat = await loadTopCatalog()
-        const nextPlan = updatedCat?.top_plans[0]
-          || (baseScene ? buildTopPlanFromScene(baseScene, baseFpVersionId, updatedCat) : buildBlankTopPlan(projectName, 3000, 2400, updatedCat, true))
+        let nextPlan: TopFloorplanPlan
+        if (updatedCat?.top_plans[0]) {
+          pendingAutoHydrateRef.current.clear()
+          nextPlan = { ...updatedCat.top_plans[0] }
+        } else if (baseScene) {
+          nextPlan = prepareAutoBoundPlan(buildTopPlanFromScene(baseScene, baseFpVersionId, updatedCat), 'scene')
+        } else {
+          nextPlan = prepareAutoBoundPlan(buildBlankTopPlan(projectName, 3000, 2400, updatedCat, true), 'blank')
+        }
+        planRef.current = nextPlan
         setPlan(nextPlan)
         setIsDirty(false)
         onNotify?.('저장된 TOP 계획을 삭제했습니다.')
@@ -353,47 +499,51 @@ export function TopFloorplanWorkspace({
         onError?.(err instanceof Error ? err.message : 'TOP 계획 삭제 실패')
       }
     },
-    [authRequest, demo, catalog, loadTopCatalog, baseScene, baseFpVersionId, projectName, onNotify, onError],
+    [authRequest, demo, catalog, loadTopCatalog, baseScene, baseFpVersionId, projectName, prepareAutoBoundPlan, onNotify, onError],
   )
 
   const handleSelectSavedPlan = useCallback(
     (planId: string) => {
       const found = topCatalog?.top_plans.find(tp => tp.id === planId)
       if (!found) return
-      setPlan({ ...found })
+      pendingAutoHydrateRef.current.clear()
+      const next = { ...found }
+      planRef.current = next
+      setPlan(next)
       setHistoryPast([])
       setHistoryFuture([])
       setIsDirty(false)
       setSelectedInst(found.subblocks[0]?.inst_name || '')
       setSelectedBusId('')
-      for (const sb of found.subblocks) {
-        if (sb.mode === 'real_db' && sb.bound_fp_version_id && !bundlesRef.current[sb.bound_fp_version_id]) {
-          void fetchSubblockBundle(sb.bound_fp_version_id).catch(() => undefined)
-        }
-      }
     },
-    [topCatalog, fetchSubblockBundle],
+    [topCatalog],
   )
 
   const handleCreateBlankPlan = useCallback(
     (dieW: number, dieH: number, populate: boolean) => {
-      const next = buildBlankTopPlan(projectName, dieW, dieH, topCatalog, populate)
+      const next = prepareAutoBoundPlan(
+        buildBlankTopPlan(projectName, dieW, dieH, topCatalog, populate),
+        'blank',
+      )
       commitPlanChange(next)
       setSelectedInst(next.subblocks[0]?.inst_name || '')
       setSelectedBusId('')
       onNotify?.(`새 백지 TOP What-if (${dieW}×${dieH} µm) 계획을 생성했습니다.`)
     },
-    [projectName, topCatalog, commitPlanChange, onNotify],
+    [projectName, topCatalog, prepareAutoBoundPlan, commitPlanChange, onNotify],
   )
 
   const handleResetFromBaseDef = useCallback(() => {
     if (!baseScene) return
-    const fresh = buildTopPlanFromScene(baseScene, baseFpVersionId, topCatalog)
+    const fresh = prepareAutoBoundPlan(
+      buildTopPlanFromScene(baseScene, baseFpVersionId, topCatalog),
+      'scene',
+    )
     commitPlanChange(fresh)
     setSelectedInst(fresh.subblocks[0]?.inst_name || '')
     setSelectedBusId('')
     onNotify?.('현재 TOP DEF 기준으로 레이아웃과 버스 연결을 초기화했습니다.')
-  }, [baseScene, baseFpVersionId, topCatalog, commitPlanChange, onNotify])
+  }, [baseScene, baseFpVersionId, topCatalog, prepareAutoBoundPlan, commitPlanChange, onNotify])
 
   const resolvedBuses = useMemo(
     () => (plan ? resolveAllTopBuses(plan, bundlesByFpId) : []),
@@ -428,7 +578,7 @@ export function TopFloorplanWorkspace({
   }, [plan, bundlesByFpId])
 
   topCommandHostRef.current = {
-    getPlan: () => plan,
+    getPlan: () => planRef.current,
     getCatalog: () => topCatalog,
     getBundlesByFpId: () => bundlesByFpId,
     getMacroLayoutsByInst: () => macroLayoutsByInst,

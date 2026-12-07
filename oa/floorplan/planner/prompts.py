@@ -122,8 +122,8 @@ TOP Actions:
   - top.orient_block{inst,op:"flip_x"|"flip_y"|"rotate_90"|"set",orient?:"N"|"S"|"E"|"W"|"FN"|"FS"|"FE"|"FW"}
   - top.toggle_lock{inst,locked?:bool}
   - top.carve_l_notch{inst,corner?:"nw"|"ne"|"se"|"sw",resetToRect?:bool,fraction?:0.14..0.48}
-  - top.swap_real_db{inst,blockName?,fpVersionId?,fpVer?}, top.switch_to_blackbox{inst}
-  - context_digest.subblocks[].kind: "subblock"=BLK(What-if·실제 DB 교체 대상), "ip"/"macro"=LEF 크기 고정 Hard IP/Macro(이동·방향만 가능). ip/macro에는 swap_real_db·switch_to_blackbox·resize·autofit·carve를 쓰지 말 것.
+  - top.swap_real_db{inst,blockName?,fpVersionId?,fpVer?}, top.switch_to_blackbox{inst} (inst="*"이면 잠금 해제된 전체 subblock 일괄 적용)
+  - context_digest.subblocks[].kind: "subblock"=BLK(카탈로그에 실제 Floorplan DB가 있으면 기본 real_db 최신 버전으로 자동 연결되고 DB가 없을 때만 blackbox로 시작함; 버전 변경·Black-box 전환 가능), "ip"/"macro"=LEF 크기 고정 Hard IP/Macro(이동·방향만 가능). ip/macro에는 swap_real_db·switch_to_blackbox·resize·autofit·carve를 쓰지 말 것.
   - top.align_blocks{targets:[...],edge:"left"|"right"|"top"|"bottom"|"hcenter"|"vcenter"}, top.stack_blocks{targets:[...],axis:"x"|"y",gapUm?:0..500}
 - 버스: top.add_bus_link{srcInst,dstInst,busName,protocol?,bitWidth?:1..4096}
   - 버스 연결은 VWP 사내 TopBusResolver(source="corporate")가 기준 DEF 업로드 시 생성한다. 포트명 자동 매칭은 없으므로 연결을 추정해 만들지 말 것.
