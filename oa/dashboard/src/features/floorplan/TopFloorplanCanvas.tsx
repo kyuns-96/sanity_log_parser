@@ -247,18 +247,32 @@ export function TopFloorplanCanvas({
     setPanY(0)
   }, [])
 
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
+  const baseScaleRef = useRef(baseScale)
+  baseScaleRef.current = baseScale
+  const dieSizeRef = useRef({ dieW, dieH })
+  dieSizeRef.current = { dieW, dieH }
+  const lastAppliedFocusSeqRef = useRef<number | null>(null)
+
   useEffect(() => {
-    if (!focusTarget) return
-    const effScale = baseScale * Math.max(zoom, 1.35)
-    const targetZoom = Math.max(zoom, 1.35)
+    if (!focusTarget) {
+      lastAppliedFocusSeqRef.current = null
+      return
+    }
+    if (lastAppliedFocusSeqRef.current === focusTarget.seq) return
+    lastAppliedFocusSeqRef.current = focusTarget.seq
+    const targetZoom = Math.max(zoomRef.current, 1.35)
+    const effScale = baseScaleRef.current * targetZoom
+    const { dieW: curDieW, dieH: curDieH } = dieSizeRef.current
     const svgX = focusTarget.x
-    const svgY = dieH - focusTarget.y
-    const dieCenterX = dieW * 0.5
-    const dieCenterY = dieH * 0.5
+    const svgY = curDieH - focusTarget.y
+    const dieCenterX = curDieW * 0.5
+    const dieCenterY = curDieH * 0.5
     setZoom(targetZoom)
     setPanX((dieCenterX - svgX) * effScale)
     setPanY((dieCenterY - svgY) * effScale)
-  }, [focusTarget, baseScale, dieW, dieH, zoom])
+  }, [focusTarget])
 
   const effScale = baseScale * zoom
   const originScreenX = stageSize.w * 0.5 - (dieW * 0.5) * effScale + panX
@@ -757,10 +771,12 @@ export function TopFloorplanCanvas({
         setContextMenu(null)
         return
       }
-      if (e.key === 'f' || e.key === 'F') {
-        fitView()
-      } else if ((e.key === 'r' || e.key === 'R') && selectedSb && !selectedSb.locked) {
-        updateSelectedOrient(o => (e.shiftKey ? rotateOrient90(o) : rotateOrient90(rotateOrient90(rotateOrient90(o)))))
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === 'f' || e.key === 'F' || e.code === 'KeyF') {
+          fitView()
+        } else if ((e.key === 'r' || e.key === 'R') && selectedSb && !selectedSb.locked) {
+          updateSelectedOrient(o => (e.shiftKey ? rotateOrient90(o) : rotateOrient90(rotateOrient90(rotateOrient90(o)))))
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
