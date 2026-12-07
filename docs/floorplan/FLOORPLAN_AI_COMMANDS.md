@@ -113,8 +113,8 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - 도구/캡처(2): `tool.set`, `capture.snapshot`
 
 ### B1. CMU Bounds & Placement Blockages (14)
-- Bounds(8): `bound.add_from_tcl` (T1), `bound.add_box` (T1), `bound.update` (T1), `bound.set_options` (T0), `bound.focus` (T0), `bound.toggle_violations` (T0), `bound.highlight_targets` (T0), `bound.remove` (T1)
-- Blockages(6): `blockage.add` (T1), `blockage.update` (T1), `blockage.remove` (T1), `blockage.restore` (T1 — 삭제된 DEF Blockage 복원), `blockage.focus` (T0), `blockage.set_draw_mode` (T0)
+- Bounds(8): `bound.add_from_tcl` (T1), `bound.add_box` (T1), `bound.update` (T1), `bound.set_options` (T0), `bound.focus` (T0), `bound.toggle_violations` (T0), `bound.highlight_targets` (T0), `bound.remove` (T1 — 단건 또는 `all`/`*` 전체 삭제)
+- Blockages(6): `blockage.add` (T1), `blockage.update` (T1), `blockage.remove` (T1 — 단건·와일드카드·`target:"all"`/`kind?` 일괄 삭제), `blockage.restore` (T1 — 삭제된 DEF Blockage 단건·`all` 복원), `blockage.focus` (T0), `blockage.set_draw_mode` (T0)
 
 ### B2. Sandbox 매크로 배치 & Halo (12)
 - `sandbox.select_macros` (T0), `sandbox.move` (T1), `sandbox.align` (T1), `sandbox.stack` (T1), `sandbox.pack_grid` (T1 — `tiers/maxTiers: 1..12`, `gap: 0..2000`), `sandbox.orient` (T1), `sandbox.toggle_lock` (T1), `sandbox.set_halo` (T1 — 스칼라 또는 `[L,B,R,T]` / `reset`), `sandbox.set_snap` (T0 — 스냅 ON/OFF, 그리드 `0|1|5|10`, `onlyChangedTcl`), `sandbox.history` (T1 — `undo|redo`), `sandbox.export_tcl` (T0 — `innovus|icc2|csv`), `sandbox.reset` (T1)

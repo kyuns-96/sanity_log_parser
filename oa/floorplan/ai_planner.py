@@ -328,7 +328,7 @@ CTS Actions (has_cts_pack=true일 때만):
 _REVIEW_BOUND_SECTION = """
 Bound & Placement Blockage Actions:
 - Bound: bound.add_from_tcl{tcl,tool?:"auto"|"fusion_compiler"|"innovus"}, bound.add_box{name?,bbox:[x0,y0,x1,y1],boundType?:"fence"|"guide"|"soft"|"exclusive"|"movebound"|"region",memberPatterns?:[...],ffOnly?:bool}, bound.update{nameOrId,name?,boundType?,bbox?,ffOnly?,memberPatterns?,color?,note?}, bound.set_options{drawMode?,drawFfOnly?,preferredTool?}, bound.focus{nameOrId}, bound.toggle_violations{enabled}, bound.highlight_targets{nameOrId}, bound.remove{nameOrId}
-- Blockage: blockage.add{name?,kind?:"soft_blockage"|"blockage"|"partial_blockage",bbox:[x0,y0,x1,y1],maxDensityPct?:1..99,note?}, blockage.update{target,name?,kind?,bbox?,maxDensityPct?,note?}, blockage.remove{target}, blockage.restore{target}, blockage.focus{target,select?}, blockage.set_draw_mode{kind:"soft_blockage"|"blockage"|"partial_blockage"|null}"""
+- Blockage: blockage.add{name?,kind?:"soft_blockage"|"blockage"|"partial_blockage",bbox:[x0,y0,x1,y1],maxDensityPct?:1..99,note?}, blockage.update{target,name?,kind?,bbox?,maxDensityPct?,note?}, blockage.remove{target:"<name>"|"all"|"<wildcard>",kind?:...}, blockage.restore{target:"<name>"|"all",kind?:...}, blockage.focus{target,select?}, blockage.set_draw_mode{kind:"soft_blockage"|"blockage"|"partial_blockage"|null}"""
 
 _REVIEW_SANDBOX_SECTION = """
 Sandbox 매크로 배치·Halo Actions:
@@ -1456,7 +1456,11 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "edit_blockage": "blockage.update",
             "remove_blockage": "blockage.remove",
             "delete_blockage": "blockage.remove",
+            "clear_blockages": "blockage.remove",
+            "remove_all_blockages": "blockage.remove",
+            "delete_all_blockages": "blockage.remove",
             "restore_blockage": "blockage.restore",
+            "restore_all_blockages": "blockage.restore",
             "focus_blockage": "blockage.focus",
             "draw_blockage": "blockage.set_draw_mode",
             "set_halo": "sandbox.set_halo",
@@ -1502,6 +1506,10 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             if isinstance(val, list) and val:
                 norm["patterns"] = val
                 break
+    if atype in {"blockage.remove", "blockage.restore"} and not norm.get("target"):
+        raw_t_low = str(raw_type).strip().lower()
+        if raw_t_low in {"clear_blockages", "remove_all_blockages", "delete_all_blockages", "restore_all_blockages"}:
+            norm["target"] = "all"
     if atype == "macros.highlight" and not norm.get("kind"):
         raw_t_low = str(raw_type).strip().lower()
         if "sram" in raw_t_low:
@@ -2391,10 +2399,27 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         return out
 
     if action_type in {"blockage.remove", "blockage.restore", "blockage.focus"}:
+        kind_map = {
+            "hard": "blockage", "hard_blockage": "blockage", "blockage": "blockage",
+            "soft": "soft_blockage", "soft_blockage": "soft_blockage",
+            "partial": "partial_blockage", "partial_blockage": "partial_blockage",
+        }
+        blk_kind = None
+        if action_type in {"blockage.remove", "blockage.restore"}:
+            k_raw = str(raw.get("kind") or "").strip().lower()
+            if k_raw in kind_map:
+                blk_kind = kind_map[k_raw]
         tgt = _clean_str(raw.get("target") or raw.get("nameOrId") or raw.get("name") or raw.get("id"), 120)
+        if action_type in {"blockage.remove", "blockage.restore"}:
+            if not tgt and blk_kind:
+                tgt = "all"
+            if tgt and tgt.strip().lower() in {"all", "*", "전체", "모두", "전부", "everything"}:
+                tgt = "all"
         if not tgt:
             return None
         out["target"] = tgt
+        if blk_kind:
+            out["kind"] = blk_kind
         if action_type == "blockage.focus":
             sv = _coerce_bool(raw.get("select"))
             if sv is not None:

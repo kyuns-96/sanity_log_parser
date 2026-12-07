@@ -5599,8 +5599,21 @@ export async function executeFloorplanActions(
         }
 
         case 'bound.remove': {
-          const m = compileWildcardMatcher(action.nameOrId)
-          const hit = workingUserBounds.find(b => b.id === action.nameOrId || b.name.toLowerCase() === action.nameOrId.toLowerCase())
+          const rawTarget = action.nameOrId.trim()
+          if (/^(all|\*|전체|모두|전부|everything)$/i.test(rawTarget)) {
+            if (!workingUserBounds.length) {
+              record(false, '삭제할 Bound가 없습니다.')
+              break
+            }
+            const cnt = workingUserBounds.length
+            workingUserBounds = []
+            host.setUserBounds(workingUserBounds)
+            host.setSelectedUserBoundId(null)
+            record(true, `Bound ${cnt}개 전체 삭제 (Undo 가능)`)
+            break
+          }
+          const m = compileWildcardMatcher(rawTarget)
+          const hit = workingUserBounds.find(b => b.id === rawTarget || b.name.toLowerCase() === rawTarget.toLowerCase())
             || workingUserBounds.find(b => m(b.name))
           if (!hit) {
             record(false, `삭제할 Bound '${action.nameOrId}'를 찾지 못했습니다.`)
@@ -5669,33 +5682,108 @@ export async function executeFloorplanActions(
         case 'blockage.remove': {
           const primary = host.panes.find(p => p.isPrimary)
           const resolved = resolveEffectiveBlockages(primary?.scene?.regions, workingUserBlockages)
-          const m = compileWildcardMatcher(action.target)
-          const hit = resolved.active.find(b => b.id === action.target || b.name.toLowerCase() === action.target.toLowerCase())
-            || resolved.active.find(b => m(b.name))
-          if (!hit) {
-            record(false, `삭제할 Blockage '${action.target}'를 찾지 못했습니다.`)
+          const rawTarget = action.target.trim()
+          const lowTarget = rawTarget.toLowerCase()
+          const isAll = /^(all|\*|전체|모두|전부|everything)$/i.test(rawTarget)
+          const kindFromTarget: BlockageKind | undefined =
+            lowTarget === 'soft' || lowTarget === 'soft_blockage' ? 'soft_blockage'
+              : lowTarget === 'hard' || lowTarget === 'hard_blockage' || lowTarget === 'blockage' ? 'blockage'
+                : lowTarget === 'partial' || lowTarget === 'partial_blockage' ? 'partial_blockage'
+                  : undefined
+          const effKind = action.kind || (isAll ? undefined : kindFromTarget)
+          const pool = effKind ? resolved.active.filter(b => b.kind === effKind) : resolved.active
+
+          let hits: EditableBlockage[] = []
+          if (isAll) {
+            hits = pool
+          } else {
+            const exact = pool.find(b => b.id === rawTarget || b.source_key === rawTarget || b.name.toLowerCase() === lowTarget)
+            if (exact) {
+              hits = [exact]
+            } else if (kindFromTarget && !action.kind) {
+              hits = pool
+            } else {
+              const m = compileWildcardMatcher(rawTarget)
+              const matched = pool.filter(b => m(b.name))
+              hits = (rawTarget.includes('*') || rawTarget.includes('?')) ? matched : matched.slice(0, 1)
+            }
+          }
+          if (!hits.length) {
+            const emptyMsg = isAll
+              ? (effKind ? `삭제할 ${effKind} Blockage가 없습니다.` : '현재 활성 Blockage가 없습니다.')
+              : `삭제할 Blockage '${action.target}'를 찾지 못했습니다.`
+            record(false, emptyMsg)
             break
           }
-          workingUserBlockages = deleteUserBlockage(workingUserBlockages, hit)
+          const deletedIds = new Set<string>()
+          for (const hit of hits) {
+            workingUserBlockages = deleteUserBlockage(workingUserBlockages, hit)
+            deletedIds.add(hit.id)
+          }
           host.setUserBlockages?.(workingUserBlockages)
-          if (host.selectedBlockageId === hit.id) host.setSelectedBlockageId?.(null)
-          record(true, `Blockage '${hit.name}' 삭제 (Undo 가능)`)
+          if (host.selectedBlockageId && deletedIds.has(host.selectedBlockageId)) {
+            host.setSelectedBlockageId?.(null)
+          }
+          if (hits.length === 1 && !isAll) {
+            record(true, `Blockage '${hits[0].name}' 삭제 (Undo 가능)`)
+          } else {
+            const kindPrefix = effKind === 'soft_blockage'
+              ? 'Soft '
+              : effKind === 'partial_blockage'
+                ? 'Partial '
+                : effKind === 'blockage'
+                  ? 'Hard '
+                  : ''
+            record(true, `${kindPrefix}Blockage ${hits.length}개 삭제 (Undo 가능)`)
+          }
           break
         }
 
         case 'blockage.restore': {
           const primary = host.panes.find(p => p.isPrimary)
           const resolved = resolveEffectiveBlockages(primary?.scene?.regions, workingUserBlockages)
-          const m = compileWildcardMatcher(action.target)
-          const hit = resolved.deletedDef.find(b => b.id === action.target || b.source_key === action.target || b.name.toLowerCase() === action.target.toLowerCase())
-            || resolved.deletedDef.find(b => m(b.name))
-          if (!hit) {
-            record(false, `복원할 삭제 DEF Blockage '${action.target}'를 찾지 못했습니다.`)
+          const rawTarget = action.target.trim()
+          const lowTarget = rawTarget.toLowerCase()
+          const isAll = /^(all|\*|전체|모두|전부|everything)$/i.test(rawTarget)
+          const kindFromTarget: BlockageKind | undefined =
+            lowTarget === 'soft' || lowTarget === 'soft_blockage' ? 'soft_blockage'
+              : lowTarget === 'hard' || lowTarget === 'hard_blockage' || lowTarget === 'blockage' ? 'blockage'
+                : lowTarget === 'partial' || lowTarget === 'partial_blockage' ? 'partial_blockage'
+                  : undefined
+          const effKind = action.kind || (isAll ? undefined : kindFromTarget)
+          const pool = effKind ? resolved.deletedDef.filter(b => b.kind === effKind) : resolved.deletedDef
+
+          let hits: EditableBlockage[] = []
+          if (isAll) {
+            hits = pool
+          } else {
+            const exact = pool.find(b => b.id === rawTarget || b.source_key === rawTarget || b.name.toLowerCase() === lowTarget)
+            if (exact) {
+              hits = [exact]
+            } else if (kindFromTarget && !action.kind) {
+              hits = pool
+            } else {
+              const m = compileWildcardMatcher(rawTarget)
+              const matched = pool.filter(b => m(b.name))
+              hits = (rawTarget.includes('*') || rawTarget.includes('?')) ? matched : matched.slice(0, 1)
+            }
+          }
+          if (!hits.length) {
+            const emptyMsg = isAll
+              ? '복원할 삭제된 DEF Blockage가 없습니다.'
+              : `복원할 삭제 DEF Blockage '${action.target}'를 찾지 못했습니다.`
+            record(false, emptyMsg)
             break
           }
-          workingUserBlockages = restoreDefBlockage(workingUserBlockages, hit.source_key || hit.id)
+          for (const hit of hits) {
+            workingUserBlockages = restoreDefBlockage(workingUserBlockages, hit.source_key || hit.id)
+          }
           host.setUserBlockages?.(workingUserBlockages)
-          record(true, `DEF Blockage '${hit.name}' 복원`)
+          if (hits.length === 1 && !isAll) {
+            record(true, `DEF Blockage '${hits[0].name}' 복원`)
+          } else {
+            record(true, `삭제된 DEF Blockage ${hits.length}개 복원`)
+          }
           break
         }
 
@@ -7200,6 +7288,34 @@ function parseClauseToPlan(
   if (/\bahb\b/i.test(t)) {
     actions.push({ type: 'view.set_ahb_highlight', enabled: !/(꺼|끄기|해제|off)/i.test(t) })
     return true
+  }
+
+  // 13b. Placement Blockages: remove / restore / query
+  if (/(블로키지|blockage)/i.test(t)) {
+    const blkKind: BlockageKind | undefined =
+      /(soft|소프트)/i.test(t) ? 'soft_blockage'
+        : /(partial|파셜|부분)/i.test(t) ? 'partial_blockage'
+          : /(hard|하드)/i.test(t) ? 'blockage'
+            : undefined
+    const isAllWord = /(모두|전체|전부|다\s*지|다\s*제거|다\s*삭제|\ball\b|\*)/i.test(t)
+    if (/(제거|삭제|지워|없애|clear|remove|delete)/i.test(t)) {
+      const q = isAllWord
+        ? 'all'
+        : (extractQuotedOrIdentifier(t, /(블로키지|blockages?|soft|hard|partial|소프트|하드|파셜|제거|삭제|지워|없애|clear|remove|delete|모두|전체|전부|해줘|해)/gi) || 'all')
+      actions.push({ type: 'blockage.remove', target: q, ...(blkKind ? { kind: blkKind } : {}) })
+      return true
+    }
+    if (/(복원|되돌|원복|restore)/i.test(t)) {
+      const q = isAllWord
+        ? 'all'
+        : (extractQuotedOrIdentifier(t, /(블로키지|blockages?|def|soft|hard|partial|소프트|하드|파셜|복원|되돌|원복|restore|모두|전체|전부|해줘|해)/gi) || 'all')
+      actions.push({ type: 'blockage.restore', target: q, ...(blkKind ? { kind: blkKind } : {}) })
+      return true
+    }
+    if (/(조회|목록|찾아|검색|list|query)/i.test(t) && !/(켜|끄기|꺼|숨|보여|표시)/i.test(t)) {
+      queries.push({ type: 'query.blockages' })
+      return true
+    }
   }
 
   // 14. Layer toggles
