@@ -1310,6 +1310,26 @@ def main(argv: list[str] | None = None) -> int:
             )
             if corp_map:
                 prelim = apply_bist_map_to_scene(prelim, corp_map)
+        if scope_kind_s == "top":
+            # Local-only TOP classification summary so the VWP owner can verify which masters became
+            # BLK sub-blocks (Black-box/real-DB swap targets) vs fixed Hard IP/Macro. Not uploaded.
+            masters_by_kind: dict[str, set[str]] = {}
+            for m in prelim.macros:
+                masters_by_kind.setdefault(m.kind, set()).add(m.master)
+            classifier_src = "corporate" if classifier is not None else "built-in name/LEF rules"
+            print(
+                f"[top-classify] classifier={classifier_src}: "
+                + ", ".join(
+                    f"{k}={sum(1 for m in prelim.macros if m.kind == k)}"
+                    for k in ("subblock", "ip", "macro", "sram")
+                ),
+                file=sys.stderr,
+            )
+            for k in ("subblock", "ip", "macro"):
+                names = sorted(masters_by_kind.get(k, ()))
+                if names:
+                    more = f" ... (+{len(names) - 40})" if len(names) > 40 else ""
+                    print(f"[top-classify] {k} masters: {', '.join(names[:40])}{more}", file=sys.stderr)
         top_bus_resolver = create_top_bus_resolver() if scope_kind_s == "top" else None
         if args.use_corporate_top_bus_resolver and top_bus_resolver is None:
             raise CorporateTopBusResolverNotConfigured(

@@ -1399,11 +1399,11 @@ export function TopFloorplanCanvas({
                     fill={baseFill}
                     stroke={isBusPeer ? '#f59e0b' : strokeCol}
                     strokeWidth={(isSelected || isBusPeer ? 2.6 : sb.mode === 'real_db' ? 1.9 : 1.5) * invS}
-                    strokeDasharray={sb.mode === 'blackbox' && !isSelected ? `${7 * invS} ${4 * invS}` : undefined}
+                    strokeDasharray={sb.kind === 'subblock' && sb.mode === 'blackbox' && !isSelected ? `${7 * invS} ${4 * invS}` : undefined}
                   />
 
-                  {/* Black-box diagonal hatch texture */}
-                  {sb.mode === 'blackbox' && (
+                  {/* Black-box diagonal hatch texture (only BLK sub-blocks; fixed Hard IP/Macro are drawn solid) */}
+                  {sb.kind === 'subblock' && sb.mode === 'blackbox' && (
                     <polygon points={pointsAttr(worldPoly, dieH)} fill="url(#fp-top-bb-hatch)" pointerEvents="none" />
                   )}
 

@@ -182,6 +182,8 @@ export function buildTopContextDigest(host: TopCommandHost): Record<string, unkn
     return {
       inst_name: sb.inst_name,
       master: sb.master,
+      // subblock = BLK(What-if·실제 DB 교체 대상), ip/macro = LEF 크기 고정(위치만 편집, Black-box 아님)
+      kind: sb.kind,
       mode: sb.mode,
       llx: round1(sb.llx),
       lly: round1(sb.lly),
@@ -937,6 +939,10 @@ export async function executeTopActions(
             break
           }
           const sb = res.exact
+          if (sb.kind !== 'subblock') {
+            skipped.push({ type: action.type, label, detail: `${sb.inst_name}은(는) 고정 ${sb.kind === 'ip' ? 'Hard IP' : 'Macro'}라 실제 DB 교체 대상이 아닙니다.` })
+            break
+          }
           const blocks = (catalog?.blocks || []).filter(b => !b.is_top && b.fp_versions.length > 0)
           const searchKey = action.blockName || sb.bound_block_name || sb.master || sb.inst_name.replace(/^u_/i, '')
           let matchedBlock = blocks.find(b => b.block_name.toLowerCase() === searchKey.toLowerCase())
@@ -978,6 +984,10 @@ export async function executeTopActions(
             break
           }
           const targetInst = res.exact.inst_name
+          if (res.exact.kind !== 'subblock') {
+            skipped.push({ type: action.type, label, detail: `${targetInst}은(는) 고정 ${res.exact.kind === 'ip' ? 'Hard IP' : 'Macro'}라 Black-box 대상이 아닙니다.` })
+            break
+          }
           workingPlan = {
             ...workingPlan,
             subblocks: workingPlan.subblocks.map(sb =>
