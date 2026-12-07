@@ -38,7 +38,65 @@ export interface AiPlanStreamHandlers {
 
 const MAX_CLIENT_THINKING_CHARS = 3000
 
+/** Server-side sandboxed Python computation step returned alongside an OA AI plan. */
+export interface AiComputationRecord {
+  queryType: 'python.run'
+  title: string
+  summary: string
+  code: string
+  ok: boolean
+  purpose?: string
+  result?: unknown
+  hasResult: boolean
+  stdout?: string
+  error?: string
+  errorType?: string
+  elapsedMs?: number
+}
+
+const MAX_CLIENT_COMPUTATIONS = 8
+
+export function normalizeAiComputations(raw: unknown): AiComputationRecord[] {
+  if (!Array.isArray(raw)) return []
+  const out: AiComputationRecord[] = []
+  for (const item of raw.slice(0, MAX_CLIENT_COMPUTATIONS)) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    if (rec.queryType !== 'python.run' || typeof rec.code !== 'string') continue
+    out.push({
+      queryType: 'python.run',
+      title: typeof rec.title === 'string' && rec.title ? rec.title.slice(0, 80) : 'Python 계산',
+      summary: typeof rec.summary === 'string' ? rec.summary.slice(0, 400) : '',
+      code: rec.code.slice(0, 6000),
+      ok: rec.ok === true,
+      purpose: typeof rec.purpose === 'string' ? rec.purpose.slice(0, 300) : undefined,
+      result: rec.result,
+      hasResult: Object.prototype.hasOwnProperty.call(rec, 'result'),
+      stdout: typeof rec.stdout === 'string' ? rec.stdout.slice(0, 4000) : undefined,
+      error: typeof rec.error === 'string' ? rec.error.slice(0, 600) : undefined,
+      errorType: typeof rec.error_type === 'string' ? rec.error_type.slice(0, 60) : undefined,
+      elapsedMs: typeof rec.elapsed_ms === 'number' ? rec.elapsed_ms : undefined,
+    })
+  }
+  return out
+}
+
+/** Compact form carried into the next hop's `query_results` so the model can reuse prior computations. */
+export function serializeAiComputation(rec: AiComputationRecord): Record<string, unknown> {
+  return {
+    queryType: rec.queryType,
+    title: rec.title,
+    summary: rec.summary,
+    ok: rec.ok,
+    code: rec.code.length > 800 ? `${rec.code.slice(0, 800)}…` : rec.code,
+    ...(rec.hasResult ? { result: rec.result } : {}),
+    ...(rec.stdout ? { stdout: rec.stdout.slice(0, 2000) } : {}),
+    ...(rec.error ? { error: rec.error, error_type: rec.errorType } : {}),
+  }
+}
+
 const HINT_LABELS: Record<string, string> = {
+  'python.run': 'Python 계산',
   'get_cells': '셀 정보 조회',
   'get_nets': '넷 정보 조회',
   'get_pins': '핀 정보 조회',
@@ -199,6 +257,7 @@ export async function requestFloorplanAiPlanStream<T>(
       finalResult = {
         plan: evt.plan,
         model_meta: evt.model_meta,
+        ...(evt.computations !== undefined ? { computations: evt.computations } : {}),
       } as T
     } else if (evType === 'error') {
       const msg = typeof evt.message === 'string' && evt.message.trim()

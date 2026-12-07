@@ -31,9 +31,13 @@ import {
 } from 'lucide-react'
 import { FloatingLegendPanel } from './FloatingLegendPanel'
 import { AiLiveThinkingCard } from './AiLiveThinkingCard'
+import { AiComputationCards } from './AiComputationCards'
 import {
   appendThinkingText,
+  normalizeAiComputations,
   requestFloorplanAiPlanStream,
+  serializeAiComputation,
+  type AiComputationRecord,
   type AiLiveThinkingState,
 } from './aiCommandStream'
 import { formatTelemetryBadge, isTransientOaAiError } from './TopAiCommandBar'
@@ -97,6 +101,7 @@ interface OaFloorplanPlanResponse {
     attempts?: number
     retries?: number
   }
+  computations?: unknown
 }
 
 export type AiEngineSource = 'oa_ai' | 'local'
@@ -118,6 +123,7 @@ export interface AiCommandLogEntry {
   applied: ActionTraceItem[]
   skipped: ActionTraceItem[]
   queries: QueryResultEntry[]
+  computations?: AiComputationRecord[]
   pendingConfirmations: {
     action: FloorplanAction
     status: 'pending' | 'confirmed' | 'cancelled' | 'error'
@@ -162,6 +168,8 @@ const MAX_LOG_ENTRIES = 30
 const MAX_UNDO_STACK = 20
 const MAX_AI_HOPS = 3
 const MAX_HISTORY_TURNS = 10
+// Covers every hop plus server-side sandboxed Python compute turns (nginx /api/floorplan allows 120s).
+const CLIENT_REQUEST_TIMEOUT_MS = 100_000
 
 const UNSUPPORTED_REASON_LABELS: Record<FloorplanUnsupportedReasonCode, string> = {
   capability_not_supported: '뷰어 기능 미지원',
@@ -381,6 +389,7 @@ export function FloorplanAiCommandBar({
       reasoningAdjusted?: string | null
       retries?: number
       preExecutedQueries?: QueryResultEntry[]
+      computations?: AiComputationRecord[]
       extraWarnings?: string[]
     },
   ) => {
@@ -435,6 +444,7 @@ export function FloorplanAiCommandBar({
       applied,
       skipped,
       queries,
+      ...(opts.computations && opts.computations.length > 0 ? { computations: opts.computations } : {}),
       pendingConfirmations,
       warnings: [...(opts.extraWarnings || []), ...(envelope.warnings || [])],
       undoSnapshotId,
@@ -469,6 +479,7 @@ export function FloorplanAiCommandBar({
     setBusy(true)
 
     const accumulatedQueries: QueryResultEntry[] = []
+    const accumulatedComputations: AiComputationRecord[] = []
     const serializedQueryResults: Record<string, unknown>[] = []
     const history = buildConversationHistory()
     let modelLabel = selectedModelId || activeConnection?.model || 'OA AI'
@@ -482,7 +493,7 @@ export function FloorplanAiCommandBar({
     const timeoutId = window.setTimeout(() => {
       timedOut = true
       ctrl.abort()
-    }, 65_000)
+    }, CLIENT_REQUEST_TIMEOUT_MS)
 
     const startedAt = Date.now()
     let lastQuerySummary = ''
@@ -556,6 +567,11 @@ export function FloorplanAiCommandBar({
         if (resp.model_meta?.repaired) anyRepaired = true
         if (resp.model_meta?.reasoning_adjusted) reasoningAdjusted = resp.model_meta.reasoning_adjusted
         if (typeof resp.model_meta?.retries === 'number') totalRetries += resp.model_meta.retries
+        const hopComputations = normalizeAiComputations(resp.computations)
+        for (const comp of hopComputations) {
+          accumulatedComputations.push(comp)
+          serializedQueryResults.push(serializeAiComputation(comp))
+        }
         const validated = validatePlanEnvelope(resp.plan)
         if (!validated.value) {
           throw new Error(`AI 응답 형식 오류: ${validated.errors.join('; ')}`)
@@ -609,6 +625,7 @@ export function FloorplanAiCommandBar({
           reasoningAdjusted,
           retries: totalRetries,
           preExecutedQueries: accumulatedQueries,
+          computations: accumulatedComputations,
         })
         return
       }
@@ -631,7 +648,7 @@ export function FloorplanAiCommandBar({
         return
       }
       const errMsg = timedOut
-        ? 'OA AI 서버 응답 대기 시간(65초)을 초과했습니다.'
+        ? `OA AI 서버 응답 대기 시간(${Math.round(CLIENT_REQUEST_TIMEOUT_MS / 1000)}초)을 초과했습니다.`
         : (err instanceof Error ? err.message : 'OA AI 호출에 실패했습니다.')
 
       // Unstable AI server resilience: auto-fallback to local Review engine when executable locally
@@ -1277,6 +1294,8 @@ export function FloorplanAiCommandBar({
                       <span>{entry.warnings.join(' · ')}</span>
                     </div>
                   )}
+
+                  <AiComputationCards items={entry.computations} />
 
                   {entry.queries.map((q, qIdx) => (
                     <div key={`q-${qIdx}`} className="fp-ai-query-card">

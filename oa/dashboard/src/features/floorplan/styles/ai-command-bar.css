@@ -305,6 +305,98 @@
   white-space: nowrap;
 }
 
+/* Server-side sandboxed Python computation cards */
+.fp-ai-compute-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.fp-ai-compute-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid #0d9488;
+  border-radius: 6px;
+  background: var(--card);
+  min-width: 0;
+}
+.fp-ai-compute-card.is-error {
+  border-left-color: #dc2626;
+}
+.fp-ai-compute-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.fp-ai-compute-head strong {
+  color: var(--ink);
+}
+.fp-ai-compute-status {
+  color: #0d9488;
+}
+.fp-ai-compute-card.is-error .fp-ai-compute-status {
+  color: #dc2626;
+}
+.fp-ai-compute-ms {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.fp-ai-compute-purpose {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.fp-ai-compute-out,
+.fp-ai-compute-code pre {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: var(--surface-recessed);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.fp-ai-compute-out.is-stdout {
+  color: var(--text-secondary);
+}
+.fp-ai-compute-err {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #b91c1c;
+  word-break: break-word;
+}
+:root[data-theme='dark'] .fp-ai-compute-err {
+  color: #fca5a5;
+}
+.fp-ai-compute-code summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  list-style: none;
+}
+.fp-ai-compute-code summary::-webkit-details-marker {
+  display: none;
+}
+.fp-ai-compute-code[open] summary svg {
+  transform: rotate(90deg);
+}
+.fp-ai-compute-code pre {
+  margin-top: 4px;
+}
+
 .fp-ai-confirm-card {
   display: flex;
   flex-direction: column;

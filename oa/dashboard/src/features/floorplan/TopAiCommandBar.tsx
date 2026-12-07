@@ -31,9 +31,13 @@ import {
 } from 'lucide-react'
 import { FloatingLegendPanel } from './FloatingLegendPanel'
 import { AiLiveThinkingCard } from './AiLiveThinkingCard'
+import { AiComputationCards } from './AiComputationCards'
 import {
   appendThinkingText,
+  normalizeAiComputations,
   requestFloorplanAiPlanStream,
+  serializeAiComputation,
+  type AiComputationRecord,
   type AiLiveThinkingState,
 } from './aiCommandStream'
 import type {
@@ -82,6 +86,7 @@ interface OaTopPlanResponse {
     attempts?: number
     retries?: number
   }
+  computations?: unknown
 }
 
 export interface TopAiCommandLogEntry {
@@ -101,6 +106,7 @@ export interface TopAiCommandLogEntry {
   applied: TopActionTraceItem[]
   skipped: TopActionTraceItem[]
   queries: TopQueryResultEntry[]
+  computations?: AiComputationRecord[]
   pendingConfirmations: {
     action: TopFloorplanAction
     status: 'pending' | 'confirmed' | 'cancelled' | 'error'
@@ -173,7 +179,8 @@ export function isTransientOaAiError(err: unknown): boolean {
   return true
 }
 
-const CLIENT_REQUEST_TIMEOUT_MS = 65_000
+// Covers every hop plus server-side sandboxed Python compute turns (nginx /api/floorplan allows 120s).
+const CLIENT_REQUEST_TIMEOUT_MS = 100_000
 
 export function formatTelemetryBadge(
   timingMs?: OaPlanTimingMeta,
@@ -370,6 +377,7 @@ export function TopAiCommandBar({
       reasoningAdjusted?: string | null
       retries?: number
       preExecutedQueries?: TopQueryResultEntry[]
+      computations?: AiComputationRecord[]
       extraWarnings?: string[]
     },
   ) => {
@@ -414,6 +422,7 @@ export function TopAiCommandBar({
       applied,
       skipped,
       queries,
+      ...(opts.computations && opts.computations.length > 0 ? { computations: opts.computations } : {}),
       pendingConfirmations,
       warnings: [...(opts.extraWarnings || []), ...(envelope.warnings || [])],
     }
@@ -446,6 +455,7 @@ export function TopAiCommandBar({
     setBusy(true)
 
     const accumulatedQueries: TopQueryResultEntry[] = []
+    const accumulatedComputations: AiComputationRecord[] = []
     const serializedQueryResults: Record<string, unknown>[] = []
     const history = buildConversationHistory()
     let modelLabel = selectedModelId || activeConnection?.model || 'OA AI'
@@ -531,6 +541,11 @@ export function TopAiCommandBar({
         if (resp.model_meta?.repaired) anyRepaired = true
         if (resp.model_meta?.reasoning_adjusted) reasoningAdjusted = resp.model_meta.reasoning_adjusted
         if (typeof resp.model_meta?.retries === 'number') totalRetries += resp.model_meta.retries
+        const hopComputations = normalizeAiComputations(resp.computations)
+        for (const comp of hopComputations) {
+          accumulatedComputations.push(comp)
+          serializedQueryResults.push(serializeAiComputation(comp))
+        }
 
         const validated = validateTopPlanEnvelope(resp.plan)
         if (!validated.ok) {
@@ -584,6 +599,7 @@ export function TopAiCommandBar({
           reasoningAdjusted,
           retries: totalRetries,
           preExecutedQueries: accumulatedQueries,
+          computations: accumulatedComputations,
         })
         return
       }
@@ -608,7 +624,7 @@ export function TopAiCommandBar({
         return
       }
       const errMsg = timedOut
-        ? 'OA AI 서버 응답 대기 시간(65초)을 초과했습니다.'
+        ? `OA AI 서버 응답 대기 시간(${Math.round(CLIENT_REQUEST_TIMEOUT_MS / 1000)}초)을 초과했습니다.`
         : (err instanceof Error ? err.message : 'OA AI 호출 실패')
 
       // Unstable AI server resilience: auto-fallback to local TOP engine when the request can be confidently executed locally
@@ -1104,6 +1120,8 @@ export function TopAiCommandBar({
                       )}
                     </div>
                   )}
+
+                  <AiComputationCards items={entry.computations} />
 
                   {entry.queries.length > 0 && (
                     <div className="fp-ai-query-list">
