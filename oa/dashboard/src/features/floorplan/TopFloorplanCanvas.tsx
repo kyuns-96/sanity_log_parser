@@ -5,30 +5,16 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type Dispatch,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type SetStateAction,
 } from 'react'
 import {
-  AlertTriangle,
-  Cable,
-  Eye,
-  FlipHorizontal2,
-  FlipVertical2,
-  Grid2x2,
-  Lock,
-  Maximize2,
-  MousePointer2,
-  Pentagon,
   Plus,
-  Redo2,
-  RotateCcw,
-  RotateCw,
-  Scan,
   Scissors,
   Square,
   Trash2,
-  Undo2,
-  Unlock,
 } from 'lucide-react'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import {
@@ -79,19 +65,40 @@ import {
   sampleRoutedPathAnchor,
   type RoutedTopBusPath,
 } from './topBusRouter'
+import {
+  expandChannelRuler,
+  resolveRulerEnd,
+  snapRulerPoint,
+  type RulerDragGuide,
+  type RulerItem,
+  type RulerSnapResult,
+} from './rulerGeometry'
+import { RulerOverlay } from './canvas/RulerOverlay'
+import {
+  alignTopSubblocks,
+  buildTopRulerObstacles,
+  computeTopRulerEntry,
+  downloadTopPlanExport,
+  nudgeTopSubblocks,
+  orientTopSubblocks,
+  selectTopSubblocksByFilter,
+  stackTopSubblocks,
+  toggleLockTopSubblocks,
+  type TopCanvasLayers,
+  type TopCanvasTool,
+  type TopQuickSelectFilter,
+} from './topCanvasHelpers'
+import {
+  TopFloorplanCanvasFooter,
+  TopFloorplanCanvasHeader,
+  TopFloorplanPlacementSubbar,
+} from './TopFloorplanCanvasBars'
+import type { TopAlignEdge } from './topCommandSchema'
 
-export type TopCanvasLayers = {
-  internalMacros: boolean
-  ports: boolean
-  buses: boolean
-  utilTint: boolean
-  halo: boolean
-  origOutline: boolean
-  labels: boolean
-}
+export type { TopCanvasLayers, TopCanvasTool }
 
 interface DragState {
-  kind: 'pan' | 'move' | 'resize' | 'poly-edge' | 'poly-vertex'
+  kind: 'pan' | 'move' | 'resize' | 'poly-edge' | 'poly-vertex' | 'marquee' | 'ruler'
   pointerId: number
   startClientX: number
   startClientY: number
@@ -103,6 +110,10 @@ interface DragState {
   vertexIndex?: number
   origSb?: TopSubblockEntry
   origWorldBbox?: [number, number, number, number]
+  multiOrigins?: Map<string, { llx: number; lly: number }>
+  additive?: boolean
+  rulerX1?: number
+  rulerY1?: number
   moved: boolean
 }
 
@@ -128,6 +139,8 @@ interface TopFloorplanCanvasProps {
   resolvedBuses: ResolvedTopBusGeometry[]
   selectedInst: string
   onSelectInst: (inst: string) => void
+  selectedSet: Set<string>
+  onSelectedSetChange: (next: Set<string>, primary?: string) => void
   selectedBusId: string
   onSelectBusId: (busId: string) => void
   hoveredBusId: string
@@ -135,6 +148,22 @@ interface TopFloorplanCanvasProps {
   focusConnectedOnly: boolean
   onToggleFocusConnectedOnly: () => void
   protocolFilter: TopBusProtocol | 'ALL'
+  tool: TopCanvasTool
+  onToolChange: (next: TopCanvasTool) => void
+  layers: TopCanvasLayers
+  onLayersChange: Dispatch<SetStateAction<TopCanvasLayers>>
+  snapEnabled: boolean
+  onSnapEnabledChange: Dispatch<SetStateAction<boolean>>
+  snapGrid: number
+  onSnapGridChange: (next: number) => void
+  rulers: RulerItem[]
+  onRulersChange: Dispatch<SetStateAction<RulerItem[]>>
+  isFullscreen: boolean
+  onToggleFullscreen: () => void
+  canWrite: boolean
+  isDirty: boolean
+  savingPlan: boolean
+  onSavePlan: () => Promise<void>
   onPreviewPlanChange: (next: TopFloorplanPlan) => void
   onCommitPlanChange: (next: TopFloorplanPlan) => void
   canUndo: boolean
@@ -142,6 +171,7 @@ interface TopFloorplanCanvasProps {
   onUndo: () => void
   onRedo: () => void
   focusTarget?: { x: number; y: number; seq: number } | null
+  fitSeq?: number
   onNotify?: (msg: string) => void
 }
 
@@ -161,6 +191,8 @@ export function TopFloorplanCanvas({
   resolvedBuses,
   selectedInst,
   onSelectInst,
+  selectedSet,
+  onSelectedSetChange,
   selectedBusId,
   onSelectBusId,
   hoveredBusId,
@@ -168,6 +200,22 @@ export function TopFloorplanCanvas({
   focusConnectedOnly,
   onToggleFocusConnectedOnly,
   protocolFilter,
+  tool,
+  onToolChange,
+  layers,
+  onLayersChange,
+  snapEnabled,
+  onSnapEnabledChange,
+  snapGrid,
+  onSnapGridChange,
+  rulers,
+  onRulersChange,
+  isFullscreen,
+  onToggleFullscreen,
+  canWrite,
+  isDirty,
+  savingPlan,
+  onSavePlan,
   onPreviewPlanChange,
   onCommitPlanChange,
   canUndo,
@@ -175,30 +223,35 @@ export function TopFloorplanCanvas({
   onUndo,
   onRedo,
   focusTarget,
+  fitSeq = 0,
   onNotify,
 }: TopFloorplanCanvasProps) {
   const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
   const isDark = colorTheme === 'dark'
 
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const marqueeRef = useRef<HTMLDivElement | null>(null)
+  const readoutRef = useRef<HTMLSpanElement | null>(null)
+  const spaceRef = useRef(false)
   const [stageSize, setStageSize] = useState({ w: 960, h: 680 })
   const stageSizeRef = useRef(stageSize)
   stageSizeRef.current = stageSize
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 })
   const { zoom, panX, panY } = view
-  const [snapGrid, setSnapGrid] = useState<number>(10)
-  const [canvasMode, setCanvasMode] = useState<'edit' | 'polygon' | 'bus'>('edit')
   const [autoCarveL, setAutoCarveL] = useState(true)
-  const [layers, setLayers] = useState<TopCanvasLayers>({
-    internalMacros: true,
-    ports: true,
-    buses: true,
-    utilTint: true,
-    halo: true,
-    origOutline: true,
-    labels: true,
-  })
-  const [showLayerMenu, setShowLayerMenu] = useState(false)
+  const [channelGapUm, setChannelGapUm] = useState('20')
+  const [rulerAutoChop, setRulerAutoChop] = useState(true)
+  const [rulerChannelsOnly, setRulerChannelsOnly] = useState(false)
+  const [rulerDraft, setRulerDraft] = useState<{
+    x1: number
+    y1: number
+    x2: number
+    y2: number
+    manhattan?: 'hv' | 'vh'
+    clickMode: boolean
+  } | null>(null)
+  const [rulerSnapPreview, setRulerSnapPreview] = useState<RulerSnapResult | null>(null)
+  const rulerGuideRef = useRef<RulerDragGuide>({ primaryAxis: null, unfolded: false })
   const [contextMenu, setContextMenu] = useState<PolygonContextMenuState | null>(null)
   const [hoveredEdgeIdx, setHoveredEdgeIdx] = useState<number | null>(null)
   const [liveHud, setLiveHud] = useState<{
@@ -215,6 +268,7 @@ export function TopFloorplanCanvas({
   const planRef = useRef(plan)
   planRef.current = plan
   const basePlanBeforeDragRef = useRef<TopFloorplanPlan | null>(null)
+  const lastAppliedFitSeqRef = useRef(0)
 
   const dieW = Math.max(100, plan.die_width_um)
   const dieH = Math.max(100, plan.die_height_um)
@@ -244,6 +298,20 @@ export function TopFloorplanCanvas({
   const fitView = useCallback(() => {
     setView({ zoom: 1, panX: 0, panY: 0 })
   }, [])
+
+  useEffect(() => {
+    if (fitSeq > 0 && fitSeq !== lastAppliedFitSeqRef.current) {
+      lastAppliedFitSeqRef.current = fitSeq
+      fitView()
+    }
+  }, [fitSeq, fitView])
+
+  useEffect(() => {
+    if (tool !== 'ruler') {
+      setRulerDraft(null)
+      setRulerSnapPreview(null)
+    }
+  }, [tool])
 
   const baseScaleRef = useRef(baseScale)
   baseScaleRef.current = baseScale
@@ -326,6 +394,62 @@ export function TopFloorplanCanvas({
     [plan.subblocks, selectedInst],
   )
 
+  const activeSelectionSet = useMemo(() => {
+    const valid = new Set<string>()
+    for (const sb of plan.subblocks) {
+      if (selectedSet.has(sb.inst_name)) valid.add(sb.inst_name)
+    }
+    if (valid.size === 0 && selectedSb) valid.add(selectedSb.inst_name)
+    return valid
+  }, [plan.subblocks, selectedSet, selectedSb])
+
+  const selectedBlocks = useMemo(
+    () => plan.subblocks.filter(s => activeSelectionSet.has(s.inst_name)),
+    [plan.subblocks, activeSelectionSet],
+  )
+  const anySelectedUnlocked = useMemo(() => selectedBlocks.some(s => !s.locked), [selectedBlocks])
+  const allSelectedLocked = useMemo(
+    () => selectedBlocks.length > 0 && selectedBlocks.every(s => s.locked),
+    [selectedBlocks],
+  )
+  const lockedCount = useMemo(() => plan.subblocks.filter(s => s.locked).length, [plan.subblocks])
+  const hasSubblockKind = useMemo(() => plan.subblocks.some(s => s.kind === 'subblock'), [plan.subblocks])
+  const hasIpMacroKind = useMemo(() => plan.subblocks.some(s => s.kind === 'ip' || s.kind === 'macro'), [plan.subblocks])
+  const hasRealDb = useMemo(() => plan.subblocks.some(s => s.mode === 'real_db'), [plan.subblocks])
+  const hasBlackbox = useMemo(() => plan.subblocks.some(s => s.mode === 'blackbox'), [plan.subblocks])
+
+  const rulerObstacles = useMemo(
+    () => (tool === 'ruler' || rulers.length > 0 ? buildTopRulerObstacles(plan, layers.halo) : []),
+    [tool, rulers.length, plan, layers.halo],
+  )
+  const computedRulers = useMemo(
+    () => rulers.map(r => computeTopRulerEntry(r, rulerObstacles)),
+    [rulers, rulerObstacles],
+  )
+  const draftComputed = useMemo(() => {
+    if (!rulerDraft) return null
+    const draftItem: RulerItem = {
+      id: '__draft__',
+      x1: rulerDraft.x1,
+      y1: rulerDraft.y1,
+      x2: rulerDraft.x2,
+      y2: rulerDraft.y2,
+      autoChop: rulerAutoChop,
+      channelsOnly: rulerChannelsOnly,
+      manhattan: rulerDraft.manhattan,
+    }
+    return computeTopRulerEntry(draftItem, rulerObstacles)
+  }, [rulerDraft, rulerAutoChop, rulerChannelsOnly, rulerObstacles])
+
+  const hideMarquee = useCallback(() => {
+    if (marqueeRef.current) marqueeRef.current.style.display = 'none'
+  }, [])
+
+  const makeRulerId = useCallback(
+    () => `top_r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    [],
+  )
+
   // Native non-passive wheel listener: prevents outer page scroll and updates zoom/pan atomically around cursor.
   useEffect(() => {
     const stage = stageRef.current
@@ -381,11 +505,43 @@ export function TopFloorplanCanvas({
   }
 
   const startMoveSubblock = (e: ReactPointerEvent, sb: TopSubblockEntry) => {
+    if (tool === 'ruler') return
     if (e.button === 2) return
+    if (e.button === 1 || spaceRef.current) {
+      e.stopPropagation()
+      startPan(e)
+      return
+    }
     e.stopPropagation()
     setContextMenu(null)
-    onSelectInst(sb.inst_name)
-    if (canvasMode === 'bus' || sb.locked) return
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey
+    let nextSel = new Set(activeSelectionSet)
+    if (additive) {
+      if (nextSel.has(sb.inst_name)) {
+        nextSel.delete(sb.inst_name)
+      } else {
+        nextSel.add(sb.inst_name)
+      }
+      const nextPrimary = nextSel.has(sb.inst_name)
+        ? sb.inst_name
+        : Array.from(nextSel)[0] || ''
+      onSelectedSetChange(nextSel, nextPrimary)
+      return
+    }
+    if (!nextSel.has(sb.inst_name)) {
+      nextSel = new Set([sb.inst_name])
+      onSelectedSetChange(nextSel, sb.inst_name)
+    } else if (selectedInst !== sb.inst_name) {
+      onSelectInst(sb.inst_name)
+    }
+    if (tool === 'bus' || sb.locked) return
+    const movableOrigins = new Map<string, { llx: number; lly: number }>()
+    for (const s of planRef.current.subblocks) {
+      if (nextSel.has(s.inst_name) && !s.locked) {
+        movableOrigins.set(s.inst_name, { llx: s.llx, lly: s.lly })
+      }
+    }
+    if (movableOrigins.size === 0) return
     ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
     basePlanBeforeDragRef.current = planRef.current
     dragRef.current = {
@@ -398,6 +554,7 @@ export function TopFloorplanCanvas({
       instName: sb.inst_name,
       origSb: sb,
       origWorldBbox: subblockWorldBbox(sb),
+      multiOrigins: movableOrigins,
       moved: false,
     }
   }
@@ -554,7 +711,7 @@ export function TopFloorplanCanvas({
       return
     }
     commitSubblockGeometry(sb, res.subblock)
-    setCanvasMode('polygon')
+    onToolChange('polygon')
     onNotify?.(`${sb.inst_name} 변에 꼭짓점을 추가했습니다. 분할된 변을 안팎으로 드래그해 L자/계단형으로 조정하세요.`)
   }
 
@@ -577,7 +734,7 @@ export function TopFloorplanCanvas({
       return
     }
     commitSubblockGeometry(sb, res.subblock)
-    setCanvasMode('polygon')
+    onToolChange('polygon')
     onNotify?.(`${sb.inst_name} 코너를 L자로 깎았습니다. 변·코너 핸들을 드래그해 세밀하게 조정하세요.`)
   }
 
@@ -588,7 +745,43 @@ export function TopFloorplanCanvas({
   }
 
   const handlePointerMove = (e: ReactPointerEvent) => {
+    // Live X, Y coordinate readout without React re-render
+    if (readoutRef.current) {
+      const [wx, wy] = clientToWorld(e.clientX, e.clientY)
+      readoutRef.current.textContent = `${wx.toFixed(1)}, ${wy.toFixed(1)}`
+    }
+
     const drag = dragRef.current
+    const umPerPx = 1 / Math.max(effScale, 1e-4)
+
+    // Ruler hover snap preview & click-mode draft tracking
+    if (tool === 'ruler' && !drag) {
+      const [wx, wy] = clientToWorld(e.clientX, e.clientY)
+      const thresholdUm = Math.max(8, 12 * umPerPx)
+      if (rulerDraft && rulerDraft.clickMode) {
+        const res = resolveRulerEnd(
+          rulerDraft.x1,
+          rulerDraft.y1,
+          wx,
+          wy,
+          umPerPx,
+          !e.shiftKey,
+          snapEnabled && !e.altKey,
+          rulerObstacles,
+          rulers,
+          thresholdUm,
+          rulerGuideRef.current,
+        )
+        rulerGuideRef.current = res.nextGuide
+        setRulerDraft(prev => (prev ? { ...prev, x2: res.x, y2: res.y, manhattan: res.manhattan } : null))
+        setRulerSnapPreview(res.snap.snapped ? res.snap : null)
+      } else {
+        const snap = snapRulerPoint(wx, wy, rulerObstacles, rulers, thresholdUm, snapEnabled && !e.altKey)
+        setRulerSnapPreview(snap.snapped ? snap : null)
+      }
+      return
+    }
+
     if (!drag || drag.pointerId !== e.pointerId) return
     const dxPx = e.clientX - drag.startClientX
     const dyPx = e.clientY - drag.startClientY
@@ -600,6 +793,52 @@ export function TopFloorplanCanvas({
       return
     }
 
+    if (drag.kind === 'marquee') {
+      const rect = stageRef.current?.getBoundingClientRect()
+      const box = marqueeRef.current
+      if (rect && box) {
+        const x1 = drag.startClientX - rect.left
+        const y1 = drag.startClientY - rect.top
+        const x2 = e.clientX - rect.left
+        const y2 = e.clientY - rect.top
+        box.style.display = 'block'
+        box.style.left = `${Math.min(x1, x2)}px`
+        box.style.top = `${Math.min(y1, y2)}px`
+        box.style.width = `${Math.abs(x2 - x1)}px`
+        box.style.height = `${Math.abs(y2 - y1)}px`
+      }
+      return
+    }
+
+    if (drag.kind === 'ruler' && drag.rulerX1 !== undefined && drag.rulerY1 !== undefined) {
+      const [wx, wy] = clientToWorld(e.clientX, e.clientY)
+      const thresholdUm = Math.max(8, 12 * umPerPx)
+      const res = resolveRulerEnd(
+        drag.rulerX1,
+        drag.rulerY1,
+        wx,
+        wy,
+        umPerPx,
+        !e.shiftKey,
+        snapEnabled && !e.altKey,
+        rulerObstacles,
+        rulers,
+        thresholdUm,
+        rulerGuideRef.current,
+      )
+      rulerGuideRef.current = res.nextGuide
+      setRulerDraft({
+        x1: drag.rulerX1,
+        y1: drag.rulerY1,
+        x2: res.x,
+        y2: res.y,
+        manhattan: res.manhattan,
+        clickMode: false,
+      })
+      setRulerSnapPreview(res.snap.snapped ? res.snap : null)
+      return
+    }
+
     const dxUm = dxPx / effScale
     const dyUm = -dyPx / effScale // SVG +Y is world -Y
     const curPlan = planRef.current
@@ -608,50 +847,62 @@ export function TopFloorplanCanvas({
     if (!orig || !origBox) return
 
     if (drag.kind === 'move') {
-      let nextLlx = snapValue(orig.llx + dxUm, snapGrid)
-      let nextLly = snapValue(orig.lly + dyUm, snapGrid)
+      const movingSet = drag.multiOrigins
+      const useMagnetSnap = snapEnabled && !e.altKey
+      const useGrid = e.altKey ? 0 : snapGrid
+      let nextLlx = snapValue(orig.llx + dxUm, useGrid)
+      let nextLly = snapValue(orig.lly + dyUm, useGrid)
       const [ow, oh] = orientedSize(orig.width, orig.height, orig.orient)
 
-      // Smart edge snapping against Die & neighboring sub-blocks (within 18um screen-adjusted)
-      const snapTol = Math.max(8, 12 / effScale)
       const guideXs: number[] = []
       const guideYs: number[] = []
-      const targetXs = [0, dieW]
-      const targetYs = [0, dieH]
-      for (const other of curPlan.subblocks) {
-        if (other.inst_name === orig.inst_name) continue
-        const [ox0, oy0, ox1, oy1] = subblockWorldBbox(other)
-        targetXs.push(ox0, ox1)
-        targetYs.push(oy0, oy1)
-      }
-      for (const tx of targetXs) {
-        if (Math.abs(nextLlx - tx) <= snapTol) {
-          nextLlx = tx
-          guideXs.push(tx)
-          break
+      if (useMagnetSnap) {
+        const snapTol = Math.max(8, 12 / effScale)
+        const targetXs = [0, dieW]
+        const targetYs = [0, dieH]
+        for (const other of curPlan.subblocks) {
+          if (other.inst_name === orig.inst_name || movingSet?.has(other.inst_name)) continue
+          const [ox0, oy0, ox1, oy1] = subblockWorldBbox(other)
+          targetXs.push(ox0, ox1)
+          targetYs.push(oy0, oy1)
         }
-        if (Math.abs(nextLlx + ow - tx) <= snapTol) {
-          nextLlx = tx - ow
-          guideXs.push(tx)
-          break
+        for (const tx of targetXs) {
+          if (Math.abs(nextLlx - tx) <= snapTol) {
+            nextLlx = tx
+            guideXs.push(tx)
+            break
+          }
+          if (Math.abs(nextLlx + ow - tx) <= snapTol) {
+            nextLlx = tx - ow
+            guideXs.push(tx)
+            break
+          }
         }
-      }
-      for (const ty of targetYs) {
-        if (Math.abs(nextLly - ty) <= snapTol) {
-          nextLly = ty
-          guideYs.push(ty)
-          break
-        }
-        if (Math.abs(nextLly + oh - ty) <= snapTol) {
-          nextLly = ty - oh
-          guideYs.push(ty)
-          break
+        for (const ty of targetYs) {
+          if (Math.abs(nextLly - ty) <= snapTol) {
+            nextLly = ty
+            guideYs.push(ty)
+            break
+          }
+          if (Math.abs(nextLly + oh - ty) <= snapTol) {
+            nextLly = ty - oh
+            guideYs.push(ty)
+            break
+          }
         }
       }
       setAlignGuides({ xs: guideXs, ys: guideYs })
-      const nextSubblocks = curPlan.subblocks.map(s =>
-        s.inst_name === orig.inst_name ? { ...s, llx: Math.round(nextLlx * 10) / 10, lly: Math.round(nextLly * 10) / 10 } : s,
-      )
+      const deltaX = Math.round((nextLlx - orig.llx) * 10) / 10
+      const deltaY = Math.round((nextLly - orig.lly) * 10) / 10
+      const nextSubblocks = curPlan.subblocks.map(s => {
+        const basePos = movingSet?.get(s.inst_name)
+        if (!basePos) return s
+        return {
+          ...s,
+          llx: Math.round((basePos.llx + deltaX) * 10) / 10,
+          lly: Math.round((basePos.lly + deltaY) * 10) / 10,
+        }
+      })
       onPreviewPlanChange({ ...curPlan, subblocks: nextSubblocks })
       setLiveHud({ inst: orig.inst_name, x: nextLlx + ow * 0.5, y: nextLly + oh })
       return
@@ -738,6 +989,65 @@ export function TopFloorplanCanvas({
     dragRef.current = null
     setAlignGuides({ xs: [], ys: [] })
     setLiveHud(null)
+    if (drag.kind === 'marquee') {
+      hideMarquee()
+      if (!drag.moved) {
+        if (!drag.additive) {
+          onSelectedSetChange(new Set(), '')
+          onSelectBusId('')
+        }
+      } else {
+        const [wx1, wy1] = clientToWorld(drag.startClientX, drag.startClientY)
+        const [wx2, wy2] = clientToWorld(e.clientX, e.clientY)
+        const rx0 = Math.min(wx1, wx2)
+        const rx1 = Math.max(wx1, wx2)
+        const ry0 = Math.min(wy1, wy2)
+        const ry1 = Math.max(wy1, wy2)
+        const hits = planRef.current.subblocks.filter(sb => {
+          const [bx0, by0, bx1, by1] = subblockWorldBbox(sb)
+          return bx1 >= rx0 && bx0 <= rx1 && by1 >= ry0 && by0 <= ry1
+        })
+        const nextSel = drag.additive ? new Set(activeSelectionSet) : new Set<string>()
+        for (const h of hits) nextSel.add(h.inst_name)
+        const primary = hits[0]?.inst_name || Array.from(nextSel)[0] || ''
+        onSelectedSetChange(nextSel, primary)
+      }
+      basePlanBeforeDragRef.current = null
+      return
+    }
+    if (drag.kind === 'ruler' && drag.rulerX1 !== undefined && drag.rulerY1 !== undefined) {
+      if (drag.moved && rulerDraft) {
+        if (Math.hypot(rulerDraft.x2 - rulerDraft.x1, rulerDraft.y2 - rulerDraft.y1) >= 0.5) {
+          onRulersChange(prev => [
+            ...prev,
+            {
+              id: makeRulerId(),
+              x1: rulerDraft.x1,
+              y1: rulerDraft.y1,
+              x2: rulerDraft.x2,
+              y2: rulerDraft.y2,
+              autoChop: rulerAutoChop,
+              channelsOnly: rulerChannelsOnly,
+              manhattan: rulerDraft.manhattan,
+            },
+          ])
+        }
+        setRulerDraft(null)
+        rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+      } else {
+        // Click-mode ruler start (click second point to finish)
+        setRulerDraft({
+          x1: drag.rulerX1,
+          y1: drag.rulerY1,
+          x2: drag.rulerX1,
+          y2: drag.rulerY1,
+          clickMode: true,
+        })
+        rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+      }
+      basePlanBeforeDragRef.current = null
+      return
+    }
     if (
       (drag.kind === 'move' || drag.kind === 'resize' || drag.kind === 'poly-edge' || drag.kind === 'poly-vertex') &&
       drag.moved
@@ -748,54 +1058,209 @@ export function TopFloorplanCanvas({
   }
 
   const updateSelectedOrient = (fn: (o: Orient) => Orient) => {
-    if (!selectedSb || selectedSb.locked) return
-    const nextOrient = fn(selectedSb.orient)
-    const [oldW, oldH] = orientedSize(selectedSb.width, selectedSb.height, selectedSb.orient)
-    const [newW, newH] = orientedSize(selectedSb.width, selectedSb.height, nextOrient)
-    // Keep center stationary on rotate/flip
-    const cx = selectedSb.llx + oldW * 0.5
-    const cy = selectedSb.lly + oldH * 0.5
-    const nextLlx = Math.round((cx - newW * 0.5) * 10) / 10
-    const nextLly = Math.round((cy - newH * 0.5) * 10) / 10
-    const nextSubblocks = plan.subblocks.map(s =>
-      s.inst_name === selectedSb.inst_name ? { ...s, orient: nextOrient, llx: nextLlx, lly: nextLly } : s,
-    )
-    onCommitPlanChange({ ...plan, subblocks: nextSubblocks })
+    if (activeSelectionSet.size === 0) return
+    const res = orientTopSubblocks(planRef.current, activeSelectionSet, fn)
+    if (res.changedCount > 0) onCommitPlanChange(res.plan)
   }
 
   const toggleSelectedLock = () => {
-    if (!selectedSb) return
-    const nextSubblocks = plan.subblocks.map(s =>
-      s.inst_name === selectedSb.inst_name ? { ...s, locked: !s.locked } : s,
-    )
-    onCommitPlanChange({ ...plan, subblocks: nextSubblocks })
+    if (activeSelectionSet.size === 0) return
+    const res = toggleLockTopSubblocks(planRef.current, activeSelectionSet)
+    if (res.changedCount > 0) onCommitPlanChange(res.plan)
   }
 
-  // Keyboard shortcuts (Undo/Redo, Fit, Rotate, Nudge)
+  const handleQuickSelect = (filter: TopQuickSelectFilter) => {
+    const names = selectTopSubblocksByFilter(plan.subblocks, filter)
+    onSelectedSetChange(new Set(names), names[0] || '')
+  }
+
+  const handleAlignSelected = (edge: TopAlignEdge) => {
+    const res = alignTopSubblocks(planRef.current, activeSelectionSet, edge)
+    if (res.movedCount > 0) {
+      onCommitPlanChange(res.plan)
+      onNotify?.(`${res.movedCount}개 블록 정렬 완료`)
+    }
+  }
+
+  const handleStackSelected = (axis: 'x' | 'y') => {
+    const gap = Math.max(0, Number(channelGapUm) || 0)
+    const res = stackTopSubblocks(planRef.current, activeSelectionSet, axis, gap)
+    if (res.movedCount > 0) {
+      onCommitPlanChange(res.plan)
+      onNotify?.(`${res.movedCount}개 블록 ${axis === 'x' ? '가로' : '세로'} 배열 완료 (채널 ${gap}µm)`)
+    }
+  }
+
+  const handleStageBackgroundPointerDown = (e: ReactPointerEvent) => {
+    setContextMenu(null)
+    if (tool === 'ruler' && e.button === 0 && !spaceRef.current) {
+      e.stopPropagation()
+      const [wx, wy] = clientToWorld(e.clientX, e.clientY)
+      const umPerPx = 1 / Math.max(effScale, 1e-4)
+      const thresholdUm = Math.max(8, 12 * umPerPx)
+      if (rulerDraft && rulerDraft.clickMode) {
+        const res = resolveRulerEnd(
+          rulerDraft.x1,
+          rulerDraft.y1,
+          wx,
+          wy,
+          umPerPx,
+          !e.shiftKey,
+          snapEnabled && !e.altKey,
+          rulerObstacles,
+          rulers,
+          thresholdUm,
+          rulerGuideRef.current,
+        )
+        if (Math.hypot(res.x - rulerDraft.x1, res.y - rulerDraft.y1) >= 0.5) {
+          onRulersChange(prev => [
+            ...prev,
+            {
+              id: makeRulerId(),
+              x1: rulerDraft.x1,
+              y1: rulerDraft.y1,
+              x2: res.x,
+              y2: res.y,
+              autoChop: rulerAutoChop,
+              channelsOnly: rulerChannelsOnly,
+              manhattan: res.manhattan,
+            },
+          ])
+        }
+        setRulerDraft(null)
+        rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+        return
+      }
+      const snap = snapRulerPoint(wx, wy, rulerObstacles, rulers, thresholdUm, snapEnabled && !e.altKey)
+      const sx = snap.snapped ? snap.x : wx
+      const sy = snap.snapped ? snap.y : wy
+      ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
+      rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+      dragRef.current = {
+        kind: 'ruler',
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: panX,
+        startPanY: panY,
+        rulerX1: sx,
+        rulerY1: sy,
+        moved: false,
+      }
+      return
+    }
+
+    if (e.button === 1 || e.button === 2 || e.altKey || spaceRef.current || tool === 'bus') {
+      if (e.button === 0 && tool === 'bus') {
+        onSelectedSetChange(new Set(), '')
+        onSelectBusId('')
+      }
+      startPan(e)
+      return
+    }
+
+    if (e.button === 0) {
+      ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
+      dragRef.current = {
+        kind: 'marquee',
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: panX,
+        startPanY: panY,
+        additive: e.shiftKey || e.ctrlKey || e.metaKey,
+        moved: false,
+      }
+    }
+  }
+
+  const handleStageDoubleClick = (e: ReactMouseEvent) => {
+    if (tool !== 'ruler') return
+    const [wx, wy] = clientToWorld(e.clientX, e.clientY)
+    const axis: 'x' | 'y' = e.shiftKey ? 'y' : 'x'
+    const expanded = expandChannelRuler(wx, wy, axis, [0, 0, dieW, dieH], rulerObstacles, makeRulerId)
+    if (expanded) {
+      setRulerDraft(null)
+      onRulersChange(prev => [...prev, expanded])
+    }
+  }
+
+  // Space-to-pan + unified Macro Place keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (e.code === 'Space' && !e.repeat) {
+        spaceRef.current = true
+        e.preventDefault()
+        return
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         if (e.shiftKey) onRedo()
         else onUndo()
         return
       }
-      if (e.key === 'Escape' && contextMenu) {
-        setContextMenu(null)
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        const allNames = planRef.current.subblocks.map(s => s.inst_name)
+        onSelectedSetChange(new Set(allNames), allNames[0] || '')
+        return
+      }
+      if (e.key === 'Escape') {
+        if (contextMenu) {
+          setContextMenu(null)
+          return
+        }
+        if (rulerDraft) {
+          setRulerDraft(null)
+          return
+        }
+        if (activeSelectionSet.size > 0) {
+          onSelectedSetChange(new Set(), '')
+          onSelectBusId('')
+          return
+        }
+        if (isFullscreen) {
+          onToggleFullscreen()
+          return
+        }
         return
       }
       if (!e.metaKey && !e.ctrlKey && !e.altKey) {
         if (e.key === 'f' || e.key === 'F' || e.code === 'KeyF') {
           fitView()
-        } else if ((e.key === 'r' || e.key === 'R') && selectedSb && !selectedSb.locked) {
+        } else if (e.key === 'k' || e.key === 'K') {
+          if (e.shiftKey) {
+            onRulersChange([])
+            setRulerDraft(null)
+          } else {
+            onToolChange(tool === 'ruler' ? 'place' : 'ruler')
+          }
+        } else if ((e.key === 'r' || e.key === 'R') && anySelectedUnlocked) {
           updateSelectedOrient(o => (e.shiftKey ? rotateOrient90(o) : rotateOrient90(rotateOrient90(rotateOrient90(o)))))
+        } else if (
+          (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown')
+          && anySelectedUnlocked
+        ) {
+          e.preventDefault()
+          const step = (snapGrid > 0 ? snapGrid : 5) * (e.shiftKey ? 10 : 1)
+          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
+          const dy = e.key === 'ArrowDown' ? -step : e.key === 'ArrowUp' ? step : 0
+          const res = nudgeTopSubblocks(planRef.current, activeSelectionSet, dx, dy)
+          if (res.movedCount > 0) onCommitPlanChange(res.plan)
         }
       }
     }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') spaceRef.current = false
+    }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+    }
   })
 
   // Adaptive grid step in um
@@ -811,7 +1276,7 @@ export function TopFloorplanCanvas({
     ? plan.die_polygon
     : [[0, 0], [dieW, 0], [dieW, dieH], [0, dieH]] as [number, number][]
 
-  const hasBusSpotlight = Boolean(selectedBusId || hoveredBusId || (selectedInst && (focusConnectedOnly || canvasMode === 'bus')))
+  const hasBusSpotlight = Boolean(selectedBusId || hoveredBusId || (selectedInst && (focusConnectedOnly || tool === 'bus')))
   const liveHudSb = liveHud ? plan.subblocks.find(s => s.inst_name === liveHud.inst) : null
   const liveHudUtil = liveHudSb ? utilByInst.get(liveHudSb.inst_name) : null
   const liveHudMacroLayout = liveHudSb ? macroLayoutsByInst[liveHudSb.inst_name] : undefined
@@ -832,223 +1297,110 @@ export function TopFloorplanCanvas({
 
   return (
     <div className="fp-top-canvas-shell">
-      {/* Top KPI summary bar */}
-      <div className="fp-top-kpi-strip" aria-label="TOP Floorplan KPI 요약">
-        <span className="fp-top-kpi-chip">
-          <strong>Die</strong> {dieW.toFixed(0)} × {dieH.toFixed(0)} µm ({(summary.dieAreaUm2 / 1e6).toFixed(2)} mm²)
-        </span>
-        <span className="fp-top-kpi-chip">
-          <strong>배치 점유</strong> {summary.packingRatioPct.toFixed(1)}% · 채널 여유 {summary.freeChannelPct.toFixed(1)}%
-        </span>
-        <span className={`fp-top-kpi-chip ${summary.overUtilBlockCount > 0 ? 'is-danger' : ''}`}>
-          <strong>가중 Std Util</strong> {summary.weightedStdUtilPct !== null ? `${summary.weightedStdUtilPct.toFixed(1)}%` : '—'}
-          {summary.weightedTotalUtilPct !== null ? ` (Tot ${summary.weightedTotalUtilPct.toFixed(1)}%)` : ''}
-        </span>
-        <span className={`fp-top-kpi-chip ${summary.detourBusCount > 0 ? 'is-warn' : ''}`}>
-          <strong>Bus</strong> {summary.totalBusCount}개 · {summary.totalBusBits.toLocaleString()}b · WL {(summary.totalBusManhattanUm / 1000).toFixed(2)} mm
-          {summary.detourBusCount > 0 ? ` · 우회 ${summary.detourBusCount}` : ''}
-        </span>
-        {(collisions.overlaps.length > 0 || collisions.outOfBounds.length > 0) && (
-          <span className="fp-top-kpi-chip is-danger">
-            <AlertTriangle size={12} aria-hidden="true" />
-            겹침 {collisions.overlaps.length} · Die 이탈 {collisions.outOfBounds.length}
-          </span>
-        )}
-        {totalMacroOverflow > 0 && (
-          <span className="fp-top-kpi-chip is-danger" data-testid="top-kpi-macro-overflow">
-            <AlertTriangle size={12} aria-hidden="true" />
-            매크로 배치 불가 {totalMacroOverflow}건
-          </span>
-        )}
-      </div>
+      <TopFloorplanCanvasHeader
+        dieW={dieW}
+        dieH={dieH}
+        summary={summary}
+        overlapCount={collisions.overlaps.length}
+        oobCount={collisions.outOfBounds.length}
+        totalMacroOverflow={totalMacroOverflow}
+        tool={tool}
+        onToolChange={next => {
+          setContextMenu(null)
+          onToolChange(next)
+          if (next === 'bus') {
+            onLayersChange(prev => ({ ...prev, buses: true, ports: true }))
+          }
+        }}
+        rulerCount={rulers.length}
+        layers={layers}
+        onToggleLayer={key => onLayersChange(prev => ({ ...prev, [key]: !prev[key] }))}
+        autoCarveL={autoCarveL}
+        onToggleAutoCarveL={() => setAutoCarveL(v => !v)}
+        focusConnectedOnly={focusConnectedOnly}
+        onToggleFocusConnectedOnly={onToggleFocusConnectedOnly}
+        onFitView={fitView}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={onToggleFullscreen}
+      />
 
-      {/* Interactive CAD toolbar */}
-      <div className="fp-top-toolbar" role="toolbar" aria-label="TOP 캔버스 도구">
-        <div className="fp-top-toolbar-group">
-          <button
-            type="button"
-            className={`fp-top-tbtn${canvasMode === 'edit' ? ' is-active' : ''}`}
-            onClick={() => { setCanvasMode('edit'); setContextMenu(null) }}
-            title="Sub-block 선택 · 이동 · 핸들 리사이즈 (변 우클릭으로 꼭짓점 추가 가능)"
-          >
-            <MousePointer2 size={13} /><span>이동 · 리사이즈</span>
-          </button>
-          <button
-            type="button"
-            className={`fp-top-tbtn${canvasMode === 'polygon' ? ' is-active' : ''}`}
-            onClick={() => { setCanvasMode(m => (m === 'polygon' ? 'edit' : 'polygon')); setContextMenu(null) }}
-            title="직교 폴리곤 편집: 변·꼭짓점 직접 드래그, 변 우클릭 꼭짓점 추가, 꼭짓점 우클릭 제거"
-            data-testid="top-polygon-mode-btn"
-          >
-            <Pentagon size={13} /><span>폴리곤 편집</span>
-          </button>
-          <button
-            type="button"
-            className={`fp-top-tbtn${autoCarveL ? ' is-active' : ''}`}
-            onClick={() => setAutoCarveL(v => !v)}
-            title="리사이즈 시 매크로 때문에 더 못 줄이면 빈 영역을 자동으로 L자로 깎습니다"
-            aria-pressed={autoCarveL}
-            data-testid="top-auto-carve-l-btn"
-          >
-            <Scissors size={13} /><span>L자 자동 깎기</span>
-          </button>
-          <button
-            type="button"
-            className={`fp-top-tbtn${canvasMode === 'bus' ? ' is-active' : ''}`}
-            onClick={() => {
-              setCanvasMode('bus')
-              setContextMenu(null)
-              setLayers(prev => ({ ...prev, buses: true, ports: true }))
-            }}
-            title="블록 클릭 시 연결된 AHB/AXI/APB 버스만 강조해 포트 위치 검토"
-          >
-            <Cable size={13} /><span>버스 집중 검토</span>
-          </button>
-          <button
-            type="button"
-            className={`fp-top-tbtn${focusConnectedOnly ? ' is-active' : ''}`}
-            onClick={onToggleFocusConnectedOnly}
-            title="선택한 Sub-block에 연결된 버스만 강조하고 나머지는 흐리게 표시"
-          >
-            <span>선택 블록 버스만 강조</span>
-          </button>
-        </div>
-
-        <div className="fp-top-toolbar-group">
-          <label className="fp-top-snap-select" title="이동 및 크기 조절 스냅 그리드">
-            <Grid2x2 size={12} />
-            <select value={snapGrid} onChange={e => setSnapGrid(Number(e.target.value))}>
-              <option value={0}>Snap OFF</option>
-              <option value={5}>5 µm</option>
-              <option value={10}>10 µm</option>
-              <option value={25}>25 µm</option>
-              <option value={50}>50 µm</option>
-            </select>
-          </label>
-
-          {selectedSb && (
-            <>
-              <button
-                type="button"
-                className="fp-top-tbtn"
-                disabled={selectedSb.locked}
-                onClick={() => updateSelectedOrient(o => rotateOrient90(o))}
-                title="선택 블록 반시계 90° 회전 (Shift+R)"
-              >
-                <RotateCcw size={13} />
-              </button>
-              <button
-                type="button"
-                className="fp-top-tbtn"
-                disabled={selectedSb.locked}
-                onClick={() => updateSelectedOrient(o => rotateOrient90(rotateOrient90(rotateOrient90(o))))}
-                title="선택 블록 시계 90° 회전 (R)"
-              >
-                <RotateCw size={13} />
-              </button>
-              <button
-                type="button"
-                className="fp-top-tbtn"
-                disabled={selectedSb.locked}
-                onClick={() => updateSelectedOrient(flipOrientX)}
-                title="선택 블록 좌우 반전 (MY)"
-              >
-                <FlipHorizontal2 size={13} />
-              </button>
-              <button
-                type="button"
-                className="fp-top-tbtn"
-                disabled={selectedSb.locked}
-                onClick={() => updateSelectedOrient(flipOrientY)}
-                title="선택 블록 상하 반전 (MX)"
-              >
-                <FlipVertical2 size={13} />
-              </button>
-              <button
-                type="button"
-                className={`fp-top-tbtn${selectedSb.locked ? ' is-active' : ''}`}
-                onClick={toggleSelectedLock}
-                title={selectedSb.locked ? '위치/크기 잠금 해제' : '위치/크기 잠금'}
-              >
-                {selectedSb.locked ? <Lock size={13} /> : <Unlock size={13} />}
-              </button>
-            </>
-          )}
-        </div>
-
-        <div className="fp-top-toolbar-group">
-          <div className="fp-top-layer-wrap">
-            <button
-              type="button"
-              className={`fp-top-tbtn${showLayerMenu ? ' is-active' : ''}`}
-              onClick={() => setShowLayerMenu(v => !v)}
-            >
-              <Eye size={13} /><span>레이어</span>
-            </button>
-            {showLayerMenu && (
-              <div className="fp-top-layer-popover">
-                {(
-                  [
-                    ['buses', 'Port / Bus 연결선'],
-                    ['ports', 'Sub-block 경계 포트'],
-                    ['internalMacros', '실제 DB 내부 SRAM/IP'],
-                    ['utilTint', 'Utilization 상태 채색'],
-                    ['halo', 'Halo Keepout 영역'],
-                    ['origOutline', '리사이즈 시 원본 DB 외곽'],
-                    ['labels', '블록 · Util · 버스 라벨'],
-                  ] as [keyof TopCanvasLayers, string][]
-                ).map(([key, label]) => (
-                  <label key={key} className="fp-top-layer-row">
-                    <input
-                      type="checkbox"
-                      checked={layers[key]}
-                      onChange={e => setLayers(prev => ({ ...prev, [key]: e.target.checked }))}
-                    />
-                    <span>{label}</span>
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <button type="button" className="fp-top-tbtn" disabled={!canUndo} onClick={onUndo} title="실행 취소 (Ctrl+Z)">
-            <Undo2 size={13} />
-          </button>
-          <button type="button" className="fp-top-tbtn" disabled={!canRedo} onClick={onRedo} title="다시 실행 (Ctrl+Shift+Z)">
-            <Redo2 size={13} />
-          </button>
-          <button type="button" className="fp-top-tbtn" onClick={fitView} title="화면 맞춤 (F)">
-            <Scan size={13} /><span>맞춤</span>
-          </button>
-          <span className="fp-top-zoom-pill">{Math.round(zoom * 100).toLocaleString()}%</span>
-        </div>
-      </div>
+      <TopFloorplanPlacementSubbar
+        plan={plan}
+        tool={tool}
+        selectedCount={activeSelectionSet.size}
+        anySelectedUnlocked={anySelectedUnlocked}
+        allSelectedLocked={allSelectedLocked}
+        hasSubblockKind={hasSubblockKind}
+        hasIpMacroKind={hasIpMacroKind}
+        hasRealDb={hasRealDb}
+        hasBlackbox={hasBlackbox}
+        lockedCount={lockedCount}
+        overlapCount={collisions.overlaps.length}
+        oobCount={collisions.outOfBounds.length}
+        totalMacroOverflow={totalMacroOverflow}
+        channelGapUm={channelGapUm}
+        onChannelGapUmChange={setChannelGapUm}
+        onQuickSelect={handleQuickSelect}
+        onClearSelection={() => {
+          onSelectedSetChange(new Set(), '')
+          onSelectBusId('')
+        }}
+        onFlipX={() => updateSelectedOrient(flipOrientX)}
+        onFlipY={() => updateSelectedOrient(flipOrientY)}
+        onRotateCcw={() => updateSelectedOrient(o => rotateOrient90(o))}
+        onRotateCw={() => updateSelectedOrient(o => rotateOrient90(rotateOrient90(rotateOrient90(o))))}
+        onToggleLock={toggleSelectedLock}
+        onAlign={handleAlignSelected}
+        onStack={handleStackSelected}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={onUndo}
+        onRedo={onRedo}
+        snapEnabled={snapEnabled}
+        onToggleSnapEnabled={() => onSnapEnabledChange(v => !v)}
+        snapGrid={snapGrid}
+        onSnapGridChange={onSnapGridChange}
+        canWrite={canWrite}
+        isDirty={isDirty}
+        savingPlan={savingPlan}
+        onSavePlan={onSavePlan}
+        onExport={fmt => {
+          downloadTopPlanExport(plan, fmt)
+          onNotify?.(`TOP 계획 ${fmt.toUpperCase()} 내보내기 완료`)
+        }}
+        rulerAutoChop={rulerAutoChop}
+        onToggleRulerAutoChop={() => setRulerAutoChop(v => !v)}
+        rulerChannelsOnly={rulerChannelsOnly}
+        onToggleRulerChannelsOnly={() => setRulerChannelsOnly(v => !v)}
+        rulerCount={rulers.length}
+        onRemoveLastRuler={() => onRulersChange(prev => prev.slice(0, -1))}
+        onClearRulers={() => {
+          onRulersChange([])
+          setRulerDraft(null)
+        }}
+      />
 
       {/* Main SVG Interactive Stage */}
       <div
         ref={stageRef}
-        className="fp-top-stage"
+        className={`fp-top-stage${tool === 'ruler' ? ' is-ruler' : ''}`}
         style={{ background: bgCanvas }}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onDoubleClick={handleStageDoubleClick}
         onClick={() => {
-          if (showLayerMenu) setShowLayerMenu(false)
           if (contextMenu) setContextMenu(null)
         }}
       >
+        <div ref={marqueeRef} className="fp-marquee" style={{ display: 'none' }} aria-hidden="true" />
         <svg
           width={stageSize.w}
           height={stageSize.h}
           className="fp-top-svg"
           onPointerDown={e => {
-            if (contextMenu) setContextMenu(null)
-            if (e.button === 1 || e.button === 2 || e.altKey || e.target === e.currentTarget) {
-              if (e.target === e.currentTarget && e.button === 0) {
-                onSelectInst('')
-                onSelectBusId('')
-              }
-              startPan(e)
+            if (e.target === e.currentTarget || tool === 'ruler') {
+              handleStageBackgroundPointerDown(e)
             }
           }}
           onContextMenu={e => e.preventDefault()}
@@ -1083,13 +1435,7 @@ export function TopFloorplanCanvas({
               fill={dieFill}
               stroke={dieStroke}
               strokeWidth={2 * invS}
-              onPointerDown={e => {
-                if (e.button === 0) {
-                  onSelectInst('')
-                  onSelectBusId('')
-                }
-                startPan(e)
-              }}
+              onPointerDown={handleStageBackgroundPointerDown}
             />
 
             {/* Coordinate grid & axis ruler ticks */}
@@ -1157,7 +1503,7 @@ export function TopFloorplanCanvas({
 
             {/* Sub-blocks & Hard IPs */}
             {plan.subblocks.map(sb => {
-              const isSelected = sb.inst_name === selectedInst
+              const isSelected = activeSelectionSet.has(sb.inst_name)
               const isOob = collisions.oobSet.has(sb.inst_name)
               const isOverlap = collisions.overlapSet.has(sb.inst_name)
               const util = utilByInst.get(sb.inst_name)
@@ -1211,7 +1557,7 @@ export function TopFloorplanCanvas({
                 <g
                   key={sb.id}
                   data-top-inst={sb.inst_name}
-                  style={{ cursor: canvasMode === 'edit' && !sb.locked ? 'move' : 'pointer' }}
+                  style={{ cursor: tool === 'ruler' ? 'crosshair' : tool === 'place' && !sb.locked ? 'move' : 'pointer' }}
                   onPointerDown={e => startMoveSubblock(e, sb)}
                 >
                   {/* Halo outer keepout (polygon-aware for L/T-shaped sub-blocks) */}
@@ -1632,7 +1978,7 @@ export function TopFloorplanCanvas({
             })}
 
             {/* Selection Frame + Outer Resize Handles + Interactive Rectilinear Polygon Edge/Vertex Handles */}
-            {(canvasMode === 'edit' || canvasMode === 'polygon') && selectedSb && !selectedSb.locked && (() => {
+            {(tool === 'place' || tool === 'polygon') && activeSelectionSet.size === 1 && selectedSb && !selectedSb.locked && (() => {
               const [wx0, wy0, wx1, wy1] = subblockWorldBbox(selectedSb)
               const canResizeSelected = selectedSb.kind === 'subblock'
               const localPoly = getSubblockLocalPolygon(selectedSb)
@@ -1640,8 +1986,8 @@ export function TopFloorplanCanvas({
                 transformLocalToWorld(u, v, selectedSb.width, selectedSb.height, selectedSb.orient, selectedSb.llx, selectedSb.lly),
               )
               const isPolygonShape = localPoly.length > 4
-              const showOuterHandles = canResizeSelected && canvasMode === 'edit'
-              const showPolyHandles = canResizeSelected && (canvasMode === 'polygon' || isPolygonShape)
+              const showOuterHandles = canResizeSelected && tool === 'place'
+              const showPolyHandles = canResizeSelected && (tool === 'polygon' || isPolygonShape)
 
               const mx = 0.5 * (wx0 + wx1)
               const my = 0.5 * (wy0 + wy1)
@@ -1677,7 +2023,7 @@ export function TopFloorplanCanvas({
               return (
                 <g>
                   {/* Selection outline */}
-                  {canvasMode === 'polygon' && canResizeSelected ? (
+                  {tool === 'polygon' && canResizeSelected ? (
                     <polygon
                       points={pointsAttr(worldPolyPts, dieH)}
                       fill="none"
@@ -1813,8 +2159,8 @@ export function TopFloorplanCanvas({
                       )
                       .sort((a, b) => Number(b.isSplit) - Number(a.isSplit))
                     return ordered.map(({ px, py, vi, isSplit }) => {
-                      // In edit mode, skip the 4 outer bbox corners (already have outer corner resize handles)
-                      if (canvasMode === 'edit' && !isSplit && isOuterBboxCorner(px, py)) return null
+                      // In place mode, skip the 4 outer bbox corners (already have outer corner resize handles)
+                      if (tool === 'place' && !isSplit && isOuterBboxCorner(px, py)) return null
                       const isReflexNotch = !isSplit && isReflexVertex(localPoly, vi)
                       if (isSplit) {
                         const d = vRadius * 1.15
@@ -1914,6 +2260,24 @@ export function TopFloorplanCanvas({
                 </g>
               )
             })()}
+            {/* Shared EDA Measurement Rulers (same RulerOverlay as Macro Place) */}
+            {(computedRulers.length > 0 || draftComputed || rulerSnapPreview) && (
+              <g transform={`translate(0, ${dieH})`}>
+                <RulerOverlay
+                  computedRulers={computedRulers}
+                  draftComputed={draftComputed}
+                  rulerSnapPreview={rulerSnapPreview}
+                  chopHover={null}
+                  chopBox={null}
+                  tool={tool === 'ruler' ? 'ruler' : 'sandbox'}
+                  rulerSubMode="measure"
+                  k={invS}
+                  px={n => n * invS}
+                  screen={(x, y) => `translate(${x} ${y}) scale(${invS})`}
+                  commitRulers={onRulersChange}
+                />
+              </g>
+            )}
           </g>
         </svg>
 
@@ -2013,20 +2377,15 @@ export function TopFloorplanCanvas({
           )
         })()}
 
-        {/* Bottom-left Legend */}
-        <div className="fp-top-legend-pill">
-          <span className="fp-top-leg-item"><i style={{ background: '#16a34a' }} /> 적정</span>
-          <span className="fp-top-leg-item"><i style={{ background: '#d97706' }} /> 주의</span>
-          <span className="fp-top-leg-item"><i style={{ background: '#dc2626' }} /> 과밀/초과</span>
-          <span className="fp-top-leg-sep">|</span>
-          <span className="fp-top-leg-item"><i style={{ background: TOP_BUS_PROTOCOL_COLORS.AHB }} /> AHB</span>
-          <span className="fp-top-leg-item"><i style={{ background: TOP_BUS_PROTOCOL_COLORS.AXI }} /> AXI</span>
-          <span className="fp-top-leg-item"><i style={{ background: TOP_BUS_PROTOCOL_COLORS.APB }} /> APB</span>
-          <span className="fp-top-leg-item"><i style={{ background: TOP_BUS_PROTOCOL_COLORS.CLK }} /> CLK</span>
-          <span className="fp-top-leg-sep">|</span>
-          <span className="fp-top-leg-hint"><Maximize2 size={11} /> 변 우클릭 = 꼭짓점 추가 · 꼭짓점 우클릭 = 제거 · 드래그 = L자/리사이즈</span>
-        </div>
+        {/* Shared Floorplan Status Bar (same layout & classes as Macro Place) */}
       </div>
+      <TopFloorplanCanvasFooter
+        tool={tool}
+        readoutRef={readoutRef}
+        dieW={dieW}
+        dieH={dieH}
+        zoom={zoom}
+      />
     </div>
   )
 }

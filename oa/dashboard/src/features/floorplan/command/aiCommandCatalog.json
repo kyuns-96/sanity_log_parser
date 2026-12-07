@@ -519,9 +519,21 @@
       "tier": 0,
       "hint": "블록 선택"
     },
+    "top.select_blocks": {
+      "tier": 0,
+      "hint": "블록 다중 선택"
+    },
     "top.focus_point": {
       "tier": 0,
       "hint": "좌표 포커스"
+    },
+    "top.set_view": {
+      "tier": 0,
+      "hint": "TOP 보기·도구 설정"
+    },
+    "top.measure": {
+      "tier": 0,
+      "hint": "TOP 거리 자 측정"
     },
     "top.set_protocol_filter": {
       "tier": 0,

@@ -9,6 +9,7 @@ import type {
 import type { TopBusProtocol } from './topFloorplan'
 import type { CornerKey } from './topFloorplanPolygon'
 import type { TopInspectorTab } from './TopFloorplanInspector'
+import type { TopCanvasLayers, TopCanvasTool, TopQuickSelectFilter } from './topCanvasHelpers'
 
 export const TOP_COMMAND_SCHEMA_VERSION = aiCommandCatalog.schemaVersions.top as 'design_atlas.top_ai_command.v1'
 
@@ -18,7 +19,25 @@ export type TopAutofitAxis = 'both' | 'width' | 'height'
 export type TopFloorplanAction =
   // Tier 0: View / Selection / Inspection
   | { type: 'top.select_block'; inst: string }
+  | { type: 'top.select_blocks'; targets?: string[]; filter?: TopQuickSelectFilter }
   | { type: 'top.focus_point'; x: number; y: number }
+  | {
+      type: 'top.set_view'
+      tool?: TopCanvasTool
+      layers?: Partial<TopCanvasLayers>
+      snapEnabled?: boolean
+      snapGridUm?: number
+      fit?: boolean
+      fullscreen?: boolean
+    }
+  | {
+      type: 'top.measure'
+      op: 'add' | 'clear'
+      x1?: number
+      y1?: number
+      x2?: number
+      y2?: number
+    }
   | { type: 'top.set_protocol_filter'; protocol: TopBusProtocol | 'ALL' }
   | { type: 'top.set_focus_connected'; enabled: boolean }
   | { type: 'top.set_inspector_tab'; tab: TopInspectorTab }
@@ -124,6 +143,9 @@ export interface TopAiPlanEnvelope {
 
 const VALID_PROTOCOLS = new Set<string>(['ALL', 'AHB', 'AXI', 'APB', 'DATA', 'CLK', 'IRQ', 'CTRL', 'OTHER'])
 const VALID_TABS = new Set<string>(['subblocks', 'buses', 'summary'])
+const VALID_TOP_TOOLS = new Set<string>(['place', 'polygon', 'bus', 'ruler'])
+const VALID_TOP_SELECT_FILTERS = new Set<string>(['all', 'subblock', 'ip_macro', 'real_db', 'blackbox', 'clear'])
+const VALID_TOP_LAYERS = new Set<string>(['internalMacros', 'ports', 'buses', 'utilTint', 'halo', 'origOutline', 'labels'])
 const VALID_CORNERS = new Set<string>(['nw', 'ne', 'se', 'sw'])
 const VALID_EDGES = new Set<string>(['left', 'right', 'top', 'bottom', 'hcenter', 'vcenter'])
 const VALID_ORIENTS = new Set<string>(['N', 'S', 'E', 'W', 'FN', 'FS', 'FE', 'FW'])
@@ -155,7 +177,19 @@ export function classifyTopActionRisk(action: TopFloorplanAction): ActionRiskTie
 export function describeTopActionShort(action: TopFloorplanAction): string {
   switch (action.type) {
     case 'top.select_block': return `블록 선택 (${action.inst})`
+    case 'top.select_blocks': return action.filter ? `블록 다중 선택 (${action.filter})` : `블록 다중 선택 (${action.targets?.length ?? 0}개)`
     case 'top.focus_point': return `좌표 포커스 (${Math.round(action.x)}, ${Math.round(action.y)})`
+    case 'top.set_view': {
+      const parts: string[] = []
+      if (action.tool) parts.push(`도구=${action.tool}`)
+      if (action.layers) parts.push('레이어')
+      if (action.snapEnabled !== undefined) parts.push(`스냅 ${action.snapEnabled ? 'ON' : 'OFF'}`)
+      if (action.snapGridUm !== undefined) parts.push(`그리드 ${action.snapGridUm}µm`)
+      if (action.fit) parts.push('맞춤')
+      if (action.fullscreen !== undefined) parts.push(`전체화면 ${action.fullscreen ? 'ON' : 'OFF'}`)
+      return `TOP 보기 설정 (${parts.join(' · ') || '갱신'})`
+    }
+    case 'top.measure': return action.op === 'clear' ? 'TOP 거리 자 모두 지우기' : `TOP 거리 측정 (${Math.round(action.x1 ?? 0)},${Math.round(action.y1 ?? 0)}→${Math.round(action.x2 ?? 0)},${Math.round(action.y2 ?? 0)})`
     case 'top.set_protocol_filter': return `버스 필터 (${action.protocol})`
     case 'top.set_focus_connected': return `연결 버스만 보기 ${action.enabled ? 'ON' : 'OFF'}`
     case 'top.set_inspector_tab': return `인스펙터 탭 (${action.tab})`
@@ -204,8 +238,47 @@ export function validateTopAction(raw: unknown): TopFloorplanAction | null {
       const inst = cleanStr(r.inst, 160)
       return inst ? { type, inst } : null
     }
+    case 'top.select_blocks': {
+      const filter = cleanStr(r.filter, 32)
+      const targets = Array.isArray(r.targets)
+        ? r.targets.map(t => cleanStr(t, 160)).filter((v): v is string => Boolean(v)).slice(0, 64)
+        : undefined
+      const validFilter = filter && VALID_TOP_SELECT_FILTERS.has(filter) ? (filter as TopQuickSelectFilter) : undefined
+      if (!validFilter && (!targets || targets.length === 0)) return null
+      return { type, ...(validFilter ? { filter: validFilter } : {}), ...(targets && targets.length ? { targets } : {}) }
+    }
     case 'top.focus_point':
       return isFiniteNum(r.x) && isFiniteNum(r.y) ? { type, x: r.x, y: r.y } : null
+    case 'top.set_view': {
+      const toolRaw = cleanStr(r.tool, 24)
+      const tool = toolRaw && VALID_TOP_TOOLS.has(toolRaw) ? (toolRaw as TopCanvasTool) : undefined
+      let layers: Partial<TopCanvasLayers> | undefined
+      if (r.layers && typeof r.layers === 'object' && !Array.isArray(r.layers)) {
+        const nextLayers: Partial<TopCanvasLayers> = {}
+        for (const [k, v] of Object.entries(r.layers as Record<string, unknown>)) {
+          if (VALID_TOP_LAYERS.has(k) && typeof v === 'boolean') {
+            nextLayers[k as keyof TopCanvasLayers] = v
+          }
+        }
+        if (Object.keys(nextLayers).length > 0) layers = nextLayers
+      }
+      const snapEnabled = typeof r.snapEnabled === 'boolean' ? r.snapEnabled : undefined
+      const snapGridUm = isFiniteNum(r.snapGridUm) ? Math.max(0, Math.min(200, Math.round(r.snapGridUm))) : undefined
+      const fit = typeof r.fit === 'boolean' ? r.fit : undefined
+      const fullscreen = typeof r.fullscreen === 'boolean' ? r.fullscreen : undefined
+      if (!tool && !layers && snapEnabled === undefined && snapGridUm === undefined && fit === undefined && fullscreen === undefined) {
+        return null
+      }
+      return { type, tool, layers, snapEnabled, snapGridUm, fit, fullscreen }
+    }
+    case 'top.measure': {
+      const op = cleanStr(r.op, 16)
+      if (op === 'clear') return { type, op: 'clear' }
+      if (op === 'add' && isFiniteNum(r.x1) && isFiniteNum(r.y1) && isFiniteNum(r.x2) && isFiniteNum(r.y2)) {
+        return { type, op: 'add', x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 }
+      }
+      return null
+    }
     case 'top.set_protocol_filter': {
       const proto = cleanStr(r.protocol, 16)?.toUpperCase()
       return proto && VALID_PROTOCOLS.has(proto)

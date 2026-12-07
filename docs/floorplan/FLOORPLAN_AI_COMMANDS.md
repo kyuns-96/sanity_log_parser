@@ -129,15 +129,16 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 4. TOP Floorplan Planning 커맨드 카탈로그 (24 Actions / 4 Queries)
+## 4. TOP Floorplan Planning 커맨드 카탈로그 (27 Actions / 4 Queries)
 
-- **Tier 0 (조회/UI)**: `top.select_block`, `top.focus_point`, `top.set_protocol_filter`, `top.set_focus_connected`, `top.set_inspector_tab`, `top.select_saved_plan`
+- **Tier 0 (조회/UI)**: `top.select_block`, `top.select_blocks`, `top.focus_point`, `top.set_view`, `top.measure`, `top.set_protocol_filter`, `top.set_focus_connected`, `top.set_inspector_tab`, `top.select_saved_plan`
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (4)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`
 - 2026-12-07: `top.auto_match_buses`(포트명 자동 버스 매칭) 제거. TOP 버스 연결은 VWP 사내 `TopBusResolver`(`source="corporate"`)만 생성하며([연동 계약](../../vwp/FLOORPLAN_INTEGRATION.md)), AI는 `top_buses[].source`·`plan.bus_source_counts`로 출처를 읽고 블록 연결 확인은 `top.select_block` + `top.set_focus_connected`로 수행한다.
 - 2026-12-07: `context_digest.subblocks[].kind`(`subblock`=BLK / `ip`·`macro`=고정 Hard IP·Macro)를 노출한다. 엔진은 `ip`/`macro`에 대한 `top.swap_real_db`·`top.switch_to_blackbox`를 사유와 함께 건너뛰며(크기 변경 계열은 기존과 같이 `subblock`만 허용), 캔버스는 고정 IP를 실선·무해칭으로 그리고 inspector에서 Black-box/실제 DB 전환을 숨긴다.
 - 2026-12-07: TOP 계획 초기화(`buildTopPlanFromScene` · `buildBlankTopPlan`) 시 프로젝트 카탈로그에 실제 Floorplan DB(`fp_versions`)가 존재하는 `subblock`은 기본 `mode="real_db"`(최신 버전 자동 연결 및 번들 프리로드)로 우선 설정되며, 실제 DB가 없는 `subblock`만 `mode="blackbox"`로 시작한다. `top.swap_real_db`와 `top.switch_to_blackbox`는 `inst="*"` 일괄 전환도 지원한다.
+- 2026-12-07: TOP Planning 인터페이스를 Macro Place 규격과 통일(공통 `AiCommandBarShell`, `fp-canvas-toolbar` + 2단 `fp-sandbox` 배치 바 + `fp-statusbar`, 다중 선택·마퀴·정렬/배열·자석 스냅·자(Ruler)·인스펙터 리사이저·전체화면). 이에 맞춰 Tier 0 액션 `top.select_blocks`, `top.set_view`, `top.measure`와 `context_digest.ui` 확장 필드(`selected_insts`, `active_tool`, `layers`, `snap_enabled`, `snap_grid_um`, `ruler_count`, `is_fullscreen`)를 추가했다.
 
 ---
 

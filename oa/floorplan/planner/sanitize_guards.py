@@ -17,8 +17,11 @@ from .catalog import (
     ALLOWED_TOP_AUTOFIT_AXES,
     ALLOWED_TOP_CORNERS,
     ALLOWED_TOP_INSPECTOR_TABS,
+    ALLOWED_TOP_LAYERS,
     ALLOWED_TOP_PROTOCOLS,
     ALLOWED_TOP_QUERY_TYPES,
+    ALLOWED_TOP_SELECT_FILTERS,
+    ALLOWED_TOP_TOOLS,
     ALLOWED_UNSUPPORTED_REASONS,
     MAX_ACTIONS_PER_PLAN,
     MAX_HOPS,
@@ -68,6 +71,19 @@ def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
         out["inst"] = inst
         return out
 
+    if action_type == "top.select_blocks":
+        filt = _clean_str(raw.get("filter"), 32)
+        if filt and filt in ALLOWED_TOP_SELECT_FILTERS:
+            out["filter"] = filt
+        raw_targets = raw.get("targets")
+        if isinstance(raw_targets, list):
+            targets = [t for t in (_clean_str(x, 160) for x in raw_targets[:64]) if t]
+            if targets:
+                out["targets"] = targets
+        if "filter" not in out and "targets" not in out:
+            return None
+        return out
+
     if action_type == "top.focus_point":
         xv, yv = _coerce_num(raw.get("x")), _coerce_num(raw.get("y"))
         if xv is None or yv is None:
@@ -75,6 +91,52 @@ def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
         out["x"] = xv
         out["y"] = yv
         return out
+
+    if action_type == "top.set_view":
+        tool = _clean_str(raw.get("tool"), 24)
+        if tool and tool in ALLOWED_TOP_TOOLS:
+            out["tool"] = tool
+        raw_layers = raw.get("layers")
+        if isinstance(raw_layers, dict):
+            clean_layers: dict[str, bool] = {}
+            for lk, lv in raw_layers.items():
+                if isinstance(lk, str) and lk in ALLOWED_TOP_LAYERS:
+                    bv = _coerce_bool(lv)
+                    if bv is not None:
+                        clean_layers[lk] = bv
+            if clean_layers:
+                out["layers"] = clean_layers
+        snap_en = _coerce_bool(raw.get("snapEnabled"))
+        if snap_en is not None:
+            out["snapEnabled"] = snap_en
+        snap_grid = _coerce_num(raw.get("snapGridUm"))
+        if snap_grid is not None:
+            out["snapGridUm"] = max(0, min(200, round(snap_grid)))
+        fit_v = _coerce_bool(raw.get("fit"))
+        if fit_v is not None:
+            out["fit"] = fit_v
+        fs_v = _coerce_bool(raw.get("fullscreen"))
+        if fs_v is not None:
+            out["fullscreen"] = fs_v
+        if len(out) <= 1:
+            return None
+        return out
+
+    if action_type == "top.measure":
+        op = _clean_str(raw.get("op"), 16)
+        if op == "clear":
+            out["op"] = "clear"
+            return out
+        if op == "add":
+            x1 = _coerce_num(raw.get("x1"))
+            y1 = _coerce_num(raw.get("y1"))
+            x2 = _coerce_num(raw.get("x2"))
+            y2 = _coerce_num(raw.get("y2"))
+            if None in (x1, y1, x2, y2):
+                return None
+            out.update({"op": "add", "x1": x1, "y1": y1, "x2": x2, "y2": y2})
+            return out
+        return None
 
     if action_type == "top.set_protocol_filter":
         proto = str(raw.get("protocol") or "").strip().upper()

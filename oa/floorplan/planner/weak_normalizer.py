@@ -176,11 +176,22 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "bit_width": "bitWidth",
     "only_issues": "onlyIssues",
     "only_detour": "onlyDetour",
+    "snap_enabled": "snapEnabled",
+    "snap_grid_um": "snapGridUm",
+    "snap_grid": "snapGridUm",
 }
 
 _TOP_ACTION_ALIASES: dict[str, str] = {
     "top.select": "top.select_block",
+    "top.select_multi": "top.select_blocks",
+    "top.select_all": "top.select_blocks",
     "top.focus": "top.focus_point",
+    "top.view": "top.set_view",
+    "top.fit": "top.set_view",
+    "top.set_tool": "top.set_view",
+    "top.set_layers": "top.set_view",
+    "top.ruler": "top.measure",
+    "top.clear_rulers": "top.measure",
     "top.filter_protocol": "top.set_protocol_filter",
     "top.protocol_filter": "top.set_protocol_filter",
     "top.focus_connected": "top.set_focus_connected",
@@ -913,6 +924,8 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
                     if atype not in {"top.set_die", "top.save_plan", "top.delete_plan", "top.select_saved_plan"}:
                         norm["inst"] = norm[alt].strip()
                         break
+        if atype == "top.set_view" and "snapGridUm" not in norm and "gridUm" in norm:
+            norm["snapGridUm"] = norm.pop("gridUm")
         if atype in {"top.swap_real_db", "top.switch_to_blackbox"}:
             if "inst" not in norm and (norm.get("all") is True or norm.get("targets") == ["*"]):
                 norm["inst"] = "*"
