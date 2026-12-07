@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (109 Actions / 22 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (105 Actions / 22 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -72,12 +72,12 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `camera.focus_module` — 모듈 계층 검색 및 확대 (`query`, `highlight?`)
 - `viewport.set_fullscreen` — 전체 화면 모드 ON/OFF (`enabled`)
 
-### A2. 레이어·스타일·히트맵·물리 핀·배선·표준셀 (15)
+### A2. 레이어·스타일·히트맵·물리 핀·배선·표준셀 선택/필터 (14)
 - `view.set_layers` — 레이어 토글 (`cellOutline`, `density`, `halo`, `bounds`, `notches`, `labels`, `pins`, `pinLabels`, `datapaths`, `reviewPins`, `diffOverlay`)
 - `view.set_color_by` — 매크로 색상 기준 (`colorBy: "kind"|"bist"`, `bistGroup?`)
 - `view.set_cell_style` — 모듈/그룹 라벨 모드 (`labelMode: "auto"|"number"|"focus"|"off"`)
 - `view.set_ahb_highlight` — AHB Access SRAM 외곽선 강조 토글 (`enabled`)
-- `heatmap.set` — 히트맵 모드 및 세부 필터 (`mode: "off"|"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density"`, `vtMinLvtPct?`, `vtSplitLlp?`, `vtFocusClass?`, `vtFilterMode?`, `vtTargetPct?`, `driveFocusBucket?`, `driveMinPct?`, `routingLayer?`, `routingMinPct?`)
+- `heatmap.set` — 히트맵 모드 및 세부 필터 (`mode: "off"|"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density"`, `vtMinLvtPct?`, `vtSplitLlp?`, `vtFocusClass?`, `vtFilterMode?:"all"|"over"|"near"`, `vtTargetPct?`, `driveFocusBucket?`, `driveMinPct?`, `routingLayer?`, `routingMinPct?`)
 - `heatmap.set_delta` — 이전 버전 대비 밀도 Δ 비교 히트맵 (`enabled`, `compareStep?`, `compareFpId?`)
 - `heatmap.save_target_lvt` **(Tier 2)** — 블록 기준 Target LVT(%) DB 저장 (`targetLvtPct: 0.1..100`)
 - `pins.set_state` — 물리 핀(`DAFPPIN1`) 표시/색상 모드 (`enabled?`, `colorMode?: "layer"|"direction"`)
@@ -86,16 +86,12 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `routes.focus_pin` — 활성 배선과 매칭된 물리 핀 포커스 (`pinId?`, `index?`, `pinName?`)
 - `cells.set_filter` — 표준셀 종류 필터 (`kind: "all"|"ff"|"lat"|"seq"|"std"`)
 - `cells.select` — 표준셀 다중 선택/해제 (`mode?: "replace"|"add"|"clear"`, `names?`, `pattern?`, `cellType?`, `bbox?`, `limit?`, `focus?`, `selectMode?`)
-- `cells.paint` — 선택 셀 색칠·해제·색상 그룹 선택/포커스 (`action: "paint"|"unpaint"|"clear_color"|"clear_all"|"select_color"|"focus_selected"`, `color?`, `focus?`)
 - `cells.clear_highlight` — 셀 강조 및 선택 해제
 
-### A3. 매크로·모듈 색칠 및 그룹 관리 (6)
-- `macros.highlight` — 조건부 매크로/SRAM 색칠 (`kind?`, `side?`, `bbox?`, `patterns?`, `master?`, `bistGroup?`, `module?`, `color?`, `groupName?`, `clearPrevious?`, `focusFirst?`, `distinctColors?`)
-- `modules.highlight` — 모듈/매크로 하이라이트 (`patterns?`, `kind?`, `side?`, `bbox?`, `master?`, `bistGroup?`, `module?`, `color?`, `clearPrevious?`, `focusFirst?`)
-- `modules.color_all` — 최상위 모듈 전체 색칠/해제 (`enabled?`)
-- `modules.clear` — 모든 모듈/매크로 색칠 초기화
-- `modules.create_group` — 이름 지정 그룹 생성 (`groupName`, 필터 조건)
-- `modules.manage` — 기존 모듈/그룹 관리 (`operation: "rename"|"recolor"|"remove"|"ungroup"|"reset_offsets"`, `target?`, `newName?`, `color?`)
+### A3. 통합 색칠 및 그룹 관리 (3)
+- `color.apply` — 매크로·SRAM·Hard IP·모듈 계층·개별 표준셀(FF/래치/일반셀)·전체 최상위 모듈·현재 선택 셀 통합 색칠 및 그룹 생성 (`target?: "auto"|"all"|"macro"|"sram"|"ip"|"non_sram"|"module"|"all_modules"|"cell"|"ff"|"lat"|"seq"|"std"|"selected"`, `patterns?`, `side?`, `bbox?`, `master?`, `bistGroup?`, `module?`, `color?`, `fillStyle?: "outline"|"fill"`, `groupName?`, `distinctColors?`, `clearPrevious?`, `focusFirst?`, `limit?`). **기본 스타일:** `fillStyle` 생략 시 매크로/SRAM/IP는 **윤곽선만**, 표준셀(모듈·개별셀)은 **셀 전체 채우기**가 적용되며 사용자가 명시한 경우에만 `fillStyle`로 전환한다.
+- `color.clear` — 색칠 초기화·해제 (`scope?: "all"|"modules"|"cells"|"selected"|"color"`, `color?`; 기본 `"all"`은 모듈/매크로 레이어와 개별 표준셀 페인트를 한 번에 초기화)
+- `color.manage` — 기존 색칠 레이어·그룹·색상 그룹 관리 (`operation: "rename"|"recolor"|"set_style"|"remove"|"ungroup"|"reset_offsets"|"select_color"|"focus_selected"`, `target?`, `newName?`, `color?`, `fillStyle?: "outline"|"fill"`, `focus?`)
 
 ### A4. CTS 클럭 트리 분석 (4)
 - `cts.set_state` — CTS 오버레이 전체 제어 (`enabled?`, `clock?`, `includeDerivedClocks?`, `colorBy?: "depth"|"subtree"|"icg"|"latency"|"skew"|"slew"|"clock"|"bound"`, `routeColorBy?`, `subtreeBuckets?: 8|12|20`, `selectedNodeId?`, `longestPathClocks?`, `showLongestPathGenPoints?`, `fitLongestPaths?`, `showSinks?`, `showMacroSinks?`, `showBounds?`, `showClockCells?`, `showTrunkRoutes?`, `showLeafRoutes?`, `highlightNdrShield?`, `selectedDepth?`, `latencyRangePs?`, `skewRangePs?`, `boundName?`)

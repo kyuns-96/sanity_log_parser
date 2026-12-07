@@ -24,7 +24,7 @@ export interface UseFloorplanImperativeHandleParams {
   applyGenRef: import("react").RefObject<number>
   suppressViewSyncRef: import("react").RefObject<boolean>
   setLayers: import("react").Dispatch<import("react").SetStateAction<Record<CanvasLayerKey, boolean>>>
-  canvasOpsRef: import("react").RefObject<{ ctsLongestPaths: readonly CtsClockLongestPath[]; fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void; netRoutePackSummary: NetRoutePackSummary | null | undefined; netRouteBuffer: NetRouteRenderBuffer | null; netRouteCanRunDiff: boolean; runNetRouteSearch: (overrideQuery?: string, overrideKind?: "prefix" | "exact") => void; matchedNetPinsSummary: MatchedNetPinsSummary | null; focusMatchedPin: (mp: MatchedNetPin) => void; pinPackStore: PinPackStore | null | undefined; clearCellSelection: (syncExternal?: boolean) => void; paintSelectedCells: (color: string) => void; unpaintSelectedCells: () => void; focusSelectedCells: () => void; focusCellsList: (items: Iterable<SelectedCellItem>) => void; selectPaintedColorGroup: (color: string, focus?: boolean) => void; clearPaintedColorGroup: (color: string) => void; clearAllPaintedCells: () => void; rulerObstacles: ReturnType<typeof buildRulerObstacles>; undo: () => void; redo: () => void; canWrite: boolean; downloadClientExport: (format: "innovus" | "icc2" | "csv", overrideOnlyChanged?: boolean) => void; onSelectCell?: (entry: ResolvedCellNameEntry | null) => void; onRequestRoutingPack?: () => void; routingPackSummary?: RoutingPackSummary | null; routingPackStore?: RoutingPackStore | null; avgCellHeightUm: number; } | null>
+  canvasOpsRef: import("react").RefObject<{ ctsLongestPaths: readonly CtsClockLongestPath[]; fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void; netRoutePackSummary: NetRoutePackSummary | null | undefined; netRouteBuffer: NetRouteRenderBuffer | null; netRouteCanRunDiff: boolean; runNetRouteSearch: (overrideQuery?: string, overrideKind?: "prefix" | "exact") => void; matchedNetPinsSummary: MatchedNetPinsSummary | null; focusMatchedPin: (mp: MatchedNetPin) => void; pinPackStore: PinPackStore | null | undefined; clearCellSelection: (syncExternal?: boolean) => void; paintSelectedCells: (color: string, fillStyle?: 'outline' | 'fill') => void; unpaintSelectedCells: () => void; focusSelectedCells: () => void; focusCellsList: (items: Iterable<SelectedCellItem>) => void; selectPaintedColorGroup: (color: string, focus?: boolean) => void; clearPaintedColorGroup: (color: string) => void; clearAllPaintedCells: () => void; rulerObstacles: ReturnType<typeof buildRulerObstacles>; undo: () => void; redo: () => void; canWrite: boolean; downloadClientExport: (format: "innovus" | "icc2" | "csv", overrideOnlyChanged?: boolean) => void; onSelectCell?: (entry: ResolvedCellNameEntry | null) => void; onRequestRoutingPack?: () => void; routingPackSummary?: RoutingPackSummary | null; routingPackStore?: RoutingPackStore | null; avgCellHeightUm: number; } | null>
   setDensityMap: import("react").Dispatch<import("react").SetStateAction<DensityMapMode>>
   setView: import("react").Dispatch<import("react").SetStateAction<{ zoom: number; panX: number; panY: number; }>>
   setCellLabelMode: import("react").Dispatch<import("react").SetStateAction<CellLabelMode>>
@@ -446,9 +446,10 @@ export function useFloorplanImperativeHandle({
         }
         const color = (cmd.color || '#ef4444').trim()
         if (cmd.action === 'paint') {
-          if (selectedCellsRef.current.size === 0) return { ok: false, detail: '색칠할 선택 셀이 없습니다. 먼저 cells.select로 셀을 선택하세요.' }
-          ops.paintSelectedCells(color)
-          return { ok: true, detail: `선택 셀 ${selectedCellsRef.current.size}개 색칠 (${color})` }
+          if (selectedCellsRef.current.size === 0) return { ok: false, detail: '색칠할 선택 셀이 없습니다. 먼저 cells.select로 셀을 선택하거나 color.apply에 패턴/조건을 지정하세요.' }
+          ops.paintSelectedCells(color, cmd.fillStyle)
+          if (cmd.focus) ops.focusSelectedCells()
+          return { ok: true, detail: `선택 셀 ${selectedCellsRef.current.size}개 색칠 (${color}${cmd.fillStyle === 'outline' ? ' · 윤곽선' : ''})` }
         }
         if (cmd.action === 'select_color') {
           ops.selectPaintedColorGroup(color, Boolean(cmd.focus))

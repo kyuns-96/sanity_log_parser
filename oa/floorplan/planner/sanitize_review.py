@@ -8,6 +8,10 @@ from .catalog import (
     ALLOWED_ALIGN_EDGES,
     ALLOWED_BLOCKAGE_KINDS,
     ALLOWED_CELL_KIND_FILTERS,
+    ALLOWED_COLOR_CLEAR_SCOPES,
+    ALLOWED_COLOR_FILL_STYLES,
+    ALLOWED_COLOR_MANAGE_OPS,
+    ALLOWED_COLOR_TARGETS,
     ALLOWED_COMPARE_LAYOUTS,
     ALLOWED_CTS_COLORS,
     ALLOWED_CTS_ROUTE_COLORS,
@@ -289,54 +293,32 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
                 out[bk] = bv
         return out
 
-    if action_type == "cells.paint":
-        act_op = raw.get("action") or raw.get("operation")
-        if act_op not in ("paint", "unpaint", "clear_color", "clear_all", "select_color", "focus_selected"):
-            return None
-        out["action"] = act_op
-        if _clean_str(raw.get("color"), 32):
-            out["color"] = _clean_str(raw.get("color"), 32)
-        fv = _coerce_bool(raw.get("focus"))
-        if fv is not None:
-            out["focus"] = fv
-        return out
-
     if action_type == "cells.clear_highlight":
         return out
 
-    if action_type == "modules.manage":
-        op = raw.get("operation")
-        if op not in ("rename", "recolor", "remove", "ungroup", "reset_offsets"):
-            return None
-        out["operation"] = op
-        if op != "reset_offsets":
-            tgt = _clean_str(raw.get("target") or raw.get("groupName") or raw.get("module"), 240)
-            if not tgt:
-                return None
-            out["target"] = tgt
-        if op == "rename":
-            nn = _clean_str(raw.get("newName") or raw.get("title"), 80)
-            if not nn:
-                return None
-            out["newName"] = nn
-        if op == "recolor" and _clean_str(raw.get("color"), 32):
-            out["color"] = _clean_str(raw.get("color"), 32)
-        return out
-
-    if action_type == "heatmap.set_delta":
-        bv = _coerce_bool(raw.get("enabled"))
-        if bv is None:
-            return None
-        out["enabled"] = bv
-        if _clean_str(raw.get("compareStep"), 64):
-            out["compareStep"] = _clean_str(raw.get("compareStep"), 64)
-        if _clean_str(raw.get("compareFpId"), 120):
-            out["compareFpId"] = _clean_str(raw.get("compareFpId"), 120)
-        return out
-
-    if action_type in {"macros.highlight", "modules.highlight", "modules.create_group"}:
-        _side_map = _SPATIAL_SIDE_MAP
-        _kind_map = _MACRO_KIND_MAP
+    if action_type == "color.apply":
+        _fill_style_map = {
+            "outline": "outline", "border": "outline", "stroke": "outline", "edge": "outline",
+            "윤곽선": "outline", "윤곽선만": "outline", "윤곽만": "outline", "테두리": "outline", "테두리만": "outline", "외곽선": "outline", "외곽선만": "outline",
+            "fill": "fill", "solid": "fill", "full": "fill", "inside": "fill",
+            "전체": "fill", "채우기": "fill", "채움": "fill", "내부": "fill", "내부채우기": "fill", "셀전체": "fill",
+        }
+        _target_map = {
+            "auto": "auto",
+            "all": "all", "전체": "all", "모두": "all",
+            "macro": "macro", "macros": "macro", "hard_macro": "macro", "hardmacro": "macro", "매크로": "macro", "하드매크로": "macro",
+            "sram": "sram", "srams": "sram", "memory": "sram", "mem": "sram", "메모리": "sram",
+            "ip": "ip", "hard_ip": "ip", "hardip": "ip", "하드ip": "ip",
+            "non_sram": "non_sram", "nonsram": "non_sram", "비sram": "non_sram",
+            "module": "module", "modules": "module", "hier": "module", "hierarchy": "module", "모듈": "module", "계층": "module",
+            "all_modules": "all_modules", "allmodules": "all_modules", "top_modules": "all_modules", "전체모듈": "all_modules", "모듈전체": "all_modules",
+            "cell": "cell", "cells": "cell", "std_cell": "std", "stdcell": "std", "normal": "std", "셀": "cell", "표준셀": "std",
+            "ff": "ff", "flipflop": "ff", "flip_flop": "ff", "플립플롭": "ff",
+            "lat": "lat", "latch": "lat", "래치": "lat",
+            "seq": "seq", "sequential": "seq", "순차": "seq",
+            "std": "std", "comb": "std", "combinational": "std",
+            "selected": "selected", "selection": "selected", "선택": "selected", "선택셀": "selected",
+        }
         pats = raw.get("patterns")
         cleaned_pats: list[str] = []
         if isinstance(pats, list):
@@ -348,15 +330,15 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         if cleaned_pats:
             out["patterns"] = cleaned_pats
 
-        raw_kind = _clean_str(raw.get("kind") or raw.get("cellType"), 40)
-        if raw_kind:
-            mk = _kind_map.get(raw_kind.lower().replace("-", "_").replace(" ", ""))
-            if mk in ALLOWED_MACRO_HIGHLIGHT_KINDS:
-                out["kind"] = mk
+        raw_target = _clean_str(raw.get("target") or raw.get("kind") or raw.get("cellType"), 40)
+        if raw_target:
+            mt = _target_map.get(raw_target.lower().replace("-", "_").replace(" ", ""))
+            if mt in ALLOWED_COLOR_TARGETS:
+                out["target"] = mt
 
         raw_side = _clean_str(raw.get("side") or raw.get("region") or raw.get("corner"), 40)
         if raw_side:
-            ms = _side_map.get(raw_side.lower().replace("-", "_").replace(" ", ""))
+            ms = _SPATIAL_SIDE_MAP.get(raw_side.lower().replace("-", "_").replace(" ", ""))
             if ms in ALLOWED_SPATIAL_SIDES:
                 out["side"] = ms
 
@@ -369,34 +351,95 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             if sv:
                 out[sk] = sv
 
-        has_filter = any(k in out for k in ("patterns", "kind", "side", "bbox", "master", "bistGroup", "module"))
-        if action_type == "macros.highlight":
-            if not has_filter:
-                out["kind"] = "all"
-            gn = _clean_str(raw.get("groupName"), 80)
-            if gn:
-                out["groupName"] = gn
-            dc = _coerce_bool(raw.get("distinctColors"))
-            if dc is not None:
-                out["distinctColors"] = dc
-        elif action_type == "modules.create_group":
-            gn = _clean_str(raw.get("groupName"), 80)
-            if not gn or not has_filter:
-                return None
-            out["groupName"] = gn
-        else:
-            if not has_filter:
-                return None
-
         if _clean_str(raw.get("color"), 32):
             out["color"] = _clean_str(raw.get("color"), 32)
-        cp = _coerce_bool(raw.get("clearPrevious"))
-        if cp is not None:
-            out["clearPrevious"] = cp
-        if action_type in {"macros.highlight", "modules.highlight"}:
-            ff = _coerce_bool(raw.get("focusFirst"))
-            if ff is not None:
-                out["focusFirst"] = ff
+
+        raw_fs = _clean_str(raw.get("fillStyle") or raw.get("style"), 32)
+        if raw_fs:
+            mfs = _fill_style_map.get(raw_fs.lower().replace("-", "_").replace(" ", ""))
+            if mfs in ALLOWED_COLOR_FILL_STYLES:
+                out["fillStyle"] = mfs
+
+        gn = _clean_str(raw.get("groupName"), 80)
+        if gn:
+            out["groupName"] = gn
+
+        for bk in ("distinctColors", "clearPrevious", "focusFirst"):
+            bv = _coerce_bool(raw.get(bk))
+            if bv is not None:
+                out[bk] = bv
+
+        lim = _coerce_num(raw.get("limit"))
+        if lim is not None:
+            out["limit"] = max(1, min(200, int(lim)))
+
+        has_selector = any(k in out for k in ("patterns", "side", "bbox", "master", "bistGroup", "module")) or (
+            "target" in out and out["target"] != "auto"
+        )
+        if not has_selector:
+            return None
+        return out
+
+    if action_type == "color.clear":
+        raw_scope = _clean_str(raw.get("scope"), 32)
+        if raw_scope:
+            sc = raw_scope.lower().replace("-", "_").replace(" ", "")
+            if sc in ALLOWED_COLOR_CLEAR_SCOPES:
+                out["scope"] = sc
+        col = _clean_str(raw.get("color"), 32)
+        if col:
+            out["color"] = col
+        if out.get("scope") == "color" and "color" not in out:
+            return None
+        return out
+
+    if action_type == "color.manage":
+        _fill_style_map = {
+            "outline": "outline", "border": "outline", "stroke": "outline",
+            "윤곽선": "outline", "윤곽선만": "outline", "테두리": "outline", "테두리만": "outline", "외곽선만": "outline",
+            "fill": "fill", "solid": "fill", "full": "fill",
+            "전체": "fill", "채우기": "fill", "내부": "fill", "셀전체": "fill",
+        }
+        op = raw.get("operation")
+        if op not in ALLOWED_COLOR_MANAGE_OPS:
+            return None
+        out["operation"] = op
+        if op in ("rename", "recolor", "remove", "ungroup", "set_style"):
+            tgt = _clean_str(raw.get("target") or raw.get("groupName") or raw.get("module"), 240)
+            if tgt:
+                out["target"] = tgt
+            elif op != "set_style":
+                return None
+        if op == "rename":
+            nn = _clean_str(raw.get("newName") or raw.get("title"), 80)
+            if not nn:
+                return None
+            out["newName"] = nn
+        if op in ("recolor", "select_color"):
+            col = _clean_str(raw.get("color"), 32)
+            if not col:
+                return None
+            out["color"] = col
+        if op == "set_style":
+            raw_fs = _clean_str(raw.get("fillStyle") or raw.get("style"), 32)
+            mfs = _fill_style_map.get(raw_fs.lower().replace("-", "_").replace(" ", "")) if raw_fs else None
+            if mfs not in ALLOWED_COLOR_FILL_STYLES:
+                return None
+            out["fillStyle"] = mfs
+        fv = _coerce_bool(raw.get("focus"))
+        if fv is not None:
+            out["focus"] = fv
+        return out
+
+    if action_type == "heatmap.set_delta":
+        bv = _coerce_bool(raw.get("enabled"))
+        if bv is None:
+            return None
+        out["enabled"] = bv
+        if _clean_str(raw.get("compareStep"), 64):
+            out["compareStep"] = _clean_str(raw.get("compareStep"), 64)
+        if _clean_str(raw.get("compareFpId"), 120):
+            out["compareFpId"] = _clean_str(raw.get("compareFpId"), 120)
         return out
 
     if action_type == "cts.set_state":

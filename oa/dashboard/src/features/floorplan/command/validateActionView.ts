@@ -9,10 +9,13 @@ import type { CtsPanelTab } from '../CtsAnalyzerDock'
 import type { SplitAxis } from '../splitLayout'
 import type { ViewerPresetApplyMode } from '../viewerPresets'
 import type {
+  ColorClearScope,
+  ColorFillStyle,
+  ColorManageOperation,
+  ColorTargetKind,
   CompareLayoutMode,
   ComparePaneSpec,
   FloorplanAction,
-  MacroHighlightKind,
   PaneTarget,
   SpatialSide,
   ValidationOutcome,
@@ -21,6 +24,10 @@ import {
   MAX_PATTERNS_PER_HIGHLIGHT,
   VALID_CELL_KIND_FILTERS,
   VALID_COLOR_BY,
+  VALID_COLOR_CLEAR_SCOPES,
+  VALID_COLOR_FILL_STYLES,
+  VALID_COLOR_MANAGE_OPS,
+  VALID_COLOR_TARGETS,
   VALID_COMPARE_LAYOUTS,
   VALID_CTS_COLOR_MODES,
   VALID_CTS_GRAPH_MODES,
@@ -32,7 +39,6 @@ import {
   VALID_INSPECTOR_TABS,
   VALID_LABEL_MODES,
   VALID_LAYERS,
-  VALID_MACRO_HIGHLIGHT_KINDS,
   VALID_PRESET_MODES,
   VALID_PT_ACTIONS,
   VALID_SPATIAL_SIDES,
@@ -401,34 +407,14 @@ export function validateViewCategoryAction(
       }
     }
 
-    case 'cells.paint': {
-      const action = raw.action
-      if (action !== 'paint' && action !== 'unpaint' && action !== 'clear_color' && action !== 'clear_all' && action !== 'select_color' && action !== 'focus_selected') {
-        return { ok: false, errors: ["cells.paint requires action: 'paint' | 'unpaint' | 'clear_color' | 'clear_all' | 'select_color' | 'focus_selected'."] }
-      }
-      const color = asNonEmptyString(raw.color, 32)
-      const focus = asBoolean(raw.focus)
-      return {
-        ok: true,
-        value: {
-          type,
-          action,
-          ...(color ? { color } : {}),
-          ...(focus !== undefined ? { focus } : {}),
-          ...(pane !== undefined ? { pane } : {}),
-        },
-        errors: [],
-      }
-    }
-
     case 'cells.clear_highlight':
       return { ok: true, value: { type, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
 
-    case 'macros.highlight': {
-      const patterns = asStringArray(raw.patterns, MAX_PATTERNS_PER_HIGHLIGHT, 240)
-      const kind = typeof raw.kind === 'string' && VALID_MACRO_HIGHLIGHT_KINDS.has(raw.kind as MacroHighlightKind)
-        ? (raw.kind as MacroHighlightKind)
+    case 'color.apply': {
+      const target = typeof raw.target === 'string' && VALID_COLOR_TARGETS.has(raw.target as ColorTargetKind)
+        ? (raw.target as ColorTargetKind)
         : undefined
+      const patterns = asStringArray(raw.patterns, MAX_PATTERNS_PER_HIGHLIGHT, 240)
       const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)
         ? (raw.side as SpatialSide)
         : undefined
@@ -437,139 +423,98 @@ export function validateViewCategoryAction(
       const bistGroup = asNonEmptyString(raw.bistGroup, 200)
       const module = asNonEmptyString(raw.module, 200)
       const color = asNonEmptyString(raw.color, 32)
+      const fillStyle = typeof raw.fillStyle === 'string' && VALID_COLOR_FILL_STYLES.has(raw.fillStyle as ColorFillStyle)
+        ? (raw.fillStyle as ColorFillStyle)
+        : undefined
       const groupName = asNonEmptyString(raw.groupName, 80)
-      const clearPrevious = asBoolean(raw.clearPrevious)
-      const focusFirst = asBoolean(raw.focusFirst)
       const distinctColors = asBoolean(raw.distinctColors)
-      return {
-        ok: true,
-        value: {
-          type,
-          ...(patterns?.length ? { patterns } : {}),
-          ...(kind ? { kind } : {}),
-          ...(side ? { side } : {}),
-          ...(bbox ? { bbox } : {}),
-          ...(master ? { master } : {}),
-          ...(bistGroup ? { bistGroup } : {}),
-          ...(module ? { module } : {}),
-          ...(color ? { color } : {}),
-          ...(groupName ? { groupName } : {}),
-          ...(clearPrevious !== undefined ? { clearPrevious } : {}),
-          ...(focusFirst !== undefined ? { focusFirst } : {}),
-          ...(distinctColors !== undefined ? { distinctColors } : {}),
-          ...(pane !== undefined ? { pane } : {}),
-        },
-        errors: [],
-      }
-    }
-
-    case 'modules.highlight': {
-      const patterns = asStringArray(raw.patterns, MAX_PATTERNS_PER_HIGHLIGHT, 240)
-      const kind = typeof raw.kind === 'string' && VALID_MACRO_HIGHLIGHT_KINDS.has(raw.kind as MacroHighlightKind)
-        ? (raw.kind as MacroHighlightKind)
-        : undefined
-      const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)
-        ? (raw.side as SpatialSide)
-        : undefined
-      const bbox = asBbox(raw.bbox)
-      const master = asNonEmptyString(raw.master, 200)
-      const bistGroup = asNonEmptyString(raw.bistGroup, 200)
-      const module = asNonEmptyString(raw.module, 200)
-      if (!patterns?.length && !kind && !side && !bbox && !master && !bistGroup && !module) {
-        return { ok: false, errors: ['modules.highlight requires patterns or spatial/macro filter.'] }
-      }
-      const color = asNonEmptyString(raw.color, 32)
       const clearPrevious = asBoolean(raw.clearPrevious)
       const focusFirst = asBoolean(raw.focusFirst)
+      const limit = asFiniteNumber(raw.limit)
+      const hasSelector = Boolean(
+        patterns?.length
+        || side
+        || bbox
+        || master
+        || bistGroup
+        || module
+        || (target && target !== 'auto'),
+      )
+      if (!hasSelector) {
+        return { ok: false, errors: ['color.apply requires target, patterns, or a spatial/macro/module filter.'] }
+      }
       return {
         ok: true,
         value: {
           type,
+          ...(target ? { target } : {}),
           ...(patterns?.length ? { patterns } : {}),
-          ...(kind ? { kind } : {}),
           ...(side ? { side } : {}),
           ...(bbox ? { bbox } : {}),
           ...(master ? { master } : {}),
           ...(bistGroup ? { bistGroup } : {}),
           ...(module ? { module } : {}),
           ...(color ? { color } : {}),
+          ...(fillStyle ? { fillStyle } : {}),
+          ...(groupName ? { groupName } : {}),
+          ...(distinctColors !== undefined ? { distinctColors } : {}),
           ...(clearPrevious !== undefined ? { clearPrevious } : {}),
           ...(focusFirst !== undefined ? { focusFirst } : {}),
+          ...(limit !== undefined ? { limit: Math.max(1, Math.min(200, Math.trunc(limit))) } : {}),
           ...(pane !== undefined ? { pane } : {}),
         },
         errors: [],
       }
     }
 
-    case 'modules.color_all': {
-      const enabled = asBoolean(raw.enabled)
-      return {
-        ok: true,
-        value: { type, ...(enabled !== undefined ? { enabled } : {}), ...(pane !== undefined ? { pane } : {}) },
-        errors: [],
-      }
-    }
-
-    case 'modules.clear':
-      return { ok: true, value: { type, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
-
-    case 'modules.create_group': {
-      const groupName = asNonEmptyString(raw.groupName, 80)
-      const patterns = asStringArray(raw.patterns, MAX_PATTERNS_PER_HIGHLIGHT, 240)
-      const kind = typeof raw.kind === 'string' && VALID_MACRO_HIGHLIGHT_KINDS.has(raw.kind as MacroHighlightKind)
-        ? (raw.kind as MacroHighlightKind)
+    case 'color.clear': {
+      const scope = typeof raw.scope === 'string' && VALID_COLOR_CLEAR_SCOPES.has(raw.scope as ColorClearScope)
+        ? (raw.scope as ColorClearScope)
         : undefined
-      const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)
-        ? (raw.side as SpatialSide)
-        : undefined
-      const bbox = asBbox(raw.bbox)
-      const master = asNonEmptyString(raw.master, 200)
-      const bistGroup = asNonEmptyString(raw.bistGroup, 200)
-      const module = asNonEmptyString(raw.module, 200)
-      if (!groupName || (!patterns?.length && !kind && !side && !bbox && !master && !bistGroup && !module)) {
-        return { ok: false, errors: ['modules.create_group requires groupName and patterns or spatial/macro filter.'] }
-      }
       const color = asNonEmptyString(raw.color, 32)
-      const clearPrevious = asBoolean(raw.clearPrevious)
+      if (scope === 'color' && !color) {
+        return { ok: false, errors: ['color.clear with scope="color" requires color.'] }
+      }
       return {
         ok: true,
         value: {
           type,
-          groupName,
-          ...(patterns?.length ? { patterns } : {}),
-          ...(kind ? { kind } : {}),
-          ...(side ? { side } : {}),
-          ...(bbox ? { bbox } : {}),
-          ...(master ? { master } : {}),
-          ...(bistGroup ? { bistGroup } : {}),
-          ...(module ? { module } : {}),
+          ...(scope ? { scope } : {}),
           ...(color ? { color } : {}),
-          ...(clearPrevious !== undefined ? { clearPrevious } : {}),
           ...(pane !== undefined ? { pane } : {}),
         },
         errors: [],
       }
     }
 
-    case 'modules.manage': {
+    case 'color.manage': {
       const op = raw.operation
-      if (op !== 'rename' && op !== 'recolor' && op !== 'remove' && op !== 'ungroup' && op !== 'reset_offsets') {
-        return { ok: false, errors: ["modules.manage requires operation: 'rename' | 'recolor' | 'remove' | 'ungroup' | 'reset_offsets'."] }
+      if (typeof op !== 'string' || !VALID_COLOR_MANAGE_OPS.has(op as ColorManageOperation)) {
+        return { ok: false, errors: ["color.manage requires operation: 'rename' | 'recolor' | 'set_style' | 'remove' | 'ungroup' | 'reset_offsets' | 'select_color' | 'focus_selected'."] }
       }
       const target = asNonEmptyString(raw.target, 240)
       const newName = asNonEmptyString(raw.newName, 80)
       const color = asNonEmptyString(raw.color, 32)
-      if (op !== 'reset_offsets' && !target) return { ok: false, errors: [`modules.manage (${op}) requires target.`] }
-      if (op === 'rename' && !newName) return { ok: false, errors: ['modules.manage (rename) requires newName.'] }
-      if (op === 'recolor' && !color) return { ok: false, errors: ['modules.manage (recolor) requires color.'] }
+      const fillStyle = typeof raw.fillStyle === 'string' && VALID_COLOR_FILL_STYLES.has(raw.fillStyle as ColorFillStyle)
+        ? (raw.fillStyle as ColorFillStyle)
+        : undefined
+      const focus = asBoolean(raw.focus)
+      if ((op === 'rename' || op === 'recolor' || op === 'remove' || op === 'ungroup') && !target) {
+        return { ok: false, errors: [`color.manage (${op}) requires target.`] }
+      }
+      if (op === 'rename' && !newName) return { ok: false, errors: ['color.manage (rename) requires newName.'] }
+      if ((op === 'recolor' || op === 'select_color') && !color) return { ok: false, errors: [`color.manage (${op}) requires color.`] }
+      if (op === 'set_style' && !fillStyle) return { ok: false, errors: ["color.manage (set_style) requires fillStyle: 'outline' | 'fill'."] }
       return {
         ok: true,
         value: {
           type,
-          operation: op,
+          operation: op as ColorManageOperation,
           ...(target ? { target } : {}),
           ...(newName ? { newName } : {}),
           ...(color ? { color } : {}),
+          ...(fillStyle ? { fillStyle } : {}),
+          ...(focus !== undefined ? { focus } : {}),
           ...(pane !== undefined ? { pane } : {}),
         },
         errors: [],

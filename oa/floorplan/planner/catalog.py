@@ -76,6 +76,16 @@ ALLOWED_COMPARE_LAYOUTS = frozenset({"row", "col", "grid"})
 ALLOWED_PACK_CORNERS = frozenset({"bottom_left", "top_left", "bottom_right", "top_right", "left", "right", "top", "bottom"})
 ALLOWED_SPATIAL_SIDES = frozenset({"left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"})
 ALLOWED_MACRO_HIGHLIGHT_KINDS = frozenset({"all", "sram", "ip", "macro", "non_sram"})
+ALLOWED_COLOR_TARGETS = frozenset({
+    "auto", "all", "macro", "sram", "ip", "non_sram", "module", "all_modules",
+    "cell", "ff", "lat", "seq", "std", "selected",
+})
+ALLOWED_COLOR_FILL_STYLES = frozenset({"outline", "fill"})
+ALLOWED_COLOR_CLEAR_SCOPES = frozenset({"all", "modules", "cells", "selected", "color"})
+ALLOWED_COLOR_MANAGE_OPS = frozenset({
+    "rename", "recolor", "set_style", "remove", "ungroup", "reset_offsets",
+    "select_color", "focus_selected",
+})
 ALLOWED_PACK_FLOWS = frozenset({"column_first", "row_first"})
 ALLOWED_PACK_SORTS = frozenset({"width_desc", "height_desc", "area_desc", "name"})
 ALLOWED_TOP_PROTOCOLS = frozenset({"ALL", "AHB", "AXI", "APB", "DATA", "CLK", "IRQ", "CTRL", "OTHER"})

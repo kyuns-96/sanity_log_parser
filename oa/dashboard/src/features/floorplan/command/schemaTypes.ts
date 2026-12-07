@@ -107,68 +107,41 @@ export type FloorplanAction =
       selectMode?: boolean
       pane?: PaneTarget
     }
-  | {
-      type: 'cells.paint'
-      action: 'paint' | 'unpaint' | 'clear_color' | 'clear_all' | 'select_color' | 'focus_selected'
-      color?: string
-      focus?: boolean
-      pane?: PaneTarget
-    }
   | { type: 'cells.clear_highlight'; pane?: PaneTarget }
 
-  // ── A3. Hierarchy / Module & Macro Coloring + Data Chain Groups (Tier 0) ──
+  // ── A3. Unified Coloring & Group Management (Tier 0) ──
   | {
-      type: 'macros.highlight'
+      type: 'color.apply'
+      target?: ColorTargetKind
       patterns?: string[]
-      kind?: MacroHighlightKind
       side?: SpatialSide
       bbox?: [number, number, number, number]
       master?: string
       bistGroup?: string
       module?: string
       color?: string
+      fillStyle?: ColorFillStyle
       groupName?: string
-      clearPrevious?: boolean
-      focusFirst?: boolean
       distinctColors?: boolean
-      pane?: PaneTarget
-    }
-  | {
-      type: 'modules.highlight'
-      patterns?: string[]
-      kind?: MacroHighlightKind
-      side?: SpatialSide
-      bbox?: [number, number, number, number]
-      master?: string
-      bistGroup?: string
-      module?: string
-      color?: string
       clearPrevious?: boolean
       focusFirst?: boolean
+      limit?: number
       pane?: PaneTarget
     }
-  | { type: 'modules.color_all'; enabled?: boolean; pane?: PaneTarget }
-  | { type: 'modules.clear'; pane?: PaneTarget }
   | {
-      type: 'modules.create_group'
-      groupName: string
-      patterns?: string[]
-      kind?: MacroHighlightKind
-      side?: SpatialSide
-      bbox?: [number, number, number, number]
-      master?: string
-      bistGroup?: string
-      module?: string
+      type: 'color.clear'
+      scope?: ColorClearScope
       color?: string
-      clearPrevious?: boolean
       pane?: PaneTarget
     }
   | {
-      type: 'modules.manage'
-      operation: 'rename' | 'recolor' | 'remove' | 'ungroup' | 'reset_offsets'
+      type: 'color.manage'
+      operation: ColorManageOperation
       target?: string
       newName?: string
       color?: string
+      fillStyle?: ColorFillStyle
+      focus?: boolean
       pane?: PaneTarget
     }
 
@@ -478,6 +451,32 @@ export type FloorplanAction =
 
 export type SpatialSide = 'left' | 'right' | 'top' | 'bottom' | 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right'
 export type MacroHighlightKind = 'all' | 'sram' | 'ip' | 'macro' | 'non_sram'
+export type ColorFillStyle = 'outline' | 'fill'
+export type ColorTargetKind =
+  | 'auto'
+  | 'all'
+  | 'macro'
+  | 'sram'
+  | 'ip'
+  | 'non_sram'
+  | 'module'
+  | 'all_modules'
+  | 'cell'
+  | 'ff'
+  | 'lat'
+  | 'seq'
+  | 'std'
+  | 'selected'
+export type ColorClearScope = 'all' | 'modules' | 'cells' | 'selected' | 'color'
+export type ColorManageOperation =
+  | 'rename'
+  | 'recolor'
+  | 'set_style'
+  | 'remove'
+  | 'ungroup'
+  | 'reset_offsets'
+  | 'select_color'
+  | 'focus_selected'
 export type FloorplanCellQueryType = 'all' | 'macro' | 'sram' | 'ip' | 'ff' | 'lat' | 'seq' | 'normal'
 export type FloorplanNetQueryType = 'all' | 'signal' | 'clock' | 'bus'
 export type FloorplanPinQueryScope = 'all' | 'port' | 'macro' | 'cell'

@@ -191,7 +191,7 @@ export function useFloorplanCellSelection({
     })
   }
 
-  function paintSelectedCells(color: string) {
+  function paintSelectedCells(color: string, fillStyle?: 'outline' | 'fill') {
     if (paintPreviewRafRef.current !== null) {
       cancelAnimationFrame(paintPreviewRafRef.current)
       paintPreviewRafRef.current = null
@@ -202,7 +202,8 @@ export function useFloorplanCellSelection({
     setPaintedCells(prev => {
       let changed = false
       for (const key of cur.keys()) {
-        if (prev.get(key)?.color !== color) {
+        const existing = prev.get(key)
+        if (existing?.color !== color || existing?.fillStyle !== fillStyle) {
           changed = true
           break
         }
@@ -210,7 +211,7 @@ export function useFloorplanCellSelection({
       if (!changed) return prev
       const next = new Map(prev)
       for (const [key, item] of cur) {
-        next.set(key, { ...item, color })
+        next.set(key, { ...item, color, ...(fillStyle ? { fillStyle } : {}) })
       }
       return next
     })

@@ -129,6 +129,7 @@ export interface CanvasHandle {
   controlCellsPaint: (cmd: {
     action: 'paint' | 'unpaint' | 'clear_color' | 'clear_all' | 'select_color' | 'focus_selected'
     color?: string
+    fillStyle?: 'outline' | 'fill'
     focus?: boolean
   }) => { ok: boolean; detail: string }
   resetFlowOffsets: () => void

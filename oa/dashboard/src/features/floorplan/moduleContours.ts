@@ -70,6 +70,8 @@ export interface PreparedModuleRegion {
   fine: ModuleContour
 }
 
+export type ColorFillStyle = 'outline' | 'fill'
+
 /** A std-cell hierarchy region (or Hard Macro/Memory) shown on the canvas with its own or grouped colour. */
 export interface ModuleLayer {
   path: string
@@ -82,6 +84,11 @@ export interface ModuleLayer {
   isMacro?: boolean
   /** Wildcard/substring search pattern that added this item to its group (for cross-project reuse). */
   matchPattern?: string
+  /**
+   * Optional explicit fill style override.
+   * When omitted, Macros default to `'outline'` (border-only) and STD-cells default to `'fill'` (full fill).
+   */
+  fillStyle?: ColorFillStyle
 }
 
 export function moduleLayerFocusKey(layer: Pick<ModuleLayer, 'path' | 'groupId'>): string {

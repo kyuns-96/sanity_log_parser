@@ -201,6 +201,7 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       module_layers: (focusedPane?.moduleLayers || []).slice(0, 20).map(l => ({
         path: l.path,
         group: l.groupName || null,
+        ...(l.fillStyle ? { fill_style: l.fillStyle } : {}),
       })),
       cts: focusedPane?.ctsView || DEFAULT_CTS_VIEW_STATE,
       inspector_tab: focusedPane?.inspectorTab || 'layout',

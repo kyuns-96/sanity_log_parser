@@ -11,6 +11,10 @@ import type { BoundSourceTool, UserBoundType } from '../boundCommands'
 import type { ViewerPresetApplyMode } from '../viewerPresets'
 import type {
   ActionRiskTier,
+  ColorClearScope,
+  ColorFillStyle,
+  ColorManageOperation,
+  ColorTargetKind,
   CompareLayoutMode,
   FloorplanAction,
   FloorplanQuery,
@@ -97,6 +101,14 @@ export const VALID_OVERALL_VERDICTS = new Set(['PENDING', 'PASS', 'WARN', 'ACTIO
 export const VALID_HOTSPOT_MODES = new Set(['cell_fc', 'vt_ratio', 'drive_strength', 'routing_density', 'density_delta'])
 export const VALID_SPATIAL_SIDES = new Set<SpatialSide>(['left', 'right', 'top', 'bottom', 'top_left', 'top_right', 'bottom_left', 'bottom_right'])
 export const VALID_MACRO_HIGHLIGHT_KINDS = new Set<MacroHighlightKind>(['all', 'sram', 'ip', 'macro', 'non_sram'])
+export const VALID_COLOR_TARGETS = new Set<ColorTargetKind>([
+  'auto', 'all', 'macro', 'sram', 'ip', 'non_sram', 'module', 'all_modules', 'cell', 'ff', 'lat', 'seq', 'std', 'selected',
+])
+export const VALID_COLOR_FILL_STYLES = new Set<ColorFillStyle>(['outline', 'fill'])
+export const VALID_COLOR_CLEAR_SCOPES = new Set<ColorClearScope>(['all', 'modules', 'cells', 'selected', 'color'])
+export const VALID_COLOR_MANAGE_OPS = new Set<ColorManageOperation>([
+  'rename', 'recolor', 'set_style', 'remove', 'ungroup', 'reset_offsets', 'select_color', 'focus_selected',
+])
 
 export const MAX_ACTIONS_PER_PLAN = aiCommandCatalog.limits.maxActionsPerPlan
 export const MAX_QUERIES_PER_PLAN = aiCommandCatalog.limits.maxQueriesPerPlan

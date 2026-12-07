@@ -98,37 +98,21 @@
       "tier": 0,
       "hint": "표준셀 선택"
     },
-    "cells.paint": {
-      "tier": 0,
-      "hint": "표준셀 색칠"
-    },
     "cells.clear_highlight": {
       "tier": 0,
       "hint": "셀 강조 해제"
     },
-    "macros.highlight": {
+    "color.apply": {
       "tier": 0,
-      "hint": "매크로·SRAM 색칠"
+      "hint": "대상 색칠"
     },
-    "modules.highlight": {
+    "color.clear": {
       "tier": 0,
-      "hint": "모듈 하이라이트"
+      "hint": "색칠 초기화"
     },
-    "modules.color_all": {
+    "color.manage": {
       "tier": 0,
-      "hint": "모듈 전체 색칠"
-    },
-    "modules.clear": {
-      "tier": 0,
-      "hint": "모듈 색칠 초기화"
-    },
-    "modules.create_group": {
-      "tier": 0,
-      "hint": "모듈·매크로 그룹 생성"
-    },
-    "modules.manage": {
-      "tier": 0,
-      "hint": "모듈·그룹 관리"
+      "hint": "색칠·그룹 관리"
     },
     "cts.set_state": {
       "tier": 0,

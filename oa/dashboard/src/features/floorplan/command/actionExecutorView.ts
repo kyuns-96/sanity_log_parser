@@ -6,7 +6,7 @@ import { type EffectiveMacroBox } from '../floorplanApi'
 import { MODULE_PALETTE, type ModuleLayer } from '../moduleContours'
 import { PRIMARY_PANE_ID } from '../splitLayout'
 import type { PaneDbSource } from '../FloorplanSplitPane'
-import { type CompareLayoutMode, type FloorplanAction } from '../floorplanCommandSchema'
+import { type CompareLayoutMode, type FloorplanAction, type MacroHighlightKind } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost, SPATIAL_SIDE_KO_LABEL, compileWildcardMatcher, deduplicateAncestorPaths, filterMacrosByCriteria, findMatchingMacros, findMatchingModulePaths, normalizePathPattern, pointInBbox, getEffectiveMacrosForPane, macroBoundsOf, resolveClockId, resolveComparePaneDbSource, resolveRoutingLayerId, resolveTargetPanes, resolveVersionByStepOrId } from './engineTypesAndMatchers'
 import { resolveRulerPoint } from './packingAndHotspots'
 import { runFloorplanQuery } from './queryRunnerSync'
@@ -426,21 +426,6 @@ export async function executeViewCategoryAction(
           break
         }
 
-        case 'cells.paint': {
-          const pane = resolveTargetPanes(host, action.pane)[0]
-          if (!pane?.canvasHandle) {
-            record(false, '대상 캔버스 없음')
-            break
-          }
-          const res = pane.canvasHandle.controlCellsPaint({
-            action: action.action,
-            color: action.color,
-            focus: action.focus,
-          })
-          record(res.ok, res.detail)
-          break
-        }
-
         case 'cells.clear_highlight': {
           const targets = resolveTargetPanes(host, action.pane)
           for (const p of targets) {
@@ -482,95 +467,154 @@ export async function executeViewCategoryAction(
           break
         }
 
-        /* ── A3. Macro & Module Coloring / Groups ── */
-        case 'macros.highlight': {
-          const pane = resolveTargetPanes(host, action.pane)[0]
-          if (!pane?.scene) {
-            record(false, '도면이 로드되지 않았습니다.')
-            break
-          }
-          const allMacros = getEffectiveMacrosForPane(host, pane)
-          const matched = filterMacrosByCriteria(allMacros, pane.scene.die_bbox, {
-            patterns: action.patterns,
-            kind: action.kind,
-            side: action.side,
-            bbox: action.bbox,
-            master: action.master,
-            bistGroup: action.bistGroup,
-            module: action.module,
-          }).slice(0, 500)
-          if (!matched.length) {
-            const conds = [
-              action.side ? SPATIAL_SIDE_KO_LABEL[action.side] : '',
-              action.kind && action.kind !== 'all' ? action.kind.toUpperCase() : '',
-              action.master ? `master=${action.master}` : '',
-              action.patterns?.length ? action.patterns.slice(0, 3).join(', ') : '',
-            ].filter(Boolean).join(' · ')
-            record(false, `조건(${conds || '전체'})과 일치하는 매크로가 없습니다. (전체 매크로 ${allMacros.length}개)`)
-            break
-          }
-          const base = action.clearPrevious ? [] : [...pane.moduleLayers]
-          const used = new Set(base.map(l => l.color))
-          const color = action.color || MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[base.length % MODULE_PALETTE.length]
-          const kindLabel = action.kind === 'sram'
-            ? 'SRAM'
-            : action.kind === 'ip'
-              ? 'Hard IP'
-              : action.kind === 'non_sram'
-                ? '비-SRAM 매크로'
-                : '매크로'
-          const defaultGroup = [
-            action.side ? SPATIAL_SIDE_KO_LABEL[action.side] : '',
-            kindLabel,
-            action.master || action.bistGroup || action.module || (!action.side && action.patterns?.length === 1 ? action.patterns[0] : ''),
-          ].filter(Boolean).join(' ')
-          const groupName = action.groupName || defaultGroup || '선택 매크로'
-          const gid = `grp_mac_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
-          const matchedNames = new Set(matched.map(m => m.inst_name))
-          const nextLayers = base.filter(l => !matchedNames.has(l.path))
-          let minX = Infinity
-          let minY = Infinity
-          let maxX = -Infinity
-          let maxY = -Infinity
-          matched.forEach((m, idx) => {
-            const b = macroBoundsOf(m)
-            if (b[0] < minX) minX = b[0]
-            if (b[1] < minY) minY = b[1]
-            if (b[2] > maxX) maxX = b[2]
-            if (b[3] > maxY) maxY = b[3]
-            nextLayers.push({
-              path: m.inst_name,
-              color: action.distinctColors ? MODULE_PALETTE[(base.length + idx) % MODULE_PALETTE.length] : color,
-              isMacro: true,
-              ...(action.distinctColors ? {} : { groupId: gid, groupName }),
-              ...(action.patterns?.[0] ? { matchPattern: action.patterns[0] } : {}),
-            })
-          })
-          pane.setModuleLayers(nextLayers)
-          if (action.focusFirst && Number.isFinite(minX) && pane.canvasHandle) {
-            pane.canvasHandle.focusBbox([minX, minY, maxX, maxY], 0.2)
-          }
-          record(true, `${groupName} ${matched.length}개 색칠`)
-          break
-        }
+        /* ── A3. Unified Coloring & Group Management ── */
+        case 'color.apply': {
+          const fillTag = action.fillStyle === 'fill' ? ' [채우기]' : action.fillStyle === 'outline' ? ' [윤곽선]' : ''
+          const fillOverride = action.fillStyle ? { fillStyle: action.fillStyle } : {}
 
-        case 'modules.highlight': {
+          // 1) Color all top-level modules
+          if (action.target === 'all_modules') {
+            const targets = resolveTargetPanes(host, action.pane)
+            let cnt = 0
+            for (const p of targets) {
+              if (p.cellPackStore) {
+                const depth1 = p.cellPackStore.treeRoots.filter(r => r.node.depth === 1)
+                const roots = depth1.length ? depth1 : p.cellPackStore.treeRoots
+                if (roots.length) {
+                  p.setModuleLayers(roots.map((r, idx) => ({
+                    path: r.node.path,
+                    color: MODULE_PALETTE[idx % MODULE_PALETTE.length],
+                    ...fillOverride,
+                  })))
+                  p.setSelectedModule('')
+                  cnt++
+                }
+              } else if (p.scene?.module_regions?.length) {
+                p.setModuleLayers(p.scene.module_regions.slice(0, 16).map((mr, idx) => ({
+                  path: mr.hier_path,
+                  color: MODULE_PALETTE[idx % MODULE_PALETTE.length],
+                  ...fillOverride,
+                })))
+                p.setSelectedModule('')
+                cnt++
+              }
+            }
+            record(cnt > 0, `최상위 모듈 전체 색칠 (${cnt}개 창)${fillTag}`)
+            break
+          }
+
           const pane = resolveTargetPanes(host, action.pane)[0]
           if (!pane?.scene) {
             record(false, '도면이 로드되지 않았습니다.')
             break
           }
-          const allMacros = getEffectiveMacrosForPane(host, pane)
-          const hasMacroFilter = Boolean(action.kind || action.side || action.bbox || action.master || action.bistGroup)
+
+          // 2) Paint currently selected individual STD-cells
+          if (action.target === 'selected') {
+            if (!pane.canvasHandle) {
+              record(false, '대상 캔버스 없음')
+              break
+            }
+            if (action.clearPrevious) {
+              pane.canvasHandle.controlCellsPaint({ action: 'clear_all' })
+            }
+            const res = pane.canvasHandle.controlCellsPaint({
+              action: 'paint',
+              color: action.color,
+              fillStyle: action.fillStyle,
+              focus: action.focusFirst,
+            })
+            record(res.ok, res.detail)
+            break
+          }
+
+          // Helper: resolve and paint individual STD-cells via DAFPNAME + 2D overlay
+          const paintIndividualStdCells = async (
+            patterns: string[],
+            kindFilter: CellKindFilter,
+            bbox?: [number, number, number, number],
+          ): Promise<{ matched: number; ok: boolean; detail: string }> => {
+            if (!pane.canvasHandle) return { matched: 0, ok: false, detail: '대상 캔버스 없음' }
+            const nameStore = pane.cellNamePackStore
+            if (!nameStore) return { matched: 0, ok: false, detail: '표준셀 이름 팩(DAFPNAME)이 로드되지 않았습니다.' }
+            const limit = Math.min(200, Math.max(1, action.limit ?? 50))
+            const entries: ResolvedCellNameEntry[] = []
+            const seen = new Set<string>()
+            const pushEntry = (e: ResolvedCellNameEntry) => {
+              if (seen.has(e.fullPath) || entries.length >= limit) return
+              seen.add(e.fullPath)
+              entries.push(e)
+            }
+            if (patterns.length > 0) {
+              for (const pat of patterns) {
+                const cleanQ = pat.replace(/^\*+|\*+$/g, '')
+                const hasWildcard = pat.includes('*') || pat.includes('?')
+                const hits = await nameStore.searchCells(cleanQ, { limit: hasWildcard ? Math.min(500, limit * 3) : 16, kindFilter })
+                const matcher = hasWildcard ? compileWildcardMatcher(pat) : null
+                if (!hasWildcard) {
+                  const exact = hits.items.find(h => h.fullPath.toLowerCase() === pat.toLowerCase())
+                  if (exact && (!bbox || pointInBbox(exact.x, exact.y, bbox))) {
+                    pushEntry(exact)
+                    continue
+                  }
+                }
+                for (const h of hits.items) {
+                  if (matcher && !matcher(h.fullPath)) continue
+                  if (bbox && !pointInBbox(h.x, h.y, bbox)) continue
+                  pushEntry(h)
+                  if (entries.length >= limit) break
+                }
+                if (entries.length >= limit) break
+              }
+            } else {
+              const hits = await nameStore.searchCells('', { limit: Math.min(500, limit * 3), kindFilter })
+              for (const h of hits.items) {
+                if (bbox && !pointInBbox(h.x, h.y, bbox)) continue
+                pushEntry(h)
+                if (entries.length >= limit) break
+              }
+            }
+            if (!entries.length) return { matched: 0, ok: false, detail: '조건과 일치하는 표준셀을 찾지 못했습니다.' }
+            if (action.clearPrevious) {
+              pane.canvasHandle.controlCellsPaint({ action: 'clear_all' })
+            }
+            pane.canvasHandle.controlCellsSelection({ mode: 'replace', entries, focus: false })
+            const paintColor = action.color || MODULE_PALETTE[0]
+            const res = pane.canvasHandle.controlCellsPaint({
+              action: 'paint',
+              color: paintColor,
+              fillStyle: action.fillStyle,
+              focus: action.focusFirst,
+            })
+            return { matched: entries.length, ok: res.ok, detail: res.detail }
+          }
+
           const rawPatterns = action.patterns?.length ? action.patterns : (action.module ? [action.module] : [])
+
+          // 3) Explicit individual STD-cell target (cell / ff / lat / seq / std)
+          if (action.target === 'cell' || action.target === 'ff' || action.target === 'lat' || action.target === 'seq' || action.target === 'std') {
+            const kf: CellKindFilter = action.target === 'cell' ? 'all' : action.target
+            const res = await paintIndividualStdCells(rawPatterns, kf, action.bbox)
+            record(res.ok, res.detail)
+            break
+          }
+
+          const allMacros = getEffectiveMacrosForPane(host, pane)
+          const macroKindFilter: MacroHighlightKind | undefined =
+            action.target === 'macro' || action.target === 'sram' || action.target === 'ip' || action.target === 'non_sram' || action.target === 'all'
+              ? action.target
+              : undefined
+          const isMacroTarget = macroKindFilter !== undefined
+          const hasMacroOnlyFilter = Boolean(isMacroTarget || action.master || action.bistGroup)
+          const hasSpatialOnlyFilter = Boolean((action.side || action.bbox) && !rawPatterns.length && action.target !== 'module')
 
           let moduleHits: { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }[] = []
           const macroHitMap = new Map<string, EffectiveMacroBox>()
 
-          if (hasMacroFilter) {
+          if (hasMacroOnlyFilter || hasSpatialOnlyFilter) {
             for (const m of filterMacrosByCriteria(allMacros, pane.scene.die_bbox, {
               patterns: action.patterns,
-              kind: action.kind,
+              kind: macroKindFilter,
               side: action.side,
               bbox: action.bbox,
               master: action.master,
@@ -579,7 +623,18 @@ export async function executeViewCategoryAction(
             }).slice(0, 500)) {
               macroHitMap.set(m.inst_name, m)
             }
+          } else if (action.target === 'module') {
+            const collectedModules = new Map<string, { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }>()
+            for (const pat of rawPatterns) {
+              for (const h of findMatchingModulePaths(pane, [pat])) {
+                collectedModules.set(h.path, h)
+              }
+            }
+            moduleHits = deduplicateAncestorPaths(Array.from(collectedModules.values()))
+              .sort((a, b) => b.areaUm2 - a.areaUm2 || b.cellCount - a.cellCount)
+              .slice(0, 32)
           } else {
+            // target === 'auto' (or omitted): exact macro -> module hierarchy -> macro wildcard -> individual std-cell fallback
             const exactMacroByLower = new Map(allMacros.map(m => [normalizePathPattern(m.inst_name).toLowerCase(), m]))
             const nonExactPatterns: string[] = []
             for (const pat of rawPatterns) {
@@ -605,7 +660,11 @@ export async function executeViewCategoryAction(
                 .sort((a, b) => b.areaUm2 - a.areaUm2 || b.cellCount - a.cellCount)
                 .slice(0, 32)
               if (unmatchedForMacro.length > 0) {
-                for (const m of filterMacrosByCriteria(allMacros, pane.scene.die_bbox, { patterns: unmatchedForMacro }).slice(0, 500)) {
+                for (const m of filterMacrosByCriteria(allMacros, pane.scene.die_bbox, {
+                  patterns: unmatchedForMacro,
+                  side: action.side,
+                  bbox: action.bbox,
+                }).slice(0, 500)) {
                   macroHitMap.set(m.inst_name, m)
                 }
               }
@@ -613,40 +672,80 @@ export async function executeViewCategoryAction(
           }
 
           const macroHits = Array.from(macroHitMap.values())
+
+          // Auto fallback to individual STD-cell paint when no macro/module matched
+          if (!moduleHits.length && !macroHits.length && !hasMacroOnlyFilter && action.target !== 'module' && pane.cellNamePackStore && (rawPatterns.length > 0 || action.bbox)) {
+            const cellRes = await paintIndividualStdCells(rawPatterns, 'all', action.bbox)
+            if (cellRes.matched > 0) {
+              record(cellRes.ok, cellRes.detail)
+              break
+            }
+          }
+
           if (!moduleHits.length && !macroHits.length) {
-            record(false, `패턴(${rawPatterns.join(', ') || '필터'})과 일치하는 모듈 또는 매크로가 없습니다.`)
+            const conds = [
+              action.side ? SPATIAL_SIDE_KO_LABEL[action.side] : '',
+              action.target && action.target !== 'auto' && action.target !== 'all' ? action.target.toUpperCase() : '',
+              action.master ? `master=${action.master}` : '',
+              rawPatterns.length ? rawPatterns.slice(0, 3).join(', ') : '',
+            ].filter(Boolean).join(' · ')
+            record(false, `조건(${conds || '전체'})과 일치하는 매크로·모듈 또는 셀이 없습니다.`)
             break
           }
+
           const base = action.clearPrevious ? [] : [...pane.moduleLayers]
           const replacePaths = new Set([...moduleHits.map(h => h.path), ...macroHits.map(m => m.inst_name)])
           const nextLayers = base.filter(l => !replacePaths.has(l.path))
+          const used = new Set(nextLayers.map(l => l.color))
+          const sharedColor = action.color || MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[nextLayers.length % MODULE_PALETTE.length]
+          const explicitGroup = Boolean(action.groupName)
+          const gid = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
+
           let ci = nextLayers.length
           for (const h of moduleHits) {
             nextLayers.push({
               path: h.path,
-              color: action.color || MODULE_PALETTE[ci % MODULE_PALETTE.length],
+              color: explicitGroup ? sharedColor : (action.color || MODULE_PALETTE[ci % MODULE_PALETTE.length]),
+              ...(explicitGroup ? { groupId: gid, groupName: action.groupName } : {}),
+              ...(rawPatterns[0] ? { matchPattern: rawPatterns[0] } : {}),
+              ...fillOverride,
             })
             ci++
           }
+
           if (macroHits.length > 0) {
-            const used = new Set(nextLayers.map(l => l.color))
-            const macColor = action.color || MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[ci % MODULE_PALETTE.length]
-            const macGid = `grp_mac_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
-            const macGroupName = [
+            const macColor = explicitGroup
+              ? sharedColor
+              : (action.color || MODULE_PALETTE.find(c => !new Set(nextLayers.map(l => l.color)).has(c)) || MODULE_PALETTE[ci % MODULE_PALETTE.length])
+            const kindLabel = action.target === 'sram'
+              ? 'SRAM'
+              : action.target === 'ip'
+                ? 'Hard IP'
+                : action.target === 'non_sram'
+                  ? '비-SRAM 매크로'
+                  : '매크로'
+            const defaultMacGroup = [
               action.side ? SPATIAL_SIDE_KO_LABEL[action.side] : '',
-              action.kind === 'sram' ? 'SRAM' : action.kind === 'ip' ? 'Hard IP' : '매크로',
-              action.master || (!action.side && rawPatterns.length === 1 ? rawPatterns[0] : ''),
-            ].filter(Boolean).join(' ') || '매크로'
-            for (const m of macroHits) {
+              kindLabel,
+              action.master || action.bistGroup || action.module || (!action.side && rawPatterns.length === 1 ? rawPatterns[0] : ''),
+            ].filter(Boolean).join(' ') || '선택 매크로'
+            const macGroupName = action.groupName || defaultMacGroup
+            const macGid = explicitGroup ? gid : `grp_mac_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
+            const shouldGroupMacros = !action.distinctColors && (explicitGroup || macroHits.length > 1 || hasMacroOnlyFilter || hasSpatialOnlyFilter)
+            macroHits.forEach((m, idx) => {
               nextLayers.push({
                 path: m.inst_name,
-                color: macColor,
+                color: action.distinctColors ? MODULE_PALETTE[(ci + idx) % MODULE_PALETTE.length] : macColor,
                 isMacro: true,
-                ...(macroHits.length > 1 || hasMacroFilter ? { groupId: macGid, groupName: macGroupName } : {}),
+                ...(shouldGroupMacros ? { groupId: macGid, groupName: macGroupName } : {}),
+                ...(rawPatterns[0] ? { matchPattern: rawPatterns[0] } : {}),
+                ...fillOverride,
               })
-            }
+            })
           }
+
           pane.setModuleLayers(nextLayers)
+
           if (action.focusFirst && pane.canvasHandle) {
             if (moduleHits[0]?.bbox) {
               pane.canvasHandle.focusBbox(moduleHits[0].bbox, 0.25)
@@ -665,154 +764,77 @@ export async function executeViewCategoryAction(
               if (Number.isFinite(minX)) pane.canvasHandle.focusBbox([minX, minY, maxX, maxY], 0.2)
             }
           }
+
           const summaryParts: string[] = []
           if (moduleHits.length > 0) summaryParts.push(`모듈 ${moduleHits.length}개`)
           if (macroHits.length > 0) summaryParts.push(`매크로 ${macroHits.length}개`)
-          record(true, `${summaryParts.join(' · ')} 색칠`)
+          const groupPrefix = action.groupName ? `'${action.groupName}' (` : ''
+          const groupSuffix = action.groupName ? ')' : ''
+          record(true, `${groupPrefix}${summaryParts.join(' · ')}${groupSuffix} 색칠${fillTag}`)
           break
         }
 
-        case 'modules.color_all': {
+        case 'color.clear': {
+          const scope = action.scope || 'all'
           const targets = resolveTargetPanes(host, action.pane)
-          let cnt = 0
+          if (scope === 'selected') {
+            const pane = targets[0]
+            if (!pane?.canvasHandle) {
+              record(false, '대상 캔버스 없음')
+              break
+            }
+            const res = pane.canvasHandle.controlCellsPaint({ action: 'unpaint' })
+            record(res.ok, res.detail)
+            break
+          }
+          if (scope === 'color') {
+            const targetColor = (action.color || '').trim().toLowerCase()
+            if (!targetColor) {
+              record(false, '해제할 색상이 필요합니다.')
+              break
+            }
+            for (const p of targets) {
+              p.setModuleLayers(p.moduleLayers.filter(l => l.color.trim().toLowerCase() !== targetColor))
+              p.canvasHandle?.controlCellsPaint({ action: 'clear_color', color: action.color })
+            }
+            record(targets.length > 0, `색상(${action.color}) 색칠 해제`)
+            break
+          }
           for (const p of targets) {
-            if (action.enabled === false) {
+            if (scope === 'all' || scope === 'modules') {
               p.setModuleLayers([])
               p.setSelectedModule('')
-              cnt++
-              continue
             }
-            if (p.cellPackStore) {
-              const depth1 = p.cellPackStore.treeRoots.filter(r => r.node.depth === 1)
-              const roots = depth1.length ? depth1 : p.cellPackStore.treeRoots
-              if (roots.length) {
-                p.setModuleLayers(roots.map((r, idx) => ({ path: r.node.path, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })))
-                p.setSelectedModule('')
-                cnt++
-              }
-            } else if (p.scene?.module_regions?.length) {
-              p.setModuleLayers(p.scene.module_regions.slice(0, 16).map((mr, idx) => ({
-                path: mr.hier_path,
-                color: MODULE_PALETTE[idx % MODULE_PALETTE.length],
-              })))
-              p.setSelectedModule('')
-              cnt++
+            if (scope === 'all' || scope === 'cells') {
+              p.canvasHandle?.controlCellsPaint({ action: 'clear_all' })
             }
           }
-          record(cnt > 0, action.enabled === false ? '모듈 색칠 해제' : `최상위 모듈 전체 색칠 (${cnt}개 창)`)
+          const detail = scope === 'modules'
+            ? '모듈·매크로 색칠 초기화'
+            : scope === 'cells'
+              ? '개별 셀 색칠 초기화'
+              : '모든 색칠 초기화'
+          record(targets.length > 0, detail)
           break
         }
 
-        case 'modules.clear': {
-          const targets = resolveTargetPanes(host, action.pane)
-          for (const p of targets) {
-            p.setModuleLayers([])
-            p.setSelectedModule('')
-          }
-          record(targets.length > 0, '모듈 색칠 초기화')
-          break
-        }
-
-        case 'modules.create_group': {
-          const pane = resolveTargetPanes(host, action.pane)[0]
-          if (!pane?.scene) {
-            record(false, '도면이 로드되지 않았습니다.')
-            break
-          }
-          const allMacros = getEffectiveMacrosForPane(host, pane)
-          const hasMacroFilter = Boolean(action.kind || action.side || action.bbox || action.master || action.bistGroup)
-          const rawPatterns = action.patterns?.length ? action.patterns : (action.module ? [action.module] : [])
-
-          let moduleHits: { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }[] = []
-          const macroHitMap = new Map<string, EffectiveMacroBox>()
-
-          if (hasMacroFilter) {
-            for (const m of filterMacrosByCriteria(allMacros, pane.scene.die_bbox, {
-              patterns: action.patterns,
-              kind: action.kind,
-              side: action.side,
-              bbox: action.bbox,
-              master: action.master,
-              bistGroup: action.bistGroup,
-              module: action.module,
-            }).slice(0, 500)) {
-              macroHitMap.set(m.inst_name, m)
-            }
-          } else {
-            const exactMacroByLower = new Map(allMacros.map(m => [normalizePathPattern(m.inst_name).toLowerCase(), m]))
-            const nonExactPatterns: string[] = []
-            for (const pat of rawPatterns) {
-              const exactM = exactMacroByLower.get(normalizePathPattern(pat).toLowerCase())
-              if (exactM) {
-                macroHitMap.set(exactM.inst_name, exactM)
-              } else {
-                nonExactPatterns.push(pat)
-              }
-            }
-            if (nonExactPatterns.length > 0) {
-              const unmatchedForMacro: string[] = []
-              const collectedModules = new Map<string, { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }>()
-              for (const pat of nonExactPatterns) {
-                const patMods = findMatchingModulePaths(pane, [pat])
-                if (patMods.length > 0) {
-                  for (const h of patMods) collectedModules.set(h.path, h)
-                } else {
-                  unmatchedForMacro.push(pat)
-                }
-              }
-              moduleHits = deduplicateAncestorPaths(Array.from(collectedModules.values()))
-                .sort((a, b) => b.areaUm2 - a.areaUm2 || b.cellCount - a.cellCount)
-                .slice(0, 32)
-              if (unmatchedForMacro.length > 0) {
-                for (const m of filterMacrosByCriteria(allMacros, pane.scene.die_bbox, { patterns: unmatchedForMacro }).slice(0, 500)) {
-                  macroHitMap.set(m.inst_name, m)
-                }
-              }
-            }
-          }
-
-          const macroHits = Array.from(macroHitMap.values())
-          if (!moduleHits.length && !macroHits.length) {
-            record(false, `그룹 '${action.groupName}'에 일치하는 모듈 또는 매크로가 없습니다.`)
-            break
-          }
-          const base = action.clearPrevious ? [] : [...pane.moduleLayers]
-          const used = new Set(base.map(l => l.color))
-          const color = action.color || MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[base.length % MODULE_PALETTE.length]
-          const gid = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
-          const replacePaths = new Set([...moduleHits.map(h => h.path), ...macroHits.map(m => m.inst_name)])
-          const nextLayers = base.filter(l => !replacePaths.has(l.path))
-          for (const h of moduleHits) {
-            nextLayers.push({
-              path: h.path,
-              color,
-              groupId: gid,
-              groupName: action.groupName,
-              ...(rawPatterns[0] ? { matchPattern: rawPatterns[0] } : {}),
-            })
-          }
-          for (const m of macroHits) {
-            nextLayers.push({
-              path: m.inst_name,
-              color,
-              isMacro: true,
-              groupId: gid,
-              groupName: action.groupName,
-              ...(rawPatterns[0] ? { matchPattern: rawPatterns[0] } : {}),
-            })
-          }
-          pane.setModuleLayers(nextLayers)
-          const cntParts: string[] = []
-          if (moduleHits.length > 0) cntParts.push(`모듈 ${moduleHits.length}개`)
-          if (macroHits.length > 0) cntParts.push(`매크로 ${macroHits.length}개`)
-          record(true, `그룹 '${action.groupName}' (${cntParts.join(' · ')}) 생성`)
-          break
-        }
-
-        case 'modules.manage': {
+        case 'color.manage': {
           const pane = resolveTargetPanes(host, action.pane)[0]
           if (!pane) {
             record(false, '대상 창 없음')
+            break
+          }
+          if (action.operation === 'select_color' || action.operation === 'focus_selected') {
+            if (!pane.canvasHandle) {
+              record(false, '대상 캔버스 없음')
+              break
+            }
+            const res = pane.canvasHandle.controlCellsPaint({
+              action: action.operation,
+              color: action.color,
+              focus: action.focus,
+            })
+            record(res.ok, res.detail)
             break
           }
           if (action.operation === 'reset_offsets') {
@@ -821,6 +843,31 @@ export async function executeViewCategoryAction(
             break
           }
           const targetStr = (action.target || '').trim()
+          if (action.operation === 'set_style') {
+            if (!action.fillStyle) {
+              record(false, '적용할 스타일(outline 또는 fill)이 필요합니다.')
+              break
+            }
+            if (!pane.moduleLayers.length) {
+              record(false, '스타일을 변경할 색칠 레이어가 없습니다.')
+              break
+            }
+            const applyAll = !targetStr || targetStr === '*' || targetStr.toLowerCase() === 'all' || targetStr === '전체'
+            const m = applyAll ? null : compileWildcardMatcher(targetStr)
+            const matchesStyle = (l: ModuleLayer) => applyAll
+              || l.path.toLowerCase() === targetStr.toLowerCase()
+              || (l.groupName && l.groupName.toLowerCase() === targetStr.toLowerCase())
+              || (l.groupId && l.groupId === targetStr)
+              || Boolean(m && (m(l.path) || (l.groupName && m(l.groupName))))
+            const matchedCount = pane.moduleLayers.filter(matchesStyle).length
+            if (!matchedCount) {
+              record(false, `대상 '${targetStr}'을 찾지 못했습니다.`)
+              break
+            }
+            pane.setModuleLayers(pane.moduleLayers.map(l => (matchesStyle(l) ? { ...l, fillStyle: action.fillStyle } : l)))
+            record(true, `${applyAll ? '전체 색칠 레이어' : `'${targetStr}'`} 스타일 → ${action.fillStyle === 'fill' ? '전체 채우기' : '윤곽선만'}`)
+            break
+          }
           if (!targetStr) {
             record(false, '대상 모듈 또는 그룹 이름이 필요합니다.')
             break
