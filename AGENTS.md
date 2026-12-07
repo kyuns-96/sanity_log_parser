@@ -46,7 +46,7 @@
 - **프론트엔드 의존성 재사용:** worktree에서 `oa/dashboard` 타입 검사·빌드가 필요할 때는 `npm install`을 새로 실행하지 않고 루트 `oa/dashboard/node_modules/*`(`.vite*` 캐시 제외)를 심볼릭 링크해 즉시 사용한다.
 - **별도 worktree 발행 및 PR 정책 (기본):** 검증을 마친 변경은 해당 전용 feature 브랜치에 commit·push한 뒤 `gh pr create --base main`으로 PR을 생성하고 사용자 확인을 기다린다. **사용자의 명시적 승인 전에는 `main`에 직접 병합하거나 push하지 않는다.** 이 구분은 코드와 지침 변경 모두에 적용하며, 이미 발행한 커밋은 별도 지시 없이 되돌리지 않는다.
 - **기본 프로젝트 루트 checkout (사용자가 명시한 경우):** 사용자가 루트 직접 작업 또는 즉시 `main` 반영을 지정한 경우에만 완료·검증된 통상 규모 변경을 별도 확인 없이 commit·push하고 `main`에 병합·push할 수 있다.
-- **병합 완료 Worktree 정리:** 자신의 PR이 `main`에 병합되고 후속 수정이 없는 로컬 worktree는 `git worktree remove` 및 `git worktree prune`으로 정리해 디스크와 도구 출력 낭비를 방지한다. 다른 작업자가 사용 중이거나 미병합 변경이 있는 worktree는 건드리지 않는다.
+- **새 작업 시작 시 병합 완료 Worktree 자동 청소 (GC):** 새 대화로 전환해도 이전 완료 worktree가 고아로 쌓이지 않도록, 새 worktree를 생성할 때마다(`git fetch origin main` 직후) 기존 `design_atlas_wt_*` 중 **① `HEAD`가 `origin/main`에 이미 병합됨(`git merge-base --is-ancestor <HEAD> origin/main`) ② `HEAD != origin/main`이거나 생성 후 1시간 이상 경과(다른 병렬 에이전트가 막 생성해 아직 커밋 전인 새 worktree 보호) ③ `git status --porcelain`이 완전히 비어 있음(미커밋·미추적 파일 0건)** 조건을 모두 만족하는 과거 완료 worktree와 해당 로컬 병합 브랜치를 `git worktree remove` · `git branch -d` · `git worktree prune`으로 함께 자동 정리한다. 미병합 커밋이나 수정 중인 파일이 있는 worktree는 절대 삭제하지 않는다.
 - 대규모 구조 변경·저장소 전반 재작성·파괴적 DB/데이터 migration·병합 충돌은 무작정 병합하지 않고 별도 검토한다. 이를 작은 업데이트마다 확인을 묻는 규칙으로 확대하지 않는다. 검증을 꾸미거나 미검증 변경을 발행하지 않으며 `force push`하지 않는다. 사용자 WIP·비공개 파일·다른 작업자의 변경은 보존한다.
 - 이는 외부 설계 AI의 Git 발행 정책이며 사내 AI의 코드 수정·발행·배포·DB 실행 권한을 넓히거나 회사 배포를 승인하지 않는다. 기존 비밀 보호·허용 경로·오류 시 중단 규칙은 그대로다.
 
