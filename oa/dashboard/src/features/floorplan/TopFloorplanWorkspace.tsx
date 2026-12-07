@@ -70,6 +70,11 @@ export function TopFloorplanWorkspace({
   const [protocolFilter, setProtocolFilter] = useState<TopBusProtocol | 'ALL'>('ALL')
   const [inspectorTab, setInspectorTab] = useState<TopInspectorTab>('subblocks')
   const [focusTarget, setFocusTarget] = useState<{ x: number; y: number; seq: number } | null>(null)
+  const focusSeqRef = useRef(0)
+  const triggerFocusPoint = useCallback((x: number, y: number) => {
+    focusSeqRef.current += 1
+    setFocusTarget({ x, y, seq: focusSeqRef.current })
+  }, [])
 
   const initializedKeyRef = useRef('')
   const workspaceRef = useRef<HTMLDivElement | null>(null)
@@ -180,6 +185,7 @@ export function TopFloorplanWorkspace({
     setIsDirty(false)
     setSelectedInst(initial.subblocks[0]?.inst_name || '')
     setSelectedBusId('')
+    setFocusTarget(null)
 
     // Preload any bound real DB bundles present in the plan
     for (const sb of initial.subblocks) {
@@ -366,6 +372,7 @@ export function TopFloorplanWorkspace({
       setIsDirty(false)
       setSelectedInst(found.subblocks[0]?.inst_name || '')
       setSelectedBusId('')
+      setFocusTarget(null)
       for (const sb of found.subblocks) {
         if (sb.mode === 'real_db' && sb.bound_fp_version_id && !bundlesRef.current[sb.bound_fp_version_id]) {
           void fetchSubblockBundle(sb.bound_fp_version_id).catch(() => undefined)
@@ -381,6 +388,7 @@ export function TopFloorplanWorkspace({
       commitPlanChange(next)
       setSelectedInst(next.subblocks[0]?.inst_name || '')
       setSelectedBusId('')
+      setFocusTarget(null)
       onNotify?.(`새 백지 TOP What-if (${dieW}×${dieH} µm) 계획을 생성했습니다.`)
     },
     [projectName, topCatalog, commitPlanChange, onNotify],
@@ -392,6 +400,7 @@ export function TopFloorplanWorkspace({
     commitPlanChange(fresh)
     setSelectedInst(fresh.subblocks[0]?.inst_name || '')
     setSelectedBusId('')
+    setFocusTarget(null)
     onNotify?.('현재 TOP DEF 기준으로 레이아웃과 버스 연결을 초기화했습니다.')
   }, [baseScene, baseFpVersionId, topCatalog, commitPlanChange, onNotify])
 
@@ -448,7 +457,7 @@ export function TopFloorplanWorkspace({
       areaProjectId,
     }),
     setSelectedInst,
-    setFocusPoint: (x, y) => setFocusTarget({ x, y, seq: Date.now() }),
+    setFocusPoint: triggerFocusPoint,
     setProtocolFilter,
     setFocusConnectedOnly,
     setInspectorTab,
@@ -537,7 +546,7 @@ export function TopFloorplanWorkspace({
         savingPlan={savingPlan}
         isDirty={isDirty}
         canWrite={canWrite}
-        onFocusPoint={(x, y) => setFocusTarget({ x, y, seq: Date.now() })}
+        onFocusPoint={triggerFocusPoint}
         onNotify={onNotify}
       />
       <TopAiCommandBar
