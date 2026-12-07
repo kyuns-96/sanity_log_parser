@@ -176,11 +176,23 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "bit_width": "bitWidth",
     "only_issues": "onlyIssues",
     "only_detour": "onlyDetour",
+    "snap_enabled": "snapEnabled",
+    "snap_grid_um": "snapGridUm",
+    "snap_grid": "snapGridUm",
+    "grid_um": "snapGridUm",
 }
 
 _TOP_ACTION_ALIASES: dict[str, str] = {
     "top.select": "top.select_block",
+    "top.select_multi": "top.select_blocks",
+    "top.select_all": "top.select_blocks",
     "top.focus": "top.focus_point",
+    "top.view": "top.set_view",
+    "top.fit": "top.set_view",
+    "top.set_tool": "top.set_view",
+    "top.set_layers": "top.set_view",
+    "top.ruler": "top.measure",
+    "top.clear_rulers": "top.measure",
     "top.filter_protocol": "top.set_protocol_filter",
     "top.protocol_filter": "top.set_protocol_filter",
     "top.focus_connected": "top.set_focus_connected",

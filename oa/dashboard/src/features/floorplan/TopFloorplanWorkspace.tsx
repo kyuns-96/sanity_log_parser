@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import type { ResponseFormat } from '@/lib/fetchJson'
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
@@ -7,6 +7,14 @@ import { TopFloorplanCanvas } from './TopFloorplanCanvas'
 import { TopFloorplanInspector, type TopInspectorTab } from './TopFloorplanInspector'
 import { TopAiCommandBar } from './TopAiCommandBar'
 import type { TopCommandHost } from './topCommandEngine'
+import type { RulerItem } from './rulerGeometry'
+import {
+  DEFAULT_TOP_CANVAS_LAYERS,
+  type TopCanvasLayers,
+  type TopCanvasTool,
+} from './topCanvasHelpers'
+import { useInspectorResize } from './page/useInspectorResize'
+import { INSPECTOR_MIN_WIDTH } from './page/pageHelpers'
 import {
   buildBlankTopPlan,
   buildTopPlanFromScene,
@@ -69,7 +77,27 @@ export function TopFloorplanWorkspace({
   const inflightBundlesRef = useRef<Record<string, Promise<TopSubblockBundle>>>({})
   const pendingAutoHydrateRef = useRef<Map<string, { fpVersionId: string; source: 'scene' | 'blank' }>>(new Map())
 
-  const [selectedInst, setSelectedInst] = useState('')
+  const [selectedInst, setSelectedInstState] = useState('')
+  const [selectedSet, setSelectedSetState] = useState<Set<string>>(() => new Set())
+  const setSelectedInst = useCallback((inst: string) => {
+    setSelectedInstState(inst)
+    setSelectedSetState(inst ? new Set([inst]) : new Set())
+  }, [])
+  const handleSelectedSetChange = useCallback((next: Set<string>, primary?: string) => {
+    setSelectedSetState(new Set(next))
+    const nextPrimary = primary !== undefined ? primary : (Array.from(next)[0] || '')
+    setSelectedInstState(nextPrimary)
+  }, [])
+
+  const [topTool, setTopTool] = useState<TopCanvasTool>('place')
+  const [topLayers, setTopLayers] = useState<TopCanvasLayers>(DEFAULT_TOP_CANVAS_LAYERS)
+  const [snapEnabled, setSnapEnabled] = useState(true)
+  const [snapGrid, setSnapGrid] = useState<number>(10)
+  const [rulers, setRulers] = useState<RulerItem[]>([])
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [fitSeq, setFitSeq] = useState(0)
+  const triggerFit = useCallback(() => setFitSeq(s => s + 1), [])
+
   const [selectedBusId, setSelectedBusId] = useState('')
   const [hoveredBusId, setHoveredBusId] = useState('')
   const [focusConnectedOnly, setFocusConnectedOnly] = useState(true)
@@ -82,8 +110,32 @@ export function TopFloorplanWorkspace({
     setFocusTarget({ x, y, seq: focusSeqRef.current })
   }, [])
 
+  const [inspectorWidthOverride, setInspectorWidthOverride] = useState<'auto' | 'narrow' | 'wide'>('auto')
+  const {
+    inspectorResizing,
+    setWorkspaceGridEl,
+    maxInspectorWidth,
+    effectiveInspectorWidth,
+    handleInspectorResizePointerDown,
+    handleInspectorResizePointerMove,
+    handleInspectorResizePointerUp,
+    handleInspectorResizePointerCancel,
+    handleInspectorResizeLostCapture,
+    handleInspectorResizeKeyDown,
+    handleInspectorResizeDoubleClick,
+  } = useInspectorResize({
+    isCtsPanelActive: false,
+    isAutoWideInspector: false,
+    inspectorWidthOverride,
+    setInspectorWidthOverride,
+  })
+
   const initializedKeyRef = useRef('')
   const workspaceRef = useRef<HTMLDivElement | null>(null)
+  const setWorkspaceRefs = useCallback((el: HTMLDivElement | null) => {
+    workspaceRef.current = el
+    setWorkspaceGridEl(el)
+  }, [setWorkspaceGridEl])
   const [workspaceSize, setWorkspaceSize] = useState({ w: 1280, h: 720 })
   const topCommandHostRef = useRef<TopCommandHost | null>(null)
 
@@ -594,10 +646,17 @@ export function TopFloorplanWorkspace({
     getResolvedBuses: () => resolvedBuses,
     getUiState: () => ({
       selectedInst,
+      selectedInsts: Array.from(selectedSet),
       selectedBusId,
       protocolFilter,
       focusConnectedOnly,
       inspectorTab,
+      activeTool: topTool,
+      layers: topLayers,
+      snapEnabled,
+      snapGridUm: snapGrid,
+      rulerCount: rulers.length,
+      isFullscreen,
       isDirty,
       canUndo: historyPast.length > 0,
       canRedo: historyFuture.length > 0,
@@ -607,10 +666,36 @@ export function TopFloorplanWorkspace({
       areaProjectId,
     }),
     setSelectedInst,
+    setSelectedInsts: (insts: string[]) => {
+      handleSelectedSetChange(new Set(insts), insts[0] || '')
+    },
     setFocusPoint: triggerFocusPoint,
     setProtocolFilter,
     setFocusConnectedOnly,
     setInspectorTab,
+    setTopView: opts => {
+      if (opts.tool) setTopTool(opts.tool)
+      if (opts.layers) setTopLayers(prev => ({ ...prev, ...opts.layers }))
+      if (typeof opts.snapEnabled === 'boolean') setSnapEnabled(opts.snapEnabled)
+      if (typeof opts.snapGridUm === 'number') setSnapGrid(opts.snapGridUm)
+      if (typeof opts.fullscreen === 'boolean') setIsFullscreen(opts.fullscreen)
+      if (opts.fit) triggerFit()
+    },
+    addRuler: (x1: number, y1: number, x2: number, y2: number) => {
+      setRulers(prev => [
+        ...prev,
+        {
+          id: `top_r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          x1,
+          y1,
+          x2,
+          y2,
+          autoChop: true,
+          channelsOnly: false,
+        },
+      ])
+    },
+    clearRulers: () => setRulers([]),
     commitPlanChange,
     undo: handleUndo,
     redo: handleRedo,
@@ -638,7 +723,11 @@ export function TopFloorplanWorkspace({
   if (!plan) return null
 
   return (
-    <div ref={workspaceRef} className="fp-top-workspace">
+    <div
+      ref={setWorkspaceRefs}
+      className={`fp-top-workspace${isFullscreen ? ' is-fullscreen' : ''}${inspectorResizing ? ' is-inspector-resizing' : ''}`}
+      style={{ '--fp-inspector-width': `${effectiveInspectorWidth}px` } as CSSProperties}
+    >
       <TopFloorplanCanvas
         plan={plan}
         bundlesByFpId={bundlesByFpId}
@@ -646,6 +735,8 @@ export function TopFloorplanWorkspace({
         resolvedBuses={resolvedBuses}
         selectedInst={selectedInst}
         onSelectInst={setSelectedInst}
+        selectedSet={selectedSet}
+        onSelectedSetChange={handleSelectedSetChange}
         selectedBusId={selectedBusId}
         onSelectBusId={bid => {
           setSelectedBusId(bid)
@@ -656,6 +747,22 @@ export function TopFloorplanWorkspace({
         focusConnectedOnly={focusConnectedOnly}
         onToggleFocusConnectedOnly={() => setFocusConnectedOnly(v => !v)}
         protocolFilter={protocolFilter}
+        tool={topTool}
+        onToolChange={setTopTool}
+        layers={topLayers}
+        onLayersChange={setTopLayers}
+        snapEnabled={snapEnabled}
+        onSnapEnabledChange={setSnapEnabled}
+        snapGrid={snapGrid}
+        onSnapGridChange={setSnapGrid}
+        rulers={rulers}
+        onRulersChange={setRulers}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={() => setIsFullscreen(v => !v)}
+        canWrite={canWrite}
+        isDirty={isDirty}
+        savingPlan={savingPlan}
+        onSavePlan={() => handleSavePlan()}
         onPreviewPlanChange={previewPlanChange}
         onCommitPlanChange={commitPlanChange}
         canUndo={historyPast.length > 0}
@@ -663,54 +770,81 @@ export function TopFloorplanWorkspace({
         onUndo={handleUndo}
         onRedo={handleRedo}
         focusTarget={focusTarget}
+        fitSeq={fitSeq}
         onNotify={onNotify}
       />
-      <TopFloorplanInspector
-        plan={plan}
-        catalog={topCatalog}
-        bundlesByFpId={bundlesByFpId}
-        macroLayoutsByInst={macroLayoutsByInst}
-        loadingBundleFpId={loadingBundleFpId}
-        resolvedBuses={resolvedBuses}
-        selectedInst={selectedInst}
-        onSelectInst={setSelectedInst}
-        selectedBusId={selectedBusId}
-        onSelectBusId={setSelectedBusId}
-        hoveredBusId={hoveredBusId}
-        onHoverBusId={setHoveredBusId}
-        focusConnectedOnly={focusConnectedOnly}
-        onToggleFocusConnectedOnly={() => setFocusConnectedOnly(v => !v)}
-        protocolFilter={protocolFilter}
-        onProtocolFilterChange={setProtocolFilter}
-        inspectorTab={inspectorTab}
-        onInspectorTabChange={setInspectorTab}
-        onCommitPlanChange={commitPlanChange}
-        onSwapSubblockToRealDb={handleSwapSubblockToRealDb}
-        onSwitchSubblockToBlackbox={handleSwitchSubblockToBlackbox}
-        onSavePlan={() => handleSavePlan()}
-        onDeletePlan={handleDeletePlan}
-        onSelectSavedPlan={handleSelectSavedPlan}
-        onCreateBlankPlan={handleCreateBlankPlan}
-        onResetFromBaseDef={baseScene ? handleResetFromBaseDef : undefined}
-        hasBaseDef={Boolean(baseScene)}
-        savingPlan={savingPlan}
-        isDirty={isDirty}
-        canWrite={canWrite}
-        onFocusPoint={triggerFocusPoint}
-        onNotify={onNotify}
-      />
+      {!isFullscreen && (
+        <div
+          className="fp-inspector-resizer"
+          role="separator"
+          tabIndex={0}
+          aria-label="오른쪽 패널 너비 조절"
+          aria-orientation="vertical"
+          aria-valuemin={INSPECTOR_MIN_WIDTH}
+          aria-valuemax={maxInspectorWidth}
+          aria-valuenow={effectiveInspectorWidth}
+          aria-valuetext={`${effectiveInspectorWidth}픽셀`}
+          title="드래그로 오른쪽 패널 크기 조절 · 더블클릭하면 기본 너비로 복원"
+          onPointerDown={handleInspectorResizePointerDown}
+          onPointerMove={handleInspectorResizePointerMove}
+          onPointerUp={handleInspectorResizePointerUp}
+          onPointerCancel={handleInspectorResizePointerCancel}
+          onLostPointerCapture={handleInspectorResizeLostCapture}
+          onKeyDown={handleInspectorResizeKeyDown}
+          onDoubleClick={handleInspectorResizeDoubleClick}
+        />
+      )}
+      {!isFullscreen && (
+        <TopFloorplanInspector
+          plan={plan}
+          catalog={topCatalog}
+          bundlesByFpId={bundlesByFpId}
+          macroLayoutsByInst={macroLayoutsByInst}
+          loadingBundleFpId={loadingBundleFpId}
+          resolvedBuses={resolvedBuses}
+          selectedInst={selectedInst}
+          onSelectInst={setSelectedInst}
+          selectedBusId={selectedBusId}
+          onSelectBusId={setSelectedBusId}
+          hoveredBusId={hoveredBusId}
+          onHoverBusId={setHoveredBusId}
+          focusConnectedOnly={focusConnectedOnly}
+          onToggleFocusConnectedOnly={() => setFocusConnectedOnly(v => !v)}
+          protocolFilter={protocolFilter}
+          onProtocolFilterChange={setProtocolFilter}
+          inspectorTab={inspectorTab}
+          onInspectorTabChange={setInspectorTab}
+          onCommitPlanChange={commitPlanChange}
+          onSwapSubblockToRealDb={handleSwapSubblockToRealDb}
+          onSwitchSubblockToBlackbox={handleSwitchSubblockToBlackbox}
+          onSavePlan={() => handleSavePlan()}
+          onDeletePlan={handleDeletePlan}
+          onSelectSavedPlan={handleSelectSavedPlan}
+          onCreateBlankPlan={handleCreateBlankPlan}
+          onResetFromBaseDef={baseScene ? handleResetFromBaseDef : undefined}
+          hasBaseDef={Boolean(baseScene)}
+          savingPlan={savingPlan}
+          isDirty={isDirty}
+          canWrite={canWrite}
+          onFocusPoint={triggerFocusPoint}
+          onNotify={onNotify}
+        />
+      )}
       <TopAiCommandBar
         hostRef={topCommandHostRef}
         workspaceRef={workspaceRef}
         workspaceSize={workspaceSize}
+        inspectorWidth={isFullscreen ? 0 : effectiveInspectorWidth}
         authRequest={authRequest}
         demo={demo}
         areaProjectId={areaProjectId}
+        canWrite={canWrite}
         canUndo={historyPast.length > 0}
         canRedo={historyFuture.length > 0}
         onUndo={handleUndo}
         onRedo={handleRedo}
         selectedInst={selectedInst}
+        selectedCount={selectedSet.size}
         subblockCount={plan.subblocks.length}
       />
     </div>

@@ -38,6 +38,11 @@ import {
   type TopFloorplanQuery,
 } from './topCommandSchema'
 import type { TopInspectorTab } from './TopFloorplanInspector'
+import {
+  selectTopSubblocksByFilter,
+  type TopCanvasLayers,
+  type TopCanvasTool,
+} from './topCanvasHelpers'
 
 export interface TopCommandHost {
   getPlan: () => TopFloorplanPlan | null
@@ -47,10 +52,17 @@ export interface TopCommandHost {
   getResolvedBuses: () => ResolvedTopBusGeometry[]
   getUiState: () => {
     selectedInst: string
+    selectedInsts?: string[]
     selectedBusId: string
     protocolFilter: TopBusProtocol | 'ALL'
     focusConnectedOnly: boolean
     inspectorTab: TopInspectorTab
+    activeTool?: TopCanvasTool
+    layers?: TopCanvasLayers
+    snapEnabled?: boolean
+    snapGridUm?: number
+    rulerCount?: number
+    isFullscreen?: boolean
     isDirty: boolean
     canUndo: boolean
     canRedo: boolean
@@ -60,10 +72,21 @@ export interface TopCommandHost {
     areaProjectId: string
   }
   setSelectedInst: (inst: string) => void
+  setSelectedInsts?: (insts: string[]) => void
   setFocusPoint: (x: number, y: number) => void
   setProtocolFilter: (protocol: TopBusProtocol | 'ALL') => void
   setFocusConnectedOnly: (enabled: boolean) => void
   setInspectorTab: (tab: TopInspectorTab) => void
+  setTopView?: (opts: {
+    tool?: TopCanvasTool
+    layers?: Partial<TopCanvasLayers>
+    snapEnabled?: boolean
+    snapGridUm?: number
+    fit?: boolean
+    fullscreen?: boolean
+  }) => void
+  addRuler?: (x1: number, y1: number, x2: number, y2: number) => void
+  clearRulers?: () => void
   commitPlanChange: (next: TopFloorplanPlan) => void
   undo: () => void
   redo: () => void
@@ -275,9 +298,16 @@ export function buildTopContextDigest(host: TopCommandHost): Record<string, unkn
     },
     ui: {
       selected_inst: ui.selectedInst || null,
+      selected_insts: ui.selectedInsts || (ui.selectedInst ? [ui.selectedInst] : []),
       protocol_filter: ui.protocolFilter,
       focus_connected_only: ui.focusConnectedOnly,
       inspector_tab: ui.inspectorTab,
+      active_tool: ui.activeTool || 'place',
+      layers: ui.layers || null,
+      snap_enabled: ui.snapEnabled ?? true,
+      snap_grid_um: ui.snapGridUm ?? 10,
+      ruler_count: ui.rulerCount ?? 0,
+      is_fullscreen: ui.isFullscreen ?? false,
     },
     subblocks,
     bus_protocol_counts: protoCounts,
@@ -571,9 +601,63 @@ export async function executeTopActions(
           break
         }
 
+        case 'top.select_blocks': {
+          if (!workingPlan) {
+            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            break
+          }
+          let resolved: string[] = []
+          if (action.filter) {
+            resolved = selectTopSubblocksByFilter(workingPlan.subblocks, action.filter)
+          } else if (action.targets?.length) {
+            const seen = new Set<string>()
+            for (const q of action.targets) {
+              const r = resolveSubblock(workingPlan, q)
+              for (const m of r.exact ? [r.exact] : r.matches) {
+                if (!seen.has(m.inst_name)) {
+                  seen.add(m.inst_name)
+                  resolved.push(m.inst_name)
+                }
+              }
+            }
+          }
+          if (host.setSelectedInsts) host.setSelectedInsts(resolved)
+          else host.setSelectedInst(resolved[0] || '')
+          applied.push({ type: action.type, label, detail: `${resolved.length}개 선택` })
+          break
+        }
+
         case 'top.focus_point':
           host.setFocusPoint(action.x, action.y)
           applied.push({ type: action.type, label })
+          break
+
+        case 'top.set_view':
+          host.setTopView?.({
+            tool: action.tool,
+            layers: action.layers,
+            snapEnabled: action.snapEnabled,
+            snapGridUm: action.snapGridUm,
+            fit: action.fit,
+            fullscreen: action.fullscreen,
+          })
+          applied.push({ type: action.type, label })
+          break
+
+        case 'top.measure':
+          if (action.op === 'clear') {
+            host.clearRulers?.()
+            applied.push({ type: action.type, label, detail: '모든 자 지움' })
+          } else if (
+            action.x1 !== undefined && action.y1 !== undefined
+            && action.x2 !== undefined && action.y2 !== undefined
+          ) {
+            host.addRuler?.(action.x1, action.y1, action.x2, action.y2)
+            host.setTopView?.({ tool: 'ruler' })
+            applied.push({ type: action.type, label })
+          } else {
+            skipped.push({ type: action.type, label, detail: '좌표가 부족합니다.' })
+          }
           break
 
         case 'top.set_protocol_filter':
@@ -1523,6 +1607,73 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
       mode: 'execute',
       reply: `선택 블록 연결 버스만 보기 모드를 ${off ? '껐습니다' : '켰습니다'}.`,
       actions: [{ type: 'top.set_focus_connected', enabled: !off }],
+    }
+  }
+
+  // Fit view / fullscreen / ruler / snap / tool switch
+  if (/^(화면\s*맞춤|전체\s*보기|fit(\s*view)?)$/i.test(text.trim())) {
+    return {
+      mode: 'execute',
+      reply: 'TOP 도면을 화면에 맞췄습니다.',
+      actions: [{ type: 'top.set_view', fit: true }],
+    }
+  }
+  if (/전체\s*화면|fullscreen/i.test(text)) {
+    const off = /종료|해제|끄|닫|off|exit/i.test(text)
+    return {
+      mode: 'execute',
+      reply: off ? 'TOP 캔버스 전체화면을 종료합니다.' : 'TOP 캔버스를 전체화면으로 전환합니다.',
+      actions: [{ type: 'top.set_view', fullscreen: !off }],
+    }
+  }
+  if (/(자|룰러|ruler).*(지우|삭제|초기화|clear)/i.test(text)) {
+    return {
+      mode: 'execute',
+      reply: 'TOP 도면의 모든 거리 자를 지웠습니다.',
+      actions: [{ type: 'top.measure', op: 'clear' }],
+    }
+  }
+  if (/^(자|룰러|ruler)(\s*모드|\s*도구|\s*켜)?$/i.test(text.trim())) {
+    return {
+      mode: 'execute',
+      reply: '거리 측정 자 도구로 전환했습니다.',
+      actions: [{ type: 'top.set_view', tool: 'ruler' }],
+    }
+  }
+  if (/(자석\s*스냅|스냅)\s*(켜|끄|on|off)/i.test(text)) {
+    const off = /끄|해제|off/i.test(text)
+    return {
+      mode: 'execute',
+      reply: `자석 스냅을 ${off ? '껐습니다' : '켰습니다'}.`,
+      actions: [{ type: 'top.set_view', snapEnabled: !off }],
+    }
+  }
+  if (/(전체|모든)\s*블록\s*선택|블록\s*전체\s*선택/i.test(text)) {
+    return {
+      mode: 'execute',
+      reply: '전체 블록을 선택했습니다.',
+      actions: [{ type: 'top.select_blocks', filter: 'all' }],
+    }
+  }
+  if (/선택\s*(해제|초기화|취소)/i.test(text)) {
+    return {
+      mode: 'execute',
+      reply: '블록 선택을 해제했습니다.',
+      actions: [{ type: 'top.select_blocks', filter: 'clear' }],
+    }
+  }
+  if (/(real\s*db|실제\s*db)\s*블록.*선택/i.test(text)) {
+    return {
+      mode: 'execute',
+      reply: 'Real DB 블록만 선택했습니다.',
+      actions: [{ type: 'top.select_blocks', filter: 'real_db' }],
+    }
+  }
+  if (/(black[\s-]?box|블랙박스)\s*블록.*선택/i.test(text)) {
+    return {
+      mode: 'execute',
+      reply: 'Black-box 블록만 선택했습니다.',
+      actions: [{ type: 'top.select_blocks', filter: 'blackbox' }],
     }
   }
 

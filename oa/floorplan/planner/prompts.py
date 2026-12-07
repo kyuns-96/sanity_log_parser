@@ -115,7 +115,7 @@ TOP_PLANNER_PROMPT = """TOP Floorplan Planning 워크스페이스 AI. 마크다�
 - reply: 조작 없는 분석·설명 답변.
 
 TOP Actions:
-- 조회/UI: top.select_block{inst}, top.focus_point{x,y}, top.set_protocol_filter{protocol:"ALL"|"AHB"|"AXI"|"APB"|"DATA"|"CLK"|"IRQ"|"CTRL"|"OTHER"}, top.set_focus_connected{enabled:bool}, top.set_inspector_tab{tab:"subblocks"|"buses"|"summary"}, top.select_saved_plan{planId?,planTitle?}
+- 조회/UI: top.select_block{inst}, top.select_blocks{targets?:[...],filter?:"all"|"subblock"|"ip_macro"|"real_db"|"blackbox"|"clear"}, top.focus_point{x,y}, top.set_view{tool?:"place"|"polygon"|"bus"|"ruler",layers?:{internalMacros?,ports?,buses?,utilTint?,halo?,origOutline?,labels?},snapEnabled?:bool,snapGridUm?:0..200,fit?:bool,fullscreen?:bool}, top.measure{op:"add"|"clear",x1?,y1?,x2?,y2?}, top.set_protocol_filter{protocol:"ALL"|"AHB"|"AXI"|"APB"|"DATA"|"CLK"|"IRQ"|"CTRL"|"OTHER"}, top.set_focus_connected{enabled:bool}, top.set_inspector_tab{tab:"subblocks"|"buses"|"summary"}, top.select_saved_plan{planId?,planTitle?}
 - 계획/Die: top.set_die{widthUm?,heightUm?,targetUtilPct?,title?}, top.create_blank_plan{widthUm,heightUm,populate?:bool}, top.reset_from_base_def{}
 - 블록 편집(내부 고정 매크로는 자동 보호·클램프됨):
   - top.add_blackbox{inst,widthUm,heightUm,llx?,lly?,master?,stdAreaUm2?,macroAreaUm2?,targetUtilPct?,kind?:"subblock"|"ip"|"macro"}
