@@ -219,6 +219,24 @@ export function resolveVersionStage(v?: Partial<CatalogVersionRowLike> | null): 
   return normalizeDesignStep(v.design_stage || v.step || v.eco_num || v.linked_eco_num)
 }
 
+/**
+ * Pick the latest progression stage version from a list/group of catalog snapshots
+ * (e.g. `eco02` > `eco01` > `chip_finish` > `route_opt` > `route` > `psyn` > `cts` > `place` > `syn`).
+ * Rows without a resolved stage do not override staged rows.
+ */
+export function pickLatestStageVersion<T extends CatalogVersionRowLike>(items: readonly T[]): T | null {
+  if (!items.length) return null
+  const staged = items.filter(v => Boolean(resolveVersionStage(v)))
+  const pool = staged.length > 0 ? staged : items
+  let best = pool[0]
+  for (let i = 1; i < pool.length; i += 1) {
+    if (compareStageKeys(resolveVersionStage(best), resolveVersionStage(pool[i])) < 0) {
+      best = pool[i]
+    }
+  }
+  return best
+}
+
 export interface CatalogVersionGroup<T extends CatalogVersionRowLike> {
   key: string
   label: string

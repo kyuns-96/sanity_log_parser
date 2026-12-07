@@ -106,6 +106,7 @@ import {
   getStageSpec,
   groupVersionsByCatalog,
   normalizeDesignStep,
+  pickLatestStageVersion,
   resolveVersionStage,
   type DesignStep,
 } from './designSteps'
@@ -448,7 +449,8 @@ export default function FloorplanReviewPage() {
               const stepHit = exactVerMatches.find(v => resolveVersionStage(v) === wantedStep)
               if (stepHit) return stepHit.id
             }
-            if (exactVerMatches.length > 1) return exactVerMatches[exactVerMatches.length - 1].id
+            const latestMatch = pickLatestStageVersion(exactVerMatches)
+            if (latestMatch) return latestMatch.id
           }
           const targetGroup = (wantedVer
             ? groups.find(g => g.items.some(v => v.native_version_id === wantedVer || v.area_version_id === wantedVer))
@@ -457,11 +459,7 @@ export default function FloorplanReviewPage() {
             if (wantedStep && targetGroup.stepsByKey[wantedStep]) {
               return targetGroup.stepsByKey[wantedStep]!.id
             }
-            const preferredStep = targetGroup.stepsByKey.cts
-              || targetGroup.stepsByKey.chip_finish
-              || targetGroup.stepsByKey.route_opt
-              || targetGroup.stepsByKey.place
-              || targetGroup.items[targetGroup.items.length - 1]
+            const preferredStep = pickLatestStageVersion(targetGroup.items)
             if (preferredStep) return preferredStep.id
           }
           return ws.versions[0].id
@@ -4197,12 +4195,16 @@ export default function FloorplanReviewPage() {
         if (opts.blockId) setSelectedBlockId(opts.blockId)
         setSelectedFpId('')
         setSelectedUploadId('')
+        initialScopeVersionRef.current = ''
+        initialUrlStepRef.current = null
         return
       }
       if (opts.blockId && opts.blockId !== selectedBlockId) {
         setSelectedBlockId(opts.blockId)
         setSelectedFpId('')
         setSelectedUploadId('')
+        initialScopeVersionRef.current = ''
+        initialUrlStepRef.current = null
         return
       }
       if (opts.versionGroupKey) {
@@ -4210,7 +4212,7 @@ export default function FloorplanReviewPage() {
           g => g.key.toLowerCase() === opts.versionGroupKey!.toLowerCase()
             || g.label.toLowerCase() === opts.versionGroupKey!.toLowerCase(),
         )
-        const targetVer = grp?.items[0]
+        const targetVer = grp ? pickLatestStageVersion(grp.items) : null
         if (targetVer) {
           selectSnapshot(targetVer.id, resolveVersionStage(targetVer), targetVer.native_version_id || null)
         }
@@ -4301,9 +4303,9 @@ export default function FloorplanReviewPage() {
         setCompareFpId={setCompareFpId}
         setSelectedUploadId={setSelectedUploadId}
         initialScopeVersionRef={initialScopeVersionRef}
+        initialUrlStepRef={initialUrlStepRef}
         versionGroups={versionGroups}
         activeVersionGroup={activeVersionGroup}
-        activeStep={activeStep}
         selectSnapshot={selectSnapshot}
         workspace={workspace}
         compareOptions={compareOptions}
@@ -4531,21 +4533,25 @@ export default function FloorplanReviewPage() {
                     onChangeViewMode={setPrimaryPaneMode}
                     onFocus={() => focusPane(PRIMARY_PANE_ID)}
                     onChangeProject={nextPid => {
+                      if (nextPid === projectId) return
                       setProjectId(nextPid)
                       setSelectedFpId('')
                       setCompareFpId('')
                       setSelectedUploadId('')
                       initialScopeVersionRef.current = ''
+                      initialUrlStepRef.current = null
                       if (nextPid && atlas.scope.projectId && atlas.scope.projectId !== nextPid) {
                         void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' })
                       }
                     }}
                     onChangeBlock={nextBid => {
+                      if (nextBid === selectedBlockId) return
                       setSelectedBlockId(nextBid)
                       setSelectedFpId('')
                       setCompareFpId('')
                       setSelectedUploadId('')
                       initialScopeVersionRef.current = ''
+                      initialUrlStepRef.current = null
                       const blkObj = blocks.find(b => (b.area_id || b.id) === nextBid)
                       if (project && blkObj) {
                         void atlas.selectScope({ projectId: project.id, blockId: blkObj.id, versionId: '' })

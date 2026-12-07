@@ -10,6 +10,7 @@ import {
   getStageSpec,
   groupVersionsByCatalog,
   normalizeDesignStep,
+  pickLatestStageVersion,
   resolveVersionStage,
   type DesignStep,
 } from '../designSteps'
@@ -52,9 +53,9 @@ export interface FloorplanTopbarProps {
   setCompareFpId: Dispatch<SetStateAction<string>>
   setSelectedUploadId: Dispatch<SetStateAction<string>>
   initialScopeVersionRef: MutableRefObject<string>
+  initialUrlStepRef: MutableRefObject<DesignStep | null>
   versionGroups: VersionGroup[]
   activeVersionGroup: VersionGroup | undefined
-  activeStep: DesignStep | null
   selectSnapshot: (nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => void
   workspace: FloorplanWorkspaceData | null
   compareOptions: { sameVersion: FloorplanVersionSummary[]; otherVersions: FloorplanVersionSummary[] }
@@ -94,9 +95,9 @@ export function FloorplanTopbar({
   setCompareFpId,
   setSelectedUploadId,
   initialScopeVersionRef,
+  initialUrlStepRef,
   versionGroups,
   activeVersionGroup,
-  activeStep,
   selectSnapshot,
   workspace,
   compareOptions,
@@ -160,6 +161,8 @@ export function FloorplanTopbar({
       setSelectedFpId('')
       setCompareFpId('')
       setSelectedUploadId('')
+      initialScopeVersionRef.current = ''
+      initialUrlStepRef.current = null
       setTopReviewMode('planner')
       void atlas.selectScope({ projectId: project.id, blockId: topBlkObj.id, versionId: '' })
     } else {
@@ -178,11 +181,13 @@ export function FloorplanTopbar({
                 value={projectId}
                 onChange={e => {
                   const nextPid = e.target.value
+                  if (nextPid === projectId) return
                   setProjectId(nextPid)
                   setSelectedFpId('')
                   setCompareFpId('')
                   setSelectedUploadId('')
                   initialScopeVersionRef.current = ''
+                  initialUrlStepRef.current = null
                   if (nextPid && atlas.scope.projectId && atlas.scope.projectId !== nextPid) {
                     void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' })
                   }
@@ -201,11 +206,13 @@ export function FloorplanTopbar({
                 value={selectedBlockId}
                 onChange={e => {
                   const nextBid = e.target.value
+                  if (nextBid === selectedBlockId) return
                   setSelectedBlockId(nextBid)
                   setSelectedFpId('')
                   setCompareFpId('')
                   setSelectedUploadId('')
                   initialScopeVersionRef.current = ''
+                  initialUrlStepRef.current = null
                   const blkObj = blocks.find(b => (b.area_id || b.id) === nextBid)
                   if (project && blkObj) {
                     void atlas.selectScope({ projectId: project.id, blockId: blkObj.id, versionId: '' })
@@ -229,12 +236,7 @@ export function FloorplanTopbar({
                 onChange={e => {
                   const grp = versionGroups.find(g => g.key === e.target.value)
                   if (!grp) return
-                  const nextRow = (activeStep && grp.stepsByKey[activeStep])
-                    || grp.stepsByKey.cts
-                    || grp.stepsByKey.chip_finish
-                    || grp.stepsByKey.route_opt
-                    || grp.stepsByKey.place
-                    || grp.items[grp.items.length - 1]
+                  const nextRow = pickLatestStageVersion(grp.items)
                   if (nextRow) {
                     selectSnapshot(
                       nextRow.id,
