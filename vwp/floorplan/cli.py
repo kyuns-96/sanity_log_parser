@@ -842,6 +842,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Optional extra Floorplan bounds JSON/TSV(.gz) from ICC2 get_bounds / Innovus get_db regions")
     p.add_argument("--cts-routing", dest="cts_routing", choices=("full", "trunk", "none"), default="full",
                    help="Clock routing extraction level (default: full — Trunk + Branch + Leaf)")
+    p.add_argument("--cts-clock-policy", dest="cts_clock_policy", choices=("auto", "sdc_strict", "include_inferred"), default="auto",
+                   help="Clock extraction policy when SDC clock specs exist: auto (sdc_strict if specs exist, def_infer for DEF-only), "
+                        "sdc_strict (never promote unmatched DEF ports or non-SDC macro/divider nets to clocks; keep physical diagnostics), "
+                        "include_inferred (opt-in separate inferred_* clock tier with is_generated=False)")
     p.add_argument("--use-corporate-cts-extractor", action="store_true",
                    help="Require vwp.integration.corporate_floorplan.create_cts_extractor()")
     p.add_argument("--dry-run-cts-pack", dest="dry_run_cts_pack", type=Path,
@@ -1326,9 +1330,21 @@ def main(argv: list[str] | None = None) -> int:
                 cts_dump_path=args.cts_dump,
                 cts_bounds_path=args.cts_bounds,
                 routing_mode=args.cts_routing,
+                clock_policy=args.cts_clock_policy,
                 extractor=cts_extractor,
                 lef_macros=lef_macros,
             )
+            if built_cts_pack is not None and built_cts_pack.index.unmatched_clock_nets:
+                um_all = built_cts_pack.index.unmatched_clock_nets
+                um_ports = sum(1 for u in um_all if u.kind == "unmatched_port")
+                um_int = len(um_all) - um_ports
+                print(
+                    f"[cts] clock_policy={built_cts_pack.index.clock_policy or args.cts_clock_policy}: "
+                    f"{len(built_cts_pack.index.clocks)} clocks, "
+                    f"{len(um_all)} unmatched physical clock nets preserved in diagnostics "
+                    f"({um_ports} ports, {um_int} internal)",
+                    file=sys.stderr,
+                )
 
         want_routing_pack = bool(args.routing_pack or args.dry_run_routing_pack or args.routing_dump)
         want_net_route_pack = bool(args.net_route_pack or args.dry_run_net_route_pack or args.use_corporate_via_resolver)

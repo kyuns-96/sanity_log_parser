@@ -53,10 +53,14 @@ from .cts_pack import (
     CTS_SINK_FLAG_SKEW_OUTLIER,
     CTS_SINK_FLAG_SLEW_VIOL,
     CtsBoundSummary,
+    CtsClockOrigin,
+    CtsClockPolicyMode,
     CtsClockSet,
     CtsClockSummary,
     CtsHistogram,
     CtsMacroSink,
+    CtsUnmatchedClockKind,
+    CtsUnmatchedClockSummary,
     build_cts_pack_artifacts,
     quantize_coord_u16,
 )
@@ -65,6 +69,7 @@ from .pin_pack import PIN_DIR_OUTPUT, PIN_USE_CLOCK
 
 CtsToolKind = Literal["icc2", "fc", "innovus", "def", "mixed"]
 CtsRoutingMode = Literal["full", "trunk", "none"]
+CtsClockPolicy = Literal["auto", "sdc_strict", "include_inferred"]
 
 _CLK_ICG_RE = re.compile(r"(?:icg|clkgate|cglp|cg_|_cg\b|latch_?cg|cklnqd|cklh|ckg|clkg|lcb)", re.IGNORECASE)
 _CLK_INV_RE = re.compile(r"(?:clkinv|ckinv|cki_|invc|clk_inv)", re.IGNORECASE)
@@ -214,6 +219,34 @@ class RawCtsClockMeta:
     gen_rule: str = ""
     period_ns: float | None = None
     source_pins: tuple[str, ...] = ()
+    clock_origin: CtsClockOrigin = "sdc"
+    is_inferred: bool = False
+
+
+@dataclass
+class RawCtsUnmatchedClockNet:
+    """Physical/unmatched DEF `+ USE CLOCK` net diagnostic (VWP local).
+
+    Preserves physical wiring metrics and parent clock context for DEF ports or internal
+    macro/PLL/divider/topological clock nets that are NOT declared in SDC `clock_specs`,
+    without promoting them into fake SDC master/generated clocks.
+    """
+    kind: CtsUnmatchedClockKind
+    source_pin: str
+    net_name: str = ""  # Local-only diagnostic; anonymized before DAFPCTS1 serialization
+    source_is_public: bool = False  # True for top-level DEF port or Hard Macro inst/pin
+    root_x: float = 0.0
+    root_y: float = 0.0
+    bbox_um: tuple[float, float, float, float] | None = None
+    parent_clocks: tuple[str, ...] = ()
+    net_count: int = 1
+    cell_count: int = 0
+    sink_count: int = 0
+    macro_sink_count: int = 0
+    route_seg_count: int = 0
+    wirelength_um: float = 0.0
+    metal_layers: tuple[str, ...] = ()
+    promoted_clock: str = ""
 
 
 @dataclass(slots=True)
@@ -352,6 +385,9 @@ class RawCtsData:
     nodes: list[RawCtsNode] = field(default_factory=list)
     sinks: list[RawCtsSink] = field(default_factory=list)
     routes: list[RawCtsRoute] = field(default_factory=list)
+    clock_policy: CtsClockPolicyMode | None = None
+    unmatched_clock_nets: list[RawCtsUnmatchedClockNet] = field(default_factory=list)
+    unmatched_routes: list[RawCtsRoute] = field(default_factory=list)
 
 
 class FloorplanCtsExtractor(ABC):
@@ -1239,6 +1275,7 @@ def extract_cts_from_def(
     lef_paths: list[Path] | None = None,
     lef_macros: dict[str, dict[str, Any]] | None = None,
     clock_specs: Sequence[RawCtsClockSpec | dict[str, Any]] | None = None,
+    clock_policy: CtsClockPolicy = "auto",
 ) -> RawCtsData | None:
     """Fast local DEF extractor for `+ USE CLOCK` nets (routing geometry + BFS topological clock tree depth).
 
@@ -1246,6 +1283,16 @@ def extract_cts_from_def(
     master clocks adopt SDC names/periods and the DEF clock graph is cut at each generated clock's
     source pin so downstream nodes, sinks, and routed segments are partitioned cleanly into each
     generated clock with `parent_clock`, `gen_rule`, and `period_ns`.
+
+    Clock policy (`clock_policy`):
+    - `"auto"` (default): resolves to `"sdc_strict"` whenever `clock_specs` is supplied, and `"def_infer"`
+      in pure DEF-only runs without SDC specs.
+    - `"sdc_strict"`: ONLY clocks declared in `clock_specs` become master/generated clocks. Unmatched
+      DEF `+ USE CLOCK` ports and non-SDC internal macro/PLL/divider/topological nets are never promoted
+      to clocks; their physical wiring and counts are preserved in `unmatched_clock_nets` / `unmatched_routes`.
+    - `"include_inferred"`: preserves SDC clocks (`clock_origin="sdc"`) AND opts in to exposing unmatched
+      DEF ports and non-SDC internal macro/PLL/divider/topological nets in a separate inferred clock tier
+      (`clock_origin="inferred_*"`, `is_generated=False`, never mislabeled as SDC generated clocks).
     """
     if not def_path.is_file():
         return None
@@ -1635,7 +1682,15 @@ def extract_cts_from_def(
                     if not any(existing.name.lower() == sp_low for existing in bucket):
                         bucket.append(sp)
 
-    data = RawCtsData(source_tool="def")
+    resolved_policy: CtsClockPolicyMode
+    if clock_policy == "sdc_strict":
+        resolved_policy = "sdc_strict"
+    elif clock_policy == "include_inferred":
+        resolved_policy = "include_inferred"
+    else:
+        resolved_policy = "sdc_strict" if bool(clock_specs) else "def_infer"
+
+    data = RawCtsData(source_tool="def", clock_policy=resolved_policy)
     next_node_id = 1
     visited_nets: dict[str, set[int]] = {}
     parent_clock_of: dict[str, str] = {}
@@ -1671,6 +1726,8 @@ def extract_cts_from_def(
         gen_rule: str = "",
         period_ns: float | None = None,
         is_generated_override: bool | None = None,
+        clock_origin: CtsClockOrigin = "sdc",
+        is_inferred: bool = False,
         drop_if_empty: bool = False,
     ) -> bool:
         nonlocal next_node_id
@@ -1922,8 +1979,10 @@ def extract_cts_from_def(
         for pc in parent_clks:
             if pc and pc != clk_name and pc not in all_p_list:
                 all_p_list.append(pc)
-        is_gen_flag = is_generated_override if is_generated_override is not None else bool(all_p_list)
-        if all_p_list or is_gen_flag or gen_rule or period_ns is not None:
+        is_gen_flag = False if is_inferred else (
+            is_generated_override if is_generated_override is not None else bool(all_p_list)
+        )
+        if all_p_list or is_gen_flag or gen_rule or period_ns is not None or is_inferred or clock_origin != "sdc":
             if parent_clk and clk_name not in parent_clock_of:
                 parent_clock_of[clk_name] = parent_clk
             prev_meta = data.clock_meta.get(clk_name)
@@ -1934,6 +1993,8 @@ def extract_cts_from_def(
                     is_generated=is_gen_flag,
                     gen_rule=gen_rule,
                     period_ns=period_ns,
+                    clock_origin=clock_origin,
+                    is_inferred=is_inferred,
                 )
             else:
                 if parent_clk and not prev_meta.parent_clock:
@@ -1944,24 +2005,138 @@ def extract_cts_from_def(
                         if pc not in merged_ps:
                             merged_ps.append(pc)
                     prev_meta.parent_clocks = tuple(merged_ps)
-                if is_gen_flag:
+                if is_gen_flag and not prev_meta.is_inferred:
                     prev_meta.is_generated = True
                 if gen_rule and not prev_meta.gen_rule:
                     prev_meta.gen_rule = gen_rule
                 if period_ns is not None and prev_meta.period_ns is None:
                     prev_meta.period_ns = period_ns
+                if prev_meta.is_inferred and not is_inferred:
+                    prev_meta.is_inferred = False
+                    prev_meta.clock_origin = clock_origin
         return True
+
+    def _measure_unmatched_physical_subtree(
+        r_net_idx: int,
+        *,
+        stop_nets: set[int],
+        record_routes: bool,
+        route_label: str,
+    ) -> tuple[int, int, int, int, int, float, tuple[str, ...], tuple[float, float, float, float] | None]:
+        """Read-only BFS over physical `+ USE CLOCK` nets for unmatched-net diagnostics (no clock creation)."""
+        seen_n: set[int] = set()
+        seen_cells: set[str] = set()
+        seen_sinks: set[tuple[str, str]] = set()
+        seen_macro_sinks: set[tuple[str, str]] = set()
+        layers_seen: list[str] = []
+        layers_set: set[str] = set()
+        seg_count = 0
+        wirelength = 0.0
+        min_x = float("inf")
+        min_y = float("inf")
+        max_x = float("-inf")
+        max_y = float("-inf")
+        q_diag: deque[tuple[int, int]] = deque([(r_net_idx, 0)])
+        while q_diag:
+            n_idx, cur_d = q_diag.popleft()
+            if n_idx in seen_n:
+                continue
+            if n_idx != r_net_idx and n_idx in stop_nets:
+                continue
+            seen_n.add(n_idx)
+            _nname, _conns, segs, is_ndr, is_shield = clock_nets[n_idx]
+            child_found = False
+            for inst, pin in net_loads[n_idx]:
+                if inst == "PIN":
+                    continue
+                mac_obj = _resolve_macro(inst)
+                resolved_inst = mac_obj.inst_name if mac_obj is not None else inst
+                inst_rec = inst_info.get(resolved_inst) or inst_info.get(inst)
+                master = inst_rec[2] if inst_rec is not None else ""
+                downstream = driver_to_nets.get(inst, [])
+                cont_downstream = [dn for dn in downstream if dn not in stop_nets and dn != r_net_idx]
+                is_macro = mac_obj is not None
+                is_clk_cell = _is_clk_cell_master(master)
+                is_div_ff = _is_divider_ff_master(master)
+                if cont_downstream and not is_macro and (is_clk_cell or not is_div_ff):
+                    child_found = True
+                    seen_cells.add(inst)
+                    for dn in cont_downstream:
+                        if dn not in seen_n:
+                            q_diag.append((dn, min(255, cur_d + 1)))
+                else:
+                    resolved_pin = pin if (is_macro or pin.upper() in _CLK_IN_PINS or _MACRO_CLK_PIN_RE.match(pin)) else "CLK"
+                    sk_k = (resolved_inst, resolved_pin.upper())
+                    seen_sinks.add(sk_k)
+                    if is_macro:
+                        seen_macro_sinks.add(sk_k)
+            is_leaf_net = not child_found
+            is_trunk_net = not is_leaf_net
+            for layer, sx0, sy0, sx1, sy1 in segs:
+                seg_count += 1
+                dx = sx1 - sx0
+                dy = sy1 - sy0
+                wirelength += (dx * dx + dy * dy) ** 0.5
+                if sx0 < min_x:
+                    min_x = sx0
+                if sx1 < min_x:
+                    min_x = sx1
+                if sx0 > max_x:
+                    max_x = sx0
+                if sx1 > max_x:
+                    max_x = sx1
+                if sy0 < min_y:
+                    min_y = sy0
+                if sy1 < min_y:
+                    min_y = sy1
+                if sy0 > max_y:
+                    max_y = sy0
+                if sy1 > max_y:
+                    max_y = sy1
+                if layer and layer not in layers_set:
+                    layers_set.add(layer)
+                    layers_seen.append(layer)
+                if record_routes and (routing_mode == "full" or (routing_mode == "trunk" and is_trunk_net)):
+                    data.unmatched_routes.append(RawCtsRoute(
+                        clock=route_label,
+                        layer=layer,
+                        x0=sx0,
+                        y0=sy0,
+                        x1=sx1,
+                        y1=sy1,
+                        depth=min(255, cur_d),
+                        is_trunk=is_trunk_net,
+                        is_leaf=is_leaf_net,
+                        is_ndr=is_ndr,
+                        is_shield=is_shield,
+                    ))
+        bbox = (
+            (round(min_x, 4), round(min_y, 4), round(max_x, 4), round(max_y, 4))
+            if min_x <= max_x and min_y <= max_y
+            else None
+        )
+        return (
+            len(seen_n),
+            len(seen_cells),
+            len(seen_sinks),
+            len(seen_macro_sinks),
+            seg_count,
+            round(wirelength, 3),
+            tuple(layers_seen[:32]),
+            bbox,
+        )
 
     # 1) Traverse top-level IO PIN & SDC master clock roots first (per-clock visited_nets preserves shared MUXes)
     port_root_indices: set[int] = set()
     started_root_nets: set[int] = set()
+    unmatched_port_roots: list[tuple[str, int]] = []
     for port_name, r_net_idx in root_nets:
         port_root_indices.add(r_net_idx)
         if r_net_idx in gen_specs_by_net:
             continue
         mspecs = master_specs_by_net.get(r_net_idx)
-        started_root_nets.add(r_net_idx)
         if mspecs:
+            started_root_nets.add(r_net_idx)
             for mspec in mspecs:
                 _run_clock_bfs(
                     mspec.name,
@@ -1970,14 +2145,20 @@ def extract_cts_from_def(
                     gen_rule=mspec.gen_rule,
                     period_ns=mspec.period_ns,
                     is_generated_override=False,
+                    clock_origin="sdc",
                 )
-        else:
+        elif resolved_policy == "def_infer":
+            started_root_nets.add(r_net_idx)
             _run_clock_bfs(
                 port_name,
                 r_net_idx,
                 root_pin_label=port_name,
                 is_generated_override=False,
+                clock_origin="def",
             )
+        else:
+            # Under `sdc_strict` / `include_inferred`, never promote an unmatched DEF port into an SDC master clock.
+            unmatched_port_roots.append((port_name, r_net_idx))
 
     # Also traverse explicit SDC master clocks rooted on internal pins (e.g. PLL CLKOUT `create_clock`)
     for r_net_idx, mspecs in master_specs_by_net.items():
@@ -1993,18 +2174,17 @@ def extract_cts_from_def(
                 gen_rule=mspec.gen_rule,
                 period_ns=mspec.period_ns,
                 is_generated_override=False,
+                clock_origin="sdc",
             )
 
-    # 2) Traverse SDC `create_generated_clock` cut subtrees (`gen_specs_by_net`) + internal clock roots
-    #    (PLL / Hard Macro outputs / sequential Divider FFs / topological internal sources):
-    #    - Intermediate ICG (`latch_cg`/`gICG`) / BUF / INV / MUX cells NOT in `gen_specs_by_net` stay inside
-    #      their parent clock tree and are NOT promoted.
-    #    - Never use global/ancestor `visited_nets` as a barrier: every internal clock traverses with its own
-    #      per-clock `clk_visited_nets`; `build_cts_pack_from_raw()` then fuses shared MUX subtrees into
-    #      zero-duplication `CtsClockSet` multi-clock ownership records and preserves multi-parent `parent_clock_ids`.
+    # 2) Traverse SDC `create_generated_clock` cut subtrees (`gen_specs_by_net`) — plus internal clock roots
+    #    ONLY in pure DEF-only (`def_infer`) mode. Under `sdc_strict` / `include_inferred`, non-SDC macro/PLL/
+    #    divider/topological sources are NEVER promoted into SDC generated clocks; they are deferred to Pass 2b
+    #    for unmatched-net physical diagnostics (or separate opt-in `inferred_*` tier with `is_generated=False`).
     all_load_insts = {inst for loads in net_loads for inst, _ in loads}
     # Candidate tuple: (r_net_idx, spec_ord, drv_name, is_macro_drv, is_div_ff, is_topo_src, gspec)
     pending_internal: list[tuple[int, int, str, bool, bool, bool, RawCtsClockSpec | None]] = []
+    unmatched_internal_candidates: list[tuple[int, str, bool, bool, bool]] = []
     for idx, (drv_name, is_port) in enumerate(net_driver):
         if idx in started_root_nets:
             continue
@@ -2019,7 +2199,10 @@ def extract_cts_from_def(
             for spec_ord, gspec in enumerate(gspecs):
                 pending_internal.append((idx, spec_ord, drv_name, is_macro_drv, is_div_ff, is_topo_src, gspec))
         elif is_topo_src or is_macro_drv or is_div_ff:
-            pending_internal.append((idx, -1, drv_name, is_macro_drv, is_div_ff, is_topo_src, None))
+            if resolved_policy == "def_infer":
+                pending_internal.append((idx, -1, drv_name, is_macro_drv, is_div_ff, is_topo_src, None))
+            else:
+                unmatched_internal_candidates.append((idx, drv_name, is_macro_drv, is_div_ff, is_topo_src))
 
     pending_gen_names_ci: dict[str, str] = {
         sp.name.lower(): sp.name
@@ -2305,6 +2488,7 @@ def extract_cts_from_def(
                 gen_rule=gen_rule,
                 period_ns=gspec.period_ns,
                 is_generated_override=True,
+                clock_origin="sdc",
                 drop_if_empty=True,
             )
         elif parent_info is not None:
@@ -2322,6 +2506,7 @@ def extract_cts_from_def(
                 base_depth=p_depth,
                 root_role="root" if is_macro_drv else "div",
                 gen_rule=gen_rule,
+                clock_origin="def",
                 drop_if_empty=True,
             )
         else:
@@ -2337,12 +2522,157 @@ def extract_cts_from_def(
                 base_depth=0,
                 root_role="root",
                 gen_rule=gen_rule,
+                clock_origin="def",
                 drop_if_empty=True,
             )
 
         for ch in dep_children[pick_key]:
             if ch in unprocessed:
                 in_deg[ch] = max(0, in_deg[ch] - 1)
+
+    # 2b) Under `sdc_strict` / `include_inferred`, preserve unmatched DEF ports & non-SDC internal
+    #     macro/PLL/divider/topological nets as physical/unmatched-net diagnostics — and ONLY promote
+    #     them into a clearly tagged opt-in `inferred_*` clock tier (never SDC master/generated!) when
+    #     `resolved_policy == "include_inferred"`.
+    if resolved_policy in ("sdc_strict", "include_inferred"):
+        sdc_owned_nets: set[int] = set(master_specs_by_net) | set(gen_specs_by_net)
+        for vset in visited_nets.values():
+            sdc_owned_nets.update(vset)
+        record_diag_routes = resolved_policy == "sdc_strict"
+
+        for port_name, r_net_idx in unmatched_port_roots:
+            if r_net_idx in sdc_owned_nets:
+                continue
+            rx, ry = pin_map.get(port_name, (0.0, 0.0))
+            n_cnt, c_cnt, sk_cnt, msk_cnt, seg_cnt, wl_um, m_layers, bbox = _measure_unmatched_physical_subtree(
+                r_net_idx,
+                stop_nets=sdc_owned_nets,
+                record_routes=record_diag_routes,
+                route_label=f"unmatched_port:{port_name}",
+            )
+            promoted_name = ""
+            if resolved_policy == "include_inferred":
+                base_p = port_name.strip()[:256]
+                cand_name = base_p if (base_p and base_p not in data.clock_roots) else _alloc_internal_clock_name(
+                    r_net_idx, port_name, "port"
+                )
+                ok = _run_clock_bfs(
+                    cand_name,
+                    r_net_idx,
+                    root_pin_label=port_name,
+                    gen_rule="inferred_port",
+                    is_generated_override=False,
+                    clock_origin="inferred_port",
+                    is_inferred=True,
+                    drop_if_empty=False,
+                )
+                if ok:
+                    promoted_name = cand_name
+            data.unmatched_clock_nets.append(RawCtsUnmatchedClockNet(
+                kind="unmatched_port",
+                source_pin=port_name[:256],
+                net_name=clock_nets[r_net_idx][0].replace("\\", "").strip()[:256],
+                source_is_public=True,
+                root_x=round(rx, 4),
+                root_y=round(ry, 4),
+                bbox_um=bbox,
+                parent_clocks=(),
+                net_count=n_cnt,
+                cell_count=c_cnt,
+                sink_count=sk_cnt,
+                macro_sink_count=msk_cnt,
+                route_seg_count=seg_cnt,
+                wirelength_um=wl_um,
+                metal_layers=m_layers,
+                promoted_clock=promoted_name,
+            ))
+
+        ordered_unmatched_internal = sorted(
+            unmatched_internal_candidates,
+            key=lambda it: (0 if it[2] else 1, it[0]),
+        )
+        inferred_seq_by_kind: dict[str, int] = {}
+        for r_net_idx, drv_name, is_macro_drv, is_div_ff, _is_topo_src in ordered_unmatched_internal:
+            if r_net_idx in sdc_owned_nets:
+                continue
+            drv_master = inst_info.get(drv_name, (0.0, 0.0, ""))[2] if drv_name else ""
+            is_pll = bool(is_macro_drv and _PLL_MACRO_RE.search(f"{drv_name} {drv_master}"))
+            um_kind: CtsUnmatchedClockKind = (
+                "inferred_pll" if is_pll
+                else ("inferred_macro" if is_macro_drv else ("inferred_divider" if is_div_ff else "inferred_source"))
+            )
+            root_pin_label = _format_root_pin_label(r_net_idx)
+            drv_mac = _resolve_macro(drv_name)
+            drv_inst_key = drv_mac.inst_name if drv_mac is not None else drv_name
+            rx, ry = _pin_xy(
+                drv_inst_key,
+                net_driver_pin[r_net_idx],
+                net_idx=r_net_idx,
+                want_dir="out",
+                fallback_xy=pin_map.get(drv_name, (0.0, 0.0)),
+            )
+            n_cnt, c_cnt, sk_cnt, msk_cnt, seg_cnt, wl_um, m_layers, bbox = _measure_unmatched_physical_subtree(
+                r_net_idx,
+                stop_nets=sdc_owned_nets,
+                record_routes=record_diag_routes,
+                route_label=f"{um_kind}:{root_pin_label or clock_nets[r_net_idx][0]}",
+            )
+            if sk_cnt == 0 and c_cnt == 0 and seg_cnt == 0:
+                continue
+            parent_info = _pick_parent_for_candidate(r_net_idx, drv_name, None)
+            p_clk = parent_info[0] if parent_info is not None else None
+            p_nid = parent_info[1] if parent_info is not None else -1
+            p_depth = parent_info[2] if parent_info is not None else 0
+            all_p_clks = _collect_all_parents_for_candidate(r_net_idx, drv_name, None, p_clk)
+            promoted_name = ""
+            if resolved_policy == "include_inferred":
+                if is_macro_drv and root_pin_label:
+                    base_inf = f"inferred:{root_pin_label}"[:256]
+                else:
+                    seq_k = inferred_seq_by_kind.get(um_kind, 0) + 1
+                    inferred_seq_by_kind[um_kind] = seq_k
+                    base_inf = f"{um_kind}_{seq_k}"
+                cand_name = base_inf
+                if cand_name in data.clock_roots:
+                    seq_dup = 2
+                    while f"{base_inf[:250]}_{seq_dup}" in data.clock_roots:
+                        seq_dup += 1
+                    cand_name = f"{base_inf[:250]}_{seq_dup}"
+                ok = _run_clock_bfs(
+                    cand_name,
+                    r_net_idx,
+                    root_pin_label=root_pin_label if is_macro_drv else cand_name,
+                    parent_clk=p_clk,
+                    parent_clks=all_p_clks,
+                    parent_node_id=p_nid,
+                    base_depth=p_depth,
+                    root_role="root" if is_macro_drv else "div",
+                    gen_rule=um_kind,
+                    is_generated_override=False,
+                    clock_origin=um_kind,
+                    is_inferred=True,
+                    drop_if_empty=True,
+                )
+                if ok:
+                    promoted_name = cand_name
+            data.unmatched_clock_nets.append(RawCtsUnmatchedClockNet(
+                kind=um_kind,
+                source_pin=root_pin_label[:256],
+                net_name=clock_nets[r_net_idx][0].replace("\\", "").strip()[:256],
+                source_is_public=is_macro_drv,
+                root_x=round(rx, 4),
+                root_y=round(ry, 4),
+                bbox_um=bbox,
+                parent_clocks=all_p_clks,
+                net_count=n_cnt,
+                cell_count=c_cnt,
+                sink_count=sk_cnt,
+                macro_sink_count=msk_cnt,
+                route_seg_count=seg_cnt,
+                wirelength_um=wl_um,
+                metal_layers=m_layers,
+                promoted_clock=promoted_name,
+            ))
 
     # 3) Recover SRAM CLK sinks driven by a clock-tree cell over a leaf net missing `+ USE CLOCK` (e.g. post-MBIST mux)
     seen_macro_insts = {sk.macro_inst for sk in data.sinks if sk.is_macro and sk.macro_inst}
@@ -2483,7 +2813,7 @@ def extract_cts_from_def(
                 if sk.is_macro or (sk.clock, sk.inst_hint) not in promoted_leaf_insts
             ]
 
-    if not data.nodes and not data.sinks and not data.routes:
+    if not data.nodes and not data.sinks and not data.routes and not data.unmatched_clock_nets:
         return None
     return data
 
@@ -2657,10 +2987,12 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
             merged_clock_meta[k] = RawCtsClockMeta(
                 parent_clock=primary_p,
                 parent_clocks=tuple(merged_ps),
-                is_generated=bool(pm.is_generated or sm.is_generated),
+                is_generated=False if pm.is_inferred else bool(pm.is_generated or (sm.is_generated and not sm.is_inferred)),
                 gen_rule=pm.gen_rule or sm.gen_rule,
                 period_ns=pm.period_ns if pm.period_ns is not None else sm.period_ns,
                 source_pins=pm.source_pins or sm.source_pins,
+                clock_origin=pm.clock_origin,
+                is_inferred=pm.is_inferred,
             )
         else:
             merged_clock_meta[k] = pm
@@ -2674,6 +3006,9 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
         nodes=merged_nodes,
         sinks=merged_sinks,
         routes=merged_routes,
+        clock_policy=primary.clock_policy or secondary.clock_policy,
+        unmatched_clock_nets=list(primary.unmatched_clock_nets) + list(secondary.unmatched_clock_nets),
+        unmatched_routes=list(primary.unmatched_routes) + list(secondary.unmatched_routes),
     )
     if primary.nodes and secondary.routes and not primary.routes:
         merged.source_tool = "mixed" if primary.source_tool == "def" else primary.source_tool
@@ -2833,8 +3168,11 @@ def build_cts_pack_from_raw(
 
     raw_parent_cids_by_cid: dict[int, list[int]] = {}
     is_gen_by_cid: dict[int, bool] = {}
+    is_inferred_by_cid: dict[int, bool] = {}
+    clock_origin_by_cid: dict[int, CtsClockOrigin] = {}
     gen_rule_by_cid: dict[int, str] = {}
     period_by_cid: dict[int, float | None] = {}
+    default_origin: CtsClockOrigin = "def" if raw.clock_policy == "def_infer" else "sdc"
     for cid, cname in enumerate(clock_names):
         meta = raw.clock_meta.get(cname)
         p_list: list[int] = []
@@ -2850,7 +3188,12 @@ def build_cts_pack_from_raw(
             if p_id != cid and p_id not in p_list:
                 p_list.append(p_id)
         raw_parent_cids_by_cid[cid] = p_list
-        is_gen_by_cid[cid] = bool((meta and meta.is_generated) or bool(p_list))
+        origin = meta.clock_origin if meta is not None else default_origin
+        is_inf = bool((meta and meta.is_inferred) or origin.startswith("inferred_"))
+        is_inferred_by_cid[cid] = is_inf
+        clock_origin_by_cid[cid] = origin
+        # Never mark opt-in inferred macro/port/divider nets as SDC generated clocks (`is_generated=False`).
+        is_gen_by_cid[cid] = False if is_inf else bool((meta and meta.is_generated) or bool(p_list))
         gen_rule_by_cid[cid] = meta.gen_rule if meta else ""
         period_by_cid[cid] = meta.period_ns if meta else None
 
@@ -2942,7 +3285,7 @@ def build_cts_pack_from_raw(
         ]
         if not pruned:
             pruned = list(raw_cids)
-        pruned.sort(key=lambda c: (1 if _is_scan_cid(c) else 0, c))
+        pruned.sort(key=lambda c: (1 if is_inferred_by_cid.get(c, False) else 0, 1 if _is_scan_cid(c) else 0, c))
         return tuple(pruned)
 
     def _assign_clock_owner(raw_cids: set[int], depths_by_cid: dict[int, int] | None = None) -> int:
@@ -3627,6 +3970,7 @@ def build_cts_pack_from_raw(
             root_x=round(rx, 4),
             root_y=round(ry, 4),
             is_generated=is_gen_by_cid[cid],
+            clock_origin=clock_origin_by_cid[cid],
             parent_clock_id=parent_cid_by_cid[cid],
             parent_clock_ids=parent_cids_by_cid[cid],
             master_clock_id=_resolve_master_cid(cid),
@@ -3668,6 +4012,38 @@ def build_cts_pack_from_raw(
         for bid, b in enumerate(bound_list)
     ]
 
+    unmatched_summaries: list[CtsUnmatchedClockSummary] = []
+    anon_seq_by_kind: dict[str, int] = {}
+    for um in raw.unmatched_clock_nets[:512]:
+        if um.source_is_public and um.source_pin.strip():
+            src_lbl = um.source_pin.strip()[:256]
+        else:
+            seq_n = anon_seq_by_kind.get(um.kind, 0) + 1
+            anon_seq_by_kind[um.kind] = seq_n
+            src_lbl = f"{um.kind}_{seq_n}"
+        um_parent_ids: list[int] = []
+        for pc_name in um.parent_clocks:
+            pc_id = clock_id_map.get(pc_name)
+            if pc_id is not None and pc_id not in um_parent_ids:
+                um_parent_ids.append(pc_id)
+        promo_id = clock_id_map.get(um.promoted_clock) if um.promoted_clock else None
+        unmatched_summaries.append(CtsUnmatchedClockSummary(
+            kind=um.kind,
+            source_label=src_lbl,
+            root_x=round(um.root_x, 4),
+            root_y=round(um.root_y, 4),
+            bbox_um=um.bbox_um,
+            parent_clock_ids=um_parent_ids[:64],
+            net_count=max(0, um.net_count),
+            cell_count=max(0, um.cell_count),
+            sink_count=max(0, um.sink_count),
+            macro_sink_count=max(0, um.macro_sink_count),
+            route_seg_count=max(0, um.route_seg_count),
+            wirelength_um=round(max(0.0, um.wirelength_um), 3),
+            metal_layers=list(um.metal_layers[:32]),
+            promoted_clock_id=promo_id,
+        ))
+
     return build_cts_pack_artifacts(
         fp_ver=fp_ver,
         design_stage=design_stage,
@@ -3681,6 +4057,8 @@ def build_cts_pack_from_raw(
         skew_groups=skew_groups,
         clocks=clocks_summary,
         clock_sets=clock_sets,
+        clock_policy=raw.clock_policy,
+        unmatched_clock_nets=unmatched_summaries,
         bounds=bounds_summary,
         macro_sinks=macro_sinks,
         node_rows=node_rows,
@@ -3880,6 +4258,7 @@ def extract_and_build_cts_pack(
     cts_dump_path: Path | None = None,
     cts_bounds_path: Path | None = None,
     routing_mode: CtsRoutingMode = "full",
+    clock_policy: CtsClockPolicy = "auto",
     extractor: FloorplanCtsExtractor | None = None,
     lef_macros: dict[str, dict[str, Any]] | None = None,
 ) -> BuiltCtsPack | None:
@@ -3912,6 +4291,7 @@ def extract_and_build_cts_pack(
             lef_paths=lef_paths,
             scene=scene,
             routing_mode=routing_mode,
+            clock_policy=clock_policy,
             design_stage=design_stage,
             net_ver=net_ver,
             revision=revision,
@@ -3941,6 +4321,9 @@ def extract_and_build_cts_pack(
         need_def_routes = routing_mode != "none" and (primary is None or not primary.routes)
         if need_def_topo or need_def_routes:
             derived_specs = _clock_specs_from_raw(primary) if primary is not None else None
+            effective_def_policy: CtsClockPolicy = clock_policy
+            if effective_def_policy == "auto" and primary is not None and (primary.clock_roots or primary.clock_meta):
+                effective_def_policy = "sdc_strict"
             def_raw = extract_cts_from_def(
                 def_path,
                 scene,
@@ -3948,6 +4331,7 @@ def extract_and_build_cts_pack(
                 lef_paths=lef_paths,
                 lef_macros=resolved_lef_macros or None,
                 clock_specs=derived_specs or None,
+                clock_policy=effective_def_policy,
             )
 
     fused = _merge_raw_cts(primary, def_raw)

@@ -105,6 +105,25 @@ def dequantize_coord_u16(q: int, lo: float, hi: float) -> float:
     return lo + (float(q) / 65535.0) * (hi - lo)
 
 
+CtsClockOrigin = Literal[
+    "sdc",
+    "def",
+    "inferred_port",
+    "inferred_macro",
+    "inferred_pll",
+    "inferred_divider",
+    "inferred_source",
+]
+CtsClockPolicyMode = Literal["sdc_strict", "include_inferred", "def_infer"]
+CtsUnmatchedClockKind = Literal[
+    "unmatched_port",
+    "inferred_macro",
+    "inferred_pll",
+    "inferred_divider",
+    "inferred_source",
+]
+
+
 class CtsHistogram(BaseModel):
     model_config = ConfigDict(extra="forbid")
     min_val: float
@@ -120,6 +139,7 @@ class CtsClockSummary(BaseModel):
     root_x: float
     root_y: float
     is_generated: bool = False
+    clock_origin: CtsClockOrigin = "sdc"
     parent_clock_id: int | None = Field(default=None, ge=0, le=65_534)
     parent_clock_ids: list[int] = Field(default_factory=list, max_length=64)
     master_clock_id: int | None = Field(default=None, ge=0, le=65_534)
@@ -158,6 +178,39 @@ class CtsClockSummary(BaseModel):
         for sg in self.skew_groups:
             if not _is_printable(sg):
                 raise ValueError("Skew group name must be printable.")
+        return self
+
+
+class CtsUnmatchedClockSummary(BaseModel):
+    """Anonymized physical/unmatched `+ USE CLOCK` net diagnostic preserved without creating bogus SDC clocks.
+
+    SECURITY BOUNDARY: `source_label` stores ONLY top-level DEF port names, Hard Macro `inst/pin` labels,
+    or anonymized labels (`inferred_div_#N` / `inferred_src_#N`) — never std-cell/FF leaf instance names
+    or arbitrary DEF signal net names.
+    """
+    model_config = ConfigDict(extra="forbid")
+    kind: CtsUnmatchedClockKind
+    source_label: str = Field(min_length=1, max_length=256)
+    root_x: float
+    root_y: float
+    bbox_um: tuple[float, float, float, float] | None = None
+    parent_clock_ids: list[int] = Field(default_factory=list, max_length=64)
+    net_count: int = Field(ge=0, default=1)
+    cell_count: int = Field(ge=0, default=0)
+    sink_count: int = Field(ge=0, default=0)
+    macro_sink_count: int = Field(ge=0, default=0)
+    route_seg_count: int = Field(ge=0, default=0)
+    wirelength_um: float = Field(ge=0.0, default=0.0)
+    metal_layers: list[str] = Field(default_factory=list, max_length=32)
+    promoted_clock_id: int | None = Field(default=None, ge=0, le=65_534)
+
+    @model_validator(mode="after")
+    def _check_unmatched_strings(self) -> "CtsUnmatchedClockSummary":
+        if not _is_printable(self.source_label):
+            raise ValueError("Unmatched clock source_label must be printable.")
+        for lay in self.metal_layers:
+            if not _is_printable(lay):
+                raise ValueError("Unmatched clock metal_layers must be printable.")
         return self
 
 
@@ -263,6 +316,8 @@ class CtsPackIndex(BaseModel):
     skew_groups: list[str] = Field(default_factory=list, max_length=512)
     clocks: list[CtsClockSummary] = Field(default_factory=list, max_length=256)
     clock_sets: list[CtsClockSet] = Field(default_factory=list, max_length=2048)
+    clock_policy: CtsClockPolicyMode | None = None
+    unmatched_clock_nets: list[CtsUnmatchedClockSummary] = Field(default_factory=list, max_length=512)
     bounds: list[CtsBoundSummary] = Field(default_factory=list, max_length=1000)
     macro_sinks: list[CtsMacroSink] = Field(default_factory=list, max_length=4000)
     blocks: list[CtsPackBlockRef] = Field(default_factory=list, max_length=4096)
@@ -307,6 +362,16 @@ class CtsPackIndex(BaseModel):
                 for off in cs.depth_offsets:
                     if off < -255 or off > 255:
                         raise ValueError(f"clock_set {cs.id} depth_offset {off} out of range [-255, 255].")
+        for um in self.unmatched_clock_nets:
+            if len(set(um.parent_clock_ids)) != len(um.parent_clock_ids):
+                raise ValueError(f"unmatched clock {um.source_label} has duplicate parent_clock_ids.")
+            for pid in um.parent_clock_ids:
+                if pid not in real_clock_ids:
+                    raise ValueError(f"unmatched clock {um.source_label} references unknown parent_clock_id {pid}.")
+            if um.promoted_clock_id is not None and um.promoted_clock_id not in real_clock_ids:
+                raise ValueError(
+                    f"unmatched clock {um.source_label} references unknown promoted_clock_id {um.promoted_clock_id}."
+                )
         part_limits: dict[int, int] = {}
         for idx, pref in enumerate(self.parts):
             if pref.part_no != idx:
@@ -612,6 +677,8 @@ def build_cts_pack_artifacts(
     sink_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int]],
     route_rows: list[tuple[int, int, int, int, int, int, int, int, int]],
     clock_sets: list[CtsClockSet] | None = None,
+    clock_policy: CtsClockPolicyMode | None = None,
+    unmatched_clock_nets: list[CtsUnmatchedClockSummary] | None = None,
     design_stage: str | None = None,
     pack_id: str | None = None,
     unique_sink_count: int | None = None,
@@ -696,6 +763,8 @@ def build_cts_pack_artifacts(
         skew_groups=skew_groups[:512],
         clocks=clocks[:256],
         clock_sets=list(clock_sets or [])[:2048],
+        clock_policy=clock_policy,
+        unmatched_clock_nets=list(unmatched_clock_nets or [])[:512],
         bounds=bounds[:1000],
         macro_sinks=macro_sinks[:4000],
         blocks=blocks_meta,

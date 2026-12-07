@@ -1847,7 +1847,9 @@ export function FloorplanInspector({
                           ) : (
                             <span className="fp-cts-exp-spacer" aria-hidden="true" />
                           )}
-                          <em className={`fp-cts-mg-badge ${isGen ? 'is-g' : 'is-m'}`}>{isGen ? 'G' : 'M'}</em>
+                          <em className={`fp-cts-mg-badge ${ctsPackStore.isClockInferred(ck.id) ? 'is-g' : (isGen ? 'is-g' : 'is-m')}`}>
+                            {ctsPackStore.isClockInferred(ck.id) ? 'I' : (isGen ? 'G' : 'M')}
+                          </em>
                           <i className="fp-cts-dot" style={{ background: clockColorHex(ck.id, isDarkTheme) }} aria-hidden="true" />
                           <strong className="fp-cts-tree-name">{ck.name}</strong>
                           {ck.gen_rule && <span className="fp-cts-rule-tag">{ck.gen_rule}</span>}
