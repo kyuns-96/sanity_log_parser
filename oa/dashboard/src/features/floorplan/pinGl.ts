@@ -67,6 +67,7 @@ uniform float u_minPx;      // minimum pixel size so tiny pins stay crisp
 
 out vec4 v_rgba;
 out vec2 v_uv;
+out vec2 v_sizePx;
 
 void main() {
   float sx0 = (a_rect.x / u_vbSize.x) * u_viewportPx.x;
@@ -85,6 +86,7 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     v_rgba = vec4(0.0);
     v_uv = vec2(0.0);
+    v_sizePx = vec2(0.0);
     return;
   }
 
@@ -94,19 +96,42 @@ void main() {
   gl_Position = vec4(ndc, 0.0, 1.0);
   v_rgba = a_rgba;
   v_uv = corner;
+  v_sizePx = vec2(w, h);
 }
 `
 
 const PIN_RECT_FS = `#version 300 es
 precision highp float;
+uniform float u_dpr;
+uniform float u_fillAlphaScale;
 in vec4 v_rgba;
 in vec2 v_uv;
+in vec2 v_sizePx;
 out vec4 o_color;
 void main() {
   if (v_rgba.a <= 0.004) discard;
-  // Subtle darker border edge for crisp geometric separation
-  float edge = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y));
-  float shade = edge < 0.14 ? 0.78 : 1.0;
+  float minSide = min(v_sizePx.x, v_sizePx.y);
+  float edgePx = min(
+    min(v_uv.x, 1.0 - v_uv.x) * v_sizePx.x,
+    min(v_uv.y, 1.0 - v_uv.y) * v_sizePx.y
+  );
+  if (u_fillAlphaScale < 0.99) {
+    // Matched-pin highlight: exact pin shape with crisp colored outline and translucent interior
+    if (minSide <= 4.0 * u_dpr) {
+      o_color = v_rgba;
+      return;
+    }
+    float borderPx = clamp(minSide * 0.16, 1.4 * u_dpr, 2.5 * u_dpr);
+    if (edgePx <= borderPx) {
+      o_color = vec4(v_rgba.rgb, min(1.0, v_rgba.a * 1.05));
+    } else {
+      o_color = vec4(v_rgba.rgb, v_rgba.a * u_fillAlphaScale);
+    }
+    return;
+  }
+  // Normal physical pin: crisp pixel-clamped darker border
+  float borderPx = clamp(minSide * 0.14, 0.9 * u_dpr, 1.8 * u_dpr);
+  float shade = edgePx < borderPx ? 0.78 : 1.0;
   o_color = vec4(v_rgba.rgb * shade, v_rgba.a);
 }
 `
@@ -431,6 +456,8 @@ interface PinGlState {
     vbSize: WebGLUniformLocation | null
     viewportPx: WebGLUniformLocation | null
     minPx: WebGLUniformLocation | null
+    dpr: WebGLUniformLocation | null
+    fillAlphaScale: WebGLUniformLocation | null
   }
   tLoc: {
     vbSize: WebGLUniformLocation | null
@@ -446,6 +473,8 @@ export class PinOverlayRenderer {
   private triStaging = new Float32Array(16_384 * 6)
   private edgeStaging = new Float32Array(8_192 * 6)
   private highlightStaging = new Float32Array(512 * 8)
+  private hlTriStaging = new Float32Array(4_096 * 6)
+  private hlOutlineTriStaging = new Float32Array(4_096 * 6)
   private maxViewportW = 8192
   private maxViewportH = 8192
   public lastRenderedRectCount = 0
@@ -506,6 +535,8 @@ export class PinOverlayRenderer {
           vbSize: gl.getUniformLocation(rectProg, 'u_vbSize'),
           viewportPx: gl.getUniformLocation(rectProg, 'u_viewportPx'),
           minPx: gl.getUniformLocation(rectProg, 'u_minPx'),
+          dpr: gl.getUniformLocation(rectProg, 'u_dpr'),
+          fillAlphaScale: gl.getUniformLocation(rectProg, 'u_fillAlphaScale'),
         },
         tLoc: {
           vbSize: gl.getUniformLocation(triProg, 'u_vbSize'),
@@ -582,6 +613,26 @@ export class PinOverlayRenderer {
     const expanded = new Float32Array(next)
     expanded.set(this.highlightStaging)
     this.highlightStaging = expanded
+  }
+
+  private ensureHlTriCapacity(vertsNeeded: number): void {
+    const floatsNeeded = vertsNeeded * 6
+    if (this.hlTriStaging.length >= floatsNeeded) return
+    let next = this.hlTriStaging.length
+    while (next < floatsNeeded) next *= 2
+    const expanded = new Float32Array(next)
+    expanded.set(this.hlTriStaging)
+    this.hlTriStaging = expanded
+  }
+
+  private ensureHlOutlineTriCapacity(vertsNeeded: number): void {
+    const floatsNeeded = vertsNeeded * 6
+    if (this.hlOutlineTriStaging.length >= floatsNeeded) return
+    let next = this.hlOutlineTriStaging.length
+    while (next < floatsNeeded) next *= 2
+    const expanded = new Float32Array(next)
+    expanded.set(this.hlOutlineTriStaging)
+    this.hlOutlineTriStaging = expanded
   }
 
   render(pinStore: PinPackStore | null, params: PinRenderParams): void {
@@ -805,16 +856,76 @@ export class PinOverlayRenderer {
       }
     }
 
-    // 3) Net↔Pin real-time matched pin highlight boxes (always visible across all zooms)
+    // 3) Net↔Pin real-time matched pin highlights drawn on exact physical RECT & POLYGON pin geometry
+    // (no fixed 0.04 um bbox bloat that obscures cells at high zoom)
     let hlCount = 0
+    let hlTriVertCount = 0
+    let hlOutlineTriVertCount = 0
     if (matchedPins.length > 0) {
-      const padUm = Math.max(0.04, 4.5 / Math.max(0.1, pxPerUm))
+      const pushHlRect = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number, a: number) => {
+        this.ensureHighlightCapacity(hlCount + 1)
+        const off = hlCount * 8
+        this.highlightStaging[off] = x0 - vbX
+        this.highlightStaging[off + 1] = -y1 - vbY
+        this.highlightStaging[off + 2] = x1 - vbX
+        this.highlightStaging[off + 3] = -y0 - vbY
+        this.highlightStaging[off + 4] = r
+        this.highlightStaging[off + 5] = g
+        this.highlightStaging[off + 6] = b
+        this.highlightStaging[off + 7] = a
+        hlCount++
+      }
+
+      const pushHlOutlineRibbon = (
+        ax: number,
+        ay: number,
+        bx: number,
+        by: number,
+        halfUm: number,
+        r: number,
+        g: number,
+        b: number,
+        a: number,
+      ) => {
+        const dx = bx - ax
+        const dy = by - ay
+        const len = Math.hypot(dx, dy)
+        if (len <= 1e-9) return
+        const ux = dx / len
+        const uy = dy / len
+        const nx = -uy * halfUm
+        const ny = ux * halfUm
+        const ex = ux * halfUm
+        const ey = uy * halfUm
+        const x0 = ax - ex, y0 = ay - ey
+        const x1 = bx + ex, y1 = by + ey
+        this.ensureHlOutlineTriCapacity(hlOutlineTriVertCount + 6)
+        const buf = this.hlOutlineTriStaging
+        let off = hlOutlineTriVertCount * 6
+        const writeV = (vx: number, vy: number) => {
+          buf[off] = vx
+          buf[off + 1] = vy
+          buf[off + 2] = r
+          buf[off + 3] = g
+          buf[off + 4] = b
+          buf[off + 5] = a
+          off += 6
+        }
+        writeV(x0 + nx, y0 + ny)
+        writeV(x0 - nx, y0 - ny)
+        writeV(x1 + nx, y1 + ny)
+        writeV(x1 + nx, y1 + ny)
+        writeV(x0 - nx, y0 - ny)
+        writeV(x1 - nx, y1 - ny)
+        hlOutlineTriVertCount += 6
+      }
+
+      const cullPadUm = 2.0 / Math.max(0.1, pxPerUm)
       for (let i = 0; i < matchedPins.length; i++) {
         const mp = matchedPins[i]
         const [mx0, my0, mx1, my1] = mp.bbox
-        if (mx1 + padUm < cadX0 || mx0 - padUm > cadX1 || my1 + padUm < cadY0 || my0 - padUm > cadY1) continue
+        if (mx1 + cullPadUm < cadX0 || mx0 - cullPadUm > cadX1 || my1 + cullPadUm < cadY0 || my0 - cullPadUm > cadY1) continue
         const isFocused = params.focusedMatchedPinId === mp.id
-        const extra = isFocused ? padUm * 1.65 : padUm
         const hex = mp.use === 'CLOCK'
           ? '#a855f7'
           : mp.direction === 'OUTPUT'
@@ -823,37 +934,97 @@ export class PinOverlayRenderer {
               ? '#2563eb'
               : '#f59e0b'
         const [r, g, b] = hexToRgb(hex)
-        // Outer white halo + inner vibrant badge (camera-relative SVG coords in Float64)
-        this.ensureHighlightCapacity(hlCount + 2)
-        const o1 = hlCount * 8
-        this.highlightStaging[o1] = (mx0 - extra * 1.25) - vbX
-        this.highlightStaging[o1 + 1] = -(my1 + extra * 1.25) - vbY
-        this.highlightStaging[o1 + 2] = (mx1 + extra * 1.25) - vbX
-        this.highlightStaging[o1 + 3] = -(my0 - extra * 1.25) - vbY
-        this.highlightStaging[o1 + 4] = params.darkMode ? 0.06 : 1.0
-        this.highlightStaging[o1 + 5] = params.darkMode ? 0.09 : 1.0
-        this.highlightStaging[o1 + 6] = params.darkMode ? 0.16 : 1.0
-        this.highlightStaging[o1 + 7] = isFocused ? 0.96 : 0.85
-        hlCount++
+        const strokeAlpha = isFocused ? 1.0 : 0.94
+        const fillAlpha = isFocused ? 0.42 : 0.26
+        const outlineHalfUm = (isFocused ? 1.45 : 0.95) / Math.max(1e-4, pxPerUm)
 
-        const o2 = hlCount * 8
-        this.highlightStaging[o2] = (mx0 - extra * 0.72) - vbX
-        this.highlightStaging[o2 + 1] = -(my1 + extra * 0.72) - vbY
-        this.highlightStaging[o2 + 2] = (mx1 + extra * 0.72) - vbX
-        this.highlightStaging[o2 + 3] = -(my0 - extra * 0.72) - vbY
-        this.highlightStaging[o2 + 4] = r
-        this.highlightStaging[o2 + 5] = g
-        this.highlightStaging[o2 + 6] = b
-        this.highlightStaging[o2 + 7] = isFocused ? 1.0 : 0.92
-        hlCount++
+        const tmpl = mp.templateId >= 0 && mp.templateId < pinStore.templates.length
+          ? pinStore.templates[mp.templateId]
+          : undefined
+        const pin = tmpl && mp.pinIndex >= 0 && mp.pinIndex < tmpl.pins.length
+          ? tmpl.pins[mp.pinIndex]
+          : undefined
+
+        if (tmpl && pin && pin.shapes.length > 0) {
+          const tw = tmpl.widthUm
+          const th = tmpl.heightUm
+          const ox = mp.originX
+          const oy = mp.originY
+          for (let si = 0; si < pin.shapes.length; si++) {
+            const sh = pin.shapes[si]
+            if (!sh.isPolygon) {
+              const box = transformPinRectToWorld(
+                sh.coordsUm[0], sh.coordsUm[1], sh.coordsUm[2], sh.coordsUm[3],
+                tw, th, mp.orient, ox, oy,
+              )
+              if (box[2] + cullPadUm < cadX0 || box[0] - cullPadUm > cadX1 || box[3] + cullPadUm < cadY0 || box[1] - cullPadUm > cadY1) continue
+              if (isFocused) {
+                const haloUm = 1.6 / Math.max(1e-4, pxPerUm)
+                const hr = params.darkMode ? 0.06 : 1.0
+                const hg = params.darkMode ? 0.09 : 1.0
+                const hb = params.darkMode ? 0.16 : 1.0
+                pushHlRect(box[0] - haloUm, box[1] - haloUm, box[2] + haloUm, box[3] + haloUm, hr, hg, hb, 0.88)
+              }
+              pushHlRect(box[0], box[1], box[2], box[3], r, g, b, strokeAlpha)
+            } else {
+              const cached = getCachedTemplatePoly(sh)
+              const [lx0, ly0, lx1, ly1] = cached.localBbox
+              const box = transformPinRectToWorld(lx0, ly0, lx1, ly1, tw, th, mp.orient, ox, oy)
+              if (box[2] + cullPadUm < cadX0 || box[0] - cullPadUm > cadX1 || box[3] + cullPadUm < cadY0 || box[1] - cullPadUm > cadY1) continue
+              if (box[2] - box[0] < minPolySpanUm || box[3] - box[1] < minPolySpanUm || cached.tris.length === 0) {
+                pushHlRect(box[0], box[1], box[2], box[3], r, g, b, strokeAlpha)
+                continue
+              }
+              const npts = sh.coordsUm.length >> 1
+              tmpPoly.length = npts * 2
+              for (let k = 0; k < npts; k++) {
+                const [wx, wy] = transformLocalPoint(sh.coordsUm[k * 2], sh.coordsUm[k * 2 + 1], tw, th, mp.orient, ox, oy)
+                tmpPoly[k * 2] = wx - vbX
+                tmpPoly[k * 2 + 1] = -wy - vbY
+              }
+              const tris = cached.tris
+              this.ensureHlTriCapacity(hlTriVertCount + tris.length)
+              for (let t = 0; t < tris.length; t++) {
+                const vi = tris[t]
+                const off = hlTriVertCount * 6
+                this.hlTriStaging[off] = tmpPoly[vi * 2]
+                this.hlTriStaging[off + 1] = tmpPoly[vi * 2 + 1]
+                this.hlTriStaging[off + 2] = r
+                this.hlTriStaging[off + 3] = g
+                this.hlTriStaging[off + 4] = b
+                this.hlTriStaging[off + 5] = fillAlpha
+                hlTriVertCount++
+              }
+              const edges = cached.edges
+              for (let e = 0; e + 1 < edges.length; e += 2) {
+                const ia = edges[e]
+                const ib = edges[e + 1]
+                pushHlOutlineRibbon(
+                  tmpPoly[ia * 2],
+                  tmpPoly[ia * 2 + 1],
+                  tmpPoly[ib * 2],
+                  tmpPoly[ib * 2 + 1],
+                  outlineHalfUm,
+                  r,
+                  g,
+                  b,
+                  strokeAlpha,
+                )
+              }
+            }
+          }
+        } else {
+          // Fallback when template index is unavailable: exact pin bbox (no fixed micron inflation)
+          pushHlRect(mx0, my0, mx1, my1, r, g, b, strokeAlpha)
+        }
       }
     }
 
     this.lastRenderedRectCount = rectCount + hlCount
-    this.lastRenderedTriCount = Math.floor(triVertCount / 3)
+    this.lastRenderedTriCount = Math.floor((triVertCount + hlTriVertCount) / 3)
 
     if (this.use2d || !this.glState) {
-      this.render2d(fbW, fbH, dpr, vbW, vbH, rectCount, triVertCount, edgeVertCount, hlCount)
+      this.render2d(fbW, fbH, dpr, vbW, vbH, rectCount, triVertCount, edgeVertCount, hlCount, hlTriVertCount, hlOutlineTriVertCount)
       return
     }
 
@@ -869,6 +1040,8 @@ export class PinOverlayRenderer {
       gl.uniform2f(rLoc.vbSize, vbW, vbH)
       gl.uniform2f(rLoc.viewportPx, fbW, fbH)
       gl.uniform1f(rLoc.minPx, 1.5 * dpr)
+      gl.uniform1f(rLoc.dpr, dpr)
+      gl.uniform1f(rLoc.fillAlphaScale, 1.0)
       gl.bindVertexArray(rectVao)
       gl.bindBuffer(gl.ARRAY_BUFFER, rectBuf)
       gl.bufferData(gl.ARRAY_BUFFER, this.rectStaging.subarray(0, rectCount * 8), gl.STREAM_DRAW)
@@ -893,11 +1066,29 @@ export class PinOverlayRenderer {
       gl.useProgram(rectProg)
       gl.uniform2f(rLoc.vbSize, vbW, vbH)
       gl.uniform2f(rLoc.viewportPx, fbW, fbH)
-      gl.uniform1f(rLoc.minPx, 6.0 * dpr)
+      gl.uniform1f(rLoc.minPx, 3.5 * dpr)
+      gl.uniform1f(rLoc.dpr, dpr)
+      gl.uniform1f(rLoc.fillAlphaScale, 0.28)
       gl.bindVertexArray(rectVao)
       gl.bindBuffer(gl.ARRAY_BUFFER, rectBuf)
       gl.bufferData(gl.ARRAY_BUFFER, this.highlightStaging.subarray(0, hlCount * 8), gl.STREAM_DRAW)
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, hlCount)
+    }
+
+    if (hlTriVertCount > 0 || hlOutlineTriVertCount > 0) {
+      gl.useProgram(triProg)
+      gl.uniform2f(tLoc.vbSize, vbW, vbH)
+      gl.uniform2f(tLoc.viewportPx, fbW, fbH)
+      gl.bindVertexArray(triVao)
+      gl.bindBuffer(gl.ARRAY_BUFFER, triBuf)
+      if (hlTriVertCount > 0) {
+        gl.bufferData(gl.ARRAY_BUFFER, this.hlTriStaging.subarray(0, hlTriVertCount * 6), gl.STREAM_DRAW)
+        gl.drawArrays(gl.TRIANGLES, 0, hlTriVertCount)
+      }
+      if (hlOutlineTriVertCount > 0) {
+        gl.bufferData(gl.ARRAY_BUFFER, this.hlOutlineTriStaging.subarray(0, hlOutlineTriVertCount * 6), gl.STREAM_DRAW)
+        gl.drawArrays(gl.TRIANGLES, 0, hlOutlineTriVertCount)
+      }
     }
     gl.bindVertexArray(null)
   }
@@ -912,6 +1103,8 @@ export class PinOverlayRenderer {
     triVertCount: number,
     edgeVertCount: number,
     hlCount: number,
+    hlTriVertCount: number,
+    hlOutlineTriVertCount: number,
   ): void {
     const ctx = this.canvas.getContext('2d')
     if (!ctx) return
@@ -920,7 +1113,7 @@ export class PinOverlayRenderer {
     const sx = (rx: number) => (rx / vbW) * fbW
     const sy = (ry: number) => (ry / vbH) * fbH
 
-    const drawRectBuf = (buf: Float32Array, count: number, minPx: number) => {
+    const drawRectBuf = (buf: Float32Array, count: number, minPx: number, outlineOnlyScale: number) => {
       for (let i = 0; i < count; i++) {
         const off = i * 8
         const x0 = sx(buf[off])
@@ -931,25 +1124,41 @@ export class PinOverlayRenderer {
         const h = Math.max(minPx, y1 - y0)
         const cx = (x0 + x1) * 0.5 - w * 0.5
         const cy = (y0 + y1) * 0.5 - h * 0.5
-        ctx.fillStyle = `rgba(${Math.round(buf[off + 4] * 255)},${Math.round(buf[off + 5] * 255)},${Math.round(buf[off + 6] * 255)},${buf[off + 7]})`
-        ctx.fillRect(cx, cy, w, h)
+        const r = Math.round(buf[off + 4] * 255)
+        const g = Math.round(buf[off + 5] * 255)
+        const b = Math.round(buf[off + 6] * 255)
+        const a = buf[off + 7]
+        if (outlineOnlyScale < 0.99 && Math.min(w, h) > 4 * dpr) {
+          ctx.fillStyle = `rgba(${r},${g},${b},${a * outlineOnlyScale})`
+          ctx.fillRect(cx, cy, w, h)
+          ctx.strokeStyle = `rgba(${r},${g},${b},${Math.min(1, a * 1.05)})`
+          ctx.lineWidth = Math.max(1.4 * dpr, Math.min(2.5 * dpr, Math.min(w, h) * 0.16))
+          ctx.strokeRect(cx, cy, w, h)
+        } else {
+          ctx.fillStyle = `rgba(${r},${g},${b},${a})`
+          ctx.fillRect(cx, cy, w, h)
+        }
       }
     }
 
-    if (rectCount > 0) drawRectBuf(this.rectStaging, rectCount, 1.5 * dpr)
-    if (triVertCount >= 3) {
-      for (let i = 0; i + 2 < triVertCount; i += 3) {
+    const drawTriBuf = (buf: Float32Array, count: number) => {
+      for (let i = 0; i + 2 < count; i += 3) {
         const o0 = i * 6
         const o1 = (i + 1) * 6
         const o2 = (i + 2) * 6
-        ctx.fillStyle = `rgba(${Math.round(this.triStaging[o0 + 2] * 255)},${Math.round(this.triStaging[o0 + 3] * 255)},${Math.round(this.triStaging[o0 + 4] * 255)},${this.triStaging[o0 + 5]})`
+        ctx.fillStyle = `rgba(${Math.round(buf[o0 + 2] * 255)},${Math.round(buf[o0 + 3] * 255)},${Math.round(buf[o0 + 4] * 255)},${buf[o0 + 5]})`
         ctx.beginPath()
-        ctx.moveTo(sx(this.triStaging[o0]), sy(this.triStaging[o0 + 1]))
-        ctx.lineTo(sx(this.triStaging[o1]), sy(this.triStaging[o1 + 1]))
-        ctx.lineTo(sx(this.triStaging[o2]), sy(this.triStaging[o2 + 1]))
+        ctx.moveTo(sx(buf[o0]), sy(buf[o0 + 1]))
+        ctx.lineTo(sx(buf[o1]), sy(buf[o1 + 1]))
+        ctx.lineTo(sx(buf[o2]), sy(buf[o2 + 1]))
         ctx.closePath()
         ctx.fill()
       }
+    }
+
+    if (rectCount > 0) drawRectBuf(this.rectStaging, rectCount, 1.5 * dpr, 1.0)
+    if (triVertCount >= 3) {
+      drawTriBuf(this.triStaging, triVertCount)
       if (edgeVertCount >= 2) {
         ctx.lineWidth = Math.max(1, dpr)
         for (let i = 0; i + 1 < edgeVertCount; i += 2) {
@@ -963,6 +1172,8 @@ export class PinOverlayRenderer {
         }
       }
     }
-    if (hlCount > 0) drawRectBuf(this.highlightStaging, hlCount, 6.0 * dpr)
+    if (hlCount > 0) drawRectBuf(this.highlightStaging, hlCount, 3.5 * dpr, 0.28)
+    if (hlTriVertCount >= 3) drawTriBuf(this.hlTriStaging, hlTriVertCount)
+    if (hlOutlineTriVertCount >= 3) drawTriBuf(this.hlOutlineTriStaging, hlOutlineTriVertCount)
   }
 }
