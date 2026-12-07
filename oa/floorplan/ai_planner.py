@@ -31,6 +31,9 @@ from common.sanity_db import Database as HostDatabase
 from oa.sanity_ai_connections import ConnectionStore, is_vwp
 from oa.sanity_ai_model import OAAdvisor, OASettings
 
+from .ai_python_sandbox import MAX_CODE_CHARS as PY_MAX_CODE_CHARS
+from .ai_python_sandbox import run_sandboxed_python, sandbox_enabled
+
 FLOORPLAN_AI_PROMPT_VERSION = "oa-floorplan-copilot-v3"
 FLOORPLAN_COMMAND_SCHEMA_VERSION = "design_atlas.fp_ai_command.v1"
 TOP_AI_PROMPT_VERSION = "oa-top-floorplan-copilot-v1"
@@ -41,7 +44,7 @@ MAX_ACTIONS_PER_PLAN = 16
 MAX_QUERIES_PER_PLAN = 4
 MAX_QUERY_LIMIT = 30
 MAX_CONTEXT_BYTES = 64 * 1024
-MAX_QUERY_RESULTS_BYTES = 64 * 1024
+MAX_QUERY_RESULTS_BYTES = 96 * 1024
 INTERACTIVE_MAX_OUTPUT_TOKENS = 1024
 TRANSIENT_RETRY_CODES = frozenset({
     "AI_CONNECT_FAILED",
@@ -50,6 +53,10 @@ TRANSIENT_RETRY_CODES = frozenset({
     "INVALID_AI_RESPONSE",
 })
 TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (0.35, 0.85)
+# Server-side sandboxed Python ``compute`` steps per planning request (each costs one extra LLM turn).
+MAX_COMPUTE_STEPS = 2
+COMPUTE_START_BUDGET_S = 35.0
+MAX_COMPUTE_RESULT_CHARS = 4000
 _LOG = logging.getLogger(__name__)
 
 ALLOWED_MODES = frozenset({"execute", "query", "clarify", "unsupported", "reply"})
@@ -282,6 +289,18 @@ _REVIEW_QUERY_SECTION = """
    -> 포트 핀 및 매크로/셀 물리 핀의 이름, 방향, 레이어, 변(side), 좌표(x,y) 반환
 4) 보조 조회: query.modules{pattern?,parentPath?,maxDepth?,sortBy?,limit?}, query.cts_clocks{pattern?,limit?}, query.cts_sinks{clock?,status?,sortBy?,limit?}, query.hotspots{mode,routingLayer?,thresholdPct?,topN?}, query.bounds_oob{limit?}, query.metrics{pattern?,limit?}, query.steps{}, query.versions{pattern?,limit?}, query.checklist_views{itemQuery?}, query.sandbox_drc{}"""
 
+_COMPUTE_SECTION = """
+계산 툴 (면적·거리·합계·평균·비율·Util·개수·좌표 산출 등 숫자 계산은 암산하지 말고 반드시 사용):
+6) 계산: {"mode":"compute","reply":"짧은 안내","code":"파이썬 코드"}
+   - 서버 샌드박스의 제한 Python으로 실행됩니다. 변수 context(=context_digest), results(=query_results 목록, 각 항목의 rows)를 읽을 수 있습니다.
+   - 허용: 산술·if/for/while·def/lambda·컴프리헨션·f-string·try/except, len/sum/min/max/sorted/round/abs/range/zip/enumerate/map/filter, import math·statistics·itertools·collections(Counter/defaultdict)·functools(reduce).
+   - 금지: 파일·네트워크·os/sys/numpy, class, '_'로 시작하는 이름/속성, str.format(대신 f-string).
+   - 최종 값은 result 변수에 넣거나 print()로 출력하세요. 실행 결과는 query_results에 queryType="python.run"(ok/result/stdout/error)으로 추가되어 다음 응답에서 볼 수 있습니다.
+   - 숫자를 답하거나 액션 좌표·크기를 정할 때는 compute 결과 값을 그대로 사용하세요. error가 있으면 코드를 고쳐 다시 compute 하세요.
+   예시: {"mode":"compute","reply":"조회된 셀들의 중심 좌표와 최대 간격을 계산합니다.","code":"import math\\nrows=[r for q in results for r in q.get('rows',[]) if 'x' in r]\\ncx=sum(r['x'] for r in rows)/len(rows)\\ncy=sum(r['y'] for r in rows)/len(rows)\\nresult={'center':[round(cx,2),round(cy,2)],'max_gap_um':round(max(math.dist((a['x'],a['y']),(b['x'],b['y'])) for a in rows for b in rows),2)}"}"""
+
+_COMPUTE_DONE_NOTE = "\n주의: 계산(compute) 한도에 도달했습니다. query_results의 python.run 결과를 사용해 compute 없이 최종 응답하세요."
+
 FLOORPLAN_PLANNER_PROMPT = (
     _REVIEW_CORE_PROMPT
     + _REVIEW_CTS_SECTION
@@ -341,11 +360,22 @@ _RE_MODULE_INTENT = re.compile(r"모듈|module|색칠|하이라이트|highlight|
 _RE_TOP_CATALOG_INTENT = re.compile(r"db|실제|교체|swap|갈아|카탈로그|catalog|버전|area|블록|추가|blackbox|저장|계획|plan", re.I)
 
 
+def _compute_prompt_suffix(compute_available: bool, compute_used: bool) -> str:
+    if compute_available:
+        return _COMPUTE_SECTION
+    if compute_used:
+        return _COMPUTE_DONE_NOTE
+    return ""
+
+
 def build_floorplan_planner_prompt(
     workspace_mode: str,
     message: str,
     context_digest: dict[str, Any],
     hop: int = 0,
+    *,
+    compute_available: bool = False,
+    compute_used: bool = False,
 ) -> tuple[str, str]:
     """Build a compact, intent-scoped system prompt to cut prefill tokens and help small LLMs."""
     if workspace_mode == "top_planner":
@@ -353,9 +383,11 @@ def build_floorplan_planner_prompt(
         if hop >= MAX_HOPS - 1:
             prompt = prompt.replace(
                 '\nTOP Queries (mode="query"):\nquery.top_diagnose{}, query.top_blocks{pattern?,onlyIssues?:bool}, query.top_buses{protocol?,inst?,onlyDetour?:bool}, query.top_catalog{pattern?}\n',
-                "\n주의: 마지막 hop이므로 mode=\"query\"를 쓰지 말고 execute/clarify/unsupported/reply 중 하나만 반환하세요.\n",
+                "\n주의: 마지막 hop이므로 mode=\"query\"를 쓰지 말고 execute/clarify/unsupported/reply"
+                + ("/compute" if compute_available else "")
+                + " 중 하나만 반환하세요.\n",
             )
-        return prompt, TOP_AI_PROMPT_VERSION
+        return prompt + _compute_prompt_suffix(compute_available, compute_used), TOP_AI_PROMPT_VERSION
 
     avail = context_digest.get("available_data") if isinstance(context_digest.get("available_data"), dict) else {}
     state = context_digest.get("active_state") if isinstance(context_digest.get("active_state"), dict) else {}
@@ -375,7 +407,12 @@ def build_floorplan_planner_prompt(
     if hop < MAX_HOPS - 1:
         parts.append(_REVIEW_QUERY_SECTION)
     else:
-        parts.append("\n주의: 마지막 hop이므로 mode=\"query\"를 쓰지 말고 execute/clarify/unsupported/reply 중 하나만 반환하세요.")
+        parts.append(
+            "\n주의: 마지막 hop이므로 mode=\"query\"를 쓰지 말고 execute/clarify/unsupported/reply"
+            + ("/compute" if compute_available else "")
+            + " 중 하나만 반환하세요."
+        )
+    parts.append(_compute_prompt_suffix(compute_available, compute_used))
     return "".join(parts), FLOORPLAN_AI_PROMPT_VERSION
 
 
@@ -455,7 +492,7 @@ class FloorplanAiPlanInput(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     context_digest: dict[str, Any]
     conversation_history: list[FloorplanChatTurn] = Field(default_factory=list, max_length=12)
-    query_results: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
+    query_results: list[dict[str, Any]] = Field(default_factory=list, max_length=16)
     hop: int = Field(default=0, ge=0, le=MAX_HOPS)
     workspace_mode: Literal["review", "top_planner"] = "review"
     connection_id: str | None = Field(default=None, max_length=80)
@@ -2863,7 +2900,7 @@ def _relax_advisor_for_retry(advisor: OAAdvisor) -> OAAdvisor:
 _MAX_STREAM_THINKING_CHARS = 4000
 _RE_OPEN_THINK_TAG = re.compile(r"<(?:think|thinking|reasoning|thought)\b[^>]*>", re.I)
 _RE_CLOSE_THINK_TAG = re.compile(r"</(?:think|thinking|reasoning|thought)>", re.I)
-_RE_STREAM_MODE = re.compile(r'"mode"\s*:\s*"(execute|query|clarify|unsupported|reply)"')
+_RE_STREAM_MODE = re.compile(r'"mode"\s*:\s*"(execute|query|clarify|unsupported|reply|compute)"')
 _RE_STREAM_ACTION_TYPE = re.compile(r'"type"\s*:\s*"((?:[a-z0-9_]+\.[a-z0-9_]+)|get_(?:cells|nets|pins))"')
 
 _STREAM_MODE_STATUS: dict[str, str] = {
@@ -2872,6 +2909,7 @@ _STREAM_MODE_STATUS: dict[str, str] = {
     "clarify": "추가 확인이 필요한 선택지를 정리하고 있습니다…",
     "unsupported": "지원 범위와 대안을 정리하고 있습니다…",
     "reply": "분석 결과를 정리하고 있습니다…",
+    "compute": "Python 계산 코드를 작성하고 있습니다…",
 }
 
 
@@ -3092,6 +3130,134 @@ class _LivePlanStreamParser:
             self._tag_buf = ""
 
 
+# ---------------------------------------------------------------------------
+# Sandboxed Python ``compute`` steps (server-side, never reach the browser as actions)
+# ---------------------------------------------------------------------------
+
+_COMPUTE_MODE_ALIASES = frozenset({
+    "compute", "python", "python.run", "run_python", "calc", "calculate", "calculation", "code", "eval",
+})
+_COMPUTE_TOOL_ALIASES = frozenset({
+    "python.run", "python", "run_python", "compute", "calc", "calculate", "python_exec", "exec_python",
+})
+_RE_PY_FENCE = re.compile(r"```(?:python|py|python3)[ \t]*\r?\n(.*?)```", re.S | re.I)
+
+
+def _first_code_field(obj: dict[str, Any]) -> str | None:
+    for key in ("code", "python", "script", "source"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+    return None
+
+
+def _extract_compute_request(raw_value: Any, workspace_mode: str) -> tuple[str, str] | None:
+    """Return ``(code, reply)`` when the model asked for a sandboxed Python computation."""
+    if not isinstance(raw_value, dict):
+        return None
+    obj = raw_value
+    if "mode" not in obj and not any(k in obj for k in ("actions", "queries", "code")):
+        for wrap_key in ("plan", "response", "result", "output", "data"):
+            inner = obj.get(wrap_key)
+            if isinstance(inner, dict) and ("mode" in inner or "code" in inner):
+                obj = inner
+                break
+    reply = _clean_str(obj.get("reply") or obj.get("message"), 400) or ""
+    raw_mode = obj.get("mode")
+    mode = raw_mode.strip().lower() if isinstance(raw_mode, str) else ""
+    code = _first_code_field(obj)
+    has_plan_items = bool(obj.get("actions")) or bool(obj.get("queries"))
+    if code and (mode in _COMPUTE_MODE_ALIASES or (not mode and not has_plan_items)):
+        return code[:PY_MAX_CODE_CHARS + 1], reply
+
+    def _tool_items(key: str) -> list[dict[str, Any]]:
+        items = obj.get(key)
+        if not isinstance(items, list) or not items:
+            return []
+        flat = [_unwrap_tool_call_dict(it) for it in items if isinstance(it, dict)]
+        if len(flat) != len(items):
+            return []
+        for it in flat:
+            name = it.get("type") or it.get("tool") or it.get("name") or it.get("query") or it.get("action")
+            if not (isinstance(name, str) and name.strip().lower() in _COMPUTE_TOOL_ALIASES and _first_code_field(it)):
+                return []
+        return flat
+
+    # Weak-model slip: python placed as the only query/action items.
+    for key in ("queries", "actions", "tool_calls"):
+        items = _tool_items(key)
+        if items:
+            joined = "\n\n".join(str(_first_code_field(it)) for it in items)
+            return joined[:PY_MAX_CODE_CHARS + 1], reply
+    _ = workspace_mode
+    return None
+
+
+def parse_lenient_floorplan_plan(content: str) -> dict[str, Any]:
+    """``parse_lenient_floorplan_json`` plus support for compute code sent as a fenced python block."""
+    if isinstance(content, str):
+        fence = _RE_PY_FENCE.search(content)
+        if fence:
+            remainder = content[: fence.start()] + content[fence.end():]
+            try:
+                obj = parse_lenient_floorplan_json(remainder) if remainder.strip() else {}
+            except ReviewError:
+                obj = {}
+            mode = obj.get("mode") if isinstance(obj, dict) else None
+            if isinstance(mode, str) and mode.strip().lower() in _COMPUTE_MODE_ALIASES:
+                if not _first_code_field(obj):
+                    obj = {**obj, "code": fence.group(1)}
+                return obj
+    return parse_lenient_floorplan_json(content)
+
+
+def _compact_json_preview(value: Any, limit: int) -> str:
+    try:
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        text = str(value)
+    return text if len(text) <= limit else text[: limit - 1] + "\u2026"
+
+
+def _build_computation_entry(code: str, reply: str, res: dict[str, Any], elapsed_ms: int, step: int) -> dict[str, Any]:
+    ok = bool(res.get("ok"))
+    entry: dict[str, Any] = {
+        "queryType": "python.run",
+        "title": f"Python \uacc4\uc0b0 #{step}",
+        "code": code[:PY_MAX_CODE_CHARS],
+        "ok": ok,
+        "elapsed_ms": max(0, int(elapsed_ms)),
+    }
+    if reply:
+        entry["purpose"] = reply[:300]
+    if "result" in res:
+        result_text = _compact_json_preview(res["result"], MAX_COMPUTE_RESULT_CHARS + 1)
+        entry["result"] = res["result"] if len(result_text) <= MAX_COMPUTE_RESULT_CHARS else result_text[:MAX_COMPUTE_RESULT_CHARS] + "\u2026"
+    stdout = res.get("stdout")
+    if isinstance(stdout, str) and stdout:
+        entry["stdout"] = stdout[:MAX_COMPUTE_RESULT_CHARS]
+    if not ok:
+        entry["error_type"] = str(res.get("error_type") or "Error")[:60]
+        entry["error"] = str(res.get("error") or "\uacc4\uc0b0\uc5d0 \uc2e4\ud328\ud588\uc2b5\ub2c8\ub2e4.")[:600]
+        entry["summary"] = f"\uc624\ub958({entry['error_type']}): {entry['error'][:160]}"
+    elif "result" in res:
+        entry["summary"] = f"\uacb0\uacfc: {_compact_json_preview(res['result'], 180)}"
+    elif entry.get("stdout"):
+        entry["summary"] = f"\ucd9c\ub825: {entry['stdout'].strip().splitlines()[0][:180] if entry['stdout'].strip() else ''}"
+    else:
+        entry["summary"] = "\uc2e4\ud589 \uc644\ub8cc (result/print \uac12 \uc5c6\uc74c)"
+    return entry
+
+
+def _compute_budget_reply(reply: str, computations: list[dict[str, Any]]) -> str:
+    last_ok = next((c for c in reversed(computations) if c.get("ok")), None)
+    if last_ok is not None:
+        base = reply or "\uacc4\uc0b0 \uacb0\uacfc\uc785\ub2c8\ub2e4."
+        detail = last_ok.get("stdout") if not ("result" in last_ok) else _compact_json_preview(last_ok.get("result"), 600)
+        return f"{base}\n{str(detail or '').strip()}"[:1200]
+    return "\uacc4\uc0b0 \ub2e8\uacc4 \ud55c\ub3c4\uc5d0 \ub3c4\ub2ec\ud588\uc2b5\ub2c8\ub2e4. \uacc4\uc0b0 \ub300\uc0c1\uacfc \uc870\uac74\uc744 \uc870\uae08 \ub354 \uad6c\uccb4\uc801\uc73c\ub85c \uc54c\ub824\uc8fc\uc138\uc694."
+
+
 def plan_floorplan_command(
     advisor: OAAdvisor,
     body: FloorplanAiPlanInput,
@@ -3100,11 +3266,15 @@ def plan_floorplan_command(
     stream: bool = False,
     emit_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Execute one bounded ``OAAdvisor.infer_json`` turn with zero DB handles held.
+    """Execute one bounded planning request with zero DB handles held.
 
     Automatically retries transient upstream instability (5xx/429/disconnects/timeouts/
     empty-gateway-bodies) within a tight wall-clock budget, relaxing ``json_mode`` on
     retry and degrading weak-model schema slips gracefully instead of returning HTTP 502.
+    When the model returns ``mode="compute"`` the code runs in the isolated Python sandbox
+    (``ai_python_sandbox``) and the result is appended to ``query_results`` for up to
+    ``MAX_COMPUTE_STEPS`` extra server-internal turns; executed steps are returned as
+    ``computations`` so the browser can display them and carry them into later hops.
     When ``stream=True`` and ``emit_event`` is provided, live thinking/progress events are
     emitted incrementally without persisting verbose logs.
     """
@@ -3125,12 +3295,6 @@ def plan_floorplan_command(
         "hop": body.hop,
     })
 
-    prompt, prompt_version = build_floorplan_planner_prompt(
-        ws_mode,
-        body.message,
-        body.context_digest,
-        body.hop,
-    )
     compact_context = _prune_context_digest(body.context_digest, ws_mode, body.message, body.hop)
     schema_version = TOP_COMMAND_SCHEMA_VERSION if ws_mode == "top_planner" else FLOORPLAN_COMMAND_SCHEMA_VERSION
 
@@ -3154,102 +3318,168 @@ def plan_floorplan_command(
     requested_model_name = getattr(settings_obj, "model", None)
     retry_budget_s = max(10.0, min(float(settings_timeout or 60), 50.0))
 
-    t0 = time.perf_counter()
+    request_t0 = time.perf_counter()
     retry_reasons: list[str] = []
     attempts = 0
-    raw_value: Any = None
+    llm_ms = 0
+    compute_ms = 0
     metadata: dict[str, Any] = {}
-    current_advisor = fast_advisor
-    use_upstream_stream = bool(stream and emit_event is not None)
+    advisor_state = {"current": fast_advisor, "use_stream": bool(stream and emit_event is not None)}
 
-    max_attempts = 1 + len(TRANSIENT_RETRY_DELAYS)
-    for attempt_idx in range(max_attempts):
-        attempts = attempt_idx + 1
-        stream_parser = _LivePlanStreamParser(settings_api, _emit) if use_upstream_stream else None
-
-        def _observer(phase: str) -> None:
-            if phase == "SENDING":
-                _emit({
-                    "type": "status",
-                    "phase": "connecting",
-                    "label": "OA AI 모델에 요청을 보내고 있습니다…",
-                    **({"model": requested_model_name} if requested_model_name else {}),
-                    "attempt": attempts,
-                })
-            elif phase == "SERVER_RESPONDED":
-                _emit({
-                    "type": "status",
-                    "phase": "thinking",
-                    "label": "AI가 생각 중입니다…",
-                    **({"model": requested_model_name} if requested_model_name else {}),
-                })
-            elif phase == "VALIDATING":
-                if stream_parser is not None:
-                    stream_parser.flush()
-                _emit({"type": "status", "phase": "validating", "label": "생성된 계획을 검증하고 있습니다…"})
-
-        obs_advisor = (
-            current_advisor.with_observer(_observer)
-            if emit_event is not None and hasattr(current_advisor, "with_observer")
-            else current_advisor
-        )
-
+    def _infer_once(prompt: str, prompt_version: str) -> tuple[Any, dict[str, Any]]:
+        """One LLM planning turn with bounded transient retries."""
+        nonlocal attempts, llm_ms
+        t0 = time.perf_counter()
+        max_attempts = 1 + len(TRANSIENT_RETRY_DELAYS)
         try:
-            try:
-                raw_value, metadata = obs_advisor.infer_json(
-                    packet,
-                    prompt,
-                    prompt_version,
-                    decoder=parse_lenient_floorplan_json,
-                    lenient_content=True,
-                    max_output_tokens=INTERACTIVE_MAX_OUTPUT_TOKENS,
-                    stream=use_upstream_stream,
-                    on_chunk=(stream_parser.feed if stream_parser is not None else None),
-                )
-            except TypeError:
-                # Backwards-compatible fallback for minimal test doubles implementing infer_json(packet, prompt, version)
-                raw_value, metadata = obs_advisor.infer_json(packet, prompt, prompt_version)
-            break
-        except ReviewError as exc:
-            err_code = str(getattr(exc, "code", "") or "")
-            elapsed = time.perf_counter() - t0
-            can_retry = (
-                err_code in TRANSIENT_RETRY_CODES
-                and attempt_idx < len(TRANSIENT_RETRY_DELAYS)
-                and elapsed + TRANSIENT_RETRY_DELAYS[attempt_idx] + 4.0 < retry_budget_s
-            )
-            if not can_retry:
-                _LOG.warning(
-                    "Floorplan AI failed after %d attempt(s): code=%s workspace=%s elapsed_ms=%d",
-                    attempts,
-                    err_code,
-                    ws_mode,
-                    int(elapsed * 1000),
-                )
-                raise
-            retry_reasons.append(err_code)
-            _LOG.warning(
-                "Floorplan AI transient failure (attempt %d/%d, code=%s); retrying after %.2fs",
-                attempts,
-                max_attempts,
-                err_code,
-                TRANSIENT_RETRY_DELAYS[attempt_idx],
-            )
-            _emit({
-                "type": "status",
-                "phase": "retrying",
-                "label": f"일시적 응답 오류로 안정 모드로 재시도 중… ({attempts + 1}/{max_attempts})",
-                "attempt": attempts + 1,
-            })
-            if err_code in {"AI_CALL_FAILED", "INVALID_AI_RESPONSE"}:
-                current_advisor = _relax_advisor_for_retry(current_advisor)
-                # Fall back to non-streaming POST if an upstream corporate gateway rejects stream=True.
-                use_upstream_stream = False
-            delay = TRANSIENT_RETRY_DELAYS[attempt_idx]
-            if delay > 0:
-                time.sleep(delay)
+            for attempt_idx in range(max_attempts):
+                attempts += 1
+                use_upstream_stream = advisor_state["use_stream"]
+                stream_parser = _LivePlanStreamParser(settings_api, _emit) if use_upstream_stream else None
 
-    llm_ms = int((time.perf_counter() - t0) * 1000)
+                def _observer(phase: str, _parser: _LivePlanStreamParser | None = stream_parser) -> None:
+                    if phase == "SENDING":
+                        _emit({
+                            "type": "status",
+                            "phase": "connecting",
+                            "label": "OA AI 모델에 요청을 보내고 있습니다…",
+                            **({"model": requested_model_name} if requested_model_name else {}),
+                            "attempt": attempts,
+                        })
+                    elif phase == "SERVER_RESPONDED":
+                        _emit({
+                            "type": "status",
+                            "phase": "thinking",
+                            "label": "AI가 생각 중입니다…",
+                            **({"model": requested_model_name} if requested_model_name else {}),
+                        })
+                    elif phase == "VALIDATING":
+                        if _parser is not None:
+                            _parser.flush()
+                        _emit({"type": "status", "phase": "validating", "label": "생성된 계획을 검증하고 있습니다…"})
+
+                current_advisor = advisor_state["current"]
+                obs_advisor = (
+                    current_advisor.with_observer(_observer)
+                    if emit_event is not None and hasattr(current_advisor, "with_observer")
+                    else current_advisor
+                )
+                try:
+                    try:
+                        return obs_advisor.infer_json(
+                            packet,
+                            prompt,
+                            prompt_version,
+                            decoder=parse_lenient_floorplan_plan,
+                            lenient_content=True,
+                            max_output_tokens=INTERACTIVE_MAX_OUTPUT_TOKENS,
+                            stream=use_upstream_stream,
+                            on_chunk=(stream_parser.feed if stream_parser is not None else None),
+                        )
+                    except TypeError:
+                        # Backwards-compatible fallback for minimal test doubles implementing infer_json(packet, prompt, version)
+                        return obs_advisor.infer_json(packet, prompt, prompt_version)
+                except ReviewError as exc:
+                    err_code = str(getattr(exc, "code", "") or "")
+                    elapsed = time.perf_counter() - t0
+                    can_retry = (
+                        err_code in TRANSIENT_RETRY_CODES
+                        and attempt_idx < len(TRANSIENT_RETRY_DELAYS)
+                        and elapsed + TRANSIENT_RETRY_DELAYS[attempt_idx] + 4.0 < retry_budget_s
+                    )
+                    if not can_retry:
+                        _LOG.warning(
+                            "Floorplan AI failed after %d attempt(s): code=%s workspace=%s elapsed_ms=%d",
+                            attempts,
+                            err_code,
+                            ws_mode,
+                            int(elapsed * 1000),
+                        )
+                        raise
+                    retry_reasons.append(err_code)
+                    _LOG.warning(
+                        "Floorplan AI transient failure (attempt %d/%d, code=%s); retrying after %.2fs",
+                        attempt_idx + 1,
+                        max_attempts,
+                        err_code,
+                        TRANSIENT_RETRY_DELAYS[attempt_idx],
+                    )
+                    _emit({
+                        "type": "status",
+                        "phase": "retrying",
+                        "label": f"일시적 응답 오류로 안정 모드로 재시도 중… ({attempt_idx + 2}/{max_attempts})",
+                        "attempt": attempt_idx + 2,
+                    })
+                    if err_code in {"AI_CALL_FAILED", "INVALID_AI_RESPONSE"}:
+                        advisor_state["current"] = _relax_advisor_for_retry(advisor_state["current"])
+                        # Fall back to non-streaming POST if an upstream corporate gateway rejects stream=True.
+                        advisor_state["use_stream"] = False
+                    delay = TRANSIENT_RETRY_DELAYS[attempt_idx]
+                    if delay > 0:
+                        time.sleep(delay)
+            raise ReviewError("AI_CALL_FAILED", "Floorplan AI retries exhausted")  # pragma: no cover
+        finally:
+            llm_ms += int((time.perf_counter() - t0) * 1000)
+
+    # Planning turns: the model may request up to MAX_COMPUTE_STEPS sandboxed Python computations,
+    # whose results are appended to query_results before the next (server-internal) turn.
+    computations: list[dict[str, Any]] = []
+    compute_warnings: list[str] = []
+    compute_enabled = sandbox_enabled()
+    prompt_version = FLOORPLAN_AI_PROMPT_VERSION
+    prompt = ""
+    raw_value: Any = None
+    while True:
+        compute_available = (
+            compute_enabled
+            and len(computations) < MAX_COMPUTE_STEPS
+            and (time.perf_counter() - request_t0) < COMPUTE_START_BUDGET_S
+        )
+        prompt, prompt_version = build_floorplan_planner_prompt(
+            ws_mode,
+            body.message,
+            body.context_digest,
+            body.hop,
+            compute_available=compute_available,
+            compute_used=bool(computations),
+        )
+        raw_value, metadata = _infer_once(prompt, prompt_version)
+        compute_req = _extract_compute_request(raw_value, ws_mode)
+        if compute_req is None:
+            break
+        code, compute_reply = compute_req
+        if not compute_available:
+            raw_value = {"mode": "reply", "reply": _compute_budget_reply(compute_reply, computations)}
+            compute_warnings.append(
+                "Python 계산 단계 한도에 도달해 마지막 계산 결과로 답변했습니다."
+                if computations
+                else "Python 계산 샌드박스를 사용할 수 없어 계산 요청을 실행하지 않았습니다."
+            )
+            break
+
+        step = len(computations) + 1
+        _emit({
+            "type": "status",
+            "phase": "querying",
+            "label": f"Python 샌드박스에서 계산 중… ({step}/{MAX_COMPUTE_STEPS})",
+        })
+        _emit({"type": "draft", **({"reply": compute_reply} if compute_reply else {}), "hint": "python.run", "hints": ["python.run"]})
+        t_compute = time.perf_counter()
+        sandbox_res = run_sandboxed_python(
+            code,
+            {"context": body.context_digest, "results": [*body.query_results, *computations]},
+        )
+        elapsed_compute_ms = int((time.perf_counter() - t_compute) * 1000)
+        compute_ms += elapsed_compute_ms
+        entry = _build_computation_entry(code, compute_reply, sandbox_res, elapsed_compute_ms, step)
+        computations.append(entry)
+        _emit({
+            "type": "thinking",
+            "delta": f"\n[Python 계산 #{step}]\n{entry['code'][:1200]}\n→ {entry['summary']}\n",
+        })
+        packet["query_results"] = [*body.query_results, *computations]
+        packet["compute_steps_used"] = len(computations)
+        packet["max_compute_steps"] = MAX_COMPUTE_STEPS
 
     repaired = isinstance(raw_value, dict) and bool(raw_value.get("_weak_repaired"))
     if isinstance(raw_value, dict):
@@ -3263,6 +3493,8 @@ def plan_floorplan_command(
         workspace_mode=ws_mode,
         graceful=True,
     )
+    if compute_warnings:
+        plan["warnings"] = [*(plan.get("warnings") or []), *compute_warnings][:8]
     public_meta = {
         "model": metadata.get("model"),
         "requested_model": metadata.get("requested_model"),
@@ -3273,7 +3505,8 @@ def plan_floorplan_command(
         "timing_ms": {
             "auth_ms": max(0, int(auth_ms)),
             "llm_ms": max(0, llm_ms),
-            "total_ms": max(0, int(auth_ms)) + max(0, llm_ms),
+            "total_ms": max(0, int(auth_ms)) + max(0, llm_ms) + max(0, compute_ms),
+            **({"compute_ms": compute_ms} if computations else {}),
         },
         "prompt_bytes": len(prompt.encode("utf-8")),
         "input_bytes": metadata.get("input_bytes"),
@@ -3283,10 +3516,15 @@ def plan_floorplan_command(
         "attempts": attempts,
         "retries": len(retry_reasons),
         **({"retry_reasons": retry_reasons} if retry_reasons else {}),
+        **({"compute_steps": len(computations)} if computations else {}),
         **({"finish_reason": metadata["finish_reason"]} if metadata.get("finish_reason") else {}),
         **({"truncated": True} if metadata.get("truncated") else {}),
     }
-    return {"plan": plan, "model_meta": public_meta}
+    return {
+        "plan": plan,
+        "model_meta": public_meta,
+        **({"computations": computations} if computations else {}),
+    }
 
 
 def iter_floorplan_command_sse(
