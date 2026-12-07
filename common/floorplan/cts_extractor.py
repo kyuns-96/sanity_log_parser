@@ -60,7 +60,8 @@ from .cts_pack import (
     build_cts_pack_artifacts,
     quantize_coord_u16,
 )
-from .models import FloorplanScene, oriented_size, point_in_polygon
+from .models import FloorplanScene, oriented_size, point_in_polygon, transform_local_point
+from .pin_pack import PIN_DIR_OUTPUT, PIN_USE_CLOCK
 
 CtsToolKind = Literal["icc2", "fc", "innovus", "def", "mixed"]
 CtsRoutingMode = Literal["full", "trunk", "none"]
@@ -89,7 +90,7 @@ _NET_CLAUSE_B_RE = re.compile(
     re.IGNORECASE,
 )
 _COMP_POS_B_RE = re.compile(
-    rb"-\s+(\S+)\s+(\S+).*?\+\s*(?:FIXED|PLACED|COVER)\s*\(\s*([+-]?\d+)\s+([+-]?\d+)\s*\)",
+    rb"-\s+(\S+)\s+(\S+).*?\+\s*(?:FIXED|PLACED|COVER)\s*\(\s*([+-]?\d+)\s+([+-]?\d+)\s*\)(?:\s+(FN|FS|FE|FW|N|S|E|W)\b)?",
     re.IGNORECASE | re.DOTALL,
 )
 _ROUTED_B_RE = re.compile(rb"\+\s*ROUTED\b(.*?)(?=\+\s*(?:USE|NONDEFAULTRULE|SHIELDNET|SOURCE|WEIGHT|PROPERTY|FIXEDBUMP|ORIGINAL|PATTERN|ESTCAP|XTALK)\b|$)", re.IGNORECASE | re.DOTALL)
@@ -827,12 +828,416 @@ def _extract_def_conn_slice(st_s: bytes) -> bytes:
     return st_s[1 : m.start()] if m else st_s[1:]
 
 
+_PREFERRED_CLK_OUT_PINS: frozenset[str] = frozenset({
+    "GCLK", "GCK", "ECK", "CLKOUT", "CKOUT", "CLK_OUT", "CGOUT", "GOUT", "CLK_O",
+    "Z", "ZN", "Z1", "ZN1", "Y", "Y1", "X", "X1", "Q", "QN", "OUT", "O", "O1", "CO",
+})
+_PREFERRED_CLK_IN_PINS: frozenset[str] = frozenset({
+    "CP", "CK", "CLK", "CLKA", "CLKB", "CLKW", "CLKR", "GCLK", "CPN", "CKN", "CLKN", "G", "GN", "A", "I", "IN",
+})
+
+
+@dataclass(slots=True)
+class _LefMasterPins:
+    width: float
+    height: float
+    # pin_name_upper -> (overall_bbox_center_uv, distinct_shape_centers_uv)
+    pins_by_up: dict[str, tuple[tuple[float, float], tuple[tuple[float, float], ...]]]
+    out_pins_up: tuple[str, ...]
+    clk_in_pins_up: tuple[str, ...]
+
+
+def _ensure_lef_macros_with_pins(
+    lef_paths: list[Path] | None,
+    lef_macros: dict[str, dict[str, Any]] | None,
+) -> dict[str, dict[str, Any]]:
+    """Return LEF macro metadata containing pin shapes/centers without re-parsing when already present."""
+    if lef_macros is not None:
+        if any(
+            isinstance(v, dict) and (v.get("pin_shapes") or v.get("pin_centers"))
+            for v in lef_macros.values()
+        ):
+            return lef_macros
+        if not lef_paths:
+            return lef_macros
+    if not lef_paths:
+        return {}
+    valid_paths = [p for p in lef_paths if p and p.is_file()]
+    if not valid_paths:
+        return lef_macros or {}
+    try:
+        from .def_lef_parser import parse_lef_macros
+
+        return parse_lef_macros(valid_paths, extract_pin_shapes=True)
+    except Exception:
+        return lef_macros or {}
+
+
+def _build_lef_pin_lookup(lef_macros: dict[str, dict[str, Any]]) -> dict[str, _LefMasterPins]:
+    """Precompute local `(u, v)` pin bbox centers and per-shape port centers for every LEF master."""
+    lookup: dict[str, _LefMasterPins] = {}
+    for mname, info in lef_macros.items():
+        if not isinstance(info, dict):
+            continue
+        w = float(info.get("width") or 0.0)
+        h = float(info.get("height") or 0.0)
+        pins_by_up: dict[str, tuple[tuple[float, float], tuple[tuple[float, float], ...]]] = {}
+        out_ranked: list[tuple[int, str]] = []
+        clk_in_ranked: list[tuple[int, str]] = []
+        seen_out: set[str] = set()
+        seen_clk_in: set[str] = set()
+
+        for raw_pin in info.get("pin_shapes") or ():
+            if len(raw_pin) < 4:
+                continue
+            p_str, dir_code, use_code, layer_groups = raw_pin[0], raw_pin[1], raw_pin[2], raw_pin[3]
+            p_up = str(p_str).strip().upper()
+            if not p_up:
+                continue
+            min_x = float("inf")
+            min_y = float("inf")
+            max_x = float("-inf")
+            max_y = float("-inf")
+            shape_centers: list[tuple[float, float]] = []
+            seen_q: set[tuple[int, int]] = set()
+            for _lname, rects, polys in layer_groups:
+                for x0, y0, x1, y1 in rects:
+                    if x0 < min_x:
+                        min_x = x0
+                    if y0 < min_y:
+                        min_y = y0
+                    if x1 > max_x:
+                        max_x = x1
+                    if y1 > max_y:
+                        max_y = y1
+                    if len(shape_centers) < 64:
+                        cx = 0.5 * (x0 + x1)
+                        cy = 0.5 * (y0 + y1)
+                        qk = (int(round(cx * 100.0)), int(round(cy * 100.0)))
+                        if qk not in seen_q:
+                            seen_q.add(qk)
+                            shape_centers.append((round(cx, 4), round(cy, 4)))
+                for poly in polys:
+                    if not poly:
+                        continue
+                    px0 = min(pt[0] for pt in poly)
+                    py0 = min(pt[1] for pt in poly)
+                    px1 = max(pt[0] for pt in poly)
+                    py1 = max(pt[1] for pt in poly)
+                    if px0 < min_x:
+                        min_x = px0
+                    if py0 < min_y:
+                        min_y = py0
+                    if px1 > max_x:
+                        max_x = px1
+                    if py1 > max_y:
+                        max_y = py1
+                    if len(shape_centers) < 64:
+                        cx = 0.5 * (px0 + px1)
+                        cy = 0.5 * (py0 + py1)
+                        qk = (int(round(cx * 100.0)), int(round(cy * 100.0)))
+                        if qk not in seen_q:
+                            seen_q.add(qk)
+                            shape_centers.append((round(cx, 4), round(cy, 4)))
+            if min_x <= max_x and min_y <= max_y:
+                overall = (round(0.5 * (min_x + max_x), 4), round(0.5 * (min_y + max_y), 4))
+                pins_by_up[p_up] = (overall, tuple(shape_centers) if shape_centers else (overall,))
+                if dir_code == PIN_DIR_OUTPUT and p_up not in seen_out:
+                    seen_out.add(p_up)
+                    out_ranked.append((0 if p_up in _PREFERRED_CLK_OUT_PINS else 1, p_up))
+                elif dir_code != PIN_DIR_OUTPUT and p_up not in seen_clk_in:
+                    if use_code == PIN_USE_CLOCK:
+                        seen_clk_in.add(p_up)
+                        clk_in_ranked.append((0, p_up))
+                    elif p_up in _PREFERRED_CLK_IN_PINS or _MACRO_CLK_PIN_RE.match(p_up):
+                        seen_clk_in.add(p_up)
+                        clk_in_ranked.append((1, p_up))
+
+        raw_centers = info.get("pin_centers")
+        if isinstance(raw_centers, dict):
+            for p_str, cval in raw_centers.items():
+                p_up = str(p_str).strip().upper()
+                if not p_up or p_up in pins_by_up or len(cval) < 2:
+                    continue
+                uv = (round(float(cval[0]), 4), round(float(cval[1]), 4))
+                pins_by_up[p_up] = (uv, (uv,))
+                dir_s = str(cval[2]).upper() if len(cval) >= 3 else ""
+                if dir_s == "OUTPUT" and p_up not in seen_out:
+                    seen_out.add(p_up)
+                    out_ranked.append((0 if p_up in _PREFERRED_CLK_OUT_PINS else 1, p_up))
+                elif dir_s != "OUTPUT" and p_up not in seen_clk_in and (
+                    p_up in _PREFERRED_CLK_IN_PINS or _MACRO_CLK_PIN_RE.match(p_up)
+                ):
+                    seen_clk_in.add(p_up)
+                    clk_in_ranked.append((1, p_up))
+
+        out_ranked.sort(key=lambda item: (item[0], item[1]))
+        clk_in_ranked.sort(key=lambda item: (item[0], item[1]))
+        if w > 0.0 or h > 0.0 or pins_by_up:
+            lookup[mname] = _LefMasterPins(
+                width=w,
+                height=h,
+                pins_by_up=pins_by_up,
+                out_pins_up=tuple(p for _, p in out_ranked),
+                clk_in_pins_up=tuple(p for _, p in clk_in_ranked),
+            )
+    return lookup
+
+
+class _NetSegEndpointIndex:
+    """Lazy 2 um spatial hash over a clock net's routed wire segment endpoints for O(1) pin snapping."""
+
+    __slots__ = ("_segs", "_buckets", "_built")
+    _CELL = 2.0
+
+    def __init__(self, segs: Sequence[tuple[str, float, float, float, float]]):
+        self._segs = segs
+        self._buckets: dict[tuple[int, int], list[tuple[float, float]]] = {}
+        self._built = False
+
+    @property
+    def has_points(self) -> bool:
+        return bool(self._segs)
+
+    def _ensure_built(self) -> None:
+        if self._built:
+            return
+        self._built = True
+        inv = 1.0 / self._CELL
+        buckets = self._buckets
+        for _lay, x0, y0, x1, y1 in self._segs:
+            k0 = (int(x0 * inv), int(y0 * inv))
+            b0 = buckets.get(k0)
+            if b0 is None:
+                buckets[k0] = [(x0, y0)]
+            else:
+                b0.append((x0, y0))
+            k1 = (int(x1 * inv), int(y1 * inv))
+            b1 = buckets.get(k1)
+            if b1 is None:
+                buckets[k1] = [(x1, y1)]
+            else:
+                b1.append((x1, y1))
+
+    def nearest_dist(self, x: float, y: float, max_dist_um: float) -> float:
+        if not self._segs:
+            return float("inf")
+        self._ensure_built()
+        inv = 1.0 / self._CELL
+        r = max(1, int(max_dist_um * inv) + 1)
+        cx = int(x * inv)
+        cy = int(y * inv)
+        best = float("inf")
+        buckets = self._buckets
+        for gx in range(cx - r, cx + r + 1):
+            for gy in range(cy - r, cy + r + 1):
+                pts = buckets.get((gx, gy))
+                if not pts:
+                    continue
+                for px, py in pts:
+                    d = abs(px - x) + abs(py - y)
+                    if d < best:
+                        best = d
+        return best
+
+    def endpoints_in_bbox(self, bx0: float, by0: float, bx1: float, by1: float, max_hits: int = 32) -> list[tuple[float, float]]:
+        if not self._segs:
+            return []
+        self._ensure_built()
+        inv = 1.0 / self._CELL
+        gx0 = int(bx0 * inv) - 1
+        gx1 = int(bx1 * inv) + 1
+        gy0 = int(by0 * inv) - 1
+        gy1 = int(by1 * inv) + 1
+        # Guard against scanning huge empty areas for mega-macros
+        if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 4096:
+            hits: list[tuple[float, float]] = []
+            for _lay, x0, y0, x1, y1 in self._segs:
+                if bx0 <= x0 <= bx1 and by0 <= y0 <= by1:
+                    hits.append((x0, y0))
+                    if len(hits) >= max_hits:
+                        return hits
+                if bx0 <= x1 <= bx1 and by0 <= y1 <= by1:
+                    hits.append((x1, y1))
+                    if len(hits) >= max_hits:
+                        return hits
+            return hits
+        hits = []
+        buckets = self._buckets
+        for gx in range(gx0, gx1 + 1):
+            for gy in range(gy0, gy1 + 1):
+                pts = buckets.get((gx, gy))
+                if not pts:
+                    continue
+                for px, py in pts:
+                    if bx0 <= px <= bx1 and by0 <= py <= by1:
+                        hits.append((px, py))
+                        if len(hits) >= max_hits:
+                            return hits
+        return hits
+
+
+def _scan_def_component_placements(
+    def_path: Path,
+    need_std: set[bytes],
+    dbu: float,
+) -> dict[str, tuple[float, float, str, str]]:
+    """Stream DEF `COMPONENTS` to extract `(llx_um, lly_um, master, orient)` ONLY for `need_std`."""
+    out: dict[str, tuple[float, float, str, str]] = {}
+    if not need_std or not def_path.is_file():
+        return out
+    inv_dbu = 1.0 / max(dbu, 1.0)
+    in_comp = False
+    cbuf = bytearray()
+    with _open_bin_maybe_gz(def_path) as f:
+        while True:
+            chunk = f.read(8 * 1024 * 1024)
+            if not chunk:
+                break
+            if not in_comp:
+                scan = bytes(cbuf[-64:]) + chunk
+                ms = re.search(rb"(?im)^[ \t]*COMPONENTS\b[^;]*;", scan)
+                if ms:
+                    in_comp = True
+                    cbuf = bytearray(scan[ms.end() :])
+                else:
+                    cbuf = bytearray(scan[-64:])
+                    continue
+            else:
+                cbuf.extend(chunk)
+            me = re.search(rb"(?im)^[ \t]*END[ \t]+COMPONENTS\b", cbuf)
+            if me:
+                work = bytes(cbuf[: me.start()])
+                in_comp = False
+            else:
+                ls = cbuf.rfind(b";")
+                if ls < 0:
+                    continue
+                work = bytes(cbuf[: ls + 1])
+                del cbuf[: ls + 1]
+            for stmt in work.split(b";"):
+                st_s = stmt.lstrip()
+                if len(st_s) < 6 or st_s[0] != 45:
+                    continue
+                toks = st_s[1:].split(None, 2)
+                if len(toks) < 2:
+                    continue
+                inst_clean = toks[0].replace(b"\\", b"")
+                if inst_clean not in need_std:
+                    continue
+                pm = _COMP_POS_B_RE.search(st_s)
+                if pm:
+                    x_um = round(int(pm.group(3)) * inv_dbu, 4)
+                    y_um = round(int(pm.group(4)) * inv_dbu, 4)
+                    orient_s = pm.group(5).decode("ascii", "replace").upper() if pm.group(5) else "N"
+                    master_s = toks[1].replace(b"\\", b"").decode("utf-8", "replace")
+                    out[inst_clean.decode("utf-8", "replace")] = (x_um, y_um, master_s, orient_s)
+            if not in_comp:
+                break
+    return out
+
+
+def _resolve_pin_world_xy(
+    inst: str,
+    pin: str,
+    *,
+    inst_info: dict[str, tuple[float, float, str, str]],
+    macro_size_map: dict[str, tuple[float, float]],
+    lef_pin_lookup: dict[str, _LefMasterPins],
+    net_ep_index: _NetSegEndpointIndex | None = None,
+    want_dir: Literal["in", "out", "any"] = "any",
+    fallback_xy: tuple[float, float] = (0.0, 0.0),
+    require_pin_match: bool = False,
+) -> tuple[float, float] | None:
+    """Resolve an instance's physical `(inst, pin)` world coordinate in CAD microns.
+
+    Priority:
+      1) Exact LEF pin center transformed by DEF 8-way orient (multi-port disambiguated via routed wire endpoints).
+      2) Routed clock-net wire endpoint landing inside the instance's oriented bbox (snapped to nearest LEF pin if close).
+      3) Canonical LEF clock-input / output pin for the master when `pin` is omitted or aliased.
+      4) Oriented cell/macro center (only when `require_pin_match=False`), else raw placement origin.
+    """
+    info = inst_info.get(inst)
+    if info is None:
+        info = inst_info.get(_norm_inst_key(inst))
+    if info is None:
+        return None if require_pin_match else fallback_xy
+
+    llx, lly, master, orient = info
+    m_pins = lef_pin_lookup.get(master)
+    if m_pins is not None and m_pins.width > 0.0 and m_pins.height > 0.0:
+        w, h = m_pins.width, m_pins.height
+    else:
+        msz = macro_size_map.get(inst) or macro_size_map.get(_norm_inst_key(inst))
+        w, h = msz if msz is not None else (0.0, 0.0)
+
+    pin_up = (pin or "").strip().upper()
+    if m_pins is not None and pin_up and pin_up in m_pins.pins_by_up:
+        overall_uv, shape_uvs = m_pins.pins_by_up[pin_up]
+        if len(shape_uvs) > 1 and net_ep_index is not None and net_ep_index.has_points:
+            best_xy: tuple[float, float] | None = None
+            best_d = 1.0001
+            for su, sv in shape_uvs:
+                wx, wy = transform_local_point(su, sv, w, h, orient, llx, lly)
+                d = net_ep_index.nearest_dist(wx, wy, 1.0)
+                if d < best_d:
+                    best_d = d
+                    best_xy = (wx, wy)
+            if best_xy is not None:
+                return best_xy
+        return transform_local_point(overall_uv[0], overall_uv[1], w, h, orient, llx, lly)
+
+    if w > 0.0 and h > 0.0 and net_ep_index is not None and net_ep_index.has_points:
+        ow, oh = oriented_size(w, h, orient)
+        hits = net_ep_index.endpoints_in_bbox(llx - 0.1, lly - 0.1, llx + ow + 0.1, lly + oh + 0.1)
+        if hits:
+            if m_pins is not None and m_pins.pins_by_up:
+                best_pin_xy: tuple[float, float] | None = None
+                best_pin_d = 0.5001
+                for overall_uv, _ in m_pins.pins_by_up.values():
+                    wx, wy = transform_local_point(overall_uv[0], overall_uv[1], w, h, orient, llx, lly)
+                    for hx, hy in hits:
+                        d = abs(wx - hx) + abs(wy - hy)
+                        if d < best_pin_d:
+                            best_pin_d = d
+                            best_pin_xy = (wx, wy)
+                if best_pin_xy is not None:
+                    return best_pin_xy
+            cx = llx + ow * 0.5
+            cy = lly + oh * 0.5
+            hx, hy = min(hits, key=lambda pt: abs(pt[0] - cx) + abs(pt[1] - cy))
+            return (round(hx, 4), round(hy, 4))
+
+    if m_pins is not None:
+        cand_pin = ""
+        if want_dir == "out" and m_pins.out_pins_up:
+            cand_pin = m_pins.out_pins_up[0]
+        elif want_dir == "in" and m_pins.clk_in_pins_up:
+            cand_pin = m_pins.clk_in_pins_up[0]
+        elif want_dir == "any":
+            if m_pins.clk_in_pins_up:
+                cand_pin = m_pins.clk_in_pins_up[0]
+            elif m_pins.out_pins_up:
+                cand_pin = m_pins.out_pins_up[0]
+        if cand_pin and cand_pin in m_pins.pins_by_up:
+            overall_uv = m_pins.pins_by_up[cand_pin][0]
+            return transform_local_point(overall_uv[0], overall_uv[1], w, h, orient, llx, lly)
+
+    if require_pin_match:
+        return None
+    if w > 0.0 and h > 0.0:
+        ow, oh = oriented_size(w, h, orient)
+        return (round(llx + ow * 0.5, 4), round(lly + oh * 0.5, 4))
+    return (llx, lly)
+
+
 def extract_cts_from_def(
     def_path: Path,
     scene: FloorplanScene,
     *,
     routing_mode: CtsRoutingMode = "full",
     lef_paths: list[Path] | None = None,
+    lef_macros: dict[str, dict[str, Any]] | None = None,
     clock_specs: Sequence[RawCtsClockSpec | dict[str, Any]] | None = None,
 ) -> RawCtsData | None:
     """Fast local DEF extractor for `+ USE CLOCK` nets (routing geometry + BFS topological clock tree depth).
@@ -846,18 +1251,13 @@ def extract_cts_from_def(
         return None
 
     dbu = float(scene.stats.get("dbu") or 1000.0)
+    resolved_lef_macros = _ensure_lef_macros_with_pins(lef_paths, lef_macros)
     lef_out_pins_by_master: dict[str, set[str]] = {}
-    if lef_paths:
-        try:
-            from .def_lef_parser import parse_lef_macros
-
-            lef_macros = parse_lef_macros([p for p in lef_paths if p and p.is_file()])
-            for mname, info in lef_macros.items():
-                raw_outs = info.get("output_pins") if isinstance(info, dict) else getattr(info, "output_pins", None)
-                if raw_outs:
-                    lef_out_pins_by_master[mname] = {str(p).upper() for p in raw_outs}
-        except Exception:
-            lef_out_pins_by_master = {}
+    for mname, info in resolved_lef_macros.items():
+        raw_outs = info.get("output_pins") if isinstance(info, dict) else getattr(info, "output_pins", None)
+        if raw_outs:
+            lef_out_pins_by_master[mname] = {str(p).upper() for p in raw_outs}
+    lef_pin_lookup = _build_lef_pin_lookup(resolved_lef_macros)
 
     # Pass 1: stream DEF NETS section, keeping ONLY statements containing `USE CLOCK`
     clock_nets: list[tuple[str, list[tuple[str, str]], list[tuple[str, float, float, float, float]], bool, bool]] = []
@@ -932,67 +1332,58 @@ def extract_cts_from_def(
     if not clock_nets:
         return None
 
-    # Pass 2: lightweight lookup of (x, y, master) ONLY for `referenced_insts` in COMPONENTS
-    inst_info: dict[str, tuple[float, float, str]] = {}
+    # Pass 2: lightweight lookup of `(llx, lly, master, orient)` ONLY for `referenced_insts` in COMPONENTS
+    inst_info: dict[str, tuple[float, float, str, str]] = {}
     macro_map = {m.inst_name: m for m in scene.macros}
     macro_norm_map = {_norm_inst_key(m.inst_name): m for m in scene.macros}
+    macro_size_map: dict[str, tuple[float, float]] = {}
     pin_map = {p.name: (p.x, p.y) for p in scene.pins}
     for m in scene.macros:
-        ow, oh = oriented_size(m.width, m.height, m.orient)
-        inst_info[m.inst_name] = (round(m.llx + ow * 0.5, 4), round(m.lly + oh * 0.5, 4), m.master)
+        m_tuple = (round(m.llx, 4), round(m.lly, 4), m.master, m.orient)
+        inst_info[m.inst_name] = m_tuple
+        norm_m = _norm_inst_key(m.inst_name)
+        inst_info.setdefault(norm_m, m_tuple)
+        macro_size_map[m.inst_name] = (m.width, m.height)
+        macro_size_map.setdefault(norm_m, (m.width, m.height))
 
-    need_std = {ib for ib in referenced_insts if ib.decode("utf-8", "replace") not in inst_info}
+    need_std = {
+        ib for ib in referenced_insts
+        if (s_ib := ib.decode("utf-8", "replace")) not in inst_info and _norm_inst_key(s_ib) not in inst_info
+    }
     if need_std:
-        inv_dbu = 1.0 / max(dbu, 1.0)
-        in_comp = False
-        cbuf = bytearray()
-        with _open_bin_maybe_gz(def_path) as f:
-            while True:
-                chunk = f.read(8 * 1024 * 1024)
-                if not chunk:
-                    break
-                if not in_comp:
-                    scan = bytes(cbuf[-64:]) + chunk
-                    ms = re.search(rb"(?im)^[ \t]*COMPONENTS\b[^;]*;", scan)
-                    if ms:
-                        in_comp = True
-                        cbuf = bytearray(scan[ms.end() :])
-                    else:
-                        cbuf = bytearray(scan[-64:])
-                        continue
-                else:
-                    cbuf.extend(chunk)
-                me = re.search(rb"(?im)^[ \t]*END[ \t]+COMPONENTS\b", cbuf)
-                if me:
-                    work = bytes(cbuf[: me.start()])
-                    in_comp = False
-                else:
-                    ls = cbuf.rfind(b";")
-                    if ls < 0:
-                        continue
-                    work = bytes(cbuf[: ls + 1])
-                    del cbuf[: ls + 1]
-                for stmt in work.split(b";"):
-                    st_s = stmt.lstrip()
-                    if len(st_s) < 6 or st_s[0] != 45:
-                        continue
-                    toks = st_s[1:].split(None, 2)
-                    if len(toks) < 2:
-                        continue
-                    inst_clean = toks[0].replace(b"\\", b"")
-                    if inst_clean not in need_std:
-                        continue
-                    pm = _COMP_POS_B_RE.search(st_s)
-                    if pm:
-                        x_um = round(int(pm.group(3)) * inv_dbu, 4)
-                        y_um = round(int(pm.group(4)) * inv_dbu, 4)
-                        inst_info[inst_clean.decode("utf-8", "replace")] = (
-                            x_um,
-                            y_um,
-                            toks[1].decode("utf-8", "replace"),
-                        )
-                if not in_comp:
-                    break
+        inst_info.update(_scan_def_component_placements(def_path, need_std, dbu))
+
+    net_ep_cache: dict[int, _NetSegEndpointIndex] = {}
+
+    def _get_net_ep_index(net_idx: int) -> _NetSegEndpointIndex:
+        idx_obj = net_ep_cache.get(net_idx)
+        if idx_obj is None:
+            idx_obj = _NetSegEndpointIndex(clock_nets[net_idx][2])
+            net_ep_cache[net_idx] = idx_obj
+        return idx_obj
+
+    def _pin_xy(
+        inst: str,
+        pin: str,
+        *,
+        net_idx: int | None = None,
+        net_ep_index: _NetSegEndpointIndex | None = None,
+        want_dir: Literal["in", "out", "any"] = "any",
+        fallback_xy: tuple[float, float] = (0.0, 0.0),
+    ) -> tuple[float, float]:
+        ep = net_ep_index if net_ep_index is not None else (_get_net_ep_index(net_idx) if net_idx is not None else None)
+        res = _resolve_pin_world_xy(
+            inst,
+            pin,
+            inst_info=inst_info,
+            macro_size_map=macro_size_map,
+            lef_pin_lookup=lef_pin_lookup,
+            net_ep_index=ep,
+            want_dir=want_dir,
+            fallback_xy=fallback_xy,
+            require_pin_match=False,
+        )
+        return res if res is not None else fallback_xy
 
     # Build directed clock graph from DEF clock nets (output pins drive input pins)
     _OUT_PINS = {
@@ -1285,7 +1676,18 @@ def extract_cts_from_def(
         nonlocal next_node_id
 
         drv_name, is_port = net_driver[r_net_idx]
-        rx, ry = pin_map.get(drv_name, inst_info.get(drv_name, (0.0, 0.0, ""))[:2])
+        if is_port:
+            rx, ry = pin_map.get(drv_name, (0.0, 0.0))
+        else:
+            drv_mac = _resolve_macro(drv_name)
+            drv_inst_key = drv_mac.inst_name if drv_mac is not None else drv_name
+            rx, ry = _pin_xy(
+                drv_inst_key,
+                net_driver_pin[r_net_idx],
+                net_idx=r_net_idx,
+                want_dir="out",
+                fallback_xy=pin_map.get(drv_name, (0.0, 0.0)),
+            )
 
         # Snapshot lengths for atomic rollback when an internal Pass-2 candidate is an empty bypass/stub
         nodes_start = len(data.nodes)
@@ -1338,7 +1740,8 @@ def extract_cts_from_def(
                     continue
                 mac_obj = _resolve_macro(inst)
                 resolved_inst = mac_obj.inst_name if mac_obj is not None else inst
-                ix, iy, master = inst_info.get(resolved_inst, inst_info.get(inst, (rx, ry, "")))
+                inst_rec = inst_info.get(resolved_inst) or inst_info.get(inst)
+                master = inst_rec[2] if inst_rec is not None else ""
                 downstream = driver_to_nets.get(inst, [])
                 cut_downstream = [dn for dn in downstream if dn in gen_specs_by_net and dn != r_net_idx]
                 cont_downstream = [dn for dn in downstream if dn not in gen_specs_by_net or dn == r_net_idx]
@@ -1365,12 +1768,30 @@ def extract_cts_from_def(
                         added_clk_nodes.append(inst)
                         role = _infer_role_from_master(master)
                         fo = sum(len(net_loads[dn]) for dn in cont_downstream)
+                        dn0 = cont_downstream[0]
+                        out_pin = net_driver_pin[dn0]
+                        if out_pin:
+                            nx, ny = _pin_xy(
+                                resolved_inst,
+                                out_pin,
+                                net_idx=dn0,
+                                want_dir="out",
+                                fallback_xy=(rx, ry),
+                            )
+                        else:
+                            nx, ny = _pin_xy(
+                                resolved_inst,
+                                pin,
+                                net_idx=n_idx,
+                                want_dir="in",
+                                fallback_xy=(rx, ry),
+                            )
                         data.nodes.append(RawCtsNode(
                             node_id=nid,
                             parent_id=parent_nid,
                             clock=clk_name,
-                            x=ix,
-                            y=iy,
+                            x=nx,
+                            y=ny,
                             depth=next_d,
                             role=role,
                             fanout=fo,
@@ -1406,16 +1827,23 @@ def extract_cts_from_def(
                         continue
                     seen_clk_sink_pins.add(sink_dedup_key)
                     added_sink_keys.append(sink_dedup_key)
+                    sx, sy = _pin_xy(
+                        resolved_inst,
+                        pin,
+                        net_idx=n_idx,
+                        want_dir="in",
+                        fallback_xy=(rx, ry),
+                    )
                     if not is_macro and (is_clk_cell or not is_div_ff):
                         leaf_clk_cells_by_inst.setdefault(inst, []).append(
-                            (clk_name, parent_nid, next_d, ix, iy, master),
+                            (clk_name, parent_nid, next_d, sx, sy, master),
                         )
                         added_leaf_cells.append(inst)
                     data.sinks.append(RawCtsSink(
                         parent_node_id=parent_nid,
                         clock=clk_name,
-                        x=ix,
-                        y=iy,
+                        x=sx,
+                        y=sy,
                         depth=next_d,
                         is_macro=is_macro,
                         is_latch=bool(not is_macro and _LATCH_MASTER_RE.search(master)),
@@ -1971,7 +2399,7 @@ def extract_cts_from_def(
                         continue
                     sram_hits: list[tuple[Any, str]] = []
                     clk_parents: list[tuple[str, int, int]] = []
-                    leaf_candidates: list[str] = []
+                    leaf_candidates: list[tuple[str, str]] = []
                     for inst_b, pin_b in raw_pairs:
                         inst_s = inst_b.replace(b"\\", b"").decode("utf-8", "replace")
                         pin_s = pin_b.replace(b"\\", b"").decode("utf-8", "replace")
@@ -1986,10 +2414,12 @@ def extract_cts_from_def(
                         elif inst_s in clk_nodes_by_inst and _is_driver_pin(inst_s, pin_s):
                             clk_parents.extend(clk_nodes_by_inst[inst_s])
                         elif inst_s in leaf_clk_cells_by_inst and _is_driver_pin(inst_s, pin_s):
-                            leaf_candidates.append(inst_s)
+                            leaf_candidates.append((inst_s, pin_s))
                     if not sram_hits:
                         continue
-                    for inst_s in leaf_candidates:
+                    sram_net_segs = _parse_def_routed_segments(stmt, dbu) if routing_mode != "none" else []
+                    sram_ep_idx = _NetSegEndpointIndex(sram_net_segs) if sram_net_segs else None
+                    for inst_s, leaf_drv_pin in leaf_candidates:
                         # Promote clock-tree leaf cell (e.g. DFT/MBIST clock mux) into a tree node driving SRAM
                         for c_name, p_nid, c_dep, c_x, c_y, c_master in leaf_clk_cells_by_inst[inst_s]:
                             k_node = (c_name, inst_s)
@@ -1999,12 +2429,19 @@ def extract_cts_from_def(
                                 next_node_id += 1
                                 inst_to_node_id[k_node] = nid
                                 clk_nodes_by_inst.setdefault(inst_s, []).append((c_name, nid, c_dep))
+                                lx, ly = _pin_xy(
+                                    inst_s,
+                                    leaf_drv_pin,
+                                    net_ep_index=sram_ep_idx,
+                                    want_dir="out",
+                                    fallback_xy=(c_x, c_y),
+                                )
                                 data.nodes.append(RawCtsNode(
                                     node_id=nid,
                                     parent_id=p_nid,
                                     clock=c_name,
-                                    x=c_x,
-                                    y=c_y,
+                                    x=lx,
+                                    y=ly,
                                     depth=c_dep,
                                     role=_infer_role_from_master(c_master),
                                     fanout=len(sram_hits),
@@ -2020,7 +2457,12 @@ def extract_cts_from_def(
                             if dedup_k in seen_clk_sink_pins:
                                 continue
                             seen_clk_sink_pins.add(dedup_k)
-                            mx, my, _ = inst_info[sm.inst_name]
+                            mx, my = _pin_xy(
+                                sm.inst_name,
+                                pin_s,
+                                net_ep_index=sram_ep_idx,
+                                want_dir="in",
+                            )
                             data.sinks.append(RawCtsSink(
                                 parent_node_id=parent_nid,
                                 clock=clk_name,
@@ -3250,6 +3692,178 @@ def build_cts_pack_from_raw(
     )
 
 
+def _refine_raw_cts_cell_origins_to_pins(
+    raw: RawCtsData,
+    *,
+    def_path: Path | None,
+    scene: FloorplanScene,
+    lef_pin_lookup: dict[str, _LefMasterPins],
+) -> None:
+    """Upgrade cell-origin (or macro-origin/center) coordinates in external CTS dumps to exact LEF pin coords.
+
+    Leaves any coordinate that is already placed at a physical pin untouched.
+    """
+    if not lef_pin_lookup:
+        return
+    if not raw.nodes and not raw.sinks and not raw.clock_roots:
+        return
+
+    dbu = float(scene.stats.get("dbu") or 1000.0)
+    inst_info: dict[str, tuple[float, float, str, str]] = {}
+    macro_size_map: dict[str, tuple[float, float]] = {}
+    macro_centers: dict[str, tuple[float, float]] = {}
+    for m in scene.macros:
+        m_tuple = (round(m.llx, 4), round(m.lly, 4), m.master, m.orient)
+        norm_m = _norm_inst_key(m.inst_name)
+        inst_info[m.inst_name] = m_tuple
+        inst_info.setdefault(norm_m, m_tuple)
+        macro_size_map[m.inst_name] = (m.width, m.height)
+        macro_size_map.setdefault(norm_m, (m.width, m.height))
+        ow, oh = oriented_size(m.width, m.height, m.orient)
+        mc = (round(m.llx + ow * 0.5, 4), round(m.lly + oh * 0.5, 4))
+        macro_centers[m.inst_name] = mc
+        macro_centers.setdefault(norm_m, mc)
+
+    def _split_inst_pin_hint(raw_hint: str, explicit_pin: str = "") -> tuple[str, str]:
+        h = _norm_inst_key(raw_hint)
+        if not h or h.upper() in _PLACEHOLDER_PIN_TOKENS:
+            return "", explicit_pin
+        if h in inst_info:
+            return h, explicit_pin
+        if not explicit_pin and "/" in h:
+            parent_h, tail_h = h.rsplit("/", 1)
+            if parent_h in inst_info:
+                return parent_h, tail_h
+        return h, explicit_pin
+
+    # Collect std-cell instance keys that might need DEF COMPONENTS lookup
+    need_std_names: set[str] = set()
+    for nd in raw.nodes:
+        h = _norm_inst_key(nd.inst_hint)
+        if not h or h.upper() in _PLACEHOLDER_PIN_TOKENS or h in inst_info:
+            continue
+        need_std_names.add(h)
+        if "/" in h:
+            need_std_names.add(h.rsplit("/", 1)[0])
+    for sk in raw.sinks:
+        for cand in (sk.macro_inst, sk.inst_hint):
+            h = _norm_inst_key(cand)
+            if not h or h.upper() in _PLACEHOLDER_PIN_TOKENS or h in inst_info:
+                continue
+            need_std_names.add(h)
+            if "/" in h:
+                need_std_names.add(h.rsplit("/", 1)[0])
+    for rpin, _rx, _ry in raw.clock_roots.values():
+        h = _norm_inst_key(rpin)
+        if "/" in h:
+            parent_h = h.rsplit("/", 1)[0]
+            if parent_h and parent_h not in inst_info:
+                need_std_names.add(parent_h)
+
+    if need_std_names and def_path is not None and def_path.is_file():
+        need_std_bytes = {nm.encode("utf-8", "ignore") for nm in need_std_names if nm}
+        if need_std_bytes:
+            inst_info.update(_scan_def_component_placements(def_path, need_std_bytes, dbu))
+
+    def _is_origin_or_macro_center(px: float, py: float, inst_key: str) -> bool:
+        rec = inst_info.get(inst_key)
+        if rec is None:
+            return False
+        llx, lly = rec[0], rec[1]
+        is_mac = inst_key in macro_centers
+        tol = 0.05 if is_mac else 0.02
+        if abs(px - llx) <= tol and abs(py - lly) <= tol:
+            return True
+        if is_mac:
+            mcx, mcy = macro_centers[inst_key]
+            if abs(px - mcx) <= 0.05 and abs(py - mcy) <= 0.05:
+                return True
+        if px == 0.0 and py == 0.0 and (abs(llx) > 1.0 or abs(lly) > 1.0):
+            return True
+        return False
+
+    def _lookup_inst_and_pin(raw_hint: str, explicit_pin: str = "") -> tuple[str, str]:
+        h = _norm_inst_key(raw_hint)
+        if not h or h.upper() in _PLACEHOLDER_PIN_TOKENS:
+            return "", explicit_pin
+        if h in inst_info:
+            return h, explicit_pin
+        if "/" in h:
+            parent_h, tail_h = h.rsplit("/", 1)
+            if parent_h in inst_info:
+                return parent_h, (explicit_pin or tail_h)
+        return _split_inst_pin_hint(raw_hint, explicit_pin)
+
+    for nd in raw.nodes:
+        inst_k, pin_hint = _lookup_inst_and_pin(nd.inst_hint)
+        if not inst_k or not _is_origin_or_macro_center(nd.x, nd.y, inst_k):
+            continue
+        pin_xy = _resolve_pin_world_xy(
+            inst_k,
+            pin_hint,
+            inst_info=inst_info,
+            macro_size_map=macro_size_map,
+            lef_pin_lookup=lef_pin_lookup,
+            want_dir="out",
+            require_pin_match=True,
+        )
+        if pin_xy is None:
+            pin_xy = _resolve_pin_world_xy(
+                inst_k,
+                pin_hint,
+                inst_info=inst_info,
+                macro_size_map=macro_size_map,
+                lef_pin_lookup=lef_pin_lookup,
+                want_dir="in",
+                require_pin_match=True,
+            )
+        if pin_xy is not None and (abs(pin_xy[0] - nd.x) > 0.01 or abs(pin_xy[1] - nd.y) > 0.01):
+            nd.x, nd.y = pin_xy
+
+    for sk in raw.sinks:
+        inst_k = ""
+        pin_hint = sk.pin_name if (sk.pin_name and sk.pin_name.upper() not in _PLACEHOLDER_PIN_TOKENS) else ""
+        for cand in (sk.macro_inst, sk.inst_hint):
+            if not cand:
+                continue
+            ik, ph = _lookup_inst_and_pin(cand, pin_hint)
+            if ik and ik in inst_info:
+                inst_k = ik
+                pin_hint = ph
+                break
+        if not inst_k or not _is_origin_or_macro_center(sk.x, sk.y, inst_k):
+            continue
+        pin_xy = _resolve_pin_world_xy(
+            inst_k,
+            pin_hint,
+            inst_info=inst_info,
+            macro_size_map=macro_size_map,
+            lef_pin_lookup=lef_pin_lookup,
+            want_dir="in",
+            require_pin_match=True,
+        )
+        if pin_xy is not None and (abs(pin_xy[0] - sk.x) > 0.01 or abs(pin_xy[1] - sk.y) > 0.01):
+            sk.x, sk.y = pin_xy
+
+    for cname, (rpin, rx, ry) in list(raw.clock_roots.items()):
+        if not rpin or "/" not in rpin:
+            continue
+        inst_k, pin_hint = _lookup_inst_and_pin(rpin)
+        if not inst_k or not _is_origin_or_macro_center(rx, ry, inst_k):
+            continue
+        pin_xy = _resolve_pin_world_xy(
+            inst_k,
+            pin_hint,
+            inst_info=inst_info,
+            macro_size_map=macro_size_map,
+            lef_pin_lookup=lef_pin_lookup,
+            want_dir="out",
+            require_pin_match=True,
+        )
+        if pin_xy is not None and (abs(pin_xy[0] - rx) > 0.01 or abs(pin_xy[1] - ry) > 0.01):
+            raw.clock_roots[cname] = (rpin, pin_xy[0], pin_xy[1])
+
+
 def extract_and_build_cts_pack(
     *,
     def_path: Path | None,
@@ -3267,6 +3881,7 @@ def extract_and_build_cts_pack(
     cts_bounds_path: Path | None = None,
     routing_mode: CtsRoutingMode = "full",
     extractor: FloorplanCtsExtractor | None = None,
+    lef_macros: dict[str, dict[str, Any]] | None = None,
 ) -> BuiltCtsPack | None:
     """High-level VWP orchestrator fusing corporate extractor / `--cts-dump` / DEF `+ USE CLOCK` into `DAFPCTS1`."""
     work_dir = (cts_dump_path or def_path or Path(".")).resolve().parent
@@ -3306,6 +3921,17 @@ def extract_and_build_cts_pack(
     if primary is None and cts_dump_path is not None and cts_dump_path.is_file():
         primary = parse_cts_dump_file(cts_dump_path)
 
+    resolved_lef_macros = _ensure_lef_macros_with_pins(lef_paths, lef_macros)
+    if primary is not None and resolved_lef_macros:
+        lef_pin_lookup = _build_lef_pin_lookup(resolved_lef_macros)
+        if lef_pin_lookup:
+            _refine_raw_cts_cell_origins_to_pins(
+                primary,
+                def_path=def_path,
+                scene=scene,
+                lef_pin_lookup=lef_pin_lookup,
+            )
+
     # Supplement with DEF `+ USE CLOCK` topology/routes whenever DEF is present and topology or routes are missing.
     # Pass clock source pins from `primary` (CTS dump / corporate extractor) into `clock_specs` so DEF BFS
     # hands off subtree & route ownership at each generated clock's exact `inst/pin` (skipping virtual clocks).
@@ -3320,6 +3946,7 @@ def extract_and_build_cts_pack(
                 scene,
                 routing_mode=routing_mode,
                 lef_paths=lef_paths,
+                lef_macros=resolved_lef_macros or None,
                 clock_specs=derived_specs or None,
             )
 

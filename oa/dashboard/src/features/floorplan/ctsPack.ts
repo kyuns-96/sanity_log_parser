@@ -1156,8 +1156,8 @@ export class CtsPackStore {
       parentNodeId: pNid,
       parentDepth: pIdx !== undefined ? this.nodes.depth[pIdx] : null,
       parentRoleLabel: pIdx !== undefined ? (CTS_ROLE_LABELS[this.nodes.role[pIdx]] || 'Cell') : '—',
-      xUm: Number(s.xUm[sinkIdx].toFixed(1)),
-      yUm: Number(s.yUm[sinkIdx].toFixed(1)),
+      xUm: Number(s.xUm[sinkIdx].toFixed(4)),
+      yUm: Number(s.yUm[sinkIdx].toFixed(4)),
     }
   }
 
