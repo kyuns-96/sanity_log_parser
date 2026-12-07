@@ -93,10 +93,12 @@ import {
   type FloorplanNetQueryType,
   type FloorplanPinQueryScope,
   type FloorplanQuery,
+  type MacroHighlightKind,
   type PaneTarget,
   type RulerEndpointSpec,
   type SandboxPackCorner,
   type SandboxPackFlow,
+  type SpatialSide,
 } from './floorplanCommandSchema'
 
 /* -------------------------------------------------------------------------- */
@@ -406,17 +408,165 @@ function macroBoundsOf(m: EffectiveMacroBox): [number, number, number, number] {
   return [m.llx, m.lly, m.llx + ow, m.lly + oh]
 }
 
+function resolveSpatialSideBbox(
+  dieBbox: [number, number, number, number],
+  side: SpatialSide,
+): [number, number, number, number] {
+  const [x0, y0, x1, y1] = dieBbox
+  const mx = (x0 + x1) * 0.5
+  const my = (y0 + y1) * 0.5
+  switch (side) {
+    case 'left': return [x0, y0, mx, y1]
+    case 'right': return [mx, y0, x1, y1]
+    case 'top': return [x0, my, x1, y1]
+    case 'bottom': return [x0, y0, x1, my]
+    case 'top_left': return [x0, my, mx, y1]
+    case 'top_right': return [mx, my, x1, y1]
+    case 'bottom_left': return [x0, y0, mx, my]
+    case 'bottom_right': return [mx, y0, x1, my]
+  }
+}
+
+function pointMatchesSpatialSide(
+  cx: number,
+  cy: number,
+  dieBbox: [number, number, number, number],
+  side: SpatialSide,
+): boolean {
+  const [x0, y0, x1, y1] = dieBbox
+  const mx = (x0 + x1) * 0.5
+  const my = (y0 + y1) * 0.5
+  switch (side) {
+    case 'left': return cx < mx
+    case 'right': return cx >= mx
+    case 'top': return cy >= my
+    case 'bottom': return cy < my
+    case 'top_left': return cx < mx && cy >= my
+    case 'top_right': return cx >= mx && cy >= my
+    case 'bottom_left': return cx < mx && cy < my
+    case 'bottom_right': return cx >= mx && cy < my
+  }
+}
+
+const SPATIAL_SIDE_KO_LABEL: Record<SpatialSide, string> = {
+  left: '왼쪽',
+  right: '오른쪽',
+  top: '위쪽',
+  bottom: '아래쪽',
+  top_left: '좌상단',
+  top_right: '우상단',
+  bottom_left: '좌하단',
+  bottom_right: '우하단',
+}
+
+interface MacroFilterCriteria {
+  patterns?: string[]
+  kind?: MacroHighlightKind
+  side?: SpatialSide
+  bbox?: [number, number, number, number]
+  master?: string
+  bistGroup?: string
+  module?: string
+}
+
+function normalizePathPattern(raw: string): string {
+  return raw.trim().replace(/^\/+|\/+$/g, '')
+}
+
+function macroMatchesPattern(m: EffectiveMacroBox, pattern: string, matcher: (v: string) => boolean): boolean {
+  const norm = normalizePathPattern(pattern)
+  if (!norm || norm === '*') return true
+  const normLower = norm.toLowerCase()
+  const instNorm = normalizePathPattern(m.inst_name).toLowerCase()
+  if (instNorm === normLower) return true
+  if (matcher(m.inst_name) || matcher(m.master)) return true
+  if (m.hier_prefix && matcher(m.hier_prefix)) return true
+  if (m.bist_group && matcher(m.bist_group)) return true
+  return false
+}
+
+function filterMacrosByCriteria(
+  macros: EffectiveMacroBox[],
+  dieBbox: [number, number, number, number] | null | undefined,
+  criteria: MacroFilterCriteria,
+): EffectiveMacroBox[] {
+  let list = macros
+  const kind = criteria.kind
+  if (kind === 'sram') list = list.filter(m => m.kind === 'sram')
+  else if (kind === 'ip') list = list.filter(m => m.kind === 'ip')
+  else if (kind === 'macro') list = list.filter(m => m.kind === 'macro')
+  else if (kind === 'non_sram') list = list.filter(m => m.kind !== 'sram')
+
+  if (criteria.master) {
+    const mm = compileWildcardMatcher(criteria.master)
+    list = list.filter(m => mm(m.master))
+  }
+  if (criteria.bistGroup) {
+    const bm = compileWildcardMatcher(criteria.bistGroup)
+    list = list.filter(m => Boolean(m.bist_group) && bm(m.bist_group!))
+  }
+  if (criteria.module) {
+    const modNorm = normalizePathPattern(criteria.module)
+    const modLower = modNorm.toLowerCase()
+    const modMatcher = compileWildcardMatcher(modNorm)
+    list = list.filter(m => {
+      const instL = normalizePathPattern(m.inst_name).toLowerCase()
+      const prefL = normalizePathPattern(m.hier_prefix || '').toLowerCase()
+      return instL === modLower
+        || instL.startsWith(`${modLower}/`)
+        || prefL === modLower
+        || prefL.startsWith(`${modLower}/`)
+        || modMatcher(m.inst_name)
+        || (Boolean(m.hier_prefix) && modMatcher(m.hier_prefix!))
+    })
+  }
+  if (criteria.patterns && criteria.patterns.length > 0) {
+    const compiled = criteria.patterns.map(p => ({ raw: p, fn: compileWildcardMatcher(normalizePathPattern(p) || p) }))
+    list = list.filter(m => compiled.some(c => macroMatchesPattern(m, c.raw, c.fn)))
+  }
+  if (criteria.side && dieBbox) {
+    list = list.filter(m => {
+      const b = macroBoundsOf(m)
+      return pointMatchesSpatialSide((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5, dieBbox, criteria.side!)
+    })
+  }
+  if (criteria.bbox) {
+    const box = criteria.bbox
+    const byCenter = list.filter(m => {
+      const b = macroBoundsOf(m)
+      return pointInBbox((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5, box)
+    })
+    list = byCenter.length > 0 ? byCenter : list.filter(m => bboxIntersects(macroBoundsOf(m), box))
+  }
+  return list
+}
+
 function findMatchingMacros(
   macros: EffectiveMacroBox[],
   query: string,
 ): EffectiveMacroBox[] {
-  const trimmed = query.trim()
+  const trimmed = normalizePathPattern(query)
   if (!trimmed) return []
   const lower = trimmed.toLowerCase()
-  const exact = macros.filter(m => m.inst_name.toLowerCase() === lower)
+  const exact = macros.filter(m => normalizePathPattern(m.inst_name).toLowerCase() === lower)
   if (exact.length) return exact
   const match = compileWildcardMatcher(trimmed)
-  return macros.filter(m => match(m.inst_name) || match(m.master))
+  return macros.filter(m => match(m.inst_name) || match(m.master) || (Boolean(m.hier_prefix) && match(m.hier_prefix!)))
+}
+
+function deduplicateAncestorPaths<T extends { path: string }>(items: T[]): T[] {
+  if (items.length <= 1) return items
+  const sorted = [...items].sort((a, b) => a.path.length - b.path.length)
+  const kept: T[] = []
+  const keptLowers: string[] = []
+  for (const item of sorted) {
+    const low = item.path.toLowerCase()
+    const coveredByAncestor = keptLowers.some(anc => low === anc || low.startsWith(`${anc}/`))
+    if (coveredByAncestor) continue
+    kept.push(item)
+    keptLowers.push(low)
+  }
+  return kept
 }
 
 function findMatchingModulePaths(
@@ -424,14 +574,19 @@ function findMatchingModulePaths(
   patterns: string[],
 ): { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }[] {
   const results = new Map<string, { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }>()
-  const matchers = patterns.map(p => compileWildcardMatcher(p))
-  const exactLowers = new Set(patterns.map(p => p.trim().toLowerCase()))
+  const cleaned = patterns.map(p => normalizePathPattern(p) || p.trim()).filter(Boolean)
+  if (!cleaned.length) return []
+  const matchers = cleaned.map(p => compileWildcardMatcher(p))
+  const exactLowers = new Set(cleaned.map(p => p.toLowerCase()))
 
   if (pane.cellPackStore) {
     for (const [path, entry] of pane.cellPackStore.treeByPath.entries()) {
-      const pLower = path.toLowerCase()
+      const pNorm = normalizePathPattern(path)
+      const pLower = pNorm.toLowerCase()
       const nameLower = entry.node.name.toLowerCase()
-      const hit = exactLowers.has(pLower) || exactLowers.has(nameLower) || matchers.some(fn => fn(path) || fn(entry.node.name))
+      const hit = exactLowers.has(pLower)
+        || exactLowers.has(nameLower)
+        || matchers.some(fn => fn(pNorm) || fn(path) || fn(entry.node.name))
       if (!hit) continue
       const anchor = pane.cellPackStore.anchorForPath(path)
       results.set(path, {
@@ -443,8 +598,9 @@ function findMatchingModulePaths(
     }
   } else if (pane.scene?.module_regions?.length) {
     for (const mr of pane.scene.module_regions) {
-      const pLower = mr.hier_path.toLowerCase()
-      const hit = exactLowers.has(pLower) || matchers.some(fn => fn(mr.hier_path))
+      const pNorm = normalizePathPattern(mr.hier_path)
+      const pLower = pNorm.toLowerCase()
+      const hit = exactLowers.has(pLower) || matchers.some(fn => fn(pNorm) || fn(mr.hier_path))
       if (!hit) continue
       results.set(mr.hier_path, {
         path: mr.hier_path,
@@ -455,7 +611,8 @@ function findMatchingModulePaths(
     }
   }
 
-  return Array.from(results.values()).sort((a, b) => b.areaUm2 - a.areaUm2 || b.cellCount - a.cellCount)
+  return deduplicateAncestorPaths(Array.from(results.values()))
+    .sort((a, b) => b.areaUm2 - a.areaUm2 || b.cellCount - a.cellCount)
 }
 
 function resolveRoutingLayerId(store: RoutingPackStore | null, spec?: string | number): number | null {
@@ -1476,11 +1633,26 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
   const auxState = focusedPane?.canvasHandle?.getCanvasAuxState() || null
 
   const macroKindCounts: Record<string, number> = {}
+  const macroMasterCounts = new Map<string, { master: string; kind: string; count: number }>()
+  const macroPrefixCounts = new Map<string, number>()
   if (sc) {
     for (const m of sc.macros) {
       macroKindCounts[m.kind] = (macroKindCounts[m.kind] || 0) + 1
+      const mEntry = macroMasterCounts.get(m.master)
+      if (mEntry) mEntry.count += 1
+      else macroMasterCounts.set(m.master, { master: m.master, kind: m.kind, count: 1 })
+      const slash = m.inst_name.lastIndexOf('/')
+      const pref = m.hier_prefix || (slash > 0 ? m.inst_name.slice(0, slash) : '')
+      if (pref) macroPrefixCounts.set(pref, (macroPrefixCounts.get(pref) || 0) + 1)
     }
   }
+  const macroMastersSummary = Array.from(macroMasterCounts.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 10)
+  const macroPrefixesSummary = Array.from(macroPrefixCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12)
+    .map(([prefix, count]) => ({ prefix, count }))
 
   const topModules = focusedPane?.cellPackStore
     ? focusedPane.cellPackStore.treeRoots
@@ -1527,6 +1699,12 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       fp_ver: host.detail?.fp_version?.fp_ver || sc?.fp_ver || '',
       design_stage: host.detail?.fp_version?.design_stage || sc?.design_stage || null,
       die_bbox: sc?.die_bbox || null,
+      die_center: sc?.die_bbox
+        ? [
+            Number(((sc.die_bbox[0] + sc.die_bbox[2]) * 0.5).toFixed(1)),
+            Number(((sc.die_bbox[1] + sc.die_bbox[3]) * 0.5).toFixed(1)),
+          ]
+        : null,
       can_write: host.canWrite,
       compare_fp_id: host.compareFpId || null,
     },
@@ -1616,6 +1794,8 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
     },
     entities: {
       top_modules: topModules,
+      macro_masters: macroMastersSummary,
+      macro_prefixes: macroPrefixesSummary,
       cts_clocks: ctsClocks,
       routing_layers: routingLayers,
       user_bounds: host.userBounds.slice(0, 20).map(b => {
@@ -1738,6 +1918,20 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (query.bistGroup) {
         const b = compileWildcardMatcher(query.bistGroup)
         macros = macros.filter(x => Boolean(x.bist_group) && b(x.bist_group!))
+      }
+      if (query.side && pane.scene.die_bbox) {
+        macros = macros.filter(x => {
+          const b = macroBoundsOf(x)
+          return pointMatchesSpatialSide((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5, pane.scene!.die_bbox, query.side!)
+        })
+      }
+      if (query.bbox) {
+        const box = query.bbox
+        const byCenter = macros.filter(x => {
+          const b = macroBoundsOf(x)
+          return pointInBbox((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5, box)
+        })
+        macros = byCenter.length > 0 ? byCenter : macros.filter(x => bboxIntersects(macroBoundsOf(x), box))
       }
       if (query.sortBy === 'name') {
         macros.sort((a, b) => a.inst_name.localeCompare(b.inst_name))
@@ -2304,7 +2498,8 @@ function collectMatchingMacrosForGetCells(
     const bbox = macroBoundsOf(m)
     const cx = (bbox[0] + bbox[2]) * 0.5
     const cy = (bbox[1] + bbox[3]) * 0.5
-    if (query.bbox && !bboxIntersects(bbox, query.bbox)) continue
+    if (query.side && pane.scene?.die_bbox && !pointMatchesSpatialSide(cx, cy, pane.scene.die_bbox, query.side)) continue
+    if (query.bbox && !pointInBbox(cx, cy, query.bbox) && !bboxIntersects(bbox, query.bbox)) continue
     let dist = 0
     if (near) {
       dist = Math.hypot(cx - near[0], cy - near[1])
@@ -2396,11 +2591,16 @@ async function runGetCellsQueryAsync(
                 : 'all'
       const near = query.near
       const radius = query.radiusUm ?? 60
+      const sideBox: [number, number, number, number] | null = query.side && pane.scene?.die_bbox
+        ? resolveSpatialSideBbox(pane.scene.die_bbox, query.side)
+        : null
       const spatialBox: [number, number, number, number] | null = query.bbox
         ? query.bbox
-        : near
-          ? [near[0] - radius, near[1] - radius, near[0] + radius, near[1] + radius]
-          : null
+        : sideBox
+          ? sideBox
+          : near
+            ? [near[0] - radius, near[1] - radius, near[0] + radius, near[1] + radius]
+            : null
       const fetchLimit = near ? Math.min(120, Math.max(limit * 4, 60)) : limit
       const res = spatialBox
         ? await store.searchCellsInBbox(
@@ -2427,6 +2627,7 @@ async function runGetCellsQueryAsync(
           )
       stdTruncated = res.truncated
       for (const item of res.items) {
+        if (query.side && pane.scene?.die_bbox && !pointMatchesSpatialSide(item.x, item.y, pane.scene.die_bbox, query.side)) continue
         if (query.bbox && !pointInBbox(item.x, item.y, query.bbox)) continue
         let dist = 0
         if (near) {
@@ -2512,6 +2713,9 @@ async function runGetCellsQueryAsync(
   if (normalCount > 0) parts.push(`normal ${normalCount}`)
   const breakdown = parts.length ? ` (${parts.join(' · ')})` : ''
   const notes: string[] = []
+  if (macroMatches.length > chosenMacros.length) {
+    notes.push(`전체 일치 매크로 ${macroMatches.length}건 중 ${chosenMacros.length}건 표시`)
+  }
   if (stdPackMissing) notes.push('개별 std-cell 이름 팩(DAFPNAME) 미로드')
   if (stdTruncated) notes.push('일부 블록 생략됨 — module/pattern/bbox 조건 추가 권장')
 
@@ -3508,35 +3712,193 @@ export async function executeFloorplanActions(
           break
         }
 
-        /* ── A3. Module Coloring & Groups ── */
+        /* ── A3. Macro & Module Coloring / Groups ── */
+        case 'macros.highlight': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.scene) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const allMacros = getEffectiveMacrosForPane(host, pane)
+          const matched = filterMacrosByCriteria(allMacros, pane.scene.die_bbox, {
+            patterns: action.patterns,
+            kind: action.kind,
+            side: action.side,
+            bbox: action.bbox,
+            master: action.master,
+            bistGroup: action.bistGroup,
+            module: action.module,
+          }).slice(0, 500)
+          if (!matched.length) {
+            const conds = [
+              action.side ? SPATIAL_SIDE_KO_LABEL[action.side] : '',
+              action.kind && action.kind !== 'all' ? action.kind.toUpperCase() : '',
+              action.master ? `master=${action.master}` : '',
+              action.patterns?.length ? action.patterns.slice(0, 3).join(', ') : '',
+            ].filter(Boolean).join(' · ')
+            record(false, `조건(${conds || '전체'})과 일치하는 매크로가 없습니다. (전체 매크로 ${allMacros.length}개)`)
+            break
+          }
+          const base = action.clearPrevious ? [] : [...pane.moduleLayers]
+          const used = new Set(base.map(l => l.color))
+          const color = action.color || MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[base.length % MODULE_PALETTE.length]
+          const kindLabel = action.kind === 'sram'
+            ? 'SRAM'
+            : action.kind === 'ip'
+              ? 'Hard IP'
+              : action.kind === 'non_sram'
+                ? '비-SRAM 매크로'
+                : '매크로'
+          const defaultGroup = [
+            action.side ? SPATIAL_SIDE_KO_LABEL[action.side] : '',
+            kindLabel,
+            action.master || action.bistGroup || action.module || (!action.side && action.patterns?.length === 1 ? action.patterns[0] : ''),
+          ].filter(Boolean).join(' ')
+          const groupName = action.groupName || defaultGroup || '선택 매크로'
+          const gid = `grp_mac_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
+          const matchedNames = new Set(matched.map(m => m.inst_name))
+          const nextLayers = base.filter(l => !matchedNames.has(l.path))
+          let minX = Infinity
+          let minY = Infinity
+          let maxX = -Infinity
+          let maxY = -Infinity
+          matched.forEach((m, idx) => {
+            const b = macroBoundsOf(m)
+            if (b[0] < minX) minX = b[0]
+            if (b[1] < minY) minY = b[1]
+            if (b[2] > maxX) maxX = b[2]
+            if (b[3] > maxY) maxY = b[3]
+            nextLayers.push({
+              path: m.inst_name,
+              color: action.distinctColors ? MODULE_PALETTE[(base.length + idx) % MODULE_PALETTE.length] : color,
+              isMacro: true,
+              ...(action.distinctColors ? {} : { groupId: gid, groupName }),
+              ...(action.patterns?.[0] ? { matchPattern: action.patterns[0] } : {}),
+            })
+          })
+          pane.setModuleLayers(nextLayers)
+          if (action.focusFirst && Number.isFinite(minX) && pane.canvasHandle) {
+            pane.canvasHandle.focusBbox([minX, minY, maxX, maxY], 0.2)
+          }
+          record(true, `${groupName} ${matched.length}개 색칠`)
+          break
+        }
+
         case 'modules.highlight': {
           const pane = resolveTargetPanes(host, action.pane)[0]
           if (!pane?.scene) {
             record(false, '도면이 로드되지 않았습니다.')
             break
           }
-          const hits = findMatchingModulePaths(pane, action.patterns).slice(0, 16)
-          if (!hits.length) {
-            record(false, `패턴(${action.patterns.join(', ')})과 일치하는 모듈이 없습니다.`)
+          const allMacros = getEffectiveMacrosForPane(host, pane)
+          const hasMacroFilter = Boolean(action.kind || action.side || action.bbox || action.master || action.bistGroup)
+          const rawPatterns = action.patterns?.length ? action.patterns : (action.module ? [action.module] : [])
+
+          let moduleHits: { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }[] = []
+          const macroHitMap = new Map<string, EffectiveMacroBox>()
+
+          if (hasMacroFilter) {
+            for (const m of filterMacrosByCriteria(allMacros, pane.scene.die_bbox, {
+              patterns: action.patterns,
+              kind: action.kind,
+              side: action.side,
+              bbox: action.bbox,
+              master: action.master,
+              bistGroup: action.bistGroup,
+              module: action.module,
+            }).slice(0, 500)) {
+              macroHitMap.set(m.inst_name, m)
+            }
+          } else {
+            const exactMacroByLower = new Map(allMacros.map(m => [normalizePathPattern(m.inst_name).toLowerCase(), m]))
+            const nonExactPatterns: string[] = []
+            for (const pat of rawPatterns) {
+              const exactM = exactMacroByLower.get(normalizePathPattern(pat).toLowerCase())
+              if (exactM) {
+                macroHitMap.set(exactM.inst_name, exactM)
+              } else {
+                nonExactPatterns.push(pat)
+              }
+            }
+            if (nonExactPatterns.length > 0) {
+              const unmatchedForMacro: string[] = []
+              const collectedModules = new Map<string, { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }>()
+              for (const pat of nonExactPatterns) {
+                const patMods = findMatchingModulePaths(pane, [pat])
+                if (patMods.length > 0) {
+                  for (const h of patMods) collectedModules.set(h.path, h)
+                } else {
+                  unmatchedForMacro.push(pat)
+                }
+              }
+              moduleHits = deduplicateAncestorPaths(Array.from(collectedModules.values()))
+                .sort((a, b) => b.areaUm2 - a.areaUm2 || b.cellCount - a.cellCount)
+                .slice(0, 32)
+              if (unmatchedForMacro.length > 0) {
+                for (const m of filterMacrosByCriteria(allMacros, pane.scene.die_bbox, { patterns: unmatchedForMacro }).slice(0, 500)) {
+                  macroHitMap.set(m.inst_name, m)
+                }
+              }
+            }
+          }
+
+          const macroHits = Array.from(macroHitMap.values())
+          if (!moduleHits.length && !macroHits.length) {
+            record(false, `패턴(${rawPatterns.join(', ') || '필터'})과 일치하는 모듈 또는 매크로가 없습니다.`)
             break
           }
           const base = action.clearPrevious ? [] : [...pane.moduleLayers]
-          const existing = new Set(base.map(l => l.path))
-          let ci = base.length
-          for (const h of hits) {
-            if (existing.has(h.path)) continue
-            existing.add(h.path)
-            base.push({
+          const replacePaths = new Set([...moduleHits.map(h => h.path), ...macroHits.map(m => m.inst_name)])
+          const nextLayers = base.filter(l => !replacePaths.has(l.path))
+          let ci = nextLayers.length
+          for (const h of moduleHits) {
+            nextLayers.push({
               path: h.path,
               color: action.color || MODULE_PALETTE[ci % MODULE_PALETTE.length],
             })
             ci++
           }
-          pane.setModuleLayers(base)
-          if (action.focusFirst && hits[0].bbox && pane.canvasHandle) {
-            pane.canvasHandle.focusBbox(hits[0].bbox, 0.25)
+          if (macroHits.length > 0) {
+            const used = new Set(nextLayers.map(l => l.color))
+            const macColor = action.color || MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[ci % MODULE_PALETTE.length]
+            const macGid = `grp_mac_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
+            const macGroupName = [
+              action.side ? SPATIAL_SIDE_KO_LABEL[action.side] : '',
+              action.kind === 'sram' ? 'SRAM' : action.kind === 'ip' ? 'Hard IP' : '매크로',
+              action.master || (!action.side && rawPatterns.length === 1 ? rawPatterns[0] : ''),
+            ].filter(Boolean).join(' ') || '매크로'
+            for (const m of macroHits) {
+              nextLayers.push({
+                path: m.inst_name,
+                color: macColor,
+                isMacro: true,
+                ...(macroHits.length > 1 || hasMacroFilter ? { groupId: macGid, groupName: macGroupName } : {}),
+              })
+            }
           }
-          record(true, `모듈 ${hits.length}개 색칠`)
+          pane.setModuleLayers(nextLayers)
+          if (action.focusFirst && pane.canvasHandle) {
+            if (moduleHits[0]?.bbox) {
+              pane.canvasHandle.focusBbox(moduleHits[0].bbox, 0.25)
+            } else if (macroHits.length > 0) {
+              let minX = Infinity
+              let minY = Infinity
+              let maxX = -Infinity
+              let maxY = -Infinity
+              for (const m of macroHits) {
+                const b = macroBoundsOf(m)
+                if (b[0] < minX) minX = b[0]
+                if (b[1] < minY) minY = b[1]
+                if (b[2] > maxX) maxX = b[2]
+                if (b[3] > maxY) maxY = b[3]
+              }
+              if (Number.isFinite(minX)) pane.canvasHandle.focusBbox([minX, minY, maxX, maxY], 0.2)
+            }
+          }
+          const summaryParts: string[] = []
+          if (moduleHits.length > 0) summaryParts.push(`모듈 ${moduleHits.length}개`)
+          if (macroHits.length > 0) summaryParts.push(`매크로 ${macroHits.length}개`)
+          record(true, `${summaryParts.join(' · ')} 색칠`)
           break
         }
 
@@ -3587,29 +3949,93 @@ export async function executeFloorplanActions(
             record(false, '도면이 로드되지 않았습니다.')
             break
           }
-          const hits = findMatchingModulePaths(pane, action.patterns).slice(0, 24)
-          if (!hits.length) {
-            record(false, `그룹 '${action.groupName}'에 일치하는 모듈이 없습니다.`)
+          const allMacros = getEffectiveMacrosForPane(host, pane)
+          const hasMacroFilter = Boolean(action.kind || action.side || action.bbox || action.master || action.bistGroup)
+          const rawPatterns = action.patterns?.length ? action.patterns : (action.module ? [action.module] : [])
+
+          let moduleHits: { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }[] = []
+          const macroHitMap = new Map<string, EffectiveMacroBox>()
+
+          if (hasMacroFilter) {
+            for (const m of filterMacrosByCriteria(allMacros, pane.scene.die_bbox, {
+              patterns: action.patterns,
+              kind: action.kind,
+              side: action.side,
+              bbox: action.bbox,
+              master: action.master,
+              bistGroup: action.bistGroup,
+              module: action.module,
+            }).slice(0, 500)) {
+              macroHitMap.set(m.inst_name, m)
+            }
+          } else {
+            const exactMacroByLower = new Map(allMacros.map(m => [normalizePathPattern(m.inst_name).toLowerCase(), m]))
+            const nonExactPatterns: string[] = []
+            for (const pat of rawPatterns) {
+              const exactM = exactMacroByLower.get(normalizePathPattern(pat).toLowerCase())
+              if (exactM) {
+                macroHitMap.set(exactM.inst_name, exactM)
+              } else {
+                nonExactPatterns.push(pat)
+              }
+            }
+            if (nonExactPatterns.length > 0) {
+              const unmatchedForMacro: string[] = []
+              const collectedModules = new Map<string, { path: string; bbox?: [number, number, number, number]; areaUm2: number; cellCount: number }>()
+              for (const pat of nonExactPatterns) {
+                const patMods = findMatchingModulePaths(pane, [pat])
+                if (patMods.length > 0) {
+                  for (const h of patMods) collectedModules.set(h.path, h)
+                } else {
+                  unmatchedForMacro.push(pat)
+                }
+              }
+              moduleHits = deduplicateAncestorPaths(Array.from(collectedModules.values()))
+                .sort((a, b) => b.areaUm2 - a.areaUm2 || b.cellCount - a.cellCount)
+                .slice(0, 32)
+              if (unmatchedForMacro.length > 0) {
+                for (const m of filterMacrosByCriteria(allMacros, pane.scene.die_bbox, { patterns: unmatchedForMacro }).slice(0, 500)) {
+                  macroHitMap.set(m.inst_name, m)
+                }
+              }
+            }
+          }
+
+          const macroHits = Array.from(macroHitMap.values())
+          if (!moduleHits.length && !macroHits.length) {
+            record(false, `그룹 '${action.groupName}'에 일치하는 모듈 또는 매크로가 없습니다.`)
             break
           }
           const base = action.clearPrevious ? [] : [...pane.moduleLayers]
           const used = new Set(base.map(l => l.color))
           const color = action.color || MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[base.length % MODULE_PALETTE.length]
           const gid = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
-          const existing = new Set(base.map(l => l.path))
-          for (const h of hits) {
-            if (existing.has(h.path)) continue
-            existing.add(h.path)
-            base.push({
+          const replacePaths = new Set([...moduleHits.map(h => h.path), ...macroHits.map(m => m.inst_name)])
+          const nextLayers = base.filter(l => !replacePaths.has(l.path))
+          for (const h of moduleHits) {
+            nextLayers.push({
               path: h.path,
               color,
               groupId: gid,
               groupName: action.groupName,
-              matchPattern: action.patterns[0],
+              ...(rawPatterns[0] ? { matchPattern: rawPatterns[0] } : {}),
             })
           }
-          pane.setModuleLayers(base)
-          record(true, `그룹 '${action.groupName}' (${hits.length}개 모듈) 생성`)
+          for (const m of macroHits) {
+            nextLayers.push({
+              path: m.inst_name,
+              color,
+              isMacro: true,
+              groupId: gid,
+              groupName: action.groupName,
+              ...(rawPatterns[0] ? { matchPattern: rawPatterns[0] } : {}),
+            })
+          }
+          pane.setModuleLayers(nextLayers)
+          const cntParts: string[] = []
+          if (moduleHits.length > 0) cntParts.push(`모듈 ${moduleHits.length}개`)
+          if (macroHits.length > 0) cntParts.push(`매크로 ${macroHits.length}개`)
+          record(true, `그룹 '${action.groupName}' (${cntParts.join(' · ')}) 생성`)
           break
         }
 
@@ -5378,15 +5804,61 @@ function parseClauseToPlan(
     }
   }
 
-  // 16. Macros query or focus
-  if (/(매크로|macro|sram)/i.test(t)) {
-    const q = extractQuotedOrIdentifier(t, /(매크로|macro|찾아|조회|검색|확대|이동|포커스|보여|목록|해줘|해)/gi)
+  // 16. Macros / SRAM highlight, query, or focus
+  if (/(매크로|macro|sram|메모리|hard\s*ip)/i.test(t)) {
+    const sideMatch: SpatialSide | undefined =
+      /(좌상단|좌상|왼쪽\s*위|top[\s_-]*left|\bnw\b)/i.test(t) ? 'top_left'
+        : /(우상단|우상|오른쪽\s*위|top[\s_-]*right|\bne\b)/i.test(t) ? 'top_right'
+          : /(좌하단|좌하|왼쪽\s*아래|bottom[\s_-]*left|\bsw\b)/i.test(t) ? 'bottom_left'
+            : /(우하단|우하|오른쪽\s*아래|bottom[\s_-]*right|\bse\b)/i.test(t) ? 'bottom_right'
+              : /(왼쪽|좌측|좌반|left)/i.test(t) ? 'left'
+                : /(오른쪽|우측|우반|right)/i.test(t) ? 'right'
+                  : /(위쪽|상단|상반|\btop\b)/i.test(t) ? 'top'
+                    : /(아래쪽|하단|하반|\bbottom\b)/i.test(t) ? 'bottom'
+                      : undefined
+    const macroKind: MacroHighlightKind | undefined =
+      /(sram|메모리)/i.test(t) ? 'sram'
+        : /(hard\s*ip)/i.test(t) ? 'ip'
+          : undefined
+    if (/(색칠|칠해|칠하|강조|하이라이트|highlight|color|paint)/i.test(t)) {
+      const colorMap: [RegExp, string][] = [
+        [/(빨간|빨강|적색|\bred\b)/i, '#ef4444'],
+        [/(파란|파랑|청색|\bblue\b)/i, '#2563eb'],
+        [/(초록|녹색|\bgreen\b)/i, '#16a34a'],
+        [/(주황|오렌지|\borange\b)/i, '#ea580c'],
+        [/(보라|자주|\bpurple\b|\bviolet\b)/i, '#7c3aed'],
+        [/(노란|노랑|\byellow\b|\bamber\b)/i, '#d97706'],
+        [/(청록|하늘|\bcyan\b|\bteal\b)/i, '#0891b2'],
+        [/(분홍|핑크|\bpink\b)/i, '#db2777'],
+      ]
+      const pickedColor = colorMap.find(([re]) => re.test(t))?.[1]
+      const q = extractQuotedOrIdentifier(
+        t,
+        /(가운데|기준|왼쪽|오른쪽|좌측|우측|위쪽|아래쪽|상단|하단|좌상단|우상단|좌하단|우하단|left|right|top|bottom|매크로|macros?|srams?|메모리|hard|ip|들을|들의|들|을|를|만|전부|전체|모두|색칠|칠해|칠하|강조|하이라이트|highlight|color|paint|빨간|빨강|파란|파랑|초록|녹색|주황|보라|노란|청록|분홍|red|blue|green|orange|purple|violet|yellow|amber|cyan|teal|pink|색으로|색|해줘|해)/gi,
+      )
+      const groupLabel = [
+        sideMatch ? SPATIAL_SIDE_KO_LABEL[sideMatch] : '',
+        macroKind === 'sram' ? 'SRAM' : macroKind === 'ip' ? 'Hard IP' : '매크로',
+        q || '',
+      ].filter(Boolean).join(' ')
+      actions.push({
+        type: 'macros.highlight',
+        ...(macroKind ? { kind: macroKind } : { kind: 'all' }),
+        ...(sideMatch ? { side: sideMatch } : {}),
+        ...(q ? { patterns: [q] } : {}),
+        ...(pickedColor ? { color: pickedColor } : {}),
+        ...(groupLabel ? { groupName: groupLabel } : {}),
+      })
+      return true
+    }
+    const q = extractQuotedOrIdentifier(t, /(가운데|기준|왼쪽|오른쪽|좌측|우측|위쪽|아래쪽|상단|하단|매크로|macro|sram|메모리|찾아|조회|검색|확대|이동|포커스|보여|목록|해줘|해)/gi)
     if (/(조회|찾아|검색|목록|list|query)/i.test(t) && !/(확대|줌|이동)/i.test(t)) {
       queries.push({
         type: 'query.macros',
         ...(q && q.toLowerCase() !== 'sram' ? { pattern: q } : {}),
-        ...(/sram/i.test(t) ? { kind: 'sram' } : {}),
-        limit: 15,
+        ...(macroKind ? { kind: macroKind } : {}),
+        ...(sideMatch ? { side: sideMatch } : {}),
+        limit: 40,
       })
       return true
     }

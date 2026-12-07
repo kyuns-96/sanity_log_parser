@@ -595,7 +595,7 @@ export function FloorplanAiCommandBar({
               queryType: qRes.queryType,
               title: qRes.title,
               summary: qRes.summary,
-              rows: qRes.rows.slice(0, 20),
+              rows: qRes.rows.slice(0, 50),
             })
           }
           lastQuerySummary = qSummaries.join(' · ').slice(0, 220)

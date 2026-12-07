@@ -109,6 +109,7 @@ const HINT_LABELS: Record<string, string> = {
   'camera.focus_module': '모듈 포커스',
   'heatmap.set': '히트맵 설정',
   'heatmap.set_delta': '밀도 비교',
+  'macros.highlight': '매크로·SRAM 색칠',
   'modules.highlight': '모듈 하이라이트',
   'modules.color_all': '모듈 전체 색칠',
   'modules.clear': '모듈 초기화',

@@ -85,10 +85,32 @@ export type FloorplanAction =
     }
   | { type: 'heatmap.set_delta'; enabled: boolean; compareStep?: string; compareFpId?: string }
 
-  // ── A3. Hierarchy / Module Coloring & Data Chain Groups (Tier 0) ──
+  // ── A3. Hierarchy / Module & Macro Coloring + Data Chain Groups (Tier 0) ──
+  | {
+      type: 'macros.highlight'
+      patterns?: string[]
+      kind?: MacroHighlightKind
+      side?: SpatialSide
+      bbox?: [number, number, number, number]
+      master?: string
+      bistGroup?: string
+      module?: string
+      color?: string
+      groupName?: string
+      clearPrevious?: boolean
+      focusFirst?: boolean
+      distinctColors?: boolean
+      pane?: PaneTarget
+    }
   | {
       type: 'modules.highlight'
-      patterns: string[]
+      patterns?: string[]
+      kind?: MacroHighlightKind
+      side?: SpatialSide
+      bbox?: [number, number, number, number]
+      master?: string
+      bistGroup?: string
+      module?: string
       color?: string
       clearPrevious?: boolean
       focusFirst?: boolean
@@ -99,7 +121,13 @@ export type FloorplanAction =
   | {
       type: 'modules.create_group'
       groupName: string
-      patterns: string[]
+      patterns?: string[]
+      kind?: MacroHighlightKind
+      side?: SpatialSide
+      bbox?: [number, number, number, number]
+      master?: string
+      bistGroup?: string
+      module?: string
       color?: string
       clearPrevious?: boolean
       pane?: PaneTarget
@@ -290,6 +318,8 @@ export type FloorplanAction =
 /* Canonical Local Read-Only Query Union                                      */
 /* -------------------------------------------------------------------------- */
 
+export type SpatialSide = 'left' | 'right' | 'top' | 'bottom' | 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right'
+export type MacroHighlightKind = 'all' | 'sram' | 'ip' | 'macro' | 'non_sram'
 export type FloorplanCellQueryType = 'all' | 'macro' | 'sram' | 'ip' | 'ff' | 'lat' | 'seq' | 'normal'
 export type FloorplanNetQueryType = 'all' | 'signal' | 'clock' | 'bus'
 export type FloorplanPinQueryScope = 'all' | 'port' | 'macro' | 'cell'
@@ -300,6 +330,7 @@ export type FloorplanQuery =
       pattern?: string
       cellType?: FloorplanCellQueryType
       module?: string
+      side?: SpatialSide
       bbox?: [number, number, number, number]
       near?: [number, number]
       radiusUm?: number
@@ -336,6 +367,8 @@ export type FloorplanQuery =
       master?: string
       kind?: string
       bistGroup?: string
+      side?: SpatialSide
+      bbox?: [number, number, number, number]
       sortBy?: 'area' | 'name'
       limit?: number
       pane?: PaneTarget
@@ -466,6 +499,7 @@ export const ALL_ACTION_TYPES: readonly FloorplanAction['type'][] = [
   'view.set_ahb_highlight',
   'heatmap.set',
   'heatmap.set_delta',
+  'macros.highlight',
   'modules.highlight',
   'modules.color_all',
   'modules.clear',
@@ -580,10 +614,13 @@ const VALID_SEVERITIES = new Set(['PASS', 'WARN', 'ACTION'])
 const VALID_VERDICTS = new Set(['PENDING', 'PASS', 'WARN', 'ACTION', 'N/A'])
 const VALID_OVERALL_VERDICTS = new Set(['PENDING', 'PASS', 'WARN', 'ACTION'])
 const VALID_HOTSPOT_MODES = new Set(['cell_fc', 'vt_ratio', 'routing_density', 'density_delta'])
+const VALID_SPATIAL_SIDES = new Set<SpatialSide>(['left', 'right', 'top', 'bottom', 'top_left', 'top_right', 'bottom_left', 'bottom_right'])
+const VALID_MACRO_HIGHLIGHT_KINDS = new Set<MacroHighlightKind>(['all', 'sram', 'ip', 'macro', 'non_sram'])
 
 export const MAX_ACTIONS_PER_PLAN = 24
 export const MAX_QUERIES_PER_PLAN = 8
-export const MAX_QUERY_LIMIT = 30
+export const MAX_QUERY_LIMIT = 80
+export const MAX_PATTERNS_PER_HIGHLIGHT = 200
 
 /* -------------------------------------------------------------------------- */
 /* Runtime Validation Helpers                                                 */
@@ -870,9 +907,60 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       }
     }
 
+    case 'macros.highlight': {
+      const patterns = asStringArray(raw.patterns, MAX_PATTERNS_PER_HIGHLIGHT, 240)
+      const kind = typeof raw.kind === 'string' && VALID_MACRO_HIGHLIGHT_KINDS.has(raw.kind as MacroHighlightKind)
+        ? (raw.kind as MacroHighlightKind)
+        : undefined
+      const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)
+        ? (raw.side as SpatialSide)
+        : undefined
+      const bbox = asBbox(raw.bbox)
+      const master = asNonEmptyString(raw.master, 200)
+      const bistGroup = asNonEmptyString(raw.bistGroup, 200)
+      const module = asNonEmptyString(raw.module, 200)
+      const color = asNonEmptyString(raw.color, 32)
+      const groupName = asNonEmptyString(raw.groupName, 80)
+      const clearPrevious = asBoolean(raw.clearPrevious)
+      const focusFirst = asBoolean(raw.focusFirst)
+      const distinctColors = asBoolean(raw.distinctColors)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(patterns?.length ? { patterns } : {}),
+          ...(kind ? { kind } : {}),
+          ...(side ? { side } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(master ? { master } : {}),
+          ...(bistGroup ? { bistGroup } : {}),
+          ...(module ? { module } : {}),
+          ...(color ? { color } : {}),
+          ...(groupName ? { groupName } : {}),
+          ...(clearPrevious !== undefined ? { clearPrevious } : {}),
+          ...(focusFirst !== undefined ? { focusFirst } : {}),
+          ...(distinctColors !== undefined ? { distinctColors } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'modules.highlight': {
-      const patterns = asStringArray(raw.patterns, 30, 240)
-      if (!patterns?.length) return { ok: false, errors: ['modules.highlight requires non-empty patterns array.'] }
+      const patterns = asStringArray(raw.patterns, MAX_PATTERNS_PER_HIGHLIGHT, 240)
+      const kind = typeof raw.kind === 'string' && VALID_MACRO_HIGHLIGHT_KINDS.has(raw.kind as MacroHighlightKind)
+        ? (raw.kind as MacroHighlightKind)
+        : undefined
+      const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)
+        ? (raw.side as SpatialSide)
+        : undefined
+      const bbox = asBbox(raw.bbox)
+      const master = asNonEmptyString(raw.master, 200)
+      const bistGroup = asNonEmptyString(raw.bistGroup, 200)
+      const module = asNonEmptyString(raw.module, 200)
+      if (!patterns?.length && !kind && !side && !bbox && !master && !bistGroup && !module) {
+        return { ok: false, errors: ['modules.highlight requires patterns or spatial/macro filter.'] }
+      }
       const color = asNonEmptyString(raw.color, 32)
       const clearPrevious = asBoolean(raw.clearPrevious)
       const focusFirst = asBoolean(raw.focusFirst)
@@ -880,7 +968,13 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
         ok: true,
         value: {
           type,
-          patterns,
+          ...(patterns?.length ? { patterns } : {}),
+          ...(kind ? { kind } : {}),
+          ...(side ? { side } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(master ? { master } : {}),
+          ...(bistGroup ? { bistGroup } : {}),
+          ...(module ? { module } : {}),
           ...(color ? { color } : {}),
           ...(clearPrevious !== undefined ? { clearPrevious } : {}),
           ...(focusFirst !== undefined ? { focusFirst } : {}),
@@ -904,9 +998,19 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
 
     case 'modules.create_group': {
       const groupName = asNonEmptyString(raw.groupName, 80)
-      const patterns = asStringArray(raw.patterns, 30, 240)
-      if (!groupName || !patterns?.length) {
-        return { ok: false, errors: ['modules.create_group requires groupName and non-empty patterns.'] }
+      const patterns = asStringArray(raw.patterns, MAX_PATTERNS_PER_HIGHLIGHT, 240)
+      const kind = typeof raw.kind === 'string' && VALID_MACRO_HIGHLIGHT_KINDS.has(raw.kind as MacroHighlightKind)
+        ? (raw.kind as MacroHighlightKind)
+        : undefined
+      const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)
+        ? (raw.side as SpatialSide)
+        : undefined
+      const bbox = asBbox(raw.bbox)
+      const master = asNonEmptyString(raw.master, 200)
+      const bistGroup = asNonEmptyString(raw.bistGroup, 200)
+      const module = asNonEmptyString(raw.module, 200)
+      if (!groupName || (!patterns?.length && !kind && !side && !bbox && !master && !bistGroup && !module)) {
+        return { ok: false, errors: ['modules.create_group requires groupName and patterns or spatial/macro filter.'] }
       }
       const color = asNonEmptyString(raw.color, 32)
       const clearPrevious = asBoolean(raw.clearPrevious)
@@ -915,7 +1019,13 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
         value: {
           type,
           groupName,
-          patterns,
+          ...(patterns?.length ? { patterns } : {}),
+          ...(kind ? { kind } : {}),
+          ...(side ? { side } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(master ? { master } : {}),
+          ...(bistGroup ? { bistGroup } : {}),
+          ...(module ? { module } : {}),
           ...(color ? { color } : {}),
           ...(clearPrevious !== undefined ? { clearPrevious } : {}),
           ...(pane !== undefined ? { pane } : {}),
@@ -1709,6 +1819,9 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
         ? (raw.cellType as FloorplanCellQueryType)
         : undefined
       const module = asNonEmptyString(raw.module, 240)
+      const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)
+        ? (raw.side as SpatialSide)
+        : undefined
       const bbox = asBbox(raw.bbox)
       const near = Array.isArray(raw.near) && raw.near.length === 2
         && asFiniteNumber(raw.near[0]) !== undefined && asFiniteNumber(raw.near[1]) !== undefined
@@ -1724,6 +1837,7 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
           ...(pattern ? { pattern } : {}),
           ...(cellType ? { cellType } : {}),
           ...(module ? { module } : {}),
+          ...(side ? { side } : {}),
           ...(bbox ? { bbox } : {}),
           ...(near ? { near } : {}),
           ...(radiusUm !== undefined && radiusUm > 0 ? { radiusUm: Math.max(1, Math.min(5000, radiusUm)) } : {}),
@@ -1812,6 +1926,10 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
       const master = asNonEmptyString(raw.master, 160)
       const kind = asNonEmptyString(raw.kind, 48)
       const bistGroup = asNonEmptyString(raw.bistGroup, 120)
+      const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)
+        ? (raw.side as SpatialSide)
+        : undefined
+      const bbox = asBbox(raw.bbox)
       const sortBy = raw.sortBy === 'area' || raw.sortBy === 'name' ? raw.sortBy : undefined
       return {
         ok: true,
@@ -1821,6 +1939,8 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
           ...(master ? { master } : {}),
           ...(kind ? { kind } : {}),
           ...(bistGroup ? { bistGroup } : {}),
+          ...(side ? { side } : {}),
+          ...(bbox ? { bbox } : {}),
           ...(sortBy ? { sortBy } : {}),
           ...(limit !== undefined ? { limit } : {}),
           ...(pane !== undefined ? { pane } : {}),
@@ -2083,7 +2203,18 @@ export function describeActionShort(action: FloorplanAction): string {
       return 'Cell Density'
     }
     case 'heatmap.set_delta': return action.enabled ? `밀도 Δ 비교${action.compareStep ? ` (${action.compareStep})` : ''}` : '밀도 Δ 끄기'
-    case 'modules.highlight': return `모듈 색칠 (${action.patterns.slice(0, 2).join(', ')}${action.patterns.length > 2 ? '…' : ''})`
+    case 'macros.highlight': {
+      const desc = action.groupName
+        || [action.side, action.kind && action.kind !== 'all' ? action.kind.toUpperCase() : '매크로', action.patterns?.slice(0, 2).join(', ')].filter(Boolean).join(' · ')
+      return `매크로 색칠 (${desc || '전체'})`
+    }
+    case 'modules.highlight': {
+      const pats = action.patterns || []
+      const label = pats.length
+        ? `${pats.slice(0, 2).join(', ')}${pats.length > 2 ? '…' : ''}`
+        : [action.side, action.kind, action.master].filter(Boolean).join(' · ') || '필터'
+      return `모듈 색칠 (${label})`
+    }
     case 'modules.color_all': return action.enabled === false ? '모듈 색칠 해제' : '모듈 전체 색칠'
     case 'modules.clear': return '모듈 색칠 초기화'
     case 'modules.create_group': return `그룹 '${action.groupName}' 생성`
