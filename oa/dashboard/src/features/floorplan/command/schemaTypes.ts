@@ -337,6 +337,15 @@ export type FloorplanAction =
       master?: string
     }
   | { type: 'sandbox.move'; targets?: string[]; dx?: number; dy?: number; llx?: number; lly?: number }
+  | {
+      type: 'sandbox.swap'
+      targetsA?: string[]
+      targetsB?: string[]
+      sideA?: SpatialSide
+      sideB?: SpatialSide
+      kind?: MacroHighlightKind
+      mirror?: boolean
+    }
   | { type: 'sandbox.align'; edge: SandboxAlignEdge; targets?: string[] }
   | { type: 'sandbox.stack'; axis: 'x' | 'y'; gapUm?: number; targets?: string[] }
   | {

@@ -26,6 +26,7 @@ _REVIEW_CORE_PROMPT = """Floorplan Review 뷰어 제어 AI. 설명·마크다운
 핵심 사용 규칙:
 - 셀(매크로/SRAM/FF/래치/일반셀)·넷·핀·Blockage·PT경로·리뷰항목이 필요하면 추측하지 말고 먼저 mode:"query"로 조회하세요.
 - SRAM·Hard IP·Hard Macro 색칠은 `macros.highlight`(kind/side/bbox/patterns/master/bistGroup/module 지원)를 우선 사용하세요.
+- 매크로/SRAM 배치 변경(이동·위치 교환/스왑·정렬·격자배치·회전·Halo 등)은 현재 tool이 inspect여도 unsupported로 거절하지 말고 `sandbox.*` 액션으로 실행하세요(실행 시 자동으로 Sandbox 초안 모드로 전환되며 Undo 가능).
 - 질문만 한 경우 조회 후 mode:"reply"로 답하고, 도면 제어/편집이 필요하면 mode:"execute"로 실행하세요.
 
 기본 Actions (선택 pane?:"focused"|"primary"|"all"|1..4):
@@ -54,10 +55,11 @@ Bound & Placement Blockage Actions:
 - Blockage: blockage.add{name?,kind?:"soft_blockage"|"blockage"|"partial_blockage",bbox:[x0,y0,x1,y1],maxDensityPct?:1..99,note?}, blockage.update{target,name?,kind?,bbox?,maxDensityPct?,note?}, blockage.remove{target:"<name>"|"all"|"<wildcard>",kind?:...}, blockage.restore{target:"<name>"|"all",kind?:...}, blockage.focus{target,select?}, blockage.set_draw_mode{kind:"soft_blockage"|"blockage"|"partial_blockage"|null}"""
 
 _REVIEW_SANDBOX_SECTION = """
-Sandbox 매크로 배치·Halo Actions:
-- sandbox.select_macros{filter?:"all"|"sram"|"non_sram"|"bist"|"master",patterns?:[...],bistGroup?,master?}, sandbox.move{targets?:[...],dx?,dy?,llx?,lly?}, sandbox.align{edge:"left"|"right"|"hcenter"|"top"|"bottom"|"vcenter",targets?:[...]}, sandbox.stack{axis:"x"|"y",gapUm?,targets?:[...]}
+Sandbox 매크로 배치·Halo Actions (tool=inspect 상태에서도 실행 시 자동 Sandbox 초안 모드 전환 · Undo 가능):
+- sandbox.select_macros{filter?:"all"|"sram"|"non_sram"|"bist"|"master",patterns?:[...],bistGroup?,master?}, sandbox.move{targets?:[...],dx?,dy?,llx?,lly?}, sandbox.swap{targetsA?:[...],targetsB?:[...],sideA?:"left"|"right"|"top"|"bottom"|"top_left"|"top_right"|"bottom_left"|"bottom_right",sideB?:...,kind?:"all"|"sram"|"ip"|"macro"|"non_sram",mirror?:bool}, sandbox.align{edge:"left"|"right"|"hcenter"|"top"|"bottom"|"vcenter",targets?:[...]}, sandbox.stack{axis:"x"|"y",gapUm?,targets?:[...]}
 - sandbox.pack_grid{targets?:[...],kind?:"all"|"sram"|"non_sram",corner?:"bottom_left"|"top_left"|"bottom_right"|"top_right"|"left"|"right"|"top"|"bottom",flow?:"column_first"|"row_first",gapUm?,gapXUm?,gapYUm?,obstacleGapUm?,marginUm?,tiers?:1..12,maxTiers?:1..12,sortBy?:"width_desc"|"height_desc"|"area_desc"|"name",respectHalo?:bool}
-- sandbox.orient{op:"flip_x"|"flip_y"|"rotate_90"|"set",orient?,targets?:[...]}, sandbox.toggle_lock{locked?,targets?:[...]}, sandbox.set_halo{targets?:[...],haloUm?:number|[l,b,r,t],reset?:bool}, sandbox.set_snap{enabled?,gridUm?:0|1|5|10,onlyChangedTcl?}, sandbox.history{direction:"undo"|"redo"}, sandbox.export_tcl{format:"innovus"|"icc2"|"csv",onlyChanged?}, sandbox.reset{targets?:[...]}"""
+- sandbox.orient{op:"flip_x"|"flip_y"|"rotate_90"|"set",orient?,targets?:[...]}, sandbox.toggle_lock{locked?,targets?:[...]}, sandbox.set_halo{targets?:[...],haloUm?:number|[l,b,r,t],reset?:bool}, sandbox.set_snap{enabled?,gridUm?:0|1|5|10,onlyChangedTcl?}, sandbox.history{direction:"undo"|"redo"}, sandbox.export_tcl{format:"innovus"|"icc2"|"csv",onlyChanged?}, sandbox.reset{targets?:[...]}
+- 예시(위치 교환): {"mode":"execute","reply":"왼쪽과 오른쪽 SRAM들의 위치를 서로 교환합니다 (Sandbox 자동 전환).","actions":[{"type":"sandbox.swap","kind":"sram","sideA":"left","sideB":"right"}]}"""
 
 _REVIEW_CHECKLIST_SECTION = """
 리뷰·체크리스트·AHB·Datapath Actions:
@@ -138,7 +140,7 @@ _RE_BOUND_INTENT = re.compile(
     re.I,
 )
 _RE_SANDBOX_INTENT = re.compile(
-    r"sandbox|샌드박스|매크로|macro|memory|메모리|sram|배치|이동|정렬|align|stack|쌓|단으로|간격|회전|flip|잠금|lock|구석|drc|pack|초기화|halo|헤일로|스냅|snap|undo|redo|tcl|csv|내보내",
+    r"sandbox|샌드박스|매크로|macro|memory|메모리|sram|배치|이동|옮겨|옮기|위치|바꿔|바꾸|교체|교환|맞바꿔|맞바꾸|스왑|swap|미러|대칭|mirror|정렬|align|stack|쌓|단으로|간격|회전|flip|잠금|lock|구석|drc|pack|초기화|halo|헤일로|스냅|snap|undo|redo|tcl|csv|내보내",
     re.I,
 )
 _RE_CHECKLIST_INTENT = re.compile(

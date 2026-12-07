@@ -611,6 +611,11 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'blockage.set_draw_mode': return action.kind ? `Blockage 그리기 (${action.kind})` : 'Blockage 그리기 종료'
     case 'sandbox.select_macros': return `매크로 선택 (${action.filter || action.patterns?.join(', ') || action.bistGroup || action.master || ''})`
     case 'sandbox.move': return '매크로 이동'
+    case 'sandbox.swap': {
+      const a = action.sideA || action.targetsA?.[0] || 'A'
+      const b = action.sideB || action.targetsB?.[0] || 'B'
+      return `매크로 위치 교환 (${a} ↔ ${b})`
+    }
     case 'sandbox.align': return `매크로 정렬 (${action.edge})`
     case 'sandbox.stack': return `매크로 배치 (${action.axis.toUpperCase()}${action.gapUm !== undefined ? `, ${action.gapUm}µm` : ''})`
     case 'sandbox.pack_grid': {

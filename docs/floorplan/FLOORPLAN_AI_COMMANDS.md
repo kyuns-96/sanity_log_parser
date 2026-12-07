@@ -21,7 +21,7 @@ AI 코파일럿은 브라우저의 결정적 실행 엔진과 OA 서버의 허�
 | 등급 | 성격 | 실행 방식 | Undo | 대상 예시 |
 |---|---|---|---|---|
 | **Tier 0** | 뷰·필터·탐색·조회·스냅샷·로컬 내보내기 | 즉시 실행 | 지원 | 카메라, 레이어, 히트맵, 핀/배선/셀 필터·색칠, CTS, 탭/분할, 룰러, PT 제어, `confluence.open`, `sandbox.export_tcl`, `query.*` |
-| **Tier 1** | 되돌릴 수 있는 브라우저 초안 편집 | 즉시 실행 | 지원 (`FloorplanUndoSnapshot`) | Bound 추가/수정/삭제, Blockage 추가/수정/삭제/복원, Sandbox 매크로 이동/정렬/격자배치/방향/잠금/Halo/이력/초기화, 리뷰 핀 편집/해결/삭제, 판정/종합의견 초안, AHB SRAM, Data-path |
+| **Tier 1** | 되돌릴 수 있는 브라우저 초안 편집 | 즉시 실행 | 지원 (`FloorplanUndoSnapshot`) | Bound 추가/수정/삭제, Blockage 추가/수정/삭제/복원, Sandbox 매크로 이동/위치교환/정렬/격자배치/방향/잠금/Halo/이력/초기화, 리뷰 핀 편집/해결/삭제, 판정/종합의견 초안, AHB SRAM, Data-path |
 | **Tier 2** | DB 영구 저장·삭제 | **자동 실행 금지** — 사용자 명시적 확인 버튼 + `canWrite` 권한 검사 후 실행 | N/A | `review.save`, `proposal.save`, `heatmap.save_target_lvt`, `preset.save`, `preset.delete`, `checklist.save_template`, `top.save_plan`, `top.delete_plan` |
 
 ### 절대 보안 경계
@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (108 Actions / 22 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (109 Actions / 22 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -117,8 +117,8 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - Bounds(8): `bound.add_from_tcl` (T1), `bound.add_box` (T1), `bound.update` (T1), `bound.set_options` (T0), `bound.focus` (T0), `bound.toggle_violations` (T0), `bound.highlight_targets` (T0), `bound.remove` (T1 — 단건 또는 `all`/`*` 전체 삭제)
 - Blockages(6): `blockage.add` (T1), `blockage.update` (T1), `blockage.remove` (T1 — 단건·와일드카드·`target:"all"`/`kind?` 일괄 삭제), `blockage.restore` (T1 — 삭제된 DEF Blockage 단건·`all` 복원), `blockage.focus` (T0), `blockage.set_draw_mode` (T0)
 
-### B2. Sandbox 매크로 배치 & Halo (12)
-- `sandbox.select_macros` (T0), `sandbox.move` (T1), `sandbox.align` (T1), `sandbox.stack` (T1), `sandbox.pack_grid` (T1 — `tiers/maxTiers: 1..12`, `gap: 0..2000`), `sandbox.orient` (T1), `sandbox.toggle_lock` (T1), `sandbox.set_halo` (T1 — 스칼라 또는 `[L,B,R,T]` / `reset`), `sandbox.set_snap` (T0 — 스냅 ON/OFF, 그리드 `0|1|5|10`, `onlyChangedTcl`), `sandbox.history` (T1 — `undo|redo`), `sandbox.export_tcl` (T0 — `innovus|icc2|csv`), `sandbox.reset` (T1)
+### B2. Sandbox 매크로 배치 & Halo (13)
+- `sandbox.select_macros` (T0), `sandbox.move` (T1), `sandbox.swap` (T1 — `sideA/sideB`, `targetsA/targetsB`, `kind?`, `mirror?`, 실행 시 `tool=inspect`에서도 자동 Sandbox 모드 전환), `sandbox.align` (T1), `sandbox.stack` (T1), `sandbox.pack_grid` (T1 — `tiers/maxTiers: 1..12`, `gap: 0..2000`), `sandbox.orient` (T1), `sandbox.toggle_lock` (T1), `sandbox.set_halo` (T1 — 스칼라 또는 `[L,B,R,T]` / `reset`), `sandbox.set_snap` (T0 — 스냅 ON/OFF, 그리드 `0|1|5|10`, `onlyChangedTcl`), `sandbox.history` (T1 — `undo|redo`), `sandbox.export_tcl` (T0 — `innovus|icc2|csv`), `sandbox.reset` (T1)
 
 ### B3. 리뷰·체크리스트·AHB·Data-path·저장·Confluence (20)
 - 체크리스트 뷰/템플릿(11): `review.select_step`, `checklist.open_view`, `checklist.add_view`, `checklist.rename_view`, `checklist.remove_view`, `checklist.reset_view`, `checklist.add_custom_view`, `checklist.open_custom_view`, `checklist.rename_custom_view`, `checklist.remove_custom_view`, `checklist.save_template` **(Tier 2)**

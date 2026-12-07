@@ -68,6 +68,14 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "preferred_tool": "preferredTool",
     "max_density_pct": "maxDensityPct",
     "halo_um": "haloUm",
+    "targets_a": "targetsA",
+    "targets_b": "targetsB",
+    "side_a": "sideA",
+    "side_b": "sideB",
+    "group_a": "targetsA",
+    "group_b": "targetsB",
+    "from_side": "sideA",
+    "to_side": "sideB",
     "grid_um": "gridUm",
     "only_changed_tcl": "onlyChangedTcl",
     "only_changed": "onlyChanged",
@@ -569,6 +577,15 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "focus": "camera.focus_bbox" if "bbox" in norm else ("camera.focus_point" if ("x" in norm and "y" in norm) else "camera.focus_cell"),
             "compare": "split.compare",
             "pack_grid": "sandbox.pack_grid",
+            "swap_macros": "sandbox.swap",
+            "macro_swap": "sandbox.swap",
+            "swap_sram": "sandbox.swap",
+            "swap_srams": "sandbox.swap",
+            "sandbox_swap": "sandbox.swap",
+            "swap_positions": "sandbox.swap",
+            "exchange_macros": "sandbox.swap",
+            "macros.swap": "sandbox.swap",
+            "macro.swap": "sandbox.swap",
             "set_layers": "view.set_layers",
             "highlight": "modules.highlight",
             "highlight_modules": "modules.highlight",
@@ -665,6 +682,53 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
     # Normalize common weak-model string/enum variants
     if "targets" in norm and isinstance(norm["targets"], str) and norm["targets"].strip():
         norm["targets"] = [norm["targets"].strip()]
+    if atype == "sandbox.swap":
+        for tk in ("targetsA", "targetsB"):
+            if tk in norm and isinstance(norm[tk], str) and norm[tk].strip():
+                norm[tk] = [norm[tk].strip()]
+        _swap_side_keys = {
+            "left", "l", "w", "west", "왼쪽", "좌", "좌측", "좌반", "왼쪽절반",
+            "right", "r", "e", "east", "오른쪽", "우", "우측", "우반", "오른쪽절반",
+            "top", "t", "n", "north", "위", "위쪽", "상", "상단", "상반",
+            "bottom", "b", "s", "south", "아래", "아래쪽", "하", "하단", "하반",
+            "top_left", "topleft", "nw", "좌상", "좌상단", "왼쪽위",
+            "top_right", "topright", "ne", "우상", "우상단", "오른쪽위",
+            "bottom_left", "bottomleft", "sw", "좌하", "좌하단", "왼쪽아래",
+            "bottom_right", "bottomright", "se", "우하", "우하단", "오른쪽아래",
+        }
+        if not norm.get("targetsA") and not norm.get("targetsB") and not norm.get("sideA") and not norm.get("sideB"):
+            for pair_a, pair_b in (("from", "to"), ("a", "b"), ("source", "target"), ("left", "right")):
+                va, vb = norm.get(pair_a), norm.get(pair_b)
+                if va is not None and vb is not None:
+                    if isinstance(va, str) and va.strip().lower().replace("-", "_").replace(" ", "") in _swap_side_keys:
+                        norm["sideA"] = va.strip()
+                    elif isinstance(va, list):
+                        norm["targetsA"] = va
+                    elif isinstance(va, str) and va.strip():
+                        norm["targetsA"] = [va.strip()]
+                    if isinstance(vb, str) and vb.strip().lower().replace("-", "_").replace(" ", "") in _swap_side_keys:
+                        norm["sideB"] = vb.strip()
+                    elif isinstance(vb, list):
+                        norm["targetsB"] = vb
+                    elif isinstance(vb, str) and vb.strip():
+                        norm["targetsB"] = [vb.strip()]
+                    break
+            if (
+                not norm.get("targetsA")
+                and not norm.get("targetsB")
+                and not norm.get("sideA")
+                and not norm.get("sideB")
+                and isinstance(norm.get("targets"), list)
+                and len(norm["targets"]) == 2
+            ):
+                t0, t1 = norm["targets"][0], norm["targets"][1]
+                if isinstance(t0, str) and t0.strip() and isinstance(t1, str) and t1.strip():
+                    norm["targetsA"] = [t0.strip()]
+                    norm["targetsB"] = [t1.strip()]
+        if not norm.get("kind"):
+            raw_t_low = str(raw_type).strip().lower()
+            if "sram" in raw_t_low:
+                norm["kind"] = "sram"
     if "patterns" in norm and isinstance(norm["patterns"], str) and norm["patterns"].strip():
         norm["patterns"] = [norm["patterns"].strip()]
     if atype in {"macros.highlight", "modules.highlight", "modules.create_group"} and not norm.get("patterns"):

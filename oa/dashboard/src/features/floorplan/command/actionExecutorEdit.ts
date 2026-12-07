@@ -12,7 +12,7 @@ import {
 import { MODULE_PALETTE } from '../moduleContours'
 import { boundBbox, formatBoundCommand, parseBoundCommands, pickUserBoundColor, rectToPolygon, type UserFloorplanBound } from '../boundCommands'
 import { classifyActionRisk, describeActionShort, type FloorplanAction, type SandboxPackCorner, type SandboxPackFlow } from '../floorplanCommandSchema'
-import { type ActionExecutionReport, type ActionTraceItem, type FloorplanCommandHost, compileWildcardMatcher, findMatchingMacros, getEffectiveMacrosForPane, macroBoundsOf } from './engineTypesAndMatchers'
+import { type ActionExecutionReport, type ActionTraceItem, type FloorplanCommandHost, SPATIAL_SIDE_KO_LABEL, compileWildcardMatcher, filterMacrosByCriteria, findMatchingMacros, getEffectiveMacrosForPane, macroBoundsOf } from './engineTypesAndMatchers'
 import { computeMultiTierPacking } from './packingAndHotspots'
 import {
   captureUndoSnapshot,
@@ -548,6 +548,174 @@ export async function executeFloorplanActions(
           host.setTool('sandbox')
           host.setOverrides(new Map(workingOverrides))
           record(moved > 0, moved > 0 ? `매크로 ${moved}개 이동` : '잠긴 매크로만 선택되어 이동하지 않았습니다.')
+          break
+        }
+
+        case 'sandbox.swap': {
+          const primary = host.panes.find(p => p.isPrimary)
+          if (!primary?.scene) {
+            record(false, '도면이 로드되지 않았습니다.')
+            break
+          }
+          const allEffective = evaluateSandboxState(primary.scene, workingOverrides).effectiveMacros
+          const dieBbox = primary.scene.die_bbox
+          const rawA = filterMacrosByCriteria(allEffective, dieBbox, {
+            kind: action.kind,
+            side: action.sideA,
+            patterns: action.targetsA,
+          })
+          const rawB = filterMacrosByCriteria(allEffective, dieBbox, {
+            kind: action.kind,
+            side: action.sideB,
+            patterns: action.targetsB,
+          })
+          const namesA = new Set(rawA.map(m => m.inst_name))
+          const namesB = new Set(rawB.map(m => m.inst_name))
+          const groupA = rawA.filter(m => !namesB.has(m.inst_name))
+          const groupB = rawB.filter(m => !namesA.has(m.inst_name))
+
+          const labelOfSide = (side?: typeof action.sideA, targets?: string[]) => {
+            const parts: string[] = []
+            if (side) parts.push(SPATIAL_SIDE_KO_LABEL[side] || side)
+            if (targets?.length) parts.push(targets.slice(0, 2).join(', '))
+            if (action.kind === 'sram') parts.push('SRAM')
+            else if (action.kind === 'ip') parts.push('IP')
+            else if (action.kind === 'non_sram') parts.push('비-SRAM')
+            return parts.join(' ') || '그룹'
+          }
+          const labelA = labelOfSide(action.sideA, action.targetsA)
+          const labelB = labelOfSide(action.sideB, action.targetsB)
+
+          if (!groupA.length || !groupB.length) {
+            const missing = !groupA.length && !groupB.length
+              ? `${labelA}·${labelB}`
+              : !groupA.length
+                ? labelA
+                : labelB
+            record(false, `교환 대상(${missing})과 일치하는 매크로를 찾지 못했습니다.`)
+            break
+          }
+          const movableA = groupA.filter(m => !m.locked)
+          const movableB = groupB.filter(m => !m.locked)
+          if (!movableA.length || !movableB.length) {
+            record(false, '교환 대상 중 한쪽 매크로가 모두 잠금(Lock) 상태여서 위치를 교환하지 않았습니다.')
+            break
+          }
+
+          const groupBboxOf = (list: EffectiveMacroBox[]): [number, number, number, number] => {
+            let x0 = Infinity
+            let y0 = Infinity
+            let x1 = -Infinity
+            let y1 = -Infinity
+            for (const m of list) {
+              const [mx0, my0, mx1, my1] = macroBoundsOf(m)
+              if (mx0 < x0) x0 = mx0
+              if (my0 < y0) y0 = my0
+              if (mx1 > x1) x1 = mx1
+              if (my1 > y1) y1 = my1
+            }
+            return [x0, y0, x1, y1]
+          }
+
+          const [ax0, ay0, ax1, ay1] = groupBboxOf(movableA)
+          const [bx0, by0, bx1, by1] = groupBboxOf(movableB)
+          const aw = ax1 - ax0
+          const ah = ay1 - ay0
+          const bw = bx1 - bx0
+          const bh = by1 - by0
+          const acx = (ax0 + ax1) * 0.5
+          const acy = (ay0 + ay1) * 0.5
+          const bcx = (bx0 + bx1) * 0.5
+          const bcy = (by0 + by1) * 0.5
+
+          const sepX = Math.abs(bcx - acx)
+          const sepY = Math.abs(bcy - acy)
+          const xSeparated = ax1 <= bx0 || bx1 <= ax0 || (sepX >= sepY && sepX > 0.5)
+          const ySeparated = ay1 <= by0 || by1 <= ay0 || (sepY > sepX && sepY > 0.5)
+
+          let targetAx0 = bcx - aw * 0.5
+          let targetBx0 = acx - bw * 0.5
+          if (xSeparated && acx < bcx) {
+            targetAx0 = bx1 - aw
+            targetBx0 = ax0
+          } else if (xSeparated && acx > bcx) {
+            targetAx0 = bx0
+            targetBx0 = ax1 - bw
+          }
+
+          let targetAy0 = bcy - ah * 0.5
+          let targetBy0 = acy - bh * 0.5
+          if (ySeparated && acy < bcy) {
+            targetAy0 = by1 - ah
+            targetBy0 = ay0
+          } else if (ySeparated && acy > bcy) {
+            targetAy0 = by0
+            targetBy0 = ay1 - bh
+          }
+
+          if (dieBbox) {
+            const [dx0, dy0, dx1, dy1] = dieBbox
+            if (dx1 - dx0 >= aw) targetAx0 = Math.max(dx0, Math.min(dx1 - aw, targetAx0))
+            if (dy1 - dy0 >= ah) targetAy0 = Math.max(dy0, Math.min(dy1 - ah, targetAy0))
+            if (dx1 - dx0 >= bw) targetBx0 = Math.max(dx0, Math.min(dx1 - bw, targetBx0))
+            if (dy1 - dy0 >= bh) targetBy0 = Math.max(dy0, Math.min(dy1 - bh, targetBy0))
+          }
+
+          const mirror = Boolean(action.mirror)
+          const mirrorHorizontal = sepX >= sepY
+          const applyGroupMove = (
+            list: EffectiveMacroBox[],
+            srcX0: number,
+            srcY0: number,
+            gw: number,
+            gh: number,
+            dstX0: number,
+            dstY0: number,
+          ) => {
+            for (const m of list) {
+              const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+              const prevOv = workingOverrides.get(m.inst_name)
+              let nextLlx = dstX0 + (m.llx - srcX0)
+              let nextLly = dstY0 + (m.lly - srcY0)
+              let nextOrient = m.orient
+              if (mirror) {
+                if (mirrorHorizontal) {
+                  nextLlx = dstX0 + (gw - (m.llx - srcX0) - ow)
+                  nextOrient = flipOrientX(m.orient)
+                } else {
+                  nextLly = dstY0 + (gh - (m.lly - srcY0) - oh)
+                  nextOrient = flipOrientY(m.orient)
+                }
+              }
+              workingOverrides.set(m.inst_name, {
+                inst_name: m.inst_name,
+                llx: Number(nextLlx.toFixed(2)),
+                lly: Number(nextLly.toFixed(2)),
+                orient: nextOrient,
+                halo_um: prevOv?.halo_um ?? m.halo_um,
+                locked: false,
+              })
+            }
+          }
+
+          applyGroupMove(movableA, ax0, ay0, aw, ah, targetAx0, targetAy0)
+          applyGroupMove(movableB, bx0, by0, bw, bh, targetBx0, targetBy0)
+
+          const movedAll = [...movableA, ...movableB]
+          workingSelectedSet = new Set(movedAll.map(m => m.inst_name))
+          host.setSelectedSet(new Set(workingSelectedSet))
+          primary.setSelectedInst(movedAll[0].inst_name)
+          host.setTool('sandbox')
+          host.setOverrides(new Map(workingOverrides))
+
+          const drc = evaluateSandboxState(primary.scene, workingOverrides)
+          const lockedSkipped = (groupA.length - movableA.length) + (groupB.length - movableB.length)
+          const lockedNote = lockedSkipped > 0 ? ` · 잠금 제외 ${lockedSkipped}개` : ''
+          const mirrorNote = mirror ? ' · 미러 적용' : ''
+          record(
+            true,
+            `${labelA} ${movableA.length}개 ↔ ${labelB} ${movableB.length}개 위치 교환 (Sandbox 활성${mirrorNote} · DRC 겹침 ${drc.overlapping.size} / 이탈 ${drc.outOfBounds.size})${lockedNote}`,
+          )
           break
         }
 
