@@ -7,7 +7,6 @@ import {
   useSyncExternalStore,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
 } from 'react'
 import {
   AlertTriangle,
@@ -183,9 +182,10 @@ export function TopFloorplanCanvas({
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const [stageSize, setStageSize] = useState({ w: 960, h: 680 })
-  const [zoom, setZoom] = useState(1)
-  const [panX, setPanX] = useState(0)
-  const [panY, setPanY] = useState(0)
+  const stageSizeRef = useRef(stageSize)
+  stageSizeRef.current = stageSize
+  const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 })
+  const { zoom, panX, panY } = view
   const [snapGrid, setSnapGrid] = useState<number>(10)
   const [canvasMode, setCanvasMode] = useState<'edit' | 'polygon' | 'bus'>('edit')
   const [autoCarveL, setAutoCarveL] = useState(true)
@@ -242,13 +242,9 @@ export function TopFloorplanCanvas({
   }, [stageSize.w, stageSize.h, dieW, dieH])
 
   const fitView = useCallback(() => {
-    setZoom(1)
-    setPanX(0)
-    setPanY(0)
+    setView({ zoom: 1, panX: 0, panY: 0 })
   }, [])
 
-  const zoomRef = useRef(zoom)
-  zoomRef.current = zoom
   const baseScaleRef = useRef(baseScale)
   baseScaleRef.current = baseScale
   const dieSizeRef = useRef({ dieW, dieH })
@@ -262,16 +258,21 @@ export function TopFloorplanCanvas({
     }
     if (lastAppliedFocusSeqRef.current === focusTarget.seq) return
     lastAppliedFocusSeqRef.current = focusTarget.seq
-    const targetZoom = Math.max(zoomRef.current, 1.35)
-    const effScale = baseScaleRef.current * targetZoom
     const { dieW: curDieW, dieH: curDieH } = dieSizeRef.current
     const svgX = focusTarget.x
     const svgY = curDieH - focusTarget.y
     const dieCenterX = curDieW * 0.5
     const dieCenterY = curDieH * 0.5
-    setZoom(targetZoom)
-    setPanX((dieCenterX - svgX) * effScale)
-    setPanY((dieCenterY - svgY) * effScale)
+    const curBaseScale = baseScaleRef.current
+    setView(prev => {
+      const targetZoom = Math.max(prev.zoom, 1.35)
+      const nextEffScale = curBaseScale * targetZoom
+      return {
+        zoom: targetZoom,
+        panX: (dieCenterX - svgX) * nextEffScale,
+        panY: (dieCenterY - svgY) * nextEffScale,
+      }
+    })
   }, [focusTarget])
 
   const effScale = baseScale * zoom
@@ -325,21 +326,36 @@ export function TopFloorplanCanvas({
     [plan.subblocks, selectedInst],
   )
 
-  const handleWheel = (e: ReactWheelEvent<SVGSVGElement>) => {
-    e.preventDefault()
-    const rect = stageRef.current?.getBoundingClientRect()
-    if (!rect) return
-    const mx = e.clientX - rect.left
-    const my = e.clientY - rect.top
-    const factor = e.deltaY < 0 ? (e.shiftKey ? 1.32 : 1.16) : 1 / (e.shiftKey ? 1.32 : 1.16)
-    const nextZoom = Math.max(0.25, Math.min(2000, zoom * factor))
-    const ratio = nextZoom / zoom
-    const cx = stageSize.w * 0.5
-    const cy = stageSize.h * 0.5
-    setPanX(prev => mx - cx - (mx - cx - prev) * ratio)
-    setPanY(prev => my - cy - (my - cy - prev) * ratio)
-    setZoom(nextZoom)
-  }
+  // Native non-passive wheel listener: prevents outer page scroll and updates zoom/pan atomically around cursor.
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const onWheel = (e: WheelEvent) => {
+      if ((e.target as Element | null)?.closest('.fp-top-context-menu')) return
+      e.preventDefault()
+      if (e.deltaY === 0) return
+      const rect = stage.getBoundingClientRect()
+      const mx = e.clientX - rect.left
+      const my = e.clientY - rect.top
+      const deltaPx = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY
+      const sensitivity = e.shiftKey ? 0.0028 : 0.0015
+      const factor = Math.max(0.65, Math.min(1.54, Math.exp(-deltaPx * sensitivity)))
+      const cx = stageSizeRef.current.w * 0.5
+      const cy = stageSizeRef.current.h * 0.5
+      setView(prev => {
+        const nextZoom = Math.max(0.25, Math.min(2000, prev.zoom * factor))
+        if (nextZoom === prev.zoom) return prev
+        const ratio = nextZoom / prev.zoom
+        return {
+          zoom: nextZoom,
+          panX: mx - cx - (mx - cx - prev.panX) * ratio,
+          panY: my - cy - (my - cy - prev.panY) * ratio,
+        }
+      })
+    }
+    stage.addEventListener('wheel', onWheel, { passive: false })
+    return () => stage.removeEventListener('wheel', onWheel)
+  }, [])
 
   const startPan = (e: ReactPointerEvent) => {
     ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
@@ -580,8 +596,7 @@ export function TopFloorplanCanvas({
     drag.moved = true
 
     if (drag.kind === 'pan') {
-      setPanX(drag.startPanX + dxPx)
-      setPanY(drag.startPanY + dyPx)
+      setView(prev => ({ ...prev, panX: drag.startPanX + dxPx, panY: drag.startPanY + dyPx }))
       return
     }
 
@@ -1026,7 +1041,6 @@ export function TopFloorplanCanvas({
           width={stageSize.w}
           height={stageSize.h}
           className="fp-top-svg"
-          onWheel={handleWheel}
           onPointerDown={e => {
             if (contextMenu) setContextMenu(null)
             if (e.button === 1 || e.button === 2 || e.altKey || e.target === e.currentTarget) {
