@@ -55,3 +55,13 @@
 - 루트의 **`LATEST.md`를 최신 인계의 단일 진입점**으로 유지한다. 최신 업데이트 번호·작성일·이전/현재 push SHA·push/미발행 상태·세 담당자 파일 링크를 기록한다. 다음 코드 업데이트 때 번호를 증가시키고 세 역할 파일과 LATEST를 함께 갱신한다. 같은 push의 인계문 보정만으로 번호를 늘리거나 새 push처럼 표시하지 않는다.
 - 2026-11-11 사용자 요청에 따라 기존 혼재된 인계 Markdown은 삭제하고 번호 `001`부터 다시 시작한다. 이 삭제 범위는 `artifacts/internal-handoff/` 내부에 한정하며 프로젝트 문서는 삭제하지 않는다. 이후 번호가 있는 인계 기록은 보존하고 해당 경로의 Git 제외 정책을 유지한다.
 - 각 역할 파일은 **이전 push 대비 변경 때문에 필요한 조치**를 중심으로 작성한다. 변경 파일/영향 → 필수·조건부 조치 → 설정·명령 전환 → 필요한 검증과 미검증을 구분한다. 영향이 없으면 ‘조치 없음’으로 명시하고 이미 전달한 전체 구축·SSO·DB·수집·AI 연동 과제를 신규 작업처럼 반복하거나 불필요한 검사를 지시하지 않는다. 공통 주의·허용 범위·중단 조건은 각 파일에 포함하며 회사 AI의 코드 수정·배포·DB 실행 권한을 넓히지 않는다.
+
+## Floorplan AI 커맨드 의무 규칙 (Command-First)
+
+- 2026-12-07 사용자 결정: Floorplan 리뷰 페이지(`/?page=floorplan`)와 TOP Planning 워크스페이스에 **신규 UI 기능(버튼·토글·필터·오버레이·편집기·조회·저장 등)을 추가하거나 기존 기능을 변경할 때는 반드시 AI 커맨드 지원과 AI 인지 경로를 함께 구현**한다. 커맨드 없는 UI 단독 추가는 금지한다.
+- 모든 신규/변경 Floorplan 기능은 [Floorplan AI 커맨드 규격](docs/floorplan/FLOORPLAN_AI_COMMANDS.md)의 4단계 체크리스트를 빠짐없이 완료한 뒤 발행한다:
+  1. `oa/dashboard/src/features/floorplan/floorplanCommandSchema.ts`(또는 `topCommandSchema.ts`): 액션/쿼리 타입·위험 등급(Tier 0/1/2)·검증기·`describeActionShort` 추가.
+  2. `floorplanCommandEngine.ts`(또는 `topCommandEngine.ts`) 및 `CanvasHandle`/`FloorplanCommandHost`: 결정적 실행기, Undo 스냅샷, 팩/권한 가드(`guardPlanCapabilities`), 그리고 AI가 현재 상태를 읽을 수 있는 `buildFloorplanContextDigest` 필드 연결.
+  3. `oa/floorplan/ai_planner.py` 및 `aiCommandStream.ts`: `ALLOWED_*` 집합·타입별 sanitizer·약한 LLM 별칭·컴팩트 프롬프트 섹션·의도 매칭 정규식·서버 capability 가드·스트리밍 `HINT_LABELS` 한국어 라벨을 TS 스키마와 100% 동기화.
+  4. `docs/floorplan/FLOORPLAN_AI_COMMANDS.md` 카탈로그 갱신 및 TS↔Python 패리티 검증 통과.
+- 보안 경계는 예외 없이 유지한다: DB 영구 저장·삭제는 반드시 Tier 2(사용자 확인 + `canWrite`)로 제한하고, Confluence PAT 등록·실제 페이지 발행은 자동화하지 않으며(`confluence.open` 대화상자 열기만 허용), 원본 DEF/LEF·비밀값을 AI 컨텍스트에 노출하지 않는다. 이 지침은 사내 AI의 공통 코드 수정 권한을 넓히지 않는다.

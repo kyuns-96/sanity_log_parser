@@ -8,7 +8,11 @@ import type {
   ModuleRegionSummary,
   PinMarker,
 } from '../floorplanApi'
-import type { DensityMapMode, DriveFocusBucket, VtFilterMode } from '../densityMap'
+import type { DensityMapMode, DriveFocusBucket, VtFilterMode, VtFocusClass } from '../densityMap'
+import type { NetRouteOverlayMode } from '../netRoutePack'
+import type { MatchedNetPin } from '../pinPack'
+import type { PinColorMode } from '../pinGl'
+import type { ResolvedPtTimingPath } from '../ptTiming'
 import type { ModuleLayer } from '../moduleContours'
 import type { RulerItem } from '../rulerGeometry'
 import type { BoundResizeHandle } from '../boundCommands'
@@ -42,6 +46,14 @@ export interface CanvasCameraSnapshot {
 
 export interface CanvasAuxStateSnapshot {
   vtMinLvtPct: number
+  vtSplitLlp: boolean
+  vtFocusClass: VtFocusClass
+  vtFilterMode: VtFilterMode
+  targetLvtPct: number | null
+  driveFocusBucket: DriveFocusBucket
+  driveMinPct: number
+  hasVtData: boolean
+  hasDriveData: boolean
   routingLayerId: number
   routingMinPct: number
   modLegendOpen: boolean
@@ -50,6 +62,27 @@ export interface CanvasAuxStateSnapshot {
   ptShowWaypoints: boolean
   ptPathCount: number
   rulerCount: number
+  rulerSubMode: 'measure' | 'chop'
+  rulerAutoChop: boolean
+  rulerChannelsOnly: boolean
+  rulerSnapOn: boolean
+  rulerManhattan: boolean
+  showPhysicalPins: boolean
+  pinColorMode: PinColorMode
+  netRouteEnabled: boolean
+  netRouteMode: NetRouteOverlayMode
+  netRouteShowVias: boolean
+  netRouteOpacity: number
+  netRouteShowDiffContext: boolean
+  netRouteLayerMask: number
+  netRouteSearchQuery: string
+  netRouteSearchKind: 'prefix' | 'exact'
+  netRouteMatchedPinCount: number
+  cellSelectMode: boolean
+  selectedCellsCount: number
+  paintedCellsCount: number
+  snapEnabled: boolean
+  snapUm: number
 }
 
 export interface CanvasHandle {
@@ -62,16 +95,81 @@ export interface CanvasHandle {
   focusPoint: (xUm: number, yUm: number, minZoom?: number) => void
   focusBbox: (bbox: [number, number, number, number], paddingRatio?: number) => void
   fitToDie: () => void
-  setHeatmapOptions: (opts: { vtMinLvtPct?: number; routingLayerId?: number; routingMinPct?: number }) => void
+  setHeatmapOptions: (opts: {
+    vtMinLvtPct?: number
+    vtSplitLlp?: boolean
+    vtFocusClass?: VtFocusClass
+    vtFilterMode?: VtFilterMode
+    vtTargetPct?: number
+    driveFocusBucket?: DriveFocusBucket
+    driveMinPct?: number
+    routingLayerId?: number
+    routingMinPct?: number
+  }) => void
   setFloatingPanels: (opts: { modLegendOpen?: boolean; ctsLegendOpen?: boolean; ptPanelOpen?: boolean }) => void
+  setPhysicalPinsState: (opts: { enabled?: boolean; colorMode?: PinColorMode }) => void
+  setNetRoutesState: (opts: {
+    enabled?: boolean
+    mode?: NetRouteOverlayMode
+    showVias?: boolean
+    opacity?: number
+    showDiffContext?: boolean
+    forceViewport?: boolean
+    layers?: string[] | 'all' | 'none'
+  }) => { ok: boolean; detail: string }
+  searchNetRoutes: (query: string, kind?: 'prefix' | 'exact', enable?: boolean) => { ok: boolean; detail: string }
+  getMatchedNetPins: () => MatchedNetPin[]
+  focusMatchedNetPin: (opts: { pinId?: string; index?: number; pinName?: string }) => { ok: boolean; detail: string }
+  controlCellsSelection: (cmd: {
+    mode?: 'replace' | 'add' | 'clear'
+    entries?: ResolvedCellNameEntry[]
+    focus?: boolean
+    selectMode?: boolean
+  }) => { ok: boolean; count: number; detail: string }
+  controlCellsPaint: (cmd: {
+    action: 'paint' | 'unpaint' | 'clear_color' | 'clear_all' | 'select_color' | 'focus_selected'
+    color?: string
+    focus?: boolean
+  }) => { ok: boolean; detail: string }
+  resetFlowOffsets: () => void
+  fitCtsLongestPaths: () => { ok: boolean; detail: string }
+  setSandboxSnapOptions: (opts: { enabled?: boolean; gridUm?: 0 | 1 | 5 | 10 }) => void
+  runSandboxHistory: (direction: 'undo' | 'redo') => { ok: boolean; detail: string }
+  exportSandboxTcl: (format: 'innovus' | 'icc2' | 'csv', onlyChanged?: boolean) => { ok: boolean; detail: string }
   addRuler: (x1: number, y1: number, x2: number, y2: number, opts?: { manhattan?: boolean }) => void
   setRulers: (items: RulerItem[]) => void
   clearRulers: () => void
+  setRulerOptions: (opts: {
+    subMode?: 'measure' | 'chop'
+    autoChop?: boolean
+    channelsOnly?: boolean
+    snapOn?: boolean
+    manhattan?: boolean
+    explode?: boolean
+    undo?: boolean
+    removeIndex?: number
+  }) => { ok: boolean; detail: string }
   controlPtTiming: (cmd: {
-    action: 'fit_all' | 'select' | 'toggle_waypoints' | 'color_hierarchies' | 'open_panel' | 'close_panel'
+    action:
+      | 'fit_all'
+      | 'select'
+      | 'toggle_waypoints'
+      | 'color_hierarchies'
+      | 'open_panel'
+      | 'close_panel'
+      | 'open_import'
+      | 'import_text'
+      | 'toggle_path'
+      | 'remove_path'
+      | 'clear_all'
+      | 'focus_stage'
     pathId?: string
     showWaypoints?: boolean
+    reportText?: string
+    importMode?: 'replace' | 'append'
+    stageIndex?: number
   }) => { ok: boolean; detail: string }
+  getPtPaths: () => ResolvedPtTimingPath[]
   getCanvasAuxState: () => CanvasAuxStateSnapshot
 }
 

@@ -363,3 +363,7 @@ flowchart LR
 | archived pack 정리 | 보존 | 일정 기간 후 삭제할지 |
 | HTTP Range 지원 | v1 미지원 | 대형 instance가 많아 part 전체 수신이 느리면 추가 |
 | 임시 우회 모드에서 cell pack 허용 | 허용 | `di_design_artifact` 생성 전 DB 용량 부담이 크면 막을지 |
+
+## AI 커맨드 연동
+
+표준셀 배치·필터·다중 선택/색칠(`cells.set_filter`, `cells.select`, `cells.paint`, `cells.clear_highlight`), 히트맵(`heatmap.set`, `heatmap.save_target_lvt`), 물리 핀(`pins.set_state`), 배선(`routes.set_state`, `routes.search`, `routes.focus_pin`) 및 조회(`get_cells`, `get_nets`, `get_pins`, `query.hotspots` 등) 전체 규격과 신규 기능 확장 규칙은 [FLOORPLAN_AI_COMMANDS.md](FLOORPLAN_AI_COMMANDS.md)를 따릅니다.

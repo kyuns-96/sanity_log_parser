@@ -21,3 +21,7 @@ Floorplan Review · TOP Planning AI 커맨드는 면적·거리·합계·평균�
 - 비활성화: OA 서버 환경변수 `OA_FLOORPLAN_AI_PYTHON_DISABLED=1`. 비활성화하면 프롬프트에서 계산 툴이 빠지고 계산 요청은 실행되지 않습니다.
 - 추가 패키지나 DB 변경은 필요 없습니다. Docker 이미지는 기존 `COPY oa/floorplan/`로 모듈을 포함합니다.
 - 브라우저의 전체 AI 요청 대기 시간은 계산 turn을 고려해 100초입니다. nginx `/api/floorplan/` 읽기 timeout은 120초입니다.
+
+## 관련 문서
+
+- 전체 Floorplan AI 액션·쿼리 카탈로그 및 신규 기능 Command-First 확장 규칙: [FLOORPLAN_AI_COMMANDS.md](FLOORPLAN_AI_COMMANDS.md)

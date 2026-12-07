@@ -1,0 +1,150 @@
+# Floorplan AI 커맨드 규격 및 Command-First 확장 지침
+
+Floorplan 리뷰 페이지(`/?page=floorplan`)와 TOP Floorplan Planning 워크스페이스의 **모든 대화형 UI 기능은 AI 커맨드로 제어·조회 가능**해야 합니다.
+이 문서는 현재 지원되는 전체 액션/쿼리 카탈로그, 위험 등급·보안 경계, 그리고 **향후 Floorplan 기능 추가 시 반드시 따라야 하는 Command-First 4단계 확장 규약**을 정의합니다.
+
+---
+
+## 1. 아키텍처 및 보안·위험 등급
+
+AI 코파일럿은 브라우저의 결정적 실행 엔진과 OA 서버의 허용 목록 기반 플래너로 분리됩니다.
+
+- **프론트엔드 스키마**: `oa/dashboard/src/features/floorplan/floorplanCommandSchema.ts` (Review), `topCommandSchema.ts` (TOP)
+- **프론트엔드 실행/조회/Undo/컨텍스트**: `oa/dashboard/src/features/floorplan/floorplanCommandEngine.ts`, `topCommandEngine.ts`, `canvas/types.ts`, `FloorplanCanvas.tsx`, `FloorplanReviewPage.tsx`, `FloorplanSplitPane.tsx`
+- **스트리밍 Thinking 힌트 라벨**: `oa/dashboard/src/features/floorplan/aiCommandStream.ts` (`HINT_LABELS`)
+- **OA 서버 플래너·Allowlist·Sanitizer·프롬프트**: `oa/floorplan/ai_planner.py` (`FLOORPLAN_AI_PROMPT_VERSION = "oa-floorplan-copilot-v4"`)
+- **서버 Python 계산 샌드박스 (`mode: "compute"`)**: [AI_PYTHON_SANDBOX.md](AI_PYTHON_SANDBOX.md)
+
+### 3단계 위험 등급 (Risk Tier)
+
+| 등급 | 성격 | 실행 방식 | Undo | 대상 예시 |
+|---|---|---|---|---|
+| **Tier 0** | 뷰·필터·탐색·조회·스냅샷·로컬 내보내기 | 즉시 실행 | 지원 | 카메라, 레이어, 히트맵, 핀/배선/셀 필터·색칠, CTS, 탭/분할, 룰러, PT 제어, `confluence.open`, `sandbox.export_tcl`, `query.*` |
+| **Tier 1** | 되돌릴 수 있는 브라우저 초안 편집 | 즉시 실행 | 지원 (`FloorplanUndoSnapshot`) | Bound 추가/수정/삭제, Blockage 추가/수정/삭제/복원, Sandbox 매크로 이동/정렬/격자배치/방향/잠금/Halo/이력/초기화, 리뷰 핀 편집/해결/삭제, 판정/종합의견 초안, AHB SRAM, Data-path |
+| **Tier 2** | DB 영구 저장·삭제 | **자동 실행 금지** — 사용자 명시적 확인 버튼 + `canWrite` 권한 검사 후 실행 | N/A | `review.save`, `proposal.save`, `heatmap.save_target_lvt`, `preset.save`, `preset.delete`, `checklist.save_template`, `top.save_plan`, `top.delete_plan` |
+
+### 절대 보안 경계
+
+1. **Confluence PAT 등록 및 실제 페이지 발행 자동화 금지**: AI는 대화상자만 열 수 있으며(`confluence.open`), PAT 입력·검증·실제 발행은 반드시 사용자가 직접 수행합니다.
+2. **실제 PnR/STA/IR/DEF 다운로드 실행 불가**: 뷰어 범위 밖의 외부 EDA 실행 요청은 반드시 `mode: "unsupported"`로 응답합니다.
+3. **데이터 팩 및 권한 사전 가드**: `has_cts_pack`, `has_routing_pack`(지연 로드 메타 포함), `has_pin_pack`, `has_net_route_pack`, `can_write`를 서버(`_apply_capability_guard`)와 브라우저(`guardPlanCapabilities`) 양쪽에서 검증합니다.
+4. **DLP 보호**: 원본 DEF/LEF 텍스트·비밀값·사내 PAT는 AI 프롬프트나 로그로 전송하지 않습니다.
+
+---
+
+## 2. 향후 기능 추가 시 필수 규칙 (Command-First 4단계 체크리스트)
+
+Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라이더·편집기·조회 패널·오버레이·저장 기능**을 추가하거나 기존 동작을 변경할 때는, 구현 완료 전에 **반드시 아래 4곳을 함께 갱신**해야 합니다. 커맨드 미지원 UI 단독 추가는 금지됩니다.
+
+1. **프론트엔드 스키마 (`floorplanCommandSchema.ts` / `topCommandSchema.ts`)**
+   - `FloorplanAction` 또는 `FloorplanQuery` 유니온에 신규 타입/필드 추가
+   - `TIER_2_TYPES` / `TIER_1_TYPES` 위험 등급 분류 등록
+   - `ALL_ACTION_TYPES` / `ALL_QUERY_TYPES`, `validateAction` / `validateQuery`, `describeActionShort` 갱신
+2. **프론트엔드 실행기·호스트·컨텍스트 (`canvas/types.ts`, `FloorplanCanvas.tsx`, `FloorplanReviewPage.tsx`, `FloorplanSplitPane.tsx`, `floorplanCommandEngine.ts`)**
+   - 필요 시 `CanvasHandle` / `CanvasAuxStateSnapshot` / `PaneCommandAccessor` / `FloorplanCommandHost`에 제어·조회 메서드 연결
+   - `executeFloorplanActions` (Tier 2면 `executeConfirmedTier2Action`) 및 `runFloorplanQuery` / `runFloorplanQueryAsync` 구현
+   - `captureUndoSnapshot` / `restoreUndoSnapshot`에 변경 상태 포함
+   - `buildFloorplanContextDigest`에 AI가 현재 상태를 인지할 수 있는 라이브 상태 키 추가
+   - `guardPlanCapabilities`에 필요한 팩/권한 가드 추가
+3. **OA 서버 플래너 & 스트림 힌트 (`oa/floorplan/ai_planner.py`, `aiCommandStream.ts`)**
+   - `ALLOWED_ACTION_TYPES` / `ALLOWED_QUERY_TYPES` 동기화 (TS 스키마와 100% 동일 집합 유지)
+   - `_COMMON_SNAKE_TO_CAMEL`, `_normalize_weak_action_dict` / `_REVIEW_QUERY_ALIASES`에 약한 LLM용 별칭 등록
+   - `_sanitize_action` / `_sanitize_query`에 엄격한 타입 검증·클램프 구현
+   - `_REVIEW_*_SECTION` 및 `build_floorplan_planner_prompt` 의도 매칭 정규식(`_RE_*_INTENT`) 갱신으로 AI가 신규 기능을 인지하도록 보장
+   - `_apply_capability_guard` 동기화
+   - `aiCommandStream.ts`의 `HINT_LABELS`에 한국어 스트리밍 칩 라벨 추가 (내부 영문 ID 노출 금지)
+4. **문서 & 패리티 검증**
+   - 이 문서(`docs/floorplan/FLOORPLAN_AI_COMMANDS.md`)의 카탈로그 표 갱신
+   - TS 스키마 ↔ Python `ai_planner.py` ↔ `aiCommandStream.ts` 100% 패리티 검증 및 `tsc --noEmit && npm run build` 통과
+
+---
+
+## 3. Floorplan Review 커맨드 카탈로그 (108 Actions / 22 Queries)
+
+### A1. 카메라 & 뷰포트 (8)
+- `camera.fit` — 전체 Die 맞춤 (`pane?`)
+- `camera.pan_zoom` — 배율(`zoom: 0.5..1,000,000`)·이동(`panX`, `panY`)
+- `camera.focus_point` — 좌표 `(x, y)` 포커스 (`minZoom?`)
+- `camera.focus_bbox` — 사각 영역 `[x0, y0, x1, y1]` 맞춤 확대 (`paddingRatio?`)
+- `camera.focus_cell` — 특정 셀 이름/좌표 포커스 (`name?`, `x?`, `y?`, `minZoom?`)
+- `camera.focus_macro` — 매크로 검색 및 확대 (`query`, `select?`)
+- `camera.focus_module` — 모듈 계층 검색 및 확대 (`query`, `highlight?`)
+- `viewport.set_fullscreen` — 전체 화면 모드 ON/OFF (`enabled`)
+
+### A2. 레이어·스타일·히트맵·물리 핀·배선·표준셀 (15)
+- `view.set_layers` — 레이어 토글 (`cellOutline`, `density`, `halo`, `bounds`, `notches`, `labels`, `pins`, `pinLabels`, `datapaths`, `reviewPins`, `diffOverlay`)
+- `view.set_color_by` — 매크로 색상 기준 (`colorBy: "kind"|"bist"`, `bistGroup?`)
+- `view.set_cell_style` — 모듈/그룹 라벨 모드 (`labelMode: "auto"|"number"|"focus"|"off"`)
+- `view.set_ahb_highlight` — AHB Access SRAM 외곽선 강조 토글 (`enabled`)
+- `heatmap.set` — 히트맵 모드 및 세부 필터 (`mode: "off"|"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density"`, `vtMinLvtPct?`, `vtSplitLlp?`, `vtFocusClass?`, `vtFilterMode?`, `vtTargetPct?`, `driveFocusBucket?`, `driveMinPct?`, `routingLayer?`, `routingMinPct?`)
+- `heatmap.set_delta` — 이전 버전 대비 밀도 Δ 비교 히트맵 (`enabled`, `compareStep?`, `compareFpId?`)
+- `heatmap.save_target_lvt` **(Tier 2)** — 블록 기준 Target LVT(%) DB 저장 (`targetLvtPct: 0.1..100`)
+- `pins.set_state` — 물리 핀(`DAFPPIN1`) 표시/색상 모드 (`enabled?`, `colorMode?: "layer"|"direction"`)
+- `routes.set_state` — 배선(`DAFPNET1`) 오버레이 상태 (`enabled?`, `mode?: "viewport"|"search"|"diff"`, `showVias?`, `opacity?`, `showDiffContext?`, `forceViewport?`, `layers?: string[]|"all"|"none"`)
+- `routes.search` — 배선 넷 검색 (`query`, `kind?: "prefix"|"exact"`, `enable?`)
+- `routes.focus_pin` — 활성 배선과 매칭된 물리 핀 포커스 (`pinId?`, `index?`, `pinName?`)
+- `cells.set_filter` — 표준셀 종류 필터 (`kind: "all"|"ff"|"lat"|"seq"|"std"`)
+- `cells.select` — 표준셀 다중 선택/해제 (`mode?: "replace"|"add"|"clear"`, `names?`, `pattern?`, `cellType?`, `bbox?`, `limit?`, `focus?`, `selectMode?`)
+- `cells.paint` — 선택 셀 색칠·해제·색상 그룹 선택/포커스 (`action: "paint"|"unpaint"|"clear_color"|"clear_all"|"select_color"|"focus_selected"`, `color?`, `focus?`)
+- `cells.clear_highlight` — 셀 강조 및 선택 해제
+
+### A3. 매크로·모듈 색칠 및 그룹 관리 (6)
+- `macros.highlight` — 조건부 매크로/SRAM 색칠 (`kind?`, `side?`, `bbox?`, `patterns?`, `master?`, `bistGroup?`, `module?`, `color?`, `groupName?`, `clearPrevious?`, `focusFirst?`, `distinctColors?`)
+- `modules.highlight` — 모듈/매크로 하이라이트 (`patterns?`, `kind?`, `side?`, `bbox?`, `master?`, `bistGroup?`, `module?`, `color?`, `clearPrevious?`, `focusFirst?`)
+- `modules.color_all` — 최상위 모듈 전체 색칠/해제 (`enabled?`)
+- `modules.clear` — 모든 모듈/매크로 색칠 초기화
+- `modules.create_group` — 이름 지정 그룹 생성 (`groupName`, 필터 조건)
+- `modules.manage` — 기존 모듈/그룹 관리 (`operation: "rename"|"recolor"|"remove"|"ungroup"|"reset_offsets"`, `target?`, `newName?`, `color?`)
+
+### A4. CTS 클럭 트리 분석 (4)
+- `cts.set_state` — CTS 오버레이 전체 제어 (`enabled?`, `clock?`, `includeDerivedClocks?`, `colorBy?: "depth"|"subtree"|"icg"|"latency"|"skew"|"slew"|"clock"|"bound"`, `routeColorBy?`, `subtreeBuckets?: 8|12|20`, `selectedNodeId?`, `longestPathClocks?`, `showLongestPathGenPoints?`, `fitLongestPaths?`, `showSinks?`, `showMacroSinks?`, `showBounds?`, `showClockCells?`, `showTrunkRoutes?`, `showLeafRoutes?`, `highlightNdrShield?`, `selectedDepth?`, `latencyRangePs?`, `skewRangePs?`, `boundName?`)
+- `cts.focus_sink` — 최악 Latency/Skew/OOB/인덱스 Sink 포커스 (`mode`, `sinkIdx?`, `clock?`, `minZoom?`)
+- `cts.open_tab` — CTS 우측 독 탭 전환 (`tab: "overview"|"sinks"|"tree"`)
+- `cts.open_tree_split` — 분할 창에 CTS 클럭 트리 뷰 열기 (`axis?: "row"|"col"`, `graphMode?: "hierarchy"|"latency"|"levels"|"hist"`)
+
+### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·PT·도구·캡처 (29)
+- 탭(5): `tabs.create`, `tabs.select`, `tabs.rename`, `tabs.close`, `tabs.reorder`
+- 분할(9): `split.split`, `split.compare`, `split.focus`, `split.close`, `split.unsplit_all`, `split.swap`, `split.set_camera_sync`, `split.set_pane_view` (`layout` / `cts_tree`), `split.set_ratio` (`0.2..0.8`)
+- 범위(3): `scope.switch_step`, `scope.set_compare`, `scope.select_workspace` (`project?`, `block?`, `version?`)
+- UI(3): `ui.set_inspector_tab`, `ui.set_floating_panel` (`mod`/`cts`/`pt`/`nav`), `ui.set_layout` (`stepProgression?`, `inspectorWidth?`, `reuseDialog?`, `topReviewMode?`, `metricsUploadId?`)
+- 프리셋(3): `preset.apply`, `preset.save` **(Tier 2)**, `preset.delete` **(Tier 2)**
+- 자/측정(3): `ruler.measure`, `ruler.clear`, `ruler.set_options` (`subMode`, `autoChop`, `channelsOnly`, `snapOn`, `manhattan`, `explode`, `undo`, `removeIndex`)
+- PrimeTime 타이밍(1): `pt.control` (`fit_all`, `select`, `toggle_waypoints`, `color_hierarchies`, `open_panel`, `close_panel`, `open_import`, `import_text`, `toggle_path`, `remove_path`, `clear_all`, `focus_stage`)
+- 도구/캡처(2): `tool.set`, `capture.snapshot`
+
+### B1. CMU Bounds & Placement Blockages (14)
+- Bounds(8): `bound.add_from_tcl` (T1), `bound.add_box` (T1), `bound.update` (T1), `bound.set_options` (T0), `bound.focus` (T0), `bound.toggle_violations` (T0), `bound.highlight_targets` (T0), `bound.remove` (T1)
+- Blockages(6): `blockage.add` (T1), `blockage.update` (T1), `blockage.remove` (T1), `blockage.restore` (T1 — 삭제된 DEF Blockage 복원), `blockage.focus` (T0), `blockage.set_draw_mode` (T0)
+
+### B2. Sandbox 매크로 배치 & Halo (12)
+- `sandbox.select_macros` (T0), `sandbox.move` (T1), `sandbox.align` (T1), `sandbox.stack` (T1), `sandbox.pack_grid` (T1 — `tiers/maxTiers: 1..12`, `gap: 0..2000`), `sandbox.orient` (T1), `sandbox.toggle_lock` (T1), `sandbox.set_halo` (T1 — 스칼라 또는 `[L,B,R,T]` / `reset`), `sandbox.set_snap` (T0 — 스냅 ON/OFF, 그리드 `0|1|5|10`, `onlyChangedTcl`), `sandbox.history` (T1 — `undo|redo`), `sandbox.export_tcl` (T0 — `innovus|icc2|csv`), `sandbox.reset` (T1)
+
+### B3. 리뷰·체크리스트·AHB·Data-path·저장·Confluence (20)
+- 체크리스트 뷰/템플릿(11): `review.select_step`, `checklist.open_view`, `checklist.add_view`, `checklist.rename_view`, `checklist.remove_view`, `checklist.reset_view`, `checklist.add_custom_view`, `checklist.open_custom_view`, `checklist.rename_custom_view`, `checklist.remove_custom_view`, `checklist.save_template` **(Tier 2)**
+- 리뷰 핀·판정·요약(4): `review.add_pin` (T1), `review.manage_pin` (`focus` T0 / `edit|resolve|reopen|remove` T1), `review.set_verdict` (T1 — `includeInExport` 지원), `review.set_summary` (T1)
+- AHB & Data-path(2): `ahb.manage` (T1 — `auto_detect|add|remove|clear`), `datapath.manage` (T1 — `add|remove|clear`)
+- 저장 & 외부 발행(3): `review.save` **(Tier 2)**, `proposal.save` **(Tier 2)**, `confluence.open` (T0 — 대화상자 열기 전용)
+
+### Review 조회 툴 (22 Queries)
+- 통합 EDA 조회(3): `get_cells`, `get_nets`, `get_pins`
+- 도면·분석·메타 조회(19): `query.context`, `query.macros`, `query.modules`, `query.cts_clocks`, `query.cts_sinks`, `query.cts_details` (`summary|longest_paths|bounds|skew_groups`), `query.hotspots` (`cell_fc|vt_ratio|drive_strength|routing_density|density_delta`), `query.bounds_oob`, `query.blockages`, `query.net_routes_diff` (비동기 ECO Diff), `query.route_matched_pins`, `query.pt_paths`, `query.review_items` (`all|pins|ahb|datapaths|verdicts|blockages`), `query.workspace_catalog` (`all|projects|presets|uploads`), `query.metrics`, `query.steps`, `query.versions`, `query.checklist_views`, `query.sandbox_drc`
+
+---
+
+## 4. TOP Floorplan Planning 커맨드 카탈로그 (25 Actions / 4 Queries)
+
+- **Tier 0 (조회/UI)**: `top.select_block`, `top.focus_point`, `top.set_protocol_filter`, `top.set_focus_connected`, `top.set_inspector_tab`, `top.select_saved_plan`
+- **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.auto_match_buses`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`
+- **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
+- **TOP Queries (4)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`
+
+---
+
+## 5. 스키마 패리티 검증 체크포인트
+
+기능 추가/수정 후 아래 조건이 항상 100% 일치해야 합니다:
+1. `floorplanCommandSchema.ts`의 `ALL_ACTION_TYPES` == `oa/floorplan/ai_planner.py`의 `ALLOWED_ACTION_TYPES`
+2. `floorplanCommandSchema.ts`의 `ALL_QUERY_TYPES` == `oa/floorplan/ai_planner.py`의 `ALLOWED_QUERY_TYPES`
+3. `topCommandSchema.ts`의 `TopAction` / `TopQuery` 타입 집합 == `ai_planner.py`의 `ALLOWED_TOP_ACTION_TYPES` / `ALLOWED_TOP_QUERY_TYPES`
+4. 위 모든 액션·쿼리 ID가 `aiCommandStream.ts`의 `HINT_LABELS`에 한국어 라벨로 등록되어 있음
+5. `npx tsc --noEmit && npm run build` 및 `run_tests.py --role oa` 통과

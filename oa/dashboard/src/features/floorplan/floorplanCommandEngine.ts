@@ -10,7 +10,7 @@
 
 import type { CanvasHandle, CanvasLayerKey, CanvasTool, CanvasViewState } from './FloorplanCanvas'
 import type { InspectorTab } from './FloorplanInspector'
-import type { CtsPanelTab } from './CtsAnalyzerDock'
+import type { CtsPanelTab, CtsTreeGraphMode } from './CtsAnalyzerDock'
 import type { CellPackStore } from './cellPack'
 import {
   splitCellInstancePath,
@@ -19,7 +19,8 @@ import {
   type ResolvedCellNameEntry,
 } from './cellNamePack'
 import type { PinPackStore } from './pinPack'
-import { buildDemoNetRouteRenderBuffer } from './netRoutePack'
+import type { PinColorMode } from './pinGl'
+import { buildDemoNetRouteRenderBuffer, fetchNetRouteDiffBinary } from './netRoutePack'
 import {
   CTS_SINK_FLAG_LATCH,
   CTS_SINK_FLAG_MACRO_CLK,
@@ -30,15 +31,23 @@ import {
   type CtsPackStore,
   type CtsViewState,
 } from './ctsPack'
+import { computeClockLongestPaths } from './canvas/ctsLongestPath'
 import type { RoutingPackStore } from './routingPack'
 import {
   computeDensityDeltaMap,
   computeDensityMap,
   normalizeDensityMapMode,
   type DensityMapMode,
+  type DriveFocusBucket,
+  type VtFilterMode,
+  type VtFocusClass,
 } from './densityMap'
 import {
   BIST_CHECKLIST_ITEM_ID,
+  DEFAULT_CTS_CHECKLIST_ITEMS,
+  DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
+  DEFAULT_TOP_CHECKLIST_ITEMS,
+  detectAhbSramsFromScene,
   evaluateSandboxState,
   flipOrientX,
   flipOrientY,
@@ -48,9 +57,14 @@ import {
   pointInPolygon,
   polygonsOverlap,
   rotateOrient90,
+  type AhbSramEntry,
+  type BlockageKind,
+  type ChecklistTemplateItem,
   type ChecklistVerdict,
   type ChecklistViewConfig,
   type ColorBy,
+  type DatapathFlow,
+  type EditableBlockage,
   type EffectiveMacroBox,
   type FloorplanMetricsData,
   type FloorplanScene,
@@ -60,6 +74,15 @@ import {
   type Orient,
   type ReviewPin,
 } from './floorplanApi'
+import {
+  blockageBbox,
+  createNewBlockage,
+  deleteUserBlockage,
+  makeRectPoints,
+  resolveEffectiveBlockages,
+  restoreDefBlockage,
+  upsertUserBlockage,
+} from './canvas/blockageModel'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import {
   boundBbox,
@@ -68,12 +91,14 @@ import {
   pickUserBoundColor,
   rectToPolygon,
   type BoundContainmentSummary,
+  type BoundSourceTool,
   type UserFloorplanBound,
 } from './boundCommands'
 import type { RulerItem } from './rulerGeometry'
 import { PRIMARY_PANE_ID, type SplitAxis } from './splitLayout'
-import type { PaneDbSource, PaneInitialViewConfig } from './FloorplanSplitPane'
-import type { ViewerPreset, ViewerPresetApplyMode } from './viewerPresets'
+import type { PaneDbSource, PaneInitialViewConfig, SplitPaneViewMode } from './FloorplanSplitPane'
+import type { ReuseDialogTab } from './ChecklistReuseDialog'
+import type { ViewerPreset, ViewerPresetApplyMode, ViewerPresetKind } from './viewerPresets'
 import { resolveVersionStage } from './designSteps'
 import {
   ALL_ACTION_TYPES,
@@ -117,6 +142,8 @@ export interface PaneCommandAccessor {
   cellNamePackStore?: CellNamePackStore | null
   pinPackStore?: PinPackStore | null
   hasNetRoutePack?: boolean
+  hasRoutingPack?: boolean
+  requestRoutingPack?: () => void
   ctsPackStore: CtsPackStore | null
   routingPackStore: RoutingPackStore | null
   canvasHandle: CanvasHandle | null
@@ -125,6 +152,8 @@ export interface PaneCommandAccessor {
   moduleLayers: ModuleLayer[]
   selectedInst: string
   selectedModule: string
+  cellKindFilter?: CellKindFilter
+  paneViewMode?: SplitPaneViewMode
   ctsView: CtsViewState
   inspectorTab: InspectorTab
   ctsPanelTab: CtsPanelTab
@@ -133,6 +162,8 @@ export interface PaneCommandAccessor {
   setModuleLayers: (next: ModuleLayer[]) => void
   setSelectedInst: (inst: string) => void
   setSelectedModule: (path: string) => void
+  setCellKindFilter?: (filter: CellKindFilter) => void
+  setPaneViewMode?: (mode: SplitPaneViewMode) => void
   setHighlightedCell?: (cell: ResolvedCellNameEntry | null) => void
   setCtsView: (next: CtsViewState) => void
   setInspectorTab: (tab: InspectorTab) => void
@@ -218,6 +249,33 @@ export interface FloorplanCommandHost {
   wizardStep: number | 'summary'
   viewerPresets: ViewerPreset[]
   floatingNavCollapsed: boolean
+  userBlockages?: EditableBlockage[]
+  selectedBlockageId?: string | null
+  blockageDrawKind?: BlockageKind | null
+  ahbSramList?: AhbSramEntry[]
+  datapaths?: DatapathFlow[]
+  boundDrawMode?: boolean
+  boundDrawFfOnly?: boolean
+  boundPreferredTool?: BoundSourceTool
+  onlyChangedTcl?: boolean
+  showStepProgression?: boolean
+  inspectorWidthOverride?: 'auto' | 'narrow' | 'wide'
+  topReviewMode?: 'planner' | 'viewer'
+  selectedUploadId?: string
+  availableUploads?: {
+    id: string
+    block_id: string
+    version_id: string
+    original_filename: string
+    process_label: string
+    design_stage?: string | null
+    step?: string | null
+    created_at?: string
+  }[]
+  versionGroups?: { key: string; label: string; items: FloorplanVersionSummary[] }[]
+  canManageSharedViewerPresets?: boolean
+  checklistTemplateItems?: ChecklistTemplateItem[]
+  splitDividers?: { branchId: string; axis: SplitAxis; ratio: number }[]
 
   // Workspace mutations
   setDensityDeltaOn: (on: boolean) => void
@@ -234,6 +292,30 @@ export interface FloorplanCommandHost {
   setSelectedUserBoundId: (id: string | null) => void
   setShowUserBoundViolations: (on: boolean) => void
   highlightBoundTargets: (nodePaths: string[], boundName: string, color?: string, ffOnly?: boolean) => void
+  setUserBlockages?: (next: EditableBlockage[]) => void
+  setSelectedBlockageId?: (id: string | null) => void
+  setBlockageDrawKind?: (kind: BlockageKind | null) => void
+  setAhbSramList?: (next: AhbSramEntry[]) => void
+  setDatapaths?: (next: DatapathFlow[]) => void
+  setBoundDrawMode?: (on: boolean) => void
+  setBoundDrawFfOnly?: (on: boolean) => void
+  setBoundPreferredTool?: (tool: BoundSourceTool) => void
+  setOnlyChangedTcl?: (on: boolean) => void
+  setShowStepProgression?: (on: boolean) => void
+  setInspectorWidthOverride?: (mode: 'auto' | 'narrow' | 'wide') => void
+  setTopReviewMode?: (mode: 'planner' | 'viewer') => void
+  setSelectedUploadId?: (uploadId: string) => void
+  openReuseDialog?: (tab?: ReuseDialogTab) => void
+  closeReuseDialog?: () => void
+  selectWorkspaceScope?: (opts: { projectId?: string; blockId?: string; versionGroupKey?: string }) => void
+  reorderViewerTabs?: (fromTabId: string, toIndex: number) => void
+  setSplitRatio?: (branchId: string, ratio: number) => void
+  openCtsTreeSplit?: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void
+  setPaneViewMode?: (paneId: string, mode: SplitPaneViewMode) => void
+  saveBlockTargetLvt?: (nextPct: number | null) => Promise<void>
+  saveViewerPreset?: (input: { name: string; description?: string; scope: ViewerPreset['scope']; presetKind: ViewerPresetKind }) => Promise<ViewerPreset>
+  deleteViewerPreset?: (preset: ViewerPreset) => Promise<void>
+  saveChecklistTemplate?: (items: ChecklistTemplateItem[]) => Promise<void>
   setReviewPins: (next: ReviewPin[]) => void
   setChecklistVerdicts: (next: ChecklistVerdict[]) => void
   setOverallVerdict: (verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION') => void
@@ -302,11 +384,21 @@ export interface PaneUndoSnapshot {
   viewState: CanvasViewState | null
   auxState: {
     vtMinLvtPct: number
+    vtSplitLlp: boolean
+    vtFocusClass: VtFocusClass
+    vtFilterMode: VtFilterMode
+    driveFocusBucket: DriveFocusBucket
+    driveMinPct: number
     routingLayerId: number
     routingMinPct: number
     modLegendOpen: boolean
     ctsLegendOpen: boolean
     ptPanelOpen: boolean
+    showPhysicalPins: boolean
+    pinColorMode: PinColorMode
+    netRouteEnabled: boolean
+    snapEnabled: boolean
+    snapUm: number
   } | null
   rulers: RulerItem[]
   densityMap: DensityMapMode
@@ -314,6 +406,8 @@ export interface PaneUndoSnapshot {
   moduleLayers: ModuleLayer[]
   selectedInst: string
   selectedModule: string
+  cellKindFilter?: CellKindFilter
+  paneViewMode?: SplitPaneViewMode
   ctsView: CtsViewState
   inspectorTab: InspectorTab
   ctsPanelTab: CtsPanelTab
@@ -336,6 +430,11 @@ export interface FloorplanUndoSnapshot {
   userBounds: UserFloorplanBound[]
   selectedUserBoundId: string | null
   showUserBoundViolations: boolean
+  userBlockages: EditableBlockage[]
+  selectedBlockageId: string | null
+  ahbSramList: AhbSramEntry[]
+  datapaths: DatapathFlow[]
+  showStepProgression: boolean
   reviewPins: ReviewPin[]
   checklistVerdicts: ChecklistVerdict[]
   checklistViews: Record<string, ChecklistViewConfig[]>
@@ -1714,7 +1813,9 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       has_pin_pack: Boolean(focusedPane?.pinPackStore),
       has_net_route_pack: Boolean(focusedPane?.hasNetRoutePack),
       has_cts_pack: Boolean(focusedPane?.ctsPackStore),
-      has_routing_pack: Boolean(focusedPane?.routingPackStore),
+      has_routing_pack: Boolean(focusedPane?.hasRoutingPack || focusedPane?.routingPackStore),
+      has_vt_data: Boolean(auxState?.hasVtData),
+      has_drive_data: Boolean(auxState?.hasDriveData),
       has_metrics: Boolean(focusedPane?.metrics),
       has_compare_scene: Boolean(host.detail?.compare_scene),
       macro_count: sc?.macros.length || 0,
@@ -1746,7 +1847,13 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         context: p.contextText,
         density_map: p.activeDensityMap,
         cts_enabled: p.ctsView.enabled,
+        view_mode: p.paneViewMode || 'layout',
       })),
+      split_dividers: host.splitDividers || [],
+      show_step_progression: Boolean(host.showStepProgression),
+      inspector_width: host.inspectorWidthOverride || 'auto',
+      top_review_mode: host.topReviewMode || 'planner',
+      available_uploads_count: host.availableUploads?.length || 0,
       tabs: host.tabs,
       sibling_steps: (host.detail?.sibling_steps || []).map(s => ({
         fp_id: s.id,
@@ -1776,8 +1883,30 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       density_map: focusedPane?.activeDensityMap || 'off',
       density_delta_on: host.densityDeltaOn,
       vt_min_lvt_pct: auxState?.vtMinLvtPct ?? 0,
+      vt_split_llp: auxState?.vtSplitLlp ?? false,
+      vt_focus_class: auxState?.vtFocusClass ?? 'all',
+      vt_filter_mode: auxState?.vtFilterMode ?? 'all',
+      target_lvt_pct: auxState?.targetLvtPct ?? null,
+      drive_focus_bucket: auxState?.driveFocusBucket ?? 'all',
+      drive_min_pct: auxState?.driveMinPct ?? 0,
       routing_layer_id: auxState?.routingLayerId ?? 0,
       routing_min_pct: auxState?.routingMinPct ?? 0,
+      show_physical_pins: auxState?.showPhysicalPins ?? true,
+      pin_color_mode: auxState?.pinColorMode ?? 'layer',
+      net_routes: {
+        enabled: auxState?.netRouteEnabled ?? false,
+        mode: auxState?.netRouteMode ?? 'viewport',
+        show_vias: auxState?.netRouteShowVias ?? true,
+        opacity: auxState?.netRouteOpacity ?? 0.85,
+        search_query: auxState?.netRouteSearchQuery ?? '',
+        matched_pins: auxState?.netRouteMatchedPinCount ?? 0,
+      },
+      cell_kind_filter: focusedPane?.cellKindFilter ?? 'all',
+      cell_select_mode: auxState?.cellSelectMode ?? false,
+      selected_cells_count: auxState?.selectedCellsCount ?? 0,
+      painted_cells_count: auxState?.paintedCellsCount ?? 0,
+      snap_enabled: auxState?.snapEnabled ?? true,
+      snap_um: auxState?.snapUm ?? 5,
       color_by: focusedPane?.colorBy || 'kind',
       selected_inst: focusedPane?.selectedInst || '',
       selected_module: focusedPane?.selectedModule || '',
@@ -1857,6 +1986,9 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       })),
       override_count: primaryPane?.isPrimary ? host.overrides.size : 0,
       review_pin_count: host.reviewPins.length,
+      blockage_count: resolveEffectiveBlockages(primaryPane?.scene?.regions, host.userBlockages).active.length,
+      ahb_sram_count: host.ahbSramList?.length || 0,
+      datapath_count: host.datapaths?.length || 0,
     },
   }
 }
@@ -2216,21 +2348,27 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         }
       }
 
-      // cell_fc or vt_ratio
+      // cell_fc, vt_ratio, or drive_strength
       const allIds = pane.cellPackStore ? Array.from(pane.cellPackStore.coverageMetaByNode.keys()) : []
       const mapRes = computeDensityMap(query.mode, pane.scene, pane.cellPackStore, allIds, pane.metrics, 'all')
       if (!mapRes) {
-        return { queryType: query.type, title: '밀도/Vth 핫스팟 조회', summary: '히트맵 데이터가 없습니다.', rows: [] }
+        return { queryType: query.type, title: '밀도/Vth/Drive 핫스팟 조회', summary: '히트맵 데이터가 없습니다.', rows: [] }
       }
-      const sourceGrid = query.mode === 'vt_ratio' && mapRes.vtBreakdown ? mapRes.vtBreakdown.lvtGrid : mapRes.grid
+      const sourceGrid = query.mode === 'vt_ratio' && mapRes.vtBreakdown
+        ? mapRes.vtBreakdown.lvtGrid
+        : mapRes.grid
       const pctGrid = new Float32Array(sourceGrid.length)
       for (let i = 0; i < sourceGrid.length; i++) pctGrid[i] = sourceGrid[i] * 100
-      const defaultTh = query.mode === 'vt_ratio' ? 45 : 80
+      const defaultTh = query.mode === 'vt_ratio' ? 45 : query.mode === 'drive_strength' ? 40 : 80
       const regions = findGridHotspots(pctGrid, mapRes.cols, mapRes.rows, pane.scene.die_bbox, {
         thresholdPct: query.thresholdPct ?? defaultTh,
         topN,
       })
-      const label = query.mode === 'vt_ratio' ? 'LVT 밀집' : 'Cell Density'
+      const label = query.mode === 'vt_ratio'
+        ? 'LVT 밀집'
+        : query.mode === 'drive_strength'
+          ? '고드라이브(D4+)'
+          : 'Cell Density'
       return {
         queryType: query.type,
         title: `${label} 핫스팟 상위 ${regions.length}개`,
@@ -2421,6 +2559,361 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             ? `현재 활성: 추가 뷰 '${host.customViews.find(v => v.id === host.activeCustomViewId)?.caption || host.activeCustomViewId}'`
             : `체크리스트 항목 ${items.length}개 · 요약 추가 뷰 ${host.customViews.length}개`,
         rows,
+      }
+    }
+
+    case 'query.blockages': {
+      const primary = host.panes.find(p => p.isPrimary)
+      if (!primary?.scene) {
+        return { queryType: query.type, title: 'Placement Blockage 조회', summary: '도면이 로드되지 않았습니다.', rows: [] }
+      }
+      const resolved = resolveEffectiveBlockages(primary.scene.regions, host.userBlockages)
+      let list = query.includeDeleted ? [...resolved.active, ...resolved.deletedDef] : resolved.active
+      if (query.kind) list = list.filter(b => b.kind === query.kind)
+      const limited = list.slice(0, query.limit ?? 50)
+      return {
+        queryType: query.type,
+        title: `Placement Blockage ${limited.length}개 (활성 ${resolved.active.length} · 삭제DEF ${resolved.deletedDef.length})`,
+        summary: `총 ${list.length}개 · 수정/추가 ${resolved.modifiedCount}개`,
+        rows: limited.map(b => {
+          const bb = blockageBbox(b.points)
+          return {
+            id: b.id,
+            name: b.name,
+            kind: b.kind,
+            max_density_pct: b.max_density_pct ?? null,
+            bbox: bb.map(v => Number(v.toFixed(1))),
+            deleted: Boolean(b.deleted),
+            source: b.source_key ? 'DEF' : 'USER',
+            note: b.note || '',
+          }
+        }),
+        focusTargets: limited.filter(b => !b.deleted).slice(0, 12).map(b => ({
+          label: `${b.name} (${b.kind})`,
+          bbox: blockageBbox(b.points),
+          paneId: primary.paneId,
+        })),
+      }
+    }
+
+    case 'query.cts_details': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const store = pane?.ctsPackStore
+      if (!pane || !store) {
+        return { queryType: query.type, title: 'CTS 상세 조회', summary: 'CTS 팩이 로드되지 않았습니다.', rows: [] }
+      }
+      const section = query.section || 'summary'
+      const limit = query.limit ?? 30
+      if (section === 'bounds') {
+        const bounds = (store.index.bounds || []).slice(0, limit)
+        const computeBoundBbox = (polys: [number, number][][]): [number, number, number, number] | undefined => {
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+          for (const poly of polys || []) {
+            for (const [x, y] of poly) {
+              if (x < x0) x0 = x
+              if (y < y0) y0 = y
+              if (x > x1) x1 = x
+              if (y > y1) y1 = y
+            }
+          }
+          return Number.isFinite(x0) ? [x0, y0, x1, y1] : undefined
+        }
+        return {
+          queryType: query.type,
+          title: `CTS Bounds ${bounds.length}개`,
+          summary: `총 ${store.index.bounds?.length || 0}개 CTS Bound`,
+          rows: bounds.map(b => ({
+            id: b.id,
+            name: b.name,
+            bound_type: b.bound_type,
+            sink_count: b.sink_count,
+            violation_sinks: b.violation_sink_count,
+            bbox: computeBoundBbox(b.polygons) ?? null,
+          })),
+          focusTargets: bounds.slice(0, 10).flatMap(b => {
+            const bb = computeBoundBbox(b.polygons)
+            return bb ? [{ label: b.name, bbox: bb, paneId: pane.paneId }] : []
+          }),
+        }
+      }
+      if (section === 'longest_paths') {
+        const targetClockIds = pane.ctsView.longestPathClockIds?.length
+          ? pane.ctsView.longestPathClockIds
+          : store.index.clocks.slice(0, Math.min(limit, 8)).map(c => c.id)
+        const paths = computeClockLongestPaths(store, targetClockIds, false).slice(0, limit)
+        return {
+          queryType: query.type,
+          title: `CTS 최장 경로 ${paths.length}개`,
+          summary: paths.length
+            ? `최장 ${paths[0].clockName}: wire ${paths[0].totalManhattanUm.toFixed(1)} µm · depth ${paths[0].depth}`
+            : '계산된 최장 경로가 없습니다.',
+          rows: paths.map(lp => ({
+            clock_id: lp.clockId,
+            clock_name: lp.clockName,
+            total_wire_um: Number(lp.totalManhattanUm.toFixed(1)),
+            depth: lp.depth,
+            arrival_ps: lp.arrivalPs,
+            skew_ps: lp.skewPs,
+            sink_label: lp.sinkLabel,
+            bbox: lp.bbox.map(v => Number(v.toFixed(1))),
+          })),
+          focusTargets: paths.slice(0, 10).map(lp => ({
+            label: `${lp.clockName} (${lp.totalManhattanUm.toFixed(0)}µm)`,
+            bbox: lp.bbox,
+            paneId: pane.paneId,
+          })),
+        }
+      }
+      if (section === 'skew_groups') {
+        const groups = (store.index.skew_groups || []).slice(0, limit)
+        return {
+          queryType: query.type,
+          title: `CTS Skew Group ${groups.length}개`,
+          summary: `총 ${store.index.skew_groups?.length || 0}개 Skew Group`,
+          rows: groups.map((g, idx) => ({
+            index: idx + 1,
+            name: g,
+          })),
+        }
+      }
+      const clocks = store.index.clocks.slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `CTS 요약 (클럭 ${store.index.clocks.length}개 · Sink ${store.sinks.count.toLocaleString()}개)`,
+        summary: `Bounds ${store.index.bounds?.length || 0}개 · Skew Groups ${store.index.skew_groups?.length || 0}개`,
+        rows: clocks.map(c => ({
+          id: c.id,
+          name: c.name,
+          sinks: c.sink_count,
+          max_depth: c.max_depth,
+          skew_ps: c.global_skew_ps,
+          oob: c.out_of_bound_sinks,
+        })),
+      }
+    }
+
+    case 'query.net_routes_diff': {
+      return {
+        queryType: query.type,
+        title: 'Net Routes ECO Diff',
+        summary: '비동기 ECO Diff 쿼리(runFloorplanQueryAsync)로 실행하세요.',
+        rows: [],
+      }
+    }
+
+    case 'query.route_matched_pins': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const items = pane?.canvasHandle?.getMatchedNetPins() || []
+      let filtered = items
+      if (query.direction) {
+        filtered = filtered.filter(p => (p.direction || '').toUpperCase() === query.direction)
+      }
+      const limited = filtered.slice(0, query.limit ?? 40)
+      return {
+        queryType: query.type,
+        title: `활성 배선 매칭 핀 ${limited.length}개 (전체 ${filtered.length}개)`,
+        summary: limited.length
+          ? `${limited[0].instLabel}/${limited[0].pinName} 외 ${Math.max(0, filtered.length - 1)}개`
+          : '현재 표시 중인 Data Routes와 매칭된 물리 핀이 없습니다.',
+        rows: limited.map((p, idx) => ({
+          index: idx,
+          id: p.id,
+          inst: p.instLabel,
+          pin: p.pinName,
+          layer: p.layer,
+          direction: p.direction,
+          kind: p.kind,
+          x: Number(p.cx.toFixed(2)),
+          y: Number(p.cy.toFixed(2)),
+        })),
+        focusTargets: limited.slice(0, 12).map(p => ({
+          label: `${p.instLabel}/${p.pinName}`,
+          point: [p.cx, p.cy],
+          paneId: pane?.paneId,
+        })),
+      }
+    }
+
+    case 'query.pt_paths': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const paths = pane?.canvasHandle?.getPtPaths() || []
+      const limited = paths.slice(0, query.limit ?? 30)
+      return {
+        queryType: query.type,
+        title: `임포트된 PT 타이밍 경로 ${limited.length}개 (전체 ${paths.length}개)`,
+        summary: limited.length
+          ? `해석 완료 ${paths.filter(p => p.resolved).length}/${paths.length} · 위반 ${paths.filter(p => p.path.status === 'VIOLATED').length}개`
+          : '임포트된 PrimeTime 타이밍 경로가 없습니다.',
+        rows: limited.map(rp => ({
+          index: rp.path.index + 1,
+          id: rp.path.id,
+          startpoint: rp.path.startpoint,
+          endpoint: rp.path.endpoint,
+          slack: rp.path.slack,
+          status: rp.path.status,
+          resolved: rp.resolved,
+          manhattan_um: rp.manhattanUm !== null ? Number(rp.manhattanUm.toFixed(1)) : null,
+          stages: rp.stages.length,
+        })),
+        focusTargets: limited.filter(rp => rp.resolved && rp.start.x !== null && rp.start.y !== null && rp.end.x !== null && rp.end.y !== null).slice(0, 10).map(rp => ({
+          label: `PT #${rp.path.index + 1} (${rp.path.status})`,
+          bbox: [
+            Math.min(rp.start.x!, rp.end.x!),
+            Math.min(rp.start.y!, rp.end.y!),
+            Math.max(rp.start.x!, rp.end.x!),
+            Math.max(rp.start.y!, rp.end.y!),
+          ],
+          paneId: pane?.paneId,
+        })),
+      }
+    }
+
+    case 'query.review_items': {
+      const sec = query.section || 'all'
+      const primary = host.panes.find(p => p.isPrimary)
+      const blkCount = resolveEffectiveBlockages(primary?.scene?.regions, host.userBlockages).active.length
+      if (sec === 'pins') {
+        return {
+          queryType: query.type,
+          title: `리뷰 핀 ${host.reviewPins.length}개`,
+          summary: `미해결 ${host.reviewPins.filter(p => !p.resolved).length}개 · 해결 ${host.reviewPins.filter(p => p.resolved).length}개`,
+          rows: host.reviewPins.map(p => ({
+            number: p.number,
+            id: p.id,
+            title: p.title,
+            severity: p.severity,
+            resolved: p.resolved,
+            x: p.x,
+            y: p.y,
+            comment: p.comment,
+          })),
+          focusTargets: host.reviewPins.slice(0, 12).map(p => ({
+            label: `핀 #${p.number} ${p.title}`,
+            point: [p.x, p.y],
+            paneId: primary?.paneId,
+          })),
+        }
+      }
+      if (sec === 'ahb') {
+        const list = host.ahbSramList || []
+        return {
+          queryType: query.type,
+          title: `AHB SRAM 목록 ${list.length}개`,
+          summary: `등록된 AHB Access SRAM ${list.length}개 (강조 ${host.highlightAhbOnCanvas ? 'ON' : 'OFF'})`,
+          rows: list.map(a => ({ inst_name: a.inst_name, master: a.master || '', note: a.note || '' })),
+        }
+      }
+      if (sec === 'datapaths') {
+        const list = host.datapaths || []
+        return {
+          queryType: query.type,
+          title: `Data-path 화살표 ${list.length}개`,
+          summary: `등록된 Data-path ${list.length}개`,
+          rows: list.map(d => ({
+            id: d.id,
+            name: d.name,
+            color: d.color,
+            waypoint_count: d.waypoints.length,
+            note: d.note,
+          })),
+        }
+      }
+      if (sec === 'verdicts') {
+        return {
+          queryType: query.type,
+          title: `체크리스트 판정 ${host.checklistVerdicts.length}개 (종합 ${host.overallVerdict})`,
+          summary: `PASS ${host.checklistVerdicts.filter(v => v.verdict === 'PASS').length} · WARN ${host.checklistVerdicts.filter(v => v.verdict === 'WARN').length} · ACTION ${host.checklistVerdicts.filter(v => v.verdict === 'ACTION').length}`,
+          rows: host.checklistVerdicts.map((v, i) => ({
+            step: i + 1,
+            item_id: v.item_id,
+            title: v.title,
+            verdict: v.verdict,
+            include_in_export: v.include_in_export !== false,
+            comment: v.comment,
+          })),
+        }
+      }
+      if (sec === 'blockages') {
+        return runFloorplanQuery(host, { type: 'query.blockages' })
+      }
+      return {
+        queryType: query.type,
+        title: `리뷰 항목 요약 (종합 ${host.overallVerdict})`,
+        summary: `핀 ${host.reviewPins.length} · AHB ${host.ahbSramList?.length || 0} · Datapath ${host.datapaths?.length || 0} · Blockage ${blkCount} · Bound ${host.userBounds.length}`,
+        rows: [
+          {
+            overall_verdict: host.overallVerdict,
+            review_pins: host.reviewPins.length,
+            unresolved_pins: host.reviewPins.filter(p => !p.resolved).length,
+            ahb_srams: host.ahbSramList?.length || 0,
+            datapaths: host.datapaths?.length || 0,
+            active_blockages: blkCount,
+            user_bounds: host.userBounds.length,
+            checklist_pass: host.checklistVerdicts.filter(v => v.verdict === 'PASS').length,
+            checklist_warn: host.checklistVerdicts.filter(v => v.verdict === 'WARN').length,
+            checklist_action: host.checklistVerdicts.filter(v => v.verdict === 'ACTION').length,
+          },
+        ],
+      }
+    }
+
+    case 'query.workspace_catalog': {
+      const sec = query.section || 'all'
+      if (sec === 'projects') {
+        return {
+          queryType: query.type,
+          title: `프로젝트 카탈로그 ${host.projects.length}개`,
+          summary: `현재: ${host.projectName} / ${host.blockName}`,
+          rows: host.projects.map(p => ({
+            id: p.id,
+            name: p.name,
+            blocks: p.blocks.map(b => b.name).join(', '),
+          })),
+        }
+      }
+      if (sec === 'presets') {
+        return {
+          queryType: query.type,
+          title: `뷰어 프리셋 ${host.viewerPresets.length}개`,
+          summary: `개인 ${host.viewerPresets.filter(p => p.scope === 'personal').length} · 팀 표준 ${host.viewerPresets.filter(p => p.scope === 'shared').length}`,
+          rows: host.viewerPresets.map(p => ({
+            id: p.id,
+            name: p.name,
+            scope: p.scope,
+            kind: p.preset_kind,
+            views: p.views.length,
+          })),
+        }
+      }
+      if (sec === 'uploads') {
+        const ups = host.availableUploads || []
+        return {
+          queryType: query.type,
+          title: `Area Metrics 업로드 ${ups.length}개`,
+          summary: host.selectedUploadId ? `현재 선택: ${host.selectedUploadId}` : `사용 가능 ${ups.length}개`,
+          rows: ups.map(u => ({
+            id: u.id,
+            filename: u.original_filename,
+            process: u.process_label,
+            step: u.step || u.design_stage || '',
+            active: u.id === host.selectedUploadId,
+          })),
+        }
+      }
+      return {
+        queryType: query.type,
+        title: '워크스페이스 카탈로그 요약',
+        summary: `프로젝트 ${host.projects.length}개 · 버전 그룹 ${host.versionGroups?.length || 0}개 · 프리셋 ${host.viewerPresets.length}개 · 업로드 ${host.availableUploads?.length || 0}개`,
+        rows: [
+          {
+            current_project: host.projectName,
+            current_block: host.blockName,
+            projects: host.projects.length,
+            version_groups: host.versionGroups?.length || 0,
+            viewer_presets: host.viewerPresets.length,
+            area_uploads: host.availableUploads?.length || 0,
+          },
+        ],
       }
     }
 
@@ -3104,6 +3597,71 @@ async function runGetPinsQueryAsync(
   }
 }
 
+async function runNetRoutesDiffQueryAsync(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'query.net_routes_diff' }>,
+  signal?: AbortSignal,
+): Promise<QueryResultEntry> {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  if (!pane?.scene) {
+    return { queryType: query.type, title: 'Net Routes ECO Diff', summary: '도면이 로드되지 않았습니다.', rows: [] }
+  }
+  const fpId = pane.fpId || host.selectedFpId
+  const cmpId = host.compareFpId
+  if (!host.demo && (!fpId || !cmpId || !host.authRequest)) {
+    return {
+      queryType: query.type,
+      title: 'Net Routes ECO Diff',
+      summary: '비교 버전(compareFpId)이 선택되어 있지 않거나 인증 클라이언트가 없습니다.',
+      rows: [],
+    }
+  }
+  try {
+    const buf = host.demo
+      ? buildDemoNetRouteRenderBuffer(pane.scene.die_bbox, 'diff')
+      : await fetchNetRouteDiffBinary(
+          host.authRequest!,
+          fpId,
+          cmpId,
+          { maxChangedNets: 500, maxSegments: 60_000, includeVias: false },
+          signal,
+        )
+    let nets = buf.meta.changed_nets || []
+    if (query.statusFilter && query.statusFilter !== 'all') {
+      nets = nets.filter(n => n.status === query.statusFilter)
+    }
+    if (query.pattern) {
+      const m = compileWildcardMatcher(query.pattern)
+      nets = nets.filter(n => m(n.name))
+    }
+    const limited = nets.slice(0, query.limit ?? 40)
+    return {
+      queryType: query.type,
+      title: `Net Routes ECO Diff 변경 넷 ${limited.length}개 (전체 ${nets.length}개)`,
+      summary: `추가 ${nets.filter(n => n.status === 'added').length} · 수정 ${nets.filter(n => n.status === 'modified').length} · 삭제 ${nets.filter(n => n.status === 'removed').length}`,
+      rows: limited.map(n => ({
+        name: n.name,
+        status: n.status,
+        before_segments: n.before_segments,
+        after_segments: n.after_segments,
+        bbox: n.bbox_um ?? null,
+      })),
+      focusTargets: limited.filter(n => Array.isArray(n.bbox_um) && n.bbox_um.length === 4).slice(0, 12).map(n => ({
+        label: `${n.name} (${n.status})`,
+        bbox: n.bbox_um as [number, number, number, number],
+        paneId: pane.paneId,
+      })),
+    }
+  } catch (err) {
+    return {
+      queryType: query.type,
+      title: 'Net Routes ECO Diff',
+      summary: err instanceof Error ? err.message : 'ECO Diff 조회 실패',
+      rows: [],
+    }
+  }
+}
+
 /** Async query runner supporting on-demand `DAFPNAME` / `DAFPPIN1` / `DAFPNET1` packs. */
 export async function runFloorplanQueryAsync(
   host: FloorplanCommandHost,
@@ -3113,6 +3671,7 @@ export async function runFloorplanQueryAsync(
   if (query.type === 'get_cells') return runGetCellsQueryAsync(host, query, signal)
   if (query.type === 'get_nets') return runGetNetsQueryAsync(host, query, signal)
   if (query.type === 'get_pins') return runGetPinsQueryAsync(host, query, signal)
+  if (query.type === 'query.net_routes_diff') return runNetRoutesDiffQueryAsync(host, query, signal)
   return runFloorplanQuery(host, query)
 }
 
@@ -3134,6 +3693,8 @@ export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): 
       moduleLayers: p.moduleLayers.map(l => ({ ...l })),
       selectedInst: p.selectedInst,
       selectedModule: p.selectedModule,
+      cellKindFilter: p.cellKindFilter,
+      paneViewMode: p.paneViewMode,
       ctsView: { ...p.ctsView },
       inspectorTab: p.inspectorTab,
       ctsPanelTab: p.ctsPanelTab,
@@ -3158,6 +3719,17 @@ export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): 
     })),
     selectedUserBoundId: host.selectedUserBoundId,
     showUserBoundViolations: host.showUserBoundViolations,
+    userBlockages: (host.userBlockages || []).map(b => ({
+      ...b,
+      points: b.points.map(pt => [pt[0], pt[1]] as [number, number]),
+    })),
+    selectedBlockageId: host.selectedBlockageId ?? null,
+    ahbSramList: (host.ahbSramList || []).map(a => ({ ...a })),
+    datapaths: (host.datapaths || []).map(d => ({
+      ...d,
+      waypoints: d.waypoints.map(wp => ({ ...wp })),
+    })),
+    showStepProgression: Boolean(host.showStepProgression),
     reviewPins: host.reviewPins.map(p => ({ ...p })),
     checklistVerdicts: host.checklistVerdicts.map(v => ({ ...v })),
     checklistViews: JSON.parse(JSON.stringify(host.checklistViews)) as Record<string, ChecklistViewConfig[]>,
@@ -3178,6 +3750,8 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
     pane.setModuleLayers(ps.moduleLayers.map(l => ({ ...l })))
     pane.setSelectedInst(ps.selectedInst)
     pane.setSelectedModule(ps.selectedModule)
+    if (ps.cellKindFilter !== undefined) pane.setCellKindFilter?.(ps.cellKindFilter)
+    if (ps.paneViewMode !== undefined) pane.setPaneViewMode?.(ps.paneViewMode)
     pane.setInspectorTab(ps.inspectorTab)
     pane.setCtsPanelTab(ps.ctsPanelTab)
     if (pane.canvasHandle) {
@@ -3185,6 +3759,11 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
       if (ps.auxState) {
         pane.canvasHandle.setHeatmapOptions({
           vtMinLvtPct: ps.auxState.vtMinLvtPct,
+          vtSplitLlp: ps.auxState.vtSplitLlp,
+          vtFocusClass: ps.auxState.vtFocusClass,
+          vtFilterMode: ps.auxState.vtFilterMode,
+          driveFocusBucket: ps.auxState.driveFocusBucket,
+          driveMinPct: ps.auxState.driveMinPct,
           routingLayerId: ps.auxState.routingLayerId,
           routingMinPct: ps.auxState.routingMinPct,
         })
@@ -3192,6 +3771,17 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
           modLegendOpen: ps.auxState.modLegendOpen,
           ctsLegendOpen: ps.auxState.ctsLegendOpen,
           ptPanelOpen: ps.auxState.ptPanelOpen,
+        })
+        pane.canvasHandle.setPhysicalPinsState({
+          enabled: ps.auxState.showPhysicalPins,
+          colorMode: ps.auxState.pinColorMode,
+        })
+        if (!ps.auxState.netRouteEnabled) {
+          pane.canvasHandle.setNetRoutesState({ enabled: false })
+        }
+        pane.canvasHandle.setSandboxSnapOptions({
+          enabled: ps.auxState.snapEnabled,
+          gridUm: ([0, 1, 5, 10].includes(ps.auxState.snapUm) ? ps.auxState.snapUm : 5) as 0 | 1 | 5 | 10,
         })
       }
       pane.canvasHandle.setRulers(ps.rulers)
@@ -3210,6 +3800,11 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
   host.setUserBounds(snap.userBounds)
   host.setSelectedUserBoundId(snap.selectedUserBoundId)
   host.setShowUserBoundViolations(snap.showUserBoundViolations)
+  host.setUserBlockages?.(snap.userBlockages)
+  host.setSelectedBlockageId?.(snap.selectedBlockageId)
+  host.setAhbSramList?.(snap.ahbSramList)
+  host.setDatapaths?.(snap.datapaths)
+  host.setShowStepProgression?.(snap.showStepProgression)
   host.setReviewPins(snap.reviewPins)
   host.setChecklistVerdicts(snap.checklistVerdicts)
   host.restoreChecklistViewsState(
@@ -3370,6 +3965,9 @@ export async function executeFloorplanActions(
   let workingSelectedSet = new Set(host.selectedSet)
   let workingOverrides = new Map(host.overrides)
   let workingUserBounds = [...host.userBounds]
+  let workingUserBlockages = [...(host.userBlockages || [])]
+  let workingAhbSramList = [...(host.ahbSramList || [])]
+  let workingDatapaths = [...(host.datapaths || [])]
   let workingReviewPins = [...host.reviewPins]
   let workingChecklistVerdicts = [...host.checklistVerdicts]
 
@@ -3656,8 +4254,12 @@ export async function executeFloorplanActions(
           let note = ''
           for (const p of targets) {
             if (mode === 'routing_density' && !p.routingPackStore) {
-              note = 'Routing 팩이 로드되지 않았습니다.'
-              continue
+              if (p.hasRoutingPack && p.requestRoutingPack) {
+                p.requestRoutingPack()
+              } else {
+                note = 'Routing 팩이 로드되지 않았습니다.'
+                continue
+              }
             }
             if (mode !== 'off') {
               if (p.isPrimary && host.densityDeltaOn) host.setDensityDeltaOn(false)
@@ -3671,6 +4273,12 @@ export async function executeFloorplanActions(
                 : null
               p.canvasHandle.setHeatmapOptions({
                 ...(action.vtMinLvtPct !== undefined ? { vtMinLvtPct: action.vtMinLvtPct } : {}),
+                ...(action.vtSplitLlp !== undefined ? { vtSplitLlp: action.vtSplitLlp } : {}),
+                ...(action.vtFocusClass !== undefined ? { vtFocusClass: action.vtFocusClass } : {}),
+                ...(action.vtFilterMode !== undefined ? { vtFilterMode: action.vtFilterMode } : {}),
+                ...(action.vtTargetPct !== undefined ? { vtTargetPct: action.vtTargetPct } : {}),
+                ...(action.driveFocusBucket !== undefined ? { driveFocusBucket: action.driveFocusBucket } : {}),
+                ...(action.driveMinPct !== undefined ? { driveMinPct: action.driveMinPct } : {}),
                 ...(resolvedLayerId !== null ? { routingLayerId: resolvedLayerId } : {}),
                 ...(action.routingMinPct !== undefined ? { routingMinPct: action.routingMinPct } : {}),
               })
@@ -3678,6 +4286,158 @@ export async function executeFloorplanActions(
             cnt++
           }
           record(cnt > 0, cnt > 0 ? `히트맵 '${mode}' 적용` : (note || '대상 캔버스 없음'))
+          break
+        }
+
+        case 'pins.set_state': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let cnt = 0
+          for (const p of targets) {
+            if (!p.canvasHandle || (!p.pinPackStore && action.enabled !== false)) continue
+            p.canvasHandle.setPhysicalPinsState({
+              enabled: action.enabled,
+              colorMode: action.colorMode,
+            })
+            cnt++
+          }
+          record(cnt > 0, cnt > 0 ? '물리 핀 표시 상태 변경' : '물리 핀 팩(DAFPPIN1)이 로드되지 않았습니다.')
+          break
+        }
+
+        case 'routes.set_state': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let okAny = false
+          let lastMsg = '대상 캔버스 없음'
+          for (const p of targets) {
+            if (!p.canvasHandle) continue
+            const res = p.canvasHandle.setNetRoutesState({
+              enabled: action.enabled,
+              mode: action.mode,
+              showVias: action.showVias,
+              opacity: action.opacity,
+              showDiffContext: action.showDiffContext,
+              forceViewport: action.forceViewport,
+              layers: action.layers,
+            })
+            lastMsg = res.detail
+            if (res.ok) okAny = true
+          }
+          record(okAny, lastMsg)
+          break
+        }
+
+        case 'routes.search': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.canvasHandle) {
+            record(false, '대상 캔버스 없음')
+            break
+          }
+          const res = pane.canvasHandle.searchNetRoutes(action.query, action.kind || 'prefix', action.enable !== false)
+          record(res.ok, res.detail)
+          break
+        }
+
+        case 'routes.focus_pin': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.canvasHandle) {
+            record(false, '대상 캔버스 없음')
+            break
+          }
+          const res = pane.canvasHandle.focusMatchedNetPin({
+            pinId: action.pinId,
+            index: action.index,
+            pinName: action.pinName,
+          })
+          record(res.ok, res.detail)
+          break
+        }
+
+        case 'cells.set_filter': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let cnt = 0
+          for (const p of targets) {
+            if (p.setCellKindFilter) {
+              p.setCellKindFilter(action.kind)
+              cnt++
+            }
+          }
+          record(cnt > 0, `셀 종류 필터 → ${action.kind.toUpperCase()}`)
+          break
+        }
+
+        case 'cells.select': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.canvasHandle) {
+            record(false, '대상 캔버스 없음')
+            break
+          }
+          if (action.mode === 'clear') {
+            const res = pane.canvasHandle.controlCellsSelection({ mode: 'clear', selectMode: action.selectMode })
+            record(res.ok, res.detail)
+            break
+          }
+          const entries: ResolvedCellNameEntry[] = []
+          const nameStore = pane.cellNamePackStore
+          const limit = Math.min(200, Math.max(1, action.limit ?? 50))
+          if (nameStore) {
+            const kindFilter: CellKindFilter = action.cellType === 'normal'
+              ? 'std'
+              : (action.cellType === 'ff' || action.cellType === 'lat' || action.cellType === 'seq' ? action.cellType : 'all')
+            if (action.names?.length) {
+              for (const nm of action.names) {
+                const hits = await nameStore.searchCells(nm, { limit: 12, kindFilter })
+                const exact = hits.items.find(h => h.fullPath.toLowerCase() === nm.toLowerCase()) || hits.items[0]
+                if (exact && !entries.some(e => e.fullPath === exact.fullPath)) entries.push(exact)
+                if (entries.length >= limit) break
+              }
+            } else if (action.pattern || action.bbox || action.cellType) {
+              const queryStr = (action.pattern || '').replace(/^\*+|\*+$/g, '')
+              const hits = await nameStore.searchCells(queryStr, { limit: Math.min(500, limit * 3), kindFilter })
+              const matcher = action.pattern ? compileWildcardMatcher(action.pattern) : null
+              for (const h of hits.items) {
+                if (matcher && !matcher(h.fullPath)) continue
+                if (action.bbox && !pointInBbox(h.x, h.y, action.bbox)) continue
+                entries.push(h)
+                if (entries.length >= limit) break
+              }
+            }
+          }
+          if (!entries.length && (action.names?.length || action.pattern || action.bbox)) {
+            record(false, '조건과 일치하는 표준셀을 찾지 못했습니다 (DAFPNAME 필요).')
+            break
+          }
+          const res = pane.canvasHandle.controlCellsSelection({
+            mode: action.mode || 'replace',
+            entries,
+            focus: action.focus,
+            selectMode: action.selectMode,
+          })
+          record(res.ok, res.detail)
+          break
+        }
+
+        case 'cells.paint': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.canvasHandle) {
+            record(false, '대상 캔버스 없음')
+            break
+          }
+          const res = pane.canvasHandle.controlCellsPaint({
+            action: action.action,
+            color: action.color,
+            focus: action.focus,
+          })
+          record(res.ok, res.detail)
+          break
+        }
+
+        case 'cells.clear_highlight': {
+          const targets = resolveTargetPanes(host, action.pane)
+          for (const p of targets) {
+            p.setHighlightedCell?.(null)
+            p.canvasHandle?.controlCellsSelection({ mode: 'clear' })
+          }
+          record(targets.length > 0, '셀 강조 및 선택 해제')
           break
         }
 
@@ -4039,6 +4799,63 @@ export async function executeFloorplanActions(
           break
         }
 
+        case 'modules.manage': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane) {
+            record(false, '대상 창 없음')
+            break
+          }
+          if (action.operation === 'reset_offsets') {
+            pane.canvasHandle?.resetFlowOffsets()
+            record(true, '모듈·그룹 라벨/흐름선 위치 초기화')
+            break
+          }
+          const targetStr = (action.target || '').trim()
+          if (!targetStr) {
+            record(false, '대상 모듈 또는 그룹 이름이 필요합니다.')
+            break
+          }
+          const m = compileWildcardMatcher(targetStr)
+          const matchesLayer = (l: ModuleLayer) =>
+            l.path.toLowerCase() === targetStr.toLowerCase()
+            || (l.groupName && l.groupName.toLowerCase() === targetStr.toLowerCase())
+            || (l.groupId && l.groupId === targetStr)
+            || m(l.path)
+            || Boolean(l.groupName && m(l.groupName))
+          const matchedCount = pane.moduleLayers.filter(matchesLayer).length
+          if (!matchedCount) {
+            record(false, `모듈 또는 그룹 '${targetStr}'을 찾지 못했습니다.`)
+            break
+          }
+          if (action.operation === 'remove') {
+            pane.setModuleLayers(pane.moduleLayers.filter(l => !matchesLayer(l)))
+            record(true, `'${targetStr}' (${matchedCount}개 레이어) 제거`)
+          } else if (action.operation === 'recolor') {
+            const color = action.color || MODULE_PALETTE[0]
+            pane.setModuleLayers(pane.moduleLayers.map(l => (matchesLayer(l) ? { ...l, color } : l)))
+            record(true, `'${targetStr}' 색상 → ${color}`)
+          } else if (action.operation === 'rename') {
+            const newName = (action.newName || '').trim()
+            if (!newName) {
+              record(false, '새 그룹 이름이 필요합니다.')
+              break
+            }
+            const gid = `grp_${Date.now().toString(36)}`
+            pane.setModuleLayers(pane.moduleLayers.map(l => (matchesLayer(l) ? { ...l, groupId: l.groupId || gid, groupName: newName } : l)))
+            record(true, `'${targetStr}' 이름 → '${newName}'`)
+          } else if (action.operation === 'ungroup') {
+            pane.setModuleLayers(pane.moduleLayers.map(l => {
+              if (!matchesLayer(l)) return l
+              const { groupId: _g, groupName: _gn, ...rest } = l
+              void _g
+              void _gn
+              return rest
+            }))
+            record(true, `'${targetStr}' 그룹 해제`)
+          }
+          break
+        }
+
         /* ── A4. CTS Analysis ── */
         case 'cts.set_state': {
           const targets = resolveTargetPanes(host, action.pane)
@@ -4063,6 +4880,22 @@ export async function executeFloorplanActions(
             if (action.includeDerivedClocks !== undefined) next.includeDerivedClocks = action.includeDerivedClocks
             if (action.colorBy !== undefined) next.colorBy = action.colorBy
             if (action.routeColorBy !== undefined) next.routeColorBy = action.routeColorBy
+            if (action.subtreeBuckets !== undefined) next.subtreeBuckets = action.subtreeBuckets
+            if (action.selectedNodeId !== undefined) next.selectedNodeId = action.selectedNodeId
+            if (action.longestPathClocks !== undefined && p.ctsPackStore) {
+              const ids: number[] = []
+              const names: string[] = []
+              for (const clkSpec of action.longestPathClocks) {
+                const cid = resolveClockId(p.ctsPackStore, clkSpec)
+                if (cid !== null && !ids.includes(cid)) {
+                  ids.push(cid)
+                  names.push(p.ctsPackStore.clockNameById.get(cid) || clkSpec)
+                }
+              }
+              next.longestPathClockIds = ids
+              next.longestPathClockNames = names
+            }
+            if (action.showLongestPathGenPoints !== undefined) next.showLongestPathGenPoints = action.showLongestPathGenPoints
             if (action.showSinks !== undefined) next.showSinks = action.showSinks
             if (action.showMacroSinks !== undefined) next.showMacroSinks = action.showMacroSinks
             if (action.showBounds !== undefined) next.showBounds = action.showBounds
@@ -4092,6 +4925,9 @@ export async function executeFloorplanActions(
             }
             p.setCtsView(next)
             if (next.enabled) p.setInspectorTab('cts')
+            if (action.fitLongestPaths && p.canvasHandle) {
+              p.canvasHandle.fitCtsLongestPaths()
+            }
             cnt++
           }
           record(cnt > 0, cnt > 0 ? 'CTS 오버레이 설정 적용' : 'CTS 팩이 로드되지 않았습니다.')
@@ -4162,6 +4998,18 @@ export async function executeFloorplanActions(
           break
         }
 
+        case 'cts.open_tree_split': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          const srcId = pane?.paneId || host.focusedPaneId || PRIMARY_PANE_ID
+          if (!host.openCtsTreeSplit) {
+            record(false, 'CTS 트리 분할 기능이 연결되지 않았습니다.')
+            break
+          }
+          host.openCtsTreeSplit(srcId, action.axis || 'row', action.graphMode || 'latency')
+          record(true, `CTS 클럭 트리 분할 창 열기 (${action.axis || 'row'} · ${action.graphMode || 'latency'})`)
+          break
+        }
+
         /* ── A5. Tabs, Split Panes, Scope, UI, Presets, Tools ── */
         case 'tabs.create': {
           host.createWindowTab(action.title)
@@ -4204,6 +5052,20 @@ export async function executeFloorplanActions(
           }
           host.closeViewerTab(targetTab.id)
           record(true, `탭 '${targetTab.title}' 닫기`)
+          break
+        }
+
+        case 'tabs.reorder': {
+          const fromTab = action.tabId
+            ? host.tabs.find(t => t.id === action.tabId)
+            : (action.fromIndex !== undefined ? host.tabs[action.fromIndex] : host.tabs.find(t => t.active))
+          if (!fromTab || !host.reorderViewerTabs) {
+            record(false, '순서를 변경할 탭을 찾지 못했습니다.')
+            break
+          }
+          const toIdx = Math.max(0, Math.min(host.tabs.length - 1, action.toIndex))
+          host.reorderViewerTabs(fromTab.id, toIdx)
+          record(true, `탭 '${fromTab.title}' → 위치 #${toIdx + 1}`)
           break
         }
 
@@ -4295,6 +5157,33 @@ export async function executeFloorplanActions(
           break
         }
 
+        case 'split.set_pane_view': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane) {
+            record(false, '대상 창을 찾지 못했습니다.')
+            break
+          }
+          if (host.setPaneViewMode) host.setPaneViewMode(pane.paneId, action.viewMode)
+          else pane.setPaneViewMode?.(action.viewMode)
+          record(true, `창 ${pane.paneNumber} 뷰 모드 → ${action.viewMode === 'cts_tree' ? 'CTS 트리' : '레이아웃'}`)
+          break
+        }
+
+        case 'split.set_ratio': {
+          const dividers = host.splitDividers || []
+          const targetBranch = action.branchId
+            ? dividers.find(d => d.branchId === action.branchId)?.branchId
+            : dividers[0]?.branchId
+          if (!targetBranch || !host.setSplitRatio) {
+            record(false, '비율을 조정할 분할 경계선이 없습니다.')
+            break
+          }
+          const ratio = Math.max(0.2, Math.min(0.8, action.ratio))
+          host.setSplitRatio(targetBranch, ratio)
+          record(true, `분할 비율 → ${Math.round(ratio * 100)}% : ${Math.round((1 - ratio) * 100)}%`)
+          break
+        }
+
         case 'scope.switch_step': {
           const hit = resolveVersionByStepOrId(host, action.step, action.fpId)
           if (!hit) {
@@ -4325,6 +5214,49 @@ export async function executeFloorplanActions(
           }
           host.setCompareFpId(hit.id)
           record(true, `비교 대상 → ${hit.label}`)
+          break
+        }
+
+        case 'scope.select_workspace': {
+          if (!host.selectWorkspaceScope) {
+            record(false, '워크스페이스 전환 기능이 연결되지 않았습니다.')
+            break
+          }
+          let targetProjId: string | undefined
+          let targetBlkId: string | undefined
+          if (action.project) {
+            const q = action.project.toLowerCase()
+            const pHit = host.projects.find(p => p.id === action.project || p.name.toLowerCase() === q)
+              || host.projects.find(p => p.name.toLowerCase().includes(q))
+            if (!pHit) {
+              record(false, `프로젝트 '${action.project}'를 찾지 못했습니다.`)
+              break
+            }
+            targetProjId = pHit.id
+            if (action.block) {
+              const bq = action.block.toLowerCase()
+              const bHit = pHit.blocks.find(b => b.id === action.block || b.name.toLowerCase() === bq)
+                || pHit.blocks.find(b => b.name.toLowerCase().includes(bq))
+              if (bHit) targetBlkId = bHit.id
+            }
+          } else if (action.block) {
+            const curProj = host.projects.find(p => p.id === host.projectId)
+            const bq = action.block.toLowerCase()
+            const bHit = curProj?.blocks.find(b => b.id === action.block || b.name.toLowerCase() === bq)
+              || curProj?.blocks.find(b => b.name.toLowerCase().includes(bq))
+            if (!bHit) {
+              record(false, `블록 '${action.block}'을 찾지 못했습니다.`)
+              break
+            }
+            targetBlkId = bHit.id
+          }
+          host.selectWorkspaceScope({
+            projectId: targetProjId,
+            blockId: targetBlkId,
+            versionGroupKey: action.version,
+          })
+          const parts = [action.project, action.block, action.version].filter(Boolean)
+          record(true, `워크스페이스 전환: ${parts.join(' / ')}`)
           break
         }
 
@@ -4361,6 +5293,37 @@ export async function executeFloorplanActions(
             ...(action.panel === 'pt' ? { ptPanelOpen: action.open } : {}),
           })
           record(true, `${action.panel.toUpperCase()} 플로팅 패널 ${action.open ? '열기' : '접기'}`)
+          break
+        }
+
+        case 'ui.set_layout': {
+          const notes: string[] = []
+          if (action.stepProgression !== undefined) {
+            host.setShowStepProgression?.(action.stepProgression)
+            notes.push(`스텝 비교 매트릭스 ${action.stepProgression ? 'ON' : 'OFF'}`)
+          }
+          if (action.inspectorWidth !== undefined) {
+            host.setInspectorWidthOverride?.(action.inspectorWidth)
+            notes.push(`우측 패널 폭=${action.inspectorWidth}`)
+          }
+          if (action.reuseDialog !== undefined) {
+            if (action.reuseDialog === 'close') {
+              host.closeReuseDialog?.()
+              notes.push('체크리스트/프리셋 재사용 창 닫기')
+            } else {
+              host.openReuseDialog?.(action.reuseDialog)
+              notes.push(`재사용 창 열기 (${action.reuseDialog})`)
+            }
+          }
+          if (action.topReviewMode !== undefined) {
+            host.setTopReviewMode?.(action.topReviewMode)
+            notes.push(`TOP 리뷰 모드 → ${action.topReviewMode}`)
+          }
+          if (action.metricsUploadId !== undefined) {
+            host.setSelectedUploadId?.(action.metricsUploadId)
+            notes.push(`Area Metrics 업로드 → ${action.metricsUploadId || '자동'}`)
+          }
+          record(notes.length > 0, notes.join(' · ') || '변경된 UI 레이아웃 옵션 없음')
           break
         }
 
@@ -4403,6 +5366,26 @@ export async function executeFloorplanActions(
           break
         }
 
+        case 'ruler.set_options': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane?.canvasHandle) {
+            record(false, '대상 캔버스 없음')
+            break
+          }
+          const res = pane.canvasHandle.setRulerOptions({
+            subMode: action.subMode,
+            autoChop: action.autoChop,
+            channelsOnly: action.channelsOnly,
+            snapOn: action.snapOn,
+            manhattan: action.manhattan,
+            explode: action.explode,
+            undo: action.undo,
+            removeIndex: action.removeIndex,
+          })
+          record(res.ok, res.detail)
+          break
+        }
+
         case 'pt.control': {
           const pane = resolveTargetPanes(host, action.pane)[0]
           if (!pane?.canvasHandle) {
@@ -4413,6 +5396,9 @@ export async function executeFloorplanActions(
             action: action.action,
             pathId: action.pathId,
             showWaypoints: action.showWaypoints,
+            reportText: action.reportText,
+            importMode: action.importMode,
+            stageIndex: action.stageIndex,
           })
           record(res.ok, res.detail)
           break
@@ -4513,6 +5499,62 @@ export async function executeFloorplanActions(
           break
         }
 
+        case 'bound.update': {
+          const m = compileWildcardMatcher(action.nameOrId)
+          const hit = workingUserBounds.find(b => b.id === action.nameOrId || b.name.toLowerCase() === action.nameOrId.toLowerCase())
+            || workingUserBounds.find(b => m(b.name))
+          if (!hit) {
+            record(false, `수정할 Bound '${action.nameOrId}'를 찾지 못했습니다.`)
+            break
+          }
+          const nextName = action.name || hit.name
+          const nextType = action.boundType || hit.bound_type
+          const nextPoints = action.bbox ? rectToPolygon(action.bbox[0], action.bbox[1], action.bbox[2], action.bbox[3]) : hit.points
+          const nextFfOnly = action.ffOnly !== undefined ? action.ffOnly : Boolean(hit.ff_only)
+          const nextMembers = action.memberPatterns !== undefined ? action.memberPatterns : hit.member_patterns
+          const updated: UserFloorplanBound = {
+            ...hit,
+            name: nextName,
+            bound_type: nextType,
+            points: nextPoints,
+            member_patterns: nextMembers,
+            ff_only: nextFfOnly,
+            ...(action.color ? { color: action.color } : {}),
+            ...(action.note !== undefined ? { note: action.note } : {}),
+            command: formatBoundCommand({
+              name: nextName,
+              source_tool: hit.source_tool,
+              bound_type: nextType,
+              points: nextPoints,
+              member_patterns: nextMembers,
+              ff_only: nextFfOnly,
+            }),
+          }
+          workingUserBounds = workingUserBounds.map(b => (b.id === hit.id ? updated : b))
+          host.setUserBounds(workingUserBounds)
+          host.setSelectedUserBoundId(updated.id)
+          record(true, `CMU Bound '${updated.name}' 수정`)
+          break
+        }
+
+        case 'bound.set_options': {
+          const notes: string[] = []
+          if (action.drawMode !== undefined) {
+            host.setBoundDrawMode?.(action.drawMode)
+            notes.push(`그리기 모드 ${action.drawMode ? 'ON' : 'OFF'}`)
+          }
+          if (action.drawFfOnly !== undefined) {
+            host.setBoundDrawFfOnly?.(action.drawFfOnly)
+            notes.push(`FF 전용 ${action.drawFfOnly ? 'ON' : 'OFF'}`)
+          }
+          if (action.preferredTool !== undefined) {
+            host.setBoundPreferredTool?.(action.preferredTool)
+            notes.push(`기본 툴=${action.preferredTool}`)
+          }
+          record(notes.length > 0, `Bound 옵션: ${notes.join(' · ')}`)
+          break
+        }
+
         case 'bound.focus': {
           const m = compileWildcardMatcher(action.nameOrId)
           const hit = workingUserBounds.find(b => b.id === action.nameOrId || b.name.toLowerCase() === action.nameOrId.toLowerCase())
@@ -4568,6 +5610,123 @@ export async function executeFloorplanActions(
           host.setUserBounds(workingUserBounds)
           if (host.selectedUserBoundId === hit.id) host.setSelectedUserBoundId(null)
           record(true, `Bound '${hit.name}' 삭제 (Undo 가능)`)
+          break
+        }
+
+        case 'blockage.add': {
+          const primary = host.panes.find(p => p.isPrimary)
+          const resolved = resolveEffectiveBlockages(primary?.scene?.regions, workingUserBlockages)
+          const kind = action.kind || 'blockage'
+          const [bx0, by0, bx1, by1] = action.bbox
+          const created = createNewBlockage(resolved.active, kind, bx0, by0, bx1, by1)
+          const blk: EditableBlockage = {
+            ...created,
+            ...(action.name ? { name: action.name } : {}),
+            ...(kind === 'partial_blockage' && action.maxDensityPct !== undefined ? { max_density_pct: action.maxDensityPct } : {}),
+            ...(action.note !== undefined ? { note: action.note } : {}),
+          }
+          workingUserBlockages = upsertUserBlockage(workingUserBlockages, blk)
+          host.setUserBlockages?.(workingUserBlockages)
+          host.setSelectedBlockageId?.(blk.id)
+          if (primary?.canvasHandle) {
+            const cur = primary.canvasHandle.getViewState()
+            if (!cur.layers.halo) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, halo: true } })
+            primary.canvasHandle.focusBbox(blockageBbox(blk.points), 0.25)
+          }
+          record(true, `Blockage '${blk.name}' (${blk.kind}) 추가`)
+          break
+        }
+
+        case 'blockage.update': {
+          const primary = host.panes.find(p => p.isPrimary)
+          const resolved = resolveEffectiveBlockages(primary?.scene?.regions, workingUserBlockages)
+          const m = compileWildcardMatcher(action.target)
+          const hit = resolved.active.find(b => b.id === action.target || b.name.toLowerCase() === action.target.toLowerCase())
+            || resolved.active.find(b => m(b.name))
+          if (!hit) {
+            record(false, `수정할 Blockage '${action.target}'를 찾지 못했습니다.`)
+            break
+          }
+          const nextKind = action.kind || hit.kind
+          const nextPoints = action.bbox ? makeRectPoints(action.bbox[0], action.bbox[1], action.bbox[2], action.bbox[3]) : hit.points
+          const updated: EditableBlockage = {
+            ...hit,
+            name: action.name || hit.name,
+            kind: nextKind,
+            points: nextPoints,
+            max_density_pct: nextKind === 'partial_blockage'
+              ? (action.maxDensityPct ?? hit.max_density_pct ?? 50)
+              : null,
+            note: action.note !== undefined ? action.note : hit.note,
+          }
+          workingUserBlockages = upsertUserBlockage(workingUserBlockages, updated)
+          host.setUserBlockages?.(workingUserBlockages)
+          host.setSelectedBlockageId?.(updated.id)
+          record(true, `Blockage '${updated.name}' 수정`)
+          break
+        }
+
+        case 'blockage.remove': {
+          const primary = host.panes.find(p => p.isPrimary)
+          const resolved = resolveEffectiveBlockages(primary?.scene?.regions, workingUserBlockages)
+          const m = compileWildcardMatcher(action.target)
+          const hit = resolved.active.find(b => b.id === action.target || b.name.toLowerCase() === action.target.toLowerCase())
+            || resolved.active.find(b => m(b.name))
+          if (!hit) {
+            record(false, `삭제할 Blockage '${action.target}'를 찾지 못했습니다.`)
+            break
+          }
+          workingUserBlockages = deleteUserBlockage(workingUserBlockages, hit)
+          host.setUserBlockages?.(workingUserBlockages)
+          if (host.selectedBlockageId === hit.id) host.setSelectedBlockageId?.(null)
+          record(true, `Blockage '${hit.name}' 삭제 (Undo 가능)`)
+          break
+        }
+
+        case 'blockage.restore': {
+          const primary = host.panes.find(p => p.isPrimary)
+          const resolved = resolveEffectiveBlockages(primary?.scene?.regions, workingUserBlockages)
+          const m = compileWildcardMatcher(action.target)
+          const hit = resolved.deletedDef.find(b => b.id === action.target || b.source_key === action.target || b.name.toLowerCase() === action.target.toLowerCase())
+            || resolved.deletedDef.find(b => m(b.name))
+          if (!hit) {
+            record(false, `복원할 삭제 DEF Blockage '${action.target}'를 찾지 못했습니다.`)
+            break
+          }
+          workingUserBlockages = restoreDefBlockage(workingUserBlockages, hit.source_key || hit.id)
+          host.setUserBlockages?.(workingUserBlockages)
+          record(true, `DEF Blockage '${hit.name}' 복원`)
+          break
+        }
+
+        case 'blockage.focus': {
+          const primary = host.panes.find(p => p.isPrimary)
+          const resolved = resolveEffectiveBlockages(primary?.scene?.regions, workingUserBlockages)
+          const m = compileWildcardMatcher(action.target)
+          const hit = resolved.active.find(b => b.id === action.target || b.name.toLowerCase() === action.target.toLowerCase())
+            || resolved.active.find(b => m(b.name))
+          if (!hit || !primary?.canvasHandle) {
+            record(false, `포커스할 Blockage '${action.target}'를 찾지 못했습니다.`)
+            break
+          }
+          if (action.select !== false) host.setSelectedBlockageId?.(hit.id)
+          const cur = primary.canvasHandle.getViewState()
+          if (!cur.layers.halo) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, halo: true } })
+          primary.canvasHandle.focusBbox(blockageBbox(hit.points), 0.25)
+          record(true, `Blockage '${hit.name}' 확대`)
+          break
+        }
+
+        case 'blockage.set_draw_mode': {
+          host.setBlockageDrawKind?.(action.kind)
+          if (action.kind) {
+            const primary = host.panes.find(p => p.isPrimary)
+            if (primary?.canvasHandle) {
+              const cur = primary.canvasHandle.getViewState()
+              if (!cur.layers.halo) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, halo: true } })
+            }
+          }
+          record(true, action.kind ? `Blockage 그리기 모드 (${action.kind})` : 'Blockage 그리기 모드 해제')
           break
         }
 
@@ -4899,6 +6058,77 @@ export async function executeFloorplanActions(
           break
         }
 
+        case 'sandbox.set_halo': {
+          const primary = host.panes.find(p => p.isPrimary)
+          const targets = resolveBatchTargets(action.targets)
+          if (!targets.length || !primary?.scene) {
+            record(false, 'Halo를 변경할 매크로가 선택되지 않았습니다.')
+            break
+          }
+          const origByName = new Map(primary.scene.macros.map(m => [m.inst_name, m]))
+          for (const m of targets) {
+            const prevOv = workingOverrides.get(m.inst_name)
+            const orig = origByName.get(m.inst_name)
+            let nextHalo: [number, number, number, number]
+            if (action.reset) {
+              nextHalo = orig ? [...orig.halo_um] as [number, number, number, number] : [0, 0, 0, 0]
+            } else if (Array.isArray(action.haloUm)) {
+              nextHalo = action.haloUm.map(v => Number(Math.max(0, Math.min(500, v)).toFixed(2))) as [number, number, number, number]
+            } else {
+              const v = Number(Math.max(0, Math.min(500, action.haloUm ?? 0)).toFixed(2))
+              nextHalo = [v, v, v, v]
+            }
+            workingOverrides.set(m.inst_name, {
+              inst_name: m.inst_name,
+              llx: prevOv?.llx ?? m.llx,
+              lly: prevOv?.lly ?? m.lly,
+              orient: prevOv?.orient ?? m.orient,
+              halo_um: nextHalo,
+              locked: prevOv?.locked ?? m.locked,
+            })
+          }
+          host.setOverrides(new Map(workingOverrides))
+          if (!action.reset && primary.canvasHandle) {
+            const cur = primary.canvasHandle.getViewState()
+            if (!cur.layers.halo) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, halo: true } })
+          }
+          record(true, action.reset ? `매크로 ${targets.length}개 Halo 원복` : `매크로 ${targets.length}개 Halo 변경`)
+          break
+        }
+
+        case 'sandbox.set_snap': {
+          const primary = host.panes.find(p => p.isPrimary)
+          primary?.canvasHandle?.setSandboxSnapOptions({
+            enabled: action.enabled,
+            gridUm: action.gridUm,
+          })
+          if (action.onlyChangedTcl !== undefined) host.setOnlyChangedTcl?.(action.onlyChangedTcl)
+          record(true, 'Sandbox 스냅/Tcl 옵션 변경')
+          break
+        }
+
+        case 'sandbox.history': {
+          const primary = host.panes.find(p => p.isPrimary)
+          if (!primary?.canvasHandle) {
+            record(false, '대상 캔버스 없음')
+            break
+          }
+          const res = primary.canvasHandle.runSandboxHistory(action.direction)
+          record(res.ok, res.detail)
+          break
+        }
+
+        case 'sandbox.export_tcl': {
+          const primary = host.panes.find(p => p.isPrimary)
+          if (!primary?.canvasHandle) {
+            record(false, '대상 캔버스 없음')
+            break
+          }
+          const res = primary.canvasHandle.exportSandboxTcl(action.format, action.onlyChanged)
+          record(res.ok, res.detail)
+          break
+        }
+
         case 'sandbox.reset': {
           if (action.targets?.length) {
             const targets = resolveBatchTargets(action.targets)
@@ -5179,6 +6409,50 @@ export async function executeFloorplanActions(
           break
         }
 
+        case 'review.manage_pin': {
+          const target = action.target
+          const hit = workingReviewPins.find(p =>
+            p.id === String(target)
+            || (typeof target === 'number' && p.number === target)
+            || (!Number.isNaN(Number(target)) && p.number === Number(target))
+            || p.title.toLowerCase().includes(String(target).toLowerCase()),
+          )
+          if (!hit) {
+            record(false, `리뷰 핀 '${String(target)}'를 찾지 못했습니다.`)
+            break
+          }
+          if (action.operation === 'focus') {
+            const primary = host.panes.find(p => p.isPrimary)
+            if (primary?.canvasHandle) {
+              const cur = primary.canvasHandle.getViewState()
+              if (!cur.layers.reviewPins) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, reviewPins: true } })
+              primary.canvasHandle.focusPoint(hit.x, hit.y, 2.5)
+            }
+            record(true, `리뷰 핀 #${hit.number} '${hit.title}' 포커스`)
+            break
+          }
+          if (action.operation === 'remove') {
+            workingReviewPins = workingReviewPins.filter(p => p.id !== hit.id)
+            host.setReviewPins(workingReviewPins)
+            record(true, `리뷰 핀 #${hit.number} 삭제 (미저장 초안)`)
+            break
+          }
+          workingReviewPins = workingReviewPins.map(p => {
+            if (p.id !== hit.id) return p
+            if (action.operation === 'resolve') return { ...p, resolved: true }
+            if (action.operation === 'reopen') return { ...p, resolved: false }
+            return {
+              ...p,
+              ...(action.title !== undefined ? { title: action.title } : {}),
+              ...(action.comment !== undefined ? { comment: action.comment } : {}),
+              ...(action.severity !== undefined ? { severity: action.severity } : {}),
+            }
+          })
+          host.setReviewPins(workingReviewPins)
+          record(true, `리뷰 핀 #${hit.number} ${action.operation === 'resolve' ? '해결' : action.operation === 'reopen' ? '재오픈' : '수정'} (미저장 초안)`)
+          break
+        }
+
         case 'review.set_verdict': {
           let idx = action.stepIndex !== undefined ? action.stepIndex - 1 : -1
           if (idx < 0 && action.itemId) {
@@ -5197,6 +6471,7 @@ export async function executeFloorplanActions(
                   ...item,
                   verdict: action.verdict,
                   ...(action.comment !== undefined ? { comment: action.comment } : {}),
+                  ...(action.includeInExport !== undefined ? { include_in_export: action.includeInExport } : {}),
                 }
               : item,
           )
@@ -5215,6 +6490,108 @@ export async function executeFloorplanActions(
           if (primary) primary.setInspectorTab('review')
           host.setWizardStep('summary')
           record(true, '종합 리뷰 의견 초안 업데이트 (미저장)')
+          break
+        }
+
+        case 'ahb.manage': {
+          const primary = host.panes.find(p => p.isPrimary)
+          if (action.operation === 'clear') {
+            workingAhbSramList = []
+            host.setAhbSramList?.([])
+            record(true, 'AHB SRAM 목록 초기화')
+            break
+          }
+          if (action.operation === 'auto_detect') {
+            if (!primary?.scene) {
+              record(false, '도면이 로드되지 않았습니다.')
+              break
+            }
+            const detected = detectAhbSramsFromScene(primary.scene)
+            const existing = new Set(workingAhbSramList.map(a => a.inst_name))
+            const added = detected.filter(d => !existing.has(d.inst_name))
+            workingAhbSramList = [...workingAhbSramList, ...added]
+            host.setAhbSramList?.(workingAhbSramList)
+            if (workingAhbSramList.length > 0) host.setHighlightAhbOnCanvas(true)
+            record(true, `AHB SRAM 자동 감지: ${added.length}개 추가 (총 ${workingAhbSramList.length}개)`)
+            break
+          }
+          const macros = action.macros || []
+          if (!macros.length) {
+            record(false, '대상 매크로 이름이 필요합니다.')
+            break
+          }
+          if (action.operation === 'remove') {
+            const matchers = macros.map(compileWildcardMatcher)
+            const before = workingAhbSramList.length
+            workingAhbSramList = workingAhbSramList.filter(e => !matchers.some(m => m(e.inst_name)))
+            host.setAhbSramList?.(workingAhbSramList)
+            record(true, `AHB SRAM ${before - workingAhbSramList.length}개 제거`)
+            break
+          }
+          const allMacros = primary?.scene ? getEffectiveMacrosForPane(host, primary) : []
+          const existing = new Set(workingAhbSramList.map(a => a.inst_name))
+          let addedCnt = 0
+          for (const pat of macros) {
+            const hits = findMatchingMacros(allMacros, pat)
+            if (hits.length) {
+              for (const h of hits) {
+                if (!existing.has(h.inst_name)) {
+                  existing.add(h.inst_name)
+                  workingAhbSramList = [...workingAhbSramList, { inst_name: h.inst_name, master: h.master, note: '' }]
+                  addedCnt++
+                }
+              }
+            } else if (!existing.has(pat)) {
+              existing.add(pat)
+              workingAhbSramList = [...workingAhbSramList, { inst_name: pat, master: '', note: '' }]
+              addedCnt++
+            }
+          }
+          host.setAhbSramList?.(workingAhbSramList)
+          if (workingAhbSramList.length > 0) host.setHighlightAhbOnCanvas(true)
+          record(addedCnt > 0, `AHB SRAM ${addedCnt}개 추가 (총 ${workingAhbSramList.length}개)`)
+          break
+        }
+
+        case 'datapath.manage': {
+          if (action.operation === 'clear') {
+            workingDatapaths = []
+            host.setDatapaths?.([])
+            record(true, '모든 Data-path 화살표 삭제')
+            break
+          }
+          if (action.operation === 'remove') {
+            const key = (action.id || action.label || '').trim()
+            if (!key) {
+              record(false, '삭제할 Data-path ID 또는 이름이 필요합니다.')
+              break
+            }
+            const before = workingDatapaths.length
+            workingDatapaths = workingDatapaths.filter(d => d.id !== key && d.name.toLowerCase() !== key.toLowerCase())
+            host.setDatapaths?.(workingDatapaths)
+            record(workingDatapaths.length < before, workingDatapaths.length < before ? `Data-path '${key}' 삭제` : `Data-path '${key}'를 찾지 못했습니다.`)
+            break
+          }
+          const pts = action.points || []
+          if (pts.length < 2) {
+            record(false, 'Data-path 추가에는 최소 2개의 [x, y] 좌표가 필요합니다.')
+            break
+          }
+          const dp: DatapathFlow = {
+            id: `dp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+            name: (action.label || `Data-path ${workingDatapaths.length + 1}`).trim(),
+            color: action.color || MODULE_PALETTE[workingDatapaths.length % MODULE_PALETTE.length],
+            waypoints: pts.map((pt, idx) => ({ label: `P${idx + 1}`, x: Number(pt[0].toFixed(2)), y: Number(pt[1].toFixed(2)) })),
+            note: '',
+          }
+          workingDatapaths = [...workingDatapaths, dp]
+          host.setDatapaths?.(workingDatapaths)
+          const primary = host.panes.find(p => p.isPrimary)
+          if (primary?.canvasHandle) {
+            const cur = primary.canvasHandle.getViewState()
+            if (!cur.layers.datapaths) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, datapaths: true } })
+          }
+          record(true, `Data-path '${dp.name}' (${dp.waypoints.length}개 점) 추가`)
           break
         }
 
@@ -5242,6 +6619,29 @@ export async function executeConfirmedTier2Action(
   host: FloorplanCommandHost,
   action: FloorplanAction,
 ): Promise<{ ok: boolean; detail: string }> {
+  if (action.type === 'preset.save') {
+    if (!host.saveViewerPreset) return { ok: false, detail: '뷰어 프리셋 저장 기능이 연결되지 않았습니다.' }
+    const scope = action.scope || 'personal'
+    if (scope === 'shared' && !host.canManageSharedViewerPresets) {
+      return { ok: false, detail: '팀 표준 프리셋을 저장할 권한이 없습니다.' }
+    }
+    const saved = await host.saveViewerPreset({
+      name: action.name,
+      scope,
+      presetKind: 'single',
+    })
+    return { ok: true, detail: `뷰어 프리셋 '${saved.name}' (${saved.scope})을 DB에 저장했습니다.` }
+  }
+  if (action.type === 'preset.delete') {
+    if (!host.deleteViewerPreset) return { ok: false, detail: '뷰어 프리셋 삭제 기능이 연결되지 않았습니다.' }
+    const hit = host.viewerPresets.find(p => p.id === action.target || p.name.toLowerCase() === action.target.toLowerCase())
+    if (!hit) return { ok: false, detail: `삭제할 프리셋 '${action.target}'을 찾지 못했습니다.` }
+    if (hit.scope === 'shared' && !host.canManageSharedViewerPresets) {
+      return { ok: false, detail: '팀 표준 프리셋을 삭제할 권한이 없습니다.' }
+    }
+    await host.deleteViewerPreset(hit)
+    return { ok: true, detail: `뷰어 프리셋 '${hit.name}'을 삭제했습니다.` }
+  }
   if (!host.canWrite) {
     return { ok: false, detail: '현재 계정에 쓰기 권한이 없습니다.' }
   }
@@ -5252,6 +6652,48 @@ export async function executeConfirmedTier2Action(
   if (action.type === 'proposal.save') {
     await host.saveProposal(action.title, action.note || '')
     return { ok: true, detail: `배치 제안 '${action.title}'을 DB에 저장했습니다.` }
+  }
+  if (action.type === 'heatmap.save_target_lvt') {
+    if (!host.saveBlockTargetLvt) return { ok: false, detail: '블록 Target LVT 저장 기능이 연결되지 않았습니다.' }
+    await host.saveBlockTargetLvt(action.targetLvtPct)
+    return { ok: true, detail: `블록 Target LVT 기준을 ${action.targetLvtPct}%로 DB에 저장했습니다.` }
+  }
+  if (action.type === 'checklist.save_template') {
+    if (!host.saveChecklistTemplate) return { ok: false, detail: '체크리스트 템플릿 저장 기능이 연결되지 않았습니다.' }
+    const current = (host.checklistTemplateItems || []).map(it => ({ ...it }))
+    let nextItems: ChecklistTemplateItem[] = current
+    if (action.operation === 'reset_defaults') {
+      nextItems = (host.isTop ? DEFAULT_TOP_CHECKLIST_ITEMS : DEFAULT_SUBBLOCK_CHECKLIST_ITEMS).map(x => ({ ...x }))
+    } else if (action.operation === 'add_cts_items') {
+      const existingIds = new Set(current.map(x => x.id))
+      nextItems = [...current, ...DEFAULT_CTS_CHECKLIST_ITEMS.filter(x => !existingIds.has(x.id)).map(x => ({ ...x }))]
+    } else if (action.operation === 'add_item') {
+      const title = (action.title || '').trim()
+      if (!title) return { ok: false, detail: '추가할 체크리스트 항목 제목이 필요합니다.' }
+      nextItems = [
+        ...current,
+        {
+          id: `chk_custom_${Date.now().toString(36)}`,
+          title,
+          description: (action.category || '').trim(),
+          active: true,
+        },
+      ]
+    } else if (action.operation === 'toggle_item') {
+      const id = (action.itemId || '').trim()
+      if (!id) return { ok: false, detail: '토글할 체크리스트 항목 ID가 필요합니다.' }
+      let found = false
+      nextItems = current.map(it => {
+        if (it.id === id || it.title.toLowerCase() === id.toLowerCase()) {
+          found = true
+          return { ...it, active: action.active !== undefined ? action.active : !it.active }
+        }
+        return it
+      })
+      if (!found) return { ok: false, detail: `체크리스트 항목 '${id}'을 찾지 못했습니다.` }
+    }
+    await host.saveChecklistTemplate(nextItems)
+    return { ok: true, detail: `체크리스트 템플릿 (${nextItems.length}개 항목)을 DB에 저장했습니다.` }
   }
   return { ok: false, detail: `확인 실행 대상이 아닌 액션입니다: ${action.type}` }
 }
@@ -5942,8 +7384,6 @@ export function guardPlanCapabilities(
 ): FloorplanAiPlanEnvelope {
   if (envelope.mode !== 'execute' || !envelope.actions?.length) return envelope
   const focusedPane = host.panes.find(p => p.paneId === host.focusedPaneId) || host.panes[0] || null
-  const hasCts = Boolean(focusedPane?.ctsPackStore)
-  const hasRouting = Boolean(focusedPane?.routingPackStore)
   const hasCompare = Boolean(host.detail?.compare_scene)
   const siblingCount = host.detail?.sibling_steps?.length || 0
 
@@ -5952,9 +7392,11 @@ export function guardPlanCapabilities(
       ? (resolveTargetPanes(host, act.pane)[0] || focusedPane)
       : focusedPane
     const paneHasCts = Boolean(targetPane?.ctsPackStore)
-    const paneHasRouting = Boolean(targetPane?.routingPackStore)
+    const paneHasRouting = Boolean(targetPane?.hasRoutingPack || targetPane?.routingPackStore)
+    const paneHasPins = Boolean(targetPane?.pinPackStore)
+    const paneHasNetRoutes = Boolean(targetPane?.hasNetRoutePack)
 
-    if ((!paneHasCts || !hasCts) && (act.type === 'cts.focus_sink' || act.type === 'cts.open_tab' || (act.type === 'cts.set_state' && act.enabled !== false))) {
+    if (!paneHasCts && (act.type === 'cts.focus_sink' || act.type === 'cts.open_tab' || act.type === 'cts.open_tree_split' || (act.type === 'cts.set_state' && act.enabled !== false))) {
       return {
         mode: 'unsupported',
         reply: '현재 버전에 CTS 팩(DAFPCTS1)이 로드되지 않아 CTS 분석을 수행할 수 없습니다.',
@@ -5968,16 +7410,42 @@ export function guardPlanCapabilities(
         },
       }
     }
-    if ((!paneHasRouting || !hasRouting) && act.type === 'heatmap.set' && act.mode === 'routing_density') {
+    if (!paneHasRouting && act.type === 'heatmap.set' && act.mode === 'routing_density') {
       return {
         mode: 'unsupported',
-        reply: '현재 버전에 Routing 팩(DAFPRTG1)이 로드되지 않아 Routing Congestion 히트맵을 표시할 수 없습니다.',
+        reply: '현재 버전에 Routing 팩(DAFPRTG1)이 업로드되지 않아 Routing Congestion 히트맵을 표시할 수 없습니다.',
         unsupported: {
           reasonCode: 'data_not_loaded',
           missingRequirement: '현재 버전에 Routing 팩(DAFPRTG1)이 업로드되지 않았습니다.',
           alternatives: [
             { label: 'Cell Density 히트맵 보기', prompt: 'Cell Density 히트맵 켜줘' },
             { label: 'LVT 40%+ 히트맵 보기', prompt: 'LVT 히트맵 켜고 40% 이상만 보여줘' },
+          ],
+        },
+      }
+    }
+    if (!paneHasPins && act.type === 'pins.set_state' && act.enabled !== false) {
+      return {
+        mode: 'unsupported',
+        reply: '현재 버전에 물리 핀 팩(DAFPPIN1)이 없어 물리 핀 오버레이를 표시할 수 없습니다.',
+        unsupported: {
+          reasonCode: 'data_not_loaded',
+          missingRequirement: '현재 버전에 DAFPPIN1 물리 핀 팩이 업로드되지 않았습니다.',
+          alternatives: [
+            { label: 'IO Pin 레이어 켜기', prompt: 'IO 핀 레이어 켜줘' },
+          ],
+        },
+      }
+    }
+    if (!paneHasNetRoutes && ((act.type === 'routes.set_state' && act.enabled !== false) || act.type === 'routes.search' || act.type === 'routes.focus_pin')) {
+      return {
+        mode: 'unsupported',
+        reply: '현재 버전에 Net Routes 팩(DAFPNET1)이 없어 배선 오버레이/검색을 실행할 수 없습니다.',
+        unsupported: {
+          reasonCode: 'data_not_loaded',
+          missingRequirement: '현재 버전에 DAFPNET1 배선 팩이 업로드되지 않았습니다.',
+          alternatives: [
+            { label: 'Routing 혼잡도 히트맵 보기', prompt: 'Routing 혼잡도 히트맵 켜줘' },
           ],
         },
       }
@@ -5995,15 +7463,28 @@ export function guardPlanCapabilities(
         },
       }
     }
-    if (!host.canWrite && (act.type === 'review.save' || act.type === 'proposal.save')) {
+    if (!host.canWrite && (act.type === 'review.save' || act.type === 'proposal.save' || act.type === 'heatmap.save_target_lvt' || act.type === 'checklist.save_template')) {
       return {
         mode: 'unsupported',
-        reply: '현재 계정은 읽기 전용 권한이라 리뷰 또는 배치 제안을 DB에 저장할 수 없습니다.',
+        reply: '현재 계정은 읽기 전용 권한이라 리뷰·제안·Target LVT·체크리스트 템플릿을 DB에 저장할 수 없습니다.',
         unsupported: {
           reasonCode: 'permission_denied',
           missingRequirement: '현재 프로젝트/블록의 쓰기 권한(can_write)이 필요합니다.',
           alternatives: [
             { label: '현재 화면 스냅샷 캡처', prompt: '화면 스냅샷 캡처해줘' },
+          ],
+        },
+      }
+    }
+    if (act.type === 'preset.save' && act.scope === 'shared' && !host.canManageSharedViewerPresets) {
+      return {
+        mode: 'unsupported',
+        reply: '현재 계정에 팀 표준 프리셋 저장 권한이 없습니다. 개인 프리셋(personal)으로 저장해 보세요.',
+        unsupported: {
+          reasonCode: 'permission_denied',
+          missingRequirement: '팀 표준 프리셋 관리 권한이 필요합니다.',
+          alternatives: [
+            { label: '개인 프리셋으로 저장', prompt: `개인 프리셋 '${act.name}'으로 저장해줘` },
           ],
         },
       }

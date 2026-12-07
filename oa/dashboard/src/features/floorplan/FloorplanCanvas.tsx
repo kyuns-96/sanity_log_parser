@@ -179,6 +179,7 @@ import {
   PT_RESOLUTION_LABEL,
   extractPtLookupCandidates,
   formatPtTime,
+  parsePrimeTimeTimingReport,
   resolvePtTimingPaths,
   shortPtName,
   type PtTimingPath,
@@ -2253,8 +2254,14 @@ export function FloorplanCanvas({
 
   const canvasAuxRef = useRef({
     vtFilterMode,
+    vtSplitLlp,
+    vtFocusClass,
     effectiveTargetLvtPct,
     targetLvtPct: targetLvtPct ?? null,
+    driveFocusBucket,
+    driveMinPct,
+    hasVtData,
+    hasDriveData,
     routingLayerId,
     routingMinPct,
     modLegendOpen,
@@ -2270,15 +2277,46 @@ export function FloorplanCanvas({
     baseH,
     centerX,
     centerY,
+    rulerSubMode,
     rulerAutoChop,
     rulerChannelsOnly,
+    rulerSnapOn,
+    rulerManhattan,
+    showPhysicalPins,
+    pinColorMode,
+    netRouteEnabled,
+    netRouteMode,
+    netRouteShowVias,
+    netRouteOpacity,
+    netRouteShowDiffContext,
+    netRouteLayerMask,
+    netRouteSearchQuery,
+    netRouteSearchKind,
+    cellSelectMode,
+    snapEnabled,
+    snapUm,
     moduleLayers,
     onToggleModuleLayer,
+    setVtSplitLlp,
+    resetAllFlowOffsets,
+    handleApplyPtPaths,
+    clearAllPtPaths,
+    removePtPath,
+    togglePtPathVisibility,
+    focusPtCoord,
+    undoRulers,
+    onOnlyChangedTclChange,
   })
   canvasAuxRef.current = {
     vtFilterMode,
+    vtSplitLlp,
+    vtFocusClass,
     effectiveTargetLvtPct,
     targetLvtPct: targetLvtPct ?? null,
+    driveFocusBucket,
+    driveMinPct,
+    hasVtData,
+    hasDriveData,
     routingLayerId,
     routingMinPct,
     modLegendOpen,
@@ -2294,11 +2332,66 @@ export function FloorplanCanvas({
     baseH,
     centerX,
     centerY,
+    rulerSubMode,
     rulerAutoChop,
     rulerChannelsOnly,
+    rulerSnapOn,
+    rulerManhattan,
+    showPhysicalPins,
+    pinColorMode,
+    netRouteEnabled,
+    netRouteMode,
+    netRouteShowVias,
+    netRouteOpacity,
+    netRouteShowDiffContext,
+    netRouteLayerMask,
+    netRouteSearchQuery,
+    netRouteSearchKind,
+    cellSelectMode,
+    snapEnabled,
+    snapUm,
     moduleLayers,
     onToggleModuleLayer,
+    setVtSplitLlp,
+    resetAllFlowOffsets,
+    handleApplyPtPaths,
+    clearAllPtPaths,
+    removePtPath,
+    togglePtPathVisibility,
+    focusPtCoord,
+    undoRulers,
+    onOnlyChangedTclChange,
   }
+
+  const canvasOpsRef = useRef<{
+    ctsLongestPaths: readonly CtsClockLongestPath[]
+    fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void
+    netRoutePackSummary: NetRoutePackSummary | null | undefined
+    netRouteBuffer: NetRouteRenderBuffer | null
+    netRouteCanRunDiff: boolean
+    runNetRouteSearch: (overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => void
+    matchedNetPinsSummary: MatchedNetPinsSummary | null
+    focusMatchedPin: (mp: MatchedNetPin) => void
+    pinPackStore: PinPackStore | null | undefined
+    clearCellSelection: (syncExternal?: boolean) => void
+    paintSelectedCells: (color: string) => void
+    unpaintSelectedCells: () => void
+    focusSelectedCells: () => void
+    focusCellsList: (items: Iterable<SelectedCellItem>) => void
+    selectPaintedColorGroup: (color: string, focus?: boolean) => void
+    clearPaintedColorGroup: (color: string) => void
+    clearAllPaintedCells: () => void
+    rulerObstacles: ReturnType<typeof buildRulerObstacles>
+    undo: () => void
+    redo: () => void
+    canWrite: boolean
+    downloadClientExport: (format: 'innovus' | 'icc2' | 'csv', overrideOnlyChanged?: boolean) => void
+    onSelectCell?: (entry: ResolvedCellNameEntry | null) => void
+    onRequestRoutingPack?: () => void
+    routingPackSummary?: RoutingPackSummary | null
+    routingPackStore?: RoutingPackStore | null
+    avgCellHeightUm: number
+  } | null>(null)
 
   useEffect(() => {
     if (!canvasHandleRef) return
@@ -2349,7 +2442,15 @@ export function FloorplanCanvas({
         }
 
         if (next.layers) setLayers(nextLayers)
-        if (next.densityMap !== undefined || next.layers) setDensityMap(nextDensityMap)
+        if (next.densityMap !== undefined || next.layers) {
+          if (nextDensityMap === 'routing_density') {
+            const ops = canvasOpsRef.current
+            if (ops && !ops.routingPackStore && ops.routingPackSummary) {
+              ops.onRequestRoutingPack?.()
+            }
+          }
+          setDensityMap(nextDensityMap)
+        }
         if (next.zoom !== undefined || next.panX !== undefined || next.panY !== undefined) {
           setView(prev => ({
             zoom: next.zoom ?? prev.zoom,
@@ -2420,17 +2521,28 @@ export function FloorplanCanvas({
         setView({ zoom: 1, panX: 0, panY: 0 })
       },
       setHeatmapOptions: opts => {
-        if (opts.vtMinLvtPct !== undefined) {
+        const aux = canvasAuxRef.current
+        if (opts.vtSplitLlp !== undefined) aux.setVtSplitLlp(opts.vtSplitLlp)
+        if (opts.vtFocusClass !== undefined) setVtFocusClass(opts.vtFocusClass)
+        if (opts.vtTargetPct !== undefined) {
+          const clampedTarget = Math.max(0.1, Math.min(100, Math.round(opts.vtTargetPct * 10) / 10))
+          setVtTargetDraft(formatVtPct(clampedTarget))
+        }
+        if (opts.vtFilterMode !== undefined) {
+          setVtFilterMode(opts.vtFilterMode)
+        } else if (opts.vtMinLvtPct !== undefined) {
           const clamped = Math.max(0, Math.min(100, Math.round(opts.vtMinLvtPct)))
           if (clamped <= 0) {
             setVtFilterMode('all')
-            const saved = canvasAuxRef.current.targetLvtPct
+            const saved = aux.targetLvtPct
             setVtTargetDraft(saved != null ? formatVtPct(saved) : '')
           } else {
             setVtTargetDraft(formatVtPct(Math.max(0.1, clamped)))
             setVtFilterMode('over')
           }
         }
+        if (opts.driveFocusBucket !== undefined) setDriveFocusBucket(opts.driveFocusBucket)
+        if (opts.driveMinPct !== undefined) setDriveMinPct(Math.max(0, Math.min(100, Math.round(opts.driveMinPct))))
         if (opts.routingLayerId !== undefined) setRoutingLayerId(opts.routingLayerId)
         if (opts.routingMinPct !== undefined) setRoutingMinPct(Math.max(0, Math.min(150, Math.round(opts.routingMinPct))))
       },
@@ -2438,6 +2550,184 @@ export function FloorplanCanvas({
         if (opts.modLegendOpen !== undefined) setModLegendOpen(opts.modLegendOpen)
         if (opts.ctsLegendOpen !== undefined) setCtsLegendOpen(opts.ctsLegendOpen)
         if (opts.ptPanelOpen !== undefined) setPtPanelOpen(opts.ptPanelOpen)
+      },
+      setPhysicalPinsState: opts => {
+        if (opts.enabled !== undefined) setShowPhysicalPins(opts.enabled)
+        if (opts.colorMode !== undefined) setPinColorMode(opts.colorMode)
+      },
+      setNetRoutesState: opts => {
+        const ops = canvasOpsRef.current
+        if (!ops?.netRoutePackSummary) {
+          return { ok: false, detail: '이 버전에 Net Routes (DAFPNET1) 데이터가 없습니다.' }
+        }
+        if (opts.mode === 'diff' && !ops.netRouteCanRunDiff) {
+          return { ok: false, detail: 'ECO Diff를 실행하려면 DAFPNET1이 있는 비교 버전을 먼저 선택해야 합니다.' }
+        }
+        if (opts.enabled !== undefined) setNetRouteEnabled(opts.enabled)
+        if (opts.mode !== undefined) {
+          setNetRouteMode(opts.mode)
+          if (opts.mode === 'diff') setNetRouteDiffTick(t => t + 1)
+        }
+        if (opts.showVias !== undefined) setNetRouteShowVias(opts.showVias)
+        if (opts.opacity !== undefined) setNetRouteOpacity(Math.max(0.1, Math.min(1, opts.opacity)))
+        if (opts.showDiffContext !== undefined) setNetRouteShowDiffContext(opts.showDiffContext)
+        if (opts.forceViewport !== undefined) setNetRouteForceViewport(opts.forceViewport)
+        if (opts.layers !== undefined) {
+          if (opts.layers === 'all') {
+            setNetRouteLayerMask(0xffffff)
+          } else if (opts.layers === 'none') {
+            setNetRouteLayerMask(0)
+          } else {
+            const metalLayers = ops.netRouteBuffer?.meta.metal_layers?.length
+              ? ops.netRouteBuffer.meta.metal_layers
+              : (ops.netRoutePackSummary.metal_layers?.length ? ops.netRoutePackSummary.metal_layers : ['M1', 'M2', 'M3', 'M4', 'M5', 'M6'])
+            const upperWanted = new Set(opts.layers.map(l => l.trim().toUpperCase()))
+            let mask = 0
+            for (let i = 0; i < Math.min(24, metalLayers.length); i++) {
+              if (upperWanted.has(metalLayers[i].toUpperCase())) mask |= 1 << i
+            }
+            setNetRouteLayerMask(mask)
+          }
+        }
+        return { ok: true, detail: 'Net Routes 상태 업데이트' }
+      },
+      searchNetRoutes: (query, kind = 'prefix', enable = true) => {
+        const ops = canvasOpsRef.current
+        if (!ops?.netRoutePackSummary) {
+          return { ok: false, detail: '이 버전에 Net Routes (DAFPNET1) 데이터가 없습니다.' }
+        }
+        const trimmed = query.trim()
+        if (!trimmed) return { ok: false, detail: '검색할 넷 이름 또는 프리픽스가 비어 있습니다.' }
+        if (enable) setNetRouteEnabled(true)
+        setNetRouteMode('search')
+        setNetRouteSearchQuery(trimmed)
+        setNetRouteSearchKind(kind)
+        ops.runNetRouteSearch(trimmed, kind)
+        return { ok: true, detail: `Net Routes ${kind === 'exact' ? '정확' : '프리픽스'} 검색: ${trimmed}` }
+      },
+      getMatchedNetPins: () => {
+        const ops = canvasOpsRef.current
+        return ops?.matchedNetPinsSummary?.items ?? []
+      },
+      focusMatchedNetPin: opts => {
+        const ops = canvasOpsRef.current
+        const items = ops?.matchedNetPinsSummary?.items ?? []
+        if (!items.length) {
+          return { ok: false, detail: '현재 활성 배선과 매칭된 물리 핀이 없습니다.' }
+        }
+        let target: MatchedNetPin | undefined
+        if (opts.pinId) {
+          target = items.find(p => p.id === opts.pinId)
+        }
+        if (!target && opts.pinName) {
+          const q = opts.pinName.toLowerCase()
+          target = items.find(p => `${p.instLabel}/${p.pinName}`.toLowerCase().includes(q) || p.pinName.toLowerCase() === q)
+        }
+        if (!target && opts.index !== undefined) {
+          const idx = Math.max(0, Math.min(items.length - 1, Math.trunc(opts.index)))
+          target = items[idx]
+        }
+        if (!target) target = items[0]
+        ops?.focusMatchedPin(target)
+        return { ok: true, detail: `매칭 핀 포커스: ${target.instLabel}/${target.pinName} (${target.layer})` }
+      },
+      controlCellsSelection: cmd => {
+        const ops = canvasOpsRef.current
+        if (cmd.selectMode !== undefined) setCellSelectMode(cmd.selectMode)
+        if (cmd.mode === 'clear') {
+          ops?.clearCellSelection(true)
+          return { ok: true, count: 0, detail: '셀 선택 해제' }
+        }
+        const entries = cmd.entries ?? []
+        if (!entries.length) {
+          return { ok: true, count: selectedCellsRef.current.size, detail: cmd.selectMode !== undefined ? `셀 선택 모드 ${cmd.selectMode ? 'ON' : 'OFF'}` : '변경된 셀 없음' }
+        }
+        const next = cmd.mode === 'add' ? new Map(selectedCellsRef.current) : new Map<string, SelectedCellItem>()
+        const avgH = ops?.avgCellHeightUm ?? 1.2
+        for (const entry of entries) {
+          const item = highlightedEntryToFallbackCell(entry, avgH)
+          next.set(item.key, item)
+        }
+        setSelectedCells(next)
+        setSelectionTruncated(false)
+        if (next.size === 1 && entries.length === 1 && ops?.onSelectCell) {
+          lastCanvasEmittedCellRef.current = entries[0].fullPath
+          ops.onSelectCell(entries[0])
+        } else if (ops?.onSelectCell && next.size !== 1) {
+          lastCanvasEmittedCellRef.current = '__clearing__'
+          ops.onSelectCell(null)
+        }
+        if (cmd.focus !== false && next.size > 0) {
+          ops?.focusCellsList(next.values())
+        }
+        return { ok: true, count: next.size, detail: `셀 ${next.size}개 선택` }
+      },
+      controlCellsPaint: cmd => {
+        const ops = canvasOpsRef.current
+        if (!ops) return { ok: false, detail: '캔버스가 준비되지 않았습니다.' }
+        if (cmd.action === 'clear_all') {
+          ops.clearAllPaintedCells()
+          return { ok: true, detail: '모든 셀 색칠 해제' }
+        }
+        if (cmd.action === 'focus_selected') {
+          if (selectedCellsRef.current.size === 0) return { ok: false, detail: '선택된 셀이 없습니다.' }
+          ops.focusSelectedCells()
+          return { ok: true, detail: `선택 셀 ${selectedCellsRef.current.size}개 포커스` }
+        }
+        if (cmd.action === 'unpaint') {
+          if (selectedCellsRef.current.size === 0) return { ok: false, detail: '선택된 셀이 없습니다.' }
+          ops.unpaintSelectedCells()
+          return { ok: true, detail: `선택 셀 ${selectedCellsRef.current.size}개 색칠 해제` }
+        }
+        const color = (cmd.color || '#ef4444').trim()
+        if (cmd.action === 'paint') {
+          if (selectedCellsRef.current.size === 0) return { ok: false, detail: '색칠할 선택 셀이 없습니다. 먼저 cells.select로 셀을 선택하세요.' }
+          ops.paintSelectedCells(color)
+          return { ok: true, detail: `선택 셀 ${selectedCellsRef.current.size}개 색칠 (${color})` }
+        }
+        if (cmd.action === 'select_color') {
+          ops.selectPaintedColorGroup(color, Boolean(cmd.focus))
+          return { ok: true, detail: `색칠 그룹 선택 (${color})` }
+        }
+        if (cmd.action === 'clear_color') {
+          ops.clearPaintedColorGroup(color)
+          return { ok: true, detail: `색칠 그룹 해제 (${color})` }
+        }
+        return { ok: false, detail: '알 수 없는 셀 색칠 동작입니다.' }
+      },
+      resetFlowOffsets: () => {
+        canvasAuxRef.current.resetAllFlowOffsets()
+      },
+      fitCtsLongestPaths: () => {
+        const ops = canvasOpsRef.current
+        if (!ops?.ctsLongestPaths.length) {
+          return { ok: false, detail: '현재 표시 중인 CTS 최장 경로가 없습니다.' }
+        }
+        ops.fitLongestPaths(ops.ctsLongestPaths)
+        return { ok: true, detail: `CTS 최장 경로 ${ops.ctsLongestPaths.length}개 맞춤 확대` }
+      },
+      setSandboxSnapOptions: opts => {
+        if (opts.enabled !== undefined) setSnapEnabled(opts.enabled)
+        if (opts.gridUm !== undefined) setSnapUm(opts.gridUm)
+      },
+      runSandboxHistory: direction => {
+        const ops = canvasOpsRef.current
+        if (!ops?.canWrite) return { ok: false, detail: '쓰기 권한이 없어 Sandbox 실행 취소를 수행할 수 없습니다.' }
+        if (direction === 'undo') {
+          if (!histRef.current.undo.length) return { ok: false, detail: '되돌릴 Sandbox 이력이 없습니다.' }
+          ops.undo()
+          return { ok: true, detail: 'Sandbox 실행 취소 (Undo)' }
+        }
+        if (!histRef.current.redo.length) return { ok: false, detail: '다시 실행할 Sandbox 이력이 없습니다.' }
+        ops.redo()
+        return { ok: true, detail: 'Sandbox 다시 실행 (Redo)' }
+      },
+      exportSandboxTcl: (format, onlyChanged) => {
+        const ops = canvasOpsRef.current
+        if (!ops) return { ok: false, detail: '캔버스가 준비되지 않았습니다.' }
+        if (onlyChanged !== undefined) canvasAuxRef.current.onOnlyChangedTclChange(onlyChanged)
+        ops.downloadClientExport(format, onlyChanged)
+        return { ok: true, detail: `Sandbox ${format.toUpperCase()} 파일 내보내기 완료` }
       },
       addRuler: (x1, y1, x2, y2, opts) => {
         const aux = canvasAuxRef.current
@@ -2460,15 +2750,58 @@ export function FloorplanCanvas({
         commitRulers(() => [])
         setRulerDraft(null)
       },
+      setRulerOptions: opts => {
+        const aux = canvasAuxRef.current
+        const ops = canvasOpsRef.current
+        if (opts.subMode !== undefined) setRulerSubMode(opts.subMode)
+        if (opts.autoChop !== undefined) setRulerAutoChop(opts.autoChop)
+        if (opts.channelsOnly !== undefined) setRulerChannelsOnly(opts.channelsOnly)
+        if (opts.snapOn !== undefined) setRulerSnapOn(opts.snapOn)
+        if (opts.manhattan !== undefined) setRulerManhattan(opts.manhattan)
+        if (opts.undo) {
+          aux.undoRulers()
+          return { ok: true, detail: '자 실행 취소' }
+        }
+        if (opts.removeIndex !== undefined) {
+          const cur = rulersRef.current
+          if (opts.removeIndex < 0 || opts.removeIndex >= cur.length) {
+            return { ok: false, detail: `자 인덱스(${opts.removeIndex})가 범위를 벗어났습니다.` }
+          }
+          commitRulers(prev => prev.filter((_, idx) => idx !== opts.removeIndex))
+          return { ok: true, detail: `자 #${opts.removeIndex + 1} 삭제` }
+        }
+        if (opts.explode && ops) {
+          commitRulers(prev => prev.flatMap(r => (r.autoChop || r.manhattan ? explodeRulerSegments(r, ops.rulerObstacles, makeRulerId) : [r])))
+          return { ok: true, detail: '자동 분할 자를 개별 자로 분해' }
+        }
+        return { ok: true, detail: '자 옵션 업데이트' }
+      },
       controlPtTiming: cmd => {
         const aux = canvasAuxRef.current
         if (cmd.action === 'open_panel') {
           setPtPanelOpen(true)
+          setFrontLegend('pt')
           return { ok: true, detail: 'PT 타이밍 패널 열기' }
         }
         if (cmd.action === 'close_panel') {
           setPtPanelOpen(false)
           return { ok: true, detail: 'PT 타이밍 패널 닫기' }
+        }
+        if (cmd.action === 'open_import') {
+          setPtImportOpen(true)
+          return { ok: true, detail: 'PT 타이밍 임포트 창 열기' }
+        }
+        if (cmd.action === 'import_text') {
+          const raw = (cmd.reportText || '').trim()
+          if (!raw) return { ok: false, detail: '파싱할 PrimeTime 리포트 텍스트가 비어 있습니다.' }
+          const parsed = parsePrimeTimeTimingReport(raw)
+          if (!parsed.paths.length) return { ok: false, detail: '유효한 PrimeTime 경로를 파싱하지 못했습니다.' }
+          aux.handleApplyPtPaths(parsed.paths, cmd.importMode === 'append' ? 'append' : 'replace')
+          return { ok: true, detail: `PT 타이밍 경로 ${parsed.paths.length}개 임포트 (${parsed.format})` }
+        }
+        if (cmd.action === 'clear_all') {
+          aux.clearAllPtPaths()
+          return { ok: true, detail: 'PT 타이밍 경로 전체 삭제' }
         }
         if (cmd.action === 'toggle_waypoints') {
           setPtShowWaypoints(prev => (cmd.showWaypoints !== undefined ? cmd.showWaypoints : !prev))
@@ -2490,8 +2823,34 @@ export function FloorplanCanvas({
         if (cmd.action === 'select') {
           setSelectedPtPathId(target.path.id)
           setPtPanelOpen(true)
+          setFrontLegend('pt')
           fitPtPaths([target])
           return { ok: true, detail: `PT 경로 #${target.path.index + 1} 선택 및 확대` }
+        }
+        if (cmd.action === 'toggle_path') {
+          aux.togglePtPathVisibility(target.path.id)
+          return { ok: true, detail: `PT 경로 #${target.path.index + 1} 표시 전환` }
+        }
+        if (cmd.action === 'remove_path') {
+          aux.removePtPath(target.path.id)
+          return { ok: true, detail: `PT 경로 #${target.path.index + 1} 삭제` }
+        }
+        if (cmd.action === 'focus_stage') {
+          const idx = Math.max(0, Math.trunc(cmd.stageIndex ?? 0))
+          const stagePt = target.stages[idx]?.resolved
+          if (stagePt && stagePt.x !== null && stagePt.y !== null) {
+            setSelectedPtPathId(target.path.id)
+            setExpandedPtStagesId(target.path.id)
+            aux.focusPtCoord(stagePt.x, stagePt.y)
+            return { ok: true, detail: `PT 경로 #${target.path.index + 1} 스테이지 #${idx + 1} 포커스` }
+          }
+          const wp = target.waypoints[idx]
+          if (wp) {
+            setSelectedPtPathId(target.path.id)
+            aux.focusPtCoord(wp.x, wp.y)
+            return { ok: true, detail: `PT 경로 #${target.path.index + 1} 경유지 #${idx + 1} 포커스` }
+          }
+          return { ok: false, detail: `스테이지 #${idx + 1}의 좌표를 찾지 못했습니다.` }
         }
         if (cmd.action === 'color_hierarchies') {
           const hiers = Array.from(new Set([target.start.hierPath, target.end.hierPath].filter((h): h is string => Boolean(h))))
@@ -2503,8 +2862,10 @@ export function FloorplanCanvas({
         }
         return { ok: false, detail: '알 수 없는 PT 동작입니다.' }
       },
+      getPtPaths: () => canvasAuxRef.current.resolvedPtPaths,
       getCanvasAuxState: () => {
         const aux = canvasAuxRef.current
+        const ops = canvasOpsRef.current
         const effTarget = aux.effectiveTargetLvtPct ?? DEFAULT_VT_TARGET_LVT_PCT
         const vtMinLvtPct = aux.vtFilterMode === 'over'
           ? Math.round(effTarget)
@@ -2513,6 +2874,14 @@ export function FloorplanCanvas({
             : 0
         return {
           vtMinLvtPct,
+          vtSplitLlp: aux.vtSplitLlp,
+          vtFocusClass: aux.vtFocusClass,
+          vtFilterMode: aux.vtFilterMode,
+          targetLvtPct: aux.effectiveTargetLvtPct,
+          driveFocusBucket: aux.driveFocusBucket,
+          driveMinPct: aux.driveMinPct,
+          hasVtData: aux.hasVtData,
+          hasDriveData: aux.hasDriveData,
           routingLayerId: aux.routingLayerId,
           routingMinPct: aux.routingMinPct,
           modLegendOpen: aux.modLegendOpen,
@@ -2521,6 +2890,27 @@ export function FloorplanCanvas({
           ptShowWaypoints: aux.ptShowWaypoints,
           ptPathCount: aux.ptPathsCount,
           rulerCount: rulersRef.current.length,
+          rulerSubMode: aux.rulerSubMode,
+          rulerAutoChop: aux.rulerAutoChop,
+          rulerChannelsOnly: aux.rulerChannelsOnly,
+          rulerSnapOn: aux.rulerSnapOn,
+          rulerManhattan: aux.rulerManhattan,
+          showPhysicalPins: aux.showPhysicalPins,
+          pinColorMode: aux.pinColorMode,
+          netRouteEnabled: aux.netRouteEnabled,
+          netRouteMode: aux.netRouteMode,
+          netRouteShowVias: aux.netRouteShowVias,
+          netRouteOpacity: aux.netRouteOpacity,
+          netRouteShowDiffContext: aux.netRouteShowDiffContext,
+          netRouteLayerMask: aux.netRouteLayerMask,
+          netRouteSearchQuery: aux.netRouteSearchQuery,
+          netRouteSearchKind: aux.netRouteSearchKind,
+          netRouteMatchedPinCount: ops?.matchedNetPinsSummary?.items.length ?? 0,
+          cellSelectMode: aux.cellSelectMode,
+          selectedCellsCount: selectedCellsRef.current.size,
+          paintedCellsCount: paintedCellsRef.current.size,
+          snapEnabled: aux.snapEnabled,
+          snapUm: aux.snapUm,
         }
       },
     }
@@ -5796,16 +6186,47 @@ export function FloorplanCanvas({
     if (v > 0 && !layers.halo) setLayers(prev => ({ ...prev, halo: true }))
   }
 
-  function downloadClientExport(format: 'innovus' | 'icc2' | 'csv') {
-    const content = generateClientTcl(scene, overrides, format, proposalTitle || 'Designer_Draft', onlyChangedTcl, userBlockages)
+  function downloadClientExport(format: 'innovus' | 'icc2' | 'csv', overrideOnlyChanged?: boolean) {
+    const useOnlyChanged = overrideOnlyChanged !== undefined ? overrideOnlyChanged : onlyChangedTcl
+    const content = generateClientTcl(scene, overrides, format, proposalTitle || 'Designer_Draft', useOnlyChanged, userBlockages)
     const ext = format === 'csv' ? 'csv' : 'tcl'
-    const suffix = onlyChangedTcl ? '_delta' : ''
+    const suffix = useOnlyChanged ? '_delta' : ''
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
     a.download = `${scene.design_name}_${scene.fp_ver}_${format}${suffix}.${ext}`
     a.click()
     URL.revokeObjectURL(a.href)
+  }
+
+  canvasOpsRef.current = {
+    ctsLongestPaths,
+    fitLongestPaths,
+    netRoutePackSummary,
+    netRouteBuffer,
+    netRouteCanRunDiff,
+    runNetRouteSearch,
+    matchedNetPinsSummary,
+    focusMatchedPin,
+    pinPackStore,
+    clearCellSelection,
+    paintSelectedCells,
+    unpaintSelectedCells,
+    focusSelectedCells,
+    focusCellsList,
+    selectPaintedColorGroup,
+    clearPaintedColorGroup,
+    clearAllPaintedCells,
+    rulerObstacles,
+    undo,
+    redo,
+    canWrite,
+    downloadClientExport,
+    onSelectCell,
+    onRequestRoutingPack,
+    routingPackSummary,
+    routingPackStore,
+    avgCellHeightUm: cellPackStore?.avgCellHeightUm ?? 1.2,
   }
 
   const matchedAhbCount = useMemo(() => {

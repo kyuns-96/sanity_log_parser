@@ -4021,6 +4021,8 @@ export default function FloorplanReviewPage() {
     cellNamePackStore,
     pinPackStore,
     hasNetRoutePack: Boolean(detail?.net_route_pack),
+    hasRoutingPack: Boolean(detail?.routing_pack),
+    requestRoutingPack: () => setRoutingPackRequested(true),
     ctsPackStore,
     routingPackStore,
     canvasHandle: canvasHandleRef.current,
@@ -4029,6 +4031,8 @@ export default function FloorplanReviewPage() {
     moduleLayers,
     selectedInst,
     selectedModule,
+    cellKindFilter,
+    paneViewMode: primaryPaneMode,
     ctsView,
     inspectorTab,
     ctsPanelTab,
@@ -4037,6 +4041,8 @@ export default function FloorplanReviewPage() {
     setModuleLayers: next => setModuleLayers(next),
     setSelectedInst: next => setSelectedInst(next),
     setSelectedModule: next => setSelectedModule(next),
+    setCellKindFilter: next => setCellKindFilter(next),
+    setPaneViewMode: next => setPrimaryPaneMode(next),
     setHighlightedCell: next => setHighlightedCell(next),
     setCtsView: next => handleCtsViewChange(next),
     setInspectorTab: next => handleInspectorTabChange(next),
@@ -4113,6 +4119,43 @@ export default function FloorplanReviewPage() {
     wizardStep,
     viewerPresets: [...personalViewerPresets, ...sharedViewerPresets],
     floatingNavCollapsed,
+    userBlockages,
+    selectedBlockageId,
+    blockageDrawKind,
+    ahbSramList,
+    datapaths,
+    boundDrawMode,
+    boundDrawFfOnly,
+    boundPreferredTool,
+    onlyChangedTcl,
+    showStepProgression,
+    inspectorWidthOverride,
+    topReviewMode,
+    selectedUploadId,
+    availableUploads: (workspace?.available_area_uploads || [])
+      .filter(u => !selectedBlockId || u.block_id === selectedBlockId)
+      .map(u => ({
+        id: u.id,
+        block_id: u.block_id,
+        version_id: u.version_id,
+        original_filename: u.original_filename,
+        process_label: u.process_label,
+        design_stage: u.design_stage ?? null,
+        step: u.step ?? null,
+        created_at: u.created_at,
+      })),
+    versionGroups: versionGroups.map(g => ({
+      key: g.key,
+      label: g.label,
+      items: g.items,
+    })),
+    canManageSharedViewerPresets,
+    checklistTemplateItems: activeChecklistTpl,
+    splitDividers: splitLayout.dividers.map(d => ({
+      branchId: d.branchId,
+      axis: d.axis,
+      ratio: d.ratio,
+    })),
     setDensityDeltaOn,
     setCompareFpId,
     switchPrimaryStep: fpId => {
@@ -4133,6 +4176,59 @@ export default function FloorplanReviewPage() {
     setSelectedUserBoundId,
     setShowUserBoundViolations,
     highlightBoundTargets: handleHighlightBoundTargets,
+    setUserBlockages,
+    setSelectedBlockageId,
+    setBlockageDrawKind,
+    setAhbSramList,
+    setDatapaths,
+    setBoundDrawMode,
+    setBoundDrawFfOnly,
+    setBoundPreferredTool,
+    setOnlyChangedTcl,
+    setShowStepProgression,
+    setInspectorWidthOverride,
+    setTopReviewMode,
+    setSelectedUploadId,
+    openReuseDialog: tab => openReuseDialog(tab || 'project'),
+    closeReuseDialog: () => setReuseOpen(false),
+    selectWorkspaceScope: opts => {
+      if (opts.projectId && opts.projectId !== projectId) {
+        setProjectId(opts.projectId)
+        if (opts.blockId) setSelectedBlockId(opts.blockId)
+        setSelectedFpId('')
+        setSelectedUploadId('')
+        return
+      }
+      if (opts.blockId && opts.blockId !== selectedBlockId) {
+        setSelectedBlockId(opts.blockId)
+        setSelectedFpId('')
+        setSelectedUploadId('')
+        return
+      }
+      if (opts.versionGroupKey) {
+        const grp = versionGroups.find(
+          g => g.key.toLowerCase() === opts.versionGroupKey!.toLowerCase()
+            || g.label.toLowerCase() === opts.versionGroupKey!.toLowerCase(),
+        )
+        const targetVer = grp?.items[0]
+        if (targetVer) {
+          selectSnapshot(targetVer.id, resolveVersionStage(targetVer), targetVer.native_version_id || null)
+        }
+      }
+    },
+    reorderViewerTabs: handleReorderViewerTabs,
+    setSplitRatio: (branchId, ratio) => setSplitRoot(prev => updateBranchRatio(prev, branchId, ratio)),
+    openCtsTreeSplit: (srcPaneId, axis, graphMode) => handleOpenCtsTreeSplit(srcPaneId, axis, graphMode || 'latency'),
+    setPaneViewMode: handleTogglePaneViewMode,
+    saveBlockTargetLvt: handleSavePrimaryTargetLvt,
+    saveViewerPreset: async input => handleSaveViewerPreset({
+      name: input.name,
+      description: input.description || '',
+      scope: input.scope,
+      presetKind: input.presetKind,
+    }),
+    deleteViewerPreset: handleDeleteViewerPreset,
+    saveChecklistTemplate: handleSaveChecklistTemplate,
     setReviewPins,
     setChecklistVerdicts,
     setOverallVerdict,

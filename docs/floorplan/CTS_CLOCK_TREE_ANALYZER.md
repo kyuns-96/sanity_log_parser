@@ -83,3 +83,4 @@ python -m vwp.floorplan \
 - Bounds: `DEF REGIONS` (`+ TYPE FENCE|GUIDE`) + `DEF GROUPS` 자동 파싱 또는 `get_db regions` → `BOUND` 행 출력
 - Clock Tree & Timing: `get_ccopt_clock_tree_cells` / `get_ccopt_clock_tree_sinks` / `get_ccopt_skew_group_delay` (`get_db clock_trees`) → `NODE` / `SINK` 행 출력
 - Clock Routing: Post-CTS DEF의 `+ USE CLOCK` 자동 파싱으로 FULL 배선 확보
+- AI 커맨드 연동: `cts.set_state` (`subtree`/`icg` 색상·최장 경로·서브트리 버킷 포함), `cts.focus_sink`, `cts.open_tab`, `cts.open_tree_split`, `query.cts_clocks`, `query.cts_sinks`, `query.cts_details` — 전체 규격 및 확장 규칙은 [FLOORPLAN_AI_COMMANDS.md](FLOORPLAN_AI_COMMANDS.md) 참조
