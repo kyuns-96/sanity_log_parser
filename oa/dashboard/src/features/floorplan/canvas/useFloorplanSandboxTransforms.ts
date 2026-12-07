@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { orientedSize, type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
 import { computeSmartMacroAutoPlacement, computeUnplaceStaging } from '../command/macroPlacementSolver'
+import type { PinPackStore } from '../pinPack'
+import type { RoutingPackStore } from '../routingPack'
 import { type CtsViewState } from '../ctsPack'
 import { type RulerDragGuide, type RulerItem, type RulerSnapResult } from '../rulerGeometry'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
@@ -97,6 +99,8 @@ export interface UseFloorplanSandboxTransformsParams {
   allSelectedLocked: boolean
   channelGapUm: string
   scene: FloorplanScene
+  pinPackStore?: PinPackStore | null
+  routingPackStore?: RoutingPackStore | null
   baseW: number
   baseH: number
   centerX: number
@@ -193,6 +197,8 @@ export function useFloorplanSandboxTransforms({
   allSelectedLocked,
   channelGapUm,
   scene,
+  pinPackStore,
+  routingPackStore,
   baseW,
   baseH,
   centerX,
@@ -735,7 +741,12 @@ export function useFloorplanSandboxTransforms({
       strategy: 'perimeter',
       ...(Number.isFinite(gapVal) && gapVal > 0 ? { channelGapUm: gapVal } : {}),
       respectHalo: true,
+      avoidCongestion: true,
+      optimizeFor: 'balanced',
+      candidates: 6,
       userBlockages,
+      pinPackStore,
+      routingPackStore,
       unplaceSide: 'bottom',
       existingOverrides: overrides,
     })

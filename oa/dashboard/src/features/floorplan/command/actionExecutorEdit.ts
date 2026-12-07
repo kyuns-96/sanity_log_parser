@@ -1083,11 +1083,18 @@ export async function executeFloorplanActions(
           const res = computeSmartMacroAutoPlacement(movable, primary.scene, fixedMacros, {
             strategy: action.strategy ?? 'perimeter',
             edges: action.edges,
+            zonePlan: action.zonePlan,
             channelGapUm: action.channelGapUm,
+            pinChannelUm: action.pinChannelUm,
             pairGapUm: action.pairGapUm,
             edgeMarginUm: action.edgeMarginUm,
             respectHalo: action.respectHalo !== false,
+            avoidCongestion: action.avoidCongestion !== false,
+            optimizeFor: action.optimizeFor ?? 'balanced',
+            candidates: action.candidates ?? 6,
             userBlockages: workingUserBlockages,
+            pinPackStore: primary.pinPackStore,
+            routingPackStore: primary.routingPackStore,
             unplaceSide: 'bottom',
             existingOverrides: workingOverrides,
           })
@@ -1138,12 +1145,14 @@ export async function executeFloorplanActions(
 
           const edgeKoMap: Record<string, string> = { left: '좌', right: '우', top: '상', bottom: '하' }
           const edgeStr = res.usedEdges.map(e => edgeKoMap[e] || e).join('·') || '-'
+          const pinNote = res.qor.pinFacingPct !== null ? ` · 핀일치 ${res.qor.pinFacingPct}%` : ''
+          const zpNote = res.zonePlanAppliedCount > 0 ? ` · 구역설계 ${res.zonePlanAppliedCount}개 반영` : ''
           const overflowNote = res.overflowCount > 0 ? ` · 공간 부족 ${res.overflowCount}개 Unplaced 유지` : ''
           const lockedNote = matched.length > movable.length ? ` · 잠금 유지 ${matched.length - movable.length}개` : ''
           const scopePrefix = scopeNote ? `[${scopeNote}] ` : ''
           record(
             true,
-            `${scopePrefix}${res.placedCount}개 외곽 자동 배치 (${edgeStr}변 · 중앙 코어 여유 ${res.coreOpenPct}% · DRC 겹침 ${res.drcOverlaps} / 이탈 ${res.drcOutOfBounds})${overflowNote}${lockedNote}`,
+            `${scopePrefix}${res.placedCount}개 자동 배치 (QoR ${res.qor.overallScore}/100 · ${res.candidatesEvaluated}안 중 '${res.winningProfile}' 채택 · ${edgeStr}변 · 코어 ${res.coreOpenPct}%${pinNote} · DRC 겹침 ${res.drcOverlaps} / 이탈 ${res.drcOutOfBounds})${zpNote}${overflowNote}${lockedNote}`,
           )
           break
         }

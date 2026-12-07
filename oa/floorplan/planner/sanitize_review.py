@@ -7,6 +7,7 @@ from .catalog import (
     ALLOWED_ACTION_TYPES,
     ALLOWED_ALIGN_EDGES,
     ALLOWED_AUTO_PLACE_EDGES,
+    ALLOWED_AUTO_PLACE_OPTIMIZE_FOR,
     ALLOWED_AUTO_PLACE_SCOPES,
     ALLOWED_AUTO_PLACE_STRATEGIES,
     ALLOWED_BLOCKAGE_KINDS,
@@ -968,13 +969,38 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
                     edges_clean.append(es)
             if edges_clean:
                 out["edges"] = edges_clean
-        for nk in ("channelGapUm", "pairGapUm", "edgeMarginUm"):
+        if isinstance(raw.get("zonePlan"), list):
+            zp_clean: list[dict[str, Any]] = []
+            for item in raw["zonePlan"][:24]:
+                if not isinstance(item, dict):
+                    continue
+                tgt = _clean_str(item.get("target"), 240)
+                edg = str(item.get("edge") or "").strip().lower()
+                if not tgt or edg not in ALLOWED_AUTO_PLACE_EDGES:
+                    continue
+                z_entry: dict[str, Any] = {"target": tgt, "edge": edg}
+                pv = _coerce_num(item.get("priority"))
+                if pv is not None:
+                    z_entry["priority"] = max(-10, min(100, int(pv)))
+                zp_clean.append(z_entry)
+            if zp_clean:
+                out["zonePlan"] = zp_clean
+        for nk in ("channelGapUm", "pinChannelUm", "pairGapUm", "edgeMarginUm"):
             nv = _coerce_num(raw.get(nk))
             if nv is not None:
                 out[nk] = max(0.0, min(500.0, nv))
         rh = _coerce_bool(raw.get("respectHalo"))
         if rh is not None:
             out["respectHalo"] = rh
+        ac = _coerce_bool(raw.get("avoidCongestion"))
+        if ac is not None:
+            out["avoidCongestion"] = ac
+        opt_raw = str(raw.get("optimizeFor") or "").strip().lower()
+        if opt_raw in ALLOWED_AUTO_PLACE_OPTIMIZE_FOR:
+            out["optimizeFor"] = opt_raw
+        cand_v = _coerce_num(raw.get("candidates"))
+        if cand_v is not None:
+            out["candidates"] = max(1, min(12, int(cand_v)))
         return out
 
     if action_type == "sandbox.orient":

@@ -2911,6 +2911,8 @@ export function FloorplanCanvas({
     allSelectedLocked,
     channelGapUm,
     scene,
+    pinPackStore,
+    routingPackStore,
     baseW,
     baseH,
     centerX,

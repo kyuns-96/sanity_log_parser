@@ -23,6 +23,7 @@ import type {
   RulerEndpointSpec,
   SandboxAlignEdge,
   SandboxAutoPlaceEdge,
+  SandboxAutoPlaceOptimizeFor,
   SandboxAutoPlaceScope,
   SandboxAutoPlaceStrategy,
   SandboxMacroFilter,
@@ -100,6 +101,7 @@ export const VALID_UNPLACE_SIDES = new Set<SandboxUnplaceSide>(['bottom', 'right
 export const VALID_AUTO_PLACE_EDGES = new Set<SandboxAutoPlaceEdge>(['left', 'right', 'top', 'bottom'])
 export const VALID_AUTO_PLACE_STRATEGIES = new Set<SandboxAutoPlaceStrategy>(['perimeter', 'affinity', 'bist_grouped', 'corners'])
 export const VALID_AUTO_PLACE_SCOPES = new Set<SandboxAutoPlaceScope>(['auto', 'unplaced', 'all', 'selected'])
+export const VALID_AUTO_PLACE_OPTIMIZE_FOR = new Set<SandboxAutoPlaceOptimizeFor>(['balanced', 'core_area', 'wirelength', 'pin_facing', 'bist_compact'])
 export const VALID_COMPARE_LAYOUTS = new Set<CompareLayoutMode>(['row', 'col', 'grid'])
 export const VALID_SANDBOX_FILTERS = new Set<SandboxMacroFilter>(['all', 'sram', 'non_sram', 'bist', 'master'])
 export const VALID_ORIENTS = new Set<Orient>(['N', 'S', 'E', 'W', 'FN', 'FS', 'FE', 'FW'])

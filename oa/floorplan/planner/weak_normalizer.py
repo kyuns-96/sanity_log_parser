@@ -313,6 +313,10 @@ _REVIEW_QUERY_ALIASES: dict[str, str] = {
     "get_versions": "query.versions",
     "versions": "query.versions",
     "sandbox_drc": "query.sandbox_drc",
+    "placement_brief": "query.placement_brief",
+    "get_placement_brief": "query.placement_brief",
+    "analyze_placement": "query.placement_brief",
+    "placement_qor": "query.placement_brief",
     "checklist_views": "query.checklist_views",
     "get_blockages": "query.blockages",
     "blockages": "query.blockages",
@@ -737,6 +741,38 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
                 "b": "bottom", "s": "bottom", "south": "bottom", "아래": "bottom", "아래쪽": "bottom", "하": "bottom", "하단": "bottom",
             }
             norm["edges"] = [_edge_map.get(str(x).strip().lower(), str(x).strip().lower()) for x in norm["edges"]]
+        if "zone_plan" in norm and "zonePlan" not in norm:
+            norm["zonePlan"] = norm.pop("zone_plan")
+        if "zones" in norm and "zonePlan" not in norm:
+            norm["zonePlan"] = norm.pop("zones")
+        if "optimize_for" in norm and "optimizeFor" not in norm:
+            norm["optimizeFor"] = norm.pop("optimize_for")
+        if "pin_channel_um" in norm and "pinChannelUm" not in norm:
+            norm["pinChannelUm"] = norm.pop("pin_channel_um")
+        if isinstance(norm.get("zonePlan"), list):
+            _z_edge_map = {
+                "l": "left", "w": "left", "west": "left", "왼쪽": "left", "좌": "left", "좌측": "left",
+                "r": "right", "e": "right", "east": "right", "오른쪽": "right", "우": "right", "우측": "right",
+                "t": "top", "n": "top", "north": "top", "위": "top", "위쪽": "top", "상": "top", "상단": "top",
+                "b": "bottom", "s": "bottom", "south": "bottom", "아래": "bottom", "아래쪽": "bottom", "하": "bottom", "하단": "bottom",
+            }
+            fixed_zp = []
+            for it in norm["zonePlan"]:
+                if isinstance(it, dict):
+                    cp = dict(it)
+                    if "cluster" in cp and "target" not in cp:
+                        cp["target"] = cp.pop("cluster")
+                    if "group" in cp and "target" not in cp:
+                        cp["target"] = cp.pop("group")
+                    if "wall" in cp and "edge" not in cp:
+                        cp["edge"] = cp.pop("wall")
+                    if "side" in cp and "edge" not in cp:
+                        cp["edge"] = cp.pop("side")
+                    if isinstance(cp.get("edge"), str):
+                        ek = cp["edge"].strip().lower()
+                        cp["edge"] = _z_edge_map.get(ek, ek)
+                    fixed_zp.append(cp)
+            norm["zonePlan"] = fixed_zp
     if atype == "sandbox.swap":
         for tk in ("targetsA", "targetsB"):
             if tk in norm and isinstance(norm[tk], str) and norm[tk].strip():

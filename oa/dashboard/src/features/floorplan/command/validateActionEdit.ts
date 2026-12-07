@@ -14,6 +14,7 @@ import type {
 import {
   VALID_ALIGN_EDGES,
   VALID_AUTO_PLACE_EDGES,
+  VALID_AUTO_PLACE_OPTIMIZE_FOR,
   VALID_AUTO_PLACE_SCOPES,
   VALID_AUTO_PLACE_STRATEGIES,
   VALID_BLOCKAGE_KINDS,
@@ -420,10 +421,31 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
         )
         if (filtered.length) edges = Array.from(new Set(filtered))
       }
+      let zonePlan: Array<{ target: string; edge: 'left' | 'right' | 'top' | 'bottom'; priority?: number }> | undefined
+      if (Array.isArray(raw.zonePlan)) {
+        const parsed: Array<{ target: string; edge: 'left' | 'right' | 'top' | 'bottom'; priority?: number }> = []
+        for (const item of raw.zonePlan.slice(0, 24)) {
+          if (!isRecord(item)) continue
+          const target = asNonEmptyString(item.target, 240)
+          const edge = typeof item.edge === 'string' && VALID_AUTO_PLACE_EDGES.has(item.edge as never)
+            ? (item.edge as 'left' | 'right' | 'top' | 'bottom')
+            : undefined
+          if (!target || !edge) continue
+          const prio = asFiniteNumber(item.priority)
+          parsed.push({ target, edge, ...(prio !== undefined ? { priority: Math.max(-10, Math.min(100, Math.trunc(prio))) } : {}) })
+        }
+        if (parsed.length) zonePlan = parsed
+      }
       const channelGapUm = asFiniteNumber(raw.channelGapUm)
+      const pinChannelUm = asFiniteNumber(raw.pinChannelUm)
       const pairGapUm = asFiniteNumber(raw.pairGapUm)
       const edgeMarginUm = asFiniteNumber(raw.edgeMarginUm)
       const respectHalo = asBoolean(raw.respectHalo)
+      const avoidCongestion = asBoolean(raw.avoidCongestion)
+      const optimizeFor = typeof raw.optimizeFor === 'string' && VALID_AUTO_PLACE_OPTIMIZE_FOR.has(raw.optimizeFor as never)
+        ? (raw.optimizeFor as 'balanced' | 'core_area' | 'wirelength' | 'pin_facing' | 'bist_compact')
+        : undefined
+      const candidates = asFiniteNumber(raw.candidates)
       return {
         ok: true,
         value: {
@@ -433,10 +455,15 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(kind ? { kind } : {}),
           ...(strategy ? { strategy } : {}),
           ...(edges?.length ? { edges } : {}),
+          ...(zonePlan?.length ? { zonePlan } : {}),
           ...(channelGapUm !== undefined ? { channelGapUm: Math.max(0, Math.min(500, channelGapUm)) } : {}),
+          ...(pinChannelUm !== undefined ? { pinChannelUm: Math.max(0, Math.min(500, pinChannelUm)) } : {}),
           ...(pairGapUm !== undefined ? { pairGapUm: Math.max(0, Math.min(500, pairGapUm)) } : {}),
           ...(edgeMarginUm !== undefined ? { edgeMarginUm: Math.max(0, Math.min(500, edgeMarginUm)) } : {}),
           ...(respectHalo !== undefined ? { respectHalo } : {}),
+          ...(avoidCongestion !== undefined ? { avoidCongestion } : {}),
+          ...(optimizeFor ? { optimizeFor } : {}),
+          ...(candidates !== undefined ? { candidates: Math.max(1, Math.min(12, Math.trunc(candidates))) } : {}),
         },
         errors: [],
       }

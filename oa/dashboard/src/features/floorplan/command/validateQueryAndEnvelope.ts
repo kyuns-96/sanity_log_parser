@@ -45,6 +45,7 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
     case 'query.context':
     case 'query.steps':
     case 'query.sandbox_drc':
+    case 'query.placement_brief':
       return { ok: true, value: { type }, errors: [] }
 
     case 'get_cells': {
@@ -633,9 +634,10 @@ export function describeActionShort(action: FloorplanAction): string {
       return `매크로 Unplace (${sideLabel} 정리)`
     }
     case 'sandbox.auto_place': {
-      const strat = action.strategy || 'perimeter'
+      const optLabel = action.optimizeFor && action.optimizeFor !== 'balanced' ? ` · ${action.optimizeFor}` : ''
+      const zpLabel = action.zonePlan?.length ? ` · 구역 ${action.zonePlan.length}건` : ''
       const edgeNote = action.edges?.length ? ` · ${action.edges.join('/')}` : ''
-      return `매크로 자동 배치 (${strat}${edgeNote})`
+      return `매크로 자동 배치 (${action.strategy || 'perimeter'}${optLabel}${zpLabel}${edgeNote})`
     }
     case 'sandbox.orient': return `매크로 방향 (${action.op})`
     case 'sandbox.toggle_lock': return action.locked === false ? '매크로 잠금 해제' : '매크로 잠금'
