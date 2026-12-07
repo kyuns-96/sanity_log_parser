@@ -874,7 +874,12 @@ export function TopFloorplanInspector({
                   </button>
                 </div>
 
-                {/* 1) Mode Switcher: Black-box vs Real DB Swap */}
+                {/* 1) Mode Switcher: Black-box vs Real DB Swap (BLK sub-blocks only) */}
+                {selectedSb.kind !== 'subblock' ? (
+                  <div className="fp-top-empty-note">
+                    고정 {selectedSb.kind === 'ip' ? 'Hard IP' : 'Macro'} · LEF 크기 고정 · 위치·방향만 편집합니다 (Black-box / 실제 DB 교체 대상 아님)
+                  </div>
+                ) : (
                 <div className="fp-top-mode-switch" role="group" aria-label="Sub-block DB 모드 선택">
                   <button
                     type="button"
@@ -899,6 +904,7 @@ export function TopFloorplanInspector({
                     <Database size={13} /><span>실제 DB 갈아끼기</span>
                   </button>
                 </div>
+                )}
 
                 {selectedSb.mode === 'real_db' ? (
                   <div className="fp-top-subpanel">
@@ -1291,7 +1297,7 @@ export function TopFloorplanInspector({
                 {selectedSb.mode === 'blackbox' && (
                   <div className="fp-top-subpanel">
                     <div className="fp-top-card-head">
-                      <span>Black-box 경계 포트 ({selectedSb.custom_pins.length})</span>
+                      <span>{selectedSb.kind === 'subblock' ? 'Black-box' : '고정 IP'} 경계 포트 ({selectedSb.custom_pins.length})</span>
                     </div>
                     <div className="fp-top-pin-add-row">
                       <input
@@ -1730,7 +1736,7 @@ export function TopFloorplanInspector({
                           }}
                         >
                           <td><strong>{sb.inst_name}</strong></td>
-                          <td>{sb.mode === 'real_db' ? 'DB' : sb.kind === 'ip' ? 'IP' : 'BB'}</td>
+                          <td>{sb.mode === 'real_db' ? 'DB' : sb.kind === 'ip' ? 'IP' : sb.kind === 'macro' ? 'MACRO' : 'BB'}</td>
                           <td>{sb.width.toFixed(0)}×{sb.height.toFixed(0)}</td>
                           <td style={{ color: utilSeverityColor(u.severity), fontWeight: 700 }}>
                             {sb.kind !== 'subblock' || u.severity === 'empty'

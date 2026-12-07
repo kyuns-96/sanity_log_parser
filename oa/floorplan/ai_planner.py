@@ -36,7 +36,7 @@ from .ai_python_sandbox import run_sandboxed_python, sandbox_enabled
 
 FLOORPLAN_AI_PROMPT_VERSION = "oa-floorplan-copilot-v4"
 FLOORPLAN_COMMAND_SCHEMA_VERSION = "design_atlas.fp_ai_command.v1"
-TOP_AI_PROMPT_VERSION = "oa-top-floorplan-copilot-v2"
+TOP_AI_PROMPT_VERSION = "oa-top-floorplan-copilot-v3"
 TOP_COMMAND_SCHEMA_VERSION = "design_atlas.top_ai_command.v1"
 
 MAX_HOPS = 3
@@ -390,6 +390,7 @@ TOP Actions:
   - top.toggle_lock{inst,locked?:bool}
   - top.carve_l_notch{inst,corner?:"nw"|"ne"|"se"|"sw",resetToRect?:bool,fraction?:0.14..0.48}
   - top.swap_real_db{inst,blockName?,fpVersionId?,fpVer?}, top.switch_to_blackbox{inst}
+  - context_digest.subblocks[].kind: "subblock"=BLK(What-if·실제 DB 교체 대상), "ip"/"macro"=LEF 크기 고정 Hard IP/Macro(이동·방향만 가능). ip/macro에는 swap_real_db·switch_to_blackbox·resize·autofit·carve를 쓰지 말 것.
   - top.align_blocks{targets:[...],edge:"left"|"right"|"top"|"bottom"|"hcenter"|"vcenter"}, top.stack_blocks{targets:[...],axis:"x"|"y",gapUm?:0..500}
 - 버스: top.add_bus_link{srcInst,dstInst,busName,protocol?,bitWidth?:1..4096}
   - 버스 연결은 VWP 사내 TopBusResolver(source="corporate")가 기준 DEF 업로드 시 생성한다. 포트명 자동 매칭은 없으므로 연결을 추정해 만들지 말 것.

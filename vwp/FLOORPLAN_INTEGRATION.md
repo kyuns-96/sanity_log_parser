@@ -24,6 +24,8 @@
   3. `exact_hard_macro_instances() -> set[str]`: 사내 리포트/DB가 정확한 Hard Macro 인스턴스 경로 집합을 이미 알고 있을 때 반환하면 파서가 `O(1)` 바이트 집합 조회로 해당 인스턴스만 정확히 승격합니다.
   4. `enrich_macro_instance(inst_name, master, base, *, status, llx, lly, orient) -> MacroClassification | None`: 판별된 Hard Macro 인스턴스에만 호출됩니다. 사내 인스턴스 속성(`attributes: dict`, 키 24개·값 200자 이내 스칼라만 자동 정제)과 `kind`/`bist_group`/`width_um`/`height_um`을 보강하거나, 제외할 인스턴스면 `None`을 반환합니다.
 - `create_macro_classifier()`가 구현되어 `FloorplanMacroClassifier`를 반환하면 `python -m vwp.floorplan`이 자동 사용하며, `--use-corporate-classifier`를 주면 미연결 시 즉시 실패(`CorporateClassifierNotConfigured`)로 검증할 수 있습니다.
+- **TOP scope의 `subblock` / `ip` 구분 (2026-12-07 사용자 결정)**: TOP planning은 `kind="subblock"`(BLK — Black-box What-if·실제 Floorplan DB 교체 대상)과 `kind="ip"`/`"macro"`(LEF 크기 고정 Hard IP/Macro — 위치·방향만 편집, 실선 표시)를 다르게 다룹니다. 내장 규칙은 LEF `CLASS BLOCK` 중 master 이름이 Hard IP 정규식(`pll|phy|ddr|serdes|...`)에 걸리지 않으면 모두 `subblock`으로 보므로, **Hard IP를 품은 IP wrapper가 BLK로 잘못 분류**될 수 있습니다. 사내 IP master 목록/LEF 속성/통합 spec으로 `classify_master`에서 `kind="ip"`(필요 시 BLK는 `kind="subblock"`)를 반환해 확정합니다.
+  - 확인: `--scope-kind top` 실행 시 VWP 로컬 stderr에 `[top-classify] classifier=... subblock=N, ip=N, macro=N, sram=N`과 kind별 master 목록이 출력됩니다(업로드되지 않음). BLK가 아닌 master가 `subblock masters`에 있으면 분류기 구현 대상입니다.
 
 ## 2-1. 사내 Std-cell 분류 및 Filler/Physical-only 제외 어댑터 (`FloorplanCellClassifier`)
 
