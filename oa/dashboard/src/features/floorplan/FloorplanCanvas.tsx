@@ -288,8 +288,10 @@ import {
 import {
   BLOCKAGE_KIND_META,
   allocateBlockageName,
+  blockageBbox,
   createNewBlockage,
   deleteUserBlockage,
+  findBlockageAtPoint,
   isBlockageRegion,
   makeRectPoints,
   resizeBlockageBbox,
@@ -2245,7 +2247,6 @@ export function FloorplanCanvas({
     layers,
     cellHighlightLayers,
     userBounds: userBounds ?? [],
-    effectiveBlockages: effectiveBlockagesRes.active,
     boundAnalyses: boundAnalyses ?? new Map(),
     showUserBoundViolations: Boolean(showUserBoundViolations),
   }, opts)
@@ -4816,6 +4817,13 @@ export function FloorplanCanvas({
       } else if (!drag.additive) {
         mouseDownCellRef.current = null
         clearSelection()
+        if (!ctsActive && layers.halo && !boundDrawMode && !blockageDrawKind && !cellSelectMode && clientX !== undefined && clientY !== undefined) {
+          const [ux, uy] = clientToUm(clientX, clientY)
+          const hitBlk = findBlockageAtPoint(effectiveBlockagesRes.active, ux, uy)
+          if (hitBlk) {
+            setSelectedBlockageId(hitBlk.id)
+          }
+        }
       } else {
         mouseDownCellRef.current = null
       }
@@ -4891,6 +4899,14 @@ export function FloorplanCanvas({
         if (!drag.toggleCell) {
           clearCellSelection(true)
           clearSelection()
+          if (!ctsActive && layers.halo && !boundDrawMode && !blockageDrawKind && !cellSelectMode) {
+            const [ux, uy] = clientToUm(clientX, clientY)
+            const hitBlk = findBlockageAtPoint(effectiveBlockagesRes.active, ux, uy)
+            if (hitBlk) {
+              setSelectedBlockageId(hitBlk.id)
+              return
+            }
+          }
         }
         return
       } else if (!drag.toggleCell && (selectedCellsRef.current.size > 0 || highlightedCell)) {
@@ -4899,6 +4915,13 @@ export function FloorplanCanvas({
       }
       mouseDownCellRef.current = null
       clearSelection()
+      if (!drag.toggleCell && !ctsActive && layers.halo && !boundDrawMode && !blockageDrawKind && !cellSelectMode && clientX !== undefined && clientY !== undefined) {
+        const [ux, uy] = clientToUm(clientX, clientY)
+        const hitBlk = findBlockageAtPoint(effectiveBlockagesRes.active, ux, uy)
+        if (hitBlk) {
+          setSelectedBlockageId(hitBlk.id)
+        }
+      }
     }
   }
 
@@ -6715,6 +6738,10 @@ export function FloorplanCanvas({
             <pattern id={`${uid}-hatch-warn`} width={px(7)} height={px(7)} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <line x1={0} y1={0} x2={0} y2={px(7)} className="fp-hatch-warn" strokeWidth={px(1)} />
             </pattern>
+            <pattern id={`${uid}-hatch-partial`} width={px(9)} height={px(9)} patternUnits="userSpaceOnUse">
+              <circle cx={px(2.5)} cy={px(2.5)} r={px(1.1)} className="fp-hatch-partial" />
+              <circle cx={px(7)} cy={px(7)} r={px(1.1)} className="fp-hatch-partial" />
+            </pattern>
             <clipPath id={`${uid}-die`}>
               <polygon points={diePoints} />
             </clipPath>
@@ -6798,6 +6825,46 @@ export function FloorplanCanvas({
               <text x={0} y={18} className="fp-coord">{formatUm(x0)}, {formatUm(y0)}</text>
             </g>
           </g>
+
+          {/* Placement Blockages (Soft / Hard / Partial) — rendered at the VERY BOTTOM under std-cells, bounds, and macros, with zero labels */}
+          {!ctsActive && layers.halo && effectiveBlockagesRes.active.length > 0 && (
+            <g className="fp-base-blockages" pointerEvents="none">
+              {effectiveBlockagesRes.active.map(blk => {
+                const pts = blockageTransformDraft && blockageTransformDraft.blockageId === blk.id
+                  ? blockageTransformDraft.points
+                  : blk.points
+                if (pts.length < 3) return null
+                const [bx0, by0, bx1, by1] = blockageBbox(pts)
+                if (bx1 < vbX || bx0 > vbX + vbW || -by0 < vbY || -by1 > vbY + vbH) return null
+                const ptsStr = pts.map(([x, y]) => `${x},${-y}`).join(' ')
+                const fillUrl = blk.kind === 'blockage'
+                  ? `url(#${uid}-hatch-danger)`
+                  : blk.kind === 'partial_blockage'
+                    ? `url(#${uid}-hatch-partial)`
+                    : `url(#${uid}-hatch-warn)`
+                const cls = blk.kind === 'blockage'
+                  ? 'fp-blockage'
+                  : blk.kind === 'partial_blockage'
+                    ? 'fp-partial-blockage'
+                    : 'fp-soft-blockage'
+                const dash = blk.kind === 'soft_blockage'
+                  ? `${px(4)} ${px(3)}`
+                  : blk.kind === 'partial_blockage'
+                    ? `${px(5)} ${px(2.5)} ${px(1.5)} ${px(2.5)}`
+                    : undefined
+                return (
+                  <polygon
+                    key={blk.id}
+                    points={ptsStr}
+                    className={cls}
+                    fill={fillUrl}
+                    strokeWidth={px(1.1)}
+                    strokeDasharray={dash}
+                  />
+                )
+              })}
+            </g>
+          )}
 
           {/* Std-cell hierarchy placement contours — EDA zoom-dependent LOD (coarse → regional → detail) */}
           {allLegacyShapes.length > 0 && (

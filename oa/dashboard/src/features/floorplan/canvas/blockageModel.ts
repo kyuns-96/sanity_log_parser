@@ -66,6 +66,39 @@ export function blockageBbox(points: readonly [number, number][]): [number, numb
   return [x0, y0, x1, y1]
 }
 
+function pointInBlockagePoly(x: number, y: number, pts: readonly [number, number][]): boolean {
+  let inside = false
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i]
+    const [xj, yj] = pts[j]
+    const intersect = ((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-12) + xi)
+    if (intersect) inside = !inside
+  }
+  return inside
+}
+
+/** Hit-test active blockages at world (µm) coordinate; smallest containing blockage wins. */
+export function findBlockageAtPoint(
+  blockages: readonly EditableBlockage[],
+  x: number,
+  y: number,
+): EditableBlockage | null {
+  let best: EditableBlockage | null = null
+  let bestArea = Infinity
+  for (const blk of blockages) {
+    if (blk.deleted || blk.points.length < 3) continue
+    const [x0, y0, x1, y1] = blockageBbox(blk.points)
+    if (x < x0 || x > x1 || y < y0 || y > y1) continue
+    if (!pointInBlockagePoly(x, y, blk.points)) continue
+    const area = Math.max(0.01, (x1 - x0) * (y1 - y0))
+    if (area <= bestArea) {
+      bestArea = area
+      best = blk
+    }
+  }
+  return best
+}
+
 export function isAxisAlignedBlockageRect(points: readonly [number, number][]): boolean {
   if (points.length !== 4) return false
   const [x0, y0, x1, y1] = blockageBbox(points)

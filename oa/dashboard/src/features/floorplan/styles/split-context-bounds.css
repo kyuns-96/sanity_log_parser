@@ -1625,6 +1625,42 @@
   font-family: var(--font-mono);
   outline: none;
 }
+.fp-blk-card.is-collapsible {
+  padding: 8px 10px;
+  gap: 0;
+}
+.fp-blk-collapse-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  padding: 2px 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.fp-blk-collapse-toggle:hover {
+  color: var(--ink);
+}
+.fp-blk-collapse-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.fp-blk-collapse-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft, var(--line));
+}
 .fp-blk-add-bar {
   display: flex;
   align-items: center;
