@@ -150,7 +150,7 @@ export default function FloorplanReviewPage() {
   const [highlightAhbOnCanvas, setHighlightAhbOnCanvas] = useState(false)
   const [userBounds, setUserBounds] = useState<UserFloorplanBound[]>([])
   const [selectedUserBoundId, setSelectedUserBoundId] = useState<string | null>(null)
-  const [showUserBoundViolations, setShowUserBoundViolations] = useState(true)
+  const [showUserBoundViolations, setShowUserBoundViolations] = useState(false)
   const [boundDrawMode, setBoundDrawMode] = useState(false)
   const [boundDrawFfOnly, setBoundDrawFfOnly] = useState(false)
   const [boundPreferredTool, setBoundPreferredTool] = useState<BoundSourceTool>('fusion_compiler')

@@ -384,7 +384,7 @@ export function FloorplanInspector({
   selectedUserBoundId = null,
   onSelectUserBound,
   onFocusUserBound,
-  showUserBoundViolations = true,
+  showUserBoundViolations = false,
   onShowUserBoundViolationsChange,
   boundDrawMode = false,
   onBoundDrawModeChange,
