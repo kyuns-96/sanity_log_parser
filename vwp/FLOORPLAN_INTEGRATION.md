@@ -56,6 +56,7 @@ Synopsys **ICC2 / Fusion Compiler** 및 Cadence **Innovus (CCOpt)** 런 디렉�
   - `extract(*, work_dir, project, block, fp_ver, def_path, lef_paths, scene, routing_mode="full") -> RawCtsData | None`
   - `None`을 반환하면 내장 추출기(`--cts-dump` JSON/TSV·`.gz` + DEF `+ USE CLOCK` 자동 융합)로 동작합니다. 상세 포맷 및 ICC2/FC · Innovus 참고 TCL 스크립트는 [CTS Clock Tree Analyzer 설계](../docs/floorplan/CTS_CLOCK_TREE_ANALYZER.md)를 참조합니다.
 - `--use-corporate-cts-extractor` 지정 시 미연결이면 `CorporateCtsExtractorNotConfigured`로 즉시 실패합니다. `--cts-routing full|trunk|none`(기본 `full`), `--no-cts-pack`으로 제어할 수 있습니다.
+- **핀 기준 좌표 해석**: DEF `+ USE CLOCK` 추출 및 외부 `--cts-dump`/`FloorplanCtsExtractor` 융합 시(셀 origin 또는 매크로 origin/center로 전달된 경우), LEF 핀 기하와 DEF 8방향 orientation(`N`/`S`/`E`/`W`/`FN`/`FS`/`FE`/`FW`)으로 각 Root·Clock Cell(출력 핀)·Sink(FF/Latch/Hard Macro CLK 핀)의 실제 물리 핀 중심 좌표를 계산합니다(다중 포트 매크로 핀은 실제 배선 끝점으로 구분, LEF 핀 미존재 시 배선 끝점 → 셀 중심 순으로 fallback).
 
 ## 2-3. 사내 Via 레이어 해석 어댑터 (`ViaLayerResolver`)
 

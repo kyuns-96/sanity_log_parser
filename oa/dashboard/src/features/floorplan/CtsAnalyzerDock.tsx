@@ -1378,7 +1378,7 @@ export function CtsAnalyzerDock({
                       onMouseEnter={() => onHoverSink(row.sinkIdx)}
                       onMouseLeave={() => onHoverSink(null)}
                       onClick={() => selectSink(row.sinkIdx, true)}
-                      title={`${row.label} · ${row.clockName} · ${row.skewGroupName} · Bound: ${row.boundName} · (${row.xUm}, ${row.yUm}) µm`}
+                      title={`${row.label} · ${row.clockName} · ${row.skewGroupName} · Bound: ${row.boundName} · (${row.xUm.toFixed(2)}, ${row.yUm.toFixed(2)}) µm`}
                     >
                       <td className="is-pin-cell">
                         <div className="fp-cts-pin-main">
@@ -1481,7 +1481,7 @@ export function CtsAnalyzerDock({
                 <div><span>Skew</span><strong>{selectedSink.skewPs !== null ? `${selectedSink.skewPs >= 0 ? '+' : ''}${selectedSink.skewPs} ps` : '—'}</strong></div>
                 <div><span>Slew</span><strong>{selectedSink.slewPs !== null ? `${selectedSink.slewPs} ps` : '—'}</strong></div>
                 <div title={selectedSink.boundName}><span>Bound</span><strong className={selectedSink.outOfBound ? 'is-danger' : ''}>{selectedSink.boundName}{selectedSink.outOfBound ? ' (이탈)' : ''}</strong></div>
-                <div className="fp-cts-coord-cell" title={`(${selectedSink.xUm}, ${selectedSink.yUm}) µm`}><span>좌표</span><strong>({selectedSink.xUm}, {selectedSink.yUm})</strong></div>
+                <div className="fp-cts-coord-cell" title={`(${selectedSink.xUm.toFixed(2)}, ${selectedSink.yUm.toFixed(2)}) µm`}><span>좌표</span><strong>({selectedSink.xUm.toFixed(2)}, {selectedSink.yUm.toFixed(2)})</strong></div>
               </div>
 
               <div className="fp-cts-path-head">

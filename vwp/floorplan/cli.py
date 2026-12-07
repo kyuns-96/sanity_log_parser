@@ -1195,9 +1195,10 @@ def main(argv: list[str] | None = None) -> int:
             if not lp.is_file():
                 print(f"LEF file not found: {lp}", file=sys.stderr)
                 return 2
+        want_cts_pack = bool(args.cts_pack or args.dry_run_cts_pack or args.cts_dump or args.use_corporate_cts_extractor)
         lef_macros = parse_lef_macros(
             args.lef_paths,
-            extract_pin_shapes=bool(args.pin_pack or args.dry_run_pin_pack),
+            extract_pin_shapes=bool(args.pin_pack or args.dry_run_pin_pack or want_cts_pack),
         )
         classifier = create_macro_classifier()
         if args.use_corporate_classifier and classifier is None:
@@ -1304,7 +1305,6 @@ def main(argv: list[str] | None = None) -> int:
         scene_dict = prelim.model_dump(mode="python")
         prelim_stats = prelim.stats
 
-        want_cts_pack = bool(args.cts_pack or args.dry_run_cts_pack or args.cts_dump or args.use_corporate_cts_extractor)
         if want_cts_pack:
             cts_extractor = create_cts_extractor()
             if args.use_corporate_cts_extractor and cts_extractor is None:
@@ -1327,6 +1327,7 @@ def main(argv: list[str] | None = None) -> int:
                 cts_bounds_path=args.cts_bounds,
                 routing_mode=args.cts_routing,
                 extractor=cts_extractor,
+                lef_macros=lef_macros,
             )
 
         want_routing_pack = bool(args.routing_pack or args.dry_run_routing_pack or args.routing_dump)
