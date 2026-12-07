@@ -2256,23 +2256,27 @@ def extract_cts_from_def(
     ) -> tuple[str, int, int] | None:
         cands = _gather_parent_candidates(net_idx, drv_name, gspec)
 
-        if gspec is not None and gspec.parent_clock:
+        if gspec is not None:
+            # SDC is golden: NEVER infer or override an SDC clock's parent from DEF physical routing.
+            if not gspec.parent_clock:
+                return None
             want_low = gspec.parent_clock.lower()
-            # 1) Exact / case-insensitive physical edge match to SDC parent_clock
+            # 1) Exact / case-insensitive physical edge match to the SDC-declared parent_clock
             exact_hits = [c for c in cands if c[0].lower() == want_low]
             if exact_hits:
                 return min(exact_hits, key=lambda c: c[2])
             # 2) Wait if SDC parent_clock is another GEN_* clock that has not run yet
             if want_low in pending_gen_names_ci and _find_existing_clock_ci(gspec.parent_clock) is None:
                 return None
-            # 3) Logical SDC parent already exists in `data.clock_roots` (e.g. across a non-USE-CLOCK net)
+            # 3) Logical SDC parent already exists in `data.clock_roots` (SDC wins over any DEF conflict)
             existing_p = _find_existing_clock_ci(gspec.parent_clock)
             if existing_p is not None:
                 return (existing_p, -1, 0)
+            return None
 
         if not cands:
             return None
-        # Prefer functional (non-scan/DFT) clock over scan/DFT clock (including descendants of scan), then shallower depth
+        # Physical diagnostic parent lookup for non-SDC candidates only
         best_i = min(
             range(len(cands)),
             key=lambda i: (1 if _is_scan_clock(cands[i][0]) else 0, cands[i][2], i),
@@ -2285,18 +2289,17 @@ def extract_cts_from_def(
         gspec: RawCtsClockSpec | None,
         primary_clk: str | None,
     ) -> tuple[str, ...]:
-        """Collect all physical driving parent clocks for a candidate (multi-parent MUX DAG).
+        """Collect driving parent clocks for a candidate.
 
-        When multiple `-add` generated specs share the same net with distinct explicit `parent_clock`s,
-        each spec keeps its own explicit parent (and shares the downstream subtree via `CtsClockSet`).
-        Otherwise (single generated clock or internal divider/macro fed by a clock MUX), every physical
-        input clock reaching this candidate is preserved in `parent_clocks`.
+        When `gspec` is provided (SDC golden), returns ONLY the SDC-declared parent (`primary_clk`)
+        and never merges unrelated physical DEF MUX inputs into the SDC clock hierarchy (shared MUX
+        wiring is represented separately via `CtsClockSet` shared/join markers).
+        For non-SDC diagnostic summaries (`gspec is None`), collects physical feeding clocks.
         """
         out: list[str] = []
         if primary_clk:
             out.append(primary_clk)
-        net_specs = gen_specs_by_net.get(net_idx)
-        if gspec is not None and gspec.parent_clock and net_specs and len(net_specs) >= 2:
+        if gspec is not None:
             return tuple(out)
         cands = _gather_parent_candidates(net_idx, drv_name, gspec)
         if not cands:
@@ -2642,10 +2645,10 @@ def extract_cts_from_def(
                     cand_name,
                     r_net_idx,
                     root_pin_label=root_pin_label if is_macro_drv else cand_name,
-                    parent_clk=p_clk,
-                    parent_clks=all_p_clks,
-                    parent_node_id=p_nid,
-                    base_depth=p_depth,
+                    parent_clk=None,
+                    parent_clks=(),
+                    parent_node_id=-1,
+                    base_depth=0,
                     root_role="root" if is_macro_drv else "div",
                     gen_rule=um_kind,
                     is_generated_override=False,
@@ -2977,23 +2980,42 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
             continue
         sm = secondary.clock_meta.get(k)
         if sm is not None:
-            primary_p = pm.parent_clock or sm.parent_clock
-            merged_ps: list[str] = []
-            if primary_p:
-                merged_ps.append(primary_p)
-            for pc in (*pm.parent_clocks, *sm.parent_clocks):
-                if pc and pc not in merged_ps:
-                    merged_ps.append(pc)
-            merged_clock_meta[k] = RawCtsClockMeta(
-                parent_clock=primary_p,
-                parent_clocks=tuple(merged_ps),
-                is_generated=False if pm.is_inferred else bool(pm.is_generated or (sm.is_generated and not sm.is_inferred)),
-                gen_rule=pm.gen_rule or sm.gen_rule,
-                period_ns=pm.period_ns if pm.period_ns is not None else sm.period_ns,
-                source_pins=pm.source_pins or sm.source_pins,
-                clock_origin=pm.clock_origin,
-                is_inferred=pm.is_inferred,
-            )
+            if pm.clock_origin == "sdc" and not pm.is_inferred:
+                # SDC (`primary`) is golden: never overwrite parent/is_generated from DEF (`secondary`).
+                sdc_ps: list[str] = []
+                if pm.parent_clock:
+                    sdc_ps.append(pm.parent_clock)
+                for pc in pm.parent_clocks:
+                    if pc and pc not in sdc_ps:
+                        sdc_ps.append(pc)
+                merged_clock_meta[k] = RawCtsClockMeta(
+                    parent_clock=pm.parent_clock if pm.is_generated else "",
+                    parent_clocks=tuple(sdc_ps) if pm.is_generated else (),
+                    is_generated=bool(pm.is_generated),
+                    gen_rule=pm.gen_rule or (sm.gen_rule if pm.is_generated else ""),
+                    period_ns=pm.period_ns if pm.period_ns is not None else sm.period_ns,
+                    source_pins=pm.source_pins or sm.source_pins,
+                    clock_origin="sdc",
+                    is_inferred=False,
+                )
+            else:
+                primary_p = pm.parent_clock or sm.parent_clock
+                merged_ps: list[str] = []
+                if primary_p:
+                    merged_ps.append(primary_p)
+                for pc in (*pm.parent_clocks, *sm.parent_clocks):
+                    if pc and pc not in merged_ps:
+                        merged_ps.append(pc)
+                merged_clock_meta[k] = RawCtsClockMeta(
+                    parent_clock=primary_p,
+                    parent_clocks=tuple(merged_ps),
+                    is_generated=False if pm.is_inferred else bool(pm.is_generated or (sm.is_generated and not sm.is_inferred)),
+                    gen_rule=pm.gen_rule or sm.gen_rule,
+                    period_ns=pm.period_ns if pm.period_ns is not None else sm.period_ns,
+                    source_pins=pm.source_pins or sm.source_pins,
+                    clock_origin=pm.clock_origin,
+                    is_inferred=pm.is_inferred,
+                )
         else:
             merged_clock_meta[k] = pm
 
@@ -3151,21 +3173,10 @@ def build_cts_pack_from_raw(
             wire_widths.append(rw)
         return width_map[rw]
 
-    # 2b. Resolve cycle-safe multi-parent clock DAG (`parent_clock_ids`) BEFORE physical merging
-    node_clk_by_id: dict[int, int] = {}
-    for nd in raw.nodes:
-        node_clk_by_id[nd.node_id] = clock_id_map[nd.clock]
-
-    inferred_parent_cids: dict[int, list[int]] = {}
-    for nd in raw.nodes:
-        cid = clock_id_map[nd.clock]
-        if nd.parent_id >= 0 and nd.parent_id in node_clk_by_id:
-            p_cid = node_clk_by_id[nd.parent_id]
-            if p_cid != cid:
-                plist = inferred_parent_cids.setdefault(cid, [])
-                if p_cid not in plist:
-                    plist.append(p_cid)
-
+    # 2b. Resolve cycle-safe clock hierarchy DAG (`parent_clock_ids`) strictly from SDC declarations.
+    #     DEF `+ USE CLOCK` node/clock_set transitions are physical wiring only and NEVER infer `parent`
+    #     or `is_generated`. Clocks without explicit SDC declaration stay roots (`parent_clock_id=None`,
+    #     `is_generated=False`), and SDC always wins on any DEF/SDC conflict.
     raw_parent_cids_by_cid: dict[int, list[int]] = {}
     is_gen_by_cid: dict[int, bool] = {}
     is_inferred_by_cid: dict[int, bool] = {}
@@ -3173,29 +3184,44 @@ def build_cts_pack_from_raw(
     gen_rule_by_cid: dict[int, str] = {}
     period_by_cid: dict[int, float | None] = {}
     default_origin: CtsClockOrigin = "def" if raw.clock_policy == "def_infer" else "sdc"
+
+    # First pass: determine origin & inferred/SDC status for every clock
     for cid, cname in enumerate(clock_names):
         meta = raw.clock_meta.get(cname)
-        p_list: list[int] = []
-        if meta is not None:
-            if meta.parent_clock and meta.parent_clock in clock_id_map and clock_id_map[meta.parent_clock] != cid:
-                p_list.append(clock_id_map[meta.parent_clock])
-            for pc_name in meta.parent_clocks:
-                if pc_name in clock_id_map:
-                    pc_id = clock_id_map[pc_name]
-                    if pc_id != cid and pc_id not in p_list:
-                        p_list.append(pc_id)
-        for p_id in inferred_parent_cids.get(cid, ()):
-            if p_id != cid and p_id not in p_list:
-                p_list.append(p_id)
-        raw_parent_cids_by_cid[cid] = p_list
         origin = meta.clock_origin if meta is not None else default_origin
         is_inf = bool((meta and meta.is_inferred) or origin.startswith("inferred_"))
         is_inferred_by_cid[cid] = is_inf
         clock_origin_by_cid[cid] = origin
-        # Never mark opt-in inferred macro/port/divider nets as SDC generated clocks (`is_generated=False`).
-        is_gen_by_cid[cid] = False if is_inf else bool((meta and meta.is_generated) or bool(p_list))
         gen_rule_by_cid[cid] = meta.gen_rule if meta else ""
         period_by_cid[cid] = meta.period_ns if meta else None
+
+    # Second pass: populate `is_generated` and `parent_clock_ids` strictly from `clock_origin == "sdc"` declarations
+    for cid, cname in enumerate(clock_names):
+        meta = raw.clock_meta.get(cname)
+        is_sdc = clock_origin_by_cid[cid] == "sdc" and not is_inferred_by_cid[cid]
+        if not is_sdc:
+            is_gen_by_cid[cid] = False
+            raw_parent_cids_by_cid[cid] = []
+            continue
+        is_gen = bool(meta and meta.is_generated)
+        is_gen_by_cid[cid] = is_gen
+        p_list: list[int] = []
+        if is_gen and meta is not None:
+            if meta.parent_clock and meta.parent_clock in clock_id_map:
+                p_id = clock_id_map[meta.parent_clock]
+                if p_id != cid and clock_origin_by_cid[p_id] == "sdc" and not is_inferred_by_cid[p_id]:
+                    p_list.append(p_id)
+            for pc_name in meta.parent_clocks:
+                if pc_name in clock_id_map:
+                    pc_id = clock_id_map[pc_name]
+                    if (
+                        pc_id != cid
+                        and pc_id not in p_list
+                        and clock_origin_by_cid[pc_id] == "sdc"
+                        and not is_inferred_by_cid[pc_id]
+                    ):
+                        p_list.append(pc_id)
+        raw_parent_cids_by_cid[cid] = p_list
 
     # Build cycle-safe multi-parent DAG (`parent_cids_by_cid`) and primary representative parent (`parent_cid_by_cid`)
     parent_cids_by_cid: dict[int, list[int]] = {cid: [] for cid in range(len(clock_names))}

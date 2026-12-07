@@ -536,6 +536,13 @@ export interface CtsClockFamilyTotals {
   maxSlew: number | null
 }
 
+export interface CtsSharedJoinInfo {
+  /** Node IDs where a physical `clock_set`/cross-clock join occurs (wiring marker only — never parent/generated). */
+  joinNodeIds: number[]
+  /** Other real clock IDs sharing physical `clock_set`/join nodes with this clock. */
+  sharedPeerClockIds: number[]
+}
+
 export class CtsPackStore {
   readonly index: CtsPackIndex
   readonly nodes: DecodedCtsNodes
@@ -547,6 +554,8 @@ export class CtsPackStore {
   readonly clockById: Map<number, CtsClockSummary>
   readonly clockSetById: Map<number, CtsClockSet>
   readonly clockSetDepthOffsetById: Map<number, Map<number, number>>
+  readonly sharedJoinNodeIds: Set<number>
+  readonly sharedJoinByClockId: Map<number, CtsSharedJoinInfo>
   readonly clockNameById: Map<number, string>
   readonly boundNameById: Map<number, string>
   readonly macroSinkBySinkIdx: Map<number, CtsMacroSink>
@@ -581,6 +590,8 @@ export class CtsPackStore {
     this.clockById = new Map(index.clocks.map(c => [c.id, c]))
     this.clockSetById = new Map((index.clock_sets || []).map(cs => [cs.id, cs]))
     this.clockSetDepthOffsetById = new Map()
+    this.sharedJoinNodeIds = new Set()
+    this.sharedJoinByClockId = new Map()
     this.clockNameById = new Map(index.clocks.map(c => [c.id, c.name]))
     for (const cs of index.clock_sets || []) {
       const names = cs.clock_ids.map(id => this.clockNameById.get(id) || `clk_${id}`)
@@ -608,17 +619,46 @@ export class CtsPackStore {
       this.nodeIdxById.set(nodes.nodeId[i], i)
     }
 
-    const inferredClockParents = new Map<number, number[]>()
+    const sharedJoinNodesAcc = new Map<number, Set<number>>()
+    const sharedPeerClocksAcc = new Map<number, Set<number>>()
+    const recordSharedJoin = (cid: number, nid: number | null, peers: Iterable<number>) => {
+      if (nid !== null) {
+        this.sharedJoinNodeIds.add(nid)
+        let nset = sharedJoinNodesAcc.get(cid)
+        if (!nset) {
+          nset = new Set()
+          sharedJoinNodesAcc.set(cid, nset)
+        }
+        nset.add(nid)
+      }
+      let pset = sharedPeerClocksAcc.get(cid)
+      if (!pset) {
+        pset = new Set()
+        sharedPeerClocksAcc.set(cid, pset)
+      }
+      for (const peer of peers) {
+        if (peer !== cid && this.clockById.has(peer)) pset.add(peer)
+      }
+    }
+
+    for (const cs of index.clock_sets || []) {
+      for (const mcid of cs.clock_ids) {
+        recordSharedJoin(mcid, null, cs.clock_ids)
+      }
+    }
+
     for (let i = 0; i < nodes.count; i++) {
       const nid = nodes.nodeId[i]
       const pid = nodes.parentId[i]
       const rawCid = nodes.clockId[i]
       const members = this.getMemberClockIds(rawCid)
+      const isSharedSet = this.clockSetById.has(rawCid)
       if (pid < 0) {
         for (const mcid of members) {
           const list = this.rootsByClockId.get(mcid) || []
           list.push(nid)
           this.rootsByClockId.set(mcid, list)
+          if (isSharedSet) recordSharedJoin(mcid, nid, members)
         }
       } else {
         const list = this.childrenByNodeId.get(pid) || []
@@ -626,46 +666,62 @@ export class CtsPackStore {
         this.childrenByNodeId.set(pid, list)
         const pIdx = this.nodeIdxById.get(pid)
         if (pIdx !== undefined) {
-          const parentMembers = this.getMemberClockIds(nodes.clockId[pIdx])
+          const parentRawCid = nodes.clockId[pIdx]
+          const parentMembers = this.getMemberClockIds(parentRawCid)
           const parentSet = new Set(parentMembers)
           for (const mcid of members) {
             if (!parentSet.has(mcid)) {
-              // Register cross-clock or shared-MUX entry nodes as local tree roots for every newly-entering clock
+              // Register cross-clock / shared-MUX entry nodes as local tree roots AND shared/join markers only
+              // (NEVER infer clock hierarchy `parent` or `is_generated` from physical node/clock_set transitions).
               const rlist = this.rootsByClockId.get(mcid) || []
               rlist.push(nid)
               this.rootsByClockId.set(mcid, rlist)
-              let pList = inferredClockParents.get(mcid)
-              if (!pList) {
-                pList = []
-                inferredClockParents.set(mcid, pList)
-              }
+              recordSharedJoin(mcid, nid, [...parentMembers, ...members])
               for (const pm of parentMembers) {
-                if (pm !== mcid && !pList.includes(pm)) pList.push(pm)
+                if (pm !== mcid) recordSharedJoin(pm, nid, [mcid, ...members])
               }
             }
+          }
+          if (isSharedSet && parentRawCid !== rawCid) {
+            for (const mcid of members) recordSharedJoin(mcid, nid, [...parentMembers, ...members])
           }
         }
       }
     }
 
-    // Build cycle-safe multi-parent clock DAG (`parentClockIdsById`) and primary representative tree (`parentClockIdById`)
+    for (const ck of index.clocks) {
+      const nset = sharedJoinNodesAcc.get(ck.id)
+      const pset = sharedPeerClocksAcc.get(ck.id)
+      if ((nset && nset.size > 0) || (pset && pset.size > 0)) {
+        this.sharedJoinByClockId.set(ck.id, {
+          joinNodeIds: nset ? Array.from(nset) : [],
+          sharedPeerClockIds: pset ? Array.from(pset) : [],
+        })
+      }
+    }
+
+    // Build cycle-safe clock hierarchy DAG strictly from SDC declarations (`clock_origin === 'sdc'`).
+    // Clocks without explicit SDC declaration stay roots; DEF/SDC conflicts always defer to SDC.
+    const isSdcDeclared = (ck: CtsClockSummary | undefined): boolean =>
+      Boolean(ck && (ck.clock_origin === undefined || ck.clock_origin === 'sdc'))
+
     const rawParentsById = new Map<number, number[]>()
     for (const ck of index.clocks) {
       const plist: number[] = []
-      if (ck.parent_clock_id !== undefined && ck.parent_clock_id !== null && this.clockById.has(ck.parent_clock_id) && ck.parent_clock_id !== ck.id) {
-        plist.push(ck.parent_clock_id)
-      }
-      if (Array.isArray(ck.parent_clock_ids)) {
-        for (const pid of ck.parent_clock_ids) {
-          if (this.clockById.has(pid) && pid !== ck.id && !plist.includes(pid)) {
-            plist.push(pid)
-          }
+      if (isSdcDeclared(ck) && Boolean(ck.is_generated)) {
+        if (
+          ck.parent_clock_id !== undefined &&
+          ck.parent_clock_id !== null &&
+          ck.parent_clock_id !== ck.id &&
+          isSdcDeclared(this.clockById.get(ck.parent_clock_id))
+        ) {
+          plist.push(ck.parent_clock_id)
         }
-      }
-      if (plist.length === 0) {
-        for (const ip of inferredClockParents.get(ck.id) || []) {
-          if (this.clockById.has(ip) && ip !== ck.id && !plist.includes(ip)) {
-            plist.push(ip)
+        if (Array.isArray(ck.parent_clock_ids)) {
+          for (const pid of ck.parent_clock_ids) {
+            if (pid !== ck.id && isSdcDeclared(this.clockById.get(pid)) && !plist.includes(pid)) {
+              plist.push(pid)
+            }
           }
         }
       }
@@ -1112,6 +1168,11 @@ export class CtsPackStore {
     return chain.reverse()
   }
 
+  isClockSdc(clockId: number): boolean {
+    const ck = this.clockById.get(clockId)
+    return Boolean(ck && (ck.clock_origin === undefined || ck.clock_origin === 'sdc'))
+  }
+
   isClockInferred(clockId: number): boolean {
     const ck = this.clockById.get(clockId)
     return Boolean(ck?.clock_origin && ck.clock_origin.startsWith('inferred_'))
@@ -1119,8 +1180,17 @@ export class CtsPackStore {
 
   isClockGenerated(clockId: number): boolean {
     const ck = this.clockById.get(clockId)
-    if (ck?.clock_origin && ck.clock_origin.startsWith('inferred_')) return false
-    return Boolean(ck?.is_generated || (this.parentClockIdById.get(clockId) ?? null) !== null)
+    if (!ck) return false
+    if (ck.clock_origin !== undefined && ck.clock_origin !== 'sdc') return false
+    return Boolean(ck.is_generated)
+  }
+
+  isSharedJoinNode(nodeId: number): boolean {
+    return this.sharedJoinNodeIds.has(nodeId)
+  }
+
+  getSharedPeerClockIds(clockId: number): number[] {
+    return this.sharedJoinByClockId.get(clockId)?.sharedPeerClockIds || []
   }
 
   collectSubtreeNodeIds(rootNodeId: number): Set<number> {

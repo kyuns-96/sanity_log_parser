@@ -1465,8 +1465,8 @@ export function CtsAnalyzerDock({
                         onClick={() => selectClockId(ck.id)}
                         title={`${ck.name} 클럭 패밀리로 필터`}
                       >
-                        <em className={`fp-cts-mg-badge ${store.isClockGenerated(ck.id) ? 'is-g' : 'is-m'}`}>
-                          {store.isClockGenerated(ck.id) ? 'G' : 'M'}
+                        <em className={`fp-cts-mg-badge ${store.isClockInferred(ck.id) ? 'is-g' : (store.isClockGenerated(ck.id) ? 'is-g' : 'is-m')}`}>
+                          {store.isClockInferred(ck.id) ? 'I' : (store.isClockGenerated(ck.id) ? 'G' : 'M')}
                         </em>
                         {ck.name}
                         {ck.gen_rule ? <small>{ck.gen_rule}</small> : null}
@@ -1509,6 +1509,9 @@ export function CtsAnalyzerDock({
                       const prevNodeIdx = prevSt && prevSt.nodeId !== null ? store.nodeIdxById.get(prevSt.nodeId) : undefined
                       const prevClkId = prevNodeIdx !== undefined ? store.nodes.clockId[prevNodeIdx] : stageClkId
                       const clkChanged = idx > 0 && stageClkId !== prevClkId
+                      const isJoinTransition = Boolean(
+                        clkChanged && (store.clockSetById.has(stageClkId) || (st.nodeId !== null && store.isSharedJoinNode(st.nodeId))),
+                      )
                       return (
                         <tr
                           key={`${st.kind}-${st.idLabel}-${idx}`}
@@ -1522,12 +1525,13 @@ export function CtsAnalyzerDock({
                             {clkChanged && (
                               <span
                                 className="fp-cts-gen-tag"
+                                title={isJoinTransition ? '물리 배선 공유/합류 (clock_set · SDC 파생 계층 아님)' : undefined}
                                 style={{
                                   borderColor: clockColorHex(store.getPrimaryClockId(stageClkId), isDarkTheme),
                                   color: clockColorHex(store.getPrimaryClockId(stageClkId), isDarkTheme),
                                 }}
                               >
-                                {store.clockNameById.get(stageClkId)}
+                                {isJoinTransition ? `JOIN · ${store.clockNameById.get(stageClkId)}` : store.clockNameById.get(stageClkId)}
                               </span>
                             )}
                           </td>
@@ -2402,8 +2406,13 @@ export function CtsAnalyzerDock({
                     const displaySkew = hasDagKids ? family.globalSkew : ck.global_skew_ps
                     const displayOob = hasDagKids ? family.familyOob : family.directOob
                     const parentIds = store.parentClockIdsById.get(ck.id) || []
+                    const sharedPeerIds = store.getSharedPeerClockIds(ck.id)
+                    const isInf = store.isClockInferred(ck.id)
                     const multiParentLabel = parentIds.length > 1
-                      ? ` · MUX 공유 부모(${parentIds.map(pid => store.clockNameById.get(pid) || `clk_${pid}`).join(', ')})`
+                      ? ` · SDC 다중 부모(${parentIds.map(pid => store.clockNameById.get(pid) || `clk_${pid}`).join(', ')})`
+                      : ''
+                    const sharedPeerLabel = sharedPeerIds.length > 0
+                      ? ` · 물리 공유/합류(${sharedPeerIds.map(pid => store.clockNameById.get(pid) || `clk_${pid}`).join(', ')})`
                       : ''
 
                     return (
@@ -2412,8 +2421,8 @@ export function CtsAnalyzerDock({
                           className={`${isClkActive ? 'is-selected' : inActiveFam ? 'is-in-family' : ''}`}
                           onClick={() => selectClockId(ck.id)}
                           title={hasDagKids
-                            ? `${ck.name}${multiParentLabel} · 직접 ${family.directSinks.toLocaleString()} / 하위 ${family.descendantCount}개 포함 고유 ${family.familySinks.toLocaleString()} sinks`
-                            : `${ck.name}${multiParentLabel} · 고유 ${family.directSinks.toLocaleString()} sinks`}
+                            ? `${ck.name}${multiParentLabel}${sharedPeerLabel} · 직접 ${family.directSinks.toLocaleString()} / 하위 ${family.descendantCount}개 포함 고유 ${family.familySinks.toLocaleString()} sinks`
+                            : `${ck.name}${multiParentLabel}${sharedPeerLabel} · 고유 ${family.directSinks.toLocaleString()} sinks`}
                         >
                           <td className="is-mono is-cta-name" style={{ paddingLeft: `${5 + depth * 12}px` }}>
                             {canExpand ? (
@@ -2431,11 +2440,16 @@ export function CtsAnalyzerDock({
                             ) : (
                               <span className="fp-cts-exp-spacer" aria-hidden="true" />
                             )}
-                            <em className={`fp-cts-mg-badge ${isGenerated ? 'is-g' : 'is-m'}`}>{isGenerated ? 'G' : 'M'}</em>
+                            <em className={`fp-cts-mg-badge ${isInf ? 'is-g' : (isGenerated ? 'is-g' : 'is-m')}`}>{isInf ? 'I' : (isGenerated ? 'G' : 'M')}</em>
                             <i className="fp-cts-dot" style={{ background: clockColorHex(ck.id, isDarkTheme) }} aria-hidden="true" />
                             <b className="fp-cts-clk-lbl">{ck.name}</b>
                             {ck.gen_rule && <span className="fp-cts-rule-tag">{ck.gen_rule}</span>}
                             {parentIds.length > 1 && <span className="fp-cts-rule-tag" title={multiParentLabel.slice(3)}>MUX×{parentIds.length}</span>}
+                            {sharedPeerIds.length > 0 && (
+                              <span className="fp-cts-rule-tag" title={`물리 배선 공유/합류 (clock_set · 계층 부모 아님): ${sharedPeerIds.map(pid => store.clockNameById.get(pid) || `clk_${pid}`).join(', ')}`}>
+                                JOIN×{sharedPeerIds.length}
+                              </span>
+                            )}
                             {hasKids && !isExp && <span className="fp-cts-sub-cnt">+{family.descendantCount}</span>}
                           </td>
                           <td className="is-num is-mono">{displaySinks.toLocaleString()}</td>
