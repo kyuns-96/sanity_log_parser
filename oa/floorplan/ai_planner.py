@@ -42,7 +42,8 @@ TOP_COMMAND_SCHEMA_VERSION = "design_atlas.top_ai_command.v1"
 MAX_HOPS = 3
 MAX_ACTIONS_PER_PLAN = 16
 MAX_QUERIES_PER_PLAN = 4
-MAX_QUERY_LIMIT = 30
+MAX_QUERY_LIMIT = 80
+MAX_PATTERNS_PER_HIGHLIGHT = 200
 MAX_CONTEXT_BYTES = 64 * 1024
 MAX_QUERY_RESULTS_BYTES = 96 * 1024
 INTERACTIVE_MAX_OUTPUT_TOKENS = 1024
@@ -85,7 +86,8 @@ ALLOWED_ACTION_TYPES = frozenset({
     "view.set_ahb_highlight",
     "heatmap.set",
     "heatmap.set_delta",
-    # A3. Modules & Groups
+    # A3. Modules, Macros & Groups
+    "macros.highlight",
     "modules.highlight",
     "modules.color_all",
     "modules.clear",
@@ -223,6 +225,8 @@ ALLOWED_VERDICTS = frozenset({"PENDING", "PASS", "WARN", "ACTION", "N/A"})
 ALLOWED_OVERALL_VERDICTS = frozenset({"PENDING", "PASS", "WARN", "ACTION"})
 ALLOWED_COMPARE_LAYOUTS = frozenset({"row", "col", "grid"})
 ALLOWED_PACK_CORNERS = frozenset({"bottom_left", "top_left", "bottom_right", "top_right", "left", "right", "top", "bottom"})
+ALLOWED_SPATIAL_SIDES = frozenset({"left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"})
+ALLOWED_MACRO_HIGHLIGHT_KINDS = frozenset({"all", "sram", "ip", "macro", "non_sram"})
 ALLOWED_PACK_FLOWS = frozenset({"column_first", "row_first"})
 ALLOWED_PACK_SORTS = frozenset({"width_desc", "height_desc", "area_desc", "name"})
 ALLOWED_TOP_PROTOCOLS = frozenset({"ALL", "AHB", "AXI", "APB", "DATA", "CLK", "IRQ", "CTRL", "OTHER"})
@@ -245,18 +249,21 @@ _REVIEW_CORE_PROMPT = """Floorplan Review 뷰어 제어 AI. 설명·마크다운
    (실제 P&R/라우팅/ECO/IR/STA/DEF다운로드, 미로드 팩, 읽기전용 저장은 반드시 unsupported)
 
 핵심 사용 규칙:
-- 셀(매크로/FF/래치/일반셀)·넷·핀의 이름·좌표·종류가 필요하면 추측하지 말고 먼저 mode:"query"로 get_cells / get_nets / get_pins 를 호출하세요.
-- get_cells 결과는 각 셀의 name, cell_type("macro"|"ff"|"lat"|"normal"), x, y(µm), bbox, module, master 등을 반환합니다.
+- 셀(매크로/SRAM/FF/래치/일반셀)·넷·핀의 이름·좌표·종류·개수가 필요하면 추측하지 말고 먼저 mode:"query"로 get_cells / get_nets / get_pins 를 호출하세요.
+- get_cells 결과는 각 셀의 name, cell_type("macro"|"ff"|"lat"|"normal"), sub_kind("sram"|"ip"|"macro"...), x, y(µm), bbox, module, master 등을 반환합니다.
+- SRAM·Hard IP·Hard Macro 색칠은 `macros.highlight`(종류 kind, 위치 side/bbox, 이름·마스터 patterns, master, bistGroup, module 직접 지원)를 우선 사용하세요. `modules.highlight`/`modules.create_group`도 모듈 경로뿐 아니라 매크로 이름·마스터·위치 필터를 함께 지원합니다.
 - 좌표·종류·개수 확인처럼 질문만 한 경우 조회 후 mode:"reply"로 답하고, 화면 이동·색칠·히트맵 변경이 필요하면 mode:"execute"로 실행하세요.
 
 기본 Actions (선택 pane?:"focused"|"primary"|"all"|1..4):
 - 포커스/이동: camera.fit{}, camera.pan_zoom{zoom?,panX?,panY?}, camera.focus_point{x,y,minZoom?}, camera.focus_bbox{bbox:[x0,y0,x1,y1]}, camera.focus_cell{name,x?,y?,minZoom?}, camera.focus_macro{query,select?}, camera.focus_module{query,highlight?}, viewport.set_fullscreen{enabled}
-- 색칠/모듈: modules.highlight{patterns:[...],color?,clearPrevious?,focusFirst?}, modules.color_all{enabled?}, modules.clear{}, modules.create_group{groupName,patterns:[...],color?,clearPrevious?}
+- 매크로/SRAM 색칠: macros.highlight{kind?:"all"|"sram"|"ip"|"macro"|"non_sram",side?:"left"|"right"|"top"|"bottom"|"top_left"|"top_right"|"bottom_left"|"bottom_right",bbox?:[x0,y0,x1,y1],patterns?:[...],master?,bistGroup?,module?,color?,groupName?,clearPrevious?,focusFirst?,distinctColors?}
+- 색칠/모듈: modules.highlight{patterns?:[...],kind?,side?,bbox?,master?,bistGroup?,module?,color?,clearPrevious?,focusFirst?}, modules.color_all{enabled?}, modules.clear{}, modules.create_group{groupName,patterns?:[...],kind?,side?,bbox?,master?,bistGroup?,module?,color?,clearPrevious?}
 - 히트맵/레이어: heatmap.set{mode:"off"|"cell_fc"|"vt_ratio"|"routing_density",vtMinLvtPct?,routingLayer?,routingMinPct?}, heatmap.set_delta{enabled,compareStep?,compareFpId?}, view.set_layers{layers:{cellOutline?,density?,halo?,bounds?,notches?,labels?,pins?,pinLabels?,datapaths?,reviewPins?,diffOverlay?}}, view.set_color_by{colorBy:"kind"|"bist",bistGroup?}, view.set_cell_style{labelMode:"auto"|"number"|"focus"|"off"}, view.set_ahb_highlight{enabled}
 - 탭/분할/비교: tabs.create{title?}, tabs.select{tabId?,index?,title?}, tabs.rename{title,tabId?}, tabs.close{tabId?}, split.split{axis:"row"|"col",sourcePane?,targetStep?}, split.compare{layout?:"row"|"col"|"grid",cameraSync?:bool,panes:[{project?,block?,version?,step?,fpId?,densityMap?,vtMinLvtPct?,routingLayer?,routingMinPct?,ctsEnabled?,ctsColorBy?,colorBy?}](2~4)}, split.focus{pane:1..4}, split.close{pane?}, split.unsplit_all{}, split.swap{}, split.set_camera_sync{enabled}
 - 기타: scope.switch_step{step?,fpId?}, scope.set_compare{step?,fpId?}, ui.set_inspector_tab{tab:"layout"|"cts"|"metrics"|"review"}, ui.set_floating_panel{panel:"mod"|"cts"|"pt"|"nav",open}, preset.apply{name,mode?}, ruler.measure{from,to,manhattan?}, ruler.clear{}, pt.control{action,pathId?,showWaypoints?}, tool.set{tool:"inspect"|"ruler"|"pin"|"sandbox"}, capture.snapshot{caption?}
-예시1(조회): {"mode":"query","reply":"u_alu 모듈의 FF 셀 좌표와 종류를 조회합니다.","queries":[{"type":"get_cells","module":"u_alu","cellType":"ff","limit":20}]}
-예시2(실행): {"mode":"execute","reply":"해당 셀 위치로 확대합니다.","actions":[{"type":"camera.focus_cell","name":"u_alu/reg_0","x":412.5,"y":538.2,"minZoom":8}]}"""
+예시1(조회): {"mode":"query","reply":"가운데 기준 왼쪽의 SRAM 목록과 좌표를 조회합니다.","queries":[{"type":"get_cells","cellType":"sram","side":"left","limit":60}]}
+예시2(SRAM 색칠): {"mode":"execute","reply":"가운데 기준 왼쪽 SRAM들을 색칠합니다.","actions":[{"type":"macros.highlight","kind":"sram","side":"left","groupName":"왼쪽 SRAM"}]}
+예시3(셀 이동): {"mode":"execute","reply":"해당 셀 위치로 확대합니다.","actions":[{"type":"camera.focus_cell","name":"u_alu/reg_0","x":412.5,"y":538.2,"minZoom":8}]}"""
 
 _REVIEW_CTS_SECTION = """
 CTS Actions (has_cts_pack=true일 때만):
@@ -281,13 +288,13 @@ _REVIEW_CHECKLIST_SECTION = """
 
 _REVIEW_QUERY_SECTION = """
 조회 툴 (mode="query", queries 배열에 사용):
-1) get_cells{pattern?, cellType?:"all"|"macro"|"sram"|"ip"|"ff"|"lat"|"seq"|"normal", module?, bbox?:[x0,y0,x1,y1], near?:[x,y], radiusUm?, master?, bistGroup?, limit?}
-   -> 매크로·FF·래치·일반셀(normal)의 이름, cell_type, 좌표(x,y,bbox), 모듈, 마스터 반환
+1) get_cells{pattern?, cellType?:"all"|"macro"|"sram"|"ip"|"ff"|"lat"|"seq"|"normal", module?, side?:"left"|"right"|"top"|"bottom"|"top_left"|"top_right"|"bottom_left"|"bottom_right", bbox?:[x0,y0,x1,y1], near?:[x,y], radiusUm?, master?, bistGroup?, limit?:1..80}
+   -> 매크로·SRAM·FF·래치·일반셀(normal)의 이름, cell_type, sub_kind, 좌표(x,y,bbox), 모듈, 마스터 반환
 2) get_nets{pattern?, netType?:"all"|"signal"|"clock"|"bus", layer?, bbox?:[x0,y0,x1,y1], limit?}
    -> 신호 넷(DAFPNET1)·클럭 넷(CTS)·TOP 버스의 이름, 레이어, 길이(µm), 중심/bbox 반환
 3) get_pins{pattern?, cell?, pinScope?:"all"|"port"|"macro"|"cell", direction?:"INPUT"|"OUTPUT"|"INOUT"|"FEEDTHRU", side?:"L"|"R"|"B"|"T", layer?, bbox?:[x0,y0,x1,y1], limit?}
    -> 포트 핀 및 매크로/셀 물리 핀의 이름, 방향, 레이어, 변(side), 좌표(x,y) 반환
-4) 보조 조회: query.modules{pattern?,parentPath?,maxDepth?,sortBy?,limit?}, query.cts_clocks{pattern?,limit?}, query.cts_sinks{clock?,status?,sortBy?,limit?}, query.hotspots{mode,routingLayer?,thresholdPct?,topN?}, query.bounds_oob{limit?}, query.metrics{pattern?,limit?}, query.steps{}, query.versions{pattern?,limit?}, query.checklist_views{itemQuery?}, query.sandbox_drc{}"""
+4) 보조 조회: query.macros{pattern?,master?,kind?,bistGroup?,side?,bbox?:[x0,y0,x1,y1],sortBy?,limit?:1..80}, query.modules{pattern?,parentPath?,maxDepth?,sortBy?,limit?}, query.cts_clocks{pattern?,limit?}, query.cts_sinks{clock?,status?,sortBy?,limit?}, query.hotspots{mode,routingLayer?,thresholdPct?,topN?}, query.bounds_oob{limit?}, query.metrics{pattern?,limit?}, query.steps{}, query.versions{pattern?,limit?}, query.checklist_views{itemQuery?}, query.sandbox_drc{}"""
 
 _COMPUTE_SECTION = """
 계산 툴 (면적·거리·합계·평균·비율·Util·개수·좌표 산출 등 숫자 계산은 암산하지 말고 반드시 사용):
@@ -843,6 +850,9 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "top_n": "topN",
     "cell_type": "cellType",
     "cell_kind": "cellType",
+    "macro_kind": "kind",
+    "target_kind": "kind",
+    "distinct_colors": "distinctColors",
     "net_type": "netType",
     "pin_scope": "pinScope",
     "radius_um": "radiusUm",
@@ -1266,6 +1276,19 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "highlight": "modules.highlight",
             "highlight_modules": "modules.highlight",
             "color_modules": "modules.highlight",
+            "highlight_macros": "macros.highlight",
+            "color_macros": "macros.highlight",
+            "paint_macros": "macros.highlight",
+            "highlight_sram": "macros.highlight",
+            "highlight_srams": "macros.highlight",
+            "color_sram": "macros.highlight",
+            "color_srams": "macros.highlight",
+            "paint_sram": "macros.highlight",
+            "paint_srams": "macros.highlight",
+            "macro.highlight": "macros.highlight",
+            "macro.color": "macros.highlight",
+            "macros.color": "macros.highlight",
+            "macros.create_group": "macros.highlight",
             "color_all": "modules.color_all",
             "clear_highlight": "modules.clear",
             "measure": "ruler.measure",
@@ -1279,6 +1302,21 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
         norm["targets"] = [norm["targets"].strip()]
     if "patterns" in norm and isinstance(norm["patterns"], str) and norm["patterns"].strip():
         norm["patterns"] = [norm["patterns"].strip()]
+    if atype in {"macros.highlight", "modules.highlight", "modules.create_group"} and not norm.get("patterns"):
+        for alt_pk in ("pattern", "names", "cells", "macros", "targets", "insts"):
+            val = norm.get(alt_pk)
+            if isinstance(val, str) and val.strip():
+                norm["patterns"] = [val.strip()]
+                break
+            if isinstance(val, list) and val:
+                norm["patterns"] = val
+                break
+    if atype == "macros.highlight" and not norm.get("kind"):
+        raw_t_low = str(raw_type).strip().lower()
+        if "sram" in raw_t_low:
+            norm["kind"] = "sram"
+        elif norm.get("cellType"):
+            norm["kind"] = norm["cellType"]
     if "layout" in norm and isinstance(norm["layout"], str):
         mapped_l = _KO_LAYOUT_MAP.get(norm["layout"].strip().lower())
         if mapped_l:
@@ -1587,25 +1625,81 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["compareFpId"] = _clean_str(raw.get("compareFpId"), 120)
         return out
 
-    if action_type in {"modules.highlight", "modules.create_group"}:
+    if action_type in {"macros.highlight", "modules.highlight", "modules.create_group"}:
+        _side_map = {
+            "left": "left", "l": "left", "w": "left", "west": "left", "왼쪽": "left", "좌": "left", "좌측": "left", "좌반": "left", "왼쪽절반": "left",
+            "right": "right", "r": "right", "e": "right", "east": "right", "오른쪽": "right", "우": "right", "우측": "right", "우반": "right", "오른쪽절반": "right",
+            "top": "top", "t": "top", "n": "top", "north": "top", "위": "top", "위쪽": "top", "상": "top", "상단": "top", "상반": "top",
+            "bottom": "bottom", "b": "bottom", "s": "bottom", "south": "bottom", "아래": "bottom", "아래쪽": "bottom", "하": "bottom", "하단": "bottom", "하반": "bottom",
+            "top_left": "top_left", "topleft": "top_left", "nw": "top_left", "좌상": "top_left", "좌상단": "top_left", "왼쪽위": "top_left",
+            "top_right": "top_right", "topright": "top_right", "ne": "top_right", "우상": "top_right", "우상단": "top_right", "오른쪽위": "top_right",
+            "bottom_left": "bottom_left", "bottomleft": "bottom_left", "sw": "bottom_left", "좌하": "bottom_left", "좌하단": "bottom_left", "왼쪽아래": "bottom_left",
+            "bottom_right": "bottom_right", "bottomright": "bottom_right", "se": "bottom_right", "우하": "bottom_right", "우하단": "bottom_right", "오른쪽아래": "bottom_right",
+        }
+        _kind_map = {
+            "all": "all", "전체": "all", "모두": "all",
+            "sram": "sram", "srams": "sram", "memory": "sram", "mem": "sram", "메모리": "sram",
+            "ip": "ip", "hard_ip": "ip", "hardip": "ip", "하드ip": "ip",
+            "macro": "macro", "macros": "macro", "hard_macro": "macro", "hardmacro": "macro", "매크로": "macro", "하드매크로": "macro",
+            "non_sram": "non_sram", "nonsram": "non_sram", "non-sram": "non_sram",
+        }
         pats = raw.get("patterns")
-        if not isinstance(pats, list):
-            return None
-        cleaned_pats = [s for s in (_clean_str(p, 240) for p in pats[:30]) if s]
-        if not cleaned_pats:
-            return None
-        out["patterns"] = cleaned_pats
-        if action_type == "modules.create_group":
+        cleaned_pats: list[str] = []
+        if isinstance(pats, list):
+            cleaned_pats = [s for s in (_clean_str(p, 240) for p in pats[:MAX_PATTERNS_PER_HIGHLIGHT]) if s]
+        elif isinstance(pats, str) and pats.strip():
+            s = _clean_str(pats, 240)
+            if s:
+                cleaned_pats = [s]
+        if cleaned_pats:
+            out["patterns"] = cleaned_pats
+
+        raw_kind = _clean_str(raw.get("kind") or raw.get("cellType"), 40)
+        if raw_kind:
+            mk = _kind_map.get(raw_kind.lower().replace("-", "_").replace(" ", ""))
+            if mk in ALLOWED_MACRO_HIGHLIGHT_KINDS:
+                out["kind"] = mk
+
+        raw_side = _clean_str(raw.get("side") or raw.get("region") or raw.get("corner"), 40)
+        if raw_side:
+            ms = _side_map.get(raw_side.lower().replace("-", "_").replace(" ", ""))
+            if ms in ALLOWED_SPATIAL_SIDES:
+                out["side"] = ms
+
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
+
+        for sk in ("master", "bistGroup", "module"):
+            sv = _clean_str(raw.get(sk), 200)
+            if sv:
+                out[sk] = sv
+
+        has_filter = any(k in out for k in ("patterns", "kind", "side", "bbox", "master", "bistGroup", "module"))
+        if action_type == "macros.highlight":
+            if not has_filter:
+                out["kind"] = "all"
             gn = _clean_str(raw.get("groupName"), 80)
-            if not gn:
+            if gn:
+                out["groupName"] = gn
+            dc = _coerce_bool(raw.get("distinctColors"))
+            if dc is not None:
+                out["distinctColors"] = dc
+        elif action_type == "modules.create_group":
+            gn = _clean_str(raw.get("groupName"), 80)
+            if not gn or not has_filter:
                 return None
             out["groupName"] = gn
+        else:
+            if not has_filter:
+                return None
+
         if _clean_str(raw.get("color"), 32):
             out["color"] = _clean_str(raw.get("color"), 32)
         cp = _coerce_bool(raw.get("clearPrevious"))
         if cp is not None:
             out["clearPrevious"] = cp
-        if action_type == "modules.highlight":
+        if action_type in {"macros.highlight", "modules.highlight"}:
             ff = _coerce_bool(raw.get("focusFirst"))
             if ff is not None:
                 out["focusFirst"] = ff
@@ -2279,6 +2373,16 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
     lim = _coerce_num(raw.get("limit"))
     if lim is not None:
         out["limit"] = max(1, min(MAX_QUERY_LIMIT, int(lim)))
+    _spatial_side_map = {
+        "left": "left", "l": "left", "w": "left", "west": "left", "왼쪽": "left", "좌": "left", "좌측": "left", "좌반": "left",
+        "right": "right", "r": "right", "e": "right", "east": "right", "오른쪽": "right", "우": "right", "우측": "right", "우반": "right",
+        "top": "top", "t": "top", "n": "top", "north": "top", "위": "top", "위쪽": "top", "상": "top", "상단": "top",
+        "bottom": "bottom", "b": "bottom", "s": "bottom", "south": "bottom", "아래": "bottom", "아래쪽": "bottom", "하": "bottom", "하단": "bottom",
+        "top_left": "top_left", "topleft": "top_left", "nw": "top_left", "좌상": "top_left", "좌상단": "top_left", "왼쪽위": "top_left",
+        "top_right": "top_right", "topright": "top_right", "ne": "top_right", "우상": "top_right", "우상단": "top_right", "오른쪽위": "top_right",
+        "bottom_left": "bottom_left", "bottomleft": "bottom_left", "sw": "bottom_left", "좌하": "bottom_left", "좌하단": "bottom_left", "왼쪽아래": "bottom_left",
+        "bottom_right": "bottom_right", "bottomright": "bottom_right", "se": "bottom_right", "우하": "bottom_right", "우하단": "bottom_right", "오른쪽아래": "bottom_right",
+    }
     if qtype == "get_cells":
         if _clean_str(raw.get("pattern"), 200):
             out["pattern"] = _clean_str(raw.get("pattern"), 200)
@@ -2289,6 +2393,11 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
                 out["cellType"] = ct
         if _clean_str(raw.get("module"), 240):
             out["module"] = _clean_str(raw.get("module"), 240)
+        side_raw = _clean_str(raw.get("side") or raw.get("region"), 40)
+        if side_raw:
+            ms = _spatial_side_map.get(side_raw.lower().replace("-", "_").replace(" ", ""))
+            if ms in ALLOWED_SPATIAL_SIDES:
+                out["side"] = ms
         bbox = _clean_bbox(raw.get("bbox"))
         if bbox is not None:
             out["bbox"] = bbox
@@ -2365,6 +2474,15 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         sv = _clean_str(raw.get(sk), 200)
         if sv:
             out[sk] = sv
+    if qtype == "query.macros":
+        side_raw = _clean_str(raw.get("side") or raw.get("region"), 40)
+        if side_raw:
+            ms = _spatial_side_map.get(side_raw.lower().replace("-", "_").replace(" ", ""))
+            if ms in ALLOWED_SPATIAL_SIDES:
+                out["side"] = ms
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
     md = _coerce_num(raw.get("maxDepth"))
     if md is not None:
         out["maxDepth"] = max(1, min(12, int(md)))
