@@ -49,7 +49,8 @@ export interface TopBusLink {
   dst_side?: 'L' | 'R' | 'B' | 'T' | null
   src_pins?: string[]
   dst_pins?: string[]
-  source: 'def_net' | 'auto_match' | 'manual' | 'csv'
+  /** `corporate`: VWP TopBusResolver (사내 구현) 결과. `manual`/`csv`: 사용자가 직접 입력. */
+  source: 'corporate' | 'manual' | 'csv'
   color?: string | null
   note?: string
 }
@@ -1659,7 +1660,7 @@ export function resolveAllTopBuses(
 }
 
 // ---------------------------------------------------------------------------
-// Automatic Port-Name Bus Matching across Sub-block DBs & Custom Pins
+// Manual / CSV bus input helpers (bus connectivity itself comes from the corporate VWP TopBusResolver)
 // ---------------------------------------------------------------------------
 
 const AHB_CHAN_RE = /(?:^|_)(?:hreadyout|hmastlock|hready_in|hready_out|haddr|hwdata|hrdata|htrans|hwrite|hsize|hburst|hprot|hready|hresp|hsel|hlock)(?:_i|_o|_n|_b)?$/i
@@ -1677,165 +1678,6 @@ export function inferProtocolFromName(name: string): TopBusProtocol {
   if (/(?:^|_)(?:data|dq|tx|rx|pix|dma|ddr|pcie|serdes|noc|pkt)(?:_|\d|$)/i.test(s)) return 'DATA'
   if (/(?:^|_)(?:ctrl|cfg|csr|rst|reset|req|ack|valid|ready|dbg|dft|bist)(?:_|\d|$)/i.test(s)) return 'CTRL'
   return 'OTHER'
-}
-
-function normalizePortMatchStem(pinName: string): { stem: string; busKey: string; protocol: TopBusProtocol; width: number } {
-  const rangeM = /\[(\d+):(\d+)\]$/.exec(pinName)
-  const width = rangeM ? Math.abs(Number(rangeM[1]) - Number(rangeM[2])) + 1 : 1
-  const noBit = pinName.replace(/(?:\[\d+(?::\d+)?\]|<\d+(?::\d+)?>|_\d+)$/g, '')
-  // Strip directional prefixes/suffixes so `o_ahb_gpu_haddr` matches `i_ahb_gpu_haddr`
-  // and `m0_ahb_gpu_haddr` matches `s0_ahb_gpu_haddr`
-  const noDir = noBit
-    .replace(/^(?:i|o|io|in|out|tx|rx)_+/i, '')
-    .replace(/_+(?:i|o|io|in|out)$/i, '')
-    .replace(/^(?:m\d*|s\d*|mst\d*|slv\d*)_+(?=(?:ahb|axi|apb)_)/i, '')
-  const proto = inferProtocolFromName(noDir)
-  let busKey = noDir
-  if (proto === 'AHB') busKey = noDir.replace(AHB_CHAN_RE, '').replace(/_+$/g, '') || 'ahb_bus'
-  else if (proto === 'AXI') busKey = noDir.replace(AXI_CHAN_RE, '').replace(/_+$/g, '') || 'axi_bus'
-  else if (proto === 'APB') busKey = noDir.replace(APB_CHAN_RE, '').replace(/_+$/g, '') || 'apb_bus'
-  return { stem: noDir.toLowerCase(), busKey: busKey.toLowerCase(), protocol: proto, width }
-}
-
-export function autoMatchSubblockBuses(
-  plan: TopFloorplanPlan,
-  bundlesByFpId: Record<string, TopSubblockBundle>,
-): TopBusLink[] {
-  interface PinEntry {
-    inst: string
-    pin: PinMarker
-    stem: string
-    busKey: string
-    protocol: TopBusProtocol
-    width: number
-  }
-  const byStem = new Map<string, PinEntry[]>()
-  const pushPin = (inst: string, pin: PinMarker) => {
-    const norm = normalizePortMatchStem(pin.name)
-    if (!norm.stem || norm.stem.length < 3) return
-    const list = byStem.get(norm.stem) || []
-    list.push({ inst, pin, ...norm })
-    byStem.set(norm.stem, list)
-  }
-
-  for (const sb of plan.subblocks) {
-    const bundle = sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
-    for (const p of getEffectiveSubblockPins(sb, bundle)) {
-      pushPin(sb.inst_name, p)
-    }
-  }
-  for (const tp of plan.top_pins) {
-    pushPin(TOP_IO_INST, tp)
-  }
-
-  interface Acc {
-    busName: string
-    protocol: TopBusProtocol
-    srcInst: string
-    dstInst: string
-    bits: number
-    srcPins: PinMarker[]
-    dstPins: PinMarker[]
-    seenPairs: Set<string>
-  }
-  const accMap = new Map<string, Acc>()
-
-  for (const entries of byStem.values()) {
-    const distinctInsts = new Set(entries.map(e => e.inst))
-    if (distinctInsts.size < 2 || distinctInsts.size > 8) continue
-    // Pair OUTPUT drivers with INPUT/INOUT receivers (or Top IO INPUT with block INPUT)
-    const drivers = entries.filter(e =>
-      e.inst === TOP_IO_INST ? e.pin.direction === 'INPUT' : e.pin.direction === 'OUTPUT',
-    )
-    const receivers = entries.filter(e =>
-      e.inst === TOP_IO_INST ? e.pin.direction === 'OUTPUT' : e.pin.direction !== 'OUTPUT',
-    )
-    const pairs: [PinEntry, PinEntry][] = []
-    if (drivers.length > 0 && receivers.length > 0) {
-      for (const d of drivers) {
-        for (const r of receivers) {
-          if (d.inst !== r.inst) pairs.push([d, r])
-        }
-      }
-    } else {
-      for (let i = 0; i < entries.length; i++) {
-        for (let j = i + 1; j < entries.length; j++) {
-          if (entries[i].inst !== entries[j].inst) pairs.push([entries[i], entries[j]])
-        }
-      }
-    }
-    for (const [a, b] of pairs) {
-      // Canonical unordered pair key so bidirectional AHB/AXI signals merge into one bus
-      const [i0, i1] = a.inst <= b.inst ? [a.inst, b.inst] : [b.inst, a.inst]
-      const gKey = `${i0}::${i1}::${a.busKey}`
-      let acc = accMap.get(gKey)
-      if (!acc) {
-        acc = {
-          busName: a.busKey.toUpperCase(),
-          protocol: a.protocol,
-          srcInst: a.inst,
-          dstInst: b.inst,
-          bits: 0,
-          srcPins: [],
-          dstPins: [],
-          seenPairs: new Set(),
-        }
-        accMap.set(gKey, acc)
-      }
-      const pKey = `${a.inst}:${a.pin.name}->${b.inst}:${b.pin.name}`
-      if (acc.seenPairs.has(pKey)) continue
-      acc.seenPairs.add(pKey)
-      acc.bits += Math.max(a.width, b.width)
-      if (a.inst === acc.srcInst) {
-        acc.srcPins.push(a.pin)
-        acc.dstPins.push(b.pin)
-      } else {
-        acc.srcPins.push(b.pin)
-        acc.dstPins.push(a.pin)
-      }
-    }
-  }
-
-  const sbByInst = new Map(plan.subblocks.map(s => [s.inst_name, s]))
-  const summarizePins = (inst: string, pins: PinMarker[]) => {
-    if (!pins.length) return { xy: null as [number, number] | null, span: null as [number, number, number, number] | null, side: null as 'L' | 'R' | 'B' | 'T' | null }
-    const cx = Math.round((pins.reduce((s, p) => s + p.x, 0) / pins.length) * 100) / 100
-    const cy = Math.round((pins.reduce((s, p) => s + p.y, 0) / pins.length) * 100) / 100
-    const span: [number, number, number, number] = [
-      Math.round(Math.min(...pins.map(p => p.x)) * 100) / 100,
-      Math.round(Math.min(...pins.map(p => p.y)) * 100) / 100,
-      Math.round(Math.max(...pins.map(p => p.x)) * 100) / 100,
-      Math.round(Math.max(...pins.map(p => p.y)) * 100) / 100,
-    ]
-    const sb = sbByInst.get(inst)
-    const side = sb ? inferLocalSide(cx, cy, sb.width, sb.height) : pins[0].side
-    return { xy: [cx, cy] as [number, number], span, side }
-  }
-
-  const out: TopBusLink[] = []
-  let seq = 1
-  for (const acc of accMap.values()) {
-    const sInfo = summarizePins(acc.srcInst, acc.srcPins)
-    const dInfo = summarizePins(acc.dstInst, acc.dstPins)
-    out.push({
-      id: `auto_bus_${seq++}_${acc.busName.replace(/[^A-Za-z0-9_]/g, '_')}`,
-      bus_name: acc.busName,
-      protocol: acc.protocol,
-      src_inst: acc.srcInst,
-      dst_inst: acc.dstInst,
-      bit_width: Math.max(1, acc.bits),
-      src_local_xy: sInfo.xy,
-      dst_local_xy: dInfo.xy,
-      src_span: sInfo.span,
-      dst_span: dInfo.span,
-      src_side: sInfo.side,
-      dst_side: dInfo.side,
-      src_pins: Array.from(new Set(acc.srcPins.map(p => p.name))).slice(0, 16),
-      dst_pins: Array.from(new Set(acc.dstPins.map(p => p.name))).slice(0, 16),
-      source: 'auto_match',
-    })
-  }
-  return out
 }
 
 export function parseTopBusCsv(
@@ -2051,9 +1893,10 @@ export function buildTopPlanFromScene(
     y: Math.round((p.y - y0) * 10) / 10,
   }))
 
-  const defLinks: TopBusLink[] = Array.isArray((scene as FloorplanScene & { top_bus_links?: TopBusLink[] }).top_bus_links)
-    ? ((scene as FloorplanScene & { top_bus_links?: TopBusLink[] }).top_bus_links || []).map(l => ({ ...l }))
-    : []
+  // 이전 이름 추정(def_net/auto_match) 링크는 버리고 사내 TopBusResolver 결과(corporate)만 사용한다.
+  const defLinks: TopBusLink[] = (scene.top_bus_links || [])
+    .filter(l => l.source === 'corporate')
+    .map(l => ({ ...l }))
 
   return {
     base_fp_version_id: baseFpVersionId,

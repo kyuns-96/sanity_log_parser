@@ -1,6 +1,5 @@
 import type { Orient } from './floorplanApi'
 import {
-  autoMatchSubblockBuses,
   computeSubblockUtil,
   computeTopPlanSummary,
   computeAutoFitSize,
@@ -69,7 +68,6 @@ export interface TopCommandHost {
   redo: () => void
   swapSubblockToRealDb: (instName: string, blockId: string, blockName: string, fpVersionId: string) => Promise<void>
   switchSubblockToBlackbox: (instName: string) => void
-  autoMatchBuses: () => void
   savePlan: (override?: { title?: string; note?: string }) => Promise<void>
   deletePlan: (planId: string) => Promise<void>
   selectSavedPlan: (planId: string) => void
@@ -218,6 +216,7 @@ export function buildTopContextDigest(host: TopCommandHost): Record<string, unkn
       bit_width: b.link.bit_width,
       manhattan_um: Math.round(b.manhattanUm),
       facing: b.facing,
+      source: b.link.source,
     }))
 
   const catalogBlocks = (catalog?.blocks || []).slice(0, 20).map(blk => ({
@@ -254,6 +253,11 @@ export function buildTopContextDigest(host: TopCommandHost): Record<string, unkn
       target_util_pct: plan.target_util_pct,
       subblock_count: plan.subblocks.length,
       bus_count: plan.bus_links.length,
+      // corporate = VWP 사내 TopBusResolver 결과(자동 추정 없음), manual/csv = 사용자 입력
+      bus_source_counts: plan.bus_links.reduce<Record<string, number>>((acc, l) => {
+        acc[l.source] = (acc[l.source] || 0) + 1
+        return acc
+      }, {}),
     },
     summary: {
       packing_ratio_pct: round1(summary.packingRatioPct),
@@ -995,33 +999,6 @@ export async function executeTopActions(
           break
         }
 
-        case 'top.auto_match_buses': {
-          if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
-            break
-          }
-          const matched = autoMatchSubblockBuses(workingPlan, bundlesByFpId)
-          if (matched.length === 0) {
-            applied.push({ type: action.type, label, detail: '공통 포트명 신규 매칭 0건' })
-            break
-          }
-          const kept = workingPlan.bus_links.filter(l => l.source !== 'auto_match')
-          const existingKeys = new Set(
-            kept.map(l => {
-              const [a, b] = l.src_inst <= l.dst_inst ? [l.src_inst, l.dst_inst] : [l.dst_inst, l.src_inst]
-              return `${a}::${b}::${l.bus_name.toLowerCase()}`
-            }),
-          )
-          const fresh = matched.filter(m => {
-            const [a, b] = m.src_inst <= m.dst_inst ? [m.src_inst, m.dst_inst] : [m.dst_inst, m.src_inst]
-            return !existingKeys.has(`${a}::${b}::${m.bus_name.toLowerCase()}`)
-          })
-          workingPlan = { ...workingPlan, bus_links: [...fresh, ...kept] }
-          workingDirty = true
-          applied.push({ type: action.type, label, detail: `신규 ${fresh.length}건 매칭 (총 ${fresh.length + kept.length}건)` })
-          break
-        }
-
         case 'top.add_bus_link': {
           if (!workingPlan) {
             skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
@@ -1465,12 +1442,11 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     }
   }
 
-  // Auto match buses
+  // Bus auto-matching was removed: connectivity comes only from the corporate VWP TopBusResolver
   if (/(포트|버스).*(자동\s*매칭|매칭|auto\s*match)|auto\s*match/i.test(text)) {
     return {
-      mode: 'execute',
-      reply: 'Sub-block 공통 포트명 기준으로 버스를 자동 매칭합니다.',
-      actions: [{ type: 'top.auto_match_buses' }],
+      mode: 'unsupported',
+      reply: '포트명 자동 매칭은 제공하지 않습니다. TOP 버스 연결은 VWP 사내 버스 resolver가 기준 DEF 업로드 시 생성하며, 필요하면 버스를 직접 추가하거나 CSV로 가져오세요.',
     }
   }
 

@@ -502,7 +502,7 @@ export function buildDemoScene(
           dst_side: 'L',
           src_pins: ['ahb_cpu_gpu_haddr[31:0]', 'ahb_cpu_gpu_hwdata[31:0]', 'ahb_cpu_gpu_hrdata[31:0]', 'ahb_cpu_gpu_htrans[1:0]', 'ahb_cpu_gpu_hready'],
           dst_pins: ['ahb_cpu_gpu_haddr[31:0]', 'ahb_cpu_gpu_hwdata[31:0]', 'ahb_cpu_gpu_hrdata[31:0]', 'ahb_cpu_gpu_htrans[1:0]', 'ahb_cpu_gpu_hready'],
-          source: 'def_net',
+          source: 'corporate',
         },
         {
           id: 'def_bus_2',
@@ -519,7 +519,7 @@ export function buildDemoScene(
           dst_side: 'T',
           src_pins: ['ahb_cpu_npu_haddr[31:0]', 'ahb_cpu_npu_hwdata[31:0]', 'ahb_cpu_npu_hrdata[31:0]', 'ahb_cpu_npu_hsel'],
           dst_pins: ['ahb_cpu_npu_haddr[31:0]', 'ahb_cpu_npu_hwdata[31:0]', 'ahb_cpu_npu_hrdata[31:0]', 'ahb_cpu_npu_hsel'],
-          source: 'def_net',
+          source: 'corporate',
         },
         {
           id: 'def_bus_3',
@@ -536,7 +536,7 @@ export function buildDemoScene(
           dst_side: 'T',
           src_pins: ['axi_ddr0_awaddr[39:0]', 'axi_ddr0_wdata[127:0]', 'axi_ddr0_rdata[127:0]'],
           dst_pins: ['axi_ddr0_awaddr[39:0]', 'axi_ddr0_wdata[127:0]', 'axi_ddr0_rdata[127:0]'],
-          source: 'def_net',
+          source: 'corporate',
         },
         {
           id: 'def_bus_4',
@@ -553,7 +553,7 @@ export function buildDemoScene(
           dst_side: 'T',
           src_pins: ['axi_ddr1_awaddr[39:0]', 'axi_ddr1_wdata[127:0]', 'axi_ddr1_rdata[127:0]'],
           dst_pins: ['axi_ddr1_awaddr[39:0]', 'axi_ddr1_wdata[127:0]', 'axi_ddr1_rdata[127:0]'],
-          source: 'def_net',
+          source: 'corporate',
         },
         {
           id: 'def_bus_5',
@@ -570,7 +570,7 @@ export function buildDemoScene(
           dst_side: 'L',
           src_pins: ['axi_npu_gpu_awaddr[31:0]', 'axi_npu_gpu_wdata[127:0]', 'axi_npu_gpu_rdata[127:0]'],
           dst_pins: ['axi_npu_gpu_awaddr[31:0]', 'axi_npu_gpu_wdata[127:0]', 'axi_npu_gpu_rdata[127:0]'],
-          source: 'def_net',
+          source: 'corporate',
         },
         {
           id: 'def_bus_6',
@@ -587,7 +587,7 @@ export function buildDemoScene(
           dst_side: 'L',
           src_pins: ['apb_pll_paddr[15:0]', 'apb_pll_pwdata[31:0]', 'apb_pll_psel'],
           dst_pins: ['apb_pll_paddr[15:0]', 'apb_pll_pwdata[31:0]', 'apb_pll_psel'],
-          source: 'def_net',
+          source: 'corporate',
         },
         {
           id: 'def_bus_7',
@@ -602,7 +602,7 @@ export function buildDemoScene(
           dst_side: 'B',
           src_pins: ['clk_cpu_out', 'clk_bus_out'],
           dst_pins: ['clk_cpu_in', 'clk_bus_in'],
-          source: 'def_net',
+          source: 'corporate',
         },
       ],
       stats: { die_width_um: 2400, die_height_um: 1800, macro_count: 6, sram_count: 0, bist_group_count: 0, pin_count: 4, std_cell_count: Math.round(48000 * prof.cellScale), top_bus_link_count: 7, top_bus_net_count: 980 },

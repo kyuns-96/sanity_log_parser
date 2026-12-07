@@ -538,6 +538,20 @@ class BistGroupSummary(BaseModel):
 
 TopBusProtocol = Literal["AHB", "AXI", "APB", "CLK", "IRQ", "DATA", "CTRL", "OTHER"]
 
+# Heuristic bus sources from before the corporate TopBusResolver contract (DEF name grouping, UI pin-name matching).
+LEGACY_TOP_BUS_SOURCES = frozenset({"def_net", "auto_match"})
+
+
+def drop_legacy_top_bus_links(value: Any) -> Any:
+    """Drop stored heuristic bus links so old scenes/plans still load; corporate/manual/CSV links are kept."""
+    if not isinstance(value, list):
+        return value
+    return [
+        item
+        for item in value
+        if not (isinstance(item, dict) and item.get("source", "def_net") in LEGACY_TOP_BUS_SOURCES)
+    ]
+
 
 class TopBusLink(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -555,7 +569,7 @@ class TopBusLink(BaseModel):
     dst_side: Literal["L", "R", "B", "T"] | None = None
     src_pins: list[str] = Field(default_factory=list, max_length=24)
     dst_pins: list[str] = Field(default_factory=list, max_length=24)
-    source: Literal["def_net", "auto_match", "manual", "csv"] = "def_net"
+    source: Literal["corporate", "manual", "csv"] = "corporate"
     color: str | None = Field(default=None, max_length=24)
     note: str = Field(default="", max_length=400)
 
@@ -586,6 +600,11 @@ class FloorplanScene(BaseModel):
     bist_summary: list[BistGroupSummary] = Field(default_factory=list, max_length=500)
     top_bus_links: list[TopBusLink] = Field(default_factory=list, max_length=2000)
     stats: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("top_bus_links", mode="before")
+    @classmethod
+    def _drop_legacy_top_bus_links(cls, value: Any) -> Any:
+        return drop_legacy_top_bus_links(value)
 
     @field_validator("vt_density_grids")
     @classmethod

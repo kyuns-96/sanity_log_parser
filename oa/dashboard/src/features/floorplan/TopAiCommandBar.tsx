@@ -351,7 +351,7 @@ export function TopAiCommandBar({
       { label: '전체 진단', prompt: '전체 진단해줘' },
       { label: `${focusName} L자 깎기`, prompt: `${focusName} 우상단 L자 깎아줘` },
       { label: `${focusName} 65% 자동 맞춤`, prompt: `${focusName} target util 65%로 자동 맞춤해줘` },
-      { label: '포트 자동 매칭', prompt: '포트 자동 매칭 돌려줘' },
+      { label: `${focusName} 연결 버스`, prompt: `${focusName}에 연결된 버스만 보여줘` },
       { label: 'AXI 버스만', prompt: 'AXI 버스만 보여줘' },
       { label: '계획 저장', prompt: '현재 계획 저장해줘' },
     ]

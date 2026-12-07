@@ -72,7 +72,6 @@ export type TopFloorplanAction =
       fpVer?: string
     }
   | { type: 'top.switch_to_blackbox'; inst: string }
-  | { type: 'top.auto_match_buses' }
   | {
       type: 'top.add_bus_link'
       srcInst: string
@@ -172,7 +171,6 @@ export function describeTopActionShort(action: TopFloorplanAction): string {
     case 'top.carve_l_notch': return action.resetToRect ? `사각형 복원 (${action.inst})` : `L자 깎기 (${action.inst} · ${(action.corner || 'ne').toUpperCase()})`
     case 'top.swap_real_db': return `실제 DB 교체 (${action.inst}${action.blockName ? ` ← ${action.blockName}` : ''})`
     case 'top.switch_to_blackbox': return `Black-box 전환 (${action.inst})`
-    case 'top.auto_match_buses': return '포트명 자동 버스 매칭'
     case 'top.add_bus_link': return `버스 추가 (${action.srcInst}→${action.dstInst} ${action.busName})`
     case 'top.align_blocks': return `블록 정렬 (${action.edge})`
     case 'top.stack_blocks': return `블록 쌓기 (${action.axis.toUpperCase()}축 ${action.gapUm ?? 20}µm)`
@@ -242,7 +240,6 @@ export function validateTopAction(raw: unknown): TopFloorplanAction | null {
       }
     }
     case 'top.reset_from_base_def':
-    case 'top.auto_match_buses':
       return { type }
     case 'top.add_blackbox': {
       const inst = cleanStr(r.inst, 160)

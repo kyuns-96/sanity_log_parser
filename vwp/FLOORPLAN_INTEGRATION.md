@@ -84,6 +84,24 @@ Synopsys **ICC2 / Fusion Compiler** 및 Cadence **Innovus (CCOpt)** 런 디렉�
   - 추출 완료 시 `resolver` / `def_vias` / `context` / `hint` / `cur_layer` 경로별 카운트(`via_resolution_stats`)와 `_filter_via_exceptions` 조건별 분해(`not_adjacent` / `default_mismatch` / `endpoint_miss[one_ep/one_int/float]` / `t_junction_miss`) 및 3-tier 인코딩 분포(`via_filter_stats`)를 `logger.info` 및 CLI `stderr`(+ `--dry-run-*` JSON의 `net_route_pack.via_resolution_stats` / `via_filter_stats`)로 출력합니다.
 - `create_via_layer_resolver()`가 `ViaLayerResolver`를 반환하면 `python -m vwp.floorplan`이 자동 사용하며, `--use-corporate-via-resolver`를 주면 미연결 시 즉시 실패(`CorporateViaResolverNotConfigured`)로 검증할 수 있습니다.
 
+## 2-4. 사내 TOP 버스 연결 어댑터 (`TopBusResolver`)
+
+TOP DEF에서 어떤 net 묶음이 하나의 버스인지, master/slave 방향, 버스 이름은 회사 interconnect spec·명명 규칙에 따라 다릅니다. 2026-12-07 사용자 결정으로 공통 코어의 이름·정규식 추정(DEF NETS 그룹핑, 화면 포트명 자동 매칭)을 **제거**했고, **VWP 담당 내부 AI가 추상 계약(`common/floorplan/top_bus_resolver.py:TopBusResolver`)을 구현**합니다. resolver가 없으면 TOP scene에 버스가 생성되지 않습니다(화면은 수동 추가·CSV만 가능).
+
+- **허용 수정 위치**:
+  - 팩토리 등록: `vwp/integration/corporate_floorplan.py:create_top_bus_resolver()`
+  - 사내 구현 모듈: `vwp/integration/company_floorplan/` (예: `top_bus_<project>.py`)
+- **추상 계약 (`common/floorplan/top_bus_resolver.py` — 읽기 전용)**:
+  1. `prepare(*, work_dir, project, block, fp_ver, lef_macros, design_stage, net_ver, revision, layout, eco_num)` (선택): TOP scope 파싱 후 1회 호출. 로컬 interconnect spec 등을 읽습니다.
+  2. `resolve(ctx: TopBusContext) -> Iterable[TopBusSpec]`: 이 TOP의 **확정 버스 목록**을 반환합니다.
+     - `ctx.subblocks`(`MacroBox`: inst_name·master·bbox), `ctx.top_pins`(TOP DEF PIN), `ctx.lef_macros`(master별 `pin_centers` 등), `ctx.iter_nets()`(TOP DEF `NETS`를 `(net_name, ((inst, pin), ...))`로 스트리밍; TOP PIN은 `TOP_IO_INST`, std-cell 연결 포함 → repeater 추적 가능)를 읽기 전용으로 사용합니다.
+     - `TopBusSpec(bus_name, protocol, src, dst, bit_width=1, note="")`: `protocol`은 `AHB|AXI|APB|DATA|CLK|IRQ|CTRL|OTHER`, `src`가 master/driver입니다.
+     - `TopBusEndpoint(inst, pins=(), side=None)`: `inst`는 `ctx.subblocks`의 inst_name 또는 `TOP_IO_INST`. `pins`는 그 인스턴스 LEF/TOP PIN 이름(블록 edge 위치 계산용), `side`(`L|R|B|T`)는 핀을 모를 때 edge 지정용입니다.
+- **공통 처리**: `normalize_top_bus_specs`가 계약 위반(미존재 inst, 잘못된 protocol/side, self-loop, `bit_width<1`, 500건 초과)을 `TopBusSpecError`로 **실패 처리**합니다(조용히 버리지 않음). 통과한 spec은 LEF `pin_centers`/TOP PIN으로 edge 좌표·span·side를 계산해 `TopBusLink(source="corporate")`로 scene에 저장하며, 이름·핀 외 원본 DEF/LEF 텍스트는 내보내지 않습니다.
+- **기존 데이터**: 이전 추정 링크(`source="def_net"`/`"auto_match"`)는 scene/저장 계획 로드 시 제거됩니다. 해당 TOP DEF를 resolver 연결 후 다시 업로드하면 `corporate` 버스가 채워집니다.
+- `create_top_bus_resolver()`가 `TopBusResolver`를 반환하면 `--scope-kind top` 실행 시 자동 사용하며, `--use-corporate-top-bus-resolver`를 주면 미연결 시 즉시 실패(`CorporateTopBusResolverNotConfigured`)로 검증할 수 있습니다. 실행 로그: `[top-bus] corporate resolver: N bus links`.
+- 화면: 버스는 블록 edge에서 수직으로 나가는 **맨해튼(직교) 경로**로 그려지며, 블록을 선택하면 그 블록의 버스·상대 블록만 강조되고 라벨에 상대 블록명과 방향(→ 출력 / ← 입력)이 표시됩니다.
+
 ## 3. 사내 BIST 매핑 어댑터 연결 지점 (기존 호환 유지)
 
 - 파일 위치: `vwp/integration/corporate_floorplan.py:extract_bist_groups()` 및 `vwp/integration/company_floorplan/`
