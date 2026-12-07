@@ -22,6 +22,7 @@ import {
   DESIGN_STEPS,
   getStageSpec,
   groupVersionsByCatalog,
+  pickLatestStageVersion,
   resolveVersionStage,
   type CatalogVersionGroup,
   type CatalogVersionRowLike,
@@ -184,12 +185,7 @@ export function pickPreferredFpId<T extends CatalogVersionRowLike>(groups: Catal
   const grp = groups[0]
   if (!grp) return ''
   if (preferredStep && grp.stepsByKey[preferredStep]) return grp.stepsByKey[preferredStep]!.id
-  const chosen =
-    grp.stepsByKey.cts
-    || grp.stepsByKey.chip_finish
-    || grp.stepsByKey.route_opt
-    || grp.stepsByKey.place
-    || grp.items[grp.items.length - 1]
+  const chosen = pickLatestStageVersion(grp.items)
   return chosen?.id || ''
 }
 
@@ -248,12 +244,6 @@ export function SplitPaneHeader({
     if (!versionGroups.length) return null
     return versionGroups.find(g => g.items.some(v => v.id === selectedFpId)) || versionGroups[0]
   }, [versionGroups, selectedFpId])
-
-  const activeRow = useMemo(
-    () => (workspace?.versions || []).find(v => v.id === selectedFpId) || null,
-    [workspace?.versions, selectedFpId],
-  )
-  const activeStep = activeRow ? resolveVersionStage(activeRow) : null
 
   const availableStages = useMemo(() => {
     if (!activeVersionGroup || activeVersionGroup.isLegacy) return []
@@ -326,12 +316,7 @@ export function SplitPaneHeader({
           onChange={e => {
             const grp = versionGroups.find(g => g.key === e.target.value)
             if (!grp) return
-            const nextRow = (activeStep && grp.stepsByKey[activeStep])
-              || grp.stepsByKey.cts
-              || grp.stepsByKey.chip_finish
-              || grp.stepsByKey.route_opt
-              || grp.stepsByKey.place
-              || grp.items[grp.items.length - 1]
+            const nextRow = pickLatestStageVersion(grp.items)
             if (nextRow) onChangeFpId(nextRow.id)
           }}
         >
