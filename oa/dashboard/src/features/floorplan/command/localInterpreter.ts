@@ -348,7 +348,7 @@ function parseClauseToPlan(
     actions.push({ type: 'split.split', axis, ...(stepMatch ? { targetStep: stepMatch[1] } : {}) })
     return true
   }
-  if (/(창\s*(?:위치\s*)?바꾸|swap\s*pane|좌우\s*바꾸)/i.test(t)) {
+  if (!/(sram|메모리|매크로|macro|\bip\b)/i.test(t) && /(창\s*(?:위치\s*)?바꾸|swap\s*pane|좌우\s*바꾸)/i.test(t)) {
     actions.push({ type: 'split.swap' })
     return true
   }
@@ -395,6 +395,64 @@ function parseClauseToPlan(
   }
 
   // 9. Sandbox Macro Placement (Scope B)
+  if (
+    /(sram|메모리|매크로|macro|\bip\b)/i.test(t)
+    && /(서로\s*(?:바꿔|바꾸|교체|교환)|위치(?:를|들)?\s*(?:서로\s*)?(?:바꿔|바꾸|교체|교환)|맞바꿔|맞바꾸|(?:좌우|상하|위아래)\s*(?:서로\s*)?(?:바꿔|바꾸|교체|교환|스왑)|스왑|swap)/i.test(t)
+  ) {
+    const swapKind: MacroHighlightKind | undefined = /비\s*sram|non[_-]?sram/i.test(t)
+      ? 'non_sram'
+      : /(sram|메모리)/i.test(t)
+        ? 'sram'
+        : /\b(?:hard\s*)?ip\b/i.test(t)
+          ? 'ip'
+          : undefined
+    const mirror = /(미러|mirror|대칭|반전)/i.test(t)
+    const sideTokens: Array<{ idx: number; side: SpatialSide }> = []
+    const sidePatterns: Array<{ re: RegExp; side: SpatialSide }> = [
+      { re: /(좌상단|왼쪽\s*위|top[_-]?left|\bnw\b)/i, side: 'top_left' },
+      { re: /(우상단|오른쪽\s*위|top[_-]?right|\bne\b)/i, side: 'top_right' },
+      { re: /(좌하단|왼쪽\s*아래|bottom[_-]?left|\bsw\b)/i, side: 'bottom_left' },
+      { re: /(우하단|오른쪽\s*아래|bottom[_-]?right|\bse\b)/i, side: 'bottom_right' },
+    ]
+    for (const sp of sidePatterns) {
+      const m = t.match(sp.re)
+      if (m && m.index !== undefined) sideTokens.push({ idx: m.index, side: sp.side })
+    }
+    if (sideTokens.length < 2) {
+      const cardPatterns: Array<{ re: RegExp; side: SpatialSide }> = [
+        { re: /(왼쪽|좌측|\bleft\b)/i, side: 'left' },
+        { re: /(오른쪽|우측|\bright\b)/i, side: 'right' },
+        { re: /(위쪽|상단|\btop\b)/i, side: 'top' },
+        { re: /(아래쪽|하단|\bbottom\b)/i, side: 'bottom' },
+      ]
+      for (const cp of cardPatterns) {
+        const m = t.match(cp.re)
+        if (m && m.index !== undefined && !sideTokens.some(x => x.side === cp.side)) {
+          sideTokens.push({ idx: m.index, side: cp.side })
+        }
+      }
+    }
+    sideTokens.sort((a, b) => a.idx - b.idx)
+    let sideA: SpatialSide | undefined = sideTokens[0]?.side
+    let sideB: SpatialSide | undefined = sideTokens[1]?.side
+    if ((!sideA || !sideB) && /좌우/i.test(t)) {
+      sideA = 'left'
+      sideB = 'right'
+    } else if ((!sideA || !sideB) && /(상하|위아래)/i.test(t)) {
+      sideA = 'top'
+      sideB = 'bottom'
+    }
+    if (sideA && sideB && sideA !== sideB) {
+      actions.push({
+        type: 'sandbox.swap',
+        ...(swapKind ? { kind: swapKind } : {}),
+        sideA,
+        sideB,
+        ...(mirror ? { mirror: true } : {}),
+      })
+      return true
+    }
+  }
   if (/(샌드박스|sandbox).*(drc|점검|검사|체크|겹침)/i.test(t) || /(drc\s*점검|겹침\s*확인)/i.test(t)) {
     queries.push({ type: 'query.sandbox_drc' })
     return true

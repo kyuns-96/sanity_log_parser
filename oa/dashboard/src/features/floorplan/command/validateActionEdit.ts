@@ -3,10 +3,12 @@ import type { BlockageKind, Orient } from '../floorplanApi'
 import type { BoundSourceTool, UserBoundType } from '../boundCommands'
 import type {
   FloorplanAction,
+  MacroHighlightKind,
   SandboxAlignEdge,
   SandboxMacroFilter,
   SandboxPackCorner,
   SandboxPackFlow,
+  SpatialSide,
   ValidationOutcome,
 } from './schemaTypes'
 import {
@@ -14,12 +16,14 @@ import {
   VALID_BLOCKAGE_KINDS,
   VALID_BOUND_TOOLS,
   VALID_BOUND_TYPES,
+  VALID_MACRO_HIGHLIGHT_KINDS,
   VALID_ORIENTS,
   VALID_OVERALL_VERDICTS,
   VALID_PACK_CORNERS,
   VALID_PACK_FLOWS,
   VALID_SANDBOX_FILTERS,
   VALID_SEVERITIES,
+  VALID_SPATIAL_SIDES,
   VALID_VERDICTS,
   asBbox,
   asBoolean,
@@ -257,6 +261,42 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(dy !== undefined ? { dy } : {}),
           ...(llx !== undefined ? { llx } : {}),
           ...(lly !== undefined ? { lly } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'sandbox.swap': {
+      const targetsA = asStringArray(raw.targetsA, 60, 240)
+      const targetsB = asStringArray(raw.targetsB, 60, 240)
+      const sideA = typeof raw.sideA === 'string' && VALID_SPATIAL_SIDES.has(raw.sideA as SpatialSide)
+        ? (raw.sideA as SpatialSide)
+        : undefined
+      const sideB = typeof raw.sideB === 'string' && VALID_SPATIAL_SIDES.has(raw.sideB as SpatialSide)
+        ? (raw.sideB as SpatialSide)
+        : undefined
+      const kind = typeof raw.kind === 'string' && VALID_MACRO_HIGHLIGHT_KINDS.has(raw.kind as MacroHighlightKind)
+        ? (raw.kind as MacroHighlightKind)
+        : undefined
+      const mirror = asBoolean(raw.mirror)
+      const hasA = Boolean(targetsA?.length || sideA)
+      const hasB = Boolean(targetsB?.length || sideB)
+      if (!hasA || !hasB) {
+        return { ok: false, errors: ['sandbox.swap requires both group A (targetsA/sideA) and group B (targetsB/sideB).'] }
+      }
+      if (!targetsA?.length && !targetsB?.length && sideA && sideB && sideA === sideB) {
+        return { ok: false, errors: ['sandbox.swap requires two distinct sides (sideA !== sideB).'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(targetsA?.length ? { targetsA } : {}),
+          ...(targetsB?.length ? { targetsB } : {}),
+          ...(sideA ? { sideA } : {}),
+          ...(sideB ? { sideB } : {}),
+          ...(kind ? { kind } : {}),
+          ...(mirror !== undefined ? { mirror } : {}),
         },
         errors: [],
       }

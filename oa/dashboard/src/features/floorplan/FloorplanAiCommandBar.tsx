@@ -1265,6 +1265,7 @@ export function FloorplanAiCommandBar({
                             : <Check size={11} aria-hidden="true" />}
                           <span>
                             {item.actionType === 'sandbox.pack_grid'
+                              || item.actionType === 'sandbox.swap'
                               || item.actionType === 'split.compare'
                               || item.actionType.startsWith('checklist.')
                               || item.actionType === 'review.select_step'

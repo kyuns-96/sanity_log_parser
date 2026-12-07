@@ -326,6 +326,10 @@
       "tier": 1,
       "hint": "매크로 이동"
     },
+    "sandbox.swap": {
+      "tier": 1,
+      "hint": "매크로 위치 교환"
+    },
     "sandbox.align": {
       "tier": 1,
       "hint": "매크로 정렬"
