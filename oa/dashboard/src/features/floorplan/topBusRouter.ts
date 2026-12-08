@@ -89,6 +89,9 @@ interface TrackRequest {
   hi: number
   /** Natural anchor coordinate inside [lo, hi]. */
   pref: number
+  /** Raw corridor edges (block walls / band limits) around [lo, hi]; used to keep tracks off walls. */
+  wallLo: number
+  wallHi: number
   /**
    * True when this first/last run exits or enters a port directly along the port's normal
    * axis (so it should stay anchored at S/D rather than drifting to the channel center).
@@ -624,6 +627,83 @@ function relaxAxisSeparation(
 }
 
 /**
+ * Final wall-aware spacing on one axis. Corridor walls count as neighbours, so a track never ends
+ * up glued to a block edge while the rest of its channel stays empty: every movable track settles
+ * midway between its nearest lower and upper neighbour (track or wall), which spreads a channel's
+ * tracks evenly with wall gaps equal to the track gaps. Gaps to neighbouring *tracks* are capped
+ * at `maxComfortableGap` so bundles in wide voids stay together. The current order of overlapping
+ * tracks is kept, so the pass never adds crossings. Port-anchored runs move back onto their port
+ * (removing an off-port jog) whenever their neighbours leave room for it.
+ */
+function equalizeAxisTracksWithWalls(
+  reqs: TrackRequest[],
+  minClearGap: number,
+  maxComfortableGap: number,
+  maxIter = 60,
+): void {
+  const n = reqs.length
+  if (n === 0) return
+  const travelPad = minClearGap * 0.75
+  const order = reqs.map((_, i) => i)
+  order.sort((a, b) => reqs[a].assignedCoord - reqs[b].assignedCoord || compareTrackOrder(reqs[a], reqs[b]))
+  const rank = new Int32Array(n)
+  order.forEach((idx, r) => (rank[idx] = r))
+  const nbrs: number[][] = reqs.map(() => [])
+  for (let i = 0; i < n; i++) {
+    const a = reqs[i]
+    for (let j = i + 1; j < n; j++) {
+      const b = reqs[j]
+      if (a.ivStart > b.ivEnd + travelPad || b.ivStart > a.ivEnd + travelPad) continue
+      if (Math.max(a.lo, b.lo) > Math.min(a.hi, b.hi) + minClearGap) continue
+      nbrs[i].push(j)
+      nbrs[j].push(i)
+    }
+  }
+  for (let iter = 0; iter < maxIter; iter++) {
+    let maxMove = 0
+    for (const i of order) {
+      const r = reqs[i]
+      if (r.hi - r.lo <= EPS) continue
+      let low = r.wallLo
+      let high = r.wallHi
+      let lowIsTrack = false
+      let highIsTrack = false
+      for (const j of nbrs[i]) {
+        const c = reqs[j].assignedCoord
+        if (rank[j] < rank[i]) {
+          if (c > low) {
+            low = c
+            lowIsTrack = true
+          }
+        } else if (c < high) {
+          high = c
+          highIsTrack = true
+        }
+      }
+      if (low > high) continue
+      if (r.pinAnchored) {
+        const keep = minClearGap * 0.6
+        const lowB = lowIsTrack ? low + keep : -Infinity
+        const highB = highIsTrack ? high - keep : Infinity
+        if (lowB > highB) continue
+        const next = clamp(clamp(r.pref, lowB, highB), r.lo, r.hi)
+        maxMove = Math.max(maxMove, Math.abs(next - r.assignedCoord))
+        r.assignedCoord = next
+        continue
+      }
+      let next = 0.5 * (low + high)
+      if (lowIsTrack && !highIsTrack) next = Math.min(next, low + maxComfortableGap)
+      if (highIsTrack && !lowIsTrack) next = Math.max(next, high - maxComfortableGap)
+      next = clamp(next, r.lo, r.hi)
+      const move = Math.abs(next - r.assignedCoord)
+      if (move > maxMove) maxMove = move
+      r.assignedCoord = next
+    }
+    if (maxMove < 0.05) break
+  }
+}
+
+/**
  * Assign strictly non-overlapping parallel track coordinates to all requests along one axis
  * (`'H'` or `'V'`), utilizing the full available empty channel width.
  */
@@ -1063,12 +1143,12 @@ export function routeTopBusesInFreeSpace(params: {
     bandHi: number,
     minSpanIdx: number,
     maxSpanIdx: number,
-  ): [number, number] => {
+  ): [number, number, number, number] => {
     const bands = dir === 'H' ? yBands : xBands
     const loEdge = bands[bandLo].lo
     const hiEdge = bands[bandHi].hi
     const span = hiEdge - loEdge
-    if (span <= EPS) return [0.5 * (loEdge + hiEdge), 0.5 * (loEdge + hiEdge)]
+    if (span <= EPS) return [0.5 * (loEdge + hiEdge), 0.5 * (loEdge + hiEdge), loEdge, hiEdge]
 
     let lowBlocked = false
     let highBlocked = false
@@ -1104,8 +1184,8 @@ export function routeTopBusesInFreeSpace(params: {
     const softPad = Math.min(2, span * 0.05)
     const lo = loEdge + (lowBlocked ? hardPad : softPad)
     const hi = hiEdge - (highBlocked ? hardPad : softPad)
-    if (lo > hi) return [0.5 * (loEdge + hiEdge), 0.5 * (loEdge + hiEdge)]
-    return [lo, hi]
+    if (lo > hi) return [0.5 * (loEdge + hiEdge), 0.5 * (loEdge + hiEdge), loEdge, hiEdge]
+    return [lo, hi, loEdge, hiEdge]
   }
 
   // 4. Route each bus via direction-aware multi-source / multi-target A*
@@ -1374,8 +1454,8 @@ export function routeTopBusesInFreeSpace(params: {
         while (yHi + 1 < H && isRowFreeAcross(yHi + 1, xLo, xHi)) yHi++
       }
 
-      const [safeX0, safeX1] = computeBandRangeSafeInterval('V', xLo, xHi, yLo, yHi)
-      const [safeY0, safeY1] = computeBandRangeSafeInterval('H', yLo, yHi, xLo, xHi)
+      const [safeX0, safeX1, wallX0, wallX1] = computeBandRangeSafeInterval('V', xLo, xHi, yLo, yHi)
+      const [safeY0, safeY1, wallY0, wallY1] = computeBandRangeSafeInterval('H', yLo, yHi, xLo, xHi)
       const draft: RoutedBusDraft = { bus, sSide, dSide, cells, usedSolidFallback }
 
       if (sH && dH) {
@@ -1395,6 +1475,8 @@ export function routeTopBusesInFreeSpace(params: {
             ivEnd: Math.max(S[1], D[1]),
             lo: safeX0,
             hi: safeX1,
+            wallLo: wallX0,
+            wallHi: wallX1,
             pref: prefX,
             pinAnchored: false,
             sideBias,
@@ -1422,6 +1504,8 @@ export function routeTopBusesInFreeSpace(params: {
             ivEnd: Math.max(S[0], D[0]),
             lo: safeY0,
             hi: safeY1,
+            wallLo: wallY0,
+            wallHi: wallY1,
             pref: prefY,
             pinAnchored: false,
             sideBias,
@@ -1459,6 +1543,8 @@ export function routeTopBusesInFreeSpace(params: {
             ivEnd: Math.max(S[1], D[1], prefY),
             lo: safeX0,
             hi: safeX1,
+            wallLo: wallX0,
+            wallHi: wallX1,
             pref: prefX,
             pinAnchored: false,
             sideBias: 0,
@@ -1473,6 +1559,8 @@ export function routeTopBusesInFreeSpace(params: {
             ivEnd: Math.max(S[0], D[0], prefX),
             lo: safeY0,
             hi: safeY1,
+            wallLo: wallY0,
+            wallHi: wallY1,
             pref: prefY,
             pinAnchored: false,
             sideBias: 0,
@@ -1529,7 +1617,7 @@ export function routeTopBusesInFreeSpace(params: {
     if (runs.length === 1 && runs[0].allFree) {
       const only = runs[0]
       if (only.dir === 'V' && !sH && !dH && Math.abs(S[0] - D[0]) > 1e-2) {
-        const [safeY0, safeY1] = computeBandRangeSafeInterval(
+        const [safeY0, safeY1, wallY0, wallY1] = computeBandRangeSafeInterval(
           'H',
           only.minSpanIdx,
           only.maxSpanIdx,
@@ -1545,6 +1633,8 @@ export function routeTopBusesInFreeSpace(params: {
           ivEnd: Math.max(S[0], D[0]),
           lo: safeY0,
           hi: safeY1,
+          wallLo: wallY0,
+          wallHi: wallY1,
           pref: prefY,
           pinAnchored: false,
           sideBias,
@@ -1565,7 +1655,7 @@ export function routeTopBusesInFreeSpace(params: {
         continue
       }
       if (only.dir === 'H' && sH && dH && Math.abs(S[1] - D[1]) > 1e-2) {
-        const [safeX0, safeX1] = computeBandRangeSafeInterval(
+        const [safeX0, safeX1, wallX0, wallX1] = computeBandRangeSafeInterval(
           'V',
           only.minSpanIdx,
           only.maxSpanIdx,
@@ -1581,6 +1671,8 @@ export function routeTopBusesInFreeSpace(params: {
           ivEnd: Math.max(S[1], D[1]),
           lo: safeX0,
           hi: safeX1,
+          wallLo: wallX0,
+          wallHi: wallX1,
           pref: prefX,
           pinAnchored: false,
           sideBias,
@@ -1699,7 +1791,7 @@ export function routeTopBusesInFreeSpace(params: {
         spanHi = Math.max(spanHi, runs[j + 1].bandHi)
       }
 
-      const [lo, hi] = computeBandRangeSafeInterval(run.dir, run.bandLo, run.bandHi, spanLo, spanHi)
+      const [lo, hi, wallLo, wallHi] = computeBandRangeSafeInterval(run.dir, run.bandLo, run.bandHi, spanLo, spanHi)
 
       let sideBias = 0
       let lowEndPos = 0
@@ -1820,6 +1912,8 @@ export function routeTopBusesInFreeSpace(params: {
         ivEnd: Math.max(ivStart, ivEnd),
         lo,
         hi,
+        wallLo,
+        wallHi,
         pref: clamp(pref, lo, hi),
         pinAnchored,
         sideBias,
@@ -1951,21 +2045,37 @@ export function routeTopBusesInFreeSpace(params: {
     relaxAxisSeparation(vTrackRequests, minClearGap, 20)
   }
 
+  // Keep tracks off block edges: spread each channel evenly with the walls as neighbours.
+  for (let pass = 0; pass < 2; pass++) {
+    syncRunTravelIntervals()
+    equalizeAxisTracksWithWalls(hTrackRequests, minClearGap, maxComfortableGap)
+    syncRunTravelIntervals()
+    equalizeAxisTracksWithWalls(vTrackRequests, minClearGap, maxComfortableGap)
+  }
+
   // 7. Materialize final clean orthogonal polylines and SVG path strings.
   // Track stub offset per cell so multiple buses jogging out of the same block edge never overlap.
   const stubUseCount = new Map<string, number>()
+  // A jog right at the port reads as the bus hugging the block edge, so jog part-way towards the
+  // run's next corner (`cornerPos`): at least two track gaps / one escape band out when there is room.
   const nextStubCoord = (
     key: string,
     portPos: number,
     dirSign: number,
     safeLo: number,
     safeHi: number,
+    cornerPos: number,
+    singleRun: boolean,
   ): number => {
     const idx = stubUseCount.get(key) ?? 0
     stubUseCount.set(key, idx + 1)
     const avail = Math.max(0, safeHi - safeLo)
     const step = Math.min(minClearGap, avail / 5)
-    const dist = preferredWallPad + idx * Math.max(3, step)
+    const runLen = Math.abs(cornerPos - portPos)
+    // Both ends of a single run jog on the same run: use thirds so the two jogs stay apart.
+    const share = singleRun ? 0.3 : 0.5
+    const base = Math.max(preferredWallPad, Math.min(share * runLen, Math.max(minClearGap * 2, escapeBand)))
+    const dist = base + idx * Math.max(3, step)
     return clamp(portPos + dirSign * dist, safeLo, safeHi)
   }
 
@@ -2012,7 +2122,8 @@ export function routeTopBusesInFreeSpace(params: {
         if (sH && Math.abs(firstCoord - S[1]) > 1e-2) {
           const [sx0, sx1] = computeBandRangeSafeInterval('V', c0.ix, c0.ix, firstRun.bandLo, firstRun.bandHi)
           const dirSign = sSide === 'R' ? 1 : -1
-          const xStub = nextStubCoord(`sH:${c0.ix}:${c0.iy}:${sSide}`, S[0], dirSign, sx0, sx1)
+          const cornerX = runs.length > 1 ? reqs[1].assignedCoord : D[0]
+          const xStub = nextStubCoord(`sH:${c0.ix}:${c0.iy}:${sSide}`, S[0], dirSign, sx0, sx1, cornerX, runs.length === 1)
           pts.push([xStub, S[1]], [xStub, firstCoord])
         } else {
           pts.push([S[0], firstCoord])
@@ -2021,7 +2132,8 @@ export function routeTopBusesInFreeSpace(params: {
         if (!sH && Math.abs(firstCoord - S[0]) > 1e-2) {
           const [sy0, sy1] = computeBandRangeSafeInterval('H', c0.iy, c0.iy, firstRun.bandLo, firstRun.bandHi)
           const dirSign = sSide === 'T' ? 1 : -1
-          const yStub = nextStubCoord(`sV:${c0.ix}:${c0.iy}:${sSide}`, S[1], dirSign, sy0, sy1)
+          const cornerY = runs.length > 1 ? reqs[1].assignedCoord : D[1]
+          const yStub = nextStubCoord(`sV:${c0.ix}:${c0.iy}:${sSide}`, S[1], dirSign, sy0, sy1, cornerY, runs.length === 1)
           pts.push([S[0], yStub], [firstCoord, yStub])
         } else {
           pts.push([firstCoord, S[1]])
@@ -2048,7 +2160,8 @@ export function routeTopBusesInFreeSpace(params: {
         if (dH && Math.abs(lastCoord - D[1]) > 1e-2) {
           const [dx0, dx1] = computeBandRangeSafeInterval('V', cLast.ix, cLast.ix, lastRun.bandLo, lastRun.bandHi)
           const dirSign = dSide === 'R' ? 1 : -1
-          const xStub = nextStubCoord(`dH:${cLast.ix}:${cLast.iy}:${dSide}`, D[0], dirSign, dx0, dx1)
+          const cornerX = runs.length > 1 ? reqs[reqs.length - 2].assignedCoord : S[0]
+          const xStub = nextStubCoord(`dH:${cLast.ix}:${cLast.iy}:${dSide}`, D[0], dirSign, dx0, dx1, cornerX, runs.length === 1)
           pts.push([xStub, lastCoord], [xStub, D[1]])
         } else {
           pts.push([D[0], lastCoord])
@@ -2057,7 +2170,8 @@ export function routeTopBusesInFreeSpace(params: {
         if (!dH && Math.abs(lastCoord - D[0]) > 1e-2) {
           const [dy0, dy1] = computeBandRangeSafeInterval('H', cLast.iy, cLast.iy, lastRun.bandLo, lastRun.bandHi)
           const dirSign = dSide === 'T' ? 1 : -1
-          const yStub = nextStubCoord(`dV:${cLast.ix}:${cLast.iy}:${dSide}`, D[1], dirSign, dy0, dy1)
+          const cornerY = runs.length > 1 ? reqs[reqs.length - 2].assignedCoord : S[1]
+          const yStub = nextStubCoord(`dV:${cLast.ix}:${cLast.iy}:${dSide}`, D[1], dirSign, dy0, dy1, cornerY, runs.length === 1)
           pts.push([lastCoord, yStub], [D[0], yStub])
         } else {
           pts.push([lastCoord, D[1]])

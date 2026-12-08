@@ -1487,7 +1487,77 @@ function getEffectiveSubblockPins(
   return sb.custom_pins || []
 }
 
+/**
+ * Project a bus endpoint onto the block's real outer boundary edge that faces `worldSide`.
+ *
+ * Port anchors come from pin centroids (LEF pin-shape centres averaged over the bus, or matched
+ * real-DB pins), which can sit inside the block — pins spread over several edges, deep pin shapes,
+ * or a declared side that disagrees with the pins. The router connects to the exact point, so an
+ * unsnapped anchor makes the route dig into the block. Snapping keeps every bus ending on the
+ * edge it leaves from; the span band is projected onto the same edge.
+ */
+export function snapEndpointToOuterEdge(
+  sb: TopSubblockEntry,
+  world: [number, number],
+  spanWorld: [[number, number], [number, number]] | null,
+  worldSide: 'L' | 'R' | 'B' | 'T',
+): { world: [number, number]; spanWorld: [[number, number], [number, number]] | null } {
+  const poly = subblockWorldPolygon(sb)
+  if (poly.length < 3) return { world, spanWorld }
+  const vertical = worldSide === 'L' || worldSide === 'R'
+  const [nx, ny] = sideNormal(worldSide)
+  const probe = 0.05
+  let best: { fixed: number; lo: number; hi: number; cost: number } | null = null
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i]
+    const b = poly[(i + 1) % poly.length]
+    const isV = Math.abs(a[0] - b[0]) < 1e-6
+    const isH = Math.abs(a[1] - b[1]) < 1e-6
+    if (vertical ? !isV : !isH) continue
+    const fixed = vertical ? a[0] : a[1]
+    const lo = vertical ? Math.min(a[1], b[1]) : Math.min(a[0], b[0])
+    const hi = vertical ? Math.max(a[1], b[1]) : Math.max(a[0], b[0])
+    if (hi - lo < 1e-6) continue
+    // Keep only edges whose outside lies in the port's outward direction.
+    const mid = 0.5 * (lo + hi)
+    const mx = vertical ? fixed : mid
+    const my = vertical ? mid : fixed
+    if (pointInPolygon(mx + nx * probe, my + ny * probe, poly, false) || !pointInPolygon(mx - nx * probe, my - ny * probe, poly, false)) continue
+    const along = vertical ? world[1] : world[0]
+    const across = vertical ? world[0] : world[1]
+    const alongGap = along < lo ? lo - along : along > hi ? along - hi : 0
+    const cost = Math.abs(across - fixed) + alongGap * 2
+    if (!best || cost < best.cost) best = { fixed, lo, hi, cost }
+  }
+  if (!best) return { world, spanWorld }
+  const { fixed, lo, hi } = best
+  const onEdge = (p: [number, number]): [number, number] =>
+    vertical ? [fixed, Math.min(hi, Math.max(lo, p[1]))] : [Math.min(hi, Math.max(lo, p[0])), fixed]
+  return {
+    world: onEdge(world),
+    spanWorld: spanWorld ? [onEdge(spanWorld[0]), onEdge(spanWorld[1])] : null,
+  }
+}
+
 function resolveEndpointOnSubblock(
+  sb: TopSubblockEntry,
+  bundle: TopSubblockBundle | undefined,
+  localXY: [number, number] | null | undefined,
+  localSpan: [number, number, number, number] | null | undefined,
+  localSide: 'L' | 'R' | 'B' | 'T' | null | undefined,
+  pinNames: string[] | undefined,
+  targetWorldCenter: [number, number] | null,
+): {
+  world: [number, number]
+  spanWorld: [[number, number], [number, number]] | null
+  worldSide: 'L' | 'R' | 'B' | 'T'
+  isAutoPlaced: boolean
+} {
+  const raw = resolveEndpointOnSubblockRaw(sb, bundle, localXY, localSpan, localSide, pinNames, targetWorldCenter)
+  return { ...raw, ...snapEndpointToOuterEdge(sb, raw.world, raw.spanWorld, raw.worldSide) }
+}
+
+function resolveEndpointOnSubblockRaw(
   sb: TopSubblockEntry,
   bundle: TopSubblockBundle | undefined,
   localXY: [number, number] | null | undefined,
