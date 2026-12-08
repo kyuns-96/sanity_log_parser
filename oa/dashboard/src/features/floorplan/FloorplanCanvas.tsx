@@ -6,7 +6,7 @@ import type { CellPackStore } from './cellPack'
 import { areCellsDistinguishable, CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } from './cellGl'
 import { type CtsPackStore, type CtsViewState } from './ctsPack'
 import { CtsOverlayRenderer } from './ctsGl'
-import { computeClockLongestPaths, resolveLongestPathSinkClockMap, type CtsClockLongestPath } from './canvas/ctsLongestPath'
+import { computeClockLongestPaths, computeLongestPathSinkScale, resolveLongestPathSinkClockMap, type CtsClockLongestPath } from './canvas/ctsLongestPath'
 import { type CtsLongestPathHoverInfo } from './canvas/CtsLongestPathOverlay'
 import { NetRouteOverlayRenderer } from './netRouteGl'
 import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from './netRoutePack'
@@ -2221,6 +2221,11 @@ export function FloorplanCanvas({
     [ctsPackStore, ctsView?.longestPathClockIds, focusedLongestClockId],
   )
 
+  const ctsLongestPathSinkScale = useMemo(
+    () => computeLongestPathSinkScale(ctsPackStore, ctsLongestPathSinkClockMap),
+    [ctsPackStore, ctsLongestPathSinkClockMap],
+  )
+
   const ctsLongestSinksActive = Boolean(
     ctsPackStore
     && ctsView
@@ -2237,9 +2242,10 @@ export function FloorplanCanvas({
       ctsMacroSinkBindings,
       isDarkTheme,
       longestPathSinkClockMap: ctsLongestPathSinkClockMap,
+      longestPathSinkScale: ctsLongestPathSinkScale,
       focusedLongestClockId,
     }),
-    [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsMacroSinkBindings, isDarkTheme, ctsLongestPathSinkClockMap, focusedLongestClockId],
+    [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsMacroSinkBindings, isDarkTheme, ctsLongestPathSinkClockMap, ctsLongestPathSinkScale, focusedLongestClockId],
   )
 
   useEffect(() => {
@@ -2320,9 +2326,10 @@ export function FloorplanCanvas({
       hoveredSinkIdx: ctsHoveredSinkIdx,
       darkMode: isDarkTheme,
       longestPathSinkClockMap: ctsLongestPathSinkClockMap,
+      longestPathSinkScale: ctsLongestPathSinkScale,
       focusedLongestClockId,
     })
-  }, [ctsPackStore, ctsView, ctsLongestSinksActive, ctsLongestPathSinkClockMap, focusedLongestClockId, ctsSubtreeNodeIds, ctsHoveredNodeId, ctsHoveredSinkIdx, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom, isDarkTheme])
+  }, [ctsPackStore, ctsView, ctsLongestSinksActive, ctsLongestPathSinkClockMap, ctsLongestPathSinkScale, focusedLongestClockId, ctsSubtreeNodeIds, ctsHoveredNodeId, ctsHoveredSinkIdx, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom, isDarkTheme])
 
   // ── Data Routes (DAFPNET1) WebGL2 overlay lifecycle, LOD loader & GPU draw ──
   const {
@@ -3457,6 +3464,7 @@ export function FloorplanCanvas({
           setCanvasDrag={setCanvasDrag}
           ctsActive={ctsActive}
           ctsLongestSinksActive={ctsLongestSinksActive}
+          ctsLongestPathSinkScale={ctsLongestPathSinkScale}
           effectiveBlockagesRes={effectiveBlockagesRes}
           selectedBlockageId={selectedBlockageId}
           blockageDrawKind={blockageDrawKind}

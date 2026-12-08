@@ -7,12 +7,15 @@ import {
 import {
   CTS_SINK_FLAG_MACRO_CLK,
   CTS_SINK_FLAG_OUT_OF_BOUND,
-  clockColorHex,
+  depthColorHex,
+  rgbToHex,
+  spectrumRgb,
   type CtsMacroSink,
   type CtsPackStore,
   type CtsViewState,
 } from '../ctsPack'
 import { resolveCtsSinkColorHex } from '../ctsGl'
+import type { CtsLongestPathSinkScale } from './ctsLongestPath'
 
 export interface CtsMacroSinkBindings {
   indexed: { macroInst: string; ms: CtsMacroSink; sinkIdx: number | null }[]
@@ -185,6 +188,7 @@ export function computeCtsMacroOutlineMap(params: {
   ctsMacroSinkBindings: CtsMacroSinkBindings
   isDarkTheme: boolean
   longestPathSinkClockMap?: Map<number, number> | null
+  longestPathSinkScale?: CtsLongestPathSinkScale | null
   focusedLongestClockId?: number | null
 }) {
   const {
@@ -194,6 +198,7 @@ export function computeCtsMacroOutlineMap(params: {
     ctsMacroSinkBindings,
     isDarkTheme,
     longestPathSinkClockMap = null,
+    longestPathSinkScale = null,
     focusedLongestClockId = null,
   } = params
     const out = new Map<string, { color: string; isSelected: boolean; isSibling: boolean; dimmed: boolean; primarySinkIdx: number | null; outOfBound: boolean }>()
@@ -211,6 +216,17 @@ export function computeCtsMacroOutlineMap(params: {
     const selSinkParent = selSinkIdx !== null && selSinkIdx >= 0 && selSinkIdx < ctsPackStore.sinks.count
       ? ctsPackStore.sinks.parentNodeId[selSinkIdx]
       : null
+    const resolveLpLatencyColor = (arrivalPs: number | null, depth: number): string => {
+      if (longestPathSinkScale?.hasLatency && arrivalPs !== null && Number.isFinite(arrivalPs)) {
+        return rgbToHex(spectrumRgb((arrivalPs - longestPathSinkScale.minLat) / longestPathSinkScale.latSpan, isDarkTheme))
+      }
+      return depthColorHex(
+        depth,
+        isDarkTheme,
+        longestPathSinkScale ? { min: longestPathSinkScale.minDepth, max: longestPathSinkScale.maxDepth } : null,
+      )
+    }
+    const worstArrivalByMacro = new Map<string, number>()
 
     const upsert = (
       macroInst: string,
@@ -219,6 +235,7 @@ export function computeCtsMacroOutlineMap(params: {
       parentNodeId: number,
       outOfBound: boolean,
       focusDimmed = false,
+      arrivalPs: number | null = null,
     ) => {
       const isSel = selSinkIdx !== null && sinkIdx !== null && sinkIdx === selSinkIdx
       const isSib = selSinkParent !== null && parentNodeId === selSinkParent
@@ -226,12 +243,16 @@ export function computeCtsMacroOutlineMap(params: {
       const prev = out.get(macroInst)
       if (!prev) {
         out.set(macroInst, { color, isSelected: isSel, isSibling: isSib, dimmed, primarySinkIdx: sinkIdx, outOfBound })
+        if (arrivalPs !== null && Number.isFinite(arrivalPs)) worstArrivalByMacro.set(macroInst, arrivalPs)
         return
       }
       const nextSel = prev.isSelected || isSel
       const nextSib = prev.isSibling || isSib
       const nextDim = prev.dimmed && dimmed
-      const promoteColor = isSel || (prev.dimmed && !dimmed) || (!prev.isSelected && outOfBound && !prev.outOfBound)
+      const prevArr = worstArrivalByMacro.get(macroInst)
+      const isWorseLat = longestPathSinksOnly && arrivalPs !== null && Number.isFinite(arrivalPs) && (prevArr === undefined || arrivalPs > prevArr)
+      if (isWorseLat && arrivalPs !== null) worstArrivalByMacro.set(macroInst, arrivalPs)
+      const promoteColor = isSel || (prev.dimmed && !dimmed) || isWorseLat || (!longestPathSinksOnly && !prev.isSelected && outOfBound && !prev.outOfBound)
       out.set(macroInst, {
         color: promoteColor ? color : prev.color,
         isSelected: nextSel,
@@ -246,9 +267,9 @@ export function computeCtsMacroOutlineMap(params: {
       if (longestPathSinksOnly) {
         const ownerCid = longestPathSinkClockMap!.get(ms.clock_id)
         if (ownerCid === undefined) continue
-        const color = clockColorHex(ownerCid, isDarkTheme)
+        const color = resolveLpLatencyColor(ms.arrival_ps, ms.depth)
         const focusDimmed = focusedLongestClockId !== null && ownerCid !== focusedLongestClockId
-        upsert(macroInst, color, sinkIdx, ms.parent_node_id, ms.out_of_bound, focusDimmed)
+        upsert(macroInst, color, sinkIdx, ms.parent_node_id, ms.out_of_bound, focusDimmed, ms.arrival_ps)
         continue
       }
       if (activeClockIds !== null && !activeClockIds.has(ms.clock_id)) continue
@@ -276,10 +297,11 @@ export function computeCtsMacroOutlineMap(params: {
       if (longestPathSinksOnly) {
         const ownerCid = longestPathSinkClockMap!.get(cid)
         if (ownerCid === undefined) continue
-        const color = clockColorHex(ownerCid, isDarkTheme)
+        const arr = Number.isFinite(s.arrivalPs[sinkIdx]) ? s.arrivalPs[sinkIdx] : null
+        const color = resolveLpLatencyColor(arr, s.depth[sinkIdx])
         const focusDimmed = focusedLongestClockId !== null && ownerCid !== focusedLongestClockId
         const oob = (s.flags[sinkIdx] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0
-        upsert(macroInst, color, sinkIdx, s.parentNodeId[sinkIdx], oob, focusDimmed)
+        upsert(macroInst, color, sinkIdx, s.parentNodeId[sinkIdx], oob, focusDimmed, arr)
         continue
       }
       if (activeClockIds !== null && !activeClockIds.has(cid)) continue
