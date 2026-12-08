@@ -84,6 +84,12 @@ interface TrackRequest {
   busId: string
   /** Sub-blocks this bus touches (TOP IO excluded); only buses sharing one keep apart. */
   insts: string[]
+  /**
+   * Port groups of the port(s) this run leaves/enters along the port normal. Buses whose ports
+   * (nearly) coincide share a group; their port runs may run together instead of being pushed
+   * apart with jogs and loops right at the port.
+   */
+  portGroups: string[]
   dir: 'H' | 'V'
   ivStart: number
   ivEnd: number
@@ -115,6 +121,7 @@ interface TrackRequest {
  */
 function areSiblingTracks(a: TrackRequest, b: TrackRequest): boolean {
   if (a.busId === b.busId) return true
+  for (const g of a.portGroups) if (b.portGroups.includes(g)) return false
   for (const inst of a.insts) if (b.insts.includes(inst)) return true
   return false
 }
@@ -1091,10 +1098,7 @@ export function routeTopBusesInFreeSpace(params: {
     }
   }
 
-  // Precompute per-cell contiguous physical free channel widths (for width-aware congestion)
-  // and wall-proximity flags (to prefer open interior channels over wall-hugging strips).
-  const freeSpanX = new Float32Array(totalCells)
-  const freeSpanY = new Float32Array(totalCells)
+  // Precompute wall-proximity flags (to prefer open interior channels over wall-hugging strips).
   const wallAdjX = new Uint8Array(totalCells) // 1 if bordering solid/rim on left or right
   const wallAdjY = new Uint8Array(totalCells) // 1 if bordering solid/rim on bottom or top
 
@@ -1107,9 +1111,7 @@ export function routeTopBusesInFreeSpace(params: {
       }
       let end = ix
       while (end + 1 < W && cellKinds[iy * W + (end + 1)] === CELL_FREE) end++
-      const span = xBands[end].hi - xBands[ix].lo
       for (let k = ix; k <= end; k++) {
-        freeSpanX[iy * W + k] = span
         const leftWall = k === 0 || cellKinds[iy * W + (k - 1)] !== CELL_FREE
         const rightWall = k === W - 1 || cellKinds[iy * W + (k + 1)] !== CELL_FREE
         if ((leftWall || rightWall) && end > ix) {
@@ -1129,9 +1131,7 @@ export function routeTopBusesInFreeSpace(params: {
       }
       let end = iy
       while (end + 1 < H && cellKinds[(end + 1) * W + ix] === CELL_FREE) end++
-      const span = yBands[end].hi - yBands[iy].lo
       for (let k = iy; k <= end; k++) {
-        freeSpanY[k * W + ix] = span
         const botWall = k === 0 || cellKinds[(k - 1) * W + ix] !== CELL_FREE
         const topWall = k === H - 1 || cellKinds[(k + 1) * W + ix] !== CELL_FREE
         if ((botWall || topWall) && end > iy) {
@@ -1269,12 +1269,9 @@ export function routeTopBusesInFreeSpace(params: {
   const towardX = (from: number, to: number): CardinalSide => (to >= from ? 'R' : 'L')
   const towardY = (from: number, to: number): CardinalSide => (to >= from ? 'T' : 'B')
 
-  let curStamp = 0
-  for (const bus of orderedBuses) {
-    curStamp += 1
+  const endpointSides = (bus: ResolvedTopBusGeometry): { sSide: CardinalSide; dSide: CardinalSide } => {
     const S = bus.srcWorld
     const D = bus.dstWorld
-    const busInsts = [bus.link.src_inst, bus.link.dst_inst].filter(inst => inst !== TOP_IO_INST)
     const sides = busEndpointOutwardSides(bus)
     const fallbackS =
       Math.abs(D[0] - S[0]) >= Math.abs(D[1] - S[1])
@@ -1284,17 +1281,93 @@ export function routeTopBusesInFreeSpace(params: {
       Math.abs(S[0] - D[0]) >= Math.abs(S[1] - D[1])
         ? towardX(D[0], S[0])
         : towardY(D[1], S[1])
-    const sSide: CardinalSide = sides.src ?? fallbackS
-    const dSide: CardinalSide = sides.dst ?? fallbackD
+    return { sSide: sides.src ?? fallbackS, dSide: sides.dst ?? fallbackD }
+  }
+
+  const busById = new Map(buses.map(b => [b.link.id, b] as const))
+  const endpointSidesFor = new Map(buses.map(b => [b.link.id, endpointSides(b)] as const))
+
+  // Port groups: endpoints on the same block side closer than the readable track gap behave as one
+  // shared port (wide, interleaved pin spans average to near-identical anchors). Such buses leave
+  // together on one straight and only part at their own first bend.
+  const portGroupOf = new Map<string, string>()
+  const portGroupMembers = new Map<string, string[]>()
+  {
+    const bySide = new Map<string, { key: string; busId: string; along: number }[]>()
+    for (const bus of buses) {
+      const { sSide, dSide } = endpointSidesFor.get(bus.link.id)!
+      const ends: [string, CardinalSide, [number, number], 'S' | 'D'][] = [
+        [bus.link.src_inst, sSide, bus.srcWorld, 'S'],
+        [bus.link.dst_inst, dSide, bus.dstWorld, 'D'],
+      ]
+      for (const [inst, side, p, end] of ends) {
+        if (inst === TOP_IO_INST) continue
+        const k = `${inst}|${side}`
+        const list = bySide.get(k) ?? []
+        list.push({ key: `${bus.link.id}|${end}`, busId: bus.link.id, along: side === 'L' || side === 'R' ? p[1] : p[0] })
+        bySide.set(k, list)
+      }
+    }
+    for (const [k, list] of bySide) {
+      if (list.length < 2) continue
+      list.sort((a, b) => a.along - b.along)
+      let start = 0
+      for (let i = 1; i <= list.length; i++) {
+        if (i < list.length && list[i].along - list[i - 1].along <= minClearGap) continue
+        const run = list.slice(start, i)
+        const members = [...new Set(run.map(e => e.busId))]
+        if (members.length >= 2) {
+          const g = `${k}|${start}`
+          for (const e of run) portGroupOf.set(e.key, g)
+          portGroupMembers.set(g, members)
+        }
+        start = i
+      }
+    }
+  }
+  // Cells each routed bus occupies, so a bus can ignore the congestion of its port twins.
+  const routedCells = new Map<string, { idx: number; h: boolean; v: boolean }[]>()
+
+  let curStamp = 0
+  for (const bus of orderedBuses) {
+    curStamp += 1
+    const S = bus.srcWorld
+    const D = bus.dstWorld
+    const busInsts = [bus.link.src_inst, bus.link.dst_inst].filter(inst => inst !== TOP_IO_INST)
+    const { sSide, dSide } = endpointSidesFor.get(bus.link.id)!
+    const srcGroup = portGroupOf.get(`${bus.link.id}|S`) ?? null
+    const dstGroup = portGroupOf.get(`${bus.link.id}|D`) ?? null
     const startPrefDir = sSide === 'L' || sSide === 'R' ? 0 : 1
     const endPrefDir = dSide === 'L' || dSide === 'R' ? 0 : 1
 
     const busCongestion = busInsts.map(congestionFor)
+    // Port twins leave on the same straight: hide their channel use from this bus while it routes.
+    const twinIds = new Set<string>()
+    for (const g of [srcGroup, dstGroup]) {
+      if (g) for (const id of portGroupMembers.get(g) ?? []) if (id !== bus.link.id) twinIds.add(id)
+    }
+    const twinAdjust = (sign: 1 | -1) => {
+      for (const id of twinIds) {
+        const cellsOfTwin = routedCells.get(id)
+        if (!cellsOfTwin) continue
+        const twin = busById.get(id)!
+        for (const inst of [twin.link.src_inst, twin.link.dst_inst]) {
+          if (inst === TOP_IO_INST || !busInsts.includes(inst)) continue
+          const c = congestionFor(inst)
+          for (const cell of cellsOfTwin) {
+            if (cell.h) c.h[cell.idx] += sign
+            if (cell.v) c.v[cell.idx] += sign
+          }
+        }
+      }
+    }
+    twinAdjust(-1)
     const siblingUse = (cIdx: number, horizontal: boolean): number => {
       let used = 0
       for (const c of busCongestion) used += horizontal ? c.h[cIdx] : c.v[cIdx]
       return used
     }
+    const busCells: { idx: number; h: boolean; v: boolean }[] = []
     const startCandidates = findEndpointCandidates(
       S,
       sSide,
@@ -1416,13 +1489,12 @@ export function routeTopBusesInFreeSpace(params: {
         let congW = 0
         if (nKind === CELL_FREE) {
           wallW = nextDir === 0 ? (wallAdjY[ncIdx] ? 0.14 : 0) : wallAdjX[ncIdx] ? 0.14 : 0
-          const perpSpan = nextDir === 0 ? freeSpanY[ncIdx] : freeSpanX[ncIdx]
           const used = siblingUse(ncIdx, nextDir === 0)
           if (used > 0) {
-            // Width-aware sibling congestion, capped: a direct channel packed a little tighter reads
-            // far better than a detour around a neighbouring block (track assignment still spaces
-            // the siblings evenly inside the channel).
-            congW = Math.min(0.3, (used * minClearGap * 1.6) / Math.max(minClearGap, perpSpan))
+            // Sibling use is only a tie-breaker between equally short paths: a direct channel packed
+            // tighter reads far better than a detour around a neighbouring block, and track
+            // assignment still spaces the siblings evenly inside the channel.
+            congW = 0.005 * Math.min(used, 4)
           }
         }
 
@@ -1464,15 +1536,21 @@ export function routeTopBusesInFreeSpace(params: {
         const next = i + 1 < cells.length ? cells[i + 1] : null
         const movedH = (prev && prev.iy === c.iy) || (next && next.iy === c.iy)
         const movedV = (prev && prev.ix === c.ix) || (next && next.ix === c.ix)
+        const useH = !!(movedH || !movedV)
+        const useV = !!(movedV || !movedH)
         for (const c of busCongestion) {
-          if (movedH || !movedV) c.h[idx] += 1
-          if (movedV || !movedH) c.v[idx] += 1
+          if (useH) c.h[idx] += 1
+          if (useV) c.v[idx] += 1
         }
+        busCells.push({ idx, h: useH, v: useV })
       }
     } else if (startCandidates.length > 0) {
       cells.push({ ix: startCandidates[0].ix, iy: startCandidates[0].iy })
       usedSolidFallback = true
     }
+
+    twinAdjust(1)
+    routedCells.set(bus.link.id, busCells)
 
     // 5. Convert cell sequence into maximal expanded free corridors & register track requests.
     const sH = sSide === 'L' || sSide === 'R'
@@ -1510,6 +1588,7 @@ export function routeTopBusesInFreeSpace(params: {
           const reqX: TrackRequest = {
             busId: bus.link.id,
             insts: busInsts,
+            portGroups: [],
             dir: 'V',
             ivStart: Math.min(S[1], D[1]),
             ivEnd: Math.max(S[1], D[1]),
@@ -1540,6 +1619,7 @@ export function routeTopBusesInFreeSpace(params: {
           const reqY: TrackRequest = {
             busId: bus.link.id,
             insts: busInsts,
+            portGroups: [],
             dir: 'H',
             ivStart: Math.min(S[0], D[0]),
             ivEnd: Math.max(S[0], D[0]),
@@ -1580,6 +1660,7 @@ export function routeTopBusesInFreeSpace(params: {
           const reqX: TrackRequest = {
             busId: bus.link.id,
             insts: busInsts,
+            portGroups: [],
             dir: 'V',
             ivStart: Math.min(S[1], D[1], prefY),
             ivEnd: Math.max(S[1], D[1], prefY),
@@ -1597,6 +1678,7 @@ export function routeTopBusesInFreeSpace(params: {
           const reqY: TrackRequest = {
             busId: bus.link.id,
             insts: busInsts,
+            portGroups: [],
             dir: 'H',
             ivStart: Math.min(S[0], D[0], prefX),
             ivEnd: Math.max(S[0], D[0], prefX),
@@ -1672,6 +1754,7 @@ export function routeTopBusesInFreeSpace(params: {
         const reqY: TrackRequest = {
           busId: bus.link.id,
           insts: busInsts,
+          portGroups: [],
           dir: 'H',
           ivStart: Math.min(S[0], D[0]),
           ivEnd: Math.max(S[0], D[0]),
@@ -1711,6 +1794,7 @@ export function routeTopBusesInFreeSpace(params: {
         const reqX: TrackRequest = {
           busId: bus.link.id,
           insts: busInsts,
+          portGroups: [],
           dir: 'V',
           ivStart: Math.min(S[1], D[1]),
           ivEnd: Math.max(S[1], D[1]),
@@ -1950,9 +2034,13 @@ export function routeTopBusesInFreeSpace(params: {
         }
       }
 
+      const portGroups: string[] = []
+      if (j === 0 && srcGroup && (run.dir === 'H') === sH) portGroups.push(srcGroup)
+      if (j === runs.length - 1 && dstGroup && (run.dir === 'H') === dH) portGroups.push(dstGroup)
       const req: TrackRequest = {
         busId: bus.link.id,
         insts: busInsts,
+        portGroups,
         dir: run.dir,
         ivStart: Math.min(ivStart, ivEnd),
         ivEnd: Math.max(ivStart, ivEnd),
