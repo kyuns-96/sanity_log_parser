@@ -46,7 +46,7 @@ export const DEFAULT_TOP_CANVAS_LAYERS: TopCanvasLayers = {
   origOutline: true,
   labels: true,
   macroLabels: true,
-  leafNames: false,
+  leafNames: true,
 }
 
 export const TOP_LAYER_META: { key: keyof TopCanvasLayers; label: string }[] = [

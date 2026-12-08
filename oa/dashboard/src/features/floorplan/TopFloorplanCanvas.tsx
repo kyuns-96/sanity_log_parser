@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,6 +33,7 @@ import {
   flipOrientY,
   offsetPolygonHalo,
   orientedSize,
+  pointInPolygon,
   rotateOrient90,
   rotateOrientCw90,
   type MacroOrientOp,
@@ -125,6 +127,11 @@ import {
   TopFloorplanCanvasHeader,
   TopFloorplanPlacementSubbar,
 } from './TopFloorplanCanvasBars'
+import {
+  TopFloorplanHoverPopover,
+  type TopHoverBusStats,
+  type TopHoverPopoverData,
+} from './TopFloorplanHoverPopover'
 import type { TopAlignEdge } from './topCommandSchema'
 
 export type { TopCanvasLayers, TopCanvasTool }
@@ -334,6 +341,8 @@ export function TopFloorplanCanvas({
   const stageRef = useRef<HTMLDivElement | null>(null)
   const marqueeRef = useRef<HTMLDivElement | null>(null)
   const readoutRef = useRef<HTMLSpanElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const pointerRef = useRef({ x: 0, y: 0 })
   const spaceRef = useRef(false)
   const [stageSize, setStageSize] = useState({ w: 960, h: 680 })
   const stageSizeRef = useRef(stageSize)
@@ -356,6 +365,11 @@ export function TopFloorplanCanvas({
   const rulerGuideRef = useRef<RulerDragGuide>({ primaryAxis: null, unfolded: false })
   const [contextMenu, setContextMenu] = useState<PolygonContextMenuState | null>(null)
   const [hoveredEdgeIdx, setHoveredEdgeIdx] = useState<number | null>(null)
+  const [hoveredTarget, setHoveredTarget] = useState<
+    | { kind: 'block'; instName: string }
+    | { kind: 'internal_macro'; parentInst: string; macroKey: string }
+    | null
+  >(null)
   const [liveHud, setLiveHud] = useState<{
     inst: string
     x: number
@@ -459,6 +473,30 @@ export function TopFloorplanCanvas({
     }
     return map
   }, [plan.subblocks, plan.target_util_pct])
+
+  const busStatsByInst = useMemo(() => {
+    const map = new Map<string, TopHoverBusStats>()
+    const add = (inst: string, bits: number, isDetour: boolean) => {
+      if (!inst || inst === TOP_IO_INST) return
+      const cur = map.get(inst)
+      if (cur) {
+        cur.count += 1
+        cur.totalBits += bits
+        if (isDetour) cur.detourCount += 1
+      } else {
+        map.set(inst, { count: 1, totalBits: bits, detourCount: isDetour ? 1 : 0 })
+      }
+    }
+    for (const b of resolvedBuses) {
+      const bits = b.link.bit_width || 0
+      const isDetour = b.facing === 'detour'
+      add(b.link.src_inst, bits, isDetour)
+      if (b.link.dst_inst !== b.link.src_inst) {
+        add(b.link.dst_inst, bits, isDetour)
+      }
+    }
+    return map
+  }, [resolvedBuses])
 
   const visibleBuses = useMemo(() => {
     return resolvedBuses.filter(b => protocolFilter === 'ALL' || b.link.protocol === protocolFilter)
@@ -720,6 +758,7 @@ export function TopFloorplanCanvas({
   }, [])
 
   const startPan = (e: ReactPointerEvent, clearOnClick = false) => {
+    setHoveredTarget(null)
     ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
     dragRef.current = {
       kind: 'pan',
@@ -744,6 +783,7 @@ export function TopFloorplanCanvas({
   }
 
   const startMoveSubblock = (e: ReactPointerEvent, sb: TopSubblockEntry) => {
+    setHoveredTarget(null)
     if (tool === 'ruler') return
     if (e.button === 2) {
       e.stopPropagation()
@@ -814,6 +854,7 @@ export function TopFloorplanCanvas({
   }
 
   const startResizeSubblock = (e: ReactPointerEvent, sb: TopSubblockEntry, handle: ResizeHandleKey) => {
+    setHoveredTarget(null)
     if (tool !== 'place' && tool !== 'polygon') return
     if (e.button !== 0) return
     e.stopPropagation()
@@ -837,6 +878,7 @@ export function TopFloorplanCanvas({
   }
 
   const startDragPolyEdge = (e: ReactPointerEvent, sb: TopSubblockEntry, edgeIndex: number) => {
+    setHoveredTarget(null)
     if (tool !== 'place' && tool !== 'polygon') return
     if (e.button !== 0) return
     e.stopPropagation()
@@ -860,6 +902,7 @@ export function TopFloorplanCanvas({
   }
 
   const startDragPolyVertex = (e: ReactPointerEvent, sb: TopSubblockEntry, vertexIndex: number) => {
+    setHoveredTarget(null)
     if (tool !== 'place' && tool !== 'polygon') return
     if (e.button !== 0) return
     e.stopPropagation()
@@ -953,6 +996,7 @@ export function TopFloorplanCanvas({
   }
 
   const openBlockContextMenu = (clientX: number, clientY: number, sb: TopSubblockEntry) => {
+    setHoveredTarget(null)
     const rect = stageRef.current?.getBoundingClientRect()
     if (!rect) return
     const localPoly = getSubblockLocalPolygon(sb)
@@ -1916,6 +1960,120 @@ export function TopFloorplanCanvas({
     [macroLayoutsByInst],
   )
 
+  const placePopover = useCallback(() => {
+    const stage = stageRef.current
+    const pop = popoverRef.current
+    if (!stage || !pop) return
+    const r = stage.getBoundingClientRect()
+    const x = pointerRef.current.x - r.left
+    const y = pointerRef.current.y - r.top
+    let left = x + 16
+    let top = y + 18
+    if (left + pop.offsetWidth > r.width - 8) left = x - 16 - pop.offsetWidth
+    if (top + pop.offsetHeight > r.height - 8) top = y - 14 - pop.offsetHeight
+    pop.style.transform = `translate(${Math.round(Math.max(8, left))}px, ${Math.round(Math.max(8, top))}px)`
+  }, [])
+
+  const handleBlockPointerHover = (e: ReactPointerEvent<SVGGElement>, sb: TopSubblockEntry) => {
+    pointerRef.current = { x: e.clientX, y: e.clientY }
+    if (dragRef.current || contextMenu || liveHud || tool === 'ruler') {
+      if (hoveredTarget) setHoveredTarget(null)
+      return
+    }
+    let next:
+      | { kind: 'block'; instName: string }
+      | { kind: 'internal_macro'; parentInst: string; macroKey: string } = {
+      kind: 'block',
+      instName: sb.inst_name,
+    }
+    if (layers.internalMacros && sb.mode === 'real_db') {
+      const geom = subblockGeomById.get(sb.id)
+      if (geom && geom.macros.length > 0) {
+        const [wx, wy] = clientToWorld(e.clientX, e.clientY)
+        const svgY = dieH - wy
+        for (let i = geom.macros.length - 1; i >= 0; i--) {
+          const mg = geom.macros[i]
+          if (
+            wx >= mg.svgBbox.x0 &&
+            wx <= mg.svgBbox.x1 &&
+            svgY >= mg.svgBbox.y0 &&
+            svgY <= mg.svgBbox.y1 &&
+            pointInPolygon(wx, svgY, mg.svgPoly)
+          ) {
+            next = { kind: 'internal_macro', parentInst: sb.inst_name, macroKey: mg.key }
+            break
+          }
+        }
+      }
+    }
+    const unchanged =
+      hoveredTarget !== null &&
+      hoveredTarget.kind === next.kind &&
+      (next.kind === 'block'
+        ? hoveredTarget.kind === 'block' && hoveredTarget.instName === next.instName
+        : hoveredTarget.kind === 'internal_macro' &&
+          hoveredTarget.parentInst === next.parentInst &&
+          hoveredTarget.macroKey === next.macroKey)
+    if (unchanged) {
+      placePopover()
+    } else {
+      setHoveredTarget(next)
+    }
+  }
+
+  const clearBlockHover = (instName: string) => {
+    setHoveredTarget(prev => {
+      if (!prev) return null
+      if (prev.kind === 'block' && prev.instName === instName) return null
+      if (prev.kind === 'internal_macro' && prev.parentInst === instName) return null
+      return prev
+    })
+  }
+
+  const hoverPopoverData = useMemo<TopHoverPopoverData | null>(() => {
+    if (!hoveredTarget || contextMenu || liveHud || tool === 'ruler') return null
+    if (hoveredTarget.kind === 'internal_macro') {
+      if (!layers.internalMacros) return null
+      const parentSb = plan.subblocks.find(s => s.inst_name === hoveredTarget.parentInst)
+      if (!parentSb) return null
+      const geom = subblockGeomById.get(parentSb.id)
+      const mg = geom?.macros.find(m => m.key === hoveredTarget.macroKey)
+      if (!mg) return null
+      return { kind: 'internal_macro', parentSb, pm: mg.pm }
+    }
+    const sb = plan.subblocks.find(s => s.inst_name === hoveredTarget.instName)
+    if (!sb) return null
+    return {
+      kind: 'block',
+      sb,
+      util: utilByInst.get(sb.inst_name),
+      macroLayout: macroLayoutsByInst[sb.inst_name],
+      busStats: busStatsByInst.get(sb.inst_name),
+      isOverlap: collisions.overlapSet.has(sb.inst_name),
+      isOob: collisions.oobSet.has(sb.inst_name),
+    }
+  }, [
+    hoveredTarget,
+    contextMenu,
+    liveHud,
+    tool,
+    layers.internalMacros,
+    plan.subblocks,
+    subblockGeomById,
+    utilByInst,
+    macroLayoutsByInst,
+    busStatsByInst,
+    collisions,
+  ])
+
+  useLayoutEffect(() => {
+    if (hoverPopoverData) placePopover()
+  }, [hoverPopoverData, placePopover])
+
+  useEffect(() => {
+    if (tool === 'ruler') setHoveredTarget(null)
+  }, [tool])
+
   // Scale-invariant UI sizes in SVG world units & viewport clip rect (with 64px screen margin)
   const invS = 1 / Math.max(effScale, 0.01)
   const handleHalf = 5.5 * invS
@@ -2016,6 +2174,7 @@ export function TopFloorplanCanvas({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onPointerLeave={() => setHoveredTarget(null)}
         onDoubleClick={handleStageDoubleClick}
         onClick={() => {
           if (contextMenu) setContextMenu(null)
@@ -2247,6 +2406,9 @@ export function TopFloorplanCanvas({
                   key={sb.id}
                   data-top-inst={sb.inst_name}
                   style={{ cursor: tool === 'ruler' ? 'crosshair' : (tool === 'place' || tool === 'polygon') && !sb.locked ? 'move' : 'pointer' }}
+                  onPointerEnter={e => handleBlockPointerHover(e, sb)}
+                  onPointerMove={e => handleBlockPointerHover(e, sb)}
+                  onPointerLeave={() => clearBlockHover(sb.inst_name)}
                   onPointerDown={e => startMoveSubblock(e, sb)}
                 >
                   {/* Halo outer keepout (polygon-aware for L/T-shaped sub-blocks; viewport-clipped dash at high zoom) */}
@@ -3051,6 +3213,8 @@ export function TopFloorplanCanvas({
             )}
           </g>
         </svg>
+
+        <TopFloorplanHoverPopover popoverRef={popoverRef} data={hoverPopoverData} />
 
         {/* Right-click CAD Context Menu for Block Orient/Flip & Polygon Edge/Vertex Editing */}
         {contextMenu && (() => {

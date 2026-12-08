@@ -824,7 +824,7 @@ export function TopFloorplanInspector({
                   >
                     <div className="fp-top-sb-row-top">
                       <span className="fp-top-sb-dot" style={{ background: sb.color }} />
-                      <strong className="fp-top-sb-name">{sb.inst_name}</strong>
+                      <strong className="fp-top-sb-name" title={sb.inst_name}>{sb.inst_name}</strong>
                       <span className={`fp-top-mode-pill ${sb.mode === 'real_db' ? 'is-db' : 'is-bb'}`}>
                         {sb.mode === 'real_db' ? '실제 DB' : sb.kind === 'macro' ? 'Macro' : 'Black-box'}
                       </span>

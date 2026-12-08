@@ -262,6 +262,25 @@
   height: 100%;
   touch-action: none;
 }
+.fp-top-popover {
+  min-width: 220px;
+  max-width: 360px;
+}
+.fp-top-popover .fp-pop-head {
+  flex-wrap: wrap;
+}
+.fp-pop-flag.is-danger {
+  background: color-mix(in srgb, #dc2626 14%, transparent);
+  color: #dc2626;
+}
+:root[data-theme='dark'] .fp-pop-flag.is-danger {
+  background: color-mix(in srgb, #f87171 20%, transparent);
+  color: #fca5a5;
+}
+.fp-pop-flag.is-internal {
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+}
 
 .fp-top-legend-pill {
   position: absolute;
