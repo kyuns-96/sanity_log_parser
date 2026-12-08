@@ -1800,8 +1800,12 @@ def extract_cts_from_def(
                 inst_rec = inst_info.get(resolved_inst) or inst_info.get(inst)
                 master = inst_rec[2] if inst_rec is not None else ""
                 downstream = driver_to_nets.get(inst, [])
+                master_cut_downstream = [dn for dn in downstream if dn in master_specs_by_net and dn != r_net_idx]
                 cut_downstream = [dn for dn in downstream if dn in gen_specs_by_net and dn != r_net_idx]
-                cont_downstream = [dn for dn in downstream if dn not in gen_specs_by_net or dn == r_net_idx]
+                cont_downstream = [
+                    dn for dn in downstream
+                    if (dn not in gen_specs_by_net and dn not in master_specs_by_net) or dn == r_net_idx
+                ]
                 is_macro = mac_obj is not None
                 is_clk_cell = _is_clk_cell_master(master)
                 is_div_ff = _is_divider_ff_master(master)
@@ -1809,7 +1813,7 @@ def extract_cts_from_def(
 
                 # Traverse non-cut clock-tree cells AND clock-gating latches (`latch_cg`/`gICG`) inside the
                 # current clock tree; stop at Hard Macros, sequential flip-flop dividers, and explicit
-                # SDC `create_generated_clock` cut points (`gen_spec_by_net`).
+                # SDC `create_clock` / `create_generated_clock` cut points (`master_specs_by_net` / `gen_specs_by_net`).
                 if cont_downstream and not is_macro and (is_clk_cell or not is_div_ff):
                     open_downstream = [dn for dn in cont_downstream if dn not in clk_visited_nets]
                     child_nets_found = True
@@ -1859,9 +1863,11 @@ def extract_cts_from_def(
                     for dn in cut_downstream:
                         cut_parent_by_net.setdefault(dn, []).append((clk_name, nid, next_d))
                         added_cut_parents.append(dn)
-                elif cut_downstream and not is_macro and not is_div_ff:
-                    # Combinational/clock-tree SDC generated_clock source cell (e.g. CLKMUX / CLKDIV / ICG):
-                    # cut parent clock right here without emitting a bogus FF sink in the parent clock.
+                elif (cut_downstream or master_cut_downstream) and not is_macro and not is_div_ff:
+                    # Combinational/clock-tree SDC `create_clock` / `create_generated_clock` source cell
+                    # (e.g. CLKMUX / CLKDIV / ICG / BUF): cut upstream clock right here without emitting a
+                    # bogus FF sink. Only record `cut_parent_by_net` for generated clocks; master clocks
+                    # always start as independent parentless roots (`parent_id = -1`).
                     child_nets_found = True
                     for dn in cut_downstream:
                         cut_parent_by_net.setdefault(dn, []).append((clk_name, parent_nid, next_d))
@@ -2132,8 +2138,6 @@ def extract_cts_from_def(
     unmatched_port_roots: list[tuple[str, int]] = []
     for port_name, r_net_idx in root_nets:
         port_root_indices.add(r_net_idx)
-        if r_net_idx in gen_specs_by_net:
-            continue
         mspecs = master_specs_by_net.get(r_net_idx)
         if mspecs:
             started_root_nets.add(r_net_idx)
@@ -2147,6 +2151,8 @@ def extract_cts_from_def(
                     is_generated_override=False,
                     clock_origin="sdc",
                 )
+        elif r_net_idx in gen_specs_by_net:
+            continue
         elif resolved_policy == "def_infer":
             started_root_nets.add(r_net_idx)
             _run_clock_bfs(
@@ -2186,10 +2192,8 @@ def extract_cts_from_def(
     pending_internal: list[tuple[int, int, str, bool, bool, bool, RawCtsClockSpec | None]] = []
     unmatched_internal_candidates: list[tuple[int, str, bool, bool, bool]] = []
     for idx, (drv_name, is_port) in enumerate(net_driver):
-        if idx in started_root_nets:
-            continue
         gspecs = gen_specs_by_net.get(idx)
-        if not gspecs and (is_port or not drv_name):
+        if not gspecs and (idx in started_root_nets or is_port or not drv_name):
             continue
         is_macro_drv = bool(drv_name and _resolve_macro(drv_name) is not None)
         drv_master = inst_info.get(drv_name, (0.0, 0.0, ""))[2] if drv_name else ""
@@ -2384,8 +2388,12 @@ def extract_cts_from_def(
                 resolved_inst = mac_obj.inst_name if mac_obj is not None else inst
                 master = inst_info.get(resolved_inst, inst_info.get(inst, (0.0, 0.0, "")))[2]
                 downstream = driver_to_nets.get(inst, [])
+                master_cut_downstream = [dn for dn in downstream if dn in master_specs_by_net and dn != src_net]
                 cut_downstream = [dn for dn in downstream if dn in gen_specs_by_net and dn != src_net]
-                cont_downstream = [dn for dn in downstream if dn not in gen_specs_by_net or dn == src_net]
+                cont_downstream = [
+                    dn for dn in downstream
+                    if (dn not in gen_specs_by_net and dn not in master_specs_by_net) or dn == src_net
+                ]
                 is_macro = mac_obj is not None
                 is_clk_cell = _is_clk_cell_master(master)
                 is_div_ff = _is_divider_ff_master(master)
@@ -2399,7 +2407,7 @@ def extract_cts_from_def(
                     for dn in cont_downstream:
                         if dn not in seen_probe:
                             q_probe.append(dn)
-                elif not (cut_downstream and not is_macro and not is_div_ff):
+                elif not ((cut_downstream or master_cut_downstream) and not is_macro and not is_div_ff):
                     if downstream or is_macro:
                         targets = (inst, resolved_inst) if resolved_inst != inst else (inst,)
                         for target_inst in targets:
@@ -3532,12 +3540,27 @@ def build_cts_pack_from_raw(
 
     # 2c-nodes. Merge physical clock-tree cells reached by multiple MUX input clocks into a single node row
     #           owned by their `CtsClockSet`, and build `node_id_remap` for downstream parent links.
+    #           Never merge a parentless root node (`parent_id < 0`) with a non-root node (`parent_id >= 0`),
+    #           or merge roots across different pins / master-vs-generated tiers.
     node_groups_order: list[tuple[Any, ...]] = []
     node_groups: dict[tuple[Any, ...], list[tuple[int, RawCtsNode]]] = {}
     for nd in raw.nodes:
         cid = _get_clock_id(nd.clock)
         inst_k = nd.inst_hint.strip()
-        nkey: tuple[Any, ...] = ("I", inst_k) if inst_k else ("N", nd.node_id)
+        if not inst_k:
+            nkey: tuple[Any, ...] = ("N", nd.node_id)
+        elif nd.parent_id < 0:
+            rpin_k = (raw.clock_roots.get(nd.clock, ("", 0.0, 0.0))[0] or "").strip().lower()
+            nkey = (
+                "R",
+                inst_k,
+                rpin_k,
+                int(is_gen_by_cid.get(cid, False)),
+                quantize_coord_u16(nd.x, x0_die, x1_die),
+                quantize_coord_u16(nd.y, y0_die, y1_die),
+            )
+        else:
+            nkey = ("I", inst_k)
         grp = node_groups.get(nkey)
         if grp is None:
             node_groups[nkey] = [(cid, nd)]
