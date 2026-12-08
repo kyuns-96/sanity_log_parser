@@ -302,7 +302,7 @@ export function buildTopContextDigest(host: TopCommandHost): Record<string, unkn
       protocol_filter: ui.protocolFilter,
       focus_connected_only: ui.focusConnectedOnly,
       inspector_tab: ui.inspectorTab,
-      active_tool: ui.activeTool || 'place',
+      active_tool: ui.activeTool || 'inspect',
       layers: ui.layers || null,
       snap_enabled: ui.snapEnabled ?? true,
       snap_grid_um: ui.snapGridUm ?? 10,
@@ -1640,6 +1640,34 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
       mode: 'execute',
       reply: '거리 측정 자 도구로 전환했습니다.',
       actions: [{ type: 'top.set_view', tool: 'ruler' }],
+    }
+  }
+  if (/^(선택|inspect)(\s*모드|\s*도구)?$|^(배치|폴리곤|편집|버스|자)\s*(모드\s*)?(종료|나가기|해제|끄기|끄|exit)$/i.test(text.trim())) {
+    return {
+      mode: 'execute',
+      reply: '선택 전용 모드(블록 이동 잠금)로 전환했습니다.',
+      actions: [{ type: 'top.set_view', tool: 'inspect' }],
+    }
+  }
+  if (/^(배치|place)(\s*모드|\s*도구)?(\s*(들어가|진입|켜|열어|전환).*)?$/i.test(text.trim())) {
+    return {
+      mode: 'execute',
+      reply: 'Sub-block 배치 모드로 전환했습니다.',
+      actions: [{ type: 'top.set_view', tool: 'place' }],
+    }
+  }
+  if (/^(폴리곤|polygon)(\s*모드|\s*도구|\s*편집)?(\s*(들어가|진입|켜|열어|전환).*)?$/i.test(text.trim())) {
+    return {
+      mode: 'execute',
+      reply: '직교 폴리곤 편집 모드로 전환했습니다.',
+      actions: [{ type: 'top.set_view', tool: 'polygon' }],
+    }
+  }
+  if (/^(버스|bus)\s*(모드|도구|집중)(\s*(들어가|진입|켜|전환).*)?$/i.test(text.trim())) {
+    return {
+      mode: 'execute',
+      reply: '버스 집중 검토 모드로 전환했습니다.',
+      actions: [{ type: 'top.set_view', tool: 'bus' }],
     }
   }
   if (/(자석\s*스냅|스냅)\s*(켜|끄|on|off)/i.test(text)) {

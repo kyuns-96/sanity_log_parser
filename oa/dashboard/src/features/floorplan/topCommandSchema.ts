@@ -143,7 +143,14 @@ export interface TopAiPlanEnvelope {
 
 const VALID_PROTOCOLS = new Set<string>(['ALL', 'AHB', 'AXI', 'APB', 'DATA', 'CLK', 'IRQ', 'CTRL', 'OTHER'])
 const VALID_TABS = new Set<string>(['subblocks', 'buses', 'summary'])
-const VALID_TOP_TOOLS = new Set<string>(['place', 'polygon', 'bus', 'ruler'])
+const VALID_TOP_TOOLS = new Set<string>(['inspect', 'place', 'polygon', 'bus', 'ruler'])
+const TOP_TOOL_LABEL: Record<TopCanvasTool, string> = {
+  inspect: '선택',
+  place: '배치',
+  polygon: '폴리곤',
+  bus: '버스',
+  ruler: '자',
+}
 const VALID_TOP_SELECT_FILTERS = new Set<string>(['all', 'subblock', 'macro', 'real_db', 'blackbox', 'clear'])
 const VALID_TOP_LAYERS = new Set<string>(['internalMacros', 'ports', 'buses', 'utilTint', 'halo', 'origOutline', 'labels'])
 const VALID_CORNERS = new Set<string>(['nw', 'ne', 'se', 'sw'])
@@ -181,7 +188,7 @@ export function describeTopActionShort(action: TopFloorplanAction): string {
     case 'top.focus_point': return `좌표 포커스 (${Math.round(action.x)}, ${Math.round(action.y)})`
     case 'top.set_view': {
       const parts: string[] = []
-      if (action.tool) parts.push(`도구=${action.tool}`)
+      if (action.tool) parts.push(`도구=${TOP_TOOL_LABEL[action.tool]}`)
       if (action.layers) parts.push('레이어')
       if (action.snapEnabled !== undefined) parts.push(`스냅 ${action.snapEnabled ? 'ON' : 'OFF'}`)
       if (action.snapGridUm !== undefined) parts.push(`그리드 ${action.snapGridUm}µm`)

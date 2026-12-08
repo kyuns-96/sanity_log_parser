@@ -95,7 +95,7 @@ ALLOWED_AUTO_PLACE_SCOPES = frozenset({"auto", "unplaced", "all", "selected"})
 ALLOWED_AUTO_PLACE_OPTIMIZE_FOR = frozenset({"balanced", "core_area", "wirelength", "pin_facing", "bist_compact"})
 ALLOWED_TOP_PROTOCOLS = frozenset({"ALL", "AHB", "AXI", "APB", "DATA", "CLK", "IRQ", "CTRL", "OTHER"})
 ALLOWED_TOP_INSPECTOR_TABS = frozenset({"subblocks", "buses", "summary"})
-ALLOWED_TOP_TOOLS = frozenset({"place", "polygon", "bus", "ruler"})
+ALLOWED_TOP_TOOLS = frozenset({"inspect", "place", "polygon", "bus", "ruler"})
 ALLOWED_TOP_SELECT_FILTERS = frozenset({"all", "subblock", "macro", "real_db", "blackbox", "clear"})
 ALLOWED_TOP_LAYERS = frozenset({
     "internalMacros", "ports", "buses", "utilTint", "halo", "origOutline", "labels",
