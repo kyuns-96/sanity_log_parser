@@ -84,14 +84,24 @@ import {
 import { RulerOverlay } from './canvas/RulerOverlay'
 import {
   alignTopSubblocks,
+  bboxIntersectsRect,
   buildTopRulerObstacles,
+  clipPolygonToRect,
+  clipPolylineToRect,
+  clipSegmentToRect,
   computeTopRulerEntry,
+  DASH_CLIP_THRESHOLD_PX,
   downloadTopPlanExport,
   nudgeTopSubblocks,
   orientTopSubblocks,
+  pointInRect,
+  polylinePerimeter,
   selectTopSubblocksByFilter,
   stackTopSubblocks,
+  svgPointsAttr,
+  svgRectCorners,
   toggleLockTopSubblocks,
+  type SvgClipRect,
   type TopCanvasLayers,
   type TopCanvasTool,
   type TopQuickSelectFilter,
@@ -185,6 +195,74 @@ interface TopFloorplanCanvasProps {
 
 function pointsAttr(pts: [number, number][], dieH: number): string {
   return pts.map(([x, y]) => `${x.toFixed(2)},${(dieH - y).toFixed(2)}`).join(' ')
+}
+
+function bboxOfSvgPts(pts: readonly [number, number][]): SvgClipRect {
+  let x0 = Infinity
+  let y0 = Infinity
+  let x1 = -Infinity
+  let y1 = -Infinity
+  for (const [x, y] of pts) {
+    if (x < x0) x0 = x
+    if (y < y0) y0 = y
+    if (x > x1) x1 = x
+    if (y > y1) y1 = y
+  }
+  return { x0, y0, x1, y1 }
+}
+
+function renderClippedDashLines(
+  keyPrefix: string,
+  svgPts: readonly [number, number][],
+  closed: boolean,
+  clipRect: SvgClipRect,
+  stroke: string,
+  strokeWidth: number,
+  dashOn: number,
+  dashOff: number,
+  extra?: { strokeLinecap?: 'round' | 'butt' | 'square'; strokeLinejoin?: 'round' | 'miter' | 'bevel' },
+) {
+  const segs = clipPolylineToRect(svgPts, closed, clipRect)
+  if (segs.length === 0) return null
+  const dashPeriod = dashOn + dashOff
+  const dashArray = `${dashOn} ${dashOff}`
+  return segs.map((seg, i) => (
+    <line
+      key={`${keyPrefix}-${i}`}
+      x1={seg.x1}
+      y1={seg.y1}
+      x2={seg.x2}
+      y2={seg.y2}
+      stroke={stroke}
+      strokeWidth={strokeWidth}
+      strokeDasharray={dashArray}
+      strokeDashoffset={dashPeriod > 0 ? -(seg.offsetDist % dashPeriod) : undefined}
+      strokeLinecap={extra?.strokeLinecap}
+      strokeLinejoin={extra?.strokeLinejoin}
+      pointerEvents="none"
+    />
+  ))
+}
+
+function renderHatchPolygon(
+  svgPts: readonly [number, number][],
+  svgPointsStr: string,
+  svgBbox: SvgClipRect,
+  fillUrl: string,
+  effScale: number,
+  stageW: number,
+  stageH: number,
+  clipRect: SvgClipRect,
+) {
+  if (!bboxIntersectsRect(svgBbox.x0, svgBbox.y0, svgBbox.x1, svgBbox.y1, clipRect)) return null
+  const screenW = (svgBbox.x1 - svgBbox.x0) * effScale
+  const screenH = (svgBbox.y1 - svgBbox.y0) * effScale
+  if (screenW <= stageW * 2 && screenH <= stageH * 2) {
+    return <polygon points={svgPointsStr} fill={fillUrl} pointerEvents="none" />
+  }
+  const clipped = clipPolygonToRect(svgPts, clipRect)
+  if (clipped.length < 3) return null
+  return <polygon points={svgPointsAttr(clipped)} fill={fillUrl} pointerEvents="none" />
 }
 
 function snapValue(v: number, grid: number): number {
@@ -575,20 +653,21 @@ export function TopFloorplanCanvas({
     [],
   )
 
-  // Native non-passive wheel listener: prevents outer page scroll and updates zoom/pan atomically around cursor.
+  // Native non-passive wheel listener: prevents outer page scroll and coalesces high-frequency wheel events per animation frame.
   useEffect(() => {
     const stage = stageRef.current
     if (!stage) return
-    const onWheel = (e: WheelEvent) => {
-      if ((e.target as Element | null)?.closest('.fp-top-context-menu')) return
-      e.preventDefault()
-      if (e.deltaY === 0) return
-      const rect = stage.getBoundingClientRect()
-      const mx = e.clientX - rect.left
-      const my = e.clientY - rect.top
-      const deltaPx = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY
-      const sensitivity = e.shiftKey ? 0.0028 : 0.0015
-      const factor = Math.max(0.65, Math.min(1.54, Math.exp(-deltaPx * sensitivity)))
+    let rafId: number | null = null
+    let pendingFactor = 1
+    let pendingMx = 0
+    let pendingMy = 0
+    const flushWheel = () => {
+      rafId = null
+      const factor = pendingFactor
+      const mx = pendingMx
+      const my = pendingMy
+      pendingFactor = 1
+      if (factor === 1) return
       const cx = stageSizeRef.current.w * 0.5
       const cy = stageSizeRef.current.h * 0.5
       setView(prev => {
@@ -602,8 +681,26 @@ export function TopFloorplanCanvas({
         }
       })
     }
+    const onWheel = (e: WheelEvent) => {
+      if ((e.target as Element | null)?.closest('.fp-top-context-menu')) return
+      e.preventDefault()
+      if (e.deltaY === 0) return
+      const rect = stage.getBoundingClientRect()
+      pendingMx = e.clientX - rect.left
+      pendingMy = e.clientY - rect.top
+      const deltaPx = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY
+      const sensitivity = e.shiftKey ? 0.0028 : 0.0015
+      const stepFactor = Math.max(0.65, Math.min(1.54, Math.exp(-deltaPx * sensitivity)))
+      pendingFactor *= stepFactor
+      if (rafId === null) {
+        rafId = requestAnimationFrame(flushWheel)
+      }
+    }
     stage.addEventListener('wheel', onWheel, { passive: false })
-    return () => stage.removeEventListener('wheel', onWheel)
+    return () => {
+      stage.removeEventListener('wheel', onWheel)
+      if (rafId !== null) cancelAnimationFrame(rafId)
+    }
   }, [])
 
   const startPan = (e: ReactPointerEvent) => {
@@ -1182,39 +1279,77 @@ export function TopFloorplanCanvas({
     basePlanBeforeDragRef.current = null
   }
 
-  const updateSelectedOrient = (fn: (o: Orient) => Orient) => {
+  const updateSelectedOrient = useCallback((fn: (o: Orient) => Orient) => {
     if (activeSelectionSet.size === 0) return
     const res = orientTopSubblocks(planRef.current, activeSelectionSet, fn)
     if (res.changedCount > 0) onCommitPlanChange(res.plan)
-  }
+  }, [activeSelectionSet, onCommitPlanChange])
 
-  const toggleSelectedLock = () => {
+  const handleFlipX = useCallback(() => updateSelectedOrient(flipOrientX), [updateSelectedOrient])
+  const handleFlipY = useCallback(() => updateSelectedOrient(flipOrientY), [updateSelectedOrient])
+  const handleRotateCcw = useCallback(() => updateSelectedOrient(o => rotateOrient90(o)), [updateSelectedOrient])
+  const handleRotateCw = useCallback(
+    () => updateSelectedOrient(o => rotateOrient90(rotateOrient90(rotateOrient90(o)))),
+    [updateSelectedOrient],
+  )
+
+  const toggleSelectedLock = useCallback(() => {
     if (activeSelectionSet.size === 0) return
     const res = toggleLockTopSubblocks(planRef.current, activeSelectionSet)
     if (res.changedCount > 0) onCommitPlanChange(res.plan)
-  }
+  }, [activeSelectionSet, onCommitPlanChange])
 
-  const handleQuickSelect = (filter: TopQuickSelectFilter) => {
-    const names = selectTopSubblocksByFilter(plan.subblocks, filter)
+  const handleQuickSelect = useCallback((filter: TopQuickSelectFilter) => {
+    const names = selectTopSubblocksByFilter(planRef.current.subblocks, filter)
     onSelectedSetChange(new Set(names), names[0] || '')
-  }
+  }, [onSelectedSetChange])
 
-  const handleAlignSelected = (edge: TopAlignEdge) => {
+  const handleAlignSelected = useCallback((edge: TopAlignEdge) => {
     const res = alignTopSubblocks(planRef.current, activeSelectionSet, edge)
     if (res.movedCount > 0) {
       onCommitPlanChange(res.plan)
       onNotify?.(`${res.movedCount}개 블록 정렬 완료`)
     }
-  }
+  }, [activeSelectionSet, onCommitPlanChange, onNotify])
 
-  const handleStackSelected = (axis: 'x' | 'y') => {
+  const handleStackSelected = useCallback((axis: 'x' | 'y') => {
     const gap = Math.max(0, Number(channelGapUm) || 0)
     const res = stackTopSubblocks(planRef.current, activeSelectionSet, axis, gap)
     if (res.movedCount > 0) {
       onCommitPlanChange(res.plan)
       onNotify?.(`${res.movedCount}개 블록 ${axis === 'x' ? '가로' : '세로'} 배열 완료 (채널 ${gap}µm)`)
     }
-  }
+  }, [activeSelectionSet, channelGapUm, onCommitPlanChange, onNotify])
+
+  const handleHeaderToolChange = useCallback((next: TopCanvasTool) => {
+    setContextMenu(null)
+    onToolChange(next)
+    if (next === 'bus') {
+      onLayersChange(prev => ({ ...prev, buses: true, ports: true }))
+    }
+  }, [onToolChange, onLayersChange])
+
+  const handleToggleLayer = useCallback((key: keyof TopCanvasLayers) => {
+    onLayersChange(prev => ({ ...prev, [key]: !prev[key] }))
+  }, [onLayersChange])
+
+  const handleToggleAutoCarveL = useCallback(() => setAutoCarveL(v => !v), [])
+  const handleClearSelection = useCallback(() => {
+    onSelectedSetChange(new Set(), '')
+    onSelectBusId('')
+  }, [onSelectedSetChange, onSelectBusId])
+  const handleToggleSnapEnabled = useCallback(() => onSnapEnabledChange(v => !v), [onSnapEnabledChange])
+  const handleExportPlan = useCallback((fmt: 'innovus' | 'icc2' | 'csv') => {
+    downloadTopPlanExport(planRef.current, fmt)
+    onNotify?.(`TOP 계획 ${fmt.toUpperCase()} 내보내기 완료`)
+  }, [onNotify])
+  const handleToggleRulerAutoChop = useCallback(() => setRulerAutoChop(v => !v), [])
+  const handleToggleRulerChannelsOnly = useCallback(() => setRulerChannelsOnly(v => !v), [])
+  const handleRemoveLastRuler = useCallback(() => onRulersChange(prev => prev.slice(0, -1)), [onRulersChange])
+  const handleClearRulers = useCallback(() => {
+    onRulersChange([])
+    setRulerDraft(null)
+  }, [onRulersChange])
 
   const handleStageBackgroundPointerDown = (e: ReactPointerEvent) => {
     setContextMenu(null)
@@ -1408,9 +1543,247 @@ export function TopFloorplanCanvas({
     return 1000
   }, [dieW, dieH])
 
-  const diePoly = plan.die_polygon && plan.die_polygon.length >= 3
-    ? plan.die_polygon
-    : [[0, 0], [dieW, 0], [dieW, dieH], [0, dieH]] as [number, number][]
+  const diePoly = useMemo(
+    () =>
+      plan.die_polygon && plan.die_polygon.length >= 3
+        ? plan.die_polygon
+        : ([[0, 0], [dieW, 0], [dieW, dieH], [0, dieH]] as [number, number][]),
+    [plan.die_polygon, dieW, dieH],
+  )
+  const dieSvgPoints = useMemo(() => pointsAttr(diePoly, dieH), [diePoly, dieH])
+
+  // Precompute zoom/pan-invariant SVG geometry for subblocks, halos, orig outlines, internal macros and pins
+  const subblockGeomById = useMemo(() => {
+    type ShapeGeom = {
+      isPolygon: boolean
+      rect?: { x: number; y: number; w: number; h: number }
+      svgPoly: [number, number][]
+      svgPoints: string
+      svgBbox: SvgClipRect
+      perimeter: number
+    }
+    type MacroGeom = {
+      key: string
+      pm: SubblockMacroLayoutResult['macros'][number]
+      svgPoly: [number, number][]
+      svgPoints: string
+      svgBbox: SvgClipRect
+      perimeter: number
+    }
+    type PinGeom = {
+      svgX: number
+      svgY: number
+      color: string
+    }
+    type SubblockGeom = {
+      worldBbox: [number, number, number, number]
+      bw: number
+      bh: number
+      svgPoly: [number, number][]
+      svgPoints: string
+      svgBbox: SvgClipRect
+      perimeter: number
+      halo: ShapeGeom | null
+      origOutline: ShapeGeom | null
+      outerSvgBbox: SvgClipRect
+      macros: MacroGeom[]
+      pins: PinGeom[]
+    }
+    const map = new Map<string, SubblockGeom>()
+    for (const sb of plan.subblocks) {
+      const worldPoly = subblockWorldPolygon(sb)
+      const worldBbox = subblockWorldBbox(sb)
+      const [wx0, wy0, wx1, wy1] = worldBbox
+      const bw = wx1 - wx0
+      const bh = wy1 - wy0
+      const svgPoly: [number, number][] = worldPoly.map(([x, y]) => [x, dieH - y])
+      const svgPoints = svgPointsAttr(svgPoly)
+      const svgBbox: SvgClipRect = { x0: wx0, y0: dieH - wy1, x1: wx1, y1: dieH - wy0 }
+      const perimeter = polylinePerimeter(svgPoly, true)
+      const outerSvgBbox: SvgClipRect = { ...svgBbox }
+      const expandOuter = (b: SvgClipRect) => {
+        if (b.x0 < outerSvgBbox.x0) outerSvgBbox.x0 = b.x0
+        if (b.y0 < outerSvgBbox.y0) outerSvgBbox.y0 = b.y0
+        if (b.x1 > outerSvgBbox.x1) outerSvgBbox.x1 = b.x1
+        if (b.y1 > outerSvgBbox.y1) outerSvgBbox.y1 = b.y1
+      }
+
+      const [hl, hb, hr, ht] = sb.halo_um || [0, 0, 0, 0]
+      let halo: ShapeGeom | null = null
+      if (hl > 0 || hb > 0 || hr > 0 || ht > 0) {
+        if (sb.polygon && sb.polygon.length >= 3) {
+          const haloWorld = offsetPolygonHalo(worldPoly, sb.halo_um)
+          const hSvgPoly: [number, number][] = haloWorld.map(([x, y]) => [x, dieH - y])
+          const hBbox = bboxOfSvgPts(hSvgPoly)
+          halo = {
+            isPolygon: true,
+            svgPoly: hSvgPoly,
+            svgPoints: svgPointsAttr(hSvgPoly),
+            svgBbox: hBbox,
+            perimeter: polylinePerimeter(hSvgPoly, true),
+          }
+        } else {
+          const rx = wx0 - hl
+          const ry = dieH - (wy1 + ht)
+          const rw = bw + hl + hr
+          const rh = bh + hb + ht
+          const hSvgPoly = svgRectCorners(rx, ry, rx + rw, ry + rh)
+          const hBbox: SvgClipRect = { x0: rx, y0: ry, x1: rx + rw, y1: ry + rh }
+          halo = {
+            isPolygon: false,
+            rect: { x: rx, y: ry, w: rw, h: rh },
+            svgPoly: hSvgPoly,
+            svgPoints: svgPointsAttr(hSvgPoly),
+            svgBbox: hBbox,
+            perimeter: 2 * (rw + rh),
+          }
+        }
+        expandOuter(halo.svgBbox)
+      }
+
+      const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
+      const isResizedFromDb = Boolean(
+        sb.mode === 'real_db' && sb.orig_db_width && sb.orig_db_height &&
+        (Math.abs(sb.width - sb.orig_db_width) > 0.5 || Math.abs(sb.height - sb.orig_db_height) > 0.5),
+      )
+      let origOutline: ShapeGeom | null = null
+      if (isResizedFromDb && sb.orig_db_width && sb.orig_db_height) {
+        if (bundle && bundle.die_polygon && bundle.die_polygon.length >= 3) {
+          const ox0 = bundle.die_bbox[0]
+          const oy0 = bundle.die_bbox[1]
+          const oSvgPoly: [number, number][] = bundle.die_polygon.map(([px, py]) => {
+            const [wx, wy] = transformLocalToWorld(
+              px - ox0,
+              py - oy0,
+              sb.orig_db_width!,
+              sb.orig_db_height!,
+              sb.orient,
+              sb.llx,
+              sb.lly,
+            )
+            return [wx, dieH - wy]
+          })
+          const oBbox = bboxOfSvgPts(oSvgPoly)
+          origOutline = {
+            isPolygon: true,
+            svgPoly: oSvgPoly,
+            svgPoints: svgPointsAttr(oSvgPoly),
+            svgBbox: oBbox,
+            perimeter: polylinePerimeter(oSvgPoly, true),
+          }
+        } else {
+          const [oow, ooh] = orientedSize(sb.orig_db_width, sb.orig_db_height, sb.orient)
+          const rx = sb.llx
+          const ry = dieH - (sb.lly + ooh)
+          const oSvgPoly = svgRectCorners(rx, ry, rx + oow, ry + ooh)
+          const oBbox: SvgClipRect = { x0: rx, y0: ry, x1: rx + oow, y1: ry + ooh }
+          origOutline = {
+            isPolygon: false,
+            rect: { x: rx, y: ry, w: oow, h: ooh },
+            svgPoly: oSvgPoly,
+            svgPoints: svgPointsAttr(oSvgPoly),
+            svgBbox: oBbox,
+            perimeter: 2 * (oow + ooh),
+          }
+        }
+        expandOuter(origOutline.svgBbox)
+      }
+
+      const macroLayout = macroLayoutsByInst[sb.inst_name]
+      const macros: MacroGeom[] = []
+      if (sb.mode === 'real_db' && macroLayout && macroLayout.macros.length > 0) {
+        const ordered = [
+          ...macroLayout.macros.filter(pm => !pm.overflow),
+          ...macroLayout.macros.filter(pm => pm.overflow),
+        ]
+        for (let mi = 0; mi < ordered.length; mi++) {
+          const pm = ordered[mi]
+          const mSvgPoly: [number, number][] = pm.localPolygon.map(([u, v]) => {
+            const [wx, wy] = transformLocalToWorld(u, v, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+            return [wx, dieH - wy]
+          })
+          const mBbox = bboxOfSvgPts(mSvgPoly)
+          expandOuter(mBbox)
+          macros.push({
+            key: `${sb.id}-im-${pm.macro.inst_name}-${mi}`,
+            pm,
+            svgPoly: mSvgPoly,
+            svgPoints: svgPointsAttr(mSvgPoly),
+            svgBbox: mBbox,
+            perimeter: polylinePerimeter(mSvgPoly, true),
+          })
+        }
+      }
+
+      const origDbW = bundle ? Math.max(1e-6, bundle.die_bbox[2] - bundle.die_bbox[0]) : (sb.orig_db_width || sb.width)
+      const origDbH = bundle ? Math.max(1e-6, bundle.die_bbox[3] - bundle.die_bbox[1]) : (sb.orig_db_height || sb.height)
+      const dbSx = sb.width / origDbW
+      const dbSy = sb.height / origDbH
+      const rawPins = sb.mode === 'real_db' && bundle ? bundle.pins : (sb.custom_pins || [])
+      const pinLimit = Math.min(260, rawPins.length)
+      const pins: PinGeom[] = []
+      for (let pi = 0; pi < pinLimit; pi++) {
+        const p = rawPins[pi]
+        const lx = sb.mode === 'real_db' && bundle ? (p.x - bundle.die_bbox[0]) * dbSx : p.x
+        const ly = sb.mode === 'real_db' && bundle ? (p.y - bundle.die_bbox[1]) * dbSy : p.y
+        const [pwX, pwY] = transformLocalToWorld(lx, ly, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
+        pins.push({
+          svgX: pwX,
+          svgY: dieH - pwY,
+          color: p.direction === 'OUTPUT' ? '#16a34a' : p.direction === 'INPUT' ? '#2563eb' : '#d97706',
+        })
+      }
+
+      map.set(sb.id, {
+        worldBbox,
+        bw,
+        bh,
+        svgPoly,
+        svgPoints,
+        svgBbox,
+        perimeter,
+        halo,
+        origOutline,
+        outerSvgBbox,
+        macros,
+        pins,
+      })
+    }
+    return map
+  }, [plan.subblocks, bundlesByFpId, macroLayoutsByInst, dieH])
+
+  const busGeomById = useMemo(() => {
+    const map = new Map<string, { pts: SvgPt[]; d: string; svgBbox: SvgClipRect; perimeter: number }>()
+    for (const bus of visibleBuses) {
+      const pts = busSvgPoints.get(bus.link.id) ?? []
+      const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(' ')
+      let x0 = Infinity
+      let y0 = Infinity
+      let x1 = -Infinity
+      let y1 = -Infinity
+      const includePt = (x: number, y: number) => {
+        if (x < x0) x0 = x
+        if (y < y0) y0 = y
+        if (x > x1) x1 = x
+        if (y > y1) y1 = y
+      }
+      for (const [px, py] of pts) includePt(px, py)
+      includePt(bus.srcWorld[0], dieH - bus.srcWorld[1])
+      includePt(bus.dstWorld[0], dieH - bus.dstWorld[1])
+      for (const span of [bus.srcSpanWorld, bus.dstSpanWorld]) {
+        if (!span) continue
+        includePt(span[0][0], dieH - span[0][1])
+        includePt(span[1][0], dieH - span[1][1])
+      }
+      map.set(bus.link.id, {
+        pts,
+        d,
+        svgBbox: { x0, y0, x1, y1 },
+        perimeter: polylinePerimeter(pts, false),
+      })
+    }
+    return map
+  }, [visibleBuses, busSvgPoints, dieH])
 
   const hasBusSpotlight = Boolean(selectedBusId || hoveredBusId || (selectedInst && (focusConnectedOnly || tool === 'bus')))
   const liveHudSb = liveHud ? plan.subblocks.find(s => s.inst_name === liveHud.inst) : null
@@ -1421,10 +1794,22 @@ export function TopFloorplanCanvas({
     [macroLayoutsByInst],
   )
 
-  // Scale-invariant UI sizes in SVG world units
+  // Scale-invariant UI sizes in SVG world units & viewport clip rect (with 64px screen margin)
   const invS = 1 / Math.max(effScale, 0.01)
   const handleHalf = 5.5 * invS
-  const baseFont = Math.max(10 * invS, Math.min(28 * invS, 12.5 * invS))
+  const clipPadUm = 64 * invS
+  const clipRect: SvgClipRect = {
+    x0: (0 - originScreenX) / effScale - clipPadUm,
+    y0: (0 - originScreenY) / effScale - clipPadUm,
+    x1: (stageSize.w - originScreenX) / effScale + clipPadUm,
+    y1: (stageSize.h - originScreenY) / effScale + clipPadUm,
+  }
+  const rulerClipRect: SvgClipRect = {
+    x0: clipRect.x0,
+    y0: clipRect.y0 - dieH,
+    x1: clipRect.x1,
+    y1: clipRect.y1 - dieH,
+  }
 
   const bgCanvas = isDark ? '#0f172a' : '#f1f5f9'
   const dieFill = isDark ? '#1e293b' : '#ffffff'
@@ -1441,18 +1826,12 @@ export function TopFloorplanCanvas({
         oobCount={collisions.outOfBounds.length}
         totalMacroOverflow={totalMacroOverflow}
         tool={tool}
-        onToolChange={next => {
-          setContextMenu(null)
-          onToolChange(next)
-          if (next === 'bus') {
-            onLayersChange(prev => ({ ...prev, buses: true, ports: true }))
-          }
-        }}
+        onToolChange={handleHeaderToolChange}
         rulerCount={rulers.length}
         layers={layers}
-        onToggleLayer={key => onLayersChange(prev => ({ ...prev, [key]: !prev[key] }))}
+        onToggleLayer={handleToggleLayer}
         autoCarveL={autoCarveL}
-        onToggleAutoCarveL={() => setAutoCarveL(v => !v)}
+        onToggleAutoCarveL={handleToggleAutoCarveL}
         focusConnectedOnly={focusConnectedOnly}
         onToggleFocusConnectedOnly={onToggleFocusConnectedOnly}
         onFitView={fitView}
@@ -1477,14 +1856,11 @@ export function TopFloorplanCanvas({
         channelGapUm={channelGapUm}
         onChannelGapUmChange={setChannelGapUm}
         onQuickSelect={handleQuickSelect}
-        onClearSelection={() => {
-          onSelectedSetChange(new Set(), '')
-          onSelectBusId('')
-        }}
-        onFlipX={() => updateSelectedOrient(flipOrientX)}
-        onFlipY={() => updateSelectedOrient(flipOrientY)}
-        onRotateCcw={() => updateSelectedOrient(o => rotateOrient90(o))}
-        onRotateCw={() => updateSelectedOrient(o => rotateOrient90(rotateOrient90(rotateOrient90(o))))}
+        onClearSelection={handleClearSelection}
+        onFlipX={handleFlipX}
+        onFlipY={handleFlipY}
+        onRotateCcw={handleRotateCcw}
+        onRotateCw={handleRotateCw}
         onToggleLock={toggleSelectedLock}
         onAlign={handleAlignSelected}
         onStack={handleStackSelected}
@@ -1493,27 +1869,21 @@ export function TopFloorplanCanvas({
         onUndo={onUndo}
         onRedo={onRedo}
         snapEnabled={snapEnabled}
-        onToggleSnapEnabled={() => onSnapEnabledChange(v => !v)}
+        onToggleSnapEnabled={handleToggleSnapEnabled}
         snapGrid={snapGrid}
         onSnapGridChange={onSnapGridChange}
         canWrite={canWrite}
         isDirty={isDirty}
         savingPlan={savingPlan}
         onSavePlan={onSavePlan}
-        onExport={fmt => {
-          downloadTopPlanExport(plan, fmt)
-          onNotify?.(`TOP 계획 ${fmt.toUpperCase()} 내보내기 완료`)
-        }}
+        onExport={handleExportPlan}
         rulerAutoChop={rulerAutoChop}
-        onToggleRulerAutoChop={() => setRulerAutoChop(v => !v)}
+        onToggleRulerAutoChop={handleToggleRulerAutoChop}
         rulerChannelsOnly={rulerChannelsOnly}
-        onToggleRulerChannelsOnly={() => setRulerChannelsOnly(v => !v)}
+        onToggleRulerChannelsOnly={handleToggleRulerChannelsOnly}
         rulerCount={rulers.length}
-        onRemoveLastRuler={() => onRulersChange(prev => prev.slice(0, -1))}
-        onClearRulers={() => {
-          onRulersChange([])
-          setRulerDraft(null)
-        }}
+        onRemoveLastRuler={handleRemoveLastRuler}
+        onClearRulers={handleClearRulers}
       />
 
       {/* Main SVG Interactive Stage */}
@@ -1542,102 +1912,191 @@ export function TopFloorplanCanvas({
           onContextMenu={e => e.preventDefault()}
         >
           <defs>
-            <pattern id="fp-top-bb-hatch" width={14 * invS} height={14 * invS} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <line x1="0" y1="0" x2="0" y2={14 * invS} stroke={isDark ? 'rgba(148,163,184,0.2)' : 'rgba(71,85,105,0.14)'} strokeWidth={1.5 * invS} />
+            <pattern id="fp-top-bb-hatch" width={14} height={14} patternUnits="userSpaceOnUse" patternTransform={`scale(${invS}) rotate(45)`}>
+              <line x1="0" y1="0" x2="0" y2={14} stroke={isDark ? 'rgba(148,163,184,0.2)' : 'rgba(71,85,105,0.14)'} strokeWidth={1.5} />
             </pattern>
-            <pattern id="fp-top-err-hatch" width={10 * invS} height={10 * invS} patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
-              <line x1="0" y1="0" x2="0" y2={10 * invS} stroke="rgba(220,38,38,0.45)" strokeWidth={2.5 * invS} />
+            <pattern id="fp-top-err-hatch" width={10} height={10} patternUnits="userSpaceOnUse" patternTransform={`scale(${invS}) rotate(-45)`}>
+              <line x1="0" y1="0" x2="0" y2={10} stroke="rgba(220,38,38,0.45)" strokeWidth={2.5} />
             </pattern>
           </defs>
 
           <g transform={`translate(${originScreenX}, ${originScreenY}) scale(${effScale})`}>
             {/* Die background & outline */}
             <polygon
-              points={pointsAttr(diePoly, dieH)}
+              points={dieSvgPoints}
               fill={dieFill}
               stroke={dieStroke}
               strokeWidth={2 * invS}
               onPointerDown={handleStageBackgroundPointerDown}
             />
 
-            {/* Coordinate grid & axis ruler ticks */}
-            {Array.from({ length: Math.floor(dieW / gridStepUm) + 1 }, (_, i) => i * gridStepUm).map(gx => (
-              <g key={`gx-${gx}`} pointerEvents="none">
-                <line x1={gx} y1={0} x2={gx} y2={dieH} stroke={gridColor} strokeWidth={1 * invS} />
-                <text
-                  x={gx}
-                  y={dieH + 14 * invS}
-                  textAnchor="middle"
-                  fontSize={9.5 * invS}
-                  fill={isDark ? '#94a3b8' : '#64748b'}
-                >
-                  {gx}
-                </text>
-              </g>
-            ))}
-            {Array.from({ length: Math.floor(dieH / gridStepUm) + 1 }, (_, i) => i * gridStepUm).map(gy => (
-              <g key={`gy-${gy}`} pointerEvents="none">
-                <line x1={0} y1={dieH - gy} x2={dieW} y2={dieH - gy} stroke={gridColor} strokeWidth={1 * invS} />
-                <text
-                  x={-8 * invS}
-                  y={dieH - gy + 3 * invS}
-                  textAnchor="end"
-                  fontSize={9.5 * invS}
-                  fill={isDark ? '#94a3b8' : '#64748b'}
-                >
-                  {gy}
-                </text>
-              </g>
-            ))}
+            {/* Coordinate grid & axis ruler ticks (viewport-culled & clamped) */}
+            {(() => {
+              const gridLineY0 = Math.max(0, clipRect.y0)
+              const gridLineY1 = Math.min(dieH, clipRect.y1)
+              const drawVertLines = gridLineY0 < gridLineY1
+              const showXAxisTicks = dieH + 14 * invS >= clipRect.y0 && dieH + 14 * invS <= clipRect.y1
+              const gxStart = Math.max(0, Math.floor(clipRect.x0 / gridStepUm))
+              const gxEnd = Math.min(Math.floor(dieW / gridStepUm), Math.ceil(clipRect.x1 / gridStepUm))
+              const xNodes = []
+              if (drawVertLines || showXAxisTicks) {
+                for (let i = gxStart; i <= gxEnd; i++) {
+                  const gx = i * gridStepUm
+                  xNodes.push(
+                    <g key={`gx-${gx}`} pointerEvents="none">
+                      {drawVertLines && (
+                        <line x1={gx} y1={gridLineY0} x2={gx} y2={gridLineY1} stroke={gridColor} strokeWidth={1 * invS} />
+                      )}
+                      {showXAxisTicks && (
+                        <text
+                          transform={`translate(${gx} ${dieH + 14 * invS}) scale(${invS})`}
+                          textAnchor="middle"
+                          fontSize={9.5}
+                          fill={isDark ? '#94a3b8' : '#64748b'}
+                        >
+                          {gx}
+                        </text>
+                      )}
+                    </g>,
+                  )
+                }
+              }
 
-            {/* Alignment snap guides during move */}
-            {alignGuides.xs.map(gx => (
-              <line key={`agx-${gx}`} x1={gx} y1={-30 * invS} x2={gx} y2={dieH + 30 * invS} stroke="#0ea5e9" strokeWidth={1.3 * invS} strokeDasharray={`${5 * invS} ${3 * invS}`} pointerEvents="none" />
-            ))}
-            {alignGuides.ys.map(gy => (
-              <line key={`agy-${gy}`} x1={-30 * invS} y1={dieH - gy} x2={dieW + 30 * invS} y2={dieH - gy} stroke="#0ea5e9" strokeWidth={1.3 * invS} strokeDasharray={`${5 * invS} ${3 * invS}`} pointerEvents="none" />
-            ))}
+              const gridLineX0 = Math.max(0, clipRect.x0)
+              const gridLineX1 = Math.min(dieW, clipRect.x1)
+              const drawHorizLines = gridLineX0 < gridLineX1
+              const showYAxisTicks = -8 * invS >= clipRect.x0 && -8 * invS <= clipRect.x1
+              const gyStart = Math.max(0, Math.floor((dieH - clipRect.y1) / gridStepUm))
+              const gyEnd = Math.min(Math.floor(dieH / gridStepUm), Math.ceil((dieH - clipRect.y0) / gridStepUm))
+              const yNodes = []
+              if (drawHorizLines || showYAxisTicks) {
+                for (let i = gyStart; i <= gyEnd; i++) {
+                  const gy = i * gridStepUm
+                  const ySvg = dieH - gy
+                  yNodes.push(
+                    <g key={`gy-${gy}`} pointerEvents="none">
+                      {drawHorizLines && (
+                        <line x1={gridLineX0} y1={ySvg} x2={gridLineX1} y2={ySvg} stroke={gridColor} strokeWidth={1 * invS} />
+                      )}
+                      {showYAxisTicks && (
+                        <text
+                          transform={`translate(${-8 * invS} ${ySvg + 3 * invS}) scale(${invS})`}
+                          textAnchor="end"
+                          fontSize={9.5}
+                          fill={isDark ? '#94a3b8' : '#64748b'}
+                        >
+                          {gy}
+                        </text>
+                      )}
+                    </g>,
+                  )
+                }
+              }
+              return (
+                <>
+                  {xNodes}
+                  {yNodes}
+                </>
+              )
+            })()}
+
+            {/* Alignment snap guides during move (viewport-clipped to avoid high-zoom dash explosion) */}
+            {alignGuides.xs.map(gx => {
+              const clipped = clipSegmentToRect(gx, -30 * invS, gx, dieH + 30 * invS, clipRect)
+              if (!clipped) return null
+              const dashPeriod = 8 * invS
+              return (
+                <line
+                  key={`agx-${gx}`}
+                  x1={clipped.x1}
+                  y1={clipped.y1}
+                  x2={clipped.x2}
+                  y2={clipped.y2}
+                  stroke="#0ea5e9"
+                  strokeWidth={1.3 * invS}
+                  strokeDasharray={`${5 * invS} ${3 * invS}`}
+                  strokeDashoffset={clipped.startDist > 0 ? -(clipped.startDist % dashPeriod) : undefined}
+                  pointerEvents="none"
+                />
+              )
+            })}
+            {alignGuides.ys.map(gy => {
+              const ySvg = dieH - gy
+              const clipped = clipSegmentToRect(-30 * invS, ySvg, dieW + 30 * invS, ySvg, clipRect)
+              if (!clipped) return null
+              const dashPeriod = 8 * invS
+              return (
+                <line
+                  key={`agy-${gy}`}
+                  x1={clipped.x1}
+                  y1={clipped.y1}
+                  x2={clipped.x2}
+                  y2={clipped.y2}
+                  stroke="#0ea5e9"
+                  strokeWidth={1.3 * invS}
+                  strokeDasharray={`${5 * invS} ${3 * invS}`}
+                  strokeDashoffset={clipped.startDist > 0 ? -(clipped.startDist % dashPeriod) : undefined}
+                  pointerEvents="none"
+                />
+              )
+            })}
 
             {/* TOP-level IO pins on die perimeter */}
-            {layers.ports && plan.top_pins.map((pin, idx) => (
-              <g key={`top-pin-${pin.name}-${idx}`} pointerEvents="none">
-                <circle
-                  cx={pin.x}
-                  cy={dieH - pin.y}
-                  r={3.8 * invS}
-                  fill={pin.direction === 'OUTPUT' ? '#16a34a' : pin.direction === 'INPUT' ? '#2563eb' : '#d97706'}
-                  stroke="#ffffff"
-                  strokeWidth={1 * invS}
-                />
-                {layers.labels && zoom >= 0.8 && (
-                  <text
-                    x={pin.x + (pin.side === 'L' ? -7 * invS : pin.side === 'R' ? 7 * invS : 0)}
-                    y={dieH - pin.y + (pin.side === 'T' ? -7 * invS : pin.side === 'B' ? 12 * invS : 3 * invS)}
-                    textAnchor={pin.side === 'L' ? 'end' : pin.side === 'R' ? 'start' : 'middle'}
-                    fontSize={9 * invS}
-                    fill={isDark ? '#cbd5e1' : '#334155'}
-                  >
-                    {pin.name}
-                  </text>
-                )}
-              </g>
-            ))}
+            {layers.ports && plan.top_pins.map((pin, idx) => {
+              const pySvg = dieH - pin.y
+              if (!pointInRect(pin.x, pySvg, clipRect)) return null
+              const tx = pin.x + (pin.side === 'L' ? -7 * invS : pin.side === 'R' ? 7 * invS : 0)
+              const ty = pySvg + (pin.side === 'T' ? -7 * invS : pin.side === 'B' ? 12 * invS : 3 * invS)
+              return (
+                <g key={`top-pin-${pin.name}-${idx}`} pointerEvents="none">
+                  <circle
+                    cx={pin.x}
+                    cy={pySvg}
+                    r={3.8 * invS}
+                    fill={pin.direction === 'OUTPUT' ? '#16a34a' : pin.direction === 'INPUT' ? '#2563eb' : '#d97706'}
+                    stroke="#ffffff"
+                    strokeWidth={1 * invS}
+                  />
+                  {layers.labels && zoom >= 0.8 && (
+                    <text
+                      transform={`translate(${tx} ${ty}) scale(${invS})`}
+                      textAnchor={pin.side === 'L' ? 'end' : pin.side === 'R' ? 'start' : 'middle'}
+                      fontSize={9}
+                      fill={isDark ? '#cbd5e1' : '#334155'}
+                    >
+                      {pin.name}
+                    </text>
+                  )}
+                </g>
+              )
+            })}
 
             {/* Sub-blocks & Macros */}
             {plan.subblocks.map(sb => {
+              const geom = subblockGeomById.get(sb.id)
+              if (!geom) return null
               const isSelected = activeSelectionSet.has(sb.inst_name)
+              if (
+                !isSelected &&
+                !bboxIntersectsRect(
+                  geom.outerSvgBbox.x0,
+                  geom.outerSvgBbox.y0,
+                  geom.outerSvgBbox.x1,
+                  geom.outerSvgBbox.y1,
+                  clipRect,
+                )
+              ) {
+                return null
+              }
               const isOob = collisions.oobSet.has(sb.inst_name)
               const isOverlap = collisions.overlapSet.has(sb.inst_name)
               const util = utilByInst.get(sb.inst_name)
               const utilColor = util ? utilSeverityColor(util.severity) : '#64748b'
-              const worldPoly = subblockWorldPolygon(sb)
-              const [wx0, wy0, wx1, wy1] = subblockWorldBbox(sb)
-              const bw = wx1 - wx0
-              const bh = wy1 - wy0
-              const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
+              const [wx0, wy0, wx1, wy1] = geom.worldBbox
+              const bw = geom.bw
+              const bh = geom.bh
               const macroLayout = macroLayoutsByInst[sb.inst_name]
               const hasMacroOverflow = Boolean(macroLayout && macroLayout.overflowCount > 0)
-              const [hl, hb, hr, ht] = sb.halo_um || [0, 0, 0, 0]
 
               // Determine fill tint: subtle utilization tint or block accent
               const baseFill = sb.kind === 'macro'
@@ -1654,26 +2113,12 @@ export function TopFloorplanCanvas({
                     ? (isDark ? '#60a5fa' : '#1d4ed8')
                     : (isDark ? '#94a3b8' : '#475569')
 
-              // Scale factors for boundary ports inside resized sub-block (internal macros stay 1:1 fixed size)
-              const origDbW = bundle ? Math.max(1e-6, bundle.die_bbox[2] - bundle.die_bbox[0]) : (sb.orig_db_width || sb.width)
-              const origDbH = bundle ? Math.max(1e-6, bundle.die_bbox[3] - bundle.die_bbox[1]) : (sb.orig_db_height || sb.height)
-              const dbSx = sb.width / origDbW
-              const dbSy = sb.height / origDbH
-              const isResizedFromDb = Boolean(
-                sb.mode === 'real_db' && sb.orig_db_width && sb.orig_db_height &&
-                (Math.abs(sb.width - sb.orig_db_width) > 0.5 || Math.abs(sb.height - sb.orig_db_height) > 0.5),
-              )
-
               // Check if this block participates in selected bus
               const isBusPeer = layers.buses && busPeerInsts.has(sb.inst_name)
-
-              const effectivePins = sb.mode === 'real_db' && bundle
-                ? bundle.pins.map(p => ({
-                    ...p,
-                    x: (p.x - bundle.die_bbox[0]) * dbSx,
-                    y: (p.y - bundle.die_bbox[1]) * dbSy,
-                  }))
-                : (sb.custom_pins || [])
+              const bodyStrokeCol = isBusPeer ? '#f59e0b' : strokeCol
+              const bodyStrokeWidth = (isSelected || isBusPeer ? 2.6 : sb.mode === 'real_db' ? 1.9 : 1.5) * invS
+              const isBodyDashed = sb.kind === 'subblock' && sb.mode === 'blackbox' && !isSelected
+              const clipBodyDash = isBodyDashed && geom.perimeter * effScale > DASH_CLIP_THRESHOLD_PX
 
               return (
                 <g
@@ -1682,52 +2127,51 @@ export function TopFloorplanCanvas({
                   style={{ cursor: tool === 'ruler' ? 'crosshair' : tool === 'place' && !sb.locked ? 'move' : 'pointer' }}
                   onPointerDown={e => startMoveSubblock(e, sb)}
                 >
-                  {/* Halo outer keepout (polygon-aware for L/T-shaped sub-blocks) */}
-                  {layers.halo && (hl > 0 || hb > 0 || hr > 0 || ht > 0) && (
-                    sb.polygon && sb.polygon.length >= 3 ? (
-                      <polygon
-                        points={pointsAttr(offsetPolygonHalo(worldPoly, sb.halo_um), dieH)}
-                        fill="none"
-                        stroke={isOverlap ? '#dc2626' : (isDark ? 'rgba(148,163,184,0.35)' : 'rgba(100,116,139,0.35)')}
-                        strokeWidth={1 * invS}
-                        strokeDasharray={`${4 * invS} ${3 * invS}`}
-                        pointerEvents="none"
-                      />
-                    ) : (
+                  {/* Halo outer keepout (polygon-aware for L/T-shaped sub-blocks; viewport-clipped dash at high zoom) */}
+                  {layers.halo && geom.halo && bboxIntersectsRect(geom.halo.svgBbox.x0, geom.halo.svgBbox.y0, geom.halo.svgBbox.x1, geom.halo.svgBbox.y1, clipRect) && (() => {
+                    const h = geom.halo
+                    const hStroke = isOverlap ? '#dc2626' : (isDark ? 'rgba(148,163,184,0.35)' : 'rgba(100,116,139,0.35)')
+                    if (h.perimeter * effScale > DASH_CLIP_THRESHOLD_PX) {
+                      return renderClippedDashLines(`${sb.id}-halo`, h.svgPoly, true, clipRect, hStroke, 1 * invS, 4 * invS, 3 * invS)
+                    }
+                    if (h.isPolygon || !h.rect) {
+                      return (
+                        <polygon
+                          points={h.svgPoints}
+                          fill="none"
+                          stroke={hStroke}
+                          strokeWidth={1 * invS}
+                          strokeDasharray={`${4 * invS} ${3 * invS}`}
+                          pointerEvents="none"
+                        />
+                      )
+                    }
+                    return (
                       <rect
-                        x={wx0 - hl}
-                        y={dieH - (wy1 + ht)}
-                        width={bw + hl + hr}
-                        height={bh + hb + ht}
+                        x={h.rect.x}
+                        y={h.rect.y}
+                        width={h.rect.w}
+                        height={h.rect.h}
                         fill="none"
-                        stroke={isOverlap ? '#dc2626' : (isDark ? 'rgba(148,163,184,0.35)' : 'rgba(100,116,139,0.35)')}
+                        stroke={hStroke}
                         strokeWidth={1 * invS}
                         strokeDasharray={`${4 * invS} ${3 * invS}`}
                         pointerEvents="none"
                       />
                     )
-                  )}
+                  })()}
 
-                  {/* Original DB outline ghost when resized (uses original die_polygon if L/T-shaped) */}
-                  {layers.origOutline && isResizedFromDb && sb.orig_db_width && sb.orig_db_height && (() => {
+                  {/* Original DB outline ghost when resized (uses original die_polygon if L/T-shaped; viewport-clipped dash at high zoom) */}
+                  {layers.origOutline && geom.origOutline && bboxIntersectsRect(geom.origOutline.svgBbox.x0, geom.origOutline.svgBbox.y0, geom.origOutline.svgBbox.x1, geom.origOutline.svgBbox.y1, clipRect) && (() => {
+                    const o = geom.origOutline
                     const origStroke = isDark ? 'rgba(148,163,184,0.65)' : 'rgba(71,85,105,0.55)'
-                    if (bundle && bundle.die_polygon && bundle.die_polygon.length >= 3) {
-                      const ox0 = bundle.die_bbox[0]
-                      const oy0 = bundle.die_bbox[1]
-                      const origPts = bundle.die_polygon.map(([px, py]) =>
-                        transformLocalToWorld(
-                          px - ox0,
-                          py - oy0,
-                          sb.orig_db_width!,
-                          sb.orig_db_height!,
-                          sb.orient,
-                          sb.llx,
-                          sb.lly,
-                        ),
-                      )
+                    if (o.perimeter * effScale > DASH_CLIP_THRESHOLD_PX) {
+                      return renderClippedDashLines(`${sb.id}-orig`, o.svgPoly, true, clipRect, origStroke, 1.4 * invS, 6 * invS, 4 * invS)
+                    }
+                    if (o.isPolygon || !o.rect) {
                       return (
                         <polygon
-                          points={pointsAttr(origPts, dieH)}
+                          points={o.svgPoints}
                           fill="none"
                           stroke={origStroke}
                           strokeWidth={1.4 * invS}
@@ -1736,13 +2180,12 @@ export function TopFloorplanCanvas({
                         />
                       )
                     }
-                    const [oow, ooh] = orientedSize(sb.orig_db_width, sb.orig_db_height, sb.orient)
                     return (
                       <rect
-                        x={sb.llx}
-                        y={dieH - (sb.lly + ooh)}
-                        width={oow}
-                        height={ooh}
+                        x={o.rect.x}
+                        y={o.rect.y}
+                        width={o.rect.w}
+                        height={o.rect.h}
                         fill="none"
                         stroke={origStroke}
                         strokeWidth={1.4 * invS}
@@ -1754,96 +2197,91 @@ export function TopFloorplanCanvas({
 
                   {/* Main Sub-block body */}
                   <polygon
-                    points={pointsAttr(worldPoly, dieH)}
+                    points={geom.svgPoints}
                     fill={baseFill}
-                    stroke={isBusPeer ? '#f59e0b' : strokeCol}
-                    strokeWidth={(isSelected || isBusPeer ? 2.6 : sb.mode === 'real_db' ? 1.9 : 1.5) * invS}
-                    strokeDasharray={sb.kind === 'subblock' && sb.mode === 'blackbox' && !isSelected ? `${7 * invS} ${4 * invS}` : undefined}
+                    stroke={clipBodyDash ? 'none' : bodyStrokeCol}
+                    strokeWidth={clipBodyDash ? undefined : bodyStrokeWidth}
+                    strokeDasharray={isBodyDashed && !clipBodyDash ? `${7 * invS} ${4 * invS}` : undefined}
                   />
+                  {clipBodyDash && renderClippedDashLines(`${sb.id}-body`, geom.svgPoly, true, clipRect, bodyStrokeCol, bodyStrokeWidth, 7 * invS, 4 * invS)}
 
                   {/* Black-box diagonal hatch texture (only BLK sub-blocks; fixed Macros are drawn solid) */}
-                  {sb.kind === 'subblock' && sb.mode === 'blackbox' && (
-                    <polygon points={pointsAttr(worldPoly, dieH)} fill="url(#fp-top-bb-hatch)" pointerEvents="none" />
-                  )}
+                  {sb.kind === 'subblock' && sb.mode === 'blackbox' &&
+                    renderHatchPolygon(geom.svgPoly, geom.svgPoints, geom.svgBbox, 'url(#fp-top-bb-hatch)', effScale, stageSize.w, stageSize.h, clipRect)}
 
                   {/* Collision / OOB hazard overlay */}
-                  {(isOob || isOverlap) && (
-                    <polygon points={pointsAttr(worldPoly, dieH)} fill="url(#fp-top-err-hatch)" pointerEvents="none" />
-                  )}
+                  {(isOob || isOverlap) &&
+                    renderHatchPolygon(geom.svgPoly, geom.svgPoints, geom.svgBbox, 'url(#fp-top-err-hatch)', effScale, stageSize.w, stageSize.h, clipRect)}
 
-                  {/* Real DB Internal Hard Macros (SRAM / IP / Macro): strictly fixed 1:1 physical size & orientation, auto-repositioned on resize */}
-                  {layers.internalMacros && sb.mode === 'real_db' && macroLayout && macroLayout.macros.length > 0 && (() => {
-                    const orderedMacros = [
-                      ...macroLayout.macros.filter(pm => !pm.overflow),
-                      ...macroLayout.macros.filter(pm => pm.overflow),
-                    ]
-                    return (
-                      <g pointerEvents="none">
-                        {orderedMacros.map((pm, mi) => {
-                          const corners: [number, number][] = pm.localPolygon.map(([u, v]) =>
-                            transformLocalToWorld(u, v, sb.width, sb.height, sb.orient, sb.llx, sb.lly),
-                          )
-                          const pts = pointsAttr(corners, dieH)
-                          if (pm.overflow) {
-                            return (
-                              <g
-                                key={`${sb.id}-im-${pm.macro.inst_name}-${mi}`}
-                                data-internal-macro={pm.macro.inst_name}
-                                data-macro-overflow="1"
-                                data-macro-size={`${pm.width}x${pm.height}`}
-                                data-macro-vertices={String(pm.localPolygon.length)}
-                              >
-                                <polygon
-                                  points={pts}
-                                  fill={isDark ? 'rgba(239,68,68,0.42)' : 'rgba(220,38,38,0.28)'}
-                                  stroke={isDark ? '#f87171' : '#dc2626'}
-                                  strokeWidth={1.6 * invS}
-                                  strokeDasharray={`${4 * invS} ${2.5 * invS}`}
-                                />
-                                <polygon points={pts} fill="url(#fp-top-err-hatch)" />
-                              </g>
-                            )
-                          }
-                          const m = pm.macro
-                          const mFill = m.kind === 'sram'
-                            ? (isDark ? 'rgba(59,130,246,0.45)' : 'rgba(37,99,235,0.28)')
-                            : (isDark ? 'rgba(20,184,166,0.42)' : 'rgba(13,148,136,0.26)')
-                          const mStroke = m.kind === 'sram'
-                            ? (isDark ? '#60a5fa' : '#2563eb')
-                            : (isDark ? '#2dd4bf' : '#0f766e')
+                  {/* Real DB Internal Hard Macros (SRAM / IP / Macro): strictly fixed 1:1 physical size & orientation, viewport-culled */}
+                  {layers.internalMacros && geom.macros.length > 0 && (
+                    <g pointerEvents="none">
+                      {geom.macros.map(mg => {
+                        if (!bboxIntersectsRect(mg.svgBbox.x0, mg.svgBbox.y0, mg.svgBbox.x1, mg.svgBbox.y1, clipRect)) {
+                          return null
+                        }
+                        const pm = mg.pm
+                        if (pm.overflow) {
+                          const ovStroke = isDark ? '#f87171' : '#dc2626'
+                          const clipOvDash = mg.perimeter * effScale > DASH_CLIP_THRESHOLD_PX
                           return (
-                            <polygon
-                              key={`${sb.id}-im-${pm.macro.inst_name}-${mi}`}
+                            <g
+                              key={mg.key}
                               data-internal-macro={pm.macro.inst_name}
-                              data-macro-overflow="0"
-                              data-macro-relocated={pm.relocated ? '1' : '0'}
+                              data-macro-overflow="1"
                               data-macro-size={`${pm.width}x${pm.height}`}
                               data-macro-vertices={String(pm.localPolygon.length)}
-                              points={pts}
-                              fill={mFill}
-                              stroke={mStroke}
-                              strokeWidth={0.85 * invS}
-                              opacity={isDark ? 0.84 : 0.78}
-                            />
+                            >
+                              <polygon
+                                points={mg.svgPoints}
+                                fill={isDark ? 'rgba(239,68,68,0.42)' : 'rgba(220,38,38,0.28)'}
+                                stroke={clipOvDash ? 'none' : ovStroke}
+                                strokeWidth={clipOvDash ? undefined : 1.6 * invS}
+                                strokeDasharray={clipOvDash ? undefined : `${4 * invS} ${2.5 * invS}`}
+                              />
+                              {clipOvDash && renderClippedDashLines(mg.key, mg.svgPoly, true, clipRect, ovStroke, 1.6 * invS, 4 * invS, 2.5 * invS)}
+                              {renderHatchPolygon(mg.svgPoly, mg.svgPoints, mg.svgBbox, 'url(#fp-top-err-hatch)', effScale, stageSize.w, stageSize.h, clipRect)}
+                            </g>
                           )
-                        })}
-                      </g>
-                    )
-                  })()}
+                        }
+                        const m = pm.macro
+                        const mFill = m.kind === 'sram'
+                          ? (isDark ? 'rgba(59,130,246,0.45)' : 'rgba(37,99,235,0.28)')
+                          : (isDark ? 'rgba(20,184,166,0.42)' : 'rgba(13,148,136,0.26)')
+                        const mStroke = m.kind === 'sram'
+                          ? (isDark ? '#60a5fa' : '#2563eb')
+                          : (isDark ? '#2dd4bf' : '#0f766e')
+                        return (
+                          <polygon
+                            key={mg.key}
+                            data-internal-macro={pm.macro.inst_name}
+                            data-macro-overflow="0"
+                            data-macro-relocated={pm.relocated ? '1' : '0'}
+                            data-macro-size={`${pm.width}x${pm.height}`}
+                            data-macro-vertices={String(pm.localPolygon.length)}
+                            points={mg.svgPoints}
+                            fill={mFill}
+                            stroke={mStroke}
+                            strokeWidth={0.85 * invS}
+                            opacity={isDark ? 0.84 : 0.78}
+                          />
+                        )
+                      })}
+                    </g>
+                  )}
 
-                  {/* Boundary Ports (Real DB pins or Black-box custom pins) */}
-                  {layers.ports && effectivePins.length > 0 && (
+                  {/* Boundary Ports (Real DB pins or Black-box custom pins; viewport-culled) */}
+                  {layers.ports && geom.pins.length > 0 && (
                     <g pointerEvents="none">
-                      {effectivePins.slice(0, 260).map((pin, pi) => {
-                        const [pwX, pwY] = transformLocalToWorld(pin.x, pin.y, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
-                        const pCol = pin.direction === 'OUTPUT' ? '#16a34a' : pin.direction === 'INPUT' ? '#2563eb' : '#d97706'
+                      {geom.pins.map((pin, pi) => {
+                        if (!pointInRect(pin.svgX, pin.svgY, clipRect)) return null
                         return (
                           <circle
                             key={`${sb.id}-p-${pi}`}
-                            cx={pwX}
-                            cy={dieH - pwY}
+                            cx={pin.svgX}
+                            cy={pin.svgY}
                             r={2.8 * invS}
-                            fill={pCol}
+                            fill={pin.color}
                             stroke={isDark ? '#0f172a' : '#ffffff'}
                             strokeWidth={0.7 * invS}
                           />
@@ -1852,13 +2290,26 @@ export function TopFloorplanCanvas({
                     </g>
                   )}
 
-                  {/* Center block card label + Live Utilization Badge */}
+                  {/* Center block card label + Live Utilization Badge (fixed screen-pixel font via scale(invS)) */}
                   {layers.labels && (() => {
                     const cx = (wx0 + wx1) * 0.5
                     const cySvg = dieH - (wy0 + wy1) * 0.5
                     const screenW = bw * effScale
                     const screenH = bh * effScale
                     if (screenW < 42 || screenH < 28) return null
+                    const modeX = wx0 + 8 * invS
+                    const modeY = dieH - wy1 + 14 * invS
+                    const showModeBadge =
+                      screenH >= 68 &&
+                      bboxIntersectsRect(modeX, modeY - 12 * invS, modeX + 200 * invS, modeY + 6 * invS, clipRect)
+                    const showCenterCard = bboxIntersectsRect(
+                      cx - 140 * invS,
+                      cySvg - 32 * invS,
+                      cx + 140 * invS,
+                      cySvg + 36 * invS,
+                      clipRect,
+                    )
+                    if (!showModeBadge && !showCenterCard) return null
                     const baseUtilText = util
                       ? util.severity === 'empty'
                         ? '면적 미입력'
@@ -1870,17 +2321,16 @@ export function TopFloorplanCanvas({
                       ? `매크로 초과 ${macroLayout.overflowCount}/${macroLayout.totalCount}`
                       : baseUtilText
                     const badgeFill = hasMacroOverflow ? '#dc2626' : utilColor
-                    const desiredBadgeW = Math.max(92 * invS, (utilText.length * 6.8 + 18) * invS)
-                    const badgeW = hasMacroOverflow ? desiredBadgeW : Math.min(bw * 0.92, desiredBadgeW)
-                    const badgeH = 19 * invS
+                    const desiredBadgeWPx = Math.max(92, utilText.length * 6.8 + 18)
+                    const badgeWPx = hasMacroOverflow ? desiredBadgeWPx : Math.min(screenW * 0.92, desiredBadgeWPx)
+                    const badgeHPx = 19
                     return (
                       <g pointerEvents="none">
                         {/* Mode badge (Black-box vs Real DB) */}
-                        {screenH >= 68 && (
+                        {showModeBadge && (
                           <text
-                            x={wx0 + 8 * invS}
-                            y={dieH - wy1 + 14 * invS}
-                            fontSize={9 * invS}
+                            transform={`translate(${modeX} ${modeY}) scale(${invS})`}
+                            fontSize={9}
                             fontWeight={700}
                             fill={sb.mode === 'real_db' ? (isDark ? '#93c5fd' : '#1d4ed8') : (isDark ? '#cbd5e1' : '#475569')}
                           >
@@ -1892,48 +2342,52 @@ export function TopFloorplanCanvas({
                             {sb.locked ? ' 🔒' : ''}
                           </text>
                         )}
-                        <text
-                          x={cx}
-                          y={cySvg - (screenH >= 64 ? 10 * invS : 0)}
-                          textAnchor="middle"
-                          fontSize={baseFont}
-                          fontWeight={700}
-                          fill={isDark ? '#f8fafc' : '#0f172a'}
-                        >
-                          {sb.inst_name}
-                        </text>
-                        {screenH >= 52 && (
-                          <text
-                            x={cx}
-                            y={cySvg + 4 * invS}
-                            textAnchor="middle"
-                            fontSize={9.5 * invS}
-                            fill={isDark ? '#cbd5e1' : '#475569'}
-                          >
-                            {sb.width.toFixed(0)} × {sb.height.toFixed(0)} µm · {sb.orient}
-                          </text>
-                        )}
-                        {screenH >= 72 && utilText && sb.kind === 'subblock' && (
-                          <g>
-                            <rect
-                              x={cx - badgeW * 0.5}
-                              y={cySvg + 10 * invS}
-                              width={badgeW}
-                              height={badgeH}
-                              rx={4 * invS}
-                              fill={badgeFill}
-                              opacity={0.92}
-                            />
+                        {showCenterCard && (
+                          <g transform={`translate(${cx} ${cySvg}) scale(${invS})`}>
                             <text
-                              x={cx}
-                              y={cySvg + 23 * invS}
+                              x={0}
+                              y={screenH >= 64 ? -10 : 0}
                               textAnchor="middle"
-                              fontSize={9.5 * invS}
+                              fontSize={12.5}
                               fontWeight={700}
-                              fill="#ffffff"
+                              fill={isDark ? '#f8fafc' : '#0f172a'}
                             >
-                              {utilText}
+                              {sb.inst_name}
                             </text>
+                            {screenH >= 52 && (
+                              <text
+                                x={0}
+                                y={4}
+                                textAnchor="middle"
+                                fontSize={9.5}
+                                fill={isDark ? '#cbd5e1' : '#475569'}
+                              >
+                                {sb.width.toFixed(0)} × {sb.height.toFixed(0)} µm · {sb.orient}
+                              </text>
+                            )}
+                            {screenH >= 72 && utilText && sb.kind === 'subblock' && (
+                              <g>
+                                <rect
+                                  x={-badgeWPx * 0.5}
+                                  y={10}
+                                  width={badgeWPx}
+                                  height={badgeHPx}
+                                  rx={4}
+                                  fill={badgeFill}
+                                  opacity={0.92}
+                                />
+                                <text
+                                  x={0}
+                                  y={23}
+                                  textAnchor="middle"
+                                  fontSize={9.5}
+                                  fontWeight={700}
+                                  fill="#ffffff"
+                                >
+                                  {utilText}
+                                </text>
+                              </g>
+                            )}
                           </g>
                         )}
                       </g>
@@ -1945,6 +2399,10 @@ export function TopFloorplanCanvas({
 
             {/* Port / Bus Connectivity Overlay: one colour per bus, width ∝ bit count, no arrowheads. */}
             {layers.buses && visibleBuses.map(bus => {
+              const bGeom = busGeomById.get(bus.link.id)
+              if (!bGeom || !bboxIntersectsRect(bGeom.svgBbox.x0, bGeom.svgBbox.y0, bGeom.svgBbox.x1, bGeom.svgBbox.y1, clipRect)) {
+                return null
+              }
               const isBusFocused =
                 bus.link.id === selectedBusId ||
                 bus.link.id === hoveredBusId ||
@@ -1958,9 +2416,10 @@ export function TopFloorplanCanvas({
               const pitchPx = (busTrackPitchUm.get(bus.link.id) ?? Infinity) * effScale
               const widthPx = Math.max(1.3, Math.min(basePx, pitchPx * 0.7)) + (isBusFocused ? 0.8 : 0)
               const thickness = widthPx * invS
-              const pts = busSvgPoints.get(bus.link.id) ?? []
-              const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(' ')
+              const { pts, d } = bGeom
               const strokeCol = bus.color
+              const isDetour = bus.facing === 'detour'
+              const clipBusDash = isDetour && bGeom.perimeter * effScale > DASH_CLIP_THRESHOLD_PX
 
               return (
                 <g
@@ -2007,15 +2466,22 @@ export function TopFloorplanCanvas({
                   )}
 
                   {/* Main bus bundle: orthogonal (Manhattan) route; dashed when it has to detour */}
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke={strokeCol}
-                    strokeWidth={thickness}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeDasharray={bus.facing === 'detour' ? `${7 * invS} ${4 * invS}` : undefined}
-                  />
+                  {clipBusDash ? (
+                    renderClippedDashLines(`bus-${bus.link.id}`, pts, false, clipRect, strokeCol, thickness, 7 * invS, 4 * invS, {
+                      strokeLinecap: 'round',
+                      strokeLinejoin: 'round',
+                    })
+                  ) : (
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={strokeCol}
+                      strokeWidth={thickness}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeDasharray={isDetour ? `${7 * invS} ${4 * invS}` : undefined}
+                    />
+                  )}
 
                   {/* Endpoint port dots */}
                   {[bus.srcWorld, bus.dstWorld].map((p, i) => (
@@ -2038,6 +2504,13 @@ export function TopFloorplanCanvas({
             {layers.buses && visibleBuses.map(bus => {
               const label = busLabelLayout.get(bus.link.id)
               if (!label) return null
+              const x0 = label.cx - label.w * 0.5
+              const y0 = label.cy - label.h * 0.5
+              if (!bboxIntersectsRect(x0, y0, x0 + label.w, y0 + label.h, clipRect)) {
+                if (!label.leader || !clipSegmentToRect(label.leader[0][0], label.leader[0][1], label.leader[1][0], label.leader[1][1], clipRect)) {
+                  return null
+                }
+              }
               const isBusFocused =
                 bus.link.id === selectedBusId ||
                 bus.link.id === hoveredBusId ||
@@ -2050,10 +2523,10 @@ export function TopFloorplanCanvas({
                   {(() => {
                     const lpx = 1 / labelScale
                     const fg = readableTextOn(strokeCol)
-                    const x0 = label.cx - label.w * 0.5
-                    const y0 = label.cy - label.h * 0.5
-                    const bitsX = x0 + label.mainW
-                    const textY = label.cy + 3.5 * lpx
+                    const wPx = label.w * labelScale
+                    const hPx = label.h * labelScale
+                    const mainWPx = label.mainW * labelScale
+                    const bitsWPx = wPx - mainWPx
                     return (
                       <g pointerEvents="none" data-top-bus-label={bus.link.id}>
                         {label.leader && (
@@ -2066,34 +2539,36 @@ export function TopFloorplanCanvas({
                             strokeWidth={1.2 * lpx}
                           />
                         )}
-                        <rect
-                          x={x0}
-                          y={y0}
-                          width={label.w}
-                          height={label.h}
-                          rx={4 * lpx}
-                          fill={strokeCol}
-                          stroke={isDark ? '#0f172a' : '#ffffff'}
-                          strokeWidth={1.2 * lpx}
-                        />
-                        {label.main && (
-                          <rect x={bitsX} y={y0} width={label.w - label.mainW} height={label.h} rx={4 * lpx} fill="rgba(15,23,42,0.28)" />
-                        )}
-                        {label.main && (
-                          <text x={x0 + label.mainW * 0.5} y={textY} textAnchor="middle" fontSize={10 * lpx} fontWeight={700} fill={fg}>
-                            {label.main}
+                        <g transform={`translate(${x0} ${y0}) scale(${lpx})`}>
+                          <rect
+                            x={0}
+                            y={0}
+                            width={wPx}
+                            height={hPx}
+                            rx={4}
+                            fill={strokeCol}
+                            stroke={isDark ? '#0f172a' : '#ffffff'}
+                            strokeWidth={1.2}
+                          />
+                          {label.main && (
+                            <rect x={mainWPx} y={0} width={bitsWPx} height={hPx} rx={4} fill="rgba(15,23,42,0.28)" />
+                          )}
+                          {label.main && (
+                            <text x={mainWPx * 0.5} y={hPx * 0.5 + 3.5} textAnchor="middle" fontSize={10} fontWeight={700} fill={fg}>
+                              {label.main}
+                            </text>
+                          )}
+                          <text
+                            x={mainWPx + bitsWPx * 0.5}
+                            y={hPx * 0.5 + 3.5}
+                            textAnchor="middle"
+                            fontSize={10}
+                            fontWeight={800}
+                            fill={label.main ? '#ffffff' : fg}
+                          >
+                            {label.bits}
                           </text>
-                        )}
-                        <text
-                          x={bitsX + (label.w - label.mainW) * 0.5}
-                          y={textY}
-                          textAnchor="middle"
-                          fontSize={10 * lpx}
-                          fontWeight={800}
-                          fill={label.main ? '#ffffff' : fg}
-                        >
-                          {label.bits}
-                        </text>
+                        </g>
                       </g>
                     )
                   })()}
@@ -2155,19 +2630,35 @@ export function TopFloorplanCanvas({
                       strokeWidth={2.2 * invS}
                       pointerEvents="none"
                     />
-                  ) : (
-                    <rect
-                      x={wx0}
-                      y={dieH - wy1}
-                      width={wx1 - wx0}
-                      height={wy1 - wy0}
-                      fill="none"
-                      stroke="#2563eb"
-                      strokeWidth={1.8 * invS}
-                      strokeDasharray={canResizeSelected && !isPolygonShape ? undefined : `${5 * invS} ${3 * invS}`}
-                      pointerEvents="none"
-                    />
-                  )}
+                  ) : (() => {
+                    const isDashedSel = !(canResizeSelected && !isPolygonShape)
+                    const selPerim = 2 * ((wx1 - wx0) + (wy1 - wy0))
+                    if (isDashedSel && selPerim * effScale > DASH_CLIP_THRESHOLD_PX) {
+                      return renderClippedDashLines(
+                        'sel-frame',
+                        svgRectCorners(wx0, dieH - wy1, wx1, dieH - wy0),
+                        true,
+                        clipRect,
+                        '#2563eb',
+                        1.8 * invS,
+                        5 * invS,
+                        3 * invS,
+                      )
+                    }
+                    return (
+                      <rect
+                        x={wx0}
+                        y={dieH - wy1}
+                        width={wx1 - wx0}
+                        height={wy1 - wy0}
+                        fill="none"
+                        stroke="#2563eb"
+                        strokeWidth={1.8 * invS}
+                        strokeDasharray={isDashedSel ? `${5 * invS} ${3 * invS}` : undefined}
+                        pointerEvents="none"
+                      />
+                    )
+                  })()}
 
                   {/* Interactive Edge Hit-Targets (Right-click to add vertex/L-carve on ANY sub-block edge; drag in polygon mode) */}
                   {canResizeSelected && worldPolyPts
@@ -2348,10 +2839,10 @@ export function TopFloorplanCanvas({
                   ? ` · 매크로 ${liveHudMacroLayout.totalCount}개 자동배치`
                   : ''
               const txt = `${liveHudSb.width.toFixed(0)} × ${liveHudSb.height.toFixed(0)} µm | ${uStr}${statusNote}`
-              const w = Math.max(175 * invS, (txt.length * 6.4 + 22) * invS)
-              const h = 24 * invS
+              const wPx = Math.max(175, txt.length * 6.4 + 22)
+              const hPx = 24
               const cx = liveHud.x
-              const topY = dieH - liveHud.y - h - 10 * invS
+              const topY = dieH - liveHud.y - (hPx + 10) * invS
               const hudFill = hasOverflow
                 ? '#dc2626'
                 : liveHud.isAutoL
@@ -2360,22 +2851,22 @@ export function TopFloorplanCanvas({
                     ? '#d97706'
                     : utilSeverityColor(liveHudUtil.severity)
               return (
-                <g pointerEvents="none" data-testid="top-live-hud">
+                <g pointerEvents="none" data-testid="top-live-hud" transform={`translate(${cx} ${topY}) scale(${invS})`}>
                   <rect
-                    x={cx - w * 0.5}
-                    y={topY}
-                    width={w}
-                    height={h}
-                    rx={5 * invS}
+                    x={-wPx * 0.5}
+                    y={0}
+                    width={wPx}
+                    height={hPx}
+                    rx={5}
                     fill={hudFill}
                     stroke="#ffffff"
-                    strokeWidth={1.4 * invS}
+                    strokeWidth={1.4}
                   />
                   <text
-                    x={cx}
-                    y={topY + 15.5 * invS}
+                    x={0}
+                    y={15.5}
                     textAnchor="middle"
-                    fontSize={10 * invS}
+                    fontSize={10}
                     fontWeight={700}
                     fill="#ffffff"
                   >
@@ -2399,6 +2890,7 @@ export function TopFloorplanCanvas({
                   px={n => n * invS}
                   screen={(x, y) => `translate(${x} ${y}) scale(${invS})`}
                   commitRulers={onRulersChange}
+                  clipRect={rulerClipRect}
                 />
               </g>
             )}
