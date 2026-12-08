@@ -57,9 +57,9 @@ export type TopQuickSelectFilter = 'all' | 'subblock' | 'ip_macro' | 'real_db' |
 
 export const TOP_TOOL_HINT: Record<TopCanvasTool, string> = {
   place: '드래그 이동 · 빈 공간 드래그 다중 선택 · 우클릭 변/꼭짓점 편집 · Alt 스냅 해제 · R 회전 · K 자 · F 맞춤',
-  polygon: '파란 변/꼭짓점 드래그로 L·T자 편집 · 변 우클릭 꼭짓점 추가 · 꼭짓점 우클릭 제거 · F 맞춤',
-  bus: '블록 클릭 시 연결 버스 강조 · 버스선 클릭 시 상세 인스펙터 이동 · Space/우클릭 이동',
-  ruler: '클릭·드래그 거리 측정 (Shift 대각선 · Alt 스냅 해제) · 빈 공간 더블클릭 채널 자동 측정 · Shift+K 모두 지우기',
+  polygon: '파란 변/꼭짓점 드래그로 L·T자 편집 · 변 우클릭 꼭짓점 추가 · 꼭짓점 우클릭 제거 · F 맞춤 · Esc 배치로',
+  bus: '블록 클릭 시 연결 버스 강조 · 버스선 클릭 시 상세 인스펙터 이동 · Space/우클릭 이동 · Esc 배치로',
+  ruler: '클릭·드래그 거리 측정 (Shift 대각선 · Alt 스냅 해제) · 빈 공간 더블클릭 채널 자동 측정 · Shift+K 모두 지우기 · Esc 배치로',
 }
 
 function round1(v: number): number {

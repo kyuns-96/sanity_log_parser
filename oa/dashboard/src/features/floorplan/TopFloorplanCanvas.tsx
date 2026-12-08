@@ -1312,8 +1312,8 @@ export function TopFloorplanCanvas({
   // Space-to-pan + unified Macro Place keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      const target = e.target as HTMLElement | null
+      if (target?.closest('input:not([type="range"]), textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"]')) return
       if (e.code === 'Space' && !e.repeat) {
         spaceRef.current = true
         e.preventDefault()
@@ -1332,20 +1332,31 @@ export function TopFloorplanCanvas({
         return
       }
       if (e.key === 'Escape') {
+        if (e.defaultPrevented || target?.closest('[role="menu"], [role="menubar"], [role="listbox"], [data-radix-popper-content-wrapper]')) return
         if (contextMenu) {
           setContextMenu(null)
           return
         }
-        if (rulerDraft) {
+        if (rulerDraft || dragRef.current?.kind === 'ruler') {
           setRulerDraft(null)
+          setRulerSnapPreview(null)
+          rulerGuideRef.current = { primaryAxis: null, unfolded: false }
+          if (dragRef.current?.kind === 'ruler') dragRef.current = null
           return
         }
-        if (activeSelectionSet.size > 0) {
+        if (tool !== 'place') {
+          onToolChange('place')
+          return
+        }
+        if (activeSelectionSet.size > 0 || selectedBusId) {
           onSelectedSetChange(new Set(), '')
           onSelectBusId('')
           return
         }
-        if (isFullscreen) {
+        if (
+          isFullscreen &&
+          !document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper]')
+        ) {
           onToggleFullscreen()
           return
         }

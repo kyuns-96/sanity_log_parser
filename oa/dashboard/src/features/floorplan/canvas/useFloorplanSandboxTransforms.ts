@@ -285,6 +285,7 @@ export function useFloorplanSandboxTransforms({
     const inBottomDock = Boolean(activeEl?.closest('.fp-cts-dock'))
     const inPanel = Boolean(panelRef.current && activeEl && panelRef.current.contains(activeEl) && !inBottomDock)
     if (e.key === 'Escape') {
+      if (e.defaultPrevented || target?.closest('[role="menu"], [role="menubar"], [role="listbox"], [data-radix-popper-content-wrapper]')) return
       if (!isPaneActive && !pointerInsideRef.current && !inPanel) return
       if (dragRef.current?.kind === 'zoom-box') {
         hideMarquee()
@@ -303,15 +304,28 @@ export function useFloorplanSandboxTransforms({
         setCanvasDrag(null)
         return
       }
-      if (tool === 'ruler' && rulerSubMode === 'chop') {
-        setRulerSubMode('measure')
+      if (boundDrawMode) {
+        setBoundDrawDraft(null)
+        setCanvasDrag(null)
+        onCancelBoundDrawMode?.()
+        if (tool !== 'inspect') onToolChange('inspect')
+        return
+      }
+      if (blockageDrawKind) {
+        setBlockageDrawDraft(null)
+        setCanvasDrag(null)
+        setBlockageDrawKind(null)
+        if (tool !== 'inspect') onToolChange('inspect')
+        return
+      }
+      if (tool !== 'inspect') {
+        if (tool === 'ruler' && rulerSubMode === 'chop') {
+          setRulerSubMode('measure')
+        }
+        onToolChange('inspect')
         return
       }
       let didCancel = false
-      if (tool === 'pin' || tool === 'ruler') {
-        onToolChange('inspect')
-        didCancel = true
-      }
       if (selectedInst || selectedSet.size > 0) {
         clearSelection()
         didCancel = true
@@ -339,21 +353,11 @@ export function useFloorplanSandboxTransforms({
         setSelectedPtPathId('')
         didCancel = true
       }
-      if (boundDrawMode) {
-        setBoundDrawDraft(null)
-        setCanvasDrag(null)
-        onCancelBoundDrawMode?.()
-        didCancel = true
-      } else if (selectedUserBoundId) {
+      if (selectedUserBoundId) {
         onSelectUserBound?.(null)
         didCancel = true
       }
-      if (blockageDrawKind) {
-        setBlockageDrawDraft(null)
-        setCanvasDrag(null)
-        setBlockageDrawKind(null)
-        didCancel = true
-      } else if (selectedBlockageId) {
+      if (selectedBlockageId) {
         setSelectedBlockageId(null)
         didCancel = true
       }
