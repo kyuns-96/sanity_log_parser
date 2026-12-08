@@ -372,7 +372,7 @@ def _resolve_via_entries(
     *,
     cur_layer_idx: int,
     next_layer_idx: int | None,
-    resolver_entries: tuple[tuple[int, int, str | None], ...] | None,
+    resolver_entries: tuple[tuple[int, int, str | None, str | None], ...] | tuple[tuple[int, int, str | None], ...] | None,
     via_layer_pairs: dict[str, tuple[str, str]],
     layer_idx_by_name: dict[str, int],
     layer_idx_by_upper: dict[str, int],
@@ -380,10 +380,12 @@ def _resolve_via_entries(
     metal_count: int,
     builtin_hint_pair: tuple[int, int] | None = None,
     builtin_hint_checked: bool = False,
-) -> tuple[tuple[tuple[int, int, str | None], ...], ViaResolutionSource]:
+) -> tuple[tuple[tuple[int, int, str | None, str | None], ...], ViaResolutionSource]:
     """Resolve via master layer pair(s) with priority: resolver -> DEF VIAS -> context -> built-in hint -> cur_layer."""
     if resolver_entries:
-        return resolver_entries, "resolver"
+        if len(resolver_entries[0]) == 3:
+            return tuple((e[0], e[1], e[2], None) for e in resolver_entries), "resolver"  # type: ignore[misc]
+        return resolver_entries, "resolver"  # type: ignore[return-value]
     pair = via_layer_pairs.get(via_name)
     if pair is not None:
         a = _resolve_metal_layer_idx(
@@ -399,22 +401,22 @@ def _resolve_via_entries(
             layer_idx_by_num=layer_idx_by_num,
         )
         if a is not None and b is not None and a != b:
-            return (((a, b, None) if a < b else (b, a, None)),), "def_vias"
+            return (((a, b, None, None) if a < b else (b, a, None, None)),), "def_vias"
     if next_layer_idx is not None and next_layer_idx != cur_layer_idx:
         lo, hi = (cur_layer_idx, next_layer_idx) if cur_layer_idx < next_layer_idx else (next_layer_idx, cur_layer_idx)
-        return ((lo, hi, None),), "context"
+        return ((lo, hi, None, None),), "context"
     hint_pair = (
         builtin_hint_pair
         if builtin_hint_checked
         else _infer_via_pair_from_builtin_hint(via_name, layer_idx_by_num=layer_idx_by_num)
     )
     if hint_pair is not None:
-        return ((hint_pair[0], hint_pair[1], None),), "hint"
+        return ((hint_pair[0], hint_pair[1], None, None),), "hint"
     if cur_layer_idx + 1 < metal_count:
-        return ((cur_layer_idx, cur_layer_idx + 1, None),), "cur_layer"
+        return ((cur_layer_idx, cur_layer_idx + 1, None, None),), "cur_layer"
     if cur_layer_idx > 0:
-        return ((cur_layer_idx - 1, cur_layer_idx, None),), "cur_layer"
-    return ((cur_layer_idx, cur_layer_idx, None),), "cur_layer"
+        return ((cur_layer_idx - 1, cur_layer_idx, None, None),), "cur_layer"
+    return ((cur_layer_idx, cur_layer_idx, None, None),), "cur_layer"
 
 
 def _infer_via_pair_indices(
@@ -1023,7 +1025,7 @@ def extract_def_net_routes_and_routing_pack(
         else {}
     )
 
-    resolver_cache: dict[str, tuple[tuple[int, int, str | None], ...] | None] = {}
+    resolver_cache: dict[str, tuple[tuple[int, int, str | None, str | None], ...] | None] = {}
     hint_cache: dict[str, tuple[int, int] | None] = {}
     seen_raw_via_masters: set[str] = set()
     via_resolution_stats: dict[str, int] = {
@@ -1042,13 +1044,13 @@ def extract_def_net_routes_and_routing_pack(
         "resolver_vs_hint_diff": 0,
     }
 
-    def _get_resolver_entries(vname: str) -> tuple[tuple[int, int, str | None], ...] | None:
+    def _get_resolver_entries(vname: str) -> tuple[tuple[int, int, str | None, str | None], ...] | None:
         if via_resolver is None:
             return None
         if vname in resolver_cache:
             return resolver_cache[vname]
         norm = normalize_via_resolution(via_resolver.resolve(vname))
-        mapped: list[tuple[int, int, str | None]] = []
+        mapped: list[tuple[int, int, str | None, str | None]] = []
         if norm:
             for entry in norm:
                 a = _resolve_metal_layer_idx(
@@ -1065,7 +1067,7 @@ def extract_def_net_routes_and_routing_pack(
                 )
                 if a is not None and b is not None and a != b:
                     lo, hi = (a, b) if a < b else (b, a)
-                    mapped.append((lo, hi, entry.orientation))
+                    mapped.append((lo, hi, entry.orientation, entry.cut))
         res_tuple = tuple(mapped) if mapped else None
         resolver_cache[vname] = res_tuple
         return res_tuple
@@ -1077,58 +1079,107 @@ def extract_def_net_routes_and_routing_pack(
         hint_cache[vname] = hp
         return hp
 
+    # Memoize per unique `(vname, cl, nl)` tuple so 9M+ via instances pay O(unique masters) resolution overhead
+    # Entry: (eff_entries, source, is_stacked, is_oriented, ctx_cmp, ctx_diff, hint_cmp, hint_diff)
+    via_ctx_cache: dict[
+        tuple[str, int, int | None],
+        tuple[tuple[tuple[int, int, str], ...], ViaResolutionSource, bool, bool, bool, bool, bool, bool],
+    ] = {}
+    via_ctx_counts: dict[tuple[str, int, int | None], int] = {}
+
     for _, _, _, _, _, raw_vias in parsed_nets_staging:
         rv_list: list[tuple[int, int, int, int, str]] = []
+        rv_append = rv_list.append
         for vname, vx, vy, old_cl, old_nl in raw_vias:
-            seen_raw_via_masters.add(vname)
             cl = old_to_new_layer[old_cl]
             nl = old_to_new_layer[old_nl] if old_nl is not None else None
-            res_entries = _get_resolver_entries(vname)
-            hint_pair = _get_builtin_hint(vname)
-            entries, source = _resolve_via_entries(
-                vname,
-                cur_layer_idx=cl,
-                next_layer_idx=nl,
-                resolver_entries=res_entries,
-                via_layer_pairs=via_layer_pairs,
-                layer_idx_by_name=new_layer_idx_by_name,
-                layer_idx_by_upper=new_layer_idx_by_upper,
-                layer_idx_by_num=new_layer_idx_by_num,
-                metal_count=metal_count,
-                builtin_hint_pair=hint_pair,
-                builtin_hint_checked=True,
-            )
-            via_resolution_stats["total"] += 1
-            via_resolution_stats[source] += 1
-            if len(entries) > 1:
-                via_resolution_stats["stacked"] += 1
-            if any(orient is not None for _, _, orient in entries):
-                via_resolution_stats["oriented"] += 1
-            if source == "resolver" and len(entries) == 1:
-                r_pair = (entries[0][0], entries[0][1])
-                if nl is not None and nl != cl:
-                    ctx_pair = (cl, nl) if cl < nl else (nl, cl)
-                    via_resolution_stats["resolver_vs_context_compared"] += 1
-                    if ctx_pair != r_pair:
-                        via_resolution_stats["resolver_vs_context_diff"] += 1
-                if hint_pair is not None:
-                    via_resolution_stats["resolver_vs_hint_compared"] += 1
-                    if hint_pair != r_pair:
-                        via_resolution_stats["resolver_vs_hint_diff"] += 1
-            for fl, tl, orient in entries:
-                if canonicalize_adjacent_vias and tl == fl + 1:
-                    eff_name = (
-                        f"VIA_{sorted_metals[fl]}_{sorted_metals[tl]}_{orient}"
-                        if orient
-                        else canonical_pair_names[(fl, tl)]
-                    )
-                else:
-                    eff_name = vname
-                via_master_names_set.add(eff_name)
-                if tl == fl + 1:
-                    pair_via_freq_names.setdefault((fl, tl), Counter())[eff_name] += 1
-                rv_list.append((fl, tl, vx, vy, eff_name))
+            ckey = (vname, cl, nl)
+            cached = via_ctx_cache.get(ckey)
+            if cached is None:
+                seen_raw_via_masters.add(vname)
+                res_entries = _get_resolver_entries(vname)
+                hint_pair = _get_builtin_hint(vname)
+                entries, source = _resolve_via_entries(
+                    vname,
+                    cur_layer_idx=cl,
+                    next_layer_idx=nl,
+                    resolver_entries=res_entries,
+                    via_layer_pairs=via_layer_pairs,
+                    layer_idx_by_name=new_layer_idx_by_name,
+                    layer_idx_by_upper=new_layer_idx_by_upper,
+                    layer_idx_by_num=new_layer_idx_by_num,
+                    metal_count=metal_count,
+                    builtin_hint_pair=hint_pair,
+                    builtin_hint_checked=True,
+                )
+                is_stacked = len(entries) > 1
+                is_oriented = any(orient is not None for _, _, orient, _ in entries)
+                ctx_cmp = False
+                ctx_diff = False
+                hint_cmp = False
+                hint_diff = False
+                if source == "resolver" and len(entries) == 1:
+                    r_pair = (entries[0][0], entries[0][1])
+                    if nl is not None and nl != cl:
+                        ctx_pair = (cl, nl) if cl < nl else (nl, cl)
+                        ctx_cmp = True
+                        ctx_diff = ctx_pair != r_pair
+                    if hint_pair is not None:
+                        hint_cmp = True
+                        hint_diff = hint_pair != r_pair
+                eff_entries_l: list[tuple[int, int, str]] = []
+                for fl, tl, orient, cut in entries:
+                    if canonicalize_adjacent_vias and tl == fl + 1:
+                        if orient and cut:
+                            eff_name = f"VIA_{sorted_metals[fl]}_{sorted_metals[tl]}_{orient}_{cut}"
+                        elif orient:
+                            eff_name = f"VIA_{sorted_metals[fl]}_{sorted_metals[tl]}_{orient}"
+                        elif cut:
+                            eff_name = f"VIA_{sorted_metals[fl]}_{sorted_metals[tl]}_{cut}"
+                        else:
+                            eff_name = canonical_pair_names[(fl, tl)]
+                    else:
+                        eff_name = vname
+                    via_master_names_set.add(eff_name)
+                    eff_entries_l.append((fl, tl, eff_name))
+                cached = (
+                    tuple(eff_entries_l),
+                    source,
+                    is_stacked,
+                    is_oriented,
+                    ctx_cmp,
+                    ctx_diff,
+                    hint_cmp,
+                    hint_diff,
+                )
+                via_ctx_cache[ckey] = cached
+                via_ctx_counts[ckey] = 1
+            else:
+                via_ctx_counts[ckey] += 1
+            for fl, tl, eff_name in cached[0]:
+                rv_append((fl, tl, vx, vy, eff_name))
         resolved_nets_vias.append(rv_list)
+
+    # Fold per-unique-(vname, cl, nl) counts into stats and fallback pair frequencies in O(unique keys)
+    for ckey, cnt in via_ctx_counts.items():
+        eff_entries, source, is_stacked, is_oriented, ctx_cmp, ctx_diff, hint_cmp, hint_diff = via_ctx_cache[ckey]
+        via_resolution_stats["total"] += cnt
+        via_resolution_stats[source] += cnt
+        if is_stacked:
+            via_resolution_stats["stacked"] += cnt
+        if is_oriented:
+            via_resolution_stats["oriented"] += cnt
+        if ctx_cmp:
+            via_resolution_stats["resolver_vs_context_compared"] += cnt
+            if ctx_diff:
+                via_resolution_stats["resolver_vs_context_diff"] += cnt
+        if hint_cmp:
+            via_resolution_stats["resolver_vs_hint_compared"] += cnt
+            if hint_diff:
+                via_resolution_stats["resolver_vs_hint_diff"] += cnt
+        for fl, tl, eff_name in eff_entries:
+            if tl == fl + 1:
+                pair_via_freq_names.setdefault((fl, tl), Counter())[eff_name] += cnt
 
     via_resolution_stats["unique_via_masters"] = len(seen_raw_via_masters)
     if via_resolution_stats["total"] > 0:
@@ -1157,17 +1208,7 @@ def extract_def_net_routes_and_routing_pack(
     parsed_nets_staging.clear()
     resolved_nets_vias.clear()
 
-    # Calibrate default via map against actual geometric junctions ((fl, tl) and ((fl, tl), geom_orient))
-    fallback_pair_freq: dict[tuple[int, int], Counter[int]] = {
-        pair: Counter({via_id_by_name[nm]: cnt for nm, cnt in ctr.items()})
-        for pair, ctr in pair_via_freq_names.items()
-    }
-    default_via_by_layer_pair = calibrate_default_via_map(
-        canonical_nets,
-        fallback_pair_freq=fallback_pair_freq,
-    )
-
-    # 4. Build layer default widths and NDR rule table
+    # 4. Build layer default widths and NDR rule table before via calibration so width-class defaults can be calibrated
     layer_default_widths_um: list[float] = []
     metal_canon_by_upper: dict[str, str] = {lname.upper(): lname for lname in sorted_metals}
     for lname in sorted_metals:
@@ -1197,6 +1238,21 @@ def extract_def_net_routes_and_routing_pack(
                 ),
             )
         )
+
+    # Calibrate default via map against actual geometric junctions ((fl, tl), geom_orient, width_class)
+    fallback_pair_freq: dict[tuple[int, int], Counter[int]] = {
+        pair: Counter({via_id_by_name[nm]: cnt for nm, cnt in ctr.items()})
+        for pair, ctr in pair_via_freq_names.items()
+    }
+    default_via_by_layer_pair = calibrate_default_via_map(
+        canonical_nets,
+        fallback_pair_freq=fallback_pair_freq,
+        metal_layers=sorted_metals,
+        layer_default_widths_um=layer_default_widths_um,
+        ndr_rules=ndr_rules,
+        taper_widths_um=taper_widths_um,
+        workers=compress_workers,
+    )
 
     built_net_pack = build_net_route_pack_artifacts(
         fp_ver=fp_ver,
