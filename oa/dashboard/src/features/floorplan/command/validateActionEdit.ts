@@ -280,8 +280,9 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const sideB = typeof raw.sideB === 'string' && VALID_SPATIAL_SIDES.has(raw.sideB as SpatialSide)
         ? (raw.sideB as SpatialSide)
         : undefined
-      const kind = typeof raw.kind === 'string' && VALID_MACRO_HIGHLIGHT_KINDS.has(raw.kind as MacroHighlightKind)
-        ? (raw.kind as MacroHighlightKind)
+      const normKind = raw.kind === 'ip' ? 'macro' : raw.kind
+      const kind = typeof normKind === 'string' && VALID_MACRO_HIGHLIGHT_KINDS.has(normKind as MacroHighlightKind)
+        ? (normKind as MacroHighlightKind)
         : undefined
       const mirror = asBoolean(raw.mirror)
       const hasA = Boolean(targetsA?.length || sideA)
@@ -385,7 +386,8 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
 
     case 'sandbox.unplace': {
       const targets = asStringArray(raw.targets, 60, 240)
-      const kind = raw.kind === 'all' || raw.kind === 'sram' || raw.kind === 'non_sram' || raw.kind === 'ip' ? raw.kind : undefined
+      const normKind = raw.kind === 'ip' ? 'macro' : raw.kind
+      const kind = normKind === 'all' || normKind === 'sram' || normKind === 'non_sram' || normKind === 'macro' ? normKind : undefined
       const side = typeof raw.side === 'string' && VALID_UNPLACE_SIDES.has(raw.side as never)
         ? (raw.side as 'bottom' | 'right' | 'top' | 'left')
         : undefined
@@ -410,7 +412,8 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const scope = typeof raw.scope === 'string' && VALID_AUTO_PLACE_SCOPES.has(raw.scope as never)
         ? (raw.scope as 'auto' | 'unplaced' | 'all' | 'selected')
         : undefined
-      const kind = raw.kind === 'all' || raw.kind === 'sram' || raw.kind === 'non_sram' || raw.kind === 'ip' ? raw.kind : undefined
+      const normKind = raw.kind === 'ip' ? 'macro' : raw.kind
+      const kind = normKind === 'all' || normKind === 'sram' || normKind === 'non_sram' || normKind === 'macro' ? normKind : undefined
       const strategy = typeof raw.strategy === 'string' && VALID_AUTO_PLACE_STRATEGIES.has(raw.strategy as never)
         ? (raw.strategy as 'perimeter' | 'affinity' | 'bist_grouped' | 'corners')
         : undefined

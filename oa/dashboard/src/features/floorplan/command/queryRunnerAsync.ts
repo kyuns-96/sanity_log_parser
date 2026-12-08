@@ -15,12 +15,11 @@ function collectMatchingMacrosForGetCells(
   query: Extract<FloorplanQuery, { type: 'get_cells' }>,
 ): { row: Record<string, unknown>; bbox: [number, number, number, number]; dist: number }[] {
   const cellType = query.cellType ?? 'all'
-  if (cellType !== 'all' && cellType !== 'macro' && cellType !== 'sram' && cellType !== 'ip') {
+  if (cellType !== 'all' && cellType !== 'macro' && cellType !== 'sram') {
     return []
   }
   let macros = getEffectiveMacrosForPane(host, pane)
   if (cellType === 'sram') macros = macros.filter(m => m.kind === 'sram')
-  else if (cellType === 'ip') macros = macros.filter(m => m.kind === 'ip')
   if (query.pattern && query.pattern !== '*') {
     const matcher = compileWildcardMatcher(query.pattern)
     macros = macros.filter(m => matcher(m.inst_name) || matcher(m.master))

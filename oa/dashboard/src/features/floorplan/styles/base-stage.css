@@ -9,8 +9,6 @@
   --fp-density: #2f6fb0;
   --fp-sram-fill: #e8eefa;
   --fp-sram-line: #3d63a8;
-  --fp-ip-fill: #f7efdf;
-  --fp-ip-line: #96661b;
   --fp-macro-fill: #e7f1ec;
   --fp-macro-line: #37715c;
   --fp-subblock-fill: #f0f2f6;
@@ -45,8 +43,6 @@
   --fp-density: #6fa8ff;
   --fp-sram-fill: #1c2c47;
   --fp-sram-line: #89abe8;
-  --fp-ip-fill: #33291a;
-  --fp-ip-line: #d8ab63;
   --fp-macro-fill: #172f29;
   --fp-macro-line: #7cc4a7;
   --fp-subblock-fill: #1a2537;
@@ -976,7 +972,6 @@ body.fp-tab-dragging * {
 .fp-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .fp-swatch { width: 10px; height: 10px; border: 1px solid; border-radius: 2px; }
 .fp-swatch.k-sram { background: var(--fp-sram-fill); border-color: var(--fp-sram-line); }
-.fp-swatch.k-ip { background: var(--fp-ip-fill); border-color: var(--fp-ip-line); }
 .fp-swatch.k-macro { background: var(--fp-macro-fill); border-color: var(--fp-macro-line); }
 .fp-swatch.k-subblock { background: var(--fp-subblock-fill); border-color: var(--fp-subblock-line); }
 .fp-status-hint { overflow: hidden; text-overflow: ellipsis; }
@@ -1044,7 +1039,6 @@ body.fp-tab-dragging * {
 .fp-macro-row-title { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
 .fp-kind-tag { flex: none; white-space: nowrap; padding: 1px 5px; border-radius: 4px; font-size: var(--text-micro); font-weight: 600; letter-spacing: 0.01em; }
 .fp-kind-tag.kind-sram { background: var(--fp-sram-fill); color: var(--fp-sram-line); }
-.fp-kind-tag.kind-ip { background: var(--fp-ip-fill); color: var(--fp-ip-line); }
 .fp-kind-tag.kind-subblock { background: var(--fp-subblock-fill); color: var(--fp-subblock-line); }
 .fp-kind-tag.kind-macro { background: var(--fp-macro-fill); color: var(--fp-macro-line); }
 .fp-delta-mark { flex: none; padding: 0 5px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: var(--text-micro); font-weight: 800; }
@@ -1687,7 +1681,7 @@ button.fp-display-option:disabled { opacity: .4; cursor: default; }
 .fp-analysis-ico { flex: none; color: var(--text-secondary); }
 .fp-analysis-delta { display: inline-flex; justify-content: center; width: 14px; font-weight: 700; }
 .fp-analysis-trigger.is-on { border-color: var(--accent-line); color: var(--ink); }
-.fp-layer-swatch .sw-ip { fill: var(--fp-ip-fill); stroke: var(--fp-ip-line); }
+.fp-layer-swatch .sw-macro { fill: var(--fp-macro-fill); stroke: var(--fp-macro-line); }
 .fp-card-head .fp-row-btns .fp-link-btn { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 
 /* ── CTS · Clock Tree Analyzer Overlay, HUD, Inspector & Collapsible Dock ── */

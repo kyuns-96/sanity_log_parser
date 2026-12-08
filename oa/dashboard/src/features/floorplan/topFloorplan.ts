@@ -122,7 +122,7 @@ export interface TopSubblockEntry {
   id: string
   inst_name: string
   master: string
-  kind: 'subblock' | 'ip' | 'macro'
+  kind: 'subblock' | 'macro'
   mode: 'blackbox' | 'real_db'
   llx: number
   lly: number
@@ -2275,7 +2275,7 @@ export function buildTopPlanFromScene(
       id: m.inst_name,
       inst_name: m.inst_name,
       master: m.master,
-      kind: m.kind === 'sram' ? 'macro' : m.kind,
+      kind: m.kind === 'subblock' ? 'subblock' : 'macro',
       mode: hasRealDb ? 'real_db' : 'blackbox',
       llx: Math.round((m.llx - x0) * 10) / 10,
       lly: Math.round((m.lly - y0) * 10) / 10,

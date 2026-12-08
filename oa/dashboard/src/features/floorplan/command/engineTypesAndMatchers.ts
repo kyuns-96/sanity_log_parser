@@ -486,7 +486,6 @@ export function filterMacrosByCriteria(
   let list = macros
   const kind = criteria.kind
   if (kind === 'sram') list = list.filter(m => m.kind === 'sram')
-  else if (kind === 'ip') list = list.filter(m => m.kind === 'ip')
   else if (kind === 'macro') list = list.filter(m => m.kind === 'macro')
   else if (kind === 'non_sram') list = list.filter(m => m.kind !== 'sram')
 

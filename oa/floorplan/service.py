@@ -120,7 +120,7 @@ DEFAULT_CORPORATE_CHECKLIST: list[dict[str, Any]] = [
     {
         "id": "chk_macro_screenshots",
         "title": "각 Hard Macro 위치가 첨부된 Screenshot 첨부",
-        "description": "Cell 뷰어에 각 Hard Macro(SRAM · Hard IP · Custom Macro · Sub-block)의 위치와 이름이 식별되도록 뷰를 구성합니다(+ 뷰 추가로 확대 뷰 구성 가능).",
+        "description": "Cell 뷰어에 각 Hard Macro(SRAM · Macro · Sub-block)의 위치와 이름이 식별되도록 뷰를 구성합니다(+ 뷰 추가로 확대 뷰 구성 가능).",
         "active": True,
     },
 ]
@@ -603,6 +603,21 @@ def _row_area_vid(row: dict[str, Any]) -> str:
     return str(p.get("area_version_id") or p.get("linked_area_version_id") or (row.get("version_id") or "")).strip()
 
 
+def _normalize_scene_legacy_kinds(scene: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(scene, dict):
+        return scene
+    raw_macros = scene.get("macros")
+    if not isinstance(raw_macros, list) or not any(isinstance(m, dict) and m.get("kind") == "ip" for m in raw_macros):
+        return scene
+    return {
+        **scene,
+        "macros": [
+            ({**m, "kind": "macro"} if isinstance(m, dict) and m.get("kind") == "ip" else m)
+            for m in raw_macros
+        ],
+    }
+
+
 def _select_sibling_fp_rows(fp_row: dict[str, Any], block_fp_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return active `fp_version` rows belonging to the same progression series, ordered syn..chip_finish..ecoNN.
 
@@ -1042,8 +1057,8 @@ def get_version_detail(
 
         return {
             "fp_version": {"id": str(fp_row["id"]), "project_id": str(fp_row["project_id"]), "block_id": str(fp_row["block_id"]), **p},
-            "scene": scene,
-            "compare_scene": compare_scene,
+            "scene": _normalize_scene_legacy_kinds(scene),
+            "compare_scene": _normalize_scene_legacy_kinds(compare_scene),
             "compare_fp_version": compare_fp_version,
             "cell_pack": p.get("cell_pack"),
             "cell_name_pack": p.get("cell_name_pack"),
@@ -2763,8 +2778,13 @@ class TopSubblockEntryInput(BaseModel):
     id: str = Field(min_length=1, max_length=120)
     inst_name: str = Field(min_length=1, max_length=512)
     master: str = Field(default="", max_length=256)
-    kind: Literal["subblock", "ip", "macro"] = "subblock"
+    kind: Literal["subblock", "macro"] = "subblock"
     mode: Literal["blackbox", "real_db"] = "blackbox"
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _normalize_legacy_kind(cls, v: Any) -> Any:
+        return "macro" if v == "ip" else v
     llx: float
     lly: float
     width: float = Field(gt=0, le=1_000_000)
@@ -2912,6 +2932,10 @@ def get_top_catalog(service: Any, project_id: UUID, *, unit_area: float | None =
                 "created_at": r.get("created_at"),
                 "updated_at": r.get("updated_at"),
                 **r["payload"],
+                "subblocks": [
+                    ({**sb, "kind": "macro"} if isinstance(sb, dict) and sb.get("kind") == "ip" else sb)
+                    for sb in (r["payload"].get("subblocks") or [])
+                ],
                 "bus_links": drop_legacy_top_bus_links(r["payload"].get("bus_links") or []),
             }
             for r in plan_rows

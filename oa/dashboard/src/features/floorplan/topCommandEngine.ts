@@ -1072,7 +1072,7 @@ export async function executeTopActions(
           }
           const sb = res.exact
           if (sb.kind !== 'subblock') {
-            skipped.push({ type: action.type, label, detail: `${sb.inst_name}은(는) 고정 ${sb.kind === 'ip' ? 'Hard IP' : 'Macro'}라 실제 DB 교체 대상이 아닙니다.` })
+            skipped.push({ type: action.type, label, detail: `${sb.inst_name}은(는) 고정 Macro라 실제 DB 교체 대상이 아닙니다.` })
             break
           }
           const searchKey = action.blockName || sb.bound_block_name || sb.master || sb.inst_name.replace(/^u_/i, '')
@@ -1145,7 +1145,7 @@ export async function executeTopActions(
           }
           const targetInst = res.exact.inst_name
           if (res.exact.kind !== 'subblock') {
-            skipped.push({ type: action.type, label, detail: `${targetInst}은(는) 고정 ${res.exact.kind === 'ip' ? 'Hard IP' : 'Macro'}라 Black-box 대상이 아닙니다.` })
+            skipped.push({ type: action.type, label, detail: `${targetInst}은(는) 고정 Macro라 Black-box 대상이 아닙니다.` })
             break
           }
           workingPlan = {

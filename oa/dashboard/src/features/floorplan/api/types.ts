@@ -21,7 +21,7 @@ export const BIST_PALETTE = [
 export interface MacroBox {
   inst_name: string
   master: string
-  kind: 'sram' | 'ip' | 'subblock' | 'macro'
+  kind: 'sram' | 'subblock' | 'macro'
   llx: number
   lly: number
   width: number
@@ -323,7 +323,7 @@ const DEFAULT_CORPORATE_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
   {
     id: 'chk_macro_screenshots',
     title: '각 Hard Macro 위치가 첨부된 Screenshot 첨부',
-    description: 'Cell 뷰어에 각 Hard Macro(SRAM · Hard IP · Custom Macro · Sub-block)의 위치와 이름이 식별되도록 뷰를 구성합니다(+ 뷰 추가로 확대 뷰 구성 가능).',
+    description: 'Cell 뷰어에 각 Hard Macro(SRAM · Macro · Sub-block)의 위치와 이름이 식별되도록 뷰를 구성합니다(+ 뷰 추가로 확대 뷰 구성 가능).',
     active: true,
   },
 ]

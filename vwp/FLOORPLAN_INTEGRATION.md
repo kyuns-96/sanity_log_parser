@@ -17,15 +17,15 @@
 - **추상 계약 (`common/floorplan/classifier.py` — 읽기 전용)**:
   1. `prepare(*, work_dir, project, block, fp_ver, scope_kind, lef_macros)`: `fork` 병렬 워커 분기 전에 **1회** 실행됩니다. 사내 로컬 리포트/속성 파일만 읽기 전용으로 로드합니다.
   2. `classify_master(master, lef_info, *, scope_kind) -> MacroClassification | None`: 고유 `master`당 **1회만 호출**(파서가 메모이즈)됩니다.
-     - Hard Macro면 `MacroClassification(is_hard_macro=True, kind="sram"|"ip"|"subblock"|"macro", width_um=..., height_um=..., polygon=...)` 반환 (`polygon` 생략 시 파서가 LEF `OBS`의 `LAYER OVERLAP`·경계 레이어·비사각형 `POLYGON`/`RECT` 합집합에서 자동 추출한 `lef_info["polygon"]`을 그대로 사용합니다)
+     - Hard Macro면 `MacroClassification(is_hard_macro=True, kind="sram"|"subblock"|"macro", width_um=..., height_um=..., polygon=...)` 반환 (레거시 `kind="ip"` 반환도 파서가 자동으로 `"macro"`로 정규화합니다. `polygon` 생략 시 파서가 LEF `OBS`의 `LAYER OVERLAP`·경계 레이어·비사각형 `POLYGON`/`RECT` 합집합에서 자동 추출한 `lef_info["polygon"]`을 그대로 사용합니다)
      - 강제 표준셀 제외면 `MacroClassification(is_hard_macro=False)` 반환
      - 기본 LEF/마스터 판정에 위임하려면 `None` 반환
      - **주의**: 표준셀 수백만 개의 `inst_name` 전체 계층 경로에 정규식을 매칭하지 않습니다(예: `u_sram_ctrl/.../U1234` 오탐 방지).
   3. `exact_hard_macro_instances() -> set[str]`: 사내 리포트/DB가 정확한 Hard Macro 인스턴스 경로 집합을 이미 알고 있을 때 반환하면 파서가 `O(1)` 바이트 집합 조회로 해당 인스턴스만 정확히 승격합니다.
   4. `enrich_macro_instance(inst_name, master, base, *, status, llx, lly, orient) -> MacroClassification | None`: 판별된 Hard Macro 인스턴스에만 호출됩니다. 사내 인스턴스 속성(`attributes: dict`, 키 24개·값 200자 이내 스칼라만 자동 정제)과 `kind`/`bist_group`/`width_um`/`height_um`을 보강하거나, 제외할 인스턴스면 `None`을 반환합니다.
 - `create_macro_classifier()`가 구현되어 `FloorplanMacroClassifier`를 반환하면 `python -m vwp.floorplan`이 자동 사용하며, `--use-corporate-classifier`를 주면 미연결 시 즉시 실패(`CorporateClassifierNotConfigured`)로 검증할 수 있습니다.
-- **TOP scope의 `subblock` / `ip` 구분 (2026-12-07 사용자 결정)**: TOP planning은 `kind="subblock"`(BLK — Black-box What-if·실제 Floorplan DB 교체 대상)과 `kind="ip"`/`"macro"`(LEF 크기 고정 Hard IP/Macro — 위치·방향만 편집, 실선 표시)를 다르게 다룹니다. 내장 규칙은 LEF `CLASS BLOCK` 중 master 이름이 Hard IP 정규식(`pll|phy|ddr|serdes|...`)에 걸리지 않으면 모두 `subblock`으로 보므로, **Hard IP를 품은 IP wrapper가 BLK로 잘못 분류**될 수 있습니다. 사내 IP master 목록/LEF 속성/통합 spec으로 `classify_master`에서 `kind="ip"`(필요 시 BLK는 `kind="subblock"`)를 반환해 확정합니다.
-  - 확인: `--scope-kind top` 실행 시 VWP 로컬 stderr에 `[top-classify] classifier=... subblock=N, ip=N, macro=N, sram=N`과 kind별 master 목록이 출력됩니다(업로드되지 않음). BLK가 아닌 master가 `subblock masters`에 있으면 분류기 구현 대상입니다.
+- **TOP scope의 `subblock` / `macro` 구분 (2026-12-07/12-08 사용자 결정)**: TOP planning은 `kind="subblock"`(BLK — Black-box What-if·실제 Floorplan DB 교체 대상)과 `kind="macro"`(LEF 크기 고정 Macro — 위치·방향만 편집, 실선 표시; 기존 `ip` 분류는 `macro`로 통합됨)를 다르게 다룹니다. 내장 규칙은 LEF `CLASS BLOCK` 중 master 이름이 내장 고정 매크로 정규식(`pll|phy|ddr|serdes|...`)에 걸리지 않으면 모두 `subblock`으로 보므로, **고정 Macro wrapper가 BLK로 잘못 분류**될 수 있습니다. 사내 master 목록/LEF 속성/통합 spec으로 `classify_master`에서 `kind="macro"`(필요 시 BLK는 `kind="subblock"`)를 반환해 확정합니다(기존 사내 구현이 `kind="ip"`를 반환해도 자동으로 `"macro"`로 정규화됩니다).
+  - 확인: `--scope-kind top` 실행 시 VWP 로컬 stderr에 `[top-classify] classifier=... subblock=N, macro=N, sram=N`과 kind별 master 목록이 출력됩니다(업로드되지 않음). BLK가 아닌 master가 `subblock masters`에 있으면 분류기 구현 대상입니다.
 
 ## 2-1. 사내 Std-cell 분류 및 Filler/Physical-only 제외 어댑터 (`FloorplanCellClassifier`)
 

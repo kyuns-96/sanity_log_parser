@@ -15,7 +15,7 @@ import { formatUm } from './helpers'
 export interface FloorplanCanvasFooterProps {
   isOffscreenCapture: boolean
   bottomDock: string | number | bigint | boolean | import("react").ReactElement<unknown, string | import("react").JSXElementConstructor<any>> | Iterable<ReactNode> | import("react").ReactPortal | Promise<string | number | bigint | boolean | import("react").ReactPortal | import("react").ReactElement<unknown, string | import("react").JSXElementConstructor<any>> | Iterable<ReactNode> | null | undefined> | null
-  kindsPresent: ("subblock" | "macro" | "sram" | "ip")[]
+  kindsPresent: ("subblock" | "macro" | "sram")[]
   tool: CanvasTool
   readoutRef: import("react").RefObject<HTMLSpanElement | null>
   densityDeltaResult: import("../densityMap").ComputedDensityDeltaMap | null

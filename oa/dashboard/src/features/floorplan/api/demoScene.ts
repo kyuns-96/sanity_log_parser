@@ -90,7 +90,7 @@ export function ensureDemoPresets() {
     {
       id: 'std_power_grid_halo',
       title: 'Hard Macro 주변 Power Mesh · Halo 간격 적절성 확인',
-      description: '고전류 SRAM 및 Hard IP 주변 Keepout Halo와 IR-drop 취약 채널 간격이 확보되어 있는지 확인합니다.',
+      description: '고전류 SRAM 및 Macro 주변 Keepout Halo와 IR-drop 취약 채널 간격이 확보되어 있는지 확인합니다.',
       active: true,
     },
   ]
@@ -469,9 +469,9 @@ export function buildDemoScene(
           polygon: [[340, 0], [1140, 0], [1140, 1320], [0, 1320], [0, 360], [340, 360]],
         },
         { inst_name: 'u_npu_tile', master: 'NPU_TILE', kind: 'subblock', llx: 120, lly: 120, width: 920, height: 700, orient: 'FN', status: 'FIXED', halo_um: [15, 15, 15, 15] },
-        { inst_name: 'u_ddr_phy_0', master: 'DDR5_PHY', kind: 'ip', llx: 1140, lly: 90, width: 520, height: 220, orient: 'N', status: 'FIXED', halo_um: [20, 20, 20, 20] },
-        { inst_name: 'u_ddr_phy_1', master: 'DDR5_PHY', kind: 'ip', llx: 1720, lly: 90, width: 520, height: 220, orient: 'FN', status: 'FIXED', halo_um: [20, 20, 20, 20] },
-        { inst_name: 'u_sys_pll', master: 'PLL_CORE', kind: 'ip', llx: 1140, lly: 380, width: 260, height: 240, orient: 'N', status: 'FIXED', halo_um: [30, 30, 30, 30] },
+        { inst_name: 'u_ddr_phy_0', master: 'DDR5_PHY', kind: 'macro', llx: 1140, lly: 90, width: 520, height: 220, orient: 'N', status: 'FIXED', halo_um: [20, 20, 20, 20] },
+        { inst_name: 'u_ddr_phy_1', master: 'DDR5_PHY', kind: 'macro', llx: 1720, lly: 90, width: 520, height: 220, orient: 'FN', status: 'FIXED', halo_um: [20, 20, 20, 20] },
+        { inst_name: 'u_sys_pll', master: 'PLL_CORE', kind: 'macro', llx: 1140, lly: 380, width: 260, height: 240, orient: 'N', status: 'FIXED', halo_um: [30, 30, 30, 30] },
       ],
       pins: [
         { name: 'clk_ref_i', direction: 'INPUT', x: 0, y: 900, side: 'L' },
@@ -632,9 +632,9 @@ export function buildDemoScene(
       { inst_name: 'u_tex/sram_buf_1', master: 'SRAM_512x128', kind: 'sram', llx: 940, lly: 350, width: 190, height: 220, orient: 'FN', status: 'FIXED', halo_um: [8, 8, 8, 8], bist_group: 'MBIST_G1', bist_controller: 'u_mbist_1', hier_prefix: 'u_tex' },
       { inst_name: 'u_warp/rf_bank_0', master: 'RF_128x64', kind: 'sram', llx: 420, lly: 90, width: 130, height: 140, orient: 'N', status: 'FIXED', halo_um: [5, 5, 5, 5], bist_group: 'MBIST_G2', bist_controller: 'u_mbist_2', hier_prefix: 'u_warp' },
       { inst_name: 'u_warp/rf_bank_1', master: 'RF_128x64', kind: 'sram', llx: 960 + shift, lly: 90, width: 130, height: 140, orient: 'S', status: 'FIXED', halo_um: [5, 5, 5, 5], bist_group: 'MBIST_G2', bist_controller: 'u_mbist_2', hier_prefix: 'u_warp' },
-      { inst_name: 'u_clk/pll_core', master: 'PLL_FRAC_N', kind: 'ip', llx: 60, lly: 90, width: 160, height: 150, orient: 'N', status: 'FIXED', halo_um: [20, 20, 20, 20], hier_prefix: 'u_clk' },
+      { inst_name: 'u_clk/pll_core', master: 'PLL_FRAC_N', kind: 'macro', llx: 60, lly: 90, width: 160, height: 150, orient: 'N', status: 'FIXED', halo_um: [20, 20, 20, 20], hier_prefix: 'u_clk' },
       {
-        inst_name: 'u_phy/serdes_lane0', master: 'SERDES_RXTX', kind: 'ip', llx: 460, lly: 710, width: 210, height: 120, orient: 'FN', status: 'FIXED', halo_um: [15, 15, 15, 15], hier_prefix: 'u_phy',
+        inst_name: 'u_phy/serdes_lane0', master: 'SERDES_RXTX', kind: 'macro', llx: 460, lly: 710, width: 210, height: 120, orient: 'FN', status: 'FIXED', halo_um: [15, 15, 15, 15], hier_prefix: 'u_phy',
         polygon: [[0, 0], [210, 0], [210, 62], [115, 62], [115, 120], [0, 120]],
       },
       {
@@ -677,7 +677,7 @@ export function buildDemoScene(
       { bist_group: 'MBIST_G1', controller: 'u_mbist_1', member_count: 2, bbox_um: [940, 350, 1130, 830], max_manhattan_span_um: 260, dispersed_warning: false },
       { bist_group: 'MBIST_G2', controller: 'u_mbist_2', member_count: 2, bbox_um: [420, 90, 1090 + shift, 230], max_manhattan_span_um: 540 + shift, dispersed_warning: shift === 0 },
     ],
-    stats: { die_width_um: 1200, die_height_um: 900, macro_count: 10, sram_count: 7, ip_count: 2, custom_macro_count: 1, bist_group_count: 3, pin_count: 3, std_cell_count: Math.round(263700 * scale) },
+    stats: { die_width_um: 1200, die_height_um: 900, macro_count: 10, sram_count: 7, custom_macro_count: 3, bist_group_count: 3, pin_count: 3, std_cell_count: Math.round(263700 * scale) },
   }
   sub.module_regions = withDemoModuleBins(sub)
   return sub

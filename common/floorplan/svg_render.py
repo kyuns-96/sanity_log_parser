@@ -26,9 +26,8 @@ BIST_PALETTE: tuple[str, ...] = (
 
 KIND_FILL: dict[str, tuple[str, str]] = {
     "sram": ("#dbeafe", "#1d4ed8"),
-    "ip": ("#fef3c7", "#b45309"),
     "subblock": ("#e0e7ff", "#4338ca"),
-    "macro": ("#f1f5f9", "#475569"),
+    "macro": ("#e7f1ec", "#37715c"),
 }
 
 
@@ -426,8 +425,8 @@ def render_scene_png(
         (15, 23, 42),     # 2: dark ink / die border
         (219, 234, 254),  # 3: sram fill
         (29, 78, 216),    # 4: sram border
-        (254, 243, 199),  # 5: ip fill
-        (180, 83, 9),     # 6: ip border
+        (231, 241, 236),  # 5: macro fill
+        (55, 113, 92),    # 6: macro border
         (224, 231, 255),  # 7: subblock fill
         (67, 56, 202),    # 8: subblock border
         (254, 226, 226),  # 9: blockage fill
@@ -583,7 +582,7 @@ def render_scene_png(
         if eff_bist_group and eff_bist_group in bist_idx:
             bi = bist_idx[eff_bist_group]
             fcol, scol = 26 + bi, 16 + bi
-        elif m.kind == "ip":
+        elif m.kind == "macro":
             fcol, scol = 5, 6
         elif m.kind == "subblock":
             fcol, scol = 7, 8

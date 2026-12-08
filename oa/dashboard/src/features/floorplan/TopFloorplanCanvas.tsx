@@ -538,7 +538,7 @@ export function TopFloorplanCanvas({
   )
   const lockedCount = useMemo(() => plan.subblocks.filter(s => s.locked).length, [plan.subblocks])
   const hasSubblockKind = useMemo(() => plan.subblocks.some(s => s.kind === 'subblock'), [plan.subblocks])
-  const hasIpMacroKind = useMemo(() => plan.subblocks.some(s => s.kind === 'ip' || s.kind === 'macro'), [plan.subblocks])
+  const hasMacroKind = useMemo(() => plan.subblocks.some(s => s.kind === 'macro'), [plan.subblocks])
   const hasRealDb = useMemo(() => plan.subblocks.some(s => s.mode === 'real_db'), [plan.subblocks])
   const hasBlackbox = useMemo(() => plan.subblocks.some(s => s.mode === 'blackbox'), [plan.subblocks])
 
@@ -1466,7 +1466,7 @@ export function TopFloorplanCanvas({
         anySelectedUnlocked={anySelectedUnlocked}
         allSelectedLocked={allSelectedLocked}
         hasSubblockKind={hasSubblockKind}
-        hasIpMacroKind={hasIpMacroKind}
+        hasMacroKind={hasMacroKind}
         hasRealDb={hasRealDb}
         hasBlackbox={hasBlackbox}
         lockedCount={lockedCount}
@@ -1622,7 +1622,7 @@ export function TopFloorplanCanvas({
               </g>
             ))}
 
-            {/* Sub-blocks & Hard IPs */}
+            {/* Sub-blocks & Macros */}
             {plan.subblocks.map(sb => {
               const isSelected = activeSelectionSet.has(sb.inst_name)
               const isOob = collisions.oobSet.has(sb.inst_name)
@@ -1639,7 +1639,7 @@ export function TopFloorplanCanvas({
               const [hl, hb, hr, ht] = sb.halo_um || [0, 0, 0, 0]
 
               // Determine fill tint: subtle utilization tint or block accent
-              const baseFill = sb.kind === 'ip' || sb.kind === 'macro'
+              const baseFill = sb.kind === 'macro'
                 ? (isDark ? 'rgba(139, 92, 246, 0.22)' : 'rgba(139, 92, 246, 0.13)')
                 : layers.utilTint && util && util.severity !== 'empty'
                   ? `${utilColor}${isDark ? '2e' : '1d'}`
@@ -1760,7 +1760,7 @@ export function TopFloorplanCanvas({
                     strokeDasharray={sb.kind === 'subblock' && sb.mode === 'blackbox' && !isSelected ? `${7 * invS} ${4 * invS}` : undefined}
                   />
 
-                  {/* Black-box diagonal hatch texture (only BLK sub-blocks; fixed Hard IP/Macro are drawn solid) */}
+                  {/* Black-box diagonal hatch texture (only BLK sub-blocks; fixed Macros are drawn solid) */}
                   {sb.kind === 'subblock' && sb.mode === 'blackbox' && (
                     <polygon points={pointsAttr(worldPoly, dieH)} fill="url(#fp-top-bb-hatch)" pointerEvents="none" />
                   )}
@@ -1806,14 +1806,10 @@ export function TopFloorplanCanvas({
                           const m = pm.macro
                           const mFill = m.kind === 'sram'
                             ? (isDark ? 'rgba(59,130,246,0.45)' : 'rgba(37,99,235,0.28)')
-                            : m.kind === 'ip'
-                              ? (isDark ? 'rgba(168,85,247,0.45)' : 'rgba(147,51,234,0.28)')
-                              : (isDark ? 'rgba(20,184,166,0.42)' : 'rgba(13,148,136,0.26)')
+                            : (isDark ? 'rgba(20,184,166,0.42)' : 'rgba(13,148,136,0.26)')
                           const mStroke = m.kind === 'sram'
                             ? (isDark ? '#60a5fa' : '#2563eb')
-                            : m.kind === 'ip'
-                              ? (isDark ? '#c084fc' : '#9333ea')
-                              : (isDark ? '#2dd4bf' : '#0f766e')
+                            : (isDark ? '#2dd4bf' : '#0f766e')
                           return (
                             <polygon
                               key={`${sb.id}-im-${pm.macro.inst_name}-${mi}`}
@@ -1889,11 +1885,9 @@ export function TopFloorplanCanvas({
                           >
                             {sb.mode === 'real_db'
                               ? `DB · ${sb.bound_block_name || sb.master}`
-                              : sb.kind === 'ip'
-                                ? 'HARD IP · 고정'
-                                : sb.kind === 'macro'
-                                  ? 'MACRO · 고정'
-                                  : 'BLACK-BOX'}
+                              : sb.kind === 'macro'
+                                ? 'MACRO · 고정'
+                                : 'BLACK-BOX'}
                             {sb.locked ? ' 🔒' : ''}
                           </text>
                         )}

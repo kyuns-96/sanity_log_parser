@@ -350,7 +350,7 @@ export type FloorplanAction =
   | {
       type: 'sandbox.unplace'
       targets?: string[]
-      kind?: 'all' | 'sram' | 'non_sram' | 'ip'
+      kind?: 'all' | 'sram' | 'non_sram' | 'macro'
       side?: SandboxUnplaceSide
       gapUm?: number
       includeLocked?: boolean
@@ -359,7 +359,7 @@ export type FloorplanAction =
       type: 'sandbox.auto_place'
       targets?: string[]
       scope?: SandboxAutoPlaceScope
-      kind?: 'all' | 'sram' | 'non_sram' | 'ip'
+      kind?: 'all' | 'sram' | 'non_sram' | 'macro'
       strategy?: SandboxAutoPlaceStrategy
       edges?: SandboxAutoPlaceEdge[]
       zonePlan?: SandboxZonePlanEntry[]
@@ -485,14 +485,13 @@ export type FloorplanAction =
 /* -------------------------------------------------------------------------- */
 
 export type SpatialSide = 'left' | 'right' | 'top' | 'bottom' | 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right'
-export type MacroHighlightKind = 'all' | 'sram' | 'ip' | 'macro' | 'non_sram'
+export type MacroHighlightKind = 'all' | 'sram' | 'macro' | 'non_sram'
 export type ColorFillStyle = 'outline' | 'fill'
 export type ColorTargetKind =
   | 'auto'
   | 'all'
   | 'macro'
   | 'sram'
-  | 'ip'
   | 'non_sram'
   | 'module'
   | 'all_modules'
@@ -512,7 +511,7 @@ export type ColorManageOperation =
   | 'reset_offsets'
   | 'select_color'
   | 'focus_selected'
-export type FloorplanCellQueryType = 'all' | 'macro' | 'sram' | 'ip' | 'ff' | 'lat' | 'seq' | 'normal'
+export type FloorplanCellQueryType = 'all' | 'macro' | 'sram' | 'ff' | 'lat' | 'seq' | 'normal'
 export type FloorplanNetQueryType = 'all' | 'signal' | 'clock' | 'bus'
 export type FloorplanPinQueryScope = 'all' | 'port' | 'macro' | 'cell'
 

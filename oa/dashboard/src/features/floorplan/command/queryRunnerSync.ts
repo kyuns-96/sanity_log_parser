@@ -65,7 +65,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         macros = macros.filter(x => m(x.master))
       }
       if (query.kind) {
-        const k = query.kind.toLowerCase()
+        const rawK = query.kind.toLowerCase()
+        const k = rawK === 'ip' || rawK === 'hard_ip' ? 'macro' : rawK
         macros = macros.filter(x => x.kind.toLowerCase() === k)
       }
       if (query.bistGroup) {

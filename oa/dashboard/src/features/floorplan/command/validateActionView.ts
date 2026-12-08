@@ -411,8 +411,9 @@ export function validateViewCategoryAction(
       return { ok: true, value: { type, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
 
     case 'color.apply': {
-      const target = typeof raw.target === 'string' && VALID_COLOR_TARGETS.has(raw.target as ColorTargetKind)
-        ? (raw.target as ColorTargetKind)
+      const normTarget = raw.target === 'ip' ? 'macro' : raw.target
+      const target = typeof normTarget === 'string' && VALID_COLOR_TARGETS.has(normTarget as ColorTargetKind)
+        ? (normTarget as ColorTargetKind)
         : undefined
       const patterns = asStringArray(raw.patterns, MAX_PATTERNS_PER_HIGHLIGHT, 240)
       const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)

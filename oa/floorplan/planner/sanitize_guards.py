@@ -73,6 +73,8 @@ def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
 
     if action_type == "top.select_blocks":
         filt = _clean_str(raw.get("filter"), 32)
+        if filt in ("ip_macro", "ip"):
+            filt = "macro"
         if filt and filt in ALLOWED_TOP_SELECT_FILTERS:
             out["filter"] = filt
         raw_targets = raw.get("targets")
@@ -221,8 +223,11 @@ def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
         master = _clean_str(raw.get("master"), 120)
         if master:
             out["master"] = master
-        if raw.get("kind") in ("subblock", "ip", "macro"):
-            out["kind"] = raw["kind"]
+        raw_kind = raw.get("kind")
+        if raw_kind == "ip":
+            raw_kind = "macro"
+        if raw_kind in ("subblock", "macro"):
+            out["kind"] = raw_kind
         return out
 
     if action_type == "top.move_block":
@@ -565,6 +570,8 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         if sv:
             out[sk] = sv
     if qtype == "query.macros":
+        if isinstance(out.get("kind"), str) and out["kind"].lower().replace("-", "_").replace(" ", "") in ("ip", "hard_ip", "hardip"):
+            out["kind"] = "macro"
         side_raw = _clean_str(raw.get("side") or raw.get("region"), 40)
         if side_raw:
             ms = _spatial_side_map.get(side_raw.lower().replace("-", "_").replace(" ", ""))

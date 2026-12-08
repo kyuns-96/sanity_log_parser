@@ -1110,7 +1110,6 @@ def parse_def_with_all_packs(
             "macro_count": len(macros),
             "polygonal_macro_count": sum(1 for m in macros if m.polygon and len(m.polygon) >= 3),
             "sram_count": sum(1 for m in macros if m.kind == "sram"),
-            "ip_count": sum(1 for m in macros if m.kind == "ip"),
             "subblock_count": sum(1 for m in macros if m.kind == "subblock"),
             "custom_macro_count": sum(1 for m in macros if m.kind == "macro"),
             "bist_group_count": len(bist_summary),
