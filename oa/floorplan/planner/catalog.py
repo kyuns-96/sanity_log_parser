@@ -99,6 +99,7 @@ ALLOWED_TOP_TOOLS = frozenset({"inspect", "place", "polygon", "bus", "ruler"})
 ALLOWED_TOP_SELECT_FILTERS = frozenset({"all", "subblock", "macro", "real_db", "blackbox", "clear"})
 ALLOWED_TOP_LAYERS = frozenset({
     "internalMacros", "ports", "buses", "utilTint", "halo", "origOutline", "labels",
+    "macroLabels", "leafNames",
 })
 ALLOWED_TOP_CORNERS = frozenset({"nw", "ne", "se", "sw"})
 ALLOWED_TOP_AUTOFIT_AXES = frozenset({"both", "width", "height"})

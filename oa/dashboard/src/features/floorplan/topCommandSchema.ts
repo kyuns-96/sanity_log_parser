@@ -152,7 +152,7 @@ const TOP_TOOL_LABEL: Record<TopCanvasTool, string> = {
   ruler: '자',
 }
 const VALID_TOP_SELECT_FILTERS = new Set<string>(['all', 'subblock', 'macro', 'real_db', 'blackbox', 'clear'])
-const VALID_TOP_LAYERS = new Set<string>(['internalMacros', 'ports', 'buses', 'utilTint', 'halo', 'origOutline', 'labels'])
+const VALID_TOP_LAYERS = new Set<string>(['internalMacros', 'ports', 'buses', 'utilTint', 'halo', 'origOutline', 'labels', 'macroLabels', 'leafNames'])
 const VALID_CORNERS = new Set<string>(['nw', 'ne', 'se', 'sw'])
 const VALID_EDGES = new Set<string>(['left', 'right', 'top', 'bottom', 'hcenter', 'vcenter'])
 const VALID_ORIENTS = new Set<string>(['N', 'S', 'E', 'W', 'FN', 'FS', 'FE', 'FW'])

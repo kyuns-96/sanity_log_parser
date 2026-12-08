@@ -43,6 +43,7 @@ import {
 } from './topFloorplan'
 import {
   TOP_LAYER_META,
+  TOP_NAME_OPTION_META,
   TOP_TOOL_HINT,
   type TopCanvasLayers,
   type TopCanvasTool,
@@ -197,6 +198,24 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
             <Popover.Content className="fp-layer-menu" align="start" sideOffset={6} collisionPadding={12}>
               <div className="fp-layer-menu-label">TOP 표시 레이어</div>
               {TOP_LAYER_META.map(item => {
+                const checked = layers[item.key]
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={checked}
+                    data-state={checked ? 'checked' : 'unchecked'}
+                    className="fp-layer-option fp-display-option"
+                    onClick={() => onToggleLayer(item.key)}
+                  >
+                    <span>{item.label}</span>
+                    {checked && <span className="fp-layer-check"><Check size={14} aria-hidden="true" /></span>}
+                  </button>
+                )
+              })}
+              <div className="fp-layer-menu-label">이름 표시</div>
+              {TOP_NAME_OPTION_META.map(item => {
                 const checked = layers[item.key]
                 return (
                   <button
