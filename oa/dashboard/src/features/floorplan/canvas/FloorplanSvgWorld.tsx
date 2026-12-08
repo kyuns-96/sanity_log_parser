@@ -654,16 +654,16 @@ export function FloorplanSvgWorld({
                   ? hexWithAlpha(bCol, isBistFocused ? Math.min(0.56, Math.max(0.26, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.20, cellOpacity * 0.42)))
                   : isAhbHighlighted
                     ? '#7c3aed18'
-                    : (ctsLongestSinksActive && ctsMacroCol)
-                      ? hexWithAlpha(
-                          ctsMacroCol,
-                          ctsMacroEntry?.isSelected
-                            ? (isDarkTheme ? 0.32 : 0.22)
-                            : ctsMacroDimmed
-                              ? (isDarkTheme ? 0.06 : 0.04)
-                              : (isDarkTheme ? 0.20 : 0.12),
-                        )
-                      : `var(--fp-${kind}-fill)`
+                      : (ctsLongestSinksActive && ctsMacroCol)
+                        ? hexWithAlpha(
+                            ctsMacroCol,
+                            ctsMacroEntry?.isSelected
+                              ? (isDarkTheme ? 0.28 : 0.18)
+                              : ctsMacroDimmed
+                                ? (isDarkTheme ? 0.05 : 0.03)
+                                : (isDarkTheme ? 0.14 : 0.08),
+                          )
+                        : `var(--fp-${kind}-fill)`
             const [hl, hb, hr, ht] = m.halo_um
             const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
             const haloPoints = isPoly && worldPoly && hasHalo
@@ -710,7 +710,7 @@ export function FloorplanSvgWorld({
                         : modLayer || bCol
                           ? 1.35
                           : (ctsLongestSinksActive && ctsMacroCol)
-                            ? (ctsMacroEntry?.isSelected ? 2.5 : ctsMacroDimmed ? 1.2 : 2.1)
+                            ? (ctsMacroEntry?.isSelected ? 2.2 : ctsMacroDimmed ? 1.0 : 1.6)
                             : 1
             const selPolyPoints = isSelected && worldPoly
               ? offsetPolygonHalo(worldPoly, [px(3), px(3), px(3), px(3)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')

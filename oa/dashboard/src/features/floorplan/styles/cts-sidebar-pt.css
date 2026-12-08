@@ -1880,6 +1880,36 @@
   max-height: 76px;
   overflow-y: auto;
 }
+.fp-cts-lp-sink-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+.fp-cts-lp-sink-legend-lbl {
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.fp-cts-lp-sink-legend-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.fp-cts-lp-sink-legend-bar {
+  flex: 1;
+  min-width: 72px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  background: linear-gradient(90deg, #1c4fd9 0%, #0891b2 25%, #16a34a 50%, #eab308 75%, #dc2626 100%);
+}
+[data-color-mode="dark"] .fp-cts-lp-sink-legend-bar {
+  background: linear-gradient(90deg, #60a5fa 0%, #38bdf8 25%, #4ade80 50%, #facc15 75%, #f87171 100%);
+}
 .fp-cts-lp-chip {
   display: inline-flex;
   align-items: center;
