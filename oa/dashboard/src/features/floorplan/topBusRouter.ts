@@ -82,6 +82,8 @@ interface PathRun {
 
 interface TrackRequest {
   busId: string
+  /** Sub-blocks this bus touches (TOP IO excluded); only buses sharing one keep apart. */
+  insts: string[]
   dir: 'H' | 'V'
   ivStart: number
   ivEnd: number
@@ -104,6 +106,17 @@ interface TrackRequest {
   /** Coordinate of the high-side end (for river-routing crossing minimization). */
   highEndPos: number
   assignedCoord: number
+}
+
+/**
+ * Buses only need visible separation when they can be highlighted together, i.e. when they share
+ * a sub-block (selecting that block shows both). Unrelated buses may overlap freely, which lets
+ * every bus take its direct route instead of detouring around other blocks' traffic.
+ */
+function areSiblingTracks(a: TrackRequest, b: TrackRequest): boolean {
+  if (a.busId === b.busId) return true
+  for (const inst of a.insts) if (b.insts.includes(inst)) return true
+  return false
 }
 
 const flipSide = (s: CardinalSide | null): CardinalSide | null =>
@@ -450,7 +463,7 @@ function cleanOrthogonalPoints(pts: [number, number][]): [number, number][] {
   const out: [number, number][] = []
   for (const p of pts) {
     const last = out[out.length - 1]
-    if (last && Math.abs(last[0] - p[0]) < 1e-3 && Math.abs(last[1] - p[1]) < 1e-3) {
+    if (last && Math.abs(last[0] - p[0]) < 0.05 && Math.abs(last[1] - p[1]) < 0.05) {
       continue
     }
     out.push([p[0], p[1]])
@@ -458,14 +471,14 @@ function cleanOrthogonalPoints(pts: [number, number][]): [number, number][] {
       const a = out[out.length - 3]
       const b = out[out.length - 2]
       const c = out[out.length - 1]
-      const sameX = Math.abs(a[0] - b[0]) < 1e-3 && Math.abs(b[0] - c[0]) < 1e-3
-      const sameY = Math.abs(a[1] - b[1]) < 1e-3 && Math.abs(b[1] - c[1]) < 1e-3
+      const sameX = Math.abs(a[0] - b[0]) < 0.05 && Math.abs(b[0] - c[0]) < 0.05
+      const sameY = Math.abs(a[1] - b[1]) < 0.05 && Math.abs(b[1] - c[1]) < 0.05
       if (sameX || sameY) {
         out.splice(out.length - 2, 1)
         if (
           out.length >= 2 &&
-          Math.abs(out[out.length - 2][0] - out[out.length - 1][0]) < 1e-3 &&
-          Math.abs(out[out.length - 2][1] - out[out.length - 1][1]) < 1e-3
+          Math.abs(out[out.length - 2][0] - out[out.length - 1][0]) < 0.05 &&
+          Math.abs(out[out.length - 2][1] - out[out.length - 1][1]) < 0.05
         ) {
           out.pop()
         }
@@ -585,6 +598,7 @@ function relaxAxisSeparation(
         const diff = b.assignedCoord - a.assignedCoord
         const absDiff = Math.abs(diff)
         if (absDiff >= minClearGap) continue
+        if (!areSiblingTracks(a, b)) continue
 
         const midIv = 0.5 * (Math.max(a.ivStart, b.ivStart) + Math.min(a.ivEnd, b.ivEnd))
         const bandLo = Math.min(a.lo, b.lo)
@@ -592,7 +606,13 @@ function relaxAxisSeparation(
         let localCount = 0
         for (let k = 0; k < n; k++) {
           const c = reqs[k]
-          if (c.ivStart <= midIv + travelPad && c.ivEnd >= midIv - travelPad && c.lo <= bandHi && c.hi >= bandLo) {
+          if (
+            c.ivStart <= midIv + travelPad &&
+            c.ivEnd >= midIv - travelPad &&
+            c.lo <= bandHi &&
+            c.hi >= bandLo &&
+            (areSiblingTracks(c, a) || areSiblingTracks(c, b))
+          ) {
             localCount++
           }
         }
@@ -655,6 +675,7 @@ function equalizeAxisTracksWithWalls(
       const b = reqs[j]
       if (a.ivStart > b.ivEnd + travelPad || b.ivStart > a.ivEnd + travelPad) continue
       if (Math.max(a.lo, b.lo) > Math.min(a.hi, b.hi) + minClearGap) continue
+      if (!areSiblingTracks(a, b)) continue
       nbrs[i].push(j)
       nbrs[j].push(i)
     }
@@ -741,6 +762,7 @@ function assignAxisTracks(
       const interLo = Math.max(a.lo, b.lo)
       const interHi = Math.min(a.hi, b.hi)
       if (interLo > interHi + corridorPad) continue
+      if (!areSiblingTracks(a, b)) continue
 
       // Port-anchored exit/entry runs only cluster if they genuinely collide near the same coord;
       // free channel runs cluster whenever they share the same physical empty channel!
@@ -783,28 +805,29 @@ function assignAxisTracks(
     cluster.sort(compareTrackOrder)
 
     // Greedy interval coloring into conflict-free track slots
-    const slotIntervals: [number, number][][] = []
+    const slotIntervals: TrackRequest[][] = []
     const reqSlot = new Map<TrackRequest, number>()
     for (const req of cluster) {
       let chosen = -1
       for (let s = 0; s < slotIntervals.length; s++) {
-        const ivs = slotIntervals[s]
+        const occupants = slotIntervals[s]
         let conflicts = false
-        for (let k = 0; k < ivs.length; k++) {
-          if (req.ivStart <= ivs[k][1] + travelPad && req.ivEnd >= ivs[k][0] - travelPad) {
+        for (let k = 0; k < occupants.length; k++) {
+          const o = occupants[k]
+          if (req.ivStart <= o.ivEnd + travelPad && req.ivEnd >= o.ivStart - travelPad && areSiblingTracks(req, o)) {
             conflicts = true
             break
           }
         }
         if (!conflicts) {
           chosen = s
-          ivs.push([req.ivStart, req.ivEnd])
+          occupants.push(req)
           break
         }
       }
       if (chosen === -1) {
         chosen = slotIntervals.length
-        slotIntervals.push([[req.ivStart, req.ivEnd]])
+        slotIntervals.push([req])
       }
       reqSlot.set(req, chosen)
     }
@@ -1197,8 +1220,17 @@ export function routeTopBusesInFreeSpace(params: {
   const closedStamp = new Int32Array(totalStates)
   const goalMask = new Int32Array(totalCells)
   const goalPenalties = new Float64Array(totalCells)
-  const congestionH = new Uint16Array(totalCells)
-  const congestionV = new Uint16Array(totalCells)
+  // Congestion is tracked per sub-block: a bus only avoids channels already used by its siblings
+  // (buses sharing a block, shown together on selection), never by unrelated buses.
+  const congestionByInst = new Map<string, { h: Uint16Array; v: Uint16Array }>()
+  const congestionFor = (inst: string) => {
+    let c = congestionByInst.get(inst)
+    if (!c) {
+      c = { h: new Uint16Array(totalCells), v: new Uint16Array(totalCells) }
+      congestionByInst.set(inst, c)
+    }
+    return c
+  }
   const heap = new MinHeap()
 
   const cellWeight = (kind: number): number => {
@@ -1242,6 +1274,7 @@ export function routeTopBusesInFreeSpace(params: {
     curStamp += 1
     const S = bus.srcWorld
     const D = bus.dstWorld
+    const busInsts = [bus.link.src_inst, bus.link.dst_inst].filter(inst => inst !== TOP_IO_INST)
     const sides = busEndpointOutwardSides(bus)
     const fallbackS =
       Math.abs(D[0] - S[0]) >= Math.abs(D[1] - S[1])
@@ -1256,6 +1289,12 @@ export function routeTopBusesInFreeSpace(params: {
     const startPrefDir = sSide === 'L' || sSide === 'R' ? 0 : 1
     const endPrefDir = dSide === 'L' || dSide === 'R' ? 0 : 1
 
+    const busCongestion = busInsts.map(congestionFor)
+    const siblingUse = (cIdx: number, horizontal: boolean): number => {
+      let used = 0
+      for (const c of busCongestion) used += horizontal ? c.h[cIdx] : c.v[cIdx]
+      return used
+    }
     const startCandidates = findEndpointCandidates(
       S,
       sSide,
@@ -1378,10 +1417,12 @@ export function routeTopBusesInFreeSpace(params: {
         if (nKind === CELL_FREE) {
           wallW = nextDir === 0 ? (wallAdjY[ncIdx] ? 0.14 : 0) : wallAdjX[ncIdx] ? 0.14 : 0
           const perpSpan = nextDir === 0 ? freeSpanY[ncIdx] : freeSpanX[ncIdx]
-          const used = nextDir === 0 ? congestionH[ncIdx] : congestionV[ncIdx]
+          const used = siblingUse(ncIdx, nextDir === 0)
           if (used > 0) {
-            // Width-aware congestion: narrow alleys saturate quickly and divert buses to open corridors
-            congW = (used * minClearGap * 1.6) / Math.max(minClearGap, perpSpan)
+            // Width-aware sibling congestion, capped: a direct channel packed a little tighter reads
+            // far better than a detour around a neighbouring block (track assignment still spaces
+            // the siblings evenly inside the channel).
+            congW = Math.min(0.3, (used * minClearGap * 1.6) / Math.max(minClearGap, perpSpan))
           }
         }
 
@@ -1423,11 +1464,9 @@ export function routeTopBusesInFreeSpace(params: {
         const next = i + 1 < cells.length ? cells[i + 1] : null
         const movedH = (prev && prev.iy === c.iy) || (next && next.iy === c.iy)
         const movedV = (prev && prev.ix === c.ix) || (next && next.ix === c.ix)
-        if (movedH) congestionH[idx] += 1
-        if (movedV) congestionV[idx] += 1
-        if (!movedH && !movedV) {
-          congestionH[idx] += 1
-          congestionV[idx] += 1
+        for (const c of busCongestion) {
+          if (movedH || !movedV) c.h[idx] += 1
+          if (movedV || !movedH) c.v[idx] += 1
         }
       }
     } else if (startCandidates.length > 0) {
@@ -1470,6 +1509,7 @@ export function routeTopBusesInFreeSpace(params: {
           const sideBias = sSide === 'R' && dSide === 'R' ? -2 : sSide === 'L' && dSide === 'L' ? 2 : 0
           const reqX: TrackRequest = {
             busId: bus.link.id,
+            insts: busInsts,
             dir: 'V',
             ivStart: Math.min(S[1], D[1]),
             ivEnd: Math.max(S[1], D[1]),
@@ -1499,6 +1539,7 @@ export function routeTopBusesInFreeSpace(params: {
           const sideBias = sSide === 'T' && dSide === 'T' ? -2 : sSide === 'B' && dSide === 'B' ? 2 : 0
           const reqY: TrackRequest = {
             busId: bus.link.id,
+            insts: busInsts,
             dir: 'H',
             ivStart: Math.min(S[0], D[0]),
             ivEnd: Math.max(S[0], D[0]),
@@ -1538,6 +1579,7 @@ export function routeTopBusesInFreeSpace(params: {
           const prefY = clamp(0.5 * (safeY0 + safeY1), safeY0, safeY1)
           const reqX: TrackRequest = {
             busId: bus.link.id,
+            insts: busInsts,
             dir: 'V',
             ivStart: Math.min(S[1], D[1], prefY),
             ivEnd: Math.max(S[1], D[1], prefY),
@@ -1554,6 +1596,7 @@ export function routeTopBusesInFreeSpace(params: {
           }
           const reqY: TrackRequest = {
             busId: bus.link.id,
+            insts: busInsts,
             dir: 'H',
             ivStart: Math.min(S[0], D[0], prefX),
             ivEnd: Math.max(S[0], D[0], prefX),
@@ -1628,6 +1671,7 @@ export function routeTopBusesInFreeSpace(params: {
         const sideBias = sSide === 'T' && dSide === 'T' ? -2 : sSide === 'B' && dSide === 'B' ? 2 : 0
         const reqY: TrackRequest = {
           busId: bus.link.id,
+          insts: busInsts,
           dir: 'H',
           ivStart: Math.min(S[0], D[0]),
           ivEnd: Math.max(S[0], D[0]),
@@ -1666,6 +1710,7 @@ export function routeTopBusesInFreeSpace(params: {
         const sideBias = sSide === 'R' && dSide === 'R' ? -2 : sSide === 'L' && dSide === 'L' ? 2 : 0
         const reqX: TrackRequest = {
           busId: bus.link.id,
+          insts: busInsts,
           dir: 'V',
           ivStart: Math.min(S[1], D[1]),
           ivEnd: Math.max(S[1], D[1]),
@@ -1907,6 +1952,7 @@ export function routeTopBusesInFreeSpace(params: {
 
       const req: TrackRequest = {
         busId: bus.link.id,
+        insts: busInsts,
         dir: run.dir,
         ivStart: Math.min(ivStart, ivEnd),
         ivEnd: Math.max(ivStart, ivEnd),
@@ -2019,6 +2065,7 @@ export function routeTopBusesInFreeSpace(params: {
     for (let j = i + 1; j < portStubs.length; j++) {
       const b = portStubs[j]
       if (a.dir !== b.dir || a.fromHighWall === b.fromHighWall) continue
+      if (!areSiblingTracks(a.runReq, b.runReq)) continue
       if (Math.abs(a.coord - b.coord) > 1.5) continue
       const hiStub = a.fromHighWall ? a : b
       const loStub = a.fromHighWall ? b : a
@@ -2051,6 +2098,229 @@ export function routeTopBusesInFreeSpace(params: {
     equalizeAxisTracksWithWalls(hTrackRequests, minClearGap, maxComfortableGap)
     syncRunTravelIntervals()
     equalizeAxisTracksWithWalls(vTrackRequests, minClearGap, maxComfortableGap)
+  }
+
+  // Straighten port runs. A first/last run that leaves/enters a port along its normal is only
+  // anchored to the port coordinate when that coordinate lies inside the run's padded corridor;
+  // ports near a block corner or on a band boundary miss that test and the run drifts a few µm,
+  // which costs two extra jog bends right at the port (often a down-then-up reversal). Snap such
+  // runs onto the port whenever the straightened segments stay clear of every block and do not
+  // run on top of a sibling bus.
+  // `pad` > 0 also rejects segments running within `pad` of a block edge (edge riding).
+  const segmentClear = (ax: number, ay: number, bx: number, by: number, pad = 0): boolean => {
+    const sx0 = Math.min(ax, bx)
+    const sx1 = Math.max(ax, bx)
+    const sy0 = Math.min(ay, by)
+    const sy1 = Math.max(ay, by)
+    const e = 1e-3 - pad
+    for (const r of solidRects) {
+      if (sx1 > r.x0 + e && sx0 < r.x1 - e && sy1 > r.y0 + e && sy0 < r.y1 - e) return false
+    }
+    return true
+  }
+  // A stub leaving a port touches its own block at the port: check it from `pad` outward.
+  const stubClear = (dir: 'H' | 'V', across: number, portAlong: number, endAlong: number, pad: number): boolean => {
+    const len = Math.abs(endAlong - portAlong)
+    if (len <= pad) return true
+    const start = portAlong + Math.sign(endAlong - portAlong) * pad
+    return dir === 'H' ? segmentClear(start, across, endAlong, across, pad) : segmentClear(across, start, across, endAlong, pad)
+  }
+  // Sibling runs that travel side by side need a readable gap; only a short shared stretch next
+  // to neighbouring ports may sit closer (a straight entry beats a jog there).
+  const siblingGapTooSmall = (gap: number, iv0: number, iv1: number, o: TrackRequest): boolean => {
+    const shared = Math.min(iv1, o.ivEnd) - Math.max(iv0, o.ivStart)
+    if (shared < 0) return false
+    return gap < (shared > minClearGap * 2 ? minClearGap * 0.5 : minClearGap * 0.2)
+  }
+  // Candidates are decided together: two siblings whose tracks swapped (each sitting on the
+  // other's port height) can only both return to their own ports at the same time.
+  interface PortSnap {
+    req: TrackRequest
+    target: number
+    ivStart: number
+    ivEnd: number
+  }
+  const snaps: PortSnap[] = []
+  for (const draft of drafts) {
+    if (!draft.runs || !draft.runReqs || draft.runs.length < 2) continue
+    const runs = draft.runs
+    const reqs = draft.runReqs
+    const S = draft.bus.srcWorld
+    const D = draft.bus.dstWorld
+    const ends: { j: number; next: number; port: [number, number]; portH: boolean }[] = [
+      { j: 0, next: 1, port: S, portH: draft.sSide === 'L' || draft.sSide === 'R' },
+      { j: runs.length - 1, next: runs.length - 2, port: D, portH: draft.dSide === 'L' || draft.dSide === 'R' },
+    ]
+    for (const { j, next, port, portH } of ends) {
+      const run = runs[j]
+      const req = reqs[j]
+      if (run.dir === 'H' ? !portH : portH) continue
+      const target = run.dir === 'H' ? port[1] : port[0]
+      if (Math.abs(req.assignedCoord - target) <= 1e-2) continue
+      // The neighbouring perpendicular run keeps its coordinate; it now starts/ends at `target`.
+      const cornerAlong = reqs[next].assignedCoord
+      const farIdx = next === j + 1 ? next + 1 : next - 1
+      const farCoord =
+        farIdx >= 0 && farIdx < runs.length
+          ? reqs[farIdx].assignedCoord
+          : farIdx < 0
+            ? (run.dir === 'H' ? S[1] : S[0])
+            : (run.dir === 'H' ? D[1] : D[0])
+      const exitClear = stubClear(run.dir, target, run.dir === 'H' ? port[0] : port[1], cornerAlong, preferredWallPad)
+      const turnClear = run.dir === 'H'
+        ? segmentClear(cornerAlong, target, cornerAlong, farCoord)
+        : segmentClear(target, cornerAlong, farCoord, cornerAlong)
+      if (!exitClear || !turnClear) continue
+      const along0 = run.dir === 'H' ? port[0] : port[1]
+      snaps.push({ req, target, ivStart: Math.min(along0, cornerAlong), ivEnd: Math.max(along0, cornerAlong) })
+    }
+  }
+  const snapByReq = new Map<TrackRequest, PortSnap>()
+  for (const sn of snaps) snapByReq.set(sn.req, sn)
+  const proposed = (r: TrackRequest): number => snapByReq.get(r)?.target ?? r.assignedCoord
+  let changed = true
+  while (changed && snapByReq.size > 0) {
+    changed = false
+    for (const sn of [...snapByReq.values()]) {
+      const pool = sn.req.dir === 'H' ? hTrackRequests : vTrackRequests
+      const clash = pool.some(
+        o =>
+          o !== sn.req &&
+          areSiblingTracks(o, sn.req) &&
+          siblingGapTooSmall(Math.abs(proposed(o) - sn.target), sn.ivStart, sn.ivEnd, o),
+      )
+      if (clash) {
+        snapByReq.delete(sn.req)
+        changed = true
+      }
+    }
+  }
+  for (const sn of snapByReq.values()) {
+    sn.req.assignedCoord = sn.target
+    sn.req.pinAnchored = true
+  }
+
+  // Remove needless jogs. The A* path may cross several grid bands, splitting one straight leg
+  // into two parallel runs joined by a short perpendicular jog (H–V–H or V–H–V). When the path
+  // keeps travelling the same way across the jog, put both runs on one common coordinate if the
+  // straightened leg, the perpendicular runs feeding it and any port stub stay clear of blocks
+  // and do not sit on a sibling bus. This turns staircases and down-then-up wiggles into the
+  // plain L/Z shapes a reviewer expects.
+  const siblingClash = (draftReqs: TrackRequest[], dir: 'H' | 'V', coord: number, iv0: number, iv1: number, self: TrackRequest): boolean => {
+    const pool = dir === 'H' ? hTrackRequests : vTrackRequests
+    for (const o of pool) {
+      if (draftReqs.includes(o) || !areSiblingTracks(o, self)) continue
+      if (siblingGapTooSmall(Math.abs(o.assignedCoord - coord), Math.min(iv0, iv1), Math.max(iv0, iv1), o)) return true
+    }
+    return false
+  }
+  for (const draft of drafts) {
+    if (!draft.runs || !draft.runReqs || draft.runs.length < 3) continue
+    const runs = draft.runs
+    const reqs = draft.runReqs
+    const S = draft.bus.srcWorld
+    const D = draft.bus.dstWorld
+    const sH = draft.sSide === 'L' || draft.sSide === 'R'
+    const dH = draft.dSide === 'L' || draft.dSide === 'R'
+    const last = runs.length - 1
+    // Port point split into (along, across) for a run direction.
+    const alongOf = (p: [number, number], dir: 'H' | 'V') => (dir === 'H' ? p[0] : p[1])
+    const acrossOf = (p: [number, number], dir: 'H' | 'V') => (dir === 'H' ? p[1] : p[0])
+    const seg = (dir: 'H' | 'V', across: number, a0: number, a1: number, pad = 0) =>
+      dir === 'H' ? segmentClear(a0, across, a1, across, pad) : segmentClear(across, a0, across, a1, pad)
+    let guard = 0
+    let merged = true
+    while (merged && guard++ < runs.length * 2) {
+      merged = false
+      for (let j = 0; j + 2 <= last; j++) {
+        const dir = runs[j].dir
+        if (runs[j + 2].dir !== dir) continue
+        const perp: 'H' | 'V' = dir === 'H' ? 'V' : 'H'
+        const cA = reqs[j].assignedCoord
+        const cB = reqs[j + 2].assignedCoord
+        if (Math.abs(cA - cB) < 0.05) continue
+        const a0 = j === 0 ? alongOf(S, dir) : reqs[j - 1].assignedCoord
+        const a1 = reqs[j + 1].assignedCoord
+        const a2 = j + 2 === last ? alongOf(D, dir) : reqs[j + 3].assignedCoord
+        // Only a jog inside a leg that keeps going the same way (not a U-turn).
+        if (Math.sign(a1 - a0) === 0 || Math.sign(a1 - a0) !== Math.sign(a2 - a1)) continue
+        // Ports constrain the common coordinate.
+        let fixed: number | null = null
+        const startPortParallel = j === 0 && (dir === 'H' ? sH : !sH)
+        const endPortParallel = j + 2 === last && (dir === 'H' ? dH : !dH)
+        if (startPortParallel) fixed = acrossOf(S, dir)
+        if (endPortParallel) {
+          const t = acrossOf(D, dir)
+          if (fixed !== null && Math.abs(fixed - t) > 0.05) continue
+          fixed = t
+        }
+        const lenA = Math.abs(a1 - a0)
+        const lenB = Math.abs(a2 - a1)
+        const keep = lenA >= lenB ? cA : cB
+        const cands: number[] = []
+        if (fixed !== null) cands.push(fixed)
+        else {
+          cands.push(keep, keep === cA ? cB : cA)
+          for (let k = 1; k < 8; k++) cands.push(cA + ((cB - cA) * k) / 8)
+          // Just outside the span too, for when siblings occupy the heights between the two runs.
+          const lo = Math.min(cA, cB)
+          const hi = Math.max(cA, cB)
+          for (let k = 1; k <= 6; k++) cands.push(lo - k * minClearGap * 0.5, hi + k * minClearGap * 0.5)
+          const distToSpan = (x: number) => (x < lo ? lo - x : x > hi ? x - hi : 0)
+          cands.sort((x, y) => distToSpan(x) - distToSpan(y) || Math.abs(x - keep) - Math.abs(y - keep))
+        }
+        let chosen: number | null = null
+        for (const c of cands) {
+          // The merged leg must keep the wall pad (a leg on a block edge is what reviewers read as
+          // "riding the block"); measured from past the port when the leg itself leaves a port.
+          if (startPortParallel || endPortParallel) {
+            const from = startPortParallel ? a0 : a2
+            const to = startPortParallel ? a2 : a0
+            if (!stubClear(dir, c, from, to, preferredWallPad)) continue
+            if (startPortParallel && endPortParallel && !stubClear(dir, c, a2, a0, preferredWallPad)) continue
+          } else if (!seg(dir, c, a0, a2, preferredWallPad)) continue
+          // Perpendicular run feeding the leg (or the port stub when the leg starts at the port).
+          if (j === 0) {
+            if (!startPortParallel) {
+              const sAcross = acrossOf(S, dir)
+              const outward = draft.sSide === 'T' || draft.sSide === 'R' ? 1 : -1
+              if ((c - sAcross) * outward <= 0) continue
+              if (!stubClear(perp, alongOf(S, dir), sAcross, c, preferredWallPad)) continue
+              if (siblingClash(reqs, perp, alongOf(S, dir), sAcross, c, reqs[j])) continue
+            }
+          } else {
+            const from = j - 1 === 0 ? acrossOf(S, dir) : reqs[j - 2].assignedCoord
+            if (!seg(perp, a0, from, c)) continue
+            // The feeding run stretches or shrinks to reach the new leg; keep it off siblings too.
+            if (siblingClash(reqs, perp, a0, from, c, reqs[j])) continue
+          }
+          if (j + 2 === last) {
+            if (!endPortParallel) {
+              const dAcross = acrossOf(D, dir)
+              const outward = draft.dSide === 'T' || draft.dSide === 'R' ? 1 : -1
+              if ((c - dAcross) * outward <= 0) continue
+              if (!stubClear(perp, alongOf(D, dir), dAcross, c, preferredWallPad)) continue
+              if (siblingClash(reqs, perp, alongOf(D, dir), dAcross, c, reqs[j])) continue
+            }
+          } else {
+            const to = j + 3 === last ? acrossOf(D, dir) : reqs[j + 4].assignedCoord
+            if (!seg(perp, a2, c, to)) continue
+            if (siblingClash(reqs, perp, a2, c, to, reqs[j])) continue
+          }
+          if (siblingClash(reqs, dir, c, a0, a2, reqs[j])) continue
+          chosen = c
+          break
+        }
+        if (chosen === null) continue
+        reqs[j].assignedCoord = chosen
+        reqs[j + 2].assignedCoord = chosen
+        if (startPortParallel || endPortParallel) {
+          reqs[j].pinAnchored = true
+          reqs[j + 2].pinAnchored = true
+        }
+        merged = true
+      }
+    }
   }
 
   // 7. Materialize final clean orthogonal polylines and SVG path strings.
