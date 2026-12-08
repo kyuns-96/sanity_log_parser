@@ -12,6 +12,7 @@ import {
   buildOffsetPolylinePath,
   type CtsClockLongestPath,
   type CtsGeneratedPointMarker,
+  type CtsLongestPathSinkScale,
   type CtsRoutePoint,
 } from './ctsLongestPath'
 import type { CanvasTool } from './types'
@@ -160,7 +161,7 @@ export function CtsLongestPathOverlay({
     return af - bf
   })
 
-  const laneGapUm = paths.length > 1 ? px(3.4) : 0
+  const laneGapUm = paths.length > 1 ? px(5.2) : 0
   const placedLabels: PlacedLabelBox[] = []
 
   // Deduplicate shared Root markers across selected paths
@@ -215,7 +216,7 @@ export function CtsLongestPathOverlay({
       className="fp-cts-longest-overlay"
       aria-label="CTS Target Clock Longest Path 오버레이"
     >
-      {/* 1. Orthogonal Routing Paths (halo + solid wire + directional chevrons + stage nodes) */}
+      {/* 1. Orthogonal Routing Paths (halo + solid wire + directional chevrons) */}
       {orderedPaths.map(({ path: p, origIdx }) => {
         const isFocused = p.clockId === activeFocusId
         const isDimmed = activeFocusId !== null && !isFocused
@@ -225,9 +226,11 @@ export function CtsLongestPathOverlay({
         const shiftedPoly = buildOffsetPolylinePath(p.routedPolyline, laneShift)
         const pathD = polylineToSvgD(shiftedPoly)
         const chevrons = computeRoutingChevrons(shiftedPoly, k)
-        const mainW = px(isFocused ? 2.8 : 2.0)
-        const haloW = px(isFocused ? 5.0 : 3.8)
-        const opacity = isDimmed ? 0.22 : (isFocused ? 0.96 : 0.86)
+        const mainW = px(isFocused ? 4.6 : 3.6)
+        const haloW = px(isFocused ? 8.0 : 6.6)
+        const rimW = px(isFocused ? 10.0 : 8.4)
+        const rimColor = isDarkTheme ? 'rgba(2, 6, 23, 0.78)' : 'rgba(15, 23, 42, 0.26)'
+        const opacity = isDimmed ? 0.22 : (isFocused ? 1 : 0.97)
 
         const handleMove = (e: ReactMouseEvent<SVGElement>) => {
           if (!interactive) return
@@ -263,7 +266,17 @@ export function CtsLongestPathOverlay({
                     onClick={handleClick}
                   />
                 )}
-                {/* Crisp contrast casing */}
+                {/* Outer contrast shadow rim so the clock route pops over latency sinks & macros */}
+                <path
+                  d={pathD}
+                  fill="none"
+                  stroke={rimColor}
+                  strokeWidth={rimW}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  pointerEvents="none"
+                />
+                {/* Crisp solid knockout casing */}
                 <path
                   d={pathD}
                   fill="none"
@@ -271,10 +284,10 @@ export function CtsLongestPathOverlay({
                   strokeWidth={haloW}
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  opacity={0.65}
+                  opacity={0.96}
                   pointerEvents="none"
                 />
-                {/* Main EDA routing-shape wire */}
+                {/* Bold main EDA clock route core */}
                 <path
                   d={pathD}
                   fill="none"
@@ -284,41 +297,22 @@ export function CtsLongestPathOverlay({
                   strokeLinejoin="round"
                   pointerEvents="none"
                 />
-                {/* Subtle routing direction chevrons (Root -> Gen -> Sink) */}
+                {/* Crisp white directional chevrons embedded inside the bold route wire */}
                 {chevrons.map((ch, ci) => (
                   <g key={`chv-${ci}`} transform={`${screen(ch.x, -ch.y)} rotate(${ch.angleDeg})`} pointerEvents="none">
                     <path
-                      d="M -3 -2.6 L 1.8 0 L -3 2.6"
+                      d="M -2.6 -2.1 L 1.6 0 L -2.6 2.1"
                       fill="none"
-                      stroke={haloColor}
-                      strokeWidth={2.6}
+                      stroke="#ffffff"
+                      strokeWidth={1.65}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                    />
-                    <path
-                      d="M -3 -2.6 L 1.8 0 L -3 2.6"
-                      fill="none"
-                      stroke={p.color}
-                      strokeWidth={1.4}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                      opacity={0.94}
                     />
                   </g>
                 ))}
               </>
             )}
-
-            {/* Intermediate Clock Buffer / ICG stage nodes along path */}
-            {p.stages.slice(1, -1).map((st, si) => {
-              const isGenStage = showGenPoints && p.generatedPoints.some(gp => gp.stageIdx === si + 1)
-              if (isGenStage) return null
-              return (
-                <g key={`stg-${si}`} transform={screen(st.xUm, -st.yUm)} pointerEvents="none">
-                  {/* Joint dot that sits inside the wire instead of a box on top of it */}
-                  <circle r={2.6} fill={p.color} stroke={haloColor} strokeWidth={1} />
-                </g>
-              )
-            })}
           </g>
         )
       })}
@@ -340,8 +334,8 @@ export function CtsLongestPathOverlay({
         )
         return (
           <g key={`cts-lp-root-${ri}`} transform={screen(rt.xUm, -rt.yUm)} opacity={isDimmed ? 0.35 : 1} pointerEvents="none">
-            <circle r={5.2} fill={haloColor} stroke={rt.color} strokeWidth={1.8} />
-            <circle r={2.4} fill={rt.color} />
+            <circle r={6.4} fill={haloColor} stroke={rt.color} strokeWidth={2.2} />
+            <circle r={2.8} fill={rt.color} />
             <g transform={`translate(${ox}, ${oy})`}>
               <rect x={0} y={0} width={pillW} height={pillH} rx={4} fill={pillBg} stroke={rt.color} strokeWidth={1.2} />
               <text x={6} y={12.5} fontSize={10} fontWeight={700} fill={pillText} fontFamily="var(--font-mono)">
@@ -524,13 +518,13 @@ export function CtsLongestPathOverlay({
               onSelectClockId(focusedClockId === p.clockId ? null : p.clockId)
             }}
           >
-            {/* Light crosshair ring (endpoint sink) */}
-            <circle r={5} fill={haloColor} fillOpacity={0.8} stroke={p.color} strokeWidth={1.6} />
-            <line x1={-8.5} y1={0} x2={-5} y2={0} stroke={p.color} strokeWidth={1.3} strokeLinecap="round" />
-            <line x1={5} y1={0} x2={8.5} y2={0} stroke={p.color} strokeWidth={1.3} strokeLinecap="round" />
-            <line x1={0} y1={-8.5} x2={0} y2={-5} stroke={p.color} strokeWidth={1.3} strokeLinecap="round" />
-            <line x1={0} y1={5} x2={0} y2={8.5} stroke={p.color} strokeWidth={1.3} strokeLinecap="round" />
-            <circle r={1.9} fill={p.color} />
+            {/* High-contrast crosshair ring (endpoint sink) */}
+            <circle r={6.2} fill={haloColor} fillOpacity={0.94} stroke={p.color} strokeWidth={2.1} />
+            <line x1={-10} y1={0} x2={-6.2} y2={0} stroke={p.color} strokeWidth={1.6} strokeLinecap="round" />
+            <line x1={6.2} y1={0} x2={10} y2={0} stroke={p.color} strokeWidth={1.6} strokeLinecap="round" />
+            <line x1={0} y1={-10} x2={0} y2={-6.2} stroke={p.color} strokeWidth={1.6} strokeLinecap="round" />
+            <line x1={0} y1={6.2} x2={0} y2={10} stroke={p.color} strokeWidth={1.6} strokeLinecap="round" />
+            <circle r={2.3} fill={p.color} />
 
             {/* Endpoint summary pill */}
             {(isFocused || paths.length <= 8) && (
@@ -552,6 +546,7 @@ export interface CtsLongestPathBarProps {
   paths: CtsClockLongestPath[]
   showGenPoints: boolean
   showPathSinks?: boolean
+  sinkScale?: CtsLongestPathSinkScale | null
   focusedClockId: number | null
   onToggleFocus: (clockId: number) => void
   onFocusPath: (clockId: number) => void
@@ -567,6 +562,7 @@ export function CtsLongestPathBar({
   paths,
   showGenPoints,
   showPathSinks = true,
+  sinkScale = null,
   focusedClockId,
   onToggleFocus,
   onFocusPath,
@@ -695,6 +691,20 @@ export function CtsLongestPathBar({
           )
         })}
       </div>}
+      {!collapsed && showPathSinks && sinkScale && (
+        <div className="fp-cts-lp-sink-legend" aria-label={sinkScale.hasLatency ? 'Sink Latency 색상 범례' : 'Sink Depth 색상 범례'}>
+          <span className="fp-cts-lp-sink-legend-lbl">
+            {sinkScale.hasLatency ? 'Sink Latency' : 'Sink Depth'}
+          </span>
+          <span className="fp-cts-lp-sink-legend-val">
+            {sinkScale.hasLatency ? `${Math.round(sinkScale.minLat)}ps` : `L${sinkScale.minDepth}`}
+          </span>
+          <span className="fp-cts-lp-sink-legend-bar" aria-hidden="true" />
+          <span className="fp-cts-lp-sink-legend-val">
+            {sinkScale.hasLatency ? `${Math.round(sinkScale.maxLat)}ps` : `L${sinkScale.maxDepth}`}
+          </span>
+        </div>
+      )}
     </div>
   )
 }

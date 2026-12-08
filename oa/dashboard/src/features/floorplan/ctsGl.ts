@@ -34,6 +34,8 @@ import {
   spectrumRgb,
 } from './ctsPack'
 
+import type { CtsLongestPathSinkScale } from './canvas/ctsLongestPath'
+
 export interface CtsRenderParams {
   width: number
   height: number
@@ -48,6 +50,7 @@ export interface CtsRenderParams {
   hoveredSinkIdx: number | null
   darkMode?: boolean
   longestPathSinkClockMap?: Map<number, number> | null
+  longestPathSinkScale?: CtsLongestPathSinkScale | null
   focusedLongestClockId?: number | null
 }
 
@@ -418,6 +421,7 @@ export class CtsOverlayRenderer {
       hoveredSinkIdx,
       darkMode = false,
       longestPathSinkClockMap = null,
+      longestPathSinkScale = null,
       focusedLongestClockId = null,
     } = params
     if (width <= 0 || height <= 0) return
@@ -665,9 +669,18 @@ export class CtsOverlayRenderer {
       }
     } else if (drawLongestPathSinks && longestPathSinkClockMap) {
       const pxPerUm = width / Math.max(1, vbW)
-      const baseW = Math.min(26, Math.max(4.2, 3.2 * pxPerUm))
-      const baseH = Math.min(16, Math.max(3.0, 1.8 * pxPerUm))
-      const baseBorder = Math.min(1.6, Math.max(1.1, 1.0 + (zoom - 1) * 0.08))
+      const baseW = Math.min(24, Math.max(3.8, 3.0 * pxPerUm))
+      const baseH = Math.min(15, Math.max(2.8, 1.7 * pxPerUm))
+      const baseBorder = Math.min(1.4, Math.max(0.95, 0.9 + (zoom - 1) * 0.06))
+      const lpHasLat = Boolean(longestPathSinkScale?.hasLatency)
+      const lpMinLat = longestPathSinkScale ? longestPathSinkScale.minLat : minLat
+      const lpLatSpan = longestPathSinkScale ? longestPathSinkScale.latSpan : latSpan
+      const lpDepthRgb = longestPathSinkScale && !lpHasLat
+        ? Array.from({ length: 256 }, (_, i) => hexToRgb(depthColorHex(i, darkMode, {
+            min: longestPathSinkScale.minDepth,
+            max: longestPathSinkScale.maxDepth,
+          })))
+        : sinkDepthRgb
 
       for (let i = 0; i < s.count; i++) {
         const ownerCid = longestPathSinkClockMap.get(s.clockId[i])
@@ -676,7 +689,11 @@ export class CtsOverlayRenderer {
         if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
         const flg = s.flags[i]
         const isMacroSink = (flg & CTS_SINK_FLAG_MACRO_CLK) !== 0
-        const rgb = clkRgb[ownerCid % clkRgb.length]
+        const arr = s.arrivalPs[i]
+        const dep = s.depth[i]
+        const rgb: [number, number, number] = lpHasLat && Number.isFinite(arr)
+          ? spectrumRgb((arr - lpMinLat) / lpLatSpan, darkMode)
+          : lpDepthRgb[Math.max(0, Math.min(255, dep))]
         const isSel = i === selSinkIdx
         const isHov = i === hoveredSinkIdx
         const isSibling = selSinkParent !== null && s.parentNodeId[i] === selSinkParent
@@ -689,17 +706,19 @@ export class CtsOverlayRenderer {
         const dimmedBySel = selSinkIdx !== null && !isSel && !isHov && !isSibling
         const dimmed = dimmedByFocus || dimmedBySel
 
-        const macroBaseW = isMacroSink ? Math.max(baseW * 1.55, 7.5) : baseW
-        const macroBaseH = isMacroSink ? Math.max(baseH * 1.55, 6.0) : baseH
+        const macroBaseW = isMacroSink ? Math.max(baseW * 1.45, 7.0) : baseW
+        const macroBaseH = isMacroSink ? Math.max(baseH * 1.45, 5.5) : baseH
         const wPx = (isSel || isHov) ? Math.max(macroBaseW * 1.5, 9.5) : macroBaseW
         const hPx = (isSel || isHov) ? Math.max(macroBaseH * 1.5, 7.5) : macroBaseH
         const borderPx = (isSel || isHov)
-          ? 2.2
+          ? 2.1
           : isMacroSink
-            ? Math.max(1.7, baseBorder * 1.4)
+            ? Math.max(1.45, baseBorder * 1.25)
             : baseBorder
-        const strokeAlpha = dimmed ? 0.18 : (isSel || isHov || isMacroSink ? 0.98 : 0.90)
-        const fillAlpha = dimmed ? 0.02 : (isSel ? 0.38 : isMacroSink ? 0.34 : 0.18)
+        // Soft heatmap contrast so sink pins/cells clearly show latency gradient
+        // while keeping the bold Longest Path clock route unmistakable on top.
+        const strokeAlpha = dimmed ? 0.10 : (isSel || isHov ? 0.96 : isMacroSink ? 0.80 : 0.62)
+        const fillAlpha = dimmed ? 0.01 : (isSel ? 0.36 : isMacroSink ? 0.28 : 0.16)
 
         pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], strokeAlpha, borderPx, fillAlpha)
       }

@@ -859,6 +859,90 @@ export function resolveLongestPathSinkClockMap(
   return out
 }
 
+export interface CtsLongestPathSinkScale {
+  hasLatency: boolean
+  minLat: number
+  maxLat: number
+  latSpan: number
+  absMinLat: number
+  absMaxLat: number
+  minDepth: number
+  maxDepth: number
+}
+
+/**
+ * Compute P2..P98 latency bounds (and depth fallback bounds) strictly across the sinks
+ * belonging to the currently selected Longest Path clock(s), so the latency colormap
+ * spans the full dynamic range of the selected clock(s).
+ */
+export function computeLongestPathSinkScale(
+  store: CtsPackStore | null | undefined,
+  sinkClockMap: Map<number, number> | null | undefined,
+): CtsLongestPathSinkScale | null {
+  if (!store || !sinkClockMap || sinkClockMap.size === 0) return null
+  const s = store.sinks
+  if (s.count === 0) return null
+
+  const latSamples: number[] = []
+  let absMinLat = Infinity
+  let absMaxLat = -Infinity
+  let minDepth = 255
+  let maxDepth = 0
+
+  const stride = Math.max(1, Math.floor(s.count / 16384))
+  const scan = (step: number) => {
+    for (let i = 0; i < s.count; i += step) {
+      if (!sinkClockMap.has(s.clockId[i])) continue
+      const dep = s.depth[i]
+      if (dep < minDepth) minDepth = dep
+      if (dep > maxDepth) maxDepth = dep
+      const arr = s.arrivalPs[i]
+      if (Number.isFinite(arr)) {
+        latSamples.push(arr)
+        if (arr < absMinLat) absMinLat = arr
+        if (arr > absMaxLat) absMaxLat = arr
+        if (latSamples.length >= 16384 && step === 1) break
+      }
+    }
+  }
+
+  scan(stride)
+  if (latSamples.length === 0 && minDepth === 255 && stride > 1) {
+    scan(1)
+  }
+
+  if (minDepth === 255) {
+    minDepth = 0
+    maxDepth = 1
+  }
+
+  const hasLatency = latSamples.length > 0 && Number.isFinite(absMinLat) && Number.isFinite(absMaxLat)
+  let minLat = 0
+  let maxLat = 100
+  if (hasLatency) {
+    latSamples.sort((a, b) => a - b)
+    const p2 = latSamples.length >= 24 ? latSamples[Math.floor((latSamples.length - 1) * 0.02)] : latSamples[0]
+    const p98 = latSamples.length >= 24 ? latSamples[Math.floor((latSamples.length - 1) * 0.98)] : latSamples[latSamples.length - 1]
+    minLat = p2
+    maxLat = p98 > p2 ? p98 : absMaxLat
+    if (maxLat <= minLat) {
+      minLat = absMinLat
+      maxLat = absMaxLat > absMinLat ? absMaxLat : absMinLat + 1
+    }
+  }
+
+  return {
+    hasLatency,
+    minLat,
+    maxLat,
+    latSpan: Math.max(1, maxLat - minLat),
+    absMinLat: hasLatency ? absMinLat : 0,
+    absMaxLat: hasLatency ? absMaxLat : 0,
+    minDepth,
+    maxDepth: Math.max(minDepth + 1, maxDepth),
+  }
+}
+
 /**
  * Compute gentle perpendicular lane offsets (in CAD um, scaled by `laneGapUm`) so
  * multiple selected Target Clocks sharing a common trunk segment remain individually visible.

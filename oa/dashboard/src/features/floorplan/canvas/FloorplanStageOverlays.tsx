@@ -5,7 +5,7 @@ import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type Blocka
 import { type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
-import { type CtsClockLongestPath } from './ctsLongestPath'
+import { type CtsClockLongestPath, type CtsLongestPathSinkScale } from './ctsLongestPath'
 import {
   CtsLongestPathBar,
   CtsLongestPathOverlay,
@@ -85,6 +85,7 @@ export interface FloorplanStageOverlaysProps {
   setCanvasDrag: (next: DragState | null) => void
   ctsActive: boolean
   ctsLongestSinksActive: boolean
+  ctsLongestPathSinkScale: CtsLongestPathSinkScale | null
   effectiveBlockagesRes: { active: EditableBlockage[]; deletedDef: EditableBlockage[]; modifiedCount: number; }
   selectedBlockageId: string | null
   blockageDrawKind: BlockageKind | null
@@ -382,6 +383,7 @@ export function FloorplanStageOverlays({
   setCanvasDrag,
   ctsActive,
   ctsLongestSinksActive,
+  ctsLongestPathSinkScale,
   effectiveBlockagesRes,
   selectedBlockageId,
   blockageDrawKind,
@@ -1316,6 +1318,7 @@ export function FloorplanStageOverlays({
             paths={ctsLongestPaths}
             showGenPoints={ctsView.showLongestPathGenPoints !== false}
             showPathSinks={ctsView.showLongestPathSinks !== false}
+            sinkScale={ctsLongestSinksActive ? ctsLongestPathSinkScale : null}
             focusedClockId={focusedLongestClockId}
             onToggleFocus={cid => setFocusedLongestClockId(prev => (prev === cid ? null : cid))}
             onFocusPath={cid => {

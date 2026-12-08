@@ -374,8 +374,9 @@ export async function captureFloorplanCanvasSnapshot(
         const sxOf = (ux: number) => ((ux - vbX) / vbW) * stageSize.w
         const syOf = (uy: number) => ((-uy - vbY) / vbH) * stageSize.h
         const kUmPerPx = vbW / Math.max(1, stageSize.w)
-        const laneGapUm = ctsLongestPaths.length > 1 ? 3.4 * kUmPerPx : 0
+        const laneGapUm = ctsLongestPaths.length > 1 ? 5.2 * kUmPerPx : 0
         const haloColor = isDarkTheme ? '#090f1d' : '#ffffff'
+        const rimColor = isDarkTheme ? 'rgba(2, 6, 23, 0.78)' : 'rgba(15, 23, 42, 0.26)'
         const genFill = isDarkTheme ? '#fbbf24' : '#f59e0b'
         const genInk = '#0f172a'
         const pillBg = isDarkTheme ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.95)'
@@ -394,8 +395,8 @@ export async function captureFloorplanCanvasSnapshot(
           const poly = buildOffsetPolylinePath(p.routedPolyline, laneShift)
           if (poly.length >= 2) {
             ctx.save()
-            ctx.lineCap = 'square'
-            ctx.lineJoin = 'miter'
+            ctx.lineCap = 'round'
+            ctx.lineJoin = 'round'
             ctx.beginPath()
             poly.forEach((pt, pi) => {
               const pxS = sxOf(pt.x)
@@ -403,11 +404,14 @@ export async function captureFloorplanCanvasSnapshot(
               if (pi === 0) ctx.moveTo(pxS, pyS)
               else ctx.lineTo(pxS, pyS)
             })
+            ctx.strokeStyle = rimColor
+            ctx.lineWidth = 8.4
+            ctx.stroke()
             ctx.strokeStyle = haloColor
-            ctx.lineWidth = 5.4
+            ctx.lineWidth = 6.6
             ctx.stroke()
             ctx.strokeStyle = p.color
-            ctx.lineWidth = 2.8
+            ctx.lineWidth = 3.8
             ctx.stroke()
             ctx.restore()
           }
