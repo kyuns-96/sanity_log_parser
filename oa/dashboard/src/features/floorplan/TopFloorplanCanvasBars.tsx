@@ -43,7 +43,7 @@ import {
 } from './topFloorplan'
 import {
   TOP_LAYER_META,
-  TOP_NAME_OPTION_META,
+  TOP_DISPLAY_OPTION_META,
   TOP_TOOL_HINT,
   type TopCanvasLayers,
   type TopCanvasTool,
@@ -214,8 +214,8 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
                   </button>
                 )
               })}
-              <div className="fp-layer-menu-label">이름 표시</div>
-              {TOP_NAME_OPTION_META.map(item => {
+              <div className="fp-layer-menu-label">표시 옵션</div>
+              {TOP_DISPLAY_OPTION_META.map(item => {
                 const checked = layers[item.key]
                 return (
                   <button
@@ -595,6 +595,7 @@ export interface TopFloorplanCanvasFooterProps {
   dieW: number
   dieH: number
   zoom: number
+  busColors: boolean
 }
 
 export const TopFloorplanCanvasFooter = memo(function TopFloorplanCanvasFooter({
@@ -603,6 +604,7 @@ export const TopFloorplanCanvasFooter = memo(function TopFloorplanCanvasFooter({
   dieW,
   dieH,
   zoom,
+  busColors,
 }: TopFloorplanCanvasFooterProps) {
   return (
     <div className="fp-statusbar">
@@ -610,7 +612,11 @@ export const TopFloorplanCanvasFooter = memo(function TopFloorplanCanvasFooter({
         <span><i className="fp-swatch" style={{ background: '#16a34a' }} aria-hidden="true" />적정</span>
         <span><i className="fp-swatch" style={{ background: '#d97706' }} aria-hidden="true" />주의</span>
         <span><i className="fp-swatch" style={{ background: '#dc2626' }} aria-hidden="true" />과밀</span>
-        <span>버스: 버스별 색 · 선 굵기 ∝ bit 수 · 점선 = 우회</span>
+        <span>
+          {busColors
+            ? '버스: 버스별 색 · 선 굵기 ∝ bit 수 · 점선 = 우회'
+            : '버스: 기본 회색 · 블록/버스 선택·호버 시 버스별 색 · 선 굵기 ∝ bit 수 · 점선 = 우회'}
+        </span>
       </div>
       <span className="fp-status-hint">{TOP_TOOL_HINT[tool]}</span>
       <div className="fp-readout">

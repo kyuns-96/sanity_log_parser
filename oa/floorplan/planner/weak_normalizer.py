@@ -936,6 +936,8 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
                     "hardiplabels": "macroLabels", "hardipnames": "macroLabels",
                     "leafname": "leafNames", "leafnames": "leafNames", "leafonly": "leafNames",
                     "shortnames": "leafNames", "cellnameonly": "leafNames", "leafcellname": "leafNames",
+                    "buscolor": "busColors", "buscolors": "busColors", "colorbuses": "busColors",
+                    "coloredbuses": "busColors", "buscolours": "busColors",
                 }
                 norm["layers"] = {
                     layer_alias.get(str(k).strip().lower().replace("-", "").replace("_", ""), k): v

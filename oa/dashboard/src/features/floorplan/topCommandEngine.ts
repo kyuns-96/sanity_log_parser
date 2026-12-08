@@ -1615,6 +1615,14 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
       actions: [{ type: 'top.set_view', layers: { macroLabels: !off } }],
     }
   }
+  if (/(버스|bus)\s*(색상|색|컬러|colou?rs?)|(버스|bus).*(회색|gray|grey)/i.test(text)) {
+    const off = /끄|꺼|해제|off|회색|gray|grey|기본/i.test(text)
+    return {
+      mode: 'execute',
+      reply: off ? '버스를 기본 회색으로 표시하고, 블록·버스를 선택하거나 호버할 때만 버스별 색을 보입니다.' : '모든 버스를 버스별 색으로 표시합니다.',
+      actions: [{ type: 'top.set_view', layers: { busColors: !off } }],
+    }
+  }
   if (/(마지막|최종|leaf)\s*(셀\s*)?(이름|name)|계층\s*(경로\s*)?(생략|숨|빼)|(전체|풀|full)\s*(계층\s*)?(경로|path)/i.test(text)) {
     const full = /(전체|풀|full)\s*(계층\s*)?(경로|path)|끄|꺼|해제|off/i.test(text)
     return {

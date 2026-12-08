@@ -35,6 +35,8 @@ export type TopCanvasLayers = {
   macroLabels: boolean
   /** Show only the last hierarchy segment of instance names (`u_soc/u_ddr/u_phy0` → `u_phy0`). */
   leafNames: boolean
+  /** Every bus in its own colour; off, buses rest in one calm ink and take their colour on focus. */
+  busColors: boolean
 }
 
 export const DEFAULT_TOP_CANVAS_LAYERS: TopCanvasLayers = {
@@ -47,6 +49,7 @@ export const DEFAULT_TOP_CANVAS_LAYERS: TopCanvasLayers = {
   labels: true,
   macroLabels: true,
   leafNames: false,
+  busColors: false,
 }
 
 export const TOP_LAYER_META: { key: keyof TopCanvasLayers; label: string }[] = [
@@ -60,9 +63,10 @@ export const TOP_LAYER_META: { key: keyof TopCanvasLayers; label: string }[] = [
   { key: 'macroLabels', label: 'Hard IP · Macro 이름' },
 ]
 
-/** Name display options listed under the layers (not counted as layers). */
-export const TOP_NAME_OPTION_META: { key: keyof TopCanvasLayers; label: string }[] = [
+/** Display options listed under the layers (not counted as layers). */
+export const TOP_DISPLAY_OPTION_META: { key: keyof TopCanvasLayers; label: string }[] = [
   { key: 'leafNames', label: '마지막 셀 이름만 (계층 경로 생략)' },
+  { key: 'busColors', label: '버스별 색 항상 표시 (끄면 선택·호버 시에만)' },
 ]
 
 /** Last hierarchy segment of an instance name; escaped slashes (`\/`) stay part of the name. */

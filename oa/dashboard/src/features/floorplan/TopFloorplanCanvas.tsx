@@ -1908,6 +1908,11 @@ export function TopFloorplanCanvas({
     const widthPx = Math.max(1.3, Math.min(basePx, pitchPx * 0.7)) + (isBusFocused ? 0.8 : 0)
     return { isBusFocused, opacity, widthPx }
   }
+  // Buses rest in one calm ink so the overview is not a rainbow; a bus takes its own colour only
+  // when focused (selected, hovered or of the selected block), or always with `busColors`.
+  const busRestInk = isDark ? '#94a3b8' : '#64748b'
+  const busLineColor = (bus: ResolvedTopBusGeometry, focused: boolean) =>
+    layers.busColors || focused ? topBusDisplayColor(bus.color, isDark) : busRestInk
   const liveHudSb = liveHud ? plan.subblocks.find(s => s.inst_name === liveHud.inst) : null
   const liveHudUtil = liveHudSb ? utilByInst.get(liveHudSb.inst_name) : null
   const liveHudMacroLayout = liveHudSb ? macroLayoutsByInst[liveHudSb.inst_name] : undefined
@@ -2554,7 +2559,7 @@ export function TopFloorplanCanvas({
               const { isBusFocused, opacity, widthPx } = busStrokeStyle(bus)
               const thickness = widthPx * invS
               const { pts, d } = bGeom
-              const strokeCol = topBusDisplayColor(bus.color, isDark)
+              const strokeCol = busLineColor(bus, isBusFocused)
               const isDetour = bus.facing === 'detour'
               const clipBusDash = isDetour && bGeom.perimeter * effScale > DASH_CLIP_THRESHOLD_PX
 
@@ -2669,7 +2674,7 @@ export function TopFloorplanCanvas({
               }
               const { isBusFocused } = busStrokeStyle(bus)
               const dimmed = hasBusSpotlight && !isBusFocused
-              const strokeCol = topBusDisplayColor(bus.color, isDark)
+              const strokeCol = busLineColor(bus, isBusFocused)
               return (
                 <g key={`lbl-${bus.link.id}`} opacity={dimmed ? 0.14 : 1}>
                   {/* Collision-free pill: "NAME | 128b" — the name in plain ink on a neutral pill
@@ -3286,6 +3291,7 @@ export function TopFloorplanCanvas({
         dieW={dieW}
         dieH={dieH}
         zoom={zoom}
+        busColors={layers.busColors}
       />
     </div>
   )
