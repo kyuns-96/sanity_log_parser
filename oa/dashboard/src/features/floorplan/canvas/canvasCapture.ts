@@ -41,6 +41,12 @@ import type {
 } from './types'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
 import { buildOffsetPolylinePath, type CtsClockLongestPath } from './ctsLongestPath'
+import {
+  allocateRouteSafePillOffset,
+  computePillLeaderEndpoint,
+  type PlacedLabelBox,
+  type RouteScreenSegment,
+} from './CtsLongestPathOverlay'
 import { hexWithAlpha } from './helpers'
 
 export type CanvasDensityMapResult = ReturnType<typeof computeDensityMap>
@@ -374,9 +380,9 @@ export async function captureFloorplanCanvasSnapshot(
         const sxOf = (ux: number) => ((ux - vbX) / vbW) * stageSize.w
         const syOf = (uy: number) => ((-uy - vbY) / vbH) * stageSize.h
         const kUmPerPx = vbW / Math.max(1, stageSize.w)
-        const laneGapUm = ctsLongestPaths.length > 1 ? 5.2 * kUmPerPx : 0
+        const laneGapUm = ctsLongestPaths.length > 1 ? 4.0 * kUmPerPx : 0
         const haloColor = isDarkTheme ? '#090f1d' : '#ffffff'
-        const rimColor = isDarkTheme ? 'rgba(2, 6, 23, 0.78)' : 'rgba(15, 23, 42, 0.26)'
+        const rimColor = isDarkTheme ? 'rgba(2, 6, 23, 0.65)' : 'rgba(15, 23, 42, 0.18)'
         const genFill = isDarkTheme ? '#fbbf24' : '#f59e0b'
         const genInk = '#0f172a'
         const pillBg = isDarkTheme ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.95)'
@@ -388,11 +394,41 @@ export async function captureFloorplanCanvasSnapshot(
         ctx.rect(0, 0, stageSize.w, stageSize.h)
         ctx.clip()
 
-        ctsLongestPaths.forEach((p, idx) => {
+        const capRouteSegments: RouteScreenSegment[] = []
+        const capMarkerBoxes: PlacedLabelBox[] = []
+        const capPlacedLabels: PlacedLabelBox[] = []
+        const capViewportBox: PlacedLabelBox = { x0: 0, y0: 0, x1: stageSize.w, y1: stageSize.h }
+        const capPolys = ctsLongestPaths.map((p, idx) => {
           const laneShift = ctsLongestPaths.length > 1
             ? (idx - (ctsLongestPaths.length - 1) * 0.5) * laneGapUm
             : 0
           const poly = buildOffsetPolylinePath(p.routedPolyline, laneShift)
+          for (let i = 1; i < poly.length; i++) {
+            capRouteSegments.push({
+              x0: sxOf(poly[i - 1].x),
+              y0: syOf(poly[i - 1].y),
+              x1: sxOf(poly[i].x),
+              y1: syOf(poly[i].y),
+            })
+          }
+          const rx = sxOf(p.rootPoint.xUm)
+          const ry = syOf(p.rootPoint.yUm)
+          capMarkerBoxes.push({ x0: rx - 9, y0: ry - 9, x1: rx + 9, y1: ry + 9 })
+          if (showLongestPathGenPoints) {
+            for (const gp of p.generatedPoints) {
+              const gx = sxOf(gp.xUm)
+              const gy = syOf(gp.yUm)
+              capMarkerBoxes.push({ x0: gx - 11, y0: gy - 11, x1: gx + 11, y1: gy + 11 })
+            }
+          }
+          const ex = sxOf(p.endPoint.xUm)
+          const ey = syOf(p.endPoint.yUm)
+          capMarkerBoxes.push({ x0: ex - 11, y0: ey - 11, x1: ex + 11, y1: ey + 11 })
+          return { p, poly }
+        })
+
+        // 1. Draw all route wires first so markers & route-safe labels sit cleanly on top
+        for (const { p, poly } of capPolys) {
           if (poly.length >= 2) {
             ctx.save()
             ctx.lineCap = 'round'
@@ -405,17 +441,20 @@ export async function captureFloorplanCanvasSnapshot(
               else ctx.lineTo(pxS, pyS)
             })
             ctx.strokeStyle = rimColor
-            ctx.lineWidth = 8.4
+            ctx.lineWidth = 5.2
             ctx.stroke()
             ctx.strokeStyle = haloColor
-            ctx.lineWidth = 6.6
+            ctx.lineWidth = 4.3
             ctx.stroke()
             ctx.strokeStyle = p.color
-            ctx.lineWidth = 3.8
+            ctx.lineWidth = 2.6
             ctx.stroke()
             ctx.restore()
           }
+        }
 
+        // 2. Draw Root, Generated Points, and Endpoint markers with route-avoiding pills
+        for (const { p } of capPolys) {
           // Root square
           const rx = sxOf(p.rootPoint.xUm)
           const ry = syOf(p.rootPoint.yUm)
@@ -427,13 +466,38 @@ export async function captureFloorplanCanvasSnapshot(
           ctx.fillStyle = p.color
           ctx.fillRect(rx - 2.5, ry - 2.5, 5, 5)
 
-          // Generated Point diamonds
+          // Generated Point diamonds + route-safe labels
           if (showLongestPathGenPoints) {
             for (const gp of p.generatedPoints) {
               const gx = sxOf(gp.xUm)
               const gy = syOf(gp.yUm)
               const sz = gp.isTargetClock ? 8 : 6.5
               ctx.save()
+              const lbl = `GEN · ${gp.clockName}${gp.genRule ? ` (${gp.genRule})` : ''}`
+              ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+              const pw = Math.min(180, ctx.measureText(lbl).width + 12)
+              const ph = 16
+              const [ox, oy] = allocateRouteSafePillOffset({
+                anchorSx: gx,
+                anchorSy: gy,
+                pillW: pw,
+                pillH: ph,
+                placedLabels: capPlacedLabels,
+                routeSegments: capRouteSegments,
+                markerBoxes: capMarkerBoxes,
+                viewportBox: capViewportBox,
+              })
+              const [ldx, ldy] = computePillLeaderEndpoint(ox, oy, pw, ph)
+              ctx.save()
+              ctx.strokeStyle = genFill
+              ctx.lineWidth = 1.1
+              ctx.setLineDash([2.5, 2])
+              ctx.beginPath()
+              ctx.moveTo(gx, gy)
+              ctx.lineTo(gx + ldx, gy + ldy)
+              ctx.stroke()
+              ctx.restore()
+
               ctx.beginPath()
               ctx.moveTo(gx, gy - sz)
               ctx.lineTo(gx + sz, gy)
@@ -450,16 +514,14 @@ export async function captureFloorplanCanvasSnapshot(
               ctx.textAlign = 'center'
               ctx.textBaseline = 'middle'
               ctx.fillText('G', gx, gy + 0.5)
-              const lbl = `GEN · ${gp.clockName}${gp.genRule ? ` (${gp.genRule})` : ''}`
+              const lx = gx + ox
+              const ly = gy + oy
               ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
-              const pw = Math.min(180, ctx.measureText(lbl).width + 12)
-              const lx = Math.max(4, Math.min(stageSize.w - pw - 4, gx + 10))
-              const ly = Math.max(4, Math.min(stageSize.h - 20, gy - 18))
               ctx.fillStyle = pillBg
               ctx.strokeStyle = genFill
               ctx.lineWidth = 1.2
               ctx.beginPath()
-              ctx.roundRect(lx, ly, pw, 16, 3)
+              ctx.roundRect(lx, ly, pw, ph, 3)
               ctx.fill()
               ctx.stroke()
               ctx.fillStyle = pillText
@@ -469,31 +531,54 @@ export async function captureFloorplanCanvasSnapshot(
             }
           }
 
-          // Longest Sink crosshair + badge
+          // Longest Sink crosshair + route-safe badge
           const ex = sxOf(p.endPoint.xUm)
           const ey = syOf(p.endPoint.yUm)
           ctx.save()
+          const metricTxt = p.arrivalPs !== null ? `${p.arrivalPs.toFixed(0)}ps` : `${Math.round(p.totalManhattanUm)}µm`
+          const eLbl = `${p.clockName} · ${metricTxt}`
+          ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+          const ew = Math.min(190, ctx.measureText(eLbl).width + 12)
+          const eh = 17
+          const [eox, eoy] = allocateRouteSafePillOffset({
+            anchorSx: ex,
+            anchorSy: ey,
+            pillW: ew,
+            pillH: eh,
+            placedLabels: capPlacedLabels,
+            routeSegments: capRouteSegments,
+            markerBoxes: capMarkerBoxes,
+            viewportBox: capViewportBox,
+          })
+          const [eldx, eldy] = computePillLeaderEndpoint(eox, eoy, ew, eh)
+          if (Math.hypot(eldx, eldy) > 7) {
+            ctx.save()
+            ctx.strokeStyle = p.color
+            ctx.lineWidth = 1.2
+            ctx.setLineDash([2.5, 2])
+            ctx.beginPath()
+            ctx.moveTo(ex, ey)
+            ctx.lineTo(ex + eldx, ey + eldy)
+            ctx.stroke()
+            ctx.restore()
+          }
           ctx.fillStyle = haloColor
           ctx.strokeStyle = p.color
           ctx.lineWidth = 2
           ctx.fillRect(ex - 7, ey - 5.5, 14, 11)
           ctx.strokeRect(ex - 7, ey - 5.5, 14, 11)
-          const metricTxt = p.arrivalPs !== null ? `${p.arrivalPs.toFixed(0)}ps` : `${Math.round(p.totalManhattanUm)}µm`
-          const eLbl = `${p.clockName} · ${metricTxt}`
-          ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
-          const ew = Math.min(190, ctx.measureText(eLbl).width + 12)
-          const elx = Math.max(4, Math.min(stageSize.w - ew - 4, ex + 10))
-          const ely = Math.max(4, Math.min(stageSize.h - 20, ey - 8))
+          const elx = ex + eox
+          const ely = ey + eoy
           ctx.fillStyle = p.color
           ctx.beginPath()
-          ctx.roundRect(elx, ely, ew, 17, 3)
+          ctx.roundRect(elx, ely, ew, eh, 3)
           ctx.fill()
           ctx.fillStyle = '#ffffff'
           ctx.textAlign = 'left'
           ctx.textBaseline = 'middle'
           ctx.fillText(eLbl, elx + 6, ely + 8.8)
           ctx.restore()
-        })
+        }
 
         ctx.restore()
       }

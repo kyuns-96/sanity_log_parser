@@ -43,44 +43,207 @@ export interface CtsLongestPathOverlayProps {
   screen: (x: number, y: number) => string
 }
 
-interface PlacedLabelBox {
+export interface PlacedLabelBox {
   x0: number
   y0: number
   x1: number
   y1: number
 }
 
-function boxesOverlap(a: PlacedLabelBox, b: PlacedLabelBox): boolean {
-  return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0
+export interface RouteScreenSegment {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
 }
 
-/** Pick a clean screen-space offset `(dx, dy)` in CSS px so callout pills avoid colliding. */
-function allocatePillOffset(
-  anchorX: number,
-  anchorY: number,
-  pillW: number,
-  pillH: number,
-  k: number,
-  placed: PlacedLabelBox[],
-  candidates: readonly [number, number][],
-): [number, number] {
-  const sx = anchorX / Math.max(k, 1e-6)
-  const sy = -anchorY / Math.max(k, 1e-6)
-  for (const [dx, dy] of candidates) {
-    const box: PlacedLabelBox = {
-      x0: sx + dx - 2,
-      y0: sy + dy - 2,
-      x1: sx + dx + pillW + 2,
-      y1: sy + dy + pillH + 2,
+function boxOverlapArea(a: PlacedLabelBox, b: PlacedLabelBox): number {
+  const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)
+  if (ox <= 0) return 0
+  const oy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0)
+  if (oy <= 0) return 0
+  return ox * oy
+}
+
+/** Exact Liang-Barsky clipped overlap length of a route segment against a padded AABB (in CSS px). */
+function segmentBoxOverlapPx(seg: RouteScreenSegment, box: PlacedLabelBox, pad: number): number {
+  const rx0 = box.x0 - pad
+  const ry0 = box.y0 - pad
+  const rx1 = box.x1 + pad
+  const ry1 = box.y1 + pad
+  const dx = seg.x1 - seg.x0
+  const dy = seg.y1 - seg.y0
+  let t0 = 0
+  let t1 = 1
+  const clip = (p: number, q: number): boolean => {
+    if (Math.abs(p) < 1e-9) return q >= 0
+    const r = q / p
+    if (p < 0) {
+      if (r > t1) return false
+      if (r > t0) t0 = r
+    } else {
+      if (r < t0) return false
+      if (r < t1) t1 = r
     }
-    if (!placed.some(p => boxesOverlap(p, box))) {
-      placed.push(box)
-      return [dx, dy]
+    return true
+  }
+  if (
+    !clip(-dx, seg.x0 - rx0)
+    || !clip(dx, rx1 - seg.x0)
+    || !clip(-dy, seg.y0 - ry0)
+    || !clip(dy, ry1 - seg.y0)
+  ) {
+    return 0
+  }
+  if (t1 < t0) return 0
+  const segLen = Math.hypot(dx, dy)
+  return Math.max(1, (t1 - t0) * segLen)
+}
+
+function segmentsProperlyCross(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  seg: RouteScreenSegment,
+): boolean {
+  // Ignore route segments that start/end right at the marker anchor itself
+  if (
+    Math.hypot(seg.x0 - ax, seg.y0 - ay) < 10
+    || Math.hypot(seg.x1 - ax, seg.y1 - ay) < 10
+  ) {
+    return false
+  }
+  const cross = (ox: number, oy: number, px: number, py: number, qx: number, qy: number) =>
+    (px - ox) * (qy - oy) - (py - oy) * (qx - ox)
+  const d1 = cross(ax, ay, bx, by, seg.x0, seg.y0)
+  const d2 = cross(ax, ay, bx, by, seg.x1, seg.y1)
+  const d3 = cross(seg.x0, seg.y0, seg.x1, seg.y1, ax, ay)
+  const d4 = cross(seg.x0, seg.y0, seg.x1, seg.y1, bx, by)
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+}
+
+/** Exact nearest border point on pill `[ox, oy, ox+pillW, oy+pillH]` to anchor `(0, 0)`. */
+export function computePillLeaderEndpoint(ox: number, oy: number, pillW: number, pillH: number): [number, number] {
+  return [
+    Math.max(ox, Math.min(ox + pillW, 0)),
+    Math.max(oy, Math.min(oy + pillH, 0)),
+  ]
+}
+
+/**
+ * Pick a clean screen-space offset `(dx, dy)` in CSS px so callout pills
+ * (ROOT, GEN, final Sink END) avoid overlapping clock routing wires, markers,
+ * other labels, and stay inside the visible viewport.
+ */
+export function allocateRouteSafePillOffset(params: {
+  anchorSx: number
+  anchorSy: number
+  pillW: number
+  pillH: number
+  placedLabels: PlacedLabelBox[]
+  routeSegments: readonly RouteScreenSegment[]
+  markerBoxes: readonly PlacedLabelBox[]
+  viewportBox?: PlacedLabelBox | null
+  wirePadPx?: number
+}): [number, number] {
+  const {
+    anchorSx,
+    anchorSy,
+    pillW,
+    pillH,
+    placedLabels,
+    routeSegments,
+    markerBoxes,
+    viewportBox = null,
+    wirePadPx = 7.5,
+  } = params
+
+  const rings = [14, 26, 42, 62, 86, 114]
+  let bestDx = 14
+  let bestDy = -pillH - 8
+  let bestScore = Infinity
+
+  const evaluate = (dx: number, dy: number) => {
+    const box: PlacedLabelBox = {
+      x0: anchorSx + dx,
+      y0: anchorSy + dy,
+      x1: anchorSx + dx + pillW,
+      y1: anchorSy + dy + pillH,
+    }
+    const paddedBox: PlacedLabelBox = {
+      x0: box.x0 - 3,
+      y0: box.y0 - 3,
+      x1: box.x1 + 3,
+      y1: box.y1 + 3,
+    }
+
+    let score = 0
+    // 1. Avoid covering any clock routing wire (highest priority)
+    for (let i = 0; i < routeSegments.length; i++) {
+      const ov = segmentBoxOverlapPx(routeSegments[i], box, wirePadPx)
+      if (ov > 0) score += 600 + ov * 40
+    }
+    // 2. Avoid colliding with already-placed labels
+    for (let i = 0; i < placedLabels.length; i++) {
+      const area = boxOverlapArea(placedLabels[i], paddedBox)
+      if (area > 0) score += 900 + area * 8
+    }
+    // 3. Avoid covering Root / Generated Point / Endpoint markers
+    for (let i = 0; i < markerBoxes.length; i++) {
+      const area = boxOverlapArea(markerBoxes[i], paddedBox)
+      if (area > 0) score += 450 + area * 6
+    }
+    // 4. Keep inside visible canvas viewport
+    if (viewportBox) {
+      const outL = Math.max(0, viewportBox.x0 + 6 - box.x0)
+      const outR = Math.max(0, box.x1 - (viewportBox.x1 - 6))
+      const outT = Math.max(0, viewportBox.y0 + 6 - box.y0)
+      const outB = Math.max(0, box.y1 - (viewportBox.y1 - 6))
+      const outSum = outL + outR + outT + outB
+      if (outSum > 0) score += 500 + outSum * 25
+    }
+    // 5. Prefer a side where the leader line does not cross a clock wire
+    const [lx, ly] = computePillLeaderEndpoint(dx, dy, pillW, pillH)
+    for (let i = 0; i < routeSegments.length; i++) {
+      if (segmentsProperlyCross(anchorSx, anchorSy, anchorSx + lx, anchorSy + ly, routeSegments[i])) {
+        score += 18
+      }
+    }
+    // 6. Tie-breaker: stay compactly close to the anchor point
+    score += Math.hypot(lx, ly) * 0.45
+
+    if (score < bestScore) {
+      bestScore = score
+      bestDx = dx
+      bestDy = dy
     }
   }
-  const [fx, fy] = candidates[0]
-  placed.push({ x0: sx + fx, y0: sy + fy, x1: sx + fx + pillW, y1: sy + fy + pillH })
-  return [fx, fy]
+
+  for (const r of rings) {
+    const diagY = Math.round(r * 0.5)
+    evaluate(r, -pillH - diagY)
+    evaluate(r, diagY)
+    evaluate(-pillW - r, -pillH - diagY)
+    evaluate(-pillW - r, diagY)
+    evaluate(-pillW * 0.5, -pillH - r)
+    evaluate(-pillW * 0.5, r)
+    evaluate(r + 2, -pillH * 0.5)
+    evaluate(-pillW - r - 2, -pillH * 0.5)
+    // Horizontally shifted clearance for stepping past vertical trunks
+    evaluate(r + 18, -pillH - r)
+    evaluate(r + 18, r)
+    evaluate(-pillW - r - 18, -pillH - r)
+    evaluate(-pillW - r - 18, r)
+  }
+
+  placedLabels.push({
+    x0: anchorSx + bestDx - 2,
+    y0: anchorSy + bestDy - 2,
+    x1: anchorSx + bestDx + pillW + 2,
+    y1: anchorSy + bestDy + pillH + 2,
+  })
+  return [bestDx, bestDy]
 }
 
 function polylineToSvgD(pts: readonly CtsRoutePoint[]): string {
@@ -161,8 +324,40 @@ export function CtsLongestPathOverlay({
     return af - bf
   })
 
-  const laneGapUm = paths.length > 1 ? px(5.2) : 0
+  const laneGapUm = paths.length > 1 ? px(4.0) : 0
+  const invK = 1 / Math.max(k, 1e-6)
+  const toSx = (ux: number) => ux * invK
+  const toSy = (uy: number) => -uy * invK
+  const viewportBox: PlacedLabelBox = {
+    x0: vbX * invK,
+    y0: vbY * invK,
+    x1: (vbX + vbW) * invK,
+    y1: (vbY + vbH) * invK,
+  }
   const placedLabels: PlacedLabelBox[] = []
+
+  // Precompute shifted polylines & screen-space route segments so labels never cover clock routing
+  const preparedPaths = orderedPaths.map(({ path: p, origIdx }) => {
+    const laneShift = paths.length > 1
+      ? (origIdx - (paths.length - 1) * 0.5) * laneGapUm
+      : 0
+    const shiftedPoly = buildOffsetPolylinePath(p.routedPolyline, laneShift)
+    return { path: p, origIdx, shiftedPoly }
+  })
+
+  const routeScreenSegments: RouteScreenSegment[] = []
+  for (const { shiftedPoly } of preparedPaths) {
+    for (let i = 1; i < shiftedPoly.length; i++) {
+      const a = shiftedPoly[i - 1]
+      const b = shiftedPoly[i]
+      routeScreenSegments.push({
+        x0: toSx(a.x),
+        y0: toSy(a.y),
+        x1: toSx(b.x),
+        y1: toSy(b.y),
+      })
+    }
+  }
 
   // Deduplicate shared Root markers across selected paths
   const rootGroups = new Map<string, { xUm: number; yUm: number; clockName: string; rootPin: string; color: string; isFocused: boolean }>()
@@ -209,6 +404,24 @@ export function CtsLongestPathOverlay({
 
   const showDetailedGenPins = paths.length <= 4
 
+  // Collect all marker screen bounding boxes so no label covers a Root / Gen / Sink marker
+  const markerBoxes: PlacedLabelBox[] = []
+  for (const rt of rootGroups.values()) {
+    const sx = toSx(rt.xUm)
+    const sy = toSy(rt.yUm)
+    markerBoxes.push({ x0: sx - 9, y0: sy - 9, x1: sx + 9, y1: sy + 9 })
+  }
+  for (const { gp } of genEntries) {
+    const sx = toSx(gp.xUm)
+    const sy = toSy(gp.yUm)
+    markerBoxes.push({ x0: sx - 11, y0: sy - 11, x1: sx + 11, y1: sy + 11 })
+  }
+  for (const p of paths) {
+    const sx = toSx(p.endPoint.xUm)
+    const sy = toSy(p.endPoint.yUm)
+    markerBoxes.push({ x0: sx - 11, y0: sy - 11, x1: sx + 11, y1: sy + 11 })
+  }
+
   return (
     <svg
       viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
@@ -217,20 +430,16 @@ export function CtsLongestPathOverlay({
       aria-label="CTS Target Clock Longest Path 오버레이"
     >
       {/* 1. Orthogonal Routing Paths (halo + solid wire + directional chevrons) */}
-      {orderedPaths.map(({ path: p, origIdx }) => {
+      {preparedPaths.map(({ path: p, shiftedPoly }) => {
         const isFocused = p.clockId === activeFocusId
         const isDimmed = activeFocusId !== null && !isFocused
-        const laneShift = paths.length > 1
-          ? (origIdx - (paths.length - 1) * 0.5) * laneGapUm
-          : 0
-        const shiftedPoly = buildOffsetPolylinePath(p.routedPolyline, laneShift)
         const pathD = polylineToSvgD(shiftedPoly)
         const chevrons = computeRoutingChevrons(shiftedPoly, k)
-        const mainW = px(isFocused ? 4.6 : 3.6)
-        const haloW = px(isFocused ? 8.0 : 6.6)
-        const rimW = px(isFocused ? 10.0 : 8.4)
-        const rimColor = isDarkTheme ? 'rgba(2, 6, 23, 0.78)' : 'rgba(15, 23, 42, 0.26)'
-        const opacity = isDimmed ? 0.22 : (isFocused ? 1 : 0.97)
+        const mainW = px(isFocused ? 3.2 : 2.5)
+        const haloW = px(isFocused ? 5.2 : 4.3)
+        const rimW = px(isFocused ? 6.2 : 5.2)
+        const rimColor = isDarkTheme ? 'rgba(2, 6, 23, 0.65)' : 'rgba(15, 23, 42, 0.18)'
+        const opacity = isDimmed ? 0.22 : (isFocused ? 1 : 0.96)
 
         const handleMove = (e: ReactMouseEvent<SVGElement>) => {
           if (!interactive) return
@@ -301,13 +510,13 @@ export function CtsLongestPathOverlay({
                 {chevrons.map((ch, ci) => (
                   <g key={`chv-${ci}`} transform={`${screen(ch.x, -ch.y)} rotate(${ch.angleDeg})`} pointerEvents="none">
                     <path
-                      d="M -2.6 -2.1 L 1.6 0 L -2.6 2.1"
+                      d="M -2.2 -1.7 L 1.3 0 L -2.2 1.7"
                       fill="none"
                       stroke="#ffffff"
-                      strokeWidth={1.65}
+                      strokeWidth={1.35}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      opacity={0.94}
+                      opacity={0.92}
                     />
                   </g>
                 ))}
@@ -323,19 +532,34 @@ export function CtsLongestPathOverlay({
         const label = `ROOT · ${rt.clockName}`
         const pillW = Math.min(180, Math.max(66, label.length * 6.3 + 14))
         const pillH = 18
-        const [ox, oy] = allocatePillOffset(
-          rt.xUm,
-          rt.yUm,
+        const [ox, oy] = allocateRouteSafePillOffset({
+          anchorSx: toSx(rt.xUm),
+          anchorSy: toSy(rt.yUm),
           pillW,
           pillH,
-          k,
           placedLabels,
-          [[10, -22], [10, 8], [-pillW - 10, -22], [-pillW - 10, 8]],
-        )
+          routeSegments: routeScreenSegments,
+          markerBoxes,
+          viewportBox,
+        })
+        const [leaderEndX, leaderEndY] = computePillLeaderEndpoint(ox, oy, pillW, pillH)
+        const showLeader = Math.hypot(leaderEndX, leaderEndY) > 7
         return (
           <g key={`cts-lp-root-${ri}`} transform={screen(rt.xUm, -rt.yUm)} opacity={isDimmed ? 0.35 : 1} pointerEvents="none">
-            <circle r={6.4} fill={haloColor} stroke={rt.color} strokeWidth={2.2} />
-            <circle r={2.8} fill={rt.color} />
+            {showLeader && (
+              <line
+                x1={0}
+                y1={0}
+                x2={leaderEndX}
+                y2={leaderEndY}
+                stroke={rt.color}
+                strokeWidth={1.2}
+                strokeDasharray="2.5 2"
+                opacity={0.78}
+              />
+            )}
+            <circle r={5.4} fill={haloColor} stroke={rt.color} strokeWidth={1.9} />
+            <circle r={2.4} fill={rt.color} />
             <g transform={`translate(${ox}, ${oy})`}>
               <rect x={0} y={0} width={pillW} height={pillH} rx={4} fill={pillBg} stroke={rt.color} strokeWidth={1.2} />
               <text x={6} y={12.5} fontSize={10} fontWeight={700} fill={pillText} fontFamily="var(--font-mono)">
@@ -357,24 +581,17 @@ export function CtsLongestPathOverlay({
         const line2Len = Math.min(30, subTxt.length)
         const pillW = Math.min(206, Math.max(76, Math.max(line1Len * 6.3, line2Len * 5.6) + 16))
         const pillH = subTxt ? 30 : 18
-        const [ox, oy] = allocatePillOffset(
-          gp.xUm,
-          gp.yUm,
+        const [ox, oy] = allocateRouteSafePillOffset({
+          anchorSx: toSx(gp.xUm),
+          anchorSy: toSy(gp.yUm),
           pillW,
           pillH,
-          k,
           placedLabels,
-          [
-            [12, -pillH - 4],
-            [12, 8],
-            [-pillW - 12, -pillH - 4],
-            [-pillW - 12, 8],
-            [-pillW * 0.5, -pillH - 14],
-            [-pillW * 0.5, 14],
-          ],
-        )
-        const leaderEndX = ox >= 0 ? ox : ox + pillW
-        const leaderEndY = oy + pillH * 0.5
+          routeSegments: routeScreenSegments,
+          markerBoxes,
+          viewportBox,
+        })
+        const [leaderEndX, leaderEndY] = computePillLeaderEndpoint(ox, oy, pillW, pillH)
 
         return (
           <g
@@ -480,22 +697,21 @@ export function CtsLongestPathOverlay({
         const endTxt = `${p.clockName} · ${metricTxt}`
         const pillW = Math.min(208, Math.max(78, endTxt.length * 6.2 + 16))
         const pillH = 19
-        const [ox, oy] = allocatePillOffset(
-          p.endPoint.xUm,
-          p.endPoint.yUm,
-          pillW,
-          pillH,
-          k,
-          placedLabels,
-          [
-            [11, -10],
-            [-pillW - 11, -10],
-            [11, 10],
-            [-pillW - 11, 10],
-            [-pillW * 0.5, -28],
-            [-pillW * 0.5, 14],
-          ],
-        )
+        const showEndPill = isFocused || paths.length <= 8
+        const [ox, oy] = showEndPill
+          ? allocateRouteSafePillOffset({
+              anchorSx: toSx(p.endPoint.xUm),
+              anchorSy: toSy(p.endPoint.yUm),
+              pillW,
+              pillH,
+              placedLabels,
+              routeSegments: routeScreenSegments,
+              markerBoxes,
+              viewportBox,
+            })
+          : [14, -10]
+        const [endLeaderX, endLeaderY] = computePillLeaderEndpoint(ox, oy, pillW, pillH)
+        const showEndLeader = showEndPill && Math.hypot(endLeaderX, endLeaderY) > 7
 
         return (
           <g
@@ -518,16 +734,28 @@ export function CtsLongestPathOverlay({
               onSelectClockId(focusedClockId === p.clockId ? null : p.clockId)
             }}
           >
+            {showEndLeader && (
+              <line
+                x1={0}
+                y1={0}
+                x2={endLeaderX}
+                y2={endLeaderY}
+                stroke={p.color}
+                strokeWidth={1.3}
+                strokeDasharray="2.5 2"
+                opacity={0.85}
+              />
+            )}
             {/* High-contrast crosshair ring (endpoint sink) */}
-            <circle r={6.2} fill={haloColor} fillOpacity={0.94} stroke={p.color} strokeWidth={2.1} />
-            <line x1={-10} y1={0} x2={-6.2} y2={0} stroke={p.color} strokeWidth={1.6} strokeLinecap="round" />
-            <line x1={6.2} y1={0} x2={10} y2={0} stroke={p.color} strokeWidth={1.6} strokeLinecap="round" />
-            <line x1={0} y1={-10} x2={0} y2={-6.2} stroke={p.color} strokeWidth={1.6} strokeLinecap="round" />
-            <line x1={0} y1={6.2} x2={0} y2={10} stroke={p.color} strokeWidth={1.6} strokeLinecap="round" />
-            <circle r={2.3} fill={p.color} />
+            <circle r={5.4} fill={haloColor} fillOpacity={0.94} stroke={p.color} strokeWidth={1.8} />
+            <line x1={-8.8} y1={0} x2={-5.4} y2={0} stroke={p.color} strokeWidth={1.4} strokeLinecap="round" />
+            <line x1={5.4} y1={0} x2={8.8} y2={0} stroke={p.color} strokeWidth={1.4} strokeLinecap="round" />
+            <line x1={0} y1={-8.8} x2={0} y2={-5.4} stroke={p.color} strokeWidth={1.4} strokeLinecap="round" />
+            <line x1={0} y1={5.4} x2={0} y2={8.8} stroke={p.color} strokeWidth={1.4} strokeLinecap="round" />
+            <circle r={2.0} fill={p.color} />
 
             {/* Endpoint summary pill */}
-            {(isFocused || paths.length <= 8) && (
+            {showEndPill && (
               <g transform={`translate(${ox}, ${oy})`}>
                 <rect x={0} y={0} width={pillW} height={pillH} rx={4} fill={p.color} stroke={haloColor} strokeWidth={1.3} />
                 <text x={7} y={13} fontSize={10} fontWeight={700} fill="#ffffff" fontFamily="var(--font-mono)">
