@@ -554,12 +554,16 @@ function parseClauseToPlan(
     actions.push({ type: 'sandbox.stack', axis, ...(gap !== null ? { gapUm: gap } : {}) })
     return true
   }
-  if (/(90도\s*회전|회전|rotate|좌우\s*반전|상하\s*반전|flip)/i.test(t)) {
+  if (/(90도\s*회전|180도\s*회전|회전|rotate|좌우\s*반전|상하\s*반전|flip)/i.test(t)) {
     const op = /(좌우|flip_?x|\bmy\b)/i.test(t)
       ? 'flip_x'
       : /(상하|flip_?y|\bmx\b)/i.test(t)
         ? 'flip_y'
-        : 'rotate_90'
+        : /(180도|180|r180)/i.test(t)
+          ? 'rotate_180'
+          : /(시계\s*방향|시계|\bcw\b|r270)/i.test(t) && !/반시계|ccw/i.test(t)
+            ? 'rotate_cw'
+            : 'rotate_90'
     actions.push({ type: 'sandbox.orient', op })
     return true
   }

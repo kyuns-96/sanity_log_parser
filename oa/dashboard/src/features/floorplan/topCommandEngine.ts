@@ -1,4 +1,4 @@
-import type { Orient } from './floorplanApi'
+import { applyMacroOrientOp, orientBoxInPlace, type MacroOrientOp, type Orient } from './floorplanApi'
 import {
   computeSubblockUtil,
   computeTopPlanSummary,
@@ -157,19 +157,8 @@ function resolveSubblock(plan: TopFloorplanPlan, query: string): { exact?: TopSu
   return { exact: matches.length === 1 ? matches[0] : undefined, matches }
 }
 
-function applyOrientOp(cur: Orient, op: 'flip_x' | 'flip_y' | 'rotate_90' | 'set', explicit?: Orient): Orient {
-  if (op === 'set' && explicit) return explicit
-  if (op === 'flip_x') {
-    const map: Record<Orient, Orient> = { N: 'FN', FN: 'N', S: 'FS', FS: 'S', E: 'FW', FW: 'E', W: 'FE', FE: 'W' }
-    return map[cur]
-  }
-  if (op === 'flip_y') {
-    const map: Record<Orient, Orient> = { N: 'FS', FS: 'N', S: 'FN', FN: 'S', E: 'FE', FE: 'E', W: 'FW', FW: 'W' }
-    return map[cur]
-  }
-  // rotate_90 CW
-  const map: Record<Orient, Orient> = { N: 'E', E: 'S', S: 'W', W: 'N', FN: 'FE', FE: 'FS', FS: 'FW', FW: 'FN' }
-  return map[cur]
+function applyOrientOp(cur: Orient, op: MacroOrientOp, explicit?: Orient): Orient {
+  return applyMacroOrientOp(cur, op, explicit)
 }
 
 // ---------------------------------------------------------------------------
@@ -936,9 +925,14 @@ export async function executeTopActions(
             break
           }
           const nextOrient = applyOrientOp(sb.orient, action.op, action.orient)
+          const oriented = orientBoxInPlace(sb.llx, sb.lly, sb.width, sb.height, sb.orient, nextOrient)
           workingPlan = {
             ...workingPlan,
-            subblocks: workingPlan.subblocks.map(s => (s.inst_name === sb.inst_name ? { ...s, orient: nextOrient } : s)),
+            subblocks: workingPlan.subblocks.map(s => (
+              s.inst_name === sb.inst_name
+                ? { ...s, llx: oriented.llx, lly: oriented.lly, orient: oriented.orient }
+                : s
+            )),
           }
           workingDirty = true
           host.setSelectedInst(sb.inst_name)
@@ -2010,11 +2004,15 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
         },
       }
     }
-    const op = /좌우\s*반전|수평\s*반전|flip_?x/i.test(text)
+    const op = /좌우\s*반전|수평\s*반전|flip_?x|\bmy\b/i.test(text)
       ? 'flip_x'
-      : /상하\s*반전|수직\s*반전|flip_?y/i.test(text)
+      : /상하\s*반전|수직\s*반전|flip_?y|\bmx\b/i.test(text)
         ? 'flip_y'
-        : 'rotate_90'
+        : /180도|180|r180/i.test(text)
+          ? 'rotate_180'
+          : /(?:시계\s*방향|시계|\bcw\b|r270)/i.test(text) && !/반시계|ccw/i.test(text)
+            ? 'rotate_cw'
+            : 'rotate_90'
     return {
       mode: 'execute',
       reply: `${targetSb.inst_name}의 방향을 변경(${op})합니다.`,

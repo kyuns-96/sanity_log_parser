@@ -1,7 +1,7 @@
 import { type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { DropdownMenu } from 'radix-ui'
 import { ArrowLeftRight, ChevronDown, Columns2, GitBranch, Link2, LoaderCircle, Maximize2, Minimize2, Rows2, Scan, Terminal, Unlink2, X } from 'lucide-react'
-import { FloorplanCanvas, type CanvasCameraSnapshot, type CanvasHandle, type CanvasTool, type CanvasViewState, type ViewerTabItem } from '../FloorplanCanvas'
+import { FloorplanCanvas, type CanvasCameraSnapshot, type CanvasHandle, type CanvasTool, type CanvasViewState, type StageContextMenuTarget, type ViewerTabItem } from '../FloorplanCanvas'
 import { FloatingLegendPanel } from '../FloatingLegendPanel'
 import { FloorplanAiCommandBar } from '../FloorplanAiCommandBar'
 import type { FloorplanCommandHost } from '../floorplanCommandEngine'
@@ -76,7 +76,7 @@ export interface FloorplanWorkspaceGridViewProps {
   selectSnapshot: (nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => void
   handleSplitPane: (sourcePaneId: string, axis: SplitAxis, targetFpId?: string) => void
   handleCloseSplitPane: (targetPaneId: string) => void
-  openPaneContextMenu: (paneId: string, pos: { clientX: number; clientY: number; }, source: "canvas" | "tab" | "header") => void
+  openPaneContextMenu: (paneId: string, pos: StageContextMenuTarget, source: "canvas" | "tab" | "header") => void
   ctsView: CtsViewState
   handleCtsViewChange: (next: CtsViewState) => void
   openCtsPanelSubTab: (target: "sinks" | "tree", opts?: { toggleToOverview?: boolean; }) => void

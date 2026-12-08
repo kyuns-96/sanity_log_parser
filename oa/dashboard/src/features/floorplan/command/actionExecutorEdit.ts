@@ -1,5 +1,5 @@
 /** Executor for Category B Floorplan Review actions (Bounds, Blockages, Sandbox, Checklist, Review, AHB, Datapath, Confluence) & master executeFloorplanActions / Tier-2 executor. */
-import { BIST_CHECKLIST_ITEM_ID, DEFAULT_CTS_CHECKLIST_ITEMS, DEFAULT_SUBBLOCK_CHECKLIST_ITEMS, DEFAULT_TOP_CHECKLIST_ITEMS, detectAhbSramsFromScene, evaluateSandboxState, flipOrientX, flipOrientY, orientedSize, rotateOrient90, type BlockageKind, type ChecklistTemplateItem, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type Orient, type ReviewPin } from '../floorplanApi'
+import { BIST_CHECKLIST_ITEM_ID, DEFAULT_CTS_CHECKLIST_ITEMS, DEFAULT_SUBBLOCK_CHECKLIST_ITEMS, DEFAULT_TOP_CHECKLIST_ITEMS, applyMacroOrientOp, detectAhbSramsFromScene, evaluateSandboxState, flipOrientX, flipOrientY, orientBoxInPlace, orientedSize, type BlockageKind, type ChecklistTemplateItem, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type Orient, type ReviewPin } from '../floorplanApi'
 import {
   blockageBbox,
   createNewBlockage,
@@ -1167,26 +1167,22 @@ export async function executeFloorplanActions(
           for (const m of targets) {
             if (m.locked) continue
             const prevOv = workingOverrides.get(m.inst_name)
-            const nextOrient: Orient = action.op === 'flip_x'
-              ? flipOrientX(m.orient)
-              : action.op === 'flip_y'
-                ? flipOrientY(m.orient)
-                : action.op === 'rotate_90'
-                  ? rotateOrient90(m.orient)
-                  : (action.orient || m.orient)
+            const nextOrient: Orient = applyMacroOrientOp(m.orient, action.op, action.orient)
+            const oriented = orientBoxInPlace(m.llx, m.lly, m.width, m.height, m.orient, nextOrient)
             workingOverrides.set(m.inst_name, {
               inst_name: m.inst_name,
-              llx: m.llx,
-              lly: m.lly,
-              orient: nextOrient,
+              llx: oriented.llx,
+              lly: oriented.lly,
+              orient: oriented.orient,
               halo_um: prevOv?.halo_um ?? m.halo_um,
               locked: false,
+              ...(prevOv?.unplaced ? { unplaced: true } : {}),
             })
             changed++
           }
           host.setTool('sandbox')
           host.setOverrides(new Map(workingOverrides))
-          record(changed > 0, `매크로 ${changed}개 방향 변경 (${action.op})`)
+          record(changed > 0, `매크로 ${changed}개 방향 변경 (${action.orient || action.op})`)
           break
         }
 

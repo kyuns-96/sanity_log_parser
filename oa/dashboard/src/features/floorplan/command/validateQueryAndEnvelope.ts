@@ -649,7 +649,7 @@ export function describeActionShort(action: FloorplanAction): string {
       const edgeNote = action.edges?.length ? ` · ${action.edges.join('/')}` : ''
       return `매크로 자동 배치 (${action.strategy || 'perimeter'}${optLabel}${zpLabel}${edgeNote})`
     }
-    case 'sandbox.orient': return `매크로 방향 (${action.op})`
+    case 'sandbox.orient': return `매크로 방향 (${action.orient || action.op})`
     case 'sandbox.toggle_lock': return action.locked === false ? '매크로 잠금 해제' : '매크로 잠금'
     case 'sandbox.set_halo': return action.reset ? '매크로 Halo 원복' : '매크로 Halo 설정'
     case 'sandbox.set_snap': return 'Sandbox 스냅/그리드 설정'

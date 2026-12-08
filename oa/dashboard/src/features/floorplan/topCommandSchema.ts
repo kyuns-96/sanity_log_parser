@@ -73,7 +73,7 @@ export type TopFloorplanAction =
   | {
       type: 'top.orient_block'
       inst: string
-      op: 'flip_x' | 'flip_y' | 'rotate_90' | 'set'
+      op: 'flip_x' | 'flip_y' | 'rotate_90' | 'rotate_cw' | 'rotate_180' | 'set'
       orient?: Orient
     }
   | { type: 'top.toggle_lock'; inst: string; locked?: boolean }
@@ -377,7 +377,14 @@ export function validateTopAction(raw: unknown): TopFloorplanAction | null {
     case 'top.orient_block': {
       const inst = cleanStr(r.inst, 160)
       if (!inst) return null
-      if (r.op !== 'flip_x' && r.op !== 'flip_y' && r.op !== 'rotate_90' && r.op !== 'set') return null
+      if (
+        r.op !== 'flip_x'
+        && r.op !== 'flip_y'
+        && r.op !== 'rotate_90'
+        && r.op !== 'rotate_cw'
+        && r.op !== 'rotate_180'
+        && r.op !== 'set'
+      ) return null
       const orient = cleanStr(r.orient, 8)?.toUpperCase()
       if (r.op === 'set' && (!orient || !VALID_ORIENTS.has(orient))) return null
       return {

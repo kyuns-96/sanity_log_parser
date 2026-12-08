@@ -1,4 +1,4 @@
-import { FloorplanContextMenu, type FloorplanContextMenuState } from '../FloorplanContextMenu'
+import { FloorplanContextMenu, type FloorplanContextMacroInfo, type FloorplanContextMenuState } from '../FloorplanContextMenu'
 import { type SplitPaneViewMode } from '../FloorplanSplitPane'
 import { type SplitAxis } from '../splitLayout'
 import { ConfluencePublishDialog } from '../ConfluencePublishDialog'
@@ -14,7 +14,7 @@ import { type RebindReport } from '../checklistReuse'
 import { type CellPackStore } from '../cellPack'
 import { type RoutingPackStore } from '../routingPack'
 import { type CtsPackStore } from '../ctsPack'
-import { floorplanRequest, type AhbSramEntry, type CapturedCanvasSnapshot, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
+import { floorplanRequest, type AhbSramEntry, type CapturedCanvasSnapshot, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOrientOp, type MacroOverride, type Orient, type ReviewPin } from '../floorplanApi'
 import { type BoundContainmentSummary, type UserFloorplanBound } from '../boundCommands'
 import {
   OffscreenFloorplanCaptureHost,
@@ -26,8 +26,11 @@ export interface FloorplanReviewDialogsProps {
   paneCount: number
   isSplit: boolean
   cameraSync: boolean
-  contextMenuMeta: { hasCtsPack: boolean; viewMode: SplitPaneViewMode; }
+  contextMenuMeta: { hasCtsPack: boolean; viewMode: SplitPaneViewMode; macroContext: FloorplanContextMacroInfo | null }
   setContextMenu: import("react").Dispatch<import("react").SetStateAction<FloorplanContextMenuState | null>>
+  handleContextOrientMacros: (paneId: string, targets: string[], op: MacroOrientOp, orient?: Orient) => void
+  handleContextToggleLockMacros: (paneId: string, targets: string[]) => void
+  handleContextResetMacros: (paneId: string, targets: string[]) => void
   handleSplitPane: (sourcePaneId: string, axis: SplitAxis, targetFpId?: string) => void
   handleOpenCtsTreeSplit: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void
   handleTogglePaneViewMode: (paneId: string, nextMode: SplitPaneViewMode) => void
@@ -103,6 +106,9 @@ export function FloorplanReviewDialogs({
   cameraSync,
   contextMenuMeta,
   setContextMenu,
+  handleContextOrientMacros,
+  handleContextToggleLockMacros,
+  handleContextResetMacros,
   handleSplitPane,
   handleOpenCtsTreeSplit,
   handleTogglePaneViewMode,
@@ -174,6 +180,7 @@ export function FloorplanReviewDialogs({
     <>
       <FloorplanContextMenu
         menu={contextMenu}
+        macroContext={contextMenuMeta.macroContext}
         paneCount={paneCount}
         isSplit={isSplit}
         cameraSync={cameraSync}
@@ -181,6 +188,9 @@ export function FloorplanReviewDialogs({
         hasCtsPack={contextMenuMeta.hasCtsPack}
         paneViewMode={contextMenuMeta.viewMode}
         onClose={() => setContextMenu(null)}
+        onOrientMacros={handleContextOrientMacros}
+        onToggleLockMacros={handleContextToggleLockMacros}
+        onResetMacros={handleContextResetMacros}
         onSplit={handleSplitPane}
         onSplitCtsTree={(paneId, axis) => handleOpenCtsTreeSplit(paneId, axis, 'latency')}
         onTogglePaneViewMode={handleTogglePaneViewMode}

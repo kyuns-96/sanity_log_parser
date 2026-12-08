@@ -810,6 +810,64 @@
   margin: 3px 4px;
   background: var(--border);
 }
+.fp-top-ctx-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-top-ctx-hint {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted-foreground);
+}
+.fp-top-ctx-orient-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px 2px 2px;
+}
+.fp-top-ctx-orient-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  height: 30px;
+  padding: 0 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+.fp-top-ctx-orient-btn strong {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.fp-top-ctx-orient-btn span {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--muted-foreground);
+}
+.fp-top-ctx-orient-btn:hover:not(:disabled),
+.fp-top-ctx-orient-btn.is-active {
+  background: color-mix(in srgb, var(--primary) 12%, var(--card));
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.fp-top-ctx-orient-btn:hover:not(:disabled) span,
+.fp-top-ctx-orient-btn.is-active span {
+  color: var(--primary);
+}
+.fp-top-ctx-orient-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 
 .fp-top-pin-add-row {
   display: grid;

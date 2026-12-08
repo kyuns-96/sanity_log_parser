@@ -267,7 +267,7 @@ def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
     if action_type == "top.orient_block":
         inst = _clean_str(raw.get("inst"), 160)
         op = raw.get("op")
-        if not inst or op not in ("flip_x", "flip_y", "rotate_90", "set"):
+        if not inst or op not in ("flip_x", "flip_y", "rotate_90", "rotate_cw", "rotate_180", "set"):
             return None
         out["inst"] = inst
         out["op"] = op

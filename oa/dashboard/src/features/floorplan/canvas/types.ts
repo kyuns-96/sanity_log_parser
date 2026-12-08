@@ -255,10 +255,16 @@ export type Box = { x0: number; y0: number; x1: number; y1: number; hl: number; 
 export type SnapHit = { offset: number; dist: number; line: number; kind: 'align' | 'abut' | 'die'; span: [number, number] }
 export type Guide = { axis: 'x' | 'y'; line: number; kind: SnapHit['kind']; span: [number, number] }
 export type MacroOrigin = { llx: number; lly: number; orient: MacroBox['orient']; halo_um: MacroBox['halo_um'] }
+export interface StageContextMenuTarget {
+  clientX: number
+  clientY: number
+  macroInst?: string
+}
+
 export type DragState =
   | { kind: 'pan'; startX: number; startY: number; umPerPx: number; origPan: { x: number; y: number }; moved: boolean; clearOnClick: boolean; toggleCell?: boolean }
   | { kind: 'marquee'; startX: number; startY: number; additive: boolean; moved: boolean; target: 'macros' | 'cells' | 'auto' }
-  | { kind: 'zoom-box'; startX: number; startY: number; moved: boolean }
+  | { kind: 'zoom-box'; startX: number; startY: number; moved: boolean; contextMacroInst?: string }
   | { kind: 'macro'; startUmX: number; startUmY: number; origins: Map<string, MacroOrigin>; group: Box; statics: Box[] }
   | { kind: 'ruler-draw'; startClientX: number; startClientY: number; x1: number; y1: number; moved: boolean }
   | { kind: 'ruler-chop'; startClientX: number; startClientY: number; startUmX: number; startUmY: number; moved: boolean }

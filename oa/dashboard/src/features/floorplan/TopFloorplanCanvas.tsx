@@ -11,18 +11,30 @@ import {
   type SetStateAction,
 } from 'react'
 import {
+  FlipHorizontal2,
+  FlipVertical2,
+  Lock,
   Plus,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
   Scissors,
   Square,
   Trash2,
+  Unlock,
 } from 'lucide-react'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import {
+  ALL_ORIENTS,
+  DEF_TO_ICC2,
+  applyMacroOrientOp,
   flipOrientX,
   flipOrientY,
   offsetPolygonHalo,
   orientedSize,
   rotateOrient90,
+  rotateOrientCw90,
+  type MacroOrientOp,
   type Orient,
 } from './floorplanApi'
 import {
@@ -131,6 +143,7 @@ interface DragState {
   multiOrigins?: Map<string, { llx: number; lly: number }>
   additive?: boolean
   clearOnClick?: boolean
+  contextBlockInst?: string
   rulerX1?: number
   rulerY1?: number
   moved: boolean
@@ -140,7 +153,7 @@ interface PolygonContextMenuState {
   x: number
   y: number
   instName: string
-  kind: 'edge' | 'vertex'
+  kind: 'edge' | 'vertex' | 'block'
   edgeIndex?: number
   vertexIndex?: number
   clickLocalU?: number
@@ -730,7 +743,22 @@ export function TopFloorplanCanvas({
 
   const startMoveSubblock = (e: ReactPointerEvent, sb: TopSubblockEntry) => {
     if (tool === 'ruler') return
-    if (e.button === 2) return
+    if (e.button === 2) {
+      e.stopPropagation()
+      ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
+      dragRef.current = {
+        kind: 'pan',
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: panX,
+        startPanY: panY,
+        clearOnClick: false,
+        contextBlockInst: sb.inst_name,
+        moved: false,
+      }
+      return
+    }
     if (e.button === 1 || spaceRef.current) {
       e.stopPropagation()
       startPan(e)
@@ -919,6 +947,23 @@ export function TopFloorplanCanvas({
       isCollinear: collinear,
       canRemoveVertex: canRemove,
       isPolygon: localPoly.length > 4 || Boolean(sb.polygon && sb.polygon.length > 4),
+    })
+  }
+
+  const openBlockContextMenu = (clientX: number, clientY: number, sb: TopSubblockEntry) => {
+    const rect = stageRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const localPoly = getSubblockLocalPolygon(sb)
+    const menuW = 248
+    const menuH = 330
+    const x = Math.max(8, Math.min(rect.width - menuW - 8, clientX - rect.left))
+    const y = Math.max(8, Math.min(rect.height - menuH - 8, clientY - rect.top))
+    setContextMenu({
+      x,
+      y,
+      instName: sb.inst_name,
+      kind: 'block',
+      isPolygon: sb.kind === 'subblock' && (localPoly.length > 4 || Boolean(sb.polygon && sb.polygon.length > 4)),
     })
   }
 
@@ -1217,7 +1262,17 @@ export function TopFloorplanCanvas({
     setAlignGuides({ xs: [], ys: [] })
     setLiveHud(null)
     if (drag.kind === 'pan') {
-      if (!drag.moved && drag.clearOnClick) {
+      if (!drag.moved && drag.contextBlockInst) {
+        const sb = planRef.current.subblocks.find(s => s.inst_name === drag.contextBlockInst)
+        if (sb) {
+          if (!activeSelectionSet.has(sb.inst_name)) {
+            onSelectedSetChange(new Set([sb.inst_name]), sb.inst_name)
+          } else if (selectedInst !== sb.inst_name) {
+            onSelectInst(sb.inst_name)
+          }
+          openBlockContextMenu(e.clientX, e.clientY, sb)
+        }
+      } else if (!drag.moved && drag.clearOnClick) {
         onSelectedSetChange(new Set(), '')
         onSelectBusId('')
       }
@@ -1302,9 +1357,21 @@ export function TopFloorplanCanvas({
   const handleFlipY = useCallback(() => updateSelectedOrient(flipOrientY), [updateSelectedOrient])
   const handleRotateCcw = useCallback(() => updateSelectedOrient(o => rotateOrient90(o)), [updateSelectedOrient])
   const handleRotateCw = useCallback(
-    () => updateSelectedOrient(o => rotateOrient90(rotateOrient90(rotateOrient90(o)))),
+    () => updateSelectedOrient(rotateOrientCw90),
     [updateSelectedOrient],
   )
+
+  const orientTargetBlocks = useCallback((targets: string[], op: MacroOrientOp, explicitOrient?: Orient) => {
+    if (!targets.length) return
+    const res = orientTopSubblocks(planRef.current, new Set(targets), o => applyMacroOrientOp(o, op, explicitOrient))
+    if (res.changedCount > 0) onCommitPlanChange(res.plan)
+  }, [onCommitPlanChange])
+
+  const toggleLockTargetBlocks = useCallback((targets: string[]) => {
+    if (!targets.length) return
+    const res = toggleLockTopSubblocks(planRef.current, new Set(targets))
+    if (res.changedCount > 0) onCommitPlanChange(res.plan)
+  }, [onCommitPlanChange])
 
   const toggleSelectedLock = useCallback(() => {
     if (activeSelectionSet.size === 0) return
@@ -2934,10 +3001,21 @@ export function TopFloorplanCanvas({
           </g>
         </svg>
 
-        {/* Right-click CAD Context Menu for Polygon Edge / Vertex Editing */}
+        {/* Right-click CAD Context Menu for Block Orient/Flip & Polygon Edge/Vertex Editing */}
         {contextMenu && (() => {
           const targetSb = plan.subblocks.find(s => s.inst_name === contextMenu.instName)
           if (!targetSb) return null
+          const targetInsts = contextMenu.kind === 'block' && activeSelectionSet.has(targetSb.inst_name) && activeSelectionSet.size > 1
+            ? Array.from(activeSelectionSet).filter(n => plan.subblocks.some(s => s.inst_name === n))
+            : [targetSb.inst_name]
+          const targetBlocks = targetInsts
+            .map(n => plan.subblocks.find(s => s.inst_name === n))
+            .filter((s): s is TopSubblockEntry => Boolean(s))
+          const unlockedCount = targetBlocks.filter(s => !s.locked).length
+          const allLocked = targetBlocks.length > 0 && targetBlocks.every(s => s.locked)
+          const firstOri = targetBlocks[0]?.orient ?? targetSb.orient
+          const sharedOrient = targetBlocks.every(s => s.orient === firstOri) ? firstOri : null
+          const canOrientBlock = unlockedCount > 0
           const cornerLabel: Record<CornerKey, string> = {
             nw: '좌상(NW)',
             ne: '우상(NE)',
@@ -2948,16 +3026,135 @@ export function TopFloorplanCanvas({
             <div
               className="fp-top-context-menu"
               role="menu"
-              aria-label="폴리곤 편집 메뉴"
+              aria-label={contextMenu.kind === 'block' ? `${targetSb.inst_name} 방향·편집 메뉴` : '폴리곤 편집 메뉴'}
               data-testid="top-polygon-context-menu"
               style={{ left: contextMenu.x, top: contextMenu.y }}
               onClick={e => e.stopPropagation()}
               onContextMenu={e => e.preventDefault()}
             >
               <div className="fp-top-ctx-header">
-                <strong>{targetSb.inst_name}</strong>
-                <span>{contextMenu.kind === 'edge' ? '변 편집' : contextMenu.isCollinear ? '분할 꼭짓점' : '코너 꼭짓점'}</span>
+                <strong title={targetSb.inst_name}>{targetSb.inst_name}</strong>
+                <span>
+                  {contextMenu.kind === 'block'
+                    ? `${targetInsts.length > 1 ? `${targetInsts.length}개 선택 · ` : ''}${targetSb.kind === 'macro' ? 'Macro' : 'Sub-block'} · ${targetSb.orient} (${DEF_TO_ICC2[targetSb.orient]})`
+                    : contextMenu.kind === 'edge'
+                      ? '변 편집'
+                      : contextMenu.isCollinear
+                        ? '분할 꼭짓점'
+                        : '코너 꼭짓점'}
+                </span>
               </div>
+              {contextMenu.kind === 'block' && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="fp-top-ctx-item"
+                    disabled={!canOrientBlock}
+                    onClick={() => {
+                      orientTargetBlocks(targetInsts, 'rotate_cw')
+                      setContextMenu(null)
+                    }}
+                  >
+                    <RotateCw size={13} />
+                    <span className="fp-top-ctx-label">시계 방향 90° 회전</span>
+                    <span className="fp-top-ctx-hint">{canOrientBlock ? 'CW · R' : '잠금됨'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="fp-top-ctx-item"
+                    disabled={!canOrientBlock}
+                    onClick={() => {
+                      orientTargetBlocks(targetInsts, 'rotate_90')
+                      setContextMenu(null)
+                    }}
+                  >
+                    <RotateCcw size={13} />
+                    <span className="fp-top-ctx-label">반시계 방향 90° 회전</span>
+                    <span className="fp-top-ctx-hint">{canOrientBlock ? 'CCW' : '잠금됨'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="fp-top-ctx-item"
+                    disabled={!canOrientBlock}
+                    onClick={() => {
+                      orientTargetBlocks(targetInsts, 'rotate_180')
+                      setContextMenu(null)
+                    }}
+                  >
+                    <RefreshCw size={13} />
+                    <span className="fp-top-ctx-label">180° 회전</span>
+                    <span className="fp-top-ctx-hint">{canOrientBlock ? 'R180' : '잠금됨'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="fp-top-ctx-item"
+                    disabled={!canOrientBlock}
+                    onClick={() => {
+                      orientTargetBlocks(targetInsts, 'flip_x')
+                      setContextMenu(null)
+                    }}
+                  >
+                    <FlipHorizontal2 size={13} />
+                    <span className="fp-top-ctx-label">좌우 반전 (Flip X)</span>
+                    <span className="fp-top-ctx-hint">{canOrientBlock ? 'MY' : '잠금됨'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="fp-top-ctx-item"
+                    disabled={!canOrientBlock}
+                    onClick={() => {
+                      orientTargetBlocks(targetInsts, 'flip_y')
+                      setContextMenu(null)
+                    }}
+                  >
+                    <FlipVertical2 size={13} />
+                    <span className="fp-top-ctx-label">상하 반전 (Flip Y)</span>
+                    <span className="fp-top-ctx-hint">{canOrientBlock ? 'MX' : '잠금됨'}</span>
+                  </button>
+                  <div className="fp-top-ctx-orient-grid" role="group" aria-label="방향 직접 선택">
+                    {ALL_ORIENTS.map(ori => {
+                      const isCur = sharedOrient === ori
+                      return (
+                        <button
+                          key={ori}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isCur}
+                          className={`fp-top-ctx-orient-btn${isCur ? ' is-active' : ''}`}
+                          disabled={!canOrientBlock}
+                          title={`${ori} (${DEF_TO_ICC2[ori]})`}
+                          onClick={() => {
+                            orientTargetBlocks(targetInsts, 'set', ori)
+                            setContextMenu(null)
+                          }}
+                        >
+                          <strong>{ori}</strong>
+                          <span>{DEF_TO_ICC2[ori]}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div className="fp-top-ctx-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="fp-top-ctx-item"
+                    onClick={() => {
+                      toggleLockTargetBlocks(targetInsts)
+                      setContextMenu(null)
+                    }}
+                  >
+                    {allLocked ? <Unlock size={13} /> : <Lock size={13} />}
+                    <span className="fp-top-ctx-label">{allLocked ? '위치 잠금 해제' : '위치 잠금'}</span>
+                    <span className="fp-top-ctx-hint">{allLocked ? 'LOCKED' : 'UNLOCKED'}</span>
+                  </button>
+                </>
+              )}
               {contextMenu.kind === 'edge' && contextMenu.edgeIndex !== undefined && (
                 <>
                   <button
