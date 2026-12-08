@@ -379,6 +379,38 @@ function isBetterCandidate(
 }
 
 /**
+ * Collect the full SDC lineage for `clockId`: self, all descendants, and all ancestors
+ * (walking multi-parent DAG edges when present). Used to filter out unrelated generated
+ * clocks that merely overlap via shared `clock_set` membership along a path.
+ */
+function collectClockLineageIds(store: CtsPackStore, clockId: number): Set<number> {
+  const lineage = store.collectClockFamilyIds(clockId)
+  const ancSeen = new Set<number>([clockId])
+  const ancStack = [clockId]
+  while (ancStack.length > 0) {
+    const cur = ancStack.pop()!
+    const parents = store.parentClockIdsById.get(cur)
+    if (parents && parents.length > 0) {
+      for (const pid of parents) {
+        if (!ancSeen.has(pid)) {
+          ancSeen.add(pid)
+          lineage.add(pid)
+          ancStack.push(pid)
+        }
+      }
+      continue
+    }
+    const primaryParent = store.parentClockIdById.get(cur)
+    if (primaryParent !== undefined && primaryParent !== null && !ancSeen.has(primaryParent)) {
+      ancSeen.add(primaryParent)
+      lineage.add(primaryParent)
+      ancStack.push(primaryParent)
+    }
+  }
+  return lineage
+}
+
+/**
  * Compute longest clock paths (with routing-shape geometry and generated point markers)
  * for all selected Target Clocks in one fast pass.
  */
@@ -652,7 +684,8 @@ export function computeClockLongestPaths(
     }
     const routedPolyline = simplifyOrthogonalPolyline(fullPoly)
 
-    // Extract Generated Points along the traced path
+    // Extract Generated Points along the traced path (target lineage only: self, ancestors, descendants)
+    const allowedGenClockIds = collectClockLineageIds(store, tid)
     const generatedPoints: CtsGeneratedPointMarker[] = []
     const seenGenClkIds = new Set<number>()
     let prevClockMembers = new Set<number>()
@@ -665,6 +698,7 @@ export function computeClockLongestPaths(
       const members = store.getMemberClockIds(n.clockId[idx])
       for (const mcid of members) {
         if (seenGenClkIds.has(mcid)) continue
+        if (!allowedGenClockIds.has(mcid)) continue
         if (!store.isClockGenerated(mcid)) continue
         if (!prevClockMembers.has(mcid)) {
           const gck = store.clockById.get(mcid)
