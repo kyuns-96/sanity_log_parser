@@ -3,17 +3,39 @@ import { createPortal } from 'react-dom'
 import {
   ArrowLeftRight,
   Columns2,
+  FlipHorizontal2,
+  FlipVertical2,
   GitBranch,
   LayoutGrid,
   Link2,
+  Lock,
   Plus,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
   Rows2,
   Scan,
   Square,
+  Undo2,
   Unlink2,
+  Unlock,
   X,
 } from 'lucide-react'
+import { ALL_ORIENTS, DEF_TO_ICC2, type MacroOrientOp, type Orient } from './floorplanApi'
 import { MAX_SPLIT_PANES, type SplitAxis } from './splitLayout'
+
+export interface FloorplanContextMacroInfo {
+  instName: string
+  master: string
+  kind: 'sram' | 'macro' | 'subblock'
+  orient: Orient
+  targetInsts: string[]
+  unlockedCount: number
+  allLocked: boolean
+  anyChanged: boolean
+  sharedOrient: Orient | null
+  canWrite: boolean
+}
 
 export interface FloorplanContextMenuState {
   paneId: string
@@ -22,10 +44,12 @@ export interface FloorplanContextMenuState {
   clientX: number
   clientY: number
   source: 'canvas' | 'tab' | 'header'
+  macroInst?: string
 }
 
 interface FloorplanContextMenuProps {
   menu: FloorplanContextMenuState | null
+  macroContext?: FloorplanContextMacroInfo | null
   paneCount: number
   isSplit: boolean
   cameraSync: boolean
@@ -33,6 +57,9 @@ interface FloorplanContextMenuProps {
   hasCtsPack?: boolean
   paneViewMode?: 'layout' | 'cts_tree'
   onClose: () => void
+  onOrientMacros?: (paneId: string, targets: string[], op: MacroOrientOp, orient?: Orient) => void
+  onToggleLockMacros?: (paneId: string, targets: string[]) => void
+  onResetMacros?: (paneId: string, targets: string[]) => void
   onSplit: (paneId: string, axis: SplitAxis) => void
   onSplitCtsTree?: (paneId: string, axis: SplitAxis) => void
   onTogglePaneViewMode?: (paneId: string, nextMode: 'layout' | 'cts_tree') => void
@@ -45,8 +72,15 @@ interface FloorplanContextMenuProps {
   onAddWindowTab?: () => void
 }
 
+const MACRO_KIND_LABEL: Record<'sram' | 'macro' | 'subblock', string> = {
+  sram: 'SRAM',
+  macro: 'Macro',
+  subblock: 'Sub-block',
+}
+
 export function FloorplanContextMenu({
   menu,
+  macroContext = null,
   paneCount,
   isSplit,
   cameraSync,
@@ -54,6 +88,9 @@ export function FloorplanContextMenu({
   hasCtsPack = false,
   paneViewMode = 'layout',
   onClose,
+  onOrientMacros,
+  onToggleLockMacros,
+  onResetMacros,
   onSplit,
   onSplitCtsTree,
   onTogglePaneViewMode,
@@ -75,15 +112,15 @@ export function FloorplanContextMenu({
     if (!menu) return
     const pad = 10
     const el = menuRef.current
-    const mw = el?.offsetWidth || 248
-    const mh = el?.offsetHeight || 260
+    const mw = el?.offsetWidth || 268
+    const mh = el?.offsetHeight || (macroContext ? 460 : 260)
     const maxL = Math.max(pad, window.innerWidth - mw - pad)
     const maxT = Math.max(pad, window.innerHeight - mh - pad)
     setPos({
       left: Math.max(pad, Math.min(maxL, menu.clientX + 2)),
       top: Math.max(pad, Math.min(maxT, menu.clientY + 2)),
     })
-  }, [menu])
+  }, [menu, macroContext])
 
   useEffect(() => {
     if (!menu) return
@@ -118,19 +155,165 @@ export function FloorplanContextMenu({
     fn()
   }
 
+  const canOrientMacro = Boolean(macroContext && macroContext.canWrite && macroContext.unlockedCount > 0 && onOrientMacros)
+  const canLockMacro = Boolean(macroContext && macroContext.canWrite && macroContext.targetInsts.length > 0 && onToggleLockMacros)
+  const canResetMacro = Boolean(macroContext && macroContext.canWrite && macroContext.anyChanged && onResetMacros)
+  const orientDisabledReason = !macroContext
+    ? undefined
+    : !macroContext.canWrite
+      ? '읽기 전용'
+      : macroContext.unlockedCount === 0
+        ? '잠금됨'
+        : undefined
+
   const content = (
     <div
       ref={menuRef}
       className="fp-ctx-menu"
       role="menu"
-      aria-label="Floorplan 창 분할 메뉴"
+      aria-label={macroContext ? `${macroContext.instName} 매크로 편집 메뉴` : 'Floorplan 창 분할 메뉴'}
+      data-testid="floorplan-context-menu"
       style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
       onContextMenu={e => e.preventDefault()}
     >
-      <div className="fp-ctx-menu-head">
-        <strong>{menu.paneLabel}</strong>
-        {menu.contextSummary && <span title={menu.contextSummary}>{menu.contextSummary}</span>}
-      </div>
+      {macroContext ? (
+        <>
+          <div className="fp-ctx-menu-head">
+            <div className="fp-ctx-macro-title-row">
+              <strong title={macroContext.instName}>{macroContext.instName}</strong>
+              {macroContext.targetInsts.length > 1 && (
+                <span className="fp-ctx-macro-badge">{macroContext.targetInsts.length}개 선택</span>
+              )}
+            </div>
+            <span title={`${macroContext.master} · ${macroContext.orient} (${DEF_TO_ICC2[macroContext.orient]})`}>
+              {MACRO_KIND_LABEL[macroContext.kind]} · {macroContext.orient} ({DEF_TO_ICC2[macroContext.orient]}) · {macroContext.master}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="fp-ctx-item"
+            disabled={!canOrientMacro}
+            title={orientDisabledReason ? `${orientDisabledReason}` : '선택한 매크로를 시계 방향 90° 회전 (R)'}
+            onClick={() => run(() => onOrientMacros?.(menu.paneId, macroContext.targetInsts, 'rotate_cw'))}
+          >
+            <RotateCw size={14} aria-hidden="true" />
+            <span className="fp-ctx-item-label">시계 방향 90° 회전</span>
+            <span className="fp-ctx-item-hint">{orientDisabledReason ?? 'CW · R'}</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="fp-ctx-item"
+            disabled={!canOrientMacro}
+            title={orientDisabledReason ? `${orientDisabledReason}` : '선택한 매크로를 반시계 방향 90° 회전 (Shift+R)'}
+            onClick={() => run(() => onOrientMacros?.(menu.paneId, macroContext.targetInsts, 'rotate_90'))}
+          >
+            <RotateCcw size={14} aria-hidden="true" />
+            <span className="fp-ctx-item-label">반시계 방향 90° 회전</span>
+            <span className="fp-ctx-item-hint">{orientDisabledReason ?? 'CCW'}</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="fp-ctx-item"
+            disabled={!canOrientMacro}
+            title={orientDisabledReason ? `${orientDisabledReason}` : '선택한 매크로를 180° 회전'}
+            onClick={() => run(() => onOrientMacros?.(menu.paneId, macroContext.targetInsts, 'rotate_180'))}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            <span className="fp-ctx-item-label">180° 회전</span>
+            <span className="fp-ctx-item-hint">{orientDisabledReason ?? 'R180'}</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="fp-ctx-item"
+            disabled={!canOrientMacro}
+            title={orientDisabledReason ? `${orientDisabledReason}` : '선택한 매크로를 좌우 반전 (DEF FN / ICC2 MY)'}
+            onClick={() => run(() => onOrientMacros?.(menu.paneId, macroContext.targetInsts, 'flip_x'))}
+          >
+            <FlipHorizontal2 size={14} aria-hidden="true" />
+            <span className="fp-ctx-item-label">좌우 반전 (Flip X)</span>
+            <span className="fp-ctx-item-hint">{orientDisabledReason ?? 'MY'}</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="fp-ctx-item"
+            disabled={!canOrientMacro}
+            title={orientDisabledReason ? `${orientDisabledReason}` : '선택한 매크로를 상하 반전 (DEF FS / ICC2 MX)'}
+            onClick={() => run(() => onOrientMacros?.(menu.paneId, macroContext.targetInsts, 'flip_y'))}
+          >
+            <FlipVertical2 size={14} aria-hidden="true" />
+            <span className="fp-ctx-item-label">상하 반전 (Flip Y)</span>
+            <span className="fp-ctx-item-hint">{orientDisabledReason ?? 'MX'}</span>
+          </button>
+
+          <div className="fp-ctx-orient-block" role="group" aria-label="방향 직접 선택">
+            <div className="fp-ctx-section-label">방향 직접 지정 (DEF / ICC2)</div>
+            <div className="fp-ctx-orient-grid">
+              {ALL_ORIENTS.map(ori => {
+                const isCur = macroContext.sharedOrient === ori
+                return (
+                  <button
+                    key={ori}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isCur}
+                    className={`fp-ctx-orient-btn${isCur ? ' is-active' : ''}`}
+                    disabled={!canOrientMacro}
+                    title={`${ori} (${DEF_TO_ICC2[ori]})`}
+                    onClick={() => run(() => onOrientMacros?.(menu.paneId, macroContext.targetInsts, 'set', ori))}
+                  >
+                    <strong>{ori}</strong>
+                    <span>{DEF_TO_ICC2[ori]}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="fp-ctx-item"
+            disabled={!canLockMacro}
+            onClick={() => run(() => onToggleLockMacros?.(menu.paneId, macroContext.targetInsts))}
+          >
+            {macroContext.allLocked ? <Unlock size={14} aria-hidden="true" /> : <Lock size={14} aria-hidden="true" />}
+            <span className="fp-ctx-item-label">{macroContext.allLocked ? '위치 잠금 해제' : '위치 잠금'}</span>
+            <span className="fp-ctx-item-hint">{macroContext.allLocked ? 'LOCKED' : 'UNLOCKED'}</span>
+          </button>
+
+          {macroContext.anyChanged && (
+            <button
+              type="button"
+              role="menuitem"
+              className="fp-ctx-item"
+              disabled={!canResetMacro}
+              onClick={() => run(() => onResetMacros?.(menu.paneId, macroContext.targetInsts))}
+            >
+              <Undo2 size={14} aria-hidden="true" />
+              <span className="fp-ctx-item-label">원래 방향·위치로 복원</span>
+              <span className="fp-ctx-item-hint">Reset</span>
+            </button>
+          )}
+
+          <div className="fp-ctx-sep" role="separator" />
+          <div className="fp-ctx-section-label">{menu.paneLabel}</div>
+        </>
+      ) : (
+        <div className="fp-ctx-menu-head">
+          <strong>{menu.paneLabel}</strong>
+          {menu.contextSummary && <span title={menu.contextSummary}>{menu.contextSummary}</span>}
+        </div>
+      )}
 
       <button
         type="button"

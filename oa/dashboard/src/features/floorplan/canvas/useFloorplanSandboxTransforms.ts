@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { orientedSize, type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
+import { orientBoxInPlace, orientedSize, rotateOrient90, rotateOrientCw90, type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
 import { computeSmartMacroAutoPlacement, computeUnplaceStaging } from '../command/macroPlacementSolver'
 import type { PinPackStore } from '../pinPack'
 import type { RoutingPackStore } from '../routingPack'
@@ -431,6 +431,9 @@ export function useFloorplanSandboxTransforms({
     } else if (!mod && key === 'f') {
       stopArrowPan()
       setView({ zoom: 1, panX: 0, panY: 0 })
+    } else if (!mod && !e.altKey && key === 'r' && tool === 'sandbox' && canWrite && activeTargets.length > 0) {
+      e.preventDefault()
+      transformSelected(m => ({ orient: e.shiftKey ? rotateOrient90(m.orient) : rotateOrientCw90(m.orient) }))
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedBlockage && canWrite && onUserBlockagesChange) {
       e.preventDefault()
       onUserBlockagesChange(deleteUserBlockage(userBlockages || [], selectedBlockage))
@@ -572,14 +575,19 @@ export function useFloorplanSandboxTransforms({
     for (const cur of activeTargets) {
       if (cur.locked) continue
       const prevOv = next.get(cur.inst_name)
+      const patch = fn(cur)
+      const nextOrient = patch.orient ?? cur.orient
+      const oriented = patch.orient !== undefined && patch.llx === undefined && patch.lly === undefined
+        ? orientBoxInPlace(cur.llx, cur.lly, cur.width, cur.height, cur.orient, nextOrient)
+        : { llx: patch.llx ?? cur.llx, lly: patch.lly ?? cur.lly, orient: nextOrient }
       next.set(cur.inst_name, {
         inst_name: cur.inst_name,
-        llx: cur.llx,
-        lly: cur.lly,
-        orient: cur.orient,
         halo_um: prevOv?.halo_um ?? cur.halo_um,
         locked: cur.locked,
-        ...fn(cur),
+        ...patch,
+        llx: oriented.llx,
+        lly: oriented.lly,
+        orient: oriented.orient,
       })
     }
     onOverridesChange(next)

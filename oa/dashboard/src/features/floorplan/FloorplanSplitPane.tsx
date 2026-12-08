@@ -15,6 +15,7 @@ import {
   type CanvasCameraSnapshot,
   type CanvasHandle,
   type CanvasTool,
+  type StageContextMenuTarget,
 } from './FloorplanCanvas'
 import type { InspectorTab } from './FloorplanInspector'
 import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from './CtsAnalyzerDock'
@@ -552,7 +553,7 @@ interface SecondarySplitPaneProps {
   onFocus: () => void
   onSplit: (axis: SplitAxis) => void
   onClose: () => void
-  onOpenContextMenu: (pos: { clientX: number; clientY: number }, source: 'canvas' | 'header') => void
+  onOpenContextMenu: (pos: StageContextMenuTarget, source: 'canvas' | 'header') => void
   onCameraChange: (cam: CanvasCameraSnapshot) => void
   onRegisterController: (paneId: string, ctrl: SecondaryPaneController | null) => void
   onInspectorBindingChange: (paneId: string, binding: SplitPaneInspectorBinding | null) => void

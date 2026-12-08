@@ -970,15 +970,29 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
                 norm["axis"] = mapped_a
         if "panes" not in norm and atype == "top.orient_block" and isinstance(norm.get("op"), str):
             op_map = {
-                "flip_x": "flip_x", "좌우반전": "flip_x", "mx": "flip_x",
-                "flip_y": "flip_y", "상하반전": "flip_y", "my": "flip_y",
-                "rotate_90": "rotate_90", "rotate": "rotate_90", "회전": "rotate_90", "90": "rotate_90",
+                "flip_x": "flip_x", "flipx": "flip_x", "좌우반전": "flip_x", "좌우미러": "flip_x", "my": "flip_x", "mirror_x": "flip_x",
+                "flip_y": "flip_y", "flipy": "flip_y", "상하반전": "flip_y", "상하미러": "flip_y", "mx": "flip_y", "mirror_y": "flip_y",
+                "rotate_90": "rotate_90", "rotate": "rotate_90", "rotate_ccw": "rotate_90", "ccw": "rotate_90", "ccw90": "rotate_90", "반시계": "rotate_90", "반시계방향": "rotate_90", "회전": "rotate_90", "90": "rotate_90", "r90": "rotate_90",
+                "rotate_cw": "rotate_cw", "rotate_90_cw": "rotate_cw", "cw": "rotate_cw", "cw90": "rotate_cw", "시계": "rotate_cw", "시계방향": "rotate_cw", "r270": "rotate_cw",
+                "rotate_180": "rotate_180", "180": "rotate_180", "180도": "rotate_180", "r180": "rotate_180",
                 "set": "set",
             }
             m_op = op_map.get(norm["op"].strip().lower())
             if m_op:
                 norm["op"] = m_op
     else:
+        if atype == "sandbox.orient" and isinstance(norm.get("op"), str):
+            op_map = {
+                "flip_x": "flip_x", "flipx": "flip_x", "좌우반전": "flip_x", "좌우미러": "flip_x", "my": "flip_x", "mirror_x": "flip_x",
+                "flip_y": "flip_y", "flipy": "flip_y", "상하반전": "flip_y", "상하미러": "flip_y", "mx": "flip_y", "mirror_y": "flip_y",
+                "rotate_90": "rotate_90", "rotate": "rotate_90", "rotate_ccw": "rotate_90", "ccw": "rotate_90", "ccw90": "rotate_90", "반시계": "rotate_90", "반시계방향": "rotate_90", "회전": "rotate_90", "90": "rotate_90", "r90": "rotate_90",
+                "rotate_cw": "rotate_cw", "rotate_90_cw": "rotate_cw", "cw": "rotate_cw", "cw90": "rotate_cw", "시계": "rotate_cw", "시계방향": "rotate_cw", "r270": "rotate_cw",
+                "rotate_180": "rotate_180", "180": "rotate_180", "180도": "rotate_180", "r180": "rotate_180",
+                "set": "set",
+            }
+            m_op = op_map.get(norm["op"].strip().lower())
+            if m_op:
+                norm["op"] = m_op
         if atype == "split.compare" and isinstance(norm.get("panes"), list):
             norm["panes"] = [
                 _normalize_keys_dict(p) if isinstance(p, dict) else p

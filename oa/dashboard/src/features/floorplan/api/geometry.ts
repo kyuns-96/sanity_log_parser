@@ -27,6 +27,10 @@ export function pin1Offset(width: number, height: number, orient: Orient): [numb
   }
 }
 
+export type MacroOrientOp = 'flip_x' | 'flip_y' | 'rotate_90' | 'rotate_cw' | 'rotate_180' | 'set'
+
+export const ALL_ORIENTS: readonly Orient[] = ['N', 'W', 'S', 'E', 'FN', 'FE', 'FS', 'FW']
+
 export function flipOrientX(orient: Orient): Orient {
   const map: Record<Orient, Orient> = { N: 'FN', FN: 'N', S: 'FS', FS: 'S', E: 'FE', FE: 'E', W: 'FW', FW: 'W' }
   return map[orient]
@@ -37,9 +41,58 @@ export function flipOrientY(orient: Orient): Orient {
   return map[orient]
 }
 
+/** Rotate 90° counter-clockwise (DEF R90 step: N → W → S → E → N). */
 export function rotateOrient90(orient: Orient): Orient {
   const map: Record<Orient, Orient> = { N: 'W', W: 'S', S: 'E', E: 'N', FN: 'FE', FE: 'FS', FS: 'FW', FW: 'FN' }
   return map[orient]
+}
+
+/** Rotate 90° clockwise (DEF R270 step: N → E → S → W → N). */
+export function rotateOrientCw90(orient: Orient): Orient {
+  const map: Record<Orient, Orient> = { N: 'E', E: 'S', S: 'W', W: 'N', FN: 'FW', FW: 'FS', FS: 'FE', FE: 'FN' }
+  return map[orient]
+}
+
+/** Rotate 180° (N ↔ S, E ↔ W, FN ↔ FS, FE ↔ FW). */
+export function rotateOrient180(orient: Orient): Orient {
+  const map: Record<Orient, Orient> = { N: 'S', S: 'N', E: 'W', W: 'E', FN: 'FS', FS: 'FN', FE: 'FW', FW: 'FE' }
+  return map[orient]
+}
+
+export function applyMacroOrientOp(orient: Orient, op: MacroOrientOp, explicitOrient?: Orient): Orient {
+  switch (op) {
+    case 'flip_x': return flipOrientX(orient)
+    case 'flip_y': return flipOrientY(orient)
+    case 'rotate_90': return rotateOrient90(orient)
+    case 'rotate_cw': return rotateOrientCw90(orient)
+    case 'rotate_180': return rotateOrient180(orient)
+    case 'set': return explicitOrient ?? orient
+  }
+}
+
+/**
+ * Re-orient a rectangular/polygonal macro box in place while preserving its bbox center
+ * whenever 90° rotation swaps width and height. Flips and 180° rotations keep llx/lly exact.
+ */
+export function orientBoxInPlace(
+  llx: number,
+  lly: number,
+  width: number,
+  height: number,
+  curOrient: Orient,
+  nextOrient: Orient,
+): { llx: number; lly: number; orient: Orient } {
+  if (nextOrient === curOrient) return { llx, lly, orient: curOrient }
+  const [oldW, oldH] = orientedSize(width, height, curOrient)
+  const [newW, newH] = orientedSize(width, height, nextOrient)
+  if (oldW === newW && oldH === newH) return { llx, lly, orient: nextOrient }
+  const cx = llx + oldW * 0.5
+  const cy = lly + oldH * 0.5
+  return {
+    llx: Number((cx - newW * 0.5).toFixed(2)),
+    lly: Number((cy - newH * 0.5).toFixed(2)),
+    orient: nextOrient,
+  }
 }
 
 export function transformLocalPoint(

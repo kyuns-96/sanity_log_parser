@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo } from 'react'
-import { type CanvasCameraSnapshot, type CanvasHandle } from '../FloorplanCanvas'
+import { type CanvasCameraSnapshot, type CanvasHandle, type StageContextMenuTarget } from '../FloorplanCanvas'
 import { type FloorplanContextMenuState } from '../FloorplanContextMenu'
 import { type PaneDbSource, type PaneInitialViewConfig, type PrimaryCtsLink, type SecondaryPaneController, type SplitPaneInspectorBinding, type SplitPaneViewMode } from '../FloorplanSplitPane'
 import { MAX_SPLIT_PANES, PRIMARY_PANE_ID, allocateNextPaneId, countPanes, createSinglePaneTree, listPaneIds, removeLeaf, replaceLeafId, splitLeaf, swapLeafIds, updateBranchRatio, type SplitAxis, type SplitNode } from '../splitLayout'
@@ -483,7 +483,7 @@ export function useSplitWorkspaceController({
 
   const openPaneContextMenu = useCallback((
     paneId: string,
-    pos: { clientX: number; clientY: number },
+    pos: StageContextMenuTarget,
     source: 'canvas' | 'tab' | 'header',
   ) => {
     focusPane(paneId)
@@ -505,6 +505,7 @@ export function useSplitWorkspaceController({
       clientX: pos.clientX,
       clientY: pos.clientY,
       source,
+      macroInst: pos.macroInst,
     })
   }, [focusPane, isSplit, paneOrderById, primaryContextText])
 

@@ -373,7 +373,7 @@ export type FloorplanAction =
       optimizeFor?: SandboxAutoPlaceOptimizeFor
       candidates?: number
     }
-  | { type: 'sandbox.orient'; op: 'flip_x' | 'flip_y' | 'rotate_90' | 'set'; orient?: Orient; targets?: string[] }
+  | { type: 'sandbox.orient'; op: 'flip_x' | 'flip_y' | 'rotate_90' | 'rotate_cw' | 'rotate_180' | 'set'; orient?: Orient; targets?: string[] }
   | { type: 'sandbox.toggle_lock'; locked?: boolean; targets?: string[] }
   | { type: 'sandbox.set_halo'; targets?: string[]; haloUm?: number | [number, number, number, number]; reset?: boolean }
   | { type: 'sandbox.set_snap'; enabled?: boolean; gridUm?: 0 | 1 | 5 | 10; onlyChangedTcl?: boolean }

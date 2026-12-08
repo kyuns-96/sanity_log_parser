@@ -7,7 +7,7 @@ import { formatVtPct, isVtLvtFocus, sampleDensityAtUm, sampleDensityDeltaAtUm, s
 import { buildRulerObstacles, chopRulersByBox, computeChopSegments, expandChannelRuler, findClosestRulerHit, getRulerLegs, resolveRulerEnd, snapRulerPoint, splitRulerAtParam, type ChopSegment, type RulerDragGuide, type RulerItem, type RulerSnapResult } from '../rulerGeometry'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { resizeRectFromHandle, translateBoundPoints } from '../boundCommands'
-import { MIN_ZOOM, SNAP_PX, type ArrowKey, type Box, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type DragState, type Guide, type HoveredCellInfo, type MacroOrigin, type SnapHit } from './types'
+import { MIN_ZOOM, SNAP_PX, type ArrowKey, type Box, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type DragState, type Guide, type HoveredCellInfo, type MacroOrigin, type SnapHit, type StageContextMenuTarget } from './types'
 import { formatLength, macroBox, round2 } from './helpers'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './BlockageAndHaloOverlay'
 import { createNewBlockage, findBlockageAtPoint, makeRectPoints, resizeBlockageBbox, translateBlockagePoints, upsertUserBlockage } from './blockageModel'
@@ -134,7 +134,7 @@ export interface UseFloorplanPointerDragParams {
   onOverridesChange: (next: Map<string, MacroOverride>) => void
   guides: Guide[]
   setGuides: import("react").Dispatch<import("react").SetStateAction<Guide[]>>
-  onStageContextMenu: ((pos: { clientX: number; clientY: number; }) => void) | undefined
+  onStageContextMenu: ((pos: StageContextMenuTarget) => void) | undefined
   onFinishDrawBound: ((bbox: [number, number, number, number]) => void) | undefined
   boundTransformDraftRef: import("react").RefObject<{ boundId: string; points: [number, number][]; extra_polygons?: [number, number][][]; } | null>
   onUpdateUserBoundGeometry: ((id: string, nextPoints: [number, number][], nextExtraPolygons?: [number, number][][]) => void) | undefined
@@ -649,6 +649,24 @@ export function useFloorplanPointerDrag({
   }
 
   function onMacroMouseDown(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
+    if (e.button === 2) {
+      e.preventDefault()
+      e.stopPropagation()
+      if (hoveredPinId !== null) setHoveredPinId(null)
+      if (hoveredName) setHoveredName('')
+      clearHoveredCell()
+      stageRef.current?.focus({ preventScroll: true })
+      suppressContextMenuUntilRef.current = performance.now() + 400
+      stopArrowPan()
+      setCanvasDrag({
+        kind: 'zoom-box',
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+        contextMacroInst: macro.inst_name,
+      })
+      return
+    }
     if (boundDrawMode || blockageDrawKind || tool === 'pin' || tool === 'ruler' || e.button !== 0 || spaceRef.current) return
     e.stopPropagation()
     if (selectedBlockageId) setSelectedBlockageId(null)
@@ -1121,7 +1139,16 @@ export function useFloorplanPointerDrag({
       if (drag.moved && clientX !== undefined && clientY !== undefined) {
         finishZoomBox(drag, clientX, clientY)
       } else if (!drag.moved && clientX !== undefined && clientY !== undefined) {
-        onStageContextMenu?.({ clientX, clientY })
+        if (drag.contextMacroInst) {
+          const curSel = currentSelection()
+          if (!curSel.has(drag.contextMacroInst)) {
+            setSelectedSet(new Set([drag.contextMacroInst]))
+          }
+          onSelectInst(drag.contextMacroInst)
+          onStageContextMenu?.({ clientX, clientY, macroInst: drag.contextMacroInst })
+        } else {
+          onStageContextMenu?.({ clientX, clientY })
+        }
       }
       return
     }

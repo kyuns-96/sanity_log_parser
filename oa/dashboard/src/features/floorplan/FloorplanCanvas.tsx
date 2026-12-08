@@ -19,7 +19,7 @@ import { extractPtLookupCandidates, resolvePtTimingPaths, type PtTimingPath, typ
 import type { CellKindFilter, CellNamePackStore, ResolvedCellNameEntry } from './cellNamePack'
 import { type BoundContainmentSummary, type UserFloorplanBound } from './boundCommands'
 
-import { ARROW_PAN_HOLD_DELAY_MS, BIST_PILL_PREFIX, DEFAULT_CANVAS_LAYERS, EMPTY_OFFSET_MAP, EMPTY_RULERS, KIND_ORDER, LAYER_ITEMS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type ActiveChecklistBanner, type ArrowKey, type CanvasAuxStateSnapshot, type CanvasCameraSnapshot, type CanvasCaptureFn, type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type CellLabelMode, type DragState, type Guide, type HoveredCellInfo, type LayerKey, type ViewerTabItem, type VisiblePinEntry } from './canvas/types'
+import { ARROW_PAN_HOLD_DELAY_MS, BIST_PILL_PREFIX, DEFAULT_CANVAS_LAYERS, EMPTY_OFFSET_MAP, EMPTY_RULERS, KIND_ORDER, LAYER_ITEMS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type ActiveChecklistBanner, type ArrowKey, type CanvasAuxStateSnapshot, type CanvasCameraSnapshot, type CanvasCaptureFn, type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type CellLabelMode, type DragState, type Guide, type HoveredCellInfo, type LayerKey, type StageContextMenuTarget, type ViewerTabItem, type VisiblePinEntry } from './canvas/types'
 import { niceStep, round2, scrollOffset } from './canvas/helpers'
 import { computeCellLabelLayout, computeGroupFlowOverlay } from './canvas/flowLabelLayout'
 import { captureFloorplanCanvasSnapshot } from './canvas/canvasCapture'
@@ -49,6 +49,7 @@ export type {
   CanvasLayerKey,
   CanvasTool,
   CanvasViewState,
+  StageContextMenuTarget,
   ViewerTabItem,
 } from './canvas/types'
 
@@ -148,7 +149,7 @@ interface FloorplanCanvasProps {
   fillContainer?: boolean
   isPaneActive?: boolean
   onCameraChange?: (camera: CanvasCameraSnapshot) => void
-  onStageContextMenu?: (pos: { clientX: number; clientY: number }) => void
+  onStageContextMenu?: (pos: StageContextMenuTarget) => void
   onViewerTabContextMenu?: (tabId: string, pos: { clientX: number; clientY: number }) => void
   tabbarExtraActions?: ReactNode
   floatingNavRightSpan?: number

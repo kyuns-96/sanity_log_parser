@@ -1010,7 +1010,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         return out
 
     if action_type == "sandbox.orient":
-        if raw.get("op") not in ("flip_x", "flip_y", "rotate_90", "set"):
+        if raw.get("op") not in ("flip_x", "flip_y", "rotate_90", "rotate_cw", "rotate_180", "set"):
             return None
         out["op"] = raw["op"]
         if raw.get("orient") in ALLOWED_ORIENTS:

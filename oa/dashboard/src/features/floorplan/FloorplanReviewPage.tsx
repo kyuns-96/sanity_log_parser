@@ -5,7 +5,7 @@ import { useAtlas } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type ViewerTabItem } from './FloorplanCanvas'
 import { type InspectorTab } from './FloorplanInspector'
-import { type FloorplanContextMenuState } from './FloorplanContextMenu'
+import { type FloorplanContextMacroInfo, type FloorplanContextMenuState } from './FloorplanContextMenu'
 import { type PaneDbSource, type PaneInitialViewConfig, type SecondaryPaneController, type SplitPaneInspectorBinding, type SplitPaneViewMode } from './FloorplanSplitPane'
 import { PRIMARY_PANE_ID, computeSplitLayout, createSinglePaneTree, type SplitNode } from './splitLayout'
 import { type ReuseDialogTab } from './ChecklistReuseDialog'
@@ -22,7 +22,7 @@ import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry
 import { type PinPackStore } from './pinPack'
 import { type RoutingPackStore } from './routingPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsPackStore, type CtsViewState } from './ctsPack'
-import { BIST_CHECKLIST_ITEM_ID, detectTopCmuTargets, evaluateSandboxState, floorplanRequest, normalizeOffsetMap, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from './floorplanApi'
+import { BIST_CHECKLIST_ITEM_ID, applyMacroOrientOp, detectTopCmuTargets, evaluateSandboxState, floorplanRequest, normalizeOffsetMap, orientBoxInPlace, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOrientOp, type MacroOverride, type Orient, type ReviewPin } from './floorplanApi'
 import {
   boundBbox,
   evaluateBoundContainment,
@@ -2305,11 +2305,51 @@ export default function FloorplanReviewPage() {
   })
 
   const contextMenuMeta = useMemo(() => {
-    if (!contextMenu) return { hasCtsPack: false, viewMode: 'layout' as SplitPaneViewMode }
+    if (!contextMenu) {
+      return {
+        hasCtsPack: false,
+        viewMode: 'layout' as SplitPaneViewMode,
+        macroContext: null as FloorplanContextMacroInfo | null,
+      }
+    }
+    const buildMacroContext = (
+      scene: FloorplanVersionDetail['scene'] | null | undefined,
+      ovMap: Map<string, MacroOverride>,
+      selSet: Set<string>,
+      writable: boolean,
+    ): FloorplanContextMacroInfo | null => {
+      if (!contextMenu.macroInst || !scene) return null
+      const { effectiveMacros } = evaluateSandboxState(scene, ovMap)
+      const byInst = new Map(effectiveMacros.map(m => [m.inst_name, m]))
+      const lead = byInst.get(contextMenu.macroInst)
+      if (!lead) return null
+      const targetInsts = selSet.has(lead.inst_name) && selSet.size > 1
+        ? [...selSet].filter(n => byInst.has(n))
+        : [lead.inst_name]
+      const targetMacros = targetInsts.map(n => byInst.get(n)!).filter(Boolean)
+      const unlockedCount = targetMacros.filter(m => !m.locked).length
+      const allLocked = targetMacros.length > 0 && targetMacros.every(m => m.locked)
+      const anyChanged = targetMacros.some(m => m.changed)
+      const firstOri = targetMacros[0]?.orient ?? lead.orient
+      const sharedOrient = targetMacros.every(m => m.orient === firstOri) ? firstOri : null
+      return {
+        instName: lead.inst_name,
+        master: lead.master,
+        kind: lead.kind,
+        orient: lead.orient,
+        targetInsts,
+        unlockedCount,
+        allLocked,
+        anyChanged,
+        sharedOrient,
+        canWrite: writable,
+      }
+    }
     if (contextMenu.paneId === PRIMARY_PANE_ID) {
       return {
         hasCtsPack: Boolean(ctsPackStore || detail?.cts_pack),
         viewMode: primaryPaneMode,
+        macroContext: buildMacroContext(detail?.scene, overrides, selectedSet, canWrite),
       }
     }
     const ctrl = secondaryControllersRef.current.get(contextMenu.paneId)
@@ -2317,8 +2357,82 @@ export default function FloorplanReviewPage() {
     return {
       hasCtsPack: Boolean(acc?.ctsPackStore),
       viewMode: ctrl?.getViewMode() || 'layout',
+      macroContext: buildMacroContext(acc?.scene, new Map(), new Set(), false),
     }
-  }, [contextMenu, ctsPackStore, detail?.cts_pack, primaryPaneMode])
+  }, [canWrite, contextMenu, ctsPackStore, detail?.cts_pack, detail?.scene, overrides, primaryPaneMode, selectedSet])
+
+  const handleContextOrientMacros = useCallback((
+    paneId: string,
+    targets: string[],
+    op: MacroOrientOp,
+    explicitOrient?: Orient,
+  ) => {
+    if (paneId !== PRIMARY_PANE_ID || !canWrite || !detail?.scene || targets.length === 0) return
+    const { effectiveMacros } = evaluateSandboxState(detail.scene, overrides)
+    const byInst = new Map(effectiveMacros.map(m => [m.inst_name, m]))
+    const next = new Map(overrides)
+    let changed = 0
+    for (const inst of targets) {
+      const cur = byInst.get(inst)
+      if (!cur || cur.locked) continue
+      const nextOrient = applyMacroOrientOp(cur.orient, op, explicitOrient)
+      if (nextOrient === cur.orient) continue
+      const oriented = orientBoxInPlace(cur.llx, cur.lly, cur.width, cur.height, cur.orient, nextOrient)
+      const prevOv = next.get(cur.inst_name)
+      next.set(cur.inst_name, {
+        inst_name: cur.inst_name,
+        llx: oriented.llx,
+        lly: oriented.lly,
+        orient: oriented.orient,
+        halo_um: prevOv?.halo_um ?? cur.halo_um,
+        locked: cur.locked,
+        ...(prevOv?.unplaced ? { unplaced: true } : {}),
+      })
+      changed += 1
+    }
+    if (changed === 0) return
+    setTool('sandbox')
+    setSelectedSet(new Set(targets))
+    setSelectedInst(targets[0] || '')
+    setOverrides(next)
+  }, [canWrite, detail?.scene, overrides])
+
+  const handleContextToggleLockMacros = useCallback((paneId: string, targets: string[]) => {
+    if (paneId !== PRIMARY_PANE_ID || !canWrite || !detail?.scene || targets.length === 0) return
+    const { effectiveMacros } = evaluateSandboxState(detail.scene, overrides)
+    const byInst = new Map(effectiveMacros.map(m => [m.inst_name, m]))
+    const resolved = targets.map(t => byInst.get(t)).filter((m): m is NonNullable<typeof m> => Boolean(m))
+    if (!resolved.length) return
+    const targetLocked = !resolved.every(m => m.locked)
+    const next = new Map(overrides)
+    for (const cur of resolved) {
+      const prevOv = next.get(cur.inst_name)
+      next.set(cur.inst_name, {
+        inst_name: cur.inst_name,
+        llx: cur.llx,
+        lly: cur.lly,
+        orient: cur.orient,
+        halo_um: prevOv?.halo_um ?? cur.halo_um,
+        locked: targetLocked,
+        ...(prevOv?.unplaced ? { unplaced: true } : {}),
+      })
+    }
+    setTool('sandbox')
+    setSelectedSet(new Set(targets))
+    setSelectedInst(targets[0] || '')
+    setOverrides(next)
+  }, [canWrite, detail?.scene, overrides])
+
+  const handleContextResetMacros = useCallback((paneId: string, targets: string[]) => {
+    if (paneId !== PRIMARY_PANE_ID || !canWrite || targets.length === 0) return
+    const next = new Map(overrides)
+    let removed = 0
+    for (const inst of targets) {
+      if (next.delete(inst)) removed += 1
+    }
+    if (removed === 0) return
+    setOverrides(next)
+  }, [canWrite, overrides])
 
   const focusedPaneNumber = paneOrderById.get(focusedPaneId) || 1
   const focusedContextText = isSecondaryFocused
@@ -2935,6 +3049,9 @@ export default function FloorplanReviewPage() {
         cameraSync={cameraSync}
         contextMenuMeta={contextMenuMeta}
         setContextMenu={setContextMenu}
+        handleContextOrientMacros={handleContextOrientMacros}
+        handleContextToggleLockMacros={handleContextToggleLockMacros}
+        handleContextResetMacros={handleContextResetMacros}
         handleSplitPane={handleSplitPane}
         handleOpenCtsTreeSplit={handleOpenCtsTreeSplit}
         handleTogglePaneViewMode={handleTogglePaneViewMode}

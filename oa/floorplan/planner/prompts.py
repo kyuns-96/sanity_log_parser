@@ -66,7 +66,7 @@ Sandbox 매크로 배치·Halo Actions (tool=inspect 상태에서도 실행 시 
   3) `sandbox.stack`으로 일렬로 세우거나 개별 `sandbox.move` 좌표를 추측하지 마세요. 단순 Unplace나 명시적 위치 교환/이동은 조회 없이 즉시 실행해도 됩니다.
 - sandbox.select_macros{filter?:"all"|"sram"|"non_sram"|"bist"|"master",patterns?:[...],bistGroup?,master?}, sandbox.move{targets?:[...],dx?,dy?,llx?,lly?}, sandbox.swap{targetsA?:[...],targetsB?:[...],sideA?:"left"|"right"|"top"|"bottom"|"top_left"|"top_right"|"bottom_left"|"bottom_right",sideB?:...,kind?:"all"|"sram"|"macro"|"non_sram",mirror?:bool}, sandbox.align{edge:"left"|"right"|"hcenter"|"top"|"bottom"|"vcenter",targets?:[...]}, sandbox.stack{axis:"x"|"y",gapUm?,targets?:[...]}
 - sandbox.pack_grid{targets?:[...],kind?:"all"|"sram"|"non_sram",corner?:"bottom_left"|"top_left"|"bottom_right"|"top_right"|"left"|"right"|"top"|"bottom",flow?:"column_first"|"row_first",gapUm?,gapXUm?,gapYUm?,obstacleGapUm?,marginUm?,tiers?:1..12,maxTiers?:1..12,sortBy?:"width_desc"|"height_desc"|"area_desc"|"name",respectHalo?:bool} (특정 한 구석에 N단으로 몰아 적재할 때만 사용)
-- sandbox.orient{op:"flip_x"|"flip_y"|"rotate_90"|"set",orient?,targets?:[...]}, sandbox.toggle_lock{locked?,targets?:[...]}, sandbox.set_halo{targets?:[...],haloUm?:number|[l,b,r,t],reset?:bool}, sandbox.set_snap{enabled?,gridUm?:0|1|5|10,onlyChangedTcl?}, sandbox.history{direction:"undo"|"redo"}, sandbox.export_tcl{format:"innovus"|"icc2"|"csv",onlyChanged?}, sandbox.reset{targets?:[...]}
+- sandbox.orient{op:"flip_x"|"flip_y"|"rotate_90"|"rotate_cw"|"rotate_180"|"set",orient?,targets?:[...]}, sandbox.toggle_lock{locked?,targets?:[...]}, sandbox.set_halo{targets?:[...],haloUm?:number|[l,b,r,t],reset?:bool}, sandbox.set_snap{enabled?,gridUm?:0|1|5|10,onlyChangedTcl?}, sandbox.history{direction:"undo"|"redo"}, sandbox.export_tcl{format:"innovus"|"icc2"|"csv",onlyChanged?}, sandbox.reset{targets?:[...]}
 - 예시1(배치 분석 선행): {"mode":"query","reply":"클러스터별 핀 방향·모듈 연결성·Blockage·현재 QoR을 먼저 분석해 배치 설계안을 세웁니다.","queries":[{"type":"query.placement_brief"}]}
 - 예시2(구역 설계 실행): {"mode":"execute","reply":"핀 방향과 모듈 중심을 반영해 BIST_A는 하단(핀=상향), BIST_B는 우측(핀=좌향)으로 배치하고 중앙 코어를 확보합니다.","actions":[{"type":"sandbox.auto_place","optimizeFor":"balanced","zonePlan":[{"target":"bist:BIST_A","edge":"bottom"},{"target":"bist:BIST_B","edge":"right"}]}]}"""
 
@@ -121,7 +121,7 @@ TOP Actions:
   - top.add_blackbox{inst,widthUm,heightUm,llx?,lly?,master?,stdAreaUm2?,macroAreaUm2?,targetUtilPct?,kind?:"subblock"|"macro"}
   - top.remove_block{inst}, top.move_block{inst,llx?,lly?,dx?,dy?}, top.resize_block{inst,widthUm?,heightUm?,scaleX?,scaleY?}
   - top.autofit_block{inst,targetUtilPct?,axis?:"both"|"width"|"height"}
-  - top.orient_block{inst,op:"flip_x"|"flip_y"|"rotate_90"|"set",orient?:"N"|"S"|"E"|"W"|"FN"|"FS"|"FE"|"FW"}
+  - top.orient_block{inst,op:"flip_x"|"flip_y"|"rotate_90"|"rotate_cw"|"rotate_180"|"set",orient?:"N"|"S"|"E"|"W"|"FN"|"FS"|"FE"|"FW"}
   - top.toggle_lock{inst,locked?:bool}
   - top.carve_l_notch{inst,corner?:"nw"|"ne"|"se"|"sw",resetToRect?:bool,fraction?:0.14..0.48}
   - top.swap_real_db{inst,blockName?,fpVersionId?,fpVer?}, top.switch_to_blackbox{inst} (inst="*"이면 잠금 해제된 전체 subblock 일괄 적용)

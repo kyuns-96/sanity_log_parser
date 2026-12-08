@@ -474,8 +474,18 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
 
     case 'sandbox.orient': {
       const op = raw.op
-      if (op !== 'flip_x' && op !== 'flip_y' && op !== 'rotate_90' && op !== 'set') {
-        return { ok: false, errors: ["sandbox.orient requires op: 'flip_x' | 'flip_y' | 'rotate_90' | 'set'."] }
+      if (
+        op !== 'flip_x'
+        && op !== 'flip_y'
+        && op !== 'rotate_90'
+        && op !== 'rotate_cw'
+        && op !== 'rotate_180'
+        && op !== 'set'
+      ) {
+        return {
+          ok: false,
+          errors: ["sandbox.orient requires op: 'flip_x' | 'flip_y' | 'rotate_90' | 'rotate_cw' | 'rotate_180' | 'set'."],
+        }
       }
       const orient = typeof raw.orient === 'string' && VALID_ORIENTS.has(raw.orient as Orient)
         ? (raw.orient as Orient)
