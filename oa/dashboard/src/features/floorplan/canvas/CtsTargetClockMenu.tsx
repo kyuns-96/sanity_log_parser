@@ -10,6 +10,7 @@ import { useMemo, useState } from 'react'
 import { Popover } from 'radix-ui'
 import {
   ChevronDown,
+  Cpu,
   Crosshair,
   Diamond,
   Route,
@@ -53,6 +54,7 @@ export function CtsTargetClockPickerBody({
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const showGenPoints = view.showLongestPathGenPoints !== false
+  const showPathSinks = view.showLongestPathSinks !== false
 
   const longestByClockId = useMemo(() => {
     const m = new Map<number, CtsClockLongestPath>()
@@ -104,6 +106,7 @@ export function CtsTargetClockPickerBody({
       ...view,
       longestPathClockIds: nextIds,
       longestPathClockNames: names,
+      ...(!view.enabled && view.selectedSinkIdx !== null ? { selectedSinkIdx: null } : {}),
     })
   }
 
@@ -155,6 +158,23 @@ export function CtsTargetClockPickerBody({
         />
         <Diamond size={11} aria-hidden="true" className="fp-cts-gen-icon" />
         <span>Generated Point 마커 · 핀 이름 표시</span>
+      </label>
+
+      <label className="fp-tpl-check fp-cts-target-gen-toggle">
+        <input
+          type="checkbox"
+          checked={showPathSinks}
+          onChange={e => {
+            const nextShow = e.target.checked
+            onViewChange({
+              ...view,
+              showLongestPathSinks: nextShow,
+              ...(!nextShow && !view.enabled && view.selectedSinkIdx !== null ? { selectedSinkIdx: null } : {}),
+            })
+          }}
+        />
+        <Cpu size={11} aria-hidden="true" className="fp-cts-sink-icon" />
+        <span>선택 Clock Sink Pin · Cell 표시</span>
       </label>
 
       {store.index.clocks.length > 4 && (

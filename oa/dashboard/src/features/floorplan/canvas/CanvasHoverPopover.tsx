@@ -26,6 +26,7 @@ export interface CanvasHoverPopoverProps {
   stageSize: { w: number; h: number }
   isDarkTheme: boolean
   ctsActive: boolean
+  ctsLongestSinksActive?: boolean
   ctsPackStore?: CtsPackStore | null
   ctsView?: CtsViewState | null
   hoveredSinkRec: HoveredSinkRecord | null
@@ -56,6 +57,7 @@ export function CanvasHoverPopover({
   stageSize,
   isDarkTheme,
   ctsActive,
+  ctsLongestSinksActive = false,
   ctsPackStore,
   ctsView,
   hoveredSinkRec,
@@ -74,9 +76,10 @@ export function CanvasHoverPopover({
   cellSelectMode = false,
   canSelectCell = false,
 }: CanvasHoverPopoverProps) {
+  const showSinkPopover = Boolean(!hoveredPin && (ctsActive || ctsLongestSinksActive) && hoveredSinkRec && sinkTipPos)
   return (
     <>
-        {!hoveredPin && ctsActive && hoveredSinkRec && sinkTipPos && (
+        {showSinkPopover && hoveredSinkRec && sinkTipPos && (
           <div
             className="fp-macro-popover fp-sink-popover"
             role="tooltip"
@@ -110,7 +113,7 @@ export function CanvasHoverPopover({
           </div>
         )}
 
-        {hovered && !(ctsActive && hoveredSinkRec && sinkTipPos) && (
+        {hovered && !showSinkPopover && (
           <div ref={popoverRef} className="fp-macro-popover" role="tooltip">
             <div className="fp-pop-head">
               <span className={`fp-kind-tag kind-${hovered.kind}`}>{KIND_LABEL[hovered.kind] || hovered.kind}</span>
@@ -272,7 +275,7 @@ export function CanvasHoverPopover({
           </div>
         )}
 
-        {!hovered && !hoveredPin && !hoveredPtPath && !(ctsActive && hoveredSinkRec && sinkTipPos) && hoveredCell && (() => {
+        {!hovered && !hoveredPin && !hoveredPtPath && !showSinkPopover && hoveredCell && (() => {
           const { hit, layerColor, layerLabel, groupName, bistGroup, isHighlightedLayer, resolvedName, nameLoading, hasNamePack } = hoveredCell
           const displayKind = resolvedName?.kind ?? hit.kind
           const isSelected = isSelectedCell || Boolean(resolvedName && highlightedCell && highlightedCell.fullPath === resolvedName.fullPath)

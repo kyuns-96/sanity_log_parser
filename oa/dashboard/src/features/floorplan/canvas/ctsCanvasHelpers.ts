@@ -7,6 +7,7 @@ import {
 import {
   CTS_SINK_FLAG_MACRO_CLK,
   CTS_SINK_FLAG_OUT_OF_BOUND,
+  clockColorHex,
   type CtsMacroSink,
   type CtsPackStore,
   type CtsViewState,
@@ -183,12 +184,30 @@ export function computeCtsMacroOutlineMap(params: {
   ctsSubtreeNodeIds: Set<number> | null
   ctsMacroSinkBindings: CtsMacroSinkBindings
   isDarkTheme: boolean
+  longestPathSinkClockMap?: Map<number, number> | null
+  focusedLongestClockId?: number | null
 }) {
-  const { ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsMacroSinkBindings, isDarkTheme } = params
+  const {
+    ctsPackStore,
+    ctsView,
+    ctsSubtreeNodeIds,
+    ctsMacroSinkBindings,
+    isDarkTheme,
+    longestPathSinkClockMap = null,
+    focusedLongestClockId = null,
+  } = params
     const out = new Map<string, { color: string; isSelected: boolean; isSibling: boolean; dimmed: boolean; primarySinkIdx: number | null; outOfBound: boolean }>()
-    if (!ctsPackStore || !ctsView?.enabled || !ctsView.showMacroSinks) return out
-    const activeClockIds = ctsPackStore.resolveActiveClockIds(ctsView)
-    const selSinkIdx = ctsView.selectedSinkIdx
+    const longestPathSinksOnly = Boolean(
+      ctsPackStore
+      && ctsView
+      && !ctsView.enabled
+      && ctsView.showLongestPathSinks !== false
+      && longestPathSinkClockMap
+      && longestPathSinkClockMap.size > 0,
+    )
+    if (!ctsPackStore || (!longestPathSinksOnly && (!ctsView?.enabled || !ctsView.showMacroSinks))) return out
+    const activeClockIds = longestPathSinksOnly ? null : ctsPackStore.resolveActiveClockIds(ctsView!)
+    const selSinkIdx = ctsView?.selectedSinkIdx ?? null
     const selSinkParent = selSinkIdx !== null && selSinkIdx >= 0 && selSinkIdx < ctsPackStore.sinks.count
       ? ctsPackStore.sinks.parentNodeId[selSinkIdx]
       : null
@@ -199,10 +218,11 @@ export function computeCtsMacroOutlineMap(params: {
       sinkIdx: number | null,
       parentNodeId: number,
       outOfBound: boolean,
+      focusDimmed = false,
     ) => {
       const isSel = selSinkIdx !== null && sinkIdx !== null && sinkIdx === selSinkIdx
       const isSib = selSinkParent !== null && parentNodeId === selSinkParent
-      const dimmed = selSinkIdx !== null && !isSel && !isSib
+      const dimmed = (selSinkIdx !== null && !isSel && !isSib) || (focusDimmed && !isSel)
       const prev = out.get(macroInst)
       if (!prev) {
         out.set(macroInst, { color, isSelected: isSel, isSibling: isSib, dimmed, primarySinkIdx: sinkIdx, outOfBound })
@@ -210,8 +230,8 @@ export function computeCtsMacroOutlineMap(params: {
       }
       const nextSel = prev.isSelected || isSel
       const nextSib = prev.isSibling || isSib
-      const nextDim = selSinkIdx !== null && !nextSel && !nextSib
-      const promoteColor = isSel || (!prev.isSelected && outOfBound && !prev.outOfBound)
+      const nextDim = prev.dimmed && dimmed
+      const promoteColor = isSel || (prev.dimmed && !dimmed) || (!prev.isSelected && outOfBound && !prev.outOfBound)
       out.set(macroInst, {
         color: promoteColor ? color : prev.color,
         isSelected: nextSel,
@@ -223,13 +243,21 @@ export function computeCtsMacroOutlineMap(params: {
     }
 
     for (const { macroInst, ms, sinkIdx } of ctsMacroSinkBindings.indexed) {
+      if (longestPathSinksOnly) {
+        const ownerCid = longestPathSinkClockMap!.get(ms.clock_id)
+        if (ownerCid === undefined) continue
+        const color = clockColorHex(ownerCid, isDarkTheme)
+        const focusDimmed = focusedLongestClockId !== null && ownerCid !== focusedLongestClockId
+        upsert(macroInst, color, sinkIdx, ms.parent_node_id, ms.out_of_bound, focusDimmed)
+        continue
+      }
       if (activeClockIds !== null && !activeClockIds.has(ms.clock_id)) continue
-      if (ctsView.selectedDepth !== null && ms.depth !== ctsView.selectedDepth) continue
-      if (ctsView.selectedBoundId !== null && ms.bound_id !== ctsView.selectedBoundId) continue
+      if (ctsView!.selectedDepth !== null && ms.depth !== ctsView!.selectedDepth) continue
+      if (ctsView!.selectedBoundId !== null && ms.bound_id !== ctsView!.selectedBoundId) continue
       if (ctsSubtreeNodeIds && ctsSubtreeNodeIds.size > 0 && !ctsSubtreeNodeIds.has(ms.parent_node_id)) continue
-      if (ctsView.latencyRangePs && ms.arrival_ps !== null && (ms.arrival_ps < ctsView.latencyRangePs[0] || ms.arrival_ps > ctsView.latencyRangePs[1])) continue
-      if (ctsView.skewRangePs && ms.skew_ps !== null && (ms.skew_ps < ctsView.skewRangePs[0] || ms.skew_ps > ctsView.skewRangePs[1])) continue
-      const color = resolveCtsSinkColorHex(ctsPackStore, ctsView, {
+      if (ctsView!.latencyRangePs && ms.arrival_ps !== null && (ms.arrival_ps < ctsView!.latencyRangePs[0] || ms.arrival_ps > ctsView!.latencyRangePs[1])) continue
+      if (ctsView!.skewRangePs && ms.skew_ps !== null && (ms.skew_ps < ctsView!.skewRangePs[0] || ms.skew_ps > ctsView!.skewRangePs[1])) continue
+      const color = resolveCtsSinkColorHex(ctsPackStore, ctsView!, {
         clockId: ms.clock_id,
         depth: ms.depth,
         parentNodeId: ms.parent_node_id,
@@ -245,20 +273,29 @@ export function computeCtsMacroOutlineMap(params: {
     const s = ctsPackStore.sinks
     for (const { macroInst, sinkIdx } of ctsMacroSinkBindings.spatial) {
       const cid = s.clockId[sinkIdx]
+      if (longestPathSinksOnly) {
+        const ownerCid = longestPathSinkClockMap!.get(cid)
+        if (ownerCid === undefined) continue
+        const color = clockColorHex(ownerCid, isDarkTheme)
+        const focusDimmed = focusedLongestClockId !== null && ownerCid !== focusedLongestClockId
+        const oob = (s.flags[sinkIdx] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0
+        upsert(macroInst, color, sinkIdx, s.parentNodeId[sinkIdx], oob, focusDimmed)
+        continue
+      }
       if (activeClockIds !== null && !activeClockIds.has(cid)) continue
       const dep = s.depth[sinkIdx]
-      if (ctsView.selectedDepth !== null && dep !== ctsView.selectedDepth) continue
+      if (ctsView!.selectedDepth !== null && dep !== ctsView!.selectedDepth) continue
       const bid = s.boundId[sinkIdx]
-      if (ctsView.selectedBoundId !== null && bid !== ctsView.selectedBoundId) continue
+      if (ctsView!.selectedBoundId !== null && bid !== ctsView!.selectedBoundId) continue
       const pNid = s.parentNodeId[sinkIdx]
       if (ctsSubtreeNodeIds && ctsSubtreeNodeIds.size > 0 && !ctsSubtreeNodeIds.has(pNid)) continue
       const arr = Number.isFinite(s.arrivalPs[sinkIdx]) ? s.arrivalPs[sinkIdx] : null
       const skw = Number.isFinite(s.skewPs[sinkIdx]) ? s.skewPs[sinkIdx] : null
       const slw = s.slewPs[sinkIdx] > 0 ? s.slewPs[sinkIdx] : null
-      if (ctsView.latencyRangePs && arr !== null && (arr < ctsView.latencyRangePs[0] || arr > ctsView.latencyRangePs[1])) continue
-      if (ctsView.skewRangePs && skw !== null && (skw < ctsView.skewRangePs[0] || skw > ctsView.skewRangePs[1])) continue
+      if (ctsView!.latencyRangePs && arr !== null && (arr < ctsView!.latencyRangePs[0] || arr > ctsView!.latencyRangePs[1])) continue
+      if (ctsView!.skewRangePs && skw !== null && (skw < ctsView!.skewRangePs[0] || skw > ctsView!.skewRangePs[1])) continue
       const oob = (s.flags[sinkIdx] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0
-      const color = resolveCtsSinkColorHex(ctsPackStore, ctsView, {
+      const color = resolveCtsSinkColorHex(ctsPackStore, ctsView!, {
         clockId: cid,
         depth: dep,
         parentNodeId: pNid,

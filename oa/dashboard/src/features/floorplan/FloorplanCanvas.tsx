@@ -6,7 +6,7 @@ import type { CellPackStore } from './cellPack'
 import { areCellsDistinguishable, CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } from './cellGl'
 import { type CtsPackStore, type CtsViewState } from './ctsPack'
 import { CtsOverlayRenderer } from './ctsGl'
-import { computeClockLongestPaths, type CtsClockLongestPath } from './canvas/ctsLongestPath'
+import { computeClockLongestPaths, resolveLongestPathSinkClockMap, type CtsClockLongestPath } from './canvas/ctsLongestPath'
 import { type CtsLongestPathHoverInfo } from './canvas/CtsLongestPathOverlay'
 import { NetRouteOverlayRenderer } from './netRouteGl'
 import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from './netRoutePack'
@@ -1920,6 +1920,7 @@ export function FloorplanCanvas({
     ctsView,
     ctsLongestPaths,
     showLongestPathGenPoints: ctsView?.showLongestPathGenPoints !== false,
+    showLongestPathSinks: ctsView?.showLongestPathSinks !== false,
     densityMapResult,
     vtLegendSpec,
     routingHeatmapResult,
@@ -2206,17 +2207,6 @@ export function FloorplanCanvas({
     [ctsPackStore, sandbox.effectiveMacros],
   )
 
-  const ctsMacroOutlineMap = useMemo(
-    () => computeCtsMacroOutlineMap({
-      ctsPackStore,
-      ctsView,
-      ctsSubtreeNodeIds,
-      ctsMacroSinkBindings,
-      isDarkTheme,
-    }),
-    [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsMacroSinkBindings, isDarkTheme],
-  )
-
   const [focusedLongestClockId, setFocusedLongestClockId] = useState<number | null>(null)
   const [hoveredLongestInfo, setHoveredLongestInfo] = useState<CtsLongestPathHoverInfo | null>(null)
 
@@ -2224,6 +2214,38 @@ export function FloorplanCanvas({
     () => computeClockLongestPaths(ctsPackStore, ctsView?.longestPathClockIds, isDarkTheme),
     [ctsPackStore, ctsView?.longestPathClockIds, isDarkTheme],
   )
+
+  const ctsLongestPathSinkClockMap = useMemo(
+    () => resolveLongestPathSinkClockMap(ctsPackStore, ctsView?.longestPathClockIds, focusedLongestClockId),
+    [ctsPackStore, ctsView?.longestPathClockIds, focusedLongestClockId],
+  )
+
+  const ctsLongestSinksActive = Boolean(
+    ctsPackStore
+    && ctsView
+    && !ctsView.enabled
+    && ctsView.showLongestPathSinks !== false
+    && ctsLongestPathSinkClockMap.size > 0,
+  )
+
+  const ctsMacroOutlineMap = useMemo(
+    () => computeCtsMacroOutlineMap({
+      ctsPackStore,
+      ctsView,
+      ctsSubtreeNodeIds,
+      ctsMacroSinkBindings,
+      isDarkTheme,
+      longestPathSinkClockMap: ctsLongestPathSinkClockMap,
+      focusedLongestClockId,
+    }),
+    [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsMacroSinkBindings, isDarkTheme, ctsLongestPathSinkClockMap, focusedLongestClockId],
+  )
+
+  useEffect(() => {
+    if (!ctsActive && !ctsLongestSinksActive && ctsHoveredSinkIdx !== null) {
+      onCtsHoverSink?.(null)
+    }
+  }, [ctsActive, ctsLongestSinksActive, ctsHoveredSinkIdx, onCtsHoverSink])
 
   useEffect(() => {
     if (focusedLongestClockId !== null && !ctsLongestPaths.some(p => p.clockId === focusedLongestClockId)) {
@@ -2264,19 +2286,19 @@ export function FloorplanCanvas({
   }
 
   const selectedSinkPath = useMemo(() => {
-    if (!ctsPackStore || !ctsView?.enabled || ctsView.selectedSinkIdx === null || ctsView.selectedSinkIdx === undefined) return []
+    if (!ctsPackStore || (!ctsView?.enabled && !ctsLongestSinksActive) || ctsView?.selectedSinkIdx === null || ctsView?.selectedSinkIdx === undefined) return []
     return ctsPackStore.getSinkPathToRoot(ctsView.selectedSinkIdx)
-  }, [ctsPackStore, ctsView?.enabled, ctsView?.selectedSinkIdx])
+  }, [ctsPackStore, ctsView?.enabled, ctsLongestSinksActive, ctsView?.selectedSinkIdx])
 
   const hoveredSinkRec = useMemo(() => {
-    if (!ctsPackStore || !ctsView?.enabled || ctsHoveredSinkIdx === null || ctsHoveredSinkIdx === undefined) return null
+    if (!ctsPackStore || (!ctsView?.enabled && !ctsLongestSinksActive) || ctsHoveredSinkIdx === null || ctsHoveredSinkIdx === undefined) return null
     return ctsPackStore.getSinkRecord(ctsHoveredSinkIdx)
-  }, [ctsPackStore, ctsView?.enabled, ctsHoveredSinkIdx])
+  }, [ctsPackStore, ctsView?.enabled, ctsLongestSinksActive, ctsHoveredSinkIdx])
 
   useLayoutEffect(() => {
     const canvas = ctsGlCanvasRef.current
     if (!canvas) return
-    if (!ctsPackStore || !ctsView?.enabled) {
+    if (!ctsPackStore || !ctsView || (!ctsView.enabled && !ctsLongestSinksActive)) {
       ctsRendererRef.current?.clear()
       return
     }
@@ -2296,8 +2318,10 @@ export function FloorplanCanvas({
       hoveredNodeId: ctsHoveredNodeId,
       hoveredSinkIdx: ctsHoveredSinkIdx,
       darkMode: isDarkTheme,
+      longestPathSinkClockMap: ctsLongestPathSinkClockMap,
+      focusedLongestClockId,
     })
-  }, [ctsPackStore, ctsView, ctsSubtreeNodeIds, ctsHoveredNodeId, ctsHoveredSinkIdx, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom, isDarkTheme])
+  }, [ctsPackStore, ctsView, ctsLongestSinksActive, ctsLongestPathSinkClockMap, focusedLongestClockId, ctsSubtreeNodeIds, ctsHoveredNodeId, ctsHoveredSinkIdx, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom, isDarkTheme])
 
   // ── Data Routes (DAFPNET1) WebGL2 overlay lifecycle, LOD loader & GPU draw ──
   const {
@@ -2701,6 +2725,8 @@ export function FloorplanCanvas({
     cellHoverZoomReady,
     cellHoverLayers,
     ctsActive,
+    ctsLongestSinksActive,
+    ctsLongestPathSinkClockMap,
     boundDrawMode,
     cellKindMask,
     clearSelection,
@@ -3322,6 +3348,7 @@ export function FloorplanCanvas({
           matchedAhbCount={matchedAhbCount}
           x1={x1}
           ctsActive={ctsActive}
+          ctsLongestSinksActive={ctsLongestSinksActive}
           layers={layers}
           effectiveBlockagesRes={effectiveBlockagesRes}
           blockageTransformDraft={blockageTransformDraft}
@@ -3428,6 +3455,7 @@ export function FloorplanCanvas({
           stopArrowPan={stopArrowPan}
           setCanvasDrag={setCanvasDrag}
           ctsActive={ctsActive}
+          ctsLongestSinksActive={ctsLongestSinksActive}
           effectiveBlockagesRes={effectiveBlockagesRes}
           selectedBlockageId={selectedBlockageId}
           blockageDrawKind={blockageDrawKind}

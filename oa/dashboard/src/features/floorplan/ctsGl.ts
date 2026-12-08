@@ -47,6 +47,8 @@ export interface CtsRenderParams {
   hoveredNodeId: number | null
   hoveredSinkIdx: number | null
   darkMode?: boolean
+  longestPathSinkClockMap?: Map<number, number> | null
+  focusedLongestClockId?: number | null
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -402,7 +404,22 @@ export class CtsOverlayRenderer {
   }
 
   render(store: CtsPackStore, params: CtsRenderParams): void {
-    const { width, height, vbX, vbY, vbW, vbH, zoom, view, subtreeNodeIds, hoveredNodeId, hoveredSinkIdx, darkMode = false } = params
+    const {
+      width,
+      height,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+      zoom,
+      view,
+      subtreeNodeIds,
+      hoveredNodeId,
+      hoveredSinkIdx,
+      darkMode = false,
+      longestPathSinkClockMap = null,
+      focusedLongestClockId = null,
+    } = params
     if (width <= 0 || height <= 0) return
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -413,7 +430,15 @@ export class CtsOverlayRenderer {
       this.canvas.height = fbH
     }
 
-    if (!view.enabled) {
+    const showFullSinks = view.enabled && view.showSinks
+    const drawLongestPathSinks = Boolean(
+      !showFullSinks
+      && view.showLongestPathSinks !== false
+      && longestPathSinkClockMap
+      && longestPathSinkClockMap.size > 0,
+    )
+
+    if (!view.enabled && !drawLongestPathSinks) {
       this.clear()
       return
     }
@@ -452,7 +477,7 @@ export class CtsOverlayRenderer {
 
     // ── 1. Optional Clock Routing wires (OFF by default) ─────────────────────
     const r = store.routes
-    const maxWires = (view.showTrunkRoutes || view.showLeafRoutes) ? r.count : 0
+    const maxWires = (view.enabled && (view.showTrunkRoutes || view.showLeafRoutes)) ? r.count : 0
     if (this.wireSegData.length < maxWires * 4) {
       this.wireSegData = new Float32Array(Math.max(maxWires * 4, 4096))
       this.wireRgbaData = new Float32Array(Math.max(maxWires * 4, 4096))
@@ -522,7 +547,8 @@ export class CtsOverlayRenderer {
     // ── 2. Crisp Rectangular Cell Outlines (Sinks + optional Clock Cells) ────
     const s = store.sinks
     const nd = store.nodes
-    const maxBoxes = (view.showSinks ? s.count + 4 : 4) + (view.showClockCells ? nd.count + 4 : 4)
+    const maxBoxes = ((showFullSinks || drawLongestPathSinks) ? s.count + 4 : 4)
+      + (view.enabled && view.showClockCells ? nd.count + 4 : 4)
     if (this.boxRectData.length < maxBoxes * 4) {
       this.boxRectData = new Float32Array(Math.max(maxBoxes * 4, 4096))
       this.boxRgbaData = new Float32Array(Math.max(maxBoxes * 4, 4096))
@@ -558,7 +584,7 @@ export class CtsOverlayRenderer {
       boxCount++
     }
 
-    if (view.showSinks) {
+    if (showFullSinks) {
       const pxPerUm = width / Math.max(1, vbW)
       const baseW = Math.min(26, Math.max(3.8, 3.2 * pxPerUm))
       const baseH = Math.min(16, Math.max(2.6, 1.8 * pxPerUm))
@@ -637,9 +663,49 @@ export class CtsOverlayRenderer {
 
         pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], strokeAlpha, borderPx, fillAlpha)
       }
+    } else if (drawLongestPathSinks && longestPathSinkClockMap) {
+      const pxPerUm = width / Math.max(1, vbW)
+      const baseW = Math.min(26, Math.max(4.2, 3.2 * pxPerUm))
+      const baseH = Math.min(16, Math.max(3.0, 1.8 * pxPerUm))
+      const baseBorder = Math.min(1.6, Math.max(1.1, 1.0 + (zoom - 1) * 0.08))
+
+      for (let i = 0; i < s.count; i++) {
+        const ownerCid = longestPathSinkClockMap.get(s.clockId[i])
+        if (ownerCid === undefined) continue
+        const x = s.xUm[i], y = s.yUm[i]
+        if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
+        const flg = s.flags[i]
+        const isMacroSink = (flg & CTS_SINK_FLAG_MACRO_CLK) !== 0
+        const rgb = clkRgb[ownerCid % clkRgb.length]
+        const isSel = i === selSinkIdx
+        const isHov = i === hoveredSinkIdx
+        const isSibling = selSinkParent !== null && s.parentNodeId[i] === selSinkParent
+        const dimmedByFocus =
+          focusedLongestClockId !== null
+          && focusedLongestClockId !== undefined
+          && ownerCid !== focusedLongestClockId
+          && !isSel
+          && !isHov
+        const dimmedBySel = selSinkIdx !== null && !isSel && !isHov && !isSibling
+        const dimmed = dimmedByFocus || dimmedBySel
+
+        const macroBaseW = isMacroSink ? Math.max(baseW * 1.55, 7.5) : baseW
+        const macroBaseH = isMacroSink ? Math.max(baseH * 1.55, 6.0) : baseH
+        const wPx = (isSel || isHov) ? Math.max(macroBaseW * 1.5, 9.5) : macroBaseW
+        const hPx = (isSel || isHov) ? Math.max(macroBaseH * 1.5, 7.5) : macroBaseH
+        const borderPx = (isSel || isHov)
+          ? 2.2
+          : isMacroSink
+            ? Math.max(1.7, baseBorder * 1.4)
+            : baseBorder
+        const strokeAlpha = dimmed ? 0.18 : (isSel || isHov || isMacroSink ? 0.98 : 0.90)
+        const fillAlpha = dimmed ? 0.02 : (isSel ? 0.38 : isMacroSink ? 0.34 : 0.18)
+
+        pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], strokeAlpha, borderPx, fillAlpha)
+      }
     }
 
-    if (view.showClockCells) {
+    if (view.enabled && view.showClockCells) {
       const pxPerUm = width / Math.max(1, vbW)
       const cW = Math.min(24, Math.max(7.0, 4.6 * pxPerUm))
       const cH = Math.min(16, Math.max(5.0, 3.0 * pxPerUm))
@@ -680,7 +746,7 @@ export class CtsOverlayRenderer {
           pushBox(x, y, wPx + 5, hPx + 5, focusRgb[0], focusRgb[1], focusRgb[2], 0.98, 1.8, 0.0)
         }
       }
-    } else if (view.selectedNodeId !== null || hoveredNodeId !== null) {
+    } else if (view.enabled && (view.selectedNodeId !== null || hoveredNodeId !== null)) {
       for (let i = 0; i < nd.count; i++) {
         const nid = nd.nodeId[i]
         if (nid !== view.selectedNodeId && nid !== hoveredNodeId) continue

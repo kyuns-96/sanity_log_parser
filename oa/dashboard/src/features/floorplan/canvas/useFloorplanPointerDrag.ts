@@ -32,6 +32,8 @@ export interface UseFloorplanPointerDragParams {
   cellHoverZoomReady: boolean
   cellHoverLayers: { entries: { nodeIds: Set<number>; color: string | null; label: string | null; groupName: string | null; bistGroup: string | null; isHighlightedLayer: boolean; }[]; nodeIdSets: Set<number>[]; bistNodeToGroup: Map<number, string>; }
   ctsActive: boolean
+  ctsLongestSinksActive: boolean
+  ctsLongestPathSinkClockMap: Map<number, number>
   boundDrawMode: boolean
   cellKindMask: number
   clearSelection: () => void
@@ -164,6 +166,8 @@ export function useFloorplanPointerDrag({
   cellHoverZoomReady,
   cellHoverLayers,
   ctsActive,
+  ctsLongestSinksActive,
+  ctsLongestPathSinkClockMap,
   boundDrawMode,
   cellKindMask,
   clearSelection,
@@ -929,6 +933,20 @@ export function useFloorplanPointerDrag({
         }
         return
       }
+      if (ctsLongestSinksActive && ctsPackStore && tool === 'inspect' && hoveredPinId === null) {
+        const hit = ctsPackStore.findNearestSinkForClockMap(ux, uy, Math.max(6, 10 * k), ctsLongestPathSinkClockMap)
+        if (hit !== null) {
+          clearHoveredCell()
+          if (hit !== ctsHoveredSinkIdx) onCtsHoverSink?.(hit)
+          if (stageRef.current) {
+            const r = stageRef.current.getBoundingClientRect()
+            setSinkTipPos({ x: e.clientX - r.left, y: e.clientY - r.top })
+          }
+          return
+        }
+        if (ctsHoveredSinkIdx !== null) onCtsHoverSink?.(null)
+        if (sinkTipPos) setSinkTipPos(null)
+      }
       if (sinkTipPos) {
         setSinkTipPos(null)
       }
@@ -1311,6 +1329,16 @@ export function useFloorplanPointerDrag({
             onCtsViewChange({ ...ctsView, selectedNodeId: ctsView.selectedNodeId === bestId ? null : bestId })
             return
           }
+        }
+        if (ctsView.selectedSinkIdx !== null) {
+          onCtsViewChange({ ...ctsView, selectedSinkIdx: null })
+        }
+      } else if (ctsLongestSinksActive && ctsPackStore && ctsView && onCtsViewChange && clientX !== undefined && clientY !== undefined) {
+        const [ux, uy] = clientToUm(clientX, clientY)
+        const hitSink = ctsPackStore.findNearestSinkForClockMap(ux, uy, Math.max(7, 11 * k), ctsLongestPathSinkClockMap)
+        if (hitSink !== null) {
+          onCtsViewChange({ ...ctsView, selectedSinkIdx: ctsView.selectedSinkIdx === hitSink ? null : hitSink })
+          return
         }
         if (ctsView.selectedSinkIdx !== null) {
           onCtsViewChange({ ...ctsView, selectedSinkIdx: null })

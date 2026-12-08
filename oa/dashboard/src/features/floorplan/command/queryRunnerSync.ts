@@ -684,6 +684,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             depth: lp.depth,
             arrival_ps: lp.arrivalPs,
             skew_ps: lp.skewPs,
+            sink_count: lp.sinkCount,
+            macro_sink_count: lp.macroSinkCount,
             sink_label: lp.sinkLabel,
             bbox: lp.bbox.map(v => Number(v.toFixed(1))),
           })),

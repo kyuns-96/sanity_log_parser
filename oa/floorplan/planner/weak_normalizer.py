@@ -44,6 +44,7 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "selected_node_id": "selectedNodeId",
     "longest_path_clocks": "longestPathClocks",
     "show_longest_path_gen_points": "showLongestPathGenPoints",
+    "show_longest_path_sinks": "showLongestPathSinks",
     "fit_longest_paths": "fitLongestPaths",
     "graph_mode": "graphMode",
     "from_index": "fromIndex",

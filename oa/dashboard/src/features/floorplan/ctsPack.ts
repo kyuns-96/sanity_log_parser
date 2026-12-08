@@ -219,6 +219,7 @@ export interface CtsViewState {
   longestPathClockIds?: number[] // multi-selected target clocks for routing-shaped longest path overlay
   longestPathClockNames?: string[] // optional target clock names for cross-project re-binding / preset persistence
   showLongestPathGenPoints?: boolean // default true: show generated clock point markers on longest paths
+  showLongestPathSinks?: boolean // default true: show sink pins/cells belonging to selected longest-path clocks
   colorBy: CtsColorMode
   subtreeBuckets?: number // target branch count for colorBy === 'subtree' (default 12)
   routeColorBy: CtsRouteColorMode
@@ -244,6 +245,7 @@ export const DEFAULT_CTS_VIEW_STATE: CtsViewState = {
   includeDerivedClocks: true,
   longestPathClockIds: [],
   showLongestPathGenPoints: true,
+  showLongestPathSinks: true,
   colorBy: 'depth',
   routeColorBy: 'depth',
   showBounds: true,
@@ -1344,6 +1346,34 @@ export class CtsPackStore {
       if (view.latencyRangePs && Number.isFinite(arr) && (arr < view.latencyRangePs[0] || arr > view.latencyRangePs[1])) continue
       const skw = s.skewPs[i]
       if (view.skewRangePs && Number.isFinite(skw) && (skw < view.skewRangePs[0] || skw > view.skewRangePs[1])) continue
+      const dx = s.xUm[i] - xUm
+      const dy = s.yUm[i] - yUm
+      const d2 = dx * dx + dy * dy
+      if (d2 <= bestD2) {
+        bestD2 = d2
+        bestIdx = i
+      }
+    }
+    return bestIdx >= 0 ? bestIdx : null
+  }
+
+  /**
+   * Find nearest clock sink pin/cell belonging to a selected Longest Path clock map
+   * (works even when full CTS overlay `view.enabled` is false, e.g. Step 3 CMU review).
+   */
+  findNearestSinkForClockMap(
+    xUm: number,
+    yUm: number,
+    maxDistUm: number,
+    rawClockToTargetClock: Map<number, number> | null | undefined,
+  ): number | null {
+    if (!rawClockToTargetClock || rawClockToTargetClock.size === 0) return null
+    const s = this.sinks
+    const maxD2 = maxDistUm * maxDistUm
+    let bestIdx = -1
+    let bestD2 = maxD2
+    for (let i = 0; i < s.count; i++) {
+      if (!rawClockToTargetClock.has(s.clockId[i])) continue
       const dx = s.xUm[i] - xUm
       const dy = s.yUm[i] - yUm
       const d2 = dx * dx + dy * dy

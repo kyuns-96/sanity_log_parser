@@ -167,6 +167,7 @@ export type FloorplanAction =
       selectedNodeId?: number | null
       longestPathClocks?: string[]
       showLongestPathGenPoints?: boolean
+      showLongestPathSinks?: boolean
       fitLongestPaths?: boolean
       showSinks?: boolean
       showMacroSinks?: boolean

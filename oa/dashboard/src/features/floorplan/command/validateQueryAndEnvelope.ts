@@ -546,7 +546,16 @@ export function describeActionShort(action: FloorplanAction): string {
       return '색칠 전체 초기화'
     }
     case 'color.manage': return `색칠·그룹 관리 (${action.operation})`
-    case 'cts.set_state': return action.enabled === false ? 'CTS 끄기' : `CTS${action.colorBy ? ` (${action.colorBy})` : ''}${action.clock ? ` · ${action.clock}` : ''}`
+    case 'cts.set_state':
+      if (action.enabled === false && action.longestPathClocks === undefined && action.showLongestPathSinks === undefined) {
+        return 'CTS 끄기'
+      }
+      if (action.longestPathClocks !== undefined) {
+        return action.longestPathClocks.length
+          ? `CTS Longest Path (${action.longestPathClocks.slice(0, 2).join(', ')}${action.longestPathClocks.length > 2 ? ` 외 ${action.longestPathClocks.length - 2}` : ''})`
+          : 'CTS Longest Path 해제'
+      }
+      return `CTS${action.colorBy ? ` (${action.colorBy})` : ''}${action.clock ? ` · ${action.clock}` : ''}${action.showLongestPathSinks !== undefined ? (action.showLongestPathSinks ? ' · Sink 표시' : ' · Sink 숨김') : ''}`
     case 'cts.focus_sink': return `CTS Sink (${action.mode})`
     case 'cts.open_tab': return `CTS ${action.tab} 탭`
     case 'cts.open_tree_split': return 'CTS Tree 분할 창 열기'

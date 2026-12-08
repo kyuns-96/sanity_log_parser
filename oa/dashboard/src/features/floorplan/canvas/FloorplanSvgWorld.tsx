@@ -63,6 +63,7 @@ export interface FloorplanSvgWorldProps {
   matchedAhbCount: number
   x1: number
   ctsActive: boolean
+  ctsLongestSinksActive?: boolean
   layers: Record<CanvasLayerKey, boolean>
   effectiveBlockagesRes: { active: EditableBlockage[]; deletedDef: EditableBlockage[]; modifiedCount: number; }
   blockageTransformDraft: BlockageTransformDraft | null
@@ -171,6 +172,7 @@ export function FloorplanSvgWorld({
   matchedAhbCount,
   x1,
   ctsActive,
+  ctsLongestSinksActive = false,
   layers,
   effectiveBlockagesRes,
   blockageTransformDraft,
@@ -615,7 +617,7 @@ export function FloorplanSvgWorld({
               (ahbHighlightInsts.has(m.inst_name) || ahbHighlightInsts.has(shortName)),
             )
             const accentCol = modLayer ? modLayer.color : bCol
-            const ctsMacroEntry = ctsActive ? ctsMacroOutlineMap.get(m.inst_name) : undefined
+            const ctsMacroEntry = (ctsActive || ctsLongestSinksActive) ? ctsMacroOutlineMap.get(m.inst_name) : undefined
             const ctsMacroCol = ctsMacroEntry?.color
             const ctsMacroDimmed = Boolean(ctsMacroEntry?.dimmed)
             const line = hasCollision
@@ -628,7 +630,10 @@ export function FloorplanSvgWorld({
                     ? '#7c3aed'
                     : m.locked
                       ? 'var(--fp-locked)'
-                      : accentCol || (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`)
+                      : accentCol
+                        || (ctsLongestSinksActive && ctsMacroCol
+                          ? (ctsMacroDimmed ? hexWithAlpha(ctsMacroCol, 0.38) : ctsMacroCol)
+                          : (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`))
             const isMacroFilled = Boolean(modLayer && modLayer.fillStyle === 'fill')
             const fill = ctsActive
               ? (ctsMacroCol
@@ -649,7 +654,16 @@ export function FloorplanSvgWorld({
                   ? hexWithAlpha(bCol, isBistFocused ? Math.min(0.56, Math.max(0.26, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.20, cellOpacity * 0.42)))
                   : isAhbHighlighted
                     ? '#7c3aed18'
-                    : `var(--fp-${kind}-fill)`
+                    : (ctsLongestSinksActive && ctsMacroCol)
+                      ? hexWithAlpha(
+                          ctsMacroCol,
+                          ctsMacroEntry?.isSelected
+                            ? (isDarkTheme ? 0.32 : 0.22)
+                            : ctsMacroDimmed
+                              ? (isDarkTheme ? 0.06 : 0.04)
+                              : (isDarkTheme ? 0.20 : 0.12),
+                        )
+                      : `var(--fp-${kind}-fill)`
             const [hl, hb, hr, ht] = m.halo_um
             const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
             const haloPoints = isPoly && worldPoly && hasHalo
@@ -695,7 +709,9 @@ export function FloorplanSvgWorld({
                         ? 1.5
                         : modLayer || bCol
                           ? 1.35
-                          : 1
+                          : (ctsLongestSinksActive && ctsMacroCol)
+                            ? (ctsMacroEntry?.isSelected ? 2.5 : ctsMacroDimmed ? 1.2 : 2.1)
+                            : 1
             const selPolyPoints = isSelected && worldPoly
               ? offsetPolygonHalo(worldPoly, [px(3), px(3), px(3), px(3)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
               : ''
@@ -954,7 +970,7 @@ export function FloorplanSvgWorld({
           })()}
 
           {/* Selected Sink Pin Root → Sink Clock Path Trace & Hovered Sink Cross-Probe Frame */}
-          {ctsActive && selectedSinkPath.length > 0 && (
+          {(ctsActive || ctsLongestSinksActive) && selectedSinkPath.length > 0 && (
             <g pointerEvents="none" className="fp-cts-trace-layer">
               {selectedSinkPath.length >= 2 && (
                 <polyline
@@ -1008,7 +1024,7 @@ export function FloorplanSvgWorld({
               ))}
             </g>
           )}
-          {ctsActive && hoveredSinkRec && hoveredSinkRec.sinkIdx !== ctsView?.selectedSinkIdx && (
+          {(ctsActive || ctsLongestSinksActive) && hoveredSinkRec && hoveredSinkRec.sinkIdx !== ctsView?.selectedSinkIdx && (
             <g pointerEvents="none" transform={screen(hoveredSinkRec.xUm, -hoveredSinkRec.yUm)}>
               <rect x={-7} y={-5.5} width={14} height={11} rx={1.5} fill="none" stroke="var(--fp-cts-trace-ink)" strokeWidth={1.8} />
             </g>

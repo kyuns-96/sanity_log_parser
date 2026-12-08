@@ -236,6 +236,7 @@ def sanitize_cts_view(raw: Any, *, strip_design_specific: bool = False) -> dict[
         "includeDerivedClocks": bool(raw.get("includeDerivedClocks", True)),
         "longestPathClockIds": [],
         "showLongestPathGenPoints": bool(raw.get("showLongestPathGenPoints", True)),
+        "showLongestPathSinks": bool(raw.get("showLongestPathSinks", True)),
         "colorBy": color_by,
         "routeColorBy": route_color_by,
         "showBounds": bool(raw.get("showBounds", True)),

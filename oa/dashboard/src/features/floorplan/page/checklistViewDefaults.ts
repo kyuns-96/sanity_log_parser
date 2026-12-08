@@ -238,6 +238,7 @@ export function buildDefaultChecklistViewForItem(params: {
           enabled: false,
           longestPathClockIds: [],
           showLongestPathGenPoints: true,
+          showLongestPathSinks: true,
         },
       }
     }

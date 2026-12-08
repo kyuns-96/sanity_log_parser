@@ -47,7 +47,7 @@ _REVIEW_PINS_ROUTES_CELLS_SECTION = """
 
 _REVIEW_CTS_SECTION = """
 CTS Actions (has_cts_pack=true일 때만):
-- cts.set_state{enabled?,clock?,includeDerivedClocks?,colorBy?:"depth"|"subtree"|"icg"|"latency"|"skew"|"slew"|"clock"|"bound",routeColorBy?:"metal"|"depth"|"clock"|"trunk_leaf",subtreeBuckets?:8|12|20,selectedNodeId?,longestPathClocks?:[...],showLongestPathGenPoints?,fitLongestPaths?,showSinks?,showMacroSinks?,showBounds?,showClockCells?,showTrunkRoutes?,showLeafRoutes?,highlightNdrShield?,selectedDepth?,latencyRangePs?,skewRangePs?,boundName?}
+- cts.set_state{enabled?,clock?,includeDerivedClocks?,colorBy?:"depth"|"subtree"|"icg"|"latency"|"skew"|"slew"|"clock"|"bound",routeColorBy?:"metal"|"depth"|"clock"|"trunk_leaf",subtreeBuckets?:8|12|20,selectedNodeId?,longestPathClocks?:[...],showLongestPathGenPoints?,showLongestPathSinks?,fitLongestPaths?,showSinks?,showMacroSinks?,showBounds?,showClockCells?,showTrunkRoutes?,showLeafRoutes?,highlightNdrShield?,selectedDepth?,latencyRangePs?,skewRangePs?,boundName?}
 - cts.focus_sink{mode:"worst_latency"|"worst_skew"|"oob"|"index",sinkIdx?,clock?,minZoom?}, cts.open_tab{tab:"overview"|"sinks"|"tree"}, cts.open_tree_split{axis?:"row"|"col",graphMode?:"hierarchy"|"latency"|"levels"|"hist"}"""
 
 _REVIEW_BOUND_SECTION = """

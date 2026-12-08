@@ -2907,6 +2907,13 @@ export function FloorplanInspector({
                                 {lp.arrivalPs !== null ? `${lp.arrivalPs.toFixed(1)}ps` : `L${lp.depth}`}
                                 {' · '}
                                 {Math.round(lp.totalManhattanUm).toLocaleString()}µm
+                                {lp.sinkCount > 0 && (
+                                  <>
+                                    {' · '}
+                                    Sink {lp.sinkCount.toLocaleString()}
+                                    {lp.macroSinkCount > 0 ? ` (M${lp.macroSinkCount})` : ''}
+                                  </>
+                                )}
                               </span>
                             </div>
                             {lp.generatedPoints.length > 0 && (
