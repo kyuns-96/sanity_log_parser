@@ -92,10 +92,14 @@ function toSegments(busId: string, pts: SvgPt[]): Seg[] {
 /**
  * For every bus, the smallest perpendicular distance (µm) to a parallel segment of another bus that
  * runs alongside it for at least `minOverlap` µm. Buses without close neighbours get `Infinity`.
+ * Segments closer than `sharedTol` share one track on purpose (unrelated buses in one channel, or
+ * buses leaving the same port together); thinning the lines cannot separate them, so they are
+ * ignored instead of shrinking the whole bus to a hairline.
  */
 export function computeBusTrackPitchUm(
   routes: { busId: string; points: SvgPt[] }[],
   minOverlap: number,
+  sharedTol = 0,
 ): Map<string, number> {
   const segs: Seg[] = []
   for (const r of routes) segs.push(...toSegments(r.busId, r.points))
@@ -118,7 +122,7 @@ export function computeBusTrackPitchUm(
       } else {
         continue
       }
-      if (along < minOverlap) continue
+      if (along < minOverlap || dist < sharedTol) continue
       if (dist < (pitch.get(s.busId) ?? Infinity)) pitch.set(s.busId, dist)
       if (dist < (pitch.get(t.busId) ?? Infinity)) pitch.set(t.busId, dist)
     }

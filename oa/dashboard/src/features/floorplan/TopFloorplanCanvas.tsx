@@ -413,6 +413,7 @@ export function TopFloorplanCanvas({
       computeBusTrackPitchUm(
         [...busSvgPoints].map(([busId, points]) => ({ busId, points })),
         Math.max(4, Math.min(dieW, dieH) * 0.01),
+        Math.max(1, Math.min(dieW, dieH) * 0.0025),
       ),
     [busSvgPoints, dieW, dieH],
   )
