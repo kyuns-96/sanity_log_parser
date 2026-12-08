@@ -928,6 +928,19 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
         if atype == "top.set_view":
             if "snapGridUm" not in norm and "gridUm" in norm:
                 norm["snapGridUm"] = norm.pop("gridUm")
+            if isinstance(norm.get("layers"), dict):
+                # Weak-model spellings of the name-display layers (keys compared without case, _ or -).
+                layer_alias = {
+                    "macronames": "macroLabels", "macrolabel": "macroLabels", "macrolabels": "macroLabels",
+                    "iplabels": "macroLabels", "ipnames": "macroLabels",
+                    "hardiplabels": "macroLabels", "hardipnames": "macroLabels",
+                    "leafname": "leafNames", "leafnames": "leafNames", "leafonly": "leafNames",
+                    "shortnames": "leafNames", "cellnameonly": "leafNames", "leafcellname": "leafNames",
+                }
+                norm["layers"] = {
+                    layer_alias.get(str(k).strip().lower().replace("-", "").replace("_", ""), k): v
+                    for k, v in norm["layers"].items()
+                }
             if isinstance(norm.get("tool"), str):
                 t_raw = norm["tool"].strip().lower().replace("-", "_").replace(" ", "")
                 norm["tool"] = {

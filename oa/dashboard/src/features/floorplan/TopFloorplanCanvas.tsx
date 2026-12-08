@@ -114,6 +114,7 @@ import {
   svgPointsAttr,
   svgRectCorners,
   toggleLockTopSubblocks,
+  leafInstName,
   type SvgClipRect,
   type TopCanvasLayers,
   type TopCanvasTool,
@@ -519,7 +520,7 @@ export function TopFloorplanCanvas({
     const fontPx = 10
     const padPx = 6
     const hPx = 17
-    const instName = (inst: string) => (inst === TOP_IO_INST ? 'TOP IO' : inst)
+    const instName = (inst: string) => (inst === TOP_IO_INST ? 'TOP IO' : layers.leafNames ? leafInstName(inst) : inst)
     const texts = new Map<string, { main: string; compactMain: string; bits: string }>()
     const requests: BusLabelRequest[] = []
     for (const b of visibleBuses) {
@@ -605,7 +606,7 @@ export function TopFloorplanCanvas({
       })
     }
     return out
-  }, [layers.buses, layers.labels, labelScale, visibleBuses, selectedBusId, selectedInst, busSvgPoints, plan.subblocks, dieW, dieH])
+  }, [layers.buses, layers.labels, layers.leafNames, labelScale, visibleBuses, selectedBusId, selectedInst, busSvgPoints, plan.subblocks, dieW, dieH])
 
   const selectedSb = useMemo(
     () => plan.subblocks.find(s => s.inst_name === selectedInst) || null,
@@ -1891,6 +1892,22 @@ export function TopFloorplanCanvas({
   }, [visibleBuses, busSvgPoints, dieH])
 
   const hasBusSpotlight = Boolean(selectedBusId || hoveredBusId || (selectedInst && (focusConnectedOnly || tool === 'bus')))
+  // Focus, opacity and stroke width of one bus line, shared by its casing and its line.
+  const busStrokeStyle = (bus: ResolvedTopBusGeometry) => {
+    const isBusFocused =
+      bus.link.id === selectedBusId ||
+      bus.link.id === hoveredBusId ||
+      (Boolean(selectedInst) && (bus.link.src_inst === selectedInst || bus.link.dst_inst === selectedInst))
+    const dimmed = hasBusSpotlight && !isBusFocused
+    // A selected block isolates its own buses: everything else nearly disappears.
+    const opacity = dimmed ? (selectedInst ? 0.06 : 0.14) : isBusFocused ? 1 : 0.85
+    // Width grows with log2(bit width) but never exceeds the gap to the neighbouring track,
+    // so parallel buses in a crowded channel stay visibly separate.
+    const basePx = Math.min(5, Math.max(1.5, 1.2 + 0.42 * Math.log2(Math.max(1, bus.link.bit_width))))
+    const pitchPx = (busTrackPitchUm.get(bus.link.id) ?? Infinity) * effScale
+    const widthPx = Math.max(1.3, Math.min(basePx, pitchPx * 0.7)) + (isBusFocused ? 0.8 : 0)
+    return { isBusFocused, opacity, widthPx }
+  }
   const liveHudSb = liveHud ? plan.subblocks.find(s => s.inst_name === liveHud.inst) : null
   const liveHudUtil = liveHudSb ? utilByInst.get(liveHudSb.inst_name) : null
   const liveHudMacroLayout = liveHudSb ? macroLayoutsByInst[liveHudSb.inst_name] : undefined
@@ -2396,7 +2413,7 @@ export function TopFloorplanCanvas({
                   )}
 
                   {/* Center block card label + Live Utilization Badge (fixed screen-pixel font via scale(invS)) */}
-                  {layers.labels && (() => {
+                  {layers.labels && (sb.kind !== 'macro' || layers.macroLabels) && (() => {
                     const cx = (wx0 + wx1) * 0.5
                     const cySvg = dieH - (wy0 + wy1) * 0.5
                     const screenW = bw * effScale
@@ -2457,7 +2474,7 @@ export function TopFloorplanCanvas({
                               fontWeight={700}
                               fill={isDark ? '#f8fafc' : '#0f172a'}
                             >
-                              {sb.inst_name}
+                              {layers.leafNames ? leafInstName(sb.inst_name) : sb.inst_name}
                             </text>
                             {screenH >= 52 && (
                               <text
@@ -2502,24 +2519,39 @@ export function TopFloorplanCanvas({
               )
             })}
 
+            {/* Casing: every bus line first gets a thin band of the die colour, all before any line, so
+                lines lift off block outlines, halos and the grid without ever covering each other. */}
+            {layers.buses && (
+              <g pointerEvents="none">
+                {visibleBuses.map(bus => {
+                  const bGeom = busGeomById.get(bus.link.id)
+                  if (!bGeom || !bboxIntersectsRect(bGeom.svgBbox.x0, bGeom.svgBbox.y0, bGeom.svgBbox.x1, bGeom.svgBbox.y1, clipRect)) {
+                    return null
+                  }
+                  const { opacity, widthPx } = busStrokeStyle(bus)
+                  return (
+                    <path
+                      key={bus.link.id}
+                      d={bGeom.d}
+                      fill="none"
+                      stroke={dieFill}
+                      strokeWidth={(widthPx + 2.4) * invS}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      opacity={opacity}
+                    />
+                  )
+                })}
+              </g>
+            )}
+
             {/* Port / Bus Connectivity Overlay: one colour per bus, width ∝ bit count, no arrowheads. */}
             {layers.buses && visibleBuses.map(bus => {
               const bGeom = busGeomById.get(bus.link.id)
               if (!bGeom || !bboxIntersectsRect(bGeom.svgBbox.x0, bGeom.svgBbox.y0, bGeom.svgBbox.x1, bGeom.svgBbox.y1, clipRect)) {
                 return null
               }
-              const isBusFocused =
-                bus.link.id === selectedBusId ||
-                bus.link.id === hoveredBusId ||
-                (Boolean(selectedInst) && (bus.link.src_inst === selectedInst || bus.link.dst_inst === selectedInst))
-              const dimmed = hasBusSpotlight && !isBusFocused
-              // A selected block isolates its own buses: everything else nearly disappears.
-              const opacity = dimmed ? (selectedInst ? 0.06 : 0.14) : isBusFocused ? 1 : 0.85
-              // Width grows with log2(bit width) but never exceeds the gap to the neighbouring track,
-              // so parallel buses in a crowded channel stay visibly separate.
-              const basePx = Math.min(5, Math.max(1.5, 1.2 + 0.42 * Math.log2(Math.max(1, bus.link.bit_width))))
-              const pitchPx = (busTrackPitchUm.get(bus.link.id) ?? Infinity) * effScale
-              const widthPx = Math.max(1.3, Math.min(basePx, pitchPx * 0.7)) + (isBusFocused ? 0.8 : 0)
+              const { isBusFocused, opacity, widthPx } = busStrokeStyle(bus)
               const thickness = widthPx * invS
               const { pts, d } = bGeom
               const strokeCol = topBusDisplayColor(bus.color, isDark)
@@ -2588,18 +2620,37 @@ export function TopFloorplanCanvas({
                     />
                   )}
 
-                  {/* Endpoint port dots */}
-                  {[bus.srcWorld, bus.dstWorld].map((p, i) => (
-                    <circle
-                      key={i}
-                      cx={p[0]}
-                      cy={dieH - p[1]}
-                      r={Math.max(2.4, widthPx * 0.8) * invS}
-                      fill={strokeCol}
-                      stroke={isDark ? '#0f172a' : '#ffffff'}
-                      strokeWidth={1 * invS}
-                    />
-                  ))}
+                  {/* Endpoint port dots on the real port; where the line start was spread off it for
+                      readability, a short tick along the block edge joins the two. */}
+                  {([
+                    [bus.srcWorld, bus.srcPortWorld],
+                    [bus.dstWorld, bus.dstPortWorld],
+                  ] as const).map(([p, port], i) => {
+                    const q = port ?? p
+                    return (
+                      <g key={i}>
+                        {port && (
+                          <line
+                            x1={p[0]}
+                            y1={dieH - p[1]}
+                            x2={q[0]}
+                            y2={dieH - q[1]}
+                            stroke={strokeCol}
+                            strokeWidth={Math.max(1.2, widthPx * 0.6) * invS}
+                            strokeLinecap="round"
+                          />
+                        )}
+                        <circle
+                          cx={q[0]}
+                          cy={dieH - q[1]}
+                          r={Math.max(2.4, widthPx * 0.8) * invS}
+                          fill={strokeCol}
+                          stroke={isDark ? '#0f172a' : '#ffffff'}
+                          strokeWidth={1 * invS}
+                        />
+                      </g>
+                    )
+                  })}
 
                 </g>
               )
@@ -2616,10 +2667,7 @@ export function TopFloorplanCanvas({
                   return null
                 }
               }
-              const isBusFocused =
-                bus.link.id === selectedBusId ||
-                bus.link.id === hoveredBusId ||
-                (Boolean(selectedInst) && (bus.link.src_inst === selectedInst || bus.link.dst_inst === selectedInst))
+              const { isBusFocused } = busStrokeStyle(bus)
               const dimmed = hasBusSpotlight && !isBusFocused
               const strokeCol = topBusDisplayColor(bus.color, isDark)
               return (

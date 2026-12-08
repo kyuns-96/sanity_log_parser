@@ -316,6 +316,9 @@ export interface ResolvedTopBusGeometry {
   dstSpanWorld: [[number, number], [number, number]] | null
   srcWorldSide: 'L' | 'R' | 'B' | 'T' | null
   dstWorldSide: 'L' | 'R' | 'B' | 'T' | null
+  /** The real port position when the drawn endpoint (`srcWorld`) was spread off it for readability. */
+  srcPortWorld?: [number, number]
+  dstPortWorld?: [number, number]
   manhattanUm: number
   euclideanUm: number
   facing: BusFacingStatus
@@ -2085,11 +2088,14 @@ export function resolveAllTopBuses(
   }
 
   // Explicit block ports that (nearly) coincide on one block edge: spread them a little so each bus
-  // leaves from its own point instead of all from one. Each bunch is ordered by where its far ends
-  // lie (seen from the port, far end taken a little inside its own block) so the fan nests
-  // instead of crossing; a bunch spreads around its centre and stays on its edge.
+  // leaves from its own point instead of all from one, staying as true to the real ports as the gap
+  // allows. Each bunch is ordered by where its far ends lie (seen from the port, far end taken a
+  // little inside its own block) so the fan nests instead of crossing. Positions are the closest
+  // ones a gap apart in that order: moving inside a bus's own pin range is nearly free, moving off
+  // it costs, so a bus with room among its own pins makes way for one without. Lengths and facing
+  // stay measured from the real ports (`srcPortWorld`).
   {
-    const portGap = topBusTrackGapUm(plan.die_width_um, plan.die_height_um) * 1.25
+    const portGap = topBusTrackGapUm(plan.die_width_um, plan.die_height_um) * 1.1
     const sideOf = (bus: ResolvedTopBusGeometry, end: 'src' | 'dst') => (end === 'src' ? bus.srcWorldSide : bus.dstWorldSide)
     const instOf = (bus: ResolvedTopBusGeometry, end: 'src' | 'dst') => (end === 'src' ? bus.link.src_inst : bus.link.dst_inst)
     const pointOf = (bus: ResolvedTopBusGeometry, end: 'src' | 'dst') => (end === 'src' ? bus.srcWorld : bus.dstWorld)
@@ -2098,7 +2104,7 @@ export function resolveAllTopBuses(
       const s = inst === TOP_IO_INST ? flipEdge(side) : side
       return s === 'L' ? [-1, 0] : s === 'R' ? [1, 0] : s === 'B' ? [0, -1] : [0, 1]
     }
-    type PortEnd = { busIdx: number; end: 'src' | 'dst'; along: number; lo: number; hi: number }
+    type PortEnd = { busIdx: number; end: 'src' | 'dst'; along: number; lo: number; hi: number; pinLo: number; pinHi: number }
     const edges = new Map<string, PortEnd[]>()
     out.forEach((bus, busIdx) => {
       for (const end of ['src', 'dst'] as const) {
@@ -2125,9 +2131,14 @@ export function resolveAllTopBuses(
           hi = Math.max(la, lb)
           break
         }
+        // The bus's own pin range along the edge (a lone pin or a bare point is just its position).
+        const span = end === 'src' ? bus.srcSpanWorld : bus.dstSpanWorld
+        const k = vert ? 1 : 0
+        const pinLo = span ? Math.max(lo, Math.min(along, span[0][k], span[1][k])) : along
+        const pinHi = span ? Math.min(hi, Math.max(along, span[0][k], span[1][k])) : along
         const key = `${inst}|${side}|${Math.round(fixed * 10)}|${Math.round(lo * 10)}|${Math.round(hi * 10)}`
         const list = edges.get(key) ?? []
-        list.push({ busIdx, end, along, lo, hi })
+        list.push({ busIdx, end, along, lo, hi, pinLo, pinHi })
         edges.set(key, list)
       }
     })
@@ -2148,69 +2159,80 @@ export function resolveAllTopBuses(
       const vert = side === 'L' || side === 'R'
       return Math.atan2(vert ? fy : fx, fx * n[0] + fy * n[1])
     }
+    // Slope of one port's cost at position `x`: off its own pins (weight 1), off the edge (hard),
+    // and a faint pull to its real position so it moves inside its pins only as far as needed.
+    const slope = (e: PortEnd, x: number) =>
+      (x < e.pinLo ? x - e.pinLo : x > e.pinHi ? x - e.pinHi : 0) +
+      0.01 * (x - e.along) +
+      1e4 * (x < e.lo ? x - e.lo : x > e.hi ? x - e.hi : 0)
     for (const list of edges.values()) {
       if (list.length < 2) continue
       list.sort((a, b) => a.along - b.along)
-      const lo = list[0].lo
-      const hi = list[0].hi
-      // Bunches of ports closer than the gap, each fanned in order; neighbours that the spreading
-      // brings within the gap join the bunch (centred on the mean of their original positions).
-      type Bunch = { items: PortEnd[]; sum: number; start: number }
-      const bunches: Bunch[] = []
+      // Bunches of ports closer than the gap, each fanned in order.
+      const order: PortEnd[] = []
+      let bunch: PortEnd[] = []
+      const flush = () => {
+        if (bunch.length > 1) {
+          const ref = bunch.reduce((t, e) => t + e.along, 0) / bunch.length
+          const keys = new Map(bunch.map(e => [e, fanKey(e, ref)] as const))
+          bunch.sort((x, y) => keys.get(x)! - keys.get(y)! || x.along - y.along || out[x.busIdx].link.id.localeCompare(out[y.busIdx].link.id))
+        }
+        order.push(...bunch)
+        bunch = []
+      }
       for (const e of list) {
-        const last = bunches[bunches.length - 1]
-        const prev = last?.items[last.items.length - 1]
-        if (last && prev && e.along - prev.along < portGap - 1e-6) {
-          last.items.push(e)
-          last.sum += e.along
-        } else bunches.push({ items: [e], sum: e.along, start: e.along })
+        if (bunch.length > 0 && e.along - bunch[bunch.length - 1].along >= portGap - 1e-6) flush()
+        bunch.push(e)
       }
-      for (const b of bunches) {
-        if (b.items.length < 2) continue
-        const ref = b.sum / b.items.length
-        const keys = new Map(b.items.map(e => [e, fanKey(e, ref)] as const))
-        b.items.sort((x, y) => keys.get(x)! - keys.get(y)! || x.along - y.along || out[x.busIdx].link.id.localeCompare(out[y.busIdx].link.id))
-      }
-      const gapOf = (b: Bunch) => (b.items.length < 2 ? portGap : Math.min(portGap, (hi - lo) / (b.items.length + 1)))
-      const place = (b: Bunch) => {
-        if (b.items.length < 2) {
-          b.start = b.sum
-          return
+      flush()
+      // Closest positions at least `g` apart in that order: with q_k = p_k - k·g the order becomes
+      // q non-decreasing, solved by pooling adjacent violators; a pool's position zeroes its summed
+      // (monotone) cost slope, found by bisection.
+      const g = Math.min(portGap, (list[0].hi - list[0].lo) / (order.length + 1))
+      const solve = (from: number, to: number): number => {
+        let a = Infinity
+        let b = -Infinity
+        for (let k = from; k <= to; k++) {
+          const e = order[k]
+          a = Math.min(a, Math.min(e.along, e.pinLo, e.lo) - k * g - 1)
+          b = Math.max(b, Math.max(e.along, e.pinHi, e.hi) - k * g + 1)
         }
-        const g = gapOf(b)
-        const width = g * (b.items.length - 1)
-        const margin = Math.min(portGap * 0.5, (hi - lo - width) * 0.5)
-        b.start = Math.min(Math.max(b.sum / b.items.length - width * 0.5, lo + margin), hi - margin - width)
+        for (let it = 0; it < 60; it++) {
+          const m = 0.5 * (a + b)
+          let d = 0
+          for (let k = from; k <= to; k++) d += slope(order[k], m + k * g)
+          if (d > 0) b = m
+          else a = m
+        }
+        return 0.5 * (a + b)
       }
-      bunches.forEach(place)
-      for (let merged = true; merged; ) {
-        merged = false
-        for (let i = 0; i + 1 < bunches.length; i++) {
-          const a = bunches[i]
-          const b = bunches[i + 1]
-          if (a.start + gapOf(a) * (a.items.length - 1) + portGap <= b.start + 1e-6) continue
-          a.items.push(...b.items)
-          a.sum += b.sum
-          bunches.splice(i + 1, 1)
-          place(a)
-          merged = true
-          break
+      const pools: { from: number; to: number; q: number }[] = []
+      for (let k = 0; k < order.length; k++) {
+        pools.push({ from: k, to: k, q: solve(k, k) })
+        while (pools.length > 1 && pools[pools.length - 2].q > pools[pools.length - 1].q) {
+          const top = pools.pop()!
+          const prev = pools[pools.length - 1]
+          prev.to = top.to
+          prev.q = solve(prev.from, prev.to)
         }
       }
-      for (const b of bunches) {
-        if (b.items.length < 2) continue
-        const g = gapOf(b)
-        b.items.forEach((e, k) => {
-          const pos = b.start + g * k
-          if (Math.abs(pos - e.along) < 1e-6) return
+      for (const pool of pools) {
+        for (let k = pool.from; k <= pool.to; k++) {
+          const e = order[k]
+          const pos = pool.q + k * g
+          if (Math.abs(pos - e.along) < 0.01) continue
           const bus = out[e.busIdx]
           const side = sideOf(bus, e.end)!
           const p = pointOf(bus, e.end)
           const moved: [number, number] = side === 'L' || side === 'R' ? [p[0], pos] : [pos, p[1]]
-          if (e.end === 'src') bus.srcWorld = moved
-          else bus.dstWorld = moved
-          touchedBusIndices.add(e.busIdx)
-        })
+          if (e.end === 'src') {
+            bus.srcPortWorld = bus.srcPortWorld ?? p
+            bus.srcWorld = moved
+          } else {
+            bus.dstPortWorld = bus.dstPortWorld ?? p
+            bus.dstWorld = moved
+          }
+        }
       }
     }
   }
@@ -2220,13 +2242,15 @@ export function resolveAllTopBuses(
 
   for (const idx of touchedBusIndices) {
     const bus = out[idx]
-    const dx = Math.abs(bus.dstWorld[0] - bus.srcWorld[0])
-    const dy = Math.abs(bus.dstWorld[1] - bus.srcWorld[1])
+    const S = bus.srcPortWorld ?? bus.srcWorld
+    const D = bus.dstPortWorld ?? bus.dstWorld
+    const dx = Math.abs(D[0] - S[0])
+    const dy = Math.abs(D[1] - S[1])
     bus.manhattanUm = Math.round((dx + dy) * 10) / 10
     bus.euclideanUm = Math.round(Math.hypot(dx, dy) * 10) / 10
     const effSrcSide = bus.link.src_inst === TOP_IO_INST && bus.srcWorldSide ? flipEdge(bus.srcWorldSide) : bus.srcWorldSide
     const effDstSide = bus.link.dst_inst === TOP_IO_INST && bus.dstWorldSide ? flipEdge(bus.dstWorldSide) : bus.dstWorldSide
-    const { facing, label } = evaluateBusFacing(bus.srcWorld, bus.dstWorld, effSrcSide, effDstSide)
+    const { facing, label } = evaluateBusFacing(S, D, effSrcSide, effDstSide)
     bus.facing = facing
     bus.facingLabel = label
   }

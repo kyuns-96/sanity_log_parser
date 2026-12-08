@@ -31,6 +31,10 @@ export type TopCanvasLayers = {
   halo: boolean
   origOutline: boolean
   labels: boolean
+  /** Names of Hard IP / Macro entries (under `labels`). */
+  macroLabels: boolean
+  /** Show only the last hierarchy segment of instance names (`u_soc/u_ddr/u_phy0` → `u_phy0`). */
+  leafNames: boolean
 }
 
 export const DEFAULT_TOP_CANVAS_LAYERS: TopCanvasLayers = {
@@ -41,6 +45,8 @@ export const DEFAULT_TOP_CANVAS_LAYERS: TopCanvasLayers = {
   halo: true,
   origOutline: true,
   labels: true,
+  macroLabels: true,
+  leafNames: false,
 }
 
 export const TOP_LAYER_META: { key: keyof TopCanvasLayers; label: string }[] = [
@@ -51,7 +57,19 @@ export const TOP_LAYER_META: { key: keyof TopCanvasLayers; label: string }[] = [
   { key: 'halo', label: 'Halo Keepout 영역' },
   { key: 'origOutline', label: '리사이즈 시 원본 DB 외곽' },
   { key: 'labels', label: '블록 · Util · 버스 라벨' },
+  { key: 'macroLabels', label: 'Hard IP · Macro 이름' },
 ]
+
+/** Name display options listed under the layers (not counted as layers). */
+export const TOP_NAME_OPTION_META: { key: keyof TopCanvasLayers; label: string }[] = [
+  { key: 'leafNames', label: '마지막 셀 이름만 (계층 경로 생략)' },
+]
+
+/** Last hierarchy segment of an instance name; escaped slashes (`\/`) stay part of the name. */
+export function leafInstName(name: string): string {
+  const parts = name.split(/(?<!\\)\//).filter(Boolean)
+  return parts.length > 0 ? parts[parts.length - 1] : name
+}
 
 export type TopQuickSelectFilter = 'all' | 'subblock' | 'macro' | 'real_db' | 'blackbox' | 'clear'
 
