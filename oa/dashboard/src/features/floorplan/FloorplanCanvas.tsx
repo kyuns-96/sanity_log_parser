@@ -331,7 +331,7 @@ export function FloorplanCanvas({
   const [netRouteShowDiffContext, setNetRouteShowDiffContext] = useState(true)
   const [netRouteGpuDrawMs, setNetRouteGpuDrawMs] = useState(0)
   const [netRouteDiffTick, setNetRouteDiffTick] = useState(0)
-  const [showPhysicalPins, setShowPhysicalPins] = useState(true)
+  const [showPhysicalPins, setShowPhysicalPins] = useState(false)
   const [pinColorMode, setPinColorMode] = useState<PinColorMode>('layer')
   const [focusedMatchedPinId, setFocusedMatchedPinId] = useState<string | null>(null)
   const [pinPackRev, setPinPackRev] = useState(0)
