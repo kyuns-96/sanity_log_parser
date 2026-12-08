@@ -1606,21 +1606,29 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     }
   }
 
-  // Name display: Hard IP / Macro names on or off; hierarchy leaf names only or full paths.
+  // Name display: hierarchy leaf names only or full paths (check before macroLabels so "macro hierarchy ..." routes here).
+  if (/(마지막|최종|leaf)\s*(셀\s*)?(이름|name)|(계층(\s*경로)?|hierarchy|하이어라키)|(전체|풀|full)\s*(계층\s*)?(경로|path)/i.test(text)) {
+    const isLeafPhrase = /(마지막|최종|leaf)\s*(셀\s*)?(이름|name)/i.test(text)
+    const isFullPhrase = /(전체|풀|full)\s*(계층\s*)?(경로|path)/i.test(text)
+    const isHideWord = /생략|숨|빼|안\s*보|끄|꺼|해제|off|hide/i.test(text)
+    const leaf = isFullPhrase
+      ? false
+      : isLeafPhrase
+        ? !/끄|꺼|해제|off|hide/i.test(text)
+        : isHideWord
+    return {
+      mode: 'execute',
+      reply: leaf ? '인스턴스 이름을 마지막 셀 이름만 표시합니다.' : '인스턴스 이름을 전체 계층 경로로 표시합니다.',
+      actions: [{ type: 'top.set_view', layers: { leafNames: leaf } }],
+    }
+  }
+  // Name display: Hard IP / Macro names on or off.
   if (/(hard\s*ip|하드\s*ip|매크로|macro)\s*(이름|라벨|명칭|label|name)/i.test(text)) {
     const off = /끄|꺼|숨|해제|빼|off|hide/i.test(text)
     return {
       mode: 'execute',
       reply: `Hard IP · Macro 이름을 ${off ? '숨겼습니다' : '표시합니다'}.`,
       actions: [{ type: 'top.set_view', layers: { macroLabels: !off } }],
-    }
-  }
-  if (/(마지막|최종|leaf)\s*(셀\s*)?(이름|name)|계층\s*(경로\s*)?(생략|숨|빼)|(전체|풀|full)\s*(계층\s*)?(경로|path)/i.test(text)) {
-    const full = /(전체|풀|full)\s*(계층\s*)?(경로|path)|끄|꺼|해제|off/i.test(text)
-    return {
-      mode: 'execute',
-      reply: full ? '인스턴스 이름을 전체 계층 경로로 표시합니다.' : '인스턴스 이름을 마지막 셀 이름만 표시합니다.',
-      actions: [{ type: 'top.set_view', layers: { leafNames: !full } }],
     }
   }
 
