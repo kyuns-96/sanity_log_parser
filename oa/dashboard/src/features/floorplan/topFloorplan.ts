@@ -924,8 +924,14 @@ function extractMacroFootprintParts(relPoly: [number, number][], w: number, h: n
   return coalesced
 }
 
-function rectFitsInsideAny(x0: number, y0: number, x1: number, y1: number, rects: LocalRect[]): boolean {
-  const eps = 1e-2
+function rectFitsInsideAny(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  rects: LocalRect[],
+  eps = 1e-2,
+): boolean {
   for (const [rx0, ry0, rx1, ry1] of rects) {
     if (x0 >= rx0 - eps && y0 >= ry0 - eps && x1 <= rx1 + eps && y1 <= ry1 + eps) return true
   }
@@ -937,13 +943,132 @@ function macroPartsFitInsideSubblock(
   ly: number,
   parts: LocalRect[],
   initialFreeRects: LocalRect[],
+  eps = 1e-2,
 ): boolean {
   for (const [px0, py0, px1, py1] of parts) {
-    if (!rectFitsInsideAny(lx + px0, ly + py0, lx + px1, ly + py1, initialFreeRects)) {
+    if (!rectFitsInsideAny(lx + px0, ly + py0, lx + px1, ly + py1, initialFreeRects, eps)) {
       return false
     }
   }
   return true
+}
+
+function distPointToSegLocal(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax
+  const dy = by - ay
+  const len2 = dx * dx + dy * dy
+  if (len2 <= 1e-12) return Math.hypot(px - ax, py - ay)
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2))
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+}
+
+function distPointToPolygonBoundary(px: number, py: number, poly: [number, number][]): number {
+  let best = Infinity
+  const n = poly.length
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = poly[i]
+    const [bx, by] = poly[(i + 1) % n]
+    const d = distPointToSegLocal(px, py, ax, ay, bx, by)
+    if (d < best) best = d
+  }
+  return best
+}
+
+function polygonPerimeter(poly: [number, number][]): number {
+  let sum = 0
+  const n = poly.length
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = poly[i]
+    const [bx, by] = poly[(i + 1) % n]
+    sum += Math.hypot(bx - ax, by - ay)
+  }
+  return sum
+}
+
+/**
+ * Checks whether two sub-block boundary polygons match within `edgeTol` µm linearly.
+ * Uses vertex-to-boundary distance and perimeter-scaled area tolerance so sub-micron DEF/LEF
+ * rounding (0.1 µm width/height or 0.01 µm polygon coordinates) on large blocks never falsely
+ * invalidates exact DB macro preservation.
+ */
+function polygonsMatchWithinTol(
+  a: [number, number][],
+  b: [number, number][],
+  edgeTol = 0.5,
+): boolean {
+  if (a.length < 3 || b.length < 3) return false
+  const vertexTol = edgeTol * 1.5
+  for (const [ux, uy] of a) {
+    if (distPointToPolygonBoundary(ux, uy, b) > vertexTol) return false
+  }
+  for (const [cx, cy] of b) {
+    if (distPointToPolygonBoundary(cx, cy, a) > vertexTol) return false
+  }
+  const maxPerim = Math.max(polygonPerimeter(a), polygonPerimeter(b))
+  const maxAreaDiff = Math.max(1.0, maxPerim * (edgeTol + 0.1))
+  return Math.abs(polygonArea(a) - polygonArea(b)) <= maxAreaDiff
+}
+
+/**
+ * Caps the macro channel gap used during re-layout by the minimum actual clearance already
+ * present between macros in the original DB. Prevents abutting SRAM banks (gap = 0 µm) from
+ * being exploded apart and pushed into corner-packing when a sub-block is slightly adjusted.
+ */
+function computeOriginalDbClearanceCap(
+  items: InternalMacroLayoutItem[],
+  preferredGap: number,
+): number {
+  if (preferredGap <= 0 || items.length < 2) return preferredGap
+  let minGap = preferredGap
+  for (let i = 0; i < items.length; i++) {
+    const a = items[i]
+    const ax0 = a.origLx
+    const ay0 = a.origLy
+    const ax1 = ax0 + a.w
+    const ay1 = ay0 + a.h
+    for (let j = i + 1; j < items.length; j++) {
+      const b = items[j]
+      const bx0 = b.origLx
+      const by0 = b.origLy
+      const bx1 = bx0 + b.w
+      const by1 = by0 + b.h
+      const bdx = Math.max(0, ax0 - bx1, bx0 - ax1)
+      const bdy = Math.max(0, ay0 - by1, by0 - ay1)
+      const bboxGap = Math.max(bdx, bdy)
+      if (bboxGap >= minGap) continue
+      if (a.parts.length === 1 && b.parts.length === 1) {
+        minGap = bboxGap
+      } else {
+        let pairGap = minGap
+        for (const [apx0, apy0, apx1, apy1] of a.parts) {
+          const sax0 = ax0 + apx0
+          const say0 = ay0 + apy0
+          const sax1 = ax0 + apx1
+          const say1 = ay0 + apy1
+          for (const [bpx0, bpy0, bpx1, bpy1] of b.parts) {
+            const sbx0 = bx0 + bpx0
+            const sby0 = by0 + bpy0
+            const sbx1 = bx0 + bpx1
+            const sby1 = by0 + bpy1
+            const pdx = Math.max(0, sax0 - sbx1, sbx0 - sax1)
+            const pdy = Math.max(0, say0 - sby1, sby0 - say1)
+            const pg = Math.max(pdx, pdy)
+            if (pg < pairGap) pairGap = pg
+          }
+        }
+        if (pairGap < minGap) minGap = pairGap
+      }
+      if (minGap <= 0.05) return 0
+    }
+  }
+  return Math.max(0, Math.floor(minGap * 10) / 10)
 }
 
 function macroPartsOverlapPlaced(
@@ -1217,39 +1342,49 @@ export function layoutInternalMacrosForSubblock(
   const curPolyPts: [number, number][] = sb.polygon && sb.polygon.length >= 3
     ? sb.polygon
     : [[0, 0], [sb.width, 0], [sb.width, sb.height], [0, sb.height]]
-  const polyMatchesOrig =
-    Math.abs(polygonArea(curPolyPts) - polygonArea(origPolyPts)) <= 1.0 &&
-    origPolyPts.every(([ux, uy]) => pointInPolygon(ux, uy, curPolyPts, true, 0.5)) &&
-    curPolyPts.every(([cx, cy]) => pointInPolygon(cx, cy, origPolyPts, true, 0.5))
+  const polyMatchesOrig = polygonsMatchWithinTol(origPolyPts, curPolyPts, 0.5)
   const isExactDb =
     Math.abs(sb.width - origDbW) <= 0.5 &&
     Math.abs(sb.height - origDbH) <= 0.5 &&
     coreMargin <= 0.01 &&
     polyMatchesOrig
 
+  const buildExactDbResult = (exactBoundary: boolean): SubblockMacroLayoutResult => ({
+    macros: items.map(it => ({
+      macro: it.macro,
+      lx: it.origLx,
+      ly: it.origLy,
+      width: it.w,
+      height: it.h,
+      localPolygon: shiftLocalPoly(it.relPoly, it.origLx, it.origLy),
+      relocated: false,
+      overflow: false,
+    })),
+    totalCount: items.length,
+    relocatedCount: 0,
+    overflowCount: 0,
+    isExactDb: exactBoundary,
+    mode: 'exact_db',
+    minRequiredWidth,
+    minRequiredHeight,
+  })
+
   if (isExactDb) {
-    return {
-      macros: items.map(it => ({
-        macro: it.macro,
-        lx: it.origLx,
-        ly: it.origLy,
-        width: it.w,
-        height: it.h,
-        localPolygon: shiftLocalPoly(it.relPoly, it.origLx, it.origLy),
-        relocated: false,
-        overflow: false,
-      })),
-      totalCount: items.length,
-      relocatedCount: 0,
-      overflowCount: 0,
-      isExactDb: true,
-      mode: 'exact_db',
-      minRequiredWidth,
-      minRequiredHeight,
-    }
+    return buildExactDbResult(true)
   }
 
   const initialFreeRects = extractMaximalInteriorRects(sb.width, sb.height, sb.polygon, coreMargin)
+
+  // Preserve exact original DB macro coordinates whenever every macro already fits inside the
+  // current sub-block boundary (e.g., slight TOP LEF vs sub-block DEF size/polygon difference,
+  // block expansion, or empty-corner notch carve) instead of needlessly relocating or re-packing.
+  const origFitEps = coreMargin <= 0.01 ? 0.1 : 0.01
+  if (
+    initialFreeRects.length > 0 &&
+    items.every(it => macroPartsFitInsideSubblock(it.origLx, it.origLy, it.parts, initialFreeRects, origFitEps))
+  ) {
+    return buildExactDbResult(false)
+  }
 
   const haloVals = items
     .map(it => Math.max(it.macro.halo_um[0], it.macro.halo_um[1], it.macro.halo_um[2], it.macro.halo_um[3]))
@@ -1257,6 +1392,7 @@ export function layoutInternalMacrosForSubblock(
   const preferredGap = haloVals.length > 0
     ? Math.max(4, Math.min(10, Math.round(haloVals.reduce((s, v) => s + v, 0) / haloVals.length)))
     : 4
+  const effectiveGap = computeOriginalDbClearanceCap(items, preferredGap)
 
   // Fast smooth path: when all macros (with their true polygon parts) at their proportional anchor
   // targets already fit inside the sub-block polygon with zero pairwise part collision, preserve
@@ -1270,7 +1406,7 @@ export function layoutInternalMacrosForSubblock(
         directAnchoredValid = false
         break
       }
-      if (macroPartsOverlapPlaced(a.tx, a.ty, a.w, a.h, a.parts, anchoredFootprints, preferredGap)) {
+      if (macroPartsOverlapPlaced(a.tx, a.ty, a.w, a.h, a.parts, anchoredFootprints, effectiveGap)) {
         directAnchoredValid = false
         break
       }
@@ -1348,22 +1484,34 @@ export function layoutInternalMacrosForSubblock(
     minRequiredHeight,
   })
 
-  // Stage 1: Anchored nearest-free-slot MaxRects with preferred macro channel gap
-  const anchoredRes = runMaxRectsAttempt(items, areaOrder, initialFreeRects, preferredGap, 'anchored', sb.width, sb.height)
+  // Stage 1a: Anchored nearest-free-slot MaxRects respecting the original DB's macro clearance
+  const anchoredRes = runMaxRectsAttempt(items, areaOrder, initialFreeRects, effectiveGap, 'anchored', sb.width, sb.height)
   if (anchoredRes.overflowCount === 0) {
     return finalize(anchoredRes, 'anchored')
   }
 
-  // Stage 2a: Tight corner MaxRects packing with preferred channel gap (handles aspect-ratio reflow)
-  const packedGapA = runMaxRectsAttempt(items, areaOrder, initialFreeRects, preferredGap, 'packed', sb.width, sb.height)
-  const packedGapB = runMaxRectsAttempt(items, maxSideOrder, initialFreeRects, preferredGap, 'packed', sb.width, sb.height)
-  const bestPackedGap =
-    packedGapB.overflowCount < packedGapA.overflowCount ||
-    (packedGapB.overflowCount === packedGapA.overflowCount && packedGapB.totalDisp < packedGapA.totalDisp)
-      ? packedGapB
-      : packedGapA
-  if (bestPackedGap.overflowCount === 0) {
-    return finalize(bestPackedGap, 'packed')
+  // Stage 1b: Anchored zero-gap MaxRects before ever resorting to corner-packing
+  let anchoredTightRes: LayoutAttemptResult | null = null
+  if (effectiveGap > 0) {
+    anchoredTightRes = runMaxRectsAttempt(items, areaOrder, initialFreeRects, 0, 'anchored', sb.width, sb.height)
+    if (anchoredTightRes.overflowCount === 0) {
+      return finalize(anchoredTightRes, 'anchored')
+    }
+  }
+
+  // Stage 2a: Tight corner MaxRects packing with effective channel gap (handles aspect-ratio reflow)
+  let bestPackedGap: LayoutAttemptResult | null = null
+  if (effectiveGap > 0) {
+    const packedGapA = runMaxRectsAttempt(items, areaOrder, initialFreeRects, effectiveGap, 'packed', sb.width, sb.height)
+    const packedGapB = runMaxRectsAttempt(items, maxSideOrder, initialFreeRects, effectiveGap, 'packed', sb.width, sb.height)
+    bestPackedGap =
+      packedGapB.overflowCount < packedGapA.overflowCount ||
+      (packedGapB.overflowCount === packedGapA.overflowCount && packedGapB.totalDisp < packedGapA.totalDisp)
+        ? packedGapB
+        : packedGapA
+    if (bestPackedGap.overflowCount === 0) {
+      return finalize(bestPackedGap, 'packed')
+    }
   }
 
   // Stage 2b: Tight zero-gap packing (bare physical macro footprint, touching allowed)
@@ -1379,10 +1527,17 @@ export function layoutInternalMacrosForSubblock(
   }
 
   // True physical overflow: pick whichever attempt cleanly placed the most fixed-size macros
-  const candidates = [bestPackedTight, bestPackedGap, anchoredRes]
+  const candidates = [bestPackedTight, bestPackedGap, anchoredTightRes, anchoredRes].filter(
+    (c): c is LayoutAttemptResult => c !== null,
+  )
   let best = candidates[0]
   for (let i = 1; i < candidates.length; i++) {
-    if (candidates[i].overflowCount < best.overflowCount) best = candidates[i]
+    if (
+      candidates[i].overflowCount < best.overflowCount ||
+      (candidates[i].overflowCount === best.overflowCount && candidates[i].totalDisp < best.totalDisp)
+    ) {
+      best = candidates[i]
+    }
   }
   return finalize(best, 'overflow')
 }

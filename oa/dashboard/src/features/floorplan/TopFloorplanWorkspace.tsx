@@ -453,6 +453,7 @@ export function TopFloorplanWorkspace({
             orig_db_height: origH,
             width: origW,
             height: origH,
+            core_margin_um: 0,
             polygon: shiftedPoly,
             est_std_area_um2: stdArea > 0 ? stdArea : sb.est_std_area_um2,
             est_macro_area_um2: hasBundleMacroStat || macArea > 0 ? macArea : sb.est_macro_area_um2,
