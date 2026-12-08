@@ -952,6 +952,22 @@ function placeBendsOnFinalPolylines(params: {
   }
   const groupS = ids.map(id => portGroupOf.get(`${id}|S`))
   const groupD = ids.map(id => portGroupOf.get(`${id}|D`))
+  // Twins at both ends (ports side by side where they start and where they end): sharing their
+  // port straights would draw them as one line all the way, so in the last pass (strict) only a
+  // short stretch at the port (`portShare`) may stay close.
+  const bothEnds = new Uint8Array(N * N)
+  let bothEndsStrict = false
+  const portShare = minClearGap * 4
+  for (let a = 0; a < N; a++) {
+    const gs = groupS[a]
+    const gd = groupD[a]
+    if (!gs || !gd || gs === gd) continue
+    for (let b = 0; b < N; b++) {
+      if (b === a) continue
+      const gb = [groupS[b], groupD[b]]
+      if (gb.includes(gs) && gb.includes(gd)) bothEnds[a * N + b] = 1
+    }
+  }
   const boxes = new Float64Array(N * 4)
   const setBox = (ix: number) => {
     let x0 = Infinity
@@ -983,9 +999,11 @@ function placeBendsOnFinalPolylines(params: {
   const requiredGap = (a: number, nA: number, i: number, b: number, nB: number, j: number, shared: number) => {
     // Unrelated buses may share a channel, but a moved bend must not hide one under the other.
     if (!sibling[a * N + b]) return shared > minClearGap * 2 ? minClearGap * 0.2 : 0
-    for (const ea of ['S', 'D'] as const) {
-      const g = segGroup(a, nA, i, ea)
-      if (g && (g === segGroup(b, nB, j, 'S') || g === segGroup(b, nB, j, 'D'))) return 0
+    if (!bothEndsStrict || !bothEnds[a * N + b] || shared <= portShare + 0.05) {
+      for (const ea of ['S', 'D'] as const) {
+        const g = segGroup(a, nA, i, ea)
+        if (g && (g === segGroup(b, nB, j, 'S') || g === segGroup(b, nB, j, 'D'))) return 0
+      }
     }
     if (shared <= minClearGap * 2) return minClearGap * 0.2
     return twin[a * N + b] ? twinGap : minClearGap * 0.5
@@ -1008,7 +1026,7 @@ function placeBendsOnFinalPolylines(params: {
     const gap = Math.abs(p[1 - ax] - c[1 - ax])
     if (gap >= twinGap + 0.05) return [0, 0]
     // Port twins may share one track exactly (a trunk they leave one after the other).
-    if (gap < 0.05 && twin[a * N + b]) return [0, 0]
+    if (gap < 0.05 && twin[a * N + b] && !(bothEndsStrict && bothEnds[a * N + b])) return [0, 0]
     const shared = Math.min(Math.max(p[ax], q[ax]), Math.max(c[ax], d[ax])) - Math.max(Math.min(p[ax], q[ax]), Math.min(c[ax], d[ax]))
     if (shared < 0) return [0, 0]
     const need = requiredGap(a, nA, i, b, nB, j, shared)
@@ -1419,6 +1437,324 @@ function placeBendsOnFinalPolylines(params: {
       }
     }
   }
+
+  // c) Twins at both ends: draw them as two parallel lines a twin gap apart. Its own function, so
+  // this one's body stays small enough for the passes above to be optimized.
+  const separateBothEndTwins = () => {
+    // Whole-path standing of bus `ix` drawn as `pts`: per other bus, how far and how long it runs
+    // closer than allowed (deficit × length), the same below the floor where one would hide the
+    // other (`hidden`), and the number of crossings.
+    const hideGap = minClearGap * 0.2
+    const standing = (ix: number, pts: BendPoint[]) => {
+      const n = pts.length - 1
+      const bad = new Float64Array(N)
+      const hidden = new Float64Array(N)
+      const crossAt = new Uint16Array(N)
+      let crossings = 0
+      let x0 = Infinity
+      let y0 = Infinity
+      let x1 = -Infinity
+      let y1 = -Infinity
+      for (const p of pts) {
+        x0 = Math.min(x0, p[0])
+        y0 = Math.min(y0, p[1])
+        x1 = Math.max(x1, p[0])
+        y1 = Math.max(y1, p[1])
+      }
+      const margin = twinGap + 1
+      for (let o = 0; o < N; o++) {
+        if (o === ix) continue
+        const b = o * 4
+        if (boxes[b] > x1 + margin || boxes[b + 2] < x0 - margin || boxes[b + 1] > y1 + margin || boxes[b + 3] < y0 - margin) {
+          continue
+        }
+        const q = polys[o]
+        const m = q.length - 1
+        for (let i = 0; i < n; i++) {
+          for (let j = 0; j < m; j++) {
+            if (horizontal(pts[i], pts[i + 1]) !== horizontal(q[j], q[j + 1])) {
+              if (crosses(pts[i], pts[i + 1], q[j], q[j + 1])) {
+                crossings++
+                crossAt[o]++
+              }
+              continue
+            }
+            const [d, len] = gapDeficit(ix, n, i, pts[i], pts[i + 1], o, m, j, q[j], q[j + 1])
+            if (d <= 0) continue
+            bad[o] += d * len
+            const ac = horizontal(pts[i], pts[i + 1]) ? 1 : 0
+            const h = Math.min(d, hideGap + 0.05 - Math.abs(pts[i][ac] - q[j][ac]))
+            if (h > 0) hidden[o] += h * len
+          }
+        }
+      }
+      let total = 0
+      for (let o = 0; o < N; o++) total += bad[o]
+      return { bad, hidden, crossAt, total, crossings }
+    }
+    // Orthogonal path that never doubles back on itself and keeps blocks padded where it changed.
+    const pathValid = (pts: BendPoint[], old: BendPoint[]): boolean => {
+      const n = pts.length - 1
+      if (n < 1) return false
+      for (let i = 0; i < n; i++) {
+        const a = pts[i]
+        const b = pts[i + 1]
+        if (Math.abs(a[0] - b[0]) > 0.05 && Math.abs(a[1] - b[1]) > 0.05) return false
+        if (i + 1 < n) {
+          const c = pts[i + 2]
+          const dot = (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1])
+          if (dot < -1e-6) return false
+        }
+        const kept = old.some(
+          (p, k) =>
+            k + 1 < old.length &&
+            Math.abs(p[0] - a[0]) < 0.05 &&
+            Math.abs(p[1] - a[1]) < 0.05 &&
+            Math.abs(old[k + 1][0] - b[0]) < 0.05 &&
+            Math.abs(old[k + 1][1] - b[1]) < 0.05,
+        )
+        if (!kept && (!segmentBlockClear(pts, i) || !insideDie(a, b))) return false
+      }
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 2; j < n; j++) {
+          if (crosses(pts[i], pts[i + 1], pts[j], pts[j + 1])) return false
+        }
+      }
+      return true
+    }
+    // Where each segment of bus `x` running alongside its both-ends partner `y` closer than a twin
+    // gap may go: y's track ± `gap` (side from where it already is, or from `mask` when they
+    // coincide), then free gaps past it. Null once `mask` only repeats an earlier side choice.
+    const segmentTargets = (x: number, y: number, mask: number, gap: number): (number[] | undefined)[] | null => {
+      const src = polys[x]
+      const q = polys[y]
+      const n = src.length - 1
+      const lists: (number[] | undefined)[] = new Array(n).fill(undefined)
+      let amb = 0
+      for (let i = 0; i < n; i++) {
+        const h = horizontal(src[i], src[i + 1])
+        const ac = h ? 1 : 0
+        const al = 1 - ac
+        let ref: number | undefined
+        let refGap = Infinity
+        for (let j = 0; j + 1 < q.length; j++) {
+          if (horizontal(q[j], q[j + 1]) !== h) continue
+          const shared =
+            Math.min(Math.max(src[i][al], src[i + 1][al]), Math.max(q[j][al], q[j + 1][al])) -
+            Math.max(Math.min(src[i][al], src[i + 1][al]), Math.min(q[j][al], q[j + 1][al]))
+          if (shared <= minClearGap * 2 || requiredGap(x, n, i, y, q.length - 1, j, shared) <= 0) continue
+          const g = Math.abs(src[i][ac] - q[j][ac])
+          if (g < twinGap && g < refGap) {
+            refGap = g
+            ref = q[j][ac]
+          }
+        }
+        if (ref === undefined) continue
+        let side = Math.sign(src[i][ac] - ref)
+        if (Math.abs(src[i][ac] - ref) < 0.05) side = (mask >> amb++) & 1 ? -1 : 1
+        const near = ref + side * (gap + 0.1)
+        const far = ref + side * (gap + 0.1 + minClearGap * 6)
+        const free = freeCoords(x, i, Math.min(near, far), Math.max(near, far), [near], c => Math.abs(c - near))
+        lists[i] = [near, ...free.filter(c => Math.abs(c - near) > 0.5)].slice(0, 4)
+      }
+      if (lists.every(t => t === undefined) || mask >= 1 << amb) return null
+      return lists
+    }
+    // Bus `x` redrawn with its segments on `target` (undefined: kept). A port straight cannot move
+    // at the port, so it keeps a stub of `step` there and steps over.
+    const offsetFrom = (x: number, target: (number | undefined)[], step: number): BendPoint[] | null => {
+      const src = polys[x]
+      const n = src.length - 1
+      const p = src.map(v => [v[0], v[1]] as BendPoint)
+      for (let i = 1; i < n - 1; i++) {
+        const t = target[i]
+        if (t === undefined) continue
+        const ac = horizontal(src[i], src[i + 1]) ? 1 : 0
+        p[i][ac] = t
+        p[i + 1][ac] = t
+      }
+      // Step a port straight over `step` out from its port (end 'S' at p[0], 'D' at p[last]).
+      const stepAt = (pts: BendPoint[], end: 'S' | 'D', t: number): BendPoint[] | null => {
+        const m = pts.length - 1
+        const port = end === 'S' ? pts[0] : pts[m]
+        const next = end === 'S' ? pts[1] : pts[m - 1]
+        const ac = horizontal(port, next) ? 1 : 0
+        const al = 1 - ac
+        const out = Math.sign(next[al] - port[al])
+        if (out === 0 || Math.abs(next[al] - port[al]) < step + minClearGap * 0.5) return null
+        const a: BendPoint = [port[0], port[1]]
+        a[al] += out * step
+        const b: BendPoint = [a[0], a[1]]
+        b[ac] = t
+        const moved: BendPoint = [next[0], next[1]]
+        moved[ac] = t
+        return end === 'S'
+          ? [port, a, b, moved, ...pts.slice(2)]
+          : [...pts.slice(0, m - 1), moved, b, a, port]
+      }
+      let out: BendPoint[] | null = p
+      if (n === 1) {
+        const t = target[0]!
+        const S = p[0]
+        const D = p[1]
+        const ac = horizontal(S, D) ? 1 : 0
+        const al = 1 - ac
+        const dir = Math.sign(D[al] - S[al])
+        if (Math.abs(D[al] - S[al]) < 2 * step + minClearGap) return null
+        const a: BendPoint = [S[0], S[1]]
+        a[al] += dir * step
+        const d: BendPoint = [D[0], D[1]]
+        d[al] -= dir * step
+        const b: BendPoint = [a[0], a[1]]
+        b[ac] = t
+        const c: BendPoint = [d[0], d[1]]
+        c[ac] = t
+        out = [S, a, b, c, d, D]
+      } else {
+        if (target[n - 1] !== undefined) out = stepAt(out, 'D', target[n - 1]!)
+        if (out && target[0] !== undefined) out = stepAt(out, 'S', target[0]!)
+      }
+      return out
+    }
+    // Times the path heads back the way it came along one axis (a hook such as an outward jog
+    // right before turning the other way).
+    const reversals = (pts: BendPoint[]) => {
+      const last = [0, 0]
+      let count = 0
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const ax = horizontal(pts[i], pts[i + 1]) ? 0 : 1
+        const sign = Math.sign(pts[i + 1][ax] - pts[i][ax])
+        if (last[ax] !== 0 && sign !== last[ax]) count++
+        last[ax] = sign
+      }
+      return count
+    }
+
+    // Bus `x` redrawn as its partner `y`'s path offset `gap` to side `side` (+1: left of travel),
+    // from x's own ports: each end keeps a stub of `step` at the port and steps over there.
+    const parallelTo = (x: number, y: number, side: number, step: number, gap: number): BendPoint[] | null => {
+      const px = polys[x]
+      const xs = px[0]
+      const xd = px[px.length - 1]
+      let q = polys[y]
+      const far = (a: BendPoint, b: BendPoint) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1])
+      if (far(xs, q[q.length - 1]) + far(xd, q[0]) < far(xs, q[0]) + far(xd, q[q.length - 1])) q = [...q].reverse()
+      const m = q.length - 1
+      const off: number[] = []
+      const dirs: number[] = []
+      for (let j = 0; j < m; j++) {
+        const h = horizontal(q[j], q[j + 1])
+        const dir = Math.sign(h ? q[j + 1][0] - q[j][0] : q[j + 1][1] - q[j][1])
+        if (dir === 0) return null
+        dirs.push(dir)
+        off.push(h ? q[j][1] + side * dir * gap : q[j][0] - side * dir * gap)
+      }
+      const corner = (j: number): BendPoint => (horizontal(q[j], q[j + 1]) ? [off[j + 1], off[j]] : [off[j], off[j + 1]])
+      const along = (j: number) => (horizontal(q[j], q[j + 1]) ? 0 : 1)
+      const a: BendPoint = [xs[0], xs[1]]
+      a[along(0)] += dirs[0] * step
+      const b: BendPoint = [a[0], a[1]]
+      b[1 - along(0)] = off[0]
+      const d: BendPoint = [xd[0], xd[1]]
+      d[along(m - 1)] -= dirs[m - 1] * step
+      const c: BendPoint = [d[0], d[1]]
+      c[1 - along(m - 1)] = off[m - 1]
+      const mid: BendPoint[] = []
+      for (let j = 0; j + 1 < m; j++) mid.push(corner(j))
+      // Both stubs must end before the first / after the last corner, leaving a real run between.
+      const first = m > 1 ? mid[0] : c
+      const last = m > 1 ? mid[mid.length - 1] : b
+      if ((first[along(0)] - b[along(0)]) * dirs[0] < minClearGap * 0.5) return null
+      if ((c[along(m - 1)] - last[along(m - 1)]) * dirs[m - 1] < minClearGap * 0.5) return null
+      return [xs, a, b, ...mid, c, d, xd]
+    }
+
+    // Length along which the pair runs so close that one hides the other (port stretches aside).
+    const hiddenRun = (a: number, b: number) => {
+      const p = polys[a]
+      const q = polys[b]
+      let run = 0
+      for (let i = 0; i + 1 < p.length; i++) {
+        for (let j = 0; j + 1 < q.length; j++) {
+          const h = horizontal(p[i], p[i + 1])
+          if (h !== horizontal(q[j], q[j + 1])) continue
+          const al = h ? 0 : 1
+          const shared =
+            Math.min(Math.max(p[i][al], p[i + 1][al]), Math.max(q[j][al], q[j + 1][al])) -
+            Math.max(Math.min(p[i][al], p[i + 1][al]), Math.min(q[j][al], q[j + 1][al]))
+          if (shared <= 0 || Math.abs(p[i][1 - al] - q[j][1 - al]) >= minClearGap * 0.5) continue
+          if (requiredGap(a, p.length - 1, i, b, q.length - 1, j, shared) > 0) run += shared
+        }
+      }
+      return run
+    }
+    for (let A = 0; A < N; A++) {
+      for (let B = A + 1; B < N; B++) {
+        if (!bothEnds[A * N + B] || hiddenRun(A, B) <= portShare) continue
+        const before = standing(A, polys[A])
+        if (before.bad[B] <= 1e-6) continue
+        let best: { ix: number; pts: BendPoint[]; key: number[] } | null = null
+        // A full twin gap first; where a packed channel has no room, half of it still shows two lines.
+        for (const gap of [twinGap, twinGap * 0.5]) {
+          if (best) break
+          for (const [x, y] of [
+            [A, B],
+            [B, A],
+          ]) {
+            const old = polys[x]
+            const was = x === A ? before : standing(x, old)
+            const choices: (number | undefined)[][] = []
+            for (let mask = 0; mask < 4; mask++) {
+              const lists = segmentTargets(x, y, mask, gap)
+              if (!lists) break
+              // The level-th spot on every moved segment: the nearest first, then free gaps past it.
+              for (let level = 0; level < 4 && lists.every(l => !l || l.length > level); level++) {
+                choices.push(lists.map(l => l?.[level]))
+              }
+            }
+            // Longest stub first: the step back to the port stays as far from it as it can.
+            for (const step of [minClearGap * 3, minClearGap * 2, minClearGap]) {
+              if (step < preferredWallPad * 1.5) continue
+              const raws: (BendPoint[] | null)[] = [parallelTo(x, y, 1, step, gap), parallelTo(x, y, -1, step, gap)]
+              for (const target of choices) raws.push(offsetFrom(x, target, step))
+              let accepted = false
+              for (const raw of raws) {
+                if (!raw || !pathValid(raw, old)) continue
+                const pts = cleanOrthogonalPoints(raw)
+                const now = standing(x, pts)
+                // No new crossing with other buses; the pair itself may cross once where its ports
+                // sit in opposite order at the two ends (cleaner than hooking back to the port).
+                if (now.crossings - now.crossAt[y] > was.crossings - was.crossAt[y]) continue
+                if (now.crossAt[y] > Math.max(was.crossAt[y], 1)) continue
+                if (now.bad[y] >= was.bad[y] - 1e-6 || now.total >= was.total - 1e-6) continue
+                // In a packed channel the twin may run tighter to a neighbour, never hidden under one.
+                let worse = false
+                for (let o = 0; o < N && !worse; o++) if (o !== y && now.hidden[o] > was.hidden[o] + 1e-6) worse = true
+                if (worse) continue
+                // The inner twin stepping inward keeps every turn the same way; prefer that to a hook.
+                const key = [now.bad[y], reversals(pts) - reversals(old), now.crossAt[y], now.total, now.crossings, pts.length - old.length]
+                const prev = best?.key
+                let better = !prev
+                for (let k = 0; prev && k < key.length; k++) {
+                  if (key[k] < prev[k] - 1e-6) {
+                    better = true
+                    break
+                  }
+                  if (key[k] > prev[k] + 1e-6) break
+                }
+                accepted = true
+                if (better) best = { ix: x, pts, key }
+              }
+              if (accepted) break
+            }
+          }
+        }
+        if (best) commit(best.ix, best.pts)
+      }
+    }
+  }
+  bothEndsStrict = true
+  separateBothEndTwins()
 
   for (let ix = 0; ix < N; ix++) finalPoints.set(ids[ix], polys[ix])
 }
