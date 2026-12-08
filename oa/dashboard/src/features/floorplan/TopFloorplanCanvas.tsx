@@ -44,6 +44,7 @@ import {
   evaluateTopPlanCollisions,
   resizeBusLinksForSubblock,
   subblockWorldBbox,
+  topBusDisplayColor,
   subblockWorldPolygon,
   transformLocalToWorld,
   transformWorldToLocal,
@@ -2521,7 +2522,7 @@ export function TopFloorplanCanvas({
               const widthPx = Math.max(1.3, Math.min(basePx, pitchPx * 0.7)) + (isBusFocused ? 0.8 : 0)
               const thickness = widthPx * invS
               const { pts, d } = bGeom
-              const strokeCol = bus.color
+              const strokeCol = topBusDisplayColor(bus.color, isDark)
               const isDetour = bus.facing === 'detour'
               const clipBusDash = isDetour && bGeom.perimeter * effScale > DASH_CLIP_THRESHOLD_PX
 
@@ -2620,13 +2621,15 @@ export function TopFloorplanCanvas({
                 bus.link.id === hoveredBusId ||
                 (Boolean(selectedInst) && (bus.link.src_inst === selectedInst || bus.link.dst_inst === selectedInst))
               const dimmed = hasBusSpotlight && !isBusFocused
-              const strokeCol = bus.color
+              const strokeCol = topBusDisplayColor(bus.color, isDark)
               return (
                 <g key={`lbl-${bus.link.id}`} opacity={dimmed ? 0.14 : 1}>
-                  {/* Collision-free pill: "NAME | 128b" (the bit count always stays readable) */}
+                  {/* Collision-free pill: "NAME | 128b" — the name in plain ink on a neutral pill
+                      outlined in the bus colour, the bit count on a chip of that colour. */}
                   {(() => {
                     const lpx = 1 / labelScale
                     const fg = readableTextOn(strokeCol)
+                    const ink = isDark ? '#e2e8f0' : '#0f172a'
                     const wPx = label.w * labelScale
                     const hPx = label.h * labelScale
                     const mainWPx = label.mainW * labelScale
@@ -2650,15 +2653,15 @@ export function TopFloorplanCanvas({
                             width={wPx}
                             height={hPx}
                             rx={4}
-                            fill={strokeCol}
-                            stroke={isDark ? '#0f172a' : '#ffffff'}
+                            fill={label.main ? (isDark ? '#1e293b' : '#ffffff') : strokeCol}
+                            stroke={strokeCol}
                             strokeWidth={1.2}
                           />
                           {label.main && (
-                            <rect x={mainWPx} y={0} width={bitsWPx} height={hPx} rx={4} fill="rgba(15,23,42,0.28)" />
+                            <rect x={mainWPx} y={0} width={bitsWPx} height={hPx} rx={4} fill={strokeCol} />
                           )}
                           {label.main && (
-                            <text x={mainWPx * 0.5} y={hPx * 0.5 + 3.5} textAnchor="middle" fontSize={10} fontWeight={700} fill={fg}>
+                            <text x={mainWPx * 0.5} y={hPx * 0.5 + 3.5} textAnchor="middle" fontSize={10} fontWeight={600} fill={ink}>
                               {label.main}
                             </text>
                           )}
@@ -2667,8 +2670,8 @@ export function TopFloorplanCanvas({
                             y={hPx * 0.5 + 3.5}
                             textAnchor="middle"
                             fontSize={10}
-                            fontWeight={800}
-                            fill={label.main ? '#ffffff' : fg}
+                            fontWeight={700}
+                            fill={fg}
                           >
                             {label.bits}
                           </text>

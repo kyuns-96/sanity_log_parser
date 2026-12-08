@@ -31,34 +31,44 @@ export const TOP_BUS_PROTOCOL_COLORS: Record<TopBusProtocol, string> = {
 
 /**
  * Per-bus review colours. Buses are coloured individually (not by protocol) so every run stays
- * distinguishable; see `assignDistinctTopBusColors`.
+ * distinguishable; see `assignDistinctTopBusColors`. Eight hues in a fixed order, validated for
+ * colour-vision deficiency and contrast on the light canvas (blue, orange, aqua, yellow, magenta,
+ * green, violet, red). The second eight are the same hues a clear step deeper, used only where
+ * one block already carries all eight.
  */
 export const TOP_BUS_PALETTE = [
-  '#2563eb', '#dc2626', '#16a34a', '#9333ea', '#ea580c', '#0891b2', '#db2777', '#65a30d',
-  '#92400e', '#1e3a8a', '#0f766e', '#ca8a04', '#475569', '#c026d3', '#881337',
+  '#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647',
+  '#034c95', '#ae4708', '#077d64', '#ad770a', '#b14e78', '#03520b', '#400ca3', '#a9021b',
 ]
+const TOP_BUS_BASE_HUES = 8
 
-function hslToHex(h: number, s: number, l: number): string {
-  const a = s * Math.min(l, 1 - l)
-  const f = (n: number) => {
-    const k = (n + h / 30) % 12
-    const c = l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))
-    return Math.round(c * 255).toString(16).padStart(2, '0')
-  }
-  return `#${f(0)}${f(8)}${f(4)}`
+/** Dark-canvas steps of the same slots (the deeper second eight turn lighter there). */
+const TOP_BUS_DARK_PALETTE = [
+  '#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263',
+  '#86bdff', '#ffa985', '#5ed7b7', '#fec068', '#fe96ba', '#5fdc61', '#c6bffe', '#feaaa6',
+]
+const TOP_BUS_DARK_OF = new Map(TOP_BUS_PALETTE.map((c, i) => [c, TOP_BUS_DARK_PALETTE[i]] as const))
+
+/** Colour a bus is drawn in: its palette colour, stepped for the dark canvas. */
+export function topBusDisplayColor(color: string, isDark: boolean): string {
+  return isDark ? TOP_BUS_DARK_OF.get(color.toLowerCase()) ?? color : color
 }
 
-/** Colour for palette slot `idx`; slots past the curated palette use golden-angle hues. */
+/** Readable gap between neighbouring bus tracks (µm), shared by the router and port spreading. */
+export function topBusTrackGapUm(dieW: number, dieH: number): number {
+  return Math.max(8, Math.max(100, Math.min(dieW, dieH)) * 0.01)
+}
+
+/** Colour for palette slot `idx` (slots repeat past the sixteen). */
 export function topBusColorAt(idx: number): string {
-  if (idx < TOP_BUS_PALETTE.length) return TOP_BUS_PALETTE[idx]
-  const k = idx - TOP_BUS_PALETTE.length
-  return hslToHex((k * 137.508 + 17) % 360, 0.72, k % 2 === 0 ? 0.4 : 0.32)
+  return TOP_BUS_PALETTE[((idx % TOP_BUS_PALETTE.length) + TOP_BUS_PALETTE.length) % TOP_BUS_PALETTE.length]
 }
 
 /**
  * Greedy per-bus colouring: buses sharing an endpoint block (TOP IO included) never share a
- * colour, so a selected block always shows all-different lines; otherwise the least-used
- * colour is taken so small designs get a unique colour per bus. Widest buses pick first.
+ * colour while the block has at most sixteen buses (the deeper second eight only once a block
+ * holds all eight hues); otherwise the least-used colour is taken, so small designs get one
+ * colour per bus in palette order. Widest buses pick first.
  */
 export function assignDistinctTopBusColors(
   links: Pick<TopBusLink, 'id' | 'src_inst' | 'dst_inst' | 'bit_width'>[],
@@ -66,21 +76,25 @@ export function assignDistinctTopBusColors(
   const order = links.map((l, i) => ({ l, i }))
   order.sort((a, b) => (b.l.bit_width || 0) - (a.l.bit_width || 0) || a.i - b.i)
   const slotByInst = new Map<string, Set<number>>()
-  const usage: number[] = []
+  const usage = new Array<number>(TOP_BUS_PALETTE.length).fill(0)
   const out = new Map<string, string>()
+  const leastUsed = (from: number, to: number, forbidden: Set<number>) => {
+    let chosen = -1
+    for (let s = from; s < to; s++) {
+      if (forbidden.has(s)) continue
+      if (chosen < 0 || usage[s] < usage[chosen]) chosen = s
+    }
+    return chosen
+  }
   for (const { l } of order) {
     const forbidden = new Set<number>([
       ...(slotByInst.get(l.src_inst) ?? []),
       ...(slotByInst.get(l.dst_inst) ?? []),
     ])
-    const span = Math.max(TOP_BUS_PALETTE.length, usage.length)
-    let chosen = -1
-    for (let s = 0; s < span; s++) {
-      if (forbidden.has(s)) continue
-      if (chosen < 0 || (usage[s] ?? 0) < (usage[chosen] ?? 0)) chosen = s
-    }
-    if (chosen < 0) chosen = span
-    usage[chosen] = (usage[chosen] ?? 0) + 1
+    let chosen = leastUsed(0, TOP_BUS_BASE_HUES, forbidden)
+    if (chosen < 0) chosen = leastUsed(TOP_BUS_BASE_HUES, TOP_BUS_PALETTE.length, forbidden)
+    if (chosen < 0) chosen = leastUsed(0, TOP_BUS_PALETTE.length, new Set())
+    usage[chosen]++
     for (const inst of [l.src_inst, l.dst_inst]) {
       const set = slotByInst.get(inst)
       if (set) set.add(chosen)
@@ -1912,6 +1926,137 @@ export function resolveAllTopBuses(
         }
       }
       touchedBusIndices.add(group[i].busIdx)
+    }
+  }
+
+  // Explicit block ports that (nearly) coincide on one block edge: spread them a little so each bus
+  // leaves from its own point instead of all from one. Each bunch is ordered by where its far ends
+  // lie (seen from the port, far end taken a little inside its own block) so the fan nests
+  // instead of crossing; a bunch spreads around its centre and stays on its edge.
+  {
+    const portGap = topBusTrackGapUm(plan.die_width_um, plan.die_height_um) * 1.25
+    const sideOf = (bus: ResolvedTopBusGeometry, end: 'src' | 'dst') => (end === 'src' ? bus.srcWorldSide : bus.dstWorldSide)
+    const instOf = (bus: ResolvedTopBusGeometry, end: 'src' | 'dst') => (end === 'src' ? bus.link.src_inst : bus.link.dst_inst)
+    const pointOf = (bus: ResolvedTopBusGeometry, end: 'src' | 'dst') => (end === 'src' ? bus.srcWorld : bus.dstWorld)
+    // Direction a bus leaves an endpoint in (a die pin is left inward, away from its die edge).
+    const leaveNormal = (inst: string, side: 'L' | 'R' | 'B' | 'T'): [number, number] => {
+      const s = inst === TOP_IO_INST ? flipEdge(side) : side
+      return s === 'L' ? [-1, 0] : s === 'R' ? [1, 0] : s === 'B' ? [0, -1] : [0, 1]
+    }
+    type PortEnd = { busIdx: number; end: 'src' | 'dst'; along: number; lo: number; hi: number }
+    const edges = new Map<string, PortEnd[]>()
+    out.forEach((bus, busIdx) => {
+      for (const end of ['src', 'dst'] as const) {
+        const inst = instOf(bus, end)
+        const side = sideOf(bus, end)
+        const sb = inst !== TOP_IO_INST ? sbByInst.get(inst) : undefined
+        if (!sb || !side) continue
+        const p = pointOf(bus, end)
+        const vert = side === 'L' || side === 'R'
+        const fixed = vert ? p[0] : p[1]
+        const along = vert ? p[1] : p[0]
+        // The polygon edge the port sits on bounds how far it may move.
+        const [bx0, by0, bx1, by1] = subblockWorldBbox(sb)
+        let lo = vert ? by0 : bx0
+        let hi = vert ? by1 : bx1
+        const poly = subblockWorldPolygon(sb)
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i]
+          const b = poly[(i + 1) % poly.length]
+          const [fa, fb, la, lb] = vert ? [a[0], b[0], a[1], b[1]] : [a[1], b[1], a[0], b[0]]
+          if (Math.abs(fa - fixed) > 0.5 || Math.abs(fb - fixed) > 0.5) continue
+          if (along < Math.min(la, lb) - 0.5 || along > Math.max(la, lb) + 0.5) continue
+          lo = Math.min(la, lb)
+          hi = Math.max(la, lb)
+          break
+        }
+        const key = `${inst}|${side}|${Math.round(fixed * 10)}`
+        const list = edges.get(key) ?? []
+        list.push({ busIdx, end, along, lo, hi })
+        edges.set(key, list)
+      }
+    })
+    // Seen from the bunch's common point `ref`, so only where the far ends lie decides the order.
+    const fanKey = (e: PortEnd, ref: number) => {
+      const bus = out[e.busIdx]
+      const side = sideOf(bus, e.end)!
+      const far = e.end === 'src' ? 'dst' : 'src'
+      const farSide = sideOf(bus, far)
+      const own = pointOf(bus, e.end)
+      const p = side === 'L' || side === 'R' ? [own[0], ref] : [ref, own[1]]
+      const f = pointOf(bus, far)
+      const fn = farSide ? leaveNormal(instOf(bus, far), farSide) : [0, 0]
+      const inset = portGap * 4
+      const fx = f[0] - fn[0] * inset - p[0]
+      const fy = f[1] - fn[1] * inset - p[1]
+      const n = leaveNormal(instOf(bus, e.end), side)
+      const vert = side === 'L' || side === 'R'
+      return Math.atan2(vert ? fy : fx, fx * n[0] + fy * n[1])
+    }
+    for (const list of edges.values()) {
+      if (list.length < 2) continue
+      list.sort((a, b) => a.along - b.along)
+      const lo = list[0].lo
+      const hi = list[0].hi
+      // Bunches of ports closer than the gap, each fanned in order; neighbours that the spreading
+      // brings within the gap join the bunch (centred on the mean of their original positions).
+      type Bunch = { items: PortEnd[]; sum: number; start: number }
+      const bunches: Bunch[] = []
+      for (const e of list) {
+        const last = bunches[bunches.length - 1]
+        const prev = last?.items[last.items.length - 1]
+        if (last && prev && e.along - prev.along < portGap - 1e-6) {
+          last.items.push(e)
+          last.sum += e.along
+        } else bunches.push({ items: [e], sum: e.along, start: e.along })
+      }
+      for (const b of bunches) {
+        if (b.items.length < 2) continue
+        const ref = b.sum / b.items.length
+        const keys = new Map(b.items.map(e => [e, fanKey(e, ref)] as const))
+        b.items.sort((x, y) => keys.get(x)! - keys.get(y)! || x.along - y.along || out[x.busIdx].link.id.localeCompare(out[y.busIdx].link.id))
+      }
+      const gapOf = (b: Bunch) => (b.items.length < 2 ? portGap : Math.min(portGap, (hi - lo) / (b.items.length + 1)))
+      const place = (b: Bunch) => {
+        if (b.items.length < 2) {
+          b.start = b.sum
+          return
+        }
+        const g = gapOf(b)
+        const width = g * (b.items.length - 1)
+        const margin = Math.min(portGap * 0.5, (hi - lo - width) * 0.5)
+        b.start = Math.min(Math.max(b.sum / b.items.length - width * 0.5, lo + margin), hi - margin - width)
+      }
+      bunches.forEach(place)
+      for (let merged = true; merged; ) {
+        merged = false
+        for (let i = 0; i + 1 < bunches.length; i++) {
+          const a = bunches[i]
+          const b = bunches[i + 1]
+          if (a.start + gapOf(a) * (a.items.length - 1) + portGap <= b.start + 1e-6) continue
+          a.items.push(...b.items)
+          a.sum += b.sum
+          bunches.splice(i + 1, 1)
+          place(a)
+          merged = true
+          break
+        }
+      }
+      for (const b of bunches) {
+        if (b.items.length < 2) continue
+        const g = gapOf(b)
+        b.items.forEach((e, k) => {
+          const pos = b.start + g * k
+          if (Math.abs(pos - e.along) < 1e-6) return
+          const bus = out[e.busIdx]
+          const side = sideOf(bus, e.end)!
+          const p = pointOf(bus, e.end)
+          const moved: [number, number] = side === 'L' || side === 'R' ? [p[0], pos] : [pos, p[1]]
+          if (e.end === 'src') bus.srcWorld = moved
+          else bus.dstWorld = moved
+          touchedBusIndices.add(e.busIdx)
+        })
+      }
     }
   }
 
