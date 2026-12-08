@@ -275,7 +275,7 @@ export function measureLabelTextPx(text: string, fontPx: number): number {
   return w
 }
 
-/** Black or white text, whichever reads better on `hex`. */
+/** Dark or white text, whichever has the higher contrast on `hex`. */
 export function readableTextOn(hex: string): string {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
   if (!m) return '#ffffff'
@@ -285,7 +285,8 @@ export function readableTextOn(hex: string): string {
     return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
   }
   const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255)
-  return L > 0.33 ? '#0f172a' : '#ffffff'
+  // Equal WCAG contrast against #0f172a (L ≈ 0.0089) and white sits near L = 0.18.
+  return L > 0.18 ? '#0f172a' : '#ffffff'
 }
 
 export function formatBusBits(bits: number): string {

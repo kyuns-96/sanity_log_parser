@@ -21,6 +21,7 @@
 import {
   TOP_IO_INST,
   subblockWorldPolygon,
+  topBusTrackGapUm,
   type ResolvedTopBusGeometry,
   type TopSubblockEntry,
 } from './topFloorplan'
@@ -922,12 +923,13 @@ function placeBendsOnFinalPolylines(params: {
   finalPoints: Map<string, BendPoint[]>
   portGroupOf: Map<string, string>
   portGroupMembers: Map<string, string[]>
+  exitSides: Map<string, { sSide: CardinalSide; dSide: CardinalSide }>
   solidRects: SolidRect[]
   dieRects: [number, number, number, number][]
   minClearGap: number
   preferredWallPad: number
 }): void {
-  const { drafts, finalPoints, portGroupOf, portGroupMembers, solidRects, dieRects, minClearGap, preferredWallPad } =
+  const { drafts, finalPoints, portGroupOf, portGroupMembers, exitSides, solidRects, dieRects, minClearGap, preferredWallPad } =
     params
   const twinGap = minClearGap
   const lateLen = minClearGap * 8
@@ -1438,9 +1440,16 @@ function placeBendsOnFinalPolylines(params: {
     }
   }
 
-  // c) Twins at both ends: draw them as two parallel lines a twin gap apart. Its own function, so
-  // this one's body stays small enough for the passes above to be optimized.
-  const separateBothEndTwins = () => {
+  // Fewest bends each routed bus can take (Infinity: three or more), from the 'bends' pass.
+  const minBends = new Float64Array(N).fill(Infinity)
+  // The passes that weigh whole paths, in their own function so the enclosing body stays small
+  // enough to be optimized:
+  //  'bends': a bus that could reach its far port with at most two bends never keeps three or
+  //    more. An L (exits on crossing axes), a straight, or a Z/U (exits on one axis, middle leg
+  //    free) replaces it, whichever hides under and crosses the fewest other buses. A Z/U already
+  //    in place that hides under another bus moves its middle leg when a spot is clearer.
+  //  'twins' (last): twins at both ends drawn as one line get two parallel lines a twin gap apart.
+  const finishPass = (mode: 'bends' | 'twins') => {
     // Whole-path standing of bus `ix` drawn as `pts`: per other bus, how far and how long it runs
     // closer than allowed (deficit × length), the same below the floor where one would hide the
     // other (`hidden`), and the number of crossings.
@@ -1522,6 +1531,140 @@ function placeBendsOnFinalPolylines(params: {
       }
       return true
     }
+    if (mode === 'bends') {
+      const esc = Math.max(preferredWallPad * 1.5, minClearGap * 0.5)
+      let dieX0 = Infinity
+      let dieY0 = Infinity
+      let dieX1 = -Infinity
+      let dieY1 = -Infinity
+      for (const [rx0, ry0, rx1, ry1] of dieRects) {
+        dieX0 = Math.min(dieX0, rx0)
+        dieY0 = Math.min(dieY0, ry0)
+        dieX1 = Math.max(dieX1, rx1)
+        dieY1 = Math.max(dieY1, ry1)
+      }
+      const exitDir = (side: CardinalSide): BendPoint =>
+        side === 'L' ? [-1, 0] : side === 'R' ? [1, 0] : side === 'B' ? [0, -1] : [0, 1]
+      // How far `c` lies ahead of port `p` along its exit direction `d`.
+      const ahead = (p: BendPoint, d: BendPoint, c: BendPoint) => (c[0] - p[0]) * d[0] + (c[1] - p[1]) * d[1]
+      const keyOf = (ix: number, pts: BendPoint[], dev: number) => {
+        const now = standing(ix, pts)
+        let hiddenSum = 0
+        for (let o = 0; o < N; o++) hiddenSum += now.hidden[o]
+        return [hiddenSum, now.crossings, now.total, pts.length - 2, dev]
+      }
+      const less = (key: number[], than: number[]) => {
+        for (let k = 0; k < key.length; k++) {
+          if (key[k] < than[k] - 1e-6) return true
+          if (key[k] > than[k] + 1e-6) return false
+        }
+        return false
+      }
+      for (let ix = 0; ix < N; ix++) {
+        const old = polys[ix]
+        const sides = exitSides.get(ids[ix])
+        const oldBends = old.length - 2
+        if (oldBends <= 2) minBends[ix] = oldBends
+        if (!sides || oldBends < 2) continue
+        let oldKey: number[] | null = null
+        if (oldBends === 2) {
+          oldKey = keyOf(ix, old, 0)
+          if (oldKey[0] <= 1e-6) continue
+        }
+        const S = old[0]
+        const D = old[old.length - 1]
+        const sd = exitDir(sides.sSide)
+        const dd = exitDir(sides.dSide)
+        // Two-point shapes are fixed; Z/U middle legs come as spots along the free axis.
+        const fixed: BendPoint[][] = []
+        let spots: number[] = []
+        let ref = 0
+        let ax: 0 | 1 = 0
+        if ((sd[0] !== 0) !== (dd[0] !== 0)) {
+          const c: BendPoint = sd[0] !== 0 ? [D[0], S[1]] : [S[0], D[1]]
+          if (ahead(S, sd, c) >= esc && ahead(D, dd, c) >= esc) fixed.push([S, c, D])
+        } else {
+          ax = sd[0] !== 0 ? 0 : 1
+          const off = Math.abs(S[1 - ax] - D[1 - ax])
+          if (off < 0.05 && ahead(S, sd, D) > 0 && ahead(D, dd, S) > 0) fixed.push([S, D])
+          let lo = ax === 0 ? dieX0 : dieY0
+          let hi = ax === 0 ? dieX1 : dieY1
+          // The middle leg lies ahead of both ports, no farther than their straights stay clear.
+          for (const [p, d] of [
+            [S, sd],
+            [D, dd],
+          ] as const) {
+            const reach = clearReach(p, ax, d[ax])
+            if (d[ax] > 0) {
+              lo = Math.max(lo, p[ax] + esc)
+              hi = Math.min(hi, p[ax] + reach)
+            } else {
+              hi = Math.min(hi, p[ax] - esc)
+              lo = Math.max(lo, p[ax] - reach)
+            }
+          }
+          if (off >= 0.05 && lo <= hi) {
+            // Every interval of free spots is bounded by the die, a padded block or die edge: try
+            // just inside each bound, the middle, where the route runs now and a twin gap beside
+            // other buses' runs, nearest to the current route first.
+            let refLen = 0
+            for (let i = 0; i + 1 < old.length; i++) {
+              if (Math.abs(old[i][ax] - old[i + 1][ax]) >= 0.05) continue
+              const len = Math.abs(old[i + 1][1 - ax] - old[i][1 - ax])
+              ref += old[i][ax] * len
+              refLen += len
+            }
+            ref = refLen > 0 ? ref / refLen : 0.5 * (lo + hi)
+            spots = [ref, 0.5 * (lo + hi), lo, hi]
+            for (const r of solidRects) {
+              for (const e of ax === 0 ? [r.x0, r.x1] : [r.y0, r.y1]) {
+                for (const k of [-1, 1]) spots.push(e + k * (preferredWallPad + 1), e + k * (preferredWallPad + twinGap))
+              }
+            }
+            for (const r of dieRects) for (const e of ax === 0 ? [r[0], r[2]] : [r[1], r[3]]) spots.push(e - 1, e + 1)
+            const m0 = Math.min(S[1 - ax], D[1 - ax])
+            const m1 = Math.max(S[1 - ax], D[1 - ax])
+            for (let o = 0; o < N; o++) {
+              if (o === ix) continue
+              const q = polys[o]
+              for (let j = 0; j + 1 < q.length; j++) {
+                if (Math.abs(q[j][ax] - q[j + 1][ax]) >= 0.05) continue
+                if (Math.max(q[j][1 - ax], q[j + 1][1 - ax]) < m0 || Math.min(q[j][1 - ax], q[j + 1][1 - ax]) > m1) continue
+                spots.push(q[j][ax] - twinGap - 0.1, q[j][ax] + twinGap + 0.1)
+              }
+            }
+            spots = spots.filter(v => v >= lo - 1e-6 && v <= hi + 1e-6).sort((u, v) => Math.abs(u - ref) - Math.abs(v - ref))
+          }
+        }
+        let best: { pts: BendPoint[]; key: number[] } | null = null
+        const consider = (raw: BendPoint[], dev: number): boolean => {
+          if (!pathValid(raw, [])) return false
+          const pts = cleanOrthogonalPoints(raw)
+          minBends[ix] = Math.min(minBends[ix], pts.length - 2)
+          const key = keyOf(ix, pts, dev)
+          if (!best || less(key, best.key)) best = { pts, key }
+          return true
+        }
+        for (const f of fixed) consider(f, 0)
+        // Weigh the nearest dozen valid spots, nearest first: once one hides under and crosses no
+        // other bus, none farther can beat it.
+        const tried: number[] = []
+        let valid = 0
+        for (const c of spots) {
+          const top = best as { key: number[] } | null
+          if (valid >= 12 || (top && top.key[0] <= 1e-6 && top.key[1] === 0 && top.key[2] <= 1e-6)) break
+          if (tried.some(v => Math.abs(v - c) < 0.5)) continue
+          tried.push(c)
+          const a: BendPoint = ax === 0 ? [c, S[1]] : [S[0], c]
+          const b: BendPoint = ax === 0 ? [c, D[1]] : [D[0], c]
+          if (consider([S, a, b, D], Math.abs(c - ref))) valid++
+        }
+        const pick = best as { pts: BendPoint[]; key: number[] } | null
+        if (pick && (!oldKey || less(pick.key, oldKey))) commit(ix, pick.pts)
+      }
+      return
+    }
+
     // Where each segment of bus `x` running alongside its both-ends partner `y` closer than a twin
     // gap may go: y's track ± `gap` (side from where it already is, or from `mask` when they
     // coincide), then free gaps past it. Null once `mask` only repeats an earlier side choice.
@@ -1721,6 +1864,8 @@ function placeBendsOnFinalPolylines(params: {
               for (const raw of raws) {
                 if (!raw || !pathValid(raw, old)) continue
                 const pts = cleanOrthogonalPoints(raw)
+                // A bus that can go with at most two bends never gets three or more.
+                if (pts.length - 2 >= 3 && minBends[x] <= 2) continue
                 const now = standing(x, pts)
                 // No new crossing with other buses; the pair itself may cross once where its ports
                 // sit in opposite order at the two ends (cleaner than hooking back to the port).
@@ -1753,8 +1898,9 @@ function placeBendsOnFinalPolylines(params: {
       }
     }
   }
+  finishPass('bends')
   bothEndsStrict = true
-  separateBothEndTwins()
+  finishPass('twins')
 
   for (let ix = 0; ix < N; ix++) finalPoints.set(ids[ix], polys[ix])
 }
@@ -1796,7 +1942,7 @@ export function routeTopBusesInFreeSpace(params: {
   const dieRef = Math.max(100, Math.min(dieW, dieH))
   const dieDiag = Math.hypot(dieW, dieH)
   const preferredWallPad = Math.max(5, dieRef * 0.006)
-  const minClearGap = Math.max(8, dieRef * 0.01)
+  const minClearGap = topBusTrackGapUm(dieW, dieH)
   const maxComfortableGap = Math.max(26, dieRef * 0.038)
   const escapeBand = Math.max(24, Math.min(100, dieRef * 0.035))
   const rimPad = Math.max(14, preferredWallPad * 2.5)
@@ -3408,6 +3554,7 @@ export function routeTopBusesInFreeSpace(params: {
     finalPoints,
     portGroupOf,
     portGroupMembers,
+    exitSides: endpointSidesFor,
     solidRects,
     dieRects,
     minClearGap,

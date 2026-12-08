@@ -58,6 +58,7 @@ import {
   worldCornerToLocalCorner,
   type CornerKey,
 } from './topFloorplanPolygon'
+import { readableTextOn } from './topBusLabelLayout'
 
 export type TopInspectorTab = 'subblocks' | 'buses' | 'summary'
 
@@ -1537,7 +1538,7 @@ export function TopFloorplanInspector({
                     }}
                   >
                     <div className="fp-top-bus-card-head">
-                      <span className="fp-top-proto-tag" style={{ background: bus.color }}>{bus.link.protocol}</span>
+                      <span className="fp-top-proto-tag" style={{ background: bus.color, color: readableTextOn(bus.color) }}>{bus.link.protocol}</span>
                       <strong className="fp-top-bus-title">{bus.link.bus_name}</strong>
                       <span className="fp-top-bus-bits">{bus.link.bit_width}b</span>
                       <button
