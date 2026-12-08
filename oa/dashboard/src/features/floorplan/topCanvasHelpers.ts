@@ -21,7 +21,7 @@ import {
 } from './topFloorplan'
 import type { TopAlignEdge } from './topCommandSchema'
 
-export type TopCanvasTool = 'place' | 'polygon' | 'bus' | 'ruler'
+export type TopCanvasTool = 'inspect' | 'place' | 'polygon' | 'bus' | 'ruler'
 
 export type TopCanvasLayers = {
   internalMacros: boolean
@@ -56,10 +56,11 @@ export const TOP_LAYER_META: { key: keyof TopCanvasLayers; label: string }[] = [
 export type TopQuickSelectFilter = 'all' | 'subblock' | 'macro' | 'real_db' | 'blackbox' | 'clear'
 
 export const TOP_TOOL_HINT: Record<TopCanvasTool, string> = {
-  place: '드래그 이동 · 빈 공간 드래그 다중 선택 · 우클릭 변/꼭짓점 편집 · Alt 스냅 해제 · R 회전 · K 자 · F 맞춤',
-  polygon: '파란 변/꼭짓점 드래그로 L·T자 편집 · 변 우클릭 꼭짓점 추가 · 꼭짓점 우클릭 제거 · F 맞춤 · Esc 배치로',
-  bus: '블록 클릭 시 연결 버스 강조 · 버스선 클릭 시 상세 인스펙터 이동 · Space/우클릭 이동 · Esc 배치로',
-  ruler: '클릭·드래그 거리 측정 (Shift 대각선 · Alt 스냅 해제) · 빈 공간 더블클릭 채널 자동 측정 · Shift+K 모두 지우기 · Esc 배치로',
+  inspect: '클릭 선택 · 빈 공간 드래그 화면 이동 · Shift+드래그 다중 선택 · 방향키 이동 · K 자 · F 맞춤 · 배치 버튼으로 이동/편집 진입',
+  place: '드래그 이동 · 빈 공간 드래그 다중 선택 · 우클릭 변/꼭짓점 편집 · Alt 스냅 해제 · R 회전 · K 자 · F 맞춤 · Esc 선택으로',
+  polygon: '파란 변/꼭짓점 드래그로 L·T자 편집 · 변 우클릭 꼭짓점 추가 · 꼭짓점 우클릭 제거 · F 맞춤 · Esc 선택으로',
+  bus: '블록 클릭 시 연결 버스 강조 · 버스선 클릭 시 상세 인스펙터 이동 · 드래그 화면 이동 · Esc 선택으로',
+  ruler: '클릭·드래그 거리 측정 (Shift 대각선 · Alt 스냅 해제) · 빈 공간 더블클릭 채널 자동 측정 · Shift+K 모두 지우기 · Esc 선택으로',
 }
 
 function round1(v: number): number {

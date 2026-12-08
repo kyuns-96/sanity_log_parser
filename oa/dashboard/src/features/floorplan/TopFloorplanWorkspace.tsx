@@ -89,7 +89,7 @@ export function TopFloorplanWorkspace({
     setSelectedInstState(nextPrimary)
   }, [])
 
-  const [topTool, setTopTool] = useState<TopCanvasTool>('place')
+  const [topTool, setTopTool] = useState<TopCanvasTool>('inspect')
   const [topLayers, setTopLayers] = useState<TopCanvasLayers>(DEFAULT_TOP_CANVAS_LAYERS)
   const [snapEnabled, setSnapEnabled] = useState(true)
   const [snapGrid, setSnapGrid] = useState<number>(10)

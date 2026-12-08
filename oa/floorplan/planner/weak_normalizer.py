@@ -924,8 +924,22 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
                     if atype not in {"top.set_die", "top.save_plan", "top.delete_plan", "top.select_saved_plan"}:
                         norm["inst"] = norm[alt].strip()
                         break
-        if atype == "top.set_view" and "snapGridUm" not in norm and "gridUm" in norm:
-            norm["snapGridUm"] = norm.pop("gridUm")
+        if atype == "top.set_view":
+            if "snapGridUm" not in norm and "gridUm" in norm:
+                norm["snapGridUm"] = norm.pop("gridUm")
+            if isinstance(norm.get("tool"), str):
+                t_raw = norm["tool"].strip().lower().replace("-", "_").replace(" ", "")
+                norm["tool"] = {
+                    "inspect": "inspect", "select": "inspect", "view": "inspect",
+                    "default": "inspect", "readonly": "inspect", "read_only": "inspect",
+                    "선택": "inspect", "보기": "inspect", "기본": "inspect", "조회": "inspect",
+                    "place": "place", "move": "place", "edit": "place", "placement": "place",
+                    "sandbox": "place", "배치": "place", "이동": "place", "편집": "place",
+                    "polygon": "polygon", "poly": "polygon", "notch": "polygon",
+                    "폴리곤": "polygon", "다각형": "polygon",
+                    "bus": "bus", "buses": "bus", "버스": "bus",
+                    "ruler": "ruler", "measure": "ruler", "자": "ruler", "측정": "ruler", "룰러": "ruler",
+                }.get(t_raw, norm["tool"].strip())
         if atype in {"top.swap_real_db", "top.switch_to_blackbox"}:
             if "inst" not in norm and (norm.get("all") is True or norm.get("targets") == ["*"]):
                 norm["inst"] = "*"

@@ -21,6 +21,7 @@ import {
   Magnet,
   Maximize2,
   Minimize2,
+  MousePointer2,
   Move,
   Pentagon,
   Redo2,
@@ -140,26 +141,18 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
         <div className="fp-seg" role="group" aria-label="도구">
           <button
             type="button"
-            aria-pressed={tool === 'place'}
-            title="배치 · 다중 선택 · 리사이즈 (빈 공간 드래그: 마퀴 선택 · 변 우클릭: 꼭짓점 추가)"
-            onClick={() => onToolChange('place')}
+            aria-pressed={tool === 'inspect'}
+            data-testid="top-inspect-mode-btn"
+            title="선택 · 정보 보기 (블록 이동 잠금 · 빈 공간 드래그 화면 이동 · Shift+드래그 다중 선택)"
+            onClick={() => onToolChange('inspect')}
           >
-            <Move size={14} aria-hidden="true" />배치
-          </button>
-          <button
-            type="button"
-            aria-pressed={tool === 'polygon'}
-            title="직교 폴리곤 편집 — 변·꼭짓점 직접 드래그, 변 우클릭 꼭짓점 추가, 꼭짓점 우클릭 제거"
-            data-testid="top-polygon-mode-btn"
-            onClick={() => onToolChange(tool === 'polygon' ? 'place' : 'polygon')}
-          >
-            <Pentagon size={14} aria-hidden="true" />폴리곤
+            <MousePointer2 size={14} aria-hidden="true" />선택
           </button>
           <button
             type="button"
             aria-pressed={tool === 'ruler'}
             title="자 거리 측정 (단축키 K · 모두 지우기 Shift+K)"
-            onClick={() => onToolChange(tool === 'ruler' ? 'place' : 'ruler')}
+            onClick={() => onToolChange(tool === 'ruler' ? 'inspect' : 'ruler')}
           >
             <Ruler size={14} aria-hidden="true" />자
             {rulerCount > 0 && <span className="fp-menu-count">{rulerCount}</span>}
@@ -168,9 +161,27 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
             type="button"
             aria-pressed={tool === 'bus'}
             title="버스 집중 검토 — 블록 클릭 시 연결된 AHB/AXI/APB 버스 강조"
-            onClick={() => onToolChange(tool === 'bus' ? 'place' : 'bus')}
+            onClick={() => onToolChange(tool === 'bus' ? 'inspect' : 'bus')}
           >
             <Cable size={14} aria-hidden="true" />버스
+          </button>
+          <button
+            type="button"
+            aria-pressed={tool === 'place'}
+            data-testid="top-place-mode-btn"
+            title="Sub-block 배치 모드 — 드래그 이동 · 다중 선택 · 리사이즈 · 정렬/배열 (Esc 선택으로)"
+            onClick={() => onToolChange(tool === 'place' ? 'inspect' : 'place')}
+          >
+            <Move size={14} aria-hidden="true" />배치
+          </button>
+          <button
+            type="button"
+            aria-pressed={tool === 'polygon'}
+            title="직교 폴리곤 편집 — 변·꼭짓점 직접 드래그, 변 우클릭 꼭짓점 추가, 꼭짓점 우클릭 제거 (Esc 선택으로)"
+            data-testid="top-polygon-mode-btn"
+            onClick={() => onToolChange(tool === 'polygon' ? 'inspect' : 'polygon')}
+          >
+            <Pentagon size={14} aria-hidden="true" />폴리곤
           </button>
         </div>
 
@@ -206,16 +217,18 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
           </Popover.Portal>
         </Popover.Root>
 
-        <button
-          type="button"
-          className={`fp-menu-trigger${autoCarveL ? ' is-on' : ''}`}
-          aria-pressed={autoCarveL}
-          data-testid="top-auto-carve-l-btn"
-          title="리사이즈 시 매크로 때문에 더 못 줄이면 빈 영역을 자동으로 L자로 깎습니다"
-          onClick={onToggleAutoCarveL}
-        >
-          <Scissors size={13} aria-hidden="true" />L자 자동 깎기
-        </button>
+        {(tool === 'place' || tool === 'polygon') && (
+          <button
+            type="button"
+            className={`fp-menu-trigger${autoCarveL ? ' is-on' : ''}`}
+            aria-pressed={autoCarveL}
+            data-testid="top-auto-carve-l-btn"
+            title="리사이즈 시 매크로 때문에 더 못 줄이면 빈 영역을 자동으로 L자로 깎습니다"
+            onClick={onToggleAutoCarveL}
+          >
+            <Scissors size={13} aria-hidden="true" />L자 자동 깎기
+          </button>
+        )}
 
         <button
           type="button"
@@ -396,6 +409,10 @@ export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSu
         </div>
       </div>
     )
+  }
+
+  if (tool !== 'place' && tool !== 'polygon') {
+    return null
   }
 
   return (

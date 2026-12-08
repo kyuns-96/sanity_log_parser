@@ -130,6 +130,7 @@ interface DragState {
   origWorldBbox?: [number, number, number, number]
   multiOrigins?: Map<string, { llx: number; lly: number }>
   additive?: boolean
+  clearOnClick?: boolean
   rulerX1?: number
   rulerY1?: number
   moved: boolean
@@ -703,7 +704,7 @@ export function TopFloorplanCanvas({
     }
   }, [])
 
-  const startPan = (e: ReactPointerEvent) => {
+  const startPan = (e: ReactPointerEvent, clearOnClick = false) => {
     ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
     dragRef.current = {
       kind: 'pan',
@@ -712,6 +713,7 @@ export function TopFloorplanCanvas({
       startClientY: e.clientY,
       startPanX: panX,
       startPanY: panY,
+      clearOnClick,
       moved: false,
     }
   }
@@ -756,7 +758,7 @@ export function TopFloorplanCanvas({
     } else if (selectedInst !== sb.inst_name) {
       onSelectInst(sb.inst_name)
     }
-    if (tool === 'bus' || sb.locked) return
+    if (tool === 'inspect' || tool === 'bus' || sb.locked) return
     const movableOrigins = new Map<string, { llx: number; lly: number }>()
     for (const s of planRef.current.subblocks) {
       if (nextSel.has(s.inst_name) && !s.locked) {
@@ -782,6 +784,7 @@ export function TopFloorplanCanvas({
   }
 
   const startResizeSubblock = (e: ReactPointerEvent, sb: TopSubblockEntry, handle: ResizeHandleKey) => {
+    if (tool !== 'place' && tool !== 'polygon') return
     if (e.button !== 0) return
     e.stopPropagation()
     setContextMenu(null)
@@ -804,6 +807,7 @@ export function TopFloorplanCanvas({
   }
 
   const startDragPolyEdge = (e: ReactPointerEvent, sb: TopSubblockEntry, edgeIndex: number) => {
+    if (tool !== 'place' && tool !== 'polygon') return
     if (e.button !== 0) return
     e.stopPropagation()
     setContextMenu(null)
@@ -826,6 +830,7 @@ export function TopFloorplanCanvas({
   }
 
   const startDragPolyVertex = (e: ReactPointerEvent, sb: TopSubblockEntry, vertexIndex: number) => {
+    if (tool !== 'place' && tool !== 'polygon') return
     if (e.button !== 0) return
     e.stopPropagation()
     setContextMenu(null)
@@ -850,7 +855,7 @@ export function TopFloorplanCanvas({
   const openEdgeContextMenu = (e: ReactMouseEvent, sb: TopSubblockEntry, edgeIndex: number) => {
     e.preventDefault()
     e.stopPropagation()
-    if (sb.locked || sb.kind !== 'subblock') return
+    if ((tool !== 'place' && tool !== 'polygon') || sb.locked || sb.kind !== 'subblock') return
     onSelectInst(sb.inst_name)
     const rect = stageRef.current?.getBoundingClientRect()
     if (!rect) return
@@ -894,7 +899,7 @@ export function TopFloorplanCanvas({
   const openVertexContextMenu = (e: ReactMouseEvent, sb: TopSubblockEntry, vertexIndex: number) => {
     e.preventDefault()
     e.stopPropagation()
-    if (sb.locked || sb.kind !== 'subblock') return
+    if ((tool !== 'place' && tool !== 'polygon') || sb.locked || sb.kind !== 'subblock') return
     onSelectInst(sb.inst_name)
     const rect = stageRef.current?.getBoundingClientRect()
     if (!rect) return
@@ -1211,6 +1216,14 @@ export function TopFloorplanCanvas({
     dragRef.current = null
     setAlignGuides({ xs: [], ys: [] })
     setLiveHud(null)
+    if (drag.kind === 'pan') {
+      if (!drag.moved && drag.clearOnClick) {
+        onSelectedSetChange(new Set(), '')
+        onSelectBusId('')
+      }
+      basePlanBeforeDragRef.current = null
+      return
+    }
     if (drag.kind === 'marquee') {
       hideMarquee()
       if (!drag.moved) {
@@ -1410,12 +1423,29 @@ export function TopFloorplanCanvas({
       return
     }
 
-    if (e.button === 1 || e.button === 2 || e.altKey || spaceRef.current || tool === 'bus') {
-      if (e.button === 0 && tool === 'bus') {
-        onSelectedSetChange(new Set(), '')
-        onSelectBusId('')
-      }
+    if (e.button === 1 || e.button === 2 || e.altKey || spaceRef.current) {
       startPan(e)
+      return
+    }
+
+    if (tool === 'inspect' || tool === 'bus') {
+      if (e.button === 0 && e.shiftKey) {
+        ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
+        dragRef.current = {
+          kind: 'marquee',
+          pointerId: e.pointerId,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startPanX: panX,
+          startPanY: panY,
+          additive: true,
+          moved: false,
+        }
+        return
+      }
+      if (e.button === 0) {
+        startPan(e, true)
+      }
       return
     }
 
@@ -1480,8 +1510,8 @@ export function TopFloorplanCanvas({
           if (dragRef.current?.kind === 'ruler') dragRef.current = null
           return
         }
-        if (tool !== 'place') {
-          onToolChange('place')
+        if (tool !== 'inspect') {
+          onToolChange('inspect')
           return
         }
         if (activeSelectionSet.size > 0 || selectedBusId) {
@@ -1506,20 +1536,27 @@ export function TopFloorplanCanvas({
             onRulersChange([])
             setRulerDraft(null)
           } else {
-            onToolChange(tool === 'ruler' ? 'place' : 'ruler')
+            onToolChange(tool === 'ruler' ? 'inspect' : 'ruler')
           }
-        } else if ((e.key === 'r' || e.key === 'R') && anySelectedUnlocked) {
+        } else if ((e.key === 'r' || e.key === 'R') && (tool === 'place' || tool === 'polygon') && anySelectedUnlocked) {
           updateSelectedOrient(o => (e.shiftKey ? rotateOrient90(o) : rotateOrient90(rotateOrient90(rotateOrient90(o)))))
         } else if (
-          (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown')
-          && anySelectedUnlocked
+          e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown'
         ) {
-          e.preventDefault()
-          const step = (snapGrid > 0 ? snapGrid : 5) * (e.shiftKey ? 10 : 1)
-          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
-          const dy = e.key === 'ArrowDown' ? -step : e.key === 'ArrowUp' ? step : 0
-          const res = nudgeTopSubblocks(planRef.current, activeSelectionSet, dx, dy)
-          if (res.movedCount > 0) onCommitPlanChange(res.plan)
+          if ((tool === 'place' || tool === 'polygon') && anySelectedUnlocked && !spaceRef.current) {
+            e.preventDefault()
+            const step = (snapGrid > 0 ? snapGrid : 5) * (e.shiftKey ? 10 : 1)
+            const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
+            const dy = e.key === 'ArrowDown' ? -step : e.key === 'ArrowUp' ? step : 0
+            const res = nudgeTopSubblocks(planRef.current, activeSelectionSet, dx, dy)
+            if (res.movedCount > 0) onCommitPlanChange(res.plan)
+          } else {
+            e.preventDefault()
+            const panStep = e.shiftKey ? 180 : 60
+            const dpx = e.key === 'ArrowLeft' ? panStep : e.key === 'ArrowRight' ? -panStep : 0
+            const dpy = e.key === 'ArrowUp' ? panStep : e.key === 'ArrowDown' ? -panStep : 0
+            setView(prev => ({ ...prev, panX: prev.panX + dpx, panY: prev.panY + dpy }))
+          }
         }
       }
     }
@@ -2124,7 +2161,7 @@ export function TopFloorplanCanvas({
                 <g
                   key={sb.id}
                   data-top-inst={sb.inst_name}
-                  style={{ cursor: tool === 'ruler' ? 'crosshair' : tool === 'place' && !sb.locked ? 'move' : 'pointer' }}
+                  style={{ cursor: tool === 'ruler' ? 'crosshair' : (tool === 'place' || tool === 'polygon') && !sb.locked ? 'move' : 'pointer' }}
                   onPointerDown={e => startMoveSubblock(e, sb)}
                 >
                   {/* Halo outer keepout (polygon-aware for L/T-shaped sub-blocks; viewport-clipped dash at high zoom) */}
@@ -2884,7 +2921,7 @@ export function TopFloorplanCanvas({
                   rulerSnapPreview={rulerSnapPreview}
                   chopHover={null}
                   chopBox={null}
-                  tool={tool === 'ruler' ? 'ruler' : 'sandbox'}
+                  tool={tool === 'ruler' ? 'ruler' : tool === 'place' || tool === 'polygon' ? 'sandbox' : 'inspect'}
                   rulerSubMode="measure"
                   k={invS}
                   px={n => n * invS}
