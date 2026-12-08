@@ -905,6 +905,408 @@ function assignAxisTracks(
   relaxAxisSeparation(reqs, minClearGap, 20)
 }
 
+type BendPoint = [number, number]
+
+/**
+ * Bend placement on the final polylines.
+ *  a) Port twins (buses leaving one port, see port groups) share their port straight. When the
+ *     runs after their first bend then head the same way side by side, slide one of those bends
+ *     along the straight so one bus turns off first and the other later, a readable gap apart.
+ *  b) A jog right before a port (approach, sideways step, short straight into the port) reads as
+ *     a stray kink: slide the step back towards the middle of its span.
+ * A move keeps blocks padded, never reverses or collapses a segment, never brings another bus
+ * closer than before and never adds crossings.
+ */
+function placeBendsOnFinalPolylines(params: {
+  drafts: { bus: ResolvedTopBusGeometry; usedSolidFallback: boolean }[]
+  finalPoints: Map<string, BendPoint[]>
+  portGroupOf: Map<string, string>
+  portGroupMembers: Map<string, string[]>
+  solidRects: SolidRect[]
+  dieRects: [number, number, number, number][]
+  minClearGap: number
+  preferredWallPad: number
+}): void {
+  const { drafts, finalPoints, portGroupOf, portGroupMembers, solidRects, dieRects, minClearGap, preferredWallPad } =
+    params
+  const twinGap = minClearGap
+  const lateLen = minClearGap * 8
+  const minLeg = minClearGap * 2
+  const routed = drafts.filter(d => !d.usedSolidFallback && finalPoints.has(d.bus.link.id))
+  const N = routed.length
+  if (N === 0) return
+  const ids = routed.map(d => d.bus.link.id)
+  const indexOf = new Map(ids.map((id, i) => [id, i] as const))
+  const polys = ids.map(id => finalPoints.get(id)!)
+  const insts = routed.map(d => [d.bus.link.src_inst, d.bus.link.dst_inst].filter(i => i !== TOP_IO_INST))
+  const sibling = new Uint8Array(N * N)
+  for (let a = 0; a < N; a++) {
+    for (let b = a + 1; b < N; b++) {
+      if (insts[a].some(i => insts[b].includes(i))) sibling[a * N + b] = sibling[b * N + a] = 1
+    }
+  }
+  const twin = new Uint8Array(N * N)
+  for (const members of portGroupMembers.values()) {
+    const ix = members.map(id => indexOf.get(id)).filter((i): i is number => i !== undefined)
+    for (const a of ix) for (const b of ix) if (a !== b) twin[a * N + b] = 1
+  }
+  const groupS = ids.map(id => portGroupOf.get(`${id}|S`))
+  const groupD = ids.map(id => portGroupOf.get(`${id}|D`))
+  const boxes = new Float64Array(N * 4)
+  const setBox = (ix: number) => {
+    let x0 = Infinity
+    let y0 = Infinity
+    let x1 = -Infinity
+    let y1 = -Infinity
+    for (const p of polys[ix]) {
+      x0 = Math.min(x0, p[0])
+      y0 = Math.min(y0, p[1])
+      x1 = Math.max(x1, p[0])
+      y1 = Math.max(y1, p[1])
+    }
+    boxes[ix * 4] = x0
+    boxes[ix * 4 + 1] = y0
+    boxes[ix * 4 + 2] = x1
+    boxes[ix * 4 + 3] = y1
+  }
+  for (let i = 0; i < N; i++) setBox(i)
+  const commit = (ix: number, pts: BendPoint[]) => {
+    polys[ix] = cleanOrthogonalPoints(pts)
+    setBox(ix)
+  }
+
+  const horizontal = (a: BendPoint, b: BendPoint) => Math.abs(a[1] - b[1]) < 0.05
+  // Port group of segment i when it is the bus's first/last (port) straight.
+  const segGroup = (ix: number, n: number, i: number, end: 'S' | 'D') =>
+    end === 'S' ? (i === 0 ? groupS[ix] : undefined) : i === n - 1 ? groupD[ix] : undefined
+  // Gap two parallel segments of different buses need, for their shared along length.
+  const requiredGap = (a: number, nA: number, i: number, b: number, nB: number, j: number, shared: number) => {
+    // Unrelated buses may share a channel, but a moved bend must not hide one under the other.
+    if (!sibling[a * N + b]) return shared > minClearGap * 2 ? minClearGap * 0.2 : 0
+    for (const ea of ['S', 'D'] as const) {
+      const g = segGroup(a, nA, i, ea)
+      if (g && (g === segGroup(b, nB, j, 'S') || g === segGroup(b, nB, j, 'D'))) return 0
+    }
+    if (shared <= minClearGap * 2) return minClearGap * 0.2
+    return twin[a * N + b] ? twinGap : minClearGap * 0.5
+  }
+  // Shortfall of segment (p,q) of bus a against parallel segment (c,d) of bus b: how much closer
+  // than allowed and along how long a stretch ([0, 0] when far enough apart).
+  const gapDeficit = (
+    a: number,
+    nA: number,
+    i: number,
+    p: BendPoint,
+    q: BendPoint,
+    b: number,
+    nB: number,
+    j: number,
+    c: BendPoint,
+    d: BendPoint,
+  ): [number, number] => {
+    const ax = horizontal(p, q) ? 0 : 1
+    const gap = Math.abs(p[1 - ax] - c[1 - ax])
+    if (gap >= twinGap + 0.05) return [0, 0]
+    const shared = Math.min(Math.max(p[ax], q[ax]), Math.max(c[ax], d[ax])) - Math.max(Math.min(p[ax], q[ax]), Math.min(c[ax], d[ax]))
+    if (shared < 0) return [0, 0]
+    const need = requiredGap(a, nA, i, b, nB, j, shared)
+    const deficit = need > 0 ? need + 0.05 - gap : 0
+    return deficit > 0 ? [deficit, Math.max(shared, 0.05)] : [0, 0]
+  }
+  // Proper crossing of a horizontal (h0,h1) and a vertical (v0,v1) segment.
+  const crossHV = (h0: BendPoint, h1: BendPoint, v0: BendPoint, v1: BendPoint): boolean => {
+    const x = v0[0]
+    const y = h0[1]
+    return (
+      x > Math.min(h0[0], h1[0]) + 0.05 &&
+      x < Math.max(h0[0], h1[0]) - 0.05 &&
+      y > Math.min(v0[1], v1[1]) + 0.05 &&
+      y < Math.max(v0[1], v1[1]) - 0.05
+    )
+  }
+  const crosses = (a: BendPoint, b: BendPoint, c: BendPoint, d: BendPoint): boolean => {
+    const h = horizontal(a, b)
+    if (h === horizontal(c, d)) return false
+    return h ? crossHV(a, b, c, d) : crossHV(c, d, a, b)
+  }
+  const blockClear = (a: BendPoint, b: BendPoint, pad: number): boolean => {
+    const x0 = Math.min(a[0], b[0])
+    const x1 = Math.max(a[0], b[0])
+    const y0 = Math.min(a[1], b[1])
+    const y1 = Math.max(a[1], b[1])
+    const e = 1e-3 - pad
+    for (const r of solidRects) {
+      if (x1 > r.x0 + e && x0 < r.x1 - e && y1 > r.y0 + e && y0 < r.y1 - e) return false
+    }
+    return true
+  }
+  const inRect = (p: BendPoint, [rx0, ry0, rx1, ry1]: [number, number, number, number]) =>
+    p[0] >= rx0 - 1e-3 && p[0] <= rx1 + 1e-3 && p[1] >= ry0 - 1e-3 && p[1] <= ry1 + 1e-3
+  const insideDie = (a: BendPoint, b: BendPoint): boolean => {
+    if (dieRects.length === 1) return inRect(a, dieRects[0]) && inRect(b, dieRects[0])
+    const steps = Math.max(1, Math.ceil((Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1])) / minClearGap))
+    for (let t = 0; t <= steps; t++) {
+      const p: BendPoint = [a[0] + ((b[0] - a[0]) * t) / steps, a[1] + ((b[1] - a[1]) * t) / steps]
+      if (!dieRects.some(r => inRect(p, r))) return false
+    }
+    return true
+  }
+  // A segment touching a port leaves its own block there: check it from `pad` out.
+  const segmentBlockClear = (pts: BendPoint[], i: number): boolean => {
+    const n = pts.length - 1
+    let a = pts[i]
+    let b = pts[i + 1]
+    const trim = (port: BendPoint, far: BendPoint): BendPoint | null => {
+      const ax = horizontal(port, far) ? 0 : 1
+      if (Math.abs(far[ax] - port[ax]) <= preferredWallPad) return null
+      const q: BendPoint = [port[0], port[1]]
+      q[ax] += Math.sign(far[ax] - port[ax]) * preferredWallPad
+      return q
+    }
+    if (i === 0) {
+      const t = trim(a, b)
+      if (!t) return true
+      a = t
+    }
+    if (i === n - 1) {
+      const t = trim(b, a)
+      if (!t) return true
+      b = t
+    }
+    return blockClear(a, b, preferredWallPad)
+  }
+  // How far a straight may run from `port` along `axis` (direction `out`) and stay padded clear of
+  // every block and inside the die.
+  const clearReach = (port: BendPoint, axis: 0 | 1, out: number): number => {
+    const across = port[1 - axis]
+    const from = port[axis]
+    let reach = 0
+    for (const [rx0, ry0, rx1, ry1] of dieRects) {
+      const [lo, hi, aLo, aHi] = axis === 0 ? [rx0, rx1, ry0, ry1] : [ry0, ry1, rx0, rx1]
+      if (across < aLo - 1e-3 || across > aHi + 1e-3 || from < lo - 1e-3 || from > hi + 1e-3) continue
+      reach = Math.max(reach, out > 0 ? hi - from : from - lo)
+    }
+    for (const r of solidRects) {
+      const [lo, hi, aLo, aHi] = axis === 0 ? [r.x0, r.x1, r.y0, r.y1] : [r.y0, r.y1, r.x0, r.x1]
+      if (across <= aLo - preferredWallPad + 1e-3 || across >= aHi + preferredWallPad - 1e-3) continue
+      if (out > 0 && hi > from + 1e-3) reach = Math.min(reach, lo - preferredWallPad - from)
+      if (out < 0 && lo < from - 1e-3) reach = Math.min(reach, from - hi - preferredWallPad)
+    }
+    return reach
+  }
+  // How far port straight `i` of bus `ix` may grow before it would run along another bus closer
+  // than their gap allows (that track is why the bend sits where it is).
+  const siblingReach = (ix: number, i: number, port: BendPoint, axis: 0 | 1, out: number): number => {
+    const n = polys[ix].length - 1
+    const across = port[1 - axis]
+    const from = port[axis]
+    let reach = Infinity
+    for (let o = 0; o < N; o++) {
+      if (o === ix) continue
+      const q = polys[o]
+      const m = q.length - 1
+      for (let j = 0; j < m; j++) {
+        const c = q[j]
+        const d = q[j + 1]
+        if ((horizontal(c, d) ? 0 : 1) !== axis) continue
+        const gap = Math.abs(c[1 - axis] - across)
+        if (gap >= twinGap + 0.05) continue
+        const need = requiredGap(ix, n, i, o, m, j, Infinity)
+        if (need <= 0 || gap >= need + 0.05) continue
+        const near = out > 0 ? Math.min(c[axis], d[axis]) - from : from - Math.max(c[axis], d[axis])
+        const far = out > 0 ? Math.max(c[axis], d[axis]) - from : from - Math.min(c[axis], d[axis])
+        if (far > 0) reach = Math.min(reach, Math.max(0, near))
+      }
+    }
+    return reach
+  }
+
+  // Slide segment k of bus `ix` (perpendicular to its neighbours) to coordinate `c` along the
+  // neighbours' axis. Returns the new points, or null when the move is not allowed.
+  const trySlide = (
+    ix: number,
+    k: number,
+    c: number,
+    minPrev: number,
+    minNext: number,
+  ): { pts: BendPoint[]; crossDelta: number } | null => {
+    const pts = polys[ix]
+    const n = pts.length - 1
+    if (k < 1 || k > n - 2) return null
+    const ax = horizontal(pts[k - 1], pts[k]) ? 0 : 1
+    if (Math.abs(c - pts[k][ax]) < 0.05) return null
+    // Neighbours keep their direction and a usable length.
+    const prevOld = pts[k][ax] - pts[k - 1][ax]
+    const prevNew = c - pts[k - 1][ax]
+    const nextOld = pts[k + 2][ax] - pts[k + 1][ax]
+    const nextNew = pts[k + 2][ax] - c
+    if (Math.sign(prevOld) !== Math.sign(prevNew) || Math.abs(prevNew) < minPrev) return null
+    if (Math.sign(nextOld) !== Math.sign(nextNew) || Math.abs(nextNew) < minNext) return null
+    const next = pts.map(p => [p[0], p[1]] as BendPoint)
+    next[k][ax] = c
+    next[k + 1][ax] = c
+    const changed = [k - 1, k, k + 1]
+    for (const i of changed) {
+      if (!segmentBlockClear(next, i) || !insideDie(next[i], next[i + 1])) return null
+    }
+    // Own path: the moved segments must not touch its other segments.
+    for (const i of changed) {
+      for (let j = 0; j < n; j++) {
+        if (j >= k - 2 && j <= k + 2) continue
+        if (crosses(next[i], next[i + 1], next[j], next[j + 1])) return null
+      }
+    }
+    // Nearby buses only: gaps first (cheap rejection), then the crossing balance.
+    let x0 = Infinity
+    let y0 = Infinity
+    let x1 = -Infinity
+    let y1 = -Infinity
+    for (const p of [pts[k - 1], pts[k + 2], next[k], next[k + 1]]) {
+      x0 = Math.min(x0, p[0])
+      y0 = Math.min(y0, p[1])
+      x1 = Math.max(x1, p[0])
+      y1 = Math.max(y1, p[1])
+    }
+    const margin = twinGap + 1
+    const near: number[] = []
+    for (let o = 0; o < N; o++) {
+      if (o === ix) continue
+      const b = o * 4
+      if (boxes[b] > x1 + margin || boxes[b + 2] < x0 - margin || boxes[b + 1] > y1 + margin || boxes[b + 3] < y0 - margin) {
+        continue
+      }
+      near.push(o)
+    }
+    const changedH = changed.map(i => horizontal(next[i], next[i + 1]))
+    for (const o of near) {
+      const q = polys[o]
+      const m = q.length - 1
+      for (let j = 0; j < m; j++) {
+        const hq = horizontal(q[j], q[j + 1])
+        const across = hq ? 1 : 0
+        for (let t = 0; t < 3; t++) {
+          if (changedH[t] !== hq) continue
+          const i = changed[t]
+          if (Math.abs(next[i][across] - q[j][across]) >= twinGap + 0.05) continue
+          const [defNew, lenNew] = gapDeficit(ix, n, i, next[i], next[i + 1], o, m, j, q[j], q[j + 1])
+          if (defNew <= 0) continue
+          const [defOld, lenOld] = gapDeficit(ix, n, i, pts[i], pts[i + 1], o, m, j, q[j], q[j + 1])
+          if (defNew > defOld + 1e-6 || lenNew > lenOld + 0.05) return null
+        }
+      }
+    }
+    let crossDelta = 0
+    for (const o of near) {
+      const q = polys[o]
+      for (let j = 0; j + 1 < q.length; j++) {
+        for (const i of changed) {
+          if (crosses(next[i], next[i + 1], q[j], q[j + 1])) crossDelta++
+          if (crosses(pts[i], pts[i + 1], q[j], q[j + 1])) crossDelta--
+        }
+      }
+    }
+    return { pts: next, crossDelta }
+  }
+  const segLen = (pts: BendPoint[], i: number) => Math.abs(pts[i + 1][0] - pts[i][0]) + Math.abs(pts[i + 1][1] - pts[i][1])
+  // Index of the j-th segment counted from end `end`.
+  const fromEnd = (n: number, end: 'S' | 'D', j: number) => (end === 'S' ? j : n - 1 - j)
+  // The polyline seen from end `end`: point j counted from that end.
+  const view = (ix: number, end: 'S' | 'D') => {
+    const pts = polys[ix]
+    const n = pts.length - 1
+    return { pts, n, end, at: (j: number) => (end === 'S' ? pts[j] : pts[n - j]) }
+  }
+
+  // a) Twins that run side by side right after their shared straight.
+  for (const [g, members] of portGroupMembers) {
+    for (let x = 0; x < members.length; x++) {
+      for (let y = x + 1; y < members.length; y++) {
+        const A = indexOf.get(members[x])
+        const B = indexOf.get(members[y])
+        if (A === undefined || B === undefined) continue
+        const endOf = (ix: number): 'S' | 'D' => (groupS[ix] === g ? 'S' : 'D')
+        const va = view(A, endOf(A))
+        const vb = view(B, endOf(B))
+        if (va.n < 2 || vb.n < 2) continue
+        const axis = horizontal(va.at(0), va.at(1)) ? 0 : 1
+        if ((horizontal(vb.at(0), vb.at(1)) ? 0 : 1) !== axis) continue
+        const cross = 1 - axis
+        const da = Math.sign(va.at(2)[cross] - va.at(1)[cross])
+        const db = Math.sign(vb.at(2)[cross] - vb.at(1)[cross])
+        if (da === 0 || da !== db) continue
+        const shared =
+          Math.min(Math.max(va.at(1)[cross], va.at(2)[cross]), Math.max(vb.at(1)[cross], vb.at(2)[cross])) -
+          Math.max(Math.min(va.at(1)[cross], va.at(2)[cross]), Math.min(vb.at(1)[cross], vb.at(2)[cross]))
+        const gap = Math.abs(va.at(1)[axis] - vb.at(1)[axis])
+        if (shared <= minClearGap * 2 || gap >= twinGap) continue
+        let best: { ix: number; pts: BendPoint[]; crossDelta: number; shift: number } | null = null
+        for (const [mv, fixed, ix] of [
+          [va, vb, A],
+          [vb, va, B],
+        ] as const) {
+          // Segment 1 from the shared end, in stored order.
+          const idx = fromEnd(mv.n, mv.end, 1)
+          const cur = mv.at(1)[axis]
+          const ref = fixed.at(1)[axis]
+          const portLen = segLen(mv.pts, fromEnd(mv.n, mv.end, 0))
+          const farLen = segLen(mv.pts, fromEnd(mv.n, mv.end, 2))
+          const minPort = Math.max(preferredWallPad * 1.5, Math.min(minClearGap, portLen))
+          const minFar = Math.min(minLeg, farLen)
+          const [minPrev, minNext] = mv.end === 'S' ? [minPort, minFar] : [minFar, minPort]
+          for (let j = 0; j <= 8; j++) {
+            for (const sgn of [1, -1]) {
+              const c = ref + sgn * (twinGap + j * minClearGap * 0.5)
+              const r = trySlide(ix, idx, c, minPrev, minNext)
+              if (!r || r.crossDelta > 0) continue
+              const shift = Math.abs(c - cur)
+              if (!best || r.crossDelta < best.crossDelta || (r.crossDelta === best.crossDelta && shift < best.shift - 1e-6)) {
+                best = { ix, pts: r.pts, crossDelta: r.crossDelta, shift }
+              }
+            }
+          }
+        }
+        if (best) commit(best.ix, best.pts)
+      }
+    }
+  }
+
+  // b) Jogs right before (or right after) a port.
+  for (let ix = 0; ix < N; ix++) {
+    for (const end of ['D', 'S'] as const) {
+      const { n, at } = view(ix, end)
+      if (n < 3) continue
+      const axis = horizontal(at(0), at(1)) ? 0 : 1
+      if ((horizontal(at(2), at(3)) ? 0 : 1) !== axis) continue
+      const out = Math.sign(at(1)[axis] - at(0)[axis])
+      if (out === 0 || Math.sign(at(3)[axis] - at(2)[axis]) !== out) continue
+      const portLen = Math.abs(at(1)[axis] - at(0)[axis])
+      const span = Math.abs(at(3)[axis] - at(0)[axis])
+      if (portLen >= Math.min(lateLen, span * 0.3)) continue
+      const minFar = n === 3 ? Math.min(lateLen, span / 2) : Math.min(minLeg, span / 2)
+      const lo = portLen + minClearGap * 0.25
+      let hi = Math.min(span - minFar, clearReach(at(0), axis, out))
+      if (hi <= lo) continue
+      hi = Math.min(hi, siblingReach(ix, fromEnd(n, end, 0), at(0), axis, out))
+      if (hi <= lo) continue
+      const ideal = span / 2
+      const step = Math.max(minClearGap * 0.5, (hi - lo) / 12)
+      const cands: number[] = []
+      for (let f = hi; f > lo; f -= step) cands.push(f)
+      cands.sort((p, q) => Math.abs(p - ideal) - Math.abs(q - ideal))
+      const idx = fromEnd(n, end, 1)
+      const [minPrev, minNext] = end === 'S' ? [portLen, minFar] : [minFar, portLen]
+      for (const f of cands) {
+        const r = trySlide(ix, idx, at(0)[axis] + out * f, minPrev, minNext)
+        if (!r || r.crossDelta > 0) continue
+        commit(ix, r.pts)
+        break
+      }
+    }
+  }
+
+  for (let ix = 0; ix < N; ix++) finalPoints.set(ids[ix], polys[ix])
+}
+
 /**
  * Route all TOP buses orthogonally strictly through obstacle-free channels between
  * sub-block rectilinear polygons, utilizing full open space with zero-overlap tracks.
@@ -2412,6 +2814,7 @@ export function routeTopBusesInFreeSpace(params: {
   }
 
   // 7. Materialize final clean orthogonal polylines and SVG path strings.
+  const finalPoints = new Map<string, [number, number][]>()
   // Track stub offset per cell so multiple buses jogging out of the same block edge never overlap.
   const stubUseCount = new Map<string, number>()
   // A jog right at the port reads as the bus hugging the block edge, so jog part-way towards the
@@ -2545,17 +2948,33 @@ export function routeTopBusesInFreeSpace(params: {
     if (clean.length === 1) {
       clean.push([D[0], D[1]])
     }
+    finalPoints.set(bus.link.id, clean)
+  }
+
+  placeBendsOnFinalPolylines({
+    drafts,
+    finalPoints,
+    portGroupOf,
+    portGroupMembers,
+    solidRects,
+    dieRects,
+    minClearGap,
+    preferredWallPad,
+  })
+
+  for (const draft of drafts) {
+    const clean = finalPoints.get(draft.bus.link.id)!
     const totalLengthUm = Math.round(computePolylineLength(clean) * 10) / 10
     const svgPathD = clean
       .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p[0].toFixed(2)} ${(dieH - p[1]).toFixed(2)}`)
       .join(' ')
 
-    result.set(bus.link.id, {
-      busId: bus.link.id,
+    result.set(draft.bus.link.id, {
+      busId: draft.bus.link.id,
       pointsWorld: clean,
       svgPathD,
       totalLengthUm,
-      usedFallbackThroughBlock: usedSolidFallback,
+      usedFallbackThroughBlock: draft.usedSolidFallback,
     })
   }
 
