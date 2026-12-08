@@ -1007,6 +1007,8 @@ function placeBendsOnFinalPolylines(params: {
     const ax = horizontal(p, q) ? 0 : 1
     const gap = Math.abs(p[1 - ax] - c[1 - ax])
     if (gap >= twinGap + 0.05) return [0, 0]
+    // Port twins may share one track exactly (a trunk they leave one after the other).
+    if (gap < 0.05 && twin[a * N + b]) return [0, 0]
     const shared = Math.min(Math.max(p[ax], q[ax]), Math.max(c[ax], d[ax])) - Math.max(Math.min(p[ax], q[ax]), Math.min(c[ax], d[ax]))
     if (shared < 0) return [0, 0]
     const need = requiredGap(a, nA, i, b, nB, j, shared)
@@ -1122,13 +1124,15 @@ function placeBendsOnFinalPolylines(params: {
   }
 
   // Slide segment k of bus `ix` (perpendicular to its neighbours) to coordinate `c` along the
-  // neighbours' axis. Returns the new points, or null when the move is not allowed.
+  // neighbours' axis. Returns the new points, or null when the move is not allowed. `onto` names
+  // a twin's segment the moved one joins: its standing gaps are the baseline for the joined run.
   const trySlide = (
     ix: number,
     k: number,
     c: number,
     minPrev: number,
     minNext: number,
+    onto?: { t: number; j: number },
   ): { pts: BendPoint[]; crossDelta: number } | null => {
     const pts = polys[ix]
     const n = pts.length - 1
@@ -1190,7 +1194,13 @@ function placeBendsOnFinalPolylines(params: {
           if (Math.abs(next[i][across] - q[j][across]) >= twinGap + 0.05) continue
           const [defNew, lenNew] = gapDeficit(ix, n, i, next[i], next[i + 1], o, m, j, q[j], q[j + 1])
           if (defNew <= 0) continue
-          const [defOld, lenOld] = gapDeficit(ix, n, i, pts[i], pts[i + 1], o, m, j, q[j], q[j + 1])
+          let [defOld, lenOld] = gapDeficit(ix, n, i, pts[i], pts[i + 1], o, m, j, q[j], q[j + 1])
+          if (onto && i === k && o !== onto.t) {
+            const tp = polys[onto.t]
+            const [defT, lenT] = gapDeficit(onto.t, tp.length - 1, onto.j, tp[onto.j], tp[onto.j + 1], o, m, j, q[j], q[j + 1])
+            defOld = Math.max(defOld, defT)
+            lenOld = Math.max(lenOld, lenT)
+          }
           if (defNew > defOld + 1e-6 || lenNew > lenOld + 0.05) return null
         }
       }
@@ -1206,6 +1216,43 @@ function placeBendsOnFinalPolylines(params: {
       }
     }
     return { pts: next, crossDelta }
+  }
+  // Coordinates in [lo, hi] where segment k of bus `ix` could sit without coming closer to a
+  // parallel segment of another bus than their gap allows: the edges of every such keep-out band
+  // plus `extra`, sorted by `rank`. trySlide still validates each one in full.
+  const freeCoords = (ix: number, k: number, lo: number, hi: number, extra: number[], rank: (c: number) => number) => {
+    const pts = polys[ix]
+    const n = pts.length - 1
+    const h = horizontal(pts[k], pts[k + 1])
+    const ax = h ? 1 : 0 // coordinate the segment slides along
+    const along = 1 - ax
+    const s0 = Math.min(pts[k][along], pts[k + 1][along])
+    const s1 = Math.max(pts[k][along], pts[k + 1][along])
+    const bands: [number, number][] = []
+    for (let o = 0; o < N; o++) {
+      if (o === ix) continue
+      const b = o * 4
+      if (boxes[b + along] > s1 || boxes[b + 2 + along] < s0) continue
+      if (boxes[b + ax] > hi + twinGap || boxes[b + 2 + ax] < lo - twinGap) continue
+      const q = polys[o]
+      const m = q.length - 1
+      for (let j = 0; j < m; j++) {
+        if (horizontal(q[j], q[j + 1]) !== h) continue
+        const shared = Math.min(s1, Math.max(q[j][along], q[j + 1][along])) - Math.max(s0, Math.min(q[j][along], q[j + 1][along]))
+        if (shared < 0) continue
+        const need = requiredGap(ix, n, k, o, m, j, shared)
+        if (need <= 0) continue
+        bands.push([q[j][ax] - need - 0.1, q[j][ax] + need + 0.1])
+      }
+    }
+    const out: number[] = []
+    for (const c of [...extra, ...bands.flat()]) {
+      if (c < lo - 1e-6 || c > hi + 1e-6) continue
+      if (bands.some(([b0, b1]) => c > b0 + 1e-6 && c < b1 - 1e-6)) continue
+      if (out.some(x => Math.abs(x - c) < 0.5)) continue
+      out.push(c)
+    }
+    return out.sort((p, q) => rank(p) - rank(q))
   }
   const segLen = (pts: BendPoint[], i: number) => Math.abs(pts[i + 1][0] - pts[i][0]) + Math.abs(pts[i + 1][1] - pts[i][1])
   // Index of the j-th segment counted from end `end`.
@@ -1240,22 +1287,35 @@ function placeBendsOnFinalPolylines(params: {
         const gap = Math.abs(va.at(1)[axis] - vb.at(1)[axis])
         if (shared <= minClearGap * 2 || gap >= twinGap) continue
         let best: { ix: number; pts: BendPoint[]; crossDelta: number; shift: number } | null = null
+        // Limits for sliding bus `v`'s first bend: its port straight and the run after the bend
+        // keep a usable length.
+        const limits = (v: ReturnType<typeof view>): [number, number, number] => {
+          const portLen = segLen(v.pts, fromEnd(v.n, v.end, 0))
+          const farLen = segLen(v.pts, fromEnd(v.n, v.end, 2))
+          const minPort = Math.max(preferredWallPad * 1.5, Math.min(minClearGap, portLen))
+          const minFar = Math.min(minLeg, farLen)
+          const [minPrev, minNext] = v.end === 'S' ? [minPort, minFar] : [minFar, minPort]
+          return [fromEnd(v.n, v.end, 1), minPrev, minNext]
+        }
         for (const [mv, fixed, ix] of [
           [va, vb, A],
           [vb, va, B],
         ] as const) {
           // Segment 1 from the shared end, in stored order.
-          const idx = fromEnd(mv.n, mv.end, 1)
+          const [idx, minPrev, minNext] = limits(mv)
           const cur = mv.at(1)[axis]
           const ref = fixed.at(1)[axis]
-          const portLen = segLen(mv.pts, fromEnd(mv.n, mv.end, 0))
-          const farLen = segLen(mv.pts, fromEnd(mv.n, mv.end, 2))
-          const minPort = Math.max(preferredWallPad * 1.5, Math.min(minClearGap, portLen))
-          const minFar = Math.min(minLeg, farLen)
-          const [minPrev, minNext] = mv.end === 'S' ? [minPort, minFar] : [minFar, minPort]
-          for (let j = 0; j <= 8; j++) {
-            for (const sgn of [1, -1]) {
-              const c = ref + sgn * (twinGap + j * minClearGap * 0.5)
+          const reach = twinGap + minClearGap * 4
+          const cands = freeCoords(
+            ix,
+            idx,
+            ref - reach,
+            ref + reach,
+            [ref + twinGap + 0.05, ref - twinGap - 0.05],
+            c => Math.abs(c - cur),
+          ).filter(c => Math.abs(c - ref) >= twinGap)
+          for (const c of cands.slice(0, 16)) {
+            {
               const r = trySlide(ix, idx, c, minPrev, minNext)
               if (!r || r.crossDelta > 0) continue
               const shift = Math.abs(c - cur)
@@ -1265,7 +1325,56 @@ function placeBendsOnFinalPolylines(params: {
             }
           }
         }
-        if (best) commit(best.ix, best.pts)
+        if (best) {
+          commit(best.ix, best.pts)
+          continue
+        }
+        // Neither can move a full gap alone (a packed channel): part them both, each by a share.
+        const curA = va.at(1)[axis]
+        const curB = vb.at(1)[axis]
+        const [idxA, minPrevA, minNextA] = limits(va)
+        const [idxB, minPrevB, minNextB] = limits(vb)
+        const side = curA > curB ? 1 : curA < curB ? -1 : 1
+        const need = twinGap - gap + 0.05
+        let pair: { a: BendPoint[]; b: BendPoint[]; cost: number } | null = null
+        for (let t = 1; t <= 7; t++) {
+          const moveA = (need * t) / 8
+          const rA = trySlide(A, idxA, curA + side * moveA, minPrevA, minNextA)
+          if (!rA) continue
+          const keepA = polys[A]
+          const keepBox = Array.from(boxes.subarray(A * 4, A * 4 + 4))
+          polys[A] = rA.pts
+          setBox(A)
+          const rB = trySlide(B, idxB, curB - side * (need - moveA), minPrevB, minNextB)
+          polys[A] = keepA
+          boxes.set(keepBox, A * 4)
+          if (!rB || rA.crossDelta + rB.crossDelta > 0) continue
+          const cost = Math.max(moveA, need - moveA)
+          if (!pair || cost < pair.cost - 1e-6) pair = { a: rA.pts, b: rB.pts, cost }
+        }
+        if (pair) {
+          commit(A, pair.a)
+          commit(B, pair.b)
+          continue
+        }
+        // No room for a readable gap: put them on one track, so the pair reads as one line from
+        // the port that splits where the first of them turns off. Buses paired at both ends
+        // stay apart (one would hide the other all the way).
+        const pairedEnds = [groupS[A], groupD[A]].filter(x => x && (x === groupS[B] || x === groupD[B])).length
+        if (pairedEnds >= 2) continue
+        let merge: { ix: number; pts: BendPoint[]; shift: number } | null = null
+        for (const [mv, fixed, ix] of [
+          [va, vb, A],
+          [vb, va, B],
+        ] as const) {
+          const [idx, minPrev, minNext] = limits(mv)
+          const other = ix === A ? B : A
+          const r = trySlide(ix, idx, fixed.at(1)[axis], minPrev, minNext, { t: other, j: fromEnd(fixed.n, fixed.end, 1) })
+          if (!r || r.crossDelta > 0) continue
+          const shift = Math.abs(fixed.at(1)[axis] - mv.at(1)[axis])
+          if (!merge || shift < merge.shift) merge = { ix, pts: r.pts, shift }
+        }
+        if (merge) commit(merge.ix, merge.pts)
       }
     }
   }
@@ -1288,15 +1397,15 @@ function placeBendsOnFinalPolylines(params: {
       if (hi <= lo) continue
       hi = Math.min(hi, siblingReach(ix, fromEnd(n, end, 0), at(0), axis, out))
       if (hi <= lo) continue
-      const ideal = span / 2
-      const step = Math.max(minClearGap * 0.5, (hi - lo) / 12)
-      const cands: number[] = []
-      for (let f = hi; f > lo; f -= step) cands.push(f)
-      cands.sort((p, q) => Math.abs(p - ideal) - Math.abs(q - ideal))
+      const ideal = Math.min(hi, span / 2)
       const idx = fromEnd(n, end, 1)
       const [minPrev, minNext] = end === 'S' ? [portLen, minFar] : [minFar, portLen]
-      for (const f of cands) {
-        const r = trySlide(ix, idx, at(0)[axis] + out * f, minPrev, minNext)
+      const port = at(0)[axis]
+      const toC = (f: number) => port + out * f
+      const [c0, c1] = out > 0 ? [toC(lo), toC(hi)] : [toC(hi), toC(lo)]
+      const cands = freeCoords(ix, idx, c0, c1, [toC(ideal), toC(hi)], c => Math.abs(Math.abs(c - port) - ideal))
+      for (const c of cands.slice(0, 16)) {
+        const r = trySlide(ix, idx, c, minPrev, minNext)
         if (!r || r.crossDelta > 0) continue
         commit(ix, r.pts)
         break
