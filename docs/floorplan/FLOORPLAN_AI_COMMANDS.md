@@ -94,7 +94,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `color.manage` — 기존 색칠 레이어·그룹·색상 그룹 관리 (`operation: "rename"|"recolor"|"set_style"|"remove"|"ungroup"|"reset_offsets"|"select_color"|"focus_selected"`, `target?`, `newName?`, `color?`, `fillStyle?: "outline"|"fill"`, `focus?`)
 
 ### A4. CTS 클럭 트리 분석 (4)
-- `cts.set_state` — CTS 오버레이 전체 제어 (`enabled?`, `clock?`, `includeDerivedClocks?`, `colorBy?: "depth"|"subtree"|"icg"|"latency"|"skew"|"slew"|"clock"|"bound"`, `routeColorBy?`, `subtreeBuckets?: 8|12|20`, `selectedNodeId?`, `longestPathClocks?`, `showLongestPathGenPoints?`, `fitLongestPaths?`, `showSinks?`, `showMacroSinks?`, `showBounds?`, `showClockCells?`, `showTrunkRoutes?`, `showLeafRoutes?`, `highlightNdrShield?`, `selectedDepth?`, `latencyRangePs?`, `skewRangePs?`, `boundName?`)
+- `cts.set_state` — CTS 오버레이 전체 제어 (`enabled?`, `clock?`, `includeDerivedClocks?`, `colorBy?: "depth"|"subtree"|"icg"|"latency"|"skew"|"slew"|"clock"|"bound"`, `routeColorBy?`, `subtreeBuckets?: 8|12|20`, `selectedNodeId?`, `longestPathClocks?`, `showLongestPathGenPoints?`, `showLongestPathSinks?`, `fitLongestPaths?`, `showSinks?`, `showMacroSinks?`, `showBounds?`, `showClockCells?`, `showTrunkRoutes?`, `showLeafRoutes?`, `highlightNdrShield?`, `selectedDepth?`, `latencyRangePs?`, `skewRangePs?`, `boundName?`)
 - `cts.focus_sink` — 최악 Latency/Skew/OOB/인덱스 Sink 포커스 (`mode`, `sinkIdx?`, `clock?`, `minZoom?`)
 - `cts.open_tab` — CTS 우측 독 탭 전환 (`tab: "overview"|"sinks"|"tree"`)
 - `cts.open_tree_split` — 분할 창에 CTS 클럭 트리 뷰 열기 (`axis?: "row"|"col"`, `graphMode?: "hierarchy"|"latency"|"levels"|"hist"`)

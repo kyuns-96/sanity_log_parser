@@ -1642,6 +1642,10 @@
   color: #f59e0b;
   flex-shrink: 0;
 }
+.fp-cts-sink-icon {
+  color: var(--accent, #2563eb);
+  flex-shrink: 0;
+}
 .fp-cts-target-search {
   position: relative;
 }

@@ -59,6 +59,7 @@ export interface CaptureCanvasContext {
   ctsView?: CtsViewState | null
   ctsLongestPaths?: CtsClockLongestPath[]
   showLongestPathGenPoints?: boolean
+  showLongestPathSinks?: boolean
   densityMapResult: CanvasDensityMapResult | null
   vtLegendSpec: ReturnType<typeof buildVtLegendSpec> | null
   routingHeatmapResult: CanvasRoutingHeatmapResult | null
@@ -102,6 +103,7 @@ export async function captureFloorplanCanvasSnapshot(
     ctsView,
     ctsLongestPaths,
     showLongestPathGenPoints = true,
+    showLongestPathSinks = true,
     densityMapResult,
     vtLegendSpec,
     routingHeatmapResult,
@@ -240,7 +242,14 @@ export async function captureFloorplanCanvasSnapshot(
       if (hasCellPaintOverlay && cellPaintCanvas && cellPaintCanvas.width > 0 && cellPaintCanvas.height > 0) {
         ctx.drawImage(cellPaintCanvas, 0, 0, outW, stageOutH)
       }
-      if (ctsPackStore && ctsView?.enabled && ctsGlCanvasRef.current && ctsGlCanvasRef.current.width > 0 && ctsGlCanvasRef.current.height > 0) {
+      const hasCtsGlDraw = Boolean(
+        ctsPackStore
+        && (ctsView?.enabled || (Boolean(ctsLongestPaths?.length) && showLongestPathSinks))
+        && ctsGlCanvasRef.current
+        && ctsGlCanvasRef.current.width > 0
+        && ctsGlCanvasRef.current.height > 0,
+      )
+      if (hasCtsGlDraw && ctsGlCanvasRef.current) {
         ctx.drawImage(ctsGlCanvasRef.current, 0, 0, outW, stageOutH)
       }
 

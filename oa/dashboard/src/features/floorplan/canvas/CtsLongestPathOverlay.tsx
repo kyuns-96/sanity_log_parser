@@ -7,7 +7,7 @@
  */
 
 import { useState, type MouseEvent as ReactMouseEvent } from 'react'
-import { ChevronDown, ChevronUp, Crosshair, Diamond, Route, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Cpu, Crosshair, Diamond, Route, X } from 'lucide-react'
 import {
   buildOffsetPolylinePath,
   type CtsClockLongestPath,
@@ -551,11 +551,13 @@ export function CtsLongestPathOverlay({
 export interface CtsLongestPathBarProps {
   paths: CtsClockLongestPath[]
   showGenPoints: boolean
+  showPathSinks?: boolean
   focusedClockId: number | null
   onToggleFocus: (clockId: number) => void
   onFocusPath: (clockId: number) => void
   onRemoveClock: (clockId: number) => void
   onToggleGenPoints: () => void
+  onTogglePathSinks?: () => void
   onFitAll: () => void
   onClearAll: () => void
   elevatedAboveHud?: boolean
@@ -564,11 +566,13 @@ export interface CtsLongestPathBarProps {
 export function CtsLongestPathBar({
   paths,
   showGenPoints,
+  showPathSinks = true,
   focusedClockId,
   onToggleFocus,
   onFocusPath,
   onRemoveClock,
   onToggleGenPoints,
+  onTogglePathSinks,
   onFitAll,
   onClearAll,
   elevatedAboveHud = false,
@@ -606,6 +610,18 @@ export function CtsLongestPathBar({
             <Diamond size={11} aria-hidden="true" />
             <span>Gen Point</span>
           </button>
+          {onTogglePathSinks && (
+            <button
+              type="button"
+              className={`fp-cts-lp-bar-btn${showPathSinks ? ' is-on' : ''}`}
+              aria-pressed={showPathSinks}
+              title="선택된 Clock의 Sink Pin · Cell 표시 켜기/끄기"
+              onClick={onTogglePathSinks}
+            >
+              <Cpu size={11} aria-hidden="true" />
+              <span>Sink</span>
+            </button>
+          )}
           <button
             type="button"
             className="fp-cts-lp-bar-btn"
@@ -642,7 +658,7 @@ export function CtsLongestPathBar({
               <button
                 type="button"
                 className="fp-cts-lp-chip-main"
-                title={`${p.clockName} · Longest ${metric} (L${p.depth}, ${Math.round(p.totalManhattanUm)}µm) · Gen Points ${p.generatedPoints.length}개 · 클릭: 강조 / 더블클릭: 줌`}
+                title={`${p.clockName} · Longest ${metric} (L${p.depth}, ${Math.round(p.totalManhattanUm)}µm) · Sink ${p.sinkCount.toLocaleString()}개${p.macroSinkCount > 0 ? ` (Macro ${p.macroSinkCount})` : ''} · Gen Points ${p.generatedPoints.length}개 · 클릭: 강조 / 더블클릭: 줌`}
                 onClick={() => onToggleFocus(p.clockId)}
                 onDoubleClick={() => onFocusPath(p.clockId)}
               >

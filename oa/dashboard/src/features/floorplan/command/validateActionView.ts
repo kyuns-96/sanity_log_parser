@@ -552,6 +552,8 @@ export function validateViewCategoryAction(
       }
       const showGp = asBoolean(raw.showLongestPathGenPoints)
       if (showGp !== undefined) out.showLongestPathGenPoints = showGp
+      const showLpSinks = asBoolean(raw.showLongestPathSinks)
+      if (showLpSinks !== undefined) out.showLongestPathSinks = showLpSinks
       const fitLp = asBoolean(raw.fitLongestPaths)
       if (fitLp !== undefined) out.fitLongestPaths = fitLp
       for (const flag of [

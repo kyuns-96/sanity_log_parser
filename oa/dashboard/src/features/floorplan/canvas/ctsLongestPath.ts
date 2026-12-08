@@ -60,6 +60,8 @@ export interface CtsClockLongestPath {
   ancestorChainNames: string[]
   usedFamilyFallback: boolean
   resolvedSinkClockName: string
+  sinkCount: number
+  macroSinkCount: number
   sinkIdx: number | null
   sinkLabel: string
   sinkKind: string
@@ -741,6 +743,17 @@ export function computeClockLongestPaths(
     const parentClockName = parentCid !== null ? (store.clockById.get(parentCid)?.name || null) : null
     const lastStage = stages[stages.length - 1]
     const sinkOobFlag = sinkIdx !== null ? (s.flags[sinkIdx] & CTS_SINK_FLAG_OUT_OF_BOUND) !== 0 : outOfBound
+    const famTotals = store.clockFamilyTotalsById.get(tid)
+    const sinkCount = usedFamilyFallback
+      ? (famTotals ? famTotals.familySinks : ck.sink_count)
+      : (famTotals ? famTotals.directSinks : ck.sink_count)
+    let macroSinkCount = ck.macro_sink_count || 0
+    if (usedFamilyFallback) {
+      macroSinkCount = 0
+      for (const fcid of store.collectClockFamilyIds(tid)) {
+        macroSinkCount += store.clockById.get(fcid)?.macro_sink_count || 0
+      }
+    }
 
     results.push({
       clockId: tid,
@@ -753,6 +766,8 @@ export function computeClockLongestPaths(
       ancestorChainNames: ancClocks.map(c => c.name),
       usedFamilyFallback,
       resolvedSinkClockName,
+      sinkCount,
+      macroSinkCount,
       sinkIdx,
       sinkLabel,
       sinkKind,
@@ -787,6 +802,61 @@ export function computeClockLongestPaths(
   }
 
   return results
+}
+
+/**
+ * Resolve every raw `clock_id` (including shared `clock_set` IDs and family fallback descendants
+ * when a Master/parent clock has zero direct sinks) to its owning selected Target Clock ID.
+ * Used to render all sink pins/cells of the selected Longest Path clock(s) in matching colors.
+ */
+export function resolveLongestPathSinkClockMap(
+  store: CtsPackStore | null | undefined,
+  targetClockIds: readonly number[] | null | undefined,
+  focusedClockId: number | null = null,
+): Map<number, number> {
+  const out = new Map<number, number>()
+  if (!store || !targetClockIds || targetClockIds.length === 0) return out
+
+  const validTargets: number[] = []
+  const seen = new Set<number>()
+  for (const cid of targetClockIds) {
+    if (!seen.has(cid) && store.clockById.has(cid)) {
+      seen.add(cid)
+      validTargets.push(cid)
+    }
+  }
+  if (validTargets.length === 0) return out
+
+  const priorityByRaw = new Map<number, number>()
+  const assign = (rcid: number, tid: number, isDirect: boolean) => {
+    const depth = store.clockDepthById.get(tid) ?? 0
+    const isFocused = focusedClockId !== null && tid === focusedClockId
+    const prio = (isFocused ? 1_000_000 : 0) + (isDirect ? 10_000 : 0) + depth * 10
+    const prev = priorityByRaw.get(rcid)
+    if (prev === undefined || prio > prev) {
+      priorityByRaw.set(rcid, prio)
+      out.set(rcid, tid)
+    }
+  }
+
+  for (const tid of validTargets) {
+    const fam = store.clockFamilyTotalsById.get(tid)
+    const directCount = fam ? fam.directSinks : (store.clockById.get(tid)?.sink_count ?? 0)
+    const directRaw = store.expandWithSharedClockSets(new Set([tid]))
+    for (const rcid of directRaw) {
+      assign(rcid, tid, true)
+    }
+    if (directCount === 0) {
+      const famRaw = store.collectActiveRawClockIds(tid, true)
+      for (const rcid of famRaw) {
+        if (!directRaw.has(rcid)) {
+          assign(rcid, tid, false)
+        }
+      }
+    }
+  }
+
+  return out
 }
 
 /**

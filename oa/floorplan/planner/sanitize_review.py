@@ -451,7 +451,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         for bk in (
             "enabled", "includeDerivedClocks", "showSinks", "showMacroSinks",
             "showBounds", "showClockCells", "showTrunkRoutes", "showLeafRoutes", "highlightNdrShield",
-            "showLongestPathGenPoints", "fitLongestPaths",
+            "showLongestPathGenPoints", "showLongestPathSinks", "fitLongestPaths",
         ):
             bv = _coerce_bool(raw.get(bk))
             if bv is not None:

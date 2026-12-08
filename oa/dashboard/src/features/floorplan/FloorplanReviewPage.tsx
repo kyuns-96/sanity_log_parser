@@ -795,6 +795,7 @@ export default function FloorplanReviewPage() {
       longestPathClockIds,
       longestPathClockNames,
       showLongestPathGenPoints: view.showLongestPathGenPoints !== false,
+      showLongestPathSinks: view.showLongestPathSinks !== false,
     }
   }, [ctsPackStore])
 

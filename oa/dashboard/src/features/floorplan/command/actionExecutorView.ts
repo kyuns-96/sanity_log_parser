@@ -918,8 +918,31 @@ export async function executeViewCategoryAction(
           for (const p of targets) {
             if (!p.ctsPackStore && action.enabled !== false) continue
             const next: CtsViewState = { ...p.ctsView }
+            const isLongestPathOnlyAction =
+              action.enabled === undefined
+              && (
+                action.longestPathClocks !== undefined
+                || action.showLongestPathGenPoints !== undefined
+                || action.showLongestPathSinks !== undefined
+                || action.fitLongestPaths !== undefined
+              )
+              && action.clock === undefined
+              && action.colorBy === undefined
+              && action.routeColorBy === undefined
+              && action.showSinks === undefined
+              && action.showMacroSinks === undefined
+              && action.showBounds === undefined
+              && action.showClockCells === undefined
+              && action.showTrunkRoutes === undefined
+              && action.showLeafRoutes === undefined
+              && action.highlightNdrShield === undefined
+              && action.selectedDepth === undefined
+              && action.selectedNodeId === undefined
+              && action.latencyRangePs === undefined
+              && action.skewRangePs === undefined
+              && action.boundName === undefined
             if (action.enabled !== undefined) next.enabled = action.enabled
-            else if (p.ctsPackStore) next.enabled = true
+            else if (p.ctsPackStore && !isLongestPathOnlyAction) next.enabled = true
             if (action.clock !== undefined) {
               if (action.clock === null) {
                 next.clockId = null
@@ -951,6 +974,7 @@ export async function executeViewCategoryAction(
               next.longestPathClockNames = names
             }
             if (action.showLongestPathGenPoints !== undefined) next.showLongestPathGenPoints = action.showLongestPathGenPoints
+            if (action.showLongestPathSinks !== undefined) next.showLongestPathSinks = action.showLongestPathSinks
             if (action.showSinks !== undefined) next.showSinks = action.showSinks
             if (action.showMacroSinks !== undefined) next.showMacroSinks = action.showMacroSinks
             if (action.showBounds !== undefined) next.showBounds = action.showBounds

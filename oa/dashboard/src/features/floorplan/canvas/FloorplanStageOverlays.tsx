@@ -84,6 +84,7 @@ export interface FloorplanStageOverlaysProps {
   stopArrowPan: () => void
   setCanvasDrag: (next: DragState | null) => void
   ctsActive: boolean
+  ctsLongestSinksActive: boolean
   effectiveBlockagesRes: { active: EditableBlockage[]; deletedDef: EditableBlockage[]; modifiedCount: number; }
   selectedBlockageId: string | null
   blockageDrawKind: BlockageKind | null
@@ -380,6 +381,7 @@ export function FloorplanStageOverlays({
   stopArrowPan,
   setCanvasDrag,
   ctsActive,
+  ctsLongestSinksActive,
   effectiveBlockagesRes,
   selectedBlockageId,
   blockageDrawKind,
@@ -653,7 +655,7 @@ export function FloorplanStageOverlays({
         <canvas
           ref={ctsGlCanvasRef}
           className="fp-detail-canvas fp-cts-gl-canvas"
-          style={{ display: ctsPackStore && ctsView?.enabled ? 'block' : 'none' }}
+          style={{ display: ctsPackStore && (ctsView?.enabled || ctsLongestSinksActive) ? 'block' : 'none' }}
           aria-hidden="true"
         />
 
@@ -1312,6 +1314,7 @@ export function FloorplanStageOverlays({
           <CtsLongestPathBar
             paths={ctsLongestPaths}
             showGenPoints={ctsView.showLongestPathGenPoints !== false}
+            showPathSinks={ctsView.showLongestPathSinks !== false}
             focusedClockId={focusedLongestClockId}
             onToggleFocus={cid => setFocusedLongestClockId(prev => (prev === cid ? null : cid))}
             onFocusPath={cid => {
@@ -1328,12 +1331,21 @@ export function FloorplanStageOverlays({
                 ...ctsView,
                 longestPathClockIds: nextIds,
                 longestPathClockNames: nextNames,
+                ...(!ctsView.enabled && ctsView.selectedSinkIdx !== null ? { selectedSinkIdx: null } : {}),
               })
             }}
             onToggleGenPoints={() => onCtsViewChange({
               ...ctsView,
               showLongestPathGenPoints: ctsView.showLongestPathGenPoints === false,
             })}
+            onTogglePathSinks={() => {
+              const nextShow = ctsView.showLongestPathSinks === false
+              onCtsViewChange({
+                ...ctsView,
+                showLongestPathSinks: nextShow,
+                ...(!nextShow && !ctsView.enabled && ctsView.selectedSinkIdx !== null ? { selectedSinkIdx: null } : {}),
+              })
+            }}
             onFitAll={() => fitLongestPaths(ctsLongestPaths)}
             onClearAll={() => {
               setFocusedLongestClockId(null)
@@ -1341,6 +1353,7 @@ export function FloorplanStageOverlays({
                 ...ctsView,
                 longestPathClockIds: [],
                 longestPathClockNames: [],
+                ...(!ctsView.enabled && ctsView.selectedSinkIdx !== null ? { selectedSinkIdx: null } : {}),
               })
             }}
             elevatedAboveHud={Boolean(densityMapResult || routingHeatmapResult || densityDeltaResult)}
@@ -1418,6 +1431,7 @@ export function FloorplanStageOverlays({
           stageSize={stageSize}
           isDarkTheme={isDarkTheme}
           ctsActive={ctsActive}
+          ctsLongestSinksActive={ctsLongestSinksActive}
           ctsPackStore={ctsPackStore}
           ctsView={ctsView}
           hoveredSinkRec={hoveredSinkRec}
