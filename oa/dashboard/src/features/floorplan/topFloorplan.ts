@@ -29,6 +29,68 @@ export const TOP_BUS_PROTOCOL_COLORS: Record<TopBusProtocol, string> = {
   OTHER: '#64748b',
 }
 
+/**
+ * Per-bus review colours. Buses are coloured individually (not by protocol) so every run stays
+ * distinguishable; see `assignDistinctTopBusColors`.
+ */
+export const TOP_BUS_PALETTE = [
+  '#2563eb', '#dc2626', '#16a34a', '#9333ea', '#ea580c', '#0891b2', '#db2777', '#65a30d',
+  '#92400e', '#1e3a8a', '#0f766e', '#ca8a04', '#475569', '#c026d3', '#881337',
+]
+
+function hslToHex(h: number, s: number, l: number): string {
+  const a = s * Math.min(l, 1 - l)
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12
+    const c = l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))
+    return Math.round(c * 255).toString(16).padStart(2, '0')
+  }
+  return `#${f(0)}${f(8)}${f(4)}`
+}
+
+/** Colour for palette slot `idx`; slots past the curated palette use golden-angle hues. */
+export function topBusColorAt(idx: number): string {
+  if (idx < TOP_BUS_PALETTE.length) return TOP_BUS_PALETTE[idx]
+  const k = idx - TOP_BUS_PALETTE.length
+  return hslToHex((k * 137.508 + 17) % 360, 0.72, k % 2 === 0 ? 0.4 : 0.32)
+}
+
+/**
+ * Greedy per-bus colouring: buses sharing an endpoint block (TOP IO included) never share a
+ * colour, so a selected block always shows all-different lines; otherwise the least-used
+ * colour is taken so small designs get a unique colour per bus. Widest buses pick first.
+ */
+export function assignDistinctTopBusColors(
+  links: Pick<TopBusLink, 'id' | 'src_inst' | 'dst_inst' | 'bit_width'>[],
+): Map<string, string> {
+  const order = links.map((l, i) => ({ l, i }))
+  order.sort((a, b) => (b.l.bit_width || 0) - (a.l.bit_width || 0) || a.i - b.i)
+  const slotByInst = new Map<string, Set<number>>()
+  const usage: number[] = []
+  const out = new Map<string, string>()
+  for (const { l } of order) {
+    const forbidden = new Set<number>([
+      ...(slotByInst.get(l.src_inst) ?? []),
+      ...(slotByInst.get(l.dst_inst) ?? []),
+    ])
+    const span = Math.max(TOP_BUS_PALETTE.length, usage.length)
+    let chosen = -1
+    for (let s = 0; s < span; s++) {
+      if (forbidden.has(s)) continue
+      if (chosen < 0 || (usage[s] ?? 0) < (usage[chosen] ?? 0)) chosen = s
+    }
+    if (chosen < 0) chosen = span
+    usage[chosen] = (usage[chosen] ?? 0) + 1
+    for (const inst of [l.src_inst, l.dst_inst]) {
+      const set = slotByInst.get(inst)
+      if (set) set.add(chosen)
+      else slotByInst.set(inst, new Set([chosen]))
+    }
+    out.set(l.id, topBusColorAt(chosen))
+  }
+  return out
+}
+
 export const TOP_SUBBLOCK_PALETTE = [
   '#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899',
   '#06b6d4', '#6366f1', '#84cc16', '#f97316', '#14b8a6',
@@ -51,6 +113,7 @@ export interface TopBusLink {
   dst_pins?: string[]
   /** `corporate`: VWP TopBusResolver (사내 구현) 결과. `manual`/`csv`: 사용자가 직접 입력. */
   source: 'corporate' | 'manual' | 'csv'
+  /** Kept for stored plans; the canvas colours buses with `assignDistinctTopBusColors` instead. */
   color?: string | null
   note?: string
 }
@@ -1672,7 +1735,7 @@ export function resolveAllTopBuses(
       euclideanUm,
       facing,
       facingLabel: label,
-      color: link.color || TOP_BUS_PROTOCOL_COLORS[link.protocol] || TOP_BUS_PROTOCOL_COLORS.OTHER,
+      color: '',
     })
     if (srcRes.isAutoPlaced) {
       autoEndpoints.push({ busIdx, end: 'src', inst: link.src_inst, side: srcRes.worldSide })
@@ -1781,6 +1844,9 @@ export function resolveAllTopBuses(
       touchedBusIndices.add(group[i].busIdx)
     }
   }
+
+  const busColors = assignDistinctTopBusColors(out.map(b => b.link))
+  for (const b of out) b.color = busColors.get(b.link.id) || TOP_BUS_PALETTE[0]
 
   for (const idx of touchedBusIndices) {
     const bus = out[idx]
