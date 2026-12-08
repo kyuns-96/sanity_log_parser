@@ -2088,12 +2088,12 @@ export function resolveAllTopBuses(
   }
 
   // Explicit block ports that (nearly) coincide on one block edge: spread them a little so each bus
-  // leaves from its own point instead of all from one, staying as true to the real ports as the gap
-  // allows. Each bunch is ordered by where its far ends lie (seen from the port, far end taken a
-  // little inside its own block) so the fan nests instead of crossing. Positions are the closest
-  // ones a gap apart in that order: moving inside a bus's own pin range is nearly free, moving off
-  // it costs, so a bus with room among its own pins makes way for one without. Lengths and facing
-  // stay measured from the real ports (`srcPortWorld`).
+  // leaves from its own point instead of all from one, never leaving its own port: a bus with a pin
+  // range stays inside it (the gap narrows when the ranges leave no room), only a bare point port
+  // moves as little as the gap needs. Each bunch is ordered by where its far ends lie (seen from the
+  // port, far end taken a little inside its own block) so the fan nests instead of crossing.
+  // Positions are the closest ones a gap apart in that order. Lengths and facing stay measured from
+  // the real ports (`srcPortWorld`).
   {
     const portGap = topBusTrackGapUm(plan.die_width_um, plan.die_height_um) * 1.1
     const sideOf = (bus: ResolvedTopBusGeometry, end: 'src' | 'dst') => (end === 'src' ? bus.srcWorldSide : bus.dstWorldSide)
@@ -2159,12 +2159,15 @@ export function resolveAllTopBuses(
       const vert = side === 'L' || side === 'R'
       return Math.atan2(vert ? fy : fx, fx * n[0] + fy * n[1])
     }
-    // Slope of one port's cost at position `x`: off its own pins (weight 1), off the edge (hard),
-    // and a faint pull to its real position so it moves inside its pins only as far as needed.
+    // Slope of one port's cost at position `x`: off its own pin range or off the edge (hard), off a
+    // bare point port (weight 1), and a faint pull to its real position so it moves inside its pins
+    // only as far as needed.
+    const HARD = 1e4
+    const ranged = (e: PortEnd) => e.pinHi - e.pinLo > 0.5
     const slope = (e: PortEnd, x: number) =>
-      (x < e.pinLo ? x - e.pinLo : x > e.pinHi ? x - e.pinHi : 0) +
+      (ranged(e) ? HARD : 1) * (x < e.pinLo ? x - e.pinLo : x > e.pinHi ? x - e.pinHi : 0) +
       0.01 * (x - e.along) +
-      1e4 * (x < e.lo ? x - e.lo : x > e.hi ? x - e.hi : 0)
+      HARD * (x < e.lo ? x - e.lo : x > e.hi ? x - e.hi : 0)
     for (const list of edges.values()) {
       if (list.length < 2) continue
       list.sort((a, b) => a.along - b.along)
@@ -2188,50 +2191,74 @@ export function resolveAllTopBuses(
       // Closest positions at least `g` apart in that order: with q_k = p_k - k·g the order becomes
       // q non-decreasing, solved by pooling adjacent violators; a pool's position zeroes its summed
       // (monotone) cost slope, found by bisection.
-      const g = Math.min(portGap, (list[0].hi - list[0].lo) / (order.length + 1))
-      const solve = (from: number, to: number): number => {
-        let a = Infinity
-        let b = -Infinity
-        for (let k = from; k <= to; k++) {
-          const e = order[k]
-          a = Math.min(a, Math.min(e.along, e.pinLo, e.lo) - k * g - 1)
-          b = Math.max(b, Math.max(e.along, e.pinHi, e.hi) - k * g + 1)
-        }
-        for (let it = 0; it < 60; it++) {
-          const m = 0.5 * (a + b)
-          let d = 0
-          for (let k = from; k <= to; k++) d += slope(order[k], m + k * g)
-          if (d > 0) b = m
-          else a = m
-        }
-        return 0.5 * (a + b)
-      }
-      const pools: { from: number; to: number; q: number }[] = []
-      for (let k = 0; k < order.length; k++) {
-        pools.push({ from: k, to: k, q: solve(k, k) })
-        while (pools.length > 1 && pools[pools.length - 2].q > pools[pools.length - 1].q) {
-          const top = pools.pop()!
-          const prev = pools[pools.length - 1]
-          prev.to = top.to
-          prev.q = solve(prev.from, prev.to)
-        }
-      }
-      for (const pool of pools) {
-        for (let k = pool.from; k <= pool.to; k++) {
-          const e = order[k]
-          const pos = pool.q + k * g
-          if (Math.abs(pos - e.along) < 0.01) continue
-          const bus = out[e.busIdx]
-          const side = sideOf(bus, e.end)!
-          const p = pointOf(bus, e.end)
-          const moved: [number, number] = side === 'L' || side === 'R' ? [p[0], pos] : [pos, p[1]]
-          if (e.end === 'src') {
-            bus.srcPortWorld = bus.srcPortWorld ?? p
-            bus.srcWorld = moved
-          } else {
-            bus.dstPortWorld = bus.dstPortWorld ?? p
-            bus.dstWorld = moved
+      const place = (seq: PortEnd[], g: number): number[] => {
+        const solve = (from: number, to: number): number => {
+          let a = Infinity
+          let b = -Infinity
+          for (let k = from; k <= to; k++) {
+            const e = seq[k]
+            a = Math.min(a, Math.min(e.along, e.pinLo, e.lo) - k * g - 1)
+            b = Math.max(b, Math.max(e.along, e.pinHi, e.hi) - k * g + 1)
           }
+          for (let it = 0; it < 60; it++) {
+            const m = 0.5 * (a + b)
+            let d = 0
+            for (let k = from; k <= to; k++) d += slope(seq[k], m + k * g)
+            if (d > 0) b = m
+            else a = m
+          }
+          return 0.5 * (a + b)
+        }
+        const pools: { from: number; to: number; q: number }[] = []
+        for (let k = 0; k < seq.length; k++) {
+          pools.push({ from: k, to: k, q: solve(k, k) })
+          while (pools.length > 1 && pools[pools.length - 2].q > pools[pools.length - 1].q) {
+            const top = pools.pop()!
+            const prev = pools[pools.length - 1]
+            prev.to = top.to
+            prev.q = solve(prev.from, prev.to)
+          }
+        }
+        const pos = new Array<number>(seq.length)
+        for (const pool of pools) for (let k = pool.from; k <= pool.to; k++) pos[k] = pool.q + k * g
+        return pos
+      }
+      // How far any ranged port ends up outside its own pins.
+      const spill = (seq: PortEnd[], pos: number[]) =>
+        seq.reduce((m, e, k) => (ranged(e) ? Math.max(m, e.pinLo - pos[k], pos[k] - e.pinHi) : m), 0)
+      // The widest gap (up to the readable one) that keeps every ranged port inside its pins; when
+      // the fan order itself cannot fit the ranges, the ports keep their order along the edge.
+      const fit = (seq: PortEnd[], gMax: number): { pos: number[]; ok: boolean } => {
+        const full = place(seq, gMax)
+        if (spill(seq, full) <= 0.05) return { pos: full, ok: true }
+        if (spill(seq, place(seq, 0)) > 0.05) return { pos: full, ok: false }
+        let lo = 0
+        let hi = gMax
+        for (let it = 0; it < 24; it++) {
+          const m = 0.5 * (lo + hi)
+          if (spill(seq, place(seq, m)) <= 0.05) lo = m
+          else hi = m
+        }
+        return { pos: place(seq, lo), ok: true }
+      }
+      const gMax = Math.min(portGap, (list[0].hi - list[0].lo) / (order.length + 1))
+      const fanFit = fit(order, gMax)
+      const seq = fanFit.ok ? order : [...list]
+      const pos = fanFit.ok ? fanFit.pos : fit(seq, gMax).pos
+      for (let k = 0; k < seq.length; k++) {
+        const e = seq[k]
+        const at = pos[k]
+        if (Math.abs(at - e.along) < 0.01) continue
+        const bus = out[e.busIdx]
+        const side = sideOf(bus, e.end)!
+        const p = pointOf(bus, e.end)
+        const moved: [number, number] = side === 'L' || side === 'R' ? [p[0], at] : [at, p[1]]
+        if (e.end === 'src') {
+          bus.srcPortWorld = bus.srcPortWorld ?? p
+          bus.srcWorld = moved
+        } else {
+          bus.dstPortWorld = bus.dstPortWorld ?? p
+          bus.dstWorld = moved
         }
       }
     }
