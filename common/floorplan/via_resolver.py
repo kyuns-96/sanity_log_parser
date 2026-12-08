@@ -21,23 +21,28 @@ from typing import Any
 
 @dataclass(frozen=True)
 class ViaLayerResolution:
-    """Resolved metal-layer pair and optional orientation tag for a single via cut."""
+    """Resolved metal-layer pair, optional orientation tag, and optional cut tag for a single via cut."""
 
     from_layer: str
     to_layer: str
     orientation: str | None = None
+    cut: str | None = None
 
 
-ViaLayerTuple = tuple[str, str] | tuple[str, str, str | None]
+ViaLayerTuple = tuple[str, str] | tuple[str, str, str | None] | tuple[str, str, str | None, str | None]
 ViaLayerEntry = ViaLayerResolution | ViaLayerTuple
 ViaResolutionResult = ViaLayerEntry | Sequence[ViaLayerEntry] | None
 
 
-def _normalize_orientation(orientation: str | None) -> str | None:
-    if orientation is None:
+def _normalize_tag(tag: str | None) -> str | None:
+    if tag is None:
         return None
-    cleaned = str(orientation).strip().upper().replace(":", "_")
+    cleaned = str(tag).strip().upper().replace(":", "_").replace("@", "_")
     return cleaned or None
+
+
+def _normalize_orientation(orientation: str | None) -> str | None:
+    return _normalize_tag(orientation)
 
 
 def _coerce_single_entry(item: Any) -> ViaLayerResolution | None:
@@ -46,18 +51,21 @@ def _coerce_single_entry(item: Any) -> ViaLayerResolution | None:
         tl = item.to_layer.strip()
         if not fl or not tl or fl == tl:
             return None
-        return ViaLayerResolution(fl, tl, _normalize_orientation(item.orientation))
-    if isinstance(item, tuple) and len(item) in (2, 3) and isinstance(item[0], str) and isinstance(item[1], str):
+        return ViaLayerResolution(fl, tl, _normalize_tag(item.orientation), _normalize_tag(item.cut))
+    if isinstance(item, tuple) and len(item) in (2, 3, 4) and isinstance(item[0], str) and isinstance(item[1], str):
         fl = item[0].strip()
         tl = item[1].strip()
         if not fl or not tl or fl == tl:
             return None
-        orient = item[2] if len(item) == 3 else None
+        orient = item[2] if len(item) >= 3 else None
         if orient is not None and not isinstance(orient, str):
             raise TypeError(f"ViaLayerResolver orientation must be str or None, got {type(orient).__name__}.")
-        return ViaLayerResolution(fl, tl, _normalize_orientation(orient))
+        cut = item[3] if len(item) == 4 else None
+        if cut is not None and not isinstance(cut, str):
+            raise TypeError(f"ViaLayerResolver cut must be str or None, got {type(cut).__name__}.")
+        return ViaLayerResolution(fl, tl, _normalize_tag(orient), _normalize_tag(cut))
     raise TypeError(
-        "ViaLayerResolver.resolve() must return None, (from_layer, to_layer[, orientation]), "
+        "ViaLayerResolver.resolve() must return None, (from_layer, to_layer[, orientation[, cut]]), "
         "ViaLayerResolution, or a sequence of those entries."
     )
 
@@ -69,7 +77,7 @@ def normalize_via_resolution(raw: ViaResolutionResult) -> tuple[ViaLayerResoluti
     if isinstance(raw, ViaLayerResolution):
         entry = _coerce_single_entry(raw)
         return (entry,) if entry is not None else None
-    if isinstance(raw, tuple) and len(raw) in (2, 3) and isinstance(raw[0], str) and isinstance(raw[1], str):
+    if isinstance(raw, tuple) and len(raw) in (2, 3, 4) and isinstance(raw[0], str) and isinstance(raw[1], str):
         entry = _coerce_single_entry(raw)
         return (entry,) if entry is not None else None
     if isinstance(raw, (str, bytes)):
@@ -111,11 +119,12 @@ class ViaLayerResolver(ABC):
 
     @abstractmethod
     def resolve(self, via_name: str) -> ViaResolutionResult:
-        """Resolve a DEF/LEF `via_name` into metal layer pair(s) and optional orientation.
+        """Resolve a DEF/LEF `via_name` into metal layer pair(s), optional orientation, and optional cut tag.
 
         Return one of:
-        - `(from_layer, to_layer)` or `(from_layer, to_layer, orientation)` or `ViaLayerResolution(...)`
-        - A stacked list/sequence of the above entries, e.g. `[("M1", "M2", "VH"), ("M2", "M3", "HV")]`
+        - `(from_layer, to_layer)`, `(from_layer, to_layer, orientation)`,
+          `(from_layer, to_layer, orientation, cut)`, or `ViaLayerResolution(...)`
+        - A stacked list/sequence of the above entries, e.g. `[("M1", "M2", "VH", "1CUT"), ("M2", "M3", "HV", "2CUT")]`
         - `None` to fall back to DEF `VIAS` -> context (`next_layer_idx`) -> built-in name hint -> `cur_layer`
 
         Note: The extractor memoizes `resolve(via_name)` per unique via master name.

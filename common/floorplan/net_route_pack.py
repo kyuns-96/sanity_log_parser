@@ -40,9 +40,11 @@ import json
 import logging
 import lzma
 import math
+import multiprocessing
 import os
 import struct
 import sys
+import threading
 from typing import Any, Iterable, Literal, Sequence
 import zlib
 
@@ -111,27 +113,40 @@ def _is_printable(value: str) -> bool:
 
 
 def _encode_uvarints(values: Sequence[int]) -> bytes:
+    if not values:
+        return b""
+    # Fast C-level path when all values fit in 1 byte (very common for counts, deltas, spec_ids, ep_refs)
+    if min(values) >= 0 and max(values) < 0x80:
+        return bytes(values)
     out = bytearray()
     append = out.append
     for v in values:
-        if v < 0:
+        if 0 <= v < 0x80:
+            append(v)
+        elif v < 0:
             raise ValueError(f"uvarint cannot encode negative value {v}")
-        while v >= 0x80:
-            append((v & 0x7F) | 0x80)
-            v >>= 7
-        append(v)
+        else:
+            while v >= 0x80:
+                append((v & 0x7F) | 0x80)
+                v >>= 7
+            append(v)
     return bytes(out)
 
 
 def _encode_svarints(values: Sequence[int]) -> bytes:
+    if not values:
+        return b""
     out = bytearray()
     append = out.append
     for v in values:
-        u = (v << 1) ^ (v >> 63) if v >= 0 else ((-v << 1) - 1)
-        while u >= 0x80:
-            append((u & 0x7F) | 0x80)
-            u >>= 7
-        append(u)
+        u = (v << 1) if v >= 0 else ((-v << 1) - 1)
+        if u < 0x80:
+            append(u)
+        else:
+            while u >= 0x80:
+                append((u & 0x7F) | 0x80)
+                u >>= 7
+            append(u)
     return bytes(out)
 
 
@@ -392,7 +407,7 @@ class NetRoutePackIndex(BaseModel):
     ndr_rules: list[NetRouteNdrRule] = Field(default_factory=list, max_length=255)
     taper_widths_um: list[float] = Field(default_factory=list, max_length=4096)
     via_masters: list[str] = Field(default_factory=list, max_length=65_535)
-    # key = "<from_layer_idx>-<to_layer_idx>" or "<from_layer_idx>-<to_layer_idx>:<orientation>" (from < to), value = index into via_masters
+    # key = "<fl>-<tl>", "<fl>-<tl>:<orient>", or "<fl>-<tl>:<orient>@<w_fl>-<w_tl>" (fl < tl), value = index into via_masters
     default_via_by_layer_pair: dict[str, int] = Field(default_factory=dict)
     # Chunk partitioning order ("name" = legacy UTF-8 alphabetical CDC, "spatial" = 16x16 Hilbert tile CDC)
     chunk_order: Literal["name", "spatial"] = "name"
@@ -750,34 +765,113 @@ def canonicalize_net_route(
     )
 
 
-DefaultViaMapKey = tuple[int, int] | tuple[tuple[int, int], str]
+DefaultViaMapKey = (
+    tuple[int, int]
+    | tuple[tuple[int, int], str]
+    | tuple[tuple[int, int], str, str]
+)
+
+_WIDTH_CLASS_LABELS: tuple[str, ...] = ("1x", "1.5x", "2x", "3x", "4x+")
+_WIDTH_PAIR_STR: tuple[tuple[str, ...], ...] = tuple(
+    tuple(f"{a}-{b}" for b in _WIDTH_CLASS_LABELS) for a in _WIDTH_CLASS_LABELS
+)
+_STD_WIDTH_PAIR_STR = _WIDTH_PAIR_STR[0][0]  # "1x-1x"
+_F32_STRUCT = struct.Struct("<f")
+
+
+def _f32_round5(width_um: float) -> float:
+    """Match chunk float32 taper table serialization (`struct.pack('<f')` -> `round(x, 5)`)."""
+    return round(float(_F32_STRUCT.unpack(_F32_STRUCT.pack(round(float(width_um), 5)))[0]), 5)
+
+
+def _width_ratio_to_class_rank(width_um: float, default_width_um: float) -> int:
+    """Quantize a wire width relative to its layer default width into a deterministic rank (0..4)."""
+    if default_width_um <= 0.0 or width_um <= 0.0:
+        return 0
+    ratio = width_um / default_width_um
+    if ratio <= 1.25:
+        return 0
+    if ratio <= 1.75:
+        return 1
+    if ratio <= 2.5:
+        return 2
+    if ratio <= 3.5:
+        return 3
+    return 4
+
+
+def _build_width_lookup_tables(
+    *,
+    metal_layers: Sequence[str],
+    layer_default_widths_um: Sequence[float] | None,
+    ndr_rules: Sequence[NetRouteNdrRule] | None,
+) -> tuple[list[float], dict[int, tuple[int, ...]], dict[str, tuple[int, ...]]]:
+    """Precompute per-layer default widths and per-NDR layer width-class rank tuples."""
+    n_layers = max(len(metal_layers), len(layer_default_widths_um or ()))
+    def_widths: list[float] = []
+    for g in range(n_layers):
+        w = (
+            float(layer_default_widths_um[g])
+            if layer_default_widths_um is not None and g < len(layer_default_widths_um) and layer_default_widths_um[g] > 0
+            else 0.05
+        )
+        def_widths.append(w)
+
+    ndr_rank_by_id: dict[int, tuple[int, ...]] = {}
+    ndr_rank_by_name: dict[str, tuple[int, ...]] = {}
+    if ndr_rules:
+        for rule in ndr_rules:
+            ranks: list[int] = []
+            for g in range(n_layers):
+                lname = metal_layers[g] if g < len(metal_layers) else f"M{g + 1}"
+                rw = rule.layer_widths_um.get(lname)
+                if rw is None or rw <= 0:
+                    rw = rule.default_width_um
+                if rw is None or rw <= 0:
+                    ranks.append(0)
+                else:
+                    ranks.append(_width_ratio_to_class_rank(float(rw), def_widths[g]))
+            rt = tuple(ranks)
+            ndr_rank_by_id[rule.id] = rt
+            ndr_rank_by_name[rule.name] = rt
+    return def_widths, ndr_rank_by_id, ndr_rank_by_name
 
 
 def _format_default_via_key(key: DefaultViaMapKey) -> str:
     if isinstance(key[0], tuple):
-        (fl, tl), orient = key
+        if len(key) == 3:
+            (fl, tl), orient, wclass = key  # type: ignore[misc]
+            return f"{fl}-{tl}:{orient}@{wclass}"
+        (fl, tl), orient = key  # type: ignore[misc]
         return f"{fl}-{tl}:{orient}"
-    fl, tl = key
+    fl, tl = key  # type: ignore[misc]
     return f"{fl}-{tl}"
 
 
 def _parse_default_via_key(pair_key: str) -> DefaultViaMapKey | None:
-    base, sep, orient = pair_key.partition(":")
+    base, sep, rest = pair_key.partition(":")
     fl_s, dash, tl_s = base.partition("-")
     if not dash or not fl_s.isdigit() or not tl_s.isdigit():
         return None
     fl_i, tl_i = int(fl_s), int(tl_s)
-    if sep and orient:
-        return ((fl_i, tl_i), orient)
+    if sep:
+        orient, at_sep, wclass = rest.partition("@")
+        if at_sep and wclass:
+            return ((fl_i, tl_i), orient, wclass)
+        if orient:
+            return ((fl_i, tl_i), orient)
     return (fl_i, tl_i)
 
 
-def _default_via_key_sort_key(key: DefaultViaMapKey) -> tuple[int, int, str]:
+def _default_via_key_sort_key(key: DefaultViaMapKey) -> tuple[int, int, str, str]:
     if isinstance(key[0], tuple):
-        (fl, tl), orient = key
-        return (fl, tl, orient)
-    fl, tl = key
-    return (fl, tl, "")
+        if len(key) == 3:
+            (fl, tl), orient, wclass = key  # type: ignore[misc]
+            return (fl, tl, orient, wclass)
+        (fl, tl), orient = key  # type: ignore[misc]
+        return (fl, tl, orient, "")
+    fl, tl = key  # type: ignore[misc]
+    return (fl, tl, "", "")
 
 
 def _pt_on_h_layer(
@@ -818,19 +912,7 @@ def _pt_on_hv_layer(
     return _pt_on_h_layer(layer, x, y, h_by_ly) or _pt_on_v_layer(layer, x, y, v_by_lx)
 
 
-def _infer_junction_orientation(
-    fl: int,
-    tl: int,
-    vx: int,
-    vy: int,
-    h_by_ly: dict[tuple[int, int], list[tuple[int, int]]],
-    v_by_lx: dict[tuple[int, int], list[tuple[int, int]]],
-) -> str | None:
-    """Infer deterministic junction orientation (`HV`, `VH`, `H`, `V`, or `None`) from touching H/V segments."""
-    fl_h = _pt_on_h_layer(fl, vx, vy, h_by_ly)
-    fl_v = _pt_on_v_layer(fl, vx, vy, v_by_lx)
-    tl_h = _pt_on_h_layer(tl, vx, vy, h_by_ly)
-    tl_v = _pt_on_v_layer(tl, vx, vy, v_by_lx)
+def _orient_from_hv_flags(fl_h: bool, fl_v: bool, tl_h: bool, tl_v: bool) -> str | None:
     if fl_h and not fl_v:
         if tl_v and not tl_h:
             return "HV"
@@ -844,17 +926,44 @@ def _infer_junction_orientation(
     return None
 
 
+def _infer_junction_orientation(
+    fl: int,
+    tl: int,
+    vx: int,
+    vy: int,
+    h_by_ly: dict[tuple[int, int], list[tuple[int, int]]],
+    v_by_lx: dict[tuple[int, int], list[tuple[int, int]]],
+) -> str | None:
+    """Infer deterministic junction orientation (`HV`, `VH`, `H`, `V`, or `None`) from touching H/V segments."""
+    return _orient_from_hv_flags(
+        _pt_on_h_layer(fl, vx, vy, h_by_ly),
+        _pt_on_v_layer(fl, vx, vy, v_by_lx),
+        _pt_on_h_layer(tl, vx, vy, h_by_ly),
+        _pt_on_v_layer(tl, vx, vy, v_by_lx),
+    )
+
+
 def _lookup_default_via(
     default_via_map: dict[DefaultViaMapKey, int],
     fl: int,
     tl: int,
     orientation: str | None,
+    width_class: str | None = None,
 ) -> int | None:
-    if orientation is not None:
-        vm = default_via_map.get(((fl, tl), orientation))
+    pair = (fl, tl)
+    if width_class is not None:
+        if orientation is not None:
+            vm = default_via_map.get((pair, orientation, width_class))
+            if vm is not None:
+                return vm
+        vm = default_via_map.get((pair, "", width_class))
         if vm is not None:
             return vm
-    return default_via_map.get((fl, tl))
+    if orientation is not None:
+        vm = default_via_map.get((pair, orientation))
+        if vm is not None:
+            return vm
+    return default_via_map.get(pair)
 
 
 def _find_implicit_via_points(
@@ -937,143 +1046,658 @@ def format_via_filter_log(stats: dict[str, int]) -> str:
     )
 
 
+_FORK_CALIBRATE_CTX: dict[str, Any] = {}
+_FORK_ENCODE_CTX: dict[str, Any] = {}
+
+
+def _can_use_fork_pool() -> bool:
+    return (
+        hasattr(os, "fork")
+        and "fork" in multiprocessing.get_all_start_methods()
+        and threading.active_count() == 1
+    )
+
+
+def _get_taper_rank_cached(
+    layer: int,
+    tw_idx: int,
+    default_widths: Sequence[float],
+    taper_widths_f32: Sequence[float],
+    cache: dict[tuple[int, int], int],
+) -> int:
+    ck = (layer, tw_idx)
+    r = cache.get(ck)
+    if r is None:
+        def_w = default_widths[layer] if layer < len(default_widths) else 0.05
+        r = _width_ratio_to_class_rank(taper_widths_f32[tw_idx], def_w)
+        cache[ck] = r
+    return r
+
+
+def _calibrate_slice(
+    nets: Sequence[RawNetRoute],
+    start: int,
+    end: int,
+    *,
+    enable_width_classes: bool,
+    default_widths: Sequence[float],
+    ndr_rank_by_id: dict[int, tuple[int, ...]],
+    taper_widths_f32: Sequence[float],
+) -> tuple[
+    dict[tuple[int, int], dict[int, int]],
+    dict[tuple[int, int, str, str], dict[int, int]],
+]:
+    any_pair_freq: dict[tuple[int, int], dict[int, int]] = {}
+    # Single unified junction frequency table: (fl, tl, geom_orient_or_empty, wclass_or_empty) -> {vm_idx: count}
+    junc_freq: dict[tuple[int, int, str, str], dict[int, int]] = {}
+
+    taper_rank_cache: dict[tuple[int, int], int] = {}
+    n_taper_w = len(taper_widths_f32)
+    has_taper_table = enable_width_classes and n_taper_w > 0
+    w_pair_str = _WIDTH_PAIR_STR
+    std_wclass = _STD_WIDTH_PAIR_STR if enable_width_classes else ""
+
+    for i in range(start, end):
+        net = nets[i]
+        vias = net.vias
+        if not vias:
+            continue
+        adj_vias: list[tuple[int, int, int, int, int]] = []
+        via_mask = 0
+        for v in vias:
+            fl, tl, _, _, vm_idx = v
+            if tl == fl + 1:
+                adj_vias.append(v)
+                via_mask |= (1 << fl) | (1 << tl)
+                pair = (fl, tl)
+                d = any_pair_freq.get(pair)
+                if d is None:
+                    any_pair_freq[pair] = {vm_idx: 1}
+                else:
+                    d[vm_idx] = d.get(vm_idx, 0) + 1
+        if not adj_vias:
+            continue
+
+        h_segs = net.h_segs
+        v_segs = net.v_segs
+        d_segs = net.diag_segs
+        if not h_segs and not v_segs and not d_segs:
+            continue
+
+        endpoints_by_layer: dict[int, set[tuple[int, int]]] = {}
+        h_by_ly: dict[tuple[int, int], list[tuple[int, int, int]]] = {}
+        v_by_lx: dict[tuple[int, int], list[tuple[int, int, int]]] = {}
+        d_tw_by_lpt: dict[tuple[int, int, int], int] | None = None
+        net_has_taper = False
+        ndr_ranks = ndr_rank_by_id.get(net.ndr_id) if (enable_width_classes and net.ndr_id > 0) else None
+
+        for lidx, y_q, x0_q, length_q, tw in h_segs:
+            if not (via_mask & (1 << lidx)):
+                continue
+            if has_taper_table and 0 <= tw < n_taper_w:
+                net_has_taper = True
+            x1_q = x0_q + length_q
+            pts = endpoints_by_layer.get(lidx)
+            if pts is None:
+                endpoints_by_layer[lidx] = {(x0_q, y_q), (x1_q, y_q)}
+            else:
+                pts.add((x0_q, y_q))
+                pts.add((x1_q, y_q))
+            h_key = (lidx, y_q)
+            hl = h_by_ly.get(h_key)
+            if hl is None:
+                h_by_ly[h_key] = [(x0_q, x1_q, tw)]
+            else:
+                hl.append((x0_q, x1_q, tw))
+
+        for lidx, x_q, y0_q, length_q, tw in v_segs:
+            if not (via_mask & (1 << lidx)):
+                continue
+            if has_taper_table and 0 <= tw < n_taper_w:
+                net_has_taper = True
+            y1_q = y0_q + length_q
+            pts = endpoints_by_layer.get(lidx)
+            if pts is None:
+                endpoints_by_layer[lidx] = {(x_q, y0_q), (x_q, y1_q)}
+            else:
+                pts.add((x_q, y0_q))
+                pts.add((x_q, y1_q))
+            v_key = (lidx, x_q)
+            vl = v_by_lx.get(v_key)
+            if vl is None:
+                v_by_lx[v_key] = [(y0_q, y1_q, tw)]
+            else:
+                vl.append((y0_q, y1_q, tw))
+
+        if d_segs:
+            for lidx, x0_q, y0_q, x1_q, y1_q, tw in d_segs:
+                if not (via_mask & (1 << lidx)):
+                    continue
+                pts = endpoints_by_layer.get(lidx)
+                if pts is None:
+                    endpoints_by_layer[lidx] = {(x0_q, y0_q), (x1_q, y1_q)}
+                else:
+                    pts.add((x0_q, y0_q))
+                    pts.add((x1_q, y1_q))
+                if has_taper_table and 0 <= tw < n_taper_w:
+                    net_has_taper = True
+                    if d_tw_by_lpt is None:
+                        d_tw_by_lpt = {}
+                    r = _get_taper_rank_cached(lidx, tw, default_widths, taper_widths_f32, taper_rank_cache)
+                    k0 = (lidx, x0_q, y0_q)
+                    k1 = (lidx, x1_q, y1_q)
+                    if r > d_tw_by_lpt.get(k0, -1):
+                        d_tw_by_lpt[k0] = r
+                    if r > d_tw_by_lpt.get(k1, -1):
+                        d_tw_by_lpt[k1] = r
+
+        ep_get = endpoints_by_layer.get
+        h_get = h_by_ly.get
+        v_get = v_by_lx.get
+        for fl, tl, vx, vy, vm_idx in adj_vias:
+            pts_a = ep_get(fl)
+            pts_b = ep_get(tl)
+            if pts_a is None or pts_b is None:
+                continue
+            pt = (vx, vy)
+            a_ep = pt in pts_a
+            b_ep = pt in pts_b
+            if not a_ep and not b_ep:
+                continue
+
+            fl_h = False
+            fl_v = False
+            hsegs_a = h_get((fl, vy))
+            if hsegs_a is not None:
+                for s0, s1, _ in hsegs_a:
+                    if s0 <= vx <= s1:
+                        fl_h = True
+                        break
+            vsegs_a = v_get((fl, vx))
+            if vsegs_a is not None:
+                for s0, s1, _ in vsegs_a:
+                    if s0 <= vy <= s1:
+                        fl_v = True
+                        break
+            if not a_ep and not (fl_h or fl_v):
+                continue
+
+            tl_h = False
+            tl_v = False
+            hsegs_b = h_get((tl, vy))
+            if hsegs_b is not None:
+                for s0, s1, _ in hsegs_b:
+                    if s0 <= vx <= s1:
+                        tl_h = True
+                        break
+            vsegs_b = v_get((tl, vx))
+            if vsegs_b is not None:
+                for s0, s1, _ in vsegs_b:
+                    if s0 <= vy <= s1:
+                        tl_v = True
+                        break
+            if not b_ep and not (tl_h or tl_v):
+                continue
+
+            if fl_h and not fl_v:
+                orient = "HV" if (tl_v and not tl_h) else ("H" if (tl_h and not tl_v) else "")
+            elif fl_v and not fl_h:
+                orient = "VH" if (tl_h and not tl_v) else ("V" if (tl_v and not tl_h) else "")
+            else:
+                orient = ""
+
+            if not enable_width_classes:
+                wclass = ""
+            elif not net_has_taper:
+                if ndr_ranks is None:
+                    wclass = std_wclass
+                else:
+                    r_fl = ndr_ranks[fl] if fl < len(ndr_ranks) else 0
+                    r_tl = ndr_ranks[tl] if tl < len(ndr_ranks) else 0
+                    wclass = w_pair_str[r_fl][r_tl]
+            else:
+                base_fl = ndr_ranks[fl] if (ndr_ranks is not None and fl < len(ndr_ranks)) else 0
+                base_tl = ndr_ranks[tl] if (ndr_ranks is not None and tl < len(ndr_ranks)) else 0
+                r_fl = -1
+                if hsegs_a is not None:
+                    for s0, s1, tw in hsegs_a:
+                        if s0 <= vx <= s1:
+                            rr = _get_taper_rank_cached(fl, tw, default_widths, taper_widths_f32, taper_rank_cache) if 0 <= tw < n_taper_w else base_fl
+                            if rr > r_fl:
+                                r_fl = rr
+                if vsegs_a is not None:
+                    for s0, s1, tw in vsegs_a:
+                        if s0 <= vy <= s1:
+                            rr = _get_taper_rank_cached(fl, tw, default_widths, taper_widths_f32, taper_rank_cache) if 0 <= tw < n_taper_w else base_fl
+                            if rr > r_fl:
+                                r_fl = rr
+                if d_tw_by_lpt is not None:
+                    dr = d_tw_by_lpt.get((fl, vx, vy), -1)
+                    if dr > r_fl:
+                        r_fl = dr
+                if r_fl < 0:
+                    r_fl = base_fl
+
+                r_tl = -1
+                if hsegs_b is not None:
+                    for s0, s1, tw in hsegs_b:
+                        if s0 <= vx <= s1:
+                            rr = _get_taper_rank_cached(tl, tw, default_widths, taper_widths_f32, taper_rank_cache) if 0 <= tw < n_taper_w else base_tl
+                            if rr > r_tl:
+                                r_tl = rr
+                if vsegs_b is not None:
+                    for s0, s1, tw in vsegs_b:
+                        if s0 <= vy <= s1:
+                            rr = _get_taper_rank_cached(tl, tw, default_widths, taper_widths_f32, taper_rank_cache) if 0 <= tw < n_taper_w else base_tl
+                            if rr > r_tl:
+                                r_tl = rr
+                if d_tw_by_lpt is not None:
+                    dr = d_tw_by_lpt.get((tl, vx, vy), -1)
+                    if dr > r_tl:
+                        r_tl = dr
+                if r_tl < 0:
+                    r_tl = base_tl
+                wclass = w_pair_str[r_fl][r_tl]
+
+            jk = (fl, tl, orient, wclass)
+            jd = junc_freq.get(jk)
+            if jd is None:
+                junc_freq[jk] = {vm_idx: 1}
+            else:
+                jd[vm_idx] = jd.get(vm_idx, 0) + 1
+
+    return any_pair_freq, junc_freq
+
+
+def _fork_calibrate_slice_worker(
+    bounds: tuple[int, int],
+) -> tuple[dict[tuple[int, int], dict[int, int]], dict[tuple[int, int, str, str], dict[int, int]]]:
+    ctx = _FORK_CALIBRATE_CTX
+    return _calibrate_slice(
+        ctx["nets"],
+        bounds[0],
+        bounds[1],
+        enable_width_classes=ctx["enable_width_classes"],
+        default_widths=ctx["default_widths"],
+        ndr_rank_by_id=ctx["ndr_rank_by_id"],
+        taper_widths_f32=ctx["taper_widths_f32"],
+    )
+
+
 def calibrate_default_via_map(
     nets: Sequence[RawNetRoute],
     *,
     fallback_pair_freq: dict[tuple[int, int], Counter[int]] | None = None,
+    metal_layers: Sequence[str] | None = None,
+    layer_default_widths_um: Sequence[float] | None = None,
+    ndr_rules: Sequence[NetRouteNdrRule] | None = None,
+    taper_widths_um: Sequence[float] | None = None,
+    min_width_override_count: int = 2,
+    workers: int | None = None,
 ) -> dict[DefaultViaMapKey, int]:
-    """Select optimal `(fl, tl)` and `((fl, tl), geom_orient)` default via masters from actual net geometry.
+    """Select optimal `(fl, tl)`, `((fl, tl), geom_orient)`, and `((fl, tl), geom_orient, width_class)` defaults.
 
-    Because both encoder and decoders infer junction orientation purely from touching H/V segments
-    (`_infer_junction_orientation` -> `HV` / `VH` / `H` / `V` / `None`), calibrating defaults against
-    observed geometric junctions maximizes 0-byte implicit omission regardless of foundry via naming
-    conventions (e.g. top-first vs bottom-first `VH`/`HV`, bar vias, or mixed oriented/unoriented masters)
-    while remaining 100% lossless.
+    Every key dimension (adjacent layer pair, touching H/V junction orientation, and wire width class
+    from `layer_default_widths_um` / `ndr_rules` / `taper_widths_um`) is 100% deterministically
+    recomputable by decoders from wire geometry + net metadata alone, keeping implicit 0-byte via
+    omission strictly lossless (including preserving exact non-default multi-cut via masters).
     """
-    junc_all_freq: dict[tuple[int, int], Counter[int]] = {}
-    junc_none_freq: dict[tuple[int, int], Counter[int]] = {}
-    junc_orient_freq: dict[tuple[tuple[int, int], str], Counter[int]] = {}
-    any_pair_freq: dict[tuple[int, int], Counter[int]] = {}
+    enable_width_classes = bool(
+        (layer_default_widths_um and (ndr_rules or taper_widths_um))
+        or (ndr_rules and any(r.layer_widths_um or r.default_width_um for r in ndr_rules))
+        or taper_widths_um
+    )
+    default_widths: list[float] = []
+    ndr_rank_by_id: dict[int, tuple[int, ...]] = {}
+    taper_widths_f32: list[float] = []
+    if enable_width_classes:
+        default_widths, ndr_rank_by_id, _ = _build_width_lookup_tables(
+            metal_layers=metal_layers or (),
+            layer_default_widths_um=layer_default_widths_um,
+            ndr_rules=ndr_rules,
+        )
+        taper_widths_f32 = [_f32_round5(w) for w in (taper_widths_um or ())]
 
-    for net in nets:
-        if not net.vias:
-            continue
-        adj_vias: list[tuple[int, int, int, int, int]] = []
-        via_layers: set[int] = set()
-        for v in net.vias:
-            fl, tl, _, _, vm_idx = v
-            if tl == fl + 1:
-                adj_vias.append(v)
-                via_layers.add(fl)
-                via_layers.add(tl)
-                pair = (fl, tl)
-                ctr = any_pair_freq.get(pair)
-                if ctr is None:
-                    ctr = Counter()
-                    any_pair_freq[pair] = ctr
-                ctr[vm_idx] += 1
-        if not adj_vias:
-            continue
+    n_nets = len(nets)
+    eff_workers = (
+        max(1, int(workers))
+        if workers is not None
+        else min(8, max(2, os.cpu_count() or 4))
+    )
+    any_pair_freq: dict[tuple[int, int], dict[int, int]] = {}
+    junc_freq: dict[tuple[int, int, str, str], dict[int, int]] = {}
+    if n_nets >= 100_000 and eff_workers > 1 and _can_use_fork_pool():
+        n_slices = min(eff_workers, max(2, n_nets // 25_000))
+        step = (n_nets + n_slices - 1) // n_slices
+        slices = [(s, min(n_nets, s + step)) for s in range(0, n_nets, step)]
+        _FORK_CALIBRATE_CTX.clear()
+        _FORK_CALIBRATE_CTX.update(
+            {
+                "nets": nets,
+                "enable_width_classes": enable_width_classes,
+                "default_widths": default_widths,
+                "ndr_rank_by_id": ndr_rank_by_id,
+                "taper_widths_f32": taper_widths_f32,
+            }
+        )
+        try:
+            mp_ctx = multiprocessing.get_context("fork")
+            with mp_ctx.Pool(processes=len(slices)) as pool:
+                parts = pool.map(_fork_calibrate_slice_worker, slices)
+        finally:
+            _FORK_CALIBRATE_CTX.clear()
+        for p_any, p_junc in parts:
+            for k, d in p_any.items():
+                dst = any_pair_freq.setdefault(k, {})
+                for vm, cnt in d.items():
+                    dst[vm] = dst.get(vm, 0) + cnt
+            for k, d in p_junc.items():
+                dst = junc_freq.setdefault(k, {})
+                for vm, cnt in d.items():
+                    dst[vm] = dst.get(vm, 0) + cnt
+    else:
+        any_pair_freq, junc_freq = _calibrate_slice(
+            nets,
+            0,
+            n_nets,
+            enable_width_classes=enable_width_classes,
+            default_widths=default_widths,
+            ndr_rank_by_id=ndr_rank_by_id,
+            taper_widths_f32=taper_widths_f32,
+        )
 
-        endpoints_by_layer: dict[int, set[tuple[int, int]]] = {}
-        h_by_ly: dict[tuple[int, int], list[tuple[int, int]]] = {}
-        v_by_lx: dict[tuple[int, int], list[tuple[int, int]]] = {}
-        for lidx, y_q, x0_q, length_q, _ in net.h_segs:
-            if lidx not in via_layers:
-                continue
-            x1_q = x0_q + length_q
-            pts = endpoints_by_layer.setdefault(lidx, set())
-            pts.add((x0_q, y_q))
-            pts.add((x1_q, y_q))
-            h_by_ly.setdefault((lidx, y_q), []).append((x0_q, x1_q))
-        for lidx, x_q, y0_q, length_q, _ in net.v_segs:
-            if lidx not in via_layers:
-                continue
-            y1_q = y0_q + length_q
-            pts = endpoints_by_layer.setdefault(lidx, set())
-            pts.add((x_q, y0_q))
-            pts.add((x_q, y1_q))
-            v_by_lx.setdefault((lidx, x_q), []).append((y0_q, y1_q))
-        for lidx, x0_q, y0_q, x1_q, y1_q, _ in net.diag_segs:
-            if lidx not in via_layers:
-                continue
-            pts = endpoints_by_layer.setdefault(lidx, set())
-            pts.add((x0_q, y0_q))
-            pts.add((x1_q, y1_q))
+    # Fold compact unique (fl, tl, orient, wclass) table into marginal tables in O(unique keys)
+    junc_all_freq: dict[tuple[int, int], dict[int, int]] = {}
+    junc_none_freq: dict[tuple[int, int], dict[int, int]] = {}
+    junc_orient_freq: dict[tuple[tuple[int, int], str], dict[int, int]] = {}
+    junc_wc_all_freq: dict[tuple[tuple[int, int], str], dict[int, int]] = {}
+    junc_wc_none_freq: dict[tuple[tuple[int, int], str], dict[int, int]] = {}
+    junc_orient_wc_freq: dict[tuple[tuple[int, int], str, str], dict[int, int]] = {}
 
-        for fl, tl, vx, vy, vm_idx in adj_vias:
-            pts_a = endpoints_by_layer.get(fl)
-            pts_b = endpoints_by_layer.get(tl)
-            if not pts_a or not pts_b:
-                continue
-            pt = (vx, vy)
-            if (
-                (pt in pts_a and (pt in pts_b or _pt_on_hv_layer(tl, vx, vy, h_by_ly, v_by_lx)))
-                or (pt in pts_b and _pt_on_hv_layer(fl, vx, vy, h_by_ly, v_by_lx))
-            ):
-                pair = (fl, tl)
-                ctr = junc_all_freq.get(pair)
-                if ctr is None:
-                    ctr = Counter()
-                    junc_all_freq[pair] = ctr
-                ctr[vm_idx] += 1
-                geom_orient = _infer_junction_orientation(fl, tl, vx, vy, h_by_ly, v_by_lx)
-                if geom_orient is None:
-                    nctr = junc_none_freq.get(pair)
-                    if nctr is None:
-                        nctr = Counter()
-                        junc_none_freq[pair] = nctr
-                    nctr[vm_idx] += 1
-                else:
-                    okey = (pair, geom_orient)
-                    octr = junc_orient_freq.get(okey)
-                    if octr is None:
-                        octr = Counter()
-                        junc_orient_freq[okey] = octr
-                    octr[vm_idx] += 1
+    for (fl, tl, orient, wclass), d in junc_freq.items():
+        pair = (fl, tl)
+        dst_all = junc_all_freq.setdefault(pair, {})
+        for vm, cnt in d.items():
+            dst_all[vm] = dst_all.get(vm, 0) + cnt
+        if not orient:
+            dst_n = junc_none_freq.setdefault(pair, {})
+            for vm, cnt in d.items():
+                dst_n[vm] = dst_n.get(vm, 0) + cnt
+        else:
+            dst_o = junc_orient_freq.setdefault((pair, orient), {})
+            for vm, cnt in d.items():
+                dst_o[vm] = dst_o.get(vm, 0) + cnt
+        if enable_width_classes and wclass:
+            dst_wa = junc_wc_all_freq.setdefault((pair, wclass), {})
+            for vm, cnt in d.items():
+                dst_wa[vm] = dst_wa.get(vm, 0) + cnt
+            if not orient:
+                dst_wn = junc_wc_none_freq.setdefault((pair, wclass), {})
+                for vm, cnt in d.items():
+                    dst_wn[vm] = dst_wn.get(vm, 0) + cnt
+            else:
+                dst_ow = junc_orient_wc_freq.setdefault((pair, orient, wclass), {})
+                for vm, cnt in d.items():
+                    dst_ow[vm] = dst_ow.get(vm, 0) + cnt
 
-    def _pick_winner(ctr: Counter[int]) -> int:
-        return min(ctr.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+    def _pick_winner(ctr: dict[int, int] | Counter[int]) -> tuple[int, int]:
+        vm, cnt = min(ctr.items(), key=lambda kv: (-kv[1], kv[0]))
+        return vm, cnt
 
     all_pairs: set[tuple[int, int]] = set(any_pair_freq.keys()) | set(junc_all_freq.keys())
     if fallback_pair_freq:
         all_pairs.update(fallback_pair_freq.keys())
 
+    wclasses_by_pair: dict[tuple[int, int], set[str]] = {}
+    if enable_width_classes:
+        for pair, wc in junc_wc_all_freq:
+            wclasses_by_pair.setdefault(pair, set()).add(wc)
+
+    min_wc = max(1, int(min_width_override_count))
     default_via_map: dict[DefaultViaMapKey, int] = {}
     for pair in sorted(all_pairs):
         if pair in junc_none_freq:
-            bare_vm = _pick_winner(junc_none_freq[pair])
+            bare_vm, _ = _pick_winner(junc_none_freq[pair])
         elif pair in junc_all_freq:
-            bare_vm = _pick_winner(junc_all_freq[pair])
+            bare_vm, _ = _pick_winner(junc_all_freq[pair])
         elif fallback_pair_freq and pair in fallback_pair_freq:
-            bare_vm = _pick_winner(fallback_pair_freq[pair])
+            bare_vm, _ = _pick_winner(fallback_pair_freq[pair])
         elif pair in any_pair_freq:
-            bare_vm = _pick_winner(any_pair_freq[pair])
+            bare_vm, _ = _pick_winner(any_pair_freq[pair])
         else:
             continue
         default_via_map[pair] = bare_vm
         for orient in ("H", "HV", "V", "VH"):
             octr = junc_orient_freq.get((pair, orient))
             if octr:
-                ovm = _pick_winner(octr)
+                ovm, _ = _pick_winner(octr)
                 if ovm != bare_vm:
                     default_via_map[(pair, orient)] = ovm
+
+        if enable_width_classes and pair in wclasses_by_pair:
+            fl, tl = pair
+            for wclass in sorted(wclasses_by_pair[pair]):
+                wnctr = junc_wc_none_freq.get((pair, wclass))
+                if wnctr:
+                    wvm, wcnt = _pick_winner(wnctr)
+                    if wcnt >= min_wc and wvm != bare_vm:
+                        default_via_map[(pair, "", wclass)] = wvm
+                else:
+                    ori_winners: set[int] = set()
+                    ori_total = 0
+                    for orient in ("H", "HV", "V", "VH"):
+                        owctr = junc_orient_wc_freq.get((pair, orient, wclass))
+                        if owctr:
+                            owm, owc = _pick_winner(owctr)
+                            ori_winners.add(owm)
+                            ori_total += owc
+                    if len(ori_winners) == 1 and ori_total >= min_wc:
+                        sole_vm = next(iter(ori_winners))
+                        if sole_vm != bare_vm and any(
+                            _lookup_default_via(default_via_map, fl, tl, orient, None) != sole_vm
+                            for orient in ("H", "HV", "V", "VH")
+                            if (pair, orient, wclass) in junc_orient_wc_freq
+                        ):
+                            default_via_map[(pair, "", wclass)] = sole_vm
+
+                for orient in ("H", "HV", "V", "VH"):
+                    owctr = junc_orient_wc_freq.get((pair, orient, wclass))
+                    if not owctr:
+                        continue
+                    owm, owc = _pick_winner(owctr)
+                    if owc >= min_wc and _lookup_default_via(default_via_map, fl, tl, orient, wclass) != owm:
+                        default_via_map[(pair, orient, wclass)] = owm
     return default_via_map
 
 
 def _prepare_default_via_lookup(
     default_via_map: dict[DefaultViaMapKey, int],
-) -> tuple[bool, dict[tuple[int, int], set[int]]]:
+) -> tuple[bool, bool, dict[tuple[int, int], set[int]]]:
     has_oriented_defaults = False
+    has_width_defaults = False
     candidate_vms_by_pair: dict[tuple[int, int], set[int]] = {}
     for k, vm in default_via_map.items():
         if isinstance(k[0], tuple):
-            has_oriented_defaults = True
             pair = k[0]
+            if len(k) == 3:
+                has_width_defaults = True
+                if k[1]:
+                    has_oriented_defaults = True
+            else:
+                has_oriented_defaults = True
         else:
             pair = k
         candidate_vms_by_pair.setdefault(pair, set()).add(vm)
-    return has_oriented_defaults, candidate_vms_by_pair
+    return has_oriented_defaults, has_width_defaults, candidate_vms_by_pair
+
+
+def _scan_layer_hv_idx(
+    layer: int,
+    vx: int,
+    vy: int,
+    h_idx_by_ly: dict[tuple[int, int], list[tuple[int, int, int]]],
+    v_idx_by_lx: dict[tuple[int, int], list[tuple[int, int, int]]],
+) -> tuple[bool, bool, tuple[int, int] | None]:
+    """Single-pass check returning `(on_h, on_v, first_interior_hit)` for `(layer, vx, vy)`."""
+    on_h = False
+    on_v = False
+    int_hit: tuple[int, int] | None = None
+    hsegs = h_idx_by_ly.get((layer, vy))
+    if hsegs is not None:
+        for x0_q, x1_q, seg_idx in hsegs:
+            if x0_q <= vx <= x1_q:
+                on_h = True
+                if x0_q < vx < x1_q:
+                    int_hit = (seg_idx, vx - x0_q)
+                    break
+    vsegs = v_idx_by_lx.get((layer, vx))
+    if vsegs is not None:
+        for y0_q, y1_q, seg_idx in vsegs:
+            if y0_q <= vy <= y1_q:
+                on_v = True
+                if int_hit is None and y0_q < vy < y1_q:
+                    int_hit = (seg_idx, vy - y0_q)
+                    break
+                if int_hit is not None:
+                    break
+    return on_h, on_v, int_hit
+
+
+def _build_ep_ref_any_map(
+    h_segs: Sequence[tuple[int, int, int, int, int]],
+    v_segs: Sequence[tuple[int, int, int, int, int]],
+    d_segs: Sequence[tuple[int, int, int, int, int, int]],
+) -> dict[tuple[int, int], int]:
+    hc = len(h_segs)
+    vc = len(v_segs)
+    m: dict[tuple[int, int], int] = {}
+    sd = m.setdefault
+    for k, (_, y_q, x0_q, length_q, _) in enumerate(h_segs):
+        ep0 = k << 1
+        sd((x0_q, y_q), ep0)
+        sd((x0_q + length_q, y_q), ep0 | 1)
+    for k, (_, x_q, y0_q, length_q, _) in enumerate(v_segs):
+        ep0 = (hc + k) << 1
+        sd((x_q, y0_q), ep0)
+        sd((x_q, y0_q + length_q), ep0 | 1)
+    for k, (_, x0_q, y0_q, x1_q, y1_q, _) in enumerate(d_segs):
+        ep0 = (hc + vc + k) << 1
+        sd((x0_q, y0_q), ep0)
+        sd((x1_q, y1_q), ep0 | 1)
+    return m
+
+
+def _build_any_layer_interior_maps(
+    h_segs: Sequence[tuple[int, int, int, int, int]],
+    v_segs: Sequence[tuple[int, int, int, int, int]],
+) -> tuple[dict[int, list[tuple[int, int, int]]], dict[int, list[tuple[int, int, int]]]]:
+    hc = len(h_segs)
+    hy: dict[int, list[tuple[int, int, int]]] = {}
+    for k, (_, y_q, x0_q, length_q, _) in enumerate(h_segs):
+        hy.setdefault(y_q, []).append((x0_q, x0_q + length_q, k))
+    vx_map: dict[int, list[tuple[int, int, int]]] = {}
+    for k, (_, x_q, y0_q, length_q, _) in enumerate(v_segs):
+        vx_map.setdefault(x_q, []).append((y0_q, y0_q + length_q, hc + k))
+    return hy, vx_map
+
+
+def _lookup_any_layer_interior(
+    vx: int,
+    vy: int,
+    h_idx_by_y: dict[int, list[tuple[int, int, int]]],
+    v_idx_by_x: dict[int, list[tuple[int, int, int]]],
+) -> tuple[int, int] | None:
+    hsegs_any = h_idx_by_y.get(vy)
+    if hsegs_any is not None:
+        best_seg = -1
+        best_off = 0
+        for x0_q, x1_q, seg_idx in hsegs_any:
+            if x0_q < vx < x1_q and (best_seg < 0 or seg_idx < best_seg):
+                best_seg = seg_idx
+                best_off = vx - x0_q
+        if best_seg >= 0:
+            return best_seg, best_off
+    vsegs_any = v_idx_by_x.get(vx)
+    if vsegs_any is not None:
+        best_seg = -1
+        best_off = 0
+        for y0_q, y1_q, seg_idx in vsegs_any:
+            if y0_q < vy < y1_q and (best_seg < 0 or seg_idx < best_seg):
+                best_seg = seg_idx
+                best_off = vy - y0_q
+        if best_seg >= 0:
+            return best_seg, best_off
+    return None
+
+
+def _junction_width_class_taper(
+    fl: int,
+    tl: int,
+    vx: int,
+    vy: int,
+    *,
+    h_segs: Sequence[tuple[int, int, int, int, int]],
+    v_segs: Sequence[tuple[int, int, int, int, int]],
+    hc: int,
+    h_idx_by_ly: dict[tuple[int, int], list[tuple[int, int, int]]],
+    v_idx_by_lx: dict[tuple[int, int], list[tuple[int, int, int]]],
+    d_tw_by_lpt: dict[tuple[int, int, int], int] | None,
+    ndr_ranks: tuple[int, ...] | None,
+    default_widths: Sequence[float],
+    taper_widths_f32: Sequence[float],
+    tr_cache: dict[tuple[int, int], int],
+) -> str:
+    n_taper_w = len(taper_widths_f32)
+    base_fl = ndr_ranks[fl] if (ndr_ranks is not None and fl < len(ndr_ranks)) else 0
+    base_tl = ndr_ranks[tl] if (ndr_ranks is not None and tl < len(ndr_ranks)) else 0
+    r_fl = -1
+    hsegs_a = h_idx_by_ly.get((fl, vy))
+    if hsegs_a is not None:
+        for x0_q, x1_q, seg_idx in hsegs_a:
+            if x0_q <= vx <= x1_q:
+                tw = h_segs[seg_idx][4]
+                rr = _get_taper_rank_cached(fl, tw, default_widths, taper_widths_f32, tr_cache) if 0 <= tw < n_taper_w else base_fl
+                if rr > r_fl:
+                    r_fl = rr
+    vsegs_a = v_idx_by_lx.get((fl, vx))
+    if vsegs_a is not None:
+        for y0_q, y1_q, seg_idx in vsegs_a:
+            if y0_q <= vy <= y1_q:
+                tw = v_segs[seg_idx - hc][4]
+                rr = _get_taper_rank_cached(fl, tw, default_widths, taper_widths_f32, tr_cache) if 0 <= tw < n_taper_w else base_fl
+                if rr > r_fl:
+                    r_fl = rr
+    if d_tw_by_lpt is not None:
+        dr = d_tw_by_lpt.get((fl, vx, vy), -1)
+        if dr > r_fl:
+            r_fl = dr
+    if r_fl < 0:
+        r_fl = base_fl
+
+    r_tl = -1
+    hsegs_b = h_idx_by_ly.get((tl, vy))
+    if hsegs_b is not None:
+        for x0_q, x1_q, seg_idx in hsegs_b:
+            if x0_q <= vx <= x1_q:
+                tw = h_segs[seg_idx][4]
+                rr = _get_taper_rank_cached(tl, tw, default_widths, taper_widths_f32, tr_cache) if 0 <= tw < n_taper_w else base_tl
+                if rr > r_tl:
+                    r_tl = rr
+    vsegs_b = v_idx_by_lx.get((tl, vx))
+    if vsegs_b is not None:
+        for y0_q, y1_q, seg_idx in vsegs_b:
+            if y0_q <= vy <= y1_q:
+                tw = v_segs[seg_idx - hc][4]
+                rr = _get_taper_rank_cached(tl, tw, default_widths, taper_widths_f32, tr_cache) if 0 <= tw < n_taper_w else base_tl
+                if rr > r_tl:
+                    r_tl = rr
+    if d_tw_by_lpt is not None:
+        dr = d_tw_by_lpt.get((tl, vx, vy), -1)
+        if dr > r_tl:
+            r_tl = dr
+    if r_tl < 0:
+        r_tl = base_tl
+    return _WIDTH_PAIR_STR[r_fl][r_tl]
 
 
 def _classify_net_vias(
@@ -1082,6 +1706,11 @@ def _classify_net_vias(
     *,
     has_oriented_defaults: bool,
     candidate_vms_by_pair: dict[tuple[int, int], set[int]],
+    has_width_defaults: bool = False,
+    default_widths: Sequence[float] | None = None,
+    ndr_rank_by_id: dict[int, tuple[int, ...]] | None = None,
+    taper_widths_f32: Sequence[float] | None = None,
+    taper_rank_cache: dict[tuple[int, int], int] | None = None,
     stats_out: dict[str, int] | None = None,
 ) -> tuple[
     list[tuple[int, int, int, int, int, int]],
@@ -1100,110 +1729,151 @@ def _classify_net_vias(
       pin-landing after collinear merge, X-crossings, and stacked mid-segment vias).
     - `coord_excs`: `[(vx, vy, fl, tl, vm_idx), ...]` (2D fallback: truly floating / 0-segment-net vias).
     """
-    if not net.vias:
+    vias = net.vias
+    if not vias:
         return [], [], [], 0
 
-    hc = len(net.h_segs)
-    vc = len(net.v_segs)
-    endpoints_by_layer: dict[int, set[tuple[int, int]]] = {}
-    h_by_ly: dict[tuple[int, int], list[tuple[int, int]]] = {}
-    v_by_lx: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    h_segs = net.h_segs
+    v_segs = net.v_segs
+    d_segs = net.diag_segs
+    hc = len(h_segs)
+    vc = len(v_segs)
+    dc = len(d_segs)
+    n_vias = len(vias)
+
+    # Fast path for 0-segment nets (all vias go straight to coord_excs with zero dict allocations)
+    if not hc and not vc and not dc:
+        coord_excs = [(vx, vy, fl, tl, vm_idx) for fl, tl, vx, vy, vm_idx in vias]
+        if stats_out is not None:
+            st_not_adj = sum(1 for fl, tl, _, _, _ in vias if tl != fl + 1)
+            st_float = n_vias - st_not_adj
+            stats_out["total"] = stats_out.get("total", 0) + n_vias
+            stats_out["exceptions"] = stats_out.get("exceptions", 0) + n_vias
+            stats_out["not_adjacent"] = stats_out.get("not_adjacent", 0) + st_not_adj
+            stats_out["endpoint_miss"] = stats_out.get("endpoint_miss", 0) + st_float
+            stats_out["floating"] = stats_out.get("floating", 0) + st_float
+            stats_out["encoded_coord"] = stats_out.get("encoded_coord", 0) + n_vias
+            seen_pts: set[tuple[int, int]] = set()
+            st_c_zero = 0
+            st_c_dup = 0
+            for vx, vy, _, _, _ in coord_excs:
+                pt = (vx, vy)
+                if pt in seen_pts:
+                    st_c_dup += 1
+                else:
+                    seen_pts.add(pt)
+                    st_c_zero += 1
+            stats_out["coord_zero_seg_net"] = stats_out.get("coord_zero_seg_net", 0) + st_c_zero
+            stats_out["coord_stacked_dup"] = stats_out.get("coord_stacked_dup", 0) + st_c_dup
+        return [], [], coord_excs, n_vias
+
+    # Bitmask of layers touched by vias in this net (zero set allocations; skips unrelated layer segments)
+    via_mask = 0
+    for fl, tl, _, _, _ in vias:
+        via_mask |= (1 << fl) | (1 << tl)
+
+    # Unified single-copy segment tables (zero nested closures -> direct LOAD_FAST locals)
     h_idx_by_ly: dict[tuple[int, int], list[tuple[int, int, int]]] = {}
     v_idx_by_lx: dict[tuple[int, int], list[tuple[int, int, int]]] = {}
     ep_ref_by_lpt: dict[tuple[int, int, int], int] = {}
-    ep_ref_any: dict[tuple[int, int], int] = {}
+    ep_sd = ep_ref_by_lpt.setdefault
+    seg_mask = 0
+    hv_mask = 0
 
-    for k, (lidx, y_q, x0_q, length_q, _) in enumerate(net.h_segs):
-        x1_q = x0_q + length_q
-        pts = endpoints_by_layer.setdefault(lidx, set())
-        pts.add((x0_q, y_q))
-        pts.add((x1_q, y_q))
-        h_by_ly.setdefault((lidx, y_q), []).append((x0_q, x1_q))
-        h_idx_by_ly.setdefault((lidx, y_q), []).append((x0_q, x1_q, k))
-        ep0 = k << 1
-        ep1 = ep0 | 1
-        ep_ref_by_lpt.setdefault((lidx, x0_q, y_q), ep0)
-        ep_ref_by_lpt.setdefault((lidx, x1_q, y_q), ep1)
-        ep_ref_any.setdefault((x0_q, y_q), ep0)
-        ep_ref_any.setdefault((x1_q, y_q), ep1)
+    n_taper_w = len(taper_widths_f32) if taper_widths_f32 else 0
+    has_taper_tbl = has_width_defaults and n_taper_w > 0
+    net_has_taper = False
+    d_tw_by_lpt: dict[tuple[int, int, int], int] | None = None
+    tr_cache = taper_rank_cache
 
-    for k, (lidx, x_q, y0_q, length_q, _) in enumerate(net.v_segs):
-        y1_q = y0_q + length_q
-        seg_idx = hc + k
-        pts = endpoints_by_layer.setdefault(lidx, set())
-        pts.add((x_q, y0_q))
-        pts.add((x_q, y1_q))
-        v_by_lx.setdefault((lidx, x_q), []).append((y0_q, y1_q))
-        v_idx_by_lx.setdefault((lidx, x_q), []).append((y0_q, y1_q, seg_idx))
-        ep0 = seg_idx << 1
-        ep1 = ep0 | 1
-        ep_ref_by_lpt.setdefault((lidx, x_q, y0_q), ep0)
-        ep_ref_by_lpt.setdefault((lidx, x_q, y1_q), ep1)
-        ep_ref_any.setdefault((x_q, y0_q), ep0)
-        ep_ref_any.setdefault((x_q, y1_q), ep1)
+    if hc:
+        h_get_m = h_idx_by_ly.get
+        for k, (lidx, y_q, x0_q, length_q, tw) in enumerate(h_segs):
+            bit = 1 << lidx
+            if not (via_mask & bit):
+                continue
+            seg_mask |= bit
+            hv_mask |= bit
+            if has_taper_tbl and 0 <= tw < n_taper_w:
+                net_has_taper = True
+            x1_q = x0_q + length_q
+            hk = (lidx, y_q)
+            hl = h_get_m(hk)
+            if hl is None:
+                h_idx_by_ly[hk] = [(x0_q, x1_q, k)]
+            else:
+                hl.append((x0_q, x1_q, k))
+            ep0 = k << 1
+            ep_sd((lidx, x0_q, y_q), ep0)
+            ep_sd((lidx, x1_q, y_q), ep0 | 1)
 
-    for k, (lidx, x0_q, y0_q, x1_q, y1_q, _) in enumerate(net.diag_segs):
-        seg_idx = hc + vc + k
-        pts = endpoints_by_layer.setdefault(lidx, set())
-        pts.add((x0_q, y0_q))
-        pts.add((x1_q, y1_q))
-        ep0 = seg_idx << 1
-        ep1 = ep0 | 1
-        ep_ref_by_lpt.setdefault((lidx, x0_q, y0_q), ep0)
-        ep_ref_by_lpt.setdefault((lidx, x1_q, y1_q), ep1)
-        ep_ref_any.setdefault((x0_q, y0_q), ep0)
-        ep_ref_any.setdefault((x1_q, y1_q), ep1)
+    if vc:
+        v_get_m = v_idx_by_lx.get
+        for k, (lidx, x_q, y0_q, length_q, tw) in enumerate(v_segs):
+            bit = 1 << lidx
+            if not (via_mask & bit):
+                continue
+            seg_mask |= bit
+            hv_mask |= bit
+            if has_taper_tbl and 0 <= tw < n_taper_w:
+                net_has_taper = True
+            y1_q = y0_q + length_q
+            seg_idx = hc + k
+            vk = (lidx, x_q)
+            vl = v_get_m(vk)
+            if vl is None:
+                v_idx_by_lx[vk] = [(y0_q, y1_q, seg_idx)]
+            else:
+                vl.append((y0_q, y1_q, seg_idx))
+            ep0 = seg_idx << 1
+            ep_sd((lidx, x_q, y0_q), ep0)
+            ep_sd((lidx, x_q, y1_q), ep0 | 1)
 
-    # Lazily populated only if an exception misses fl/tl interior (e.g. stacked mid-segment via on 3rd layer)
+    if dc:
+        for k, (lidx, x0_q, y0_q, x1_q, y1_q, tw) in enumerate(d_segs):
+            bit = 1 << lidx
+            if not (via_mask & bit):
+                continue
+            seg_mask |= bit
+            seg_idx = hc + vc + k
+            ep0 = seg_idx << 1
+            ep_sd((lidx, x0_q, y0_q), ep0)
+            ep_sd((lidx, x1_q, y1_q), ep0 | 1)
+            if has_taper_tbl and 0 <= tw < n_taper_w:
+                net_has_taper = True
+                if d_tw_by_lpt is None:
+                    d_tw_by_lpt = {}
+                if tr_cache is None:
+                    tr_cache = {}
+                r = _get_taper_rank_cached(lidx, tw, default_widths or (), taper_widths_f32 or (), tr_cache)
+                k0 = (lidx, x0_q, y0_q)
+                k1 = (lidx, x1_q, y1_q)
+                if r > d_tw_by_lpt.get(k0, -1):
+                    d_tw_by_lpt[k0] = r
+                if r > d_tw_by_lpt.get(k1, -1):
+                    d_tw_by_lpt[k1] = r
+
+    ndr_ranks = (
+        ndr_rank_by_id.get(net.ndr_id)
+        if (has_width_defaults and ndr_rank_by_id and net.ndr_id > 0)
+        else None
+    )
+
+    ep_ref_any: dict[tuple[int, int], int] | None = None
     h_idx_by_y: dict[int, list[tuple[int, int, int]]] | None = None
     v_idx_by_x: dict[int, list[tuple[int, int, int]]] | None = None
-
-    def _find_interior_seg(fl: int, tl: int, vx: int, vy: int) -> tuple[int, int] | None:
-        nonlocal h_idx_by_y, v_idx_by_x
-        for layer in (fl, tl):
-            hsegs = h_idx_by_ly.get((layer, vy))
-            if hsegs:
-                for x0_q, x1_q, seg_idx in hsegs:
-                    if x0_q < vx < x1_q:
-                        return seg_idx, vx - x0_q
-            vsegs = v_idx_by_lx.get((layer, vx))
-            if vsegs:
-                for y0_q, y1_q, seg_idx in vsegs:
-                    if y0_q < vy < y1_q:
-                        return seg_idx, vy - y0_q
-        if hc or vc:
-            if h_idx_by_y is None:
-                h_idx_by_y = {}
-                for (_, y_q), items in h_idx_by_ly.items():
-                    h_idx_by_y.setdefault(y_q, []).extend(items)
-                v_idx_by_x = {}
-                for (_, x_q), items in v_idx_by_lx.items():
-                    v_idx_by_x.setdefault(x_q, []).extend(items)
-            hsegs_any = h_idx_by_y.get(vy)
-            if hsegs_any:
-                best_seg = -1
-                best_off = 0
-                for x0_q, x1_q, seg_idx in hsegs_any:
-                    if x0_q < vx < x1_q and (best_seg < 0 or seg_idx < best_seg):
-                        best_seg = seg_idx
-                        best_off = vx - x0_q
-                if best_seg >= 0:
-                    return best_seg, best_off
-            vsegs_any = v_idx_by_x.get(vx) if v_idx_by_x is not None else None
-            if vsegs_any:
-                best_seg = -1
-                best_off = 0
-                for y0_q, y1_q, seg_idx in vsegs_any:
-                    if y0_q < vy < y1_q and (best_seg < 0 or seg_idx < best_seg):
-                        best_seg = seg_idx
-                        best_off = vy - y0_q
-                if best_seg >= 0:
-                    return best_seg, best_off
-        return None
 
     ep_excs: list[tuple[int, int, int, int, int, int]] = []
     int_excs: list[tuple[int, int, int, int, int, int, int]] = []
     coord_excs: list[tuple[int, int, int, int, int]] = []
+    ep_append = ep_excs.append
+    int_append = int_excs.append
+    coord_append = coord_excs.append
+
+    ep_get = ep_ref_by_lpt.get
+    cand_get = candidate_vms_by_pair.get
+    w_pair_str = _WIDTH_PAIR_STR
+    std_wclass = _STD_WIDTH_PAIR_STR
 
     st_omitted = 0
     st_omitted_corner = 0
@@ -1216,63 +1886,204 @@ def _classify_net_vias(
     st_one_int = 0
     st_float = 0
 
-    for fl, tl, vx, vy, vm_idx in net.vias:
+    for fl, tl, vx, vy, vm_idx in vias:
+        fl_bit = 1 << fl
+        tl_bit = 1 << tl
+        ep_a = ep_get((fl, vx, vy)) if (seg_mask & fl_bit) else None
+        ep_b = ep_get((tl, vx, vy)) if (seg_mask & tl_bit) else None
+
         if tl != fl + 1:
             st_not_adj += 1
-        else:
-            pt = (vx, vy)
-            pts_a = endpoints_by_layer.get(fl)
-            pts_b = endpoints_by_layer.get(tl)
-            a_ep = pts_a is not None and pt in pts_a
-            b_ep = pts_b is not None and pt in pts_b
-            a_on = a_ep or _pt_on_hv_layer(fl, vx, vy, h_by_ly, v_by_lx)
-            b_on = b_ep or _pt_on_hv_layer(tl, vx, vy, h_by_ly, v_by_lx)
-            if (a_ep and b_on) or (b_ep and a_on):
-                cand_vms = candidate_vms_by_pair.get((fl, tl))
-                if cand_vms and vm_idx in cand_vms:
-                    orient = (
-                        _infer_junction_orientation(fl, tl, vx, vy, h_by_ly, v_by_lx)
-                        if has_oriented_defaults
-                        else None
-                    )
-                    if _lookup_default_via(default_via_map, fl, tl, orient) == vm_idx:
-                        st_omitted += 1
-                        if a_ep and b_ep:
-                            st_omitted_corner += 1
-                        else:
-                            st_omitted_t_junc += 1
-                        continue
-                st_def_mis += 1
-            elif a_on and b_on:
-                st_t_miss += 1
+            if ep_a is not None:
+                ep_append((ep_a, fl, tl, vx, vy, vm_idx))
+                continue
+            if ep_b is not None:
+                ep_append((ep_b, fl, tl, vx, vy, vm_idx))
+                continue
+            if ep_ref_any is None:
+                ep_ref_any = _build_ep_ref_any_map(h_segs, v_segs, d_segs)
+            ep_any = ep_ref_any.get((vx, vy))
+            if ep_any is not None:
+                ep_append((ep_any, fl, tl, vx, vy, vm_idx))
+                continue
+            int_hit: tuple[int, int] | None = None
+            if hv_mask & fl_bit:
+                _, _, int_hit = _scan_layer_hv_idx(fl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+            if int_hit is None and (hv_mask & tl_bit):
+                _, _, int_hit = _scan_layer_hv_idx(tl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+            if int_hit is None and (hc or vc):
+                if h_idx_by_y is None:
+                    h_idx_by_y, v_idx_by_x = _build_any_layer_interior_maps(h_segs, v_segs)
+                int_hit = _lookup_any_layer_interior(vx, vy, h_idx_by_y, v_idx_by_x)  # type: ignore[arg-type]
+            if int_hit is not None:
+                int_append((int_hit[0], int_hit[1], fl, tl, vx, vy, vm_idx))
             else:
-                st_ep_miss += 1
-                if a_ep or b_ep:
-                    st_one_ep += 1
-                elif a_on or b_on:
-                    st_one_int += 1
+                coord_append((vx, vy, fl, tl, vm_idx))
+            continue
+
+        # Adjacent pair (tl == fl + 1)
+        if ep_a is not None and ep_b is not None:
+            cand_vms = cand_get((fl, tl))
+            if cand_vms is not None and vm_idx in cand_vms:
+                if has_oriented_defaults:
+                    a_h, a_v, _ = _scan_layer_hv_idx(fl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+                    b_h, b_v, _ = _scan_layer_hv_idx(tl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+                    orient = _orient_from_hv_flags(a_h, a_v, b_h, b_v)
                 else:
-                    st_float += 1
-
-        # Classify non-omitted exception into most compact lossless tier
-        ep_ref = ep_ref_by_lpt.get((fl, vx, vy))
-        if ep_ref is None:
-            ep_ref = ep_ref_by_lpt.get((tl, vx, vy))
-        if ep_ref is None:
-            ep_ref = ep_ref_any.get((vx, vy))
-        if ep_ref is not None:
-            ep_excs.append((ep_ref, fl, tl, vx, vy, vm_idx))
+                    orient = None
+                if not has_width_defaults:
+                    wclass = None
+                elif not net_has_taper:
+                    if ndr_ranks is None:
+                        wclass = std_wclass
+                    else:
+                        wclass = w_pair_str[ndr_ranks[fl] if fl < len(ndr_ranks) else 0][
+                            ndr_ranks[tl] if tl < len(ndr_ranks) else 0
+                        ]
+                else:
+                    if tr_cache is None:
+                        tr_cache = {}
+                    wclass = _junction_width_class_taper(
+                        fl, tl, vx, vy,
+                        h_segs=h_segs, v_segs=v_segs, hc=hc,
+                        h_idx_by_ly=h_idx_by_ly, v_idx_by_lx=v_idx_by_lx,
+                        d_tw_by_lpt=d_tw_by_lpt, ndr_ranks=ndr_ranks,
+                        default_widths=default_widths or (), taper_widths_f32=taper_widths_f32 or (),
+                        tr_cache=tr_cache,
+                    )
+                if _lookup_default_via(default_via_map, fl, tl, orient, wclass) == vm_idx:
+                    st_omitted += 1
+                    st_omitted_corner += 1
+                    continue
+            st_def_mis += 1
+            ep_append((ep_a, fl, tl, vx, vy, vm_idx))
             continue
 
-        int_hit = _find_interior_seg(fl, tl, vx, vy)
+        if ep_a is not None:
+            if hv_mask & tl_bit:
+                b_h, b_v, _ = _scan_layer_hv_idx(tl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+                if b_h or b_v:
+                    cand_vms = cand_get((fl, tl))
+                    if cand_vms is not None and vm_idx in cand_vms:
+                        if has_oriented_defaults:
+                            a_h, a_v, _ = _scan_layer_hv_idx(fl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+                            orient = _orient_from_hv_flags(a_h, a_v, b_h, b_v)
+                        else:
+                            orient = None
+                        if not has_width_defaults:
+                            wclass = None
+                        elif not net_has_taper:
+                            if ndr_ranks is None:
+                                wclass = std_wclass
+                            else:
+                                wclass = w_pair_str[ndr_ranks[fl] if fl < len(ndr_ranks) else 0][
+                                    ndr_ranks[tl] if tl < len(ndr_ranks) else 0
+                                ]
+                        else:
+                            if tr_cache is None:
+                                tr_cache = {}
+                            wclass = _junction_width_class_taper(
+                                fl, tl, vx, vy,
+                                h_segs=h_segs, v_segs=v_segs, hc=hc,
+                                h_idx_by_ly=h_idx_by_ly, v_idx_by_lx=v_idx_by_lx,
+                                d_tw_by_lpt=d_tw_by_lpt, ndr_ranks=ndr_ranks,
+                                default_widths=default_widths or (), taper_widths_f32=taper_widths_f32 or (),
+                                tr_cache=tr_cache,
+                            )
+                        if _lookup_default_via(default_via_map, fl, tl, orient, wclass) == vm_idx:
+                            st_omitted += 1
+                            st_omitted_t_junc += 1
+                            continue
+                    st_def_mis += 1
+                    ep_append((ep_a, fl, tl, vx, vy, vm_idx))
+                    continue
+            st_ep_miss += 1
+            st_one_ep += 1
+            ep_append((ep_a, fl, tl, vx, vy, vm_idx))
+            continue
+
+        if ep_b is not None:
+            if hv_mask & fl_bit:
+                a_h, a_v, _ = _scan_layer_hv_idx(fl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+                if a_h or a_v:
+                    cand_vms = cand_get((fl, tl))
+                    if cand_vms is not None and vm_idx in cand_vms:
+                        if has_oriented_defaults:
+                            b_h, b_v, _ = _scan_layer_hv_idx(tl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+                            orient = _orient_from_hv_flags(a_h, a_v, b_h, b_v)
+                        else:
+                            orient = None
+                        if not has_width_defaults:
+                            wclass = None
+                        elif not net_has_taper:
+                            if ndr_ranks is None:
+                                wclass = std_wclass
+                            else:
+                                wclass = w_pair_str[ndr_ranks[fl] if fl < len(ndr_ranks) else 0][
+                                    ndr_ranks[tl] if tl < len(ndr_ranks) else 0
+                                ]
+                        else:
+                            if tr_cache is None:
+                                tr_cache = {}
+                            wclass = _junction_width_class_taper(
+                                fl, tl, vx, vy,
+                                h_segs=h_segs, v_segs=v_segs, hc=hc,
+                                h_idx_by_ly=h_idx_by_ly, v_idx_by_lx=v_idx_by_lx,
+                                d_tw_by_lpt=d_tw_by_lpt, ndr_ranks=ndr_ranks,
+                                default_widths=default_widths or (), taper_widths_f32=taper_widths_f32 or (),
+                                tr_cache=tr_cache,
+                            )
+                        if _lookup_default_via(default_via_map, fl, tl, orient, wclass) == vm_idx:
+                            st_omitted += 1
+                            st_omitted_t_junc += 1
+                            continue
+                    st_def_mis += 1
+                    ep_append((ep_b, fl, tl, vx, vy, vm_idx))
+                    continue
+            st_ep_miss += 1
+            st_one_ep += 1
+            ep_append((ep_b, fl, tl, vx, vy, vm_idx))
+            continue
+
+        # Neither fl nor tl has an endpoint at (vx, vy): X-crossing, one-side interior, or floating/stacked
+        a_on = False
+        a_int: tuple[int, int] | None = None
+        if hv_mask & fl_bit:
+            a_h, a_v, a_int = _scan_layer_hv_idx(fl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+            a_on = a_h or a_v
+        b_on = False
+        b_int: tuple[int, int] | None = None
+        if hv_mask & tl_bit:
+            b_h, b_v, b_int = _scan_layer_hv_idx(tl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+            b_on = b_h or b_v
+
+        if a_on and b_on:
+            st_t_miss += 1
+        elif a_on or b_on:
+            st_ep_miss += 1
+            st_one_int += 1
+        else:
+            st_ep_miss += 1
+            st_float += 1
+
+        if ep_ref_any is None:
+            ep_ref_any = _build_ep_ref_any_map(h_segs, v_segs, d_segs)
+        ep_any = ep_ref_any.get((vx, vy))
+        if ep_any is not None:
+            ep_append((ep_any, fl, tl, vx, vy, vm_idx))
+            continue
+
+        int_hit = a_int if a_int is not None else b_int
+        if int_hit is None and (hc or vc):
+            if h_idx_by_y is None:
+                h_idx_by_y, v_idx_by_x = _build_any_layer_interior_maps(h_segs, v_segs)
+            int_hit = _lookup_any_layer_interior(vx, vy, h_idx_by_y, v_idx_by_x)  # type: ignore[arg-type]
         if int_hit is not None:
-            seg_idx, offset_q = int_hit
-            int_excs.append((seg_idx, offset_q, fl, tl, vx, vy, vm_idx))
+            int_append((int_hit[0], int_hit[1], fl, tl, vx, vy, vm_idx))
             continue
 
-        coord_excs.append((vx, vy, fl, tl, vm_idx))
+        coord_append((vx, vy, fl, tl, vm_idx))
 
-    n_vias = len(net.vias)
     if stats_out is not None:
         stats_out["total"] = stats_out.get("total", 0) + n_vias
         stats_out["omitted"] = stats_out.get("omitted", 0) + st_omitted
@@ -1290,9 +2101,7 @@ def _classify_net_vias(
         stats_out["encoded_seg_interior"] = stats_out.get("encoded_seg_interior", 0) + len(int_excs)
         stats_out["encoded_coord"] = stats_out.get("encoded_coord", 0) + len(coord_excs)
         if coord_excs:
-            has_any_segs = bool(hc or vc or net.diag_segs)
             seen_coord_pts: set[tuple[int, int]] = set()
-            st_c_zero = 0
             st_c_dup = 0
             st_c_segs = 0
             for vx, vy, _, _, _ in coord_excs:
@@ -1301,11 +2110,7 @@ def _classify_net_vias(
                     st_c_dup += 1
                 else:
                     seen_coord_pts.add(pt)
-                    if has_any_segs:
-                        st_c_segs += 1
-                    else:
-                        st_c_zero += 1
-            stats_out["coord_zero_seg_net"] = stats_out.get("coord_zero_seg_net", 0) + st_c_zero
+                    st_c_segs += 1
             stats_out["coord_stacked_dup"] = stats_out.get("coord_stacked_dup", 0) + st_c_dup
             stats_out["coord_with_segs"] = stats_out.get("coord_with_segs", 0) + st_c_segs
 
@@ -1316,6 +2121,10 @@ def _filter_via_exceptions(
     net: RawNetRoute,
     default_via_map: dict[DefaultViaMapKey, int],
     *,
+    metal_layers: Sequence[str] | None = None,
+    layer_default_widths_um: Sequence[float] | None = None,
+    ndr_rules: Sequence[NetRouteNdrRule] | None = None,
+    taper_widths_um: Sequence[float] | None = None,
     stats_out: dict[str, int] | None = None,
 ) -> tuple[list[tuple[int, int, int, int, int]], int]:
     """Separate explicit via exceptions from implicit adjacent-layer corner and T-junction vias.
@@ -1323,22 +2132,36 @@ def _filter_via_exceptions(
     Returns `(via_exceptions, total_via_count)`. Optionally accumulates condition breakdown counters into `stats_out`.
     A via `(fl, tl, x, y, vm_idx)` is omitted (0 bytes) ONLY when:
     1. `tl == fl + 1` (adjacent metal pair),
-    2. `default_via_map` matches `vm_idx` for `((fl, tl), orientation)` (when orientation-keyed entries exist)
-       or `(fl, tl)` (fallback / unoriented default), AND
+    2. `default_via_map` matches `vm_idx` for `((fl, tl), orientation, width_class)` / `((fl, tl), orientation)`
+       / `(fl, tl)`, AND
     3. `(x, y)` is a segment endpoint on `fl` (or `tl`) that touches a segment or endpoint on `tl` (or `fl`)
        (covers both endpoint-endpoint corner vias and collinear-merged T-junction vias; never triggers on
        interior X-crossings).
     Stacked vias, pin-landing vias (missing one adjacent metal segment), X-crossing vias, and explicit
-    non-default vias are always preserved losslessly!
+    non-default vias (including non-default multi-cut variants) are always preserved losslessly!
     """
     if not net.vias:
         return [], 0
-    has_oriented_defaults, candidate_vms_by_pair = _prepare_default_via_lookup(default_via_map)
+    has_oriented_defaults, has_width_defaults, candidate_vms_by_pair = _prepare_default_via_lookup(default_via_map)
+    default_widths: list[float] | None = None
+    ndr_rank_by_id: dict[int, tuple[int, ...]] | None = None
+    taper_widths_f32: list[float] | None = None
+    if has_width_defaults:
+        default_widths, ndr_rank_by_id, _ = _build_width_lookup_tables(
+            metal_layers=metal_layers or (),
+            layer_default_widths_um=layer_default_widths_um,
+            ndr_rules=ndr_rules,
+        )
+        taper_widths_f32 = [_f32_round5(w) for w in (taper_widths_um or ())]
     ep_excs, int_excs, coord_excs, n_vias = _classify_net_vias(
         net,
         default_via_map,
         has_oriented_defaults=has_oriented_defaults,
         candidate_vms_by_pair=candidate_vms_by_pair,
+        has_width_defaults=has_width_defaults,
+        default_widths=default_widths,
+        ndr_rank_by_id=ndr_rank_by_id,
+        taper_widths_f32=taper_widths_f32,
         stats_out=stats_out,
     )
     exceptions: list[tuple[int, int, int, int, int]] = []
@@ -1390,9 +2213,13 @@ def encode_net_route_chunk_raw(
     via_masters: Sequence[str],
     taper_widths_um: Sequence[float],
     scale_to_um: float,
+    layer_default_widths_um: Sequence[float] | None = None,
+    ndr_rules: Sequence[NetRouteNdrRule] | None = None,
     via_filter_stats_out: dict[str, int] | None = None,
+    _precomputed_via_lookup: tuple[bool, bool, dict[tuple[int, int], set[int]]] | None = None,
+    _precomputed_width_tables: tuple[Sequence[float], dict[int, tuple[int, ...]], Sequence[float]] | None = None,
 ) -> tuple[bytes, int, int, int, tuple[float, float, float, float], int]:
-    """Encode a slice of canonically sorted `RawNetRoute`s into self-contained columnar SoA chunk bytes (`NETC` v2).
+    """Encode a slice of canonically sorted `RawNetRoute`s into self-contained columnar SoA chunk bytes (`NETC` v4).
 
     Each chunk carries its own lossless `chunk_coord_gcd`, per-net `(min_x, min_y)` anchor deltas,
     compact local symbol tables (layers, NDR names, exception via masters, taper widths, unified via specs),
@@ -1407,10 +2234,29 @@ def encode_net_route_chunk_raw(
     # Build deterministic chunk-local symbol tables (sorted canonically by symbol string)
     used_layers_g: set[int] = set()
     used_ndr_names: set[str] = set()
-    used_via_names: set[str] = set()
+    used_global_via_specs: set[tuple[int, int, int]] = set()
     used_taper_vals: set[float] = set()
 
-    has_oriented_defaults, candidate_vms_by_pair = _prepare_default_via_lookup(default_via_map)
+    if _precomputed_via_lookup is not None:
+        has_oriented_defaults, has_width_defaults, candidate_vms_by_pair = _precomputed_via_lookup
+    else:
+        has_oriented_defaults, has_width_defaults, candidate_vms_by_pair = _prepare_default_via_lookup(default_via_map)
+
+    default_widths: Sequence[float] | None = None
+    ndr_rank_by_id: dict[int, tuple[int, ...]] | None = None
+    taper_widths_f32: Sequence[float] | None = None
+    if has_width_defaults:
+        if _precomputed_width_tables is not None:
+            default_widths, ndr_rank_by_id, taper_widths_f32 = _precomputed_width_tables
+        else:
+            default_widths, ndr_rank_by_id, _ = _build_width_lookup_tables(
+                metal_layers=metal_layers,
+                layer_default_widths_um=layer_default_widths_um,
+                ndr_rules=ndr_rules,
+            )
+            taper_widths_f32 = [_f32_round5(w) for w in taper_widths_um]
+    taper_rank_cache: dict[tuple[int, int], int] = {}
+
     classified_vias_per_net: list[
         tuple[
             list[tuple[int, int, int, int, int, int]],
@@ -1421,6 +2267,8 @@ def encode_net_route_chunk_raw(
     total_vias = 0
     chunk_gcd = 0
     _gcd = math.gcd
+    n_taper_um = len(taper_widths_um)
+    add_spec = used_global_via_specs.add
     for net in nets:
         if net.ndr_id > 0 and net.ndr_id in ndr_name_by_id:
             used_ndr_names.add(ndr_name_by_id[net.ndr_id])
@@ -1428,55 +2276,60 @@ def encode_net_route_chunk_raw(
             used_layers_g.add(lidx)
             if chunk_gcd != 1:
                 chunk_gcd = _gcd(chunk_gcd, abs(y_q), abs(x0_q), abs(length_q))
-            if 0 <= tw < len(taper_widths_um):
+            if 0 <= tw < n_taper_um:
                 used_taper_vals.add(round(float(taper_widths_um[tw]), 5))
         for lidx, x_q, y0_q, length_q, tw in net.v_segs:
             used_layers_g.add(lidx)
             if chunk_gcd != 1:
                 chunk_gcd = _gcd(chunk_gcd, abs(x_q), abs(y0_q), abs(length_q))
-            if 0 <= tw < len(taper_widths_um):
+            if 0 <= tw < n_taper_um:
                 used_taper_vals.add(round(float(taper_widths_um[tw]), 5))
         for lidx, x0_q, y0_q, x1_q, y1_q, tw in net.diag_segs:
             used_layers_g.add(lidx)
             if chunk_gcd != 1:
                 chunk_gcd = _gcd(chunk_gcd, abs(x0_q), abs(y0_q), abs(x1_q), abs(y1_q))
-            if 0 <= tw < len(taper_widths_um):
+            if 0 <= tw < n_taper_um:
                 used_taper_vals.add(round(float(taper_widths_um[tw]), 5))
         ep_excs, int_excs, coord_excs, n_vias = _classify_net_vias(
             net,
             default_via_map,
             has_oriented_defaults=has_oriented_defaults,
             candidate_vms_by_pair=candidate_vms_by_pair,
+            has_width_defaults=has_width_defaults,
+            default_widths=default_widths,
+            ndr_rank_by_id=ndr_rank_by_id,
+            taper_widths_f32=taper_widths_f32,
+            taper_rank_cache=taper_rank_cache,
             stats_out=via_filter_stats_out,
         )
         total_vias += n_vias
         classified_vias_per_net.append((ep_excs, int_excs, coord_excs))
-        for _, fl, tl, vx, vy, vm_idx in ep_excs:
-            used_layers_g.add(fl)
-            used_layers_g.add(tl)
-            if chunk_gcd != 1:
-                chunk_gcd = _gcd(chunk_gcd, abs(vx), abs(vy))
-            vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
-            used_via_names.add(vm_name)
+        # Endpoint via coords already coincide with segment endpoints folded into chunk_gcd above
+        for _, fl, tl, _, _, vm_idx in ep_excs:
+            add_spec((fl, tl, vm_idx))
         for _, _, fl, tl, vx, vy, vm_idx in int_excs:
-            used_layers_g.add(fl)
-            used_layers_g.add(tl)
+            add_spec((fl, tl, vm_idx))
             if chunk_gcd != 1:
                 chunk_gcd = _gcd(chunk_gcd, abs(vx), abs(vy))
-            vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
-            used_via_names.add(vm_name)
         for vx, vy, fl, tl, vm_idx in coord_excs:
-            used_layers_g.add(fl)
-            used_layers_g.add(tl)
+            add_spec((fl, tl, vm_idx))
             if chunk_gcd != 1:
                 chunk_gcd = _gcd(chunk_gcd, abs(vx), abs(vy))
-            vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
-            used_via_names.add(vm_name)
 
     if chunk_gcd <= 0:
         chunk_gcd = 1
     elif chunk_gcd > 0xFFFFFFFF:
         chunk_gcd = 1
+
+    # Fold unique exception via layers & via master names in O(unique specs) instead of O(all via exceptions)
+    used_via_names: set[str] = set()
+    via_layer_mask = 0
+    n_via_masters = len(via_masters)
+    for fl, tl, vm_idx in used_global_via_specs:
+        used_layers_g.add(fl)
+        used_layers_g.add(tl)
+        via_layer_mask |= (1 << fl) | (1 << tl)
+        used_via_names.add(via_masters[vm_idx] if 0 <= vm_idx < n_via_masters else f"VIA_{fl}_{tl}")
 
     local_layer_names = sorted(
         (metal_layers[g] if 0 <= g < len(metal_layers) else f"M{g + 1}") for g in used_layers_g
@@ -1496,20 +2349,18 @@ def encode_net_route_chunk_raw(
     local_taper_vals = sorted(used_taper_vals)
     local_taper_id_by_val = {v: i for i, v in enumerate(local_taper_vals)}
 
-    # Build deterministic unified chunk-local via spec table: (local_fl, local_tl, local_vm_id) -> spec_id
+    # Build deterministic unified chunk-local via spec table in O(unique specs) + direct global triple -> spec_id map
     via_specs_set: set[tuple[int, int, int]] = set()
-    for ep_excs, int_excs, coord_excs in classified_vias_per_net:
-        for _, fl, tl, _, _, vm_idx in ep_excs:
-            vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
-            via_specs_set.add((g_to_local_layer[fl], g_to_local_layer[tl], local_via_id_by_name[vm_name]))
-        for _, _, fl, tl, _, _, vm_idx in int_excs:
-            vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
-            via_specs_set.add((g_to_local_layer[fl], g_to_local_layer[tl], local_via_id_by_name[vm_name]))
-        for _, _, fl, tl, vm_idx in coord_excs:
-            vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
-            via_specs_set.add((g_to_local_layer[fl], g_to_local_layer[tl], local_via_id_by_name[vm_name]))
+    g_spec_to_local_tuple: dict[tuple[int, int, int], tuple[int, int, int]] = {}
+    for g_spec in used_global_via_specs:
+        fl, tl, vm_idx = g_spec
+        vm_name = via_masters[vm_idx] if 0 <= vm_idx < n_via_masters else f"VIA_{fl}_{tl}"
+        loc_t = (g_to_local_layer[fl], g_to_local_layer[tl], local_via_id_by_name[vm_name])
+        via_specs_set.add(loc_t)
+        g_spec_to_local_tuple[g_spec] = loc_t
     local_via_specs = sorted(via_specs_set)
     local_via_spec_id = {sp: i for i, sp in enumerate(local_via_specs)}
+    global_via_to_spec_id = {g_spec: local_via_spec_id[loc_t] for g_spec, loc_t in g_spec_to_local_tuple.items()}
 
     # 1. Front-coded net names + shared per-net anchor deltas (in chunk_gcd units)
     prefix_lens: list[int] = []
@@ -1575,7 +2426,7 @@ def encode_net_route_chunk_raw(
     min_y_q = 1 << 62
     max_x_q = -(1 << 62)
     max_y_q = -(1 << 62)
-    layer_mask = 0
+    layer_mask = via_layer_mask
     cg = chunk_gcd
 
     for idx, net in enumerate(nets):
@@ -1727,12 +2578,10 @@ def encode_net_route_chunk_raw(
                 taper_records.append((2, seg_i, local_taper_id_by_val[round(float(taper_widths_um[taper_idx]), 5)]))
 
         if ep_excs:
-            ep_items: list[tuple[int, int]] = []
-            for ep_ref, fl, tl, _, _, vm_idx in ep_excs:
-                vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
-                sp_id = local_via_spec_id[(g_to_local_layer[fl], g_to_local_layer[tl], local_via_id_by_name[vm_name])]
-                ep_items.append((ep_ref, sp_id))
-                layer_mask |= (1 << fl) | (1 << tl)
+            ep_items: list[tuple[int, int]] = [
+                (ep_ref, global_via_to_spec_id[(fl, tl, vm_idx)])
+                for ep_ref, fl, tl, _, _, vm_idx in ep_excs
+            ]
             ep_items.sort()
             prev_ep_ref = 0
             for ep_ref, sp_id in ep_items:
@@ -1743,12 +2592,10 @@ def encode_net_route_chunk_raw(
                 prev_ep_ref = ep_ref
 
         if int_excs:
-            int_items: list[tuple[int, int, int]] = []
-            for seg_idx, off_q, fl, tl, _, _, vm_idx in int_excs:
-                vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
-                sp_id = local_via_spec_id[(g_to_local_layer[fl], g_to_local_layer[tl], local_via_id_by_name[vm_name])]
-                int_items.append((seg_idx, off_q // cg, sp_id))
-                layer_mask |= (1 << fl) | (1 << tl)
+            int_items: list[tuple[int, int, int]] = [
+                (seg_idx, off_q // cg, global_via_to_spec_id[(fl, tl, vm_idx)])
+                for seg_idx, off_q, fl, tl, _, _, vm_idx in int_excs
+            ]
             int_items.sort()
             prev_int_seg = 0
             for seg_idx, off_g, sp_id in int_items:
@@ -1762,10 +2609,7 @@ def encode_net_route_chunk_raw(
         if coord_excs:
             coord_items: list[tuple[int, int, int]] = []
             for vx, vy, fl, tl, vm_idx in coord_excs:
-                vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl}_{tl}"
-                sp_id = local_via_spec_id[(g_to_local_layer[fl], g_to_local_layer[tl], local_via_id_by_name[vm_name])]
-                coord_items.append((vx // cg, vy // cg, sp_id))
-                layer_mask |= (1 << fl) | (1 << tl)
+                coord_items.append((vx // cg, vy // cg, global_via_to_spec_id[(fl, tl, vm_idx)]))
                 if vx < min_x_q:
                     min_x_q = vx
                 if vx > max_x_q:
@@ -2176,14 +3020,20 @@ def decode_net_route_chunk(
     default_via_map: dict[DefaultViaMapKey, int] = {}
     default_adj_pairs_set: set[tuple[int, int]] = set()
     has_oriented_defaults = False
+    has_width_defaults = False
     for pair_key, vm_idx in index.default_via_by_layer_pair.items():
         parsed_key = _parse_default_via_key(pair_key)
         if parsed_key is None:
             continue
         default_via_map[parsed_key] = vm_idx
         if isinstance(parsed_key[0], tuple):
-            has_oriented_defaults = True
             fl_i, tl_i = parsed_key[0]
+            if len(parsed_key) == 3:
+                has_width_defaults = True
+                if parsed_key[1]:
+                    has_oriented_defaults = True
+            else:
+                has_oriented_defaults = True
         else:
             fl_i, tl_i = parsed_key
         if tl_i == fl_i + 1:
@@ -2191,6 +3041,26 @@ def decode_net_route_chunk(
     default_adj_pairs = sorted(default_adj_pairs_set)
     metal_layers = index.metal_layers
     via_masters = index.via_masters
+    def_widths_dec: list[float] = []
+    ndr_rank_by_name_dec: dict[str, tuple[int, ...]] = {}
+    dec_taper_rank_cache: dict[tuple[int, int], int] = {}
+    if has_width_defaults and include_vias:
+        def_widths_dec, _, ndr_rank_by_name_dec = _build_width_lookup_tables(
+            metal_layers=metal_layers,
+            layer_default_widths_um=index.layer_default_widths_um,
+            ndr_rules=index.ndr_rules,
+        )
+    n_def_w_dec = len(def_widths_dec)
+    n_local_taper = len(local_taper_vals)
+
+    def _dec_taper_rank(gidx: int, tw_idx: int) -> int:
+        ck = (gidx, tw_idx)
+        r = dec_taper_rank_cache.get(ck)
+        if r is None:
+            dw = def_widths_dec[gidx] if gidx < n_def_w_dec else 0.05
+            r = _width_ratio_to_class_rank(local_taper_vals[tw_idx], dw)
+            dec_taper_rank_cache[ck] = r
+        return r
 
     bx0 = by0 = bx1 = by1 = 0.0
     q_bx0 = q_by0 = q_bx1 = q_by1 = 0
@@ -2244,6 +3114,11 @@ def decode_net_route_chunk(
         endpoints_by_glayer: dict[int, set[tuple[int, int]]] | None = {} if (include_vias and default_adj_pairs) else None
         h_by_ly: dict[tuple[int, int], list[tuple[int, int]]] | None = {} if (include_vias and default_adj_pairs) else None
         v_by_lx: dict[tuple[int, int], list[tuple[int, int]]] | None = {} if (include_vias and default_adj_pairs) else None
+        track_taper_w = bool(has_width_defaults and endpoints_by_glayer is not None and taper_map)
+        h_tw_by_ly: dict[tuple[int, int], list[tuple[int, int, int]]] | None = {} if track_taper_w else None
+        v_tw_by_lx: dict[tuple[int, int], list[tuple[int, int, int]]] | None = {} if track_taper_w else None
+        d_tw_by_lpt: dict[tuple[int, int, int], int] | None = {} if track_taper_w else None
+        net_has_taper_dec = False
         net_ep_vias = ep_vias_by_net.get(ni) if include_vias else None
         net_int_vias = int_vias_by_net.get(ni) if include_vias else None
         need_seg_refs = bool(net_ep_vias or net_int_vias)
@@ -2266,11 +3141,16 @@ def decode_net_route_chunk(
                 seg_y0.append(y_q)  # type: ignore[union-attr]
                 seg_x1.append(x1_q)  # type: ignore[union-attr]
                 seg_y1.append(y_q)  # type: ignore[union-attr]
+            tw_idx = taper_map.get((0, j), -1) if taper_map else -1
             if endpoints_by_glayer is not None and h_by_ly is not None:
                 pts = endpoints_by_glayer.setdefault(gidx, set())
                 pts.add((x0_q, y_q))
                 pts.add((x1_q, y_q))
                 h_by_ly.setdefault((gidx, y_q), []).append((x0_q, x1_q))
+                if h_tw_by_ly is not None:
+                    h_tw_by_ly.setdefault((gidx, y_q), []).append((x0_q, x1_q, tw_idx))
+                    if 0 <= tw_idx < n_local_taper:
+                        net_has_taper_dec = True
             if layer_indices is not None and gidx not in layer_indices:
                 continue
             x0_u = round(x0_q * scale, 4)
@@ -2278,8 +3158,7 @@ def decode_net_route_chunk(
             y_u = round(y_q * scale, 4)
             if bbox_um is not None and (x1_u < bx0 or x0_u > bx1 or y_u < by0 or y_u > by1):
                 continue
-            tw_idx = taper_map.get((0, j), -1)
-            tw_val = local_taper_vals[tw_idx] if 0 <= tw_idx < len(local_taper_vals) else None
+            tw_val = local_taper_vals[tw_idx] if 0 <= tw_idx < n_local_taper else None
             w_u = _resolve_segment_width_um(
                 index, layer_name=lname, global_layer_idx=gidx, ndr_name=ndr_name, taper_width_um=tw_val, ndr_by_name=ndr_by_name
             )
@@ -2299,11 +3178,16 @@ def decode_net_route_chunk(
                 seg_y0.append(y0_q)  # type: ignore[union-attr]
                 seg_x1.append(x_q)  # type: ignore[union-attr]
                 seg_y1.append(y1_q)  # type: ignore[union-attr]
+            tw_idx = taper_map.get((1, j), -1) if taper_map else -1
             if endpoints_by_glayer is not None and v_by_lx is not None:
                 pts = endpoints_by_glayer.setdefault(gidx, set())
                 pts.add((x_q, y0_q))
                 pts.add((x_q, y1_q))
                 v_by_lx.setdefault((gidx, x_q), []).append((y0_q, y1_q))
+                if v_tw_by_lx is not None:
+                    v_tw_by_lx.setdefault((gidx, x_q), []).append((y0_q, y1_q, tw_idx))
+                    if 0 <= tw_idx < n_local_taper:
+                        net_has_taper_dec = True
             if layer_indices is not None and gidx not in layer_indices:
                 continue
             x_u = round(x_q * scale, 4)
@@ -2311,8 +3195,7 @@ def decode_net_route_chunk(
             y1_u = round(y1_q * scale, 4)
             if bbox_um is not None and (x_u < bx0 or x_u > bx1 or y1_u < by0 or y0_u > by1):
                 continue
-            tw_idx = taper_map.get((1, j), -1)
-            tw_val = local_taper_vals[tw_idx] if 0 <= tw_idx < len(local_taper_vals) else None
+            tw_val = local_taper_vals[tw_idx] if 0 <= tw_idx < n_local_taper else None
             w_u = _resolve_segment_width_um(
                 index, layer_name=lname, global_layer_idx=gidx, ndr_name=ndr_name, taper_width_um=tw_val, ndr_by_name=ndr_by_name
             )
@@ -2333,10 +3216,20 @@ def decode_net_route_chunk(
                 seg_y0.append(y0_q)  # type: ignore[union-attr]
                 seg_x1.append(x1_q)  # type: ignore[union-attr]
                 seg_y1.append(y1_q)  # type: ignore[union-attr]
+            tw_idx = taper_map.get((2, j), -1) if taper_map else -1
             if endpoints_by_glayer is not None:
                 pts = endpoints_by_glayer.setdefault(gidx, set())
                 pts.add((x0_q, y0_q))
                 pts.add((x1_q, y1_q))
+                if d_tw_by_lpt is not None and 0 <= tw_idx < n_local_taper:
+                    net_has_taper_dec = True
+                    r = _dec_taper_rank(gidx, tw_idx)
+                    k0 = (gidx, x0_q, y0_q)
+                    k1 = (gidx, x1_q, y1_q)
+                    if r > d_tw_by_lpt.get(k0, -1):
+                        d_tw_by_lpt[k0] = r
+                    if r > d_tw_by_lpt.get(k1, -1):
+                        d_tw_by_lpt[k1] = r
             if layer_indices is not None and gidx not in layer_indices:
                 continue
             x0_u = round(x0_q * scale, 4)
@@ -2345,8 +3238,7 @@ def decode_net_route_chunk(
             y1_u = round(y1_q * scale, 4)
             if bbox_um is not None and (max(x0_u, x1_u) < bx0 or min(x0_u, x1_u) > bx1 or max(y0_u, y1_u) < by0 or min(y0_u, y1_u) > by1):
                 continue
-            tw_idx = taper_map.get((2, j), -1)
-            tw_val = local_taper_vals[tw_idx] if 0 <= tw_idx < len(local_taper_vals) else None
+            tw_val = local_taper_vals[tw_idx] if 0 <= tw_idx < n_local_taper else None
             w_u = _resolve_segment_width_um(
                 index, layer_name=lname, global_layer_idx=gidx, ndr_name=ndr_name, taper_width_um=tw_val, ndr_by_name=ndr_by_name
             )
@@ -2416,6 +3308,7 @@ def decode_net_route_chunk(
 
             # Reconstruct implicit default adjacent-layer corner and T-junction vias
             if endpoints_by_glayer and h_by_ly is not None and v_by_lx is not None and default_adj_pairs:
+                ndr_ranks_net = ndr_rank_by_name_dec.get(ndr_name) if (has_width_defaults and ndr_name) else None
                 for fl, tl in default_adj_pairs:
                     if layer_indices is not None and fl not in layer_indices and tl not in layer_indices:
                         continue
@@ -2425,12 +3318,80 @@ def decode_net_route_chunk(
                     fl_name = metal_layers[fl] if fl < len(metal_layers) else f"M{fl + 1}"
                     tl_name = metal_layers[tl] if tl < len(metal_layers) else f"M{tl + 1}"
                     bare_vm_idx = default_via_map.get((fl, tl))
+                    const_wclass: str | None = None
+                    if has_width_defaults and not net_has_taper_dec:
+                        if ndr_ranks_net is None:
+                            const_wclass = _STD_WIDTH_PAIR_STR
+                        else:
+                            r_fl = ndr_ranks_net[fl] if fl < len(ndr_ranks_net) else 0
+                            r_tl = ndr_ranks_net[tl] if tl < len(ndr_ranks_net) else 0
+                            const_wclass = _WIDTH_PAIR_STR[r_fl][r_tl]
                     for vx, vy in sorted(common):
                         if (fl, tl, vx, vy) in explicit_coords:
                             continue
-                        if has_oriented_defaults:
-                            orient = _infer_junction_orientation(fl, tl, vx, vy, h_by_ly, v_by_lx)
-                            def_vm_idx = _lookup_default_via(default_via_map, fl, tl, orient)
+                        if has_oriented_defaults or has_width_defaults:
+                            orient = (
+                                _infer_junction_orientation(fl, tl, vx, vy, h_by_ly, v_by_lx)
+                                if has_oriented_defaults
+                                else None
+                            )
+                            if has_width_defaults:
+                                if const_wclass is not None:
+                                    wclass = const_wclass
+                                else:
+                                    base_fl = ndr_ranks_net[fl] if (ndr_ranks_net is not None and fl < len(ndr_ranks_net)) else 0
+                                    base_tl = ndr_ranks_net[tl] if (ndr_ranks_net is not None and tl < len(ndr_ranks_net)) else 0
+                                    r_fl = -1
+                                    if h_tw_by_ly is not None:
+                                        hsa = h_tw_by_ly.get((fl, vy))
+                                        if hsa:
+                                            for s0, s1, twi in hsa:
+                                                if s0 <= vx <= s1:
+                                                    rr = _dec_taper_rank(fl, twi) if 0 <= twi < n_local_taper else base_fl
+                                                    if rr > r_fl:
+                                                        r_fl = rr
+                                    if v_tw_by_lx is not None:
+                                        vsa = v_tw_by_lx.get((fl, vx))
+                                        if vsa:
+                                            for s0, s1, twi in vsa:
+                                                if s0 <= vy <= s1:
+                                                    rr = _dec_taper_rank(fl, twi) if 0 <= twi < n_local_taper else base_fl
+                                                    if rr > r_fl:
+                                                        r_fl = rr
+                                    if d_tw_by_lpt is not None:
+                                        dr = d_tw_by_lpt.get((fl, vx, vy), -1)
+                                        if dr > r_fl:
+                                            r_fl = dr
+                                    if r_fl < 0:
+                                        r_fl = base_fl
+
+                                    r_tl = -1
+                                    if h_tw_by_ly is not None:
+                                        hsb = h_tw_by_ly.get((tl, vy))
+                                        if hsb:
+                                            for s0, s1, twi in hsb:
+                                                if s0 <= vx <= s1:
+                                                    rr = _dec_taper_rank(tl, twi) if 0 <= twi < n_local_taper else base_tl
+                                                    if rr > r_tl:
+                                                        r_tl = rr
+                                    if v_tw_by_lx is not None:
+                                        vsb = v_tw_by_lx.get((tl, vx))
+                                        if vsb:
+                                            for s0, s1, twi in vsb:
+                                                if s0 <= vy <= s1:
+                                                    rr = _dec_taper_rank(tl, twi) if 0 <= twi < n_local_taper else base_tl
+                                                    if rr > r_tl:
+                                                        r_tl = rr
+                                    if d_tw_by_lpt is not None:
+                                        dr = d_tw_by_lpt.get((tl, vx, vy), -1)
+                                        if dr > r_tl:
+                                            r_tl = dr
+                                    if r_tl < 0:
+                                        r_tl = base_tl
+                                    wclass = _WIDTH_PAIR_STR[r_fl][r_tl]
+                            else:
+                                wclass = None
+                            def_vm_idx = _lookup_default_via(default_via_map, fl, tl, orient, wclass)
                         else:
                             def_vm_idx = bare_vm_idx
                         if def_vm_idx is None:
@@ -2753,6 +3714,7 @@ def decode_net_route_chunk_into_arrays(
     default_via_pairs_set: set[tuple[int, int]] = set()
     bare_default_pairs: set[tuple[int, int]] = set()
     oriented_default_keys: set[tuple[tuple[int, int], str]] = set()
+    width_default_keys: set[tuple[tuple[int, int], str, str]] = set()
     if include_vias:
         for pair_key in index.default_via_by_layer_pair:
             parsed_key = _parse_default_via_key(pair_key)
@@ -2762,13 +3724,23 @@ def decode_net_route_chunk_into_arrays(
                 fl_i, tl_i = parsed_key[0]
                 if tl_i == fl_i + 1:
                     default_via_pairs_set.add((fl_i, tl_i))
-                    oriented_default_keys.add(parsed_key)
+                    if len(parsed_key) == 3:
+                        width_default_keys.add(parsed_key)  # type: ignore[arg-type]
+                    else:
+                        oriented_default_keys.add(parsed_key)  # type: ignore[arg-type]
             else:
                 fl_i, tl_i = parsed_key
                 if tl_i == fl_i + 1:
                     default_via_pairs_set.add((fl_i, tl_i))
                     bare_default_pairs.add((fl_i, tl_i))
     default_via_pairs: list[tuple[int, int]] = sorted(default_via_pairs_set)
+    ndr_rank_by_name_arr: dict[str, tuple[int, ...]] = {}
+    if width_default_keys and any(p not in bare_default_pairs for p in default_via_pairs):
+        _, _, ndr_rank_by_name_arr = _build_width_lookup_tables(
+            metal_layers=index.metal_layers,
+            layer_default_widths_um=index.layer_default_widths_um,
+            ndr_rules=index.ndr_rules,
+        )
 
     has_layer_filter = layer_indices is not None
     via_relevant_layers: set[int] | None = None
@@ -3079,7 +4051,17 @@ def decode_net_route_chunk_into_arrays(
                             continue
                         if not has_bare:
                             orient = _infer_junction_orientation(fl, tl, vx, vy, h_by_ly, v_by_lx)
-                            if orient is None or ((fl, tl), orient) not in oriented_default_keys:
+                            matched_non_bare = orient is not None and ((fl, tl), orient) in oriented_default_keys
+                            if not matched_non_bare and width_default_keys:
+                                ndr_r = ndr_rank_by_name_arr.get(ndr_name) if ndr_name else None
+                                r_fl = ndr_r[fl] if (ndr_r is not None and fl < len(ndr_r)) else 0
+                                r_tl = ndr_r[tl] if (ndr_r is not None and tl < len(ndr_r)) else 0
+                                wc = _WIDTH_PAIR_STR[r_fl][r_tl]
+                                matched_non_bare = (
+                                    (orient is not None and ((fl, tl), orient, wc) in width_default_keys)
+                                    or ((fl, tl), "", wc) in width_default_keys
+                                )
+                            if not matched_non_bare:
                                 continue
                         if has_bbox and (vx < q_bx0 or vx > q_bx1 or vy < q_by0 or vy > q_by1):
                             continue
@@ -3552,6 +4534,63 @@ def split_nets_into_spatial_cdc_chunks(
     return out
 
 
+def _encode_chunk_from_ctx(ctx: dict[str, Any], cno: int) -> tuple[BuiltNetRouteChunk, int, dict[str, int]]:
+    sbucket, slice_nets = ctx["grouped"][cno]
+    chunk_via_stats = new_via_filter_stats()
+    raw_bytes, seg_cnt, via_exc_cnt, via_tot, bbox_um, lmask = encode_net_route_chunk_raw(
+        slice_nets,
+        ctx["default_via_by_layer_pair"],
+        metal_layers=ctx["metal_layers"],
+        ndr_name_by_id=ctx["ndr_name_by_id"],
+        via_masters=ctx["via_masters"],
+        taper_widths_um=ctx["taper_widths_um"],
+        scale_to_um=ctx["scale_to_um"],
+        layer_default_widths_um=ctx["layer_default_widths_um"],
+        ndr_rules=ctx["ndr_rules"],
+        via_filter_stats_out=chunk_via_stats,
+        _precomputed_via_lookup=ctx["precomputed_via_lookup"],
+        _precomputed_width_tables=ctx["precomputed_width_tables"],
+    )
+    codec = ctx["codec"]
+    comp = _compress_payload(raw_bytes, codec, lzma_preset=ctx["lzma_preset"])
+    framed = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_CHUNK, comp, codec=codec)
+    digest = sha256(framed).hexdigest()
+    tmask8, tmask16 = _compute_chunk_tile_masks(
+        slice_nets, die_bbox_um=ctx["die_bbox_um"], scale_to_um=ctx["scale_to_um"]
+    )
+    n_bloom_b64: str | None = None
+    p_bloom_b64: str | None = None
+    if ctx["chunk_order"] == "spatial":
+        n_bloom_b64, p_bloom_b64 = _build_chunk_blooms(slice_nets)
+    return (
+        BuiltNetRouteChunk(
+            chunk_no=cno,
+            sha256=digest,
+            framed_bytes=framed,
+            raw_byte_length=len(raw_bytes),
+            codec=codec,
+            net_count=len(slice_nets),
+            seg_count=seg_cnt,
+            via_exception_count=via_exc_cnt,
+            first_net=slice_nets[0].name,
+            last_net=slice_nets[-1].name,
+            bbox_um=bbox_um,
+            layer_mask=lmask,
+            tile_mask=tmask8,
+            tile_mask_16=tmask16,
+            spatial_bucket=sbucket,
+            net_bloom_b64=n_bloom_b64,
+            prefix_bloom_b64=p_bloom_b64,
+        ),
+        via_tot,
+        chunk_via_stats,
+    )
+
+
+def _fork_encode_chunk_worker(cno: int) -> tuple[BuiltNetRouteChunk, int, dict[str, int]]:
+    return _encode_chunk_from_ctx(_FORK_ENCODE_CTX, cno)
+
+
 def build_net_route_pack_artifacts(
     *,
     fp_ver: str,
@@ -3606,6 +4645,7 @@ def build_net_route_pack_artifacts(
     h_total = 0
     v_total = 0
     d_total = 0
+    raw_via_total = 0
     ndr_net_total = 0
     taper_total = 0
     wirelen_q = 0.0
@@ -3613,6 +4653,7 @@ def build_net_route_pack_artifacts(
         h_total += len(net.h_segs)
         v_total += len(net.v_segs)
         d_total += len(net.diag_segs)
+        raw_via_total += len(net.vias)
         if net.ndr_id > 0:
             ndr_net_total += 1
         for _, _, _, lq, tw in net.h_segs:
@@ -3629,51 +4670,33 @@ def build_net_route_pack_artifacts(
                 taper_total += 1
 
     ndr_name_by_id = {r.id: r.name for r in ndr_rules}
-
-    def _encode_one(args: tuple[int, tuple[int | None, list[RawNetRoute]]]) -> tuple[BuiltNetRouteChunk, int, dict[str, int]]:
-        cno, (sbucket, slice_nets) = args
-        chunk_via_stats = new_via_filter_stats()
-        raw_bytes, seg_cnt, via_exc_cnt, via_tot, bbox_um, lmask = encode_net_route_chunk_raw(
-            slice_nets,
-            default_via_by_layer_pair,
+    precomputed_via_lookup = _prepare_default_via_lookup(default_via_by_layer_pair)
+    precomputed_width_tables: tuple[Sequence[float], dict[int, tuple[int, ...]], Sequence[float]] | None = None
+    if precomputed_via_lookup[1]:
+        dw_tbl, ndr_rank_tbl, _ = _build_width_lookup_tables(
             metal_layers=metal_layers,
-            ndr_name_by_id=ndr_name_by_id,
-            via_masters=via_masters,
-            taper_widths_um=taper_widths_um,
-            scale_to_um=scale_to_um,
-            via_filter_stats_out=chunk_via_stats,
+            layer_default_widths_um=layer_default_widths_um,
+            ndr_rules=ndr_rules,
         )
-        comp = _compress_payload(raw_bytes, codec, lzma_preset=lzma_preset)
-        framed = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_CHUNK, comp, codec=codec)
-        digest = sha256(framed).hexdigest()
-        tmask8, tmask16 = _compute_chunk_tile_masks(slice_nets, die_bbox_um=die_bbox_um, scale_to_um=scale_to_um)
-        n_bloom_b64: str | None = None
-        p_bloom_b64: str | None = None
-        if chunk_order == "spatial":
-            n_bloom_b64, p_bloom_b64 = _build_chunk_blooms(slice_nets)
-        return (
-            BuiltNetRouteChunk(
-                chunk_no=cno,
-                sha256=digest,
-                framed_bytes=framed,
-                raw_byte_length=len(raw_bytes),
-                codec=codec,
-                net_count=len(slice_nets),
-                seg_count=seg_cnt,
-                via_exception_count=via_exc_cnt,
-                first_net=slice_nets[0].name,
-                last_net=slice_nets[-1].name,
-                bbox_um=bbox_um,
-                layer_mask=lmask,
-                tile_mask=tmask8,
-                tile_mask_16=tmask16,
-                spatial_bucket=sbucket,
-                net_bloom_b64=n_bloom_b64,
-                prefix_bloom_b64=p_bloom_b64,
-            ),
-            via_tot,
-            chunk_via_stats,
-        )
+        precomputed_width_tables = (dw_tbl, ndr_rank_tbl, [_f32_round5(w) for w in taper_widths_um])
+
+    encode_ctx = {
+        "grouped": grouped_with_bucket,
+        "default_via_by_layer_pair": default_via_by_layer_pair,
+        "metal_layers": metal_layers,
+        "ndr_name_by_id": ndr_name_by_id,
+        "via_masters": via_masters,
+        "taper_widths_um": taper_widths_um,
+        "scale_to_um": scale_to_um,
+        "layer_default_widths_um": layer_default_widths_um,
+        "ndr_rules": ndr_rules,
+        "precomputed_via_lookup": precomputed_via_lookup,
+        "precomputed_width_tables": precomputed_width_tables,
+        "codec": codec,
+        "lzma_preset": lzma_preset,
+        "die_bbox_um": die_bbox_um,
+        "chunk_order": chunk_order,
+    }
 
     built_chunks: list[BuiltNetRouteChunk] = []
     via_total = 0
@@ -3684,11 +4707,29 @@ def build_net_route_pack_artifacts(
         if compress_workers is not None
         else min(8, max(2, os.cpu_count() or 4))
     )
-    if len(grouped_with_bucket) >= 4 and eff_workers > 1:
-        with ThreadPoolExecutor(max_workers=min(eff_workers, len(grouped_with_bucket))) as pool:
-            results = list(pool.map(_encode_one, enumerate(grouped_with_bucket)))
+    n_chunks = len(grouped_with_bucket)
+    use_fork = (
+        n_chunks >= 4
+        and (h_total + v_total + d_total >= 20_000 or raw_via_total >= 10_000)
+        and eff_workers > 1
+        and _can_use_fork_pool()
+    )
+    if use_fork:
+        _FORK_ENCODE_CTX.clear()
+        _FORK_ENCODE_CTX.update(encode_ctx)
+        try:
+            mp_ctx = multiprocessing.get_context("fork")
+            n_proc = min(eff_workers, n_chunks)
+            csize = max(1, n_chunks // (n_proc * 4))
+            with mp_ctx.Pool(processes=n_proc) as pool:
+                results = pool.map(_fork_encode_chunk_worker, range(n_chunks), chunksize=csize)
+        finally:
+            _FORK_ENCODE_CTX.clear()
+    elif n_chunks >= 4 and eff_workers > 1:
+        with ThreadPoolExecutor(max_workers=min(eff_workers, n_chunks)) as pool:
+            results = list(pool.map(lambda cno: _encode_chunk_from_ctx(encode_ctx, cno), range(n_chunks)))
     else:
-        results = [_encode_one((i, g)) for i, g in enumerate(grouped_with_bucket)]
+        results = [_encode_chunk_from_ctx(encode_ctx, cno) for cno in range(n_chunks)]
 
     for ck, vtot, ck_stats in results:
         built_chunks.append(ck)
