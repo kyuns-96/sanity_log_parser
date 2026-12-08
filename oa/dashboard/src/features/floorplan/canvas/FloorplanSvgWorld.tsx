@@ -585,7 +585,7 @@ export function FloorplanSvgWorld({
             )
           })()}
 
-          {/* Hard macros: SRAM / Hard IP / custom macro / sub-block (BIST memories + controller macros colored without dashed boxes) */}
+          {/* Hard macros: SRAM / Macro / sub-block (BIST memories + controller macros colored without dashed boxes) */}
           {sandbox.effectiveMacros.map(m => {
             const kind: MacroKind = KIND_LABEL[m.kind] ? m.kind : 'macro'
             const [ow, oh] = orientedSize(m.width, m.height, m.orient)

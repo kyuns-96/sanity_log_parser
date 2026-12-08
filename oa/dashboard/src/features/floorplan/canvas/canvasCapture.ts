@@ -152,8 +152,8 @@ export async function captureFloorplanCanvasSnapshot(
     const cssVarNames = [
       '--fp-paper', '--fp-die', '--fp-die-line', '--fp-grid-minor', '--fp-grid-major',
       '--fp-halo', '--fp-ghost', '--fp-region', '--fp-danger', '--fp-warn', '--fp-locked',
-      '--fp-changed', '--fp-select', '--fp-sram-fill', '--fp-sram-line', '--fp-ip-fill',
-      '--fp-ip-line', '--fp-macro-fill', '--fp-macro-line', '--fp-subblock-fill',
+      '--fp-changed', '--fp-select', '--fp-sram-fill', '--fp-sram-line',
+      '--fp-macro-fill', '--fp-macro-line', '--fp-subblock-fill',
       '--fp-subblock-line', '--fp-pin-io', '--fp-pin-in', '--fp-pin-out',
       '--fp-cts-macro-fill', '--fp-cts-macro-line', '--fp-cts-trace-ink',
       '--fp-cts-trace-halo', '--fp-cts-stage-ink', '--fp-cts-stage-fill',

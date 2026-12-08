@@ -70,7 +70,7 @@ _SPATIAL_SIDE_MAP: dict[str, str] = {
 _MACRO_KIND_MAP: dict[str, str] = {
     "all": "all", "전체": "all", "모두": "all",
     "sram": "sram", "srams": "sram", "memory": "sram", "mem": "sram", "메모리": "sram",
-    "ip": "ip", "hard_ip": "ip", "hardip": "ip", "하드ip": "ip",
+    "ip": "macro", "hard_ip": "macro", "hardip": "macro", "하드ip": "macro",
     "macro": "macro", "macros": "macro", "hard_macro": "macro", "hardmacro": "macro", "매크로": "macro", "하드매크로": "macro",
     "non_sram": "non_sram", "nonsram": "non_sram", "non-sram": "non_sram",
 }
@@ -313,7 +313,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             "all": "all", "전체": "all", "모두": "all",
             "macro": "macro", "macros": "macro", "hard_macro": "macro", "hardmacro": "macro", "매크로": "macro", "하드매크로": "macro",
             "sram": "sram", "srams": "sram", "memory": "sram", "mem": "sram", "메모리": "sram",
-            "ip": "ip", "hard_ip": "ip", "hardip": "ip", "하드ip": "ip",
+            "ip": "macro", "hard_ip": "macro", "hardip": "macro", "하드ip": "macro",
             "non_sram": "non_sram", "nonsram": "non_sram", "비sram": "non_sram",
             "module": "module", "modules": "module", "hier": "module", "hierarchy": "module", "모듈": "module", "계층": "module",
             "all_modules": "all_modules", "allmodules": "all_modules", "top_modules": "all_modules", "전체모듈": "all_modules", "모듈전체": "all_modules",
@@ -935,8 +935,11 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             ts = [s for s in (_clean_str(t, 240) for t in raw["targets"][:60]) if s]
             if ts:
                 out["targets"] = ts
-        if raw.get("kind") in ("all", "sram", "non_sram", "ip"):
-            out["kind"] = raw["kind"]
+        kind_raw = _clean_str(raw.get("kind"), 24)
+        if kind_raw:
+            mk = _MACRO_KIND_MAP.get(kind_raw.lower().replace("-", "_").replace(" ", ""))
+            if mk in ("all", "sram", "non_sram", "macro"):
+                out["kind"] = mk
         side_raw = str(raw.get("side") or "").strip().lower()
         if side_raw in ALLOWED_UNPLACE_SIDES:
             out["side"] = side_raw
@@ -956,8 +959,11 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         scope_raw = str(raw.get("scope") or "").strip().lower()
         if scope_raw in ALLOWED_AUTO_PLACE_SCOPES:
             out["scope"] = scope_raw
-        if raw.get("kind") in ("all", "sram", "non_sram", "ip"):
-            out["kind"] = raw["kind"]
+        kind_raw = _clean_str(raw.get("kind"), 24)
+        if kind_raw:
+            mk = _MACRO_KIND_MAP.get(kind_raw.lower().replace("-", "_").replace(" ", ""))
+            if mk in ("all", "sram", "non_sram", "macro"):
+                out["kind"] = mk
         strat_raw = str(raw.get("strategy") or "").strip().lower()
         if strat_raw in ALLOWED_AUTO_PLACE_STRATEGIES:
             out["strategy"] = strat_raw

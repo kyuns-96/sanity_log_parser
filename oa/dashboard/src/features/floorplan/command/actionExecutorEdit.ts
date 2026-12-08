@@ -581,7 +581,7 @@ export async function executeFloorplanActions(
             if (side) parts.push(SPATIAL_SIDE_KO_LABEL[side] || side)
             if (targets?.length) parts.push(targets.slice(0, 2).join(', '))
             if (action.kind === 'sram') parts.push('SRAM')
-            else if (action.kind === 'ip') parts.push('IP')
+            else if (action.kind === 'macro') parts.push('Macro')
             else if (action.kind === 'non_sram') parts.push('비-SRAM')
             return parts.join(' ') || '그룹'
           }
@@ -972,7 +972,7 @@ export async function executeFloorplanActions(
           }
           if (action.kind === 'sram') matched = matched.filter(m => m.kind === 'sram')
           else if (action.kind === 'non_sram') matched = matched.filter(m => m.kind !== 'sram')
-          else if (action.kind === 'ip') matched = matched.filter(m => m.kind === 'ip' || m.kind === 'subblock')
+          else if (action.kind === 'macro') matched = matched.filter(m => m.kind === 'macro')
 
           const movable = action.includeLocked ? matched : matched.filter(m => !m.locked)
           if (!movable.length) {
@@ -1049,7 +1049,7 @@ export async function executeFloorplanActions(
               const filteredUnplaced = unplacedPool.filter(m =>
                 action.kind === 'sram' ? m.kind === 'sram'
                   : action.kind === 'non_sram' ? m.kind !== 'sram'
-                    : action.kind === 'ip' ? (m.kind === 'ip' || m.kind === 'subblock')
+                    : action.kind === 'macro' ? m.kind === 'macro'
                       : true,
               )
               matched = filteredUnplaced.length > 0 ? filteredUnplaced : [...allEffective]
@@ -1065,7 +1065,7 @@ export async function executeFloorplanActions(
 
           if (action.kind === 'sram') matched = matched.filter(m => m.kind === 'sram')
           else if (action.kind === 'non_sram') matched = matched.filter(m => m.kind !== 'sram')
-          else if (action.kind === 'ip') matched = matched.filter(m => m.kind === 'ip' || m.kind === 'subblock')
+          else if (action.kind === 'macro') matched = matched.filter(m => m.kind === 'macro')
 
           if (!matched.length) {
             record(false, scope === 'unplaced' ? '배치할 Unplaced 매크로가 없습니다.' : '자동 배치 조건과 일치하는 매크로가 없습니다.')

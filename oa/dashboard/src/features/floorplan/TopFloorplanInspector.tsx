@@ -825,7 +825,7 @@ export function TopFloorplanInspector({
                       <span className="fp-top-sb-dot" style={{ background: sb.color }} />
                       <strong className="fp-top-sb-name">{sb.inst_name}</strong>
                       <span className={`fp-top-mode-pill ${sb.mode === 'real_db' ? 'is-db' : 'is-bb'}`}>
-                        {sb.mode === 'real_db' ? '실제 DB' : sb.kind === 'ip' ? 'Hard IP' : sb.kind === 'macro' ? 'Macro' : 'Black-box'}
+                        {sb.mode === 'real_db' ? '실제 DB' : sb.kind === 'macro' ? 'Macro' : 'Black-box'}
                       </span>
                       {sbMacroOverflow > 0 && (
                         <span className="fp-top-util-pill" style={{ background: '#dc2626' }}>
@@ -882,7 +882,7 @@ export function TopFloorplanInspector({
                 {/* 1) Mode Switcher: Black-box vs Real DB Swap (BLK sub-blocks only) */}
                 {selectedSb.kind !== 'subblock' ? (
                   <div className="fp-top-empty-note">
-                    고정 {selectedSb.kind === 'ip' ? 'Hard IP' : 'Macro'} · LEF 크기 고정 · 위치·방향만 편집합니다 (Black-box / 실제 DB 교체 대상 아님)
+                    고정 Macro · LEF 크기 고정 · 위치·방향만 편집합니다 (Black-box / 실제 DB 교체 대상 아님)
                   </div>
                 ) : (
                 <div className="fp-top-mode-switch" role="group" aria-label="Sub-block DB 모드 선택">
@@ -1034,8 +1034,7 @@ export function TopFloorplanInspector({
                           onChange={e => updateSubblock(selectedSb.inst_name, cur => ({ ...cur, kind: e.target.value as TopSubblockEntry['kind'] }))}
                         >
                           <option value="subblock">Sub-block</option>
-                          <option value="ip">Hard IP</option>
-                          <option value="macro">Custom Macro</option>
+                          <option value="macro">Macro</option>
                         </select>
                       </label>
                     </div>
@@ -1219,7 +1218,7 @@ export function TopFloorplanInspector({
                   </div>
                   {selectedSb.kind !== 'subblock' && (
                     <div className="fp-top-fixed-size-note" data-testid="top-fixed-size-note">
-                      Hard IP · Macro는 물리 크기가 고정되어 이동·회전만 가능합니다.
+                      Macro는 물리 크기가 고정되어 이동·회전만 가능합니다.
                     </div>
                   )}
 
@@ -1743,7 +1742,7 @@ export function TopFloorplanInspector({
                           }}
                         >
                           <td><strong>{sb.inst_name}</strong></td>
-                          <td>{sb.mode === 'real_db' ? 'DB' : sb.kind === 'ip' ? 'IP' : sb.kind === 'macro' ? 'MACRO' : 'BB'}</td>
+                          <td>{sb.mode === 'real_db' ? 'DB' : sb.kind === 'macro' ? 'MACRO' : 'BB'}</td>
                           <td>{sb.width.toFixed(0)}×{sb.height.toFixed(0)}</td>
                           <td style={{ color: utilSeverityColor(u.severity), fontWeight: 700 }}>
                             {sb.kind !== 'subblock' || u.severity === 'empty'

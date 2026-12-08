@@ -237,7 +237,6 @@ function summarizeViewConfig(v: ChecklistViewConfig): string {
 
 const KIND_LABELS: Record<MacroBox['kind'], string> = {
   sram: 'SRAM',
-  ip: 'Hard IP',
   macro: 'Macro',
   subblock: 'Sub-block',
 }
@@ -628,7 +627,7 @@ export function FloorplanInspector({
   const presentKinds = useMemo(() => {
     const s = new Set<MacroBox['kind']>()
     for (const m of scene?.macros || []) s.add(m.kind)
-    return (['subblock', 'sram', 'ip', 'macro'] as const).filter(k => s.has(k))
+    return (['subblock', 'sram', 'macro'] as const).filter(k => s.has(k))
   }, [scene?.macros])
 
   const filteredMacros = useMemo(() => {

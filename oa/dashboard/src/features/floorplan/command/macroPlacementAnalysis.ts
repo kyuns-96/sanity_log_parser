@@ -520,7 +520,7 @@ export function buildPlacementBrief(
   for (const m of state.effectiveMacros) {
     const [ow, oh] = orientedSize(m.width, m.height, m.orient)
     totalMacroArea += ow * oh
-    const key = (m.kind === 'ip' || m.kind === 'subblock')
+    const key = m.kind === 'subblock'
       ? `anchor:${m.inst_name}`
       : m.bist_group
         ? `bist:${m.bist_group}`

@@ -388,7 +388,7 @@ function buildClusters(
   for (const m of macros) {
     const [ow, oh] = orientedSize(m.width, m.height, m.orient)
     const [hl, hb, hr, ht] = respectHalo ? m.halo_um : [0, 0, 0, 0]
-    const isAnchor = m.kind === 'ip' || m.kind === 'subblock'
+    const isAnchor = m.kind === 'subblock'
     const baseKey = isAnchor ? `anchor:${m.inst_name}` : clusterKeyOf(m)
     const zp = zonePlan.length ? matchZonePlanEntry(m, baseKey, zonePlan) : null
     if (zp) zonePlanAppliedCount++
@@ -595,7 +595,7 @@ export function computeUnplaceStaging(
       ht,
       isPoly: Boolean(m.polygon && m.polygon.length >= 3),
       clusterKey: clusterKeyOf(m),
-      isAnchor: m.kind === 'ip' || m.kind === 'subblock',
+      isAnchor: m.kind === 'subblock',
     }
   })
 

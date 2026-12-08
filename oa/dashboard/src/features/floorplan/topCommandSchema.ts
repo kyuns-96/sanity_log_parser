@@ -57,7 +57,7 @@ export type TopFloorplanAction =
       stdAreaUm2?: number
       macroAreaUm2?: number
       targetUtilPct?: number
-      kind?: 'subblock' | 'ip' | 'macro'
+      kind?: 'subblock' | 'macro'
     }
   | { type: 'top.remove_block'; inst: string }
   | { type: 'top.move_block'; inst: string; llx?: number; lly?: number; dx?: number; dy?: number }
@@ -144,7 +144,7 @@ export interface TopAiPlanEnvelope {
 const VALID_PROTOCOLS = new Set<string>(['ALL', 'AHB', 'AXI', 'APB', 'DATA', 'CLK', 'IRQ', 'CTRL', 'OTHER'])
 const VALID_TABS = new Set<string>(['subblocks', 'buses', 'summary'])
 const VALID_TOP_TOOLS = new Set<string>(['place', 'polygon', 'bus', 'ruler'])
-const VALID_TOP_SELECT_FILTERS = new Set<string>(['all', 'subblock', 'ip_macro', 'real_db', 'blackbox', 'clear'])
+const VALID_TOP_SELECT_FILTERS = new Set<string>(['all', 'subblock', 'macro', 'real_db', 'blackbox', 'clear'])
 const VALID_TOP_LAYERS = new Set<string>(['internalMacros', 'ports', 'buses', 'utilTint', 'halo', 'origOutline', 'labels'])
 const VALID_CORNERS = new Set<string>(['nw', 'ne', 'se', 'sw'])
 const VALID_EDGES = new Set<string>(['left', 'right', 'top', 'bottom', 'hcenter', 'vcenter'])
@@ -239,7 +239,8 @@ export function validateTopAction(raw: unknown): TopFloorplanAction | null {
       return inst ? { type, inst } : null
     }
     case 'top.select_blocks': {
-      const filter = cleanStr(r.filter, 32)
+      const rawFilter = cleanStr(r.filter, 32)
+      const filter = rawFilter === 'ip_macro' || rawFilter === 'ip' ? 'macro' : rawFilter
       const targets = Array.isArray(r.targets)
         ? r.targets.map(t => cleanStr(t, 160)).filter((v): v is string => Boolean(v)).slice(0, 64)
         : undefined
@@ -330,7 +331,7 @@ export function validateTopAction(raw: unknown): TopFloorplanAction | null {
         stdAreaUm2: isFiniteNum(r.stdAreaUm2) ? Math.max(0, r.stdAreaUm2) : undefined,
         macroAreaUm2: isFiniteNum(r.macroAreaUm2) ? Math.max(0, r.macroAreaUm2) : undefined,
         targetUtilPct: isFiniteNum(r.targetUtilPct) ? Math.max(10, Math.min(98, r.targetUtilPct)) : undefined,
-        kind: r.kind === 'ip' || r.kind === 'macro' ? r.kind : 'subblock',
+        kind: r.kind === 'ip' || r.kind === 'macro' ? 'macro' : 'subblock',
       }
     }
     case 'top.move_block': {

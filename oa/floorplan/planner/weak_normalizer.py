@@ -351,7 +351,7 @@ _CELL_TYPE_ALIASES: dict[str, str] = {
     "all": "all", "전체": "all", "*": "all",
     "macro": "macro", "macros": "macro", "hard_macro": "macro", "hardmacro": "macro", "매크로": "macro",
     "sram": "sram", "memory": "sram", "mem": "sram", "메모리": "sram",
-    "ip": "ip", "hard_ip": "ip",
+    "ip": "macro", "hard_ip": "macro", "hardip": "macro", "하드ip": "macro",
     "ff": "ff", "flipflop": "ff", "flip_flop": "ff", "flop": "ff", "dff": "ff", "reg": "ff", "register": "ff", "플립플롭": "ff",
     "lat": "lat", "latch": "lat", "래치": "lat",
     "seq": "seq", "sequential": "seq", "ff_lat": "seq", "ff+lat": "seq",

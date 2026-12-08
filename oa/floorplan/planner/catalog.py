@@ -75,9 +75,9 @@ ALLOWED_OVERALL_VERDICTS = frozenset({"PENDING", "PASS", "WARN", "ACTION"})
 ALLOWED_COMPARE_LAYOUTS = frozenset({"row", "col", "grid"})
 ALLOWED_PACK_CORNERS = frozenset({"bottom_left", "top_left", "bottom_right", "top_right", "left", "right", "top", "bottom"})
 ALLOWED_SPATIAL_SIDES = frozenset({"left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"})
-ALLOWED_MACRO_HIGHLIGHT_KINDS = frozenset({"all", "sram", "ip", "macro", "non_sram"})
+ALLOWED_MACRO_HIGHLIGHT_KINDS = frozenset({"all", "sram", "macro", "non_sram"})
 ALLOWED_COLOR_TARGETS = frozenset({
-    "auto", "all", "macro", "sram", "ip", "non_sram", "module", "all_modules",
+    "auto", "all", "macro", "sram", "non_sram", "module", "all_modules",
     "cell", "ff", "lat", "seq", "std", "selected",
 })
 ALLOWED_COLOR_FILL_STYLES = frozenset({"outline", "fill"})
@@ -96,7 +96,7 @@ ALLOWED_AUTO_PLACE_OPTIMIZE_FOR = frozenset({"balanced", "core_area", "wirelengt
 ALLOWED_TOP_PROTOCOLS = frozenset({"ALL", "AHB", "AXI", "APB", "DATA", "CLK", "IRQ", "CTRL", "OTHER"})
 ALLOWED_TOP_INSPECTOR_TABS = frozenset({"subblocks", "buses", "summary"})
 ALLOWED_TOP_TOOLS = frozenset({"place", "polygon", "bus", "ruler"})
-ALLOWED_TOP_SELECT_FILTERS = frozenset({"all", "subblock", "ip_macro", "real_db", "blackbox", "clear"})
+ALLOWED_TOP_SELECT_FILTERS = frozenset({"all", "subblock", "macro", "real_db", "blackbox", "clear"})
 ALLOWED_TOP_LAYERS = frozenset({
     "internalMacros", "ports", "buses", "utilTint", "halo", "origOutline", "labels",
 })

@@ -404,7 +404,7 @@ function parseClauseToPlan(
       : /(sram|메모리)/i.test(t)
         ? 'sram'
         : /\b(?:hard\s*)?ip\b/i.test(t)
-          ? 'ip'
+          ? 'macro'
           : undefined
     const mirror = /(미러|mirror|대칭|반전)/i.test(t)
     const sideTokens: Array<{ idx: number; side: SpatialSide }> = []
@@ -471,7 +471,7 @@ function parseClauseToPlan(
       : /(sram|메모리)/i.test(t)
         ? 'sram'
         : /\b(?:hard\s*)?ip\b/i.test(t)
-          ? 'ip'
+          ? 'macro'
           : undefined
     const side = /(오른쪽|우측|\bright\b)/i.test(t)
       ? 'right'
@@ -496,7 +496,7 @@ function parseClauseToPlan(
       : /(sram|메모리)/i.test(t)
         ? 'sram'
         : /\b(?:hard\s*)?ip\b/i.test(t)
-          ? 'ip'
+          ? 'macro'
           : undefined
     const strategy = /(bist|비스트)/i.test(t)
       ? 'bist_grouped'
@@ -749,7 +749,7 @@ function parseClauseToPlan(
                       : undefined
     const macroKind: MacroHighlightKind | undefined =
       /(sram|메모리)/i.test(t) ? 'sram'
-        : /(hard\s*ip)/i.test(t) ? 'ip'
+        : /(hard\s*ip)/i.test(t) ? 'macro'
           : undefined
     if (/(색칠|칠해|칠하|강조|하이라이트|highlight|color|paint)/i.test(t)) {
       const colorMap: [RegExp, string][] = [
@@ -769,7 +769,7 @@ function parseClauseToPlan(
       )
       const groupLabel = [
         sideMatch ? SPATIAL_SIDE_KO_LABEL[sideMatch] : '',
-        macroKind === 'sram' ? 'SRAM' : macroKind === 'ip' ? 'Hard IP' : '매크로',
+        macroKind === 'sram' ? 'SRAM' : '매크로',
         q || '',
       ].filter(Boolean).join(' ')
       actions.push({
@@ -1396,7 +1396,7 @@ export function interpretLocalCommand(
     if (cmd === 'get_cells') {
       const rawType = (flags.type || flags.celltype || flags.kind || '').toLowerCase()
       const typeMap: Record<string, FloorplanCellQueryType> = {
-        all: 'all', macro: 'macro', sram: 'sram', ip: 'ip', ff: 'ff', flop: 'ff', reg: 'ff',
+        all: 'all', macro: 'macro', sram: 'sram', ip: 'macro', ff: 'ff', flop: 'ff', reg: 'ff',
         lat: 'lat', latch: 'lat', seq: 'seq', normal: 'normal', std: 'normal', comb: 'normal',
       }
       const cellType = typeMap[rawType]

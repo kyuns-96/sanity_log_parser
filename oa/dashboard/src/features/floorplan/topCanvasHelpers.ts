@@ -53,7 +53,7 @@ export const TOP_LAYER_META: { key: keyof TopCanvasLayers; label: string }[] = [
   { key: 'labels', label: '블록 · Util · 버스 라벨' },
 ]
 
-export type TopQuickSelectFilter = 'all' | 'subblock' | 'ip_macro' | 'real_db' | 'blackbox' | 'clear'
+export type TopQuickSelectFilter = 'all' | 'subblock' | 'macro' | 'real_db' | 'blackbox' | 'clear'
 
 export const TOP_TOOL_HINT: Record<TopCanvasTool, string> = {
   place: '드래그 이동 · 빈 공간 드래그 다중 선택 · 우클릭 변/꼭짓점 편집 · Alt 스냅 해제 · R 회전 · K 자 · F 맞춤',
@@ -87,7 +87,7 @@ export function selectTopSubblocksByFilter(
   if (filter === 'clear') return []
   if (filter === 'all') return subblocks.map(s => s.inst_name)
   if (filter === 'subblock') return subblocks.filter(s => s.kind === 'subblock').map(s => s.inst_name)
-  if (filter === 'ip_macro') return subblocks.filter(s => s.kind === 'ip' || s.kind === 'macro').map(s => s.inst_name)
+  if (filter === 'macro') return subblocks.filter(s => s.kind === 'macro').map(s => s.inst_name)
   if (filter === 'real_db') return subblocks.filter(s => s.mode === 'real_db').map(s => s.inst_name)
   if (filter === 'blackbox') return subblocks.filter(s => s.mode === 'blackbox').map(s => s.inst_name)
   return []

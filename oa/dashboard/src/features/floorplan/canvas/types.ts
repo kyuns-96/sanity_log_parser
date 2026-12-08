@@ -217,8 +217,8 @@ export const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
   diffOverlay: false,
 }
 
-export const KIND_ORDER: MacroKind[] = ['sram', 'ip', 'macro', 'subblock']
-export const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', ip: 'Hard IP', macro: 'Macro', subblock: 'Sub-block' }
+export const KIND_ORDER: MacroKind[] = ['sram', 'macro', 'subblock']
+export const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', macro: 'Macro', subblock: 'Sub-block' }
 
 export const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'vt_ratio', 'drive_strength', 'routing_density']
 export const HUD_HEATMAP_MODES: readonly { mode: DensityMapMode; label: string }[] = [

@@ -601,7 +601,7 @@ export async function executeViewCategoryAction(
 
           const allMacros = getEffectiveMacrosForPane(host, pane)
           const macroKindFilter: MacroHighlightKind | undefined =
-            action.target === 'macro' || action.target === 'sram' || action.target === 'ip' || action.target === 'non_sram' || action.target === 'all'
+            action.target === 'macro' || action.target === 'sram' || action.target === 'non_sram' || action.target === 'all'
               ? action.target
               : undefined
           const isMacroTarget = macroKindFilter !== undefined
@@ -719,11 +719,9 @@ export async function executeViewCategoryAction(
               : (action.color || MODULE_PALETTE.find(c => !new Set(nextLayers.map(l => l.color)).has(c)) || MODULE_PALETTE[ci % MODULE_PALETTE.length])
             const kindLabel = action.target === 'sram'
               ? 'SRAM'
-              : action.target === 'ip'
-                ? 'Hard IP'
-                : action.target === 'non_sram'
-                  ? '비-SRAM 매크로'
-                  : '매크로'
+              : action.target === 'non_sram'
+                ? '비-SRAM 매크로'
+                : '매크로'
             const defaultMacGroup = [
               action.side ? SPATIAL_SIDE_KO_LABEL[action.side] : '',
               kindLabel,

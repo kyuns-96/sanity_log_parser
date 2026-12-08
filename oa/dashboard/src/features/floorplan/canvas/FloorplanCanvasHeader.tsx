@@ -628,7 +628,7 @@ export function FloorplanCanvasHeader({
                       onClick={() => onColorByChange(value as ColorBy)}
                       swatch={(
                         <svg className="fp-layer-swatch" viewBox="0 0 16 16" aria-hidden="true">
-                          {value === 'kind' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-box" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-ip" /></>}
+                          {value === 'kind' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-box" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-macro" /></>}
                           {value === 'bist' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-b1" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-b2" /></>}
                         </svg>
                       )}

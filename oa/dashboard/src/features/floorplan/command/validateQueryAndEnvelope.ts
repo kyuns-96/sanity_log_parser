@@ -50,9 +50,10 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
 
     case 'get_cells': {
       const pattern = asNonEmptyString(raw.pattern, 200)
-      const VALID_CT = new Set<FloorplanCellQueryType>(['all', 'macro', 'sram', 'ip', 'ff', 'lat', 'seq', 'normal'])
-      const cellType = typeof raw.cellType === 'string' && VALID_CT.has(raw.cellType as FloorplanCellQueryType)
-        ? (raw.cellType as FloorplanCellQueryType)
+      const VALID_CT = new Set<FloorplanCellQueryType>(['all', 'macro', 'sram', 'ff', 'lat', 'seq', 'normal'])
+      const normCt = raw.cellType === 'ip' ? 'macro' : raw.cellType
+      const cellType = typeof normCt === 'string' && VALID_CT.has(normCt as FloorplanCellQueryType)
+        ? (normCt as FloorplanCellQueryType)
         : undefined
       const module = asNonEmptyString(raw.module, 240)
       const side = typeof raw.side === 'string' && VALID_SPATIAL_SIDES.has(raw.side as SpatialSide)

@@ -1440,7 +1440,7 @@ export async function handleDemoFloorplanRequest<T>(
           {
             inst_name: 'u_disp/phy_tx',
             master: 'DP_TX_PHY',
-            kind: 'ip',
+            kind: 'macro',
             llx: 880,
             lly: 30,
             width: 210,

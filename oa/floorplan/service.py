@@ -120,7 +120,7 @@ DEFAULT_CORPORATE_CHECKLIST: list[dict[str, Any]] = [
     {
         "id": "chk_macro_screenshots",
         "title": "각 Hard Macro 위치가 첨부된 Screenshot 첨부",
-        "description": "Cell 뷰어에 각 Hard Macro(SRAM · Hard IP · Custom Macro · Sub-block)의 위치와 이름이 식별되도록 뷰를 구성합니다(+ 뷰 추가로 확대 뷰 구성 가능).",
+        "description": "Cell 뷰어에 각 Hard Macro(SRAM · Macro · Sub-block)의 위치와 이름이 식별되도록 뷰를 구성합니다(+ 뷰 추가로 확대 뷰 구성 가능).",
         "active": True,
     },
 ]
@@ -2763,8 +2763,13 @@ class TopSubblockEntryInput(BaseModel):
     id: str = Field(min_length=1, max_length=120)
     inst_name: str = Field(min_length=1, max_length=512)
     master: str = Field(default="", max_length=256)
-    kind: Literal["subblock", "ip", "macro"] = "subblock"
+    kind: Literal["subblock", "macro"] = "subblock"
     mode: Literal["blackbox", "real_db"] = "blackbox"
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _normalize_legacy_kind(cls, v: Any) -> Any:
+        return "macro" if v == "ip" else v
     llx: float
     lly: float
     width: float = Field(gt=0, le=1_000_000)
@@ -2912,6 +2917,10 @@ def get_top_catalog(service: Any, project_id: UUID, *, unit_area: float | None =
                 "created_at": r.get("created_at"),
                 "updated_at": r.get("updated_at"),
                 **r["payload"],
+                "subblocks": [
+                    ({**sb, "kind": "macro"} if isinstance(sb, dict) and sb.get("kind") == "ip" else sb)
+                    for sb in (r["payload"].get("subblocks") or [])
+                ],
                 "bus_links": drop_legacy_top_bus_links(r["payload"].get("bus_links") or []),
             }
             for r in plan_rows

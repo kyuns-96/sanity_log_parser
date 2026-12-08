@@ -259,7 +259,7 @@ export interface TopFloorplanPlacementSubbarProps {
   anySelectedUnlocked: boolean
   allSelectedLocked: boolean
   hasSubblockKind: boolean
-  hasIpMacroKind: boolean
+  hasMacroKind: boolean
   hasRealDb: boolean
   hasBlackbox: boolean
   lockedCount: number
@@ -307,7 +307,7 @@ export function TopFloorplanPlacementSubbar({
   anySelectedUnlocked,
   allSelectedLocked,
   hasSubblockKind,
-  hasIpMacroKind,
+  hasMacroKind,
   hasRealDb,
   hasBlackbox,
   lockedCount,
@@ -410,8 +410,8 @@ export function TopFloorplanPlacementSubbar({
             {hasSubblockKind && (
               <button type="button" onClick={() => onQuickSelect('subblock')}>Sub-block</button>
             )}
-            {hasIpMacroKind && (
-              <button type="button" onClick={() => onQuickSelect('ip_macro')}>IP/Macro</button>
+            {hasMacroKind && (
+              <button type="button" onClick={() => onQuickSelect('macro')}>Macro</button>
             )}
             {hasRealDb && (
               <button type="button" onClick={() => onQuickSelect('real_db')}>Real DB</button>

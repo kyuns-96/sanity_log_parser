@@ -449,7 +449,12 @@ class MacroBox(BaseModel):
     model_config = ConfigDict(extra="ignore")
     inst_name: str = Field(min_length=1, max_length=512)
     master: str = Field(min_length=1, max_length=256)
-    kind: Literal["sram", "ip", "subblock", "macro"] = "sram"
+    kind: Literal["sram", "subblock", "macro"] = "sram"
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _normalize_legacy_kind(cls, v: Any) -> Any:
+        return "macro" if v == "ip" else v
     llx: float
     lly: float
     width: float = Field(gt=0)

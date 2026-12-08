@@ -20,7 +20,7 @@ from pathlib import Path
 import re
 from typing import Any, Literal
 
-MacroKind = Literal["sram", "ip", "subblock", "macro"]
+MacroKind = Literal["sram", "subblock", "macro"]
 VtClass = Literal["lvt", "rvt", "hvt", "slvt", "lvt_llp", "rvt_llp", "hvt_llp", "slvt_llp", "other"]
 CellKind = Literal["std", "ff", "lat"]
 CELL_KIND_STD = 0
@@ -295,6 +295,10 @@ class MacroClassification:
     exclude_from_std_cells: bool = False
     polygon: tuple[tuple[float, float], ...] | list[tuple[float, float]] | None = None
 
+    def __post_init__(self) -> None:
+        if self.kind == "ip":  # Legacy corporate classifier compatibility
+            object.__setattr__(self, "kind", "macro")
+
 
 @dataclass(frozen=True)
 class CellClassification:
@@ -457,19 +461,16 @@ class DefaultMacroClassifier(FloorplanMacroClassifier):
             if mclass in ("BLOCK", "RING", "COVER", "PAD"):
                 if scope_kind == "top" and mclass == "BLOCK" and msub != "RING" and not _HARD_IP_MASTER_RE.search(master):
                     return MacroClassification(is_hard_macro=True, kind="subblock", width_um=w or None, height_um=h or None)
-                if _HARD_IP_MASTER_RE.search(master) or mclass in ("RING", "COVER", "PAD"):
-                    return MacroClassification(is_hard_macro=True, kind="ip", width_um=w or None, height_um=h or None)
                 return MacroClassification(is_hard_macro=True, kind="macro", width_um=w or None, height_um=h or None)
             if min(w, h) >= 5.0 and (w * h) >= 25.0:
-                kind: MacroKind = "ip" if _HARD_IP_MASTER_RE.search(master) else "macro"
-                return MacroClassification(is_hard_macro=True, kind=kind, width_um=w, height_um=h)
+                return MacroClassification(is_hard_macro=True, kind="macro", width_um=w, height_um=h)
             return MacroClassification(is_hard_macro=False)
 
         # No LEF entry available: inspect ONLY `master` name (never `inst_name` hierarchy path!)
         if _SRAM_MASTER_RE.search(master):
             return MacroClassification(is_hard_macro=True, kind="sram")
         if _HARD_IP_MASTER_RE.search(master):
-            return MacroClassification(is_hard_macro=True, kind="ip")
+            return MacroClassification(is_hard_macro=True, kind="macro")
         return MacroClassification(is_hard_macro=False)
 
 
