@@ -7,6 +7,11 @@ import {
 } from '../rulerGeometry'
 import { formatUm, niceStep } from './helpers'
 import type { CanvasTool } from './types'
+import {
+  clipSegmentToRect,
+  DASH_CLIP_THRESHOLD_PX,
+  type SvgClipRect,
+} from '../topCanvasHelpers'
 
 export interface ComputedRulerLeg {
   x1: number
@@ -35,6 +40,8 @@ export interface RulerOverlayProps {
   px: (n: number) => number
   screen: (x: number, y: number) => string
   commitRulers: (updater: (prev: RulerItem[]) => RulerItem[]) => void
+  /** Optional viewport clip rect in this overlay's SVG coords `(x, -y)` to avoid huge off-screen dashed strokes at high zoom. */
+  clipRect?: SvgClipRect
 }
 
 export function RulerOverlay({
@@ -49,6 +56,7 @@ export function RulerOverlay({
   px,
   screen,
   commitRulers,
+  clipRect,
 }: RulerOverlayProps) {
   return (
     <>
@@ -104,19 +112,28 @@ export function RulerOverlay({
                         return (
                           <g key={`${keyId}-leg-${li}`} data-ruler-leg={li}>
                             {/* Guide baseline when multi-chopped or channelsOnly hides obstacle spans */}
-                            {(legIsMulti || (ruler.autoChop && ruler.channelsOnly && leg.allSegs.length > segs.length)) && (
-                              <line
-                                x1={leg.x1}
-                                y1={-leg.y1}
-                                x2={leg.x2}
-                                y2={-leg.y2}
-                                stroke="#94a3b8"
-                                strokeOpacity={0.35}
-                                strokeWidth={px(1)}
-                                strokeDasharray={`${px(3)} ${px(3)}`}
-                                pointerEvents="none"
-                              />
-                            )}
+                            {(legIsMulti || (ruler.autoChop && ruler.channelsOnly && leg.allSegs.length > segs.length)) && (() => {
+                              const needsClip = Boolean(clipRect && llen / k > DASH_CLIP_THRESHOLD_PX)
+                              const clipped = needsClip && clipRect
+                                ? clipSegmentToRect(leg.x1, -leg.y1, leg.x2, -leg.y2, clipRect)
+                                : { x1: leg.x1, y1: -leg.y1, x2: leg.x2, y2: -leg.y2, startDist: 0 }
+                              if (!clipped) return null
+                              const dashPeriod = px(6)
+                              return (
+                                <line
+                                  x1={clipped.x1}
+                                  y1={clipped.y1}
+                                  x2={clipped.x2}
+                                  y2={clipped.y2}
+                                  stroke="#94a3b8"
+                                  strokeOpacity={0.35}
+                                  strokeWidth={px(1)}
+                                  strokeDasharray={`${px(3)} ${px(3)}`}
+                                  strokeDashoffset={clipped.startDist > 0 && dashPeriod > 0 ? -(clipped.startDist % dashPeriod) : undefined}
+                                  pointerEvents="none"
+                                />
+                              )
+                            })()}
 
                             {segs.map((seg, si) => {
                               const sdx = seg.x2 - seg.x1
@@ -177,15 +194,27 @@ export function RulerOverlay({
 
                               return (
                                 <g key={`${keyId}-l${li}-s${si}`} pointerEvents="none">
-                                  <line
-                                    x1={seg.x1}
-                                    y1={-seg.y1}
-                                    x2={seg.x2}
-                                    y2={-seg.y2}
-                                    className={cls}
-                                    strokeWidth={px(seg.kind === 'channel' ? 2 : 1.5)}
-                                    strokeDasharray={seg.kind === 'channel' ? undefined : `${px(4)} ${px(3)}`}
-                                  />
+                                  {(() => {
+                                    const isDashed = seg.kind !== 'channel'
+                                    const needsClip = Boolean(isDashed && clipRect && sPx > DASH_CLIP_THRESHOLD_PX)
+                                    const clipped = needsClip && clipRect
+                                      ? clipSegmentToRect(seg.x1, -seg.y1, seg.x2, -seg.y2, clipRect)
+                                      : { x1: seg.x1, y1: -seg.y1, x2: seg.x2, y2: -seg.y2, startDist: 0 }
+                                    if (!clipped) return null
+                                    const dashPeriod = px(7)
+                                    return (
+                                      <line
+                                        x1={clipped.x1}
+                                        y1={clipped.y1}
+                                        x2={clipped.x2}
+                                        y2={clipped.y2}
+                                        className={cls}
+                                        strokeWidth={px(seg.kind === 'channel' ? 2 : 1.5)}
+                                        strokeDasharray={isDashed ? `${px(4)} ${px(3)}` : undefined}
+                                        strokeDashoffset={isDashed && clipped.startDist > 0 && dashPeriod > 0 ? -(clipped.startDist % dashPeriod) : undefined}
+                                      />
+                                    )
+                                  })()}
                                   {/* Segment start / chop boundary tick */}
                                   {!skipStartCap && (
                                     <line

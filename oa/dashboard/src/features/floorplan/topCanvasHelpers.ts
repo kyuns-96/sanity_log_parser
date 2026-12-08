@@ -334,3 +334,213 @@ export function downloadTopPlanExport(
   a.click()
   URL.revokeObjectURL(url)
 }
+
+export interface SvgClipRect {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+}
+
+export interface ClippedDashSegment {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  /** Distance from polyline start to (x1, y1) in SVG world units, used to keep dash phase locked during pan/zoom. */
+  offsetDist: number
+}
+
+/**
+ * Screen-space perimeter threshold above which dashed strokes are viewport-clipped.
+ * Below this threshold the browser generates at most ~500 dash segments; above it
+ * (e.g. zoom up to 2000x where a single block perimeter reaches 10^6 screen px),
+ * unclipped SVG `stroke-dasharray` forces Skia to tessellate 100k+ off-screen dashes per frame.
+ */
+export const DASH_CLIP_THRESHOLD_PX = 4096
+
+export function bboxIntersectsRect(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  rect: SvgClipRect,
+): boolean {
+  return x1 >= rect.x0 && x0 <= rect.x1 && y1 >= rect.y0 && y0 <= rect.y1
+}
+
+export function pointInRect(x: number, y: number, rect: SvgClipRect): boolean {
+  return x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1
+}
+
+export function clipSegmentToRect(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  rect: SvgClipRect,
+): { x1: number; y1: number; x2: number; y2: number; startDist: number } | null {
+  const dx = x2 - x1
+  const dy = y2 - y1
+  let t0 = 0
+  let t1 = 1
+
+  const clipEdge = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0
+    const r = q / p
+    if (p < 0) {
+      if (r > t1) return false
+      if (r > t0) t0 = r
+    } else {
+      if (r < t0) return false
+      if (r < t1) t1 = r
+    }
+    return true
+  }
+
+  if (
+    !clipEdge(-dx, x1 - rect.x0) ||
+    !clipEdge(dx, rect.x1 - x1) ||
+    !clipEdge(-dy, y1 - rect.y0) ||
+    !clipEdge(dy, rect.y1 - y1)
+  ) {
+    return null
+  }
+  if (t0 > t1) return null
+  const len = Math.hypot(dx, dy)
+  return {
+    x1: x1 + t0 * dx,
+    y1: y1 + t0 * dy,
+    x2: x1 + t1 * dx,
+    y2: y1 + t1 * dy,
+    startDist: t0 * len,
+  }
+}
+
+export function clipPolylineToRect(
+  pts: readonly [number, number][],
+  closed: boolean,
+  rect: SvgClipRect,
+): ClippedDashSegment[] {
+  const n = pts.length
+  if (n < 2) return []
+  const segCount = closed ? n : n - 1
+  const out: ClippedDashSegment[] = []
+  let cumDist = 0
+  for (let i = 0; i < segCount; i++) {
+    const a = pts[i]
+    const b = pts[(i + 1) % n]
+    const segLen = Math.hypot(b[0] - a[0], b[1] - a[1])
+    if (segLen > 1e-9) {
+      const clipped = clipSegmentToRect(a[0], a[1], b[0], b[1], rect)
+      if (clipped) {
+        out.push({
+          x1: clipped.x1,
+          y1: clipped.y1,
+          x2: clipped.x2,
+          y2: clipped.y2,
+          offsetDist: cumDist + clipped.startDist,
+        })
+      }
+      cumDist += segLen
+    }
+  }
+  return out
+}
+
+export function polylinePerimeter(pts: readonly [number, number][], closed: boolean): number {
+  const n = pts.length
+  if (n < 2) return 0
+  const segCount = closed ? n : n - 1
+  let total = 0
+  for (let i = 0; i < segCount; i++) {
+    const a = pts[i]
+    const b = pts[(i + 1) % n]
+    total += Math.hypot(b[0] - a[0], b[1] - a[1])
+  }
+  return total
+}
+
+export function svgRectCorners(x0: number, y0: number, x1: number, y1: number): [number, number][] {
+  return [
+    [x0, y0],
+    [x1, y0],
+    [x1, y1],
+    [x0, y1],
+  ]
+}
+
+/**
+ * Sutherland-Hodgman polygon clip against an axis-aligned SVG viewport rect.
+ * Intended for fill-only overlays (e.g. diagonal hatch patterns) so huge off-screen
+ * polygons are never rasterized at 2000x zoom.
+ */
+export function clipPolygonToRect(
+  pts: readonly [number, number][],
+  rect: SvgClipRect,
+): [number, number][] {
+  if (pts.length < 3) return []
+  let current: [number, number][] = pts.map(([x, y]) => [x, y])
+
+  const clipPass = (
+    inside: (p: [number, number]) => boolean,
+    intersect: (a: [number, number], b: [number, number]) => [number, number],
+  ) => {
+    if (current.length === 0) return
+    const next: [number, number][] = []
+    let prev = current[current.length - 1]
+    let prevIn = inside(prev)
+    for (let i = 0; i < current.length; i++) {
+      const curr = current[i]
+      const currIn = inside(curr)
+      if (currIn) {
+        if (!prevIn) next.push(intersect(prev, curr))
+        next.push(curr)
+      } else if (prevIn) {
+        next.push(intersect(prev, curr))
+      }
+      prev = curr
+      prevIn = currIn
+    }
+    current = next
+  }
+
+  clipPass(
+    p => p[0] >= rect.x0,
+    (a, b) => {
+      const dx = b[0] - a[0]
+      const t = Math.abs(dx) < 1e-12 ? 0 : (rect.x0 - a[0]) / dx
+      return [rect.x0, a[1] + t * (b[1] - a[1])]
+    },
+  )
+  clipPass(
+    p => p[0] <= rect.x1,
+    (a, b) => {
+      const dx = b[0] - a[0]
+      const t = Math.abs(dx) < 1e-12 ? 0 : (rect.x1 - a[0]) / dx
+      return [rect.x1, a[1] + t * (b[1] - a[1])]
+    },
+  )
+  clipPass(
+    p => p[1] >= rect.y0,
+    (a, b) => {
+      const dy = b[1] - a[1]
+      const t = Math.abs(dy) < 1e-12 ? 0 : (rect.y0 - a[1]) / dy
+      return [a[0] + t * (b[0] - a[0]), rect.y0]
+    },
+  )
+  clipPass(
+    p => p[1] <= rect.y1,
+    (a, b) => {
+      const dy = b[1] - a[1]
+      const t = Math.abs(dy) < 1e-12 ? 0 : (rect.y1 - a[1]) / dy
+      return [a[0] + t * (b[0] - a[0]), rect.y1]
+    },
+  )
+
+  return current.length >= 3 ? current : []
+}
+
+export function svgPointsAttr(pts: readonly [number, number][]): string {
+  return pts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ')
+}

@@ -1,4 +1,4 @@
-import { type RefObject } from 'react'
+import { memo, type RefObject } from 'react'
 import { Popover } from 'radix-ui'
 import {
   AlertTriangle,
@@ -81,7 +81,7 @@ export interface TopFloorplanCanvasHeaderProps {
   onToggleFullscreen: () => void
 }
 
-export function TopFloorplanCanvasHeader({
+export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
   dieW,
   dieH,
   summary,
@@ -250,7 +250,7 @@ export function TopFloorplanCanvasHeader({
       </div>
     </>
   )
-}
+})
 
 export interface TopFloorplanPlacementSubbarProps {
   plan: TopFloorplanPlan
@@ -300,7 +300,7 @@ export interface TopFloorplanPlacementSubbarProps {
   onClearRulers: () => void
 }
 
-export function TopFloorplanPlacementSubbar({
+export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSubbar({
   plan,
   tool,
   selectedCount,
@@ -551,7 +551,7 @@ export function TopFloorplanPlacementSubbar({
       </div>
     </div>
   )
-}
+})
 
 export interface TopFloorplanCanvasFooterProps {
   tool: TopCanvasTool
@@ -561,7 +561,7 @@ export interface TopFloorplanCanvasFooterProps {
   zoom: number
 }
 
-export function TopFloorplanCanvasFooter({
+export const TopFloorplanCanvasFooter = memo(function TopFloorplanCanvasFooter({
   tool,
   readoutRef,
   dieW,
@@ -584,4 +584,4 @@ export function TopFloorplanCanvasFooter({
       </div>
     </div>
   )
-}
+})
