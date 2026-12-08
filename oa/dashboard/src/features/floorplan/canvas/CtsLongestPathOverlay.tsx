@@ -215,7 +215,7 @@ export function CtsLongestPathOverlay({
       className="fp-cts-longest-overlay"
       aria-label="CTS Target Clock Longest Path 오버레이"
     >
-      {/* 1. Orthogonal Routing Paths (halo + solid wire + directional chevrons + stage nodes) */}
+      {/* 1. Orthogonal Routing Paths (halo + solid wire + directional chevrons) */}
       {orderedPaths.map(({ path: p, origIdx }) => {
         const isFocused = p.clockId === activeFocusId
         const isDimmed = activeFocusId !== null && !isFocused
@@ -307,18 +307,6 @@ export function CtsLongestPathOverlay({
                 ))}
               </>
             )}
-
-            {/* Intermediate Clock Buffer / ICG stage nodes along path */}
-            {p.stages.slice(1, -1).map((st, si) => {
-              const isGenStage = showGenPoints && p.generatedPoints.some(gp => gp.stageIdx === si + 1)
-              if (isGenStage) return null
-              return (
-                <g key={`stg-${si}`} transform={screen(st.xUm, -st.yUm)} pointerEvents="none">
-                  {/* Joint dot that sits inside the wire instead of a box on top of it */}
-                  <circle r={2.6} fill={p.color} stroke={haloColor} strokeWidth={1} />
-                </g>
-              )
-            })}
           </g>
         )
       })}
