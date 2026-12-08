@@ -367,7 +367,7 @@ export function TopFloorplanInspector({
       : null
     updateSubblock(sb.inst_name, cur => {
       const resized = resizeSubblockEntry(cur, sb.orig_db_width!, sb.orig_db_height!)
-      return { ...resized, polygon: origPoly }
+      return { ...resized, core_margin_um: 0, polygon: origPoly }
     })
   }
 
