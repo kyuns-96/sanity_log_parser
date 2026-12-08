@@ -38,7 +38,6 @@ import {
 import { Button } from '@/components/ui/button'
 import { IconButton, formatUm } from './canvas/helpers'
 import {
-  TOP_BUS_PROTOCOL_COLORS,
   type TopFloorplanPlan,
 } from './topFloorplan'
 import {
@@ -575,10 +574,7 @@ export function TopFloorplanCanvasFooter({
         <span><i className="fp-swatch" style={{ background: '#16a34a' }} aria-hidden="true" />적정</span>
         <span><i className="fp-swatch" style={{ background: '#d97706' }} aria-hidden="true" />주의</span>
         <span><i className="fp-swatch" style={{ background: '#dc2626' }} aria-hidden="true" />과밀</span>
-        <span><i className="fp-swatch" style={{ background: TOP_BUS_PROTOCOL_COLORS.AHB }} aria-hidden="true" />AHB</span>
-        <span><i className="fp-swatch" style={{ background: TOP_BUS_PROTOCOL_COLORS.AXI }} aria-hidden="true" />AXI</span>
-        <span><i className="fp-swatch" style={{ background: TOP_BUS_PROTOCOL_COLORS.APB }} aria-hidden="true" />APB</span>
-        <span><i className="fp-swatch" style={{ background: TOP_BUS_PROTOCOL_COLORS.CLK }} aria-hidden="true" />CLK</span>
+        <span>버스: 버스별 색 · 선 굵기 ∝ bit 수 · 점선 = 우회</span>
       </div>
       <span className="fp-status-hint">{TOP_TOOL_HINT[tool]}</span>
       <div className="fp-readout">

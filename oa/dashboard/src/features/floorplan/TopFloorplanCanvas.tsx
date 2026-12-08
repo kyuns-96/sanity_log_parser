@@ -26,7 +26,6 @@ import {
   type Orient,
 } from './floorplanApi'
 import {
-  TOP_BUS_PROTOCOL_COLORS,
   TOP_IO_INST,
   computeSubblockUtil,
   computeTopPlanSummary,
@@ -62,9 +61,18 @@ import {
 } from './topFloorplanPolygon'
 import {
   routeTopBusesInFreeSpace,
-  sampleRoutedPathAnchor,
   type RoutedTopBusPath,
 } from './topBusRouter'
+import {
+  computeBusTrackPitchUm,
+  formatBusBits,
+  layoutTopBusLabels,
+  measureLabelTextPx,
+  readableTextOn,
+  type BusLabelRequest,
+  type SvgPt,
+  type SvgRect,
+} from './topBusLabelLayout'
 import {
   expandChannelRuler,
   resolveRulerEnd,
@@ -388,6 +396,122 @@ export function TopFloorplanCanvas({
     }
     return peers
   }, [visibleBuses, selectedBusId, selectedInst])
+
+  // Bus polylines in SVG coordinates (routed when available, otherwise the straight fallback).
+  const busSvgPoints = useMemo(() => {
+    const map = new Map<string, SvgPt[]>()
+    for (const b of visibleBuses) {
+      const routed = routedBusPaths.get(b.link.id)
+      const pts: [number, number][] = routed ? routed.pointsWorld : [b.srcWorld, b.dstWorld]
+      map.set(b.link.id, pts.map(([x, y]) => [x, dieH - y] as SvgPt))
+    }
+    return map
+  }, [visibleBuses, routedBusPaths, dieH])
+  // Closest parallel neighbour per bus (µm): caps stroke widths so dense channels stay separable.
+  const busTrackPitchUm = useMemo(
+    () =>
+      computeBusTrackPitchUm(
+        [...busSvgPoints].map(([busId, points]) => ({ busId, points })),
+        Math.max(4, Math.min(dieW, dieH) * 0.01),
+      ),
+    [busSvgPoints, dieW, dieH],
+  )
+  // Label scale quantised to ~10% steps so wheel zoom does not relayout on every frame.
+  const labelScale = Math.pow(1.1, Math.round(Math.log(Math.max(effScale, 1e-4)) / Math.log(1.1)))
+  const busLabelLayout = useMemo(() => {
+    const out = new Map<string, { main: string; bits: string; compact: boolean; cx: number; cy: number; w: number; h: number; mainW: number; leader: [SvgPt, SvgPt] | null }>()
+    if (!layers.buses || !layers.labels) return out
+    const px = 1 / labelScale
+    const fontPx = 10
+    const padPx = 6
+    const hPx = 17
+    const instName = (inst: string) => (inst === TOP_IO_INST ? 'TOP IO' : inst)
+    const texts = new Map<string, { main: string; compactMain: string; bits: string }>()
+    const requests: BusLabelRequest[] = []
+    for (const b of visibleBuses) {
+      const l = b.link
+      const ofSelectedBlock = !selectedBusId && Boolean(selectedInst) && (l.src_inst === selectedInst || l.dst_inst === selectedInst)
+      // A selection narrows the labels to what it focuses; otherwise every bus is labelled.
+      if (selectedBusId && l.id !== selectedBusId) continue
+      if (!selectedBusId && selectedInst && !ofSelectedBlock) continue
+      const warn = b.facing === 'detour' ? '⚠ ' : ''
+      let main: string
+      let compactMain = ''
+      if (selectedBusId) {
+        main = `${warn}${l.bus_name} · ${instName(l.src_inst)} – ${instName(l.dst_inst)} · ${Math.round(b.manhattanUm)}µm`
+        compactMain = `${warn}${l.bus_name}`
+      } else if (ofSelectedBlock) {
+        const peer = l.src_inst === selectedInst ? l.dst_inst : l.src_inst
+        main = `${warn}${instName(peer)} · ${l.bus_name}`
+        compactMain = `${warn}${instName(peer)}`
+      } else {
+        main = `${warn}${l.bus_name}`
+      }
+      const bits = formatBusBits(l.bit_width)
+      texts.set(l.id, { main, compactMain, bits })
+      const bitsW = measureLabelTextPx(bits, fontPx) + padPx * 2
+      const pillW = (m: string) => (m ? measureLabelTextPx(m, fontPx) + padPx * 2 : 0) + bitsW
+      const points = busSvgPoints.get(l.id)
+      if (!points) continue
+      requests.push({
+        busId: l.id,
+        points,
+        fullW: pillW(main) * px,
+        compactW: pillW(compactMain) * px,
+        h: hPx * px,
+        priority: (l.id === selectedBusId ? 1e6 : 0) + l.bit_width,
+        // With a block selected, pin labels towards the peer end so they fan out from the block.
+        preferT: ofSelectedBlock ? (l.src_inst === selectedInst ? 0.72 : 0.28) : 0.5,
+      })
+    }
+    // Keep labels off the block name / util badge printed at each block centre.
+    const avoidZones: SvgRect[] = plan.subblocks.map(sb => {
+      const [x0, y0, x1, y1] = subblockWorldBbox(sb)
+      const cx = 0.5 * (x0 + x1)
+      const cy = dieH - 0.5 * (y0 + y1)
+      return { x0: cx - 85 * px, y0: cy - 26 * px, x1: cx + 85 * px, y1: cy + 30 * px }
+    })
+    // Selection handles render above the overlay: keep pills clear of them.
+    const obstacles: SvgRect[] = []
+    const selSb = selectedInst ? plan.subblocks.find(sb => sb.inst_name === selectedInst) : undefined
+    if (selSb) {
+      const [x0, y0, x1, y1] = subblockWorldBbox(selSb)
+      const hs = 9 * px
+      for (const hx of [x0, 0.5 * (x0 + x1), x1]) {
+        for (const hy of [y0, 0.5 * (y0 + y1), y1]) {
+          obstacles.push({ x0: hx - hs, y0: dieH - hy - hs, x1: hx + hs, y1: dieH - hy + hs })
+        }
+      }
+      for (const [u, v] of getSubblockLocalPolygon(selSb)) {
+        const [wx, wy] = transformLocalToWorld(u, v, selSb.width, selSb.height, selSb.orient, selSb.llx, selSb.lly)
+        obstacles.push({ x0: wx - hs, y0: dieH - wy - hs, x1: wx + hs, y1: dieH - wy + hs })
+      }
+    }
+    const placed = layoutTopBusLabels({
+      requests,
+      avoidZones,
+      obstacles,
+      bounds: { x0: 0, y0: 0, x1: dieW, y1: dieH },
+      pxUm: px,
+    })
+    for (const [busId, p] of placed) {
+      const t = texts.get(busId)
+      if (!t) continue
+      const main = p.compact ? t.compactMain : t.main
+      out.set(busId, {
+        main,
+        bits: t.bits,
+        compact: p.compact,
+        cx: p.cx,
+        cy: p.cy,
+        w: p.w,
+        h: p.h,
+        mainW: main ? (measureLabelTextPx(main, fontPx) + padPx * 2) * px : 0,
+        leader: p.leader,
+      })
+    }
+    return out
+  }, [layers.buses, layers.labels, labelScale, visibleBuses, selectedBusId, selectedInst, busSvgPoints, plan.subblocks, dieW, dieH])
 
   const selectedSb = useMemo(
     () => plan.subblocks.find(s => s.inst_name === selectedInst) || null,
@@ -1412,20 +1536,6 @@ export function TopFloorplanCanvas({
             <pattern id="fp-top-err-hatch" width={10 * invS} height={10 * invS} patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
               <line x1="0" y1="0" x2="0" y2={10 * invS} stroke="rgba(220,38,38,0.45)" strokeWidth={2.5 * invS} />
             </pattern>
-            {Object.entries(TOP_BUS_PROTOCOL_COLORS).map(([proto, col]) => (
-              <marker
-                key={proto}
-                id={`fp-top-arrow-${proto}`}
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="5.5"
-                markerHeight="5.5"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={col} />
-              </marker>
-            ))}
           </defs>
 
           <g transform={`translate(${originScreenX}, ${originScreenY}) scale(${effScale})`}>
@@ -1827,7 +1937,7 @@ export function TopFloorplanCanvas({
               )
             })}
 
-            {/* Port / Bus Connectivity Overlay */}
+            {/* Port / Bus Connectivity Overlay: one colour per bus, width ∝ bit count, no arrowheads. */}
             {layers.buses && visibleBuses.map(bus => {
               const isBusFocused =
                 bus.link.id === selectedBusId ||
@@ -1835,24 +1945,16 @@ export function TopFloorplanCanvas({
                 (Boolean(selectedInst) && (bus.link.src_inst === selectedInst || bus.link.dst_inst === selectedInst))
               const dimmed = hasBusSpotlight && !isBusFocused
               // A selected block isolates its own buses: everything else nearly disappears.
-              const opacity = dimmed ? (selectedInst ? 0.06 : 0.14) : isBusFocused ? 0.96 : 0.6
-              const thickness = (Math.min(5.5, 1.5 + Math.log2(Math.max(1, bus.link.bit_width)) * 0.55) + (isBusFocused ? 1.2 : 0)) * invS
-              const routed = routedBusPaths.get(bus.link.id)
-              // With a block selected, pin each label near the peer block so neighbouring labels separate.
-              const labelT = selectedInst && !selectedBusId
-                ? (bus.link.src_inst === selectedInst ? 0.8 : bus.link.dst_inst === selectedInst ? 0.2 : 0.5)
-                : 0.5
-              const d = routed
-                ? routed.svgPathD
-                : `M ${bus.srcWorld[0].toFixed(2)} ${(dieH - bus.srcWorld[1]).toFixed(2)} L ${bus.dstWorld[0].toFixed(2)} ${(dieH - bus.dstWorld[1]).toFixed(2)}`
-              const { midX, midY } = routed
-                ? sampleRoutedPathAnchor(routed.pointsWorld, dieH, labelT)
-                : {
-                    midX: 0.5 * (bus.srcWorld[0] + bus.dstWorld[0]),
-                    midY: dieH - 0.5 * (bus.srcWorld[1] + bus.dstWorld[1]),
-                  }
+              const opacity = dimmed ? (selectedInst ? 0.06 : 0.14) : isBusFocused ? 1 : 0.85
+              // Width grows with log2(bit width) but never exceeds the gap to the neighbouring track,
+              // so parallel buses in a crowded channel stay visibly separate.
+              const basePx = Math.min(5, Math.max(1.5, 1.2 + 0.42 * Math.log2(Math.max(1, bus.link.bit_width))))
+              const pitchPx = (busTrackPitchUm.get(bus.link.id) ?? Infinity) * effScale
+              const widthPx = Math.max(1.3, Math.min(basePx, pitchPx * 0.7)) + (isBusFocused ? 0.8 : 0)
+              const thickness = widthPx * invS
+              const pts = busSvgPoints.get(bus.link.id) ?? []
+              const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(' ')
               const strokeCol = bus.color
-              const arrowId = `fp-top-arrow-${bus.link.protocol}`
 
               return (
                 <g
@@ -1868,46 +1970,37 @@ export function TopFloorplanCanvas({
                   }}
                 >
                   {/* Port span bands on source and destination block edges */}
-                  {bus.srcSpanWorld && (
+                  {[bus.srcSpanWorld, bus.dstSpanWorld].map((span, i) => span && (
                     <line
-                      x1={bus.srcSpanWorld[0][0]}
-                      y1={dieH - bus.srcSpanWorld[0][1]}
-                      x2={bus.srcSpanWorld[1][0]}
-                      y2={dieH - bus.srcSpanWorld[1][1]}
+                      key={i}
+                      x1={span[0][0]}
+                      y1={dieH - span[0][1]}
+                      x2={span[1][0]}
+                      y2={dieH - span[1][1]}
                       stroke={strokeCol}
-                      strokeWidth={(isBusFocused ? 7 : 4.5) * invS}
+                      strokeWidth={(isBusFocused ? 5 : 3) * invS}
                       strokeLinecap="round"
+                      opacity={0.75}
                     />
-                  )}
-                  {bus.dstSpanWorld && (
-                    <line
-                      x1={bus.dstSpanWorld[0][0]}
-                      y1={dieH - bus.dstSpanWorld[0][1]}
-                      x2={bus.dstSpanWorld[1][0]}
-                      y2={dieH - bus.dstSpanWorld[1][1]}
-                      stroke={strokeCol}
-                      strokeWidth={(isBusFocused ? 7 : 4.5) * invS}
-                      strokeLinecap="round"
-                    />
-                  )}
+                  ))}
 
                   {/* Wide invisible hit target for easy clicking */}
-                  <path d={d} fill="none" stroke="transparent" strokeWidth={14 * invS} />
+                  <path d={d} fill="none" stroke="transparent" strokeWidth={12 * invS} />
 
-                  {/* White halo under highlighted bus for crisp legibility */}
+                  {/* Halo under the focused bus for crisp legibility */}
                   {isBusFocused && (
                     <path
                       d={d}
                       fill="none"
                       stroke={isDark ? '#0f172a' : '#ffffff'}
-                      strokeWidth={thickness + 3 * invS}
+                      strokeWidth={thickness + 2.5 * invS}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      opacity={0.85}
+                      opacity={0.9}
                     />
                   )}
 
-                  {/* Main bus bundle: orthogonal (Manhattan) route */}
+                  {/* Main bus bundle: orthogonal (Manhattan) route; dashed when it has to detour */}
                   <path
                     d={d}
                     fill="none"
@@ -1915,60 +2008,85 @@ export function TopFloorplanCanvas({
                     strokeWidth={thickness}
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    strokeDasharray={bus.facing === 'detour' ? `${8 * invS} ${4 * invS}` : undefined}
-                    markerEnd={`url(#${arrowId})`}
+                    strokeDasharray={bus.facing === 'detour' ? `${7 * invS} ${4 * invS}` : undefined}
                   />
 
                   {/* Endpoint port dots */}
-                  <circle
-                    cx={bus.srcWorld[0]}
-                    cy={dieH - bus.srcWorld[1]}
-                    r={(isBusFocused ? 4.8 : 3.4) * invS}
-                    fill={strokeCol}
-                    stroke="#ffffff"
-                    strokeWidth={1.2 * invS}
-                  />
-                  <circle
-                    cx={bus.dstWorld[0]}
-                    cy={dieH - bus.dstWorld[1]}
-                    r={(isBusFocused ? 4.8 : 3.4) * invS}
-                    fill={strokeCol}
-                    stroke="#ffffff"
-                    strokeWidth={1.2 * invS}
-                  />
+                  {[bus.srcWorld, bus.dstWorld].map((p, i) => (
+                    <circle
+                      key={i}
+                      cx={p[0]}
+                      cy={dieH - p[1]}
+                      r={Math.max(2.4, widthPx * 0.8) * invS}
+                      fill={strokeCol}
+                      stroke={isDark ? '#0f172a' : '#ffffff'}
+                      strokeWidth={1 * invS}
+                    />
+                  ))}
 
-                  {/* Pill label only for the selected/hovered bus or the selected block's buses */}
-                  {layers.labels && isBusFocused && (() => {
-                    // With a block selected, name the block on the other end so its connections read at a glance.
-                    const peer = selectedInst && !selectedBusId
-                      ? (bus.link.src_inst === selectedInst ? bus.link.dst_inst : bus.link.dst_inst === selectedInst ? bus.link.src_inst : '')
-                      : ''
-                    const peerName = peer === TOP_IO_INST ? 'TOP IO' : peer
-                    const dirArrow = peer ? (bus.link.src_inst === selectedInst ? '→ ' : '← ') : ''
-                    const labelText = `${dirArrow}${peerName ? `${peerName} · ` : ''}${bus.link.protocol} · ${bus.link.bus_name} (${bus.link.bit_width}b · ${Math.round(bus.manhattanUm)}µm)`
-                    const pw = Math.max(76 * invS, (labelText.length * 5.7 + 16) * invS)
-                    const ph = 18 * invS
+                </g>
+              )
+            })}
+
+            {/* Bus labels in a second pass so every pill sits above all bus lines. */}
+            {layers.buses && visibleBuses.map(bus => {
+              const label = busLabelLayout.get(bus.link.id)
+              if (!label) return null
+              const isBusFocused =
+                bus.link.id === selectedBusId ||
+                bus.link.id === hoveredBusId ||
+                (Boolean(selectedInst) && (bus.link.src_inst === selectedInst || bus.link.dst_inst === selectedInst))
+              const dimmed = hasBusSpotlight && !isBusFocused
+              const strokeCol = bus.color
+              return (
+                <g key={`lbl-${bus.link.id}`} opacity={dimmed ? 0.14 : 1}>
+                  {/* Collision-free pill: "NAME | 128b" (the bit count always stays readable) */}
+                  {(() => {
+                    const lpx = 1 / labelScale
+                    const fg = readableTextOn(strokeCol)
+                    const x0 = label.cx - label.w * 0.5
+                    const y0 = label.cy - label.h * 0.5
+                    const bitsX = x0 + label.mainW
+                    const textY = label.cy + 3.5 * lpx
                     return (
-                      <g pointerEvents="none">
+                      <g pointerEvents="none" data-top-bus-label={bus.link.id}>
+                        {label.leader && (
+                          <line
+                            x1={label.leader[0][0]}
+                            y1={label.leader[0][1]}
+                            x2={label.leader[1][0]}
+                            y2={label.leader[1][1]}
+                            stroke={strokeCol}
+                            strokeWidth={1.2 * lpx}
+                          />
+                        )}
                         <rect
-                          x={midX - pw * 0.5}
-                          y={midY - ph * 0.5}
-                          width={pw}
-                          height={ph}
-                          rx={4 * invS}
-                          fill={bus.facing === 'detour' ? '#dc2626' : strokeCol}
+                          x={x0}
+                          y={y0}
+                          width={label.w}
+                          height={label.h}
+                          rx={4 * lpx}
+                          fill={strokeCol}
                           stroke={isDark ? '#0f172a' : '#ffffff'}
-                          strokeWidth={1.1 * invS}
+                          strokeWidth={1.2 * lpx}
                         />
+                        {label.main && (
+                          <rect x={bitsX} y={y0} width={label.w - label.mainW} height={label.h} rx={4 * lpx} fill="rgba(15,23,42,0.28)" />
+                        )}
+                        {label.main && (
+                          <text x={x0 + label.mainW * 0.5} y={textY} textAnchor="middle" fontSize={10 * lpx} fontWeight={700} fill={fg}>
+                            {label.main}
+                          </text>
+                        )}
                         <text
-                          x={midX}
-                          y={midY + 3.5 * invS}
+                          x={bitsX + (label.w - label.mainW) * 0.5}
+                          y={textY}
                           textAnchor="middle"
-                          fontSize={9 * invS}
-                          fontWeight={700}
-                          fill="#ffffff"
+                          fontSize={10 * lpx}
+                          fontWeight={800}
+                          fill={label.main ? '#ffffff' : fg}
                         >
-                          {labelText}
+                          {label.bits}
                         </text>
                       </g>
                     )

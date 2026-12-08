@@ -464,6 +464,8 @@ export function runTopQuery(host: TopCommandHost, query: TopFloorplanQuery): Top
           bit_width: b.link.bit_width,
           manhattan_um: Math.round(b.manhattanUm),
           facing: b.facing,
+          // Canvas line colour (one per bus) so the AI can map "the red bus" to a link.
+          color: b.color,
         }))
       return {
         type: query.type,
