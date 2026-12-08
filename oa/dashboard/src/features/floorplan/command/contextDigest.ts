@@ -177,7 +177,7 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       drive_min_pct: auxState?.driveMinPct ?? 0,
       routing_layer_id: auxState?.routingLayerId ?? 0,
       routing_min_pct: auxState?.routingMinPct ?? 0,
-      show_physical_pins: auxState?.showPhysicalPins ?? true,
+      show_physical_pins: auxState?.showPhysicalPins ?? false,
       pin_color_mode: auxState?.pinColorMode ?? 'layer',
       net_routes: {
         enabled: auxState?.netRouteEnabled ?? false,
