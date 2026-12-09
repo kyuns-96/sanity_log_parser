@@ -15,6 +15,7 @@ import {
   CTS_ROLE_LABELS,
   CTS_SINK_FLAG_OUT_OF_BOUND,
   clockColorHex,
+  type CtsClockSummary,
   type CtsPackStore,
   type CtsPathStage,
 } from '../ctsPack'
@@ -444,6 +445,204 @@ function trimStagesToClockLineage(
   return keepFrom > 0 ? stages.slice(keepFrom) : stages
 }
 
+function buildStagesFromNodeIds(store: CtsPackStore, nodeIds: readonly number[]): CtsPathStage[] {
+  const n = store.nodes
+  const out: CtsPathStage[] = []
+  let prevArr: number | null = null
+  for (const nid of nodeIds) {
+    const idx = store.nodeIdxById.get(nid)
+    if (idx === undefined) continue
+    const arrRaw = n.arrivalPs[idx]
+    const arr = Number.isFinite(arrRaw) ? Number(arrRaw.toFixed(1)) : null
+    const delta = arr !== null && prevArr !== null ? Number((arr - prevArr).toFixed(1)) : arr
+    prevArr = arr
+    out.push({
+      kind: 'node',
+      idLabel: `N#${nid}`,
+      roleLabel: CTS_ROLE_LABELS[n.role[idx]] || 'BUF',
+      depth: n.depth[idx],
+      arrivalPs: arr,
+      stageDelayPs: delta,
+      slewPs: n.slewPs[idx] > 0 ? Number(n.slewPs[idx].toFixed(1)) : null,
+      xUm: n.xUm[idx],
+      yUm: n.yUm[idx],
+      nodeId: nid,
+    })
+  }
+  return out
+}
+
+function makeClockRootStage(store: CtsPackStore, clk: CtsClockSummary): CtsPathStage {
+  const isGen = store.isClockGenerated(clk.id)
+  return {
+    kind: 'node',
+    idLabel: clk.root_pin || clk.name,
+    roleLabel: isGen ? 'GEN' : 'Root',
+    depth: 0,
+    arrivalPs: isGen ? null : 0,
+    stageDelayPs: isGen ? null : 0,
+    slewPs: null,
+    xUm: clk.root_x,
+    yUm: clk.root_y,
+    nodeId: null,
+  }
+}
+
+interface UpstreamFeederCandidate {
+  kind: 'sink' | 'node'
+  idx: number
+  dist: number
+  x: number
+  y: number
+}
+
+/**
+ * Stitch real upstream CTS tree stages from an ancestor clock (`parentClk`) leading into a
+ * downstream generated clock's entry point `(entryX, entryY)` when the child clock's first
+ * node is disconnected (`parentId === -1` across a divider/PLL/CMU boundary or after peer trim).
+ * Rejects candidates that would cause a backwards detour away from `parentClk`'s root.
+ */
+function findUpstreamFeederStages(
+  store: CtsPackStore,
+  parentClk: CtsClockSummary,
+  entryX: number,
+  entryY: number,
+  usedNodeIds: Set<number>,
+  allowedLineageClockIds: Set<number>,
+  hasExplicitParentRoot: boolean,
+): CtsPathStage[] {
+  const s = store.sinks
+  const n = store.nodes
+  const parentRawIds = store.expandWithSharedClockSets(new Set([parentClk.id]))
+
+  let bestPrimaryNodeIdx = -1
+  let bestPrimaryNodeDist = Infinity
+  let bestSharedNodeIdx = -1
+  let bestSharedNodeDist = Infinity
+  for (let i = 0; i < n.count; i++) {
+    const rcid = n.clockId[i]
+    if (!parentRawIds.has(rcid)) continue
+    if (usedNodeIds.has(n.nodeId[i])) continue
+    const d = manhattan(n.xUm[i], n.yUm[i], entryX, entryY)
+    if (store.getPrimaryClockId(rcid) === parentClk.id) {
+      if (d < bestPrimaryNodeDist) {
+        bestPrimaryNodeDist = d
+        bestPrimaryNodeIdx = i
+      }
+    } else if (d < bestSharedNodeDist) {
+      bestSharedNodeDist = d
+      bestSharedNodeIdx = i
+    }
+  }
+
+  let bestPrimarySinkIdx = -1
+  let bestPrimarySinkDist = Infinity
+  let bestSharedSinkIdx = -1
+  let bestSharedSinkDist = Infinity
+  for (let i = 0; i < s.count; i++) {
+    const rcid = s.clockId[i]
+    if (!parentRawIds.has(rcid)) continue
+    const pNid = s.parentNodeId[i]
+    if (pNid < 0 || usedNodeIds.has(pNid)) continue
+    const d = manhattan(s.xUm[i], s.yUm[i], entryX, entryY)
+    if (store.getPrimaryClockId(rcid) === parentClk.id) {
+      if (d < bestPrimarySinkDist) {
+        bestPrimarySinkDist = d
+        bestPrimarySinkIdx = i
+      }
+    } else if (d < bestSharedSinkDist) {
+      bestSharedSinkDist = d
+      bestSharedSinkIdx = i
+    }
+  }
+
+  const pickCloser = (
+    sinkIdx: number,
+    sinkDist: number,
+    nodeIdx: number,
+    nodeDist: number,
+  ): UpstreamFeederCandidate | null => {
+    const hasSink = sinkIdx >= 0
+    const hasNode = nodeIdx >= 0
+    if (!hasSink && !hasNode) return null
+    if (hasSink && (!hasNode || sinkDist <= nodeDist + 5)) {
+      return { kind: 'sink', idx: sinkIdx, dist: sinkDist, x: s.xUm[sinkIdx], y: s.yUm[sinkIdx] }
+    }
+    return { kind: 'node', idx: nodeIdx, dist: nodeDist, x: n.xUm[nodeIdx], y: n.yUm[nodeIdx] }
+  }
+
+  const bestPrim = pickCloser(bestPrimarySinkIdx, bestPrimarySinkDist, bestPrimaryNodeIdx, bestPrimaryNodeDist)
+  const bestSh = pickCloser(bestSharedSinkIdx, bestSharedSinkDist, bestSharedNodeIdx, bestSharedNodeDist)
+
+  const ordered: UpstreamFeederCandidate[] = []
+  if (bestPrim && bestSh) {
+    if (bestSh.dist <= 60 && bestSh.dist + 25 < bestPrim.dist) {
+      ordered.push(bestSh, bestPrim)
+    } else {
+      ordered.push(bestPrim, bestSh)
+    }
+  } else if (bestPrim) {
+    ordered.push(bestPrim)
+  } else if (bestSh) {
+    ordered.push(bestSh)
+  }
+
+  const directToParentRoot = hasExplicitParentRoot
+    ? manhattan(parentClk.root_x, parentClk.root_y, entryX, entryY)
+    : Infinity
+
+  for (const cand of ordered) {
+    if (hasExplicitParentRoot) {
+      if (cand.dist >= directToParentRoot - 1.0) continue
+      if (cand.dist > 60) {
+        if (cand.dist >= directToParentRoot * 0.75) continue
+        const fromParentRoot = manhattan(parentClk.root_x, parentClk.root_y, cand.x, cand.y)
+        if (fromParentRoot >= directToParentRoot * 1.15 + 60) continue
+      }
+    }
+
+    const feederNodeId = cand.kind === 'sink' ? s.parentNodeId[cand.idx] : n.nodeId[cand.idx]
+    const ancIds = store.getNodeAncestors(feederNodeId)
+    if (ancIds.length === 0 || ancIds.some(nid => usedNodeIds.has(nid))) continue
+
+    const rawStages = buildStagesFromNodeIds(store, ancIds)
+    const trimmed = trimStagesToClockLineage(store, rawStages, allowedLineageClockIds)
+    if (trimmed.length === 0) continue
+
+    if (cand.kind === 'sink') {
+      const lastParent = trimmed[trimmed.length - 1]
+      if (
+        manhattan(cand.x, cand.y, entryX, entryY) > 2.5 &&
+        manhattan(cand.x, cand.y, lastParent.xUm, lastParent.yUm) > 2.5
+      ) {
+        const rec = store.getSinkRecord(cand.idx)
+        const arrRaw = s.arrivalPs[cand.idx]
+        const arr = Number.isFinite(arrRaw) ? Number(arrRaw.toFixed(1)) : null
+        const delta =
+          arr !== null && lastParent.arrivalPs !== null
+            ? Number((arr - lastParent.arrivalPs).toFixed(1))
+            : null
+        trimmed.push({
+          kind: 'node',
+          idLabel: rec?.label || `S#${cand.idx}`,
+          roleLabel: 'CLK',
+          depth: s.depth[cand.idx],
+          arrivalPs: arr,
+          stageDelayPs: delta,
+          slewPs: s.slewPs[cand.idx] > 0 ? Number(s.slewPs[cand.idx].toFixed(1)) : null,
+          xUm: cand.x,
+          yUm: cand.y,
+          nodeId: null,
+        })
+      }
+    }
+
+    return trimmed
+  }
+
+  return []
+}
+
 /**
  * Compute longest clock paths (with routing-shape geometry and generated point markers)
  * for all selected Target Clocks in one fast pass.
@@ -635,28 +834,7 @@ export function computeClockLongestPaths(
       }
       const bestNodeIdx = bestPrimaryNodeIdx >= 0 ? bestPrimaryNodeIdx : bestSharedNodeIdx
       if (bestNodeIdx >= 0) {
-        const anc = store.getNodeAncestors(n.nodeId[bestNodeIdx])
-        let prevArr: number | null = null
-        for (const nid of anc) {
-          const idx = store.nodeIdxById.get(nid)
-          if (idx === undefined) continue
-          const arrRaw = n.arrivalPs[idx]
-          const arr = Number.isFinite(arrRaw) ? Number(arrRaw.toFixed(1)) : null
-          const delta = arr !== null && prevArr !== null ? Number((arr - prevArr).toFixed(1)) : arr
-          prevArr = arr
-          stages.push({
-            kind: 'node',
-            idLabel: `N#${nid}`,
-            roleLabel: CTS_ROLE_LABELS[n.role[idx]] || 'BUF',
-            depth: n.depth[idx],
-            arrivalPs: arr,
-            stageDelayPs: delta,
-            slewPs: n.slewPs[idx] > 0 ? Number(n.slewPs[idx].toFixed(1)) : null,
-            xUm: n.xUm[idx],
-            yUm: n.yUm[idx],
-            nodeId: nid,
-          })
-        }
+        stages = buildStagesFromNodeIds(store, store.getNodeAncestors(n.nodeId[bestNodeIdx]))
         const lastSt = stages[stages.length - 1]
         if (lastSt) {
           sinkLabel = `${lastSt.roleLabel} (${lastSt.idLabel})`
@@ -691,54 +869,137 @@ export function computeClockLongestPaths(
       }]
     }
 
-    // Determine the root clock at the start of the traced path.
-    // For a generated clock whose traced path starts inside its own tree (e.g. CMU first stage),
-    // use its own root instead of prepending the top-most ancestor master clock from the die edge.
-    // If `getSinkPathToRoot` genuinely walked upstream into an ancestor node, match that ancestor
-    // clock so we never prepend a downstream generated root ahead of an upstream stage.
-    const isGenTarget = store.isClockGenerated(tid)
+    // Walk upstream along the clock ancestor hierarchy so every generated clock path starts
+    // from its `create_clock` master root (`ancClocks[0]`) and stitches real upstream ancestor
+    // CTS tree nodes whenever available, without re-entering peer clocks or phantom die corners.
     const ancClocks = store.getClockAncestorChain(tid)
-    const firstStage = stages[0]
-    let rootClock = isGenTarget ? ck : (ancClocks[0] || ck)
-    if (isGenTarget && firstStage && firstStage.nodeId !== null) {
-      const firstIdx = store.nodeIdxById.get(firstStage.nodeId)
-      if (firstIdx !== undefined) {
-        const firstMembers = store.getMemberClockIds(n.clockId[firstIdx])
-        if (firstMembers.length > 0 && !firstMembers.some(mcid => targetFamilyIds.has(mcid))) {
-          const matchedAnc = ancClocks.find(ac => firstMembers.includes(ac.id))
-          if (matchedAnc) rootClock = matchedAnc
+    const hasExplicitRootCoord = (clk: CtsClockSummary): boolean =>
+      isInsideDie(clk.root_x, clk.root_y) &&
+      (Boolean(clk.root_pin) || Math.abs(clk.root_x - dx0) > 1e-3 || Math.abs(clk.root_y - dy0) > 1e-3)
+
+    const syntheticStageClockId = new Map<CtsPathStage, number>()
+    if (stages[0] && stages[0].nodeId === null) {
+      syntheticStageClockId.set(stages[0], tid)
+    }
+
+    const usedNodeIds = new Set<number>()
+    for (const st of stages) {
+      if (st.nodeId !== null) usedNodeIds.add(st.nodeId)
+    }
+
+    let walkAncClocks: CtsClockSummary[] = ancClocks
+    const findHighestAncIdx = (st: CtsPathStage | undefined, chain: CtsClockSummary[]): number => {
+      if (!st) return -1
+      const synCid = syntheticStageClockId.get(st)
+      if (synCid !== undefined) return chain.findIndex(c => c.id === synCid)
+      if (st.nodeId === null) return -1
+      const idx = store.nodeIdxById.get(st.nodeId)
+      if (idx === undefined) return -1
+      const members = store.getMemberClockIds(n.clockId[idx])
+      for (let ci = 0; ci < chain.length; ci++) {
+        if (members.includes(chain[ci].id)) return ci
+      }
+      return -1
+    }
+
+    let curIdx = findHighestAncIdx(stages[0], walkAncClocks)
+    if (curIdx < 0 && stages[0] && stages[0].nodeId !== null) {
+      const firstIdx = store.nodeIdxById.get(stages[0].nodeId)
+      const firstMembers = firstIdx !== undefined ? store.getMemberClockIds(n.clockId[firstIdx]) : []
+      const altAncId = firstMembers.find(mcid => allowedLineageClockIds.has(mcid) && !targetFamilyIds.has(mcid))
+      if (altAncId !== undefined) {
+        walkAncClocks = store.getClockAncestorChain(altAncId)
+        curIdx = walkAncClocks.length - 1
+      } else {
+        const childCid = firstIdx !== undefined ? store.getPrimaryClockId(n.clockId[firstIdx]) : -1
+        const childClk =
+          childCid >= 0 && childCid !== tid && targetFamilyIds.has(childCid)
+            ? store.clockById.get(childCid)
+            : undefined
+        if (
+          childClk &&
+          hasExplicitRootCoord(childClk) &&
+          manhattan(childClk.root_x, childClk.root_y, stages[0].xUm, stages[0].yUm) > 2.5
+        ) {
+          const syn = makeClockRootStage(store, childClk)
+          syntheticStageClockId.set(syn, childClk.id)
+          stages = [syn, ...stages]
         }
+        curIdx = walkAncClocks.length
+      }
+    } else if (curIdx < 0) {
+      curIdx = Math.max(0, walkAncClocks.length - 1)
+    }
+
+    const maybePrependClockRoot = (clk: CtsClockSummary | undefined) => {
+      if (!clk || stages.length === 0) return
+      if (
+        hasExplicitRootCoord(clk) &&
+        manhattan(clk.root_x, clk.root_y, stages[0].xUm, stages[0].yUm) > 2.5
+      ) {
+        const syn = makeClockRootStage(store, clk)
+        syntheticStageClockId.set(syn, clk.id)
+        stages = [syn, ...stages]
       }
     }
-    const hasExplicitRootCoord =
-      isInsideDie(rootClock.root_x, rootClock.root_y) &&
-      (Boolean(rootClock.root_pin) || Math.abs(rootClock.root_x - dx0) > 1e-3 || Math.abs(rootClock.root_y - dy0) > 1e-3)
-    if (
-      firstStage &&
-      hasExplicitRootCoord &&
-      manhattan(rootClock.root_x, rootClock.root_y, firstStage.xUm, firstStage.yUm) > 2.5
-    ) {
-      const rootIsGenerated = store.isClockGenerated(rootClock.id)
-      stages = [
-        {
-          kind: 'node',
-          idLabel: rootClock.root_pin || rootClock.name,
-          roleLabel: rootIsGenerated ? 'GEN' : 'Root',
-          depth: 0,
-          arrivalPs: rootIsGenerated ? null : 0,
-          stageDelayPs: rootIsGenerated ? null : 0,
-          slewPs: null,
-          xUm: rootClock.root_x,
-          yUm: rootClock.root_y,
-          nodeId: null,
-        },
-        ...stages,
-      ]
+
+    if (curIdx >= 0 && curIdx < walkAncClocks.length) {
+      maybePrependClockRoot(walkAncClocks[curIdx])
     }
+
+    let safety = walkAncClocks.length + 2
+    while (curIdx > 0 && safety-- > 0) {
+      const parentClk = walkAncClocks[curIdx - 1]
+      const entryStage = stages[0]
+      if (!parentClk || !entryStage) break
+
+      const stitched = findUpstreamFeederStages(
+        store,
+        parentClk,
+        entryStage.xUm,
+        entryStage.yUm,
+        usedNodeIds,
+        allowedLineageClockIds,
+        hasExplicitRootCoord(parentClk),
+      )
+
+      if (stitched.length > 0) {
+        for (const st of stitched) {
+          if (st.nodeId !== null) usedNodeIds.add(st.nodeId)
+        }
+        stages = [...stitched, ...stages]
+        const landedIdx = findHighestAncIdx(stages[0], walkAncClocks)
+        curIdx = landedIdx >= 0 && landedIdx < curIdx ? landedIdx : curIdx - 1
+      } else {
+        curIdx -= 1
+      }
+
+      maybePrependClockRoot(walkAncClocks[curIdx])
+    }
+
+    const finalRootIdx = findHighestAncIdx(stages[0], walkAncClocks)
+    const masterClk = walkAncClocks[0]
+    const reachedMaster =
+      finalRootIdx === 0 ||
+      Boolean(
+        masterClk &&
+        stages[0] &&
+        hasExplicitRootCoord(masterClk) &&
+        manhattan(masterClk.root_x, masterClk.root_y, stages[0].xUm, stages[0].yUm) <= 2.5,
+      )
+    const rootClock =
+      reachedMaster && masterClk
+        ? masterClk
+        : (finalRootIdx >= 0
+            ? walkAncClocks[finalRootIdx]
+            : (syntheticStageClockId.has(stages[0])
+                ? (store.clockById.get(syntheticStageClockId.get(stages[0])!) ?? ck)
+                : (walkAncClocks[0] || ck)))
 
     // Collect all raw clock IDs traversed by this path (for matching real route segments)
     const pathClockIds = new Set<number>([tid])
     for (const ac of ancClocks) pathClockIds.add(ac.id)
+    for (const ac of walkAncClocks) pathClockIds.add(ac.id)
     for (const st of stages) {
       if (st.nodeId !== null) {
         const idx = store.nodeIdxById.get(st.nodeId)
@@ -790,37 +1051,49 @@ export function computeClockLongestPaths(
     const seenGenClkIds = new Set<number>()
     let prevClockMembers = new Set<number>()
 
+    const recordGenPoint = (mcid: number, st: CtsPathStage, stageIdx: number) => {
+      if (seenGenClkIds.has(mcid)) return
+      if (!allowedGenClockIds.has(mcid)) return
+      if (!store.isClockGenerated(mcid)) return
+      const gck = store.clockById.get(mcid)
+      if (!gck) return
+      const pCid = store.parentClockIdById.get(mcid) ?? gck.parent_clock_id ?? null
+      const pName = pCid !== null ? (store.clockById.get(pCid)?.name || null) : null
+      seenGenClkIds.add(mcid)
+      generatedPoints.push({
+        clockId: mcid,
+        clockName: gck.name,
+        parentClockName: pName,
+        rootPin: gck.root_pin || '',
+        genRule: gck.gen_rule || '',
+        roleLabel: st.roleLabel,
+        depth: st.depth,
+        arrivalPs: st.arrivalPs,
+        xUm: st.xUm,
+        yUm: st.yUm,
+        isTargetClock: mcid === tid,
+        onPath: true,
+        stageIdx,
+      })
+    }
+
     for (let i = 0; i < stages.length; i++) {
       const st = stages[i]
+      const synCid = syntheticStageClockId.get(st)
+      if (synCid !== undefined) {
+        if (!prevClockMembers.has(synCid)) {
+          recordGenPoint(synCid, st, i)
+        }
+        prevClockMembers = new Set([synCid])
+        continue
+      }
       if (st.nodeId === null) continue
       const idx = store.nodeIdxById.get(st.nodeId)
       if (idx === undefined) continue
       const members = store.getMemberClockIds(n.clockId[idx])
       for (const mcid of members) {
-        if (seenGenClkIds.has(mcid)) continue
-        if (!allowedGenClockIds.has(mcid)) continue
-        if (!store.isClockGenerated(mcid)) continue
         if (!prevClockMembers.has(mcid)) {
-          const gck = store.clockById.get(mcid)
-          if (!gck) continue
-          const pCid = store.parentClockIdById.get(mcid) ?? gck.parent_clock_id ?? null
-          const pName = pCid !== null ? (store.clockById.get(pCid)?.name || null) : null
-          seenGenClkIds.add(mcid)
-          generatedPoints.push({
-            clockId: mcid,
-            clockName: gck.name,
-            parentClockName: pName,
-            rootPin: gck.root_pin || '',
-            genRule: gck.gen_rule || '',
-            roleLabel: st.roleLabel,
-            depth: st.depth,
-            arrivalPs: st.arrivalPs,
-            xUm: st.xUm,
-            yUm: st.yUm,
-            isTargetClock: mcid === tid,
-            onPath: true,
-            stageIdx: i,
-          })
+          recordGenPoint(mcid, st, i)
         }
       }
       prevClockMembers = new Set(members)
@@ -830,8 +1103,19 @@ export function computeClockLongestPaths(
     if (store.isClockGenerated(tid) && !seenGenClkIds.has(tid)) {
       const pCid = store.parentClockIdById.get(tid) ?? ck.parent_clock_id ?? null
       const pName = pCid !== null ? (store.clockById.get(pCid)?.name || null) : null
-      const useRootCoord = isInsideDie(ck.root_x, ck.root_y)
-      const fallbackStage = stages[0]
+      const useRootCoord = hasExplicitRootCoord(ck)
+      let bestStageIdx = 0
+      if (useRootCoord) {
+        let bestDist = Infinity
+        for (let i = 0; i < stages.length; i++) {
+          const d = manhattan(ck.root_x, ck.root_y, stages[i].xUm, stages[i].yUm)
+          if (d < bestDist) {
+            bestDist = d
+            bestStageIdx = i
+          }
+        }
+      }
+      const fallbackStage = stages[bestStageIdx]
       generatedPoints.push({
         clockId: tid,
         clockName: ck.name,
@@ -845,7 +1129,7 @@ export function computeClockLongestPaths(
         yUm: useRootCoord ? ck.root_y : fallbackStage.yUm,
         isTargetClock: true,
         onPath: !useRootCoord || manhattan(ck.root_x, ck.root_y, fallbackStage.xUm, fallbackStage.yUm) < 2.5,
-        stageIdx: 0,
+        stageIdx: bestStageIdx,
       })
     }
 
