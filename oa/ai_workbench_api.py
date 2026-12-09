@@ -21,8 +21,9 @@ from oa.sanity_workspace_group_review import WorkspaceGroupReviewStore
 from oa.sanity_workspace_pipeline import WorkspacePipelineStore, compact_review, event_brief
 from oa.sanity_workspace import submissions
 from oa.workspace_schemas import (
-    BatchGroupAIProposal, BulkAdoptReviews, BulkEvidenceChoice, ClusterChange, ClusterEdit,
-    CodexProposal, GroupReviewChange, ID, MoveMatchingOperation, PorChange, RationaleChange,
+    BatchGroupAIProposal, BulkAdoptReviews, BulkEvidenceChoice, BulkSaveReviews,
+    ClusterChange, ClusterEdit, CodexProposal, GroupReviewChange, ID,
+    MoveMatchingOperation, PorChange, RationaleChange,
     build_rationale_operation, raw_report_source_response,
 )
 
@@ -263,7 +264,7 @@ def create_workbench_router(authorized_actor):
 
     @router.get(report_path + "/clustering/groups")
     def groups_page(block_id: ID, version_id: ID, report_id: ID, expected_revision: Annotated[int, Query(ge=0)],
-                    offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 25,
+                    offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=200)] = 25,
                     search: Annotated[str, Query(max_length=100)] = "", event_id: UUID | None = None,
                     status: Literal["", "UNREVIEWED", "PENDING", "PASS", "FAIL", "DEFER", "STALE"] = "",
                     rationale_status: Literal["", "UNRESOLVED", "MISSING", "DRAFT", "CONFIRMED", "STALE"] = "",
@@ -299,6 +300,15 @@ def create_workbench_router(authorized_actor):
             severity=severity, check_status=check_status, diff_status=diff_status,
             baseline_report_id=baseline_report_id)
 
+    @router.get(report_path + "/groups/{group_id}/anatomy")
+    def group_anatomy_view(block_id: ID, version_id: ID, report_id: ID, group_id: ID,
+                           expected_revision: Annotated[int, Query(ge=1)],
+                           event_id: UUID | None = None, scope=Depends(workspace)):
+        return WorkspacePipelineStore(scope.db, ws=scope.ws).group_anatomy(
+            scope.user_id, block_id, version_id, report_id, group_id,
+            expected_revision=expected_revision, event_id=str(event_id) if event_id else None,
+        )
+
     @router.post(report_path + "/clustering/move-matching")
     def cluster_move_matching(block_id: ID, version_id: ID, report_id: ID, body: MoveMatchingOperation,
                               scope=Depends(workspace)):
@@ -308,6 +318,7 @@ def create_workbench_router(authorized_actor):
             source_group_id=body.source_group_id, search=body.search, code=body.code, mode=body.mode,
             severity=body.severity, check_status=body.check_status, diff_status=body.diff_status,
             baseline_report_id=body.baseline_report_id,
+            hierarchy_prefix=body.hierarchy_prefix, pattern_key=body.pattern_key,
         )
         check(bool(matched), "INVALID_REQUEST", "No records matched the current filter")
         operation: dict = {"kind": "MOVE", "record_ids": matched}
@@ -500,6 +511,54 @@ def create_workbench_router(authorized_actor):
                 skipped.append({"group_id": gid, "reason": exc.code})
         return {"adopted": adopted, "skipped": skipped,
                 "adopted_count": len(adopted), "skipped_count": len(skipped)}
+
+    @router.post(report_path + "/groups/review/bulk-save")
+    def groups_bulk_save(block_id: ID, version_id: ID, report_id: ID,
+                         body: BulkSaveReviews, scope=Depends(workspace)):
+        """Apply one human first-judgment (conclusion + shared rationale) across multiple homogeneous groups."""
+        from oa.sanity_ai_evidence_choices import EvidenceChoices
+        pipeline = WorkspacePipelineStore(scope.db, ws=scope.ws)
+        cluster, cluster_rev = pipeline.current(report_id)
+        check(cluster is not None and cluster.get("confirmed"), "CLUSTER_NOT_CONFIRMED")
+        check(cluster_rev == body.expected_cluster_revision, "REVISION_CONFLICT")
+        valid_ids = {g["id"] for g in cluster["groups"]}
+        saved, skipped = [], []
+        choices = EvidenceChoices(scope.db, scope.ws) if (body.register_evidence and body.conclusion in ("PASS", "FAIL")) else None
+        exc_payload = body.exception.model_dump() if body.exception is not None else None
+        for gid in dict.fromkeys(body.group_ids):
+            if gid not in valid_ids:
+                skipped.append({"group_id": gid, "reason": "NOT_FOUND"})
+                continue
+            store = WorkspaceGroupReviewStore(scope.db, gid, cluster_rev, ws=scope.ws)
+            try:
+                detail = store.view(scope.user_id, block_id, version_id, report_id)
+                current_ev = detail.get("current")
+                if not body.overwrite_existing and current_ev and not detail.get("stale") and current_ev.get("conclusion") in ("PASS", "FAIL"):
+                    skipped.append({"group_id": gid, "reason": "ALREADY_JUDGED"})
+                    continue
+                rev = detail["revision"]
+                req_id = str(uuid5(body.request_id, f"bulk-save:{gid}:{rev}:{body.conclusion}"))
+                store.save(
+                    scope.user_id, block_id, version_id, report_id,
+                    conclusion=body.conclusion, reason=body.reason,
+                    criteria=body.criteria, conditions={},
+                    reusable=body.reusable, compatible_versions=body.compatible_versions,
+                    expected_revision=rev, request_id=req_id, proposal_id=None, exception=exc_payload,
+                )
+                if choices is not None:
+                    ev_state = choices.view(scope.user_id, block_id, version_id, report_id, gid, "REVIEW")
+                    if ev_state.get("can_toggle") and not ev_state.get("active"):
+                        ev_req = str(uuid5(body.request_id, f"bulk-save-ev:{gid}:{ev_state['revision']}"))
+                        choices.save(
+                            scope.user_id, block_id, version_id, report_id, gid, "REVIEW",
+                            enabled=True, expected_revision=ev_state["revision"],
+                            binding_sha256=ev_state["binding_sha256"], request_id=ev_req,
+                        )
+                saved.append({"group_id": gid, "conclusion": body.conclusion})
+            except ReviewError as exc:
+                skipped.append({"group_id": gid, "reason": exc.code})
+        return {"saved": saved, "skipped": skipped,
+                "saved_count": len(saved), "skipped_count": len(skipped)}
 
     @router.post(report_path + "/groups/{group_id}/review")
     def group_review_save(block_id: ID, version_id: ID, report_id: ID, group_id: ID, body: GroupReviewChange,

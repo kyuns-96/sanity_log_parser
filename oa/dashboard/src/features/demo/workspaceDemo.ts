@@ -22,6 +22,9 @@ type Command = {
   conclusion?: Judgment; conditions?: Record<string, string>; proposal_id?: string;
   exception?: ReviewException | null;
   task_id?: string; expected_chunk?: number;
+  group_ids?: string[]; overwrite_existing?: boolean; register_evidence?: boolean;
+  source_group_id?: string; search?: string; code?: string; mode?: string; severity?: string;
+  hierarchy_prefix?: string; pattern_key?: string; new_group_id?: string; label?: string; destination_id?: string;
   operation?: { kind: string; destination_id?: string; new_group_id?: string; label?: string; record_ids?: string[]; group_ids?: string[] };
 }
 const copy = <T,>(value: T): T => structuredClone(value)
@@ -278,6 +281,102 @@ export function makeWorkspaceDemo() {
       state.reviews[key] = [event, ...history]
       return { event }
     }
+    if (parts[6] === 'groups' && parts[7] === 'review' && parts[8] === 'bulk-save' && body) {
+      if (!snapshot?.event.confirmed) reject('CLUSTER_NOT_CONFIRMED')
+      checkRevision(command.expected_cluster_revision, revision)
+      if (!command.reason?.trim() || !['PASS', 'FAIL', 'DEFER'].includes(command.conclusion || '')) reject('INVALID_REQUEST')
+      const saved: { group_id: string; conclusion: Judgment }[] = []
+      const skipped: { group_id: string; reason: string }[] = []
+      for (const gid of [...new Set(command.group_ids || [])]) {
+        const grp = snapshot.event.groups.find(g => g.id === gid)
+        if (!grp) { skipped.push({ group_id: gid, reason: 'NOT_FOUND' }); continue }
+        const history = state.reviews[gid] || []
+        const latest = history[0] || null
+        const isDone = !!latest && latest.cluster_revision === revision && (latest.conclusion === 'PASS' || latest.conclusion === 'FAIL')
+        if (!command.overwrite_existing && isDone) { skipped.push({ group_id: gid, reason: 'ALREADY_JUDGED' }); continue }
+        const event: ReviewCase = {
+          id: `demo-review-${crypto.randomUUID()}`, report_id: state.report.id, version_id: version.id,
+          conclusion: command.conclusion!, reason: command.reason.trim(), criteria: command.criteria || '',
+          conditions: {}, reusable: false, compatible_versions: false, exception: null,
+          revision: history.length + 1, actor: copy(user), at: now(), source_sha256: state.sha, source_version: version,
+          proposal_id: null, proposal_conclusion: null, proposal_agreed: null,
+          group_id: grp.id, cluster_revision: revision, group_snapshot: copy(grp),
+        }
+        state.reviews[gid] = [event, ...history]
+        saved.push({ group_id: gid, conclusion: command.conclusion! })
+      }
+      return { saved, skipped, saved_count: saved.length, skipped_count: skipped.length }
+    }
+    if (parts[6] === 'groups' && parts[8] === 'anatomy') {
+      const selected = selectedSnapshot(state, params), group = selected?.event.groups.find(group => group.id === parts[7]) || reject('NOT_FOUND')
+      const memberSet = new Set(group.record_ids)
+      const recs = state.records.filter(r => memberSet.has(r.id))
+      const total = recs.length
+      const hierPref = (obj: string) => {
+        const segs = obj.split('/').filter(Boolean)
+        return segs.length > 2 ? segs.slice(0, 2).join('/') : segs[0] || '(root)'
+      }
+      const normObj = (obj: string) => obj.replace(/\[\d+\]/g, '[<N>]').replace(/\d+/g, '<N>')
+      const patMap = new Map<string, { label: string; hier: string; sample: string; count: number; first: WorkspaceRecord }>()
+      const hierMap = new Map<string, number>(), codeMap = new Map<string, number>(), modeMap = new Map<string, number>(), sevMap = new Map<string, number>()
+      const fieldVals = new Map<string, Map<string, number>>()
+      for (const r of recs) {
+        const f = r.fields || {}
+        const obj = String(f.object ?? f.check_point ?? r.id)
+        const code = String(f.code ?? f.check_point ?? state.report.rule ?? '')
+        const mode = String(f.mode ?? '')
+        const sev = String(f.severity ?? '').toUpperCase()
+        const h = hierPref(obj)
+        const tpl = normObj(obj)
+        const pkey = `${code}|${h}|${tpl}`
+        const cur = patMap.get(pkey) || { label: `${code ? `${code} · ` : ''}${tpl}`, hier: h, sample: obj, count: 0, first: r }
+        cur.count++; patMap.set(pkey, cur)
+        hierMap.set(h, (hierMap.get(h) || 0) + 1)
+        if (code) codeMap.set(code, (codeMap.get(code) || 0) + 1)
+        if (mode) modeMap.set(mode, (modeMap.get(mode) || 0) + 1)
+        if (sev) sevMap.set(sev, (sevMap.get(sev) || 0) + 1)
+        for (const [k, v] of Object.entries(f)) {
+          if (k === 'message' || v == null) continue
+          const m = fieldVals.get(k) || new Map<string, number>()
+          const sv = String(v); m.set(sv, (m.get(sv) || 0) + 1); fieldVals.set(k, m)
+        }
+      }
+      const rankedPats = [...patMap.entries()].sort((a, b) => b[1].count - a[1].count)
+      const dom = rankedPats[0]
+      const homogeneity_pct = total && dom ? Math.round((dom[1].count / total) * 100) : 100
+      const fixed_fields: { key: string; value: string }[] = []
+      const varying_fields: { key: string; distinct_count: number; samples: string[] }[] = []
+      for (const [k, m] of fieldVals.entries()) {
+        if (m.size === 1) {
+          const [val, cnt] = [...m.entries()][0]
+          if (cnt === total) { fixed_fields.push({ key: k, value: val }); continue }
+        }
+        varying_fields.push({ key: k, distinct_count: m.size, samples: [...m.keys()].slice(0, 4) })
+      }
+      const toFacets = (m: Map<string, number>) => [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([value, cnt]) => ({ value, count: cnt, pct: total ? Math.round((cnt / total) * 100) : 0 }))
+      const makeSample = (role: string, r: WorkspaceRecord) => ({
+        role, id: r.id, target: String(r.fields.object ?? r.fields.check_point ?? r.id),
+        code: String(r.fields.code ?? state.report.rule ?? ''), mode: String(r.fields.mode ?? ''),
+        line_start: r.line_start, line_end: r.line_end, preview: String(r.fields.message || r.raw.split('\n')[0] || r.id), raw: r.raw,
+      })
+      const outlier_samples = []
+      if (dom) outlier_samples.push(makeSample('대표 (최빈 패턴)', dom[1].first))
+      if (rankedPats.length > 1) outlier_samples.push(makeSample('이상치 (비주류 패턴)', rankedPats[rankedPats.length - 1][1].first))
+      const longest = [...recs].sort((a, b) => b.raw.length - a.raw.length)[0]
+      if (longest && !outlier_samples.some(s => s.id === longest.id)) outlier_samples.push(makeSample('경계 (최장 원문)', longest))
+      return {
+        group_id: group.id, label: group.label, cluster_revision: selected!.event.revision, record_count: total,
+        homogeneity_pct, pattern_count: rankedPats.length,
+        dominant_template: dom ? { key: dom[0], rule_code: String(dom[1].first.fields.code ?? state.report.rule ?? ''), hierarchy_prefix: dom[1].hier, object_template: normObj(dom[1].sample), message_template: '', sample_object: dom[1].sample, count: dom[1].count, pct: homogeneity_pct } : null,
+        fixed_fields, varying_fields,
+        facets: {
+          hierarchy: toFacets(hierMap), code: toFacets(codeMap), mode: toFacets(modeMap), severity: toFacets(sevMap),
+          pattern: rankedPats.slice(0, 8).map(([key, info]) => ({ value: key, label: info.label, hierarchy_prefix: info.hier, sample_object: info.sample, count: info.count, pct: total ? Math.round((info.count / total) * 100) : 0 })),
+        },
+        outlier_samples,
+        preserved_snippets: [],
+      }
+    }
     if (parts[6] === 'groups' && parts[8] === 'rationale') {
       const selected = selectedSnapshot(state, params), group = selected?.event.groups.find(group => group.id === parts[7]) || reject('NOT_FOUND')
       const row = selected!.rationales[group.id]
@@ -313,9 +412,22 @@ export function makeWorkspaceDemo() {
     if (parts[7] === 'groups') {
       const items: GroupBrief[] = (selected?.event.groups || []).map((group, index) => {
         const row = selected!.rationales[group.id]
-        return { id: group.id, ordinal: index + 1, label: group.label, record_count: group.record_ids.length, status: groupStatus(state, group.id, selected!.event.revision), revision: state.reviews[group.id]?.length || 0,
-          example: state.records.find(record => record.id === group.record_ids[0])?.fields || {}, rationale: { status: row?.status || 'MISSING', reason: row?.content.reason || '', reason_truncated: false, reason_omitted_chars: 0, source: row?.source || null, evidence_count: row?.content.evidence_ids.length || 0 } }
-      }).filter(group => group.label.toLowerCase().includes((params.get('search') || '').toLowerCase())
+        const first = state.records.find(record => record.id === group.record_ids[0])
+        const fields = first?.fields || {}
+        const obj = String(fields.object ?? fields.check_point ?? '')
+        const segs = obj.split('/').filter(Boolean)
+        const hpref = segs.length > 2 ? segs.slice(0, 2).join('/') : segs[0] || ''
+        const prop = state.proposals[group.id]
+        return {
+          id: group.id, ordinal: index + 1, label: group.label, record_count: group.record_ids.length,
+          status: groupStatus(state, group.id, selected!.event.revision), revision: state.reviews[group.id]?.length || 0,
+          rule_code: String(fields.code ?? fields.check_point ?? state.report.rule ?? ''),
+          hierarchy_prefix: hpref,
+          proposal: prop ? { conclusion: prop.conclusion, reason: prop.reason, advisor: prop.advisor, stale: !!prop.stale } : null,
+          example: fields,
+          rationale: { status: row?.status || 'MISSING', reason: row?.content.reason || '', reason_truncated: false, reason_omitted_chars: 0, source: row?.source || null, evidence_count: row?.content.evidence_ids.length || 0 },
+        }
+      }).filter(group => `${group.label} ${group.rule_code || ''} ${group.hierarchy_prefix || ''}`.toLowerCase().includes((params.get('search') || '').toLowerCase())
         && (!params.get('status') || (params.get('status') === 'UNREVIEWED' ? !['PASS', 'FAIL'].includes(group.status) : group.status === params.get('status')))
         && (!params.get('rationale_status') || (params.get('rationale_status') === 'UNRESOLVED' ? group.rationale.status !== 'CONFIRMED' : group.rationale.status === params.get('rationale_status'))))
       return page(items, params)
@@ -329,6 +441,44 @@ export function makeWorkspaceDemo() {
     }
     if (!body || !snapshot) reject('CLUSTER_NOT_READY')
     checkRevision(command.expected_revision, revision)
+    if (parts[7] === 'move-matching') {
+      const groups = copy(snapshot.event.groups), rationales = copy(snapshot.rationales)
+      const src = command.source_group_id ? groups.find(g => g.id === command.source_group_id) : null
+      const allowed = src ? new Set(src.record_ids) : null
+      const normObj = (obj: string) => obj.replace(/\[\d+\]/g, '[<N>]').replace(/\d+/g, '<N>')
+      const hierPref = (obj: string) => {
+        const segs = obj.split('/').filter(Boolean)
+        return segs.length > 2 ? segs.slice(0, 2).join('/') : segs[0] || '(root)'
+      }
+      const matchedIds = state.records.filter(r => {
+        if (allowed && !allowed.has(r.id)) return false
+        const f = r.fields || {}
+        const obj = String(f.object ?? f.check_point ?? r.id)
+        const code = String(f.code ?? f.check_point ?? state.report.rule ?? '')
+        const mode = String(f.mode ?? '')
+        const sev = String(f.severity ?? '').toUpperCase()
+        if (command.code && code.toLowerCase() !== command.code.toLowerCase()) return false
+        if (command.mode && mode.toLowerCase() !== command.mode.toLowerCase()) return false
+        if (command.severity && sev !== command.severity.toUpperCase()) return false
+        if (command.hierarchy_prefix && hierPref(obj) !== command.hierarchy_prefix) return false
+        if (command.pattern_key && `${code}|${hierPref(obj)}|${normObj(obj)}` !== command.pattern_key) return false
+        if (command.search && !`${r.id} ${r.raw} ${JSON.stringify(f)}`.toLowerCase().includes(command.search.toLowerCase())) return false
+        return true
+      }).map(r => r.id)
+      if (!matchedIds.length) reject('INVALID_REQUEST')
+      groups.forEach(group => { group.record_ids = group.record_ids.filter(id => !matchedIds.includes(id)) })
+      const newId = command.new_group_id || `manual-${crypto.randomUUID()}`
+      groups.push({ id: newId, label: (command.label || '필터 분리').trim(), record_ids: matchedIds })
+      const remaining = groups.filter(g => g.record_ids.length)
+      for (const group of remaining) {
+        const before = snapshot.event.groups.find(previous => previous.id === group.id)
+        if (rationales[group.id] && JSON.stringify(before) !== JSON.stringify(group)) rationales[group.id].status = 'STALE'
+        if (!rationales[group.id]) rationales[group.id] = { content: { reason: '', evidence_ids: [], reference_groups: [] }, source: 'HUMAN', status: 'MISSING', binding: { source_sha256: state.sha, cluster_event_id: '', cluster_revision: revision, group_id: group.id, label: group.label, membership_sha256: '' }, reviewed_by: null, reviewed_at: null, change_reason: command.reason || '', previous_event_id: snapshot.event.id }
+      }
+      const kept = Object.fromEntries(remaining.map(group => [group.id, rationales[group.id]]))
+      const res = await commit(state, 'EDIT', remaining, kept, command)
+      return { ...res, moved_count: matchedIds.length }
+    }
     if (parts[7] === 'operations') {
       const operation = command.operation || reject('INVALID_REQUEST'), groups = copy(snapshot.event.groups), rationales = copy(snapshot.rationales)
       const destination = groups.find(group => group.id === operation.destination_id)
