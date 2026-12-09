@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, type Dispatch, type SetStateAction } from 'react'
 import { type CtsPanelTab } from '../CtsAnalyzerDock'
 import { type DensityMapMode } from '../densityMap'
 import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from '../cellPack'
@@ -20,126 +20,149 @@ import {
 } from '../ctsPack'
 import { type FloorplanVersionDetail } from '../floorplanApi'
 
-export interface UseFloorplanPackLoadersParams {
-  detail: FloorplanVersionDetail | null
-  setCellPackLoading: import("react").Dispatch<import("react").SetStateAction<boolean>>
-  setCellPackStore: import("react").Dispatch<import("react").SetStateAction<CellPackStore | null>>
-  atlas: import("@/features/atlas/atlasContext").AtlasContextValue
-  auth: import("@/features/auth/useDashboardAuth").DashboardAuth
-  cellPackStore: CellPackStore | null
-  setCellPackStreaming: import("react").Dispatch<import("react").SetStateAction<boolean>>
-  setHighlightedCell: import("react").Dispatch<import("react").SetStateAction<ResolvedCellNameEntry | null>>
-  setCellKindFilter: import("react").Dispatch<import("react").SetStateAction<CellKindFilter>>
-  setCellNamePackStore: import("react").Dispatch<import("react").SetStateAction<CellNamePackStore | null>>
-  setPinPackStore: import("react").Dispatch<import("react").SetStateAction<PinPackStore | null>>
-  compareFpId: string
-  selectedFpId: string
-  setDensityDeltaOn: import("react").Dispatch<import("react").SetStateAction<boolean>>
-  densityDeltaOn: boolean
-  setCompareCellPackStore: import("react").Dispatch<import("react").SetStateAction<CellPackStore | null>>
-  setCtsView: import("react").Dispatch<import("react").SetStateAction<CtsViewState>>
-  setCtsPanelTab: import("react").Dispatch<import("react").SetStateAction<CtsPanelTab>>
-  setInspectorWidthOverride: import("react").Dispatch<import("react").SetStateAction<"auto" | "narrow" | "wide">>
-  setCtsHoveredNodeId: import("react").Dispatch<import("react").SetStateAction<number | null>>
-  setCtsPackLoading: import("react").Dispatch<import("react").SetStateAction<boolean>>
-  setCtsPackStore: import("react").Dispatch<import("react").SetStateAction<CtsPackStore | null>>
-  setRoutingPackRequested: import("react").Dispatch<import("react").SetStateAction<boolean>>
-  routingPackRequested: boolean
-  activeDensityMap: DensityMapMode
-  publishOpen: boolean
-  setRoutingPackStore: import("react").Dispatch<import("react").SetStateAction<RoutingPackStore | null>>
+type AuthRequestFn = <T>(
+  path: string,
+  body?: Record<string, unknown>,
+  plain?: 'blob',
+  signal?: AbortSignal,
+) => Promise<T>
+
+function createArtifactBytesFetcher(request: AuthRequestFn) {
+  return async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
+    const blob = await request<Blob>(
+      `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
+      undefined,
+      'blob',
+      sig,
+    )
+    return blob.arrayBuffer()
+  }
 }
 
-export function useFloorplanPackLoaders({
+function createArtifactSliceFetcher(request: AuthRequestFn) {
+  return async (
+    artifactId: string,
+    byteOffset: number,
+    byteLength: number,
+    sig?: AbortSignal,
+  ): Promise<ArrayBuffer> => {
+    const blob = await request<Blob>(
+      `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content?offset=${byteOffset}&length=${byteLength}`,
+      undefined,
+      'blob',
+      sig,
+    )
+    return blob.arrayBuffer()
+  }
+}
+
+function replaceDisposable<T extends { dispose: () => void }>(
+  setter: Dispatch<SetStateAction<T | null>>,
+  next: T | null,
+) {
+  setter(prev => {
+    prev?.dispose()
+    return next
+  })
+}
+
+function loadDisposableAsync<T extends { dispose: () => void }>(
+  setter: Dispatch<SetStateAction<T | null>>,
+  loader: (signal: AbortSignal) => Promise<T>,
+  setLoading?: Dispatch<SetStateAction<boolean>>,
+): () => void {
+  const ctrl = new AbortController()
+  let activeStore: T | null = null
+  setLoading?.(true)
+  replaceDisposable(setter, null)
+  void loader(ctrl.signal)
+    .then(store => {
+      if (ctrl.signal.aborted) {
+        store.dispose()
+        return
+      }
+      activeStore = store
+      replaceDisposable(setter, store)
+    })
+    .catch(() => {
+      if (!ctrl.signal.aborted) setter(null)
+    })
+    .finally(() => {
+      if (!ctrl.signal.aborted) setLoading?.(false)
+    })
+  return () => {
+    ctrl.abort()
+    activeStore?.dispose()
+  }
+}
+
+export interface UseCoreFloorplanPackLoadersParams {
+  demo: boolean
+  request: AuthRequestFn
+  detail: FloorplanVersionDetail | null
+  cellPackStore: CellPackStore | null
+  setCellPackLoading: Dispatch<SetStateAction<boolean>>
+  setCellPackStore: Dispatch<SetStateAction<CellPackStore | null>>
+  setCellPackStreaming: Dispatch<SetStateAction<boolean>>
+  setHighlightedCell: Dispatch<SetStateAction<ResolvedCellNameEntry | null>>
+  setCellKindFilter: Dispatch<SetStateAction<CellKindFilter>>
+  setCellNamePackStore: Dispatch<SetStateAction<CellNamePackStore | null>>
+  setPinPackStore: Dispatch<SetStateAction<PinPackStore | null>>
+  setCtsView: Dispatch<SetStateAction<CtsViewState>>
+  setCtsPackLoading: Dispatch<SetStateAction<boolean>>
+  setCtsPackStore: Dispatch<SetStateAction<CtsPackStore | null>>
+  onResetCtsUi: () => void
+  setRoutingPackRequested: Dispatch<SetStateAction<boolean>>
+  routingPackRequested: boolean
+  activeDensityMap: DensityMapMode
+  extraRoutingNeed?: boolean
+  setRoutingPackStore: Dispatch<SetStateAction<RoutingPackStore | null>>
+  requireCellPackSummaryInDemo?: boolean
+}
+
+export function useCoreFloorplanPackLoaders({
+  demo,
+  request,
   detail,
+  cellPackStore,
   setCellPackLoading,
   setCellPackStore,
-  atlas,
-  auth,
-  cellPackStore,
   setCellPackStreaming,
   setHighlightedCell,
   setCellKindFilter,
   setCellNamePackStore,
   setPinPackStore,
-  compareFpId,
-  selectedFpId,
-  setDensityDeltaOn,
-  densityDeltaOn,
-  setCompareCellPackStore,
   setCtsView,
-  setCtsPanelTab,
-  setInspectorWidthOverride,
-  setCtsHoveredNodeId,
   setCtsPackLoading,
   setCtsPackStore,
+  onResetCtsUi,
   setRoutingPackRequested,
   routingPackRequested,
   activeDensityMap,
-  publishOpen,
+  extraRoutingNeed = false,
   setRoutingPackStore,
-}: UseFloorplanPackLoadersParams) {
+  requireCellPackSummaryInDemo = true,
+}: UseCoreFloorplanPackLoadersParams) {
   useEffect(() => {
     const cp = detail?.cell_pack
     const sc = detail?.scene
-    if (!cp || !sc) {
+    if (!sc || (requireCellPackSummaryInDemo ? !cp : (!demo && !cp))) {
       setCellPackLoading(false)
-      setCellPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
+      replaceDisposable(setCellPackStore, null)
       return
     }
-    if (atlas.demo) {
+    if (demo) {
       setCellPackLoading(false)
       const demoStore = buildDemoCellPackStore(sc)
-      setCellPackStore(prev => {
-        prev?.dispose()
-        return demoStore
-      })
+      replaceDisposable(setCellPackStore, demoStore)
       return () => {
         demoStore.dispose()
       }
     }
-    const ctrl = new AbortController()
-    let activeStore: CellPackStore | null = null
-    setCellPackLoading(true)
-    setCellPackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadCellPackStore(cp, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        activeStore = store
-        setCellPackStore(prev => {
-          prev?.dispose()
-          return store
-        })
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setCellPackStore(null)
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setCellPackLoading(false)
-      })
-    return () => {
-      ctrl.abort()
-      activeStore?.dispose()
-    }
-  }, [atlas.demo, auth.request, detail?.cell_pack, detail?.scene])
+    if (!cp) return
+    const fetchBytes = createArtifactBytesFetcher(request)
+    return loadDisposableAsync(setCellPackStore, sig => loadCellPackStore(cp, fetchBytes, sig), setCellPackLoading)
+  }, [demo, request, detail?.cell_pack, detail?.scene, requireCellPackSummaryInDemo])
 
   useEffect(() => {
     if (!cellPackStore) {
@@ -188,239 +211,65 @@ export function useFloorplanPackLoaders({
     const sc = detail?.scene
     setHighlightedCell(null)
     setCellKindFilter('all')
-    if (!sc || (!atlas.demo && !cnp)) {
-      setCellNamePackStore(prev => {
-        prev?.dispose()
-        return null
-      })
+    if (!sc || (!demo && !cnp)) {
+      replaceDisposable(setCellNamePackStore, null)
       return
     }
-    if (atlas.demo) {
+    if (demo) {
       const demoNames = buildDemoCellNamePackStore(sc, cellPackStore)
-      setCellNamePackStore(prev => {
-        prev?.dispose()
-        return demoNames
-      })
+      replaceDisposable(setCellNamePackStore, demoNames)
       return () => demoNames.dispose()
     }
     if (!cnp) return
-    const ctrl = new AbortController()
-    let activeStore: CellNamePackStore | null = null
-    setCellNamePackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    const fetchArtifactSlice = async (
-      artifactId: string,
-      byteOffset: number,
-      byteLength: number,
-      sig?: AbortSignal,
-    ): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content?offset=${byteOffset}&length=${byteLength}`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadCellNamePackStore(cnp, fetchArtifactBytes, fetchArtifactSlice, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        activeStore = store
-        setCellNamePackStore(prev => {
-          prev?.dispose()
-          return store
-        })
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setCellNamePackStore(null)
-      })
-    return () => {
-      ctrl.abort()
-      activeStore?.dispose()
-    }
-  }, [atlas.demo, auth.request, detail?.cell_name_pack, detail?.scene, cellPackStore])
+    const fetchBytes = createArtifactBytesFetcher(request)
+    const fetchSlice = createArtifactSliceFetcher(request)
+    return loadDisposableAsync(setCellNamePackStore, sig => loadCellNamePackStore(cnp, fetchBytes, fetchSlice, sig))
+  }, [demo, request, detail?.cell_name_pack, detail?.scene, cellPackStore])
 
   useEffect(() => {
     const pp = detail?.pin_pack
     const sc = detail?.scene
-    if (!sc || (!atlas.demo && !pp)) {
-      setPinPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
+    if (!sc || (!demo && !pp)) {
+      replaceDisposable(setPinPackStore, null)
       return
     }
-    if (atlas.demo) {
+    if (demo) {
       if (!pp) {
-        setPinPackStore(prev => {
-          prev?.dispose()
-          return null
-        })
+        replaceDisposable(setPinPackStore, null)
         return
       }
       const demoPins = buildDemoPinPackStore(sc, cellPackStore)
-      setPinPackStore(prev => {
-        prev?.dispose()
-        return demoPins
-      })
+      replaceDisposable(setPinPackStore, demoPins)
       return () => demoPins.dispose()
     }
     if (!pp) return
-    const ctrl = new AbortController()
-    let activeStore: PinPackStore | null = null
-    setPinPackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadPinPackStore(pp, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        activeStore = store
-        setPinPackStore(prev => {
-          prev?.dispose()
-          return store
-        })
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setPinPackStore(null)
-      })
-    return () => {
-      ctrl.abort()
-      activeStore?.dispose()
-    }
-  }, [atlas.demo, auth.request, detail?.pin_pack, detail?.scene, cellPackStore])
-
-  useEffect(() => {
-    if (!compareFpId || compareFpId === selectedFpId) {
-      setDensityDeltaOn(false)
-    }
-  }, [compareFpId, selectedFpId])
-
-  useEffect(() => {
-    const cmpScene = detail?.compare_scene
-    const cmpPack = detail?.compare_fp_version?.cell_pack
-    if (!densityDeltaOn || !cmpScene) {
-      setCompareCellPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    if (atlas.demo) {
-      const demoStore = buildDemoCellPackStore(cmpScene)
-      setCompareCellPackStore(prev => {
-        prev?.dispose()
-        return demoStore
-      })
-      return () => {
-        demoStore.dispose()
-      }
-    }
-    if (!cmpPack) {
-      setCompareCellPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    const ctrl = new AbortController()
-    let activeStore: CellPackStore | null = null
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadCellPackStore(cmpPack, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        activeStore = store
-        setCompareCellPackStore(prev => {
-          prev?.dispose()
-          return store
-        })
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setCompareCellPackStore(null)
-      })
-    return () => {
-      ctrl.abort()
-      activeStore?.dispose()
-    }
-  }, [atlas.demo, auth.request, densityDeltaOn, detail?.compare_scene, detail?.compare_fp_version?.cell_pack])
+    const fetchBytes = createArtifactBytesFetcher(request)
+    return loadDisposableAsync(setPinPackStore, sig => loadPinPackStore(pp, fetchBytes, sig))
+  }, [demo, request, detail?.pin_pack, detail?.scene, cellPackStore])
 
   useEffect(() => {
     const sc = detail?.scene
     const ctsSummary = detail?.cts_pack
     setCtsView({ ...DEFAULT_CTS_VIEW_STATE })
-    setCtsPanelTab('overview')
-    setInspectorWidthOverride('auto')
-    setCtsHoveredNodeId(null)
-    if (!sc) {
+    onResetCtsUi()
+    if (!sc || !ctsSummary) {
       setCtsPackLoading(false)
       setCtsPackStore(null)
       return
     }
-    if (atlas.demo) {
+    if (demo) {
       setCtsPackLoading(false)
-      const demoStore = ctsSummary ? buildDemoCtsPackStore(sc) : null
+      const demoStore = buildDemoCtsPackStore(sc)
       setCtsPackStore(demoStore)
-      if (demoStore) {
-        const rec = demoStore.getRecommendedColorMode()
-        setCtsView(prev => (!prev.enabled && prev.colorBy === 'depth' ? { ...prev, colorBy: rec } : prev))
-      }
-      return
-    }
-    if (!ctsSummary) {
-      setCtsPackLoading(false)
-      setCtsPackStore(null)
+      const rec = demoStore.getRecommendedColorMode()
+      setCtsView(prev => (!prev.enabled && prev.colorBy === 'depth' ? { ...prev, colorBy: rec } : prev))
       return
     }
     const ctrl = new AbortController()
     setCtsPackLoading(true)
     setCtsPackStore(null)
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadCtsPackStore(ctsSummary, fetchArtifactBytes, ctrl.signal)
+    const fetchBytes = createArtifactBytesFetcher(request)
+    void loadCtsPackStore(ctsSummary, fetchBytes, ctrl.signal)
       .then(store => {
         if (!ctrl.signal.aborted) {
           setCtsPackStore(store)
@@ -437,64 +286,144 @@ export function useFloorplanPackLoaders({
     return () => {
       ctrl.abort()
     }
-  }, [atlas.demo, auth.request, detail?.cts_pack, detail?.scene])
+  }, [demo, request, detail?.cts_pack, detail?.scene])
 
   useEffect(() => {
     setRoutingPackRequested(false)
   }, [detail?.routing_pack?.pack_id])
 
   const routingPackNeeded = Boolean(
-    detail?.routing_pack && (atlas.demo || routingPackRequested || activeDensityMap === 'routing_density' || publishOpen),
+    detail?.routing_pack && (demo || routingPackRequested || activeDensityMap === 'routing_density' || extraRoutingNeed),
   )
 
   useEffect(() => {
     const sc = detail?.scene
     const rtgSummary = detail?.routing_pack
     if (!sc || !rtgSummary || !routingPackNeeded) {
-      setRoutingPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
+      replaceDisposable(setRoutingPackStore, null)
+      return
+    }
+    if (demo) {
+      replaceDisposable(setRoutingPackStore, buildDemoRoutingPackStore(sc, rtgSummary.grid_cols || 512))
+      return
+    }
+    const fetchBytes = createArtifactBytesFetcher(request)
+    return loadDisposableAsync(setRoutingPackStore, sig => loadRoutingPackStore(rtgSummary, fetchBytes, sig))
+  }, [demo, request, detail?.routing_pack, detail?.scene, routingPackNeeded])
+}
+
+export interface UseFloorplanPackLoadersParams {
+  detail: FloorplanVersionDetail | null
+  setCellPackLoading: Dispatch<SetStateAction<boolean>>
+  setCellPackStore: Dispatch<SetStateAction<CellPackStore | null>>
+  atlas: import("@/features/atlas/atlasContext").AtlasContextValue
+  auth: import("@/features/auth/useDashboardAuth").DashboardAuth
+  cellPackStore: CellPackStore | null
+  setCellPackStreaming: Dispatch<SetStateAction<boolean>>
+  setHighlightedCell: Dispatch<SetStateAction<ResolvedCellNameEntry | null>>
+  setCellKindFilter: Dispatch<SetStateAction<CellKindFilter>>
+  setCellNamePackStore: Dispatch<SetStateAction<CellNamePackStore | null>>
+  setPinPackStore: Dispatch<SetStateAction<PinPackStore | null>>
+  compareFpId: string
+  selectedFpId: string
+  setDensityDeltaOn: Dispatch<SetStateAction<boolean>>
+  densityDeltaOn: boolean
+  setCompareCellPackStore: Dispatch<SetStateAction<CellPackStore | null>>
+  setCtsView: Dispatch<SetStateAction<CtsViewState>>
+  setCtsPanelTab: Dispatch<SetStateAction<CtsPanelTab>>
+  setInspectorWidthOverride: Dispatch<SetStateAction<"auto" | "narrow" | "wide">>
+  setCtsHoveredNodeId: Dispatch<SetStateAction<number | null>>
+  setCtsPackLoading: Dispatch<SetStateAction<boolean>>
+  setCtsPackStore: Dispatch<SetStateAction<CtsPackStore | null>>
+  setRoutingPackRequested: Dispatch<SetStateAction<boolean>>
+  routingPackRequested: boolean
+  activeDensityMap: DensityMapMode
+  publishOpen: boolean
+  setRoutingPackStore: Dispatch<SetStateAction<RoutingPackStore | null>>
+}
+
+export function useFloorplanPackLoaders({
+  detail,
+  setCellPackLoading,
+  setCellPackStore,
+  atlas,
+  auth,
+  cellPackStore,
+  setCellPackStreaming,
+  setHighlightedCell,
+  setCellKindFilter,
+  setCellNamePackStore,
+  setPinPackStore,
+  compareFpId,
+  selectedFpId,
+  setDensityDeltaOn,
+  densityDeltaOn,
+  setCompareCellPackStore,
+  setCtsView,
+  setCtsPanelTab,
+  setInspectorWidthOverride,
+  setCtsHoveredNodeId,
+  setCtsPackLoading,
+  setCtsPackStore,
+  setRoutingPackRequested,
+  routingPackRequested,
+  activeDensityMap,
+  publishOpen,
+  setRoutingPackStore,
+}: UseFloorplanPackLoadersParams) {
+  useCoreFloorplanPackLoaders({
+    demo: atlas.demo,
+    request: auth.request,
+    detail,
+    cellPackStore,
+    setCellPackLoading,
+    setCellPackStore,
+    setCellPackStreaming,
+    setHighlightedCell,
+    setCellKindFilter,
+    setCellNamePackStore,
+    setPinPackStore,
+    setCtsView,
+    setCtsPackLoading,
+    setCtsPackStore,
+    onResetCtsUi: () => {
+      setCtsPanelTab('overview')
+      setInspectorWidthOverride('auto')
+      setCtsHoveredNodeId(null)
+    },
+    setRoutingPackRequested,
+    routingPackRequested,
+    activeDensityMap,
+    extraRoutingNeed: publishOpen,
+    setRoutingPackStore,
+    requireCellPackSummaryInDemo: true,
+  })
+
+  useEffect(() => {
+    if (!compareFpId || compareFpId === selectedFpId) {
+      setDensityDeltaOn(false)
+    }
+  }, [compareFpId, selectedFpId])
+
+  useEffect(() => {
+    const cmpScene = detail?.compare_scene
+    const cmpPack = detail?.compare_fp_version?.cell_pack
+    if (!densityDeltaOn || !cmpScene) {
+      replaceDisposable(setCompareCellPackStore, null)
       return
     }
     if (atlas.demo) {
-      setRoutingPackStore(prev => {
-        prev?.dispose()
-        return buildDemoRoutingPackStore(sc, rtgSummary.grid_cols || 512)
-      })
+      const demoStore = buildDemoCellPackStore(cmpScene)
+      replaceDisposable(setCompareCellPackStore, demoStore)
+      return () => {
+        demoStore.dispose()
+      }
+    }
+    if (!cmpPack) {
+      replaceDisposable(setCompareCellPackStore, null)
       return
     }
-    const ctrl = new AbortController()
-    let createdStore: RoutingPackStore | null = null
-    setRoutingPackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await auth.request<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadRoutingPackStore(rtgSummary, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        createdStore = store
-        setRoutingPackStore(store)
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setRoutingPackStore(null)
-      })
-    return () => {
-      ctrl.abort()
-      createdStore?.dispose()
-    }
-  }, [atlas.demo, auth.request, detail?.routing_pack, detail?.scene, routingPackNeeded])
-
+    const fetchBytes = createArtifactBytesFetcher(auth.request)
+    return loadDisposableAsync(setCompareCellPackStore, sig => loadCellPackStore(cmpPack, fetchBytes, sig))
+  }, [atlas.demo, auth.request, densityDeltaOn, detail?.compare_scene, detail?.compare_fp_version?.cell_pack])
 }

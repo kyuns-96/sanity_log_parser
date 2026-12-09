@@ -408,6 +408,43 @@ def project_delete_preview(db, project_id: str, *, area_enabled: bool = False) -
     }
 
 
+def _delete_area_records_and_uploads(aconn, rec_tbl, csv_tbl, target_ids: set[Any], upload_ids: list[Any]) -> tuple[int, int]:
+    """Expand `target_ids` across self-referencing FKs and delete leaves first, then delete `upload_ids`."""
+    frontier = list(target_ids)
+    while frontier:
+        children = aconn.execute(
+            sql.SQL("SELECT id FROM {} WHERE parent_id=ANY(%s) OR previous_id=ANY(%s)").format(rec_tbl),
+            (frontier, frontier),
+        ).fetchall()
+        new_ids = [r["id"] for r in children if r["id"] not in target_ids]
+        target_ids.update(new_ids)
+        frontier = new_ids
+
+    deleted_records = 0
+    remaining = set(target_ids)
+    # Delete leaves first so non-deferrable self-referencing FKs never fail.
+    while remaining:
+        rem_list = list(remaining)
+        leaf_rows = aconn.execute(
+            sql.SQL(
+                "SELECT id FROM {} WHERE id=ANY(%s) "
+                "AND id NOT IN (SELECT parent_id FROM {} WHERE parent_id IS NOT NULL AND id=ANY(%s)) "
+                "AND id NOT IN (SELECT previous_id FROM {} WHERE previous_id IS NOT NULL AND id=ANY(%s))"
+            ).format(rec_tbl, rec_tbl, rec_tbl),
+            (rem_list, rem_list, rem_list),
+        ).fetchall()
+        leaves = [r["id"] for r in leaf_rows] or rem_list
+        aconn.execute(sql.SQL("DELETE FROM {} WHERE id=ANY(%s)").format(rec_tbl), (leaves,))
+        deleted_records += len(leaves)
+        remaining.difference_update(leaves)
+
+    deleted_uploads = 0
+    if upload_ids:
+        aconn.execute(sql.SQL("DELETE FROM {} WHERE id=ANY(%s)").format(csv_tbl), (upload_ids,))
+        deleted_uploads = len(upload_ids)
+    return deleted_uploads, deleted_records
+
+
 def _purge_area_project(project_id: str, actor_id: str) -> dict[str, int]:
     try:
         from common.area_power.db import Database as AreaDatabase
@@ -465,38 +502,7 @@ def _purge_area_project(project_id: str, actor_id: str) -> dict[str, int]:
                     (area_pid, area_pid, upload_ids, upload_ids),
                 ).fetchall()
             }
-            frontier = list(target_ids)
-            while frontier:
-                children = aconn.execute(
-                    sql.SQL("SELECT id FROM {} WHERE parent_id=ANY(%s) OR previous_id=ANY(%s)").format(rec_tbl),
-                    (frontier, frontier),
-                ).fetchall()
-                new_ids = [r["id"] for r in children if r["id"] not in target_ids]
-                target_ids.update(new_ids)
-                frontier = new_ids
-
-            deleted_records = 0
-            remaining = set(target_ids)
-            # Delete leaves first so non-deferrable self-referencing FKs never fail.
-            while remaining:
-                rem_list = list(remaining)
-                leaf_rows = aconn.execute(
-                    sql.SQL(
-                        "SELECT id FROM {} WHERE id=ANY(%s) "
-                        "AND id NOT IN (SELECT parent_id FROM {} WHERE parent_id IS NOT NULL AND id=ANY(%s)) "
-                        "AND id NOT IN (SELECT previous_id FROM {} WHERE previous_id IS NOT NULL AND id=ANY(%s))"
-                    ).format(rec_tbl, rec_tbl, rec_tbl),
-                    (rem_list, rem_list, rem_list),
-                ).fetchall()
-                leaves = [r["id"] for r in leaf_rows] or rem_list
-                aconn.execute(sql.SQL("DELETE FROM {} WHERE id=ANY(%s)").format(rec_tbl), (leaves,))
-                deleted_records += len(leaves)
-                remaining.difference_update(leaves)
-
-            deleted_uploads = 0
-            if upload_ids:
-                aconn.execute(sql.SQL("DELETE FROM {} WHERE id=ANY(%s)").format(csv_tbl), (upload_ids,))
-                deleted_uploads = len(upload_ids)
+            deleted_uploads, deleted_records = _delete_area_records_and_uploads(aconn, rec_tbl, csv_tbl, target_ids, upload_ids)
             return {"uploads": deleted_uploads, "records": deleted_records, "design_artifacts": deleted_artifacts}
     except InsufficientPrivilege as exc:
         raise ReviewError("DATA_DELETE_NOT_CONFIGURED", "Area/Power table DELETE permission is unavailable") from exc

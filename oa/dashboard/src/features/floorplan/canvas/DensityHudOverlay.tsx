@@ -28,6 +28,7 @@ import {
   type VtFocusClass,
 } from '../densityMap'
 import { HUD_HEATMAP_MODES } from './types'
+import { VtTargetControl } from '../VtTargetEditor'
 
 export type DensityDeltaResult = ReturnType<typeof computeDensityDeltaMap>
 export type DensityMapResult = ReturnType<typeof computeDensityMap>
@@ -298,78 +299,21 @@ export function DensityHudOverlay({
                           목표 {vt.focusClass === 'lvt_llp' ? 'LVT_LLP' : 'LVT'}
                           {!vt.isCustomTarget && <em className="fp-vt-target-default-tag">기본</em>}
                         </span>
-                        <div className="fp-vt-target-ctrl">
-                          <label className="fp-vt-target-input-wrap">
-                            <input
-                              type="number"
-                              min={0.1}
-                              max={100}
-                              step={1}
-                              inputMode="decimal"
-                              className="fp-vt-target-input"
-                              placeholder={String(DEFAULT_VT_TARGET_LVT_PCT)}
-                              aria-label="블록 목표 LVT 비율 (%)"
-                              title={canPersistTargetLvt ? '블록별 목표 LVT 비율 입력 (Enter 또는 저장)' : '읽기 전용 — 임시 미리보기만 적용됩니다'}
-                              value={vtTargetDraft}
-                              disabled={vtTargetSaving}
-                              onChange={e => {
-                                setVtTargetSavedFlash(false)
-                                setVtTargetDraft(e.target.value)
-                              }}
-                              onKeyDown={e => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault()
-                                  e.stopPropagation()
-                                  if (canPersistTargetLvt && parsedVtTargetDraft !== undefined) {
-                                    void commitVtTarget(parsedVtTargetDraft)
-                                  }
-                                } else if (e.key === 'Escape') {
-                                  e.preventDefault()
-                                  e.stopPropagation()
-                                  setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
-                                  e.currentTarget.blur()
-                                }
-                              }}
-                              onBlur={() => {
-                                if (!canPersistTargetLvt) return
-                                if (vtTargetDirty && parsedVtTargetDraft !== undefined && parsedVtTargetDraft !== null) {
-                                  void commitVtTarget(parsedVtTargetDraft)
-                                } else if (parsedVtTargetDraft === undefined || (vtTargetDraft.trim() === '' && targetLvtPct != null)) {
-                                  setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
-                                }
-                              }}
-                            />
-                            <span className="fp-vt-target-unit">%</span>
-                          </label>
-                          {canPersistTargetLvt && targetLvtPct != null && (
-                            <button
-                              type="button"
-                              className="fp-vt-target-clear"
-                              aria-label="블록 목표 LVT 초기화"
-                              title={`저장된 블록 목표 해제 (기본 ${DEFAULT_VT_TARGET_LVT_PCT}%로 복귀)`}
-                              disabled={vtTargetSaving}
-                              onMouseDown={e => e.preventDefault()}
-                              onClick={() => void commitVtTarget(null)}
-                            >
-                              <X size={11} aria-hidden="true" />
-                            </button>
-                          )}
-                          {canPersistTargetLvt && (
-                            <button
-                              type="button"
-                              className={`fp-vt-target-save${vtTargetDirty ? ' is-dirty' : ''}${vtTargetSavedFlash && !vtTargetDirty ? ' is-saved' : ''}`}
-                              disabled={!vtTargetDirty || vtTargetSaving}
-                              onMouseDown={e => e.preventDefault()}
-                              onClick={() => {
-                                if (parsedVtTargetDraft !== undefined && parsedVtTargetDraft !== null) {
-                                  void commitVtTarget(parsedVtTargetDraft)
-                                }
-                              }}
-                            >
-                              {vtTargetSaving ? '…' : vtTargetSavedFlash && !vtTargetDirty ? '저장됨' : '저장'}
-                            </button>
-                          )}
-                        </div>
+                        <VtTargetControl
+                          targetLvtPct={targetLvtPct}
+                          canPersistTargetLvt={canPersistTargetLvt}
+                          vtTargetDraft={vtTargetDraft}
+                          setVtTargetDraft={setVtTargetDraft}
+                          vtTargetSaving={vtTargetSaving}
+                          vtTargetSavedFlash={vtTargetSavedFlash}
+                          setVtTargetSavedFlash={setVtTargetSavedFlash}
+                          parsedVtTargetDraft={parsedVtTargetDraft}
+                          vtTargetDirty={vtTargetDirty}
+                          commitVtTarget={commitVtTarget}
+                          inputTitle={canPersistTargetLvt ? '블록별 목표 LVT 비율 입력 (Enter 또는 저장)' : '읽기 전용 — 임시 미리보기만 적용됩니다'}
+                          disableInputWhenReadOnly={false}
+                          stopKeyPropagation
+                        />
                       </div>
                       <div className="fp-routing-filter-row">
                         <span title={`목표(${targetLabel}%) 대비 근접(≥${nearLabel}%)·초과(≥${targetLabel}%) 구간 강조 필터`}>강조 필터</span>

@@ -837,8 +837,10 @@ class _NetRouteWorkerAccumulator:
                         i += 1
                         continue
 
-                    # Fast check for common via tokens BEFORE keyword branches
+                    # Fast check for common via tokens BEFORE keyword branches; lazily classify unseen identifier tokens
                     vid = via_b_cache.get(tok)
+                    if vid is None and ((65 <= b0 <= 90) or (97 <= b0 <= 122) or b0 == 95):
+                        vid = get_via(tok)
                     if vid is not None:
                         if vid >= 0:
                             if keep_for_net_pack and cur_x is not None and cur_y is not None:
@@ -904,71 +906,6 @@ class _NetRouteWorkerAccumulator:
                         # Orient (N/S/FN/FS/...) or other skipped keyword
                         i += 1
                         continue
-
-                    # Unseen token: check if it's a keyword (case-insensitive) or bare identifier via
-                    if (65 <= b0 <= 90) or (97 <= b0 <= 122) or b0 == 95:
-                        vid = get_via(tok)
-                        if vid >= 0:
-                            if keep_for_net_pack and cur_x is not None and cur_y is not None:
-                                last_via_pending_next = len(raw_vias)
-                                rv_app((vid, cur_x, cur_y, cur_lidx, -1))
-                            i += 1
-                            continue
-                        # Re-process on next check? Handle lowercase keyword immediately
-                        tu = tok.upper()
-                        if tu == b"RECT":
-                            i += 1
-                            for _ in range(2):
-                                if i < nt and toks[i] == b"(":
-                                    j = i + 1
-                                    while j < nt and toks[j] != b")":
-                                        j += 1
-                                    i = j + 1
-                                else:
-                                    break
-                            continue
-                        if tu in (b"MASK", b"STYLE", b"SHAPE"):
-                            i += 2
-                            continue
-                        if tu == b"TAPER":
-                            if keep_for_net_pack and ndr_id > 0:
-                                tidx = self.taper_def_by_lidx.get(cur_lidx)
-                                if tidx is None:
-                                    def_w = self._lookup_default_width(cur_lname)
-                                    if def_w is None:
-                                        p = self.tracks_h.get(cur_lname) or self.tracks_v.get(cur_lname)
-                                        def_w = round(0.5 * p, 5) if p else 0.05
-                                    tidx = self._get_taper_idx(def_w, (seq_id, stmt_idx))
-                                    self.taper_def_by_lidx[cur_lidx] = tidx
-                                cur_taper_idx = tidx
-                            i += 1
-                            continue
-                        if tu == b"TAPERRULE":
-                            if i + 1 < nt:
-                                if keep_for_net_pack:
-                                    tr_name = _unescape_def_name_b(toks[i + 1])
-                                    tr_w = self._lookup_ndr_layer_width(tr_name, cur_lname)
-                                    if tr_w is not None and tr_w > 0:
-                                        cur_taper_idx = self._get_taper_idx(tr_w, (seq_id, stmt_idx))
-                                i += 2
-                            else:
-                                i += 1
-                            continue
-                        if tu == b"VIRTUAL":
-                            cur_x = None
-                            cur_y = None
-                            last_via_pending_next = None
-                            pending_via_next_layer = None
-                            i += 1
-                            continue
-                        if tu == b"DO":
-                            if i + 3 < nt and toks[i + 2].upper() == b"BY":
-                                i += 4
-                                if i + 2 < nt and toks[i].upper() == b"STEP":
-                                    i += 3
-                            else:
-                                i += 1
-                            continue
                     i += 1
             else:
                 # Exact regex fallback when backslash-escaped tokens appear inside route clause

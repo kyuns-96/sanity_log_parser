@@ -535,16 +535,6 @@ class DecodedNetRoute:
 # ── Framing & Compression Helpers ────────────────────────────────────────────
 
 
-def _codec_name(code: int) -> Literal["raw", "zlib", "lzma"]:
-    if code == NET_ROUTE_CODEC_RAW:
-        return "raw"
-    if code == NET_ROUTE_CODEC_ZLIB:
-        return "zlib"
-    if code == NET_ROUTE_CODEC_LZMA:
-        return "lzma"
-    raise DomainError(f"Unsupported DAFPNET1 codec id {code}.", code="invalid_net_route_pack", status_code=422)
-
-
 def _codec_code(name: str) -> int:
     if name == "raw":
         return NET_ROUTE_CODEC_RAW
@@ -1903,6 +1893,53 @@ def _classify_net_vias(
     st_one_int = 0
     st_float = 0
 
+    def _matches_default_adjacent_via(
+        fl: int,
+        tl: int,
+        vx: int,
+        vy: int,
+        vm_idx: int,
+        a_hv: tuple[bool, bool] | None = None,
+        b_hv: tuple[bool, bool] | None = None,
+    ) -> bool:
+        nonlocal tr_cache
+        cand_vms = cand_get((fl, tl))
+        if cand_vms is None or vm_idx not in cand_vms:
+            return False
+        if has_oriented_defaults:
+            if a_hv is None:
+                a_h, a_v, _ = _scan_layer_hv_idx(fl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+            else:
+                a_h, a_v = a_hv
+            if b_hv is None:
+                b_h, b_v, _ = _scan_layer_hv_idx(tl, vx, vy, h_idx_by_ly, v_idx_by_lx)
+            else:
+                b_h, b_v = b_hv
+            orient = _orient_from_hv_flags(a_h, a_v, b_h, b_v)
+        else:
+            orient = None
+        if not has_width_defaults:
+            wclass = None
+        elif not net_has_taper:
+            if ndr_ranks is None:
+                wclass = std_wclass
+            else:
+                wclass = w_pair_str[ndr_ranks[fl] if fl < len(ndr_ranks) else 0][
+                    ndr_ranks[tl] if tl < len(ndr_ranks) else 0
+                ]
+        else:
+            if tr_cache is None:
+                tr_cache = {}
+            wclass = _junction_width_class_taper(
+                fl, tl, vx, vy,
+                h_segs=h_segs, v_segs=v_segs, hc=hc,
+                h_idx_by_ly=h_idx_by_ly, v_idx_by_lx=v_idx_by_lx,
+                d_tw_by_lpt=d_tw_by_lpt, ndr_ranks=ndr_ranks,
+                default_widths=default_widths or (), taper_widths_f32=taper_widths_f32 or (),
+                tr_cache=tr_cache,
+            )
+        return _lookup_default_via(default_via_map, fl, tl, orient, wclass) == vm_idx
+
     for fl, tl, vx, vy, vm_idx in vias:
         fl_bit = 1 << fl
         tl_bit = 1 << tl
@@ -1940,38 +1977,10 @@ def _classify_net_vias(
 
         # Adjacent pair (tl == fl + 1)
         if ep_a is not None and ep_b is not None:
-            cand_vms = cand_get((fl, tl))
-            if cand_vms is not None and vm_idx in cand_vms:
-                if has_oriented_defaults:
-                    a_h, a_v, _ = _scan_layer_hv_idx(fl, vx, vy, h_idx_by_ly, v_idx_by_lx)
-                    b_h, b_v, _ = _scan_layer_hv_idx(tl, vx, vy, h_idx_by_ly, v_idx_by_lx)
-                    orient = _orient_from_hv_flags(a_h, a_v, b_h, b_v)
-                else:
-                    orient = None
-                if not has_width_defaults:
-                    wclass = None
-                elif not net_has_taper:
-                    if ndr_ranks is None:
-                        wclass = std_wclass
-                    else:
-                        wclass = w_pair_str[ndr_ranks[fl] if fl < len(ndr_ranks) else 0][
-                            ndr_ranks[tl] if tl < len(ndr_ranks) else 0
-                        ]
-                else:
-                    if tr_cache is None:
-                        tr_cache = {}
-                    wclass = _junction_width_class_taper(
-                        fl, tl, vx, vy,
-                        h_segs=h_segs, v_segs=v_segs, hc=hc,
-                        h_idx_by_ly=h_idx_by_ly, v_idx_by_lx=v_idx_by_lx,
-                        d_tw_by_lpt=d_tw_by_lpt, ndr_ranks=ndr_ranks,
-                        default_widths=default_widths or (), taper_widths_f32=taper_widths_f32 or (),
-                        tr_cache=tr_cache,
-                    )
-                if _lookup_default_via(default_via_map, fl, tl, orient, wclass) == vm_idx:
-                    st_omitted += 1
-                    st_omitted_corner += 1
-                    continue
+            if _matches_default_adjacent_via(fl, tl, vx, vy, vm_idx):
+                st_omitted += 1
+                st_omitted_corner += 1
+                continue
             st_def_mis += 1
             ep_append((ep_a, fl, tl, vx, vy, vm_idx))
             continue
@@ -1980,37 +1989,10 @@ def _classify_net_vias(
             if hv_mask & tl_bit:
                 b_h, b_v, _ = _scan_layer_hv_idx(tl, vx, vy, h_idx_by_ly, v_idx_by_lx)
                 if b_h or b_v:
-                    cand_vms = cand_get((fl, tl))
-                    if cand_vms is not None and vm_idx in cand_vms:
-                        if has_oriented_defaults:
-                            a_h, a_v, _ = _scan_layer_hv_idx(fl, vx, vy, h_idx_by_ly, v_idx_by_lx)
-                            orient = _orient_from_hv_flags(a_h, a_v, b_h, b_v)
-                        else:
-                            orient = None
-                        if not has_width_defaults:
-                            wclass = None
-                        elif not net_has_taper:
-                            if ndr_ranks is None:
-                                wclass = std_wclass
-                            else:
-                                wclass = w_pair_str[ndr_ranks[fl] if fl < len(ndr_ranks) else 0][
-                                    ndr_ranks[tl] if tl < len(ndr_ranks) else 0
-                                ]
-                        else:
-                            if tr_cache is None:
-                                tr_cache = {}
-                            wclass = _junction_width_class_taper(
-                                fl, tl, vx, vy,
-                                h_segs=h_segs, v_segs=v_segs, hc=hc,
-                                h_idx_by_ly=h_idx_by_ly, v_idx_by_lx=v_idx_by_lx,
-                                d_tw_by_lpt=d_tw_by_lpt, ndr_ranks=ndr_ranks,
-                                default_widths=default_widths or (), taper_widths_f32=taper_widths_f32 or (),
-                                tr_cache=tr_cache,
-                            )
-                        if _lookup_default_via(default_via_map, fl, tl, orient, wclass) == vm_idx:
-                            st_omitted += 1
-                            st_omitted_t_junc += 1
-                            continue
+                    if _matches_default_adjacent_via(fl, tl, vx, vy, vm_idx, b_hv=(b_h, b_v)):
+                        st_omitted += 1
+                        st_omitted_t_junc += 1
+                        continue
                     st_def_mis += 1
                     ep_append((ep_a, fl, tl, vx, vy, vm_idx))
                     continue
@@ -2023,37 +2005,10 @@ def _classify_net_vias(
             if hv_mask & fl_bit:
                 a_h, a_v, _ = _scan_layer_hv_idx(fl, vx, vy, h_idx_by_ly, v_idx_by_lx)
                 if a_h or a_v:
-                    cand_vms = cand_get((fl, tl))
-                    if cand_vms is not None and vm_idx in cand_vms:
-                        if has_oriented_defaults:
-                            b_h, b_v, _ = _scan_layer_hv_idx(tl, vx, vy, h_idx_by_ly, v_idx_by_lx)
-                            orient = _orient_from_hv_flags(a_h, a_v, b_h, b_v)
-                        else:
-                            orient = None
-                        if not has_width_defaults:
-                            wclass = None
-                        elif not net_has_taper:
-                            if ndr_ranks is None:
-                                wclass = std_wclass
-                            else:
-                                wclass = w_pair_str[ndr_ranks[fl] if fl < len(ndr_ranks) else 0][
-                                    ndr_ranks[tl] if tl < len(ndr_ranks) else 0
-                                ]
-                        else:
-                            if tr_cache is None:
-                                tr_cache = {}
-                            wclass = _junction_width_class_taper(
-                                fl, tl, vx, vy,
-                                h_segs=h_segs, v_segs=v_segs, hc=hc,
-                                h_idx_by_ly=h_idx_by_ly, v_idx_by_lx=v_idx_by_lx,
-                                d_tw_by_lpt=d_tw_by_lpt, ndr_ranks=ndr_ranks,
-                                default_widths=default_widths or (), taper_widths_f32=taper_widths_f32 or (),
-                                tr_cache=tr_cache,
-                            )
-                        if _lookup_default_via(default_via_map, fl, tl, orient, wclass) == vm_idx:
-                            st_omitted += 1
-                            st_omitted_t_junc += 1
-                            continue
+                    if _matches_default_adjacent_via(fl, tl, vx, vy, vm_idx, a_hv=(a_h, a_v)):
+                        st_omitted += 1
+                        st_omitted_t_junc += 1
+                        continue
                     st_def_mis += 1
                     ep_append((ep_b, fl, tl, vx, vy, vm_idx))
                     continue
@@ -4246,61 +4201,6 @@ def _bbox_tile_mask(
     return mask
 
 
-def _compute_chunk_tile_mask(
-    nets: Sequence[RawNetRoute],
-    *,
-    die_bbox_um: tuple[float, float, float, float],
-    scale_to_um: float,
-) -> int:
-    """Compute exact 8x8 spatial tile occupancy bitmask across all segments and vias in a chunk."""
-    dx0, dy0, dx1, dy1 = die_bbox_um
-    dw = dx1 - dx0
-    dh = dy1 - dy0
-    if dw <= 0.0 or dh <= 0.0:
-        return (1 << 64) - 1
-    sx = scale_to_um * (8.0 / dw)
-    sy = scale_to_um * (8.0 / dh)
-    ox = dx0 * (8.0 / dw)
-    oy = dy0 * (8.0 / dh)
-    mask = 0
-    for net in nets:
-        for _, y_q, x0_q, l_q, _ in net.h_segs:
-            ty = int(y_q * sy - oy)
-            ty = 0 if ty < 0 else (7 if ty > 7 else ty)
-            tx0 = int(x0_q * sx - ox)
-            tx1 = int((x0_q + l_q) * sx - ox)
-            tx0 = 0 if tx0 < 0 else (7 if tx0 > 7 else tx0)
-            tx1 = 0 if tx1 < 0 else (7 if tx1 > 7 else tx1)
-            mask |= (((1 << (tx1 - tx0 + 1)) - 1) << tx0) << (ty * 8)
-        for _, x_q, y0_q, l_q, _ in net.v_segs:
-            tx = int(x_q * sx - ox)
-            tx = 0 if tx < 0 else (7 if tx > 7 else tx)
-            ty0 = int(y0_q * sy - oy)
-            ty1 = int((y0_q + l_q) * sy - oy)
-            ty0 = 0 if ty0 < 0 else (7 if ty0 > 7 else ty0)
-            ty1 = 0 if ty1 < 0 else (7 if ty1 > 7 else ty1)
-            col_bit = 1 << tx
-            for ty in range(ty0, ty1 + 1):
-                mask |= col_bit << (ty * 8)
-        for _, x0_q, y0_q, x1_q, y1_q, _ in net.diag_segs:
-            lx, hx = (x0_q, x1_q) if x0_q <= x1_q else (x1_q, x0_q)
-            ly, hy = (y0_q, y1_q) if y0_q <= y1_q else (y1_q, y0_q)
-            tx0 = max(0, min(7, int(lx * sx - ox)))
-            tx1 = max(0, min(7, int(hx * sx - ox)))
-            ty0 = max(0, min(7, int(ly * sy - oy)))
-            ty1 = max(0, min(7, int(hy * sy - oy)))
-            row_bits = ((1 << (tx1 - tx0 + 1)) - 1) << tx0
-            for ty in range(ty0, ty1 + 1):
-                mask |= row_bits << (ty * 8)
-        for _, _, vx, vy, _ in net.vias:
-            tx = int(vx * sx - ox)
-            ty = int(vy * sy - oy)
-            tx = 0 if tx < 0 else (7 if tx > 7 else tx)
-            ty = 0 if ty < 0 else (7 if ty > 7 else ty)
-            mask |= 1 << (ty * 8 + tx)
-    return mask
-
-
 def _bbox_tile_mask_16(
     die_bbox_um: tuple[float, float, float, float],
     bbox_um: tuple[float, float, float, float],
@@ -4755,7 +4655,69 @@ def build_net_route_pack_artifacts(
         for sk in VIA_FILTER_STAT_KEYS:
             via_filter_stats[sk] += ck_stats[sk]
 
-    if via_filter_stats["total"] > 0:
+    return finalize_net_route_pack(
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        design_name=design_name,
+        source_tool=source_tool,
+        includes_clock_nets=includes_clock_nets,
+        die_bbox_um=die_bbox_um,
+        dbu_per_micron=dbu_per_micron,
+        coord_gcd_dbu=coord_gcd_dbu,
+        metal_layers=metal_layers,
+        layer_default_widths_um=layer_default_widths_um,
+        ndr_rules=ndr_rules,
+        taper_widths_um=taper_widths_um,
+        via_masters=via_masters,
+        default_via_by_layer_pair=default_via_by_layer_pair,
+        chunk_order=chunk_order,
+        built_chunks=built_chunks,
+        net_count=len(net_list),
+        h_total=h_total,
+        v_total=v_total,
+        d_total=d_total,
+        via_total=via_total,
+        via_exc_total=via_exc_total,
+        ndr_net_total=ndr_net_total,
+        taper_total=taper_total,
+        total_wirelength_um=round(wirelen_q * scale_to_um, 2),
+        via_resolution_stats=via_resolution_stats,
+        via_filter_stats=via_filter_stats,
+    )
+
+
+def finalize_net_route_pack(
+    *,
+    fp_ver: str,
+    design_stage: str | None,
+    design_name: str,
+    source_tool: str,
+    includes_clock_nets: bool,
+    die_bbox_um: tuple[float, float, float, float],
+    dbu_per_micron: int,
+    coord_gcd_dbu: int,
+    metal_layers: Sequence[str],
+    layer_default_widths_um: Sequence[float],
+    ndr_rules: Sequence[NetRouteNdrRule],
+    taper_widths_um: Sequence[float],
+    via_masters: Sequence[NetRouteViaMaster],
+    default_via_by_layer_pair: dict[Any, int],
+    chunk_order: Literal["spatial", "lexicographic"],
+    built_chunks: list[BuiltNetRouteChunk],
+    net_count: int,
+    h_total: int,
+    v_total: int,
+    d_total: int,
+    via_total: int,
+    via_exc_total: int,
+    ndr_net_total: int,
+    taper_total: int,
+    total_wirelength_um: float,
+    via_resolution_stats: dict[str, int] | None,
+    via_filter_stats: dict[str, int],
+) -> BuiltNetRoutePack:
+    """Assemble deterministic `pack_id`, `NetRoutePackIndex`, zlib index frame, and `BuiltNetRoutePack`."""
+    if via_filter_stats.get("total", 0) > 0:
         logger.info("%s", format_via_filter_log(via_filter_stats))
 
     chunk_refs = [
@@ -4781,7 +4743,6 @@ def build_net_route_pack_artifacts(
         for c in built_chunks
     ]
 
-    # Deterministic pack_id from chunk SHA chain + metadata
     pid_hasher = sha256()
     pid_hasher.update(fp_ver.encode("utf-8"))
     pid_hasher.update(b"\0")
@@ -4814,7 +4775,7 @@ def build_net_route_pack_artifacts(
         chunk_order=chunk_order,
         chunks=chunk_refs,
         totals=NetRoutePackTotals(
-            net_count=len(net_list),
+            net_count=net_count,
             segment_count=h_total + v_total + d_total,
             h_segment_count=h_total,
             v_segment_count=v_total,
@@ -4826,12 +4787,11 @@ def build_net_route_pack_artifacts(
             chunk_count=len(built_chunks),
             compressed_chunk_bytes=sum(len(c.framed_bytes) for c in built_chunks),
             uncompressed_chunk_bytes=sum(c.raw_byte_length for c in built_chunks),
-            total_wirelength_um=round(wirelen_q * scale_to_um, 2),
+            total_wirelength_um=total_wirelength_um,
         ),
     )
 
     index_json = index.model_dump_json().encode("utf-8")
-    # Index uses zlib for fast decode everywhere (typically 5-80 KiB)
     index_body = zlib.compress(index_json, level=6)
     index_bytes = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_INDEX, index_body, codec="zlib")
     index_sha = sha256(index_bytes).hexdigest()
@@ -5479,47 +5439,7 @@ def build_net_route_pack_from_shards(
         for sk in VIA_FILTER_STAT_KEYS:
             via_filter_stats[sk] += ck_stats[sk]
 
-    if via_filter_stats["total"] > 0:
-        logger.info("%s", format_via_filter_log(via_filter_stats))
-
-    chunk_refs = [
-        NetRouteChunkRef(
-            chunk_no=c.chunk_no,
-            sha256=c.sha256,
-            byte_length=len(c.framed_bytes),
-            raw_byte_length=c.raw_byte_length,
-            codec=c.codec,
-            net_count=c.net_count,
-            seg_count=c.seg_count,
-            via_exception_count=c.via_exception_count,
-            first_net=c.first_net,
-            last_net=c.last_net,
-            bbox_um=c.bbox_um,
-            layer_mask=c.layer_mask,
-            tile_mask_hex=f"{c.tile_mask:016x}" if c.tile_mask else None,
-            tile_mask_16_hex=f"{c.tile_mask_16:064x}" if c.tile_mask_16 else None,
-            spatial_bucket=c.spatial_bucket,
-            net_bloom_b64=c.net_bloom_b64,
-            prefix_bloom_b64=c.prefix_bloom_b64,
-        )
-        for c in built_chunks
-    ]
-
-    pid_hasher = sha256()
-    pid_hasher.update(fp_ver.encode("utf-8"))
-    pid_hasher.update(b"\0")
-    pid_hasher.update((design_stage or "").encode("utf-8"))
-    for c in built_chunks:
-        pid_hasher.update(bytes.fromhex(c.sha256))
-    pack_id = f"net-{pid_hasher.hexdigest()[:16]}"
-
-    default_via_str = {
-        _format_default_via_key(k): vm
-        for k, vm in sorted(default_via_by_layer_pair.items(), key=lambda kv: _default_via_key_sort_key(kv[0]))
-    }
-
-    index = NetRoutePackIndex(
-        pack_id=pack_id,
+    return finalize_net_route_pack(
         fp_ver=fp_ver,
         design_stage=design_stage,
         design_name=design_name,
@@ -5527,43 +5447,25 @@ def build_net_route_pack_from_shards(
         includes_clock_nets=includes_clock_nets,
         die_bbox_um=die_bbox_um,
         dbu_per_micron=dbu_per_micron,
-        coord_gcd_dbu=max(1, int(coord_gcd_dbu)),
-        metal_layers=list(metal_layers),
-        layer_default_widths_um=[round(float(w), 5) for w in layer_default_widths_um],
-        ndr_rules=list(ndr_rules),
-        taper_widths_um=[round(float(w), 5) for w in taper_widths_um],
-        via_masters=list(via_masters),
-        default_via_by_layer_pair=default_via_str,
+        coord_gcd_dbu=coord_gcd_dbu,
+        metal_layers=metal_layers,
+        layer_default_widths_um=layer_default_widths_um,
+        ndr_rules=ndr_rules,
+        taper_widths_um=taper_widths_um,
+        via_masters=via_masters,
+        default_via_by_layer_pair=default_via_by_layer_pair,
         chunk_order=chunk_order,
-        chunks=chunk_refs,
-        totals=NetRoutePackTotals(
-            net_count=total_nets,
-            segment_count=h_total + v_total + d_total,
-            h_segment_count=h_total,
-            v_segment_count=v_total,
-            diag_segment_count=d_total,
-            via_total_count=via_total,
-            via_exception_count=via_exc_total,
-            ndr_net_count=ndr_net_total,
-            taper_exception_count=taper_total,
-            chunk_count=len(built_chunks),
-            compressed_chunk_bytes=sum(len(c.framed_bytes) for c in built_chunks),
-            uncompressed_chunk_bytes=sum(c.raw_byte_length for c in built_chunks),
-            total_wirelength_um=round(wirelen_q * scale_to_um, 2),
-        ),
-    )
-
-    index_json = index.model_dump_json().encode("utf-8")
-    index_body = zlib.compress(index_json, level=6)
-    index_bytes = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_INDEX, index_body, codec="zlib")
-    index_sha = sha256(index_bytes).hexdigest()
-
-    return BuiltNetRoutePack(
-        index=index,
-        index_bytes=index_bytes,
-        index_sha256=index_sha,
-        chunks=built_chunks,
-        via_resolution_stats=dict(via_resolution_stats) if via_resolution_stats is not None else None,
+        built_chunks=built_chunks,
+        net_count=total_nets,
+        h_total=h_total,
+        v_total=v_total,
+        d_total=d_total,
+        via_total=via_total,
+        via_exc_total=via_exc_total,
+        ndr_net_total=ndr_net_total,
+        taper_total=taper_total,
+        total_wirelength_um=round(wirelen_q * scale_to_um, 2),
+        via_resolution_stats=via_resolution_stats,
         via_filter_stats=via_filter_stats,
     )
 

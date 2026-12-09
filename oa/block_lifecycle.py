@@ -12,6 +12,7 @@ from common.sanity_db import lock_key
 from oa.project_lifecycle import (
     REVIEW_RECORD_TYPES,
     _area_delete_available,
+    _delete_area_records_and_uploads,
     _design_artifact_delete_available,
     _design_artifact_table_exists,
     force_delete_disabled_by_env,
@@ -171,37 +172,7 @@ def _purge_area_block(block_id: str, *, project_id: str | None = None) -> dict[s
                     (area_bid, area_bid, upload_ids, upload_ids, upload_strs, upload_strs),
                 ).fetchall()
             }
-            frontier = list(target_ids)
-            while frontier:
-                children = aconn.execute(
-                    sql.SQL("SELECT id FROM {} WHERE parent_id=ANY(%s) OR previous_id=ANY(%s)").format(rec_tbl),
-                    (frontier, frontier),
-                ).fetchall()
-                new_ids = [r["id"] for r in children if r["id"] not in target_ids]
-                target_ids.update(new_ids)
-                frontier = new_ids
-
-            deleted_records = 0
-            remaining = set(target_ids)
-            while remaining:
-                rem_list = list(remaining)
-                leaf_rows = aconn.execute(
-                    sql.SQL(
-                        "SELECT id FROM {} WHERE id=ANY(%s) "
-                        "AND id NOT IN (SELECT parent_id FROM {} WHERE parent_id IS NOT NULL AND id=ANY(%s)) "
-                        "AND id NOT IN (SELECT previous_id FROM {} WHERE previous_id IS NOT NULL AND id=ANY(%s))"
-                    ).format(rec_tbl, rec_tbl, rec_tbl),
-                    (rem_list, rem_list, rem_list),
-                ).fetchall()
-                leaves = [r["id"] for r in leaf_rows] or rem_list
-                aconn.execute(sql.SQL("DELETE FROM {} WHERE id=ANY(%s)").format(rec_tbl), (leaves,))
-                deleted_records += len(leaves)
-                remaining.difference_update(leaves)
-
-            deleted_uploads = 0
-            if upload_ids:
-                aconn.execute(sql.SQL("DELETE FROM {} WHERE id=ANY(%s)").format(csv_tbl), (upload_ids,))
-                deleted_uploads = len(upload_ids)
+            deleted_uploads, deleted_records = _delete_area_records_and_uploads(aconn, rec_tbl, csv_tbl, target_ids, upload_ids)
             return {"uploads": deleted_uploads, "records": deleted_records, "design_artifacts": deleted_artifacts}
     except InsufficientPrivilege as exc:
         raise ReviewError("DATA_DELETE_NOT_CONFIGURED", "Area/Power table DELETE permission is unavailable") from exc

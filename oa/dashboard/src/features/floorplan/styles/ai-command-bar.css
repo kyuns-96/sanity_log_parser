@@ -761,18 +761,6 @@
   color: var(--accent);
 }
 
-.fp-ai-busy-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface-soft));
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 600;
-}
-
 /* ── Live Thinking Status Card (ephemeral while busy; never persisted in logs) ── */
 .fp-ai-thinking-card {
   display: flex;
@@ -909,39 +897,6 @@
 @keyframes fp-ai-caret {
   0%, 100% { opacity: 0.85; }
   50% { opacity: 0.12; }
-}
-.fp-ai-busy-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 10px;
-  border-top: 1px solid var(--line-soft);
-  background: var(--surface-soft);
-  font-size: 10.5px;
-  color: var(--text-muted);
-}
-.fp-ai-busy-bar-hint {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.fp-ai-abort-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 7px;
-  border-radius: 5px;
-  border: 1px solid rgba(220, 38, 38, 0.45);
-  background: rgba(220, 38, 38, 0.1);
-  color: #dc2626;
-  font-size: 10.5px;
-  font-weight: 600;
-  cursor: pointer;
-  flex: none;
-}
-:root[data-theme='dark'] .fp-ai-abort-btn {
-  color: #fca5a5;
 }
 .fp-ai-send-btn.is-stop {
   border-color: #dc2626;

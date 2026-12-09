@@ -431,16 +431,36 @@ def summarize_reusable_settings(
     }
 
 
-class ChecklistPresetStore:
-    """Revisioned WS_CONFIG store for personal and admin-shared Floorplan checklist presets."""
+class _RevisionedPresetStoreBase:
+    """Shared revisioned WS_CONFIG CRUD base for personal and admin-shared Floorplan presets."""
+
+    _personal_prefix_root: str
+    _shared_prefix: str
+    _personal_namespace: str
+    _shared_namespace: str
+    _lock_prefix: str
+    _publish_forbidden_msg: str
+    _delete_forbidden_msg: str
+    _max_presets_msg: str
+    _size_limit_msg: str
+    _not_found_msg: str
 
     def __init__(self, db):
         self.db = db
 
-    @staticmethod
-    def _personal_prefix(user_id: str) -> str:
+    @classmethod
+    def _personal_prefix(cls, user_id: str) -> str:
         check(isinstance(user_id, str) and 1 <= len(user_id) <= 200, "UNAUTHORIZED")
-        return PERSONAL_PREFIX + hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:40] + "."
+        return cls._personal_prefix_root + hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:40] + "."
+
+    def _scope_location(self, user_id: str, scope: Literal["personal", "shared"]) -> tuple[str, str, str | None]:
+        if scope == "shared":
+            return self._shared_prefix, self._shared_namespace, None
+        return self._personal_prefix(user_id), self._personal_namespace, user_id
+
+    def _lock_scope(self, user_id: str, scope: Literal["personal", "shared"]) -> None:
+        lock_name = f"{self._lock_prefix}:{scope}:{'' if scope == 'shared' else user_id}"
+        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key(lock_name),))
 
     def _read_catalog(self, prefix: str, namespace: str, expected_user_id: str | None) -> tuple[int, list[dict[str, Any]]]:
         row, value = read_latest_revisioned_ws_config(self.db, prefix, error_code="INVALID_REQUEST")
@@ -456,9 +476,28 @@ class ChecklistPresetStore:
         )
         return int(value["revision"]), list(value["presets"])
 
+    def _write_catalog(
+        self,
+        prefix: str,
+        namespace: str,
+        scope: Literal["personal", "shared"],
+        user_id: str,
+        next_rev: int,
+        next_presets: list[dict[str, Any]],
+    ) -> None:
+        catalog_payload: dict[str, Any] = {
+            "namespace": namespace,
+            "schema_version": 1,
+            "revision": next_rev,
+            "presets": next_presets,
+        }
+        if scope == "personal":
+            catalog_payload["user_id"] = user_id
+        write_revisioned_ws_config(self.db, prefix, next_rev, catalog_payload)
+
     def list_presets(self, user_id: str) -> dict[str, Any]:
-        p_rev, personal = self._read_catalog(self._personal_prefix(user_id), PERSONAL_NAMESPACE, user_id)
-        s_rev, shared = self._read_catalog(SHARED_PREFIX, SHARED_NAMESPACE, None)
+        p_rev, personal = self._read_catalog(self._personal_prefix(user_id), self._personal_namespace, user_id)
+        s_rev, shared = self._read_catalog(self._shared_prefix, self._shared_namespace, None)
         personal.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
         shared.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
         return {
@@ -467,6 +506,90 @@ class ChecklistPresetStore:
             "personal_revision": p_rev,
             "shared_revision": s_rev,
         }
+
+    def _upsert_preset(
+        self,
+        user_id: str,
+        actor_label: str,
+        *,
+        scope: Literal["personal", "shared"],
+        preset_id: str | None,
+        record_fields: dict[str, Any],
+        source_project_name: str,
+        source_block_name: str,
+    ) -> dict[str, Any]:
+        strip = scope == "shared"
+        prefix, namespace, expected_uid = self._scope_location(user_id, scope)
+        self._lock_scope(user_id, scope)
+
+        cur_rev, presets = self._read_catalog(prefix, namespace, expected_uid)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        target_id = _safe_str(preset_id, 80) or str(uuid4())
+        existing = next((p for p in presets if p.get("id") == target_id), None)
+        if existing is None and len(presets) >= MAX_PRESETS_PER_SCOPE:
+            raise ReviewError("INVALID_REQUEST", self._max_presets_msg)
+
+        record: dict[str, Any] = {
+            "id": target_id,
+            "scope": scope,
+            **record_fields,
+            "design_stripped": strip,
+            "source_project_name": "" if strip else _safe_str(source_project_name, 160),
+            "source_block_name": "" if strip else _safe_str(source_block_name, 160),
+            "created_by": existing.get("created_by") if existing else (actor_label or user_id),
+            "updated_by": actor_label or user_id,
+            "created_at": existing.get("created_at") if existing else now_iso,
+            "updated_at": now_iso,
+        }
+        if len(canonical_json(record)) > MAX_PRESET_JSON_BYTES:
+            raise ReviewError("INVALID_REQUEST", self._size_limit_msg)
+
+        next_presets = [record if p.get("id") == target_id else p for p in presets]
+        if existing is None:
+            next_presets.insert(0, record)
+
+        next_rev = cur_rev + 1
+        self._write_catalog(prefix, namespace, scope, user_id, next_rev, next_presets)
+        return {"preset": record, "revision": next_rev}
+
+    def delete_preset(
+        self,
+        user_id: str,
+        *,
+        scope: Literal["personal", "shared"],
+        is_admin: bool,
+        preset_id: str,
+    ) -> dict[str, Any]:
+        if scope == "shared" and not is_admin:
+            raise ReviewError("FORBIDDEN", self._delete_forbidden_msg)
+        target_id = _safe_str(preset_id, 80)
+        check(len(target_id) >= 1, "INVALID_REQUEST", "Preset ID is required.")
+        prefix, namespace, expected_uid = self._scope_location(user_id, scope)
+        self._lock_scope(user_id, scope)
+
+        cur_rev, presets = self._read_catalog(prefix, namespace, expected_uid)
+        next_presets = [p for p in presets if p.get("id") != target_id]
+        if len(next_presets) == len(presets):
+            raise ReviewError("NOT_FOUND", self._not_found_msg)
+
+        next_rev = cur_rev + 1
+        self._write_catalog(prefix, namespace, scope, user_id, next_rev, next_presets)
+        return {"deleted_id": target_id, "revision": next_rev}
+
+
+class ChecklistPresetStore(_RevisionedPresetStoreBase):
+    """Revisioned WS_CONFIG store for personal and admin-shared Floorplan checklist presets."""
+
+    _personal_prefix_root = PERSONAL_PREFIX
+    _shared_prefix = SHARED_PREFIX
+    _personal_namespace = PERSONAL_NAMESPACE
+    _shared_namespace = SHARED_NAMESPACE
+    _lock_prefix = "fp-checklist-presets"
+    _publish_forbidden_msg = "Administrator access is required to publish shared checklist presets."
+    _delete_forbidden_msg = "Administrator access is required to delete shared checklist presets."
+    _max_presets_msg = f"Up to {MAX_PRESETS_PER_SCOPE} presets are allowed per scope."
+    _size_limit_msg = "Checklist preset payload exceeds the 256 KiB safety limit."
+    _not_found_msg = "Checklist preset not found."
 
     def save_preset(
         self,
@@ -487,7 +610,7 @@ class ChecklistPresetStore:
         source_block_name: str = "",
     ) -> dict[str, Any]:
         if scope == "shared" and not is_admin:
-            raise ReviewError("FORBIDDEN", "Administrator access is required to publish shared checklist presets.")
+            raise ReviewError("FORBIDDEN", self._publish_forbidden_msg)
         cleaned_name = _safe_str(name, 120)
         check(len(cleaned_name) >= 1, "INVALID_REQUEST", "Preset name is required.")
         cleaned_desc = _safe_str(description, 500)
@@ -510,90 +633,24 @@ class ChecklistPresetStore:
         if sanitized_tpl is None and not sanitized_views and not sanitized_custom and not sanitized_ahb:
             raise ReviewError("INVALID_REQUEST", "Select at least one checklist template or view setting to save.")
 
-        prefix = SHARED_PREFIX if scope == "shared" else self._personal_prefix(user_id)
-        namespace = SHARED_NAMESPACE if scope == "shared" else PERSONAL_NAMESPACE
-        lock_name = f"fp-checklist-presets:{scope}:{'' if scope == 'shared' else user_id}"
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key(lock_name),))
-
-        cur_rev, presets = self._read_catalog(prefix, namespace, None if scope == "shared" else user_id)
-        now_iso = datetime.now(timezone.utc).isoformat()
-        target_id = _safe_str(preset_id, 80) or str(uuid4())
-        existing = next((p for p in presets if p.get("id") == target_id), None)
-        if existing is None and len(presets) >= MAX_PRESETS_PER_SCOPE:
-            raise ReviewError("INVALID_REQUEST", f"Up to {MAX_PRESETS_PER_SCOPE} presets are allowed per scope.")
-
-        summary = summarize_reusable_settings(sanitized_views, sanitized_custom, sanitized_ahb)
-        record: dict[str, Any] = {
-            "id": target_id,
-            "scope": scope,
-            "name": cleaned_name,
-            "description": cleaned_desc,
-            "scope_kind": scope_kind,
-            "checklist_template": sanitized_tpl,
-            "checklist_views": sanitized_views,
-            "custom_views": sanitized_custom,
-            "ahb_sram_list": sanitized_ahb,
-            "summary": summary,
-            "design_stripped": strip,
-            "source_project_name": "" if strip else _safe_str(source_project_name, 160),
-            "source_block_name": "" if strip else _safe_str(source_block_name, 160),
-            "created_by": existing.get("created_by") if existing else (actor_label or user_id),
-            "updated_by": actor_label or user_id,
-            "created_at": existing.get("created_at") if existing else now_iso,
-            "updated_at": now_iso,
-        }
-        if len(canonical_json(record)) > MAX_PRESET_JSON_BYTES:
-            raise ReviewError("INVALID_REQUEST", "Checklist preset payload exceeds the 256 KiB safety limit.")
-
-        next_presets = [record if p.get("id") == target_id else p for p in presets]
-        if existing is None:
-            next_presets.insert(0, record)
-
-        next_rev = cur_rev + 1
-        catalog_payload: dict[str, Any] = {
-            "namespace": namespace,
-            "schema_version": 1,
-            "revision": next_rev,
-            "presets": next_presets,
-        }
-        if scope == "personal":
-            catalog_payload["user_id"] = user_id
-        write_revisioned_ws_config(self.db, prefix, next_rev, catalog_payload)
-        return {"preset": record, "revision": next_rev}
-
-    def delete_preset(
-        self,
-        user_id: str,
-        *,
-        scope: Literal["personal", "shared"],
-        is_admin: bool,
-        preset_id: str,
-    ) -> dict[str, Any]:
-        if scope == "shared" and not is_admin:
-            raise ReviewError("FORBIDDEN", "Administrator access is required to delete shared checklist presets.")
-        target_id = _safe_str(preset_id, 80)
-        check(len(target_id) >= 1, "INVALID_REQUEST", "Preset ID is required.")
-        prefix = SHARED_PREFIX if scope == "shared" else self._personal_prefix(user_id)
-        namespace = SHARED_NAMESPACE if scope == "shared" else PERSONAL_NAMESPACE
-        lock_name = f"fp-checklist-presets:{scope}:{'' if scope == 'shared' else user_id}"
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key(lock_name),))
-
-        cur_rev, presets = self._read_catalog(prefix, namespace, None if scope == "shared" else user_id)
-        next_presets = [p for p in presets if p.get("id") != target_id]
-        if len(next_presets) == len(presets):
-            raise ReviewError("NOT_FOUND", "Checklist preset not found.")
-
-        next_rev = cur_rev + 1
-        catalog_payload: dict[str, Any] = {
-            "namespace": namespace,
-            "schema_version": 1,
-            "revision": next_rev,
-            "presets": next_presets,
-        }
-        if scope == "personal":
-            catalog_payload["user_id"] = user_id
-        write_revisioned_ws_config(self.db, prefix, next_rev, catalog_payload)
-        return {"deleted_id": target_id, "revision": next_rev}
+        return self._upsert_preset(
+            user_id,
+            actor_label,
+            scope=scope,
+            preset_id=preset_id,
+            record_fields={
+                "name": cleaned_name,
+                "description": cleaned_desc,
+                "scope_kind": scope_kind,
+                "checklist_template": sanitized_tpl,
+                "checklist_views": sanitized_views,
+                "custom_views": sanitized_custom,
+                "ahb_sram_list": sanitized_ahb,
+                "summary": summarize_reusable_settings(sanitized_views, sanitized_custom, sanitized_ahb),
+            },
+            source_project_name=source_project_name,
+            source_block_name=source_block_name,
+        )
 
 
 def sanitize_viewer_preset_views(
@@ -669,42 +726,19 @@ def summarize_viewer_preset_views(views: list[dict[str, Any]]) -> dict[str, Any]
     }
 
 
-class ViewerPresetStore:
+class ViewerPresetStore(_RevisionedPresetStoreBase):
     """Revisioned WS_CONFIG store for personal and admin-shared Floorplan viewer presets."""
 
-    def __init__(self, db):
-        self.db = db
-
-    @staticmethod
-    def _personal_prefix(user_id: str) -> str:
-        check(isinstance(user_id, str) and 1 <= len(user_id) <= 200, "UNAUTHORIZED")
-        return VIEWER_PERSONAL_PREFIX + hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:40] + "."
-
-    def _read_catalog(self, prefix: str, namespace: str, expected_user_id: str | None) -> tuple[int, list[dict[str, Any]]]:
-        row, value = read_latest_revisioned_ws_config(self.db, prefix, error_code="INVALID_REQUEST")
-        if row is None or value is None:
-            return 0, []
-        check(
-            isinstance(value, dict)
-            and value.get("namespace") == namespace
-            and isinstance(value.get("revision"), int)
-            and isinstance(value.get("presets"), list)
-            and (expected_user_id is None or value.get("user_id") == expected_user_id),
-            "INVALID_REQUEST",
-        )
-        return int(value["revision"]), list(value["presets"])
-
-    def list_presets(self, user_id: str) -> dict[str, Any]:
-        p_rev, personal = self._read_catalog(self._personal_prefix(user_id), VIEWER_PERSONAL_NAMESPACE, user_id)
-        s_rev, shared = self._read_catalog(VIEWER_SHARED_PREFIX, VIEWER_SHARED_NAMESPACE, None)
-        personal.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
-        shared.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
-        return {
-            "personal": personal,
-            "shared": shared,
-            "personal_revision": p_rev,
-            "shared_revision": s_rev,
-        }
+    _personal_prefix_root = VIEWER_PERSONAL_PREFIX
+    _shared_prefix = VIEWER_SHARED_PREFIX
+    _personal_namespace = VIEWER_PERSONAL_NAMESPACE
+    _shared_namespace = VIEWER_SHARED_NAMESPACE
+    _lock_prefix = "fp-viewer-presets"
+    _publish_forbidden_msg = "Administrator access is required to publish shared viewer presets."
+    _delete_forbidden_msg = "Administrator access is required to delete shared viewer presets."
+    _max_presets_msg = f"Up to {MAX_PRESETS_PER_SCOPE} viewer presets are allowed per scope."
+    _size_limit_msg = "Viewer preset payload exceeds the 256 KiB safety limit."
+    _not_found_msg = "Viewer preset not found."
 
     def save_preset(
         self,
@@ -723,7 +757,7 @@ class ViewerPresetStore:
         source_block_name: str = "",
     ) -> dict[str, Any]:
         if scope == "shared" and not is_admin:
-            raise ReviewError("FORBIDDEN", "Administrator access is required to publish shared viewer presets.")
+            raise ReviewError("FORBIDDEN", self._publish_forbidden_msg)
         cleaned_name = _safe_str(name, 120)
         check(len(cleaned_name) >= 1, "INVALID_REQUEST", "Preset name is required.")
         cleaned_desc = _safe_str(description, 500)
@@ -735,85 +769,19 @@ class ViewerPresetStore:
             raise ReviewError("INVALID_REQUEST", "At least one viewer view configuration is required.")
 
         active_idx = max(0, min(len(sanitized_views) - 1, int(active_view_index or 0)))
-        prefix = VIEWER_SHARED_PREFIX if scope == "shared" else self._personal_prefix(user_id)
-        namespace = VIEWER_SHARED_NAMESPACE if scope == "shared" else VIEWER_PERSONAL_NAMESPACE
-        lock_name = f"fp-viewer-presets:{scope}:{'' if scope == 'shared' else user_id}"
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key(lock_name),))
-
-        cur_rev, presets = self._read_catalog(prefix, namespace, None if scope == "shared" else user_id)
-        now_iso = datetime.now(timezone.utc).isoformat()
-        target_id = _safe_str(preset_id, 80) or str(uuid4())
-        existing = next((p for p in presets if p.get("id") == target_id), None)
-        if existing is None and len(presets) >= MAX_PRESETS_PER_SCOPE:
-            raise ReviewError("INVALID_REQUEST", f"Up to {MAX_PRESETS_PER_SCOPE} viewer presets are allowed per scope.")
-
-        summary = summarize_viewer_preset_views(sanitized_views)
-        record: dict[str, Any] = {
-            "id": target_id,
-            "scope": scope,
-            "preset_kind": kind,
-            "name": cleaned_name,
-            "description": cleaned_desc,
-            "views": sanitized_views,
-            "active_view_index": active_idx,
-            "summary": summary,
-            "design_stripped": strip,
-            "source_project_name": "" if strip else _safe_str(source_project_name, 160),
-            "source_block_name": "" if strip else _safe_str(source_block_name, 160),
-            "created_by": existing.get("created_by") if existing else (actor_label or user_id),
-            "updated_by": actor_label or user_id,
-            "created_at": existing.get("created_at") if existing else now_iso,
-            "updated_at": now_iso,
-        }
-        if len(canonical_json(record)) > MAX_PRESET_JSON_BYTES:
-            raise ReviewError("INVALID_REQUEST", "Viewer preset payload exceeds the 256 KiB safety limit.")
-
-        next_presets = [record if p.get("id") == target_id else p for p in presets]
-        if existing is None:
-            next_presets.insert(0, record)
-
-        next_rev = cur_rev + 1
-        catalog_payload: dict[str, Any] = {
-            "namespace": namespace,
-            "schema_version": 1,
-            "revision": next_rev,
-            "presets": next_presets,
-        }
-        if scope == "personal":
-            catalog_payload["user_id"] = user_id
-        write_revisioned_ws_config(self.db, prefix, next_rev, catalog_payload)
-        return {"preset": record, "revision": next_rev}
-
-    def delete_preset(
-        self,
-        user_id: str,
-        *,
-        scope: Literal["personal", "shared"],
-        is_admin: bool,
-        preset_id: str,
-    ) -> dict[str, Any]:
-        if scope == "shared" and not is_admin:
-            raise ReviewError("FORBIDDEN", "Administrator access is required to delete shared viewer presets.")
-        target_id = _safe_str(preset_id, 80)
-        check(len(target_id) >= 1, "INVALID_REQUEST", "Preset ID is required.")
-        prefix = VIEWER_SHARED_PREFIX if scope == "shared" else self._personal_prefix(user_id)
-        namespace = VIEWER_SHARED_NAMESPACE if scope == "shared" else VIEWER_PERSONAL_NAMESPACE
-        lock_name = f"fp-viewer-presets:{scope}:{'' if scope == 'shared' else user_id}"
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key(lock_name),))
-
-        cur_rev, presets = self._read_catalog(prefix, namespace, None if scope == "shared" else user_id)
-        next_presets = [p for p in presets if p.get("id") != target_id]
-        if len(next_presets) == len(presets):
-            raise ReviewError("NOT_FOUND", "Viewer preset not found.")
-
-        next_rev = cur_rev + 1
-        catalog_payload: dict[str, Any] = {
-            "namespace": namespace,
-            "schema_version": 1,
-            "revision": next_rev,
-            "presets": next_presets,
-        }
-        if scope == "personal":
-            catalog_payload["user_id"] = user_id
-        write_revisioned_ws_config(self.db, prefix, next_rev, catalog_payload)
-        return {"deleted_id": target_id, "revision": next_rev}
+        return self._upsert_preset(
+            user_id,
+            actor_label,
+            scope=scope,
+            preset_id=preset_id,
+            record_fields={
+                "preset_kind": kind,
+                "name": cleaned_name,
+                "description": cleaned_desc,
+                "views": sanitized_views,
+                "active_view_index": active_idx,
+                "summary": summarize_viewer_preset_views(sanitized_views),
+            },
+            source_project_name=source_project_name,
+            source_block_name=source_block_name,
+        )

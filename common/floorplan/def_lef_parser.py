@@ -424,10 +424,7 @@ def parse_def_with_all_packs(
             ff_cell_count += ff_part
             lat_cell_count += lat_part
 
-    def _start_gz_comp_workers() -> None:
-        nonlocal gz_comp_task_q, gz_comp_out_q, gz_comp_procs
-        if gz_comp_procs:
-            return
+    def _populate_fork_ctx() -> None:
         die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, inv_nx, inv_ny, c_span_x, c_span_y, pos_q = _grid_factors()
         _FORK_CTX.clear()
         _FORK_CTX.update(
@@ -467,6 +464,68 @@ def parse_def_with_all_packs(
             mbist_index=mbist_index,
             bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
         )
+
+    def _process_stream_comp_block(work_bytes: bytes) -> None:
+        nonlocal std_cell_count, std_cell_area, ignored_cell_count, ff_cell_count, lat_cell_count
+        die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, inv_nx, inv_ny, c_span_x, c_span_y, pos_q = _grid_factors()
+        c, a, ign, ffc, latc = _process_components_block(
+            work_bytes,
+            master_cache=master_cache,
+            lef_macros=lef_macros,
+            classifier=macro_classifier,
+            default_classifier=default_classifier,
+            cell_classifier=cell_classifier,
+            default_cell_classifier=default_cell_classifier,
+            ignored_inst_prefixes_b=ignored_inst_prefixes_b,
+            has_ignored_inst_prefixes=has_ignored_inst_prefixes,
+            scope_kind=scope_kind,
+            exact_macro_b_set=exact_macro_b_set,
+            has_exact_macros=has_exact_macros,
+            bist_b_lookup=bist_b_lookup,
+            has_bist=has_bist,
+            dbu=dbu,
+            die_x0_i=die_x0_i,
+            die_y0_i=die_y0_i,
+            inv_span_x_grid=inv_gx,
+            inv_span_y_grid=inv_gy,
+            inv_span_x_tile=inv_tx,
+            inv_span_y_tile=inv_ty,
+            grid_size=grid_size,
+            sep_b=sep_b,
+            macros_out=macros,
+            density_out=density,
+            mod_accs=mod_accs,
+            vt_outs=vt_outs_stream,
+            drv_sub1x_out=drv_sub1x,
+            drv_d1_d3_out=drv_d1_d3,
+            drv_d4_plus_out=drv_d4_plus,
+            cell_pack_collector=stream_cp_collector,
+            cell_name_collector=stream_cn_collector,
+            inv_span_x_name=inv_nx,
+            inv_span_y_name=inv_ny,
+            chunk_span_x=c_span_x,
+            chunk_span_y=c_span_y,
+            pos_quantum=pos_q,
+            cell_hier_depth=cell_hier_depth,
+            mbist_ctrl_re=mbist_ctrl_re,
+            controller_cells_out=controller_cells,
+            mbist_index=mbist_index,
+            mbist_seq_hashes_out=stream_seq_hashes,
+            mbist_exc_hashes_out=stream_exc_hashes,
+            mbist_exc_pids_out=stream_exc_pids,
+            bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
+        )
+        std_cell_count += c
+        std_cell_area += a
+        ignored_cell_count += ign
+        ff_cell_count += ffc
+        lat_cell_count += latc
+
+    def _start_gz_comp_workers() -> None:
+        nonlocal gz_comp_task_q, gz_comp_out_q, gz_comp_procs
+        if gz_comp_procs:
+            return
+        _populate_fork_ctx()
         ctx_mp = mp.get_context("fork")
         gz_comp_task_q = ctx_mp.Queue(maxsize=n_workers_cfg * 2)
         gz_comp_out_q = ctx_mp.Queue()
@@ -664,63 +723,11 @@ def parse_def_with_all_packs(
                         continue
 
                     # Streaming single-process bytes fast path (for < 8 MiB .def or non-fork OS)
-                    die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, inv_nx, inv_ny, c_span_x, c_span_y, pos_q = _grid_factors()
                     if end_m is None:
                         work = comp_rem + buf[pos:]
                         last_semi = work.rfind(b";")
                         if last_semi >= 0:
-                            c, a, ign, ffc, latc = _process_components_block(
-                                work[: last_semi + 1],
-                                master_cache=master_cache,
-                                lef_macros=lef_macros,
-                                classifier=macro_classifier,
-                                default_classifier=default_classifier,
-                                cell_classifier=cell_classifier,
-                                default_cell_classifier=default_cell_classifier,
-                                ignored_inst_prefixes_b=ignored_inst_prefixes_b,
-                                has_ignored_inst_prefixes=has_ignored_inst_prefixes,
-                                scope_kind=scope_kind,
-                                exact_macro_b_set=exact_macro_b_set,
-                                has_exact_macros=has_exact_macros,
-                                bist_b_lookup=bist_b_lookup,
-                                has_bist=has_bist,
-                                dbu=dbu,
-                                die_x0_i=die_x0_i,
-                                die_y0_i=die_y0_i,
-                                inv_span_x_grid=inv_gx,
-                                inv_span_y_grid=inv_gy,
-                                inv_span_x_tile=inv_tx,
-                                inv_span_y_tile=inv_ty,
-                                grid_size=grid_size,
-                                sep_b=sep_b,
-                                macros_out=macros,
-                                density_out=density,
-                                mod_accs=mod_accs,
-                                vt_outs=vt_outs_stream,
-                                drv_sub1x_out=drv_sub1x,
-                                drv_d1_d3_out=drv_d1_d3,
-                                drv_d4_plus_out=drv_d4_plus,
-                                cell_pack_collector=stream_cp_collector,
-                                cell_name_collector=stream_cn_collector,
-                                inv_span_x_name=inv_nx,
-                                inv_span_y_name=inv_ny,
-                                chunk_span_x=c_span_x,
-                                chunk_span_y=c_span_y,
-                                pos_quantum=pos_q,
-                                cell_hier_depth=cell_hier_depth,
-                                mbist_ctrl_re=mbist_ctrl_re,
-                                controller_cells_out=controller_cells,
-                                mbist_index=mbist_index,
-                                mbist_seq_hashes_out=stream_seq_hashes,
-                                mbist_exc_hashes_out=stream_exc_hashes,
-                                mbist_exc_pids_out=stream_exc_pids,
-                                bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
-                            )
-                            std_cell_count += c
-                            std_cell_area += a
-                            ignored_cell_count += ign
-                            ff_cell_count += ffc
-                            lat_cell_count += latc
+                            _process_stream_comp_block(work[: last_semi + 1])
                             comp_rem = work[last_semi + 1 :]
                         else:
                             comp_rem = work
@@ -731,58 +738,7 @@ def parse_def_with_all_packs(
                     work = comp_rem + buf[pos : end_m.start()]
                     comp_rem = b""
                     if work:
-                        c, a, ign, ffc, latc = _process_components_block(
-                            work,
-                            master_cache=master_cache,
-                            lef_macros=lef_macros,
-                            classifier=macro_classifier,
-                            default_classifier=default_classifier,
-                            cell_classifier=cell_classifier,
-                            default_cell_classifier=default_cell_classifier,
-                            ignored_inst_prefixes_b=ignored_inst_prefixes_b,
-                            has_ignored_inst_prefixes=has_ignored_inst_prefixes,
-                            scope_kind=scope_kind,
-                            exact_macro_b_set=exact_macro_b_set,
-                            has_exact_macros=has_exact_macros,
-                            bist_b_lookup=bist_b_lookup,
-                            has_bist=has_bist,
-                            dbu=dbu,
-                            die_x0_i=die_x0_i,
-                            die_y0_i=die_y0_i,
-                            inv_span_x_grid=inv_gx,
-                            inv_span_y_grid=inv_gy,
-                            inv_span_x_tile=inv_tx,
-                            inv_span_y_tile=inv_ty,
-                            grid_size=grid_size,
-                            sep_b=sep_b,
-                            macros_out=macros,
-                            density_out=density,
-                            mod_accs=mod_accs,
-                            vt_outs=vt_outs_stream,
-                            drv_sub1x_out=drv_sub1x,
-                            drv_d1_d3_out=drv_d1_d3,
-                            drv_d4_plus_out=drv_d4_plus,
-                            cell_pack_collector=stream_cp_collector,
-                            cell_name_collector=stream_cn_collector,
-                            inv_span_x_name=inv_nx,
-                            inv_span_y_name=inv_ny,
-                            chunk_span_x=c_span_x,
-                            chunk_span_y=c_span_y,
-                            pos_quantum=pos_q,
-                            cell_hier_depth=cell_hier_depth,
-                            mbist_ctrl_re=mbist_ctrl_re,
-                            controller_cells_out=controller_cells,
-                            mbist_index=mbist_index,
-                            mbist_seq_hashes_out=stream_seq_hashes,
-                            mbist_exc_hashes_out=stream_exc_hashes,
-                            mbist_exc_pids_out=stream_exc_pids,
-                            bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
-                        )
-                        std_cell_count += c
-                        std_cell_area += a
-                        ignored_cell_count += ign
-                        ff_cell_count += ffc
-                        lat_cell_count += latc
+                        _process_stream_comp_block(work)
                     if not is_gz:
                         comp_ranges.append((comp_start_abs, buf_abs_start + end_m.start()))
                     saw_components_stream = True
@@ -942,7 +898,6 @@ def parse_def_with_all_packs(
 
     # Execute parallel fork range workers for large uncompressed DEF COMPONENTS
     if can_fork and comp_ranges:
-        die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, inv_nx, inv_ny, c_span_x, c_span_y, pos_q = _grid_factors()
         n_workers = min(workers or (os.cpu_count() or 4), 16)
         total_comp_bytes = sum(max(0, e - s) for s, e in comp_ranges)
         sub_ranges = _split_semicolon_ranges(
@@ -952,44 +907,7 @@ def parse_def_with_all_packs(
             min_slice_bytes=max(1024 * 1024, min(4 * 1024 * 1024, total_comp_bytes // max(1, n_workers))),
         )
 
-        _FORK_CTX.clear()
-        _FORK_CTX.update(
-            def_path=def_path,
-            grid_size=grid_size,
-            master_seed=master_seed,
-            lef_macros=lef_macros,
-            classifier=macro_classifier,
-            default_classifier=default_classifier,
-            cell_classifier=cell_classifier,
-            default_cell_classifier=default_cell_classifier,
-            ignored_inst_prefixes_b=ignored_inst_prefixes_b,
-            has_ignored_inst_prefixes=has_ignored_inst_prefixes,
-            scope_kind=scope_kind,
-            exact_macro_b_set=exact_macro_b_set,
-            has_exact_macros=has_exact_macros,
-            bist_b_lookup=bist_b_lookup,
-            has_bist=has_bist,
-            dbu=dbu,
-            die_x0_i=die_x0_i,
-            die_y0_i=die_y0_i,
-            inv_span_x_grid=inv_gx,
-            inv_span_y_grid=inv_gy,
-            inv_span_x_tile=inv_tx,
-            inv_span_y_tile=inv_ty,
-            sep_b=sep_b,
-            include_cell_pack=include_cell_pack,
-            include_pin_pack=want_pin_collect,
-            include_cell_name_pack=include_cell_name_pack,
-            inv_span_x_name=inv_nx,
-            inv_span_y_name=inv_ny,
-            chunk_span_x=c_span_x,
-            chunk_span_y=c_span_y,
-            pos_quantum=pos_q,
-            cell_hier_depth=cell_hier_depth,
-            mbist_ctrl_re=mbist_ctrl_re,
-            mbist_index=mbist_index,
-            bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
-        )
+        _populate_fork_ctx()
         try:
             ctx_mp = mp.get_context("fork")
             with ctx_mp.Pool(processes=min(len(sub_ranges), n_workers)) as pool:

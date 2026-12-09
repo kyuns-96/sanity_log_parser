@@ -14,7 +14,8 @@ import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from './netRouteP
 import { PinOverlayRenderer, type PinColorMode } from './pinGl'
 import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore, ResolvedInstancePins } from './pinPack'
 import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary } from './routingPack'
-import { buildVtLegendSpec, computeDensityDeltaMap, computeDensityMap, formatVtPct, hasDriveHeatmapData, hasVtHeatmapData, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from './densityMap'
+import { buildVtLegendSpec, computeDensityDeltaMap, computeDensityMap, hasDriveHeatmapData, hasVtHeatmapData, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from './densityMap'
+import { useVtTargetEditor } from './VtTargetEditor'
 import { buildRulerObstacles, type RulerDragGuide, type RulerItem, type RulerSnapResult } from './rulerGeometry'
 import { extractPtLookupCandidates, resolvePtTimingPaths, type PtTimingPath, type ResolvedPtTimingPath } from './ptTiming'
 import type { CellKindFilter, CellNamePackStore, ResolvedCellNameEntry } from './cellNamePack'
@@ -746,10 +747,23 @@ export function FloorplanCanvas({
     onVtSplitLlpChange?.(next)
     if (!next) setVtFocusClass('all')
   }
-  const [vtTargetDraft, setVtTargetDraft] = useState<string>(() => (targetLvtPct != null ? formatVtPct(targetLvtPct) : ''))
-  const [vtTargetSaving, setVtTargetSaving] = useState(false)
-  const [vtTargetSavedFlash, setVtTargetSavedFlash] = useState(false)
-  const vtTargetFlashTimerRef = useRef<number | null>(null)
+  const {
+    vtTargetDraft,
+    setVtTargetDraft,
+    vtTargetSaving,
+    vtTargetSavedFlash,
+    setVtTargetSavedFlash,
+    canPersistTargetLvt,
+    parsedVtTargetDraft,
+    vtTargetDirty,
+    commitVtTarget,
+  } = useVtTargetEditor({
+    targetLvtPct,
+    resetKey: scene.design_name,
+    canEditTargetLvt,
+    canWrite,
+    onSaveTargetLvtPct,
+  })
   const [driveFocusBucket, setDriveFocusBucket] = useState<DriveFocusBucket>('all')
   const [driveMinPct, setDriveMinPct] = useState<number>(0)
   const [routingLayerId, setRoutingLayerId] = useState<number>(0)
@@ -763,46 +777,9 @@ export function FloorplanCanvas({
   useEffect(() => {
     if (!vtSplitLlp) setVtFocusClass('all')
   }, [vtSplitLlp])
-  useEffect(() => {
-    setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
-  }, [targetLvtPct, scene.design_name])
-  useEffect(() => () => {
-    if (vtTargetFlashTimerRef.current !== null) window.clearTimeout(vtTargetFlashTimerRef.current)
-  }, [])
-  const canPersistTargetLvt = Boolean((canEditTargetLvt ?? canWrite) && onSaveTargetLvtPct)
-  const parsedVtTargetDraft = useMemo(() => {
-    const trimmed = vtTargetDraft.trim()
-    if (!trimmed) return null
-    const n = Number(trimmed)
-    if (!Number.isFinite(n) || n < 0.1 || n > 100) return undefined
-    return Math.round(n * 10) / 10
-  }, [vtTargetDraft])
   const effectiveTargetLvtPct = captureViewState
     ? (targetLvtPct ?? null)
     : (parsedVtTargetDraft === undefined ? (targetLvtPct ?? null) : parsedVtTargetDraft)
-  const vtTargetDirty =
-    parsedVtTargetDraft !== undefined
-    && parsedVtTargetDraft !== null
-    && parsedVtTargetDraft !== (targetLvtPct ?? null)
-  const commitVtTarget = async (nextVal: number | null) => {
-    if (!canPersistTargetLvt || !onSaveTargetLvtPct || vtTargetSaving) return
-    if (nextVal === (targetLvtPct ?? null)) {
-      setVtTargetDraft(nextVal != null ? formatVtPct(nextVal) : '')
-      return
-    }
-    setVtTargetSaving(true)
-    try {
-      await onSaveTargetLvtPct(nextVal)
-      setVtTargetDraft(nextVal != null ? formatVtPct(nextVal) : '')
-      setVtTargetSavedFlash(true)
-      if (vtTargetFlashTimerRef.current !== null) window.clearTimeout(vtTargetFlashTimerRef.current)
-      vtTargetFlashTimerRef.current = window.setTimeout(() => setVtTargetSavedFlash(false), 1600)
-    } catch {
-      setVtTargetDraft(targetLvtPct != null ? formatVtPct(targetLvtPct) : '')
-    } finally {
-      setVtTargetSaving(false)
-    }
-  }
   useEffect(() => {
     if (!routingPackStore) {
       setRoutingLayerId(0)

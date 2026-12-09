@@ -179,12 +179,6 @@
   flex-wrap: wrap;
   min-height: 22px;
 }
-.fp-cts-tree-scroll.is-sidebar {
-  flex: none;
-  height: 266px;
-  overflow-x: auto;
-  overflow-y: hidden;
-}
 .fp-cts-tree-viewport.is-sidebar {
   flex: none;
   height: 312px;
@@ -199,12 +193,6 @@
 }
 .fp-cts-tree-viewport.fp-cts-domain-scroll.is-sidebar.is-expanded {
   height: 420px;
-}
-.fp-cts-tree-scroll.fp-cts-domain-scroll.is-sidebar {
-  height: auto;
-  min-height: 210px;
-  max-height: 280px;
-  overflow: auto;
 }
 .fp-cts-hist-wrap.is-sidebar {
   flex: none;
@@ -358,7 +346,6 @@
 :root[data-theme='dark'] .fp-cts-dom-badge.is-g { fill: #d8b4fe; }
 :root[data-theme='dark'] .fp-cts-dom-oob-bg { fill: rgba(239, 68, 68, 0.22); }
 :root[data-theme='dark'] .fp-cts-dom-oob { fill: #fca5a5; }
-:root[data-theme='dark'] .fp-cts-hud-toggle button.is-on { box-shadow: 0 1px 2px rgba(2, 6, 23, 0.32); }
 
 /* ── Viewer Preset Toolbar Popover ───────────────────────────────────────── */
 .fp-vpreset-popover {
@@ -1314,7 +1301,6 @@
   margin-left: auto;
 }
 
-
 /* ── Split Window Compare Layout & Right-click Context Menu ───────────────────────── */
 .fp-workspace-grid.is-split {
   align-items: stretch;
@@ -1366,12 +1352,6 @@
 }
 .fp-split-workspace.is-split {
   gap: 6px;
-}
-
-.fp-split-tabbar-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .fp-split-bar {
@@ -1539,7 +1519,6 @@
   min-height: 0;
   height: 100%;
 }
-
 
 /* ── CTS Target Clock Multi-Select Web Menu & Longest Path Overlay ── */
 .fp-cts-target-popover {

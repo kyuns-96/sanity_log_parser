@@ -155,96 +155,6 @@
 :root[data-theme='dark'] .fp-top-kpi-chip.is-warn { color: #fbbf24; }
 :root[data-theme='dark'] .fp-top-kpi-chip.is-danger { color: #f87171; }
 
-.fp-top-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border);
-  background: var(--card);
-}
-.fp-top-toolbar-group {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.fp-top-tbtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--background);
-  color: var(--foreground);
-  font-size: var(--text-caption);
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.fp-top-tbtn:hover:not(:disabled) { border-color: var(--primary); background: var(--surface-soft); }
-.fp-top-tbtn:disabled { opacity: 0.4; cursor: not-allowed; }
-.fp-top-tbtn.is-active {
-  border-color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 14%, var(--background));
-  color: var(--primary);
-}
-.fp-top-snap-select {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--background);
-  color: var(--muted-foreground);
-  font-size: var(--text-caption);
-}
-.fp-top-snap-select select {
-  border: none;
-  background: transparent;
-  color: var(--foreground);
-  font-size: var(--text-caption);
-  font-weight: 600;
-  outline: none;
-}
-.fp-top-zoom-pill {
-  padding: 0 7px;
-  font-family: var(--font-mono);
-  font-size: var(--text-caption);
-  color: var(--muted-foreground);
-}
-
-.fp-top-layer-wrap { position: relative; }
-.fp-top-layer-popover {
-  position: absolute;
-  top: 32px;
-  right: 0;
-  z-index: 30;
-  min-width: 210px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--card);
-  box-shadow: 0 8px 24px rgb(15 23 42 / 22%);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.fp-top-layer-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: var(--text-caption);
-  color: var(--foreground);
-  cursor: pointer;
-}
-
 .fp-top-stage {
   position: relative;
   flex: 1;
@@ -281,28 +191,6 @@
   background: var(--surface-soft);
   color: var(--text-secondary);
 }
-
-.fp-top-legend-pill {
-  position: absolute;
-  left: 10px;
-  bottom: 10px;
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  padding: 5px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--card) 92%, transparent);
-  backdrop-filter: blur(4px);
-  font-size: 11px;
-  color: var(--foreground);
-  pointer-events: none;
-}
-.fp-top-leg-item { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
-.fp-top-leg-item i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
-.fp-top-leg-sep { color: var(--border); }
-.fp-top-leg-hint { display: inline-flex; align-items: center; gap: 4px; color: var(--muted-foreground); }
 
 /* Right-hand TOP Inspector */
 .fp-top-inspector {
