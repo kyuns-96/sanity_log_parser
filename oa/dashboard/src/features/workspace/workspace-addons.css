@@ -75,8 +75,17 @@
 .ws-inline-job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ws-inline-ai-progress { width: 100%; height: 6px; margin-top: 6px; }
 .ws-record-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.ws-record-mini-filter { width: 110px; height: 30px; font-size: var(--text-caption); }
+.ws-record-mini-filter { width: 96px; height: 30px; font-size: var(--text-caption); }
 .ws-record-mini-select { height: 30px; padding: 0 6px; border: 1px solid var(--line, #cbd5e1); border-radius: 6px; background: var(--surface, #fff); font-size: var(--text-caption); }
+.ws-studio-workbench .ws-record-pages > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; height: auto; min-height: 46px; padding: 9px 14px; }
+.ws-studio-workbench .ws-record-pages > header h3 { margin: 0; white-space: nowrap; }
+.ws-studio-workbench .ws-record-pages > header .ws-record-search { width: 175px; }
+.ws-studio-workbench .ws-record-pages > header .ws-record-search input { height: 30px !important; min-height: 30px !important; padding: 4px 8px 4px 28px !important; }
+.ws-studio-workbench .ws-record-pages > header .ws-record-search > svg { top: 8px; }
+.ws-studio-workbench .ws-record-pages > header .ws-record-mini-filter { height: 30px !important; min-height: 30px !important; width: 94px; padding: 4px 8px !important; }
+.ws-studio-workbench[data-step='2'] .ws-workbench-topline { display: block !important; }
+.ws-studio-workbench .ws-workbench-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 6px !important; }
+.ws-studio-workbench .ws-workbench-heading-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .ws-record-caption-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ws-record-original-btns { display: inline-flex; align-items: center; gap: 2px; }
 .ws-diff-chip { margin-left: 6px; font-size: var(--text-micro); padding: 0 5px; vertical-align: middle; }
@@ -124,3 +133,102 @@
 .ws-workbench-switcher { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft, var(--surface)); }
 .ws-workbench-switcher select { height: 28px; min-width: 0; max-width: 300px; padding: 0 28px 0 8px; border: 0; background: transparent; color: var(--ink); font-size: var(--text-caption); font-weight: 500; cursor: pointer; }
 .ws-record-code-chip { display: inline-block; margin-right: 6px; padding: 1px 5px; border-radius: 4px; background: var(--surface-soft, rgba(148, 163, 184, 0.16)); color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 600; vertical-align: middle; }
+
+/* --- View Mode Toggle & Rule Tree Sidebar --- */
+.ws-view-mode-wrap { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }
+.ws-view-mode-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft, var(--surface)); }
+.ws-view-mode-toggle button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: var(--text-caption); font-weight: 500; cursor: pointer; }
+.ws-view-mode-toggle button[aria-pressed='true'] { background: var(--surface); color: var(--ink); font-weight: 650; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+.ws-shortcut-hint { font-family: var(--font-mono); font-size: var(--text-micro); color: var(--text-muted); white-space: nowrap; }
+.ws-group-heading-tools { display: inline-flex; align-items: center; gap: 4px; }
+.ws-studio-workbench .ws-workbench-group-list > .ws-rule-tree-bucket { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 4px 0; border: 0; margin-bottom: 4px; }
+.ws-studio-workbench .ws-workbench-group-list > .ws-rule-tree-bucket:hover { background: transparent; }
+.ws-rule-tree-head { display: flex !important; align-items: center; gap: 6px; width: 100%; padding: 6px 8px !important; border: 0; border-radius: 6px; background: var(--surface-soft, rgba(148, 163, 184, 0.1)) !important; color: var(--ink); font-size: var(--text-caption); text-align: left; cursor: pointer; flex: none !important; }
+.ws-rule-tree-head strong { display: inline !important; font-family: var(--font-mono); font-weight: 650; font-size: var(--text-caption) !important; }
+.ws-rule-tree-head span { display: inline !important; margin-top: 0 !important; margin-left: auto; color: var(--text-muted); font-size: var(--text-micro) !important; white-space: nowrap; }
+.ws-rule-tree-bucket > div { display: flex; gap: 8px; align-items: flex-start; padding: 4px 8px; border: 1px solid transparent; border-bottom-color: var(--line-soft); border-radius: 4px; }
+.ws-rule-tree-bucket > div:hover { background: var(--surface); }
+.ws-rule-tree-bucket > div > button { display: flex; gap: 8px; align-items: flex-start; text-align: left; min-width: 0; flex: 1; background: none; border: 0; padding: 8px 0; color: var(--ink); cursor: pointer; }
+
+/* --- Group Anatomy (구성 증명서) --- */
+.ws-anatomy-card { margin: 8px 14px 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; flex-shrink: 0; }
+.ws-anatomy-card.is-homogeneous { border-color: color-mix(in srgb, #059669 32%, var(--line)); }
+.ws-anatomy-card.is-mixed { border-color: color-mix(in srgb, #d97706 42%, var(--line)); }
+.ws-anatomy-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 8px 12px; border: 0; background: var(--surface-soft, rgba(148, 163, 184, 0.08)); text-align: left; cursor: pointer; color: var(--ink); }
+.ws-anatomy-header-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.ws-anatomy-header-left strong { font-size: var(--text-data); font-weight: 650; white-space: nowrap; }
+.ws-anatomy-badge { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-micro); font-weight: 600; }
+.ws-anatomy-template { font-family: var(--font-mono); font-size: var(--text-micro); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
+.ws-anatomy-sdc-pill { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-micro); }
+.ws-anatomy-toggle-hint { font-size: var(--text-micro); color: var(--text-muted); white-space: nowrap; }
+.ws-anatomy-loading { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-caption); color: var(--text-muted); }
+.ws-anatomy-body { display: grid; gap: 10px; padding: 10px 12px 12px; border-top: 1px solid var(--line-soft, var(--line)); }
+.ws-anatomy-fields-row { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+.ws-anatomy-field-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ws-anatomy-sublabel { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-micro); font-weight: 650; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.02em; }
+.ws-anatomy-chip-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.ws-anatomy-fixed-chip, .ws-anatomy-vary-chip { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 5px; font-size: var(--text-micro); font-family: var(--font-mono); }
+.ws-anatomy-fixed-chip { background: color-mix(in srgb, #059669 10%, var(--surface-soft)); color: var(--ink); border: 1px solid color-mix(in srgb, #059669 25%, var(--line)); }
+.ws-anatomy-vary-chip { background: var(--surface-soft, rgba(148, 163, 184, 0.12)); color: var(--text-secondary); border: 1px solid var(--line); }
+.ws-anatomy-facets { display: grid; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.ws-anatomy-facet-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ws-anatomy-facet-tabs button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text-secondary); font-size: var(--text-micro); cursor: pointer; }
+.ws-anatomy-facet-tabs button[aria-selected='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+.ws-anatomy-split-hint { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-micro); color: #b45309; font-weight: 500; }
+.ws-anatomy-facet-bars { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 14px; }
+.ws-anatomy-facet-bars li { display: grid; gap: 3px; }
+.ws-anatomy-facet-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: var(--text-micro); }
+.ws-anatomy-facet-label span { font-family: var(--font-mono); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ws-anatomy-facet-label strong { font-family: var(--font-mono); color: var(--text-secondary); white-space: nowrap; }
+.ws-anatomy-facet-bar-row { display: flex; align-items: center; gap: 8px; }
+.ws-anatomy-bar-track { flex: 1; height: 6px; border-radius: 999px; background: var(--line-soft, rgba(148, 163, 184, 0.22)); overflow: hidden; }
+.ws-anatomy-bar-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.ws-anatomy-split-btn { height: 22px !important; padding: 0 7px !important; font-size: var(--text-micro) !important; gap: 3px !important; }
+.ws-anatomy-evidence-grid { display: grid; gap: 10px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.ws-anatomy-evidence-grid.has-sdc { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+.ws-anatomy-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
+.ws-anatomy-sample-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.ws-anatomy-sample-tabs button { padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text-secondary); font-size: var(--text-micro); cursor: pointer; }
+.ws-anatomy-sample-tabs button[aria-selected='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+.ws-anatomy-sample-box, .ws-anatomy-sdc-item { border: 1px solid var(--line); border-radius: 6px; background: var(--surface-soft, rgba(148, 163, 184, 0.06)); padding: 7px 9px; }
+.ws-anatomy-sample-meta, .ws-anatomy-sdc-item header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: var(--text-micro); }
+.ws-anatomy-sample-meta strong, .ws-anatomy-sdc-item header strong { font-family: var(--font-mono); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-anatomy-sample-meta span, .ws-anatomy-sdc-item header span { color: var(--text-muted); white-space: nowrap; }
+.ws-anatomy-sample-box pre, .ws-anatomy-sdc-item pre { margin: 0; max-height: 112px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.5; color: var(--ink); }
+.ws-anatomy-sdc-list { display: grid; gap: 6px; max-height: 165px; overflow-y: auto; }
+
+/* --- Group Triage Matrix (일괄 검토 표) --- */
+.ws-matrix-container { display: grid; gap: 8px; margin-top: 8px; }
+.ws-matrix-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ws-triage-matrix { display: grid; gap: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 12px; }
+.ws-triage-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.ws-triage-quick-select { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--text-caption); }
+.ws-triage-bulk-panel { display: grid; gap: 10px; padding: 10px 12px; border: 1px solid var(--accent-line, var(--accent)); border-radius: 8px; background: var(--accent-soft); }
+.ws-triage-bulk-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.ws-triage-bulk-head > span { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-data); color: var(--ink); }
+.ws-triage-bulk-head > span small { color: var(--text-secondary); }
+.ws-triage-judge-form { display: grid; gap: 8px; }
+.ws-triage-conclusion-group { display: inline-flex; gap: 6px; }
+.ws-triage-verdict-btn { padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text-secondary); font-size: var(--text-caption); font-weight: 600; cursor: pointer; }
+.ws-triage-verdict-btn[aria-pressed='true'].ws-verdict-pass { border-color: #059669; background: #059669; color: #fff; }
+.ws-triage-verdict-btn[aria-pressed='true'].ws-verdict-fail { border-color: #dc2626; background: #dc2626; color: #fff; }
+.ws-triage-verdict-btn[aria-pressed='true'].ws-verdict-defer { border-color: #d97706; background: #d97706; color: #fff; }
+.ws-triage-reason-input { background: var(--surface) !important; }
+.ws-triage-judge-opts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; font-size: var(--text-caption); }
+.ws-triage-table-wrap { max-height: 62vh; overflow: auto; border: 1px solid var(--line-soft, var(--line)); border-radius: 8px; }
+.ws-triage-table { width: 100%; border-collapse: collapse; font-size: var(--text-data); }
+.ws-triage-table th { position: sticky; top: 0; z-index: 2; background: var(--surface-soft, var(--surface)); text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: var(--text-caption); color: var(--text-secondary); white-space: nowrap; }
+.ws-triage-table td { padding: 7px 10px; border-bottom: 1px solid var(--line-soft, var(--line)); vertical-align: middle; }
+.ws-triage-table tr.is-checked td { background: color-mix(in srgb, var(--accent-soft) 65%, var(--surface)); }
+.ws-triage-table tr.is-active td { box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent); }
+.ws-triage-col-check { width: 36px; text-align: center; }
+.ws-triage-rule-row td { background: var(--surface-soft, rgba(148, 163, 184, 0.1)); padding: 6px 10px; }
+.ws-triage-rule-toggle { display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; color: var(--ink); font-size: var(--text-data); cursor: pointer; }
+.ws-triage-rule-toggle strong { font-family: var(--font-mono); }
+.ws-triage-rule-toggle span { font-size: var(--text-caption); color: var(--text-muted); }
+.ws-triage-label-btn { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; color: var(--ink); }
+.ws-triage-label-btn:hover strong { color: var(--accent); text-decoration: underline; }
+.ws-triage-label-btn small { font-family: var(--font-mono); font-size: var(--text-micro); color: var(--text-muted); }
+.ws-triage-prop { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; }
+.ws-triage-prop small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: var(--text-micro); }
+.ws-triage-rationale-cell { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: var(--text-caption); }

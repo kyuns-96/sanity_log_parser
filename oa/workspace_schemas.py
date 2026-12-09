@@ -103,6 +103,21 @@ class BulkAdoptReviews(BaseModel):
     register_evidence: StrictBool = False
 
 
+class BulkSaveReviews(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_cluster_revision: Annotated[StrictInt, Field(ge=1)]
+    request_id: UUID
+    group_ids: Annotated[list[ID], Field(min_length=1, max_length=200)]
+    conclusion: Literal["PASS", "FAIL", "DEFER"]
+    reason: Annotated[str, Field(min_length=1, max_length=2000)]
+    criteria: Annotated[str, Field(max_length=1000)] = ""
+    reusable: StrictBool = False
+    compatible_versions: StrictBool = False
+    exception: ReviewException | None = None
+    register_evidence: StrictBool = False
+    overwrite_existing: StrictBool = False
+
+
 class BulkEvidenceChoice(BaseModel):
     model_config = ConfigDict(extra="forbid")
     stage: Literal["CLUSTER", "REVIEW"]
@@ -124,6 +139,8 @@ class MoveMatchingOperation(BaseModel):
     check_status: Literal["", "PASS", "FAIL", "UNKNOWN"] = ""
     diff_status: Literal["", "NEW", "CARRIED_OVER"] = ""
     baseline_report_id: ID | None = None
+    hierarchy_prefix: Annotated[str, Field(max_length=200)] = ""
+    pattern_key: Annotated[str, Field(max_length=128)] = ""
     destination_id: ID | None = None
     new_group_id: ID | None = None
     label: Annotated[str, Field(max_length=120)] = ""

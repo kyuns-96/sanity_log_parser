@@ -152,9 +152,21 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         context = self.context(user_id, block_id, version_id, report_id)
         event = self.selected_event(context, expected_revision, event_id)
         decisions = self.judgments(report_id)
+        proposal_rows = self.db.execute(
+            "SELECT DISTINCT ON (payload->>'group_id') "
+            "payload->>'group_id' AS group_id, payload->>'conclusion' AS conclusion, "
+            "left(COALESCE(payload->>'reason',''), 180) AS reason, "
+            "payload->>'advisor' AS advisor, payload->>'cluster_event_id' AS cluster_event_id "
+            "FROM {oa} WHERE record_type='WS_GROUP_REVIEW_PROPOSAL' "
+            "AND workspace_pipeline_report_ref=%s "
+            "ORDER BY payload->>'group_id', created_at DESC, workspace_key",
+            (record_id("WS_REPORT", report_id),),
+        ).fetchall() if event else []
+        proposals = {r["group_id"]: r for r in proposal_rows if r["group_id"]}
         valid = bool(event and event["confirmed"] and rationale.complete(event) and not event_id and not self.stale(event, context))
         case_ids = {case["id"] for case in self.view_cases(context, event)}
         records = {record["id"]: record for record in context["report"]["records"]}
+        from common.sanity_precluster import hierarchy_prefix as _hier_prefix, _extract_object
         items, needle = [], search.casefold()
         for ordinal, group in enumerate(event["groups"] if event else [], 1):
             group_rationale = rationale.brief(event, group, case_ids)
@@ -170,10 +182,28 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             if needle and not (needle in (group["id"]+" "+group["label"]+" "+str(first["fields"])).casefold()
                                or any(needle in key.casefold() for key in group["record_ids"])):
                 continue
-            items.append({"id": group["id"], "ordinal": ordinal, "label": group["label"], "record_count": len(group["record_ids"]),
-                          "status": state, "revision": decision["revision"] if decision else 0,
-                          "rationale": group_rationale,
-                          "example": {key: first["fields"][key] for key in ("code", "object", "mode", "severity") if key in first["fields"]}})
+            fields = first.get("fields") or {}
+            rc = str(fields.get("code") or fields.get("rule") or fields.get("check_point") or context["report"].get("rule") or "").strip()
+            hpref = _hier_prefix(_extract_object(first))
+            prop = proposals.get(group["id"])
+            prop_summary = (
+                {
+                    "conclusion": prop["conclusion"],
+                    "reason": prop["reason"],
+                    "advisor": prop["advisor"],
+                    "stale": bool(event and prop["cluster_event_id"] and prop["cluster_event_id"] != event["id"]),
+                }
+                if prop else None
+            )
+            items.append({
+                "id": group["id"], "ordinal": ordinal, "label": group["label"], "record_count": len(group["record_ids"]),
+                "status": state, "revision": decision["revision"] if decision else 0,
+                "rationale": group_rationale,
+                "rule_code": rc,
+                "hierarchy_prefix": hpref,
+                "proposal": prop_summary,
+                "example": {key: fields[key] for key in ("code", "object", "mode", "severity") if key in fields},
+            })
         return {"items": items[offset:offset+limit], "total": len(items), "offset": offset, "limit": limit,
                 "cluster_revision": event["revision"] if event else 0, "event_id": event["id"] if event else None}
 
@@ -261,7 +291,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
 
     def matching_record_ids(self, user_id, block_id, version_id, report_id, *, expected_revision,
                             source_group_id=None, search="", code="", mode="", severity="", check_status="",
-                            diff_status="", baseline_report_id=None):
+                            diff_status="", baseline_report_id=None, hierarchy_prefix="", pattern_key=""):
         context = self.context(user_id, block_id, version_id, report_id)
         event = self.selected_event(context, expected_revision)
         check(event is not None, "CLUSTER_NOT_READY")
@@ -277,23 +307,63 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             ids = (ids & diff_ids) if ids is not None else diff_ids
         needle = search.casefold()
         code_f, mode_f, sev_f, status_f = code.casefold(), mode.casefold(), severity.upper(), check_status.upper()
+        hier_f = hierarchy_prefix.strip()
+        pat_f = pattern_key.strip()
+        if hier_f or pat_f:
+            from common.sanity_precluster import (
+                _extract_object, hierarchy_prefix as _hier_prefix, record_pattern_signature,
+            )
+        report_obj = context["report"]
         matched = []
         for record in evidence(context):
             if ids is not None and record["id"] not in ids:
                 continue
             fields = record.get("fields") or {}
-            if code_f and str(fields.get("code") or fields.get("check_point") or "").casefold() != code_f:
+            if code_f and str(fields.get("code") or fields.get("rule") or fields.get("check_point") or "").casefold() != code_f:
                 continue
-            if mode_f and str(fields.get("mode") or fields.get("scenario") or "").casefold() != mode_f:
+            if mode_f and str(fields.get("mode") or fields.get("scenario") or fields.get("corner") or fields.get("power_domain") or fields.get("domain") or fields.get("layer") or "").casefold() != mode_f:
                 continue
             if sev_f and str(fields.get("severity") or "").upper() != sev_f:
                 continue
             if status_f and str(record.get("check_status") or "").upper() != status_f:
                 continue
+            if hier_f:
+                actual_hier = _hier_prefix(_extract_object(record)) or "(root)"
+                if actual_hier != hier_f:
+                    continue
+            if pat_f and record_pattern_signature(record, report_obj) != pat_f:
+                continue
             if needle and needle not in (record["id"] + " " + record.get("raw", "") + " " + str(fields)).casefold():
                 continue
             matched.append(record["id"])
         return matched
+
+    def group_anatomy(self, user_id, block_id, version_id, report_id, group_id, *, expected_revision, event_id=None):
+        """Return deterministic homogeneity, facets, outlier samples, and matched SDC snippets for one group."""
+        from common.sanity_group_anatomy import analyze_group_anatomy
+        from oa.sanity_preserved_text import enrich as enrich_preserved
+
+        context = self.context(user_id, block_id, version_id, report_id)
+        event = self.selected_event(context, expected_revision, event_id)
+        group = next((g for g in event["groups"] if g["id"] == group_id), None) if event else None
+        check(group is not None, "NOT_FOUND")
+        member_ids = set(group["record_ids"])
+        group_records = [r for r in context["report"]["records"] if r["id"] in member_ids]
+        preserved_evidence = []
+        try:
+            enriched = enrich_preserved(self.db, dict(context))
+            preserved_evidence = enriched.get("preserved_evidence") or []
+        except Exception:
+            preserved_evidence = []
+        anatomy = analyze_group_anatomy(
+            group_records, context["report"], preserved_evidence=preserved_evidence,
+        )
+        return {
+            "group_id": group_id,
+            "label": group["label"],
+            "cluster_revision": event["revision"],
+            **anatomy,
+        }
 
     def history_page(self, user_id, block_id, version_id, report_id, *, offset=0, limit=25, removed=False):
         self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
