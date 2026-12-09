@@ -42,8 +42,11 @@ class SourceEvidence(PgEvidence):
             check(len(kinds) <= 1, 'EVIDENCE_PAGE_CORRUPT')
             self.use_pages = self.page_storage.enabled and 'EVIDENCE' not in kinds
             check(PAGE_KIND not in kinds or self.use_pages, 'EVIDENCE_PAGE_SCHEMA_REQUIRED')
-        except ReviewError:
-            db.conn.execute('SELECT pg_advisory_unlock(%s)', (lock_key(self.analysis_id),))
+        except Exception:
+            try:
+                db.conn.execute('SELECT pg_advisory_unlock(%s)', (lock_key(self.analysis_id),))
+            except Exception:
+                pass
             raise
 
     def record(self, unit, file, index, fields, raw, location, status, reasons):

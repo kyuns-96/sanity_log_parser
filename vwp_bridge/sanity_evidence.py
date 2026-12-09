@@ -25,23 +25,30 @@ class PgEvidence:
         self.analysis_id = stable_uuid("analysis", digest(contract))
         if not db.conn.execute("SELECT pg_try_advisory_lock(%s) AS acquired", (lock_key(self.analysis_id),)).fetchone()["acquired"]:
             raise ReviewError("ANALYSIS_BUSY", "This analysis is already running")
-        self.pending, self.pending_bytes, self.record_count = {}, 0, 0
-        existing = db.execute("SELECT * FROM {vwp} WHERE record_id=%s", (self.analysis_id,)).fetchone()
-        self.sealed = existing is not None and existing["status"] == "SEALED"
-        if existing is not None and (existing["record_type"] != "RUN" or existing["payload"] != contract):
-            raise ReviewError("EVIDENCE_CONFLICT", "Existing analysis differs from this input")
-        self.root_state = existing["state"] if existing else {}
-        self.stage("RUN", self.run["run_id"], contract, "BUILDING", row_id=self.analysis_id)
-        self.flush()
-        units_by_path = {unit["report"]: unit for unit in manifest["inventory"]["units"]}
-        for unit in manifest["inventory"]["units"]:
-            self.stage("UNIT", unit["review_unit_id"], unit, "PENDING", unit["review_unit_id"], self.analysis_id)
-        for file in manifest["files"]:
-            unit = units_by_path.get(file["path"])
-            self.stage("FILE", file["file_id"], file, "RECORDED",
-                       unit["review_unit_id"] if unit else None, self.analysis_id)
-        self.expected_units = len(manifest["inventory"]["units"])
-        self.expected_files = len(manifest["files"])
+        try:
+            self.pending, self.pending_bytes, self.record_count = {}, 0, 0
+            existing = db.execute("SELECT * FROM {vwp} WHERE record_id=%s", (self.analysis_id,)).fetchone()
+            self.sealed = existing is not None and existing["status"] == "SEALED"
+            if existing is not None and (existing["record_type"] != "RUN" or existing["payload"] != contract):
+                raise ReviewError("EVIDENCE_CONFLICT", "Existing analysis differs from this input")
+            self.root_state = existing["state"] if existing else {}
+            self.stage("RUN", self.run["run_id"], contract, "BUILDING", row_id=self.analysis_id)
+            self.flush()
+            units_by_path = {unit["report"]: unit for unit in manifest["inventory"]["units"]}
+            for unit in manifest["inventory"]["units"]:
+                self.stage("UNIT", unit["review_unit_id"], unit, "PENDING", unit["review_unit_id"], self.analysis_id)
+            for file in manifest["files"]:
+                unit = units_by_path.get(file["path"])
+                self.stage("FILE", file["file_id"], file, "RECORDED",
+                           unit["review_unit_id"] if unit else None, self.analysis_id)
+            self.expected_units = len(manifest["inventory"]["units"])
+            self.expected_files = len(manifest["files"])
+        except Exception:
+            try:
+                db.conn.execute("SELECT pg_advisory_unlock(%s)", (lock_key(self.analysis_id),))
+            except Exception:
+                pass
+            raise
 
     def row_id(self, kind, key):
         return uuid.uuid5(self.analysis_id, kind + ":" + key)

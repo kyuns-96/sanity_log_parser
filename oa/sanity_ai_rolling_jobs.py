@@ -40,9 +40,9 @@ def _advance(open_service, job_id, owned, model=None, revision=None, *, now=None
             if model is None:
                 event, ledger, model, revision = prepare_parallel(service, event, now)
             else:
-                # Keep the prepared model, but revalidate the complete input,
-                # authorization, configuration and personal credential pins.
-                service._inputs(event)
+                # Revalidate authorization, revision, config, and credentials without
+                # re-hydrating 100k records + preserved text under the write lock.
+                service._check_pins_light(event)
                 ledger = ParallelLedger(service, event)
             step, ref = ledger.last()
             state = step['state']
@@ -58,10 +58,12 @@ def _advance(open_service, job_id, owned, model=None, revision=None, *, now=None
             if state['index'] == manifest['count']:
                 event = finish_round(service, event, ledger, model, step, ref)
                 return service.public(event), dispatch, model, revision
-            # Backoff pauses new requests for this job as well as retries. In
-            # particular, a 429 must not be bypassed with fresh descriptors.
-            if any(slot['status'] == 'RETRY' and slot.get('retry_after') and
-                   parse_timestamp(slot['retry_after']) > current for slot in state['wave']):
+            # Pause all lanes only on gateway/transport backoff (HTTP 429/5xx or CONNECT).
+            # A local JSON validation retry on one slot should not stall unrelated parallel lanes.
+            if any(slot['status'] == 'RETRY' and slot.get('retry_after')
+                   and parse_timestamp(slot['retry_after']) > current
+                   and (slot.get('receipt') or {}).get('kind') in ('HTTP', 'CONNECT', None)
+                   for slot in state['wave']):
                 return service.public(event), dispatch, model, revision
             with service.db.transaction():
                 width = event['data']['batch']['max_concurrency']
@@ -70,7 +72,9 @@ def _advance(open_service, job_id, owned, model=None, revision=None, *, now=None
                     width = min(width, share)
                     state = {**state, 'allocated_concurrency': width}
                 while True:
-                    old = next((slot for slot in state['wave'] if slot['status'] == 'RETRY'), None)
+                    old = next((slot for slot in state['wave']
+                                if slot['status'] == 'RETRY'
+                                and (not slot.get('retry_after') or parse_timestamp(slot['retry_after']) <= current)), None)
                     if old is None:
                         if len(state['wave']) >= width or state['next_index'] >= manifest['count']:
                             break

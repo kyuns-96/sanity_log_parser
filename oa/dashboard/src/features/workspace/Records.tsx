@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Code2, Copy, GripVertical, LoaderCircle, Search } from 'lucide-react'
+import { ArrowRight, Check, Code2, Copy, GripVertical, LoaderCircle, Maximize2, Minimize2, Search } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -13,14 +13,24 @@ import type { GroupRecords } from './workspaceApi'
 const n = (value: number) => value.toLocaleString('ko-KR')
 const fieldText = (value: unknown) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)
 
-export default function Records({ base, revision, groupId, eventId, selected, selectEnabled = false, drag, moveForRecord, onSelect, onLoaded, onError }: {
+export type RecordFilters = { search: string; code: string; mode: string; severity: string; diffStatus: '' | 'NEW' | 'CARRIED_OVER' }
+
+export default function Records({ base, revision, groupId, eventId, selected, selectEnabled = false, drag, moveForRecord, diffAvailable = false, baselineReportId, onSelect, onMoveMatching, onLoaded, onError }: {
   base: string; revision: number; groupId?: string; eventId?: string | null; selected: Set<string>; selectEnabled?: boolean;
   drag?: ReturnType<typeof useLogDrag>; moveForRecord?: (id: string, preview: string) => LogMove;
-  onSelect: (ids: string[], checked: boolean) => void; onLoaded?: (value: GroupRecords) => void; onError: (value: unknown) => void
+  diffAvailable?: boolean; baselineReportId?: string | null;
+  onSelect: (ids: string[], checked: boolean) => void;
+  onMoveMatching?: (filters: RecordFilters, count: number) => void;
+  onLoaded?: (value: GroupRecords) => void; onError: (value: unknown) => void
 }) {
   const [data, setData] = useState<GroupRecords | null>(null)
   const [offset, setOffset] = useState(0)
   const [search, setSearch] = useState('')
+  const [codeFilter, setCodeFilter] = useState('')
+  const [modeFilter, setModeFilter] = useState('')
+  const [severityFilter, setSeverityFilter] = useState('')
+  const [diffFilter, setDiffFilter] = useState<'' | 'NEW' | 'CARRIED_OVER'>('')
+  const [expandedRaw, setExpandedRaw] = useState(false)
   const [recordId, setRecordId] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -33,6 +43,11 @@ export default function Records({ base, revision, groupId, eventId, selected, se
     const params = new URLSearchParams({ expected_revision: String(revision), offset: String(offset), limit: '50', search })
     if (groupId) params.set('group_id', groupId)
     if (eventId) params.set('event_id', eventId)
+    if (codeFilter.trim()) params.set('code', codeFilter.trim())
+    if (modeFilter.trim()) params.set('mode', modeFilter.trim())
+    if (severityFilter) params.set('severity', severityFilter)
+    if (diffFilter) params.set('diff_status', diffFilter)
+    if (baselineReportId && diffFilter) params.set('baseline_report_id', baselineReportId)
     setLoading(true)
     setLoadFailed(false)
     const timer = setTimeout(() => request<GroupRecords>(`${base}/clustering/records?${params}`, { signal: controller.signal }).then(value => {
@@ -43,7 +58,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
       loaded.current?.(value)
     }).catch(value => { if (!controller.signal.aborted) { setData(null); setRecordId(''); setLoading(false); setLoadFailed(true); onError(value) } }), 120)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [base, revision, groupId, eventId, offset, search, retry])
+  }, [base, revision, groupId, eventId, offset, search, codeFilter, modeFilter, severityFilter, diffFilter, baselineReportId, retry])
   useEffect(() => {
     setCopyNotice('')
   }, [recordId])
@@ -52,6 +67,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
   const allSelected = !!data?.items.length && pageSelection === data.items.length
   const label = groupId ? '그룹 원문' : '전체 원문'
   const items = data?.items || []
+  const hasFilters = Boolean(search.trim() || codeFilter.trim() || modeFilter.trim() || severityFilter || diffFilter)
 
   async function copyOriginal() {
     if (!record || loading) return
@@ -63,14 +79,37 @@ export default function Records({ base, revision, groupId, eventId, selected, se
     }
   }
 
-  return <div className="ws-record-pages" aria-busy={loading} data-loading={loading}>
+  return <div className={`ws-record-pages${expandedRaw ? ' ws-record-raw-expanded' : ''}`} aria-busy={loading} data-loading={loading}>
     <header>
       <div><h3>{groupId ? '로그 목록' : '원본 로그'}<span className="ws-log-pane-count">{!loading && data ? n(data.total) : loading ? '…' : '—'}</span></h3></div>
-      <label className="ws-record-search"><Search size={15} aria-hidden="true" /><span className="sr-only">로그 검색</span><Input aria-label={groupId ? '그룹 원문 검색' : '전체 원문 검색'} value={search} maxLength={100} placeholder="대상 · 모드 · 로그 검색" onChange={event => { setLoading(true); setSearch(event.target.value); setOffset(0) }} /></label>
+      <div className="ws-record-filter-row">
+        <label className="ws-record-search"><Search size={15} aria-hidden="true" /><span className="sr-only">로그 검색</span><Input aria-label={groupId ? '그룹 원문 검색' : '전체 원문 검색'} value={search} maxLength={100} placeholder="대상 · 모드 · 로그 검색" onChange={event => { setLoading(true); setSearch(event.target.value); setOffset(0) }} /></label>
+        <Input className="ws-record-mini-filter" aria-label="룰 코드 필터" value={codeFilter} maxLength={100} placeholder="룰 코드" onChange={event => { setLoading(true); setCodeFilter(event.target.value); setOffset(0) }} />
+        <Input className="ws-record-mini-filter" aria-label="모드 필터" value={modeFilter} maxLength={100} placeholder="모드" onChange={event => { setLoading(true); setModeFilter(event.target.value); setOffset(0) }} />
+        <select className="ws-record-mini-select" aria-label="심각도 필터" value={severityFilter} onChange={event => { setLoading(true); setSeverityFilter(event.target.value); setOffset(0) }}>
+          <option value="">심각도 전체</option>
+          <option value="ERROR">ERROR</option>
+          <option value="WARNING">WARNING</option>
+          <option value="INFO">INFO</option>
+          <option value="FATAL">FATAL</option>
+        </select>
+        {diffAvailable && <select className="ws-record-mini-select" aria-label="버전 Diff 필터" value={diffFilter} onChange={event => { setLoading(true); setDiffFilter(event.target.value as '' | 'NEW' | 'CARRIED_OVER'); setOffset(0) }}>
+          <option value="">전체 (Diff)</option>
+          <option value="NEW">신규 위반만</option>
+          <option value="CARRIED_OVER">기존 유지</option>
+        </select>}
+      </div>
     </header>
       <div className="ws-record-table-caption">
-        <span>{loading ? '로그 목록과 원문 조회' : loadFailed ? '로그 조회 실패' : search ? '선택 범위에서 검색한 결과' : groupId ? '선택 그룹의 전체 로그' : '보고서의 전체 로그'}{!loading && data ? ` · ${n(data.total)}건` : ''}</span>
-        {loading ? <span className="ws-record-loading-status" role="status"><LoaderCircle size={13} className="spin" aria-hidden="true" />로그와 원문을 가져오는 중…</span> : selectEnabled && data && <span className="ws-record-page-select">현재 페이지 {data.items.length}건 · 선택 {pageSelection}건</span>}
+        <span>{loading ? '로그 목록과 원문 조회' : loadFailed ? '로그 조회 실패' : hasFilters ? '필터/검색 조건 일치 결과' : groupId ? '선택 그룹의 전체 로그' : '보고서의 전체 로그'}{!loading && data ? ` · ${n(data.total)}건` : ''}</span>
+        <div className="ws-record-caption-actions">
+          {!loading && selectEnabled && hasFilters && data && data.total > 0 && onMoveMatching && (
+            <Button variant="outline" size="sm" onClick={() => onMoveMatching({ search: search.trim(), code: codeFilter.trim(), mode: modeFilter.trim(), severity: severityFilter, diffStatus: diffFilter }, data.total)}>
+              필터 일치 {n(data.total)}건 새 그룹으로 분리<ArrowRight size={13} />
+            </Button>
+          )}
+          {loading ? <span className="ws-record-loading-status" role="status"><LoaderCircle size={13} className="spin" aria-hidden="true" />로그와 원문을 가져오는 중…</span> : selectEnabled && data && <span className="ws-record-page-select">현재 페이지 {data.items.length}건 · 선택 {pageSelection}건</span>}
+        </div>
       </div>
       <div className="ws-record-list-region">
       <div className="ws-paged-record-list">
@@ -90,7 +129,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
             return <TableRow key={value.id} data-record-id={value.id} aria-label={`${value.id} 원문 보기`} aria-selected={value.id === recordId} aria-disabled={loading || undefined} tabIndex={loading ? -1 : 0} className={`ws-paged-record${value.id === recordId ? ' ws-record-active' : ''}${selected.has(value.id) ? ' ws-record-selected' : ''}${drag?.drag?.ids.includes(value.id) ? ' ws-record-dragged' : ''}`} onClick={() => { if (!loading) setRecordId(value.id) }} onKeyDown={event => { if (loading || event.currentTarget !== event.target) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setRecordId(value.id) } }}>
               {drag && moveForRecord && <TableCell className="ws-record-table-grip"><button type="button" className="ws-log-grip" aria-label={`${value.id} 로그 이동`} aria-describedby={drag.helpId} disabled={loading} onClick={event => event.stopPropagation()} onPointerDown={event => { if (!loading) drag.pointerDown(event, moveForRecord(value.id, preview)) }} onKeyDown={event => { if (!loading) drag.keyDown(event, moveForRecord(value.id, preview)) }}><GripVertical size={16} /></button></TableCell>}
               {selectEnabled && <TableCell className="ws-record-table-check" onClick={event => event.stopPropagation()}><Checkbox aria-label={`${value.id} 로그 선택`} checked={selected.has(value.id)} disabled={loading} onCheckedChange={checked => { if (!loading) onSelect([value.id], checked === true) }} /></TableCell>}
-              <TableCell className="ws-record-table-target"><div className="ws-record-line"><strong title={target}>{target}</strong><span className="ws-record-table-message ws-log-preview" title={preview}>{preview}</span></div></TableCell>
+              <TableCell className="ws-record-table-target"><div className="ws-record-line"><strong title={target}>{target}{value.diff && <Badge variant={value.diff.status === 'NEW' ? 'destructive' : 'secondary'} className="ws-diff-chip">{value.diff.status === 'NEW' ? '신규' : value.diff.prior?.conclusion ? `기존 · ${value.diff.prior.conclusion}` : '기존'}</Badge>}</strong><span className="ws-record-table-message ws-log-preview" title={preview}>{preview}</span></div></TableCell>
               <TableCell className="ws-record-table-mode" title={fieldText(value.fields.mode)}>{fieldText(value.fields.mode)}</TableCell>
               <TableCell className="ws-record-table-line">{value.line_start === value.line_end ? n(value.line_start) : `${n(value.line_start)}–${n(value.line_end)}`}</TableCell>
               <TableCell className="ws-record-table-result"><Badge variant="outline" className={`ws-status ws-status-${value.check_status.toLowerCase()}`}>{labels[toolResultStatus(value)] || value.check_status}</Badge></TableCell>
@@ -113,7 +152,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
         onChange={nextOffset => { if (data) { setLoading(true); setOffset(nextOffset) } }}
       />
       <section className="ws-record-original" aria-label="선택 로그 원문" data-loading={loading}>
-        <header className="ws-record-original-toolbar"><div><Code2 size={15} /><h3>원문 보기</h3>{loading ? <span className="ws-record-original-loading" aria-hidden="true"><LoaderCircle size={13} className="spin" />가져오는 중</span> : record && <span>{record.line_start === record.line_end ? `${n(record.line_start)}행` : `${n(record.line_start)}–${n(record.line_end)}행`}</span>}</div><Button variant="ghost" size="icon-sm" aria-label="선택 로그 원문 복사" disabled={!record || loading} onClick={copyOriginal}>{copyNotice.startsWith('표시된') ? <Check size={15} /> : <Copy size={15} />}</Button></header>
+        <header className="ws-record-original-toolbar"><div><Code2 size={15} /><h3>원문 보기</h3>{loading ? <span className="ws-record-original-loading" aria-hidden="true"><LoaderCircle size={13} className="spin" />가져오는 중</span> : record && <span>{record.line_start === record.line_end ? `${n(record.line_start)}행` : `${n(record.line_start)}–${n(record.line_end)}행`}</span>}</div><div className="ws-record-original-btns"><Button variant="ghost" size="icon-sm" aria-label={expandedRaw ? '원문 축소' : '원문 확대'} onClick={() => setExpandedRaw(v => !v)}>{expandedRaw ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</Button><Button variant="ghost" size="icon-sm" aria-label="선택 로그 원문 복사" disabled={!record || loading} onClick={copyOriginal}>{copyNotice.startsWith('표시된') ? <Check size={15} /> : <Copy size={15} />}</Button></div></header>
         {record ? <><code className="ws-record-original-id">{record.id}</code><pre tabIndex={loading ? -1 : 0}>{record.raw}</pre>{record.raw_display_truncated && <p className="ws-record-truncation" role="note">화면 표시 한도를 초과했습니다. 생략된 부분은 원본 보고서에서 확인하세요. AI의 전체 입력 처리 범위와 별개입니다.</p>}<details className="ws-record-original-meta"><summary>파싱된 필드와 도구 근거</summary><dl>{Object.entries(record.fields).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{fieldText(value)}</dd></div>)}</dl>{record.reasons?.map((reason, index) => <p key={index}>{reason}</p>)}</details></> : <p className="ws-muted">{loading ? '로그 목록과 함께 원문을 불러오고 있습니다.' : loadFailed ? '로그 조회를 다시 시도하세요.' : '목록에서 로그를 선택하면 해당 원문을 확인할 수 있습니다.'}</p>}
         {copyNotice && <p role="status" className="ws-muted">{copyNotice}</p>}
       </section>

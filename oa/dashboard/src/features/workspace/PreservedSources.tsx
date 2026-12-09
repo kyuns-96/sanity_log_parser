@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { appUrl } from '@/lib/appUrl'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { workspaceApiBase, workspaceRequest as request } from './workspaceApi'
@@ -62,7 +63,7 @@ export default function PreservedSources({ files, base }: { files?: PreservedSou
       <DialogHeader><DialogTitle>보존 파일 마스킹 본문</DialogTitle><DialogDescription>원본 위치를 유지한 검토용 텍스트입니다. 원본 파일은 VWP에 보관되며, 마스킹한 내용은 이 화면과 AI에 제공되지 않습니다.</DialogDescription></DialogHeader>
       <p>{selected?.path}</p>{error ? <p role="alert">{error}</p> : !page ? <p role="status">본문을 확인하고 있습니다.</p> : <>
         <p>전체 {page.source.extraction?.line_count.toLocaleString('ko-KR')}행 · 근거 구간 {page.total}개 중 {page.total ? offset + 1 : 0}–{Math.min(offset + page.limit, page.total)}개 표시</p>
-        <a href={`${workspaceApiBase()}${base}/preserved/${selected!.id}?download=true`} download="preserved-masked.txt">마스킹 본문 내려받기</a>
+        <a href={appUrl(`${workspaceApiBase()}${base}/preserved/${selected!.id}?download=true`)} download="preserved-masked.txt">마스킹 본문 내려받기</a>
         <div className="ws-preserved-segments">{page.items.map(segment => <section key={segment.id}>
           <strong>{segment.line_start}–{segment.line_end}행{segment.redacted ? ' · 마스킹 포함' : ''}</strong><code>{segment.id}</code><pre>{segment.text}</pre>
         </section>)}</div>

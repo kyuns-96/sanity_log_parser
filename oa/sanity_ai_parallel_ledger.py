@@ -185,6 +185,22 @@ class ParallelLedger(Ledger):
         previous_counts = (0, 0, 0)
         previous_state = None
         rolling = self.parent['data']['batch']['execution'] == 'parallel-v2'
+        # Memoize immutable ledger reads so audit scales in O(N) instead of O(N^2).
+        get_cache = {}
+        round_cache = {}
+
+        def cached_get(key, ref):
+            cache_key = (key, ref['sha256'] if isinstance(ref, dict) else None)
+            if cache_key not in get_cache:
+                get_cache[cache_key] = self.get(key, ref)
+            return get_cache[cache_key]
+
+        def cached_round(number):
+            if number not in round_cache:
+                round_cache[number] = self.round(number)
+            return round_cache[number]
+
+        last_step = None
         for step, ref in self.rows('step.'):
             check(step['sequence'] == sequence + 1 and step['previous_sha256'] == previous
                   and step['status'] == 'READY', 'AI_BATCH_CORRUPT')
@@ -201,13 +217,13 @@ class ParallelLedger(Ledger):
             for slot in wave:
                 check(slot['status'] in ('RESERVED', 'DONE', 'RETRY', 'FAILED', 'UNKNOWN'), 'AI_BATCH_CORRUPT')
                 if 'reservation' in slot:
-                    reservation, _ = self.get(slot['reservation']['key'], slot['reservation'])
+                    reservation, _ = cached_get(slot['reservation']['key'], slot['reservation'])
                     check(reservation['call_token'] == slot['call_token']
                           and reservation['index'] == slot['index']
                           and reservation['round'] == state['round']
                           and reservation['input_sha256'] == slot['input_sha256'], 'AI_BATCH_CORRUPT')
                 if slot['status'] == 'DONE' and slot.get('result'):
-                    self.get(slot['result']['key'], slot['result'])
+                    cached_get(slot['result']['key'], slot['result'])
             resolution = step.get('unknown_resolution')
             if resolution:
                 tokens = resolution.get('call_tokens')
@@ -221,7 +237,9 @@ class ParallelLedger(Ledger):
             previous = ref['sha256']
             previous_counts = counts
             previous_state = state
+            last_step = step
         check(previous is not None, 'AI_BATCH_CORRUPT')
+        last_wave = last_step['state'].get('wave', [])
         calls = {ref['key']: (body, ref) for body, ref in self.rows('call.')}
         success = failed = unknown = 0
         unknown_tokens = set()
@@ -231,19 +249,19 @@ class ParallelLedger(Ledger):
                 check(key.endswith('.outcome') and key[:-8] in calls, 'AI_BATCH_CORRUPT')
                 continue
             check(call.get('kind') == 'RESERVATION', 'AI_BATCH_CORRUPT')
-            manifest = self.round(call['round'])
+            manifest = cached_round(call['round'])
             descriptor = (manifest['descriptors'][call['index']] if 'descriptors' in manifest
-                          else self.get(manifest['plans'][call['index']]['key'], manifest['plans'][call['index']])[0])
+                          else cached_get(manifest['plans'][call['index']]['key'], manifest['plans'][call['index']])[0])
             check(call['descriptor_sha256'] == digest(descriptor), 'AI_BATCH_CORRUPT')
             if key + '.outcome' not in calls:
                 check(allow_unresolved and any(slot.get('call_token') == call['call_token']
-                      and slot['status'] == 'RESERVED' for slot in self.last()[0]['state'].get('wave', [])), 'AI_BATCH_CORRUPT')
+                      and slot['status'] == 'RESERVED' for slot in last_wave), 'AI_BATCH_CORRUPT')
                 continue
             outcome = calls[key + '.outcome'][0]
             check(outcome['kind'] == 'OUTCOME' and outcome['reservation'] == call_ref
                   and outcome['call_token'] == call['call_token'], 'AI_BATCH_CORRUPT')
             if outcome['status'] == 'SUCCESS':
-                result = self.get(outcome['result']['key'], outcome['result'])[0]
+                result = cached_get(outcome['result']['key'], outcome['result'])[0]
                 check(result['metadata']['input_sha256'] == call['input_sha256']
                       and outcome['result']['key'] == f"result.{call['round']:03d}.{call['index']:06d}"
                       and outcome['result']['key'] not in result_keys, 'AI_BATCH_CORRUPT')
@@ -257,9 +275,11 @@ class ParallelLedger(Ledger):
                 failed += 1
             elif outcome['status'] == 'UNKNOWN':
                 unknown_tokens.add(call['call_token']); unknown += 1
+            elif outcome['status'] == 'REJECTED':
+                check(allow_unresolved or isinstance(outcome.get('error'), str), 'AI_BATCH_CORRUPT')
             else:
                 check(False, 'AI_BATCH_CORRUPT')
-        unresolved = {slot['call_token'] for slot in self.last()[0]['state'].get('wave', []) if slot['status'] == 'UNKNOWN'}
+        unresolved = {slot['call_token'] for slot in last_wave if slot['status'] == 'UNKNOWN'}
         check((success, failed, unknown) == previous_counts
               and approved <= unknown_tokens
               and unknown_tokens - approved == (unresolved if allow_unresolved else set()), 'AI_BATCH_CORRUPT')
@@ -271,12 +291,12 @@ class ParallelLedger(Ledger):
             match = re.fullmatch(r'result\.(\d{3})\.(\d{6})', key)
             check(match is not None, 'AI_BATCH_CORRUPT')
             round_number, index = map(int, match.groups())
-            manifest = self.round(round_number)
+            manifest = cached_round(round_number)
             check(index < manifest['count'], 'AI_BATCH_CORRUPT')
             if key in result_keys:
                 continue
             descriptor = (manifest['descriptors'][index] if 'descriptors' in manifest
-                          else self.get(manifest['plans'][index]['key'], manifest['plans'][index])[0])
+                          else cached_get(manifest['plans'][index]['key'], manifest['plans'][index])[0])
             refs = descriptor.get('node_refs')
             check(isinstance(refs, list) and len(refs) == 1 and isinstance(result, dict)
                   and set(result) == {'nodes', 'metadata'} and result['metadata'] is None

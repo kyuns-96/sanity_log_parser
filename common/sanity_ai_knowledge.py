@@ -106,6 +106,29 @@ def _pin(value):
     return {**_strings(value, _PIN_TEXT), **_integers(value, ("revision",))}
 
 
+def _pattern_summary(value):
+    if not isinstance(value, dict):
+        return None
+    result = {}
+    for key in ("rule_codes", "modes", "severities"):
+        if isinstance(value.get(key), list):
+            result[key] = [str(v) for v in value[key] if isinstance(v, str) and v][:20]
+    if type(value.get("pattern_count")) is int and value["pattern_count"] >= 0:
+        result["pattern_count"] = value["pattern_count"]
+    if isinstance(value.get("top_templates"), list):
+        templates = []
+        for item in value["top_templates"][:5]:
+            if isinstance(item, dict):
+                entry = {k: item[k] for k in ("rule_code", "mode", "severity", "hierarchy_prefix", "template")
+                         if isinstance(item.get(k), str)}
+                if type(item.get("count")) is int and item["count"] >= 0:
+                    entry["count"] = item["count"]
+                if entry:
+                    templates.append(entry)
+        result["top_templates"] = templates
+    return result or None
+
+
 def shared_case(case):
     """Return an immutable, idempotent allowlist view of historical knowledge.
 
@@ -164,6 +187,10 @@ def shared_case(case):
         result["reference_ids"] = [value for value in case["reference_ids"] if isinstance(value, str)]
     if isinstance(case.get("retrieval_comparison"), dict):
         result["retrieval_comparison"] = _comparison(case["retrieval_comparison"])
+    if isinstance(case.get("pattern_summary"), dict):
+        summary = _pattern_summary(case["pattern_summary"])
+        if summary:
+            result["pattern_summary"] = summary
     if "source_record_count" not in result and isinstance(case.get("records"), list):
         result["source_record_count"] = len(case["records"])
     result.update(evidence_mode=EVIDENCE_MODE, example_complete=False)

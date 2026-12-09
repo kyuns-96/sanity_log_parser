@@ -48,29 +48,41 @@ def hydrate(db, header):
     return {**header,'records':records}
 
 
-def records_page(db, header, *, offset=0, limit=50, search='', member_ids=None):
+def records_page(db, header, *, offset=0, limit=50, search='', member_ids=None,
+                 code='', mode='', severity='', check_status=''):
     check(type(offset) is int and offset>=0 and type(limit) is int and 1<=limit<=100,'INVALID_REQUEST')
     needle, found, items, visited = search.casefold(), 0, [], 0
+    code_f, mode_f, sev_f, status_f = code.casefold(), mode.casefold(), severity.upper(), check_status.upper()
+    filtered = bool(needle or member_ids is not None or code_f or mode_f or sev_f or status_f)
     counts = {'PASS':0,'FAIL':0,'UNKNOWN':0}
     selected, indexes, positions = [], [], []
     for index, ref in enumerate(header['source_parts']):
-        if needle or member_ids is not None or visited + ref['count'] > offset and visited < offset + limit:
+        if filtered or visited + ref['count'] > offset and visited < offset + limit:
             selected.append(ref); indexes.append(index); positions.append(visited)
         visited += ref['count']
     visited = 0
     for index, position, value in zip(indexes, positions, SourceReader(db).parts(header, selected)):
-        if not needle and member_ids is None: visited = position
+        if not filtered: visited = position
         values = _records(value, header, index)
         for record in values:
             if member_ids is not None and record['id'] not in member_ids:
                 continue
-            if needle and needle not in (record['id']+' '+record['raw']+' '+str(record['fields'])).casefold():
+            fields = record.get('fields') or {}
+            if code_f and str(fields.get('code') or fields.get('check_point') or '').casefold() != code_f:
+                continue
+            if mode_f and str(fields.get('mode') or fields.get('scenario') or '').casefold() != mode_f:
+                continue
+            if sev_f and str(fields.get('severity') or '').upper() != sev_f:
+                continue
+            if status_f and str(record.get('check_status') or '').upper() != status_f:
+                continue
+            if needle and needle not in (record['id']+' '+record['raw']+' '+str(fields)).casefold():
                 continue
             counts[record['check_status']] += 1
-            position = visited if not needle and member_ids is None else found
+            position = visited if not filtered else found
             if offset<=position<offset+limit:
                 items.append({**record,'raw':record['raw'][:4096],'raw_display_truncated':len(record['raw'])>4096})
             found += 1
             visited += 1
-    total = header['record_count'] if not needle and member_ids is None else found
+    total = header['record_count'] if not filtered else found
     return {'items':items,'total':total,'offset':offset,'limit':limit,'counts':counts}

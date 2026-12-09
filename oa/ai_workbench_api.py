@@ -7,12 +7,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from common.sanity_clustering import check
+from common.sanity_common import ReviewError
 from common.sanity_ai_knowledge import shared_case_views
 from oa.sanity_production_workspace import ProductionWorkspaceStore
 from oa.sanity_workspace_clustering import WorkspaceClusteringStore
@@ -20,8 +21,9 @@ from oa.sanity_workspace_group_review import WorkspaceGroupReviewStore
 from oa.sanity_workspace_pipeline import WorkspacePipelineStore, compact_review, event_brief
 from oa.sanity_workspace import submissions
 from oa.workspace_schemas import (
-    ClusterChange, ClusterEdit, CodexProposal, GroupReviewChange, ID,
-    PorChange, RationaleChange, build_rationale_operation, raw_report_source_response,
+    BatchGroupAIProposal, BulkAdoptReviews, BulkEvidenceChoice, ClusterChange, ClusterEdit,
+    CodexProposal, GroupReviewChange, ID, MoveMatchingOperation, PorChange, RationaleChange,
+    build_rationale_operation, raw_report_source_response,
 )
 
 
@@ -271,14 +273,56 @@ def create_workbench_router(authorized_actor):
             offset=offset, limit=limit, search=search, status=status,
             event_id=str(event_id) if event_id else None, rationale_status=rationale_status)
 
+    @router.get(report_path + "/diff")
+    def report_diff(block_id: ID, version_id: ID, report_id: ID,
+                    baseline_report_id: ID | None = None, scope=Depends(workspace)):
+        from oa.sanity_workspace_diff import compute_diff
+        return compute_diff(scope.ws, scope.user_id, block_id, version_id, report_id,
+                            baseline_report_id=baseline_report_id)
+
     @router.get(report_path + "/clustering/records")
     def records_page(block_id: ID, version_id: ID, report_id: ID, expected_revision: Annotated[int, Query(ge=0)],
                      offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 50,
                      search: Annotated[str, Query(max_length=100)] = "", group_id: ID | None = None,
-                     event_id: UUID | None = None, scope=Depends(workspace)):
+                     event_id: UUID | None = None,
+                     code: Annotated[str, Query(max_length=100)] = "",
+                     mode: Annotated[str, Query(max_length=100)] = "",
+                     severity: Annotated[str, Query(max_length=32)] = "",
+                     check_status: Literal["", "PASS", "FAIL", "UNKNOWN"] = "",
+                     diff_status: Literal["", "NEW", "CARRIED_OVER"] = "",
+                     baseline_report_id: ID | None = None,
+                     scope=Depends(workspace)):
         return WorkspacePipelineStore(scope.db, ws=scope.ws).records_page(
             scope.user_id, block_id, version_id, report_id, expected_revision=expected_revision,
-            offset=offset, limit=limit, search=search, group_id=group_id, event_id=str(event_id) if event_id else None)
+            offset=offset, limit=limit, search=search, group_id=group_id,
+            event_id=str(event_id) if event_id else None, code=code, mode=mode,
+            severity=severity, check_status=check_status, diff_status=diff_status,
+            baseline_report_id=baseline_report_id)
+
+    @router.post(report_path + "/clustering/move-matching")
+    def cluster_move_matching(block_id: ID, version_id: ID, report_id: ID, body: MoveMatchingOperation,
+                              scope=Depends(workspace)):
+        pipeline = WorkspacePipelineStore(scope.db, ws=scope.ws)
+        matched = pipeline.matching_record_ids(
+            scope.user_id, block_id, version_id, report_id, expected_revision=body.expected_revision,
+            source_group_id=body.source_group_id, search=body.search, code=body.code, mode=body.mode,
+            severity=body.severity, check_status=body.check_status, diff_status=body.diff_status,
+            baseline_report_id=body.baseline_report_id,
+        )
+        check(bool(matched), "INVALID_REQUEST", "No records matched the current filter")
+        operation: dict = {"kind": "MOVE", "record_ids": matched}
+        if body.destination_id:
+            operation["destination_id"] = body.destination_id
+        if body.new_group_id:
+            operation["new_group_id"] = body.new_group_id
+        if body.label:
+            operation["label"] = body.label
+        result = event_brief(pipeline.change(
+            scope.user_id, block_id, version_id, report_id, action="EDIT",
+            expected_revision=body.expected_revision, request_id=body.request_id,
+            reason=body.reason, operation=operation,
+        ))
+        return {**result, "moved_count": len(matched)}
 
     @router.get(report_path + "/clustering/history")
     def cluster_history(block_id: ID, version_id: ID, report_id: ID, offset: Annotated[int, Query(ge=0)] = 0,
@@ -331,11 +375,149 @@ def create_workbench_router(authorized_actor):
         value["corporate_ai_connected"] = value["ai"]["enabled"]
         return compact_review(value) if compact else value
 
+    @router.post(report_path + '/evidence/bulk')
+    def save_bulk_evidence_choice(block_id: ID, version_id: ID, report_id: ID,
+                                  body: BulkEvidenceChoice, scope=Depends(workspace)):
+        from oa.sanity_ai_evidence_choices import EvidenceChoices
+        pipeline = WorkspacePipelineStore(scope.db, ws=scope.ws)
+        cluster, _ = pipeline.current(report_id)
+        check(cluster is not None, "CLUSTER_NOT_READY")
+        targets = [g["id"] for g in cluster["groups"]]
+        if body.group_ids is not None:
+            wanted = set(body.group_ids)
+            targets = [gid for gid in targets if gid in wanted]
+        choices = EvidenceChoices(scope.db, scope.ws)
+        updated, skipped = [], []
+        for gid in targets:
+            try:
+                state = choices.view(scope.user_id, block_id, version_id, report_id, gid, body.stage)
+                if not state.get("can_toggle") or state.get("active") is body.enabled:
+                    skipped.append(gid)
+                    continue
+                req_id = str(uuid5(body.request_id, f"evidence:{body.stage}:{gid}:{int(body.enabled)}"))
+                choices.save(
+                    scope.user_id, block_id, version_id, report_id, gid, body.stage,
+                    enabled=body.enabled, expected_revision=state["revision"],
+                    binding_sha256=state["binding_sha256"], request_id=req_id,
+                )
+                updated.append(gid)
+            except ReviewError:
+                skipped.append(gid)
+        return {"stage": body.stage, "enabled": body.enabled, "updated": updated, "skipped": skipped,
+                "updated_count": len(updated), "skipped_count": len(skipped)}
+
+    @router.post(report_path + "/groups/review/ai-batch", status_code=202)
+    def groups_ai_batch_enqueue(block_id: ID, version_id: ID, report_id: ID,
+                                body: BatchGroupAIProposal, scope=Depends(workspace)):
+        pipeline = WorkspacePipelineStore(scope.db, ws=scope.ws)
+        cluster, cluster_rev = pipeline.current(report_id)
+        check(cluster is not None and cluster.get("confirmed"), "CLUSTER_NOT_CONFIRMED")
+        check(cluster_rev == body.expected_cluster_revision, "REVISION_CONFLICT")
+        decisions = pipeline.judgments(report_id)
+        targets = [g for g in cluster["groups"]]
+        if body.group_ids is not None:
+            wanted = set(body.group_ids)
+            targets = [g for g in targets if g["id"] in wanted]
+        job_service = jobs(scope)
+        queued, skipped, errors = [], [], []
+        for grp in targets:
+            gid = grp["id"]
+            dec = decisions.get(gid)
+            is_done = bool(dec and pipeline._decision_matches_group(dec, cluster, grp)
+                           and dec["conclusion"] in ("PASS", "FAIL"))
+            if body.only_unreviewed and is_done:
+                skipped.append({"group_id": gid, "reason": "ALREADY_JUDGED"})
+                continue
+            expected_rev = dec["revision"] if dec else 0
+            req_id = str(uuid5(body.request_id, f"ai-review:{gid}:{cluster_rev}:{expected_rev}"))
+            kwargs: dict = {
+                "expected_revision": expected_rev,
+                "expected_cluster_revision": cluster_rev,
+                "request_id": req_id,
+                "group_id": gid,
+            }
+            if body.connection_id is not None:
+                kwargs["connection_id"] = str(body.connection_id)
+            if body.model_id is not None:
+                kwargs["model_id"] = body.model_id
+            try:
+                job = job_service.request(scope.user_id, block_id, version_id, report_id, **kwargs)
+                queued.append({"group_id": gid, "job_id": job["id"], "status": job["status"]})
+            except ReviewError as exc:
+                if exc.code == "AI_JOB_ACTIVE":
+                    skipped.append({"group_id": gid, "reason": "AI_JOB_ACTIVE"})
+                else:
+                    errors.append({"group_id": gid, "code": exc.code})
+        return {"queued": queued, "skipped": skipped, "errors": errors,
+                "queued_count": len(queued), "skipped_count": len(skipped), "error_count": len(errors)}
+
+    @router.post(report_path + "/groups/review/bulk-adopt")
+    def groups_bulk_adopt(block_id: ID, version_id: ID, report_id: ID,
+                          body: BulkAdoptReviews, scope=Depends(workspace)):
+        from oa.sanity_ai_evidence_choices import EvidenceChoices
+        pipeline = WorkspacePipelineStore(scope.db, ws=scope.ws)
+        cluster, cluster_rev = pipeline.current(report_id)
+        check(cluster is not None and cluster.get("confirmed"), "CLUSTER_NOT_CONFIRMED")
+        check(cluster_rev == body.expected_cluster_revision, "REVISION_CONFLICT")
+        targets = [g["id"] for g in cluster["groups"]]
+        if body.group_ids is not None:
+            wanted = set(body.group_ids)
+            targets = [gid for gid in targets if gid in wanted]
+        allowed_conclusions = set(body.conclusions)
+        adopted, skipped = [], []
+        choices = EvidenceChoices(scope.db, scope.ws) if body.register_evidence else None
+        for gid in targets:
+            store = WorkspaceGroupReviewStore(scope.db, gid, cluster_rev, ws=scope.ws)
+            try:
+                detail = store.view(scope.user_id, block_id, version_id, report_id)
+                proposal = detail.get("proposal")
+                current_ev = detail.get("current")
+                if not proposal or proposal.get("stale") or proposal.get("conclusion") not in allowed_conclusions:
+                    skipped.append({"group_id": gid, "reason": "NO_ELIGIBLE_PROPOSAL"})
+                    continue
+                if current_ev and not detail.get("stale") and current_ev.get("conclusion") in ("PASS", "FAIL"):
+                    skipped.append({"group_id": gid, "reason": "ALREADY_JUDGED"})
+                    continue
+                rev = detail["revision"]
+                req_id = str(uuid5(body.request_id, f"bulk-adopt:{gid}:{rev}:{proposal['id']}"))
+                store.save(
+                    scope.user_id, block_id, version_id, report_id,
+                    conclusion=proposal["conclusion"], reason=proposal["reason"],
+                    criteria="", conditions={}, reusable=False, compatible_versions=False,
+                    expected_revision=rev, request_id=req_id, proposal_id=proposal["id"], exception=None,
+                )
+                if choices is not None:
+                    ev_state = choices.view(scope.user_id, block_id, version_id, report_id, gid, "REVIEW")
+                    if ev_state.get("can_toggle") and not ev_state.get("active"):
+                        ev_req = str(uuid5(body.request_id, f"bulk-adopt-ev:{gid}:{ev_state['revision']}"))
+                        choices.save(
+                            scope.user_id, block_id, version_id, report_id, gid, "REVIEW",
+                            enabled=True, expected_revision=ev_state["revision"],
+                            binding_sha256=ev_state["binding_sha256"], request_id=ev_req,
+                        )
+                adopted.append({"group_id": gid, "conclusion": proposal["conclusion"]})
+            except ReviewError as exc:
+                skipped.append({"group_id": gid, "reason": exc.code})
+        return {"adopted": adopted, "skipped": skipped,
+                "adopted_count": len(adopted), "skipped_count": len(skipped)}
+
     @router.post(report_path + "/groups/{group_id}/review")
     def group_review_save(block_id: ID, version_id: ID, report_id: ID, group_id: ID, body: GroupReviewChange,
                           compact: bool = False, scope=Depends(workspace)):
         value = WorkspaceGroupReviewStore(scope.db, group_id, body.expected_cluster_revision, ws=scope.ws).save(
-            scope.user_id, block_id, version_id, report_id, **body.model_dump(exclude={"expected_cluster_revision"}))
+            scope.user_id, block_id, version_id, report_id,
+            **body.model_dump(exclude={"expected_cluster_revision", "register_evidence"}))
+        if body.register_evidence and body.conclusion in ("PASS", "FAIL"):
+            from oa.sanity_ai_evidence_choices import EvidenceChoices
+            choices = EvidenceChoices(scope.db, scope.ws)
+            ev_state = choices.view(scope.user_id, block_id, version_id, report_id, group_id, "REVIEW")
+            if ev_state.get("can_toggle") and not ev_state.get("active"):
+                ev_req = str(uuid5(body.request_id, f"save-ev:{group_id}:{ev_state['revision']}"))
+                choices.save(
+                    scope.user_id, block_id, version_id, report_id, group_id, "REVIEW",
+                    enabled=True, expected_revision=ev_state["revision"],
+                    binding_sha256=ev_state["binding_sha256"], request_id=ev_req,
+                )
         return shared_case_views(compact_review(value) if compact else value)
 
     @router.get(report_path + "/groups/{group_id}/review/ai")

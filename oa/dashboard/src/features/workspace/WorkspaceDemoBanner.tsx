@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ArrowUpRight, ChevronDown, FlaskConical } from 'lucide-react'
+import { appUrl } from '@/lib/appUrl'
 import { workspaceDemoUsers } from '@/features/demo/workspaceDemoAccounts'
 import type { WorkspaceSession } from './workspaceApi'
 
@@ -17,7 +18,7 @@ export default function WorkspaceDemoBanner({ session, onAccount }: { session: W
         ['AI PASS 예시', '/workspace?demo=1&project=demo-atlas&block=demo-atlas-cpu&version=demo-atlas-cpu-net2-post&eco=chip_finish&item=gca_constraints&review=demo-atlas-cpu-net2-post-gca-004'],
         ['프로젝트·담당자', '/?demo=1&flow=access'], ['버전·ECO·PoR', '/?demo=1&flow=versions'],
         ['GCA 보고서', '/?demo=1&dataset=gca'], ['이전 검토 대장', '/?demo=1&flow=legacy'],
-      ].map(([label, href]) => <a key={href} href={href}>{label}<ArrowUpRight size={13} /></a>)}</nav></details>
+      ].map(([label, href]) => <a key={href} href={appUrl(href)}>{label}<ArrowUpRight size={13} /></a>)}</nav></details>
     </div>
     {error && <p className="ws-demo-error" role="alert">{error}</p>}
   </section>

@@ -51,6 +51,26 @@ MAX_BYTES = 64 * 1024 * 1024
 _LOG = logging.getLogger(__name__)
 
 
+def _unwrap_model_json_text(content: str) -> str:
+    """Strip <think> blocks and markdown ```json fences without relaxing strict JSON parsing."""
+    text = content.strip()
+    if text.startswith("\ufeff"):
+        text = text.lstrip("\ufeff").strip()
+    while text.startswith("<think>"):
+        end = text.find("</think>")
+        if end < 0:
+            break
+        text = text[end + len("</think>"):].strip()
+    if text.startswith("```"):
+        first_nl = text.find("\n")
+        if first_nl > 0 and text.rstrip().endswith("```"):
+            inner = text[first_nl + 1:]
+            inner = inner[: inner.rfind("```")].strip()
+            if inner:
+                text = inner
+    return text
+
+
 def valid_model_id(value):
     return (isinstance(value, str) and 1 <= len(value) <= 200
             and not any(ch.isspace() or ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF for ch in value))
@@ -903,16 +923,29 @@ class OAAdvisor:
             usage = _usage_lenient(envelope.get("usage"))
         else:
             envelope = _strict_json(raw)
-            content = _content(envelope, settings.api)
             try:
-                value = _strict_json(content.encode("utf-8"))
+                content = _content(envelope, settings.api)
+            except ReviewError:
+                if settings.api == "chat_completions":
+                    choices = envelope.get("choices")
+                    msg = choices[0].get("message", {}) if isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict) else {}
+                    reasoning_fallback = msg.get("reasoning_content") or msg.get("reasoning")
+                    if isinstance(reasoning_fallback, str) and reasoning_fallback.strip() and not (msg.get("content") or "").strip():
+                        content = reasoning_fallback
+                    else:
+                        raise
+                else:
+                    raise
+            cleaned = _unwrap_model_json_text(content)
+            try:
+                value = _strict_json(cleaned.encode("utf-8"))
             except UnicodeError:
                 raise ReviewError("INVALID_AI_RESPONSE", "OA AI must return strict UTF-8 JSON") from None
             actual_model = envelope.get("model", settings.model)
             check(isinstance(actual_model, str) and 1 <= len(actual_model) <= 200
                   and not any(ch.isspace() or ord(ch) < 32 for ch in actual_model),
                   "INVALID_AI_RESPONSE", "Invalid OA AI model provenance")
-            usage = _usage(envelope.get("usage"))
+            usage = _usage_lenient(envelope.get("usage")) if envelope.get("usage") is not None else _usage(None)
         metadata = {**self.describe(), "requested_model": settings.model, "model": actual_model,
                     "prompt_version": prompt_version, "input_sha256": hashlib.sha256(data).hexdigest(),
                     "response_sha256": hashlib.sha256(raw).hexdigest(),

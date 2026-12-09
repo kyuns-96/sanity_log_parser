@@ -38,8 +38,9 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
   const [exceptionRule, setExceptionRule] = useState('')
   const [exceptionReason, setExceptionReason] = useState('')
   const [exceptionConditions, setExceptionConditions] = useState('')
+  const [registerEvidence, setRegisterEvidence] = useState(false)
   const [proposalId, setProposalId] = useState<string | null>(null)
-  const [busy, setBusy] = useState<'save' | 'proposal' | null>(null)
+  const [busy, setBusy] = useState<'save' | 'proposal' | 'job' | null>(null)
   const saveId = useRef<string | null>(null)
   const adviceId = useRef<string | null>(null)
   const adviceKey = useRef('')
@@ -116,11 +117,11 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
         conclusion, reason, criteria: legacy?.criteria || '', conditions: legacy?.conditions || {}, reusable: !!legacy,
         exception: exceptionEnabled ? { rule: exceptionRule.trim(), reason: exceptionReason.trim(), conditions: exceptionConditions.trim() } : null,
         compatible_versions: legacy?.compatible_versions || false, expected_revision: data.revision, request_id: saveId.current, proposal_id: proposalId,
-        ...(group ? { expected_cluster_revision: group.cluster_revision } : {}),
+        ...(group ? { expected_cluster_revision: group.cluster_revision, register_evidence: production && conclusion !== 'DEFER' && registerEvidence } : {}),
       } })
       onSaved(result.event)
       await reload(true)
-      if (alive.current) setNotice(production ? '사용자 판정과 근거를 저장했습니다. AI 참고에 사용하려면 판정 근거 AI 등록을 켜 주세요.' : '사용자 판정과 근거를 저장했습니다. 원본 규칙 판정은 보존됩니다.')
+      if (alive.current) setNotice(production ? (registerEvidence && conclusion !== 'DEFER' ? '사용자 판정·근거를 저장하고 AI 참고 근거로 함께 등록했습니다.' : '사용자 판정과 근거를 저장했습니다. AI 참고에 사용하려면 판정 근거 AI 등록을 켜 주세요.') : '사용자 판정과 근거를 저장했습니다. 원본 규칙 판정은 보존됩니다.')
     } catch (error) {
       fail(error)
       if (error instanceof WorkspaceError && ['REVISION_CONFLICT', 'PROPOSAL_STALE'].includes(error.code)) {
@@ -149,6 +150,25 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
       }
       adviceId.current = null
       await reload()
+    } catch (error) {
+      fail(error)
+      if (error instanceof WorkspaceError && ['REVISION_CONFLICT', 'PROPOSAL_STALE'].includes(error.code)) {
+        adviceId.current = null
+        try { await reload() } catch (refreshError) { fail(refreshError) }
+      }
+    }
+    finally { if (alive.current) setBusy(null) }
+  }
+  async function controlJob(action: 'cancel' | 'resume') {
+    const job = data?.ai?.job
+    if (!job || !production) return
+    setBusy('job'); setError('')
+    try {
+      const body = action === 'resume' ? { request_id: crypto.randomUUID() } : {}
+      await request(`/ai/jobs/${job.id}/${action}`, { csrf: session.csrf, body })
+      resetPoll(job.id)
+      await reload()
+      if (alive.current) setNotice(action === 'cancel' ? 'AI 판정 작업 취소를 요청했습니다.' : '중단 지점부터 AI 판정을 재개했습니다.')
     } catch (error) { fail(error) }
     finally { if (alive.current) setBusy(null) }
   }
@@ -177,7 +197,15 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
       </header>
       {production && data.can_review && data.ai?.enabled && !data.ai.supported && <p className="ws-notice">분류 확정과 전체 로그·필수 근거의 준비 상태를 확인해 주세요.</p>}
       <WorkspaceAiNotices production={production} ai={data.ai} choice={choice} stage="판정" />
-      {production && data.ai?.job && <div className="ws-studio-ai-job"><p role="status" className={['FAILED', 'STALE', 'UNKNOWN'].includes(data.ai.job.status) ? 'ws-error' : 'ws-muted'}>{aiExecutionLabel(data.ai.job)} · {aiJobMessage(data.ai.job)}{aiRunning && pollPaused && ' 상태 자동 조회를 멈췄습니다. 아래 버튼으로 확인을 이어갈 수 있습니다.'}</p><Button variant="ghost" size="sm" disabled={!!busy} onClick={() => { resetPoll(); reload().catch(fail) }}>AI 판정 상태 다시 조회</Button></div>}
+      {production && data.ai?.job && <div className="ws-studio-ai-job">
+        <p role="status" className={['FAILED', 'STALE', 'UNKNOWN'].includes(data.ai.job.status) ? 'ws-error' : 'ws-muted'}>{aiExecutionLabel(data.ai.job)} · {aiJobMessage(data.ai.job)}{aiRunning && pollPaused && ' 상태 자동 조회를 멈췄습니다. 아래 버튼으로 확인을 이어갈 수 있습니다.'}</p>
+        {aiRunning && data.ai.job.progress?.round_total ? <progress className="ws-inline-ai-progress" max={data.ai.job.progress.round_total} value={data.ai.job.progress.round_completed ?? 0} /> : null}
+        <div className="ws-inline-job-actions">
+          <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => { resetPoll(); reload().catch(fail) }}>상태 다시 조회</Button>
+          {aiRunning && data.can_review && <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => void controlJob('cancel')}>작업 취소</Button>}
+          {data.ai.job.resumable && ['FAILED', 'CANCELLED'].includes(data.ai.job.status) && data.can_review && <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void controlJob('resume')}>중단 지점부터 재개</Button>}
+        </div>
+      </div>}
       {production && data.ai?.job && <UnknownBatchRecovery job={data.ai.job} disabled={!data.can_review || !!busy} onAccessDenied={() => { bumpEpoch(); setData(null) }} onRefresh={() => { bumpEpoch(); void reload().catch(fail) }} />}
       {proposal ? <div className="ws-review-proposal ws-studio-ai-result">
         <PreservedCitations files={report.preserved_sources} citations={proposal.model_metadata?.preserved_citations} sources={proposal.model_metadata?.preserved_citation_sources} target="review" />
@@ -215,6 +243,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
         {conclusion === 'DEFER' && <p className="ws-muted">보류는 규칙 예외로 기록하지 않습니다.</p>}
       </section>
       {legacyApproval && <p className="ws-notice ws-review-legacy-note">이 판정에는 이전 참고 엔진의 동일 조건 규칙 적용 승인이 남아 있습니다. 예외·보류로 저장하면 기존 조건 일치 규칙 적용 승인은 해제됩니다. 이전 승인은 이력에 남습니다.</p>}
+      {production && group && conclusion !== 'DEFER' && <label className="ws-review-checkbox"><input type="checkbox" checked={registerEvidence} disabled={!!busy} onChange={event => { edit(); setRegisterEvidence(event.target.checked) }} />저장 시 이 판정 근거를 AI 참고 사례로 함께 등록</label>}
       <div className="ws-human-review-actions ws-studio-form-footer"><span><UserRound size={14} />{session.user.name}</span><Button type="submit" disabled={!!busy || !reason.trim() || exceptionIncomplete}><Check size={15} />{busy === 'save' ? '저장 중…' : '판정 저장'}</Button></div>
     </form> : <p className="ws-review-readonly">{data.blocked_reason ? '분류 확정 후 현재 그룹의 판정을 기록할 수 있습니다. 이전 판정은 아래 이력에서 확인하세요.' : production ? '조회 전용입니다. 프로젝트 멤버의 현재 수정 권한을 확인해 주세요.' : '조회 전용입니다. 이 블록 담당자가 사용자 판정과 기준을 확정합니다.'}</p>}
     <details className="ws-review-records"><summary><History size={15} />참고 사례와 이전 판정</summary>

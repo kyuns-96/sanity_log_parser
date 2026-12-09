@@ -9,7 +9,9 @@ MASK = "[REDACTED]"
 SECRET_KEY = re.compile(r"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|authorization|private[_-]?key)$")
 PATTERNS = (
     re.compile(r"(?i)(\b(?:[A-Z_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY)|password|passwd|pwd|api-key)\b[\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;}]+)"),
-    re.compile(r"(?i)(\b(?:Bearer|Basic)\s+)([^\s\"']+)"),
+    re.compile(r"(?i)(\bBearer\s+)([^\s\"']+)"),
+    re.compile(r"(?i)(\bAuthorization\s*:\s*Basic\s+)([^\s\"']+)"),
+    re.compile(r"(\bBasic\s+)((?:[A-Za-z0-9+/]{8,}={1,2}|(?=[A-Za-z0-9+/]*[0-9+/])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])[A-Za-z0-9+/]{12,}={0,2}|[^\s\"']+:[^\s\"']+))"),
     re.compile(r"(?i)(postgres(?:ql)?://[^\s:/]+:)([^@\s]+)(?=@)"),
 )
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z ]+)?PRIVATE KEY-----.*?(?:-----END (?:[A-Z ]+)?PRIVATE KEY-----|\Z)", re.S)

@@ -13,6 +13,7 @@ from common.sanity_ai_projection import instruction as projection_instruction, a
 from common.sanity_ai_retry import annotate
 from common.sanity_common import ReviewError, digest
 from common.sanity_preserved_ai import available, evidence, model_metadata, split_reply
+from common.sanity_preserved_snippets import extract_relevant_snippets
 from common.sanity_submission import check
 from oa.sanity_ai_batch_model import BatchModel, LEAF_PROMPT, MERGE_PROMPT
 from oa.sanity_ai_budget import EVIDENCE_BATCH_PROMPT_VERSION as VERSION
@@ -64,8 +65,8 @@ def exact_ids(actual, expected):
 
 class EvidenceBatchModel(BatchModel):
     def __init__(self, advisor, context, cases, fields, criteria):
-        super().__init__(advisor, context, cases, fields)
         self.review = 'group_evidence' in context
+        super().__init__(advisor, context, cases, fields)
         if self.review:
             self.records = review_evidence(context)
             validate_criteria(criteria, context.get('scope', {}))
@@ -77,6 +78,41 @@ class EvidenceBatchModel(BatchModel):
             self.preserved = {'id':'bt-'+digest([]),'summary':'검증된 보존 파일의 본문은 0자입니다.',
                               'evidence_ids':[],'unresolved':False,'coverage':[]}
         self.version = VERSION
+
+    def uses_targeted_snippets(self):
+        """For large preserved SDC/rpt files, extract targeted violation snippets deterministically (0 TEXT_LEAF calls)."""
+        if not self.segments:
+            return False
+        total_chars = sum(len(s.get('text') or '') for s in self.segments)
+        threshold = max(65536, self.settings.input_tokens * 2)
+        return total_chars > threshold
+
+    def targeted_preserved_node(self):
+        return extract_relevant_snippets(self.segments, self.records)
+
+    def estimate_preserved_headroom(self):
+        """Return a synthetic worst-case preserved_analysis node for pre-flight fits() verification."""
+        sample_pe = [s['id'] for s in self.segments[:20]]
+        return {
+            'id': 'bt-' + '0' * 64,
+            'summary': '가' * 2000,
+            'evidence_ids': sample_pe,
+            'unresolved': False,
+        }
+
+    def check_leaf_headroom(self):
+        """Ensure LEAF/REVIEW_LEAF will still fit AFTER binding a full 2000-char preserved_analysis."""
+        saved = self.preserved
+        try:
+            self.preserved = self.estimate_preserved_headroom()
+            if self.preclustered and self.buckets:
+                check(self.fits(self.leaf(0, 1)), 'AI_INPUT_LIMIT',
+                      'Preserved analysis headroom + one pattern bucket exceeds batch input limit')
+            elif self.records:
+                check(self.fits(self.leaf(0, 1)), 'AI_INPUT_LIMIT',
+                      'Preserved analysis headroom + one record exceeds batch input limit')
+        finally:
+            self.preserved = saved
 
     def model_context(self):
         context = self.advisor._context(self.context, review=self.review)
@@ -106,15 +142,40 @@ class EvidenceBatchModel(BatchModel):
 
     def check_citations(self, citations):
         allowed = set(self.preserved['evidence_ids']) if self.preserved else set()
+        alias_map = self._pe_aliases()
         check(citations is None or isinstance(citations,list), 'INVALID_PRESERVED_CITATION')
         for cite in citations or []:
             check(isinstance(cite,dict) and isinstance(cite.get('evidence_ids'),list)
-                  and all(isinstance(key,str) for key in cite['evidence_ids'])
-                  and set(cite['evidence_ids'])<=allowed, 'INVALID_PRESERVED_CITATION')
+                  and all(isinstance(key,str) for key in cite['evidence_ids']), 'INVALID_PRESERVED_CITATION')
+            if alias_map:
+                cite['evidence_ids'] = [alias_map.get(k, k) for k in cite['evidence_ids']]
+            check(set(cite['evidence_ids'])<=allowed, 'INVALID_PRESERVED_CITATION')
+
+    def _pe_aliases(self):
+        """Map 67-char pe-... hashes to short e0..eN aliases (both accepted on reply)."""
+        ids = (self.preserved or {}).get('evidence_ids') or []
+        return {f'e{i}': pe for i, pe in enumerate(ids)}
+
+    def _restore_preserved_aliases(self, value, alias_map):
+        if not alias_map or not isinstance(value, dict):
+            return value
+        cites = value.get('preserved_citations')
+        if not isinstance(cites, list):
+            return value
+        restored = []
+        for item in cites:
+            if isinstance(item, dict) and isinstance(item.get('evidence_ids'), list):
+                restored.append({**item, 'evidence_ids': [alias_map.get(k, k) for k in item['evidence_ids']]})
+            else:
+                restored.append(item)
+        return {**value, 'preserved_citations': restored}
 
     @staticmethod
     def text_summary(node):
-        return {k:node[k] for k in ('id', 'summary', 'evidence_ids', 'unresolved')}
+        summary = {k:node[k] for k in ('id', 'summary', 'evidence_ids', 'unresolved')}
+        if node.get('evidence_ids'):
+            summary['evidence_aliases'] = {f'e{i}': pe for i, pe in enumerate(node['evidence_ids'])}
+        return summary
 
     def fragment(self, segment_index, start, stop):
         source = self.segments[segment_index]
@@ -191,7 +252,27 @@ class EvidenceBatchModel(BatchModel):
 
     def merge(self, nodes):
         if not self.review: return super().merge(nodes)
-        return self.review_packet(self.review_rows(nodes), stage='REVIEW_MERGE', details={}, nodes=nodes)
+        rows = self.review_rows(nodes)
+        prepared = self.review_packet(rows, stage='REVIEW_MERGE', details={}, nodes=nodes)
+        if not self.fits(prepared) and len(rows) > len(nodes):
+            # Cap cited rows to 1 representative record per child analysis so REVIEW_MERGE fits budget.
+            by_id = {r['id']: r for r in self.records}
+            compact = []
+            seen = set()
+            for n in nodes:
+                chosen = None
+                for key in n['advice'].get('evidence_ids') or []:
+                    if key in by_id and key not in seen:
+                        chosen = by_id[key]; seen.add(key); break
+                if chosen is None and n.get('members'):
+                    cand = self.records[n['members'][0]]
+                    if cand['id'] not in seen:
+                        chosen = cand; seen.add(cand['id'])
+                if chosen is not None:
+                    compact.append(chosen)
+            if compact:
+                prepared = self.review_packet(compact, stage='REVIEW_MERGE', details={}, nodes=nodes)
+        return prepared
 
     def bounded_groups(self, nodes, *, text=False):
         groups, current = [], []
@@ -235,6 +316,10 @@ class EvidenceBatchModel(BatchModel):
             if kind.startswith('TEXT_'):
                 node = self.text_result(value,descriptor,packet,nodes)
             else:
+                value = self._restore_preserved_aliases(value, self._pe_aliases())
+                if nodes is not None and isinstance(value, dict) and isinstance(value.get('examined_ids'), list):
+                    node_alias_map = {f'a{i}': n['id'] for i, n in enumerate(nodes)}
+                    value = {**value, 'examined_ids': [node_alias_map.get(k, k) for k in value['examined_ids']]}
                 value,citations = split_reply(value,self.context)
                 self.check_citations(citations)
                 check(isinstance(value,dict) and 'examined_ids' in value, 'AI_BATCH_COVERAGE')
@@ -270,9 +355,14 @@ class EvidenceBatchModel(BatchModel):
               and type(value['unresolved']) is bool, 'INVALID_AI_RESPONSE')
         leaf = descriptor['kind']=='TEXT_LEAF'
         inputs = packet['fragments'] if leaf else nodes
-        exact_ids(value['input_ids'],[n['id'] for n in inputs])
-        allowed = {n['parent_id'] for n in inputs} if leaf else {key for n in nodes for key in n['evidence_ids']}
-        used = value['evidence_ids']
+        in_aliases = {f't{i}' if leaf else f'a{i}': n['id'] for i, n in enumerate(inputs)}
+        actual_in = [in_aliases.get(k, k) for k in value['input_ids']] if isinstance(value.get('input_ids'), list) else value.get('input_ids')
+        exact_ids(actual_in, [n['id'] for n in inputs])
+        allowed_ordered = [n['parent_id'] for n in inputs] if leaf else list(dict.fromkeys(key for n in nodes for key in n['evidence_ids']))
+        allowed = set(allowed_ordered)
+        pe_aliases = {f'e{i}': pe for i, pe in enumerate(allowed_ordered)}
+        raw_used = value['evidence_ids']
+        used = [pe_aliases.get(k, k) for k in raw_used] if isinstance(raw_used, list) else raw_used
         check(isinstance(used,list) and len(used)<=20 and all(isinstance(k,str) for k in used)
               and len(set(used))==len(used) and set(used)<=allowed, 'INVALID_PRESERVED_CITATION')
         coverage = ([[descriptor['segment'],descriptor['start'],descriptor['stop']]] if leaf

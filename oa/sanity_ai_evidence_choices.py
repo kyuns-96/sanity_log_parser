@@ -75,7 +75,8 @@ class EvidenceChoices:
         command = {'actor_id': user_id, 'block_id': block_id, 'version_id': version_id, 'report_id': report_id,
                    'group_id': group_id, 'stage': stage, 'enabled': enabled, 'revision': expected_revision, 'binding': binding_sha256}
         self.ws.access(user_id, block_id, write=True)
-        self.db.execute('SELECT pg_advisory_xact_lock(%s)', (lock_key('workspace-review-write'),))
+        from oa.sanity_ai_store import report_lock
+        report_lock(self.db, report_id)
         context, event, can_enable, eligible = self._target(user_id, block_id, version_id, report_id, group_id, stage, write=True)
         old = self.db.execute("SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key=%s",
                               (REQUEST + identity,)).fetchone()

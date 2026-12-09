@@ -38,7 +38,8 @@ def _wave(event, state):
 
 def can_resume(event, state):
     wave = _wave(event, state)
-    return (not state.get('dispatch_error') and not any(slot['status'] in ('RESERVED', 'UNKNOWN') for slot in wave)
+    return (state.get('dispatch_error') in (None, 'AI_BATCH_DEADLINE')
+            and not any(slot['status'] in ('RESERVED', 'UNKNOWN') for slot in wave)
             and not any(slot['status'] == 'FAILED' and
                         (not valid_receipt(slot.get('receipt')) or
                          slot.get('error') not in (slot['receipt']['error'], 'AI_BATCH_LIMIT')) for slot in wave)
@@ -122,6 +123,7 @@ def _reset(event, state, statuses):
         result['wave'].append(slot)
     result['cancel_requested'] = False
     result.pop('cancelled_by', None)
+    result.pop('dispatch_error', None)
     return result
 
 

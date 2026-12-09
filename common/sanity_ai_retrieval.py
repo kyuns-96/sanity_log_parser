@@ -13,21 +13,32 @@ from common.sanity_clustering import check
 from common.sanity_ai_knowledge import shared_case
 from common.sanity_common import canonical_json, digest
 
-METHOD = "lexical-shared-confirmed-knowledge-v3"
+METHOD = "lexical-shared-confirmed-knowledge-v4"
 SCOPE_KEYS = ("project_id", "block_id", "item_id", "family", "parser", "rule_version", "layout")
 _WORDS = re.compile(r"[a-zA-Z][a-zA-Z0-9_.:/-]*|[가-힣]+")
+_SPLIT_DELIM = re.compile(r"[/:.]+")
+_STOPWORDS = frozenset((
+    "the", "is", "in", "on", "to", "of", "for", "and", "not", "at", "by", "from",
+    "with", "are", "was", "be", "as", "or", "an", "it", "this", "that", "has", "have",
+    "been", "will", "can", "all", "no", "yes", "true", "false", "null", "none",
+))
 
 
 def words(value):
-    """Words plus Hangul bigrams/trigrams allow Korean suffix variation."""
-    for token in _WORDS.findall(str(value).lower()):
-        if len(token) < 2:
+    """Words (split on hierarchy delimiters, stopwords filtered) + Hangul 2/3-grams."""
+    for raw_token in _WORDS.findall(str(value).lower()):
+        token = raw_token.rstrip(":.,/-")
+        if len(token) < 2 or token in _STOPWORDS:
             continue
         yield token
         if re.fullmatch(r"[가-힣]+", token):
             for length in (2, 3):
                 if len(token) > length:
                     yield from (token[index:index + length] for index in range(len(token) - length + 1))
+        elif "/" in token or ":" in token or "." in token:
+            for part in _SPLIT_DELIM.split(token):
+                if len(part) >= 2 and part not in _STOPWORDS and part != token:
+                    yield part
 
 
 def text_values(value):
@@ -41,6 +52,25 @@ def text_values(value):
         yield str(value)
 
 
+def _extract_rule_codes(context, records):
+    codes = set()
+    report_rule = (context.get("report") or {}).get("rule")
+    if isinstance(report_rule, str) and report_rule.strip():
+        codes.add(report_rule.strip().lower())
+    snap_label = (context.get("group_snapshot") or {}).get("label")
+    if isinstance(snap_label, str) and "·" in snap_label:
+        prefix = snap_label.split("·", 1)[0].strip().lower()
+        if len(prefix) >= 2:
+            codes.add(prefix)
+    for rec in records:
+        fields = rec.get("fields") or {}
+        for key in ("code", "check_point"):
+            val = fields.get(key)
+            if isinstance(val, str) and val.strip():
+                codes.add(val.strip().lower())
+    return sorted(codes)
+
+
 def query_profile(context, *, max_terms=128):
     check(type(max_terms) is int and 1 <= max_terms <= 512, "INVALID_REQUEST")
     counts = Counter()
@@ -48,12 +78,20 @@ def query_profile(context, *, max_terms=128):
     for record in records:
         for text in text_values({"raw": record.get("raw", ""), "fields": record.get("fields", {})}):
             counts.update(set(words(text)))
-    for text in text_values({key: context.get(key) for key in ("facts", "clustering_rationale", "criteria")}):
+    extra = {key: context.get(key) for key in ("facts", "clustering_rationale", "criteria", "group_snapshot")}
+    scope = context.get("scope") or {}
+    extra["scope_hint"] = [scope.get("family"), scope.get("item_id")]
+    for text in text_values(extra):
         counts.update(set(words(text)))
-    # Frequency is useful for a representative query, never a semantic decision.
+    rule_codes = _extract_rule_codes(context, records)
+    # Guarantee every distinct rule_code survives top-max_terms frequency cutoff.
+    boost = max(counts.values(), default=1) + 10
+    for code in rule_codes:
+        counts[code] = max(counts.get(code, 0), boost)
     ranked = sorted(counts, key=lambda key: (-counts[key], -len(key), key))
     terms = ranked[:max_terms]
     return {"terms": terms, "weights": {key: 1 + math.log1p(counts[key]) for key in terms},
+            "rule_codes": rule_codes, "family": (scope.get("family") or "").lower(),
             "feature_count": len(counts), "omitted_query_features": max(0, len(counts) - len(terms)),
             "source_record_count": len(records), "query_sha256": digest(terms)}
 
@@ -95,10 +133,22 @@ def rank_case(profile, case, *, matched_terms=None):
     if matched_terms is None:
         knowledge = shared_case(case)
         matched_terms = set(words(" ".join(text_values({key: knowledge.get(key) for key in
-            ("reason", "criteria", "conditions", "exception", "groups", "group_snapshot", "rationales", "clustering_rationale", "scope", "report_rule")}))))
+            ("reason", "criteria", "conditions", "exception", "groups", "group_snapshot",
+             "rationales", "clustering_rationale", "scope", "report_rule", "pattern_summary")}))))
     weights = profile["weights"]
     total = sum(weights.values())
-    return sum(weights[term] for term in set(matched_terms) if term in weights) / total if total else 0.0
+    base = sum(weights[term] for term in set(matched_terms) if term in weights) / total if total else 0.0
+    if base <= 0.0:
+        return 0.0
+    # Favor same-family / same-rule-code cases over incidental lexical overlap from unrelated tools.
+    bonus = 0.0
+    case_family = ((case.get("scope") or {}).get("family") or "").lower()
+    if profile.get("family") and case_family == profile["family"]:
+        bonus += 0.15
+    query_rules = set(profile.get("rule_codes") or ())
+    if query_rules and query_rules.intersection(matched_terms):
+        bonus += 0.25
+    return base + bonus
 
 
 def selection_key(candidate):

@@ -28,13 +28,20 @@ KINDS = ('RAW_SUBMISSION','RAW_FILE','RAW_CHUNK')
 
 
 def _raw_key_predicate_matches(predicate):
-    # pg_get_expr can cast the varchar array or each element to text.
+    # pg_get_expr can cast the varchar array, each element, or fold to a text[] literal.
     # Recognize only this column/ANY expression and unbounded string casts;
     # stripping arbitrary casts or parentheses could accept a different filter.
+    text = (predicate or "").strip()
+    folded = re.fullmatch(
+        r"\(\(?record_type(?:\)::text|\b) = ANY \('\{([A-Z_,]+)\}'::(?:text|character varying)\[\]\)\)",
+        text,
+    )
+    if folded:
+        return set(folded[1].split(',')) == set(KINDS)
     match = re.fullmatch(
         r"\(\(record_type\)::text = ANY \((?:"
         r"\(ARRAY\[(?P<array_cast>.+)\]\)::text\[\]|"
-        r"ARRAY\[(?P<element_cast>.+)\])\)\)", predicate or "")
+        r"ARRAY\[(?P<element_cast>.+)\])\)\)", text)
     if not match:
         return False
     kinds = set()
@@ -68,7 +75,8 @@ def require_raw_schema(db):
     rows = db.conn.execute("SELECT i.indisunique,i.indisvalid,i.indisready,i.indislive,i.indimmediate,"
         "pg_get_expr(i.indpred,i.indrelid) AS predicate,"
         "ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY k(attnum,position) "
-        "JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum ORDER BY k.position) AS columns "
+        "JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum "
+        "WHERE k.position <= i.indnkeyatts ORDER BY k.position) AS columns "
         "FROM pg_index i JOIN pg_class t ON t.oid=i.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace "
         "WHERE n.nspname=%s AND t.relname='sanity_vwp_data' AND i.indexprs IS NULL",(db.schema,)).fetchall()
     check(any(all(r[k] for k in ('indisunique','indisvalid','indisready','indislive','indimmediate'))

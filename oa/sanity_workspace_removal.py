@@ -79,13 +79,14 @@ class Removal:
             check(prior['payload'].get('namespace')=='workspace-removal-request-v1'
                   and prior['payload'].get('command_sha256')==digest(command),'REQUEST_CONFLICT')
             return prior['payload']['result']
-        from oa.sanity_ai_jobs import REVIEW_LOCK
-        self.db.execute('SELECT pg_advisory_xact_lock(%s)',(REVIEW_LOCK,))
+        from oa.sanity_ai_store import report_lock
         self.db.execute('SELECT pg_advisory_xact_lock(%s)',(lock_key('source-block-'+block_id),))
         preview,reports=self._preview(user_id,block_id,version_id,report_id)
         check(preview['can_delete'],preview['blockers'][0] if preview['blockers'] else 'FORBIDDEN')
         check(preview['snapshot_sha256']==snapshot_sha256,'REMOVAL_CHANGED')
         report_ids=[r['payload']['id'] for r in reports];report_refs=[r['record_id'] for r in reports]
+        for rid in sorted(report_ids):
+            report_lock(self.db, rid)
         submissions=self.db.execute("SELECT * FROM {oa} WHERE record_type='WS_SUBMISSION' "
             "AND workspace_block_ref=%s AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(state->'reports') x "
             "WHERE x=ANY(%s)) ORDER BY workspace_key",(record_id('WS_BLOCK',block_id),report_ids)).fetchall()

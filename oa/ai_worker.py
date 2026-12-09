@@ -20,7 +20,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Run persisted OA AI jobs with complete bounded inputs")
     parser.add_argument("--once", action="store_true", help="Process at most one preparation/call/batch step and exit")
     parser.add_argument("--interval", type=int, default=2, help="Idle polling seconds (1..300, default 2)")
-    parser.add_argument("--site", choices=("oa", "vwp"), default="oa", help="Actual worker placement; production relocation uses vwp")
+    parser.add_argument("--site", choices=("oa", "vwp"), default="vwp", help="Actual worker placement; production relocation uses vwp")
     args = parser.parse_args(argv)
     if not 1 <= args.interval <= 300:
         parser.error("--interval must be between 1 and 300")
@@ -54,9 +54,13 @@ def main(argv=None):
             def tick():
                 nonlocal published
                 if args.site == "vwp" and (published is None or time.monotonic() - published >= 300):
-                    from oa.sanity_vwp_inference import publish_catalog
-                    publish_catalog()
-                    published = time.monotonic()
+                    try:
+                        from oa.sanity_vwp_inference import publish_catalog
+                        publish_catalog()
+                        published = time.monotonic()
+                    except Exception as exc:
+                        code = exc.code if isinstance(exc, ReviewError) else type(exc).__name__
+                        print("code=VWP_CATALOG_" + code, file=sys.stderr, flush=True)
             def process(identity):
                 with executing_on(args.site),executing_job(identity,scheduler.owner):
                     return run_once(factory,workspace,advisor,job_id=identity)

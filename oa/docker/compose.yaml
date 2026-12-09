@@ -39,6 +39,14 @@ services:
     ports:
       - "8080:8080"
 
+  # V2 source submission receiver consuming SOURCE_MANIFEST/SOURCE_PART/SOURCE_COMMIT.
+  oa-submission-receiver:
+    <<: *oa
+    profiles: [submission, receiver]
+    command: [python, -m, oa.submission_receiver, --interval, "2"]
+    healthcheck:
+      disable: true
+
   # This legacy clustering-result receiver writes to the shared DB. Start it
   # explicitly only after the user's DB/schema/role checks and approval.
   oa-receiver:

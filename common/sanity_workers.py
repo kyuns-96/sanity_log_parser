@@ -22,5 +22,10 @@ def poll(handler, once=False, interval=2):
                     raise
                 print(json.dumps({"status": "ERROR", "code": exc.code}), flush=True)
                 threading.Event().wait(interval)
+            except Exception as exc:
+                if once:
+                    raise
+                print(json.dumps({"status": "ERROR", "code": type(exc).__name__}), flush=True)
+                threading.Event().wait(interval)
     except KeyboardInterrupt:
         return {"status": "STOPPED"}

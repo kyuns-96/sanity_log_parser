@@ -222,9 +222,15 @@ class SubmissionWorker:
             self.write_receipt(row)
             return True
         except ReviewError as exc:
-            permanent = {'SOURCE_IDENTITY_CONFLICT','SOURCE_ORDER_CONFLICT','RECORD_TRANSFER_LIMIT','SOURCE_MESSAGE_LIMIT',
+            permanent = {
+                'SOURCE_IDENTITY_CONFLICT','SOURCE_ORDER_CONFLICT','RECORD_TRANSFER_LIMIT','SOURCE_MESSAGE_LIMIT',
                 'SOURCE_COVERAGE_MISMATCH','FILE_INTEGRITY','SOURCE_CHANGED','SOURCE_SCOPE_MISMATCH','SENSITIVE_CONTENT',
-                'PARSER_SCOPE_MISMATCH','SUBMISSION_CONTRACT_MISMATCH','INVALID_SUBMISSION','SOURCE_REMOVED'}
+                'PARSER_SCOPE_MISMATCH','SUBMISSION_CONTRACT_MISMATCH','INVALID_SUBMISSION','SOURCE_REMOVED',
+                'PRESERVED_TEXT_LIMIT','PRESERVED_TEXT_ENCODING','PRESERVED_TEXT_LINE_LIMIT','PRESERVED_TEXT_MASKING',
+                'PRESERVED_TEXT_CORRUPT','PRESERVED_SOURCE_MISMATCH','SIZE_LIMIT','SUBMISSION_TEMP_LIMIT',
+                'RAW_SOURCE_CORRUPT','RAW_SOURCE_INCOMPLETE','SUBMISSION_CONFLICT','EVIDENCE_CONFLICT',
+                'INVALID_PLAN','INVALID_JSON','FORBIDDEN',
+            }
             if exc.code in permanent or exc.code.startswith('PARSER_'):
                 with self.db.transaction():
                     row = self.store.get('SUBMISSION',sid,lock=True)
@@ -235,6 +241,26 @@ class SubmissionWorker:
             raise
         finally:
             self.db.conn.execute('SELECT pg_advisory_unlock(%s)',(token,))
+
+    def _reject_unaccepted_raw(self, sid, exc_code):
+        """Record a terminal REJECTED SUBMISSION when a permanent raw failure happens before accept()."""
+        raw_row = self.raw.get('RAW_SUBMISSION', 'raws.' + sid)
+        if not raw_row:
+            return
+        incoming = (raw_row.get('payload') or {}).get('request', {}).get('submission')
+        if not isinstance(incoming, dict) or incoming.get('submission_id') != sid:
+            return
+        try:
+            with self.db.transaction():
+                row = self.store.get('SUBMISSION', sid, lock=True)
+                if row is None:
+                    row = self.store.accept(incoming, node_id=self.config['node_id'])
+                if row and row['status'] in ('VWP_ACCEPTED', 'PARSING', 'DB_QUEUED'):
+                    row = self.store.state(sid, 'REJECTED', {**row['state'], 'blockers': [exc_code]})
+            if row:
+                self.write_receipt(row)
+        except ReviewError:
+            pass
 
     def once(self, limit=10):
         check(type(limit) is int and 1 <= limit <= 100)
@@ -250,13 +276,25 @@ class SubmissionWorker:
                 "AND (s.state->>'next_publish')::int < (s.state->>'message_count')::int)) "
                 "ORDER BY r.created_at,r.entity_key LIMIT %s",(self.config['node_id'],limit)).fetchall()
             processed = 0
+            errors = []
+            permanent_pre = {'SUBMISSION_TEMP_LIMIT','RAW_SOURCE_CORRUPT','RAW_SOURCE_INCOMPLETE',
+                             'FILE_INTEGRITY','INVALID_SUBMISSION','INVALID_PLAN','INVALID_JSON','FORBIDDEN',
+                             'PRESERVED_SOURCE_MISMATCH','SUBMISSION_LIMIT','SIZE_LIMIT'}
             for row in rows:
                 sid = submission_uuid(row['entity_key'][5:])
-                actor = self.stored_actor(row['actor'])
-                with self.raw.materialize(sid) as bundle:
-                    processed += bool(self.process(bundle,actor,submission_id=sid))
+                try:
+                    actor = self.stored_actor(row['actor'])
+                    with self.raw.materialize(sid) as bundle:
+                        processed += bool(self.process(bundle,actor,submission_id=sid))
+                except ReviewError as exc:
+                    if exc.code in permanent_pre or exc.code.startswith('PARSER_'):
+                        self._reject_unaccepted_raw(sid, exc.code)
+                    errors.append(exc)
+            if processed == 0 and receipts == 0 and errors:
+                raise errors[0]
             return {'status':'SUBMISSIONS_PROCESSED' if processed or receipts else 'NO_MESSAGE',
-                    'processed':processed,'receipts':receipts}
+                    'processed':processed,'receipts':receipts,
+                    **({'failed':len(errors)} if errors else {})}
         processed = 0
         # Progress and final receipt repair must survive removal of a user's
         # shared .ready copy. Do not materialize every registered plan here.

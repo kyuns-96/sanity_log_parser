@@ -72,7 +72,7 @@ def inspection_sql(schema):
    'ref_columns',COALESCE((SELECT jsonb_agg(a.attname ORDER BY k.pos) FROM unnest(c.confkey)
       WITH ORDINALITY k(num,pos) JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.num),'[]'::jsonb),
    'match',c.confmatchtype,'on_update',c.confupdtype,'on_delete',c.confdeltype) ORDER BY c.conname)
-   FROM pg_constraint c WHERE c.conrelid={rel}),'[]'::jsonb),
+   FROM pg_constraint c WHERE c.conrelid={rel} AND c.contype <> 'n'),'[]'::jsonb),
  'indexes', COALESCE((SELECT jsonb_agg(jsonb_build_object(
    'name',ic.relname,'method',am.amname,'unique',i.indisunique,'valid',i.indisvalid,
    'ready',i.indisready,'live',i.indislive,'immediate',i.indimmediate,
