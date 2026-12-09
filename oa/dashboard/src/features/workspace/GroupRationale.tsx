@@ -49,7 +49,7 @@ export default function GroupRationale({ base, groupId, report, version, revisio
     if (saved) setEditing(false)
   }
   return <section className="ws-rationale ws-studio-rationale" aria-label="그룹별 분류 근거" data-rationale-state={data.status}>
-    <div className="ws-rationale-heading ws-studio-panel-heading"><div><span className="ws-studio-eyebrow">CLASSIFICATION</span><h3><GitBranch size={17} />분류 근거</h3></div><Badge variant="outline" className={`ws-rationale-state ws-rationale-${data.status.toLowerCase()}`}>{rationaleLabels[data.status]}</Badge></div>
+    <div className="ws-rationale-heading ws-studio-panel-heading"><div><h3><GitBranch size={17} />분류 근거</h3></div><Badge variant="outline" className={`ws-rationale-state ws-rationale-${data.status.toLowerCase()}`}>{rationaleLabels[data.status]}</Badge></div>
     {!editing ? <>
       {row ? <><RationaleDisclosure label="분류 근거" reason={row.content.reason} summary={row.content.summary} /><div className="ws-rationale-meta ws-studio-meta-row"><span>{sources[row.source] || row.source}</span>{row.reviewed_by && <span><Check size={12} />{row.reviewed_by.name} 확인</span>}</div></>
         : <div className="ws-studio-empty"><GitBranch size={22} /><p>아직 분류 근거가 없습니다.</p><small>공통 패턴과 구분 기준을 작성하고 대표 로그를 지정하세요.</small></div>}

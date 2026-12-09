@@ -134,7 +134,7 @@ export async function request<T>(auth: Auth, path: string, schema: z.ZodType<T>,
     const route = path.split('?')[0].replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, ':id')
     const issue = result.error.issues[0]
     const field = typeof issue.path[0] === 'string' ? issue.path[0] : 'response'
-    throw new Error(`프로젝트 비교 API 응답 형식이 맞지 않습니다. (${body === undefined ? 'GET' : 'POST'} /api/area-power${route} · ${field} · ${issue.code})`)
+    throw new Error(`Area · Power 비교 API 응답 형식이 맞지 않습니다. (${body === undefined ? 'GET' : 'POST'} /api/area-power${route} · ${field} · ${issue.code})`)
   }
   return result.data
 }

@@ -24,10 +24,19 @@ const BADGE_WARN = new Set([
   '매핑 확인 필요', '기준 실행 미고정', '분석 대기', '분석 중', '미도착',
 ])
 
+// Raw API states are shown in Korean; the tone still comes from the raw value.
+const BADGE_LABEL: Record<string, string> = {
+  ready: '준비됨', completed: '완료', comparable: '비교 가능', expected: '예상 범위', published: '발행됨', active: '사용 중',
+  failed: '실패', unexpected: '예상 밖', open: '미해결', anomaly: '이상',
+  pending: '대기', running: '진행 중', queued: '대기열', contextual: '맥락 확인', needs_review: '검토 필요', review: '검토',
+  cancelled: '취소됨', canceled: '취소됨', archived: '보관됨', loading: '조회 중', unknown: '알 수 없음',
+}
+
 export function Badge({ value }: { value: unknown }) {
-  const label = text(value) || 'unknown'
-  const tone = BADGE_GOOD.has(label) ? 'good' : BADGE_BAD.has(label) ? 'bad' : BADGE_WARN.has(label) ? 'warn' : ''
-  return <span className={`badge${tone ? ` ${tone}` : ''}`}>{label}</span>
+  const raw = text(value) || 'unknown'
+  const tone = BADGE_GOOD.has(raw) ? 'good' : BADGE_BAD.has(raw) ? 'bad' : BADGE_WARN.has(raw) ? 'warn' : ''
+  const label = BADGE_LABEL[raw] || raw
+  return <span className={`badge${tone ? ` ${tone}` : ''}`} title={label !== raw ? raw : undefined}>{label}</span>
 }
 export function Json({ value, label = '전체 JSON 보기', open = false }: { value: unknown; label?: string; open?: boolean }) {
   return <details className="json-details" open={open}><summary>{label}</summary><pre>{pretty(value)}</pre></details>

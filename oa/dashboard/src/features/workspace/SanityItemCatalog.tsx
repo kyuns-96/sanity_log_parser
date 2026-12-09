@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react'
 import { CheckCircle2, Layers3, Search } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import type { WorkspaceItemGroup } from './workspaceApi'
 import { formatFamilyLabel, getSanityItemMeta, SANITY_DOMAIN_META, type SanityDomain } from './sanityItemRegistry'
 
 const n = (value: number) => value.toLocaleString('ko-KR')
+const ITEM_FILTER_MIN = 8
 
 type ItemQuickFilter = 'all' | 'fail' | 'pending'
 
@@ -66,27 +66,35 @@ export function SanityItemCatalog({ groups, selectedItemId, onSelectItem }: Sani
 
   const totals = useMemo(() => {
     let reports = 0
+    let okReports = 0
     let failItems = 0
     let failReports = 0
     let unknownReports = 0
+    let missingReports = 0
     let completeReports = 0
     let records = 0
     let hasReviewCounts = false
     for (const item of enriched) {
       reports += item.group.total
+      okReports += item.group.counts.PASS || 0
       if (item.failCount > 0) failItems++
       failReports += item.failCount
       unknownReports += item.unknownCount
+      missingReports += item.missingCount
       records += item.group.record_count || 0
       if (item.hasReviewCounts) {
         hasReviewCounts = true
         completeReports += item.completeReports
       }
     }
-    return { reports, failItems, failReports, unknownReports, completeReports, records, hasReviewCounts }
+    return { reports, okReports, failItems, failReports, unknownReports, missingReports, completeReports, records, hasReviewCounts }
   }, [enriched])
 
+  // Item filters only help once the picker no longer fits on one line; below that every item stays visible.
+  const showItemFilters = groups.length >= ITEM_FILTER_MIN
+
   const visible = useMemo(() => {
+    if (!showItemFilters) return enriched
     const q = query.trim().toLowerCase()
     return enriched.filter(item => {
       if (domainFilter !== 'ALL' && item.meta.domain !== domainFilter) return false
@@ -98,7 +106,7 @@ export function SanityItemCatalog({ groups, selectedItemId, onSelectItem }: Sani
       }
       return true
     })
-  }, [enriched, domainFilter, quickFilter, query])
+  }, [enriched, showItemFilters, domainFilter, quickFilter, query])
 
   if (!groups.length) return null
 
@@ -109,14 +117,18 @@ export function SanityItemCatalog({ groups, selectedItemId, onSelectItem }: Sani
       <div className="ws-sanity-catalog-head">
         <div className="ws-item-heading">
           <h2>Sanity 항목</h2>
-          <span>
-            {n(groups.length)}개 항목 · 보고서 {n(totals.reports)}건
-            {totals.failItems > 0 && <> · <strong className="ws-danger-text">FAIL 항목 {n(totals.failItems)}개</strong></>}
-            {totals.hasReviewCounts && <> · 검토 완료 {n(totals.completeReports)}/{n(totals.reports)}</>}
+          <span className="ws-sanity-summary">
+            <span>{n(groups.length)}개 항목 · 보고서 <b>{n(totals.reports)}</b></span>
+            <span>PASS <b>{n(totals.okReports)}</b></span>
+            <span className={totals.failReports > 0 ? 'ws-stat-fail' : undefined}>FAIL <b>{n(totals.failReports)}</b></span>
+            <span>보류 <b>{n(totals.unknownReports)}</b></span>
+            {totals.missingReports > 0 && <span>미수신 <b>{n(totals.missingReports)}</b></span>}
+            {totals.records > 0 && <span>로그 <b>{n(totals.records)}</b></span>}
+            {totals.hasReviewCounts && <span>검토 완료 <b>{n(totals.completeReports)}/{n(totals.reports)}</b></span>}
           </span>
         </div>
 
-        {multiItem && (
+        {multiItem && showItemFilters && (
           <div className="ws-sanity-catalog-controls">
             <div className="ws-sanity-filter-pills" role="group" aria-label="항목 상태 필터">
               <button type="button" aria-pressed={quickFilter === 'all'} onClick={() => setQuickFilter('all')}>
@@ -131,126 +143,86 @@ export function SanityItemCatalog({ groups, selectedItemId, onSelectItem }: Sani
                 </button>
               )}
             </div>
-            {groups.length > 4 && (
-              <div className="ws-sanity-item-search">
-                <Search size={14} aria-hidden="true" />
-                <Input
-                  aria-label="Sanity 항목 검색"
-                  value={query}
-                  placeholder="항목 · 도구 검색"
-                  onChange={e => setQuery(e.target.value)}
-                />
+            {domains.length > 1 && (
+              <div className="ws-sanity-filter-pills" role="group" aria-label="Sanity 영역 필터">
+                <button type="button" aria-pressed={domainFilter === 'ALL'} onClick={() => setDomainFilter('ALL')}>모든 영역</button>
+                {domains.map(dom => (
+                  <button key={dom.id} type="button" aria-pressed={domainFilter === dom.id} onClick={() => setDomainFilter(dom.id)}>
+                    {dom.label} {n(dom.count)}
+                  </button>
+                ))}
               </div>
             )}
+            <div className="ws-sanity-item-search">
+              <Search size={14} aria-hidden="true" />
+              <Input
+                aria-label="Sanity 항목 검색"
+                value={query}
+                placeholder="항목 · 도구 검색"
+                onChange={e => setQuery(e.target.value)}
+              />
+            </div>
           </div>
         )}
       </div>
 
-      {domains.length > 1 && (
-        <div className="ws-sanity-domain-tabs" role="group" aria-label="Sanity 영역 필터">
-          <button type="button" aria-pressed={domainFilter === 'ALL'} onClick={() => setDomainFilter('ALL')}>
-            모든 영역 <span>{n(groups.length)}</span>
-          </button>
-          {domains.map(dom => (
-            <button
-              key={dom.id}
-              type="button"
-              aria-pressed={domainFilter === dom.id}
-              onClick={() => setDomainFilter(dom.id)}
-            >
-              {dom.label} <span>{n(dom.count)}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      <div className="ws-item-picker ws-studio-item-tabs ws-sanity-grid" role="group" aria-label="Sanity 항목 선택">
-        {multiItem && (
+      {multiItem && (
+        <div className="ws-sanity-tabs" role="group" aria-label="Sanity 항목 선택">
           <button
             type="button"
-            className="ws-sanity-card ws-sanity-card-all"
+            className="ws-sanity-tab ws-sanity-tab-all"
             aria-label="모든 Sanity 항목 보기"
             aria-pressed={selectedItemId === null}
             onClick={() => onSelectItem(null)}
           >
-            <span className="ws-item-title">
-              <strong className="ws-sanity-card-name"><Layers3 size={15} aria-hidden="true" />전체 Sanity 항목</strong>
-              <Badge variant="secondary">{n(totals.reports)}</Badge>
-            </span>
-            <span className="ws-sanity-card-meta">
-              <span>{n(groups.length)}개 항목 통합</span>
-              {totals.records > 0 && <span>로그 {n(totals.records)}건</span>}
-            </span>
-            <span className="ws-item-stats">
-              <span className={totals.failReports > 0 ? 'ws-stat-fail' : undefined}>FAIL <b>{n(totals.failReports)}</b></span>
-              <span>보류 <b>{n(totals.unknownReports)}</b></span>
-              {totals.hasReviewCounts && (
-                <span>완료 <b>{n(totals.completeReports)}/{n(totals.reports)}</b></span>
-              )}
-            </span>
+            <span className="ws-sanity-tab-name"><Layers3 size={14} aria-hidden="true" />전체</span>
+            <span className="ws-sanity-tab-count">{n(totals.reports)}</span>
           </button>
-        )}
 
-        {visible.map(item => {
-          const { group, meta, failCount, unknownCount, missingCount, completeReports, hasReviewCounts, fullyReviewed } = item
-          const selected = selectedItemId === group.item_id
-          const progressPct = group.total > 0 ? Math.round((completeReports / group.total) * 100) : 0
-          const showRawId = group.item_id && meta.title.toLowerCase() !== group.item_id.toLowerCase()
-          return (
-            <button
-              key={group.item_id || '__unclassified'}
-              type="button"
-              className={`ws-sanity-card${failCount > 0 ? ' has-fail' : ''}${fullyReviewed ? ' is-complete' : ''}`}
-              aria-label={`${meta.title} 선택`}
-              aria-pressed={selected}
-              onClick={() => onSelectItem(group.item_id)}
-            >
-              <span className="ws-item-title">
-                <strong className="ws-sanity-card-name">
-                  {fullyReviewed && <CheckCircle2 size={14} className="ws-sanity-done-icon" aria-hidden="true" />}
+          {visible.map(item => {
+            const { group, meta, failCount, unknownCount, missingCount, completeReports, hasReviewCounts, fullyReviewed } = item
+            const selected = selectedItemId === group.item_id
+            const progressPct = group.total > 0 ? Math.round((completeReports / group.total) * 100) : 0
+            const detail = [meta.domainLabel, ...group.families.map(formatFamilyLabel), group.item_id].filter(Boolean).join(' · ')
+            const stats = [`FAIL ${n(failCount)}`, `보류 ${n(unknownCount)}`, ...(missingCount > 0 ? [`미수신 ${n(missingCount)}`] : []), ...(hasReviewCounts ? [`완료 ${n(completeReports)}/${n(group.total)}`] : [])].join(' · ')
+            return (
+              <button
+                key={group.item_id || '__unclassified'}
+                type="button"
+                className={`ws-sanity-tab${failCount > 0 ? ' has-fail' : ''}${fullyReviewed ? ' is-complete' : ''}`}
+                aria-label={`${meta.title} 선택`}
+                aria-pressed={selected}
+                title={`${meta.title}\n${detail}\n${stats}`}
+                onClick={() => onSelectItem(group.item_id)}
+              >
+                <span className="ws-sanity-tab-name">
+                  {fullyReviewed && <CheckCircle2 size={13} className="ws-sanity-done-icon" aria-hidden="true" />}
                   {meta.title}
-                </strong>
-                <Badge variant={failCount > 0 ? 'destructive' : 'secondary'}>{n(group.total)}</Badge>
-              </span>
-              <span className="ws-sanity-card-meta">
-                <span className="ws-sanity-domain-chip">{meta.domainLabel}</span>
-                {group.families.map(fam => (
-                  <span key={fam} className="ws-sanity-family-chip">{formatFamilyLabel(fam)}</span>
-                ))}
-                {showRawId && <code className="ws-sanity-raw-id">{group.item_id}</code>}
-              </span>
-              <span className="ws-item-stats">
-                <span className={failCount > 0 ? 'ws-stat-fail' : undefined}>FAIL <b>{n(failCount)}</b></span>
-                <span>보류 <b>{n(unknownCount)}</b></span>
-                {missingCount > 0 && <span>미수신 <b>{n(missingCount)}</b></span>}
-                {typeof group.record_count === 'number' && group.record_count > 0 && (
-                  <span>로그 <b>{n(group.record_count)}</b></span>
-                )}
-              </span>
-              {hasReviewCounts && group.total > 0 && (
-                <span className="ws-sanity-progress-row" title={`검토 완료 ${completeReports} / ${group.total} 보고서`}>
-                  <span className="ws-sanity-progress-track">
+                </span>
+                <span className="ws-sanity-tab-count">{n(group.total)}</span>
+                {failCount > 0 && <span className="ws-sanity-tab-fail">FAIL {n(failCount)}</span>}
+                {hasReviewCounts && group.total > 0 && (
+                  <span className="ws-sanity-progress-track" aria-hidden="true">
                     <span className="ws-sanity-progress-fill" style={{ width: `${progressPct}%` }} />
                   </span>
-                  <small>{completeReports}/{group.total} 완료</small>
-                </span>
-              )}
-            </button>
-          )
-        })}
+                )}
+              </button>
+            )
+          })}
 
-        {visible.length === 0 && (
-          <div className="ws-sanity-empty-filter">
-            조건에 맞는 Sanity 항목이 없습니다.
-            <button
-              type="button"
-              onClick={() => { setDomainFilter('ALL'); setQuickFilter('all'); setQuery('') }}
-            >
-              필터 초기화
-            </button>
-          </div>
-        )}
-      </div>
+          {visible.length === 0 && (
+            <div className="ws-sanity-empty-filter">
+              조건에 맞는 Sanity 항목이 없습니다.
+              <button
+                type="button"
+                onClick={() => { setDomainFilter('ALL'); setQuickFilter('all'); setQuery('') }}
+              >
+                필터 초기화
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   )
 }

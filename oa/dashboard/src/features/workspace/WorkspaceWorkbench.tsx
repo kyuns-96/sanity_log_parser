@@ -500,6 +500,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     return [...byItem.values()]
   }, [siblingReports])
   const siblingIndex = useMemo(() => (siblingReports || []).findIndex(r => r.id === reportId), [siblingReports, reportId])
+  const hasSiblingSwitcher = !!onSelectReport && (siblingReports?.length ?? 0) > 1
 
   if (!data) return <section className="ws-panel ws-workbench ws-studio-workbench"><p role={error ? 'alert' : 'status'} className="ws-loading-status">{!error && <LoaderCircle size={16} className="spin" aria-hidden="true" />}{error || '전체 입력과 현재 분류 상태를 확인하고 있습니다.'}</p><Button variant="outline" onClick={onBack}>보고서 목록</Button></section>
   const itemMeta = getSanityItemMeta(data.report.item_id, [data.report.family])
@@ -532,9 +533,9 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   return <section ref={panel} className={`ws-panel ws-workbench ws-studio-workbench${drag.drag ? ' ws-dragging-logs' : ''}`} data-step={step} aria-label="Sanity item 순차 검토">
     <div className="ws-workbench-topline">
     <header className="ws-workbench-header">
-      <div className="ws-workbench-title"><div><div className="ws-workbench-heading-line"><h1>Sanity 검토</h1><Badge variant="secondary" className="ws-workbench-item-badge">{itemMeta.title}</Badge><Badge variant="outline" className="ws-workbench-family-badge">{formatFamilyLabel(data.report.family)}</Badge><span className="ws-caption" title={`${itemMeta.domainLabel} · ${data.version.net_ver} · ${data.version.layout}`}>{data.version.net_ver} · {data.version.layout}</span></div><p title={data.report.id}>{reportDisplayName(data.report)}</p></div></div>
+      <div className="ws-workbench-title"><div><div className="ws-workbench-heading-line"><h1>Sanity 검토</h1><Badge variant="secondary" className="ws-workbench-item-badge" title={itemMeta.title}>{itemMeta.title}</Badge>{!itemMeta.title.toLowerCase().includes(formatFamilyLabel(data.report.family).toLowerCase()) && <Badge variant="outline" className="ws-workbench-family-badge">{formatFamilyLabel(data.report.family)}</Badge>}<span className="ws-caption" title={`${itemMeta.domainLabel} · ${data.version.net_ver} · ${data.version.layout}`}>{data.version.net_ver} · {data.version.layout}</span></div>{!hasSiblingSwitcher && <p title={data.report.id}>{reportDisplayName(data.report)}</p>}</div></div>
       <div className="ws-workbench-header-right">
-        {siblingReports && siblingReports.length > 1 && onSelectReport && (
+        {hasSiblingSwitcher && onSelectReport && siblingReports && (
           <div className="ws-workbench-switcher" aria-label="Sanity 보고서 빠른 전환">
             <Button variant="ghost" size="icon-sm" aria-label="이전 보고서" disabled={busy || siblingIndex <= 0} onClick={() => siblingIndex > 0 && onSelectReport(siblingReports[siblingIndex - 1].id)}><ChevronLeft size={15} /></Button>
             <select aria-label="검토할 Sanity 보고서 전환" value={reportId} disabled={busy} onChange={e => e.target.value && onSelectReport(e.target.value)}>

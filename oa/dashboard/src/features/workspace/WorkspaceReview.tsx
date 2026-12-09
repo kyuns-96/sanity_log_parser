@@ -181,7 +181,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
   const legacyApproval = !data.current_stale && !!data.current?.reusable
   const exceptionIncomplete = exceptionEnabled && (!exceptionRule.trim() || !exceptionReason.trim() || !exceptionConditions.trim())
   return <div className="ws-judgment-workspace ws-studio-review">
-    <header className="ws-studio-panel-heading"><div><span className="ws-studio-eyebrow">REVIEW</span><h3>판정과 근거</h3></div>{group && <Badge variant="outline">분류 r{group.cluster_revision}</Badge>}</header>
+    <header className="ws-studio-panel-heading"><div><h3>판정과 근거</h3></div>{group && <Badge variant="outline">분류 r{group.cluster_revision}</Badge>}</header>
     {!group && <p className="ws-muted">보고서 전체에 대한 별도 판정입니다. 그룹별 판정은 Sanity 검토 화면에서 진행하세요.</p>}
     {data.current_stale && <p className="ws-notice">그룹 구성이 변경되었습니다. 이전 판정은 이력으로 보존되며 현재 그룹을 다시 검토해야 합니다.</p>}
     {error && <p className="ws-error" role="alert">{error}</p>}
