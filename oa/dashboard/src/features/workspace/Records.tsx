@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import type { LogMove, useLogDrag } from './useLogDrag'
 import { toolResultStatus, workspaceLabels as labels, workspaceRequest as request } from './workspaceApi'
 import type { GroupRecords } from './workspaceApi'
+import { extractRecordCode, extractRecordContext, extractRecordTarget } from './sanityItemRegistry'
 
 const n = (value: number) => value.toLocaleString('ko-KR')
 const fieldText = (value: unknown) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)
@@ -117,7 +118,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
           <TableHeader><TableRow>
             {drag && moveForRecord && <TableHead className="ws-record-table-grip"><span className="sr-only">로그 이동</span></TableHead>}
             {selectEnabled && <TableHead className="ws-record-table-check"><Checkbox aria-label="현재 페이지 로그 50건 이하 선택" checked={allSelected || (pageSelection ? 'indeterminate' : false)} disabled={loading || !items.length} onCheckedChange={value => { if (!loading) onSelect(items.map(value => value.id), value === true) }} /></TableHead>}
-            <TableHead className="ws-record-table-target">대상 / 로그</TableHead><TableHead className="ws-record-table-mode">모드</TableHead><TableHead className="ws-record-table-line">원문 행</TableHead><TableHead className="ws-record-table-result">도구 판정</TableHead>
+            <TableHead className="ws-record-table-target">대상 / 로그</TableHead><TableHead className="ws-record-table-mode">{items.some(v => v.fields.mode) ? '모드' : '컨텍스트'}</TableHead><TableHead className="ws-record-table-line">원문 행</TableHead><TableHead className="ws-record-table-result">도구 판정</TableHead>
           </TableRow></TableHeader>
           <TableBody>{!data && loading ? Array.from({ length: 6 }, (_, index) => <TableRow key={index} className="ws-record-loading-skeleton" aria-hidden="true">
             {drag && moveForRecord && <TableCell className="ws-record-table-grip"><span className="ws-record-skeleton" /></TableCell>}
@@ -125,12 +126,14 @@ export default function Records({ base, revision, groupId, eventId, selected, se
             <TableCell className="ws-record-table-target"><span className="ws-record-skeleton" /></TableCell><TableCell className="ws-record-table-mode"><span className="ws-record-skeleton" /></TableCell><TableCell className="ws-record-table-line"><span className="ws-record-skeleton" /></TableCell><TableCell className="ws-record-table-result"><span className="ws-record-skeleton" /></TableCell>
           </TableRow>) : items.map(value => {
             const preview = String(value.fields.message || value.raw.split('\n').find(line => line.trim()) || value.fields.object || value.id).slice(0, 240)
-            const target = fieldText(value.fields.object ?? value.fields.check_point ?? value.fields.target ?? value.id)
+            const target = extractRecordTarget(value.fields, value.id)
+            const code = extractRecordCode(value.fields)
+            const ctx = extractRecordContext(value.fields)
             return <TableRow key={value.id} data-record-id={value.id} aria-label={`${value.id} 원문 보기`} aria-selected={value.id === recordId} aria-disabled={loading || undefined} tabIndex={loading ? -1 : 0} className={`ws-paged-record${value.id === recordId ? ' ws-record-active' : ''}${selected.has(value.id) ? ' ws-record-selected' : ''}${drag?.drag?.ids.includes(value.id) ? ' ws-record-dragged' : ''}`} onClick={() => { if (!loading) setRecordId(value.id) }} onKeyDown={event => { if (loading || event.currentTarget !== event.target) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setRecordId(value.id) } }}>
               {drag && moveForRecord && <TableCell className="ws-record-table-grip"><button type="button" className="ws-log-grip" aria-label={`${value.id} 로그 이동`} aria-describedby={drag.helpId} disabled={loading} onClick={event => event.stopPropagation()} onPointerDown={event => { if (!loading) drag.pointerDown(event, moveForRecord(value.id, preview)) }} onKeyDown={event => { if (!loading) drag.keyDown(event, moveForRecord(value.id, preview)) }}><GripVertical size={16} /></button></TableCell>}
               {selectEnabled && <TableCell className="ws-record-table-check" onClick={event => event.stopPropagation()}><Checkbox aria-label={`${value.id} 로그 선택`} checked={selected.has(value.id)} disabled={loading} onCheckedChange={checked => { if (!loading) onSelect([value.id], checked === true) }} /></TableCell>}
-              <TableCell className="ws-record-table-target"><div className="ws-record-line"><strong title={target}>{target}{value.diff && <Badge variant={value.diff.status === 'NEW' ? 'destructive' : 'secondary'} className="ws-diff-chip">{value.diff.status === 'NEW' ? '신규' : value.diff.prior?.conclusion ? `기존 · ${value.diff.prior.conclusion}` : '기존'}</Badge>}</strong><span className="ws-record-table-message ws-log-preview" title={preview}>{preview}</span></div></TableCell>
-              <TableCell className="ws-record-table-mode" title={fieldText(value.fields.mode)}>{fieldText(value.fields.mode)}</TableCell>
+              <TableCell className="ws-record-table-target"><div className="ws-record-line"><strong title={target}>{code && code !== target && <code className="ws-record-code-chip">{code}</code>}{target}{value.diff && <Badge variant={value.diff.status === 'NEW' ? 'destructive' : 'secondary'} className="ws-diff-chip">{value.diff.status === 'NEW' ? '신규' : value.diff.prior?.conclusion ? `기존 · ${value.diff.prior.conclusion}` : '기존'}</Badge>}</strong><span className="ws-record-table-message ws-log-preview" title={preview}>{preview}</span></div></TableCell>
+              <TableCell className="ws-record-table-mode" title={`${ctx.label}: ${ctx.value}`}>{ctx.value}</TableCell>
               <TableCell className="ws-record-table-line">{value.line_start === value.line_end ? n(value.line_start) : `${n(value.line_start)}–${n(value.line_end)}`}</TableCell>
               <TableCell className="ws-record-table-result"><Badge variant="outline" className={`ws-status ws-status-${value.check_status.toLowerCase()}`}>{labels[toolResultStatus(value)] || value.check_status}</Badge></TableCell>
             </TableRow>

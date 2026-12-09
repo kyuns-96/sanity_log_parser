@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import { ArrowRight, Check, Download, GitCompareArrows, GitMerge, GripVertical, Layers3, LoaderCircle, Pencil, Plus, RefreshCw, Sparkles, X } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { ArrowRight, Check, ChevronLeft, ChevronRight, Download, GitCompareArrows, GitMerge, GripVertical, Layers3, LoaderCircle, Pencil, Plus, RefreshCw, Sparkles, X } from 'lucide-react'
 import { appUrl } from '@/lib/appUrl'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -21,15 +21,16 @@ import PreservedSources, { PreservedCitations } from './PreservedSources'
 import { NEW_LOG_GROUP, useLogDrag } from './useLogDrag'
 import type { LogMove } from './useLogDrag'
 import { reportDisplayName, aiJobMessage, aiValidationMessage, aiExecutionLabel, workspaceApiBase, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request } from './workspaceApi'
-import type { BatchGroupAIResult, BulkAdoptResult, BulkEvidenceResult, CodexJob, GroupBrief, GroupRecords, PageResult, PipelineTask, ReportDiff, WorkbenchView, WorkspaceSession } from './workspaceApi'
+import type { BatchGroupAIResult, BulkAdoptResult, BulkEvidenceResult, CodexJob, GroupBrief, GroupRecords, PageResult, PipelineTask, ReportDiff, WorkbenchView, WorkspaceReport, WorkspaceSession } from './workspaceApi'
+import { formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
 import './workspace-addons.css'
 
 const n = (value: number) => value.toLocaleString('ko-KR')
 const activeTask = (task: PipelineTask | null) => !!task && ['PENDING', 'RUNNING', 'FAILED', 'STALE'].includes(task.status)
 const statusLabels: Record<string, string> = { PENDING: '미검토', STALE: '재검토', PASS: 'PASS', FAIL: 'FAIL', DEFER: '보류' }
 
-export default function WorkspaceWorkbench({ reportId, blockId, versionId, session, context, onBack, onExpired, onChanged }: {
-  reportId: string; blockId: string; versionId: string; session: WorkspaceSession; context?: { projectName?: string; blockName?: string; porLabel?: string }; onBack: () => void; onExpired: () => void; onChanged: (value: WorkbenchView) => void
+export default function WorkspaceWorkbench({ reportId, blockId, versionId, session, context, siblingReports, onSelectReport, onBack, onExpired, onChanged }: {
+  reportId: string; blockId: string; versionId: string; session: WorkspaceSession; context?: { projectName?: string; blockName?: string; porLabel?: string }; siblingReports?: WorkspaceReport[]; onSelectReport?: (reportId: string) => void; onBack: () => void; onExpired: () => void; onChanged: (value: WorkbenchView) => void
 }) {
   const base = `/blocks/${blockId}/versions/${versionId}/reports/${reportId}`
   const demo = session.environment === 'MEMORY_DEMO'
@@ -486,7 +487,22 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     finally { if (alive.current) setBusy(false) }
   }
 
+  const siblingGroups = useMemo(() => {
+    const list = siblingReports || []
+    const byItem = new Map<string, { label: string; items: WorkspaceReport[] }>()
+    for (const r of list) {
+      const key = r.item_id || ''
+      const meta = getSanityItemMeta(r.item_id, [r.family])
+      const entry = byItem.get(key) || { label: meta.title, items: [] }
+      entry.items.push(r)
+      byItem.set(key, entry)
+    }
+    return [...byItem.values()]
+  }, [siblingReports])
+  const siblingIndex = useMemo(() => (siblingReports || []).findIndex(r => r.id === reportId), [siblingReports, reportId])
+
   if (!data) return <section className="ws-panel ws-workbench ws-studio-workbench"><p role={error ? 'alert' : 'status'} className="ws-loading-status">{!error && <LoaderCircle size={16} className="spin" aria-hidden="true" />}{error || '전체 입력과 현재 분류 상태를 확인하고 있습니다.'}</p><Button variant="outline" onClick={onBack}>보고서 목록</Button></section>
+  const itemMeta = getSanityItemMeta(data.report.item_id, [data.report.family])
   const task = data.task
   const mergeGroups = [...selectedGroups.values()]
   const mergeRecordCount = mergeGroups.reduce((total, group) => total + group.record_count, 0)
@@ -516,8 +532,26 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   return <section ref={panel} className={`ws-panel ws-workbench ws-studio-workbench${drag.drag ? ' ws-dragging-logs' : ''}`} data-step={step} aria-label="Sanity item 순차 검토">
     <div className="ws-workbench-topline">
     <header className="ws-workbench-header">
-      <div className="ws-workbench-title"><div><div className="ws-workbench-heading-line"><h1>로그 검토</h1><span className="ws-caption" title={`${data.report.family} · ${data.version.net_ver} · ${data.version.layout}`}>{data.report.family} · {data.version.net_ver} · {data.version.layout}</span></div><p title={data.report.id}>{reportDisplayName(data.report)}</p></div></div>
-      {demo ? <Button variant="ghost" className="ws-source-download" disabled={!data.record_count} onClick={downloadDemoSource}><Download size={16} />예시 원문 내려받기</Button> : data.report.source_storage === 'PARTS_V2' ? <span className="ws-muted">원본 파일은 VWP에 보관 · 추출 로그는 아래에서 조회</span> : <a className="ws-source-download" href={appUrl(`${workspaceApiBase()}${base}/source`)}><Download size={16} />원본 내려받기</a>}
+      <div className="ws-workbench-title"><div><div className="ws-workbench-heading-line"><h1>Sanity 검토</h1><Badge variant="secondary" className="ws-workbench-item-badge">{itemMeta.title}</Badge><Badge variant="outline" className="ws-workbench-family-badge">{formatFamilyLabel(data.report.family)}</Badge><span className="ws-caption" title={`${itemMeta.domainLabel} · ${data.version.net_ver} · ${data.version.layout}`}>{data.version.net_ver} · {data.version.layout}</span></div><p title={data.report.id}>{reportDisplayName(data.report)}</p></div></div>
+      <div className="ws-workbench-header-right">
+        {siblingReports && siblingReports.length > 1 && onSelectReport && (
+          <div className="ws-workbench-switcher" aria-label="Sanity 보고서 빠른 전환">
+            <Button variant="ghost" size="icon-sm" aria-label="이전 보고서" disabled={busy || siblingIndex <= 0} onClick={() => siblingIndex > 0 && onSelectReport(siblingReports[siblingIndex - 1].id)}><ChevronLeft size={15} /></Button>
+            <select aria-label="검토할 Sanity 보고서 전환" value={reportId} disabled={busy} onChange={e => e.target.value && onSelectReport(e.target.value)}>
+              {siblingGroups.map(grp => (
+                <optgroup key={grp.label} label={grp.label}>
+                  {grp.items.map(r => {
+                    const prog = r.group_review_summary?.confirmed ? ` (${r.group_review_summary.reviewed}/${r.group_review_summary.total})` : ''
+                    return <option key={r.id} value={r.id}>[{toolResultStatus(r)}] {reportDisplayName(r)}{prog}</option>
+                  })}
+                </optgroup>
+              ))}
+            </select>
+            <Button variant="ghost" size="icon-sm" aria-label="다음 보고서" disabled={busy || siblingIndex < 0 || siblingIndex >= siblingReports.length - 1} onClick={() => siblingIndex >= 0 && siblingIndex < siblingReports.length - 1 && onSelectReport(siblingReports[siblingIndex + 1].id)}><ChevronRight size={15} /></Button>
+          </div>
+        )}
+        {demo ? <Button variant="ghost" className="ws-source-download" disabled={!data.record_count} onClick={downloadDemoSource}><Download size={16} />예시 원문 내려받기</Button> : data.report.source_storage === 'PARTS_V2' ? <span className="ws-muted">원본 파일은 VWP에 보관 · 추출 로그는 아래에서 조회</span> : <a className="ws-source-download" href={appUrl(`${workspaceApiBase()}${base}/source`)}><Download size={16} />원본 내려받기</a>}
+      </div>
     </header>
     <div className="ws-workbench-toolbar">
       <nav className="ws-pipeline-steps" aria-label="순차 검토 단계">
