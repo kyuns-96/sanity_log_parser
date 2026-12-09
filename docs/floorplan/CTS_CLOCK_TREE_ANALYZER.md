@@ -47,20 +47,25 @@ flowchart LR
 
 ## 4. 표준 경량 TSV/JSON 덤프 형식 (`--cts-dump`) 및 참고 EDA TCL
 
-`vwp/integration/corporate_floorplan.py:create_cts_extractor()`를 직접 구현하거나, PnR/CTS 런 종료 시 아래 표준 TSV(`.tsv` 또는 `.tsv.gz`)를 1개 출력해 `--cts-dump`로 전달하면 **DEF의 FULL 클럭 배선(`+ USE CLOCK`) 및 `REGIONS`/`GROUPS`와 자동 융합**됩니다.
+`vwp/integration/corporate_floorplan.py:create_cts_extractor()`를 직접 구현하거나, PnR/CTS 런 종료 시 아래 표준 TSV(`.tsv` 또는 `.tsv.gz`) / JSON(`.json` 또는 `.json.gz`) 1개를 출력해 `--cts-dump`로 전달하면 **시나리오/모드(`set_case_analysis`·Clock MUX) 기준의 활성 트리·타이밍과 DEF의 FULL 클럭 배선(`+ USE CLOCK`) 및 `REGIONS`/`GROUPS`를 자동 융합·가지치기**합니다.
 
 ```text
 # TOOL=fc          (icc2 | fc | innovus)
-# CORNER=ss_0p75v_125c
-CLOCK   <name>  <root_pin>  <root_x_um> <root_y_um> [parent_clock] [is_generated:0|1] [gen_rule:/2|mux|icg] [period_ns]
+# CORNER=ss_0p75v_125c   (또는 # SCENARIO=func_ss_0p75v_125c)
+CLOCK   <name>  <root_pin>  <root_x_um> <root_y_um> [parent_clock] [is_generated:0|1] [gen_rule:/2|mux|icg] [period_ns] [extra_sources]
 BOUND   <name>  <fence|guide|exclusive|soft|movebound>  <x0,y0,x1,y1>   [pat1,pat2]
-NODE    <id>    <parent_id> <clock> <depth> <root|buf|inv|icg|mux|div>  <x> <y> <arrival_ps> <slew_ps> <fanout> [skew_group] [bound] [inst_hint]
-SINK    <parent_id> <clock> <depth> <x> <y> <arrival_ps> <slew_ps> <is_macro:0|1> [macro_inst] [pin] [skew_group] [bound] [inst_hint]
+NODE    <id>    <parent_id> <clock> <depth> <root|buf|inv|icg|mux|div>  <x> <y> <arrival_ps> <slew_ps> <fanout> [skew_group] [bound] [inst_hint] [slew_viol:0|1]
+SINK    <parent_id> <clock> <depth> <x> <y> <arrival_ps> <slew_ps> <is_macro:0|1> [macro_inst] [pin] [skew_group] [bound] [inst_hint] [skew_ps] [is_latch:0|1] [slew_viol:0|1]
 ROUTE   <clock> <metal_layer> <depth> <x0> <y0> <x1> <y1> <width_um> <trunk:0|1> <leaf:0|1> [ndr:0|1] [shield:0|1]
 ```
 
-> `CLOCK` 행의 선택 컬럼 `[parent_clock] [is_generated] [gen_rule] [period_ns]`로 **Root Master (`M`) → Generated (`G`) → Generated (`G`)** 다단 클럭 계층을 표현합니다(ICC2/FC `get_attribute $clk master_clock` / `is_generated` / `divide_by` · Innovus `get_db clocks .master_clock`). 생략 시에도 생성 클럭 루트 노드의 `parent_id`가 상위 클럭 노드를 가리키면 자동으로 `parent_clock` 관계를 복원합니다.
-> `NODE` 행의 `inst_hint`는 VWP 로컬에서 Bound 소속 패턴 대조에만 사용되고 `DAFPCTS1` 바이너리 생성 시 제거됩니다. `SINK` 행의 `inst_hint`는 Bound 소속 대조와 함께 `sink_names` 블록에 압축 저장되어 CTS 리뷰 UI에서 FF/Latch 인스턴스명으로 그대로 표시됩니다.
+> - 빈 선택 컬럼은 `-` 또는 `NA`로 자리맞춤하면 자동 무시됩니다. `SINK`의 `[skew_ps]`를 생략(`-`)하면 `arrival_ps - clock_median`으로 자동 계산됩니다.
+> - `CLOCK` 행의 선택 컬럼 `[parent_clock] [is_generated] [gen_rule] [period_ns]`로 **Root Master (`M`) → Generated (`G`) → Generated (`G`)** 다단 클럭 계층을 표현합니다(ICC2/FC `get_attribute $clk master_clock` / `is_generated` / `divide_by` · Innovus `get_db clocks .master_clock`).
+> - `NODE`·`SINK`의 좌표를 `0 0`으로 두어도 `inst_hint` + `pin`(또는 `inst/pin`)이 있으면 VWP가 DEF/LEF에서 정확한 물리 핀 좌표를 자동 보정합니다.
+> - **자동 융합 & Scan/DFT 브랜치 가지치기 (2가지 모드 모두 지원)**:
+>   1. **풀 덤프 모드 (`CLOCK` + `NODE` + `SINK`, `ROUTE` 생략)**: FC의 `NODE`/`SINK`(노드·싱크 `arrival_ps`·`skew_ps`·`slew_ps` 포함)를 그대로 사용하고, DEF `+ USE CLOCK` 배선 중 FC 활성 노드/싱크에 도달하는 넷만 남겨 Scan/DFT·차단된 MUX 브랜치 배선을 자동 제거합니다.
+>   2. **경량 싱크 타이밍 모드 (`CLOCK` + `SINK`만 출력, `NODE`/`ROUTE` 생략)**: DEF BFS로 클럭 트리 `NODE`(`BUF`/`INV`/`ICG`/`MUX`/`DIV`)·`parent_node_id`·`ROUTE`를 복원한 뒤, FC `SINK` 목록에 있는 핀만 남기고 FC의 `arrival_ps`·`skew_ps`·`slew_ps`·`skew_group`·`is_latch`를 주입하며, Scan/DFT 전용 브랜치의 `NODE`와 `ROUTE`를 루트 방향 역추적으로 자동 제거합니다.
+> - `NODE` 행의 `inst_hint`는 VWP 로컬에서 Bound 소속 대조·DEF 배선 가지치기에만 사용되고 `DAFPCTS1` 바이너리 생성 시 제거됩니다. `SINK` 행의 `inst_hint`는 `sink_names` 블록에 압축 저장되어 CTS 리뷰 UI에서 FF/Latch 인스턴스명으로 표시됩니다.
 
 ### 4.1 VWP CLI 실행 예시
 
@@ -74,10 +79,69 @@ python -m vwp.floorplan \
   --url https://vwp-bridge.internal:8081
 ```
 
-### 4.2 참고: Synopsys ICC2 / Fusion Compiler 경량 Export 요점
-- Bounds: `get_bounds` (`name`, `type`, `boundary`, `cells`) → `BOUND` 행 출력
-- Clock Tree & Timing: `report_clock_qor` / `get_clock_tree_pins -clocks $clk` (`arrival`, `transition`, `clock_tree_level`, `is_clock_gate`, `bbox`) → `NODE` / `SINK` 행 출력
-- Clock Routing: Post-CTS DEF의 `NETS` (`+ USE CLOCK`)를 VWP 파서가 자동 추출하므로 생략 가능(또는 `get_shapes -of_objects [get_nets -of_objects ...]`로 `ROUTE` 행 보강)
+### 4.2 참고: Synopsys ICC2 / Fusion Compiler 시나리오 기반 Export 요점 및 참고 TCL
+
+- **핵심**: 반드시 대상 Mission Mode의 단일 시나리오(`current_scenario <mission_scenario>`)를 고정한 뒤 추출해야 Scan lockup latch·DFT/MBIST 레지스터·`set_case_analysis`로 차단된 MUX 브랜치가 제외됩니다.
+- **시간 단위 주의**: FC 기본 시간 단위가 `ns`이면 `arrival_ps` / `slew_ps` 출력 시 `× 1000.0` 변환(`ps` 단위)이 필요합니다.
+- **경량 `CLOCK` + `SINK` (arrival/skew/slew 포함) 빠른 추출 참고 TCL** (DEF가 트리 `NODE`·`ROUTE`를 복원하고 Scan 브랜치를 자동 가지치기):
+
+```tcl
+# Usage inside Fusion Compiler / ICC2 (adjust scenario name & time scale ns->ps)
+set target_scenario "func_ss_0p75v_125c"
+current_scenario $target_scenario
+set time_to_ps 1000.0 ;# 1000.0 if library time unit is ns, 1.0 if ps
+
+set fh [open "| gzip -c > ./cts_export.tsv.gz" w]
+puts $fh "# TOOL=fc"
+puts $fh "# SCENARIO=$target_scenario"
+
+# 1. CLOCK rows (physical clocks in active scenario; skip source-less virtual clocks)
+foreach_in_collection clk [get_clocks -quiet] {
+    set cname [get_object_name $clk]
+    set srcs  [get_attribute -quiet $clk sources]
+    if {[sizeof_collection $srcs] == 0} { continue }
+    set rpin  [get_object_name [index_collection $srcs 0]]
+    set is_gen [expr {[get_attribute -quiet $clk is_generated] eq "true" ? 1 : 0}]
+    set mclk  [get_attribute -quiet $clk master_clock]
+    set pname [expr {$mclk ne "" ? [get_object_name $mclk] : "-"}]
+    set div   [get_attribute -quiet $clk divide_by]
+    set grule [expr {$div ne "" ? "/$div" : ($is_gen ? "gen" : "-")}]
+    set per   [get_attribute -quiet $clk period]
+    if {$per eq ""} { set per "-" }
+    puts $fh [join [list CLOCK $cname $rpin 0 0 $pname $is_gen $grule $per] "\t"]
+}
+
+# 2. SINK rows (scenario-active sink pins with arrival/slew; DEF supplies exact LEF coords, tree NODEs & pruned ROUTEs)
+foreach_in_collection clk [get_clocks -quiet] {
+    set cname [get_object_name $clk]
+    if {[sizeof_collection [get_attribute -quiet $clk sources]] == 0} { continue }
+    set sinks [get_clock_tree_pins -quiet -clocks $clk -filter "is_sink==true"]
+    foreach_in_collection sp $sinks {
+        set full_pin [get_object_name $sp]
+        set cell_obj [get_cells -quiet -of_objects $sp]
+        set inst_nm  [expr {[sizeof_collection $cell_obj] > 0 ? [get_object_name $cell_obj] : $full_pin}]
+        set pin_nm   [get_attribute -quiet $sp name]
+        if {$pin_nm eq ""} { set pin_nm "CLK" }
+        set is_mac   [expr {[get_attribute -quiet $cell_obj is_hard_macro] eq "true" ? 1 : 0}]
+        set is_lat   [expr {[get_attribute -quiet $cell_obj is_positive_level_sensitive] eq "true" || [get_attribute -quiet $cell_obj is_negative_level_sensitive] eq "true" ? 1 : 0}]
+        set arr_raw  [get_attribute -quiet $sp max_rise_arrival]
+        if {$arr_raw eq ""} { set arr_raw [get_attribute -quiet $sp arrival] }
+        set slew_raw [get_attribute -quiet $sp max_rise_transition]
+        if {$slew_raw eq ""} { set slew_raw [get_attribute -quiet $sp transition] }
+        set arr_ps   [expr {$arr_raw ne "" ? [format "%.2f" [expr {$arr_raw * $time_to_ps}]] : "NA"}]
+        set slew_ps  [expr {$slew_raw ne "" ? [format "%.2f" [expr {$slew_raw * $time_to_ps}]] : "NA"}]
+        set lvl      [get_attribute -quiet $sp clock_tree_level]
+        if {$lvl eq ""} { set lvl 0 }
+        set mac_col  [expr {$is_mac ? $inst_nm : "-"}]
+        puts $fh [join [list SINK -1 $cname $lvl 0 0 $arr_ps $slew_ps $is_mac $mac_col $pin_nm - - $inst_nm - $is_lat 0] "\t"]
+    }
+}
+close $fh
+```
+
+- **풀 `NODE` + `SINK` 덤프 확장 시**: 위 스크립트에 `get_clock_tree_pins -clocks $clk -filter "is_sink==false"`(또는 `get_clock_tree_cells`)로 전역 고유 `id` / `parent_id`의 `NODE` 행을 함께 출력하면 노드 단위 `arrival_ps`·`slew_ps`까지 FC 실측치로 표시되며, DEF `+ USE CLOCK` 배선은 동일하게 FC 활성 노드/싱크 브랜치만 남겨 자동 가지치기됩니다.
+- Bounds: `get_bounds` (`name`, `type`, `boundary`, `cells`) → `BOUND` 행 출력 (생략 시 DEF `REGIONS`/`GROUPS` 사용).
+- Clock Routing: Post-CTS DEF의 `NETS` (`+ USE CLOCK`)를 VWP 파서가 자동 추출·가지치기하므로 `ROUTE` 행은 생략 가능.
 
 ### 4.3 참고: Cadence Innovus (CCOpt) 경량 Export 요점
 - Bounds: `DEF REGIONS` (`+ TYPE FENCE|GUIDE`) + `DEF GROUPS` 자동 파싱 또는 `get_db regions` → `BOUND` 행 출력

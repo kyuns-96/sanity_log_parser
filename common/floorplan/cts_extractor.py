@@ -134,6 +134,7 @@ class RawCtsNode:
     inst_hint: str = ""  # Local-only for bound-pattern matching; NEVER serialized into pack!
     reconvergent: bool = False
     slew_violation: bool = False
+    in_net_id: int = -1  # Local-only DEF driving net index for route/branch pruning; NEVER serialized!
 
 
 @dataclass
@@ -156,6 +157,7 @@ class RawCtsSink:
     inst_hint: str = ""  # Sink instance name (bound-pattern matching & serialized into `sink_names` blocks)
     out_of_bound: bool = False
     slew_violation: bool = False
+    in_net_id: int = -1  # Local-only DEF driving net index for route/branch pruning; NEVER serialized!
 
 
 @dataclass
@@ -172,6 +174,8 @@ class RawCtsRoute:
     is_leaf: bool = False
     is_ndr: bool = False
     is_shield: bool = False
+    net_id: int = -1  # Local-only DEF net index for active-branch route pruning; NEVER serialized!
+    driver_node_id: int = -1  # Local-only DEF driving node_id; NEVER serialized!
 
 
 _PLACEHOLDER_PIN_TOKENS = frozenset({"", "-", "NA", "N/A", "NONE", "NULL"})
@@ -539,6 +543,11 @@ def parse_cts_bounds_file(path: Path) -> list[RawCtsBound]:
     return out
 
 
+def _clean_opt_token(val: Any) -> str:
+    s = str(val or "").strip()
+    return "" if s.upper() in _PLACEHOLDER_PIN_TOKENS else s
+
+
 def parse_cts_dump_file(path: Path) -> RawCtsData:
     """Parse unified lightweight CTS dump (JSON/JSON.gz or TSV/TSV.gz) from ICC2/Fusion Compiler or Innovus."""
     text = _open_text_maybe_gz(path)
@@ -549,7 +558,7 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
         raw = json.loads(text)
         tool_raw = str(raw.get("tool") or raw.get("source_tool") or "icc2").strip().lower()
         data.source_tool = tool_raw if tool_raw in ("icc2", "fc", "innovus", "def", "mixed") else "mixed"  # type: ignore[assignment]
-        data.corner = str(raw.get("corner") or "").strip()[:120]
+        data.corner = str(raw.get("corner") or raw.get("scenario") or "").strip()[:120]
         for ck in raw.get("clocks") or []:
             if isinstance(ck, dict) and ck.get("name"):
                 cname = str(ck["name"]).strip()
@@ -630,38 +639,43 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
                 node_id=int(nd["id"]),
                 parent_id=int(nd.get("parent_id", -1)),
                 clock=str(nd["clock"]),
-                x=float(nd["x"]),
-                y=float(nd["y"]),
+                x=float(nd.get("x") or 0.0),
+                y=float(nd.get("y") or 0.0),
                 depth=int(nd.get("depth", 0)),
                 role=str(nd.get("role") or "buf").lower(),
-                skew_group=str(nd.get("skew_group") or ""),
+                skew_group=_clean_opt_token(nd.get("skew_group")),
                 arrival_ps=_float_or_none(nd.get("arrival_ps")),
                 slew_ps=_float_or_none(nd.get("slew_ps")),
                 fanout=int(nd.get("fanout", 0)),
-                bound=str(nd.get("bound") or ""),
-                expected_bound=str(nd.get("expected_bound") or ""),
-                inst_hint=str(nd.get("inst") or nd.get("inst_hint") or ""),
+                bound=_clean_opt_token(nd.get("bound")),
+                expected_bound=_clean_opt_token(nd.get("expected_bound")),
+                inst_hint=_clean_opt_token(nd.get("inst") or nd.get("inst_hint")),
                 reconvergent=_bool_val(nd.get("reconvergent")),
                 slew_violation=_bool_val(nd.get("slew_violation")),
             ))
         for sk in raw.get("sinks") or []:
+            raw_pid = sk.get("parent_id") if sk.get("parent_id") is not None else sk.get("parent_node_id")
+            raw_pin = _clean_opt_token(sk.get("pin_name") or sk.get("pin"))
+            raw_hint = _clean_opt_token(
+                sk.get("inst") or sk.get("inst_hint") or sk.get("pin_full_name") or sk.get("full_name")
+            )
             data.sinks.append(RawCtsSink(
-                parent_node_id=int(sk.get("parent_id", -1)),
+                parent_node_id=int(raw_pid) if raw_pid is not None else -1,
                 clock=str(sk["clock"]),
-                x=float(sk["x"]),
-                y=float(sk["y"]),
+                x=float(sk.get("x") or 0.0),
+                y=float(sk.get("y") or 0.0),
                 depth=int(sk.get("depth", 0)),
-                skew_group=str(sk.get("skew_group") or ""),
+                skew_group=_clean_opt_token(sk.get("skew_group")),
                 arrival_ps=_float_or_none(sk.get("arrival_ps")),
                 skew_ps=_float_or_none(sk.get("skew_ps")),
                 slew_ps=_float_or_none(sk.get("slew_ps")),
                 is_macro=_bool_val(sk.get("is_macro")),
                 is_latch=_bool_val(sk.get("is_latch")),
-                macro_inst=str(sk.get("macro_inst") or ""),
-                pin_name=str(sk.get("pin_name") or "CLK"),
-                bound=str(sk.get("bound") or ""),
-                expected_bound=str(sk.get("expected_bound") or ""),
-                inst_hint=str(sk.get("inst") or sk.get("inst_hint") or ""),
+                macro_inst=_clean_opt_token(sk.get("macro_inst")),
+                pin_name=raw_pin or "CLK",
+                bound=_clean_opt_token(sk.get("bound")),
+                expected_bound=_clean_opt_token(sk.get("expected_bound")),
+                inst_hint=raw_hint,
                 out_of_bound=_bool_val(sk.get("out_of_bound")),
                 slew_violation=_bool_val(sk.get("slew_violation")),
             ))
@@ -684,11 +698,11 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
 
     # Unified TSV format (easily emitted by a ~30-line ICC2/FC or Innovus TCL script):
     #   # TOOL=icc2|fc|innovus
-    #   # CORNER=ss_0p75v_125c
-    #   CLOCK   <name> <root_pin> <root_x> <root_y>
+    #   # CORNER=ss_0p75v_125c  (or # SCENARIO=func_ss_0p75v_125c)
+    #   CLOCK   <name> <root_pin> <root_x> <root_y> [parent_clock] [is_generated:0|1] [gen_rule] [period_ns] [extra_sources]
     #   BOUND   <name> <type> <x0,y0,x1,y1|poly> [pat1,pat2]
-    #   NODE    <id> <parent_id> <clock> <depth> <role> <x> <y> <arrival_ps> <slew_ps> <fanout> [skew_group] [bound] [inst_hint]
-    #   SINK    <parent_id> <clock> <depth> <x> <y> <arrival_ps> <slew_ps> <is_macro:0|1> [macro_inst] [pin] [skew_group] [bound] [inst_hint]
+    #   NODE    <id> <parent_id> <clock> <depth> <role> <x> <y> <arrival_ps> <slew_ps> <fanout> [skew_group] [bound] [inst_hint] [slew_viol:0|1]
+    #   SINK    <parent_id> <clock> <depth> <x> <y> <arrival_ps> <slew_ps> <is_macro:0|1> [macro_inst] [pin] [skew_group] [bound] [inst_hint] [skew_ps] [is_latch:0|1] [slew_viol:0|1]
     #   ROUTE   <clock> <layer> <depth> <x0> <y0> <x1> <y1> <width_um> <trunk:0|1> <leaf:0|1> [ndr:0|1] [shield:0|1]
     for line in text.splitlines():
         s = line.strip()
@@ -703,6 +717,10 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
             m_cor = re.search(r"CORNER\s*=\s*(\S+)", s, re.IGNORECASE)
             if m_cor:
                 data.corner = m_cor.group(1)[:120]
+            elif not data.corner:
+                m_scn = re.search(r"SCENARIO\s*=\s*(\S+)", s, re.IGNORECASE)
+                if m_scn:
+                    data.corner = m_scn.group(1)[:120]
             continue
         cols = s.split("\t")
         tag = cols[0].upper()
@@ -756,14 +774,21 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
                 arrival_ps=_float_or_none(cols[8]),
                 slew_ps=_float_or_none(cols[9]),
                 fanout=int(cols[10]),
-                skew_group=cols[11] if len(cols) > 11 else "",
-                bound=cols[12] if len(cols) > 12 else "",
-                inst_hint=cols[13] if len(cols) > 13 else "",
+                skew_group=_clean_opt_token(cols[11]) if len(cols) > 11 else "",
+                bound=_clean_opt_token(cols[12]) if len(cols) > 12 else "",
+                inst_hint=_clean_opt_token(cols[13]) if len(cols) > 13 else "",
+                slew_violation=_bool_val(cols[14]) if len(cols) > 14 else False,
             ))
         elif tag == "SINK" and len(cols) >= 9:
             is_mac = _bool_val(cols[8])
-            col_mac = cols[9].strip() if len(cols) > 9 else ""
-            col_hint = cols[13].strip() if len(cols) > 13 else ""
+            col_mac = _clean_opt_token(cols[9]) if len(cols) > 9 else ""
+            col_pin = _clean_opt_token(cols[10]) if len(cols) > 10 else ""
+            col_sg = _clean_opt_token(cols[11]) if len(cols) > 11 else ""
+            col_bnd = _clean_opt_token(cols[12]) if len(cols) > 12 else ""
+            col_hint = _clean_opt_token(cols[13]) if len(cols) > 13 else ""
+            col_skew = _float_or_none(cols[14]) if len(cols) > 14 else None
+            col_latch = _bool_val(cols[15]) if len(cols) > 15 else False
+            col_sviol = _bool_val(cols[16]) if len(cols) > 16 else False
             data.sinks.append(RawCtsSink(
                 parent_node_id=int(cols[1]),
                 clock=cols[2],
@@ -771,13 +796,16 @@ def parse_cts_dump_file(path: Path) -> RawCtsData:
                 x=float(cols[4]),
                 y=float(cols[5]),
                 arrival_ps=_float_or_none(cols[6]),
+                skew_ps=col_skew,
                 slew_ps=_float_or_none(cols[7]),
                 is_macro=is_mac,
+                is_latch=col_latch,
                 macro_inst=col_mac if is_mac else "",
-                pin_name=cols[10] if len(cols) > 10 and cols[10] else "CLK",
-                skew_group=cols[11] if len(cols) > 11 else "",
-                bound=cols[12] if len(cols) > 12 else "",
-                inst_hint=col_hint or (col_mac if col_mac not in ("-", "NA") else ""),
+                pin_name=col_pin or "CLK",
+                skew_group=col_sg,
+                bound=col_bnd,
+                inst_hint=col_hint or col_mac,
+                slew_violation=col_sviol,
             ))
         elif tag == "ROUTE" and len(cols) >= 11:
             data.routes.append(RawCtsRoute(
@@ -1850,6 +1878,8 @@ def extract_cts_from_def(
     leaf_clk_cells_by_inst: dict[str, list[tuple[str, int, int, float, float, str]]] = {}
     inst_input_clocks: dict[str, list[tuple[str, int, int]]] = {}
     cut_parent_by_net: dict[int, list[tuple[str, int, int]]] = {}
+    cut_in_net_by_key: dict[tuple[int, str, int], int] = {}
+    inst_in_net_by_key: dict[tuple[str, str, int], int] = {}
     root_port_nodes: dict[str, tuple[str, int]] = {}
     seen_clk_sink_pins: set[tuple[str, str, str]] = set()
 
@@ -1872,6 +1902,7 @@ def extract_cts_from_def(
         parent_clk: str | None = None,
         parent_clks: Sequence[str] = (),
         parent_node_id: int = -1,
+        parent_in_net_id: int = -1,
         base_depth: int = 0,
         root_role: str = "root",
         gen_rule: str = "",
@@ -1923,6 +1954,7 @@ def extract_cts_from_def(
             role=root_role,
             fanout=len(net_loads[r_net_idx]),
             inst_hint="" if is_port else drv_name,
+            in_net_id=parent_in_net_id,
         ))
         if is_port:
             root_port_nodes[drv_name] = (clk_name, root_nid)
@@ -2008,11 +2040,13 @@ def extract_cts_from_def(
                             role=role,
                             fanout=fo,
                             inst_hint=inst,
+                            in_net_id=n_idx,
                         ))
                         for dn in open_downstream:
                             queue.append((dn, nid, next_d))
                     for dn in cut_downstream:
                         cut_parent_by_net.setdefault(dn, []).append((clk_name, nid, next_d))
+                        cut_in_net_by_key.setdefault((dn, clk_name, nid), n_idx)
                         added_cut_parents.append(dn)
                 elif (cut_downstream or master_cut_downstream) and not is_macro and not is_div_ff:
                     # Combinational/clock-tree SDC `create_clock` / `create_generated_clock` source cell
@@ -2022,17 +2056,21 @@ def extract_cts_from_def(
                     child_nets_found = True
                     for dn in cut_downstream:
                         cut_parent_by_net.setdefault(dn, []).append((clk_name, parent_nid, next_d))
+                        cut_in_net_by_key.setdefault((dn, clk_name, parent_nid), n_idx)
                         added_cut_parents.append(dn)
                 else:
                     # Record driving clock for sequential divider FFs, macros & SDC cut nets so Pass 2 links `parent_clock_id`
                     for dn in cut_downstream:
                         cut_parent_by_net.setdefault(dn, []).append((clk_name, parent_nid, next_d))
+                        cut_in_net_by_key.setdefault((dn, clk_name, parent_nid), n_idx)
                         added_cut_parents.append(dn)
                     if downstream or is_macro:
                         inst_input_clocks.setdefault(inst, []).append((clk_name, parent_nid, next_d))
+                        inst_in_net_by_key.setdefault((inst, clk_name, parent_nid), n_idx)
                         added_input_clocks.append(inst)
                         if resolved_inst != inst:
                             inst_input_clocks.setdefault(resolved_inst, []).append((clk_name, parent_nid, next_d))
+                            inst_in_net_by_key.setdefault((resolved_inst, clk_name, parent_nid), n_idx)
                             added_input_clocks.append(resolved_inst)
 
                     resolved_pin = pin if (is_macro or pin.upper() in _CLK_IN_PINS or _MACRO_CLK_PIN_RE.match(pin)) else "CLK"
@@ -2064,6 +2102,7 @@ def extract_cts_from_def(
                         macro_inst=resolved_inst if is_macro else "",
                         pin_name=resolved_pin,
                         inst_hint=resolved_inst,
+                        in_net_id=n_idx,
                     ))
 
             is_leaf_net = not child_nets_found
@@ -2082,6 +2121,8 @@ def extract_cts_from_def(
                         is_leaf=is_leaf_net,
                         is_ndr=is_ndr,
                         is_shield=is_shield,
+                        net_id=n_idx,
+                        driver_node_id=parent_nid,
                     ))
 
         if (
@@ -2629,6 +2670,15 @@ def extract_cts_from_def(
             p_clk = parent_info[0] if parent_info is not None else (_find_existing_clock_ci(gspec.parent_clock) if gspec.parent_clock else None)
             p_nid = parent_info[1] if parent_info is not None else -1
             p_depth = parent_info[2] if parent_info is not None else 0
+            p_in_net = -1
+            if p_clk is not None and p_nid >= 0:
+                p_in_net = cut_in_net_by_key.get((r_net_idx, p_clk, p_nid), -1)
+                if p_in_net < 0 and drv_name:
+                    p_in_net = inst_in_net_by_key.get((drv_name, p_clk, p_nid), -1)
+                    if p_in_net < 0:
+                        drv_mac = _resolve_macro(drv_name)
+                        if drv_mac is not None:
+                            p_in_net = inst_in_net_by_key.get((drv_mac.inst_name, p_clk, p_nid), -1)
             all_p_clks = _collect_all_parents_for_candidate(r_net_idx, drv_name, gspec, p_clk)
             gen_rule = gspec.gen_rule or ("pll" if is_pll else ("macro" if is_macro_drv else "div"))
             if is_macro_drv or p_nid < 0:
@@ -2645,6 +2695,7 @@ def extract_cts_from_def(
                 parent_clk=p_clk,
                 parent_clks=all_p_clks,
                 parent_node_id=p_nid,
+                parent_in_net_id=p_in_net,
                 base_depth=p_depth,
                 root_role=root_role,
                 gen_rule=gen_rule,
@@ -2655,6 +2706,9 @@ def extract_cts_from_def(
             )
         elif parent_info is not None:
             p_clk, p_nid, p_depth = parent_info
+            p_in_net = cut_in_net_by_key.get((r_net_idx, p_clk, p_nid), -1)
+            if p_in_net < 0 and drv_name:
+                p_in_net = inst_in_net_by_key.get((drv_name, p_clk, p_nid), -1)
             all_p_clks = _collect_all_parents_for_candidate(r_net_idx, drv_name, None, p_clk)
             gen_rule = "pll" if is_pll else ("macro" if is_macro_drv else "div")
             clk_name = _alloc_internal_clock_name(r_net_idx, drv_name, gen_rule)
@@ -2665,6 +2719,7 @@ def extract_cts_from_def(
                 parent_clk=p_clk,
                 parent_clks=all_p_clks,
                 parent_node_id=p_nid,
+                parent_in_net_id=p_in_net,
                 base_depth=p_depth,
                 root_role="root" if is_macro_drv else "div",
                 gen_rule=gen_rule,
@@ -3001,18 +3056,28 @@ def _build_histogram(values: list[float], bins: int = 24) -> CtsHistogram | None
 
 
 def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> RawCtsData | None:
-    """Fuse EDA CTS timing/topology dump (`primary`) with DEF clock routing/bounds (`secondary`)."""
+    """Fuse EDA CTS timing/topology dump (`primary`) with DEF clock topology/routing/bounds (`secondary`).
+
+    Supports two FC/ICC2/Innovus fusion modes without leaking scan/DFT or case-analysis-blocked branches:
+    1. Full EDA topology (`primary.nodes` present): keeps EDA `nodes` + `sinks` (with arrival/skew/slew),
+       and prunes DEF `+ USE CLOCK` `routes` down to nets reaching active EDA nodes/sinks.
+    2. Sink-guided timing fusion (`primary.sinks` present without `primary.nodes`): matches DEF `sinks`
+       strictly against EDA active sinks, injects EDA timing/flags onto matched DEF sinks (preserving
+       DEF `parent_node_id`/LEF coords), retains any unmatched EDA sinks, and bottom-up prunes DEF
+       `nodes` and `routes` to remove dead/scan branches.
+    """
     if primary is None:
         return secondary
     if secondary is None:
         return primary
 
     use_pri_topo = bool(primary.nodes or primary.sinks)
+    sink_guided_mode = bool(primary.sinks) and not bool(primary.nodes) and bool(secondary.nodes)
     merged_nodes = list(primary.nodes) if primary.nodes else list(secondary.nodes)
     merged_sinks = list(primary.sinks) if primary.sinks else list(secondary.sinks)
 
     sec_to_pri_clk: dict[str, str] = {}
-    if use_pri_topo and not primary.routes and secondary.routes:
+    if use_pri_topo:
         pri_clocks: set[str] = set(primary.clock_roots)
         for nd in primary.nodes:
             pri_clocks.add(nd.clock)
@@ -3030,7 +3095,15 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
             if "/" in rp:
                 pri_by_rpin.setdefault(rp.rsplit("/", 1)[0], []).append(pc)
 
-        for sc, (srpin, _sx, _sy) in secondary.clock_roots.items():
+        sec_clocks_seen: set[str] = set(secondary.clock_roots)
+        for nd in secondary.nodes:
+            sec_clocks_seen.add(nd.clock)
+        for sk in secondary.sinks:
+            sec_clocks_seen.add(sk.clock)
+        for rt in secondary.routes:
+            sec_clocks_seen.add(rt.clock)
+
+        for sc in sec_clocks_seen:
             if sc in pri_clocks:
                 sec_to_pri_clk[sc] = sc
                 continue
@@ -3038,7 +3111,7 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
             if ci_hits and len(ci_hits) == 1:
                 sec_to_pri_clk[sc] = ci_hits[0]
                 continue
-            srp = (srpin or "").strip()
+            srp = (secondary.clock_roots.get(sc, ("", 0.0, 0.0))[0] or "").strip()
             if srp:
                 rp_hits = pri_by_rpin.get(srp)
                 if not rp_hits and "/" in srp:
@@ -3046,12 +3119,230 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
                 if rp_hits and len(rp_hits) == 1:
                     sec_to_pri_clk[sc] = rp_hits[0]
 
+    # Build primary active-instance index & prune/fuse DEF nodes and routes when primary provides topology/sinks
+    keep_sec_nodes: set[int] = set()
+    keep_sec_nets_by_clk: dict[str, set[int]] = {}
+    matched_pri_clocks: set[str] = set()
+    active_pri_clocks: set[str] = set()
+    clocks_with_pri_hints: set[str] = set()
+
+    if use_pri_topo and (sink_guided_mode or (not primary.routes and bool(secondary.routes))):
+        for nd in primary.nodes:
+            active_pri_clocks.add(nd.clock)
+        for sk in primary.sinks:
+            active_pri_clocks.add(sk.clock)
+        anc_pri_q = list(active_pri_clocks)
+        while anc_pri_q:
+            cur_c = anc_pri_q.pop()
+            pm = primary.clock_meta.get(cur_c)
+            if pm is None:
+                continue
+            for pc in (pm.parent_clock, *pm.parent_clocks):
+                if pc and pc not in active_pri_clocks:
+                    active_pri_clocks.add(pc)
+                    anc_pri_q.append(pc)
+
+        pri_sink_by_clk_pin: dict[tuple[str, str, str], list[tuple[int, RawCtsSink]]] = {}
+        pri_sink_by_clk_inst: dict[tuple[str, str], list[tuple[int, RawCtsSink]]] = {}
+        for idx, sk in enumerate(primary.sinks):
+            raw_inst = sk.macro_inst if (sk.is_macro and sk.macro_inst) else (sk.inst_hint or sk.macro_inst)
+            norm_i = _norm_inst_key(raw_inst)
+            if not norm_i or norm_i.upper() in _PLACEHOLDER_PIN_TOKENS:
+                continue
+            clocks_with_pri_hints.add(sk.clock)
+            pin_up = (sk.pin_name or "CLK").strip().upper() or "CLK"
+            pri_sink_by_clk_pin.setdefault((sk.clock, norm_i, pin_up), []).append((idx, sk))
+            pri_sink_by_clk_inst.setdefault((sk.clock, norm_i), []).append((idx, sk))
+            # Also index `inst/pin` split when caller passed pin full_name in `inst_hint`
+            if "/" in norm_i:
+                parent_i, tail_p = norm_i.rsplit("/", 1)
+                if parent_i and tail_p:
+                    pri_sink_by_clk_pin.setdefault((sk.clock, parent_i, tail_p.upper()), []).append((idx, sk))
+                    pri_sink_by_clk_inst.setdefault((sk.clock, parent_i), []).append((idx, sk))
+
+        pri_node_insts_by_clk: dict[str, set[str]] = {}
+        for nd in primary.nodes:
+            norm_i = _norm_inst_key(nd.inst_hint)
+            if not norm_i or norm_i.upper() in _PLACEHOLDER_PIN_TOKENS:
+                continue
+            clocks_with_pri_hints.add(nd.clock)
+            bucket = pri_node_insts_by_clk.setdefault(nd.clock, set())
+            bucket.add(norm_i)
+            if "/" in norm_i:
+                bucket.add(norm_i.rsplit("/", 1)[0])
+
+        pri_child_src_insts_by_parent: dict[str, set[str]] = {}
+        for g_clk in active_pri_clocks:
+            gm = primary.clock_meta.get(g_clk)
+            if gm is None:
+                continue
+            parent_list = [pc for pc in (gm.parent_clock, *gm.parent_clocks) if pc]
+            if not parent_list:
+                continue
+            src_tokens: list[str] = list(gm.source_pins)
+            rpin = (primary.clock_roots.get(g_clk, ("", 0.0, 0.0))[0] or "").strip()
+            if rpin:
+                src_tokens.append(rpin)
+            for st in src_tokens:
+                ns = _norm_inst_key(st)
+                if not ns or ns.upper() in _PLACEHOLDER_PIN_TOKENS:
+                    continue
+                cand_i = ns.rsplit("/", 1)[0] if "/" in ns else ns
+                for pc in parent_list:
+                    b = pri_child_src_insts_by_parent.setdefault(pc, set())
+                    b.add(ns)
+                    if cand_i:
+                        b.add(cand_i)
+
+        sec_node_by_id: dict[int, RawCtsNode] = {nd.node_id: nd for nd in secondary.nodes}
+
+        def _mark_sec_node_ancestors(nid: int) -> None:
+            cur = nid
+            seen_walk: set[int] = set()
+            while cur >= 0 and cur not in seen_walk:
+                seen_walk.add(cur)
+                s_nd = sec_node_by_id.get(cur)
+                if s_nd is None:
+                    break
+                keep_sec_nodes.add(cur)
+                if s_nd.in_net_id >= 0:
+                    p_nd = sec_node_by_id.get(s_nd.parent_id) if s_nd.parent_id >= 0 else None
+                    net_clk_raw = p_nd.clock if p_nd is not None else s_nd.clock
+                    net_clk = sec_to_pri_clk.get(net_clk_raw, net_clk_raw)
+                    keep_sec_nets_by_clk.setdefault(net_clk, set()).add(s_nd.in_net_id)
+                cur = s_nd.parent_id
+
+        def _match_pri_sink(p_clk: str, sec_sk: RawCtsSink) -> tuple[int, RawCtsSink] | None:
+            cands_inst: list[str] = []
+            if sec_sk.is_macro and sec_sk.macro_inst:
+                nm = _norm_inst_key(sec_sk.macro_inst)
+                if nm:
+                    cands_inst.append(nm)
+            if sec_sk.inst_hint:
+                ni = _norm_inst_key(sec_sk.inst_hint)
+                if ni and ni not in cands_inst:
+                    cands_inst.append(ni)
+            if not cands_inst:
+                return None
+            sec_pin_up = (sec_sk.pin_name or "CLK").strip().upper() or "CLK"
+            for ci in cands_inst:
+                exact = pri_sink_by_clk_pin.get((p_clk, ci, sec_pin_up))
+                if exact:
+                    return exact[0]
+            for ci in cands_inst:
+                by_inst = pri_sink_by_clk_inst.get((p_clk, ci))
+                if not by_inst:
+                    continue
+                if not sec_sk.is_macro:
+                    if len(by_inst) == 1:
+                        return by_inst[0]
+                    for item in by_inst:
+                        cp = (item[1].pin_name or "CLK").strip().upper() or "CLK"
+                        if cp == sec_pin_up or cp == "CLK" or sec_pin_up == "CLK":
+                            return item
+                elif len(by_inst) == 1:
+                    cp = (by_inst[0][1].pin_name or "CLK").strip().upper() or "CLK"
+                    if cp == "CLK" or sec_pin_up == "CLK":
+                        return by_inst[0]
+            return None
+
+        consumed_pri_sink_idxs: set[int] = set()
+        fused_sinks: list[RawCtsSink] = []
+        for sec_sk in secondary.sinks:
+            p_clk = sec_to_pri_clk.get(sec_sk.clock, sec_sk.clock)
+            hit = _match_pri_sink(p_clk, sec_sk)
+            if hit is None:
+                continue
+            fc_idx, fc_sk = hit
+            consumed_pri_sink_idxs.add(fc_idx)
+            matched_pri_clocks.add(p_clk)
+            if sec_sk.in_net_id >= 0:
+                keep_sec_nets_by_clk.setdefault(p_clk, set()).add(sec_sk.in_net_id)
+            if sec_sk.parent_node_id >= 0:
+                _mark_sec_node_ancestors(sec_sk.parent_node_id)
+            if sink_guided_mode:
+                use_x = sec_sk.x if (sec_sk.x != 0.0 or sec_sk.y != 0.0) else fc_sk.x
+                use_y = sec_sk.y if (sec_sk.x != 0.0 or sec_sk.y != 0.0) else fc_sk.y
+                fc_pin = (fc_sk.pin_name or "").strip()
+                use_pin = fc_pin if (fc_pin and fc_pin.upper() != "CLK") else (sec_sk.pin_name or fc_pin or "CLK")
+                fused_sinks.append(RawCtsSink(
+                    parent_node_id=sec_sk.parent_node_id,
+                    clock=p_clk,
+                    x=use_x,
+                    y=use_y,
+                    depth=fc_sk.depth if fc_sk.depth > 0 else sec_sk.depth,
+                    skew_group=fc_sk.skew_group or sec_sk.skew_group,
+                    arrival_ps=fc_sk.arrival_ps,
+                    skew_ps=fc_sk.skew_ps,
+                    slew_ps=fc_sk.slew_ps,
+                    is_macro=bool(sec_sk.is_macro or fc_sk.is_macro),
+                    is_latch=bool(sec_sk.is_latch or fc_sk.is_latch),
+                    macro_inst=sec_sk.macro_inst or fc_sk.macro_inst,
+                    pin_name=use_pin,
+                    bound=fc_sk.bound or sec_sk.bound,
+                    expected_bound=fc_sk.expected_bound or sec_sk.expected_bound,
+                    inst_hint=sec_sk.inst_hint or fc_sk.inst_hint,
+                    out_of_bound=bool(fc_sk.out_of_bound or sec_sk.out_of_bound),
+                    slew_violation=bool(fc_sk.slew_violation or sec_sk.slew_violation),
+                    in_net_id=sec_sk.in_net_id,
+                ))
+
+        for s_nd in secondary.nodes:
+            p_clk = sec_to_pri_clk.get(s_nd.clock, s_nd.clock)
+            ni = _norm_inst_key(s_nd.inst_hint)
+            if not ni:
+                continue
+            if (
+                ni in pri_node_insts_by_clk.get(p_clk, ())
+                or ni in pri_child_src_insts_by_parent.get(p_clk, ())
+            ):
+                matched_pri_clocks.add(p_clk)
+                _mark_sec_node_ancestors(s_nd.node_id)
+
+        if sink_guided_mode:
+            if fused_sinks:
+                unconsumed = [sk for idx, sk in enumerate(primary.sinks) if idx not in consumed_pri_sink_idxs]
+                merged_sinks = fused_sinks + unconsumed
+                merged_nodes = [
+                    RawCtsNode(
+                        node_id=nd.node_id,
+                        parent_id=nd.parent_id if nd.parent_id in keep_sec_nodes else -1,
+                        clock=sec_to_pri_clk.get(nd.clock, nd.clock),
+                        x=nd.x,
+                        y=nd.y,
+                        depth=nd.depth,
+                        role=nd.role,
+                        skew_group=nd.skew_group,
+                        arrival_ps=nd.arrival_ps,
+                        slew_ps=nd.slew_ps,
+                        fanout=nd.fanout,
+                        bound=nd.bound,
+                        expected_bound=nd.expected_bound,
+                        inst_hint=nd.inst_hint,
+                        reconvergent=nd.reconvergent,
+                        slew_violation=nd.slew_violation,
+                        in_net_id=nd.in_net_id,
+                    )
+                    for nd in secondary.nodes
+                    if nd.node_id in keep_sec_nodes
+                ]
+            else:
+                merged_nodes = []
+                merged_sinks = list(primary.sinks)
+
     if primary.routes:
         merged_routes = list(primary.routes)
-    elif sec_to_pri_clk:
-        merged_routes = [
-            RawCtsRoute(
-                clock=sec_to_pri_clk.get(rt.clock, rt.clock),
+    elif use_pri_topo and secondary.routes:
+        pruned_routes: list[RawCtsRoute] = []
+        for rt in secondary.routes:
+            p_clk = sec_to_pri_clk.get(rt.clock, rt.clock)
+            if active_pri_clocks and p_clk not in active_pri_clocks:
+                continue
+            if p_clk in clocks_with_pri_hints and p_clk in matched_pri_clocks:
+                if rt.net_id >= 0 and rt.net_id not in keep_sec_nets_by_clk.get(p_clk, ()):
+                    continue
+            pruned_routes.append(RawCtsRoute(
+                clock=p_clk,
                 layer=rt.layer,
                 x0=rt.x0,
                 y0=rt.y0,
@@ -3063,9 +3354,10 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
                 is_leaf=rt.is_leaf,
                 is_ndr=rt.is_ndr,
                 is_shield=rt.is_shield,
-            )
-            for rt in secondary.routes
-        ]
+                net_id=rt.net_id,
+                driver_node_id=rt.driver_node_id,
+            ))
+        merged_routes = pruned_routes
     else:
         merged_routes = list(secondary.routes)
 
@@ -4287,11 +4579,12 @@ def _refine_raw_cts_cell_origins_to_pins(
     def_section_index: Any | None = None,
     workers: int | None = None,
 ) -> None:
-    """Upgrade cell-origin (or macro-origin/center) coordinates in external CTS dumps to exact LEF pin coords.
+    """Upgrade cell-origin / (0, 0) / macro-center coords in external CTS dumps to exact LEF pin or DEF coords.
 
+    Also normalizes `inst/pin` hints (e.g. FC pin full names) into `(inst_hint, pin_name)`.
     Leaves any coordinate that is already placed at a physical pin untouched.
     """
-    if not lef_pin_lookup:
+    if not lef_pin_lookup and (def_path is None or not def_path.is_file()):
         return
     if not raw.nodes and not raw.sinks and not raw.clock_roots:
         return
@@ -4388,32 +4681,41 @@ def _refine_raw_cts_cell_origins_to_pins(
         if "/" in h:
             parent_h, tail_h = h.rsplit("/", 1)
             if parent_h in inst_info:
-                return parent_h, (explicit_pin or tail_h)
+                if not explicit_pin or (explicit_pin.upper() == "CLK" and tail_h.upper() != "CLK"):
+                    return parent_h, tail_h
+                return parent_h, explicit_pin
         return _split_inst_pin_hint(raw_hint, explicit_pin)
 
     for nd in raw.nodes:
         inst_k, pin_hint = _lookup_inst_and_pin(nd.inst_hint)
+        if inst_k and inst_k in inst_info and inst_k != _norm_inst_key(nd.inst_hint):
+            nd.inst_hint = inst_k
         if not inst_k or not _is_origin_or_macro_center(nd.x, nd.y, inst_k):
             continue
-        pin_xy = _resolve_pin_world_xy(
-            inst_k,
-            pin_hint,
-            inst_info=inst_info,
-            macro_size_map=macro_size_map,
-            lef_pin_lookup=lef_pin_lookup,
-            want_dir="out",
-            require_pin_match=True,
-        )
-        if pin_xy is None:
+        pin_xy: tuple[float, float] | None = None
+        if lef_pin_lookup:
             pin_xy = _resolve_pin_world_xy(
                 inst_k,
                 pin_hint,
                 inst_info=inst_info,
                 macro_size_map=macro_size_map,
                 lef_pin_lookup=lef_pin_lookup,
-                want_dir="in",
+                want_dir="out",
                 require_pin_match=True,
             )
+            if pin_xy is None:
+                pin_xy = _resolve_pin_world_xy(
+                    inst_k,
+                    pin_hint,
+                    inst_info=inst_info,
+                    macro_size_map=macro_size_map,
+                    lef_pin_lookup=lef_pin_lookup,
+                    want_dir="in",
+                    require_pin_match=True,
+                )
+        if pin_xy is None and nd.x == 0.0 and nd.y == 0.0 and inst_k in inst_info:
+            rec = inst_info[inst_k]
+            pin_xy = (rec[0], rec[1])
         if pin_xy is not None and (abs(pin_xy[0] - nd.x) > 0.01 or abs(pin_xy[1] - nd.y) > 0.01):
             nd.x, nd.y = pin_xy
 
@@ -4427,20 +4729,29 @@ def _refine_raw_cts_cell_origins_to_pins(
             if ik and ik in inst_info:
                 inst_k = ik
                 pin_hint = ph
-                if not sk.is_macro and ik != _norm_inst_key(sk.inst_hint):
+                if ik != _norm_inst_key(sk.inst_hint):
                     sk.inst_hint = ik
+                if sk.is_macro and sk.macro_inst and ik != _norm_inst_key(sk.macro_inst):
+                    sk.macro_inst = ik
+                if pin_hint and pin_hint != sk.pin_name:
+                    sk.pin_name = pin_hint
                 break
         if not inst_k or not _is_origin_or_macro_center(sk.x, sk.y, inst_k):
             continue
-        pin_xy = _resolve_pin_world_xy(
-            inst_k,
-            pin_hint,
-            inst_info=inst_info,
-            macro_size_map=macro_size_map,
-            lef_pin_lookup=lef_pin_lookup,
-            want_dir="in",
-            require_pin_match=True,
-        )
+        pin_xy = None
+        if lef_pin_lookup:
+            pin_xy = _resolve_pin_world_xy(
+                inst_k,
+                pin_hint,
+                inst_info=inst_info,
+                macro_size_map=macro_size_map,
+                lef_pin_lookup=lef_pin_lookup,
+                want_dir="in",
+                require_pin_match=True,
+            )
+        if pin_xy is None and sk.x == 0.0 and sk.y == 0.0 and inst_k in inst_info:
+            rec = inst_info[inst_k]
+            pin_xy = (rec[0], rec[1])
         if pin_xy is not None and (abs(pin_xy[0] - sk.x) > 0.01 or abs(pin_xy[1] - sk.y) > 0.01):
             sk.x, sk.y = pin_xy
 
@@ -4450,15 +4761,20 @@ def _refine_raw_cts_cell_origins_to_pins(
         inst_k, pin_hint = _lookup_inst_and_pin(rpin)
         if not inst_k or not _is_origin_or_macro_center(rx, ry, inst_k):
             continue
-        pin_xy = _resolve_pin_world_xy(
-            inst_k,
-            pin_hint,
-            inst_info=inst_info,
-            macro_size_map=macro_size_map,
-            lef_pin_lookup=lef_pin_lookup,
-            want_dir="out",
-            require_pin_match=True,
-        )
+        pin_xy = None
+        if lef_pin_lookup:
+            pin_xy = _resolve_pin_world_xy(
+                inst_k,
+                pin_hint,
+                inst_info=inst_info,
+                macro_size_map=macro_size_map,
+                lef_pin_lookup=lef_pin_lookup,
+                want_dir="out",
+                require_pin_match=True,
+            )
+        if pin_xy is None and rx == 0.0 and ry == 0.0 and inst_k in inst_info:
+            rec = inst_info[inst_k]
+            pin_xy = (rec[0], rec[1])
         if pin_xy is not None and (abs(pin_xy[0] - rx) > 0.01 or abs(pin_xy[1] - ry) > 0.01):
             raw.clock_roots[cname] = (rpin, pin_xy[0], pin_xy[1])
 
@@ -4526,24 +4842,23 @@ def extract_and_build_cts_pack(
         primary = parse_cts_dump_file(cts_dump_path)
 
     resolved_lef_macros = _ensure_lef_macros_with_pins(lef_paths, lef_macros)
-    if primary is not None and resolved_lef_macros:
-        lef_pin_lookup = _build_lef_pin_lookup(resolved_lef_macros)
-        if lef_pin_lookup:
-            _refine_raw_cts_cell_origins_to_pins(
-                primary,
-                def_path=def_path,
-                scene=scene,
-                lef_pin_lookup=lef_pin_lookup,
-                def_section_index=def_section_index,
-                workers=workers,
-            )
+    if primary is not None and (resolved_lef_macros or (def_path is not None and def_path.is_file())):
+        lef_pin_lookup = _build_lef_pin_lookup(resolved_lef_macros) if resolved_lef_macros else {}
+        _refine_raw_cts_cell_origins_to_pins(
+            primary,
+            def_path=def_path,
+            scene=scene,
+            lef_pin_lookup=lef_pin_lookup,
+            def_section_index=def_section_index,
+            workers=workers,
+        )
 
-    # Supplement with DEF `+ USE CLOCK` topology/routes whenever DEF is present and topology or routes are missing.
+    # Supplement with DEF `+ USE CLOCK` topology/routes whenever DEF is present and nodes or routes are missing.
     # Pass clock source pins from `primary` (CTS dump / corporate extractor) into `clock_specs` so DEF BFS
     # hands off subtree & route ownership at each generated clock's exact `inst/pin` (skipping virtual clocks).
     def_raw: RawCtsData | None = None
     if def_path is not None and def_path.is_file():
-        need_def_topo = primary is None or (not primary.nodes and not primary.sinks)
+        need_def_topo = primary is None or (not primary.nodes)
         need_def_routes = routing_mode != "none" and (primary is None or not primary.routes)
         if need_def_topo or need_def_routes:
             derived_specs = _clock_specs_from_raw(primary) if primary is not None else None
