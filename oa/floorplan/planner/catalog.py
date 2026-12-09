@@ -52,7 +52,10 @@ ALLOWED_LAYERS = frozenset({
     "cellOutline", "density", "halo", "bounds", "notches", "labels",
     "pins", "pinLabels", "datapaths", "reviewPins", "diffOverlay",
 })
-ALLOWED_DENSITY_MODES = frozenset({"off", "cell_fc", "vt_ratio", "drive_strength", "routing_density"})
+ALLOWED_DENSITY_MODES = frozenset({
+    "off", "cell_fc", "vt_ratio", "drive_strength", "routing_density",
+    "power_density", "ppa_area_delta", "ppa_power_delta",
+})
 ALLOWED_CTS_COLORS = frozenset({"depth", "subtree", "icg", "latency", "skew", "slew", "clock", "bound"})
 ALLOWED_VT_FILTER_MODES = frozenset({"all", "over", "near"})
 ALLOWED_VT_FOCUS_CLASSES = frozenset({"all", "ulvt", "lvt", "lvtllp", "svt", "rvt", "hvt"})

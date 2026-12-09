@@ -9,7 +9,7 @@ import type { PinColorMode } from '../pinGl'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import type { RoutingPackStore } from '../routingPack'
 import { normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
-import { evaluateSandboxState, orientedSize, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanScene, type FloorplanVersionDetail, type FloorplanVersionSummary, type MacroOverride, type ReviewPin } from '../floorplanApi'
+import { evaluateSandboxState, orientedSize, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type FloorplanVersionDetail, type FloorplanVersionSummary, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type ModuleLayer } from '../moduleContours'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
 import type { RulerItem } from '../rulerGeometry'
@@ -170,8 +170,11 @@ export interface FloorplanCommandHost {
   canManageSharedViewerPresets?: boolean
   checklistTemplateItems?: ChecklistTemplateItem[]
   splitDividers?: { branchId: string; axis: SplitAxis; ratio: number }[]
+  ppaContext?: FloorplanPpaContext | null
 
   // Workspace mutations
+  highlightPpaFindings?: (verdicts?: string[]) => void
+  openPpaSplitCompare?: () => void
   setDensityDeltaOn: (on: boolean) => void
   setCompareFpId: (fpId: string) => void
   switchPrimaryStep: (fpId: string) => void

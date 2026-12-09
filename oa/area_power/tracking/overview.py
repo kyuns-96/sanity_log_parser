@@ -82,14 +82,19 @@ def mail_delivery_info(service, conn, mail_record: dict | None, *, include_recip
 def _block_live_row(
     service, conn, round_row: dict, project_row: dict, block_id: UUID,
     proj_cfg: dict, block_cfgs: dict, *, include_recipients: bool = True,
+    net_ver_order: list[str] | None = None,
+    block_row: dict | None = None,
+    slots: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    block_row = service.db.record(conn, block_id, kind="block")
+    if block_row is None:
+        block_row = service.db.record(conn, block_id, kind="block")
     block_cfg_row = block_cfgs.get(str(block_id))
     block_cfg = block_cfg_row["payload"] if block_cfg_row else {}
-    slots = {
-        s["payload"]["corner_id"]: s
-        for s in service.all_records(conn, "tracking_slot", parent_id=round_row["id"], block_id=block_id)
-    }
+    if slots is None:
+        slots = {
+            s["payload"]["corner_id"]: s
+            for s in service.all_records(conn, "tracking_slot", parent_id=round_row["id"], block_id=block_id)
+        }
     aggregated = aggregate_block_tracking_row(
         project_id=round_row["project_id"],
         project_name=project_row["payload"].get("name") or "",
@@ -99,6 +104,7 @@ def _block_live_row(
         proj_cfg=proj_cfg,
         block_cfg=block_cfg,
         slots_by_corner=slots,
+        net_ver_order=net_ver_order,
     )
     block_mails = service.db.records(conn, "tracking_block_mail", parent_id=round_row["id"], block_id=block_id, limit=5)
     latest_block_mail = mail_delivery_info(service, conn, block_mails[0] if block_mails else None, include_recipients=include_recipients)
@@ -147,12 +153,23 @@ def overview(service, project_id: UUID) -> dict[str, Any]:
             return slot_cache[ck]
 
         project_name = project_row["payload"].get("name") or ""
+        blocks_by_id = {str(b["id"]): b for b in active_blocks}
+        net_ver_order = [r["payload"]["net_ver"] for r in reversed(round_rows) if (r.get("payload") or {}).get("net_ver")]
         rounds_out = []
         for idx, r in enumerate(round_rows):
             rp = r["payload"]
             target_ids = [UUID(str(bid)) for bid in rp.get("target_block_ids") or []]
             target_id_set = {str(bid) for bid in target_ids}
-            blocks = [_block_live_row(service, conn, r, project_row, bid, proj_cfg, block_cfgs, include_recipients=is_admin) for bid in target_ids]
+            blocks = [
+                _block_live_row(
+                    service, conn, r, project_row, bid, proj_cfg, block_cfgs,
+                    include_recipients=is_admin,
+                    net_ver_order=net_ver_order,
+                    block_row=blocks_by_id.get(str(bid)),
+                    slots=_load_slots(r["id"], bid),
+                )
+                for bid in target_ids
+            ]
             earlier_rounds = round_rows[idx + 1:]
             carried_over_blocks = []
             for blk in active_blocks:
@@ -244,7 +261,7 @@ def overview(service, project_id: UUID) -> dict[str, Any]:
             },
             "block_configs": public_block_cfgs,
             "rounds": rounds_out,
-            "expectations": expectations if is_admin else [],
+            "expectations": expectations,
             "expectation_proposals": proposals[:20] if is_admin else [],
         }
         if ai_model is not None:
@@ -265,7 +282,8 @@ def preview_tracking(service, project_id: UUID, body: PreviewInput) -> dict[str,
     if chosen is None:
         return {"round": None, "top_mail_preview": None, "block_mail_previews": []}
     top_snapshot, block_snapshots = build_live_round_mail_snapshots(data["project_name"], chosen)
-    dashboard_url = getattr(getattr(getattr(service, "db", None), "settings", None), "dashboard_url", None)
+    raw_db = getattr(getattr(service, "db", None), "raw", None) or getattr(service, "db", None)
+    dashboard_url = getattr(getattr(raw_db, "settings", None), "dashboard_url", None)
     top_subject, top_body, top_html = render_top_mail(top_snapshot, dashboard_url=dashboard_url)
 
     block_previews = []

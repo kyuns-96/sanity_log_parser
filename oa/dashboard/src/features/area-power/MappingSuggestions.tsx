@@ -145,7 +145,10 @@ export function MappingSuggestions({ auth, current, baseline, mapping, draft, ma
     {historyError && <p role="alert">{historyError}</p>}
     {history.length > 0 && !disabled && <div className="mapping-actions"><label>내 매핑 제안 이력 <select value={historyId} onChange={e => setHistoryId(e.target.value)}>
       {history.map(row => <option key={row.id} value={row.id}>{date(row.created_at)}{row.max_depth != null ? ` · depth ≤ ${row.max_depth}` : ''} · {row.state}</option>)}</select></label>
-      {historyId && <AnalysisDelete key={historyId} auth={auth} id={historyId} mapping active={history.some(row => row.id === historyId && ['queued','running'].includes(row.state))}
+      {historyId && historyId !== run && <Button variant="outline" size="sm" disabled={checking} onClick={() => {
+        setRun(historyId); setResult(null); setSelected(new Set()); setChecking(true); setMessage(''); setFilter(''); setPage(0); setHeldPage(0)
+      }}>이력 열기</Button>}
+      {historyId && !auth.demo && <AnalysisDelete key={historyId} auth={auth} id={historyId} mapping active={history.some(row => row.id === historyId && ['queued','running'].includes(row.state))}
         onDeleted={ids => {
           if (ids.includes(run)) { setRun(''); setResult(null); setChecking(false); setSelected(new Set()); setMessage(''); requestId.current = '' }
           setHistory(rows => rows.filter(row => !ids.includes(row.id))); setHistoryId(''); setHistoryVersion(v => v + 1)

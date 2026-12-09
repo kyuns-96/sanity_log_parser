@@ -178,6 +178,7 @@ If comparison.library is not "same", Vth and drive classes may not be equivalent
 hint, never as an established cause.
 Flags describe unverified or excluded conditions; mention them when they limit the conclusion.
 If comparison.physical_step_context is present, use its per-stage physical PnR/ECO KPIs (std-cell count, density peak/mean, CTS buffer count/skew across syn..chip_finish and eco00..eco99) only as supporting physical context; never invent measurements or treat it as an approved note.
+If an instance card includes `spatial_context` (local placement density, macro displacement between baseline and current floorplans, or unresolved floorplan review pins inside that module's footprint) or `timing_context` (sanitized per-hierarchy worst slack and violated path count), cite it as physical/timing supporting evidence (e.g., explaining why a drive_shift or vth_shift occurred) without fabricating numbers or elevating it to an approved design note.
 Return exactly one item per supplied instance id and no other ids. Write `explanation` in Korean, at most three short
 sentences, quoting only the supplied numbers.
 '''

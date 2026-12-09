@@ -346,8 +346,18 @@ _FLOORPLAN_CSV_DRIVE_KEYS = tuple(f"drv_{k}_pct" for k in _DRIVE_BIN_KEYS) + (
     "drv_d1_d3_pct",
     "drv_d4_plus_pct",
 )
+_FLOORPLAN_CSV_POWER_KEYS = (
+    "pwr_all_internal_mw",
+    "pwr_all_switching_mw",
+    "pwr_all_leakage_mw",
+    "pwr_all_total_mw",
+    "pwr_logic_total_mw",
+    "pwr_sram_total_mw",
+    "pwr_io_total_mw",
+    "pwr_others_total_mw",
+)
 _FLOORPLAN_CSV_PCT_KEYS = frozenset(("cts_area_pct",) + _FLOORPLAN_CSV_VTH_KEYS + _FLOORPLAN_CSV_DRIVE_KEYS)
-_FLOORPLAN_CSV_METRIC_KEYS = _FLOORPLAN_CSV_AREA_KEYS + _FLOORPLAN_CSV_VTH_KEYS + _FLOORPLAN_CSV_DRIVE_KEYS
+_FLOORPLAN_CSV_METRIC_KEYS = _FLOORPLAN_CSV_AREA_KEYS + _FLOORPLAN_CSV_VTH_KEYS + _FLOORPLAN_CSV_DRIVE_KEYS + _FLOORPLAN_CSV_POWER_KEYS
 
 
 def _sum_drive_group_pct(src: dict[str, Any], keys: tuple[str, ...]) -> str | None:
@@ -476,11 +486,76 @@ def _read_area_csv_hierarchy_metrics(
     return (root_prefix or None), out
 
 
+def _read_power_layer_by_path(
+    power_row: dict[str, Any],
+    max_uncompressed_bytes: int,
+    root_prefix: str,
+) -> dict[str, dict[str, Any]]:
+    """Stream-extract Power columns per normalized relative path from a 26-col power_layer CSV."""
+    csv_gzip = power_row.get("csv_gzip")
+    if not csv_gzip:
+        return {}
+    original, _ = unpack_area_csv_bytes(bytes(csv_gzip), max_uncompressed_bytes)
+    reader = csv.reader(io.StringIO(original.decode("utf-8-sig"), newline=""), strict=True)
+    header = next(reader, None)
+    if not header:
+        return {}
+    col_idx = {name: i for i, name in enumerate(header)}
+    hier_idx = col_idx.get("hier_name")
+    level_idx = col_idx.get("level")
+    if hier_idx is None:
+        return {}
+    power_cols = [(k, col_idx[k]) for k in _FLOORPLAN_CSV_POWER_KEYS if k in col_idx]
+    if not power_cols:
+        return {}
+    contract_meta = (power_row.get("input_contract") or {}).get("metadata")
+    sep = str((contract_meta or {}).get("hierarchy_separator") or "/") if isinstance(contract_meta, dict) else "/"
+    if not sep:
+        sep = "/"
+    csv_root = root_prefix
+    out: dict[str, dict[str, Any]] = {}
+    for row in reader:
+        if len(row) <= hier_idx:
+            continue
+        raw_path = row[hier_idx].strip()
+        if not raw_path:
+            continue
+        if level_idx is not None and len(row) > level_idx:
+            try:
+                depth = int(row[level_idx].strip())
+            except (ValueError, TypeError):
+                continue
+            if depth == 0:
+                if not csv_root:
+                    csv_root = raw_path
+                continue
+            if depth < 1 or depth > _MAX_FLOORPLAN_METRICS_DEPTH:
+                continue
+        prefix_sep = (csv_root + sep) if csv_root else ""
+        rel_raw = raw_path[len(prefix_sep):] if (prefix_sep and raw_path.startswith(prefix_sep)) else raw_path
+        rel_path = ("/".join(rel_raw.split(sep)) if sep != "/" else rel_raw).strip("/")
+        if not rel_path:
+            continue
+        vals: dict[str, Any] = {}
+        row_len = len(row)
+        for key, idx in power_cols:
+            if idx < row_len:
+                val = row[idx].strip()
+                if val != "":
+                    vals[key] = val
+        if vals:
+            out[rel_path] = vals
+    return out
+
+
 def _extract_upload_metrics(
     service: Any,
     conn: Any,
     upload_row: dict[str, Any] | None,
     unit_area: float | None = None,
+    *,
+    fp_design_stage: str | None = None,
+    fallback_block_latest: bool = False,
 ) -> dict[str, Any] | None:
     if not upload_row:
         return None
@@ -549,34 +624,70 @@ def _extract_upload_metrics(
                     if src.get(f"drv_{k}_pct") is not None
                 },
             },
+            "power": {
+                "total_mw": src.get("pwr_all_total_mw"),
+                "internal_mw": src.get("pwr_all_internal_mw"),
+                "switching_mw": src.get("pwr_all_switching_mw"),
+                "leakage_mw": src.get("pwr_all_leakage_mw"),
+                "logic_mw": src.get("pwr_logic_total_mw"),
+                "sram_mw": src.get("pwr_sram_total_mw"),
+                "io_mw": src.get("pwr_io_total_mw"),
+                "others_mw": src.get("pwr_others_total_mw"),
+            },
         }
 
     resolved_root_path: str | None = fallback_root_path or None
     hierarchy_items: list[dict[str, Any]] = []
+    has_power = root_metrics.get("pwr_all_total_mw") is not None
     try:
         blob_row = service.db.upload(conn, upload_row["id"], include_blob=True)
-        area_row = load_base_upload(service.db, conn, blob_row) if is_layered_needed(blob_row) else blob_row
+        layered = is_layered_needed(blob_row)
+        area_row = load_base_upload(service.db, conn, blob_row) if layered else blob_row
         if area_row is not None:
             resolved_root_path, parsed_rows = _read_area_csv_hierarchy_metrics(
                 area_row,
                 service.db.raw.settings.max_uncompressed_bytes,
                 fallback_root_path,
             )
+            power_by_path: dict[str, dict[str, Any]] = {}
+            if layered:
+                power_by_path = _read_power_layer_by_path(
+                    blob_row,
+                    service.db.raw.settings.max_uncompressed_bytes,
+                    resolved_root_path or fallback_root_path,
+                )
+                if power_by_path:
+                    has_power = True
             for rel_path, leaf_name, depth, m in parsed_rows:
+                merged = {**m, **power_by_path[rel_path]} if rel_path in power_by_path else m
+                if merged.get("pwr_all_total_mw") is not None:
+                    has_power = True
                 hierarchy_items.append({
                     "path": rel_path,
                     "name": leaf_name,
                     "depth": depth,
-                    **_pick(m),
+                    **_pick(merged),
                 })
     except Exception:
         hierarchy_items = []
+
+    u_meta = (upload_row.get("input_contract") or {}).get("metadata") if isinstance(upload_row.get("input_contract"), dict) else None
+    area_design_stage = str(u_meta.get("design_stage") or "").strip() if isinstance(u_meta, dict) else ""
+    stage_mismatch = bool(
+        (fp_design_stage and area_design_stage and not design_stages_match(area_design_stage, fp_design_stage))
+        or fallback_block_latest
+    )
 
     return {
         "upload_id": str(upload_row["id"]),
         "version_id": str(upload_row["version_id"]),
         "original_filename": upload_row.get("original_filename"),
         "process_label": upload_row.get("process_label"),
+        "has_power": has_power,
+        "area_design_stage": area_design_stage or None,
+        "fp_design_stage": fp_design_stage or None,
+        "stage_mismatch": stage_mismatch,
+        "fallback_block_latest": fallback_block_latest,
         "root_path": resolved_root_path,
         "root": _pick(root_metrics),
         "instances": hierarchy_items,
@@ -1045,10 +1156,19 @@ def get_version_detail(
                 upload_row = service.db.upload(conn, UUID(str(p["linked_area_upload_id"])))
             except Exception:
                 upload_row = None
+        fallback_block_latest = False
         if upload_row is None:
             fallback_ups = service.db.uploads(conn, project_id=fp_row["project_id"], block_id=fp_row["block_id"], state="ready", limit=1)
             upload_row = fallback_ups[0] if fallback_ups else None
-        metrics = _extract_upload_metrics(service, conn, upload_row, unit_area=unit_area)
+            fallback_block_latest = upload_row is not None
+        metrics = _extract_upload_metrics(
+            service,
+            conn,
+            upload_row,
+            unit_area=unit_area,
+            fp_design_stage=cur_stage,
+            fallback_block_latest=fallback_block_latest,
+        )
 
         # Publish history
         pub_rows = service.all_records(conn, "fp_confluence_publish", parent_id=fp_version_id)
@@ -3065,3 +3185,274 @@ def delete_top_plan(service: Any, plan_id: UUID, actor: str) -> dict[str, Any]:
             previous_id=latest_prev["id"],
         )
         return {"id": str(saved["id"]), "deleted": True}
+
+
+def _strip_hier_root(raw: str | None, root_prefix: str, sep: str) -> str:
+    if not raw:
+        return ""
+    s = raw.strip()
+    if root_prefix and s.startswith(root_prefix + sep):
+        s = s[len(root_prefix) + len(sep):]
+    if sep and sep != "/":
+        s = "/".join(s.split(sep))
+    return s.strip("/")
+
+
+def get_version_ppa_context(
+    service: Any,
+    fp_version_id: UUID,
+    *,
+    comparison_id: UUID | None = None,
+) -> dict[str, Any]:
+    """Return linked PPA comparison deltas, AI triage findings, baseline fp_version, and tracking status."""
+    from common.area_power.analysis import observation_view, total as _sum_metric
+    from common.area_power.models import COMPARISON_FORMAT
+    from common.area_power.triage import ENGINE as TRIAGE_ENGINE
+
+    with service.db.connect() as conn:
+        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
+        p = fp_row["payload"] or {}
+        project_id = fp_row["project_id"]
+        block_id = fp_row["block_id"]
+        version_id = fp_row.get("version_id")
+        cur_stage = p.get("design_stage") or normalize_eco_stage(p.get("eco_num"))
+
+        # 1. Resolve target comparison
+        comp_row = None
+        if comparison_id is not None:
+            try:
+                comp_row = service.db.record(conn, comparison_id, kind="comparison")
+            except Exception:
+                comp_row = None
+        if comp_row is None:
+            cand_comps = [
+                r for r in service.all_records(conn, "comparison", project_id=project_id, block_id=block_id)
+                if r.get("state") == "completed" and (r.get("payload") or {}).get("result_format") == COMPARISON_FORMAT
+            ]
+            cand_comps.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+            linked_uid = str(p.get("linked_area_upload_id") or "")
+            if linked_uid:
+                comp_row = next((r for r in cand_comps if str(r.get("upload_id") or "") == linked_uid), None)
+            if comp_row is None and version_id is not None:
+                comp_row = next((r for r in cand_comps if str(r.get("version_id") or "") == str(version_id)), None)
+            if comp_row is None and cand_comps:
+                comp_row = cand_comps[0]
+
+        # 2. Tracking status for this project/block/version
+        tracking_info: dict[str, Any] | None = None
+        try:
+            rounds = [
+                r for r in service.all_records(conn, "tracking_round", project_id=project_id)
+                if r.get("state") != "archived"
+            ]
+            rounds.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+            fp_net_ver = str(p.get("net_ver") or "").strip()
+            matched_round = next((r for r in rounds if (r.get("payload") or {}).get("net_ver") == fp_net_ver), None) if fp_net_ver else None
+            if matched_round is None and rounds:
+                matched_round = rounds[0]
+            if matched_round is not None:
+                slots = service.all_records(conn, "tracking_slot", parent_id=matched_round["id"], block_id=block_id)
+                counts = {"unexpected": 0, "needs_review": 0, "expected": 0, "minor": 0}
+                statuses = []
+                for s in slots:
+                    sp = s.get("payload") or {}
+                    statuses.append(sp.get("status") or "queued")
+                    sc = (sp.get("summary") or {}).get("counts") or {}
+                    for k in counts:
+                        counts[k] += int(sc.get(k) or 0)
+                tracking_info = {
+                    "round_id": str(matched_round["id"]),
+                    "net_ver": (matched_round.get("payload") or {}).get("net_ver"),
+                    "deadline_date": (matched_round.get("payload") or {}).get("deadline_date"),
+                    "slot_count": len(slots),
+                    "completed_slots": sum(1 for st in statuses if st == "completed"),
+                    "counts": counts,
+                    "needs_attention": counts["unexpected"] > 0 or counts["needs_review"] > 0 or any(st in ("failed", "mapping_review", "auth_error") for st in statuses),
+                }
+        except Exception:
+            tracking_info = None
+
+        if comp_row is None:
+            return {
+                "has_comparison": False,
+                "comparison_id": None,
+                "baseline_fp_version_id": None,
+                "root_delta": None,
+                "triage": None,
+                "per_hier_deltas": [],
+                "tracking": tracking_info,
+            }
+
+        # 3. Find matching baseline fp_version for one-click Split Compare
+        baseline_fp_version_id: str | None = None
+        bu_row = None
+        if comp_row.get("baseline_upload_id"):
+            try:
+                bu_row = service.db.upload(conn, comp_row["baseline_upload_id"])
+                base_fps = service.all_records(
+                    conn,
+                    "fp_version",
+                    project_id=bu_row["project_id"],
+                    block_id=bu_row["block_id"],
+                    version_id=bu_row["version_id"],
+                )
+                base_fps.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+                matched_fp = next(
+                    (
+                        r for r in base_fps
+                        if cur_stage and design_stages_match(
+                            (r.get("payload") or {}).get("design_stage") or normalize_eco_stage((r.get("payload") or {}).get("eco_num")),
+                            cur_stage,
+                        )
+                    ),
+                    base_fps[0] if base_fps else None,
+                )
+                if matched_fp is not None:
+                    baseline_fp_version_id = str(matched_fp["id"])
+            except Exception:
+                baseline_fp_version_id = None
+
+        # 4. Latest triage run & judgements for this comparison
+        triage_info: dict[str, Any] | None = None
+        try:
+            ai_runs = [
+                r for r in service.all_records(conn, "ai_run", parent_id=comp_row["id"])
+                if (r.get("payload") or {}).get("engine") == TRIAGE_ENGINE
+            ]
+            ai_runs.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+            latest_run = ai_runs[0] if ai_runs else None
+            if latest_run is not None:
+                judgements = service.all_records(conn, "judgement", parent_id=latest_run["id"])
+                t_counts = {"unexpected": 0, "needs_review": 0, "expected": 0, "minor": 0}
+                findings: list[dict[str, Any]] = []
+                for j in judgements:
+                    jp = j.get("payload") or {}
+                    hr = jp.get("human_review") or {}
+                    verdict = str(hr.get("verdict_override") or jp.get("verdict") or "needs_review")
+                    if verdict in t_counts:
+                        t_counts[verdict] += 1
+                    card = jp.get("card") or {}
+                    area_c = card.get("area") or {}
+                    pwr_c = card.get("power_mw") or {}
+                    pwr_ok = "excluded" not in pwr_c
+                    findings.append({
+                        "id": str(j["id"]),
+                        "group_id": jp.get("group_id"),
+                        "current_path": card.get("current_path"),
+                        "baseline_path": card.get("baseline_path"),
+                        "verdict": verdict,
+                        "cause": jp.get("cause") or "unknown",
+                        "explanation": jp.get("explanation") or "",
+                        "ranking_tags": card.get("ranking_tags") or [],
+                        "reasons": card.get("reasons") or [],
+                        "area_delta": float(area_c["delta"]) if area_c.get("delta") is not None and "excluded" not in area_c else None,
+                        "area_delta_pct": float(area_c["delta_pct"]) if area_c.get("delta_pct") is not None and "excluded" not in area_c else None,
+                        "area_damped_pct": float(area_c["damped_pct"]) if area_c.get("damped_pct") is not None and "excluded" not in area_c else None,
+                        "power_delta_mw": float(pwr_c["delta"]) if pwr_ok and pwr_c.get("delta") is not None else None,
+                        "power_delta_pct": float(pwr_c["delta_pct"]) if pwr_ok and pwr_c.get("delta_pct") is not None else None,
+                        "power_damped_pct": float(pwr_c["damped_pct"]) if pwr_ok and pwr_c.get("damped_pct") is not None else None,
+                    })
+                findings.sort(key=lambda f: (
+                    0 if f["verdict"] == "unexpected" else (1 if f["verdict"] == "needs_review" else 2),
+                    -(abs(f["power_delta_mw"] or 0.0)),
+                    -(abs(f["area_delta"] or 0.0)),
+                ))
+                triage_info = {
+                    "ai_run_id": str(latest_run["id"]),
+                    "state": latest_run.get("state"),
+                    "counts": t_counts,
+                    "findings": findings[:120],
+                }
+        except Exception:
+            triage_info = None
+
+    # 5. Per-hierarchy deltas from cached ObservationView (outside DB transaction)
+    per_hier_deltas: list[dict[str, Any]] = []
+    root_delta: dict[str, Any] | None = None
+    try:
+        view = observation_view(service.db, service.db.raw.settings, comp_row)
+        sep = view.cm.hierarchy_separator or "/"
+        root_paths = [
+            path
+            for pos in view.children.get(None, [])
+            for path in view.groups[pos].current_paths
+        ]
+        root_prefix = root_paths[0] if root_paths else ""
+
+        def _f(v: Any) -> float | None:
+            if v is None:
+                return None
+            try:
+                fv = float(v)
+                return fv if isfinite(fv) else None
+            except (ValueError, TypeError):
+                return None
+
+        # Compute root delta
+        for pos in view.children.get(None, []):
+            g = view.groups[pos]
+            b_area = _f(_sum_metric(view.baseline.rows, g.baseline_paths, "logic_area")) if view.baseline else None
+            c_area = _f(_sum_metric(view.current.rows, g.current_paths, "logic_area"))
+            b_pwr = _f(_sum_metric(view.baseline.rows, g.baseline_paths, "pwr_all_total_mw")) if view.baseline else None
+            c_pwr = _f(_sum_metric(view.current.rows, g.current_paths, "pwr_all_total_mw"))
+            root_delta = {
+                "root_path": root_prefix or None,
+                "logic_area_baseline": b_area,
+                "logic_area_current": c_area,
+                "logic_area_delta": (c_area - b_area) if (c_area is not None and b_area is not None) else None,
+                "logic_area_delta_pct": round((c_area - b_area) / b_area * 100.0, 2) if (c_area is not None and b_area) else None,
+                "power_baseline_mw": b_pwr,
+                "power_current_mw": c_pwr,
+                "power_delta_mw": round(c_pwr - b_pwr, 4) if (c_pwr is not None and b_pwr is not None) else None,
+                "power_delta_pct": round((c_pwr - b_pwr) / b_pwr * 100.0, 2) if (c_pwr is not None and b_pwr) else None,
+            }
+            break
+
+        # Collect depth 1..4 per-hierarchy deltas (handle split/merge multi-paths individually)
+        raw_items: list[tuple[int, float, dict[str, Any]]] = []
+        for g in view.groups:
+            if not g.current_paths:
+                continue
+            b_area = _f(_sum_metric(view.baseline.rows, g.baseline_paths, "logic_area")) if (view.baseline and g.baseline_paths) else None
+            c_area = _f(_sum_metric(view.current.rows, g.current_paths, "logic_area"))
+            b_pwr = _f(_sum_metric(view.baseline.rows, g.baseline_paths, "pwr_all_total_mw")) if (view.baseline and g.baseline_paths) else None
+            c_pwr = _f(_sum_metric(view.current.rows, g.current_paths, "pwr_all_total_mw"))
+            a_delta = (c_area - b_area) if (c_area is not None and b_area is not None) else (c_area if not g.baseline_paths else None)
+            p_delta = (c_pwr - b_pwr) if (c_pwr is not None and b_pwr is not None) else (c_pwr if not g.baseline_paths else None)
+            a_pct = round(a_delta / abs(b_area) * 100.0, 2) if (a_delta is not None and b_area) else None
+            p_pct = round(p_delta / abs(b_pwr) * 100.0, 2) if (p_delta is not None and b_pwr) else None
+            share_div = max(1, len(g.current_paths))
+            for raw_p in g.current_paths:
+                rel = _strip_hier_root(raw_p, root_prefix, sep)
+                if not rel:
+                    continue
+                depth = rel.count("/") + 1
+                if depth < 1 or depth > _MAX_FLOORPLAN_METRICS_DEPTH:
+                    continue
+                mag = max(abs(p_delta or 0.0) * 1000.0, abs(a_delta or 0.0), abs(c_pwr or 0.0) * 100.0, abs(c_area or 0.0))
+                raw_items.append((depth, mag, {
+                    "path": rel,
+                    "depth": depth,
+                    "area_current": (c_area / share_div) if c_area is not None else None,
+                    "area_delta": (a_delta / share_div) if a_delta is not None else None,
+                    "area_delta_pct": a_pct,
+                    "power_current_mw": (c_pwr / share_div) if c_pwr is not None else None,
+                    "power_delta_mw": round(p_delta / share_div, 4) if p_delta is not None else None,
+                    "power_delta_pct": p_pct,
+                }))
+        raw_items.sort(key=lambda item: (item[0], -item[1]))
+        per_hier_deltas = [item[2] for item in raw_items[:600]]
+    except Exception:
+        per_hier_deltas = []
+
+    return {
+        "has_comparison": True,
+        "comparison_id": str(comp_row["id"]),
+        "current_upload_id": str(comp_row["upload_id"]) if comp_row.get("upload_id") else None,
+        "baseline_upload_id": str(comp_row["baseline_upload_id"]) if comp_row.get("baseline_upload_id") else None,
+        "baseline_fp_version_id": baseline_fp_version_id,
+        "root_delta": root_delta,
+        "triage": triage_info,
+        "per_hier_deltas": per_hier_deltas,
+        "tracking": tracking_info,
+    }

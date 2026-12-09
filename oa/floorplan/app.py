@@ -55,6 +55,7 @@ from .service import (
     get_top_catalog,
     get_top_subblock_bundle,
     get_version_detail,
+    get_version_ppa_context,
     get_workspace_overview,
     list_reusable_checklist_sources,
     preview_confluence_publish,
@@ -290,6 +291,15 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
                 unit_area=u_area,
             )
         )
+
+    @router.get("/versions/{fp_version_id}/ppa-context")
+    def version_ppa_context_route(
+        fp_version_id: UUID,
+        comparison_id: UUID | None = None,
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(get_version_ppa_context(svc, fp_version_id, comparison_id=comparison_id))
 
     @router.post("/versions/{fp_version_id}/nets/routes")
     def query_net_routes_route(

@@ -473,18 +473,100 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }
       const rootArea = Number(metrics.root.area.total_area ?? 0)
       const rootLvt = sumVt(metrics.root.vth, 'lvt') ?? 0
+      const rootPower = metrics.root.power?.total_mw != null ? Number(metrics.root.power.total_mw) : null
       return {
         queryType: query.type,
-        title: `Area · LVT 지표 (${matched.length}건)`,
-        summary: `Root Area ${Math.round(rootArea).toLocaleString()} µm² · LVT ${rootLvt.toFixed(1)}%`,
+        title: `Area · Power · LVT 지표 (${matched.length}건)`,
+        summary: `Root Area ${Math.round(rootArea).toLocaleString()} µm² · LVT ${rootLvt.toFixed(1)}%${rootPower != null && Number.isFinite(rootPower) ? ` · Power ${rootPower.toFixed(2)} mW` : ''}`,
         rows: matched.map(m => ({
           path: m.path,
           total_area: Math.round(Number(m.area.total_area ?? 0)),
           logic_area: Math.round(Number(m.area.logic_area ?? 0)),
+          power_total_mw: m.power?.total_mw != null ? Number(m.power.total_mw) : null,
+          power_leakage_mw: m.power?.leakage_mw != null ? Number(m.power.leakage_mw) : null,
           lvt_pct: sumVt(m.vth, 'lvt'),
           rvt_pct: sumVt(m.vth, 'rvt'),
           hvt_pct: sumVt(m.vth, 'hvt'),
         })),
+      }
+    }
+
+    case 'query.ppa_deltas': {
+      const ppa = host.ppaContext
+      if (!ppa?.has_comparison || !ppa.per_hier_deltas.length) {
+        return { queryType: query.type, title: 'PPA 증감 델타 조회', summary: '연결된 프로젝트 비교(Comparison) 결과가 없습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 20
+      const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
+      const metric = query.metric || 'power'
+      const rows = ppa.per_hier_deltas
+        .filter(d => !matcher || matcher(d.path))
+        .sort((a, b) => {
+          if (metric === 'area') return Math.abs(b.area_delta ?? 0) - Math.abs(a.area_delta ?? 0)
+          return Math.abs(b.power_delta_mw ?? 0) - Math.abs(a.power_delta_mw ?? 0)
+        })
+        .slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `PPA 증감 상위 모듈 (${rows.length}건)`,
+        summary: ppa.root_delta
+          ? `Root Logic Area ${ppa.root_delta.logic_area_delta_pct ?? '-'}% · Power ${ppa.root_delta.power_delta_mw ?? '-'} mW (${ppa.root_delta.power_delta_pct ?? '-'}%)`
+          : `${rows.length}건 조회됨`,
+        rows: rows.map(r => ({
+          path: r.path,
+          depth: r.depth,
+          area_delta: r.area_delta ?? null,
+          area_delta_pct: r.area_delta_pct ?? null,
+          power_current_mw: r.power_current_mw ?? null,
+          power_delta_mw: r.power_delta_mw ?? null,
+          power_delta_pct: r.power_delta_pct ?? null,
+        })),
+      }
+    }
+
+    case 'query.ppa_triage': {
+      const triage = host.ppaContext?.triage
+      if (!triage) {
+        return { queryType: query.type, title: 'PPA AI 이상치 조회', summary: '연결된 PPA AI 이상치 분석 결과가 없습니다.', rows: [] }
+      }
+      const limit = query.limit ?? 25
+      const filterVerdict = query.verdict || 'all'
+      const matched = triage.findings
+        .filter(f => filterVerdict === 'all' || f.verdict === filterVerdict)
+        .slice(0, limit)
+      return {
+        queryType: query.type,
+        title: `PPA AI 이상치 (${matched.length}건)`,
+        summary: `이상 ${triage.counts.unexpected ?? 0}건 · 확인 필요 ${triage.counts.needs_review ?? 0}건 · 설명됨 ${triage.counts.expected ?? 0}건`,
+        rows: matched.map(f => ({
+          path: f.current_path || f.baseline_path || '',
+          verdict: f.verdict,
+          cause: f.cause,
+          area_delta_pct: f.area_delta_pct ?? null,
+          power_delta_mw: f.power_delta_mw ?? null,
+          power_delta_pct: f.power_delta_pct ?? null,
+          explanation: f.explanation,
+        })),
+      }
+    }
+
+    case 'query.ppa_tracking': {
+      const tr = host.ppaContext?.tracking
+      if (!tr) {
+        return { queryType: query.type, title: 'PPA NET_VER 추적 현황', summary: '이 블록에 활성화된 NET_VER 자동 추적 현황이 없습니다.', rows: [] }
+      }
+      return {
+        queryType: query.type,
+        title: `NET_VER 추적 (${tr.net_ver || '-'})`,
+        summary: `완료 ${tr.completed_slots}/${tr.slot_count} · 이상 ${tr.counts.unexpected ?? 0} · 확인 필요 ${tr.counts.needs_review ?? 0} · 설명됨 ${tr.counts.expected ?? 0}`,
+        rows: [{
+          net_ver: tr.net_ver ?? null,
+          deadline_date: tr.deadline_date ?? null,
+          completed_slots: tr.completed_slots,
+          slot_count: tr.slot_count,
+          needs_attention: tr.needs_attention,
+          ...tr.counts,
+        }],
       }
     }
 

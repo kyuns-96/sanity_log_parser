@@ -634,6 +634,18 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["stageIndex"] = max(0, int(si))
         return out
 
+    if action_type == "ppa.highlight_findings":
+        raw_verdicts = raw.get("verdicts")
+        if isinstance(raw_verdicts, list):
+            allowed_v = {"unexpected", "needs_review", "expected", "minor"}
+            cleaned = [str(v).strip() for v in raw_verdicts if str(v).strip() in allowed_v]
+            if cleaned:
+                out["verdicts"] = list(dict.fromkeys(cleaned))
+        return out
+
+    if action_type == "ppa.open_compare_split":
+        return out
+
     if action_type == "split.split":
         axis = _KO_LAYOUT_MAP.get(str(raw.get("axis") or "").strip().lower(), raw.get("axis"))
         if axis not in ("row", "col"):

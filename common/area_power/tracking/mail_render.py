@@ -26,7 +26,12 @@ def _fmt_signed(value: Any, suffix: str = "") -> str:
     return prefix + _fmt_num(dec, suffix)
 
 
-def render_block_mail_text(snapshot: dict[str, Any], *, mail_id: str | None = None) -> tuple[str, str]:
+def render_block_mail_text(
+    snapshot: dict[str, Any],
+    *,
+    mail_id: str | None = None,
+    dashboard_url: str | None = None,
+) -> tuple[str, str]:
     """Build subject and plain-text body for one block owner's NET_VER result mail."""
     project = snapshot.get("project_name") or "프로젝트"
     block = snapshot.get("block_name") or "블록"
@@ -148,7 +153,9 @@ def render_block_mail_text(snapshot: dict[str, Any], *, mail_id: str | None = No
             lines.append("  검토가 필요한 이상 항목 없음")
 
     if mail_id:
-        lines += ["", f"발송 당시 고정 결과 링크: /?page=area-power&tracking_mail={mail_id}"]
+        link_path = f"/?page=area-power&tracking_mail={mail_id}"
+        full_link = f"{dashboard_url.rstrip('/')}{link_path}" if dashboard_url else link_path
+        lines += ["", f"발송 당시 고정 결과 링크: {full_link}"]
     lines += [
         "최신 현황에서 후속 수정본 여부를 함께 확인할 수 있습니다.",
         "이 메일은 검토 대상을 알리는 것이며 정상·이상의 최종 판정이 아닙니다.",
@@ -156,7 +163,12 @@ def render_block_mail_text(snapshot: dict[str, Any], *, mail_id: str | None = No
     return subject, cap_text_body("\n".join(lines))
 
 
-def render_top_mail_text(snapshot: dict[str, Any], *, mail_id: str | None = None) -> tuple[str, str]:
+def render_top_mail_text(
+    snapshot: dict[str, Any],
+    *,
+    mail_id: str | None = None,
+    dashboard_url: str | None = None,
+) -> tuple[str, str]:
     """Build subject and plain-text body for one project × NET_VER TOP summary mail."""
     project = snapshot.get("project_name") or "프로젝트"
     net_ver = snapshot.get("net_ver") or ""
@@ -231,7 +243,9 @@ def render_top_mail_text(snapshot: dict[str, Any], *, mail_id: str | None = None
             lines.append(f"- {name}{rev} | 유지 버전: {kept_ver} | {row.get('status_summary') or '이번 회차 제외'}")
 
     if mail_id:
-        lines += ["", f"발송 당시 고정 요약 링크: /?page=area-power&tracking_mail={mail_id}"]
+        link_path = f"/?page=area-power&tracking_mail={mail_id}"
+        full_link = f"{dashboard_url.rstrip('/')}{link_path}" if dashboard_url else link_path
+        lines += ["", f"발송 당시 고정 요약 링크: {full_link}"]
     lines += [
         "이 요약은 발송 요청 시점의 결과를 고정한 것입니다. 이후 도착한 수정본은 현황에서 '발송 후 수정'으로 확인할 수 있습니다.",
     ]
@@ -247,7 +261,7 @@ def render_block_mail(
     """Build subject, plain-text body, and HTML body for a NET_VER block result mail."""
     from .mail_html_render import render_block_mail_html
 
-    subject, text_body = render_block_mail_text(snapshot, mail_id=mail_id)
+    subject, text_body = render_block_mail_text(snapshot, mail_id=mail_id, dashboard_url=dashboard_url)
     html_body = render_block_mail_html(snapshot, mail_id=mail_id, dashboard_url=dashboard_url)
     return subject, text_body, html_body
 
@@ -261,6 +275,6 @@ def render_top_mail(
     """Build subject, plain-text body, and HTML body for a NET_VER TOP summary mail."""
     from .mail_html_render import render_top_mail_html
 
-    subject, text_body = render_top_mail_text(snapshot, mail_id=mail_id)
+    subject, text_body = render_top_mail_text(snapshot, mail_id=mail_id, dashboard_url=dashboard_url)
     html_body = render_top_mail_html(snapshot, mail_id=mail_id, dashboard_url=dashboard_url)
     return subject, text_body, html_body

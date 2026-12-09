@@ -18,11 +18,12 @@ def aggregate_block_tracking_row(
     block_cfg: dict[str, Any],
     slots_by_corner: dict[str, dict[str, Any]],
     auth_error_label: str = "인증 만료/권한 오류",
+    net_ver_order: list[str] | None = None,
 ) -> dict[str, Any]:
     """Aggregate required corners, slot summaries, revisions, ECOs, and attention flags for one block."""
     full_chip = is_full_chip_block(project_name, block_name)
     req_corners = effective_corners(proj_cfg, block_cfg)
-    typical_spec = resolve_versioned_spec(proj_cfg.get("typical_specs") or [], net_ver)
+    typical_spec = resolve_versioned_spec(proj_cfg.get("typical_specs") or [], net_ver, net_ver_order=net_ver_order)
     typical_cid = (
         CornerSpec.model_validate(typical_spec["corner"]).corner_id()
         if typical_spec and typical_spec.get("corner")
@@ -80,8 +81,13 @@ def aggregate_block_tracking_row(
             issues.append(f"{corner.label} 분석 중")
         if sp.get("last_failed_upload"):
             issues.append(f"{corner.label} 수정본 검증 실패(직전 정상본 유지)")
-        if summary.get("power_evaluation") and (typical_power_eval is None or cid == typical_cid):
-            typical_power_eval = summary["power_evaluation"]
+        pe = summary.get("power_evaluation")
+        if pe:
+            if typical_cid is not None:
+                if cid == typical_cid:
+                    typical_power_eval = pe
+            elif typical_power_eval is None and not corner.is_area_only() and summary.get("power_current_mw") is not None:
+                typical_power_eval = pe
 
         corner_rows.append({
             "slot_id": slot["id"],
@@ -125,10 +131,10 @@ def aggregate_block_tracking_row(
         parts.append(", ".join(f"{lbl} 미도착" for lbl in missing_labels))
     if issues:
         parts.extend(issues)
-    if not parts and completed == len(req_corners) and req_corners:
+    if not missing_labels and not issues and completed == len(req_corners) and req_corners:
         if totals["unexpected"] or totals["needs_review"]:
             parts.append(f"이상 {totals['unexpected']}건 · 확인 필요 {totals['needs_review']}건")
-        else:
+        elif not parts:
             parts.append(f"완료 · 설명됨 {totals['expected']}건")
     if post_top_revised:
         parts.append("발송 후 수정")

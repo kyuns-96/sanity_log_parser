@@ -261,6 +261,13 @@ export type FloorplanAction =
       stageIndex?: number
       pane?: PaneTarget
     }
+  | {
+      type: 'ppa.highlight_findings'
+      verdicts?: ('unexpected' | 'needs_review' | 'expected' | 'minor')[]
+    }
+  | {
+      type: 'ppa.open_compare_split'
+    }
   | { type: 'tool.set'; tool: CanvasTool }
   | { type: 'capture.snapshot'; caption?: string; pane?: PaneTarget }
 
@@ -602,6 +609,9 @@ export type FloorplanQuery =
   | { type: 'query.review_items'; section?: 'all' | 'pins' | 'ahb' | 'datapaths' | 'verdicts' | 'blockages' }
   | { type: 'query.workspace_catalog'; section?: 'all' | 'projects' | 'presets' | 'uploads' }
   | { type: 'query.metrics'; pattern?: string; limit?: number; pane?: PaneTarget }
+  | { type: 'query.ppa_deltas'; pattern?: string; metric?: 'power' | 'area'; limit?: number }
+  | { type: 'query.ppa_triage'; verdict?: 'all' | 'unexpected' | 'needs_review' | 'expected' | 'minor'; limit?: number }
+  | { type: 'query.ppa_tracking' }
   | { type: 'query.steps' }
   | { type: 'query.versions'; pattern?: string; limit?: number }
   | { type: 'query.checklist_views'; itemQuery?: string }

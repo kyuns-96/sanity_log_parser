@@ -178,6 +178,9 @@ export interface UseFloorplanCommandHostParams {
   handleSaveReview: () => Promise<void>
   handleSaveProposal: (title: string, note: string) => Promise<void>
   setNotice: import("react").Dispatch<import("react").SetStateAction<string>>
+  ppaContext?: import("../floorplanApi").FloorplanPpaContext | null
+  handleHighlightPpaFindings?: (verdicts?: string[]) => void
+  handleOpenPpaSplitCompare?: () => void
 }
 
 export function useFloorplanCommandHost({
@@ -338,6 +341,9 @@ export function useFloorplanCommandHost({
   handleSaveReview,
   handleSaveProposal,
   setNotice,
+  ppaContext = null,
+  handleHighlightPpaFindings,
+  handleOpenPpaSplitCompare,
 }: UseFloorplanCommandHostParams) {
   const aiCommandHostRef = useRef<FloorplanCommandHost | null>(null)
   const primaryPaneAccessor: PaneCommandAccessor = {
@@ -605,6 +611,9 @@ export function useFloorplanCommandHost({
     saveReview: handleSaveReview,
     saveProposal: handleSaveProposal,
     setNotice,
+    ppaContext,
+    highlightPpaFindings: handleHighlightPpaFindings,
+    openPpaSplitCompare: handleOpenPpaSplitCompare,
   }
 
   return {

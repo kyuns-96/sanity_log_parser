@@ -557,6 +557,18 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         return out
     if qtype == "query.pt_paths":
         return out
+    if qtype == "query.ppa_deltas":
+        if _clean_str(raw.get("pattern"), 160):
+            out["pattern"] = _clean_str(raw.get("pattern"), 160)
+        if raw.get("metric") in ("power", "area"):
+            out["metric"] = raw["metric"]
+        return out
+    if qtype == "query.ppa_triage":
+        if raw.get("verdict") in ("all", "unexpected", "needs_review", "expected", "minor"):
+            out["verdict"] = raw["verdict"]
+        return out
+    if qtype == "query.ppa_tracking":
+        return out
     if qtype == "query.review_items":
         if raw.get("section") in ("all", "pins", "ahb", "datapaths", "verdicts", "blockages"):
             out["section"] = raw["section"]

@@ -5,6 +5,8 @@ import { comparisonCreatedSchema, cornerKey, format, isAreaOnlyUpload, object, r
 import { Badge, Button, Empty, Field, useAction } from './components/workspace'
 import { Uploads } from './UploadViews'
 import { useAtlas, type AtlasProject } from '@/features/atlas/atlasContext'
+import { useDashboardNavigation } from '@/lib/dashboardMode'
+import { appUrl } from '@/lib/appUrl'
 import { formatVersionLabel } from '@/lib/versionUtils'
 import { gateBasis } from './gateCount'
 import type { MappingDraft } from './mappingCsv'
@@ -75,10 +77,11 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
   }, [columns, minArea])
   const resultTop = useRef<HTMLDivElement>(null)
   const {
-    comparisonId, detail, detailError, detailLoading, detailRefresh, setDetailRefresh,
+    comparisonId, detail, designRoots, detailError, detailLoading, detailRefresh, setDetailRefresh,
     resultSearch, setResultSearch, resultQuery, setResultQuery,
     children, loadChildren, openComparison, closeComparison,
   } = useComparisonDetail(props.auth, props.refreshVersion, observed, alive)
+  const navigateDashboard = useDashboardNavigation()
 
   const projectRecords = useMemo(() => new Map(props.records.filter(row => row.record_type === 'project').map(row => [text(row.payload.sanity_project_id), row])), [props.records])
   const currentAreaId = project.area_id || projectRecords.get(project.id)?.id || ''
@@ -102,7 +105,8 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
   const referenceComparison = detail?.comparison.payload.result_format === 'hierarchy-reference-v1'
   const displayedCurrentId = comparisonId ? text(savedInput.current_upload_id || detail?.comparison.upload_id) : selectedCurrent?.id || ''
   const displayedBaselineId = comparisonId ? text(savedInput.baseline_upload_id || detail?.comparison.baseline_upload_id) : selectedBefore?.id || ''
-  const readHierarchy = !comparisonId || !!detail && !referenceComparison
+  // Avoid eagerly fetching 100k+ hierarchies until CorrespondencePanel is opened (or legacy non-reference comparison).
+  const readHierarchy = (!comparisonId && correspondenceOpen) || (!!detail && !referenceComparison)
   const currentHierarchy = useHierarchy(props.auth, readHierarchy ? displayedCurrentId : '', detailRefresh)
   const beforeHierarchy = useHierarchy(props.auth, readHierarchy ? displayedBaselineId : '', detailRefresh)
   const maxHierarchyDepth = useMemo(() => {
@@ -470,7 +474,16 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
       {detailError && <div className="notice error" role="alert">{detailError}</div>}
       {[['현재', currentHierarchy.error], ['기준', beforeHierarchy.error]].filter(([, error]) => error).map(([side, error]) => <div className="notice error" role="alert" key={side}>{side} 경로 조회 실패 · {error}<Button variant="outline" onClick={() => setDetailRefresh(value => value + 1)}>경로 다시 조회</Button></div>)}
       {(currentHierarchy.loading || beforeHierarchy.loading) && <p role="status"><LoaderCircle size={16} className="spin" />선택한 실행의 hierarchy 조회 중…</p>}
-      {comparisonId && detail?.comparison.state === 'completed' && !!displayedBaselineId && (referenceComparison || props.auth.demo) && <TriagePanel auth={props.auth} comparisonId={comparisonId} canWrite={project.can_write} labels={triageLabels} onItems={setTriageItems} onLocate={locateItem} />}
+      {comparisonId && detail?.comparison.state === 'completed' && !!displayedBaselineId && (referenceComparison || props.auth.demo) && <TriagePanel auth={props.auth} comparisonId={comparisonId} canWrite={project.can_write} labels={triageLabels} onItems={setTriageItems} onLocate={locateItem} onOpenFloorplan={hier => {
+        const params = new URLSearchParams({ page: 'floorplan', project: project.id })
+        const blkId = currentBlock?.id || project.blocks.find(b => b.area_id === displayedCurrent?.block_id)?.id
+        const verId = currentVersion?.id || project.blocks.flatMap(b => b.versions).find(v => v.area_id === displayedCurrent?.version_id)?.id
+        if (blkId) params.set('block', blkId)
+        if (verId) params.set('version', verId)
+        if (comparisonId) params.set('comparison', comparisonId)
+        if (hier) params.set('hier', hier)
+        void navigateDashboard(appUrl(`/?${params.toString()}`))
+      }} />}
       {referenceComparison && <form className="comparison-result-search" onSubmit={event => { event.preventDefault(); setResultQuery({ offset: 0, search: resultSearch.trim() }) }}><Field label="비교 경로 검색"><input type="search" value={resultSearch} onChange={event => setResultSearch(event.target.value)} placeholder="기준 또는 현재 instance 경로 검색" autoComplete="off" spellCheck={false} /></Field><Button type="submit" disabled={detailLoading}>검색</Button></form>}
       {detailLoading && <p role="status"><LoaderCircle size={16} className="spin" />비교 수치 조회 중…</p>}
       {resultPage && (flatResults || resultPage.total_groups > resultPage.limit) && <div className="comparison-result-pages"><p role="status">{resultPage.total_groups ? `${(resultPage.offset + 1).toLocaleString()}–${Math.min(resultPage.offset + resultPage.limit, resultPage.total_groups).toLocaleString()} / ${resultPage.total_groups.toLocaleString()}그룹` : '검색 조건에 맞는 경로가 없습니다.'}</p><Button variant="outline" disabled={detailLoading || resultPage.offset === 0} onClick={() => setResultQuery({ offset: Math.max(0, resultPage.offset - resultPage.limit), search: resultPage.search })}>이전</Button><Button variant="outline" disabled={detailLoading || resultPage.offset + resultPage.limit >= resultPage.total_groups} onClick={() => setResultQuery({ offset: resultPage.offset + resultPage.limit, search: resultPage.search })}>다음</Button></div>}
@@ -498,7 +511,16 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
           onRefresh={props.refresh}
         />
       )}
-      {browser.roots.length ? <HierarchyBrowser roots={browser.roots} childrenOf={childrenOf} onRequestChildren={referenceComparison ? (key, offset) => void loadChildren(key, offset) : undefined} flat={flatResults} hasResult={!!detail} separator={currentHierarchy.data?.hierarchy_separator} columns={columns} onColumns={chooseColumns} minArea={minArea} onMinArea={chooseMinArea} labels={sideLabels} gateBases={gateBases} unitSwitch={props.unitSwitch} marks={marks} locate={locate} /> : !currentHierarchy.loading && !beforeHierarchy.loading && !currentHierarchy.error && !beforeHierarchy.error && !pending && !detailLoading && !referenceComparison && <Empty title={comparisonId || selectedCurrent ? '선택한 실행에 표시할 hierarchy가 없습니다' : '현재 실행을 선택하세요'}>Block → NET_VER → REVISION → corner → 실행 파일을 명시적으로 선택하세요. 최신 실행을 자동 선택하지 않습니다.</Empty>}
+      {browser.roots.length ? <HierarchyBrowser roots={browser.roots} designRoots={referenceComparison ? designRoots : undefined} childrenOf={childrenOf} onRequestChildren={referenceComparison ? (key, offset) => void loadChildren(key, offset) : undefined} flat={flatResults} hasResult={!!detail} separator={currentHierarchy.data?.hierarchy_separator} columns={columns} onColumns={chooseColumns} minArea={minArea} onMinArea={chooseMinArea} labels={sideLabels} gateBases={gateBases} unitSwitch={props.unitSwitch} marks={marks} locate={locate} onOpenFloorplan={hier => {
+        const params = new URLSearchParams({ page: 'floorplan', project: project.id })
+        const blkId = currentBlock?.id || project.blocks.find(b => b.area_id === displayedCurrent?.block_id)?.id
+        const verId = currentVersion?.id || project.blocks.flatMap(b => b.versions).find(v => v.area_id === displayedCurrent?.version_id)?.id
+        if (blkId) params.set('block', blkId)
+        if (verId) params.set('version', verId)
+        if (comparisonId) params.set('comparison', comparisonId)
+        if (hier) params.set('hier', hier)
+        void navigateDashboard(appUrl(`/?${params.toString()}`))
+      }} /> : !currentHierarchy.loading && !beforeHierarchy.loading && !currentHierarchy.error && !beforeHierarchy.error && !pending && !detailLoading && !referenceComparison && <Empty title={comparisonId || selectedCurrent ? '선택한 실행에 표시할 hierarchy가 없습니다' : '현재 실행을 선택하세요'}>Block → NET_VER → REVISION → corner → 실행 파일을 선택하세요.</Empty>}
     </section>
     {currentAreaId && <NotesPanel auth={props.auth} canWrite={project.can_write} projectId={currentAreaId}
       block={currentBlock?.area_id ? { areaId: currentBlock.area_id, name: currentBlock.name } : undefined}

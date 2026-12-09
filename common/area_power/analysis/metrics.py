@@ -138,8 +138,15 @@ def evaluate_metric(metric, group, current, baseline, cm, bm, cu, bu, policy, pa
         bd, cd = total(b_rows, baseline_paths, 'logic_area'), total(current.rows, current_paths, 'logic_area')
         b, c = None, None
         if bd and cd:
-            before = [metric_value(b_rows, baseline_paths, p + '_pct')[0] for p in prefixes]
-            after = [metric_value(current.rows, current_paths, p + '_pct')[0] for p in prefixes]
+            before_raw = [metric_value(b_rows, baseline_paths, p + '_pct')[0] for p in prefixes]
+            after_raw = [metric_value(current.rows, current_paths, p + '_pct')[0] for p in prefixes]
+            if not metric.startswith('vth') and prefixes is DRIVE:
+                # 81-col legacy CSV omits SUB1X_DRIVES; treat absent sub-1x columns as 0% when legacy drives are present.
+                sub1x_set = set(SUB1X_DRIVES)
+                before = [D(0) if (val is None and p in sub1x_set) else val for p, val in zip(prefixes, before_raw)]
+                after = [D(0) if (val is None and p in sub1x_set) else val for p, val in zip(prefixes, after_raw)]
+            else:
+                before, after = before_raw, after_raw
             if all(value is not None for value in before + after):
                 differences = [abs(cv - bv) for bv, cv in zip(before, after)]
                 differences.append(abs(max(D(0), D(100) - sum(after)) - max(D(0), D(100) - sum(before))))
@@ -150,7 +157,7 @@ def evaluate_metric(metric, group, current, baseline, cm, bm, cu, bu, policy, pa
         b, bn, bd = metric_value(b_rows, baseline_paths, metric)
         c, cn, cd = metric_value(current.rows, current_paths, metric)
         delta = c - b if c is not None and b is not None else None
-        relative = delta / b * D(100) if delta is not None and b else None
+        relative = delta / abs(b) * D(100) if delta is not None and b else None
         pp = delta if metric.endswith('_pct') else None
     if c is None or (b is None and metric not in DISTRIBUTIONS):
         state, reason = 'unavailable', reason or ('zero_or_missing_denominator' if metric.endswith('_pct') else 'metric_or_path_missing')
@@ -178,7 +185,7 @@ def evaluate_metric(metric, group, current, baseline, cm, bm, cu, bu, policy, pa
     evidence['data_quality'] = metric in QUALITY and ((b is not None and b > 0) or (c is not None and c > 0))
     evidence['new_nonzero_value'] = b == 0 and c is not None and c != 0
     candidate = state != 'comparable' or tiny or evidence['data_quality'] or evidence['new_nonzero_value'] or any(evidence[k] for k in ('threshold_exceeded', 'operating_limit_exceeded'))
-    if metric in DISTRIBUTIONS and state == 'comparable':
+    if metric in DISTRIBUTIONS and state == 'comparable' and not any(evidence[k] for k in ('threshold_exceeded', 'operating_limit_exceeded')):
         candidate = False
     unit = 'mW' if metric in POWER else ('%' if metric.endswith('_pct') else ((cm.area_unit or 'um2') if metric.endswith('_area') else ('ratio' if metric in DISTRIBUTIONS else 'cells')))
     return {'group_id': group.id, 'target_id': group.target_id, 'baseline_paths': group.baseline_paths, 'current_paths': group.current_paths, 'hier_name': ' + '.join(group.current_paths or group.baseline_paths) or 'Unresolved target', 'metric': metric, 'unit': unit, 'baseline': b, 'current': c, 'delta': delta, 'relative_change_pct': relative, 'pct_point_change': pp, 'baseline_numerator': bn, 'baseline_denominator': bd, 'current_numerator': cn, 'current_denominator': cd, 'comparability': state, 'reason': reason, 'is_candidate': bool(candidate), 'evidence': evidence, 'power_pair': pair}

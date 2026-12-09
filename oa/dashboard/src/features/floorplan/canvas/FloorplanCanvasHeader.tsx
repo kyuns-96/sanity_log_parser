@@ -8,7 +8,7 @@ import { CtsTargetClockMenu } from './CtsTargetClockMenu'
 import { type PinColorMode } from '../pinGl'
 import type { PinPackStore } from '../pinPack'
 import { type RoutingPackStore } from '../routingPack'
-import { DENSITY_MAP_META, DRIVE_FOCUS_META, formatVtPct, isDriveDensityMapMode, isVtDensityMapMode, isVtLvtFocus, VT_DETAIL_CLASS_MAP, type DensityMapMode, type DriveFocusBucket } from '../densityMap'
+import { DENSITY_MAP_META, DRIVE_FOCUS_META, formatVtPct, isDriveDensityMapMode, isPowerDensityMapMode, isPpaDeltaMapMode, isVtDensityMapMode, isVtLvtFocus, VT_DETAIL_CLASS_MAP, type DensityMapMode, type DriveFocusBucket } from '../densityMap'
 import { type RulerItem } from '../rulerGeometry'
 import { type PtTimingPath, type ResolvedPtTimingPath } from '../ptTiming'
 import { DENSITY_MODE_ORDER, type ActiveChecklistBanner, type CanvasLayerKey, type CanvasTool, type LayerKey, type ViewerTabItem } from './types'
@@ -101,6 +101,9 @@ export interface FloorplanCanvasHeaderProps {
   onColorByChange: (next: ColorBy) => void
   hasVtData: boolean
   hasDriveData: boolean
+  hasPowerData?: boolean
+  hasPpaAreaDelta?: boolean
+  hasPpaPowerDelta?: boolean
   hasRoutingPack: boolean
   routingGridCols: number
   routingGridRows: number
@@ -203,6 +206,9 @@ export function FloorplanCanvasHeader({
   onColorByChange,
   hasVtData,
   hasDriveData,
+  hasPowerData = false,
+  hasPpaAreaDelta = false,
+  hasPpaPowerDelta = false,
   hasRoutingPack,
   routingGridCols,
   routingGridRows,
@@ -641,22 +647,30 @@ export function FloorplanCanvasHeader({
                     const meta = DENSITY_MAP_META[mode]
                     const vtMissing = isVtDensityMapMode(mode) && !hasVtData
                     const driveMissing = isDriveDensityMapMode(mode) && !hasDriveData
+                    const powerMissing = isPowerDensityMapMode(mode) && !hasPowerData
+                    const areaDeltaMissing = mode === 'ppa_area_delta' && !hasPpaAreaDelta
+                    const powerDeltaMissing = mode === 'ppa_power_delta' && !hasPpaPowerDelta
                     const routingMissing = mode === 'routing_density' && !hasRoutingPack
+                    const missing = vtMissing || driveMissing || powerMissing || areaDeltaMissing || powerDeltaMissing
                     const label = mode === 'routing_density' && hasRoutingPack
                       ? `Routing Density (${routingGridCols}×${routingGridRows})`
-                      : `${meta.label}${(vtMissing || driveMissing) ? ' (없음)' : ''}`
+                      : `${meta.label}${missing ? ' (없음)' : ''}`
                     return (
                       <DisplayMenuOption
                         key={mode}
                         kind="radio"
                         checked={densityMap === mode}
-                        disabled={vtMissing || driveMissing || routingMissing}
+                        disabled={missing || routingMissing}
                         title={
                           vtMissing
                             ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다'
                             : driveMissing
                               ? 'DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다'
-                              : undefined
+                              : powerMissing
+                                ? 'Power 컬럼이 포함된 CSV 연결 시 표시됩니다'
+                                : (areaDeltaMissing || powerDeltaMissing)
+                                  ? '프로젝트 비교(Comparison) 결과 연결 시 표시됩니다'
+                                  : undefined
                         }
                         onClick={() => selectDensityMap(mode)}
                         swatch={<DensitySwatch mode={mode} />}
@@ -693,7 +707,7 @@ export function FloorplanCanvasHeader({
           </Popover.Portal>
         </Popover.Root>
 
-        {(densityMap === 'cell_fc' || densityMap === 'vt_ratio' || densityMap === 'drive_strength') && !ctsActive && (
+        {(densityMap === 'cell_fc' || densityMap === 'vt_ratio' || densityMap === 'drive_strength' || isPowerDensityMapMode(densityMap) || isPpaDeltaMapMode(densityMap)) && !ctsActive && (
           <div className="fp-density-chip" title={`${DENSITY_MAP_META[densityMap].label} 활성 중 — 클릭하여 끄기`}>
             <DensitySwatch mode={densityMap} />
             <span>

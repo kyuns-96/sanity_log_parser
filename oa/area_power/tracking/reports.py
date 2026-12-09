@@ -14,7 +14,8 @@ from .overview import is_tracking_admin, mail_delivery_info, overview
 
 
 def _dashboard_url(service) -> str | None:
-    return getattr(getattr(service, "db", None), "settings", None) and getattr(service.db.settings, "dashboard_url", None)
+    raw_db = getattr(getattr(service, "db", None), "raw", None) or getattr(service, "db", None)
+    return getattr(getattr(raw_db, "settings", None), "dashboard_url", None)
 
 
 def _render_report_mail(kind: str, snapshot: dict[str, Any], *, mail_id: str | None = None, dashboard_url: str | None = None) -> tuple[str, str, str]:
@@ -23,11 +24,13 @@ def _render_report_mail(kind: str, snapshot: dict[str, Any], *, mail_id: str | N
     return render_block_mail(snapshot, mail_id=mail_id, dashboard_url=dashboard_url)
 
 
-def project_reports(service, project_id: UUID) -> dict[str, Any]:
-    """Read-only web view of sent TOP/block reports and live round summaries."""
+def project_reports(service, project_id: UUID, *, sent_limit: int = 40, live_limit: int = 8) -> dict[str, Any]:
+    """Read-only web view of sent TOP/block reports and live round summaries (bounded payload)."""
     data = overview(service, project_id)
     is_admin = is_tracking_admin(service)
     dashboard_url = _dashboard_url(service)
+    cap_sent = max(1, min(int(sent_limit), 100))
+    cap_live = max(1, min(int(live_limit), 25))
     with service.db.connect() as conn:
         top_rows = service.all_records(conn, "tracking_top_mail", project_id=project_id)
         block_rows = service.all_records(conn, "tracking_block_mail", project_id=project_id)
@@ -36,6 +39,8 @@ def project_reports(service, project_id: UUID) -> dict[str, Any]:
             key=lambda r: str(r.get("created_at") or ""),
             reverse=True,
         )
+        total_sent = len(all_rows)
+        all_rows = all_rows[:cap_sent]
         rounds_by_id = {str(r["id"]): r for r in data["rounds"]}
         sent_reports = []
         for row in all_rows:
@@ -75,7 +80,7 @@ def project_reports(service, project_id: UUID) -> dict[str, Any]:
             })
 
     live_reports = []
-    for chosen in data["rounds"]:
+    for chosen in data["rounds"][:cap_live]:
         top_snapshot, block_snapshots = build_live_round_mail_snapshots(data["project_name"], chosen)
         top_subject, top_body, top_html = render_top_mail(top_snapshot, dashboard_url=dashboard_url)
         block_items = []
@@ -108,6 +113,8 @@ def project_reports(service, project_id: UUID) -> dict[str, Any]:
         "project_name": data["project_name"],
         "sent_reports": sent_reports,
         "live_reports": live_reports,
+        "total_sent_reports": total_sent,
+        "total_live_rounds": len(data["rounds"]),
     }
 
 

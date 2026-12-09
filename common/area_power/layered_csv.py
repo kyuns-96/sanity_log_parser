@@ -61,10 +61,19 @@ def base_upload_id_of(upload: dict[str, Any] | None) -> str | None:
 
 
 def is_power_only_csv_bytes(data: bytes, max_uncompressed_bytes: int) -> bool:
-    """Fast header check for 26-column Power-only CSV exports."""
-    original, _ = _unpack(data, max_uncompressed_bytes)
+    """Fast first-line header check for 26-column Power-only CSV exports without full decompression."""
+    if not data:
+        return False
+    if data[:2] == b"\x1f\x8b":
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as stream:
+                first_line = stream.readline(min(max_uncompressed_bytes, 65536))
+        except Exception:
+            return False
+    else:
+        first_line = data.splitlines()[0] if data else b""
     try:
-        text = original.decode("utf-8-sig")
+        text = first_line.decode("utf-8-sig")
     except UnicodeError:
         return False
     reader = csv.reader(io.StringIO(text, newline=""), strict=True)

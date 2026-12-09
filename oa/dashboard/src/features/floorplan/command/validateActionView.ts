@@ -1001,6 +1001,26 @@ export function validateViewCategoryAction(
       }
     }
 
+    case 'ppa.highlight_findings': {
+      const allowed = new Set(['unexpected', 'needs_review', 'expected', 'minor'])
+      const verdicts = Array.isArray(raw.verdicts)
+        ? raw.verdicts
+            .filter((v): v is 'unexpected' | 'needs_review' | 'expected' | 'minor' => typeof v === 'string' && allowed.has(v))
+        : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(verdicts && verdicts.length > 0 ? { verdicts } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'ppa.open_compare_split': {
+      return { ok: true, value: { type }, errors: [] }
+    }
+
     case 'tool.set': {
       if (typeof raw.tool !== 'string' || !VALID_TOOLS.has(raw.tool as CanvasTool)) {
         return { ok: false, errors: ["tool.set requires tool: 'inspect' | 'ruler' | 'pin' | 'sandbox'."] }

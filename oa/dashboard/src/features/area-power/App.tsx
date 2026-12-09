@@ -26,9 +26,9 @@ export default function AreaPower() {
     try {
       const [access, uploads, projects, blocks, versions, snapshots, mappings, comparisons, notes, targets] = await Promise.all([
         request(auth, '/access', accessSchema, undefined, current.signal), allUploads(auth, current.signal),
-        allRecords(auth, 'project', { latest: 'false' }, current.signal), allRecords(auth, 'block', { latest: 'false' }, current.signal),
-        allRecords(auth, 'version', { latest: 'false' }, current.signal), allRecords(auth, 'snapshot', { latest: 'false' }, current.signal),
-        allRecords(auth, 'mapping', { latest: 'false' }, current.signal),
+        allRecords(auth, 'project', { latest: 'true' }, current.signal), allRecords(auth, 'block', { latest: 'true' }, current.signal),
+        allRecords(auth, 'version', { latest: 'true' }, current.signal), allRecords(auth, 'snapshot', { latest: 'true' }, current.signal),
+        allRecords(auth, 'mapping', { latest: 'true' }, current.signal),
         allRecords(auth, 'comparison', { latest: 'false' }, current.signal),
         // Latest revision of each AI-analysis note and key-instance list.
         allRecords(auth, 'change', {}, current.signal), allRecords(auth, 'target', {}, current.signal),

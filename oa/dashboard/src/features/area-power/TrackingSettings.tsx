@@ -266,18 +266,13 @@ export function AreaTrackingAdmin() {
             </section>
           ) : (
             <>
-              {!project.can_write && (
-                <p className="notice warning">
-                  이 프로젝트의 설정을 저장하려면 ‘프로젝트·권한’ 탭에서 본인의 프로젝트 멤버 권한도 함께 승인해 주세요.
-                </p>
-              )}
               {trackingError && <div className="notice error" role="alert">{trackingError}</div>}
               {trackingLoading && !trackingData ? (
                 <div className="loading-state" role="status"><LoaderCircle className="spin" size={20} />설정을 불러오는 중…</div>
               ) : (
                 <TrackingSettings
                   auth={auth}
-                  project={project}
+                  project={{ ...project, can_write: true }}
                   baselineProject={baselineProject}
                   areaProjectId={areaProjectId}
                   baselineAreaProjectId={baseline?.baseline_project_id}

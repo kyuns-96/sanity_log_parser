@@ -12,6 +12,7 @@ from common.area_power.tracking import (
     CornerSpec,
     effective_corners,
     is_full_chip_block,
+    resolve_versioned_spec,
     slot_dedupe_key,
     upload_corner_label,
 )
@@ -155,7 +156,15 @@ def advance_slot(db, settings, slot_id: UUID, *, host_db=None) -> dict | None:
                 payload = {**locked["payload"], "status": "waiting_baseline", "status_reason": "baseline_not_approved"}
                 return db.update_record(wconn, slot_id, ACTOR, state="waiting_baseline", payload=payload)
         mapping_id = UUID(str(block_cfg["approved_mapping_id"])) if block_cfg.get("approved_mapping_id") else None
-        mapping_row = db.record(conn, mapping_id, kind="mapping") if mapping_id else None
+        mapping_row = None
+        if mapping_id:
+            try:
+                mapping_row = db.record(conn, mapping_id, kind="mapping")
+            except DomainError as exc:
+                if exc.code == "not_found":
+                    mapping_id = None
+                else:
+                    raise
         project_row = db.record(conn, slot["project_id"], kind="project")
         block_row = db.record(conn, slot["block_id"], kind="block")
         baseline_project_row = db.record(conn, baseline_upload["project_id"], kind="project")
@@ -200,11 +209,20 @@ def advance_slot(db, settings, slot_id: UUID, *, host_db=None) -> dict | None:
     ai_context = proj_cfg.get("ai_context") or {}
     retry_limit = int(proj_cfg.get("retry_limit", 5))
 
+    typical_spec = resolve_versioned_spec(proj_cfg.get("typical_specs") or [], round_row["payload"]["net_ver"])
+    typical_cid = (
+        CornerSpec.model_validate(typical_spec["corner"]).corner_id()
+        if typical_spec and typical_spec.get("corner")
+        else None
+    )
+    comparison_condition = "typical" if (typical_cid and slot["payload"].get("corner_id") == typical_cid) else "same_condition"
+
     run_key = digest({
         "tracking_triage_run": True,
         "slot_id": str(slot_id),
         "generation": slot["payload"]["generation"],
         "comparison_id": str(comparison["id"]),
+        "comparison_condition": comparison_condition,
         "thresholds": thresholds.model_dump(mode="python"),
         "notes": [n["id"] for n in triage_ctx["notes"]],
         "expectations": [e["id"] for e in triage_ctx["approved_expectations"]],
@@ -239,7 +257,7 @@ def advance_slot(db, settings, slot_id: UUID, *, host_db=None) -> dict | None:
                 "tracking_slot_id": str(slot_id),
                 "tracking_round_id": str(round_row["id"]),
                 "tracking_generation": slot["payload"]["generation"],
-                "comparison_condition": "same_condition",
+                "comparison_condition": comparison_condition,
                 "coverage": {},
                 "progress": {
                     "phase": "queued",
@@ -328,9 +346,21 @@ def on_upload_ready(db, settings, upload: dict, *, host_db=None) -> list[dict]:
                 )
                 slots.append(slot)
         for slot in slots:
-            result = advance_slot(db, settings, slot["id"], host_db=host_db)
-            if result is not None:
-                triggered.append(result)
+            try:
+                result = advance_slot(db, settings, slot["id"], host_db=host_db)
+                if result is not None:
+                    triggered.append(result)
+            except Exception as slot_exc:
+                LOG.error("Tracking advance_slot failed on upload (%s); enqueueing retry", type(slot_exc).__name__)
+                try:
+                    with db.connect() as conn:
+                        db.enqueue(
+                            conn, "compare", actor=ACTOR, parent_id=slot["id"], payload={},
+                            dedupe_key=digest(["tracking_slot_retry", str(slot["id"]), str(slot["payload"].get("generation"))]),
+                            project_id=slot["project_id"], block_id=slot["block_id"],
+                        )
+                except Exception as eq_exc:
+                    LOG.error("Tracking slot retry enqueue failed (%s)", type(eq_exc).__name__)
     except Exception as exc:
         LOG.error("Tracking trigger on upload failed (%s)", type(exc).__name__)
     return triggered

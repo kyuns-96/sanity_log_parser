@@ -58,9 +58,29 @@ def _collect_dependencies(db, conn, upload: dict[str, Any]) -> dict[str, Any]:
             "OR payload->'request'->>'baseline_upload_id'=ANY(%s) "
             "OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(payload->'request'->'power_pairs', '[]'::jsonb)) elem "
             "WHERE elem->>'current_upload_id'=ANY(%s) OR elem->>'baseline_upload_id'=ANY(%s)))) "
-            "OR (record_type='tracking_slot' AND payload->>'upload_id'=ANY(%s))"
+            "OR (record_type='tracking_slot' AND ("
+            "payload->>'upload_id'=ANY(%s) "
+            "OR payload->>'latest_upload_id'=ANY(%s) "
+            "OR payload->>'baseline_upload_id'=ANY(%s)))"
         ).format(rec_tbl),
-        (all_upload_ids, all_upload_ids, all_upload_strs, all_upload_strs, all_upload_strs, all_upload_strs, all_upload_strs),
+        (
+            all_upload_ids, all_upload_ids,
+            all_upload_strs, all_upload_strs,
+            all_upload_strs, all_upload_strs,
+            all_upload_strs, all_upload_strs, all_upload_strs,
+        ),
+    ).fetchall()
+
+    pinned_block_configs = conn.execute(
+        sql.SQL(
+            "SELECT id, entity_id, payload FROM ("
+            "SELECT DISTINCT ON (record_type, entity_id) id, entity_id, payload FROM {} "
+            "WHERE record_type='tracking_block_config' ORDER BY record_type, entity_id, revision DESC"
+            ") latest_cfg "
+            "WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(payload->'approved_baselines', '[]'::jsonb)) elem "
+            "WHERE elem->>'upload_id'=ANY(%s))"
+        ).format(rec_tbl),
+        (all_upload_strs,),
     ).fetchall()
 
     record_types: dict[Any, str] = {r["id"]: r["record_type"] for r in direct_rows}
@@ -81,6 +101,7 @@ def _collect_dependencies(db, conn, upload: dict[str, Any]) -> dict[str, Any]:
     return {
         "dependent_power_layers": dep_layers,
         "snapshot_siblings": snapshot_siblings,
+        "pinned_block_configs": pinned_block_configs,
         "all_upload_ids": all_upload_ids,
         "all_record_ids": list(record_types),
         "comparisons": comparisons,
@@ -97,9 +118,10 @@ def preview(service, identifier: UUID) -> dict[str, Any]:
 
     dep_layers = len(deps["dependent_power_layers"])
     snap_siblings = len(deps["snapshot_siblings"])
+    pinned_configs = len(deps["pinned_block_configs"])
     comparisons = deps["comparisons"]
     tracking_records = len(deps["all_record_ids"])
-    standalone_unused = dep_layers == 0 and snap_siblings == 0 and comparisons == 0
+    standalone_unused = dep_layers == 0 and snap_siblings == 0 and comparisons == 0 and pinned_configs == 0
 
     blockers: list[str] = []
     if not can_del_priv:
@@ -110,6 +132,8 @@ def preview(service, identifier: UUID) -> dict[str, Any]:
         blockers.append("snapshot_in_use")
     if comparisons > 0:
         blockers.append("upload_referenced_by_comparison")
+    if pinned_configs > 0:
+        blockers.append("upload_pinned_as_tracking_baseline")
 
     return {
         "upload_id": row["id"],
@@ -142,17 +166,31 @@ def remove(service, identifier: UUID, *, force: bool = False, reason: str = "") 
         deps = _collect_dependencies(db, conn, row)
         dep_layers = len(deps["dependent_power_layers"])
         snap_siblings = len(deps["snapshot_siblings"])
+        pinned_configs = deps["pinned_block_configs"]
         comparisons = deps["comparisons"]
-        if not force and (dep_layers > 0 or snap_siblings > 0 or comparisons > 0):
+        if not force and (dep_layers > 0 or snap_siblings > 0 or comparisons > 0 or len(pinned_configs) > 0):
             reject(
-                "This CSV is referenced by dependent Power layers or saved comparisons; enable cascade delete to remove them together.",
+                "This CSV is referenced by dependent Power layers, saved comparisons, or tracking baselines; enable cascade delete to remove them together.",
                 "upload_in_use",
                 409,
             )
 
         deleted_records = 0
         remaining = set(deps["all_record_ids"])
+        removed_upload_strs = {str(x) for x in deps["all_upload_ids"]}
         try:
+            # Prune dangling upload_ids from tracking_block_config.approved_baselines before deleting CSV rows
+            # so AuthorizedDatabase._visible never drops the block config due to a dangling upload reference.
+            actor = getattr(getattr(service, "access", None), "actor", None)
+            actor_id = getattr(actor, "user_id", None) or "oa_server"
+            for cfg in pinned_configs:
+                payload = dict(cfg["payload"] or {})
+                baselines = [
+                    item for item in (payload.get("approved_baselines") or [])
+                    if str(item.get("upload_id")) not in removed_upload_strs
+                ]
+                payload["approved_baselines"] = baselines
+                db.raw.update_record(conn, cfg["id"], actor_id, payload=payload)
             while remaining:
                 rem_list = list(remaining)
                 leaf_rows = conn.execute(

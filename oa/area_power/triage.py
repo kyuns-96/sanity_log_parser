@@ -7,10 +7,11 @@ and enqueues a ``judge`` job for the central VWP process; the digest mail is a
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import UUID
 
 from psycopg import sql
-from pydantic import Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from common.area_power.analysis import observation_view
 from common.area_power.atlas_bindings import (
@@ -30,9 +31,17 @@ FINISHED = ('completed', 'failed')
 WORKER_ONLINE_TTL_SECONDS = 60
 
 
+class TimingSummaryItem(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    hier_path: str = Field(min_length=1, max_length=400)
+    worst_slack_ns: float | None = None
+    violated_path_count: int = Field(default=0, ge=0, le=100000)
+
+
 class TriageInput(Input):
     thresholds: Thresholds = Field(default_factory=Thresholds)
     labels: dict[str, str] = Field(default_factory=dict)
+    timing_summary: list[TimingSummaryItem] = Field(default_factory=list, max_length=200)
 
     @field_validator('labels')
     @classmethod
@@ -40,6 +49,12 @@ class TriageInput(Input):
         if set(value) - {'current', 'baseline'} or any(len(text) > 300 or '\n' in text or '\r' in text for text in value.values()):
             raise ValueError('Labels are short single-line display names for current and baseline')
         return value
+
+
+class TriageFeedbackInput(Input):
+    verdict_override: Literal['expected', 'unexpected', 'needs_review', 'minor'] | None = None
+    excluded_from_mail: bool = False
+    note: str = Field(default='', max_length=600)
 
 
 class TriageMailInput(Input):
@@ -142,6 +157,7 @@ def request_run(service, prepared, selection, body: TriageInput, actor) -> dict:
                    'attribution': selection.attribution, 'counts': selection.counts,
                    'notes': prepared['notes'], 'note_warnings': prepared['note_warnings'], 'same_rtl': prepared['same_rtl'],
                    'watched_paths': prepared['watched_paths'], 'approved_expectations': prepared.get('approved_expectations', []),
+                   'timing_summary': [item.model_dump(mode='python') for item in body.timing_summary],
                    'process': prepared['process'],
                    'comparison_kind': prepared['comparison_kind'], 'labels': body.labels, 'requested_by': actor,
                    'ai_context': ai_context, 'ai_model': ai_model,
@@ -307,3 +323,28 @@ def request_mail(service, identifier, body: TriageMailInput, actor) -> dict:
                                                                   'requested_by': actor}, actor, state='requested', parent_id=run['id'], **scope)
         job = service.db.enqueue(conn, 'mail', actor=actor, parent_id=request['id'], payload={'recipients': recipients}, **scope)
         return {'mail_request': request, 'job': job}
+
+
+def save_feedback(service, run_id: UUID, judgement_id: UUID, body: TriageFeedbackInput, actor: str) -> dict:
+    """Persist human confirmation/override/exclusion on a triage judgement in DB."""
+    with service.db.connect() as conn:
+        run = _run(service, conn, run_id)
+        service.authorize(conn, run, write=True)
+        row = service.db.record(conn, judgement_id, kind='judgement', lock=True)
+        if row.get('parent_id') != run['id']:
+            reject('Judgement does not belong to the specified triage run.', 'scope_mismatch', 404)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        human_review = {
+            'verdict_override': body.verdict_override,
+            'excluded_from_mail': bool(body.excluded_from_mail),
+            'note': body.note.strip(),
+            'reviewed_by': actor,
+            'reviewed_at': now_iso,
+        }
+        updated = service.db.update_record(
+            conn,
+            judgement_id,
+            actor,
+            payload={**row['payload'], 'human_review': human_review},
+        )
+        return {'id': updated['id'], 'state': updated['state'], **updated['payload']}

@@ -8,7 +8,7 @@
  * cleanly to `scene.density_grid` when no cell pack is present.
  */
 
-import type { FloorplanMetricsData, FloorplanScene } from './floorplanApi'
+import type { FloorplanMetricsData, FloorplanPpaContext, FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 
 export type VtDensityKey = 'lvt' | 'rvt' | 'hvt'
@@ -16,7 +16,7 @@ export type VtDetailKey = 'lvt' | 'lvt_llp' | 'rvt' | 'rvt_llp' | 'hvt' | 'hvt_l
 export type VtFocusClass = 'all' | VtDetailKey
 export type DriveBucketKey = 'sub1x' | 'd1_d3' | 'd4_plus'
 export type DriveFocusBucket = 'all' | DriveBucketKey
-export type DensityMapMode = 'off' | 'cell_fc' | 'vt_ratio' | 'drive_strength' | 'routing_density'
+export type DensityMapMode = 'off' | 'cell_fc' | 'vt_ratio' | 'drive_strength' | 'routing_density' | 'power_density' | 'ppa_area_delta' | 'ppa_power_delta'
 export type VtFilterMode = 'all' | 'near' | 'over'
 
 export const DEFAULT_VT_TARGET_LVT_PCT = 25
@@ -213,7 +213,10 @@ export function buildVtLegendSpec(
 }
 
 export function normalizeDensityMapMode(raw: unknown): DensityMapMode {
-  if (raw === 'cell_fc' || raw === 'routing_density' || raw === 'vt_ratio' || raw === 'drive_strength') {
+  if (
+    raw === 'cell_fc' || raw === 'routing_density' || raw === 'vt_ratio' || raw === 'drive_strength'
+    || raw === 'power_density' || raw === 'ppa_area_delta' || raw === 'ppa_power_delta'
+  ) {
     return raw
   }
   if (raw === 'vt_lvt' || raw === 'vt_rvt' || raw === 'vt_hvt') {
@@ -228,6 +231,32 @@ export function isVtDensityMapMode(mode: DensityMapMode): mode is 'vt_ratio' {
 
 export function isDriveDensityMapMode(mode: DensityMapMode): mode is 'drive_strength' {
   return mode === 'drive_strength'
+}
+
+export function isPowerDensityMapMode(mode: DensityMapMode): mode is 'power_density' {
+  return mode === 'power_density'
+}
+
+export function isPpaDeltaMapMode(mode: DensityMapMode): mode is 'ppa_area_delta' | 'ppa_power_delta' {
+  return mode === 'ppa_area_delta' || mode === 'ppa_power_delta'
+}
+
+export function hasPowerHeatmapData(metrics?: FloorplanMetricsData | null): boolean {
+  if (!metrics) return false
+  if (metrics.has_power) return true
+  if (metrics.root?.power?.total_mw != null && metrics.root.power.total_mw !== '') return true
+  return (metrics.instances || []).some(inst => inst.power?.total_mw != null && inst.power.total_mw !== '')
+}
+
+export function hasPpaDeltaHeatmapData(ppaContext?: FloorplanPpaContext | null, mode?: 'ppa_area_delta' | 'ppa_power_delta'): boolean {
+  if (!ppaContext || !ppaContext.has_comparison || !ppaContext.per_hier_deltas?.length) return false
+  if (mode === 'ppa_power_delta') {
+    return ppaContext.per_hier_deltas.some(d => d.power_delta_mw != null || d.power_delta_pct != null)
+  }
+  if (mode === 'ppa_area_delta') {
+    return ppaContext.per_hier_deltas.some(d => d.area_delta != null || d.area_delta_pct != null)
+  }
+  return true
 }
 
 export interface DriveFocusMeta {
@@ -467,6 +496,51 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
     hotspotThresholdPct: 85,
     hotspotLabel: '혼잡(≥85%)',
     readoutLabel: '배선',
+  },
+  power_density: {
+    mode: 'power_density',
+    label: 'Power Density (mW / 계층)',
+    shortLabel: 'Power Density',
+    ticks: ['Low', '25%', '50%', '75%', 'Peak'],
+    gradientCss: 'linear-gradient(90deg, #0ea5e9 0%, #22c55e 30%, #facc15 60%, #f97316 82%, #dc2626 100%)',
+    stops: CELL_DENSITY_STOPS,
+    hotspotThresholdPct: 75,
+    hotspotLabel: '고전력(≥75%)',
+    readoutLabel: '전력',
+  },
+  ppa_area_delta: {
+    mode: 'ppa_area_delta',
+    label: 'PPA Area Δ% (기준 대비)',
+    shortLabel: 'Area Δ%',
+    ticks: ['-20%', '-10%', '0%', '+10%', '+20%+'],
+    gradientCss: 'linear-gradient(90deg, #2563eb 0%, #60a5fa 25%, #e2e8f0 50%, #f97316 75%, #dc2626 100%)',
+    stops: [
+      [0.0, 37, 99, 235],
+      [0.25, 96, 165, 250],
+      [0.5, 226, 232, 240],
+      [0.75, 249, 115, 22],
+      [1.0, 220, 38, 38],
+    ],
+    hotspotThresholdPct: 75,
+    hotspotLabel: '증가(≥+10%)',
+    readoutLabel: 'Area Δ',
+  },
+  ppa_power_delta: {
+    mode: 'ppa_power_delta',
+    label: 'PPA Power Δ% (기준 대비)',
+    shortLabel: 'Power Δ%',
+    ticks: ['-20%', '-10%', '0%', '+10%', '+20%+'],
+    gradientCss: 'linear-gradient(90deg, #2563eb 0%, #60a5fa 25%, #e2e8f0 50%, #f97316 75%, #dc2626 100%)',
+    stops: [
+      [0.0, 37, 99, 235],
+      [0.25, 96, 165, 250],
+      [0.5, 226, 232, 240],
+      [0.75, 249, 115, 22],
+      [1.0, 220, 38, 38],
+    ],
+    hotspotThresholdPct: 75,
+    hotspotLabel: '증가(≥+10%)',
+    readoutLabel: 'Power Δ',
   },
 }
 
@@ -2469,6 +2543,238 @@ function computeDriveStrengthMap(
   )
 }
 
+function sampleRampRgb(stops: [number, number, number, number][], t: number): [number, number, number] {
+  const clamped = Math.max(0, Math.min(1, t))
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [t0, r0, g0, b0] = stops[i]
+    const [t1, r1, g1, b1] = stops[i + 1]
+    if (clamped >= t0 && clamped <= t1) {
+      const f = t1 > t0 ? (clamped - t0) / (t1 - t0) : 0
+      return [
+        Math.round(r0 + (r1 - r0) * f),
+        Math.round(g0 + (g1 - g0) * f),
+        Math.round(b0 + (b1 - b0) * f),
+      ]
+    }
+  }
+  const last = stops[stops.length - 1]
+  return [last[1], last[2], last[3]]
+}
+
+function computePpaSpatialMap(
+  mode: 'power_density' | 'ppa_area_delta' | 'ppa_power_delta',
+  scene: FloorplanScene,
+  cellPackStore: CellPackStore | null,
+  allCellNodeIds: number[],
+  metrics?: FloorplanMetricsData | null,
+  ppaContext?: FloorplanPpaContext | null,
+): ComputedDensityMap | null {
+  const [x0, y0, x1, y1] = scene.die_bbox
+  const dw = Math.max(1, x1 - x0)
+  const dh = Math.max(1, y1 - y0)
+  const targetLong = 60
+  const cols = dw >= dh ? targetLong : Math.max(24, Math.round((dw / dh) * targetLong))
+  const rows = dh > dw ? targetLong : Math.max(24, Math.round((dh / dw) * targetLong))
+  const binUmW = dw / cols
+  const binUmH = dh / rows
+  const totalBins = cols * rows
+
+  // Build normalized path -> scalar value [0..1] lookup
+  const exactMap = new Map<string, number>()
+  const lowerMap = new Map<string, number>()
+  const norm = (p: string) => p.replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
+  const rootPrefix = norm(metrics?.root_path || ppaContext?.root_delta?.root_path || '')
+  const stripRoot = (raw: string) => {
+    const n = norm(raw)
+    if (rootPrefix && n.startsWith(rootPrefix + '/')) return n.slice(rootPrefix.length + 1)
+    return n
+  }
+
+  let peakRaw = 0
+  if (mode === 'power_density') {
+    const entries: Array<[string, number]> = []
+    for (const inst of metrics?.instances || []) {
+      const pwr = Number(inst.power?.total_mw)
+      const area = Number(inst.area?.total_area || inst.area?.logic_area)
+      if (!Number.isFinite(pwr) || pwr <= 0) continue
+      // Normalize by area when available (power density), otherwise absolute mW
+      const metricVal = Number.isFinite(area) && area > 0 ? pwr / area : pwr
+      if (metricVal > peakRaw) peakRaw = metricVal
+      entries.push([stripRoot(inst.path), metricVal])
+    }
+    if (!entries.length || peakRaw <= 0) return null
+    for (const [k, v] of entries) {
+      const nVal = Math.max(0.02, Math.min(1, v / peakRaw))
+      exactMap.set(k, nVal)
+      lowerMap.set(k.toLowerCase(), nVal)
+    }
+  } else {
+    const deltas = ppaContext?.per_hier_deltas || []
+    let anyDelta = false
+    for (const d of deltas) {
+      const pct = mode === 'ppa_power_delta' ? d.power_delta_pct : d.area_delta_pct
+      if (pct == null || !Number.isFinite(pct)) continue
+      anyDelta = true
+      // Diverging map: -20% -> 0.0, 0% -> 0.5, +20% -> 1.0
+      const clamped = Math.max(-20, Math.min(20, pct))
+      const nVal = (clamped + 20) / 40
+      const k = stripRoot(d.path)
+      exactMap.set(k, nVal)
+      lowerMap.set(k.toLowerCase(), nVal)
+    }
+    if (!anyDelta) return null
+  }
+
+  const lookup = (rawPath: string): number | null => {
+    let cur = stripRoot(rawPath)
+    while (cur) {
+      const hit = exactMap.get(cur) ?? lowerMap.get(cur.toLowerCase())
+      if (hit !== undefined) return hit
+      const idx = cur.lastIndexOf('/')
+      if (idx <= 0) break
+      cur = cur.slice(0, idx)
+    }
+    return null
+  }
+
+  const valSum = new Float32Array(totalBins)
+  const wSum = new Float32Array(totalBins)
+
+  // 1. Project std-cell coverage rasters from cellPackStore (or scene.module_regions fallback)
+  if (cellPackStore && allCellNodeIds.length > 0) {
+    const idx = cellPackStore.index
+    const [rw, rh] = idx.coverage.raster
+    const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
+    const invDbu = 1 / idx.dbu
+    const pDieX0 = dx0 * invDbu
+    const pDieY0 = dy0 * invDbu
+    const pDieW = Math.max(1e-6, (dx1 - dx0) * invDbu)
+    const pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
+    for (const nid of allCellNodeIds) {
+      const entry = cellPackStore.treeById.get(nid)
+      if (!entry) continue
+      const score = lookup(entry.node.path)
+      if (score === null) continue
+      const cov = cellPackStore.getCoverage(nid)
+      if (!cov) continue
+      for (let py = 0; py < cov.bh; py++) {
+        const gy = cov.by + py
+        if (gy < 0 || gy >= rh) continue
+        const wy = pDieY0 + ((gy + 0.5) / rh) * pDieH
+        const by = Math.max(0, Math.min(rows - 1, Math.floor(((wy - y0) / dh) * rows)))
+        const srcRow = py * cov.bw
+        const dstRow = by * cols
+        for (let px = 0; px < cov.bw; px++) {
+          const v = cov.data[srcRow + px]
+          if (v <= 0) continue
+          const gx = cov.bx + px
+          if (gx < 0 || gx >= rw) continue
+          const wx = pDieX0 + ((gx + 0.5) / rw) * pDieW
+          const bx = Math.max(0, Math.min(cols - 1, Math.floor(((wx - x0) / dw) * cols)))
+          const w = v / 255
+          valSum[dstRow + bx] += score * w
+          wSum[dstRow + bx] += w
+        }
+      }
+    }
+  } else {
+    for (const mr of scene.module_regions || []) {
+      const score = lookup(mr.hier_path)
+      if (score === null || !mr.bins?.length) continue
+      const mg = Math.max(8, mr.bins_grid_size || 32)
+      for (const [mx, my, occ] of mr.bins) {
+        if (occ <= 0) continue
+        const bx = Math.max(0, Math.min(cols - 1, Math.floor(((mx + 0.5) / mg) * cols)))
+        const by = Math.max(0, Math.min(rows - 1, Math.floor(((my + 0.5) / mg) * rows)))
+        valSum[by * cols + bx] += score * occ
+        wSum[by * cols + bx] += occ
+      }
+    }
+  }
+
+  // 2. Also project SRAM / Hard Macros onto bins so SRAM power/area contributors show up spatially!
+  for (const m of scene.macros || []) {
+    const score = lookup(m.inst_name) ?? lookup(m.hier_prefix || '')
+    if (score === null) continue
+    const bx0 = Math.max(0, Math.min(cols - 1, Math.floor(((m.llx - x0) / dw) * cols)))
+    const bx1 = Math.max(bx0, Math.min(cols - 1, Math.floor(((m.llx + m.width - x0) / dw) * cols)))
+    const by0 = Math.max(0, Math.min(rows - 1, Math.floor(((m.lly - y0) / dh) * rows)))
+    const by1 = Math.max(by0, Math.min(rows - 1, Math.floor(((m.lly + m.height - y0) / dh) * rows)))
+    for (let by = by0; by <= by1; by++) {
+      const rOff = by * cols
+      for (let bx = bx0; bx <= bx1; bx++) {
+        valSum[rOff + bx] += score * 1.0
+        wSum[rOff + bx] += 1.0
+      }
+    }
+  }
+
+  const grid = new Float32Array(totalBins)
+  let anyBin = false
+  let peak = 0
+  let sum = 0
+  let count = 0
+  let hotspotBins = 0
+  const meta = DENSITY_MAP_META[mode]
+  const hotCut = meta.hotspotThresholdPct / 100
+  for (let i = 0; i < totalBins; i++) {
+    if (wSum[i] <= 0) continue
+    const v = Math.max(0, Math.min(1, valSum[i] / wSum[i]))
+    grid[i] = v
+    anyBin = true
+    if (v > peak) peak = v
+    sum += v
+    count += 1
+    if (v >= hotCut) hotspotBins += 1
+  }
+  if (!anyBin) return null
+
+  const outW = cols * 4
+  const outH = rows * 4
+  const canvas = document.createElement('canvas')
+  canvas.width = outW
+  canvas.height = outH
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  const img = ctx.createImageData(outW, outH)
+  const data = img.data
+  for (let oy = 0; oy < outH; oy++) {
+    const ny = (outH - 0.5 - oy) / outH
+    const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
+    const dstRow = oy * outW
+    for (let ox = 0; ox < outW; ox++) {
+      const nx = (ox + 0.5) / outW
+      const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
+      const bi = by * cols + bx
+      if (wSum[bi] <= 0) continue
+      const v = grid[bi]
+      const [r, g, b] = sampleRampRgb(meta.stops, v)
+      const alpha = mode === 'power_density'
+        ? Math.round(90 + v * 145)
+        : Math.round(70 + Math.abs(v - 0.5) * 2 * 165)
+      const o = (dstRow + ox) * 4
+      data[o] = r
+      data[o + 1] = g
+      data[o + 2] = b
+      data[o + 3] = alpha
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  return {
+    mode,
+    dataUrl: canvas.toDataURL('image/png'),
+    cols,
+    rows,
+    grid,
+    binUmW,
+    binUmH,
+    peakPct: Math.round(peak * 1000) / 10,
+    meanPct: count > 0 ? Math.round((sum / count) * 1000) / 10 : 0,
+    hotspotBins,
+    source: 'csv_hierarchy',
+  }
+}
+
 export function computeDensityMap(
   mode: DensityMapMode,
   scene: FloorplanScene,
@@ -2481,6 +2787,7 @@ export function computeDensityMap(
   vtFocusClass: VtFocusClass = 'all',
   driveFocusBucket: DriveFocusBucket = 'all',
   driveMinPct = 0,
+  ppaContext?: FloorplanPpaContext | null,
 ): ComputedDensityMap | null {
   if (mode === 'off' || typeof document === 'undefined') return null
   if (isVtDensityMapMode(mode)) {
@@ -2488,6 +2795,9 @@ export function computeDensityMap(
   }
   if (isDriveDensityMapMode(mode)) {
     return computeDriveStrengthMap(scene, cellPackStore, allCellNodeIds, metrics, driveFocusBucket, driveMinPct)
+  }
+  if (isPowerDensityMapMode(mode) || isPpaDeltaMapMode(mode)) {
+    return computePpaSpatialMap(mode, scene, cellPackStore, allCellNodeIds, metrics, ppaContext)
   }
   if (mode !== 'cell_fc') return null
   const [x0, y0, x1, y1] = scene.die_bbox

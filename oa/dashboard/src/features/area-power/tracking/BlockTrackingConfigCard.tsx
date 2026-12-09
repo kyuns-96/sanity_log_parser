@@ -398,7 +398,8 @@ export function BlockTrackingConfigCard({
               <CornerChipListEditor
                 corners={blockCorners}
                 onChange={setBlockCorners}
-                canWrite={project.can_write}
+                canWrite={true}
+                allowPvtDetail={true}
                 emptyText="비워 두면 프로젝트 기본 필수 코너를 그대로 사용합니다."
                 placeholder="블록 전용 코너명 (예: SS)"
               />
@@ -409,15 +410,16 @@ export function BlockTrackingConfigCard({
             auth={auth}
             areaProjectId={areaProjectId}
             selectedBlockId={selectedBlockId}
-            canWrite={project.can_write}
+            canWrite={true}
             expectations={data?.expectations || []}
+            proposals={data?.expectation_proposals || []}
             busy={busy}
             runAction={runAction}
             onReload={onReload}
           />
 
           <div className="form-actions">
-            <Button size="sm" disabled={busy || !project.can_write} onClick={() => runAction(saveBlockSettings, '블록 기준 설정을 저장했습니다.')}>
+            <Button size="sm" disabled={busy} onClick={() => runAction(saveBlockSettings, '블록 기준 설정을 저장했습니다.')}>
               {selectedBlock.name} 설정 저장
             </Button>
           </div>

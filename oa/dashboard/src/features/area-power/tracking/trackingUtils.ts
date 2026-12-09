@@ -82,7 +82,12 @@ export function resolveBaselineVersionMeta(
 }
 
 export function uploadMatchesCorner(u: Upload, c: CornerSpec): boolean {
-  if ((u.process_label || '').trim() !== c.process_label.trim()) return false
+  const cProc = c.process_label.trim()
+  const uProc = (u.process_label || '').trim()
+  if (cProc.toUpperCase() === 'AREA_ONLY') {
+    return !uProc && !(u.voltage_v || '').trim() && !(u.temp_c || '').trim() && !(u.pex || '').trim()
+  }
+  if (uProc !== cProc) return false
   if (c.voltage_v && cornerDecimal(u.voltage_v?.trim()) !== cornerDecimal(c.voltage_v.trim())) return false
   if (c.temp_c && cornerDecimal(u.temp_c?.trim()) !== cornerDecimal(c.temp_c.trim())) return false
   if (c.pex && (u.pex || '').trim() !== c.pex.trim()) return false

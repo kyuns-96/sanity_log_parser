@@ -73,7 +73,7 @@ export const VALID_LAYERS = new Set<CanvasLayerKey>([
   'diffOverlay',
 ])
 export const VALID_COLOR_BY = new Set<ColorBy>(['kind', 'bist'])
-export const VALID_DENSITY_MODES = new Set<DensityMapMode>(['off', 'cell_fc', 'vt_ratio', 'drive_strength', 'routing_density'])
+export const VALID_DENSITY_MODES = new Set<DensityMapMode>(['off', 'cell_fc', 'vt_ratio', 'drive_strength', 'routing_density', 'power_density', 'ppa_area_delta', 'ppa_power_delta'])
 export const VALID_VT_FOCUS_CLASSES = new Set<VtFocusClass>(['all', 'lvt', 'lvt_llp', 'rvt', 'rvt_llp', 'hvt', 'hvt_llp'])
 export const VALID_VT_FILTER_MODES = new Set<VtFilterMode>(['all', 'near', 'over'])
 export const VALID_DRIVE_BUCKETS = new Set<DriveFocusBucket>(['all', 'sub1x', 'd1_d3', 'd4_plus'])

@@ -51,6 +51,21 @@ export const DASHBOARD_ERROR_MESSAGES: Record<string, string> = {
   AREA_BINDING_CONFLICT: '명시적 연결이 충돌하거나 여러 기존 ID가 모호하게 연결되어 있습니다. 로컬 운영자 또는 관리자에게 실제 연결 ID를 확인하세요.',
   AREA_PREVIOUS_NOT_PREPARED: '명시적으로 선택한 이전 수치 버전을 먼저 준비하세요. 이전 범위 선택 → 수치 분석 준비 후 이 범위로 돌아오세요.',
   AREA_LINEAGE_REQUIRED: '이 버전의 수치 계보를 명시적으로 선언하세요. 계보 시작 또는 실제 이전 버전을 선택해야 합니다.',
+  INVALID_REQUEST: '입력한 값이나 설정 형식을 확인해 주세요.',
+  CONFLICT: '다른 작업이 항목을 먼저 변경했습니다. 새로고침 후 다시 시도해 주세요.',
+  SCOPE_MISMATCH: '선택한 프로젝트·블록·버전 범위가 일치하지 않습니다.',
+  INVALID_BASELINE: '기준 프로젝트 지정이 올바르지 않습니다. 자기 자신이나 미연결 프로젝트는 기준으로 지정할 수 없습니다.',
+  BASELINE_NOT_CONFIGURED: '현재 프로젝트의 기준 프로젝트가 지정되지 않았습니다.',
+  BASELINE_REQUIRED: '비교 분석을 실행하려면 기준 실행(Baseline)이 필요합니다.',
+  INVALID_RECIPIENT: '메일 수신자 이메일 형식이 올바르지 않습니다.',
+  REQUIRED_CORNER_MISSING: '자동 추적을 켜려면 필수 코너를 1개 이상 지정해야 합니다.',
+  TRIAGE_CANDIDATE_LIMIT: '분석 후보가 상한(400개)을 초과했습니다. 임계값(증가율/최소 면적)을 높이거나 매핑을 먼저 확인해 주세요.',
+  UPLOAD_IN_USE: '이 CSV는 하위 Power 레이어, 비교 결과 또는 추적 기준 실행에서 사용 중입니다. 함께 삭제하려면 연쇄 삭제를 선택해 주세요.',
+  UPLOAD_PINNED_AS_TRACKING_BASELINE: '이 CSV는 자동 추적 블록 기준 실행으로 고정되어 있습니다.',
+  FROZEN_INPUT_MISMATCH: '비교 생성 당시 고정된 입력과 현재 데이터가 일치하지 않습니다. 새 비교를 생성해 주세요.',
+  PROPOSAL_NOT_READY: 'AI 제안 작업이 아직 완료되지 않았습니다. 완료 후 승인해 주세요.',
+  ANALYSIS_NOT_FINISHED: '분석 실행이 아직 진행 중입니다. 완료 후 다시 시도해 주세요.',
+  COMPARISON_NOT_READY: '비교 준비가 완료된 뒤 AI 분석을 실행할 수 있습니다.',
 }
 
 export const WORKSPACE_ERROR_MESSAGES: Record<string, string> = {

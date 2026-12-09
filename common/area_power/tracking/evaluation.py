@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -53,6 +54,11 @@ def effective_corners(project_config: dict[str, Any] | None, block_config: dict[
     return [CornerSpec.model_validate(item) for item in raw]
 
 
+def _natural_net_ver_key(name: str) -> tuple:
+    parts = re.split(r"(\d+)", (name or "").strip().lower())
+    return tuple((0, int(p)) if p.isdigit() else (1, p) for p in parts if p)
+
+
 def resolve_versioned_spec(
     specs: list[dict[str, Any]],
     current_net_ver: str,
@@ -69,8 +75,14 @@ def resolve_versioned_spec(
         applicable = [by_net[nv] for nv in net_ver_order[: cutoff + 1] if nv in by_net]
         if applicable:
             return applicable[-1]
-    if net_ver_order is None and len(specs) == 1:
+    if len(specs) == 1:
         return specs[0]
+    if by_net:
+        cur_key = _natural_net_ver_key(current_net_ver)
+        ordered = sorted(by_net.items(), key=lambda kv: _natural_net_ver_key(kv[0]))
+        eligible = [spec for nv, spec in ordered if _natural_net_ver_key(nv) <= cur_key]
+        if eligible:
+            return eligible[-1]
     return None
 
 
@@ -167,7 +179,7 @@ def match_approved_expectations(
             continue
         target_paths = exp.get("target_paths") or []
         scope = exp.get("scope") or "subtree"
-        if not any(_path_matches_expectation(path, target_paths, scope, separator) for path in paths):
+        if not all(_path_matches_expectation(path, target_paths, scope, separator) for path in paths):
             continue
         if metric == "logic_area":
             area = card.get("area") or {}
@@ -186,7 +198,12 @@ def match_approved_expectations(
     if not reasons:
         return {"matches": matches, "fully_explained": False, "evidence": []}
 
-    reason_to_metric = {"area_increase": "logic_area", "power_increase": "pwr_all_total_mw"}
+    reason_to_metric = {
+        "area_increase": "logic_area",
+        "area_decrease": "logic_area",
+        "power_increase": "pwr_all_total_mw",
+        "power_decrease": "pwr_all_total_mw",
+    }
     evidence = []
     all_explained = True
     for reason in reasons:
@@ -195,7 +212,11 @@ def match_approved_expectations(
             all_explained = False
             continue
         hits = [item for item in matches[metric] if item["status"] == "within_range"]
-        if hits:
+        violations = [
+            item for item in matches[metric]
+            if item["status"] in ("over_expected", "under_expected", "direction_mismatch")
+        ]
+        if hits and not violations:
             evidence.extend(hits)
         else:
             all_explained = False
@@ -210,6 +231,7 @@ def evaluate_typical_and_same_condition(
     same_condition_baseline: dict[str, Any] | None = None,
     power_target_mw: Decimal | None = None,
     expectations: list[dict[str, Any]] | None = None,
+    separator: str = "/",
 ) -> dict[str, Any]:
     """Separate representative Typical power comparison from exact same-condition comparison."""
     def _root_power(upload: dict[str, Any] | None) -> Decimal | None:
@@ -258,7 +280,7 @@ def evaluate_typical_and_same_condition(
             if (exp.get("comparison_condition") or "any") not in ("typical", "any"):
                 continue
             targets = exp.get("target_paths") or []
-            if not targets or (root_name and _path_matches_expectation(root_name, targets, exp.get("scope") or "subtree")):
+            if not targets or (root_name and _path_matches_expectation(root_name, targets, exp.get("scope") or "subtree", separator)):
                 typ_expectation = evaluate_single_expectation(typ_pct, exp)
                 break
 

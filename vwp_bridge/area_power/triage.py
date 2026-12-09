@@ -172,6 +172,111 @@ def _load_physical_step_context(db, view) -> dict | None:
     return ctx
 
 
+def _load_instance_spatial_index(db, view) -> dict[str, dict]:
+    """Build per-hierarchy physical context from linked current/baseline Floorplan scenes & review pins (Phase 3)."""
+    try:
+        with db.connect() as conn:
+            cur_fps = db.all_records(
+                conn, 'fp_version',
+                project_id=view.cu['project_id'], block_id=view.cu['block_id'], version_id=view.cu['version_id'],
+            )
+            if not cur_fps:
+                return {}
+            cur_fps.sort(key=lambda r: str(r.get('created_at') or ''), reverse=True)
+            cur_fp = cur_fps[0]
+            cur_scene = (cur_fp.get('payload') or {}).get('scene') or {}
+            base_scene = {}
+            if view.bu:
+                base_fps = db.all_records(
+                    conn, 'fp_version',
+                    project_id=view.bu['project_id'], block_id=view.bu['block_id'], version_id=view.bu['version_id'],
+                )
+                if base_fps:
+                    base_fps.sort(key=lambda r: str(r.get('created_at') or ''), reverse=True)
+                    base_scene = (base_fps[0].get('payload') or {}).get('scene') or {}
+            reviews = db.all_records(conn, 'fp_review', parent_id=cur_fp['id'])
+            reviews.sort(key=lambda r: str(r.get('created_at') or ''), reverse=True)
+            pins = ((reviews[0].get('payload') or {}).get('review_pins') or []) if reviews else []
+    except Exception:
+        return {}
+
+    base_macros = {
+        str(m.get('inst_name') or ''): m
+        for m in (base_scene.get('macros') or [])
+        if m.get('inst_name')
+    }
+    moved_macros: dict[str, int] = {}
+    for m in (cur_scene.get('macros') or []):
+        name = str(m.get('inst_name') or '')
+        bm = base_macros.get(name)
+        if bm:
+            dx = abs(float(m.get('llx') or 0) - float(bm.get('llx') or 0))
+            dy = abs(float(m.get('lly') or 0) - float(bm.get('lly') or 0))
+            if dx + dy >= 1.0:
+                prefix = str(m.get('hier_prefix') or (name.rsplit('/', 1)[0] if '/' in name else ''))
+                if prefix:
+                    moved_macros[prefix] = moved_macros.get(prefix, 0) + 1
+
+    out: dict[str, dict] = {}
+    for mr in (cur_scene.get('module_regions') or []):
+        hp = str(mr.get('hier_path') or '').strip('/')
+        if not hp:
+            continue
+        entry: dict = {}
+        bins = mr.get('bins') or []
+        if bins:
+            occs = [float(b[2]) for b in bins if isinstance(b, (list, tuple)) and len(b) >= 3]
+            if occs:
+                entry['module_peak_occ_pct'] = round(max(occs) * 100.0, 1)
+        if hp in moved_macros:
+            entry['moved_macros_count'] = moved_macros[hp]
+        p10x, p90x = mr.get('p10_x'), mr.get('p90_x')
+        p10y, p90y = mr.get('p10_y'), mr.get('p90_y')
+        if all(isinstance(v, (int, float)) for v in (p10x, p90x, p10y, p90y)):
+            local_pins = [
+                str(pin.get('title') or '')[:80]
+                for pin in pins
+                if not pin.get('resolved')
+                and isinstance(pin.get('x'), (int, float)) and isinstance(pin.get('y'), (int, float))
+                and p10x <= pin['x'] <= p90x and p10y <= pin['y'] <= p90y
+            ]
+            if local_pins:
+                entry['unresolved_fp_pins'] = local_pins[:3]
+        if entry:
+            out[hp] = entry
+    return out
+
+
+def _attach_spatial_and_timing_context(
+    card: dict,
+    spatial_index: dict[str, dict],
+    timing_index: dict[str, dict],
+    root_prefix: str,
+    sep: str,
+) -> None:
+    raw = card.get('current_path') or ''
+    if not raw:
+        return
+    first = raw.split(' + ')[0].strip()
+    if root_prefix and first.startswith(root_prefix + sep):
+        first = first[len(root_prefix) + len(sep):]
+    norm = ('/'.join(first.split(sep)) if sep and sep != '/' else first).strip('/')
+    if not norm:
+        return
+    probe = norm
+    while probe:
+        if probe in spatial_index and 'spatial_context' not in card:
+            card['spatial_context'] = {'matched_module': probe, **spatial_index[probe]}
+        if probe in timing_index and 'timing_context' not in card:
+            card['timing_context'] = timing_index[probe]
+        if 'spatial_context' in card and 'timing_context' in card:
+            break
+        idx = probe.rfind('/')
+        if idx <= 0:
+            break
+        probe = probe[:idx]
+
+
 def judge(
     runtime, cards, notes, context, same_rtl, kind, task, retry_limit, coverage,
     *, on_progress=None, attribution=None, physical_context=None,
@@ -347,6 +452,21 @@ def _run(db, settings, run, comparison):
             extra={'side_context': context, 'counts': selection.counts, 'missing_watched': selection.missing_watched},
         )
     cards = [build_card(view, item, context, thresholds) for item in selection.items]
+    spatial_index = _load_instance_spatial_index(db, view)
+    timing_index = {
+        str(t.get('hier_path') or '').strip('/'): {
+            'worst_slack_ns': t.get('worst_slack_ns'),
+            'violated_path_count': t.get('violated_path_count', 0),
+        }
+        for t in (payload.get('timing_summary') or [])
+        if isinstance(t, dict) and t.get('hier_path')
+    }
+    if spatial_index or timing_index:
+        root_paths = [p for pos in view.children.get(None, []) for p in view.groups[pos].current_paths]
+        root_prefix = root_paths[0] if root_paths else ''
+        sep = view.cm.hierarchy_separator or '/'
+        for card in cards:
+            _attach_spatial_and_timing_context(card, spatial_index, timing_index, root_prefix, sep)
     approved_expectations = payload.get('approved_expectations') or []
     comparison_condition = payload.get('comparison_condition') or 'same_condition'
     if approved_expectations:
