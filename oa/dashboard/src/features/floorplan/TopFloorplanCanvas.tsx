@@ -2910,50 +2910,6 @@ export function TopFloorplanCanvas({
                   const nameText = layers.leafNames ? leafInstName(sb.inst_name) : sb.inst_name
                   const fontSize = screenW < 42 || screenH < 28 ? 10.5 : 12.5
                   const nameTextWPx = measureLabelTextPx(nameText, fontSize)
-                  const pillWPx = Math.max(48, nameTextWPx + 14)
-                  const pillHPx = 20
-                  const halfWUm = pillWPx * 0.5 * invS
-                  const halfHUm = pillHPx * 0.5 * invS
-
-                  const modeX = wx0 + 8 * invS
-                  const modeY = dieH - wy1 + 14 * invS
-                  const showModeBadge =
-                    screenH >= 68 &&
-                    modeX >= viewRect.x0 &&
-                    modeX <= viewRect.x1 - 36 * invS &&
-                    modeY - 10 * invS >= viewRect.y0 &&
-                    modeY + 4 * invS <= viewRect.y1
-
-                  const centerInsideBody = geom.bodyRectsSvg.some(
-                    r => cx >= r.x0 && cx <= r.x1 && cySvg >= r.y0 && cySvg <= r.y1,
-                  )
-                  const centerInsideView =
-                    cx - halfWUm >= viewRect.x0 + 6 * invS &&
-                    cx + halfWUm <= viewRect.x1 - 6 * invS &&
-                    cySvg - 24 * invS >= viewRect.y0 + 6 * invS &&
-                    cySvg + 30 * invS <= viewRect.y1 - 6 * invS
-                  const isSticky = !(centerInsideBody && centerInsideView)
-
-                  let labelX = cx
-                  let labelY = cySvg
-                  if (isSticky) {
-                    const padBlockX = Math.min((bestVis.x1 - bestVis.x0) * 0.5, halfWUm + 6 * invS)
-                    const padBlockY = Math.min((bestVis.y1 - bestVis.y0) * 0.5, halfHUm + 6 * invS)
-                    labelX = Math.max(bestVis.x0 + padBlockX, Math.min(bestVis.x1 - padBlockX, cx))
-                    labelY = Math.max(bestVis.y0 + padBlockY, Math.min(bestVis.y1 - padBlockY, cySvg))
-                    const vpPadX = halfWUm + 8 * invS
-                    const vpPadY = halfHUm + 8 * invS
-                    if (viewRect.x1 - viewRect.x0 > vpPadX * 2) {
-                      labelX = Math.max(viewRect.x0 + vpPadX, Math.min(viewRect.x1 - vpPadX, labelX))
-                    }
-                    if (viewRect.y1 - viewRect.y0 > vpPadY * 2) {
-                      labelY = Math.max(viewRect.y0 + vpPadY, Math.min(viewRect.y1 - vpPadY, labelY))
-                    }
-                    if (showModeBadge && Math.abs(labelY - modeY) < 18 * invS && labelX - halfWUm < modeX + 160 * invS) {
-                      const nudged = modeY + 20 * invS
-                      if (nudged + halfHUm <= viewRect.y1 - 6 * invS) labelY = nudged
-                    }
-                  }
 
                   const util = utilByInst.get(sb.inst_name)
                   const utilColor = util ? utilSeverityColor(util.severity) : '#64748b'
@@ -2973,13 +2929,59 @@ export function TopFloorplanCanvas({
                   const desiredBadgeWPx = Math.max(92, utilText.length * 6.8 + 18)
                   const badgeWPx = hasMacroOverflow ? desiredBadgeWPx : Math.min(Math.max(screenW, visWPx) * 0.92, desiredBadgeWPx)
                   const badgeHPx = 19
-                  const showFullCard = !isSticky && screenW >= 42 && screenH >= 28
-                  const isSelected = activeSelectionSet.has(sb.inst_name)
-                  const pillBorder = isSelected
-                    ? '#2563eb'
-                    : sb.mode === 'real_db'
-                      ? (isDark ? '#60a5fa' : '#3b82f6')
-                      : (isDark ? '#64748b' : '#94a3b8')
+
+                  const showSizeLine = screenH >= 52 && visWPx >= 115 && visHPx >= 56
+                  const showUtilBadge = screenH >= 72 && Boolean(utilText) && visWPx >= Math.max(130, badgeWPx + 12) && visHPx >= 80
+                  const cardHalfWPx = Math.max(
+                    nameTextWPx * 0.5 + 4,
+                    showUtilBadge ? badgeWPx * 0.5 + 4 : 0,
+                  )
+                  const cardTopPx = showSizeLine ? 22 : 9
+                  const cardBottomPx = showUtilBadge ? 31 : showSizeLine ? 8 : 7
+                  const halfWUm = cardHalfWPx * invS
+                  const topUm = cardTopPx * invS
+                  const bottomUm = cardBottomPx * invS
+
+                  const modeX = wx0 + 8 * invS
+                  const modeY = dieH - wy1 + 14 * invS
+                  const showModeBadge =
+                    screenH >= 68 &&
+                    modeX >= viewRect.x0 &&
+                    modeX <= viewRect.x1 - 36 * invS &&
+                    modeY - 10 * invS >= viewRect.y0 &&
+                    modeY + 4 * invS <= viewRect.y1
+
+                  const centerInsideBody = geom.bodyRectsSvg.some(
+                    r => cx >= r.x0 && cx <= r.x1 && cySvg >= r.y0 && cySvg <= r.y1,
+                  )
+                  const centerInsideView =
+                    cx - halfWUm >= viewRect.x0 + 6 * invS &&
+                    cx + halfWUm <= viewRect.x1 - 6 * invS &&
+                    cySvg - topUm >= viewRect.y0 + 6 * invS &&
+                    cySvg + bottomUm <= viewRect.y1 - 6 * invS
+
+                  let labelX = cx
+                  let labelY = cySvg
+                  if (!(centerInsideBody && centerInsideView)) {
+                    const padBlockX = Math.min((bestVis.x1 - bestVis.x0) * 0.5, halfWUm + 6 * invS)
+                    const padBlockTop = Math.min((bestVis.y1 - bestVis.y0) * 0.5, topUm + 6 * invS)
+                    const padBlockBottom = Math.min((bestVis.y1 - bestVis.y0) * 0.5, bottomUm + 6 * invS)
+                    labelX = Math.max(bestVis.x0 + padBlockX, Math.min(bestVis.x1 - padBlockX, cx))
+                    labelY = Math.max(bestVis.y0 + padBlockTop, Math.min(bestVis.y1 - padBlockBottom, cySvg))
+                    const vpPadX = halfWUm + 8 * invS
+                    const vpPadTop = topUm + 8 * invS
+                    const vpPadBottom = bottomUm + 8 * invS
+                    if (viewRect.x1 - viewRect.x0 > vpPadX * 2) {
+                      labelX = Math.max(viewRect.x0 + vpPadX, Math.min(viewRect.x1 - vpPadX, labelX))
+                    }
+                    if (viewRect.y1 - viewRect.y0 > vpPadTop + vpPadBottom) {
+                      labelY = Math.max(viewRect.y0 + vpPadTop, Math.min(viewRect.y1 - vpPadBottom, labelY))
+                    }
+                    if (showModeBadge && labelY - topUm < modeY + 6 * invS && labelX - halfWUm < modeX + 160 * invS) {
+                      const nudged = modeY + topUm + 8 * invS
+                      if (nudged + bottomUm <= viewRect.y1 - 6 * invS) labelY = nudged
+                    }
+                  }
 
                   return (
                     <g key={`sb-lbl-${sb.id}`} data-top-subblock-label={sb.inst_name}>
@@ -2996,85 +2998,60 @@ export function TopFloorplanCanvas({
                           {sb.locked ? ' 🔒' : ''}
                         </text>
                       )}
-                      {showFullCard ? (
-                        <g transform={`translate(${labelX} ${labelY}) scale(${invS})`}>
-                          <text
-                            x={0}
-                            y={screenH >= 64 ? -10 : 0}
-                            textAnchor="middle"
-                            fontSize={12.5}
-                            fontWeight={700}
-                            fill={isDark ? '#f8fafc' : '#0f172a'}
-                            stroke={dieFill}
-                            strokeWidth={3}
-                            strokeLinejoin="round"
-                            paintOrder="stroke"
-                          >
-                            {nameText}
-                          </text>
-                          {screenH >= 52 && (
-                            <text
-                              x={0}
-                              y={4}
-                              textAnchor="middle"
-                              fontSize={9.5}
-                              fill={isDark ? '#cbd5e1' : '#475569'}
-                              stroke={dieFill}
-                              strokeWidth={2.5}
-                              strokeLinejoin="round"
-                              paintOrder="stroke"
-                            >
-                              {sb.width.toFixed(0)} × {sb.height.toFixed(0)} µm · {sb.orient}
-                            </text>
-                          )}
-                          {screenH >= 72 && utilText && (
-                            <g>
-                              <rect
-                                x={-badgeWPx * 0.5}
-                                y={10}
-                                width={badgeWPx}
-                                height={badgeHPx}
-                                rx={4}
-                                fill={badgeFill}
-                                opacity={0.92}
-                              />
-                              <text
-                                x={0}
-                                y={23}
-                                textAnchor="middle"
-                                fontSize={9.5}
-                                fontWeight={700}
-                                fill="#ffffff"
-                              >
-                                {utilText}
-                              </text>
-                            </g>
-                          )}
-                        </g>
-                      ) : (
-                        <g transform={`translate(${labelX} ${labelY}) scale(${invS})`}>
-                          <rect
-                            x={-pillWPx * 0.5}
-                            y={-pillHPx * 0.5}
-                            width={pillWPx}
-                            height={pillHPx}
-                            rx={5}
-                            fill={isDark ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.9)'}
-                            stroke={pillBorder}
-                            strokeWidth={1.2}
-                          />
+                      <g transform={`translate(${labelX} ${labelY}) scale(${invS})`}>
+                        <text
+                          x={0}
+                          y={showSizeLine ? -10 : 4}
+                          textAnchor="middle"
+                          fontSize={fontSize}
+                          fontWeight={700}
+                          fill={isDark ? '#f8fafc' : '#0f172a'}
+                          stroke={dieFill}
+                          strokeWidth={3.2}
+                          strokeLinejoin="round"
+                          paintOrder="stroke"
+                        >
+                          {nameText}
+                        </text>
+                        {showSizeLine && (
                           <text
                             x={0}
                             y={4}
                             textAnchor="middle"
-                            fontSize={fontSize}
-                            fontWeight={700}
-                            fill={isDark ? '#f8fafc' : '#0f172a'}
+                            fontSize={9.5}
+                            fill={isDark ? '#cbd5e1' : '#475569'}
+                            stroke={dieFill}
+                            strokeWidth={2.5}
+                            strokeLinejoin="round"
+                            paintOrder="stroke"
                           >
-                            {nameText}
+                            {sb.width.toFixed(0)} × {sb.height.toFixed(0)} µm · {sb.orient}
                           </text>
-                        </g>
-                      )}
+                        )}
+                        {showUtilBadge && (
+                          <g>
+                            <rect
+                              x={-badgeWPx * 0.5}
+                              y={10}
+                              width={badgeWPx}
+                              height={badgeHPx}
+                              rx={4}
+                              fill={badgeFill}
+                              opacity={0.92}
+                            />
+                            <text
+                              x={0}
+                              y={23}
+                              textAnchor="middle"
+                              fontSize={9.5}
+                              fontWeight={700}
+                              fill="#ffffff"
+                            >
+                              {utilText}
+                            </text>
+                          </g>
+                        )}
+                      </g>
                     </g>
                   )
                 })}
