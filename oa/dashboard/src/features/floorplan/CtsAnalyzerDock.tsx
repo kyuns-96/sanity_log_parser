@@ -76,6 +76,9 @@ import {
   MAX_CTS_TREE_NODES,
   type HorizontalTreeNode,
 } from './ctsTreeLayout'
+import type { CellPackStore } from './cellPack'
+import type { CellNamePackStore } from './cellNamePack'
+import { resolveLegacyCtsSinkNames, useCtsFallbackSinkNameVersion } from './ctsLegacySinkNames'
 
 export type CtsDockTab = 'sinks' | 'tree'
 export type CtsPanelTab = 'overview' | 'sinks' | 'tree'
@@ -100,6 +103,8 @@ interface CtsAnalyzerDockProps {
   onOpenInSplit?: (axis: 'row' | 'col', mode?: CtsTreeGraphMode) => void
   /** Optional cross-probing badge label when a split CTS Tree pane is linked to a layout pane */
   linkedLayoutLabel?: string
+  cellPackStore?: CellPackStore | null
+  cellNamePackStore?: CellNamePackStore | null
 }
 
 type SinkFilterKind = 'all' | 'oob' | 'skew_outlier' | 'slew_viol' | 'macro' | 'ff'
@@ -193,7 +198,10 @@ export function CtsAnalyzerDock({
   initialGraphMode,
   onOpenInSplit,
   linkedLayoutLabel,
+  cellPackStore = null,
+  cellNamePackStore = null,
 }: CtsAnalyzerDockProps) {
+  const fallbackNameVer = useCtsFallbackSinkNameVersion(store)
   const isPaneMode = layoutMode === 'pane'
   const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
   const isDarkTheme = colorTheme === 'dark'
@@ -740,16 +748,35 @@ export function CtsAnalyzerDock({
     sortKey,
     sortDir,
     rowLimit,
+    fallbackNameVer,
   ])
 
   const selectedSink = useMemo(
     () => (view.selectedSinkIdx !== null ? store.getSinkRecord(view.selectedSinkIdx) : null),
-    [store, view.selectedSinkIdx],
+    [store, view.selectedSinkIdx, fallbackNameVer],
   )
   const selectedSinkPath = useMemo(
     () => (view.selectedSinkIdx !== null ? store.getSinkPathToRoot(view.selectedSinkIdx) : []),
-    [store, view.selectedSinkIdx],
+    [store, view.selectedSinkIdx, fallbackNameVer],
   )
+
+  useEffect(() => {
+    if (store.hasSinkNames || !cellNamePackStore) return
+    if (dockTab !== 'sinks' && view.selectedSinkIdx === null) return
+    const idxs: number[] = []
+    if (view.selectedSinkIdx !== null) idxs.push(view.selectedSinkIdx)
+    if (dockTab === 'sinks') {
+      const cap = Math.min(sinkTableModel.rows.length, 32)
+      for (let i = 0; i < cap; i++) idxs.push(sinkTableModel.rows[i].sinkIdx)
+    }
+    if (!idxs.length) return
+    const ctrl = new AbortController()
+    void resolveLegacyCtsSinkNames(store, cellNamePackStore, cellPackStore, idxs, {
+      maxBatch: 32,
+      signal: ctrl.signal,
+    })
+    return () => ctrl.abort()
+  }, [store, cellNamePackStore, cellPackStore, dockTab, view.selectedSinkIdx, sinkTableModel.rows])
   const selectedSinkClockChain = useMemo(
     () => (selectedSink ? store.getClockAncestorChain(selectedSink.clockId) : []),
     [store, selectedSink],
