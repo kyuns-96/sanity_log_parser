@@ -302,7 +302,6 @@ export function TopBusPaneView({
         }
 
         setPlan(resolved)
-        setFitSeq(s => s + 1)
       } catch (err) {
         if (!alive || ctrl.signal.aborted) return
         setPlan(null)
@@ -332,6 +331,7 @@ export function TopBusPaneView({
     })
     setSelectedInst(matched)
     setSelectedBusId('')
+    if (!matched) setFitSeq(s => s + 1)
   }, [plan, targetBlockId, targetBlockName, targetDesignName, setSelectedInst])
 
   // Preload real_db sub-block bundles
@@ -491,6 +491,7 @@ export function TopBusPaneView({
         onRedo={NOOP}
         fitSeq={fitSeq}
         embeddedReadOnly
+        autoZoomSelectedBuses
       />
     </div>
   )

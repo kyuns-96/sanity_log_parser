@@ -215,6 +215,7 @@ interface TopFloorplanCanvasProps {
   fitSeq?: number
   onNotify?: (msg: string) => void
   embeddedReadOnly?: boolean
+  autoZoomSelectedBuses?: boolean
 }
 
 function pointsAttr(pts: [number, number][], dieH: number): string {
@@ -336,6 +337,7 @@ export function TopFloorplanCanvas({
   fitSeq = 0,
   onNotify,
   embeddedReadOnly = false,
+  autoZoomSelectedBuses = false,
 }: TopFloorplanCanvasProps) {
   const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
   const isDark = colorTheme === 'dark'
@@ -347,6 +349,7 @@ export function TopFloorplanCanvas({
   const pointerRef = useRef({ x: 0, y: 0 })
   const spaceRef = useRef(false)
   const [stageSize, setStageSize] = useState({ w: 960, h: 680 })
+  const [stageMeasured, setStageMeasured] = useState(false)
   const stageSizeRef = useRef(stageSize)
   stageSizeRef.current = stageSize
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 })
@@ -399,6 +402,7 @@ export function TopFloorplanCanvas({
         const w = Math.max(320, Math.round(entry.contentRect.width))
         const h = Math.max(360, Math.round(entry.contentRect.height))
         setStageSize(prev => (prev.w === w && prev.h === h ? prev : { w, h }))
+        setStageMeasured(true)
       }
     })
     ro.observe(el)
@@ -541,6 +545,81 @@ export function TopFloorplanCanvas({
     }
     return map
   }, [visibleBuses, routedBusPaths, dieH])
+
+  // Auto-zoom tightly to the selected block's connected bus bounding box when enabled (e.g. checklist #4 TOP Bus pane)
+  const lastAutoZoomBusKeyRef = useRef('')
+  useEffect(() => {
+    if (!autoZoomSelectedBuses || !stageMeasured) return
+    if (!selectedInst) {
+      lastAutoZoomBusKeyRef.current = ''
+      return
+    }
+    const connected = visibleBuses.filter(
+      b => b.link.src_inst === selectedInst || b.link.dst_inst === selectedInst,
+    )
+    const busKey = `${plan.id || plan.title}::${selectedInst}::${connected.map(b => b.link.id).join(',')}`
+    if (lastAutoZoomBusKeyRef.current === busKey) return
+
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    const pushSvgPt = (sx: number, sy: number) => {
+      if (sx < minX) minX = sx
+      if (sx > maxX) maxX = sx
+      if (sy < minY) minY = sy
+      if (sy > maxY) maxY = sy
+    }
+    const pushWorldPt = ([wx, wy]: [number, number]) => pushSvgPt(wx, dieH - wy)
+
+    for (const b of connected) {
+      const poly = busSvgPoints.get(b.link.id)
+      if (poly && poly.length > 0) {
+        for (const [sx, sy] of poly) pushSvgPt(sx, sy)
+      } else {
+        pushWorldPt(b.srcWorld)
+        pushWorldPt(b.dstWorld)
+      }
+      if (b.srcPortWorld) pushWorldPt(b.srcPortWorld)
+      if (b.dstPortWorld) pushWorldPt(b.dstPortWorld)
+      if (b.srcSpanWorld) {
+        pushWorldPt(b.srcSpanWorld[0])
+        pushWorldPt(b.srcSpanWorld[1])
+      }
+      if (b.dstSpanWorld) {
+        pushWorldPt(b.dstSpanWorld[0])
+        pushWorldPt(b.dstSpanWorld[1])
+      }
+    }
+
+    // Fallback to the selected block's own bbox if it has no buses
+    if (!Number.isFinite(minX)) {
+      const sb = plan.subblocks.find(s => s.inst_name === selectedInst)
+      if (!sb) return
+      const [bx0, by0, bx1, by1] = subblockWorldBbox(sb)
+      pushWorldPt([bx0, by0])
+      pushWorldPt([bx1, by1])
+    }
+
+    lastAutoZoomBusKeyRef.current = busKey
+    const bw = Math.max(80, maxX - minX)
+    const bh = Math.max(80, maxY - minY)
+    const padX = Math.min(136, Math.max(92, stageSize.w * 0.16))
+    const padY = Math.min(88, Math.max(56, stageSize.h * 0.11))
+    const targetEffScale = Math.min(
+      Math.max(0.05, (stageSize.w - padX * 2) / bw),
+      Math.max(0.05, (stageSize.h - padY * 2) / bh),
+    )
+    const targetZoom = Math.max(1, Math.min(20, targetEffScale / Math.max(1e-6, baseScale)))
+    const eff = baseScale * targetZoom
+    const cx = (minX + maxX) * 0.5
+    const cy = (minY + maxY) * 0.5
+    setView({
+      zoom: targetZoom,
+      panX: (dieW * 0.5 - cx) * eff,
+      panY: (dieH * 0.5 - cy) * eff,
+    })
+  }, [autoZoomSelectedBuses, stageMeasured, selectedInst, visibleBuses, busSvgPoints, plan.id, plan.title, plan.subblocks, dieW, dieH, stageSize.w, stageSize.h, baseScale])
   // Closest parallel neighbour per bus (µm): caps stroke widths so dense channels stay separable.
   const busTrackPitchUm = useMemo(
     () =>
