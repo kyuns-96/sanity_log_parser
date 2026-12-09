@@ -669,7 +669,7 @@ export function FloorplanCanvasHeader({
                               : powerMissing
                                 ? 'Power 컬럼이 포함된 CSV 연결 시 표시됩니다'
                                 : (areaDeltaMissing || powerDeltaMissing)
-                                  ? '프로젝트 비교(Comparison) 결과 연결 시 표시됩니다'
+                                  ? 'Area · Power 비교 결과 연결 시 표시됩니다'
                                   : undefined
                         }
                         onClick={() => selectDensityMap(mode)}

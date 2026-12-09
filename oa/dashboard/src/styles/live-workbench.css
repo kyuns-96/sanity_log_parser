@@ -72,10 +72,13 @@
 .ws-studio-workbench .ws-workbench-group-list { flex: 1; max-height: clamp(340px, calc(100dvh - 420px), 650px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; scrollbar-gutter: stable; }
 .ws-studio-workbench .ws-workbench-group-list > div { align-items: center; padding: 0 8px; margin-bottom: 4px; border: 1px solid transparent; border-radius: 7px; }
 .ws-studio-workbench .ws-workbench-group-list > div:hover { background: var(--surface-soft); }
-.ws-studio-workbench .ws-workbench-group-list > div > [data-slot='checkbox'] { margin-right: 6px; }
-.ws-studio-workbench .ws-workbench-group-list > div > button:not([data-slot='checkbox']) { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 12px 0; }
+/* The generic group-row button rule (flex: 1, padding) also matches the Radix checkbox button; pin it to its own size. */
+.ws-studio-workbench .ws-workbench-group-list > div > [data-slot='checkbox'] { flex: 0 0 auto; padding: 0; margin-right: 2px; }
+/* Merge mode adds a checkbox to each row; drop the ordinal so group names keep their width. */
+.ws-studio-workbench .ws-workbench-group-list > div:has(> [data-slot='checkbox']) .ws-group-ordinal { display: none; }
+.ws-studio-workbench .ws-workbench-group-list > div > button:not([data-slot='checkbox']) { display: flex; flex: 1 1 auto; align-items: flex-start; gap: 8px; min-width: 0; padding: 12px 0; }
 .ws-studio-workbench .ws-workbench-group-list > div > button > div { min-width: 0; }
-.ws-studio-workbench .ws-workbench-group-list strong { font-size: var(--text-data); font-weight: 550; line-height: 1.6; color: var(--ink); }
+.ws-studio-workbench .ws-workbench-group-list strong { font-size: var(--text-data); font-weight: 550; line-height: 1.6; color: var(--ink); word-break: keep-all; }
 .ws-studio-workbench .ws-workbench-group-list span { font-size: var(--text-data); line-height: 1.6; margin-top: 5px; color: var(--text-muted); }
 .ws-studio-workbench .ws-workbench-group-list .ws-group-ordinal { margin-top: 1px; flex: 0 0 19px; font: var(--text-caption)/1.8 var(--font-mono); color: var(--text-muted); }
 .ws-studio-workbench .ws-workbench-group-list .ws-workbench-selected { background: var(--accent-soft); border: 1px solid var(--accent-line); padding-left: 8px; }
@@ -502,7 +505,7 @@
   .ws-studio-ai-title .ai-connection-selectors { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; }
   .ws-studio-ai-title .ws-ai-model-select { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; }
   .ws-studio-ai-title .ws-ai-model-select select { width: 100%; max-width: 100%; }
-  .ws-studio-workbench[data-step='2'] .ws-workbench-topline { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(400px, 1.3fr); gap: 24px; align-items: center; }
+  .ws-studio-workbench[data-step='2'] .ws-workbench-topline { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(360px, 1fr); gap: 20px; align-items: center; }
   .ws-studio-workbench[data-step='2'] .ws-workbench-header { margin-bottom: 0; }
   .ws-studio-workbench .ws-studio-review .ws-studio-panel-heading { min-height: 47px; padding-block: 8px; }
   .ws-studio-workbench .ws-studio-review .ws-judgment-summary { padding-block: 8px; }
@@ -520,4 +523,14 @@
   .ws-studio-workbench .ws-studio-review .ws-judgment-summary > div { display: flex; flex-direction: row; align-items: center; gap: 6px; }
   .ws-studio-workbench .ws-studio-review .ws-studio-eyebrow,
   .ws-studio-workbench .ws-studio-review .ws-studio-empty-note { display: none; }
+}
+@media (min-width: 1101px) {
+  /* Keep the log filters on one row beside the pane title. */
+  .ws-studio-workbench .ws-studio-evidence .ws-record-pages > header { display: flex; align-items: center; flex-wrap: nowrap; gap: 10px; }
+  .ws-studio-workbench .ws-studio-evidence .ws-record-pages > header > div:first-child { flex-shrink: 0; }
+  .ws-studio-workbench .ws-studio-evidence .ws-record-filter-row { flex: 1; flex-wrap: nowrap; justify-content: flex-end; min-width: 0; }
+  .ws-studio-workbench .ws-studio-evidence .ws-record-filter-row .ws-record-search { flex: 1 1 160px; max-width: 260px; }
+  .ws-studio-workbench .ws-studio-evidence .ws-record-filter-row .ws-record-mini-filter { flex: 0 1 88px; width: 88px; min-width: 64px; padding-left: 9px; }
+  .ws-studio-workbench .ws-studio-evidence .ws-record-filter-row .ws-record-mini-select { flex: 0 0 auto; height: 33px; }
+  .ws-studio-workbench .ws-record-table-target strong { min-width: min(140px, 45%); }
 }

@@ -25,13 +25,13 @@ export function WorkbenchContextSidebar({ data, production, context, onBack }: W
       <div className="ws-context-file">
         {(() => {
           const itemMeta = getSanityItemMeta(data.report.item_id, [data.report.family])
+          // The workbench header already names the item and tool; keep the file and its raw identifiers here.
           return <>
-            <strong>{itemMeta.title}</strong>
+            <strong title={data.report.id}>{reportDisplayName(data.report)}</strong>
             <span>{itemMeta.domainLabel} · {formatFamilyLabel(data.report.family)}</span>
             {data.report.item_id && itemMeta.title.toLowerCase() !== data.report.item_id.toLowerCase() && <code>{data.report.item_id}</code>}
           </>
         })()}
-        <span title={data.report.id}>{reportDisplayName(data.report)}</span>
         <Badge variant="outline" className={`ws-status ws-status-${data.report.check_status.toLowerCase()}`}>도구 결과 {labels[toolResultStatus(data.report)]}</Badge>
       </div>
       <dl className="ws-context-metrics">

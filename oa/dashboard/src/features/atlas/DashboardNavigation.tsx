@@ -128,7 +128,7 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
       current.current = next
       setError('')
       setState(previous => ({ route: next, visited: discard ? [next.page] : Array.from(new Set([...previous.visited, next.page])), epoch: previous.epoch + (discard ? 1 : 0), initialWorkspace: initialWorkspace ?? (discard ? undefined : previous.initialWorkspace) }))
-      document.title = `${demo ? '합성 데모 · ' : ''}${next.page === 'home' ? '홈 · 프로젝트' : next.page === 'versions' ? '버전 · 자료 현황' : next.page === 'area-power' ? '프로젝트 비교' : next.page === 'floorplan' ? 'Floorplan 리뷰' : next.page === 'admin' ? '서비스 · 권한 관리' : next.page === 'workbench' ? 'Sanity 검토' : 'Sanity 수신 대장'} | Design Atlas`
+      document.title = `${demo ? '합성 데모 · ' : ''}${next.page === 'home' ? '홈 · 프로젝트' : next.page === 'versions' ? '버전 · 자료 현황' : next.page === 'area-power' ? 'Area · Power 비교' : next.page === 'floorplan' ? 'Floorplan 리뷰' : next.page === 'admin' ? '서비스 · 권한 관리' : next.page === 'workbench' ? 'Sanity 검토' : 'Sanity 수신 대장'} | Design Atlas`
     } catch (cause) {
       if (!controller.signal.aborted) throw cause
     } finally {

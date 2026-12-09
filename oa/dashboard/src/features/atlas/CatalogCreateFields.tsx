@@ -6,7 +6,7 @@ import ProjectProcessField from './ProjectProcessField'
 export function formatCatalogAreaNotice(areaPrepared?: boolean, mode: 'dialog' | 'admin' = 'dialog'): string {
   if (areaPrepared === false) {
     return mode === 'dialog'
-      ? ' (Area/Power 자동 연결은 대기 중입니다. 프로젝트 비교 화면에서 다시 연결해 주세요.)'
+      ? ' (Area/Power 자동 연결은 대기 중입니다. Area · Power 비교 화면에서 다시 연결해 주세요.)'
       : ' (Area/Power 자동 연결은 대기 중입니다.)'
   }
   if (areaPrepared === true && mode === 'dialog') {

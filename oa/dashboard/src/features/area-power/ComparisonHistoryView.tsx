@@ -6,6 +6,14 @@ import type { AtlasProject } from '@/features/atlas/atlasContext'
 import { formatRevisionLabel } from '@/lib/versionUtils'
 import type { TrackingOverviewData } from './trackingApi'
 
+// Month/day and minutes are enough to tell history rows apart; the full time is in the tooltip.
+const shortDate = (value?: string | null) => {
+  if (!value) return '—'
+  const at = new Date(value)
+  if (Number.isNaN(at.getTime())) return date(value)
+  return at.toLocaleString('ko-KR', { ...(at.getFullYear() === new Date().getFullYear() ? {} : { year: '2-digit' as const }), month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+}
+
 interface ComparisonHistoryViewProps {
   project: AtlasProject
   candidates: AtlasProject[]
@@ -150,7 +158,7 @@ export function ComparisonHistoryView({
               <tbody>
                 {filtered.map(({ row, kind, isAuto, cur, base }) => (
                   <tr key={row.id} className="history-clickable-row" onClick={() => onOpenComparison(row.id)}>
-                    <td className="history-time">{date(row.created_at)}</td>
+                    <td className="history-time" title={date(row.created_at)}>{shortDate(row.created_at)}</td>
                     <td>
                       <div className="tracking-tags">
                         <Badge value={isAuto ? '자동 분석' : '수동 비교'} />

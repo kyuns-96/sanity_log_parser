@@ -6,9 +6,10 @@ import { PaginationBar } from '@/components/ui/pagination-bar'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { appUrl } from '@/lib/appUrl'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
-import { formatRevisionLabel, formatVersionLabel } from '@/lib/versionUtils'
+import { formatRevisionLabel } from '@/lib/versionUtils'
 import type { Page } from '@/lib/types'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
+import { formatFamilyLabel, getSanityItemMeta } from '@/features/workspace/sanityItemRegistry'
 import { useAtlas } from './atlasContext'
 
 type AtlasReport = {
@@ -99,19 +100,25 @@ export function AtlasReports({ onLegacy, canWorkbench }: { onLegacy: () => void;
     void navigateDashboard(target.pathname + target.search, auth.session?.user_id).catch(cause => setError(cause instanceof Error ? cause.message : 'Sanity 검토를 열지 못했습니다.'))
   }
   return <main className="workspace" id="workspace-main" tabIndex={-1}>
-    <div className="page-heading"><div><h1>Sanity 수신 대장</h1><p>선택한 프로젝트·블록·버전의 {atlas?.demo ? '합성 Sanity 보고서' : '수신된 Sanity 보고서'}를 조회합니다.</p></div><div className="heading-actions"><Button variant="outline" onClick={() => setRefresh(value => value + 1)} disabled={loading || !projectId || !blockId || !versionId}><RefreshCw className={loading ? 'spin' : ''} />새로고침</Button>{!atlas?.demo && <Button variant="outline" onClick={onLegacy}>기존 접수 실행 검토</Button>}</div></div>
+    <div className="page-heading"><div><h1>Sanity 수신 대장</h1><p>{atlas?.demo ? '선택한 버전의 합성 보고서' : '선택한 버전에 수신된 보고서'}</p></div><div className="heading-actions"><Button variant="outline" onClick={() => setRefresh(value => value + 1)} disabled={loading || !projectId || !blockId || !versionId}><RefreshCw className={loading ? 'spin' : ''} />새로고침</Button>{!atlas?.demo && <Button variant="outline" onClick={onLegacy}>기존 접수 실행 검토</Button>}</div></div>
     <ScopeFilters />
     {error && <p className="error-banner" role="alert">{error}</p>}
     {!projectId || !blockId || !versionId ? <Empty>위에서 프로젝트·블록·NET_VER·REVISION을 선택하면 해당 버전에 수신된 로그를 조회합니다.</Empty> : loading ? <LoadingDetail /> : error ? null : <>
       <div className={`ledger-split${selected ? ' has-detail' : ''}`}>
       <section className="detail-panel"><div className="section-heading"><h2>수신된 보고서 <span>{number(reports.total)}</span></h2></div>
-        {reports.items.length ? <Table><TableHeader><TableRow><TableHead>보고서</TableHead><TableHead>블록 · 버전</TableHead><TableHead>검사 결과</TableHead><TableHead>기록 수</TableHead><TableHead>근거</TableHead></TableRow></TableHeader><TableBody>{reports.items.map(report => {
-          const block = atlas?.project?.blocks.find(item => item.id === report.block_id)
-          const version = block?.versions.find(item => item.id === report.version_id)
-          return <TableRow key={report.id} className={selected?.id === report.id ? 'selected-row' : ''}><TableCell><strong>{report.id}</strong><div>{report.item_id || '항목 미분류'} · {report.family || '도구 미분류'}</div></TableCell><TableCell>{block?.name || '블록 정보 없음'}<br /><small>{version ? formatVersionLabel(version) : '버전 정보 없음'}</small></TableCell><TableCell>{report.check_status ? <Status value={report.check_status} /> : '미제공'}</TableCell><TableCell>{report.record_count === undefined ? '미제공' : number(report.record_count)}</TableCell><TableCell><Button variant="outline" size="sm" onClick={() => setSelected(report)}>수신 내용 보기</Button></TableCell></TableRow>})}</TableBody></Table> : <Empty>선택한 범위에 수신된 로그가 없습니다. 버전 선언이나 수치 분석 준비만으로 로그가 생성되지는 않습니다.</Empty>}
+        {reports.items.length ? <Table className="ledger-table"><TableHeader><TableRow><TableHead>보고서</TableHead><TableHead>Sanity 항목</TableHead><TableHead>검사 결과</TableHead><TableHead className="numeric">기록 수</TableHead><TableHead /></TableRow></TableHeader><TableBody>{reports.items.map(report => {
+          const meta = getSanityItemMeta(report.item_id, report.family ? [report.family] : [])
+          return <TableRow key={report.id} className={selected?.id === report.id ? 'selected-row' : ''} aria-selected={selected?.id === report.id} onClick={() => setSelected(report)}><TableCell><strong className="ledger-report-id" title={report.id}>{report.id}</strong></TableCell><TableCell title={report.item_id || undefined}>{report.item_id ? meta.title : '항목 미분류'}{!(report.item_id && report.family && meta.title.toLowerCase().includes(formatFamilyLabel(report.family).toLowerCase())) && <small>{report.family ? formatFamilyLabel(report.family) : '도구 미분류'}</small>}</TableCell><TableCell>{report.check_status ? <Status value={report.check_status} /> : '미제공'}</TableCell><TableCell className="numeric">{report.record_count === undefined ? '미제공' : number(report.record_count)}</TableCell><TableCell><Button variant="ghost" size="sm" aria-label={`${report.id} 수신 내용 보기`} onClick={event => { event.stopPropagation(); setSelected(report) }}>보기</Button></TableCell></TableRow>})}</TableBody></Table> : <Empty>선택한 범위에 수신된 로그가 없습니다. 버전 선언이나 수치 분석 준비만으로 로그가 생성되지는 않습니다.</Empty>}
         <PaginationBar offset={offset} total={reports.total} limit={25} onChange={setOffset} />
       </section>
-      {selected && <section className="detail-panel ledger-detail" ref={detailRef} aria-label={`${selected.id} 수신 내용`}><div className="detail-header"><div><h2>{selected.id}</h2><p>{atlas?.demo ? '현재 탭의 합성 보고서 payload입니다. 실제 서버나 DB에서 읽은 자료가 아닙니다.' : '서버에 저장된 보고서의 검사 정보입니다. 분할 저장된 원본은 이 목록 API에서 펼치지 않습니다.'}</p></div><Button variant="ghost" onClick={() => setSelected(null)}>닫기</Button></div><div className="unit-detail"><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(Object.fromEntries(Object.entries(selected).filter(([key]) => key !== 'project_id' && key !== 'block_id')), null, 2)}</pre>{canWorkbench ? <Button onClick={() => openWorkbench(selected)}><FileSearch size={16} />Sanity 검토 열기</Button> : <p className="session-notice">운영 Sanity 검토는 권한이 확인된 SSO 세션에서만 지원합니다. 로컬 토큰에서 데모로 대체하지 않습니다.</p>}</div></section>}
+      {selected && <section className="detail-panel ledger-detail" ref={detailRef} aria-label={`${selected.id} 수신 내용`}><div className="detail-header"><div><h2>{selected.id}</h2><p>{atlas?.demo ? '현재 탭의 합성 보고서 payload입니다. 실제 서버나 DB에서 읽은 자료가 아닙니다.' : '서버에 저장된 보고서의 검사 정보입니다. 분할 저장된 원본은 이 목록 API에서 펼치지 않습니다.'}</p></div><Button variant="ghost" onClick={() => setSelected(null)}>닫기</Button></div><div className="unit-detail"><dl className="ledger-facts">{[
+          ['Sanity 항목', selected.item_id ? `${getSanityItemMeta(selected.item_id, selected.family ? [selected.family] : []).title} (${selected.item_id})` : '항목 미분류'],
+          ['도구', selected.family ? formatFamilyLabel(selected.family) : '도구 미분류'],
+          ['검사 결과', selected.check_status ? textStatus[selected.check_status] || selected.check_status : '미제공'],
+          ['기록 수', selected.record_count === undefined ? '미제공' : number(selected.record_count)],
+          ['ECO', selected.eco || '해당 없음'],
+          ...(selected.source_storage ? [['저장 방식', selected.source_storage]] : []),
+        ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><details className="ledger-raw"><summary>전체 수신 필드(JSON)</summary><pre>{JSON.stringify(Object.fromEntries(Object.entries(selected).filter(([key]) => key !== 'project_id' && key !== 'block_id')), null, 2)}</pre></details>{canWorkbench ? <Button onClick={() => openWorkbench(selected)}><FileSearch size={16} />Sanity 검토 열기</Button> : <p className="session-notice">운영 Sanity 검토는 권한이 확인된 SSO 세션에서만 지원합니다. 로컬 토큰에서 데모로 대체하지 않습니다.</p>}</div></section>}
       </div>
     </>}
     <footer className="workspace-footer"><span>Design Atlas <b>/</b> Sanity 검토</span><span>수신된 원본과 검토 권한을 그대로 유지합니다.</span></footer>

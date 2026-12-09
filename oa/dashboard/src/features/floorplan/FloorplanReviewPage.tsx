@@ -2936,7 +2936,7 @@ export default function FloorplanReviewPage() {
       ) : !areaProjectId && !atlas.demo ? (
         <section className="fp-empty-state">
           <h2>Area/Power 워크스페이스 연결 필요</h2>
-          <p>홈 또는 프로젝트 비교 탭에서 이 프로젝트를 Area/Power 카탈로그에 먼저 연결한 뒤 VWP에서 Floorplan 데이터를 업로드하세요.</p>
+          <p>홈 또는 Area · Power 비교 화면에서 이 프로젝트를 Area/Power 카탈로그에 먼저 연결한 뒤 VWP에서 Floorplan 데이터를 업로드하세요.</p>
         </section>
       ) : showTopPlannerWorkspace ? (
         <TopFloorplanWorkspace

@@ -32,7 +32,7 @@
   --fp-pin-out: #c2582a;
   --fp-pin-io: #6b7a90;
   --fp-guide: #d6337f;
-  display: flex; flex-direction: column; gap: 12px; padding: 14px 20px 24px; min-height: calc(100vh - 56px); min-width: 0;
+  display: flex; flex-direction: column; gap: 12px; padding: 14px 20px 24px; min-height: 100vh; min-width: 0;
 }
 :root[data-theme='dark'] .fp-page {
   --fp-paper: #0e1622;

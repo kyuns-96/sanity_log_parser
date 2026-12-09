@@ -337,3 +337,15 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
 [data-slot='dialog-header'] { padding-right: 28px; }
 [data-slot='dialog-close'] { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; top: 12px; right: 12px; border-radius: 6px; }
 [data-slot='dialog-close']:hover { background: var(--surface-recessed); }
+
+/* Compact Sanity page chrome: the page title and its sub-views share one row. */
+.ws-view-tabs { display: flex; align-items: stretch; gap: 2px; border-bottom: 1px solid var(--line); }
+.ws-view-tabs button { min-height: 32px; padding: 5px 12px; border: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--text-body); font-weight: 550; cursor: pointer; }
+.ws-view-tabs button:hover { color: var(--ink); }
+.ws-view-tabs button[aria-pressed='true'] { color: var(--accent); font-weight: 650; box-shadow: inset 0 -2px var(--accent); }
+.atlas-shell .ws-studio-workspace .ws-heading.ws-heading-inline { align-items: center; margin-bottom: 10px; }
+.atlas-shell .ws-studio-workspace .ws-heading.ws-heading-inline > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 24px; }
+.atlas-shell .ws-studio-workspace .ws-heading.ws-heading-inline h1 { font-size: 22px; }
+.atlas-shell .ws-report-table-compact td { padding-block: 6px; }
+.atlas-shell .ws-report-table-compact td small { margin-top: 0; }
+.atlas-shell .ws-report-table-compact .ws-table-item-link { flex-direction: row; align-items: baseline; gap: 6px; white-space: nowrap; }

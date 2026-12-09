@@ -157,7 +157,7 @@ export default function AtlasHome() {
     return found ? formatVersionLabel(found) : porId
   }
 
-  return <main className="atlas-home"><section className="atlas-home-heading"><div><h1>프로젝트</h1></div><div className="atlas-actions">{catalog?.can_manage_catalog && unboundAreaCount > 0 && <button className="atlas-button secondary" disabled={busyAction || atlas.loading} onClick={() => void syncAreaScopes()}><Link2 size={15} />미연결 {unboundAreaCount}개 일괄 연결</button>}<button className="atlas-button secondary" disabled={atlas.loading || accessLoading} onClick={() => void refreshAll()}><RefreshCw size={16} />새로고침</button></div></section>
+  return <main className="atlas-home"><section className="atlas-home-heading"><div><h1>홈 · 프로젝트</h1></div><div className="atlas-actions">{catalog?.can_manage_catalog && unboundAreaCount > 0 && <button className="atlas-button secondary" disabled={busyAction || atlas.loading} onClick={() => void syncAreaScopes()}><Link2 size={15} />미연결 {unboundAreaCount}개 일괄 연결</button>}<button className="atlas-button secondary" disabled={atlas.loading || accessLoading} onClick={() => void refreshAll()}><RefreshCw size={16} />새로고침</button></div></section>
     {catalog?.local_mode && <div className="atlas-message">로컬 모드 · 변경사항은 DB에 저장됩니다. Sanity 검토는 회사 SSO가 필요합니다.</div>}
     {accessEnabled && (
       <HomeAccessSummaryBar
@@ -204,7 +204,7 @@ export default function AtlasHome() {
           <span className="atlas-selection-note">수치 분석 서비스를 사용할 수 없습니다. {catalog.area_error || ''}</span>
         ) : (
           <>
-            <button className="atlas-button secondary" onClick={() => open('/?page=area-power')}>프로젝트 비교 열기<ArrowRight size={16} /></button>
+            <button className="atlas-button secondary" onClick={() => open('/?page=area-power')}>Area · Power 비교 열기<ArrowRight size={16} /></button>
             <button className="atlas-button secondary" onClick={() => open('/?page=floorplan')}>Floorplan · Step 리뷰 열기<ArrowRight size={16} /></button>
           </>
         )}
