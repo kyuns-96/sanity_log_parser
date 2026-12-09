@@ -1,0 +1,487 @@
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyList};
+use rayon::prelude::*;
+
+use crate::util::{build_pool, zlib_compress};
+
+const CELL_PACK_SIZE_MASK: u16 = 0x3FFF;
+const MAX_CHUNK_CELLS_PER_BLOCK: usize = 32_768;
+
+#[inline]
+fn bytes_to_u16_vec(b: &[u8]) -> Vec<u16> {
+    let n = b.len() / 2;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        out.push(u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]));
+    }
+    out
+}
+
+fn encode_chunk_cell_only(xs: &[u16], ys: &[u16], sids: &[u16], compress_level: u32) -> Result<Vec<u8>, String> {
+    let n = xs.len();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let mut raw = Vec::with_capacity(n * 6);
+    if n > 1 {
+        let mut packed: Vec<u64> = Vec::with_capacity(n);
+        for i in 0..n {
+            packed.push(((ys[i] as u64) << 32) | ((xs[i] as u64) << 16) | (sids[i] as u64));
+        }
+        packed.sort_unstable();
+        for &v in &packed {
+            raw.extend_from_slice(&(((v >> 16) & 0xFFFF) as u16).to_le_bytes());
+        }
+        for &v in &packed {
+            raw.extend_from_slice(&(((v >> 32) & 0xFFFF) as u16).to_le_bytes());
+        }
+        for &v in &packed {
+            raw.extend_from_slice(&((v & 0xFFFF) as u16).to_le_bytes());
+        }
+    } else {
+        raw.extend_from_slice(&xs[0].to_le_bytes());
+        raw.extend_from_slice(&ys[0].to_le_bytes());
+        raw.extend_from_slice(&sids[0].to_le_bytes());
+    }
+    zlib_compress(&raw, compress_level)
+}
+
+fn encode_chunk_cell_and_pins(
+    xs: &[u16],
+    ys: &[u16],
+    sids: &[u16],
+    tids: &[u16],
+    orients: &[u8],
+    compress_level: u32,
+) -> Result<(Vec<u8>, Vec<u8>, usize), String> {
+    let n = xs.len();
+    if n == 0 {
+        return Ok((Vec::new(), Vec::new(), 0));
+    }
+    let mut cell_raw = Vec::with_capacity(n * 6);
+    let mut pin_raw = Vec::with_capacity(n * 2 + ((n + 1) >> 1));
+    let mut sorted_o: Vec<u8> = Vec::with_capacity(n);
+
+    if n > 1 {
+        let mut packed: Vec<u128> = Vec::with_capacity(n);
+        for i in 0..n {
+            let v = ((ys[i] as u128) << 51)
+                | ((xs[i] as u128) << 35)
+                | ((sids[i] as u128) << 19)
+                | ((tids[i] as u128) << 3)
+                | ((orients[i] & 7) as u128);
+            packed.push(v);
+        }
+        packed.sort_unstable();
+        for &v in &packed {
+            cell_raw.extend_from_slice(&(((v >> 35) & 0xFFFF) as u16).to_le_bytes());
+        }
+        for &v in &packed {
+            cell_raw.extend_from_slice(&(((v >> 51) & 0xFFFF) as u16).to_le_bytes());
+        }
+        for &v in &packed {
+            cell_raw.extend_from_slice(&(((v >> 19) & 0xFFFF) as u16).to_le_bytes());
+        }
+        for &v in &packed {
+            pin_raw.extend_from_slice(&(((v >> 3) & 0xFFFF) as u16).to_le_bytes());
+            sorted_o.push((v & 7) as u8);
+        }
+    } else {
+        cell_raw.extend_from_slice(&xs[0].to_le_bytes());
+        cell_raw.extend_from_slice(&ys[0].to_le_bytes());
+        cell_raw.extend_from_slice(&sids[0].to_le_bytes());
+        pin_raw.extend_from_slice(&tids[0].to_le_bytes());
+        sorted_o.push(orients[0] & 7);
+    }
+
+    let mut i = 0;
+    while i + 1 < n {
+        pin_raw.push((sorted_o[i] & 0x07) | ((sorted_o[i + 1] & 0x07) << 4));
+        i += 2;
+    }
+    if (n & 1) != 0 {
+        pin_raw.push(sorted_o[n - 1] & 0x07);
+    }
+
+    let pin_raw_len = pin_raw.len();
+    let cell_comp = zlib_compress(&cell_raw, compress_level)?;
+    let pin_comp = zlib_compress(&pin_raw, compress_level)?;
+    Ok((cell_comp, pin_comp, pin_raw_len))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_node_coverage(
+    chunks: &[(i32, i32, Vec<u16>, Vec<u16>, Vec<u16>)],
+    die_bbox_dbu: (i64, i64, i64, i64),
+    chunk_span_dbu: (i64, i64),
+    pos_quantum_dbu: i64,
+    size_table_dbu: &[(i64, i64)],
+    size_area_ratio: &[f64],
+    raster: (usize, usize),
+    compress_level: u32,
+    has_cell_kinds: bool,
+) -> Result<Option<(usize, usize, usize, usize, Vec<u8>)>, String> {
+    let (rw, rh) = raster;
+    let (x0, y0, x1, y1) = die_bbox_dbu;
+    let die_w = (x1 - x0).max(1) as f64;
+    let die_h = (y1 - y0).max(1) as f64;
+    let pix_w = die_w / (rw as f64);
+    let pix_h = die_h / (rh as f64);
+    let inv_pix_w = (rw as f64) / die_w;
+    let inv_pix_h = (rh as f64) / die_h;
+    let pix_area = pix_w * pix_h;
+    let (span_x, span_y) = chunk_span_dbu;
+    let q = pos_quantum_dbu;
+    let sid_mask = if has_cell_kinds { CELL_PACK_SIZE_MASK } else { 0xFFFF };
+
+    let mut cov_buf = vec![0.0f32; rw * rh];
+    let mut touched: Vec<usize> = Vec::new();
+    let mut min_px = rw as i32;
+    let mut max_px = -1i32;
+    let mut min_py = rh as i32;
+    let mut max_py = -1i32;
+    let max_x_i = (rw as i32) - 1;
+    let max_y_i = (rh as i32) - 1;
+
+    for (cx, cy, xs, ys, sids) in chunks {
+        let base_x = (*cx as i64) * span_x;
+        let base_y = (*cy as i64) * span_y;
+        for i in 0..xs.len() {
+            let sid = (sids[i] & sid_mask) as usize;
+            let (w_dbu, h_dbu) = size_table_dbu[sid];
+            let lx = (base_x + (xs[i] as i64) * q) as f64;
+            let ly = (base_y + (ys[i] as i64) * q) as f64;
+            if (w_dbu as f64) <= pix_w && (h_dbu as f64) <= pix_h {
+                let px = (((lx + ((w_dbu >> 1) as f64)) * inv_pix_w) as i32).clamp(0, max_x_i);
+                let py = (((ly + ((h_dbu >> 1) as f64)) * inv_pix_h) as i32).clamp(0, max_y_i);
+                let pidx = (py as usize) * rw + (px as usize);
+                if cov_buf[pidx] == 0.0 {
+                    touched.push(pidx);
+                }
+                cov_buf[pidx] = ((cov_buf[pidx] as f64) + size_area_ratio[sid]) as f32;
+                if px < min_px { min_px = px; }
+                if px > max_px { max_px = px; }
+                if py < min_py { min_py = py; }
+                if py > max_py { max_py = py; }
+            } else {
+                let rx = lx + (w_dbu as f64);
+                let ty = ly + (h_dbu as f64);
+                let px0 = ((lx * inv_pix_w) as i32).clamp(0, max_x_i);
+                let px1 = ((rx * inv_pix_w) as i32).clamp(0, max_x_i);
+                let py0 = ((ly * inv_pix_h) as i32).clamp(0, max_y_i);
+                let py1 = ((ty * inv_pix_h) as i32).clamp(0, max_y_i);
+                for py in py0..=py1 {
+                    let py_lo = (py as f64) * pix_h;
+                    let oy = ty.min(py_lo + pix_h) - ly.max(py_lo);
+                    if oy <= 0.0 {
+                        continue;
+                    }
+                    let row_off = (py as usize) * rw;
+                    for px in px0..=px1 {
+                        let px_lo = (px as f64) * pix_w;
+                        let ox = rx.min(px_lo + pix_w) - lx.max(px_lo);
+                        if ox > 0.0 {
+                            let pidx = row_off + (px as usize);
+                            if cov_buf[pidx] == 0.0 {
+                                touched.push(pidx);
+                            }
+                            cov_buf[pidx] = ((cov_buf[pidx] as f64) + (ox * oy) / pix_area) as f32;
+                        }
+                    }
+                }
+                if px0 < min_px { min_px = px0; }
+                if px1 > max_px { max_px = px1; }
+                if py0 < min_py { min_py = py0; }
+                if py1 > max_py { max_py = py1; }
+            }
+        }
+    }
+
+    if max_px < min_px || max_py < min_py {
+        return Ok(None);
+    }
+    let min_px_u = min_px as usize;
+    let min_py_u = min_py as usize;
+    let bw = (max_px - min_px + 1) as usize;
+    let bh = (max_py - min_py + 1) as usize;
+    let mut out = vec![0u8; bw * bh];
+    for pidx in touched {
+        let val = cov_buf[pidx] as f64;
+        if val > 0.0 {
+            let py = pidx / rw;
+            let px = pidx - py * rw;
+            // Python `round(x)` uses round-half-to-even (`f64::round_ties_even`)
+            let iv = (val * 255.0).round_ties_even() as i32;
+            out[(py - min_py_u) * bw + (px - min_px_u)] = iv.clamp(1, 255) as u8;
+        }
+    }
+    let comp = zlib_compress(&out, compress_level)?;
+    Ok(Some((min_px_u, min_py_u, bw, bh, comp)))
+}
+
+struct NodeInput {
+    nd_id: i32,
+    chunks: Vec<(i32, i32, Vec<u16>, Vec<u16>, Vec<u16>)>,
+    pins: Vec<Option<(Vec<u16>, Vec<u8>)>>,
+}
+
+struct NodeOutput {
+    nd_id: i32,
+    cov: Option<(usize, usize, usize, usize, Vec<u8>)>,
+    encoded_chunks: Vec<(i32, i32, Vec<u8>, usize, Option<(Vec<u8>, usize)>)>,
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    node_inputs,
+    die_bbox_dbu,
+    chunk_span_dbu,
+    pos_quantum_dbu,
+    size_table_dbu,
+    size_area_ratio,
+    raster,
+    compress_level,
+    has_cell_kinds,
+    num_threads
+))]
+pub fn encode_cell_pack_rs<'py>(
+    py: Python<'py>,
+    node_inputs: Vec<(
+        i32,
+        Vec<(i32, i32, Vec<u8>, Vec<u8>, Vec<u8>, Option<(Vec<u8>, Vec<u8>)>)>,
+    )>,
+    die_bbox_dbu: (i64, i64, i64, i64),
+    chunk_span_dbu: (i64, i64),
+    pos_quantum_dbu: i64,
+    size_table_dbu: Vec<(i64, i64)>,
+    size_area_ratio: Vec<f64>,
+    raster: (usize, usize),
+    compress_level: u32,
+    has_cell_kinds: bool,
+    num_threads: usize,
+) -> PyResult<Py<PyList>> {
+    let parsed_nodes: Vec<NodeInput> = node_inputs
+        .into_iter()
+        .map(|(nd_id, raw_chunks)| {
+            let mut chunks = Vec::with_capacity(raw_chunks.len());
+            let mut pins = Vec::with_capacity(raw_chunks.len());
+            for (cx, cy, xb, yb, sb, pin_opt) in raw_chunks {
+                chunks.push((cx, cy, bytes_to_u16_vec(&xb), bytes_to_u16_vec(&yb), bytes_to_u16_vec(&sb)));
+                pins.push(pin_opt.map(|(tb, ob)| (bytes_to_u16_vec(&tb), ob)));
+            }
+            NodeInput { nd_id, chunks, pins }
+        })
+        .collect();
+
+    let res = py.allow_threads(|| -> Result<Vec<NodeOutput>, String> {
+        let pool = build_pool(num_threads)?;
+        pool.install(|| {
+            parsed_nodes
+                .par_iter()
+                .map(|node| {
+                    let cov = compute_node_coverage(
+                        &node.chunks,
+                        die_bbox_dbu,
+                        chunk_span_dbu,
+                        pos_quantum_dbu,
+                        &size_table_dbu,
+                        &size_area_ratio,
+                        raster,
+                        compress_level,
+                        has_cell_kinds,
+                    )?;
+                    let encoded_chunks: Result<Vec<Vec<_>>, String> = node
+                        .chunks
+                        .par_iter()
+                        .zip(node.pins.par_iter())
+                        .map(|((cx, cy, xs, ys, sids), pin_opt)| {
+                            let n = xs.len();
+                            let mut sub_out = Vec::new();
+                            if n <= MAX_CHUNK_CELLS_PER_BLOCK {
+                                if let Some((tids, ors)) = pin_opt {
+                                    let (cb, pb, plen) = encode_chunk_cell_and_pins(
+                                        xs, ys, sids, tids, ors, compress_level,
+                                    )?;
+                                    sub_out.push((*cx, *cy, cb, n, Some((pb, plen))));
+                                } else {
+                                    let cb = encode_chunk_cell_only(xs, ys, sids, compress_level)?;
+                                    sub_out.push((*cx, *cy, cb, n, None));
+                                }
+                            } else {
+                                let mut start = 0;
+                                while start < n {
+                                    let end = (start + MAX_CHUNK_CELLS_PER_BLOCK).min(n);
+                                    if let Some((tids, ors)) = pin_opt {
+                                        let (cb, pb, plen) = encode_chunk_cell_and_pins(
+                                            &xs[start..end],
+                                            &ys[start..end],
+                                            &sids[start..end],
+                                            &tids[start..end],
+                                            &ors[start..end],
+                                            compress_level,
+                                        )?;
+                                        sub_out.push((*cx, *cy, cb, end - start, Some((pb, plen))));
+                                    } else {
+                                        let cb = encode_chunk_cell_only(
+                                            &xs[start..end],
+                                            &ys[start..end],
+                                            &sids[start..end],
+                                            compress_level,
+                                        )?;
+                                        sub_out.push((*cx, *cy, cb, end - start, None));
+                                    }
+                                    start = end;
+                                }
+                            }
+                            Ok(sub_out)
+                        })
+                        .collect();
+                    let flat_chunks = encoded_chunks?.into_iter().flatten().collect();
+                    Ok(NodeOutput {
+                        nd_id: node.nd_id,
+                        cov,
+                        encoded_chunks: flat_chunks,
+                    })
+                })
+                .collect()
+        })
+    });
+
+    let node_outs = res.map_err(PyValueError::new_err)?;
+    let py_out = PyList::empty(py);
+    for no in node_outs {
+        let py_cov = match no.cov {
+            Some((bx, by, bw, bh, cb)) => Some((bx, by, bw, bh, PyBytes::new(py, &cb).unbind())),
+            None => None,
+        };
+        let py_chunks = PyList::empty(py);
+        for (cx, cy, cb, cnt, pin_opt) in no.encoded_chunks {
+            let py_pin = pin_opt.map(|(pb, plen)| (PyBytes::new(py, &pb).unbind(), plen));
+            py_chunks.append((cx, cy, PyBytes::new(py, &cb).unbind(), cnt, py_pin))?;
+        }
+        py_out.append((no.nd_id, py_cov, py_chunks))?;
+    }
+    Ok(py_out.unbind())
+}
+
+#[inline]
+fn common_prefix_len(a: &[u8], b: &[u8], cap: usize) -> usize {
+    let lim = a.len().min(b.len()).min(cap);
+    let mut i = 0;
+    while i < lim && a[i] == b[i] {
+        i += 1;
+    }
+    i
+}
+
+#[pyfunction]
+#[pyo3(signature = (blocks, compress_level, num_threads))]
+pub fn encode_cell_name_blocks_rs<'py>(
+    py: Python<'py>,
+    blocks: Vec<Vec<(String, Vec<Vec<u8>>, Vec<u8>, Vec<u8>, Vec<u8>)>>,
+    compress_level: u32,
+    num_threads: usize,
+) -> PyResult<Py<PyList>> {
+    let res = py.allow_threads(|| -> Result<Vec<(Vec<u8>, usize, usize, usize, usize, (u16, u16, u16, u16))>, String> {
+        let pool = build_pool(num_threads)?;
+        pool.install(|| {
+            blocks
+                .par_iter()
+                .map(|runs| {
+                    let n_parents = runs.len();
+                    let n_cells: usize = runs.iter().map(|r| r.1.len()).sum();
+                    if n_cells == 0 || n_parents == 0 {
+                        return Err("Cannot encode an empty cell name block.".to_string());
+                    }
+                    let mut p_buf: Vec<u8> = Vec::with_capacity(n_parents * 16);
+                    let mut prev_p: &[u8] = &[];
+                    let mut counts: Vec<u32> = Vec::with_capacity(n_parents);
+                    let mut leaf_buf: Vec<u8> = Vec::with_capacity(n_cells * 12);
+                    let mut all_xs: Vec<u8> = Vec::with_capacity(n_cells * 2);
+                    let mut all_ys: Vec<u8> = Vec::with_capacity(n_cells * 2);
+                    let mut kind_packed = vec![0u8; (n_cells + 3) / 4];
+
+                    let mut min_x = u16::MAX;
+                    let mut min_y = u16::MAX;
+                    let mut max_x = 0u16;
+                    let mut max_y = 0u16;
+                    let mut ff_count = 0usize;
+                    let mut lat_count = 0usize;
+                    let mut cell_idx = 0usize;
+
+                    for (p_str, leaves_b, xs_b, ys_b, kinds_b) in runs {
+                        let pb_full = p_str.as_bytes();
+                        let p_b = &pb_full[..pb_full.len().min(65535)];
+                        let lcp_p = common_prefix_len(prev_p, p_b, 65535);
+                        let suf_p = &p_b[lcp_p..];
+                        p_buf.extend_from_slice(&(lcp_p as u16).to_le_bytes());
+                        p_buf.extend_from_slice(&(suf_p.len() as u16).to_le_bytes());
+                        p_buf.extend_from_slice(suf_p);
+                        prev_p = p_b;
+
+                        let cnt = leaves_b.len();
+                        counts.push(cnt as u32);
+                        all_xs.extend_from_slice(xs_b);
+                        all_ys.extend_from_slice(ys_b);
+
+                        let mut prev_l: &[u8] = &[];
+                        for i in 0..cnt {
+                            let lb_full = &leaves_b[i];
+                            let lb = &lb_full[..lb_full.len().min(65535)];
+                            let lcp_l = common_prefix_len(prev_l, lb, 255);
+                            let suf_l = &lb[lcp_l..];
+                            leaf_buf.push(lcp_l as u8);
+                            leaf_buf.extend_from_slice(&(suf_l.len() as u16).to_le_bytes());
+                            leaf_buf.extend_from_slice(suf_l);
+                            prev_l = lb;
+
+                            let xv = u16::from_le_bytes([xs_b[i * 2], xs_b[i * 2 + 1]]);
+                            let yv = u16::from_le_bytes([ys_b[i * 2], ys_b[i * 2 + 1]]);
+                            if xv < min_x { min_x = xv; }
+                            if xv > max_x { max_x = xv; }
+                            if yv < min_y { min_y = yv; }
+                            if yv > max_y { max_y = yv; }
+
+                            let kv = kinds_b[i] & 3;
+                            if kv == 1 {
+                                ff_count += 1;
+                            } else if kv == 2 {
+                                lat_count += 1;
+                            }
+                            if kv != 0 {
+                                kind_packed[cell_idx >> 2] |= kv << ((cell_idx & 3) * 2);
+                            }
+                            cell_idx += 1;
+                        }
+                    }
+
+                    let raw_len = 12 + p_buf.len() + counts.len() * 4 + leaf_buf.len() + all_xs.len() + all_ys.len() + kind_packed.len();
+                    let mut raw = Vec::with_capacity(raw_len);
+                    raw.extend_from_slice(&(n_cells as u32).to_le_bytes());
+                    raw.extend_from_slice(&(n_parents as u32).to_le_bytes());
+                    raw.extend_from_slice(&0u32.to_le_bytes());
+                    raw.extend_from_slice(&p_buf);
+                    for c in counts {
+                        raw.extend_from_slice(&c.to_le_bytes());
+                    }
+                    raw.extend_from_slice(&leaf_buf);
+                    raw.extend_from_slice(&all_xs);
+                    raw.extend_from_slice(&all_ys);
+                    raw.extend_from_slice(&kind_packed);
+
+                    let comp = zlib_compress(&raw, compress_level)?;
+                    Ok((comp, raw.len(), n_cells, ff_count, lat_count, (min_x, min_y, max_x, max_y)))
+                })
+                .collect()
+        })
+    });
+
+    let blocks_out = res.map_err(PyValueError::new_err)?;
+    let py_out = PyList::empty(py);
+    for (comp, raw_len, n_cells, ff_c, lat_c, bbox_q) in blocks_out {
+        py_out.append((PyBytes::new(py, &comp).unbind(), raw_len, n_cells, ff_c, lat_c, bbox_q))?;
+    }
+    Ok(py_out.unbind())
+}

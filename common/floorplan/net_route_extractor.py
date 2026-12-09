@@ -13,6 +13,7 @@ from __future__ import annotations
 from array import array
 from collections import Counter
 from dataclasses import dataclass
+from hashlib import sha256
 import logging
 import math
 import multiprocessing as mp
@@ -22,19 +23,34 @@ import re
 import sys
 import time
 from typing import Any, Literal
+import zlib
 
+from ._rust_accel import get_rust_accel
 from .def_mbist_extractor import _split_semicolon_ranges
 from .lef_parser import _iter_raw_chunks
 from .models import FloorplanScene
 from .net_route_pack import (
+    BuiltNetRouteChunk,
     BuiltNetRoutePack,
     DEFAULT_CDC_AVG_RAW_BYTES,
     DEFAULT_CDC_MAX_RAW_BYTES,
     DEFAULT_CDC_MIN_RAW_BYTES,
+    NET_ROUTE_ARTIFACT_TYPE_CHUNK,
+    NET_ROUTE_ARTIFACT_TYPE_INDEX,
+    NetRouteChunkRef,
     NetRouteNdrRule,
+    NetRoutePackIndex,
+    NetRoutePackTotals,
+    _build_width_lookup_tables,
     _can_use_fork_pool,
+    _compress_payload,
+    _default_via_key_sort_key,
+    _fold_calibration_frequencies,
+    _format_default_via_key,
     build_net_route_pack_from_shards,
     calibrate_default_via_map_from_shards,
+    format_via_filter_log,
+    pack_net_route_frame,
 )
 from .net_route_worker import parse_def_nets_into_shards
 from .routing_extractor import (
@@ -782,48 +798,125 @@ def extract_def_net_routes_and_routing_pack(
     }
 
     t_parse0 = time.perf_counter()
-    shards = parse_def_nets_into_shards(
-        def_path,
-        ctx=worker_ctx,
-        net_ranges=net_ranges,
-        n_workers=eff_workers,
-        can_fork=can_fork,
-    )
-    t_parse_sec = time.perf_counter() - t_parse0
-
-    # Export captured `+ USE CLOCK` raw statements in exact DEF file order for CTS
-    if clock_stmts_out is not None:
-        all_clk: list[tuple[int, bytes]] = []
-        for sh in shards:
-            if sh.clock_stmts:
-                all_clk.extend(sh.clock_stmts)
-                sh.clock_stmts = []
-        all_clk.sort(key=lambda item: item[0])
-        clock_stmts_out.extend(stmt for _, stmt in all_clk)
-
-    # 1. Merge routing grids across workers & finalize DAFPRTG1 (if requested)
-    t_rtg0 = time.perf_counter()
+    rs_mod = get_rust_accel()
+    rs_store: Any = None
+    shards: list[Any]
     layer_grids: dict[str, array] = {}
     layer_stats: dict[str, list[int]] = {}
-    if build_routing_pack:
-        for sh in shards:
-            for lname, g in sh.layer_grids.items():
-                dst = layer_grids.get(lname)
-                st_src = sh.layer_stats[lname]
-                if dst is None:
-                    layer_grids[lname] = g
-                    layer_stats[lname] = list(st_src)
-                else:
-                    st_dst = layer_stats[lname]
-                    st_dst[0] += st_src[0]
-                    st_dst[1] += st_src[1]
-                    st_dst[2] += st_src[2]
-                    for bi in range(len(dst)):
-                        v = g[bi]
-                        if v:
-                            dst[bi] += v
-            sh.layer_grids = {}
-            sh.layer_stats = {}
+
+    if rs_mod is not None:
+        @dataclass(slots=True)
+        class _RsShardMeta:
+            metals: list[str]
+            ndrs: list[str]
+            ndr_first_seq: dict[str, tuple[int, int]]
+            tapers: list[float]
+            taper_first_seq: dict[float, tuple[int, int]]
+            vias: list[str]
+            via_ctx_counts: dict[tuple[int, int, int], int]
+
+        rs_store, rs_meta = rs_mod.RsNetRouteStore.parse_def_nets(
+            str(def_path),
+            net_ranges,
+            include_clock_nets,
+            build_routing_pack,
+            clock_stmts_out is not None,
+            tracks_h,
+            tracks_v,
+            def_widths_exact,
+            ndr_widths_um,
+            extra_ndr_exact,
+            cols,
+            rows,
+            x0_dbu,
+            y0_dbu,
+            x1_dbu,
+            y1_dbu,
+            bin_w_dbu,
+            bin_h_dbu,
+            inv_bin_w,
+            inv_bin_h,
+            int_bin_w,
+            int_bin_h,
+            x0_dbu,
+            y0_dbu,
+            die_w_q,
+            die_h_q,
+            seed_metals,
+            seed_ndrs,
+            eff_workers,
+        )
+        t_parse_sec = time.perf_counter() - t_parse0
+
+        if clock_stmts_out is not None and rs_meta["clock_stmts"]:
+            clock_stmts_out.extend(rs_meta["clock_stmts"])
+
+        t_rtg0 = time.perf_counter()
+        if build_routing_pack:
+            need_swap = sys.byteorder != "little"
+            for lname, raw_g in rs_meta["layer_grids"].items():
+                arr = array("Q")
+                arr.frombytes(raw_g)
+                if need_swap:
+                    arr.byteswap()
+                layer_grids[lname] = arr
+                layer_stats[lname] = list(rs_meta["layer_stats"][lname])
+
+        shards = [
+            _RsShardMeta(
+                metals=sm["metals"],
+                ndrs=sm["ndrs"],
+                ndr_first_seq=sm["ndr_first_seq"],
+                tapers=sm["tapers"],
+                taper_first_seq=dict(sm["taper_first_seq"]),
+                vias=sm["vias"],
+                via_ctx_counts=dict(sm["via_ctx_counts"]),
+            )
+            for sm in rs_meta["shards"]
+        ]
+        total_nets = int(rs_meta["total_nets"])
+    else:
+        shards = parse_def_nets_into_shards(
+            def_path,
+            ctx=worker_ctx,
+            net_ranges=net_ranges,
+            n_workers=eff_workers,
+            can_fork=can_fork,
+        )
+        t_parse_sec = time.perf_counter() - t_parse0
+
+        # Export captured `+ USE CLOCK` raw statements in exact DEF file order for CTS
+        if clock_stmts_out is not None:
+            all_clk: list[tuple[int, bytes]] = []
+            for sh in shards:
+                if sh.clock_stmts:
+                    all_clk.extend(sh.clock_stmts)
+                    sh.clock_stmts = []
+            all_clk.sort(key=lambda item: item[0])
+            clock_stmts_out.extend(stmt for _, stmt in all_clk)
+
+        # 1. Merge routing grids across workers & finalize DAFPRTG1 (if requested)
+        t_rtg0 = time.perf_counter()
+        if build_routing_pack:
+            for sh in shards:
+                for lname, g in sh.layer_grids.items():
+                    dst = layer_grids.get(lname)
+                    st_src = sh.layer_stats[lname]
+                    if dst is None:
+                        layer_grids[lname] = g
+                        layer_stats[lname] = list(st_src)
+                    else:
+                        st_dst = layer_stats[lname]
+                        st_dst[0] += st_src[0]
+                        st_dst[1] += st_src[1]
+                        st_dst[2] += st_src[2]
+                        for bi in range(len(dst)):
+                            v = g[bi]
+                            if v:
+                                dst[bi] += v
+                sh.layer_grids = {}
+                sh.layer_stats = {}
+        total_nets = sum(len(sh.ndr_ids) for sh in shards)
 
     built_routing: BuiltRoutingPack | None = None
     if build_routing_pack and layer_grids:
@@ -842,7 +935,6 @@ def extract_def_net_routes_and_routing_pack(
     layer_grids.clear()
     t_rtg_sec = time.perf_counter() - t_rtg0
 
-    total_nets = sum(len(sh.ndr_ids) for sh in shards)
     if total_nets == 0:
         if timing_out is not None:
             timing_out.update(
@@ -1114,48 +1206,242 @@ def extract_def_net_routes_and_routing_pack(
         pair: Counter({via_id_by_name[nm]: cnt for nm, cnt in ctr.items()})
         for pair, ctr in pair_via_freq_names.items()
     }
-    default_via_by_layer_pair, dedup_via_counts_by_shard = calibrate_default_via_map_from_shards(
-        shards,
-        shard_remaps,
-        fallback_pair_freq=fallback_pair_freq,
-        metal_layers=sorted_metals,
-        layer_default_widths_um=layer_default_widths_um,
-        ndr_rules=ndr_rules,
-        taper_widths_um=taper_widths_um,
-        workers=eff_workers,
-    )
-    t_cal_sec = time.perf_counter() - t_cal0
+    if rs_store is not None:
+        enable_width_classes = bool(
+            (layer_default_widths_um and (ndr_rules or taper_widths_um))
+            or (ndr_rules and any(r.layer_widths_um or r.default_width_um for r in ndr_rules))
+            or taper_widths_um
+        )
+        dw_tbl: list[float] = []
+        ndr_rank_tbl: dict[int, list[int]] = {}
+        if enable_width_classes:
+            dw_tbl, ndr_rank_tuples, _ = _build_width_lookup_tables(
+                metal_layers=sorted_metals,
+                layer_default_widths_um=layer_default_widths_um,
+                ndr_rules=ndr_rules,
+            )
+            ndr_rank_tbl = {rid: list(ranks) for rid, ranks in ndr_rank_tuples.items()}
+        rs_remaps = [
+            (
+                list(lremap),
+                l_ident,
+                list(nremap),
+                list(tremap),
+                t_ident,
+                need_resort,
+                {k: list(v) for k, v in vmap.items()},
+            )
+            for lremap, l_ident, nremap, tremap, t_ident, need_resort, vmap in shard_remaps
+        ]
+        any_pair_freq, junc_freq = rs_store.calibrate_vias(
+            rs_remaps,
+            enable_width_classes,
+            dw_tbl,
+            ndr_rank_tbl,
+            taper_widths_um,
+            eff_workers,
+        )
+        default_via_by_layer_pair = _fold_calibration_frequencies(
+            any_pair_freq=any_pair_freq,
+            junc_freq=junc_freq,
+            fallback_pair_freq=fallback_pair_freq,
+            enable_width_classes=enable_width_classes,
+        )
+        t_cal_sec = time.perf_counter() - t_cal0
 
-    # 6. Parallel shard-backed CDC chunking & encoding
-    t_enc0 = time.perf_counter()
-    built_net_pack = build_net_route_pack_from_shards(
-        fp_ver=fp_ver,
-        design_name=scene.design_name,
-        die_bbox_um=scene.die_bbox,
-        dbu_per_micron=dbu,
-        coord_gcd_dbu=1,
-        metal_layers=sorted_metals,
-        layer_default_widths_um=layer_default_widths_um,
-        ndr_rules=ndr_rules,
-        taper_widths_um=taper_widths_um,
-        via_masters=via_masters,
-        default_via_by_layer_pair=default_via_by_layer_pair,
-        shards=shards,
-        remaps=shard_remaps,
-        dedup_via_counts_by_shard=dedup_via_counts_by_shard,
-        source_tool="def",
-        design_stage=design_stage,
-        includes_clock_nets=include_clock_nets,
-        codec=codec,
-        chunk_order=chunk_order,
-        lzma_preset=lzma_preset,
-        cdc_min_raw_bytes=cdc_min_raw_bytes,
-        cdc_avg_raw_bytes=cdc_avg_raw_bytes,
-        cdc_max_raw_bytes=cdc_max_raw_bytes,
-        compress_workers=eff_workers,
-        via_resolution_stats=via_resolution_stats,
-    )
-    t_enc_sec = time.perf_counter() - t_enc0
+        # 6. Parallel Rust CDC chunking & DAFPNET1 v1 encoding
+        t_enc0 = time.perf_counter()
+        dvia_flat: list[tuple[int, int, str, str, int]] = []
+        for k, vm in default_via_by_layer_pair.items():
+            if isinstance(k[0], tuple):
+                pair = k[0]
+                if len(k) == 3:
+                    dvia_flat.append((pair[0], pair[1], k[1], k[2], vm))
+                else:
+                    dvia_flat.append((pair[0], pair[1], k[1], "", vm))
+            else:
+                dvia_flat.append((k[0], k[1], "", "", vm))
+        ndr_name_by_id = {r.id: r.name for r in ndr_rules}
+        scale_to_um = 1.0 / dbu
+        rs_enc = rs_store.encode_chunks(
+            rs_remaps,
+            dvia_flat,
+            sorted_metals,
+            ndr_name_by_id,
+            via_masters,
+            taper_widths_um,
+            dw_tbl,
+            ndr_rank_tbl,
+            scene.die_bbox,
+            scale_to_um,
+            codec,
+            chunk_order,
+            cdc_min_raw_bytes,
+            cdc_avg_raw_bytes,
+            cdc_max_raw_bytes,
+            eff_workers,
+        )
+        built_chunks: list[BuiltNetRouteChunk] = []
+        for cd in rs_enc["chunks"]:
+            framed = cd["framed_bytes"]
+            digest = cd["sha256"]
+            if codec == "lzma":
+                comp = _compress_payload(framed, "lzma", lzma_preset=lzma_preset)
+                framed = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_CHUNK, comp, codec="lzma")
+                digest = sha256(framed).hexdigest()
+            tmask16_hex = cd["tile_mask_16_hex"]
+            built_chunks.append(
+                BuiltNetRouteChunk(
+                    chunk_no=cd["chunk_no"],
+                    sha256=digest,
+                    framed_bytes=framed,
+                    raw_byte_length=cd["raw_byte_length"],
+                    codec=codec,
+                    net_count=cd["net_count"],
+                    seg_count=cd["seg_count"],
+                    via_exception_count=cd["via_exception_count"],
+                    first_net=cd["first_net"],
+                    last_net=cd["last_net"],
+                    bbox_um=tuple(cd["bbox_um"]),
+                    layer_mask=cd["layer_mask"],
+                    tile_mask=cd["tile_mask"],
+                    tile_mask_16=int(tmask16_hex, 16) if tmask16_hex else 0,
+                    spatial_bucket=cd["spatial_bucket"],
+                    net_bloom_b64=cd["net_bloom_b64"],
+                    prefix_bloom_b64=cd["prefix_bloom_b64"],
+                )
+            )
+        via_filter_stats = dict(rs_enc["via_filter_stats"])
+        if via_filter_stats.get("total", 0) > 0:
+            logger.info("%s", format_via_filter_log(via_filter_stats))
+
+        chunk_refs = [
+            NetRouteChunkRef(
+                chunk_no=c.chunk_no,
+                sha256=c.sha256,
+                byte_length=len(c.framed_bytes),
+                raw_byte_length=c.raw_byte_length,
+                codec=c.codec,
+                net_count=c.net_count,
+                seg_count=c.seg_count,
+                via_exception_count=c.via_exception_count,
+                first_net=c.first_net,
+                last_net=c.last_net,
+                bbox_um=c.bbox_um,
+                layer_mask=c.layer_mask,
+                tile_mask_hex=f"{c.tile_mask:016x}" if c.tile_mask else None,
+                tile_mask_16_hex=f"{c.tile_mask_16:064x}" if c.tile_mask_16 else None,
+                spatial_bucket=c.spatial_bucket,
+                net_bloom_b64=c.net_bloom_b64,
+                prefix_bloom_b64=c.prefix_bloom_b64,
+            )
+            for c in built_chunks
+        ]
+        pid_hasher = sha256()
+        pid_hasher.update(fp_ver.encode("utf-8"))
+        pid_hasher.update(b"\0")
+        pid_hasher.update((design_stage or "").encode("utf-8"))
+        for c in built_chunks:
+            pid_hasher.update(bytes.fromhex(c.sha256))
+        pack_id = f"net-{pid_hasher.hexdigest()[:16]}"
+
+        default_via_str = {
+            _format_default_via_key(k): vm
+            for k, vm in sorted(default_via_by_layer_pair.items(), key=lambda kv: _default_via_key_sort_key(kv[0]))
+        }
+        h_total = int(rs_enc["h_total"])
+        v_total = int(rs_enc["v_total"])
+        d_total = int(rs_enc["d_total"])
+        index = NetRoutePackIndex(
+            pack_id=pack_id,
+            fp_ver=fp_ver,
+            design_stage=design_stage,
+            design_name=scene.design_name,
+            source_tool="def",
+            includes_clock_nets=include_clock_nets,
+            die_bbox_um=scene.die_bbox,
+            dbu_per_micron=dbu,
+            coord_gcd_dbu=1,
+            metal_layers=list(sorted_metals),
+            layer_default_widths_um=[round(float(w), 5) for w in layer_default_widths_um],
+            ndr_rules=list(ndr_rules),
+            taper_widths_um=[round(float(w), 5) for w in taper_widths_um],
+            via_masters=list(via_masters),
+            default_via_by_layer_pair=default_via_str,
+            chunk_order=chunk_order,
+            chunks=chunk_refs,
+            totals=NetRoutePackTotals(
+                net_count=int(rs_enc["total_nets"]),
+                segment_count=h_total + v_total + d_total,
+                h_segment_count=h_total,
+                v_segment_count=v_total,
+                diag_segment_count=d_total,
+                via_total_count=int(rs_enc["via_total"]),
+                via_exception_count=int(rs_enc["via_exc_total"]),
+                ndr_net_count=int(rs_enc["ndr_net_total"]),
+                taper_exception_count=int(rs_enc["taper_total"]),
+                chunk_count=len(built_chunks),
+                compressed_chunk_bytes=sum(len(c.framed_bytes) for c in built_chunks),
+                uncompressed_chunk_bytes=sum(c.raw_byte_length for c in built_chunks),
+                total_wirelength_um=round(float(rs_enc["wirelen_q"]) * scale_to_um, 2),
+            ),
+        )
+        index_json = index.model_dump_json().encode("utf-8")
+        index_body = zlib.compress(index_json, level=6)
+        index_bytes = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_INDEX, index_body, codec="zlib")
+        index_sha = sha256(index_bytes).hexdigest()
+        built_net_pack = BuiltNetRoutePack(
+            index=index,
+            index_bytes=index_bytes,
+            index_sha256=index_sha,
+            chunks=built_chunks,
+            via_resolution_stats=dict(via_resolution_stats),
+            via_filter_stats=via_filter_stats,
+        )
+        t_enc_sec = time.perf_counter() - t_enc0
+    else:
+        default_via_by_layer_pair, dedup_via_counts_by_shard = calibrate_default_via_map_from_shards(
+            shards,
+            shard_remaps,
+            fallback_pair_freq=fallback_pair_freq,
+            metal_layers=sorted_metals,
+            layer_default_widths_um=layer_default_widths_um,
+            ndr_rules=ndr_rules,
+            taper_widths_um=taper_widths_um,
+            workers=eff_workers,
+        )
+        t_cal_sec = time.perf_counter() - t_cal0
+
+        # 6. Parallel shard-backed CDC chunking & encoding
+        t_enc0 = time.perf_counter()
+        built_net_pack = build_net_route_pack_from_shards(
+            fp_ver=fp_ver,
+            design_name=scene.design_name,
+            die_bbox_um=scene.die_bbox,
+            dbu_per_micron=dbu,
+            coord_gcd_dbu=1,
+            metal_layers=sorted_metals,
+            layer_default_widths_um=layer_default_widths_um,
+            ndr_rules=ndr_rules,
+            taper_widths_um=taper_widths_um,
+            via_masters=via_masters,
+            default_via_by_layer_pair=default_via_by_layer_pair,
+            shards=shards,
+            remaps=shard_remaps,
+            dedup_via_counts_by_shard=dedup_via_counts_by_shard,
+            source_tool="def",
+            design_stage=design_stage,
+            includes_clock_nets=include_clock_nets,
+            codec=codec,
+            chunk_order=chunk_order,
+            lzma_preset=lzma_preset,
+            cdc_min_raw_bytes=cdc_min_raw_bytes,
+            cdc_avg_raw_bytes=cdc_avg_raw_bytes,
+            cdc_max_raw_bytes=cdc_max_raw_bytes,
+            compress_workers=eff_workers,
+            via_resolution_stats=via_resolution_stats,
+        )
+        t_enc_sec = time.perf_counter() - t_enc0
 
     if timing_out is not None:
         timing_out.update(

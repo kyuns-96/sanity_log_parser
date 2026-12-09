@@ -1,0 +1,27 @@
+[package]
+name = "floorplan_rs"
+version = "0.1.0"
+edition = "2021"
+description = "High-throughput Rust/Rayon acceleration kernels for Floorplan review pack generation (abi3-py39, manylinux_2_28)."
+
+[lib]
+name = "_floorplan_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+base64 = "0.22"
+blake2 = "0.10"
+flate2 = { version = "1.1", default-features = false, features = ["zlib"] }
+libz-sys = { version = "1.1", default-features = false, features = ["static"] }
+memchr = "2.7"
+memmap2 = "0.9"
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py39"] }
+rayon = "1.10"
+rustc-hash = "2.1"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
