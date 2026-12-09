@@ -748,8 +748,8 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
 
     case 'checklist.save_template': {
       const op = raw.operation
-      if (op !== 'add_item' && op !== 'toggle_item' && op !== 'add_cts_items' && op !== 'reset_defaults') {
-        return { ok: false, errors: ["checklist.save_template requires operation: 'add_item' | 'toggle_item' | 'add_cts_items' | 'reset_defaults'."] }
+      if (op !== 'add_item' && op !== 'toggle_item' && op !== 'reset_defaults') {
+        return { ok: false, errors: ["checklist.save_template requires operation: 'add_item' | 'toggle_item' | 'reset_defaults'."] }
       }
       const title = asNonEmptyString(raw.title, 160)
       const category = asNonEmptyString(raw.category, 60)

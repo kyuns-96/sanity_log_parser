@@ -101,7 +101,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·PT·도구·캡처 (29)
 - 탭(5): `tabs.create`, `tabs.select`, `tabs.rename`, `tabs.close`, `tabs.reorder`
-- 분할(9): `split.split`, `split.compare`, `split.focus`, `split.close`, `split.unsplit_all`, `split.swap`, `split.set_camera_sync`, `split.set_pane_view` (`layout` / `cts_tree`), `split.set_ratio` (`0.2..0.8`)
+- 분할(9): `split.split`, `split.compare`, `split.focus`, `split.close`, `split.unsplit_all`, `split.swap`, `split.set_camera_sync`, `split.set_pane_view` (`layout` / `cts_tree` / `top_bus`), `split.set_ratio` (`0.2..0.8`)
 - 범위(3): `scope.switch_step`, `scope.set_compare`, `scope.select_workspace` (`project?`, `block?`, `version?`)
 - UI(3): `ui.set_inspector_tab`, `ui.set_floating_panel` (`mod`/`cts`/`pt`/`nav`), `ui.set_layout` (`stepProgression?`, `inspectorWidth?`, `reuseDialog?`, `topReviewMode?`, `metricsUploadId?`)
 - 프리셋(3): `preset.apply`, `preset.save` **(Tier 2)**, `preset.delete` **(Tier 2)**
@@ -118,7 +118,8 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - 배치 분석 조회: `query.placement_brief` (T0 — Die 노치, 클러스터별 핀 방향 `dominant_pin_side`·추천 벽면 `recommended_wall`·모듈 중심, IO 분포, Blockage, Congestion 핫스팟, 현재 배치 QoR 요약)
 
 ### B3. 리뷰·체크리스트·AHB·Data-path·저장·Confluence (20)
-- 체크리스트 뷰/템플릿(11): `review.select_step`, `checklist.open_view`, `checklist.add_view`, `checklist.rename_view`, `checklist.remove_view`, `checklist.reset_view`, `checklist.add_custom_view`, `checklist.open_custom_view`, `checklist.rename_custom_view`, `checklist.remove_custom_view`, `checklist.save_template` **(Tier 2)**
+- 체크리스트 뷰/템플릿(11): `review.select_step`, `checklist.open_view`, `checklist.add_view`, `checklist.rename_view`, `checklist.remove_view`, `checklist.reset_view`, `checklist.add_custom_view`, `checklist.open_custom_view`, `checklist.rename_custom_view`, `checklist.remove_custom_view`, `checklist.save_template` (`add_item` / `toggle_item` / `reset_defaults`) **(Tier 2)**
+  - 2026-12-09: 기본 CTS 체크리스트 5항목(`DEFAULT_CTS_CHECKLIST_ITEMS` 및 `checklist.save_template.operation="add_cts_items"`)을 제거해 기본 5항목으로 단순화했다. 체크리스트 4번(`chk_async_ahb_sram`, Async Bridge / AHB Access SRAM) 진입 시 좌우 2분할 창을 자동으로 열어 좌측에 현재 블록이 선택된 TOP Bus 뷰(`viewMode="top_bus"`), 우측에 기존 AHB Memory 뷰를 나란히 표시하며 다른 항목으로 이동하면 자동 생성된 TOP Bus 창을 닫는다. `split.set_pane_view.viewMode`에 `"top_bus"`를 추가하고 `context_digest.panes[].view_mode`·TS 스키마·OA 플래너(`sanitize_review.py`/`prompts.py`)를 동기화했다(새 액션 ID 없음).
 - 리뷰 핀·판정·요약(4): `review.add_pin` (T1), `review.manage_pin` (`focus` T0 / `edit|resolve|reopen|remove` T1), `review.set_verdict` (T1 — `includeInExport` 지원), `review.set_summary` (T1)
 - AHB & Data-path(2): `ahb.manage` (T1 — `auto_detect|add|remove|clear`), `datapath.manage` (T1 — `add|remove|clear`)
 - 저장 & 외부 발행(3): `review.save` **(Tier 2)**, `proposal.save` **(Tier 2)**, `confluence.open` (T0 — 대화상자 열기 전용)

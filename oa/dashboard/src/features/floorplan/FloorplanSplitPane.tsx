@@ -8,7 +8,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { Columns2, GitBranch, LayoutGrid, LoaderCircle, Rows2, Terminal, X } from 'lucide-react'
+import { Cable, Columns2, GitBranch, LayoutGrid, LoaderCircle, Rows2, Terminal, X } from 'lucide-react'
 import type { AtlasCatalog, AtlasProject } from '@/features/atlas/atlasContext'
 import {
   FloorplanCanvas,
@@ -19,6 +19,7 @@ import {
 } from './FloorplanCanvas'
 import type { InspectorTab } from './FloorplanInspector'
 import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from './CtsAnalyzerDock'
+import { TopBusPaneView } from './TopBusPaneView'
 import {
   DESIGN_STEPS,
   getStageSpec,
@@ -84,7 +85,7 @@ export interface PaneInitialViewConfig {
   colorBy?: ColorBy
 }
 
-export type SplitPaneViewMode = 'layout' | 'cts_tree'
+export type SplitPaneViewMode = 'layout' | 'cts_tree' | 'top_bus'
 
 export interface PaneDbSource {
   projectId: string
@@ -94,6 +95,8 @@ export interface PaneDbSource {
   initialView?: PaneInitialViewConfig
   initialViewMode?: SplitPaneViewMode
   initialCtsGraphMode?: CtsTreeGraphMode
+  targetBlockName?: string
+  targetDesignName?: string
   applyNonce?: number
 }
 
@@ -203,6 +206,7 @@ interface SplitPaneHeaderProps {
   loading?: boolean
   viewMode?: SplitPaneViewMode
   hasCtsPack?: boolean
+  topBusTargetLabel?: string
   onChangeViewMode?: (mode: SplitPaneViewMode) => void
   onFocus: () => void
   onChangeProject: (projectId: string) => void
@@ -226,6 +230,7 @@ export function SplitPaneHeader({
   loading = false,
   viewMode = 'layout',
   hasCtsPack = false,
+  topBusTargetLabel = '',
   onChangeViewMode,
   onFocus,
   onChangeProject,
@@ -290,68 +295,77 @@ export function SplitPaneHeader({
 
         <span className="fp-pane-sep" aria-hidden="true">/</span>
 
-        <select
-          className="fp-pane-select is-block"
-          aria-label={`창 ${paneNumber} 블록 선택`}
-          title="대상 블록 (TOP / Sub-block)"
-          value={selectedBlockId}
-          disabled={!blocks.length}
-          onChange={e => onChangeBlock(e.target.value)}
-        >
-          {!blocks.length && <option value="">블록 없음</option>}
-          {blocks.map(b => {
-            const val = b.area_id || b.id
-            const isTop = Boolean(project && b.name.trim() === project.name.trim())
-            return <option key={b.id} value={val}>{b.name}{isTop ? ' (TOP)' : ''}</option>
-          })}
-        </select>
+        {viewMode === 'top_bus' ? (
+          <span className="fp-pane-top-bus-label" title="TOP Bus 뷰 (선택 블록 연결 버스 강조)">
+            <Cable size={12} aria-hidden="true" />
+            TOP Bus{topBusTargetLabel ? ` · ${topBusTargetLabel}` : ''}
+          </span>
+        ) : (
+          <>
+            <select
+              className="fp-pane-select is-block"
+              aria-label={`창 ${paneNumber} 블록 선택`}
+              title="대상 블록 (TOP / Sub-block)"
+              value={selectedBlockId}
+              disabled={!blocks.length}
+              onChange={e => onChangeBlock(e.target.value)}
+            >
+              {!blocks.length && <option value="">블록 없음</option>}
+              {blocks.map(b => {
+                const val = b.area_id || b.id
+                const isTop = Boolean(project && b.name.trim() === project.name.trim())
+                return <option key={b.id} value={val}>{b.name}{isTop ? ' (TOP)' : ''}</option>
+              })}
+            </select>
 
-        <span className="fp-pane-sep" aria-hidden="true">/</span>
+            <span className="fp-pane-sep" aria-hidden="true">/</span>
 
-        <select
-          className="fp-pane-select is-ver"
-          aria-label={`창 ${paneNumber} 버전 선택`}
-          title="버전 (NET_VER · REV · LAYOUT)"
-          value={activeVersionGroup?.key || ''}
-          disabled={!versionGroups.length}
-          onChange={e => {
-            const grp = versionGroups.find(g => g.key === e.target.value)
-            if (!grp) return
-            const nextRow = pickLatestStageVersion(grp.items)
-            if (nextRow) onChangeFpId(nextRow.id)
-          }}
-        >
-          {!versionGroups.length && <option value="">버전 없음</option>}
-          {versionGroups.map(g => {
-            const pnrCount = DESIGN_STEPS.filter(s => Boolean(g.stepsByKey[s.key])).length
-            const ecoCount = g.extraStages.length
-            const suffix = g.isLegacy
-              ? ''
-              : ecoCount > 0
-                ? ` (${pnrCount}/7·+${ecoCount}E)`
-                : ` (${pnrCount}/7)`
-            return <option key={g.key} value={g.key}>{g.label}{suffix}</option>
-          })}
-        </select>
+            <select
+              className="fp-pane-select is-ver"
+              aria-label={`창 ${paneNumber} 버전 선택`}
+              title="버전 (NET_VER · REV · LAYOUT)"
+              value={activeVersionGroup?.key || ''}
+              disabled={!versionGroups.length}
+              onChange={e => {
+                const grp = versionGroups.find(g => g.key === e.target.value)
+                if (!grp) return
+                const nextRow = pickLatestStageVersion(grp.items)
+                if (nextRow) onChangeFpId(nextRow.id)
+              }}
+            >
+              {!versionGroups.length && <option value="">버전 없음</option>}
+              {versionGroups.map(g => {
+                const pnrCount = DESIGN_STEPS.filter(s => Boolean(g.stepsByKey[s.key])).length
+                const ecoCount = g.extraStages.length
+                const suffix = g.isLegacy
+                  ? ''
+                  : ecoCount > 0
+                    ? ` (${pnrCount}/7·+${ecoCount}E)`
+                    : ` (${pnrCount}/7)`
+                return <option key={g.key} value={g.key}>{g.label}{suffix}</option>
+              })}
+            </select>
 
-        {availableStages.length > 0 && (
-          <select
-            className="fp-pane-select is-eco"
-            aria-label={`창 ${paneNumber} ECO / PnR 단계 선택`}
-            title="ECO / PnR 단계"
-            value={selectedFpId}
-            onChange={e => onChangeFpId(e.target.value)}
-          >
-            {availableStages.map(({ spec, row }) => (
-              <option key={row.id} value={row.id}>
-                {spec.label}{row.has_cts_pack && spec.key !== 'cts' ? ' · CTS' : ''}
-              </option>
-            ))}
-          </select>
-        )}
+            {availableStages.length > 0 && (
+              <select
+                className="fp-pane-select is-eco"
+                aria-label={`창 ${paneNumber} ECO / PnR 단계 선택`}
+                title="ECO / PnR 단계"
+                value={selectedFpId}
+                onChange={e => onChangeFpId(e.target.value)}
+              >
+                {availableStages.map(({ spec, row }) => (
+                  <option key={row.id} value={row.id}>
+                    {spec.label}{row.has_cts_pack && spec.key !== 'cts' ? ' · CTS' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
 
-        {loading && (
-          <LoaderCircle size={13} className="spin fp-pane-loading-spin" aria-label="DB 불러오는 중" />
+            {loading && (
+              <LoaderCircle size={13} className="spin fp-pane-loading-spin" aria-label="DB 불러오는 중" />
+            )}
+          </>
         )}
       </div>
 
@@ -384,6 +398,19 @@ export function SplitPaneHeader({
             >
               <GitBranch size={11} aria-hidden="true" />
               <span>CTS Tree</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === 'top_bus'}
+              title="TOP Bus 뷰(선택 블록 연결 버스 강조)로 전환"
+              onClick={e => {
+                e.stopPropagation()
+                onFocus()
+                onChangeViewMode('top_bus')
+              }}
+            >
+              <Cable size={11} aria-hidden="true" />
+              <span>TOP Bus</span>
             </button>
           </div>
         )}
@@ -561,6 +588,7 @@ interface SecondarySplitPaneProps {
   blockTargetOverrides?: Record<string, number | null>
   onSaveBlockTargetLvt?: (projectAreaId: string, blockId: string, next: number | null) => Promise<void>
   primaryCtsLink?: PrimaryCtsLink | null
+  topBusTarget?: { blockId?: string; blockName?: string; designName?: string } | null
 }
 
 export function SecondarySplitPane({
@@ -586,6 +614,7 @@ export function SecondarySplitPane({
   blockTargetOverrides,
   onSaveBlockTargetLvt,
   primaryCtsLink,
+  topBusTarget,
 }: SecondarySplitPaneProps) {
   const [paneMode, setPaneMode] = useState<SplitPaneViewMode>(initialSource.initialViewMode || 'layout')
   const [initialCtsGraphMode, setInitialCtsGraphMode] = useState<CtsTreeGraphMode>(initialSource.initialCtsGraphMode || 'latency')
@@ -674,6 +703,7 @@ export function SecondarySplitPane({
 
   // Load workspace for this pane's (projectId, selectedBlockId)
   useEffect(() => {
+    if (paneMode === 'top_bus') return
     if (!areaProjectId && !demo) {
       setWorkspace(null)
       setDetail(null)
@@ -744,10 +774,11 @@ export function SecondarySplitPane({
         if (!ctrl.signal.aborted) setWsLoading(false)
       })
     return () => ctrl.abort()
-  }, [areaProjectId, authRequest, catalog, demo, project?.id, selectedBlockId])
+  }, [areaProjectId, authRequest, catalog, demo, paneMode, project?.id, selectedBlockId])
 
   // Load version detail for selectedFpId
   useEffect(() => {
+    if (paneMode === 'top_bus') return
     if (!selectedFpId) {
       detailReqSeqRef.current += 1
       loadedFpIdRef.current = ''
@@ -809,7 +840,7 @@ export function SecondarySplitPane({
         }
       })
     return () => ctrl.abort()
-  }, [authRequest, catalog, demo, project?.process, selectedFpId, selectedUploadId])
+  }, [authRequest, catalog, demo, paneMode, project?.process, selectedFpId, selectedUploadId])
 
   // Load CellPackStore
   useEffect(() => {
@@ -1497,6 +1528,10 @@ export function SecondarySplitPane({
   const isBusy = wsLoading || detailLoading || cellPackLoading || ctsPackLoading
   useLayoutEffect(() => {
     if (!isFocused) return
+    if (paneMode === 'top_bus') {
+      onInspectorBindingChange(paneId, null)
+      return
+    }
     onInspectorBindingChange(paneId, {
       paneId,
       paneNumber,
@@ -1558,6 +1593,7 @@ export function SecondarySplitPane({
   }, [
     isFocused,
     paneId,
+    paneMode,
     paneNumber,
     contextText,
     detail?.scene,
@@ -1640,6 +1676,10 @@ export function SecondarySplitPane({
     : (xUm: number, yUm: number) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)
   const hasPaneCtsPack = Boolean(effectivePaneCtsStore || detail?.cts_pack)
 
+  const effectiveTopBusTargetId = topBusTarget?.blockId ?? (selectedBlockId || initialSource.blockId || '')
+  const effectiveTopBusTargetName = topBusTarget?.blockName ?? (selectedBlock?.name || initialSource.targetBlockName || '')
+  const effectiveTopBusTargetDesign = topBusTarget?.designName ?? (detail?.fp_version.design_name || initialSource.targetDesignName || '')
+
   return (
     <div className="fp-split-pane-inner" onPointerDown={onFocus}>
       <SplitPaneHeader
@@ -1654,6 +1694,7 @@ export function SecondarySplitPane({
         loading={isBusy}
         viewMode={paneMode}
         hasCtsPack={hasPaneCtsPack}
+        topBusTargetLabel={effectiveTopBusTargetName || effectiveTopBusTargetDesign}
         onChangeViewMode={setPaneMode}
         onFocus={onFocus}
         onChangeProject={nextPid => {
@@ -1678,7 +1719,20 @@ export function SecondarySplitPane({
         onContextMenu={pos => onOpenContextMenu(pos, 'header')}
       />
 
-      {paneMode === 'cts_tree' ? (
+      {paneMode === 'top_bus' ? (
+        <TopBusPaneView
+          areaProjectId={areaProjectId || project?.id || ''}
+          projectName={project?.name || ''}
+          processName={project?.process}
+          targetBlockId={effectiveTopBusTargetId}
+          targetBlockName={effectiveTopBusTargetName}
+          targetDesignName={effectiveTopBusTargetDesign}
+          demo={demo}
+          catalog={catalog}
+          authRequest={authRequest}
+          onSwitchToLayout={() => setPaneMode('layout')}
+        />
+      ) : paneMode === 'cts_tree' ? (
         error ? (
           <div className="fp-pane-empty" role="alert">
             <strong>불러오기 오류</strong>

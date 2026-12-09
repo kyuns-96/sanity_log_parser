@@ -90,19 +90,21 @@ export function splitLeaf(
   newPaneId: string,
   axis: SplitAxis,
   ratio = 0.5,
+  placement: 'after' | 'before' = 'after',
 ): SplitNode {
   if (countPanes(root) >= MAX_SPLIT_PANES) return root
   const clamped = Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, ratio))
   const visit = (node: SplitNode): SplitNode => {
     if (node.kind === 'leaf') {
       if (node.paneId !== targetPaneId) return node
+      const newLeaf: SplitLeafNode = { kind: 'leaf', paneId: newPaneId }
       return {
         kind: 'branch',
         id: nextBranchId(),
         axis,
         ratio: clamped,
-        first: node,
-        second: { kind: 'leaf', paneId: newPaneId },
+        first: placement === 'before' ? newLeaf : node,
+        second: placement === 'before' ? node : newLeaf,
       }
     }
     const nextFirst = visit(node.first)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { type CanvasCameraSnapshot, type CanvasHandle, type StageContextMenuTarget } from '../FloorplanCanvas'
 import { type FloorplanContextMenuState } from '../FloorplanContextMenu'
 import { type PaneDbSource, type PaneInitialViewConfig, type PrimaryCtsLink, type SecondaryPaneController, type SplitPaneInspectorBinding, type SplitPaneViewMode } from '../FloorplanSplitPane'
@@ -292,13 +292,57 @@ export function useSplitWorkspaceController({
     setFocusedPaneId(newPaneId)
   }, [projectId, selectedBlockId, selectedFpId, secondaryPaneConfigs, ctsPackStore])
 
+  const autoTopBusPaneIdRef = useRef<string | null>(null)
+
   const handleTogglePaneViewMode = useCallback((paneId: string, nextMode: SplitPaneViewMode) => {
+    if (paneId === autoTopBusPaneIdRef.current && nextMode !== 'top_bus') {
+      autoTopBusPaneIdRef.current = null
+    }
     if (paneId === PRIMARY_PANE_ID) {
       setPrimaryPaneMode(nextMode)
     } else {
       secondaryControllersRef.current.get(paneId)?.setViewMode(nextMode)
     }
   }, [])
+
+  const handleOpenTopBusSplit = useCallback((opts?: {
+    targetBlockName?: string
+    targetDesignName?: string
+    autoManaged?: boolean
+  }) => {
+    const curRoot = splitRootRef.current
+    for (const ctrl of secondaryControllersRef.current.values()) {
+      if (ctrl.getViewMode() === 'top_bus') {
+        setFocusedPaneId(PRIMARY_PANE_ID)
+        setFocusedSecondaryBinding(null)
+        return
+      }
+    }
+    for (const pid of listPaneIds(curRoot)) {
+      if (pid !== PRIMARY_PANE_ID && secondaryPaneConfigs[pid]?.initialViewMode === 'top_bus') {
+        setFocusedPaneId(PRIMARY_PANE_ID)
+        setFocusedSecondaryBinding(null)
+        return
+      }
+    }
+    if (countPanes(curRoot) >= MAX_SPLIT_PANES) return
+    const newPaneId = allocateNextPaneId(curRoot)
+    const sourceDb: PaneDbSource = {
+      projectId,
+      blockId: selectedBlockId,
+      fpId: selectedFpId,
+      initialViewMode: 'top_bus',
+      targetBlockName: opts?.targetBlockName,
+      targetDesignName: opts?.targetDesignName,
+    }
+    if (opts?.autoManaged) {
+      autoTopBusPaneIdRef.current = newPaneId
+    }
+    setSecondaryPaneConfigs(prev => ({ ...prev, [newPaneId]: sourceDb }))
+    setSplitRoot(prev => splitLeaf(prev, PRIMARY_PANE_ID, newPaneId, 'row', 0.5, 'before'))
+    setFocusedPaneId(PRIMARY_PANE_ID)
+    setFocusedSecondaryBinding(null)
+  }, [projectId, selectedBlockId, selectedFpId, secondaryPaneConfigs])
 
   // Apply queued initial view (densityMap / CTS / colorBy) on Primary pane right after DB detail loads
   useEffect(() => {
@@ -407,6 +451,7 @@ export function useSplitWorkspaceController({
       nextConfigs['pane-4'] = { ...specs[3], applyNonce: nonce }
     }
 
+    autoTopBusPaneIdRef.current = null
     setSecondaryPaneConfigs(nextConfigs)
     setSplitRoot(nextRoot)
     setFocusedPaneId(PRIMARY_PANE_ID)
@@ -415,6 +460,9 @@ export function useSplitWorkspaceController({
   }, [projectId, selectedBlockId, selectedFpId, workspace?.versions, selectSnapshot])
 
   const handleCloseSplitPane = useCallback((targetPaneId: string) => {
+    if (targetPaneId === autoTopBusPaneIdRef.current) {
+      autoTopBusPaneIdRef.current = null
+    }
     const curRoot = splitRootRef.current
     const res = removeLeaf(curRoot, targetPaneId)
     if (!res) return
@@ -462,7 +510,18 @@ export function useSplitWorkspaceController({
     }
   }, [secondaryPaneConfigs])
 
+  const handleCloseAutoTopBusSplit = useCallback(() => {
+    const paneId = autoTopBusPaneIdRef.current
+    if (!paneId) return
+    autoTopBusPaneIdRef.current = null
+    const ctrl = secondaryControllersRef.current.get(paneId)
+    if (ctrl && ctrl.getViewMode() !== 'top_bus') return
+    if (!listPaneIds(splitRootRef.current).includes(paneId)) return
+    handleCloseSplitPane(paneId)
+  }, [handleCloseSplitPane])
+
   const handleUnsplitAll = useCallback(() => {
+    autoTopBusPaneIdRef.current = null
     setSplitRoot(createSinglePaneTree())
     setPrimaryPaneMode('layout')
     setSecondaryPaneConfigs({})
@@ -549,6 +608,8 @@ export function useSplitWorkspaceController({
   ])
   return {
     handleOpenCtsTreeSplit,
+    handleOpenTopBusSplit,
+    handleCloseAutoTopBusSplit,
     handleTogglePaneViewMode,
     handleSplitPane,
     handleApplyCompareLayout,

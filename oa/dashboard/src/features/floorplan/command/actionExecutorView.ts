@@ -1245,7 +1245,7 @@ export async function executeViewCategoryAction(
           }
           if (host.setPaneViewMode) host.setPaneViewMode(pane.paneId, action.viewMode)
           else pane.setPaneViewMode?.(action.viewMode)
-          record(true, `창 ${pane.paneNumber} 뷰 모드 → ${action.viewMode === 'cts_tree' ? 'CTS 트리' : '레이아웃'}`)
+          record(true, `창 ${pane.paneNumber} 뷰 모드 → ${action.viewMode === 'cts_tree' ? 'CTS 트리' : action.viewMode === 'top_bus' ? 'TOP Bus' : '레이아웃'}`)
           break
         }
 

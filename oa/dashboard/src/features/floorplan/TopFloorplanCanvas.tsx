@@ -214,6 +214,7 @@ interface TopFloorplanCanvasProps {
   focusTarget?: { x: number; y: number; seq: number } | null
   fitSeq?: number
   onNotify?: (msg: string) => void
+  embeddedReadOnly?: boolean
 }
 
 function pointsAttr(pts: [number, number][], dieH: number): string {
@@ -334,6 +335,7 @@ export function TopFloorplanCanvas({
   focusTarget,
   fitSeq = 0,
   onNotify,
+  embeddedReadOnly = false,
 }: TopFloorplanCanvasProps) {
   const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
   const isDark = colorTheme === 'dark'
@@ -1316,7 +1318,7 @@ export function TopFloorplanCanvas({
           } else if (selectedInst !== sb.inst_name) {
             onSelectInst(sb.inst_name)
           }
-          openBlockContextMenu(e.clientX, e.clientY, sb)
+          if (!embeddedReadOnly) openBlockContextMenu(e.clientX, e.clientY, sb)
         }
       } else if (!drag.moved && drag.clearOnClick) {
         onSelectedSetChange(new Set(), '')
@@ -1590,6 +1592,7 @@ export function TopFloorplanCanvas({
 
   // Space-to-pan + unified Macro Place keyboard shortcuts
   useEffect(() => {
+    if (embeddedReadOnly) return
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
       if (target?.closest('input:not([type="range"]), textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"]')) return
@@ -2117,8 +2120,10 @@ export function TopFloorplanCanvas({
         onFitView={fitView}
         isFullscreen={isFullscreen}
         onToggleFullscreen={onToggleFullscreen}
+        embeddedReadOnly={embeddedReadOnly}
       />
 
+      {(!embeddedReadOnly || tool === 'ruler') && (
       <TopFloorplanPlacementSubbar
         plan={plan}
         tool={tool}
@@ -2165,6 +2170,7 @@ export function TopFloorplanCanvas({
         onRemoveLastRuler={handleRemoveLastRuler}
         onClearRulers={handleClearRulers}
       />
+      )}
 
       {/* Main SVG Interactive Stage */}
       <div

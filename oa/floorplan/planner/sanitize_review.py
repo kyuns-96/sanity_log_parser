@@ -546,9 +546,12 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         return out
 
     if action_type == "split.set_pane_view":
-        if raw.get("viewMode") not in ("layout", "cts_tree"):
+        vm = raw.get("viewMode")
+        if isinstance(vm, str) and vm.strip().lower() in ("top_bus", "topbus", "top-bus"):
+            vm = "top_bus"
+        if vm not in ("layout", "cts_tree", "top_bus"):
             return None
-        out["viewMode"] = raw["viewMode"]
+        out["viewMode"] = vm
         return out
 
     if action_type == "split.set_ratio":
@@ -1169,7 +1172,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
 
     if action_type == "checklist.save_template":
         op = raw.get("operation")
-        if op not in ("add_item", "toggle_item", "add_cts_items", "reset_defaults"):
+        if op not in ("add_item", "toggle_item", "reset_defaults"):
             return None
         out["operation"] = op
         if op == "add_item":

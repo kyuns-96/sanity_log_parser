@@ -121,12 +121,6 @@ function parseClauseToPlan(
       else if (/(data\s*chain|데이터\s*체인)/i.test(t)) itemQuery = 'data chain'
       else if (/\bcmu\b/i.test(t)) itemQuery = 'cmu'
       else if (/(hard\s*macro|하드\s*매크로|매크로\s*위치)/i.test(t)) itemQuery = 'hard macro'
-      else if (/(cts|클럭)/i.test(t) && /(bound|바운드|이탈)/i.test(t)) itemQuery = 'cts_bound_compliance'
-      else if (/(cts|클럭)/i.test(t) && /(depth|깊이|레벨)/i.test(t)) itemQuery = 'cts_depth_balance'
-      else if (/(cts|클럭)/i.test(t) && /(rout|배선|metal|ndr)/i.test(t)) itemQuery = 'cts_routing_layout'
-      else if (/(cts|클럭)/i.test(t) && /(skew|스큐|latency|레이턴시)/i.test(t)) itemQuery = 'cts_skew_latency'
-      else if (/(cts|클럭)/i.test(t) && /(longest|최장|generated|생성)/i.test(t)) itemQuery = 'cts_longest_path'
-      else if (/(cts|클럭)/i.test(t)) itemQuery = 'cts'
     }
 
     const baseTarget = {

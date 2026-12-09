@@ -1,5 +1,5 @@
 /** Executor for Category B Floorplan Review actions (Bounds, Blockages, Sandbox, Checklist, Review, AHB, Datapath, Confluence) & master executeFloorplanActions / Tier-2 executor. */
-import { BIST_CHECKLIST_ITEM_ID, DEFAULT_CTS_CHECKLIST_ITEMS, DEFAULT_SUBBLOCK_CHECKLIST_ITEMS, DEFAULT_TOP_CHECKLIST_ITEMS, applyMacroOrientOp, detectAhbSramsFromScene, evaluateSandboxState, flipOrientX, flipOrientY, orientBoxInPlace, orientedSize, type BlockageKind, type ChecklistTemplateItem, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type Orient, type ReviewPin } from '../floorplanApi'
+import { BIST_CHECKLIST_ITEM_ID, DEFAULT_SUBBLOCK_CHECKLIST_ITEMS, DEFAULT_TOP_CHECKLIST_ITEMS, applyMacroOrientOp, detectAhbSramsFromScene, evaluateSandboxState, flipOrientX, flipOrientY, orientBoxInPlace, orientedSize, type BlockageKind, type ChecklistTemplateItem, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type Orient, type ReviewPin } from '../floorplanApi'
 import {
   blockageBbox,
   createNewBlockage,
@@ -1816,9 +1816,6 @@ export async function executeConfirmedTier2Action(
     let nextItems: ChecklistTemplateItem[] = current
     if (action.operation === 'reset_defaults') {
       nextItems = (host.isTop ? DEFAULT_TOP_CHECKLIST_ITEMS : DEFAULT_SUBBLOCK_CHECKLIST_ITEMS).map(x => ({ ...x }))
-    } else if (action.operation === 'add_cts_items') {
-      const existingIds = new Set(current.map(x => x.id))
-      nextItems = [...current, ...DEFAULT_CTS_CHECKLIST_ITEMS.filter(x => !existingIds.has(x.id)).map(x => ({ ...x }))]
     } else if (action.operation === 'add_item') {
       const title = (action.title || '').trim()
       if (!title) return { ok: false, detail: '추가할 체크리스트 항목 제목이 필요합니다.' }

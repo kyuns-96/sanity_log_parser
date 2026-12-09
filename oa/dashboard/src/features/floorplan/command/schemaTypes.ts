@@ -207,7 +207,7 @@ export type FloorplanAction =
   | { type: 'split.unsplit_all' }
   | { type: 'split.swap' }
   | { type: 'split.set_camera_sync'; enabled: boolean }
-  | { type: 'split.set_pane_view'; viewMode: 'layout' | 'cts_tree'; pane?: PaneTarget }
+  | { type: 'split.set_pane_view'; viewMode: 'layout' | 'cts_tree' | 'top_bus'; pane?: PaneTarget }
   | { type: 'split.set_ratio'; branchId?: string; ratio: number }
   | { type: 'scope.switch_step'; step?: string; fpId?: string; pane?: PaneTarget }
   | { type: 'scope.set_compare'; step?: string | null; fpId?: string | null }
@@ -445,7 +445,7 @@ export type FloorplanAction =
   | { type: 'checklist.remove_custom_view'; viewIndex?: number; viewId?: string; caption?: string }
   | {
       type: 'checklist.save_template'
-      operation: 'add_item' | 'toggle_item' | 'add_cts_items' | 'reset_defaults'
+      operation: 'add_item' | 'toggle_item' | 'reset_defaults'
       title?: string
       category?: string
       itemId?: string
