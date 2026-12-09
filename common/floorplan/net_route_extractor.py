@@ -15,7 +15,6 @@ from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
 import logging
-import math
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -23,7 +22,6 @@ import re
 import sys
 import time
 from typing import Any, Literal
-import zlib
 
 from ._rust_accel import get_rust_accel
 from .def_mbist_extractor import _split_semicolon_ranges
@@ -36,20 +34,14 @@ from .net_route_pack import (
     DEFAULT_CDC_MAX_RAW_BYTES,
     DEFAULT_CDC_MIN_RAW_BYTES,
     NET_ROUTE_ARTIFACT_TYPE_CHUNK,
-    NET_ROUTE_ARTIFACT_TYPE_INDEX,
-    NetRouteChunkRef,
     NetRouteNdrRule,
-    NetRoutePackIndex,
-    NetRoutePackTotals,
     _build_width_lookup_tables,
     _can_use_fork_pool,
     _compress_payload,
-    _default_via_key_sort_key,
     _fold_calibration_frequencies,
-    _format_default_via_key,
     build_net_route_pack_from_shards,
     calibrate_default_via_map_from_shards,
-    format_via_filter_log,
+    finalize_net_route_pack,
     pack_net_route_frame,
 )
 from .net_route_worker import parse_def_nets_into_shards
@@ -88,56 +80,7 @@ _VIA_PAIR_HINT_RE = re.compile(r"(?:VIA|V|M)(\d+)[_-]?(?:M)?(\d+)", re.IGNORECAS
 _VIA_SINGLE_LAYER_HINT_RE = re.compile(r"^(?:VIA|V)(\d+)(?:[^0-9]|$)", re.IGNORECASE)
 _SKIP_SEC_START_RE = re.compile(rb"(?im)^[ \t]*(COMPONENTS|SPECIALNETS)\b")
 _SKIP_SEC_END_RE = re.compile(rb"(?im)^[ \t]*END[ \t]+(COMPONENTS|SPECIALNETS)\b")
-
-# Fast net-record splitter inside DEF NETS section:
-# Each net starts with `- <netName>` and ends at `;`.
-_NET_USE_RE = re.compile(rb"\+\s*USE\s+([A-Za-z0-9_]+)", re.IGNORECASE)
-_NET_NDR_RE = re.compile(rb"\+\s*NONDEFAULTRULE\s+([A-Za-z0-9_./\\-]+)", re.IGNORECASE)
-_FIRST_ROUTE_CLAUSE_RE = re.compile(rb"\+\s*(?:ROUTED|FIXED|COVER)\s+", re.IGNORECASE)
-_ROUTE_START_KEYWORDS = frozenset({b"ROUTED", b"FIXED", b"COVER"})
-_ROUTE_EXIT_CLAUSES = frozenset({
-    b"USE", b"SOURCE", b"WEIGHT", b"PROPERTY", b"NONDEFAULTRULE", b"SHIELDNET",
-    b"ORIGINAL", b"PATTERN", b"ESTCAP", b"XTALK", b"FIXEDBUMP", b"SUBNET",
-    b"VPIN", b"NOSHIELD",
-})
-_PARALLEL_NETS_ROUTE_MIN_BYTES = 4 * 1024 * 1024
 _GZ_NETS_BLOCK_BYTES = 4 * 1024 * 1024
-
-# Route clause tokenizer for one net statement:
-# - group 1: `+ ROUTED|FIXED|COVER <layer>`
-# - group 2: `NEW <layer>`
-# - group 3: `TAPERRULE <rule>`
-# - group 4: `TAPER`
-# - group 5: `VIRTUAL`
-# - group 6, 7: `( <x|*> <y|*> [ext] )`
-# - group 8: bare identifier (potential via name or keyword)
-# - `RECT ( ... )` / `MASK <n>` / `STYLE <n>` / `SHAPE <tok>` / `DO <n> BY <n> STEP <n> <n>` skipped cleanly
-_NET_ROUTE_DETAIL_RE = re.compile(
-    rb"\+\s*(?:ROUTED|FIXED|COVER)\s+([A-Za-z0-9_./\\-]+)"
-    rb"|\bNEW\s+([A-Za-z0-9_./\\-]+)"
-    rb"|\bTAPERRULE\s+([A-Za-z0-9_./\\-]+)"
-    rb"|(\bTAPER\b)"
-    rb"|(\bVIRTUAL\b)"
-    rb"|\bRECT\s*\([^)]*\)(?:\s*\([^)]*\))?"
-    rb"|\bMASK\s+\d+"
-    rb"|\bSTYLE\s+\d+"
-    rb"|\bSHAPE\s+[A-Za-z0-9_]+"
-    rb"|\bDO\s+\d+\s+BY\s+\d+(?:\s+STEP\s+[+-]?\d+\s+[+-]?\d+)?"
-    rb"|\(\s*([+-]?\d+|\*)\s+([+-]?\d+|\*)(?:\s+[+-]?\d+)?\s*\)"
-    rb"|\+\s*(?:USE|SOURCE|WEIGHT|PROPERTY|NONDEFAULTRULE|SHIELDNET|ORIGINAL|PATTERN|ESTCAP|XTALK|FIXEDBUMP|SUBNET|VPIN|NOSHIELD)\b"
-    rb"|;"
-    rb"|([A-Za-z_\\][A-Za-z0-9_./\\$-]*)",
-    re.IGNORECASE,
-)
-
-_VIA_SKIP_KEYWORDS = frozenset({
-    b"N", b"S", b"E", b"W", b"FN", b"FS", b"FE", b"FW",
-    b"ROUTED", b"FIXED", b"COVER", b"NEW", b"TAPER", b"TAPERRULE",
-    b"VIRTUAL", b"RECT", b"MASK", b"STYLE", b"SHAPE", b"DO", b"BY", b"STEP",
-    b"MUSTJOIN", b"ORIGINAL", b"USE", b"SOURCE", b"WEIGHT", b"PROPERTY",
-    b"NONDEFAULTRULE", b"SHIELDNET", b"PATTERN", b"ESTCAP", b"XTALK",
-    b"FIXEDBUMP", b"SUBNET", b"VPIN", b"NOSHIELD", b"PIN",
-})
 
 
 def _unescape_def_name(raw: bytes) -> str:
@@ -497,32 +440,6 @@ def _resolve_via_entries(
     return ((cur_layer_idx, cur_layer_idx, None, None),), "cur_layer"
 
 
-def _infer_via_pair_indices(
-    via_name: str,
-    *,
-    cur_layer_idx: int,
-    next_layer_idx: int | None,
-    via_layer_pairs: dict[str, tuple[str, str]],
-    layer_idx_by_name: dict[str, int],
-    layer_idx_by_num: dict[int, int],
-    metal_count: int,
-) -> tuple[int, int]:
-    """Resolve a via master's `(from_layer_idx, to_layer_idx)` with DEF VIAS -> context -> built-in hint -> cur_layer."""
-    layer_idx_by_upper = {nm.upper(): i for nm, i in layer_idx_by_name.items()}
-    entries, _ = _resolve_via_entries(
-        via_name,
-        cur_layer_idx=cur_layer_idx,
-        next_layer_idx=next_layer_idx,
-        resolver_entries=None,
-        via_layer_pairs=via_layer_pairs,
-        layer_idx_by_name=layer_idx_by_name,
-        layer_idx_by_upper=layer_idx_by_upper,
-        layer_idx_by_num=layer_idx_by_num,
-        metal_count=metal_count,
-    )
-    return entries[0][0], entries[0][1]
-
-
 def format_via_resolution_log(stats: dict[str, int]) -> str:
     """Format a compact, non-sensitive comparison summary of via layer resolution paths."""
     total = max(0, int(stats.get("total", 0)))
@@ -547,114 +464,6 @@ def format_via_resolution_log(stats: dict[str, int]) -> str:
         hint_diff = int(stats.get("resolver_vs_hint_diff", 0))
         msg += f" | resolver_vs_hint_diff={hint_diff:,}/{hint_cmp:,} ({100.0 * hint_diff / hint_cmp:.1f}%)"
     return msg
-
-
-def _rasterize_segment_to_grid(
-    *,
-    grid: array,
-    stat: list[int],
-    ax: int,
-    ay: int,
-    nx: int,
-    ny: int,
-    cols: int,
-    rows: int,
-    x0_dbu: float,
-    y0_dbu: float,
-    x1_dbu: float,
-    y1_dbu: float,
-    bin_w_dbu: float,
-    bin_h_dbu: float,
-    inv_bin_w: float,
-    inv_bin_h: float,
-    int_bin_w: int,
-    int_bin_h: int,
-) -> None:
-    """Exact same DBU length rasterization as `routing_extractor._accumulate_nets_bytes`."""
-    max_gx = cols - 1
-    max_gy = rows - 1
-    if ay == ny:
-        if ax != nx and y0_dbu <= ay <= y1_dbu:
-            lo = ax if ax < nx else nx
-            hi = nx if ax < nx else ax
-            if hi > x0_dbu and lo < x1_dbu:
-                if lo < x0_dbu:
-                    lo = int(x0_dbu)
-                if hi > x1_dbu:
-                    hi = int(x1_dbu)
-                seg_len = hi - lo
-                if seg_len > 0:
-                    stat[0] += 1
-                    stat[1] += seg_len
-                    gy = int((ay - y0_dbu) * inv_bin_h)
-                    gy = max_gy if gy > max_gy else (0 if gy < 0 else gy)
-                    gx0 = int((lo - x0_dbu) * inv_bin_w)
-                    gx1 = int((hi - x0_dbu) * inv_bin_w)
-                    gx0 = max_gx if gx0 > max_gx else (0 if gx0 < 0 else gx0)
-                    gx1 = max_gx if gx1 > max_gx else (0 if gx1 < 0 else gx1)
-                    roff = gy * cols
-                    if gx0 == gx1:
-                        grid[roff + gx0] += seg_len
-                    else:
-                        e0 = int(x0_dbu + (gx0 + 1) * bin_w_dbu) - lo
-                        if e0 > 0:
-                            grid[roff + gx0] += e0
-                        e1 = hi - int(x0_dbu + gx1 * bin_w_dbu)
-                        if e1 > 0:
-                            grid[roff + gx1] += e1
-                        for gx in range(gx0 + 1, gx1):
-                            grid[roff + gx] += int_bin_w
-    elif ax == nx:
-        if x0_dbu <= ax <= x1_dbu:
-            lo = ay if ay < ny else ny
-            hi = ny if ay < ny else ay
-            if hi > y0_dbu and lo < y1_dbu:
-                if lo < y0_dbu:
-                    lo = int(y0_dbu)
-                if hi > y1_dbu:
-                    hi = int(y1_dbu)
-                seg_len = hi - lo
-                if seg_len > 0:
-                    stat[0] += 1
-                    stat[2] += seg_len
-                    gx = int((ax - x0_dbu) * inv_bin_w)
-                    gx = max_gx if gx > max_gx else (0 if gx < 0 else gx)
-                    gy0 = int((lo - y0_dbu) * inv_bin_h)
-                    gy1 = int((hi - y0_dbu) * inv_bin_h)
-                    gy0 = max_gy if gy0 > max_gy else (0 if gy0 < 0 else gy0)
-                    gy1 = max_gy if gy1 > max_gy else (0 if gy1 < 0 else gy1)
-                    if gy0 == gy1:
-                        grid[gy0 * cols + gx] += seg_len
-                    else:
-                        e0 = int(y0_dbu + (gy0 + 1) * bin_h_dbu) - lo
-                        if e0 > 0:
-                            grid[gy0 * cols + gx] += e0
-                        e1 = hi - int(y0_dbu + gy1 * bin_h_dbu)
-                        if e1 > 0:
-                            grid[gy1 * cols + gx] += e1
-                        for gy in range(gy0 + 1, gy1):
-                            grid[gy * cols + gx] += int_bin_h
-    else:
-        dx = nx - ax
-        dy = ny - ay
-        seg_len = int(round(math.hypot(dx, dy)))
-        if seg_len > 0:
-            stat[0] += 1
-            if abs(dx) >= abs(dy):
-                stat[1] += seg_len
-            else:
-                stat[2] += seg_len
-            steps = max(1, min(64, int(max(abs(dx) * inv_bin_w, abs(dy) * inv_bin_h)) + 1))
-            part_len = max(1, seg_len // steps)
-            for s_i in range(steps):
-                t = (s_i + 0.5) / steps
-                sx = ax + dx * t
-                sy = ay + dy * t
-                if x0_dbu <= sx <= x1_dbu and y0_dbu <= sy <= y1_dbu:
-                    gx = int((sx - x0_dbu) * inv_bin_w)
-                    gy = int((sy - y0_dbu) * inv_bin_h)
-                    if 0 <= gx <= max_gx and 0 <= gy <= max_gy:
-                        grid[gy * cols + gx] += part_len
 
 
 def extract_def_net_routes_and_routing_pack(
@@ -1312,48 +1121,7 @@ def extract_def_net_routes_and_routing_pack(
                 )
             )
         via_filter_stats = dict(rs_enc["via_filter_stats"])
-        if via_filter_stats.get("total", 0) > 0:
-            logger.info("%s", format_via_filter_log(via_filter_stats))
-
-        chunk_refs = [
-            NetRouteChunkRef(
-                chunk_no=c.chunk_no,
-                sha256=c.sha256,
-                byte_length=len(c.framed_bytes),
-                raw_byte_length=c.raw_byte_length,
-                codec=c.codec,
-                net_count=c.net_count,
-                seg_count=c.seg_count,
-                via_exception_count=c.via_exception_count,
-                first_net=c.first_net,
-                last_net=c.last_net,
-                bbox_um=c.bbox_um,
-                layer_mask=c.layer_mask,
-                tile_mask_hex=f"{c.tile_mask:016x}" if c.tile_mask else None,
-                tile_mask_16_hex=f"{c.tile_mask_16:064x}" if c.tile_mask_16 else None,
-                spatial_bucket=c.spatial_bucket,
-                net_bloom_b64=c.net_bloom_b64,
-                prefix_bloom_b64=c.prefix_bloom_b64,
-            )
-            for c in built_chunks
-        ]
-        pid_hasher = sha256()
-        pid_hasher.update(fp_ver.encode("utf-8"))
-        pid_hasher.update(b"\0")
-        pid_hasher.update((design_stage or "").encode("utf-8"))
-        for c in built_chunks:
-            pid_hasher.update(bytes.fromhex(c.sha256))
-        pack_id = f"net-{pid_hasher.hexdigest()[:16]}"
-
-        default_via_str = {
-            _format_default_via_key(k): vm
-            for k, vm in sorted(default_via_by_layer_pair.items(), key=lambda kv: _default_via_key_sort_key(kv[0]))
-        }
-        h_total = int(rs_enc["h_total"])
-        v_total = int(rs_enc["v_total"])
-        d_total = int(rs_enc["d_total"])
-        index = NetRoutePackIndex(
-            pack_id=pack_id,
+        built_net_pack = finalize_net_route_pack(
             fp_ver=fp_ver,
             design_stage=design_stage,
             design_name=scene.design_name,
@@ -1362,40 +1130,24 @@ def extract_def_net_routes_and_routing_pack(
             die_bbox_um=scene.die_bbox,
             dbu_per_micron=dbu,
             coord_gcd_dbu=1,
-            metal_layers=list(sorted_metals),
-            layer_default_widths_um=[round(float(w), 5) for w in layer_default_widths_um],
-            ndr_rules=list(ndr_rules),
-            taper_widths_um=[round(float(w), 5) for w in taper_widths_um],
-            via_masters=list(via_masters),
-            default_via_by_layer_pair=default_via_str,
+            metal_layers=sorted_metals,
+            layer_default_widths_um=layer_default_widths_um,
+            ndr_rules=ndr_rules,
+            taper_widths_um=taper_widths_um,
+            via_masters=via_masters,
+            default_via_by_layer_pair=default_via_by_layer_pair,
             chunk_order=chunk_order,
-            chunks=chunk_refs,
-            totals=NetRoutePackTotals(
-                net_count=int(rs_enc["total_nets"]),
-                segment_count=h_total + v_total + d_total,
-                h_segment_count=h_total,
-                v_segment_count=v_total,
-                diag_segment_count=d_total,
-                via_total_count=int(rs_enc["via_total"]),
-                via_exception_count=int(rs_enc["via_exc_total"]),
-                ndr_net_count=int(rs_enc["ndr_net_total"]),
-                taper_exception_count=int(rs_enc["taper_total"]),
-                chunk_count=len(built_chunks),
-                compressed_chunk_bytes=sum(len(c.framed_bytes) for c in built_chunks),
-                uncompressed_chunk_bytes=sum(c.raw_byte_length for c in built_chunks),
-                total_wirelength_um=round(float(rs_enc["wirelen_q"]) * scale_to_um, 2),
-            ),
-        )
-        index_json = index.model_dump_json().encode("utf-8")
-        index_body = zlib.compress(index_json, level=6)
-        index_bytes = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_INDEX, index_body, codec="zlib")
-        index_sha = sha256(index_bytes).hexdigest()
-        built_net_pack = BuiltNetRoutePack(
-            index=index,
-            index_bytes=index_bytes,
-            index_sha256=index_sha,
-            chunks=built_chunks,
-            via_resolution_stats=dict(via_resolution_stats),
+            built_chunks=built_chunks,
+            net_count=int(rs_enc["total_nets"]),
+            h_total=int(rs_enc["h_total"]),
+            v_total=int(rs_enc["v_total"]),
+            d_total=int(rs_enc["d_total"]),
+            via_total=int(rs_enc["via_total"]),
+            via_exc_total=int(rs_enc["via_exc_total"]),
+            ndr_net_total=int(rs_enc["ndr_net_total"]),
+            taper_total=int(rs_enc["taper_total"]),
+            total_wirelength_um=round(float(rs_enc["wirelen_q"]) * scale_to_um, 2),
+            via_resolution_stats=via_resolution_stats,
             via_filter_stats=via_filter_stats,
         )
         t_enc_sec = time.perf_counter() - t_enc0

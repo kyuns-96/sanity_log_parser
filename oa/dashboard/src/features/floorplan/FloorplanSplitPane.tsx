@@ -32,24 +32,21 @@ import {
 } from './designSteps'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import type { DensityMapMode } from './densityMap'
-import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from './cellPack'
-import {
-  buildDemoCellNamePackStore,
-  loadCellNamePackStore,
-  type CellKindFilter,
-  type CellNamePackStore,
-  type ResolvedCellNameEntry,
+import type { CellPackStore } from './cellPack'
+import type {
+  CellKindFilter,
+  CellNamePackStore,
+  ResolvedCellNameEntry,
 } from './cellNamePack'
-import { buildDemoPinPackStore, loadPinPackStore, type PinPackStore } from './pinPack'
-import { buildDemoRoutingPackStore, loadRoutingPackStore, type RoutingPackStore } from './routingPack'
+import type { PinPackStore } from './pinPack'
+import type { RoutingPackStore } from './routingPack'
 import {
   DEFAULT_CTS_VIEW_STATE,
-  buildDemoCtsPackStore,
-  loadCtsPackStore,
   type CtsColorMode,
   type CtsPackStore,
   type CtsViewState,
 } from './ctsPack'
+import { useCoreFloorplanPackLoaders } from './page/useFloorplanPackLoaders'
 import {
   floorplanRequest,
   type ColorBy,
@@ -844,353 +841,32 @@ export function SecondarySplitPane({
     return () => ctrl.abort()
   }, [authRequest, catalog, demo, paneMode, project?.process, selectedFpId, selectedUploadId])
 
-  // Load CellPackStore
-  useEffect(() => {
-    const sc = detail?.scene
-    const cp = detail?.cell_pack
-    if (!sc || (!demo && !cp)) {
-      setCellPackLoading(false)
-      setCellPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    if (demo) {
-      setCellPackLoading(false)
-      const demoStore = buildDemoCellPackStore(sc)
-      setCellPackStore(prev => {
-        prev?.dispose()
-        return demoStore
-      })
-      return () => demoStore.dispose()
-    }
-    if (!cp) return
-    const ctrl = new AbortController()
-    let activeStore: CellPackStore | null = null
-    setCellPackLoading(true)
-    setCellPackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await authRequest<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadCellPackStore(cp, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        activeStore = store
-        setCellPackStore(prev => {
-          prev?.dispose()
-          return store
-        })
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setCellPackStore(null)
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setCellPackLoading(false)
-      })
-    return () => {
-      ctrl.abort()
-      activeStore?.dispose()
-    }
-  }, [authRequest, demo, detail?.cell_pack, detail?.scene])
-
-  useEffect(() => {
-    if (!cellPackStore) {
-      setCellPackStreaming(false)
-      return
-    }
-    let showTimer: number | null = null
-    let hideTimer: number | null = null
-    let shown = false
-    const unsub = cellPackStore.subscribePendingLoads(pending => {
-      if (pending) {
-        if (hideTimer !== null) {
-          window.clearTimeout(hideTimer)
-          hideTimer = null
-        }
-        if (!shown && showTimer === null) {
-          showTimer = window.setTimeout(() => {
-            showTimer = null
-            shown = true
-            setCellPackStreaming(true)
-          }, 350)
-        }
-      } else {
-        if (showTimer !== null) {
-          window.clearTimeout(showTimer)
-          showTimer = null
-        }
-        if (shown && hideTimer === null) {
-          hideTimer = window.setTimeout(() => {
-            hideTimer = null
-            shown = false
-            setCellPackStreaming(false)
-          }, 260)
-        }
-      }
-    })
-    return () => {
-      if (showTimer !== null) window.clearTimeout(showTimer)
-      if (hideTimer !== null) window.clearTimeout(hideTimer)
-      unsub()
-    }
-  }, [cellPackStore])
-
-  // Load CellNamePackStore (index only upfront; blocks fetched on-demand via slice)
-  useEffect(() => {
-    const sc = detail?.scene
-    const cnp = detail?.cell_name_pack
-    setHighlightedCell(null)
-    setCellKindFilter('all')
-    if (!sc || (!demo && !cnp)) {
-      setCellNamePackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    if (demo) {
-      const demoNames = buildDemoCellNamePackStore(sc, cellPackStore)
-      setCellNamePackStore(prev => {
-        prev?.dispose()
-        return demoNames
-      })
-      return () => demoNames.dispose()
-    }
-    if (!cnp) return
-    const ctrl = new AbortController()
-    let activeStore: CellNamePackStore | null = null
-    setCellNamePackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await authRequest<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    const fetchArtifactSlice = async (
-      artifactId: string,
-      byteOffset: number,
-      byteLength: number,
-      sig?: AbortSignal,
-    ): Promise<ArrayBuffer> => {
-      const blob = await authRequest<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content?offset=${byteOffset}&length=${byteLength}`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadCellNamePackStore(cnp, fetchArtifactBytes, fetchArtifactSlice, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        activeStore = store
-        setCellNamePackStore(prev => {
-          prev?.dispose()
-          return store
-        })
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setCellNamePackStore(null)
-      })
-    return () => {
-      ctrl.abort()
-      activeStore?.dispose()
-    }
-  }, [authRequest, demo, detail?.cell_name_pack, detail?.scene, cellPackStore])
-
-  // Load PinPackStore (DAFPPIN1 v1 physical pin geometry & orientation)
-  useEffect(() => {
-    const sc = detail?.scene
-    const pp = detail?.pin_pack
-    if (!sc || (!demo && !pp)) {
-      setPinPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    if (demo) {
-      if (!pp) {
-        setPinPackStore(prev => {
-          prev?.dispose()
-          return null
-        })
-        return
-      }
-      const demoPins = buildDemoPinPackStore(sc, cellPackStore)
-      setPinPackStore(prev => {
-        prev?.dispose()
-        return demoPins
-      })
-      return () => demoPins.dispose()
-    }
-    if (!pp) return
-    const ctrl = new AbortController()
-    let activeStore: PinPackStore | null = null
-    setPinPackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await authRequest<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadPinPackStore(pp, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        activeStore = store
-        setPinPackStore(prev => {
-          prev?.dispose()
-          return store
-        })
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setPinPackStore(null)
-      })
-    return () => {
-      ctrl.abort()
-      activeStore?.dispose()
-    }
-  }, [authRequest, demo, detail?.pin_pack, detail?.scene, cellPackStore])
-
-  // Load CtsPackStore
-  useEffect(() => {
-    const sc = detail?.scene
-    const ctsSummary = detail?.cts_pack
-    setCtsView({ ...DEFAULT_CTS_VIEW_STATE })
-    setCtsPanelTab(prev => (stateRef.current.paneMode === 'cts_tree' && prev === 'sinks' ? 'sinks' : 'overview'))
-    setCtsHoveredNodeId(null)
-    setCtsHoveredSinkIdx(null)
-    if (!sc || !ctsSummary) {
-      setCtsPackLoading(false)
-      setCtsPackStore(null)
-      return
-    }
-    if (demo) {
-      setCtsPackLoading(false)
-      const demoStore = buildDemoCtsPackStore(sc)
-      setCtsPackStore(demoStore)
-      const rec = demoStore.getRecommendedColorMode()
-      setCtsView(prev => (!prev.enabled && prev.colorBy === 'depth' ? { ...prev, colorBy: rec } : prev))
-      return
-    }
-    const ctrl = new AbortController()
-    setCtsPackLoading(true)
-    setCtsPackStore(null)
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await authRequest<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadCtsPackStore(ctsSummary, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (!ctrl.signal.aborted) {
-          setCtsPackStore(store)
-          const rec = store.getRecommendedColorMode()
-          setCtsView(prev => (!prev.enabled && prev.colorBy === 'depth' ? { ...prev, colorBy: rec } : prev))
-        }
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setCtsPackStore(null)
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setCtsPackLoading(false)
-      })
-    return () => ctrl.abort()
-  }, [authRequest, demo, detail?.cts_pack, detail?.scene])
-
-  useEffect(() => {
-    setRoutingPackRequested(false)
-  }, [detail?.routing_pack?.pack_id])
-
-  const routingPackNeeded = Boolean(
-    detail?.routing_pack && (demo || routingPackRequested || activeDensityMap === 'routing_density'),
-  )
-
-  // Load RoutingPackStore lazily only when Routing Density is actually used
-  useEffect(() => {
-    const sc = detail?.scene
-    const rtgSummary = detail?.routing_pack
-    if (!sc || !rtgSummary || !routingPackNeeded) {
-      setRoutingPackStore(prev => {
-        prev?.dispose()
-        return null
-      })
-      return
-    }
-    if (demo) {
-      setRoutingPackStore(prev => {
-        prev?.dispose()
-        return buildDemoRoutingPackStore(sc, rtgSummary.grid_cols || 512)
-      })
-      return
-    }
-    const ctrl = new AbortController()
-    let createdStore: RoutingPackStore | null = null
-    setRoutingPackStore(prev => {
-      prev?.dispose()
-      return null
-    })
-    const fetchArtifactBytes = async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
-      const blob = await authRequest<Blob>(
-        `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-        undefined,
-        'blob',
-        sig,
-      )
-      return blob.arrayBuffer()
-    }
-    void loadRoutingPackStore(rtgSummary, fetchArtifactBytes, ctrl.signal)
-      .then(store => {
-        if (ctrl.signal.aborted) {
-          store.dispose()
-          return
-        }
-        createdStore = store
-        setRoutingPackStore(store)
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setRoutingPackStore(null)
-      })
-    return () => {
-      ctrl.abort()
-      createdStore?.dispose()
-    }
-  }, [authRequest, demo, detail?.routing_pack, detail?.scene, routingPackNeeded])
+  useCoreFloorplanPackLoaders({
+    demo,
+    request: authRequest,
+    detail,
+    cellPackStore,
+    setCellPackLoading,
+    setCellPackStore,
+    setCellPackStreaming,
+    setHighlightedCell,
+    setCellKindFilter,
+    setCellNamePackStore,
+    setPinPackStore,
+    setCtsView,
+    setCtsPackLoading,
+    setCtsPackStore,
+    onResetCtsUi: () => {
+      setCtsPanelTab(prev => (stateRef.current.paneMode === 'cts_tree' && prev === 'sinks' ? 'sinks' : 'overview'))
+      setCtsHoveredNodeId(null)
+      setCtsHoveredSinkIdx(null)
+    },
+    setRoutingPackRequested,
+    routingPackRequested,
+    activeDensityMap,
+    setRoutingPackStore,
+    requireCellPackSummaryInDemo: false,
+  })
 
   const activeIsTop = detail ? detail.fp_version.scope_kind === 'top' : isTopBlock
   const blockUploads = useMemo(

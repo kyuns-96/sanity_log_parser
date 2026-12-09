@@ -6,55 +6,6 @@
   flex-direction: column;
   flex-shrink: 0;
 }
-.fp-cts-dock-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface-subtle);
-  flex-wrap: wrap;
-}
-.fp-cts-dock-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 12px;
-}
-.fp-cts-clk-pills { display: inline-flex; gap: 4px; flex-wrap: wrap; }
-.fp-cts-clk-pills button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  cursor: pointer;
-}
-.fp-cts-clk-pills button i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.fp-cts-clk-pills button span { color: var(--text-muted); font-size: 10px; }
-.fp-cts-clk-pills button.is-active {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  color: var(--ink);
-  font-weight: 700;
-}
-.fp-cts-kpis {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-.fp-cts-kpis b { color: var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.fp-cts-kpis .is-danger, .fp-cts-kpis .is-danger b { color: #dc2626; }
-.fp-cts-dock-actions { display: inline-flex; align-items: center; gap: 6px; }
 .fp-cts-reset-btn {
   display: inline-flex;
   align-items: center;
@@ -68,19 +19,6 @@
   font-weight: 600;
   cursor: pointer;
 }
-.fp-cts-dock-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(260px, 1fr);
-  min-height: 222px;
-  max-height: 238px;
-}
-.fp-cts-tree-pane, .fp-cts-hist-pane {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 6px 10px 8px;
-}
-.fp-cts-tree-pane { border-right: 1px solid var(--line); }
 .fp-cts-pane-meta {
   display: flex;
   align-items: center;
@@ -96,14 +34,6 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--ink);
   font-size: 10.5px;
-}
-.fp-cts-tree-scroll {
-  overflow-x: auto;
-  overflow-y: hidden;
-  flex: 1;
-  background: var(--fp-paper, #f8fafc);
-  border: 1px solid var(--line);
-  border-radius: 6px;
 }
 .fp-cts-tree-viewport {
   position: relative;
@@ -367,7 +297,6 @@
 .fp-pill.is-danger { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-line); }
 
 /* Sink Pins & Clock Tree Analysis Window */
-.fp-cts-dock-tabs button { display: inline-flex; align-items: center; gap: 4px; }
 .fp-cts-corner-pill {
   display: inline-flex;
   align-items: center;
@@ -380,42 +309,6 @@
   color: var(--text-muted);
 }
 .fp-cts-corner-pill b { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink); }
-.fp-cts-sinks-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1.85fr) minmax(270px, 1fr);
-  height: 264px;
-  min-height: 220px;
-}
-.fp-cts-fc-tree-body {
-  display: grid;
-  grid-template-columns: minmax(410px, 1.08fr) minmax(0, 1.62fr);
-  height: 264px;
-  min-height: 220px;
-}
-.fp-cts-cta-table-pane {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  border-right: 1px solid var(--line);
-  padding: 6px 8px;
-  gap: 5px;
-}
-.fp-cts-fc-graph-pane {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  padding: 6px 10px;
-  gap: 5px;
-}
-.fp-cts-cta-legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 10px;
-  color: var(--text-muted);
-}
 .fp-cts-mg-badge {
   display: inline-flex;
   align-items: center;
@@ -450,12 +343,6 @@
 .fp-cts-exp-btn:hover { color: var(--ink); }
 .fp-cts-cta-tbl td.is-cta-sg { padding-left: 24px; color: var(--text-secondary); }
 .fp-cts-cta-tbl tr.is-sg-row { background: color-mix(in srgb, var(--surface-subtle) 55%, var(--surface)); }
-.fp-cts-graph-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .fp-cts-inline-chk {
   display: inline-flex;
   align-items: center;
@@ -552,13 +439,6 @@
 }
 .fp-cts-skew-lbl.is-early { fill: #1d4ed8; }
 .fp-cts-skew-lbl.is-late { fill: #dc2626; }
-.fp-cts-sinks-table-pane {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  border-right: 1px solid var(--line);
-}
 .fp-cts-sinks-toolbar {
   display: flex;
   align-items: center;
@@ -810,16 +690,6 @@
 .fp-cts-path-tbl tbody td { padding: 2.5px 6px; white-space: nowrap; }
 .fp-cts-path-tbl tbody td.is-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .fp-cts-path-tbl tbody td.is-muted { color: var(--text-muted); }
-.fp-cts-sink-empty-detail {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 8px;
-  padding: 6px;
-}
-.fp-cts-sink-empty-detail strong { font-size: 12px; color: var(--ink); }
-.fp-cts-sink-empty-detail p { margin: 0; font-size: 11px; color: var(--text-muted); line-height: 1.45; }
 .fp-cts-quick-jumps { display: flex; flex-wrap: wrap; gap: 5px; }
 .fp-cts-quick-jumps button {
   padding: 4px 8px;
@@ -881,12 +751,6 @@
 }
 
 /* Multi-level Clock Hierarchy (M -> G -> G) Picker, Collapsible Tree, Breadcrumb & Domain Tree Diagram */
-.fp-cts-clk-picker {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
 .fp-cts-clk-select {
   height: 24px;
   max-width: 280px;
@@ -901,7 +765,6 @@
   cursor: pointer;
 }
 .fp-cts-clk-select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
-.fp-cts-kpi-sub { font-style: normal; font-weight: 500; color: var(--text-muted); }
 
 .fp-cts-clk-chain {
   display: flex;

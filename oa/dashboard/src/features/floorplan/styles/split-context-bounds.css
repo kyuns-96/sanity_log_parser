@@ -1035,13 +1035,6 @@
   overflow: hidden;
 }
 
-.fp-ubound-badge-rect {
-  fill: rgba(255, 255, 255, 0.95);
-}
-:root[data-theme='dark'] .fp-ubound-badge-rect {
-  fill: rgba(15, 23, 42, 0.92);
-}
-
 .fp-ubound-handle-mark {
   opacity: 0.85;
   transition: opacity 120ms ease;
@@ -1572,8 +1565,6 @@
   justify-content: flex-end;
   gap: 4px;
 }
-
-
 
 /* ── Editable Placement Blockages (Soft / Hard / Partial) & Macro Halo Editing ── */
 .fp-blockage-overlay {

@@ -1248,6 +1248,87 @@ function computeUnifiedVtMap(
     return totLv
   }
 
+  const createVtBinAcc = () => {
+    const lvtRegBins = new Float32Array(totalBins)
+    const rvtRegBins = new Float32Array(totalBins)
+    const hvtRegBins = new Float32Array(totalBins)
+    const lvtLlpBins = new Float32Array(totalBins)
+    const rvtLlpBins = new Float32Array(totalBins)
+    const hvtLlpBins = new Float32Array(totalBins)
+    const lvtBins = new Float32Array(totalBins)
+    const rvtBins = new Float32Array(totalBins)
+    const hvtBins = new Float32Array(totalBins)
+    let peakLvt = 0
+    let focusPeak = 0
+    let sumLvtReg = 0
+    let sumRvtReg = 0
+    let sumHvtReg = 0
+    let sumLvtLlp = 0
+    let sumRvtLlp = 0
+    let sumHvtLlp = 0
+    let weightTotal = 0
+    let nearBins = 0
+    let overBins = 0
+    return {
+      lvtRegBins, rvtRegBins, hvtRegBins, lvtLlpBins, rvtLlpBins, hvtLlpBins,
+      recordBin(
+        bi: number,
+        lvR: number,
+        rvR: number,
+        hvR: number,
+        lvL: number,
+        rvL: number,
+        hvL: number,
+        includeStats: boolean,
+        statWeight: number,
+      ) {
+        const totLv = Math.min(1, lvR + lvL)
+        const totRv = Math.min(1, rvR + rvL)
+        const totHv = Math.min(1, hvR + hvL)
+        lvtRegBins[bi] = lvR
+        rvtRegBins[bi] = rvR
+        hvtRegBins[bi] = hvR
+        lvtLlpBins[bi] = lvL
+        rvtLlpBins[bi] = rvL
+        hvtLlpBins[bi] = hvL
+        lvtBins[bi] = totLv
+        rvtBins[bi] = totRv
+        hvtBins[bi] = totHv
+        if (includeStats) {
+          const evalLv = pickTargetEvalVal(lvR, lvL, totLv)
+          const fVal = pickFocusVal(lvR, rvR, hvR, lvL, rvL, hvL, totLv)
+          if (evalLv > peakLvt) peakLvt = evalLv
+          if (fVal > focusPeak) focusPeak = fVal
+          sumLvtReg += lvR * statWeight
+          sumRvtReg += rvR * statWeight
+          sumHvtReg += hvR * statWeight
+          sumLvtLlp += lvL * statWeight
+          sumRvtLlp += rvL * statWeight
+          sumHvtLlp += hvL * statWeight
+          weightTotal += statWeight
+          if (evalLv + 1e-6 >= targetFrac) overBins += 1
+          else if (evalLv + 1e-6 >= nearFrac) nearBins += 1
+        }
+      },
+      effectiveHiPct() {
+        return resolveEffectiveHiPct(sumLvtReg, sumLvtLlp, weightTotal, peakLvt)
+      },
+      finalize(dataUrl: string, source: 'def_vt_grid' | 'csv_hierarchy', hasLlp: boolean, effectiveHiPct: number) {
+        return finalizeResult(
+          dataUrl,
+          source,
+          lvtRegBins, rvtRegBins, hvtRegBins, lvtLlpBins, rvtLlpBins, hvtLlpBins,
+          lvtBins, rvtBins, hvtBins,
+          {
+            peakLvt, focusPeak,
+            sumLvtReg, sumRvtReg, sumHvtReg, sumLvtLlp, sumRvtLlp, sumHvtLlp,
+            weightTotal, nearBins, overBins, hasLlp, effectiveHiPct,
+          },
+        )
+      },
+    }
+  }
+
   // Path A: Exact spatial std-cell-only VT grids extracted from DEF/LEF, masked to high-res cell_pack footprint
   if (useDefPath) {
     const sampleVtSixAtNorm = (nx: number, ny: number): [number, number, number, number, number, number] => {
@@ -1307,26 +1388,7 @@ function computeUnifiedVtMap(
     const binUtil = cellPackRaster
       ? rasterToBins(cellPackRaster, scene.die_bbox, cols, rows)
       : sampleCoarseUtil(scene, cols, rows)
-    const lvtRegBins = new Float32Array(totalBins)
-    const rvtRegBins = new Float32Array(totalBins)
-    const hvtRegBins = new Float32Array(totalBins)
-    const lvtLlpBins = new Float32Array(totalBins)
-    const rvtLlpBins = new Float32Array(totalBins)
-    const hvtLlpBins = new Float32Array(totalBins)
-    const lvtBins = new Float32Array(totalBins)
-    const rvtBins = new Float32Array(totalBins)
-    const hvtBins = new Float32Array(totalBins)
-    let peakLvt = 0
-    let focusPeak = 0
-    let sumLvtReg = 0
-    let sumRvtReg = 0
-    let sumHvtReg = 0
-    let sumLvtLlp = 0
-    let sumRvtLlp = 0
-    let sumHvtLlp = 0
-    let weightTotal = 0
-    let nearBins = 0
-    let overBins = 0
+    const acc = createVtBinAcc()
 
     for (let by = 0; by < rows; by++) {
       const ny = (by + 0.5) / rows
@@ -1348,38 +1410,17 @@ function computeUnifiedVtMap(
         ) / 100
         if (binUtil && util < 0.03 && nearVtSum <= 0) continue
         const [lvR, rvR, hvR, lvL, rvL, hvL] = sampleVtSixAtNorm(nx, ny)
-        const totLv = Math.min(1, lvR + lvL)
-        const totRv = Math.min(1, rvR + rvL)
-        const totHv = Math.min(1, hvR + hvL)
-        lvtRegBins[bi] = lvR
-        rvtRegBins[bi] = rvR
-        hvtRegBins[bi] = hvR
-        lvtLlpBins[bi] = lvL
-        rvtLlpBins[bi] = rvL
-        hvtLlpBins[bi] = hvL
-        lvtBins[bi] = totLv
-        rvtBins[bi] = totRv
-        hvtBins[bi] = totHv
-        if (util >= 0.04 || (!binUtil && (totLv + totRv + totHv) >= 0.01)) {
-          const evalLv = pickTargetEvalVal(lvR, lvL, totLv)
-          const fVal = pickFocusVal(lvR, rvR, hvR, lvL, rvL, hvL, totLv)
-          if (evalLv > peakLvt) peakLvt = evalLv
-          if (fVal > focusPeak) focusPeak = fVal
-          const w = Math.max(0.04, util)
-          sumLvtReg += lvR * w
-          sumRvtReg += rvR * w
-          sumHvtReg += hvR * w
-          sumLvtLlp += lvL * w
-          sumRvtLlp += rvL * w
-          sumHvtLlp += hvL * w
-          weightTotal += w
-          if (evalLv + 1e-6 >= targetFrac) overBins += 1
-          else if (evalLv + 1e-6 >= nearFrac) nearBins += 1
-        }
+        const totSum = Math.min(1, lvR + lvL) + Math.min(1, rvR + rvL) + Math.min(1, hvR + hvL)
+        acc.recordBin(
+          bi,
+          lvR, rvR, hvR, lvL, rvL, hvL,
+          util >= 0.04 || (!binUtil && totSum >= 0.01),
+          Math.max(0.04, util),
+        )
       }
     }
 
-    const effectiveHiPct = resolveEffectiveHiPct(sumLvtReg, sumLvtLlp, weightTotal, peakLvt)
+    const effectiveHiPct = acc.effectiveHiPct()
     const effectiveHiFrac = effectiveHiPct / 100
     const canvas = document.createElement('canvas')
     if (cellPackRaster) {
@@ -1468,42 +1509,13 @@ function computeUnifiedVtMap(
       ctx.putImageData(img, 0, 0)
     }
 
-    return finalizeResult(
-      canvas.toDataURL('image/png'),
-      'def_vt_grid',
-      lvtRegBins, rvtRegBins, hvtRegBins, lvtLlpBins, rvtLlpBins, hvtLlpBins,
-      lvtBins, rvtBins, hvtBins,
-      {
-        peakLvt, focusPeak,
-        sumLvtReg, sumRvtReg, sumHvtReg, sumLvtLlp, sumRvtLlp, sumHvtLlp,
-        weightTotal, nearBins, overBins, hasLlp: hasDefLlpGrid, effectiveHiPct,
-      },
-    )
+    return acc.finalize(canvas.toDataURL('image/png'), 'def_vt_grid', hasDefLlpGrid, effectiveHiPct)
   }
 
   // Path B: Fallback using linked Area/Power CSV hierarchy Vth (logic_area / std-cell-only basis, full 6-class incl. LLP)
   if (!csv.hasAny) return null
 
-  const lvtRegBins = new Float32Array(totalBins)
-  const rvtRegBins = new Float32Array(totalBins)
-  const hvtRegBins = new Float32Array(totalBins)
-  const lvtLlpBins = new Float32Array(totalBins)
-  const rvtLlpBins = new Float32Array(totalBins)
-  const hvtLlpBins = new Float32Array(totalBins)
-  const lvtBins = new Float32Array(totalBins)
-  const rvtBins = new Float32Array(totalBins)
-  const hvtBins = new Float32Array(totalBins)
-  let peakLvt = 0
-  let focusPeak = 0
-  let sumLvtReg = 0
-  let sumRvtReg = 0
-  let sumHvtReg = 0
-  let sumLvtLlp = 0
-  let sumRvtLlp = 0
-  let sumHvtLlp = 0
-  let weightTotal = 0
-  let nearBins = 0
-  let overBins = 0
+  const acc = createVtBinAcc()
 
   if (cellPackStore && allCellNodeIds.length > 0) {
     const idx = cellPackStore.index
@@ -1590,39 +1602,17 @@ function computeUnifiedVtMap(
         if (binTot[i] <= 0 || binPx[i] === 0) continue
         const util = Math.min(1, binTot[i] / binPx[i])
         const invT = 1 / binTot[i]
-        const lvR = Math.max(0, Math.min(1, binL[i] * invT))
-        const rvR = Math.max(0, Math.min(1, binR[i] * invT))
-        const hvR = Math.max(0, Math.min(1, binH[i] * invT))
-        const lvL = Math.max(0, Math.min(1, binLL[i] * invT))
-        const rvL = Math.max(0, Math.min(1, binRL[i] * invT))
-        const hvL = Math.max(0, Math.min(1, binHL[i] * invT))
-        const totLv = Math.min(1, lvR + lvL)
-        const totRv = Math.min(1, rvR + rvL)
-        const totHv = Math.min(1, hvR + hvL)
-        lvtRegBins[i] = lvR
-        rvtRegBins[i] = rvR
-        hvtRegBins[i] = hvR
-        lvtLlpBins[i] = lvL
-        rvtLlpBins[i] = rvL
-        hvtLlpBins[i] = hvL
-        lvtBins[i] = totLv
-        rvtBins[i] = totRv
-        hvtBins[i] = totHv
-        if (util >= 0.04) {
-          const evalLv = pickTargetEvalVal(lvR, lvL, totLv)
-          const fVal = pickFocusVal(lvR, rvR, hvR, lvL, rvL, hvL, totLv)
-          if (evalLv > peakLvt) peakLvt = evalLv
-          if (fVal > focusPeak) focusPeak = fVal
-          sumLvtReg += lvR * util
-          sumRvtReg += rvR * util
-          sumHvtReg += hvR * util
-          sumLvtLlp += lvL * util
-          sumRvtLlp += rvL * util
-          sumHvtLlp += hvL * util
-          weightTotal += util
-          if (evalLv + 1e-6 >= targetFrac) overBins += 1
-          else if (evalLv + 1e-6 >= nearFrac) nearBins += 1
-        }
+        acc.recordBin(
+          i,
+          Math.max(0, Math.min(1, binL[i] * invT)),
+          Math.max(0, Math.min(1, binR[i] * invT)),
+          Math.max(0, Math.min(1, binH[i] * invT)),
+          Math.max(0, Math.min(1, binLL[i] * invT)),
+          Math.max(0, Math.min(1, binRL[i] * invT)),
+          Math.max(0, Math.min(1, binHL[i] * invT)),
+          util >= 0.04,
+          util,
+        )
       }
 
       const satW = rw + 1
@@ -1675,7 +1665,7 @@ function computeUnifiedVtMap(
       const invPDieW = rw / pDieW
       const invPDieH = rh / pDieH
 
-      const effectiveHiPct = resolveEffectiveHiPct(sumLvtReg, sumLvtLlp, weightTotal, peakLvt)
+      const effectiveHiPct = acc.effectiveHiPct()
       const effectiveHiFrac = effectiveHiPct / 100
       for (let oy = 0; oy < outH; oy++) {
         const wy = y0 + (outH - 0.5 - oy) * invOutH
@@ -1721,17 +1711,7 @@ function computeUnifiedVtMap(
         }
       }
       ctx.putImageData(img, 0, 0)
-      return finalizeResult(
-        canvas.toDataURL('image/png'),
-        'csv_hierarchy',
-        lvtRegBins, rvtRegBins, hvtRegBins, lvtLlpBins, rvtLlpBins, hvtLlpBins,
-        lvtBins, rvtBins, hvtBins,
-        {
-          peakLvt, focusPeak,
-          sumLvtReg, sumRvtReg, sumHvtReg, sumLvtLlp, sumRvtLlp, sumHvtLlp,
-          weightTotal, nearBins, overBins, hasLlp: csv.hasLlp, effectiveHiPct,
-        },
-      )
+      return acc.finalize(canvas.toDataURL('image/png'), 'csv_hierarchy', csv.hasLlp, effectiveHiPct)
     }
   }
 
@@ -1776,45 +1756,22 @@ function computeUnifiedVtMap(
     const util = coarseUtil ? coarseUtil[i] : (modWSum[i] > 0 ? 0.5 : 0)
     if (util < 0.03 && modWSum[i] <= 0) continue
     const wMod = modWSum[i]
-    const lvR = wMod > 0 ? Math.max(0, Math.min(1, modLSum[i] / wMod)) : (csv.rootSix?.[0] ?? 0)
-    const rvR = wMod > 0 ? Math.max(0, Math.min(1, modRSum[i] / wMod)) : (csv.rootSix?.[1] ?? 0)
-    const hvR = wMod > 0 ? Math.max(0, Math.min(1, modHSum[i] / wMod)) : (csv.rootSix?.[2] ?? 0)
-    const lvL = wMod > 0 ? Math.max(0, Math.min(1, modLLSum[i] / wMod)) : (csv.rootSix?.[3] ?? 0)
-    const rvL = wMod > 0 ? Math.max(0, Math.min(1, modRLSum[i] / wMod)) : (csv.rootSix?.[4] ?? 0)
-    const hvL = wMod > 0 ? Math.max(0, Math.min(1, modHLSum[i] / wMod)) : (csv.rootSix?.[5] ?? 0)
-    const totLv = Math.min(1, lvR + lvL)
-    const totRv = Math.min(1, rvR + rvL)
-    const totHv = Math.min(1, hvR + hvL)
-    lvtRegBins[i] = lvR
-    rvtRegBins[i] = rvR
-    hvtRegBins[i] = hvR
-    lvtLlpBins[i] = lvL
-    rvtLlpBins[i] = rvL
-    hvtLlpBins[i] = hvL
-    lvtBins[i] = totLv
-    rvtBins[i] = totRv
-    hvtBins[i] = totHv
+    acc.recordBin(
+      i,
+      wMod > 0 ? Math.max(0, Math.min(1, modLSum[i] / wMod)) : (csv.rootSix?.[0] ?? 0),
+      wMod > 0 ? Math.max(0, Math.min(1, modRSum[i] / wMod)) : (csv.rootSix?.[1] ?? 0),
+      wMod > 0 ? Math.max(0, Math.min(1, modHSum[i] / wMod)) : (csv.rootSix?.[2] ?? 0),
+      wMod > 0 ? Math.max(0, Math.min(1, modLLSum[i] / wMod)) : (csv.rootSix?.[3] ?? 0),
+      wMod > 0 ? Math.max(0, Math.min(1, modRLSum[i] / wMod)) : (csv.rootSix?.[4] ?? 0),
+      wMod > 0 ? Math.max(0, Math.min(1, modHLSum[i] / wMod)) : (csv.rootSix?.[5] ?? 0),
+      util >= 0.04 || wMod > 0,
+      Math.max(0.04, util),
+    )
     anyBin = true
-    if (util >= 0.04 || wMod > 0) {
-      const evalLv = pickTargetEvalVal(lvR, lvL, totLv)
-      const fVal = pickFocusVal(lvR, rvR, hvR, lvL, rvL, hvL, totLv)
-      if (evalLv > peakLvt) peakLvt = evalLv
-      if (fVal > focusPeak) focusPeak = fVal
-      const w = Math.max(0.04, util)
-      sumLvtReg += lvR * w
-      sumRvtReg += rvR * w
-      sumHvtReg += hvR * w
-      sumLvtLlp += lvL * w
-      sumRvtLlp += rvL * w
-      sumHvtLlp += hvL * w
-      weightTotal += w
-      if (evalLv + 1e-6 >= targetFrac) overBins += 1
-      else if (evalLv + 1e-6 >= nearFrac) nearBins += 1
-    }
   }
   if (!anyBin) return null
 
-  const effectiveHiPct = resolveEffectiveHiPct(sumLvtReg, sumLvtLlp, weightTotal, peakLvt)
+  const effectiveHiPct = acc.effectiveHiPct()
   const effectiveHiFrac = effectiveHiPct / 100
   const outW = cols * 4
   const outH = rows * 4
@@ -1834,8 +1791,8 @@ function computeUnifiedVtMap(
       const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
       const bi = by * cols + bx
       const [r, gCol, b, alpha] = mapVtSixToRgba(
-        lvtRegBins[bi], rvtRegBins[bi], hvtRegBins[bi],
-        lvtLlpBins[bi], rvtLlpBins[bi], hvtLlpBins[bi],
+        acc.lvtRegBins[bi], acc.rvtRegBins[bi], acc.hvtRegBins[bi],
+        acc.lvtLlpBins[bi], acc.rvtLlpBins[bi], acc.hvtLlpBins[bi],
         1.0, targetFrac, nearFrac, effectiveHiFrac, filterMode, splitLlp, focusClass,
       )
       if (alpha <= 0) continue
@@ -1847,17 +1804,7 @@ function computeUnifiedVtMap(
     }
   }
   ctx.putImageData(img, 0, 0)
-  return finalizeResult(
-    canvas.toDataURL('image/png'),
-    'csv_hierarchy',
-    lvtRegBins, rvtRegBins, hvtRegBins, lvtLlpBins, rvtLlpBins, hvtLlpBins,
-    lvtBins, rvtBins, hvtBins,
-    {
-      peakLvt, focusPeak,
-      sumLvtReg, sumRvtReg, sumHvtReg, sumLvtLlp, sumRvtLlp, sumHvtLlp,
-      weightTotal, nearBins, overBins, hasLlp: csv.hasLlp, effectiveHiPct,
-    },
-  )
+  return acc.finalize(canvas.toDataURL('image/png'), 'csv_hierarchy', csv.hasLlp, effectiveHiPct)
 }
 
 /**

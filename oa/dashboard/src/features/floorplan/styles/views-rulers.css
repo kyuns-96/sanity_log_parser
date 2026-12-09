@@ -2,8 +2,6 @@
 .fp-toolbar-add-view-btn { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border: 1px solid var(--accent-line); border-radius: 7px; background: var(--accent-soft); color: var(--accent); font-size: var(--text-caption); font-weight: 600; cursor: pointer; white-space: nowrap; }
 .fp-toolbar-add-view-btn:hover { background: var(--accent); color: var(--primary-foreground); }
 .fp-toolbar-add-view-btn:hover .fp-menu-count { background: rgba(255, 255, 255, 0.22); color: inherit; }
-.fp-custom-views-box { display: flex; flex-direction: column; gap: 6px; padding: 8px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--card); }
-.fp-custom-views-box.is-active { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 .fp-custom-shot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
 .fp-custom-shot-card { display: flex; flex-direction: column; gap: 6px; padding: 7px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-soft); }
 .fp-custom-shot-img { aspect-ratio: 16 / 10; border: 1px solid var(--line-soft); border-radius: 6px; overflow: hidden; background: var(--fp-paper); display: flex; align-items: center; justify-content: center; }
@@ -1231,13 +1229,6 @@
 }
 
 /* ── Phase 3: Step Progression Panel, Compare KPI Delta & Density Δ Toggle ── */
-.fp-step-bar-tools {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .fp-cmp-delta-strip {
   display: inline-flex;
   align-items: center;
@@ -1301,32 +1292,6 @@
   background: var(--surface-soft);
 }
 .fp-step-prog-btn.is-active {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--primary-foreground);
-}
-
-.fp-delta-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--ink);
-  font-size: var(--text-caption);
-  font-weight: 650;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.12s, border-color 0.12s, color 0.12s;
-}
-.fp-delta-btn:not(.is-active):hover {
-  border-color: var(--primary);
-  background: var(--surface-soft);
-}
-.fp-delta-btn.is-active {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--primary-foreground);

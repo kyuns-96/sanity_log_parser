@@ -41,7 +41,7 @@ import re
 import resource
 import sys
 import time
-from typing import Any
+from typing import Any, Callable, TypeVar
 import zlib
 
 import httpx
@@ -394,208 +394,230 @@ def _align_net_route_pack_identity(pack: BuiltNetRoutePack, *, fp_ver: str, desi
     )
 
 
-def _load_cell_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCellPack:
-    idx_path = pack_dir / "index.fpcell"
+_TPack = TypeVar("_TPack")
+
+
+def _load_standard_pack_dir(
+    pack_dir: Path,
+    *,
+    ext: str,
+    label: str,
+    decode_index: Callable[[bytes], Any],
+    unpack_part_type: Callable[[bytes], int],
+    part_type: int,
+    pack_cls: Callable[..., _TPack],
+    expected_index_sha: str | None = None,
+) -> _TPack:
+    idx_path = pack_dir / f"index.{ext}"
     if not idx_path.is_file():
-        raise ValueError(f"Cell pack index not found: {idx_path}")
+        raise ValueError(f"{label} index not found: {idx_path}")
     idx_bytes = idx_path.read_bytes()
     reject_raw_def_or_lef(idx_bytes, idx_path.name)
     idx_sha = sha256(idx_bytes).hexdigest()
     if expected_index_sha and idx_sha != expected_index_sha:
-        raise ValueError(f"Cell pack index SHA-256 mismatch: {idx_path}")
-    index = decode_index_artifact(idx_bytes)
+        raise ValueError(f"{label} index SHA-256 mismatch: {idx_path}")
+    index = decode_index(idx_bytes)
     parts: list[tuple[int, bytes, str]] = []
     for pref in index.parts:
-        p_path = pack_dir / f"part_{pref.part_no:04d}.fpcell"
+        p_path = pack_dir / f"part_{pref.part_no:04d}.{ext}"
         if not p_path.is_file():
-            raise ValueError(f"Cell pack part {pref.part_no} not found: {p_path}")
+            raise ValueError(f"{label} part {pref.part_no} not found: {p_path}")
         pbytes = p_path.read_bytes()
         reject_raw_def_or_lef(pbytes, p_path.name)
-        atype, _ = unpack_frame(pbytes)
-        if atype != ARTIFACT_TYPE_PART:
-            raise ValueError(f"Cell pack part {pref.part_no} has invalid frame type: {p_path}")
+        if unpack_part_type(pbytes) != part_type:
+            raise ValueError(f"{label} part {pref.part_no} has invalid frame type: {p_path}")
         psha = sha256(pbytes).hexdigest()
         if len(pbytes) != pref.byte_length or psha != pref.sha256:
-            raise ValueError(f"Cell pack part {pref.part_no} checksum/size mismatch: {p_path}")
+            raise ValueError(f"{label} part {pref.part_no} checksum/size mismatch: {p_path}")
         parts.append((pref.part_no, pbytes, psha))
-    return BuiltCellPack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
+    return pack_cls(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
 
 
-def _load_cell_name_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCellNamePack:
-    idx_path = pack_dir / "index.fpname"
-    if not idx_path.is_file():
-        raise ValueError(f"Cell name pack index not found: {idx_path}")
-    idx_bytes = idx_path.read_bytes()
-    reject_raw_def_or_lef(idx_bytes, idx_path.name)
-    idx_sha = sha256(idx_bytes).hexdigest()
-    if expected_index_sha and idx_sha != expected_index_sha:
-        raise ValueError(f"Cell name pack index SHA-256 mismatch: {idx_path}")
-    index = decode_cell_name_index_artifact(idx_bytes)
-    parts: list[tuple[int, bytes, str]] = []
-    for pref in index.parts:
-        p_path = pack_dir / f"part_{pref.part_no:04d}.fpname"
-        if not p_path.is_file():
-            raise ValueError(f"Cell name pack part {pref.part_no} not found: {p_path}")
-        pbytes = p_path.read_bytes()
-        reject_raw_def_or_lef(pbytes, p_path.name)
-        _, atype, _ = unpack_cell_name_frame(pbytes)
-        if atype != CELL_NAME_ARTIFACT_TYPE_PART:
-            raise ValueError(f"Cell name pack part {pref.part_no} has invalid frame type: {p_path}")
-        psha = sha256(pbytes).hexdigest()
-        if len(pbytes) != pref.byte_length or psha != pref.sha256:
-            raise ValueError(f"Cell name pack part {pref.part_no} checksum/size mismatch: {p_path}")
-        parts.append((pref.part_no, pbytes, psha))
-    return BuiltCellNamePack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
-
-
-def _load_pin_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltPinPack:
-    idx_path = pack_dir / "index.fppin"
-    if not idx_path.is_file():
-        raise ValueError(f"Pin pack index not found: {idx_path}")
-    idx_bytes = idx_path.read_bytes()
-    reject_raw_def_or_lef(idx_bytes, idx_path.name)
-    idx_sha = sha256(idx_bytes).hexdigest()
-    if expected_index_sha and idx_sha != expected_index_sha:
-        raise ValueError(f"Pin pack index SHA-256 mismatch: {idx_path}")
-    index = decode_pin_index_artifact(idx_bytes)
-    parts: list[tuple[int, bytes, str]] = []
-    for pref in index.parts:
-        p_path = pack_dir / f"part_{pref.part_no:04d}.fppin"
-        if not p_path.is_file():
-            raise ValueError(f"Pin pack part {pref.part_no} not found: {p_path}")
-        pbytes = p_path.read_bytes()
-        reject_raw_def_or_lef(pbytes, p_path.name)
-        _, atype, _ = unpack_pin_frame(pbytes)
-        if atype != PIN_ARTIFACT_TYPE_PART:
-            raise ValueError(f"Pin pack part {pref.part_no} has invalid frame type: {p_path}")
-        psha = sha256(pbytes).hexdigest()
-        if len(pbytes) != pref.byte_length or psha != pref.sha256:
-            raise ValueError(f"Pin pack part {pref.part_no} checksum/size mismatch: {p_path}")
-        parts.append((pref.part_no, pbytes, psha))
-    return BuiltPinPack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
-
-
-def _align_pin_pack_identity(pack: BuiltPinPack, *, fp_ver: str, design_stage: str | None) -> BuiltPinPack:
+def _align_standard_pack_identity(
+    pack: Any,
+    *,
+    fp_ver: str,
+    design_stage: str | None,
+    pack_index_frame: Callable[[bytes, Any], bytes],
+    pack_cls: Callable[..., _TPack],
+) -> _TPack:
     if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
         return pack
     new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
     idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    idx_frame = pack_pin_frame(PIN_ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6))
-    return BuiltPinPack(
+    idx_frame = pack_index_frame(zlib.compress(idx_json, level=6), new_index)
+    return pack_cls(
         index=new_index,
         index_bytes=idx_frame,
         index_sha256=sha256(idx_frame).hexdigest(),
         parts=pack.parts,
+    )
+
+
+def _upload_standard_pack(
+    client: httpx.Client,
+    base: str,
+    common_identity: dict[str, Any],
+    safe_file_stem: str,
+    pack: Any,
+    *,
+    endpoint: str,
+    ext: str,
+    file_tag: str,
+    format_version: int,
+) -> int:
+    common_meta = {
+        **common_identity,
+        "pack_id": pack.index.pack_id,
+        "part_count": len(pack.parts),
+        "format_version": format_version,
+    }
+    url = f"{base}/api/area-power/floorplans/{endpoint}"
+    for part_no, part_bytes, part_sha in pack.parts:
+        p_meta = {
+            **common_meta,
+            "artifact_type": "part",
+            "part_no": part_no,
+            "sha256": part_sha,
+        }
+        presp = client.post(
+            url,
+            data={"metadata": dumps(p_meta)},
+            files={"file": (f"{safe_file_stem}{file_tag}_part_{part_no:04d}.{ext}", part_bytes, "application/octet-stream")},
+        )
+        if presp.status_code not in (200, 201):
+            print(presp.text, file=sys.stderr)
+            return 1
+    idx_meta = {
+        **common_meta,
+        "artifact_type": "index",
+        "part_no": None,
+        "sha256": pack.index_sha256,
+    }
+    iresp = client.post(
+        url,
+        data={"metadata": dumps(idx_meta)},
+        files={"file": (f"{safe_file_stem}{file_tag}_index.{ext}", pack.index_bytes, "application/octet-stream")},
+    )
+    if iresp.status_code not in (200, 201):
+        print(iresp.text, file=sys.stderr)
+        return 1
+    print(iresp.text)
+    return 0
+
+
+def _load_cell_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCellPack:
+    return _load_standard_pack_dir(
+        pack_dir,
+        ext="fpcell",
+        label="Cell pack",
+        decode_index=decode_index_artifact,
+        unpack_part_type=lambda b: unpack_frame(b)[0],
+        part_type=ARTIFACT_TYPE_PART,
+        pack_cls=BuiltCellPack,
+        expected_index_sha=expected_index_sha,
+    )
+
+
+def _load_cell_name_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCellNamePack:
+    return _load_standard_pack_dir(
+        pack_dir,
+        ext="fpname",
+        label="Cell name pack",
+        decode_index=decode_cell_name_index_artifact,
+        unpack_part_type=lambda b: unpack_cell_name_frame(b)[1],
+        part_type=CELL_NAME_ARTIFACT_TYPE_PART,
+        pack_cls=BuiltCellNamePack,
+        expected_index_sha=expected_index_sha,
+    )
+
+
+def _load_pin_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltPinPack:
+    return _load_standard_pack_dir(
+        pack_dir,
+        ext="fppin",
+        label="Pin pack",
+        decode_index=decode_pin_index_artifact,
+        unpack_part_type=lambda b: unpack_pin_frame(b)[1],
+        part_type=PIN_ARTIFACT_TYPE_PART,
+        pack_cls=BuiltPinPack,
+        expected_index_sha=expected_index_sha,
+    )
+
+
+def _align_pin_pack_identity(pack: BuiltPinPack, *, fp_ver: str, design_stage: str | None) -> BuiltPinPack:
+    return _align_standard_pack_identity(
+        pack,
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        pack_index_frame=lambda payload, _idx: pack_pin_frame(PIN_ARTIFACT_TYPE_INDEX, payload),
+        pack_cls=BuiltPinPack,
     )
 
 
 def _load_cts_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCtsPack:
-    idx_path = pack_dir / "index.fpcts"
-    if not idx_path.is_file():
-        raise ValueError(f"CTS pack index not found: {idx_path}")
-    idx_bytes = idx_path.read_bytes()
-    reject_raw_def_or_lef(idx_bytes, idx_path.name)
-    idx_sha = sha256(idx_bytes).hexdigest()
-    if expected_index_sha and idx_sha != expected_index_sha:
-        raise ValueError(f"CTS pack index SHA-256 mismatch: {idx_path}")
-    index = decode_cts_index_artifact(idx_bytes)
-    parts: list[tuple[int, bytes, str]] = []
-    for pref in index.parts:
-        p_path = pack_dir / f"part_{pref.part_no:04d}.fpcts"
-        if not p_path.is_file():
-            raise ValueError(f"CTS pack part {pref.part_no} not found: {p_path}")
-        pbytes = p_path.read_bytes()
-        reject_raw_def_or_lef(pbytes, p_path.name)
-        _, atype, _ = unpack_cts_frame(pbytes)
-        if atype != CTS_ARTIFACT_TYPE_PART:
-            raise ValueError(f"CTS pack part {pref.part_no} has invalid frame type: {p_path}")
-        psha = sha256(pbytes).hexdigest()
-        if len(pbytes) != pref.byte_length or psha != pref.sha256:
-            raise ValueError(f"CTS pack part {pref.part_no} checksum/size mismatch: {p_path}")
-        parts.append((pref.part_no, pbytes, psha))
-    return BuiltCtsPack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
+    return _load_standard_pack_dir(
+        pack_dir,
+        ext="fpcts",
+        label="CTS pack",
+        decode_index=decode_cts_index_artifact,
+        unpack_part_type=lambda b: unpack_cts_frame(b)[1],
+        part_type=CTS_ARTIFACT_TYPE_PART,
+        pack_cls=BuiltCtsPack,
+        expected_index_sha=expected_index_sha,
+    )
 
 
 def _load_routing_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltRoutingPack:
-    idx_path = pack_dir / "index.fprtg"
-    if not idx_path.is_file():
-        raise ValueError(f"Routing pack index not found: {idx_path}")
-    idx_bytes = idx_path.read_bytes()
-    reject_raw_def_or_lef(idx_bytes, idx_path.name)
-    idx_sha = sha256(idx_bytes).hexdigest()
-    if expected_index_sha and idx_sha != expected_index_sha:
-        raise ValueError(f"Routing pack index SHA-256 mismatch: {idx_path}")
-    index = decode_routing_index_artifact(idx_bytes)
-    parts: list[tuple[int, bytes, str]] = []
-    for pref in index.parts:
-        p_path = pack_dir / f"part_{pref.part_no:04d}.fprtg"
-        if not p_path.is_file():
-            raise ValueError(f"Routing pack part {pref.part_no} not found: {p_path}")
-        pbytes = p_path.read_bytes()
-        reject_raw_def_or_lef(pbytes, p_path.name)
-        _, atype, _ = unpack_routing_frame(pbytes)
-        if atype != ROUTING_ARTIFACT_TYPE_PART:
-            raise ValueError(f"Routing pack part {pref.part_no} has invalid frame type: {p_path}")
-        psha = sha256(pbytes).hexdigest()
-        if len(pbytes) != pref.byte_length or psha != pref.sha256:
-            raise ValueError(f"Routing pack part {pref.part_no} checksum/size mismatch: {p_path}")
-        parts.append((pref.part_no, pbytes, psha))
-    return BuiltRoutingPack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, parts=parts)
+    return _load_standard_pack_dir(
+        pack_dir,
+        ext="fprtg",
+        label="Routing pack",
+        decode_index=decode_routing_index_artifact,
+        unpack_part_type=lambda b: unpack_routing_frame(b)[1],
+        part_type=ROUTING_ARTIFACT_TYPE_PART,
+        pack_cls=BuiltRoutingPack,
+        expected_index_sha=expected_index_sha,
+    )
 
 
 def _align_cell_pack_identity(pack: BuiltCellPack, *, fp_ver: str, design_stage: str | None) -> BuiltCellPack:
-    if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
-        return pack
-    new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
-    idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    idx_frame = pack_frame(ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6), format_version=new_index.format_version)
-    return BuiltCellPack(
-        index=new_index,
-        index_bytes=idx_frame,
-        index_sha256=sha256(idx_frame).hexdigest(),
-        parts=pack.parts,
+    return _align_standard_pack_identity(
+        pack,
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        pack_index_frame=lambda payload, idx: pack_frame(ARTIFACT_TYPE_INDEX, payload, format_version=idx.format_version),
+        pack_cls=BuiltCellPack,
     )
 
 
 def _align_cell_name_pack_identity(pack: BuiltCellNamePack, *, fp_ver: str, design_stage: str | None) -> BuiltCellNamePack:
-    if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
-        return pack
-    new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
-    idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    idx_frame = pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6))
-    return BuiltCellNamePack(
-        index=new_index,
-        index_bytes=idx_frame,
-        index_sha256=sha256(idx_frame).hexdigest(),
-        parts=pack.parts,
+    return _align_standard_pack_identity(
+        pack,
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        pack_index_frame=lambda payload, _idx: pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_INDEX, payload),
+        pack_cls=BuiltCellNamePack,
     )
 
 
 def _align_cts_pack_identity(pack: BuiltCtsPack, *, fp_ver: str, design_stage: str | None) -> BuiltCtsPack:
-    if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
-        return pack
-    new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
-    idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    idx_frame = pack_cts_frame(CTS_ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6))
-    return BuiltCtsPack(
-        index=new_index,
-        index_bytes=idx_frame,
-        index_sha256=sha256(idx_frame).hexdigest(),
-        parts=pack.parts,
+    return _align_standard_pack_identity(
+        pack,
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        pack_index_frame=lambda payload, _idx: pack_cts_frame(CTS_ARTIFACT_TYPE_INDEX, payload),
+        pack_cls=BuiltCtsPack,
     )
 
 
 def _align_routing_pack_identity(pack: BuiltRoutingPack, *, fp_ver: str, design_stage: str | None) -> BuiltRoutingPack:
-    if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
-        return pack
-    new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
-    idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    idx_frame = pack_routing_frame(ROUTING_ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6))
-    return BuiltRoutingPack(
-        index=new_index,
-        index_bytes=idx_frame,
-        index_sha256=sha256(idx_frame).hexdigest(),
-        parts=pack.parts,
+    return _align_standard_pack_identity(
+        pack,
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        pack_index_frame=lambda payload, _idx: pack_routing_frame(ROUTING_ARTIFACT_TYPE_INDEX, payload),
+        pack_cls=BuiltRoutingPack,
     )
 
 
@@ -1621,61 +1643,24 @@ def main(argv: list[str] | None = None) -> int:
                 }
                 dry_summary["svg_path"] = str(svg_file)
                 dry_summary["scene_path"] = str(scene_file)
-            if built_cell_pack is not None:
-                cp_dir = bundle_dir / "cell_pack"
-                _write_pack_dir(cp_dir, "fpcell", built_cell_pack.index_bytes, built_cell_pack.parts)
-                manifest["cell_pack"] = {
-                    "dir": "cell_pack",
-                    "pack_id": built_cell_pack.index.pack_id,
-                    "part_count": len(built_cell_pack.parts),
-                    "index": "index.fpcell",
-                    "index_sha256": built_cell_pack.index_sha256,
-                }
-                dry_summary["cell_pack"] = _cell_pack_summary(cp_dir, built_cell_pack)
-            if built_cell_name_pack is not None:
-                cnp_dir = bundle_dir / "cell_name_pack"
-                _write_pack_dir(cnp_dir, "fpname", built_cell_name_pack.index_bytes, built_cell_name_pack.parts)
-                manifest["cell_name_pack"] = {
-                    "dir": "cell_name_pack",
-                    "pack_id": built_cell_name_pack.index.pack_id,
-                    "part_count": len(built_cell_name_pack.parts),
-                    "index": "index.fpname",
-                    "index_sha256": built_cell_name_pack.index_sha256,
-                }
-                dry_summary["cell_name_pack"] = _cell_name_pack_summary(cnp_dir, built_cell_name_pack)
-            if built_pin_pack is not None:
-                pp_dir = bundle_dir / "pin_pack"
-                _write_pack_dir(pp_dir, "fppin", built_pin_pack.index_bytes, built_pin_pack.parts)
-                manifest["pin_pack"] = {
-                    "dir": "pin_pack",
-                    "pack_id": built_pin_pack.index.pack_id,
-                    "part_count": len(built_pin_pack.parts),
-                    "index": "index.fppin",
-                    "index_sha256": built_pin_pack.index_sha256,
-                }
-                dry_summary["pin_pack"] = _pin_pack_summary(pp_dir, built_pin_pack)
-            if built_cts_pack is not None:
-                cts_dir = bundle_dir / "cts_pack"
-                _write_pack_dir(cts_dir, "fpcts", built_cts_pack.index_bytes, built_cts_pack.parts)
-                manifest["cts_pack"] = {
-                    "dir": "cts_pack",
-                    "pack_id": built_cts_pack.index.pack_id,
-                    "part_count": len(built_cts_pack.parts),
-                    "index": "index.fpcts",
-                    "index_sha256": built_cts_pack.index_sha256,
-                }
-                dry_summary["cts_pack"] = _cts_pack_summary(cts_dir, built_cts_pack)
-            if built_routing_pack is not None:
-                rtg_dir = bundle_dir / "routing_pack"
-                _write_pack_dir(rtg_dir, "fprtg", built_routing_pack.index_bytes, built_routing_pack.parts)
-                manifest["routing_pack"] = {
-                    "dir": "routing_pack",
-                    "pack_id": built_routing_pack.index.pack_id,
-                    "part_count": len(built_routing_pack.parts),
-                    "index": "index.fprtg",
-                    "index_sha256": built_routing_pack.index_sha256,
-                }
-                dry_summary["routing_pack"] = _routing_pack_summary(rtg_dir, built_routing_pack)
+            for key, ext, pack_obj, summary_fn in (
+                ("cell_pack", "fpcell", built_cell_pack, _cell_pack_summary),
+                ("cell_name_pack", "fpname", built_cell_name_pack, _cell_name_pack_summary),
+                ("pin_pack", "fppin", built_pin_pack, _pin_pack_summary),
+                ("cts_pack", "fpcts", built_cts_pack, _cts_pack_summary),
+                ("routing_pack", "fprtg", built_routing_pack, _routing_pack_summary),
+            ):
+                if pack_obj is not None:
+                    p_dir = bundle_dir / key
+                    _write_pack_dir(p_dir, ext, pack_obj.index_bytes, pack_obj.parts)
+                    manifest[key] = {
+                        "dir": key,
+                        "pack_id": pack_obj.index.pack_id,
+                        "part_count": len(pack_obj.parts),
+                        "index": f"index.{ext}",
+                        "index_sha256": pack_obj.index_sha256,
+                    }
+                    dry_summary[key] = summary_fn(p_dir, pack_obj)
             if built_net_route_pack is not None:
                 nr_dir = bundle_dir / "net_route_pack"
                 _write_net_route_pack_dir(nr_dir, built_net_route_pack)
@@ -1712,41 +1697,20 @@ def main(argv: list[str] | None = None) -> int:
             args.dry_run_svg.parent.mkdir(parents=True, exist_ok=True)
             args.dry_run_svg.write_bytes(svg_bytes)
             dry_summary["svg_path"] = str(args.dry_run_svg)
-        if args.dry_run_cell_pack:
-            args.dry_run_cell_pack.mkdir(parents=True, exist_ok=True)
-            if built_cell_pack is not None:
-                _write_pack_dir(args.dry_run_cell_pack, "fpcell", built_cell_pack.index_bytes, built_cell_pack.parts)
-                dry_summary["cell_pack"] = _cell_pack_summary(args.dry_run_cell_pack, built_cell_pack)
-            else:
-                dry_summary["cell_pack"] = None
-        if args.dry_run_cell_name_pack:
-            args.dry_run_cell_name_pack.mkdir(parents=True, exist_ok=True)
-            if built_cell_name_pack is not None:
-                _write_pack_dir(args.dry_run_cell_name_pack, "fpname", built_cell_name_pack.index_bytes, built_cell_name_pack.parts)
-                dry_summary["cell_name_pack"] = _cell_name_pack_summary(args.dry_run_cell_name_pack, built_cell_name_pack)
-            else:
-                dry_summary["cell_name_pack"] = None
-        if args.dry_run_pin_pack:
-            args.dry_run_pin_pack.mkdir(parents=True, exist_ok=True)
-            if built_pin_pack is not None:
-                _write_pack_dir(args.dry_run_pin_pack, "fppin", built_pin_pack.index_bytes, built_pin_pack.parts)
-                dry_summary["pin_pack"] = _pin_pack_summary(args.dry_run_pin_pack, built_pin_pack)
-            else:
-                dry_summary["pin_pack"] = None
-        if args.dry_run_cts_pack:
-            args.dry_run_cts_pack.mkdir(parents=True, exist_ok=True)
-            if built_cts_pack is not None:
-                _write_pack_dir(args.dry_run_cts_pack, "fpcts", built_cts_pack.index_bytes, built_cts_pack.parts)
-                dry_summary["cts_pack"] = _cts_pack_summary(args.dry_run_cts_pack, built_cts_pack)
-            else:
-                dry_summary["cts_pack"] = None
-        if args.dry_run_routing_pack:
-            args.dry_run_routing_pack.mkdir(parents=True, exist_ok=True)
-            if built_routing_pack is not None:
-                _write_pack_dir(args.dry_run_routing_pack, "fprtg", built_routing_pack.index_bytes, built_routing_pack.parts)
-                dry_summary["routing_pack"] = _routing_pack_summary(args.dry_run_routing_pack, built_routing_pack)
-            else:
-                dry_summary["routing_pack"] = None
+        for target_dir, key, ext, pack_obj, summary_fn in (
+            (args.dry_run_cell_pack, "cell_pack", "fpcell", built_cell_pack, _cell_pack_summary),
+            (args.dry_run_cell_name_pack, "cell_name_pack", "fpname", built_cell_name_pack, _cell_name_pack_summary),
+            (args.dry_run_pin_pack, "pin_pack", "fppin", built_pin_pack, _pin_pack_summary),
+            (args.dry_run_cts_pack, "cts_pack", "fpcts", built_cts_pack, _cts_pack_summary),
+            (args.dry_run_routing_pack, "routing_pack", "fprtg", built_routing_pack, _routing_pack_summary),
+        ):
+            if target_dir:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                if pack_obj is not None:
+                    _write_pack_dir(target_dir, ext, pack_obj.index_bytes, pack_obj.parts)
+                    dry_summary[key] = summary_fn(target_dir, pack_obj)
+                else:
+                    dry_summary[key] = None
         if args.dry_run_net_route_pack:
             args.dry_run_net_route_pack.mkdir(parents=True, exist_ok=True)
             if built_net_route_pack is not None:
@@ -1787,205 +1751,27 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             print(resp.text)
 
-        if built_cell_pack is not None:
-            part_count = len(built_cell_pack.parts)
-            pack_id = built_cell_pack.index.pack_id
-            common_cp = {
-                **common_identity,
-                "pack_id": pack_id,
-                "part_count": part_count,
-                "format_version": built_cell_pack.index.format_version,
-            }
-            for part_no, part_bytes, part_sha in built_cell_pack.parts:
-                p_meta = {
-                    **common_cp,
-                    "artifact_type": "part",
-                    "part_no": part_no,
-                    "sha256": part_sha,
-                }
-                presp = client.post(
-                    f"{base}/api/area-power/floorplans/cell-pack",
-                    data={"metadata": dumps(p_meta)},
-                    files={"file": (f"{safe_file_stem}_part_{part_no:04d}.fpcell", part_bytes, "application/octet-stream")},
+        for pack_obj, endpoint, ext, file_tag, fmt_ver in (
+            (built_cell_pack, "cell-pack", "fpcell", "", built_cell_pack.index.format_version if built_cell_pack is not None else 0),
+            (built_cell_name_pack, "cell-name-pack", "fpname", "_names", CELL_NAME_PACK_FORMAT_VERSION),
+            (built_pin_pack, "pin-pack", "fppin", "_pins", PIN_PACK_FORMAT_VERSION),
+            (built_cts_pack, "cts-pack", "fpcts", "_cts", CTS_PACK_FORMAT_VERSION),
+            (built_routing_pack, "routing-pack", "fprtg", "_routing", ROUTING_PACK_FORMAT_VERSION),
+        ):
+            if pack_obj is not None:
+                rc = _upload_standard_pack(
+                    client,
+                    base,
+                    common_identity,
+                    safe_file_stem,
+                    pack_obj,
+                    endpoint=endpoint,
+                    ext=ext,
+                    file_tag=file_tag,
+                    format_version=fmt_ver,
                 )
-                if presp.status_code not in (200, 201):
-                    print(presp.text, file=sys.stderr)
-                    return 1
-            idx_meta = {
-                **common_cp,
-                "artifact_type": "index",
-                "part_no": None,
-                "sha256": built_cell_pack.index_sha256,
-            }
-            iresp = client.post(
-                f"{base}/api/area-power/floorplans/cell-pack",
-                data={"metadata": dumps(idx_meta)},
-                files={"file": (f"{safe_file_stem}_index.fpcell", built_cell_pack.index_bytes, "application/octet-stream")},
-            )
-            if iresp.status_code not in (200, 201):
-                print(iresp.text, file=sys.stderr)
-                return 1
-            print(iresp.text)
-
-        if built_cell_name_pack is not None:
-            cnp_part_count = len(built_cell_name_pack.parts)
-            cnp_pack_id = built_cell_name_pack.index.pack_id
-            common_cnp = {
-                **common_identity,
-                "pack_id": cnp_pack_id,
-                "part_count": cnp_part_count,
-                "format_version": CELL_NAME_PACK_FORMAT_VERSION,
-            }
-            for part_no, part_bytes, part_sha in built_cell_name_pack.parts:
-                p_meta = {
-                    **common_cnp,
-                    "artifact_type": "part",
-                    "part_no": part_no,
-                    "sha256": part_sha,
-                }
-                presp = client.post(
-                    f"{base}/api/area-power/floorplans/cell-name-pack",
-                    data={"metadata": dumps(p_meta)},
-                    files={"file": (f"{safe_file_stem}_names_part_{part_no:04d}.fpname", part_bytes, "application/octet-stream")},
-                )
-                if presp.status_code not in (200, 201):
-                    print(presp.text, file=sys.stderr)
-                    return 1
-            idx_meta = {
-                **common_cnp,
-                "artifact_type": "index",
-                "part_no": None,
-                "sha256": built_cell_name_pack.index_sha256,
-            }
-            iresp = client.post(
-                f"{base}/api/area-power/floorplans/cell-name-pack",
-                data={"metadata": dumps(idx_meta)},
-                files={"file": (f"{safe_file_stem}_names_index.fpname", built_cell_name_pack.index_bytes, "application/octet-stream")},
-            )
-            if iresp.status_code not in (200, 201):
-                print(iresp.text, file=sys.stderr)
-                return 1
-            print(iresp.text)
-
-        if built_pin_pack is not None:
-            pp_part_count = len(built_pin_pack.parts)
-            pp_pack_id = built_pin_pack.index.pack_id
-            common_pp = {
-                **common_identity,
-                "pack_id": pp_pack_id,
-                "part_count": pp_part_count,
-                "format_version": PIN_PACK_FORMAT_VERSION,
-            }
-            for part_no, part_bytes, part_sha in built_pin_pack.parts:
-                p_meta = {
-                    **common_pp,
-                    "artifact_type": "part",
-                    "part_no": part_no,
-                    "sha256": part_sha,
-                }
-                presp = client.post(
-                    f"{base}/api/area-power/floorplans/pin-pack",
-                    data={"metadata": dumps(p_meta)},
-                    files={"file": (f"{safe_file_stem}_pins_part_{part_no:04d}.fppin", part_bytes, "application/octet-stream")},
-                )
-                if presp.status_code not in (200, 201):
-                    print(presp.text, file=sys.stderr)
-                    return 1
-            idx_meta = {
-                **common_pp,
-                "artifact_type": "index",
-                "part_no": None,
-                "sha256": built_pin_pack.index_sha256,
-            }
-            iresp = client.post(
-                f"{base}/api/area-power/floorplans/pin-pack",
-                data={"metadata": dumps(idx_meta)},
-                files={"file": (f"{safe_file_stem}_pins_index.fppin", built_pin_pack.index_bytes, "application/octet-stream")},
-            )
-            if iresp.status_code not in (200, 201):
-                print(iresp.text, file=sys.stderr)
-                return 1
-            print(iresp.text)
-
-        if built_cts_pack is not None:
-            cts_part_count = len(built_cts_pack.parts)
-            cts_pack_id = built_cts_pack.index.pack_id
-            common_cts = {
-                **common_identity,
-                "pack_id": cts_pack_id,
-                "part_count": cts_part_count,
-                "format_version": CTS_PACK_FORMAT_VERSION,
-            }
-            for part_no, part_bytes, part_sha in built_cts_pack.parts:
-                p_meta = {
-                    **common_cts,
-                    "artifact_type": "part",
-                    "part_no": part_no,
-                    "sha256": part_sha,
-                }
-                presp = client.post(
-                    f"{base}/api/area-power/floorplans/cts-pack",
-                    data={"metadata": dumps(p_meta)},
-                    files={"file": (f"{safe_file_stem}_cts_part_{part_no:04d}.fpcts", part_bytes, "application/octet-stream")},
-                )
-                if presp.status_code not in (200, 201):
-                    print(presp.text, file=sys.stderr)
-                    return 1
-            idx_meta = {
-                **common_cts,
-                "artifact_type": "index",
-                "part_no": None,
-                "sha256": built_cts_pack.index_sha256,
-            }
-            iresp = client.post(
-                f"{base}/api/area-power/floorplans/cts-pack",
-                data={"metadata": dumps(idx_meta)},
-                files={"file": (f"{safe_file_stem}_cts_index.fpcts", built_cts_pack.index_bytes, "application/octet-stream")},
-            )
-            if iresp.status_code not in (200, 201):
-                print(iresp.text, file=sys.stderr)
-                return 1
-            print(iresp.text)
-
-        if built_routing_pack is not None:
-            rtg_part_count = len(built_routing_pack.parts)
-            rtg_pack_id = built_routing_pack.index.pack_id
-            common_rtg = {
-                **common_identity,
-                "pack_id": rtg_pack_id,
-                "part_count": rtg_part_count,
-                "format_version": ROUTING_PACK_FORMAT_VERSION,
-            }
-            for part_no, part_bytes, part_sha in built_routing_pack.parts:
-                p_meta = {
-                    **common_rtg,
-                    "artifact_type": "part",
-                    "part_no": part_no,
-                    "sha256": part_sha,
-                }
-                presp = client.post(
-                    f"{base}/api/area-power/floorplans/routing-pack",
-                    data={"metadata": dumps(p_meta)},
-                    files={"file": (f"{safe_file_stem}_routing_part_{part_no:04d}.fprtg", part_bytes, "application/octet-stream")},
-                )
-                if presp.status_code not in (200, 201):
-                    print(presp.text, file=sys.stderr)
-                    return 1
-            idx_meta = {
-                **common_rtg,
-                "artifact_type": "index",
-                "part_no": None,
-                "sha256": built_routing_pack.index_sha256,
-            }
-            iresp = client.post(
-                f"{base}/api/area-power/floorplans/routing-pack",
-                data={"metadata": dumps(idx_meta)},
-                files={"file": (f"{safe_file_stem}_routing_index.fprtg", built_routing_pack.index_bytes, "application/octet-stream")},
-            )
-            if iresp.status_code not in (200, 201):
-                print(iresp.text, file=sys.stderr)
-                return 1
-            print(iresp.text)
+                if rc != 0:
+                    return rc
 
         if built_net_route_pack is not None:
             nr_chunks = built_net_route_pack.chunks
