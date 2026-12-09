@@ -3210,6 +3210,7 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
                     net_clk_raw = p_nd.clock if p_nd is not None else s_nd.clock
                     net_clk = sec_to_pri_clk.get(net_clk_raw, net_clk_raw)
                     keep_sec_nets_by_clk.setdefault(net_clk, set()).add(s_nd.in_net_id)
+                    matched_pri_clocks.add(net_clk)
                 cur = s_nd.parent_id
 
         def _match_pri_sink(p_clk: str, sec_sk: RawCtsSink) -> tuple[int, RawCtsSink] | None:
@@ -3338,7 +3339,7 @@ def _merge_raw_cts(primary: RawCtsData | None, secondary: RawCtsData | None) -> 
             p_clk = sec_to_pri_clk.get(rt.clock, rt.clock)
             if active_pri_clocks and p_clk not in active_pri_clocks:
                 continue
-            if p_clk in clocks_with_pri_hints and p_clk in matched_pri_clocks:
+            if (p_clk in clocks_with_pri_hints or p_clk in keep_sec_nets_by_clk) and p_clk in matched_pri_clocks:
                 if rt.net_id >= 0 and rt.net_id not in keep_sec_nets_by_clk.get(p_clk, ()):
                     continue
             pruned_routes.append(RawCtsRoute(
@@ -4779,6 +4780,166 @@ def _refine_raw_cts_cell_origins_to_pins(
             raw.clock_roots[cname] = (rpin, pin_xy[0], pin_xy[1])
 
 
+def _overlay_cts_dump_on_corporate(dump_raw: RawCtsData, corp_raw: RawCtsData) -> RawCtsData:
+    """Overlay an explicit CLI `--cts-dump` (`dump_raw`) on top of corporate extractor output (`corp_raw`).
+
+    Explicit `--cts-dump` is authoritative for scenario topology/sinks/timing (`nodes`, `sinks`, `routes`,
+    `source_tool`, `corner`). Corporate extractor metadata (`clock_roots`/`clock_meta` for matching clocks
+    and their ancestors, plus `bounds`) enriches missing fields without re-introducing unrelated clocks
+    (such as inactive scan clocks) or overriding dump sinks/pruning.
+    """
+    corp_roots_ci: dict[str, list[str]] = {}
+    for ck in corp_raw.clock_roots:
+        corp_roots_ci.setdefault(ck.lower(), []).append(ck)
+    corp_meta_ci: dict[str, list[str]] = {}
+    for ck in corp_raw.clock_meta:
+        corp_meta_ci.setdefault(ck.lower(), []).append(ck)
+
+    def _find_corp_key(cname: str) -> str | None:
+        if cname in corp_raw.clock_roots or cname in corp_raw.clock_meta:
+            return cname
+        low = cname.lower()
+        r_hits = corp_roots_ci.get(low)
+        if r_hits and len(r_hits) == 1:
+            return r_hits[0]
+        m_hits = corp_meta_ci.get(low)
+        if m_hits and len(m_hits) == 1:
+            return m_hits[0]
+        return None
+
+    dump_clocks_order: list[str] = []
+    dump_clocks_set: set[str] = set()
+
+    def _add_dump_clk(cn: str) -> None:
+        s = (cn or "").strip()
+        if s and s not in dump_clocks_set:
+            dump_clocks_set.add(s)
+            dump_clocks_order.append(s)
+
+    for ck in dump_raw.clock_roots:
+        _add_dump_clk(ck)
+    for ck in dump_raw.clock_meta:
+        _add_dump_clk(ck)
+    for nd in dump_raw.nodes:
+        _add_dump_clk(nd.clock)
+    for sk in dump_raw.sinks:
+        _add_dump_clk(sk.clock)
+    for rt in dump_raw.routes:
+        _add_dump_clk(rt.clock)
+
+    merged_clock_roots: dict[str, tuple[str, float, float]] = {}
+    merged_clock_meta: dict[str, RawCtsClockMeta] = {}
+
+    if dump_clocks_order:
+        # Include ancestor clocks declared in dump or corporate metadata for dump's active clocks only
+        queue = list(dump_clocks_order)
+        while queue:
+            cur = queue.pop(0)
+            dm = dump_raw.clock_meta.get(cur)
+            ck_corp = _find_corp_key(cur)
+            cm = corp_raw.clock_meta.get(ck_corp) if ck_corp is not None else None
+            cand_parents: list[str] = []
+            if dm is not None:
+                if dm.parent_clock:
+                    cand_parents.append(dm.parent_clock)
+                cand_parents.extend(dm.parent_clocks)
+            if cm is not None and (dm is None or (not dm.parent_clock and not dm.parent_clocks)):
+                if cm.parent_clock:
+                    cand_parents.append(cm.parent_clock)
+                cand_parents.extend(cm.parent_clocks)
+            for pc in cand_parents:
+                pc_clean = _clean_opt_token(pc)
+                if not pc_clean:
+                    continue
+                if pc_clean not in dump_clocks_set:
+                    if pc_clean in dump_raw.clock_roots or pc_clean in dump_raw.clock_meta or _find_corp_key(pc_clean) is not None:
+                        _add_dump_clk(pc_clean)
+                        queue.append(pc_clean)
+
+        for cname in dump_clocks_order:
+            d_root = dump_raw.clock_roots.get(cname)
+            ck_corp = _find_corp_key(cname)
+            c_root = corp_raw.clock_roots.get(ck_corp) if ck_corp is not None else None
+            if d_root is not None and c_root is not None:
+                d_pin = _clean_opt_token(d_root[0])
+                c_pin = _clean_opt_token(c_root[0])
+                use_pin = d_pin or c_pin
+                use_x = d_root[1] if (d_root[1] != 0.0 or d_root[2] != 0.0) else c_root[1]
+                use_y = d_root[2] if (d_root[1] != 0.0 or d_root[2] != 0.0) else c_root[2]
+                merged_clock_roots[cname] = (use_pin, use_x, use_y)
+            elif d_root is not None:
+                merged_clock_roots[cname] = d_root
+            elif c_root is not None:
+                merged_clock_roots[cname] = c_root
+
+            dm = dump_raw.clock_meta.get(cname)
+            cm = corp_raw.clock_meta.get(ck_corp) if ck_corp is not None else None
+            if dm is not None and cm is not None:
+                use_parent = dm.parent_clock or cm.parent_clock
+                merged_ps: list[str] = []
+                if use_parent:
+                    merged_ps.append(use_parent)
+                for pc in (*(dm.parent_clocks or ()), *(cm.parent_clocks if not dm.parent_clocks else ())):
+                    if pc and pc not in merged_ps:
+                        merged_ps.append(pc)
+                merged_clock_meta[cname] = RawCtsClockMeta(
+                    parent_clock=use_parent,
+                    parent_clocks=tuple(merged_ps),
+                    is_generated=bool(dm.is_generated or (cm.is_generated and bool(use_parent))),
+                    gen_rule=dm.gen_rule or cm.gen_rule,
+                    period_ns=dm.period_ns if dm.period_ns is not None else cm.period_ns,
+                    source_pins=dm.source_pins or cm.source_pins,
+                    clock_origin=dm.clock_origin,
+                    is_inferred=dm.is_inferred,
+                )
+            elif dm is not None:
+                merged_clock_meta[cname] = dm
+            elif cm is not None:
+                merged_clock_meta[cname] = cm
+    else:
+        merged_clock_roots = dict(corp_raw.clock_roots)
+        merged_clock_meta = dict(corp_raw.clock_meta)
+
+    if dump_raw.nodes:
+        merged_nodes = list(dump_raw.nodes)
+        merged_sinks = list(dump_raw.sinks) if dump_raw.sinks else list(corp_raw.sinks)
+    elif dump_raw.sinks:
+        # Preserve sink-guided mode (no corporate nodes injected) so DEF reconstructs & prunes tree nodes.
+        merged_nodes = []
+        merged_sinks = list(dump_raw.sinks)
+    else:
+        merged_nodes = list(corp_raw.nodes)
+        merged_sinks = list(corp_raw.sinks)
+
+    merged_routes = list(dump_raw.routes) if dump_raw.routes else list(corp_raw.routes)
+
+    merged_bounds = list(dump_raw.bounds)
+    seen_bounds = {b.name for b in merged_bounds}
+    for b in corp_raw.bounds:
+        if b.name not in seen_bounds:
+            merged_bounds.append(b)
+            seen_bounds.add(b.name)
+
+    has_dump_topo = bool(dump_raw.nodes or dump_raw.sinks)
+    return RawCtsData(
+        source_tool=dump_raw.source_tool if dump_raw.source_tool != "def" else corp_raw.source_tool,
+        corner=dump_raw.corner or corp_raw.corner,
+        clock_roots=merged_clock_roots,
+        clock_meta=merged_clock_meta,
+        bounds=merged_bounds,
+        nodes=merged_nodes,
+        sinks=merged_sinks,
+        routes=merged_routes,
+        clock_policy=dump_raw.clock_policy or corp_raw.clock_policy,
+        unmatched_clock_nets=list(dump_raw.unmatched_clock_nets) if has_dump_topo else (
+            list(dump_raw.unmatched_clock_nets) + list(corp_raw.unmatched_clock_nets)
+        ),
+        unmatched_routes=list(dump_raw.unmatched_routes) if has_dump_topo else (
+            list(dump_raw.unmatched_routes) + list(corp_raw.unmatched_routes)
+        ),
+    )
+
+
 def extract_and_build_cts_pack(
     *,
     def_path: Path | None,
@@ -4804,7 +4965,7 @@ def extract_and_build_cts_pack(
 ) -> BuiltCtsPack | None:
     """High-level VWP orchestrator fusing corporate extractor / `--cts-dump` / DEF `+ USE CLOCK` into `DAFPCTS1`."""
     work_dir = (cts_dump_path or def_path or Path(".")).resolve().parent
-    primary: RawCtsData | None = None
+    corp_raw: RawCtsData | None = None
     if extractor is not None:
         call_with_supported_kwargs(
             extractor.prepare,
@@ -4820,8 +4981,9 @@ def extract_and_build_cts_pack(
             revision=revision,
             layout=layout,
             eco_num=eco_num,
+            cts_dump_path=cts_dump_path,
         )
-        primary = call_with_supported_kwargs(
+        corp_raw = call_with_supported_kwargs(
             extractor.extract,
             work_dir=work_dir,
             project=project,
@@ -4837,9 +4999,18 @@ def extract_and_build_cts_pack(
             revision=revision,
             layout=layout,
             eco_num=eco_num,
+            cts_dump_path=cts_dump_path,
         )
-    if primary is None and cts_dump_path is not None and cts_dump_path.is_file():
-        primary = parse_cts_dump_file(cts_dump_path)
+    dump_raw: RawCtsData | None = None
+    if cts_dump_path is not None and cts_dump_path.is_file():
+        dump_raw = parse_cts_dump_file(cts_dump_path)
+
+    if dump_raw is not None and corp_raw is not None:
+        primary: RawCtsData | None = _overlay_cts_dump_on_corporate(dump_raw, corp_raw)
+    elif dump_raw is not None:
+        primary = dump_raw
+    else:
+        primary = corp_raw
 
     resolved_lef_macros = _ensure_lef_macros_with_pins(lef_paths, lef_macros)
     if primary is not None and (resolved_lef_macros or (def_path is not None and def_path.is_file())):
