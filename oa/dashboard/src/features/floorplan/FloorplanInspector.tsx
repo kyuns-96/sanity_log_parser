@@ -69,6 +69,7 @@ import {
   clockColorHex,
   depthColorHex,
 } from './ctsPack'
+import { resolveLegacyCtsSinkNames, useCtsFallbackSinkNameVersion } from './ctsLegacySinkNames'
 
 export type InspectorTab = 'layout' | 'cts' | 'metrics' | 'review'
 
@@ -767,6 +768,8 @@ export function FloorplanInspector({
     return Array.from(byKey.values())
   }, [ctsPackStore, ctsActiveClockIds])
 
+  const ctsFallbackNameVer = useCtsFallbackSinkNameVersion(ctsPackStore)
+
   const topCriticalSinks = useMemo<CtsSinkRecord[]>(() => {
     if (!ctsPackStore) return []
     const s = ctsPackStore.sinks
@@ -794,7 +797,20 @@ export function FloorplanInspector({
       if (rec) out.push(rec)
     }
     return out
-  }, [ctsPackStore, ctsActiveClockIds])
+  }, [ctsPackStore, ctsActiveClockIds, ctsFallbackNameVer])
+
+  useEffect(() => {
+    if (tab !== 'cts' || !ctsPackStore || ctsPackStore.hasSinkNames || !cellNamePackStore || topCriticalSinks.length === 0) return
+    const ctrl = new AbortController()
+    void resolveLegacyCtsSinkNames(
+      ctsPackStore,
+      cellNamePackStore,
+      cellPackStore,
+      topCriticalSinks.map(s => s.sinkIdx),
+      { maxBatch: 8, signal: ctrl.signal },
+    )
+    return () => ctrl.abort()
+  }, [tab, ctsPackStore, cellNamePackStore, cellPackStore, topCriticalSinks])
 
   const activeItems = checklistTemplate.filter(i => i.active)
   const completedCount = activeItems.filter(i => {
@@ -2155,6 +2171,8 @@ export function FloorplanInspector({
                 onHoverSink={onCtsHoverSink || (() => {})}
                 onFocusNodeInLayout={onFocusCtsPoint}
                 onOpenInSplit={onOpenCtsTreeInSplit}
+                cellPackStore={cellPackStore}
+                cellNamePackStore={cellNamePackStore}
               />
             )}
           </div>

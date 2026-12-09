@@ -5,6 +5,7 @@ import { getLodTier, moduleLayerFocusKey, prepareModuleRegion, type ModuleLayer,
 import type { CellPackStore } from './cellPack'
 import { areCellsDistinguishable, CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } from './cellGl'
 import { type CtsPackStore, type CtsViewState } from './ctsPack'
+import { resolveLegacyCtsSinkNames, useCtsFallbackSinkNameVersion } from './ctsLegacySinkNames'
 import { CtsOverlayRenderer } from './ctsGl'
 import { computeClockLongestPaths, computeLongestPathSinkScale, resolveLongestPathSinkClockMap, type CtsClockLongestPath } from './canvas/ctsLongestPath'
 import { type CtsLongestPathHoverInfo } from './canvas/CtsLongestPathOverlay'
@@ -2210,10 +2211,11 @@ export function FloorplanCanvas({
 
   const [focusedLongestClockId, setFocusedLongestClockId] = useState<number | null>(null)
   const [hoveredLongestInfo, setHoveredLongestInfo] = useState<CtsLongestPathHoverInfo | null>(null)
+  const ctsFallbackNameVer = useCtsFallbackSinkNameVersion(ctsPackStore)
 
   const ctsLongestPaths = useMemo(
     () => computeClockLongestPaths(ctsPackStore, ctsView?.longestPathClockIds, isDarkTheme),
-    [ctsPackStore, ctsView?.longestPathClockIds, isDarkTheme],
+    [ctsPackStore, ctsView?.longestPathClockIds, isDarkTheme, ctsFallbackNameVer],
   )
 
   const ctsLongestPathSinkClockMap = useMemo(
@@ -2295,12 +2297,30 @@ export function FloorplanCanvas({
   const selectedSinkPath = useMemo(() => {
     if (!ctsPackStore || (!ctsView?.enabled && !ctsLongestSinksActive) || ctsView?.selectedSinkIdx === null || ctsView?.selectedSinkIdx === undefined) return []
     return ctsPackStore.getSinkPathToRoot(ctsView.selectedSinkIdx)
-  }, [ctsPackStore, ctsView?.enabled, ctsLongestSinksActive, ctsView?.selectedSinkIdx])
+  }, [ctsPackStore, ctsView?.enabled, ctsLongestSinksActive, ctsView?.selectedSinkIdx, ctsFallbackNameVer])
 
   const hoveredSinkRec = useMemo(() => {
     if (!ctsPackStore || (!ctsView?.enabled && !ctsLongestSinksActive) || ctsHoveredSinkIdx === null || ctsHoveredSinkIdx === undefined) return null
     return ctsPackStore.getSinkRecord(ctsHoveredSinkIdx)
-  }, [ctsPackStore, ctsView?.enabled, ctsLongestSinksActive, ctsHoveredSinkIdx])
+  }, [ctsPackStore, ctsView?.enabled, ctsLongestSinksActive, ctsHoveredSinkIdx, ctsFallbackNameVer])
+
+  useEffect(() => {
+    if (isOffscreenCapture || !ctsPackStore || ctsPackStore.hasSinkNames || !cellNamePackStore) return
+    if (!ctsView?.enabled && !ctsLongestSinksActive && ctsLongestPaths.length === 0) return
+    const targetIdxs: number[] = []
+    if (ctsHoveredSinkIdx !== null && ctsHoveredSinkIdx !== undefined) targetIdxs.push(ctsHoveredSinkIdx)
+    if (ctsView?.selectedSinkIdx !== null && ctsView?.selectedSinkIdx !== undefined) targetIdxs.push(ctsView.selectedSinkIdx)
+    for (const lp of ctsLongestPaths) {
+      if (lp.sinkIdx !== null) targetIdxs.push(lp.sinkIdx)
+    }
+    if (!targetIdxs.length) return
+    const ctrl = new AbortController()
+    void resolveLegacyCtsSinkNames(ctsPackStore, cellNamePackStore, cellPackStore, targetIdxs, {
+      maxBatch: 24,
+      signal: ctrl.signal,
+    })
+    return () => ctrl.abort()
+  }, [isOffscreenCapture, ctsPackStore, cellNamePackStore, cellPackStore, ctsView?.enabled, ctsView?.selectedSinkIdx, ctsLongestSinksActive, ctsHoveredSinkIdx, ctsLongestPaths])
 
   useLayoutEffect(() => {
     const canvas = ctsGlCanvasRef.current

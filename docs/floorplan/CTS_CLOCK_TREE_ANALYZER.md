@@ -29,7 +29,7 @@ flowchart LR
 
 ## 2. 데이터 및 보안 경계 (강제)
 
-- **저장 허용**: 양자화 좌표(`u16`), Depth(`u8`), 셀 역할 코드(`ROOT/BUF/INV/ICG/MUX/DIV`), Arrival/Skew/Slew(`0.1 ps` 정수), Fanout, Clock명·Skew Group명, Floorplan Bound명/타입/폴리곤, Hard Macro CLK 핀명·좌표, **Sink FF/Latch 인스턴스명**(`sink_names` front-coded 블록, 2026-12-09 승인 — `DAFPNAME` v1과 동일 경계), 클럭 넷(`+ USE CLOCK`) 배선 선분 좌표·메탈 레이어·Trunk/Leaf·NDR/Shield 플래그.
+- **저장 허용**: 양자화 좌표(`u16`), Depth(`u8`), 셀 역할 코드(`ROOT/BUF/INV/ICG/MUX/DIV`), Arrival/Skew/Slew(`0.1 ps` 정수), Fanout, Clock명·Skew Group명, Floorplan Bound명/타입/폴리곤, Hard Macro CLK 핀명·좌표, **Sink FF/Latch 인스턴스명**(`sink_names` front-coded 블록, 2026-12-09 승인 — `DAFPNAME` v1과 동일 경계; `sink_names`가 없는 기존 레거시 CTS 팩은 브라우저에서 `cell_name_pack` + `cell_pack` 박스 힌트로 온디맨드 자동 폴백), 클럭 넷(`+ USE CLOCK`) 배선 선분 좌표·메탈 레이어·Trunk/Leaf·NDR/Shield 플래그.
 - **절대 미저장**: 라이브러리 셀 마스터명(Vth/Drive), 일반 시그널 넷명, PG(`SPECIALNETS`), 원본 DEF/LEF/리포트 원문.
 
 ---

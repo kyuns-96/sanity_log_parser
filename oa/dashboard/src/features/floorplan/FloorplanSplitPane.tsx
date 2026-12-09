@@ -1770,6 +1770,8 @@ export function SecondarySplitPane({
               layoutMode="pane"
               initialGraphMode={initialCtsGraphMode}
               linkedLayoutLabel={isLinkedToPrimaryCts && primaryCtsLink ? `창 ${primaryCtsLink.paneNumber} 도면 연동` : undefined}
+              cellPackStore={cellPackStore}
+              cellNamePackStore={cellNamePackStore}
             />
           </div>
         ) : (wsLoading || detailLoading || ctsPackLoading) ? (
