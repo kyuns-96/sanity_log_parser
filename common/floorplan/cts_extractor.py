@@ -19,12 +19,18 @@ from dataclasses import dataclass, field
 import fnmatch
 import gzip
 import json
+import multiprocessing as mp
+import os
 from pathlib import Path
 import re
 import statistics
+import sys
 from typing import Any, Literal, Sequence
 
 from common.design_steps import call_with_supported_kwargs
+
+from .def_mbist_extractor import _split_semicolon_ranges
+from .lef_parser import _iter_raw_chunks
 
 from .cts_pack import (
     BuiltCtsPack,
@@ -1113,64 +1119,174 @@ class _NetSegEndpointIndex:
         return hits
 
 
+_FORK_CTS_COMP_CTX: dict[str, Any] = {}
+_FORK_CTS_NETS_CTX: dict[str, Any] = {}
+
+
+def _cts_can_fork() -> bool:
+    return sys.platform.startswith("linux") and "fork" in mp.get_all_start_methods()
+
+
+def _scan_comp_block_for_placements(
+    work: bytes,
+    need_std: set[bytes],
+    inv_dbu: float,
+    out: dict[str, tuple[float, float, str, str]],
+) -> None:
+    for stmt in work.split(b";"):
+        st_s = stmt.lstrip()
+        if len(st_s) < 6 or st_s[0] != 45:
+            continue
+        toks = st_s[1:].split(None, 2)
+        if len(toks) < 2:
+            continue
+        raw_inst = toks[0]
+        inst_clean = raw_inst.replace(b"\\", b"") if b"\\" in raw_inst else raw_inst
+        if inst_clean not in need_std:
+            continue
+        pm = _COMP_POS_B_RE.search(st_s)
+        if pm:
+            x_um = round(int(pm.group(3)) * inv_dbu, 4)
+            y_um = round(int(pm.group(4)) * inv_dbu, 4)
+            orient_s = pm.group(5).decode("ascii", "replace").upper() if pm.group(5) else "N"
+            raw_m = toks[1]
+            master_s = (raw_m.replace(b"\\", b"") if b"\\" in raw_m else raw_m).decode("utf-8", "replace")
+            out[inst_clean.decode("utf-8", "replace")] = (x_um, y_um, master_s, orient_s)
+
+
+def _fork_scan_comp_range_worker(rng: tuple[int, int]) -> dict[str, tuple[float, float, str, str]]:
+    start_off, end_off = rng
+    ctx = _FORK_CTS_COMP_CTX
+    def_path: Path = ctx["def_path"]
+    need_std: set[bytes] = ctx["need_std"]
+    inv_dbu: float = ctx["inv_dbu"]
+    out: dict[str, tuple[float, float, str, str]] = {}
+    buf = bytearray()
+    with def_path.open("rb") as f:
+        f.seek(start_off)
+        rem = end_off - start_off
+        while rem > 0:
+            chunk = f.read(8 * 1024 * 1024 if rem > 8 * 1024 * 1024 else rem)
+            if not chunk:
+                break
+            rem -= len(chunk)
+            buf.extend(chunk)
+            ls = buf.rfind(b";")
+            if ls >= 0:
+                work = bytes(buf[: ls + 1])
+                del buf[: ls + 1]
+                _scan_comp_block_for_placements(work, need_std, inv_dbu, out)
+                if len(out) >= len(need_std):
+                    return out
+        if buf:
+            _scan_comp_block_for_placements(bytes(buf), need_std, inv_dbu, out)
+    return out
+
+
 def _scan_def_component_placements(
     def_path: Path,
     need_std: set[bytes],
     dbu: float,
+    *,
+    comp_ranges: Sequence[tuple[int, int]] | None = None,
+    workers: int | None = None,
 ) -> dict[str, tuple[float, float, str, str]]:
     """Stream DEF `COMPONENTS` to extract `(llx_um, lly_um, master, orient)` ONLY for `need_std`."""
     out: dict[str, tuple[float, float, str, str]] = {}
     if not need_std or not def_path.is_file():
         return out
     inv_dbu = 1.0 / max(dbu, 1.0)
+    is_gz = def_path.name.lower().endswith(".gz")
+    eff_workers = min(workers or (os.cpu_count() or 1), 16)
+
+    if not is_gz and comp_ranges:
+        total_bytes = sum(max(0, e - s) for s, e in comp_ranges)
+        if eff_workers >= 2 and total_bytes >= 2 * 1024 * 1024 and _cts_can_fork():
+            sub_ranges = _split_semicolon_ranges(
+                def_path,
+                list(comp_ranges),
+                eff_workers,
+                min_slice_bytes=max(1024 * 1024, total_bytes // (eff_workers * 2)),
+            )
+            if len(sub_ranges) >= 2:
+                _FORK_CTS_COMP_CTX.clear()
+                _FORK_CTS_COMP_CTX.update(def_path=def_path, need_std=need_std, inv_dbu=inv_dbu)
+                try:
+                    with mp.get_context("fork").Pool(processes=min(eff_workers, len(sub_ranges))) as pool:
+                        parts = pool.map(_fork_scan_comp_range_worker, sub_ranges)
+                finally:
+                    _FORK_CTS_COMP_CTX.clear()
+                for part in parts:
+                    out.update(part)
+                return out
+        _FORK_CTS_COMP_CTX.clear()
+        _FORK_CTS_COMP_CTX.update(def_path=def_path, need_std=need_std, inv_dbu=inv_dbu)
+        try:
+            for rng in comp_ranges:
+                out.update(_fork_scan_comp_range_worker(rng))
+                if len(out) >= len(need_std):
+                    break
+        finally:
+            _FORK_CTS_COMP_CTX.clear()
+        return out
+
     in_comp = False
     cbuf = bytearray()
-    with _open_bin_maybe_gz(def_path) as f:
-        while True:
-            chunk = f.read(8 * 1024 * 1024)
+    for chunk in _iter_raw_chunks(def_path, 8 * 1024 * 1024):
+        if not in_comp:
+            scan = bytes(cbuf[-64:]) + chunk
+            ms = re.search(rb"(?im)^[ \t]*COMPONENTS\b[^;]*;", scan)
+            if ms:
+                in_comp = True
+                cbuf = bytearray(scan[ms.end() :])
+            else:
+                cbuf = bytearray(scan[-64:])
+                continue
+        else:
+            cbuf.extend(chunk)
+        me = re.search(rb"(?im)^[ \t]*END[ \t]+COMPONENTS\b", cbuf)
+        if me:
+            work = bytes(cbuf[: me.start()])
+            in_comp = False
+        else:
+            ls = cbuf.rfind(b";")
+            if ls < 0:
+                continue
+            work = bytes(cbuf[: ls + 1])
+            del cbuf[: ls + 1]
+        _scan_comp_block_for_placements(work, need_std, inv_dbu, out)
+        if not in_comp or len(out) >= len(need_std):
+            break
+    return out
+
+
+def _fork_scan_clock_nets_range_worker(rng: tuple[int, int]) -> list[bytes]:
+    start_off, end_off = rng
+    def_path: Path = _FORK_CTS_NETS_CTX["def_path"]
+    stmts_out: list[bytes] = []
+    buf = bytearray()
+    with def_path.open("rb") as f:
+        f.seek(start_off)
+        rem = end_off - start_off
+        while rem > 0:
+            chunk = f.read(8 * 1024 * 1024 if rem > 8 * 1024 * 1024 else rem)
             if not chunk:
                 break
-            if not in_comp:
-                scan = bytes(cbuf[-64:]) + chunk
-                ms = re.search(rb"(?im)^[ \t]*COMPONENTS\b[^;]*;", scan)
-                if ms:
-                    in_comp = True
-                    cbuf = bytearray(scan[ms.end() :])
-                else:
-                    cbuf = bytearray(scan[-64:])
-                    continue
-            else:
-                cbuf.extend(chunk)
-            me = re.search(rb"(?im)^[ \t]*END[ \t]+COMPONENTS\b", cbuf)
-            if me:
-                work = bytes(cbuf[: me.start()])
-                in_comp = False
-            else:
-                ls = cbuf.rfind(b";")
-                if ls < 0:
-                    continue
-                work = bytes(cbuf[: ls + 1])
-                del cbuf[: ls + 1]
-            for stmt in work.split(b";"):
-                st_s = stmt.lstrip()
-                if len(st_s) < 6 or st_s[0] != 45:
-                    continue
-                toks = st_s[1:].split(None, 2)
-                if len(toks) < 2:
-                    continue
-                inst_clean = toks[0].replace(b"\\", b"")
-                if inst_clean not in need_std:
-                    continue
-                pm = _COMP_POS_B_RE.search(st_s)
-                if pm:
-                    x_um = round(int(pm.group(3)) * inv_dbu, 4)
-                    y_um = round(int(pm.group(4)) * inv_dbu, 4)
-                    orient_s = pm.group(5).decode("ascii", "replace").upper() if pm.group(5) else "N"
-                    master_s = toks[1].replace(b"\\", b"").decode("utf-8", "replace")
-                    out[inst_clean.decode("utf-8", "replace")] = (x_um, y_um, master_s, orient_s)
-            if not in_comp:
-                break
-    return out
+            rem -= len(chunk)
+            buf.extend(chunk)
+            ls = buf.rfind(b";")
+            if ls >= 0:
+                work = bytes(buf[: ls + 1])
+                del buf[: ls + 1]
+                if b"CLOCK" in work or b"clock" in work:
+                    for stmt in work.split(b";"):
+                        if (b"CLOCK" in stmt or b"clock" in stmt) and re.search(rb"\+\s*USE\s+CLOCK\b", stmt, re.IGNORECASE):
+                            stmts_out.append(stmt)
+        if buf and (b"CLOCK" in buf or b"clock" in buf):
+            for stmt in bytes(buf).split(b";"):
+                if (b"CLOCK" in stmt or b"clock" in stmt) and re.search(rb"\+\s*USE\s+CLOCK\b", stmt, re.IGNORECASE):
+                    stmts_out.append(stmt)
+    return stmts_out
 
 
 def _resolve_pin_world_xy(
@@ -1276,6 +1392,9 @@ def extract_cts_from_def(
     lef_macros: dict[str, dict[str, Any]] | None = None,
     clock_specs: Sequence[RawCtsClockSpec | dict[str, Any]] | None = None,
     clock_policy: CtsClockPolicy = "auto",
+    def_section_index: Any | None = None,
+    pre_extracted_clock_net_stmts: Sequence[bytes] | None = None,
+    workers: int | None = None,
 ) -> RawCtsData | None:
     """Fast local DEF extractor for `+ USE CLOCK` nets (routing geometry + BFS topological clock tree depth).
 
@@ -1306,19 +1425,63 @@ def extract_cts_from_def(
             lef_out_pins_by_master[mname] = {str(p).upper() for p in raw_outs}
     lef_pin_lookup = _build_lef_pin_lookup(resolved_lef_macros)
 
-    # Pass 1: stream DEF NETS section, keeping ONLY statements containing `USE CLOCK`
+    # Pass 1: collect `+ USE CLOCK` statements (reuse pre-extracted statements from net_route pass when available)
     clock_nets: list[tuple[str, list[tuple[str, str]], list[tuple[str, float, float, float, float]], bool, bool]] = []
     referenced_insts: set[bytes] = set()
 
-    in_nets = False
-    buf = bytearray()
-    with _open_bin_maybe_gz(def_path) as f:
-        while True:
-            chunk = f.read(8 * 1024 * 1024)
-            if not chunk:
-                break
+    def _consume_clock_stmt(stmt: bytes) -> None:
+        st_s = stmt.lstrip()
+        if not st_s.startswith(b"-"):
+            return
+        parts = st_s[1:].split(None, 1)
+        if not parts:
+            return
+        net_name = parts[0].decode("utf-8", "replace").replace("\\/", "/")
+        conn_slice = _extract_def_conn_slice(st_s)
+        conns: list[tuple[str, str]] = []
+        for inst_b, pin_b in _PIN_CONN_B_RE.findall(conn_slice):
+            inst_clean = inst_b.replace(b"\\", b"") if b"\\" in inst_b else inst_b
+            pin_clean = pin_b.replace(b"\\", b"") if b"\\" in pin_b else pin_b
+            if inst_clean != b"PIN":
+                referenced_insts.add(inst_clean)
+            conns.append((inst_clean.decode("utf-8", "replace"), pin_clean.decode("utf-8", "replace")))
+        stmt_u = stmt.upper()
+        is_ndr = b"NONDEFAULTRULE" in stmt_u
+        is_shield = b"SHIELDNET" in stmt_u
+        segs = _parse_def_routed_segments(stmt, dbu) if routing_mode != "none" else []
+        clock_nets.append((net_name, conns, segs, is_ndr, is_shield))
+
+    comp_ranges = getattr(def_section_index, "comp_ranges", None) if def_section_index is not None else None
+    net_ranges = getattr(def_section_index, "net_ranges", None) if def_section_index is not None else None
+    is_gz = def_path.name.lower().endswith(".gz")
+    eff_workers = min(workers or (os.cpu_count() or 1), 16)
+
+    if pre_extracted_clock_net_stmts is not None:
+        for stmt in pre_extracted_clock_net_stmts:
+            _consume_clock_stmt(stmt)
+    elif not is_gz and net_ranges and eff_workers >= 2 and _cts_can_fork():
+        total_net_bytes = sum(max(0, e - s) for s, e in net_ranges)
+        sub_ranges = _split_semicolon_ranges(
+            def_path,
+            list(net_ranges),
+            eff_workers,
+            min_slice_bytes=max(1024 * 1024, total_net_bytes // (eff_workers * 2)),
+        )
+        _FORK_CTS_NETS_CTX.clear()
+        _FORK_CTS_NETS_CTX["def_path"] = def_path
+        try:
+            with mp.get_context("fork").Pool(processes=min(eff_workers, len(sub_ranges))) as pool:
+                stmt_parts = pool.map(_fork_scan_clock_nets_range_worker, sub_ranges)
+        finally:
+            _FORK_CTS_NETS_CTX.clear()
+        for part_stmts in stmt_parts:
+            for stmt in part_stmts:
+                _consume_clock_stmt(stmt)
+    else:
+        in_nets = False
+        buf = bytearray()
+        for chunk in _iter_raw_chunks(def_path, 8 * 1024 * 1024):
             if not in_nets:
-                # Keep small overlap for section keyword straddling
                 scan = bytes(buf[-64:]) + chunk
                 m_start = re.search(rb"(?im)^[ \t]*NETS\b[^;]*;", scan)
                 if m_start:
@@ -1330,7 +1493,6 @@ def extract_cts_from_def(
             else:
                 buf.extend(chunk)
 
-            # Check for END NETS
             m_end = re.search(rb"(?im)^[ \t]*END[ \t]+NETS\b", buf)
             if m_end:
                 work = bytes(buf[: m_end.start()])
@@ -1342,7 +1504,6 @@ def extract_cts_from_def(
                 work = bytes(buf[: last_semi + 1])
                 del buf[: last_semi + 1]
 
-            # Fast pre-check: skip entire 8 MiB chunk if `CLOCK` does not appear
             if b"CLOCK" not in work and b"clock" not in work:
                 if not in_nets:
                     break
@@ -1353,25 +1514,7 @@ def extract_cts_from_def(
                     continue
                 if not re.search(rb"\+\s*USE\s+CLOCK\b", stmt, re.IGNORECASE):
                     continue
-                st_s = stmt.lstrip()
-                if not st_s.startswith(b"-"):
-                    continue
-                parts = st_s[1:].split(None, 1)
-                if not parts:
-                    continue
-                net_name = parts[0].decode("utf-8", "replace").replace("\\/", "/")
-                conn_slice = _extract_def_conn_slice(st_s)
-                conns: list[tuple[str, str]] = []
-                for inst_b, pin_b in _PIN_CONN_B_RE.findall(conn_slice):
-                    inst_clean = inst_b.replace(b"\\", b"")
-                    pin_clean = pin_b.replace(b"\\", b"")
-                    if inst_clean != b"PIN":
-                        referenced_insts.add(inst_clean)
-                    conns.append((inst_clean.decode("utf-8", "replace"), pin_clean.decode("utf-8", "replace")))
-                is_ndr = b"NONDEFAULTRULE" in stmt.upper()
-                is_shield = b"SHIELDNET" in stmt.upper()
-                segs = _parse_def_routed_segments(stmt, dbu) if routing_mode != "none" else []
-                clock_nets.append((net_name, conns, segs, is_ndr, is_shield))
+                _consume_clock_stmt(stmt)
 
             if not in_nets:
                 break
@@ -1398,7 +1541,15 @@ def extract_cts_from_def(
         if (s_ib := ib.decode("utf-8", "replace")) not in inst_info and _norm_inst_key(s_ib) not in inst_info
     }
     if need_std:
-        inst_info.update(_scan_def_component_placements(def_path, need_std, dbu))
+        inst_info.update(
+            _scan_def_component_placements(
+                def_path,
+                need_std,
+                dbu,
+                comp_ranges=comp_ranges,
+                workers=workers,
+            )
+        )
 
     net_ep_cache: dict[int, _NetSegEndpointIndex] = {}
 
@@ -4133,6 +4284,8 @@ def _refine_raw_cts_cell_origins_to_pins(
     def_path: Path | None,
     scene: FloorplanScene,
     lef_pin_lookup: dict[str, _LefMasterPins],
+    def_section_index: Any | None = None,
+    workers: int | None = None,
 ) -> None:
     """Upgrade cell-origin (or macro-origin/center) coordinates in external CTS dumps to exact LEF pin coords.
 
@@ -4198,7 +4351,16 @@ def _refine_raw_cts_cell_origins_to_pins(
     if need_std_names and def_path is not None and def_path.is_file():
         need_std_bytes = {nm.encode("utf-8", "ignore") for nm in need_std_names if nm}
         if need_std_bytes:
-            inst_info.update(_scan_def_component_placements(def_path, need_std_bytes, dbu))
+            comp_ranges = getattr(def_section_index, "comp_ranges", None) if def_section_index is not None else None
+            inst_info.update(
+                _scan_def_component_placements(
+                    def_path,
+                    need_std_bytes,
+                    dbu,
+                    comp_ranges=comp_ranges,
+                    workers=workers,
+                )
+            )
 
     def _is_origin_or_macro_center(px: float, py: float, inst_key: str) -> bool:
         rec = inst_info.get(inst_key)
@@ -4320,6 +4482,9 @@ def extract_and_build_cts_pack(
     clock_policy: CtsClockPolicy = "auto",
     extractor: FloorplanCtsExtractor | None = None,
     lef_macros: dict[str, dict[str, Any]] | None = None,
+    def_section_index: Any | None = None,
+    pre_extracted_clock_net_stmts: Sequence[bytes] | None = None,
+    workers: int | None = None,
 ) -> BuiltCtsPack | None:
     """High-level VWP orchestrator fusing corporate extractor / `--cts-dump` / DEF `+ USE CLOCK` into `DAFPCTS1`."""
     work_dir = (cts_dump_path or def_path or Path(".")).resolve().parent
@@ -4369,6 +4534,8 @@ def extract_and_build_cts_pack(
                 def_path=def_path,
                 scene=scene,
                 lef_pin_lookup=lef_pin_lookup,
+                def_section_index=def_section_index,
+                workers=workers,
             )
 
     # Supplement with DEF `+ USE CLOCK` topology/routes whenever DEF is present and topology or routes are missing.
@@ -4391,6 +4558,9 @@ def extract_and_build_cts_pack(
                 lef_macros=resolved_lef_macros or None,
                 clock_specs=derived_specs or None,
                 clock_policy=effective_def_policy,
+                def_section_index=def_section_index,
+                pre_extracted_clock_net_stmts=pre_extracted_clock_net_stmts,
+                workers=workers,
             )
 
     fused = _merge_raw_cts(primary, def_raw)

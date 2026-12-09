@@ -137,6 +137,7 @@ from .cts_pack import (
     unpack_cts_frame,
 )
 from .def_lef_parser import (
+    DefSectionIndex,
     apply_bist_map_to_scene,
     parse_def_to_scene,
     parse_def_with_all_packs,
@@ -387,7 +388,7 @@ __all__ = [
     "NET_ROUTE_TAG_ADDED", "NET_ROUTE_TAG_MODIFIED_NEW", "NET_ROUTE_TAG_MODIFIED_OLD",
     "NET_ROUTE_TAG_NDR", "NET_ROUTE_TAG_NORMAL", "NET_ROUTE_TAG_REMOVED",
     "NetRouteChunkRef", "NetRouteNdrRule", "NetRoutePackIndex", "NetRoutePackTotals", "ORIENT_TO_CODE", "Orient",
-    "CODE_TO_ORIENT", "DecodedPinDef", "DecodedPinShape", "DecodedPinTemplate",
+    "CODE_TO_ORIENT", "DecodedPinDef", "DecodedPinShape", "DecodedPinTemplate", "DefSectionIndex",
     "MAX_PIN_LAYERS", "MAX_PIN_PACK_ARTIFACT_BYTES", "MAX_PIN_TEMPLATES",
     "PIN_ARTIFACT_TYPE_INDEX", "PIN_ARTIFACT_TYPE_PART", "PIN_DIR_FEEDTHRU", "PIN_DIR_FROM_CODE",
     "PIN_DIR_INOUT", "PIN_DIR_INPUT", "PIN_DIR_OUTPUT", "PIN_DIR_TO_CODE",

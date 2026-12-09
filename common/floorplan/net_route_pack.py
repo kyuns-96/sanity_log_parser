@@ -1362,12 +1362,12 @@ def calibrate_default_via_map(
     eff_workers = (
         max(1, int(workers))
         if workers is not None
-        else min(8, max(2, os.cpu_count() or 4))
+        else min(16, max(2, os.cpu_count() or 4))
     )
     any_pair_freq: dict[tuple[int, int], dict[int, int]] = {}
     junc_freq: dict[tuple[int, int, str, str], dict[int, int]] = {}
-    if n_nets >= 100_000 and eff_workers > 1 and _can_use_fork_pool():
-        n_slices = min(eff_workers, max(2, n_nets // 25_000))
+    if n_nets >= 20_000 and eff_workers > 1 and _can_use_fork_pool():
+        n_slices = min(eff_workers, max(2, n_nets // 5_000))
         step = (n_nets + n_slices - 1) // n_slices
         slices = [(s, min(n_nets, s + step)) for s in range(0, n_nets, step)]
         _FORK_CALIBRATE_CTX.clear()
@@ -1406,7 +1406,24 @@ def calibrate_default_via_map(
             taper_widths_f32=taper_widths_f32,
         )
 
-    # Fold compact unique (fl, tl, orient, wclass) table into marginal tables in O(unique keys)
+    return _fold_calibration_frequencies(
+        any_pair_freq=any_pair_freq,
+        junc_freq=junc_freq,
+        fallback_pair_freq=fallback_pair_freq,
+        enable_width_classes=enable_width_classes,
+        min_width_override_count=min_width_override_count,
+    )
+
+
+def _fold_calibration_frequencies(
+    *,
+    any_pair_freq: dict[tuple[int, int], dict[int, int]],
+    junc_freq: dict[tuple[int, int, str, str], dict[int, int]],
+    fallback_pair_freq: dict[tuple[int, int], Counter[int]] | None,
+    enable_width_classes: bool,
+    min_width_override_count: int = 2,
+) -> dict[DefaultViaMapKey, int]:
+    """Fold compact unique `(fl, tl, orient, wclass)` frequency counts into optimal `default_via_by_layer_pair`."""
     junc_all_freq: dict[tuple[int, int], dict[int, int]] = {}
     junc_none_freq: dict[tuple[int, int], dict[int, int]] = {}
     junc_orient_freq: dict[tuple[tuple[int, int], str], dict[int, int]] = {}
@@ -4705,7 +4722,7 @@ def build_net_route_pack_artifacts(
     eff_workers = (
         max(1, int(compress_workers))
         if compress_workers is not None
-        else min(8, max(2, os.cpu_count() or 4))
+        else min(16, max(2, os.cpu_count() or 4))
     )
     n_chunks = len(grouped_with_bucket)
     use_fork = (
@@ -4815,6 +4832,728 @@ def build_net_route_pack_artifacts(
 
     index_json = index.model_dump_json().encode("utf-8")
     # Index uses zlib for fast decode everywhere (typically 5-80 KiB)
+    index_body = zlib.compress(index_json, level=6)
+    index_bytes = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_INDEX, index_body, codec="zlib")
+    index_sha = sha256(index_bytes).hexdigest()
+
+    return BuiltNetRoutePack(
+        index=index,
+        index_bytes=index_bytes,
+        index_sha256=index_sha,
+        chunks=built_chunks,
+        via_resolution_stats=dict(via_resolution_stats) if via_resolution_stats is not None else None,
+        via_filter_stats=via_filter_stats,
+    )
+
+
+# ── Compact Flat-Array Shard Calibration & Pack Builder (Zero Parent Tuple Graph) ────
+
+
+_FORK_SHARD_CALIB_CTX: dict[str, Any] = {}
+_FORK_SHARD_ENCODE_CTX: dict[str, Any] = {}
+
+
+def _unpack_shard_net(
+    shard: Any,
+    idx: int,
+    *,
+    layer_remap: tuple[int, ...],
+    layer_is_identity: bool,
+    ndr_remap: tuple[int, ...],
+    taper_remap: tuple[int, ...],
+    taper_is_identity: bool,
+    need_resort: bool,
+    via_ctx_map: dict[tuple[int, int, int], tuple[tuple[int, int, int], ...]],
+) -> RawNetRoute:
+    """Reconstruct one canonical `RawNetRoute` on demand from a compact flat-array worker shard."""
+    n0 = 0 if idx == 0 else shard.name_ends[idx - 1]
+    n1 = shard.name_ends[idx]
+    name = shard.names_blob[n0:n1].decode("utf-8")
+    ndr_id = ndr_remap[shard.ndr_ids[idx]]
+
+    h0 = 0 if idx == 0 else shard.h_ends[idx - 1]
+    h1 = shard.h_ends[idx]
+    h_arr = shard.h_arr
+    if h0 == h1:
+        h_segs: list[tuple[int, int, int, int, int]] = []
+    elif layer_is_identity and taper_is_identity:
+        h_segs = [
+            (h_arr[k], h_arr[k + 1], h_arr[k + 2], h_arr[k + 3], h_arr[k + 4])
+            for k in range(h0 * 5, h1 * 5, 5)
+        ]
+    else:
+        h_segs = [
+            (
+                layer_remap[h_arr[k]],
+                h_arr[k + 1],
+                h_arr[k + 2],
+                h_arr[k + 3],
+                taper_remap[h_arr[k + 4]] if h_arr[k + 4] >= 0 else -1,
+            )
+            for k in range(h0 * 5, h1 * 5, 5)
+        ]
+        if need_resort:
+            h_segs.sort()
+
+    v0 = 0 if idx == 0 else shard.v_ends[idx - 1]
+    v1 = shard.v_ends[idx]
+    v_arr = shard.v_arr
+    if v0 == v1:
+        v_segs: list[tuple[int, int, int, int, int]] = []
+    elif layer_is_identity and taper_is_identity:
+        v_segs = [
+            (v_arr[k], v_arr[k + 1], v_arr[k + 2], v_arr[k + 3], v_arr[k + 4])
+            for k in range(v0 * 5, v1 * 5, 5)
+        ]
+    else:
+        v_segs = [
+            (
+                layer_remap[v_arr[k]],
+                v_arr[k + 1],
+                v_arr[k + 2],
+                v_arr[k + 3],
+                taper_remap[v_arr[k + 4]] if v_arr[k + 4] >= 0 else -1,
+            )
+            for k in range(v0 * 5, v1 * 5, 5)
+        ]
+        if need_resort:
+            v_segs.sort()
+
+    d0 = 0 if idx == 0 else shard.d_ends[idx - 1]
+    d1 = shard.d_ends[idx]
+    d_arr = shard.d_arr
+    if d0 == d1:
+        d_segs: list[tuple[int, int, int, int, int, int]] = []
+    elif layer_is_identity and taper_is_identity:
+        d_segs = [
+            (d_arr[k], d_arr[k + 1], d_arr[k + 2], d_arr[k + 3], d_arr[k + 4], d_arr[k + 5])
+            for k in range(d0 * 6, d1 * 6, 6)
+        ]
+    else:
+        d_segs = [
+            (
+                layer_remap[d_arr[k]],
+                d_arr[k + 1],
+                d_arr[k + 2],
+                d_arr[k + 3],
+                d_arr[k + 4],
+                taper_remap[d_arr[k + 5]] if d_arr[k + 5] >= 0 else -1,
+            )
+            for k in range(d0 * 6, d1 * 6, 6)
+        ]
+        if need_resort:
+            d_segs.sort()
+
+    va0 = 0 if idx == 0 else shard.via_ends[idx - 1]
+    va1 = shard.via_ends[idx]
+    via_arr = shard.via_arr
+    if va0 == va1:
+        canon_vias: list[tuple[int, int, int, int, int]] = []
+    else:
+        vias_set: set[tuple[int, int, int, int, int]] = set()
+        vias_add = vias_set.add
+        for k in range(va0 * 5, va1 * 5, 5):
+            entries = via_ctx_map[(via_arr[k], via_arr[k + 3], via_arr[k + 4])]
+            vx = via_arr[k + 1]
+            vy = via_arr[k + 2]
+            for fl, tl, vid in entries:
+                vias_add((fl, tl, vx, vy, vid))
+        canon_vias = sorted(vias_set)
+
+    return RawNetRoute(
+        name=name,
+        ndr_id=ndr_id,
+        h_segs=h_segs,
+        v_segs=v_segs,
+        diag_segs=d_segs,
+        vias=canon_vias,
+    )
+
+
+def _calibrate_shard_slice_from_ctx(
+    ctx: dict[str, Any],
+    task: tuple[int, int, int],
+) -> tuple[int, int, int, dict[tuple[int, int], dict[int, int]], dict[tuple[int, int, str, str], dict[int, int]], array]:
+    wid, start_idx, end_idx = task
+    shard = ctx["shards"][wid]
+    remap = ctx["remaps"][wid]
+    layer_remap, layer_is_identity, ndr_remap, taper_remap, taper_is_identity, need_resort, via_ctx_map = remap
+    batch_size = 2048
+    any_pair_freq: dict[tuple[int, int], dict[int, int]] = {}
+    junc_freq: dict[tuple[int, int, str, str], dict[int, int]] = {}
+    dedup_via_counts = array("I")
+    enable_wc = ctx["enable_width_classes"]
+    default_widths = ctx["default_widths"]
+    ndr_rank_by_id = ctx["ndr_rank_by_id"]
+    taper_widths_f32 = ctx["taper_widths_f32"]
+
+    for b0 in range(start_idx, end_idx, batch_size):
+        b1 = min(end_idx, b0 + batch_size)
+        batch_nets: list[RawNetRoute] = []
+        for idx in range(b0, b1):
+            nr = _unpack_shard_net(
+                shard,
+                idx,
+                layer_remap=layer_remap,
+                layer_is_identity=layer_is_identity,
+                ndr_remap=ndr_remap,
+                taper_remap=taper_remap,
+                taper_is_identity=taper_is_identity,
+                need_resort=need_resort,
+                via_ctx_map=via_ctx_map,
+            )
+            dedup_via_counts.append(len(nr.vias))
+            if nr.vias:
+                batch_nets.append(nr)
+        if not batch_nets:
+            continue
+        p_any, p_junc = _calibrate_slice(
+            batch_nets,
+            0,
+            len(batch_nets),
+            enable_width_classes=enable_wc,
+            default_widths=default_widths,
+            ndr_rank_by_id=ndr_rank_by_id,
+            taper_widths_f32=taper_widths_f32,
+        )
+        for k, d in p_any.items():
+            dst = any_pair_freq.setdefault(k, {})
+            for vm, cnt in d.items():
+                dst[vm] = dst.get(vm, 0) + cnt
+        for k, d in p_junc.items():
+            dst = junc_freq.setdefault(k, {})
+            for vm, cnt in d.items():
+                dst[vm] = dst.get(vm, 0) + cnt
+
+    return wid, start_idx, end_idx, any_pair_freq, junc_freq, dedup_via_counts
+
+
+def _fork_calibrate_shard_slice_worker(
+    task: tuple[int, int, int],
+) -> tuple[int, int, int, dict[tuple[int, int], dict[int, int]], dict[tuple[int, int, str, str], dict[int, int]], array]:
+    return _calibrate_shard_slice_from_ctx(_FORK_SHARD_CALIB_CTX, task)
+
+
+def calibrate_default_via_map_from_shards(
+    shards: Sequence[Any],
+    remaps: Sequence[tuple[tuple[int, ...], bool, tuple[int, ...], tuple[int, ...], bool, bool, dict[tuple[int, int, int], tuple[tuple[int, int, int], ...]]]],
+    *,
+    fallback_pair_freq: dict[tuple[int, int], Counter[int]] | None = None,
+    metal_layers: Sequence[str] | None = None,
+    layer_default_widths_um: Sequence[float] | None = None,
+    ndr_rules: Sequence[NetRouteNdrRule] | None = None,
+    taper_widths_um: Sequence[float] | None = None,
+    min_width_override_count: int = 2,
+    workers: int | None = None,
+) -> tuple[dict[DefaultViaMapKey, int], list[array]]:
+    """Parallel shard-backed equivalent of `calibrate_default_via_map` returning `(default_via_map, dedup_via_counts_per_shard)`."""
+    enable_width_classes = bool(
+        (layer_default_widths_um and (ndr_rules or taper_widths_um))
+        or (ndr_rules and any(r.layer_widths_um or r.default_width_um for r in ndr_rules))
+        or taper_widths_um
+    )
+    default_widths: list[float] = []
+    ndr_rank_by_id: dict[int, tuple[int, ...]] = {}
+    taper_widths_f32: list[float] = []
+    if enable_width_classes:
+        default_widths, ndr_rank_by_id, _ = _build_width_lookup_tables(
+            metal_layers=metal_layers or (),
+            layer_default_widths_um=layer_default_widths_um,
+            ndr_rules=ndr_rules,
+        )
+        taper_widths_f32 = [_f32_round5(w) for w in (taper_widths_um or ())]
+
+    total_nets = sum(len(sh.ndr_ids) for sh in shards)
+    eff_workers = (
+        max(1, int(workers))
+        if workers is not None
+        else min(16, max(2, os.cpu_count() or 4))
+    )
+    # Slice shards into balanced tasks
+    target_slice = max(4_000, total_nets // max(1, eff_workers * 2))
+    tasks: list[tuple[int, int, int]] = []
+    for wid, sh in enumerate(shards):
+        n_sh = len(sh.ndr_ids)
+        if n_sh == 0:
+            continue
+        for s0 in range(0, n_sh, target_slice):
+            tasks.append((wid, s0, min(n_sh, s0 + target_slice)))
+
+    ctx = {
+        "shards": shards,
+        "remaps": remaps,
+        "enable_width_classes": enable_width_classes,
+        "default_widths": default_widths,
+        "ndr_rank_by_id": ndr_rank_by_id,
+        "taper_widths_f32": taper_widths_f32,
+    }
+    if len(tasks) >= 2 and total_nets >= 10_000 and eff_workers > 1 and _can_use_fork_pool():
+        _FORK_SHARD_CALIB_CTX.clear()
+        _FORK_SHARD_CALIB_CTX.update(ctx)
+        try:
+            mp_ctx = multiprocessing.get_context("fork")
+            with mp_ctx.Pool(processes=min(eff_workers, len(tasks))) as pool:
+                parts = pool.map(_fork_calibrate_shard_slice_worker, tasks)
+        finally:
+            _FORK_SHARD_CALIB_CTX.clear()
+    else:
+        parts = [_calibrate_shard_slice_from_ctx(ctx, t) for t in tasks]
+
+    any_pair_freq: dict[tuple[int, int], dict[int, int]] = {}
+    junc_freq: dict[tuple[int, int, str, str], dict[int, int]] = {}
+    dedup_via_counts_by_shard: list[array] = [array("I") for _ in shards]
+    # Parts arrive in exact `(wid, start_idx)` order
+    for wid, _s0, _s1, p_any, p_junc, p_vcounts in parts:
+        dedup_via_counts_by_shard[wid].extend(p_vcounts)
+        for k, d in p_any.items():
+            dst = any_pair_freq.setdefault(k, {})
+            for vm, cnt in d.items():
+                dst[vm] = dst.get(vm, 0) + cnt
+        for k, d in p_junc.items():
+            dst = junc_freq.setdefault(k, {})
+            for vm, cnt in d.items():
+                dst[vm] = dst.get(vm, 0) + cnt
+
+    default_via_map = _fold_calibration_frequencies(
+        any_pair_freq=any_pair_freq,
+        junc_freq=junc_freq,
+        fallback_pair_freq=fallback_pair_freq,
+        enable_width_classes=enable_width_classes,
+        min_width_override_count=min_width_override_count,
+    )
+    return default_via_map, dedup_via_counts_by_shard
+
+
+def _split_meta_into_cdc_chunks(
+    sorted_items: Sequence[tuple[bytes, int, int, int]],
+    *,
+    min_raw_bytes: int = DEFAULT_CDC_MIN_RAW_BYTES,
+    avg_raw_bytes: int = DEFAULT_CDC_AVG_RAW_BYTES,
+    max_raw_bytes: int = DEFAULT_CDC_MAX_RAW_BYTES,
+) -> list[list[tuple[int, int]]]:
+    """Identical FastCDC cut logic to `split_nets_into_cdc_chunks`, operating purely on `(name_utf8, est_bytes, wid, local_idx)`."""
+    if not sorted_items:
+        return []
+    chunks: list[list[tuple[int, int]]] = []
+    cur: list[tuple[int, int]] = []
+    cur_bytes = 0
+    for name_b, est, wid, lidx in sorted_items:
+        if cur and cur_bytes + est > max_raw_bytes:
+            chunks.append(cur)
+            cur = []
+            cur_bytes = 0
+        cur.append((wid, lidx))
+        cur_bytes += est
+        if _should_cut_cdc(
+            name_b,
+            est,
+            cur_bytes,
+            min_raw_bytes=min_raw_bytes,
+            avg_raw_bytes=avg_raw_bytes,
+            max_raw_bytes=max_raw_bytes,
+        ):
+            chunks.append(cur)
+            cur = []
+            cur_bytes = 0
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _encode_shard_chunk_from_ctx(ctx: dict[str, Any], cno: int) -> tuple[BuiltNetRouteChunk, int, dict[str, int]]:
+    sbucket, net_refs = ctx["chunk_plan"][cno]
+    shards = ctx["shards"]
+    remaps = ctx["remaps"]
+    slice_nets: list[RawNetRoute] = []
+    for wid, lidx in net_refs:
+        layer_remap, layer_is_identity, ndr_remap, taper_remap, taper_is_identity, need_resort, via_ctx_map = remaps[wid]
+        slice_nets.append(
+            _unpack_shard_net(
+                shards[wid],
+                lidx,
+                layer_remap=layer_remap,
+                layer_is_identity=layer_is_identity,
+                ndr_remap=ndr_remap,
+                taper_remap=taper_remap,
+                taper_is_identity=taper_is_identity,
+                need_resort=need_resort,
+                via_ctx_map=via_ctx_map,
+            )
+        )
+    chunk_via_stats = new_via_filter_stats()
+    raw_bytes, seg_cnt, via_exc_cnt, via_tot, bbox_um, lmask = encode_net_route_chunk_raw(
+        slice_nets,
+        ctx["default_via_by_layer_pair"],
+        metal_layers=ctx["metal_layers"],
+        ndr_name_by_id=ctx["ndr_name_by_id"],
+        via_masters=ctx["via_masters"],
+        taper_widths_um=ctx["taper_widths_um"],
+        scale_to_um=ctx["scale_to_um"],
+        layer_default_widths_um=ctx["layer_default_widths_um"],
+        ndr_rules=ctx["ndr_rules"],
+        via_filter_stats_out=chunk_via_stats,
+        _precomputed_via_lookup=ctx["precomputed_via_lookup"],
+        _precomputed_width_tables=ctx["precomputed_width_tables"],
+    )
+    codec = ctx["codec"]
+    comp = _compress_payload(raw_bytes, codec, lzma_preset=ctx["lzma_preset"])
+    framed = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_CHUNK, comp, codec=codec)
+    digest = sha256(framed).hexdigest()
+    tmask8, tmask16 = _compute_chunk_tile_masks(
+        slice_nets, die_bbox_um=ctx["die_bbox_um"], scale_to_um=ctx["scale_to_um"]
+    )
+    n_bloom_b64: str | None = None
+    p_bloom_b64: str | None = None
+    if ctx["chunk_order"] == "spatial":
+        n_bloom_b64, p_bloom_b64 = _build_chunk_blooms(slice_nets)
+    return (
+        BuiltNetRouteChunk(
+            chunk_no=cno,
+            sha256=digest,
+            framed_bytes=framed,
+            raw_byte_length=len(raw_bytes),
+            codec=codec,
+            net_count=len(slice_nets),
+            seg_count=seg_cnt,
+            via_exception_count=via_exc_cnt,
+            first_net=slice_nets[0].name,
+            last_net=slice_nets[-1].name,
+            bbox_um=bbox_um,
+            layer_mask=lmask,
+            tile_mask=tmask8,
+            tile_mask_16=tmask16,
+            spatial_bucket=sbucket,
+            net_bloom_b64=n_bloom_b64,
+            prefix_bloom_b64=p_bloom_b64,
+        ),
+        via_tot,
+        chunk_via_stats,
+    )
+
+
+def _fork_encode_shard_chunk_worker(cno: int) -> tuple[BuiltNetRouteChunk, int, dict[str, int]]:
+    return _encode_shard_chunk_from_ctx(_FORK_SHARD_ENCODE_CTX, cno)
+
+
+def build_net_route_pack_from_shards(
+    *,
+    fp_ver: str,
+    design_name: str,
+    die_bbox_um: tuple[float, float, float, float],
+    dbu_per_micron: float,
+    coord_gcd_dbu: int,
+    metal_layers: Sequence[str],
+    layer_default_widths_um: Sequence[float],
+    ndr_rules: Sequence[NetRouteNdrRule],
+    taper_widths_um: Sequence[float],
+    via_masters: Sequence[str],
+    default_via_by_layer_pair: dict[DefaultViaMapKey, int],
+    shards: Sequence[Any],
+    remaps: Sequence[tuple[tuple[int, ...], bool, tuple[int, ...], tuple[int, ...], bool, bool, dict[tuple[int, int, int], tuple[tuple[int, int, int], ...]]]],
+    dedup_via_counts_by_shard: Sequence[array],
+    source_tool: Literal["def", "icc2", "fc", "innovus", "mixed"] = "def",
+    design_stage: str | None = None,
+    includes_clock_nets: bool = False,
+    codec: Literal["raw", "zlib", "lzma"] = "zlib",
+    chunk_order: Literal["name", "spatial"] = "spatial",
+    lzma_preset: int = 6,
+    cdc_min_raw_bytes: int = DEFAULT_CDC_MIN_RAW_BYTES,
+    cdc_avg_raw_bytes: int = DEFAULT_CDC_AVG_RAW_BYTES,
+    cdc_max_raw_bytes: int = DEFAULT_CDC_MAX_RAW_BYTES,
+    compress_workers: int | None = None,
+    via_resolution_stats: dict[str, int] | None = None,
+) -> BuiltNetRoutePack:
+    """Build bit-for-bit identical `DAFPNET1` v1 pack directly from compact worker shards (no giant parent tuple graph)."""
+    scale_to_um = coord_gcd_dbu / dbu_per_micron
+
+    h_total = 0
+    v_total = 0
+    d_total = 0
+    raw_via_total = 0
+    ndr_net_total = 0
+    taper_total = 0
+    wirelen_q = 0.0
+    total_nets = 0
+
+    by_bucket: dict[int, list[tuple[bytes, int, int, int]]] = {}
+    all_meta: list[tuple[bytes, int, int, int]] = []
+
+    for wid, sh in enumerate(shards):
+        n_sh = len(sh.ndr_ids)
+        if n_sh == 0:
+            continue
+        total_nets += n_sh
+        h_total += sh.h_ends[-1]
+        v_total += sh.v_ends[-1]
+        d_total += sh.d_ends[-1]
+        ndr_net_total += sh.ndr_net_total
+        taper_total += sh.taper_total
+        wirelen_q += sh.wirelen_q
+        vcounts = dedup_via_counts_by_shard[wid]
+        names_blob = sh.names_blob
+        name_ends = sh.name_ends
+        h_ends = sh.h_ends
+        v_ends = sh.v_ends
+        d_ends = sh.d_ends
+        buckets = sh.buckets
+
+        prev_n = 0
+        prev_h = 0
+        prev_v = 0
+        prev_d = 0
+        if chunk_order == "spatial":
+            for idx in range(n_sh):
+                n1 = name_ends[idx]
+                name_b = names_blob[prev_n:n1]
+                prev_n = n1
+                h1 = h_ends[idx]
+                nh = h1 - prev_h
+                prev_h = h1
+                v1 = v_ends[idx]
+                nv = v1 - prev_v
+                prev_v = v1
+                d1 = d_ends[idx]
+                nd = d1 - prev_d
+                prev_d = d1
+                nva = vcounts[idx]
+                raw_via_total += nva
+                nlen = len(name_b) if name_b.isascii() else len(name_b.decode("utf-8"))
+                est = 16 + (64 if nlen > 64 else nlen) + 8 * (nh + nv) + 14 * nd + 2 * nva
+                b = buckets[idx]
+                lst = by_bucket.get(b)
+                if lst is None:
+                    by_bucket[b] = [(name_b, est, wid, idx)]
+                else:
+                    lst.append((name_b, est, wid, idx))
+        else:
+            for idx in range(n_sh):
+                n1 = name_ends[idx]
+                name_b = names_blob[prev_n:n1]
+                prev_n = n1
+                h1 = h_ends[idx]
+                nh = h1 - prev_h
+                prev_h = h1
+                v1 = v_ends[idx]
+                nv = v1 - prev_v
+                prev_v = v1
+                d1 = d_ends[idx]
+                nd = d1 - prev_d
+                prev_d = d1
+                nva = vcounts[idx]
+                raw_via_total += nva
+                nlen = len(name_b) if name_b.isascii() else len(name_b.decode("utf-8"))
+                est = 16 + (64 if nlen > 64 else nlen) + 8 * (nh + nv) + 14 * nd + 2 * nva
+                all_meta.append((name_b, est, wid, idx))
+
+    chunk_plan: list[tuple[int | None, list[tuple[int, int]]]] = []
+    if chunk_order == "spatial":
+        pending_items: list[tuple[bytes, int, int, int]] = []
+        pending_bytes = 0
+        pending_bucket = 0
+
+        def _flush_pending_meta() -> None:
+            nonlocal pending_items, pending_bytes
+            if not pending_items:
+                return
+            pending_items.sort(key=lambda it: it[0])
+            for sub in _split_meta_into_cdc_chunks(
+                pending_items,
+                min_raw_bytes=cdc_min_raw_bytes,
+                avg_raw_bytes=cdc_avg_raw_bytes,
+                max_raw_bytes=cdc_max_raw_bytes,
+            ):
+                chunk_plan.append((pending_bucket, sub))
+            pending_items = []
+            pending_bytes = 0
+
+        for b in sorted(k for k in by_bucket if k < _SPATIAL_GLOBAL_BUCKET):
+            b_items = by_bucket[b]
+            b_est = sum(it[1] for it in b_items)
+            if b_est >= cdc_min_raw_bytes:
+                _flush_pending_meta()
+                b_items.sort(key=lambda it: it[0])
+                for sub in _split_meta_into_cdc_chunks(
+                    b_items,
+                    min_raw_bytes=cdc_min_raw_bytes,
+                    avg_raw_bytes=cdc_avg_raw_bytes,
+                    max_raw_bytes=cdc_max_raw_bytes,
+                ):
+                    chunk_plan.append((b, sub))
+            else:
+                if pending_items and pending_bytes + b_est > cdc_avg_raw_bytes:
+                    _flush_pending_meta()
+                if not pending_items:
+                    pending_bucket = b
+                pending_items.extend(b_items)
+                pending_bytes += b_est
+        _flush_pending_meta()
+
+        glob_items = by_bucket.get(_SPATIAL_GLOBAL_BUCKET)
+        if glob_items:
+            glob_items.sort(key=lambda it: it[0])
+            for sub in _split_meta_into_cdc_chunks(
+                glob_items,
+                min_raw_bytes=cdc_min_raw_bytes,
+                avg_raw_bytes=cdc_avg_raw_bytes,
+                max_raw_bytes=cdc_max_raw_bytes,
+            ):
+                chunk_plan.append((_SPATIAL_GLOBAL_BUCKET, sub))
+    else:
+        all_meta.sort(key=lambda it: it[0])
+        for sub in _split_meta_into_cdc_chunks(
+            all_meta,
+            min_raw_bytes=cdc_min_raw_bytes,
+            avg_raw_bytes=cdc_avg_raw_bytes,
+            max_raw_bytes=cdc_max_raw_bytes,
+        ):
+            chunk_plan.append((None, sub))
+
+    ndr_name_by_id = {r.id: r.name for r in ndr_rules}
+    precomputed_via_lookup = _prepare_default_via_lookup(default_via_by_layer_pair)
+    precomputed_width_tables: tuple[Sequence[float], dict[int, tuple[int, ...]], Sequence[float]] | None = None
+    if precomputed_via_lookup[1]:
+        dw_tbl, ndr_rank_tbl, _ = _build_width_lookup_tables(
+            metal_layers=metal_layers,
+            layer_default_widths_um=layer_default_widths_um,
+            ndr_rules=ndr_rules,
+        )
+        precomputed_width_tables = (dw_tbl, ndr_rank_tbl, [_f32_round5(w) for w in taper_widths_um])
+
+    encode_ctx = {
+        "shards": shards,
+        "remaps": remaps,
+        "chunk_plan": chunk_plan,
+        "default_via_by_layer_pair": default_via_by_layer_pair,
+        "metal_layers": metal_layers,
+        "ndr_name_by_id": ndr_name_by_id,
+        "via_masters": via_masters,
+        "taper_widths_um": taper_widths_um,
+        "scale_to_um": scale_to_um,
+        "layer_default_widths_um": layer_default_widths_um,
+        "ndr_rules": ndr_rules,
+        "precomputed_via_lookup": precomputed_via_lookup,
+        "precomputed_width_tables": precomputed_width_tables,
+        "codec": codec,
+        "lzma_preset": lzma_preset,
+        "die_bbox_um": die_bbox_um,
+        "chunk_order": chunk_order,
+    }
+
+    built_chunks: list[BuiltNetRouteChunk] = []
+    via_total = 0
+    via_exc_total = 0
+    via_filter_stats = new_via_filter_stats()
+    eff_workers = (
+        max(1, int(compress_workers))
+        if compress_workers is not None
+        else min(16, max(2, os.cpu_count() or 4))
+    )
+    n_chunks = len(chunk_plan)
+    use_fork = (
+        n_chunks >= 4
+        and (h_total + v_total + d_total >= 20_000 or raw_via_total >= 10_000)
+        and eff_workers > 1
+        and _can_use_fork_pool()
+    )
+    if use_fork:
+        _FORK_SHARD_ENCODE_CTX.clear()
+        _FORK_SHARD_ENCODE_CTX.update(encode_ctx)
+        try:
+            mp_ctx = multiprocessing.get_context("fork")
+            n_proc = min(eff_workers, n_chunks)
+            csize = max(1, n_chunks // (n_proc * 4))
+            with mp_ctx.Pool(processes=n_proc) as pool:
+                results = pool.map(_fork_encode_shard_chunk_worker, range(n_chunks), chunksize=csize)
+        finally:
+            _FORK_SHARD_ENCODE_CTX.clear()
+    elif n_chunks >= 4 and eff_workers > 1:
+        with ThreadPoolExecutor(max_workers=min(eff_workers, n_chunks)) as pool:
+            results = list(pool.map(lambda cno: _encode_shard_chunk_from_ctx(encode_ctx, cno), range(n_chunks)))
+    else:
+        results = [_encode_shard_chunk_from_ctx(encode_ctx, cno) for cno in range(n_chunks)]
+
+    for ck, vtot, ck_stats in results:
+        built_chunks.append(ck)
+        via_total += vtot
+        via_exc_total += ck.via_exception_count
+        for sk in VIA_FILTER_STAT_KEYS:
+            via_filter_stats[sk] += ck_stats[sk]
+
+    if via_filter_stats["total"] > 0:
+        logger.info("%s", format_via_filter_log(via_filter_stats))
+
+    chunk_refs = [
+        NetRouteChunkRef(
+            chunk_no=c.chunk_no,
+            sha256=c.sha256,
+            byte_length=len(c.framed_bytes),
+            raw_byte_length=c.raw_byte_length,
+            codec=c.codec,
+            net_count=c.net_count,
+            seg_count=c.seg_count,
+            via_exception_count=c.via_exception_count,
+            first_net=c.first_net,
+            last_net=c.last_net,
+            bbox_um=c.bbox_um,
+            layer_mask=c.layer_mask,
+            tile_mask_hex=f"{c.tile_mask:016x}" if c.tile_mask else None,
+            tile_mask_16_hex=f"{c.tile_mask_16:064x}" if c.tile_mask_16 else None,
+            spatial_bucket=c.spatial_bucket,
+            net_bloom_b64=c.net_bloom_b64,
+            prefix_bloom_b64=c.prefix_bloom_b64,
+        )
+        for c in built_chunks
+    ]
+
+    pid_hasher = sha256()
+    pid_hasher.update(fp_ver.encode("utf-8"))
+    pid_hasher.update(b"\0")
+    pid_hasher.update((design_stage or "").encode("utf-8"))
+    for c in built_chunks:
+        pid_hasher.update(bytes.fromhex(c.sha256))
+    pack_id = f"net-{pid_hasher.hexdigest()[:16]}"
+
+    default_via_str = {
+        _format_default_via_key(k): vm
+        for k, vm in sorted(default_via_by_layer_pair.items(), key=lambda kv: _default_via_key_sort_key(kv[0]))
+    }
+
+    index = NetRoutePackIndex(
+        pack_id=pack_id,
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        design_name=design_name,
+        source_tool=source_tool,
+        includes_clock_nets=includes_clock_nets,
+        die_bbox_um=die_bbox_um,
+        dbu_per_micron=dbu_per_micron,
+        coord_gcd_dbu=max(1, int(coord_gcd_dbu)),
+        metal_layers=list(metal_layers),
+        layer_default_widths_um=[round(float(w), 5) for w in layer_default_widths_um],
+        ndr_rules=list(ndr_rules),
+        taper_widths_um=[round(float(w), 5) for w in taper_widths_um],
+        via_masters=list(via_masters),
+        default_via_by_layer_pair=default_via_str,
+        chunk_order=chunk_order,
+        chunks=chunk_refs,
+        totals=NetRoutePackTotals(
+            net_count=total_nets,
+            segment_count=h_total + v_total + d_total,
+            h_segment_count=h_total,
+            v_segment_count=v_total,
+            diag_segment_count=d_total,
+            via_total_count=via_total,
+            via_exception_count=via_exc_total,
+            ndr_net_count=ndr_net_total,
+            taper_exception_count=taper_total,
+            chunk_count=len(built_chunks),
+            compressed_chunk_bytes=sum(len(c.framed_bytes) for c in built_chunks),
+            uncompressed_chunk_bytes=sum(c.raw_byte_length for c in built_chunks),
+            total_wirelength_um=round(wirelen_q * scale_to_um, 2),
+        ),
+    )
+
+    index_json = index.model_dump_json().encode("utf-8")
     index_body = zlib.compress(index_json, level=6)
     index_bytes = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_INDEX, index_body, codec="zlib")
     index_sha = sha256(index_bytes).hexdigest()
