@@ -32,7 +32,7 @@ export type ProjectAccessEntry = {
 
 const REASON_PRESETS = [
   '담당 프로젝트 검토·수정',
-  '블록 담당자 업무 (로그 검토 · PoR 지정)',
+  '블록 담당자 업무 (Sanity 검토 · PoR 지정)',
   'TOP 리뷰 및 Area/Power · Floorplan 관리',
 ] as const
 
@@ -472,7 +472,7 @@ export function PermissionRequestDialog({
           <DialogDescription>
             {demo
               ? '합성 데모(현재 탭 메모리)에서 권한 신청 흐름을 체험합니다. 실제 서버나 권한에는 반영되지 않습니다.'
-              : '승인되면 선택한 프로젝트의 모든 블록에서 로그 검토·판정·PoR 지정을 수행할 수 있습니다.'}
+              : '승인되면 선택한 프로젝트의 모든 블록에서 Sanity 검토·판정·PoR 지정을 수행할 수 있습니다.'}
           </DialogDescription>
         </DialogHeader>
 

@@ -217,11 +217,21 @@ export function makeWorkspaceDemo() {
     if (parts.length === 5) {
       const groups = [...new Set(rows.map(row => row.report.item_id!))].map(item_id => {
         const items = rows.filter(row => row.report.item_id === item_id)
-        return { item_id, total: items.length, counts: count(items.map(row => row.report.check_status)), parse_counts: count(items.map(row => row.report.parse_status)), families: [...new Set(items.map(row => row.report.family))] }
+        const review_counts = { complete: 0, in_progress: 0, not_started: 0 }
+        let record_count = 0
+        for (const row of items) {
+          record_count += row.report.record_count || 0
+          const snap = current(row)
+          const prog = summary(row)
+          if (snap && prog.complete) review_counts.complete++
+          else if (snap) review_counts.in_progress++
+          else review_counts.not_started++
+        }
+        return { item_id, total: items.length, record_count, counts: count(items.map(row => row.report.check_status)), parse_counts: count(items.map(row => row.report.parse_status)), families: [...new Set(items.map(row => row.report.family))], review_counts }
       })
       const items = rows.filter(({ report }) => (!params.has('item_id') || report.item_id === params.get('item_id')) && (!params.get('family') || report.family === params.get('family'))
         && (!params.get('status') || (params.get('status') === 'MISSING' ? report.parse_status === 'MISSING' : report.check_status === params.get('status')))
-        && `${report.id} ${report.rule}`.toLowerCase().includes((params.get('search') || '').toLowerCase())).map(row => reportView(row))
+        && `${report.id} ${report.rule} ${report.item_id || ''} ${report.family || ''}`.toLowerCase().includes((params.get('search') || '').toLowerCase())).map(row => reportView(row))
       return { ...page(items, params), counts: count(rows.map(row => row.report.check_status)), groups, version }
     }
     const state = rows.find(row => row.report.id === parts[5]) || reject('NOT_FOUND')

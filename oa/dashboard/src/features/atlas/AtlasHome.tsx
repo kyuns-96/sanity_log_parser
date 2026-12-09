@@ -158,7 +158,7 @@ export default function AtlasHome() {
   }
 
   return <main className="atlas-home"><section className="atlas-home-heading"><div><h1>프로젝트</h1></div><div className="atlas-actions">{catalog?.can_manage_catalog && unboundAreaCount > 0 && <button className="atlas-button secondary" disabled={busyAction || atlas.loading} onClick={() => void syncAreaScopes()}><Link2 size={15} />미연결 {unboundAreaCount}개 일괄 연결</button>}<button className="atlas-button secondary" disabled={atlas.loading || accessLoading} onClick={() => void refreshAll()}><RefreshCw size={16} />새로고침</button></div></section>
-    {catalog?.local_mode && <div className="atlas-message">로컬 모드 · 변경사항은 DB에 저장됩니다. 로그 검토는 회사 SSO가 필요합니다.</div>}
+    {catalog?.local_mode && <div className="atlas-message">로컬 모드 · 변경사항은 DB에 저장됩니다. Sanity 검토는 회사 SSO가 필요합니다.</div>}
     {accessEnabled && (
       <HomeAccessSummaryBar
         loading={accessLoading || (atlas.loading && !catalog)}
@@ -199,7 +199,7 @@ export default function AtlasHome() {
       <div className="atlas-actions">
         {atlas.project && catalog?.can_manage_catalog && <button type="button" className="atlas-button secondary" disabled={busyAction} onClick={() => setManagingProject(atlas.project!)}><Pencil size={15} />수정·숨김·삭제</button>}
         {atlas.project && canWrite && <button type="button" className="atlas-button secondary" disabled={busyAction} onClick={() => void toggleProjectStatus()}><CheckCircle2 size={15} />{selectedProjectStatus === 'completed' ? '진행 중으로 전환' : '완료로 전환'}</button>}
-        <button className="atlas-button" onClick={() => open(logsPath)}>{catalog?.local_mode ? '수신 로그 대장 열기' : '로그 검토 열기'}<ArrowRight size={16} /></button>
+        <button className="atlas-button" onClick={() => open(logsPath)}>{catalog?.local_mode ? 'Sanity 수신 대장 열기' : 'Sanity 검토 열기'}<ArrowRight size={16} /></button>
         {catalog && !catalog.area_enabled ? (
           <span className="atlas-selection-note">수치 분석 서비스를 사용할 수 없습니다. {catalog.area_error || ''}</span>
         ) : (
@@ -444,7 +444,7 @@ function PorAssignDialog({ project, block, initialVersion, onClose, onAssigned }
     <DialogContent className="atlas-modal" showCloseButton={!busy}>
       <DialogHeader>
         <DialogTitle>{block.name}의 PoR 지정</DialogTitle>
-        <DialogDescription>VWP에서 업로드된 버전 중 기준 버전(PoR)을 선택합니다. 로그 검토와 Area/Power 기준 프로젝트 참조에 공통 적용됩니다.</DialogDescription>
+        <DialogDescription>VWP에서 업로드된 버전 중 기준 버전(PoR)을 선택합니다. Sanity 검토와 Area/Power 기준 프로젝트 참조에 공통 적용됩니다.</DialogDescription>
       </DialogHeader>
       <form onSubmit={submit}>
         <p><strong>현재 PoR:</strong> {currentPor ? formatVersionLabel(currentPor) : '미지정'}</p>

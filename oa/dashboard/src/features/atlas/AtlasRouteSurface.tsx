@@ -53,7 +53,7 @@ export function AtlasRouteSurface({ page }: { page: AccessPage }) {
   if (!session || session.auth_method === 'sso' && !readySSO) {
     return (
       <section className="empty">
-        <h1>Design Atlas · 로그 검토</h1>
+        <h1>Design Atlas · Sanity 검토</h1>
         <p role="alert">{error || '공통 로그인에서 계정과 서비스 연결 상태를 확인해 주세요.'}</p>
         <Button variant="outline" onClick={() => { setRouteError(''); auth.retry() }} disabled={auth.checking}>연결 다시 확인</Button>
       </section>

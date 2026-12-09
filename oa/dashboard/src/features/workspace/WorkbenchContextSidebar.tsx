@@ -3,6 +3,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { reportDisplayName, toolResultStatus, workspaceLabels as labels } from './workspaceApi'
 import type { WorkbenchView } from './workspaceApi'
+import { formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
 
 const n = (value: number) => value.toLocaleString('ko-KR')
 
@@ -20,10 +21,16 @@ export function WorkbenchContextSidebar({ data, production, context, onBack }: W
       <div className="ws-context-project"><strong>{context?.projectName || '프로젝트 정보 없음'}</strong><span>{context?.blockName || '블록 정보 없음'}</span></div>
       <div className="ws-context-version"><GitBranch size={15} /><div><strong>{data.version.net_ver}</strong><span>{data.version.layout} · {data.version.revision}</span><span>ECO {data.report.eco || '해당 없음'}</span></div></div>
       <div className="ws-context-por"><ShieldCheck size={15} /><div><span>현재 PoR</span><strong>{context?.porLabel || '미지정'}</strong></div></div>
-      <div className="ws-context-heading"><FileText size={16} /><h2>검사 보고서</h2></div>
+      <div className="ws-context-heading"><FileText size={16} /><h2>Sanity 보고서</h2></div>
       <div className="ws-context-file">
-        <strong>{data.report.item_id || data.report.rule}</strong>
-        <span>{data.report.family}</span>
+        {(() => {
+          const itemMeta = getSanityItemMeta(data.report.item_id, [data.report.family])
+          return <>
+            <strong>{itemMeta.title}</strong>
+            <span>{itemMeta.domainLabel} · {formatFamilyLabel(data.report.family)}</span>
+            {data.report.item_id && itemMeta.title.toLowerCase() !== data.report.item_id.toLowerCase() && <code>{data.report.item_id}</code>}
+          </>
+        })()}
         <span title={data.report.id}>{reportDisplayName(data.report)}</span>
         <Badge variant="outline" className={`ws-status ws-status-${data.report.check_status.toLowerCase()}`}>도구 결과 {labels[toolResultStatus(data.report)]}</Badge>
       </div>

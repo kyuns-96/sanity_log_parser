@@ -19,6 +19,7 @@ import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { getStageSpec, type DesignStep } from '@/features/floorplan/designSteps'
 import WorkspaceRemoval from '@/features/workspace/WorkspaceRemoval'
+import { formatFamilyLabel, getSanityItemMeta } from '@/features/workspace/sanityItemRegistry'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -570,16 +571,18 @@ export default function VersionInventoryPage() {
                                   <p className="text-xs text-muted-foreground">없음</p>
                                 ) : (
                                   <ul className="divide-y divide-border">
-                                    {reportState.items.map(r => (
+                                    {reportState.items.map(r => {
+                                      const itemMeta = getSanityItemMeta(r.item_id, r.family ? [r.family] : [])
+                                      return (
                                       <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                                         <div>
                                           <div className="flex flex-wrap items-center gap-1.5">
-                                            <strong>{r.item_id || r.id}</strong>
-                                            {r.family && <span className="text-muted-foreground">{r.family}</span>}
+                                            <strong>{r.item_id ? itemMeta.title : r.id}</strong>
+                                            {r.family && <span className="text-muted-foreground">{formatFamilyLabel(r.family)}</span>}
                                             {r.check_status && <Badge variant={r.check_status === 'FAIL' ? 'destructive' : 'outline'}>{r.check_status}</Badge>}
                                           </div>
                                           <div className="mt-0.5 text-[11px] text-muted-foreground">
-                                            {r.record_count != null ? `로그 ${r.record_count.toLocaleString()}건` : ''}{r.eco ? ` · ECO ${r.eco}` : ''}
+                                            {itemMeta.domainLabel}{r.record_count != null ? ` · 로그 ${r.record_count.toLocaleString()}건` : ''}{r.eco ? ` · ECO ${r.eco}` : ''}
                                           </div>
                                         </div>
                                         <div className="flex items-center gap-1.5">
@@ -601,16 +604,16 @@ export default function VersionInventoryPage() {
                                                 void navigate(atlas.href(`/?${params}`), auth.session?.user_id)
                                               }}
                                             >
-                                              검토 열기<ArrowRight size={13} />
+                                              Sanity 검토<ArrowRight size={13} />
                                             </Button>
                                           )}
                                           {isSSO && canWrite && (
                                             <WorkspaceRemoval
                                               base={`/blocks/${item.block_id}/versions/${item.version_id}/reports/${r.id}`}
-                                              title={r.item_id || r.id}
+                                              title={r.item_id ? itemMeta.title : r.id}
                                               kind="보고서"
                                               onRemoved={() => {
-                                                setNotice(`보고서 ${r.item_id || r.id}을 삭제했습니다.`)
+                                                setNotice(`보고서 ${r.item_id ? itemMeta.title : r.id}을 삭제했습니다.`)
                                                 void loadReportsForVersion(item)
                                                 void loadInventory()
                                               }}
@@ -619,7 +622,8 @@ export default function VersionInventoryPage() {
                                           )}
                                         </div>
                                       </li>
-                                    ))}
+                                      )
+                                    })}
                                   </ul>
                                 )}
                               </div>

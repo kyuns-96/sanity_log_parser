@@ -24,12 +24,13 @@ import { WorkspaceReportDialog } from './WorkspaceReportDialog'
 import PersonalAiToken from '@/features/ai/PersonalAiToken'
 import SubmissionIntake from './SubmissionIntake'
 import WorkspaceRemoval from './WorkspaceRemoval'
+import { SanityItemCatalog } from './SanityItemCatalog'
+import { formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
 import './workspace.css'
 
 const n = (value: number) => value.toLocaleString('ko-KR')
-const itemNames: Record<string, string> = { gca_constraints: 'GCA 제약조건 검사', vclp_low_power: 'VC LP 저전력 검사', spyglass_lint: 'SpyGlass Lint 검사' }
-const itemName = (id: string) => itemNames[id] || id || '항목 미분류'
-const readLabels = { overview: '프로젝트 현황', versions: '블록 버전', reports: '검사 대장', history: 'PoR 변경 이력' }
+const itemName = (id: string, families?: string[]) => getSanityItemMeta(id, families).title
+const readLabels = { overview: '프로젝트 현황', versions: '블록 버전', reports: 'Sanity 검사 대장', history: 'PoR 변경 이력' }
 function Status({ value }: { value: string }) { return <Badge variant="outline" className={`ws-status ws-status-${value.toLowerCase()}`}><i />{labels[value] || value}</Badge> }
 function Loading({ lines = 3 }: { lines?: number }) { return <div className="ws-skeleton" aria-label="불러오는 중" role="status">{Array.from({ length: lines }, (_, i) => <span key={i} />)}</div> }
 
@@ -62,7 +63,7 @@ export default function Workspace({ routeSearch, initialSession }: { routeSearch
     history.replaceState(null, '', `${location.pathname}?demo=1`)
     setSession(value)
   }} onExpired={() => { setSession(null); setError('로그인 세션이 만료되었습니다. 다시 연결해 주세요.') }} onLogout={() => { setSession(null); setError('') }} />
-  if (atlas) return <section className="ws-empty"><h1>로그 검토에 연결할 수 없습니다.</h1><p role="alert">{error || '운영 로그 검토는 권한이 확인된 SSO 세션이 필요합니다. 로컬 토큰은 지원하지 않습니다.'}</p><Button asChild><a href={appUrl('/')}>홈에서 프로젝트·권한 확인<ArrowRight size={15} /></a></Button></section>
+  if (atlas) return <section className="ws-empty"><h1>Sanity 검토에 연결할 수 없습니다.</h1><p role="alert">{error || '운영 Sanity 검토는 권한이 확인된 SSO 세션이 필요합니다. 로컬 토큰은 지원하지 않습니다.'}</p><Button asChild><a href={appUrl('/')}>홈에서 프로젝트·권한 확인<ArrowRight size={15} /></a></Button></section>
   if (production) return <div className="ws-session-loading ws-studio-session"><WorkspaceBrand /><h1>AI 검토 워크스페이스</h1><p role="alert">{error || 'SSO 로그인 후 접근할 수 있습니다.'}</p><Button asChild><a href={appUrl('/')}>포털에서 로그인·권한 확인<ArrowRight size={15} /></a></Button></div>
   return <div className="ws-login ws-studio-login">
     <section className="ws-login-story"><WorkspaceBrand /><div><Badge variant="outline">AI 검토 워크스페이스</Badge><h1>분류부터 판정까지,<br />근거를 이어갑니다.</h1><p>AI의 제안을 검토하고 사람이 확정한 판단을<br />다음 보고서의 참고 사례로 쌓습니다.</p><div className="ws-login-steps"><span><b>01</b>로그 분류</span><span><b>02</b>그룹별 판정</span><span><b>03</b>사람의 확정</span></div></div><small>합성 검사 자료 · 독립 테스트 환경</small></section>
@@ -205,8 +206,14 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
     const timer = setTimeout(() => request<WorkspaceReports>(`/blocks/${blockId}/versions/${version.id}/reports?${params}`, { signal: controller.signal })
       .then(value => {
         if (controller.signal.aborted) return
-        const group = value.groups.find(group => group.item_id === itemId) || value.groups[0]
-        if (group && group.item_id !== itemId) { setItemId(group.item_id); setOffset(0); return }
+        const matched = itemId !== null ? value.groups.find(group => group.item_id === itemId) : null
+        if (itemId !== null && !matched) {
+          const fallback = value.groups.length === 1 ? value.groups[0].item_id : null
+          setItemId(fallback); setOffset(0); return
+        }
+        if (itemId === null && value.groups.length === 1) {
+          setItemId(value.groups[0].item_id); setOffset(0); return
+        }
         setReports(value)
       }).catch(e => { if (!controller.signal.aborted) handleError(e, 'reports') }).finally(() => { if (!controller.signal.aborted) setReportsLoading(false) }), 120)
     return () => { clearTimeout(timer); controller.abort() }
@@ -285,7 +292,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
     }
     resetSelection(); setVersionId(id); setReports(null); setEco(versions?.items.find(version => version.id === id)?.ecos[0] || '')
   }
-  function chooseItem(id: string) {
+  function chooseItem(id: string | null) {
     if (id === itemId) return
     detailRequest.current++; setSelectedReport(null); setReportLoading(false)
     setWorkbenchId(''); setItemId(id); setFamily(''); setStatus(''); setSearch(''); setOffset(0); setReportsLoading(true)
@@ -353,10 +360,10 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
       </header>}
       <main id="ws-main" className={`ws-main${reviewing ? ' ws-main-reviewing' : ''}`} tabIndex={-1}>
         {demo && !atlas && <WorkspaceDemoBanner session={session} onAccount={onDemoAccount} />}
-        {atlas && (reviewing ? <Button variant="ghost" size="sm" aria-label="검사 대장으로 돌아가기" onClick={() => { setWorkbenchId(''); setRefresh(value => value + 1) }}><ArrowLeft size={14} />검사 대장</Button> : <nav className="ws-block-strip" aria-label="로그 검토 기능">{[{ id: 'overview', label: '프로젝트 현황' }, { id: 'reports', label: '버전·검사 대장' }, { id: 'history', label: 'PoR 변경 이력' }, ...(production ? [{ id: 'ai-jobs', label: 'AI 작업 현황' }] : [])].map(item => <button key={item.id} aria-current={view === item.id ? 'page' : undefined} aria-pressed={view === item.id} onClick={() => setView(item.id)}>{item.label}</button>)}</nav>)}
-        {!reviewing && <div className="ws-heading ws-studio-content-heading"><div><span className="eyebrow">{view === 'ai-jobs' ? 'AI 실행' : view === 'overview' ? '프로젝트' : view === 'history' ? '기준 버전 이력' : '검사 대장'}</span><h1>{view === 'ai-jobs' ? 'AI 작업 현황' : view === 'overview' ? `${project?.name || session.user.name} 프로젝트` : view === 'history' ? 'PoR 변경 이력' : `${block?.name || '블록'} · 버전과 검사 결과`}</h1><p>{view === 'ai-jobs' ? '내가 요청한 분류·판정 작업의 진행과 처리 시간을 확인합니다.' : view === 'overview' ? '담당 블록의 기준 버전과 검사 현황을 확인합니다.' : view === 'history' ? '기준 버전의 변경 사유와 확정자를 확인합니다.' : '버전과 sanity 항목을 선택하고 보고서 검토를 시작하세요.'}</p></div>{view !== 'ai-jobs' && <Button variant="outline" size="sm" onClick={() => { setError(''); setRefresh(value => value + 1) }}><RefreshCw size={14} />새로고침</Button>}</div>}
+        {atlas && (reviewing ? <Button variant="ghost" size="sm" aria-label="Sanity 검사 대장으로 돌아가기" onClick={() => { setWorkbenchId(''); setRefresh(value => value + 1) }}><ArrowLeft size={14} />Sanity 검사 대장</Button> : <nav className="ws-block-strip" aria-label="Sanity 검토 기능">{[{ id: 'overview', label: '프로젝트 현황' }, { id: 'reports', label: '버전·Sanity 대장' }, { id: 'history', label: 'PoR 변경 이력' }, ...(production ? [{ id: 'ai-jobs', label: 'AI 작업 현황' }] : [])].map(item => <button key={item.id} aria-current={view === item.id ? 'page' : undefined} aria-pressed={view === item.id} onClick={() => setView(item.id)}>{item.label}</button>)}</nav>)}
+        {!reviewing && <div className="ws-heading ws-studio-content-heading"><div><span className="eyebrow">{view === 'ai-jobs' ? 'AI 실행' : view === 'overview' ? '프로젝트' : view === 'history' ? '기준 버전 이력' : 'Sanity 검토'}</span><h1>{view === 'ai-jobs' ? 'AI 작업 현황' : view === 'overview' ? `${project?.name || session.user.name} 프로젝트` : view === 'history' ? 'PoR 변경 이력' : `${block?.name || '블록'} · Sanity 검토 현황`}</h1><p>{view === 'ai-jobs' ? '내가 요청한 분류·판정 작업의 진행과 처리 시간을 확인합니다.' : view === 'overview' ? '담당 블록의 기준 버전과 Sanity 검사 현황을 확인합니다.' : view === 'history' ? '기준 버전의 변경 사유와 확정자를 확인합니다.' : '버전과 Sanity 항목을 선택하고 보고서 검토를 시작하세요.'}</p></div>{view !== 'ai-jobs' && <Button variant="outline" size="sm" onClick={() => { setError(''); setRefresh(value => value + 1) }}><RefreshCw size={14} />새로고침</Button>}</div>}
         {atlas && !reviewing && view !== 'ai-jobs' && overview && (
-          <section className="atlas-scope atlas-scope-inline" aria-label="로그 검토 범위">
+          <section className="atlas-scope atlas-scope-inline" aria-label="Sanity 검토 범위">
             <div className="atlas-scope-fields">
               <label>프로젝트<select aria-label="조회 프로젝트" value={projectId} onChange={e => chooseProject(e.target.value)}><option value="">프로젝트 선택</option>{overview.projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
               <label>블록<select aria-label="조회 블록" disabled={!project} value={blockId} onChange={e => chooseBlock(e.target.value)}><option value="">블록 선택</option>{project?.blocks.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
@@ -383,32 +390,30 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
                 <div className="ws-version-comparison"><PorSummary por={versions.por} canAssign={versions.can_assign_por} /><section className="ws-version-context"><div><span className="ws-caption">조회 중인 버전</span><h2>{version.net_ver}<span>{version.layout}{eco || version.eco_num ? ` / ${eco || version.eco_num}` : ''}</span>{isPor && <b className="ws-por-tag"><Check size={12} />현재 PoR</b>}</h2><code>{version.revision}</code></div>{versions.can_assign_por ? <Button disabled={isPor} onClick={() => { requestId.current = null; setReason(''); setSaveError(''); setConfirm(true) }}>{isPor ? <Check size={15} /> : <Layers3 size={15} />}{isPor ? '현재 PoR' : '이 버전을 PoR로 지정'}</Button> : <span className="ws-readonly">{production ? '프로젝트 멤버 권한이 있어야 PoR을 지정할 수 있습니다.' : '조회 권한 · PoR 지정은 블록 담당자만 가능'}</span>}{production && versions.can_assign_por && <WorkspaceRemoval key={version.id} base={`/blocks/${blockId}/versions/${version.id}`} title={`${version.net_ver} · ${version.revision} · ${version.layout}`} kind="버전" onRemoved={() => { setWorkbenchId(''); if (atlas) { void atlas.selectScope({ projectId, blockId, versionId: '' }).then(atlas.reload).catch(handleError) } else setVersionId(''); setVersions(null); setReports(null); setNotice('버전과 연관 원본·판정 이력을 삭제했습니다.'); setRefresh(v => v + 1) }} onAccessDenied={() => { setVersions(null); setReports(null); setRefresh(v => v + 1) }} />}</section></div></>}
                 {!reports ? reportsLoading || !readErrors.reports ? <Loading /> : <div className="ws-empty"><FileSearch /><h3>검사 대장을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <>
                   {!reviewing && <><div className="ws-report-counts"><span>버전 전체 <strong>{n(Object.values(reports.counts).reduce((a, b) => a + b, 0))}</strong></span><span>PASS <strong>{reports.counts.PASS || 0}</strong></span><span>FAIL <strong>{reports.counts.FAIL || 0}</strong></span><span>보류 <strong>{reports.counts.UNKNOWN || 0}</strong></span></div>
-                  {reports.groups.length > 0 && <section className="ws-item-catalog" aria-label="Sanity item별 현황">
-                    <div className="ws-item-heading"><h2>Sanity 항목</h2><span>{reports.groups.length}개 항목</span></div>
-                    <div className="ws-item-picker ws-studio-item-tabs" role="group" aria-label="Sanity item 선택">
-                      {reports.groups.map(group => <button key={group.item_id} aria-label={`${itemName(group.item_id)} 선택`} aria-pressed={itemId === group.item_id} onClick={() => chooseItem(group.item_id)}>
-                        <span className="ws-item-title"><strong>{itemName(group.item_id)}</strong><Badge variant="secondary">{n(group.total)}</Badge></span>
-                        <span className="ws-item-stats"><span>FAIL <b>{group.counts.FAIL || 0}</b></span><span>보류 <b>{group.counts.UNKNOWN || 0}</b></span>{!!group.parse_counts.MISSING && <span>미수신 <b>{group.parse_counts.MISSING}</b></span>}</span>
-                      </button>)}
-                    </div>
-                  </section>}
+                  <SanityItemCatalog groups={reports.groups} selectedItemId={itemId} onSelectItem={chooseItem} />
                   </>}
-                  {workbenchId ? <WorkspaceWorkbench context={{ projectName: project.name, blockName: block.name, porLabel: por?.version ? `${por.version.net_ver} · ${por.version.layout}` : undefined }} key={`${blockId}:${versionId}:${workbenchId}`} reportId={workbenchId} blockId={blockId} versionId={versionId} session={session} onBack={() => { setWorkbenchId(''); setRefresh(value => value+1) }} onExpired={onExpired} onChanged={value => {
+                  {workbenchId ? <WorkspaceWorkbench context={{ projectName: project.name, blockName: block.name, porLabel: por?.version ? `${por.version.net_ver} · ${por.version.layout}` : undefined }} siblingReports={reports.items} onSelectReport={id => setWorkbenchId(id)} key={`${blockId}:${versionId}:${workbenchId}`} reportId={workbenchId} blockId={blockId} versionId={versionId} session={session} onBack={() => { setWorkbenchId(''); setRefresh(value => value+1) }} onExpired={onExpired} onChanged={value => {
                     const summary = { cluster_revision: value.revision, confirmed: value.summary.confirmed, total: value.summary.total, reviewed: value.summary.reviewed, stale: value.summary.counts.STALE, groups: {}, removed: [] }
                     setReports(previous => previous ? { ...previous, items: previous.items.map(item => item.id === value.report.id ? { ...item, group_review_summary: summary } : item) } : previous)
                   }} /> : <>
-                  {selectedItem && <section className="ws-report-start-guide" aria-label="항목의 순차 검토 시작"><div><h2>보고서 검토</h2><p>보고서별 로그 분류를 확정한 뒤 그룹별 사용자 판정을 기록합니다.</p></div><span><b>1</b>로그 분류<ArrowRight size={15} /><b>2</b>그룹별 판정</span></section>}
-                  <section className="ws-panel" aria-busy={reportsLoading} aria-label={selectedItem ? `${itemName(selectedItem.item_id)} 검사 대장` : '검사 대장'}>
-                    <header className="ws-report-toolbar"><div><h2>{selectedItem ? itemName(selectedItem.item_id) : '검사 대장'} <span>{reportsLoading ? '조회 중…' : n(reports.total)}</span></h2><small>{selectedItem ? '선택한 sanity item 안에서 보고서와 규칙을 검색합니다.' : '현재 버전·ECO에 수신된 검사 항목이 없습니다.'}</small></div>
-                      {selectedItem && <div className="ws-report-filters"><div className="ws-search"><Search size={15} /><Input aria-label="검사 검색" value={search} placeholder="보고서 ID, 규칙 검색" onChange={e => { setSearch(e.target.value); setOffset(0) }} /></div>
-                        {selectedItem.families.length > 1 && <select aria-label="도구 필터" value={family} onChange={e => { setFamily(e.target.value); setOffset(0) }}><option value="">모든 도구</option>{selectedItem.families.map(tool => <option key={tool} value={tool}>{labels[tool] || tool}</option>)}</select>}
-                        <select aria-label="결과 필터" value={status} onChange={e => { setStatus(e.target.value); setOffset(0) }}><option value="">모든 결과</option>{['PASS', 'FAIL', 'UNKNOWN', 'MISSING'].map(value => <option key={value} value={value}>{labels[value]}</option>)}</select>
-                        <Button variant="ghost" size="sm" aria-pressed={showReportDetails} onClick={() => setShowReportDetails(value => !value)}>{showReportDetails ? '기본 열 보기' : '상세 열 보기'}</Button>
-                        <Button variant="outline" size="sm" aria-pressed={includeHistory} onClick={() => { setIncludeHistory(v => !v); setOffset(0) }}>{includeHistory ? '최신 제출만 보기' : '제출 이력 포함'}</Button>
-                      </div>}
-                    </header>
-                    {reportsLoading ? <Loading lines={4} /> : reports.total ? <div className="ws-table-scroll"><table className="ws-report-table"><thead><tr><th>보고서</th><th>도구의 검사 결과</th><th>검토 진행</th><th>로그 수</th>{showReportDetails && <><th>검사 규칙</th><th>보고서 전체 판정</th><th>분석 상태</th></>}<th>검토</th></tr></thead><tbody>{reports.items.map(item => <tr key={item.id} data-item-id={item.item_id || ''}><td><strong title={item.id}>{reportDisplayName(item)}</strong><small>{labels[item.family] || item.family}{item.source_storage === 'PARTS_V2' && <> · {item.is_current === false ? '이전 제출' : '최신 제출'}</>}</small></td><td><Status value={toolResultStatus(item)} /></td><td>{item.group_review_summary ? <><span>{item.group_review_summary.confirmed ? `${item.group_review_summary.reviewed} / ${item.group_review_summary.total} 확정` : '그룹 확인 중'}</span>{item.group_review_summary.stale > 0 && <small>재검토 {item.group_review_summary.stale}개 그룹</small>}</> : <span className="ws-muted">아직 시작 전</span>}</td><td>{n(item.record_count)}건</td>{showReportDetails && <><td><code>{item.rule}</code></td><td>{item.human_review ? <Status value={item.human_review.conclusion} /> : <span className="ws-muted">미검토</span>}</td><td><Status value={item.parse_status} /></td></>}<td><div className="ws-report-row-actions"><Button size="sm" variant="outline" className="ws-row-primary" aria-label={`${item.id} 검토 시작`} onClick={() => setWorkbenchId(item.id)}>검토 시작<ArrowRight size={14} /></Button><Button size="sm" variant="ghost" aria-label={`${item.id} 보고서 보기`} onClick={() => item.record_count > 1000 ? setWorkbenchId(item.id) : openReport(item.id)}>보고서 보기</Button>{production && versions.can_assign_por && <WorkspaceRemoval base={`/blocks/${blockId}/versions/${version.id}/reports/${item.id}`} title={reportDisplayName(item)} kind="보고서" onRemoved={() => { setSelectedReport(null); setReports(null); setNotice('보고서와 연관 원본·판정 이력을 삭제했습니다.'); setRefresh(v => v + 1) }} onAccessDenied={() => { setReports(null); setRefresh(v => v + 1) }} />}</div></td></tr>)}</tbody></table></div>
-                      : <div className="ws-empty"><FileSearch /><h3>{selectedItem && (search || family || status) ? '조건에 맞는 검사 항목이 없습니다.' : '이 버전의 검사 결과가 아직 수신되지 않았습니다.'}</h3><p>{selectedItem && (search || family || status) ? '검색어나 필터를 바꿔서 확인해 주세요.' : '결과가 도착하면 현재 버전·ECO의 검사 대장에 표시됩니다.'}</p></div>}
+                  {reports.groups.length > 0 && <section className="ws-report-start-guide" aria-label="Sanity 항목의 순차 검토 시작"><div><h2>Sanity 보고서 검토</h2><p>항목별 보고서의 위반 로그를 분류·확정한 뒤 그룹별 사용자 판정을 기록합니다.</p></div><span><b>1</b>로그 분류<ArrowRight size={15} /><b>2</b>그룹별 판정</span></section>}
+                  <section className="ws-panel" aria-busy={reportsLoading} aria-label={selectedItem ? `${itemName(selectedItem.item_id, selectedItem.families)} 검사 대장` : '전체 Sanity 검사 대장'}>
+                    {(() => {
+                      const availableFamilies = selectedItem ? selectedItem.families : [...new Set(reports.groups.flatMap(g => g.families))]
+                      return <header className="ws-report-toolbar"><div><h2>{selectedItem ? itemName(selectedItem.item_id, selectedItem.families) : reports.groups.length > 0 ? '전체 Sanity 항목' : 'Sanity 검사 대장'} <span>{reportsLoading ? '조회 중…' : n(reports.total)}</span></h2><small>{selectedItem ? '선택한 Sanity 항목 안에서 보고서와 규칙을 검색합니다.' : reports.groups.length > 0 ? '현재 버전·ECO에 수신된 모든 Sanity 항목의 보고서를 통합 조회합니다.' : '현재 버전·ECO에 수신된 Sanity 항목이 없습니다.'}</small></div>
+                        {reports.groups.length > 0 && <div className="ws-report-filters"><div className="ws-search"><Search size={15} /><Input aria-label="Sanity 보고서 검색" value={search} placeholder="보고서, 항목, 규칙 검색" onChange={e => { setSearch(e.target.value); setOffset(0) }} /></div>
+                          {availableFamilies.length > 1 && <select aria-label="도구 필터" value={family} onChange={e => { setFamily(e.target.value); setOffset(0) }}><option value="">모든 도구</option>{availableFamilies.map(tool => <option key={tool} value={tool}>{formatFamilyLabel(tool)}</option>)}</select>}
+                          <select aria-label="결과 필터" value={status} onChange={e => { setStatus(e.target.value); setOffset(0) }}><option value="">모든 결과</option>{['PASS', 'FAIL', 'UNKNOWN', 'MISSING'].map(value => <option key={value} value={value}>{labels[value]}</option>)}</select>
+                          <Button variant="ghost" size="sm" aria-pressed={showReportDetails} onClick={() => setShowReportDetails(value => !value)}>{showReportDetails ? '기본 열 보기' : '상세 열 보기'}</Button>
+                          <Button variant="outline" size="sm" aria-pressed={includeHistory} onClick={() => { setIncludeHistory(v => !v); setOffset(0) }}>{includeHistory ? '최신 제출만 보기' : '제출 이력 포함'}</Button>
+                        </div>}
+                      </header>
+                    })()}
+                    {reportsLoading ? <Loading lines={4} /> : reports.total ? <div className="ws-table-scroll"><table className="ws-report-table"><thead><tr>{!selectedItem && <th>Sanity 항목</th>}<th>보고서</th><th>도구의 검사 결과</th><th>검토 진행</th><th>로그 수</th>{showReportDetails && <><th>검사 규칙</th><th>보고서 전체 판정</th><th>분석 상태</th></>}<th>검토</th></tr></thead><tbody>{reports.items.map(item => {
+                      const meta = getSanityItemMeta(item.item_id, [item.family])
+                      return <tr key={item.id} data-item-id={item.item_id || ''}>{!selectedItem && <td><button type="button" className="ws-table-item-link" onClick={() => chooseItem(item.item_id || '')}><strong>{meta.shortTitle}</strong><small>{meta.domainLabel}</small></button></td>}<td><strong title={item.id}>{reportDisplayName(item)}</strong><small>{formatFamilyLabel(item.family)}{item.source_storage === 'PARTS_V2' && <> · {item.is_current === false ? '이전 제출' : '최신 제출'}</>}</small></td><td><Status value={toolResultStatus(item)} /></td><td>{item.group_review_summary ? <><span>{item.group_review_summary.confirmed ? `${item.group_review_summary.reviewed} / ${item.group_review_summary.total} 확정` : '그룹 확인 중'}</span>{item.group_review_summary.stale > 0 && <small>재검토 {item.group_review_summary.stale}개 그룹</small>}</> : <span className="ws-muted">아직 시작 전</span>}</td><td>{n(item.record_count)}건</td>{showReportDetails && <><td><code>{item.rule}</code></td><td>{item.human_review ? <Status value={item.human_review.conclusion} /> : <span className="ws-muted">미검토</span>}</td><td><Status value={item.parse_status} /></td></>}<td><div className="ws-report-row-actions"><Button size="sm" variant="outline" className="ws-row-primary" aria-label={`${item.id} 검토 시작`} onClick={() => setWorkbenchId(item.id)}>검토 시작<ArrowRight size={14} /></Button><Button size="sm" variant="ghost" aria-label={`${item.id} 보고서 보기`} onClick={() => item.record_count > 1000 ? setWorkbenchId(item.id) : openReport(item.id)}>보고서 보기</Button>{production && versions.can_assign_por && <WorkspaceRemoval base={`/blocks/${blockId}/versions/${version.id}/reports/${item.id}`} title={reportDisplayName(item)} kind="보고서" onRemoved={() => { setSelectedReport(null); setReports(null); setNotice('보고서와 연관 원본·판정 이력을 삭제했습니다.'); setRefresh(v => v + 1) }} onAccessDenied={() => { setReports(null); setRefresh(v => v + 1) }} />}</div></td></tr>
+                    })}</tbody></table></div>
+                      : <div className="ws-empty"><FileSearch /><h3>{reports.groups.length > 0 && (search || family || status) ? '조건에 맞는 Sanity 보고서가 없습니다.' : '이 버전의 Sanity 검사 결과가 아직 수신되지 않았습니다.'}</h3><p>{reports.groups.length > 0 && (search || family || status) ? '검색어나 필터를 바꿔서 확인해 주세요.' : '결과가 도착하면 현재 버전·ECO의 Sanity 검사 대장에 표시됩니다.'}</p></div>}
                     <PaginationBar className="ws-pagination" offset={offset} limit={25} total={reports.total} label="검사" disabled={reportsLoading} statusText={reportsLoading ? '조회 중…' : undefined} onChange={setOffset} />
                   </section>
                   </>}
@@ -417,7 +422,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
             </>}
           </>}
         </>}
-        <footer className="ws-footer"><span>Design Atlas · {production ? '로그 검토' : demo ? '워크스페이스 데모' : '테스트 워크스페이스'}</span><span>{production ? 'SSO 권한 적용 · 사람 확정 사례 축적' : demo ? '합성 검사 자료 · AI 호출 없음 · 새로고침 시 초기화' : 'SSO 미연결 · 예시 검사 자료 · PoR 서버 저장'}</span></footer>
+        <footer className="ws-footer"><span>Design Atlas · {production ? 'Sanity 검토' : demo ? '워크스페이스 데모' : '테스트 워크스페이스'}</span><span>{production ? 'SSO 권한 적용 · 사람 확정 사례 축적' : demo ? '합성 검사 자료 · AI 호출 없음 · 새로고침 시 초기화' : 'SSO 미연결 · 예시 검사 자료 · PoR 서버 저장'}</span></footer>
       </main>
     </div>
     <Dialog open={confirm} onOpenChange={open => { if (!saving) setConfirm(open) }}><DialogContent className="ws-confirm" showCloseButton={false}><DialogHeader><DialogTitle>{block?.name}의 PoR을 변경할까요?</DialogTitle><DialogDescription>{production ? '이 블록의 기준 버전이 바뀌며 프로젝트 멤버가 같은 결과를 확인합니다.' : '이 블록의 기준 버전이 바뀌며 TOP과 담당자가 같은 결과를 확인합니다.'}</DialogDescription></DialogHeader><div className="ws-change-preview"><div><span>현재 PoR</span><strong>{por?.version?.net_ver || '미지정'}</strong><code>{por?.version?.revision || '—'}</code></div><ArrowRight size={19} /><div><span>변경할 버전</span><strong>{version?.net_ver} · {version?.layout}</strong><code>{version?.revision}</code></div></div><label className="ws-reason-label" htmlFor="ws-por-reason">변경 사유<textarea id="ws-por-reason" value={reason} maxLength={500} placeholder="기준 버전을 변경하는 이유를 남겨 주세요." onChange={e => { setReason(e.target.value); requestId.current = null }} disabled={saving} /></label><p className="ws-muted ws-confirm-note">지정자와 시각이 이력에 저장됩니다. 기존 검사 결과와 다른 블록의 PoR은 유지됩니다.</p>{saveError && <p className="ws-error" role="alert">{saveError}</p>}<div className="ws-dialog-actions"><Button variant="outline" onClick={() => setConfirm(false)} disabled={saving}>취소</Button><Button onClick={savePor} disabled={saving || !reason.trim()}>{saving ? '저장 중…' : 'PoR 지정 저장'}</Button></div></DialogContent></Dialog>

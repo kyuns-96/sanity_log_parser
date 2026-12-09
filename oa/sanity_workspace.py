@@ -32,17 +32,44 @@ class WorkspaceStore(WorkspaceCoreStore):
                                  " GROUP BY payload->>'check_status'", parameters).fetchall()
         grouped = self.db.execute(
             "SELECT COALESCE(payload->>'item_id','') AS item_id,payload->>'family' AS family,"
-            "payload->>'check_status' AS status,payload->>'parse_status' AS parse_status,count(*) AS count "
+            "payload->>'check_status' AS status,payload->>'parse_status' AS parse_status,"
+            "count(*) AS count,"
+            "COALESCE(SUM(CASE WHEN (payload->>'record_count') ~ '^[0-9]+$' "
+            "THEN (payload->>'record_count')::bigint ELSE 0 END), 0) AS record_count "
             "FROM {oa} WHERE " + base + " GROUP BY 1,2,3,4 ORDER BY 1,2,3,4", parameters).fetchall()
         groups = {}
         for row in grouped:
-            group = groups.setdefault(row["item_id"], {"item_id": row["item_id"], "total": 0,
-                                                      "counts": {}, "parse_counts": {}, "families": []})
+            group = groups.setdefault(row["item_id"], {
+                "item_id": row["item_id"], "total": 0, "record_count": 0,
+                "counts": {}, "parse_counts": {}, "families": [],
+                "review_counts": {"complete": 0, "in_progress": 0, "not_started": 0},
+            })
             group["total"] += row["count"]
+            group["record_count"] += int(row["record_count"] or 0)
             for key, value in (("counts", row["status"]), ("parse_counts", row["parse_status"])):
                 group[key][value] = group[key].get(value, 0) + row["count"]
-            if row["family"] not in group["families"]:
+            if row["family"] and row["family"] not in group["families"]:
                 group["families"].append(row["family"])
+        # Summarize review completion per Sanity item without scanning source records.
+        report_refs = self.db.execute(
+            "SELECT payload->>'id' AS report_id, COALESCE(payload->>'item_id','') AS item_id "
+            "FROM {oa} WHERE " + base + " LIMIT 1000", parameters,
+        ).fetchall()
+        all_pipes = {}
+        if report_refs:
+            all_ids = [r["report_id"] for r in report_refs]
+            all_pipes = pipeline_summaries(self.db, all_ids, compact=True, ws=self, user_id=user_id)
+            for r in report_refs:
+                grp = groups.get(r["item_id"])
+                if not grp:
+                    continue
+                ps = all_pipes.get(r["report_id"])
+                if ps and ps["confirmed"] and ps["total"] > 0 and ps["reviewed"] >= ps["total"] and ps["stale"] == 0:
+                    grp["review_counts"]["complete"] += 1
+                elif ps:
+                    grp["review_counts"]["in_progress"] += 1
+                else:
+                    grp["review_counts"]["not_started"] += 1
         if item_id is not None:
             predicates.append("COALESCE(payload->>'item_id','')=%s"); parameters.append(item_id)
         if family:
@@ -50,8 +77,12 @@ class WorkspaceStore(WorkspaceCoreStore):
         if status:
             predicates.append("payload->>'parse_status'=%s" if status == "MISSING" else "payload->>'check_status'=%s"); parameters.append(status)
         if search:
-            predicates.append("(strpos(lower(payload->>'id'),lower(%s))>0 OR strpos(lower(payload->>'rule'),lower(%s))>0)")
-            parameters.extend((search, search))
+            predicates.append(
+                "(strpos(lower(payload->>'id'),lower(%s))>0 OR strpos(lower(payload->>'rule'),lower(%s))>0 "
+                "OR strpos(lower(COALESCE(payload->>'item_id','')),lower(%s))>0 "
+                "OR strpos(lower(COALESCE(payload->>'family','')),lower(%s))>0)"
+            )
+            parameters.extend((search, search, search, search))
         where = " AND ".join(predicates)
         total = self.db.execute("SELECT count(*) AS n FROM {oa} WHERE " + where, parameters).fetchone()["n"]
         rows = self.db.execute("SELECT payload - 'raw_report' - 'records' AS item," +
@@ -59,7 +90,8 @@ class WorkspaceStore(WorkspaceCoreStore):
                                " ORDER BY COALESCE(payload->>'submitted_at',payload->>'analysis_created_at') DESC NULLS LAST,"
                                "workspace_key LIMIT %s OFFSET %s", (*parameters, limit, offset)).fetchall()
         reviews = review_summaries(self.db, [row["item"]["id"] for row in rows])
-        pipelines = pipeline_summaries(self.db, [row["item"]["id"] for row in rows], compact=True, ws=self, user_id=user_id)
+        missing_pipe_ids = [row["item"]["id"] for row in rows if row["item"]["id"] not in all_pipes]
+        pipelines = {**all_pipes, **(pipeline_summaries(self.db, missing_pipe_ids, compact=True, ws=self, user_id=user_id) if missing_pipe_ids and len(report_refs) >= 1000 else {})}
         for row in rows:
             row['item']['is_current'] = row['is_current']
             if row['item'].get('source_storage') == 'PARTS_V2':

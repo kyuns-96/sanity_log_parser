@@ -27,9 +27,9 @@ const navigationGroups: { id: string; title: string; links: NavigationLink[] }[]
     { title: '홈 · 프로젝트', path: '/', page: 'home', icon: Home },
     { title: '버전 · 자료 현황', path: '/?page=versions', page: 'versions', icon: Layers3 },
   ] },
-  { id: 'logs', title: '로그 검토', links: [
-    { title: '로그 검토', path: '/?page=workbench', page: 'workbench', icon: BookOpen },
-    { title: '수신 로그 대장', path: '/?page=review', page: 'review', icon: FolderKanban },
+  { id: 'logs', title: 'Sanity 검토', links: [
+    { title: 'Sanity 검토', path: '/?page=workbench', page: 'workbench', icon: BookOpen },
+    { title: 'Sanity 수신 대장', path: '/?page=review', page: 'review', icon: FolderKanban },
   ] },
   { id: 'area-power', title: 'Area/Power', links: [
     { title: '프로젝트 비교', path: '/?page=area-power', page: 'area-power', icon: GitCompareArrows },
